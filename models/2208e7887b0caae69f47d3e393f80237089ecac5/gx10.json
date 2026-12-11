@@ -1,18 +1,41 @@
 {
   "schema": "apr-model-ladder-receipt/v2",
   "host": "gx10",
-  "version": "0.72.2",
-  "sha": "4ec954d61",
-  "apr_sha": "4ec954d6137a363274b34b30e91a5c99ea0cf3fb",
+  "version": "0.76.1",
+  "sha": "2208e7887",
+  "apr_sha": "2208e7887b0caae69f47d3e393f80237089ecac5",
   "isa": "aarch64",
   "gpu": "NVIDIA GB10",
   "cc": "12.1",
-  "date": "2026-10-28T22:28Z",
-  "apr_version": "apr 0.72.2 (4ec954d61)",
-  "executed": 20,
-  "red": 6,
+  "date": "2026-12-11T22:58Z",
+  "apr_version": "apr 0.76.1 (2208e7887)",
+  "executed": 18,
+  "red": 7,
   "only": null,
   "inventory": [
+    {
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "bytes": 492605696,
+      "arch": "qwen35",
+      "quant": "30",
+      "context_length": 262144,
+      "thinking_markers": [
+        "enable_thinking",
+        "<think>",
+        "</think>"
+      ],
+      "generation_opens_think": false,
+      "thinking_modes": [
+        "off",
+        "on"
+      ],
+      "chat_template_sha256": "7f0e529032c25183bcd66c7f238da2d377f43be754a94e2725a58c4e16d2ed67",
+      "weights_bytes": 492605696,
+      "kv_bytes_per_token": 24576,
+      "kv_dtype": "f32",
+      "workspace_bytes": null
+    },
     {
       "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
@@ -60,29 +83,6 @@
       "workspace_bytes": null
     },
     {
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "bytes": 16740812704,
-      "arch": "qwen35",
-      "quant": "15",
-      "context_length": 262144,
-      "thinking_markers": [
-        "enable_thinking",
-        "<think>",
-        "</think>"
-      ],
-      "generation_opens_think": false,
-      "thinking_modes": [
-        "off",
-        "on"
-      ],
-      "chat_template_sha256": "e60df41481b6ad20571cda7e2e1290cfee25670f1b50973f74576c9354c66336",
-      "weights_bytes": 16740812704,
-      "kv_bytes_per_token": 131072,
-      "kv_dtype": "f32",
-      "workspace_bytes": null
-    },
-    {
       "file": "Qwen3.5-2B-Q4_K_M.gguf",
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
       "bytes": 1280835840,
@@ -102,29 +102,6 @@
       "chat_template_sha256": "7f0e529032c25183bcd66c7f238da2d377f43be754a94e2725a58c4e16d2ed67",
       "weights_bytes": 1280835840,
       "kv_bytes_per_token": 24576,
-      "kv_dtype": "f32",
-      "workspace_bytes": null
-    },
-    {
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "bytes": 17486174848,
-      "arch": "qwen35moe",
-      "quant": "30",
-      "context_length": 262144,
-      "thinking_markers": [
-        "enable_thinking",
-        "<think>",
-        "</think>"
-      ],
-      "generation_opens_think": false,
-      "thinking_modes": [
-        "off",
-        "on"
-      ],
-      "chat_template_sha256": "e60df41481b6ad20571cda7e2e1290cfee25670f1b50973f74576c9354c66336",
-      "weights_bytes": 17486174848,
-      "kv_bytes_per_token": 40960,
       "kv_dtype": "f32",
       "workspace_bytes": null
     },
@@ -911,8 +888,8 @@
             "run": {
               "ran": true,
               "rc": 0,
-              "stdout_bytes": 280,
-              "generated_bytes": 111,
+              "stdout_bytes": 279,
+              "generated_bytes": 110,
               "refusal": null
             },
             "chat": {
@@ -1234,246 +1211,8 @@
     {
       "id": "qwen35-27b-q4km",
       "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "inventory_only": false,
-      "present": true,
-      "sha_ok": true,
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "architecture": "qwen35",
-      "required": true,
-      "qa_rc": 0,
-      "capability_match": {
-        "passed": true,
-        "skipped": false,
-        "message": "Architecture 'qwen35': all 4 required ops supported by GPU"
-      },
-      "golden_output": {
-        "passed": true,
-        "skipped": false,
-        "message": "3 golden test cases passed through the runtime entry point (served by GPU: the dispatch reported used_gpu=true); thinking-ON leg served by GPU, think_body_chars=488, generated_tokens=161"
-      },
-      "gates": {
-        "capability_match": {
-          "passed": true,
-          "skipped": false,
-          "message": "Architecture 'qwen35': all 4 required ops supported by GPU"
-        },
-        "tensor_contract": {
-          "passed": true,
-          "skipped": false,
-          "message": "851 tensors passed all PMAT-235 contract gates"
-        },
-        "metadata_plausibility": {
-          "passed": true,
-          "skipped": false,
-          "message": "4 metadata checks passed (arch=qwen35, rope_theta=none, max_pos=none)"
-        },
-        "classifier_head": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Not requested (use --assert-classifier-head)"
-        },
-        "golden_output": {
-          "passed": true,
-          "skipped": false,
-          "message": "3 golden test cases passed through the runtime entry point (served by GPU: the dispatch reported used_gpu=true); thinking-ON leg served by GPU, think_body_chars=488, generated_tokens=161"
-        },
-        "golden_embedding": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Not an embedding model: golden_output judges a generative model"
-        },
-        "throughput": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Skipped by --skip-throughput"
-        },
-        "ollama_parity": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Dense-loader gate: Gated DeltaNet runs on the CPU (#3091) and the GPU (#3090), but this gate measures through OwnedQuantizedModel::from_mapped, which has no hybrid path"
-        },
-        "gpu_speedup": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Gated DeltaNet runs on the GPU (#3090), but this gate measures through the dense OwnedQuantizedModelCuda, which has no hybrid path"
-        },
-        "format_parity": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Dense-loader gate: Gated DeltaNet runs on the CPU (#3091) and the GPU (#3090), but this gate measures through OwnedQuantizedModel::from_mapped, which has no hybrid path"
-        },
-        "ptx_parity": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Skipped by --skip-ptx-parity"
-        },
-        "gpu_state_isolation": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Gated DeltaNet runs on the GPU (#3090), but this gate measures through the dense OwnedQuantizedModelCuda, which has no hybrid path"
-        },
-        "performance_regression": {
-          "passed": true,
-          "skipped": false,
-          "message": "No regressions (ratios >10%, throughput >25%) vs /home/noah/.cache/apr/qa-reports/Qwen3.5-27B-Q4_K_M.json"
-        }
-      },
-      "gates_failed": [],
-      "gates_reported": 13,
-      "gates_account_for_rc": true,
-      "backends": {
-        "cpu": {
-          "ran": true,
-          "fallback": false,
-          "escaped_special": false,
-          "rc": 0,
-          "verbs": {
-            "run": {
-              "ran": true,
-              "rc": 0,
-              "stdout_bytes": 309,
-              "generated_bytes": 138,
-              "refusal": null
-            },
-            "chat": {
-              "ran": true,
-              "rc": 0,
-              "output_bad": null
-            },
-            "code": {
-              "ran": true,
-              "rc": 0,
-              "backend": "inherited-from-spawned-serve",
-              "output_bad": null
-            },
-            "serve": {
-              "probed": true,
-              "teardown": "escalated",
-              "routes": {
-                "/api/chat|stream=false": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": null,
-                  "output_bad": null
-                },
-                "/api/chat|stream=true": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": null,
-                  "output_bad": null
-                },
-                "/v1/chat/completions|stream=false": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": false,
-                  "output_bad": null
-                },
-                "/v1/chat/completions|stream=true": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": null,
-                  "output_bad": null
-                },
-                "/v1/completions|stream=false": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": false,
-                  "output_bad": null
-                },
-                "/v1/completions|stream=true": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": null,
-                  "output_bad": null
-                }
-              }
-            }
-          }
-        },
-        "cuda": {
-          "ran": true,
-          "fallback": false,
-          "escaped_special": false,
-          "rc": 0,
-          "verbs": {
-            "run": {
-              "ran": true,
-              "rc": 0,
-              "stdout_bytes": 309,
-              "generated_bytes": 138,
-              "refusal": null
-            },
-            "chat": {
-              "ran": true,
-              "rc": 0,
-              "output_bad": null
-            },
-            "code": {
-              "ran": true,
-              "rc": 0,
-              "backend": "inherited-from-spawned-serve",
-              "output_bad": null
-            },
-            "serve": {
-              "probed": true,
-              "teardown": "escalated",
-              "routes": {
-                "/api/chat|stream=false": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": null,
-                  "output_bad": null
-                },
-                "/api/chat|stream=true": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": null,
-                  "output_bad": null
-                },
-                "/v1/chat/completions|stream=false": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": true,
-                  "output_bad": null
-                },
-                "/v1/chat/completions|stream=true": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": null,
-                  "output_bad": null
-                },
-                "/v1/completions|stream=false": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": true,
-                  "output_bad": null
-                },
-                "/v1/completions|stream=true": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": null,
-                  "output_bad": null
-                }
-              }
-            }
-          }
-        }
-      },
-      "fit": {
-        "tool": "llama-fit-params",
-        "pin": "d1d3c3396",
-        "llama_cpp": "d1d3c339",
-        "free_mib": null,
-        "ctx": 262144,
-        "ngl": -1,
-        "trained_ctx": 262144,
-        "ctx_floor": 4096,
-        "rc": 0,
-        "raw": "-c 262144 -ngl -1",
-        "verdict": "fits",
-        "reason": "full GPU at ctx 262144"
-      },
-      "green": true
+      "present": false,
+      "required": true
     },
     {
       "id": "inv:Qwen2.5-0.5B-Instruct-IQ3_M.gguf",
@@ -1652,40 +1391,40 @@
       "green": true
     },
     {
-      "id": "inv:Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf",
-      "file": "Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf",
+      "id": "inv:Qwen2.5-0.5B-Instruct-IQ4_XS.gguf",
+      "file": "Qwen2.5-0.5B-Instruct-IQ4_XS.gguf",
       "inventory_only": true,
       "present": true,
       "sha_ok": true,
-      "sha256": "6c997b8af17debdfb01d890214400ccbab00db6acc0ba8da5de1cc906c4774d0",
-      "architecture": "qwen3moe",
+      "sha256": "df178ccd68e24ce0c74f957765c00e8f5eec5c51216a1acd4444202e58df6cc1",
+      "architecture": "qwen2",
       "required": true,
       "qa_rc": 0,
       "capability_match": {
         "passed": true,
         "skipped": false,
-        "message": "Architecture 'qwen3moe': all 5 required ops supported by GPU"
+        "message": "Architecture 'qwen2': all 5 required ops supported by GPU"
       },
       "golden_output": {
         "passed": true,
         "skipped": false,
-        "message": "3 golden test cases passed through the runtime entry point (served by GPU: the dispatch reported used_gpu=true)"
+        "message": "3 golden test cases passed (GPU leg judged on CUDA device 0)"
       },
       "gates": {
         "capability_match": {
           "passed": true,
           "skipped": false,
-          "message": "Architecture 'qwen3moe': all 5 required ops supported by GPU"
+          "message": "Architecture 'qwen2': all 5 required ops supported by GPU"
         },
         "tensor_contract": {
           "passed": true,
           "skipped": false,
-          "message": "579 tensors passed all PMAT-235 contract gates"
+          "message": "290 tensors passed all PMAT-235 contract gates"
         },
         "metadata_plausibility": {
           "passed": true,
           "skipped": false,
-          "message": "4 metadata checks passed (arch=qwen3moe, rope_theta=none, max_pos=none)"
+          "message": "4 metadata checks passed (arch=qwen2, rope_theta=1000000, max_pos=32768)"
         },
         "classifier_head": {
           "passed": false,
@@ -1695,7 +1434,7 @@
         "golden_output": {
           "passed": true,
           "skipped": false,
-          "message": "3 golden test cases passed through the runtime entry point (served by GPU: the dispatch reported used_gpu=true)"
+          "message": "3 golden test cases passed (GPU leg judged on CUDA device 0)"
         },
         "golden_embedding": {
           "passed": false,
@@ -1710,17 +1449,17 @@
         "ollama_parity": {
           "passed": false,
           "skipped": true,
-          "message": "Skipped: Dense-loader gate: qwen3moe runs through the routed-expert forward (CUDA #3714, CPU #3367), but this gate measures through the dense OwnedQuantizedModel, whose FFN is the MoE placeholder"
+          "message": "Skipped: Skipped by --skip-ollama"
         },
         "gpu_speedup": {
           "passed": false,
           "skipped": true,
-          "message": "Skipped: Dense-loader gate: qwen3moe runs through the routed-expert forward (CUDA #3714, CPU #3367), but this gate measures through the dense OwnedQuantizedModel, whose FFN is the MoE placeholder"
+          "message": "Skipped: Skipped by --skip-gpu-speedup"
         },
         "format_parity": {
           "passed": false,
           "skipped": true,
-          "message": "Skipped: Dense-loader gate: qwen3moe runs through the routed-expert forward (CUDA #3714, CPU #3367), but this gate measures through the dense OwnedQuantizedModel, whose FFN is the MoE placeholder"
+          "message": "Skipped: Skipped by --skip-format-parity"
         },
         "ptx_parity": {
           "passed": false,
@@ -1730,12 +1469,12 @@
         "gpu_state_isolation": {
           "passed": false,
           "skipped": true,
-          "message": "Skipped: Dense-loader gate: qwen3moe runs through the routed-expert forward (CUDA #3714, CPU #3367), but this gate measures through the dense OwnedQuantizedModel, whose FFN is the MoE placeholder"
+          "message": "Skipped: Skipped by --skip-gpu-state"
         },
         "performance_regression": {
           "passed": true,
           "skipped": false,
-          "message": "No regressions (ratios >10%, throughput >25%) vs /home/noah/.cache/apr/qa-reports/Qwen3-30B-A3B-Instruct-2507-Q4_K_M.json"
+          "message": "No regressions (ratios >10%, throughput >25%) vs /home/noah/.cache/apr/qa-reports/Qwen2.5-0.5B-Instruct-IQ4_XS.json"
         }
       },
       "gates_failed": [],
@@ -1751,8 +1490,8 @@
             "run": {
               "ran": true,
               "rc": 0,
-              "stdout_bytes": 315,
-              "generated_bytes": 128,
+              "stdout_bytes": 327,
+              "generated_bytes": 148,
               "refusal": null
             },
             "chat": {
@@ -1785,7 +1524,7 @@
                 "/v1/chat/completions|stream=false": {
                   "http": 200,
                   "ok": true,
-                  "used_gpu": true,
+                  "used_gpu": null,
                   "output_bad": null
                 },
                 "/v1/chat/completions|stream=true": {
@@ -1797,7 +1536,7 @@
                 "/v1/completions|stream=false": {
                   "http": 200,
                   "ok": true,
-                  "used_gpu": true,
+                  "used_gpu": null,
                   "output_bad": null
                 },
                 "/v1/completions|stream=true": {
@@ -1816,52 +1555,52 @@
         "pin": "d1d3c3396",
         "llama_cpp": "d1d3c339",
         "free_mib": null,
-        "ctx": 262144,
+        "ctx": 32768,
         "ngl": -1,
-        "trained_ctx": 262144,
+        "trained_ctx": 32768,
         "ctx_floor": 4096,
         "rc": 0,
-        "raw": "-c 262144 -ngl -1",
+        "raw": "-c 32768 -ngl -1",
         "verdict": "fits",
-        "reason": "full GPU at ctx 262144"
+        "reason": "full GPU at ctx 32768"
       },
       "green": true
     },
     {
-      "id": "inv:Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
-      "file": "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
+      "id": "inv:Qwen2.5-0.5B-Instruct-f16.gguf",
+      "file": "Qwen2.5-0.5B-Instruct-f16.gguf",
       "inventory_only": true,
       "present": true,
       "sha_ok": true,
-      "sha256": "fadc3e5f8d42bf7e894a785b05082e47daee4df26680389817e2093056f088ad",
-      "architecture": "qwen3moe",
+      "sha256": "f1ad9d1174ce6ab47b584d522634c47e411b75bffdffd9a4e106e21e882392e5",
+      "architecture": "qwen2",
       "required": true,
       "qa_rc": 0,
       "capability_match": {
         "passed": true,
         "skipped": false,
-        "message": "Architecture 'qwen3moe': all 5 required ops supported by GPU"
+        "message": "Architecture 'qwen2': all 5 required ops supported by GPU"
       },
       "golden_output": {
         "passed": true,
         "skipped": false,
-        "message": "3 golden test cases passed through the runtime entry point (served by GPU: the dispatch reported used_gpu=true)"
+        "message": "3 golden test cases passed (GPU leg judged on CUDA device 0)"
       },
       "gates": {
         "capability_match": {
           "passed": true,
           "skipped": false,
-          "message": "Architecture 'qwen3moe': all 5 required ops supported by GPU"
+          "message": "Architecture 'qwen2': all 5 required ops supported by GPU"
         },
         "tensor_contract": {
           "passed": true,
           "skipped": false,
-          "message": "579 tensors passed all PMAT-235 contract gates"
+          "message": "290 tensors passed all PMAT-235 contract gates"
         },
         "metadata_plausibility": {
           "passed": true,
           "skipped": false,
-          "message": "4 metadata checks passed (arch=qwen3moe, rope_theta=none, max_pos=none)"
+          "message": "4 metadata checks passed (arch=qwen2, rope_theta=1000000, max_pos=32768)"
         },
         "classifier_head": {
           "passed": false,
@@ -1871,7 +1610,7 @@
         "golden_output": {
           "passed": true,
           "skipped": false,
-          "message": "3 golden test cases passed through the runtime entry point (served by GPU: the dispatch reported used_gpu=true)"
+          "message": "3 golden test cases passed (GPU leg judged on CUDA device 0)"
         },
         "golden_embedding": {
           "passed": false,
@@ -1886,17 +1625,17 @@
         "ollama_parity": {
           "passed": false,
           "skipped": true,
-          "message": "Skipped: Dense-loader gate: qwen3moe runs through the routed-expert forward (CUDA #3714, CPU #3367), but this gate measures through the dense OwnedQuantizedModel, whose FFN is the MoE placeholder"
+          "message": "Skipped: Skipped by --skip-ollama"
         },
         "gpu_speedup": {
           "passed": false,
           "skipped": true,
-          "message": "Skipped: Dense-loader gate: qwen3moe runs through the routed-expert forward (CUDA #3714, CPU #3367), but this gate measures through the dense OwnedQuantizedModel, whose FFN is the MoE placeholder"
+          "message": "Skipped: Skipped by --skip-gpu-speedup"
         },
         "format_parity": {
           "passed": false,
           "skipped": true,
-          "message": "Skipped: Dense-loader gate: qwen3moe runs through the routed-expert forward (CUDA #3714, CPU #3367), but this gate measures through the dense OwnedQuantizedModel, whose FFN is the MoE placeholder"
+          "message": "Skipped: Skipped by --skip-format-parity"
         },
         "ptx_parity": {
           "passed": false,
@@ -1906,12 +1645,12 @@
         "gpu_state_isolation": {
           "passed": false,
           "skipped": true,
-          "message": "Skipped: Dense-loader gate: qwen3moe runs through the routed-expert forward (CUDA #3714, CPU #3367), but this gate measures through the dense OwnedQuantizedModel, whose FFN is the MoE placeholder"
+          "message": "Skipped: Skipped by --skip-gpu-state"
         },
         "performance_regression": {
           "passed": true,
           "skipped": false,
-          "message": "No regressions (ratios >10%, throughput >25%) vs /home/noah/.cache/apr/qa-reports/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.json"
+          "message": "No regressions (ratios >10%, throughput >25%) vs /home/noah/.cache/apr/qa-reports/Qwen2.5-0.5B-Instruct-f16.json"
         }
       },
       "gates_failed": [],
@@ -1927,8 +1666,186 @@
             "run": {
               "ran": true,
               "rc": 0,
-              "stdout_bytes": 317,
-              "generated_bytes": 129,
+              "stdout_bytes": 320,
+              "generated_bytes": 144,
+              "refusal": null
+            },
+            "chat": {
+              "ran": true,
+              "rc": 0,
+              "output_bad": null
+            },
+            "code": {
+              "ran": true,
+              "rc": 0,
+              "backend": "inherited-from-spawned-serve",
+              "output_bad": null
+            },
+            "serve": {
+              "probed": true,
+              "teardown": "escalated",
+              "routes": {
+                "/api/chat|stream=false": {
+                  "http": 200,
+                  "ok": true,
+                  "used_gpu": null,
+                  "output_bad": null
+                },
+                "/api/chat|stream=true": {
+                  "http": 200,
+                  "ok": true,
+                  "used_gpu": null,
+                  "output_bad": null
+                },
+                "/v1/chat/completions|stream=false": {
+                  "http": 200,
+                  "ok": true,
+                  "used_gpu": null,
+                  "output_bad": null
+                },
+                "/v1/chat/completions|stream=true": {
+                  "http": 200,
+                  "ok": true,
+                  "used_gpu": null,
+                  "output_bad": null
+                },
+                "/v1/completions|stream=false": {
+                  "http": 200,
+                  "ok": true,
+                  "used_gpu": null,
+                  "output_bad": null
+                },
+                "/v1/completions|stream=true": {
+                  "http": 200,
+                  "ok": true,
+                  "used_gpu": null,
+                  "output_bad": null
+                }
+              }
+            }
+          }
+        }
+      },
+      "fit": {
+        "tool": "llama-fit-params",
+        "pin": "d1d3c3396",
+        "llama_cpp": "d1d3c339",
+        "free_mib": null,
+        "ctx": 32768,
+        "ngl": -1,
+        "trained_ctx": 32768,
+        "ctx_floor": 4096,
+        "rc": 0,
+        "raw": "-c 32768 -ngl -1",
+        "verdict": "fits",
+        "reason": "full GPU at ctx 32768"
+      },
+      "green": true
+    },
+    {
+      "id": "inv:Qwen3.5-0.8B-IQ4_XS.gguf",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "inventory_only": true,
+      "present": true,
+      "sha_ok": true,
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "architecture": "qwen35",
+      "required": true,
+      "qa_rc": 5,
+      "capability_match": {
+        "passed": true,
+        "skipped": false,
+        "message": "Architecture 'qwen35': all 4 required ops supported by GPU"
+      },
+      "golden_output": {
+        "passed": false,
+        "skipped": false,
+        "message": "golden_output_thinking_on: no measured thinking budget for `Qwen3.5-0.8B-IQ4_XS.gguf` (matches `Qwen3.5-0.8B-IQ4_XS.gguf` in contracts/thinking-budgets-v1.yaml, which declares no `budget`). Refusing rather than inheriting the default, which was measured on a different model: Generated 8,901 chars without closing at 2048 on lambda (#3907). MEASURED since\n(aprender#4663, operator ruling A, 2026-10-04): NO budget closes it, so the entry\nkeeps no `budget` and the leg stays FAIL-CLOSED. Released apr 0.70.1 cuda\n(04332f838), lambda RTX 4090, greedy ON leg on the official template: unclosed at\n2048 / 4096 / 8192 / 16384 with 8,910 / 17,795 / 35,574 / 71,140 chars; output\ngrows linearly with the budget. The text is coherent, reaches \"2 + 2 = 4\", then\nloops (\"Wait, I should check...\"). A model property, not apr: llama.cpp with\nQwen's sampling (T 0.6, top-k 20, top-p 0.95, 8 seeds, 2048) closes 4/8; llama.cpp\ngreedy closes only because an early near-tie (\"Identify the Core Task\") resolves\ndifferently across engines and backends. Evidence (in-tree):\nevidence/thinking-budgets/qwen35-0.8b-thinking-on-2026-10-04.md. (#3907)"
+      },
+      "gates": {
+        "capability_match": {
+          "passed": true,
+          "skipped": false,
+          "message": "Architecture 'qwen35': all 4 required ops supported by GPU"
+        },
+        "tensor_contract": {
+          "passed": true,
+          "skipped": false,
+          "message": "320 tensors passed all PMAT-235 contract gates"
+        },
+        "metadata_plausibility": {
+          "passed": true,
+          "skipped": false,
+          "message": "4 metadata checks passed (arch=qwen35, rope_theta=none, max_pos=none)"
+        },
+        "classifier_head": {
+          "passed": false,
+          "skipped": true,
+          "message": "Skipped: Not requested (use --assert-classifier-head)"
+        },
+        "golden_output": {
+          "passed": false,
+          "skipped": false,
+          "message": "golden_output_thinking_on: no measured thinking budget for `Qwen3.5-0.8B-IQ4_XS.gguf` (matches `Qwen3.5-0.8B-IQ4_XS.gguf` in contracts/thinking-budgets-v1.yaml, which declares no `budget`). Refusing rather than inheriting the default, which was measured on a different model: Generated 8,901 chars without closing at 2048 on lambda (#3907). MEASURED since\n(aprender#4663, operator ruling A, 2026-10-04): NO budget closes it, so the entry\nkeeps no `budget` and the leg stays FAIL-CLOSED. Released apr 0.70.1 cuda\n(04332f838), lambda RTX 4090, greedy ON leg on the official template: unclosed at\n2048 / 4096 / 8192 / 16384 with 8,910 / 17,795 / 35,574 / 71,140 chars; output\ngrows linearly with the budget. The text is coherent, reaches \"2 + 2 = 4\", then\nloops (\"Wait, I should check...\"). A model property, not apr: llama.cpp with\nQwen's sampling (T 0.6, top-k 20, top-p 0.95, 8 seeds, 2048) closes 4/8; llama.cpp\ngreedy closes only because an early near-tie (\"Identify the Core Task\") resolves\ndifferently across engines and backends. Evidence (in-tree):\nevidence/thinking-budgets/qwen35-0.8b-thinking-on-2026-10-04.md. (#3907)"
+        },
+        "golden_embedding": {
+          "passed": false,
+          "skipped": true,
+          "message": "Skipped: Not an embedding model: golden_output judges a generative model"
+        },
+        "throughput": {
+          "passed": false,
+          "skipped": true,
+          "message": "Skipped: Skipped by --skip-throughput"
+        },
+        "ollama_parity": {
+          "passed": false,
+          "skipped": true,
+          "message": "Skipped: Dense-loader gate: Gated DeltaNet runs on the CPU (#3091) and the GPU (#3090), but this gate measures through OwnedQuantizedModel::from_mapped, which has no hybrid path"
+        },
+        "gpu_speedup": {
+          "passed": false,
+          "skipped": true,
+          "message": "Skipped: Gated DeltaNet runs on the GPU (#3090), but this gate measures through the dense OwnedQuantizedModelCuda, which has no hybrid path"
+        },
+        "format_parity": {
+          "passed": false,
+          "skipped": true,
+          "message": "Skipped: Dense-loader gate: Gated DeltaNet runs on the CPU (#3091) and the GPU (#3090), but this gate measures through OwnedQuantizedModel::from_mapped, which has no hybrid path"
+        },
+        "ptx_parity": {
+          "passed": false,
+          "skipped": true,
+          "message": "Skipped: Skipped by --skip-ptx-parity"
+        },
+        "gpu_state_isolation": {
+          "passed": false,
+          "skipped": true,
+          "message": "Skipped: Gated DeltaNet runs on the GPU (#3090), but this gate measures through the dense OwnedQuantizedModelCuda, which has no hybrid path"
+        },
+        "performance_regression": {
+          "passed": true,
+          "skipped": false,
+          "message": "No regressions (ratios >10%, throughput >25%) vs /home/noah/.cache/apr/qa-reports/Qwen3.5-0.8B-IQ4_XS.json"
+        }
+      },
+      "gates_failed": [
+        "golden_output"
+      ],
+      "gates_reported": 13,
+      "gates_account_for_rc": true,
+      "backends": {
+        "cuda": {
+          "ran": true,
+          "fallback": false,
+          "escaped_special": false,
+          "rc": 0,
+          "verbs": {
+            "run": {
+              "ran": true,
+              "rc": 0,
+              "stdout_bytes": 283,
+              "generated_bytes": 113,
               "refusal": null
             },
             "chat": {
@@ -2001,7 +1918,7 @@
         "verdict": "fits",
         "reason": "full GPU at ctx 262144"
       },
-      "green": true
+      "green": false
     },
     {
       "id": "inv:Qwen3.5-0.8B-UD-IQ2_XXS.gguf",
@@ -2162,149 +2079,6 @@
                   "output_bad": null
                 }
               }
-            }
-          }
-        }
-      },
-      "fit": {
-        "tool": "llama-fit-params",
-        "pin": "d1d3c3396",
-        "llama_cpp": "d1d3c339",
-        "free_mib": null,
-        "ctx": 262144,
-        "ngl": -1,
-        "trained_ctx": 262144,
-        "ctx_floor": 4096,
-        "rc": 0,
-        "raw": "-c 262144 -ngl -1",
-        "verdict": "fits",
-        "reason": "full GPU at ctx 262144"
-      },
-      "green": false
-    },
-    {
-      "id": "inv:Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "inventory_only": true,
-      "present": true,
-      "sha_ok": true,
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "architecture": "qwen35moe",
-      "required": true,
-      "qa_rc": 5,
-      "capability_match": {
-        "passed": false,
-        "skipped": false,
-        "message": "this build has no CUDA forward for architecture 'qwen35moe': Qwen3.5 MoE is a hybrid (Gated DeltaNet / SSM layers + mixture-of-experts), and the qwen3moe CUDA forward (#3714) does not run SSM layers. Re-run without --gpu to use the CPU path deliberately. This is a refusal, not a fallback: nothing was loaded and nothing was generated."
-      },
-      "golden_output": {
-        "passed": false,
-        "skipped": true,
-        "message": "Skipped: Skipped due to capability match failure"
-      },
-      "gates": {
-        "capability_match": {
-          "passed": false,
-          "skipped": false,
-          "message": "this build has no CUDA forward for architecture 'qwen35moe': Qwen3.5 MoE is a hybrid (Gated DeltaNet / SSM layers + mixture-of-experts), and the qwen3moe CUDA forward (#3714) does not run SSM layers. Re-run without --gpu to use the CPU path deliberately. This is a refusal, not a fallback: nothing was loaded and nothing was generated."
-        },
-        "tensor_contract": {
-          "passed": true,
-          "skipped": false,
-          "message": "733 tensors passed all PMAT-235 contract gates"
-        },
-        "metadata_plausibility": {
-          "passed": true,
-          "skipped": false,
-          "message": "4 metadata checks passed (arch=qwen35moe, rope_theta=none, max_pos=none)"
-        },
-        "classifier_head": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Not requested (use --assert-classifier-head)"
-        },
-        "golden_output": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Skipped due to capability match failure"
-        },
-        "golden_embedding": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Not an embedding model: golden_output judges a generative model"
-        },
-        "throughput": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Skipped due to capability match failure"
-        },
-        "ollama_parity": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Dense-loader gate: Gated DeltaNet runs on the CPU (#3091) and the GPU (#3090), but this gate measures through OwnedQuantizedModel::from_mapped, which has no hybrid path"
-        },
-        "gpu_speedup": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: The GPU backend declined this architecture; the CPU forward carries the report"
-        },
-        "format_parity": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Skipped due to capability match failure"
-        },
-        "ptx_parity": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: The GPU backend declined this architecture; the CPU forward carries the report"
-        },
-        "gpu_state_isolation": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: The GPU backend declined this architecture; the CPU forward carries the report"
-        },
-        "performance_regression": {
-          "passed": true,
-          "skipped": false,
-          "message": "No regressions (ratios >10%, throughput >25%) vs /home/noah/.cache/apr/qa-reports/Qwen3.5-35B-A3B-UD-IQ4_XS.json"
-        }
-      },
-      "gates_failed": [
-        "capability_match"
-      ],
-      "gates_reported": 13,
-      "gates_account_for_rc": true,
-      "backends": {
-        "cuda": {
-          "ran": false,
-          "fallback": false,
-          "escaped_special": false,
-          "rc": 75,
-          "verbs": {
-            "run": {
-              "ran": false,
-              "rc": 75,
-              "stdout_bytes": 178,
-              "generated_bytes": 0,
-              "refusal": "error: Not implemented: this build has no CUDA forward for architecture 'qwen35moe': Qwen3.5 MoE is a hybrid (Gated DeltaNet / SSM layers + mixture-of-experts), and the qwen3moe CUDA forward (#3714) does not run SSM layers. Re-run without --gpu to use the CPU path deliberately. This is a refusal, not a fallback: nothing was loaded and nothing was generated."
-            },
-            "chat": {
-              "ran": false,
-              "rc": 8,
-              "output_bad": null
-            },
-            "code": {
-              "ran": false,
-              "rc": 1,
-              "backend": "inherited-from-spawned-serve",
-              "output_bad": null
-            },
-            "serve": {
-              "probed": false,
-              "why": "apr serve did not answer /health: died after 1s (stall window 90s, ceiling 900s); last log line: error: Model load failed: Failed to build quantized model: Format error: Architecture 'qwen35moe' uses SSM/Gated Delta Net layers (detected tensor 'blk.0.ssm_a'). There is no CPU or GPU forward for ar",
-              "log_tail": "Model loading: mmap\nPress Ctrl+C to stop\nDetected format: GGUF\nStarting GGUF inference server...\nLoading GGUF model (mmap)...\nGGUF loaded: 733 tensors, 52 metadata entries\nBuilding quantized inference model...\nerror: Model load failed: Failed to build quantized model: Format error: Architecture 'qwen35moe' uses SSM/Gated Delta Net layers (detected tensor 'blk.0.ssm_a'). There is no CPU or GPU forward for ar",
-              "teardown": "clean",
-              "routes": {}
             }
           }
         }
@@ -2779,8 +2553,8 @@
             "run": {
               "ran": true,
               "rc": 0,
-              "stdout_bytes": 339,
-              "generated_bytes": 154,
+              "stdout_bytes": 338,
+              "generated_bytes": 153,
               "refusal": null
             },
             "chat": {
@@ -3105,182 +2879,6 @@
       },
       "refused": "fit",
       "green": false
-    },
-    {
-      "id": "inv:qwen2.5-coder-32b-instruct-q4_k_m.gguf",
-      "file": "qwen2.5-coder-32b-instruct-q4_k_m.gguf",
-      "inventory_only": true,
-      "present": true,
-      "sha_ok": true,
-      "sha256": "4d64b316b5e6319d9613e0d97935d9ebd631fc7e334da400d00085eca749d085",
-      "architecture": "qwen2",
-      "required": true,
-      "qa_rc": 0,
-      "capability_match": {
-        "passed": true,
-        "skipped": false,
-        "message": "Architecture 'qwen2': all 5 required ops supported by GPU"
-      },
-      "golden_output": {
-        "passed": true,
-        "skipped": false,
-        "message": "3 golden test cases passed (GPU leg judged on CUDA device 0)"
-      },
-      "gates": {
-        "capability_match": {
-          "passed": true,
-          "skipped": false,
-          "message": "Architecture 'qwen2': all 5 required ops supported by GPU"
-        },
-        "tensor_contract": {
-          "passed": true,
-          "skipped": false,
-          "message": "771 tensors passed all PMAT-235 contract gates"
-        },
-        "metadata_plausibility": {
-          "passed": true,
-          "skipped": false,
-          "message": "4 metadata checks passed (arch=qwen2, rope_theta=1000000, max_pos=131072)"
-        },
-        "classifier_head": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Not requested (use --assert-classifier-head)"
-        },
-        "golden_output": {
-          "passed": true,
-          "skipped": false,
-          "message": "3 golden test cases passed (GPU leg judged on CUDA device 0)"
-        },
-        "golden_embedding": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Not an embedding model: golden_output judges a generative model"
-        },
-        "throughput": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Skipped by --skip-throughput"
-        },
-        "ollama_parity": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Skipped by --skip-ollama"
-        },
-        "gpu_speedup": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Skipped by --skip-gpu-speedup"
-        },
-        "format_parity": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Skipped by --skip-format-parity"
-        },
-        "ptx_parity": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Skipped by --skip-ptx-parity"
-        },
-        "gpu_state_isolation": {
-          "passed": false,
-          "skipped": true,
-          "message": "Skipped: Skipped by --skip-gpu-state"
-        },
-        "performance_regression": {
-          "passed": true,
-          "skipped": false,
-          "message": "No regressions (ratios >10%, throughput >25%) vs /home/noah/.cache/apr/qa-reports/qwen2.5-coder-32b-instruct-q4_k_m.json"
-        }
-      },
-      "gates_failed": [],
-      "gates_reported": 13,
-      "gates_account_for_rc": true,
-      "backends": {
-        "cuda": {
-          "ran": true,
-          "fallback": false,
-          "escaped_special": false,
-          "rc": 0,
-          "verbs": {
-            "run": {
-              "ran": true,
-              "rc": 0,
-              "stdout_bytes": 339,
-              "generated_bytes": 153,
-              "refusal": null
-            },
-            "chat": {
-              "ran": true,
-              "rc": 0,
-              "output_bad": null
-            },
-            "code": {
-              "ran": true,
-              "rc": 0,
-              "backend": "inherited-from-spawned-serve",
-              "output_bad": null
-            },
-            "serve": {
-              "probed": true,
-              "teardown": "escalated",
-              "routes": {
-                "/api/chat|stream=false": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": null,
-                  "output_bad": null
-                },
-                "/api/chat|stream=true": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": null,
-                  "output_bad": null
-                },
-                "/v1/chat/completions|stream=false": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": null,
-                  "output_bad": null
-                },
-                "/v1/chat/completions|stream=true": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": null,
-                  "output_bad": null
-                },
-                "/v1/completions|stream=false": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": null,
-                  "output_bad": null
-                },
-                "/v1/completions|stream=true": {
-                  "http": 200,
-                  "ok": true,
-                  "used_gpu": null,
-                  "output_bad": null
-                }
-              }
-            }
-          }
-        }
-      },
-      "fit": {
-        "tool": "llama-fit-params",
-        "pin": "d1d3c3396",
-        "llama_cpp": "d1d3c339",
-        "free_mib": null,
-        "ctx": 131072,
-        "ngl": -1,
-        "trained_ctx": 131072,
-        "ctx_floor": 4096,
-        "rc": 0,
-        "raw": "-c 131072 -ngl -1",
-        "verdict": "fits",
-        "reason": "full GPU at ctx 131072"
-      },
-      "green": true
     },
     {
       "id": "inv:qwen2.5-coder-7b-instruct-q4_k_m.gguf",
@@ -3655,6 +3253,42 @@
       "workspace_bytes": null
     },
     {
+      "file": "Qwen2.5-0.5B-Instruct-IQ4_XS.gguf",
+      "sha256": "df178ccd68e24ce0c74f957765c00e8f5eec5c51216a1acd4444202e58df6cc1",
+      "bytes": 349402688,
+      "arch": "qwen2",
+      "quant": "30",
+      "context_length": 32768,
+      "thinking_markers": [],
+      "generation_opens_think": false,
+      "thinking_modes": [
+        "off"
+      ],
+      "chat_template_sha256": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f",
+      "weights_bytes": 349402688,
+      "kv_bytes_per_token": 24576,
+      "kv_dtype": "f32",
+      "workspace_bytes": null
+    },
+    {
+      "file": "Qwen2.5-0.5B-Instruct-f16.gguf",
+      "sha256": "f1ad9d1174ce6ab47b584d522634c47e411b75bffdffd9a4e106e21e882392e5",
+      "bytes": 994156864,
+      "arch": "qwen2",
+      "quant": "1",
+      "context_length": 32768,
+      "thinking_markers": [],
+      "generation_opens_think": false,
+      "thinking_modes": [
+        "off"
+      ],
+      "chat_template_sha256": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f",
+      "weights_bytes": 994156864,
+      "kv_bytes_per_token": 24576,
+      "kv_dtype": "f32",
+      "workspace_bytes": null
+    },
+    {
       "file": "Qwen3-1.7B-Q4_K_M.gguf",
       "sha256": "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
       "bytes": 1107409472,
@@ -3678,27 +3312,6 @@
       "workspace_bytes": null
     },
     {
-      "file": "Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf",
-      "sha256": "6c997b8af17debdfb01d890214400ccbab00db6acc0ba8da5de1cc906c4774d0",
-      "bytes": 18556686752,
-      "arch": "qwen3moe",
-      "quant": "15",
-      "context_length": 262144,
-      "thinking_markers": [
-        "<think>",
-        "</think>"
-      ],
-      "generation_opens_think": false,
-      "thinking_modes": [
-        "off"
-      ],
-      "chat_template_sha256": "40c21f34cf67d8c760ef72f8ad3ae5afad514299d4b06e91dd9a8d705af7b541",
-      "weights_bytes": 18556686752,
-      "kv_bytes_per_token": 196608,
-      "kv_dtype": "f32",
-      "workspace_bytes": null
-    },
-    {
       "file": "Qwen3-8B-Q4_K_M.gguf",
       "sha256": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
       "bytes": 5027783488,
@@ -3718,24 +3331,6 @@
       "chat_template_sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361",
       "weights_bytes": 5027783488,
       "kv_bytes_per_token": 294912,
-      "kv_dtype": "f32",
-      "workspace_bytes": null
-    },
-    {
-      "file": "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
-      "sha256": "fadc3e5f8d42bf7e894a785b05082e47daee4df26680389817e2093056f088ad",
-      "bytes": 18556689568,
-      "arch": "qwen3moe",
-      "quant": "15",
-      "context_length": 262144,
-      "thinking_markers": [],
-      "generation_opens_think": false,
-      "thinking_modes": [
-        "off"
-      ],
-      "chat_template_sha256": "87710339d25b4e789c1d723f93c91ee861a86d305bb3d20a845536f251d6ea8a",
-      "weights_bytes": 18556689568,
-      "kv_bytes_per_token": 196608,
       "kv_dtype": "f32",
       "workspace_bytes": null
     },
@@ -3860,24 +3455,6 @@
       "workspace_bytes": null
     },
     {
-      "file": "qwen2.5-coder-32b-instruct-q4_k_m.gguf",
-      "sha256": "4d64b316b5e6319d9613e0d97935d9ebd631fc7e334da400d00085eca749d085",
-      "bytes": 19851335872,
-      "arch": "qwen2",
-      "quant": "15",
-      "context_length": 131072,
-      "thinking_markers": [],
-      "generation_opens_think": false,
-      "thinking_modes": [
-        "off"
-      ],
-      "chat_template_sha256": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f",
-      "weights_bytes": 19851335872,
-      "kv_bytes_per_token": 524288,
-      "kv_dtype": "f32",
-      "workspace_bytes": null
-    },
-    {
       "file": "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
       "sha256": "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c",
       "bytes": 4683073536,
@@ -3896,12 +3473,12 @@
       "workspace_bytes": null
     }
   ],
-  "gpu_mem_total_bytes": 128453627904,
-  "gpu_mem_free_bytes": 123130552320,
+  "gpu_mem_total_bytes": 128453623808,
+  "gpu_mem_free_bytes": 122002128896,
   "cells": [
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "run",
       "thinking": "off",
       "context": "4k",
@@ -3919,8 +3496,8 @@
       "reason": "ok"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "chat",
       "thinking": "off",
       "context": "4k",
@@ -3939,8 +3516,8 @@
       "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "serve",
       "thinking": "off",
       "context": "4k",
@@ -3955,11 +3532,11 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "code",
       "thinking": "off",
       "context": "4k",
@@ -3978,15 +3555,15 @@
       "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "run",
       "thinking": "on",
       "context": "4k",
       "prompt_tokens": 4152,
       "max_tokens": 1024,
       "think_closed": null,
-      "answer_chars": 3584,
+      "answer_chars": 3703,
       "ttft_ms": null,
       "required_bytes": null,
       "available_bytes": null,
@@ -3997,15 +3574,15 @@
       "reason": "ok"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "chat",
       "thinking": "on",
       "context": "4k",
       "prompt_tokens": 4152,
       "max_tokens": 1024,
       "think_closed": null,
-      "answer_chars": 4394,
+      "answer_chars": 4208,
       "ttft_ms": null,
       "required_bytes": null,
       "available_bytes": null,
@@ -4017,8 +3594,8 @@
       "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "serve",
       "thinking": "on",
       "context": "4k",
@@ -4033,18 +3610,18 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "code",
       "thinking": "on",
       "context": "4k",
       "prompt_tokens": 4152,
       "max_tokens": 1024,
       "think_closed": null,
-      "answer_chars": 3660,
+      "answer_chars": 3472,
       "ttft_ms": null,
       "required_bytes": null,
       "available_bytes": null,
@@ -4056,8 +3633,8 @@
       "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "run",
       "thinking": "off",
       "context": "8k",
@@ -4075,8 +3652,8 @@
       "reason": "ok"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "chat",
       "thinking": "off",
       "context": "8k",
@@ -4095,8 +3672,8 @@
       "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "serve",
       "thinking": "off",
       "context": "8k",
@@ -4111,11 +3688,11 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "code",
       "thinking": "off",
       "context": "8k",
@@ -4134,15 +3711,15 @@
       "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "run",
       "thinking": "on",
       "context": "8k",
       "prompt_tokens": 8280,
       "max_tokens": 1024,
-      "think_closed": true,
-      "answer_chars": 14,
+      "think_closed": null,
+      "answer_chars": 3673,
       "ttft_ms": null,
       "required_bytes": null,
       "available_bytes": null,
@@ -4153,15 +3730,15 @@
       "reason": "ok"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "chat",
       "thinking": "on",
       "context": "8k",
       "prompt_tokens": 8280,
       "max_tokens": 1024,
       "think_closed": null,
-      "answer_chars": 4366,
+      "answer_chars": 3152,
       "ttft_ms": null,
       "required_bytes": null,
       "available_bytes": null,
@@ -4173,8 +3750,8 @@
       "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "serve",
       "thinking": "on",
       "context": "8k",
@@ -4189,18 +3766,18 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "code",
       "thinking": "on",
       "context": "8k",
       "prompt_tokens": 8280,
       "max_tokens": 1024,
       "think_closed": null,
-      "answer_chars": 3662,
+      "answer_chars": 3763,
       "ttft_ms": null,
       "required_bytes": null,
       "available_bytes": null,
@@ -4212,8 +3789,8 @@
       "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "run",
       "thinking": "off",
       "context": "20k",
@@ -4231,8 +3808,8 @@
       "reason": "ok"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "chat",
       "thinking": "off",
       "context": "20k",
@@ -4251,8 +3828,8 @@
       "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "serve",
       "thinking": "off",
       "context": "20k",
@@ -4267,11 +3844,11 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "code",
       "thinking": "off",
       "context": "20k",
@@ -4290,15 +3867,15 @@
       "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "run",
       "thinking": "on",
       "context": "20k",
       "prompt_tokens": 20688,
       "max_tokens": 1024,
       "think_closed": null,
-      "answer_chars": 3559,
+      "answer_chars": 3861,
       "ttft_ms": null,
       "required_bytes": null,
       "available_bytes": null,
@@ -4309,15 +3886,15 @@
       "reason": "ok"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "chat",
       "thinking": "on",
       "context": "20k",
       "prompt_tokens": 20688,
       "max_tokens": 1024,
       "think_closed": null,
-      "answer_chars": 4256,
+      "answer_chars": 4469,
       "ttft_ms": null,
       "required_bytes": null,
       "available_bytes": null,
@@ -4329,8 +3906,8 @@
       "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "serve",
       "thinking": "on",
       "context": "20k",
@@ -4345,18 +3922,18 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "code",
       "thinking": "on",
       "context": "20k",
       "prompt_tokens": 20688,
       "max_tokens": 1024,
       "think_closed": null,
-      "answer_chars": 3761,
+      "answer_chars": 588,
       "ttft_ms": null,
       "required_bytes": null,
       "available_bytes": null,
@@ -4368,8 +3945,8 @@
       "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
     },
     {
-      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
       "verb": "run",
       "thinking": "off",
       "context": "60k",
@@ -4387,6 +3964,772 @@
       "reason": "ok"
     },
     {
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "verb": "chat",
+      "thinking": "off",
+      "context": "60k",
+      "prompt_tokens": 62066,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 673,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "pass",
+      "backend": "cuda",
+      "fallback": false,
+      "rc": 0,
+      "reason": "ok",
+      "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
+    },
+    {
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "verb": "serve",
+      "thinking": "off",
+      "context": "60k",
+      "prompt_tokens": null,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "verb": "code",
+      "thinking": "off",
+      "context": "60k",
+      "prompt_tokens": 62066,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 14,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "pass",
+      "backend": "cuda",
+      "fallback": false,
+      "rc": 0,
+      "reason": "ok",
+      "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
+    },
+    {
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "verb": "run",
+      "thinking": "on",
+      "context": "60k",
+      "prompt_tokens": 62064,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 3613,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "pass",
+      "backend": "cuda",
+      "fallback": false,
+      "rc": 0,
+      "reason": "ok"
+    },
+    {
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "verb": "chat",
+      "thinking": "on",
+      "context": "60k",
+      "prompt_tokens": 62064,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 4369,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "pass",
+      "backend": "cuda",
+      "fallback": false,
+      "rc": 0,
+      "reason": "ok",
+      "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
+    },
+    {
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "verb": "serve",
+      "thinking": "on",
+      "context": "60k",
+      "prompt_tokens": null,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "verb": "code",
+      "thinking": "on",
+      "context": "60k",
+      "prompt_tokens": 62064,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 3335,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "pass",
+      "backend": "cuda",
+      "fallback": false,
+      "rc": 0,
+      "reason": "ok",
+      "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
+    },
+    {
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "verb": "run",
+      "thinking": "off",
+      "context": "consumer-max",
+      "prompt_tokens": 149498,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 14,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "pass",
+      "backend": "cuda",
+      "fallback": false,
+      "rc": 0,
+      "reason": "ok"
+    },
+    {
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "verb": "chat",
+      "thinking": "off",
+      "context": "consumer-max",
+      "prompt_tokens": 149498,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 674,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "pass",
+      "backend": "cuda",
+      "fallback": false,
+      "rc": 0,
+      "reason": "ok",
+      "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
+    },
+    {
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "verb": "serve",
+      "thinking": "off",
+      "context": "consumer-max",
+      "prompt_tokens": null,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "verb": "code",
+      "thinking": "off",
+      "context": "consumer-max",
+      "prompt_tokens": 149498,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 14,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "pass",
+      "backend": "cuda",
+      "fallback": false,
+      "rc": 0,
+      "reason": "ok",
+      "prompt_tokens_source": "apr run, identical prompt text (this verb prints no count)"
+    },
+    {
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "verb": "run",
+      "thinking": "on",
+      "context": "consumer-max",
+      "prompt_tokens": 149496,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 3824,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "pass",
+      "backend": "cuda",
+      "fallback": false,
+      "rc": 0,
+      "reason": "ok"
+    },
+    {
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "verb": "chat",
+      "thinking": "on",
+      "context": "consumer-max",
+      "prompt_tokens": null,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "verb": "serve",
+      "thinking": "on",
+      "context": "consumer-max",
+      "prompt_tokens": null,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff",
+      "file": "Qwen3.5-0.8B-IQ4_XS.gguf",
+      "verb": "code",
+      "thinking": "on",
+      "context": "consumer-max",
+      "prompt_tokens": null,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "run",
+      "thinking": "off",
+      "context": "4k",
+      "prompt_tokens": null,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "chat",
+      "thinking": "off",
+      "context": "4k",
+      "prompt_tokens": null,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "serve",
+      "thinking": "off",
+      "context": "4k",
+      "prompt_tokens": null,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "code",
+      "thinking": "off",
+      "context": "4k",
+      "prompt_tokens": null,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "run",
+      "thinking": "on",
+      "context": "4k",
+      "prompt_tokens": null,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "chat",
+      "thinking": "on",
+      "context": "4k",
+      "prompt_tokens": null,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "serve",
+      "thinking": "on",
+      "context": "4k",
+      "prompt_tokens": null,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "code",
+      "thinking": "on",
+      "context": "4k",
+      "prompt_tokens": null,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "run",
+      "thinking": "off",
+      "context": "8k",
+      "prompt_tokens": null,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "chat",
+      "thinking": "off",
+      "context": "8k",
+      "prompt_tokens": null,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "serve",
+      "thinking": "off",
+      "context": "8k",
+      "prompt_tokens": null,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "code",
+      "thinking": "off",
+      "context": "8k",
+      "prompt_tokens": null,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "run",
+      "thinking": "on",
+      "context": "8k",
+      "prompt_tokens": null,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "chat",
+      "thinking": "on",
+      "context": "8k",
+      "prompt_tokens": null,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "serve",
+      "thinking": "on",
+      "context": "8k",
+      "prompt_tokens": null,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "code",
+      "thinking": "on",
+      "context": "8k",
+      "prompt_tokens": null,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "run",
+      "thinking": "off",
+      "context": "20k",
+      "prompt_tokens": null,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "chat",
+      "thinking": "off",
+      "context": "20k",
+      "prompt_tokens": null,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "serve",
+      "thinking": "off",
+      "context": "20k",
+      "prompt_tokens": null,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "code",
+      "thinking": "off",
+      "context": "20k",
+      "prompt_tokens": null,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "run",
+      "thinking": "on",
+      "context": "20k",
+      "prompt_tokens": null,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "chat",
+      "thinking": "on",
+      "context": "20k",
+      "prompt_tokens": null,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "serve",
+      "thinking": "on",
+      "context": "20k",
+      "prompt_tokens": null,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "code",
+      "thinking": "on",
+      "context": "20k",
+      "prompt_tokens": null,
+      "max_tokens": 1024,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "verb": "run",
+      "thinking": "off",
+      "context": "60k",
+      "prompt_tokens": null,
+      "max_tokens": 64,
+      "think_closed": null,
+      "answer_chars": 0,
+      "ttft_ms": null,
+      "required_bytes": null,
+      "available_bytes": null,
+      "verdict": "not_measured",
+      "backend": null,
+      "fallback": null,
+      "rc": null,
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
+    },
+    {
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
       "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
       "verb": "chat",
@@ -4403,7 +4746,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
@@ -4422,7 +4765,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
@@ -4441,7 +4784,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
@@ -4460,7 +4803,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
@@ -4479,7 +4822,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
@@ -4498,7 +4841,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
@@ -4517,7 +4860,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
@@ -4536,7 +4879,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
@@ -4555,7 +4898,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
@@ -4574,7 +4917,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
@@ -4593,7 +4936,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
@@ -4612,7 +4955,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
@@ -4631,7 +4974,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
@@ -4650,7 +4993,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
@@ -4669,7 +5012,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4688,7 +5031,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4707,7 +5050,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4726,7 +5069,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4745,7 +5088,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4764,7 +5107,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4783,7 +5126,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4802,7 +5145,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4821,7 +5164,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4840,7 +5183,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4859,7 +5202,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4878,7 +5221,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4897,7 +5240,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4916,7 +5259,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4935,7 +5278,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4954,7 +5297,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4973,7 +5316,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -4992,7 +5335,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5011,7 +5354,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5030,7 +5373,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5049,7 +5392,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5068,7 +5411,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5087,7 +5430,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5106,7 +5449,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5125,7 +5468,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5144,7 +5487,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5163,7 +5506,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5182,7 +5525,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5201,7 +5544,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5220,7 +5563,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5239,7 +5582,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5258,7 +5601,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5277,7 +5620,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5296,7 +5639,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5315,7 +5658,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5334,7 +5677,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5353,7 +5696,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5372,7 +5715,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5391,7 +5734,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5410,7 +5753,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "a369165c8ec45a92d55cbad98b5377e2c32ca8dfc824c899d9d05b33b6b53e54",
@@ -5429,767 +5772,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "run",
-      "thinking": "off",
-      "context": "4k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "chat",
-      "thinking": "off",
-      "context": "4k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "serve",
-      "thinking": "off",
-      "context": "4k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "code",
-      "thinking": "off",
-      "context": "4k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "run",
-      "thinking": "on",
-      "context": "4k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "chat",
-      "thinking": "on",
-      "context": "4k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "serve",
-      "thinking": "on",
-      "context": "4k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "code",
-      "thinking": "on",
-      "context": "4k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "run",
-      "thinking": "off",
-      "context": "8k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "chat",
-      "thinking": "off",
-      "context": "8k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "serve",
-      "thinking": "off",
-      "context": "8k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "code",
-      "thinking": "off",
-      "context": "8k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "run",
-      "thinking": "on",
-      "context": "8k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "chat",
-      "thinking": "on",
-      "context": "8k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "serve",
-      "thinking": "on",
-      "context": "8k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "code",
-      "thinking": "on",
-      "context": "8k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "run",
-      "thinking": "off",
-      "context": "20k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "chat",
-      "thinking": "off",
-      "context": "20k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "serve",
-      "thinking": "off",
-      "context": "20k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "code",
-      "thinking": "off",
-      "context": "20k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "run",
-      "thinking": "on",
-      "context": "20k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "chat",
-      "thinking": "on",
-      "context": "20k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "serve",
-      "thinking": "on",
-      "context": "20k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "code",
-      "thinking": "on",
-      "context": "20k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "run",
-      "thinking": "off",
-      "context": "60k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "chat",
-      "thinking": "off",
-      "context": "60k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "serve",
-      "thinking": "off",
-      "context": "60k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "code",
-      "thinking": "off",
-      "context": "60k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "run",
-      "thinking": "on",
-      "context": "60k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "chat",
-      "thinking": "on",
-      "context": "60k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "serve",
-      "thinking": "on",
-      "context": "60k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "code",
-      "thinking": "on",
-      "context": "60k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "run",
-      "thinking": "off",
-      "context": "consumer-max",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "chat",
-      "thinking": "off",
-      "context": "consumer-max",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "serve",
-      "thinking": "off",
-      "context": "consumer-max",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "code",
-      "thinking": "off",
-      "context": "consumer-max",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "run",
-      "thinking": "on",
-      "context": "consumer-max",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "chat",
-      "thinking": "on",
-      "context": "consumer-max",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "serve",
-      "thinking": "on",
-      "context": "consumer-max",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
-      "file": "Qwen3.5-27B-Q4_K_M.gguf",
-      "verb": "code",
-      "thinking": "on",
-      "context": "consumer-max",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6208,7 +5791,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6227,7 +5810,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6246,7 +5829,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6265,7 +5848,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6284,7 +5867,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6303,7 +5886,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6322,7 +5905,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6341,7 +5924,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6360,7 +5943,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6379,7 +5962,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6398,7 +5981,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6417,7 +6000,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6436,7 +6019,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6455,7 +6038,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6474,7 +6057,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6493,7 +6076,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6512,7 +6095,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6531,7 +6114,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6550,7 +6133,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6569,7 +6152,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6588,7 +6171,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6607,7 +6190,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6626,7 +6209,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6645,7 +6228,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6664,7 +6247,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6683,7 +6266,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6702,7 +6285,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6721,7 +6304,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6740,7 +6323,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6759,7 +6342,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6778,7 +6361,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6797,7 +6380,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6816,7 +6399,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6835,7 +6418,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6854,7 +6437,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6873,7 +6456,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6892,7 +6475,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6911,7 +6494,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6930,7 +6513,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -6949,463 +6532,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "run",
-      "thinking": "off",
-      "context": "4k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "chat",
-      "thinking": "off",
-      "context": "4k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "serve",
-      "thinking": "off",
-      "context": "4k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "code",
-      "thinking": "off",
-      "context": "4k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "run",
-      "thinking": "on",
-      "context": "4k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "chat",
-      "thinking": "on",
-      "context": "4k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "serve",
-      "thinking": "on",
-      "context": "4k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "code",
-      "thinking": "on",
-      "context": "4k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "run",
-      "thinking": "off",
-      "context": "8k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "chat",
-      "thinking": "off",
-      "context": "8k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "serve",
-      "thinking": "off",
-      "context": "8k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "code",
-      "thinking": "off",
-      "context": "8k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "run",
-      "thinking": "on",
-      "context": "8k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "chat",
-      "thinking": "on",
-      "context": "8k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "serve",
-      "thinking": "on",
-      "context": "8k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "code",
-      "thinking": "on",
-      "context": "8k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "run",
-      "thinking": "off",
-      "context": "20k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "chat",
-      "thinking": "off",
-      "context": "20k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "serve",
-      "thinking": "off",
-      "context": "20k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "code",
-      "thinking": "off",
-      "context": "20k",
-      "prompt_tokens": null,
-      "max_tokens": 64,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "run",
-      "thinking": "on",
-      "context": "20k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "chat",
-      "thinking": "on",
-      "context": "20k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "serve",
-      "thinking": "on",
-      "context": "20k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
-    },
-    {
-      "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
-      "file": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
-      "verb": "code",
-      "thinking": "on",
-      "context": "20k",
-      "prompt_tokens": null,
-      "max_tokens": 1024,
-      "think_closed": null,
-      "answer_chars": 0,
-      "ttft_ms": null,
-      "required_bytes": null,
-      "available_bytes": null,
-      "verdict": "not_measured",
-      "backend": null,
-      "fallback": null,
-      "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7424,7 +6551,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7443,7 +6570,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7462,7 +6589,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7481,7 +6608,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7500,7 +6627,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7519,7 +6646,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7538,7 +6665,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7557,7 +6684,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7576,7 +6703,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7595,7 +6722,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7614,7 +6741,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7633,7 +6760,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7652,7 +6779,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7671,7 +6798,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7690,7 +6817,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7709,7 +6836,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7728,7 +6855,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7747,7 +6874,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7766,7 +6893,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7785,7 +6912,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7804,7 +6931,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7823,7 +6950,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7842,7 +6969,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7861,7 +6988,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7880,7 +7007,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7899,7 +7026,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7918,7 +7045,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7937,7 +7064,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7956,7 +7083,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7975,7 +7102,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -7994,7 +7121,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -8013,7 +7140,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -8032,7 +7159,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -8051,7 +7178,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -8070,7 +7197,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -8089,7 +7216,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -8108,7 +7235,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -8127,7 +7254,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -8146,7 +7273,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -8165,7 +7292,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8184,7 +7311,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8203,7 +7330,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8222,7 +7349,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8241,7 +7368,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8260,7 +7387,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8279,7 +7406,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8298,7 +7425,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8317,7 +7444,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8336,7 +7463,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8355,7 +7482,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8374,7 +7501,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8393,7 +7520,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8412,7 +7539,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8431,7 +7558,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8450,7 +7577,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8469,7 +7596,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8488,7 +7615,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8507,7 +7634,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8526,7 +7653,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8545,7 +7672,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8564,7 +7691,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8583,7 +7710,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8602,7 +7729,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8621,7 +7748,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8640,7 +7767,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8659,7 +7786,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8678,7 +7805,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8697,7 +7824,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8716,7 +7843,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8735,7 +7862,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8754,7 +7881,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8773,7 +7900,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8792,7 +7919,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8811,7 +7938,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8830,7 +7957,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8849,7 +7976,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8868,7 +7995,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8887,7 +8014,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8906,7 +8033,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
@@ -8925,7 +8052,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -8944,7 +8071,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -8963,7 +8090,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -8982,7 +8109,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9001,7 +8128,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9020,7 +8147,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9039,7 +8166,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9058,7 +8185,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9077,7 +8204,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9096,7 +8223,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9115,7 +8242,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9134,7 +8261,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9153,7 +8280,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9172,7 +8299,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9191,7 +8318,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9210,7 +8337,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9229,7 +8356,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9248,7 +8375,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9267,7 +8394,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9286,7 +8413,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9305,7 +8432,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9324,7 +8451,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9343,7 +8470,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9362,7 +8489,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9381,7 +8508,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9400,7 +8527,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9419,7 +8546,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9438,7 +8565,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9457,7 +8584,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9476,7 +8603,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9495,7 +8622,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9514,7 +8641,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9533,7 +8660,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9552,7 +8679,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9571,7 +8698,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9590,7 +8717,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9609,7 +8736,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9628,7 +8755,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9647,7 +8774,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9666,7 +8793,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -9685,7 +8812,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     }
   ]
 }

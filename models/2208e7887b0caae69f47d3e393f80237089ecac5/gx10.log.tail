@@ -3,7 +3,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -22,7 +22,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -41,7 +41,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -60,7 +60,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -79,7 +79,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -98,7 +98,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -117,7 +117,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -136,7 +136,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -155,7 +155,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -174,7 +174,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     },
     {
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -193,7 +193,7 @@
       "backend": null,
       "fallback": null,
       "rc": null,
-      "reason": "admission: 1 live runner job(s) on this host (max 0)"
+      "reason": "admission: 2 live runner job(s) on this host (max 0)"
     }
   ]
 }
