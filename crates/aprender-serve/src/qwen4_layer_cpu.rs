@@ -272,7 +272,7 @@ fn validate_gdn(d: &GdnDims, w: &GdnWeights<'_>, h: usize, conv: &[f32]) -> OpRe
     ensure("conv state", conv.len(), rows * (d.conv_kernel - 1))
 }
 
-fn gdn_step(
+pub(crate) fn gdn_step(
     cfg: &LayerConfig,
     w: &GdnWeights<'_>,
     conv: &mut [f32],
