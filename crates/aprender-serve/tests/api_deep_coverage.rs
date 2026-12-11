@@ -584,6 +584,8 @@ fn test_completion_request_with_stop_sequences() {
         temperature: Some(0.7),
         top_p: Some(0.9),
         stop: Some(vec!["\n".to_string(), "END".to_string()]),
+        echo: false,
+        logprobs: None,
     };
     let json = serde_json::to_string(&request).expect("serialize");
     assert!(json.contains("stop"));

@@ -660,9 +660,9 @@ fn run_session_completion_logprobs<F: crate::session::ArchForward>(
     top_n: usize,
     echo: bool,
 ) -> crate::error::Result<(Vec<u32>, serde_json::Value)> {
-    let mut entries: Vec<(u32, Option<crate::gguf::logprobs::StepLogprobs>)> = Vec::new();
+    let mut entries: Vec<(u32, Option<crate::gguf::logprobs::StepLogprobs>)> =
+        if echo { prompt_ids.iter().map(|&id| (id, None)).collect() } else { Vec::new() };
     if echo && !prompt_ids.is_empty() {
-        entries.extend(prompt_ids.iter().map(|&id| (id, None)));
         let last_needed = prompt_ids.len().saturating_sub(2);
         session.score(prompt_ids, &mut |pos, logits| {
             if let Some(&next_tok) = prompt_ids.get(pos + 1) {
@@ -676,11 +676,8 @@ fn run_session_completion_logprobs<F: crate::session::ArchForward>(
         let ids = tokens[prompt_ids.len()..].to_vec();
         entries.extend(ids.iter().copied().zip(steps.into_iter().map(Some)));
         ids
-    } else {
-        Vec::new()
-    };
-    let (mut tokens, mut token_logprobs, mut top_logprobs, mut text_offset, mut offset) =
-        (Vec::with_capacity(entries.len()), Vec::with_capacity(entries.len()), Vec::with_capacity(entries.len()), Vec::with_capacity(entries.len()), 0usize);
+    } else { Vec::new() };
+    let (mut tokens, mut token_logprobs, mut top_logprobs, mut text_offset, mut offset) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0usize);
     for (id, step) in &entries {
         let (tok, _) = crate::api::chat_logprobs::token_text(tokenizer, *id);
         text_offset.push(offset);
