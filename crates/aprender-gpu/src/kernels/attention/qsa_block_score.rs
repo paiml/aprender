@@ -59,10 +59,15 @@ impl QsaBlockScoreKernel {
     /// Create the kernel for `seq_len` tokens of width `head_dim`, `block_size` per block.
     ///
     /// # Panics
-    /// If `block_size` is zero: the block count divides by it.
+    /// If `block_size` or `head_dim` is zero, or if `head_dim * 4` overflows `u32`.
     #[must_use]
     pub const fn new(seq_len: u32, head_dim: u32, block_size: u32) -> Self {
         assert!(block_size >= 1, "block_size must be >= 1");
+        assert!(head_dim >= 1, "head_dim must be >= 1");
+        assert!(
+            head_dim.checked_mul(4).is_some(),
+            "head_dim row bytes overflow u32"
+        );
         Self {
             seq_len,
             head_dim,
@@ -76,12 +81,14 @@ impl QsaBlockScoreKernel {
         self.seq_len.div_ceil(self.block_size)
     }
 
-    /// Launch grid: `(ceil(num_blocks / 16), ceil(seq_len / 16), 1)`.
+    /// Launch grid: `(ceil(num_blocks / 16).max(1), ceil(seq_len / 16).max(1), 1)`.
     #[must_use]
     pub const fn grid(&self) -> (u32, u32, u32) {
+        let gx = self.num_blocks().div_ceil(TILE);
+        let gy = self.seq_len.div_ceil(TILE);
         (
-            self.num_blocks().div_ceil(TILE),
-            self.seq_len.div_ceil(TILE),
+            if gx == 0 { 1 } else { gx },
+            if gy == 0 { 1 } else { gy },
             1,
         )
     }
@@ -120,11 +127,12 @@ fn emit_score_addr(
     t: VirtualReg,
     b: VirtualReg,
     n_blocks: VirtualReg,
-    four: VirtualReg,
 ) -> VirtualReg {
-    // t * n_blocks + b, then scaled to bytes.
-    let idx = ctx.mad_lo_u32(t, n_blocks, b);
-    let off = ctx.mul_wide_u32_reg(idx, four);
+    // (t * n_blocks + b) * 4 in 64-bit arithmetic so t * n_blocks >= 2^32 never wraps.
+    let row = ctx.mul_wide_u32_reg(t, n_blocks);
+    let b64 = ctx.cvt_u64_u32(b);
+    let idx = ctx.add_u64(row, b64);
+    let off = ctx.mul_u64(idx, 4);
     ctx.add_u64(scores_ptr, off)
 }
 
@@ -179,7 +187,7 @@ fn emit_cell(ctx: &mut KernelBuilder<'_>, r: &CellRegs, out: &CellOut) {
     let block_size = out.block_size;
     // b * block_size: first key of this block.
     let j_start = ctx.mul_lo_u32(r.b, block_size);
-    let store_addr = emit_score_addr(ctx, out.scores_ptr, r.t, r.b, out.n_blocks, r.four);
+    let store_addr = emit_score_addr(ctx, out.scores_ptr, r.t, r.b, out.n_blocks);
 
     // Strictly future block: j_start > t, i.e. t < j_start.
     let future = ctx.setp_lt_u32(r.t, j_start);
@@ -225,6 +233,8 @@ fn emit_qsa_body(ctx: &mut KernelBuilder<'_>) {
     let k_ptr = ctx.load_param_u64("k_ptr");
     let scores_ptr = ctx.load_param_u64("scores_ptr");
     let head_dim = ctx.load_param_u32("head_dim");
+    let head_zero = ctx.setp_lt_u32_imm(head_dim, 1);
+    ctx.branch_if(head_zero, "qsa_exit");
     let block_size = ctx.load_param_u32("block_size");
     let inv_sqrt_d = ctx.load_param_f32("inv_sqrt_d");
 
@@ -318,6 +328,26 @@ mod ptx_tests {
     #[should_panic(expected = "block_size must be >= 1")]
     fn qsa_block_score_zero_block_size_is_refused() {
         let _ = QsaBlockScoreKernel::new(17, 8, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "head_dim must be >= 1")]
+    fn qsa_block_score_zero_head_dim_is_refused() {
+        let _ = QsaBlockScoreKernel::new(17, 0, 4);
+    }
+
+    #[test]
+    fn qsa_block_score_zero_seq_len_grid_is_nonzero() {
+        let g = QsaBlockScoreKernel::new(0, 128, 4).grid();
+        assert!(g.0 >= 1 && g.1 >= 1 && g.2 >= 1, "zero grid: {g:?}");
+    }
+
+    #[test]
+    fn qsa_block_score_ptx_uses_wide_score_offset() {
+        let ptx = QsaBlockScoreKernel::new(65537, 64, 1).emit_ptx();
+        assert_eq!(ptx.matches("mad.lo.u32").count(), 2, "{ptx}");
+        assert!(ptx.contains("cvt.u64.u32"), "{ptx}");
+        assert!(ptx.contains("mul.lo.u64"), "{ptx}");
     }
 }
 

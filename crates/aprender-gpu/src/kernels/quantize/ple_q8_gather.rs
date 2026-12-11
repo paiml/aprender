@@ -28,15 +28,21 @@ pub struct PleQ8GatherDequantKernel {
 
 impl PleQ8GatherDequantKernel {
     /// Create the kernel for `num_rows` gathered rows of width `k`.
+    ///
+    /// # Panics
+    /// If `k` is zero.
     #[must_use]
     pub const fn new(k: u32, num_rows: u32) -> Self {
+        assert!(k >= 1, "k must be >= 1");
         Self { k, num_rows }
     }
 
     /// Launch grid: one CTA row per gathered row, one CTA column per Q8_0 block.
     #[must_use]
     pub const fn grid(&self) -> (u32, u32, u32) {
-        (self.num_rows, self.k.div_ceil(Q8_0_BLOCK_SIZE), 1)
+        let gx = if self.num_rows == 0 { 1 } else { self.num_rows };
+        let gy = self.k.div_ceil(Q8_0_BLOCK_SIZE);
+        (gx, if gy == 0 { 1 } else { gy }, 1)
     }
 
     /// Launch block: one warp per Q8_0 block.
@@ -80,10 +86,11 @@ impl Kernel for PleQ8GatherDequantKernel {
                 let vocab_rows = ctx.load_param_u32("vocab_rows");
                 let scale = ctx.load_param_f32("scale");
 
-                // Destination element address: out + (out_row * K + col) * 4.
-                let out_row_k = ctx.mul_u32_reg(out_row, k_dim);
-                let out_idx = ctx.add_u32_reg(out_row_k, col);
-                let out_off = ctx.mul_wide_u32(out_idx, 4);
+                // Destination element address: out + (out_row * K + col) * 4 in 64-bit arithmetic.
+                let out_row_k = ctx.mul_wide_u32_reg(out_row, k_dim);
+                let col64 = ctx.cvt_u64_u32(col);
+                let out_idx = ctx.add_u64(out_row_k, col64);
+                let out_off = ctx.mul_u64(out_idx, 4);
                 let out_addr = ctx.add_u64(out_ptr, out_off);
 
                 // src_row = row_ids[out_row].
@@ -96,8 +103,11 @@ impl Kernel for PleQ8GatherDequantKernel {
                 ctx.branch_if_not(in_range, "oob");
 
                 // Block index = src_row * blocks_per_row + blk, in 64-bit arithmetic.
-                let k_round = ctx.add_u32(k_dim, Q8_0_BLOCK_SIZE - 1);
-                let blocks_per_row = ctx.div_u32(k_round, Q8_0_BLOCK_SIZE);
+                // `past_k` guarantees `k_dim >= 1`, so `(k_dim - 1) / 32 + 1` never wraps u32.
+                let one = ctx.mov_u32_imm(1);
+                let k_minus_1 = ctx.sub_u32_reg(k_dim, one);
+                let blocks_minus_1 = ctx.div_u32(k_minus_1, Q8_0_BLOCK_SIZE);
+                let blocks_per_row = ctx.add_u32(blocks_minus_1, 1);
                 let row_blocks = ctx.mul_wide_u32_reg(src_row, blocks_per_row);
                 let blk64 = ctx.cvt_u64_u32(blk);
                 let blk_index = ctx.add_u64(row_blocks, blk64);
@@ -160,6 +170,26 @@ mod ptx_tests {
         assert_eq!(PleQ8GatherDequantKernel::new(128, 16).grid(), (16, 4, 1));
         assert_eq!(PleQ8GatherDequantKernel::new(2048, 32).grid(), (32, 64, 1));
         assert_eq!(PleQ8GatherDequantKernel::new(2048, 32).block(), (32, 1, 1));
+    }
+
+    #[test]
+    #[should_panic(expected = "k must be >= 1")]
+    fn ple_q8_gather_zero_k_is_refused() {
+        let _ = PleQ8GatherDequantKernel::new(0, 16);
+    }
+
+    #[test]
+    fn ple_q8_gather_zero_num_rows_grid_is_nonzero() {
+        let g = PleQ8GatherDequantKernel::new(128, 0).grid();
+        assert!(g.0 >= 1 && g.1 >= 1 && g.2 >= 1, "zero grid: {g:?}");
+    }
+
+    #[test]
+    fn ple_q8_gather_ptx_uses_wide_out_addr_and_nonwrapping_k_round() {
+        let ptx = PleQ8GatherDequantKernel::new(128, 16).emit_ptx();
+        assert_eq!(ptx.matches("mul.lo.u64").count(), 2, "{ptx}");
+        assert_eq!(ptx.matches("mul.lo.u32").count(), 1, "{ptx}");
+        assert!(ptx.contains("sub.u32"), "{ptx}");
     }
 }
 
