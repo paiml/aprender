@@ -662,8 +662,9 @@ mod tests {
 
     #[test]
     fn dirty_ple_conv_history_is_not_cold_clean() {
-        // Feeding the EOS id keeps the n-gram context at its fresh value, so the
-        // only thing that differs is the PLE conv history written by step().
+        // EOS is token 0 here (ngram_cfg().eos_token_id). Feeding EOS into an
+        // all-EOS context leaves the n-gram context unchanged, so the only thing
+        // that differs after step() is the PLE conv history. Asserted below.
         let mut st = Qwen4RequestState::new(qwen4_shape()).expect("valid shape");
         assert!(st.is_cold_clean());
         let cfg = ngram_cfg();
@@ -692,6 +693,17 @@ mod tests {
             .expect("qwen4 shape carries PLE")
             .step(&params, &hidden, &[0])
             .expect("step accepts synthetic params");
+        // Isolation: the n-gram must still be fresh, so only the conv history can
+        // make the state dirty. Without this, the assertion below could pass via
+        // the n-gram check alone.
+        assert!(
+            st.ngram_is_fresh(),
+            "feeding EOS must leave the n-gram context fresh"
+        );
+        assert!(
+            !st.ple.as_ref().expect("qwen4 shape carries PLE").is_cold(),
+            "step must write the conv history"
+        );
         assert!(!st.is_cold_clean(), "dirty conv history must not read cold");
     }
 
