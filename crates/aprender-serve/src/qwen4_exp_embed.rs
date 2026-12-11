@@ -854,6 +854,33 @@ mod tests {
     }
 
     #[test]
+    fn ple_state_from_other_ngram_size_is_refused() {
+        // kernel 1 has an empty history, so only the stored layout tells ngram sizes apart (#8502).
+        let v = ple_vecs();
+        for (from, to) in [(2usize, 3usize), (3, 2)] {
+            let (c1, c2) = (cfg(from, 1, 8), cfg(to, 1, 8));
+            let p1 = PleParams {
+                kernel: 1,
+                conv_w: &v.conv[..2],
+                ..ple_params(&c1, &v)
+            };
+            let p2 = PleParams {
+                kernel: 1,
+                conv_w: &v.conv[..2],
+                ..ple_params(&c2, &v)
+            };
+            let mut st = PleState::new(&p1).unwrap();
+            assert!(
+                matches!(
+                    st.step(&p2, &[0.0; 2], &[1]),
+                    Err(NgramError::Config { field: "conv", .. })
+                ),
+                "ngram {from}->{to} accepted"
+            );
+        }
+    }
+
+    #[test]
     fn conv_history_cap_is_exact() {
         // ch = 2, ngram 2: history = 4 * (kernel - 1) against MAX_CONV_HISTORY (#8502).
         let c = cfg(2, 1, 8);
