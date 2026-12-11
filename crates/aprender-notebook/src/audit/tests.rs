@@ -767,6 +767,27 @@ versions = ">=4.2, <4.3"
         text.contains("external render: blender-render 4.2.3 (allow_listed=true, recorded=true)")
     );
     assert!(text.ends_with("exit 0 (pass)\n"));
+
+    // Malformed allowlisted external steps (duplicate output id, negative bound) still fail comply.
+    let mut dup = nb.clone();
+    dup.steps[1].outputs.push(nb.steps[1].outputs[0].clone());
+    let mut neg = nb;
+    neg.steps[1].outputs[0].bound = Some(crate::schema::Bound {
+        name: "err".into(),
+        value: -1.0,
+    });
+    let empty = BTreeMap::new();
+    for bad in [dup, neg] {
+        let r = comply(
+            &bad,
+            ctx,
+            cw.lines(),
+            VerifyOutcome::Report(&vr),
+            &cfg,
+            &empty,
+        );
+        assert!(!r.is_ok() && r.failures.iter().any(|f| f.part == "shapes"));
+    }
 }
 
 #[test]

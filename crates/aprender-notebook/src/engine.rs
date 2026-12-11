@@ -1005,13 +1005,16 @@ impl Engine<'_> {
         let same_class = entry.get("execution_class") == Some(&self.env.execution_class.to_value());
         let bytes =
             class == Some(CompareClass::Bytes) || (same_class && manifest.bytes_within_class);
+        if bytes {
+            return AppliedRule::Bytes;
+        }
         match output_bound(step, manifest, output) {
-            Some(b) if !bytes => AppliedRule::Bound {
+            Some(b) => AppliedRule::Bound {
                 name: b.name,
                 value: b.value,
                 measured: None,
             },
-            _ => AppliedRule::Bytes,
+            None => AppliedRule::Bytes,
         }
     }
 
@@ -1364,13 +1367,33 @@ fn compare_rule(manifest: &PrimitiveManifest) -> Map<String, Value> {
         .collect()
 }
 
-/// The step's bound for `output`, else the manifest's default.
+fn metric_bound(metric: &Value) -> Option<Bound> {
+    let obj = metric.as_object()?;
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    let value = obj
+        .get("bound")
+        .or_else(|| obj.get("value"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0)?;
+    Some(Bound {
+        name: name.to_string(),
+        value,
+    })
+}
+
+/// The step's bound (or metric bound) for `output`, else the manifest's default.
 fn output_bound(step: &Step, manifest: &PrimitiveManifest, output: &str) -> Option<Bound> {
-    step.outputs
-        .iter()
-        .find(|o| o.id == output)
-        .and_then(|o| o.bound.clone())
-        .or_else(|| manifest.outputs.get(output)?.default_bound.clone())
+    let spec = manifest.outputs.get(output)?;
+    let step_out = step.outputs.iter().find(|o| o.id == output);
+    let explicit = match (spec.compare, step_out) {
+        (CompareClass::Bytes, _) | (_, None) => None,
+        (CompareClass::Float, Some(o)) => o.bound.clone(),
+        (CompareClass::Metric, Some(o)) => o.metric.as_ref().and_then(metric_bound),
+    };
+    explicit.or_else(|| spec.default_bound.clone())
 }
 
 fn with_measured(rule: AppliedRule, measured: f64) -> AppliedRule {
