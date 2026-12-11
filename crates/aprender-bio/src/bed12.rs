@@ -198,7 +198,8 @@ mod tests {
     }
 
     /// UCSC tools write `0` and `0` for "no thick region", and `chromStart` may be
-    /// above 0. That is accepted and round-trips; a half-zero range is still refused.
+    /// above 0. That is accepted and round-trips. A `0`/`5000` range is still refused
+    /// when `chromStart > 0` (with `chromStart` 0 it is already valid).
     #[test]
     fn accepts_zero_thick_range_as_no_thick_region() {
         let text = with_tail("0\t0\t0\t1\t4000\t0");
@@ -211,7 +212,7 @@ mod tests {
         let half = parse(&with_tail("0\t5000\t0\t1\t4000\t0"));
         assert!(
             half.is_err(),
-            "thick_start 0 with thick_end 5000 must stay refused"
+            "thick 0/5000 with chromStart > 0 must stay refused"
         );
     }
 
