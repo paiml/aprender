@@ -2,7 +2,8 @@
 //! (`BIO-TBI-002`).
 //!
 //! Lines starting with `#` are skipped; every other line must be a record, so a blank
-//! line or a BED `track` line is refused. CRLF (`\r\n`) line endings are accepted.
+//! line or a BED `track` line is refused. In GFF, a `##FASTA` directive ends feature
+//! records before embedded sequences. CRLF (`\r\n`) line endings are accepted.
 //! Only the columns the index needs are checked.
 //! A VCF record covers its REF allele, and on to INFO `END` when that is further; no
 //! other INFO field is read. A BED record of no bases is indexed as one base. Names are
@@ -129,6 +130,53 @@ impl fmt::Display for TbiBuildError {
 
 impl std::error::Error for TbiBuildError {}
 
+fn strip_line_ending(raw: &[u8]) -> &[u8] {
+    raw.strip_suffix(b"\r\n")
+        .or_else(|| raw.strip_suffix(b"\n"))
+        .unwrap_or(raw)
+}
+
+#[derive(Default)]
+struct IndexAcc {
+    names: Vec<String>,
+    refs: Vec<RefIndex>,
+    seen: BTreeSet<String>,
+    previous: u64,
+}
+
+impl IndexAcc {
+    fn push(
+        &mut self,
+        line: usize,
+        name: &str,
+        beg: u64,
+        end: u64,
+        chunk: Chunk,
+    ) -> Result<(), TbiBuildError> {
+        if self.names.last().map(String::as_str) != Some(name) {
+            if !self.seen.insert(name.to_owned()) {
+                return Err(TbiBuildError::Unsorted { line });
+            }
+            self.names.push(name.to_owned());
+            self.refs.push(RefIndex::default());
+            self.previous = 0;
+        }
+        if beg < self.previous {
+            return Err(TbiBuildError::Unsorted { line });
+        }
+        self.previous = beg;
+        let end = u32::try_from(end).unwrap_or(u32::MAX);
+        let bin = u32::try_from(beg)
+            .ok()
+            .and_then(|beg| reg2bin(beg, end))
+            .ok_or(TbiBuildError::BeyondLimit { line })?;
+        if let Some(index) = self.refs.last_mut() {
+            add_read(index, bin, chunk, end, true);
+        }
+        Ok(())
+    }
+}
+
 /// Builds the TBI index of a bgzipped text file, grouped by name and sorted by start.
 ///
 /// # Errors
@@ -143,54 +191,36 @@ pub fn build_tbi(bytes: &[u8], format: TextFormat) -> Result<Tbi, TbiBuildError>
         _ => TbiBuildError::Bgzf(e),
     })?;
     let offsets = Offsets::new(&blocks);
-    let (mut names, mut refs) = (Vec::new(), Vec::<RefIndex>::new());
-    let mut seen = BTreeSet::new();
-    let (mut at, mut previous) = (0, 0);
+    let mut acc = IndexAcc::default();
+    let mut at = 0;
     for (line, raw) in (1..).zip(text.split_inclusive(|&b| b == b'\n')) {
         let start = at;
         at += raw.len();
+        let trimmed = strip_line_ending(raw);
+        if format == TextFormat::Gff && trimmed == b"##FASTA" {
+            break;
+        }
         if raw.starts_with(b"#") {
             continue;
         }
-        let trimmed = raw
-            .strip_suffix(b"\r\n")
-            .or_else(|| raw.strip_suffix(b"\n"))
-            .unwrap_or(raw);
         let placed = std::str::from_utf8(trimmed).map_err(|_| "it is not UTF-8");
         let (name, beg, end) = placed
             .and_then(|record| format.place(record))
             .map_err(|problem| TbiBuildError::Malformed { line, problem })?;
-        if names.last().map(String::as_str) != Some(name) {
-            if !seen.insert(name.to_owned()) {
-                return Err(TbiBuildError::Unsorted { line });
-            }
-            names.push(name.to_owned());
-            refs.push(RefIndex::default());
-            previous = 0;
-        }
-        if beg < previous {
-            return Err(TbiBuildError::Unsorted { line });
-        }
-        previous = beg;
-        let end = u32::try_from(end).unwrap_or(u32::MAX);
-        let bin = u32::try_from(beg).ok().and_then(|beg| reg2bin(beg, end));
-        let bin = bin.ok_or(TbiBuildError::BeyondLimit { line })?;
         let chunk = Chunk {
             begin: offsets.at(start),
             end: offsets.at(at),
         };
-        if let Some(index) = refs.last_mut() {
-            add_read(index, bin, chunk, end, true);
-        }
+        acc.push(line, name, beg, end, chunk)?;
     }
-    let refs = refs.into_iter().map(|index| TbiRefIndex {
+    let refs = acc.refs.into_iter().map(|index| TbiRefIndex {
         bins: index.bins,
         intervals: index.intervals,
         metadata: index.metadata,
     });
     Ok(Tbi {
         header: format.header(),
-        names,
+        names: acc.names,
         refs: refs.collect(),
         n_no_coor: Some(0),
     })
