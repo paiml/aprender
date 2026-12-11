@@ -46,6 +46,9 @@ const HEADER_PROBE_BYTES: u64 = 1 << 20;
 /// table. A larger one is refused rather than read to the end of a 56 GiB shard.
 const MAX_HEADER_BYTES: u64 = 256 << 20;
 
+/// GGUF's default `general.alignment`, used when a shard's header does not set the key.
+const GGUF_DEFAULT_ALIGNMENT: u64 = 32;
+
 fn refuse(reason: impl Into<String>) -> RealizarError {
     RealizarError::UnsupportedOperation {
         operation: OP.to_string(),
@@ -532,19 +535,40 @@ fn index_tensors(
     for (shard_index, (shard_len, model)) in lens.iter().zip(models).enumerate() {
         let data_start = u64::try_from(model.tensor_data_start)
             .map_err(|_| refuse("tensor data start overflows u64"))?;
+        let alignment = tensor_alignment(model)?;
         for t in &model.tensors {
-            let loc = locate_tensor(shard_index, *shard_len, data_start, t)?;
+            let loc = locate_tensor(shard_index, *shard_len, data_start, alignment, t)?;
             map.insert(t.name.clone(), loc);
         }
     }
     Ok(map)
 }
 
-/// The location of one tensor, refusing a range that runs past the end of its shard.
+/// The alignment every tensor's data offset must honour: the shard's `general.alignment`
+/// when the key is present, [`GGUF_DEFAULT_ALIGNMENT`] when it is absent. A present value
+/// that is not an unsigned integer, or not a power of two (0 included), is refused rather
+/// than replaced by the default.
+fn tensor_alignment(model: &GGUFModel) -> Result<u64> {
+    let Some(value) = model.metadata.get("general.alignment") else {
+        return Ok(GGUF_DEFAULT_ALIGNMENT);
+    };
+    let alignment = metadata_u64(value)
+        .ok_or_else(|| refuse("general.alignment is present but is not an unsigned integer"))?;
+    if !alignment.is_power_of_two() {
+        return Err(refuse(format!(
+            "general.alignment {alignment} is not a power of two"
+        )));
+    }
+    Ok(alignment)
+}
+
+/// The location of one tensor, refusing a range that runs past the end of its shard, or a
+/// data offset that is not a multiple of the shard's `alignment`.
 fn locate_tensor(
     shard_index: usize,
     shard_len: u64,
     data_start: u64,
+    alignment: u64,
     t: &TensorInfo,
 ) -> Result<SplitTensorLocation> {
     let byte_len =
@@ -552,6 +576,12 @@ fn locate_tensor(
     let file_offset = data_start
         .checked_add(t.offset)
         .ok_or_else(|| refuse(format!("tensor {} offset overflows u64", t.name)))?;
+    if t.offset % alignment != 0 {
+        return Err(refuse(format!(
+            "tensor {} has data offset {} in shard {shard_index}, which is not aligned to {alignment} bytes",
+            t.name, t.offset
+        )));
+    }
     let end = file_offset
         .checked_add(byte_len)
         .ok_or_else(|| refuse(format!("tensor {} end overflows u64", t.name)))?;
@@ -1151,6 +1181,80 @@ mod tests {
             "{err}"
         );
         assert!(err.to_string().contains("truncated payload"), "{err}");
+    }
+
+    /// `b.q8` sits at relative offset 32, which is 32-aligned but not 64-aligned. The file
+    /// declares 64, so the generic open path must refuse it by name.
+    #[test]
+    fn open_refuses_a_tensor_offset_misaligned_to_the_declared_alignment() {
+        let dir = TempDir::new("misaligned-offset");
+        let p = dir.file("m.gguf");
+        let mut kvs = split_kvs(0, 1, 2);
+        kvs.push(Kv::U32("general.alignment", 64));
+        write_gguf(
+            &p,
+            &kvs,
+            &[
+                Spec {
+                    name: "a.f32",
+                    qtype: 0,
+                    dims: vec![4],
+                    data: pattern(1, 16),
+                },
+                Spec {
+                    name: "b.q8",
+                    qtype: 8,
+                    dims: vec![64],
+                    data: pattern(2, 68),
+                },
+            ],
+        );
+        let err = Qwen4SplitReader::open(&[p]).expect_err("offset 32 is not 64-aligned");
+        assert!(err.to_string().contains("tensor b.q8"), "{err}");
+        assert!(err.to_string().contains("not aligned to 64 bytes"), "{err}");
+    }
+
+    /// The alignment is read from the header value, the default 32 when the key is absent,
+    /// and a present value that is not a power of two (0 included) or not an unsigned
+    /// integer is refused rather than replaced. Tested on the parsed header directly: the
+    /// GGUF parser refuses these values first, so a file cannot reach this branch through open.
+    #[test]
+    fn tensor_alignment_reads_the_header_and_refuses_a_bad_value() {
+        let dir = TempDir::new("alignment-direct");
+        let p = dir.file("a.gguf");
+        write_shard(
+            &p,
+            0,
+            1,
+            1,
+            &[Spec {
+                name: "a.f32",
+                qtype: 0,
+                dims: vec![4],
+                data: pattern(1, 16),
+            }],
+        );
+        let mut model = read_shard_header(&p).expect("header").1;
+        assert_eq!(tensor_alignment(&model).expect("absent"), 32);
+        model
+            .metadata
+            .insert("general.alignment".to_string(), GGUFValue::UInt32(64));
+        assert_eq!(tensor_alignment(&model).expect("64"), 64);
+        for bad in [GGUFValue::UInt32(0), GGUFValue::UInt32(48)] {
+            model.metadata.insert("general.alignment".to_string(), bad);
+            let err = tensor_alignment(&model).expect_err("not a power of two");
+            assert!(err.to_string().contains("is not a power of two"), "{err}");
+        }
+        model.metadata.insert(
+            "general.alignment".to_string(),
+            GGUFValue::String("32".to_string()),
+        );
+        let err = tensor_alignment(&model).expect_err("string refused");
+        assert!(
+            err.to_string()
+                .contains("general.alignment is present but is not an unsigned integer"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -1767,13 +1871,13 @@ mod tests {
         let mut model = read_shard_header(&p).expect("header").1;
         let mut t = model.tensors.remove(0);
         t.offset = u64::MAX;
-        let err = locate_tensor(0, u64::MAX, 1, &t).expect_err("offset overflows");
+        let err = locate_tensor(0, u64::MAX, 1, 32, &t).expect_err("offset overflows");
         assert!(
             err.to_string().contains("t.f32 offset overflows u64"),
             "{err}"
         );
         t.offset = 0;
-        let err = locate_tensor(0, u64::MAX, u64::MAX - 8, &t).expect_err("end overflows");
+        let err = locate_tensor(0, u64::MAX, u64::MAX - 8, 32, &t).expect_err("end overflows");
         assert!(err.to_string().contains("t.f32 end overflows u64"), "{err}");
     }
 }

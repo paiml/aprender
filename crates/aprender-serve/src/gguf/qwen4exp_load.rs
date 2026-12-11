@@ -1328,7 +1328,12 @@ fn place_tensor(
             refuse("general.alignment is present but is not an unsigned integer".to_string())
         })?,
     };
-    if align == 0 || t.offset % align != 0 {
+    if !align.is_power_of_two() {
+        return Err(refuse(format!(
+            "general.alignment {align} is not a power of two"
+        )));
+    }
+    if t.offset % align != 0 {
         return Err(refuse(format!(
             "tensor {name} has data offset {} in shard {shard}, which is not aligned to \
              {align} bytes",
