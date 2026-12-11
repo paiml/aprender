@@ -90,6 +90,13 @@ impl InstructPipeline {
 
         let (avg_loss, grad_logits) =
             Self::compute_causal_lm_loss(&logits_data, &full_ids, loss_start, loss_end, vocab_size);
+        if !avg_loss.is_finite() {
+            return InstructStepResult {
+                loss: avg_loss,
+                num_response_tokens: num_loss_tokens,
+                perplexity: f32::INFINITY,
+            };
+        }
 
         // 4. Backward through autograd
         logits.set_grad(ndarray::Array1::from(grad_logits));
@@ -175,11 +182,9 @@ impl InstructPipeline {
         }
 
         // PMAT-483: Enable per-op profiling on scratch if profiler is active
-        if self.profiler.is_enabled() {
-            if let Some(ref mut scratch) = self.shared_scratch {
-                scratch.op_profiling_enabled = true;
-                scratch.op_us = [0u64; 16];
-            }
+        if let Some(scratch) = self.shared_scratch.as_mut().filter(|_| self.profiler.is_enabled()) {
+            scratch.op_profiling_enabled = true;
+            scratch.op_us = [0u64; 16];
         }
 
         // 1. GPU forward → logits stay GPU-resident in training.logits_buf (KAIZEN-064)
@@ -199,9 +204,8 @@ impl InstructPipeline {
         self.profiler.end(StepProfiler::FORWARD);
 
         // 2. Fused GPU causal cross-entropy loss + softmax backward (KAIZEN-064)
-        let targets: Vec<u32> = (0..seq_len)
-            .map(|pos| if pos + 1 < full_ids.len() { full_ids[pos + 1] } else { 0 })
-            .collect();
+        let targets: Vec<u32> =
+            (0..seq_len).map(|pos| full_ids.get(pos + 1).copied().unwrap_or(0)).collect();
 
         let scale = 1.0 / num_loss_tokens as f32;
 
@@ -232,9 +236,9 @@ impl InstructPipeline {
             Some(l) => {
                 eprintln!("[CUDA] NaN/Inf loss detected (loss={l}) — skipping backward pass");
                 return InstructStepResult {
-                    loss: 100.0,
+                    loss: l,
                     num_response_tokens: num_loss_tokens,
-                    perplexity: 1e6,
+                    perplexity: f32::INFINITY,
                 };
             }
             None => {
@@ -306,11 +310,21 @@ impl InstructPipeline {
 
         // 4. GPU backward through NF4 blocks (KAIZEN-065: GPU-resident)
         self.profiler.begin(StepProfiler::BLK_BWD);
+        self.finish_cuda_nf4_backward(seq_len);
+
+        InstructStepResult {
+            loss: avg_loss,
+            num_response_tokens: num_loss_tokens,
+            perplexity: avg_loss.exp().min(1e6),
+        }
+    }
+
+    #[cfg(feature = "cuda")]
+    fn finish_cuda_nf4_backward(&mut self, seq_len: usize) {
         if self.config.quantize_nf4 {
             self.backward_nf4_gpu_blocks_gpu_resident(seq_len);
         }
         self.profiler.end(StepProfiler::BLK_BWD);
-
         // PMAT-483: Feed per-layer timing from training state to profiler
         if let Some(ref training) = self.gpu_training {
             self.profiler.record_layer_times(
@@ -328,12 +342,6 @@ impl InstructPipeline {
                     }
                 }
             }
-        }
-
-        InstructStepResult {
-            loss: avg_loss,
-            num_response_tokens: num_loss_tokens,
-            perplexity: avg_loss.exp().min(1e6),
         }
     }
     /// CPU fallback for causal LM loss when GPU fused kernel is unavailable.
@@ -378,9 +386,9 @@ impl InstructPipeline {
 
         if !avg_loss.is_finite() {
             return InstructStepResult {
-                loss: 100.0,
+                loss: avg_loss,
                 num_response_tokens: num_loss_tokens,
-                perplexity: 1e6,
+                perplexity: f32::INFINITY,
             };
         }
 
@@ -548,7 +556,7 @@ impl InstructPipeline {
         InstructBatchResult {
             avg_loss,
             total_response_tokens,
-            perplexity: avg_loss.exp().min(1e6),
+            perplexity: if avg_loss.is_finite() { avg_loss.exp().min(1e6) } else { f32::INFINITY },
             grad_norm: 0.0,
         }
     }
@@ -587,7 +595,10 @@ impl InstructPipeline {
 
             let log_sum_exp = sum_exp.ln() + max_val;
             let loss_i = -(row[target] - log_sum_exp);
-            total_loss += if loss_i.is_finite() { loss_i } else { 100.0 };
+            if !loss_i.is_finite() {
+                return (loss_i, vec![0.0f32; seq_len * vocab_size]);
+            }
+            total_loss += loss_i;
 
             let inv_n = 1.0 / num_loss_tokens as f32;
             let scale = inv_n / sum_exp;

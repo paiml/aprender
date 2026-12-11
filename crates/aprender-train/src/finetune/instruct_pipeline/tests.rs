@@ -682,3 +682,44 @@ fn falsify_cpu_lora_qkv_bias_002_grad_flow_with_biases() {
         last_loss
     );
 }
+
+#[test]
+fn falsify_8542_non_finite_logits_not_masked_as_sentinel_100() {
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut logits = vec![0.0f32; 12];
+        logits[1] = bad;
+        let (loss, grad) = InstructPipeline::compute_causal_lm_loss(&logits, &[0, 1, 2], 0, 2, 4);
+        assert!(!loss.is_finite() && loss != 100.0 && grad.iter().all(|&g| g == 0.0), "{loss}");
+        assert!(crate::finetune::wgpu_pipeline::dpo_loss_from_delta(bad, 0.1).is_nan());
+    }
+}
+
+/// Set `lm_head` so logits stay finite (<= 2.5e38) while cross-entropy overflows to `+inf`.
+pub(crate) fn poison_lm_head_for_inf_loss(p: &mut InstructPipeline, prompt: &[u32], resp: &[u32]) {
+    let (v, h) = (p.model.config().vocab_size, p.model.config().hidden_size);
+    let full: Vec<u32> = prompt.iter().chain(resp).copied().take(p.config.max_seq_len).collect();
+    let mut probe = vec![0.0f32; v * h];
+    (0..h.min(v)).for_each(|k| probe[k * h + k] = 1.0);
+    p.model.lm_head = Some(Tensor::from_vec(probe, false));
+    let out = p.model.forward_with_lora(&full, &p.lora_layers);
+    let pos = prompt.len().min(full.len()).saturating_sub(1);
+    let hv = &out.data().as_slice().unwrap()[pos * v..pos * v + h];
+    let scale = 2.5e38 / hv.iter().map(|x| x * x).sum::<f32>().max(1e-12);
+    let (t, o) = (full[pos + 1] as usize, usize::from(full[pos + 1] == 0));
+    let mut w = vec![0.0f32; v * h];
+    (0..h).for_each(|k| {
+        w[o * h + k] = hv[k] * scale;
+        w[t * h + k] = -hv[k] * scale;
+    });
+    p.model.lm_head = Some(Tensor::from_vec(w, false));
+}
+
+#[test]
+fn falsify_8542_train_step_and_eval_surface_non_finite_not_100() {
+    let cfg = InstructConfig { lora_rank: 4, max_seq_len: 32, ..InstructConfig::default() };
+    let mut p = InstructPipeline::new(&TransformerConfig::tiny(), cfg);
+    poison_lm_head_for_inf_loss(&mut p, &[1, 2, 3], &[4, 5, 6]);
+    let s = p.train_step(&[1, 2, 3], &[4, 5, 6]);
+    let e = p.evaluate(&[vec![1, 2, 3]], &[vec![4, 5, 6]]);
+    assert!(!s.loss.is_finite() && !e.avg_loss.is_finite(), "s={} e={}", s.loss, e.avg_loss);
+}

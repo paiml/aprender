@@ -368,7 +368,7 @@ fn tiny_train(seed: u64, tag: &str) -> (Vec<(f32, f32)>, (usize, usize), Vec<Ckp
             let mut trainer =
                 crate::commands::finetune::build_instruct_trainer(pipeline, corpus, cfg)?;
             sizes = (trainer.train_size(), trainer.val_size());
-            let result = trainer.train();
+            let result = trainer.train().expect("training should succeed");
             losses = result
                 .epoch_metrics
                 .iter()

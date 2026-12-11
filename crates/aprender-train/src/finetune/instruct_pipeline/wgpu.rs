@@ -79,11 +79,11 @@ impl InstructPipeline {
         );
 
         if !avg_loss.is_finite() {
-            eprintln!("[wgpu] NaN/Inf loss detected — skipping backward");
+            eprintln!("[wgpu] NaN/Inf loss detected (loss={avg_loss}) — skipping backward");
             return InstructStepResult {
-                loss: 100.0,
+                loss: avg_loss,
                 num_response_tokens: num_loss_tokens,
-                perplexity: 1e6,
+                perplexity: f32::INFINITY,
             };
         }
 

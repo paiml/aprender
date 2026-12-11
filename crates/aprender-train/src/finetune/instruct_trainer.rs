@@ -97,6 +97,52 @@ struct PreparedSample {
     response_ids: Vec<u32>,
 }
 
+/// Aborts training on non-finite or sustained diverged loss (#8542).
+#[derive(Default)]
+pub(crate) struct LossDivergenceGuard {
+    baseline: Option<f32>,
+    diverged: usize,
+}
+
+impl LossDivergenceGuard {
+    pub(crate) fn check(&mut self, ep: usize, st: usize, l: f32, n: usize) -> crate::Result<()> {
+        if n == 0 && l.is_finite() {
+            return Ok(());
+        }
+        let (ep, st) = (ep + 1, st + 1);
+        let e =
+            |m| crate::Error::Validation(format!("Training aborted at epoch {ep} step {st}: {m}"));
+        if !l.is_finite() || l < 0.0 {
+            let kind = if !l.is_finite() { "non-finite" } else { "negative" };
+            return Err(e(format!("{kind} loss ({l})")));
+        }
+        let limit = *self.baseline.get_or_insert_with(|| l.max(1.0)) * 4.0;
+        self.diverged = if l > limit { self.diverged + 1 } else { 0 };
+        if self.diverged >= 5 {
+            return Err(e(format!("loss diverged (loss={l:.4} > limit={limit:.4})")));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_epoch(ep: usize, tr: f32, val: f32) -> crate::Result<()> {
+        if !tr.is_finite() || !val.is_finite() {
+            let n = ep + 1;
+            return Err(crate::Error::Validation(format!(
+                "Training aborted at epoch {n}: non-finite epoch loss (train={tr}, val={val})"
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn log_step(pos: (usize, usize, usize, usize), loss: f32, lr: f32, t: &mut std::time::Instant) {
+    let (ep, eps, st, n) = pos;
+    if (st + 1) % 10 == 0 || st + 1 == n || t.elapsed().as_secs() >= 10 {
+        eprintln!("  Epoch {}/{eps} step {}/{n}: loss={loss:.4} lr={lr:.2e}", ep + 1, st + 1);
+        *t = std::time::Instant::now();
+    }
+}
+
 /// Production training loop for instruction fine-tuning.
 pub struct InstructTrainer {
     /// The instruction pipeline (model + optimizer)
@@ -188,7 +234,7 @@ impl InstructTrainer {
     }
 
     /// Run the full training loop.
-    pub fn train(&mut self) -> InstructTrainResult {
+    pub fn train(&mut self) -> crate::Result<InstructTrainResult> {
         use crate::optim::{LRScheduler, WarmupCosineDecayLR};
 
         let total_start = std::time::Instant::now();
@@ -204,6 +250,7 @@ impl InstructTrainer {
         let mut best_epoch = 0usize;
         let mut patience_counter = 0usize;
         let mut stopped_early = false;
+        let mut loss_guard = LossDivergenceGuard::default();
 
         // Pre-tokenize validation data (frozen across epochs)
         // KAIZEN-046: Removed unnecessary .clone() — both borrows are immutable.
@@ -241,23 +288,12 @@ impl InstructTrainer {
                 self.pipeline.set_learning_rate(lr);
 
                 let result = self.pipeline.train_step(&sample.prompt_ids, &sample.response_ids);
+                loss_guard.check(epoch, step, result.loss, result.num_response_tokens)?;
                 epoch_loss += result.loss * result.num_response_tokens as f32;
                 epoch_tokens += result.num_response_tokens;
                 scheduler.step();
-
-                let is_last_step = step + 1 == n_steps;
-                if (step + 1) % 10 == 0 || is_last_step || last_step_log.elapsed().as_secs() >= 10 {
-                    eprintln!(
-                        "  Epoch {}/{} step {}/{}: loss={:.4} lr={:.2e}",
-                        epoch + 1,
-                        self.config.epochs,
-                        step + 1,
-                        n_steps,
-                        result.loss,
-                        lr,
-                    );
-                    last_step_log = std::time::Instant::now();
-                }
+                let pos = (epoch, self.config.epochs, step, n_steps);
+                log_step(pos, result.loss, lr, &mut last_step_log);
             }
 
             let train_loss = if epoch_tokens > 0 { epoch_loss / epoch_tokens as f32 } else { 0.0 };
@@ -276,6 +312,7 @@ impl InstructTrainer {
             // ── Validate ──
             // KAIZEN-046: val_prompts/val_responses hoisted outside epoch loop.
             let val_result = self.pipeline.evaluate(&val_prompts, &val_responses);
+            LossDivergenceGuard::check_epoch(epoch, train_loss, val_result.avg_loss)?;
 
             let epoch_time_ms = epoch_start.elapsed().as_millis() as u64;
             let samples_per_sec = samples_per_second(train_prepared.len(), epoch_time_ms);
@@ -330,13 +367,13 @@ impl InstructTrainer {
             self.pipeline.profiler.print_json_report();
         }
 
-        InstructTrainResult {
+        Ok(InstructTrainResult {
             epoch_metrics,
             best_epoch,
             best_val_loss,
             stopped_early,
             total_time_ms: total_start.elapsed().as_millis() as u64,
-        }
+        })
     }
 
     /// Prepare samples by tokenizing prompt and response.
@@ -647,7 +684,7 @@ mod tests {
         let config = InstructTrainingConfig { epochs: 2, save_every: 1, ..Default::default() };
 
         let mut trainer = InstructTrainer::new(pipeline, corpus, config).unwrap();
-        let result = trainer.train();
+        let result = trainer.train().expect("training should succeed");
 
         assert_eq!(result.epoch_metrics.len(), 2);
         assert!(result.best_val_loss >= 0.0);
@@ -730,5 +767,33 @@ mod tests {
         assert_eq!(train.len() + val.len(), 20);
         assert!(!train.is_empty());
         assert!(!val.is_empty());
+    }
+
+    #[test]
+    fn falsify_8542_trainer_aborts_on_non_finite_loss() {
+        let cfg = InstructConfig { lora_rank: 4, max_seq_len: 256, ..InstructConfig::default() };
+        let mut pipe = InstructPipeline::new(&TransformerConfig::tiny(), cfg);
+        let s = make_corpus(1).pop().unwrap();
+        let (p, r) = format_chat_prompt(&s);
+        let (pi, ri) = (pipe.tokenize(&p), pipe.tokenize(&r));
+        crate::finetune::instruct_pipeline::tests::poison_lm_head_for_inf_loss(&mut pipe, &pi, &ri);
+        let tcfg = InstructTrainingConfig { epochs: 1, ..Default::default() };
+        let mut t = InstructTrainer::with_heldout(pipe, vec![s.clone()], vec![s], tcfg).unwrap();
+        let msg = t.train().expect_err("non-finite loss must abort").to_string();
+        assert!(msg.contains("step 1") && msg.contains("non-finite"), "{msg}");
+    }
+
+    #[test]
+    fn falsify_8542_loss_divergence_guard() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let msg = LossDivergenceGuard::default().check(0, 7, bad, 1).unwrap_err().to_string();
+            assert!(msg.contains("step 8") && msg.contains("non-finite"), "{msg}");
+        }
+        let mut g = LossDivergenceGuard::default();
+        for (s, l) in [(0, 2.5), (1, 15.0), (2, 2.4), (3, 13.5), (4, 13.5), (5, 13.5), (6, 13.5)] {
+            assert!(g.check(0, s, l, 1).is_ok());
+        }
+        let msg = g.check(0, 7, 18.47, 1).unwrap_err().to_string();
+        assert!(msg.contains("step 8") && msg.contains("diverged"), "{msg}");
     }
 }

@@ -1109,9 +1109,9 @@ impl WgpuInstructPipeline {
                 });
                 if !ok {
                     return InstructStepResult {
-                        loss: 100.0,
+                        loss: f32::NAN,
                         num_response_tokens: num_loss_tokens,
-                        perplexity: 1e6,
+                        perplexity: f32::INFINITY,
                     };
                 }
             }
@@ -1256,9 +1256,9 @@ impl WgpuInstructPipeline {
         );
 
         InstructStepResult {
-            loss: if avg_loss.is_finite() { avg_loss } else { 100.0 },
+            loss: avg_loss,
             num_response_tokens: num_loss_tokens,
-            perplexity: if avg_loss.is_finite() { avg_loss.exp().min(1e6) } else { 1e6 },
+            perplexity: if avg_loss.is_finite() { avg_loss.exp().min(1e6) } else { f32::INFINITY },
         }
     }
 }
@@ -1287,13 +1287,10 @@ impl WgpuInstructPipeline {
         let rejected_logprob = self.compute_sequence_logprob(prompt_ids, rejected_ids);
 
         // DPO loss: -log σ(β * (chosen_logprob - rejected_logprob))
-        let delta = chosen_logprob - rejected_logprob;
-        let sigmoid_arg = beta * delta;
-        let sigmoid_val = 1.0 / (1.0 + (-sigmoid_arg).exp());
-        let loss = -(sigmoid_val.max(1e-7)).ln();
+        let loss = dpo_loss_from_delta(chosen_logprob - rejected_logprob, beta);
 
         // Contract: FALSIFY-DPO-001 — loss must be non-negative
-        debug_assert!(loss >= 0.0, "DPO loss must be non-negative: {loss}");
+        debug_assert!(loss.is_nan() || loss >= 0.0, "DPO loss must be non-negative: {loss}");
 
         loss
     }
@@ -1307,5 +1304,16 @@ impl WgpuInstructPipeline {
         // So total log-prob ≈ -loss * num_tokens
         let num_tokens = response_ids.len() as f32;
         -result.loss * num_tokens
+    }
+}
+
+/// DPO loss from preference log-prob margin `delta = chosen - rejected` (#8542).
+#[cfg(any(feature = "gpu", test))]
+pub(crate) fn dpo_loss_from_delta(delta: f32, beta: f32) -> f32 {
+    let sig = 1.0 / (1.0 + (-(beta * delta)).exp());
+    if delta.is_finite() && sig.is_finite() {
+        -(sig.max(1e-7)).ln()
+    } else {
+        f32::NAN
     }
 }

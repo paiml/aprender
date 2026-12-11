@@ -469,7 +469,9 @@ fn execute_training(
 
     let mut trainer = build_instruct_trainer(pipeline, corpus, train_config)?;
 
-    let result = trainer.train();
+    let result = trainer
+        .train()
+        .map_err(|e| CliError::ValidationFailed(e.to_string()))?;
 
     // PMAT-512: Print training result to both stdout (human) and stderr (canary parser).
     // Canary parser reads stderr for loss extraction.
@@ -802,7 +804,7 @@ fn execute_training_wgpu(
     if is_dpo {
         train_wgpu_dpo(&mut pipeline, data_path, epochs, json_output)?;
     } else {
-        train_wgpu_sft(&mut pipeline, &corpus, epochs, json_output);
+        train_wgpu_sft(&mut pipeline, &corpus, epochs, json_output)?;
     }
 
     eprintln!(
@@ -923,6 +925,17 @@ fn wgpu_data_is_dpo(data_path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(all(feature = "training", feature = "wgpu"))]
+fn check_wgpu_finite(epoch: u32, step: usize, loss: f32) -> Result<()> {
+    if loss.is_finite() {
+        return Ok(());
+    }
+    let (ep, st) = (epoch + 1, step + 1);
+    Err(CliError::ValidationFailed(format!(
+        "Training aborted at epoch {ep} step {st}: non-finite loss ({loss})"
+    )))
+}
+
 /// DPO alignment training on the WGPU pipeline.
 #[cfg(feature = "training")]
 #[cfg(feature = "wgpu")]
@@ -945,6 +958,7 @@ fn train_wgpu_dpo(
             let chosen_ids = pipeline.encode(&pair.chosen);
             let rejected_ids = pipeline.encode(&pair.rejected);
             let loss = pipeline.dpo_step(&prompt_ids, &chosen_ids, &rejected_ids, 0.1);
+            check_wgpu_finite(epoch, i, loss)?;
             total_loss += loss;
             if !json_output && (i + 1) % 10 == 0 {
                 eprintln!(
@@ -971,7 +985,7 @@ fn train_wgpu_sft(
     corpus: &[entrenar::finetune::instruct_corpus::InstructSample],
     epochs: u32,
     json_output: bool,
-) {
+) -> Result<()> {
     for epoch in 0..epochs {
         let mut total_loss = 0.0f32;
         let mut total_tokens = 0usize;
@@ -980,6 +994,7 @@ fn train_wgpu_sft(
             let prompt_ids = pipeline.encode(&sample.instruction);
             let response_ids = pipeline.encode(&sample.response);
             let result = pipeline.train_step(&prompt_ids, &response_ids);
+            check_wgpu_finite(epoch, i, result.loss)?;
             total_loss += result.loss * result.num_response_tokens as f32;
             total_tokens += result.num_response_tokens;
 
@@ -1002,6 +1017,7 @@ fn train_wgpu_sft(
         };
         eprintln!("  Epoch {} complete: avg_loss={:.4}", epoch + 1, avg_loss);
     }
+    Ok(())
 }
 
 /// Save the LoRA adapter in PEFT format; a failed export warns, it does not
