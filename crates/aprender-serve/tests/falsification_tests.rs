@@ -82,8 +82,8 @@ fn falsify_h1_simd_dot_speedup() {
 /// FALSIFIED IF: Relative error > 2e-2
 #[test]
 fn falsify_h2_numerical_accuracy() {
-    use rand::Rng;
-    let mut rng = rand::rng();
+    use rand::{rngs::StdRng, Rng, SeedableRng};
+    let mut rng = StdRng::seed_from_u64(0x5EED_0002);
 
     for _ in 0..100 {
         let size = rng.random_range(64..2048);
@@ -115,15 +115,15 @@ fn falsify_h2_numerical_accuracy() {
 ///
 /// RATIONALE: Attention scores are computed via dot products. Per H2 rationale,
 /// different accumulation orders cause O(n * epsilon) variation. For head_dim=64,
-/// theoretical max error ≈ 64 * 1.2e-7 ≈ 7.7e-6. We use 5e-4 (0.05%) to account for
-/// pathological cases with near-zero denominators (denominator clamping adds noise)
-/// and accumulated errors across multiple attention positions.
+/// theoretical max error ≈ 64 * 1.2e-7 ≈ 7.7e-6. We use combined absolute+relative
+/// tolerance |s - m| <= 1e-5 + 5e-4 * |s| so near-zero catastrophic cancellation
+/// does not amplify ~1e-7 accumulation noise while real errors are still caught.
 ///
-/// FALSIFIED IF: Relative error > 5e-4
+/// FALSIFIED IF: |s - m| > 1e-5 + 5e-4 * |s|
 #[test]
 fn falsify_h3_attention_correctness() {
-    use rand::Rng;
-    let mut rng = rand::rng();
+    use rand::{rngs::StdRng, Rng, SeedableRng};
+    let mut rng = StdRng::seed_from_u64(0x5EED_0003);
 
     let head_dim = 64;
     let num_positions = 50;
@@ -138,20 +138,43 @@ fn falsify_h3_attention_correctness() {
         let scalar_scores: Vec<f32> = keys.iter().map(|k| scalar_dot(&q, k)).collect();
         let simd_scores: Vec<f32> = keys.iter().map(|k| simd_dot(&q, k)).collect();
 
-        let max_rel_error = scalar_scores
-            .iter()
-            .zip(simd_scores.iter())
-            .map(|(s, m)| (s - m).abs() / s.abs().max(1e-10))
-            .fold(0.0f32, f32::max);
-
-        // FALSIFICATION CRITERION: Relative error <= 5e-4 (0.05%)
-        assert!(
-            max_rel_error <= 5e-4,
-            "H3 FALSIFIED: Attention relative error {} > 5e-4",
-            max_rel_error
-        );
+        for (pos, (&s, &m)) in scalar_scores.iter().zip(simd_scores.iter()).enumerate() {
+            // FALSIFICATION CRITERION: |s - m| <= 1e-5 + 5e-4 * |s|
+            // Enforces <= 5e-4 relative error outside the catastrophic-cancellation
+            // zone and <= 1e-5 absolute error near zero (head_dim=64 max ~7.7e-6).
+            assert!(
+                within_attention_tolerance(s, m),
+                "H3 FALSIFIED at pos={pos}: |{s} - {m}| = {} > 1e-5 + 5e-4 * |{s}|",
+                (s - m).abs()
+            );
+        }
     }
-    println!("H3: All attention tests passed with relative error <= 5e-4");
+    println!("H3: All attention tests passed within 1e-5 + 5e-4 * |s|");
+}
+
+fn within_attention_tolerance(scalar: f32, simd: f32) -> bool {
+    (scalar - simd).abs() <= 1e-5 + 5e-4 * scalar.abs()
+}
+
+/// Self-check: H3 tolerance accepts near-zero catastrophic cancellation (where
+/// scalar and SIMD agree to ~1.5e-8) while catching a planted 1% SIMD error.
+#[test]
+fn falsify_h3_cancellation_and_planted_error() {
+    let q: Vec<f32> = (0..64).map(|i| 0.5_f32 + (i as f32) * 0.007).collect();
+    let mut k: Vec<f32> = (0..64).map(|i| ((i as f32) * 1.73).sin()).collect();
+    let partial: f32 = q[..63].iter().zip(k[..63].iter()).map(|(a, b)| a * b).sum();
+    k[63] = (1e-5 - partial) / q[63];
+
+    let s = scalar_dot(&q, &k);
+    let m = simd_dot(&q, &k);
+    assert!(
+        within_attention_tolerance(s, m),
+        "H3 FALSIFIED on cancellation edge case: s={s}, m={m}, diff={}",
+        (s - m).abs()
+    );
+    // Planted 1% SIMD error on non-cancelled dot products must still be FALSIFIED
+    assert!(!within_attention_tolerance(1.0, 1.01));
+    assert!(!within_attention_tolerance(-2.5, -2.5 * 1.01));
 }
 
 /// H4: AXPY Operation Correctness
@@ -160,8 +183,8 @@ fn falsify_h3_attention_correctness() {
 /// FALSIFIED IF: Any element differs by > 4 ULPs
 #[test]
 fn falsify_h4_axpy_correctness() {
-    use rand::Rng;
-    let mut rng = rand::rng();
+    use rand::{rngs::StdRng, Rng, SeedableRng};
+    let mut rng = StdRng::seed_from_u64(0x5EED_0004);
 
     for size in [64, 128, 256, 512, 1024] {
         let weight: f32 = rng.random_range(0.1..2.0);
