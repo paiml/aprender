@@ -641,19 +641,19 @@ fn cached_has_required_companions(path: &Path, offline: bool) -> Result<bool> {
         return Ok(true);
     }
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    let has_tok = path.parent().is_some_and(|d| {
-        d.join("tokenizer.json").exists() || d.join(format!("{stem}.tokenizer.json")).exists()
+    let missing = ["config.json", "tokenizer.json"].into_iter().find(|n| {
+        !path
+            .parent()
+            .is_some_and(|d| d.join(n).exists() || d.join(format!("{stem}.{n}")).exists())
     });
-    if has_tok {
-        return Ok(true);
-    }
-    if offline {
-        return Err(CliError::MissingCompanionFile(format!(
-            "tokenizer.json is required for inference with {} (offline mode)",
+    match missing {
+        None => Ok(true),
+        Some(n) if offline => Err(CliError::MissingCompanionFile(format!(
+            "{n} is required for inference with {} (offline mode)",
             path.display()
-        )));
+        ))),
+        Some(_) => Ok(false),
     }
-    Ok(false)
 }
 
 fn validate_hf_args(org: &str, repo: &str, file: Option<&str>) -> Result<()> {
@@ -690,10 +690,14 @@ fn is_safetensors_path(path: &Path) -> bool {
 
 /// Download model from HuggingFace and cache it
 pub(crate) fn download_hf_model(org: &str, repo: &str, file: Option<&str>) -> Result<PathBuf> {
-    let cache_dir = hf_cache_dir(org, repo)?;
-    let store = crate::commands::pull::get_pacha_cache_dir()?;
+    validate_hf_args(org, repo, file)?;
+    let dir = if file.is_some() {
+        crate::commands::pull::get_pacha_cache_dir()?
+    } else {
+        hf_cache_dir(org, repo)?
+    };
     let base_url = format!("https://huggingface.co/{org}/{repo}/resolve/main");
-    download_hf_model_to(org, repo, file, &base_url, &cache_dir, &store)
+    download_hf_model_to(org, repo, file, &base_url, &dir)
 }
 
 fn download_hf_model_to(
@@ -701,14 +705,13 @@ fn download_hf_model_to(
     repo: &str,
     file: Option<&str>,
     base_url: &str,
-    cache_dir: &Path,
-    store: &Path,
+    dir: &Path,
 ) -> Result<PathBuf> {
     validate_hf_args(org, repo, file)?;
     let path = if let Some(filename) = file {
-        std::fs::create_dir_all(store)?;
+        std::fs::create_dir_all(dir)?;
         let model_ref = format!("hf://{org}/{repo}/{filename}");
-        let (_, path) = crate::commands::pull::build_single_cache_path(store, &model_ref, filename);
+        let (_, path) = crate::commands::pull::build_single_cache_path(dir, &model_ref, filename);
         let part = PathBuf::from(format!("{}.part", path.display()));
         if let Err(e) =
             crate::commands::pull::download_file(&format!("{base_url}/{filename}"), &part)
@@ -719,13 +722,13 @@ fn download_hf_model_to(
         std::fs::rename(&part, &path)?;
         if is_safetensors_path(&path) {
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
-            download_safetensors_companions(base_url, store, &path, Some(stem))?;
+            download_safetensors_companions(base_url, dir, &path, Some(stem))?;
         }
-        crate::commands::pull::record_store_name(store, &model_ref, &path)?;
+        crate::commands::pull::record_store_name(dir, &model_ref, &path)?;
         path
     } else {
-        let model_path = download_main_safetensors(cache_dir, base_url)?;
-        download_safetensors_companions(base_url, cache_dir, &model_path, None)?;
+        let model_path = download_main_safetensors(dir, base_url)?;
+        download_safetensors_companions(base_url, dir, &model_path, None)?;
         model_path
     };
     eprintln!("{}", "  Download complete!".green());
