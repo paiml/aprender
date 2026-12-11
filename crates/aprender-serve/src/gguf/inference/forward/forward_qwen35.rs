@@ -1140,8 +1140,10 @@ fn own_quant_tensor(
     nm: &str,
 ) -> Result<OwnedQuantizedTensor> {
     let ok = i.checked_mul(o).and_then(|e| {
+        // Each of the `o` rows is `i` elements, padded to whole `blck_size` blocks on its own.
         let min = crate::gguf::ggml_type_table::traits(r.qtype).map_or(Some(0), |t| {
-            e.div_ceil(t.blck_size).checked_mul(t.type_size)
+            o.checked_mul(i.div_ceil(t.blck_size))?
+                .checked_mul(t.type_size)
         })?;
         r.offset
             .checked_add(r.byte_size)
@@ -2883,6 +2885,35 @@ mod qwen35_ssm_meta_tests {
         for want in [1u32, max] {
             assert_eq!(chk(UInt32(want)).unwrap().conv_kernel, want as usize);
         }
+    }
+
+    /// #8592 probe: a Q4_K tensor with in=300 (2 super-blocks per row, padded) and out=2
+    /// needs 2 rows x 2 blocks x 144 B = 576 bytes, not ceil(600/256) x 144 = 432.
+    #[test]
+    fn own_quant_tensor_sizes_each_row_in_whole_blocks() {
+        use crate::gguf::{quantized::QuantizedTensorRef, types::GGUF_TYPE_Q4_K};
+        let r = |byte_size| QuantizedTensorRef {
+            offset: 0,
+            byte_size,
+            num_elements: 600,
+            qtype: GGUF_TYPE_Q4_K,
+        };
+        let short = vec![0u8; 432];
+        assert!(
+            super::own_quant_tensor(&r(432), &short, 300, 2, "probe").is_err(),
+            "432 bytes cannot hold 2 rows of 2 Q4_K blocks (576 needed)"
+        );
+        let full = vec![0u8; 576];
+        assert!(super::own_quant_tensor(&r(576), &full, 300, 2, "probe").is_ok());
+        // Exact multiple: in=256, out=2 -> 2 x 1 block x 144 = 288 bytes, must stay valid.
+        let r256 = QuantizedTensorRef {
+            offset: 0,
+            byte_size: 288,
+            num_elements: 512,
+            qtype: GGUF_TYPE_Q4_K,
+        };
+        let exact = vec![0u8; 288];
+        assert!(super::own_quant_tensor(&r256, &exact, 256, 2, "probe").is_ok());
     }
 
     #[test]
