@@ -12,6 +12,8 @@ const SPLITMIX_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 const SPLITMIX_M1: u64 = 0xBF58_476D_1CE4_E5B9;
 const SPLITMIX_M2: u64 = 0x94D0_49BB_1331_11EB;
 const PRIME_1: u64 = 10007;
+/// Largest prime index `head_tables` walks to (`ple_layer_index * heads + heads`).
+const MAX_PRIME_INDEX: usize = 1024;
 /// Largest conv history in f32 values (`(kernel - 1) * ngram_size * C * H`) (#8502).
 const MAX_CONV_HISTORY: usize = 1 << 26;
 
@@ -151,13 +153,18 @@ impl NgramConfig {
             return bad("embed_dim", "must be divisible by the n-gram head count");
         }
         // Largest prime index `head_tables` reaches: ple_layer_index * heads + heads.
-        self.ple_layer_index
+        let top = self
+            .ple_layer_index
             .checked_mul(heads)
             .and_then(|p| p.checked_add(heads))
             .ok_or(NgramError::Config {
                 field: "ple_layer_index",
                 reason: "overflows the n-gram prime index",
             })?;
+        // Capped: 30000 over base 2^32 took ~53 s per call (#8514).
+        if top > MAX_PRIME_INDEX {
+            return bad("ple_layer_index", "prime index must be <= 1024");
+        }
         Ok(())
     }
 }
@@ -235,18 +242,21 @@ fn nth_prime_after(start: u64, count: usize) -> Option<u64> {
 pub fn head_tables(cfg: &NgramConfig) -> Result<Vec<(u64, u64)>, NgramError> {
     cfg.validate()?;
     let heads = cfg.head_count()?;
+    let prime_err = || NgramError::Config {
+        field: "ngram_vocab_size_base",
+        reason: "overflows the n-gram prime search",
+    };
+    // One walk (#8514): head h is the prime after head h-1, so the search is
+    // linear in the head count instead of re-walking from the base per head.
+    let mut p = nth_prime_after(cfg.ngram_vocab_size_base - 1, cfg.ple_layer_index * heads)
+        .ok_or_else(prime_err)?;
     let mut off: u64 = 0;
     (0..heads)
-        .map(|h| -> Result<(u64, u64), NgramError> {
-            let g = cfg.ple_layer_index * heads + h + 1;
-            let size =
-                nth_prime_after(cfg.ngram_vocab_size_base - 1, g).ok_or(NgramError::Config {
-                    field: "ngram_vocab_size_base",
-                    reason: "overflows the n-gram prime search",
-                })?;
-            let pair = (size, off);
+        .map(|_| -> Result<(u64, u64), NgramError> {
+            p = nth_prime_after(p, 1).ok_or_else(prime_err)?;
+            let pair = (p, off);
             off = off
-                .checked_add(size)
+                .checked_add(p)
                 .filter(|&s| i64::try_from(s).is_ok())
                 .ok_or(NgramError::Config {
                     field: "ngram_vocab_size_base",
@@ -1003,6 +1013,58 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn ple_layer_index_past_cap_is_refused_before_prime_search() {
+        // ple_layer_index 30000 over base 2^32 ran ~53 s per call before the cap (#8514).
+        let c = NgramConfig {
+            ple_layer_index: 30_000,
+            ngram_vocab_size_base: 1 << 32,
+            ..cfg(2, 1, 8)
+        };
+        let t = std::time::Instant::now();
+        assert_eq!(
+            head_tables(&c),
+            Err(NgramError::Config {
+                field: "ple_layer_index",
+                reason: "prime index must be <= 1024",
+            })
+        );
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn head_tables_single_walk_matches_prime_index() {
+        // Head h takes the (ple_layer_index * heads + h + 1)-th prime after base - 1 (#8514).
+        let c = NgramConfig {
+            ple_layer_index: 3,
+            ngram_vocab_size_base: 1000,
+            ..cfg(3, 2, 8)
+        };
+        let mut primes = (1000u64..).filter(|&v| is_prime(v)).skip(3 * 4);
+        let mut off = 0u64;
+        let want: Vec<(u64, u64)> = (0..4)
+            .map(|_| {
+                let size = primes.next().expect("infinite prime sequence");
+                let pair = (size, off);
+                off += size;
+                pair
+            })
+            .collect();
+        assert_eq!(head_tables(&c), Ok(want));
+    }
+
+    #[test]
+    fn heads_per_ngram_256_at_base_2_32_returns_fast() {
+        // 256 heads at base 2^32 took ~42 s when each head re-walked from the base (#8514).
+        let c = NgramConfig {
+            ngram_vocab_size_base: 1 << 32,
+            ..cfg(2, 256, 256)
+        };
+        let t = std::time::Instant::now();
+        assert_eq!(head_tables(&c).map(|t| t.len()), Ok(256));
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]
