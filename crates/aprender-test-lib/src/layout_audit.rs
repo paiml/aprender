@@ -159,20 +159,27 @@ pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
   const resolveEffectiveLayer = (el, selfSt) => {
     let effPos = selfSt.position || 'static';
     let effZ = null;
+    let seenSticky = false;
     let cur = el;
     while (cur && cur !== document.body && cur !== document.documentElement) {
       const st = cur === el ? selfSt : window.getComputedStyle(cur);
       const pos = st.position || 'static';
+      const z = parseInt(st.zIndex, 10);
+      const parsedZ = Number.isFinite(z) ? z : null;
       if (pos === 'fixed') {
         effPos = 'fixed';
-      } else if (pos === 'sticky' && effPos !== 'fixed') {
+        effZ = parsedZ;
+        break;
+      }
+      if (pos === 'sticky') {
+        if (!seenSticky || parsedZ !== null) {
+          effZ = parsedZ;
+        }
         effPos = 'sticky';
+        seenSticky = true;
+      } else if (!seenSticky && effZ === null && pos !== 'static') {
+        effZ = parsedZ;
       }
-      if (effZ === null && pos !== 'static') {
-        const z = parseInt(st.zIndex, 10);
-        if (Number.isFinite(z)) effZ = z;
-      }
-      if (pos === 'fixed') break;
       cur = cur.parentElement;
     }
     return { position: effPos, zIndex: effZ };
@@ -376,13 +383,16 @@ impl Rect {
         }
     }
 
-    /// Returns `true` if all four coordinates/dimensions are finite numbers.
+    /// Returns `true` if all four coordinates/dimensions and derived
+    /// `right()` / `bottom()` edges are finite numbers.
     #[must_use]
     pub fn is_finite(&self) -> bool {
         self.x.is_finite()
             && self.y.is_finite()
             && self.width.is_finite()
             && self.height.is_finite()
+            && self.right().is_finite()
+            && self.bottom().is_finite()
     }
 
     /// Right edge (`x + width`).
@@ -1002,8 +1012,11 @@ fn validate_header_and_config(
 ) -> bool {
     let mut ok = true;
     let config_ok = cfg.tolerance_px.is_finite()
+        && cfg.tolerance_px >= 0.0
         && cfg.overlap_area_threshold_px2.is_finite()
-        && cfg.min_mobile_touch_px.is_finite();
+        && cfg.overlap_area_threshold_px2 >= 0.0
+        && cfg.min_mobile_touch_px.is_finite()
+        && cfg.min_mobile_touch_px >= 0.0;
     if !config_ok {
         defects.push(LayoutDefect::new(LayoutDefectKind::NonFiniteGeometry {
             subject: "config".to_string(),
@@ -1017,7 +1030,9 @@ fn validate_header_and_config(
         ok = false;
     }
     let page_nums_ok = snapshot.scroll_width.is_finite()
+        && snapshot.scroll_width >= 0.0
         && snapshot.client_width.is_finite()
+        && snapshot.client_width >= 0.0
         && snapshot.scroll_x.is_finite()
         && snapshot.scroll_y.is_finite();
     if !page_nums_ok {
@@ -2179,5 +2194,96 @@ mod tests {
             "inherited fixed/z-index wrapper buttons must not false-overlap: {}",
             report.format_summary()
         );
+    }
+
+    #[test]
+    fn test_resolve_effective_layer_governs_fixed_z_index_and_detects_same_layer() {
+        let start = DOM_GEOMETRY_PROBE_JS
+            .find("const resolveEffectiveLayer =")
+            .expect("resolveEffectiveLayer in probe JS");
+        let end = DOM_GEOMETRY_PROBE_JS[start..]
+            .find("const computeClippedRect =")
+            .expect("computeClippedRect after resolveEffectiveLayer");
+        let fn_src = &DOM_GEOMETRY_PROBE_JS[start..start + end];
+        assert!(
+            !fn_src.contains("if (effZ === null && pos !== 'static')"),
+            "resolveEffectiveLayer must not latch effZ on inner non-static child before fixed/sticky ancestor"
+        );
+        assert!(
+            fn_src.contains("effPos = 'fixed';") && fn_src.contains("effZ = parsedZ;"),
+            "resolveEffectiveLayer must override effZ from fixed/sticky stacking context"
+        );
+
+        // Two overlapping buttons inside the same fixed layer (even with auto z-index) must fail.
+        let mut btn_a = make_button("button#modal-a", Rect::new(20.0, 20.0, 100.0, 48.0), None);
+        btn_a.position = "fixed".to_string();
+        let mut btn_b = make_button("button#modal-b", Rect::new(40.0, 24.0, 100.0, 48.0), None);
+        btn_b.position = "fixed".to_string();
+        let same_layer = make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![btn_a, btn_b]);
+        let same_report = audit_geometry(&same_layer, &LayoutAuditConfig::default());
+        assert!(
+            !same_report.passed(),
+            "overlapping buttons in same fixed layer must fail"
+        );
+        assert!(same_report
+            .errors()
+            .iter()
+            .any(|d| matches!(d.kind, LayoutDefectKind::InteractiveSiblingOverlap { .. })));
+    }
+
+    #[test]
+    fn test_rect_overflow_edges_and_negative_config_or_page_dims_fail_closed() {
+        // Finite x/width or y/height whose sum overflows f64 to +inf.
+        for (sel, rect) in [
+            ("button#overflow-right", Rect::new(1e308, 0.0, 1e308, 48.0)),
+            ("button#overflow-bottom", Rect::new(0.0, 1e308, 48.0, 1e308)),
+        ] {
+            let btn = make_button(sel, rect, None);
+            let r = audit_geometry(
+                &make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![btn]),
+                &LayoutAuditConfig::default(),
+            );
+            assert!(!r.passed());
+            assert!(matches!(
+                &r.errors()[0].kind,
+                LayoutDefectKind::NonFiniteGeometry { subject } if subject == sel
+            ));
+        }
+
+        // Negative page scroll_width / client_width must fail as NonFiniteGeometry("snapshot").
+        for (scroll_w, client_w) in [(0.0, -10.0), (-1.0, 1440.0)] {
+            let mut bad_snap = clean_snapshot(STANDARD_VIEWPORTS[0].clone());
+            bad_snap.scroll_width = scroll_w;
+            bad_snap.client_width = client_w;
+            let r = audit_geometry(&bad_snap, &LayoutAuditConfig::default());
+            assert!(!r.passed());
+            assert!(matches!(
+                &r.errors()[0].kind,
+                LayoutDefectKind::NonFiniteGeometry { subject } if subject == "snapshot"
+            ));
+        }
+
+        // Negative config thresholds must fail as NonFiniteGeometry("config").
+        for bad_cfg in [
+            LayoutAuditConfig {
+                tolerance_px: -0.5,
+                ..LayoutAuditConfig::default()
+            },
+            LayoutAuditConfig {
+                overlap_area_threshold_px2: -1.0,
+                ..LayoutAuditConfig::default()
+            },
+            LayoutAuditConfig {
+                min_mobile_touch_px: -10.0,
+                ..LayoutAuditConfig::default()
+            },
+        ] {
+            let r_cfg = audit_geometry(&clean_snapshot(STANDARD_VIEWPORTS[0].clone()), &bad_cfg);
+            assert!(!r_cfg.passed());
+            assert!(matches!(
+                &r_cfg.errors()[0].kind,
+                LayoutDefectKind::NonFiniteGeometry { subject } if subject == "config"
+            ));
+        }
     }
 }

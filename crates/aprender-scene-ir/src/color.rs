@@ -135,18 +135,26 @@ const fn clamp01(v: f32) -> f32 {
     }
 }
 
+/// Strictly outside the sRGB gamut in OKLab/OKLCh everywhere (sRGB max chroma is < 0.35),
+/// while remaining small enough that cubing `l_`, `m_`, `s_` in `oklab_to_linear_srgb` never overflows `f32`.
+const MAX_SRGB_OKLCH_CHROMA: f32 = 0.5;
+
 /// 12-step OKLab chroma bisection along constant `(L, cos_h, sin_h)` ray into linear sRGB `[0, 1]^3`.
 #[inline]
 const fn bisect_oklab_chroma_12(l: f32, c: f32, cos_h: f32, sin_h: f32) -> [f32; 3] {
     let l_clamped = clamp01(l);
     let c_pos = if c < 0.0 { 0.0 } else { c };
-    let direct = oklab_to_linear_srgb([l_clamped, c_pos * cos_h, c_pos * sin_h]);
-    if in_unit_gamut(direct) {
-        return direct;
-    }
+    let mut hi = if c_pos > MAX_SRGB_OKLCH_CHROMA {
+        MAX_SRGB_OKLCH_CHROMA
+    } else {
+        let direct = oklab_to_linear_srgb([l_clamped, c_pos * cos_h, c_pos * sin_h]);
+        if in_unit_gamut(direct) {
+            return direct;
+        }
+        c_pos
+    };
 
     let mut lo = 0.0_f32;
-    let mut hi = c_pos;
     let mut step = 0_u8;
     while step < 12 {
         let mid = lo + (hi - lo) * 0.5;

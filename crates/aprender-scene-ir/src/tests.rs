@@ -751,6 +751,18 @@ fn oklch_chroma_bisection_ign_dithering_and_safe_zones() {
     // An out-of-gamut request keeps its lightness after chroma reduction.
     let mapped = oklch_to_linear_srgb_gamut_mapped(0.7, 0.4, 2.0);
     assert!((linear_srgb_to_oklab(mapped)[0] - 0.7).abs() < 1e-3);
+    // Huge finite chroma must not overflow f32 cube in bisection and collapse to neutral grey.
+    let huge = oklch_to_linear_srgb_gamut_mapped(0.7, 1e38, 0.5);
+    for ch in huge {
+        assert!(ch.is_finite() && (0.0..=1.0).contains(&ch));
+    }
+    let huge_lab = linear_srgb_to_oklab(huge);
+    assert!((huge_lab[0] - 0.7).abs() < 1e-2, "huge L={}", huge_lab[0]);
+    let huge_chroma = (huge_lab[1] * huge_lab[1] + huge_lab[2] * huge_lab[2]).sqrt();
+    assert!(
+        huge_chroma > 0.05,
+        "huge finite chroma collapsed to grey: rgb={huge:?}, lab={huge_lab:?}"
+    );
     assert_eq!(
         oklch_to_linear_srgb_gamut_mapped(f32::NAN, 0.2, 0.0),
         [0.0, 0.0, 0.0]
