@@ -256,9 +256,19 @@ pub(crate) fn format_import_warnings(report: &aprender::format::ValidationReport
             Pass | Skip(_) => None,
         })
         .collect();
-    if lines.is_empty() && !report.passed(95) {
+    // Only when NOTHING ran: a Pass or Warn/Fail alongside Skip stubs means checks ran.
+    let executed = report
+        .checks
+        .iter()
+        .filter(|c| !matches!(c.status, Skip(_)))
+        .count();
+    if lines.is_empty() && executed == 0 && !report.passed(95) {
         let s = report.implemented_score();
-        lines.push(format!("No implemented checks ran ({} of {} not implemented) — run `apr validate` to verify output", s.not_implemented(), s.declared));
+        lines.push(format!(
+            "No implemented checks ran ({} of {} not implemented) — run `apr validate` to verify output",
+            s.not_implemented(),
+            s.declared
+        ));
     }
     lines
 }

@@ -614,4 +614,96 @@ fn test_q4k_import_json_stdout_parses_as_json() {
     );
 }
 
+// =========================================================================
+// format_import_warnings(): "No implemented checks ran" fires only when
+// zero non-Skip checks ran. Any Pass/Warn/Fail means something ran.
+// =========================================================================
+
+fn import_check(
+    id: u8,
+    status: aprender::format::CheckStatus,
+) -> aprender::format::ValidationCheck {
+    aprender::format::ValidationCheck {
+        id,
+        name: "test-check",
+        category: aprender::format::Category::Structure,
+        points: u8::from(status.is_pass()),
+        status,
+    }
+}
+
+fn import_report(
+    statuses: Vec<aprender::format::CheckStatus>,
+) -> aprender::format::ValidationReport {
+    let mut report = aprender::format::ValidationReport::new();
+    for (i, status) in statuses.into_iter().enumerate() {
+        report.add_check(import_check(u8::try_from(i + 1).unwrap_or(u8::MAX), status));
+    }
+    report
+}
+
+fn stub() -> aprender::format::CheckStatus {
+    aprender::format::CheckStatus::Skip("Not implemented".into())
+}
+
+const NOTHING_RAN: &str = "No implemented checks ran";
+
+#[test]
+fn import_warnings_skip_only_reports_nothing_ran() {
+    let lines = format_import_warnings(&import_report(vec![stub(), stub(), stub()]));
+    assert_eq!(
+        lines.len(),
+        1,
+        "Skip-only must report nothing ran: {lines:?}"
+    );
+    assert!(lines[0].starts_with(NOTHING_RAN), "{lines:?}");
+}
+
+#[test]
+fn import_warnings_empty_report_reports_nothing_ran() {
+    let lines = format_import_warnings(&import_report(vec![]));
+    assert_eq!(lines.len(), 1, "empty report ran zero checks: {lines:?}");
+    assert!(lines[0].starts_with(NOTHING_RAN), "{lines:?}");
+}
+
+#[test]
+fn import_warnings_pass_plus_skip_does_not_claim_nothing_ran() {
+    let lines = format_import_warnings(&import_report(vec![
+        aprender::format::CheckStatus::Pass,
+        stub(),
+    ]));
+    assert!(
+        !lines.iter().any(|l| l.contains(NOTHING_RAN)),
+        "a Pass ran, so the message must not print: {lines:?}"
+    );
+}
+
+#[test]
+fn import_warnings_pass_only_does_not_claim_nothing_ran() {
+    let lines = format_import_warnings(&import_report(vec![aprender::format::CheckStatus::Pass]));
+    assert!(!lines.iter().any(|l| l.contains(NOTHING_RAN)), "{lines:?}");
+}
+
+#[test]
+fn import_warnings_fail_plus_skip_reports_the_failure_only() {
+    let lines = format_import_warnings(&import_report(vec![
+        aprender::format::CheckStatus::Fail("bad tensor".into()),
+        stub(),
+    ]));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("bad tensor"), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains(NOTHING_RAN)), "{lines:?}");
+}
+
+#[test]
+fn import_warnings_warn_plus_skip_reports_the_warning_only() {
+    let lines = format_import_warnings(&import_report(vec![
+        aprender::format::CheckStatus::Warn("odd stats".into()),
+        stub(),
+    ]));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("odd stats"), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains(NOTHING_RAN)), "{lines:?}");
+}
+
 include!("import_tests_include_01.rs");
