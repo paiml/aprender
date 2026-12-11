@@ -279,6 +279,7 @@ fn format_alt_allele(allele: &Allele) -> Option<String> {
     match allele {
         Allele::Bases(bases) => Some(bases.clone()),
         Allele::Symbolic(id) => Some(format!("<{id}>")),
+        Allele::Breakend(text) => Some(text.clone()),
         Allele::Overlap => None,
     }
 }

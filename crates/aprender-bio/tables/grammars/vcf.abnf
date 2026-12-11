@@ -11,9 +11,10 @@
 ; Narrowing: meta-line values are printable ASCII here, spaces included. The reader also
 ; accepts non-ASCII UTF-8 (tested with U+00E9) and refuses a control character (tested
 ; with U+0001 and with a tab).
-; Narrowing: breakend ALT forms are not in alt-allele. Only bases, "*", and symbolic <ID>
-; alleles are accepted here, and the reader refuses the breakend "A[chr1:5[" as
-; VCF_INVALID_ALT (tested). This is not a full VCF v4.2/v4.3 grammar.
+; Breakend ALT forms (VCF 4.x section 5.4) are in alt-allele, stored verbatim by the reader.
+; Narrowing: the breakend position is digits only and is not bounded to 64 bits; the reader
+; refuses a position above 2^64-1 as VCF_INVALID_ALT (tested). Malformed brackets are
+; refused as VCF_INVALID_ALT (tested). This is not a full VCF v4.2/v4.3 grammar.
 ; Narrowing: this grammar writes LF after every line. The reader also accepts a
 ; missing final LF at end of file (tested after a column-line and after a record).
 ; Narrowing: a symbolic ALT id has no comma, "<" or ">". The reader refuses "<A,B>",
@@ -131,7 +132,10 @@ ids             = "." / id-value *( ";" id-value )
 id-value        = 1*( %x21-3A / %x3C-7E )
 ref             = 1*base
 alts            = "." / alt-allele *( "," alt-allele )
-alt-allele      = 1*base / "*" / "<" symbolic-id ">"
+alt-allele      = 1*base / "*" / "<" symbolic-id ">" / breakend
+breakend        = 1*base bracket-loc / bracket-loc 1*base / "." 1*base / 1*base "."
+bracket-loc     = "[" location "[" / "]" location "]"
+location        = 1*( %x21-5A / %x5C / %x5E-7E ) ":" 1*DIGIT
 base            = "A" / "C" / "G" / "T" / "N"
 symbolic-id     = 1*( %x21-2B / %x2D-3B / %x3D / %x3F-7E )
 qual            = "." / qnumber
