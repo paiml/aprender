@@ -709,8 +709,9 @@ fn qwen35_state_bytes(
 }
 
 impl Qwen35State {
-    /// Build a state, panicking on a refused size. Callers that hold dimensions the loader already
-    /// checked use this; the session path uses [`Qwen35State::try_new`].
+    /// Build a state, panicking on a refused size. Test-only: production uses the fallible
+    /// [`Qwen35State::try_new`], so a new caller cannot reintroduce the panic (#8577).
+    #[cfg(test)]
     pub(crate) fn new(
         num_layers: usize,
         max_seq_len: usize,
@@ -1425,7 +1426,9 @@ impl<'a> Qwen35Model<'a> {
     /// A fresh decode state with room for `max_seq_len` positions.
     ///
     /// # Panics
-    /// On a state the host refuses. The session path uses [`Qwen35Model::try_new_state`].
+    /// On a state the host refuses. Test-only: every non-test caller uses the fallible
+    /// [`Qwen35Model::try_new_state`], so a production path cannot reintroduce the panic (#8577).
+    #[cfg(test)]
     #[must_use]
     pub fn new_state(&self, max_seq_len: usize) -> Qwen35State {
         self.try_new_state(max_seq_len)
@@ -1695,7 +1698,7 @@ impl<'a> Qwen35Model<'a> {
     /// As [`Self::forward_prefill_qwen35`].
     pub fn forward_hidden_states(&self, tokens: &[u32]) -> Result<Vec<f32>> {
         let hd = self.base.config.hidden_dim;
-        let mut cache = self.new_state(tokens.len());
+        let mut cache = self.try_new_state(tokens.len())?;
         let mut out = vec![0.0; tokens.len() * hd];
         for (ci, (chunk, rows)) in tokens
             .chunks(QWEN35_PREFILL_CHUNK)
@@ -3107,6 +3110,17 @@ mod qwen35_eager_ceiling_tests {
     /// The adversarial lane's GGUF: two DeltaNet layers, hidden 32, `ssm.state_size` 4096,
     /// `group_count` 1, `time_step_rank` 250. Its eager state is about 31.3 GiB, and it used to
     /// commit that through an infallible clone.
+    /// The `forward_hidden_states` defect (#8577 regular lane): `ssm.time_step_rank=1024` with
+    /// `ssm.state_size=4096` passes the per-dimension bounds and asks for 64 GiB of one layer. It
+    /// must refuse before any allocation, so the fallible path returns Err and nothing is committed.
+    #[test]
+    fn hidden_state_hostile_1024_heads_is_refused_before_allocation() {
+        let bytes = qwen35_eager_state_bytes(1, 1, 4096, 1024, 4096, 4);
+        // The SSM part alone is 2^36 bytes; the conv window adds a little more.
+        assert!(bytes.is_some_and(|b| b >= 64u64 << 30), "{bytes:?}");
+        assert!(Qwen35State::try_new(1, 4, 2, 1, 1, 4096, 1024, 4096, 4).is_err());
+    }
+
     #[test]
     fn hostile_metadata_is_an_err_not_an_abort() {
         let bytes = qwen35_eager_state_bytes(2, 1, 4096, 250, 4096, 4);
