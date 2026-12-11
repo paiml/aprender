@@ -180,8 +180,12 @@ pub struct KaplanMeierResult {
 }
 
 impl KaplanMeierResult {
-    /// Right-continuous step function `S(t)`; returns `1.0` before the first event.
+    /// Right-continuous step function `S(t)`; returns `1.0` before the first event,
+    /// or `f64::NAN` when `t` is NaN.
     pub fn at(&self, t: f64) -> f64 {
+        if t.is_nan() {
+            return f64::NAN;
+        }
         let idx = self.steps.partition_point(|s| s.time <= t);
         if idx == 0 {
             1.0
@@ -1012,6 +1016,14 @@ mod tests {
         assert_close(km.at(6.0), km.steps[0].survival, TOL);
         assert_close(km.at(21.9), km.steps[4].survival, TOL);
         assert_close(km.at(1_000.0), km.steps[6].survival, TOL);
+    }
+
+    #[test]
+    fn km_at_nan_returns_nan() {
+        let km = kaplan_meier(&[1.0, 2.0], &[true, true]).expect("valid");
+        assert!(km.at(f64::NAN).is_nan());
+        let empty = kaplan_meier(&[1.0, 2.0], &[false, false]).expect("valid");
+        assert!(empty.at(f64::NAN).is_nan());
     }
 
     #[test]

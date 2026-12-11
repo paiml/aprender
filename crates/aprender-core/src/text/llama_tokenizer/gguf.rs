@@ -26,14 +26,14 @@ impl LlamaTokenizer {
         }
 
         // Parse header
-        let metadata_count =
-            u64::from_le_bytes(
-                data[16..24]
-                    .try_into()
-                    .map_err(|_| AprenderError::FormatError {
-                        message: "Failed to read metadata count".to_string(),
-                    })?,
-            ) as usize;
+        let raw_metadata_count = u64::from_le_bytes(
+            data[16..24]
+                .try_into()
+                .map_err(|_| AprenderError::FormatError {
+                    message: "Failed to read metadata count".to_string(),
+                })?,
+        );
+        let metadata_count = usize::try_from(raw_metadata_count).unwrap_or(usize::MAX);
 
         // Parse metadata
         let mut offset = 24usize;
@@ -94,6 +94,30 @@ impl LlamaTokenizer {
         Ok(Some((key, val_type, offset)))
     }
 
+    /// Read a little-endian `u64` at `offset` (caller must ensure `fits(data, offset, 8)`).
+    fn read_u64_at(data: &[u8], offset: usize) -> u64 {
+        u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap_or([0; 8]))
+    }
+
+    /// Parse and bounds-check an array element count at `offset` (requires `fits(data, offset, 8)`).
+    fn bounded_array_count(
+        data: &[u8],
+        offset: usize,
+        elem_min_bytes: usize,
+        kind: &str,
+    ) -> Result<usize> {
+        let raw_count = Self::read_u64_at(data, offset);
+        let remaining = data.len().saturating_sub(offset + 8);
+        usize::try_from(raw_count)
+            .ok()
+            .filter(|&c| c <= remaining / elem_min_bytes)
+            .ok_or_else(|| AprenderError::FormatError {
+                message: format!(
+                    "GGUF {kind} array count {raw_count} exceeds remaining {remaining} bytes"
+                ),
+            })
+    }
+
     /// True when `len` bytes starting at `offset` lie inside `data`. Checked, so a hostile
     /// length cannot wrap the addition.
     fn fits(data: &[u8], offset: usize, len: usize) -> bool {
@@ -113,7 +137,7 @@ impl LlamaTokenizer {
     /// Read a string from GGUF data at offset (val_type == 8).
     fn read_string_field(data: &[u8], offset: usize, val_type: u32) -> Option<(String, usize)> {
         if val_type == 8 && Self::fits(data, offset, 8) {
-            let str_len = u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap_or([0; 8])) as usize;
+            let str_len = usize::try_from(Self::read_u64_at(data, offset)).ok()?;
             let new_offset = offset + 8;
             if Self::fits(data, new_offset, str_len) {
                 let s = String::from_utf8_lossy(&data[new_offset..new_offset + str_len]).to_string();
@@ -194,19 +218,18 @@ impl LlamaTokenizer {
             });
         }
 
-        let count =
-            u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap_or([0; 8])) as usize;
+        let count = Self::bounded_array_count(data, offset, 8, "string")?;
         offset += 8;
 
-        // Every element takes at least 8 bytes, so a count past the input is never satisfiable.
-        let mut result = Vec::with_capacity(count.min(data.len()));
+        let mut result = Vec::with_capacity(count);
 
-        for _ in 0..count.min(data.len()) {
+        for _ in 0..count {
             if !Self::fits(data, offset, 8) {
                 break;
             }
-            let str_len =
-                u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap_or([0; 8])) as usize;
+            let Ok(str_len) = usize::try_from(Self::read_u64_at(data, offset)) else {
+                break;
+            };
             offset += 8;
 
             if !Self::fits(data, offset, str_len) {
@@ -236,12 +259,8 @@ impl LlamaTokenizer {
             });
         }
 
-        let count =
-            u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap_or([0; 8])) as usize;
+        let count = Self::bounded_array_count(data, offset, 4, "f32")?;
         offset += 8;
-
-        // Each f32 takes 4 bytes, so a count past data.len() / 4 is never satisfiable.
-        let count = count.min(data.len() / 4);
         let mut result = Vec::with_capacity(count);
 
         for _ in 0..count {
@@ -280,30 +299,69 @@ impl LlamaTokenizer {
 
     /// Skip a GGUF string at `offset`, returning new offset.
     fn skip_gguf_string(data: &[u8], offset: usize) -> usize {
-        if !Self::fits(data, offset, 8) { return offset; }
-        let len = u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap_or([0; 8])) as usize;
+        if !Self::fits(data, offset, 8) {
+            return data.len();
+        }
+        let Ok(len) = usize::try_from(Self::read_u64_at(data, offset)) else {
+            return data.len();
+        };
         let start = offset + 8;
         if Self::fits(data, start, len) { start + len } else { data.len() }
     }
 
+    /// Skip `count` variable-length elements (each at least `min_bytes`), stopping at `data.len()`.
+    fn skip_var_array(
+        data: &[u8],
+        mut offset: usize,
+        count: usize,
+        min_bytes: usize,
+        step: impl Fn(&[u8], usize) -> usize,
+    ) -> usize {
+        if count > data.len().saturating_sub(offset) / min_bytes {
+            return data.len();
+        }
+        for _ in 0..count {
+            offset = step(data, offset);
+            if offset >= data.len() {
+                return data.len();
+            }
+        }
+        offset
+    }
+
     /// Skip a GGUF array at `offset`, returning new offset.
-    fn skip_gguf_array(data: &[u8], mut offset: usize) -> usize {
-        if !Self::fits(data, offset, 12) { return offset; }
+    fn skip_gguf_array(data: &[u8], offset: usize) -> usize {
+        Self::skip_gguf_array_depth(data, offset, 0)
+    }
+
+    fn skip_gguf_array_depth(data: &[u8], mut offset: usize, depth: usize) -> usize {
+        const MAX_ARRAY_DEPTH: usize = 32;
+        if !Self::fits(data, offset, 12) {
+            return data.len();
+        }
         let elem_type = u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap_or([0; 4]));
         offset += 4;
-        let count = u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap_or([0; 8])) as usize;
+        let Ok(count) = usize::try_from(Self::read_u64_at(data, offset)) else {
+            return data.len();
+        };
         offset += 8;
 
         let elem_size = Self::gguf_scalar_size(elem_type);
         if elem_size > 0 {
-            offset = offset.saturating_add(count.saturating_mul(elem_size));
-        } else if elem_type == 8 {
-            // A string element is at least 8 bytes; a count past the input stops at the input end.
-            for _ in 0..count.min(data.len()) {
-                offset = Self::skip_gguf_string(data, offset);
-            }
+            return count
+                .checked_mul(elem_size)
+                .map_or(data.len(), |b| offset.saturating_add(b).min(data.len()));
         }
-        offset
+        match elem_type {
+            8 => Self::skip_var_array(data, offset, count, 8, Self::skip_gguf_string),
+            9 if depth < MAX_ARRAY_DEPTH => {
+                Self::skip_var_array(data, offset, count, 12, |d, o| {
+                    Self::skip_gguf_array_depth(d, o, depth + 1)
+                })
+            }
+            9 => data.len(),
+            _ => offset,
+        }
     }
 
     /// GH-439 (poka-yoke): Explicit GGUF value type handling.

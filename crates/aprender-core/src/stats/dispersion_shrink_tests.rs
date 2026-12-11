@@ -206,3 +206,22 @@ fn degenerate_inputs_are_refused_by_name() {
         inner.to_string()
     );
 }
+
+#[test]
+fn zero_mad_residual_variance_does_not_flag_mild_gene_as_outlier() {
+    // 6 copies of `flat` (gene_wise <= USABLE_DISPERSION) anchor size_factors at 1.0 while
+    // staying out of `usable`. The 3 identical copies of `a` share residual 0.0, making
+    // mad_variance == 0.0, while `c` sits only slightly above the trend (not an outlier).
+    let flat: &[u64] = &[100; 6];
+    let a: &[u64] = &[120, 200, 280, 120, 200, 280];
+    let b: &[u64] = &[2, 5, 8, 2, 5, 8];
+    let c: &[u64] = &[1, 5, 9, 1, 5, 9];
+    let fit = shrink_dispersions(&[flat, flat, flat, flat, flat, flat, a, a, a, b, c], &SIX)
+        .expect("fit");
+    assert_eq!(fit.residual_variance, 0.0);
+    let c_fit = fit.genes[10].expect("counts");
+    assert!(
+        !c_fit.outlier,
+        "mild gene above trend must not be flagged outlier when MAD is 0: {c_fit:?}"
+    );
+}

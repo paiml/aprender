@@ -106,11 +106,13 @@ pub fn shrink_dispersions(
     let residual_variance = mad_variance(usable.iter().map(|&(x, d)| (d / at(x)).ln()).collect());
     let sampling_variance = trigamma((groups.len() - 2) as f64 / 2.0);
     let prior_variance = (residual_variance - sampling_variance).max(MIN_PRIOR_VARIANCE);
+    // Sampling variance floors the residual spread so exact/zero-MAD fits still shrink mild genes.
+    let outlier_sd = residual_variance.max(sampling_variance).sqrt();
     let shrink = |&(ref model, gene_wise): &(GeneModel, f64)| {
         let trend = at(1.0 / model.base_mean);
         let centre = trend.ln();
         let map = model.most_likely(|a| -(a - centre).powi(2) / (2.0 * prior_variance));
-        let outlier = gene_wise.ln() > centre + OUTLIER_SD * residual_variance.sqrt();
+        let outlier = gene_wise.ln() > centre + OUTLIER_SD * outlier_sd;
         GeneDispersion {
             base_mean: model.base_mean,
             gene_wise,

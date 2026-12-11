@@ -510,3 +510,61 @@ fn gguf_scores_payload_exactly_count_times_four_parses() {
     let result = LlamaTokenizer::from_gguf_bytes(&data);
     assert!(result.is_ok(), "payload of exactly count * 4 bytes must parse: {result:?}");
 }
+
+#[test]
+fn gguf_nested_array_before_tokens_parses_cleanly() {
+    // Nested GGUF array (elem_type == 9) before tokenizer.ggml.tokens must be skipped recursively
+    // so subsequent metadata keys stay aligned.
+    let mut inner0 = Vec::new();
+    inner0.extend_from_slice(&4u32.to_le_bytes()); // u32
+    inner0.extend_from_slice(&2u64.to_le_bytes());
+    inner0.extend_from_slice(&10u32.to_le_bytes());
+    inner0.extend_from_slice(&20u32.to_le_bytes());
+
+    let mut inner1 = Vec::new();
+    inner1.extend_from_slice(&8u32.to_le_bytes()); // string
+    inner1.extend_from_slice(&2u64.to_le_bytes());
+    for s in [b"aa".as_slice(), b"bbb".as_slice()] {
+        inner1.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        inner1.extend_from_slice(s);
+    }
+
+    let mut nested_payload = inner0;
+    nested_payload.extend_from_slice(&inner1);
+    let nested_entry = gguf_array_entry(b"general.nested", 9, 2, &nested_payload);
+
+    let mut tokens_payload = Vec::new();
+    for t in [b"<unk>".as_slice(), b"<s>".as_slice(), b"</s>".as_slice()] {
+        tokens_payload.extend_from_slice(&(t.len() as u64).to_le_bytes());
+        tokens_payload.extend_from_slice(t);
+    }
+    let tokens_entry = gguf_array_entry(b"tokenizer.ggml.tokens", 8, 3, &tokens_payload);
+
+    let mut entries = nested_entry;
+    entries.extend_from_slice(&tokens_entry);
+    let data = gguf_with_entries(2, &entries);
+
+    let tok = LlamaTokenizer::from_gguf_bytes(&data)
+        .expect("nested array before tokens must skip cleanly without misaligning keys");
+    assert_eq!(tok.vocab_size(), 3);
+}
+
+#[test]
+fn gguf_tokens_crafted_huge_count_fails_fast_without_overalloc() {
+    // Declare count = u64::MAX in tokenizer.ggml.tokens while supplying 3 valid tokens and large
+    // trailing bytes: parse_string_array must reject count > remaining / 8 before allocating.
+    let mut payload = Vec::new();
+    for t in [b"<unk>".as_slice(), b"<s>".as_slice(), b"</s>".as_slice()] {
+        payload.extend_from_slice(&(t.len() as u64).to_le_bytes());
+        payload.extend_from_slice(t);
+    }
+    payload.resize(4096, 0);
+    let entry = gguf_array_entry(b"tokenizer.ggml.tokens", 8, u64::MAX, &payload);
+    let data = gguf_with_entries(1, &entry);
+    let err = LlamaTokenizer::from_gguf_bytes(&data)
+        .expect_err("crafted u64::MAX string array count must fail fast");
+    assert!(
+        err.to_string().contains("count"),
+        "error should mention invalid array count: {err}"
+    );
+}
