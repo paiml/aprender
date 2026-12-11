@@ -1,0 +1,200 @@
+            "prompt_opens_think": false,
+            "prompt_tokens": 57,
+            "completion_tokens": 8,
+            "device": "cuda:0 NVIDIA GB10 (vllm serve)"
+          },
+          "borrowed_from_route": "POST /v1/chat/completions",
+          "correct": true,
+          "version": "vllm=0.30.0 torch=2.13.0+cu130 transformers=5.17.0 torch_cuda=13.0 device=NVIDIA_GB10 capability=sm_121 ninja=/home/noah/.local/share/crux/vllm-venv/bin/ninja lock_sha256=55012f3829b38da7519bdf7d099e307afe1c736b776ee0b53f1c25741195c1f1"
+        }
+      },
+      "agreement": {
+        "answered": [
+          "apr",
+          "hf",
+          "vllm"
+        ],
+        "all_identical": true,
+        "apr_matches": [
+          "hf",
+          "vllm"
+        ]
+      },
+      "token_parity": {
+        "measured": false,
+        "why": "not measured for the serve stream verb"
+      }
+    },
+    {
+      "key": {
+        "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
+        "host": "gx10",
+        "verb": "code",
+        "thinking": "off",
+        "rung": "easy",
+        "prompt_id": "ctl-code-add"
+      },
+      "verdict": "RED",
+      "reasons": [
+        "no same-representation oracle: no ggml-family engine answered on the identical weights (#3957 Q2)"
+      ],
+      "format": "gguf",
+      "extracted": {
+        "apr": "def add(a, b):\n    return a + b",
+        "hf": "def add(a, b):\n    return a + b",
+        "vllm": "def add(a, b):\n    return a + b"
+      },
+      "all_wrong": false,
+      "quorum": {
+        "floor": 2,
+        "engines_answered": 3,
+        "answered": [
+          "apr",
+          "hf",
+          "vllm"
+        ],
+        "comparators_answered": [
+          "hf",
+          "vllm"
+        ],
+        "met": true
+      },
+      "subject": {
+        "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
+        "apr_version": "apr 0.76.1 (2208e7887)",
+        "under_development": false,
+        "development_note": null
+      },
+      "positive_control": true,
+      "oracle": {
+        "type": "code_tests",
+        "lang": "python",
+        "entry": "add",
+        "tests": "assert add(2, 3) == 5\nassert add(-4, 4) == 0\nassert add(10, 0) == 10",
+        "timeout_s": 10
+      },
+      "engines": {
+        "apr": {
+          "answered": true,
+          "rc": 0,
+          "why": null,
+          "answer": "```python\ndef add(a, b):\n    return a + b\n```",
+          "reported": {
+            "reported_by": "apr",
+            "prompt_tokens": null,
+            "completion_tokens": null,
+            "decode_rate": null,
+            "rate_unit": "tokens per second, as the engine reported it",
+            "inference_ms": null
+          },
+          "backend": null,
+          "prompt_ids": null,
+          "prompt_token_count": null,
+          "rendered_prompt": null,
+          "correct": true,
+          "version": "apr 0.76.1 (2208e7887)"
+        },
+        "llama.cpp": {
+          "answered": false,
+          "rc": null,
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
+          "answer": null,
+          "reported": {},
+          "correct": false,
+          "version": "version: 0.4.1-dev (build 2423, commit d1d3c339)",
+          "not_ran_reason": "refused"
+        },
+        "ollama": {
+          "answered": false,
+          "missing": true,
+          "why": "not requested",
+          "correct": false,
+          "version": null,
+          "not_ran_reason": "not_requested"
+        },
+        "hf": {
+          "answered": true,
+          "rc": 0,
+          "why": null,
+          "answer": "```python\ndef add(a, b):\n    return a + b\n```",
+          "reported": {
+            "interface": "transformers serve",
+            "thinking_requested": "off",
+            "thinking_emitted": false,
+            "prompt_opens_think": false,
+            "prompt_tokens": 42,
+            "completion_tokens": 20,
+            "device": "cuda:0 NVIDIA GB10 (transformers serve --device cuda)"
+          },
+          "correct": true,
+          "version": "transformers=5.17.0 torch=2.14.0+cu130 tokenizers=0.23.2 jinja2=3.1.6 torch_cuda=13.0 cuda_available=true device=NVIDIA_GB10 capability=sm_121 arch_list=sm_80,sm_90,sm_100,sm_110,sm_120 lock_sha256=752a1adb3e5241ca5c8cbf3a4fbe3df1251b0a6f8f4b300f38f828da29f807bb"
+        },
+        "llamafile": {
+          "answered": false,
+          "missing": true,
+          "why": "not requested",
+          "correct": false,
+          "version": null,
+          "not_ran_reason": "not_requested"
+        },
+        "vllm": {
+          "answered": true,
+          "rc": 0,
+          "why": null,
+          "answer": "```python\ndef add(a, b):\n    return a + b\n```",
+          "reported": {
+            "interface": "vllm serve",
+            "thinking_requested": "off",
+            "thinking_emitted": false,
+            "prompt_opens_think": false,
+            "prompt_tokens": 42,
+            "completion_tokens": 18,
+            "device": "cuda:0 NVIDIA GB10 (vllm serve)"
+          },
+          "correct": true,
+          "version": "vllm=0.30.0 torch=2.13.0+cu130 transformers=5.17.0 torch_cuda=13.0 device=NVIDIA_GB10 capability=sm_121 ninja=/home/noah/.local/share/crux/vllm-venv/bin/ninja lock_sha256=55012f3829b38da7519bdf7d099e307afe1c736b776ee0b53f1c25741195c1f1"
+        }
+      },
+      "agreement": {
+        "answered": [
+          "apr",
+          "hf",
+          "vllm"
+        ],
+        "all_identical": true,
+        "apr_matches": [
+          "hf",
+          "vllm"
+        ]
+      },
+      "token_parity": {
+        "measured": false,
+        "why": "not measured for the code verb"
+      }
+    }
+  ],
+  "deterministic": [],
+  "greedy": [],
+  "summary": {
+    "RED": 120,
+    "GREEN": 0,
+    "ALL_WRONG": 0,
+    "cells": 120,
+    "judged": 120,
+    "verdict": "RED",
+    "deterministic": {
+      "RED": 0,
+      "GREEN": 0
+    },
+    "all_wrong_by_model": {},
+    "controls": [
+      "ctl-2plus2",
+      "ctl-recall-7",
+      "ctl-code-add"
+    ],
+    "negative_controls": {},
+    "certified": true,
+    "declined_because": null
+  }
+}
+---END RECEIPT---
