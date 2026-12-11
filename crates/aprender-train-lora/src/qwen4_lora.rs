@@ -1221,8 +1221,11 @@ mod tests {
         );
     }
 
+    /// Verifies the STATIC GDN recurrence only (`gdn_step_forward` without the
+    /// deployed q scaling or l2 norm). It does NOT cover the deployed GDN
+    /// forward; real-GDN parity is tracked under #8467.
     #[test]
-    fn gdn_step_backward_matches_finite_difference() {
+    fn gdn_static_step_backward_matches_finite_difference() {
         let shape = GdnShape { d_k: 3, d_v: 2 };
         let s_prev = ramp(6, 0.4);
         let q = ramp(3, 0.8);
@@ -1327,7 +1330,7 @@ mod tests {
 
     #[test]
     fn logits_bytes_are_counted_in_budget() {
-        let budget = plan_qwen4_lora_budget_lower_bound(&default_cfg(true)).expect("fits");
+        let budget = plan_qwen4_lora_budget_lower_bound(&default_cfg(true)).expect("not refuted");
         // 4096 tokens * 248320 vocab * 4 bytes
         assert_eq!(budget.logits_bytes, 4096 * 248_320 * 4);
     }
