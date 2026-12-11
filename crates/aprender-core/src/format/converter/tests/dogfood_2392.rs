@@ -560,3 +560,40 @@ fn bf16_passthrough_import_passes_all_checks_8542() {
     let bad = import_pair("bad", &[0u8; 8]);
     assert_eq!(bad.grade(), "F", "all-zero BF16 tensor must fail Check 31");
 }
+
+/// #8542 class fix: tied BF16 embeddings (no `lm_head.weight` in the source) must
+/// synthesize an `lm_head` whose stored payload matches its declared shape. The
+/// defect wrote a zero-byte F32 `lm_head` [8,4] that no shape gate checked.
+#[test]
+fn bf16_tied_lm_head_payload_matches_shape_8542() {
+    use apr_format::v2::AprV2Reader;
+    use safetensors::{tensor::TensorView, Dtype};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = r#"{"model_type":"qwen2","hidden_size":4,"num_hidden_layers":0,"num_attention_heads":1,"num_key_value_heads":1,"vocab_size":8}"#;
+    std::fs::write(dir.path().join("config.json"), cfg).unwrap();
+    let embed = 0x3F00u16.to_le_bytes().repeat(8 * 4);
+    let norm = 0x3F80u16.to_le_bytes().repeat(4);
+    let st = dir.path().join("tied.safetensors");
+    let views = vec![
+        ("model.embed_tokens.weight", TensorView::new(Dtype::BF16, vec![8, 4], &embed).unwrap()),
+        ("model.norm.weight", TensorView::new(Dtype::BF16, vec![4], &norm).unwrap()),
+    ];
+    std::fs::write(&st, safetensors::serialize(views, &None).unwrap()).unwrap();
+    let out = dir.path().join("tied.apr");
+    apr_import(
+        st.to_str().unwrap(),
+        out.clone(),
+        ImportOptions { architecture: Architecture::Qwen2, ..Default::default() },
+    )
+    .expect("import");
+    let bytes = std::fs::read(&out).unwrap();
+    let reader = AprV2Reader::from_bytes(&bytes).expect("APR reader");
+    let lm = reader.get_tensor("lm_head.weight").expect("tied lm_head must be written");
+    assert_eq!(lm.shape, vec![8, 4], "lm_head shape must follow embed_tokens");
+    assert_eq!(
+        lm.size,
+        embed.len() as u64,
+        "lm_head payload must be the embedding bytes (product(shape) * dtype bytes), got {} bytes",
+        lm.size
+    );
+}
