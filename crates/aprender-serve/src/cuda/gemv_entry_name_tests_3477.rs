@@ -35,6 +35,7 @@ mod gemv_entry_name_tests_3477 {
             KernelType::Iq4NlGemv { k, n },
             KernelType::Iq3SGemv { k, n },
             KernelType::Q2KGemv { k, n },
+            KernelType::Q3KGemv { k, n },
             KernelType::Iq2XxsGemv { k, n },
             KernelType::Iq3XxsGemv { k, n },
             KernelType::Bf16Gemv { k, n },

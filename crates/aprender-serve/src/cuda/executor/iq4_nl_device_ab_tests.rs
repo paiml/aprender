@@ -1559,4 +1559,57 @@ mod iq4_nl_device_ab_tests {
             );
         }
     }
+
+    /// #8025 QM-02 Slice 2: Q3_K GPU GEMV matches `dequantize_q3_k` on `[5120, 4]`
+    /// (odd super-blocks), `k=768, n=3` (odd row stride), and tail `k=300, n=5`,
+    /// plus negative control verifying corrupted `hmask` fails the tolerance.
+    #[test]
+    fn the_q3_k_kernel_agrees_with_the_cpu_decoder_on_device() {
+        let Some(mut exec) = create_executor() else {
+            eprintln!("SKIP: no CUDA device");
+            return;
+        };
+        let d_bytes = half::f16::from_f32(0.0625).to_le_bytes();
+        let mut st: u32 = 0x8025_C0DE;
+        for (k, n) in [(5120usize, 4usize), (300, 5), (768, 3)] {
+            let sb_row = k.div_ceil(256);
+            let mut w = Vec::with_capacity(n * sb_row * 110);
+            for _ in 0..(n * sb_row) {
+                for _ in 0..108 {
+                    st = st.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    w.push((st >> 24) as u8);
+                }
+                w.extend_from_slice(&d_bytes);
+            }
+            let x: Vec<f32> = (0..k).map(|i| ((i % 19) as f32) - 9.0).collect();
+            let flat = crate::quantize::dequantize_q3_k(&w).expect("CPU Q3_K dequant");
+            let wb = GpuBuffer::from_host(&exec.context, &w).unwrap();
+            let xb = GpuBuffer::from_host(&exec.context, &x).unwrap();
+            let yb = GpuBuffer::from_host(&exec.context, &vec![f32::NAN; n]).unwrap();
+            exec.q3_k_gemv_into(wb.as_ptr(), &xb, &yb, n as u32, k as u32).unwrap();
+            exec.stream.synchronize().unwrap();
+            let mut got = vec![0.0f32; n];
+            yb.copy_to_host(&mut got).unwrap();
+            let mut row0_exp = 0.0f64;
+            for row in 0..n {
+                let row_w = &flat[row * sb_row * 256..row * sb_row * 256 + k];
+                let exp: f64 = row_w.iter().zip(&x).map(|(a, b)| f64::from(*a) * f64::from(*b)).sum();
+                let bnd: f64 = row_w.iter().zip(&x).map(|(a, b)| f64::from((a * b).abs())).sum();
+                let rel = (f64::from(got[row]) - exp).abs() / bnd.max(1e-6);
+                assert!(got[row].is_finite() && rel <= 1e-5, "k={k} row={row}: gpu={} exp={exp} rel={rel}", got[row]);
+                if row == 0 {
+                    row0_exp = exp;
+                }
+            }
+            if k == 300 {
+                let mut bad_w = w;
+                bad_w[0..32].iter_mut().for_each(|b| *b ^= 0xff);
+                let bad_wb = GpuBuffer::from_host(&exec.context, &bad_w).unwrap();
+                exec.q3_k_gemv_into(bad_wb.as_ptr(), &xb, &yb, n as u32, k as u32).unwrap();
+                exec.stream.synchronize().unwrap();
+                yb.copy_to_host(&mut got).unwrap();
+                assert!((f64::from(got[0]) - row0_exp).abs() > 1e-2, "negative control failed");
+            }
+        }
+    }
 }
