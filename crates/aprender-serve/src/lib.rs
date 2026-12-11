@@ -382,6 +382,7 @@ pub mod qwen4_p1_state;
 pub mod qwen4_parity;
 pub mod qwen4_ple_gguf;
 pub mod qwen4_qmat;
+pub mod qwen4_qsa_qmat;
 pub mod qwen4_qsa_ref;
 #[cfg(feature = "server")]
 pub mod registry;

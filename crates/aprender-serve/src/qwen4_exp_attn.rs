@@ -67,7 +67,7 @@ fn grouped_rms_norm(x: &[f32], weight: &[f32], group: usize, eps: f32) -> Vec<f3
 
 /// Partial rotate-half RoPE on every head of one token with given cos/sin
 /// (`rotary_dim = cos.len()`; dims past it pass through).
-fn rope_token(x: &mut [f32], head_dim: usize, cos: &[f32], sin: &[f32]) {
+pub(crate) fn rope_token(x: &mut [f32], head_dim: usize, cos: &[f32], sin: &[f32]) {
     let half = cos.len() / 2;
     for head in x.chunks_exact_mut(head_dim) {
         for i in 0..half {
@@ -229,7 +229,7 @@ fn top_k(scores: &[f32], k: usize) -> Vec<usize> {
 }
 
 /// Selected-token row for one query.
-fn select_row(
+pub(crate) fn select_row(
     p: &IndexerParams,
     s: &IndexerShape,
     q: &[f32],
@@ -377,7 +377,7 @@ fn project_qkv(
 
 /// Softmax attention (GQA) of one query head over the allowed keys.
 /// `q_tok` is the query row `[n_heads * head_dim]`; `k`/`v` are `[tokens, n_kv * head_dim]`.
-fn attend_head(
+pub(crate) fn attend_head(
     a: &AttentionShape,
     q_tok: &[f32],
     kv_rows: (&[f32], &[f32]),
@@ -460,11 +460,11 @@ pub fn indexed_attention(
 /// ropes a block at its first token's position).
 #[derive(Debug, Clone, Default)]
 pub struct AttnCache {
-    k: Vec<f32>,
-    v: Vec<f32>,
-    index_k: Vec<f32>,
-    cos: Vec<f32>,
-    sin: Vec<f32>,
+    pub(crate) k: Vec<f32>,
+    pub(crate) v: Vec<f32>,
+    pub(crate) index_k: Vec<f32>,
+    pub(crate) cos: Vec<f32>,
+    pub(crate) sin: Vec<f32>,
 }
 
 impl AttnCache {

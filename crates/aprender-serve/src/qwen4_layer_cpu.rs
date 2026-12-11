@@ -322,7 +322,7 @@ pub(crate) fn gdn_step(
     Ok(linear(w.out, h, d.v_rows(), &o))
 }
 
-fn qsa_step(
+pub(crate) fn qsa_step(
     cfg: &LayerConfig,
     p: &AttentionParams<'_>,
     cache: &mut AttnCache,
