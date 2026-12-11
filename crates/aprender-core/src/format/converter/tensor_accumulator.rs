@@ -141,7 +141,14 @@ pub(crate) fn validate_tensors(
     for (name, (data, _shape)) in tensors {
         if !data.is_empty() {
             validate_single_tensor(name, data, options, &mut validator, &mut validation_errors);
-        } else if let Some((raw, _, is_bf16)) = f16_raw.get(name) {
+        } else if let Some((raw, shape, is_bf16)) = f16_raw.get(name) {
+            // Corrupt payload (short, odd, or overflowing shape): fail regardless of strict.
+            let expected = shape.iter().try_fold(2usize, |a, &d| a.checked_mul(d));
+            if expected != Some(raw.len()) {
+                return Err(AprenderError::FormatError {
+                    message: format!("{name}: {} payload bytes, shape {shape:?} needs {expected:?}", raw.len()),
+                });
+            }
             record_tensor_stats(name, compute_f16_raw_tensor_stats(name, raw, *is_bf16), options, &mut validator, &mut validation_errors);
         }
     }
@@ -260,4 +267,20 @@ pub(crate) fn compute_tensor_stats(name: &str, data: &[f32]) -> TensorStats {
 
     let std = compute_std(data, acc.mean(), acc.valid_count);
     acc.into_stats(name, data.len(), std)
+}
+
+#[cfg(test)]
+mod f16_payload_len_tests {
+    use super::*;
+
+    #[test]
+    fn bf16_payload_must_match_declared_shape() {
+        // Header shape [4] needs 8 bytes. 2 and 7 (odd) are corrupt; 8 is valid.
+        for (len, ok) in [(2usize, false), (7, false), (8, true)] {
+            let tensors = BTreeMap::from([("w".to_string(), (Vec::new(), vec![4]))]);
+            let raw = BTreeMap::from([("w".to_string(), (vec![0u8; len], vec![4], true))]);
+            let res = validate_tensors(&tensors, &raw, &ImportOptions::default());
+            assert_eq!(res.is_ok(), ok, "payload {len} bytes, shape [4]");
+        }
+    }
 }
