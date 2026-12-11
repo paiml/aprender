@@ -102,6 +102,18 @@ impl AuthGate {
         Self::from_values(env_hash, env_plain)
     }
 
+    /// Validate `--api-key` / `APR_API_KEY_HASH` / `APR_API_KEY` without emitting
+    /// the unauthenticated warning, so callers can fail fast before loading weights.
+    ///
+    /// # Errors
+    ///
+    /// Same validation errors as [`Self::try_from_config_and_env`].
+    pub fn validate_config_and_env(flag_key: Option<&str>) -> Result<(), &'static str> {
+        let hash = std::env::var("APR_API_KEY_HASH").ok();
+        let plain = std::env::var("APR_API_KEY").ok();
+        Self::from_flag_and_values(flag_key, hash.as_deref(), plain.as_deref()).map(|_| ())
+    }
+
     /// Read configuration from `--api-key` (if given) or env
     /// (`APR_API_KEY_HASH` wins over `APR_API_KEY`).
     /// Neither set → disabled with a single stderr warning.

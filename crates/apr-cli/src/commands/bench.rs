@@ -353,21 +353,36 @@ fn cuda_status_label(no_gpu: bool, cuda_available: bool, cuda_devices: usize) ->
 /// Feature gates are read FIRST and are decisive when absent: a build without
 /// the feature cannot take that path, whatever `nvidia-smi` says.
 fn compute_class(no_gpu: bool) -> &'static str {
-    if !no_gpu && cfg!(feature = "cuda") {
-        // Built for CUDA. It still only counts as `cuda` if the runtime is
-        // actually there; otherwise this build silently fell back and the
-        // receipt must say so rather than claim the fast path.
-        let runtime = std::process::Command::new("nvidia-smi")
-            .arg("-L")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if runtime {
+    compute_class_with(
+        no_gpu,
+        cfg!(feature = "cuda"),
+        cfg!(feature = "wgpu"),
+        || {
+            // Built for CUDA. It still only counts as `cuda` if the runtime is
+            // actually there; otherwise this build silently fell back and the
+            // receipt must say so rather than claim the fast path.
+            std::process::Command::new("nvidia-smi")
+                .arg("-L")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        },
+    )
+}
+
+fn compute_class_with(
+    no_gpu: bool,
+    has_cuda: bool,
+    has_wgpu: bool,
+    cuda_runtime: impl FnOnce() -> bool,
+) -> &'static str {
+    if !no_gpu && has_cuda {
+        if cuda_runtime() {
             return "cuda";
         }
         return "cpu";
     }
-    if cfg!(feature = "wgpu") {
+    if !no_gpu && has_wgpu {
         return "wgpu";
     }
     "cpu"
@@ -967,13 +982,10 @@ mod parity_001_receipt_tests {
 
     #[test]
     fn no_gpu_disables_cuda_probe_and_reports_truthful_compute_class() {
-        let expected_class = if cfg!(feature = "wgpu") {
-            "wgpu"
-        } else {
-            "cpu"
-        };
-        assert_eq!(compute_class(true), expected_class);
-        assert_eq!(provenance_json(true)["compute_class"], expected_class);
+        assert_eq!(compute_class(true), "cpu");
+        assert_eq!(provenance_json(true)["compute_class"], "cpu");
+        assert_eq!(compute_class_with(true, false, true, || false), "cpu");
+        assert_eq!(compute_class_with(false, false, true, || false), "wgpu");
 
         // Verify CUDA probe is skipped when no_gpu=true and invoked when no_gpu=false.
         let mut probed = false;
@@ -1028,8 +1040,8 @@ mod parity_001_receipt_tests {
             passed: true,
         };
         let body = build_bench_json(Path::new("model.gguf"), &sample, &[50.0], true);
-        assert_eq!(body["compute_class"], expected_class);
-        assert_eq!(body["provenance"]["compute_class"], expected_class);
+        assert_eq!(body["compute_class"], "cpu");
+        assert_eq!(body["provenance"]["compute_class"], "cpu");
         assert_eq!(body["tokens_per_second"], 32.0);
     }
 
