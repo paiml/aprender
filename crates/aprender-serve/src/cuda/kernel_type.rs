@@ -466,6 +466,11 @@ pub enum KernelType {
         k: u32,
         n: u32,
     },
+    /// Q3_K -> f32 dequant of a row-major `[n x k]` weight, for batched prefill - #8025
+    Q3KDequant {
+        k: u32,
+        n: u32,
+    },
     /// IQ3_XXS GEMV (8-bit indices into a 4-magnitude grid, 7-bit sign codes) - #3963
     Iq3XxsGemv {
         k: u32,

@@ -1517,4 +1517,17 @@ mod gemv_entry_name_tests_3477 {
             "Q2_K needs no lookup table"
         );
     }
+
+    /// #8025 QM-02 Slice 3: Q3_K prefill dequant is named, ASCII-only, loop-free, and assembles.
+    #[test]
+    fn the_8025_q3k_dequant_kernel_is_named_ascii_loop_free_and_assembles() {
+        let ptx = dequant_ptx_named_ascii_loop_free_and_assembling(
+            &KernelType::Q3KDequant { k: 5120, n: 4 },
+            "q3_k_dequant_to_f32",
+        );
+        assert!(
+            !ptx.lines().any(|l| l.trim_start().starts_with(".global")),
+            "Q3_K needs no lookup table"
+        );
+    }
 }

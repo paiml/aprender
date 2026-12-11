@@ -1612,4 +1612,59 @@ mod iq4_nl_device_ab_tests {
             }
         }
     }
+
+    /// #8025 QM-02 Slice 3: Q3_K prefill f32 dequant matches `dequantize_q3_k` bit-exactly
+    /// on `[5120, 4]`, `[768, 3]`, and partial-block `[300, 5]` (guarding tail sentinel
+    /// against out-of-bounds stores), plus a negative control mutating `hmask`.
+    #[test]
+    fn the_q3_k_dequant_is_bit_exact_on_device() {
+        let Some(mut exec) = create_executor() else {
+            eprintln!("SKIP: no CUDA device");
+            return;
+        };
+        let mut st: u32 = 0x8025_D3A0;
+        let guard = 256usize;
+        for (k, n) in [(5120usize, 4usize), (768, 3), (300, 5)] {
+            let sb_row = k.div_ceil(256);
+            let mut w = Vec::with_capacity(n * sb_row * 110);
+            for sb in 0..(n * sb_row) {
+                for _ in 0..108 {
+                    st = st.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    w.push((st >> 24) as u8);
+                }
+                let d = half::f16::from_f32(0.000_7 * ((sb % 11) as f32 - 5.0) + 0.000_3);
+                w.extend_from_slice(&d.to_le_bytes());
+            }
+            let row_bytes = sb_row * 110;
+            let mut want = Vec::with_capacity(n * k);
+            for row in w.chunks_exact(row_bytes) {
+                want.extend_from_slice(&crate::quantize::dequantize_q3_k(row).expect("oracle")[..k]);
+            }
+            assert!(want.iter().any(|&v| v != 0.0) && want.iter().all(|v| v.is_finite()));
+            let wb = GpuBuffer::from_host(&exec.context, &w).unwrap();
+            let out_buf = GpuBuffer::from_host(&exec.context, &vec![f32::NAN; n * k + guard]).unwrap();
+            let kt = crate::cuda::KernelType::Q3KDequant { k: k as u32, n: n as u32 };
+            let name = exec.kernels.kernel_name(&kt);
+            exec.ensure_kernel_module("qp_q3k_dequant", &kt).unwrap();
+            let cfg = LaunchConfig::grid_2d(n as u32, sb_row as u32, 32, 1);
+            let mut args = [out_buf.as_ptr(), wb.as_ptr(), u64::from(k as u32), u64::from(n as u32)];
+            exec.qp_launch("qp_q3k_dequant", name, cfg, &mut args, 2).unwrap();
+            exec.stream.synchronize().unwrap();
+            let mut got = vec![0.0f32; n * k + guard];
+            out_buf.copy_to_host(&mut got).unwrap();
+            let first = (0..n * k).find(|&i| got[i].to_bits() != want[i].to_bits());
+            assert!(first.is_none(), "k={k} n={n}: mismatch at {first:?}: {:?}", first.map(|i| (got[i], want[i])));
+            assert!(got[n * k..].iter().all(|v| v.is_nan()), "k={k} n={n}: wrote past output buffer");
+            if k == 300 {
+                let mut bad_w = w;
+                bad_w[0..32].iter_mut().for_each(|b| *b ^= 0xff);
+                let bad_wb = GpuBuffer::from_host(&exec.context, &bad_w).unwrap();
+                let mut bad_args = [out_buf.as_ptr(), bad_wb.as_ptr(), u64::from(k as u32), u64::from(n as u32)];
+                exec.qp_launch("qp_q3k_dequant", name, cfg, &mut bad_args, 2).unwrap();
+                exec.stream.synchronize().unwrap();
+                out_buf.copy_to_host(&mut got).unwrap();
+                assert!((0..256).any(|i| got[i].to_bits() != want[i].to_bits()), "negative control failed");
+            }
+        }
+    }
 }
