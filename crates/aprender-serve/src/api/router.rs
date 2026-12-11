@@ -187,7 +187,6 @@ fn openai_routes(caps: RouteCapabilities) -> Vec<Route> {
             "/v1/chat/completions/stream",
             post(openai_chat_completions_stream_handler),
         ),
-        ("POST", "/v1/messages", post(anthropic_messages_handler)),
         ("POST", "/v1/embeddings", post(openai_embeddings_handler)),
         // APR-specific API (spec §15.1)
         ("POST", "/v1/predict", post(apr_predict_handler)),
@@ -231,6 +230,7 @@ fn openai_routes(caps: RouteCapabilities) -> Vec<Route> {
     if caps.qwen35_prompt_ids {
         routes.push(("POST", "/v1/chat/prompt-ids", post(chat_prompt_ids_handler)));
     }
+    routes.push(("POST", "/v1/messages", post(anthropic_messages_handler)));
     routes
 }
 
