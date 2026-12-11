@@ -518,6 +518,12 @@ impl PleState {
         &self.ngram
     }
 
+    /// True when the conv history is bit-exact `0.0`, i.e. no chunk has been
+    /// stepped since the state was built or reset.
+    pub fn is_cold(&self) -> bool {
+        self.conv.iter().all(|v| v.to_bits() == 0)
+    }
+
     /// PLE of the next chunk: `hidden: [n, C*H]`, `ids: [n]` -> `[n, C*H]`.
     pub fn step(
         &mut self,
