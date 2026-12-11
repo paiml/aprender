@@ -9,9 +9,9 @@ use std::collections::HashMap;
 
 const SEQ: usize = 4;
 
-struct Fx {
+pub(crate) struct Fx {
     cfg: LayerConfig,
-    t: HashMap<&'static str, Vec<f32>>,
+    pub(crate) t: HashMap<&'static str, Vec<f32>>,
 }
 
 /// `(name, len, mean, half-range)` of every tensor.
@@ -65,7 +65,7 @@ fn lcg(n: usize, seed: &mut u64, mean: f32, half: f32) -> Vec<f32> {
 
 impl Fx {
     /// `scale` 0.0 gives the all-mean (hand-computable) weights.
-    fn new(cfg: LayerConfig, scale: f32) -> Self {
+    pub(crate) fn new(cfg: LayerConfig, scale: f32) -> Self {
         let mut seed = 8079;
         let t = table(&cfg)
             .into_iter()
@@ -73,7 +73,7 @@ impl Fx {
             .collect();
         Self { cfg, t }
     }
-    fn weights(&self, qsa: bool) -> LayerWeights<'_> {
+    pub(crate) fn weights(&self, qsa: bool) -> LayerWeights<'_> {
         let g = |k| &self.t[k][..];
         let hc = |norm, down_inject, up| HcWeights {
             norm,
@@ -132,7 +132,7 @@ impl Fx {
     }
 }
 
-fn config(h: usize, gdn: [usize; 5], qsa: [usize; 4]) -> LayerConfig {
+pub(crate) fn config(h: usize, gdn: [usize; 5], qsa: [usize; 4]) -> LayerConfig {
     let indexer = IndexerShape {
         hidden: h,
         n_heads: 2,
