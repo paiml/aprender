@@ -20,7 +20,7 @@
     {
       "id": "QM-01",
       "mark": "batched prefill matches the single-request path, cosine >= 0.99, 0 refused; cuda-nightly re-enabled with a green receipt",
-      "verdict": "MET (prefill line); cuda-nightly line not re-measured here",
+      "verdict": "MET (prefill line and nightly-gpu lane=cuda green on both silicon legs)",
       "model": "Qwen3.5-0.8B-Q4_K_M.gguf",
       "model_sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
       "commands": [
@@ -66,6 +66,31 @@
         "cosine": [0.9992818, 0.9998469, 0.9994083, 0.9997103, 0.9995689, 0.9995508, 0.9996486],
         "min_cosine": 0.9992818,
         "argmax_differences": 0
+      },
+      "nightly_gpu": {
+        "workflow": ".github/workflows/nightly-gpu.yml",
+        "schedule_cron": "30 20 * * *",
+        "schedule_pr": "#8189",
+        "run_id": 48794890717,
+        "run_url": "https://github.com/paiml/aprender/actions/runs/48794890717",
+        "event": "workflow_dispatch (lane=cuda)",
+        "head_sha": "e2ab9532fc8dd12abaa600b1b05a5e245d5fc626",
+        "fix_pr": "#8553",
+        "created_at": "2026-12-11T13:43:41Z",
+        "jobs": [
+          {
+            "name": "ada-yoga (x86_64, sm_89)",
+            "job_id": 150017340574,
+            "runner": "yoga-gpu",
+            "conclusion": "success"
+          },
+          {
+            "name": "falsifiers (blackwell-gb10, ARM64, blackwell)",
+            "job_id": 150017340163,
+            "runner": "gx10-blackwell",
+            "conclusion": "success"
+          }
+        ]
       }
     },
     {
