@@ -376,7 +376,7 @@ impl Qwen4RequestState {
 
     fn ple_is_fresh(&self) -> bool {
         match (&self.ple, &self.shape.ngram_config) {
-            (Some(p), Some(cfg)) => *p.ngram() == NgramState::new(cfg),
+            (Some(p), Some(cfg)) => *p.ngram() == NgramState::new(cfg) && p.is_cold(),
             (None, None) => true,
             _ => false,
         }
@@ -658,6 +658,41 @@ mod tests {
 
     fn qwen35_shape() -> Qwen4StateShape {
         shape_with(None)
+    }
+
+    #[test]
+    fn dirty_ple_conv_history_is_not_cold_clean() {
+        // Feeding the EOS id keeps the n-gram context at its fresh value, so the
+        // only thing that differs is the PLE conv history written by step().
+        let mut st = Qwen4RequestState::new(qwen4_shape()).expect("valid shape");
+        assert!(st.is_cold_clean());
+        let cfg = ngram_cfg();
+        let table = vec![0.5f32; 1000];
+        let key_proj = vec![0.1f32; 64];
+        let value_proj = vec![0.1f32; 32];
+        let norm = vec![0.0f32; 8];
+        let conv_w = vec![0.1f32; 24];
+        let params = PleParams {
+            ngram: &cfg,
+            hidden_size: 4,
+            hc_count: 2,
+            kernel: 3,
+            eps: 1e-6,
+            table: &table,
+            key_proj: &key_proj,
+            value_proj: &value_proj,
+            norm_key: &norm,
+            norm_query: &norm,
+            norm_conv: &norm,
+            conv_w: &conv_w,
+        };
+        let hidden = vec![1.0f32; 8];
+        st.ple
+            .as_mut()
+            .expect("qwen4 shape carries PLE")
+            .step(&params, &hidden, &[0])
+            .expect("step accepts synthetic params");
+        assert!(!st.is_cold_clean(), "dirty conv history must not read cold");
     }
 
     /// Deterministic synthetic decode: one GDN update per GDN layer and one KV
