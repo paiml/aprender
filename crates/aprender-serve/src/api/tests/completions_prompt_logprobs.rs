@@ -2,7 +2,7 @@
 use axum::http::StatusCode;
 use serde_json::Value;
 
-use super::native_routes_2376::{post, quantized_state};
+use super::native_routes_2376::post;
 use crate::api::AppState;
 
 const COMPLETIONS: &str = "/v1/completions";
@@ -11,7 +11,7 @@ const COMPLETIONS: &str = "/v1/completions";
 #[tokio::test]
 async fn echo_logprobs_max_tokens_zero_returns_prompt_logprobs() {
     let body = r#"{"model":"default","prompt":"abc","echo":true,"logprobs":2,"max_tokens":0}"#;
-    let (status, text) = post(quantized_state(), COMPLETIONS, body).await;
+    let (status, text) = post(super::native_routes_2376::quantized_state(), COMPLETIONS, body).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let reply: Value = serde_json::from_str(&text).expect("valid json");
     let n = reply["usage"]["prompt_tokens"].as_u64().expect("prompt_tokens") as usize;
@@ -34,13 +34,14 @@ async fn echo_logprobs_max_tokens_zero_returns_prompt_logprobs() {
 
 #[tokio::test]
 async fn invalid_and_unsupported_logprobs_return_400_naming_field() {
-    for (state, body) in [
-        (quantized_state(), r#"{"model":"default","prompt":"abc","echo":true,"logprobs":-1,"max_tokens":0}"#),
-        (quantized_state(), r#"{"model":"default","prompt":"abc","echo":true,"logprobs":6,"max_tokens":0}"#),
-        (quantized_state(), r#"{"model":"default","prompt":"abc","echo":true,"logprobs":1,"max_tokens":0,"stream":true}"#),
-        (AppState::demo().expect("demo"), r#"{"model":"default","prompt":"token5 token6","echo":true,"logprobs":1,"max_tokens":0}"#),
+    let state = AppState::demo().expect("demo");
+    for body in [
+        r#"{"model":"default","prompt":"token5 token6","echo":true,"logprobs":-1,"max_tokens":0}"#,
+        r#"{"model":"default","prompt":"token5 token6","echo":true,"logprobs":6,"max_tokens":0}"#,
+        r#"{"model":"default","prompt":"token5 token6","echo":true,"logprobs":1,"max_tokens":0,"stream":true}"#,
+        r#"{"model":"default","prompt":"token5 token6","echo":true,"logprobs":1,"max_tokens":0}"#,
     ] {
-        let (status, text) = post(state, COMPLETIONS, body).await;
+        let (status, text) = post(state.clone(), COMPLETIONS, body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {text}");
         assert!(text.contains("logprobs"), "{body}: {text}");
     }
