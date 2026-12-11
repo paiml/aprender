@@ -213,6 +213,8 @@ async fn test_imp_085_completions_uses_gpu_model() {
         model: "default".to_string(),
         top_p: None,
         stop: None,
+        echo: false,
+        logprobs: None,
     };
 
     let response = app
@@ -381,6 +383,8 @@ async fn test_imp_116c_completions_uses_cached_model() {
         model: "default".to_string(),
         top_p: None,
         stop: None,
+        echo: false,
+        logprobs: None,
     };
 
     let response = app

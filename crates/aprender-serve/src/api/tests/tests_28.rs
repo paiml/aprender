@@ -472,6 +472,8 @@ fn test_completion_request_serde() {
         temperature: Some(0.7),
         top_p: Some(0.9),
         stop: Some(vec!["END".to_string()]),
+        echo: false,
+        logprobs: None,
     };
     let json = serde_json::to_string(&req).expect("serialize");
     let parsed: CompletionRequest = serde_json::from_str(&json).expect("deserialize");

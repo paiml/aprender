@@ -22,6 +22,7 @@ fn try_gpu_completions(
         Some(l) => l,
         None => return Ok(None),
     };
+    reject_unsupported_completion_logprobs(state, request, "GPU")?;
     let tokenizer = state.tokenizer.clone().ok_or_else(|| {
         rerr(
             state,
@@ -143,6 +144,7 @@ fn try_apr_transformer_completions(
         Some(m) => m,
         None => return Ok(None),
     };
+    reject_unsupported_completion_logprobs(state, request, "APR transformer (f32)")?;
     let tokenizer = state.tokenizer.clone().ok_or_else(|| {
         rerr(
             state,
@@ -229,6 +231,7 @@ fn registry_completions(
     let (model, tokenizer) = state
         .get_model(model_id)
         .map_err(|e| rerr(state, super::model_resolution_status(&e), e))?;
+    reject_unsupported_completion_logprobs(state, request, "dense registry")?;
     let prompt_ids = tokenizer.encode(&request.prompt);
     if prompt_ids.is_empty() {
         return Err(rerr(
@@ -303,6 +306,7 @@ async fn try_apr_q4k_completions(
         Some(tx) => tx,
         None => return Ok(None),
     };
+    reject_unsupported_completion_logprobs(state, request, "APR Q4K CUDA")?;
     let tokenizer = state.tokenizer.clone().ok_or_else(|| {
         rerr(state, StatusCode::INTERNAL_SERVER_ERROR, "No tokenizer available")
     })?;
@@ -381,6 +385,7 @@ async fn try_cuda_gguf_completions(
         Some(tx) => tx,
         None => return Ok(None),
     };
+    reject_unsupported_completion_logprobs(state, request, "CUDA batch")?;
     let tokenizer = state.tokenizer.clone().ok_or_else(|| {
         rerr(state, StatusCode::INTERNAL_SERVER_ERROR, "No tokenizer available")
     })?;
@@ -539,7 +544,18 @@ pub async fn openai_completions_handler(
 ) -> Result<axum::response::Response, RErr> {
     use axum::response::IntoResponse;
 
+    if let Err(reason) = request.validated_logprobs() {
+        return Err(rerr(&state, StatusCode::BAD_REQUEST, reason));
+    }
     let stream = request.stream;
+    if stream && (request.echo || request.logprobs.is_some()) {
+        return Err(rerr(
+            &state,
+            StatusCode::BAD_REQUEST,
+            "streaming /v1/completions does not support `echo` or `logprobs`",
+        ));
+    }
+    let echo_prompt = request.echo.then(|| request.prompt.clone());
     // #4272: a Qwen3.5 session streams LIVE from its `on_token`; every other
     // backend still buffers and slices (below).
     if stream {
@@ -547,7 +563,12 @@ pub async fn openai_completions_handler(
             return Ok(live);
         }
     }
-    let completion = completions_inner(state, request, cancel).await?;
+    let mut completion = completions_inner(state, request, cancel).await?;
+    if let Some(prompt) = echo_prompt {
+        if let Some(choice) = completion.choices.first_mut() {
+            choice.text = format!("{prompt}{}", choice.text);
+        }
+    }
     Ok(if stream {
         completion_sse_response(&completion)
     } else {
@@ -629,6 +650,7 @@ fn try_cuda_direct_completions(
     start: std::time::Instant,
 ) -> Result<Option<CompletionResponse>, RErr> {
     if let Some(cuda_lock) = state.cuda_model() {
+        reject_unsupported_completion_logprobs(state, request, "CUDA direct")?;
         use crate::gguf::QuantizedGenerateConfig;
         let tokenizer = state.tokenizer.clone().ok_or_else(|| {
             rerr(&state, StatusCode::INTERNAL_SERVER_ERROR, "No tokenizer")

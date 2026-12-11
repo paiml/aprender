@@ -271,6 +271,8 @@ fn test_completion_request_serialization() {
         temperature: Some(0.7),
         top_p: Some(0.9),
         stop: None,
+        echo: false,
+        logprobs: None,
     };
 
     let json = serde_json::to_string(&req).expect("serialize");

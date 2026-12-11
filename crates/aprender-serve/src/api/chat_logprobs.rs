@@ -248,7 +248,7 @@ impl StreamLogprobs {
 /// decodes to and their (lossy) text. A token that decodes to no bytes, such
 /// as a special token, is reported by its own spelling. An id the vocabulary
 /// lacks (a padded row of the LM head) is reported as an empty token.
-fn token_text(tokenizer: &BPETokenizer, id: u32) -> (String, Vec<u8>) {
+pub(crate) fn token_text(tokenizer: &BPETokenizer, id: u32) -> (String, Vec<u8>) {
     let bytes = tokenizer.decode_bytes(&[id]).unwrap_or_default();
     if bytes.is_empty() {
         let spelling = tokenizer.get_token(id).unwrap_or_default();

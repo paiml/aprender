@@ -23,6 +23,8 @@ fn test_completion_request_with_stop_sequences() {
         temperature: Some(0.7),
         top_p: None,
         stop: Some(vec!["</s>".to_string(), "<|end|>".to_string()]),
+        echo: false,
+        logprobs: None,
     };
 
     let json = serde_json::to_string(&req).expect("serialize");
@@ -49,6 +51,8 @@ fn test_completion_request_traits() {
         temperature: Some(0.5),
         top_p: Some(0.9),
         stop: Some(vec!["stop".to_string()]),
+        echo: false,
+        logprobs: None,
     };
 
     let cloned = req.clone();
