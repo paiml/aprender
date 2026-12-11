@@ -1120,4 +1120,40 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn ple_c2_conv_history_is_pinned_to_c_times_h() {
+        // H=4, C=2, e=3, kernel=2, ngram 2: history = (kernel-1) * ngram * C*H = 1*2*8 = 16.
+        // A C=1 state (history 1*2*4 = 8) must be refused by step, not stepped.
+        let c = cfg(2, 1, 3);
+        let table = vec![0.5f32; 8000];
+        let (kp, vp, n, cw) = (vec![0.1; 24], vec![0.1; 12], vec![0.0; 8], vec![0.1; 16]);
+        let base = |hc: usize| PleParams {
+            ngram: &c,
+            hidden_size: 4,
+            hc_count: hc,
+            kernel: 2,
+            eps: 1e-6,
+            table: &table,
+            key_proj: &kp,
+            value_proj: &vp,
+            norm_key: &n,
+            norm_query: &n,
+            norm_conv: &n,
+            conv_w: &cw,
+        };
+        let p2 = base(2);
+        let st = PleState::new(&p2).expect("C=2 state");
+        assert_eq!(
+            st.conv.len(),
+            16,
+            "conv history must be C*H*(kernel-1)*ngram"
+        );
+        let mut st1 = PleState::new(&base(1)).expect("C=1 state");
+        assert_eq!(st1.conv.len(), 8);
+        assert!(matches!(
+            st1.step(&p2, &[0.0; 8], &[1]),
+            Err(NgramError::Config { field: "conv", .. })
+        ));
+    }
 }
