@@ -1349,6 +1349,24 @@ fn r419_skipped_mtp_tensors_are_still_bounds_alignment_and_shard_ownership_check
     );
 }
 
+/// `place_tensor` refuses a `general.alignment` that is not a power of two, before it tests
+/// any offset against it. The GGUF parser refuses such a header first, so this sets the value
+/// on the parsed model, the same way the r419 test does.
+#[test]
+fn gguf_qwen4exp_alignment_must_be_a_power_of_two() {
+    let mut model = fixture().model();
+    for bad in [0u32, 48] {
+        model
+            .metadata
+            .insert("general.alignment".to_string(), GGUFValue::UInt32(bad));
+        let msg = err_text(plan_qwen4exp_load(&model, ROOMY));
+        assert!(
+            msg.contains(&format!("general.alignment {bad} is not a power of two")),
+            "{msg}"
+        );
+    }
+}
+
 #[test]
 fn qwen4_exp_mtp_f32_gguf_transformer_refuses_qwen4exp() {
     let model = fixture().model();

@@ -65,18 +65,12 @@ fn refuse(reason: String) -> RealizarError {
 // Metadata
 // ---------------------------------------------------------------------------
 
+use super::qwen4_split_reader::metadata_u64;
+
+/// The `Option` view of the shared [`metadata_u64`], for callers that only test whether a
+/// value is an unsigned integer. It is the same parser, so the widths and refusals agree.
 fn as_u64(v: &GGUFValue) -> Option<u64> {
-    match v {
-        GGUFValue::UInt8(x) => Some(u64::from(*x)),
-        GGUFValue::UInt16(x) => Some(u64::from(*x)),
-        GGUFValue::UInt32(x) => Some(u64::from(*x)),
-        GGUFValue::UInt64(x) => Some(*x),
-        GGUFValue::Int8(x) => u64::try_from(*x).ok(),
-        GGUFValue::Int16(x) => u64::try_from(*x).ok(),
-        GGUFValue::Int32(x) => u64::try_from(*x).ok(),
-        GGUFValue::Int64(x) => u64::try_from(*x).ok(),
-        _ => None,
-    }
+    metadata_u64("", v).ok()
 }
 
 /// The largest scalar a `qwen4exp.*` header key may hold (PR #7356 round 3, lane 1 F1).
@@ -1324,11 +1318,14 @@ fn place_tensor(
     // refused, never replaced by 32.
     let align = match model.metadata.get("general.alignment") {
         None => GGUF_DEFAULT_ALIGNMENT,
-        Some(v) => as_u64(v).ok_or_else(|| {
-            refuse("general.alignment is present but is not an unsigned integer".to_string())
-        })?,
+        Some(v) => metadata_u64("general.alignment", v)?,
     };
-    if align == 0 || t.offset % align != 0 {
+    if !align.is_power_of_two() {
+        return Err(refuse(format!(
+            "general.alignment {align} is not a power of two"
+        )));
+    }
+    if t.offset % align != 0 {
         return Err(refuse(format!(
             "tensor {name} has data offset {} in shard {shard}, which is not aligned to \
              {align} bytes",
