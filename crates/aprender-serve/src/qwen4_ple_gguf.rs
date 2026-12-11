@@ -81,11 +81,12 @@ impl PleGgufState {
         ids: &[i64],
     ) -> OpResult<Vec<f32>> {
         let ((c, h, k), dil, e) = (w.shape, w.ngram.ngram_size, w.ngram.embed_dim);
-        let (ch, [kp, vp]) = (c * h, &w.projs);
+        let ch = c.checked_mul(h).ok_or("PLE shape overflow")?;
+        let [kp, vp] = &w.projs;
         if self.layout != (c, h, k, dil)
             || !(w.eps.is_finite() && w.eps > 0.0)
             || ids.len().checked_mul(ch) != Some(hid.len())
-            || w.conv_w.len() != ch * k
+            || ch.checked_mul(k) != Some(w.conv_w.len())
             || (kp.rows(), kp.cols(), vp.rows(), vp.cols()) != (ch, e, h, e)
             || w.norms.iter().any(|nm| nm.len() != ch)
         {
@@ -351,7 +352,7 @@ mod tests {
         let nc: Vec<_> = (0..ch).map(|i| 0.9 + (i % 4) as f32 * 0.1).collect();
         let (kb, vb) = (q8(&ki, 0.0625), q8(&vi, 0.0625));
         let qm = |n, r, b| QMat::new(n, GGUF_TYPE_Q8_0, &[r as u64, e as u64], b).unwrap();
-        let w = PleGgufWeights {
+        let mut w = PleGgufWeights {
             ngram: &cfg,
             shape: (c, h, k),
             eps,
@@ -369,6 +370,18 @@ mod tests {
         for i in 0..4 {
             got.extend(st.step(&r, &w, &hid[i * ch..][..ch], &ids[i..=i]).unwrap());
         }
+        // Hostile shapes whose products overflow usize must refuse, not panic.
+        // The state layout is forced to match so the arithmetic path is reached.
+        let mut hostile = PleGgufState::new(&cfg, c, h, k).unwrap();
+        for shape in [(usize::MAX, h, k), (c, usize::MAX / c, k)] {
+            hostile.layout = (shape.0, shape.1, shape.2, cfg.ngram_size);
+            w.shape = shape;
+            assert!(
+                hostile.step(&r, &w, &hid[..ch], &[3]).is_err(),
+                "shape={shape:?}"
+            );
+        }
+        w.shape = (c, h, k);
         let f32s = |xs: &[i8]| xs.iter().map(|&v| v as f32 * 0.0625).collect::<Vec<_>>();
         let s1 = |xs: &[f32]| xs.iter().map(|&v| v - 1.0).collect::<Vec<_>>();
         let (tf, kf, vf, hk, hq, hc) = (f32s(&ti), f32s(&ki), f32s(&vi), s1(&nk), s1(&nq), s1(&nc));
