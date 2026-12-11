@@ -492,14 +492,13 @@ fn gate_value(key: &[f32], query: &[f32], value: &[f32], h: usize, c: usize) -> 
 
 impl PleParams<'_> {
     /// Refuses zero or overflowing dimensions before the conv history is sized
-    /// (#8502). Returns `(C*H, conv history length)`. Cold states built with
-    /// placeholder weights need only this much.
+    /// (#8502). Returns `(C*H, conv history length)`; kernel 0 has an empty
+    /// history. Cold states built with placeholder weights need only this much.
     fn history_len(&self) -> Result<(usize, usize), NgramError> {
         let cfg_err = |field, reason| NgramError::Config { field, reason };
         for (field, v) in [
             ("hidden_size", self.hidden_size),
             ("hc_count", self.hc_count),
-            ("kernel", self.kernel),
         ] {
             if v == 0 {
                 return Err(cfg_err(field, "must be > 0"));
@@ -509,7 +508,9 @@ impl PleParams<'_> {
             .hc_count
             .checked_mul(self.hidden_size)
             .ok_or_else(|| cfg_err("hc_count", "times hidden_size overflows"))?;
-        let hist = (self.kernel - 1)
+        let hist = self
+            .kernel
+            .saturating_sub(1)
             .checked_mul(self.ngram.ngram_size)
             .and_then(|r| r.checked_mul(ch))
             .filter(|&n| n <= MAX_CONV_HISTORY)
@@ -586,6 +587,12 @@ impl PleState {
             return Err(NgramError::Config {
                 field: "hidden",
                 reason: "does not match ids x hc_count * hidden_size",
+            });
+        }
+        if self.conv.len() != p.history_len()?.1 {
+            return Err(NgramError::Config {
+                field: "conv",
+                reason: "state history does not match params",
             });
         }
         let (h, c, e) = (p.hidden_size, p.hc_count, p.ngram.embed_dim);
@@ -797,6 +804,61 @@ mod tests {
             ple_forward(&ple_params(&c, &v), &[0.0; 2], &[1]),
             Err(NgramError::Config {
                 field: "conv_w",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn ple_state_from_other_params_is_refused() {
+        // State built for kernel 3 (history 8) must not step under kernel 2 (history 4) (#8502).
+        let c = cfg(2, 1, 8);
+        let v = ple_vecs();
+        let conv3 = vec![0.1; 6];
+        let p1 = PleParams {
+            kernel: 3,
+            conv_w: &conv3,
+            ..ple_params(&c, &v)
+        };
+        let mut st = PleState::new(&p1).unwrap();
+        let p2 = ple_params(&c, &v);
+        assert!(matches!(
+            st.step(&p2, &[0.0; 2], &[1]),
+            Err(NgramError::Config { field: "conv", .. })
+        ));
+    }
+
+    #[test]
+    fn zero_kernel_has_empty_history_and_steps() {
+        // Kernel 0 was accepted with an empty history before #8502; it must not panic.
+        let c = cfg(2, 1, 8);
+        let v = ple_vecs();
+        let p = PleParams {
+            kernel: 0,
+            conv_w: &[],
+            ..ple_params(&c, &v)
+        };
+        let mut st = PleState::new(&p).unwrap();
+        assert!(st.step(&p, &[0.0; 2], &[1]).is_ok());
+    }
+
+    #[test]
+    fn conv_history_cap_is_exact() {
+        // ch = 2, ngram 2: history = 4 * (kernel - 1) against MAX_CONV_HISTORY (#8502).
+        let c = cfg(2, 1, 8);
+        let v = ple_vecs();
+        let at = |kernel| {
+            PleParams {
+                kernel,
+                ..ple_params(&c, &v)
+            }
+            .history_len()
+        };
+        assert_eq!(at(MAX_CONV_HISTORY / 4 + 1).unwrap().1, MAX_CONV_HISTORY);
+        assert!(matches!(
+            at(MAX_CONV_HISTORY / 4 + 2),
+            Err(NgramError::Config {
+                field: "kernel",
                 ..
             })
         ));

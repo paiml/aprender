@@ -656,6 +656,23 @@ mod tests {
         shape_with(Some(ngram_cfg()))
     }
 
+    #[test]
+    fn zero_ple_kernel_fresh_state_is_cold_clean() {
+        // PleState::new accepted kernel 0 with an empty history before #8502.
+        let mut shape = qwen4_shape();
+        shape.ple_conv_kernel = 0;
+        let st = Qwen4RequestState {
+            ple: fresh_ple(&shape),
+            ngram: fresh_ngram(&shape),
+            hc_residual: vec![0.0; shape.hc_streams * shape.hidden_dim],
+            layers: Vec::new(),
+            position: 0,
+            shape,
+        };
+        assert!(st.ple.is_some());
+        assert!(st.is_cold_clean());
+    }
+
     fn qwen35_shape() -> Qwen4StateShape {
         shape_with(None)
     }
