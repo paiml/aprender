@@ -256,6 +256,14 @@ impl Qwen4ExpGgufMeta {
     }
 
     fn from_parts(md: &HashMap<String, GGUFValue>, tensors: &[&TensorInfo]) -> Result<Self> {
+        let embd = tensors.iter().find(|t| t.name == "token_embd.weight");
+        Self::from_metadata(md, embd.map(|t| t.dims.as_slice()))
+    }
+
+    pub(crate) fn from_metadata(
+        md: &HashMap<String, GGUFValue>,
+        token_embd_dims: Option<&[u64]>,
+    ) -> Result<Self> {
         let arch = match md.get(crate::gguf::keys::GENERAL_ARCHITECTURE) {
             Some(GGUFValue::String(s)) => s.as_str(),
             _ => "",
@@ -272,13 +280,11 @@ impl Qwen4ExpGgufMeta {
         m.read_ssm_hc_indexer(&md)?;
         m.read_layer_kinds(&md)?;
         m.read_ple(&md)?;
-        let embd = tensors
-            .iter()
-            .find(|t| t.name == "token_embd.weight")
+        let embd_dims = token_embd_dims
             .ok_or_else(|| refuse("missing required tensor token_embd.weight".to_string()))?;
         // Row-major [n_vocab, n_embd]; a 0-row or non-2D embedding has no vocabulary
         // (PR #7356 lane-1 finding 4).
-        m.n_vocab = match embd.dims.as_slice() {
+        m.n_vocab = match embd_dims {
             [v, _] if *v > 0 => *v,
             dims => {
                 return Err(refuse(format!(
