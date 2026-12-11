@@ -191,9 +191,11 @@ impl InstructPipeline {
             let embedded = Self::extract_embedded_tokenizer(apr_path);
 
             if let Some(tok) = embedded {
-                let extra = (tok.vocab_size() != model_config.vocab_size)
-                    .then(|| format!(", model_vocab_size={}", model_config.vocab_size))
-                    .unwrap_or_default();
+                let extra = if tok.vocab_size() != model_config.vocab_size {
+                    format!(", model_vocab_size={}", model_config.vocab_size)
+                } else {
+                    String::new()
+                };
                 eprintln!(
                     "[tokenizer] Loaded embedded BPE tokenizer from APR metadata (vocab_size={}{extra})",
                     tok.vocab_size(),
