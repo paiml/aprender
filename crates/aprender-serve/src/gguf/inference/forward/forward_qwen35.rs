@@ -449,7 +449,9 @@ mod tests {
     #[test]
     fn forward_qwen35_state_conv_window_follows_kernel() {
         // conv state is (kernel - 1) * conv_dim; conv_dim = 2*1*2 + 2*1 = 6 here.
-        for (kernel, expected) in [(1usize, 0usize), (2, 6), (4, 18)] {
+        // kernel 0 is refused at load, so this is direct construction only: the
+        // saturating_sub keeps it from underflowing (a plain `-` panics in debug).
+        for (kernel, expected) in [(0usize, 0usize), (1, 0), (2, 6), (4, 18)] {
             let st = Qwen35State::new(1, 4, 2, 1, 1, 2, 1, 2, kernel);
             assert_eq!(st.conv_states[0].len(), expected, "conv_kernel={kernel}");
         }
@@ -745,6 +747,14 @@ fn rope_sections_from_metadata(metadata: &GGUFMetadata) -> [usize; 4] {
     rope_sections
 }
 
+/// [`qwen35_ssm_meta`], refused when the file's conv kernel cannot run (see
+/// [`validate_conv_kernel`]). The loader's only route to the metadata.
+pub(crate) fn qwen35_ssm_meta_checked(metadata: &GGUFMetadata) -> Result<Qwen35SsmMeta> {
+    let meta = qwen35_ssm_meta(metadata);
+    validate_conv_kernel(meta.conv_kernel)?;
+    Ok(meta)
+}
+
 /// Read the Gated `DeltaNet` shape, falling back to the Qwen3.5-0.8B defaults key by key.
 pub(crate) fn qwen35_ssm_meta(metadata: &GGUFMetadata) -> Qwen35SsmMeta {
     Qwen35SsmMeta {
@@ -1031,8 +1041,7 @@ impl<'a> Qwen35Model<'a> {
         copied: &mut dyn FnMut(),
     ) -> Result<Self> {
         let refs = crate::gguf::qwen35_load::load_qwen35_layers(model, data)?;
-        let meta = qwen35_ssm_meta(&model.metadata);
-        validate_conv_kernel(meta.conv_kernel)?;
+        let meta = qwen35_ssm_meta_checked(&model.metadata)?;
 
         let head_v_dim = meta.head_k_dim;
         let num_heads = base.config.num_heads;
@@ -2451,7 +2460,7 @@ mod qwen35_route_tests {
 
 #[cfg(test)]
 mod qwen35_ssm_meta_tests {
-    use super::{qwen35_ssm_meta, Qwen35SsmMeta};
+    use super::{qwen35_ssm_meta, qwen35_ssm_meta_checked, Qwen35SsmMeta};
     use crate::gguf::types::GGUFValue;
     use std::collections::HashMap;
 
@@ -2499,6 +2508,16 @@ mod qwen35_ssm_meta_tests {
             GGUFValue::String("four".to_string()),
         )]));
         assert_eq!(meta.conv_kernel, 4);
+    }
+
+    #[test]
+    fn test_checked_meta_refuses_conv_kernel_zero() {
+        let err = qwen35_ssm_meta_checked(&md(&[("qwen35.ssm.conv_kernel", GGUFValue::UInt32(0))]))
+            .unwrap_err();
+        assert!(err.to_string().contains("conv_kernel"), "{err}");
+        let ok = qwen35_ssm_meta_checked(&md(&[("qwen35.ssm.conv_kernel", GGUFValue::UInt32(2))]))
+            .unwrap();
+        assert_eq!(ok.conv_kernel, 2);
     }
 
     #[test]
