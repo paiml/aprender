@@ -241,7 +241,7 @@ fn offset(w: &[f32]) -> Vec<f32> {
     w.iter().map(|v| v - 1.0).collect()
 }
 
-fn hc_mix(w: &HcWeights<'_>, s: &HcShape, x: &[f32]) -> OpResult<HcOut> {
+pub(crate) fn hc_mix(w: &HcWeights<'_>, s: &HcShape, x: &[f32]) -> OpResult<HcOut> {
     let (down, inject) = w.down_inject.split_at(s.lowrank * s.count * s.hidden);
     let p = HcParams {
         norm: &offset(w.norm),
@@ -372,7 +372,7 @@ fn add_swiglu(w: [&[f32]; 3], f: usize, x: &[f32], scale: f32, out: &mut [f32]) 
     }
 }
 
-fn moe(cfg: &LayerConfig, w: &MoeWeights<'_>, x: &[f32]) -> OpResult<Vec<f32>> {
+pub(crate) fn moe(cfg: &LayerConfig, w: &MoeWeights<'_>, x: &[f32]) -> OpResult<Vec<f32>> {
     let logits = linear(w.router, cfg.num_experts, x.len(), x);
     let routed = route_top_k(&logits, cfg.top_k, true, TieBreakOrder::LowestIndex)
         .map_err(|e| format!("moe router: {e}"))?;
@@ -388,4 +388,4 @@ fn moe(cfg: &LayerConfig, w: &MoeWeights<'_>, x: &[f32]) -> OpResult<Vec<f32>> {
 
 #[cfg(test)]
 #[path = "qwen4_layer_cpu_tests.rs"]
-mod tests;
+pub(crate) mod tests;
