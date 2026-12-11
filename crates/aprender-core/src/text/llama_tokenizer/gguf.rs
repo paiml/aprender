@@ -102,7 +102,7 @@ impl LlamaTokenizer {
 
     /// Read a u32 from GGUF data at offset (val_type == 4).
     fn read_u32_field(data: &[u8], offset: usize, val_type: u32) -> Option<(u32, usize)> {
-        if val_type == 4 && offset + 4 <= data.len() {
+        if val_type == 4 && Self::fits(data, offset, 4) {
             let val = u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap_or([0; 4]));
             Some((val, offset + 4))
         } else {
@@ -179,7 +179,7 @@ impl LlamaTokenizer {
     }
 
     fn parse_string_array(data: &[u8], mut offset: usize) -> Result<(Vec<String>, usize)> {
-        if offset + 12 > data.len() {
+        if !Self::fits(data, offset, 12) {
             return Err(AprenderError::FormatError {
                 message: "Array header too short".to_string(),
             });
@@ -221,7 +221,7 @@ impl LlamaTokenizer {
     }
 
     fn parse_f32_array(data: &[u8], mut offset: usize) -> Result<(Vec<f32>, usize)> {
-        if offset + 12 > data.len() {
+        if !Self::fits(data, offset, 12) {
             return Err(AprenderError::FormatError {
                 message: "Array header too short".to_string(),
             });
@@ -240,10 +240,12 @@ impl LlamaTokenizer {
             u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap_or([0; 8])) as usize;
         offset += 8;
 
+        // Each f32 takes 4 bytes, so a count past data.len() / 4 is never satisfiable.
+        let count = count.min(data.len() / 4);
         let mut result = Vec::with_capacity(count);
 
         for _ in 0..count {
-            if offset + 4 > data.len() {
+            if !Self::fits(data, offset, 4) {
                 break;
             }
             let f = f32::from_le_bytes(data[offset..offset + 4].try_into().unwrap_or([0; 4]));
@@ -286,7 +288,7 @@ impl LlamaTokenizer {
 
     /// Skip a GGUF array at `offset`, returning new offset.
     fn skip_gguf_array(data: &[u8], mut offset: usize) -> usize {
-        if offset + 12 > data.len() { return offset; }
+        if !Self::fits(data, offset, 12) { return offset; }
         let elem_type = u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap_or([0; 4]));
         offset += 4;
         let count = u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap_or([0; 8])) as usize;
@@ -308,7 +310,7 @@ impl LlamaTokenizer {
     /// Unknown types log a warning instead of silently returning unchanged offset.
     fn skip_value(data: &[u8], offset: usize, val_type: u32) -> usize {
         let scalar = Self::gguf_scalar_size(val_type);
-        if scalar > 0 { return offset + scalar; }
+        if scalar > 0 { return offset.saturating_add(scalar); }
         match val_type {
             8 => Self::skip_gguf_string(data, offset),
             9 => Self::skip_gguf_array(data, offset),

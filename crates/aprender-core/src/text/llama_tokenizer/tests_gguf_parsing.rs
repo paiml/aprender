@@ -453,3 +453,60 @@ fn gguf_string_value_len_near_u64_max_is_refused() {
     let result = LlamaTokenizer::from_gguf_bytes(&data);
     assert!(result.is_err(), "a string length past the input must not load a tokenizer");
 }
+
+/// One GGUF metadata entry (no header): `key`, type 9 (array), `elem_type`, `count`, `payload`.
+fn gguf_array_entry(key: &[u8], elem_type: u32, count: u64, payload: &[u8]) -> Vec<u8> {
+    let mut entry = Vec::new();
+    entry.extend_from_slice(&(key.len() as u64).to_le_bytes());
+    entry.extend_from_slice(key);
+    entry.extend_from_slice(&9u32.to_le_bytes());
+    entry.extend_from_slice(&elem_type.to_le_bytes());
+    entry.extend_from_slice(&count.to_le_bytes());
+    entry.extend_from_slice(payload);
+    entry
+}
+
+/// GGUF file whose header declares `metadata_count` entries, followed by `entries`.
+fn gguf_with_entries(metadata_count: u64, entries: &[u8]) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(b"GGUF");
+    data.extend_from_slice(&3u32.to_le_bytes()); // version
+    data.extend_from_slice(&0u64.to_le_bytes()); // tensor_count
+    data.extend_from_slice(&metadata_count.to_le_bytes());
+    data.extend_from_slice(entries);
+    data
+}
+
+#[test]
+fn gguf_scores_count_u64_max_without_payload_does_not_panic() {
+    // count = u64::MAX with no payload: `Vec::with_capacity(count as usize)` panicked
+    // with "capacity overflow" before any element was read.
+    let entry = gguf_array_entry(b"tokenizer.ggml.scores", 6, u64::MAX, &[]);
+    let data = gguf_with_entries(1, &entry);
+    let result = LlamaTokenizer::from_gguf_bytes(&data);
+    assert!(result.is_err(), "scores without tokens must not load a tokenizer");
+}
+
+#[test]
+fn gguf_scores_payload_exactly_count_times_four_parses() {
+    // Boundary: payload is exactly count * 4 bytes, so every declared f32 is read.
+    let mut tokens_payload = Vec::new();
+    // Three tokens so the default EOS id (2) is in range.
+    for t in [b"<unk>".as_slice(), b"<s>".as_slice(), b"</s>".as_slice()] {
+        tokens_payload.extend_from_slice(&(t.len() as u64).to_le_bytes());
+        tokens_payload.extend_from_slice(t);
+    }
+    let tokens_entry = gguf_array_entry(b"tokenizer.ggml.tokens", 8, 3, &tokens_payload);
+
+    let mut scores_payload = Vec::new();
+    for s in [0.0f32, -1.5, -2.5] {
+        scores_payload.extend_from_slice(&s.to_le_bytes());
+    }
+    let scores_entry = gguf_array_entry(b"tokenizer.ggml.scores", 6, 3, &scores_payload);
+
+    let mut entries = tokens_entry;
+    entries.extend_from_slice(&scores_entry);
+    let data = gguf_with_entries(2, &entries);
+    let result = LlamaTokenizer::from_gguf_bytes(&data);
+    assert!(result.is_ok(), "payload of exactly count * 4 bytes must parse: {result:?}");
+}
