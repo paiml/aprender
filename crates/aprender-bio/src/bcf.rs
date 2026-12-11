@@ -16,8 +16,9 @@
 //! byte-identically; arbitrary BCF v2.1/v2.2 inputs preserve all typed values
 //! and sentinel bit patterns while normalizing header minor version (`2.1` to
 //! `2.2`), trailing multi-NUL header padding, dictionary-key/overflow integer
-//! widths, zero-sample (`n_sample == 0`) FORMAT descriptors (to `0x00`), and
-//! BGZF block framing on write. Error offsets are positions in the decompressed
+//! widths, zero-sample (`n_sample == 0`) FORMAT descriptors (to `0x00`), a
+//! `Missing` ID (written as the typed empty string `0x07`, which bcftools
+//! accepts; `0x00` is refused), and BGZF block framing on write. Error offsets are positions in the decompressed
 //! payload.
 //!
 //! Memory-model & zero-width amplification bound: [`read_bcf`] is an eager
@@ -603,7 +604,11 @@ fn read_record(
     let mut indiv = cur.sub(to_len(l_indiv))?;
     let core = read_core(&mut shared)?;
     let id_at = shared.offset();
-    let id = read_typed(&mut shared)?;
+    // A zero-length typed string (`0x07`) is the spec's missing ID; it reads as `Missing`.
+    let id = match read_typed(&mut shared)? {
+        BcfValue::String(s) if s.is_empty() => BcfValue::Missing,
+        other => other,
+    };
     if !is_valid_id(&id) {
         return Err(malformed(id_at, E_TYPE));
     }
@@ -801,7 +806,7 @@ fn write_record(
     let n_fmt = u8::try_from(rec.format.len()).map_err(|_| unwritable(E_LIMIT))?;
 
     let mut shared = core_bytes(rec, n_info, n_allele, n_fmt);
-    write_typed(&mut shared, &rec.id)?;
+    write_id(&mut shared, &rec.id)?;
     for allele in &rec.alleles {
         write_typed(&mut shared, allele)?;
     }
@@ -831,6 +836,16 @@ fn write_record(
     out.extend_from_slice(&shared);
     out.extend_from_slice(&indiv);
     Ok(())
+}
+
+/// Writes the ID column. A missing ID is the typed string of length 0 (`0x07`),
+/// not the type-0 MISSING value (`0x00`), which bcftools 1.19 refuses as an ID.
+/// Source: hts-specs `VCFv4.3.tex`, BCF2 shared-section table, ID row.
+fn write_id(out: &mut Vec<u8>, id: &BcfValue) -> Result<(), BcfError> {
+    match id {
+        BcfValue::Missing => write_typed(out, &BcfValue::String(String::new())),
+        other => write_typed(out, other),
+    }
 }
 
 fn core_bytes(rec: &Record, n_info: u16, n_allele: u16, n_fmt: u8) -> Vec<u8> {
@@ -1114,6 +1129,36 @@ mod tests {
             Some(vec![FLOAT_MISSING_BITS, FLOAT_END_OF_VECTOR_BITS])
         );
         assert_eq!(float_bits(&back.records[0].info[5].1), None);
+    }
+
+    /// Source: hts-specs `VCFv4.3.tex` (master, fetched 2026-12-11). The BCF2
+    /// shared-section table gives ID as "typed string; 0x07 for a missing value".
+    /// The type-0 `0x00` is "a MISSING value without an explicit type", which
+    /// bcftools 1.19 refuses in the ID column (`Invalid ID type 0 (null)`).
+    #[test]
+    fn missing_id_is_written_as_typed_empty_string() {
+        let bcf = Bcf {
+            header: header_text(),
+            records: vec![plain_record()],
+        };
+        let bytes = write_bcf(&bcf).expect("write");
+        let payload = bgzf::decompress(&bytes).expect("bgzf");
+        let l_text = u32::from_le_bytes([payload[5], payload[6], payload[7], payload[8]]);
+        // Record = l_shared, l_indiv, then the 24-byte core; the ID is the next byte.
+        let id_at = 9 + l_text as usize + 8 + CORE_LEN;
+        // ID 0x07 (typed string, length 0), then REF "G" (0x17 0x47), FILTER MISSING (0x00).
+        assert_eq!(&payload[id_at..id_at + 4], &[0x07, 0x17, b'G', 0x00]);
+    }
+
+    #[test]
+    fn typed_empty_string_id_reads_as_missing_and_rewrites_as_0x07() {
+        let mut shared = core(0, 1, 0, 0);
+        shared.extend_from_slice(&[0x07, 0x17, b'G', 0x00]);
+        let payload = with_record(with_header(2, 2, b"x\0"), &shared, &[]);
+        let back = read_bcf(&bgzf::compress(&payload)).expect("read");
+        assert_eq!(back.records[0].id, BcfValue::Missing);
+        let rewritten = write_bcf(&back).expect("rewrite");
+        assert_eq!(bgzf::decompress(&rewritten).expect("bgzf"), payload);
     }
 
     fn float_bits(v: &BcfValue) -> Option<Vec<u32>> {
@@ -1433,7 +1478,7 @@ mod tests {
             }],
         };
         let mut expected_one = vec![b'B', b'C', b'F', 2, 2, 3, 0, 0, 0, b'#', b'#', 0];
-        // l_shared = 24 (core) + 1 (id=0x00) + 2 (allele=0x17,'A') + 1 (filter=0x00) = 28; l_indiv = 0
+        // l_shared = 24 (core) + 1 (id=0x07, missing as typed empty string) + 2 (allele=0x17,'A') + 1 (filter=0x00) = 28; l_indiv = 0
         expected_one.extend_from_slice(&28u32.to_le_bytes());
         expected_one.extend_from_slice(&0u32.to_le_bytes());
         expected_one.extend_from_slice(&0i32.to_le_bytes()); // chrom
@@ -1443,7 +1488,7 @@ mod tests {
         expected_one.extend_from_slice(&0u16.to_le_bytes()); // n_info
         expected_one.extend_from_slice(&1u16.to_le_bytes()); // n_allele
         expected_one.extend_from_slice(&0u32.to_le_bytes()); // n_sample (24b) | n_fmt (8b)
-        expected_one.extend_from_slice(&[0x00, 0x17, b'A', 0x00]);
+        expected_one.extend_from_slice(&[0x07, 0x17, b'A', 0x00]);
         let encoded_one = write_bcf(&one).expect("write one");
         assert_eq!(
             bgzf::decompress(&encoded_one).expect("bgzf one"),
