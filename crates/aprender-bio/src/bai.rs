@@ -19,6 +19,7 @@
 //! Nothing here allocates on untrusted counts beyond what the input actually holds:
 //! every count is followed by that many reads, and a short read is `Truncated`.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// `BAI\1`.
@@ -142,6 +143,13 @@ pub enum BaiError {
         /// The specific pseudo-bin violation.
         reason: PseudoBinReason,
     },
+    /// A regular bin id appears more than once in one reference.
+    DuplicateBin {
+        /// The reference the bin belongs to.
+        ref_id: usize,
+        /// The duplicated bin id.
+        bin: u32,
+    },
     /// Bytes follow the index's optional trailing `n_no_coor` field.
     TrailingBytes {
         /// How many extra bytes follow.
@@ -182,6 +190,7 @@ impl BaiError {
             Self::NegativeCount { .. } => "BIO_ERR_BAI_NEGATIVE_COUNT",
             Self::ChunkOrder { .. } => "BIO_ERR_BAI_CHUNK_ORDER",
             Self::PseudoBin { .. } => "BIO_ERR_BAI_PSEUDO_BIN",
+            Self::DuplicateBin { .. } => "BIO_ERR_BAI_DUPLICATE_BIN",
             Self::TrailingBytes { .. } => "BIO_ERR_BAI_TRAILING_BYTES",
             Self::TooLarge { .. } => "BIO_ERR_BAI_TOO_LARGE",
             Self::RefOutOfRange { .. } => "BIO_ERR_BAI_REF_RANGE",
@@ -214,6 +223,9 @@ impl fmt::Display for BaiError {
                     "{code}: reference {ref_id} regular bin uses reserved pseudo-bin id {PSEUDO_BIN}"
                 ),
             },
+            Self::DuplicateBin { ref_id, bin } => {
+                write!(f, "{code}: reference {ref_id} repeats bin {bin}")
+            }
             Self::TrailingBytes { extra } => write!(f, "{code}: {extra} bytes follow the index"),
             Self::TooLarge { field } => write!(f, "{code}: {field} does not fit a 32-bit count"),
             Self::RefOutOfRange { ref_id, n_refs } => {
@@ -282,7 +294,8 @@ impl<'a> Cursor<'a> {
 /// Returns [`BaiError::BadMagic`] when the magic bytes do not match `BAI\x01`, [`BaiError::Truncated`] when
 /// any field runs past the end, [`BaiError::NegativeCount`] for a negative count,
 /// [`BaiError::ChunkOrder`] for a chunk with begin after end, [`BaiError::PseudoBin`]
-/// for a malformed or duplicated pseudo-bin, and [`BaiError::TrailingBytes`] for bytes
+/// for a malformed or duplicated pseudo-bin, [`BaiError::DuplicateBin`] for a regular bin
+/// id repeated in one reference, and [`BaiError::TrailingBytes`] for bytes
 /// after the optional `n_no_coor` field.
 pub fn read_bai(bytes: &[u8]) -> Result<Bai, BaiError> {
     let mut cur = Cursor { bytes, pos: 0 };
@@ -302,6 +315,7 @@ pub fn read_bai(bytes: &[u8]) -> Result<Bai, BaiError> {
 fn read_ref(cur: &mut Cursor<'_>, ref_id: usize) -> Result<RefIndex, BaiError> {
     let n_bin = cur.read_count("n_bin")?;
     let mut bins = Vec::new();
+    let mut seen_bins = BTreeSet::new();
     let mut metadata = None;
     for _ in 0..n_bin {
         let id = cur.read_u32("bin")?;
@@ -321,6 +335,9 @@ fn read_ref(cur: &mut Cursor<'_>, ref_id: usize) -> Result<RefIndex, BaiError> {
             }
             metadata = Some(read_metadata(cur, ref_id)?);
         } else {
+            if !seen_bins.insert(id) {
+                return Err(BaiError::DuplicateBin { ref_id, bin: id });
+            }
             let chunks = read_chunks(cur, ref_id, id, n_chunk)?;
             bins.push(Bin { id, chunks });
         }
@@ -1091,6 +1108,38 @@ mod tests {
                 ref_id: 0,
                 bin: PSEUDO_BIN
             }
+        );
+    }
+
+    #[test]
+    fn duplicate_regular_bin_is_refused() {
+        // One reference listing bin 4681 twice, one chunk each, no linear index.
+        let bin = cat(&[
+            &4681_u32.to_le_bytes(),
+            &1_i32.to_le_bytes(),
+            &0x10_u64.to_le_bytes(),
+            &0x20_u64.to_le_bytes(),
+        ]);
+        let bytes = cat(&[
+            b"BAI\x01",
+            &1_i32.to_le_bytes(),
+            &2_i32.to_le_bytes(),
+            &bin,
+            &bin,
+            &0_i32.to_le_bytes(),
+        ]);
+        let e = err(read_bai(&bytes));
+        assert_eq!(
+            e,
+            BaiError::DuplicateBin {
+                ref_id: 0,
+                bin: 4681
+            }
+        );
+        assert_eq!(e.code(), "BIO_ERR_BAI_DUPLICATE_BIN");
+        assert_eq!(
+            e.to_string(),
+            "BIO_ERR_BAI_DUPLICATE_BIN: reference 0 repeats bin 4681"
         );
     }
 

@@ -1433,6 +1433,12 @@ codes:
     status: implemented
     reason: the metadata bin is malformed or repeated
     planted_defect: a metadata bin with one chunk
+  - code: BAI_DUPLICATE_BIN
+    format_or_kernel: bai
+    exit_code: 4
+    status: implemented
+    reason: a regular bin id is listed more than once in one reference
+    planted_defect: bin 4681 listed twice in reference 0
   - code: BAI_TRAILING_BYTES
     format_or_kernel: bai
     exit_code: 4
