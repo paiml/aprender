@@ -602,6 +602,14 @@ impl PleState {
         self.conv.iter().all(|v| v.to_bits() == 0)
     }
 
+    pub(crate) fn conv(&self) -> &[f32] {
+        &self.conv
+    }
+
+    pub(crate) fn ngram_mut(&mut self) -> &mut NgramState {
+        &mut self.ngram
+    }
+
     /// PLE of the next chunk: `hidden: [n, C*H]`, `ids: [n]` -> `[n, C*H]`.
     pub fn step(
         &mut self,

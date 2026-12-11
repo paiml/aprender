@@ -9,6 +9,7 @@
 //! previous request into the next one. [`Qwen4StatePool`] keeps independent
 //! slots so that mutating one request never alters another.
 
+use crate::qwen4_exp_attn::AttnCache;
 use crate::qwen4_exp_embed::{NgramConfig, NgramError, NgramState, PleParams, PleState};
 use thiserror::Error;
 
@@ -118,7 +119,7 @@ pub struct Qwen4StateShape {
 pub struct GdnLayerState {
     /// Recurrent state `S_t`, `num_v_heads * key_dim * val_dim` floats.
     pub recurrent: Vec<f32>,
-    /// Conv1d history, `conv_dim * (conv_kernel - 1)` floats, oldest row first.
+    /// Conv1d history, `conv_dim * (conv_kernel - 1)` floats, channel-outer `[conv_dim, conv_kernel - 1]`.
     pub conv_ring: Vec<f32>,
     conv_dim: usize,
 }
@@ -143,11 +144,13 @@ impl GdnLayerState {
         check_len(recurrent.len(), self.recurrent.len())?;
         check_finite(conv_input)?;
         check_finite(recurrent)?;
-        let n = self.conv_ring.len();
-        if n > 0 {
-            let d = self.conv_dim;
-            self.conv_ring.copy_within(d.., 0);
-            self.conv_ring[n - d..].copy_from_slice(conv_input);
+        let history = self.conv_ring.len() / self.conv_dim.max(1);
+        if history > 0 {
+            for (c, &x) in conv_input.iter().enumerate() {
+                let off = c * history;
+                self.conv_ring.copy_within(off + 1..off + history, off);
+                self.conv_ring[off + history - 1] = x;
+            }
         }
         self.recurrent.copy_from_slice(recurrent);
         Ok(())
@@ -160,15 +163,11 @@ impl GdnLayerState {
     }
 }
 
-/// Dense KV cache for one QSA layer.
+/// Dense KV cache for one QSA layer, backed by [`AttnCache`].
 #[derive(Debug, Clone)]
 pub struct QsaLayerKvCache {
-    /// Keys, `len * kv_stride` floats.
-    pub keys: Vec<f32>,
-    /// Values, `len * kv_stride` floats.
-    pub values: Vec<f32>,
-    /// Number of cached rows.
-    pub len: usize,
+    /// Underlying KV and lightning-indexer cache.
+    pub cache: AttnCache,
     /// Maximum rows.
     pub max_ctx: usize,
     /// Floats per row (`num_kv_heads * head_dim`).
@@ -178,12 +177,30 @@ pub struct QsaLayerKvCache {
 impl QsaLayerKvCache {
     fn new(s: &Qwen4StateShape) -> Self {
         Self {
-            keys: Vec::new(),
-            values: Vec::new(),
-            len: 0,
+            cache: AttnCache::new(),
             max_ctx: s.max_ctx,
             kv_stride: s.qsa_num_kv_heads * s.qsa_head_dim,
         }
+    }
+
+    /// Number of cached KV rows.
+    pub fn len(&self) -> usize {
+        self.keys().len() / self.kv_stride.max(1)
+    }
+
+    /// True when the underlying cache holds no KV, indexer-key, or rotary rows.
+    pub fn is_empty(&self) -> bool {
+        self.cache.slices().iter().all(|s| s.is_empty())
+    }
+
+    /// Cached keys, `len() * kv_stride` floats.
+    pub fn keys(&self) -> &[f32] {
+        self.cache.slices()[0]
+    }
+
+    /// Cached values, `len() * kv_stride` floats.
+    pub fn values(&self) -> &[f32] {
+        self.cache.slices()[1]
     }
 
     /// Appends one key/value row and returns its row index.
@@ -192,26 +209,20 @@ impl QsaLayerKvCache {
         check_len(v.len(), self.kv_stride)?;
         check_finite(k)?;
         check_finite(v)?;
-        if self.len >= self.max_ctx {
+        let idx = self.len();
+        if idx >= self.max_ctx {
             return Err(StateError::ContextLimitExceeded {
-                pos: self.len,
+                pos: idx,
                 max_ctx: self.max_ctx,
             });
         }
-        let idx = self.len;
-        self.keys.extend_from_slice(k);
-        self.values.extend_from_slice(v);
-        self.len += 1;
+        self.cache.push_kv(k, v);
         Ok(idx)
     }
 
     /// Zeroes and drops every cached row.
     pub fn reset(&mut self) {
-        self.keys.fill(0.0);
-        self.values.fill(0.0);
-        self.keys.clear();
-        self.values.clear();
-        self.len = 0;
+        self.cache.reset();
     }
 }
 
@@ -230,13 +241,8 @@ pub struct Qwen4RequestState {
     shape: Qwen4StateShape,
     position: usize,
     layers: Vec<LayerState>,
-    ngram: Option<NgramState>,
     ple: Option<PleState>,
     hc_residual: Vec<f32>,
-}
-
-fn fresh_ngram(shape: &Qwen4StateShape) -> Option<NgramState> {
-    shape.ngram_config.as_ref().map(NgramState::new)
 }
 
 fn fresh_ple(shape: &Qwen4StateShape) -> Option<PleState> {
@@ -273,11 +279,20 @@ impl Qwen4RequestState {
         Ok(Self {
             position: 0,
             layers,
-            ngram: fresh_ngram(&shape),
             ple: fresh_ple(&shape),
             hc_residual: vec![0.0; shape.hc_streams * shape.hidden_dim],
             shape,
         })
+    }
+
+    /// Shared access to the PLE decode state when configured.
+    pub fn ple(&self) -> Option<&PleState> {
+        self.ple.as_ref()
+    }
+
+    /// Mutable access to the PLE decode state when configured.
+    pub fn ple_mut(&mut self) -> Option<&mut PleState> {
+        self.ple.as_mut()
     }
 
     /// The shape this state was built for.
@@ -299,8 +314,8 @@ impl Qwen4RequestState {
                 max_ctx: self.shape.max_ctx,
             });
         }
-        if let (Some(ngram), Some(cfg)) = (self.ngram.as_mut(), self.shape.ngram_config.as_ref()) {
-            ngram.ids(cfg, &[token_id])?;
+        if let (Some(ple), Some(cfg)) = (self.ple.as_mut(), self.shape.ngram_config.as_ref()) {
+            ple.ngram_mut().ids(cfg, &[token_id])?;
         }
         let idx = self.position;
         self.position += 1;
@@ -353,7 +368,6 @@ impl Qwen4RequestState {
         }
         self.hc_residual.fill(0.0);
         self.position = 0;
-        self.ngram = fresh_ngram(&self.shape);
         self.ple = fresh_ple(&self.shape);
     }
 
@@ -362,16 +376,7 @@ impl Qwen4RequestState {
         self.position == 0
             && all_bits_zero(&self.hc_residual)
             && self.layers.iter().all(layer_is_cold)
-            && self.ngram_is_fresh()
             && self.ple_is_fresh()
-    }
-
-    fn ngram_is_fresh(&self) -> bool {
-        match (&self.ngram, &self.shape.ngram_config) {
-            (Some(n), Some(cfg)) => *n == NgramState::new(cfg),
-            (None, None) => true,
-            _ => false,
-        }
     }
 
     fn ple_is_fresh(&self) -> bool {
@@ -382,13 +387,14 @@ impl Qwen4RequestState {
         }
     }
 
-    /// Largest absolute difference over position, GDN state, QSA active KV and
+    /// Largest absolute difference over position, GDN state, QSA active KV, PLE and
     /// the HC residual. Length gaps in QSA caches and position gaps count as
     /// differences, so a missing `reset()` shows up as a non-zero result.
     pub fn max_abs_diff(&self, other: &Self) -> Result<f32, StateError> {
         check_compatible(self, other)?;
         let mut m = self.position.abs_diff(other.position) as f32;
         m = fold_max(m, slices_diff(&self.hc_residual, &other.hc_residual));
+        m = fold_max(m, ple_diff(self.ple.as_ref(), other.ple.as_ref()));
         for (a, b) in self.layers.iter().zip(&other.layers) {
             m = fold_max(m, layer_diff(a, b));
         }
@@ -478,7 +484,26 @@ fn all_bits_zero(xs: &[f32]) -> bool {
 fn layer_is_cold(layer: &LayerState) -> bool {
     match layer {
         LayerState::Gdn(g) => all_bits_zero(&g.recurrent) && all_bits_zero(&g.conv_ring),
-        LayerState::Qsa(q) => q.len == 0 && all_bits_zero(&q.keys) && all_bits_zero(&q.values),
+        LayerState::Qsa(q) => q.is_empty(),
+    }
+}
+
+fn buf_diff(a: &[f32], b: &[f32]) -> f32 {
+    fold_max(a.len().abs_diff(b.len()) as f32, slices_diff(a, b))
+}
+
+fn ple_diff(a: Option<&PleState>, b: Option<&PleState>) -> f32 {
+    match (a, b) {
+        (Some(x), Some(y)) => {
+            let mut m = buf_diff(x.conv(), y.conv());
+            let (ca, cb) = (x.ngram().context(), y.ngram().context());
+            m = fold_max(m, ca.len().abs_diff(cb.len()) as f32);
+            ca.iter()
+                .zip(cb)
+                .fold(m, |acc, (u, v)| fold_max(acc, u.abs_diff(*v) as f32))
+        },
+        (None, None) => 0.0,
+        _ => f32::INFINITY,
     }
 }
 
@@ -503,19 +528,12 @@ fn layer_diff(a: &LayerState, b: &LayerState) -> f32 {
             slices_diff(&x.recurrent, &y.recurrent),
             slices_diff(&x.conv_ring, &y.conv_ring),
         ),
-        (LayerState::Qsa(x), LayerState::Qsa(y)) => {
-            let n = x.len.min(y.len) * x.kv_stride;
-            let len_gap = x.len.abs_diff(y.len) as f32;
-            let k = slices_diff(
-                x.keys.get(..n).unwrap_or(&[]),
-                y.keys.get(..n).unwrap_or(&[]),
-            );
-            let v = slices_diff(
-                x.values.get(..n).unwrap_or(&[]),
-                y.values.get(..n).unwrap_or(&[]),
-            );
-            fold_max(len_gap, fold_max(k, v))
-        },
+        (LayerState::Qsa(x), LayerState::Qsa(y)) => x
+            .cache
+            .slices()
+            .into_iter()
+            .zip(y.cache.slices())
+            .fold(0.0_f32, |m, (a, b)| fold_max(m, buf_diff(a, b))),
         _ => f32::INFINITY,
     }
 }
@@ -663,7 +681,6 @@ mod tests {
         shape.ple_conv_kernel = 0;
         let st = Qwen4RequestState {
             ple: fresh_ple(&shape),
-            ngram: fresh_ngram(&shape),
             hc_residual: vec![0.0; shape.hc_streams * shape.hidden_dim],
             layers: Vec::new(),
             position: 0,
@@ -685,31 +702,7 @@ mod tests {
         let mut st = Qwen4RequestState::new(qwen4_shape()).expect("valid shape");
         assert!(st.is_cold_clean());
         let cfg = ngram_cfg();
-        let table = vec![0.5f32; 1000];
-        let key_proj = vec![0.1f32; 64];
-        let value_proj = vec![0.1f32; 32];
-        let norm = vec![0.0f32; 8];
-        let conv_w = vec![0.1f32; 24];
-        let params = PleParams {
-            ngram: &cfg,
-            hidden_size: 4,
-            hc_count: 2,
-            kernel: 3,
-            eps: 1e-6,
-            table: &table,
-            key_proj: &key_proj,
-            value_proj: &value_proj,
-            norm_key: &norm,
-            norm_query: &norm,
-            norm_conv: &norm,
-            conv_w: &conv_w,
-        };
-        let hidden = vec![1.0f32; 8];
-        st.ple
-            .as_mut()
-            .expect("qwen4 shape carries PLE")
-            .step(&params, &hidden, &[0])
-            .expect("step accepts synthetic params");
+        run_ple_step(&mut st, 0);
         // Isolation: the PLE n-gram (the one step() advances) must still equal a
         // fresh one, so only the conv history can make the state dirty. Without
         // this, the assertion below could pass via the n-gram check alone.
@@ -756,6 +749,9 @@ mod tests {
             for (i, x) in st.hc_residual_mut().iter_mut().enumerate() {
                 *x = base + i as f32;
             }
+            if st.ple.is_some() {
+                run_ple_step(st, t);
+            }
         }
         Ok(())
     }
@@ -771,7 +767,7 @@ mod tests {
         let mut cold = Qwen4RequestState::new(qwen4_shape())?;
         run_request(&mut cold, &[9, 10], 2.0)?;
         let d = st.max_abs_diff(&cold)?;
-        assert!(d <= 1e-6, "diff after reset = {d}");
+        assert_eq!(d, 0.0, "diff after reset = {d}");
         Ok(())
     }
 
@@ -821,7 +817,7 @@ mod tests {
     #[test]
     fn qwen35moe_shape_without_ngram_and_ple_works() -> Result<(), StateError> {
         let mut st = Qwen4RequestState::new(qwen35_shape())?;
-        assert!(st.ngram.is_none() && st.ple.is_none());
+        assert!(st.ple.is_none());
         run_request(&mut st, &[1, 2, 3], 1.0)?;
         assert_eq!(st.position(), 3);
         st.reset();
@@ -834,9 +830,9 @@ mod tests {
         let mut st = Qwen4RequestState::new(qwen4_shape())?;
         let g = st.gdn_mut(0)?;
         g.update_conv_and_recurrent(&[1.0; 4], &[0.0; 12])?;
-        assert_eq!(g.conv_ring, [vec![0.0; 4], vec![1.0; 4]].concat());
+        assert_eq!(g.conv_ring, [0.0, 1.0].repeat(4));
         g.update_conv_and_recurrent(&[2.0; 4], &[0.0; 12])?;
-        assert_eq!(g.conv_ring, [vec![1.0; 4], vec![2.0; 4]].concat());
+        assert_eq!(g.conv_ring, [1.0, 2.0].repeat(4));
         Ok(())
     }
 
@@ -901,11 +897,11 @@ mod tests {
             q.append(&[1.0, 2.0], &[3.0, 4.0]),
             Err(StateError::ContextLimitExceeded { pos: 2, max_ctx: 2 })
         );
-        assert_eq!(q.len, 2);
-        assert_eq!(q.keys.len(), 4);
+        assert_eq!(q.len(), 2);
+        assert_eq!(q.keys().len(), 4);
         q.reset();
-        assert_eq!(q.len, 0);
-        assert!(q.keys.is_empty() && q.values.is_empty());
+        assert_eq!(q.len(), 0);
+        assert!(q.keys().is_empty() && q.values().is_empty() && q.is_empty());
         Ok(())
     }
 
@@ -1086,6 +1082,78 @@ mod tests {
         a.hc_residual_mut()[0] = 0.25;
         assert_eq!(a.max_abs_diff(&b)?, 0.25);
         assert!(!a.is_cold_clean());
+        Ok(())
+    }
+
+    #[test]
+    fn gdn_conv_ring_matches_causal_conv1d_channel_outer() -> Result<(), StateError> {
+        let mut st = Qwen4RequestState::new(qwen4_shape())?;
+        let (g, mut ref_conv, w, mut out) = (
+            st.gdn_mut(0)?,
+            vec![0.0_f32; 8],
+            vec![1.0_f32; 12],
+            vec![0.0_f32; 4],
+        );
+        for x in [[1.0_f32, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]] {
+            g.update_conv_and_recurrent(&x, &[0.0; 12])?;
+            crate::gguf::forward_qwen35::causal_conv1d(&x, &mut ref_conv, &w, 3, 4, &mut out);
+        }
+        assert_eq!(g.conv_ring, ref_conv);
+        Ok(())
+    }
+
+    fn run_ple_step(st: &mut Qwen4RequestState, token_id: i64) {
+        let cfg = ngram_cfg();
+        let (t, k, v, n, c) = (&[0.5; 1000], &[0.1; 64], &[0.1; 32], &[0.0; 8], &[0.1; 24]);
+        let p = PleParams {
+            ngram: &cfg,
+            hidden_size: 4,
+            hc_count: 2,
+            kernel: 3,
+            eps: 1e-6,
+            table: t,
+            key_proj: k,
+            value_proj: v,
+            norm_key: n,
+            norm_query: n,
+            norm_conv: n,
+            conv_w: c,
+        };
+        st.ple_mut()
+            .expect("ple")
+            .step(&p, &[1.0; 8], &[token_id])
+            .expect("ple step");
+    }
+
+    #[test]
+    fn qsa_embedded_attn_cache_tracks_diff_and_resets() -> Result<(), StateError> {
+        let (mut st, cold) = (
+            Qwen4RequestState::new(qwen4_shape())?,
+            Qwen4RequestState::new(qwen4_shape())?,
+        );
+        st.qsa_mut(3)?.append(&[0.5, -0.5], &[1.0, 2.0])?;
+        assert_eq!(st.qsa_mut(3)?.keys(), &[0.5, -0.5]);
+        assert!(st.max_abs_diff(&cold)? > 0.0);
+        st.reset();
+        assert!(st.qsa_mut(3)?.is_empty() && st.max_abs_diff(&cold)? == 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn max_abs_diff_catches_leaked_ple_conv_and_ngram_state() -> Result<(), StateError> {
+        let cold = Qwen4RequestState::new(qwen4_shape())?;
+        let mut conv_dirty = Qwen4RequestState::new(qwen4_shape())?;
+        run_ple_step(&mut conv_dirty, 0);
+        assert!(conv_dirty.max_abs_diff(&cold)? > 0.0);
+
+        let mut ng = Qwen4RequestState::new(qwen4_shape())?;
+        ng.advance_token(5)?;
+        assert_ne!(
+            ng.ple().expect("ple").ngram(),
+            &NgramState::new(&ngram_cfg())
+        );
+        (ng.position, ng.hc_residual) = (0, vec![0.0; 8]);
+        assert!(ng.max_abs_diff(&cold)? > 0.0);
         Ok(())
     }
 }

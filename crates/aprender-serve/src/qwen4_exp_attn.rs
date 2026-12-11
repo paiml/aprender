@@ -477,6 +477,29 @@ impl AttnCache {
     pub fn len(&self, index_head_dim: usize) -> usize {
         self.index_k.len() / index_head_dim.max(1)
     }
+
+    pub(crate) fn slices(&self) -> [&[f32]; 5] {
+        [&self.k, &self.v, &self.index_k, &self.cos, &self.sin]
+    }
+
+    pub(crate) fn push_kv(&mut self, k: &[f32], v: &[f32]) {
+        self.k.extend_from_slice(k);
+        self.v.extend_from_slice(v);
+    }
+
+    /// Zeroes and clears all cached KV, indexer-key, and rotary buffers.
+    pub fn reset(&mut self) {
+        for b in [
+            &mut self.k,
+            &mut self.v,
+            &mut self.index_k,
+            &mut self.cos,
+            &mut self.sin,
+        ] {
+            b.fill(0.0);
+            b.clear();
+        }
+    }
 }
 
 /// One decode step of `Qwen4ExpTextAttention`: appends the token to `cache` and
