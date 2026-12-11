@@ -98,55 +98,37 @@ struct PreparedSample {
 }
 
 /// Aborts training on non-finite or sustained diverged loss (#8542).
-#[derive(Debug, Clone)]
+#[derive(Default)]
 pub(crate) struct LossDivergenceGuard {
     baseline: Option<f32>,
-    consecutive_diverged: usize,
-    divergence_factor: f32,
-    patience_steps: usize,
+    diverged: usize,
 }
 
 impl LossDivergenceGuard {
-    pub(crate) fn new(divergence_factor: f32, patience_steps: usize) -> Self {
-        Self { baseline: None, consecutive_diverged: 0, divergence_factor, patience_steps }
-    }
-
-    pub(crate) fn check(&mut self, epoch: usize, step: usize, loss: f32) -> crate::Result<()> {
-        let (ep, st) = (epoch + 1, step + 1);
-        if !loss.is_finite() || loss < 0.0 {
-            let kind = if !loss.is_finite() { "non-finite" } else { "negative" };
-            return Err(crate::Error::Validation(format!(
-                "Training aborted at epoch {ep} step {st}: {kind} loss ({loss})"
-            )));
+    pub(crate) fn check(&mut self, ep: usize, st: usize, l: f32, n: usize) -> crate::Result<()> {
+        if n == 0 && l.is_finite() {
+            return Ok(());
         }
-        let limit = *self.baseline.get_or_insert_with(|| loss.max(1.0)) * self.divergence_factor;
-        self.consecutive_diverged = if loss > limit { self.consecutive_diverged + 1 } else { 0 };
-        if self.consecutive_diverged >= self.patience_steps {
-            return Err(crate::Error::Validation(format!(
-                "Training aborted at epoch {ep} step {st}: loss diverged (loss={loss:.4} > limit={limit:.4})"
-            )));
+        let (ep, st) = (ep + 1, st + 1);
+        let e =
+            |m| crate::Error::Validation(format!("Training aborted at epoch {ep} step {st}: {m}"));
+        if !l.is_finite() || l < 0.0 {
+            let kind = if !l.is_finite() { "non-finite" } else { "negative" };
+            return Err(e(format!("{kind} loss ({l})")));
+        }
+        let limit = *self.baseline.get_or_insert_with(|| l.max(1.0)) * 4.0;
+        self.diverged = if l > limit { self.diverged + 1 } else { 0 };
+        if self.diverged >= 5 {
+            return Err(e(format!("loss diverged (loss={l:.4} > limit={limit:.4})")));
         }
         Ok(())
     }
 
-    pub(crate) fn check_step(
-        &mut self,
-        ep: usize,
-        st: usize,
-        l: f32,
-        n: usize,
-    ) -> crate::Result<()> {
-        if n > 0 || !l.is_finite() {
-            self.check(ep, st, l)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn check_epoch(ep: usize, train: f32, val: f32) -> crate::Result<()> {
-        if !train.is_finite() || !val.is_finite() {
+    pub(crate) fn check_epoch(ep: usize, tr: f32, val: f32) -> crate::Result<()> {
+        if !tr.is_finite() || !val.is_finite() {
+            let n = ep + 1;
             return Err(crate::Error::Validation(format!(
-                "Training aborted at epoch {}: non-finite epoch loss (train={train}, val={val})",
-                ep + 1
+                "Training aborted at epoch {n}: non-finite epoch loss (train={tr}, val={val})"
             )));
         }
         Ok(())
@@ -252,9 +234,6 @@ impl InstructTrainer {
     }
 
     /// Run the full training loop.
-    ///
-    /// # Errors
-    /// Returns `Err` if a training or validation loss becomes non-finite or diverges (#8542).
     pub fn train(&mut self) -> crate::Result<InstructTrainResult> {
         use crate::optim::{LRScheduler, WarmupCosineDecayLR};
 
@@ -271,7 +250,7 @@ impl InstructTrainer {
         let mut best_epoch = 0usize;
         let mut patience_counter = 0usize;
         let mut stopped_early = false;
-        let mut loss_guard = LossDivergenceGuard::new(4.0, 5);
+        let mut loss_guard = LossDivergenceGuard::default();
 
         // Pre-tokenize validation data (frozen across epochs)
         // KAIZEN-046: Removed unnecessary .clone() — both borrows are immutable.
@@ -309,7 +288,7 @@ impl InstructTrainer {
                 self.pipeline.set_learning_rate(lr);
 
                 let result = self.pipeline.train_step(&sample.prompt_ids, &sample.response_ids);
-                loss_guard.check_step(epoch, step, result.loss, result.num_response_tokens)?;
+                loss_guard.check(epoch, step, result.loss, result.num_response_tokens)?;
                 epoch_loss += result.loss * result.num_response_tokens as f32;
                 epoch_tokens += result.num_response_tokens;
                 scheduler.step();
@@ -807,14 +786,14 @@ mod tests {
     #[test]
     fn falsify_8542_loss_divergence_guard() {
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            let msg = LossDivergenceGuard::new(4.0, 5).check(0, 7, bad).unwrap_err().to_string();
+            let msg = LossDivergenceGuard::default().check(0, 7, bad, 1).unwrap_err().to_string();
             assert!(msg.contains("step 8") && msg.contains("non-finite"), "{msg}");
         }
-        let mut g = LossDivergenceGuard::new(4.0, 5);
+        let mut g = LossDivergenceGuard::default();
         for (s, l) in [(0, 2.5), (1, 15.0), (2, 2.4), (3, 13.5), (4, 13.5), (5, 13.5), (6, 13.5)] {
-            assert!(g.check(0, s, l).is_ok());
+            assert!(g.check(0, s, l, 1).is_ok());
         }
-        let msg = g.check(0, 7, 18.47).unwrap_err().to_string();
+        let msg = g.check(0, 7, 18.47, 1).unwrap_err().to_string();
         assert!(msg.contains("step 8") && msg.contains("diverged"), "{msg}");
     }
 }

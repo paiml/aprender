@@ -690,6 +690,7 @@ fn falsify_8542_non_finite_logits_not_masked_as_sentinel_100() {
         logits[1] = bad;
         let (loss, grad) = InstructPipeline::compute_causal_lm_loss(&logits, &[0, 1, 2], 0, 2, 4);
         assert!(!loss.is_finite() && loss != 100.0 && grad.iter().all(|&g| g == 0.0), "{loss}");
+        assert!(crate::finetune::wgpu_pipeline::dpo_loss_from_delta(bad, 0.1).is_nan());
     }
 }
 

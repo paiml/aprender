@@ -471,7 +471,7 @@ fn execute_training(
 
     let result = trainer
         .train()
-        .map_err(|e| CliError::ValidationFailed(format!("Training failed: {e}")))?;
+        .map_err(|e| CliError::ValidationFailed(e.to_string()))?;
 
     // PMAT-512: Print training result to both stdout (human) and stderr (canary parser).
     // Canary parser reads stderr for loss extraction.
@@ -900,6 +900,17 @@ fn wgpu_data_is_dpo(data_path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(all(feature = "training", feature = "wgpu"))]
+fn check_wgpu_finite(epoch: u32, step: usize, loss: f32) -> Result<()> {
+    if loss.is_finite() {
+        return Ok(());
+    }
+    let (ep, st) = (epoch + 1, step + 1);
+    Err(CliError::ValidationFailed(format!(
+        "Training aborted at epoch {ep} step {st}: non-finite loss ({loss})"
+    )))
+}
+
 /// DPO alignment training on the WGPU pipeline.
 #[cfg(feature = "training")]
 #[cfg(feature = "wgpu")]
@@ -922,6 +933,7 @@ fn train_wgpu_dpo(
             let chosen_ids = pipeline.encode(&pair.chosen);
             let rejected_ids = pipeline.encode(&pair.rejected);
             let loss = pipeline.dpo_step(&prompt_ids, &chosen_ids, &rejected_ids, 0.1);
+            check_wgpu_finite(epoch, i, loss)?;
             total_loss += loss;
             if !json_output && (i + 1) % 10 == 0 {
                 eprintln!(
@@ -957,14 +969,7 @@ fn train_wgpu_sft(
             let prompt_ids = pipeline.encode(&sample.instruction);
             let response_ids = pipeline.encode(&sample.response);
             let result = pipeline.train_step(&prompt_ids, &response_ids);
-            if !result.loss.is_finite() {
-                return Err(CliError::ValidationFailed(format!(
-                    "Training aborted at epoch {} step {}: non-finite loss ({})",
-                    epoch + 1,
-                    i + 1,
-                    result.loss,
-                )));
-            }
+            check_wgpu_finite(epoch, i, result.loss)?;
             total_loss += result.loss * result.num_response_tokens as f32;
             total_tokens += result.num_response_tokens;
 
