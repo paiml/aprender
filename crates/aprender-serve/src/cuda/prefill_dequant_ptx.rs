@@ -521,6 +521,89 @@ fn generate_q2_k_dequant_ptx() -> String {
     ptx
 }
 
+/// #8025: Q3_K (GGML type 11), 110-byte super-blocks (`110 % 4 == 2`): `hmask[32]` at +0,
+/// `qs[64]` at +32, `scales[12]` at +96, `d` f16 at +108. Byte-wise `ld.global.u8` loads
+/// for all unaligned fields and `ld.global.b16` for 2-byte aligned `d`.
+/// Bit-exact with `quantize::dequantize_q3_k`: `.rn` on `(d * (sc - 32)) * q`.
+fn generate_q3_k_dequant_ptx() -> String {
+    const EXIT: &str = "$L_q3d_exit";
+    let mut ptx = String::from(DEQUANT_PTX_HEADER);
+    ptx.push_str(&dequant_ptx_prologue("q3_k_dequant_to_f32", EXIT, 110));
+    ptx.push_str(
+        r"
+    ld.global.b16 %h0, [%rd2+108];
+    cvt.f32.f16 %f1, %h0;
+    shr.u32 %r7, %r0, 1;                 // is = tid >> 1
+    shr.u32 %r9, %r0, 2;
+    mov.u32 %r8, 1;
+    shl.b32 %r8, %r8, %r9;               // m = 1 << (tid >> 2)
+    and.b32 %r9, %r7, 6;                 // shift = (tid >> 1) & 6
+    and.b32 %r10, %r0, 3;
+    shl.b32 %r10, %r10, 3;               // idx_base = (tid & 3) << 3
+    shr.u32 %r11, %r0, 4;
+    shl.b32 %r11, %r11, 5;
+    add.u32 %r11, %r11, %r10;
+    add.u32 %r11, %r11, 32;              // qs_base = 32 + 32*(tid>>4) + idx_base
+    and.b32 %r12, %r7, 7;
+    add.u32 %r12, %r12, 96;
+    cvt.u64.u32 %rd3, %r12;
+    add.u64 %rd3, %rd2, %rd3;
+    ld.global.u8 %r13, [%rd3];
+    shr.u32 %r14, %r7, 3;
+    shl.b32 %r14, %r14, 2;
+    shr.u32 %r13, %r13, %r14;
+    and.b32 %r13, %r13, 15;
+    and.b32 %r15, %r7, 3;
+    add.u32 %r15, %r15, 104;
+    cvt.u64.u32 %rd4, %r15;
+    add.u64 %rd4, %rd2, %rd4;
+    ld.global.u8 %r16, [%rd4];
+    shr.u32 %r17, %r7, 2;
+    shl.b32 %r17, %r17, 1;
+    shr.u32 %r16, %r16, %r17;
+    and.b32 %r16, %r16, 3;
+    shl.b32 %r16, %r16, 4;
+    or.b32 %r13, %r13, %r16;
+    sub.u32 %r13, %r13, 32;
+    cvt.rn.f32.s32 %f2, %r13;
+    mul.rn.f32 %f3, %f1, %f2;            // dl = d * (sc - 32)
+    cvt.u64.u32 %rd5, %r10;
+    add.u64 %rd5, %rd2, %rd5;            // hmask_ptr
+    cvt.u64.u32 %rd6, %r11;
+    add.u64 %rd6, %rd2, %rd6;            // qs_ptr
+    shl.b32 %r20, %r2, 8;
+    shl.b32 %r21, %r0, 3;
+    add.u32 %r20, %r20, %r21;            // col0 = blk*256 + 8*tid
+    mul.wide.u32 %rd7, %r1, %r3;
+    cvt.u64.u32 %rd8, %r20;
+    add.u64 %rd7, %rd7, %rd8;
+    shl.b64 %rd7, %rd7, 2;
+    add.u64 %rd7, %rd0, %rd7;            // dst = out_ptr + (row*k + col0)*4
+",
+    );
+    for j in 0..8u32 {
+        let st_off = 4 * j;
+        ptx.push_str(&format!(
+            r"
+    ld.global.u8 %r22, [%rd6+{j}];
+    shr.u32 %r22, %r22, %r9;
+    and.b32 %r22, %r22, 3;
+    ld.global.u8 %r23, [%rd5+{j}];
+    and.b32 %r23, %r23, %r8;
+    setp.eq.u32 %p2, %r23, 0;
+    @%p2 sub.u32 %r22, %r22, 4;
+    cvt.rn.f32.s32 %f4, %r22;
+    mul.rn.f32 %f4, %f3, %f4;
+    add.u32 %r24, %r20, {j};
+    setp.lt.u32 %p3, %r24, %r3;
+    @%p3 st.global.f32 [%rd7+{st_off}], %f4;
+"
+        ));
+    }
+    ptx.push_str(&format!("\n{EXIT}:\n    ret;\n}}\n"));
+    ptx
+}
+
 impl CudaKernels {
     /// #3953 / #4952: the prefill dequants' entry names. Their own arm, so no existing
     /// name function grows.
@@ -531,6 +614,7 @@ impl CudaKernels {
             KernelType::Iq3SDequant { .. } => "iq3_s_dequant_to_f32",
             KernelType::Iq3XxsDequant { .. } => "iq3_xxs_dequant_to_f32",
             KernelType::Q2KDequant { .. } => "q2_k_dequant_to_f32",
+            KernelType::Q3KDequant { .. } => "q3_k_dequant_to_f32",
             _ => return None,
         })
     }
@@ -544,6 +628,7 @@ impl CudaKernels {
             KernelType::Iq3SDequant { .. } => generate_iq3_s_dequant_ptx(),
             KernelType::Iq3XxsDequant { .. } => generate_iq3_xxs_dequant_ptx(),
             KernelType::Q2KDequant { .. } => generate_q2_k_dequant_ptx(),
+            KernelType::Q3KDequant { .. } => generate_q3_k_dequant_ptx(),
             _ => return None,
         })
     }
