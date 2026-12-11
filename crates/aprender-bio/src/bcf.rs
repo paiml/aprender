@@ -605,6 +605,8 @@ fn read_record(
     let core = read_core(&mut shared)?;
     let id_at = shared.offset();
     // A zero-length typed string (`0x07`) is the spec's missing ID; it reads as `Missing`.
+    // On the wire an empty ID string is indistinguishable from a missing ID, so
+    // `String("")` normalizes to `Missing` on read (pinned by the tests at the end of this file).
     let id = match read_typed(&mut shared)? {
         BcfValue::String(s) if s.is_empty() => BcfValue::Missing,
         other => other,
@@ -841,6 +843,8 @@ fn write_record(
 /// Writes the ID column. A missing ID is the typed string of length 0 (`0x07`),
 /// not the type-0 MISSING value (`0x00`), which bcftools 1.19 refuses as an ID.
 /// Source: hts-specs `VCFv4.3.tex`, BCF2 shared-section table, ID row.
+/// An empty `String("")` is written the same way (`0x07`), so it is indistinguishable
+/// from `Missing` on the wire and reads back as `Missing`.
 fn write_id(out: &mut Vec<u8>, id: &BcfValue) -> Result<(), BcfError> {
     match id {
         BcfValue::Missing => write_typed(out, &BcfValue::String(String::new())),
@@ -1159,6 +1163,21 @@ mod tests {
         assert_eq!(back.records[0].id, BcfValue::Missing);
         let rewritten = write_bcf(&back).expect("rewrite");
         assert_eq!(bgzf::decompress(&rewritten).expect("bgzf"), payload);
+    }
+
+    // Pin, not red-first: documents that an empty-string ID is normalized to Missing.
+    #[test]
+    fn empty_string_id_normalizes_to_missing_on_roundtrip() {
+        let mut rec = plain_record();
+        rec.id = BcfValue::String(String::new());
+        let bcf = Bcf {
+            header: header_text(),
+            records: vec![rec],
+        };
+        let bytes = write_bcf(&bcf).expect("write");
+        let back = read_bcf(&bytes).expect("read");
+        assert_eq!(back.records[0].id, BcfValue::Missing);
+        assert_eq!(write_bcf(&back).expect("rewrite"), bytes);
     }
 
     fn float_bits(v: &BcfValue) -> Option<Vec<u32>> {
