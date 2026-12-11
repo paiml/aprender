@@ -98,27 +98,33 @@ pub fn causal_conv1d(
     channels: usize,
     output: &mut [f32],
 ) {
+    // History is kernel_size - 1 past inputs per channel; kernel 0 has no taps at all.
+    let history = kernel_size.saturating_sub(1);
     assert_eq!(input.len(), channels);
-    assert_eq!(state.len(), (kernel_size - 1) * channels);
+    assert_eq!(state.len(), history * channels);
     assert_eq!(weight.len(), kernel_size * channels);
     assert_eq!(output.len(), channels);
+    if kernel_size == 0 {
+        output.fill(0.0);
+        return;
+    }
 
     for c in 0..channels {
         let mut sum = 0.0;
-        let s_offset = c * (kernel_size - 1);
+        let s_offset = c * history;
         let w_offset = c * kernel_size;
 
-        for k in 0..(kernel_size - 1) {
+        for k in 0..history {
             sum += state[s_offset + k] * weight[w_offset + k];
         }
         sum += input[c] * weight[w_offset + kernel_size - 1];
 
-        // shift left (oldest is at 0, newest is at kernel_size - 2)
-        for k in 0..(kernel_size - 2) {
-            state[s_offset + k] = state[s_offset + k + 1];
-        }
-        if kernel_size > 1 {
-            state[s_offset + kernel_size - 2] = input[c];
+        // shift left (oldest is at 0, newest is at history - 1); no history, nothing to shift
+        if history > 0 {
+            for k in 0..(history - 1) {
+                state[s_offset + k] = state[s_offset + k + 1];
+            }
+            state[s_offset + history - 1] = input[c];
         }
 
         output[c] = sum;
@@ -405,6 +411,58 @@ mod tests {
     }
 
     #[test]
+    fn forward_qwen35_conv_kernel_one_has_no_history() {
+        // kernel 1: one tap per channel, an empty window, no shift to do. Must not underflow.
+        let input = [2.0, 3.0];
+        let mut state: [f32; 0] = [];
+        let weight = [5.0, 7.0];
+        let mut output = [0.0, 0.0];
+        causal_conv1d(&input, &mut state, &weight, 1, 2, &mut output);
+        assert!((output[0] - 10.0).abs() < 1e-5);
+        assert!((output[1] - 21.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn forward_qwen35_conv_kernel_zero_is_zero_output() {
+        // kernel 0 has no taps: the output is zero and nothing underflows.
+        let input = [1.0, 2.0];
+        let mut state: [f32; 0] = [];
+        let weight: [f32; 0] = [];
+        let mut output = [9.0, 9.0];
+        causal_conv1d(&input, &mut state, &weight, 0, 2, &mut output);
+        assert_eq!(output, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn forward_qwen35_conv_kernel_two_window_is_one_past_input() {
+        // kernel 2: one past input per channel, shifted out by the newest one.
+        let input = [4.0, 8.0];
+        let mut state = [1.0, 2.0];
+        let weight = [3.0, 1.0, 6.0, 2.0];
+        let mut output = [0.0, 0.0];
+        causal_conv1d(&input, &mut state, &weight, 2, 2, &mut output);
+        assert!((output[0] - (1.0 * 3.0 + 4.0 * 1.0)).abs() < 1e-5);
+        assert!((output[1] - (2.0 * 6.0 + 8.0 * 2.0)).abs() < 1e-5);
+        assert_eq!(state, [4.0, 8.0]);
+    }
+
+    #[test]
+    fn forward_qwen35_state_conv_window_follows_kernel() {
+        // conv state is (kernel - 1) * conv_dim; conv_dim = 2*1*2 + 2*1 = 6 here.
+        for (kernel, expected) in [(1usize, 0usize), (2, 6), (4, 18)] {
+            let st = Qwen35State::new(1, 4, 2, 1, 1, 2, 1, 2, kernel);
+            assert_eq!(st.conv_states[0].len(), expected, "conv_kernel={kernel}");
+        }
+    }
+
+    #[test]
+    fn forward_qwen35_validate_conv_kernel_refuses_zero() {
+        assert!(validate_conv_kernel(0).is_err());
+        assert!(validate_conv_kernel(1).is_ok());
+        assert!(validate_conv_kernel(4).is_ok());
+    }
+
+    #[test]
     fn test_delta_rule_recurrence() {
         let num_v_heads = 1;
         let head_v_dim = 2;
@@ -480,10 +538,13 @@ impl Qwen35State {
         head_k_dim: usize,
         num_v_heads: usize,
         head_value_dim: usize,
+        conv_kernel: usize,
     ) -> Self {
         let convalue_dim = head_k_dim * num_k_heads * 2 + head_value_dim * num_v_heads;
+        // The causal window holds conv_kernel - 1 past inputs per channel (causal_conv1d).
+        let conv_history = conv_kernel.saturating_sub(1);
         Self {
-            conv_states: vec![vec![0.0; convalue_dim * 3]; num_layers],
+            conv_states: vec![vec![0.0; convalue_dim * conv_history]; num_layers],
             // One [head_k_dim x head_value_dim] recurrent state per VALUE head — the key width
             // is the state's row length, which is only the same as the value width because
             // every Qwen3.5 size ships head_k_dim == head_v_dim (PMAT-3477).
@@ -713,6 +774,18 @@ pub(crate) fn qwen35_ssm_meta(metadata: &GGUFMetadata) -> Qwen35SsmMeta {
         ),
         rope_sections: rope_sections_from_metadata(metadata),
     }
+}
+
+/// Refuse a conv kernel the causal conv cannot run with: a Gated `DeltaNet` layer needs at
+/// least one tap, so `conv_kernel = 0` is a malformed file, not a shape to run.
+pub(crate) fn validate_conv_kernel(conv_kernel: usize) -> Result<()> {
+    if conv_kernel == 0 {
+        return Err(crate::error::RealizarError::FormatError {
+            reason: "qwen35: ssm.conv_kernel is 0; a causal conv needs at least one tap"
+                .to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// The widths every hybrid layer's tensors are dequantised with.
@@ -959,6 +1032,7 @@ impl<'a> Qwen35Model<'a> {
     ) -> Result<Self> {
         let refs = crate::gguf::qwen35_load::load_qwen35_layers(model, data)?;
         let meta = qwen35_ssm_meta(&model.metadata);
+        validate_conv_kernel(meta.conv_kernel)?;
 
         let head_v_dim = meta.head_k_dim;
         let num_heads = base.config.num_heads;
@@ -1021,6 +1095,7 @@ impl<'a> Qwen35Model<'a> {
             self.head_k_dim,
             self.num_v_heads,
             self.head_v_dim,
+            self.conv_kernel,
         )
     }
 
