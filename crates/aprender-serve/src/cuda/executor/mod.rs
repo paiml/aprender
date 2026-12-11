@@ -334,6 +334,9 @@ mod module_key_guard;
 mod q4k;
 mod q_basic;
 mod quantized;
+/// QWEN4-001 C1-1 (#8079): streaming HC and MoE CUDA weight upload.
+#[cfg(feature = "cuda")]
+pub mod qwen4_weights;
 mod stage_dump;
 mod weights;
 mod workspace;
