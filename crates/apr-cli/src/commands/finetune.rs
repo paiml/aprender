@@ -469,7 +469,9 @@ fn execute_training(
 
     let mut trainer = build_instruct_trainer(pipeline, corpus, train_config)?;
 
-    let result = trainer.train();
+    let result = trainer
+        .train()
+        .map_err(|e| CliError::ValidationFailed(format!("Training failed: {e}")))?;
 
     // PMAT-512: Print training result to both stdout (human) and stderr (canary parser).
     // Canary parser reads stderr for loss extraction.
@@ -777,7 +779,7 @@ fn execute_training_wgpu(
     if is_dpo {
         train_wgpu_dpo(&mut pipeline, data_path, epochs, json_output)?;
     } else {
-        train_wgpu_sft(&mut pipeline, &corpus, epochs, json_output);
+        train_wgpu_sft(&mut pipeline, &corpus, epochs, json_output)?;
     }
 
     eprintln!(
@@ -946,7 +948,7 @@ fn train_wgpu_sft(
     corpus: &[entrenar::finetune::instruct_corpus::InstructSample],
     epochs: u32,
     json_output: bool,
-) {
+) -> Result<()> {
     for epoch in 0..epochs {
         let mut total_loss = 0.0f32;
         let mut total_tokens = 0usize;
@@ -955,6 +957,14 @@ fn train_wgpu_sft(
             let prompt_ids = pipeline.encode(&sample.instruction);
             let response_ids = pipeline.encode(&sample.response);
             let result = pipeline.train_step(&prompt_ids, &response_ids);
+            if !result.loss.is_finite() {
+                return Err(CliError::ValidationFailed(format!(
+                    "Training aborted at epoch {} step {}: non-finite loss ({})",
+                    epoch + 1,
+                    i + 1,
+                    result.loss,
+                )));
+            }
             total_loss += result.loss * result.num_response_tokens as f32;
             total_tokens += result.num_response_tokens;
 
@@ -977,6 +987,7 @@ fn train_wgpu_sft(
         };
         eprintln!("  Epoch {} complete: avg_loss={:.4}", epoch + 1, avg_loss);
     }
+    Ok(())
 }
 
 /// Save the LoRA adapter in PEFT format; a failed export warns, it does not

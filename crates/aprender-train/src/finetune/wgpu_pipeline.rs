@@ -1256,9 +1256,9 @@ impl WgpuInstructPipeline {
         );
 
         InstructStepResult {
-            loss: if avg_loss.is_finite() { avg_loss } else { 100.0 },
+            loss: avg_loss,
             num_response_tokens: num_loss_tokens,
-            perplexity: if avg_loss.is_finite() { avg_loss.exp().min(1e6) } else { 1e6 },
+            perplexity: if avg_loss.is_finite() { avg_loss.exp().min(1e6) } else { f32::INFINITY },
         }
     }
 }
