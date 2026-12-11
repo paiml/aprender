@@ -149,13 +149,19 @@ mod tests {
     #[test]
     fn uploads_hc_moe_layer_from_two_shard_synthetic_gguf_and_roundtrips() {
         let mut exec = crate::cuda_executor_or_skip!(0);
-        let dir = format!("/mnt/nvme-raid0/tmp/noah/q4w_{}", std::process::id());
-        fs::create_dir_all(&dir).expect("mkdir");
+        struct Rm(std::path::PathBuf);
+        impl Drop for Rm {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Rm(std::env::temp_dir().join(format!("q4w_{}", std::process::id())));
+        fs::create_dir_all(&dir.0).expect("mkdir");
         let (f32s, h16) = (vec![1.5f32; 8], vec![0x3Cu8; 32]);
         let q8: Vec<u8> = (0..544).map(|i| (i ^ 0x5A) as u8).collect();
         let q4k: Vec<u8> = (0..288).map(|i| i as u8).collect();
         let wr = |n: u32, b: GGUFBuilder| {
-            let p = format!("{dir}/s{n}.gguf");
+            let p = dir.0.join(format!("s{n}.gguf"));
             let g = b.add_u32("split.no", n).add_u32("split.count", 2);
             fs::write(&p, g.add_u32("split.tensors.count", 15).build()).unwrap();
             p
@@ -172,23 +178,19 @@ mod tests {
                 _ => b0.add_q4_k_tensor(&n, &[2, 256], &q4k),
             };
         }
-        let p0 = wr(0, b0);
         let b1 = GGUFBuilder::new().add_q8_0_tensor("per_layer_token_embd.weight", &[16, 32], &q8);
-        let p1 = wr(1, b1);
-        let r = Qwen4SplitReader::open(&[&p0, &p1]).expect("open");
+        let r = Qwen4SplitReader::open(&[wr(0, b0), wr(1, b1)]).expect("open");
         assert!(upload_qwen4_hc_moe_layer(&mut exec, &r, 99).is_err());
         let w = upload_qwen4_hc_moe_layer(&mut exec, &r, 0).expect("upload");
         let c = upload_chunked(&exec, &r, "blk.0.ffn_gate_shexp.weight", 64).expect("chunked");
         let t8 = &w.tensors["ffn_down_exps.weight"];
-        assert_eq!(w.tensors.len(), 14);
-        assert_eq!(t8.dtype, Qwen4WeightDtype::Q8_0);
-        assert_eq!(c.dtype, Qwen4WeightDtype::Q4K);
+        use Qwen4WeightDtype::*;
+        assert_eq!((w.tensors.len(), t8.dtype, c.dtype), (14, Q8_0, Q4K));
         assert_eq!(t8.dims, [16, 32]);
         for (buf, want) in [(&t8.buf, &q8), (&c.buf, &q4k)] {
             let mut got = vec![0u8; want.len()];
             buf.copy_to_host(&mut got).expect("d2h");
             assert_eq!(&got, want);
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 }
