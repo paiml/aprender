@@ -693,12 +693,12 @@ mod tests {
             .expect("qwen4 shape carries PLE")
             .step(&params, &hidden, &[0])
             .expect("step accepts synthetic params");
-        // Isolation: the n-gram must still be fresh, so only the conv history can
-        // make the state dirty. Without this, the assertion below could pass via
-        // the n-gram check alone.
+        // Isolation: the PLE n-gram (the one step() advances) must still equal a
+        // fresh one, so only the conv history can make the state dirty. Without
+        // this, the assertion below could pass via the n-gram check alone.
         assert!(
-            st.ngram_is_fresh(),
-            "feeding EOS must leave the n-gram context fresh"
+            *st.ple.as_ref().expect("qwen4 shape carries PLE").ngram() == NgramState::new(&cfg),
+            "feeding EOS must leave the PLE n-gram context fresh"
         );
         assert!(
             !st.ple.as_ref().expect("qwen4 shape carries PLE").is_cold(),
