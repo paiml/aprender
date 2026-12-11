@@ -421,6 +421,11 @@ pub enum KernelType {
         k: u32,
         n: u32,
     },
+    /// Q3_K GEMV (3-bit K-quant: 2-bit low + 1-bit hmask + 6-bit scale per 16 values) - #8025
+    Q3KGemv {
+        k: u32,
+        n: u32,
+    },
     /// IQ2_XXS GEMV (8-bit grid indices, 7-bit sign codes, 4-bit scale) - #3950
     Iq2XxsGemv {
         k: u32,

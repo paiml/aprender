@@ -1008,6 +1008,52 @@ impl CudaExecutor {
         Ok(())
     }
 
+    /// #8025: Execute Q3_K GEMV into an existing buffer (zero-allocation, async).
+    /// CONTRACT: `weight_ptr` points at `N * ceil(K/256)` super-blocks of 110 bytes, row-major.
+    pub fn q3_k_gemv_into(
+        &mut self,
+        weight_ptr: u64,
+        input: &GpuBuffer<f32>,
+        output: &GpuBuffer<f32>,
+        n: u32,
+        k: u32,
+    ) -> Result<(), GpuError> {
+        validate_device_ptr(weight_ptr, "q3_k_gemv_into")?;
+        let kernel_type = KernelType::Q3KGemv { k, n };
+        let kernel_name = self.kernels.kernel_name(&kernel_type);
+        let cache_key = module_key!(self, "q3_k_gemv_{}_{}", k, n);
+        let config = LaunchConfig::grid_2d(n, 1, 32, 1);
+        self.ensure_kernel_module(&cache_key, &kernel_type)?;
+        let module = self.modules.get_mut(&*cache_key).expect("module just inserted");
+        let (mut ptr_out, mut ptr_w, mut ptr_in, mut k_v, mut n_v) =
+            (output.as_ptr(), weight_ptr, input.as_ptr(), k, n);
+        // SAFETY: pointers validated above; params match the PTX entry signature.
+        unsafe {
+            self.stream.launch_kernel(
+                module,
+                kernel_name,
+                &config,
+                &mut [
+                    std::ptr::from_mut(&mut ptr_out) as *mut std::ffi::c_void,
+                    std::ptr::from_mut(&mut ptr_w) as *mut std::ffi::c_void,
+                    std::ptr::from_mut(&mut ptr_in) as *mut std::ffi::c_void,
+                    std::ptr::from_mut(&mut k_v) as *mut std::ffi::c_void,
+                    std::ptr::from_mut(&mut n_v) as *mut std::ffi::c_void,
+                ],
+            )?;
+        }
+        if self.graph_recording {
+            let module = self.modules.get_mut(&*cache_key).expect("module exists");
+            let func = module.get_function(kernel_name)?;
+            self.graph_recorded_kernels.push(RecordedKernel {
+                func: SendCUfunction(func),
+                config,
+                arg_data: vec![ptr_out, ptr_w, ptr_in, u64::from(k_v), u64::from(n_v)],
+            });
+        }
+        Ok(())
+    }
+
     /// #3931: Execute IQ2_XXS GEMV into an existing buffer (zero-allocation, async).
     ///
     /// CONTRACT: `weight_ptr` points at `N * ceil(K/256)` super-blocks of 66

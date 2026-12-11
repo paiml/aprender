@@ -1199,6 +1199,88 @@ $L_q2_exit:
     )
 }
 
+/// #8025: Q3_K (GGML type 11) GEMV, row-major (110 bytes / 256 values).
+/// `hmask[32]` at +0, `qs[64]` at +32, `scales[12]` at +96, `d` f16 at +108.
+/// Byte-wise `ld.global.u8` loads for all unaligned fields (`110 % 4 == 2`).
+/// ASCII ONLY: ptxas rejects non-ASCII bytes anywhere in the module (#3477).
+fn generate_q3_k_gemv_ptx(k: u32, n: u32) -> String {
+    let _ = (k, n);
+    String::from(
+        r"
+.version 7.5
+.target sm_70
+.address_size 64
+.visible .entry q3_k_gemv_warp_reduce(
+    .param .u64 y_ptr, .param .u64 w_ptr, .param .u64 x_ptr,
+    .param .u32 k_dim, .param .u32 n_dim
+) {
+    .reg .u32 %r<26>; .reg .u64 %rd<16>; .reg .f32 %f<12>; .reg .b16 %h<2>; .reg .pred %p<6>;
+    mov.u32 %r0, %tid.x;
+    mov.u32 %r1, %ctaid.x;
+    ld.param.u32 %r2, [n_dim]; ld.param.u32 %r3, [k_dim];
+    ld.param.u64 %rd0, [y_ptr]; ld.param.u64 %rd1, [w_ptr]; ld.param.u64 %rd2, [x_ptr];
+    setp.ge.u32 %p0, %r1, %r2; @%p0 bra $L_q3_exit;
+    mov.f32 %f0, 0f00000000;
+    add.u32 %r4, %r3, 255; shr.u32 %r4, %r4, 8;
+    mul.lo.u32 %r5, %r4, 110; mul.wide.u32 %rd3, %r1, %r5; add.u64 %rd3, %rd1, %rd3;
+    // Lane L constants: is=L>>1, m=1<<(L>>2), shift=(L>>1)&6, idx_base=(L&3)<<3
+    shr.u32 %r6, %r0, 1;
+    shr.u32 %r7, %r0, 2; mov.u32 %r8, 1; shl.b32 %r8, %r8, %r7;
+    and.b32 %r9, %r6, 6;
+    and.b32 %r10, %r0, 3; shl.b32 %r10, %r10, 3;
+    shr.u32 %r11, %r0, 4; shl.b32 %r11, %r11, 5; add.u32 %r11, %r11, %r10; add.u32 %r11, %r11, 32;
+    shl.b32 %r12, %r0, 3;
+    and.b32 %r13, %r6, 7; add.u32 %r13, %r13, 96;
+    shr.u32 %r14, %r6, 3; shl.b32 %r14, %r14, 2;
+    and.b32 %r15, %r6, 3; add.u32 %r15, %r15, 104;
+    shr.u32 %r16, %r6, 2; shl.b32 %r16, %r16, 1;
+    cvt.u64.u32 %rd4, %r10; cvt.u64.u32 %rd5, %r11;
+    cvt.u64.u32 %rd6, %r13; cvt.u64.u32 %rd7, %r15;
+    mov.u32 %r17, 0;
+$L_q3_blk:
+    setp.ge.u32 %p1, %r17, %r4; @%p1 bra $L_q3_blk_end;
+    mul.wide.u32 %rd8, %r17, 110; add.u64 %rd8, %rd3, %rd8;
+    ld.global.b16 %h0, [%rd8+108]; cvt.f32.f16 %f1, %h0;
+    add.u64 %rd9, %rd8, %rd6; ld.global.u8 %r18, [%rd9];
+    shr.u32 %r18, %r18, %r14; and.b32 %r18, %r18, 15;
+    add.u64 %rd9, %rd8, %rd7; ld.global.u8 %r19, [%rd9];
+    shr.u32 %r19, %r19, %r16; and.b32 %r19, %r19, 3; shl.b32 %r19, %r19, 4;
+    or.b32 %r18, %r18, %r19; sub.u32 %r18, %r18, 32;
+    cvt.rn.f32.s32 %f2, %r18; mul.rn.f32 %f3, %f1, %f2;
+    add.u64 %rd10, %rd8, %rd4; add.u64 %rd11, %rd8, %rd5;
+    shl.b32 %r20, %r17, 8; add.u32 %r20, %r20, %r12;
+    mov.u32 %r21, 0;
+$L_q3_j:
+    setp.ge.u32 %p2, %r21, 8; @%p2 bra $L_q3_j_end;
+    add.u32 %r22, %r20, %r21;
+    setp.ge.u32 %p3, %r22, %r3; @%p3 bra $L_q3_j_end;
+    cvt.u64.u32 %rd12, %r21;
+    add.u64 %rd13, %rd11, %rd12; ld.global.u8 %r23, [%rd13];
+    shr.u32 %r23, %r23, %r9; and.b32 %r23, %r23, 3;
+    add.u64 %rd13, %rd10, %rd12; ld.global.u8 %r24, [%rd13];
+    and.b32 %r24, %r24, %r8;
+    setp.eq.u32 %p4, %r24, 0; @%p4 sub.u32 %r23, %r23, 4;
+    cvt.rn.f32.s32 %f4, %r23; mul.rn.f32 %f4, %f3, %f4;
+    mul.wide.u32 %rd14, %r22, 4; add.u64 %rd14, %rd2, %rd14;
+    ld.global.f32 %f5, [%rd14]; fma.rn.f32 %f0, %f4, %f5, %f0;
+    add.u32 %r21, %r21, 1; bra $L_q3_j;
+$L_q3_j_end:
+    add.u32 %r17, %r17, 1; bra $L_q3_blk;
+$L_q3_blk_end:
+    shfl.sync.down.b32 %f6, %f0, 16, 31, 0xffffffff; add.f32 %f0, %f0, %f6;
+    shfl.sync.down.b32 %f7, %f0, 8, 31, 0xffffffff; add.f32 %f0, %f0, %f7;
+    shfl.sync.down.b32 %f8, %f0, 4, 31, 0xffffffff; add.f32 %f0, %f0, %f8;
+    shfl.sync.down.b32 %f9, %f0, 2, 31, 0xffffffff; add.f32 %f0, %f0, %f9;
+    shfl.sync.down.b32 %f10, %f0, 1, 31, 0xffffffff; add.f32 %f0, %f0, %f10;
+    setp.ne.u32 %p5, %r0, 0; @%p5 bra $L_q3_exit;
+    mul.wide.u32 %rd15, %r1, 4; add.u64 %rd15, %rd0, %rd15; st.global.f32 [%rd15], %f0;
+$L_q3_exit:
+    ret;
+}
+",
+    )
+}
+
 /// #3931: IQ2_XXS (GGML type 16) GEMV, row-major.
 ///
 /// 256 elements in 66 bytes: an f16 `d`, then eight 8-byte sub-blocks. Each
