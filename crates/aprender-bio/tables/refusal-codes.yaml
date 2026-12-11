@@ -27,6 +27,25 @@
 #        EXIT_REFUSED; 15 has no source constant, so this table is its only
 #        definition. No test here relates these values to what `apr bio` returns.
 codes:
+  # ---- BAI / TBI / CSI query past the index limit (#8453) ----
+  - code: BAI_BEG_RANGE
+    format_or_kernel: bai
+    exit_code: 12
+    status: implemented
+    reason: a region query begins at or past 2^29, the last coordinate the BAI bins address
+    planted_defect: query_chunks(0, 1 << 29, (1 << 29) + 100) on a BAI
+  - code: TBI_BEG_RANGE
+    format_or_kernel: tbi
+    exit_code: 12
+    status: implemented
+    reason: a region query begins at or past 2^29, the last coordinate the TBI bins address
+    planted_defect: query_chunks("chr1", 1 << 29, (1 << 29) + 100) on a TBI
+  - code: CSI_BEG_RANGE
+    format_or_kernel: csi
+    exit_code: 12
+    status: implemented
+    reason: a region query begins at or past 2^(min_shift + 3 * depth), the index span
+    planted_defect: query_chunks(0, span, span + 10) on a depth-5 min_shift-14 CSI
   # ---- SAM ----
   - code: SAM_CIGAR_SEQ_LENGTH
     format_or_kernel: sam
