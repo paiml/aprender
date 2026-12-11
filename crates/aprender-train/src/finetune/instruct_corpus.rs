@@ -45,20 +45,24 @@ pub struct InstructMetadata {
 /// Uses the `<|im_start|>` / `<|im_end|>` template that Qwen2.5 models expect.
 ///
 /// Returns (prompt_text, response_text) where:
-/// - prompt_text includes system + user + assistant prefix
+/// - prompt_text includes an optional `<|im_start|>system` turn (only when
+///   `sample.system` is non-empty) + user + assistant prefix
 /// - response_text is the completion + `<|im_end|>`
 #[must_use]
 pub fn format_chat_prompt(sample: &InstructSample) -> (String, String) {
-    let system = sample.system.as_deref().unwrap_or(
-        "You are a helpful programming assistant. Write clean, correct, well-documented code.",
-    );
-
-    let prompt = format!(
-        "<|im_start|>system\n{system}<|im_end|>\n\
-         <|im_start|>user\n{}<|im_end|>\n\
-         <|im_start|>assistant\n",
-        sample.instruction
-    );
+    let prompt = match sample.system.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(system) => format!(
+            "<|im_start|>system\n{system}<|im_end|>\n\
+             <|im_start|>user\n{}<|im_end|>\n\
+             <|im_start|>assistant\n",
+            sample.instruction
+        ),
+        None => format!(
+            "<|im_start|>user\n{}<|im_end|>\n\
+             <|im_start|>assistant\n",
+            sample.instruction
+        ),
+    };
 
     let response = format!("{}<|im_end|>", sample.response);
 
@@ -244,8 +248,8 @@ mod tests {
         };
 
         let (prompt, response) = format_chat_prompt(&sample);
-        assert!(prompt.contains("<|im_start|>system"));
-        assert!(prompt.contains("<|im_start|>user"));
+        assert!(!prompt.contains("<|im_start|>system"));
+        assert!(prompt.starts_with("<|im_start|>user\n"));
         assert!(prompt.contains("Write a sort function"));
         assert!(prompt.ends_with("<|im_start|>assistant\n"));
         assert!(response.contains("def sort(lst)"));
@@ -262,7 +266,30 @@ mod tests {
         };
 
         let (prompt, _) = format_chat_prompt(&sample);
-        assert!(prompt.contains("You are a Python expert."));
+        assert!(prompt.starts_with("<|im_start|>system\nYou are a Python expert.<|im_end|>\n"));
+    }
+
+    #[test]
+    fn falsify_8542_format_chat_prompt_omits_default_system() {
+        for sys in [None, Some(String::new()), Some("   ".to_string())] {
+            let sample = InstructSample {
+                instruction: "What is 2+2?".to_string(),
+                response: "4".to_string(),
+                system: sys,
+                metadata: None,
+            };
+            let (prompt, response) = format_chat_prompt(&sample);
+            assert!(
+                !prompt.contains("<|im_start|>system"),
+                "must not inject default system turn: {prompt:?}"
+            );
+            assert!(
+                !prompt.contains("programming assistant"),
+                "must not inject hardcoded programming assistant prompt: {prompt:?}"
+            );
+            assert_eq!(prompt, "<|im_start|>user\nWhat is 2+2?<|im_end|>\n<|im_start|>assistant\n");
+            assert_eq!(response, "4<|im_end|>");
+        }
     }
 
     #[test]
