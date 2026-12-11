@@ -479,9 +479,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "qwen35 state:")]
-    fn forward_qwen35_state_new_rejects_zero_layers() {
-        let _ = Qwen35State::new(0, 1_000_000_000, 2, 1, 1, 2, 1, 2, 4);
+    fn forward_qwen35_state_new_zero_layers_allocates_nothing() {
+        let s = Qwen35State::new(0, 1_000_000_000, 2, 1, 1, 2, 1, 2, 4);
+        assert!(s.conv_states.is_empty() && s.ssm_states.is_empty());
     }
 
     #[test]
@@ -564,7 +564,7 @@ impl Qwen35State {
         head_value_dim: usize,
         conv_kernel: usize,
     ) -> Self {
-        let nz = num_layers > 0 && head_dim > 0 && num_kv_heads > 0 && num_k_heads > 0;
+        let nz = head_dim > 0 && num_kv_heads > 0 && num_k_heads > 0;
         let nz2 = nz && head_k_dim > 0 && num_v_heads > 0 && head_value_dim > 0;
         assert!(
             nz2 && num_v_heads.is_multiple_of(num_k_heads),
@@ -577,22 +577,21 @@ impl Qwen35State {
         let mul = |a: usize, b: usize| a.checked_mul(b).expect("qwen35 state: size overflow");
         let add = |a: usize, b: usize| a.checked_add(b).expect("qwen35 state: size overflow");
         let k2 = mul(mul(head_k_dim, num_k_heads), 2);
-        let conv_elems = mul(
-            add(k2, mul(head_value_dim, num_v_heads)),
-            conv_kernel.saturating_sub(1),
-        );
+        let h = conv_kernel.saturating_sub(1);
+        let conv_elems = mul(add(k2, mul(head_value_dim, num_v_heads)), h);
         let ssm_elems = mul(mul(num_v_heads, head_value_dim), head_k_dim);
         let kv_dim = mul(num_kv_heads, head_dim);
         let per_layer = add(add(conv_elems, ssm_elems), mul(mul(kv_dim, max_seq_len), 2));
         let cap = MAX_QWEN35_STATE_BYTES;
         let c_ok = mul(per_layer, 4) <= cap && mul(mul(per_layer, num_layers), 4) <= cap;
         assert!(c_ok, "qwen35 state: cap");
+        let n = usize::from(num_layers > 0);
         Self {
-            conv_states: vec![vec![0.0; conv_elems]; num_layers],
+            conv_states: vec![vec![0.0; n * conv_elems]; num_layers],
             // One [head_k_dim x head_value_dim] recurrent state per VALUE head — the key width
             // is the state's row length, which is only the same as the value width because
             // every Qwen3.5 size ships head_k_dim == head_v_dim (PMAT-3477).
-            ssm_states: vec![vec![0.0; ssm_elems]; num_layers],
+            ssm_states: vec![vec![0.0; n * ssm_elems]; num_layers],
             kv_cache: crate::gguf::OwnedQuantizedKVCache::new(num_layers, kv_dim, max_seq_len),
         }
     }
@@ -2815,6 +2814,7 @@ mod qwen35_ssm_meta_tests {
             (1, 4, 2, 1, 1, 2, 0, 2, 4),
             (1, 4, 2, 1, 1, 2, 1, 2, 65),
             (usize::MAX, 4, 2, 1, 1, 2, 1, 2, 4),
+            (0, usize::MAX / 4, 2, 1, 1, 2, 1, 2, 4),
             (100, 1_000_000, 128, 8, 16, 128, 32, 128, 4),
         ];
         for a in bad_st {

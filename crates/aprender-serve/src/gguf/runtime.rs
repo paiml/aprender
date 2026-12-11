@@ -180,13 +180,14 @@ impl OwnedQuantizedKVCache {
     /// * `max_seq_len` - Maximum sequence length to cache
     #[must_use]
     pub fn new(num_layers: usize, kv_dim: usize, max_seq_len: usize) -> Self {
+        let cap = (num_layers > 0).then(|| max_seq_len * kv_dim).unwrap_or(0);
         Self {
             num_layers,
             _hidden_dim: kv_dim,
             max_seq_len,
             seq_len: 0,
-            k_cache: vec![Vec::with_capacity(max_seq_len * kv_dim); num_layers],
-            v_cache: vec![Vec::with_capacity(max_seq_len * kv_dim); num_layers],
+            k_cache: vec![Vec::with_capacity(cap); num_layers],
+            v_cache: vec![Vec::with_capacity(cap); num_layers],
         }
     }
 
