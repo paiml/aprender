@@ -642,7 +642,7 @@ fn gated_wgpu_router(
     config: &ServerConfig,
 ) -> Result<axum::Router> {
     let auth_gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
-        .map_err(|reason| CliError::InferenceFailed(format!("{reason}; refusing to start")))?;
+        .map_err(|reason| CliError::ValidationFailed(format!("{reason}; refusing to start")))?;
     Ok(super::auth::layer(auth_gate, build_wgpu_router(wgpu_state)))
 }
 
@@ -964,6 +964,8 @@ pub(crate) fn start_realizar_server(model_path: &Path, config: &ServerConfig) ->
     use realizar::format::{detect_format, ModelFormat};
     use std::io::Read;
 
+    super::validate_serve_auth(config)?;
+
     // PMAT-332/333: If --backend wgpu, load model + dequant + WGPU upload
     if try_start_wgpu_backend(model_path, config)? {
         return Ok(());
@@ -1011,9 +1013,18 @@ pub(crate) fn start_realizar_server(model_path: &Path, config: &ServerConfig) ->
     }
 }
 
+fn propagate_auth_validation(err: CliError) -> Result<CliError> {
+    if matches!(err, CliError::ValidationFailed(_)) {
+        Err(err)
+    } else {
+        Ok(err)
+    }
+}
+
 /// Start SafeTensors server with GPU → Q4K CPU → F32 fallback chain.
 #[cfg(feature = "inference")]
 fn start_safetensors_server_with_fallback(model_path: &Path, config: &ServerConfig) -> Result<()> {
+    super::validate_serve_auth(config)?;
     #[cfg(feature = "cuda")]
     {
         let use_gpu = config.wants_accelerator();
@@ -1025,6 +1036,7 @@ fn start_safetensors_server_with_fallback(model_path: &Path, config: &ServerConf
             match start_safetensors_server_gpu(model_path, config) {
                 Ok(()) => return Ok(()),
                 Err(e) => {
+                    let e = propagate_auth_validation(e)?;
                     println!(
                         "{}",
                         format!("GPU init failed, falling back to CPU: {e}").yellow()
@@ -1038,6 +1050,7 @@ fn start_safetensors_server_with_fallback(model_path: &Path, config: &ServerConf
         match start_safetensors_server_cpu_quantized(model_path, config) {
             Ok(()) => return Ok(()),
             Err(e) => {
+                let e = propagate_auth_validation(e)?;
                 println!(
                     "{}",
                     format!("Q4K conversion failed, falling back to F32: {e}").yellow()
@@ -1452,6 +1465,7 @@ struct AprCompletionResponse {
 }
 
 fn start_apr_server(model_path: &Path, config: &ServerConfig) -> Result<()> {
+    super::validate_serve_auth(config)?;
     // GH-471: For Q4K APR models, try the pool-allocator path first. The
     // generic OwnedQuantizedModel::from_apr() path hangs on large (17GB+ /
     // 18k tensor) MoE models because it does per-tensor cuMemAlloc; the
@@ -1479,6 +1493,7 @@ fn start_apr_server(model_path: &Path, config: &ServerConfig) -> Result<()> {
             match start_apr_q4k_server_gpu(model_path, config) {
                 Ok(()) => return Ok(()),
                 Err(e) => {
+                    let e = propagate_auth_validation(e)?;
                     // Common case for non-Q4K APR — fall through quietly to
                     // the generic GPU path (which handles dequant + small models).
                     eprintln!(
@@ -1493,6 +1508,7 @@ fn start_apr_server(model_path: &Path, config: &ServerConfig) -> Result<()> {
             match start_apr_server_gpu(model_path, config) {
                 Ok(()) => return Ok(()),
                 Err(e) => {
+                    let e = propagate_auth_validation(e)?;
                     println!(
                         "{}",
                         format!("GPU init failed, falling back to CPU: {e}").yellow()
@@ -1510,6 +1526,7 @@ fn start_apr_server(model_path: &Path, config: &ServerConfig) -> Result<()> {
         match try_apr_quantized_cpu(model_path, config) {
             Ok(()) => return Ok(()),
             Err(e) => {
+                let e = propagate_auth_validation(e)?;
                 println!(
                     "{}",
                     format!("Q4K path unavailable ({e}), using AprTransformer fallback").yellow()
@@ -1527,7 +1544,7 @@ fn start_apr_server(model_path: &Path, config: &ServerConfig) -> Result<()> {
 
     let bind_addr = config.bind_addr();
     let gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
-        .map_err(|reason| CliError::InferenceFailed(format!("{reason}; refusing to start")))?;
+        .map_err(|reason| CliError::ValidationFailed(format!("{reason}; refusing to start")))?;
 
     runtime.block_on(async move {
         let app = build_apr_cpu_router(state, gate);
@@ -1773,3 +1790,32 @@ include!("handler_apr_cpu_completion.rs");
 include!("handler_gpu_completion.rs");
 include!("server.rs");
 include!("server_embedding.rs");
+
+#[cfg(test)]
+mod serve_auth_falsifier_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_api_key_fails_validation_before_model_load_or_fallback() {
+        let cfg = ServerConfig {
+            api_key: Some(String::new()),
+            ..ServerConfig::default()
+        };
+        let apr = Path::new("/nonexistent/model.apr");
+        let st = Path::new("/nonexistent/model.safetensors");
+        for (label, res) in [
+            ("start_realizar_server", start_realizar_server(apr, &cfg)),
+            ("start_apr_server", start_apr_server(apr, &cfg)),
+            (
+                "start_safetensors_server_with_fallback",
+                start_safetensors_server_with_fallback(st, &cfg),
+            ),
+        ] {
+            let err = res.expect_err(&format!("{label} must fail on empty api_key"));
+            assert!(
+                matches!(err, CliError::ValidationFailed(_)),
+                "{label} returned {err:?} instead of ValidationFailed"
+            );
+        }
+    }
+}

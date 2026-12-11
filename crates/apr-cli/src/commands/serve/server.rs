@@ -714,7 +714,7 @@ fn build_gguf_router_from_config(
     config: &ServerConfig,
 ) -> Result<axum::Router> {
     let auth_gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
-        .map_err(|reason| CliError::InferenceFailed(format!("{reason}; refusing to start")))?;
+        .map_err(|reason| CliError::ValidationFailed(format!("{reason}; refusing to start")))?;
     Ok(build_gguf_router(state, config, auth_gate))
 }
 

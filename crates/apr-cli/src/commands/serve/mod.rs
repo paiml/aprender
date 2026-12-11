@@ -291,6 +291,12 @@ fn ensure_accelerator_available(config: &ServerConfig) -> Result<()> {
     )))
 }
 
+/// Validate serve auth configuration before loading model weights or entering fallback chains.
+pub(crate) fn validate_serve_auth(config: &ServerConfig) -> Result<()> {
+    auth::AuthGate::validate_config_and_env(config.api_key.as_deref())
+        .map_err(|reason| CliError::ValidationFailed(format!("{reason}; refusing to start")))
+}
+
 /// Serve command entry point (blocking)
 #[provable_contracts_macros::contract("apr-cli-operations-v1", equation = "long_running_graceful")]
 pub(crate) fn run(model_path: &Path, config: &ServerConfig) -> Result<()> {
@@ -311,6 +317,8 @@ pub(crate) fn run(model_path: &Path, config: &ServerConfig) -> Result<()> {
 
     // `--gpu` must not be accepted by a build that has no GPU to dispatch to.
     ensure_accelerator_available(config)?;
+    // Reject empty `--api-key` or malformed `APR_API_KEY_HASH` before loading weights.
+    validate_serve_auth(config)?;
 
     // PMAT-297: Configure rayon thread pool to physical core count.
     // Default (all threads incl. HT) causes 44% regression from contention.

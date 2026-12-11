@@ -86,16 +86,43 @@ fn map_op(e: CliOpError) -> CliError {
     }
 }
 
-/// Read the input file, with the same missing/not-a-file errors every command gives.
+/// Cap in-memory bio file reads so multi-GB FASTA/FASTQ/BGZF files fail fast
+/// instead of attempting an unbounded `Vec<u8>` allocation (`aprender_bio::cli_ops`
+/// parses from `&[u8]`).
+const MAX_BIO_INPUT_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Read the input file, with the same missing/not-a-file errors every command gives,
+/// bounded by [`MAX_BIO_INPUT_BYTES`].
 fn read_input(file: &InputFile) -> Result<Vec<u8>> {
-    let path = file.as_path();
+    read_input_bounded(file.as_path(), MAX_BIO_INPUT_BYTES)
+}
+
+fn read_input_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
     if !path.exists() {
         return Err(CliError::FileNotFound(path.to_path_buf()));
     }
     if !path.is_file() {
         return Err(CliError::NotAFile(path.to_path_buf()));
     }
-    Ok(std::fs::read(path)?)
+    let len = std::fs::metadata(path)?.len();
+    if len > max_bytes {
+        return Err(CliError::Refused(format!(
+            "BIO_ERR_INPUT_TOO_LARGE: {} is {len} bytes, exceeding the {max_bytes}-byte limit",
+            path.display()
+        )));
+    }
+    let file = std::fs::File::open(path)?;
+    let cap = usize::try_from(len).unwrap_or(0);
+    let mut buf = Vec::with_capacity(cap);
+    file.take(max_bytes + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(CliError::Refused(format!(
+            "BIO_ERR_INPUT_TOO_LARGE: {} exceeds the {max_bytes}-byte limit",
+            path.display()
+        )));
+    }
+    Ok(buf)
 }
 
 /// Resolve the format of `path`: an explicit `--format` wins; otherwise the extension.
@@ -1537,6 +1564,32 @@ mod tests {
         assert!(
             crate::Cli::try_parse_from(["apr", "bio", "convert", "r.fq"]).is_err(),
             "--to is required"
+        );
+    }
+
+    #[test]
+    fn oversized_input_is_refused_without_reading_into_ram() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let small = write(&dir, "small.fa", b">a\nACGT\n");
+        assert_eq!(
+            read_input_bounded(&small, small.metadata().expect("meta").len())
+                .expect("exact limit passes")
+                .len(),
+            8
+        );
+        let over_small = read_input_bounded(&small, 7).expect_err("limit+1 refuses");
+        assert!(matches!(over_small, CliError::Refused(_)), "{over_small}");
+        assert!(over_small.to_string().contains("BIO_ERR_INPUT_TOO_LARGE"));
+
+        let path = dir.path().join("huge.fa");
+        let f = std::fs::File::create(&path).expect("create sparse file");
+        f.set_len(MAX_BIO_INPUT_BYTES + 1).expect("set_len");
+        let err = inspect_cmd(&input_of(&path), None, Report::Text, &mut Vec::new())
+            .expect_err("oversized file must be refused");
+        assert!(matches!(err, CliError::Refused(_)), "{err}");
+        assert!(
+            err.to_string().contains("BIO_ERR_INPUT_TOO_LARGE"),
+            "unexpected error: {err}"
         );
     }
 }
