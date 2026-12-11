@@ -339,6 +339,8 @@ impl CudaExecutor {
         kernel_size: u32,
         rows: u32,
     ) -> Result<(), GpuError> {
+        super::gdn_ops::gdn_conv1d_check_dims("qwen35_conv1d_rows", channels, kernel_size)?;
+        let state = super::gdn_ops::gdn_conv1d_state_ptr(state, input, kernel_size);
         let kern = CausalConv1dSiluSeqKernel::new(channels, kernel_size, channels, channels);
         let key = format!("qp_conv_seq_{channels}_{kernel_size}");
         self.qp_prepare(&key, &kern)?;
@@ -442,6 +444,12 @@ impl CudaExecutor {
         row_stride: u32,
         slots: u32,
     ) -> Result<(), GpuError> {
+        super::gdn_ops::gdn_conv1d_check_dims("qwen35_conv1d_slots", channels, kernel_size)?;
+        if row_stride < channels || row_stride.checked_mul(4).is_none() || slots == 0 {
+            return Err(GpuError::InvalidParameter(format!(
+                "qwen35_conv1d_slots: invalid row_stride={row_stride} channels={channels} slots={slots}"
+            )));
+        }
         let kern = CausalConv1dSiluSlotsKernel::new(channels, kernel_size, row_stride);
         let key = format!("qp_conv_slots_{channels}_{kernel_size}_{row_stride}");
         self.qp_prepare(&key, &kern)?;

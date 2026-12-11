@@ -470,7 +470,7 @@ impl<'a> Qwen35CudaModel<'a> {
     /// predicate whose name outlives what it tests is the next reader's wrong
     /// diagnosis.
     fn check_head_grouping(d: Qwen35CudaDims) -> Result<()> {
-        if d.num_k_heads > 0 && d.num_v_heads % d.num_k_heads == 0 {
+        if d.num_k_heads > 0 && d.num_v_heads > 0 && d.num_v_heads % d.num_k_heads == 0 {
             return Ok(());
         }
         Err(RealizarError::UnsupportedOperation {
@@ -610,6 +610,11 @@ impl<'a> Qwen35CudaModel<'a> {
     ) -> Result<Self> {
         let dims = Self::dims_of(model);
         Self::check_head_grouping(dims)?;
+        if dims.conv_kernel == 0 {
+            return Err(RealizarError::InvalidShape {
+                reason: "qwen35_cuda: conv_kernel must be at least 1".to_string(),
+            });
+        }
         if max_seq_len == 0 {
             return Err(RealizarError::InvalidShape {
                 reason: "qwen35_cuda: max_seq_len must be at least 1".to_string(),
@@ -732,7 +737,11 @@ impl<'a> Qwen35CudaModel<'a> {
         dims: Qwen35CudaDims,
         max_seq_len: usize,
     ) -> Result<Qwen35CudaState> {
-        let conv_len = (dims.conv_dim * (dims.conv_kernel - 1)) as usize;
+        let conv_len = (dims.conv_dim as usize)
+            .checked_mul(dims.conv_kernel.saturating_sub(1) as usize)
+            .ok_or_else(|| RealizarError::InvalidShape {
+                reason: "qwen35_cuda: conv state length overflows usize".to_string(),
+            })?;
         // The recurrent state of one value head is [head_v_dim rows x head_k_dim],
         // laid out `s[j * head_k_dim + i] == S[i][j]` — the CPU reference's own
         // layout. Sizing it from head_v_dim twice was only right because every
