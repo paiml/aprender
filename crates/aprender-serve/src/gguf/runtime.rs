@@ -171,6 +171,20 @@ impl Default for OwnedQuantizedKVCache {
     }
 }
 
+/// Reserve one KV row of `cap` f32 slots without aborting.
+///
+/// `cap` derives from GGUF metadata, so the allocator may refuse it. A refused
+/// reservation returns an empty Vec that grows lazily on append. A successful
+/// one is the same allocation `Vec::with_capacity(cap)` made.
+fn reserve_kv_row(cap: usize) -> Vec<f32> {
+    let mut row = Vec::new();
+    if row.try_reserve_exact(cap).is_ok() {
+        row
+    } else {
+        Vec::new()
+    }
+}
+
 impl OwnedQuantizedKVCache {
     /// Create a new KV cache for the given model configuration
     ///
@@ -178,10 +192,13 @@ impl OwnedQuantizedKVCache {
     /// * `num_layers` - Number of transformer layers
     /// * `kv_dim` - KV dimension (`num_kv_heads * head_dim` for GQA, or `hidden_dim` for MHA)
     /// * `max_seq_len` - Maximum sequence length to cache
+    ///
+    /// The reservation is virtual and lazy: it never aborts, and an overflowing
+    /// or refused size reserves nothing and grows on append.
     #[must_use]
     pub fn new(num_layers: usize, kv_dim: usize, max_seq_len: usize) -> Self {
         let cap = if num_layers > 0 {
-            max_seq_len * kv_dim
+            max_seq_len.checked_mul(kv_dim).unwrap_or(0)
         } else {
             0
         };
@@ -190,8 +207,8 @@ impl OwnedQuantizedKVCache {
             _hidden_dim: kv_dim,
             max_seq_len,
             seq_len: 0,
-            k_cache: vec![Vec::with_capacity(cap); num_layers],
-            v_cache: vec![Vec::with_capacity(cap); num_layers],
+            k_cache: vec![reserve_kv_row(cap); num_layers],
+            v_cache: vec![reserve_kv_row(cap); num_layers],
         }
     }
 
@@ -228,9 +245,12 @@ impl OwnedQuantizedKVCache {
         if max_seq_len <= self.max_seq_len {
             return;
         }
-        let extra = (max_seq_len - self.max_seq_len) * self._hidden_dim;
+        // Checked, and fallible: a refused reservation leaves the row to grow lazily.
+        let extra = (max_seq_len - self.max_seq_len)
+            .checked_mul(self._hidden_dim)
+            .unwrap_or(0);
         for layer in self.k_cache.iter_mut().chain(self.v_cache.iter_mut()) {
-            layer.reserve(extra);
+            let _ = layer.try_reserve(extra);
         }
         self.max_seq_len = max_seq_len;
     }
@@ -528,6 +548,33 @@ mod tests {
 
         let cache = OwnedQuantizedKVCache::from_config(&config, 32);
         assert_eq!(cache.max_len(), 32);
+    }
+
+    /// Hostile GGUF metadata (key_length 2^30, context 2^21, one KV head) asks for
+    /// 2^51 f32 slots (2^53 bytes). The reservation must fail soft (empty Vec that
+    /// grows lazily), never abort. Allocates nothing.
+    #[test]
+    fn test_kv_cache_hostile_reservation_falls_back_lazily() {
+        let kv_dim = 1usize << 30;
+        let max_seq_len = 1usize << 21;
+        let mut cache = OwnedQuantizedKVCache::new(1, kv_dim, max_seq_len);
+        assert_eq!(cache.k_cache[0].capacity(), 0);
+        assert_eq!(cache.v_cache[0].capacity(), 0);
+        cache.grow_to(max_seq_len * 2);
+        assert_eq!(cache.max_len(), max_seq_len * 2);
+        // grow_to must not overflow-panic on a hostile delta either
+        cache.grow_to(usize::MAX);
+        assert_eq!(cache.max_len(), usize::MAX);
+    }
+
+    /// `reserve_kv_row` keeps the capacity `with_capacity` gave when the size is
+    /// representable, and yields an empty lazy row when the allocator refuses it.
+    #[test]
+    fn test_reserve_kv_row_succeeds_and_falls_back() {
+        assert!(reserve_kv_row(1024).capacity() >= 1024);
+        assert_eq!(reserve_kv_row(0).capacity(), 0);
+        assert_eq!(reserve_kv_row(1usize << 51).capacity(), 0);
+        assert_eq!(reserve_kv_row(usize::MAX).capacity(), 0);
     }
 
     #[test]
