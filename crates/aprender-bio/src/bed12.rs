@@ -18,7 +18,8 @@ pub struct Bed12Record {
 }
 
 /// Reads BED12. As in UCSC files, `blockSizes` and `blockStarts` may each end
-/// with one comma. A line that is not 12 columns wide is `BED_COLUMN_COUNT`.
+/// with one comma, and `thickStart` = `thickEnd` = `0` means no thick region.
+/// A line that is not 12 columns wide is `BED_COLUMN_COUNT`.
 pub fn parse(text: &str) -> Result<Vec<Bed12Record>, BedError> {
     let mut records = Vec::new();
     for (line, raw) in (1..).zip(text.lines()) {
@@ -118,7 +119,9 @@ fn check(line: usize, record: &Bed12Record) -> Result<(), BedError> {
     let refuse = |rule| Err(malformed(line, rule));
     let (start, end) = (record.bed.start, record.bed.end);
     let (thick_start, thick_end) = (record.thick_start, record.thick_end);
-    if thick_start < start || thick_end < thick_start || end < thick_end {
+    // `0` and `0` is the "no thick region" encoding UCSC writes; it is valid for any start.
+    let no_thick = thick_start == 0 && thick_end == 0;
+    if !no_thick && (thick_start < start || thick_end < thick_start || end < thick_end) {
         return refuse("BED_THICK_RANGE");
     }
     let Some(&(first, size)) = record.blocks.first() else {
@@ -192,6 +195,24 @@ mod tests {
              chr22\t2000\t6000\tcloneB\t900\t-\t2000\t6000\t0\t2\t433,399\t0,3601\n"
         );
         assert_eq!(parse(&text).expect("reads back"), got);
+    }
+
+    /// UCSC tools write `0` and `0` for "no thick region", and `chromStart` may be
+    /// above 0. That is accepted and round-trips; a half-zero range is still refused.
+    #[test]
+    fn accepts_zero_thick_range_as_no_thick_region() {
+        let text = with_tail("0\t0\t0\t1\t4000\t0");
+        let got = parse(&text).expect("0/0 is the no-thick-region encoding");
+        assert_eq!((got[0].thick_start, got[0].thick_end), (0, 0));
+        assert_eq!(
+            parse(&format_bed12(&got).expect("writes")).expect("reads back"),
+            got
+        );
+        let half = parse(&with_tail("0\t5000\t0\t1\t4000\t0"));
+        assert!(
+            half.is_err(),
+            "thick_start 0 with thick_end 5000 must stay refused"
+        );
     }
 
     #[test]
