@@ -566,10 +566,8 @@ impl Qwen35State {
     ) -> Self {
         let nz = head_dim > 0 && num_kv_heads > 0 && num_k_heads > 0;
         let nz2 = nz && head_k_dim > 0 && num_v_heads > 0 && head_value_dim > 0;
-        assert!(
-            nz2 && num_v_heads.is_multiple_of(num_k_heads),
-            "qwen35 state: >0"
-        );
+        let gqa = nz2 && num_v_heads.is_multiple_of(num_k_heads);
+        assert!(gqa, "qwen35 state: >0");
         let ok = conv_kernel <= MAX_CONV_KERNEL
             && head_k_dim.max(head_value_dim) <= MAX_SSM_HEAD_DIM
             && num_k_heads.max(num_v_heads) <= MAX_SSM_HEADS;
@@ -800,15 +798,10 @@ fn fmt_err(reason: String) -> crate::error::RealizarError {
 }
 
 /// Read and validate a positive bounded SSM metadata integer (`qwen2.*` preferred over `qwen35.*`).
-fn checked_ssm_dim(
-    metadata: &GGUFMetadata,
-    suffix: &str,
-    default: usize,
-    max: usize,
-) -> Result<usize> {
+fn checked_ssm_dim(md: &GGUFMetadata, suffix: &str, default: usize, max: usize) -> Result<usize> {
     use crate::gguf::types::GGUFValue as V;
     for key in [format!("qwen2.{suffix}"), format!("qwen35.{suffix}")] {
-        let signed = match metadata.get(&key) {
+        let signed = match md.get(&key) {
             Some(V::UInt8(v)) => i128::from(*v),
             Some(V::UInt16(v)) => i128::from(*v),
             Some(V::UInt32(v)) => i128::from(*v),
@@ -820,7 +813,7 @@ fn checked_ssm_dim(
             _ => continue,
         };
         if signed < 0 {
-            return Err(fmt_err(format!("qwen35: {key} is negative ({signed})")));
+            return Err(fmt_err(format!("qwen35: {key} < 0 ({signed})")));
         }
         let val = usize::try_from(signed).unwrap_or(usize::MAX);
         if val == 0 || val > max {
@@ -837,9 +830,7 @@ pub(crate) fn qwen35_ssm_meta_checked(metadata: &GGUFMetadata) -> Result<Qwen35S
     let num_k_heads = checked_ssm_dim(metadata, "ssm.group_count", 1, MAX_SSM_HEADS)?;
     let num_v_heads = checked_ssm_dim(metadata, "ssm.time_step_rank", 16, MAX_SSM_HEADS)?;
     if !num_v_heads.is_multiple_of(num_k_heads) {
-        return Err(fmt_err(format!(
-            "qwen35: ssm.time_step_rank ({num_v_heads}) not multiple of {num_k_heads}"
-        )));
+        return Err(fmt_err("qwen35: bad GQA".into()));
     }
     Ok(Qwen35SsmMeta {
         head_k_dim,
@@ -906,20 +897,20 @@ fn load_f32_checked(r: &QuantizedTensorRef, data: &[u8], n: usize, nm: &str) -> 
             .is_none_or(|b| r.num_elements != n || r.byte_size != b);
     if bad {
         return Err(fmt_err(format!(
-            "qwen35: {nm} len {} ({}B) != {n}",
-            r.num_elements, r.byte_size
+            "qwen35: {nm} len {} != {n}",
+            r.num_elements
         )));
     }
     load_f32_vec(r, data)
 }
 
-fn check_quant_ref(
+fn own_quant_tensor(
     r: &QuantizedTensorRef,
     data: &[u8],
     i: usize,
     o: usize,
     nm: &str,
-) -> Result<()> {
+) -> Result<OwnedQuantizedTensor> {
     let ok = i.checked_mul(o).and_then(|e| {
         let min = crate::gguf::ggml_type_table::traits(r.qtype).map_or(Some(0), |t| {
             e.div_ceil(t.blck_size).checked_mul(t.type_size)
@@ -928,7 +919,7 @@ fn check_quant_ref(
             .checked_add(r.byte_size)
             .filter(|&end| end <= data.len() && r.num_elements == e && r.byte_size >= min)
     });
-    ok.map(|_| ())
+    ok.map(|_| OwnedQuantizedTensor::from_ref_with_dims(r, data, i, o))
         .ok_or_else(|| fmt_err(format!("qwen35: {nm} shape/bounds mismatch")))
 }
 
@@ -986,70 +977,22 @@ fn own_deltanet_layer(
         load_conv1d_weight(&d.ssm_conv1d_weight, data, dims.conv_kernel, dims.conv_dim)?;
     let (hd, id) = (dims.hidden_dim, dims.intermediate_dim);
     let f = |r, n, nm| load_f32_checked(r, data, n, nm);
-    let c = |r, i, o, n| check_quant_ref(r, data, i, o, n);
-    c(&d.attn_qkv, hd, dims.conv_dim, "attn_qkv")?;
-    c(&d.attn_gate, hd, dims.value_dim, "attn_gate")?;
-    c(&d.ssm_alpha, hd, dims.num_v_heads, "ssm_alpha")?;
-    c(&d.ssm_beta, hd, dims.num_v_heads, "ssm_beta")?;
-    c(&d.ssm_out, dims.value_dim, hd, "ssm_out")?;
-    c(&d.ffn_gate, hd, id, "ffn_gate")?;
-    c(&d.ffn_up, hd, id, "ffn_up")?;
-    c(&d.ffn_down, id, hd, "ffn_down")?;
+    let q = |r, i, o, nm| own_quant_tensor(r, data, i, o, nm);
     Ok(Qwen35OwnedDeltaNetLayer {
         attn_norm: f(&d.attn_norm, hd, "attn_norm.weight")?,
-        attn_qkv: OwnedQuantizedTensor::from_ref_with_dims(
-            &d.attn_qkv,
-            data,
-            dims.hidden_dim,
-            dims.conv_dim,
-        ),
-        attn_gate: OwnedQuantizedTensor::from_ref_with_dims(
-            &d.attn_gate,
-            data,
-            dims.hidden_dim,
-            dims.value_dim,
-        ),
-        ssm_alpha: OwnedQuantizedTensor::from_ref_with_dims(
-            &d.ssm_alpha,
-            data,
-            dims.hidden_dim,
-            dims.num_v_heads,
-        ),
-        ssm_beta: OwnedQuantizedTensor::from_ref_with_dims(
-            &d.ssm_beta,
-            data,
-            dims.hidden_dim,
-            dims.num_v_heads,
-        ),
+        attn_qkv: q(&d.attn_qkv, hd, dims.conv_dim, "attn_qkv")?,
+        attn_gate: q(&d.attn_gate, hd, dims.value_dim, "attn_gate")?,
+        ssm_alpha: q(&d.ssm_alpha, hd, dims.num_v_heads, "ssm_alpha")?,
+        ssm_beta: q(&d.ssm_beta, hd, dims.num_v_heads, "ssm_beta")?,
         ssm_a: f(&d.ssm_a, dims.num_v_heads, "ssm_a")?,
         ssm_dt_bias: f(&d.ssm_dt_bias, dims.num_v_heads, "ssm_dt.bias")?,
         ssm_conv1d_weight,
         ssm_norm_weight: f(&d.ssm_norm_weight, dims.head_v_dim, "ssm_norm")?,
-        ssm_out: OwnedQuantizedTensor::from_ref_with_dims(
-            &d.ssm_out,
-            data,
-            dims.value_dim,
-            dims.hidden_dim,
-        ),
+        ssm_out: q(&d.ssm_out, dims.value_dim, hd, "ssm_out")?,
         post_attention_norm: f(&d.post_attention_norm, hd, "post_attention_norm")?,
-        ffn_gate: OwnedQuantizedTensor::from_ref_with_dims(
-            &d.ffn_gate,
-            data,
-            dims.hidden_dim,
-            dims.intermediate_dim,
-        ),
-        ffn_up: OwnedQuantizedTensor::from_ref_with_dims(
-            &d.ffn_up,
-            data,
-            dims.hidden_dim,
-            dims.intermediate_dim,
-        ),
-        ffn_down: OwnedQuantizedTensor::from_ref_with_dims(
-            &d.ffn_down,
-            data,
-            dims.intermediate_dim,
-            dims.hidden_dim,
-        ),
+        ffn_gate: q(&d.ffn_gate, hd, id, "ffn_gate")?,
+        ffn_up: q(&d.ffn_up, hd, id, "ffn_up")?,
+        ffn_down: q(&d.ffn_down, id, hd, "ffn_down")?,
     })
 }
 
@@ -1063,59 +1006,29 @@ fn own_attention_layer(
 ) -> Result<Qwen35OwnedAttentionLayer> {
     let true_head_dim = a.attn_q_norm.num_elements;
     if true_head_dim == 0 || true_head_dim > MAX_SSM_HEAD_DIM {
-        return Err(fmt_err(format!(
-            "qwen35: attn_q_norm len {true_head_dim} invalid"
-        )));
+        return Err(fmt_err(format!("qwen35: attn_q_norm len {true_head_dim}")));
     }
-    let (f, hd) = (|r, n, nm| load_f32_checked(r, data, n, nm), dims.hidden_dim);
-    let attn_q_norm = f(&a.attn_q_norm, true_head_dim, "attn_q_norm.weight")?;
+    let cmul = |x: usize, y: usize| {
+        x.checked_mul(y)
+            .ok_or_else(|| fmt_err("qwen35: dim".into()))
+    };
+    let attn_in = cmul(dims.num_heads, true_head_dim)?;
+    let (q_out, kv_out) = (cmul(attn_in, 2)?, cmul(dims.num_kv_heads, true_head_dim)?);
+    let (hd, id) = (dims.hidden_dim, dims.intermediate_dim);
+    let f = |r, n, nm| load_f32_checked(r, data, n, nm);
+    let q = |r, i, o, nm| own_quant_tensor(r, data, i, o, nm);
     Ok(Qwen35OwnedAttentionLayer {
         attn_norm: f(&a.attn_norm, hd, "attn_norm.weight")?,
-        attn_q: OwnedQuantizedTensor::from_ref_with_dims(
-            &a.attn_q,
-            data,
-            dims.hidden_dim,
-            dims.num_heads * true_head_dim * 2,
-        ),
-        attn_k: OwnedQuantizedTensor::from_ref_with_dims(
-            &a.attn_k,
-            data,
-            dims.hidden_dim,
-            dims.num_kv_heads * true_head_dim,
-        ),
-        attn_v: OwnedQuantizedTensor::from_ref_with_dims(
-            &a.attn_v,
-            data,
-            dims.hidden_dim,
-            dims.num_kv_heads * true_head_dim,
-        ),
-        attn_q_norm,
+        attn_q: q(&a.attn_q, hd, q_out, "attn_q")?,
+        attn_k: q(&a.attn_k, hd, kv_out, "attn_k")?,
+        attn_v: q(&a.attn_v, hd, kv_out, "attn_v")?,
+        attn_q_norm: f(&a.attn_q_norm, true_head_dim, "attn_q_norm.weight")?,
         attn_k_norm: f(&a.attn_k_norm, true_head_dim, "attn_k_norm.weight")?,
-        attn_output: OwnedQuantizedTensor::from_ref_with_dims(
-            &a.attn_output,
-            data,
-            dims.num_heads * true_head_dim,
-            dims.hidden_dim,
-        ),
+        attn_output: q(&a.attn_output, attn_in, hd, "attn_output")?,
         post_attention_norm: f(&a.post_attention_norm, hd, "post_attention_norm")?,
-        ffn_gate: OwnedQuantizedTensor::from_ref_with_dims(
-            &a.ffn_gate,
-            data,
-            dims.hidden_dim,
-            dims.intermediate_dim,
-        ),
-        ffn_up: OwnedQuantizedTensor::from_ref_with_dims(
-            &a.ffn_up,
-            data,
-            dims.hidden_dim,
-            dims.intermediate_dim,
-        ),
-        ffn_down: OwnedQuantizedTensor::from_ref_with_dims(
-            &a.ffn_down,
-            data,
-            dims.intermediate_dim,
-            dims.hidden_dim,
-        ),
+        ffn_gate: q(&a.ffn_gate, hd, id, "ffn_gate")?,
+        ffn_up: q(&a.ffn_up, hd, id, "ffn_up")?,
+        ffn_down: q(&a.ffn_down, id, hd, "ffn_down")?,
     })
 }
 
@@ -2788,7 +2701,14 @@ mod qwen35_ssm_meta_tests {
         macro_rules! bad { ($($f:ident: $n:expr),*) => { $({ let mut b = layer.clone(); b.$f = rf($n); assert!(own_deltanet_layer(&b, &data, &dims).is_err()); })* }; }
         bad!(ssm_norm_weight: 8, ssm_a: 8, ssm_dt_bias: 8, attn_norm: 8, post_attention_norm: 8, attn_qkv: 4, ssm_out: 8);
         macro_rules! al { ($q:expr; $($f:ident),*; $l:ident) => { crate::gguf::qwen35_load::Qwen35AttentionLayer { $($f: $q.clone(),)* $l: $q } }; }
-        let mut attn = al!(rf(5); attn_norm, attn_q, attn_k, attn_v, attn_q_norm, attn_k_norm, attn_output, post_attention_norm, ffn_gate, ffn_up; ffn_down);
+        let mut attn = al!(rf(4); attn_norm, attn_q, attn_k, attn_v, attn_q_norm, attn_k_norm, attn_output, post_attention_norm, ffn_gate, ffn_up; ffn_down);
+        assert!(super::own_attention_layer(&attn, &data, &dims).is_err());
+        attn.attn_q = rf(8);
+        assert!(super::own_attention_layer(&attn, &data, &dims).is_ok());
+        attn.attn_k.offset = 300;
+        assert!(super::own_attention_layer(&attn, &data, &dims).is_err());
+        attn.attn_k.offset = 0;
+        attn.attn_q_norm = rf(5);
         assert!(super::own_attention_layer(&attn, &data, &dims).is_err());
         attn.attn_q_norm.num_elements = usize::MAX;
         assert!(super::own_attention_layer(&attn, &data, &dims).is_err());
@@ -2803,26 +2723,17 @@ mod qwen35_ssm_meta_tests {
                 assert!(qwen35_ssm_meta_checked(&md(&[(&k, v)])).is_err(), "{k}");
             }
         }
-        let p = md(&[
+        let g = [
             ("qwen35.ssm.group_count", U(3)),
             ("qwen35.ssm.time_step_rank", U(4)),
-        ]);
-        assert!(qwen35_ssm_meta_checked(&p).is_err());
-        let bad_st = [
-            (1, 4, 2, 1, 1, 0, 1, 2, 4),
-            (1, 4, 2, 1, 3, 2, 4, 2, 4),
-            (1, 4, 2, 1, 1, 2, 0, 2, 4),
-            (1, 4, 2, 1, 1, 2, 1, 2, 65),
-            (usize::MAX, 4, 2, 1, 1, 2, 1, 2, 4),
-            (0, usize::MAX / 4, 2, 1, 1, 2, 1, 2, 4),
-            (100, 1_000_000, 128, 8, 16, 128, 32, 128, 4),
         ];
-        for a in bad_st {
-            assert!(std::panic::catch_unwind(|| {
-                super::Qwen35State::new(a.0, a.1, a.2, a.3, a.4, a.5, a.6, a.7, a.8)
-            })
-            .is_err());
-        }
+        assert!(qwen35_ssm_meta_checked(&md(&g)).is_err());
+        macro_rules! bs { ($($($x:expr),+;)*) => { $(assert!(std::panic::catch_unwind(|| super::Qwen35State::new($($x),*)).is_err());)* }; }
+        bs!(
+            1, 4, 2, 1, 1, 0, 1, 2, 4; 1, 4, 2, 1, 3, 2, 4, 2, 4; 1, 4, 2, 1, 1, 2, 0, 2, 4;
+            1, 4, 2, 1, 1, 2, 1, 2, 65; usize::MAX, 4, 2, 1, 1, 2, 1, 2, 4;
+            0, usize::MAX / 4, 2, 1, 1, 2, 1, 2, 4; 100, 1_000_000, 128, 8, 16, 128, 32, 128, 4;
+        );
     }
 
     #[test]
