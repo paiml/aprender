@@ -59,14 +59,39 @@ pub(crate) fn validate_single_tensor(
     validator: &mut AprValidator,
     errors: &mut Vec<String>,
 ) {
-    let stats = compute_tensor_stats(name, data);
+    if !data.is_empty() {
+        record_tensor_stats(name, compute_tensor_stats(name, data), options, validator, errors);
+    }
+}
 
+fn record_tensor_stats(
+    name: &str,
+    stats: TensorStats,
+    options: &ImportOptions,
+    validator: &mut AprValidator,
+    errors: &mut Vec<String>,
+) {
     if let Some(err) = check_tensor_expectation(name, &stats, options) {
         errors.push(err);
     }
     errors.extend(check_special_values(name, &stats, options));
-
     validator.add_tensor_stats(stats);
+}
+
+fn compute_f16_raw_tensor_stats(name: &str, raw_bytes: &[u8], is_bf16: bool) -> TensorStats {
+    let (mut acc, mut w_mean, mut m2) = (TensorAccumulator::new(), 0.0f64, 0.0f64);
+    for c in raw_bytes.chunks_exact(2) {
+        let bits = u16::from_le_bytes([c[0], c[1]]);
+        let v = if is_bf16 { f32::from_bits(u32::from(bits) << 16) } else { super::f16_to_f32(bits) };
+        acc.accumulate(v);
+        if v.is_finite() {
+            let d = f64::from(v) - w_mean;
+            w_mean += d / acc.valid_count as f64;
+            m2 += d * (f64::from(v) - w_mean);
+        }
+    }
+    let std = if acc.valid_count > 1 { (m2 / (acc.valid_count - 1) as f64).sqrt() as f32 } else { 0.0 };
+    acc.into_stats(name, raw_bytes.len() / 2, std)
 }
 
 /// Required tensor alternatives for strict mode validation (DEFECT-001 fix)
@@ -88,9 +113,10 @@ fn has_required_tensor(
     alternatives.iter().any(|&name| tensor_names.contains(name))
 }
 
-/// Validate tensors according to architecture expectations
+/// Validate tensors (F32 and F16/BF16 passthrough) according to architecture expectations.
 pub(crate) fn validate_tensors(
     tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+    f16_raw: &BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>,
     options: &ImportOptions,
 ) -> Result<ValidationReport> {
     let mut validator = AprValidator::new();
@@ -113,7 +139,11 @@ pub(crate) fn validate_tensors(
     }
 
     for (name, (data, _shape)) in tensors {
-        validate_single_tensor(name, data, options, &mut validator, &mut validation_errors);
+        if !data.is_empty() {
+            validate_single_tensor(name, data, options, &mut validator, &mut validation_errors);
+        } else if let Some((raw, _, is_bf16)) = f16_raw.get(name) {
+            record_tensor_stats(name, compute_f16_raw_tensor_stats(name, raw, *is_bf16), options, &mut validator, &mut validation_errors);
+        }
     }
 
     let report = validator.validate();
@@ -194,6 +224,11 @@ impl TensorAccumulator {
             self.max
         }
     }
+
+    pub(crate) fn into_stats(self, name: &str, count: usize, std: f32) -> TensorStats {
+        let (min, max, mean) = (self.safe_min(), self.safe_max(), self.mean());
+        TensorStats { name: name.to_string(), count, min, max, mean, std, nan_count: self.nan_count, inf_count: self.inf_count, zero_count: self.zero_count }
+    }
 }
 
 /// Compute standard deviation from data.
@@ -215,17 +250,7 @@ pub(crate) fn compute_std(data: &[f32], mean: f32, valid_count: usize) -> f32 {
 /// Compute statistics for a tensor
 pub(crate) fn compute_tensor_stats(name: &str, data: &[f32]) -> TensorStats {
     if data.is_empty() {
-        return TensorStats {
-            name: name.to_string(),
-            count: 0,
-            min: 0.0,
-            max: 0.0,
-            mean: 0.0,
-            std: 0.0,
-            nan_count: 0,
-            inf_count: 0,
-            zero_count: 0,
-        };
+        return TensorAccumulator::new().into_stats(name, 0, 0.0);
     }
 
     let mut acc = TensorAccumulator::new();
@@ -233,18 +258,6 @@ pub(crate) fn compute_tensor_stats(name: &str, data: &[f32]) -> TensorStats {
         acc.accumulate(v);
     }
 
-    let mean = acc.mean();
-    let std = compute_std(data, mean, acc.valid_count);
-
-    TensorStats {
-        name: name.to_string(),
-        count: data.len(),
-        min: acc.safe_min(),
-        max: acc.safe_max(),
-        mean,
-        std,
-        nan_count: acc.nan_count,
-        inf_count: acc.inf_count,
-        zero_count: acc.zero_count,
-    }
+    let std = compute_std(data, acc.mean(), acc.valid_count);
+    acc.into_stats(name, data.len(), std)
 }

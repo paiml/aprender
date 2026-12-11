@@ -54,6 +54,17 @@ impl HfTokenizer {
         Self::from_json(&json)
     }
 
+    fn from_inner(inner: HfBpeTokenizer) -> Self {
+        let pad_id =
+            inner.token_to_id("<pad>").or_else(|| inner.token_to_id("<|endoftext|>")).unwrap_or(0);
+        let eos_id = inner
+            .token_to_id("</s>")
+            .or_else(|| inner.token_to_id("<|im_end|>"))
+            .or_else(|| inner.token_to_id("<|endoftext|>"));
+        let bos_id = inner.token_to_id("<s>").or_else(|| inner.token_to_id("<|im_start|>"));
+        Self { inner, pad_id, eos_id, bos_id }
+    }
+
     /// Load tokenizer from JSON string
     ///
     /// # Errors
@@ -62,17 +73,18 @@ impl HfTokenizer {
         let inner = load_hf_from_json(json).map_err(|e| {
             TokenizerError::Serialization(format!("Failed to parse tokenizer JSON: {e}"))
         })?;
+        Ok(Self::from_inner(inner))
+    }
 
-        // Detect special tokens from vocab
-        let pad_id =
-            inner.token_to_id("<pad>").or_else(|| inner.token_to_id("<|endoftext|>")).unwrap_or(0);
-        let eos_id = inner
-            .token_to_id("</s>")
-            .or_else(|| inner.token_to_id("<|im_end|>"))
-            .or_else(|| inner.token_to_id("<|endoftext|>"));
-        let bos_id = inner.token_to_id("<s>").or_else(|| inner.token_to_id("<|im_start|>"));
-
-        Ok(Self { inner, pad_id, eos_id, bos_id })
+    /// Build tokenizer directly from embedded vocabulary and BPE merges (#8542).
+    ///
+    /// # Errors
+    /// Returns error if the vocabulary is empty.
+    pub fn from_vocab_merges(vocab: &[String], merges: &[(String, String)]) -> Result<Self> {
+        let inner = aprender::text::bpe::load_from_vocab_merges(vocab, merges).map_err(|e| {
+            TokenizerError::Serialization(format!("Failed to load embedded tokenizer: {e}"))
+        })?;
+        Ok(Self::from_inner(inner))
     }
 
     /// Get vocabulary size

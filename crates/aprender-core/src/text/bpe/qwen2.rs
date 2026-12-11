@@ -512,15 +512,13 @@ pub fn load_from_vocab_merges(
             message: "Empty embedded vocabulary".to_string(),
         });
     }
-    let map: HashMap<String, u32> = vocab
-        .iter()
-        .enumerate()
-        .map(|(id, token)| (token.clone(), u32::try_from(id).unwrap_or(u32::MAX)))
-        .collect();
-
-    let config = config_from_vocab_size(map.len());
-    let mut tokenizer = BpeTokenizer::new(config);
-    load_vocab_into(&mut tokenizer, &map);
+    let config = config_from_vocab_size(vocab.len());
+    let mut tokenizer = BpeTokenizer::with_capacity(config, vocab.len(), merges.len());
+    for (id, token) in vocab.iter().enumerate() {
+        let id = u32::try_from(id).unwrap_or(u32::MAX);
+        tokenizer.id_to_token.insert(id, token.clone());
+        tokenizer.vocab.entry(token.clone()).or_insert(id);
+    }
     for (left, right) in merges {
         tokenizer.add_merge(left, right);
     }
@@ -546,10 +544,14 @@ pub fn load_from_vocab_merges(
     // vocabulary adds — which is exactly how the substring dispatch in #3918 came to
     // have three defects. The embedded metadata carries no `added_tokens` list, so
     // the shape is the only signal available.
-    for (token, id) in &map {
-        if token.starts_with("<|") && token.ends_with("|>") && token.len() > 4 {
-            tokenizer.add_special_token(token, *id);
-        }
+    let specials: Vec<(String, u32)> = tokenizer
+        .vocab
+        .iter()
+        .filter(|(t, _)| t.starts_with("<|") && t.ends_with("|>") && t.len() > 4)
+        .map(|(t, &id)| (t.clone(), id))
+        .collect();
+    for (token, id) in specials {
+        tokenizer.add_special_token(&token, id);
     }
 
     Ok(tokenizer)

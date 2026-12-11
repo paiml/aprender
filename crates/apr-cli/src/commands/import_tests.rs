@@ -552,6 +552,30 @@ fn test_import_json_stdout_carries_no_human_decoration() {
 }
 
 #[test]
+fn import_warnings_name_failed_checks_8542() {
+    use aprender::format::{Category, CheckStatus, ValidationCheck, ValidationReport};
+    let mk = |id, status| {
+        let mut r = ValidationReport::new();
+        r.add_check(ValidationCheck {
+            id,
+            name: "chk",
+            category: Category::Physics,
+            status,
+            points: 0,
+        });
+        format_import_warnings(&r)
+    };
+    let fail = mk(31, CheckStatus::Fail("All-zero tensors: foo.weight".into()));
+    assert!(fail
+        .iter()
+        .any(|m| m.contains("All-zero tensors: foo.weight") && m.contains("--strict")));
+    let skip = mk(6, CheckStatus::Skip("Not implemented".into()));
+    assert!(skip
+        .iter()
+        .any(|m| m.contains("apr validate") && m.contains("1 of 1 not implemented")));
+}
+
+#[test]
 fn test_import_json_stdout_reports_quantization_when_requested() {
     let mut describe = import_description_fixture();
     describe.quantize = Some("Int8".to_string());

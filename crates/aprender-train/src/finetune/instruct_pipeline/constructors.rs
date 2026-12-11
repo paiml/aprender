@@ -191,8 +191,11 @@ impl InstructPipeline {
             let embedded = Self::extract_embedded_tokenizer(apr_path);
 
             if let Some(tok) = embedded {
+                let extra = (tok.vocab_size() != model_config.vocab_size)
+                    .then(|| format!(", model_vocab_size={}", model_config.vocab_size))
+                    .unwrap_or_default();
                 eprintln!(
-                    "[tokenizer] Loaded embedded BPE tokenizer from APR metadata (vocab_size={})",
+                    "[tokenizer] Loaded embedded BPE tokenizer from APR metadata (vocab_size={}{extra})",
                     tok.vocab_size(),
                 );
                 Some(tok)
@@ -288,47 +291,25 @@ impl InstructPipeline {
         use aprender::serialization::apr::AprReader;
 
         let reader = AprReader::open(apr_path).ok()?;
-
-        // Extract vocabulary: tokenizer.vocabulary is an array of token strings
         let vocab_array = reader.metadata.get("tokenizer.vocabulary")?;
-        let vocab: Vec<&str> = vocab_array.as_array()?.iter().filter_map(|v| v.as_str()).collect();
-
+        let vocab: Vec<String> =
+            vocab_array.as_array()?.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
         if vocab.is_empty() {
             return None;
         }
-
-        // Extract merges: tokenizer.merges is an array of "token1 token2" strings
-        let merges: Vec<&str> = reader
+        let merges: Vec<(String, String)> = reader
             .metadata
             .get("tokenizer.merges")
             .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str()?.split_once(' '))
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .collect()
+            })
             .unwrap_or_default();
 
-        // Reconstruct HuggingFace tokenizer.json format
-        // Format: {"model": {"type": "BPE", "vocab": {"token": id, ...}, "merges": [...]}, "added_tokens": []}
-        let mut vocab_map = serde_json::Map::new();
-        for (id, token) in vocab.iter().enumerate() {
-            vocab_map.insert(
-                (*token).to_string(),
-                serde_json::Value::Number(serde_json::Number::from(id)),
-            );
-        }
-
-        let merges_json: Vec<serde_json::Value> =
-            merges.iter().map(|m| serde_json::Value::String((*m).to_string())).collect();
-
-        let tokenizer_json = serde_json::json!({
-            "model": {
-                "type": "BPE",
-                "vocab": vocab_map,
-                "merges": merges_json,
-            },
-            "added_tokens": [],
-        });
-
-        let json_str = serde_json::to_string(&tokenizer_json).ok()?;
-        HfTokenizer::from_json(&json_str).ok()
+        HfTokenizer::from_vocab_merges(&vocab, &merges).ok()
     }
 
     /// Build LoRA layers for Q and V projections (same pattern as ClassifyPipeline).

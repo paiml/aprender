@@ -537,3 +537,26 @@ mod finding_2_export_original_size_is_a_file_size {
         );
     }
 }
+
+#[test]
+fn bf16_passthrough_import_passes_all_checks_8542() {
+    use safetensors::{tensor::TensorView, Dtype};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = r#"{"model_type":"qwen2","hidden_size":4,"num_hidden_layers":0,"num_attention_heads":1,"num_key_value_heads":1,"vocab_size":8}"#;
+    std::fs::write(dir.path().join("config.json"), cfg).unwrap();
+    let embed = 0x3F00u16.to_le_bytes().repeat(8 * 4);
+    let import_pair = |tag: &str, norm: &[u8]| {
+        let st = dir.path().join(format!("{tag}.safetensors"));
+        let views = vec![
+            ("model.embed_tokens.weight", TensorView::new(Dtype::BF16, vec![8, 4], &embed).unwrap()),
+            ("model.norm.weight", TensorView::new(Dtype::BF16, vec![4], norm).unwrap()),
+        ];
+        std::fs::write(&st, safetensors::serialize(views, &None).unwrap()).unwrap();
+        apr_import(st.to_str().unwrap(), dir.path().join(format!("{tag}.apr")), ImportOptions { architecture: Architecture::Qwen2, ..Default::default() }).expect("import")
+    };
+    let ok = import_pair("ok", &0x3F80u16.to_le_bytes().repeat(4));
+    assert!(ok.is_valid(), "healthy BF16 must pass: {:?}", ok.failed_checks());
+    assert!(ok.passed(95));
+    let bad = import_pair("bad", &[0u8; 8]);
+    assert_eq!(bad.grade(), "F", "all-zero BF16 tensor must fail Check 31");
+}

@@ -241,6 +241,28 @@ pub(crate) fn import_json_stdout(
     serde_json::to_string_pretty(&doc).unwrap_or_default()
 }
 
+/// Actionable per-check warnings/failures for `apr import` when `!report.passed(95)`.
+pub(crate) fn format_import_warnings(report: &aprender::format::ValidationReport) -> Vec<String> {
+    use aprender::format::CheckStatus::{Fail, Pass, Skip, Warn};
+    let mut lines: Vec<String> = report
+        .checks
+        .iter()
+        .filter_map(|c| match &c.status {
+            Fail(r) => Some(format!(
+                "Check #{} ({}): {r} — inspect source weights or re-run with --strict",
+                c.id, c.name
+            )),
+            Warn(r) => Some(format!("Check #{} ({}): {r}", c.id, c.name)),
+            Pass | Skip(_) => None,
+        })
+        .collect();
+    if lines.is_empty() && !report.passed(95) {
+        let s = report.implemented_score();
+        lines.push(format!("No implemented checks ran ({} of {} not implemented) — run `apr validate` to verify output", s.not_implemented(), s.declared));
+    }
+    lines
+}
+
 /// Print import result with validation report.
 fn print_import_result(
     result: std::result::Result<aprender::format::ValidationReport, aprender::error::AprenderError>,
@@ -281,6 +303,9 @@ fn print_import_result(
                 println!("  {}", output::badge_pass("Import successful"));
             } else {
                 println!("  {}", output::badge_warn("Import completed with warnings"));
+                for line in format_import_warnings(&report) {
+                    println!("    - {line}");
+                }
             }
 
             Ok(())

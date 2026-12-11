@@ -286,7 +286,7 @@ impl BpeTokenizer {
     /// Get vocabulary size
     #[must_use]
     pub fn vocab_size(&self) -> usize {
-        self.vocab.len()
+        self.id_to_token.len().max(self.vocab.len())
     }
 
     /// Get token ID for a token
