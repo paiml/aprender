@@ -164,34 +164,30 @@ fn coords_region(contig: &str, coords: &str) -> Result<Region, RegionError> {
     })
 }
 
-/// Reads one coordinate: ASCII digits, with single commas as thousands separators
-/// between digits. Any other character, or a comma that is leading, doubled or
-/// trailing, is refused.
+/// Reads one coordinate: plain ASCII digits, or comma-grouped digits. A grouped
+/// coordinate is a 1-3 digit leading group followed by groups of exactly three
+/// digits (`1,000`, `1,234,567`). Any other shape, character or comma is refused.
 fn parse_coord(text: &str) -> Result<u64, RegionError> {
-    let mut value: u64 = 0;
-    let mut seen_digit = false;
-    let mut after_comma = false;
-    for ch in text.chars() {
-        if ch == ',' {
-            if !seen_digit || after_comma {
-                return Err(RegionError::BadCoordinate);
-            }
-            after_comma = true;
-            continue;
-        }
-        let digit = ch.to_digit(10).ok_or(RegionError::BadCoordinate)?;
-        seen_digit = true;
-        after_comma = false;
-        value = value
-            .checked_mul(10)
-            .and_then(|v| v.checked_add(u64::from(digit)))
-            .ok_or(RegionError::Overflow)?;
-    }
-    if seen_digit && !after_comma {
-        Ok(value)
+    let mut groups = text.split(',');
+    let lead = groups.next().unwrap_or("");
+    let rest: Vec<&str> = groups.collect();
+    let lead_ok = if rest.is_empty() {
+        !lead.is_empty()
     } else {
-        Err(RegionError::BadCoordinate)
+        (1..=3).contains(&lead.len())
+    };
+    if !lead_ok || !rest.iter().all(|g| g.len() == 3) {
+        return Err(RegionError::BadCoordinate);
     }
+    lead.chars()
+        .chain(rest.iter().flat_map(|g| g.chars()))
+        .try_fold(0_u64, |value, ch| {
+            let digit = ch.to_digit(10).ok_or(RegionError::BadCoordinate)?;
+            value
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(u64::from(digit)))
+                .ok_or(RegionError::Overflow)
+        })
 }
 
 impl Region {
@@ -275,6 +271,26 @@ mod tests {
         assert_eq!(refused("chr1:1,000-,2000"), RegionError::BadCoordinate);
         assert_eq!(refused("chr1:1,000-2,000,"), RegionError::BadCoordinate);
         assert_eq!(refused("chr1:,"), RegionError::BadCoordinate);
+    }
+
+    #[test]
+    fn ungrouped_comma_digits_are_refused() {
+        assert_eq!(refused("chr1:1,5-20"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:1,2,3"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:1,0000"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:1234,567"), RegionError::BadCoordinate);
+    }
+
+    #[test]
+    fn grouped_comma_coordinates_with_leading_group_are_accepted() {
+        assert_eq!(
+            ok(parse_region("chr1:1,234,567")),
+            region("chr1", 1_234_566, None)
+        );
+        assert_eq!(
+            ok(parse_region("chr1:12,345")),
+            region("chr1", 12_344, None)
+        );
     }
 
     #[test]
