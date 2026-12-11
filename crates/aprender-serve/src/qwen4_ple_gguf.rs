@@ -85,6 +85,7 @@ impl PleGgufState {
         let [kp, vp] = &w.projs;
         if self.layout != (c, h, k, dil)
             || !(w.eps.is_finite() && w.eps > 0.0)
+            || w.ngram.validate().is_err()
             || ids.len().checked_mul(ch) != Some(hid.len())
             || ch.checked_mul(k) != Some(w.conv_w.len())
             || (kp.rows(), kp.cols(), vp.rows(), vp.cols()) != (ch, e, h, e)
@@ -370,18 +371,26 @@ mod tests {
         for i in 0..4 {
             got.extend(st.step(&r, &w, &hid[i * ch..][..ch], &ids[i..=i]).unwrap());
         }
-        // Hostile shapes whose products overflow usize must refuse, not panic.
-        // The state layout is forced to match so the arithmetic path is reached.
-        let mut hostile = PleGgufState::new(&cfg, c, h, k).unwrap();
-        for shape in [(usize::MAX, h, k), (c, usize::MAX / c, k)] {
-            hostile.layout = (shape.0, shape.1, shape.2, cfg.ngram_size);
-            w.shape = shape;
-            assert!(
-                hostile.step(&r, &w, &hid[..ch], &[3]).is_err(),
-                "shape={shape:?}"
-            );
+        // Must refuse, not panic: configs NgramConfig::validate rejects, then overflowing shapes.
+        let bad_dim = NgramConfig {
+            embed_dim: 97,
+            ..cfg
+        };
+        let bad_heads = NgramConfig {
+            heads_per_ngram: 0,
+            ..cfg
+        };
+        for bad in [&bad_dim, &bad_heads] {
+            w.ngram = bad;
+            assert!(st.step(&r, &w, &hid[..ch], &[3]).is_err());
         }
-        w.shape = (c, h, k);
+        w.ngram = &cfg;
+        // First overflows c*h; second overflows ch*k (empty input passes the length check).
+        for (hc, hh) in [(usize::MAX, 2), (2, usize::MAX / 2)] {
+            st.layout = (hc, hh, k, cfg.ngram_size);
+            w.shape = (hc, hh, k);
+            assert!(st.step(&r, &w, &[], &[]).is_err());
+        }
         let f32s = |xs: &[i8]| xs.iter().map(|&v| v as f32 * 0.0625).collect::<Vec<_>>();
         let s1 = |xs: &[f32]| xs.iter().map(|&v| v - 1.0).collect::<Vec<_>>();
         let (tf, kf, vf, hk, hq, hc) = (f32s(&ti), f32s(&ki), f32s(&vi), s1(&nk), s1(&nq), s1(&nc));
