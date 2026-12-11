@@ -485,6 +485,27 @@ mod tests {
     }
 
     #[test]
+    fn forward_qwen35_state_bytes_long_context_is_valid_not_capped() {
+        // #8577: a long-context state over 32 GiB is valid (the KV cache reserves lazily).
+        // Size arithmetic only: nothing is allocated here.
+        let over_cap = 32usize << 30;
+        let b64 = qwen35_state_bytes(64, 131_072, 256, 4, 16, 128, 32, 128, 4)
+            .expect("64 x 131072 does not overflow usize");
+        assert!(b64 > over_cap, "64 layers x 131072 positions: {b64} bytes");
+        let b32 = qwen35_state_bytes(32, 262_144, 256, 4, 16, 128, 32, 128, 4)
+            .expect("32 x 262144 does not overflow usize");
+        assert!(b32 > over_cap, "32 layers x 262144 positions: {b32} bytes");
+    }
+
+    #[test]
+    fn forward_qwen35_state_bytes_refuses_only_usize_overflow() {
+        assert_eq!(
+            qwen35_state_bytes(1, usize::MAX, 256, 4, 16, 128, 32, 128, 4),
+            None
+        );
+    }
+
+    #[test]
     fn test_delta_rule_recurrence() {
         let num_v_heads = 1;
         let head_v_dim = 2;
@@ -550,7 +571,41 @@ pub struct Qwen35State {
     pub(crate) kv_cache: crate::gguf::OwnedQuantizedKVCache,
 }
 
-const MAX_QWEN35_STATE_BYTES: usize = 32usize << 30;
+/// Bytes of f32 a [`Qwen35State`] of these dimensions reserves across all `num_layers`: the
+/// conv windows, the recurrent states, and the K and V rows up to `max_seq_len`. `None` only
+/// when the arithmetic overflows `usize`. There is deliberately no size cap: the KV cache
+/// reserves per layer with `Vec::with_capacity`, which the OS commits lazily, so a
+/// long-context state of a real model is valid (#8577).
+#[allow(clippy::too_many_arguments)]
+fn qwen35_state_bytes(
+    num_layers: usize,
+    max_seq_len: usize,
+    head_dim: usize,
+    num_kv_heads: usize,
+    num_k_heads: usize,
+    head_k_dim: usize,
+    num_v_heads: usize,
+    head_value_dim: usize,
+    conv_kernel: usize,
+) -> Option<usize> {
+    let k2 = head_k_dim.checked_mul(num_k_heads)?.checked_mul(2)?;
+    let conv_history = conv_kernel.saturating_sub(1);
+    let conv_elems = k2
+        .checked_add(head_value_dim.checked_mul(num_v_heads)?)?
+        .checked_mul(conv_history)?;
+    let ssm_elems = num_v_heads
+        .checked_mul(head_value_dim)?
+        .checked_mul(head_k_dim)?;
+    let kv_elems = num_kv_heads
+        .checked_mul(head_dim)?
+        .checked_mul(max_seq_len)?
+        .checked_mul(2)?;
+    conv_elems
+        .checked_add(ssm_elems)?
+        .checked_add(kv_elems)?
+        .checked_mul(num_layers)?
+        .checked_mul(4)
+}
 
 impl Qwen35State {
     pub(crate) fn new(
@@ -579,10 +634,21 @@ impl Qwen35State {
         let conv_elems = mul(add(k2, mul(head_value_dim, num_v_heads)), h);
         let ssm_elems = mul(mul(num_v_heads, head_value_dim), head_k_dim);
         let kv_dim = mul(num_kv_heads, head_dim);
-        let per_layer = add(add(conv_elems, ssm_elems), mul(mul(kv_dim, max_seq_len), 2));
-        let cap = MAX_QWEN35_STATE_BYTES;
-        let c_ok = mul(per_layer, 4) <= cap && mul(mul(per_layer, num_layers), 4) <= cap;
-        assert!(c_ok, "qwen35 state: cap");
+        assert!(
+            qwen35_state_bytes(
+                num_layers,
+                max_seq_len,
+                head_dim,
+                num_kv_heads,
+                num_k_heads,
+                head_k_dim,
+                num_v_heads,
+                head_value_dim,
+                conv_kernel
+            )
+            .is_some(),
+            "qwen35 state: size overflow"
+        );
         let n = usize::from(num_layers > 0);
         Self {
             conv_states: vec![vec![0.0; n * conv_elems]; num_layers],
@@ -2728,11 +2794,13 @@ mod qwen35_ssm_meta_tests {
             ("qwen35.ssm.time_step_rank", U(4)),
         ];
         assert!(qwen35_ssm_meta_checked(&md(&g)).is_err());
+        // #8577: there is no byte cap, so a long-context or zero-layer state is valid (see
+        // forward_qwen35_state_bytes_*). These cases refuse only on a zero dim, an out-of-bounds
+        // SSM/conv dim, or usize overflow.
         macro_rules! bs { ($($($x:expr),+;)*) => { $(assert!(std::panic::catch_unwind(|| super::Qwen35State::new($($x),*)).is_err());)* }; }
         bs!(
             1, 4, 2, 1, 1, 0, 1, 2, 4; 1, 4, 2, 1, 3, 2, 4, 2, 4; 1, 4, 2, 1, 1, 2, 0, 2, 4;
             1, 4, 2, 1, 1, 2, 1, 2, 65; usize::MAX, 4, 2, 1, 1, 2, 1, 2, 4;
-            0, usize::MAX / 4, 2, 1, 1, 2, 1, 2, 4; 100, 1_000_000, 128, 8, 16, 128, 32, 128, 4;
         );
     }
 
