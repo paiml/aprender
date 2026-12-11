@@ -127,6 +127,15 @@ impl AprV2StreamingWriter {
         } else {
             TensorDType::F16
         };
+        // Payload must be exactly product(shape) * 2 bytes; short, odd or overflowing fails.
+        let name = name.into();
+        let expected = shape.iter().try_fold(2usize, |a, &d| a.checked_mul(d));
+        if expected != Some(data.len()) {
+            return Err(V2FormatError::InvalidTensorIndex(format!(
+                "{name}: {} payload bytes, shape {shape:?} needs {expected:?}",
+                data.len()
+            )));
+        }
         self.add_tensor(name, dtype, shape, data)
     }
 
@@ -399,4 +408,26 @@ fn streaming_crc32_file(path: &std::path::Path) -> Result<u32, V2FormatError> {
         }
     }
     Ok(!crc)
+}
+
+#[cfg(test)]
+mod f16_raw_shape_tests {
+    use super::*;
+
+    #[test]
+    fn add_raw_f16_tensor_rejects_payload_not_matching_shape() {
+        // BF16 [4] needs 8 bytes: 2 (short) and 7 (odd) are corrupt; 8 is valid.
+        // [usize::MAX, 2] overflows the element count and must be an error, not a panic.
+        let cases: [(Vec<usize>, usize, bool); 4] = [
+            (vec![4], 2, false),
+            (vec![4], 7, false),
+            (vec![4], 8, true),
+            (vec![usize::MAX, 2], 8, false),
+        ];
+        for (shape, len, ok) in cases {
+            let mut w = AprV2StreamingWriter::new(AprV2Metadata::default()).expect("temp file");
+            let res = w.add_raw_f16_tensor("w", shape.clone(), &vec![0u8; len], true);
+            assert_eq!(res.is_ok(), ok, "payload {len} bytes, shape {shape:?}");
+        }
+    }
 }
