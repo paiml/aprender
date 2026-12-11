@@ -461,7 +461,9 @@ fn resolve_hf_source(
     // GH-528: Skip cache when --force is set to re-download
     if !force {
         if let Some(path) = find_cached_model(org, repo, file) {
-            return Ok(path);
+            if cached_has_required_companions(&path, offline)? {
+                return Ok(path);
+            }
         }
     }
 
@@ -634,47 +636,120 @@ fn find_cached_model(org: &str, repo: &str, file: Option<&str>) -> Option<PathBu
     None
 }
 
+fn cached_has_required_companions(path: &Path, offline: bool) -> Result<bool> {
+    if !is_safetensors_path(path) {
+        return Ok(true);
+    }
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let has_tok = path.parent().is_some_and(|d| {
+        d.join("tokenizer.json").exists() || d.join(format!("{stem}.tokenizer.json")).exists()
+    });
+    if has_tok {
+        return Ok(true);
+    }
+    if offline {
+        return Err(CliError::MissingCompanionFile(format!(
+            "tokenizer.json is required for inference with {} (offline mode)",
+            path.display()
+        )));
+    }
+    Ok(false)
+}
+
+fn validate_hf_args(org: &str, repo: &str, file: Option<&str>) -> Result<()> {
+    let bad = |s: &str, slash: bool| {
+        s.is_empty()
+            || s.contains("..")
+            || (!slash && s.contains('/'))
+            || s.starts_with('/')
+            || s.split('/').any(|p| p.is_empty() || p == ".")
+            || s.chars()
+                .any(|c| matches!(c, '\\' | '?' | '#') || c.is_control() || c.is_whitespace())
+    };
+    if bad(org, false) || bad(repo, false) {
+        return Err(CliError::ValidationFailed(format!(
+            "Invalid HuggingFace repository path: {org}/{repo}"
+        )));
+    }
+    if let Some(f) = file.filter(|f| bad(f, true)) {
+        return Err(CliError::ValidationFailed(format!(
+            "Invalid HuggingFace file path: {f}"
+        )));
+    }
+    Ok(())
+}
+
+fn is_safetensors_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".safetensors.index.json"))
+        || path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("safetensors"))
+}
+
 /// Download model from HuggingFace and cache it
-///
-/// If `file` is specified (e.g., "model-q4_k_m.gguf"), download that specific file.
-/// Otherwise, download model.safetensors (or sharded version).
 pub(crate) fn download_hf_model(org: &str, repo: &str, file: Option<&str>) -> Result<PathBuf> {
     let cache_dir = hf_cache_dir(org, repo)?;
+    let store = crate::commands::pull::get_pacha_cache_dir()?;
     let base_url = format!("https://huggingface.co/{org}/{repo}/resolve/main");
+    download_hf_model_to(org, repo, file, &base_url, &cache_dir, &store)
+}
 
-    if let Some(filename) = file {
-        // aprender#7481 (U-02): a single file goes into the one pacha store and is
-        // recorded under `org/repo`, so `list`, `rm` and `serve run` see it.
-        let store = crate::commands::pull::get_pacha_cache_dir()?;
-        std::fs::create_dir_all(&store)?;
+fn download_hf_model_to(
+    org: &str,
+    repo: &str,
+    file: Option<&str>,
+    base_url: &str,
+    cache_dir: &Path,
+    store: &Path,
+) -> Result<PathBuf> {
+    validate_hf_args(org, repo, file)?;
+    let path = if let Some(filename) = file {
+        std::fs::create_dir_all(store)?;
         let model_ref = format!("hf://{org}/{repo}/{filename}");
-        let (_, path) =
-            crate::commands::pull::build_single_cache_path(&store, &model_ref, filename);
-        // Rename only a finished download: `run` and `pull` take an existing path as cached.
+        let (_, path) = crate::commands::pull::build_single_cache_path(store, &model_ref, filename);
         let part = PathBuf::from(format!("{}.part", path.display()));
-        if let Err(e) = download_file(&format!("{base_url}/{filename}"), &part) {
+        if let Err(e) =
+            crate::commands::pull::download_file(&format!("{base_url}/{filename}"), &part)
+        {
             std::fs::remove_file(&part).ok();
             return Err(e);
         }
         std::fs::rename(&part, &path)?;
-        crate::commands::pull::record_store_name(&store, &model_ref, &path)?;
-        eprintln!("{}", "  Download complete!".green());
-        return Ok(path);
-    }
-
-    let model_path = download_main_safetensors(&cache_dir, &base_url)?;
-    let config_path =
-        download_required_companion(&base_url, &cache_dir, "config.json", &[&model_path])?;
-    download_required_companion(
-        &base_url,
-        &cache_dir,
-        "tokenizer.json",
-        &[&model_path, &config_path],
-    )?;
-    download_optional_companion(&base_url, &cache_dir, "tokenizer_config.json");
-
+        if is_safetensors_path(&path) {
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
+            download_safetensors_companions(base_url, store, &path, Some(stem))?;
+        }
+        crate::commands::pull::record_store_name(store, &model_ref, &path)?;
+        path
+    } else {
+        let model_path = download_main_safetensors(cache_dir, base_url)?;
+        download_safetensors_companions(base_url, cache_dir, &model_path, None)?;
+        model_path
+    };
     eprintln!("{}", "  Download complete!".green());
-    Ok(model_path)
+    Ok(path)
+}
+
+fn download_safetensors_companions(
+    base_url: &str,
+    dir: &Path,
+    model_path: &Path,
+    stem: Option<&str>,
+) -> Result<()> {
+    let mut created = vec![model_path.to_path_buf()];
+    for (src, required) in [
+        ("config.json", true),
+        ("tokenizer.json", true),
+        ("tokenizer_config.json", false),
+    ] {
+        let dest = stem.map_or_else(|| src.to_string(), |s| format!("{s}.{src}"));
+        if let Some(p) = download_companion(base_url, dir, src, &dest, required, &created)? {
+            created.push(p);
+        }
+    }
+    Ok(())
 }
 
 fn hf_cache_dir(org: &str, repo: &str) -> Result<PathBuf> {
@@ -694,7 +769,7 @@ fn download_main_safetensors(cache_dir: &Path, base_url: &str) -> Result<PathBuf
     let index_url = format!("{base_url}/model.safetensors.index.json");
     let index_path = cache_dir.join("model.safetensors.index.json");
 
-    if download_file(&index_url, &index_path).is_ok() {
+    if crate::commands::pull::download_file(&index_url, &index_path).is_ok() {
         eprintln!("  Detected sharded model (multi-tensor)");
         return download_sharded_model(cache_dir, &index_path, base_url);
     }
@@ -702,40 +777,40 @@ fn download_main_safetensors(cache_dir: &Path, base_url: &str) -> Result<PathBuf
     let model_url = format!("{base_url}/model.safetensors");
     let model_path = cache_dir.join("model.safetensors");
     eprintln!("  Downloading model.safetensors...");
-    download_file(&model_url, &model_path)?;
+    crate::commands::pull::download_file(&model_url, &model_path)?;
     Ok(model_path)
 }
 
-/// Download a required companion file. On failure, delete `cleanup_paths` and return a
-/// contextual error. Used for config.json / tokenizer.json (GH-150).
-fn download_required_companion(
+fn download_companion(
     base_url: &str,
-    cache_dir: &Path,
-    filename: &str,
-    cleanup_paths: &[&Path],
-) -> Result<PathBuf> {
-    let url = format!("{base_url}/{filename}");
-    let path = cache_dir.join(filename);
-    eprintln!("  Downloading {}...", filename);
-    download_file(&url, &path).map_err(|e| {
-        for p in cleanup_paths {
+    dir: &Path,
+    src: &str,
+    dest: &str,
+    required: bool,
+    cleanup: &[PathBuf],
+) -> Result<Option<PathBuf>> {
+    let url = format!("{base_url}/{src}");
+    let path = dir.join(dest);
+    let part = PathBuf::from(format!("{}.part", path.display()));
+    eprintln!("  Downloading {src}...");
+    if let Err(e) = crate::commands::pull::download_file(&url, &part) {
+        let _ = std::fs::remove_file(&part);
+        if !required {
+            eprintln!("  Note: {src} not available (optional): {e}");
+            return Ok(None);
+        }
+        for p in cleanup {
             let _ = std::fs::remove_file(p);
         }
-        CliError::ValidationFailed(format!(
-            "{filename} is required for inference but download failed: {e}\n\
-             Ensure the HuggingFace repo contains {filename}"
-        ))
-    })?;
-    Ok(path)
-}
-
-fn download_optional_companion(base_url: &str, cache_dir: &Path, filename: &str) {
-    let url = format!("{base_url}/{filename}");
-    let path = cache_dir.join(filename);
-    eprintln!("  Downloading {}...", filename);
-    if let Err(e) = download_file(&url, &path) {
-        eprintln!("  Note: {filename} not available (optional): {e}");
+        return Err(match e {
+            CliError::HttpNotFound(_) => CliError::MissingCompanionFile(format!(
+                "{src} is required for inference but was not found in repository ({url}). Ensure the HuggingFace repo contains {src}"
+            )),
+            other => CliError::NetworkError(format!("{src} is required for inference but download failed: {other}")),
+        });
     }
+    std::fs::rename(&part, &path)?;
+    Ok(Some(path))
 }
 
 include!("inference_output.rs");
