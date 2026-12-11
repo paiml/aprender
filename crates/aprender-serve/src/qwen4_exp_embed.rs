@@ -560,6 +560,9 @@ pub fn ple_forward(p: &PleParams<'_>, hidden: &[f32], ids: &[i64]) -> Result<Vec
 pub struct PleState {
     ngram: NgramState,
     conv: Vec<f32>,
+    /// `(hc_count, hidden_size, kernel, ngram_size)` the history was built for:
+    /// a same-length history under another C/H split is a different layout.
+    layout: (usize, usize, usize, usize),
 }
 
 impl PleState {
@@ -570,7 +573,12 @@ impl PleState {
         Ok(Self {
             ngram: NgramState::new(p.ngram),
             conv: vec![0.0; conv_len],
+            layout: Self::layout_of(p),
         })
+    }
+
+    fn layout_of(p: &PleParams<'_>) -> (usize, usize, usize, usize) {
+        (p.hc_count, p.hidden_size, p.kernel, p.ngram.ngram_size)
     }
 
     /// Carried n-gram context.
@@ -591,8 +599,14 @@ impl PleState {
         hidden: &[f32],
         ids: &[i64],
     ) -> Result<Vec<f32>, NgramError> {
-        p.shape()?;
-        if self.conv.len() != p.history_len()?.1 {
+        let ch = p.shape()?;
+        if ids.len().checked_mul(ch) != Some(hidden.len()) {
+            return Err(NgramError::Config {
+                field: "hidden",
+                reason: "does not match ids x hc_count * hidden_size",
+            });
+        }
+        if self.layout != Self::layout_of(p) || self.conv.len() != p.history_len()?.1 {
             return Err(NgramError::Config {
                 field: "conv",
                 reason: "state history does not match params",
@@ -809,6 +823,145 @@ mod tests {
                 field: "conv_w",
                 ..
             })
+        ));
+    }
+
+    #[test]
+    fn conv_history_cap_is_exact() {
+        // ch = 2, ngram 2: history = 4 * (kernel - 1) against MAX_CONV_HISTORY (#8502).
+        let c = cfg(2, 1, 8);
+        let v = ple_vecs();
+        let at = |kernel| {
+            PleParams {
+                kernel,
+                ..ple_params(&c, &v)
+            }
+            .history_len()
+        };
+        assert_eq!(at(MAX_CONV_HISTORY / 4 + 1).unwrap().1, MAX_CONV_HISTORY);
+        assert!(matches!(
+            at(MAX_CONV_HISTORY / 4 + 2),
+            Err(NgramError::Config {
+                field: "kernel",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn ple_hidden_length_must_match_ids() {
+        let c = cfg(2, 1, 8);
+        let v = ple_vecs();
+        assert!(matches!(
+            ple_forward(&ple_params(&c, &v), &[0.0; 3], &[1]),
+            Err(NgramError::Config {
+                field: "hidden",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn ple_state_from_other_params_is_refused() {
+        // State built for kernel 3 (history 8) must not step under kernel 2 (history 4) (#8502).
+        let c = cfg(2, 1, 8);
+        let v = ple_vecs();
+        let conv3 = vec![0.1; 6];
+        let p1 = PleParams {
+            kernel: 3,
+            conv_w: &conv3,
+            ..ple_params(&c, &v)
+        };
+        let mut st = PleState::new(&p1).unwrap();
+        let p2 = ple_params(&c, &v);
+        assert!(matches!(
+            st.step(&p2, &[0.0; 2], &[1]),
+            Err(NgramError::Config { field: "conv", .. })
+        ));
+    }
+
+    #[test]
+    fn zero_kernel_has_empty_history_and_steps() {
+        // Kernel 0 was accepted with an empty history before #8502; it must not panic.
+        let c = cfg(2, 1, 8);
+        let v = ple_vecs();
+        let p = PleParams {
+            kernel: 0,
+            conv_w: &[],
+            ..ple_params(&c, &v)
+        };
+        let mut st = PleState::new(&p).unwrap();
+        assert!(st.step(&p, &[0.0; 2], &[1]).is_ok());
+    }
+
+    #[test]
+    fn ple_state_from_other_ngram_size_is_refused() {
+        // kernel 1 has an empty history, so only the stored layout tells ngram sizes apart (#8502).
+        let v = ple_vecs();
+        for (from, to) in [(2usize, 3usize), (3, 2)] {
+            let (c1, c2) = (cfg(from, 1, 8), cfg(to, 1, 8));
+            let p1 = PleParams {
+                kernel: 1,
+                conv_w: &v.conv[..2],
+                ..ple_params(&c1, &v)
+            };
+            let p2 = PleParams {
+                kernel: 1,
+                conv_w: &v.conv[..2],
+                ..ple_params(&c2, &v)
+            };
+            let mut st = PleState::new(&p1).unwrap();
+            assert!(
+                matches!(
+                    st.step(&p2, &[0.0; 2], &[1]),
+                    Err(NgramError::Config { field: "conv", .. })
+                ),
+                "ngram {from}->{to} accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn ple_state_refuses_other_c_h_split_of_equal_history() {
+        // C=2,H=2 and C=1,H=4 both have 8 history floats (kernel 2, ngram 2): only
+        // the recorded layout tells them apart, in both directions.
+        let c = cfg(2, 1, 4);
+        let (table, kp, n, cw) = (
+            vec![0.5f32; 8000],
+            vec![0.1; 16],
+            vec![0.0; 4],
+            vec![0.1; 8],
+        );
+        let (v_c2, v_c1) = (vec![0.1f32; 8], vec![0.1f32; 16]);
+        let c2 = PleParams {
+            ngram: &c,
+            hidden_size: 2,
+            hc_count: 2,
+            kernel: 2,
+            eps: 1e-6,
+            table: &table,
+            key_proj: &kp,
+            value_proj: &v_c2,
+            norm_key: &n,
+            norm_query: &n,
+            norm_conv: &n,
+            conv_w: &cw,
+        };
+        let c1 = PleParams {
+            hidden_size: 4,
+            hc_count: 1,
+            value_proj: &v_c1,
+            ..c2
+        };
+        let mut st2 = PleState::new(&c2).expect("C=2 state");
+        assert!(matches!(
+            st2.step(&c1, &[0.0; 4], &[1]),
+            Err(NgramError::Config { field: "conv", .. })
+        ));
+        let mut st1 = PleState::new(&c1).expect("C=1 state");
+        assert!(matches!(
+            st1.step(&c2, &[0.0; 4], &[1]),
+            Err(NgramError::Config { field: "conv", .. })
         ));
     }
 

@@ -18,7 +18,7 @@ use super::native_routes_2376::{get, post, quantized_state};
 /// pick is id 0, which is also the EOS fallback, so the shared fixture stops
 /// before generating anything and cannot tell prompt text from completion text.
 #[cfg(feature = "gpu")]
-fn generating_quantized_state() -> crate::api::AppState {
+pub(super) fn generating_quantized_state() -> crate::api::AppState {
     use crate::api::test_helpers::create_test_quantized_model;
     use crate::gguf::{ArchConstraints, GGUFConfig};
 

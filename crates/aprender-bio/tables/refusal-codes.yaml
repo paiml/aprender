@@ -1040,7 +1040,7 @@ codes:
     format_or_kernel: bgzf
     exit_code: 4
     status: implemented
-    reason: the first four bytes of a block are not 1f 8b 08 04 (the gzi reader uses this code too)
+    reason: the first three bytes of a block are not 1f 8b 08 or FLG lacks FEXTRA / sets reserved bits (the gzi reader uses this code for bad magic bytes)
     planted_defect: a block that starts with 1f 8c
   - code: BGZF_BLOCK_SIZE
     format_or_kernel: bgzf
@@ -1168,7 +1168,7 @@ codes:
     format_or_kernel: gzi
     exit_code: 4
     status: implemented
-    reason: the gzip flag byte is not 4
+    reason: the gzip flag byte lacks FEXTRA or sets a reserved bit
     planted_defect: an FLG byte of 0
   - code: BGZF_EXTRA_SHORT
     format_or_kernel: gzi
