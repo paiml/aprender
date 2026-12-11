@@ -181,8 +181,8 @@ impl PrimitiveManifest {
         }
     }
 
-    /// Internal consistency: a dotted name, an element type exactly on lists, values exactly
-    /// on enums, a schema on configs, and no bound on a `bytes` output.
+    /// Internal consistency: a dotted name, an element type exactly on lists, values on
+    /// enums and lists of enums, a schema on configs, and no bound on a `bytes` output.
     ///
     /// # Errors
     ///
@@ -222,8 +222,10 @@ fn param_spec_problem(p: &ParamSpec) -> Option<&'static str> {
     if matches!(p.items, Some(ParamType::List | ParamType::Config)) {
         return Some("list elements must be scalar or ref");
     }
-    if (p.ty == ParamType::Enum) != !p.values.is_empty() {
-        return Some("`values` is required on an enum and only there");
+    let needs_values =
+        p.ty == ParamType::Enum || (p.ty == ParamType::List && p.items == Some(ParamType::Enum));
+    if needs_values != !p.values.is_empty() {
+        return Some("`values` is required on an enum (or list of enum) and only there");
     }
     if (p.ty == ParamType::Config) != p.schema.is_some() {
         return Some("`schema` is required on a config and only there");
@@ -467,6 +469,9 @@ contracts: [BIO-CSR-001, BIO-DET-001]
             "primitive: a.b\nparams: { x: { type: list } }\n",
             "primitive: a.b\nparams: { x: { type: u32, items: u32 } }\n",
             "primitive: a.b\nparams: { x: { type: list, items: list } }\n",
+            "primitive: a.b\nparams: { x: { type: list, items: enum } }\n",
+            "primitive: a.b\nparams: { x: { type: list, items: enum, values: [] } }\n",
+            "primitive: a.b\nparams: { x: { type: list, items: u32, values: [a] } }\n",
             "primitive: a.b\nparams: { x: { type: enum } }\n",
             "primitive: a.b\nparams: { x: { type: string, values: [a] } }\n",
             "primitive: a.b\nparams: { x: { type: config } }\n",
@@ -554,6 +559,16 @@ contracts: [BIO-CSR-001, BIO-DET-001]
         assert!(type_problem(&l, &json!([1, 2, 3])).is_none());
         assert!(type_problem(&l, &json!([1, "x"])).is_some());
         assert!(type_problem(&l, &json!(1)).is_some());
+
+        let m = PrimitiveManifest::from_yaml_str(
+            "primitive: a.b\nbinds: x\nprovider: owned\nparams:\n  modes: { type: list, items: enum, values: [fast, exact] }\nwasm_replay: exact\n",
+        )
+        .expect("list of enum with values must be accepted");
+        let le = &m.params["modes"];
+        assert!(type_problem(le, &json!([])).is_none());
+        assert!(type_problem(le, &json!(["fast", "exact"])).is_none());
+        assert!(type_problem(le, &json!(["fast", "other"])).is_some());
+        assert!(type_problem(le, &json!([1])).is_some());
     }
 
     #[test]
