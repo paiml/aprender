@@ -335,6 +335,8 @@ fn test_deep_apicov_completion_request_serialize() {
         temperature: Some(0.8),
         top_p: Some(0.95),
         stop: Some(vec!["END".to_string()]),
+        echo: false,
+        logprobs: None,
     };
     let json = serde_json::to_string(&req).expect("serialize");
     assert!(json.contains("gpt-3.5"));

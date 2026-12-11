@@ -1,0 +1,38 @@
+//! #8542 Item 7: `/v1/completions` prompt log-probabilities (`echo: true` + `logprobs` + `max_tokens: 0`).
+use axum::http::StatusCode;
+
+use super::native_routes_2376::post;
+use crate::api::AppState;
+
+#[cfg(feature = "gpu")]
+#[tokio::test]
+async fn echo_logprobs_max_tokens_zero_returns_prompt_logprobs() {
+    let (status, text) = post(super::native_routes_2376::quantized_state(), "/v1/completions", r#"{"model":"default","prompt":"abc","echo":true,"logprobs":2,"max_tokens":0}"#).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let reply: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+    let n = reply["usage"]["prompt_tokens"].as_u64().expect("prompt_tokens") as usize;
+    assert!(n >= 2 && reply["usage"]["completion_tokens"] == 0 && reply["choices"][0]["text"] == "abc");
+    let lp = &reply["choices"][0]["logprobs"];
+    let (lps, tops, offs) = (lp["token_logprobs"].as_array().expect("token_logprobs"), lp["top_logprobs"].as_array().expect("top_logprobs"), lp["text_offset"].as_array().expect("text_offset"));
+    assert_eq!((lp["tokens"].as_array().expect("tokens").len(), lps.len(), tops.len(), offs.len()), (n, n, n, n));
+    assert!(lps[0].is_null() && tops[0].is_null() && offs[0] == 0);
+    for i in 1..n {
+        let top = tops[i].as_object().expect("top map");
+        assert!(lps[i].as_f64().is_some_and(|v| v <= 0.0 && v.is_finite()) && top.len() == 2 && top.values().all(|x| x.as_f64().is_some_and(|f| f <= 0.0)) && offs[i].as_u64() > offs[i - 1].as_u64());
+    }
+}
+
+#[tokio::test]
+async fn invalid_and_unsupported_logprobs_return_400_naming_field() {
+    let state = AppState::demo().expect("demo");
+    for body in [
+        r#"{"model":"default","prompt":"token5 token6","echo":true,"logprobs":-1,"max_tokens":0}"#,
+        r#"{"model":"default","prompt":"token5 token6","echo":true,"logprobs":6,"max_tokens":0}"#,
+        r#"{"model":"default","prompt":"token5 token6","echo":true,"logprobs":1,"max_tokens":0,"stream":true}"#,
+        r#"{"model":"default","prompt":"token5 token6","echo":true,"logprobs":1,"max_tokens":0}"#,
+    ] {
+        let (status, text) = post(state.clone(), "/v1/completions", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {text}");
+        assert!(text.contains("logprobs"), "{body}: {text}");
+    }
+}

@@ -10,6 +10,8 @@ fn test_completion_request_clone() {
         temperature: Some(0.7),
         top_p: Some(0.9),
         stop: Some(vec!["stop".to_string()]),
+        echo: false,
+        logprobs: None,
     };
 
     let cloned = req.clone();
@@ -32,6 +34,8 @@ fn test_completion_request_debug() {
         temperature: None,
         top_p: None,
         stop: None,
+        echo: false,
+        logprobs: None,
     };
 
     let debug_str = format!("{:?}", req);

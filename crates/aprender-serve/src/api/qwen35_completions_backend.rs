@@ -155,6 +155,7 @@ pub(crate) async fn try_qwen35_completions(
     else {
         return Ok(None);
     };
+    reject_unsupported_completion_logprobs(state, request, "Qwen3.5")?;
 
     let decode_mapped = mapped.clone();
     let turn = tokio::task::spawn_blocking(move || match session.session.lock() {

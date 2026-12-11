@@ -640,6 +640,24 @@ pub struct CompletionRequest {
     /// value is rejected at deserialization (see [`ChoiceCount`]).
     #[serde(default)]
     pub n: ChoiceCount,
+    /// Echo back the prompt in addition to the completion (#8542).
+    #[serde(default)]
+    pub echo: bool,
+    /// Include log probabilities for the top N tokens (0..=5) at each position (#8542).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logprobs: Option<i64>,
+}
+
+impl CompletionRequest {
+    pub(crate) fn validated_logprobs(&self) -> Result<Option<usize>, String> {
+        match self.logprobs {
+            None => Ok(None),
+            Some(n) if (0..=5).contains(&n) => Ok(Some(n as usize)),
+            Some(n) => Err(format!(
+                "logprobs must be an integer between 0 and 5, got {n}"
+            )),
+        }
+    }
 }
 
 /// OpenAI-compatible completions response

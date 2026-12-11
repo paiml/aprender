@@ -643,6 +643,54 @@ fn completion_resp(
     }
 }
 
+/// Refuse `/v1/completions` `logprobs` on backends that do not compute them (#8542).
+fn reject_unsupported_completion_logprobs(state: &AppState, request: &CompletionRequest, backend: &str) -> Result<(), RErr> {
+    if request.logprobs.is_some() {
+        return Err(rerr(state, StatusCode::BAD_REQUEST, format!("`logprobs` is not supported by the {backend} /v1/completions backend")));
+    }
+    Ok(())
+}
+
+/// Score optional prompt (`echo`) and optional generation (`max_tokens > 0`) on a `Session` (#8542).
+fn run_session_completion_logprobs<F: crate::session::ArchForward>(
+    session: &mut crate::session::Session<F>,
+    tokenizer: &crate::tokenizer::BPETokenizer,
+    prompt_ids: &[u32],
+    config: &crate::gguf::QuantizedGenerateConfig,
+    top_n: usize,
+    echo: bool,
+) -> crate::error::Result<(Vec<u32>, serde_json::Value)> {
+    let mut entries: Vec<(u32, Option<crate::gguf::logprobs::StepLogprobs>)> =
+        if echo { prompt_ids.iter().map(|&id| (id, None)).collect() } else { Vec::new() };
+    if echo && !prompt_ids.is_empty() {
+        let last_needed = prompt_ids.len().saturating_sub(2);
+        session.score(prompt_ids, &mut |pos, logits| {
+            if let Some(&next_tok) = prompt_ids.get(pos + 1) {
+                entries[pos + 1].1 = Some(crate::gguf::logprobs::StepLogprobs::of(pos, next_tok, logits, top_n));
+            }
+            pos < last_needed
+        })?;
+    }
+    let gen_ids = if config.max_tokens > 0 {
+        let (tokens, steps) = crate::gguf::dense_session::dense_turn_with_logprobs(session, prompt_ids, config, top_n)?;
+        let ids = tokens[prompt_ids.len()..].to_vec();
+        entries.extend(ids.iter().copied().zip(steps.into_iter().map(Some)));
+        ids
+    } else { Vec::new() };
+    let (mut tokens, mut token_logprobs, mut top_logprobs, mut text_offset, mut offset) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0usize);
+    for (id, step) in &entries {
+        let (tok, _) = crate::api::chat_logprobs::token_text(tokenizer, *id);
+        text_offset.push(offset);
+        offset += tok.len();
+        tokens.push(tok);
+        token_logprobs.push(step.as_ref().map(|s| s.chosen_logprob));
+        top_logprobs.push(step.as_ref().map(|s| {
+            s.top.iter().map(|t| (crate::api::chat_logprobs::token_text(tokenizer, t.token_id).0, serde_json::json!(t.logprob))).collect::<serde_json::Map<_, _>>()
+        }));
+    }
+    Ok((gen_ids, serde_json::json!({ "tokens": tokens, "token_logprobs": token_logprobs, "top_logprobs": top_logprobs, "text_offset": text_offset })))
+}
+
 /// Try the batch completion path (PARITY-054). Returns None if batch not available or failed.
 ///
 /// aprender#2465 finding 2: takes `stops` because this path ALSO answers
@@ -876,6 +924,7 @@ async fn try_cached_completions(
         Some(m) => m,
         None => return Ok(None),
     };
+    reject_unsupported_completion_logprobs(state, request, "cached")?;
     let tokenizer = state.tokenizer.clone().ok_or_else(|| {
         rerr(
             state,
@@ -1055,7 +1104,21 @@ fn try_quantized_completions(
     });
     // aprender#2376(9): a context-budget rejection is a client error (400), not a
     // server failure — same classification as /generate.
+    if moe_arch.is_none() {
+        if let Some(top_n) = request.validated_logprobs().ok().flatten() {
+            quantized_model.effective_max_tokens(prompt_tokens, max_tokens).map_err(|e| rerr(state, super::generation_error_status(&e), e))?;
+            let mut session = crate::gguf::dense_session::DenseSession::new(crate::gguf::dense_session::DenseForward::cpu(std::sync::Arc::clone(quantized_model)));
+            let (token_ids, lp) = run_session_completion_logprobs(&mut session, &tokenizer, &prompt_ids, &q_config, top_n, request.echo)
+                .map_err(|e| rerr(state, super::generation_error_status(&e), e))?;
+            let text = tokenizer.decode(&token_ids).map_err(|e| rerr(state, StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            state.metrics.record_success(token_ids.len(), start.elapsed());
+            let mut resp = completion_resp("cmpl-q4k", request.model.clone(), text, prompt_tokens, token_ids.len(), max_tokens, request.stop.as_deref(), None);
+            resp.choices[0].logprobs = Some(lp);
+            return Ok(Some(resp));
+        }
+    }
     let (generated, used_gpu) = if moe_arch.is_some() {
+        reject_unsupported_completion_logprobs(state, request, "MoE")?;
         let mapped = state.mapped_gguf_model().ok_or_else(|| {
             rerr(
                 state,

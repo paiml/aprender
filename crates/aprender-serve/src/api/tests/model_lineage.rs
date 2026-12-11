@@ -134,6 +134,8 @@ fn test_completion_request_full_cov2() {
         temperature: Some(0.7),
         top_p: Some(0.9),
         stop: Some(vec!["\n".to_string(), "END".to_string()]),
+        echo: false,
+        logprobs: None,
     };
     let json = serde_json::to_string(&req).expect("serialize");
     assert!(json.contains("gpt-3.5-turbo"));
@@ -152,6 +154,8 @@ fn test_completion_request_minimal_cov() {
         temperature: None,
         top_p: None,
         stop: None,
+        echo: false,
+        logprobs: None,
     };
     let json = serde_json::to_string(&req).expect("serialize");
     assert!(json.contains("test"));

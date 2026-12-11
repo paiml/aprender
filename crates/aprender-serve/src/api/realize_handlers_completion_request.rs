@@ -10,6 +10,8 @@
             temperature: Some(0.7),
             top_p: Some(0.9),
             stop: Some(vec!["\n".to_string(), "END".to_string()]),
+            echo: false,
+            logprobs: None,
         };
         let json = serde_json::to_string(&request).expect("serialize");
         assert!(json.contains("llama2"));
@@ -31,6 +33,8 @@
             temperature: None,
             top_p: None,
             stop: None,
+            echo: false,
+            logprobs: None,
         };
         let json = serde_json::to_string(&request).expect("serialize");
         assert!(!json.contains("max_tokens"));
@@ -50,6 +54,8 @@
             temperature: None,
             top_p: None,
             stop: None,
+            echo: false,
+            logprobs: None,
         };
         let debug = format!("{:?}", request);
         assert!(debug.contains("CompletionRequest"));
@@ -67,6 +73,8 @@
             temperature: Some(0.5),
             top_p: None,
             stop: None,
+            echo: false,
+            logprobs: None,
         };
         let cloned = request.clone();
         assert_eq!(cloned.model, "test");
