@@ -910,6 +910,37 @@ mod tests {
     }
 
     #[test]
+    fn ple_prime_bound_at_1024_is_accepted() {
+        // top = 63 * 16 + 16 = 1024 is the last index the bound allows (#8514).
+        let c = NgramConfig {
+            heads_per_ngram: 16,
+            embed_dim: 16,
+            ple_layer_index: 63,
+            ..cfg(2, 16, 16)
+        };
+        assert_eq!(c.validate(), Ok(()));
+        assert!(head_tables(&c).is_ok());
+    }
+
+    #[test]
+    fn ple_prime_bound_at_1025_is_refused_by_name() {
+        // top = 204 * 5 + 5 = 1025 is one past the bound (#8514).
+        let c = NgramConfig {
+            heads_per_ngram: 5,
+            embed_dim: 5,
+            ple_layer_index: 204,
+            ..cfg(2, 5, 5)
+        };
+        assert_eq!(
+            c.validate(),
+            Err(NgramError::Config {
+                field: "ple_layer_index",
+                reason: "prime index must be <= 1024",
+            })
+        );
+    }
+
+    #[test]
     fn overflowing_ple_layer_index_is_refused_not_wrapped() {
         // g = usize::MAX * 1 + 0 + 1 overflows: must be refused by name.
         let c = NgramConfig {
