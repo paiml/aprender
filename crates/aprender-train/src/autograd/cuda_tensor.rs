@@ -60,6 +60,29 @@ pub enum CudaTensorError {
     DeviceNotInitialized,
 }
 
+/// Length contract at the `gemm_backward_a` boundary (#8542).
+///
+/// `grad_a = grad_out @ B^T` with `grad_out[m, n]`, `B[k, n]`, `grad_a[m, k]`. Any buffer
+/// shorter than the element count the kernel or cuBLAS will touch is refused, so a
+/// mis-ordered `(m, k, n)` returns `Err` instead of writing past the end of `grad_a`.
+/// Lives outside the `cuda` gate so the contract is exercised in host CI.
+#[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+pub(crate) fn check_gemm_backward_a_lens(
+    grad_out_len: usize,
+    b_len: usize,
+    grad_a_len: usize,
+    m: usize,
+    k: usize,
+    n: usize,
+) -> Result<()> {
+    for (actual, expected) in [(grad_out_len, m * n), (b_len, k * n), (grad_a_len, m * k)] {
+        if actual < expected {
+            return Err(CudaTensorError::ShapeMismatch { expected, actual });
+        }
+    }
+    Ok(())
+}
+
 #[cfg(feature = "cuda")]
 impl From<GpuError> for CudaTensorError {
     fn from(e: GpuError) -> Self {
@@ -449,5 +472,39 @@ mod tests {
         let result = CudaDevice::default_device();
         assert!(result.is_err());
         assert!(matches!(result, Err(CudaTensorError::CudaNotAvailable(_))));
+    }
+
+    // #8542: LoRA norm1 backward shapes. s = 4 tokens, h = 8 hidden, r = 2 rank, qd = 8 q_dim.
+    const S: usize = 4;
+    const H: usize = 8;
+    const R: usize = 2;
+    const QD: usize = 8;
+
+    /// Fixed Q backward `lora_gemm((s, r, qd))`: grad_q[s,qd], B_q[r,qd], grad_lora_inter[s,r].
+    #[test]
+    fn falsify_8542_q_backward_contract_dims_accepted() {
+        let r = super::check_gemm_backward_a_lens(S * QD, R * QD, S * R, S, R, QD);
+        assert!(r.is_ok(), "contract dims must be accepted: {r:?}");
+    }
+
+    /// Old Q backward `lora_gemm((s, qd, r))` wrote s*qd elements into the s*r buffer.
+    #[test]
+    fn falsify_8542_q_backward_swapped_dims_refused() {
+        let r = super::check_gemm_backward_a_lens(S * QD, R * QD, S * R, S, QD, R);
+        assert!(r.is_err(), "swapped (s, qd, r) must be refused: s*qd > s*r");
+    }
+
+    /// Fixed V grad_norm1 `gemm_backward_a(s, h, r)`: lora_inter[s,r], A_v[h,r], lora_temp[s,h].
+    #[test]
+    fn falsify_8542_v_grad_norm1_contract_dims_accepted() {
+        let r = super::check_gemm_backward_a_lens(S * R, H * R, S * H, S, H, R);
+        assert!(r.is_ok(), "contract dims must be accepted: {r:?}");
+    }
+
+    /// Old V grad_norm1 `gemm_backward_a(s, r, h)` reads lora_inter as [s,h]: refused.
+    #[test]
+    fn falsify_8542_v_grad_norm1_swapped_dims_refused() {
+        let r = super::check_gemm_backward_a_lens(S * R, H * R, S * H, S, R, H);
+        assert!(r.is_err(), "swapped (s, r, h) must be refused: s*h > s*r");
     }
 }

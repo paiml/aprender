@@ -10,7 +10,7 @@ use trueno_gpu::kernels::backward::{GemmBackwardAKernel, GemmBackwardBKernel};
 #[cfg(feature = "cuda")]
 use trueno_gpu::kernels::Kernel;
 
-use super::super::cuda_tensor::{CudaTensorError, Result};
+use super::super::cuda_tensor::{check_gemm_backward_a_lens, CudaTensorError, Result};
 #[cfg(feature = "cuda")]
 use super::cache::KERNEL_CACHE;
 
@@ -41,6 +41,14 @@ pub fn gemm_backward_a(
     n: u32,
     stream: &CudaStream,
 ) -> Result<()> {
+    check_gemm_backward_a_lens(
+        grad_output.len(),
+        b.len(),
+        grad_a.len(),
+        m as usize,
+        k as usize,
+        n as usize,
+    )?;
     let cache = KERNEL_CACHE.get().ok_or(CudaTensorError::DeviceNotInitialized)?;
     let mut cache = cache.lock().map_err(|_err| {
         CudaTensorError::KernelError("Failed to acquire kernel cache lock".to_string())
