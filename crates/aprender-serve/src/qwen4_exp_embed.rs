@@ -760,7 +760,7 @@ mod tests {
 
     #[test]
     fn zero_hc_or_hidden_is_refused_by_name_not_panicked() {
-        // A zero-width chunk panicked in `chunks(0)` inside the gate (#8502).
+        // A zero-width chunk panicked in `chunks(0)` in the norm (hidden=0) or the gate (hc=0) (#8502).
         let c = cfg(2, 1, 8);
         let v = ple_vecs();
         for (hc, h) in [(0usize, 2usize), (1, 0)] {
