@@ -274,23 +274,56 @@ fn read_block(bytes: &[u8], out: &mut Vec<u8>) -> Result<usize, &'static str> {
     Ok(block.len())
 }
 
+/// True when `flg` has `FEXTRA` (`0x04`) set and all RFC 1952 reserved bits (`0xE0`) clear.
+pub(crate) const fn valid_bgzf_flags(flg: u8) -> bool {
+    (flg & 0x04) != 0 && (flg & 0xE0) == 0
+}
+
+/// Advances past RFC 1952 optional header fields (`FNAME`, `FCOMMENT`, `FHCRC`)
+/// following the extra field at `pos` within `bytes[..limit]`, returning the
+/// compressed-data start offset or `None` if a field runs past `limit`.
+pub(crate) fn skip_optional_header_fields(
+    bytes: &[u8],
+    flg: u8,
+    mut pos: usize,
+    limit: usize,
+) -> Option<usize> {
+    let end = limit.min(bytes.len());
+    if flg & 0x08 != 0 {
+        let nul = bytes.get(pos..end)?.iter().position(|&b| b == 0)?;
+        pos += nul + 1;
+    }
+    if flg & 0x10 != 0 {
+        let nul = bytes.get(pos..end)?.iter().position(|&b| b == 0)?;
+        pos += nul + 1;
+    }
+    if flg & 0x02 != 0 {
+        if end.checked_sub(pos)? < 2 {
+            return None;
+        }
+        pos += 2;
+    }
+    Some(pos)
+}
+
 /// Cuts the block at the start of `bytes` by its BSIZE, without reading its payload.
 /// Returns the block and where its DEFLATE stream starts.
 fn split_block(bytes: &[u8]) -> Result<(&[u8], usize), &'static str> {
     let fixed = bytes.get(..FIXED_LEN).ok_or("BGZF_TRUNCATED")?;
-    if fixed[..4] != [0x1f, 0x8b, 0x08, 0x04] {
+    if fixed[..3] != [0x1f, 0x8b, 0x08] || !valid_bgzf_flags(fixed[3]) {
         return Err("BGZF_MAGIC");
     }
     let xlen = usize::from(u16::from_le_bytes([fixed[10], fixed[11]]));
-    let extra = bytes
-        .get(FIXED_LEN..FIXED_LEN + xlen)
-        .ok_or("BGZF_TRUNCATED")?;
+    let extra_end = FIXED_LEN + xlen;
+    let extra = bytes.get(FIXED_LEN..extra_end).ok_or("BGZF_TRUNCATED")?;
     let total = usize::from(extra_bsize(extra)?) + 1;
-    if total < FIXED_LEN + xlen + TRAILER_LEN {
+    if total < extra_end + TRAILER_LEN {
         return Err("BGZF_BLOCK_SIZE");
     }
     let block = bytes.get(..total).ok_or("BGZF_TRUNCATED")?;
-    Ok((block, FIXED_LEN + xlen))
+    let cdata = skip_optional_header_fields(block, fixed[3], extra_end, total - TRAILER_LEN)
+        .ok_or("BGZF_BLOCK_SIZE")?;
+    Ok((block, cdata))
 }
 
 /// Inflates and checks the payload of `block`, whose DEFLATE stream starts at `cdata`.
@@ -1117,6 +1150,58 @@ mod tests {
         file.extend_from_slice(&3u32.to_le_bytes());
         file.extend_from_slice(&EOF_BLOCK);
         assert_eq!(decompress(&file), Ok(b"abc".to_vec()));
+    }
+
+    /// Builds a single BGZF block with caller-chosen FLG, optional post-XLEN header bytes, and EOF.
+    fn flagged_block(flg: u8, opt_hdr: &[u8]) -> Vec<u8> {
+        let cdata = [0x01, 0x03, 0x00, 0xFC, 0xFF, b'a', b'b', b'c'];
+        let total = FIXED_LEN + 6 + opt_hdr.len() + cdata.len() + TRAILER_LEN;
+        let [blo, bhi] = ((total - 1) as u16).to_le_bytes();
+        let hdr = [
+            0x1f, 0x8b, 0x08, flg, 0, 0, 0, 0, 0, 0xff, 6, 0, b'B', b'C', 2, 0, blo, bhi,
+        ];
+        [
+            &hdr[..],
+            opt_hdr,
+            &cdata,
+            &crc32(b"abc").to_le_bytes(),
+            &3u32.to_le_bytes(),
+            &EOF_BLOCK,
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn accepts_legal_gzip_flg_combinations_with_fextra_and_refuses_illegal_flg() {
+        for (flg, opt) in [
+            (0x05, &[][..]),
+            (0x06, &[0x12, 0x34][..]),
+            (0x0c, &b"file.txt\0"[..]),
+            (0x14, &b"note\0"[..]),
+            (0x1f, &b"f\0c\0\xAA\xBB"[..]),
+        ] {
+            let file = flagged_block(flg, opt);
+            assert_eq!(decompress(&file), Ok(b"abc".to_vec()), "flg={flg:#04x}");
+        }
+        for bad_flg in [0x00, 0x08, 0x24, 0x44, 0x84] {
+            let mut file = compress(b"abc");
+            file[3] = bad_flg;
+            assert_eq!(refusal(&file), "BGZF_MAGIC", "bad_flg={bad_flg:#04x}");
+        }
+        for (flg, opt) in [
+            (0x0c, &b"no_nul"[..]),
+            (0x14, &b"no_nul"[..]),
+            (0x06, &[0x12][..]),
+        ] {
+            let mut file = flagged_block(flg, opt);
+            let tight = ((FIXED_LEN + 6 + opt.len() + TRAILER_LEN - 1) as u16).to_le_bytes();
+            file[16..18].copy_from_slice(&tight);
+            let mut bad = file[..FIXED_LEN + 6 + opt.len() + TRAILER_LEN].to_vec();
+            bad.extend_from_slice(&EOF_BLOCK);
+            assert_eq!(refusal(&bad), "BGZF_BLOCK_SIZE", "flg={flg:#04x}");
+        }
+        let fname = flagged_block(0x0c, b"file.txt\0");
+        assert_eq!(refusal(&fname[..22]), "BGZF_TRUNCATED");
     }
 
     #[test]

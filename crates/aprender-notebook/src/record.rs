@@ -180,8 +180,88 @@ fn line_err(line: usize, reason: impl Into<String>) -> RecordError {
     }
 }
 
+struct NoDupValue(Value);
+
+impl<'de> serde::Deserialize<'de> for NoDupValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct ValueVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ValueVisitor {
+            type Value = NoDupValue;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON value without duplicate object keys")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(NoDupValue(Value::Bool(v)))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(NoDupValue(Value::from(v)))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(NoDupValue(Value::from(v)))
+            }
+
+            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                serde_json::Number::from_f64(v)
+                    .map(|n| NoDupValue(Value::Number(n)))
+                    .ok_or_else(|| E::custom("non-finite float"))
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(NoDupValue(Value::String(v.to_owned())))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(NoDupValue(Value::String(v)))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(NoDupValue(Value::Null))
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut items = Vec::new();
+                while let Some(NoDupValue(v)) = seq.next_element()? {
+                    items.push(v);
+                }
+                Ok(NoDupValue(Value::Array(items)))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut obj = Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if obj.contains_key(&key) {
+                        return Err(serde::de::Error::custom(format!("duplicate key {key:?}")));
+                    }
+                    let NoDupValue(val) = map.next_value()?;
+                    obj.insert(key, val);
+                }
+                Ok(NoDupValue(Value::Object(obj)))
+            }
+        }
+
+        deserializer.deserialize_any(ValueVisitor)
+    }
+}
+
 fn parse_line(n: usize, text: &str) -> Result<RecordLine, RecordError> {
-    let value: Value = serde_json::from_str(text).map_err(|e| line_err(n, e.to_string()))?;
+    let NoDupValue(value) = serde_json::from_str(text).map_err(|e| line_err(n, e.to_string()))?;
     let Value::Object(mut obj) = value else {
         return Err(line_err(n, "not a JSON object"));
     };
@@ -576,6 +656,72 @@ mod tests {
             assert!(
                 matches!(parse_log(&text), Err(RecordError::Line { .. })),
                 "accepted: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_log_refuses_duplicate_keys() {
+        let mut w = ChainWriter::new("nb");
+        let line = w
+            .append(decl("a"), obj(json!({"k": 1})))
+            .expect("append")
+            .clone();
+        let canonical = line.to_json_line().expect("json");
+        let fake_hash = sha256_hex(b"forged");
+
+        // Duplicate top-level key (`entry_hash`, `entry`, `observed`, and escaped key).
+        let dup_entry_hash = canonical.replacen(
+            "\"entry_hash\":",
+            &format!("\"entry_hash\":\"{fake_hash}\",\"entry_hash\":"),
+            1,
+        );
+        let dup_escaped_top = canonical.replacen(
+            "\"entry_hash\":",
+            &format!("\"\\u0065ntry_hash\":\"{fake_hash}\",\"entry_hash\":"),
+            1,
+        );
+        let dup_entry = canonical.replacen(
+            "\"entry\":{",
+            "\"entry\":{\"step_id\":\"evil\"},\"entry\":{",
+            1,
+        );
+        let dup_observed = canonical.replacen(
+            "\"observed\":{",
+            "\"observed\":{\"tampered\":1},\"observed\":{",
+            1,
+        );
+        // Duplicate key inside `entry`, nested object in `entry`, and inside `observed`.
+        let dup_in_entry = canonical.replacen(
+            "\"step_id\":\"a\"",
+            "\"step_id\":\"evil\",\"step_id\":\"a\"",
+            1,
+        );
+        let dup_escaped_in_entry = canonical.replacen(
+            "\"step_id\":\"a\"",
+            "\"\\u0073tep_id\":\"evil\",\"step_id\":\"a\"",
+            1,
+        );
+        let dup_nested_entry = canonical.replacen(
+            "\"output_hashes\":{\"o\":",
+            &format!("\"output_hashes\":{{\"o\":\"{fake_hash}\",\"o\":"),
+            1,
+        );
+        let dup_in_observed = canonical.replacen("\"k\":1", "\"k\":99,\"k\":1", 1);
+
+        for bad in [
+            dup_entry_hash,
+            dup_escaped_top,
+            dup_entry,
+            dup_observed,
+            dup_in_entry,
+            dup_escaped_in_entry,
+            dup_nested_entry,
+            dup_in_observed,
+        ] {
+            assert!(
+                matches!(parse_log(&bad), Err(RecordError::Line { line: 1, .. })),
+                "accepted duplicate key: {bad}"
             );
         }
     }
