@@ -36,6 +36,7 @@ pub struct PleGgufState {
     ngram: NgramState,
     conv: Vec<f32>,
     layout: (usize, usize, usize, usize),
+    cfg: NgramConfig,
 }
 
 fn grouped_rms(x: &[f32], w: &[f32], h: usize, eps: f32) -> Vec<f32> {
@@ -69,6 +70,7 @@ impl PleGgufState {
             ngram: NgramState::new(ng),
             conv,
             layout: (c, h, k, ng.ngram_size),
+            cfg: ng.clone(),
         })
     }
 
@@ -86,6 +88,8 @@ impl PleGgufState {
         if self.layout != (c, h, k, dil)
             || !(w.eps.is_finite() && w.eps > 0.0)
             || w.ngram.validate().is_err()
+            // Debug covers every field, so a seed/eos/heads/vocab change mid-sequence is refused.
+            || format!("{:?}", self.cfg) != format!("{:?}", w.ngram)
             || ids.len().checked_mul(ch) != Some(hid.len())
             || ch.checked_mul(k) != Some(w.conv_w.len())
             || (kp.rows(), kp.cols(), vp.rows(), vp.cols()) != (ch, e, h, e)
@@ -371,20 +375,31 @@ mod tests {
         for i in 0..4 {
             got.extend(st.step(&r, &w, &hid[i * ch..][..ch], &ids[i..=i]).unwrap());
         }
-        // Must refuse, not panic: configs NgramConfig::validate rejects, then overflowing shapes.
-        let bad_dim = NgramConfig {
-            embed_dim: 97,
-            ..cfg
-        };
-        let bad_heads = NgramConfig {
-            heads_per_ngram: 0,
-            ..cfg
-        };
-        for bad in [&bad_dim, &bad_heads] {
-            w.ngram = bad;
+        // Refused before any mutation, state byte-identical: bad dims, bad heads, and
+        // configs changed mid-sequence (seed, eos). Must refuse, not panic.
+        let before = format!("{st:?}");
+        let bad = [
+            NgramConfig {
+                embed_dim: 97,
+                ..cfg
+            },
+            NgramConfig {
+                heads_per_ngram: 0,
+                ..cfg
+            },
+            NgramConfig { seed: 999, ..cfg },
+            NgramConfig {
+                eos_token_id: 1,
+                ..cfg
+            },
+        ];
+        for b in &bad {
+            w.ngram = b;
             assert!(st.step(&r, &w, &hid[..ch], &[3]).is_err());
+            assert_eq!(format!("{st:?}"), before);
         }
         w.ngram = &cfg;
+        assert!(st.step(&r, &w, &hid[..ch], &[3]).is_ok());
         // First overflows c*h; second overflows ch*k (empty input passes the length check).
         for (hc, hh) in [(usize::MAX, 2), (2, usize::MAX / 2)] {
             st.layout = (hc, hh, k, cfg.ngram_size);
