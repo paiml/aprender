@@ -523,6 +523,9 @@ impl PleParams<'_> {
     fn shape(&self) -> Result<usize, NgramError> {
         let (ch, _) = self.history_len()?;
         let e = self.ngram.embed_dim;
+        // `value_proj` is `[H, e]`, not `[C*H, e]`: `step` computes
+        // `value = linear(&emb, p.value_proj, e, h)`, which emits H values per
+        // token. Only `key_proj`, the norms and `conv_w` span C*H.
         let expect = [
             ("key_proj", self.key_proj.len(), ch.checked_mul(e)),
             (
@@ -1016,5 +1019,105 @@ mod tests {
             matches!(head_tables(&c), Err(NgramError::Config { .. })),
             "head_tables accepted {c:?}"
         );
+    }
+
+    /// Correctly shaped PLE weights for H=2, C=2, kernel=2, embed_dim=8, one
+    /// head: `key_proj`/`norm_*`/`conv_w` span C*H = 4, `value_proj` stays H.
+    fn ple_c2_vecs() -> PleVecs {
+        PleVecs {
+            table: vec![0.5; 8000],
+            key: vec![0.1; 32],
+            value: vec![0.1; 16],
+            norm: vec![0.0; 4],
+            conv: vec![0.1; 8],
+        }
+    }
+
+    fn ple_c2_params<'a>(c: &'a NgramConfig, v: &'a PleVecs) -> PleParams<'a> {
+        PleParams {
+            ngram: c,
+            hidden_size: 2,
+            hc_count: 2,
+            kernel: 2,
+            eps: 1e-6,
+            table: &v.table,
+            key_proj: &v.key,
+            value_proj: &v.value,
+            norm_key: &v.norm,
+            norm_query: &v.norm,
+            norm_conv: &v.norm,
+            conv_w: &v.conv,
+        }
+    }
+
+    #[test]
+    fn ple_c2_correct_shapes_are_accepted() {
+        // C=2 baseline: every C-dependent weight at C*H must run (guard against vacuity).
+        let c = cfg(2, 1, 8);
+        let v = ple_c2_vecs();
+        let out = ple_forward(&ple_c2_params(&c, &v), &[0.0; 4], &[1]).expect("C=2 shapes run");
+        assert_eq!(out.len(), 4);
+    }
+
+    #[test]
+    fn ple_c2_value_proj_sized_for_streams_is_refused() {
+        // value_proj is H-wide; a C*H-sized one is refused by name.
+        let c = cfg(2, 1, 8);
+        let mut v = ple_c2_vecs();
+        v.value = vec![0.1; 32];
+        assert!(matches!(
+            ple_forward(&ple_c2_params(&c, &v), &[0.0; 4], &[1]),
+            Err(NgramError::Config {
+                field: "value_proj",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn ple_c2_key_and_conv_sized_for_one_stream_are_refused() {
+        // key_proj and conv_w span C*H; their C=1 sizes are refused by name.
+        let c = cfg(2, 1, 8);
+        let mut v = ple_c2_vecs();
+        v.key = vec![0.1; 16];
+        assert!(matches!(
+            ple_forward(&ple_c2_params(&c, &v), &[0.0; 4], &[1]),
+            Err(NgramError::Config {
+                field: "key_proj",
+                ..
+            })
+        ));
+        let mut v = ple_c2_vecs();
+        v.conv = vec![0.1; 4];
+        assert!(matches!(
+            ple_forward(&ple_c2_params(&c, &v), &[0.0; 4], &[1]),
+            Err(NgramError::Config {
+                field: "conv_w",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn ple_c2_norms_sized_for_one_stream_are_refused() {
+        // norm_key, norm_query and norm_conv each span C*H; an H-wide weight is refused by name.
+        let c = cfg(2, 1, 8);
+        let v = ple_c2_vecs();
+        let short: &[f32] = &[0.0; 2];
+        for name in ["norm_key", "norm_query", "norm_conv"] {
+            let mut p = ple_c2_params(&c, &v);
+            match name {
+                "norm_key" => p.norm_key = short,
+                "norm_query" => p.norm_query = short,
+                _ => p.norm_conv = short,
+            }
+            assert!(
+                matches!(
+                    ple_forward(&p, &[0.0; 4], &[1]),
+                    Err(NgramError::Config { field, .. }) if field == name
+                ),
+                "{name} sized for one stream was not refused by name"
+            );
+        }
     }
 }
