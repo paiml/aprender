@@ -33,12 +33,11 @@ impl GGUFModel {
 
         // Tensor data starts at the header end rounded up to general.alignment (32 when absent)
         let current_pos = cursor.position() as usize;
-        let align = usize::try_from(Self::general_alignment(&metadata)?).map_err(|_| {
-            RealizarError::UnsupportedOperation {
+        let align = usize::try_from(Self::general_alignment_with_op("parse_gguf", &metadata)?)
+            .map_err(|_| RealizarError::UnsupportedOperation {
                 operation: "parse_gguf".to_string(),
                 reason: "general.alignment is too large for this platform".to_string(),
-            }
-        })?;
+            })?;
         let tensor_data_start = current_pos.checked_next_multiple_of(align).ok_or_else(|| {
             RealizarError::UnsupportedOperation {
                 operation: "parse_gguf".to_string(),
@@ -54,28 +53,38 @@ impl GGUFModel {
         })
     }
 
-    /// The alignment the tensor data starts on: the file's `general.alignment`, else 32.
+    /// Resolve `general.alignment` from `metadata`, defaulting to 32 when absent.
     ///
-    /// A present value must be an unsigned integer and a power of two of at least 8. Any other
-    /// value is refused naming the key, never replaced by 32.
-    fn general_alignment(metadata: &HashMap<String, GGUFValue>) -> Result<u64> {
-        let refuse = |reason: &str| RealizarError::UnsupportedOperation {
-            operation: "parse_gguf".to_string(),
-            reason: format!("general.alignment {reason}"),
+    /// A present value must be an unsigned integer (`UInt8`, `UInt16`, `UInt32`, `UInt64`) and a
+    /// power of two of at least 8. Signed integers, non-integers, 0, values below 8, and
+    /// non-powers-of-two are refused naming `general.alignment`, never replaced by 32.
+    pub(crate) fn general_alignment_with_op(
+        operation: &str,
+        metadata: &HashMap<String, GGUFValue>,
+    ) -> Result<u64> {
+        let refuse = |reason: String| RealizarError::UnsupportedOperation {
+            operation: operation.to_string(),
+            reason,
         };
         let Some(value) = metadata.get("general.alignment") else {
             return Ok(GGUF_ALIGNMENT as u64);
         };
         let align = match value {
+            GGUFValue::UInt8(v) => u64::from(*v),
+            GGUFValue::UInt16(v) => u64::from(*v),
             GGUFValue::UInt32(v) => u64::from(*v),
             GGUFValue::UInt64(v) => *v,
-            _ => return Err(refuse("is not an unsigned integer")),
+            _ => {
+                return Err(refuse(
+                    "general.alignment is present but is not an unsigned integer".to_string(),
+                ))
+            },
         };
         if align >= 8 && align.is_power_of_two() {
             Ok(align)
         } else {
-            Err(refuse(&format!(
-                "is {align}, which is not a power of two of at least 8"
+            Err(refuse(format!(
+                "general.alignment {align} is not a power of two of at least 8"
             )))
         }
     }
