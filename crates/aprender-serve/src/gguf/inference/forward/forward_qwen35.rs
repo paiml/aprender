@@ -2448,8 +2448,13 @@ fn f2_validate_qwen35(
     if probe.len() < 2 {
         return F2Verdict::NotJudged;
     }
-    let Some(cpu_per_pos) = f2_qwen35_cpu_reference(cpu, probe) else {
-        return F2Verdict::NotJudged; // the CPU forward itself failed: nothing to judge against.
+    let cpu_per_pos = match f2_qwen35_cpu_reference(cpu, probe) {
+        Ok(v) => v,
+        Err(msg) => {
+            // The CPU forward or its state failed: nothing to judge against.
+            eprintln!("{msg}");
+            return F2Verdict::NotJudged;
+        },
     };
     let decode_token = cpu_per_pos
         .get(probe.len().saturating_sub(1))
@@ -2673,19 +2678,31 @@ pub(crate) fn f2_validate_qwen35_receipted_hashed(
 /// CPU logits at every probe position plus one greedy decode step — the
 /// reference half of [`f2_validate_qwen35`].
 #[cfg(feature = "cuda")]
-fn f2_qwen35_cpu_reference(cpu: &Qwen35Model<'_>, probe: &[u32]) -> Option<Vec<Vec<f32>>> {
-    let mut state = cpu.new_state(probe.len() + 2);
+fn f2_qwen35_cpu_reference(
+    cpu: &Qwen35Model<'_>,
+    probe: &[u32],
+) -> std::result::Result<Vec<Vec<f32>>, String> {
+    // A refused state is the reason the reference did not run; it reaches the operator
+    // instead of a bare "nothing compared" (#8577).
+    let mut state = cpu
+        .try_new_state(probe.len() + 2)
+        .map_err(|e| format!("F2 qwen35 CPU reference: the CPU state would not allocate: {e}"))?;
     let mut per_pos: Vec<Vec<f32>> = Vec::with_capacity(probe.len() + 1);
     for (pos, &tok) in probe.iter().enumerate() {
-        per_pos.push(cpu.forward_single_qwen35(tok, &mut state, pos).ok()?);
+        let logits = cpu
+            .forward_single_qwen35(tok, &mut state, pos)
+            .map_err(|e| format!("F2 qwen35 CPU reference: forward failed at pos {pos}: {e}"))?;
+        per_pos.push(logits);
     }
-    let last = per_pos.last()?;
+    let last = per_pos
+        .last()
+        .ok_or_else(|| "F2 qwen35 CPU reference: empty probe".to_string())?;
     let next = crate::infer::argmax_u32(last);
-    per_pos.push(
-        cpu.forward_single_qwen35(next, &mut state, probe.len())
-            .ok()?,
-    );
-    Some(per_pos)
+    let step = cpu
+        .forward_single_qwen35(next, &mut state, probe.len())
+        .map_err(|e| format!("F2 qwen35 CPU reference: decode step failed: {e}"))?;
+    per_pos.push(step);
+    Ok(per_pos)
 }
 
 /// GPU logits for the same positions, from a fresh device state.
