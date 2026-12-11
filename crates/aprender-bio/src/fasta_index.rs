@@ -483,6 +483,18 @@ pub fn fetch_region<R: Read + Seek>(
         name: name.to_string(),
         reason: "byte offset overflows u64".to_string(),
     };
+    // Validate the `.fai` against the FASTA byte length before any buffer is
+    // sized from its fields: a record whose last base lies past EOF is refused (#8452).
+    let fasta_len = reader.seek(SeekFrom::End(0)).map_err(|e| io_err(&e))?;
+    if rec.length > 0 {
+        let last = base_byte(rec, rec.length - 1).ok_or_else(overflow)?;
+        if last >= fasta_len {
+            return Err(FaiError::InvalidGeometry {
+                name: name.to_string(),
+                reason: format!("sequence extends past the FASTA length of {fasta_len} bytes"),
+            });
+        }
+    }
     let mut out = Vec::new();
     let mut pos = start;
     while pos < end {
@@ -664,15 +676,48 @@ mod tests {
     }
 
     #[test]
-    fn fetch_region_reports_io_failure_on_truncated_reader() {
+    fn fetch_region_refuses_index_longer_than_truncated_fasta() {
+        // The index describes the full FASTA but the reader holds only 20 bytes.
         let (fasta, _) = multi_fasta("\n");
         let idx = build_fai(&fasta).expect("build");
-        let truncated = &fasta[..20];
-        let mut r = cursor(truncated);
+        let mut r = cursor(&fasta[..20]);
         assert!(matches!(
             fetch_region(&mut r, &idx, "chr1", 0, 38),
-            Err(FaiError::Io(_))
+            Err(FaiError::InvalidGeometry { .. })
         ));
+    }
+
+    /// Reader that reports a long enough length but fails every seek or read.
+    struct FailingReader {
+        seek_fails: bool,
+    }
+
+    impl Read for FailingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("read failed"))
+        }
+    }
+
+    impl Seek for FailingReader {
+        fn seek(&mut self, _pos: SeekFrom) -> std::io::Result<u64> {
+            if self.seek_fails {
+                Err(std::io::Error::other("seek failed"))
+            } else {
+                Ok(1 << 20)
+            }
+        }
+    }
+
+    #[test]
+    fn fetch_region_maps_reader_failures_to_io() {
+        let idx = build_fai(b">c\nACGT\n").expect("build");
+        for seek_fails in [true, false] {
+            let mut r = FailingReader { seek_fails };
+            assert!(
+                matches!(fetch_region(&mut r, &idx, "c", 0, 4), Err(FaiError::Io(_))),
+                "seek_fails={seek_fails}"
+            );
+        }
     }
 
     #[test]
@@ -684,6 +729,55 @@ mod tests {
         assert!(matches!(
             fetch_region(&mut r, &idx, "bad", 0, 1),
             Err(FaiError::InvalidGeometry { .. })
+        ));
+    }
+
+    #[test]
+    fn fetch_region_refuses_fai_claiming_bases_past_fasta_end() {
+        // A hostile `.fai` claiming a 1 GiB sequence over a ~100-byte FASTA must
+        // be refused before any read buffer is sized from its fields (#8452).
+        let (fasta, _) = multi_fasta("\n");
+        let giant = 1u64 << 30;
+        let idx = FaiIndex {
+            records: vec![rec("chr1", giant, 3, giant, giant + 1)],
+        };
+        let mut r = cursor(&fasta);
+        assert!(matches!(
+            fetch_region(&mut r, &idx, "chr1", 0, giant),
+            Err(FaiError::InvalidGeometry { .. })
+        ));
+    }
+
+    #[test]
+    fn fetch_region_accepts_fai_ending_exactly_at_fasta_end() {
+        // Boundary: the last base is the final byte of the FASTA; must succeed.
+        let fasta = b">c\nACGT";
+        let idx = build_fai(fasta).expect("build");
+        let mut r = cursor(fasta);
+        assert_eq!(
+            fetch_region(&mut r, &idx, "c", 0, 4).expect("tail"),
+            b"ACGT"
+        );
+    }
+
+    #[test]
+    fn fetch_region_refuses_rather_than_clamps_past_length() {
+        // Decision (#8452): an end past LENGTH is refused, not clamped.
+        let (fasta, _) = multi_fasta("\n");
+        let idx = build_fai(&fasta).expect("build");
+        let mut r = cursor(&fasta);
+        assert!(matches!(
+            fetch_region(&mut r, &idx, "chr2", 0, 11),
+            Err(FaiError::RegionOutOfBounds { length: 10, .. })
+        ));
+    }
+
+    #[test]
+    fn read_fai_refuses_trailing_blank_line() {
+        // Decision (#8452): a trailing blank line is refused, not skipped.
+        assert!(matches!(
+            read_fai(b"a\t4\t3\t4\t5\n\n"),
+            Err(FaiError::MalformedRecord { line: 2, .. })
         ));
     }
 
