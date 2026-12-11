@@ -495,6 +495,29 @@ mod tests {
         let b32 = qwen35_state_bytes(32, 262_144, 256, 4, 16, 128, 32, 128, 4)
             .expect("32 x 262144 does not overflow usize");
         assert!(b32 > over_cap, "32 layers x 262144 positions: {b32} bytes");
+        // The eager conv and SSM part of both valid inputs stays under the ceiling.
+        for layers in [64, 32] {
+            let eager = qwen35_eager_state_bytes(layers, 16, 128, 32, 128, 4).expect("no overflow");
+            assert!(
+                eager <= MAX_QWEN35_EAGER_STATE_BYTES,
+                "{layers} layers: {eager} eager"
+            );
+        }
+    }
+
+    #[test]
+    fn forward_qwen35_state_eager_ssm_over_ceiling_is_refused_before_allocation() {
+        // 2 layers x 1024 x 4096 x 4096 f32 SSM states (about 137 GB). The size helper alone
+        // reports it; the constructor refuses it before any clone runs.
+        let eager = qwen35_eager_state_bytes(2, 1, 4096, 1024, 4096, 4).expect("no overflow");
+        assert!(
+            eager > MAX_QWEN35_EAGER_STATE_BYTES,
+            "eager {eager} must exceed the ceiling"
+        );
+        assert!(
+            std::panic::catch_unwind(|| Qwen35State::new(2, 4, 2, 1, 1, 4096, 1024, 4096, 4))
+                .is_err()
+        );
     }
 
     #[test]
@@ -571,17 +594,17 @@ pub struct Qwen35State {
     pub(crate) kv_cache: crate::gguf::OwnedQuantizedKVCache,
 }
 
-/// Bytes of f32 a [`Qwen35State`] of these dimensions reserves across all `num_layers`: the
-/// conv windows, the recurrent states, and the K and V rows up to `max_seq_len`. `None` only
-/// when the arithmetic overflows `usize`. There is deliberately no size cap: the KV cache
-/// reserves per layer with `Vec::with_capacity`, which the OS commits lazily, so a
-/// long-context state of a real model is valid (#8577).
-#[allow(clippy::too_many_arguments)]
-fn qwen35_state_bytes(
+/// Ceiling on the state [`Qwen35State::new`] commits up front: the conv windows and recurrent
+/// states of every layer. Their `vec![vec![0.0; n]; num_layers]` clones the inner vector, so
+/// the bytes are committed at construction, unlike the KV cache. 32 GiB is a chosen bound, not a
+/// measured one: a state that large cannot be held resident by one session, so it is refused
+/// before any allocation rather than discovered by the OS. Raise it only with a measured host.
+const MAX_QWEN35_EAGER_STATE_BYTES: usize = 32usize << 30;
+
+/// Bytes of f32 the eagerly committed conv and recurrent states take across all `num_layers`.
+/// `None` only when the arithmetic overflows `usize`.
+fn qwen35_eager_state_bytes(
     num_layers: usize,
-    max_seq_len: usize,
-    head_dim: usize,
-    num_kv_heads: usize,
     num_k_heads: usize,
     head_k_dim: usize,
     num_v_heads: usize,
@@ -596,15 +619,43 @@ fn qwen35_state_bytes(
     let ssm_elems = num_v_heads
         .checked_mul(head_value_dim)?
         .checked_mul(head_k_dim)?;
-    let kv_elems = num_kv_heads
-        .checked_mul(head_dim)?
-        .checked_mul(max_seq_len)?
-        .checked_mul(2)?;
     conv_elems
         .checked_add(ssm_elems)?
-        .checked_add(kv_elems)?
         .checked_mul(num_layers)?
         .checked_mul(4)
+}
+
+/// Total bytes of f32 a [`Qwen35State`] of these dimensions spans across all `num_layers`: the
+/// eager conv and recurrent states plus the K and V rows up to `max_seq_len`. The KV cache
+/// reserves its capacity with `Vec::with_capacity`, which is virtual and only committed as rows
+/// are written, so it is not capped; only the overflow of the total is refused (#8577).
+#[allow(clippy::too_many_arguments)]
+fn qwen35_state_bytes(
+    num_layers: usize,
+    max_seq_len: usize,
+    head_dim: usize,
+    num_kv_heads: usize,
+    num_k_heads: usize,
+    head_k_dim: usize,
+    num_v_heads: usize,
+    head_value_dim: usize,
+    conv_kernel: usize,
+) -> Option<usize> {
+    let eager = qwen35_eager_state_bytes(
+        num_layers,
+        num_k_heads,
+        head_k_dim,
+        num_v_heads,
+        head_value_dim,
+        conv_kernel,
+    )?;
+    let kv = num_kv_heads
+        .checked_mul(head_dim)?
+        .checked_mul(max_seq_len)?
+        .checked_mul(2)?
+        .checked_mul(num_layers)?
+        .checked_mul(4)?;
+    eager.checked_add(kv)
 }
 
 impl Qwen35State {
@@ -648,6 +699,20 @@ impl Qwen35State {
             )
             .is_some(),
             "qwen35 state: size overflow"
+        );
+        // Checked before the clones below commit anything: a refused state allocates nothing.
+        let eager = qwen35_eager_state_bytes(
+            num_layers,
+            num_k_heads,
+            head_k_dim,
+            num_v_heads,
+            head_value_dim,
+            conv_kernel,
+        );
+        assert!(
+            eager.is_some_and(|b| b <= MAX_QWEN35_EAGER_STATE_BYTES),
+            "qwen35 state: eager conv/SSM state over the {} GiB ceiling",
+            MAX_QWEN35_EAGER_STATE_BYTES >> 30
         );
         let n = usize::from(num_layers > 0);
         Self {
@@ -2794,13 +2859,15 @@ mod qwen35_ssm_meta_tests {
             ("qwen35.ssm.time_step_rank", U(4)),
         ];
         assert!(qwen35_ssm_meta_checked(&md(&g)).is_err());
-        // #8577: there is no byte cap, so a long-context or zero-layer state is valid (see
-        // forward_qwen35_state_bytes_*). These cases refuse only on a zero dim, an out-of-bounds
-        // SSM/conv dim, or usize overflow.
+        // #8577: a long-context KV reservation is valid (see forward_qwen35_state_bytes_*). These
+        // cases refuse on a zero dim, an out-of-bounds SSM/conv dim, usize overflow, or an eager
+        // conv/SSM state over MAX_QWEN35_EAGER_STATE_BYTES (the last: 2 layers x 1024 x 4096 x 4096
+        // f32 SSM states, about 137 GB committed by the clones).
         macro_rules! bs { ($($($x:expr),+;)*) => { $(assert!(std::panic::catch_unwind(|| super::Qwen35State::new($($x),*)).is_err());)* }; }
         bs!(
             1, 4, 2, 1, 1, 0, 1, 2, 4; 1, 4, 2, 1, 3, 2, 4, 2, 4; 1, 4, 2, 1, 1, 2, 0, 2, 4;
             1, 4, 2, 1, 1, 2, 1, 2, 65; usize::MAX, 4, 2, 1, 1, 2, 1, 2, 4;
+            2, 4, 2, 1, 1, 4096, 1024, 4096, 4;
         );
     }
 
