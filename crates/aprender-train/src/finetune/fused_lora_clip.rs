@@ -34,13 +34,11 @@ pub(crate) fn init_lora_fused_clip(
     ws: &CudaLoraGradWorkspace,
     ctx: &std::sync::Arc<CudaContext>,
 ) -> Option<FusedClipState> {
-    let sizes: [u32; 6] = [
+    let sizes: [u32; 4] = [
         ws.grad_lora_a_q.len() as u32,
         ws.grad_lora_b_q.len() as u32,
         ws.grad_lora_a_v.len() as u32,
         ws.grad_lora_b_v.len() as u32,
-        ws.grad_input_norm.len() as u32,
-        ws.grad_post_attn_norm.len() as u32,
     ];
 
     let mut offsets = [0u32; 9]; // FusedClipState uses [9] — pad unused
@@ -76,15 +74,9 @@ pub(crate) fn clip_lora_gradients_fused(
     state: &FusedClipState,
     stream: &CudaStream,
 ) {
-    // Phase 1: Launch all 6 squared-sum reductions (async, no sync).
-    let bufs: [&GpuBuffer<f32>; 6] = [
-        &ws.grad_lora_a_q,
-        &ws.grad_lora_b_q,
-        &ws.grad_lora_a_v,
-        &ws.grad_lora_b_v,
-        &ws.grad_input_norm,
-        &ws.grad_post_attn_norm,
-    ];
+    // Phase 1: Launch all 4 trainable LoRA squared-sum reductions (async, no sync).
+    let bufs: [&GpuBuffer<f32>; 4] =
+        [&ws.grad_lora_a_q, &ws.grad_lora_b_q, &ws.grad_lora_a_v, &ws.grad_lora_b_v];
 
     for (i, buf) in bufs.iter().enumerate() {
         let n = buf.len() as u32;
@@ -106,13 +98,11 @@ pub(crate) fn clip_lora_gradients_fused(
 
     // Phase 3: Apply clip scale from GPU memory (no D2H).
     let scale_ptr = state.scale_buf.as_ptr();
-    let bufs_mut: [&mut GpuBuffer<f32>; 6] = [
+    let bufs_mut: [&mut GpuBuffer<f32>; 4] = [
         &mut ws.grad_lora_a_q,
         &mut ws.grad_lora_b_q,
         &mut ws.grad_lora_a_v,
         &mut ws.grad_lora_b_v,
-        &mut ws.grad_input_norm,
-        &mut ws.grad_post_attn_norm,
     ];
     for buf in bufs_mut {
         let n = buf.len() as u32;
