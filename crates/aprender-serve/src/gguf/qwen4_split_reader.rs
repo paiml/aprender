@@ -287,6 +287,15 @@ pub fn open_qwen4_a3b(shard_paths: &[impl AsRef<Path>], ctx: usize) -> Result<Qw
     check_framing(&models)?;
     let mut tensors = index_tensors(&lens, &models)?;
     let plan = plan_qwen4exp_split_load(&models, &lens)?;
+    for planned in plan.loaded.iter().chain(&plan.skipped_mtp) {
+        let indexed = tensors.get(&planned.name).ok_or_else(|| {
+            refuse(format!(
+                "tensor {} is in the load plan but not the index",
+                planned.name
+            ))
+        })?;
+        agree_byte_len(&planned.name, indexed.byte_len, planned.bytes)?;
+    }
     let merged = merged_header(&models)?;
     verify_qwen4_a3b_gguf(&merged, u64::try_from(ctx).unwrap_or(u64::MAX))?;
     for skipped in &plan.skipped_mtp {
@@ -297,6 +306,17 @@ pub fn open_qwen4_a3b(shard_paths: &[impl AsRef<Path>], ctx: usize) -> Result<Qw
         shard_file_lens: lens,
         tensors,
     })
+}
+
+/// Refuses a tensor whose byte length from the header index differs from the load plan's, so
+/// a later edit to either sizing function cannot diverge silently.
+fn agree_byte_len(name: &str, indexed: u64, planned: u64) -> Result<()> {
+    if indexed == planned {
+        return Ok(());
+    }
+    Err(refuse(format!(
+        "tensor {name} is {indexed} bytes by its header and {planned} bytes by the load plan"
+    )))
 }
 
 /// Shard 0's header with the tensors of every shard, for the whole-model header gate.
@@ -432,25 +452,34 @@ fn read_prefix(file: &mut File, path: &Path, len: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// A metadata value as an unsigned integer, for the `split.*` keys.
-fn metadata_u64(v: &GGUFValue) -> Option<u64> {
-    match v {
-        GGUFValue::UInt8(x) => Some(u64::from(*x)),
-        GGUFValue::UInt16(x) => Some(u64::from(*x)),
-        GGUFValue::UInt32(x) => Some(u64::from(*x)),
-        GGUFValue::UInt64(x) => Some(*x),
-        GGUFValue::Int32(x) => u64::try_from(*x).ok(),
-        GGUFValue::Int64(x) => u64::try_from(*x).ok(),
-        _ => None,
-    }
+/// The one integer-metadata accessor: a header value as an unsigned integer, for every integer
+/// width a GGUF header can carry. A negative signed value is refused by name; a value that is
+/// not an integer is refused as not an unsigned integer. `key` names the value in both.
+pub(crate) fn metadata_u64(key: &str, v: &GGUFValue) -> Result<u64> {
+    let signed = match v {
+        GGUFValue::UInt8(x) => return Ok(u64::from(*x)),
+        GGUFValue::UInt16(x) => return Ok(u64::from(*x)),
+        GGUFValue::UInt32(x) => return Ok(u64::from(*x)),
+        GGUFValue::UInt64(x) => return Ok(*x),
+        GGUFValue::Int8(x) => i64::from(*x),
+        GGUFValue::Int16(x) => i64::from(*x),
+        GGUFValue::Int32(x) => i64::from(*x),
+        GGUFValue::Int64(x) => *x,
+        _ => {
+            return Err(refuse(format!(
+                "{key} is present but is not an unsigned integer"
+            )))
+        },
+    };
+    u64::try_from(signed).map_err(|_| refuse(format!("{key} is negative ({signed})")))
 }
 
 fn split_u64(model: &GGUFModel, key: &str) -> Result<u64> {
-    model
+    let v = model
         .metadata
         .get(key)
-        .and_then(metadata_u64)
-        .ok_or_else(|| refuse(format!("shard is missing split key {key}")))
+        .ok_or_else(|| refuse(format!("shard is missing split key {key}")))?;
+    metadata_u64(key, v)
 }
 
 /// Check one shard's split keys and register its tensor names into `seen`.
@@ -552,8 +581,7 @@ fn tensor_alignment(model: &GGUFModel) -> Result<u64> {
     let Some(value) = model.metadata.get("general.alignment") else {
         return Ok(GGUF_DEFAULT_ALIGNMENT);
     };
-    let alignment = metadata_u64(value)
-        .ok_or_else(|| refuse("general.alignment is present but is not an unsigned integer"))?;
+    let alignment = metadata_u64("general.alignment", value)?;
     if !alignment.is_power_of_two() {
         return Err(refuse(format!(
             "general.alignment {alignment} is not a power of two"
@@ -1240,6 +1268,19 @@ mod tests {
             .metadata
             .insert("general.alignment".to_string(), GGUFValue::UInt32(64));
         assert_eq!(tensor_alignment(&model).expect("64"), 64);
+        model
+            .metadata
+            .insert("general.alignment".to_string(), GGUFValue::Int16(64));
+        assert_eq!(tensor_alignment(&model).expect("a signed 16-bit 64"), 64);
+        model
+            .metadata
+            .insert("general.alignment".to_string(), GGUFValue::Int8(-32));
+        let err = tensor_alignment(&model).expect_err("a negative alignment is refused");
+        assert!(
+            err.to_string()
+                .contains("general.alignment is negative (-32)"),
+            "{err}"
+        );
         for bad in [GGUFValue::UInt32(0), GGUFValue::UInt32(48)] {
             model.metadata.insert("general.alignment".to_string(), bad);
             let err = tensor_alignment(&model).expect_err("not a power of two");
@@ -1255,6 +1296,73 @@ mod tests {
                 .contains("general.alignment is present but is not an unsigned integer"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn metadata_u64_reads_every_integer_width_and_refuses_negatives_by_name() {
+        let widths = [
+            GGUFValue::UInt8(2),
+            GGUFValue::UInt16(2),
+            GGUFValue::UInt32(2),
+            GGUFValue::UInt64(2),
+            GGUFValue::Int8(2),
+            GGUFValue::Int16(2),
+            GGUFValue::Int32(2),
+            GGUFValue::Int64(2),
+        ];
+        for v in &widths {
+            assert_eq!(metadata_u64("split.count", v).expect("2"), 2);
+        }
+        for v in [
+            GGUFValue::Int8(-1),
+            GGUFValue::Int16(-1),
+            GGUFValue::Int32(-1),
+            GGUFValue::Int64(-1),
+        ] {
+            let err = metadata_u64("split.count", &v).expect_err("negative refused");
+            assert!(
+                err.to_string().contains("split.count is negative (-1)"),
+                "{err}"
+            );
+        }
+        let err = metadata_u64("split.count", &GGUFValue::String("2".to_string()))
+            .expect_err("a string is not an integer");
+        assert!(
+            err.to_string()
+                .contains("split.count is present but is not an unsigned integer"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn agree_byte_len_refuses_a_disagreement_by_name() {
+        agree_byte_len("t.f32", 16, 16).expect("equal lengths agree");
+        let err = agree_byte_len("t.f32", 16, 17).expect_err("different lengths refused");
+        assert!(err.to_string().contains("tensor t.f32"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("16 bytes by its header and 17 bytes"),
+            "{err}"
+        );
+    }
+
+    /// The index's byte length (`tensor_byte_len`) and the load plan's (`byte_size`) agree for
+    /// every ggml type and for 1-D and 2-D shapes whose `ne0` is a whole number of blocks.
+    #[test]
+    fn indexed_and_planned_byte_len_agree_for_every_ggml_type() {
+        for t in ggml_type_table::GGML_TYPES {
+            let block = u64::try_from(t.blck_size).expect("block size fits");
+            for k in [1u64, 2, 7] {
+                let ne0 = k * block;
+                for dims in [vec![ne0], vec![3, ne0]] {
+                    let indexed = tensor_byte_len(t.id, &dims).expect("whole blocks");
+                    let planned =
+                        u64::try_from(ggml_type_table::byte_size(t.id, &dims).expect("sized"))
+                            .expect("fits");
+                    assert_eq!(indexed, planned, "{} dims {dims:?}", t.name);
+                }
+            }
+        }
     }
 
     #[test]
