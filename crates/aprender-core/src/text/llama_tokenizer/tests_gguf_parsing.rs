@@ -419,3 +419,37 @@ fn test_gguf_string_metadata_skip() {
     let result = LlamaTokenizer::from_gguf_bytes(&data);
     assert!(result.is_ok());
 }
+
+/// GGUF header with one metadata entry whose key length is `key_len`, followed by `tail`.
+fn gguf_with_key_len(key_len: u64, tail: &[u8]) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(b"GGUF");
+    data.extend_from_slice(&3u32.to_le_bytes()); // version
+    data.extend_from_slice(&0u64.to_le_bytes()); // tensor_count
+    data.extend_from_slice(&1u64.to_le_bytes()); // metadata_count
+    data.extend_from_slice(&key_len.to_le_bytes());
+    data.extend_from_slice(tail);
+    data
+}
+
+#[test]
+fn gguf_key_len_near_u64_max_is_refused_by_name() {
+    // key_len = u64::MAX: `offset + key_len` used to overflow (panic in debug, wrap in release).
+    let data = gguf_with_key_len(u64::MAX, b"tokenizer.ggml.tokens");
+    let err = LlamaTokenizer::from_gguf_bytes(&data)
+        .expect_err("a key length past the input must be refused");
+    let text = format!("{err:?}");
+    assert!(text.contains("key length"), "refusal must name the key length: {text}");
+}
+
+#[test]
+fn gguf_string_value_len_near_u64_max_is_refused() {
+    // tokenizer.ggml.model (type 8) with string length u64::MAX: `new_offset + str_len` overflowed.
+    let key = b"tokenizer.ggml.model";
+    let mut data = gguf_with_key_len(key.len() as u64, key);
+    data.extend_from_slice(&8u32.to_le_bytes()); // string type
+    data.extend_from_slice(&u64::MAX.to_le_bytes()); // string length
+    data.extend_from_slice(b"gpt2");
+    let result = LlamaTokenizer::from_gguf_bytes(&data);
+    assert!(result.is_err(), "a string length past the input must not load a tokenizer");
+}
