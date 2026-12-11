@@ -169,6 +169,23 @@ fn tiny() -> Fx {
     Fx::new(config(4, [2, 4, 3, 2, 3], [2, 1, 6, 4]), 1.0)
 }
 
+#[test]
+fn layer_step_refuses_non_finite_streams_before_state_changes() {
+    let fx = tiny();
+    let w = fx.weights(true);
+    let mut st = LayerState::cold(&fx.cfg, &w.mixer);
+    let before = format!("{st:?}");
+    let mut x = fx.inputs()[0].clone();
+    x[0] = f32::NAN;
+    let err = layer_step(&fx.cfg, &w, &mut st, &x).expect_err("NaN stream must be refused");
+    assert!(err.contains("non-finite"), "{err}");
+    assert_eq!(
+        format!("{st:?}"),
+        before,
+        "state changed on a refused input"
+    );
+}
+
 // ---- f64 reading of qwen4exp.cpp -------------------------------------------
 
 fn sig(x: f64) -> f64 {

@@ -31,6 +31,14 @@ pub(crate) fn ensure(name: &str, got: usize, want: usize) -> OpResult<()> {
     }
 }
 
+/// Refuses NaN or infinity: a non-finite value would otherwise sort first in `top_k`.
+pub(crate) fn ensure_finite(name: &str, xs: &[f32]) -> OpResult<()> {
+    match xs.iter().position(|v| !v.is_finite()) {
+        None => Ok(()),
+        Some(i) => Err(format!("{name}: non-finite value at index {i}")),
+    }
+}
+
 /// `y[r] = sum_c w[r*cols + c] * x[c]` (torch Linear, weight `[out, in]`, no bias).
 pub(crate) fn linear(w: &[f32], rows: usize, cols: usize, x: &[f32]) -> Vec<f32> {
     w.chunks_exact(cols)
@@ -88,11 +96,17 @@ fn validate_indexer(
         positive(n, v)?;
     }
     ensure("hidden", hidden.len() % s.hidden, 0)?;
+    ensure_finite("hidden", hidden)?;
     let seq = hidden.len() / s.hidden;
     positive("seq", seq)?;
     ensure("visible", visible.len(), seq * seq)?;
     ensure("cos", cos.len() % seq, 0)?;
     ensure("sin", sin.len(), cos.len())?;
+    // cos/sin are never scored: with ratio >= 2 a NaN here would be cached or attended over
+    // unchecked. Every public entry (indexer_select, indexed_attention, indexed_attention_step)
+    // goes through this function, so this is the single choke point.
+    ensure_finite("cos", cos)?;
+    ensure_finite("sin", sin)?;
     let rot = cos.len() / seq;
     positive("rotary_dim", rot)?;
     ensure("rotary_dim parity", rot % 2, 0)?;
@@ -222,11 +236,12 @@ fn select_row(
     keys: &[f32],
     visible: &[bool],
     cs: (&[f32], &[f32]),
-) -> Vec<bool> {
+) -> OpResult<Vec<bool>> {
     let vis: Vec<usize> = (0..visible.len()).filter(|&i| visible[i]).collect();
     let nb = vis.len() / s.ratio;
     let (full, tail) = vis.split_at(nb * s.ratio);
     let scores = block_scores(p, s, q, keys, full, cs);
+    ensure_finite("pooled block scores", &scores)?;
     let mut row = vec![false; visible.len()];
     for b in top_k(&scores, (s.budget / s.ratio).min(nb)) {
         full[b * s.ratio..(b + 1) * s.ratio]
@@ -236,7 +251,7 @@ fn select_row(
     for &t in tail {
         row[t] = true;
     }
-    row
+    Ok(row)
 }
 
 /// Lightning indexer for one sequence of `seq` tokens (queries == keys).
@@ -263,7 +278,7 @@ pub fn indexer_select(
             &k,
             &visible[t * seq..(t + 1) * seq],
             (cos, sin),
-        ));
+        )?);
     }
     Ok(mask)
 }
@@ -503,19 +518,31 @@ pub fn indexed_attention_step(
     ensure("cache v", cache.v.len(), kv)?;
     let (q_idx, k_idx) = indexer_qk(&p.indexer, &a.indexer, hidden, cos, sin);
     let pr = project_qkv(p, a, hidden, cos, sin);
+    let (n_idx, n_rot, n_kv) = (cache.index_k.len(), cache.cos.len(), cache.k.len());
     cache.index_k.extend(k_idx);
     cache.cos.extend_from_slice(cos);
     cache.sin.extend_from_slice(sin);
     cache.k.extend_from_slice(&pr.k);
     cache.v.extend_from_slice(&pr.v);
-    let sel = select_row(
+    let sel = match select_row(
         &p.indexer,
         &a.indexer,
         &q_idx,
         &cache.index_k,
         visible,
         (&cache.cos, &cache.sin),
-    );
+    ) {
+        Ok(sel) => sel,
+        Err(e) => {
+            // Refused (non-finite pooled score): leave the cache as it was before this call.
+            cache.index_k.truncate(n_idx);
+            cache.cos.truncate(n_rot);
+            cache.sin.truncate(n_rot);
+            cache.k.truncate(n_kv);
+            cache.v.truncate(n_kv);
+            return Err(e);
+        },
+    };
     let allowed: Vec<bool> = sel.iter().zip(visible).map(|(s, v)| *s && *v).collect();
     let mut o: Vec<f32> = (0..a.n_heads)
         .flat_map(|hd| attend_head(a, &pr.q, (&cache.k, &cache.v), hd, &allowed))
@@ -729,5 +756,77 @@ mod step_cache_tests {
             indexed_attention_step(&params(&w), &a, &mut cache, &hidden, &cos, &sin, &[true; 2])
                 .expect_err("sin/cos mismatch must be refused");
         assert!(err.contains("cache sin"), "{err}");
+    }
+
+    #[test]
+    fn qwen4_exp_attn_step_refuses_non_finite_hidden() {
+        let (hidden, cos, sin) = (vec![f32::NAN; 8], vec![1.0_f32; 2], vec![0.0_f32; 2]);
+        let a = shape(1, 4);
+        let w = weights(&a);
+        let mut cache = AttnCache::new();
+        let before = format!("{cache:?}");
+        let err = indexed_attention_step(&params(&w), &a, &mut cache, &hidden, &cos, &sin, &[true])
+            .expect_err("NaN input must be refused, not attended over");
+        assert!(err.contains("non-finite"), "{err}");
+        assert_eq!(format!("{cache:?}"), before, "cache mutated on refusal");
+    }
+
+    #[test]
+    fn qwen4_exp_attn_step_refuses_non_finite_rotary_before_caching_at_ratio_two() {
+        // With ratio 2 the current token sits in the never-scored tail, so a NaN rotary
+        // value used to be cached and attended over. Each case must refuse with the cache
+        // byte-identical to before the call.
+        let hidden = vec![0.1_f32; 8];
+        let mut a = shape(1, 4);
+        a.indexer.ratio = 2;
+        let w = weights(&a);
+        let cases = [
+            ("cos", vec![f32::NAN; 2], vec![0.0_f32; 2]),
+            ("sin", vec![1.0_f32; 2], vec![f32::NAN; 2]),
+        ];
+        for (name, cos, sin) in cases {
+            let mut cache = AttnCache::new();
+            let before = format!("{cache:?}");
+            let err =
+                indexed_attention_step(&params(&w), &a, &mut cache, &hidden, &cos, &sin, &[true])
+                    .expect_err("non-finite rotary input must be refused");
+            assert!(err.contains("non-finite"), "{name}: {err}");
+            assert_eq!(
+                format!("{cache:?}"),
+                before,
+                "{name}: cache mutated on refusal"
+            );
+        }
+    }
+
+    #[test]
+    fn qwen4_exp_attn_step_refuses_non_finite_hidden_at_ratio_two_leaving_cache_unchanged() {
+        let (hidden, cos, sin) = (vec![f32::NAN; 8], vec![1.0_f32; 2], vec![0.0_f32; 2]);
+        let mut a = shape(1, 4);
+        a.indexer.ratio = 2;
+        let w = weights(&a);
+        let mut cache = AttnCache::new();
+        let before = format!("{cache:?}");
+        let err = indexed_attention_step(&params(&w), &a, &mut cache, &hidden, &cos, &sin, &[true])
+            .expect_err("NaN hidden must be refused at ratio 2");
+        assert!(err.contains("non-finite"), "{err}");
+        assert_eq!(format!("{cache:?}"), before, "cache mutated on refusal");
+    }
+
+    #[test]
+    fn qwen4_exp_attn_indexed_attention_refuses_non_finite_cos_at_ratio_two() {
+        // Public batch entry: validate_indexer must finite-check cos, not only the step path.
+        let (hidden, cos, sin) = (vec![0.1_f32; 8], vec![f32::NAN; 2], vec![0.0_f32; 2]);
+        let mut a = shape(1, 4);
+        a.indexer.ratio = 2;
+        let w = weights(&a);
+        let err = indexed_attention(&params(&w), &a, &hidden, &cos, &sin, &[true])
+            .expect_err("NaN cos must be refused by indexed_attention at ratio 2");
+        assert!(err.contains("cos"), "{err}");
+        assert!(err.contains("non-finite"), "{err}");
+        let p = params(&w);
+        let err = indexer_select(&p.indexer, &a.indexer, &hidden, &cos, &sin, &[true])
+            .expect_err("NaN cos must be refused by indexer_select at ratio 2");
+        assert!(err.contains("non-finite"), "{err}");
     }
 }
