@@ -64,7 +64,7 @@ impl HcOutputMergeKernel {
     /// Launch grid: one CTA per token.
     #[must_use]
     pub const fn grid(&self) -> (u32, u32, u32) {
-        (self.seq_len, 1, 1)
+        (if self.seq_len == 0 { 1 } else { self.seq_len }, 1, 1)
     }
 
     /// Launch block: one warp.
@@ -258,6 +258,12 @@ mod ptx_tests {
     #[should_panic(expected = "hidden_dim >= 1")]
     fn qwen4_hc_output_merge_rejects_zero_hidden_dim() {
         let _ = HcOutputMergeKernel::new(4, 0, 8);
+    }
+
+    #[test]
+    fn qwen4_hc_output_merge_zero_seq_len_grid_is_nonzero() {
+        let g = HcOutputMergeKernel::new(4, 2048, 0).grid();
+        assert!(g.0 >= 1 && g.1 >= 1 && g.2 >= 1, "zero grid: {g:?}");
     }
 }
 

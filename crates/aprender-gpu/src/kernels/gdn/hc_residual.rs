@@ -18,9 +18,16 @@ use crate::kernels::Kernel;
 use crate::ptx::builder::{KernelBuilder, PtxArithmetic, PtxComparison, PtxControl};
 use crate::ptx::{PtxKernel, PtxReg, PtxType, VirtualReg};
 
+/// Validate compile-time HC dimensions shared by all three kernels.
+const fn validate_hc_dims(num_streams: u32, hidden_dim: u32) {
+    assert!(num_streams >= 1, "num_streams must be >= 1");
+    assert!(hidden_dim >= 1, "hidden_dim must be >= 1");
+}
+
 /// Launch grid shared by the three kernels: one thread per hidden element.
 const fn hc_grid(hidden_dim: u32) -> (u32, u32, u32) {
-    (hidden_dim.div_ceil(ELEMENTWISE_BLOCK), 1, 1)
+    let gx = hidden_dim.div_ceil(ELEMENTWISE_BLOCK);
+    (if gx == 0 { 1 } else { gx }, 1, 1)
 }
 
 /// Launch block shared by the three kernels.
@@ -85,8 +92,12 @@ pub struct HcExpandInputKernel {
 
 impl HcExpandInputKernel {
     /// Create the kernel.
+    ///
+    /// # Panics
+    /// Panics when `num_streams` or `hidden_dim` is zero.
     #[must_use]
     pub const fn new(num_streams: u32, hidden_dim: u32) -> Self {
+        validate_hc_dims(num_streams, hidden_dim);
         Self {
             num_streams,
             hidden_dim,
@@ -152,8 +163,12 @@ pub struct HcPreMixKernel {
 
 impl HcPreMixKernel {
     /// Create the kernel.
+    ///
+    /// # Panics
+    /// Panics when `num_streams` or `hidden_dim` is zero.
     #[must_use]
     pub const fn new(num_streams: u32, hidden_dim: u32) -> Self {
+        validate_hc_dims(num_streams, hidden_dim);
         Self {
             num_streams,
             hidden_dim,
@@ -241,8 +256,12 @@ pub struct HcPostInjectKernel {
 
 impl HcPostInjectKernel {
     /// Create the kernel.
+    ///
+    /// # Panics
+    /// Panics when `num_streams` or `hidden_dim` is zero.
     #[must_use]
     pub const fn new(num_streams: u32, hidden_dim: u32) -> Self {
+        validate_hc_dims(num_streams, hidden_dim);
         Self {
             num_streams,
             hidden_dim,
@@ -394,6 +413,16 @@ mod ptx_tests {
         // 2049 elements need a ninth block; the guard in each kernel masks the tail.
         assert_eq!(HcExpandInputKernel::new(S, 2049).grid(), (9, 1, 1));
         assert_eq!(HcPreMixKernel::new(S, 1).grid(), (1, 1, 1));
+    }
+
+    #[test]
+    fn qwen4_hc_zero_grid_clamped_and_zero_dims_rejected() {
+        assert_eq!(hc_grid(0), (1, 1, 1));
+        for (s, d) in [(0, D), (S, 0)] {
+            assert!(std::panic::catch_unwind(|| HcExpandInputKernel::new(s, d)).is_err());
+            assert!(std::panic::catch_unwind(|| HcPreMixKernel::new(s, d)).is_err());
+            assert!(std::panic::catch_unwind(|| HcPostInjectKernel::new(s, d)).is_err());
+        }
     }
 }
 

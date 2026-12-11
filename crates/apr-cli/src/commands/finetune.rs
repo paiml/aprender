@@ -505,6 +505,37 @@ pub(crate) fn build_instruct_trainer(
     .map_err(|e| CliError::ValidationFailed(format!("Failed to create trainer: {e}")))
 }
 
+/// Resolve the run output directory from `-o` / `--output`: file targets resolve to their
+/// parent (`.` when bare), while directory targets (including versioned names like `v0.76.1`)
+/// resolve to themselves so checkpoints/receipts stay under `-o`.
+pub(crate) fn resolve_output_dir(output_path: &Path) -> PathBuf {
+    let raw = output_path.to_string_lossy();
+    let trailing = raw.ends_with('/') || raw.ends_with(std::path::MAIN_SEPARATOR);
+    let known = ["apr", "safetensors", "gguf", "bin", "pt", "pth"];
+    let ext = output_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| known.iter().any(|k| e.eq_ignore_ascii_case(k)));
+    if !output_path.is_dir() && !trailing && (output_path.is_file() || ext) {
+        output_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    } else {
+        output_path.to_path_buf()
+    }
+}
+
+/// Resolve the trainer checkpoint directory for `-o` / `--output`.
+pub(crate) fn resolve_checkpoint_dir(output_path: &Path) -> PathBuf {
+    let dir = resolve_output_dir(output_path);
+    if dir == Path::new(".") {
+        PathBuf::from("checkpoints")
+    } else {
+        dir.join("checkpoints")
+    }
+}
+
 /// The trainer configuration of an instruct run (PMAT-7239). The seed is the
 /// recipe's while a recipe run is in flight on this thread, else 42.
 #[cfg(feature = "training")]
@@ -518,10 +549,7 @@ pub(crate) fn instruct_training_config(
         val_split: if corpus_len < 20 { 0.1 } else { 0.2 },
         save_every: 1,
         early_stopping_patience: 5,
-        checkpoint_dir: output_path
-            .parent()
-            .unwrap_or(Path::new("."))
-            .join("checkpoints"),
+        checkpoint_dir: resolve_checkpoint_dir(output_path),
         seed: super::finetune_recipe_run::run_seed(),
         log_interval: 1,
         warmup_fraction: super::train_recipe_lora::warmup_fraction(),
@@ -619,10 +647,7 @@ fn report_checkpoint_output(output_path: &Path, json_output: bool) {
     // For now, touch the output file to indicate training completed.
     // Full APR export requires reading trained LoRA weights from the pipeline
     // and writing them via AprWriter — this is Phase 3 of §26.
-    let checkpoint_dir = output_path
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join("checkpoints");
+    let checkpoint_dir = resolve_checkpoint_dir(output_path);
     if !json_output {
         output::pipeline_stage("Saving", output::StageStatus::Done);
         println!("  Checkpoints: {}", checkpoint_dir.display());
@@ -1004,10 +1029,16 @@ fn export_wgpu_adapter(
     output_path: &Path,
     lora_alpha: f32,
 ) {
-    if let Err(e) = pipeline.export_adapter(output_path, lora_alpha) {
+    let export_target = if resolve_output_dir(output_path) == output_path {
+        let _ = std::fs::create_dir_all(output_path);
+        output_path.join("adapter.safetensors")
+    } else {
+        output_path.to_path_buf()
+    };
+    if let Err(e) = pipeline.export_adapter(&export_target, lora_alpha) {
         eprintln!("[wgpu] WARNING: adapter export failed: {e}");
     } else {
-        eprintln!("[wgpu] Adapter saved to {}", output_path.display());
+        eprintln!("[wgpu] Adapter saved to {}", export_target.display());
     }
 }
 

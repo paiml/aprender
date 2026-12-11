@@ -67,7 +67,8 @@ impl Qwen4MoeRouterKernel {
     /// Launch grid.
     #[must_use]
     pub const fn grid(&self) -> (u32, u32, u32) {
-        (self.seq_len.div_ceil(ROUTER_BLOCK), 1, 1)
+        let gx = self.seq_len.div_ceil(ROUTER_BLOCK);
+        (if gx == 0 { 1 } else { gx }, 1, 1)
     }
 
     /// Launch block.
@@ -173,7 +174,7 @@ fn emit_shexp_gate(
 fn emit_softmax_stats(ctx: &mut KernelBuilder<'_>, t: VirtualReg, num_experts: u32) -> RowRegs {
     let logits_ptr = ctx.load_param_u64("logits_ptr");
     let n_imm = ctx.mov_u32_imm(num_experts);
-    let row_base = ctx.mul_u32_reg(t, n_imm);
+    let row_base = ctx.mul_wide_u32_reg(t, n_imm);
     let n = n_imm;
 
     let max_logit = ctx.mov_f32_imm(f32::MIN);
@@ -252,10 +253,11 @@ fn emit_store(
     // NaN for a non-finite row turns every weight of that row into NaN.
     ctx.add_f32_inplace(w_sum, finite_acc);
 
-    let row = ctx.mul_u32(t, top_k);
+    let row = ctx.mul_wide_u32(t, top_k);
     for (k, (&expert, &prob)) in picked.iter().zip(probs).enumerate() {
-        let idx = ctx.add_u32(row, k as u32);
-        let off = ctx.mul_wide_u32(idx, 4);
+        let k64 = ctx.mov_u64_imm(k as u64);
+        let idx = ctx.add_u64(row, k64);
+        let off = ctx.mul_u64(idx, 4);
         let id_addr = ctx.add_u64(out.top_ids, off);
         ctx.st_global_u32(id_addr, expert);
         let weight = ctx.div_f32(prob, w_sum);
@@ -271,8 +273,9 @@ fn load_logit(
     row_base: VirtualReg,
     e: VirtualReg,
 ) -> VirtualReg {
-    let idx = ctx.add_u32_reg(row_base, e);
-    let off = ctx.mul_wide_u32(idx, 4);
+    let e64 = ctx.cvt_u64_u32(e);
+    let idx = ctx.add_u64(row_base, e64);
+    let off = ctx.mul_u64(idx, 4);
     let addr = ctx.add_u64(logits_ptr, off);
     ctx.ld_global_f32(addr)
 }
@@ -357,6 +360,21 @@ mod ptx_tests {
     #[should_panic(expected = "top_k must not exceed num_experts")]
     fn qwen4_moe_router_rejects_top_k_above_num_experts() {
         let _ = Qwen4MoeRouterKernel::new(4, 5, 6);
+    }
+
+    #[test]
+    fn qwen4_moe_router_zero_seq_len_grid_is_nonzero() {
+        let g = Qwen4MoeRouterKernel::new(256, 8, 0).grid();
+        assert!(g.0 >= 1 && g.1 >= 1 && g.2 >= 1, "zero grid: {g:?}");
+    }
+
+    #[test]
+    fn qwen4_moe_router_ptx_widens_logit_and_output_indices() {
+        let ptx = Qwen4MoeRouterKernel::new(256, 8, 64).emit_ptx();
+        assert!(!ptx.contains("mul.lo.u32"), "{ptx}");
+        assert!(ptx.contains("mul.wide.u32"), "{ptx}");
+        assert!(ptx.contains("cvt.u64.u32"), "{ptx}");
+        assert!(ptx.contains("mul.lo.u64"), "{ptx}");
     }
 }
 

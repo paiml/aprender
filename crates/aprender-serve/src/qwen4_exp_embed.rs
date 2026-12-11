@@ -12,6 +12,8 @@ const SPLITMIX_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 const SPLITMIX_M1: u64 = 0xBF58_476D_1CE4_E5B9;
 const SPLITMIX_M2: u64 = 0x94D0_49BB_1331_11EB;
 const PRIME_1: u64 = 10007;
+/// Largest prime index `head_tables` walks to (`ple_layer_index * heads + heads`).
+const MAX_PRIME_INDEX: usize = 1024;
 /// Largest conv history in f32 values (`(kernel - 1) * ngram_size * C * H`) (#8502).
 const MAX_CONV_HISTORY: usize = 1 << 26;
 
@@ -151,13 +153,18 @@ impl NgramConfig {
             return bad("embed_dim", "must be divisible by the n-gram head count");
         }
         // Largest prime index `head_tables` reaches: ple_layer_index * heads + heads.
-        self.ple_layer_index
+        let top = self
+            .ple_layer_index
             .checked_mul(heads)
             .and_then(|p| p.checked_add(heads))
             .ok_or(NgramError::Config {
                 field: "ple_layer_index",
                 reason: "overflows the n-gram prime index",
             })?;
+        // Capped: 30000 over base 2^32 took ~53 s per call (#8514).
+        if top > MAX_PRIME_INDEX {
+            return bad("ple_layer_index", "prime index must be <= 1024");
+        }
         Ok(())
     }
 }
@@ -235,18 +242,21 @@ fn nth_prime_after(start: u64, count: usize) -> Option<u64> {
 pub fn head_tables(cfg: &NgramConfig) -> Result<Vec<(u64, u64)>, NgramError> {
     cfg.validate()?;
     let heads = cfg.head_count()?;
+    let prime_err = || NgramError::Config {
+        field: "ngram_vocab_size_base",
+        reason: "overflows the n-gram prime search",
+    };
+    // One walk (#8514): head h is the prime after head h-1, so the search is
+    // linear in the head count instead of re-walking from the base per head.
+    let mut p = nth_prime_after(cfg.ngram_vocab_size_base - 1, cfg.ple_layer_index * heads)
+        .ok_or_else(prime_err)?;
     let mut off: u64 = 0;
     (0..heads)
-        .map(|h| -> Result<(u64, u64), NgramError> {
-            let g = cfg.ple_layer_index * heads + h + 1;
-            let size =
-                nth_prime_after(cfg.ngram_vocab_size_base - 1, g).ok_or(NgramError::Config {
-                    field: "ngram_vocab_size_base",
-                    reason: "overflows the n-gram prime search",
-                })?;
-            let pair = (size, off);
+        .map(|_| -> Result<(u64, u64), NgramError> {
+            p = nth_prime_after(p, 1).ok_or_else(prime_err)?;
+            let pair = (p, off);
             off = off
-                .checked_add(size)
+                .checked_add(p)
                 .filter(|&s| i64::try_from(s).is_ok())
                 .ok_or(NgramError::Config {
                     field: "ngram_vocab_size_base",
@@ -988,6 +998,37 @@ mod tests {
     }
 
     #[test]
+    fn ple_prime_bound_at_1024_is_accepted() {
+        // top = 63 * 16 + 16 = 1024 is the last index the bound allows (#8514).
+        let c = NgramConfig {
+            heads_per_ngram: 16,
+            embed_dim: 16,
+            ple_layer_index: 63,
+            ..cfg(2, 16, 16)
+        };
+        assert_eq!(c.validate(), Ok(()));
+        assert!(head_tables(&c).is_ok());
+    }
+
+    #[test]
+    fn ple_prime_bound_at_1025_is_refused_by_name() {
+        // top = 204 * 5 + 5 = 1025 is one past the bound (#8514).
+        let c = NgramConfig {
+            heads_per_ngram: 5,
+            embed_dim: 5,
+            ple_layer_index: 204,
+            ..cfg(2, 5, 5)
+        };
+        assert_eq!(
+            c.validate(),
+            Err(NgramError::Config {
+                field: "ple_layer_index",
+                reason: "prime index must be <= 1024",
+            })
+        );
+    }
+
+    #[test]
     fn overflowing_ple_layer_index_is_refused_not_wrapped() {
         // g = usize::MAX * 1 + 0 + 1 overflows: must be refused by name.
         let c = NgramConfig {
@@ -1094,6 +1135,58 @@ mod tests {
     }
 
     #[test]
+    fn ple_layer_index_past_cap_is_refused_before_prime_search() {
+        // ple_layer_index 30000 over base 2^32 ran ~53 s per call before the cap (#8514).
+        let c = NgramConfig {
+            ple_layer_index: 30_000,
+            ngram_vocab_size_base: 1 << 32,
+            ..cfg(2, 1, 8)
+        };
+        let t = std::time::Instant::now();
+        assert_eq!(
+            head_tables(&c),
+            Err(NgramError::Config {
+                field: "ple_layer_index",
+                reason: "prime index must be <= 1024",
+            })
+        );
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn head_tables_single_walk_matches_prime_index() {
+        // Head h takes the (ple_layer_index * heads + h + 1)-th prime after base - 1 (#8514).
+        let c = NgramConfig {
+            ple_layer_index: 3,
+            ngram_vocab_size_base: 1000,
+            ..cfg(3, 2, 8)
+        };
+        let mut primes = (1000u64..).filter(|&v| is_prime(v)).skip(3 * 4);
+        let mut off = 0u64;
+        let want: Vec<(u64, u64)> = (0..4)
+            .map(|_| {
+                let size = primes.next().expect("infinite prime sequence");
+                let pair = (size, off);
+                off += size;
+                pair
+            })
+            .collect();
+        assert_eq!(head_tables(&c), Ok(want));
+    }
+
+    #[test]
+    fn heads_per_ngram_256_at_base_2_32_returns_fast() {
+        // 256 heads at base 2^32 took ~42 s when each head re-walked from the base (#8514).
+        let c = NgramConfig {
+            ngram_vocab_size_base: 1 << 32,
+            ..cfg(2, 256, 256)
+        };
+        let t = std::time::Instant::now();
+        assert_eq!(head_tables(&c).map(|t| t.len()), Ok(256));
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
     fn overflowing_head_offset_sum_is_refused_not_wrapped() {
         // 4 heads of size >= 2^62 sum past u64::MAX (#8478 review).
         let c = NgramConfig {
@@ -1104,5 +1197,141 @@ mod tests {
             matches!(head_tables(&c), Err(NgramError::Config { .. })),
             "head_tables accepted {c:?}"
         );
+    }
+
+    /// Correctly shaped PLE weights for H=2, C=2, kernel=2, embed_dim=8, one
+    /// head: `key_proj`/`norm_*`/`conv_w` span C*H = 4, `value_proj` stays H.
+    fn ple_c2_vecs() -> PleVecs {
+        PleVecs {
+            table: vec![0.5; 8000],
+            key: vec![0.1; 32],
+            value: vec![0.1; 16],
+            norm: vec![0.0; 4],
+            conv: vec![0.1; 8],
+        }
+    }
+
+    fn ple_c2_params<'a>(c: &'a NgramConfig, v: &'a PleVecs) -> PleParams<'a> {
+        PleParams {
+            ngram: c,
+            hidden_size: 2,
+            hc_count: 2,
+            kernel: 2,
+            eps: 1e-6,
+            table: &v.table,
+            key_proj: &v.key,
+            value_proj: &v.value,
+            norm_key: &v.norm,
+            norm_query: &v.norm,
+            norm_conv: &v.norm,
+            conv_w: &v.conv,
+        }
+    }
+
+    #[test]
+    fn ple_c2_correct_shapes_are_accepted() {
+        // C=2 baseline: every C-dependent weight at C*H must run (guard against vacuity).
+        let c = cfg(2, 1, 8);
+        let v = ple_c2_vecs();
+        let out = ple_forward(&ple_c2_params(&c, &v), &[0.0; 4], &[1]).expect("C=2 shapes run");
+        assert_eq!(out.len(), 4);
+    }
+
+    #[test]
+    fn ple_c2_value_proj_sized_for_streams_is_refused() {
+        // value_proj is H-wide; a C*H-sized one is refused by name.
+        let c = cfg(2, 1, 8);
+        let mut v = ple_c2_vecs();
+        v.value = vec![0.1; 32];
+        assert!(matches!(
+            ple_forward(&ple_c2_params(&c, &v), &[0.0; 4], &[1]),
+            Err(NgramError::Config {
+                field: "value_proj",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn ple_c2_key_and_conv_sized_for_one_stream_are_refused() {
+        // key_proj and conv_w span C*H; their C=1 sizes are refused by name.
+        let c = cfg(2, 1, 8);
+        let mut v = ple_c2_vecs();
+        v.key = vec![0.1; 16];
+        assert!(matches!(
+            ple_forward(&ple_c2_params(&c, &v), &[0.0; 4], &[1]),
+            Err(NgramError::Config {
+                field: "key_proj",
+                ..
+            })
+        ));
+        let mut v = ple_c2_vecs();
+        v.conv = vec![0.1; 4];
+        assert!(matches!(
+            ple_forward(&ple_c2_params(&c, &v), &[0.0; 4], &[1]),
+            Err(NgramError::Config {
+                field: "conv_w",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn ple_c2_norms_sized_for_one_stream_are_refused() {
+        // norm_key, norm_query and norm_conv each span C*H; an H-wide weight is refused by name.
+        let c = cfg(2, 1, 8);
+        let v = ple_c2_vecs();
+        let short: &[f32] = &[0.0; 2];
+        for name in ["norm_key", "norm_query", "norm_conv"] {
+            let mut p = ple_c2_params(&c, &v);
+            match name {
+                "norm_key" => p.norm_key = short,
+                "norm_query" => p.norm_query = short,
+                _ => p.norm_conv = short,
+            }
+            assert!(
+                matches!(
+                    ple_forward(&p, &[0.0; 4], &[1]),
+                    Err(NgramError::Config { field, .. }) if field == name
+                ),
+                "{name} sized for one stream was not refused by name"
+            );
+        }
+    }
+
+    #[test]
+    fn ple_c2_conv_history_is_pinned_to_c_times_h() {
+        // H=4, C=2, e=3, kernel=2, ngram 2: history = (kernel-1) * ngram * C*H = 1*2*8 = 16.
+        // A C=1 state (history 1*2*4 = 8) must be refused by step, not stepped.
+        let c = cfg(2, 1, 3);
+        let table = vec![0.5f32; 8000];
+        let (kp, vp, n, cw) = (vec![0.1; 24], vec![0.1; 12], vec![0.0; 8], vec![0.1; 16]);
+        let base = |hc: usize| PleParams {
+            ngram: &c,
+            hidden_size: 4,
+            hc_count: hc,
+            kernel: 2,
+            eps: 1e-6,
+            table: &table,
+            key_proj: &kp,
+            value_proj: &vp,
+            norm_key: &n,
+            norm_query: &n,
+            norm_conv: &n,
+            conv_w: &cw,
+        };
+        let p2 = base(2);
+        let st = PleState::new(&p2).expect("C=2 state");
+        assert_eq!(
+            st.conv.len(),
+            16,
+            "conv history must be C*H*(kernel-1)*ngram"
+        );
+        let mut st1 = PleState::new(&base(1)).expect("C=1 state");
+        assert_eq!(st1.conv.len(), 8);
+        assert!(matches!(
+            st1.step(&p2, &[0.0; 8], &[1]),
+            Err(NgramError::Config { field: "conv", .. })
+        ));
     }
 }

@@ -9,11 +9,64 @@ fn display_next_steps(json_output: bool) {
     }
 }
 
+fn collect_adapter_candidates(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let rd = std::fs::read_dir(dir)
+        .map_err(|e| CliError::ValidationFailed(format!("Cannot read dir '{}': {e}", dir.display())))?;
+    for entry in rd {
+        let p = entry.map_err(|e| CliError::ValidationFailed(format!("Dir read error: {e}")))?.path();
+        let ext_ok = p.extension().and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("safetensors") || e.eq_ignore_ascii_case("apr"));
+        if !ext_ok { continue; }
+        let m = std::fs::metadata(&p)
+            .map_err(|e| CliError::ValidationFailed(format!("Candidate '{}' is broken/unreadable: {e}", p.display())))?;
+        if m.is_file() {
+            found.push(p);
+        } else if !m.is_dir() {
+            return Err(CliError::ValidationFailed(format!("Candidate '{}' is not a regular file", p.display())));
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Resolve `--adapter <path>` for merge: accepts a regular file, or a directory with one
+/// `.safetensors` (`model.safetensors`/`adapter_model.safetensors`) or `.apr` adapter file.
+fn resolve_adapter_path(adapter: &Path) -> Result<PathBuf> {
+    if !adapter.exists() {
+        return Err(CliError::FileNotFound(adapter.to_path_buf()));
+    }
+    let meta = std::fs::metadata(adapter)
+        .map_err(|e| CliError::ValidationFailed(format!("Cannot inspect '{}': {e}", adapter.display())))?;
+    if !meta.is_dir() {
+        return if meta.is_file() {
+            Ok(adapter.to_path_buf())
+        } else {
+            Err(CliError::ValidationFailed(format!("Adapter '{}' is not a regular file", adapter.display())))
+        };
+    }
+    match collect_adapter_candidates(adapter)?.as_slice() {
+        [] => Err(CliError::ValidationFailed(format!(
+            "Adapter directory '{}' contains no adapter file (expected model.safetensors, adapter_model.safetensors, or single .apr)",
+            adapter.display()
+        ))),
+        [only] => Ok(only.clone()),
+        many => {
+            let names: Vec<_> = many.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy())).collect();
+            Err(CliError::ValidationFailed(format!(
+                "Adapter directory '{}' contains multiple adapter files ({}); pass --adapter <file>",
+                adapter.display(),
+                names.join(", ")
+            )))
+        }
+    }
+}
+
 /// Validate and resolve merge input paths.
 fn validate_merge_paths<'a>(
     model_path: Option<&'a Path>,
     adapter_path: Option<&'a Path>,
-) -> Result<(&'a Path, &'a Path)> {
+) -> Result<(&'a Path, PathBuf)> {
     let model = model_path.ok_or_else(|| {
         CliError::ValidationFailed(
             "Model path required for merge. Usage: apr finetune merge model.apr --adapter adapter/"
@@ -28,10 +81,7 @@ fn validate_merge_paths<'a>(
     if !model.exists() {
         return Err(CliError::FileNotFound(model.to_path_buf()));
     }
-    if !adapter.exists() {
-        return Err(CliError::FileNotFound(adapter.to_path_buf()));
-    }
-    Ok((model, adapter))
+    Ok((model, resolve_adapter_path(adapter)?))
 }
 
 /// Read LoRA rank/alpha from the trainer's sidecar `metadata.json`
@@ -606,10 +656,10 @@ fn run_merge(
         .inspect(model)
         .map_err(|e| CliError::ValidationFailed(format!("Failed to inspect base model: {e}")))?;
     let adapter_report = rosetta
-        .inspect(adapter)
+        .inspect(&adapter)
         .map_err(|e| CliError::ValidationFailed(format!("Failed to inspect adapter: {e}")))?;
 
-    let (lora_rank, lora_alpha) = read_adapter_lora_params(adapter)?;
+    let (lora_rank, lora_alpha) = read_adapter_lora_params(&adapter)?;
 
     let adapter_names: std::collections::HashSet<String> = adapter_report
         .tensors
@@ -670,10 +720,10 @@ fn run_merge(
 
         let merged = if let Some((a_name, b_name)) = pair {
             let lora_a = rosetta
-                .load_tensor_f32(adapter, &a_name)
+                .load_tensor_f32(&adapter, &a_name)
                 .map_err(|e| CliError::ValidationFailed(format!("Failed to load {a_name}: {e}")))?;
             let lora_b = rosetta
-                .load_tensor_f32(adapter, &b_name)
+                .load_tensor_f32(&adapter, &b_name)
                 .map_err(|e| CliError::ValidationFailed(format!("Failed to load {b_name}: {e}")))?;
 
             // Fail closed on a pair whose real dimensions cannot produce this base
@@ -747,7 +797,7 @@ fn run_merge(
 
     display_merge_result(
         model,
-        adapter,
+        &adapter,
         out,
         bytes.len() as u64,
         merged_count,

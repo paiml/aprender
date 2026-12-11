@@ -1355,13 +1355,28 @@ fn r419_skipped_mtp_tensors_are_still_bounds_alignment_and_shard_ownership_check
 #[test]
 fn gguf_qwen4exp_alignment_must_be_a_power_of_two() {
     let mut model = fixture().model();
-    for bad in [0u32, 48] {
+    for bad in [0u32, 1, 2, 4, 48] {
         model
             .metadata
             .insert("general.alignment".to_string(), GGUFValue::UInt32(bad));
         let msg = err_text(plan_qwen4exp_load(&model, ROOMY));
         assert!(
             msg.contains(&format!("general.alignment {bad} is not a power of two")),
+            "{msg}"
+        );
+    }
+    for signed in [
+        GGUFValue::Int8(-32),
+        GGUFValue::Int16(64),
+        GGUFValue::Int32(32),
+        GGUFValue::Int64(64),
+    ] {
+        model
+            .metadata
+            .insert("general.alignment".to_string(), signed);
+        let msg = err_text(plan_qwen4exp_load(&model, ROOMY));
+        assert!(
+            msg.contains("general.alignment is present but is not an unsigned integer"),
             "{msg}"
         );
     }

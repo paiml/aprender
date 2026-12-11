@@ -256,6 +256,14 @@ impl Qwen4ExpGgufMeta {
     }
 
     fn from_parts(md: &HashMap<String, GGUFValue>, tensors: &[&TensorInfo]) -> Result<Self> {
+        let embd = tensors.iter().find(|t| t.name == "token_embd.weight");
+        Self::from_metadata(md, embd.map(|t| t.dims.as_slice()))
+    }
+
+    pub(crate) fn from_metadata(
+        md: &HashMap<String, GGUFValue>,
+        token_embd_dims: Option<&[u64]>,
+    ) -> Result<Self> {
         let arch = match md.get(crate::gguf::keys::GENERAL_ARCHITECTURE) {
             Some(GGUFValue::String(s)) => s.as_str(),
             _ => "",
@@ -272,13 +280,11 @@ impl Qwen4ExpGgufMeta {
         m.read_ssm_hc_indexer(&md)?;
         m.read_layer_kinds(&md)?;
         m.read_ple(&md)?;
-        let embd = tensors
-            .iter()
-            .find(|t| t.name == "token_embd.weight")
+        let embd_dims = token_embd_dims
             .ok_or_else(|| refuse("missing required tensor token_embd.weight".to_string()))?;
         // Row-major [n_vocab, n_embd]; a 0-row or non-2D embedding has no vocabulary
         // (PR #7356 lane-1 finding 4).
-        m.n_vocab = match embd.dims.as_slice() {
+        m.n_vocab = match embd_dims {
             [v, _] if *v > 0 => *v,
             dims => {
                 return Err(refuse(format!(
@@ -1186,9 +1192,6 @@ pub fn dense_loader_refusal(model: &GGUFModel) -> RealizarError {
 // R419 (#8324): MTP tensors are validated and skipped; only enabling MTP refuses
 // ---------------------------------------------------------------------------
 
-/// GGUF's default tensor-data alignment when `general.alignment` is absent.
-const GGUF_DEFAULT_ALIGNMENT: u64 = 32;
-
 /// Scope: this inspects only names containing `nextn.`. A tensor in an MTP layer without
 /// that substring (for example `blk.4.attn_q.weight`) is not on this allowlist; it is
 /// skipped because [`map_gguf_tensor`] maps it to `Mtp` (and [`refuse_unmapped`] refuses
@@ -1314,17 +1317,9 @@ fn place_tensor(
     file_len: u64,
 ) -> Result<PlannedTensor> {
     let name = t.name.as_str();
-    // The default applies only when the key is absent; a present but unreadable value is
-    // refused, never replaced by 32.
-    let align = match model.metadata.get("general.alignment") {
-        None => GGUF_DEFAULT_ALIGNMENT,
-        Some(v) => metadata_u64("general.alignment", v)?,
-    };
-    if !align.is_power_of_two() {
-        return Err(refuse(format!(
-            "general.alignment {align} is not a power of two"
-        )));
-    }
+    // The default applies only when the key is absent; a present but non-unsigned or invalid
+    // value is refused, never replaced by 32.
+    let align = GGUFModel::general_alignment_with_op(OP, &model.metadata)?;
     if t.offset % align != 0 {
         return Err(refuse(format!(
             "tensor {name} has data offset {} in shard {shard}, which is not aligned to \

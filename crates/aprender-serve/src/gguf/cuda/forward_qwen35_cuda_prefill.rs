@@ -394,9 +394,13 @@ impl Qwen35CudaModel<'_> {
         let kv_bytes_per_token_f32 = attn_layers * 2 * kv_row * 4;
         let recurrent_per_state = model.layers.len() as u64
             * 4
-            * u64::from(
-                d.conv_dim * (d.conv_kernel - 1) + d.num_v_heads * d.head_v_dim * d.head_k_dim,
-            );
+            * u64::from(d.conv_dim)
+                .saturating_mul(u64::from(d.conv_kernel.saturating_sub(1)))
+                .saturating_add(
+                    u64::from(d.num_v_heads)
+                        .saturating_mul(u64::from(d.head_v_dim))
+                        .saturating_mul(u64::from(d.head_k_dim)),
+                );
         let own_state = recurrent_per_state
             + kv_bytes_per_token_f32 * seq_len.min(super::DEFAULT_MAX_SEQ_LEN) as u64;
         let per_token_scratch = 4 * u64::from(

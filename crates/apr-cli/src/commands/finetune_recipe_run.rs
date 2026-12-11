@@ -135,11 +135,11 @@ pub(crate) fn build_receipt(
     })
 }
 
-/// Where `receipt.json` goes: the directory of the adapter path, else the current directory.
+/// Where `receipt.json` goes: the run output directory, else the current directory.
 pub(crate) fn receipt_dir(output: Option<&Path>) -> PathBuf {
-    match output.and_then(Path::parent) {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => PathBuf::from("."),
+    match output {
+        Some(p) => super::finetune::resolve_output_dir(p),
+        None => PathBuf::from("."),
     }
 }
 

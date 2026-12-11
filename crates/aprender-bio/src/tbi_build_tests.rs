@@ -266,7 +266,8 @@ fn a_malformed_line_is_refused_by_number() {
         (Bed, "c 1 2", missing),
         (Bed, "c\t1", missing),
         (Bed, "\t1\t2", missing),
-        (Bed, "c\t1\t2\r", number),
+        (Bed, "c\t1\t2\r\r", number),
+        (Bed, "c\t1\t2x\r", number),
         (Bed, "c\t-1\t2", number),
         (Bed, "c\t+1\t2", number),
         (Bed, "c\t3\t2", reversed),
@@ -394,4 +395,121 @@ fn a_file_that_is_not_bgzipped_is_refused() {
         let want = format!("BIO_ERR_TBI_TEXT_BGZF: {inner}: ");
         assert!(e.to_string().starts_with(&want), "{e}");
     }
+}
+
+#[test]
+fn crlf_line_endings_are_indexed_and_bare_cr_is_refused() {
+    let bed =
+        build(TextFormat::Bed, "#h\r\nchr1\t10\t20\r\nchr1\t30\t40\r\n").expect("BED3 with CRLF");
+    assert!(!bed.query_chunks("chr1", 10, 20).expect("chr1").is_empty());
+
+    let vcf_text = "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\r\n\
+                    chr1\t100\t.\tA\t<DEL>\t.\t.\tAC=1;END=500\r\n";
+    let vcf = build(TextFormat::Vcf, vcf_text).expect("VCF with END=500 CRLF");
+    assert!(!vcf.query_chunks("chr1", 400, 450).expect("chr1").is_empty());
+
+    assert!(matches!(
+        build(TextFormat::Bed, "chr1\t10\t20\r"),
+        Err(TbiBuildError::Malformed { line: 1, .. })
+    ));
+}
+
+#[test]
+fn gff_fasta_directive_stops_indexing_before_sequences() {
+    let prefix_lf = "##gff-version 3\nchr1\t.\tgene\t1\t10\t.\t+\t.\tID=g1\n";
+    let with_fasta_lf = format!("{prefix_lf}##FASTA\n>chr1\nACGTACGT\n>chr2\nTTTT\n");
+    let expected_lf =
+        build(TextFormat::Gff, &format!("{prefix_lf}# end\n")).expect("prefix with comment");
+    let indexed_lf = build(TextFormat::Gff, &with_fasta_lf).expect("GFF3 with LF ##FASTA");
+    assert_eq!(indexed_lf, expected_lf);
+
+    let prefix_crlf = "##gff-version 3\r\nchr1\t.\tgene\t1\t10\t.\t+\t.\tID=g1\r\n";
+    let with_fasta_crlf = format!("{prefix_crlf}##FASTA\r\n>chr1\r\nACGTACGT\r\n");
+    let expected_crlf =
+        build(TextFormat::Gff, &format!("{prefix_crlf}# end\r\n")).expect("CRLF with comment");
+    let crlf_file = bgzf::compress(with_fasta_crlf.as_bytes());
+    let indexed_crlf = build_tbi(&crlf_file, TextFormat::Gff).expect("GFF3 with CRLF ##FASTA");
+    assert_eq!(indexed_crlf, expected_crlf);
+    let crlf_chunks = indexed_crlf.query_chunks("chr1", 0, 10).expect("chr1");
+    assert_eq!(
+        String::from_utf8(fetch_bytes(&crlf_file, &crlf_chunks)).expect("utf8"),
+        "chr1\t.\tgene\t1\t10\t.\t+\t.\tID=g1\r\n"
+    );
+
+    let no_trailing_nl = format!("{prefix_lf}##FASTA");
+    assert_eq!(
+        build(TextFormat::Gff, &no_trailing_nl).expect("##FASTA without trailing newline"),
+        expected_lf
+    );
+
+    let header_only = build(TextFormat::Gff, "##gff-version 3\n##FASTA\n>chr1\nACGT\n")
+        .expect("GFF3 with no features before ##FASTA");
+    assert!(header_only.names.is_empty());
+
+    // Multi-block BGZF preserves exact virtual offsets and queries for pre-##FASTA records.
+    let block1 = b"##gff-version 3\nchr1\t.\tgene\t1\t10\t.\t+\t.\tID=g1\n";
+    let block2 = b"chr1\t.\texon\t20001\t20010\t.\t+\t.\tID=e1\n##FASTA\n>chr1\nACGT\n";
+    let file = blocks([block1.as_slice(), block2.as_slice()].into_iter());
+    let index = build_tbi(&file, TextFormat::Gff).expect("multi-block GFF3 with ##FASTA");
+    assert_eq!(index.names, ["chr1"]);
+    let c1 = index.query_chunks("chr1", 0, 10).expect("chr1 0..10");
+    assert_eq!(
+        String::from_utf8(fetch_bytes(&file, &c1)).expect("utf8"),
+        "chr1\t.\tgene\t1\t10\t.\t+\t.\tID=g1\n"
+    );
+    let c2 = index
+        .query_chunks("chr1", 20_000, 20_010)
+        .expect("chr1 20000..20010");
+    assert_eq!(
+        String::from_utf8(fetch_bytes(&file, &c2)).expect("utf8"),
+        "chr1\t.\texon\t20001\t20010\t.\t+\t.\tID=e1\n"
+    );
+}
+
+#[test]
+fn gff_fasta_prefix_comments_do_not_terminate_indexing() {
+    let gff = "##gff-version 3\n\
+               chr1\t.\tgene\t1\t10\t.\t+\t.\tID=g1\n\
+               ##FASTA_OTHER\n\
+               ##FASTA extra\r\n\
+               chr1\t.\tgene\t20\t30\t.\t+\t.\tID=g2\n";
+    let file = bgzf::compress(gff.as_bytes());
+    let index =
+        build_tbi(&file, TextFormat::Gff).expect("GFF3 with ##FASTA_OTHER and ##FASTA extra");
+    let chunks = index.query_chunks("chr1", 19, 30).expect("chr1");
+    let got = String::from_utf8(fetch_bytes(&file, &chunks)).expect("utf8");
+    assert!(
+        got.contains("ID=g2"),
+        "expected g2 after non-exact directives, got {got:?}"
+    );
+}
+
+#[test]
+fn non_gff_formats_do_not_terminate_on_fasta_line() {
+    let bed_indexed =
+        build(TextFormat::Bed, "##FASTA\nchr1\t10\t20\n").expect("BED treats ##FASTA as # comment");
+    assert_eq!(bed_indexed.names, ["chr1"]);
+    assert!(!bed_indexed
+        .query_chunks("chr1", 10, 20)
+        .expect("chr1")
+        .is_empty());
+
+    assert!(matches!(
+        build(TextFormat::Bed, "##FASTA\n>chr1\nACGT\n"),
+        Err(TbiBuildError::Malformed { line: 2, .. })
+    ));
+
+    let vcf_indexed = build(
+        TextFormat::Vcf,
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n##FASTA\nchr1\t10\t.\tA\tT\t.\t.\t.\n",
+    )
+    .expect("VCF treats ##FASTA as # comment");
+    assert_eq!(vcf_indexed.names, ["chr1"]);
+    assert!(matches!(
+        build(
+            TextFormat::Vcf,
+            "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n##FASTA\n>chr1\n"
+        ),
+        Err(TbiBuildError::Malformed { line: 3, .. })
+    ));
 }

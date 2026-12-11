@@ -19,7 +19,10 @@
 
 use std::fmt;
 
-use crate::bgzf::{BgzfError, VirtualOffset, EOF_BLOCK, MAX_BLOCK_PAYLOAD};
+use crate::bgzf::{
+    skip_optional_header_fields, valid_bgzf_flags, BgzfError, VirtualOffset, EOF_BLOCK,
+    MAX_BLOCK_PAYLOAD,
+};
 
 /// One stored `.gzi` block boundary after the implicit `(0, 0)` initial block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +171,22 @@ fn read_u16_le(bytes: &[u8]) -> u16 {
     u16::from_le_bytes(buf)
 }
 
+fn check_bgzf_header(slice: &[u8]) -> Result<usize, &'static str> {
+    if slice.len() < 12 {
+        return Err("BGZF_HEADER_SHORT");
+    }
+    if slice[0] != 0x1f || slice[1] != 0x8b {
+        return Err("BGZF_MAGIC");
+    }
+    if slice[2] != 8 {
+        return Err("BGZF_METHOD");
+    }
+    if !valid_bgzf_flags(slice[3]) {
+        return Err("BGZF_FLAGS");
+    }
+    Ok(12 + usize::from(read_u16_le(&slice[10..12])))
+}
+
 /// Scans one BGZF block's RFC 1952 header (`BC`/`BSIZE`) and trailer `ISIZE` without
 /// inflating its DEFLATE payload or verifying CRC-32.
 ///
@@ -176,26 +195,16 @@ fn read_u16_le(bytes: &[u8]) -> u16 {
 /// Returns `(compressed_block_len, uncompressed_payload_len)`.
 fn scan_bgzf_block_frame(slice: &[u8], offset: usize) -> Result<(usize, usize), GziError> {
     let err = |rule: &'static str| GziError::from(BgzfError { offset, rule });
-    if slice.len() < 12 {
-        return Err(err("BGZF_HEADER_SHORT"));
-    }
-    if slice[0] != 0x1f || slice[1] != 0x8b {
-        return Err(err("BGZF_MAGIC"));
-    }
-    if slice[2] != 8 {
-        return Err(err("BGZF_METHOD"));
-    }
-    if slice[3] != 4 {
-        return Err(err("BGZF_FLAGS"));
-    }
-    let xlen = usize::from(read_u16_le(&slice[10..12]));
-    let header_end = 12 + xlen;
-    if slice.len() < header_end + 8 {
+    let extra_end = check_bgzf_header(slice).map_err(err)?;
+    if slice.len() < extra_end + 8 {
         return Err(err("BGZF_EXTRA_SHORT"));
     }
-    let bsize = find_bc_bsize(&slice[12..header_end]).ok_or_else(|| err("BGZF_BC_MISSING"))?;
+    let bsize = find_bc_bsize(&slice[12..extra_end]).ok_or_else(|| err("BGZF_BC_MISSING"))?;
     let block_len = usize::from(bsize) + 1;
-    if block_len < header_end + 8 || block_len > slice.len() {
+    let valid_len = block_len >= extra_end + 8
+        && block_len <= slice.len()
+        && skip_optional_header_fields(slice, slice[3], extra_end, block_len - 8).is_some();
+    if !valid_len {
         return Err(err("BGZF_BSIZE_INVALID"));
     }
     let isize_val = read_u32_le(&slice[block_len - 4..block_len]);
@@ -787,12 +796,36 @@ mod tests {
             }))
         ));
 
-        let mut bad_flags = EOF_BLOCK;
-        bad_flags[3] = 0;
+        for bad_flags in [0_u8, 0x08, 0x24, 0x44, 0x84] {
+            let mut bad = EOF_BLOCK;
+            bad[3] = bad_flags;
+            assert!(matches!(
+                Gzi::from_bgzf(&bad),
+                Err(GziError::Bgzf(BgzfError {
+                    rule: "BGZF_FLAGS",
+                    ..
+                }))
+            ));
+        }
+
+        // Legal gzip flags (FTEXT | FHCRC | FEXTRA | FNAME | FCOMMENT = 0x1f) succeed;
+        // unterminated FNAME inside BSIZE is refused as BGZF_BSIZE_INVALID.
+        let mut flagged = bgzf::compress(b"abc");
+        let opt = b"n\0c\0\x11\x22";
+        let [blo, bhi] = ((flagged.len() - EOF_BLOCK.len() + opt.len() - 1) as u16).to_le_bytes();
+        flagged[3] = 0x1f;
+        flagged[16..18].copy_from_slice(&[blo, bhi]);
+        flagged.splice(18..18, opt.iter().copied());
+        assert_eq!(Gzi::from_bgzf(&flagged).expect("flagged bgzf").len(), 0);
+
+        let mut bad_fname = EOF_BLOCK.to_vec();
+        bad_fname[3] = 0x0c;
+        bad_fname[18..20].copy_from_slice(b"ab");
+        bad_fname.extend_from_slice(&EOF_BLOCK);
         assert!(matches!(
-            Gzi::from_bgzf(&bad_flags),
+            Gzi::from_bgzf(&bad_fname),
             Err(GziError::Bgzf(BgzfError {
-                rule: "BGZF_FLAGS",
+                rule: "BGZF_BSIZE_INVALID",
                 ..
             }))
         ));

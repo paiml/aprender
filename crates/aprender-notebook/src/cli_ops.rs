@@ -27,6 +27,7 @@
 use crate::audit::{comply, lint, score, ComplyConfig, VerifyOutcome};
 use crate::engine::{Plan, PlannedStep};
 use crate::manifest::{parse_ref, ParamType, Registry};
+use crate::record::RecordLine;
 use crate::report::Report;
 use crate::schema::{Notebook, Step};
 use crate::shapes::{check, CheckContext};
@@ -158,20 +159,20 @@ pub fn run_score(yaml: &str, registry: &Registry, fmt: OutputFormat) -> CommandO
     })
 }
 
-/// `apr notebook comply`: every failing gate part, against `config` and `verify`.
+/// `apr notebook comply`: every failing gate part, against `record_lines`, `config` and `verify`.
 ///
 /// Convenience wrapper for [`run_comply_with_contracts`] with `contract_ids = None`.
-/// Exits `0` only when every part passes, `5` otherwise. The record is empty, so every
-/// `external` step fails its record part.
+/// Exits `0` only when every part passes, `5` otherwise.
 #[must_use]
 pub fn run_comply(
     yaml: &str,
     registry: &Registry,
+    record_lines: &[RecordLine],
     config: &ComplyConfig,
     verify: VerifyOutcome<'_>,
     fmt: OutputFormat,
 ) -> CommandOutcome {
-    run_comply_with_contracts(yaml, registry, None, config, verify, fmt)
+    run_comply_with_contracts(yaml, registry, None, record_lines, config, verify, fmt)
 }
 
 /// `apr notebook comply` with an optional known-contract id set (`NB-CONTRACT-001`).
@@ -183,6 +184,7 @@ pub fn run_comply_with_contracts(
     yaml: &str,
     registry: &Registry,
     contract_ids: Option<&BTreeSet<String>>,
+    record_lines: &[RecordLine],
     config: &ComplyConfig,
     verify: VerifyOutcome<'_>,
     fmt: OutputFormat,
@@ -195,7 +197,7 @@ pub fn run_comply_with_contracts(
         registry,
         contract_ids,
     };
-    let report = comply(&nb, ctx, &[], verify, config, &BTreeMap::new());
+    let report = comply(&nb, ctx, record_lines, verify, config, &BTreeMap::new());
     render(&report, fmt)
 }
 
@@ -210,7 +212,8 @@ pub fn run_plan(yaml: &str, registry: &Registry, fmt: OutputFormat) -> CommandOu
 }
 
 /// The plan of a notebook that passed the shapes: file order, which the shapes already make
-/// a dependency order, with each step's `ref` parameters and the positions they read.
+/// a dependency order, with each step's `ref` and `list` of `ref` parameters and the
+/// positions they read.
 fn plan_of(nb: &Notebook, registry: &Registry) -> Plan {
     let positions: BTreeMap<&str, usize> = nb
         .steps
@@ -228,6 +231,7 @@ fn plan_of(nb: &Notebook, registry: &Registry) -> Plan {
             let deps = refs
                 .iter()
                 .filter_map(|r| parse_ref(r))
+                .filter(|(scope, _)| *scope != "inputs")
                 .filter_map(|(scope, _)| positions.get(scope).copied())
                 .collect::<BTreeSet<usize>>();
             Some(PlannedStep {
@@ -242,22 +246,27 @@ fn plan_of(nb: &Notebook, registry: &Registry) -> Plan {
     Plan { steps }
 }
 
-/// The references a step reads through its `ref`-typed parameters. A list of references is
-/// not followed here; the shapes check its targets.
+/// Every reference a step reads through its `ref` and `list` of `ref` parameters.
 fn read_refs(step: &Step, registry: &Registry) -> BTreeSet<String> {
     let Some(manifest) = step.primitive.as_deref().and_then(|n| registry.get(n)) else {
         return BTreeSet::new();
     };
-    step.params
-        .iter()
-        .filter(|(name, _)| {
-            manifest
-                .params
-                .get(*name)
-                .is_some_and(|spec| spec.ty == ParamType::Ref)
-        })
-        .filter_map(|(_, value)| value.as_str().map(str::to_string))
-        .collect()
+    let mut refs = BTreeSet::new();
+    for (name, value) in &step.params {
+        let Some(spec) = manifest.params.get(name) else {
+            continue;
+        };
+        match (spec.ty, spec.items, value) {
+            (ParamType::Ref, _, Value::String(s)) => {
+                refs.insert(s.clone());
+            }
+            (ParamType::List, Some(ParamType::Ref), Value::Array(items)) => {
+                refs.extend(items.iter().filter_map(Value::as_str).map(str::to_string));
+            }
+            _ => {}
+        }
+    }
+    refs
 }
 
 #[cfg(test)]
@@ -358,6 +367,7 @@ steps:
                     run_comply(
                         yaml,
                         &registry,
+                        &[],
                         &config,
                         VerifyOutcome::Report(&verified),
                         fmt,
@@ -416,6 +426,7 @@ steps:
                     run_comply(
                         yaml,
                         &registry,
+                        &[],
                         &ComplyConfig::default(),
                         VerifyOutcome::Report(&verified),
                         fmt,
@@ -469,6 +480,7 @@ steps:
         let out = run_comply(
             UNKNOWN_PRIMITIVE,
             &registry,
+            &[],
             &floor_zero(),
             VerifyOutcome::Report(&verified),
             OutputFormat::Json,
@@ -501,6 +513,7 @@ steps:
         let out = run_comply(
             INERT,
             &registry,
+            &[],
             &floor_zero(),
             VerifyOutcome::Report(&verified),
             OutputFormat::Json,
@@ -519,6 +532,7 @@ steps:
         let out = run_comply(
             COPY_NB,
             &registry,
+            &[],
             &floor_zero(),
             VerifyOutcome::Error("chain head does not match"),
             OutputFormat::Json,
@@ -536,6 +550,7 @@ steps:
         let out = run_comply(
             PROSE,
             &registry,
+            &[],
             &ComplyConfig::default(),
             VerifyOutcome::Report(&verified),
             OutputFormat::Json,
@@ -567,6 +582,7 @@ steps:
             cited_nb,
             &registry,
             Some(&empty),
+            &[],
             &floor_zero(),
             VerifyOutcome::Report(&verified),
             OutputFormat::Json,
@@ -585,6 +601,7 @@ steps:
             cited_nb,
             &registry,
             Some(&known),
+            &[],
             &floor_zero(),
             VerifyOutcome::Report(&verified),
             OutputFormat::Json,
@@ -683,5 +700,138 @@ steps:
             "{}",
             out.stdout
         );
+    }
+
+    #[test]
+    fn comply_finalized_primitive_notebook_passes_default_floor() {
+        use crate::record::{parse_log, step_decl_sha256, ChainWriter};
+
+        let registry = registry();
+        let h = "1".repeat(64);
+        let finalized = format!(
+            "notebook: fin-copy\nversion: 1\nstate: finalized\nrequires:\n  apr: \"=0.77.0\"\ninputs:\n  - {{ id: raw, path: raw.bin, sha256: \"{h}\" }}\nsteps:\n  - id: copy\n    primitive: t.copy\n    with: {{ src: inputs.raw }}\n    outputs: [ {{ id: out, sha256: \"{h}\" }} ]\n    contracts: [T-COPY-001]\nrecord:\n  chain_head: \"{h}\"\n"
+        );
+        let nb = Notebook::from_yaml_str(&finalized).expect("parse");
+        let decl = step_decl_sha256(&nb.steps[0], registry.get("t.copy")).expect("decl");
+        let mut cw = ChainWriter::new(&nb.notebook);
+        let fields = Map::from_iter([
+            ("step_id".into(), Value::String("copy".into())),
+            ("step_kind".into(), Value::String("primitive".into())),
+            ("step_decl_sha256".into(), Value::String(decl)),
+            (
+                "contract_verdicts".into(),
+                serde_json::json!({ "T-COPY-001": "pass" }),
+            ),
+        ]);
+        cw.append(fields, Map::new()).expect("append");
+        let lines = parse_log(&cw.to_jsonl().expect("jsonl")).expect("log");
+
+        let verified = verified_ok();
+        let empty_fail = run_comply(
+            &finalized,
+            &registry,
+            &[],
+            &ComplyConfig::default(),
+            VerifyOutcome::Report(&verified),
+            OutputFormat::Json,
+        );
+        assert_eq!(empty_fail.exit_code, ExitCode::GateRejected);
+        assert!(empty_fail
+            .stdout
+            .contains("owned score 80 is below repository floor 85"));
+
+        for fmt in FORMATS {
+            let out = run_comply(
+                &finalized,
+                &registry,
+                &lines,
+                &ComplyConfig::default(),
+                VerifyOutcome::Report(&verified),
+                fmt,
+            );
+            assert_eq!(out.exit_code, ExitCode::Pass, "{out:?}");
+            if fmt == OutputFormat::Json {
+                assert_eq!(parsed(&out.stdout)["owned_score"], 100);
+            }
+        }
+        let known = BTreeSet::from(["T-COPY-001".to_string()]);
+        let with_contracts = run_comply_with_contracts(
+            &finalized,
+            &registry,
+            Some(&known),
+            &lines,
+            &ComplyConfig::default(),
+            VerifyOutcome::Report(&verified),
+            OutputFormat::Json,
+        );
+        assert_eq!(
+            with_contracts.exit_code,
+            ExitCode::Pass,
+            "{with_contracts:?}"
+        );
+    }
+
+    #[test]
+    fn plan_follows_list_of_ref_parameters_matching_engine_plan() {
+        use crate::blob::BlobStore;
+        use crate::engine::{
+            Engine, ExecutionClass, Handlers, Primitive, PrimitiveCall, PrimitiveError,
+            PrimitiveResult, RunEnv,
+        };
+
+        struct Noop;
+        impl Primitive for Noop {
+            fn run(&self, _call: &PrimitiveCall<'_>) -> Result<PrimitiveResult, PrimitiveError> {
+                Ok(PrimitiveResult::default())
+            }
+        }
+
+        let mut reg = registry();
+        let merge_manifest = "primitive: t.merge\nbinds: t::merge\nprovider: owned\nparams:\n  srcs: { type: list, items: ref }\n  tags: { type: list, items: string, optional: true }\noutputs:\n  out: { kind: blob, compare: bytes }\nwasm_replay: exact\ncontracts: [T-MERGE-001]\n";
+        reg.register(PrimitiveManifest::from_yaml_str(merge_manifest).expect("manifest"))
+            .expect("register");
+        let yaml = "notebook: list-ref-demo\nversion: 1\nstate: draft\ninputs:\n  - { id: raw, path: raw.bin }\nsteps:\n  - id: intro\n    prose: Step zero.\n  - id: first\n    primitive: t.copy\n    with: { src: inputs.raw }\n    outputs: [ { id: out } ]\n  - id: merge\n    primitive: t.merge\n    with:\n      srcs: [first.out, inputs.raw]\n      tags: [\"first.out\", \"literal.ignored\"]\n    outputs: [ { id: out } ]\n";
+        let out = run_plan(yaml, &reg, OutputFormat::Json);
+        assert_eq!(out.exit_code, ExitCode::Pass, "{out:?}");
+        let value = parsed(&out.stdout);
+        let steps = value["steps"].as_array().expect("steps array");
+        assert_eq!(
+            steps[2]["refs"],
+            serde_json::json!(["first.out", "inputs.raw"])
+        );
+        assert_eq!(steps[2]["deps"], serde_json::json!([1]));
+
+        let nb = Notebook::from_yaml_str(yaml).expect("parse");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = BlobStore::at(dir.path());
+        let mut handlers = Handlers::new();
+        handlers.register("t.copy", Noop).expect("copy");
+        handlers.register("t.merge", Noop).expect("merge");
+        let hex = "a".repeat(64);
+        let env = RunEnv {
+            apr_version: "0.77.0".into(),
+            apr_build_sha256: hex.clone(),
+            execution_class: ExecutionClass {
+                target_triple: "x86_64-unknown-linux-gnu".into(),
+                cpu_features: "scalar".into(),
+                math: "first-party".into(),
+                device: "cpu".into(),
+                apr_build: hex.clone(),
+                engine: None,
+            },
+            contract_index_sha256: hex,
+        };
+        let engine_plan = Engine {
+            shapes: CheckContext {
+                registry: &reg,
+                contract_ids: None,
+            },
+            handlers: &handlers,
+            store: &store,
+            env: &env,
+        }
+        .plan(&nb)
+        .expect("engine plan");
+        assert_eq!(plan_of(&nb, &reg), engine_plan);
     }
 }

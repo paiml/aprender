@@ -462,6 +462,9 @@ mod tests {
         assert!(validate_conv_kernel(0).is_err());
         assert!(validate_conv_kernel(1).is_ok());
         assert!(validate_conv_kernel(4).is_ok());
+        assert!(validate_conv_kernel(MAX_CONV_KERNEL).is_ok());
+        assert!(validate_conv_kernel(MAX_CONV_KERNEL + 1).is_err());
+        assert!(validate_conv_kernel(usize::MAX).is_err());
     }
 
     #[test]
@@ -681,8 +684,10 @@ fn load_f32_vec(tensor_ref: &QuantizedTensorRef, data: &[u8]) -> Result<Vec<f32>
             ),
         });
     }
-    let bytes = data
-        .get(tensor_ref.offset..tensor_ref.offset + tensor_ref.byte_size)
+    let bytes = tensor_ref
+        .offset
+        .checked_add(tensor_ref.byte_size)
+        .and_then(|end| data.get(tensor_ref.offset..end))
         .ok_or_else(|| crate::error::RealizarError::FormatError {
             reason: format!(
                 "qwen35: F32 tensor at byte {} (+{}) lies outside the file",
@@ -712,11 +717,11 @@ pub(crate) struct Qwen35SsmMeta {
     pub(crate) rope_sections: [usize; 4],
 }
 
-/// One unsigned metadata value, accepting either GGUF integer width.
+/// One unsigned metadata value, accepting non-negative 32-bit GGUF integers.
 fn metadata_usize(metadata: &GGUFMetadata, key: &str) -> Option<usize> {
     match metadata.get(key) {
         Some(crate::gguf::types::GGUFValue::UInt32(v)) => Some(*v as usize),
-        Some(crate::gguf::types::GGUFValue::Int32(v)) => Some(*v as usize),
+        Some(crate::gguf::types::GGUFValue::Int32(v)) => usize::try_from(*v).ok(),
         _ => None,
     }
 }
@@ -747,11 +752,44 @@ fn rope_sections_from_metadata(metadata: &GGUFMetadata) -> [usize; 4] {
     rope_sections
 }
 
+/// Upper bound on `ssm.conv_kernel`: Qwen3.5/3.8 ship 4-tap convolutions, `Qwen35State::new`
+/// allocates `(conv_kernel - 1) * conv_dim` floats per layer, and the CUDA PTX kernel unrolls
+/// `conv_kernel - 1` live registers per thread.
+pub(crate) const MAX_CONV_KERNEL: usize = 64;
+
+/// Read and validate `ssm.conv_kernel` (`qwen2.*` preferred over `qwen35.*`, default 4).
+/// Refuses negative signed integers, `0`, and values above [`MAX_CONV_KERNEL`].
+fn checked_conv_kernel(metadata: &GGUFMetadata) -> Result<usize> {
+    use crate::gguf::types::GGUFValue as V;
+    for key in ["qwen2.ssm.conv_kernel", "qwen35.ssm.conv_kernel"] {
+        let signed = match metadata.get(key) {
+            Some(V::UInt8(v)) => i128::from(*v),
+            Some(V::UInt16(v)) => i128::from(*v),
+            Some(V::UInt32(v)) => i128::from(*v),
+            Some(V::UInt64(v)) => i128::from(*v),
+            Some(V::Int8(v)) => i128::from(*v),
+            Some(V::Int16(v)) => i128::from(*v),
+            Some(V::Int32(v)) => i128::from(*v),
+            Some(V::Int64(v)) => i128::from(*v),
+            _ => continue,
+        };
+        if signed < 0 {
+            return Err(crate::error::RealizarError::FormatError {
+                reason: format!("qwen35: {key} is negative ({signed})"),
+            });
+        }
+        let k = usize::try_from(signed).unwrap_or(usize::MAX);
+        validate_conv_kernel(k)?;
+        return Ok(k);
+    }
+    Ok(4)
+}
+
 /// [`qwen35_ssm_meta`], refused when the file's conv kernel cannot run (see
 /// [`validate_conv_kernel`]). The loader's only route to the metadata.
 pub(crate) fn qwen35_ssm_meta_checked(metadata: &GGUFMetadata) -> Result<Qwen35SsmMeta> {
-    let meta = qwen35_ssm_meta(metadata);
-    validate_conv_kernel(meta.conv_kernel)?;
+    let mut meta = qwen35_ssm_meta(metadata);
+    meta.conv_kernel = checked_conv_kernel(metadata)?;
     Ok(meta)
 }
 
@@ -786,8 +824,8 @@ pub(crate) fn qwen35_ssm_meta(metadata: &GGUFMetadata) -> Qwen35SsmMeta {
     }
 }
 
-/// Refuse a conv kernel the causal conv cannot run with: a Gated `DeltaNet` layer needs at
-/// least one tap, so `conv_kernel = 0` is a malformed file, not a shape to run.
+/// Refuse a conv kernel the causal conv cannot run with: a Gated `DeltaNet` layer needs
+/// `1..=MAX_CONV_KERNEL` taps; `0` has no taps and unbounded values OOM-abort state allocation.
 pub(crate) fn validate_conv_kernel(conv_kernel: usize) -> Result<()> {
     if conv_kernel == 0 {
         return Err(crate::error::RealizarError::FormatError {
@@ -795,7 +833,45 @@ pub(crate) fn validate_conv_kernel(conv_kernel: usize) -> Result<()> {
                 .to_string(),
         });
     }
+    if conv_kernel > MAX_CONV_KERNEL {
+        return Err(crate::error::RealizarError::FormatError {
+            reason: format!(
+                "qwen35: ssm.conv_kernel {conv_kernel} exceeds maximum {MAX_CONV_KERNEL}"
+            ),
+        });
+    }
     Ok(())
+}
+
+/// Load `ssm_conv1d.weight` and verify its byte length matches `conv_kernel * conv_dim` f32s
+/// before allocating, so a mismatched tensor fails at load instead of panicking in `causal_conv1d`.
+fn load_conv1d_weight(
+    tensor_ref: &QuantizedTensorRef,
+    data: &[u8],
+    conv_kernel: usize,
+    conv_dim: usize,
+) -> Result<Vec<f32>> {
+    use crate::error::RealizarError::FormatError;
+    validate_conv_kernel(conv_kernel)?;
+    let expected_bytes = conv_kernel
+        .checked_mul(conv_dim)
+        .and_then(|n| n.checked_mul(size_of::<f32>()))
+        .ok_or_else(|| FormatError {
+            reason: format!(
+                "qwen35: ssm_conv1d.weight overflow (conv_kernel={conv_kernel}, conv_dim={conv_dim})"
+            ),
+        })?;
+    if tensor_ref.qtype == crate::gguf::types::GGUF_TYPE_F32
+        && tensor_ref.byte_size != expected_bytes
+    {
+        return Err(FormatError {
+            reason: format!(
+                "qwen35: ssm_conv1d.weight length mismatch: {} bytes != {expected_bytes} ({conv_kernel}*{conv_dim} f32s)",
+                tensor_ref.byte_size
+            ),
+        });
+    }
+    load_f32_vec(tensor_ref, data)
 }
 
 /// The widths every hybrid layer's tensors are dequantised with.
@@ -806,6 +882,7 @@ struct Qwen35LayerDims {
     num_kv_heads: usize,
     num_v_heads: usize,
     conv_dim: usize,
+    conv_kernel: usize,
     value_dim: usize,
 }
 
@@ -843,7 +920,12 @@ fn own_deltanet_layer(
         ),
         ssm_a: load_f32_vec(&d.ssm_a, data)?,
         ssm_dt_bias: load_f32_vec(&d.ssm_dt_bias, data)?,
-        ssm_conv1d_weight: load_f32_vec(&d.ssm_conv1d_weight, data)?,
+        ssm_conv1d_weight: load_conv1d_weight(
+            &d.ssm_conv1d_weight,
+            data,
+            dims.conv_kernel,
+            dims.conv_dim,
+        )?,
         ssm_norm_weight: load_f32_vec(&d.ssm_norm_weight, data)?,
         ssm_out: OwnedQuantizedTensor::from_ref_with_dims(
             &d.ssm_out,
@@ -1057,6 +1139,7 @@ impl<'a> Qwen35Model<'a> {
             num_kv_heads,
             num_v_heads: meta.num_v_heads,
             conv_dim: key_dim * 2 + value_dim,
+            conv_kernel: meta.conv_kernel,
             value_dim,
         };
 
@@ -2460,7 +2543,10 @@ mod qwen35_route_tests {
 
 #[cfg(test)]
 mod qwen35_ssm_meta_tests {
-    use super::{qwen35_ssm_meta, qwen35_ssm_meta_checked, Qwen35SsmMeta};
+    use super::{
+        own_deltanet_layer, qwen35_ssm_meta, qwen35_ssm_meta_checked, Qwen35LayerDims,
+        Qwen35SsmMeta, MAX_CONV_KERNEL,
+    };
     use crate::gguf::types::GGUFValue;
     use std::collections::HashMap;
 
@@ -2518,6 +2604,82 @@ mod qwen35_ssm_meta_tests {
         let ok = qwen35_ssm_meta_checked(&md(&[("qwen35.ssm.conv_kernel", GGUFValue::UInt32(2))]))
             .unwrap();
         assert_eq!(ok.conv_kernel, 2);
+    }
+
+    #[test]
+    fn test_checked_meta_refuses_negative_and_oversized_conv_kernel() {
+        use GGUFValue::{Int32, Int64, UInt32, UInt64};
+        let max = MAX_CONV_KERNEL as u32;
+        let chk = |v| qwen35_ssm_meta_checked(&md(&[("qwen35.ssm.conv_kernel", v)]));
+        for v in [Int32(0), Int32(-1), Int32(i32::MIN), Int64(-1)] {
+            assert!(chk(v).unwrap_err().to_string().contains("conv_kernel"));
+        }
+        for v in [UInt32(u32::MAX), UInt32(max + 1), UInt64(u64::MAX)] {
+            assert!(chk(v).unwrap_err().to_string().contains("conv_kernel"));
+        }
+        let err = qwen35_ssm_meta_checked(&md(&[
+            ("qwen2.ssm.conv_kernel", Int32(-1)),
+            ("qwen35.ssm.conv_kernel", UInt32(4)),
+        ]))
+        .unwrap_err();
+        assert!(err.to_string().contains("conv_kernel"), "{err}");
+        for want in [1u32, max] {
+            assert_eq!(chk(UInt32(want)).unwrap().conv_kernel, want as usize);
+        }
+    }
+
+    #[test]
+    fn test_own_deltanet_layer_ties_conv1d_weight_len_to_conv_kernel() {
+        use crate::gguf::{
+            quantized::QuantizedTensorRef, qwen35_load::Qwen35DeltaNetLayer, types::GGUF_TYPE_F32,
+        };
+        let data = [0u8; 256];
+        let rf = |n| QuantizedTensorRef {
+            offset: 0,
+            byte_size: n,
+            num_elements: n / 4,
+            qtype: GGUF_TYPE_F32,
+        };
+        let z = rf(4);
+        let mut layer = Qwen35DeltaNetLayer {
+            attn_norm: z.clone(),
+            attn_qkv: z.clone(),
+            attn_gate: z.clone(),
+            ssm_alpha: z.clone(),
+            ssm_beta: z.clone(),
+            ssm_a: z.clone(),
+            ssm_dt_bias: z.clone(),
+            ssm_conv1d_weight: z.clone(),
+            ssm_norm_weight: z.clone(),
+            ssm_out: z.clone(),
+            post_attention_norm: z.clone(),
+            ffn_gate: z.clone(),
+            ffn_up: z.clone(),
+            ffn_down: z,
+        };
+        let mut dims = Qwen35LayerDims {
+            hidden_dim: 4,
+            intermediate_dim: 4,
+            num_heads: 1,
+            num_kv_heads: 1,
+            num_v_heads: 1,
+            conv_dim: 6,
+            conv_kernel: 4,
+            value_dim: 2,
+        };
+        for (bytes, kernel, dim) in [(48, 4, 6), (96, 2, 6), (49, 2, 6), (48, 2, usize::MAX)] {
+            layer.ssm_conv1d_weight = rf(bytes);
+            (dims.conv_kernel, dims.conv_dim) = (kernel, dim);
+            let err = own_deltanet_layer(&layer, &data, &dims).err().expect("err");
+            assert!(err.to_string().contains("ssm_conv1d.weight"), "{err}");
+        }
+        dims.conv_dim = 6;
+        for (bytes, kernel, want) in [(48, 2, 12), (96, 4, 24)] {
+            layer.ssm_conv1d_weight = rf(bytes);
+            dims.conv_kernel = kernel;
+            let owned = own_deltanet_layer(&layer, &data, &dims).ok().expect("ok");
+            assert_eq!(owned.ssm_conv1d_weight.len(), want);
+        }
     }
 
     #[test]
