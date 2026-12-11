@@ -64,6 +64,9 @@ impl PleGgufState {
     /// Fresh zero-initialized PLE state for `(hc_count, hidden_size, kernel)` and `eps`.
     pub fn new(ng: &NgramConfig, c: usize, h: usize, k: usize, eps: f32) -> OpResult<Self> {
         ng.validate().map_err(|e| e.to_string())?;
+        if !(eps.is_finite() && eps > 0.0) {
+            return Err("PLE eps must be finite and > 0".into());
+        }
         let ch = c.checked_mul(h).filter(|&v| v > 0 && k > 0);
         let hist = ch.and_then(|n| (k - 1).checked_mul(ng.ngram_size)?.checked_mul(n));
         let conv = vec![0.0; hist.filter(|&v| v <= 1 << 26).ok_or("bad PLE shape")?];
@@ -80,7 +83,9 @@ impl PleGgufState {
     ///
     /// Contract: `w` and `r` must be the same, unmodified, for every step of a sequence.
     /// Only shapes, config and `eps` (pinned at [`Self::new`]) are verified; the weight
-    /// values and the reader are caller-owned and borrowed, not hashed.
+    /// values and the reader are caller-owned and borrowed, not hashed. Token ids must be
+    /// in `0..vocab_size` (refused before any mutation); row ids are checked by
+    /// [`gather_ple_row`]. The projs dtype is not pinned: `QMat` has no dtype accessor.
     pub fn step(
         &mut self,
         r: &Qwen4SplitReader,
@@ -92,8 +97,8 @@ impl PleGgufState {
         let ch = c.checked_mul(h).ok_or("PLE shape overflow")?;
         let [kp, vp] = &w.projs;
         if self.layout != (c, h, k, dil)
-            || !(w.eps.is_finite() && w.eps > 0.0)
             || w.eps.to_bits() != self.eps.to_bits()
+            || ids.iter().any(|&t| !u64::try_from(t).is_ok_and(|u| u < w.ngram.vocab_size))
             || w.ngram.validate().is_err()
             // Debug covers every field, so a seed/eos/heads/vocab change mid-sequence is refused.
             || format!("{:?}", self.cfg) != format!("{:?}", w.ngram)
@@ -375,6 +380,7 @@ mod tests {
         let ids = [3i64, 7, 11, 5];
         let hid: Vec<_> = (0..32).map(|i| (i % 7) as f32 * 0.2 - 0.5).collect();
         assert!(PleGgufState::new(&cfg, c, h, 0, eps).is_err());
+        assert!(PleGgufState::new(&cfg, c, h, k, f32::NAN).is_err());
         let mut st = PleGgufState::new(&cfg, c, h, k, eps).unwrap();
         assert!(st.step(&r, &w, &[f32::NAN; 8], &[3]).is_err());
         assert!(st.step(&r, &w, &hid[..ch - 1], &[3]).is_err());
@@ -405,13 +411,19 @@ mod tests {
             assert!(st.step(&r, &w, &hid[..ch], &[3]).is_err());
             assert_eq!(format!("{st:?}"), before);
         }
-        // eps is pinned at new: a different eps (1e-1 after 1e-6) is refused, state unchanged.
-        w.eps = 1e-1;
+        // Token ids outside 0..vocab_size, then eps changed (1e-1 after 1e-6): refused, state unchanged.
         w.ngram = &cfg;
+        for id in [-1, 100, i64::from(i32::MAX)] {
+            assert!(st.step(&r, &w, &hid[..ch], &[id]).is_err());
+            assert_eq!(format!("{st:?}"), before);
+        }
+        w.eps = 1e-1;
         assert!(st.step(&r, &w, &hid[..ch], &[3]).is_err());
         assert_eq!(format!("{st:?}"), before);
         w.eps = eps;
-        assert!(st.step(&r, &w, &hid[..ch], &[3]).is_ok());
+        for id in [0, 99] {
+            assert!(st.step(&r, &w, &hid[..ch], &[id]).is_ok());
+        }
         // First overflows c*h; second overflows ch*k (empty input passes the length check).
         for (hc, hh) in [(usize::MAX, 2), (2, usize::MAX / 2)] {
             st.layout = (hc, hh, k, cfg.ngram_size);
