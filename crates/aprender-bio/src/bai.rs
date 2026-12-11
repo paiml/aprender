@@ -526,7 +526,9 @@ impl Bai {
     ///
     /// Returns [`BaiError::RefOutOfRange`] when `ref_id` names no reference, and
     /// [`BaiError::BegOutOfRange`] when `beg` is at or past `2^29`, the last coordinate
-    /// the bins address. An empty range is not an error: it is `Ok` with no chunks.
+    /// the bins address. The `beg` check runs first, so an out-of-range `beg` is an error
+    /// even when the range is empty. An in-range empty range (`beg >= end`) is `Ok` with
+    /// no chunks.
     pub fn query_chunks(&self, ref_id: usize, beg: u32, end: u32) -> Result<Vec<Chunk>, BaiError> {
         let index = self.refs.get(ref_id).ok_or(BaiError::RefOutOfRange {
             ref_id,

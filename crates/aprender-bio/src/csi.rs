@@ -718,15 +718,15 @@ impl Csi {
     /// virtual offset of any record overlapping that bin). Chunks with `end <= min_off`
     /// are pruned, and the remaining chunks are sorted by `(begin, end)` and merged
     /// where they overlap or touch, yielding strictly ordered, disjoint chunks
-    /// independent of stored bin or chunk order. An empty range (`beg >= end`) yields no
-    /// chunks.
+    /// independent of stored bin or chunk order. An in-range empty range (`beg >= end`,
+    /// with `beg` below the span) yields no chunks.
     ///
     /// # Errors
     ///
     /// Returns [`CsiError::RefOutOfRange`] when `ref_id` names no reference,
-    /// [`CsiError::BegOutOfRange`] when `beg` is at or past `2^(min_shift + 3 * depth)`,
-    /// and the geometry errors of [`write_csi`] when the index's `min_shift`/`depth` are
-    /// invalid.
+    /// [`CsiError::BegOutOfRange`] when `beg` is at or past `2^(min_shift + 3 * depth)`
+    /// (checked before `beg >= end`, so this holds even for an empty range), and the
+    /// geometry errors of [`write_csi`] when the index's `min_shift`/`depth` are invalid.
     pub fn query_chunks(&self, ref_id: usize, beg: u64, end: u64) -> Result<Vec<Chunk>, CsiError> {
         let index = self.refs.get(ref_id).ok_or(CsiError::RefOutOfRange {
             ref_id,
