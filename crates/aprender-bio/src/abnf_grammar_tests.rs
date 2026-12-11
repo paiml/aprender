@@ -551,6 +551,7 @@ fn vcf_grammar_and_reader_verdicts() {
             rej(rec("A[chr1[", "."), "VCF_INVALID_ALT"),
             rej(rec("A[chr1:x[", "."), "VCF_INVALID_ALT"),
             rej(rec("A[:5[", "."), "VCF_INVALID_ALT"),
+            rej(rec("A[c,d:1[", "."), "VCF_INVALID_ALT"),
             rej(rec("<A,B>", "."), "VCF_INVALID_ALT"),
             rej(rec("<A<B>", "."), "VCF_INVALID_ALT"),
             rej(rec("<A>B>", "."), "VCF_INVALID_ALT"),
@@ -648,6 +649,7 @@ fn vcf_sub_rule_tables_are_grammar_only() {
             "A[chr1:5]",
             "A[chr1[",
             "A[:5[",
+            "A[c,d:1[",
             "<A<B>",
         ],
     );
