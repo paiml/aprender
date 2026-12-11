@@ -120,7 +120,7 @@ fn check(line: usize, record: &Bed12Record) -> Result<(), BedError> {
     let refuse = |rule| Err(malformed(line, rule));
     let (start, end) = (record.bed.start, record.bed.end);
     let (thick_start, thick_end) = (record.thick_start, record.thick_end);
-    // `0` and `0` is the "no thick region" encoding UCSC writes; it is valid for any start.
+    // Some producers write `0` and `0` for no thick region; it is valid for any start.
     let no_thick = thick_start == 0 && thick_end == 0;
     if !no_thick && (thick_start < start || thick_end < thick_start || end < thick_end) {
         return refuse("BED_THICK_RANGE");
