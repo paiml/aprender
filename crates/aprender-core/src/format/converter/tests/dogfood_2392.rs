@@ -597,3 +597,40 @@ fn bf16_tied_lm_head_payload_matches_shape_8542() {
         lm.size
     );
 }
+
+/// #8542 regression guard for the untied path: a source that ships its own BF16
+/// `lm_head.weight` must keep THOSE bytes, not the embedding and not an empty
+/// placeholder. The tie logic reads the raw lm_head before deciding to synthesize.
+#[test]
+fn bf16_untied_lm_head_keeps_its_own_payload_8542() {
+    use apr_format::v2::AprV2Reader;
+    use safetensors::{tensor::TensorView, Dtype};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = r#"{"model_type":"qwen2","hidden_size":4,"num_hidden_layers":0,"num_attention_heads":1,"num_key_value_heads":1,"vocab_size":8}"#;
+    std::fs::write(dir.path().join("config.json"), cfg).unwrap();
+    let embed = 0x3F00u16.to_le_bytes().repeat(8 * 4);
+    let head = 0x4000u16.to_le_bytes().repeat(8 * 4);
+    let norm = 0x3F80u16.to_le_bytes().repeat(4);
+    let st = dir.path().join("untied.safetensors");
+    let views = vec![
+        ("model.embed_tokens.weight", TensorView::new(Dtype::BF16, vec![8, 4], &embed).unwrap()),
+        ("lm_head.weight", TensorView::new(Dtype::BF16, vec![8, 4], &head).unwrap()),
+        ("model.norm.weight", TensorView::new(Dtype::BF16, vec![4], &norm).unwrap()),
+    ];
+    std::fs::write(&st, safetensors::serialize(views, &None).unwrap()).unwrap();
+    let out = dir.path().join("untied.apr");
+    apr_import(
+        st.to_str().unwrap(),
+        out.clone(),
+        ImportOptions { architecture: Architecture::Qwen2, ..Default::default() },
+    )
+    .expect("import");
+    let bytes = std::fs::read(&out).unwrap();
+    let reader = AprV2Reader::from_bytes(&bytes).expect("APR reader");
+    let lm = reader.get_tensor("lm_head.weight").expect("untied lm_head must be written");
+    assert_eq!(lm.shape, vec![8, 4]);
+    let data = reader.get_tensor_data("lm_head.weight").expect("lm_head payload");
+    assert_eq!(data.len(), 2 * 8 * 4, "payload must be 2 * product(shape) bytes");
+    assert!(data.iter().any(|&b| b != 0), "untied lm_head payload must be non-zero");
+    assert_eq!(data, head.as_slice(), "untied lm_head must keep its own bytes, not the embedding");
+}

@@ -82,7 +82,11 @@ fn compute_f16_raw_tensor_stats(name: &str, raw_bytes: &[u8], is_bf16: bool) -> 
     let (mut acc, mut w_mean, mut m2) = (TensorAccumulator::new(), 0.0f64, 0.0f64);
     for c in raw_bytes.chunks_exact(2) {
         let bits = u16::from_le_bytes([c[0], c[1]]);
-        let v = if is_bf16 { f32::from_bits(u32::from(bits) << 16) } else { super::f16_to_f32(bits) };
+        let v = if is_bf16 {
+            f32::from_bits(u32::from(bits) << 16)
+        } else {
+            super::f16_to_f32(bits)
+        };
         acc.accumulate(v);
         if v.is_finite() {
             let d = f64::from(v) - w_mean;
@@ -146,10 +150,19 @@ pub(crate) fn validate_tensors(
             let expected = shape.iter().try_fold(2usize, |a, &d| a.checked_mul(d));
             if expected != Some(raw.len()) {
                 return Err(AprenderError::FormatError {
-                    message: format!("{name}: {} payload bytes, shape {shape:?} needs {expected:?}", raw.len()),
+                    message: format!(
+                        "{name}: {} payload bytes, shape {shape:?} needs {expected:?}",
+                        raw.len()
+                    ),
                 });
             }
-            record_tensor_stats(name, compute_f16_raw_tensor_stats(name, raw, *is_bf16), options, &mut validator, &mut validation_errors);
+            record_tensor_stats(
+                name,
+                compute_f16_raw_tensor_stats(name, raw, *is_bf16),
+                options,
+                &mut validator,
+                &mut validation_errors,
+            );
         }
     }
 
@@ -234,7 +247,17 @@ impl TensorAccumulator {
 
     pub(crate) fn into_stats(self, name: &str, count: usize, std: f32) -> TensorStats {
         let (min, max, mean) = (self.safe_min(), self.safe_max(), self.mean());
-        TensorStats { name: name.to_string(), count, min, max, mean, std, nan_count: self.nan_count, inf_count: self.inf_count, zero_count: self.zero_count }
+        TensorStats {
+            name: name.to_string(),
+            count,
+            min,
+            max,
+            mean,
+            std,
+            nan_count: self.nan_count,
+            inf_count: self.inf_count,
+            zero_count: self.zero_count,
+        }
     }
 }
 
