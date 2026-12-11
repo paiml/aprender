@@ -97,13 +97,48 @@ pub fn parse_region(text: &str) -> Result<Region, RegionError> {
     if contig.is_empty() {
         return Err(RegionError::EmptyContig);
     }
-    let Some(coords) = coords else {
-        return Ok(Region {
-            contig: contig.to_owned(),
-            start: 0,
-            end: None,
-        });
-    };
+    match coords {
+        None => Ok(whole_contig(contig)),
+        Some(coords) => coords_region(contig, coords),
+    }
+}
+
+/// Resolves `text` against the known `contigs` before the plain parse.
+///
+/// Contig names may hold `:` (`HLA-A*01:01`). The longest known name that equals
+/// `text`, or that prefixes it followed by `:`, is the contig; the rest is parsed
+/// as coordinates. A match is final: a malformed tail is refused, not re-split
+/// against a shorter name. With no match, this is [`parse_region`].
+///
+/// # Errors
+///
+/// Returns a [`RegionError`] naming the first rule the text breaks.
+pub fn parse_region_with_contigs(text: &str, contigs: &[&str]) -> Result<Region, RegionError> {
+    let known = contigs
+        .iter()
+        .copied()
+        .filter(|c| !c.is_empty())
+        .filter(|c| text == *c || text.strip_prefix(*c).is_some_and(|r| r.starts_with(':')))
+        .max_by_key(|c| c.len());
+    match known {
+        None => parse_region(text),
+        Some(contig) => match text[contig.len()..].strip_prefix(':') {
+            Some(coords) => coords_region(contig, coords),
+            None => Ok(whole_contig(contig)),
+        },
+    }
+}
+
+fn whole_contig(contig: &str) -> Region {
+    Region {
+        contig: contig.to_owned(),
+        start: 0,
+        end: None,
+    }
+}
+
+/// Parses the `start[-end]` part of a region on a known contig.
+fn coords_region(contig: &str, coords: &str) -> Result<Region, RegionError> {
     let (start_text, end_text) = match coords.split_once('-') {
         Some((start, end)) => (start, Some(end)),
         None => (coords, None),
@@ -129,23 +164,30 @@ pub fn parse_region(text: &str) -> Result<Region, RegionError> {
     })
 }
 
-/// Reads one coordinate: ASCII digits only; any other character is refused.
+/// Reads one coordinate: plain ASCII digits, or comma-grouped digits. A grouped
+/// coordinate is a 1-3 digit leading group followed by groups of exactly three
+/// digits (`1,000`, `1,234,567`). Any other shape, character or comma is refused.
 fn parse_coord(text: &str) -> Result<u64, RegionError> {
-    let mut value: u64 = 0;
-    let mut seen_digit = false;
-    for ch in text.chars() {
-        let digit = ch.to_digit(10).ok_or(RegionError::BadCoordinate)?;
-        seen_digit = true;
-        value = value
-            .checked_mul(10)
-            .and_then(|v| v.checked_add(u64::from(digit)))
-            .ok_or(RegionError::Overflow)?;
-    }
-    if seen_digit {
-        Ok(value)
+    let mut groups = text.split(',');
+    let lead = groups.next().unwrap_or("");
+    let rest: Vec<&str> = groups.collect();
+    let lead_ok = if rest.is_empty() {
+        !lead.is_empty()
     } else {
-        Err(RegionError::BadCoordinate)
+        (1..=3).contains(&lead.len())
+    };
+    if !lead_ok || !rest.iter().all(|g| g.len() == 3) {
+        return Err(RegionError::BadCoordinate);
     }
+    lead.chars()
+        .chain(rest.iter().flat_map(|g| g.chars()))
+        .try_fold(0_u64, |value, ch| {
+            let digit = ch.to_digit(10).ok_or(RegionError::BadCoordinate)?;
+            value
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(u64::from(digit)))
+                .ok_or(RegionError::Overflow)
+        })
 }
 
 impl Region {
@@ -209,10 +251,126 @@ mod tests {
     }
 
     #[test]
-    fn commas_inside_coordinates_are_refused() {
-        assert_eq!(refused("chr1:1,000"), RegionError::BadCoordinate);
-        assert_eq!(refused("chr1:1,000-2,000"), RegionError::BadCoordinate);
-        assert_eq!(refused("chr1:100-2,000"), RegionError::BadCoordinate);
+    fn thousands_separators_in_coordinates_are_accepted() {
+        assert_eq!(
+            ok(parse_region("chr1:1,000-2,000")),
+            region("chr1", 999, Some(2000))
+        );
+        assert_eq!(ok(parse_region("chr1:1,000")), region("chr1", 999, None));
+        assert_eq!(
+            ok(parse_region("chr1:1,000,000-1,000,005")),
+            region("chr1", 999_999, Some(1_000_005))
+        );
+    }
+
+    #[test]
+    fn malformed_comma_use_is_refused() {
+        assert_eq!(refused("chr1:,100"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:1,,000"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:1,000,"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:1,000-,2000"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:1,000-2,000,"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:,"), RegionError::BadCoordinate);
+    }
+
+    #[test]
+    fn ungrouped_comma_digits_are_refused() {
+        assert_eq!(refused("chr1:1,5-20"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:1,2,3"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:1,0000"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:1234,567"), RegionError::BadCoordinate);
+    }
+
+    #[test]
+    fn grouped_comma_coordinates_with_leading_group_are_accepted() {
+        assert_eq!(
+            ok(parse_region("chr1:1,234,567")),
+            region("chr1", 1_234_566, None)
+        );
+        assert_eq!(
+            ok(parse_region("chr1:12,345")),
+            region("chr1", 12_344, None)
+        );
+    }
+
+    #[test]
+    fn comma_coordinate_overflow_is_still_refused() {
+        assert_eq!(
+            refused("chr1:18,446,744,073,709,551,616"),
+            RegionError::Overflow
+        );
+    }
+
+    #[test]
+    fn contig_with_colon_resolves_against_the_contig_list() {
+        let contigs = ["chr1", "HLA-A*01:01"];
+        assert_eq!(
+            ok(parse_region_with_contigs("HLA-A*01:01", &contigs)),
+            region("HLA-A*01:01", 0, None)
+        );
+        assert_eq!(
+            ok(parse_region_with_contigs("HLA-A*01:01:100-200", &contigs)),
+            region("HLA-A*01:01", 99, Some(200))
+        );
+    }
+
+    #[test]
+    fn colon_contig_without_a_list_entry_is_still_refused() {
+        assert_eq!(refused("HLA-A*01:01:100-200"), RegionError::ExtraColon);
+        assert_eq!(
+            parse_region_with_contigs("HLA-A*01:01:100-200", &["chr1"]),
+            Err(RegionError::ExtraColon)
+        );
+    }
+
+    #[test]
+    fn longest_known_contig_name_wins() {
+        let contigs = ["HLA-A*01", "HLA-A*01:01"];
+        assert_eq!(
+            ok(parse_region_with_contigs("HLA-A*01:01:100-200", &contigs)),
+            region("HLA-A*01:01", 99, Some(200))
+        );
+        assert_eq!(
+            ok(parse_region_with_contigs("HLA-A*01:100-200", &contigs)),
+            region("HLA-A*01", 99, Some(200))
+        );
+    }
+
+    #[test]
+    fn contig_match_requires_a_colon_boundary() {
+        assert_eq!(
+            ok(parse_region_with_contigs("chr10:5", &["chr1"])),
+            region("chr10", 4, None)
+        );
+    }
+
+    #[test]
+    fn unknown_contig_falls_back_to_plain_parsing() {
+        assert_eq!(
+            ok(parse_region_with_contigs("chr1:1-2", &["chr2"])),
+            region("chr1", 0, Some(2))
+        );
+    }
+
+    #[test]
+    fn empty_contig_list_entry_never_matches() {
+        assert_eq!(
+            parse_region_with_contigs(":100", &[""]),
+            Err(RegionError::EmptyContig)
+        );
+    }
+
+    #[test]
+    fn bad_coordinates_after_a_known_colon_contig_are_refused() {
+        let contigs = ["HLA-A*01:01"];
+        assert_eq!(
+            parse_region_with_contigs("HLA-A*01:01:", &contigs),
+            Err(RegionError::BadCoordinate)
+        );
+        assert_eq!(
+            parse_region_with_contigs("HLA-A*01:01:-5", &contigs),
+            Err(RegionError::BadCoordinate)
+        );
     }
 
     #[test]
