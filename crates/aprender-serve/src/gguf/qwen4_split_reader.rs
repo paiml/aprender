@@ -31,7 +31,7 @@ use super::types::{
     GGUFModel, GGUFValue, TensorInfo, GGUF_MAGIC, GGUF_VERSION_V2, GGUF_VERSION_V3,
 };
 use crate::error::{RealizarError, Result};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -146,6 +146,7 @@ pub struct Qwen4SplitReader {
     shard_paths: Vec<PathBuf>,
     shard_file_lens: Vec<u64>,
     tensors: BTreeMap<String, SplitTensorLocation>,
+    metadata: HashMap<String, GGUFValue>,
 }
 
 impl Qwen4SplitReader {
@@ -169,7 +170,14 @@ impl Qwen4SplitReader {
             shard_paths: paths,
             shard_file_lens: lens,
             tensors,
+            metadata: models[0].metadata.clone(),
         })
+    }
+
+    /// Shard 0's parsed GGUF header metadata.
+    #[must_use]
+    pub fn metadata(&self) -> &HashMap<String, GGUFValue> {
+        &self.metadata
     }
 
     /// Number of shards in the set.
@@ -305,6 +313,7 @@ pub fn open_qwen4_a3b(shard_paths: &[impl AsRef<Path>], ctx: usize) -> Result<Qw
         shard_paths: paths,
         shard_file_lens: lens,
         tensors,
+        metadata: merged.metadata,
     })
 }
 
@@ -1987,5 +1996,13 @@ mod tests {
         t.offset = 0;
         let err = locate_tensor(0, u64::MAX, u64::MAX - 8, 32, &t).expect_err("end overflows");
         assert!(err.to_string().contains("t.f32 end overflows u64"), "{err}");
+    }
+
+    #[test]
+    fn open_exposes_shard_zero_metadata() {
+        let dir = TempDir::new("meta");
+        let (p0, p1, _, _) = write_two_shards(&dir);
+        let r = Qwen4SplitReader::open(&[p0, p1]).expect("open");
+        assert_eq!(r.metadata().get("split.count"), Some(&GGUFValue::UInt32(2)));
     }
 }
