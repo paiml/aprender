@@ -46,9 +46,6 @@ const HEADER_PROBE_BYTES: u64 = 1 << 20;
 /// table. A larger one is refused rather than read to the end of a 56 GiB shard.
 const MAX_HEADER_BYTES: u64 = 256 << 20;
 
-/// GGUF's default `general.alignment`, used when a shard's header does not set the key.
-const GGUF_DEFAULT_ALIGNMENT: u64 = 32;
-
 fn refuse(reason: impl Into<String>) -> RealizarError {
     RealizarError::UnsupportedOperation {
         operation: OP.to_string(),
@@ -574,20 +571,10 @@ fn index_tensors(
 }
 
 /// The alignment every tensor's data offset must honour: the shard's `general.alignment`
-/// when the key is present, [`GGUF_DEFAULT_ALIGNMENT`] when it is absent. A present value
-/// that is not an unsigned integer, or not a power of two (0 included), is refused rather
-/// than replaced by the default.
+/// when the key is present, 32 when it is absent. A present value that is not an unsigned
+/// integer, or not a power of two of at least 8, is refused rather than replaced by 32.
 fn tensor_alignment(model: &GGUFModel) -> Result<u64> {
-    let Some(value) = model.metadata.get("general.alignment") else {
-        return Ok(GGUF_DEFAULT_ALIGNMENT);
-    };
-    let alignment = metadata_u64("general.alignment", value)?;
-    if !alignment.is_power_of_two() {
-        return Err(refuse(format!(
-            "general.alignment {alignment} is not a power of two"
-        )));
-    }
-    Ok(alignment)
+    GGUFModel::general_alignment_with_op(OP, &model.metadata)
 }
 
 /// The location of one tensor, refusing a range that runs past the end of its shard, or a
@@ -673,6 +660,7 @@ mod tests {
     enum Kv {
         U32(&'static str, u32),
         Str(&'static str, String),
+        Raw(&'static str, u32, Vec<u8>),
     }
 
     /// Deterministic bytes: `seed` plus the index, wrapping.
@@ -691,7 +679,7 @@ mod tests {
         buf.extend_from_slice(s.as_bytes());
     }
 
-    /// One metadata key in GGUF encoding: UINT32 (4) or STRING (8).
+    /// One metadata key in GGUF encoding: UINT32 (4), STRING (8), or raw typed bytes.
     fn put_kv(buf: &mut Vec<u8>, kv: &Kv) {
         const T_U32: u32 = 4;
         const T_STRING: u32 = 8;
@@ -706,17 +694,22 @@ mod tests {
                 buf.extend_from_slice(&T_STRING.to_le_bytes());
                 put_string(buf, v);
             },
+            Kv::Raw(k, ty, bytes) => {
+                put_string(buf, k);
+                buf.extend_from_slice(&ty.to_le_bytes());
+                buf.extend_from_slice(bytes);
+            },
         }
     }
 
-    /// Write one GGUF v3 file with the given metadata and tensors. Each tensor's data is
-    /// aligned to [`TENSOR_ALIGNMENT`] inside the data region, and no padding follows the last
-    /// tensor, so the last tensor ends exactly at end of file. Returns the data start.
-    fn write_gguf(path: &Path, kvs: &[Kv], specs: &[Spec]) -> u64 {
+    /// Write one GGUF v3 file with the given metadata, tensors, and explicit alignment.
+    /// Each tensor's data is aligned to `align` inside the data region, and no padding
+    /// follows the last tensor, so the last tensor ends exactly at end of file.
+    fn write_gguf_aligned(path: &Path, kvs: &[Kv], specs: &[Spec], align: usize) -> u64 {
         let mut rel = Vec::with_capacity(specs.len());
         let mut cursor = 0usize;
         for s in specs {
-            let off = align_up(cursor, TENSOR_ALIGNMENT);
+            let off = align_up(cursor, align);
             rel.push(off);
             cursor = off + s.data.len();
         }
@@ -737,7 +730,7 @@ mod tests {
             buf.extend_from_slice(&s.qtype.to_le_bytes());
             buf.extend_from_slice(&u64::try_from(*off).expect("offset").to_le_bytes());
         }
-        let data_start = align_up(buf.len(), TENSOR_ALIGNMENT);
+        let data_start = align_up(buf.len(), align);
         buf.resize(data_start, 0);
         for (s, off) in specs.iter().zip(&rel) {
             buf.resize(data_start + off, 0);
@@ -745,6 +738,10 @@ mod tests {
         }
         fs::write(path, &buf).expect("write shard");
         u64::try_from(data_start).expect("data start")
+    }
+
+    fn write_gguf(path: &Path, kvs: &[Kv], specs: &[Spec]) -> u64 {
+        write_gguf_aligned(path, kvs, specs, TENSOR_ALIGNMENT)
     }
 
     /// The three `split.*` keys of shard `split_no` of `split_count`, declaring `total` tensors.
@@ -1243,9 +1240,9 @@ mod tests {
     }
 
     /// The alignment is read from the header value, the default 32 when the key is absent,
-    /// and a present value that is not a power of two (0 included) or not an unsigned
-    /// integer is refused rather than replaced. Tested on the parsed header directly: the
-    /// GGUF parser refuses these values first, so a file cannot reach this branch through open.
+    /// and a present value that is not a power of two of at least 8 or not an unsigned
+    /// integer (including any signed integer, positive or negative) is refused rather than
+    /// replaced.
     #[test]
     fn tensor_alignment_reads_the_header_and_refuses_a_bad_value() {
         let dir = TempDir::new("alignment-direct");
@@ -1264,38 +1261,138 @@ mod tests {
         );
         let mut model = read_shard_header(&p).expect("header").1;
         assert_eq!(tensor_alignment(&model).expect("absent"), 32);
-        model
-            .metadata
-            .insert("general.alignment".to_string(), GGUFValue::UInt32(64));
-        assert_eq!(tensor_alignment(&model).expect("64"), 64);
-        model
-            .metadata
-            .insert("general.alignment".to_string(), GGUFValue::Int16(64));
-        assert_eq!(tensor_alignment(&model).expect("a signed 16-bit 64"), 64);
-        model
-            .metadata
-            .insert("general.alignment".to_string(), GGUFValue::Int8(-32));
-        let err = tensor_alignment(&model).expect_err("a negative alignment is refused");
-        assert!(
-            err.to_string()
-                .contains("general.alignment is negative (-32)"),
-            "{err}"
-        );
-        for bad in [GGUFValue::UInt32(0), GGUFValue::UInt32(48)] {
+        for (val, expected) in [
+            (GGUFValue::UInt8(8), 8u64),
+            (GGUFValue::UInt16(64), 64),
+            (GGUFValue::UInt32(64), 64),
+            (GGUFValue::UInt64(128), 128),
+        ] {
+            model.metadata.insert("general.alignment".to_string(), val);
+            assert_eq!(
+                tensor_alignment(&model).expect("unsigned pow2 >= 8"),
+                expected
+            );
+        }
+        for bad in [
+            GGUFValue::Int8(-32),
+            GGUFValue::Int8(32),
+            GGUFValue::Int16(64),
+            GGUFValue::Int32(32),
+            GGUFValue::Int64(64),
+            GGUFValue::String("32".to_string()),
+        ] {
             model.metadata.insert("general.alignment".to_string(), bad);
-            let err = tensor_alignment(&model).expect_err("not a power of two");
+            let err = tensor_alignment(&model).expect_err("non-unsigned refused");
+            assert!(
+                err.to_string()
+                    .contains("general.alignment is present but is not an unsigned integer"),
+                "{err}"
+            );
+        }
+        for bad in [
+            GGUFValue::UInt32(0),
+            GGUFValue::UInt32(1),
+            GGUFValue::UInt32(2),
+            GGUFValue::UInt32(4),
+            GGUFValue::UInt32(48),
+        ] {
+            model.metadata.insert("general.alignment".to_string(), bad);
+            let err = tensor_alignment(&model).expect_err("not a power of two >= 8");
             assert!(err.to_string().contains("is not a power of two"), "{err}");
         }
-        model.metadata.insert(
-            "general.alignment".to_string(),
-            GGUFValue::String("32".to_string()),
-        );
-        let err = tensor_alignment(&model).expect_err("string refused");
-        assert!(
-            err.to_string()
-                .contains("general.alignment is present but is not an unsigned integer"),
-            "{err}"
-        );
+    }
+
+    /// Each shard's tensor data start rounds up to its own `general.alignment` across
+    /// unsigned widths (`UInt8`..`UInt64`) or defaults to 32 when absent.
+    #[test]
+    fn open_honours_per_shard_general_alignment_and_reads_exact_bytes() {
+        let dir = TempDir::new("per-shard-align");
+        let f32s = |name, seed| Spec {
+            name,
+            qtype: 0,
+            dims: vec![4],
+            data: pattern(seed, 16),
+        };
+        // Shard 0: UInt8(64) with header end 200 (224 at 32 vs 256 at 64);
+        // Shard 1: UInt64(128) with header end 220 (224 at 32 vs 256 at 128).
+        let (p0, p1) = (dir.file("s0.gguf"), dir.file("s1.gguf"));
+        let mut kvs0 = split_kvs(0, 2, 3);
+        kvs0.push(Kv::Raw("general.alignment", 0, vec![64u8]));
+        let a_name = "a_pad_to_miss_32_boundary.f32";
+        assert_eq!(write_gguf_aligned(&p0, &kvs0, &[f32s(a_name, 11)], 64), 256);
+        let mut kvs1 = split_kvs(1, 2, 3);
+        kvs1.push(Kv::Raw(
+            "general.alignment",
+            10,
+            128u64.to_le_bytes().to_vec(),
+        ));
+        let s1 = [
+            f32s("b.f32", 22),
+            Spec {
+                name: "c.q8",
+                qtype: 8,
+                dims: vec![64],
+                data: pattern(33, 68),
+            },
+        ];
+        assert_eq!(write_gguf_aligned(&p1, &kvs1, &s1, 128), 256);
+        let r = Qwen4SplitReader::open(&[p0, p1]).expect("disagreeing unsigned alignments open");
+        assert_eq!(r.locate(a_name).map(|l| l.file_offset), Some(256));
+        assert_eq!(r.locate("b.f32").map(|l| l.file_offset), Some(256));
+        assert_eq!(r.locate("c.q8").map(|l| l.file_offset), Some(384));
+        assert_eq!(r.read_tensor_bytes(a_name).expect("a"), pattern(11, 16));
+        assert_eq!(r.read_tensor_bytes("b.f32").expect("b"), pattern(22, 16));
+        assert_eq!(r.read_tensor_bytes("c.q8").expect("c"), pattern(33, 68));
+    }
+
+    /// Invalid `general.alignment` values (signed integers, non-integers, 0, < 8, non-powers
+    /// of two, and huge alignments landing past EOF) are refused by name on `open`.
+    #[test]
+    fn open_refuses_each_invalid_general_alignment_by_name() {
+        let dir = TempDir::new("bad-align-open");
+        let spec = [Spec {
+            name: "t.f32",
+            qtype: 0,
+            dims: vec![4],
+            data: pattern(1, 16),
+        }];
+        let mut cases: Vec<(u32, Vec<u8>, &str)> = vec![
+            (1, vec![32i8 as u8], "not an unsigned integer"),
+            (1, vec![(-32i8) as u8], "not an unsigned integer"),
+            (3, 64i16.to_le_bytes().to_vec(), "not an unsigned integer"),
+            (5, 32i32.to_le_bytes().to_vec(), "not an unsigned integer"),
+            (
+                5,
+                (-32i32).to_le_bytes().to_vec(),
+                "not an unsigned integer",
+            ),
+            (11, 64i64.to_le_bytes().to_vec(), "not an unsigned integer"),
+            (6, 32.0f32.to_le_bytes().to_vec(), "not an unsigned integer"),
+            (
+                8,
+                [2u64.to_le_bytes().as_slice(), b"32"].concat(),
+                "not an unsigned integer",
+            ),
+            (10, u64::MAX.to_le_bytes().to_vec(), "not a power of two"),
+            (10, (1u64 << 63).to_le_bytes().to_vec(), "truncated payload"),
+        ];
+        for bad in [0u32, 1, 2, 4, 12, 24, 33, 48, u32::MAX] {
+            cases.push((4, bad.to_le_bytes().to_vec(), "not a power of two"));
+        }
+        for (idx, (ty, raw, expected)) in cases.into_iter().enumerate() {
+            let p = dir.file(&format!("bad-{idx}.gguf"));
+            let mut kvs = split_kvs(0, 1, 1);
+            kvs.push(Kv::Raw("general.alignment", ty, raw));
+            write_gguf(&p, &kvs, &spec);
+            let err = Qwen4SplitReader::open(&[p])
+                .expect_err("invalid alignment refused")
+                .to_string();
+            assert!(
+                err.contains(expected)
+                    && (err.contains("general.alignment") || err.contains("tensor t.f32")),
+                "case {idx} (type {ty}): expected {expected:?}, got {err:?}"
+            );
+        }
     }
 
     #[test]

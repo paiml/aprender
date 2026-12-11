@@ -2,7 +2,8 @@
 //! (`BIO-TBI-002`).
 //!
 //! Lines starting with `#` are skipped; every other line must be a record, so a blank
-//! line or a BED `track` line is refused. Only the columns the index needs are checked.
+//! line or a BED `track` line is refused. CRLF (`\r\n`) line endings are accepted.
+//! Only the columns the index needs are checked.
 //! A VCF record covers its REF allele, and on to INFO `END` when that is further; no
 //! other INFO field is read. A BED record of no bases is indexed as one base. Names are
 //! numbered in order of first appearance. The output is a valid index, not a
@@ -151,8 +152,11 @@ pub fn build_tbi(bytes: &[u8], format: TextFormat) -> Result<Tbi, TbiBuildError>
         if raw.starts_with(b"#") {
             continue;
         }
-        let record = std::str::from_utf8(raw.strip_suffix(b"\n").unwrap_or(raw));
-        let placed = record.map_err(|_| "it is not UTF-8");
+        let trimmed = raw
+            .strip_suffix(b"\r\n")
+            .or_else(|| raw.strip_suffix(b"\n"))
+            .unwrap_or(raw);
+        let placed = std::str::from_utf8(trimmed).map_err(|_| "it is not UTF-8");
         let (name, beg, end) = placed
             .and_then(|record| format.place(record))
             .map_err(|problem| TbiBuildError::Malformed { line, problem })?;

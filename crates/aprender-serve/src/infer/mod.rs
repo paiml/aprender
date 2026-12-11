@@ -568,7 +568,8 @@ fn thinking_mode(config: &InferenceConfig, formatted: String) -> Result<String> 
 /// this only decides whether the model has a template of its own, so a model WITHOUT one takes
 /// the built-in formatter quietly while a template that fails to render is warned about.
 fn sibling_tokenizer_config(model_path: &std::path::Path) -> Option<String> {
-    let text = std::fs::read_to_string(model_path.with_file_name("tokenizer_config.json")).ok()?;
+    let path = crate::safetensors::find_sibling_file(model_path, "tokenizer_config.json")?;
+    let text = std::fs::read_to_string(path).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     let declared = match v.get("chat_template")? {
         serde_json::Value::String(s) => !s.is_empty(),
@@ -1034,5 +1035,16 @@ mod sibling_tokenizer_config_3990 {
         ] {
             assert!(with_config(j).is_none(), "{j:?}");
         }
+    }
+
+    #[test]
+    fn hash_prefixed_tokenizer_config_is_found_for_pacha_cached_safetensors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("abc123.tokenizer_config.json"),
+            r#"{"chat_template": "{{ messages }}"}"#,
+        )
+        .expect("write");
+        assert!(sibling_tokenizer_config(&dir.path().join("abc123.safetensors")).is_some());
     }
 }

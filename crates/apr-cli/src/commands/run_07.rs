@@ -18,4 +18,5 @@ include!("run_tests_oversized_7331.rs");
 include!("run_tests_contract_3720.rs");
 include!("run_tests_top_k_default_3754.rs");
 include!("run_tests_max_tokens_default_7482.rs");
+include!("run_tests_hf_safetensors_7478.rs");
 }

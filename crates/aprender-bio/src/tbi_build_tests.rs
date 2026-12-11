@@ -266,7 +266,8 @@ fn a_malformed_line_is_refused_by_number() {
         (Bed, "c 1 2", missing),
         (Bed, "c\t1", missing),
         (Bed, "\t1\t2", missing),
-        (Bed, "c\t1\t2\r", number),
+        (Bed, "c\t1\t2\r\r", number),
+        (Bed, "c\t1\t2x\r", number),
         (Bed, "c\t-1\t2", number),
         (Bed, "c\t+1\t2", number),
         (Bed, "c\t3\t2", reversed),
@@ -394,4 +395,21 @@ fn a_file_that_is_not_bgzipped_is_refused() {
         let want = format!("BIO_ERR_TBI_TEXT_BGZF: {inner}: ");
         assert!(e.to_string().starts_with(&want), "{e}");
     }
+}
+
+#[test]
+fn crlf_line_endings_are_indexed_and_bare_cr_is_refused() {
+    let bed =
+        build(TextFormat::Bed, "#h\r\nchr1\t10\t20\r\nchr1\t30\t40\r\n").expect("BED3 with CRLF");
+    assert!(!bed.query_chunks("chr1", 10, 20).expect("chr1").is_empty());
+
+    let vcf_text = "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\r\n\
+                    chr1\t100\t.\tA\t<DEL>\t.\t.\tAC=1;END=500\r\n";
+    let vcf = build(TextFormat::Vcf, vcf_text).expect("VCF with END=500 CRLF");
+    assert!(!vcf.query_chunks("chr1", 400, 450).expect("chr1").is_empty());
+
+    assert!(matches!(
+        build(TextFormat::Bed, "chr1\t10\t20\r"),
+        Err(TbiBuildError::Malformed { line: 1, .. })
+    ));
 }

@@ -101,7 +101,7 @@ impl Primitive for Scale {
     }
 
     fn distance(&self, _: &str, bound: &Bound, recorded: &[u8], recomputed: &[u8]) -> Option<f64> {
-        if bound.name != "max_abs" {
+        if bound.name != "max_abs" && bound.name != "eval_loss" {
             return None;
         }
         let (a, b) = (decode(recorded), decode(recomputed));
@@ -1054,4 +1054,50 @@ fn error_exit_codes_and_messages() {
     assert_eq!(shapes.to_string(), "shape check failed: ");
     assert_eq!(Verdict::Build.as_str(), "build");
     assert_eq!(compare_str(CompareClass::Metric), "metric");
+}
+
+#[test]
+fn p2_metric_output_uses_metric_bound_not_bytes() {
+    let mut fx = Fx::new();
+    let mut m = PrimitiveManifest::from_yaml_str(SCALE).expect("m");
+    (m.primitive, m.bytes_within_class) = ("t.metric".into(), false);
+    let spec = m.outputs.get_mut("vec").expect("vec");
+    (spec.compare, spec.default_bound) = (CompareClass::Metric, None);
+    fx.registry.register(m.clone()).expect("reg");
+    let h = Scale {
+        noise: fx.noise.clone(),
+    };
+    fx.handlers.register("t.metric", h).expect("h");
+    let nb_yaml = "notebook: m\nversion: 1\nstate: draft\ninputs: [{ id: raw, path: raw.bin }]\nsteps:\n  - { id: t, primitive: t.metric, with: { src: inputs.raw, factor: 1 }, outputs: [{ id: vec, compare: metric, metric: { name: eval_loss, data: inputs.raw, bound: 0.02 } }] }\n";
+    let (mut nb, raw) = (Notebook::from_yaml_str(nb_yaml).expect("p"), inputs(b"abc"));
+    let run = fx.engine().run(&nb, &raw).expect("run");
+    let (pinned, lines) = (run.pin(&nb), run.lines().to_vec());
+
+    fx.set_noise(0.01);
+    let r = fx.engine().verify(&pinned, &lines, &raw).expect("v1");
+    assert_eq!(r.exit_code(), ExitCode::Pass);
+    assert_eq!(r.receipts[0].status, OutputStatus::Within);
+    assert!(matches!(&r.receipts[0].rule, AppliedRule::Bound { name, .. } if name == "eval_loss"));
+
+    fx.set_noise(0.05);
+    let r = fx.engine().verify(&pinned, &lines, &raw).expect("v2");
+    assert_eq!(r.receipts[0].status, OutputStatus::Outside);
+    assert!(matches!(r.receipts[0].rule, AppliedRule::Bound { .. }));
+
+    m.bytes_within_class = true;
+    let b = Bound {
+        name: "eval_loss".into(),
+        value: 0.02,
+    };
+    m.outputs.get_mut("vec").expect("v").default_bound = Some(b);
+    (fx.registry, nb.steps[0].outputs[0].metric) = (Registry::new(), None);
+    fx.registry.register(m).expect("reg2");
+    fx.set_noise(0.0);
+    let run2 = fx.engine().run(&nb, &raw).expect("run2");
+    let other = env("scalar");
+    fx.set_noise(0.01);
+    let e2 = fx.engine_in(&other);
+    let r2 = e2.verify(&run2.pin(&nb), run2.lines(), &raw).expect("v3");
+    assert_eq!(r2.exit_code(), ExitCode::Pass);
+    assert_eq!(r2.receipts[0].status, OutputStatus::Within);
 }

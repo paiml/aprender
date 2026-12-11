@@ -348,15 +348,51 @@ fn check_step(
             check_non_compute_fields(step, kind, r);
             BTreeSet::new()
         }
-        StepKind::External => {
-            r.push(
-                Rule::External,
-                id,
-                "external steps are refused until Phase 3",
-            );
-            declared_outputs(step)
-        }
+        StepKind::External => check_external(step, scope, r),
         StepKind::Primitive => check_primitive(step, scope, ctx, r),
+    }
+}
+
+fn check_external(step: &Step, scope: &Scope<'_, '_>, r: &mut ShapeReport) -> BTreeSet<String> {
+    let id = Some(step.id.as_str());
+    r.push(
+        Rule::External,
+        id,
+        "external steps are refused until Phase 3",
+    );
+    if !step.imported_outputs.is_empty() {
+        r.push(Rule::Kind, id, "an external step has no `imported_outputs`");
+    }
+    step.params
+        .values()
+        .for_each(|v| check_external_refs(step, v, scope, r));
+    check_unique_outputs(step, r);
+    step.outputs
+        .iter()
+        .for_each(|o| check_compare(step, o, None, r));
+    declared_outputs(step)
+}
+
+fn check_external_refs(
+    step: &Step,
+    val: &serde_json::Value,
+    scope: &Scope<'_, '_>,
+    r: &mut ShapeReport,
+) {
+    match val {
+        serde_json::Value::String(s)
+            if parse_ref(s)
+                .is_some_and(|(t, _)| t == "inputs" || scope.positions.contains_key(t)) =>
+        {
+            resolve_ref(step, s, scope, r);
+        }
+        serde_json::Value::Array(xs) => xs
+            .iter()
+            .for_each(|v| check_external_refs(step, v, scope, r)),
+        serde_json::Value::Object(m) => m
+            .values()
+            .for_each(|v| check_external_refs(step, v, scope, r)),
+        _ => {}
     }
 }
 
@@ -535,24 +571,29 @@ fn resolve_ref(step: &Step, reference: &str, scope: &Scope<'_, '_>, r: &mut Shap
     }
 }
 
-fn check_outputs(step: &Step, m: &PrimitiveManifest, r: &mut ShapeReport) {
-    let id = Some(step.id.as_str());
+fn check_unique_outputs(step: &Step, r: &mut ShapeReport) {
     let mut seen = BTreeSet::new();
     for out in &step.outputs {
         if !seen.insert(out.id.as_str()) {
             r.push(
                 Rule::Identity,
-                id,
+                Some(step.id.as_str()),
                 format!("output {} is declared twice", out.id),
             );
         }
+    }
+}
+
+fn check_outputs(step: &Step, m: &PrimitiveManifest, r: &mut ShapeReport) {
+    check_unique_outputs(step, r);
+    for out in &step.outputs {
         match m.outputs.get(&out.id) {
             None => r.push(
                 Rule::Primitive,
-                id,
+                Some(step.id.as_str()),
                 format!("{} declares no output {}", m.primitive, out.id),
             ),
-            Some(spec) => check_compare(step, out, spec, r),
+            Some(spec) => check_compare(step, out, Some(spec), r),
         }
     }
 }
@@ -560,53 +601,63 @@ fn check_outputs(step: &Step, m: &PrimitiveManifest, r: &mut ShapeReport) {
 fn check_compare(
     step: &Step,
     out: &Output,
-    spec: &crate::manifest::OutputSpec,
+    spec: Option<&crate::manifest::OutputSpec>,
     r: &mut ShapeReport,
 ) {
     let id = Some(step.id.as_str());
-    let class = spec.compare;
-    if let Some(given) = out.compare {
-        if given != class {
+    let class = spec.map(|s| s.compare).or(out.compare);
+    if let (Some(s), Some(given)) = (spec, out.compare) {
+        if given != s.compare {
             r.push(
                 Rule::Compare,
                 id,
                 format!(
-                    "output {}: compare {given:?} differs from the manifest's {class:?}",
-                    out.id
+                    "output {}: compare {given:?} differs from the manifest's {:?}",
+                    out.id, s.compare
                 ),
             );
         }
     }
-    let has_default = spec.default_bound.is_some();
+    let has_default = spec.is_some_and(|s| s.default_bound.is_some());
+    let metric_bound = out
+        .metric
+        .as_ref()
+        .and_then(|m| m.get("bound").or_else(|| m.get("value")));
     let problem = match class {
-        CompareClass::Bytes if out.bound.is_some() || out.metric.is_some() => {
+        Some(CompareClass::Bytes) if out.bound.is_some() || out.metric.is_some() => {
             Some("a bytes output takes no bound")
         }
-        CompareClass::Float if out.metric.is_some() => {
+        Some(CompareClass::Float) if out.metric.is_some() => {
             Some("a float output takes `bound`, not `metric`")
         }
-        CompareClass::Float if out.bound.is_none() && !has_default => {
+        Some(CompareClass::Float) if out.bound.is_none() && !has_default => {
             Some("a float output needs a bound")
         }
-        CompareClass::Metric if out.bound.is_some() => {
+        Some(CompareClass::Metric) if out.bound.is_some() => {
             Some("a metric output takes `metric`, not `bound`")
         }
-        CompareClass::Metric if out.metric.is_none() && !has_default => {
+        Some(CompareClass::Metric) if !has_default && metric_bound.is_none() => {
             Some("a metric output needs a metric bound")
+        }
+        None if out.bound.is_some() && out.metric.is_some() => {
+            Some("an output cannot declare both `bound` and `metric`")
         }
         _ => None,
     };
     if let Some(p) = problem {
         r.push(Rule::Compare, id, format!("output {}: {p}", out.id));
     }
-    if let Some(b) = &out.bound {
-        if !b.value.is_finite() || b.value < 0.0 {
-            r.push(
-                Rule::Compare,
-                id,
-                format!("output {}: bound must be finite and non-negative", out.id),
-            );
-        }
+    let bad_bound = out
+        .bound
+        .as_ref()
+        .is_some_and(|b| !b.value.is_finite() || b.value < 0.0)
+        || metric_bound.is_some_and(|v| v.as_f64().is_none_or(|x| !x.is_finite() || x < 0.0));
+    if bad_bound {
+        r.push(
+            Rule::Compare,
+            id,
+            format!("output {}: bound must be finite and non-negative", out.id),
+        );
     }
 }
 
@@ -975,6 +1026,20 @@ mod tests {
             );
             let nb = Notebook::from_yaml_str(&nb_with_steps(&steps)).expect("parse");
             assert_eq!(rules(&check(&nb, ctx)), want, "{parts}");
+        }
+    }
+
+    #[test]
+    fn p2_external_steps_still_check_outputs_and_refs() {
+        for (steps, want) in [
+            ("  - { id: e, external: t, outputs: [{ id: i }, { id: i }] }\n", Rule::Identity),
+            ("  - { id: e, external: t, outputs: [{ id: i, bound: { name: e, value: -1.0 } }] }\n", Rule::Compare),
+            ("  - { id: e, external: t, outputs: [{ id: i, compare: bytes, bound: { name: e, value: 0.1 } }] }\n", Rule::Compare),
+            ("  - { id: e, external: t, with: { src: inputs.missing } }\n", Rule::Order),
+            ("  - { id: e, external: t, with: { src: l.o } }\n  - { id: l, external: t2, outputs: [{ id: o }] }\n", Rule::Order),
+        ] {
+            let r = run(&nb_with_steps(steps));
+            assert!(r.has(Rule::External) && r.has(want) && r.exit_code() == ExitCode::InputUnusable);
         }
     }
 }
