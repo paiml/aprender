@@ -782,7 +782,11 @@ impl Qwen35Forward {
                     ))
                 })?);
             },
-            Backend::Cpu(state) => *state = Some(qwen.new_state(capacity)),
+            Backend::Cpu(state) => {
+                // Free the old state before asking for the larger one, so the peak is one state.
+                *state = None;
+                *state = Some(qwen.try_new_state(capacity).map_err(Step::Fatal)?);
+            },
         }
         self.capacity = capacity;
         Ok(())

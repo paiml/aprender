@@ -573,7 +573,7 @@ mod tests {
     fn test_reserve_kv_row_succeeds_and_falls_back() {
         assert!(reserve_kv_row(1024).capacity() >= 1024);
         assert_eq!(reserve_kv_row(0).capacity(), 0);
-        assert_eq!(reserve_kv_row(1usize << 51).capacity(), 0);
+        assert_eq!(reserve_kv_row(usize::MAX / 2).capacity(), 0);
         assert_eq!(reserve_kv_row(usize::MAX).capacity(), 0);
     }
 

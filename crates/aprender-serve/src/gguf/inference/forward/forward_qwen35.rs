@@ -488,7 +488,7 @@ mod tests {
     fn forward_qwen35_state_bytes_long_context_is_valid_not_capped() {
         // #8577: a long-context state over 32 GiB is valid (the KV cache reserves lazily).
         // Size arithmetic only: nothing is allocated here.
-        let over_cap = 32usize << 30;
+        let over_cap: u64 = 32u64 << 30;
         let b64 = qwen35_state_bytes(64, 131_072, 256, 4, 16, 128, 32, 128, 4)
             .expect("64 x 131072 does not overflow usize");
         assert!(b64 > over_cap, "64 layers x 131072 positions: {b64} bytes");
@@ -594,15 +594,43 @@ pub struct Qwen35State {
     pub(crate) kv_cache: crate::gguf::OwnedQuantizedKVCache,
 }
 
-/// Ceiling on the state [`Qwen35State::new`] commits up front: the conv windows and recurrent
-/// states of every layer. Their `vec![vec![0.0; n]; num_layers]` clones the inner vector, so
-/// the bytes are committed at construction, unlike the KV cache. 32 GiB is a chosen bound, not a
-/// measured one: a state that large cannot be held resident by one session, so it is refused
-/// before any allocation rather than discovered by the OS. Raise it only with a measured host.
-const MAX_QWEN35_EAGER_STATE_BYTES: usize = 32usize << 30;
+/// Ceiling on the state [`Qwen35State::try_new`] commits up front: the conv windows and recurrent
+/// states of every DeltaNet layer. Unlike the KV cache these are written at construction, and they
+/// do not depend on the context length. Real Qwen3.5 eager state is hundreds of MB, so 4 GiB admits
+/// every shipped model with room to spare. A session holds the old and the new state while it
+/// grows, so the peak is about twice the ceiling. The bound is stated in `u64` so it means the same
+/// on 32-bit (wasm32) targets, where `usize` cannot hold it. Refusal happens before any allocation.
+const MAX_QWEN35_EAGER_STATE_BYTES: u64 = 4u64 << 30;
 
-/// Bytes of f32 the eagerly committed conv and recurrent states take across all `num_layers`.
-/// `None` only when the arithmetic overflows `usize`.
+/// `usize` widened to `u64`; `None` only where it does not fit (never on a 64-bit host).
+fn wide(x: usize) -> Option<u64> {
+    u64::try_from(x).ok()
+}
+
+/// Element counts, in f32s, of one DeltaNet layer's conv window and recurrent state, computed in
+/// `u64` so the arithmetic is the same on every target. `None` only on overflow.
+fn qwen35_row_elems(
+    num_k_heads: usize,
+    head_k_dim: usize,
+    num_v_heads: usize,
+    head_value_dim: usize,
+    conv_kernel: usize,
+) -> Option<(u64, u64)> {
+    let k2 = wide(head_k_dim)?
+        .checked_mul(wide(num_k_heads)?)?
+        .checked_mul(2)?;
+    let conv_history = wide(conv_kernel.saturating_sub(1))?;
+    let conv_elems = k2
+        .checked_add(wide(head_value_dim)?.checked_mul(wide(num_v_heads)?)?)?
+        .checked_mul(conv_history)?;
+    let ssm_elems = wide(num_v_heads)?
+        .checked_mul(wide(head_value_dim)?)?
+        .checked_mul(wide(head_k_dim)?)?;
+    Some((conv_elems, ssm_elems))
+}
+
+/// Bytes of f32 the eagerly committed conv and recurrent states take across all `num_layers`, in
+/// `u64`. `None` only when the arithmetic overflows `u64`.
 fn qwen35_eager_state_bytes(
     num_layers: usize,
     num_k_heads: usize,
@@ -610,19 +638,41 @@ fn qwen35_eager_state_bytes(
     num_v_heads: usize,
     head_value_dim: usize,
     conv_kernel: usize,
-) -> Option<usize> {
-    let k2 = head_k_dim.checked_mul(num_k_heads)?.checked_mul(2)?;
-    let conv_history = conv_kernel.saturating_sub(1);
-    let conv_elems = k2
-        .checked_add(head_value_dim.checked_mul(num_v_heads)?)?
-        .checked_mul(conv_history)?;
-    let ssm_elems = num_v_heads
-        .checked_mul(head_value_dim)?
-        .checked_mul(head_k_dim)?;
+) -> Option<u64> {
+    let (conv_elems, ssm_elems) = qwen35_row_elems(
+        num_k_heads,
+        head_k_dim,
+        num_v_heads,
+        head_value_dim,
+        conv_kernel,
+    )?;
     conv_elems
         .checked_add(ssm_elems)?
-        .checked_mul(num_layers)?
+        .checked_mul(wide(num_layers)?)?
         .checked_mul(4)
+}
+
+/// Whether an eager state of `bytes` may be committed: it did not overflow and is within the ceiling.
+fn qwen35_eager_within_ceiling(bytes: Option<u64>) -> bool {
+    bytes.is_some_and(|b| b <= MAX_QWEN35_EAGER_STATE_BYTES)
+}
+
+/// `num_layers` rows of `len` zeroed f32s, each reserved fallibly before it is written, so a host
+/// that refuses the allocation is an `Err`, never an abort (#8577).
+fn zeroed_state_rows(num_layers: usize, len: usize) -> Result<Vec<Vec<f32>>> {
+    let refused = || crate::error::RealizarError::UnsupportedOperation {
+        operation: "qwen35_state".to_string(),
+        reason: format!("the host refused {num_layers} state rows of {len} f32s"),
+    };
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(num_layers).map_err(|_| refused())?;
+    for _ in 0..num_layers {
+        let mut row: Vec<f32> = Vec::new();
+        row.try_reserve_exact(len).map_err(|_| refused())?;
+        row.resize(len, 0.0);
+        rows.push(row);
+    }
+    Ok(rows)
 }
 
 /// Total bytes of f32 a [`Qwen35State`] of these dimensions spans across all `num_layers`: the
@@ -640,7 +690,7 @@ fn qwen35_state_bytes(
     num_v_heads: usize,
     head_value_dim: usize,
     conv_kernel: usize,
-) -> Option<usize> {
+) -> Option<u64> {
     let eager = qwen35_eager_state_bytes(
         num_layers,
         num_k_heads,
@@ -649,16 +699,18 @@ fn qwen35_state_bytes(
         head_value_dim,
         conv_kernel,
     )?;
-    let kv = num_kv_heads
-        .checked_mul(head_dim)?
-        .checked_mul(max_seq_len)?
+    let kv = wide(num_kv_heads)?
+        .checked_mul(wide(head_dim)?)?
+        .checked_mul(wide(max_seq_len)?)?
         .checked_mul(2)?
-        .checked_mul(num_layers)?
+        .checked_mul(wide(num_layers)?)?
         .checked_mul(4)?;
     eager.checked_add(kv)
 }
 
 impl Qwen35State {
+    /// Build a state, panicking on a refused size. Callers that hold dimensions the loader already
+    /// checked use this; the session path uses [`Qwen35State::try_new`].
     pub(crate) fn new(
         num_layers: usize,
         max_seq_len: usize,
@@ -670,37 +722,68 @@ impl Qwen35State {
         head_value_dim: usize,
         conv_kernel: usize,
     ) -> Self {
+        Self::try_new(
+            num_layers,
+            max_seq_len,
+            head_dim,
+            num_kv_heads,
+            num_k_heads,
+            head_k_dim,
+            num_v_heads,
+            head_value_dim,
+            conv_kernel,
+        )
+        .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Build a state, or refuse it before anything is allocated (#8577).
+    ///
+    /// The eager conv and recurrent states are checked against [`MAX_QWEN35_EAGER_STATE_BYTES`] and
+    /// reserved fallibly, so a hostile size is an `Err`, never an abort. The KV cache reserves
+    /// lazily and is only overflow-checked.
+    ///
+    /// # Errors
+    /// A zero or out-of-bounds dimension, an overflowing size, an eager state over the ceiling, or
+    /// a host that refuses the allocation.
+    pub(crate) fn try_new(
+        num_layers: usize,
+        max_seq_len: usize,
+        head_dim: usize,
+        num_kv_heads: usize,
+        num_k_heads: usize,
+        head_k_dim: usize,
+        num_v_heads: usize,
+        head_value_dim: usize,
+        conv_kernel: usize,
+    ) -> Result<Self> {
+        let refuse = |reason: &str| fmt_err(format!("qwen35 state: {reason}"));
         let nz = head_dim > 0 && num_kv_heads > 0 && num_k_heads > 0;
         let nz2 = nz && head_k_dim > 0 && num_v_heads > 0 && head_value_dim > 0;
-        let gqa = nz2 && num_v_heads.is_multiple_of(num_k_heads);
-        assert!(gqa, "qwen35 state: >0");
+        if !(nz2 && num_v_heads.is_multiple_of(num_k_heads)) {
+            return Err(refuse(">0"));
+        }
         let ok = conv_kernel <= MAX_CONV_KERNEL
             && head_k_dim.max(head_value_dim) <= MAX_SSM_HEAD_DIM
             && num_k_heads.max(num_v_heads) <= MAX_SSM_HEADS;
-        assert!(ok, "qwen35 state: SSM dimension exceeds bounds");
-        let mul = |a: usize, b: usize| a.checked_mul(b).expect("qwen35 state: size overflow");
-        let add = |a: usize, b: usize| a.checked_add(b).expect("qwen35 state: size overflow");
-        let k2 = mul(mul(head_k_dim, num_k_heads), 2);
-        let h = conv_kernel.saturating_sub(1);
-        let conv_elems = mul(add(k2, mul(head_value_dim, num_v_heads)), h);
-        let ssm_elems = mul(mul(num_v_heads, head_value_dim), head_k_dim);
-        let kv_dim = mul(num_kv_heads, head_dim);
-        assert!(
-            qwen35_state_bytes(
-                num_layers,
-                max_seq_len,
-                head_dim,
-                num_kv_heads,
-                num_k_heads,
-                head_k_dim,
-                num_v_heads,
-                head_value_dim,
-                conv_kernel
-            )
-            .is_some(),
-            "qwen35 state: size overflow"
-        );
-        // Checked before the clones below commit anything: a refused state allocates nothing.
+        if !ok {
+            return Err(refuse("SSM dimension exceeds bounds"));
+        }
+        if qwen35_state_bytes(
+            num_layers,
+            max_seq_len,
+            head_dim,
+            num_kv_heads,
+            num_k_heads,
+            head_k_dim,
+            num_v_heads,
+            head_value_dim,
+            conv_kernel,
+        )
+        .is_none()
+        {
+            return Err(refuse("size overflow"));
+        }
+        // Checked before anything is reserved: a refused state allocates nothing.
         let eager = qwen35_eager_state_bytes(
             num_layers,
             num_k_heads,
@@ -709,20 +792,34 @@ impl Qwen35State {
             head_value_dim,
             conv_kernel,
         );
-        assert!(
-            eager.is_some_and(|b| b <= MAX_QWEN35_EAGER_STATE_BYTES),
-            "qwen35 state: eager conv/SSM state over the {} GiB ceiling",
-            MAX_QWEN35_EAGER_STATE_BYTES >> 30
-        );
-        let n = usize::from(num_layers > 0);
-        Self {
-            conv_states: vec![vec![0.0; n * conv_elems]; num_layers],
+        if !qwen35_eager_within_ceiling(eager) {
+            return Err(refuse(&format!(
+                "eager conv/SSM state over the {} GiB ceiling",
+                MAX_QWEN35_EAGER_STATE_BYTES >> 30
+            )));
+        }
+        let (conv_elems, ssm_elems) = qwen35_row_elems(
+            num_k_heads,
+            head_k_dim,
+            num_v_heads,
+            head_value_dim,
+            conv_kernel,
+        )
+        .ok_or_else(|| refuse("size overflow"))?;
+        let conv_len =
+            usize::try_from(conv_elems).map_err(|_| refuse("conv state exceeds usize"))?;
+        let ssm_len = usize::try_from(ssm_elems).map_err(|_| refuse("SSM state exceeds usize"))?;
+        let kv_dim = num_kv_heads
+            .checked_mul(head_dim)
+            .ok_or_else(|| refuse("size overflow"))?;
+        Ok(Self {
+            conv_states: zeroed_state_rows(num_layers, conv_len)?,
             // One [head_k_dim x head_value_dim] recurrent state per VALUE head — the key width
             // is the state's row length, which is only the same as the value width because
             // every Qwen3.5 size ships head_k_dim == head_v_dim (PMAT-3477).
-            ssm_states: vec![vec![0.0; n * ssm_elems]; num_layers],
+            ssm_states: zeroed_state_rows(num_layers, ssm_len)?,
             kv_cache: crate::gguf::OwnedQuantizedKVCache::new(num_layers, kv_dim, max_seq_len),
-        }
+        })
     }
 
     /// Return the state to position 0 in place (#3595): every conv window and
@@ -1324,9 +1421,21 @@ impl<'a> Qwen35Model<'a> {
     }
 
     /// A fresh decode state with room for `max_seq_len` positions.
+    ///
+    /// # Panics
+    /// On a state the host refuses. The session path uses [`Qwen35Model::try_new_state`].
     #[must_use]
     pub fn new_state(&self, max_seq_len: usize) -> Qwen35State {
-        Qwen35State::new(
+        self.try_new_state(max_seq_len)
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// A fresh decode state, or the refusal from [`Qwen35State::try_new`] (#8577).
+    ///
+    /// # Errors
+    /// The state's dimensions are refused, or the host will not allocate its eager state.
+    pub fn try_new_state(&self, max_seq_len: usize) -> Result<Qwen35State> {
+        Qwen35State::try_new(
             self.layers.len(),
             max_seq_len,
             self.head_dim,
@@ -2954,3 +3063,54 @@ mod qwen35_gqa_tests;
 #[cfg(test)]
 #[path = "forward_qwen35_prefill_tests.rs"]
 mod qwen35_prefill_tests;
+
+/// The eager-state ceiling and its fallible constructor (#8577). Every case is refused or sized
+/// without allocating a gigabyte.
+#[cfg(test)]
+mod qwen35_eager_ceiling_tests {
+    use super::{
+        qwen35_eager_state_bytes, qwen35_eager_within_ceiling, zeroed_state_rows, Qwen35State,
+        MAX_QWEN35_EAGER_STATE_BYTES,
+    };
+
+    /// The adversarial lane's GGUF: two DeltaNet layers, hidden 32, `ssm.state_size` 4096,
+    /// `group_count` 1, `time_step_rank` 250. Its eager state is about 31.3 GiB, and it used to
+    /// commit that through an infallible clone.
+    #[test]
+    fn hostile_metadata_is_an_err_not_an_abort() {
+        let bytes = qwen35_eager_state_bytes(2, 1, 4096, 250, 4096, 4);
+        assert!(bytes.is_some_and(|b| b > 31 << 30), "{bytes:?}");
+        assert!(!qwen35_eager_within_ceiling(bytes));
+        assert!(Qwen35State::try_new(2, 4, 2, 1, 1, 4096, 250, 4096, 4).is_err());
+    }
+
+    /// The ceiling is inclusive: a state of exactly 4 GiB is admitted, one f32 row more is
+    /// refused. Sized through `head_k_dim` so the state is 2^30 f32s and nothing is allocated.
+    #[test]
+    fn ceiling_is_inclusive_and_one_row_over_is_refused() {
+        let at = qwen35_eager_state_bytes(1, 1, 1 << 30, 1, 1, 1);
+        assert_eq!(at, Some(MAX_QWEN35_EAGER_STATE_BYTES));
+        assert!(qwen35_eager_within_ceiling(at));
+        let over = qwen35_eager_state_bytes(1, 1, (1 << 30) + 1, 1, 1, 1);
+        assert!(!qwen35_eager_within_ceiling(over));
+    }
+
+    /// Real long-context shapes are independent of the context length and stay under the ceiling.
+    #[test]
+    fn long_context_eager_state_is_within_the_ceiling() {
+        assert!(qwen35_eager_within_ceiling(qwen35_eager_state_bytes(
+            64, 16, 128, 32, 128, 4
+        )));
+        assert!(qwen35_eager_within_ceiling(qwen35_eager_state_bytes(
+            32, 16, 128, 32, 128, 4
+        )));
+    }
+
+    /// A row the host will not reserve is an `Err`, and a small one is reserved in full.
+    #[test]
+    fn a_refused_row_is_an_err_not_an_abort() {
+        assert!(zeroed_state_rows(1, usize::MAX / 2).is_err());
+        let rows = zeroed_state_rows(2, 3).ok().expect("small rows reserve");
+        assert_eq!(rows.iter().map(Vec::len).sum::<usize>(), 6);
+    }
+}
