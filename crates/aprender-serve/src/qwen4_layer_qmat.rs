@@ -124,17 +124,25 @@ pub fn qmat_gdn_step(
     let qkvz = mv("attn_qkv_gate", w.qkv_gate, qkvz_rows, h, x)?;
     let ba = mv("ssm_beta_alpha", w.beta_alpha, mul(nv, 2)?, h, x)?;
     let ((qkv, z), mut y) = (qkvz.split_at(rows), vec![0.0; rows]);
-    causal_conv1d(qkv, conv, w.conv, ck, rows, &mut y);
-    y.iter_mut().for_each(|v| *v = silu(*v));
+    let (mut next_conv, mut next_rec) = (conv.to_vec(), rec.to_vec());
+    causal_conv1d(qkv, &mut next_conv, w.conv, ck, rows, &mut y);
+    for v in &mut y {
+        *v = silu(*v);
+    }
     l2_norm_per_head(&mut y[..2 * n], dk, eps);
     let (q, k, v, mut o) = (&y[..n], &y[n..2 * n], &y[2 * n..], vec![0.0; vr]);
     let beta: Vec<_> = ba[..nv].iter().map(|&b| sigmoid(b)).collect();
     let (dt, a, mut dec) = (w.dt_bias, w.a, vec![0.0; nv]);
-    (0..nv).for_each(|i| dec[i] = softplus(ba[nv + i] + dt[i]) * a[i]);
-    delta_rule_recurrence_gqa(q, k, v, &beta, &dec, rec, &mut o, nk, dk, nv, dv);
+    for i in 0..nv {
+        dec[i] = softplus(ba[nv + i] + dt[i]) * a[i];
+    }
+    delta_rule_recurrence_gqa(q, k, v, &beta, &dec, &mut next_rec, &mut o, nk, dk, nv, dv);
     let out = gated_rms_norm(&o, z, w.norm, eps, GateAct::Sigmoid);
     let y_out = w.out.matvec(&out)?;
-    ensure_finite("ssm_out", &y_out).map(|()| y_out)
+    ensure_finite("ssm_out", &y_out)?;
+    conv.copy_from_slice(&next_conv);
+    rec.copy_from_slice(&next_rec);
+    Ok(y_out)
 }
 
 /// Quantized top-k MoE plus sigmoid-gated shared expert over [`QMat`] / [`QExperts`].
@@ -339,6 +347,19 @@ mod tests {
         let mut bad_c = c;
         bad_c.gdn.num_k_heads = 3;
         no(qmat_gdn_step(&bad_c, &gq, &mut cq, &mut rq, &xs[0]), "gdn");
+        let mut nan_out = vec![0u8; 32 * 32 * 4];
+        nan_out[..4].copy_from_slice(&f32::NAN.to_le_bytes());
+        let bad_out = QMat::new("ssm_out", 0, &[32, 32], &nan_out).unwrap();
+        no(
+            qmat_gdn_step(
+                &c,
+                &GdnQWeights { out: bad_out, ..gq },
+                &mut cq,
+                &mut rq,
+                &xs[0],
+            ),
+            "ssm_out",
+        );
         assert_eq!((cq, rq), (cq0, rq0));
     }
 }
