@@ -537,7 +537,7 @@ impl PleParams<'_> {
         ];
         if let Some((field, _, _)) = expect.iter().find(|(_, got, want)| Some(*got) != *want) {
             return Err(NgramError::Config {
-                field: *field,
+                field,
                 reason: "does not match its shape",
             });
         }
