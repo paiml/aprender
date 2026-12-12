@@ -76,5 +76,5 @@ Only item 1 (`aprender-scene-ir`) is in aprender. Rendering is the consumer's jo
 - **Render backends withdrawn from aprender (§2, §4 PR 2):** `aprender-render-sw`, the `wgpu` 27 delegate and the per-kind WASM delegate are not built and not planned here. Browser drawing is the consumer's WebGL2 package. Only `aprender-scene-ir` remains in aprender.
 - **Tone map (§3):** Khronos PBR Neutral. ACES is not used. The ACES stage is removed with the delegate.
 - **No 4K HEVC master (§3):** the `libx265 Main10` 4K60 master and the 4K HDR10 option are removed. The 8-bit `libx264 High@L5.2` 4K60 rung is kept, as the 4K encode the PR 3 proof uses. The 1080p60 ladder and the 4K safe-zone and typography figures stay.
-- **Clock (§1):** `AprScene::step` takes `frame_index: u64`, `fps: Rational`, `seed: u64` and `&EventTape`, replacing `tick` and `dt_ns`. Matches the scene-ir v2 contract.
+- **Clock (§1):** `AprScene::step` takes `frame_index: u64`, `fps: Rational`, `seed: u64` and `&EventTape`, replacing `tick` and `dt_ns`. This signature is on main; the scene-ir v2 contract that states it is still in review.
 - **Unchanged:** the safety caps, the `libm`-only rule, the two-phase farm and PR 1 and PR 3 scope.
