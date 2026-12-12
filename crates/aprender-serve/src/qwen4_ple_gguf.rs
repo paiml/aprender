@@ -7,9 +7,148 @@
 use crate::gguf::ggml_type_table;
 use crate::gguf::qwen4_ple_dequant::{dequantize_ple_row, PleTableLayout};
 use crate::gguf::qwen4_split_reader::Qwen4SplitReader;
+use crate::gguf::{forward_qwen35::silu, ops::rms_norm, qwen4exp_load::ENGRAM_TENSOR};
 use crate::gguf::{GGUF_TYPE_F16, GGUF_TYPE_F32};
 use crate::quantize::dequant::dequantize_f16;
-use crate::qwen4_exp_attn::{ensure, ensure_finite, OpResult};
+use crate::qwen4_exp_attn::{ensure, ensure_finite, sigmoid, OpResult};
+use crate::qwen4_exp_embed::{NgramConfig, NgramState};
+use crate::qwen4_qmat::QMat;
+
+/// Layer-1 PLE GGUF weights: `[key, value]` `QMat` projections, folded `1+w` norms, decoded conv1d.
+pub struct PleGgufWeights<'a> {
+    /// N-gram config (`ngram_size` is also the conv dilation).
+    pub ngram: &'a NgramConfig,
+    /// `(hc_count, hidden_size, kernel)`.
+    pub shape: (usize, usize, usize),
+    /// RMSNorm epsilon.
+    pub eps: f32,
+    /// `[blk.1.ple_key.weight ([C*H, E]), blk.1.ple_value.weight ([H, E])]`.
+    pub projs: [QMat<'a>; 2],
+    /// Folded GGUF norms `[ple_norm_key, ple_norm_query, ple_norm_conv]`, each `[C*H]`.
+    pub norms: [&'a [f32]; 3],
+    /// Decoded `blk.1.ple_conv1d.weight` `[C*H, kernel]`.
+    pub conv_w: &'a [f32],
+}
+
+/// Decode/prefill PLE state carrying n-gram history and dilated causal conv history.
+#[derive(Debug, Clone)]
+pub struct PleGgufState {
+    ngram: NgramState,
+    conv: Vec<f32>,
+    layout: (usize, usize, usize, usize),
+    cfg: NgramConfig,
+    eps: f32,
+}
+
+fn grouped_rms(x: &[f32], w: &[f32], h: usize, eps: f32) -> Vec<f32> {
+    x.chunks_exact(h)
+        .zip(w.chunks_exact(h).cycle())
+        .flat_map(|(g, wg)| rms_norm(g, wg, eps))
+        .collect()
+}
+
+fn gate_val(key: &[f32], qry: &[f32], val: &[f32], c: usize, h: usize) -> Vec<f32> {
+    let (ch, sc, mut gv) = (c * h, (h as f32).sqrt(), Vec::with_capacity(key.len()));
+    for (t, vr) in val.chunks_exact(h).enumerate() {
+        for s in 0..c {
+            let b = t * ch + s * h;
+            let r = (0..h).map(|d| key[b + d] * qry[b + d]).sum::<f32>() / sc;
+            let g = sigmoid(r.abs().max(1e-6).sqrt() * if r == 0.0 { 0.0 } else { r.signum() });
+            gv.extend(vr.iter().map(|v| g * v));
+        }
+    }
+    gv
+}
+
+impl PleGgufState {
+    /// Fresh zero-initialized PLE state for `(hc_count, hidden_size, kernel)` and `eps`.
+    pub fn new(ng: &NgramConfig, c: usize, h: usize, k: usize, eps: f32) -> OpResult<Self> {
+        ng.validate().map_err(|e| e.to_string())?;
+        if !(eps.is_finite() && eps > 0.0) {
+            return Err("PLE eps must be finite and > 0".into());
+        }
+        let ch = c.checked_mul(h).filter(|&v| v > 0 && k > 0);
+        let hist = ch.and_then(|n| (k - 1).checked_mul(ng.ngram_size)?.checked_mul(n));
+        let conv = vec![0.0; hist.filter(|&v| v <= 1 << 26).ok_or("bad PLE shape")?];
+        Ok(Self {
+            ngram: NgramState::new(ng),
+            conv,
+            layout: (c, h, k, ng.ngram_size),
+            cfg: ng.clone(),
+            eps,
+        })
+    }
+
+    /// Runs GGUF layer-1 PLE (`ple_out-1` with folded `1+w` norms and `+ hidden` residual).
+    ///
+    /// Contract: `w` and `r` must be the same, unmodified, for every step of a sequence.
+    /// Only shapes, config and `eps` (pinned at [`Self::new`]) are verified; the weight
+    /// values and the reader are caller-owned and borrowed, not hashed. Token ids must be
+    /// in `0..vocab_size` (refused before any mutation); row ids are checked by
+    /// [`gather_ple_row`]. The projs dtype is not pinned: `QMat` has no dtype accessor.
+    pub fn step(
+        &mut self,
+        r: &Qwen4SplitReader,
+        w: &PleGgufWeights<'_>,
+        hid: &[f32],
+        ids: &[i64],
+    ) -> OpResult<Vec<f32>> {
+        let ((c, h, k), dil, e) = (w.shape, w.ngram.ngram_size, w.ngram.embed_dim);
+        let ch = c.checked_mul(h).ok_or("PLE shape overflow")?;
+        let [kp, vp] = &w.projs;
+        if self.layout != (c, h, k, dil)
+            || w.eps.to_bits() != self.eps.to_bits()
+            || ids.iter().any(|&t| !u64::try_from(t).is_ok_and(|u| u < w.ngram.vocab_size))
+            || w.ngram.validate().is_err()
+            // Debug covers every field, so a seed/eos/heads/vocab change mid-sequence is refused.
+            || format!("{:?}", self.cfg) != format!("{:?}", w.ngram)
+            || ids.len().checked_mul(ch) != Some(hid.len())
+            || ch.checked_mul(k) != Some(w.conv_w.len())
+            || (kp.rows(), kp.cols(), vp.rows(), vp.cols()) != (ch, e, h, e)
+            || w.norms.iter().any(|nm| nm.len() != ch)
+        {
+            return Err("PLE shape or eps mismatch".into());
+        }
+        for s in [hid, w.conv_w, w.norms[0], w.norms[1], w.norms[2]] {
+            ensure_finite("ple", s)?;
+        }
+        let mut ng = self.ngram.clone();
+        let hashed = ng.ids(w.ngram, ids).map_err(|err| err.to_string())?;
+        let rw = e / w.ngram.head_count().map_err(|err| err.to_string())?;
+        let (mut emb, mut key, mut val) = (Vec::new(), Vec::new(), Vec::new());
+        for &row in &hashed {
+            let rv = gather_ple_row(r, ENGRAM_TENSOR, row)?;
+            ensure("ple_row", rv.len(), rw)?;
+            emb.extend_from_slice(&rv);
+        }
+        for tok in emb.chunks_exact(e) {
+            key.extend(kp.matvec(tok)?);
+            val.extend(vp.matvec(tok)?);
+        }
+        ensure_finite("ple_key", &key)?;
+        ensure_finite("ple_value", &val)?;
+        let key = grouped_rms(&key, w.norms[0], h, w.eps);
+        let qry = grouped_rms(hid, w.norms[1], h, w.eps);
+        let gv = gate_val(&key, &qry, &val, c, h);
+        let mut ext = self.conv.clone();
+        ext.extend(grouped_rms(&gv, w.norms[2], h, w.eps));
+        let (skip, mut out) = (self.conv.len(), vec![0.0; hid.len()]);
+        for t in 0..ids.len() {
+            let base = skip / ch + t;
+            for ci in 0..ch {
+                let mut acc = 0.0f32;
+                for j in 0..k {
+                    acc += w.conv_w[ci * k + j] * ext[(base - (k - 1 - j) * dil) * ch + ci];
+                }
+                out[t * ch + ci] = hid[t * ch + ci] + gv[t * ch + ci] + silu(acc);
+            }
+        }
+        ensure_finite("ple_out", &out)?;
+        self.ngram = ng;
+        self.conv.copy_from_slice(&ext[ext.len() - skip..]);
+        Ok(out)
+    }
+}
 
 /// Lazily gathers and dequantizes one row from a split-GGUF PLE table (never loads full table).
 ///
@@ -71,6 +210,7 @@ mod tests {
     use super::*;
     use crate::gguf::qwen4exp_load::ENGRAM_TENSOR;
     use crate::gguf::GGUF_TYPE_Q8_0;
+    use crate::qwen4_exp_embed::{ple_forward, PleParams};
     use half::f16;
 
     fn q8(vs: &[i8], scale: f32) -> Vec<u8> {
@@ -192,6 +332,124 @@ mod tests {
             gather_ple_row(&r, "missing", 0),
         ] {
             assert!(bad.is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ple_gguf_two_shard_parity_and_hostile_refusals() {
+        let (c, h, k, ch, rows, rw, e, eps) = (2, 4, 3, 8, 32usize, 32usize, 64usize, 1e-6f32);
+        let cfg = NgramConfig {
+            vocab_size: 100,
+            ngram_size: 2,
+            heads_per_ngram: 2,
+            ngram_vocab_size_base: 10,
+            seed: 1234,
+            eos_token_id: 0,
+            embed_dim: e,
+            ple_layer_index: 0,
+        };
+        let ti: Vec<_> = (0..rows * rw).map(|i| (i % 17) as i8 - 8).collect();
+        let ki: Vec<_> = (0..ch * e).map(|i| (i % 13) as i8 - 6).collect();
+        let vi: Vec<_> = (0..h * e).map(|i| (i % 11) as i8 - 5).collect();
+        let cw = [0.25f32, -0.5, 0.75, -0.25, 0.5, -0.75].repeat(4);
+        let to16 = |v: f32| f16::from_f32(v).to_le_bytes();
+        let cw16: Vec<u8> = cw.iter().copied().flat_map(to16).collect();
+        let dir = std::env::temp_dir().join(format!("qwen4-s41b-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let (p0, p1) = (dir.join("s0.gguf"), dir.join("s1.gguf"));
+        let (t_c, tb) = ("blk.1.ple_conv1d.weight", q8(&ti, 0.0625));
+        let (dc, dt) = ([k as u64, ch as u64], [rw as u64, rows as u64]);
+        shard(&p0, 0, 2, &[(t_c, GGUF_TYPE_F16, &dc, &cw16)]);
+        shard(&p1, 1, 2, &[(ENGRAM_TENSOR, GGUF_TYPE_Q8_0, &dt, &tb)]);
+        let r = Qwen4SplitReader::open(&[&p0, &p1]).unwrap();
+        let dec = decode_ple_conv1d(&r, t_c, ch, k).unwrap();
+        let nk: Vec<_> = (0..ch).map(|i| 0.7 + (i % 4) as f32 * 0.1).collect();
+        let nq: Vec<_> = (0..ch).map(|i| 1.2 - (i % 4) as f32 * 0.1).collect();
+        let nc: Vec<_> = (0..ch).map(|i| 0.9 + (i % 4) as f32 * 0.1).collect();
+        let (kb, vb) = (q8(&ki, 0.0625), q8(&vi, 0.0625));
+        let qm = |n, r, b| QMat::new(n, GGUF_TYPE_Q8_0, &[r as u64, e as u64], b).unwrap();
+        let mut w = PleGgufWeights {
+            ngram: &cfg,
+            shape: (c, h, k),
+            eps,
+            projs: [qm("k", ch, &kb), qm("v", h, &vb)],
+            norms: [&nk, &nq, &nc],
+            conv_w: &dec,
+        };
+        let ids = [3i64, 7, 11, 5];
+        let hid: Vec<_> = (0..32).map(|i| (i % 7) as f32 * 0.2 - 0.5).collect();
+        assert!(PleGgufState::new(&cfg, c, h, 0, eps).is_err());
+        assert!(PleGgufState::new(&cfg, c, h, k, f32::NAN).is_err());
+        let mut st = PleGgufState::new(&cfg, c, h, k, eps).unwrap();
+        assert!(st.step(&r, &w, &[f32::NAN; 8], &[3]).is_err());
+        assert!(st.step(&r, &w, &hid[..ch - 1], &[3]).is_err());
+        let mut got = Vec::new();
+        for i in 0..4 {
+            got.extend(st.step(&r, &w, &hid[i * ch..][..ch], &ids[i..=i]).unwrap());
+        }
+        // Refused before any mutation, state byte-identical: bad dims, bad heads, and
+        // configs changed mid-sequence (seed, eos). Must refuse, not panic.
+        let before = format!("{st:?}");
+        let bad = [
+            NgramConfig {
+                embed_dim: 97,
+                ..cfg
+            },
+            NgramConfig {
+                heads_per_ngram: 0,
+                ..cfg
+            },
+            NgramConfig { seed: 999, ..cfg },
+            NgramConfig {
+                eos_token_id: 1,
+                ..cfg
+            },
+        ];
+        for b in &bad {
+            w.ngram = b;
+            assert!(st.step(&r, &w, &hid[..ch], &[3]).is_err());
+            assert_eq!(format!("{st:?}"), before);
+        }
+        // Token ids outside 0..vocab_size, then eps changed (1e-1 after 1e-6): refused, state unchanged.
+        w.ngram = &cfg;
+        for id in [-1, 100, i64::from(i32::MAX)] {
+            assert!(st.step(&r, &w, &hid[..ch], &[id]).is_err());
+            assert_eq!(format!("{st:?}"), before);
+        }
+        w.eps = 1e-1;
+        assert!(st.step(&r, &w, &hid[..ch], &[3]).is_err());
+        assert_eq!(format!("{st:?}"), before);
+        w.eps = eps;
+        for id in [0, 99] {
+            assert!(st.step(&r, &w, &hid[..ch], &[id]).is_ok());
+        }
+        // First overflows c*h; second overflows ch*k (empty input passes the length check).
+        for (hc, hh) in [(usize::MAX, 2), (2, usize::MAX / 2)] {
+            st.layout = (hc, hh, k, cfg.ngram_size);
+            w.shape = (hc, hh, k);
+            assert!(st.step(&r, &w, &[], &[]).is_err());
+        }
+        let f32s = |xs: &[i8]| xs.iter().map(|&v| v as f32 * 0.0625).collect::<Vec<_>>();
+        let s1 = |xs: &[f32]| xs.iter().map(|&v| v - 1.0).collect::<Vec<_>>();
+        let (tf, kf, vf, hk, hq, hc) = (f32s(&ti), f32s(&ki), f32s(&vi), s1(&nk), s1(&nq), s1(&nc));
+        let pp = PleParams {
+            ngram: &cfg,
+            hidden_size: h,
+            hc_count: c,
+            kernel: k,
+            eps,
+            table: &tf,
+            key_proj: &kf,
+            value_proj: &vf,
+            norm_key: &hk,
+            norm_query: &hq,
+            norm_conv: &hc,
+            conv_w: &cw,
+        };
+        let dlt = ple_forward(&pp, &hid, &ids).unwrap();
+        for ((&a, &x), &d) in got.iter().zip(&hid).zip(&dlt) {
+            assert!((a - (x + d)).abs() < 1e-5, "got={a} want={}", x + d);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
