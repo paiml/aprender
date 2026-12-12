@@ -530,7 +530,13 @@ mod fixture_tests {
             ("fi\r\nle:/home/x", true),
             ("C:\t/x", true),
             ("x\n/home/x", true),
+            // without a base, a URL parser reads `file:etc` as `file:///etc`
+            ("file:etc/passwd", true),
+            ("FILE:home/x", true),
+            ("fi\tle:etc/passwd", true),
             // passes
+            ("File: take 2", false),
+            ("file: see log", false),
             ("line one\nline two", false),
             ("and/\nor", false),
             ("and/or", false),

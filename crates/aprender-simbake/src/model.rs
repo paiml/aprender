@@ -153,7 +153,9 @@ fn has_path_ref(s: &str) -> bool {
     has_drive_or_file_ref(s) || has_rooted_ref(s)
 }
 
-/// A drive letter (`C:/`) or a `file:` URI followed by a slash, at a word start.
+/// A drive letter (`C:/`) or a `file:` URI at a word start. No slash is needed after
+/// `file:`, since a URL parser reads `file:etc` as `file:///etc`; whitespace or the end
+/// after the colon is prose (`File: take 2`).
 fn has_drive_or_file_ref(s: &str) -> bool {
     s.char_indices().any(|(i, _)| {
         let word_start = match s[..i].chars().next_back() {
@@ -168,7 +170,7 @@ fn starts_drive_or_file(rest: &str) -> bool {
     let b = rest.as_bytes();
     let drive = matches!(b, [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic());
     let file_uri = b.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"file:"))
-        && matches!(b.get(5), Some(b'/' | b'\\'));
+        && rest[5..].chars().next().is_some_and(|c| !c.is_whitespace());
     drive || file_uri
 }
 
