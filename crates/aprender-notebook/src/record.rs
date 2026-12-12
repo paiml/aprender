@@ -399,6 +399,13 @@ pub fn step_decl_value(
     step: &Step,
     manifest: Option<&PrimitiveManifest>,
 ) -> Result<Value, JcsError> {
+    // Every step hash goes through here. `to_value` writes a non-finite bound as `null`,
+    // so each output bound is refused before serialisation.
+    for out in &step.outputs {
+        if let Some(bound) = &out.bound {
+            crate::jcs::check_finite(bound.value)?;
+        }
+    }
     let mut decl = step.clone();
     for out in &mut decl.outputs {
         out.sha256 = None;
@@ -452,6 +459,21 @@ mod tests {
     use super::*;
     use crate::manifest::tests::registry;
     use crate::schema::tests::EXAMPLE;
+
+    /// A non-finite output bound must be refused before the step is hashed: `to_value`
+    /// writes NaN and the infinities as `null`, so two different steps hashed equal.
+    #[test]
+    fn non_finite_output_bound_is_refused_not_hashed() {
+        let nb = crate::schema::Notebook::from_yaml_str(EXAMPLE).expect("parse");
+        let pca = nb.step("pca").expect("pca").clone();
+        for x in [f64::NAN, f64::INFINITY] {
+            let mut step = pca.clone();
+            step.outputs[0].bound.as_mut().expect("bound").value = x;
+            let err =
+                step_decl_sha256(&step, None).expect_err("a non-finite bound must be refused");
+            assert_eq!(err, JcsError::NonFiniteFloat(format!("{x}")));
+        }
+    }
     use crate::schema::Notebook;
     use serde_json::json;
 
