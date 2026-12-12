@@ -312,7 +312,7 @@ R3 is per bake host class. `sin`/`cos`/`exp` may differ across architectures or 
 | S1a | Base layer writer + reader, `apr project digest`, blob generator, media blob fixture + expected base digest (§8.2-8.3). F-16, F-19 scaffolding. | S0R |
 | S1c | `apr project materialize` / `dematerialize`, F-16, F-17. | S1a |
 | S1 | Sim skeleton, exact tier only (D52): header with `lanes = 0`, one static entity, `md` placement per the DTD; F-8a on a hand-checked sim fixture. | S1a |
-| S2 | Synthetic sim fixture (every primitive, spawn/despawn, label change, invariant; perspective + ortho), exact tier with `const-f64`, scene digest + expected value, SB-1/2/7/11/12/13. | S1 |
+| S2 | Synthetic sim fixture (every primitive, spawn/despawn, label change, invariant; perspective + ortho), exact tier with `const-f64`, bake digest + expected value, SB-1/2/7/11/12/13. | S1 |
 | S3 | Sizes measured on the S2 fixture (exact tier, with and without `const-f64`) → R11 default cap. SB-5/6 with `lanes = 0`. | S2 |
 | S3p | **Portable tier (deferred, D52).** First a measurement in Resolve Studio: keyframes lost on import or on export; transform keyframes on a video clip; opacity; a stock generator. Only if one encoding survives: §4.4, thinning (R8), lanes, SB-3, F-6/F-7, and F-8a's keyframe clause, as a new profile revision. If none survives, the tier is dropped by a spec revision. Blocks nothing. | S3 |
 | S4 | Orbit opts in (fixed-step Yoshida; adaptive refused); F-9; F-15; sizes measured → D39 freeze proposal to Noah. | S3 |

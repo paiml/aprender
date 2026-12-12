@@ -54,7 +54,7 @@ Only item 1 (`aprender-scene-ir`) is in aprender. Rendering is the consumer's jo
 - **Tone map:** Khronos PBR Neutral. ACES (Narkowicz/Hill) is not used. There is no 4K HDR10 master and no 4K HEVC master (rev 7).
 - **4:2:0 Chroma-Safe Typography:** `>= 2.0 px` @1080p / `>= 3.0 px` @4K colored strokes; `>= 22px` body / `>= 18px` mono @1080p (`>= 44px / 36px` @4K); `yuv444p` intermediate + Lanczos-3 / Mitchell (`B=1/3, C=1/3`) downsampling.
 - **16:9 Broadcast Safe Zones:** Action-Safe `93%` (`[68,38]..[1852,1042]` @1080p), Title-Safe `90%` (`[96,54]..[1824,1026]` @1080p; `[192,108]..[3648,2052]` @4K), Bottom Player Reserve `12%` (`y <= 950` @1080p / `<= 1900` @4K).
-- **Encoding Ladder:** 1080p60 `libx264 High@L4.2 crf=16 maxrate=16M bf=2`; no 4K HEVC master (rev 7); AAC-LC 48 kHz Stereo `192 kbps`; in-muxer `movflags=+faststart`, to be verified (`moov_offset < mdat_offset`) by `verify_faststart` in PR 3 (`paiml/rmedia`); this PR ships no muxer or encoder.
+- **Encoding Ladder:** 1080p60 `libx264 High@L4.2 crf=16 maxrate=16M bf=2`; 4K60 `libx264 High@L5.2`, 8-bit (no 4K HEVC master, rev 7); AAC-LC 48 kHz Stereo `192 kbps`; in-muxer `movflags=+faststart`, to be verified (`moov_offset < mdat_offset`) by `verify_faststart` in PR 3 (`paiml/rmedia`); this PR ships no muxer or encoder.
 - **Two-Phase Deterministic Farm (`rmedia`):**
   - **Phase A (`Prep`):** Sequential `AprScene` sim (`0..N`) -> zstd `ScenePacket` chunks (`150` frames) + boundary `SceneSnapshot`s + `state_hash`.
   - **Phase B (`Chunk`):** Stateless parallel render across workers with `ChunkKeyV2` (BLAKE3) + `fsync`ed `ChunkStore`.
@@ -75,6 +75,6 @@ Only item 1 (`aprender-scene-ir`) is in aprender. Rendering is the consumer's jo
 ### Rev 7 (2026-12-12, docs only)
 - **Render backends withdrawn from aprender (§2, §4 PR 2):** `aprender-render-sw`, the `wgpu` 27 delegate and the per-kind WASM delegate are not built and not planned here. Browser drawing is the consumer's WebGL2 package. Only `aprender-scene-ir` remains in aprender.
 - **Tone map (§3):** Khronos PBR Neutral. ACES is not used. The ACES stage is removed with the delegate.
-- **No 4K HEVC master (§3):** the `libx265 Main10` 4K60 master, its `libx264` fallback and the 4K HDR10 option are removed. The 1080p60 ladder and the 4K safe-zone and typography figures stay.
+- **No 4K HEVC master (§3):** the `libx265 Main10` 4K60 master and the 4K HDR10 option are removed. The 8-bit `libx264 High@L5.2` 4K60 rung is kept, as the 4K encode the PR 3 proof uses. The 1080p60 ladder and the 4K safe-zone and typography figures stay.
 - **Clock (§1):** `AprScene::step` takes `frame_index: u64`, `fps: Rational`, `seed: u64` and `&EventTape`, replacing `tick` and `dt_ns`. Matches the scene-ir v2 contract.
 - **Unchanged:** the safety caps, the `libm`-only rule, the two-phase farm and PR 1 and PR 3 scope.
