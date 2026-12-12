@@ -30,7 +30,7 @@ This file records the first S0R run (2026-12-10); its limits are listed below. E
 | 2 | 1 title, 120 linear position keyframes, scale and opacity tracks | yes (one `Text` item on video track 2) | 1 position keyframe (the first value, `-60.05 -20.25`) and 1 scale keyframe (`1 1`), both at `time="-1073741824/15s"`. | 120 position keyframes became 1; 120 scale keyframes became 1. | Opacity track: not in the generated file, so not measured. Whether keyframes were lost on import or on export. |
 | 3 | `md` keys: small (at asset, clip, sequence, gap), and 64 KB, 512 KB, 2 MB, 5 MB on a title | yes, at every size tested (import not refused) | Nothing. No `metadata` element in any export. | Small keys at asset, clip, sequence and gap placement: dropped. Large values on a title (64 KB, 512 KB, 2 MB, 5 MB): dropped. | 10 small keys (the generator wrote 5: asset 1, clip 2, sequence 1, gap 1). Large values at sequence and gap placement (only title placement was tested). Small keys on a title. |
 | 4 | Same file declared 1.13, 1.12, 1.11 | all three import; the imported timelines are identical | n/a | n/a | Export version other than 1.10 (every export was requested as 1.10). |
-| uid | Generator and title `uid`s | title imported | Title `uid` (`Basic Title`) written back unchanged. | None. | Generator `uid` (no generator was tried). |
+| uid | Generator and title `uid`s | title imported | The title effect is written back under the name `Basic Title`. | — | Title `uid` value in the export (not recorded). Generator `uid` (no generator was tried). |
 
 ## What SIMBAKE-001 rev 6 takes from this run
 
@@ -39,12 +39,12 @@ The values are the spec's (sections 3, 7 and 14). The basis column separates wha
 | Decision | Value | Basis |
 |---|---|---|
 | FCPXML version (F-8c) | **1.13** | Measured: all three declared versions import with identical results. |
-| Captions mode | **`captions = "cited"`** | Measured: the inline caption did not survive import. Spec rule (section 3.4): inline only if Resolve imports it, otherwise `cited`. Not measured: whether Resolve reads a sidecar `.srt`. |
+| Captions mode | **`captions = "cited"`** | Measured: the inline caption did not survive import. Spec rule (section 3.4): captions are written inline only if S0R shows Resolve imports them, otherwise `cited`. Not measured: whether Resolve reads a sidecar `.srt`. |
 | Exact tier storage | Keep the original file; `dematerialize` any export that is stored. | Measured: no `md` key tested came back in an export (row 3). The `dematerialize` requirement is the spec's rule; this run did not measure it. Not measured: small `md` on a title. |
 | `md` placement | No placement survived, so this run does not select one. | Row 3. |
-| Chunk size | The run found no import limit up to 5 MB. Spec: the RK-5 sidecar is not needed for import. | Measured: import was not refused. Not measured: whether Resolve kept the values after import. No export carried them. |
+| Chunk size | Section 7: import does not constrain the chunk size, and the RK-5 sidecar is not needed for import. | Measured on title placement only: import was not refused at 64 KB, 512 KB, 2 MB or 5 MB, and no export carried the values. Not measured: large values at sequence or gap placement, and whether Resolve kept the values after import. RK-5 also names a Resolve that strips large values; section 7 reads the trigger as import. |
 | Role fallback | Not decided. Roles do not survive, and no fallback was tested. | Row 1b. |
-| Portable-look `uid`s | The title `uid` survives unchanged. The generator `uid` is not recorded. | uid row. |
+| Portable-look `uid`s | Not decided. Neither the exported title `uid` nor a generator `uid` is recorded. | uid row. |
 | Portable tier | Keyframes did not survive in this shape. The portable tier is deferred to slice S3p (D52, SIMBAKE-001 rev 6 section 14). | Row 2. |
 
 ## Not recorded in this run (owed before the portable tier is decided)
@@ -53,6 +53,6 @@ The values are the spec's (sections 3, 7 and 14). The basis column separates wha
 2. Transform keyframes on a video clip (`asset-clip > adjust-transform`). Volume keyframes on a clip did survive.
 3. Other spellings of the keyframe attributes. The run used `interp="linear" curve="linear"` and frame-step times (`n/30s`).
 4. Opacity keyframes. The generator has a branch for them, but no file used it.
-5. A stock shape generator and its `uid`. Only a title was tried.
+5. A stock shape generator and its `uid`, and the `uid` of the exported title. Only a title was tried.
 6. Captions imported from a sidecar `.srt` rather than inline.
 7. Sequence and gap `md` at large sizes, and small `md` at title placement.
