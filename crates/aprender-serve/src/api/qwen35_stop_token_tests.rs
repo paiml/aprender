@@ -118,3 +118,46 @@ async fn the_timings_count_what_usage_counts_6570() {
         assert!((ratio - 1.0).abs() < 0.01, "stream {stream}: {timings:?}");
     }
 }
+
+/// #6570, model-free: the counting rule every reply shares, with no GGUF. A
+/// stop token that ends a reply is generated, so it is counted, but it is never
+/// text, and the reply it ends is `stop` even when it spent the budget. Runs on
+/// every runner, so the rule is checked wherever the model is absent.
+#[test]
+fn the_stop_token_that_ends_a_reply_is_counted_not_text_6570() {
+    let stop = [2u32];
+
+    // Ended by the stop token: the text drops it, and no budget judges the finish.
+    let reply = [0u32, 1, 2];
+    let (text, budget) = split_stop_token(&reply, &stop, 8);
+    assert_eq!(text, &[0u32, 1][..]);
+    assert_eq!(reply.len(), text.len() + 1, "the stop token is counted");
+    assert_eq!(budget, usize::MAX);
+
+    // The stop token is exactly the last token of the budget: `stop`, not `length`.
+    let (text, budget) = split_stop_token(&reply, &stop, 3);
+    assert_eq!(text, &[0u32, 1][..]);
+    assert_eq!(budget, usize::MAX);
+
+    // Cut at the budget with no stop token: every id is text, judged against the budget.
+    let cut = [0u32, 1, 0];
+    let (text, budget) = split_stop_token(&cut, &stop, 3);
+    assert_eq!(text, &cut[..]);
+    assert_eq!(budget, 3);
+
+    // A stop token that is not last is text, not an end.
+    let mid = [2u32, 0];
+    let (text, budget) = split_stop_token(&mid, &stop, 2);
+    assert_eq!(text, &mid[..]);
+    assert_eq!(budget, 2);
+
+    // A reply that is only the stop token: no text, one counted token.
+    let (text, budget) = split_stop_token(&stop, &stop, 1);
+    assert!(text.is_empty());
+    assert_eq!(budget, usize::MAX);
+
+    // An empty reply has no stop token to find.
+    let (text, budget) = split_stop_token(&[], &stop, 4);
+    assert!(text.is_empty());
+    assert_eq!(budget, 4);
+}
