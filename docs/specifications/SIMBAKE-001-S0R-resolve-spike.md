@@ -32,15 +32,17 @@ This file records the first S0R run (2026-12-10); its limits are listed below. E
 | 4 | Same file declared 1.13, 1.12, 1.11 | all three import; the imported timelines are identical | n/a | n/a | Export version other than 1.10 (every export was requested as 1.10). |
 | uid | Generator and title `uid`s | title imported | Title `uid` (`Basic Title`) written back unchanged. | None. | Generator `uid` (no generator was tried). |
 
-## Decisions this run fixes
+## What SIMBAKE-001 rev 6 takes from this run
+
+The values are the spec's (sections 3, 7 and 14). The basis column separates what this run measured from what is the spec's own rule.
 
 | Decision | Value | Basis |
 |---|---|---|
-| FCPXML version (F-8c) | **1.13** | All three versions import with identical results. |
-| Captions mode | **`captions = "cited"`** | Inline captions do not survive import. Sidecar `.srt` was not tried, so this run rules out inline only. |
-| Exact tier storage | Keep the original file. Resolve exports dropped every `md` key this run tested, so an editor export is not used as the source of exact data (RK-1). Stored exports need `dematerialize`. Small `md` on a title was not tested. | Findings rows 1a and 3. |
+| FCPXML version (F-8c) | **1.13** | Measured: all three declared versions import with identical results. |
+| Captions mode | **`captions = "cited"`** | Measured: the inline caption did not survive import. Spec rule (section 3.4): inline only if Resolve imports it, otherwise `cited`. Not measured: whether Resolve reads a sidecar `.srt`. |
+| Exact tier storage | Keep the original file; `dematerialize` any export that is stored. | Measured: no `md` key tested came back in an export (row 3). The `dematerialize` requirement is the spec's rule; this run did not measure it. Not measured: small `md` on a title. |
 | `md` placement | No placement survived, so this run does not select one. | Row 3. |
-| Chunk size | Resolve does not constrain it at import: values up to 5 MB import. The RK-5 sidecar is not needed for import. | Row 3. Import, not export, is what this run measured. |
+| Chunk size | The run found no import limit up to 5 MB. Spec: the RK-5 sidecar is not needed for import. | Measured: import was not refused. Not measured: whether Resolve kept the values after import. No export carried them. |
 | Role fallback | Not decided. Roles do not survive, and no fallback was tested. | Row 1b. |
 | Portable-look `uid`s | The title `uid` survives unchanged. The generator `uid` is not recorded. | uid row. |
 | Portable tier | Keyframes did not survive in this shape. The portable tier is deferred to slice S3p (D52, SIMBAKE-001 rev 6 section 14). | Row 2. |
