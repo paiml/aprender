@@ -249,9 +249,11 @@ BAD
 #   stray regular file  -> presence rule (listed vs present)
 #   stray symlink       -> the `-type l` clause of keyset_present
 #   stray Stray.JSON    -> the `-iname` clause of keyset_present
+#   stray directory     -> keyset_present has no type filter, so a directory counts
+#   one byte in a listed fixture -> the sha256sum line of check_keyset_fixtures
 self_test_keyset_rules() {
-    head2 "positive control 5/5: keyset presence rule (regular file, symlink, upper-case .JSON)"
-    local tmp rc=0 kdir
+    head2 "positive control 5/5: keyset presence rule (file, symlink, directory, upper-case .JSON) and hash rule"
+    local tmp rc=0 kdir first
     mk_tmp -d tmp || return 0
     kdir="$tmp/$KEYSET_DIR"
     mkdir -p "$kdir"
@@ -289,6 +291,32 @@ self_test_keyset_rules() {
         rc=1
     else
         note "OK - unlisted upper-case .JSON turns the keyset rule RED"
+    fi
+    rm -f "$kdir/Stray.JSON"
+
+    mkdir "$kdir/stray.json"
+    if ( cd "$tmp" && keyset_disagree "$KEYSET_DIR" "$KEYSET_MANIFEST" >/dev/null ); then
+        bad "unlisted directory stray.json/ passed the keyset rule (presence filter excludes directories)"
+        rc=1
+    else
+        note "OK - unlisted directory named *.json turns the keyset rule RED"
+    fi
+    rmdir "$kdir/stray.json"
+
+    # Hash rule: the copy must be fully green, then one byte appended to a LISTED
+    # fixture must turn check_keyset_fixtures RED. Its `|| rc=1` on the sha256sum
+    # line is what this control measures.
+    if ! ( cd "$tmp" && check_keyset_fixtures >/dev/null ); then
+        bad "clean keyset fixture copy fails check_keyset_fixtures - the hash control below would measure nothing"
+        rc=1
+    fi
+    read -r first < <(keyset_listed "$KEYSET_MANIFEST")
+    printf ' ' >> "$tmp/$first"
+    if ( cd "$tmp" && check_keyset_fixtures >/dev/null ); then
+        bad "a listed keyset fixture with one byte appended passed check_keyset_fixtures (hash rule has no positive control)"
+        rc=1
+    else
+        note "OK - one appended byte in a listed keyset fixture turns the hash rule RED"
     fi
     rm -rf "${tmp:?}"
     return "$rc"
@@ -392,11 +420,12 @@ check_no_remote_refs() {
 }
 
 # The keyset presence rule, shared by the real check and its positive control so
-# the control measures the rule the gate runs. A file counts as a keyset fixture
-# when it is a regular file OR a symlink, at the top level, with any case of
-# .json. Each of the three clauses has its own control in self_test_keyset_rules.
+# the control measures the rule the gate runs. Every top-level entry whose name
+# ends in any case of .json is a keyset fixture, whatever its file type: regular
+# file, symlink, FIFO or directory. No -type filter, so no file type can slip past
+# the manifest. Each case has its own control in self_test_keyset_rules.
 keyset_listed()  { awk 'NF {print $2}' "$1" | sort; }
-keyset_present() { find "$1" -maxdepth 1 \( -type f -o -type l \) -iname '*.json' -print | sort; }
+keyset_present() { find "$1" -mindepth 1 -maxdepth 1 -iname '*.json' -print | sort; }
 
 # Prints the diff and returns 1 when the manifest and the directory disagree.
 # Run from the repo root (or a fixture copy of it), so both sides are relative.
