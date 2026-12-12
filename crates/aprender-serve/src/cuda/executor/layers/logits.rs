@@ -178,6 +178,12 @@ impl CudaExecutor {
                     lm_head_ptr, normed_hidden, logits_gpu, vocab_size, hidden_dim,
                 )?;
             },
+            // #8599: declared-only in S1; no GGUF tensor reaches this arm until S2 admits Q3_K.
+            WeightQuantType::Q3K => {
+                self.q3_k_gemv_into(
+                    lm_head_ptr, normed_hidden, logits_gpu, vocab_size, hidden_dim,
+                )?;
+            },
         }
         Ok(())
     }

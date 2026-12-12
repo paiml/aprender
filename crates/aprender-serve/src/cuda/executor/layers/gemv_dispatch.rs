@@ -80,6 +80,7 @@ impl CudaExecutor {
             WeightQuantType::IQ3XXS => self.iq3_xxs_gemv_into(weight_ptr, input, output, n, k),
             WeightQuantType::Q2K => self.q2_k_gemv_into(weight_ptr, input, output, n, k),
             WeightQuantType::Q5_1 => self.q5_1_gemv_into(weight_ptr, input, output, n, k),
+            WeightQuantType::Q3K => self.q3_k_gemv_into(weight_ptr, input, output, n, k),
         }
     }
 

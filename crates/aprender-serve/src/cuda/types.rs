@@ -149,9 +149,11 @@ pub enum WeightQuantType {
     /// the 96 IQ4_NL tensors, and they were the remaining GPU blocker after
     /// #3869 landed.
     ///
-    /// Unlike [`Self::IQ4NL`] this size is UNAMBIGUOUS: 110 bytes per 256
-    /// elements collides with nothing (144 is Q4_K/Q4_0/IQ4_NL, 176 is
-    /// Q5_K/Q5_0), so it is safe in `from_size`'s inference ladder.
+    /// Unlike [`Self::IQ4NL`] this size is UNAMBIGUOUS among the size-inferred
+    /// formats: 110 bytes per 256 elements collides with no other entry of
+    /// `from_size`'s ladder (144 is Q4_K/Q4_0/IQ4_NL, 176 is Q5_K/Q5_0), so it is
+    /// safe in that ladder. The one collision that remains is [`Self::Q3K`] (#8599),
+    /// which is reached only by its declared type id, never by size.
     IQ3S,
     /// IQ2_XXS (type 16) - 66 bytes per 256 elements, 2.0625 bits/weight.
     ///
@@ -203,6 +205,66 @@ pub enum WeightQuantType {
     /// never distinguish BF16 from F16 — the declared ggml type id is the only
     /// discriminator, so it is deliberately ABSENT from `from_size`'s ladder.
     BF16,
+    /// Q3_K (type 11) - 110 bytes per 256 elements, 3-bit K-quant. #8599 (QM-02): the Q3_K
+    /// tensors of the Qwen3.5-27B UD GGUFs.
+    ///
+    /// Declared-only, like [`Self::BF16`]: 110 B/256 is also IQ3_S's size, so the variant is
+    /// ABSENT from `from_size`'s ladder and reached only through the declared type id.
+    /// S1 adds the variant and its kernel arms; admission (`declared(11)`, the registry row
+    /// and the dtype gate) is S2, so no GGUF tensor reaches this variant yet.
+    Q3K,
+}
+
+/// #8599 (QM-02): Qwen3.5-27B UD GGUFs carry Q3_K (ggml type 11) tensors that must reach the
+/// Q3_K GPU kernels from #8581 / #8586, not fall through to CPU.
+#[cfg(test)]
+mod qwen38_q3k_dispatch_tests {
+    use super::WeightQuantType;
+
+    /// S2 (flips admission): stays ignored until `declared(11)`, the registry row and the
+    /// dtype-gate entry land together. S1 is inert scaffolding and cannot make this green.
+    #[test]
+    #[ignore = "S2: flips admission; see #8599"]
+    fn qwen38_27b_ud_q3k_tensors_dispatch_to_gpu_kernel() {
+        // Q3_K (type 11) must be admitted to a GPU kernel binding, not just declared.
+        assert_eq!(
+            WeightQuantType::from_ggml_type(11),
+            Some(WeightQuantType::Q3K),
+            "Q3_K (ggml type 11) has no admitted GPU kernel binding"
+        );
+        // ...and the dtype gate must stop refusing it, or its tensors still run on CPU.
+        assert!(
+            !crate::gguf::gpu_unsupported_quant_qtype(11),
+            "Q3_K (ggml type 11) is still refused by the GPU dtype gate"
+        );
+        // A non-Q3_K tensor in the same UD file keeps its own binding.
+        assert_eq!(
+            WeightQuantType::from_ggml_type(12),
+            Some(WeightQuantType::Q4K)
+        );
+    }
+
+    /// Q3_K and IQ3_S are both 110 bytes per 256 elements, so the size ladder alone cannot
+    /// tell them apart. Size inference must keep answering IQ3_S, and a declared Q3_K that
+    /// matches the size must win (`resolve_declared_or_sized`, #3908).
+    #[test]
+    fn q3k_size_collision_resolves_declared_not_iq3s() {
+        let (n_rows, n_cols) = (4, 512); // 2 superblocks per row, 8 in total
+        let size = 8 * 110;
+        assert_eq!(
+            WeightQuantType::from_size(size, n_rows, n_cols),
+            Some(WeightQuantType::IQ3S)
+        );
+        assert_eq!(
+            WeightQuantType::resolve_declared_or_sized(
+                Some(WeightQuantType::Q3K),
+                size,
+                n_rows,
+                n_cols
+            ),
+            Some(WeightQuantType::Q3K)
+        );
+    }
 }
 
 impl WeightQuantType {
@@ -227,6 +289,7 @@ impl WeightQuantType {
             Self::IQ3XXS => 98,   // IQ3_XXS: 98 bytes per 256-element super-block
             Self::Q2K => 84,      // Q2_K: 84 bytes per 256-element super-block
             Self::Q5_1 => 24 * 8, // Q5_1 uses 32-element blocks, so 8 blocks for 256 elements
+            Self::Q3K => 110,     // Q3_K: 110 bytes per 256-element super-block (#8599)
         }
     }
 
@@ -251,6 +314,7 @@ impl WeightQuantType {
             Self::IQ3XXS => 12, // IQ3_XXS super-block: 98/8 = 12.25, truncated likewise
             Self::Q2K => 10,    // Q2_K super-block: 84/8 = 10.5, truncated likewise
             Self::Q5_1 => 24,   // Q5_1 is NATIVELY a 32-element block: exact
+            Self::Q3K => 13,    // Q3_K super-block: 110/8 = 13.75, truncated as IQ3S's is
         }
     }
 
@@ -324,7 +388,8 @@ impl WeightQuantType {
             | Self::IQ2XXS
             | Self::IQ2S
             | Self::IQ3XXS
-            | Self::Q2K => {
+            | Self::Q2K
+            | Self::Q3K => {
                 let n_superblocks = n_rows * ((n_cols + 255) / 256);
                 size_bytes == n_superblocks * self.bytes_per_superblock()
             },
@@ -519,6 +584,8 @@ pub enum GemvKernel {
     /// BF16 GEMV kernel (2 bytes per element, exact widening load)
     /// #3908: the 290 BF16 tensors in qwen2.5-coder-0.5b-instruct.apr
     BF16,
+    /// Q3_K GEMV kernel (110 bytes / 256 elements) - #8599, kernel from #8581
+    Q3K,
 }
 
 impl BoundWeight {
@@ -548,6 +615,7 @@ impl BoundWeight {
             WeightQuantType::Q2K => GemvKernel::Q2K,
             WeightQuantType::Q5_1 => GemvKernel::Q5_1,
             WeightQuantType::BF16 => GemvKernel::BF16,
+            WeightQuantType::Q3K => GemvKernel::Q3K,
         };
         Self {
             ptr,
