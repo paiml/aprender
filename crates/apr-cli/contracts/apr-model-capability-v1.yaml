@@ -335,8 +335,12 @@ quant_types:
     reason: ''
   - name: Q3_K
     ggml_type: 11
-    gpu_supported: false
-    reason: no GPU GEMV kernel
+    gpu_supported: true
+    # #8599 S2: admitted by the `cuda.gemv.q3_k` registry row, `declared(11)` and the
+    # dtype gate. Evidence is the in-tree device parity tests from #8581 (the
+    # `q3_k_gemv_into` launcher). A measured receipt on the Qwen3.5-27B UD GGUF is
+    # NOT yet taken; that is #8025 QM-04 (gx10, hardware-blocked).
+    refs: ['#8599', '#8581']
   - name: Q4_K
     ggml_type: 12
     gpu_supported: true

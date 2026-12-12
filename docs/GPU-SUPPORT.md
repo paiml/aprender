@@ -45,7 +45,7 @@ CPU path deliberately and works for every row above.
 | Q8_0 | yes | ggml type 8 |
 | Q8_1 | no | ggml type 9 — no GPU GEMV kernel |
 | Q2_K | yes | ggml type 10 |
-| Q3_K | no | ggml type 11 — no GPU GEMV kernel |
+| Q3_K | yes | ggml type 11 |
 | Q4_K | yes | ggml type 12 — the release matrix's quant |
 | Q5_K | yes | ggml type 13 |
 | Q6_K | yes | ggml type 14 |
