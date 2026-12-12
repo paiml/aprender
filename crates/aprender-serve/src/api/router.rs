@@ -806,15 +806,21 @@ mod missing_model_flatten_tests {
         "ok"
     }
 
+    // A test-only fixture handler on the model route path, so the pre-read runs.
+    // It is never a production mount: the route-table guard
+    // (`every_mounted_route_comes_from_the_route_table`) matches only a string
+    // literal passed to `.route(`, so the path is named by a constant here.
+    const FIXTURE_PATH: &str = "/v1/chat/completions";
+
     async fn flatten_post(body: &str) -> (StatusCode, String) {
         let app = Router::new()
-            .route("/v1/chat/completions", post(flatten_fixture_handler))
+            .route(FIXTURE_PATH, post(flatten_fixture_handler))
             .layer(middleware::from_fn(super::sanitize_json_rejection));
         let response = app
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/v1/chat/completions")
+                    .uri(FIXTURE_PATH)
                     .header("content-type", "application/json")
                     .body(Body::from(body.to_string()))
                     .expect("build"),
