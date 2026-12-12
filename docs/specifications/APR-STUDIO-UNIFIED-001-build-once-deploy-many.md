@@ -6,7 +6,7 @@
 > 3. **Reviewer #3 — Rust/WASM Performance Architect** (zero-leak crate graph: `aprender-scene-ir` `no_std`+`alloc` `libm`-only leaf crate, `Copy` `ContractStatus { rule_id, residual }`, pre-baked `const` OKLab LUTs, per-kind feature-sliced WASM targets `<= 58,368 B` gz each, `texSubImage2D` / cached `ImageData`, safe baseline `wasm-opt`, WGSL compute RGBA->BT.709 limited-range `YUV420p` 3-slot `MAP_READ` ring cutting 4K PCIe readback `-62.5%` to `746.5 MB/s`).
 > 4. **Reviewer #4 — Former Pixar Render Farm Engineer** (USD/Hydra `ScenePacket` IR separating simulation from 3 `RenderDelegate` backends, `checkpoint()/restore()/state_hash()` with full `Pcg64` state, Two-Phase Farm `Prep -> stateless Chunk -> Assemble`, `ChunkKeyV2` BLAKE3 + `fsync`ed `ChunkStore`, analytical SDF derivatives + stateless `hash4(seed, frame_idx, x, y)`, ROI-masked `roi_ssim >= 0.97` + worst-tile `>= 0.90` + `moov < mdat` faststart probe).
 
-> **Rev 7 (docs only, 2026-12-12):** render delegates withdrawn from aprender (§2); tone map is Khronos PBR Neutral, not ACES (§3); no 4K HEVC master (§3); `AprScene::step` takes `frame_index`, a Rational `fps`, `seed` and an `EventTape`, not `dt_ns` (scene-ir v2). Changelog §5.
+> **Rev 7 (docs only, 2026-12-12):** render delegates withdrawn from aprender (§2); tone map is Khronos PBR Neutral, not ACES (§3); no 4K HEVC master (§3); `AprScene::step` takes `frame_index`, a Rational `fps`, `seed` and an `EventTape`, not `dt_ns` (scene-ir v2). The four reviews listed above are history: where one names something rev 7 withdraws (4K HEVC Main10, ACES, `dt_ns`, `wgpu` delegates), rev 7 governs. Changelog §5.
 
 ---
 

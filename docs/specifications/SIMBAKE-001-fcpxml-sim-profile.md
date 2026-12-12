@@ -110,7 +110,7 @@ pub enum Projection { Perspective { fov_y_deg: f64 }, Orthographic { height: f64
 
 ### 2.3 CLI
 - `apr sim bake --sim <name> --seed N --params P.yaml --tape T.tape --fps 60 --duration 90s [--lanes 0] [--max-mb N] -o run.fcpxml --facts run.bake.facts.jsonl`
-- `--tape` takes an `EventTape` file (the type is defined in `aprender-scene-ir`). Without it the tape is empty. `--fps` takes a Rational: `60`, or `num/den`.
+- `--tape` takes an `EventTape` file (the type is defined in `aprender-scene-ir`). Without it the tape is empty. `--fps` takes a Rational: `60`, or `num/den`. Until §8.2 says how a non-integer rate is hashed, `apr sim bake` refuses one.
 - `apr sim bake --repro …` runs twice (and once with seed+1) and writes `run.repro.facts.jsonl`.
 - `apr project digest P.fcpxml` prints the §8 digests.
 - `apr project materialize P.fcpxml --roots ROOTS.toml -o P.local.fcpxml` / `apr project dematerialize P.local.fcpxml --roots ROOTS.toml -o P.fcpxml` (§3.2).
@@ -357,7 +357,7 @@ R3 is per bake host class. `sin`/`cos`/`exp` may differ across architectures or 
 - **D9:** fps is a Rational (`fps: Rational`); 30 and 60 are unchanged. §8.2 still encodes fps as `u32le`. How a non-integer rate enters the base digest is open, and must be decided before any non-integer rate gets a fixture.
 - **D17/D22, §9.2:** the replay page draws through the consumer's WebGL2 package, not the site's own WebGL2 code.
 - **§8.4:** the scene digest is renamed `bake_digest`. The `OPSD1` prefix and every digest byte are unchanged. `scene_sha` is the input hash carried by the scene-ir packet, and is not this digest. §9.4, §9.5 and §11 follow the rename.
-- **`sim.crate_sha` becomes `sim_sha`** in §4.2, §8.4 and SB-13. `scene_ir_version` is recorded in the §4.2 header and excluded from the bake digest as provenance.
+- **`sim.crate_sha` becomes `sim_sha`** in §4.2, §8.4 and SB-13. `scene_ir_version` is recorded in the §4.2 header and excluded from the bake digest as provenance. `sim.model` stays as it is: it names the model inside the crate, which `sim_sha` does not.
 - **§2.3:** `apr sim bake` takes an `EventTape` file through `--tape`. Without it the tape is empty.
 - **F-19:** unchanged. A `kind = sim` file with an audio lane is still refused.
 - **§6 F-X2:** added. A packet carrying `dt_ns`, or tone-mapped with ACES, makes the consumer's comply step write 0 frames.
