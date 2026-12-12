@@ -5,17 +5,16 @@
 use std::{format, vec, vec::Vec};
 
 use crate::{
-    aces_narkowicz, aces_narkowicz_rgb, av_sync_drift_us, bake_oklab_lut, ign_dither_f32,
-    linear_srgb_to_oklab, linear_to_srgb_u8, oklab_to_linear_srgb,
-    oklch_to_linear_srgb_gamut_mapped, over_linear, quantize_srgb_dithered_u8, rational_to_pts_90k,
-    rational_to_sample_48k, roi_ssim, sample_lut, shutter_180_substep_ns, srgb_u8_to_linear,
-    worst_tile_ssim_64, AprScene, AssetPathError, BroadcastSafeZones, BudgetError, CameraRig,
-    ContractStatus, CueAnchor, Easing, FrameTarget, HudItem, Instance2d, Instance3d, Keyframe,
-    KeyframeTarget, Light, LightKind, LightingRigId, LutId, PacketHeader, PathOp, Rect2d,
-    ResolvedTheme, RgbaLinear, SafeAssetPath, SceneBudget, SceneError, SceneInput, SceneKind,
-    ScenePacketArena, ScenePacketRef, SceneSnapshot, Shape2d, SimTick, SimdSwRaster,
-    SovereignPalette, StepOutcome, TimeError, CIVIDIS_LUT, MAX_BODIES, MAX_COLLISIONS,
-    MAX_DURATION_SEC, MAX_EVENTS, MAX_FPS, MAX_FRAMEBUFFER_BYTES, MAX_PARAMS,
+    av_sync_drift_us, bake_oklab_lut, ign_dither_f32, linear_srgb_to_oklab, linear_to_srgb_u8,
+    oklab_to_linear_srgb, oklch_to_linear_srgb_gamut_mapped, over_linear, pbr_neutral_tonemap,
+    quantize_srgb_dithered_u8, rational_to_pts_90k, rational_to_sample_48k, roi_ssim, sample_lut,
+    shutter_180_substep_ns, srgb_u8_to_linear, worst_tile_ssim_64, AprScene, AssetPathError,
+    BroadcastSafeZones, BudgetError, CameraRig, ContractStatus, CueAnchor, Easing, FrameTarget,
+    HudItem, Instance2d, Instance3d, Keyframe, KeyframeTarget, Light, LightKind, LightingRigId,
+    LutId, PacketHeader, PathOp, Rect2d, ResolvedTheme, RgbaLinear, SafeAssetPath, SceneBudget,
+    SceneError, SceneInput, SceneKind, ScenePacketArena, ScenePacketRef, SceneSnapshot, Shape2d,
+    SimTick, SimdSwRaster, SovereignPalette, StepOutcome, TimeError, CIVIDIS_LUT, MAX_BODIES,
+    MAX_COLLISIONS, MAX_DURATION_SEC, MAX_EVENTS, MAX_FPS, MAX_FRAMEBUFFER_BYTES, MAX_PARAMS,
     MAX_RESOLUTION_HEIGHT, MAX_RESOLUTION_WIDTH, MAX_YAML_BYTES, MIN_FPS, OKABE_ITO_LUT, RDBU_LUT,
     VIRIDIS_LUT,
 };
@@ -855,7 +854,7 @@ fn simd_sw_raster_stage_c_post_tone_map() {
 
     SimdSwRaster::clear(&mut target, RgbaLinear::new(4.0, 2.0, 1.0, 1.0));
     assert_eq!(SimdSwRaster::check_finite_hdr(&target), Ok(()));
-    SimdSwRaster::apply_aces_stage_b(&mut target);
+    SimdSwRaster::apply_pbr_neutral_stage_b(&mut target);
 
     let amber = RgbaLinear::opaque(SovereignPalette::ACCENT_AMBER_LINEAR);
     SimdSwRaster::fill_rect_linear(&mut target, Rect2d::new(8.0, 8.0, 32.0, 32.0), amber);
@@ -872,33 +871,35 @@ fn simd_sw_raster_stage_c_post_tone_map() {
     assert!((i16::from(rgba[o + 2]) - 0x0b).abs() <= 1);
     assert_eq!(rgba[o + 3], 255);
 
-    // FALSIFY-VTH-001 control: the same amber composited BEFORE ACES is visibly distorted.
+    // FALSIFY-VTH-001 control: the same amber composited BEFORE the tone map is visibly distorted.
     SimdSwRaster::clear(&mut target, amber);
-    SimdSwRaster::apply_aces_stage_b(&mut target);
+    SimdSwRaster::apply_pbr_neutral_stage_b(&mut target);
     let mut wrong_order = vec![0u8; 64 * 64 * 4];
     assert!(SimdSwRaster::resolve_to_rgba_u8(&target, &mut wrong_order));
     assert!((0..3).any(|c| (i16::from(wrong_order[o + c]) - i16::from(rgba[o + c])).abs() > 1));
     SimdSwRaster::clear(&mut target, RgbaLinear::default());
 
-    assert_eq!(aces_narkowicz(-1.0), 0.0);
-    assert_eq!(aces_narkowicz(f32::NAN), 0.0);
-    assert_eq!(aces_narkowicz(f32::MAX), 1.0);
-    assert_eq!(aces_narkowicz(f32::INFINITY), 1.0);
-    assert_eq!(aces_narkowicz(f32::NEG_INFINITY), 0.0);
-    // Monotonic non-decreasing across the HDR range, including across the 1e5 shortcut.
+    // Khronos PBR Neutral Stage B edge cases: NaN and negative input are black, +inf is white,
+    // and a finite HDR peak stays finite and in range.
+    assert_eq!(
+        pbr_neutral_tonemap([f32::NAN, -1.0, f32::NEG_INFINITY]),
+        [0.0; 3]
+    );
+    assert_eq!(pbr_neutral_tonemap([f32::INFINITY, 0.0, 0.0]), [1.0; 3]);
+    let max_mapped = pbr_neutral_tonemap([f32::MAX; 3]);
+    assert!(max_mapped
+        .iter()
+        .all(|c| c.is_finite() && (0.0..=1.0).contains(c)));
+    // Grey ramp across the HDR range is non-decreasing (up to f32 rounding near 1.0, ~1e-6)
+    // and stays in [0, 1].
     let mut prev = 0.0_f32;
     let mut x = 1e-4_f32;
     while x < 1e7 {
-        let v = aces_narkowicz(x);
-        assert!(v >= prev && (0.0..=1.0).contains(&v), "x={x}");
+        let v = pbr_neutral_tonemap([x; 3])[0];
+        assert!(v >= prev - 1e-6 && (0.0..=1.0).contains(&v), "x={x}");
         prev = v;
         x *= 1.01;
     }
-    assert_eq!(aces_narkowicz(7.3), 1.0);
-    assert_eq!(aces_narkowicz(99_999.0), 1.0);
-    let mapped = aces_narkowicz_rgb([0.0, 1.0, 10.0]);
-    assert_eq!(mapped[0], 0.0);
-    assert!(mapped[1] > 0.7 && mapped[2] <= 1.0);
     let comp = over_linear(
         RgbaLinear::new(0.0, 0.0, 0.0, 1.0),
         RgbaLinear::new(0.5, 0.25, 0.0, 0.5),
@@ -2291,4 +2292,112 @@ fn oklch_gamut_map_returns_black_for_each_non_finite_input() {
     // A finite input at the same L is not black, so the assertions above are not vacuous.
     let grey = oklch_to_linear_srgb_gamut_mapped(0.7, 0.0, 0.0);
     assert!(grey.iter().all(|c| *c > 0.1), "{grey:?}");
+}
+
+/// Khronos PBR Neutral (`startCompression = 0.8 - 0.04`, `desaturation = 0.15`, toe `0.04`).
+/// Known values are hand-computed from the published formula; tolerance `1e-5` (f32).
+mod pbr_neutral_tests {
+    use crate::{pbr_neutral_tonemap, srgb_u8_to_linear};
+
+    fn assert_close(got: [f32; 3], want: [f32; 3]) {
+        for i in 0..3 {
+            assert!(
+                (got[i] - want[i]).abs() <= 1e-5,
+                "channel {i}: got {got:?}, want {want:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn black_stays_black() {
+        assert_eq!(pbr_neutral_tonemap([0.0, 0.0, 0.0]), [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn toe_offset_only_below_threshold() {
+        // min >= 0.08: offset 0.04, peak 0.56 < 0.76, so output is input - 0.04 per channel.
+        assert_close(pbr_neutral_tonemap([0.3, 0.5, 0.6]), [0.26, 0.46, 0.56]);
+        // min < 0.08: offset x - 6.25 x^2 with x = 0.02 is 0.0175.
+        assert_close(
+            pbr_neutral_tonemap([0.02, 0.05, 0.07]),
+            [0.0025, 0.0325, 0.0525],
+        );
+        // x = 0.04 gives offset 0.03, so the output is 0.01.
+        assert_close(pbr_neutral_tonemap([0.04; 3]), [0.01; 3]);
+    }
+
+    #[test]
+    fn grey_mid_value_offsets_by_toe() {
+        assert_close(pbr_neutral_tonemap([0.5; 3]), [0.46; 3]);
+    }
+
+    #[test]
+    fn peak_one_compresses_to_known_value() {
+        // peak 0.96, d = 0.24, newPeak = 1 - 0.0576 / 0.44 = 0.8690909...
+        assert_close(pbr_neutral_tonemap([1.0; 3]), [0.869_090_9; 3]);
+    }
+
+    #[test]
+    fn saturated_hdr_pins_desaturation_constant() {
+        // Peak 1.96 -> newPeak 0.96. Desaturation mix is 1/1.15 toward newPeak. The
+        // non-peak channels move, so a changed desaturation constant changes the output.
+        assert_close(
+            pbr_neutral_tonemap([2.0, 0.5, 0.1]),
+            [0.96, 0.321_135_8, 0.150_771_97],
+        );
+    }
+
+    #[test]
+    fn nan_maps_to_zero_channel() {
+        // NaN clamps to 0, so the offset is 0 and the other channels pass through.
+        assert_close(pbr_neutral_tonemap([f32::NAN, 0.5, 0.1]), [0.0, 0.5, 0.1]);
+    }
+
+    #[test]
+    fn negative_input_is_black() {
+        assert_eq!(pbr_neutral_tonemap([-1.0, -2.0, -0.5]), [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn positive_infinity_saturates_to_white() {
+        // Limit of the curve as one channel tends to +inf is [1, 1, 1]; no NaN may leak.
+        assert_eq!(
+            pbr_neutral_tonemap([f32::INFINITY, 0.5, 0.1]),
+            [1.0, 1.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn output_stays_in_unit_range_on_a_grid() {
+        for ri in 0..=40u32 {
+            for gi in 0..=40u32 {
+                for bi in 0..=40u32 {
+                    let rgb = [ri as f32 * 0.1, gi as f32 * 0.1, bi as f32 * 0.1];
+                    let out = pbr_neutral_tonemap(rgb);
+                    for c in out {
+                        assert!(
+                            c.is_finite() && (0.0..=1.0).contains(&c),
+                            "{rgb:?} -> {out:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn brand_orange_is_toe_offset_only() {
+        // #d97757 has min channel >= 0.08 and peak < 0.76 after the toe, so it is shifted only
+        // by the toe offset. Brand hex stays bit-exact through the Stage C overlay path, not
+        // through this curve.
+        let lin = [
+            srgb_u8_to_linear(0xd9),
+            srgb_u8_to_linear(0x77),
+            srgb_u8_to_linear(0x57),
+        ];
+        assert_close(
+            pbr_neutral_tonemap(lin),
+            [lin[0] - 0.04, lin[1] - 0.04, lin[2] - 0.04],
+        );
+    }
 }

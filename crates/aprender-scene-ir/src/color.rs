@@ -135,6 +135,48 @@ const fn clamp01(v: f32) -> f32 {
     }
 }
 
+/// Khronos PBR Neutral tone map: linear HDR RGB -> linear SDR RGB in `[0, 1]`.
+///
+/// Khronos parameters: toe `0.04` (for `min channel >= 0.08`), `startCompression = 0.8 - 0.04`,
+/// `desaturation = 0.15`. Channels are clamped to `>= 0` first, so `NaN` maps to `0` and
+/// negative input maps to black. A `+inf` channel gives the curve limit `[1, 1, 1]`, which
+/// avoids the `inf * 0` NaN that the scale step would otherwise produce.
+#[must_use]
+pub fn pbr_neutral_tonemap(rgb: [f32; 3]) -> [f32; 3] {
+    const START_COMPRESSION: f32 = 0.8 - 0.04;
+    const DESATURATION: f32 = 0.15;
+
+    let r = rgb[0].max(0.0);
+    let g = rgb[1].max(0.0);
+    let b = rgb[2].max(0.0);
+
+    let x = r.min(g).min(b);
+    let offset = if x < 0.08 { x - 6.25 * x * x } else { 0.04 };
+    let c = [r - offset, g - offset, b - offset];
+
+    let peak = c[0].max(c[1]).max(c[2]);
+    if !peak.is_finite() {
+        return [1.0; 3];
+    }
+    if peak < START_COMPRESSION {
+        return [
+            c[0].clamp(0.0, 1.0),
+            c[1].clamp(0.0, 1.0),
+            c[2].clamp(0.0, 1.0),
+        ];
+    }
+
+    let d = 1.0 - START_COMPRESSION;
+    let new_peak = 1.0 - (d * d) / (peak + d - START_COMPRESSION);
+    let scale = new_peak / peak;
+    let k = 1.0 / (DESATURATION * (peak - new_peak) + 1.0);
+    [
+        (c[0] * scale * k + new_peak * (1.0 - k)).clamp(0.0, 1.0),
+        (c[1] * scale * k + new_peak * (1.0 - k)).clamp(0.0, 1.0),
+        (c[2] * scale * k + new_peak * (1.0 - k)).clamp(0.0, 1.0),
+    ]
+}
+
 /// Strictly outside the sRGB gamut in OKLab/OKLCh everywhere (sRGB max chroma is < 0.35),
 /// while remaining small enough that cubing `l_`, `m_`, `s_` in `oklab_to_linear_srgb` never overflows `f32`.
 const MAX_SRGB_OKLCH_CHROMA: f32 = 0.5;
