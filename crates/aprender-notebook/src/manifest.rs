@@ -188,6 +188,7 @@ impl PrimitiveManifest {
     ///
     /// Returns [`ManifestError::Invalid`] naming the first contradiction.
     pub fn validate(&self) -> Result<(), ManifestError> {
+        self.refuse_non_finite()?;
         if !is_dotted_name(&self.primitive) {
             return Err(self.invalid("name must be dotted lowercase segments".into()));
         }
@@ -204,12 +205,24 @@ impl PrimitiveManifest {
         Ok(())
     }
 
+    /// Refuse a non-finite `default_bound` before the manifest is serialised, since
+    /// `to_value` would write it as `null`.
+    fn refuse_non_finite(&self) -> Result<(), ManifestError> {
+        for o in self.outputs.values() {
+            if let Some(b) = &o.default_bound {
+                crate::jcs::check_finite(b.value)?;
+            }
+        }
+        Ok(())
+    }
+
     /// SHA-256 of the manifest's canonical JSON form; recorded as `manifest_sha256`.
     ///
     /// # Errors
     ///
     /// Returns [`ManifestError::Jcs`] when the manifest has no canonical form.
     pub fn sha256(&self) -> Result<String, ManifestError> {
+        self.refuse_non_finite()?;
         let value = serde_json::to_value(self).map_err(|e| self.invalid(e.to_string()))?;
         Ok(crate::jcs::canonical_sha256(&value)?)
     }
@@ -458,6 +471,58 @@ contracts: [BIO-CSR-001, BIO-DET-001]
         let mut c = a.clone();
         c.params.get_mut("components").expect("p").ty = ParamType::U64;
         assert_ne!(a.sha256().expect("h"), c.sha256().expect("h"));
+    }
+
+    /// `to_value` writes NaN and the infinities as `null` with no error, so a non-finite
+    /// `default_bound` used to hash equal to `null` and to the other non-finite values.
+    /// Each must be refused, and the refusal must name the value.
+    #[test]
+    fn non_finite_default_bound_is_refused_not_hashed() {
+        let base = PrimitiveManifest::from_yaml_str(PCA).expect("parse");
+        for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut m = base.clone();
+            m.outputs
+                .get_mut("pcs")
+                .expect("output")
+                .default_bound
+                .as_mut()
+                .expect("bound")
+                .value = x;
+            let err = m.sha256().expect_err("a non-finite bound must be refused");
+            assert!(err.to_string().contains(&format!("{x}")), "{err}");
+        }
+    }
+
+    /// Every output is checked, not only the first in key order: `pcs` sorts first, so a
+    /// loop that stops after one output would pass here and miss `zz`.
+    #[test]
+    fn non_finite_bound_on_a_later_output_is_refused() {
+        let mut m = PrimitiveManifest::from_yaml_str(PCA).expect("parse");
+        let mut later = m.outputs["pcs"].clone();
+        later.default_bound.as_mut().expect("bound").value = f64::NAN;
+        m.outputs.insert("zz".into(), later);
+        let err = m.sha256().expect_err("a non-finite bound must be refused");
+        assert!(err.to_string().contains("NaN"), "{err}");
+    }
+
+    /// `validate` is the registration gate, so a non-finite `default_bound` must be refused
+    /// there as well as when the manifest is hashed.
+    #[test]
+    fn validate_refuses_non_finite_default_bound() {
+        let base = PrimitiveManifest::from_yaml_str(PCA).expect("parse");
+        base.validate().expect("the spec manifest is valid");
+        let mut m = base.clone();
+        m.outputs
+            .get_mut("pcs")
+            .expect("output")
+            .default_bound
+            .as_mut()
+            .expect("bound")
+            .value = f64::NAN;
+        let err = m
+            .validate()
+            .expect_err("validate must refuse a non-finite bound");
+        assert!(err.to_string().contains("NaN"), "{err}");
     }
 
     #[test]

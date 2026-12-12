@@ -123,6 +123,9 @@ impl ChainWriter {
     ///
     /// Returns [`RecordError`] when the caller sets `prev_hash` or `seq`, omits a required
     /// field, or gives a value with no canonical form. The chain is unchanged on error.
+    ///
+    /// Limit: a non-finite float is already `Value::Null` here and hashes as `null`; step
+    /// output bounds are refused upstream in `step_decl_value`.
     pub fn append(
         &mut self,
         fields: Map<String, Value>,
@@ -399,6 +402,12 @@ pub fn step_decl_value(
     step: &Step,
     manifest: Option<&PrimitiveManifest>,
 ) -> Result<Value, JcsError> {
+    // `to_value` writes a non-finite bound as `null`, so every output bound is refused first.
+    for out in &step.outputs {
+        if let Some(bound) = &out.bound {
+            crate::jcs::check_finite(bound.value)?;
+        }
+    }
     let mut decl = step.clone();
     for out in &mut decl.outputs {
         out.sha256 = None;
@@ -452,6 +461,54 @@ mod tests {
     use super::*;
     use crate::manifest::tests::registry;
     use crate::schema::tests::EXAMPLE;
+
+    /// A non-finite output bound must be refused before the step is hashed: `to_value`
+    /// writes NaN and the infinities as `null`, so two different steps hashed equal.
+    #[test]
+    fn non_finite_output_bound_is_refused_not_hashed() {
+        let nb = crate::schema::Notebook::from_yaml_str(EXAMPLE).expect("parse");
+        let pca = nb.step("pca").expect("pca").clone();
+        // Three outputs, so a loop that stops after output 0 (`.take(1)`) is caught on 1 and 2.
+        let mut three = pca.clone();
+        let extra = three.outputs[0].clone();
+        three.outputs.extend([extra.clone(), extra]);
+        let cases = [
+            (0, f64::NAN),
+            (0, f64::INFINITY),
+            (0, f64::NEG_INFINITY),
+            (1, f64::NAN),
+            (2, f64::NEG_INFINITY),
+        ];
+        for (i, x) in cases {
+            let mut step = three.clone();
+            step.outputs[i].bound.as_mut().expect("bound").value = x;
+            let err = step_decl_sha256(&step, None).expect_err("refused");
+            assert_eq!(err, JcsError::NonFiniteFloat(format!("{x}")), "output {i}");
+        }
+        // -0.0 is finite (canonical form `0`), so it must still hash.
+        let mut zero = pca.clone();
+        zero.outputs[0].bound.as_mut().expect("bound").value = -0.0;
+        assert!(
+            step_decl_sha256(&zero, None).is_ok(),
+            "-0.0 must be accepted"
+        );
+    }
+
+    /// `append` sees a NaN only as `null` (serde_json wrote it), so the two hash equal.
+    #[test]
+    fn append_sees_a_non_finite_float_only_as_null() {
+        let hash = |v: Value| {
+            let mut f = decl("a");
+            f.insert("note".into(), v);
+            ChainWriter::new("nb")
+                .append(f, Map::new())
+                .expect("append")
+                .entry_hash
+                .clone()
+        };
+        assert_eq!(hash(Value::from(f64::NAN)), hash(Value::Null));
+    }
+
     use crate::schema::Notebook;
     use serde_json::json;
 
