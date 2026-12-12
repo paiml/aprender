@@ -1243,6 +1243,29 @@ fn own_deltanet_layer(
     })
 }
 
+/// Bound the attention head width read from `attn_q_norm` to `1..=MAX_SSM_HEAD_DIM` (4096).
+fn attn_q_norm_len(n: usize) -> Result<usize> {
+    if n == 0 || n > MAX_SSM_HEAD_DIM {
+        return Err(fmt_err(format!(
+            "qwen35: attn_q_norm len {n} out of 1..={MAX_SSM_HEAD_DIM}"
+        )));
+    }
+    Ok(n)
+}
+
+/// Refuse an attention norm whose length is not the head width the state and KV cache are sized
+/// from (`config.head_dim()`: explicit `attention.key_length`, else hidden/heads). The projections
+/// use the norm's length, so a mismatch writes rows of one width into a cache of another. This
+/// applies whether or not `key_length` is present.
+fn check_head_dim_agrees(norm_len: usize, head_dim: usize) -> Result<()> {
+    if norm_len != head_dim {
+        return Err(fmt_err(format!(
+            "qwen35: attn_q_norm len {norm_len} != head_dim {head_dim} (attention.key_length, else hidden/heads); the projections and the KV cache would disagree"
+        )));
+    }
+    Ok(())
+}
+
 /// Own one full-attention layer's tensors. The head width is `attn_q_norm`'s length
 /// (256 for Qwen3.5 standard attention), not `hidden_dim / num_heads`, and `attn_q` is
 /// gated, so it is twice as wide as the head fan-out.
@@ -1251,10 +1274,7 @@ fn own_attention_layer(
     data: &[u8],
     dims: &Qwen35LayerDims,
 ) -> Result<Qwen35OwnedAttentionLayer> {
-    let true_head_dim = a.attn_q_norm.num_elements;
-    if true_head_dim == 0 || true_head_dim > MAX_SSM_HEAD_DIM {
-        return Err(fmt_err(format!("qwen35: attn_q_norm len {true_head_dim}")));
-    }
+    let true_head_dim = attn_q_norm_len(a.attn_q_norm.num_elements)?;
     let cmul = |x: usize, y: usize| {
         x.checked_mul(y)
             .ok_or_else(|| fmt_err("qwen35: dim".into()))
@@ -1417,6 +1437,7 @@ impl<'a> Qwen35Model<'a> {
                     Qwen35OwnedLayer::DeltaNet(own_deltanet_layer(&d, data, &dims)?)
                 },
                 crate::gguf::qwen35_load::Qwen35Layer::Attention(a) => {
+                    check_head_dim_agrees(a.attn_q_norm.num_elements, head_dim)?;
                     Qwen35OwnedLayer::Attention(own_attention_layer(&a, data, &dims)?)
                 },
             });
@@ -3081,6 +3102,53 @@ mod qwen35_ssm_meta_tests {
             1, 4, 2, 1, 1, 2, 1, 2, 65; usize::MAX, 4, 2, 1, 1, 2, 1, 2, 4;
             2, 4, 2, 1, 1, 4096, 1024, 4096, 4;
         );
+    }
+
+    /// #8577 bounds: each SSM dim accepts its bound and refuses one past it, through the real
+    /// metadata path. Mutants: MAX_SSM_HEAD_DIM 4096 -> 4097 fails the state_size 4097 refusal;
+    /// MAX_SSM_HEADS 1024 -> 1023 fails the group/time 1024 acceptance; MAX_CONV_KERNEL 64 -> 65
+    /// fails the conv_kernel 65 refusal.
+    #[test]
+    fn ssm_dims_accept_the_bound_and_refuse_one_past() {
+        use GGUFValue::UInt32 as U;
+        let one = |k: &str, v: u32| qwen35_ssm_meta_checked(&md(&[(k, U(v))]));
+        assert!(one("qwen35.ssm.state_size", 4096).is_ok());
+        assert!(one("qwen35.ssm.state_size", 4097).is_err());
+        assert!(one("qwen35.ssm.conv_kernel", 64).is_ok());
+        assert!(one("qwen35.ssm.conv_kernel", 65).is_err());
+        // group_count and time_step_rank must divide each other, so they move together.
+        let both = |v: u32| {
+            qwen35_ssm_meta_checked(&md(&[
+                ("qwen35.ssm.group_count", U(v)),
+                ("qwen35.ssm.time_step_rank", U(v)),
+            ]))
+        };
+        assert!(both(1024).is_ok());
+        assert!(both(1025).is_err());
+    }
+
+    /// #8577: the attention head width accepts 4096 and refuses 4097 and 0.
+    /// Mutant: `n > MAX_SSM_HEAD_DIM` -> `n >= MAX_SSM_HEAD_DIM` fails the 4096 acceptance.
+    #[test]
+    fn attn_q_norm_len_accepts_the_bound_and_refuses_one_past() {
+        assert!(super::attn_q_norm_len(1).is_ok());
+        assert!(super::attn_q_norm_len(4096).is_ok());
+        assert!(super::attn_q_norm_len(4097).is_err());
+        assert!(super::attn_q_norm_len(0).is_err());
+    }
+
+    /// #8577 head-width equality: the state and KV are sized from `config.head_dim()` (explicit
+    /// key_length, else hidden/heads), and the projections from the norm. The adversarial input:
+    /// key_length 128 with a 256-element attn_q_norm is refused, naming both numbers. The same
+    /// check runs when key_length is absent (hidden/heads is then the head width).
+    /// Mutant: `norm_len != head_dim` -> `norm_len == head_dim` fails the equal-width acceptance.
+    #[test]
+    fn head_dim_guard_refuses_a_norm_that_disagrees_with_the_head_width() {
+        assert!(super::check_head_dim_agrees(256, 256).is_ok());
+        let err = super::check_head_dim_agrees(256, 128).expect_err("key_length 128 vs norm 256");
+        let msg = err.to_string();
+        assert!(msg.contains("256") && msg.contains("128"), "{msg}");
+        assert!(super::check_head_dim_agrees(128, 256).is_err());
     }
 
     #[test]

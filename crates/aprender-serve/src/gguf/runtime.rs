@@ -249,15 +249,18 @@ impl OwnedQuantizedKVCache {
         if max_seq_len <= self.max_seq_len {
             return true;
         }
+        // A refused grow leaves max_seq_len where it was, so a retry is refused again and is
+        // never reported as held.
         let Some(extra) = (max_seq_len - self.max_seq_len).checked_mul(self._hidden_dim) else {
-            self.max_seq_len = max_seq_len;
             return false;
         };
         let mut held = true;
         for layer in self.k_cache.iter_mut().chain(self.v_cache.iter_mut()) {
             held &= layer.try_reserve(extra).is_ok();
         }
-        self.max_seq_len = max_seq_len;
+        if held {
+            self.max_seq_len = max_seq_len;
+        }
         held
     }
 
@@ -566,12 +569,15 @@ mod tests {
         let mut cache = OwnedQuantizedKVCache::new(1, kv_dim, max_seq_len);
         assert_eq!(cache.k_cache[0].capacity(), 0);
         assert_eq!(cache.v_cache[0].capacity(), 0);
-        // A refused reservation is reported, not ignored: grow_to returns false.
+        // A refused reservation is reported, not ignored, and leaves max_seq_len unchanged: a
+        // retry is refused again, never reported as held.
         assert!(!cache.grow_to(max_seq_len * 2));
-        assert_eq!(cache.max_len(), max_seq_len * 2);
+        assert_eq!(cache.max_len(), max_seq_len);
+        assert!(!cache.grow_to(max_seq_len * 2));
+        assert_eq!(cache.max_len(), max_seq_len);
         // grow_to must not overflow-panic on a hostile delta either, and reports it.
         assert!(!cache.grow_to(usize::MAX));
-        assert_eq!(cache.max_len(), usize::MAX);
+        assert_eq!(cache.max_len(), max_seq_len);
     }
 
     /// A small grow on any architecture's cache is held in full and reports so; a
