@@ -123,6 +123,9 @@ impl ChainWriter {
     ///
     /// Returns [`RecordError`] when the caller sets `prev_hash` or `seq`, omits a required
     /// field, or gives a value with no canonical form. The chain is unchanged on error.
+    ///
+    /// Limit: a non-finite float is already `Value::Null` here and hashes as `null`; step
+    /// output bounds are refused upstream in `step_decl_value`.
     pub fn append(
         &mut self,
         fields: Map<String, Value>,
@@ -466,14 +469,45 @@ mod tests {
     fn non_finite_output_bound_is_refused_not_hashed() {
         let nb = crate::schema::Notebook::from_yaml_str(EXAMPLE).expect("parse");
         let pca = nb.step("pca").expect("pca").clone();
-        for x in [f64::NAN, f64::INFINITY] {
+        for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let mut step = pca.clone();
             step.outputs[0].bound.as_mut().expect("bound").value = x;
             let err =
                 step_decl_sha256(&step, None).expect_err("a non-finite bound must be refused");
             assert_eq!(err, JcsError::NonFiniteFloat(format!("{x}")));
         }
+        // -0.0 is finite (canonical form `0`), so it must still hash.
+        let mut zero = pca.clone();
+        zero.outputs[0].bound.as_mut().expect("bound").value = -0.0;
+        assert!(
+            step_decl_sha256(&zero, None).is_ok(),
+            "-0.0 must be accepted"
+        );
     }
+
+    /// `append` takes a `Map<String, Value>`, and serde_json has already written NaN and the
+    /// infinities as `null` by then, so `append` cannot refuse them. This pins that limit:
+    /// a non-finite float in an extra field hashes exactly as `null`.
+    #[test]
+    fn append_sees_a_non_finite_float_only_as_null() {
+        assert!(Value::from(f64::NAN).is_null());
+        let mut as_nan = decl("a");
+        as_nan.insert("note".into(), Value::from(f64::NAN));
+        let mut as_null = decl("a");
+        as_null.insert("note".into(), Value::Null);
+        let nan_hash = ChainWriter::new("nb")
+            .append(as_nan, Map::new())
+            .expect("append")
+            .entry_hash
+            .clone();
+        let null_hash = ChainWriter::new("nb")
+            .append(as_null, Map::new())
+            .expect("append")
+            .entry_hash
+            .clone();
+        assert_eq!(nan_hash, null_hash);
+    }
+
     use crate::schema::Notebook;
     use serde_json::json;
 

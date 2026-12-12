@@ -493,6 +493,26 @@ contracts: [BIO-CSR-001, BIO-DET-001]
         }
     }
 
+    /// `validate` is the registration gate, so a non-finite `default_bound` must be refused
+    /// there as well as when the manifest is hashed.
+    #[test]
+    fn validate_refuses_non_finite_default_bound() {
+        let base = PrimitiveManifest::from_yaml_str(PCA).expect("parse");
+        base.validate().expect("the spec manifest is valid");
+        let mut m = base.clone();
+        m.outputs
+            .get_mut("pcs")
+            .expect("output")
+            .default_bound
+            .as_mut()
+            .expect("bound")
+            .value = f64::NAN;
+        let err = m
+            .validate()
+            .expect_err("validate must refuse a non-finite bound");
+        assert!(err.to_string().contains("NaN"), "{err}");
+    }
+
     #[test]
     fn self_contradicting_manifests_are_refused() {
         let base = "binds: x\nprovider: owned\nwasm_replay: exact\n";
