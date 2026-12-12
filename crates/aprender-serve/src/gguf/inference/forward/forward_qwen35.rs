@@ -1545,13 +1545,25 @@ impl<'a> Qwen35Model<'a> {
     /// logits.
     ///
     /// # Errors
-    /// A matmul or shape failure in any layer.
+    /// `position` is not the cache length or the cache is full (nothing is written), or a
+    /// matmul or shape failure in any layer.
     pub fn forward_single_qwen35(
         &self,
         token_id: u32,
         cache: &mut Qwen35State,
         position: usize,
     ) -> Result<Vec<f32>> {
+        // Rotation and attention run at `position`, but K/V are appended at the cache length
+        // (#8465).
+        let (used, cap) = (cache.kv_cache.len(), cache.kv_cache.max_len());
+        if position != used || used >= cap {
+            return Err(crate::error::RealizarError::InvalidShape {
+                reason: format!(
+                    "forward_single_qwen35: position {position} at cache length {used} \
+                     of max_seq_len {cap}"
+                ),
+            });
+        }
         let mut hidden = self.embedding.row(token_id as usize)?;
 
         let mut normed = vec![0.0; self.base.config.hidden_dim];
