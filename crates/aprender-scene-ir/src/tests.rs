@@ -2401,3 +2401,33 @@ mod pbr_neutral_tests {
         );
     }
 }
+
+// CONTENT-SIM rev 8 §4.2 row 7: the state_hash byte stream is pinned to explicit little-endian
+// bytes, so it cannot drift with target endianness or usize width (x86_64, aarch64, wasm32).
+#[test]
+fn state_hash_stream_is_pinned_little_endian_golden() {
+    let mut s = DemoScene::new();
+    s.reset(42);
+    s.set_param_live(0, 5.0).expect("energy 5.0 is in range");
+    let golden: [u8; 32] = [
+        // seed = 42u64, little-endian
+        0x2a, 0, 0, 0, 0, 0, 0, 0, //
+        // tick = 0u64, little-endian
+        0, 0, 0, 0, 0, 0, 0, 0, //
+        // energy = 5.0f64, IEEE-754 bits 0x4014_0000_0000_0000, little-endian
+        0, 0, 0, 0, 0, 0, 0x14, 0x40, //
+        // unused tail
+        0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    assert_eq!(s.state_hash(), golden);
+}
+
+#[test]
+fn crate_forbids_unsafe_code() {
+    let lib = include_str!("lib.rs");
+    assert!(
+        lib.contains("#![forbid(unsafe_code)]"),
+        "lib.rs must carry #![forbid(unsafe_code)]"
+    );
+    assert!(!lib.contains("#![deny(unsafe_code)]"));
+}

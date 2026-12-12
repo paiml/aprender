@@ -7,7 +7,7 @@
 //! `SimdSwRaster` is a scalar reference used for QA.
 
 #![no_std]
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 #[cfg(test)]

@@ -208,14 +208,14 @@ impl Easing {
                 let mut lo = 0.0_f32;
                 let mut hi = 1.0_f32;
                 for _ in 0..16 {
-                    let mid = f32::midpoint(lo, hi);
+                    let mid = (lo + hi) * 0.5;
                     if cubic_bezier_1d(cx1, cx2, mid) < t {
                         lo = mid;
                     } else {
                         hi = mid;
                     }
                 }
-                let u = f32::midpoint(lo, hi);
+                let u = (lo + hi) * 0.5;
                 cubic_bezier_1d(y1, y2, u)
             }
         }
