@@ -3,7 +3,8 @@
 //! Part II, Section 7: the hashed part of every record entry is written in JCS. On top of
 //! RFC 8785 the notebook refuses
 //! - a non-finite number;
-//! - an integer outside `±(2^53 − 1)` (a `u64`/`i64` value must already be a decimal string);
+//! - an integer, or an integer-valued float, outside `±(2^53 − 1)` (a `u64`/`i64` value
+//!   must already be a decimal string);
 //! - a string or key that is not in Unicode NFC.
 
 use serde_json::Value;
@@ -13,6 +14,9 @@ use unicode_normalization::is_nfc;
 
 /// The largest integer a 64-bit float holds exactly, `2^53 − 1`.
 pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+/// `2^53 − 1` as a float, the same bound as [`MAX_SAFE_INTEGER`] for float values.
+const MAX_SAFE_F64: f64 = 9_007_199_254_740_991.0;
 
 /// Why a value has no canonical form.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -99,7 +103,15 @@ fn number_text(n: &serde_json::Number) -> Result<String, JcsError> {
             Err(JcsError::IntegerOutOfRange(i.to_string()))
         };
     }
-    n.as_f64().ok_or(JcsError::NonFinite).and_then(format_f64)
+    // A float reaches here only when it is not an integer in `u64`/`i64` range. One rule
+    // covers every spelling: an integer-valued float is an integer, so it meets the same
+    // `±(2^53 − 1)` refusal (`9007199254740993.0` parses to 2^53, `1e21` is integral).
+    let x = n.as_f64().ok_or(JcsError::NonFinite)?;
+    let text = format_f64(x)?;
+    if x.fract() == 0.0 && x.abs() > MAX_SAFE_F64 {
+        return Err(JcsError::IntegerOutOfRange(text));
+    }
+    Ok(text)
 }
 
 /// ECMAScript `Number.prototype.toString` for a finite `f64`, as RFC 8785 requires.
@@ -368,6 +380,53 @@ mod tests {
             to_canonical_string(&json!(u64::MAX)),
             Err(JcsError::IntegerOutOfRange(_))
         ));
+    }
+
+    /// One range rule for every number spelling: an integer, or an integer-valued float,
+    /// outside `±(2^53 − 1)` is refused. `9007199254740993.0` parses to the f64 2^53, so
+    /// checking only the integer form let two different documents hash equal.
+    #[test]
+    fn number_spellings_share_one_range_rule() {
+        let refused = [
+            "9007199254740992",
+            "9007199254740993",
+            "9007199254740992.0",
+            "9007199254740993.0",
+            "-9007199254740992.0",
+            "-9007199254740993.0",
+            "9007199254740992e0",
+            "9.007199254740993e15",
+            "1e21",
+            "1e308",
+            "18446744073709551616",
+        ];
+        for text in refused {
+            let v: Value = serde_json::from_str(text).expect("parses");
+            assert!(
+                matches!(to_canonical_string(&v), Err(JcsError::IntegerOutOfRange(_))),
+                "{text} must be refused"
+            );
+        }
+        // The boundary as a float value, built exactly: serde_json without `float_roundtrip`
+        // parses the long literal `9007199254740991.0` one ulp low.
+        for (x, want) in [
+            (9_007_199_254_740_991.0_f64, "9007199254740991"),
+            (-9_007_199_254_740_991.0_f64, "-9007199254740991"),
+        ] {
+            assert_eq!(to_canonical_string(&json!(x)).as_deref(), Ok(want), "{x}");
+        }
+        let accepted = [
+            ("9007199254740991", "9007199254740991"),
+            ("-0.0", "0"),
+            ("0.0", "0"),
+            ("1e15", "1000000000000000"),
+            ("0.5", "0.5"),
+            ("1e-7", "1e-7"),
+        ];
+        for (text, want) in accepted {
+            let v: Value = serde_json::from_str(text).expect("parses");
+            assert_eq!(to_canonical_string(&v).as_deref(), Ok(want), "{text}");
+        }
     }
 
     #[test]
