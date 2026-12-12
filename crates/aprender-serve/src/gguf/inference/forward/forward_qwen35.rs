@@ -3151,6 +3151,78 @@ mod qwen35_ssm_meta_tests {
         assert!(super::check_head_dim_agrees(128, 256).is_err());
     }
 
+    /// #8577 bounds on the production constructor `try_new`, both sides of each comparison.
+    /// Arguments: (num_layers, max_seq_len, head_dim, num_kv_heads, num_k_heads, head_k_dim,
+    /// num_v_heads, head_value_dim, conv_kernel). The accept cases sit far under the eager
+    /// ceiling; the refusals must name the SSM bound, not some other error.
+    /// Mutants: conv `<=` -> `<` and conv bound-1 fail the 64 acceptance; conv bound+1 fails the
+    /// 65 refusal; head `<=` -> `<`, bound-1 and bound+1 fail the 4096/4097 pair; dropping
+    /// `head_k_dim` or `head_value_dim` from the `.max` fails the head_value_dim pair; the head
+    /// count bounds likewise fail the 1024/1025 pairs.
+    #[test]
+    fn try_new_accepts_the_bound_and_refuses_one_past() {
+        let refusal = |nk: usize, hk: usize, nv: usize, hv: usize, ck: usize| -> Option<String> {
+            super::Qwen35State::try_new(1, 4, 2, 1, nk, hk, nv, hv, ck)
+                .err()
+                .map(|e| e.to_string())
+        };
+        let bound = "SSM dimension exceeds bounds";
+        // conv_kernel <= MAX_CONV_KERNEL (64).
+        assert!(
+            refusal(1, 1, 1, 1, 64).is_none(),
+            "conv_kernel 64 must be accepted"
+        );
+        assert!(refusal(1, 1, 1, 1, 65).is_some_and(|m| m.contains(bound)));
+        // head_k_dim and head_value_dim <= MAX_SSM_HEAD_DIM (4096).
+        assert!(
+            refusal(1, 4096, 1, 1, 4).is_none(),
+            "head_k_dim 4096 must be accepted"
+        );
+        assert!(refusal(1, 4097, 1, 1, 4).is_some_and(|m| m.contains(bound)));
+        assert!(
+            refusal(1, 1, 1, 4096, 4).is_none(),
+            "head_value_dim 4096 must be accepted"
+        );
+        assert!(refusal(1, 1, 1, 4097, 4).is_some_and(|m| m.contains(bound)));
+        // num_k_heads and num_v_heads <= MAX_SSM_HEADS (1024); num_v must divide by num_k.
+        assert!(
+            refusal(1, 1, 1024, 1, 4).is_none(),
+            "num_v_heads 1024 must be accepted"
+        );
+        assert!(refusal(1, 1, 1025, 1, 4).is_some_and(|m| m.contains(bound)));
+        assert!(
+            refusal(1024, 1, 1024, 1, 4).is_none(),
+            "num_k_heads 1024 must be accepted"
+        );
+        assert!(refusal(1025, 1, 1025, 1, 4).is_some_and(|m| m.contains(bound)));
+        // The GQA guard: a multiple is accepted, a non-multiple is refused.
+        assert!(
+            refusal(2, 1, 4, 1, 4).is_none(),
+            "num_v 4 over num_k 2 must be accepted"
+        );
+        assert!(
+            refusal(3, 1, 4, 1, 4).is_some(),
+            "num_v 4 over num_k 3 must be refused"
+        );
+    }
+
+    /// #8577: the SSM dim reader accepts 1 and refuses 0 and a negative value. Mutant:
+    /// `val == 0 || val > max` -> `val > max` fails the 0 refusal.
+    #[test]
+    fn checked_ssm_dim_refuses_zero_and_negative_and_accepts_one() {
+        let read = |v: GGUFValue| {
+            super::checked_ssm_dim(
+                &md(&[("qwen35.ssm.state_size", v)]),
+                "ssm.state_size",
+                16,
+                4096,
+            )
+        };
+        assert_eq!(read(GGUFValue::UInt32(1)).ok(), Some(1));
+        assert!(read(GGUFValue::UInt32(0)).is_err());
+        assert!(read(GGUFValue::Int32(-1)).is_err());
+    }
+
     #[test]
     fn test_rope_sections_are_defaulted_per_section() {
         // Two entries given: the last two sections keep their defaults, and a
