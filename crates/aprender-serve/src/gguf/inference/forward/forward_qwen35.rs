@@ -2432,6 +2432,29 @@ impl F2Verdict {
     }
 }
 
+/// The CPU reference could not be produced (state refusal or a CPU forward error):
+/// nothing was proved, so the GPU must not serve. Fails closed (`accepted = false`),
+/// like the GPU-probe failure. `NotJudged` stays for the exits chosen on purpose.
+#[cfg(feature = "cuda")]
+fn f2_cpu_reference_refused(msg: &str) -> F2Verdict {
+    eprintln!("{msg}");
+    F2Verdict::Rejected { min_cosine: None }
+}
+
+#[cfg(all(test, feature = "cuda"))]
+mod f2_fail_closed_tests {
+    use super::*;
+
+    #[test]
+    fn refused_cpu_reference_rejects_and_the_gpu_does_not_serve() {
+        let verdict = f2_cpu_reference_refused(
+            "F2 qwen35 CPU reference: the CPU state would not allocate: refused",
+        );
+        assert_eq!(verdict, F2Verdict::Rejected { min_cosine: None });
+        assert!(!verdict.lets_the_gpu_serve());
+    }
+}
+
 #[cfg(feature = "cuda")]
 fn f2_validate_qwen35(
     gpu: &mut crate::gguf::cuda::Qwen35CudaModel<'_>,
@@ -2450,11 +2473,7 @@ fn f2_validate_qwen35(
     }
     let cpu_per_pos = match f2_qwen35_cpu_reference(cpu, probe) {
         Ok(v) => v,
-        Err(msg) => {
-            // The CPU forward or its state failed: nothing to judge against.
-            eprintln!("{msg}");
-            return F2Verdict::NotJudged;
-        },
+        Err(msg) => return f2_cpu_reference_refused(&msg),
     };
     let decode_token = cpu_per_pos
         .get(probe.len().saturating_sub(1))
