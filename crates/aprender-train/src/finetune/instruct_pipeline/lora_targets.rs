@@ -3,7 +3,53 @@
 //! The default selection is `q_proj` and `v_proj`, which is what the pipeline has always
 //! built. `all-linear` selects all seven projections of each transformer block.
 
+use crate::lora::LoRALayer;
 use crate::transformer::TransformerConfig;
+
+/// Refuses a `lora_layers` set the training path cannot train: it must be empty (the
+/// rank-0 path) or hold exactly a q_proj and a v_proj adapter per layer, in that order.
+///
+/// Shapes are checked against the model config, not `InstructConfig`, because the
+/// `lora_layers` and `config` fields are both public and can be set by hand.
+///
+/// # Errors
+/// Returns `ConfigError` naming the expected and actual adapter count, or the first
+/// layer whose base weight is not the q_proj or v_proj shape.
+pub(super) fn check_trainable_layers(
+    layers: &[LoRALayer],
+    cfg: &TransformerConfig,
+) -> crate::Result<()> {
+    if layers.is_empty() {
+        return Ok(());
+    }
+    let expected = 2 * cfg.num_hidden_layers;
+    if layers.len() != expected {
+        return Err(crate::Error::ConfigError(format!(
+            "lora_layers holds {} adapters, the training path trains {expected} \
+             (q_proj and v_proj per layer)",
+            layers.len()
+        )));
+    }
+    let (q_out, q_in) = LoraModule::QProj.dims(cfg);
+    let (v_out, v_in) = LoraModule::VProj.dims(cfg);
+    for (layer, pair) in layers.chunks_exact(2).enumerate() {
+        if let [q, v] = pair {
+            if q.base_weight().len() != q_out * q_in {
+                return Err(crate::Error::ConfigError(format!(
+                    "lora_layers[{}] must be the q_proj adapter ({q_out}x{q_in})",
+                    2 * layer
+                )));
+            }
+            if v.base_weight().len() != v_out * v_in {
+                return Err(crate::Error::ConfigError(format!(
+                    "lora_layers[{}] must be the v_proj adapter ({v_out}x{v_in})",
+                    2 * layer + 1
+                )));
+            }
+        }
+    }
+    Ok(())
+}
 
 /// One projection of a transformer block that can carry a LoRA adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,5 +298,45 @@ mod tests {
             assert_eq!(pair[0].base_weight().len(), q_out * q_in, "q is emitted first");
             assert_eq!(pair[1].base_weight().len(), v_out * v_in, "v follows q");
         }
+    }
+
+    fn pipeline_with_rank4(model_config: &TransformerConfig) -> InstructPipeline {
+        let config = InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
+        InstructPipeline::new(model_config, config).expect("default targets must build")
+    }
+
+    #[test]
+    fn train_step_refuses_hand_assigned_all_linear_adapters() {
+        // MHA (kv heads == attention heads): the failing input from the #8608 review.
+        let base = TransformerConfig::tiny();
+        let model_config = TransformerConfig { num_kv_heads: base.num_attention_heads, ..base };
+        let mut pipeline = pipeline_with_rank4(&model_config);
+        let all = InstructConfig {
+            lora_rank: 4,
+            lora_target_modules: LoraModule::ALL.to_vec(),
+            ..InstructConfig::default()
+        };
+        pipeline.lora_layers =
+            InstructPipeline::build_lora_layers(&pipeline.model, &model_config, &all);
+
+        let Err(err) = pipeline.train_step(&[0, 1, 2], &[3, 4, 5]) else {
+            panic!("a hand-assigned all-linear adapter set must be refused, not trained");
+        };
+        assert!(err.to_string().contains("lora_layers"), "wrong refusal, got: {err}");
+    }
+
+    #[test]
+    fn train_step_refuses_right_count_with_v_before_q() {
+        // GQA (2 query heads, 1 kv head): q and v differ in shape, so a swapped pair is caught.
+        let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
+        let mut pipeline = pipeline_with_rank4(&model_config);
+        for pair in pipeline.lora_layers.chunks_mut(2) {
+            pair.swap(0, 1);
+        }
+
+        let Err(err) = pipeline.train_step(&[0, 1, 2], &[3, 4, 5]) else {
+            panic!("adapters in v-then-q order must be refused, not trained");
+        };
+        assert!(err.to_string().contains("lora_layers"), "wrong refusal, got: {err}");
     }
 }

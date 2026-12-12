@@ -286,12 +286,18 @@ impl MultiAdapterPipeline {
     ///
     /// Training step result (loss, perplexity) or `None` if the adapter's
     /// data is exhausted.
-    pub fn train_step_adapter(&mut self, adapter_idx: usize) -> Option<InstructStepResult> {
+    ///
+    /// # Errors
+    /// Refuses an adapter whose LoRA layers the base pipeline will not train.
+    pub fn train_step_adapter(
+        &mut self,
+        adapter_idx: usize,
+    ) -> crate::Result<Option<InstructStepResult>> {
         let slot = &mut self.adapters[adapter_idx];
 
         // Check if data is exhausted
         if slot.cursor >= slot.train_samples.len() {
-            return None;
+            return Ok(None);
         }
 
         let sample = &slot.train_samples[slot.cursor];
@@ -299,13 +305,13 @@ impl MultiAdapterPipeline {
 
         // Tokenize prompt and response separately
         if !self.base_pipeline.has_tokenizer() {
-            return None;
+            return Ok(None);
         }
         let prompt_ids = self.base_pipeline.tokenize(&sample.instruction);
         let response_ids = self.base_pipeline.tokenize(&sample.response);
 
         if prompt_ids.is_empty() || response_ids.is_empty() {
-            return None;
+            return Ok(None);
         }
 
         // Swap adapter's LoRA layers into the base pipeline
@@ -314,12 +320,13 @@ impl MultiAdapterPipeline {
         // Run training step through base pipeline (uses shared CUDA blocks)
         let result = self.base_pipeline.train_step(&prompt_ids, &response_ids);
 
-        // Swap LoRA layers back
+        // Swap LoRA layers back, also when the step refused the adapter
         std::mem::swap(&mut slot.lora_layers, &mut self.base_pipeline.lora_layers);
 
+        let result = result?;
         self.global_step += 1;
 
-        Some(result)
+        Ok(Some(result))
     }
 
     /// Reset all adapter cursors for a new epoch.
@@ -348,7 +355,10 @@ impl MultiAdapterPipeline {
     /// NOTE: Current implementation runs sequential forward+backward per adapter
     /// (swapping LoRA layers). Future optimization: fused BatchLoRA forward
     /// through shared NF4 blocks with per-adapter LoRA deltas (arXiv:2510.00206).
-    pub fn batch_train_step(&mut self) -> Vec<Option<InstructStepResult>> {
+    ///
+    /// # Errors
+    /// Returns the first adapter the base pipeline refuses.
+    pub fn batch_train_step(&mut self) -> crate::Result<Vec<Option<InstructStepResult>>> {
         let n = self.adapters.len();
         let mut results = vec![None; n];
 
@@ -356,18 +366,18 @@ impl MultiAdapterPipeline {
             AdapterSchedule::Synchronized => {
                 // All adapters train one sample each
                 for i in 0..n {
-                    results[i] = self.train_step_adapter(i);
+                    results[i] = self.train_step_adapter(i)?;
                 }
             }
             AdapterSchedule::RoundRobin | AdapterSchedule::PriorityValLoss => {
                 // Single adapter per step
                 if let Some(idx) = self.select_next_adapter() {
-                    results[idx] = self.train_step_adapter(idx);
+                    results[idx] = self.train_step_adapter(idx)?;
                 }
             }
         }
 
-        results
+        Ok(results)
     }
 
     /// Save a checkpoint for the specified adapter.
@@ -587,7 +597,7 @@ mod tests {
         };
 
         // No tokenizer → all results are None, but batch_train_step returns correct length
-        let results = pipeline.batch_train_step();
+        let results = pipeline.batch_train_step().expect("batch_train_step");
         assert_eq!(results.len(), 2);
     }
 
@@ -600,7 +610,7 @@ mod tests {
             global_step: 0,
         };
 
-        let results = pipeline.batch_train_step();
+        let results = pipeline.batch_train_step().expect("batch_train_step");
         assert_eq!(results.len(), 3);
         // RoundRobin at step 0 → only adapter 0 would be trained
         // (but no tokenizer, so all None)
@@ -1198,7 +1208,7 @@ max_seq_len = 128
             global_step: 0,
         };
 
-        let results = pipeline.batch_train_step();
+        let results = pipeline.batch_train_step().expect("batch_train_step");
         assert_eq!(results.len(), 2);
         // No tokenizer → both None, but the function should not panic
     }
@@ -1295,7 +1305,7 @@ label = "test"
             global_step: 0,
         };
 
-        let result = pipeline.train_step_adapter(0);
+        let result = pipeline.train_step_adapter(0).expect("train_step_adapter");
         assert!(result.is_none(), "Exhausted adapter should return None");
     }
 
@@ -1307,7 +1317,7 @@ label = "test"
             schedule: AdapterSchedule::Synchronized,
             global_step: 0,
         };
-        let results = pipeline.batch_train_step();
+        let results = pipeline.batch_train_step().expect("batch_train_step");
         assert!(results.is_empty());
     }
 
@@ -1351,7 +1361,7 @@ label = "test"
             global_step: 0,
         };
         // No tokenizer loaded → should return None
-        let result = pipeline.train_step_adapter(0);
+        let result = pipeline.train_step_adapter(0).expect("train_step_adapter");
         assert!(result.is_none());
         // Cursor should have advanced
         assert_eq!(pipeline.adapters[0].cursor, 1);
@@ -1384,7 +1394,7 @@ label = "test"
             schedule: AdapterSchedule::Synchronized,
             global_step: 0,
         };
-        let results = pipeline.batch_train_step();
+        let results = pipeline.batch_train_step().expect("batch_train_step");
         assert_eq!(results.len(), 2);
         assert!(results.iter().all(Option::is_none));
     }
@@ -1881,7 +1891,7 @@ rank = 0
             global_step: 0,
         };
         // No tokenizer → returns None early
-        let result = pipeline.train_step_adapter(0);
+        let result = pipeline.train_step_adapter(0).expect("train_step_adapter");
         assert!(result.is_none());
         // Cursor should have advanced by 1
         assert_eq!(pipeline.adapters[0].cursor, 1);
@@ -1900,7 +1910,7 @@ rank = 0
             global_step: 0,
         };
 
-        let results = pipeline.batch_train_step();
+        let results = pipeline.batch_train_step().expect("batch_train_step");
         assert_eq!(results.len(), 2);
         // Adapter 1 is exhausted → None
         assert!(results[1].is_none());

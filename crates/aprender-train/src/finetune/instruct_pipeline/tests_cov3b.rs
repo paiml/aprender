@@ -12,8 +12,8 @@ fn test_cov3_train_step_multiple_steps_loss_changes() {
     let prompt_ids: Vec<u32> = (0..5).collect();
     let response_ids: Vec<u32> = (5..10).collect();
 
-    let result1 = pipeline.train_step(&prompt_ids, &response_ids);
-    let result2 = pipeline.train_step(&prompt_ids, &response_ids);
+    let result1 = pipeline.train_step(&prompt_ids, &response_ids).expect("train_step");
+    let result2 = pipeline.train_step(&prompt_ids, &response_ids).expect("train_step");
     assert!(result1.loss >= 0.0);
     assert!(result2.loss >= 0.0);
 }
@@ -110,7 +110,7 @@ fn test_cov3_train_step_grad_clip_zero() {
         ..InstructConfig::default()
     };
     let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
-    let result = pipeline.train_step(&[0, 1, 2], &[3, 4, 5]);
+    let result = pipeline.train_step(&[0, 1, 2], &[3, 4, 5]).expect("train_step");
     assert!(result.loss >= 0.0);
 }
 
@@ -124,7 +124,7 @@ fn test_cov3_train_step_very_large_gradient_clip() {
         ..InstructConfig::default()
     };
     let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
-    let result = pipeline.train_step(&[0, 1, 2], &[3, 4, 5]);
+    let result = pipeline.train_step(&[0, 1, 2], &[3, 4, 5]).expect("train_step");
     assert!(result.loss >= 0.0);
 }
 

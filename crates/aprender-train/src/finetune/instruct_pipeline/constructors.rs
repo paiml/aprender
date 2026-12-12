@@ -332,7 +332,7 @@ impl InstructPipeline {
     ///
     /// `config.lora_target_modules` picks the projections (default q and v). They are
     /// emitted per layer in the fixed order q, k, v, o, gate, up, down.
-    pub fn build_lora_layers(
+    pub(crate) fn build_lora_layers(
         model: &Transformer,
         model_config: &TransformerConfig,
         config: &InstructConfig,

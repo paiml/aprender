@@ -14,7 +14,23 @@ impl InstructPipeline {
     ///
     /// When CUDA NF4 blocks are available, dispatches to GPU forward pass
     /// with CPU loss computation and GPU backward/optimizer.
-    pub fn train_step(&mut self, prompt_ids: &[u32], response_ids: &[u32]) -> InstructStepResult {
+    ///
+    /// # Errors
+    /// Refuses a `lora_layers` set that does not match the q and v adapters this path trains.
+    pub fn train_step(
+        &mut self,
+        prompt_ids: &[u32],
+        response_ids: &[u32],
+    ) -> crate::Result<InstructStepResult> {
+        super::lora_targets::check_trainable_layers(&self.lora_layers, self.model.config())?;
+        Ok(self.train_step_unchecked(prompt_ids, response_ids))
+    }
+
+    fn train_step_unchecked(
+        &mut self,
+        prompt_ids: &[u32],
+        response_ids: &[u32],
+    ) -> InstructStepResult {
         self.profiler.begin_step();
         let full_ids: Vec<u32> = prompt_ids.iter().chain(response_ids.iter()).copied().collect();
 

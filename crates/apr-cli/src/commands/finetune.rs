@@ -2611,7 +2611,7 @@ fn run_multi_adapter_epoch(
     multi: &mut entrenar::finetune::multi_adapter_pipeline::MultiAdapterPipeline,
     epoch: u32,
     json_output: bool,
-) {
+) -> Result<()> {
     use entrenar::finetune::instruct_pipeline::InstructStepResult;
 
     multi.reset_epoch(epoch as u64);
@@ -2619,7 +2619,10 @@ fn run_multi_adapter_epoch(
 
     while !multi.all_exhausted() {
         if let Some(idx) = multi.select_next_adapter() {
-            if let Some(InstructStepResult { loss, .. }) = multi.train_step_adapter(idx) {
+            let step = multi.train_step_adapter(idx).map_err(|e| {
+                CliError::ValidationFailed(format!("Epoch {} adapter {idx}: {e}", epoch + 1))
+            })?;
+            if let Some(InstructStepResult { loss, .. }) = step {
                 epoch_losses[idx].push(loss);
             }
         } else {
@@ -2643,6 +2646,7 @@ fn run_multi_adapter_epoch(
             eprintln!("Warning: adapter {i} checkpoint failed: {e}");
         }
     }
+    Ok(())
 }
 
 /// Run the multi-adapter training loop and display results.
@@ -2650,10 +2654,10 @@ fn run_multi_adapter_training(
     multi: &mut entrenar::finetune::multi_adapter_pipeline::MultiAdapterPipeline,
     epochs: u32,
     json_output: bool,
-) {
+) -> Result<()> {
     let start = std::time::Instant::now();
     for epoch in 0..epochs {
-        run_multi_adapter_epoch(multi, epoch, json_output);
+        run_multi_adapter_epoch(multi, epoch, json_output)?;
     }
 
     let elapsed = start.elapsed();
@@ -2682,6 +2686,7 @@ fn run_multi_adapter_training(
             );
         }
     }
+    Ok(())
 }
 
 /// Multi-adapter training (GPU-SHARE Phase 2, GH-206).
@@ -2791,7 +2796,7 @@ fn run_multi_adapter(
         println!();
     }
 
-    run_multi_adapter_training(&mut multi, epochs, json_output);
+    run_multi_adapter_training(&mut multi, epochs, json_output)?;
     Ok(())
 }
 

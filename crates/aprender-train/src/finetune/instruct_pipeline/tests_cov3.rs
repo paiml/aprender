@@ -85,7 +85,7 @@ fn test_cov3_train_step_empty_prompt_empty_response() {
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
     let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
-    let result = pipeline.train_step(&[], &[]);
+    let result = pipeline.train_step(&[], &[]).expect("train_step");
     assert_eq!(result.loss, 0.0);
     assert_eq!(result.num_response_tokens, 0);
     assert_eq!(result.perplexity, 1.0);
@@ -97,7 +97,7 @@ fn test_cov3_train_step_empty_prompt_nonempty_response() {
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
     let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
-    let result = pipeline.train_step(&[], &[5, 6, 7]);
+    let result = pipeline.train_step(&[], &[5, 6, 7]).expect("train_step");
     assert!(result.loss >= 0.0);
 }
 
@@ -109,7 +109,7 @@ fn test_cov3_train_step_prompt_exceeds_max_seq_len() {
     let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     let prompt_ids: Vec<u32> = (0..10).collect();
     let response_ids: Vec<u32> = (10..15).collect();
-    let result = pipeline.train_step(&prompt_ids, &response_ids);
+    let result = pipeline.train_step(&prompt_ids, &response_ids).expect("train_step");
     assert!(result.loss >= 0.0);
 }
 
@@ -119,7 +119,7 @@ fn test_cov3_train_step_single_token_total() {
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
     let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
-    let result = pipeline.train_step(&[0], &[]);
+    let result = pipeline.train_step(&[0], &[]).expect("train_step");
     assert_eq!(result.loss, 0.0);
     assert_eq!(result.num_response_tokens, 0);
     assert_eq!(result.perplexity, 1.0);

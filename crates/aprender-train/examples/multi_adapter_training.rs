@@ -139,7 +139,7 @@ fn run_real_training(multi: &mut MultiAdapterPipeline, epochs: usize) {
 
         while !multi.all_exhausted() {
             if let Some(idx) = multi.select_next_adapter() {
-                if let Some(result) = multi.train_step_adapter(idx) {
+                if let Some(result) = multi.train_step_adapter(idx).expect("train_step_adapter") {
                     epoch_losses[idx].push(result.loss);
                 }
             } else {

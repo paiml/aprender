@@ -287,7 +287,7 @@ impl InstructTrainer {
                 let lr = scheduler.get_lr();
                 self.pipeline.set_learning_rate(lr);
 
-                let result = self.pipeline.train_step(&sample.prompt_ids, &sample.response_ids);
+                let result = self.pipeline.train_step(&sample.prompt_ids, &sample.response_ids)?;
                 loss_guard.check(epoch, step, result.loss, result.num_response_tokens)?;
                 epoch_loss += result.loss * result.num_response_tokens as f32;
                 epoch_tokens += result.num_response_tokens;
