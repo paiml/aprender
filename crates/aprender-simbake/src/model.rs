@@ -127,18 +127,33 @@ pub struct BaseProject {
     pub captions: Captions,
 }
 
-fn is_sha256_hex(s: &str) -> bool {
+pub(crate) fn is_sha256_hex(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// True for an absolute filesystem path or a `file:` URI (F-16). The root
-/// placeholder is exempt only where the reader checks it exactly (the asset `src`).
-pub(crate) fn is_absolute_ref(s: &str) -> bool {
-    let drive = matches!(s.as_bytes(), [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic());
-    let file_uri = s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:"));
-    s.starts_with('/') || s.starts_with('\\') || drive || file_uri
+/// True when `s` holds an absolute filesystem path or a `file:` URI anywhere in it
+/// (F-16). A reference starts a word: at the start of the value, or after whitespace
+/// or one of `"'<>=(,;[{`. So `profile:` and `and/or` pass, and `see /home/x` does not.
+/// The root placeholder is exempt only where the reader checks it exactly (the asset `src`).
+pub(crate) fn has_absolute_ref(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    (0..bytes.len()).any(|i| {
+        let word_start = i == 0 || is_word_break(bytes[i - 1]);
+        word_start && starts_ref(&bytes[i..])
+    })
+}
+
+fn is_word_break(b: u8) -> bool {
+    b.is_ascii_whitespace() || b"\"'<>=(,;[{".contains(&b)
+}
+
+fn starts_ref(b: &[u8]) -> bool {
+    let rooted = matches!(b, [b'/' | b'\\', next, ..] if !next.is_ascii_whitespace());
+    let drive = matches!(b, [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic());
+    let file_uri = b.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"file:"));
+    rooted || drive || file_uri
 }
 
 /// True for a character XML 1.0 allows (production `Char`).
@@ -160,8 +175,11 @@ fn check_text(field: &str, s: &str) -> Result<(), Refusal> {
             ),
         );
     }
-    if is_absolute_ref(s) {
-        return refuse("F-16", format!("{field} is an absolute path or file: URI"));
+    if has_absolute_ref(s) {
+        return refuse(
+            "F-16",
+            format!("{field} holds an absolute path or file: URI"),
+        );
     }
     Ok(())
 }
@@ -174,8 +192,13 @@ fn is_parent_component(c: &str) -> bool {
     )
 }
 
+/// `%` is refused outright: an encoded separator (`%2F`, `%5C`) decodes to a path
+/// separator once the file URI is resolved, and component checks never see it.
 fn check_root_id(root_id: &str) -> Result<(), Refusal> {
-    if root_id.is_empty() || root_id.contains(['/', '\\', '\0']) || is_parent_component(root_id) {
+    if root_id.is_empty()
+        || root_id.contains(['/', '\\', '\0', '%'])
+        || is_parent_component(root_id)
+    {
         return refuse(
             "F-16",
             format!("root_id {root_id:?} is not one plain component"),
@@ -187,7 +210,7 @@ fn check_root_id(root_id: &str) -> Result<(), Refusal> {
 fn check_rel_path(rel_path: &str) -> Result<(), Refusal> {
     if rel_path.is_empty()
         || rel_path.starts_with('/')
-        || rel_path.contains(['\\', '\0'])
+        || rel_path.contains(['\\', '\0', '%'])
         || rel_path.split('/').any(is_parent_component)
     {
         return refuse(
@@ -207,7 +230,24 @@ impl BaseProject {
         self.check_header()?;
         self.check_assets()?;
         self.check_text_fields()?;
+        self.check_audio_roles()?;
         self.check_clips()
+    }
+
+    /// §3.3: every audio lane's role is `dialogue`, `music` or `effects`.
+    fn check_audio_roles(&self) -> Result<(), Refusal> {
+        for lane in self.lanes.iter().filter(|l| l.kind == LaneKind::Audio) {
+            if !matches!(lane.role.as_str(), "dialogue" | "music" | "effects") {
+                return refuse(
+                    "R12",
+                    format!(
+                        "audio role {:?} is not dialogue, music or effects (SIMBAKE-001 §3.3)",
+                        lane.role
+                    ),
+                );
+            }
+        }
+        Ok(())
     }
 
     fn check_text_fields(&self) -> Result<(), Refusal> {

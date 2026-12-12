@@ -415,4 +415,188 @@ mod fixture_tests {
         assert_ne!(edited, FIXTURE, "the edit must change the file");
         assert_eq!(refusal_rule(&edited), "R12");
     }
+
+    /// F-16: `%` is refused in `root_id` and `rel_path`, on write and on read, because
+    /// a percent-encoded separator decodes to `/` once the file URI is resolved.
+    #[test]
+    fn percent_in_root_id_or_rel_path_is_refused_on_write_and_read() {
+        let cases = [
+            ("r0", "..%2F..%2Fetc%2Fpasswd"),
+            ("..%2F..%2Fetc", "a.mov"),
+            ("r0", "..%5C..%5Cetc"),
+            ("r0", "media/%2e%2e%2fx.mov"),
+            ("r0", "media%20clip.mov"),
+            ("r%0", "a.mov"),
+        ];
+        for (root, rel) in cases {
+            let mut p = media_fixture();
+            p.assets[0].root_id = root.into();
+            p.assets[0].rel_path = rel.into();
+            assert_eq!(
+                fcpxml::write(&p).expect_err("refused").rule,
+                "F-16",
+                "root {root:?} rel {rel:?}"
+            );
+        }
+        let edited = FIXTURE
+            .replace(
+                "asset.0.rel_path\" value=\"media/video-a.mov\"",
+                "asset.0.rel_path\" value=\"..%2F..%2Fetc%2Fpasswd\"",
+            )
+            .replace(
+                "file:///__ROOT__/r0/media/video-a.mov",
+                "file:///__ROOT__/r0/..%2F..%2Fetc%2Fpasswd",
+            );
+        assert_ne!(edited, FIXTURE, "the edit must change the file");
+        assert_eq!(refusal_rule(&edited), "F-16");
+    }
+
+    /// F-16: an absolute path is refused anywhere in a value, not only at its start:
+    /// in an id, a marker note, an attribute and element text.
+    #[test]
+    fn absolute_path_is_refused_anywhere_in_a_value() {
+        for id in ["see /home/noah/.ssh/id_rsa", "x C:\\Users\\noah"] {
+            let mut p = media_fixture();
+            p.id = id.into();
+            assert_eq!(
+                fcpxml::write(&p).expect_err("refused").rule,
+                "F-16",
+                "{id:?}"
+            );
+        }
+        let mut p = media_fixture();
+        p.markers[0].note = "see /home/noah/.ssh/id_rsa".into();
+        assert_eq!(fcpxml::write(&p).expect_err("refused").rule, "F-16");
+
+        let attr = FIXTURE.replace(
+            "<format id=\"r1\" frameDuration=",
+            "<format id=\"r1\" note=\"see /home/noah/.ssh/id_rsa\" frameDuration=",
+        );
+        assert_eq!(refusal_rule(&attr), "F-16");
+        let text = FIXTURE.replace(
+            "  </resources>",
+            "    <note>see /home/noah/.ssh/id_rsa</note>\n  </resources>",
+        );
+        assert_eq!(refusal_rule(&text), "F-16");
+    }
+
+    /// F-16: a `file:` URI is refused anywhere in a value. Removing that refusal makes
+    /// this test fail, because no other rule names `file:` mid-value.
+    #[test]
+    fn file_uri_is_refused_anywhere_in_a_value() {
+        let mut p = media_fixture();
+        p.id = "open file:///home/noah/.ssh/id_rsa now".into();
+        assert_eq!(fcpxml::write(&p).expect_err("refused").rule, "F-16");
+
+        let mut p = media_fixture();
+        p.markers[0].note = "copied from file:/home/noah/x".into();
+        assert_eq!(fcpxml::write(&p).expect_err("refused").rule, "F-16");
+    }
+
+    /// F-16 is not over-broad: ordinary slashes, a `profile:` word and an http URL pass.
+    #[test]
+    fn ordinary_slashes_and_urls_are_not_refused() {
+        for note in [
+            "and/or 1 / 2",
+            "see http://example.com/clip",
+            "profile: fine",
+            "a / b and 24/1",
+        ] {
+            let mut p = media_fixture();
+            p.markers[0].note = note.into();
+            let xml = fcpxml::write(&p).expect("accepted");
+            assert_eq!(fcpxml::read(&xml).expect("reads"), p, "{note:?}");
+        }
+    }
+
+    /// §3.1 and §3.5 register these keys. The reader accepts them, and the digest
+    /// ignores them as provenance.
+    #[test]
+    fn reader_accepts_every_key_registered_by_3_1_and_3_5() {
+        let sha = "a".repeat(64);
+        let registered = [
+            ("org.paiml.project.loudness_target_lufs", "-23"),
+            ("org.paiml.project.true_peak_max_dbtp", "-1"),
+            (
+                "org.paiml.project.clip.0.recipe.renderer",
+                "aprender-simbake",
+            ),
+            (
+                "org.paiml.project.clip.0.recipe.renderer_commit",
+                "e9ac91930",
+            ),
+            (
+                "org.paiml.project.clip.0.recipe.input.dialogue_1.sha256",
+                sha.as_str(),
+            ),
+            ("org.paiml.project.clip.0.frame_hashes_sha256", sha.as_str()),
+        ];
+        let lines: String = registered
+            .iter()
+            .map(|(k, v)| format!("            <md key=\"{k}\" value=\"{v}\"/>\n"))
+            .collect();
+        let edited = FIXTURE.replace("<metadata>\n", &format!("<metadata>\n{lines}"));
+        assert_ne!(edited, FIXTURE, "the edit must change the file");
+        let read = fcpxml::read(&edited).expect("registered keys are accepted");
+        assert_eq!(read, media_fixture());
+        assert_eq!(read.base_digest(), EXPECTED.trim());
+    }
+
+    /// A recipe input name outside `^[a-z0-9_]{1,32}$` is not a registered key (R7),
+    /// and a sha-named recipe value must be a sha256 (R12).
+    #[test]
+    fn reader_refuses_a_malformed_recipe_key_or_sha() {
+        let bad_name = FIXTURE.replace(
+            "<metadata>\n",
+            &format!(
+                "<metadata>\n            <md key=\"org.paiml.project.clip.0.recipe.input.Bad-Name.sha256\" value=\"{}\"/>\n",
+                "b".repeat(64)
+            ),
+        );
+        assert_eq!(refusal_rule(&bad_name), "R7");
+        let bad_sha = FIXTURE.replace(
+            "<metadata>\n",
+            "<metadata>\n            <md key=\"org.paiml.project.clip.0.frame_hashes_sha256\" value=\"not-a-sha\"/>\n",
+        );
+        assert_eq!(refusal_rule(&bad_sha), "R12");
+    }
+
+    /// §3.1 requires `fcpxml_version_reason`: the writer emits it and the reader needs it.
+    #[test]
+    fn writer_emits_fcpxml_version_reason_and_reader_requires_it() {
+        let xml = fcpxml::write(&media_fixture()).expect("valid");
+        assert!(xml.contains("key=\"org.paiml.project.fcpxml_version_reason\""));
+        let edited: String = FIXTURE
+            .lines()
+            .filter(|l| !l.contains("fcpxml_version_reason"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_ne!(edited, FIXTURE, "the edit must change the file");
+        assert_eq!(refusal_rule(&edited), "R12");
+    }
+
+    /// §3.3: an audio lane's role is `dialogue`, `music` or `effects`, nothing else.
+    #[test]
+    fn audio_role_is_limited_to_dialogue_music_effects() {
+        for role in ["dialogue", "music", "effects"] {
+            let mut p = media_fixture();
+            p.lanes[1].role = role.into();
+            fcpxml::write(&p).expect("registered role is accepted");
+        }
+        for role in ["banana", "", "Dialogue"] {
+            let mut p = media_fixture();
+            p.lanes[1].role = role.into();
+            assert_eq!(
+                fcpxml::write(&p).expect_err("refused").rule,
+                "R12",
+                "{role:?}"
+            );
+        }
+        let edited = FIXTURE.replace(
+            "lane.1.role\" value=\"dialogue\"",
+            "lane.1.role\" value=\"banana\"",
+        );
+        assert_ne!(edited, FIXTURE, "the edit must change the file");
+        assert_eq!(refusal_rule(&edited), "R12");
+    }
 }

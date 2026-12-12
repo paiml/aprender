@@ -10,13 +10,16 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::model::{
-    is_absolute_ref, refuse, Asset, BaseProject, Captions, Clip, Lane, LaneKind, Marker,
-    ProjectKind, Rational, Refusal, PROFILE_VERSION,
+    has_absolute_ref, is_sha256_hex, refuse, Asset, BaseProject, Captions, Clip, Lane, LaneKind,
+    Marker, ProjectKind, Rational, Refusal, PROFILE_VERSION,
 };
 
 const P: &str = "org.paiml.project";
 /// Placeholder root for stored media (SIMBAKE-001 §3.2).
 pub const ROOT_PREFIX: &str = "file:///__ROOT__/";
+/// Why the carrier is FCPXML 1.13 (SIMBAKE-001 §3.1, S0R finding F-8c).
+const FCPXML_VERSION_REASON: &str =
+    "FCPXML 1.13: newest version Resolve Studio 20.3.2 imports (S0R F-8c)";
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -41,6 +44,10 @@ pub fn write(p: &BaseProject) -> Result<String, Refusal> {
     put(format!("{P}.id"), p.id.clone());
     put(format!("{P}.fps"), format!("{}/{}", p.fps.num, p.fps.den));
     put(format!("{P}.frames"), p.frames.to_string());
+    put(
+        format!("{P}.fcpxml_version_reason"),
+        FCPXML_VERSION_REASON.into(),
+    );
     let (mode, sha) = match &p.captions {
         Captions::None => ("none", None),
         Captions::Cited { sha256 } => ("cited", Some(sha256)),
@@ -178,6 +185,8 @@ pub fn read(xml: &str) -> Result<BaseProject, Refusal> {
     let assets = read_assets(&mut k, &doc)?;
     let lanes = read_lanes(&mut k)?;
     let markers = read_markers(&mut k)?;
+    read_information(&mut k)?;
+    read_recipes(&mut k)?;
 
     if let Some(extra) = k.0.keys().next() {
         return refuse("R7", format!("key outside the closed vocabulary: {extra}"));
@@ -237,6 +246,8 @@ fn read_header(k: &mut Keys) -> Result<(ProjectKind, String, Rational, u64), Ref
     let id = k.take(&format!("{P}.id"))?;
     let fps = read_fps(&k.take(&format!("{P}.fps"))?)?;
     let frames: u64 = k.num(&format!("{P}.frames"))?;
+    // Required by §3.1. Consumed for its presence: the reason is not interpreted.
+    k.take(&format!("{P}.fcpxml_version_reason"))?;
     Ok((kind, id, fps, frames))
 }
 
@@ -274,15 +285,18 @@ fn check_node_refs(node: roxmltree::Node<'_, '_>) -> Result<(), Refusal> {
 }
 
 fn check_text_node(text: &str) -> Result<(), Refusal> {
-    if is_absolute_ref(text.trim()) {
+    if has_absolute_ref(text) {
         return refuse("F-16", "text holds an absolute path or file: URI");
     }
     Ok(())
 }
 
 fn check_attr(name: &str, value: &str) -> Result<(), Refusal> {
-    if is_absolute_ref(value) {
-        return refuse("F-16", format!("attribute {name} holds an absolute path"));
+    if has_absolute_ref(value) {
+        return refuse(
+            "F-16",
+            format!("attribute {name} holds an absolute path or file: URI"),
+        );
     }
     Ok(())
 }
@@ -445,4 +459,57 @@ fn read_markers(k: &mut Keys) -> Result<Vec<Marker>, Refusal> {
         });
     }
     Ok(markers)
+}
+
+/// §3.1 loudness keys, information only and optional: consumed, and refused unless numeric.
+fn read_information(k: &mut Keys) -> Result<(), Refusal> {
+    for name in ["loudness_target_lufs", "true_peak_max_dbtp"] {
+        if let Some(text) = k.0.remove(&format!("{P}.{name}")) {
+            if !text.parse::<f64>().is_ok_and(f64::is_finite) {
+                return refuse("R12", format!("{name} is not a finite number: {text}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// §3.5 clip-recipe keys: consumed, not interpreted. A sha-named key must hold a sha256.
+fn read_recipes(k: &mut Keys) -> Result<(), Refusal> {
+    let recipe_keys: Vec<(String, bool)> =
+        k.0.keys()
+            .filter_map(|key| recipe_key_is_sha(key).map(|sha| (key.clone(), sha)))
+            .collect();
+    for (key, sha) in recipe_keys {
+        let Some(value) = k.0.remove(&key) else {
+            continue;
+        };
+        if sha && !is_sha256_hex(&value) {
+            return refuse("R12", format!("{key} is not a sha256: {value}"));
+        }
+    }
+    Ok(())
+}
+
+/// `Some(is_sha)` when `key` is a §3.5 key under `clip.<n>`, else `None`.
+fn recipe_key_is_sha(key: &str) -> Option<bool> {
+    let rest = key.strip_prefix(&format!("{P}.clip."))?;
+    let (index, field) = rest.split_once('.')?;
+    if index.is_empty() || !index.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match field {
+        "recipe.renderer" | "recipe.renderer_commit" => Some(false),
+        "frame_hashes_sha256" => Some(true),
+        _ => {
+            let name = field
+                .strip_prefix("recipe.input.")?
+                .strip_suffix(".sha256")?;
+            let shaped = !name.is_empty()
+                && name.len() <= 32
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+            shaped.then_some(true)
+        }
+    }
 }

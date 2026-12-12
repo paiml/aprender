@@ -18,6 +18,7 @@
             <md key="org.paiml.project.id" value="media-blob"/>
             <md key="org.paiml.project.fps" value="24/1"/>
             <md key="org.paiml.project.frames" value="240"/>
+            <md key="org.paiml.project.fcpxml_version_reason" value="FCPXML 1.13: newest version Resolve Studio 20.3.2 imports (S0R F-8c)"/>
             <md key="org.paiml.project.captions" value="cited"/>
             <md key="org.paiml.project.captions.sha256" value="dae3b128634fbaed701f1f50743318cbd83d1fb9afece962da60dead8f2730b8"/>
             <md key="org.paiml.project.asset.count" value="5"/>
