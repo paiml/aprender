@@ -519,6 +519,56 @@ fn missing_model_reason(status: StatusCode, raw: &str) -> Option<String> {
     })
 }
 
+/// Routes whose request root must carry `model`. Only these pre-read the body.
+fn is_model_route(path: &str) -> bool {
+    matches!(path, "/v1/chat/completions" | "/v1/completions")
+}
+
+/// Largest model-route body the sanitizer buffers: axum's default JSON limit.
+const MODEL_ROUTE_BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+/// True only when `bytes` is a JSON object with no top-level `model` key. An array,
+/// string, null, number or unparsable body is never a top-level missing model.
+fn root_lacks_model(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .is_ok_and(|root| root.as_object().is_some_and(|object| !object.contains_key("model")))
+}
+
+/// Buffer a model-route body so the parsed root can be checked, then hand the handler
+/// an equivalent request. An over-limit body is answered here with the sanitized 413.
+async fn pre_read_model_body(
+    request: axum::http::Request<axum::body::Body>,
+) -> Result<(axum::http::Request<axum::body::Body>, bool), axum::response::Response> {
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, MODEL_ROUTE_BODY_LIMIT)
+        .await
+        .map_err(|_| {
+            error_envelope(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                sanitized_error_message(StatusCode::PAYLOAD_TOO_LARGE),
+            )
+        })?;
+    let lacks_model = root_lacks_model(&bytes);
+    Ok((
+        axum::http::Request::from_parts(parts, axum::body::Body::from(bytes)),
+        lacks_model,
+    ))
+}
+
+/// A `{"error": ...}` response with the given status, built the same way the sanitizer
+/// builds its own envelope.
+fn error_envelope(status: StatusCode, message: String) -> axum::response::Response {
+    let body = serde_json::to_vec(&ErrorResponse { error: message })
+        .unwrap_or_else(|_| br#"{"error":"Request failed."}"#.to_vec());
+    let mut response = axum::response::Response::new(axum::body::Body::from(body));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
 /// GH-649 + aprender#2376(7): give every failure the same `{"error": "..."}`
 /// envelope, and never let a parser's internals reach a client.
 ///
@@ -545,6 +595,14 @@ async fn sanitize_json_rejection(
     request: axum::http::Request<axum::body::Body>,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
+    let (request, root_lacks_model) = if is_model_route(request.uri().path()) {
+        match pre_read_model_body(request).await {
+            Ok(pre_read) => pre_read,
+            Err(response) => return response,
+        }
+    } else {
+        (request, false)
+    };
     let response = next.run(request).await;
 
     let status = response.status();
@@ -574,7 +632,9 @@ async fn sanitize_json_rejection(
         .unwrap_or_default();
     let text = String::from_utf8_lossy(&raw);
     let message = client_visible_reason(&text)
-        .or_else(|| missing_model_reason(status, &text))
+        // The text alone is not enough under `serde(flatten)`, which drops the nested
+        // path: the parsed root must also be an object with no `model` key.
+        .or_else(|| missing_model_reason(status, &text).filter(|_| root_lacks_model))
         .unwrap_or_else(|| sanitized_error_message(status));
     let response = axum::response::Response::from_parts(parts_for_body, axum::body::Body::empty());
 
@@ -702,6 +762,107 @@ mod missing_model_reason_tests {
             ),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod missing_model_flatten_tests {
+    use crate::api::ErrorResponse;
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+        middleware,
+        routing::post,
+        Router,
+    };
+    use tower::util::ServiceExt;
+
+    const GENERIC: &str =
+        "Invalid request body. Check that the JSON structure matches the expected schema.";
+
+    // `serde(flatten)` buffers the input and drops the nested path from serde's
+    // error, so a missing `model` inside `messages[..]` reads as a top-level
+    // "missing field `model`" in the rejection text.
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    struct FlatNested {
+        model: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    struct FlatInner {
+        messages: Vec<FlatNested>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    struct FlatRoot {
+        #[serde(flatten)]
+        inner: FlatInner,
+    }
+
+    async fn flatten_fixture_handler(_body: axum::Json<FlatRoot>) -> &'static str {
+        "ok"
+    }
+
+    async fn flatten_post(body: &str) -> (StatusCode, String) {
+        let app = Router::new()
+            .route("/v1/chat/completions", post(flatten_fixture_handler))
+            .layer(middleware::from_fn(super::sanitize_json_rejection));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .expect("build"),
+            )
+            .await
+            .expect("send");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("read body");
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn message_of(body: &str) -> String {
+        serde_json::from_str::<ErrorResponse>(body)
+            .map(|envelope| envelope.error)
+            .unwrap_or_else(|_| body.to_string())
+    }
+
+    #[tokio::test]
+    async fn missing_model_flatten_top_level_model_present_is_generic() {
+        // The request HAS a top-level `model`; the text-only anchor still names it.
+        let (status, body) = flatten_post(r#"{"model": "m", "messages": [{}]}"#).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "body: {body}");
+        assert_eq!(message_of(&body), GENERIC, "body: {body}");
+    }
+
+    #[tokio::test]
+    async fn missing_model_flatten_non_object_body_is_generic() {
+        for body in [r#"[{"messages": [{}]}]"#, r#""messages""#, "null"] {
+            let (status, text) = flatten_post(body).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {text}");
+            assert_eq!(message_of(&text), GENERIC, "{body}: {text}");
+        }
+    }
+
+    #[test]
+    fn root_lacks_model_only_for_an_object_without_the_key() {
+        assert!(super::root_lacks_model(br#"{}"#));
+        assert!(super::root_lacks_model(br#"{"messages": [{}]}"#));
+        assert!(!super::root_lacks_model(br#"{"model": "m"}"#));
+        // A present key is not missing, even when its value is null.
+        assert!(!super::root_lacks_model(br#"{"model": null}"#));
+        assert!(!super::root_lacks_model(br#"[{"messages": []}]"#));
+        assert!(!super::root_lacks_model(br#""missing field `model`""#));
+        assert!(!super::root_lacks_model(b"null"));
+        assert!(!super::root_lacks_model(b"5"));
+        assert!(!super::root_lacks_model(b"not json"));
     }
 }
 
