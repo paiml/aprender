@@ -724,3 +724,148 @@ fn bf16_untied_lm_head_keeps_its_own_payload_8542() {
         "untied lm_head must keep its own bytes, not the embedding"
     );
 }
+
+// =============================================================================
+// #8542 class — a write-time tie step must leave every payload at prod(shape) * width
+// =============================================================================
+#[cfg(test)]
+mod tie_payload_len_8542 {
+    use super::super::*;
+    use crate::format::apr_import;
+    use crate::format::converter_types::ImportOptions;
+    use crate::format::Architecture;
+    use apr_format::v2::AprV2Reader;
+
+    const CFG: &str = concat!(
+        r#"{"model_type":"qwen2","hidden_size":4,"num_hidden_layers":0,"#,
+        r#""num_attention_heads":1,"num_key_value_heads":1,"vocab_size":8}"#,
+    );
+
+    /// Hand-built safetensors bytes. The header is written as given, so it can declare
+    /// a payload that does not match its shape (the corruption under test).
+    fn safetensors_bytes(entries: &[(&str, &str, Vec<usize>, Vec<u8>)]) -> Vec<u8> {
+        let mut header = serde_json::Map::new();
+        let mut data = Vec::new();
+        for (name, dtype, shape, bytes) in entries {
+            let start = data.len();
+            data.extend_from_slice(bytes);
+            let offsets = serde_json::json!([start, data.len()]);
+            let info = serde_json::json!({"dtype": dtype, "shape": shape, "data_offsets": offsets});
+            header.insert((*name).to_string(), info);
+        }
+        let mut head = serde_json::to_vec(&header).expect("header json");
+        while head.len() % 8 != 0 {
+            head.push(b' ');
+        }
+        let mut out = (head.len() as u64).to_le_bytes().to_vec();
+        out.extend(head);
+        out.extend(data);
+        out
+    }
+
+    /// Import a single safetensors model (no embedding unless the caller adds one).
+    /// Returns the APR bytes, or the import error text.
+    fn import(entries: &[(&str, &str, Vec<usize>, Vec<u8>)]) -> Result<Vec<u8>, String> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("config.json"), CFG).expect("config");
+        let st = dir.path().join("model.safetensors");
+        std::fs::write(&st, safetensors_bytes(entries)).expect("safetensors");
+        let out = dir.path().join("model.apr");
+        apr_import(
+            st.to_str().expect("utf8 path"),
+            out.clone(),
+            ImportOptions {
+                architecture: Architecture::Qwen2,
+                ..Default::default()
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        std::fs::read(&out).map_err(|e| e.to_string())
+    }
+
+    fn bf16_zeros(n: usize) -> Vec<u8> {
+        vec![0u8; 2 * n]
+    }
+
+    fn norm() -> (&'static str, &'static str, Vec<usize>, Vec<u8>) {
+        (
+            "model.norm.weight",
+            "BF16",
+            vec![4],
+            0x3F80u16.to_le_bytes().repeat(4),
+        )
+    }
+
+    /// The regression: no embedding, lm_head stored as BF16 zeros. Before the post-tie
+    /// gate and the narrowed removal, the raw lm_head was dropped and a zero-byte F32
+    /// lm_head was written. Its 64 raw bytes must survive.
+    #[test]
+    fn no_embed_bf16_zero_lm_head_keeps_its_raw_payload() {
+        let entries = [
+            ("lm_head.weight", "BF16", vec![8, 4], bf16_zeros(32)),
+            norm(),
+        ];
+        let bytes = import(&entries).expect("import must succeed");
+        let reader = AprV2Reader::from_bytes(&bytes).expect("APR reader");
+        let data = reader
+            .get_tensor_data("lm_head.weight")
+            .expect("lm_head payload");
+        assert_eq!(
+            data.len(),
+            2 * 8 * 4,
+            "payload must be 2 * prod(shape) bytes"
+        );
+    }
+
+    /// An F32 embedding replaces the zero lm_head, so the raw lm_head must be dropped
+    /// and the F32 embedding bytes written as lm_head.
+    #[test]
+    fn f32_embed_replaces_zero_bf16_lm_head() {
+        let embed: Vec<u8> = 1.0f32.to_le_bytes().repeat(32);
+        let entries = [
+            (
+                "model.embed_tokens.weight",
+                "F32",
+                vec![8, 4],
+                embed.clone(),
+            ),
+            ("lm_head.weight", "BF16", vec![8, 4], bf16_zeros(32)),
+            norm(),
+        ];
+        let bytes = import(&entries).expect("import must succeed");
+        let reader = AprV2Reader::from_bytes(&bytes).expect("APR reader");
+        let data = reader
+            .get_tensor_data("lm_head.weight")
+            .expect("lm_head payload");
+        assert_eq!(data, embed.as_slice(), "lm_head must be the F32 embedding");
+    }
+
+    /// Zero-length embeddings declared with a non-empty shape: refused, never written.
+    #[test]
+    fn zero_length_embed_with_nonzero_shape_is_refused() {
+        for (dtype, width_bytes) in [("BF16", 2usize), ("F32", 4), ("F16", 2)] {
+            let entries = [
+                ("model.embed_tokens.weight", dtype, vec![8, 4], Vec::new()),
+                ("lm_head.weight", "BF16", vec![8, 4], bf16_zeros(32)),
+                norm(),
+            ];
+            assert!(
+                import(&entries).is_err(),
+                "{dtype} embed with 0 bytes for [8,4] ({width_bytes}-byte units) must be refused"
+            );
+        }
+    }
+
+    /// Short raw lm_head: refused on every path.
+    #[test]
+    fn short_bf16_lm_head_is_refused() {
+        let entries = [
+            ("lm_head.weight", "BF16", vec![8, 4], vec![0u8; 62]),
+            norm(),
+        ];
+        assert!(
+            import(&entries).is_err(),
+            "62 bytes for [8,4] must be refused"
+        );
+    }
+}

@@ -517,7 +517,8 @@ pub fn load_from_vocab_merges(
     for (id, token) in vocab.iter().enumerate() {
         let id = u32::try_from(id).unwrap_or(u32::MAX);
         tokenizer.id_to_token.insert(id, token.clone());
-        tokenizer.vocab.entry(token.clone()).or_insert(id);
+        // Last id wins for a duplicate token string, as `load_vocab_into` does (#8542).
+        tokenizer.vocab.insert(token.clone(), id);
     }
     for (left, right) in merges {
         tokenizer.add_merge(left, right);
@@ -792,5 +793,24 @@ mod embedded_vocab_merges_tests {
     #[test]
     fn an_empty_vocabulary_is_refused() {
         assert!(Qwen2BpeTokenizer::from_vocab_merges_data(&[], &[]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod duplicate_token_last_id_8542 {
+    use super::*;
+
+    /// Embedded vocab with a repeated token string: the last id wins, matching the
+    /// file loader (`load_vocab_into`) and the pre-#8542 HashMap collect.
+    #[test]
+    fn duplicate_token_string_maps_to_its_last_id() {
+        let vocab: Vec<String> = ["a", "b", "a"].iter().map(|s| s.to_string()).collect();
+        let tok = load_from_vocab_merges(&vocab, &[]).expect("tokenizer");
+        assert_eq!(
+            tok.vocab.get("a"),
+            Some(&2),
+            "\"a\" must map to its last id"
+        );
+        assert_eq!(tok.vocab.get("b"), Some(&1));
     }
 }

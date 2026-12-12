@@ -41,7 +41,10 @@ use std::path::Path;
 /// Previously cloned unconditionally (~1.4 GB for 350M model).
 pub(crate) fn resolve_f32_tied_embeddings(
     tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
-) -> (std::borrow::Cow<'_, BTreeMap<String, (Vec<f32>, Vec<usize>)>>, bool) {
+) -> (
+    std::borrow::Cow<'_, BTreeMap<String, (Vec<f32>, Vec<usize>)>>,
+    bool,
+) {
     resolve_f32_tied_embeddings_with_raw(tensors, &BTreeMap::new())
 }
 
@@ -288,26 +291,43 @@ fn tie_raw_lm_head<'a>(
     f16_raw: &'a BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>,
     synthesized: bool,
 ) -> std::borrow::Cow<'a, BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>> {
-    if !synthesized {
+    if !synthesized || !tensors_with_lm_head.keys().any(|k| is_embed_tensor_name(k)) {
+        // No embedding replaced lm_head: a raw lm_head is the real payload, keep it.
         return std::borrow::Cow::Borrowed(f16_raw);
     }
-    let lm_head_is_placeholder = tensors_with_lm_head
-        .get("lm_head.weight")
-        .is_some_and(|(data, _)| data.is_empty());
-    let embed_raw = f16_raw
-        .iter()
-        .find(|(k, _)| is_embed_tensor_name(k))
-        .map(|(_, v)| v.clone());
-    let stale_raw_lm_head = f16_raw.contains_key("lm_head.weight");
-    if !stale_raw_lm_head && !(lm_head_is_placeholder && embed_raw.is_some()) {
-        return std::borrow::Cow::Borrowed(f16_raw);
-    }
+    let raw_embed = f16_raw.iter().find(|(k, _)| is_embed_tensor_name(k));
     let mut owned = f16_raw.clone();
-    owned.remove("lm_head.weight");
-    if let (true, Some(raw)) = (lm_head_is_placeholder, embed_raw) {
-        owned.insert("lm_head.weight".to_string(), raw);
+    match raw_embed {
+        // Raw embed replaces lm_head: the raw embed bytes are the raw lm_head.
+        Some((_, embed)) => {
+            owned.insert("lm_head.weight".to_string(), embed.clone());
+        }
+        // F32 embed replaces lm_head: a raw lm_head is stale and would shadow it.
+        None => {
+            owned.remove("lm_head.weight");
+        }
     }
     std::borrow::Cow::Owned(owned)
+}
+
+/// Post-tie gate (#8542 class): every tensor the writer will emit must carry exactly
+/// `prod(shape) * width` payload. A raw entry is checked as 2-byte units, an f32 entry
+/// as elements. Runs after every tie step, since the tie can move payloads.
+fn verify_post_tie_payloads(
+    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+    f16_raw: &BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>,
+) -> Result<()> {
+    for (name, (data, shape)) in tensors {
+        match f16_raw.get(name) {
+            Some((raw, raw_shape, _)) => {
+                super::import::check_payload_len(name, raw.len(), raw_shape, 2)?;
+            }
+            None => {
+                super::import::check_payload_len(name, data.len(), shape, 1)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn add_f32_tensor_to_writer(
@@ -403,6 +423,7 @@ pub(crate) fn write_apr_file(
         resolve_f32_tied_embeddings_with_raw(tensors, f16_raw_tensors);
     let synthesized = matches!(tensors_with_lm_head, std::borrow::Cow::Owned(_));
     let f16_with_lm_head = tie_raw_lm_head(&tensors_with_lm_head, f16_raw_tensors, synthesized);
+    verify_post_tie_payloads(&tensors_with_lm_head, &f16_with_lm_head)?;
 
     // GH-353: Use shape product for F16 passthrough tensors (empty data placeholder).
     // Previously used data.len() which returns 0 for F16 passthrough placeholders.

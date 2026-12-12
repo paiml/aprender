@@ -60,7 +60,13 @@ pub(crate) fn validate_single_tensor(
     errors: &mut Vec<String>,
 ) {
     if !data.is_empty() {
-        record_tensor_stats(name, compute_tensor_stats(name, data), options, validator, errors);
+        record_tensor_stats(
+            name,
+            compute_tensor_stats(name, data),
+            options,
+            validator,
+            errors,
+        );
     }
 }
 
@@ -141,7 +147,12 @@ fn push_missing_required(
 
 /// Refuse a payload whose length is not `prod(shape) * unit` (`unit` = elements or bytes per
 /// element). Zero-element shapes need an empty payload; every other shape needs exactly one.
-fn check_payload_len(name: &str, len: usize, shape: &[usize], unit: usize) -> Result<()> {
+pub(crate) fn check_payload_len(
+    name: &str,
+    len: usize,
+    shape: &[usize],
+    unit: usize,
+) -> Result<()> {
     let expected = shape.iter().try_fold(unit, |a, &d| a.checked_mul(d));
     if expected == Some(len) {
         return Ok(());
