@@ -102,6 +102,49 @@ impl CueAnchor {
     }
 }
 
+/// Exact frame rate `num / den` in frames per second: the scene clock (`AprScene::step`).
+///
+/// Both fields are private and non-zero, so a zero rate is refused once, at construction, and
+/// cannot reach a simulation step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rational {
+    num: u64,
+    den: u64,
+}
+
+impl Rational {
+    /// Build a frame rate `num / den`.
+    ///
+    /// # Errors
+    ///
+    /// [`TimeError::ZeroFps`] if `num` or `den` is zero.
+    pub const fn new(num: u64, den: u64) -> Result<Self, TimeError> {
+        if num == 0 || den == 0 {
+            return Err(TimeError::ZeroFps);
+        }
+        Ok(Self { num, den })
+    }
+
+    /// Frames-per-second numerator.
+    pub const fn num(self) -> u64 {
+        self.num
+    }
+
+    /// Frames-per-second denominator.
+    pub const fn den(self) -> u64 {
+        self.den
+    }
+
+    /// Exact `(num, den)` seconds at which frame `frame_index` starts (`frame * den / num`).
+    ///
+    /// # Errors
+    ///
+    /// [`TimeError::Overflow`] if `frame_index * den` does not fit `u64`.
+    pub fn frame_start_sec(self, frame_index: u64) -> Result<(u64, u64), TimeError> {
+        CueAnchor::Frame(frame_index).to_rational_sec(self.num, self.den, None)
+    }
+}
+
 /// Convert a rational timestamp `(num / den)` seconds to 90 kHz PTS ticks.
 pub fn rational_to_pts_90k(num: u64, den: u64) -> Result<u64, TimeError> {
     scale_rational_round(num, den, PTS_TIMEBASE_HZ)
@@ -208,14 +251,14 @@ impl Easing {
                 let mut lo = 0.0_f32;
                 let mut hi = 1.0_f32;
                 for _ in 0..16 {
-                    let mid = f32::midpoint(lo, hi);
+                    let mid = (lo + hi) * 0.5;
                     if cubic_bezier_1d(cx1, cx2, mid) < t {
                         lo = mid;
                     } else {
                         hi = mid;
                     }
                 }
-                let u = f32::midpoint(lo, hi);
+                let u = (lo + hi) * 0.5;
                 cubic_bezier_1d(y1, y2, u)
             }
         }

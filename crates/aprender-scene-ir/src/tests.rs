@@ -5,19 +5,18 @@
 use std::{format, vec, vec::Vec};
 
 use crate::{
-    aces_narkowicz, aces_narkowicz_rgb, av_sync_drift_us, bake_oklab_lut, ign_dither_f32,
-    linear_srgb_to_oklab, linear_to_srgb_u8, oklab_to_linear_srgb,
-    oklch_to_linear_srgb_gamut_mapped, over_linear, quantize_srgb_dithered_u8, rational_to_pts_90k,
-    rational_to_sample_48k, roi_ssim, sample_lut, shutter_180_substep_ns, srgb_u8_to_linear,
-    worst_tile_ssim_64, AprScene, AssetPathError, BroadcastSafeZones, BudgetError, CameraRig,
-    ContractStatus, CueAnchor, Easing, FrameTarget, HudItem, Instance2d, Instance3d, Keyframe,
-    KeyframeTarget, Light, LightKind, LightingRigId, LutId, PacketHeader, PathOp, Rect2d,
-    ResolvedTheme, RgbaLinear, SafeAssetPath, SceneBudget, SceneError, SceneInput, SceneKind,
-    ScenePacketArena, ScenePacketRef, SceneSnapshot, Shape2d, SimTick, SimdSwRaster,
-    SovereignPalette, StepOutcome, TimeError, CIVIDIS_LUT, MAX_BODIES, MAX_COLLISIONS,
-    MAX_DURATION_SEC, MAX_EVENTS, MAX_FPS, MAX_FRAMEBUFFER_BYTES, MAX_PARAMS,
-    MAX_RESOLUTION_HEIGHT, MAX_RESOLUTION_WIDTH, MAX_YAML_BYTES, MIN_FPS, OKABE_ITO_LUT, RDBU_LUT,
-    VIRIDIS_LUT,
+    av_sync_drift_us, bake_oklab_lut, ign_dither_f32, linear_srgb_to_oklab, linear_to_srgb_u8,
+    oklab_to_linear_srgb, oklch_to_linear_srgb_gamut_mapped, over_linear, pbr_neutral_tonemap,
+    quantize_srgb_dithered_u8, rational_to_pts_90k, rational_to_sample_48k, roi_ssim, sample_lut,
+    shutter_180_substep_ns, srgb_u8_to_linear, worst_tile_ssim_64, AprScene, AssetPathError,
+    BroadcastSafeZones, BudgetError, CameraRig, ContractStatus, CueAnchor, Easing, EventTape,
+    FrameTarget, HudItem, Instance2d, Instance3d, Keyframe, KeyframeTarget, Light, LightKind,
+    LightingRigId, LutId, PacketHeader, PathOp, Rational, Rect2d, ResolvedTheme, RgbaLinear,
+    SafeAssetPath, SceneBudget, SceneError, SceneKind, ScenePacketArena, ScenePacketRef,
+    SceneSnapshot, Shape2d, SimdSwRaster, SovereignPalette, StepOutcome, TapeEvent, TimeError,
+    CIVIDIS_LUT, MAX_BODIES, MAX_COLLISIONS, MAX_DURATION_SEC, MAX_EVENTS, MAX_FPS,
+    MAX_FRAMEBUFFER_BYTES, MAX_PARAMS, MAX_RESOLUTION_HEIGHT, MAX_RESOLUTION_WIDTH, MAX_YAML_BYTES,
+    MIN_FPS, OKABE_ITO_LUT, RDBU_LUT, VIRIDIS_LUT,
 };
 use crate::{
     PacketError, PacketItem, CIVIDIS_ANCHORS_OKLAB, CIVIDIS_ANCHORS_SRGB, OKABE_ITO_ANCHORS_OKLAB,
@@ -102,15 +101,25 @@ impl AprScene for DemoScene {
         }
     }
 
-    fn step(&mut self, tick: SimTick, dt_ns: u64, _input: &SceneInput) -> StepOutcome {
-        self.tick = tick.0;
-        if dt_ns == 0 {
-            return StepOutcome::Halted { reason_code: 1 };
+    fn step(
+        &mut self,
+        frame_index: u64,
+        fps: Rational,
+        seed: u64,
+        tape: &EventTape,
+    ) -> Result<StepOutcome, SceneError> {
+        fps.frame_start_sec(frame_index)?;
+        self.seed = seed;
+        self.tick = frame_index;
+        for event in tape.events_at(frame_index) {
+            if let TapeEvent::ParamSet { param_id, value } = *event {
+                self.set_param_live(param_id, value)?;
+            }
         }
-        if tick.0 >= 10 {
-            StepOutcome::Completed
+        if frame_index >= 10 {
+            Ok(StepOutcome::Completed)
         } else {
-            StepOutcome::Continue
+            Ok(StepOutcome::Continue)
         }
     }
 
@@ -328,18 +337,10 @@ fn apr_scene_params_keyframes_and_steps() {
         Err(SceneError::OutOfRange)
     );
 
-    assert_eq!(
-        scene.step(SimTick(1), 16_666_667, &SceneInput::default()),
-        StepOutcome::Continue
-    );
-    assert_eq!(
-        scene.step(SimTick(2), 0, &SceneInput::default()),
-        StepOutcome::Halted { reason_code: 1 }
-    );
-    assert_eq!(
-        scene.step(SimTick(10), 16_666_667, &SceneInput::default()),
-        StepOutcome::Completed
-    );
+    let fps = Rational::new(60, 1).expect("60 fps");
+    let empty = EventTape::new();
+    assert_eq!(scene.step(1, fps, 42, &empty), Ok(StepOutcome::Continue));
+    assert_eq!(scene.step(10, fps, 42, &empty), Ok(StepOutcome::Completed));
 }
 
 #[test]
@@ -382,6 +383,7 @@ fn apr_scene_repair_checkpoint_and_error_display() {
         SceneError::SnapshotVersionMismatch,
         SceneError::BudgetExceeded,
         SceneError::ContractUnrepairable(5),
+        SceneError::Time(TimeError::Overflow),
     ];
     let expected = [
         "unknown param id 3",
@@ -392,6 +394,7 @@ fn apr_scene_repair_checkpoint_and_error_display() {
         "snapshot version mismatch",
         "scene budget exceeded",
         "contract rule 5 unrepairable",
+        "timeline error: Overflow",
     ];
     for (e, want) in errs.into_iter().zip(expected) {
         assert_eq!(format!("{e}"), want);
@@ -855,7 +858,7 @@ fn simd_sw_raster_stage_c_post_tone_map() {
 
     SimdSwRaster::clear(&mut target, RgbaLinear::new(4.0, 2.0, 1.0, 1.0));
     assert_eq!(SimdSwRaster::check_finite_hdr(&target), Ok(()));
-    SimdSwRaster::apply_aces_stage_b(&mut target);
+    SimdSwRaster::apply_pbr_neutral_stage_b(&mut target);
 
     let amber = RgbaLinear::opaque(SovereignPalette::ACCENT_AMBER_LINEAR);
     SimdSwRaster::fill_rect_linear(&mut target, Rect2d::new(8.0, 8.0, 32.0, 32.0), amber);
@@ -872,33 +875,35 @@ fn simd_sw_raster_stage_c_post_tone_map() {
     assert!((i16::from(rgba[o + 2]) - 0x0b).abs() <= 1);
     assert_eq!(rgba[o + 3], 255);
 
-    // FALSIFY-VTH-001 control: the same amber composited BEFORE ACES is visibly distorted.
+    // FALSIFY-VTH-001 control: the same amber composited BEFORE the tone map is visibly distorted.
     SimdSwRaster::clear(&mut target, amber);
-    SimdSwRaster::apply_aces_stage_b(&mut target);
+    SimdSwRaster::apply_pbr_neutral_stage_b(&mut target);
     let mut wrong_order = vec![0u8; 64 * 64 * 4];
     assert!(SimdSwRaster::resolve_to_rgba_u8(&target, &mut wrong_order));
     assert!((0..3).any(|c| (i16::from(wrong_order[o + c]) - i16::from(rgba[o + c])).abs() > 1));
     SimdSwRaster::clear(&mut target, RgbaLinear::default());
 
-    assert_eq!(aces_narkowicz(-1.0), 0.0);
-    assert_eq!(aces_narkowicz(f32::NAN), 0.0);
-    assert_eq!(aces_narkowicz(f32::MAX), 1.0);
-    assert_eq!(aces_narkowicz(f32::INFINITY), 1.0);
-    assert_eq!(aces_narkowicz(f32::NEG_INFINITY), 0.0);
-    // Monotonic non-decreasing across the HDR range, including across the 1e5 shortcut.
+    // Khronos PBR Neutral Stage B edge cases: NaN and negative input are black, +inf is white,
+    // and a finite HDR peak stays finite and in range.
+    assert_eq!(
+        pbr_neutral_tonemap([f32::NAN, -1.0, f32::NEG_INFINITY]),
+        [0.0; 3]
+    );
+    assert_eq!(pbr_neutral_tonemap([f32::INFINITY, 0.0, 0.0]), [1.0; 3]);
+    let max_mapped = pbr_neutral_tonemap([f32::MAX; 3]);
+    assert!(max_mapped
+        .iter()
+        .all(|c| c.is_finite() && (0.0..=1.0).contains(c)));
+    // Grey ramp across the HDR range is non-decreasing (up to f32 rounding near 1.0, ~1e-6)
+    // and stays in [0, 1].
     let mut prev = 0.0_f32;
     let mut x = 1e-4_f32;
     while x < 1e7 {
-        let v = aces_narkowicz(x);
-        assert!(v >= prev && (0.0..=1.0).contains(&v), "x={x}");
+        let v = pbr_neutral_tonemap([x; 3])[0];
+        assert!(v >= prev - 1e-6 && (0.0..=1.0).contains(&v), "x={x}");
         prev = v;
         x *= 1.01;
     }
-    assert_eq!(aces_narkowicz(7.3), 1.0);
-    assert_eq!(aces_narkowicz(99_999.0), 1.0);
-    let mapped = aces_narkowicz_rgb([0.0, 1.0, 10.0]);
-    assert_eq!(mapped[0], 0.0);
-    assert!(mapped[1] > 0.7 && mapped[2] <= 1.0);
     let comp = over_linear(
         RgbaLinear::new(0.0, 0.0, 0.0, 1.0),
         RgbaLinear::new(0.5, 0.25, 0.0, 0.5),
@@ -2291,4 +2296,279 @@ fn oklch_gamut_map_returns_black_for_each_non_finite_input() {
     // A finite input at the same L is not black, so the assertions above are not vacuous.
     let grey = oklch_to_linear_srgb_gamut_mapped(0.7, 0.0, 0.0);
     assert!(grey.iter().all(|c| *c > 0.1), "{grey:?}");
+}
+
+/// Khronos PBR Neutral (`startCompression = 0.8 - 0.04`, `desaturation = 0.15`, toe `0.04`).
+/// Known values are hand-computed from the published formula; tolerance `1e-5` (f32).
+mod pbr_neutral_tests {
+    use crate::{pbr_neutral_tonemap, srgb_u8_to_linear};
+
+    fn assert_close(got: [f32; 3], want: [f32; 3]) {
+        for i in 0..3 {
+            assert!(
+                (got[i] - want[i]).abs() <= 1e-5,
+                "channel {i}: got {got:?}, want {want:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn black_stays_black() {
+        assert_eq!(pbr_neutral_tonemap([0.0, 0.0, 0.0]), [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn toe_offset_only_below_threshold() {
+        // min >= 0.08: offset 0.04, peak 0.56 < 0.76, so output is input - 0.04 per channel.
+        assert_close(pbr_neutral_tonemap([0.3, 0.5, 0.6]), [0.26, 0.46, 0.56]);
+        // min < 0.08: offset x - 6.25 x^2 with x = 0.02 is 0.0175.
+        assert_close(
+            pbr_neutral_tonemap([0.02, 0.05, 0.07]),
+            [0.0025, 0.0325, 0.0525],
+        );
+        // x = 0.04 gives offset 0.03, so the output is 0.01.
+        assert_close(pbr_neutral_tonemap([0.04; 3]), [0.01; 3]);
+    }
+
+    #[test]
+    fn grey_mid_value_offsets_by_toe() {
+        assert_close(pbr_neutral_tonemap([0.5; 3]), [0.46; 3]);
+    }
+
+    #[test]
+    fn peak_one_compresses_to_known_value() {
+        // peak 0.96, d = 0.24, newPeak = 1 - 0.0576 / 0.44 = 0.8690909...
+        assert_close(pbr_neutral_tonemap([1.0; 3]), [0.869_090_9; 3]);
+    }
+
+    #[test]
+    fn saturated_hdr_pins_desaturation_constant() {
+        // Peak 1.96 -> newPeak 0.96. Desaturation mix is 1/1.15 toward newPeak. The
+        // non-peak channels move, so a changed desaturation constant changes the output.
+        assert_close(
+            pbr_neutral_tonemap([2.0, 0.5, 0.1]),
+            [0.96, 0.321_135_8, 0.150_771_97],
+        );
+    }
+
+    #[test]
+    fn nan_maps_to_zero_channel() {
+        // NaN clamps to 0, so the offset is 0 and the other channels pass through.
+        assert_close(pbr_neutral_tonemap([f32::NAN, 0.5, 0.1]), [0.0, 0.5, 0.1]);
+    }
+
+    #[test]
+    fn negative_input_is_black() {
+        assert_eq!(pbr_neutral_tonemap([-1.0, -2.0, -0.5]), [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn positive_infinity_saturates_to_white() {
+        // Limit of the curve as one channel tends to +inf is [1, 1, 1]; no NaN may leak.
+        assert_eq!(
+            pbr_neutral_tonemap([f32::INFINITY, 0.5, 0.1]),
+            [1.0, 1.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn output_stays_in_unit_range_on_a_grid() {
+        for ri in 0..=40u32 {
+            for gi in 0..=40u32 {
+                for bi in 0..=40u32 {
+                    let rgb = [ri as f32 * 0.1, gi as f32 * 0.1, bi as f32 * 0.1];
+                    let out = pbr_neutral_tonemap(rgb);
+                    for c in out {
+                        assert!(
+                            c.is_finite() && (0.0..=1.0).contains(&c),
+                            "{rgb:?} -> {out:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn brand_orange_is_toe_offset_only() {
+        // #d97757 has min channel >= 0.08 and peak < 0.76 after the toe, so it is shifted only
+        // by the toe offset. Brand hex stays bit-exact through the Stage C overlay path, not
+        // through this curve.
+        let lin = [
+            srgb_u8_to_linear(0xd9),
+            srgb_u8_to_linear(0x77),
+            srgb_u8_to_linear(0x57),
+        ];
+        assert_close(
+            pbr_neutral_tonemap(lin),
+            [lin[0] - 0.04, lin[1] - 0.04, lin[2] - 0.04],
+        );
+    }
+}
+
+// CONTENT-SIM rev 8 §4.2 row 7: the state_hash byte stream is pinned to explicit little-endian
+// bytes, so it cannot drift with target endianness or usize width (x86_64, aarch64, wasm32).
+#[test]
+fn state_hash_stream_is_pinned_little_endian_golden() {
+    let mut s = DemoScene::new();
+    s.reset(42);
+    s.set_param_live(0, 5.0).expect("energy 5.0 is in range");
+    let golden: [u8; 32] = [
+        // seed = 42u64, little-endian
+        0x2a, 0, 0, 0, 0, 0, 0, 0, //
+        // tick = 0u64, little-endian
+        0, 0, 0, 0, 0, 0, 0, 0, //
+        // energy = 5.0f64, IEEE-754 bits 0x4014_0000_0000_0000, little-endian
+        0, 0, 0, 0, 0, 0, 0x14, 0x40, //
+        // unused tail
+        0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    assert_eq!(s.state_hash(), golden);
+}
+
+#[test]
+fn crate_forbids_unsafe_code() {
+    let lib = include_str!("lib.rs");
+    assert!(
+        lib.contains("#![forbid(unsafe_code)]"),
+        "lib.rs must carry #![forbid(unsafe_code)]"
+    );
+    assert!(!lib.contains("#![deny(unsafe_code)]"));
+}
+
+// CONTENT-SIM rev 8 §4.2 row 1 (U-21): the clock is `step(frame_index, fps: Rational, seed,
+// &EventTape)`. Time is exact integer rational arithmetic; a zero rate is refused by type.
+#[test]
+fn rational_clock_refuses_zero_numerator_or_denominator() {
+    assert_eq!(Rational::new(0, 1), Err(TimeError::ZeroFps));
+    assert_eq!(Rational::new(60, 0), Err(TimeError::ZeroFps));
+    assert_eq!(Rational::new(0, 0), Err(TimeError::ZeroFps));
+    let ntsc = Rational::new(60_000, 1001).expect("59.94 fps");
+    assert_eq!((ntsc.num(), ntsc.den()), (60_000, 1001));
+}
+
+#[test]
+fn rational_frame_start_is_exact_integer_time() {
+    let ntsc = Rational::new(60_000, 1001).expect("59.94 fps");
+    assert_eq!(ntsc.frame_start_sec(0), Ok((0, 60_000)));
+    assert_eq!(ntsc.frame_start_sec(1), Ok((1001, 60_000)));
+    // 60 000 frames at 60000/1001 fps start exactly at 1001 s: no rounding anywhere on the way.
+    assert_eq!(ntsc.frame_start_sec(60_000), Ok((60_000 * 1001, 60_000)));
+    assert_eq!(
+        rational_to_pts_90k(60_000 * 1001, 60_000),
+        Ok(90_000 * 1001)
+    );
+    assert_eq!(
+        Rational::new(60, 2)
+            .expect("30 fps")
+            .frame_start_sec(u64::MAX),
+        Err(TimeError::Overflow)
+    );
+}
+
+#[test]
+fn step_refuses_a_timeline_that_overflows() {
+    let mut scene = DemoScene::new();
+    scene.reset(1);
+    let fps = Rational::new(60, 2).expect("30 fps");
+    assert_eq!(
+        scene.step(u64::MAX, fps, 1, &EventTape::new()),
+        Err(SceneError::Time(TimeError::Overflow))
+    );
+}
+
+#[test]
+fn event_tape_orders_by_frame_and_caps_events_per_frame() {
+    let mut tape = EventTape::new();
+    assert!(tape.is_empty());
+    tape.push(5, TapeEvent::ScenarioSwitch { scenario_id: 2 })
+        .expect("push");
+    tape.push(3, TapeEvent::PointerImpulse { x: 0.5, y: 0.25 })
+        .expect("push");
+    tape.push(
+        5,
+        TapeEvent::ParamSet {
+            param_id: 0,
+            value: 7.0,
+        },
+    )
+    .expect("push");
+    assert_eq!(tape.len(), 3);
+    assert_eq!(tape.events_at(4).count(), 0);
+    // Same-frame events keep their insertion order.
+    let at5: Vec<TapeEvent> = tape.events_at(5).copied().collect();
+    assert_eq!(
+        at5,
+        vec![
+            TapeEvent::ScenarioSwitch { scenario_id: 2 },
+            TapeEvent::ParamSet {
+                param_id: 0,
+                value: 7.0
+            },
+        ]
+    );
+    for _ in 0..MAX_EVENTS {
+        tape.push(9, TapeEvent::PointerImpulse { x: 0.0, y: 0.0 })
+            .expect("within the per-frame cap");
+    }
+    assert_eq!(
+        tape.push(9, TapeEvent::PointerImpulse { x: 0.0, y: 0.0 }),
+        Err(BudgetError::CardinalityExceeded)
+    );
+    assert_eq!(tape.events_at(9).count(), MAX_EVENTS);
+}
+
+#[test]
+fn same_inputs_give_the_same_state_hash() {
+    fn run(tape: &EventTape) -> [u8; 32] {
+        let mut scene = DemoScene::new();
+        scene.reset(42);
+        let fps = Rational::new(60_000, 1001).expect("59.94 fps");
+        for frame in 0..=5 {
+            scene.step(frame, fps, 42, tape).expect("step");
+        }
+        scene.state_hash()
+    }
+    let mut tape = EventTape::new();
+    tape.push(
+        3,
+        TapeEvent::ParamSet {
+            param_id: 0,
+            value: 9.0,
+        },
+    )
+    .expect("push");
+    assert_eq!(run(&tape), run(&tape));
+    assert_ne!(run(&tape), run(&EventTape::new()));
+}
+
+#[test]
+fn tape_param_set_applies_on_its_own_frame_only() {
+    let mut scene = DemoScene::new();
+    scene.reset(1);
+    let fps = Rational::new(60, 1).expect("60 fps");
+    let mut tape = EventTape::new();
+    tape.push(
+        3,
+        TapeEvent::ParamSet {
+            param_id: 0,
+            value: 9.0,
+        },
+    )
+    .expect("push");
+    scene.step(2, fps, 1, &tape).expect("frame 2");
+    assert_eq!(scene.energy, 1.0);
+    scene.step(3, fps, 1, &tape).expect("frame 3");
+    assert_eq!(scene.energy, 9.0);
+    // An out-of-range value on the tape is refused with the scene's own error.
+    let mut bad = EventTape::new();
+    bad.push(
+        4,
+        TapeEvent::ParamSet {
+            param_id: 0,
+            value: 500.0,
+        },
+    )
+    .expect("push");
+    assert_eq!(scene.step(4, fps, 1, &bad), Err(SceneError::OutOfRange));
 }

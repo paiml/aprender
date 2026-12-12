@@ -7,7 +7,7 @@
 //! `SimdSwRaster` is a scalar reference used for QA.
 
 #![no_std]
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 #[cfg(test)]
@@ -18,6 +18,7 @@ pub mod packet;
 pub mod raster;
 pub mod safety;
 pub mod scene;
+pub mod tape;
 pub mod time;
 
 #[cfg(test)]
@@ -25,21 +26,18 @@ mod tests;
 
 pub use color::{
     bake_oklab_lut, ign_dither_f32, linear_srgb_to_oklab, linear_to_srgb_u8, oklab_to_linear_srgb,
-    oklch_to_linear_srgb_gamut_mapped, quantize_srgb_dithered_u8, sample_lut, srgb_u8_to_linear,
-    BroadcastSafeZones, LutId, ResolvedTheme, SovereignPalette, CIVIDIS_ANCHORS_OKLAB,
-    CIVIDIS_ANCHORS_SRGB, CIVIDIS_LUT, OKABE_ITO_ANCHORS_OKLAB, OKABE_ITO_ANCHORS_SRGB,
-    OKABE_ITO_LUT, RDBU_ANCHORS_OKLAB, RDBU_ANCHORS_SRGB, RDBU_LUT, VIRIDIS_ANCHORS_OKLAB,
-    VIRIDIS_ANCHORS_SRGB, VIRIDIS_LUT,
+    oklch_to_linear_srgb_gamut_mapped, pbr_neutral_tonemap, quantize_srgb_dithered_u8, sample_lut,
+    srgb_u8_to_linear, BroadcastSafeZones, LutId, ResolvedTheme, SovereignPalette,
+    CIVIDIS_ANCHORS_OKLAB, CIVIDIS_ANCHORS_SRGB, CIVIDIS_LUT, OKABE_ITO_ANCHORS_OKLAB,
+    OKABE_ITO_ANCHORS_SRGB, OKABE_ITO_LUT, RDBU_ANCHORS_OKLAB, RDBU_ANCHORS_SRGB, RDBU_LUT,
+    VIRIDIS_ANCHORS_OKLAB, VIRIDIS_ANCHORS_SRGB, VIRIDIS_LUT,
 };
 pub use packet::{
     CameraRig, HudItem, Instance2d, Instance3d, Light, LightKind, LightingRigId, PacketError,
     PacketHeader, PacketItem, PathBatch, PathOp, Rect2d, RgbaLinear, ScenePacketArena,
     ScenePacketRef, Shape2d, TextRun,
 };
-pub use raster::{
-    aces_narkowicz, aces_narkowicz_rgb, over_linear, roi_ssim, worst_tile_ssim_64, FrameTarget,
-    SimdSwRaster,
-};
+pub use raster::{over_linear, roi_ssim, worst_tile_ssim_64, FrameTarget, SimdSwRaster};
 pub use safety::{
     AssetPathError, BudgetError, SafeAssetPath, SceneBudget, MAX_BODIES, MAX_COLLISIONS,
     MAX_DURATION_SEC, MAX_EVENTS, MAX_FPS, MAX_FRAMEBUFFER_BYTES, MAX_PARAMS,
@@ -49,7 +47,8 @@ pub use scene::{
     AprScene, ContractStatus, Keyframe, KeyframeTarget, SceneError, SceneInput, SceneKind,
     SceneSnapshot, SimTick, StepOutcome,
 };
+pub use tape::{EventTape, TapeEvent};
 pub use time::{
     av_sync_drift_us, rational_to_pts_90k, rational_to_sample_48k, shutter_180_substep_ns,
-    CueAnchor, Easing, TimeError, AUDIO_SAMPLE_RATE_HZ, NS_PER_SEC, PTS_TIMEBASE_HZ,
+    CueAnchor, Easing, Rational, TimeError, AUDIO_SAMPLE_RATE_HZ, NS_PER_SEC, PTS_TIMEBASE_HZ,
 };

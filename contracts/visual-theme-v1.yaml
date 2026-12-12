@@ -1,16 +1,15 @@
 metadata:
-  version: 1.0.0
+  version: 2.0.0
   created: '2026-12-07'
   author: PAIML Engineering
-  description: "Sovereign Visual Design System contract (APR-STUDIO-UNIFIED-001): canonical palette, 256-entry OKLab LUTs, Rgba32Float linear HDR -> ACES -> post-tone-map 2D UI pipeline, 12-step OKLCh chroma bisection, deterministic spatial IGN dithering, Rec.709 VUI + legal Y=16 black, >= 2.0px/3.0px 4:2:0 stroke floors, 93%/90%/12% 16:9 broadcast safe zones, 180-degree shutter sub-stepping, 48 kHz rational CueAnchor A/V sync, and 1080p/4K broadcast encoding ladder."
+  description: "Sovereign Visual Design System contract (APR-STUDIO-UNIFIED-001): canonical palette, 256-entry OKLab LUTs, Rgba32Float linear HDR -> Khronos PBR Neutral -> post-tone-map 2D UI pipeline, 12-step OKLCh chroma bisection, deterministic spatial IGN dithering, Rec.709 VUI + legal Y=16 black, >= 2.0px/3.0px 4:2:0 stroke floors, 93%/90%/12% 16:9 broadcast safe zones, 180-degree shutter sub-stepping, 48 kHz rational CueAnchor A/V sync, and 1080p/4K broadcast encoding ladder."
   kind: pattern
   references:
     - "docs/specifications/APR-STUDIO-UNIFIED-001-build-once-deploy-many.md"
     - "crates/aprender-scene-ir"
     - "ITU-R BT.709-6 — Parameter values for the HDTV standards for production and international programme exchange"
-    - "ITU-R BT.2100-2 — Image parameter values for high dynamic range television"
     - "Jimenez (2014) — Next Generation Post Processing in Call of Duty: Advanced Warfare (Interleaved Gradient Noise)"
-    - "Narkowicz (2016) — ACES Filmic Tone Mapping Curve"
+    - "Khronos (2024) — PBR Neutral Tone Mapper"
     - "Ottosson (2020) — A perceptual color space for image processing (OKLab / OKLCh)"
 
 palette:
@@ -24,7 +23,7 @@ palette:
 color_pipeline:
   working_space: "linear-rec709"
   hdr_stage_format: "Rgba32Float"
-  tone_mapper: "aces_filmic_narkowicz"
+  tone_mapper: "khronos_pbr_neutral"
   tone_map_scope: "stage_a_3d_only"
   ui_2d_compositing: "post_tone_map_linear_over"
   oklab_luts:
@@ -49,12 +48,6 @@ broadcast_mastering:
     legal_black_y: 16
     legal_white_y: 235
     legal_chroma_range: [16, 240]
-  hdr10_optional:
-    pixel_format: "yuv420p10le"
-    color_primaries: "bt2020"
-    color_trc: "smpte2084"
-    colorspace: "bt2020nc"
-    diffuse_ui_white_nits: 203
   chroma_420_floors:
     stroke_px_1080p_min: 2.0
     stroke_px_4k_min: 3.0
@@ -92,25 +85,23 @@ broadcast_mastering:
       audio: "aac-lc 48kHz stereo 192kbps"
       movflags: "+faststart"
     master_4k60:
-      codec: "libx265"
-      profile_level: "Main10@L5.1"
-      pixel_format: "yuv420p10le"
+      codec: "libx264"
+      profile_level: "High@L5.2"
+      pixel_format: "yuv420p"
       crf: 16
       maxrate: "45M"
-      x265_params: "aq-mode=3:no-sao=1"
-      fallback_codec: "libx264 High@L5.2"
       audio: "aac-lc 48kHz stereo 192kbps"
       movflags: "+faststart"
 
 equations:
-  aces_filmic_narkowicz:
-    formula: "f(x) = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0)"
-    domain: "x >= 0.0 (linear Rec.709 HDR radiance from Stage A Rgba32Float)"
-    codomain: "[0.0, 1.0] (linear SDR ready for Stage C 2D UI compositing)"
+  pbr_neutral_tonemap:
+    formula: "x = min(rgb); offset = x - 6.25*x^2 if x < 0.08 else 0.04; c = rgb - offset; peak = max(c); if peak < 0.76: c else: newPeak = 1 - 0.0576/(peak - 0.52); k = 1/(0.15*(peak - newPeak) + 1); out = mix(newPeak, c*newPeak/peak, k)"
+    domain: "rgb in [0, +inf]^3 (linear Rec.709 HDR radiance from Stage A Rgba32Float); NaN and negative channels are read as 0"
+    codomain: "[0.0, 1.0]^3 (linear SDR ready for Stage C 2D UI compositing)"
     invariants:
       - "Applied ONLY to Stage A (3D HDR), never to Stage C (2D UI/HUD/OKLab LUTs)"
-      - "Monotonically non-decreasing on [0, +inf)"
-      - "f(0.0) == 0.0 and finite for all finite x >= 0.0"
+      - "f(0, 0, 0) == (0, 0, 0) and every output is finite and in [0, 1] for every f32 input"
+      - "A channel of +inf yields (1, 1, 1), the limit of the curve"
   srgb_transfer_roundtrip:
     formula: "linear_to_srgb_u8(srgb_u8_to_linear(c)) = c (IEC 61966-2-1 piecewise transfer)"
     domain: "c in {0..255} 8-bit sRGB channel"
@@ -182,10 +173,10 @@ proof_obligations:
 
 falsification_tests:
   - id: FALSIFY-VTH-001
-    rule: "Stage C 2D UI colors are never distorted by ACES tone mapping"
-    prediction: "Compositing #f59e0b after ACES preserves exact RGB (245, 158, 11) within +/- 1 LSB"
+    rule: "Stage C 2D UI colors are never distorted by Stage B tone mapping"
+    prediction: "Compositing #f59e0b after tone mapping preserves exact RGB (245, 158, 11) within +/- 1 LSB"
     test: "crates/aprender-scene-ir unit test verifying post-tone-map UI composite vs pre-tone-map distortion"
-    if_fails: "2D UI was composited before ACES instead of Stage C post-tone-map"
+    if_fails: "2D UI was composited before tone mapping instead of Stage C post-tone-map"
   - id: FALSIFY-VTH-002
     rule: "Out-of-gamut OKLCh chroma is bisected into [0, 1]^3 without clipping hue"
     prediction: "High-chroma OKLCh (L=0.7, C=0.4, h=2.0) maps to in-gamut RGB with all channels in [0, 1]"

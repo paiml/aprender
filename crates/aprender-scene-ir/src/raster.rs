@@ -1,8 +1,8 @@
 //! `SimdSwRaster`, an allocation-free scalar reference rasterizer (it has no SIMD code yet), the
-//! ACES Narkowicz tone mapper, premultiplied `over_linear`, and QA helpers (`roi_ssim`,
+//! Khronos PBR Neutral Stage B pass, premultiplied `over_linear`, and QA helpers (`roi_ssim`,
 //! `worst_tile_ssim_64`, NaN/Inf check).
 
-use crate::color::quantize_srgb_dithered_u8;
+use crate::color::{pbr_neutral_tonemap, quantize_srgb_dithered_u8};
 use crate::packet::{Rect2d, RgbaLinear};
 use crate::safety::SceneBudget;
 
@@ -16,35 +16,6 @@ pub fn over_linear(dst: RgbaLinear, src: RgbaLinear) -> RgbaLinear {
         b: src.b + dst.b * inv_a,
         a: src.a + dst.a * inv_a,
     }
-}
-
-/// ACES Filmic tone mapping curve (Narkowicz 2016) for a single linear HDR channel.
-///
-/// `+inf` saturates to `1.0`; `NaN` and values `<= 0.0` map to `0.0`. Inputs `>= 1e5`
-/// return `1.0` directly: the clamped curve already equals `1.0` for every `x >= 7.25`
-/// (`0.08x^2 - 0.56x - 0.14 >= 0`), and the shortcut keeps `x * x` from overflowing. Run
-/// [`SimdSwRaster::check_finite_hdr`] before tone mapping to detect non-finite input.
-#[inline]
-pub fn aces_narkowicz(x: f32) -> f32 {
-    if x.is_nan() || x <= 0.0 {
-        return 0.0;
-    }
-    if x >= 1e5 {
-        return 1.0;
-    }
-    let num = x * (2.51 * x + 0.03);
-    let den = x * (2.43 * x + 0.59) + 0.14;
-    (num / den).clamp(0.0, 1.0)
-}
-
-/// Apply ACES Filmic tone mapping (Narkowicz 2016) to linear HDR `[r, g, b]`.
-#[inline]
-pub fn aces_narkowicz_rgb(rgb: [f32; 3]) -> [f32; 3] {
-    [
-        aces_narkowicz(rgb[0]),
-        aces_narkowicz(rgb[1]),
-        aces_narkowicz(rgb[2]),
-    ]
 }
 
 /// Pre-allocated linear RGBA framebuffer view with zero heap allocations.
@@ -109,10 +80,10 @@ impl SimdSwRaster {
         }
     }
 
-    /// Stage B: apply ACES Filmic Narkowicz tone mapping in-place to Stage A HDR pixels.
-    pub fn apply_aces_stage_b(target: &mut FrameTarget<'_>) {
+    /// Stage B: apply Khronos PBR Neutral tone mapping in-place to Stage A HDR pixels.
+    pub fn apply_pbr_neutral_stage_b(target: &mut FrameTarget<'_>) {
         for px in target.pixels.iter_mut() {
-            let mapped = aces_narkowicz_rgb([px.r, px.g, px.b]);
+            let mapped = pbr_neutral_tonemap([px.r, px.g, px.b]);
             px.r = mapped[0];
             px.g = mapped[1];
             px.b = mapped[2];

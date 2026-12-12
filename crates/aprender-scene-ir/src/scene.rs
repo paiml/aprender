@@ -5,7 +5,8 @@ use core::fmt;
 
 use crate::color::ResolvedTheme;
 use crate::packet::{ScenePacketArena, ScenePacketRef};
-use crate::time::{CueAnchor, Easing};
+use crate::tape::EventTape;
+use crate::time::{CueAnchor, Easing, Rational, TimeError};
 
 /// Domain classification for an `AprScene` implementation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -102,11 +103,20 @@ pub enum SceneError {
     BudgetExceeded,
     /// Contract repair did not restore `ContractStatus::Ok` (rule id of the failing invariant).
     ContractUnrepairable(u16),
+    /// Exact frame-clock arithmetic failed (for example a frame index that overflows `u64`).
+    Time(TimeError),
+}
+
+impl From<TimeError> for SceneError {
+    fn from(e: TimeError) -> Self {
+        Self::Time(e)
+    }
 }
 
 impl fmt::Display for SceneError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Time(e) => write!(f, "timeline error: {e:?}"),
             Self::UnknownParam(id) => write!(f, "unknown param id {id}"),
             Self::NonFiniteValue => f.write_str("non-finite value"),
             Self::OutOfRange => f.write_str("value out of range"),
@@ -205,8 +215,23 @@ pub trait AprScene {
     /// [`Keyframe::validate`].
     fn apply_keyframe(&mut self, kf: &Keyframe) -> Result<(), SceneError>;
 
-    /// Advance simulation by one fixed tick of duration `dt_ns` nanoseconds.
-    fn step(&mut self, tick: SimTick, dt_ns: u64, input: &SceneInput) -> StepOutcome;
+    /// Advance the simulation to frame `frame_index` of the exact rate `fps`, seeded by `seed`,
+    /// applying the `tape` events recorded on that frame (an empty tape means no inputs).
+    ///
+    /// The clock is integer rational: frame `n` starts at `n * den / num` seconds, with no float
+    /// anywhere. The same inputs must give the same state, so the same `state_hash`.
+    ///
+    /// # Errors
+    ///
+    /// [`SceneError::Time`] if the frame's start time does not fit the integer clock, or any
+    /// error a tape event raises through the scene's own rules.
+    fn step(
+        &mut self,
+        frame_index: u64,
+        fps: Rational,
+        seed: u64,
+        tape: &EventTape,
+    ) -> Result<StepOutcome, SceneError>;
 
     /// Evaluate scene invariant contracts. Implementations should not allocate here.
     fn contract_status(&self) -> ContractStatus;
