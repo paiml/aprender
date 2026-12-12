@@ -3,6 +3,8 @@
 //! The default selection is `q_proj` and `v_proj`, which is what the pipeline has always
 //! built. `all-linear` selects all seven projections of each transformer block.
 
+use crate::transformer::TransformerConfig;
+
 /// One projection of a transformer block that can carry a LoRA adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoraModule {
@@ -50,8 +52,37 @@ impl LoraModule {
     /// # Errors
     /// Refuses an empty list, and any name that is not a projection or `all-linear`.
     pub fn parse_list(names: &[&str]) -> crate::Result<Vec<LoraModule>> {
-        let _ = names;
-        Ok(Vec::new())
+        if names.is_empty() {
+            return Err(crate::Error::ConfigError("LoRA target module list is empty".to_string()));
+        }
+        let mut selected = [false; 7];
+        for name in names {
+            let key = name.trim().to_ascii_lowercase();
+            if matches!(key.as_str(), "all-linear" | "all_linear") {
+                selected = [true; 7];
+                continue;
+            }
+            let idx = Self::ALL.iter().position(|m| m.name() == key).ok_or_else(|| {
+                crate::Error::ConfigError(format!("unknown LoRA target module '{name}'"))
+            })?;
+            selected[idx] = true;
+        }
+        Ok(Self::ALL.iter().copied().zip(selected).filter_map(|(m, on)| on.then_some(m)).collect())
+    }
+
+    /// The `(d_out, d_in)` shape of this projection's base weight in `cfg`.
+    pub(super) fn dims(self, cfg: &TransformerConfig) -> (usize, usize) {
+        let hidden = cfg.hidden_size;
+        let head_dim = cfg.head_dim_override.unwrap_or(hidden / cfg.num_attention_heads);
+        let q_dim = cfg.num_attention_heads * head_dim;
+        let kv_dim = cfg.num_kv_heads * head_dim;
+        match self {
+            Self::QProj => (q_dim, hidden),
+            Self::KProj | Self::VProj => (kv_dim, hidden),
+            Self::OProj => (hidden, q_dim),
+            Self::GateProj | Self::UpProj => (cfg.intermediate_size, hidden),
+            Self::DownProj => (hidden, cfg.intermediate_size),
+        }
     }
 }
 

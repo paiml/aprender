@@ -348,6 +348,7 @@ fn build_instruct_config(
         max_seq_len: max_seq_len.unwrap_or(InstructConfig::default().max_seq_len),
         gradient_clip_norm: Some(1.0),
         quantize_nf4: matches!(config.method, Method::QLoRA),
+        lora_target_modules: InstructConfig::default().lora_target_modules,
     }
 }
 
