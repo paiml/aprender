@@ -77,6 +77,10 @@ pub struct LoRALayer {
     /// steps draw fresh, but reproducible, masks. Interior mutability keeps
     /// `forward(&self)` (shared borrow) while remaining deterministic for a seed.
     dropout_step: Cell<u64>,
+    /// The projection this adapter was built for (instruct pipeline). `None` for adapters
+    /// built elsewhere. The pipeline refuses a missing or wrong role, so a swapped q/v pair
+    /// cannot train into the wrong projection when q and v have the same shape (MHA).
+    target: Option<crate::finetune::instruct_pipeline::LoraModule>,
 }
 
 impl LoRALayer {
@@ -123,7 +127,28 @@ impl LoRALayer {
             training: false,
             dropout_seed: 0,
             dropout_step: Cell::new(0),
+            target: None,
         }
+    }
+
+    /// Tag this adapter with the projection it was built for.
+    #[must_use]
+    pub(crate) fn with_target(
+        mut self,
+        target: crate::finetune::instruct_pipeline::LoraModule,
+    ) -> Self {
+        self.target = Some(target);
+        self
+    }
+
+    /// The projection this adapter was built for, if it was tagged.
+    pub(crate) fn target(&self) -> Option<crate::finetune::instruct_pipeline::LoraModule> {
+        self.target
+    }
+
+    /// Output and input dimensions `(d_out, d_in)`.
+    pub(crate) fn dims(&self) -> (usize, usize) {
+        (self.d_out, self.d_in)
     }
 
     /// Create a new LoRA layer with explicit scaling mode (ENT-LoRA-004)

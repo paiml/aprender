@@ -189,8 +189,9 @@ pub(super) struct InstructGpuTrainingState {
 pub struct InstructPipeline {
     /// Base transformer model
     pub model: Transformer,
-    /// LoRA adapters applied to Q/V attention projections
-    pub lora_layers: Vec<LoRALayer>,
+    /// LoRA adapters applied to Q/V attention projections. Read via `lora_layers()`;
+    /// written only inside aprender-train, so no outside caller can install a set.
+    pub(crate) lora_layers: Vec<LoRALayer>,
     /// Pipeline configuration
     pub config: InstructConfig,
     /// AdamW optimizer for trainable parameters

@@ -6,20 +6,31 @@
 use crate::lora::LoRALayer;
 use crate::transformer::TransformerConfig;
 
-/// Refuses a `lora_layers` set the training path cannot train: it must be empty (the
-/// rank-0 path) or hold exactly a q_proj and a v_proj adapter per layer, in that order.
+/// Refuses a `lora_layers` set the training path cannot train. An empty set is only
+/// valid at rank 0 (the no-adapter path); at rank > 0 it would train nothing and still
+/// return a loss. A non-empty set must hold exactly a q_proj and a v_proj adapter per
+/// layer, in that order.
 ///
-/// Shapes are checked against the model config, not `InstructConfig`, because the
-/// `lora_layers` and `config` fields are both public and can be set by hand.
+/// Each adapter must carry the role of its slot (set by `build_lora_layers`), and its
+/// `(d_out, d_in)` must match that projection's shape in the model config. The role is
+/// what tells q from v when they have the same shape (MHA).
 ///
 /// # Errors
-/// Returns `ConfigError` naming the expected and actual adapter count, or the first
-/// layer whose base weight is not the q_proj or v_proj shape.
+/// Returns `ConfigError` for an empty set at rank > 0, for a count other than
+/// two per layer, or for the first adapter whose role or shape does not match its slot.
 pub(super) fn check_trainable_layers(
     layers: &[LoRALayer],
     cfg: &TransformerConfig,
+    lora_rank: usize,
 ) -> crate::Result<()> {
     if layers.is_empty() {
+        if lora_rank > 0 {
+            return Err(crate::Error::ConfigError(format!(
+                "lora_layers is empty but lora_rank is {lora_rank}: the training path would \
+                 train no adapters (expected {} q_proj and v_proj adapters)",
+                2 * cfg.num_hidden_layers
+            )));
+        }
         return Ok(());
     }
     let expected = 2 * cfg.num_hidden_layers;
@@ -30,22 +41,25 @@ pub(super) fn check_trainable_layers(
             layers.len()
         )));
     }
-    let (q_out, q_in) = LoraModule::QProj.dims(cfg);
-    let (v_out, v_in) = LoraModule::VProj.dims(cfg);
-    for (layer, pair) in layers.chunks_exact(2).enumerate() {
-        if let [q, v] = pair {
-            if q.base_weight().len() != q_out * q_in {
-                return Err(crate::Error::ConfigError(format!(
-                    "lora_layers[{}] must be the q_proj adapter ({q_out}x{q_in})",
-                    2 * layer
-                )));
-            }
-            if v.base_weight().len() != v_out * v_in {
-                return Err(crate::Error::ConfigError(format!(
-                    "lora_layers[{}] must be the v_proj adapter ({v_out}x{v_in})",
-                    2 * layer + 1
-                )));
-            }
+    for (index, layer) in layers.iter().enumerate() {
+        let (role, name) = if index % 2 == 0 {
+            (LoraModule::QProj, "q_proj")
+        } else {
+            (LoraModule::VProj, "v_proj")
+        };
+        if layer.target() != Some(role) {
+            return Err(crate::Error::ConfigError(format!(
+                "lora_layers[{index}] must be the {name} adapter, got {:?}",
+                layer.target()
+            )));
+        }
+        let (want_out, want_in) = role.dims(cfg);
+        let (d_out, d_in) = layer.dims();
+        if (d_out, d_in) != (want_out, want_in) {
+            return Err(crate::Error::ConfigError(format!(
+                "lora_layers[{index}] must be the {name} adapter ({want_out}x{want_in}), \
+                 got {d_out}x{d_in}"
+            )));
         }
     }
     Ok(())
@@ -321,6 +335,91 @@ mod tests {
 
         let Err(err) = pipeline.train_step(&[0, 1, 2], &[3, 4, 5]) else {
             panic!("a hand-assigned all-linear adapter set must be refused, not trained");
+        };
+        assert!(err.to_string().contains("lora_layers"), "wrong refusal, got: {err}");
+    }
+
+    #[test]
+    fn train_step_refuses_empty_set_when_rank_positive() {
+        // Rank 4 with no adapters trains nothing and still returns a loss: a silent no-op.
+        let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
+        let mut pipeline = pipeline_with_rank4(&model_config);
+        pipeline.lora_layers.clear();
+
+        let Err(err) = pipeline.train_step(&[0, 1, 2], &[3, 4, 5]) else {
+            panic!("an empty lora_layers set at rank 4 must be refused, not trained as a no-op");
+        };
+        assert!(err.to_string().contains("lora_layers"), "wrong refusal, got: {err}");
+    }
+
+    #[test]
+    fn train_step_accepts_empty_set_at_rank_zero() {
+        // Rank 0 is the no-adapter path: an empty set is the correct state, not a refusal.
+        let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
+        let config = InstructConfig { lora_rank: 0, max_seq_len: 64, ..InstructConfig::default() };
+        let mut pipeline = InstructPipeline::new(&model_config, config).expect("rank 0 must build");
+        assert!(pipeline.lora_layers.is_empty(), "rank 0 builds no adapters");
+
+        pipeline
+            .train_step(&[0, 1, 2], &[3, 4, 5])
+            .expect("an empty set at rank 0 is the rank-0 path, not a refusal");
+    }
+
+    /// An adapter tagged with `module`, of the given (d_out, d_in) shape, rank 4.
+    /// Tagged, so the test reaches the shape check instead of the role check.
+    fn adapter_of_shape(module: LoraModule, dims: (usize, usize)) -> crate::lora::LoRALayer {
+        let (d_out, d_in) = dims;
+        crate::lora::LoRALayer::new(crate::Tensor::zeros(d_out * d_in, false), d_out, d_in, 4, 4.0)
+            .with_target(module)
+    }
+
+    #[test]
+    fn train_step_refuses_transposed_v_adapter() {
+        // GQA: v is (kv_dim, hidden). Transposed it has the same element count, so a
+        // base-length check passes and train_step panics in the matmul.
+        let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
+        let mut pipeline = pipeline_with_rank4(&model_config);
+        let (v_out, v_in) = LoraModule::VProj.dims(&model_config);
+        for layer in 0..model_config.num_hidden_layers {
+            pipeline.lora_layers[2 * layer + 1] =
+                adapter_of_shape(LoraModule::VProj, (v_in, v_out));
+        }
+
+        let Err(err) = pipeline.train_step(&[0, 1, 2], &[3, 4, 5]) else {
+            panic!("a transposed v adapter must be refused, not trained");
+        };
+        assert!(err.to_string().contains("lora_layers"), "wrong refusal, got: {err}");
+    }
+
+    #[test]
+    fn train_step_refuses_swapped_q_v_pair_under_mha() {
+        // MHA: q, k and v are all (hidden, hidden), so a swapped q/v pair has the right
+        // count and the right shapes. Only the adapter's role can refuse it.
+        let base = TransformerConfig::tiny();
+        let model_config = TransformerConfig { num_kv_heads: base.num_attention_heads, ..base };
+        let mut pipeline = pipeline_with_rank4(&model_config);
+        for pair in pipeline.lora_layers.chunks_mut(2) {
+            pair.swap(0, 1);
+        }
+
+        let Err(err) = pipeline.train_step(&[0, 1, 2], &[3, 4, 5]) else {
+            panic!("a swapped q/v pair under MHA must be refused, not trained into v");
+        };
+        assert!(err.to_string().contains("lora_layers"), "wrong refusal, got: {err}");
+    }
+
+    #[test]
+    fn train_step_refuses_q_slot_with_v_shape() {
+        // GQA: a v-shaped adapter in the q_proj slot. Guards the q-shape check on its own.
+        let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
+        let mut pipeline = pipeline_with_rank4(&model_config);
+        let (v_out, v_in) = LoraModule::VProj.dims(&model_config);
+        for layer in 0..model_config.num_hidden_layers {
+            pipeline.lora_layers[2 * layer] = adapter_of_shape(LoraModule::QProj, (v_out, v_in));
+        }
+
+        let Err(err) = pipeline.train_step(&[0, 1, 2], &[3, 4, 5]) else {
+            panic!("a q_proj slot holding a v-shaped adapter must be refused");
         };
         assert!(err.to_string().contains("lora_layers"), "wrong refusal, got: {err}");
     }

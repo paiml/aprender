@@ -22,7 +22,11 @@ impl InstructPipeline {
         prompt_ids: &[u32],
         response_ids: &[u32],
     ) -> crate::Result<InstructStepResult> {
-        super::lora_targets::check_trainable_layers(&self.lora_layers, self.model.config())?;
+        super::lora_targets::check_trainable_layers(
+            &self.lora_layers,
+            self.model.config(),
+            self.config.lora_rank,
+        )?;
         Ok(self.train_step_unchecked(prompt_ids, response_ids))
     }
 

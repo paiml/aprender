@@ -362,13 +362,10 @@ impl InstructPipeline {
                     weight.data().as_slice().expect("contiguous projection weight").to_vec(),
                     false,
                 );
-                lora_layers.push(LoRALayer::new(
-                    base,
-                    d_out,
-                    d_in,
-                    config.lora_rank,
-                    config.lora_alpha,
-                ));
+                lora_layers.push(
+                    LoRALayer::new(base, d_out, d_in, config.lora_rank, config.lora_alpha)
+                        .with_target(module),
+                );
             }
         }
         lora_layers
