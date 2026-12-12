@@ -25,6 +25,28 @@ impl CudaExecutor {
         Ok(())
     }
 
+    /// T-COV-95: Reject null device pointers before any kernel launch.
+    /// Null pointers corrupt GPU context - fail loudly at API boundary.
+    fn validate_layer_weight_ptrs(layer_weights: &ValidatedLayerWeights) -> Result<(), GpuError> {
+        let checks: [(u64, &str); 9] = [
+            (layer_weights.attn_norm_ptr, "attn_norm_ptr is null (0)"),
+            (layer_weights.attn_q_ptr, "attn_q_ptr is null (0)"),
+            (layer_weights.attn_k_ptr, "attn_k_ptr is null (0)"),
+            (layer_weights.attn_v_ptr, "attn_v_ptr is null (0)"),
+            (layer_weights.attn_output_ptr, "attn_output_ptr is null (0)"),
+            (layer_weights.ffn_norm_ptr, "ffn_norm_ptr is null (0)"),
+            (layer_weights.ffn_gate_ptr, "ffn_gate_ptr is null (0)"),
+            (layer_weights.ffn_up_ptr, "ffn_up_ptr is null (0)"),
+            (layer_weights.ffn_down_ptr, "ffn_down_ptr is null (0)"),
+        ];
+        for (ptr, msg) in checks {
+            if ptr == 0 {
+                return Err(GpuError::InvalidParameter(msg.into()));
+            }
+        }
+        Ok(())
+    }
+
     /// Dispatch a GEMV operation based on weight quantization type.
     ///
     /// PMAT-232 CONTRACT: Exhaustive dispatch — no catch-all.
@@ -82,43 +104,7 @@ impl CudaExecutor {
 
         // PROHIBITION-OF-MIRACLES (T-COV-95): Validate pointers BEFORE kernel launch
         // Null pointers corrupt GPU context - fail loudly at API boundary
-        if layer_weights.attn_norm_ptr == 0 {
-            return Err(GpuError::InvalidParameter(
-                "attn_norm_ptr is null (0)".into(),
-            ));
-        }
-        if layer_weights.attn_q_ptr == 0 {
-            return Err(GpuError::InvalidParameter("attn_q_ptr is null (0)".into()));
-        }
-        if layer_weights.attn_k_ptr == 0 {
-            return Err(GpuError::InvalidParameter("attn_k_ptr is null (0)".into()));
-        }
-        if layer_weights.attn_v_ptr == 0 {
-            return Err(GpuError::InvalidParameter("attn_v_ptr is null (0)".into()));
-        }
-        if layer_weights.attn_output_ptr == 0 {
-            return Err(GpuError::InvalidParameter(
-                "attn_output_ptr is null (0)".into(),
-            ));
-        }
-        if layer_weights.ffn_norm_ptr == 0 {
-            return Err(GpuError::InvalidParameter(
-                "ffn_norm_ptr is null (0)".into(),
-            ));
-        }
-        if layer_weights.ffn_gate_ptr == 0 {
-            return Err(GpuError::InvalidParameter(
-                "ffn_gate_ptr is null (0)".into(),
-            ));
-        }
-        if layer_weights.ffn_up_ptr == 0 {
-            return Err(GpuError::InvalidParameter("ffn_up_ptr is null (0)".into()));
-        }
-        if layer_weights.ffn_down_ptr == 0 {
-            return Err(GpuError::InvalidParameter(
-                "ffn_down_ptr is null (0)".into(),
-            ));
-        }
+        Self::validate_layer_weight_ptrs(layer_weights)?;
 
         // Get dimension info
         let q_dim = (self.kv_num_heads * self.kv_head_dim) as u32;

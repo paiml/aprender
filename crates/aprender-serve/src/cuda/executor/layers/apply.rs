@@ -228,41 +228,14 @@ impl CudaExecutor {
             self.residual_add_into(q_buf, &q_bias_buf, q_buf, q_dim)?;
             std::mem::forget(q_bias_buf);
 
-            if !skip_debug && (layer_idx == 0 || layer_idx == 4 || layer_idx == 5) {
-                self.stream.synchronize()?;
-                let mut q_check = vec![0.0f32; q_buf.len()];
-                q_buf.copy_to_host(&mut q_check)?;
-                eprintln!(
-                    "[BIAS-FIX-L{}] Q after bias: first 5 = {:?}",
-                    layer_idx,
-                    &q_check[..5.min(q_check.len())]
-                );
+            if Self::bias_debug_layer(skip_debug, layer_idx) {
+                self.debug_dump_biased(q_buf, "Q", layer_idx)?;
             }
         }
         if layer_weights.attn_k_bias_len > 0 {
             // GQA-DEBUG: Print K values BEFORE bias to isolate issue
             if !skip_debug && layer_idx == 0 {
-                self.stream.synchronize()?;
-                let mut k_pre = vec![0.0f32; k_buf.len()];
-                k_buf.copy_to_host(&mut k_pre)?;
-                eprintln!(
-                    "[GQA-DEBUG-L0] K BEFORE bias: first 5 = {:?}",
-                    &k_pre[..5.min(k_pre.len())]
-                );
-                // SAFETY: bias ptr/len from validated layer_weights, GPU memory pre-allocated
-                let k_bias_buf_check = unsafe {
-                    GpuBuffer::<f32>::from_raw_parts(
-                        layer_weights.attn_k_bias_ptr,
-                        layer_weights.attn_k_bias_len,
-                    )
-                };
-                let mut k_bias_vals = vec![0.0f32; k_bias_buf_check.len()];
-                k_bias_buf_check.copy_to_host(&mut k_bias_vals)?;
-                eprintln!(
-                    "[GQA-DEBUG-L0] K bias values: first 5 = {:?}",
-                    &k_bias_vals[..5.min(k_bias_vals.len())]
-                );
-                std::mem::forget(k_bias_buf_check);
+                self.debug_k_bias_pre(k_buf, layer_weights)?;
             }
 
             // SAFETY: Pointer and length from layer_weights validated at model load time
@@ -275,15 +248,8 @@ impl CudaExecutor {
             self.residual_add_into(k_buf, &k_bias_buf, k_buf, kv_dim)?;
             std::mem::forget(k_bias_buf);
 
-            if !skip_debug && (layer_idx == 0 || layer_idx == 4 || layer_idx == 5) {
-                self.stream.synchronize()?;
-                let mut k_check = vec![0.0f32; k_buf.len()];
-                k_buf.copy_to_host(&mut k_check)?;
-                eprintln!(
-                    "[BIAS-FIX-L{}] K after bias: first 5 = {:?}",
-                    layer_idx,
-                    &k_check[..5.min(k_check.len())]
-                );
+            if Self::bias_debug_layer(skip_debug, layer_idx) {
+                self.debug_dump_biased(k_buf, "K", layer_idx)?;
             }
         }
         if layer_weights.attn_v_bias_len > 0 {
@@ -297,17 +263,64 @@ impl CudaExecutor {
             self.residual_add_into(v_buf, &v_bias_buf, v_buf, kv_dim)?;
             std::mem::forget(v_bias_buf);
 
-            if !skip_debug && (layer_idx == 0 || layer_idx == 4 || layer_idx == 5) {
-                self.stream.synchronize()?;
-                let mut v_check = vec![0.0f32; v_buf.len()];
-                v_buf.copy_to_host(&mut v_check)?;
-                eprintln!(
-                    "[BIAS-FIX-L{}] V after bias: first 5 = {:?}",
-                    layer_idx,
-                    &v_check[..5.min(v_check.len())]
-                );
+            if Self::bias_debug_layer(skip_debug, layer_idx) {
+                self.debug_dump_biased(v_buf, "V", layer_idx)?;
             }
         }
+        Ok(())
+    }
+
+    /// Debug gate for the QKV-bias dumps (layers 0, 4, 5 when not `skip_debug`).
+    fn bias_debug_layer(skip_debug: bool, layer_idx: usize) -> bool {
+        !skip_debug && (layer_idx == 0 || layer_idx == 4 || layer_idx == 5)
+    }
+
+    /// Debug: sync, copy the first values of a QKV buffer after bias, and print them.
+    fn debug_dump_biased(
+        &mut self,
+        buf: &GpuBuffer<f32>,
+        name: &str,
+        layer_idx: usize,
+    ) -> Result<(), GpuError> {
+        self.stream.synchronize()?;
+        let mut check = vec![0.0f32; buf.len()];
+        buf.copy_to_host(&mut check)?;
+        eprintln!(
+            "[BIAS-FIX-L{}] {} after bias: first 5 = {:?}",
+            layer_idx,
+            name,
+            &check[..5.min(check.len())]
+        );
+        Ok(())
+    }
+
+    /// GQA-DEBUG: Print K values before the K bias is applied (layer 0 only).
+    fn debug_k_bias_pre(
+        &mut self,
+        k_buf: &GpuBuffer<f32>,
+        layer_weights: &ValidatedLayerWeights,
+    ) -> Result<(), GpuError> {
+        self.stream.synchronize()?;
+        let mut k_pre = vec![0.0f32; k_buf.len()];
+        k_buf.copy_to_host(&mut k_pre)?;
+        eprintln!(
+            "[GQA-DEBUG-L0] K BEFORE bias: first 5 = {:?}",
+            &k_pre[..5.min(k_pre.len())]
+        );
+        // SAFETY: bias ptr/len from validated layer_weights, GPU memory pre-allocated
+        let k_bias_buf_check = unsafe {
+            GpuBuffer::<f32>::from_raw_parts(
+                layer_weights.attn_k_bias_ptr,
+                layer_weights.attn_k_bias_len,
+            )
+        };
+        let mut k_bias_vals = vec![0.0f32; k_bias_buf_check.len()];
+        k_bias_buf_check.copy_to_host(&mut k_bias_vals)?;
+        eprintln!(
+            "[GQA-DEBUG-L0] K bias values: first 5 = {:?}",
+            &k_bias_vals[..5.min(k_bias_vals.len())]
+        );
+        std::mem::forget(k_bias_buf_check);
         Ok(())
     }
 
