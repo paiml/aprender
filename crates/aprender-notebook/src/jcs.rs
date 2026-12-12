@@ -30,6 +30,24 @@ pub enum JcsError {
     /// A string or key that is not NFC.
     #[error("string is not in Unicode NFC: {0:?}")]
     NotNfc(String),
+    /// A non-finite float met before serialisation, named by its value.
+    #[error("non-finite float {0}")]
+    NonFiniteFloat(String),
+}
+
+/// Refuse a non-finite float before it is turned into JSON. `serde_json::to_value` writes
+/// NaN and the infinities as `null` with no error, so every site that serialises a float
+/// calls this first.
+///
+/// # Errors
+///
+/// Returns [`JcsError::NonFiniteFloat`] naming the value.
+pub fn check_finite(x: f64) -> Result<(), JcsError> {
+    if x.is_finite() {
+        Ok(())
+    } else {
+        Err(JcsError::NonFiniteFloat(format!("{x}")))
+    }
 }
 
 /// The canonical JSON text of `value`.
@@ -295,6 +313,17 @@ mod tests {
     fn non_finite_is_refused() {
         for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(format_f64(x), Err(JcsError::NonFinite));
+        }
+    }
+
+    #[test]
+    fn check_finite_names_the_refused_value() {
+        assert_eq!(check_finite(1.5), Ok(()));
+        for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                check_finite(x),
+                Err(JcsError::NonFiniteFloat(format!("{x}")))
+            );
         }
     }
 
