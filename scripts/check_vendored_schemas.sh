@@ -144,7 +144,7 @@ run_offline() {
 # ===========================================================================
 
 self_test_ref_regex() {
-    head2 "positive control 1/4: \$ref classification case table"
+    head2 "positive control 1/5:\$ref classification case table"
     local tmp rc=0 got want line
     mk_tmp "" tmp || return 0
 
@@ -188,7 +188,7 @@ self_test_ref_regex() {
 }
 
 self_test_corrupt_schema() {
-    head2 "positive control 2/4: an edited schema must fail the manifest"
+    head2 "positive control 2/5:an edited schema must fail the manifest"
     local tmp rc=0
     mk_tmp -d tmp || return 0
     mkdir -p "$tmp/schemas"
@@ -208,7 +208,7 @@ self_test_corrupt_schema() {
 }
 
 self_test_empty_manifest() {
-    head2 "positive control 3/4: a manifest that lists nothing must not pass"
+    head2 "positive control 3/5:a manifest that lists nothing must not pass"
     local tmp rc=0 n
     mk_tmp "" tmp || return 0
     : > "$tmp"
@@ -224,7 +224,7 @@ self_test_empty_manifest() {
 }
 
 self_test_validator_rejects() {
-    head2 "positive control 4/4: the validator must reject a malformed document"
+    head2 "positive control 4/5:the validator must reject a malformed document"
     local tmp rc=0 vrc=0
     mk_tmp -d tmp || return 0
     # Structurally plausible, semantically wrong: legacy statement type, empty
@@ -243,12 +243,64 @@ BAD
     return "$rc"
 }
 
+# Keyset presence rule (#7484). Built in a fixture copy of the real keyset dir,
+# so every stray is an addition the real manifest does not list. The clean copy
+# must be green first, or a red below would mean nothing.
+#   stray regular file  -> presence rule (listed vs present)
+#   stray symlink       -> the `-type l` clause of keyset_present
+#   stray Stray.JSON    -> the `-iname` clause of keyset_present
+self_test_keyset_rules() {
+    head2 "positive control 5/5: keyset presence rule (regular file, symlink, upper-case .JSON)"
+    local tmp rc=0 kdir
+    mk_tmp -d tmp || return 0
+    kdir="$tmp/$KEYSET_DIR"
+    mkdir -p "$kdir"
+    # Copy only what the manifest lists, so a stray already in the real dir
+    # cannot leak into the clean fixture.
+    while IFS= read -r f; do cp "$f" "$kdir/"; done < <(keyset_listed "$KEYSET_MANIFEST")
+    cp "$KEYSET_MANIFEST" "$kdir/"
+
+    if ! ( cd "$tmp" && keyset_disagree "$KEYSET_DIR" "$KEYSET_MANIFEST" >/dev/null ); then
+        bad "clean keyset fixture copy is not green - the stray controls below would measure nothing"
+        rc=1
+    fi
+
+    printf '{}\n' > "$kdir/stray.json"
+    if ( cd "$tmp" && keyset_disagree "$KEYSET_DIR" "$KEYSET_MANIFEST" >/dev/null ); then
+        bad "unlisted regular file stray.json passed the keyset presence rule"
+        rc=1
+    else
+        note "OK - unlisted regular file turns the keyset rule RED"
+    fi
+    rm -f "$kdir/stray.json"
+
+    ln -s /dev/null "$kdir/stray-link.json"
+    if ( cd "$tmp" && keyset_disagree "$KEYSET_DIR" "$KEYSET_MANIFEST" >/dev/null ); then
+        bad "unlisted symlink stray-link.json passed the keyset rule (-type l clause missing)"
+        rc=1
+    else
+        note "OK - unlisted symlink turns the keyset rule RED"
+    fi
+    rm -f "$kdir/stray-link.json"
+
+    printf '{}\n' > "$kdir/Stray.JSON"
+    if ( cd "$tmp" && keyset_disagree "$KEYSET_DIR" "$KEYSET_MANIFEST" >/dev/null ); then
+        bad "unlisted Stray.JSON passed the keyset rule (-iname clause missing)"
+        rc=1
+    else
+        note "OK - unlisted upper-case .JSON turns the keyset rule RED"
+    fi
+    rm -rf "${tmp:?}"
+    return "$rc"
+}
+
 positive_controls() {
     local rc=0
     self_test_ref_regex        || rc=1
     self_test_corrupt_schema   || rc=1
     self_test_empty_manifest   || rc=1
     self_test_validator_rejects || rc=1
+    self_test_keyset_rules     || rc=1
     return "$rc"
 }
 
@@ -339,23 +391,41 @@ check_no_remote_refs() {
     return "$rc"
 }
 
+# The keyset presence rule, shared by the real check and its positive control so
+# the control measures the rule the gate runs. A file counts as a keyset fixture
+# when it is a regular file OR a symlink, at the top level, with any case of
+# .json. Each of the three clauses has its own control in self_test_keyset_rules.
+keyset_listed()  { awk 'NF {print $2}' "$1" | sort; }
+keyset_present() { find "$1" -maxdepth 1 \( -type f -o -type l \) -iname '*.json' -print | sort; }
+
+# Prints the diff and returns 1 when the manifest and the directory disagree.
+# Run from the repo root (or a fixture copy of it), so both sides are relative.
+keyset_disagree() {
+    local dir="$1" manifest="$2" listed present
+    listed="$(keyset_listed "$manifest")"
+    present="$(keyset_present "$dir")"
+    if [ "$listed" != "$present" ]; then
+        diff <(printf '%s\n' "$listed") <(printf '%s\n' "$present") | sed 's/^/    /' || true
+        return 1
+    fi
+    return 0
+}
+
 # Keyset fixtures: the same two rules as schemas/, for the files under
 # tests/fixtures/schemas/ that the #7484 route tests read. Every file is listed,
 # every listed hash still matches, and two is the floor (anything less is vacuous).
 check_keyset_fixtures() {
     head2 "keyset fixtures: $KEYSET_MANIFEST"
-    local listed present n_listed out rc=0
-    listed="$(awk 'NF {print $2}' "$KEYSET_MANIFEST" | sort)"
-    present="$(find "$KEYSET_DIR" -maxdepth 1 -type f -name '*.json' -print | sort)"
+    local listed n_listed out rc=0
+    listed="$(keyset_listed "$KEYSET_MANIFEST")"
     n_listed="$(printf '%s\n' "$listed" | grep -c . || true)"
 
     if [ "${n_listed:-0}" -lt 2 ]; then
         bad "manifest lists ${n_listed:-0} keyset fixture(s); #7484 vendors 2, so anything below 2 is vacuous"
         rc=1
     fi
-    if [ "$listed" != "$present" ]; then
-        bad "keyset manifest and $KEYSET_DIR/ disagree:"
-        diff <(printf '%s\n' "$listed") <(printf '%s\n' "$present") | sed 's/^/    /' || true
+    if ! keyset_disagree "$KEYSET_DIR" "$KEYSET_MANIFEST"; then
+        bad "keyset manifest and $KEYSET_DIR/ disagree (diff above)"
         rc=1
     fi
     out="$(sha256sum -c "$KEYSET_MANIFEST" 2>&1)" || rc=1
