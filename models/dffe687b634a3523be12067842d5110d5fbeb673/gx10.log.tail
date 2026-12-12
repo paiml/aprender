@@ -1,0 +1,21 @@
+   Compiling axum-core v0.4.5
+   Compiling tracing-subscriber v0.3.23
+   Compiling pin-project v1.1.13
+   Compiling arrow v60.0.0
+   Compiling ed25519-dalek v3.0.0
+   Compiling prost-derive v0.14.4
+   Compiling validator_derive v0.20.1
+   Compiling tokio-tungstenite v0.24.0
+   Compiling dirs-sys v0.4.1
+   Compiling hyper-timeout v0.5.2
+   Compiling opentelemetry v0.31.0
+   Compiling strum_macros v0.28.0
+error: could not compile `strum_macros` (lib)
+
+Caused by:
+  could not execute process `/home/noah/.rustup/toolchains/1.93.0-aarch64-unknown-linux-gnu/bin/rustc --crate-name strum_macros --edition=2021 /home/noah/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/strum_macros-0.28.0/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type proc-macro --emit=dep-info,link -C prefer-dynamic -C embed-bitcode=no -C debug-assertions=off --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=42ea77c8735d1511 -C extra-filename=-5b1fbf271d44a08f --out-dir /home/noah/.cache/aprender-release/rel-0.76.1-1761304/target/release/deps -C strip=debuginfo -L dependency=/home/noah/.cache/aprender-release/rel-0.76.1-1761304/target/release/deps --extern heck=/home/noah/.cache/aprender-release/rel-0.76.1-1761304/target/release/deps/libheck-fe4d75b98bcee61d.rlib --extern proc_macro2=/home/noah/.cache/aprender-release/rel-0.76.1-1761304/target/release/deps/libproc_macro2-80a039a65de4db0a.rlib --extern quote=/home/noah/.cache/aprender-release/rel-0.76.1-1761304/target/release/deps/libquote-76bb7f73d0578f33.rlib --extern syn=/home/noah/.cache/aprender-release/rel-0.76.1-1761304/target/release/deps/libsyn-261cde88ea95350e.rlib --extern proc_macro --cap-lints allow` (never executed)
+
+Caused by:
+  No such file or directory (os error 2)
+warning: build failed, waiting for other jobs to finish...
+MODELS-LEG gx10 BUILD-FAILED
