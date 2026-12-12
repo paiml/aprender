@@ -30,8 +30,31 @@ fn collect_adapter_candidates(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
+/// Adapter file names `apr finetune` writes, most preferred first (#8635 D3). A `--task classify`
+/// checkpoint holds `model.safetensors`, `model.apr` and the adapter-only `model.adapter.apr`.
+const KNOWN_ADAPTER_NAMES: [&str; 4] = [
+    "model.adapter.apr",
+    "model.apr",
+    "adapter_model.safetensors",
+    "model.safetensors",
+];
+
+/// Among several candidates, the most preferred known adapter name; `None` when any candidate
+/// has a name `apr finetune` does not write (an unrecognised weight file is never guessed past).
+fn preferred_known_adapter(many: &[PathBuf]) -> Option<PathBuf> {
+    let rank = |p: &PathBuf| {
+        let name = p.file_name()?.to_str()?;
+        KNOWN_ADAPTER_NAMES.iter().position(|k| *k == name)
+    };
+    if many.iter().any(|p| rank(p).is_none()) {
+        return None;
+    }
+    many.iter().min_by_key(|p| rank(p)).cloned()
+}
+
 /// Resolve `--adapter <path>` for merge: accepts a regular file, or a directory with one
 /// `.safetensors` (`model.safetensors`/`adapter_model.safetensors`) or `.apr` adapter file.
+/// A directory holding several known adapter names takes the most preferred one.
 fn resolve_adapter_path(adapter: &Path) -> Result<PathBuf> {
     if !adapter.exists() {
         return Err(CliError::FileNotFound(adapter.to_path_buf()));
@@ -51,14 +74,14 @@ fn resolve_adapter_path(adapter: &Path) -> Result<PathBuf> {
             adapter.display()
         ))),
         [only] => Ok(only.clone()),
-        many => {
+        many => preferred_known_adapter(many).ok_or_else(|| {
             let names: Vec<_> = many.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy())).collect();
-            Err(CliError::ValidationFailed(format!(
+            CliError::ValidationFailed(format!(
                 "Adapter directory '{}' contains multiple adapter files ({}); pass --adapter <file>",
                 adapter.display(),
                 names.join(", ")
-            )))
-        }
+            ))
+        }),
     }
 }
 

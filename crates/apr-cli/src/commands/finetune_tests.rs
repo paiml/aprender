@@ -2340,3 +2340,37 @@ fn falsify_8542_item5_merge_accepts_checkpoint_dir_and_rejects_ambiguous() {
         assert!(err_s(link_dir.path()).contains("broken"));
     }
 }
+
+/// #8635 D3: a folder with several known adapter names resolves by precedence
+/// (model.adapter.apr > model.apr > adapter_model.safetensors > model.safetensors);
+/// an unrecognised weight file among several is still refused.
+#[test]
+fn resolve_adapter_path_prefers_known_names_8635() {
+    let dir = |files: &[&str]| {
+        let d = tempfile::tempdir().expect("tempdir");
+        for f in files {
+            std::fs::write(d.path().join(f), b"x").expect("write");
+        }
+        d
+    };
+    let cases: [(&[&str], &str); 4] = [
+        (
+            &["model.safetensors", "model.apr", "model.adapter.apr"],
+            "model.adapter.apr",
+        ),
+        (&["model.safetensors", "model.apr"], "model.apr"),
+        (
+            &["model.safetensors", "adapter_model.safetensors"],
+            "adapter_model.safetensors",
+        ),
+        (&["model.safetensors"], "model.safetensors"),
+    ];
+    for (files, want) in cases {
+        let d = dir(files);
+        let got = resolve_adapter_path(d.path()).expect("resolves");
+        assert_eq!(got, d.path().join(want), "{files:?}");
+    }
+    let d = dir(&["model.safetensors", "extra.apr"]);
+    let err = resolve_adapter_path(d.path()).unwrap_err().to_string();
+    assert!(err.contains("multiple adapter files"), "{err}");
+}
