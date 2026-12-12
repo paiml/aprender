@@ -7,11 +7,11 @@
 //!
 //! The timeline is not yet written as spine elements; S1 and S1c place it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::model::{
-    refuse, Asset, BaseProject, Captions, Clip, Lane, LaneKind, Marker, ProjectKind, Rational,
-    Refusal, PROFILE_VERSION,
+    is_absolute_ref, refuse, Asset, BaseProject, Captions, Clip, Lane, LaneKind, Marker,
+    ProjectKind, Rational, Refusal, PROFILE_VERSION,
 };
 
 const P: &str = "org.paiml.project";
@@ -171,6 +171,7 @@ pub fn read(xml: &str) -> Result<BaseProject, Refusal> {
         rule: "R12",
         detail: format!("not well-formed XML: {e}"),
     })?;
+    check_document_refs(&doc)?;
     let mut k = Keys(collect_md(&doc)?);
     let (kind, id, fps, frames) = read_header(&mut k)?;
     let captions = read_captions(&mut k)?;
@@ -253,8 +254,112 @@ fn read_captions(k: &mut Keys) -> Result<Captions, Refusal> {
     }
 }
 
+/// F-16: no absolute path or `file:` URI anywhere in the document. The one
+/// exception is the `src` of a media-rep, which [`index_media`] checks exactly.
+fn check_document_refs(doc: &roxmltree::Document<'_>) -> Result<(), Refusal> {
+    doc.descendants().try_for_each(check_node_refs)
+}
+
+fn check_node_refs(node: roxmltree::Node<'_, '_>) -> Result<(), Refusal> {
+    if node.is_text() {
+        return check_text_node(node.text().unwrap_or_default());
+    }
+    if !node.is_element() {
+        return Ok(());
+    }
+    let rep = node.has_tag_name("media-rep");
+    node.attributes()
+        .filter(|attr| !(rep && attr.name() == "src"))
+        .try_for_each(|attr| check_attr(attr.name(), attr.value()))
+}
+
+fn check_text_node(text: &str) -> Result<(), Refusal> {
+    if is_absolute_ref(text.trim()) {
+        return refuse("F-16", "text holds an absolute path or file: URI");
+    }
+    Ok(())
+}
+
+fn check_attr(name: &str, value: &str) -> Result<(), Refusal> {
+    if is_absolute_ref(value) {
+        return refuse("F-16", format!("attribute {name} holds an absolute path"));
+    }
+    Ok(())
+}
+
+/// Indexes every `<asset>` once: the `src` of the single media-rep of each counted
+/// asset id `a0`..`a{count-1}`. Refuses assets outside `<resources>`, uncounted or
+/// duplicate ids, and any media-rep that is not the one of a counted asset.
+fn index_media(
+    doc: &roxmltree::Document<'_>,
+    count: usize,
+) -> Result<HashMap<String, String>, Refusal> {
+    let mut srcs = HashMap::new();
+    for asset in doc.descendants().filter(|n| n.has_tag_name("asset")) {
+        let id = asset.attribute("id").unwrap_or_default();
+        check_asset_placement(asset, id, count)?;
+        let src = single_media_src(asset, id)?;
+        if srcs.insert(id.to_string(), src).is_some() {
+            return refuse("F-16", format!("duplicate asset id {id}"));
+        }
+    }
+    let media_reps = doc
+        .descendants()
+        .filter(|n| n.has_tag_name("media-rep"))
+        .count();
+    if srcs.len() != count || media_reps != count {
+        return refuse(
+            "F-16",
+            format!(
+                "{} asset(s) and {media_reps} media-rep(s), asset.count is {count}",
+                srcs.len()
+            ),
+        );
+    }
+    Ok(srcs)
+}
+
+fn check_asset_placement(
+    asset: roxmltree::Node<'_, '_>,
+    id: &str,
+    count: usize,
+) -> Result<(), Refusal> {
+    let in_resources = asset.parent_element().is_some_and(|r| {
+        r.has_tag_name("resources")
+            && r.parent_element()
+                .is_some_and(|f| f.has_tag_name("fcpxml") && f.parent_element().is_none())
+    });
+    if !in_resources {
+        return refuse("F-16", format!("asset {id} sits outside <resources>"));
+    }
+    let counted = id
+        .strip_prefix('a')
+        .and_then(|n| n.parse::<usize>().ok())
+        .filter(|&i| i < count)
+        .is_some_and(|i| id == format!("a{i}"));
+    if !counted {
+        return refuse(
+            "F-16",
+            format!("asset {id} is not counted by asset.count {count}"),
+        );
+    }
+    Ok(())
+}
+
+fn single_media_src(asset: roxmltree::Node<'_, '_>, id: &str) -> Result<String, Refusal> {
+    let mut reps = asset.children().filter(|c| c.has_tag_name("media-rep"));
+    match (reps.next(), reps.next()) {
+        (Some(rep), None) => Ok(rep.attribute("src").unwrap_or_default().to_string()),
+        _ => refuse(
+            "F-16",
+            format!("asset {id} must hold exactly one media-rep"),
+        ),
+    }
+}
+
 fn read_assets(k: &mut Keys, doc: &roxmltree::Document<'_>) -> Result<Vec<Asset>, Refusal> {
     let count: usize = k.num(&format!("{P}.asset.count"))?;
+    let srcs = index_media(doc, count)?;
     let mut assets = Vec::new();
     for i in 0..count {
         let asset = Asset {
@@ -264,12 +369,7 @@ fn read_assets(k: &mut Keys, doc: &roxmltree::Document<'_>) -> Result<Vec<Asset>
             rel_path: k.take(&format!("{P}.asset.{i}.rel_path"))?,
         };
         let expected = media_src(&asset);
-        let src = doc
-            .descendants()
-            .find(|n| n.has_tag_name("asset") && n.attribute("id") == Some(&*format!("a{i}")))
-            .and_then(|a| a.children().find(|c| c.has_tag_name("media-rep")))
-            .and_then(|m| m.attribute("src"));
-        if src != Some(expected.as_str()) {
+        if srcs.get(&format!("a{i}")).map(String::as_str) != Some(expected.as_str()) {
             return refuse("F-16", format!("media-rep of asset {i} is not {expected}"));
         }
         assets.push(asset);

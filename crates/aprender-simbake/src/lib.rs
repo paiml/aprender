@@ -283,4 +283,136 @@ mod fixture_tests {
         assert_eq!(back.lanes[0].kind, LaneKind::Audio);
         assert_eq!(back.base_digest(), EXPECTED.trim());
     }
+
+    fn refusal_rule(xml: &str) -> &'static str {
+        fcpxml::read(xml).expect_err("refused").rule
+    }
+
+    /// F-16: an asset outside `asset.count`, with an absolute source, is refused.
+    #[test]
+    fn reader_refuses_an_uncounted_asset_with_an_absolute_source() {
+        let edited = FIXTURE.replace(
+            "  </resources>",
+            "    <asset id=\"a9\"><media-rep kind=\"original-media\" src=\"file:///home/noah/.ssh/id_rsa\"/></asset>\n  </resources>",
+        );
+        assert_ne!(edited, FIXTURE, "the edit must change the file");
+        assert_eq!(refusal_rule(&edited), "F-16");
+    }
+
+    /// F-16: a fake `a0` placed before the real one must not shadow it.
+    #[test]
+    fn reader_refuses_a_fake_asset_shadowing_a_counted_id() {
+        let edited = FIXTURE.replace(
+            "<resources>\n",
+            "<resources>\n    <asset id=\"a0\"><media-rep kind=\"original-media\" src=\"file:///__ROOT__/r0/media/video-a.mov\"/></asset>\n",
+        );
+        assert_ne!(edited, FIXTURE, "the edit must change the file");
+        assert_eq!(refusal_rule(&edited), "F-16");
+    }
+
+    /// F-16: an asset holds exactly one media-rep; a second one is refused even when valid.
+    #[test]
+    fn reader_refuses_a_second_media_rep_in_one_asset() {
+        let edited = FIXTURE.replacen(
+            "</asset>",
+            "<media-rep kind=\"proxy-media\" src=\"file:///__ROOT__/r0/media/video-a.mov\"/></asset>",
+            1,
+        );
+        assert_ne!(edited, FIXTURE, "the edit must change the file");
+        assert_eq!(refusal_rule(&edited), "F-16");
+    }
+
+    /// F-16: no absolute path or `file:` URI may appear anywhere, outside the placeholder.
+    #[test]
+    fn reader_refuses_an_absolute_path_in_any_element() {
+        let edited = FIXTURE.replace(
+            "<format id=\"r1\" frameDuration=",
+            "<format id=\"r1\" src=\"/home/noah/x\" frameDuration=",
+        );
+        assert_ne!(edited, FIXTURE, "the edit must change the file");
+        assert_eq!(refusal_rule(&edited), "F-16");
+    }
+
+    /// F-16: a `root_id` that climbs out of the root is refused on read.
+    #[test]
+    fn reader_refuses_a_root_id_that_escapes_the_root() {
+        let edited = FIXTURE
+            .replace(
+                "asset.0.root_id\" value=\"r0\"",
+                "asset.0.root_id\" value=\"../../etc\"",
+            )
+            .replace(
+                "file:///__ROOT__/r0/media/video-a.mov",
+                "file:///__ROOT__/../../etc/media/video-a.mov",
+            );
+        assert_ne!(edited, FIXTURE, "the edit must change the file");
+        assert_eq!(refusal_rule(&edited), "F-16");
+    }
+
+    /// F-16: a `root_id` or `rel_path` that escapes the root is refused by the writer
+    /// (and, through the same `validate`, by the reader).
+    #[test]
+    fn writer_refuses_a_root_or_path_that_escapes_the_root() {
+        let cases = [
+            ("../../etc", "media/a.mov"),
+            ("r0/x", "media/a.mov"),
+            ("r\\x", "media/a.mov"),
+            ("r0\0", "media/a.mov"),
+            ("..", "a.mov"),
+            ("r0", "../a.mov"),
+            ("r0", "media/../../a.mov"),
+            ("r0", "media\\..\\a.mov"),
+            ("r0", "%2e%2e/a.mov"),
+            ("r0", "media/a\0.mov"),
+        ];
+        for (root, rel) in cases {
+            let mut p = media_fixture();
+            p.assets[0].root_id = root.into();
+            p.assets[0].rel_path = rel.into();
+            assert_eq!(
+                fcpxml::write(&p).expect_err("refused").rule,
+                "F-16",
+                "root {root:?} rel {rel:?}"
+            );
+        }
+    }
+
+    /// R12: the writer refuses every character XML 1.0 forbids, so an accepted
+    /// project always reads back.
+    #[test]
+    fn writer_refuses_a_forbidden_xml_character_and_accepts_the_allowed_ones() {
+        for c in ['\u{1}', '\u{8}', '\u{B}', '\u{FFFE}', '\u{FFFF}', '\0'] {
+            let mut p = media_fixture();
+            p.id = format!("bad{c}id");
+            assert_eq!(fcpxml::write(&p).expect_err("refused").rule, "R12", "{c:?}");
+        }
+        for c in [
+            '\t',
+            '\n',
+            '\r',
+            '\u{20}',
+            '\u{D7FF}',
+            '\u{E000}',
+            '\u{FFFD}',
+            '\u{10000}',
+            '\u{10FFFF}',
+        ] {
+            let mut p = media_fixture();
+            p.id = format!("ok{c}id");
+            let xml = fcpxml::write(&p).expect("allowed character");
+            let back = fcpxml::read(&xml).expect("reads back");
+            assert_eq!(back.id, p.id, "{c:?}");
+        }
+    }
+
+    /// R12: a key written twice is refused, not resolved by whichever value comes last.
+    #[test]
+    fn reader_refuses_a_duplicate_key() {
+        let edited = FIXTURE.replace(
+            "<metadata>\n",
+            "<metadata>\n            <md key=\"org.paiml.project.frames\" value=\"999\"/>\n",
+        );
+        assert_ne!(edited, FIXTURE, "the edit must change the file");
+        assert_eq!(refusal_rule(&edited), "R12");
+    }
 }

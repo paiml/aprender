@@ -4,6 +4,7 @@
 //! `root_id`/`rel_path`, recipes, loudness, `fcpxml_version_reason`) are carried by
 //! the FCPXML writer but never enter the digest.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use crate::blob::sha256_hex;
@@ -132,6 +133,71 @@ fn is_sha256_hex(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// True for an absolute filesystem path or a `file:` URI (F-16). The root
+/// placeholder is exempt only where the reader checks it exactly (the asset `src`).
+pub(crate) fn is_absolute_ref(s: &str) -> bool {
+    let drive = matches!(s.as_bytes(), [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic());
+    let file_uri = s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:"));
+    s.starts_with('/') || s.starts_with('\\') || drive || file_uri
+}
+
+/// True for a character XML 1.0 allows (production `Char`).
+pub(crate) fn xml_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{9}' | '\u{A}' | '\u{D}' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'
+    )
+}
+
+/// Refuses text the writer cannot put in a file the reader accepts.
+fn check_text(field: &str, s: &str) -> Result<(), Refusal> {
+    if let Some(c) = s.chars().find(|c| !xml_char(*c)) {
+        return refuse(
+            "R12",
+            format!(
+                "{field} holds U+{:04X}, which XML 1.0 forbids",
+                u32::from(c)
+            ),
+        );
+    }
+    if is_absolute_ref(s) {
+        return refuse("F-16", format!("{field} is an absolute path or file: URI"));
+    }
+    Ok(())
+}
+
+/// `..` and its percent-encoded spellings: a component that climbs out of the root.
+fn is_parent_component(c: &str) -> bool {
+    matches!(
+        c.to_ascii_lowercase().as_str(),
+        ".." | "%2e%2e" | "%2e." | ".%2e"
+    )
+}
+
+fn check_root_id(root_id: &str) -> Result<(), Refusal> {
+    if root_id.is_empty() || root_id.contains(['/', '\\', '\0']) || is_parent_component(root_id) {
+        return refuse(
+            "F-16",
+            format!("root_id {root_id:?} is not one plain component"),
+        );
+    }
+    Ok(())
+}
+
+fn check_rel_path(rel_path: &str) -> Result<(), Refusal> {
+    if rel_path.is_empty()
+        || rel_path.starts_with('/')
+        || rel_path.contains(['\\', '\0'])
+        || rel_path.split('/').any(is_parent_component)
+    {
+        return refuse(
+            "F-16",
+            format!("rel_path {rel_path:?} is not root-relative"),
+        );
+    }
+    Ok(())
+}
+
 impl BaseProject {
     /// Checks the rules the writer and the reader both enforce.
     ///
@@ -140,7 +206,27 @@ impl BaseProject {
     pub fn validate(&self) -> Result<(), Refusal> {
         self.check_header()?;
         self.check_assets()?;
+        self.check_text_fields()?;
         self.check_clips()
+    }
+
+    fn check_text_fields(&self) -> Result<(), Refusal> {
+        check_text("id", &self.id)?;
+        for a in &self.assets {
+            check_text("root_id", &a.root_id)?;
+            check_text("rel_path", &a.rel_path)?;
+        }
+        for lane in &self.lanes {
+            check_text("lane role", &lane.role)?;
+        }
+        for m in &self.markers {
+            check_text("marker name", &m.name)?;
+            check_text("marker note", &m.note)?;
+        }
+        if let Captions::Cited { sha256 } | Captions::Inline { sha256 } = &self.captions {
+            check_text("captions sha256", sha256)?;
+        }
+        Ok(())
     }
 
     fn check_header(&self) -> Result<(), Refusal> {
@@ -167,16 +253,16 @@ impl BaseProject {
                     format!("asset sha256 is not 64 lowercase hex: {}", a.sha256),
                 );
             }
-            if a.root_id.is_empty() || a.rel_path.is_empty() || a.rel_path.starts_with('/') {
-                return refuse("F-16", format!("asset {} is not root-relative", a.rel_path));
-            }
+            check_root_id(&a.root_id)?;
+            check_rel_path(&a.rel_path)?;
         }
         Ok(())
     }
 
     fn check_clips(&self) -> Result<(), Refusal> {
+        let known: HashSet<&str> = self.assets.iter().map(|a| a.sha256.as_str()).collect();
         for clip in self.lanes.iter().flat_map(|l| &l.clips) {
-            if !self.assets.iter().any(|a| a.sha256 == clip.asset_sha256) {
+            if !known.contains(clip.asset_sha256.as_str()) {
                 return refuse(
                     "R12",
                     format!("clip refers to unknown asset {}", clip.asset_sha256),
