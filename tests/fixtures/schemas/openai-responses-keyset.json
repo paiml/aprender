@@ -1,0 +1,11 @@
+{
+  "source_url": "https://platform.openai.com/docs/api-reference/responses/object",
+  "fetched_utc": "2026-12-12",
+  "verification": "source-unverified against the docs page. The docs URL redirects to https://developers.openai.com/api/reference/resources/responses; its header counts 40 top-level properties and only the first 100k of 5.9M characters were readable (top-level names through `instructions`, output message names). The key lists below were read from openai-python src/openai/types/responses/response.py (39 fields, fully read), response_usage.py (ResponseUsage) and response_output_message.py on 2026-12-12. The SDK has no output_text property, so it is not listed.",
+  "documented_top": ["id", "access_programs", "created_at", "error", "incomplete_details", "instructions", "metadata", "model", "object", "output", "parallel_tool_calls", "temperature", "tool_choice", "tools", "top_p", "background", "completed_at", "conversation", "image", "input_transformations", "max_output_tokens", "max_tool_calls", "moderation", "previous_response_id", "prompt", "prompt_cache_diagnostics", "prompt_cache_key", "prompt_cache_options", "prompt_cache_retention", "reasoning", "safety_identifier", "service_tier", "status", "text", "tool_usage", "top_logprobs", "truncation", "usage", "user"],
+  "not_emitted_top": ["access_programs", "created_at", "error", "incomplete_details", "instructions", "metadata", "parallel_tool_calls", "temperature", "tool_choice", "tools", "top_p", "background", "completed_at", "conversation", "image", "input_transformations", "max_output_tokens", "max_tool_calls", "moderation", "previous_response_id", "prompt", "prompt_cache_diagnostics", "prompt_cache_key", "prompt_cache_options", "prompt_cache_retention", "reasoning", "safety_identifier", "service_tier", "text", "tool_usage", "top_logprobs", "truncation", "user"],
+  "documented_usage": ["input_tokens", "input_tokens_details", "output_tokens", "output_tokens_details", "total_tokens"],
+  "not_emitted_usage": ["input_tokens_details", "output_tokens_details"],
+  "documented_output_message": ["id", "content", "role", "status", "type", "phase"],
+  "not_emitted_output_message": ["id", "phase"]
+}
