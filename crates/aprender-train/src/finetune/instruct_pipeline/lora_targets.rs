@@ -13,11 +13,12 @@ use crate::transformer::TransformerConfig;
 ///
 /// Each adapter must carry the role of its slot (set by `build_lora_layers`), and its
 /// `(d_out, d_in)` must match that projection's shape in the model config. The role is
-/// what tells q from v when they have the same shape (MHA).
+/// what tells q from v when they have the same shape (MHA). Each must also be in a
+/// trainable state (`check_adapter_factors`).
 ///
 /// # Errors
 /// Returns `ConfigError` for an empty set at rank > 0, for a count other than
-/// two per layer, or for the first adapter whose role or shape does not match its slot.
+/// two per layer, or for the first adapter whose role, shape or state does not fit its slot.
 pub(super) fn check_trainable_layers(
     layers: &[LoRALayer],
     cfg: &TransformerConfig,
@@ -61,8 +62,34 @@ pub(super) fn check_trainable_layers(
                  got {d_out}x{d_in}"
             )));
         }
+        check_adapter_factors(index, name, layer)?;
     }
     Ok(())
+}
+
+/// The state behind a well-shaped adapter that training needs: unmerged, and
+/// `lora_a`/`lora_b` of the sizes the rank implies, both taking gradients. The factors and
+/// the merge flag are reachable through `&mut` accessors, apart from the shape.
+fn check_adapter_factors(index: usize, name: &str, layer: &LoRALayer) -> crate::Result<()> {
+    let (d_out, d_in) = layer.dims();
+    let rank = layer.rank();
+    let (a, b) = (layer.lora_a(), layer.lora_b());
+    let fault = if layer.is_merged() {
+        "is merged: training would not update it".to_string()
+    } else if (a.len(), b.len()) != (rank * d_in, d_out * rank) {
+        format!(
+            "holds lora_a/lora_b of {}/{} elements, rank {rank} needs {}/{}",
+            a.len(),
+            b.len(),
+            rank * d_in,
+            d_out * rank
+        )
+    } else if !a.requires_grad() || !b.requires_grad() {
+        "has a factor without gradient: training would not update it".to_string()
+    } else {
+        return Ok(());
+    };
+    Err(crate::Error::ConfigError(format!("lora_layers[{index}] ({name}) {fault}")))
 }
 
 /// One projection of a transformer block that can carry a LoRA adapter.
@@ -422,6 +449,54 @@ mod tests {
             panic!("a q_proj slot holding a v-shaped adapter must be refused");
         };
         assert!(err.to_string().contains("lora_layers"), "wrong refusal, got: {err}");
+    }
+
+    #[test]
+    fn train_step_refuses_resized_lora_factors() {
+        // `lora_a_mut`/`lora_b_mut` are public: a resized factor keeps the role and the
+        // shape, and panics in the matmul.
+        let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
+        for resize_a in [true, false] {
+            let mut pipeline = pipeline_with_rank4(&model_config);
+            let layer = &mut pipeline.lora_layers[0];
+            let factor = if resize_a { layer.lora_a_mut() } else { layer.lora_b_mut() };
+            *factor = crate::Tensor::zeros(1, true);
+
+            let Err(err) = pipeline.train_step(&[0, 1, 2], &[3, 4, 5]) else {
+                panic!("a resized factor (lora_a: {resize_a}) must be refused");
+            };
+            assert!(err.to_string().contains("lora_layers"), "wrong refusal, got: {err}");
+        }
+    }
+
+    #[test]
+    fn train_step_refuses_frozen_lora_factors() {
+        // A factor without gradients keeps every shape and silently never updates.
+        let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
+        for freeze_a in [true, false] {
+            let mut pipeline = pipeline_with_rank4(&model_config);
+            let layer = &mut pipeline.lora_layers[0];
+            let factor = if freeze_a { layer.lora_a_mut() } else { layer.lora_b_mut() };
+            *factor = crate::Tensor::zeros(factor.len(), false);
+
+            let Err(err) = pipeline.train_step(&[0, 1, 2], &[3, 4, 5]) else {
+                panic!("a frozen factor (lora_a: {freeze_a}) must be refused");
+            };
+            assert!(err.to_string().contains("gradient"), "wrong refusal, got: {err}");
+        }
+    }
+
+    #[test]
+    fn train_step_refuses_merged_adapter() {
+        // A merged adapter's forward skips A and B, so it would train nothing.
+        let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
+        let mut pipeline = pipeline_with_rank4(&model_config);
+        pipeline.lora_layers[0].merge();
+
+        let Err(err) = pipeline.train_step(&[0, 1, 2], &[3, 4, 5]) else {
+            panic!("a merged adapter must be refused, not trained as a no-op");
+        };
+        assert!(err.to_string().contains("merged"), "wrong refusal, got: {err}");
     }
 
     #[test]
