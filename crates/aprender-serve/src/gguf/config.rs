@@ -1125,6 +1125,17 @@ fn validate_metadata_bounds(config: &GGUFConfig) -> Result<()> {
     check_usize_max(config.vocab_size, 1_000_000, "vocab_size")?;
     check_usize_max(config.intermediate_dim, 262_144, "intermediate_dim")?;
     check_usize_max(config.context_length, 2_097_152, "context_length")?;
+    // Scoped to the Qwen3.5 hybrid spellings, where the hostile key_length was measured. The
+    // CPU hybrid forward routes only "qwen35" (hybrid_forward_handles), but the GPU capability
+    // gate admits all three, so the bound covers all three: over-matching a 4096 bound costs
+    // nothing, under-matching would reopen the hole. Real heads are <= 512 (Qwen); 576 is
+    // MLA-style. Other families keep their KV reservation fallible (runtime.rs).
+    if matches!(
+        config.architecture.as_str(),
+        "qwen35" | "qwen3_5" | "qwen3.5"
+    ) {
+        check_usize_max(config.head_dim(), 4096, "head_dim")?;
+    }
 
     check_context_length_usable(config.context_length)?;
 
@@ -1403,5 +1414,83 @@ mod qwen3moe_rope_theta_tests {
         assert_eq!(default_rope_theta_for_architecture("llama"), 10_000.0);
         // Unknown architecture stays on the conservative 10K default.
         assert_eq!(default_rope_theta_for_architecture("mistral"), 10_000.0);
+    }
+
+    /// Hostile key_length (2^30) is refused for the qwen35 hybrid before any KV
+    /// reservation; a real head (128) still passes.
+    #[test]
+    fn head_dim_bound_refuses_hostile_key_length() {
+        let mut config = GGUFConfig {
+            architecture: "qwen35".to_string(),
+            constraints: ArchConstraints::from_architecture("qwen3"),
+            hidden_dim: 1024,
+            num_layers: 1,
+            num_heads: 16,
+            num_kv_heads: 1,
+            vocab_size: 151_936,
+            intermediate_dim: 2048,
+            context_length: 2048,
+            rope_theta: 1_000_000.0,
+            eps: 1e-5,
+            rope_type: 0,
+            explicit_head_dim: Some(1 << 30),
+            query_pre_attn_scalar: None,
+            bos_token_id: None,
+            eos_token_id: None,
+        };
+        assert!(validate_metadata_bounds(&config).is_err());
+        config.explicit_head_dim = Some(128);
+        assert!(validate_metadata_bounds(&config).is_ok());
+    }
+
+    fn head_cfg(architecture: &str, explicit_head_dim: Option<usize>) -> GGUFConfig {
+        GGUFConfig {
+            architecture: architecture.to_string(),
+            constraints: ArchConstraints::from_architecture(architecture),
+            hidden_dim: 2048,
+            num_layers: 1,
+            num_heads: 8,
+            num_kv_heads: 1,
+            vocab_size: 32_000,
+            intermediate_dim: 4096,
+            context_length: 2048,
+            rope_theta: 10_000.0,
+            eps: 1e-5,
+            rope_type: 0,
+            explicit_head_dim,
+            query_pre_attn_scalar: None,
+            bos_token_id: None,
+            eos_token_id: None,
+        }
+    }
+
+    /// The head_dim bound is scoped to the qwen35 family: a llama GGUF with a
+    /// key_length above 4096 is accepted again, as it was before the bound.
+    #[test]
+    fn head_dim_bound_is_scoped_to_qwen35() {
+        assert!(validate_metadata_bounds(&head_cfg("llama", Some(8192))).is_ok());
+        assert!(validate_metadata_bounds(&head_cfg("qwen35", Some(8192))).is_err());
+        // The GPU capability gate admits all three spellings, so the bound covers all three.
+        assert!(validate_metadata_bounds(&head_cfg("qwen3_5", Some(8192))).is_err());
+        assert!(validate_metadata_bounds(&head_cfg("qwen3.5", Some(8192))).is_err());
+    }
+
+    /// The bound is inclusive at 4096 and refuses 4097 and every value above it up to
+    /// 8191. Mutant check: 4096 -> 8192 fails the 4097 assert.
+    #[test]
+    fn head_dim_bound_is_inclusive_at_4096() {
+        assert!(validate_metadata_bounds(&head_cfg("qwen35", Some(4096))).is_ok());
+        assert!(validate_metadata_bounds(&head_cfg("qwen35", Some(4097))).is_err());
+        assert!(validate_metadata_bounds(&head_cfg("qwen35", Some(5000))).is_err());
+        assert!(validate_metadata_bounds(&head_cfg("qwen35", Some(8191))).is_err());
+    }
+
+    /// An explicit key_length wins over hidden_dim / num_heads: a model whose
+    /// head is not hidden/heads gets its real head, not the derived one.
+    #[test]
+    fn head_dim_prefers_explicit_key_length_over_hidden_over_heads() {
+        assert_eq!(head_cfg("qwen35", None).head_dim(), 256);
+        assert_eq!(head_cfg("qwen35", Some(128)).head_dim(), 128);
+        assert_eq!(head_cfg("qwen35", Some(512)).head_dim(), 512);
     }
 }

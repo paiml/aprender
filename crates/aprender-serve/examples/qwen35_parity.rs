@@ -96,7 +96,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mapped = MappedGGUFModel::from_path(&model_path)?;
     let base = Qwen35Model::create_base_model(&mapped.model, mapped.data())?;
     let qwen = Qwen35Model::from_model_and_layers(&base, &mapped.model, mapped.data())?;
-    let new_state = |max_seq_len: usize| qwen.new_state(max_seq_len);
+    let new_state = |max_seq_len: usize| qwen.try_new_state(max_seq_len);
 
     let mut prompts = Vec::new();
     for (prompt, want) in read_pairs(Path::new(&tokens_path))? {
@@ -110,7 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
 
         // Free-running greedy: realizar feeds back its own argmax.
-        let mut state = new_state(prompt.len() + steps + 1);
+        let mut state = new_state(prompt.len() + steps + 1)?;
         let mut logits = prefill(&mut state)?;
         let mut greedy = Vec::with_capacity(steps);
         for i in 0..steps {
@@ -123,7 +123,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let greedy_divergence = greedy.iter().zip(&want).position(|(a, b)| a != b);
 
         // Teacher-forced: realizar is fed llama.cpp's tokens, so every step is judged.
-        let mut state = new_state(prompt.len() + steps + 1);
+        let mut state = new_state(prompt.len() + steps + 1)?;
         let mut logits = prefill(&mut state)?;
         let (mut agree, mut min_margin, mut disagreements) = (0usize, f32::MAX, Vec::new());
         for (i, &llama) in want.iter().take(steps).enumerate() {

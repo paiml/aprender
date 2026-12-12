@@ -254,7 +254,9 @@ fn measure_hybrid(
         vram_mb,
     );
 
-    let mut cpu_state = cpu.new_state(max_seq);
+    let mut cpu_state = cpu.try_new_state(max_seq).map_err(|e| {
+        CliError::ValidationFailed(format!("CPU decode state allocation failed: {e}"))
+    })?;
     let mut gpu_state = gpu.new_state().map_err(|e| {
         CliError::ValidationFailed(format!("CUDA decode state allocation failed: {e}"))
     })?;

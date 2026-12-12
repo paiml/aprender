@@ -155,12 +155,11 @@ impl DenseForward {
                     .min(context_length)
                     .max(positions);
                 let config = &model.config;
-                (
-                    target,
-                    grow_or_build(cache, target, |n| {
-                        OwnedQuantizedKVCache::from_config(config, n)
-                    }),
-                )
+                let built = grow_or_build(cache, target, |n| {
+                    OwnedQuantizedKVCache::from_config(config, n)
+                })
+                .map_err(Step::Fatal)?;
+                (target, built)
             },
             #[cfg(feature = "cuda")]
             Backend::Cuda { model, cache } => {
@@ -175,12 +174,11 @@ impl DenseForward {
                 }
                 // The device cache is sized once, at build; only the host side grows.
                 let config = &model.model().config;
-                (
-                    positions,
-                    grow_or_build(cache, positions, |n| {
-                        OwnedQuantizedKVCache::from_config(config, n)
-                    }),
-                )
+                let built = grow_or_build(cache, positions, |n| {
+                    OwnedQuantizedKVCache::from_config(config, n)
+                })
+                .map_err(Step::Fatal)?;
+                (positions, built)
             },
             Backend::Moving => {
                 unreachable!("a dense forward is only Moving inside fall_back_to_cpu")
@@ -649,18 +647,24 @@ fn without_stop_token(
 }
 
 /// Grow `cache` in place to `target` (what it holds stays held), or build a new one
-/// at `target`. Returns `true` when a new cache was built, so it holds nothing yet.
+/// at `target`. Returns `Ok(true)` when a new cache was built, so it holds nothing yet.
+/// A refused reservation is `Err`, the same as the MoE path, never ignored.
 fn grow_or_build(
     cache: &mut Option<OwnedQuantizedKVCache>,
     target: usize,
     build: impl FnOnce(usize) -> OwnedQuantizedKVCache,
-) -> bool {
+) -> Result<bool> {
     if let Some(cache) = cache {
-        cache.grow_to(target);
-        return false;
+        if !cache.grow_to(target) {
+            return Err(crate::error::RealizarError::UnsupportedOperation {
+                operation: "dense_kv_reserve".to_string(),
+                reason: format!("the host refused the KV reservation for {target} positions"),
+            });
+        }
+        return Ok(false);
     }
     *cache = Some(build(target));
-    true
+    Ok(true)
 }
 
 /// Positions a serve turn can reach: the model's context, capped by the device
