@@ -59,14 +59,53 @@ pub(crate) fn validate_single_tensor(
     validator: &mut AprValidator,
     errors: &mut Vec<String>,
 ) {
-    let stats = compute_tensor_stats(name, data);
+    if !data.is_empty() {
+        record_tensor_stats(
+            name,
+            compute_tensor_stats(name, data),
+            options,
+            validator,
+            errors,
+        );
+    }
+}
 
+fn record_tensor_stats(
+    name: &str,
+    stats: TensorStats,
+    options: &ImportOptions,
+    validator: &mut AprValidator,
+    errors: &mut Vec<String>,
+) {
     if let Some(err) = check_tensor_expectation(name, &stats, options) {
         errors.push(err);
     }
     errors.extend(check_special_values(name, &stats, options));
-
     validator.add_tensor_stats(stats);
+}
+
+fn compute_f16_raw_tensor_stats(name: &str, raw_bytes: &[u8], is_bf16: bool) -> TensorStats {
+    let (mut acc, mut w_mean, mut m2) = (TensorAccumulator::new(), 0.0f64, 0.0f64);
+    for c in raw_bytes.chunks_exact(2) {
+        let bits = u16::from_le_bytes([c[0], c[1]]);
+        let v = if is_bf16 {
+            f32::from_bits(u32::from(bits) << 16)
+        } else {
+            super::f16_to_f32(bits)
+        };
+        acc.accumulate(v);
+        if v.is_finite() {
+            let d = f64::from(v) - w_mean;
+            w_mean += d / acc.valid_count as f64;
+            m2 += d * (f64::from(v) - w_mean);
+        }
+    }
+    let std = if acc.valid_count > 1 {
+        (m2 / (acc.valid_count - 1) as f64).sqrt() as f32
+    } else {
+        0.0
+    };
+    acc.into_stats(name, raw_bytes.len() / 2, std)
 }
 
 /// Required tensor alternatives for strict mode validation (DEFECT-001 fix)
@@ -88,9 +127,71 @@ fn has_required_tensor(
     alternatives.iter().any(|&name| tensor_names.contains(name))
 }
 
-/// Validate tensors according to architecture expectations
+/// DEFECT-001: record each required-tensor group with no present member.
+fn push_missing_required(
+    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+    validation_errors: &mut Vec<String>,
+) {
+    let tensor_names: std::collections::HashSet<&str> =
+        tensors.keys().map(|s| s.as_str()).collect();
+    for alternatives in STRICT_REQUIRED_TENSOR_GROUPS {
+        if !has_required_tensor(&tensor_names, alternatives) {
+            validation_errors.push(format!(
+                "Missing required tensor: {} (or equivalents: {})",
+                alternatives[0],
+                alternatives[1..].join(", ")
+            ));
+        }
+    }
+}
+
+/// Refuse a payload whose length is not `prod(shape) * unit` (`unit` = elements or bytes per
+/// element). Zero-element shapes need an empty payload; every other shape needs exactly one.
+pub(crate) fn check_payload_len(
+    name: &str,
+    len: usize,
+    shape: &[usize],
+    unit: usize,
+) -> Result<()> {
+    let expected = shape.iter().try_fold(unit, |a, &d| a.checked_mul(d));
+    if expected == Some(len) {
+        return Ok(());
+    }
+    Err(AprenderError::FormatError {
+        message: format!("{name}: payload length {len}, shape {shape:?} needs {expected:?}"),
+    })
+}
+
+/// Validate one tensor on whichever payload it carries; a tensor with neither payload must
+/// declare a zero-element shape.
+fn check_tensor(
+    name: &str,
+    data: &[f32],
+    shape: &[usize],
+    f16_raw: &BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>,
+    options: &ImportOptions,
+    validator: &mut AprValidator,
+    validation_errors: &mut Vec<String>,
+) -> Result<()> {
+    if data.is_empty() {
+        if let Some((raw, raw_shape, is_bf16)) = f16_raw.get(name) {
+            check_payload_len(name, raw.len(), raw_shape, 2)?;
+            let stats = compute_f16_raw_tensor_stats(name, raw, *is_bf16);
+            record_tensor_stats(name, stats, options, validator, validation_errors);
+            return Ok(());
+        }
+    }
+    check_payload_len(name, data.len(), shape, 1)?;
+    if !data.is_empty() {
+        validate_single_tensor(name, data, options, validator, validation_errors);
+    }
+    Ok(())
+}
+
+/// Validate tensors (F32 and F16/BF16 passthrough) according to architecture expectations.
 pub(crate) fn validate_tensors(
     tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+    f16_raw: &BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>,
     options: &ImportOptions,
 ) -> Result<ValidationReport> {
     let mut validator = AprValidator::new();
@@ -98,22 +199,19 @@ pub(crate) fn validate_tensors(
 
     // DEFECT-001 FIX: Check for required tensors in strict mode
     if options.strict {
-        let tensor_names: std::collections::HashSet<&str> =
-            tensors.keys().map(|s| s.as_str()).collect();
-
-        for alternatives in STRICT_REQUIRED_TENSOR_GROUPS {
-            if !has_required_tensor(&tensor_names, alternatives) {
-                validation_errors.push(format!(
-                    "Missing required tensor: {} (or equivalents: {})",
-                    alternatives[0],
-                    alternatives[1..].join(", ")
-                ));
-            }
-        }
+        push_missing_required(tensors, &mut validation_errors);
     }
 
-    for (name, (data, _shape)) in tensors {
-        validate_single_tensor(name, data, options, &mut validator, &mut validation_errors);
+    for (name, (data, shape)) in tensors {
+        check_tensor(
+            name,
+            data,
+            shape,
+            f16_raw,
+            options,
+            &mut validator,
+            &mut validation_errors,
+        )?;
     }
 
     let report = validator.validate();
@@ -194,6 +292,21 @@ impl TensorAccumulator {
             self.max
         }
     }
+
+    pub(crate) fn into_stats(self, name: &str, count: usize, std: f32) -> TensorStats {
+        let (min, max, mean) = (self.safe_min(), self.safe_max(), self.mean());
+        TensorStats {
+            name: name.to_string(),
+            count,
+            min,
+            max,
+            mean,
+            std,
+            nan_count: self.nan_count,
+            inf_count: self.inf_count,
+            zero_count: self.zero_count,
+        }
+    }
 }
 
 /// Compute standard deviation from data.
@@ -215,17 +328,7 @@ pub(crate) fn compute_std(data: &[f32], mean: f32, valid_count: usize) -> f32 {
 /// Compute statistics for a tensor
 pub(crate) fn compute_tensor_stats(name: &str, data: &[f32]) -> TensorStats {
     if data.is_empty() {
-        return TensorStats {
-            name: name.to_string(),
-            count: 0,
-            min: 0.0,
-            max: 0.0,
-            mean: 0.0,
-            std: 0.0,
-            nan_count: 0,
-            inf_count: 0,
-            zero_count: 0,
-        };
+        return TensorAccumulator::new().into_stats(name, 0, 0.0);
     }
 
     let mut acc = TensorAccumulator::new();
@@ -233,18 +336,66 @@ pub(crate) fn compute_tensor_stats(name: &str, data: &[f32]) -> TensorStats {
         acc.accumulate(v);
     }
 
-    let mean = acc.mean();
-    let std = compute_std(data, mean, acc.valid_count);
+    let std = compute_std(data, acc.mean(), acc.valid_count);
+    acc.into_stats(name, data.len(), std)
+}
 
-    TensorStats {
-        name: name.to_string(),
-        count: data.len(),
-        min: acc.safe_min(),
-        max: acc.safe_max(),
-        mean,
-        std,
-        nan_count: acc.nan_count,
-        inf_count: acc.inf_count,
-        zero_count: acc.zero_count,
+#[cfg(test)]
+mod f16_payload_len_tests {
+    use super::*;
+
+    #[test]
+    fn bf16_payload_must_match_declared_shape() {
+        // Header shape [4] needs 8 bytes. 2 and 7 (odd) are corrupt; 8 is valid.
+        for (len, ok) in [(2usize, false), (7, false), (8, true)] {
+            let tensors = BTreeMap::from([("w".to_string(), (Vec::new(), vec![4]))]);
+            let raw = BTreeMap::from([("w".to_string(), (vec![0u8; len], vec![4], true))]);
+            let res = validate_tensors(&tensors, &raw, &ImportOptions::default());
+            assert_eq!(res.is_ok(), ok, "payload {len} bytes, shape [4]");
+        }
+    }
+
+    /// Header `{"dtype":"F32","shape":[4,4],"data_offsets":[0,0]}`: an empty payload for a
+    /// non-empty shape. It used to be skipped silently (no f16_raw entry, `data.is_empty()`).
+    #[test]
+    fn f32_empty_payload_with_nonzero_shape_is_refused() {
+        let tensors = BTreeMap::from([("w".to_string(), (Vec::new(), vec![4, 4]))]);
+        let res = validate_tensors(&tensors, &BTreeMap::new(), &ImportOptions::default());
+        assert!(
+            res.is_err(),
+            "0 bytes for shape [4,4] must not pass silently"
+        );
+    }
+
+    #[test]
+    fn f32_short_or_long_payload_is_refused() {
+        for len in [3usize, 17] {
+            let tensors = BTreeMap::from([("w".to_string(), (vec![0.0f32; len], vec![4, 4]))]);
+            let res = validate_tensors(&tensors, &BTreeMap::new(), &ImportOptions::default());
+            assert!(
+                res.is_err(),
+                "{len} f32 elements for shape [4,4] must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_element_shape_may_be_empty() {
+        let tensors = BTreeMap::from([("w".to_string(), (Vec::new(), vec![0, 4]))]);
+        let res = validate_tensors(&tensors, &BTreeMap::new(), &ImportOptions::default());
+        assert!(
+            res.is_ok(),
+            "shape [0,4] has no elements, empty payload is valid"
+        );
+    }
+
+    #[test]
+    fn f16_and_bf16_zero_length_payload_is_refused() {
+        for is_bf16 in [false, true] {
+            let tensors = BTreeMap::from([("w".to_string(), (Vec::new(), vec![4, 4]))]);
+            let raw = BTreeMap::from([("w".to_string(), (Vec::new(), vec![4, 4], is_bf16))]);
+            let res = validate_tensors(&tensors, &raw, &ImportOptions::default());
+            assert!(res.is_err(), "zero-length 2-byte payload, bf16={is_bf16}");
+        }
     }
 }

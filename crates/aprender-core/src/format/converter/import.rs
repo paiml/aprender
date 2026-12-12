@@ -189,8 +189,8 @@ pub fn apr_import<P: AsRef<Path>>(
         enforce_arch_completeness_gate_inferred(&effective_arch, &mapped_tensors)?;
     }
 
-    // Step 5: Validate tensors (inline validation)
-    let validation_result = validate_tensors(&mapped_tensors, &options)?;
+    // Step 5: Validate tensors (inline validation, including F16/BF16 passthrough)
+    let validation_result = validate_tensors(&mapped_tensors, &mapped_f16_raw, &options)?;
 
     // Step 5: Write APR format (with tokenizer AND model config - CRITICAL for inference)
     // Note: Quantization (fp16/int8/int4) is applied during write for true packed storage

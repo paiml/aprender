@@ -405,6 +405,7 @@ pub fn apr_convert<P: AsRef<Path>>(
     // (f32/int8/int4/fp16/Q4K) produces a runnable model. The synthesized
     // `lm_head.weight` is bit-for-bit identical to the embedding (row-major,
     // [vocab, hidden] — LAYOUT-001). Contract: OBLIG-CONVERT-TIED-EMBEDDING-LMHEAD.
+    // `convert` dequantizes every source tensor to f32 first, so no raw F16/BF16 map applies.
     let tensors = match resolve_f32_tied_embeddings(&tensors) {
         (std::borrow::Cow::Owned(synthesized), true) => synthesized,
         _ => tensors,

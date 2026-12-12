@@ -337,3 +337,43 @@ fn in_range_adapter_layer_loads() {
         assert!(slot.iter().all(|&x| x == want), "slot {i} must hold {want}");
     }
 }
+
+#[test]
+fn embedded_tokenizer_preserves_padded_vocab_size_and_special_tokens_8542() {
+    use aprender::format::v2::{AprV2Metadata, AprV2Writer};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let apr_path = dir.path().join("qwen2_padded.apr");
+    let mut meta = AprV2Metadata::new("qwen2");
+    let vocab: Vec<&str> =
+        "< | im start > <|endoftext|> <|im_start|> <|im_end|> <unk> <unk> <unk> <unk>"
+            .split_whitespace()
+            .collect();
+    meta.custom.insert("tokenizer.vocabulary".into(), serde_json::json!(vocab));
+    meta.custom.insert("tokenizer.merges".into(), serde_json::json!(["< |"]));
+    let mut writer = AprV2Writer::new(meta);
+    writer.add_f32_tensor("model.embed_tokens.weight", vec![12, 4], &[0.1; 48]);
+    writer.write_to(&mut std::fs::File::create(&apr_path).unwrap()).unwrap();
+
+    let tok = InstructPipeline::extract_embedded_tokenizer(&apr_path).expect("extract tokenizer");
+    assert_eq!(tok.vocab_size(), 12, "padded APR vocab_size must stay 12, not collapse <unk>");
+    assert_eq!(tok.encode("<|im_start|>"), vec![6], "special token must encode atomically");
+    assert_eq!(tok.decode(&[10]), "<unk>", "padded slot must remain decodable");
+}
+
+/// #8542 item 4: a merge with no space is skipped, as `load_from_json` skips it
+/// (`split_once`). The valid merge next to it must still apply.
+#[test]
+fn embedded_tokenizer_skips_malformed_merge_keeps_valid_merge_8542() {
+    use aprender::format::v2::{AprV2Metadata, AprV2Writer};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let apr_path = dir.path().join("qwen2_merges.apr");
+    let mut meta = AprV2Metadata::new("qwen2");
+    meta.custom.insert("tokenizer.vocabulary".into(), serde_json::json!(["a", "b", "ab"]));
+    meta.custom.insert("tokenizer.merges".into(), serde_json::json!(["a b", "nospace"]));
+    let mut writer = AprV2Writer::new(meta);
+    writer.add_f32_tensor("model.embed_tokens.weight", vec![3, 4], &[0.1; 12]);
+    writer.write_to(&mut std::fs::File::create(&apr_path).unwrap()).unwrap();
+
+    let tok = InstructPipeline::extract_embedded_tokenizer(&apr_path).expect("extract tokenizer");
+    assert_eq!(tok.encode("ab"), vec![2], "valid merge \"a b\" must still apply");
+}
