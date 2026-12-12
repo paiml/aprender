@@ -210,8 +210,7 @@ pub enum WeightQuantType {
     ///
     /// Declared-only, like [`Self::BF16`]: 110 B/256 is also IQ3_S's size, so the variant is
     /// ABSENT from `from_size`'s ladder and reached only through the declared type id.
-    /// S1 adds the variant and its kernel arms; admission (`declared(11)`, the registry row
-    /// and the dtype gate) is S2, so no GGUF tensor reaches this variant yet.
+    /// S2 admits it: `declared(11)`, the `cuda.gemv.q3_k` registry row and the dtype gate.
     Q3K,
 }
 
@@ -221,10 +220,9 @@ pub enum WeightQuantType {
 mod qwen38_q3k_dispatch_tests {
     use super::WeightQuantType;
 
-    /// S2 (flips admission): stays ignored until `declared(11)`, the registry row and the
-    /// dtype-gate entry land together. S1 is inert scaffolding and cannot make this green.
+    /// S2 (admission): `declared(11)`, the `cuda.gemv.q3_k` registry row and the dtype-gate
+    /// entry land together. Red on main before S2 (the S1 scaffolding is inert).
     #[test]
-    #[ignore = "S2: flips admission; see #8599"]
     fn qwen38_27b_ud_q3k_tensors_dispatch_to_gpu_kernel() {
         // Q3_K (type 11) must be admitted to a GPU kernel binding, not just declared.
         assert_eq!(
@@ -357,6 +355,7 @@ impl WeightQuantType {
             10 => Some(Self::Q2K),    // #3960: Q2_K, 3/320 of Qwen3.5-0.8B-UD-IQ2_XXS
             7 => Some(Self::Q5_1),    // #3885: Q5_1, the remaining IQ4_XS blocker
             30 => Some(Self::BF16),   // #3908: BF16, measured BIT-EXACT (0 ULP)
+            11 => Some(Self::Q3K), // #8599: Q3_K, the 27B UD tensors (admitted by cuda.gemv.q3_k)
             2 => Some(Self::Q4_0),
             3 => Some(Self::Q4_1), // PAR-058: Q4_1 support
             6 => Some(Self::Q5_0),

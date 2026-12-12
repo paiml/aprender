@@ -33,6 +33,7 @@ fn ggml_code(q: WeightQuantType) -> u32 {
         WeightQuantType::Q4K => 12,
         WeightQuantType::Q5K => 13,
         WeightQuantType::Q6K => 14,
+        WeightQuantType::Q3K => 11,
         _ => 12,
     }
 }
@@ -280,6 +281,13 @@ mod tests {
             attn_k_norm_len: 0,
         };
         ValidatedLayerWeights::new_unchecked(raw)
+    }
+
+    /// #8599 S2: Q3_K must carry its own ggml code (11); the `_ => 12` arm would hand it Q4_K's.
+    #[test]
+    fn q3k_carries_its_own_ggml_code() {
+        assert_eq!(ggml_code(WeightQuantType::Q3K), 11);
+        assert_eq!(ggml_code(WeightQuantType::Q4K), 12);
     }
 
     #[test]
