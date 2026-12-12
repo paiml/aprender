@@ -422,3 +422,71 @@ fn test_usage_roundtrip() {
     let parsed: crate::api::Usage = serde_json::from_str(&json).expect("deserialize");
     assert_eq!(parsed.total_tokens, 300);
 }
+
+// =============================================================================
+// #8595 (#7484 G-03): a JSON body with no `model` must name the missing field
+// =============================================================================
+
+async fn post_json_8595(uri: &str, body: &str) -> (StatusCode, String) {
+    let app = create_test_app_shared();
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("build"),
+        )
+        .await
+        .expect("send");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("read body");
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test]
+async fn test_missing_model_8595_chat_completions_names_model() {
+    let (status, body) = post_json_8595(
+        "/v1/chat/completions",
+        r#"{"messages": [{"role": "user", "content": "Hello"}]}"#,
+    )
+    .await;
+    assert!(status.is_client_error(), "expected 4xx, got {status}: {body}");
+    assert!(body.contains("model"), "message must name `model`, got: {body}");
+}
+
+#[tokio::test]
+async fn test_missing_model_8595_completions_names_model() {
+    let (status, body) =
+        post_json_8595("/v1/completions", r#"{"prompt": "test"}"#).await;
+    assert!(status.is_client_error(), "expected 4xx, got {status}: {body}");
+    assert!(body.contains("model"), "message must name `model`, got: {body}");
+}
+
+#[tokio::test]
+async fn test_missing_model_8595_with_model_is_not_rejected_for_model() {
+    let (status, body) = post_json_8595(
+        "/v1/chat/completions",
+        r#"{"model": "default", "messages": [{"role": "user", "content": "Hello"}]}"#,
+    )
+    .await;
+    assert_ne!(status, StatusCode::UNPROCESSABLE_ENTITY, "body: {body}");
+    let (status, body) =
+        post_json_8595("/v1/completions", r#"{"model": "default", "prompt": "Hello"}"#).await;
+    assert_ne!(status, StatusCode::UNPROCESSABLE_ENTITY, "body: {body}");
+}
+
+#[tokio::test]
+async fn test_missing_model_8595_not_json_control_does_not_name_model() {
+    for uri in ["/v1/chat/completions", "/v1/completions"] {
+        let (status, body) = post_json_8595(uri, "not valid json").await;
+        assert!(status.is_client_error(), "{uri}: expected 4xx, got {status}: {body}");
+        assert!(
+            !body.to_lowercase().contains("model"),
+            "{uri}: non-JSON body must not name `model`, got: {body}"
+        );
+    }
+}

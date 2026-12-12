@@ -495,6 +495,18 @@ fn sanitized_error_message(status: StatusCode) -> String {
     }
 }
 
+/// aprender#8595 (#7484 G-03): name a missing `model` on a 422.
+///
+/// A JSON body that parses but has no `model` is refused by serde with
+/// `missing field \`model\``. The generic envelope hid that, so a client could not
+/// tell which field to add. Only that exact field is surfaced: serde positions and
+/// type paths stay hidden, and every other 422 keeps the generic message.
+fn missing_model_reason(status: StatusCode, raw: &str) -> Option<String> {
+    (status == StatusCode::UNPROCESSABLE_ENTITY && raw.contains("missing field `model`")).then(
+        || "Invalid request body. The required field `model` is missing.".to_string(),
+    )
+}
+
 /// GH-649 + aprender#2376(7): give every failure the same `{"error": "..."}`
 /// envelope, and never let a parser's internals reach a client.
 ///
@@ -548,7 +560,9 @@ async fn sanitize_json_rejection(
     let raw = axum::body::to_bytes(body_in, usize::MAX)
         .await
         .unwrap_or_default();
-    let message = client_visible_reason(&String::from_utf8_lossy(&raw))
+    let text = String::from_utf8_lossy(&raw);
+    let message = client_visible_reason(&text)
+        .or_else(|| missing_model_reason(status, &text))
         .unwrap_or_else(|| sanitized_error_message(status));
     let response = axum::response::Response::from_parts(parts_for_body, axum::body::Body::empty());
 
