@@ -38,7 +38,7 @@ fn flags(plan_only: bool) -> RecipeRunFlags<'static> {
         plan_only,
         output_path: None,
         model_size: Some("1B"),
-        checkpoint_format: "apr,safetensors",
+        checkpoint_format: "auto",
         gpus: None,
         gpu_backend: "auto",
         wait_gpu: 0,

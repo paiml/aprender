@@ -26,8 +26,11 @@ Options:
       --model-size <SIZE>              Model size for planning (e.g., "7B", "1.5B")
       --task <TASK>                    Fine-tuning task: classify (sequence classification)
       --num-classes <NUM_CLASSES>      Number of classes for classification task [default: 5]
-      --checkpoint-format <FORMAT>     Output format for checkpoints: apr, safetensors, or both
-                                       (comma-separated) [default: apr,safetensors]
+      --checkpoint-format <FORMAT>     Checkpoint format(s) the training run writes: auto (what
+                                       the training path writes: safetensors for LoRA/QLoRA,
+                                       apr,safetensors for --task classify) or a comma-separated
+                                       list of apr, safetensors. A format the path does not write is
+                                       refused [default: auto]
       --oversample                     Oversample minority classes to match majority (for imbalanced
                                        datasets)
       --max-seq-len <LEN>              Maximum sequence length for GPU buffer allocation (lower =
