@@ -1423,6 +1423,8 @@ pub(crate) fn run(
     contract_pre_rank_bounds_safety!();
     contract_pre_alpha_rank_ratio!();
     contract_pre_checkpoint_metadata_roundtrip!();
+    let checkpoint_format =
+        super::finetune_ckpt_format::resolve_for_run(checkpoint_format, task, merge_mode)?;
     if experimental_mps {
         setup_mps(gpu_share, json_output)?;
     }
@@ -1451,7 +1453,7 @@ pub(crate) fn run(
         epochs,
         dispatch_lr,
         plan_only,
-        checkpoint_format,
+        &checkpoint_format,
         oversample,
         max_seq_len,
         quantize_nf4,

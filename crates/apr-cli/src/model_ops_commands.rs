@@ -76,8 +76,8 @@ pub enum ModelOpsCommands {
         /// Number of classes for classification task
         #[arg(long, default_value = "5")]
         num_classes: usize,
-        /// Output format for checkpoints: apr, safetensors, or both (comma-separated)
-        #[arg(long, value_name = "FORMAT", default_value = "apr,safetensors")]
+        /// Checkpoint format(s) the training run writes: auto (what the training path writes: safetensors for LoRA/QLoRA, apr,safetensors for --task classify) or a comma-separated list of apr, safetensors. A format the path does not write is refused.
+        #[arg(long, value_name = "FORMAT", default_value = "auto")]
         checkpoint_format: FreeText,
         /// Oversample minority classes to match majority (for imbalanced datasets)
         #[arg(long)]

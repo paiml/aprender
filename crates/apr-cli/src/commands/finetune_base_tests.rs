@@ -418,7 +418,7 @@ fn e2e_flags() -> crate::commands::finetune::RecipeRunFlags<'static> {
         plan_only: false,
         output_path: None,
         model_size: None,
-        checkpoint_format: "apr,safetensors",
+        checkpoint_format: "auto",
         gpus: None,
         gpu_backend: "cpu",
         wait_gpu: 0,

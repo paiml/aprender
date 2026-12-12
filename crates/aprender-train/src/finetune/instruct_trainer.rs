@@ -736,7 +736,10 @@ mod tests {
     fn save_checkpoint_metadata_keys_sorted_in_file_bytes() {
         let tmp = tempfile::tempdir().unwrap();
         for i in 0..16 {
-            let bytes = write_checkpoint(&tmp.path().join(format!("c{i}")));
+            let ckpt_dir = tmp.path().join(format!("c{i}"));
+            let bytes = write_checkpoint(&ckpt_dir);
+            assert!(ckpt_dir.join("model.safetensors").exists());
+            assert!(!ckpt_dir.join("model.apr").exists());
             let n = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
             let hdr = std::str::from_utf8(&bytes[8..8 + n]).unwrap();
             let key = "\"__metadata__\":{";
