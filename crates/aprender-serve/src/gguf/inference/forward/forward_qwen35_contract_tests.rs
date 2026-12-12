@@ -278,6 +278,69 @@ fn hybrid_schedule(dims: Dims, seed: u64, n: u64) -> Vec<Qwen35OwnedLayer> {
         .collect()
 }
 
+/// #8465: `forward_prefill_qwen35` appends at the cache's current length but rotates and attends at
+/// `start_pos`, so a start that disagrees with the cache length reads rows that do not exist. The
+/// refusal comes before any state is touched; a start equal to the length is accepted.
+#[test]
+fn prefill_refuses_start_pos_that_disagrees_with_cache_len() {
+    let dims = DIMS[0];
+    let base = base_model(dims);
+    let m = model(&base, dims, hybrid_layers(dims, 7));
+    let mut s = m.new_state(8);
+
+    let err = m.forward_prefill_qwen35(&[1, 2], &mut s, 3);
+    assert!(
+        err.is_err(),
+        "start_pos 3 over an empty cache must be refused"
+    );
+    assert_eq!(
+        s.kv_cache.len(),
+        0,
+        "a refused prefill must not advance the cache"
+    );
+
+    m.forward_prefill_qwen35(&[1, 2], &mut s, 0)
+        .expect("start_pos 0 over an empty cache");
+    m.forward_prefill_qwen35(&[3], &mut s, 2)
+        .expect("start_pos equal to the cache length");
+    assert_eq!(s.kv_cache.len(), 3);
+}
+
+/// #8465: the per-token entry has the same split: it appends at the cache's length and attends at
+/// `position`, so a position that disagrees, or a full cache, reads rows that do not exist.
+#[test]
+fn decode_refuses_position_that_disagrees_with_cache_len() {
+    let dims = DIMS[0];
+    let base = base_model(dims);
+    let m = model(&base, dims, hybrid_layers(dims, 7));
+    let mut s = m.new_state(2);
+
+    let err = m.forward_single_qwen35(1, &mut s, 5);
+    assert!(
+        err.is_err(),
+        "position 5 over an empty cache must be refused"
+    );
+    assert_eq!(
+        s.kv_cache.len(),
+        0,
+        "a refused token must not advance the cache"
+    );
+
+    m.forward_single_qwen35(1, &mut s, 0)
+        .expect("position 0 over an empty cache");
+    let behind = m.forward_single_qwen35(2, &mut s, 0);
+    assert!(
+        behind.is_err(),
+        "position 0 over one cached row must be refused"
+    );
+    m.forward_single_qwen35(2, &mut s, 1)
+        .expect("position equal to the cache length");
+
+    let full = m.forward_single_qwen35(3, &mut s, 2);
+    assert!(full.is_err(), "a token past max_seq_len must be refused");
+    assert_eq!(s.kv_cache.len(), 2);
+}
+
 fn inputs(dims: Dims, seed: u64) -> Vec<Vec<f32>> {
     let mut r = Rng::new(seed);
     (0..SEQ_LEN).map(|_| r.vec(dims.hidden)).collect()
