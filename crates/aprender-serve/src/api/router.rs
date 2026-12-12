@@ -501,10 +501,22 @@ fn sanitized_error_message(status: StatusCode) -> String {
 /// `missing field \`model\``. The generic envelope hid that, so a client could not
 /// tell which field to add. Only that exact field is surfaced: serde positions and
 /// type paths stay hidden, and every other 422 keeps the generic message.
+/// Prefix axum puts in front of a serde data error (`JsonDataError`). Verified against
+/// the live rejection text by the `probe_8595_print_rejection_text` test.
+const JSON_DATA_ERROR_PREFIX: &str = "Failed to deserialize the JSON body into the target type: ";
+
 fn missing_model_reason(status: StatusCode, raw: &str) -> Option<String> {
-    (status == StatusCode::UNPROCESSABLE_ENTITY && raw.contains("missing field `model`")).then(
-        || "Invalid request body. The required field `model` is missing.".to_string(),
-    )
+    if status != StatusCode::UNPROCESSABLE_ENTITY {
+        return None;
+    }
+    // Anchored: the serde message must START with the top-level missing field. An
+    // echoed value (`invalid type: string "missing field ..."`), a nested path
+    // (`messages[0]: missing field ...`) or a sibling name (`models`, `xmodel`) does not.
+    let serde_text = raw.strip_prefix(JSON_DATA_ERROR_PREFIX)?;
+    let rest = serde_text.strip_prefix("missing field `model`")?;
+    (rest.is_empty() || rest.starts_with(" at line ")).then(|| {
+        "Invalid request body. The required field `model` is missing.".to_string()
+    })
 }
 
 /// GH-649 + aprender#2376(7): give every failure the same `{"error": "..."}`
@@ -605,6 +617,92 @@ fn client_visible_reason(rejection_body: &str) -> Option<String> {
         .unwrap_or(reason)
         .trim_end_matches(['"', ' ', '.']);
     (!reason.is_empty()).then(|| reason.to_string())
+}
+
+#[cfg(test)]
+mod missing_model_reason_tests {
+    use super::missing_model_reason;
+    use axum::http::StatusCode;
+
+    const UNPROCESSABLE: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
+    const PREFIX: &str = "Failed to deserialize the JSON body into the target type: ";
+    const MODEL_MSG: &str = "Invalid request body. The required field `model` is missing.";
+
+    fn rejection(serde_text: &str) -> String {
+        format!("{PREFIX}{serde_text}")
+    }
+
+    #[test]
+    fn top_level_missing_model_is_named() {
+        let raw = rejection("missing field `model` at line 1 column 30");
+        assert_eq!(missing_model_reason(UNPROCESSABLE, &raw).as_deref(), Some(MODEL_MSG));
+    }
+
+    #[test]
+    fn missing_model_without_position_is_named() {
+        let raw = rejection("missing field `model`");
+        assert_eq!(missing_model_reason(UNPROCESSABLE, &raw).as_deref(), Some(MODEL_MSG));
+    }
+
+    #[test]
+    fn other_missing_fields_are_not_named() {
+        for serde_text in [
+            "missing field `models` at line 1 column 30",
+            "missing field `xmodel` at line 1 column 30",
+            "missing field `messages` at line 1 column 42",
+        ] {
+            assert_eq!(missing_model_reason(UNPROCESSABLE, &rejection(serde_text)), None, "{serde_text}");
+        }
+    }
+
+    #[test]
+    fn echoed_value_in_invalid_type_is_not_a_missing_field() {
+        // `model` is present; serde echoes the string value inside "invalid type".
+        let with_path = rejection(
+            "messages: invalid type: string \"missing field `model`\", expected a sequence at line 1 column 40",
+        );
+        let without_path =
+            rejection("invalid type: string \"missing field `model`\", expected a sequence");
+        assert_eq!(missing_model_reason(UNPROCESSABLE, &with_path), None);
+        assert_eq!(missing_model_reason(UNPROCESSABLE, &without_path), None);
+    }
+
+    #[test]
+    fn echoed_value_in_unknown_field_or_variant_is_not_named() {
+        let unknown_field =
+            rejection("unknown field `missing field `model``, expected one of `messages`, `stream`");
+        let unknown_variant =
+            rejection("unknown variant `missing field `model``, expected one of `chat`, `text`");
+        assert_eq!(missing_model_reason(UNPROCESSABLE, &unknown_field), None);
+        assert_eq!(missing_model_reason(UNPROCESSABLE, &unknown_variant), None);
+    }
+
+    #[test]
+    fn nested_missing_model_is_not_top_level() {
+        let raw = rejection("messages[0]: missing field `model` at line 1 column 9");
+        assert_eq!(missing_model_reason(UNPROCESSABLE, &raw), None);
+    }
+
+    #[test]
+    fn only_the_unprocessable_status_is_named() {
+        let raw = rejection("missing field `model` at line 1 column 30");
+        assert_eq!(missing_model_reason(StatusCode::BAD_REQUEST, &raw), None);
+    }
+
+    #[test]
+    fn text_without_the_axum_prefix_is_not_named() {
+        assert_eq!(
+            missing_model_reason(UNPROCESSABLE, "missing field `model` at line 1 column 30"),
+            None
+        );
+        assert_eq!(
+            missing_model_reason(
+                UNPROCESSABLE,
+                "Failed to parse the request body as JSON: missing field `model`"
+            ),
+            None
+        );
+    }
 }
 
 #[cfg(test)]
