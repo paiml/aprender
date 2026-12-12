@@ -37,7 +37,8 @@ fn main() {
     println!();
 
     let (model_config, instruct_config) = build_configs(epochs);
-    let base_pipeline = InstructPipeline::new(&model_config, instruct_config.clone());
+    let base_pipeline =
+        InstructPipeline::new(&model_config, instruct_config.clone()).expect("base pipeline");
     print_model_info(&model_config, &instruct_config);
 
     let mut multi = MultiAdapterPipeline::new(base_pipeline, schedule);
@@ -97,7 +98,9 @@ fn register_adapters(
             instruct_config: instruct_config.clone(),
         };
 
-        multi.add_adapter(adapter_config, train_samples, val_samples);
+        multi
+            .add_adapter(adapter_config, train_samples, val_samples)
+            .expect("the demo uses the default LoRA targets");
         println!("Adapter {i}: 20 train, 5 val -> {}", checkpoint_dir.display());
     }
     println!();
@@ -136,7 +139,7 @@ fn run_real_training(multi: &mut MultiAdapterPipeline, epochs: usize) {
 
         while !multi.all_exhausted() {
             if let Some(idx) = multi.select_next_adapter() {
-                if let Some(result) = multi.train_step_adapter(idx) {
+                if let Some(result) = multi.train_step_adapter(idx).expect("train_step_adapter") {
                     epoch_losses[idx].push(result.loss);
                 }
             } else {

@@ -314,8 +314,9 @@ mod tests {
             max_seq_len: 4,
             gradient_clip_norm: Some(1.0),
             quantize_nf4: true,
+            lora_target_modules: LoraModule::default_targets(),
         };
-        let mut p = InstructPipeline::new(&cfg, icfg);
+        let mut p = InstructPipeline::new(&cfg, icfg).expect("pipeline");
         // Empty block list isolates final RMSNorm backward output in `grad_buf_a`.
         p.cuda_blocks = Some(Vec::new());
         let dy: Vec<f32> = (0..64).map(|i| if i % 2 == 0 { 1.0 } else { -1.0 }).collect();

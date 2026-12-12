@@ -344,7 +344,7 @@ fn tiny_train(seed: u64, tag: &str) -> (Vec<(f32, f32)>, (usize, usize), Vec<Ckp
     let _init = entrenar::transformer::init::lock_init_seed(42);
     let pipeline = loop {
         entrenar::transformer::init::set_init_seed(42);
-        let p = InstructPipeline::new(&TransformerConfig::tiny(), icfg.clone());
+        let p = InstructPipeline::new(&TransformerConfig::tiny(), icfg.clone()).expect("pipeline");
         if entrenar::transformer::init::get_init_seed() == 42 {
             break p;
         }
@@ -484,6 +484,7 @@ fn recipe_heldout_file_is_the_trainers_validation_set() {
                 ..InstructConfig::default()
             },
         )
+        .expect("pipeline")
     };
     let corpus = || crate::commands::finetune::load_instruct_corpus(&recipe.train).expect("corpus");
     let cfg =
