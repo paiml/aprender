@@ -1,0 +1,24 @@
+{
+  "source_url": "https://platform.claude.com/docs/en/api/messages",
+  "fetched_utc": "2026-12-12",
+  "response_keys": [
+    "id",
+    "type",
+    "role",
+    "model",
+    "content",
+    "stop_reason",
+    "stop_sequence",
+    "usage"
+  ],
+  "usage_keys": [
+    "input_tokens",
+    "output_tokens"
+  ],
+  "text_block_keys": [
+    "type",
+    "text"
+  ],
+  "stream_first_event": "message_start",
+  "stream_last_event": "message_stop"
+}
