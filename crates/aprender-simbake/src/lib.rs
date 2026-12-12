@@ -601,6 +601,100 @@ mod fixture_tests {
         assert_eq!(refusal_rule(&cdata), "F-16");
     }
 
+    /// F-16: a URL parser drops tab, CR and LF, so `<tab>..` is `..` once a `src` is
+    /// resolved. A control character is refused in `rel_path` and `root_id`, by the
+    /// writer and by the reader.
+    #[test]
+    fn control_characters_are_refused_in_rel_path_and_root_id() {
+        for rel in [
+            "\t../\t../etc/passwd",
+            ".\n./x",
+            "a/.\r./x",
+            "a\u{7f}b",
+            "a\u{85}b",
+        ] {
+            let mut p = media_fixture();
+            p.assets[0].rel_path = rel.into();
+            assert_eq!(
+                fcpxml::write(&p).expect_err("refused").rule,
+                "F-16",
+                "rel_path {rel:?}"
+            );
+        }
+        for root in ["\t..\t", "r\n0"] {
+            let mut p = media_fixture();
+            p.assets[0].root_id = root.into();
+            assert_eq!(
+                fcpxml::write(&p).expect_err("refused").rule,
+                "F-16",
+                "root_id {root:?}"
+            );
+        }
+
+        let mut p = media_fixture();
+        p.assets[0].rel_path = "ZZ../ZZ../etc/passwd".into();
+        let xml = fcpxml::write(&p).expect("accepted");
+        assert_eq!(refusal_rule(&xml.replace("ZZ", "&#9;")), "F-16");
+
+        let mut p = media_fixture();
+        p.assets[0].root_id = "ZZ..ZZ".into();
+        let xml = fcpxml::write(&p).expect("accepted");
+        assert_eq!(refusal_rule(&xml.replace("ZZ", "&#9;")), "F-16");
+    }
+
+    /// Returns the fixture with `node` added at the end of `<resources>`.
+    fn fixture_with(node: &str) -> String {
+        let edited = FIXTURE.replace("  </resources>", &format!("    {node}\n  </resources>"));
+        assert_ne!(edited, FIXTURE, "the edit must change the file");
+        edited
+    }
+
+    /// The writer emits no comment, processing instruction or text, so the reader
+    /// refuses all three (R7). Each could otherwise split a path into harmless pieces.
+    #[test]
+    fn reader_refuses_comments_pis_and_text() {
+        for node in [
+            "<!-- a note -->",
+            "<?tool setting?>",
+            "<note>hello</note>",
+            "<note>x <!--c-->/<!--c-->home/noah/.ssh/id_rsa</note>",
+            "<note>/<b/>home/noah/.ssh/id_rsa</note>",
+            "<note>/<?p?>home/noah/.ssh/id_rsa</note>",
+        ] {
+            assert_eq!(refusal_rule(&fixture_with(node)), "R7", "{node:?}");
+        }
+    }
+
+    /// A namespace URI is not an attribute. A path in one is F-16, and any other
+    /// declaration is outside the closed vocabulary (R7).
+    #[test]
+    fn reader_refuses_namespace_declarations() {
+        for (node, rule) in [
+            ("<b xmlns:x=\"file:///home/noah/.ssh/id_rsa\"/>", "F-16"),
+            ("<b xmlns=\"/home/noah/.ssh/id_rsa\"/>", "F-16"),
+            ("<b xmlns:x=\"urn:x\"/>", "R7"),
+        ] {
+            assert_eq!(refusal_rule(&fixture_with(node)), rule, "{node:?}");
+        }
+    }
+
+    /// `xml:src` and `xml:value` share a local name with the two exempt attributes.
+    /// Only the unqualified ones are exempt from the F-16 scan.
+    #[test]
+    fn a_qualified_attribute_is_not_exempt_from_the_scan() {
+        for (after, added) in [
+            (
+                "src=\"file:///__ROOT__/r0/media/video-a.mov\"",
+                " xml:src=\"/home/noah/x\"",
+            ),
+            ("value=\"media/video-a.mov\"", " xml:value=\"/home/noah/x\""),
+        ] {
+            let edited = FIXTURE.replacen(after, &format!("{after}{added}"), 1);
+            assert_ne!(edited, FIXTURE, "the edit must change the file");
+            assert_eq!(refusal_rule(&edited), "F-16", "{added:?}");
+        }
+    }
+
     /// A DOCTYPE cannot hide a path: an unused entity that holds one, or a comment in
     /// the internal subset, is refused before any text is read. The parser refuses it
     /// as R12, so no DOCTYPE text reaches the reader.

@@ -266,9 +266,11 @@ fn is_parent_component(c: &str) -> bool {
 /// `%` is refused outright: an encoded separator (`%2F`, `%5C`) decodes to a path
 /// separator once the file URI is resolved, and component checks never see it. `#`
 /// and `?` would start a fragment or query in the URI, so they are refused too.
+/// A control character is refused because a URL parser drops tab, CR and LF.
 fn check_root_id(root_id: &str) -> Result<(), Refusal> {
     if root_id.is_empty()
-        || root_id.contains(['/', '\\', '\0', '%', '#', '?'])
+        || root_id.contains(['/', '\\', '%', '#', '?'])
+        || root_id.contains(char::is_control)
         || is_parent_component(root_id)
         || is_drive_or_uri_start(root_id)
     {
@@ -282,12 +284,14 @@ fn check_root_id(root_id: &str) -> Result<(), Refusal> {
 
 /// `rel_path` is a structural check: real file names may hold `%`, `#`, `?`, spaces,
 /// parentheses and `/ ` segments (the writer percent-encodes the URI characters in the
-/// media `src`). Refused: an absolute path, a drive letter, a `file:` URI, a `\`, a NUL
-/// and a `..` component or its encoded spelling.
+/// media `src`). Refused: an absolute path, a drive letter, a `file:` URI, a `\`, a
+/// control character (a URL parser drops tab, CR and LF, so `<tab>..` would resolve
+/// as `..`) and a `..` component or its encoded spelling.
 fn check_rel_path(rel_path: &str) -> Result<(), Refusal> {
     if rel_path.is_empty()
         || rel_path.starts_with('/')
-        || rel_path.contains(['\\', '\0'])
+        || rel_path.contains('\\')
+        || rel_path.contains(char::is_control)
         || is_drive_or_uri_start(rel_path)
         || rel_path.split('/').any(is_parent_component)
     {

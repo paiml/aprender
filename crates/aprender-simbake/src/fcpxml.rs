@@ -274,30 +274,53 @@ fn read_captions(k: &mut Keys) -> Result<Captions, Refusal> {
     }
 }
 
-/// F-16: no absolute path or `file:` URI in any text, comment, processing instruction
-/// or attribute of the document. Exempt: the `src` of a media-rep, which [`index_media`]
-/// checks exactly, and the `value` of an asset `root_id` or `rel_path`, which are
-/// checked structurally. A DOCTYPE is not a node the reader sees; see `read`.
+/// F-16: no absolute path or `file:` URI in any text, comment, processing instruction,
+/// attribute or namespace URI of the document. Exempt: the unqualified `src` of a
+/// media-rep, which [`index_media`] checks exactly, and the unqualified `value` of an
+/// asset `root_id` or `rel_path`, which are checked structurally. R7: the writer emits
+/// no comment, processing instruction, text or namespace, so each is refused; any of
+/// them could otherwise split or hide a path. A DOCTYPE is refused by the parser.
 fn check_document_refs(doc: &roxmltree::Document<'_>) -> Result<(), Refusal> {
     doc.descendants().try_for_each(check_node_refs)
 }
 
 fn check_node_refs(node: roxmltree::Node<'_, '_>) -> Result<(), Refusal> {
-    if node.is_text() || node.is_comment() {
+    if node.is_comment() {
+        check_text_node(node.text().unwrap_or_default())?;
+        return refuse("R7", "comment outside the closed vocabulary");
+    }
+    if node.is_text() {
         return check_text_node(node.text().unwrap_or_default());
     }
     if let Some(pi) = node.pi() {
-        return check_text_node(pi.value.unwrap_or_default());
+        check_text_node(pi.value.unwrap_or_default())?;
+        return refuse("R7", "processing instruction outside the closed vocabulary");
     }
     if !node.is_element() {
         return Ok(());
     }
+    node.namespaces()
+        .try_for_each(|ns| check_namespace(ns.uri()))?;
     let rep = node.has_tag_name("media-rep");
     let structural = node.has_tag_name("md") && is_structural_key(node.attribute("key"));
     node.attributes()
-        .filter(|attr| !(rep && attr.name() == "src"))
-        .filter(|attr| !(structural && attr.name() == "value"))
+        .filter(|attr| {
+            let exempt = (rep && attr.name() == "src") || (structural && attr.name() == "value");
+            !(exempt && attr.namespace().is_none())
+        })
         .try_for_each(|attr| check_attr(attr.name(), attr.value()))
+}
+
+/// The `xml` prefix is predeclared by XML itself; any other namespace is a declaration
+/// the writer never made.
+fn check_namespace(uri: &str) -> Result<(), Refusal> {
+    if uri == "http://www.w3.org/XML/1998/namespace" {
+        return Ok(());
+    }
+    if has_absolute_ref(uri) {
+        return refuse("F-16", "namespace URI holds an absolute path or file: URI");
+    }
+    refuse("R7", "namespace declaration outside the closed vocabulary")
 }
 
 /// `org.paiml.project.asset.<n>.root_id` or `.rel_path`: a structural name, not free text.
@@ -316,6 +339,10 @@ fn is_structural_key(key: Option<&str>) -> bool {
 fn check_text_node(text: &str) -> Result<(), Refusal> {
     if has_absolute_ref(text) {
         return refuse("F-16", "text holds an absolute path or file: URI");
+    }
+    // Indentation is the only text the writer emits.
+    if !text.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n')) {
+        return refuse("R7", "text outside the closed vocabulary");
     }
     Ok(())
 }
