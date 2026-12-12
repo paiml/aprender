@@ -51,7 +51,8 @@ impl ProjectKind {
     }
 }
 
-/// Frame rate as a rational `num/den` (SIMBAKE-001 rev 8: fps is a Rational).
+/// Frame rate as a rational `num/den` (SIMBAKE-001 rev 8 makes fps a Rational).
+/// The digest hashes `num` only, so `den` must be 1 (D9: integer fps); see `validate`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rational {
     pub num: u32,
@@ -146,6 +147,12 @@ impl BaseProject {
         if self.fps.num == 0 || self.fps.den == 0 {
             return refuse("R6", "fps must be a positive rational");
         }
+        if self.fps.den != 1 {
+            return refuse(
+                "R12",
+                "fps must be an integer: SIMBAKE-001 §8.2 gives no encoding for a non-integer rate",
+            );
+        }
         if self.kind == ProjectKind::Sim && self.lanes.iter().any(|l| l.kind == LaneKind::Audio) {
             return refuse("F-19", "a kind = sim project carries an audio lane (R14)");
         }
@@ -185,8 +192,8 @@ impl BaseProject {
     /// OPBD1 base digest as lowercase hex (SIMBAKE-001 §8.2).
     ///
     /// The stream is built from the model alone, so two writers of the same
-    /// facts agree. `fps` is hashed as `u32le(num) u32le(den)`: rev 8 makes fps a
-    /// Rational but does not yet give its bytes, so this layout is a pending choice.
+    /// facts agree. `fps` is hashed as the single `u32le(fps)` that §8.2 gives;
+    /// [`BaseProject::validate`] refuses any rate whose denominator is not 1.
     pub fn base_digest(&self) -> String {
         sha256_hex(&self.digest_stream())
     }
@@ -197,7 +204,6 @@ impl BaseProject {
         s.str(PROFILE_VERSION);
         s.str(self.kind.as_str());
         s.u32(self.fps.num);
-        s.u32(self.fps.den);
         s.u64(self.frames);
 
         let mut assets: Vec<&Asset> = self.assets.iter().collect();

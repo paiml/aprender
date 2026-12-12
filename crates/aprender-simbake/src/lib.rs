@@ -69,10 +69,7 @@ mod fixture_tests {
         BaseProject {
             kind: ProjectKind::Media,
             id: "media-blob".into(),
-            fps: Rational {
-                num: 24000,
-                den: 1001,
-            },
+            fps: Rational { num: 24, den: 1 },
             frames: 240,
             lanes: vec![
                 Lane {
@@ -227,5 +224,63 @@ mod fixture_tests {
         let back = fcpxml::read(&fcpxml::write(&p).expect("valid")).expect("reads");
         assert_eq!(back, p);
         assert_eq!(back.base_digest(), p.base_digest());
+    }
+
+    /// §8.2 hashes fps as one `u32le`. A non-integer rate has no ratified encoding,
+    /// so it is refused (R12) rather than hashed with a guessed layout.
+    #[test]
+    fn writer_refuses_a_non_integer_fps() {
+        let mut p = media_fixture();
+        p.fps = Rational {
+            num: 24000,
+            den: 1001,
+        };
+        let refusal = fcpxml::write(&p).expect_err("non-integer fps is refused");
+        assert_eq!(refusal.rule, "R12");
+    }
+
+    /// Reverses the order of the `<md>` elements in the file, keeping everything else.
+    fn with_reversed_md(xml: &str) -> String {
+        let md: Vec<&str> = xml.lines().filter(|l| l.contains("<md key=")).collect();
+        let mut out = String::new();
+        let mut emitted = false;
+        for line in xml.lines() {
+            if line.contains("<md key=") {
+                if !emitted {
+                    for m in md.iter().rev() {
+                        out.push_str(m);
+                        out.push('\n');
+                    }
+                    emitted = true;
+                }
+            } else {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// Lanes are read by their lane number, not by where the `<md>` sits in the file.
+    #[test]
+    fn reader_orders_lanes_by_number_not_document_order() {
+        let reversed = with_reversed_md(FIXTURE);
+        assert_ne!(reversed, FIXTURE, "the edit must change the file");
+        let read = fcpxml::read(&reversed).expect("reads");
+        assert_eq!(read, media_fixture());
+        assert_eq!(read.base_digest(), EXPECTED.trim());
+    }
+
+    /// An audio lane numbered before a video lane is written and read back in that
+    /// order, and the digest still lists video lanes before audio lanes (§8.2).
+    #[test]
+    fn digest_lists_video_lanes_before_audio_whatever_their_numbers() {
+        let mut p = media_fixture();
+        let video = p.lanes.remove(0);
+        p.lanes.push(video);
+        let back = fcpxml::read(&fcpxml::write(&p).expect("valid")).expect("reads");
+        assert_eq!(back, p);
+        assert_eq!(back.lanes[0].kind, LaneKind::Audio);
+        assert_eq!(back.base_digest(), EXPECTED.trim());
     }
 }

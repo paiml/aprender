@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <fcpxml version="1.13">
   <resources>
-    <format id="r1" frameDuration="1001/24000s"/>
+    <format id="r1" frameDuration="1/24s"/>
     <asset id="a0"><media-rep kind="original-media" src="file:///__ROOT__/r0/media/video-a.mov"/></asset>
     <asset id="a1"><media-rep kind="original-media" src="file:///__ROOT__/r0/media/video-b.mov"/></asset>
     <asset id="a2"><media-rep kind="original-media" src="file:///__ROOT__/r0/media/dialogue.wav"/></asset>
@@ -11,12 +11,12 @@
   <library>
     <event name="media-blob">
       <project name="media-blob">
-        <sequence format="r1" duration="240240/24000s">
+        <sequence format="r1" duration="240/24s">
           <metadata>
             <md key="org.paiml.project.profile_version" value="1-draft"/>
             <md key="org.paiml.project.kind" value="media"/>
             <md key="org.paiml.project.id" value="media-blob"/>
-            <md key="org.paiml.project.fps" value="24000/1001"/>
+            <md key="org.paiml.project.fps" value="24/1"/>
             <md key="org.paiml.project.frames" value="240"/>
             <md key="org.paiml.project.captions" value="cited"/>
             <md key="org.paiml.project.captions.sha256" value="dae3b128634fbaed701f1f50743318cbd83d1fb9afece962da60dead8f2730b8"/>
