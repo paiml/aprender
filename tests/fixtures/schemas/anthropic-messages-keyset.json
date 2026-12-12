@@ -8,6 +8,7 @@
     "model",
     "content",
     "stop_reason",
+    "stop_sequence",
     "usage"
   ],
   "usage_keys": [
