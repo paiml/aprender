@@ -1,0 +1,5 @@
+video-a 4096
+video-b 2048
+dialogue 1000
+music 1000
+caption 512

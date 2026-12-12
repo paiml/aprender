@@ -1,0 +1,25 @@
+[package]
+name = "aprender-simbake"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+description = "SIMBAKE base layer (org.paiml.project): FCPXML writer and reader, OPBD1 base digest, blob generator for public fixtures. Native-only; not published."
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+keywords = ["fcpxml", "simulation", "digest", "project"]
+categories = ["multimedia", "science"]
+# First crates.io publish needs its own approval (SIMBAKE-001 D38); until then this stays off.
+publish = false
+
+[lib]
+name = "aprender_simbake"
+
+[lints]
+workspace = true
+
+[dependencies]
+sha2.workspace = true
+# Already in Cargo.lock (0.21.1), read-only XML parser for the reader side.
+roxmltree = "0.21"
