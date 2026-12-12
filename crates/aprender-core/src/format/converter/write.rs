@@ -64,7 +64,11 @@ pub(crate) fn resolve_f32_tied_embeddings_with_raw<'a>(
     // GH-88: Detect degenerate lm_head (tied weights stored as near-zeros in SafeTensors).
     let lm_head_is_zero = match raw_lm_head {
         Some((raw, _, _)) => {
-            let zero_units = raw.chunks_exact(2).filter(|c| *c == [0, 0]).count();
+            // Both +0.0 and -0.0 (sign bit 15) are degenerate, as the F32 path's `x == 0.0`.
+            let zero_units = raw
+                .chunks_exact(2)
+                .filter(|c| matches!(u16::from_le_bytes([c[0], c[1]]), 0 | 0x8000))
+                .count();
             raw.is_empty() || zero_units * 1000 >= (raw.len() / 2) * 999
         }
         None => {

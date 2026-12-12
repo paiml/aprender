@@ -813,4 +813,50 @@ mod duplicate_token_last_id_8542 {
         );
         assert_eq!(tok.vocab.get("b"), Some(&1));
     }
+
+    /// #8542 item 6: `vocab_size()` counts every slot. Before, it reported `vocab.len()`
+    /// (distinct strings), so a duplicated string shrank the reported size.
+    #[test]
+    fn duplicate_token_vocab_size_counts_every_slot() {
+        let vocab: Vec<String> = ["a", "b", "a"].iter().map(|s| s.to_string()).collect();
+        let tok = load_from_vocab_merges(&vocab, &[]).expect("tokenizer");
+        assert_eq!(tok.vocab_size(), 3, "vocab_size must count all three slots");
+    }
+
+    /// #8542 item 5: every vocabulary slot is an id. The earlier duplicate slot 0 stays
+    /// decodable as "a", which the pre-#8542 `HashMap` collect dropped from `id_to_token`.
+    #[test]
+    fn duplicate_token_keeps_every_slot_in_id_to_token() {
+        let vocab: Vec<String> = ["a", "b", "a"].iter().map(|s| s.to_string()).collect();
+        let tok = load_from_vocab_merges(&vocab, &[]).expect("tokenizer");
+        assert_eq!(tok.id_to_token.get(&0).map(String::as_str), Some("a"));
+        assert_eq!(tok.id_to_token.get(&1).map(String::as_str), Some("b"));
+        assert_eq!(tok.id_to_token.get(&2).map(String::as_str), Some("a"));
+    }
+
+    /// #8542 item 5: the config is chosen from every slot (`vocab.len()`), not from the
+    /// count of distinct strings. 150_000 distinct tokens plus one repeat is 150_001 slots.
+    #[test]
+    fn config_counts_every_slot_including_duplicates() {
+        let mut vocab: Vec<String> = (0..150_000).map(|i| format!("t{i}")).collect();
+        vocab.push("t0".to_string());
+        let tok = load_from_vocab_merges(&vocab, &[]).expect("tokenizer");
+        assert_eq!(
+            tok.config.vocab_size,
+            BpeConfig::qwen2().vocab_size,
+            "150_001 slots must select the qwen2 config"
+        );
+    }
+
+    /// #8542 item 5: a special token is registered from the last-wins vocab, so it
+    /// encodes atomically to its last id.
+    #[test]
+    fn duplicate_special_token_encodes_atomically_to_last_id() {
+        let vocab: Vec<String> = ["<|im_end|>", "a", "<|im_end|>"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let tok = load_from_vocab_merges(&vocab, &[]).expect("tokenizer");
+        assert_eq!(tok.encode("<|im_end|>"), vec![2]);
+    }
 }

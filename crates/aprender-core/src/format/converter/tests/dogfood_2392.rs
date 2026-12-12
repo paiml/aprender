@@ -723,6 +723,11 @@ fn bf16_untied_lm_head_keeps_its_own_payload_8542() {
         head.as_slice(),
         "untied lm_head must keep its own bytes, not the embedding"
     );
+    // #8542 item 3: the flag means lm_head IS the embedding. An untied source must not set it.
+    assert!(
+        !reader.metadata().custom.contains_key("tied_embeddings"),
+        "untied source must not write the tied_embeddings flag"
+    );
 }
 
 // =============================================================================
@@ -854,6 +859,76 @@ mod tie_payload_len_8542 {
                 "{dtype} embed with 0 bytes for [8,4] ({width_bytes}-byte units) must be refused"
             );
         }
+    }
+
+    /// #8542 item 1: BF16 embedding, no lm_head. The tie copies the raw embed bytes into
+    /// lm_head. Before this change the synthesized lm_head had an empty f32 placeholder
+    /// and was written as a zero-byte tensor.
+    #[test]
+    fn bf16_embed_without_lm_head_copies_raw_embed_bytes() {
+        let embed: Vec<u8> = (0x3F00u16..0x3F20).flat_map(u16::to_le_bytes).collect();
+        let entries = [
+            ("model.embed_tokens.weight", "BF16", vec![8, 4], embed.clone()),
+            norm(),
+        ];
+        let bytes = import(&entries).expect("import must succeed");
+        let reader = AprV2Reader::from_bytes(&bytes).expect("APR reader");
+        let data = reader
+            .get_tensor_data("lm_head.weight")
+            .expect("lm_head payload");
+        assert_eq!(data.len(), 64, "lm_head must carry 2 * prod(shape) bytes");
+        assert_eq!(data, embed.as_slice(), "lm_head must be the raw BF16 embedding");
+    }
+
+    /// #8542 item 2: a BF16 lm_head whose every element is -0.0 (0x8000) is degenerate,
+    /// as an F32 -0.0 lm_head already is. It is replaced by the embedding.
+    #[test]
+    fn bf16_negative_zero_lm_head_is_replaced_by_embed_8542() {
+        let embed: Vec<u8> = (0x3F00u16..0x3F20).flat_map(u16::to_le_bytes).collect();
+        let entries = [
+            ("model.embed_tokens.weight", "BF16", vec![8, 4], embed.clone()),
+            ("lm_head.weight", "BF16", vec![8, 4], 0x8000u16.to_le_bytes().repeat(32)),
+            norm(),
+        ];
+        let bytes = import(&entries).expect("import must succeed");
+        let reader = AprV2Reader::from_bytes(&bytes).expect("APR reader");
+        let data = reader
+            .get_tensor_data("lm_head.weight")
+            .expect("lm_head payload");
+        assert_eq!(data, embed.as_slice(), "-0.0 lm_head must be replaced by the embedding");
+    }
+
+    /// #8542 item 5: a short raw embedding that only the post-tie gate
+    /// (`verify_post_tie_payloads`) refuses on the write path. The import path refuses
+    /// earlier, so this drives `write_apr_file` directly.
+    #[test]
+    fn post_tie_gate_refuses_short_raw_embed_on_write_path_8542() {
+        use std::collections::BTreeMap;
+        let mut f32_map = BTreeMap::new();
+        f32_map.insert(
+            "model.embed_tokens.weight".to_string(),
+            (Vec::<f32>::new(), vec![8, 4]),
+        );
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            "model.embed_tokens.weight".to_string(),
+            (vec![0u8; 62], vec![8, 4], true),
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("short.apr");
+        let res = crate::format::converter::write::write_apr_file(
+            &f32_map,
+            &raw,
+            &out,
+            &ImportOptions {
+                architecture: Architecture::Qwen2,
+                ..Default::default()
+            },
+            None,
+            None,
+            &Default::default(),
+        );
+        assert!(res.is_err(), "62 raw bytes for [8,4] must be refused before writing");
     }
 
     /// Short raw lm_head: refused on every path.
