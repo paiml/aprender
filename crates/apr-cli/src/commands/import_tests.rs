@@ -768,4 +768,58 @@ fn import_warnings_unknown_check_keeps_generic_advice() {
     assert!(!lines[0].contains("expected"), "{lines:?}");
 }
 
+#[test]
+fn import_warnings_fail_27_inf_names_expected_and_action() {
+    let mut report = aprender::format::ValidationReport::new();
+    report.add_check(import_check(
+        27,
+        aprender::format::CheckStatus::Fail("2 Inf values found across tensors".into()),
+    ));
+    let lines = format_import_warnings(&report);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let line = &lines[0];
+    assert!(line.contains("Check #27"), "names the id: {line}");
+    assert!(
+        line.contains("2 Inf values found across tensors"),
+        "observed: {line}"
+    );
+    assert!(line.contains("expected 0 Inf values"), "expected: {line}");
+    assert!(
+        line.contains("re-download the source or re-convert it"),
+        "action: {line}"
+    );
+}
+
+#[test]
+fn import_warnings_fail_31_all_zero_names_expected_and_truthful_action() {
+    let mut report = aprender::format::ValidationReport::new();
+    report.add_check(import_check(
+        31,
+        aprender::format::CheckStatus::Fail(
+            "tensor 'model.layers.0.mlp.up_proj.weight' is all zeros".into(),
+        ),
+    ));
+    let lines = format_import_warnings(&report);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let line = &lines[0];
+    assert!(line.contains("Check #31"), "names the id: {line}");
+    assert!(line.contains("is all zeros"), "observed: {line}");
+    assert!(
+        line.contains("expected no tensor entirely zero"),
+        "expected: {line}"
+    );
+    assert!(
+        line.contains("check the source file was written completely"),
+        "action: {line}"
+    );
+    assert!(
+        line.contains("--strict does not fail the import for this check"),
+        "action must not claim --strict is a remedy: {line}"
+    );
+    assert!(
+        !line.contains("or re-run with --strict"),
+        "old misleading advice leaked: {line}"
+    );
+}
+
 include!("import_tests_include_01.rs");
