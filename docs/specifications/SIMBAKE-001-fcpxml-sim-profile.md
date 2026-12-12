@@ -98,19 +98,23 @@ The `.fcpxml` contains **no** facts sha. Facts point at the file, never the reve
 ```rust
 pub trait Bakeable {
     fn dt(&self) -> f64;                       // fixed, finite, > 0, constant
+    fn apply(&mut self, input: &Input) -> Result<(), Unsupported>; // one tape input, before the frame's steps
     fn step(&mut self);                        // exactly one dt; no adaptive stepping
     fn snapshot(&self, out: &mut Snapshot);    // entities + camera
     fn events(&mut self, out: &mut Vec<Event>) {}
     fn invariants(&self, out: &mut Vec<Invariant>) {}
     fn identity(&self) -> SimIdentity;          // crate, model, params sha, seed or "none"
 }
+pub enum Input { ParamSet { param_id: u16, value: f64 }, PointerImpulse { x: f32, y: f32 }, ScenarioSwitch { scenario_id: u16 } }
 pub enum Primitive { Sphere, Box, Cylinder, Plane, Polyline { points: Vec<[f64; 3]> }, Label }
 pub enum Projection { Perspective { fov_y_deg: f64 }, Orthographic { height: f64 } } // fixed per bake
 ```
 
+`apr sim bake` drives this trait, not the live `AprScene` of APR-STUDIO-UNIFIED-001. `--seed` goes to the sim's constructor. Before the `k` steps of frame `i`, the bake calls `apply` once for each tape input of frame `i`, in tape order. `Input` mirrors `TapeEvent` of `aprender-scene-ir`, so `aprender-simbake-core` keeps no dependencies; `apr sim bake` converts. A refused input, or an input on a frame the bake does not reach, fails the bake.
+
 ### 2.3 CLI
 - `apr sim bake --sim <name> --seed N --params P.yaml --tape T.tape --fps 60 --duration 90s [--lanes 0] [--max-mb N] -o run.fcpxml --facts run.bake.facts.jsonl`
-- `--tape` takes an `EventTape` file (the type is defined in `aprender-scene-ir`). Without it the tape is empty. `--fps` takes a Rational: `60`, or `num/den`. Until §8.2 says how a non-integer rate is hashed, `apr sim bake` refuses one.
+- `--tape` takes an `EventTape` file (the type is defined in `aprender-scene-ir`). Without it the tape is empty. The tape file's byte format is not defined yet; the slice that adds `--tape` defines it before reading one. `--fps` takes a Rational: `60`, or `num/den`. Until §8.2 says how a non-integer rate is hashed, `apr sim bake` refuses one.
 - `apr sim bake --repro …` runs twice (and once with seed+1) and writes `run.repro.facts.jsonl`.
 - `apr project digest P.fcpxml` prints the §8 digests.
 - `apr project materialize P.fcpxml --roots ROOTS.toml -o P.local.fcpxml` / `apr project dematerialize P.local.fcpxml --roots ROOTS.toml -o P.fcpxml` (§3.2).
@@ -150,7 +154,7 @@ fcpxml version (per S0R)
 ```
 
 ### 4.2 Header (`key="org.paiml.sim.<name>"`)
-`sim.crate`, `sim_sha`, `sim.model`, `seed`, `params_sha256`, `dt`, `k`, `time_scale`, `units`, `handedness` (`right`), `up` (`+y`), `camera.projection`, `shading` (§4.6), `lanes`, `lane_overflow`, `aprender_simbake_version`, `scene_ir_version`, `bake_host` (arch, rustc, target). `fps`, `frames` and `fcpxml_version_reason` live only in the base header.
+`sim.crate`, `sim_sha`, `sim.model`, `seed`, `params_sha256`, `tape_sha256` (sha256 of the tape file's bytes; only with `--tape`), `dt`, `k`, `time_scale`, `units`, `handedness` (`right`), `up` (`+y`), `camera.projection`, `shading` (§4.6), `lanes`, `lane_overflow`, `aprender_simbake_version`, `scene_ir_version`, `bake_host` (arch, rustc, target). `fps`, `frames` and `fcpxml_version_reason` live only in the base header.
 
 ### 4.3 Exact tier
 - Per entity per channel: `org.paiml.sim.e.<id>.<channel>` = `b64le-f64:<base64>` (frames `[spawn, despawn)`) **or** `const-f64:<base64 of one f64>` (the same value on every frame of the lifetime). `.sha256` = sha256 of the decoded payload bytes.
@@ -230,6 +234,7 @@ Every shape here, the site checks in §9 and any size check ship **report-only**
 - **F-17** Materialize with one asset byte flipped → exit 0 → FAIL.
 - **F-19** A `kind = sim` file with an audio lane → reader accepts → FAIL.
 - **F-20 (§8)** Two independent implementations of a digest disagree on any conformance fixture → FAIL.
+- **F-21** A tape holding an input the sim refuses, or an input on a frame past the end → `apr sim bake` exits 0 → FAIL.
 - **F-X2** (cross-repo; judged by the consumer's comply step) A packet carrying `dt_ns`, or tone-mapped with ACES, is given to the comply step → the step writes 0 frames. Any frame written → FAIL.
 
 ## 7. Resolve spike S0R (first, before any fixture is committed)
@@ -279,7 +284,7 @@ u32le(entity_count); entities sorted by id (UTF-8 byte order):
   if label: per frame str(text)
   u32le(state_count); keys sorted: str(key) u8(1 numeric | 2 string) then per frame f64 or str
 ```
-**Excluded:** `sim.crate`, `sim_sha`, `sim.model`, `seed`, `params_sha256`, `lanes`, `lane_overflow`, `aprender_simbake_version`, `scene_ir_version`, `bake_host`, every `.sha256` key, and the entire portable tier. So two hosts agree exactly when the simulated numbers agree (§9.4), and a second writer of the same scene matches.
+**Excluded:** `sim.crate`, `sim_sha`, `sim.model`, `seed`, `params_sha256`, `tape_sha256`, `lanes`, `lane_overflow`, `aprender_simbake_version`, `scene_ir_version`, `bake_host`, every `.sha256` key, and the entire portable tier. So two hosts agree exactly when the simulated numbers agree (§9.4), and a second writer of the same scene matches.
 
 This digest is `bake_digest` (renamed in rev 7; the `OPSD1` prefix is unchanged). It hashes outputs only. The input hash is `scene_sha`, which the scene-ir packet carries; it is not this digest.
 
@@ -358,7 +363,7 @@ R3 is per bake host class. `sin`/`cos`/`exp` may differ across architectures or 
 - **D17/D22, §9.2:** the replay page draws through the consumer's WebGL2 package, not the site's own WebGL2 code.
 - **§8.4:** the scene digest is renamed `bake_digest`. The `OPSD1` prefix and every digest byte are unchanged. `scene_sha` is the input hash carried by the scene-ir packet, and is not this digest. §9.4, §9.5 and §11 follow the rename.
 - **`sim.crate_sha` becomes `sim_sha`** in §4.2, §8.4 and SB-13. `scene_ir_version` is recorded in the §4.2 header and excluded from the bake digest as provenance. `sim.model` stays as it is: it names the model inside the crate, which `sim_sha` does not.
-- **§2.3:** `apr sim bake` takes an `EventTape` file through `--tape`. Without it the tape is empty.
+- **§2.3:** `apr sim bake` takes an `EventTape` file through `--tape`. Without it the tape is empty. The §2.2 trait gains `apply(&Input)`, the header gains `tape_sha256`, and §6 gains F-21.
 - **F-19:** unchanged. A `kind = sim` file with an audio lane is still refused.
 - **§6 F-X2:** added. A packet carrying `dt_ns`, or tone-mapped with ACES, makes the consumer's comply step write 0 frames.
 - Rev 6 decisions stand. Nothing else in the rev 6 body changed.
