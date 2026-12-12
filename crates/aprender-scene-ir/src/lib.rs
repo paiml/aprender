@@ -18,6 +18,7 @@ pub mod packet;
 pub mod raster;
 pub mod safety;
 pub mod scene;
+pub mod tape;
 pub mod time;
 
 #[cfg(test)]
@@ -46,7 +47,8 @@ pub use scene::{
     AprScene, ContractStatus, Keyframe, KeyframeTarget, SceneError, SceneInput, SceneKind,
     SceneSnapshot, SimTick, StepOutcome,
 };
+pub use tape::{EventTape, TapeEvent};
 pub use time::{
     av_sync_drift_us, rational_to_pts_90k, rational_to_sample_48k, shutter_180_substep_ns,
-    CueAnchor, Easing, TimeError, AUDIO_SAMPLE_RATE_HZ, NS_PER_SEC, PTS_TIMEBASE_HZ,
+    CueAnchor, Easing, Rational, TimeError, AUDIO_SAMPLE_RATE_HZ, NS_PER_SEC, PTS_TIMEBASE_HZ,
 };

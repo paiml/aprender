@@ -9,14 +9,14 @@ use crate::{
     oklab_to_linear_srgb, oklch_to_linear_srgb_gamut_mapped, over_linear, pbr_neutral_tonemap,
     quantize_srgb_dithered_u8, rational_to_pts_90k, rational_to_sample_48k, roi_ssim, sample_lut,
     shutter_180_substep_ns, srgb_u8_to_linear, worst_tile_ssim_64, AprScene, AssetPathError,
-    BroadcastSafeZones, BudgetError, CameraRig, ContractStatus, CueAnchor, Easing, FrameTarget,
-    HudItem, Instance2d, Instance3d, Keyframe, KeyframeTarget, Light, LightKind, LightingRigId,
-    LutId, PacketHeader, PathOp, Rect2d, ResolvedTheme, RgbaLinear, SafeAssetPath, SceneBudget,
-    SceneError, SceneInput, SceneKind, ScenePacketArena, ScenePacketRef, SceneSnapshot, Shape2d,
-    SimTick, SimdSwRaster, SovereignPalette, StepOutcome, TimeError, CIVIDIS_LUT, MAX_BODIES,
-    MAX_COLLISIONS, MAX_DURATION_SEC, MAX_EVENTS, MAX_FPS, MAX_FRAMEBUFFER_BYTES, MAX_PARAMS,
-    MAX_RESOLUTION_HEIGHT, MAX_RESOLUTION_WIDTH, MAX_YAML_BYTES, MIN_FPS, OKABE_ITO_LUT, RDBU_LUT,
-    VIRIDIS_LUT,
+    BroadcastSafeZones, BudgetError, CameraRig, ContractStatus, CueAnchor, Easing, EventTape,
+    FrameTarget, HudItem, Instance2d, Instance3d, Keyframe, KeyframeTarget, Light, LightKind,
+    LightingRigId, LutId, PacketHeader, PathOp, Rational, Rect2d, ResolvedTheme, RgbaLinear,
+    SafeAssetPath, SceneBudget, SceneError, SceneKind, ScenePacketArena, ScenePacketRef,
+    SceneSnapshot, Shape2d, SimdSwRaster, SovereignPalette, StepOutcome, TapeEvent, TimeError,
+    CIVIDIS_LUT, MAX_BODIES, MAX_COLLISIONS, MAX_DURATION_SEC, MAX_EVENTS, MAX_FPS,
+    MAX_FRAMEBUFFER_BYTES, MAX_PARAMS, MAX_RESOLUTION_HEIGHT, MAX_RESOLUTION_WIDTH, MAX_YAML_BYTES,
+    MIN_FPS, OKABE_ITO_LUT, RDBU_LUT, VIRIDIS_LUT,
 };
 use crate::{
     PacketError, PacketItem, CIVIDIS_ANCHORS_OKLAB, CIVIDIS_ANCHORS_SRGB, OKABE_ITO_ANCHORS_OKLAB,
@@ -101,15 +101,25 @@ impl AprScene for DemoScene {
         }
     }
 
-    fn step(&mut self, tick: SimTick, dt_ns: u64, _input: &SceneInput) -> StepOutcome {
-        self.tick = tick.0;
-        if dt_ns == 0 {
-            return StepOutcome::Halted { reason_code: 1 };
+    fn step(
+        &mut self,
+        frame_index: u64,
+        fps: Rational,
+        seed: u64,
+        tape: &EventTape,
+    ) -> Result<StepOutcome, SceneError> {
+        fps.frame_start_sec(frame_index)?;
+        self.seed = seed;
+        self.tick = frame_index;
+        for event in tape.events_at(frame_index) {
+            if let TapeEvent::ParamSet { param_id, value } = *event {
+                self.set_param_live(param_id, value)?;
+            }
         }
-        if tick.0 >= 10 {
-            StepOutcome::Completed
+        if frame_index >= 10 {
+            Ok(StepOutcome::Completed)
         } else {
-            StepOutcome::Continue
+            Ok(StepOutcome::Continue)
         }
     }
 
@@ -327,18 +337,10 @@ fn apr_scene_params_keyframes_and_steps() {
         Err(SceneError::OutOfRange)
     );
 
-    assert_eq!(
-        scene.step(SimTick(1), 16_666_667, &SceneInput::default()),
-        StepOutcome::Continue
-    );
-    assert_eq!(
-        scene.step(SimTick(2), 0, &SceneInput::default()),
-        StepOutcome::Halted { reason_code: 1 }
-    );
-    assert_eq!(
-        scene.step(SimTick(10), 16_666_667, &SceneInput::default()),
-        StepOutcome::Completed
-    );
+    let fps = Rational::new(60, 1).expect("60 fps");
+    let empty = EventTape::new();
+    assert_eq!(scene.step(1, fps, 42, &empty), Ok(StepOutcome::Continue));
+    assert_eq!(scene.step(10, fps, 42, &empty), Ok(StepOutcome::Completed));
 }
 
 #[test]
@@ -381,6 +383,7 @@ fn apr_scene_repair_checkpoint_and_error_display() {
         SceneError::SnapshotVersionMismatch,
         SceneError::BudgetExceeded,
         SceneError::ContractUnrepairable(5),
+        SceneError::Time(TimeError::Overflow),
     ];
     let expected = [
         "unknown param id 3",
@@ -391,6 +394,7 @@ fn apr_scene_repair_checkpoint_and_error_display() {
         "snapshot version mismatch",
         "scene budget exceeded",
         "contract rule 5 unrepairable",
+        "timeline error: Overflow",
     ];
     for (e, want) in errs.into_iter().zip(expected) {
         assert_eq!(format!("{e}"), want);
@@ -2430,4 +2434,141 @@ fn crate_forbids_unsafe_code() {
         "lib.rs must carry #![forbid(unsafe_code)]"
     );
     assert!(!lib.contains("#![deny(unsafe_code)]"));
+}
+
+// CONTENT-SIM rev 8 §4.2 row 1 (U-21): the clock is `step(frame_index, fps: Rational, seed,
+// &EventTape)`. Time is exact integer rational arithmetic; a zero rate is refused by type.
+#[test]
+fn rational_clock_refuses_zero_numerator_or_denominator() {
+    assert_eq!(Rational::new(0, 1), Err(TimeError::ZeroFps));
+    assert_eq!(Rational::new(60, 0), Err(TimeError::ZeroFps));
+    assert_eq!(Rational::new(0, 0), Err(TimeError::ZeroFps));
+    let ntsc = Rational::new(60_000, 1001).expect("59.94 fps");
+    assert_eq!((ntsc.num(), ntsc.den()), (60_000, 1001));
+}
+
+#[test]
+fn rational_frame_start_is_exact_integer_time() {
+    let ntsc = Rational::new(60_000, 1001).expect("59.94 fps");
+    assert_eq!(ntsc.frame_start_sec(0), Ok((0, 60_000)));
+    assert_eq!(ntsc.frame_start_sec(1), Ok((1001, 60_000)));
+    // 60 000 frames at 60000/1001 fps start exactly at 1001 s: no rounding anywhere on the way.
+    assert_eq!(ntsc.frame_start_sec(60_000), Ok((60_000 * 1001, 60_000)));
+    assert_eq!(
+        rational_to_pts_90k(60_000 * 1001, 60_000),
+        Ok(90_000 * 1001)
+    );
+    assert_eq!(
+        Rational::new(60, 2)
+            .expect("30 fps")
+            .frame_start_sec(u64::MAX),
+        Err(TimeError::Overflow)
+    );
+}
+
+#[test]
+fn step_refuses_a_timeline_that_overflows() {
+    let mut scene = DemoScene::new();
+    scene.reset(1);
+    let fps = Rational::new(60, 2).expect("30 fps");
+    assert_eq!(
+        scene.step(u64::MAX, fps, 1, &EventTape::new()),
+        Err(SceneError::Time(TimeError::Overflow))
+    );
+}
+
+#[test]
+fn event_tape_orders_by_frame_and_caps_events_per_frame() {
+    let mut tape = EventTape::new();
+    assert!(tape.is_empty());
+    tape.push(5, TapeEvent::ScenarioSwitch { scenario_id: 2 })
+        .expect("push");
+    tape.push(3, TapeEvent::PointerImpulse { x: 0.5, y: 0.25 })
+        .expect("push");
+    tape.push(
+        5,
+        TapeEvent::ParamSet {
+            param_id: 0,
+            value: 7.0,
+        },
+    )
+    .expect("push");
+    assert_eq!(tape.len(), 3);
+    assert_eq!(tape.events_at(4).count(), 0);
+    // Same-frame events keep their insertion order.
+    let at5: Vec<TapeEvent> = tape.events_at(5).copied().collect();
+    assert_eq!(
+        at5,
+        vec![
+            TapeEvent::ScenarioSwitch { scenario_id: 2 },
+            TapeEvent::ParamSet {
+                param_id: 0,
+                value: 7.0
+            },
+        ]
+    );
+    for _ in 0..MAX_EVENTS {
+        tape.push(9, TapeEvent::PointerImpulse { x: 0.0, y: 0.0 })
+            .expect("within the per-frame cap");
+    }
+    assert_eq!(
+        tape.push(9, TapeEvent::PointerImpulse { x: 0.0, y: 0.0 }),
+        Err(BudgetError::CardinalityExceeded)
+    );
+    assert_eq!(tape.events_at(9).count(), MAX_EVENTS);
+}
+
+#[test]
+fn same_inputs_give_the_same_state_hash() {
+    fn run(tape: &EventTape) -> [u8; 32] {
+        let mut scene = DemoScene::new();
+        scene.reset(42);
+        let fps = Rational::new(60_000, 1001).expect("59.94 fps");
+        for frame in 0..=5 {
+            scene.step(frame, fps, 42, tape).expect("step");
+        }
+        scene.state_hash()
+    }
+    let mut tape = EventTape::new();
+    tape.push(
+        3,
+        TapeEvent::ParamSet {
+            param_id: 0,
+            value: 9.0,
+        },
+    )
+    .expect("push");
+    assert_eq!(run(&tape), run(&tape));
+    assert_ne!(run(&tape), run(&EventTape::new()));
+}
+
+#[test]
+fn tape_param_set_applies_on_its_own_frame_only() {
+    let mut scene = DemoScene::new();
+    scene.reset(1);
+    let fps = Rational::new(60, 1).expect("60 fps");
+    let mut tape = EventTape::new();
+    tape.push(
+        3,
+        TapeEvent::ParamSet {
+            param_id: 0,
+            value: 9.0,
+        },
+    )
+    .expect("push");
+    scene.step(2, fps, 1, &tape).expect("frame 2");
+    assert_eq!(scene.energy, 1.0);
+    scene.step(3, fps, 1, &tape).expect("frame 3");
+    assert_eq!(scene.energy, 9.0);
+    // An out-of-range value on the tape is refused with the scene's own error.
+    let mut bad = EventTape::new();
+    bad.push(
+        4,
+        TapeEvent::ParamSet {
+            param_id: 0,
+            value: 500.0,
+        },
+    )
+    .expect("push");
+    assert_eq!(scene.step(4, fps, 1, &bad), Err(SceneError::OutOfRange));
 }
