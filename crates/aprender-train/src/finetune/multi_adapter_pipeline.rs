@@ -2088,6 +2088,7 @@ checkpoint = "c"
             max_seq_len: 1024,
             gradient_clip_norm: Some(2.0),
             quantize_nf4: true,
+            lora_target_modules: crate::finetune::instruct_pipeline::LoraModule::default_targets(),
         };
         let adapters = config.to_adapter_configs(&base);
         // All base values should be inherited

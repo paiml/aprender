@@ -22,8 +22,11 @@ mod constructors;
 mod cuda_forward;
 mod cuda_init;
 mod generate;
+mod lora_targets;
 mod training;
 mod wgpu;
+
+pub use lora_targets::LoraModule;
 
 #[cfg(all(test, feature = "cuda"))]
 mod eval_sync_probe;
@@ -75,6 +78,9 @@ pub struct InstructConfig {
     /// When enabled, uses `CudaNf4TransformerBlock` (~8x VRAM compression) instead
     /// of `CudaTransformerBlock`. GPU backward pass updates only LoRA adapters.
     pub quantize_nf4: bool,
+    /// Projections that receive a LoRA adapter in each layer (default: q and v).
+    /// `LoraModule::parse_list(&["all-linear"])` selects all seven.
+    pub lora_target_modules: Vec<LoraModule>,
 }
 
 impl Default for InstructConfig {
@@ -87,6 +93,7 @@ impl Default for InstructConfig {
             max_seq_len: 512,
             gradient_clip_norm: Some(1.0),
             quantize_nf4: false,
+            lora_target_modules: LoraModule::default_targets(),
         }
     }
 }
