@@ -1,13 +1,12 @@
 # ──────────────────────────────────────────────
 # aprender-scene-ir-v2: the one interface between the simulation (aprender) and its renderers.
-# Seven rows, plus EventTape and scene_ir_version. Step 2b of the 0.77 blocker
-# list, master ticket aprender#8467.
+# Seven rows, plus EventTape and scene_ir_version. Master ticket aprender#8467, step 2b.
 #
-# STATUS: this is the target shape. Nothing in it is implemented on main yet. Every falsifier below names a red
-# test that is PLANNED and not written. A planned falsifier names no test function, so the test-binding guard
+# STATUS: this is the target shape. Rows 1 and 2, forbid(unsafe_code) from row 7 and the EventTape type are on
+# main (#8626); the rest is not. Every falsifier below is planned: it describes a red test and binds no test
+# function yet, so the test-binding guard
 # (scripts/check_contract_test_binding.sh) has nothing to resolve and cannot go red on it. When a test lands,
-# its falsifier gains a `test:` field in the same PR. The "Today on main" notes were measured on origin/main
-# 806fca785 and are gaps to close, not passes.
+# its falsifier gains a `test:` field. The "On main" notes were measured on origin/main ad7991590.
 # ──────────────────────────────────────────────
 metadata:
   version: "1.0.0"
@@ -28,7 +27,7 @@ version: "2.0.0"
 scope: >
   The aprender-scene-ir crate: the AprScene trait, the frame clock, the EventTape type, the packet header and its
   validator, and the crate-level safety and determinism attributes. Out of scope: renderers, the CPU oracle,
-  encoding, and vetting manifests. Those belong to the renderer side and are not checked here.
+  encoding, and review manifests. Those belong to the renderer side and are not checked here.
 status: active
 
 equations:
@@ -54,7 +53,7 @@ equations:
     preconditions:
       - "input channels finite and non-negative"
     postconditions:
-      - "output equals the consumer's PBR Neutral reference within the shared tolerance"
+      - "output equals the published Khronos PBR Neutral formula within 1e-6 per channel"
     lean_theorem: none — L4 not declared
 
   header_fields:
@@ -93,7 +92,8 @@ equations:
     preconditions:
       - "the run's text is valid UTF-8"
     postconditions:
-      - "the box bounds the run's rendered text at its size_px"
+      - "the box is finite with width and height above zero"
+      - "whether the box encloses the rendered glyphs is checked by the renderer, which owns the fonts"
     lean_theorem: none — L4 not declared
 
   asset_table:
@@ -136,16 +136,16 @@ equations:
     lean_theorem: none — L4 not declared
 
   scene_ir_version:
-    formula: "the packet carries scene_ir_version (semver plus schema hash); the consumer fails closed on an unknown value"
+    formula: "the packet carries scene_ir_version (semver plus schema hash); ScenePacketRef::validate fails closed on an unknown value"
     domain: "one packet header"
-    codomain: "accepted for a known version, or refused with zero frames"
+    codomain: "accepted for a known version, or refused"
     invariants:
       - "the schema hash, not the crate version, is the compatibility key"
       - "any schema change moves the hash"
     preconditions:
       - "the version field is present"
     postconditions:
-      - "a consumer with an unknown version produces zero frames"
+      - "validate refuses a packet with an unknown version, so a reader that validates draws no frame from it"
     lean_theorem: none — L4 not declared
 
 proof_obligations:
@@ -175,61 +175,61 @@ proof_obligations:
     property: "EventTape replays deterministically, and a one-frame input move changes scene_sha and the state_hash stream"
   - id: SCENE-IR-V2-PO-009
     type: invariant
-    property: "an unknown scene_ir_version is refused with zero frames"
+    property: "an unknown scene_ir_version is refused by validate"
 
 falsification_tests:
   - id: FALSIFY-SCENE-IR-V2-001
     status: planned
-    rule: "Row 1, clock. PLANNED RED TEST (not written): an AprScene implementation whose step takes dt_ns: u64 must fail the v2 trait check. Today on main: AprScene::step(tick: SimTick, dt_ns: u64, input: &SceneInput) in scene.rs. Also F-X2: a packet with a dt_ns clock makes scene_comply write zero frames."
-    prediction: "the v2 step is step(frame_index: u64, fps: Rational, seed: u64, tape: &EventTape); a dt_ns step signature is refused, and a dt_ns packet writes zero frames"
+    rule: "Row 1, clock. PLANNED RED TEST (not written): an AprScene implementation whose step takes dt_ns: u64 must fail to compile against the trait. On main: AprScene::step takes frame_index, fps, seed and tape (scene.rs)."
+    prediction: "the v2 step is step(frame_index: u64, fps: Rational, seed: u64, tape: &EventTape); a dt_ns step signature does not compile against the trait"
     if_fails: "a scene steps on nanoseconds, so 1/60 s is not a whole number of ns, the frame count drifts, and the packet carries no fps"
 
   - id: FALSIFY-SCENE-IR-V2-002
     status: planned
-    rule: "Row 2, tone map. PLANNED RED TEST (not written): a stage-B composite that applies aces_narkowicz must fail the PBR Neutral check. Today on main: aces_narkowicz is public and applied in apply_aces_stage_b (raster.rs); PBR Neutral is absent from scene-ir."
+    rule: "Row 2, tone map. PLANNED RED TEST (not written): a stage-B composite that applies aces_narkowicz must fail the PBR Neutral check. On main: apply_pbr_neutral_stage_b (raster.rs) and pbr_neutral_tonemap (color.rs); aces_narkowicz is removed."
     prediction: "stage B equals PBR Neutral; an ACES output does not match the PBR Neutral reference"
-    if_fails: "a packet is tone-mapped differently from the renderer oracle and #d97757 drifts"
+    if_fails: "a frame is tone-mapped differently from the published formula and brand colours drift"
 
   - id: FALSIFY-SCENE-IR-V2-003
     status: planned
-    rule: "Row 3, header fields. PLANNED RED TEST (not written): a PacketHeader missing any of sim_sha, scene_sha, seed or fps, or whose pts_90k does not follow from frame_index and fps (at 60000/1001, frame 1 is 1502), must fail ScenePacketRef::validate. Today on main: PacketHeader has frame_index, pts_90k, width, height, kind and state_hash only (packet.rs)."
+    rule: "Row 3, header fields. PLANNED RED TEST (not written): a PacketHeader missing any of sim_sha, scene_sha, seed or fps, or whose pts_90k does not follow from frame_index and fps (at 60000/1001, frame 1 is 1502), must fail ScenePacketRef::validate. On main: PacketHeader has frame_index, pts_90k, width, height, kind and state_hash only (packet.rs)."
     prediction: "each packet carries all four fields; a header without one of them is refused naming the field"
-    if_fails: "vetting cannot key a clip to its simulation, and the scene tuple cannot be rebuilt from the packet"
+    if_fails: "a rendered clip cannot be traced to its simulation from the packet"
 
   - id: FALSIFY-SCENE-IR-V2-004
     status: planned
-    rule: "Row 4, camera-relative geometry. PLANNED RED TEST (not written): with the camera at world x = 16777216 and an instance at x = 16777217, the packet must hold eye x = 0 and instance x = 1 (casting to f32 before subtracting gives 0); a packet holding a coordinate of magnitude above 65536 must be refused by validate. Today on main: CameraRig.eye, target and up, and Instance3d.transform, are world-space f32 with no subtract step (packet.rs)."
+    rule: "Row 4, camera-relative geometry. PLANNED RED TEST (not written): with the camera at world x = 16777216 and an instance at x = 16777217, the packet must hold eye x = 0 and instance x = 1 (casting to f32 before subtracting gives 0); a packet holding a coordinate of magnitude above 65536 must be refused by validate. On main: CameraRig.eye, target and up, and Instance3d.transform, are world-space f32 with no subtract step (packet.rs)."
     prediction: "the subtraction runs in f64 before the f32 cast; a coordinate above 2^16 in a packet is refused"
     if_fails: "large world coordinates lose precision before the subtract, and web and video frames drift apart"
 
   - id: FALSIFY-SCENE-IR-V2-005
     status: planned
-    rule: "Row 5, TextManifest. PLANNED RED TEST (not written): a TextRun with no glyph box, or with a box that does not contain its glyph advances at size_px, must fail validation. Today on main: TextRun has x, y, size_px, color, monospace, text_offset and text_len, and no box (packet.rs)."
-    prediction: "a run without a box, or with a box too small for its text, is refused naming the run index"
+    rule: "Row 5, TextManifest. PLANNED RED TEST (not written): a TextRun with no glyph box, or with a box that is not finite or has a width or height of zero or less, must fail validation. On main: TextRun has x, y, size_px, color, monospace, text_offset and text_len, and no box (packet.rs)."
+    prediction: "a run without a box, or with an empty or non-finite box, is refused naming the run index"
     if_fails: "the text-only test cannot see where text sits, so a text-only beat passes the animation check"
 
   - id: FALSIFY-SCENE-IR-V2-006
     status: planned
-    rule: "Row 6, asset table. PLANNED RED TEST (not written): an Instance3d whose mesh_id or material_id has no digest in the asset table must fail resolution. Today on main: mesh_id and material_id are bare u32 indices with no digest table (packet.rs)."
+    rule: "Row 6, asset table. PLANNED RED TEST (not written): an Instance3d whose mesh_id or material_id has no digest in the asset table must fail resolution. On main: mesh_id and material_id are bare u32 indices with no digest table (packet.rs)."
     prediction: "an unresolved id is refused; every resolved id maps to one .glb digest"
     if_fails: "a renderer loads a mesh it cannot identify, so one packet draws different meshes on two consumers"
 
   - id: FALSIFY-SCENE-IR-V2-007
     status: planned
-    rule: "Row 7, safety and determinism. PLANNED RED TEST (not written): an #[allow(unsafe_code)] override on a module with an unsafe block must fail to compile once the crate carries forbid, and a source check must fail on an added mul_add call or core::arch intrinsic. Today on main: lib.rs line 10 is #![deny(unsafe_code)], and deny can be overridden by an allow. F-X1: one float in a headless packet moved by one ulp against the live packet must change state_hash."
+    rule: "Row 7, safety and determinism. PLANNED RED TEST (not written): an #[allow(unsafe_code)] override on a module with an unsafe block must fail to compile once the crate carries forbid, and a source check must fail on an added mul_add call or core::arch intrinsic. On main: lib.rs carries #![forbid(unsafe_code)]; byte equality of the state_hash stream on aarch64 is not verified, and the crate has no production state hash. One float in a headless packet moved by one ulp against the live packet must change state_hash."
     prediction: "with forbid, no override compiles; the state_hash stream is byte-equal on x86_64, aarch64 and wasm32; a one-ulp move is detected"
     if_fails: "an intrinsic or fused multiply-add changes bits on one architecture, and the cross-architecture digest drifts unseen"
 
   - id: FALSIFY-SCENE-IR-V2-008
     status: planned
-    rule: "EventTape. PLANNED RED TEST (not written): a web tape replayed headless with one input moved by one frame must change scene_sha and the state_hash stream, and scene_sha for one recipe and tape must equal a SHA-256 computed outside the crate (the PR that adds scene_sha defines the recipe bytes). Today on main: no EventTape type is exported from aprender-scene-ir (lib.rs pub-use list)."
+    rule: "EventTape. PLANNED RED TEST (not written): a web tape replayed headless with one input moved by one frame must change scene_sha and the state_hash stream, and scene_sha for one recipe and tape must equal a SHA-256 computed outside the crate (the PR that adds scene_sha defines the recipe bytes). On main: EventTape and TapeEvent are exported from aprender-scene-ir; there is no scene_sha."
     prediction: "the same tape replayed headless gives the same frames; a one-frame input move changes both scene_sha and the state_hash stream"
-    if_fails: "a recorded web session cannot be reproduced headless, and the vetted tuple does not identify the inputs"
+    if_fails: "a recorded web session cannot be reproduced headless, and the inputs of a run are not identified"
 
   - id: FALSIFY-SCENE-IR-V2-009
     status: planned
-    rule: "scene_ir_version. PLANNED RED TEST (not written): a packet stamped with an unknown scene_ir_version must be refused with zero frames by a consumer. Today on main: PacketHeader has no version field. F-X5."
-    prediction: "a known version is accepted; an unknown version gives zero frames; a schema change moves the schema hash"
+    rule: "scene_ir_version. PLANNED RED TEST (not written): a packet stamped with an unknown scene_ir_version must be refused by ScenePacketRef::validate. On main: PacketHeader has no version field."
+    prediction: "a known version is accepted; an unknown version is refused; a schema change moves the schema hash"
     if_fails: "a renderer built against one schema draws another without an error"
 
 qa_gate:
