@@ -2,8 +2,8 @@
 
 - **Rev 6 FINAL.** The body below is the rev 6 text, verbatim (copied from the first comment on #8431).
 - Per CONTENT-SIM-UNIFIED-001 rev 8 (R617b), SIMBAKE is an **export format** (FCPXML `org.paiml.sim`): not on the video path and not the vetting key.
-- Open amendments in rev 8 section 4.3 are **not applied** to this body (separate ticket): D17 site draws via rmedia-gl3-web; D9 fps is a Rational; section 8.4 digest renamed `bake_digest`; `sim.crate_sha` maps to `sim_sha` and `scene_ir_version` is recorded; bake takes an EventTape file; F-19 keeps refusing audio lanes.
-- Repo paths cited in section 1 were checked against origin/main 806fca785: all exist, none marked `(planned)`.
+- Open amendments in rev 8 section 4.3 are **not applied** to this body (separate ticket): D17 the site draws through the consumer's WebGL2 renderer; D9 fps is a Rational; section 8.4 digest renamed `bake_digest`; `sim.crate_sha` maps to `sim_sha` and `scene_ir_version` is recorded; bake takes an EventTape file; F-19 keeps refusing audio lanes.
+- The seven aprender paths cited in section 1 were checked against origin/main 806fca785 and exist. The `crates/cloud-web/` paths in section 1.2 belong to interactive-paiml-website and were not checked.
 
 # SIMBAKE-001: an open FCPXML project format with a baked-simulation extension (aprender)
 
