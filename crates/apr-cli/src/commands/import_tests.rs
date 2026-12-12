@@ -709,4 +709,63 @@ fn import_warnings_warn_plus_skip_reports_the_warning_only() {
     assert!(!lines.iter().any(|l| l.contains(NOTHING_RAN)), "{lines:?}");
 }
 
+#[test]
+fn import_warnings_3_of_4_names_failing_check_with_observed_expected_and_action() {
+    // The "3 of 4 passed" case: three checks pass, check 26 fails.
+    let mut report = aprender::format::ValidationReport::new();
+    report.add_check(import_check(
+        26,
+        aprender::format::CheckStatus::Fail("3 NaN values found across tensors".into()),
+    ));
+    report.add_check(import_check(27, aprender::format::CheckStatus::Pass));
+    report.add_check(import_check(28, aprender::format::CheckStatus::Pass));
+    report.add_check(import_check(31, aprender::format::CheckStatus::Pass));
+    let lines = format_import_warnings(&report);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let line = &lines[0];
+    assert!(line.contains("Check #26"), "names the id: {line}");
+    assert!(
+        line.contains("3 NaN values found across tensors"),
+        "observed: {line}"
+    );
+    assert!(line.contains("expected 0 NaN values"), "expected: {line}");
+    assert!(line.contains("re-download"), "action: {line}");
+    assert!(
+        !line.contains("inspect source weights"),
+        "generic advice leaked: {line}"
+    );
+}
+
+#[test]
+fn import_warnings_warn_on_known_check_names_expected_and_action() {
+    let mut report = aprender::format::ValidationReport::new();
+    report.add_check(import_check(
+        28,
+        aprender::format::CheckStatus::Warn("LayerNorm mean=4.0000".into()),
+    ));
+    let lines = format_import_warnings(&report);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("expected LayerNorm weight mean in [0.5, 3.0]"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[0].contains("norm weights out of range"),
+        "action present: {lines:?}"
+    );
+}
+
+#[test]
+fn import_warnings_unknown_check_keeps_generic_advice() {
+    let lines = format_import_warnings(&import_report(vec![aprender::format::CheckStatus::Fail(
+        "bad tensor".into(),
+    )]));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("inspect source weights or re-run with --strict"),
+        "{lines:?}"
+    );
+    assert!(!lines[0].contains("expected"), "{lines:?}");
+}
+
 include!("import_tests_include_01.rs");

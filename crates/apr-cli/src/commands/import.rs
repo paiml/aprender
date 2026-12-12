@@ -241,6 +241,43 @@ pub(crate) fn import_json_stdout(
     serde_json::to_string_pretty(&doc).unwrap_or_default()
 }
 
+/// Expected value and next step for the checks `apr import` can run.
+///
+/// Keyed by the check id the `AprValidator` assigns. Any other id returns
+/// `None` and keeps the generic advice.
+fn check_guidance(id: u8) -> Option<(&'static str, &'static str)> {
+    match id {
+        26 => Some((
+            "0 NaN values",
+            "NaN in the weights; re-download the source or re-convert it",
+        )),
+        27 => Some((
+            "0 Inf values",
+            "Inf in the weights; re-download the source or re-convert it",
+        )),
+        28 => Some((
+            "LayerNorm weight mean in [0.5, 3.0]",
+            "norm weights out of range; check the source dtype and conversion",
+        )),
+        31 => Some((
+            "no tensor entirely zero",
+            "a tensor is all zeros; check the source file was written completely, or re-run with --strict",
+        )),
+        _ => None,
+    }
+}
+
+/// One warning line for a check that failed or warned. Names the check id,
+/// the observed value (`reason`), the expected value and the next step.
+fn describe_check_problem(id: u8, name: &str, reason: &str, generic: &str) -> String {
+    match check_guidance(id) {
+        Some((expected, action)) => {
+            format!("Check #{id} ({name}): {reason} — expected {expected}; {action}")
+        }
+        None => format!("Check #{id} ({name}): {reason} — {generic}"),
+    }
+}
+
 /// Actionable per-check warnings/failures for `apr import` when `!report.passed(95)`.
 pub(crate) fn format_import_warnings(report: &aprender::format::ValidationReport) -> Vec<String> {
     use aprender::format::CheckStatus::{Fail, Pass, Skip, Warn};
@@ -248,11 +285,13 @@ pub(crate) fn format_import_warnings(report: &aprender::format::ValidationReport
         .checks
         .iter()
         .filter_map(|c| match &c.status {
-            Fail(r) => Some(format!(
-                "Check #{} ({}): {r} — inspect source weights or re-run with --strict",
-                c.id, c.name
+            Fail(r) => Some(describe_check_problem(
+                c.id,
+                c.name,
+                r,
+                "inspect source weights or re-run with --strict",
             )),
-            Warn(r) => Some(format!("Check #{} ({}): {r}", c.id, c.name)),
+            Warn(r) => Some(describe_check_problem(c.id, c.name, r, "review the source")),
             Pass | Skip(_) => None,
         })
         .collect();
