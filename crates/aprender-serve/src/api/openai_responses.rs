@@ -157,10 +157,104 @@ pub fn build_response_body(
     })
 }
 
+/// One Responses streaming event: its `type` name and its JSON payload.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResponseStreamEvent {
+    /// Event `type`, e.g. `response.created`.
+    pub name: &'static str,
+    /// JSON payload written after `data: `.
+    pub data: Value,
+}
+
+/// Build the ordered streaming events for one text reply.
+///
+/// Order: `response.created`, `response.in_progress`, `response.output_item.added`,
+/// one `response.output_text.delta` per delta, `response.output_text.done`,
+/// `response.output_item.done`, `response.completed`. Each payload carries a
+/// `sequence_number` counting from 0.
+pub fn response_stream_events(
+    id: &str,
+    model: &str,
+    deltas: &[&str],
+    input_tokens: u64,
+    output_tokens: u64,
+) -> Vec<ResponseStreamEvent> {
+    let full: String = deltas.concat();
+    let in_progress = json!({
+        "id": id, "object": "response", "status": "in_progress", "model": model, "output": [],
+    });
+    let mut seq = 0u64;
+    let mut ev = |name: &'static str, mut data: Value| {
+        data["type"] = json!(name);
+        data["sequence_number"] = json!(seq);
+        seq += 1;
+        ResponseStreamEvent { name, data }
+    };
+    let mut events = vec![
+        ev("response.created", json!({"response": in_progress.clone()})),
+        ev("response.in_progress", json!({"response": in_progress})),
+        ev(
+            "response.output_item.added",
+            json!({"item": {"type": "message", "role": "assistant", "status": "in_progress", "content": []}}),
+        ),
+    ];
+    for d in deltas {
+        events.push(ev("response.output_text.delta", json!({"delta": d})));
+    }
+    events.push(ev("response.output_text.done", json!({"text": full})));
+    events.push(ev(
+        "response.output_item.done",
+        json!({"item": {
+            "type": "message", "role": "assistant", "status": "completed",
+            "content": [{"type": "output_text", "text": full, "annotations": []}],
+        }}),
+    ));
+    let done = build_response_body(id, model, &full, input_tokens, output_tokens);
+    events.push(ev("response.completed", json!({"response": done})));
+    events
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    /// The builder, fed two deltas, emits the vendored order with the delta run collapsed.
+    #[test]
+    fn stream_events_follow_vendored_fixture_order() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/schemas/responses-stream-events.json"
+        ))
+        .expect("fixture json");
+        let documented: Vec<&str> = fixture["event_names_documented"]
+            .as_array()
+            .expect("array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let events = response_stream_events("resp_1", "m", &["Hel", "lo"], 3, 2);
+        let mut got: Vec<&str> = Vec::new();
+        for e in &events {
+            assert!(documented.contains(&e.name), "undocumented {}", e.name);
+            if !(e.name == "response.output_text.delta" && got.last() == Some(&e.name)) {
+                got.push(e.name);
+            }
+        }
+        let want: Vec<&str> = fixture["event_names_emitted_for_text_reply"]
+            .as_array()
+            .expect("array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(got, want);
+        let seqs: Vec<u64> = events
+            .iter()
+            .map(|e| e.data["sequence_number"].as_u64().expect("seq"))
+            .collect();
+        assert_eq!(seqs, (0..events.len() as u64).collect::<Vec<_>>());
+        assert_eq!(events[5].name, "response.output_text.done");
+        assert_eq!(events[5].data["text"], "Hello");
+    }
 
     #[test]
     fn string_input_parses() {

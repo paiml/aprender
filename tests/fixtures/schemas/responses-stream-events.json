@@ -1,0 +1,38 @@
+{
+  "$comment": "Vendored key-set fixture for POST /v1/responses streaming (#7484 G-02b). Event names are copied from the official OpenAI API reference and streaming guide, not invented. Verified by scripts/check_vendored_schemas.sh (KEYSET).",
+  "source": {
+    "reference": "https://developers.openai.com/api/reference/resources/responses/streaming-events",
+    "guide": "https://developers.openai.com/api/docs/guides/streaming-responses",
+    "fetched_utc": "2026-12-12",
+    "method": "WebFetch of the two pages above, read in segments; event headings and fields quoted from the reference"
+  },
+  "event_names_documented": [
+    "response.created",
+    "response.in_progress",
+    "response.output_item.added",
+    "response.output_item.done",
+    "response.output_text.delta",
+    "response.output_text.done",
+    "response.completed",
+    "response.failed",
+    "response.incomplete",
+    "error"
+  ],
+  "event_names_emitted_for_text_reply": [
+    "response.created",
+    "response.in_progress",
+    "response.output_item.added",
+    "response.output_text.delta",
+    "response.output_text.done",
+    "response.output_item.done",
+    "response.completed"
+  ],
+  "order_rules_stated_by_docs": [
+    "response.created is the first event of a response stream (guide: the common events begin with response.created).",
+    "response.completed is the terminal event of a successful reply (guide: keep streamed text provisional until response.completed arrives).",
+    "response.output_text.delta is emitted repeatedly while text is generated (guide: some events are emitted once, others multiple times)."
+  ],
+  "order_not_stated_by_docs": [
+    "The reference and guide do not give a full fixed sequence for a plain text reply. The position of response.in_progress, response.output_item.added and response.output_item.done between created and completed is the implementation's choice, and is recorded here as emitted, not as documented."
+  ]
+}

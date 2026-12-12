@@ -1,15 +1,18 @@
 //! `POST /v1/responses` handler (#7484 G-02, G-03).
 
+use std::convert::Infallible;
+
 use axum::{
     extract::State,
     http::{header::CONTENT_TYPE, HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    response::{sse::Event, IntoResponse, Response, Sse},
     Extension, Json,
 };
 
 use super::{
+    ollama_handlers::content_fragments,
     openai_chat_completions_handler,
-    openai_responses::{build_response_body, parse_responses_request},
+    openai_responses::{build_response_body, parse_responses_request, response_stream_events},
     AppState, ChatCompletionRequest, ChatCompletionResponse, ChatMessage, ErrorResponse,
 };
 use crate::generate::CancelToken;
@@ -26,13 +29,21 @@ fn chat_msg(role: String, content: String) -> ChatMessage {
     }
 }
 
-fn to_chat_request(body: &serde_json::Value) -> Result<(String, ChatCompletionRequest), String> {
+fn to_chat_request(
+    body: &serde_json::Value,
+) -> Result<(String, ChatCompletionRequest, bool), String> {
     let req = parse_responses_request(body).map_err(|e| e.to_string())?;
-    if let Some(k) = ["stream", "tools", "tool_choice"].into_iter().find(|&k| {
-        body.get(k)
-            .filter(|v| !v.is_null())
-            .is_some_and(|v| k != "stream" || v.as_bool() != Some(false))
-    }) {
+    // `stream` is a boolean; anything else is refused rather than guessed at.
+    let stream = match body.get("stream").filter(|v| !v.is_null()) {
+        None => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| "unsupported field `stream`".to_owned())?,
+    };
+    if let Some(k) = ["tools", "tool_choice"]
+        .into_iter()
+        .find(|&k| body.get(k).is_some_and(|v| !v.is_null()))
+    {
         return Err(format!("unsupported field `{k}`"));
     }
     let model = req
@@ -56,7 +67,7 @@ fn to_chat_request(body: &serde_json::Value) -> Result<(String, ChatCompletionRe
         max_tokens: Some(req.max_output_tokens.map_or(256, |n| n as usize)),
         ..Default::default()
     };
-    Ok((model, chat))
+    Ok((model, chat, stream))
 }
 
 /// `POST /v1/responses` — text-only OpenAI Responses API endpoint.
@@ -66,7 +77,7 @@ pub(crate) async fn responses_handler(
     Extension(cancel): Extension<CancelToken>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    let (model, chat_req) = match to_chat_request(&body) {
+    let (model, chat_req, stream) = match to_chat_request(&body) {
         Ok(pair) => pair,
         Err(msg) => {
             state.metrics.record_failure();
@@ -95,13 +106,20 @@ pub(crate) async fn responses_handler(
         "resp_{}",
         chat.id.strip_prefix("chatcmpl-").unwrap_or(&chat.id)
     );
-    let out = build_response_body(
-        &id,
-        &model,
-        &text,
+    let (in_tok, out_tok) = (
         chat.usage.prompt_tokens as u64,
         chat.usage.completion_tokens as u64,
     );
+    if stream {
+        let frags = content_fragments(&text);
+        let deltas: Vec<&str> = frags.iter().map(String::as_str).collect();
+        let evts = response_stream_events(&id, &model, &deltas, in_tok, out_tok);
+        let iter = evts
+            .into_iter()
+            .map(|e| Ok::<_, Infallible>(Event::default().event(e.name).data(e.data.to_string())));
+        return Sse::new(tokio_stream::iter(iter)).into_response();
+    }
+    let out = build_response_body(&id, &model, &text, in_tok, out_tok);
     (StatusCode::OK, Json(out)).into_response()
 }
 
@@ -165,12 +183,131 @@ mod tests {
             (r#"{"model":"m","input":""}"#, "input"),
             (r#"{"input":"Hi"}"#, "model"),
             (r#"{"model":"  ","input":"Hi"}"#, "model"),
-            (r#"{"model":"m","input":"Hi","stream":true}"#, "stream"),
+            (r#"{"model":"m","input":"Hi","stream":"yes"}"#, "stream"),
             (r#"{"model":"m","input":"Hi","tools":[{}]}"#, "tools"),
             (
                 r#"{"model":"m","input":"Hi","tool_choice":"auto"}"#,
                 "tool_choice",
             ),
+        ] {
+            let (status, b) = post(mock.clone(), req).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{k}: {b}");
+            assert!(b["error"].as_str().is_some_and(|e| e.contains(k)));
+        }
+    }
+
+    /// Split an SSE body into `(event, data)` pairs, in order.
+    fn sse_frames(raw: &str) -> Vec<(String, Value)> {
+        raw.split("\n\n")
+            .filter(|f| !f.trim().is_empty())
+            .map(|f| {
+                let name = f
+                    .lines()
+                    .find_map(|l| l.strip_prefix("event: "))
+                    .expect("event line")
+                    .to_owned();
+                let data = f
+                    .lines()
+                    .find_map(|l| l.strip_prefix("data: "))
+                    .expect("data line");
+                (name, serde_json::from_str(data).expect("data json"))
+            })
+            .collect()
+    }
+
+    /// The vendored key set: `event_names_emitted_for_text_reply` with each run of
+    /// `response.output_text.delta` collapsed to one entry, as the stream emits it.
+    fn fixture_text_order() -> Vec<String> {
+        let f: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/schemas/responses-stream-events.json"
+        ))
+        .expect("fixture json");
+        f["event_names_emitted_for_text_reply"]
+            .as_array()
+            .expect("array")
+            .iter()
+            .map(|v| v.as_str().expect("str").to_owned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn post_v1_responses_stream_event_order_matches_vendored_fixture() {
+        let req = r#"{"model":"m","input":"What is 2+2?","stream":true}"#;
+        let resp = create_router(demo())
+            .oneshot(
+                Request::post("/v1/responses")
+                    .header("content-type", "application/json")
+                    .body(Body::from(req))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let ct = resp.headers()["content-type"]
+            .to_str()
+            .expect("ct")
+            .to_owned();
+        assert!(ct.starts_with("text/event-stream"), "content-type: {ct}");
+        let raw = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .expect("bytes");
+        let frames = sse_frames(std::str::from_utf8(&raw).expect("utf8"));
+
+        // Every emitted name is a documented name, and each frame's data `type` matches its event line.
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/schemas/responses-stream-events.json"
+        ))
+        .expect("fixture json");
+        let documented: Vec<&str> = fixture["event_names_documented"]
+            .as_array()
+            .expect("array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        for (name, data) in &frames {
+            assert!(
+                documented.contains(&name.as_str()),
+                "undocumented event {name}"
+            );
+            assert_eq!(data["type"], name.as_str());
+        }
+
+        // Collapse each run of deltas to one entry and compare with the fixture order.
+        // The demo model's reply can be empty, and an empty reply emits no delta
+        // frames; the delta step is then expected to be absent. With deltas, the
+        // full fixture order is checked by the unit test in openai_responses.rs.
+        let mut got: Vec<String> = Vec::new();
+        for (name, _) in &frames {
+            if name == "response.output_text.delta" && got.last() == Some(name) {
+                continue;
+            }
+            got.push(name.clone());
+        }
+        let mut want = fixture_text_order();
+        if !got.iter().any(|n| n == "response.output_text.delta") {
+            want.retain(|n| n != "response.output_text.delta");
+        }
+        assert_eq!(got, want);
+
+        let (last_name, last) = frames.last().expect("frames");
+        assert_eq!(last_name, "response.completed");
+        assert_eq!(last["response"]["status"], "completed");
+        assert_eq!(last["response"]["object"], "response");
+    }
+
+    #[tokio::test]
+    async fn post_v1_responses_stream_refuses_tools_and_non_boolean_stream() {
+        let mock = AppState::demo_mock().expect("mock");
+        for (req, k) in [
+            (
+                r#"{"model":"m","input":"Hi","stream":true,"tools":[{}]}"#,
+                "tools",
+            ),
+            (
+                r#"{"model":"m","input":"Hi","stream":true,"tool_choice":"auto"}"#,
+                "tool_choice",
+            ),
+            (r#"{"model":"m","input":"Hi","stream":1}"#, "stream"),
         ] {
             let (status, b) = post(mock.clone(), req).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{k}: {b}");
