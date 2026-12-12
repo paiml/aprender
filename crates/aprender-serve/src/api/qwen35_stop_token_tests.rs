@@ -5,11 +5,18 @@
 
 use super::*;
 
+/// Why a model-gated test cannot run here. Such a test is `#[ignore]`d, so the
+/// runner counts it as skipped by name. Reaching this message means someone ran
+/// it with `--include-ignored` and the file is absent: that is a failure, never
+/// a pass (the vacuous `return` this replaced passed with zero assertions).
+const MODEL_ABSENT: &str =
+    "the Qwen3.5 GGUF is absent: set APR_QWEN35_MODEL to it, or drop --include-ignored";
+
 /// The greedy reply's ids to `QUESTION` from a fresh session, with the stop
-/// token that ended them, or `None` when the model file is absent. Read off
-/// the session itself, so it does not depend on what the handlers count.
-fn reference_ids() -> Option<(Vec<u32>, Arc<MappedGGUFModel>)> {
-    let (_, mapped) = state_or_skip(true)?;
+/// token that ended them. Read off the session itself, so it does not depend
+/// on what the handlers count.
+fn reference_ids() -> (Vec<u32>, Arc<MappedGGUFModel>) {
+    let (_, mapped) = state_or_skip(true).expect(MODEL_ABSENT);
     let mut session = Qwen35Session::load(&mapped, true).expect("load the hybrid");
     let request: ChatCompletionRequest =
         serde_json::from_value(chat_body(false, 64)).expect("request");
@@ -30,7 +37,7 @@ fn reference_ids() -> Option<(Vec<u32>, Arc<MappedGGUFModel>)> {
         ids.len() >= 2 && ids.last().copied() == mapped.model.eos_token_id(),
         "control: the reply must be text ended by the stop token, not cut: {ids:?}"
     );
-    Some((ids, mapped))
+    (ids, mapped)
 }
 
 /// `(text, completion_tokens, finish_reason)` of a reply or a stream.
@@ -54,11 +61,10 @@ fn answer(chunks: &[serde_json::Value]) -> (String, u64, String) {
 
 /// The reply at a budget that leaves room, at exactly the reply's length (the
 /// stop token is the last token of the budget), and one short of it (cut).
+#[ignore = "needs the Qwen3.5 GGUF (APR_QWEN35_MODEL): skipped by name when absent"]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_stop_token_is_counted_never_text_and_ends_stop_6570() {
-    let Some((ids, mapped)) = reference_ids() else {
-        return;
-    };
+    let (ids, mapped) = reference_ids();
     let n = ids.len();
     let text = clean_chat_output(&mapped.model.decode(&ids[..n - 1]));
     for (budget, count, finish) in [(64, n, "stop"), (n, n, "stop"), (n - 1, n - 1, "length")] {
@@ -76,11 +82,10 @@ async fn the_stop_token_is_counted_never_text_and_ends_stop_6570() {
 }
 
 /// With logprobs the stop token has its entry, the reply's last.
+#[ignore = "needs the Qwen3.5 GGUF (APR_QWEN35_MODEL): skipped by name when absent"]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_stop_token_has_its_logprobs_entry_6570() {
-    let Some((ids, _)) = reference_ids() else {
-        return;
-    };
+    let (ids, _) = reference_ids();
     for stream in [false, true] {
         let mut body = logprobs_body_4971(stream);
         body["max_tokens"] = 64.into();
@@ -94,12 +99,13 @@ async fn the_stop_token_has_its_logprobs_entry_6570() {
 
 /// `timings.predicted_n` is the count `usage` reports, and the speed is that
 /// count over the measured decode time.
+#[ignore = "needs the Qwen3.5 GGUF (APR_QWEN35_MODEL): skipped by name when absent"]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_timings_count_what_usage_counts_6570() {
     for stream in [false, true] {
-        let Some(chunks) = chat_json_4971(true, chat_body(stream, 64)).await else {
-            return;
-        };
+        let chunks = chat_json_4971(true, chat_body(stream, 64))
+            .await
+            .expect(MODEL_ABSENT);
         let timings = chunks
             .iter()
             .find_map(|c| c["timings"].as_object())
