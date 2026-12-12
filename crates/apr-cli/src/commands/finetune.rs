@@ -2599,7 +2599,9 @@ fn load_adapter_slots(
             instruct_config: instruct_config.clone(),
         };
 
-        multi.add_adapter(adapter_config, train_samples, val_samples);
+        multi
+            .add_adapter(adapter_config, train_samples, val_samples)
+            .map_err(|e| CliError::ValidationFailed(format!("Adapter {i}: {e}")))?;
     }
     Ok(())
 }

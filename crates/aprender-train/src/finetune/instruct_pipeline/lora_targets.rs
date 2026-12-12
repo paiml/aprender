@@ -43,7 +43,7 @@ impl LoraModule {
     ///
     /// # Errors
     /// Returns `ConfigError` naming the selected modules.
-    pub(super) fn check_supported(targets: &[LoraModule]) -> crate::Result<()> {
+    pub(crate) fn check_supported(targets: &[LoraModule]) -> crate::Result<()> {
         let selected: Vec<LoraModule> =
             Self::ALL.into_iter().filter(|m| targets.contains(m)).collect();
         if selected == Self::default_targets() {

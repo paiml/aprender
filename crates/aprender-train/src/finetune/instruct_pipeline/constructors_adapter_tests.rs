@@ -377,3 +377,31 @@ fn embedded_tokenizer_skips_malformed_merge_keeps_valid_merge_8542() {
     let tok = InstructPipeline::extract_embedded_tokenizer(&apr_path).expect("extract tokenizer");
     assert_eq!(tok.encode("ab"), vec![2], "valid merge \"a b\" must still apply");
 }
+
+/// LoRA target refusals at the two file-loading entry points. The refusal comes before
+/// any file is parsed, so an empty directory or a non-APR file is enough to reach it.
+#[test]
+fn from_pretrained_and_from_apr_refuse_unsupported_targets_before_loading_8542() {
+    use super::LoraModule;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let apr_path = dir.path().join("model.apr");
+    std::fs::write(&apr_path, b"not an apr file").expect("write fixture");
+    let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
+    for targets in
+        [LoraModule::ALL.to_vec(), vec![LoraModule::QProj, LoraModule::KProj], Vec::new()]
+    {
+        let config = || InstructConfig {
+            lora_rank: 4,
+            lora_target_modules: targets.clone(),
+            ..InstructConfig::default()
+        };
+        let err = InstructPipeline::from_pretrained(dir.path(), &model_config, config())
+            .err()
+            .expect("from_pretrained must refuse before reading weights");
+        assert!(err.to_string().contains("LoRA target modules"), "from_pretrained: got {err}");
+        let err = InstructPipeline::from_apr(&apr_path, &model_config, config())
+            .err()
+            .expect("from_apr must refuse before parsing the file");
+        assert!(err.to_string().contains("LoRA target modules"), "from_apr: got {err}");
+    }
+}

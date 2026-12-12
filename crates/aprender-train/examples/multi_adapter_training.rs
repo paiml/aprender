@@ -98,7 +98,9 @@ fn register_adapters(
             instruct_config: instruct_config.clone(),
         };
 
-        multi.add_adapter(adapter_config, train_samples, val_samples);
+        multi
+            .add_adapter(adapter_config, train_samples, val_samples)
+            .expect("the demo uses the default LoRA targets");
         println!("Adapter {i}: 20 train, 5 val -> {}", checkpoint_dir.display());
     }
     println!();
