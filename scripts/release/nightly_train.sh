@@ -1539,7 +1539,7 @@ m89_stale_night_counts	s/>= 86400 then/>= 864000000 then/
 m90_setup_fault_unprinted	s/(pwhy == "" \&\& other != "" ? "setup fault: /(0 ? "setup fault: /
 m140_disabled_producer_reads_as_setup_fault	s/WS\[WF\[i\]\] !~ \/^(active)?$\//0/
 m91_receipt_drops_read_c	/# read C\\t%s\\t%s\\n/d
-m92_after_now_night_counts	s/ and ((.created_at | fromdateiso8601) <= \$t))\]/)]/
+m92_after_now_night_counts	s/ and ((.created_at | fromdateiso8601) <= \$t)//
 m93_other_branch_night_counts	s/ and .head_branch == "main"//
 m94_setup_fault_row_drops_its_c	s/(r == "" ? OH : RH\[r\])/(r == "" ? "" : RH[r])/
 m95_producer_gap_not_refused	s/^producer_gaps() {$/producer_gaps() { return 0/
@@ -1559,7 +1559,7 @@ m108_lanes_run_on_c_reread	s/if (id != "" \&\& h != C) print id/if (id != "") pr
 m109_self_test_runs_the_bundle	s/ \&\& SCRIPT_PATH="\$tmp\/self\/\${SCRIPT_PATH##\*\/}" || exit 3/ || exit 3/
 m110_lab_lanes_vote	s/\$2 == "verdict" { nv++/($2 == "verdict" || $2 == "lab") { nv++/
 m112_edge_lane_flipped_to_verdict	/^edge;lab;/s/^edge;lab;/edge;verdict;/
-m113_reading_run_not_excluded	s/ and ((\.id | tostring) != \$self))\]/))]/
+m113_reading_run_not_excluded	s/ and ((\.id | tostring) != \$self))\]/)]/
 '
 # each planted mutant must change the file, still parse, and turn at least one row RED
 mutants() {
