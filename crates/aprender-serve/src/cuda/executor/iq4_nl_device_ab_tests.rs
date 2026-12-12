@@ -1586,17 +1586,30 @@ mod iq4_nl_device_ab_tests {
             let wb = GpuBuffer::from_host(&exec.context, &w).unwrap();
             let xb = GpuBuffer::from_host(&exec.context, &x).unwrap();
             let yb = GpuBuffer::from_host(&exec.context, &vec![f32::NAN; n]).unwrap();
-            exec.q3_k_gemv_into(wb.as_ptr(), &xb, &yb, n as u32, k as u32).unwrap();
+            exec.q3_k_gemv_into(wb.as_ptr(), &xb, &yb, n as u32, k as u32)
+                .unwrap();
             exec.stream.synchronize().unwrap();
             let mut got = vec![0.0f32; n];
             yb.copy_to_host(&mut got).unwrap();
             let mut row0_exp = 0.0f64;
             for row in 0..n {
                 let row_w = &flat[row * sb_row * 256..row * sb_row * 256 + k];
-                let exp: f64 = row_w.iter().zip(&x).map(|(a, b)| f64::from(*a) * f64::from(*b)).sum();
-                let bnd: f64 = row_w.iter().zip(&x).map(|(a, b)| f64::from((a * b).abs())).sum();
+                let exp: f64 = row_w
+                    .iter()
+                    .zip(&x)
+                    .map(|(a, b)| f64::from(*a) * f64::from(*b))
+                    .sum();
+                let bnd: f64 = row_w
+                    .iter()
+                    .zip(&x)
+                    .map(|(a, b)| f64::from((a * b).abs()))
+                    .sum();
                 let rel = (f64::from(got[row]) - exp).abs() / bnd.max(1e-6);
-                assert!(got[row].is_finite() && rel <= 1e-5, "k={k} row={row}: gpu={} exp={exp} rel={rel}", got[row]);
+                assert!(
+                    got[row].is_finite() && rel <= 1e-5,
+                    "k={k} row={row}: gpu={} exp={exp} rel={rel}",
+                    got[row]
+                );
                 if row == 0 {
                     row0_exp = exp;
                 }
@@ -1605,10 +1618,14 @@ mod iq4_nl_device_ab_tests {
                 let mut bad_w = w;
                 bad_w[0..32].iter_mut().for_each(|b| *b ^= 0xff);
                 let bad_wb = GpuBuffer::from_host(&exec.context, &bad_w).unwrap();
-                exec.q3_k_gemv_into(bad_wb.as_ptr(), &xb, &yb, n as u32, k as u32).unwrap();
+                exec.q3_k_gemv_into(bad_wb.as_ptr(), &xb, &yb, n as u32, k as u32)
+                    .unwrap();
                 exec.stream.synchronize().unwrap();
                 yb.copy_to_host(&mut got).unwrap();
-                assert!((f64::from(got[0]) - row0_exp).abs() > 1e-2, "negative control failed");
+                assert!(
+                    (f64::from(got[0]) - row0_exp).abs() > 1e-2,
+                    "negative control failed"
+                );
             }
         }
     }
@@ -1638,32 +1655,60 @@ mod iq4_nl_device_ab_tests {
             let row_bytes = sb_row * 110;
             let mut want = Vec::with_capacity(n * k);
             for row in w.chunks_exact(row_bytes) {
-                want.extend_from_slice(&crate::quantize::dequantize_q3_k(row).expect("oracle")[..k]);
+                want.extend_from_slice(
+                    &crate::quantize::dequantize_q3_k(row).expect("oracle")[..k],
+                );
             }
             assert!(want.iter().any(|&v| v != 0.0) && want.iter().all(|v| v.is_finite()));
             let wb = GpuBuffer::from_host(&exec.context, &w).unwrap();
-            let out_buf = GpuBuffer::from_host(&exec.context, &vec![f32::NAN; n * k + guard]).unwrap();
-            let kt = crate::cuda::KernelType::Q3KDequant { k: k as u32, n: n as u32 };
+            let out_buf =
+                GpuBuffer::from_host(&exec.context, &vec![f32::NAN; n * k + guard]).unwrap();
+            let kt = crate::cuda::KernelType::Q3KDequant {
+                k: k as u32,
+                n: n as u32,
+            };
             let name = exec.kernels.kernel_name(&kt);
             exec.ensure_kernel_module("qp_q3k_dequant", &kt).unwrap();
             let cfg = LaunchConfig::grid_2d(n as u32, sb_row as u32, 32, 1);
-            let mut args = [out_buf.as_ptr(), wb.as_ptr(), u64::from(k as u32), u64::from(n as u32)];
-            exec.qp_launch("qp_q3k_dequant", name, cfg, &mut args, 2).unwrap();
+            let mut args = [
+                out_buf.as_ptr(),
+                wb.as_ptr(),
+                u64::from(k as u32),
+                u64::from(n as u32),
+            ];
+            exec.qp_launch("qp_q3k_dequant", name, cfg, &mut args, 2)
+                .unwrap();
             exec.stream.synchronize().unwrap();
             let mut got = vec![0.0f32; n * k + guard];
             out_buf.copy_to_host(&mut got).unwrap();
             let first = (0..n * k).find(|&i| got[i].to_bits() != want[i].to_bits());
-            assert!(first.is_none(), "k={k} n={n}: mismatch at {first:?}: {:?}", first.map(|i| (got[i], want[i])));
-            assert!(got[n * k..].iter().all(|v| v.is_nan()), "k={k} n={n}: wrote past output buffer");
+            assert!(
+                first.is_none(),
+                "k={k} n={n}: mismatch at {first:?}: {:?}",
+                first.map(|i| (got[i], want[i]))
+            );
+            assert!(
+                got[n * k..].iter().all(|v| v.is_nan()),
+                "k={k} n={n}: wrote past output buffer"
+            );
             if k == 300 {
                 let mut bad_w = w;
                 bad_w[0..32].iter_mut().for_each(|b| *b ^= 0xff);
                 let bad_wb = GpuBuffer::from_host(&exec.context, &bad_w).unwrap();
-                let mut bad_args = [out_buf.as_ptr(), bad_wb.as_ptr(), u64::from(k as u32), u64::from(n as u32)];
-                exec.qp_launch("qp_q3k_dequant", name, cfg, &mut bad_args, 2).unwrap();
+                let mut bad_args = [
+                    out_buf.as_ptr(),
+                    bad_wb.as_ptr(),
+                    u64::from(k as u32),
+                    u64::from(n as u32),
+                ];
+                exec.qp_launch("qp_q3k_dequant", name, cfg, &mut bad_args, 2)
+                    .unwrap();
                 exec.stream.synchronize().unwrap();
                 out_buf.copy_to_host(&mut got).unwrap();
-                assert!((0..256).any(|i| got[i].to_bits() != want[i].to_bits()), "negative control failed");
+                assert!(
+                    (0..256).any(|i| got[i].to_bits() != want[i].to_bits()),
+                    "negative control failed"
+                );
             }
         }
     }
