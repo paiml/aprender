@@ -374,6 +374,8 @@ pub struct ScenePacketArena {
     pub text_bytes: Vec<u8>,
     /// Flat text runs.
     pub text_runs: Vec<TextRun>,
+    /// Glyph box per text run (the TextManifest), in the same order as `text_runs`.
+    pub text_boxes: Vec<Rect2d>,
     /// Flat HUD overlay items.
     pub hud_layer: Vec<HudItem>,
 }
@@ -401,6 +403,7 @@ impl ScenePacketArena {
             path_batches: Vec::with_capacity(path_ops / 4 + 1),
             text_bytes: Vec::with_capacity(text_bytes),
             text_runs: Vec::with_capacity(hud_items + 8),
+            text_boxes: Vec::with_capacity(hud_items + 8),
             hud_layer: Vec::with_capacity(hud_items),
         }
     }
@@ -414,7 +417,14 @@ impl ScenePacketArena {
         self.path_batches.clear();
         self.text_bytes.clear();
         self.text_runs.clear();
+        self.text_boxes.clear();
         self.hud_layer.clear();
+    }
+
+    /// Append the glyph box of the next text run. Box `n` belongs to run `n`; the validator
+    /// refuses a run without a box and a box without a run.
+    pub fn push_text_box(&mut self, rect: Rect2d) {
+        self.text_boxes.push(rect);
     }
 
     /// Append a UTF-8 text run and return its index in `text_runs`.
@@ -521,6 +531,7 @@ impl ScenePacketArena {
             path_batches: &self.path_batches,
             text_bytes: &self.text_bytes,
             text_runs: &self.text_runs,
+            text_boxes: &self.text_boxes,
             hud_layer: &self.hud_layer,
         }
     }
@@ -549,6 +560,8 @@ pub struct ScenePacketRef<'a> {
     pub text_bytes: &'a [u8],
     /// Stage C text runs.
     pub text_runs: &'a [TextRun],
+    /// Glyph box per text run, same order as `text_runs`.
+    pub text_boxes: &'a [Rect2d],
     /// Stage C broadcast-safe HUD layer.
     pub hud_layer: &'a [HudItem],
 }
@@ -617,9 +630,35 @@ impl<'a> ScenePacketRef<'a> {
         first_invalid(PacketItem::TextRun, self.text_runs, |r| {
             self.text_run_rule(r, zones)
         })?;
+        self.validate_text_boxes()?;
         first_invalid(PacketItem::HudItem, self.hud_layer, |h| {
             self.hud_rule(h, zones)
         })
+    }
+
+    /// TextManifest rule: one box per run, each finite with width and height above zero.
+    /// A run without a box, or a box past the last run, is refused by index.
+    fn validate_text_boxes(&self) -> Result<(), PacketError> {
+        for index in 0..self.text_runs.len() {
+            let rule = match self.text_boxes.get(index) {
+                None => "no glyph box for run",
+                Some(b) if !text_box_is_valid(*b) => "glyph box not finite or not positive",
+                Some(_) => continue,
+            };
+            return Err(PacketError::Invalid {
+                item: PacketItem::TextRun,
+                index,
+                rule,
+            });
+        }
+        if self.text_boxes.len() > self.text_runs.len() {
+            return Err(PacketError::Invalid {
+                item: PacketItem::TextRun,
+                index: self.text_runs.len(),
+                rule: "glyph box without a text run",
+            });
+        }
+        Ok(())
     }
 
     fn path_batch_rule(&self, b: &PathBatch, z: &BroadcastSafeZones) -> Option<&'static str> {
@@ -740,6 +779,17 @@ pub(crate) fn stage_c_color_rule(c: RgbaLinear) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// A glyph box is usable when all four fields are finite and its width and height are above zero.
+#[inline]
+fn text_box_is_valid(b: Rect2d) -> bool {
+    b.x.is_finite()
+        && b.y.is_finite()
+        && b.w.is_finite()
+        && b.h.is_finite()
+        && b.w > 0.0
+        && b.h > 0.0
 }
 
 #[inline]

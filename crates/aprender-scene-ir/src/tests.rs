@@ -225,6 +225,7 @@ impl AprScene for DemoScene {
         let label = arena
             .push_text_run(110.0, 125.0, 22.0, theme.status_ok, true, "OK")
             .expect("text run index fits u32");
+        arena.push_text_box(Rect2d::new(110.0, 125.0, 40.0, 22.0));
         arena.hud_layer.push(HudItem {
             rect: Rect2d::new(96.0, 54.0, 300.0, 60.0),
             bg_color: theme.surface_bg,
@@ -2634,5 +2635,71 @@ fn packet_header_refuses_unset_digests_and_a_pts_off_the_clock() {
     assert_eq!(
         check(header(u64::MAX, 0, half_rate)),
         invalid(PacketItem::Header, 0, "frame clock overflows u64")
+    );
+}
+
+/// FALSIFY-SCENE-IR-V2-005: every TextRun needs exactly one finite, positive-size glyph box.
+#[test]
+fn text_manifest_needs_one_finite_positive_box_per_run() {
+    let theme = ResolvedTheme::sovereign_default(1920, 1080).expect("theme");
+    let z = theme.safe_zones;
+    let h = PacketHeader {
+        frame_index: 0,
+        pts_90k: 0,
+        width: z.width(),
+        height: z.height(),
+        kind: SceneKind::Sim,
+        state_hash: [0; 32],
+        fps: Rational::new(60, 1).expect("60 fps"),
+        seed: 7,
+        sim_sha: [1; 32],
+        scene_sha: [2; 32],
+    };
+    let finish = |arena: ScenePacketArena| {
+        arena
+            .finish(h, CameraRig::default(), LightingRigId::FLAT_UI)
+            .validate(&z)
+    };
+    let add_run = |arena: &mut ScenePacketArena| {
+        arena
+            .push_text_run(110.0, 125.0, 22.0, theme.status_ok, true, "OK")
+            .expect("text run index fits u32");
+    };
+
+    let mut boxed = ScenePacketArena::new();
+    add_run(&mut boxed);
+    boxed.push_text_box(Rect2d::new(110.0, 125.0, 40.0, 22.0));
+    assert_eq!(finish(boxed), Ok(()));
+
+    let mut unboxed = ScenePacketArena::new();
+    add_run(&mut unboxed);
+    assert_eq!(
+        finish(unboxed),
+        invalid(PacketItem::TextRun, 0, "no glyph box for run")
+    );
+
+    for bad in [
+        Rect2d::new(110.0, 125.0, 0.0, 22.0),
+        Rect2d::new(110.0, 125.0, 40.0, -1.0),
+        Rect2d::new(f32::NAN, 125.0, 40.0, 22.0),
+    ] {
+        let mut arena = ScenePacketArena::new();
+        add_run(&mut arena);
+        arena.push_text_box(bad);
+        assert_eq!(
+            finish(arena),
+            invalid(
+                PacketItem::TextRun,
+                0,
+                "glyph box not finite or not positive"
+            )
+        );
+    }
+
+    let mut orphan = ScenePacketArena::new();
+    orphan.push_text_box(Rect2d::new(110.0, 125.0, 40.0, 22.0));
+    assert_eq!(
+        finish(orphan),
+        invalid(PacketItem::TextRun, 0, "glyph box without a text run")
     );
 }
