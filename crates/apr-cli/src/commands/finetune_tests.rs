@@ -2340,3 +2340,43 @@ fn falsify_8542_item5_merge_accepts_checkpoint_dir_and_rejects_ambiguous() {
         assert!(err_s(link_dir.path()).contains("broken"));
     }
 }
+
+#[test]
+fn adapter_output_lines_names_the_written_adapter_and_merge_command_8635() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let best = dir.path().join("best");
+    std::fs::create_dir_all(&best).expect("mkdir best");
+    let adapter = best.join("model.safetensors");
+    std::fs::write(&adapter, b"st").expect("write model.safetensors");
+
+    let lines = adapter_output_lines(dir.path()).expect("adapter output lines");
+    let adapter_str = adapter.display().to_string();
+    let best_str = best.display().to_string();
+    assert!(
+        lines[0].contains(&adapter_str),
+        "line 0 missing adapter path {adapter_str}: {:?}",
+        lines
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("--merge --adapter") && l.contains(&best_str)),
+        "missing merge command with {best_str}: {:?}",
+        lines
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("not yet implemented")),
+        "unexpected stale message: {:?}",
+        lines
+    );
+}
+
+#[test]
+fn adapter_output_lines_refuses_a_run_that_wrote_no_adapter_8635() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let err = adapter_output_lines(dir.path())
+        .expect_err("empty checkpoint dir must fail")
+        .to_string();
+    assert!(err.contains("no adapter was written"), "{err}");
+    assert!(err.contains("model.safetensors"), "{err}");
+}
