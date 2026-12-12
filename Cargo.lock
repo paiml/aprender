@@ -1526,6 +1526,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aprender-simbake"
+version = "0.76.1"
+dependencies = [
+ "roxmltree 0.21.1",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "aprender-simulate"
 version = "0.76.1"
 dependencies = [

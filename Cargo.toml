@@ -83,6 +83,8 @@ members = [
     "crates/aprender-contrastive-data",
     "crates/aprender-simulate",
     "crates/aprender-simulate-webgl",
+    # --- APR-SIMBAKE S1a (#8437): base layer org.paiml.project writer/reader, OPBD1 digest ---
+    "crates/aprender-simbake",
     "crates/aprender-distribute",
     "crates/aprender-registry",
     "crates/aprender-db",
