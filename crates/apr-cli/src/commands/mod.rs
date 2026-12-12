@@ -78,6 +78,8 @@ pub(crate) mod finetune;
 #[cfg(feature = "training")]
 pub(crate) mod finetune_base;
 #[cfg(feature = "training")]
+pub(crate) mod finetune_ckpt_format;
+#[cfg(feature = "training")]
 pub(crate) mod finetune_recipe_run;
 pub(crate) mod flow;
 pub(crate) mod fp8_classifier;

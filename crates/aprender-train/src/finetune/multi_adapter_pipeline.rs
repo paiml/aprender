@@ -30,7 +30,7 @@
 //! ```
 
 use super::instruct_corpus::InstructSample;
-use super::instruct_pipeline::{InstructConfig, InstructPipeline, InstructStepResult};
+use super::instruct_pipeline::{InstructConfig, InstructPipeline, InstructStepResult, LoraModule};
 use super::instruct_trainer::InstructEpochMetrics;
 use crate::lora::LoRALayer;
 use serde::Deserialize;
@@ -209,12 +209,17 @@ impl MultiAdapterPipeline {
     }
 
     /// Add an adapter slot with its own training data and checkpoint directory.
+    ///
+    /// # Errors
+    /// Refuses `lora_target_modules` other than the default q and v, before any slot is
+    /// registered (see `LoraModule::check_supported`).
     pub fn add_adapter(
         &mut self,
         config: AdapterConfig,
         train_samples: Vec<InstructSample>,
         val_samples: Vec<InstructSample>,
-    ) {
+    ) -> crate::Result<()> {
+        LoraModule::check_supported(&config.instruct_config.lora_target_modules)?;
         let model_config = &self.base_pipeline.model.config;
         let lora_layers = InstructPipeline::build_lora_layers(
             &self.base_pipeline.model,
@@ -238,6 +243,7 @@ impl MultiAdapterPipeline {
         };
 
         self.adapters.push(slot);
+        Ok(())
     }
 
     /// Number of registered adapters.
@@ -280,12 +286,18 @@ impl MultiAdapterPipeline {
     ///
     /// Training step result (loss, perplexity) or `None` if the adapter's
     /// data is exhausted.
-    pub fn train_step_adapter(&mut self, adapter_idx: usize) -> Option<InstructStepResult> {
+    ///
+    /// # Errors
+    /// Refuses an adapter whose LoRA layers the base pipeline will not train.
+    pub fn train_step_adapter(
+        &mut self,
+        adapter_idx: usize,
+    ) -> crate::Result<Option<InstructStepResult>> {
         let slot = &mut self.adapters[adapter_idx];
 
         // Check if data is exhausted
         if slot.cursor >= slot.train_samples.len() {
-            return None;
+            return Ok(None);
         }
 
         let sample = &slot.train_samples[slot.cursor];
@@ -293,13 +305,13 @@ impl MultiAdapterPipeline {
 
         // Tokenize prompt and response separately
         if !self.base_pipeline.has_tokenizer() {
-            return None;
+            return Ok(None);
         }
         let prompt_ids = self.base_pipeline.tokenize(&sample.instruction);
         let response_ids = self.base_pipeline.tokenize(&sample.response);
 
         if prompt_ids.is_empty() || response_ids.is_empty() {
-            return None;
+            return Ok(None);
         }
 
         // Swap adapter's LoRA layers into the base pipeline
@@ -308,12 +320,13 @@ impl MultiAdapterPipeline {
         // Run training step through base pipeline (uses shared CUDA blocks)
         let result = self.base_pipeline.train_step(&prompt_ids, &response_ids);
 
-        // Swap LoRA layers back
+        // Swap LoRA layers back, also when the step refused the adapter
         std::mem::swap(&mut slot.lora_layers, &mut self.base_pipeline.lora_layers);
 
+        let result = result?;
         self.global_step += 1;
 
-        Some(result)
+        Ok(Some(result))
     }
 
     /// Reset all adapter cursors for a new epoch.
@@ -342,7 +355,10 @@ impl MultiAdapterPipeline {
     /// NOTE: Current implementation runs sequential forward+backward per adapter
     /// (swapping LoRA layers). Future optimization: fused BatchLoRA forward
     /// through shared NF4 blocks with per-adapter LoRA deltas (arXiv:2510.00206).
-    pub fn batch_train_step(&mut self) -> Vec<Option<InstructStepResult>> {
+    ///
+    /// # Errors
+    /// Returns the first adapter the base pipeline refuses.
+    pub fn batch_train_step(&mut self) -> crate::Result<Vec<Option<InstructStepResult>>> {
         let n = self.adapters.len();
         let mut results = vec![None; n];
 
@@ -350,18 +366,18 @@ impl MultiAdapterPipeline {
             AdapterSchedule::Synchronized => {
                 // All adapters train one sample each
                 for i in 0..n {
-                    results[i] = self.train_step_adapter(i);
+                    results[i] = self.train_step_adapter(i)?;
                 }
             }
             AdapterSchedule::RoundRobin | AdapterSchedule::PriorityValLoss => {
                 // Single adapter per step
                 if let Some(idx) = self.select_next_adapter() {
-                    results[idx] = self.train_step_adapter(idx);
+                    results[idx] = self.train_step_adapter(idx)?;
                 }
             }
         }
 
-        results
+        Ok(results)
     }
 
     /// Save a checkpoint for the specified adapter.
@@ -581,7 +597,7 @@ mod tests {
         };
 
         // No tokenizer → all results are None, but batch_train_step returns correct length
-        let results = pipeline.batch_train_step();
+        let results = pipeline.batch_train_step().expect("batch_train_step");
         assert_eq!(results.len(), 2);
     }
 
@@ -594,7 +610,7 @@ mod tests {
             global_step: 0,
         };
 
-        let results = pipeline.batch_train_step();
+        let results = pipeline.batch_train_step().expect("batch_train_step");
         assert_eq!(results.len(), 3);
         // RoundRobin at step 0 → only adapter 0 would be trained
         // (but no tokenizer, so all None)
@@ -675,10 +691,48 @@ checkpoint = "ckpt/x"
         assert_eq!(adapters[0].instruct_config.max_seq_len, 512);
     }
 
+    #[test]
+    fn add_adapter_refuses_unsupported_targets_before_registering_a_slot() {
+        use crate::finetune::instruct_pipeline::LoraModule;
+        for targets in
+            [LoraModule::ALL.to_vec(), vec![LoraModule::QProj, LoraModule::KProj], Vec::new()]
+        {
+            let mut multi =
+                MultiAdapterPipeline::new(create_dummy_pipeline(), AdapterSchedule::RoundRobin);
+            let config = AdapterConfig {
+                data_path: PathBuf::from("data.jsonl"),
+                checkpoint_dir: PathBuf::from("ckpt"),
+                instruct_config: InstructConfig {
+                    lora_rank: 4,
+                    lora_target_modules: targets.clone(),
+                    ..InstructConfig::default()
+                },
+            };
+            let err = multi
+                .add_adapter(config, Vec::new(), Vec::new())
+                .expect_err("an unsupported target set must be refused");
+            assert!(err.to_string().contains("LoRA target modules"), "wrong refusal, got: {err}");
+            assert_eq!(multi.num_adapters(), 0, "a refused adapter must not register: {targets:?}");
+        }
+    }
+
+    #[test]
+    fn add_adapter_accepts_the_default_targets() {
+        let mut multi =
+            MultiAdapterPipeline::new(create_dummy_pipeline(), AdapterSchedule::RoundRobin);
+        let config = AdapterConfig {
+            data_path: PathBuf::from("data.jsonl"),
+            checkpoint_dir: PathBuf::from("ckpt"),
+            instruct_config: InstructConfig { lora_rank: 4, ..InstructConfig::default() },
+        };
+        multi.add_adapter(config, Vec::new(), Vec::new()).expect("default targets must register");
+        assert_eq!(multi.num_adapters(), 1);
+    }
+
     fn create_dummy_pipeline() -> InstructPipeline {
         use crate::transformer::TransformerConfig;
         let config = TransformerConfig::tiny();
-        InstructPipeline::new(&config, InstructConfig::default())
+        InstructPipeline::new(&config, InstructConfig::default()).expect("pipeline")
     }
 
     fn dummy_slot() -> AdapterSlot {
@@ -1154,7 +1208,7 @@ max_seq_len = 128
             global_step: 0,
         };
 
-        let results = pipeline.batch_train_step();
+        let results = pipeline.batch_train_step().expect("batch_train_step");
         assert_eq!(results.len(), 2);
         // No tokenizer → both None, but the function should not panic
     }
@@ -1251,7 +1305,7 @@ label = "test"
             global_step: 0,
         };
 
-        let result = pipeline.train_step_adapter(0);
+        let result = pipeline.train_step_adapter(0).expect("train_step_adapter");
         assert!(result.is_none(), "Exhausted adapter should return None");
     }
 
@@ -1263,7 +1317,7 @@ label = "test"
             schedule: AdapterSchedule::Synchronized,
             global_step: 0,
         };
-        let results = pipeline.batch_train_step();
+        let results = pipeline.batch_train_step().expect("batch_train_step");
         assert!(results.is_empty());
     }
 
@@ -1293,7 +1347,7 @@ label = "test"
             system: None,
             metadata: None,
         }];
-        pipeline.add_adapter(config, samples, vec![]);
+        pipeline.add_adapter(config, samples, vec![]).expect("default targets");
         assert_eq!(pipeline.num_adapters(), 1);
         assert!(!pipeline.all_exhausted());
     }
@@ -1307,7 +1361,7 @@ label = "test"
             global_step: 0,
         };
         // No tokenizer loaded → should return None
-        let result = pipeline.train_step_adapter(0);
+        let result = pipeline.train_step_adapter(0).expect("train_step_adapter");
         assert!(result.is_none());
         // Cursor should have advanced
         assert_eq!(pipeline.adapters[0].cursor, 1);
@@ -1340,7 +1394,7 @@ label = "test"
             schedule: AdapterSchedule::Synchronized,
             global_step: 0,
         };
-        let results = pipeline.batch_train_step();
+        let results = pipeline.batch_train_step().expect("batch_train_step");
         assert_eq!(results.len(), 2);
         assert!(results.iter().all(Option::is_none));
     }
@@ -1488,7 +1542,7 @@ rank = 64
                 checkpoint_dir: PathBuf::from(format!("/tmp/ckpt{i}")),
                 instruct_config: InstructConfig::default(),
             };
-            pipeline.add_adapter(config, vec![], vec![]);
+            pipeline.add_adapter(config, vec![], vec![]).expect("default targets");
         }
         assert_eq!(pipeline.num_adapters(), 3);
         assert!(pipeline.all_exhausted()); // all empty
@@ -1514,7 +1568,7 @@ rank = 64
             system: None,
             metadata: None,
         }];
-        pipeline.add_adapter(config, samples, vec![]);
+        pipeline.add_adapter(config, samples, vec![]).expect("default targets");
 
         let result = pipeline.save_adapter_checkpoint(0, 1, 0.5);
         assert!(result.is_ok());
@@ -1543,7 +1597,7 @@ rank = 64
             checkpoint_dir: dir.clone(),
             instruct_config: InstructConfig::default(),
         };
-        pipeline.add_adapter(config, vec![], vec![]);
+        pipeline.add_adapter(config, vec![], vec![]).expect("default targets");
 
         let result = pipeline.save_best_checkpoint(0, 2, 0.3);
         assert!(result.is_ok());
@@ -1572,7 +1626,7 @@ rank = 64
             checkpoint_dir: dir.clone(),
             instruct_config: InstructConfig::default(),
         };
-        pipeline.add_adapter(config, vec![], vec![]);
+        pipeline.add_adapter(config, vec![], vec![]).expect("default targets");
 
         // First save
         pipeline.save_best_checkpoint(0, 1, 1.0).unwrap();
@@ -1783,7 +1837,7 @@ rank = 0
             checkpoint_dir: PathBuf::from("/tmp/ckpt"),
             instruct_config: InstructConfig { lora_rank: 4, ..InstructConfig::default() },
         };
-        pipeline.add_adapter(config, vec![], vec![]);
+        pipeline.add_adapter(config, vec![], vec![]).expect("default targets");
         // Adapter should have LoRA layers created from the base model
         // tiny model has 2 layers → 2 * 2 (Q+V) = 4 LoRA layers
         assert_eq!(pipeline.adapters[0].lora_layers.len(), 4);
@@ -1804,7 +1858,7 @@ rank = 0
             system: None,
             metadata: None,
         }];
-        pipeline.add_adapter(config, vec![], val_samples);
+        pipeline.add_adapter(config, vec![], val_samples).expect("default targets");
         assert_eq!(pipeline.adapters[0].val_samples.len(), 1);
         assert_eq!(pipeline.adapters[0].val_samples[0].instruction, "val_q");
     }
@@ -1818,7 +1872,7 @@ rank = 0
             checkpoint_dir: PathBuf::from("/tmp/ckpt_initial"),
             instruct_config: InstructConfig { lora_rank: 8, ..InstructConfig::default() },
         };
-        pipeline.add_adapter(config, vec![], vec![]);
+        pipeline.add_adapter(config, vec![], vec![]).expect("default targets");
         let slot = &pipeline.adapters[0];
         assert_eq!(slot.cursor, 0);
         assert_eq!(slot.best_val_loss, f32::INFINITY);
@@ -1837,7 +1891,7 @@ rank = 0
             global_step: 0,
         };
         // No tokenizer → returns None early
-        let result = pipeline.train_step_adapter(0);
+        let result = pipeline.train_step_adapter(0).expect("train_step_adapter");
         assert!(result.is_none());
         // Cursor should have advanced by 1
         assert_eq!(pipeline.adapters[0].cursor, 1);
@@ -1856,7 +1910,7 @@ rank = 0
             global_step: 0,
         };
 
-        let results = pipeline.batch_train_step();
+        let results = pipeline.batch_train_step().expect("batch_train_step");
         assert_eq!(results.len(), 2);
         // Adapter 1 is exhausted → None
         assert!(results[1].is_none());
@@ -1971,7 +2025,7 @@ learning_rate = 0.001
                 metadata: None,
             })
             .collect();
-        pipeline.add_adapter(config, samples, vec![]);
+        pipeline.add_adapter(config, samples, vec![]).expect("default targets");
         pipeline.adapters[0].best_val_loss = 0.75;
 
         let ckpt_dir = pipeline.save_adapter_checkpoint(0, 3, 0.42).unwrap();
@@ -1999,7 +2053,7 @@ learning_rate = 0.001
             checkpoint_dir: dir.clone(),
             instruct_config: InstructConfig::default(),
         };
-        pipeline.add_adapter(config, vec![], vec![]);
+        pipeline.add_adapter(config, vec![], vec![]).expect("default targets");
 
         // Save multiple epochs
         for epoch in 0..3 {
@@ -2088,6 +2142,7 @@ checkpoint = "c"
             max_seq_len: 1024,
             gradient_clip_norm: Some(2.0),
             quantize_nf4: true,
+            lora_target_modules: crate::finetune::instruct_pipeline::LoraModule::default_targets(),
         };
         let adapters = config.to_adapter_configs(&base);
         // All base values should be inherited

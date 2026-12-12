@@ -156,6 +156,13 @@ impl InstructPipeline {
         }
     }
 
+    /// The LoRA adapters the training path trains: q_proj then v_proj per layer, or empty
+    /// at rank 0. Read-only; the set is built by the constructors.
+    #[must_use]
+    pub fn lora_layers(&self) -> &[LoRALayer] {
+        &self.lora_layers
+    }
+
     /// Summary of pipeline configuration.
     #[must_use]
     pub fn summary(&self) -> String {

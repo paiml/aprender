@@ -63,7 +63,7 @@ fn test_run_no_model() {
         None,
         None,
         5,
-        "apr,safetensors",
+        "auto",
         false,
         None,
         false,
@@ -100,7 +100,7 @@ fn test_run_plan_with_model_size() {
         Some("7B"),
         None,
         5,
-        "apr,safetensors",
+        "auto",
         false,
         None,
         false,
@@ -137,7 +137,7 @@ fn test_run_plan_json() {
         Some("14B"),
         None,
         5,
-        "apr,safetensors",
+        "auto",
         false,
         None,
         false,
@@ -176,7 +176,7 @@ fn test_run_with_model_file() {
         None,
         None,
         5,
-        "apr,safetensors",
+        "auto",
         false,
         None,
         false,
@@ -306,7 +306,7 @@ fn test_run_training_creates_adapter() {
         Some("0.5B"),
         None,
         5,
-        "apr,safetensors",
+        "auto",
         false,
         None,
         false,
@@ -1297,7 +1297,7 @@ fn run_with_missing_model_file_errors() {
         None,          // model_size
         None,          // task
         2,             // num_classes
-        "apr",         // checkpoint_format
+        "auto",        // checkpoint_format
         false,         // oversample
         None,          // max_seq_len
         false,         // quantize_nf4
