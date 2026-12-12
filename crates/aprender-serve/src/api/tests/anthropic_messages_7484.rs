@@ -5,10 +5,48 @@ use axum::{
     http::{header, Request, StatusCode},
 };
 use serde_json::Value;
+use std::collections::BTreeSet;
 use tower::util::ServiceExt;
 
 use super::native_routes_2376::{body_string, post};
+use crate::api::anthropic_response::{build_message_body, StopReason};
 use crate::api::{create_router, AppState};
+
+const KEYSET_FIXTURE: &str =
+    include_str!("../../../../../tests/fixtures/schemas/anthropic-messages-keyset.json");
+
+fn fixture() -> Value {
+    serde_json::from_str(KEYSET_FIXTURE).expect("keyset fixture is JSON")
+}
+
+fn object_keys(v: &Value) -> BTreeSet<String> {
+    v.as_object()
+        .expect("value is a JSON object")
+        .keys()
+        .cloned()
+        .collect()
+}
+
+fn fixture_keys(f: &Value, field: &str) -> BTreeSet<String> {
+    f[field]
+        .as_array()
+        .unwrap_or_else(|| panic!("fixture field {field} is an array"))
+        .iter()
+        .map(|k| k.as_str().expect("key is a string").to_owned())
+        .collect()
+}
+
+fn parses_as_yyyy_mm_dd(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let part = |r: std::ops::Range<usize>| s.get(r).and_then(|t| t.parse::<u32>().ok());
+    matches!(
+        (part(0..4), part(5..7), part(8..10)),
+        (Some(_), Some(m), Some(d)) if (1..=12).contains(&m) && (1..=31).contains(&d)
+    )
+}
 
 #[tokio::test]
 async fn bad_requests_return_400_anthropic_error_or_sanitized_json() {
@@ -82,4 +120,27 @@ async fn post_v1_messages_non_streaming_and_streaming() {
     for e in "content_block_start,content_block_delta,content_block_stop,message_delta".split(',') {
         assert!(evts.contains(&e), "missing {e} in {evts:?}");
     }
+}
+
+#[test]
+fn anthropic_body_key_set_matches_vendored_fixture() {
+    let f = fixture();
+    let body = build_message_body("msg_1", "m", "hi", StopReason::EndTurn, 3, 4);
+    assert_eq!(object_keys(&body), fixture_keys(&f, "response_keys"));
+    assert_eq!(object_keys(&body["usage"]), fixture_keys(&f, "usage_keys"));
+    assert_eq!(
+        object_keys(&body["content"][0]),
+        fixture_keys(&f, "text_block_keys")
+    );
+}
+
+#[test]
+fn fixture_records_source_url_and_date() {
+    let f = fixture();
+    let url = f["source_url"].as_str().expect("source_url is a string");
+    assert!(!url.is_empty());
+    assert!(url.starts_with("https://"), "{url}");
+    let date = f["fetched_utc"].as_str().expect("fetched_utc is a string");
+    assert!(!date.is_empty());
+    assert!(parses_as_yyyy_mm_dd(date), "{date}");
 }
