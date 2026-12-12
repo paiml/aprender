@@ -28,3 +28,7 @@ A command-line digest, the simulation extension, materialize and dematerialize, 
 ```bash
 cargo test -p aprender-simbake --lib
 ```
+
+## License
+
+MIT — see [paiml/aprender](https://github.com/paiml/aprender).
