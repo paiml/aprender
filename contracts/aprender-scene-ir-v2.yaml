@@ -1,6 +1,6 @@
 # ──────────────────────────────────────────────
 # aprender-scene-ir-v2: the one interface between the simulation (aprender) and the renderers (rmedia).
-# Seven rows (CONTENT-SIM rev 8 section 4.2), plus EventTape and scene_ir_version. Step 2b of the 0.77 blocker
+# Seven rows, plus EventTape and scene_ir_version. Step 2b of the 0.77 blocker
 # list, master ticket aprender#8467.
 #
 # STATUS: this is the target shape. Nothing in it is implemented on main yet. Every falsifier below names a red
