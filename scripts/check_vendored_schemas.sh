@@ -337,7 +337,7 @@ self_test_strict_format() {
         bad "clean keyset copy is not green under --strict - the malformed-line controls would measure nothing"
         rc=1
     fi
-    for form in '%s\t%s\n' '%s %s\n'; do
+    for form in tab space; do
         n=$((n + 1))
         keyset_fixture_copy "$root/form$n" "$form"
         printf ' ' >> "$root/form$n/$last"
@@ -360,7 +360,7 @@ self_test_skipped_line() {
     local root rc=0 last
     mk_tmp -d root || return 0
     last="$(awk 'NF {print $2}' "$KEYSET_MANIFEST" | tail -n 1)"
-    keyset_fixture_copy "$root" '#%s  %s\n'
+    keyset_fixture_copy "$root" comment
     printf ' ' >> "$root/$last"
     if ! ( cd "$root" && strict_verify "$KEYSET_MANIFEST" >/dev/null 2>&1 ); then
         bad "the commented-out line made sha256sum --strict fail, so this control does not isolate the verified-paths rule"
@@ -558,12 +558,23 @@ verify_manifest() {
     return "$rc"
 }
 
-# keyset_fixture_copy <root> <printf format for the LAST manifest line, or empty>
+# manifest_line <form> <hash> <name>: one manifest line in the named shape.
+# An unknown form fails, so a control can not silently write nothing.
+manifest_line() {
+    case "$1" in
+        tab) printf '%s\t%s\n' "$2" "$3" ;;
+        space) printf '%s %s\n' "$2" "$3" ;;
+        comment) printf '#%s  %s\n' "$2" "$3" ;;
+        *) return 1 ;;
+    esac
+}
+
+# keyset_fixture_copy <root> <form of the LAST manifest line, or empty>
 # Builds <root>/tests/fixtures/schemas/ from the real keyset files and manifest.
-# The last line is rewritten with the format ('%s\t%s\n' is the tab form,
-# '#%s  %s\n' is commented out); empty keeps it verbatim.
+# The last line is rewritten in the form (see manifest_line); empty keeps it
+# verbatim.
 keyset_fixture_copy() {
-    local root="$1" fmt="$2" i name n
+    local root="$1" form="$2" i name n
     local -a lines
     mkdir -p "$root/$KEYSET_DIR"
     mapfile -t lines < <(awk 'NF' "$KEYSET_MANIFEST")
@@ -572,8 +583,8 @@ keyset_fixture_copy() {
     for i in "${!lines[@]}"; do
         name="${lines[$i]##*[[:space:]]}"
         cp "$name" "$root/$KEYSET_DIR/"
-        if [ "$i" -eq $((n - 1)) ] && [ -n "$fmt" ]; then
-            printf "$fmt" "${lines[$i]%%[[:space:]]*}" "$name" >> "$root/$KEYSET_MANIFEST"
+        if [ "$i" -eq $((n - 1)) ] && [ -n "$form" ]; then
+            manifest_line "$form" "${lines[$i]%%[[:space:]]*}" "$name" >> "$root/$KEYSET_MANIFEST"
         else
             printf '%s\n' "${lines[$i]}" >> "$root/$KEYSET_MANIFEST"
         fi
