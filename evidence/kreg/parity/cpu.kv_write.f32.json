@@ -1,16 +1,16 @@
 {
-  "build_identity": "bc3edfb56c45c323cc5c2be0eacac36d1d10467e",
-  "host": "mac-server",
+  "build_identity": "0626ed151b0c7cbf9b980c4655e498373d548ef0",
+  "host": "noah-Lambda-Vector",
   "host_arch": "x86_64",
   "input_set": {
     "device": "x86_64+sse4.2+avx+avx2+fma+avx512f+avx512bw+avx512vnni",
     "driver": "none",
     "oracle": "f64_definition:kv_write:cache[l][p*kv..(p+1)*kv]=k_p|v_p",
     "row_sha256": "7607eefa7582a68411a1b8a8cf3e64edb366bcc5a2dc6bef8dee6aa31805206b",
-    "source_sha256": "cd66e5e70cf71de99ec128fc22bd7f4233a35af4b99f359dac3d6a8cd61c5d11",
+    "source_sha256": "56e9a1d9c0bbcc336dd99cab2ded208449f25e41a8f58977bceafd626095ed11",
     "toolchain": "1.93.0"
   },
-  "input_set_hash": "2e6d1b41aa2a06ce37d602dae9734d2a0f430e4a36e6c15c05b030cd0cc147d0",
+  "input_set_hash": "a4655b5461c4a61e28e736f89cd98d9752561ecee5311bc2cf948d0ab6f32b7e",
   "isa_detected": [
     "sse4.2",
     "avx",
@@ -38,7 +38,7 @@
   },
   "source_fn": "append",
   "tolerance_rel": 2.9999999999999997e-308,
-  "ts": "2026-10-13T19:08:24Z",
+  "ts": "2026-12-12T05:59:36Z",
   "workload": {
     "n": 128,
     "seed": 1161367296,
