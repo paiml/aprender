@@ -182,26 +182,8 @@ impl CudaExecutor {
         Ok(())
     }
 
-    /// Debug Q6K LM head logits (CORRECTNESS-003/004/007)
-    #[allow(clippy::too_many_lines)]
-    fn debug_q6k_lm_head(
-        &mut self,
-        logits_gpu: &GpuBuffer<f32>,
-        normed_hidden: &GpuBuffer<f32>,
-        lm_head_name: &str,
-        vocab_size: u32,
-        hidden_dim: u32,
-    ) -> Result<(), GpuError> {
-        self.stream.synchronize()?;
-        // Download ALL logits for full analysis
-        let mut all_logits = vec![0.0f32; vocab_size as usize];
-        logits_gpu.copy_to_host(&mut all_logits)?;
-
-        eprintln!(
-            "[CORRECTNESS-003] Q6K LM head logits[0..20]: {:?}",
-            all_logits.get(..20).unwrap_or(&[])
-        );
-
+    /// CORRECTNESS-007: log global argmax, logits > 10 outliers and digit logits.
+    fn debug_log_logit_stats(all_logits: &[f32]) {
         // Find global argmax
         let (global_max_idx, global_max_val) = all_logits
             .iter()
@@ -234,6 +216,91 @@ impl CudaExecutor {
             "[CORRECTNESS-007] Digit logits: 0={:.4}, 1={:.4}, 2={:.4}, 3={:.4}, 4={:.4}",
             all_logits[15], all_logits[16], all_logits[17], all_logits[18], all_logits[19]
         );
+    }
+
+    /// CORRECTNESS-004: CPU dequant + matmul for the first 20 Q6K LM-head rows.
+    fn cpu_q6k_first_logits(weight_bytes: &[u8], normed_host: &[f32], hidden_dim: u32) -> Vec<f32> {
+        let super_blocks_per_row = (hidden_dim as usize + 255) / 256;
+        let bytes_per_row = super_blocks_per_row * 210;
+        let mut cpu_logits = vec![0.0f32; 20];
+
+        for vocab_idx in 0..20 {
+            let row_start = vocab_idx * bytes_per_row;
+            if row_start + bytes_per_row <= weight_bytes.len() {
+                let row_data = &weight_bytes[row_start..row_start + bytes_per_row];
+                cpu_logits[vocab_idx] = Self::q6k_row_dot(
+                    row_data,
+                    normed_host,
+                    hidden_dim as usize,
+                    super_blocks_per_row,
+                );
+            }
+        }
+        cpu_logits
+    }
+
+    /// Dot product of one Q6K-encoded row (210-byte super-blocks) with `normed_host`.
+    fn q6k_row_dot(
+        row_data: &[u8],
+        normed_host: &[f32],
+        hidden_dim: usize,
+        super_blocks_per_row: usize,
+    ) -> f32 {
+        let mut dot_sum = 0.0f32;
+        for sb in 0..super_blocks_per_row {
+            let sb_offset = sb * 210;
+            if sb_offset + 210 > row_data.len() {
+                break;
+            }
+            let d_bytes = [row_data[sb_offset], row_data[sb_offset + 1]];
+            let d = half::f16::from_le_bytes(d_bytes).to_f32();
+            let ql = &row_data[sb_offset + 2..sb_offset + 2 + 128];
+            let qh = &row_data[sb_offset + 130..sb_offset + 130 + 64];
+            let scales = &row_data[sb_offset + 194..sb_offset + 194 + 16];
+
+            for i in 0..256 {
+                let hidden_idx = sb * 256 + i;
+                if hidden_idx >= hidden_dim {
+                    break;
+                }
+                let ql_idx = i / 2;
+                let ql_shift = (i % 2) * 4;
+                let ql_val = ((ql[ql_idx] >> ql_shift) & 0xF) as i8;
+                let qh_idx = i / 4;
+                let qh_shift = (i % 4) * 2;
+                let qh_val = ((qh[qh_idx] >> qh_shift) & 0x3) as i8;
+                let q_val = ql_val | (qh_val << 4);
+                let q_centered = q_val - 32;
+                let scale_idx = i / 16;
+                let scale = (scales[scale_idx] as i8) as f32;
+                let weight = d * scale * (q_centered as f32);
+                dot_sum += weight * normed_host[hidden_idx];
+            }
+        }
+        dot_sum
+    }
+
+    /// Debug Q6K LM head logits (CORRECTNESS-003/004/007)
+    #[allow(clippy::too_many_lines)]
+    fn debug_q6k_lm_head(
+        &mut self,
+        logits_gpu: &GpuBuffer<f32>,
+        normed_hidden: &GpuBuffer<f32>,
+        lm_head_name: &str,
+        vocab_size: u32,
+        hidden_dim: u32,
+    ) -> Result<(), GpuError> {
+        self.stream.synchronize()?;
+        // Download ALL logits for full analysis
+        let mut all_logits = vec![0.0f32; vocab_size as usize];
+        logits_gpu.copy_to_host(&mut all_logits)?;
+
+        eprintln!(
+            "[CORRECTNESS-003] Q6K LM head logits[0..20]: {:?}",
+            all_logits.get(..20).unwrap_or(&[])
+        );
+
+        Self::debug_log_logit_stats(&all_logits);
 
         let logits_debug = all_logits[..20].to_vec();
         // Check for all-zeros or all-same values (sign of kernel issue)
@@ -265,49 +332,7 @@ impl CudaExecutor {
             lm_head_buf.copy_to_host(&mut weight_bytes)?;
 
             // CPU dequant + matmul for first 20 vocab entries
-            let super_blocks_per_row = (hidden_dim as usize + 255) / 256;
-            let bytes_per_row = super_blocks_per_row * 210;
-            let mut cpu_logits = vec![0.0f32; 20];
-
-            for vocab_idx in 0..20 {
-                let row_start = vocab_idx * bytes_per_row;
-                if row_start + bytes_per_row <= weight_bytes.len() {
-                    let row_data = &weight_bytes[row_start..row_start + bytes_per_row];
-                    let mut dot_sum = 0.0f32;
-
-                    for sb in 0..super_blocks_per_row {
-                        let sb_offset = sb * 210;
-                        if sb_offset + 210 > row_data.len() {
-                            break;
-                        }
-                        let d_bytes = [row_data[sb_offset], row_data[sb_offset + 1]];
-                        let d = half::f16::from_le_bytes(d_bytes).to_f32();
-                        let ql = &row_data[sb_offset + 2..sb_offset + 2 + 128];
-                        let qh = &row_data[sb_offset + 130..sb_offset + 130 + 64];
-                        let scales = &row_data[sb_offset + 194..sb_offset + 194 + 16];
-
-                        for i in 0..256 {
-                            let hidden_idx = sb * 256 + i;
-                            if hidden_idx >= hidden_dim as usize {
-                                break;
-                            }
-                            let ql_idx = i / 2;
-                            let ql_shift = (i % 2) * 4;
-                            let ql_val = ((ql[ql_idx] >> ql_shift) & 0xF) as i8;
-                            let qh_idx = i / 4;
-                            let qh_shift = (i % 4) * 2;
-                            let qh_val = ((qh[qh_idx] >> qh_shift) & 0x3) as i8;
-                            let q_val = ql_val | (qh_val << 4);
-                            let q_centered = q_val - 32;
-                            let scale_idx = i / 16;
-                            let scale = (scales[scale_idx] as i8) as f32;
-                            let weight = d * scale * (q_centered as f32);
-                            dot_sum += weight * normed_host[hidden_idx];
-                        }
-                    }
-                    cpu_logits[vocab_idx] = dot_sum;
-                }
-            }
+            let cpu_logits = Self::cpu_q6k_first_logits(&weight_bytes, &normed_host, hidden_dim);
 
             eprintln!("[CORRECTNESS-004] CPU logits[0..20]: {:?}", cpu_logits);
             let max_diff = logits_debug
