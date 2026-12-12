@@ -37,7 +37,8 @@ fn main() {
     println!();
 
     let (model_config, instruct_config) = build_configs(epochs);
-    let base_pipeline = InstructPipeline::new(&model_config, instruct_config.clone());
+    let base_pipeline =
+        InstructPipeline::new(&model_config, instruct_config.clone()).expect("base pipeline");
     print_model_info(&model_config, &instruct_config);
 
     let mut multi = MultiAdapterPipeline::new(base_pipeline, schedule);

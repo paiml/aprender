@@ -678,7 +678,7 @@ checkpoint = "ckpt/x"
     fn create_dummy_pipeline() -> InstructPipeline {
         use crate::transformer::TransformerConfig;
         let config = TransformerConfig::tiny();
-        InstructPipeline::new(&config, InstructConfig::default())
+        InstructPipeline::new(&config, InstructConfig::default()).expect("pipeline")
     }
 
     fn dummy_slot() -> AdapterSlot {

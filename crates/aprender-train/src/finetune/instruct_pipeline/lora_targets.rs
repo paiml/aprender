@@ -34,6 +34,32 @@ impl LoraModule {
         vec![LoraModule::QProj, LoraModule::VProj]
     }
 
+    /// Refuses a target set the pipeline cannot run yet.
+    ///
+    /// Only the default (q and v) is consumed end to end. The CPU forward
+    /// (`forward_hidden_with_lora`), the adapter sync and slot maps, save, and the CUDA
+    /// path still assume exactly two adapters per layer. Any other selection, including
+    /// an empty one, is refused until the later slices of #8542 teach them the rest.
+    ///
+    /// # Errors
+    /// Returns `ConfigError` naming the selected modules.
+    pub(super) fn check_supported(targets: &[LoraModule]) -> crate::Result<()> {
+        let selected: Vec<LoraModule> =
+            Self::ALL.into_iter().filter(|m| targets.contains(m)).collect();
+        if selected == Self::default_targets() {
+            return Ok(());
+        }
+        let names = if selected.is_empty() {
+            "(empty list)".to_string()
+        } else {
+            selected.iter().map(|m| m.name()).collect::<Vec<_>>().join(", ")
+        };
+        Err(crate::Error::ConfigError(format!(
+            "LoRA target modules [{names}] are not supported yet: forward, save and CUDA \
+             consume only the default q_proj, v_proj (later slices of #8542)"
+        )))
+    }
+
     /// PEFT module name of this projection.
     pub fn name(self) -> &'static str {
         match self {
@@ -146,5 +172,85 @@ mod tests {
         let err = LoraModule::parse_list(&["q_proj", "bogus_proj"])
             .expect_err("an unknown module must be refused");
         assert!(err.to_string().contains("bogus_proj"), "must name the module, got: {err}");
+    }
+
+    #[test]
+    fn pipeline_new_refuses_non_default_targets_and_accepts_default() {
+        let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
+        for targets in
+            [LoraModule::ALL.to_vec(), vec![LoraModule::QProj, LoraModule::KProj], Vec::new()]
+        {
+            let config = InstructConfig {
+                lora_rank: 4,
+                lora_target_modules: targets.clone(),
+                ..InstructConfig::default()
+            };
+            let err = InstructPipeline::new(&model_config, config)
+                .err()
+                .unwrap_or_else(|| panic!("{targets:?} must be refused"));
+            assert!(err.to_string().contains("not supported"), "wrong refusal, got: {err}");
+        }
+        let config = InstructConfig { lora_rank: 4, ..InstructConfig::default() };
+        assert!(InstructPipeline::new(&model_config, config).is_ok(), "default targets must build");
+    }
+
+    #[test]
+    fn default_targets_are_q_then_v() {
+        assert_eq!(LoraModule::default_targets(), vec![LoraModule::QProj, LoraModule::VProj]);
+    }
+
+    #[test]
+    fn check_supported_accepts_the_default_set_in_any_order() {
+        assert!(LoraModule::check_supported(&LoraModule::default_targets()).is_ok());
+        let shuffled = [LoraModule::VProj, LoraModule::QProj, LoraModule::QProj];
+        assert!(
+            LoraModule::check_supported(&shuffled).is_ok(),
+            "order and duplicates are not a change"
+        );
+    }
+
+    #[test]
+    fn check_supported_refuses_other_sets_naming_them() {
+        for (targets, must_name) in [
+            (LoraModule::ALL.to_vec(), "down_proj"),
+            (vec![LoraModule::QProj, LoraModule::KProj], "k_proj"),
+            (Vec::new(), "empty"),
+        ] {
+            let err = LoraModule::check_supported(&targets)
+                .expect_err("a set the forward does not consume must be refused");
+            assert!(err.to_string().contains("not supported"), "wrong refusal, got: {err}");
+            assert!(err.to_string().contains(must_name), "must name {must_name}, got: {err}");
+        }
+    }
+
+    #[test]
+    fn build_lora_layers_dedupes_and_emits_q_then_v_per_layer() {
+        let model_config = TransformerConfig {
+            hidden_size: 64,
+            num_attention_heads: 4,
+            num_kv_heads: 1,
+            intermediate_size: 128,
+            num_hidden_layers: 2,
+            vocab_size: 64,
+            max_position_embeddings: 16,
+            rms_norm_eps: 1e-6,
+            use_bias: false,
+            ..TransformerConfig::tiny()
+        };
+        let model = Transformer::new(&model_config);
+        let config = InstructConfig {
+            lora_rank: 4,
+            lora_target_modules: vec![LoraModule::VProj, LoraModule::QProj, LoraModule::QProj],
+            ..InstructConfig::default()
+        };
+        let layers = InstructPipeline::build_lora_layers(&model, &model_config, &config);
+        let (q_out, q_in) = LoraModule::QProj.dims(&model_config);
+        let (v_out, v_in) = LoraModule::VProj.dims(&model_config);
+        assert_ne!(q_out * q_in, v_out * v_in, "test needs q and v of different sizes");
+        assert_eq!(layers.len(), 2 * model_config.num_hidden_layers, "duplicates fold to two");
+        for pair in layers.chunks(2) {
+            assert_eq!(pair[0].base_weight().len(), q_out * q_in, "q is emitted first");
+            assert_eq!(pair[1].base_weight().len(), v_out * v_in, "v follows q");
+        }
     }
 }

@@ -634,6 +634,7 @@ mod tests {
                 &model_config,
                 InstructConfig { lora_rank: 4, max_seq_len: 32, ..InstructConfig::default() },
             )
+            .expect("pipeline")
         };
         let config = InstructTrainingConfig { epochs: 1, ..Default::default() };
         let t = InstructTrainer::with_heldout(mk(), make_corpus(6), make_corpus(3), config.clone())
@@ -651,7 +652,7 @@ mod tests {
         let model_config = TransformerConfig::tiny();
         let instruct_config =
             InstructConfig { lora_rank: 4, max_seq_len: 32, ..InstructConfig::default() };
-        let pipeline = InstructPipeline::new(&model_config, instruct_config);
+        let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
         let corpus = make_corpus(20);
         let config = InstructTrainingConfig { epochs: 2, ..Default::default() };
 
@@ -667,7 +668,7 @@ mod tests {
     fn test_trainer_empty_corpus() {
         let model_config = TransformerConfig::tiny();
         let instruct_config = InstructConfig::default();
-        let pipeline = InstructPipeline::new(&model_config, instruct_config);
+        let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
         let config = InstructTrainingConfig::default();
 
         let result = InstructTrainer::new(pipeline, vec![], config);
@@ -679,7 +680,7 @@ mod tests {
         let model_config = TransformerConfig::tiny();
         let instruct_config =
             InstructConfig { lora_rank: 4, max_seq_len: 32, ..InstructConfig::default() };
-        let pipeline = InstructPipeline::new(&model_config, instruct_config);
+        let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
         let corpus = make_corpus(10);
         let config = InstructTrainingConfig { epochs: 2, save_every: 1, ..Default::default() };
 
@@ -696,7 +697,7 @@ mod tests {
         let model_config = TransformerConfig::tiny();
         let instruct_config =
             InstructConfig { lora_rank: 4, max_seq_len: 32, ..InstructConfig::default() };
-        let pipeline = InstructPipeline::new(&model_config, instruct_config);
+        let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
         let config = InstructTrainingConfig { epochs: 1, seed: 7, ..Default::default() };
         let mut trainer = InstructTrainer::new(pipeline, make_corpus(10), config).unwrap();
         let metrics = InstructEpochMetrics {
@@ -772,7 +773,7 @@ mod tests {
     #[test]
     fn falsify_8542_trainer_aborts_on_non_finite_loss() {
         let cfg = InstructConfig { lora_rank: 4, max_seq_len: 256, ..InstructConfig::default() };
-        let mut pipe = InstructPipeline::new(&TransformerConfig::tiny(), cfg);
+        let mut pipe = InstructPipeline::new(&TransformerConfig::tiny(), cfg).expect("pipeline");
         let s = make_corpus(1).pop().unwrap();
         let (p, r) = format_chat_prompt(&s);
         let (pi, ri) = (pipe.tokenize(&p), pipe.tokenize(&r));

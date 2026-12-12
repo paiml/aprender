@@ -84,7 +84,7 @@ fn test_cov3_train_step_empty_prompt_empty_response() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     let result = pipeline.train_step(&[], &[]);
     assert_eq!(result.loss, 0.0);
     assert_eq!(result.num_response_tokens, 0);
@@ -96,7 +96,7 @@ fn test_cov3_train_step_empty_prompt_nonempty_response() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     let result = pipeline.train_step(&[], &[5, 6, 7]);
     assert!(result.loss >= 0.0);
 }
@@ -106,7 +106,7 @@ fn test_cov3_train_step_prompt_exceeds_max_seq_len() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 8, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     let prompt_ids: Vec<u32> = (0..10).collect();
     let response_ids: Vec<u32> = (10..15).collect();
     let result = pipeline.train_step(&prompt_ids, &response_ids);
@@ -118,7 +118,7 @@ fn test_cov3_train_step_single_token_total() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     let result = pipeline.train_step(&[0], &[]);
     assert_eq!(result.loss, 0.0);
     assert_eq!(result.num_response_tokens, 0);
@@ -130,7 +130,7 @@ fn test_cov3_evaluate_single_token_response() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     let prompts = vec![vec![0u32, 1, 2]];
     let responses = vec![vec![3u32]];
     let result = pipeline.evaluate(&prompts, &responses);
@@ -143,7 +143,7 @@ fn test_cov3_evaluate_prompt_exceeds_max_seq_len() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 5, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     let prompts = vec![vec![0u32; 8]];
     let responses = vec![vec![1u32; 3]];
     let result = pipeline.evaluate(&prompts, &responses);
@@ -155,7 +155,7 @@ fn test_cov3_evaluate_single_token_full_sequence() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     let prompts = vec![vec![0u32]];
     let responses = vec![vec![1u32]];
     let result = pipeline.evaluate(&prompts, &responses);
@@ -286,7 +286,8 @@ fn test_cov3_from_apr_missing_file() {
 #[test]
 fn test_cov3_tokenize_empty_string() {
     let model_config = TransformerConfig::tiny();
-    let pipeline = InstructPipeline::new(&model_config, InstructConfig::default());
+    let pipeline =
+        InstructPipeline::new(&model_config, InstructConfig::default()).expect("pipeline");
     let tokens = pipeline.tokenize("");
     assert!(tokens.is_empty());
 }
@@ -294,7 +295,8 @@ fn test_cov3_tokenize_empty_string() {
 #[test]
 fn test_cov3_tokenize_ascii_chars() {
     let model_config = TransformerConfig::tiny();
-    let pipeline = InstructPipeline::new(&model_config, InstructConfig::default());
+    let pipeline =
+        InstructPipeline::new(&model_config, InstructConfig::default()).expect("pipeline");
     let tokens = pipeline.tokenize("hello");
     assert_eq!(tokens, vec![104, 101, 108, 108, 111]);
 }
@@ -302,7 +304,8 @@ fn test_cov3_tokenize_ascii_chars() {
 #[test]
 fn test_cov3_tokenize_unicode_multibyte() {
     let model_config = TransformerConfig::tiny();
-    let pipeline = InstructPipeline::new(&model_config, InstructConfig::default());
+    let pipeline =
+        InstructPipeline::new(&model_config, InstructConfig::default()).expect("pipeline");
     let tokens = pipeline.tokenize("\u{65e5}");
     assert_eq!(tokens.len(), 3);
     assert_eq!(tokens[0], 0xE6);
@@ -345,7 +348,7 @@ fn test_cov3_build_lora_layers_q_v_alternating() {
 fn test_cov3_num_trainable_parameters_zero_rank() {
     let model_config = TransformerConfig::tiny();
     let instruct_config = InstructConfig { lora_rank: 0, ..InstructConfig::default() };
-    let pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     assert_eq!(pipeline.num_trainable_parameters(), 0);
 }
 
@@ -358,7 +361,7 @@ fn test_cov3_summary_no_nf4() {
         quantize_nf4: false,
         ..InstructConfig::default()
     };
-    let pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     let summary = pipeline.summary();
     assert!(summary.contains("4 LoRA layers"));
     assert!(summary.contains("rank=4"));
@@ -371,7 +374,7 @@ fn test_cov3_summary_with_nf4() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, quantize_nf4: true, ..InstructConfig::default() };
-    let pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     let summary = pipeline.summary();
     assert!(summary.contains("NF4 QLoRA"));
 }
@@ -379,7 +382,8 @@ fn test_cov3_summary_with_nf4() {
 #[test]
 fn test_cov3_set_learning_rate_zero() {
     let model_config = TransformerConfig::tiny();
-    let mut pipeline = InstructPipeline::new(&model_config, InstructConfig::default());
+    let mut pipeline =
+        InstructPipeline::new(&model_config, InstructConfig::default()).expect("pipeline");
     pipeline.set_learning_rate(0.0);
     assert_eq!(pipeline.learning_rate(), 0.0);
 }
@@ -387,7 +391,8 @@ fn test_cov3_set_learning_rate_zero() {
 #[test]
 fn test_cov3_set_learning_rate_very_small() {
     let model_config = TransformerConfig::tiny();
-    let mut pipeline = InstructPipeline::new(&model_config, InstructConfig::default());
+    let mut pipeline =
+        InstructPipeline::new(&model_config, InstructConfig::default()).expect("pipeline");
     pipeline.set_learning_rate(1e-10);
     assert!((pipeline.learning_rate() - 1e-10).abs() < 1e-12);
 }
@@ -395,7 +400,8 @@ fn test_cov3_set_learning_rate_very_small() {
 #[test]
 fn test_cov3_set_model_path_overwrite() {
     let model_config = TransformerConfig::tiny();
-    let mut pipeline = InstructPipeline::new(&model_config, InstructConfig::default());
+    let mut pipeline =
+        InstructPipeline::new(&model_config, InstructConfig::default()).expect("pipeline");
     pipeline.set_model_path(Path::new("/first/path"));
     pipeline.set_model_path(Path::new("/second/path"));
     assert_eq!(pipeline.model_dir.as_ref().unwrap().to_str().unwrap(), "/second/path");

@@ -20,7 +20,7 @@ fn falsify_pmat805_cpu_train_step_trains_lora_overfit_one_batch() {
         gradient_clip_norm: None,
         ..InstructConfig::default()
     };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
 
     let prompt_ids: Vec<u32> = vec![1, 2, 3, 4, 5];
     let response_ids: Vec<u32> = vec![6, 7, 8, 9, 10];
@@ -71,7 +71,7 @@ fn falsify_pmat805_cpu_train_step_trains_lora_overfit_one_batch() {
 fn test_instruct_pipeline_new() {
     let model_config = TransformerConfig::tiny();
     let instruct_config = InstructConfig { lora_rank: 4, ..InstructConfig::default() };
-    let pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     // 2 layers * 2 (Q+V) = 4 LoRA layers for tiny config
     assert_eq!(pipeline.lora_layers.len(), 4);
 }
@@ -81,7 +81,7 @@ fn test_instruct_train_step() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
 
     let prompt_ids: Vec<u32> = (0..10).collect();
     let response_ids: Vec<u32> = (10..20).collect();
@@ -97,7 +97,7 @@ fn test_instruct_evaluate() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
 
     let prompts = vec![vec![0u32, 1, 2, 3, 4]];
     let responses = vec![vec![5u32, 6, 7, 8, 9]];
@@ -112,7 +112,7 @@ fn test_empty_response_noop() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
 
     let result = pipeline.train_step(&[0, 1, 2], &[]);
     assert_eq!(result.loss, 0.0);
@@ -167,7 +167,7 @@ fn test_sample_token_temperature_sampling() {
 fn test_generate_no_tokenizer_errors() {
     let model_config = TransformerConfig::tiny();
     let instruct_config = InstructConfig { lora_rank: 4, ..InstructConfig::default() };
-    let pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     // Pipeline created with new() has no tokenizer
     let result = pipeline.generate("hello", &GenerateConfig::greedy(10));
     assert!(result.is_err());
@@ -219,7 +219,7 @@ fn test_instruct_batch_result_fields() {
 fn test_tokenize_byte_fallback_no_tokenizer() {
     let model_config = TransformerConfig::tiny();
     let instruct_config = InstructConfig { lora_rank: 4, ..InstructConfig::default() };
-    let pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     assert!(!pipeline.has_tokenizer());
     let tokens = pipeline.tokenize("AB");
     // Byte-level fallback: 'A' = 65, 'B' = 66
@@ -230,7 +230,7 @@ fn test_tokenize_byte_fallback_no_tokenizer() {
 fn test_tokenize_byte_fallback_utf8() {
     let model_config = TransformerConfig::tiny();
     let instruct_config = InstructConfig { lora_rank: 4, ..InstructConfig::default() };
-    let pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     let tokens = pipeline.tokenize("\u{00e9}"); // 'e' = 2 UTF-8 bytes: 0xC3, 0xA9
     assert_eq!(tokens.len(), 2);
     assert_eq!(tokens[0], 0xC3);
@@ -241,7 +241,7 @@ fn test_tokenize_byte_fallback_utf8() {
 fn test_num_trainable_parameters() {
     let model_config = TransformerConfig::tiny();
     let instruct_config = InstructConfig { lora_rank: 4, ..InstructConfig::default() };
-    let pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     let count = pipeline.num_trainable_parameters();
     // 4 LoRA layers * 2 * rank(4) * 1 = 32
     assert_eq!(count, 32);
@@ -252,7 +252,7 @@ fn test_set_and_get_learning_rate() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, learning_rate: 1e-3, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     assert!((pipeline.learning_rate() - 1e-3).abs() < 1e-6);
     pipeline.set_learning_rate(5e-4);
     assert!((pipeline.learning_rate() - 5e-4).abs() < 1e-6);
@@ -262,7 +262,7 @@ fn test_set_and_get_learning_rate() {
 fn test_set_model_path() {
     let model_config = TransformerConfig::tiny();
     let instruct_config = InstructConfig { lora_rank: 4, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     assert!(pipeline.model_dir.is_none());
     pipeline.set_model_path(std::path::Path::new("/tmp/test-model"));
     assert_eq!(
@@ -275,7 +275,7 @@ fn test_set_model_path() {
 fn test_is_cuda_false_without_gpu() {
     let model_config = TransformerConfig::tiny();
     let instruct_config = InstructConfig { lora_rank: 4, ..InstructConfig::default() };
-    let pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     assert!(!pipeline.is_cuda());
 }
 
@@ -283,7 +283,7 @@ fn test_is_cuda_false_without_gpu() {
 fn test_gpu_name_none_without_gpu() {
     let model_config = TransformerConfig::tiny();
     let instruct_config = InstructConfig { lora_rank: 4, ..InstructConfig::default() };
-    let pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     assert!(pipeline.gpu_name().is_none());
 }
 
@@ -291,7 +291,7 @@ fn test_gpu_name_none_without_gpu() {
 fn test_gpu_total_memory_none_without_gpu() {
     let model_config = TransformerConfig::tiny();
     let instruct_config = InstructConfig { lora_rank: 4, ..InstructConfig::default() };
-    let pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     assert!(pipeline.gpu_total_memory().is_none());
 }
 
@@ -300,7 +300,7 @@ fn test_summary_format() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 8, lora_alpha: 16.0, ..InstructConfig::default() };
-    let pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     let summary = pipeline.summary();
     assert!(summary.contains("InstructPipeline"));
     assert!(summary.contains("rank=8"));
@@ -313,7 +313,7 @@ fn test_summary_nf4_label() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 8, quantize_nf4: true, ..InstructConfig::default() };
-    let pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     let summary = pipeline.summary();
     assert!(summary.contains("NF4 QLoRA"));
 }
@@ -322,7 +322,7 @@ fn test_summary_nf4_label() {
 fn test_tokenizer_none_for_new_pipeline() {
     let model_config = TransformerConfig::tiny();
     let instruct_config = InstructConfig::default();
-    let pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     assert!(pipeline.tokenizer().is_none());
 }
 
@@ -331,7 +331,7 @@ fn test_train_step_truncation() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 16, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
 
     let prompt_ids: Vec<u32> = (0..10).collect();
     let response_ids: Vec<u32> = (10..30).collect(); // total = 30 > 16
@@ -345,7 +345,7 @@ fn test_train_step_short_sequence() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
 
     let result = pipeline.train_step(&[0], &[1]);
     assert!(result.loss >= 0.0);
@@ -357,7 +357,7 @@ fn test_evaluate_empty_batch() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
 
     let result = pipeline.evaluate(&[], &[]);
     assert_eq!(result.avg_loss, 0.0);
@@ -370,7 +370,7 @@ fn test_evaluate_skips_empty_responses() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
 
     let prompts = vec![vec![0u32, 1, 2], vec![3u32, 4, 5]];
     let responses = vec![vec![], vec![6u32, 7, 8]];
@@ -384,7 +384,7 @@ fn test_evaluate_truncation() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 10, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
 
     let prompts = vec![vec![0u32; 8]];
     let responses = vec![vec![1u32; 8]]; // total 16, will be truncated to 10
@@ -471,7 +471,7 @@ fn test_train_step_with_no_gradient_clip() {
         gradient_clip_norm: None,
         ..InstructConfig::default()
     };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
 
     let prompt_ids: Vec<u32> = (0..5).collect();
     let response_ids: Vec<u32> = (5..10).collect();
@@ -484,7 +484,7 @@ fn test_train_step_with_no_gradient_clip() {
 fn test_generate_chat_no_tokenizer_errors() {
     let model_config = TransformerConfig::tiny();
     let instruct_config = InstructConfig { lora_rank: 4, ..InstructConfig::default() };
-    let pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     let result = pipeline.generate_chat("system", "hello", &GenerateConfig::greedy(5));
     assert!(result.is_err());
 }
@@ -494,7 +494,7 @@ fn test_perplexity_clamped() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
 
     let result = pipeline.train_step(&[0, 1, 2], &[3, 4, 5]);
     assert!(result.perplexity <= 1e6);
@@ -505,7 +505,7 @@ fn test_evaluate_multiple_samples() {
     let model_config = TransformerConfig::tiny();
     let instruct_config =
         InstructConfig { lora_rank: 4, max_seq_len: 64, ..InstructConfig::default() };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
 
     let prompts = vec![vec![0u32, 1, 2], vec![3u32, 4, 5], vec![6u32, 7, 8]];
     let responses = vec![vec![10u32, 11], vec![12u32, 13, 14], vec![15u32]];
@@ -580,7 +580,7 @@ fn falsify_cpu_lora_qkv_bias_001_forward_parity() {
         gradient_clip_norm: None,
         ..InstructConfig::default()
     };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
 
     // Biases init to ZERO — with zero bias, dropping it is invisible. Set
     // nonzero deterministic biases so the drop is observable.
@@ -643,7 +643,7 @@ fn falsify_cpu_lora_qkv_bias_002_grad_flow_with_biases() {
         gradient_clip_norm: None,
         ..InstructConfig::default()
     };
-    let mut pipeline = InstructPipeline::new(&model_config, instruct_config);
+    let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
     for layer in &mut pipeline.model.layers {
         let attn = &mut layer.self_attn;
         if let Some(b) = attn.b_q.as_ref() {
@@ -718,7 +718,7 @@ pub(crate) fn poison_lm_head_for_inf_loss(p: &mut InstructPipeline, prompt: &[u3
 #[test]
 fn falsify_8542_train_step_and_eval_surface_non_finite_not_100() {
     let cfg = InstructConfig { lora_rank: 4, max_seq_len: 32, ..InstructConfig::default() };
-    let mut p = InstructPipeline::new(&TransformerConfig::tiny(), cfg);
+    let mut p = InstructPipeline::new(&TransformerConfig::tiny(), cfg).expect("pipeline");
     poison_lm_head_for_inf_loss(&mut p, &[1, 2, 3], &[4, 5, 6]);
     let s = p.train_step(&[1, 2, 3], &[4, 5, 6]);
     let e = p.evaluate(&[vec![1, 2, 3]], &[vec![4, 5, 6]]);

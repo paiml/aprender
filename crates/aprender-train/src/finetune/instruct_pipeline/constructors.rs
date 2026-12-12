@@ -7,7 +7,15 @@ use provable_contracts_macros::{ensures, requires};
 
 impl InstructPipeline {
     /// Create a new pipeline with random weights.
-    pub fn new(model_config: &TransformerConfig, instruct_config: InstructConfig) -> Self {
+    ///
+    /// # Errors
+    /// Refuses `lora_target_modules` other than the default q and v (see
+    /// `LoraModule::check_supported`).
+    pub fn new(
+        model_config: &TransformerConfig,
+        instruct_config: InstructConfig,
+    ) -> crate::Result<Self> {
+        LoraModule::check_supported(&instruct_config.lora_target_modules)?;
         let model = Transformer::new(model_config);
         let mut lora_layers = Self::build_lora_layers(&model, model_config, &instruct_config);
 
@@ -70,7 +78,7 @@ impl InstructPipeline {
             }
         }
 
-        pipeline
+        Ok(pipeline)
     }
 
     /// Create pipeline from pretrained model weights.
@@ -84,6 +92,7 @@ impl InstructPipeline {
         model_config: &TransformerConfig,
         instruct_config: InstructConfig,
     ) -> crate::Result<Self> {
+        LoraModule::check_supported(&instruct_config.lora_target_modules)?;
         let model = Transformer::from_safetensors(model_dir, model_config)?;
         let mut lora_layers = Self::build_lora_layers(&model, model_config, &instruct_config);
 
@@ -172,6 +181,7 @@ impl InstructPipeline {
         model_config: &TransformerConfig,
         instruct_config: InstructConfig,
     ) -> crate::Result<Self> {
+        LoraModule::check_supported(&instruct_config.lora_target_modules)?;
         let model = Transformer::from_apr(apr_path, model_config)?;
         let mut lora_layers = Self::build_lora_layers(&model, model_config, &instruct_config);
 
