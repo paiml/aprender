@@ -68,7 +68,8 @@ impl CudaExecutor {
             | WeightQuantType::IQ3XXS
             | WeightQuantType::Q2K
             | WeightQuantType::Q5_1
-            | WeightQuantType::BF16 => {
+            | WeightQuantType::BF16
+            | WeightQuantType::Q3K => {
                 return Err(GpuError::InvalidParameter(format!(
                     "PMAT-232: V qtype {:?} not supported in indexed async path (use workspace path)",
                     layer_weights.attn_v_qtype

@@ -82,6 +82,9 @@ impl CudaExecutor {
             GemvKernel::F32 => {
                 self.f32_gemv_into(weight.ptr, input, output, weight.out_dim, weight.in_dim)
             },
+            GemvKernel::Q3K => {
+                self.q3_k_gemv_into(weight.ptr, input, output, weight.out_dim, weight.in_dim)
+            },
         }
     }
 }
@@ -102,6 +105,7 @@ mod tests {
             (WeightQuantType::Q4_0, GemvKernel::Q4_0),
             (WeightQuantType::Q5_0, GemvKernel::Q5_0),
             (WeightQuantType::Q4_1, GemvKernel::Q4_1),
+            (WeightQuantType::Q3K, GemvKernel::Q3K),
         ];
 
         for (qtype, expected_kernel) in types {
