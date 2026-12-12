@@ -374,6 +374,40 @@ pub fn apply_partial_neox_rope(
 mod tests {
     use super::*;
 
+    /// #8465: the default sections [16,24,24,0] rotate 2*64 = 128 dims, so a 64-wide head is refused.
+    #[test]
+    fn rope_sections_wider_than_head_are_refused_at_load() {
+        let err = check_rope_fits_head([16, 24, 24, 0], 64);
+        assert!(
+            err.is_err(),
+            "128 rotated dims over a 64-wide head must be refused"
+        );
+        let msg = format!("{}", err.expect_err("refused above"));
+        assert!(
+            msg.contains("rope"),
+            "refusal must name the rope sections: {msg}"
+        );
+    }
+
+    /// Boundary: n_rot == head_dim is the widest rotation that stays inside the head.
+    #[test]
+    fn rope_rotation_equal_to_head_width_is_accepted() {
+        assert!(check_rope_fits_head([16, 24, 24, 0], 128).is_ok());
+        assert!(check_rope_fits_head([11, 11, 10, 0], 256).is_ok());
+    }
+
+    /// One dim past the head width (n_rot = 130 over 128) is refused.
+    #[test]
+    fn rope_rotation_one_past_head_width_is_refused() {
+        assert!(check_rope_fits_head([16, 24, 25, 0], 128).is_err());
+    }
+
+    /// A section sum that overflows `usize` cannot be a valid rotation, so it is refused, not wrapped.
+    #[test]
+    fn rope_sections_overflowing_usize_are_refused() {
+        assert!(check_rope_fits_head([usize::MAX, 1, 0, 0], 256).is_err());
+    }
+
     #[test]
     fn test_silu() {
         assert!((silu(0.0) - 0.0).abs() < 1e-6);
@@ -1266,6 +1300,22 @@ fn check_head_dim_agrees(norm_len: usize, head_dim: usize) -> Result<()> {
     Ok(())
 }
 
+/// Refuse M-RoPE sections whose rotated width `2 * sum(sections)` exceeds the attention head width:
+/// `apply_partial_neox_rope` reads `x[base + j + n_rot/2]` for every head, so a wider rotation indexes
+/// past the head into the next one (or past the row). Refused at load, as the neighbouring checks are (#8465).
+fn check_rope_fits_head(rope_sections: [usize; 4], head_dim: usize) -> Result<()> {
+    let n_rot = rope_sections
+        .iter()
+        .try_fold(0usize, |acc, &s| acc.checked_add(s))
+        .and_then(|sum| sum.checked_mul(2));
+    match n_rot {
+        Some(n) if n <= head_dim => Ok(()),
+        _ => Err(fmt_err(format!(
+            "qwen35: rope.dimension_sections {rope_sections:?} rotate more than head_dim {head_dim} dims (n_rot = 2 * sum)"
+        ))),
+    }
+}
+
 /// Own one full-attention layer's tensors. The head width is `attn_q_norm`'s length
 /// (256 for Qwen3.5 standard attention), not `hidden_dim / num_heads`, and `attn_q` is
 /// gated, so it is twice as wide as the head fan-out.
@@ -1438,6 +1488,7 @@ impl<'a> Qwen35Model<'a> {
                 },
                 crate::gguf::qwen35_load::Qwen35Layer::Attention(a) => {
                     check_head_dim_agrees(a.attn_q_norm.num_elements, head_dim)?;
+                    check_rope_fits_head(meta.rope_sections, head_dim)?;
                     Qwen35OwnedLayer::Attention(own_attention_layer(&a, data, &dims)?)
                 },
             });
@@ -1697,7 +1748,8 @@ impl<'a> Qwen35Model<'a> {
     /// match; the overflow is refused before any state is touched (FALSIFY-4228-007).
     ///
     /// # Errors
-    /// An empty `tokens`, a prompt that overflows the KV cache, or a matmul or shape
+    /// An empty `tokens`, a `start_pos` that is not the cache length, a prompt that overflows the
+    /// KV cache, or a matmul or shape
     /// failure in any layer.
     pub fn forward_prefill_qwen35(
         &self,
@@ -1711,6 +1763,15 @@ impl<'a> Qwen35Model<'a> {
             });
         }
         let (used, cap) = (cache.kv_cache.len(), cache.kv_cache.max_len());
+        // Rotation and attention run at start_pos, but K/V are appended at the cache length: a
+        // mismatch would read rows that were never written (#8465).
+        if start_pos != used {
+            return Err(crate::error::RealizarError::InvalidShape {
+                reason: format!(
+                    "forward_prefill_qwen35: start_pos {start_pos} != cache length {used}"
+                ),
+            });
+        }
         if used + tokens.len() > cap {
             return Err(crate::error::RealizarError::InvalidShape {
                 reason: format!(
@@ -2194,9 +2255,11 @@ impl<'a> Qwen35Model<'a> {
             self.base.config.eps,
         );
 
-        // Partial NEOX RoPE over n_rot = 2 * sum(rope.dimension_sections) = 64 of each 256-wide head, as
-        // llama.cpp ggml_rope_multi for text input. The base apply_rope assumed head_dim = hidden/heads = 128
-        // and a full rotation, both wrong for Qwen3.5 attention.
+        // Partial NEOX RoPE over n_rot = 2 * sum(rope.dimension_sections) dims of each head, as llama.cpp
+        // ggml_rope_multi for text input. The sections come from the file; when the key is absent the
+        // default [16,24,24,0] gives n_rot = 128. load_layers refuses any n_rot above head_dim (#8465).
+        // The base apply_rope assumed head_dim = hidden/heads = 128 and a full rotation, both wrong for
+        // Qwen3.5 attention.
         let n_rot = 2 * self.rope_sections.iter().sum::<usize>();
         let freq_base = self.base.config.rope_theta;
         apply_partial_neox_rope(&mut q, num_heads, head_dim, n_rot, position, freq_base);
