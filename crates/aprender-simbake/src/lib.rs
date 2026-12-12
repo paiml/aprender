@@ -416,39 +416,126 @@ mod fixture_tests {
         assert_eq!(refusal_rule(&edited), "R12");
     }
 
-    /// F-16: `%` is refused in `root_id` and `rel_path`, on write and on read, because
-    /// a percent-encoded separator decodes to `/` once the file URI is resolved.
+    /// F-16: `root_id` is one plain component. `%`, `#` and `?` are refused, because
+    /// an encoded separator or a fragment or query changes where the URI points.
     #[test]
-    fn percent_in_root_id_or_rel_path_is_refused_on_write_and_read() {
-        let cases = [
-            ("r0", "..%2F..%2Fetc%2Fpasswd"),
-            ("..%2F..%2Fetc", "a.mov"),
-            ("r0", "..%5C..%5Cetc"),
-            ("r0", "media/%2e%2e%2fx.mov"),
-            ("r0", "media%20clip.mov"),
-            ("r%0", "a.mov"),
-        ];
-        for (root, rel) in cases {
+    fn root_id_refuses_percent_hash_and_question_mark() {
+        for root in ["..%2F..%2Fetc", "r%0", "r#0", "r?0"] {
             let mut p = media_fixture();
             p.assets[0].root_id = root.into();
-            p.assets[0].rel_path = rel.into();
             assert_eq!(
                 fcpxml::write(&p).expect_err("refused").rule,
                 "F-16",
-                "root {root:?} rel {rel:?}"
+                "root {root:?}"
             );
         }
-        let edited = FIXTURE
-            .replace(
-                "asset.0.rel_path\" value=\"media/video-a.mov\"",
-                "asset.0.rel_path\" value=\"..%2F..%2Fetc%2Fpasswd\"",
-            )
-            .replace(
-                "file:///__ROOT__/r0/media/video-a.mov",
-                "file:///__ROOT__/r0/..%2F..%2Fetc%2Fpasswd",
+    }
+
+    /// `rel_path` may hold real file names. The writer percent-encodes `%`, `#`, `?`
+    /// and space in the media-rep `src`; the metadata keeps the raw name. A `..%2F`
+    /// name is one literal file name, so its `src` carries `%252F`.
+    #[test]
+    fn rel_path_round_trips_as_a_literal_name() {
+        let cases = [
+            ("media/Interview #2.mov", "media/Interview%20%232.mov"),
+            ("50%.mov", "50%25.mov"),
+            ("What?.mov", "What%3F.mov"),
+            ("media/Sunset 50%.mov", "media/Sunset%2050%25.mov"),
+            ("..%2F..%2Fetc", "..%252F..%252Fetc"),
+        ];
+        for (rel, encoded) in cases {
+            let mut p = media_fixture();
+            p.assets[0].rel_path = rel.into();
+            let xml = fcpxml::write(&p).expect("accepted");
+            assert!(
+                xml.contains(&format!("src=\"file:///__ROOT__/r0/{encoded}\"")),
+                "{rel:?} is written as {encoded:?}"
             );
-        assert_ne!(edited, FIXTURE, "the edit must change the file");
+            assert_eq!(fcpxml::read(&xml).expect("reads back"), p, "{rel:?}");
+        }
+    }
+
+    /// The reader takes a media `src` only in the writer's encoding. The raw spelling
+    /// of a name with `#` is refused as F-16.
+    #[test]
+    fn reader_accepts_only_the_encoded_src() {
+        let mut p = media_fixture();
+        p.assets[0].rel_path = "media/Interview #2.mov".into();
+        let xml = fcpxml::write(&p).expect("accepted");
+        let raw = xml.replace("Interview%20%232.mov", "Interview #2.mov");
+        assert_ne!(raw, xml, "the edit must change the file");
+        assert_eq!(refusal_rule(&raw), "F-16");
+    }
+
+    /// F-16: a reference starts after any character that does not continue a word,
+    /// so non-ASCII whitespace before a path or a `file:` URI is refused too.
+    #[test]
+    fn reference_after_non_ascii_whitespace_is_refused() {
+        for note in [
+            "x\u{a0}/home/noah/.ssh/id_rsa",
+            "see\u{2028}/home/noah/x",
+            "see\u{3000}/home/noah/x",
+            "see\u{a0}file:///home/noah/x",
+        ] {
+            let mut p = media_fixture();
+            p.markers[0].note = note.into();
+            assert_eq!(
+                fcpxml::write(&p).expect_err("refused").rule,
+                "F-16",
+                "{note:?}"
+            );
+        }
+        let edited = FIXTURE.replace(
+            "  </resources>",
+            "    <note>x\u{a0}/home/noah/x</note>\n  </resources>",
+        );
         assert_eq!(refusal_rule(&edited), "F-16");
+    }
+
+    /// The word rule: `:` does not continue a word, so `path:/x` is refused, while the
+    /// `://` of a URL authority, and the usual slash and colon text, pass.
+    #[test]
+    fn has_absolute_ref_follows_the_word_rule() {
+        use crate::model::has_absolute_ref;
+        for refused in [
+            "path:/home/x",
+            "https:///home/x",
+            "file:///home/x",
+            "FILE:\\x",
+            "file:/home/x",
+            "C:/x",
+            "a \\\\server\\share",
+            "see /home/x",
+            "x\u{a0}/home/x",
+            "see\u{2028}/home/x",
+        ] {
+            assert!(has_absolute_ref(refused), "{refused:?} must be refused");
+        }
+        for passes in [
+            "profile:",
+            "and/or",
+            "a / b",
+            "24/1",
+            "+/-",
+            "https://example.com/a",
+            "https://",
+            "File: take 2",
+            "file: see log",
+            "café/thé",
+            "漢/x",
+        ] {
+            assert!(!has_absolute_ref(passes), "{passes:?} must pass");
+        }
+    }
+
+    /// F-16 is not over-broad: a `File:` label without a slash is ordinary text.
+    #[test]
+    fn file_label_without_a_slash_is_not_refused() {
+        let mut p = media_fixture();
+        p.markers[0].name = "File: take 2".into();
+        p.markers[0].note = "file: see log".into();
+        let xml = fcpxml::write(&p).expect("accepted");
+        assert_eq!(fcpxml::read(&xml).expect("reads"), p);
     }
 
     /// F-16: an absolute path is refused anywhere in a value, not only at its start:

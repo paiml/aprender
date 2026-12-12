@@ -134,25 +134,47 @@ pub(crate) fn is_sha256_hex(s: &str) -> bool {
 }
 
 /// True when `s` holds an absolute filesystem path or a `file:` URI anywhere in it
-/// (F-16). A reference starts a word: at the start of the value, or after whitespace
-/// or one of `"'<>=(,;[{`. So `profile:` and `and/or` pass, and `see /home/x` does not.
-/// The root placeholder is exempt only where the reader checks it exactly (the asset `src`).
+/// (F-16). A reference may start at the beginning of the value or after any character
+/// that does not continue a word (see [`continues_word`]). So `profile:` and `and/or`
+/// pass, `path:/home/x` and `x\u{a0}/home/x` do not, and `File: take 2` passes because
+/// `file:` is a scheme only when a slash follows it. The root placeholder is exempt
+/// only where the reader checks it exactly (the asset `src`).
 pub(crate) fn has_absolute_ref(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    (0..bytes.len()).any(|i| {
-        let word_start = i == 0 || is_word_break(bytes[i - 1]);
-        word_start && starts_ref(&bytes[i..])
+    s.char_indices().any(|(i, _)| {
+        let word_start = match s[..i].chars().next_back() {
+            None => true,
+            Some(prev) => !continues_word(prev),
+        };
+        word_start && !is_authority_slash(s, i) && starts_ref(&s[i..])
     })
 }
 
-fn is_word_break(b: u8) -> bool {
-    b.is_ascii_whitespace() || b"\"'<>=(,;[{".contains(&b)
+/// A character that continues a word, so a reference cannot start right after it.
+/// Alphanumerics are Unicode (`char::is_alphanumeric`), so `café/thé` and `漢/x` are
+/// relative text. Whitespace such as U+00A0 or U+2028 is not alphanumeric and breaks.
+fn continues_word(c: char) -> bool {
+    c.is_alphanumeric() || ".-_/\\)]}+*%~#?&!".contains(c)
 }
 
-fn starts_ref(b: &[u8]) -> bool {
-    let rooted = matches!(b, [b'/' | b'\\', next, ..] if !next.is_ascii_whitespace());
+/// The first `/` of the `//` in a URL authority (`scheme://host`). It is not a path
+/// start. A `///` after the colon is not an authority, so `https:///home/x` is refused.
+fn is_authority_slash(s: &str, i: usize) -> bool {
+    let b = s.as_bytes();
+    i > 0
+        && b[i] == b'/'
+        && b[i - 1] == b':'
+        && b.get(i + 1) == Some(&b'/')
+        && b.get(i + 2) != Some(&b'/')
+}
+
+fn starts_ref(rest: &str) -> bool {
+    let mut chars = rest.chars();
+    let rooted = matches!(chars.next(), Some('/' | '\\'))
+        && chars.next().is_some_and(|next| !next.is_whitespace());
+    let b = rest.as_bytes();
     let drive = matches!(b, [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic());
-    let file_uri = b.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"file:"));
+    let file_uri = b.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"file:"))
+        && matches!(b.get(5), Some(b'/' | b'\\'));
     rooted || drive || file_uri
 }
 
@@ -193,10 +215,11 @@ fn is_parent_component(c: &str) -> bool {
 }
 
 /// `%` is refused outright: an encoded separator (`%2F`, `%5C`) decodes to a path
-/// separator once the file URI is resolved, and component checks never see it.
+/// separator once the file URI is resolved, and component checks never see it. `#`
+/// and `?` would start a fragment or query in the URI, so they are refused too.
 fn check_root_id(root_id: &str) -> Result<(), Refusal> {
     if root_id.is_empty()
-        || root_id.contains(['/', '\\', '\0', '%'])
+        || root_id.contains(['/', '\\', '\0', '%', '#', '?'])
         || is_parent_component(root_id)
     {
         return refuse(
@@ -207,10 +230,13 @@ fn check_root_id(root_id: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// `rel_path` may hold real file names with `%`, `#`, `?` and spaces: the writer
+/// percent-encodes them in the media `src` (see `fcpxml`). A `..` component, or its
+/// encoded spelling, still climbs out of the root and is refused.
 fn check_rel_path(rel_path: &str) -> Result<(), Refusal> {
     if rel_path.is_empty()
         || rel_path.starts_with('/')
-        || rel_path.contains(['\\', '\0', '%'])
+        || rel_path.contains(['\\', '\0'])
         || rel_path.split('/').any(is_parent_component)
     {
         return refuse(

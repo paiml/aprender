@@ -136,8 +136,17 @@ pub fn write(p: &BaseProject) -> Result<String, Refusal> {
     Ok(out)
 }
 
+/// The media-rep `src` of `a`. The metadata keeps `rel_path` raw; in the `src` it is
+/// percent-encoded for the four characters a URI would read as something else (`%`,
+/// `#`, `?` and space). The reader requires this exact spelling and no other.
 fn media_src(a: &Asset) -> String {
-    format!("{ROOT_PREFIX}{}/{}", a.root_id, a.rel_path)
+    let rel = a
+        .rel_path
+        .replace('%', "%25")
+        .replace('#', "%23")
+        .replace('?', "%3F")
+        .replace(' ', "%20");
+    format!("{ROOT_PREFIX}{}/{rel}", a.root_id)
 }
 
 /// Keys not yet consumed by the reader. Whatever is left at the end is refused.
