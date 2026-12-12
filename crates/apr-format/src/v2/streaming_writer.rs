@@ -95,17 +95,30 @@ impl AprV2StreamingWriter {
         Ok(())
     }
 
+    /// An f32 input must hold exactly the values its shape names. `[]` is a
+    /// scalar; an overflowing element count fails.
+    fn check_elements(name: &str, shape: &[usize], len: usize) -> Result<(), V2FormatError> {
+        if shape.iter().try_fold(1usize, |a, &d| a.checked_mul(d)) == Some(len) {
+            return Ok(());
+        }
+        Err(V2FormatError::InvalidTensorIndex(format!(
+            "{name}: {len} values do not fill shape {shape:?}"
+        )))
+    }
+
     /// Add f32 tensor (streaming).
     ///
     /// # Errors
     ///
-    /// Returns error if writing fails.
+    /// Returns error if `data` does not fill `shape`, or writing fails.
     pub fn add_f32_tensor(
         &mut self,
         name: impl Into<String>,
         shape: Vec<usize>,
         data: &[f32],
     ) -> Result<(), V2FormatError> {
+        let name = name.into();
+        Self::check_elements(&name, &shape, data.len())?;
         let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
         self.add_tensor(name, TensorDType::F32, shape, &bytes)
     }
@@ -145,13 +158,15 @@ impl AprV2StreamingWriter {
     ///
     /// # Errors
     ///
-    /// Returns error if writing fails.
+    /// Returns error if `data` does not fill `shape`, or writing fails.
     pub fn add_f16_tensor(
         &mut self,
         name: impl Into<String>,
         shape: Vec<usize>,
         data: &[f32],
     ) -> Result<(), V2FormatError> {
+        let name = name.into();
+        Self::check_elements(&name, &shape, data.len())?;
         let bytes: Vec<u8> = data
             .iter()
             .flat_map(|&f| f32_to_f16(f).to_le_bytes())
@@ -166,13 +181,15 @@ impl AprV2StreamingWriter {
     ///
     /// # Errors
     ///
-    /// Returns error if writing fails.
+    /// Returns error if `data` does not fill `shape`, or writing fails.
     pub fn add_q8_tensor(
         &mut self,
         name: impl Into<String>,
         shape: Vec<usize>,
         data: &[f32],
     ) -> Result<(), V2FormatError> {
+        let name = name.into();
+        Self::check_elements(&name, &shape, data.len())?;
         if data.is_empty() {
             return self.add_tensor(name, TensorDType::AprQ8, shape, &[]);
         }
@@ -195,7 +212,7 @@ impl AprV2StreamingWriter {
     ///
     /// # Errors
     ///
-    /// Returns error if writing fails.
+    /// Returns error if `data` does not fill `shape`, or writing fails.
     pub fn add_q4_tensor(
         &mut self,
         name: impl Into<String>,
@@ -203,6 +220,8 @@ impl AprV2StreamingWriter {
         data: &[f32],
     ) -> Result<(), V2FormatError> {
         const BLOCK_SIZE: usize = 32;
+        let name = name.into();
+        Self::check_elements(&name, &shape, data.len())?;
         if data.is_empty() {
             return self.add_tensor(name, TensorDType::AprQ4, shape, &[]);
         }
@@ -428,6 +447,41 @@ mod f16_raw_shape_tests {
             let mut w = AprV2StreamingWriter::new(AprV2Metadata::default()).expect("temp file");
             let res = w.add_raw_f16_tensor("w", shape.clone(), &vec![0u8; len], true);
             assert_eq!(res.is_ok(), ok, "payload {len} bytes, shape {shape:?}");
+        }
+    }
+
+    #[test]
+    fn f32_input_adders_reject_element_count_not_matching_shape() {
+        type Add =
+            fn(&mut AprV2StreamingWriter, &str, Vec<usize>, &[f32]) -> Result<(), V2FormatError>;
+        let adders: [(&str, Add); 4] = [
+            ("f32", |w, n, s, d| w.add_f32_tensor(n, s, d)),
+            ("f16", |w, n, s, d| w.add_f16_tensor(n, s, d)),
+            ("q8", |w, n, s, d| w.add_q8_tensor(n, s, d)),
+            ("q4", |w, n, s, d| w.add_q4_tensor(n, s, d)),
+        ];
+        // [2, 3] needs 6 values; a scalar [] needs 1; [0] needs none.
+        // [usize::MAX, 2] overflows and must be an error, not a panic.
+        let cases: [(Vec<usize>, usize, bool); 7] = [
+            (vec![2, 3], 6, true),
+            (vec![2, 3], 5, false),
+            (vec![2, 3], 7, false),
+            (vec![2, 3], 0, false),
+            (vec![], 1, true),
+            (vec![0], 0, true),
+            (vec![usize::MAX, 2], 6, false),
+        ];
+        for (kind, add) in adders {
+            for (shape, len, ok) in &cases {
+                let mut w = AprV2StreamingWriter::new(AprV2Metadata::default()).expect("temp file");
+                let res = add(&mut w, "w", shape.clone(), &vec![1.0f32; *len]);
+                assert_eq!(res.is_ok(), *ok, "{kind}: {len} values, shape {shape:?}");
+                assert_eq!(
+                    w.tensor_count(),
+                    usize::from(*ok),
+                    "{kind}: a refusal writes nothing"
+                );
+            }
         }
     }
 }
