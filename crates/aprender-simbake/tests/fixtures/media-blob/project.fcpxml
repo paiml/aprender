@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fcpxml version="1.13">
+  <resources>
+    <format id="r1" frameDuration="1001/24000s"/>
+    <asset id="a0"><media-rep kind="original-media" src="file:///__ROOT__/r0/media/video-a.mov"/></asset>
+    <asset id="a1"><media-rep kind="original-media" src="file:///__ROOT__/r0/media/video-b.mov"/></asset>
+    <asset id="a2"><media-rep kind="original-media" src="file:///__ROOT__/r0/media/dialogue.wav"/></asset>
+    <asset id="a3"><media-rep kind="original-media" src="file:///__ROOT__/r0/media/music.wav"/></asset>
+    <asset id="a4"><media-rep kind="original-media" src="file:///__ROOT__/r0/captions/caption.srt"/></asset>
+  </resources>
+  <library>
+    <event name="media-blob">
+      <project name="media-blob">
+        <sequence format="r1" duration="240240/24000s">
+          <metadata>
+            <md key="org.paiml.project.profile_version" value="1-draft"/>
+            <md key="org.paiml.project.kind" value="media"/>
+            <md key="org.paiml.project.id" value="media-blob"/>
+            <md key="org.paiml.project.fps" value="24000/1001"/>
+            <md key="org.paiml.project.frames" value="240"/>
+            <md key="org.paiml.project.captions" value="cited"/>
+            <md key="org.paiml.project.captions.sha256" value="dae3b128634fbaed701f1f50743318cbd83d1fb9afece962da60dead8f2730b8"/>
+            <md key="org.paiml.project.asset.count" value="5"/>
+            <md key="org.paiml.project.asset.0.sha256" value="705c59929a279fc84928e05907b9bbf90874c852c32444001b065259c80c5d2c"/>
+            <md key="org.paiml.project.asset.0.bytes" value="4096"/>
+            <md key="org.paiml.project.asset.0.root_id" value="r0"/>
+            <md key="org.paiml.project.asset.0.rel_path" value="media/video-a.mov"/>
+            <md key="org.paiml.project.asset.1.sha256" value="947d87c5ba599f770b597ce2869e9aaed6f4abd94e44d03b1cfd063e169139d6"/>
+            <md key="org.paiml.project.asset.1.bytes" value="2048"/>
+            <md key="org.paiml.project.asset.1.root_id" value="r0"/>
+            <md key="org.paiml.project.asset.1.rel_path" value="media/video-b.mov"/>
+            <md key="org.paiml.project.asset.2.sha256" value="e14ae70e60309edfea7285f85f3c1cd877041c7972c828c2de9bc3e1a4d9c480"/>
+            <md key="org.paiml.project.asset.2.bytes" value="1000"/>
+            <md key="org.paiml.project.asset.2.root_id" value="r0"/>
+            <md key="org.paiml.project.asset.2.rel_path" value="media/dialogue.wav"/>
+            <md key="org.paiml.project.asset.3.sha256" value="128516c3d0e4f29ba53ccf40638639b4ad32833caa5b5c00f7d38e82493edc27"/>
+            <md key="org.paiml.project.asset.3.bytes" value="1000"/>
+            <md key="org.paiml.project.asset.3.root_id" value="r0"/>
+            <md key="org.paiml.project.asset.3.rel_path" value="media/music.wav"/>
+            <md key="org.paiml.project.asset.4.sha256" value="dae3b128634fbaed701f1f50743318cbd83d1fb9afece962da60dead8f2730b8"/>
+            <md key="org.paiml.project.asset.4.bytes" value="512"/>
+            <md key="org.paiml.project.asset.4.root_id" value="r0"/>
+            <md key="org.paiml.project.asset.4.rel_path" value="captions/caption.srt"/>
+            <md key="org.paiml.project.lane.count" value="3"/>
+            <md key="org.paiml.project.lane.0.type" value="video"/>
+            <md key="org.paiml.project.lane.0.role" value=""/>
+            <md key="org.paiml.project.lane.0.clip.count" value="2"/>
+            <md key="org.paiml.project.lane.0.clip.0.asset" value="705c59929a279fc84928e05907b9bbf90874c852c32444001b065259c80c5d2c"/>
+            <md key="org.paiml.project.lane.0.clip.0.offset" value="0"/>
+            <md key="org.paiml.project.lane.0.clip.0.in" value="0"/>
+            <md key="org.paiml.project.lane.0.clip.0.duration" value="120"/>
+            <md key="org.paiml.project.lane.0.clip.0.audio_enabled" value="0"/>
+            <md key="org.paiml.project.lane.0.clip.0.fade_in" value="0"/>
+            <md key="org.paiml.project.lane.0.clip.0.fade_out" value="0"/>
+            <md key="org.paiml.project.lane.0.clip.0.volume.count" value="0"/>
+            <md key="org.paiml.project.lane.0.clip.1.asset" value="947d87c5ba599f770b597ce2869e9aaed6f4abd94e44d03b1cfd063e169139d6"/>
+            <md key="org.paiml.project.lane.0.clip.1.offset" value="120"/>
+            <md key="org.paiml.project.lane.0.clip.1.in" value="12"/>
+            <md key="org.paiml.project.lane.0.clip.1.duration" value="100"/>
+            <md key="org.paiml.project.lane.0.clip.1.audio_enabled" value="0"/>
+            <md key="org.paiml.project.lane.0.clip.1.fade_in" value="0"/>
+            <md key="org.paiml.project.lane.0.clip.1.fade_out" value="0"/>
+            <md key="org.paiml.project.lane.0.clip.1.volume.count" value="0"/>
+            <md key="org.paiml.project.lane.1.type" value="audio"/>
+            <md key="org.paiml.project.lane.1.role" value="dialogue"/>
+            <md key="org.paiml.project.lane.1.clip.count" value="1"/>
+            <md key="org.paiml.project.lane.1.clip.0.asset" value="e14ae70e60309edfea7285f85f3c1cd877041c7972c828c2de9bc3e1a4d9c480"/>
+            <md key="org.paiml.project.lane.1.clip.0.offset" value="0"/>
+            <md key="org.paiml.project.lane.1.clip.0.in" value="0"/>
+            <md key="org.paiml.project.lane.1.clip.0.duration" value="240"/>
+            <md key="org.paiml.project.lane.1.clip.0.audio_enabled" value="1"/>
+            <md key="org.paiml.project.lane.1.clip.0.fade_in" value="24"/>
+            <md key="org.paiml.project.lane.1.clip.0.fade_out" value="24"/>
+            <md key="org.paiml.project.lane.1.clip.0.volume.count" value="2"/>
+            <md key="org.paiml.project.lane.1.clip.0.volume.0.frame" value="0"/>
+            <md key="org.paiml.project.lane.1.clip.0.volume.0.db" value="0"/>
+            <md key="org.paiml.project.lane.1.clip.0.volume.1.frame" value="120"/>
+            <md key="org.paiml.project.lane.1.clip.0.volume.1.db" value="-6.5"/>
+            <md key="org.paiml.project.lane.2.type" value="audio"/>
+            <md key="org.paiml.project.lane.2.role" value="music"/>
+            <md key="org.paiml.project.lane.2.clip.count" value="1"/>
+            <md key="org.paiml.project.lane.2.clip.0.asset" value="128516c3d0e4f29ba53ccf40638639b4ad32833caa5b5c00f7d38e82493edc27"/>
+            <md key="org.paiml.project.lane.2.clip.0.offset" value="0"/>
+            <md key="org.paiml.project.lane.2.clip.0.in" value="0"/>
+            <md key="org.paiml.project.lane.2.clip.0.duration" value="240"/>
+            <md key="org.paiml.project.lane.2.clip.0.audio_enabled" value="1"/>
+            <md key="org.paiml.project.lane.2.clip.0.fade_in" value="0"/>
+            <md key="org.paiml.project.lane.2.clip.0.fade_out" value="0"/>
+            <md key="org.paiml.project.lane.2.clip.0.volume.count" value="0"/>
+            <md key="org.paiml.project.marker.count" value="1"/>
+            <md key="org.paiml.project.marker.0.frame" value="60"/>
+            <md key="org.paiml.project.marker.0.name" value="beat"/>
+            <md key="org.paiml.project.marker.0.note" value=""/>
+          </metadata>
+        </sequence>
+      </project>
+    </event>
+  </library>
+</fcpxml>

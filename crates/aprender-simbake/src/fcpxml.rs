@@ -1,0 +1,348 @@
+//! FCPXML carrier for the base layer (SIMBAKE-001 §3).
+//!
+//! Every base-layer fact is an `<md key value/>` entry under `<sequence><metadata>`,
+//! keyed in the closed `org.paiml.project.*` vocabulary. Media references are
+//! `<media-rep src="file:///__ROOT__/<root_id>/<rel_path>"/>` (F-16). The reader
+//! refuses any key it does not consume (R7/R12) and any project the model refuses.
+//!
+//! The timeline is not yet written as spine elements; S1 and S1c place it.
+
+use std::collections::BTreeMap;
+
+use crate::model::{
+    refuse, Asset, BaseProject, Captions, Clip, Lane, LaneKind, Marker, ProjectKind, Rational,
+    Refusal, PROFILE_VERSION,
+};
+
+const P: &str = "org.paiml.project";
+/// Placeholder root for stored media (SIMBAKE-001 §3.2).
+pub const ROOT_PREFIX: &str = "file:///__ROOT__/";
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\n', "&#10;")
+        .replace('\r', "&#13;")
+        .replace('\t', "&#9;")
+}
+
+/// Writes the FCPXML carrier for `p`.
+///
+/// # Errors
+/// Returns the [`Refusal`] from [`BaseProject::validate`].
+pub fn write(p: &BaseProject) -> Result<String, Refusal> {
+    p.validate()?;
+    let mut kv: Vec<(String, String)> = Vec::new();
+    let mut put = |k: String, v: String| kv.push((k, v));
+    put(format!("{P}.profile_version"), PROFILE_VERSION.into());
+    put(format!("{P}.kind"), p.kind.as_str().into());
+    put(format!("{P}.id"), p.id.clone());
+    put(format!("{P}.fps"), format!("{}/{}", p.fps.num, p.fps.den));
+    put(format!("{P}.frames"), p.frames.to_string());
+    let (mode, sha) = match &p.captions {
+        Captions::None => ("none", None),
+        Captions::Cited { sha256 } => ("cited", Some(sha256)),
+        Captions::Inline { sha256 } => ("inline", Some(sha256)),
+    };
+    put(format!("{P}.captions"), mode.into());
+    if let Some(sha) = sha {
+        put(format!("{P}.captions.sha256"), sha.clone());
+    }
+    put(format!("{P}.asset.count"), p.assets.len().to_string());
+    for (i, a) in p.assets.iter().enumerate() {
+        put(format!("{P}.asset.{i}.sha256"), a.sha256.clone());
+        put(format!("{P}.asset.{i}.bytes"), a.bytes.to_string());
+        put(format!("{P}.asset.{i}.root_id"), a.root_id.clone());
+        put(format!("{P}.asset.{i}.rel_path"), a.rel_path.clone());
+    }
+    put(format!("{P}.lane.count"), p.lanes.len().to_string());
+    for (n, lane) in p.lanes.iter().enumerate() {
+        let kind = match lane.kind {
+            LaneKind::Video => "video",
+            LaneKind::Audio => "audio",
+        };
+        put(format!("{P}.lane.{n}.type"), kind.into());
+        put(format!("{P}.lane.{n}.role"), lane.role.clone());
+        put(
+            format!("{P}.lane.{n}.clip.count"),
+            lane.clips.len().to_string(),
+        );
+        for (m, c) in lane.clips.iter().enumerate() {
+            let k = format!("{P}.lane.{n}.clip.{m}");
+            put(format!("{k}.asset"), c.asset_sha256.clone());
+            put(format!("{k}.offset"), c.offset_frames.to_string());
+            put(format!("{k}.in"), c.in_frames.to_string());
+            put(format!("{k}.duration"), c.duration_frames.to_string());
+            put(
+                format!("{k}.audio_enabled"),
+                u8::from(c.audio_enabled).to_string(),
+            );
+            put(format!("{k}.fade_in"), c.fade_in_frames.to_string());
+            put(format!("{k}.fade_out"), c.fade_out_frames.to_string());
+            put(format!("{k}.volume.count"), c.volume_kf.len().to_string());
+            for (j, (frame, db)) in c.volume_kf.iter().enumerate() {
+                put(format!("{k}.volume.{j}.frame"), frame.to_string());
+                put(format!("{k}.volume.{j}.db"), db.to_string());
+            }
+        }
+    }
+    put(format!("{P}.marker.count"), p.markers.len().to_string());
+    for (i, mk) in p.markers.iter().enumerate() {
+        put(format!("{P}.marker.{i}.frame"), mk.frame.to_string());
+        put(format!("{P}.marker.{i}.name"), mk.name.clone());
+        put(format!("{P}.marker.{i}.note"), mk.note.clone());
+    }
+
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    out.push_str("<fcpxml version=\"1.13\">\n  <resources>\n");
+    out.push_str(&format!(
+        "    <format id=\"r1\" frameDuration=\"{}/{}s\"/>\n",
+        p.fps.den, p.fps.num
+    ));
+    for (i, a) in p.assets.iter().enumerate() {
+        out.push_str(&format!(
+            "    <asset id=\"a{i}\"><media-rep kind=\"original-media\" src=\"{}\"/></asset>\n",
+            esc(&media_src(a))
+        ));
+    }
+    out.push_str("  </resources>\n  <library>\n");
+    out.push_str(&format!(
+        "    <event name=\"{}\">\n      <project name=\"{}\">\n",
+        esc(&p.id),
+        esc(&p.id)
+    ));
+    out.push_str(&format!(
+        "        <sequence format=\"r1\" duration=\"{}/{}s\">\n          <metadata>\n",
+        p.frames * u64::from(p.fps.den),
+        p.fps.num
+    ));
+    for (k, v) in &kv {
+        out.push_str(&format!(
+            "            <md key=\"{}\" value=\"{}\"/>\n",
+            esc(k),
+            esc(v)
+        ));
+    }
+    out.push_str("          </metadata>\n        </sequence>\n      </project>\n    </event>\n  </library>\n</fcpxml>\n");
+    Ok(out)
+}
+
+fn media_src(a: &Asset) -> String {
+    format!("{ROOT_PREFIX}{}/{}", a.root_id, a.rel_path)
+}
+
+/// Keys not yet consumed by the reader. Whatever is left at the end is refused.
+struct Keys(BTreeMap<String, String>);
+
+impl Keys {
+    fn take(&mut self, key: &str) -> Result<String, Refusal> {
+        self.0.remove(key).ok_or_else(|| Refusal {
+            rule: "R12",
+            detail: format!("missing key {key}"),
+        })
+    }
+
+    fn num<T: std::str::FromStr>(&mut self, key: &str) -> Result<T, Refusal> {
+        let text = self.take(key)?;
+        text.parse::<T>().map_err(|_| Refusal {
+            rule: "R12",
+            detail: format!("{key} is not a number: {text}"),
+        })
+    }
+
+    fn flag(&mut self, key: &str) -> Result<bool, Refusal> {
+        match self.take(key)?.as_str() {
+            "0" => Ok(false),
+            "1" => Ok(true),
+            other => refuse("R12", format!("{key} must be 0 or 1, got {other}")),
+        }
+    }
+}
+
+/// Reads and validates a base layer written by [`write`] (or hand-edited within the vocabulary).
+///
+/// # Errors
+/// Returns a [`Refusal`] for malformed XML, an unknown or missing key, a media
+/// reference outside the root placeholder (F-16), or any model rule (F-19, R14).
+pub fn read(xml: &str) -> Result<BaseProject, Refusal> {
+    let doc = roxmltree::Document::parse(xml).map_err(|e| Refusal {
+        rule: "R12",
+        detail: format!("not well-formed XML: {e}"),
+    })?;
+    let mut k = Keys(collect_md(&doc)?);
+    let (kind, id, fps, frames) = read_header(&mut k)?;
+    let captions = read_captions(&mut k)?;
+    let assets = read_assets(&mut k, &doc)?;
+    let lanes = read_lanes(&mut k)?;
+    let markers = read_markers(&mut k)?;
+
+    if let Some(extra) = k.0.keys().next() {
+        return refuse("R7", format!("key outside the closed vocabulary: {extra}"));
+    }
+
+    let project = BaseProject {
+        kind,
+        id,
+        fps,
+        frames,
+        assets,
+        lanes,
+        markers,
+        captions,
+    };
+    project.validate()?;
+    Ok(project)
+}
+
+fn collect_md(doc: &roxmltree::Document<'_>) -> Result<BTreeMap<String, String>, Refusal> {
+    let mut map = BTreeMap::new();
+    for md in doc.descendants().filter(|n| n.has_tag_name("md")) {
+        let key = md.attribute("key").unwrap_or_default().to_string();
+        let value = md.attribute("value").unwrap_or_default().to_string();
+        if map.insert(key.clone(), value).is_some() {
+            return refuse("R12", format!("duplicate key {key}"));
+        }
+    }
+    Ok(map)
+}
+
+fn read_fps(text: &str) -> Result<Rational, Refusal> {
+    let bad = || Refusal {
+        rule: "R6",
+        detail: format!("bad fps {text}"),
+    };
+    let (num, den) = text.split_once('/').ok_or_else(|| Refusal {
+        rule: "R6",
+        detail: format!("fps {text} is not num/den"),
+    })?;
+    Ok(Rational {
+        num: num.parse().map_err(|_| bad())?,
+        den: den.parse().map_err(|_| bad())?,
+    })
+}
+
+fn read_header(k: &mut Keys) -> Result<(ProjectKind, String, Rational, u64), Refusal> {
+    let profile = k.take(&format!("{P}.profile_version"))?;
+    if profile != PROFILE_VERSION {
+        return refuse("R13", format!("profile_version {profile} is not readable"));
+    }
+    let kind = match k.take(&format!("{P}.kind"))?.as_str() {
+        "media" => ProjectKind::Media,
+        "sim" => ProjectKind::Sim,
+        other => return refuse("R12", format!("unknown kind {other}")),
+    };
+    let id = k.take(&format!("{P}.id"))?;
+    let fps = read_fps(&k.take(&format!("{P}.fps"))?)?;
+    let frames: u64 = k.num(&format!("{P}.frames"))?;
+    Ok((kind, id, fps, frames))
+}
+
+fn read_captions(k: &mut Keys) -> Result<Captions, Refusal> {
+    let mode = k.take(&format!("{P}.captions"))?;
+    match mode.as_str() {
+        "none" => Ok(Captions::None),
+        "cited" => Ok(Captions::Cited {
+            sha256: k.take(&format!("{P}.captions.sha256"))?,
+        }),
+        "inline" => Ok(Captions::Inline {
+            sha256: k.take(&format!("{P}.captions.sha256"))?,
+        }),
+        other => refuse("R12", format!("unknown captions mode {other}")),
+    }
+}
+
+fn read_assets(k: &mut Keys, doc: &roxmltree::Document<'_>) -> Result<Vec<Asset>, Refusal> {
+    let count: usize = k.num(&format!("{P}.asset.count"))?;
+    let mut assets = Vec::new();
+    for i in 0..count {
+        let asset = Asset {
+            sha256: k.take(&format!("{P}.asset.{i}.sha256"))?,
+            bytes: k.num(&format!("{P}.asset.{i}.bytes"))?,
+            root_id: k.take(&format!("{P}.asset.{i}.root_id"))?,
+            rel_path: k.take(&format!("{P}.asset.{i}.rel_path"))?,
+        };
+        let expected = media_src(&asset);
+        let src = doc
+            .descendants()
+            .find(|n| n.has_tag_name("asset") && n.attribute("id") == Some(&*format!("a{i}")))
+            .and_then(|a| a.children().find(|c| c.has_tag_name("media-rep")))
+            .and_then(|m| m.attribute("src"));
+        if src != Some(expected.as_str()) {
+            return refuse("F-16", format!("media-rep of asset {i} is not {expected}"));
+        }
+        assets.push(asset);
+    }
+    Ok(assets)
+}
+
+fn read_lanes(k: &mut Keys) -> Result<Vec<Lane>, Refusal> {
+    let count: usize = k.num(&format!("{P}.lane.count"))?;
+    let mut lanes = Vec::new();
+    for n in 0..count {
+        lanes.push(read_lane(k, n)?);
+    }
+    Ok(lanes)
+}
+
+fn read_lane(k: &mut Keys, n: usize) -> Result<Lane, Refusal> {
+    let kind = match k.take(&format!("{P}.lane.{n}.type"))?.as_str() {
+        "video" => LaneKind::Video,
+        "audio" => LaneKind::Audio,
+        other => return refuse("R12", format!("unknown lane type {other}")),
+    };
+    let role = k.take(&format!("{P}.lane.{n}.role"))?;
+    let clip_count: usize = k.num(&format!("{P}.lane.{n}.clip.count"))?;
+    let mut clips = Vec::new();
+    for m in 0..clip_count {
+        clips.push(read_clip(k, n, m)?);
+    }
+    Ok(Lane { kind, role, clips })
+}
+
+fn read_clip(k: &mut Keys, n: usize, m: usize) -> Result<Clip, Refusal> {
+    let key = format!("{P}.lane.{n}.clip.{m}");
+    let asset_sha256 = k.take(&format!("{key}.asset"))?;
+    let offset_frames = k.num(&format!("{key}.offset"))?;
+    let in_frames = k.num(&format!("{key}.in"))?;
+    let duration_frames = k.num(&format!("{key}.duration"))?;
+    let audio_enabled = k.flag(&format!("{key}.audio_enabled"))?;
+    let fade_in_frames = k.num(&format!("{key}.fade_in"))?;
+    let fade_out_frames = k.num(&format!("{key}.fade_out"))?;
+    let volume_kf = read_volume(k, &key)?;
+    Ok(Clip {
+        asset_sha256,
+        offset_frames,
+        in_frames,
+        duration_frames,
+        audio_enabled,
+        volume_kf,
+        fade_in_frames,
+        fade_out_frames,
+    })
+}
+
+fn read_volume(k: &mut Keys, key: &str) -> Result<Vec<(u64, f64)>, Refusal> {
+    let count: usize = k.num(&format!("{key}.volume.count"))?;
+    let mut volume_kf = Vec::new();
+    for j in 0..count {
+        let frame = k.num(&format!("{key}.volume.{j}.frame"))?;
+        let db: f64 = k.num(&format!("{key}.volume.{j}.db"))?;
+        volume_kf.push((frame, db));
+    }
+    Ok(volume_kf)
+}
+
+fn read_markers(k: &mut Keys) -> Result<Vec<Marker>, Refusal> {
+    let count: usize = k.num(&format!("{P}.marker.count"))?;
+    let mut markers = Vec::new();
+    for i in 0..count {
+        markers.push(Marker {
+            frame: k.num(&format!("{P}.marker.{i}.frame"))?,
+            name: k.take(&format!("{P}.marker.{i}.name"))?,
+            note: k.take(&format!("{P}.marker.{i}.note"))?,
+        });
+    }
+    Ok(markers)
+}

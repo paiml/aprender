@@ -1,0 +1,286 @@
+//! Base layer model (SIMBAKE-001 rev 6 §3) and the OPBD1 base digest (§8.2).
+//!
+//! Only the facts §8.2 hashes are modelled here. Provenance and location (asset
+//! `root_id`/`rel_path`, recipes, loudness, `fcpxml_version_reason`) are carried by
+//! the FCPXML writer but never enter the digest.
+
+use std::fmt;
+
+use crate::blob::sha256_hex;
+
+/// `profile_version` written by this crate (SIMBAKE-001 D39: `1-draft` until freeze).
+pub const PROFILE_VERSION: &str = "1-draft";
+
+/// A refusal, named by the falsifier or rule it enforces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// Rule or falsifier id, e.g. `F-19` or `R14`.
+    pub rule: &'static str,
+    /// What was refused.
+    pub detail: String,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.rule, self.detail)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+pub(crate) fn refuse<T>(rule: &'static str, detail: impl Into<String>) -> Result<T, Refusal> {
+    Err(Refusal {
+        rule,
+        detail: detail.into(),
+    })
+}
+
+/// Project kind (`org.paiml.project.kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectKind {
+    Media,
+    Sim,
+}
+
+impl ProjectKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Media => "media",
+            Self::Sim => "sim",
+        }
+    }
+}
+
+/// Frame rate as a rational `num/den` (SIMBAKE-001 rev 8: fps is a Rational).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rational {
+    pub num: u32,
+    pub den: u32,
+}
+
+/// One media asset: a sha256-identified blob at a root-relative location.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asset {
+    pub sha256: String,
+    pub bytes: u64,
+    pub root_id: String,
+    pub rel_path: String,
+}
+
+/// Lane type: 0 = video, 1 = audio in the digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaneKind {
+    Video,
+    Audio,
+}
+
+/// One clip on a lane. Times are in frames.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Clip {
+    /// sha256 (lowercase hex) of the referenced asset.
+    pub asset_sha256: String,
+    pub offset_frames: u64,
+    pub in_frames: u64,
+    pub duration_frames: u64,
+    pub audio_enabled: bool,
+    /// `(frame, dB)` volume keyframes, in written order.
+    pub volume_kf: Vec<(u64, f64)>,
+    pub fade_in_frames: u32,
+    pub fade_out_frames: u32,
+}
+
+/// One lane. `role` is empty for video lanes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lane {
+    pub kind: LaneKind,
+    pub role: String,
+    pub clips: Vec<Clip>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marker {
+    pub frame: u64,
+    pub name: String,
+    pub note: String,
+}
+
+/// Caption mode. S0R fixed `cited` (inline captions did not survive Resolve).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Captions {
+    None,
+    Cited { sha256: String },
+    Inline { sha256: String },
+}
+
+/// The base layer `org.paiml.project` of one project.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BaseProject {
+    pub kind: ProjectKind,
+    pub id: String,
+    pub fps: Rational,
+    pub frames: u64,
+    pub assets: Vec<Asset>,
+    pub lanes: Vec<Lane>,
+    pub markers: Vec<Marker>,
+    pub captions: Captions,
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl BaseProject {
+    /// Checks the rules the writer and the reader both enforce.
+    ///
+    /// # Errors
+    /// Returns a [`Refusal`] naming the rule that the project breaks.
+    pub fn validate(&self) -> Result<(), Refusal> {
+        self.check_header()?;
+        self.check_assets()?;
+        self.check_clips()
+    }
+
+    fn check_header(&self) -> Result<(), Refusal> {
+        if self.fps.num == 0 || self.fps.den == 0 {
+            return refuse("R6", "fps must be a positive rational");
+        }
+        if self.kind == ProjectKind::Sim && self.lanes.iter().any(|l| l.kind == LaneKind::Audio) {
+            return refuse("F-19", "a kind = sim project carries an audio lane (R14)");
+        }
+        Ok(())
+    }
+
+    fn check_assets(&self) -> Result<(), Refusal> {
+        for a in &self.assets {
+            if !is_sha256_hex(&a.sha256) {
+                return refuse(
+                    "R12",
+                    format!("asset sha256 is not 64 lowercase hex: {}", a.sha256),
+                );
+            }
+            if a.root_id.is_empty() || a.rel_path.is_empty() || a.rel_path.starts_with('/') {
+                return refuse("F-16", format!("asset {} is not root-relative", a.rel_path));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_clips(&self) -> Result<(), Refusal> {
+        for clip in self.lanes.iter().flat_map(|l| &l.clips) {
+            if !self.assets.iter().any(|a| a.sha256 == clip.asset_sha256) {
+                return refuse(
+                    "R12",
+                    format!("clip refers to unknown asset {}", clip.asset_sha256),
+                );
+            }
+            if clip.volume_kf.iter().any(|(_, db)| !db.is_finite()) {
+                return refuse("R-write", "volume keyframe is not finite");
+            }
+        }
+        Ok(())
+    }
+
+    /// OPBD1 base digest as lowercase hex (SIMBAKE-001 §8.2).
+    ///
+    /// The stream is built from the model alone, so two writers of the same
+    /// facts agree. `fps` is hashed as `u32le(num) u32le(den)`: rev 8 makes fps a
+    /// Rational but does not yet give its bytes, so this layout is a pending choice.
+    pub fn base_digest(&self) -> String {
+        sha256_hex(&self.digest_stream())
+    }
+
+    fn digest_stream(&self) -> Vec<u8> {
+        let mut s = Stream::default();
+        s.raw(b"OPBD1\0");
+        s.str(PROFILE_VERSION);
+        s.str(self.kind.as_str());
+        s.u32(self.fps.num);
+        s.u32(self.fps.den);
+        s.u64(self.frames);
+
+        let mut assets: Vec<&Asset> = self.assets.iter().collect();
+        assets.sort_by(|a, b| a.sha256.cmp(&b.sha256));
+        s.count(assets.len());
+        for a in assets {
+            s.str(&a.sha256);
+            s.u64(a.bytes);
+        }
+
+        // Video lanes first, then audio lanes; written order within each kind.
+        let mut lanes: Vec<&Lane> = self.lanes.iter().collect();
+        lanes.sort_by_key(|l| l.kind != LaneKind::Video);
+        s.count(lanes.len());
+        for lane in lanes {
+            s.u8(u8::from(lane.kind == LaneKind::Audio));
+            s.str(&lane.role);
+            s.count(lane.clips.len());
+            let mut clips: Vec<&Clip> = lane.clips.iter().collect();
+            clips.sort_by_key(|c| c.offset_frames);
+            for c in clips {
+                s.str(&c.asset_sha256);
+                s.u64(c.offset_frames);
+                s.u64(c.in_frames);
+                s.u64(c.duration_frames);
+                s.u8(u8::from(c.audio_enabled));
+                s.count(c.volume_kf.len());
+                for (frame, db) in &c.volume_kf {
+                    s.u64(*frame);
+                    s.raw(&db.to_le_bytes());
+                }
+                s.u32(c.fade_in_frames);
+                s.u32(c.fade_out_frames);
+            }
+        }
+
+        let mut markers: Vec<&Marker> = self.markers.iter().collect();
+        markers.sort_by(|a, b| (a.frame, &a.name).cmp(&(b.frame, &b.name)));
+        s.count(markers.len());
+        for m in markers {
+            s.u64(m.frame);
+            s.str(&m.name);
+            s.str(&m.note);
+        }
+
+        match &self.captions {
+            Captions::None => s.u8(0),
+            Captions::Cited { sha256 } => {
+                s.u8(1);
+                s.str(sha256);
+            }
+            Captions::Inline { sha256 } => {
+                s.u8(2);
+                s.str(sha256);
+            }
+        }
+        s.buf
+    }
+}
+
+#[derive(Default)]
+struct Stream {
+    buf: Vec<u8>,
+}
+
+impl Stream {
+    fn raw(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+    fn u8(&mut self, v: u8) {
+        self.buf.push(v);
+    }
+    fn u32(&mut self, v: u32) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u64(&mut self, v: u64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+    fn count(&mut self, n: usize) {
+        self.u32(u32::try_from(n).expect("digest count fits in u32"));
+    }
+    fn str(&mut self, s: &str) {
+        self.count(s.len());
+        self.raw(s.as_bytes());
+    }
+}
