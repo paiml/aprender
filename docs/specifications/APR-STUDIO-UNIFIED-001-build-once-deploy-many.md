@@ -6,6 +6,8 @@
 > 3. **Reviewer #3 — Rust/WASM Performance Architect** (zero-leak crate graph: `aprender-scene-ir` `no_std`+`alloc` `libm`-only leaf crate, `Copy` `ContractStatus { rule_id, residual }`, pre-baked `const` OKLab LUTs, per-kind feature-sliced WASM targets `<= 58,368 B` gz each, `texSubImage2D` / cached `ImageData`, safe baseline `wasm-opt`, WGSL compute RGBA->BT.709 limited-range `YUV420p` 3-slot `MAP_READ` ring cutting 4K PCIe readback `-62.5%` to `746.5 MB/s`).
 > 4. **Reviewer #4 — Former Pixar Render Farm Engineer** (USD/Hydra `ScenePacket` IR separating simulation from 3 `RenderDelegate` backends, `checkpoint()/restore()/state_hash()` with full `Pcg64` state, Two-Phase Farm `Prep -> stateless Chunk -> Assemble`, `ChunkKeyV2` BLAKE3 + `fsync`ed `ChunkStore`, analytical SDF derivatives + stateless `hash4(seed, frame_idx, x, y)`, ROI-masked `roi_ssim >= 0.97` + worst-tile `>= 0.90` + `moov < mdat` faststart probe).
 
+> **Rev 7 (docs only, 2026-12-12):** render delegates withdrawn from aprender (§2); tone map is Khronos PBR Neutral, not ACES (§3); no 4K HEVC master (§3); `AprScene::step` takes `frame_index`, a Rational `fps`, `seed` and an `EventTape`, not `dt_ns` (scene-ir v2). Changelog §5.
+
 ---
 
 ## 1. USD / Hydra Scene IR Architecture (`crates/aprender-scene-ir`)
@@ -18,7 +20,7 @@ pub trait AprScene {
     fn reset(&mut self, seed: u64);
     fn set_param_live(&mut self, param_id: u16, value: f64) -> Result<(), SceneError>;
     fn apply_keyframe(&mut self, kf: &Keyframe) -> Result<(), SceneError>;
-    fn step(&mut self, tick: SimTick, dt_ns: u64, input: &SceneInput) -> StepOutcome;
+    fn step(&mut self, frame_index: u64, fps: Rational, seed: u64, tape: &EventTape) -> StepOutcome;
     fn contract_status(&self) -> ContractStatus; // Ok | Falsified { rule_id: u16, residual: f64 }
     fn repair(&mut self) -> Result<(), u16>; // <= 8 passes, postcondition Ok
     fn checkpoint(&self) -> Result<SceneSnapshot, SceneError>;
@@ -37,27 +39,22 @@ PR 1 ships only the string-level `SafeAssetPath` check and the `SceneBudget` cap
 
 ---
 
-## 2. Three `RenderDelegate` Backends & Zero-Leak Crate Graph
+## 2. Zero-Leak Crate Graph (render backends withdrawn)
 
-Only item 1 (`aprender-scene-ir`) ships in PR 1. The three delegate backends below are planned for PR 2 onward and do not exist yet.
+Only item 1 (`aprender-scene-ir`) is in aprender. Rendering is the consumer's job; `aprender-scene-ir` is the only interface between the repos.
 
 1. **`aprender-scene-ir` (`TIERS[1]` publishable leaf, `libm` only):** `AprScene`, `ScenePacket` (flat `instances_3d`, `lights`, `instances_2d`, `path_batches`, `text_runs`, `hud_layer`), pre-baked `const` 256-entry OKLab LUTs (`Viridis`, `Cividis`, `RdBu`, `Okabe-Ito`), 12-step OKLCh chroma-bisection gamut mapper, `Keyframe`/`Easing`. Planned, not in PR 1: a `.simbin` binary decoder, and an optional native-only `compile` feature adding `serde-saphyr` to compile `.apr.yaml` + `contracts/visual-theme-v1.yaml` -> `.simbin`.
-2. **Backend 1 — `Wgpu4kPbrDelegate` (`aprender-render-wgpu`, `wgpu = "27"` + `Backends::PRIMARY`):**
-   - **Stage A (HDR 3D):** `Rgba32Float` linear light (four `f32` channels, 16 B/px, the format `MAX_FRAMEBUFFER_BYTES` is sized for; PBR metallic-roughness, distance fog, separable bloom, premultiplied `over_linear`).
-   - **Stage B (Tone Map):** ACES Filmic (Narkowicz/Hill) applied ONLY to Stage A.
-   - **Stage C (2D UI / Typography / LUTs):** Composited post-tone-map in linear space (exact `#f59e0b`/`#10b981`/`#ef4444`/`#38bdf8` & OKLab LUT fidelity) + deterministic spatial IGN dithering `f(x, y)` (1 LSB peak-to-peak, zero temporal seed).
-   - **Zero-Stall 4K Readback:** WGSL compute RGBA->BT.709 limited-range (`Y: 16..235`, `UV: 16..240`, `Range::MPEG`) `YUV420p` (`12.44 MB/frame` = `746.5 MB/s` @60fps, `-62.5%` vs RGBA) into a **3-slot async `MAP_READ` staging ring** -> `FileConsumer::encode_avframe()`.
-3. **Backend 2 — `SimdSwDelegate` (`aprender-render-sw`, zero `wgpu`):** Pre-allocated row-SIMD `Framebuffer` (`0` per-frame heap allocs) for 2D/UI/vector (`sim`/`term`/`map`/`gfx2d`) and deterministic headless CI.
-4. **Backend 3 — `WasmThinDelegate` (Per-Kind Feature-Sliced `<= 58,368 B` gz EACH):** Feature-gated per kind (`kind-sim`, `kind-term`, `kind-map`, `kind-gfx2d`, `kind-gfx3d`, `kind-game`), zero `wgpu`/`serde`/`ahash`/`core::fmt::float`, persistent WebGL2 `texSubImage2D` or cached `ImageData` (`<= 8.4 ms` p95 on SwiftShader, `< 15 ms` cold start), safe baseline `wasm-opt` (never `--all-features`; `WebAssembly.validate() == true`).
+2. **Withdrawn (rev 7), not built and not planned for aprender:** the `wgpu` 27 delegate (`Wgpu4kPbrDelegate`, `aprender-render-wgpu`), the row-SIMD delegate (`aprender-render-sw`), and the per-kind WASM delegate. Browser drawing is the consumer's WebGL2 package. The tone map is Khronos PBR Neutral (§3), not ACES.
 
 ---
 
 ## 3. Sovereign Visual Design System (`contracts/visual-theme-v1.yaml`) & Broadcast Mastering
 
-- **Color & Dithering:** Linear Rec.709 working space; SDR output (`bt709` primaries, `iec61966-2-1` or `bt709` TRC, `bt709` matrix, `color_range=tv`, legal black `Y=16`, explicit `sws_setColorspaceDetails` + all 4 VUI tags non-`unknown`); optional 4K HDR10 (`yuv420p10le`, `bt2020`, `smpte2084`, `203 nits` diffuse UI white).
+- **Color & Dithering:** Linear Rec.709 working space; SDR output (`bt709` primaries, `iec61966-2-1` or `bt709` TRC, `bt709` matrix, `color_range=tv`, legal black `Y=16`, explicit `sws_setColorspaceDetails` + all 4 VUI tags non-`unknown`).
+- **Tone map:** Khronos PBR Neutral. ACES (Narkowicz/Hill) is not used. There is no 4K HDR10 master and no 4K HEVC master (rev 7).
 - **4:2:0 Chroma-Safe Typography:** `>= 2.0 px` @1080p / `>= 3.0 px` @4K colored strokes; `>= 22px` body / `>= 18px` mono @1080p (`>= 44px / 36px` @4K); `yuv444p` intermediate + Lanczos-3 / Mitchell (`B=1/3, C=1/3`) downsampling.
 - **16:9 Broadcast Safe Zones:** Action-Safe `93%` (`[68,38]..[1852,1042]` @1080p), Title-Safe `90%` (`[96,54]..[1824,1026]` @1080p; `[192,108]..[3648,2052]` @4K), Bottom Player Reserve `12%` (`y <= 950` @1080p / `<= 1900` @4K).
-- **Encoding Ladder:** 1080p60 `libx264 High@L4.2 crf=16 maxrate=16M bf=2`; **4K60 Master `libx265 Main10@L5.1 yuv420p10le crf=16 maxrate=45M aq-mode=3 no-sao=1`** (+ `libx264 High@L5.2` fallback); AAC-LC 48 kHz Stereo `192 kbps`; in-muxer `movflags=+faststart`, to be verified (`moov_offset < mdat_offset`) by `verify_faststart` in PR 3 (`paiml/rmedia`); this PR ships no muxer or encoder.
+- **Encoding Ladder:** 1080p60 `libx264 High@L4.2 crf=16 maxrate=16M bf=2`; no 4K HEVC master (rev 7); AAC-LC 48 kHz Stereo `192 kbps`; in-muxer `movflags=+faststart`, to be verified (`moov_offset < mdat_offset`) by `verify_faststart` in PR 3 (`paiml/rmedia`); this PR ships no muxer or encoder.
 - **Two-Phase Deterministic Farm (`rmedia`):**
   - **Phase A (`Prep`):** Sequential `AprScene` sim (`0..N`) -> zstd `ScenePacket` chunks (`150` frames) + boundary `SceneSnapshot`s + `state_hash`.
   - **Phase B (`Chunk`):** Stateless parallel render across workers with `ChunkKeyV2` (BLAKE3) + `fsync`ed `ChunkStore`.
@@ -68,5 +65,16 @@ Only item 1 (`aprender-scene-ir`) ships in PR 1. The three delegate backends bel
 ## 4. Phased Implementation Plan (Under `/goal`)
 
 - **PR 1 (`paiml/aprender`):** Commit canonical `docs/specifications/APR-STUDIO-UNIFIED-001-build-once-deploy-many.md`, `contracts/visual-theme-v1.yaml` (`pv validate`), and `crates/aprender-scene-ir` (`no_std`+`alloc`, `libm`-only leaf crate: `AprScene`, `ScenePacket`, `SafeAssetPath`, `Copy` `ContractStatus`, `Keyframe`/`CueAnchor`, pre-baked OKLab LUTs, 12-step OKLCh bisection, `ScenePacketRef::validate`).
-- **PR 2 (`paiml/aprender`):** Implement `crates/aprender-render-sw` (zero-alloc row-SIMD `Framebuffer` + spatial IGN dithering + ROI-SSIM QA) + `apr render` CLI driver.
+- **PR 2 (withdrawn, rev 7):** `crates/aprender-render-sw` and the `apr render` driver are not built. Numbering is kept so later references stay valid.
 - **PR 3 (`paiml/rmedia`):** Add `ContentMode::AprScene` (`kind: apr_scene`) + BT.709 VUI / `Y=16` / `movflags=+faststart` / `verify_faststart` + `board-receipt-v2` (`map|gfx2d|gfx3d|apr_scene` + mastering telemetry) + 1080p/4K MP4 end-to-end proof.
+
+---
+
+## 5. Changelog
+
+### Rev 7 (2026-12-12, docs only)
+- **Render backends withdrawn from aprender (§2, §4 PR 2):** `aprender-render-sw`, the `wgpu` 27 delegate and the per-kind WASM delegate are not built and not planned here. Browser drawing is the consumer's WebGL2 package. Only `aprender-scene-ir` remains in aprender.
+- **Tone map (§3):** Khronos PBR Neutral. ACES is not used. The ACES stage is removed with the delegate.
+- **No 4K HEVC master (§3):** the `libx265 Main10` 4K60 master, its `libx264` fallback and the 4K HDR10 option are removed. The 1080p60 ladder and the 4K safe-zone and typography figures stay.
+- **Clock (§1):** `AprScene::step` takes `frame_index: u64`, `fps: Rational`, `seed: u64` and `&EventTape`, replacing `tick` and `dt_ns`. Matches the scene-ir v2 contract.
+- **Unchanged:** the safety caps, the `libm`-only rule, the two-phase farm and PR 1 and PR 3 scope.
