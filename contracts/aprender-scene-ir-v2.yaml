@@ -1,0 +1,238 @@
+# ──────────────────────────────────────────────
+# aprender-scene-ir-v2: the one interface between the simulation (aprender) and the renderers (rmedia).
+# Seven rows (CONTENT-SIM rev 8 section 4.2), plus EventTape and scene_ir_version. Step 2b of the 0.77 blocker
+# list, master ticket aprender#8467.
+#
+# STATUS: this is the target shape. Nothing in it is implemented on main yet. Every falsifier below names a red
+# test that is PLANNED and not written. A planned falsifier names no test function, so the test-binding guard
+# (scripts/check_contract_test_binding.sh) has nothing to resolve and cannot go red on it. When a test lands,
+# its falsifier gains a `test:` field in the same PR. The "Today on main" notes were measured on origin/main
+# 806fca785 and are gaps to close, not passes.
+# ──────────────────────────────────────────────
+metadata:
+  version: "1.0.0"
+  created: "2026-12-12"
+  author: PAIML Engineering
+  kind: pattern
+  description: >
+    The packet contract between aprender's simulation core and any renderer. The simulation steps on a rational
+    frame clock with an event tape and emits one packet per frame. A renderer reads the packet and fails closed on
+    a schema version it does not know. Camera-relative f32 geometry, a text box per run, and resolvable asset ids
+    are part of the packet. The crate carries no unsafe code and uses libm only.
+  references:
+    - "aprender#8467 (master ticket, step 2b)"
+    - "contracts/sim3d-receipt-v1.yaml (the closed-shape pattern this file follows)"
+
+name: aprender-scene-ir-v2
+version: "2.0.0"
+scope: >
+  The aprender-scene-ir crate: the AprScene trait, the frame clock, the EventTape type, the packet header and its
+  validator, and the crate-level safety and determinism attributes. Out of scope: renderers, the CPU oracle,
+  encoding, and vetting manifests. Those belong to the renderer side and are not checked here.
+status: active
+
+equations:
+  clock:
+    formula: "AprScene::step(frame_index, fps, seed, tape) advances the scene one frame with no nanosecond clock"
+    domain: "frame_index: u64; fps: Rational (num, den, both > 0); seed: u64; tape: &EventTape"
+    codomain: "one ScenePacket per frame, or a refusal"
+    invariants:
+      - "no step signature takes dt_ns; 1/60 s is not a whole number of ns"
+      - "frame time is frame_index * den / num, exact in rationals"
+    preconditions:
+      - "fps.num > 0 and fps.den > 0"
+    postconditions:
+      - "the same (frame_index, fps, seed, tape) gives the same packet"
+    lean_theorem: none — L4 not declared
+
+  tone_map:
+    formula: "stage B tone map = PBR Neutral (Khronos, toe 0.04, start 0.76)"
+    domain: "linear HDR RGB from stage A"
+    codomain: "tone-mapped linear RGB"
+    invariants:
+      - "aces_narkowicz is not applied in the stage-B composite"
+    preconditions:
+      - "input channels finite and non-negative"
+    postconditions:
+      - "output equals the rmedia-raster PBR Neutral reference within the shared tolerance"
+    lean_theorem: none — L4 not declared
+
+  header_fields:
+    formula: "PacketHeader carries sim_sha, scene_sha, seed, fps beside frame_index, pts_90k, state_hash"
+    domain: "one PacketHeader"
+    codomain: "accepted, or refused naming the missing field"
+    invariants:
+      - "all four new fields are present and typed; none defaults silently"
+    preconditions:
+      - "the header passed validate"
+    postconditions:
+      - "sim_sha and scene_sha are 32-byte digests; seed and fps are exact"
+    lean_theorem: none — L4 not declared
+
+  camera_relative:
+    formula: "geometry in a packet is camera-relative f32: f64 subtract of the camera, then f32 cast"
+    domain: "world-space f64 positions and the camera eye"
+    codomain: "f32 camera-relative positions in the packet"
+    invariants:
+      - "no coordinate above 2^16 enters a ScenePacket"
+      - "the subtraction happens inside aprender, before the packet is written"
+    preconditions:
+      - "world positions finite"
+    postconditions:
+      - "every packet coordinate has magnitude at most 65536"
+    lean_theorem: none — L4 not declared
+
+  text_manifest:
+    formula: "every TextRun has a glyph box in the packet TextManifest"
+    domain: "one TextRun"
+    codomain: "accepted with a box, or refused"
+    invariants:
+      - "a box per run; no run without one"
+    preconditions:
+      - "the run's text is valid UTF-8"
+    postconditions:
+      - "the box bounds the run's rendered text at its size_px"
+    lean_theorem: none — L4 not declared
+
+  asset_table:
+    formula: "mesh_id and material_id resolve through the packet asset table to .glb digests"
+    domain: "one Instance3d and the asset table"
+    codomain: "resolved digests, or a refusal naming the unresolved id"
+    invariants:
+      - "an id absent from the table is refused"
+    preconditions:
+      - "the asset table is part of the packet"
+    postconditions:
+      - "every resolved id maps to exactly one .glb digest"
+    lean_theorem: none — L4 not declared
+
+  safety_determinism:
+    formula: "the crate is #![forbid(unsafe_code)], libm only, and its state_hash stream is equal on x86_64, aarch64 and wasm32"
+    domain: "the crate source and its state_hash stream on each target"
+    codomain: "compiles and matches, or is refused"
+    invariants:
+      - "forbid, not deny: an allow override must not compile"
+      - "no mul_add and no SIMD intrinsic in the crate"
+    preconditions:
+      - "the target is one of x86_64, aarch64, wasm32"
+    postconditions:
+      - "the state_hash stream is byte-equal across the three targets for one (scene, seed, tape)"
+    lean_theorem: none — L4 not declared
+
+  event_tape:
+    formula: "EventTape is a frame-indexed, deterministic list of inputs; no inputs means an empty tape"
+    domain: "frame_index: u64 and the recorded inputs (parameter changes, pointer impulses, scenario switches)"
+    codomain: "the input applied at that frame"
+    invariants:
+      - "replayed headless with the same tape, the same frames come out"
+      - "a changed input changes scene_sha and the state_hash stream"
+    preconditions:
+      - "frame indices strictly increasing"
+    postconditions:
+      - "scene_sha is the SHA-256 of the canonical scene recipe plus the tape (inputs only)"
+    lean_theorem: none — L4 not declared
+
+  scene_ir_version:
+    formula: "the packet carries scene_ir_version (semver plus schema hash); the consumer fails closed on an unknown value"
+    domain: "one packet header"
+    codomain: "accepted for a known version, or refused with zero frames"
+    invariants:
+      - "the schema hash, not the crate version, is the compatibility key"
+      - "any schema change moves the hash"
+    preconditions:
+      - "the version field is present"
+    postconditions:
+      - "a consumer with an unknown version produces zero frames"
+    lean_theorem: none — L4 not declared
+
+proof_obligations:
+  - id: SCENE-IR-V2-PO-001
+    type: invariant
+    property: "the step signature is frame_index, fps, seed, tape with no nanosecond clock"
+  - id: SCENE-IR-V2-PO-002
+    type: invariant
+    property: "the stage-B tone map is PBR Neutral"
+  - id: SCENE-IR-V2-PO-003
+    type: invariant
+    property: "the packet header carries sim_sha, scene_sha, seed and fps"
+  - id: SCENE-IR-V2-PO-004
+    type: invariant
+    property: "packet geometry is camera-relative f32 with magnitude at most 65536"
+  - id: SCENE-IR-V2-PO-005
+    type: invariant
+    property: "every TextRun has a glyph box in the TextManifest"
+  - id: SCENE-IR-V2-PO-006
+    type: invariant
+    property: "every mesh_id and material_id resolves to a .glb digest"
+  - id: SCENE-IR-V2-PO-007
+    type: invariant
+    property: "the crate is forbid(unsafe_code), libm only, with a byte-equal state_hash stream across three targets"
+  - id: SCENE-IR-V2-PO-008
+    type: invariant
+    property: "EventTape replays deterministically, and a one-frame input move changes scene_sha and the state_hash stream"
+  - id: SCENE-IR-V2-PO-009
+    type: invariant
+    property: "an unknown scene_ir_version is refused with zero frames"
+
+falsification_tests:
+  - id: FALSIFY-SCENE-IR-V2-001
+    status: planned
+    rule: "Row 1, clock. PLANNED RED TEST (not written): an AprScene implementation whose step takes dt_ns: u64 must fail the v2 trait check. Today on main: AprScene::step(tick: SimTick, dt_ns: u64, input: &SceneInput) in scene.rs. Also F-X2: a packet with a dt_ns clock makes scene_comply write zero frames."
+    prediction: "the v2 step is step(frame_index: u64, fps: Rational, seed: u64, tape: &EventTape); a dt_ns step signature is refused, and a dt_ns packet writes zero frames"
+    if_fails: "a scene steps on nanoseconds, so 1/60 s is not a whole number of ns, the frame count drifts, and the packet carries no fps"
+
+  - id: FALSIFY-SCENE-IR-V2-002
+    status: planned
+    rule: "Row 2, tone map. PLANNED RED TEST (not written): a stage-B composite that applies aces_narkowicz must fail the PBR Neutral check. Today on main: aces_narkowicz is public and applied in apply_aces_stage_b (raster.rs); PBR Neutral is absent from scene-ir."
+    prediction: "stage B equals PBR Neutral; an ACES output does not match the PBR Neutral reference"
+    if_fails: "a packet is tone-mapped differently from the renderer oracle and #d97757 drifts"
+
+  - id: FALSIFY-SCENE-IR-V2-003
+    status: planned
+    rule: "Row 3, header fields. PLANNED RED TEST (not written): a PacketHeader missing any of sim_sha, scene_sha, seed or fps must fail ScenePacketRef::validate. Today on main: PacketHeader has frame_index, pts_90k, width, height, kind and state_hash only (packet.rs)."
+    prediction: "each packet carries all four fields; a header without one of them is refused naming the field"
+    if_fails: "vetting cannot key a clip to its simulation, and the scene tuple cannot be rebuilt from the packet"
+
+  - id: FALSIFY-SCENE-IR-V2-004
+    status: planned
+    rule: "Row 4, camera-relative geometry. PLANNED RED TEST (not written): a packet with a camera eye or instance transform beyond 65536 in world-space f32 must be refused by validate. Today on main: CameraRig.eye, target and up, and Instance3d.transform, are world-space f32 with no subtract step (packet.rs)."
+    prediction: "the subtraction runs in f64 before the f32 cast; a coordinate above 2^16 in a packet is refused"
+    if_fails: "large world coordinates lose precision before the subtract, and web and video frames drift apart"
+
+  - id: FALSIFY-SCENE-IR-V2-005
+    status: planned
+    rule: "Row 5, TextManifest. PLANNED RED TEST (not written): a TextRun with no glyph box must fail validation. Today on main: TextRun has x, y, size_px, color, monospace, text_offset and text_len, and no box (packet.rs)."
+    prediction: "a run without a box is refused naming the run index"
+    if_fails: "the text-only test cannot see where text sits, so a text-only beat passes the animation check"
+
+  - id: FALSIFY-SCENE-IR-V2-006
+    status: planned
+    rule: "Row 6, asset table. PLANNED RED TEST (not written): an Instance3d whose mesh_id or material_id has no digest in the asset table must fail resolution. Today on main: mesh_id and material_id are bare u32 indices with no digest table (packet.rs)."
+    prediction: "an unresolved id is refused; every resolved id maps to one .glb digest"
+    if_fails: "a renderer loads a mesh it cannot identify, so one packet draws different meshes on two consumers"
+
+  - id: FALSIFY-SCENE-IR-V2-007
+    status: planned
+    rule: "Row 7, safety and determinism. PLANNED RED TEST (not written): an #[allow(unsafe_code)] override on a module with an unsafe block must fail to compile once the crate carries forbid. Today on main: lib.rs line 10 is #![deny(unsafe_code)], and deny can be overridden by an allow. F-X1: one float in a headless packet moved by one ulp against the live packet must change state_hash."
+    prediction: "with forbid, no override compiles; the state_hash stream is byte-equal on x86_64, aarch64 and wasm32; a one-ulp move is detected"
+    if_fails: "an intrinsic or fused multiply-add changes bits on one architecture, and the cross-architecture digest drifts unseen"
+
+  - id: FALSIFY-SCENE-IR-V2-008
+    status: planned
+    rule: "EventTape. PLANNED RED TEST (not written): a web tape replayed headless with one input moved by one frame must change scene_sha and the state_hash stream. Today on main: no EventTape type is exported from aprender-scene-ir (lib.rs pub-use list)."
+    prediction: "the same tape replayed headless gives the same frames; a one-frame input move changes both scene_sha and the state_hash stream"
+    if_fails: "a recorded web session cannot be reproduced headless, and the vetted tuple does not identify the inputs"
+
+  - id: FALSIFY-SCENE-IR-V2-009
+    status: planned
+    rule: "scene_ir_version. PLANNED RED TEST (not written): a packet stamped with an unknown scene_ir_version must be refused with zero frames by a consumer. Today on main: PacketHeader has no version field. F-X5."
+    prediction: "a known version is accepted; an unknown version gives zero frames; a schema change moves the schema hash"
+    if_fails: "a renderer built against one schema draws another without an error"
+
+qa_gate:
+  id: F-SCENE-IR-V2-001
+  name: aprender-scene-ir-v2 Contract
+  description: "Packet contract between the aprender simulation core and renderers; planned falsifiers, none bound yet"
+  checks:
+    - validation
+    - falsification
