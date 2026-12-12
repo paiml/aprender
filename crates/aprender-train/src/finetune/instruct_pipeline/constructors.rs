@@ -7,7 +7,15 @@ use provable_contracts_macros::{ensures, requires};
 
 impl InstructPipeline {
     /// Create a new pipeline with random weights.
-    pub fn new(model_config: &TransformerConfig, instruct_config: InstructConfig) -> Self {
+    ///
+    /// # Errors
+    /// Refuses `lora_target_modules` other than the default q and v (see
+    /// `LoraModule::check_supported`).
+    pub fn new(
+        model_config: &TransformerConfig,
+        instruct_config: InstructConfig,
+    ) -> crate::Result<Self> {
+        LoraModule::check_supported(&instruct_config.lora_target_modules)?;
         let model = Transformer::new(model_config);
         let mut lora_layers = Self::build_lora_layers(&model, model_config, &instruct_config);
 
@@ -70,7 +78,7 @@ impl InstructPipeline {
             }
         }
 
-        pipeline
+        Ok(pipeline)
     }
 
     /// Create pipeline from pretrained model weights.
@@ -84,6 +92,7 @@ impl InstructPipeline {
         model_config: &TransformerConfig,
         instruct_config: InstructConfig,
     ) -> crate::Result<Self> {
+        LoraModule::check_supported(&instruct_config.lora_target_modules)?;
         let model = Transformer::from_safetensors(model_dir, model_config)?;
         let mut lora_layers = Self::build_lora_layers(&model, model_config, &instruct_config);
 
@@ -172,6 +181,7 @@ impl InstructPipeline {
         model_config: &TransformerConfig,
         instruct_config: InstructConfig,
     ) -> crate::Result<Self> {
+        LoraModule::check_supported(&instruct_config.lora_target_modules)?;
         let model = Transformer::from_apr(apr_path, model_config)?;
         let mut lora_layers = Self::build_lora_layers(&model, model_config, &instruct_config);
 
@@ -318,9 +328,11 @@ impl InstructPipeline {
         HfTokenizer::from_vocab_merges(&vocab, &merges).ok()
     }
 
-    /// Build LoRA layers for Q and V projections (same pattern as ClassifyPipeline).
-    /// Build LoRA layers for Q and V projections of each transformer layer.
-    pub fn build_lora_layers(
+    /// Build one LoRA adapter per selected projection of each transformer layer.
+    ///
+    /// `config.lora_target_modules` picks the projections (default q and v). They are
+    /// emitted per layer in the fixed order q, k, v, o, gate, up, down.
+    pub(crate) fn build_lora_layers(
         model: &Transformer,
         model_config: &TransformerConfig,
         config: &InstructConfig,
@@ -330,44 +342,32 @@ impl InstructPipeline {
             return Vec::new();
         }
 
-        let hidden = model_config.hidden_size;
-        let head_dim =
-            model_config.head_dim_override.unwrap_or(hidden / model_config.num_attention_heads);
-
         let mut lora_layers = Vec::new();
-
         for layer in &model.layers {
-            let attn = &layer.self_attn;
-
-            // Q projection LoRA
-            let q_dim = model_config.num_attention_heads * head_dim;
-            let q_weight = Tensor::from_vec(
-                attn.w_q.data().as_slice().expect("contiguous w_q").to_vec(),
-                false,
-            );
-            lora_layers.push(LoRALayer::new(
-                q_weight,
-                q_dim,
-                hidden,
-                config.lora_rank,
-                config.lora_alpha,
-            ));
-
-            // V projection LoRA
-            let v_dim = model_config.num_kv_heads * head_dim;
-            let v_weight = Tensor::from_vec(
-                attn.w_v.data().as_slice().expect("contiguous w_v").to_vec(),
-                false,
-            );
-            lora_layers.push(LoRALayer::new(
-                v_weight,
-                v_dim,
-                hidden,
-                config.lora_rank,
-                config.lora_alpha,
-            ));
+            for module in
+                LoraModule::ALL.into_iter().filter(|m| config.lora_target_modules.contains(m))
+            {
+                let (d_out, d_in) = module.dims(model_config);
+                let attn = &layer.self_attn;
+                let weight = match module {
+                    LoraModule::QProj => &attn.w_q,
+                    LoraModule::KProj => &attn.w_k,
+                    LoraModule::VProj => &attn.w_v,
+                    LoraModule::OProj => &attn.w_o,
+                    LoraModule::GateProj => &layer.ffn.w_gate,
+                    LoraModule::UpProj => &layer.ffn.w_up,
+                    LoraModule::DownProj => &layer.ffn.w_down,
+                };
+                let base = Tensor::from_vec(
+                    weight.data().as_slice().expect("contiguous projection weight").to_vec(),
+                    false,
+                );
+                lora_layers.push(
+                    LoRALayer::new(base, d_out, d_in, config.lora_rank, config.lora_alpha)
+                        .with_target(module),
+                );
+            }
         }
-
         lora_layers
     }
 
