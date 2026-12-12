@@ -4,7 +4,7 @@
 
 ## Overview
 
-`aprender-scene-ir` is a leaf crate with `libm` as its only runtime dependency and `#![deny(unsafe_code)]`. It separates deterministic simulation (`AprScene`) from rendering through an immutable `ScenePacketRef` IR built in a reusable `ScenePacketArena` (buffers keep their capacity across frames, so a frame that fits the reserved capacity appends without allocating). No renderer ships in this crate; `SimdSwRaster` is a scalar reference used for QA.
+`aprender-scene-ir` is a leaf crate with `libm` as its only runtime dependency and `#![forbid(unsafe_code)]`. It separates deterministic simulation (`AprScene`) from rendering through an immutable `ScenePacketRef` IR built in a reusable `ScenePacketArena` (buffers keep their capacity across frames, so a frame that fits the reserved capacity appends without allocating). No renderer ships in this crate; `SimdSwRaster` is a scalar reference used for QA.
 
 ### Core Modules
 - `scene`: `AprScene` trait, `SceneKind`, `SimTick`, `SceneInput`, `StepOutcome`, `Copy` `ContractStatus`, `SceneSnapshot`, `Keyframe`.

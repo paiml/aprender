@@ -8,7 +8,6 @@ metadata:
     - "docs/specifications/APR-STUDIO-UNIFIED-001-build-once-deploy-many.md"
     - "crates/aprender-scene-ir"
     - "ITU-R BT.709-6 — Parameter values for the HDTV standards for production and international programme exchange"
-    - "ITU-R BT.2100-2 — Image parameter values for high dynamic range television"
     - "Jimenez (2014) — Next Generation Post Processing in Call of Duty: Advanced Warfare (Interleaved Gradient Noise)"
     - "Khronos (2024) — PBR Neutral Tone Mapper"
     - "Ottosson (2020) — A perceptual color space for image processing (OKLab / OKLCh)"
@@ -49,12 +48,6 @@ broadcast_mastering:
     legal_black_y: 16
     legal_white_y: 235
     legal_chroma_range: [16, 240]
-  hdr10_optional:
-    pixel_format: "yuv420p10le"
-    color_primaries: "bt2020"
-    color_trc: "smpte2084"
-    colorspace: "bt2020nc"
-    diffuse_ui_white_nits: 203
   chroma_420_floors:
     stroke_px_1080p_min: 2.0
     stroke_px_4k_min: 3.0
@@ -92,13 +85,11 @@ broadcast_mastering:
       audio: "aac-lc 48kHz stereo 192kbps"
       movflags: "+faststart"
     master_4k60:
-      codec: "libx265"
-      profile_level: "Main10@L5.1"
-      pixel_format: "yuv420p10le"
+      codec: "libx264"
+      profile_level: "High@L5.2"
+      pixel_format: "yuv420p"
       crf: 16
       maxrate: "45M"
-      x265_params: "aq-mode=3:no-sao=1"
-      fallback_codec: "libx264 High@L5.2"
       audio: "aac-lc 48kHz stereo 192kbps"
       movflags: "+faststart"
 
