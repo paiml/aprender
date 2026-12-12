@@ -144,7 +144,7 @@ run_offline() {
 # ===========================================================================
 
 self_test_ref_regex() {
-    head2 "positive control 1/5:\$ref classification case table"
+    head2 "positive control 1/8:\$ref classification case table"
     local tmp rc=0 got want line
     mk_tmp "" tmp || return 0
 
@@ -188,7 +188,7 @@ self_test_ref_regex() {
 }
 
 self_test_corrupt_schema() {
-    head2 "positive control 2/5:an edited schema must fail the manifest"
+    head2 "positive control 2/8:an edited schema must fail the manifest"
     local tmp rc=0
     mk_tmp -d tmp || return 0
     mkdir -p "$tmp/schemas"
@@ -196,7 +196,7 @@ self_test_corrupt_schema() {
     cp "$MANIFEST" "$tmp/schemas/"
     printf '\n' >> "$tmp/schemas/$(basename "$INTOTO_SCHEMA")"
     local crc=0
-    ( cd "$tmp" && sha256sum -c schemas/MANIFEST.sha256 >/dev/null 2>&1 ) || crc=$?
+    ( cd "$tmp" && sha256sum --strict -c schemas/MANIFEST.sha256 >/dev/null 2>&1 ) || crc=$?
     if [ "$crc" -eq 0 ]; then
         bad "sha256sum -c accepted a schema with one byte appended - the integrity check is theater"
         rc=1
@@ -208,7 +208,7 @@ self_test_corrupt_schema() {
 }
 
 self_test_empty_manifest() {
-    head2 "positive control 3/5:a manifest that lists nothing must not pass"
+    head2 "positive control 3/8:a manifest that lists nothing must not pass"
     local tmp rc=0 n
     mk_tmp "" tmp || return 0
     : > "$tmp"
@@ -224,7 +224,7 @@ self_test_empty_manifest() {
 }
 
 self_test_validator_rejects() {
-    head2 "positive control 4/5:the validator must reject a malformed document"
+    head2 "positive control 4/8:the validator must reject a malformed document"
     local tmp rc=0 vrc=0
     mk_tmp -d tmp || return 0
     # Structurally plausible, semantically wrong: legacy statement type, empty
@@ -252,7 +252,7 @@ BAD
 #   stray directory     -> keyset_present has no type filter, so a directory counts
 #   one byte in a listed fixture -> the sha256sum line of check_keyset_fixtures
 self_test_keyset_rules() {
-    head2 "positive control 5/5: keyset presence rule (file, symlink, directory, upper-case .JSON) and hash rule"
+    head2 "positive control 5/8: keyset presence rule (file, symlink, directory, upper-case .JSON) and hash rule"
     local tmp rc=0 kdir first
     mk_tmp -d tmp || return 0
     kdir="$tmp/$KEYSET_DIR"
@@ -322,6 +322,86 @@ self_test_keyset_rules() {
     return "$rc"
 }
 
+# Strict-format rule. Control 5 tampers only the FIRST entry, so a malformed line
+# on a later entry was never exercised. Here the LAST listed line is rewritten
+# in the tab form and in the single-space form, and its file is tampered. Each
+# form must fail --strict on its own, with no other rule involved.
+self_test_strict_format() {
+    head2 "positive control 6/8: a tampered keyset file behind a tab or single-space line on a NON-FIRST entry must fail --strict"
+    local root rc=0 last form n=0
+    mk_tmp -d root || return 0
+    last="$(awk 'NF {print $2}' "$KEYSET_MANIFEST" | tail -n 1)"
+
+    keyset_fixture_copy "$root/clean" ''
+    if ! ( cd "$root/clean" && strict_verify "$KEYSET_MANIFEST" >/dev/null 2>&1 ); then
+        bad "clean keyset copy is not green under --strict - the malformed-line controls would measure nothing"
+        rc=1
+    fi
+    for form in '%s\t%s\n' '%s %s\n'; do
+        n=$((n + 1))
+        keyset_fixture_copy "$root/form$n" "$form"
+        printf ' ' >> "$root/form$n/$last"
+        if ( cd "$root/form$n" && strict_verify "$KEYSET_MANIFEST" >/dev/null 2>&1 ); then
+            bad "tampered $last behind a non-first line (form $n) passed sha256sum --strict"
+            rc=1
+        else
+            note "OK - tampered non-first entry behind a line in form $n turns --strict RED"
+        fi
+    done
+    rm -rf "${root:?}"
+    return "$rc"
+}
+
+# Listed-but-unverified rule. --strict skips a '#' line silently and exits 0, so
+# a commented-out entry whose file was tampered passes strict_verify. Only the
+# verified-paths rule can catch it, so this control asserts both halves.
+self_test_skipped_line() {
+    head2 "positive control 7/8: a commented-out, tampered NON-FIRST keyset entry must fail the verified-paths rule"
+    local root rc=0 last
+    mk_tmp -d root || return 0
+    last="$(awk 'NF {print $2}' "$KEYSET_MANIFEST" | tail -n 1)"
+    keyset_fixture_copy "$root" '#%s  %s\n'
+    printf ' ' >> "$root/$last"
+    if ! ( cd "$root" && strict_verify "$KEYSET_MANIFEST" >/dev/null 2>&1 ); then
+        bad "the commented-out line made sha256sum --strict fail, so this control does not isolate the verified-paths rule"
+        rc=1
+    fi
+    if ( cd "$root" && check_listed_verified "$KEYSET_MANIFEST" >/dev/null 2>&1 ); then
+        bad "a commented-out, tampered keyset entry ($last) passed the verified-paths rule"
+        rc=1
+    else
+        note "OK - a commented-out, tampered non-first entry turns the verified-paths rule RED"
+    fi
+    rm -rf "${root:?}"
+    return "$rc"
+}
+
+# Floor rule. A one-entry manifest that verifies and matches its directory is
+# green on every rule except the floor, so the control requires the floor
+# message itself, not just a red exit.
+self_test_keyset_floor() {
+    head2 "positive control 8/8: a one-entry keyset manifest must fail the floor (-lt 2 clause)"
+    local root rc=0 out crc=0
+    local -a lines
+    mk_tmp -d root || return 0
+    mkdir -p "$root/$KEYSET_DIR"
+    mapfile -t lines < <(awk 'NF' "$KEYSET_MANIFEST")
+    cp "${lines[0]##*[[:space:]]}" "$root/$KEYSET_DIR/"
+    printf '%s\n' "${lines[0]}" > "$root/$KEYSET_MANIFEST"
+    out="$(cd "$root" && check_keyset_fixtures 2>&1)" || crc=$?
+    if [ "$crc" -eq 0 ]; then
+        bad "a one-entry keyset manifest passed check_keyset_fixtures (the floor clause has no positive control)"
+        rc=1
+    else
+        case "$out" in
+            *"manifest lists 1 keyset fixture"*) note "OK - a one-entry keyset manifest turns the floor RED" ;;
+            *) bad "a one-entry keyset manifest went RED, but not on the floor clause"; rc=1 ;;
+        esac
+    fi
+    rm -rf "${root:?}"
+    return "$rc"
+}
+
 positive_controls() {
     local rc=0
     self_test_ref_regex        || rc=1
@@ -329,6 +409,9 @@ positive_controls() {
     self_test_empty_manifest   || rc=1
     self_test_validator_rejects || rc=1
     self_test_keyset_rules     || rc=1
+    self_test_strict_format    || rc=1
+    self_test_skipped_line     || rc=1
+    self_test_keyset_floor     || rc=1
     return "$rc"
 }
 
@@ -350,10 +433,7 @@ check_validator_present() {
 
 check_manifest_integrity() {
     head2 "integrity: schemas/MANIFEST.sha256"
-    local out rc=0
-    out="$(sha256sum -c "$MANIFEST" 2>&1)" || rc=$?
-    printf '%s\n' "$out" | sed 's/^/  /'
-    if [ "$rc" -ne 0 ]; then
+    if ! verify_manifest "$MANIFEST"; then
         bad "a vendored schema no longer matches its recorded SHA-256"
         return 1
     fi
@@ -440,12 +520,72 @@ keyset_disagree() {
     return 0
 }
 
+# The hash rule, shared by the real checks and by the controls that prove it.
+# Two sub-rules, each with its own control, because each has a gap the other
+# does not close:
+#   strict_verify          sha256sum --strict. Without --strict, GNU sha256sum
+#                          prints "improperly formatted", skips that line and
+#                          still exits 0.
+#   check_listed_verified  every path the manifest lists is reported "<path>: OK".
+#                          --strict skips a '#' line silently and exits 0, so a
+#                          commented-out entry is caught only here.
+strict_verify() {
+    local out rc=0
+    out="$(sha256sum --strict -c "$1" 2>&1)" || rc=1
+    printf '%s\n' "$out" | sed 's/^/  /'
+    return "$rc"
+}
+
+check_listed_verified() {
+    local manifest="$1" listed verified
+    listed="$(keyset_listed "$manifest")"
+    verified="$({ sha256sum --strict -c "$manifest" 2>/dev/null || true; } | sed -n 's/: OK$//p' | sort)"
+    if [ -z "$listed" ] || [ "$listed" != "$verified" ]; then
+        bad "$manifest: a listed file was not verified OK (the paths sha256sum verified differ from the paths listed):"
+        diff <(printf '%s\n' "$listed") <(printf '%s\n' "$verified") | sed 's/^/    /' || true
+        return 1
+    fi
+    return 0
+}
+
+verify_manifest() {
+    local rc=0
+    if ! strict_verify "$1"; then
+        bad "$1: sha256sum --strict did not verify every line (output above)"
+        rc=1
+    fi
+    check_listed_verified "$1" || rc=1
+    return "$rc"
+}
+
+# keyset_fixture_copy <root> <printf format for the LAST manifest line, or empty>
+# Builds <root>/tests/fixtures/schemas/ from the real keyset files and manifest.
+# The last line is rewritten with the format ('%s\t%s\n' is the tab form,
+# '#%s  %s\n' is commented out); empty keeps it verbatim.
+keyset_fixture_copy() {
+    local root="$1" fmt="$2" i name n
+    local -a lines
+    mkdir -p "$root/$KEYSET_DIR"
+    mapfile -t lines < <(awk 'NF' "$KEYSET_MANIFEST")
+    n=${#lines[@]}
+    : > "$root/$KEYSET_MANIFEST"
+    for i in "${!lines[@]}"; do
+        name="${lines[$i]##*[[:space:]]}"
+        cp "$name" "$root/$KEYSET_DIR/"
+        if [ "$i" -eq $((n - 1)) ] && [ -n "$fmt" ]; then
+            printf "$fmt" "${lines[$i]%%[[:space:]]*}" "$name" >> "$root/$KEYSET_MANIFEST"
+        else
+            printf '%s\n' "${lines[$i]}" >> "$root/$KEYSET_MANIFEST"
+        fi
+    done
+}
+
 # Keyset fixtures: the same two rules as schemas/, for the files under
 # tests/fixtures/schemas/ that the #7484 route tests read. Every file is listed,
 # every listed hash still matches, and two is the floor (anything less is vacuous).
 check_keyset_fixtures() {
     head2 "keyset fixtures: $KEYSET_MANIFEST"
-    local listed n_listed out rc=0
+    local listed n_listed rc=0
     listed="$(keyset_listed "$KEYSET_MANIFEST")"
     n_listed="$(printf '%s\n' "$listed" | grep -c . || true)"
 
@@ -457,8 +597,7 @@ check_keyset_fixtures() {
         bad "keyset manifest and $KEYSET_DIR/ disagree (diff above)"
         rc=1
     fi
-    out="$(sha256sum -c "$KEYSET_MANIFEST" 2>&1)" || rc=1
-    printf '%s\n' "$out" | sed 's/^/  /'
+    verify_manifest "$KEYSET_MANIFEST" || rc=1
     if [ "$rc" -ne 0 ]; then
         bad "a vendored keyset fixture no longer matches its recorded SHA-256 (or is unlisted)"
         return 1
@@ -519,7 +658,7 @@ main() {
         --self-test)
             printf 'check_vendored_schemas.sh --self-test (positive controls only)\n'
             if ! command -v check-jsonschema >/dev/null 2>&1; then
-                printf '\nENV: check-jsonschema is not on PATH; control 4/4 cannot run.\n'
+                printf '\nENV: check-jsonschema is not on PATH; control 4/8 cannot run.\n'
                 printf '     uv tool install %s\n' "'check-jsonschema==0.38.0'"
                 exit "$RC_ENV"
             fi
