@@ -137,7 +137,19 @@ pub(crate) fn is_sha256_hex(s: &str) -> bool {
 /// in it (F-16). It applies to every stored string except `root_id` and `rel_path`,
 /// which get structural checks instead. The table in `free_text_word_rule_table` pins
 /// the cases: `and/or`, `24/1` and `café/x` pass, `x)/home/x` and `path:/home/x` do not.
+///
+/// A URL parser drops tab, CR and LF, so `fi<TAB>le:` is `file:` once resolved. The
+/// value is judged as written and with those removed: removing them can also join a
+/// word onto a slash that started a path.
 pub(crate) fn has_absolute_ref(s: &str) -> bool {
+    let joined: String = s
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
+        .collect();
+    has_path_ref(s) || has_path_ref(&joined)
+}
+
+fn has_path_ref(s: &str) -> bool {
     has_drive_or_file_ref(s) || has_rooted_ref(s)
 }
 
@@ -255,12 +267,12 @@ fn check_text(field: &str, s: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// `..` and its percent-encoded spellings: a component that climbs out of the root.
+/// A component that climbs out of the root: only dots and spaces, with two dots or
+/// more. Win32 drops trailing spaces and dots, so `.. ` is `..` there. `%2e` is read as
+/// a dot.
 fn is_parent_component(c: &str) -> bool {
-    matches!(
-        c.to_ascii_lowercase().as_str(),
-        ".." | "%2e%2e" | "%2e." | ".%2e"
-    )
+    let c = c.to_ascii_lowercase().replace("%2e", ".");
+    c.chars().all(|ch| ch == '.' || ch == ' ') && c.matches('.').count() >= 2
 }
 
 /// `%` is refused outright: an encoded separator (`%2F`, `%5C`) decodes to a path

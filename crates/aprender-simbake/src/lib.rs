@@ -523,7 +523,16 @@ mod fixture_tests {
             ("file:/home/x", true),
             ("C:/x", true),
             ("a \\\\server\\share", true),
+            // a URL parser drops tab, CR and LF
+            ("see /\thome/noah/.ssh/id_rsa", true),
+            ("see /\n/home/x", true),
+            ("fi\tle://etc/passwd", true),
+            ("fi\r\nle:/home/x", true),
+            ("C:\t/x", true),
+            ("x\n/home/x", true),
             // passes
+            ("line one\nline two", false),
+            ("and/\nor", false),
             ("and/or", false),
             ("a / b", false),
             ("a /", false),
@@ -558,6 +567,11 @@ mod fixture_tests {
             "a/../b",
             "..",
             "a\\b",
+            // Win32 drops trailing spaces and dots from a component
+            ".. /.. /x",
+            "a/.. ",
+            "...",
+            ". ./x",
         ] {
             let mut p = media_fixture();
             p.assets[0].rel_path = rel.into();
@@ -567,7 +581,7 @@ mod fixture_tests {
                 "rel_path {rel:?}"
             );
         }
-        for root in ["C:x", "file:x", "..", "r/0"] {
+        for root in ["C:x", "file:x", "..", "r/0", ".. ", ".. ."] {
             let mut p = media_fixture();
             p.assets[0].root_id = root.into();
             assert_eq!(
