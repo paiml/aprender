@@ -286,7 +286,7 @@ u32le(entity_count); entities sorted by id (UTF-8 byte order):
 ```
 **Excluded:** `sim.crate`, `sim_sha`, `sim.model`, `seed`, `params_sha256`, `tape_sha256`, `lanes`, `lane_overflow`, `aprender_simbake_version`, `scene_ir_version`, `bake_host`, every `.sha256` key, and the entire portable tier. So two hosts agree exactly when the simulated numbers agree (§9.4), and a second writer of the same scene matches.
 
-This digest is `bake_digest` (renamed in rev 7; the `OPSD1` prefix is unchanged). It hashes outputs only. The input hash is `scene_sha`, which the scene-ir v2 packet is to carry; it is not this digest. No packet on main carries `scene_sha` yet, and `state_hash` (a post-step output digest) is not a substitute.
+This digest is `bake_digest` (renamed in rev 7; the `OPSD1` prefix is unchanged). It hashes outputs only. It is not `scene_sha`, the input hash planned for the scene-ir v2 packet: a bake builds no packet and records no `scene_sha`. No packet on main carries `scene_sha` yet, and `state_hash` (a state digest) is not a substitute.
 
 ## 9. interactive.paiml.com (D17, D22, D25)
 
