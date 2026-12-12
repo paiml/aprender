@@ -681,7 +681,10 @@ fn import_warnings_pass_plus_skip_does_not_claim_nothing_ran() {
 #[test]
 fn import_warnings_pass_only_does_not_claim_nothing_ran() {
     let lines = format_import_warnings(&import_report(vec![aprender::format::CheckStatus::Pass]));
-    assert!(!lines.iter().any(|l| l.contains(NOTHING_RAN)), "{lines:?}");
+    assert!(
+        lines.is_empty(),
+        "a Pass-only report must emit no warning lines: {lines:?}"
+    );
 }
 
 #[test]

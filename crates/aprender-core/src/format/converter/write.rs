@@ -49,7 +49,10 @@ pub(crate) fn resolve_f32_tied_embeddings(
 pub(crate) fn resolve_f32_tied_embeddings_with_raw<'a>(
     tensors: &'a BTreeMap<String, (Vec<f32>, Vec<usize>)>,
     f16_raw: &BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>,
-) -> (std::borrow::Cow<'a, BTreeMap<String, (Vec<f32>, Vec<usize>)>>, bool) {
+) -> (
+    std::borrow::Cow<'a, BTreeMap<String, (Vec<f32>, Vec<usize>)>>,
+    bool,
+) {
     // #8542: a raw F16/BF16 lm_head is judged on its bytes; its f32 entry is an empty
     // placeholder and must not read as "zero".
     let raw_lm_head = f16_raw.get("lm_head.weight");
@@ -61,14 +64,16 @@ pub(crate) fn resolve_f32_tied_embeddings_with_raw<'a>(
             let zero_units = raw.chunks_exact(2).filter(|c| *c == [0, 0]).count();
             raw.is_empty() || zero_units * 1000 >= (raw.len() / 2) * 999
         }
-        None => has_lm_head
-            && tensors
-                .get("lm_head.weight")
-                .map(|(data, _)| {
-                    let zero_count = data.iter().filter(|&&x| x == 0.0).count();
-                    data.is_empty() || zero_count * 1000 >= data.len() * 999
-                })
-                .unwrap_or(false),
+        None => {
+            has_lm_head
+                && tensors
+                    .get("lm_head.weight")
+                    .map(|(data, _)| {
+                        let zero_count = data.iter().filter(|&&x| x == 0.0).count();
+                        data.is_empty() || zero_count * 1000 >= data.len() * 999
+                    })
+                    .unwrap_or(false)
+        }
     };
 
     let needs_synthesis = !has_lm_head || lm_head_is_zero;

@@ -197,8 +197,12 @@ impl InstructPipeline {
                     String::new()
                 };
                 eprintln!(
-                    "[tokenizer] Loaded embedded BPE tokenizer from APR metadata (vocab_size={}{extra})",
+                    concat!(
+                        "[tokenizer] Loaded embedded BPE tokenizer from APR metadata ",
+                        "(vocab_size={}{})"
+                    ),
                     tok.vocab_size(),
+                    extra,
                 );
                 Some(tok)
             } else {

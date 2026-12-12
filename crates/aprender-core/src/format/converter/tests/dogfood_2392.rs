@@ -173,10 +173,16 @@ mod finding_1_tokenizer_survives_every_scheme {
             "#2392 finding 1: the APR must declare an architecture — without it the loader \
              refuses with 'C-01: APR model missing architecture metadata'",
         );
-        assert_ne!(arch, "unknown", "an 'unknown' architecture is not a declaration");
+        assert_ne!(
+            arch, "unknown",
+            "an 'unknown' architecture is not a declaration"
+        );
         // These tensors are `model.layers.N.self_attn.*` with no attention bias
         // and no QK norm — the inference helper calls that llama.
-        assert_eq!(arch, "llama", "architecture must be inferred from the tensor names");
+        assert_eq!(
+            arch, "llama",
+            "architecture must be inferred from the tensor names"
+        );
     }
 
     /// Guard the honest negative: when there genuinely is no tokenizer to
@@ -407,8 +413,16 @@ mod finding_6_local_path_gets_a_local_remedy {
             "#2392 finding 6: the Pacha `<hash>.config.json` layout must be recognised — the \
              tokenizer loader in the same binary already does",
         );
-        assert_eq!(cfg.num_heads, Some(4), "num_heads must come from config.json");
-        assert_eq!(cfg.num_kv_heads, Some(2), "num_kv_heads must come from config.json");
+        assert_eq!(
+            cfg.num_heads,
+            Some(4),
+            "num_heads must come from config.json"
+        );
+        assert_eq!(
+            cfg.num_kv_heads,
+            Some(2),
+            "num_kv_heads must come from config.json"
+        );
         assert_eq!(cfg.hidden_size, Some(8));
         assert_eq!(cfg.architecture.as_deref(), Some("qwen2"));
     }
@@ -454,7 +468,10 @@ mod finding_6_local_path_gets_a_local_remedy {
             msg.contains("huggingface.co/models"),
             "a genuine Hub 404 must keep its Hub remedy. Got: {msg}"
         );
-        assert!(msg.contains("404"), "the status belongs in the message: {msg}");
+        assert!(
+            msg.contains("404"),
+            "the status belongs in the message: {msg}"
+        );
     }
 }
 
@@ -511,8 +528,12 @@ mod finding_2_export_original_size_is_a_file_size {
             skip_completeness_check: true,
             ..Default::default()
         };
-        let r_f32 = apr_export(f32_src.as_path(), dir.join("a.safetensors").as_path(), opts())
-            .expect("export f32 source");
+        let r_f32 = apr_export(
+            f32_src.as_path(),
+            dir.join("a.safetensors").as_path(),
+            opts(),
+        )
+        .expect("export f32 source");
         let r_fp16 = apr_export(
             fp16_src.as_path(),
             dir.join("b.safetensors").as_path(),
@@ -542,20 +563,41 @@ mod finding_2_export_original_size_is_a_file_size {
 fn bf16_passthrough_import_passes_all_checks_8542() {
     use safetensors::{tensor::TensorView, Dtype};
     let dir = tempfile::tempdir().expect("tempdir");
-    let cfg = r#"{"model_type":"qwen2","hidden_size":4,"num_hidden_layers":0,"num_attention_heads":1,"num_key_value_heads":1,"vocab_size":8}"#;
+    let cfg = concat!(
+        r#"{"model_type":"qwen2","hidden_size":4,"num_hidden_layers":0,"#,
+        r#""num_attention_heads":1,"num_key_value_heads":1,"vocab_size":8}"#,
+    );
     std::fs::write(dir.path().join("config.json"), cfg).unwrap();
     let embed = 0x3F00u16.to_le_bytes().repeat(8 * 4);
     let import_pair = |tag: &str, norm: &[u8]| {
         let st = dir.path().join(format!("{tag}.safetensors"));
         let views = vec![
-            ("model.embed_tokens.weight", TensorView::new(Dtype::BF16, vec![8, 4], &embed).unwrap()),
-            ("model.norm.weight", TensorView::new(Dtype::BF16, vec![4], norm).unwrap()),
+            (
+                "model.embed_tokens.weight",
+                TensorView::new(Dtype::BF16, vec![8, 4], &embed).unwrap(),
+            ),
+            (
+                "model.norm.weight",
+                TensorView::new(Dtype::BF16, vec![4], norm).unwrap(),
+            ),
         ];
         std::fs::write(&st, safetensors::serialize(views, &None).unwrap()).unwrap();
-        apr_import(st.to_str().unwrap(), dir.path().join(format!("{tag}.apr")), ImportOptions { architecture: Architecture::Qwen2, ..Default::default() }).expect("import")
+        apr_import(
+            st.to_str().unwrap(),
+            dir.path().join(format!("{tag}.apr")),
+            ImportOptions {
+                architecture: Architecture::Qwen2,
+                ..Default::default()
+            },
+        )
+        .expect("import")
     };
     let ok = import_pair("ok", &0x3F80u16.to_le_bytes().repeat(4));
-    assert!(ok.is_valid(), "healthy BF16 must pass: {:?}", ok.failed_checks());
+    assert!(
+        ok.is_valid(),
+        "healthy BF16 must pass: {:?}",
+        ok.failed_checks()
+    );
     assert!(ok.passed(95));
     let bad = import_pair("bad", &[0u8; 8]);
     assert_eq!(bad.grade(), "F", "all-zero BF16 tensor must fail Check 31");
@@ -569,27 +611,45 @@ fn bf16_tied_lm_head_payload_matches_shape_8542() {
     use apr_format::v2::AprV2Reader;
     use safetensors::{tensor::TensorView, Dtype};
     let dir = tempfile::tempdir().expect("tempdir");
-    let cfg = r#"{"model_type":"qwen2","hidden_size":4,"num_hidden_layers":0,"num_attention_heads":1,"num_key_value_heads":1,"vocab_size":8}"#;
+    let cfg = concat!(
+        r#"{"model_type":"qwen2","hidden_size":4,"num_hidden_layers":0,"#,
+        r#""num_attention_heads":1,"num_key_value_heads":1,"vocab_size":8}"#,
+    );
     std::fs::write(dir.path().join("config.json"), cfg).unwrap();
     let embed = 0x3F00u16.to_le_bytes().repeat(8 * 4);
     let norm = 0x3F80u16.to_le_bytes().repeat(4);
     let st = dir.path().join("tied.safetensors");
     let views = vec![
-        ("model.embed_tokens.weight", TensorView::new(Dtype::BF16, vec![8, 4], &embed).unwrap()),
-        ("model.norm.weight", TensorView::new(Dtype::BF16, vec![4], &norm).unwrap()),
+        (
+            "model.embed_tokens.weight",
+            TensorView::new(Dtype::BF16, vec![8, 4], &embed).unwrap(),
+        ),
+        (
+            "model.norm.weight",
+            TensorView::new(Dtype::BF16, vec![4], &norm).unwrap(),
+        ),
     ];
     std::fs::write(&st, safetensors::serialize(views, &None).unwrap()).unwrap();
     let out = dir.path().join("tied.apr");
     apr_import(
         st.to_str().unwrap(),
         out.clone(),
-        ImportOptions { architecture: Architecture::Qwen2, ..Default::default() },
+        ImportOptions {
+            architecture: Architecture::Qwen2,
+            ..Default::default()
+        },
     )
     .expect("import");
     let bytes = std::fs::read(&out).unwrap();
     let reader = AprV2Reader::from_bytes(&bytes).expect("APR reader");
-    let lm = reader.get_tensor("lm_head.weight").expect("tied lm_head must be written");
-    assert_eq!(lm.shape, vec![8, 4], "lm_head shape must follow embed_tokens");
+    let lm = reader
+        .get_tensor("lm_head.weight")
+        .expect("tied lm_head must be written");
+    assert_eq!(
+        lm.shape,
+        vec![8, 4],
+        "lm_head shape must follow embed_tokens"
+    );
     assert_eq!(
         lm.size,
         embed.len() as u64,
@@ -606,31 +666,61 @@ fn bf16_untied_lm_head_keeps_its_own_payload_8542() {
     use apr_format::v2::AprV2Reader;
     use safetensors::{tensor::TensorView, Dtype};
     let dir = tempfile::tempdir().expect("tempdir");
-    let cfg = r#"{"model_type":"qwen2","hidden_size":4,"num_hidden_layers":0,"num_attention_heads":1,"num_key_value_heads":1,"vocab_size":8}"#;
+    let cfg = concat!(
+        r#"{"model_type":"qwen2","hidden_size":4,"num_hidden_layers":0,"#,
+        r#""num_attention_heads":1,"num_key_value_heads":1,"vocab_size":8}"#,
+    );
     std::fs::write(dir.path().join("config.json"), cfg).unwrap();
     let embed = 0x3F00u16.to_le_bytes().repeat(8 * 4);
     let head = 0x4000u16.to_le_bytes().repeat(8 * 4);
     let norm = 0x3F80u16.to_le_bytes().repeat(4);
     let st = dir.path().join("untied.safetensors");
     let views = vec![
-        ("model.embed_tokens.weight", TensorView::new(Dtype::BF16, vec![8, 4], &embed).unwrap()),
-        ("lm_head.weight", TensorView::new(Dtype::BF16, vec![8, 4], &head).unwrap()),
-        ("model.norm.weight", TensorView::new(Dtype::BF16, vec![4], &norm).unwrap()),
+        (
+            "model.embed_tokens.weight",
+            TensorView::new(Dtype::BF16, vec![8, 4], &embed).unwrap(),
+        ),
+        (
+            "lm_head.weight",
+            TensorView::new(Dtype::BF16, vec![8, 4], &head).unwrap(),
+        ),
+        (
+            "model.norm.weight",
+            TensorView::new(Dtype::BF16, vec![4], &norm).unwrap(),
+        ),
     ];
     std::fs::write(&st, safetensors::serialize(views, &None).unwrap()).unwrap();
     let out = dir.path().join("untied.apr");
     apr_import(
         st.to_str().unwrap(),
         out.clone(),
-        ImportOptions { architecture: Architecture::Qwen2, ..Default::default() },
+        ImportOptions {
+            architecture: Architecture::Qwen2,
+            ..Default::default()
+        },
     )
     .expect("import");
     let bytes = std::fs::read(&out).unwrap();
     let reader = AprV2Reader::from_bytes(&bytes).expect("APR reader");
-    let lm = reader.get_tensor("lm_head.weight").expect("untied lm_head must be written");
+    let lm = reader
+        .get_tensor("lm_head.weight")
+        .expect("untied lm_head must be written");
     assert_eq!(lm.shape, vec![8, 4]);
-    let data = reader.get_tensor_data("lm_head.weight").expect("lm_head payload");
-    assert_eq!(data.len(), 2 * 8 * 4, "payload must be 2 * product(shape) bytes");
-    assert!(data.iter().any(|&b| b != 0), "untied lm_head payload must be non-zero");
-    assert_eq!(data, head.as_slice(), "untied lm_head must keep its own bytes, not the embedding");
+    let data = reader
+        .get_tensor_data("lm_head.weight")
+        .expect("lm_head payload");
+    assert_eq!(
+        data.len(),
+        2 * 8 * 4,
+        "payload must be 2 * product(shape) bytes"
+    );
+    assert!(
+        data.iter().any(|&b| b != 0),
+        "untied lm_head payload must be non-zero"
+    );
+    assert_eq!(
+        data,
+        head.as_slice(),
+        "untied lm_head must keep its own bytes, not the embedding"
+    );
 }
