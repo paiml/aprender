@@ -126,7 +126,16 @@ impl crate::session::ArchForward for Qwen3MoeForward<'_> {
             .max(positions);
         match &mut self.cache {
             // Grown in place: what it holds stays held.
-            Some(cache) => cache.grow_to(capacity),
+            Some(cache) => {
+                if !cache.grow_to(capacity) {
+                    return Err(crate::error::RealizarError::UnsupportedOperation {
+                        operation: "moe_kv_reserve".to_string(),
+                        reason: format!(
+                            "the host refused the KV reservation for {capacity} positions"
+                        ),
+                    });
+                }
+            },
             None => {
                 self.cache = Some(OwnedQuantizedKVCache::from_config(
                     self.model.config(),

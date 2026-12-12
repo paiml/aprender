@@ -241,18 +241,24 @@ impl OwnedQuantizedKVCache {
     /// position it holds (#4268: a session's next turn grows the cache without
     /// prefilling the conversation again). Never shrinks.
     #[allow(clippy::used_underscore_binding)] // `_hidden_dim` holds the kv_dim
-    pub fn grow_to(&mut self, max_seq_len: usize) {
+    ///
+    /// Returns `true` when every row's reservation was held. It returns `false` when the
+    /// size overflows or the allocator refuses a row. The positions still grow on append,
+    /// so no data is lost, but the caller is told the reservation did not hold.
+    pub fn grow_to(&mut self, max_seq_len: usize) -> bool {
         if max_seq_len <= self.max_seq_len {
-            return;
+            return true;
         }
-        // Checked, and fallible: a refused reservation leaves the row to grow lazily.
-        let extra = (max_seq_len - self.max_seq_len)
-            .checked_mul(self._hidden_dim)
-            .unwrap_or(0);
+        let Some(extra) = (max_seq_len - self.max_seq_len).checked_mul(self._hidden_dim) else {
+            self.max_seq_len = max_seq_len;
+            return false;
+        };
+        let mut held = true;
         for layer in self.k_cache.iter_mut().chain(self.v_cache.iter_mut()) {
-            let _ = layer.try_reserve(extra);
+            held &= layer.try_reserve(extra).is_ok();
         }
         self.max_seq_len = max_seq_len;
+        held
     }
 
     /// Advance the sequence position after processing a token
@@ -560,11 +566,24 @@ mod tests {
         let mut cache = OwnedQuantizedKVCache::new(1, kv_dim, max_seq_len);
         assert_eq!(cache.k_cache[0].capacity(), 0);
         assert_eq!(cache.v_cache[0].capacity(), 0);
-        cache.grow_to(max_seq_len * 2);
+        // A refused reservation is reported, not ignored: grow_to returns false.
+        assert!(!cache.grow_to(max_seq_len * 2));
         assert_eq!(cache.max_len(), max_seq_len * 2);
-        // grow_to must not overflow-panic on a hostile delta either
-        cache.grow_to(usize::MAX);
+        // grow_to must not overflow-panic on a hostile delta either, and reports it.
+        assert!(!cache.grow_to(usize::MAX));
         assert_eq!(cache.max_len(), usize::MAX);
+    }
+
+    /// A small grow on any architecture's cache is held in full and reports so; a
+    /// shrink or no-op grow is held trivially. Mutant check: a grow_to that always
+    /// returns false fails the first assert.
+    #[test]
+    fn test_kv_cache_grow_to_reports_a_held_reservation() {
+        let mut small = OwnedQuantizedKVCache::new(2, 4, 2);
+        assert!(small.grow_to(8));
+        assert_eq!(small.max_len(), 8);
+        assert!(small.grow_to(4));
+        assert_eq!(small.max_len(), 8);
     }
 
     /// `reserve_kv_row` keeps the capacity `with_capacity` gave when the size is

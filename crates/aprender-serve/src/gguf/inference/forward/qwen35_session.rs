@@ -48,24 +48,31 @@ enum Step {
     Fatal(RealizarError),
 }
 
-/// A CPU decode state's allocation. A refusal is `Step::Fatal` (the caller's error),
-/// never a GPU fallback; the caller has already cleared the old state.
-fn cpu_state_or_fatal<S>(
+/// Replace the CPU decode state. The old one is dropped first, so the peak is one state, and a
+/// refusal leaves the state unset and surfaces as `Step::Fatal`: never a panic, never a GPU
+/// fallback.
+fn rebuild_cpu_state<S>(
+    state: &mut Option<S>,
     alloc: impl FnOnce(usize) -> Result<S>,
     capacity: usize,
-) -> std::result::Result<S, Step> {
-    alloc(capacity).map_err(Step::Fatal)
+) -> std::result::Result<(), Step> {
+    *state = None;
+    *state = Some(alloc(capacity).map_err(Step::Fatal)?);
+    Ok(())
 }
 
 #[cfg(test)]
 mod cpu_state_refusal_tests {
     use super::*;
 
-    /// What the user sees when the CPU state is refused: the refusal's own reason,
-    /// as `Step::Fatal`, so the session returns it instead of falling back.
+    /// What the user sees when the CPU state is refused: the old state is gone, and the
+    /// refusal's own reason comes back as `Step::Fatal`.
+    /// Mutant check: delete `*state = None;` in rebuild_cpu_state and this fails.
     #[test]
-    fn refused_cpu_state_is_fatal_with_the_refusal_reason() {
-        let refused = cpu_state_or_fatal::<u8>(
+    fn refused_cpu_state_drops_the_old_one_and_is_fatal_with_the_reason() {
+        let mut state: Option<u8> = Some(7);
+        let refused = rebuild_cpu_state(
+            &mut state,
             |_| {
                 Err(RealizarError::FormatError {
                     reason: "qwen35 state: refused for test".to_string(),
@@ -73,12 +80,23 @@ mod cpu_state_refusal_tests {
             },
             8,
         );
+        assert!(
+            state.is_none(),
+            "the old state must be dropped before the refusal"
+        );
         match refused {
             Err(Step::Fatal(RealizarError::FormatError { reason })) => {
                 assert_eq!(reason, "qwen35 state: refused for test");
             },
             _ => panic!("a refused CPU state must be Step::Fatal carrying the refusal"),
         }
+    }
+
+    #[test]
+    fn accepted_cpu_state_replaces_the_old_one() {
+        let mut state: Option<u8> = Some(7);
+        assert!(rebuild_cpu_state(&mut state, |_| Ok(9), 8).is_ok());
+        assert_eq!(state, Some(9));
     }
 }
 
@@ -819,8 +837,7 @@ impl Qwen35Forward {
             Backend::Cpu(state) => {
                 // Free the old state before asking for the larger one, so the peak is one state.
                 // A refusal leaves the state unset and surfaces as Step::Fatal, never a panic.
-                *state = None;
-                *state = Some(cpu_state_or_fatal(|n| qwen.try_new_state(n), capacity)?);
+                rebuild_cpu_state(state, |n| qwen.try_new_state(n), capacity)?;
             },
         }
         self.capacity = capacity;

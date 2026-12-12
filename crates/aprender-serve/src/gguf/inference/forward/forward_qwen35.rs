@@ -478,6 +478,22 @@ mod tests {
         delta_rule_recurrence_gqa(&z, &z, &[], &[], &[], &mut [], &mut [], 1, 2, 0, 2);
     }
 
+    /// head_k_dim 0 used to return silently; it now panics on the named assert.
+    #[test]
+    #[should_panic(expected = "head_k_dim")]
+    fn forward_qwen35_delta_rule_gqa_rejects_zero_head_k_dim() {
+        let z = [1.0f32, 0.0];
+        delta_rule_recurrence_gqa(&z, &z, &[], &[], &[], &mut [], &mut [], 1, 0, 2, 2);
+    }
+
+    /// head_v_dim 0 used to return silently; it now panics on the named assert.
+    #[test]
+    #[should_panic(expected = "head_v_dim")]
+    fn forward_qwen35_delta_rule_gqa_rejects_zero_head_v_dim() {
+        let z = [1.0f32, 0.0];
+        delta_rule_recurrence_gqa(&z, &z, &[], &[], &[], &mut [], &mut [], 1, 2, 2, 0);
+    }
+
     #[test]
     fn forward_qwen35_state_new_zero_layers_allocates_nothing() {
         let s = Qwen35State::new(0, 1_000_000_000, 2, 1, 1, 2, 1, 2, 4);
