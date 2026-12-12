@@ -20,7 +20,7 @@ pub trait AprScene {
     fn reset(&mut self, seed: u64);
     fn set_param_live(&mut self, param_id: u16, value: f64) -> Result<(), SceneError>;
     fn apply_keyframe(&mut self, kf: &Keyframe) -> Result<(), SceneError>;
-    fn step(&mut self, frame_index: u64, fps: Rational, seed: u64, tape: &EventTape) -> StepOutcome;
+    fn step(&mut self, frame_index: u64, fps: Rational, seed: u64, tape: &EventTape) -> Result<StepOutcome, SceneError>;
     fn contract_status(&self) -> ContractStatus; // Ok | Falsified { rule_id: u16, residual: f64 }
     fn repair(&mut self) -> Result<(), u16>; // <= 8 passes, postcondition Ok
     fn checkpoint(&self) -> Result<SceneSnapshot, SceneError>;
@@ -74,7 +74,7 @@ Only item 1 (`aprender-scene-ir`) is in aprender. Rendering is the consumer's jo
 
 ### Rev 7 (2026-12-12, docs only)
 - **Render backends withdrawn from aprender (§2, §4 PR 2):** `aprender-render-sw`, the `wgpu` 27 delegate and the per-kind WASM delegate are not built and not planned here. Browser drawing is the consumer's WebGL2 package. Only `aprender-scene-ir` remains in aprender.
-- **Tone map (§3):** Khronos PBR Neutral. ACES is not used. The ACES stage is removed with the delegate.
+- **Tone map (§3):** Khronos PBR Neutral. ACES is not used. The ACES stage in `aprender-scene-ir` is removed (on main).
 - **No 4K HEVC master (§3):** the `libx265 Main10` 4K60 master and the 4K HDR10 option are removed. The 8-bit `libx264 High@L5.2` 4K60 rung is kept, as the 4K encode the PR 3 proof uses. The 1080p60 ladder and the 4K safe-zone and typography figures stay.
-- **Clock (§1):** `AprScene::step` takes `frame_index: u64`, `fps: Rational`, `seed: u64` and `&EventTape`, replacing `tick` and `dt_ns`. This signature is on main; the scene-ir v2 contract that states it is still in review.
+- **Clock (§1):** `AprScene::step` takes `frame_index: u64`, `fps: Rational`, `seed: u64` and `&EventTape`, replacing `tick` and `dt_ns`, and returns `Result<StepOutcome, SceneError>`. This signature is on main; the scene-ir v2 contract that states it is still in review.
 - **Unchanged:** the safety caps, the `libm`-only rule, the two-phase farm and PR 1 and PR 3 scope.

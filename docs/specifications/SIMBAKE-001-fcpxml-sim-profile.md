@@ -361,10 +361,10 @@ R3 is per bake host class. `sin`/`cos`/`exp` may differ across architectures or 
 ## 15. Changelog rev 7 (amendments from section 4.3 of the content-loop spec, rev 8)
 - **D9:** fps is a Rational (`fps: Rational`); 30 and 60 are unchanged. §8.2 still encodes fps as `u32le`. How a non-integer rate enters the base digest is open, and must be decided before any non-integer rate gets a fixture.
 - **D17/D22, §9.2:** the replay page draws through the consumer's WebGL2 package, not the site's own WebGL2 code.
-- **§8.4:** the scene digest is renamed `bake_digest`. The `OPSD1` prefix and every digest byte are unchanged. `scene_sha` is the input hash the scene-ir v2 packet is to carry (not on main yet), and is not this digest. §9.4, §9.5 and §11 follow the rename.
+- **§8.4:** the scene digest is renamed `bake_digest`. The `OPSD1` prefix and every digest byte are unchanged. `scene_sha` is the input hash the scene-ir v2 packet is to carry (not on main yet), and is not this digest. §9.4, §9.5, the §10 S2 row and §11 follow the rename.
 - **`sim.crate_sha` becomes `sim_sha`** in §4.2, §8.4 and SB-13. `scene_ir_version` is recorded in the §4.2 header and excluded from the bake digest as provenance. `sim.model` stays as it is: it names the model inside the crate, which `sim_sha` does not.
 - **§2.3:** `apr sim bake` takes an `EventTape` file through `--tape`. Without it the tape is empty. The §2.2 trait gains `apply(&Input)`, the header gains `tape_sha256`, and §6 gains F-21.
 - **F-19:** unchanged. A `kind = sim` file with an audio lane is still refused.
 - **§6 F-X2:** added. A packet carrying `dt_ns`, or tone-mapped with ACES, makes the consumer's comply step write 0 frames.
-- Rev 6 decisions stand. Nothing else in the rev 6 body changed.
+- Other rev 6 decisions stand.
 
