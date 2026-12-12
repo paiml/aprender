@@ -402,8 +402,7 @@ pub fn step_decl_value(
     step: &Step,
     manifest: Option<&PrimitiveManifest>,
 ) -> Result<Value, JcsError> {
-    // Every step hash goes through here. `to_value` writes a non-finite bound as `null`,
-    // so each output bound is refused before serialisation.
+    // `to_value` writes a non-finite bound as `null`, so every output bound is refused first.
     for out in &step.outputs {
         if let Some(bound) = &out.bound {
             crate::jcs::check_finite(bound.value)?;
@@ -469,12 +468,22 @@ mod tests {
     fn non_finite_output_bound_is_refused_not_hashed() {
         let nb = crate::schema::Notebook::from_yaml_str(EXAMPLE).expect("parse");
         let pca = nb.step("pca").expect("pca").clone();
-        for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let mut step = pca.clone();
-            step.outputs[0].bound.as_mut().expect("bound").value = x;
-            let err =
-                step_decl_sha256(&step, None).expect_err("a non-finite bound must be refused");
-            assert_eq!(err, JcsError::NonFiniteFloat(format!("{x}")));
+        // Three outputs, so a loop that stops after output 0 (`.take(1)`) is caught on 1 and 2.
+        let mut three = pca.clone();
+        let extra = three.outputs[0].clone();
+        three.outputs.extend([extra.clone(), extra]);
+        let cases = [
+            (0, f64::NAN),
+            (0, f64::INFINITY),
+            (0, f64::NEG_INFINITY),
+            (1, f64::NAN),
+            (2, f64::NEG_INFINITY),
+        ];
+        for (i, x) in cases {
+            let mut step = three.clone();
+            step.outputs[i].bound.as_mut().expect("bound").value = x;
+            let err = step_decl_sha256(&step, None).expect_err("refused");
+            assert_eq!(err, JcsError::NonFiniteFloat(format!("{x}")), "output {i}");
         }
         // -0.0 is finite (canonical form `0`), so it must still hash.
         let mut zero = pca.clone();
@@ -485,27 +494,19 @@ mod tests {
         );
     }
 
-    /// `append` takes a `Map<String, Value>`, and serde_json has already written NaN and the
-    /// infinities as `null` by then, so `append` cannot refuse them. This pins that limit:
-    /// a non-finite float in an extra field hashes exactly as `null`.
+    /// `append` sees a NaN only as `null` (serde_json wrote it), so the two hash equal.
     #[test]
     fn append_sees_a_non_finite_float_only_as_null() {
-        assert!(Value::from(f64::NAN).is_null());
-        let mut as_nan = decl("a");
-        as_nan.insert("note".into(), Value::from(f64::NAN));
-        let mut as_null = decl("a");
-        as_null.insert("note".into(), Value::Null);
-        let nan_hash = ChainWriter::new("nb")
-            .append(as_nan, Map::new())
-            .expect("append")
-            .entry_hash
-            .clone();
-        let null_hash = ChainWriter::new("nb")
-            .append(as_null, Map::new())
-            .expect("append")
-            .entry_hash
-            .clone();
-        assert_eq!(nan_hash, null_hash);
+        let hash = |v: Value| {
+            let mut f = decl("a");
+            f.insert("note".into(), v);
+            ChainWriter::new("nb")
+                .append(f, Map::new())
+                .expect("append")
+                .entry_hash
+                .clone()
+        };
+        assert_eq!(hash(Value::from(f64::NAN)), hash(Value::Null));
     }
 
     use crate::schema::Notebook;
