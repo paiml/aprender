@@ -274,23 +274,43 @@ fn read_captions(k: &mut Keys) -> Result<Captions, Refusal> {
     }
 }
 
-/// F-16: no absolute path or `file:` URI anywhere in the document. The one
-/// exception is the `src` of a media-rep, which [`index_media`] checks exactly.
+/// F-16: no absolute path or `file:` URI in any text, comment, processing instruction
+/// or attribute of the document. Exempt: the `src` of a media-rep, which [`index_media`]
+/// checks exactly, and the `value` of an asset `root_id` or `rel_path`, which are
+/// checked structurally. A DOCTYPE is not a node the reader sees; see `read`.
 fn check_document_refs(doc: &roxmltree::Document<'_>) -> Result<(), Refusal> {
     doc.descendants().try_for_each(check_node_refs)
 }
 
 fn check_node_refs(node: roxmltree::Node<'_, '_>) -> Result<(), Refusal> {
-    if node.is_text() {
+    if node.is_text() || node.is_comment() {
         return check_text_node(node.text().unwrap_or_default());
+    }
+    if let Some(pi) = node.pi() {
+        return check_text_node(pi.value.unwrap_or_default());
     }
     if !node.is_element() {
         return Ok(());
     }
     let rep = node.has_tag_name("media-rep");
+    let structural = node.has_tag_name("md") && is_structural_key(node.attribute("key"));
     node.attributes()
         .filter(|attr| !(rep && attr.name() == "src"))
+        .filter(|attr| !(structural && attr.name() == "value"))
         .try_for_each(|attr| check_attr(attr.name(), attr.value()))
+}
+
+/// `org.paiml.project.asset.<n>.root_id` or `.rel_path`: a structural name, not free text.
+fn is_structural_key(key: Option<&str>) -> bool {
+    let Some(rest) = key.and_then(|k| k.strip_prefix(&format!("{P}.asset."))) else {
+        return false;
+    };
+    let Some((index, field)) = rest.split_once('.') else {
+        return false;
+    };
+    !index.is_empty()
+        && index.bytes().all(|b| b.is_ascii_digit())
+        && matches!(field, "root_id" | "rel_path")
 }
 
 fn check_text_node(text: &str) -> Result<(), Refusal> {

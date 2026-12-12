@@ -442,6 +442,11 @@ mod fixture_tests {
             ("What?.mov", "What%3F.mov"),
             ("media/Sunset 50%.mov", "media/Sunset%2050%25.mov"),
             ("..%2F..%2Fetc", "..%252F..%252Fetc"),
+            ("Day 1 /2.mov", "Day%201%20/2.mov"),
+            ("Footage (1)/a.mov", "Footage%20(1)/a.mov"),
+            ("x)/y", "x)/y"),
+            ("50%/etc", "50%25/etc"),
+            ("~/x", "~/x"),
         ];
         for (rel, encoded) in cases {
             let mut p = media_fixture();
@@ -492,39 +497,125 @@ mod fixture_tests {
         assert_eq!(refusal_rule(&edited), "F-16");
     }
 
-    /// The word rule: `:` does not continue a word, so `path:/x` is refused, while the
-    /// `://` of a URL authority, and the usual slash and colon text, pass.
+    /// Free-text F-16 as a table of `(value, refused)`. A `/` or `\` starts an absolute
+    /// path unless the char before it is a Unicode alphanumeric, `.`, `_` or `-`, or the
+    /// slash belongs to `://`, or it is followed by whitespace or the end, or by a lone
+    /// `-`. A run of slashes is judged by its first. Drive letters and `file:` + slash
+    /// are refused at a word start.
     #[test]
-    fn has_absolute_ref_follows_the_word_rule() {
+    fn free_text_word_rule_table() {
         use crate::model::has_absolute_ref;
-        for refused in [
-            "path:/home/x",
-            "https:///home/x",
-            "file:///home/x",
-            "FILE:\\x",
-            "file:/home/x",
-            "C:/x",
-            "a \\\\server\\share",
-            "see /home/x",
-            "x\u{a0}/home/x",
-            "see\u{2028}/home/x",
-        ] {
-            assert!(has_absolute_ref(refused), "{refused:?} must be refused");
+        let table: &[(&str, bool)] = &[
+            // refused
+            ("x)/home/x", true),
+            ("x)/home/noah/.ssh/id_rsa", true),
+            ("50%/etc", true),
+            ("~/x", true),
+            (" //etc/x", true),
+            ("/home/x", true),
+            ("see /home/x", true),
+            ("x\u{a0}/home/x", true),
+            ("see\u{2028}/home/x", true),
+            ("path:/home/x", true),
+            ("https:///home/x", true),
+            ("file:///home/x", true),
+            ("FILE:\\x", true),
+            ("file:/home/x", true),
+            ("C:/x", true),
+            ("a \\\\server\\share", true),
+            // passes
+            ("and/or", false),
+            ("a / b", false),
+            ("a /", false),
+            ("24/1", false),
+            ("+/-", false),
+            ("a-/y", false),
+            ("https://example.com/a", false),
+            ("https://", false),
+            ("café/x", false),
+            ("café/thé", false),
+            ("漢/x", false),
+            ("profile:", false),
+            ("File: take 2", false),
+            ("file: see log", false),
+        ];
+        for (value, refused) in table {
+            assert_eq!(has_absolute_ref(value), *refused, "{value:?}");
         }
-        for passes in [
-            "profile:",
-            "and/or",
-            "a / b",
-            "24/1",
-            "+/-",
-            "https://example.com/a",
-            "https://",
-            "File: take 2",
-            "file: see log",
-            "café/thé",
-            "漢/x",
+    }
+
+    /// Structural checks on `rel_path` and `root_id` replace the free-text scan. A
+    /// relative name with a space-slash, a parenthesis-slash or a `~` is valid; an
+    /// absolute path, a drive letter, a `file:` URI or a `..` component is refused.
+    #[test]
+    fn structural_rel_path_and_root_id_refusals() {
+        for rel in [
+            "/home/x",
+            "C:/x",
+            "C:x",
+            "file:///x",
+            "FILE:x",
+            "a/../b",
+            "..",
+            "a\\b",
         ] {
-            assert!(!has_absolute_ref(passes), "{passes:?} must pass");
+            let mut p = media_fixture();
+            p.assets[0].rel_path = rel.into();
+            assert_eq!(
+                fcpxml::write(&p).expect_err("refused").rule,
+                "F-16",
+                "rel_path {rel:?}"
+            );
+        }
+        for root in ["C:x", "file:x", "..", "r/0"] {
+            let mut p = media_fixture();
+            p.assets[0].root_id = root.into();
+            assert_eq!(
+                fcpxml::write(&p).expect_err("refused").rule,
+                "F-16",
+                "root_id {root:?}"
+            );
+        }
+    }
+
+    /// F-16: the reader scans comments, processing instructions and CDATA too.
+    #[test]
+    fn reader_refuses_a_path_in_comment_pi_or_cdata() {
+        let comment = FIXTURE.replace(
+            "  </resources>",
+            "    <!-- /home/noah/.ssh/id_rsa -->\n  </resources>",
+        );
+        assert_ne!(comment, FIXTURE, "the edit must change the file");
+        assert_eq!(refusal_rule(&comment), "F-16");
+
+        let pi = FIXTURE.replace(
+            "  </resources>",
+            "    <?leak /home/noah/.ssh/id_rsa?>\n  </resources>",
+        );
+        assert_eq!(refusal_rule(&pi), "F-16");
+
+        let cdata = FIXTURE.replace(
+            "  </resources>",
+            "    <note><![CDATA[file:///home/noah/x]]></note>\n  </resources>",
+        );
+        assert_eq!(refusal_rule(&cdata), "F-16");
+    }
+
+    /// A DOCTYPE cannot hide a path: an unused entity that holds one, or a comment in
+    /// the internal subset, is refused before any text is read. The parser refuses it
+    /// as R12, so no DOCTYPE text reaches the reader.
+    #[test]
+    fn doctype_cannot_hide_a_path() {
+        for subset in [
+            "<!ENTITY leak \"/home/noah/.ssh/id_rsa\">",
+            "<!-- /home/noah/.ssh/id_rsa -->",
+        ] {
+            let edited = FIXTURE.replace(
+                "<fcpxml version",
+                &format!("<!DOCTYPE fcpxml [{subset}]>\n<fcpxml version"),
+            );
+            assert_ne!(edited, FIXTURE, "the edit must change the file");
+            assert_eq!(refusal_rule(&edited), "R12", "{subset:?}");
         }
     }
 

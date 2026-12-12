@@ -133,49 +133,92 @@ pub(crate) fn is_sha256_hex(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// True when `s` holds an absolute filesystem path or a `file:` URI anywhere in it
-/// (F-16). A reference may start at the beginning of the value or after any character
-/// that does not continue a word (see [`continues_word`]). So `profile:` and `and/or`
-/// pass, `path:/home/x` and `x\u{a0}/home/x` do not, and `File: take 2` passes because
-/// `file:` is a scheme only when a slash follows it. The root placeholder is exempt
-/// only where the reader checks it exactly (the asset `src`).
+/// True when free text `s` holds an absolute filesystem path or a `file:` URI anywhere
+/// in it (F-16). It applies to every stored string except `root_id` and `rel_path`,
+/// which get structural checks instead. The table in `free_text_word_rule_table` pins
+/// the cases: `and/or`, `24/1` and `café/x` pass, `x)/home/x` and `path:/home/x` do not.
 pub(crate) fn has_absolute_ref(s: &str) -> bool {
+    has_drive_or_file_ref(s) || has_rooted_ref(s)
+}
+
+/// A drive letter (`C:/`) or a `file:` URI followed by a slash, at a word start.
+fn has_drive_or_file_ref(s: &str) -> bool {
     s.char_indices().any(|(i, _)| {
         let word_start = match s[..i].chars().next_back() {
             None => true,
             Some(prev) => !continues_word(prev),
         };
-        word_start && !is_authority_slash(s, i) && starts_ref(&s[i..])
+        word_start && starts_drive_or_file(&s[i..])
     })
 }
 
-/// A character that continues a word, so a reference cannot start right after it.
-/// Alphanumerics are Unicode (`char::is_alphanumeric`), so `café/thé` and `漢/x` are
-/// relative text. Whitespace such as U+00A0 or U+2028 is not alphanumeric and breaks.
-fn continues_word(c: char) -> bool {
-    c.is_alphanumeric() || ".-_/\\)]}+*%~#?&!".contains(c)
-}
-
-/// The first `/` of the `//` in a URL authority (`scheme://host`). It is not a path
-/// start. A `///` after the colon is not an authority, so `https:///home/x` is refused.
-fn is_authority_slash(s: &str, i: usize) -> bool {
-    let b = s.as_bytes();
-    i > 0
-        && b[i] == b'/'
-        && b[i - 1] == b':'
-        && b.get(i + 1) == Some(&b'/')
-        && b.get(i + 2) != Some(&b'/')
-}
-
-fn starts_ref(rest: &str) -> bool {
-    let mut chars = rest.chars();
-    let rooted = matches!(chars.next(), Some('/' | '\\'))
-        && chars.next().is_some_and(|next| !next.is_whitespace());
+fn starts_drive_or_file(rest: &str) -> bool {
     let b = rest.as_bytes();
     let drive = matches!(b, [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic());
     let file_uri = b.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"file:"))
         && matches!(b.get(5), Some(b'/' | b'\\'));
-    rooted || drive || file_uri
+    drive || file_uri
+}
+
+/// A character that continues a word, so a drive or `file:` reference cannot start
+/// right after it. Alphanumerics are Unicode (`char::is_alphanumeric`).
+fn continues_word(c: char) -> bool {
+    c.is_alphanumeric() || ".-_/\\)]}+*%~#?&!".contains(c)
+}
+
+/// A `/` or `\` that starts an absolute path in free text. A run of separators is
+/// judged by its first. The rule is tabled in `free_text_word_rule_table`.
+fn has_rooted_ref(s: &str) -> bool {
+    let chars: Vec<char> = s.chars().collect();
+    (0..chars.len())
+        .any(|k| is_sep(chars[k]) && !(k > 0 && is_sep(chars[k - 1])) && starts_path(&chars, k))
+}
+
+fn is_sep(c: char) -> bool {
+    c == '/' || c == '\\'
+}
+
+/// A separator at `k` starts a path when what follows is path content and the char
+/// before it is not a Unicode alphanumeric, `.`, `_` or `-`, and it is not the `//`
+/// of a URL authority.
+fn starts_path(chars: &[char], k: usize) -> bool {
+    if is_authority_slash(chars, k) || !path_follows(chars, k + 1) {
+        return false;
+    }
+    let prev_continues = k > 0 && {
+        let p = chars[k - 1];
+        p.is_alphanumeric() || matches!(p, '.' | '_' | '-')
+    };
+    !prev_continues
+}
+
+/// What follows a slash is path content: not whitespace, not the end, and not a lone
+/// `-` (a `-` followed by whitespace or the end).
+fn path_follows(chars: &[char], j: usize) -> bool {
+    match chars.get(j) {
+        None => false,
+        Some(c) if c.is_whitespace() => false,
+        Some('-') => chars.get(j + 1).is_some_and(|n| !n.is_whitespace()),
+        Some(_) => true,
+    }
+}
+
+/// The first `/` of the `//` in a URL authority (`scheme://host`). A `///` after the
+/// colon is not an authority, so `https:///home/x` is still refused.
+fn is_authority_slash(chars: &[char], k: usize) -> bool {
+    k > 0
+        && chars[k] == '/'
+        && chars[k - 1] == ':'
+        && chars.get(k + 1) == Some(&'/')
+        && chars.get(k + 2) != Some(&'/')
+}
+
+/// A structural name (`root_id`, `rel_path`) is refused when it starts with a drive
+/// letter (`C:`) or a `file:` URI. Its other rules are structural: see the callers.
+fn is_drive_or_uri_start(name: &str) -> bool {
+    let b = name.as_bytes();
+    matches!(b, [d, b':', ..] if d.is_ascii_alphabetic())
+        || b.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"file:"))
 }
 
 /// True for a character XML 1.0 allows (production `Char`).
@@ -186,8 +229,8 @@ pub(crate) fn xml_char(c: char) -> bool {
     )
 }
 
-/// Refuses text the writer cannot put in a file the reader accepts.
-fn check_text(field: &str, s: &str) -> Result<(), Refusal> {
+/// Refuses a character the writer cannot put in a file the reader accepts.
+fn check_xml_chars(field: &str, s: &str) -> Result<(), Refusal> {
     if let Some(c) = s.chars().find(|c| !xml_char(*c)) {
         return refuse(
             "R12",
@@ -197,6 +240,12 @@ fn check_text(field: &str, s: &str) -> Result<(), Refusal> {
             ),
         );
     }
+    Ok(())
+}
+
+/// Refuses free text the writer cannot put in a file the reader accepts.
+fn check_text(field: &str, s: &str) -> Result<(), Refusal> {
+    check_xml_chars(field, s)?;
     if has_absolute_ref(s) {
         return refuse(
             "F-16",
@@ -221,6 +270,7 @@ fn check_root_id(root_id: &str) -> Result<(), Refusal> {
     if root_id.is_empty()
         || root_id.contains(['/', '\\', '\0', '%', '#', '?'])
         || is_parent_component(root_id)
+        || is_drive_or_uri_start(root_id)
     {
         return refuse(
             "F-16",
@@ -230,13 +280,15 @@ fn check_root_id(root_id: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// `rel_path` may hold real file names with `%`, `#`, `?` and spaces: the writer
-/// percent-encodes them in the media `src` (see `fcpxml`). A `..` component, or its
-/// encoded spelling, still climbs out of the root and is refused.
+/// `rel_path` is a structural check: real file names may hold `%`, `#`, `?`, spaces,
+/// parentheses and `/ ` segments (the writer percent-encodes the URI characters in the
+/// media `src`). Refused: an absolute path, a drive letter, a `file:` URI, a `\`, a NUL
+/// and a `..` component or its encoded spelling.
 fn check_rel_path(rel_path: &str) -> Result<(), Refusal> {
     if rel_path.is_empty()
         || rel_path.starts_with('/')
         || rel_path.contains(['\\', '\0'])
+        || is_drive_or_uri_start(rel_path)
         || rel_path.split('/').any(is_parent_component)
     {
         return refuse(
@@ -279,8 +331,8 @@ impl BaseProject {
     fn check_text_fields(&self) -> Result<(), Refusal> {
         check_text("id", &self.id)?;
         for a in &self.assets {
-            check_text("root_id", &a.root_id)?;
-            check_text("rel_path", &a.rel_path)?;
+            check_xml_chars("root_id", &a.root_id)?;
+            check_xml_chars("rel_path", &a.rel_path)?;
         }
         for lane in &self.lanes {
             check_text("lane role", &lane.role)?;
