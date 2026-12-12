@@ -132,6 +132,12 @@ pub fn load_qwen35_layers(model: &GGUFModel, data: &[u8]) -> Result<Vec<Qwen35La
     let num_layers = num_layers - nextn;
 
     let interval = arch_u32(model, "full_attention_interval").unwrap_or(4) as usize;
+    // #8601: `(i + 1) % interval` below divides by zero; refuse a zero schedule instead.
+    if interval == 0 {
+        return Err(crate::error::RealizarError::InvalidShape {
+            reason: "Qwen3.5 loader: full_attention_interval must be at least 1, got 0".to_string(),
+        });
+    }
 
     for i in 0..num_layers {
         if (i + 1) % interval == 0 {
@@ -406,11 +412,15 @@ mod tests {
     /// trailing MTP block `blk.2` that carries only a `nextn.*` tensor, as in the
     /// Qwen3.8-27B file (block_count 65, nextn_predict_layers 1).
     fn gguf_with_mtp_block(nextn_predict_layers: Option<u32>) -> Vec<u8> {
-        gguf_with_mtp_block_kv(nextn_predict_layers.map(|n| (4, n.to_le_bytes().to_vec())))
+        gguf_with_mtp_block_kv(
+            nextn_predict_layers.map(|n| (4, n.to_le_bytes().to_vec())),
+            2,
+        )
     }
 
     /// `nextn`: (GGUF value type id, little-endian value bytes) of `nextn_predict_layers`.
-    fn gguf_with_mtp_block_kv(nextn: Option<(u32, Vec<u8>)>) -> Vec<u8> {
+    /// `interval`: the `full_attention_interval` value written to the header.
+    fn gguf_with_mtp_block_kv(nextn: Option<(u32, Vec<u8>)>, interval: u32) -> Vec<u8> {
         const ELEMS: u64 = 8; // F32 x 8 = 32 bytes, keeps every offset 32-aligned
         let mut tensors: Vec<String> = Vec::new();
         tensors.extend(DELTANET_TENSORS.iter().map(|t| format!("blk.0.{t}")));
@@ -423,7 +433,7 @@ mod tests {
             (
                 "qwen35.full_attention_interval",
                 None,
-                (4, 2u32.to_le_bytes().to_vec()),
+                (4, interval.to_le_bytes().to_vec()),
             ),
         ];
         if let Some(kv) = nextn {
@@ -497,18 +507,41 @@ mod tests {
             (10, 1u64.to_le_bytes().to_vec()),
             (5, 1i32.to_le_bytes().to_vec()),
         ] {
-            let data = gguf_with_mtp_block_kv(Some(kv.clone()));
+            let data = gguf_with_mtp_block_kv(Some(kv.clone()), 2);
             let model = GGUFModel::from_bytes(&data).expect("synthetic GGUF parses");
             let layers = load_qwen35_layers(&model, &data).expect("an integer nextn reads as 1");
             assert_eq!(layers.len(), 2, "type {}", kv.0);
         }
-        let data = gguf_with_mtp_block_kv(Some((6, 1.0f32.to_le_bytes().to_vec())));
+        let data = gguf_with_mtp_block_kv(Some((6, 1.0f32.to_le_bytes().to_vec())), 2);
         let model = GGUFModel::from_bytes(&data).expect("synthetic GGUF parses");
         let err = load_qwen35_layers(&model, &data).expect_err("float refused");
         assert!(
             err.to_string().contains("nextn_predict_layers must be"),
             "{err}"
         );
+    }
+
+    /// #8601: interval 0 divided by zero (panic). It must be refused by name; 1 and 4 must
+    /// not be refused by the interval (this fixture lacks their tensors, so they fail later).
+    #[test]
+    fn qwen35_full_attention_interval_zero_is_refused_not_a_panic() {
+        let nextn = Some((4, 1u32.to_le_bytes().to_vec()));
+        let data = gguf_with_mtp_block_kv(nextn.clone(), 0);
+        let model = GGUFModel::from_bytes(&data).expect("synthetic GGUF parses");
+        let err = load_qwen35_layers(&model, &data).expect_err("interval 0 is refused");
+        assert!(
+            matches!(err, crate::error::RealizarError::InvalidShape { .. }),
+            "{err}"
+        );
+        assert!(err.to_string().contains("full_attention_interval"), "{err}");
+        for interval in [1, 4] {
+            let data = gguf_with_mtp_block_kv(nextn.clone(), interval);
+            let model = GGUFModel::from_bytes(&data).expect("synthetic GGUF parses");
+            let refused = load_qwen35_layers(&model, &data)
+                .err()
+                .is_some_and(|e| e.to_string().contains("full_attention_interval"));
+            assert!(!refused, "interval {interval} must not be refused");
+        }
     }
 
     /// Without the key the loader still reads every block, so the same file fails
