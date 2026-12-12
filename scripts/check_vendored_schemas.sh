@@ -22,6 +22,8 @@
 #   3. OFFLINE     - the whole accept/reject fixture table runs green inside a
 #                    network namespace with NO interfaces and an EMPTY schema
 #                    cache. Not "we did not see a request": no route exists.
+#   4. KEYSET      - every vendored key-set fixture under tests/fixtures/schemas/
+#                    is listed in its manifest, and its hash still matches.
 #
 # A manifest that lists nothing verifies nothing, and a table with only reject
 # cases reads green when the validator is broken enough to refuse everything.
@@ -50,6 +52,11 @@ FIXTURES="tests/fixtures/schemas"
 
 INTOTO_SCHEMA="schemas/in-toto-statement-v1.json"
 SARIF_SCHEMA="schemas/sarif-2.1.0.json"
+
+# Vendored key-set fixtures (#7484): every top-level JSON file in this directory
+# is a vendored upstream key set, pinned by its own manifest.
+KEYSET_DIR="tests/fixtures/schemas"
+KEYSET_MANIFEST="tests/fixtures/schemas/MANIFEST.sha256"
 
 RC_DEFECT=1
 RC_ENV=2
@@ -332,6 +339,35 @@ check_no_remote_refs() {
     return "$rc"
 }
 
+# Keyset fixtures: the same two rules as schemas/, for the files under
+# tests/fixtures/schemas/ that the #7484 route tests read. Every file is listed,
+# every listed hash still matches, and two is the floor (anything less is vacuous).
+check_keyset_fixtures() {
+    head2 "keyset fixtures: $KEYSET_MANIFEST"
+    local listed present n_listed out rc=0
+    listed="$(awk 'NF {print $2}' "$KEYSET_MANIFEST" | sort)"
+    present="$(find "$KEYSET_DIR" -maxdepth 1 -type f -name '*.json' -print | sort)"
+    n_listed="$(printf '%s\n' "$listed" | grep -c . || true)"
+
+    if [ "${n_listed:-0}" -lt 2 ]; then
+        bad "manifest lists ${n_listed:-0} keyset fixture(s); #7484 vendors 2, so anything below 2 is vacuous"
+        rc=1
+    fi
+    if [ "$listed" != "$present" ]; then
+        bad "keyset manifest and $KEYSET_DIR/ disagree:"
+        diff <(printf '%s\n' "$listed") <(printf '%s\n' "$present") | sed 's/^/    /' || true
+        rc=1
+    fi
+    out="$(sha256sum -c "$KEYSET_MANIFEST" 2>&1)" || rc=1
+    printf '%s\n' "$out" | sed 's/^/  /'
+    if [ "$rc" -ne 0 ]; then
+        bad "a vendored keyset fixture no longer matches its recorded SHA-256 (or is unlisted)"
+        return 1
+    fi
+    note "OK - ${n_listed} keyset fixture(s), manifest and directory agree, hashes match"
+    return 0
+}
+
 # The fixture table, run with no network and no schema cache.
 run_case_table() {
     local label="$1" schema="$2" dir="$3"
@@ -432,6 +468,7 @@ main() {
     check_manifest_covers_all || true
     check_sources_agreement  || true
     check_no_remote_refs     || true
+    check_keyset_fixtures    || true
     run_case_table "in-toto Statement v1" "$INTOTO_SCHEMA" "$FIXTURES/intoto" || true
     run_case_table "SARIF 2.1.0"          "$SARIF_SCHEMA"  "$FIXTURES/sarif"  || true
 
