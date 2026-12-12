@@ -493,6 +493,18 @@ contracts: [BIO-CSR-001, BIO-DET-001]
         }
     }
 
+    /// Every output is checked, not only the first in key order: `pcs` sorts first, so a
+    /// loop that stops after one output would pass here and miss `zz`.
+    #[test]
+    fn non_finite_bound_on_a_later_output_is_refused() {
+        let mut m = PrimitiveManifest::from_yaml_str(PCA).expect("parse");
+        let mut later = m.outputs["pcs"].clone();
+        later.default_bound.as_mut().expect("bound").value = f64::NAN;
+        m.outputs.insert("zz".into(), later);
+        let err = m.sha256().expect_err("a non-finite bound must be refused");
+        assert!(err.to_string().contains("NaN"), "{err}");
+    }
+
     /// `validate` is the registration gate, so a non-finite `default_bound` must be refused
     /// there as well as when the manifest is hashed.
     #[test]
