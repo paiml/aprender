@@ -1125,8 +1125,12 @@ fn validate_metadata_bounds(config: &GGUFConfig) -> Result<()> {
     check_usize_max(config.vocab_size, 1_000_000, "vocab_size")?;
     check_usize_max(config.intermediate_dim, 262_144, "intermediate_dim")?;
     check_usize_max(config.context_length, 2_097_152, "context_length")?;
-    // Real heads are <= 512 (Qwen); 576 is MLA-style. 4096 refuses a 2^30 key_length.
-    check_usize_max(config.head_dim(), 4096, "head_dim")?;
+    // Scoped to the qwen35 hybrid, where the hostile key_length was measured. Real heads
+    // are <= 512 (Qwen); 576 is MLA-style. Other families keep their KV reservation
+    // fallible (runtime.rs reserve_kv_row), so the bound is not theirs to enforce here.
+    if matches!(config.architecture.as_str(), "qwen35" | "qwen3_5") {
+        check_usize_max(config.head_dim(), 4096, "head_dim")?;
+    }
 
     check_context_length_usable(config.context_length)?;
 
@@ -1407,12 +1411,12 @@ mod qwen3moe_rope_theta_tests {
         assert_eq!(default_rope_theta_for_architecture("mistral"), 10_000.0);
     }
 
-    /// Hostile key_length (2^30) is refused by the bounds check before any KV
+    /// Hostile key_length (2^30) is refused for the qwen35 hybrid before any KV
     /// reservation; a real head (128) still passes.
     #[test]
     fn head_dim_bound_refuses_hostile_key_length() {
         let mut config = GGUFConfig {
-            architecture: "qwen3".to_string(),
+            architecture: "qwen35".to_string(),
             constraints: ArchConstraints::from_architecture("qwen3"),
             hidden_dim: 1024,
             num_layers: 1,
@@ -1432,5 +1436,44 @@ mod qwen3moe_rope_theta_tests {
         assert!(validate_metadata_bounds(&config).is_err());
         config.explicit_head_dim = Some(128);
         assert!(validate_metadata_bounds(&config).is_ok());
+    }
+
+    fn head_cfg(architecture: &str, explicit_head_dim: Option<usize>) -> GGUFConfig {
+        GGUFConfig {
+            architecture: architecture.to_string(),
+            constraints: ArchConstraints::from_architecture(architecture),
+            hidden_dim: 2048,
+            num_layers: 1,
+            num_heads: 8,
+            num_kv_heads: 1,
+            vocab_size: 32_000,
+            intermediate_dim: 4096,
+            context_length: 2048,
+            rope_theta: 10_000.0,
+            eps: 1e-5,
+            rope_type: 0,
+            explicit_head_dim,
+            query_pre_attn_scalar: None,
+            bos_token_id: None,
+            eos_token_id: None,
+        }
+    }
+
+    /// The head_dim bound is scoped to the qwen35 family: a llama GGUF with a
+    /// key_length above 4096 is accepted again, as it was before the bound.
+    #[test]
+    fn head_dim_bound_is_scoped_to_qwen35() {
+        assert!(validate_metadata_bounds(&head_cfg("llama", Some(8192))).is_ok());
+        assert!(validate_metadata_bounds(&head_cfg("qwen35", Some(8192))).is_err());
+        assert!(validate_metadata_bounds(&head_cfg("qwen3_5", Some(8192))).is_err());
+    }
+
+    /// An explicit key_length wins over hidden_dim / num_heads: a model whose
+    /// head is not hidden/heads gets its real head, not the derived one.
+    #[test]
+    fn head_dim_prefers_explicit_key_length_over_hidden_over_heads() {
+        assert_eq!(head_cfg("qwen35", None).head_dim(), 256);
+        assert_eq!(head_cfg("qwen35", Some(128)).head_dim(), 128);
+        assert_eq!(head_cfg("qwen35", Some(512)).head_dim(), 512);
     }
 }

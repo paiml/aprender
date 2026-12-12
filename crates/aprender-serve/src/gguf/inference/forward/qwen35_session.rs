@@ -48,6 +48,40 @@ enum Step {
     Fatal(RealizarError),
 }
 
+/// A CPU decode state's allocation. A refusal is `Step::Fatal` (the caller's error),
+/// never a GPU fallback; the caller has already cleared the old state.
+fn cpu_state_or_fatal<S>(
+    alloc: impl FnOnce(usize) -> Result<S>,
+    capacity: usize,
+) -> std::result::Result<S, Step> {
+    alloc(capacity).map_err(Step::Fatal)
+}
+
+#[cfg(test)]
+mod cpu_state_refusal_tests {
+    use super::*;
+
+    /// What the user sees when the CPU state is refused: the refusal's own reason,
+    /// as `Step::Fatal`, so the session returns it instead of falling back.
+    #[test]
+    fn refused_cpu_state_is_fatal_with_the_refusal_reason() {
+        let refused = cpu_state_or_fatal::<u8>(
+            |_| {
+                Err(RealizarError::FormatError {
+                    reason: "qwen35 state: refused for test".to_string(),
+                })
+            },
+            8,
+        );
+        match refused {
+            Err(Step::Fatal(RealizarError::FormatError { reason })) => {
+                assert_eq!(reason, "qwen35 state: refused for test");
+            },
+            _ => panic!("a refused CPU state must be Step::Fatal carrying the refusal"),
+        }
+    }
+}
+
 impl From<RealizarError> for Step {
     fn from(e: RealizarError) -> Self {
         Self::Fatal(e)
@@ -784,8 +818,9 @@ impl Qwen35Forward {
             },
             Backend::Cpu(state) => {
                 // Free the old state before asking for the larger one, so the peak is one state.
+                // A refusal leaves the state unset and surfaces as Step::Fatal, never a panic.
                 *state = None;
-                *state = Some(qwen.try_new_state(capacity).map_err(Step::Fatal)?);
+                *state = Some(cpu_state_or_fatal(|n| qwen.try_new_state(n), capacity)?);
             },
         }
         self.capacity = capacity;

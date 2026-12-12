@@ -2432,26 +2432,43 @@ impl F2Verdict {
     }
 }
 
-/// The CPU reference could not be produced (state refusal or a CPU forward error):
-/// nothing was proved, so the GPU must not serve. Fails closed (`accepted = false`),
-/// like the GPU-probe failure. `NotJudged` stays for the exits chosen on purpose.
+/// The CPU reference must exist before the GPU is judged against it. A reference that
+/// could not be produced (a state refusal or a CPU forward error) is `Rejected`, so the
+/// GPU does not serve unjudged. `NotJudged` is reserved for the exits chosen on purpose.
 #[cfg(feature = "cuda")]
-fn f2_cpu_reference_refused(msg: &str) -> F2Verdict {
-    eprintln!("{msg}");
-    F2Verdict::Rejected { min_cosine: None }
+fn f2_cpu_stage(
+    reference: std::result::Result<Vec<Vec<f32>>, String>,
+) -> std::result::Result<Vec<Vec<f32>>, F2Verdict> {
+    match reference {
+        Ok(per_pos) => Ok(per_pos),
+        Err(msg) => {
+            eprintln!("{msg}");
+            Err(F2Verdict::Rejected { min_cosine: None })
+        },
+    }
 }
 
 #[cfg(all(test, feature = "cuda"))]
 mod f2_fail_closed_tests {
     use super::*;
 
+    /// The mapping f2_validate_qwen35 uses. Mutant check: change the Err arm of
+    /// f2_cpu_stage to `Err(F2Verdict::NotJudged)` and this fails.
     #[test]
-    fn refused_cpu_reference_rejects_and_the_gpu_does_not_serve() {
-        let verdict = f2_cpu_reference_refused(
-            "F2 qwen35 CPU reference: the CPU state would not allocate: refused",
+    fn refused_cpu_reference_reaches_the_validator_as_rejected() {
+        let refused = f2_cpu_stage(Err(
+            "F2 qwen35 CPU reference: the CPU state would not allocate: refused".to_string(),
+        ));
+        assert_eq!(refused, Err(F2Verdict::Rejected { min_cosine: None }));
+        assert!(matches!(refused, Err(v) if !v.lets_the_gpu_serve()));
+    }
+
+    #[test]
+    fn produced_cpu_reference_passes_through_unchanged() {
+        assert_eq!(
+            f2_cpu_stage(Ok(vec![vec![1.0, 2.0]])),
+            Ok(vec![vec![1.0, 2.0]])
         );
-        assert_eq!(verdict, F2Verdict::Rejected { min_cosine: None });
-        assert!(!verdict.lets_the_gpu_serve());
     }
 }
 
@@ -2471,9 +2488,9 @@ fn f2_validate_qwen35(
     if probe.len() < 2 {
         return F2Verdict::NotJudged;
     }
-    let cpu_per_pos = match f2_qwen35_cpu_reference(cpu, probe) {
+    let cpu_per_pos = match f2_cpu_stage(f2_qwen35_cpu_reference(cpu, probe)) {
         Ok(v) => v,
-        Err(msg) => return f2_cpu_reference_refused(&msg),
+        Err(verdict) => return verdict,
     };
     let decode_token = cpu_per_pos
         .get(probe.len().saturating_sub(1))
