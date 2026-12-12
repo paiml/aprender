@@ -12,6 +12,7 @@ use core::fmt;
 
 use crate::color::{rect_is_valid, BroadcastSafeZones};
 use crate::scene::SceneKind;
+use crate::time::{CueAnchor, Rational};
 
 /// Packet item class named by a [`PacketError::Invalid`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +140,31 @@ pub struct PacketHeader {
     pub kind: SceneKind,
     /// Deterministic 32-byte canonical simulation state digest.
     pub state_hash: [u8; 32],
+    /// Frame clock rate; `pts_90k` must follow from `frame_index` and this rate.
+    pub fps: Rational,
+    /// Seed the simulation was stepped with.
+    pub seed: u64,
+    /// 32-byte simulation digest, computed by the producer. This crate carries it and checks
+    /// only that it is set (not all zero); it does not compute it.
+    pub sim_sha: [u8; 32],
+    /// 32-byte scene digest (scene recipe plus event tape), computed by the producer. Checked
+    /// only for being set (not all zero).
+    pub scene_sha: [u8; 32],
+}
+
+/// Header-field rule: the first broken rule, or `None` when the header is sound.
+fn header_rule(h: &PacketHeader) -> Option<&'static str> {
+    if h.sim_sha == [0; 32] {
+        return Some("sim_sha not set");
+    }
+    if h.scene_sha == [0; 32] {
+        return Some("scene_sha not set");
+    }
+    match CueAnchor::Frame(h.frame_index).pts_90k(h.fps.num(), h.fps.den(), None) {
+        Ok(pts) if pts == h.pts_90k => None,
+        Ok(_) => Some("pts_90k does not follow from frame_index and fps"),
+        Err(_) => Some("frame clock overflows u64"),
+    }
 }
 
 /// Perspective or orthographic camera rig for Stage A 3D rendering.
@@ -545,7 +571,8 @@ impl<'a> ScenePacketRef<'a> {
 
     /// Check every rule written on the packet's types against the target `zones`.
     ///
-    /// Header resolution must equal `zones`. Colors: finite, non-negative RGB, alpha in
+    /// Header resolution must equal `zones`; `sim_sha` and `scene_sha` must be set (not all
+    /// zero); `pts_90k` must equal the frame clock's PTS for `frame_index` at `fps`. Colors: finite, non-negative RGB, alpha in
     /// `[0, 1]`; Stage C colors (2D instances, path batches, text runs, HUD items) are also
     /// premultiplied, each RGB channel `<= alpha`. Camera: finite vectors, non-zero `up`,
     /// `eye != target`, `fov_y_rad` in `(0, pi)`, `0 < near < far`, finite `zoom > 0`. 3D instances: finite transform, metallic
@@ -565,6 +592,13 @@ impl<'a> ScenePacketRef<'a> {
                 item: PacketItem::Header,
                 index: 0,
                 rule: "resolution differs from safe zones",
+            });
+        }
+        if let Some(rule) = header_rule(&self.header) {
+            return Err(PacketError::Invalid {
+                item: PacketItem::Header,
+                index: 0,
+                rule,
             });
         }
         first_invalid(

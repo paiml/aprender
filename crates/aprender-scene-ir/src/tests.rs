@@ -239,6 +239,11 @@ impl AprScene for DemoScene {
             height: theme.safe_zones.height(),
             kind: self.kind(),
             state_hash: self.state_hash(),
+            // 60/1 fps: frame t starts at t * 90000 / 60 = t * 1500 PTS ticks, exactly.
+            fps: Rational::new(60, 1).expect("60 fps is non-zero"),
+            seed: self.seed,
+            sim_sha: [0x5a; 32],
+            scene_sha: [0xa5; 32],
         };
         arena.finish(header, CameraRig::default(), LightingRigId::THREE_POINT)
     }
@@ -2571,4 +2576,63 @@ fn tape_param_set_applies_on_its_own_frame_only() {
     )
     .expect("push");
     assert_eq!(scene.step(4, fps, 1, &bad), Err(SceneError::OutOfRange));
+}
+
+/// FALSIFY-SCENE-IR-V2-003: a header must carry set `sim_sha` and `scene_sha` digests, and its
+/// `pts_90k` must follow from `frame_index` and `fps`; a broken rule is refused by `validate`.
+#[test]
+fn packet_header_refuses_unset_digests_and_a_pts_off_the_clock() {
+    let theme = ResolvedTheme::sovereign_default(1920, 1080).expect("theme");
+    let z = theme.safe_zones;
+    let fps = Rational::new(60_000, 1001).expect("59.94 fps");
+    let header = |frame_index: u64, pts_90k: u64, fps: Rational| PacketHeader {
+        frame_index,
+        pts_90k,
+        width: z.width(),
+        height: z.height(),
+        kind: SceneKind::Sim,
+        state_hash: [0; 32],
+        fps,
+        seed: 7,
+        sim_sha: [1; 32],
+        scene_sha: [2; 32],
+    };
+    let check = |h: PacketHeader| {
+        ScenePacketArena::new()
+            .finish(h, CameraRig::default(), LightingRigId::FLAT_UI)
+            .validate(&z)
+    };
+
+    // At 60000/1001, frame 1 starts at 1001 * 90000 / 60000 = 1501.5, which rounds half up to 1502.
+    assert_eq!(check(header(1, 1502, fps)), Ok(()));
+    assert_eq!(
+        check(header(1, 1501, fps)),
+        invalid(
+            PacketItem::Header,
+            0,
+            "pts_90k does not follow from frame_index and fps"
+        )
+    );
+    let unset_sim = PacketHeader {
+        sim_sha: [0; 32],
+        ..header(1, 1502, fps)
+    };
+    assert_eq!(
+        check(unset_sim),
+        invalid(PacketItem::Header, 0, "sim_sha not set")
+    );
+    let unset_scene = PacketHeader {
+        scene_sha: [0; 32],
+        ..header(1, 1502, fps)
+    };
+    assert_eq!(
+        check(unset_scene),
+        invalid(PacketItem::Header, 0, "scene_sha not set")
+    );
+    // A frame whose start cannot be scaled to u64 is refused, not wrapped or panicked on.
+    let half_rate = Rational::new(1, 2).expect("1/2 fps");
+    assert_eq!(
+        check(header(u64::MAX, 0, half_rate)),
+        invalid(PacketItem::Header, 0, "frame clock overflows u64")
+    );
 }
