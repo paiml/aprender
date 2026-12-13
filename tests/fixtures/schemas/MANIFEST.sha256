@@ -1,3 +1,3 @@
 d85ea55e6a83fbd12e0eb4cd8a864ece958d757d2fdc300fb72ad9eb79a815ed  tests/fixtures/schemas/anthropic-messages-keyset.json
 c8ff5dcc0cd31b5f1205afbe7e042372abb105a20ccc761c59c210f726b3a2d3  tests/fixtures/schemas/openai-responses-keyset.json
-f561c84076ef46584b94fc0cc4e17b2afc863ccff894778c62f261c3d746d6f3  tests/fixtures/schemas/responses-stream-events.json
+0ec2a9bc0ba615a272fb4a21664ab836f63b38dbd441ebeea676c480a547c5a2  tests/fixtures/schemas/responses-stream-events.json

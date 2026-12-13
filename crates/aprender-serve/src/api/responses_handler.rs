@@ -247,7 +247,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn post_v1_responses_stream_frames_are_documented_and_terminal() {
+    async fn post_v1_responses_stream_event_order_matches_vendored_fixture() {
         let req = r#"{"model":"m","input":"What is 2+2?","stream":true}"#;
         let resp = create_router(demo())
             .oneshot(
@@ -288,11 +288,34 @@ mod tests {
             assert_eq!(data["type"], name.as_str());
         }
 
-        // The order is checked on a non-empty reply in
-        // `stream_event_order_matches_vendored_fixture`; the demo reply here may be
-        // empty, so this test checks only the frame names and the terminal event.
+        // Collapse each run of deltas to one entry and compare with the whole fixture
+        // list. The delta entry is expected only when the completed frame's output
+        // text is non-empty: the router's demo reply can be empty, and no fixed
+        // non-empty reply can be injected through the router. The joined deltas must
+        // equal that text.
         let (last_name, last) = frames.last().expect("frames");
         assert_eq!(last_name, "response.completed");
+        let text = last["response"]["output"][0]["content"][0]["text"]
+            .as_str()
+            .expect("completed text");
+        let deltas: Vec<&str> = frames
+            .iter()
+            .filter(|(n, _)| n == "response.output_text.delta")
+            .map(|(_, d)| d["delta"].as_str().expect("delta str"))
+            .collect();
+        assert_eq!(deltas.concat(), text);
+        let mut got: Vec<String> = Vec::new();
+        for (name, _) in &frames {
+            if name == "response.output_text.delta" && got.last() == Some(name) {
+                continue;
+            }
+            got.push(name.clone());
+        }
+        let mut want = fixture_text_order();
+        if text.is_empty() {
+            want.retain(|n| n != "response.output_text.delta");
+        }
+        assert_eq!(got, want);
         assert_eq!(last["response"]["status"], "completed");
         assert_eq!(last["response"]["object"], "response");
     }

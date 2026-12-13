@@ -169,8 +169,10 @@ pub struct ResponseStreamEvent {
 /// Build the ordered streaming events for one text reply.
 ///
 /// Order: `response.created`, `response.in_progress`, `response.output_item.added`,
-/// one `response.output_text.delta` per delta, `response.output_text.done`,
-/// `response.output_item.done`, `response.completed`. Each payload carries a
+/// `response.content_part.added`, one `response.output_text.delta` per delta,
+/// `response.output_text.done`, `response.content_part.done`,
+/// `response.output_item.done`, `response.completed`. The order follows the
+/// streamed text example in the OpenAI OpenAPI spec. Each payload carries a
 /// `sequence_number` counting from 0.
 pub fn response_stream_events(
     id: &str,
@@ -197,11 +199,19 @@ pub fn response_stream_events(
             "response.output_item.added",
             json!({"item": {"type": "message", "role": "assistant", "status": "in_progress", "content": []}}),
         ),
+        ev(
+            "response.content_part.added",
+            json!({"part": {"type": "output_text", "text": "", "annotations": []}}),
+        ),
     ];
     for d in deltas {
         events.push(ev("response.output_text.delta", json!({"delta": d})));
     }
     events.push(ev("response.output_text.done", json!({"text": full})));
+    events.push(ev(
+        "response.content_part.done",
+        json!({"part": {"type": "output_text", "text": full, "annotations": []}}),
+    ));
     events.push(ev(
         "response.output_item.done",
         json!({"item": {
@@ -252,8 +262,8 @@ mod tests {
             .map(|e| e.data["sequence_number"].as_u64().expect("seq"))
             .collect();
         assert_eq!(seqs, (0..events.len() as u64).collect::<Vec<_>>());
-        assert_eq!(events[5].name, "response.output_text.done");
-        assert_eq!(events[5].data["text"], "Hello");
+        assert_eq!(events[6].name, "response.output_text.done");
+        assert_eq!(events[6].data["text"], "Hello");
     }
 
     #[test]
