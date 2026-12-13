@@ -58,6 +58,10 @@ const VOCAB_SIZE: usize = 256;
 /// dense f32 `Model` and NO quantized model — exactly what
 /// `AppState::with_apr_transformer_and_vocab` builds on the CPU serve path.
 pub(super) fn apr_transformer_state() -> AppState {
+    apr_transformer_state_ctx(512)
+}
+
+pub(super) fn apr_transformer_state_ctx(context_length: usize) -> AppState {
     use crate::apr_transformer::{AprTransformer, AprTransformerConfig, AprTransformerLayer};
 
     let num_layers = 2usize;
@@ -70,7 +74,7 @@ pub(super) fn apr_transformer_state() -> AppState {
         num_kv_heads,
         vocab_size: VOCAB_SIZE,
         intermediate_dim: HIDDEN_DIM * 4,
-        context_length: 512,
+        context_length,
         rope_theta: 10000.0,
         eps: 1e-5,
         eos_token_id: None,

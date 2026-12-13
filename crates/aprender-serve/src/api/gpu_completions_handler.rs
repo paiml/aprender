@@ -160,8 +160,7 @@ fn try_apr_transformer_completions(
         ));
     }
     let prompt_tokens = prompt_ids.len();
-    let ctx = if apr_transformer.config.context_length > 0 { apr_transformer.config.context_length } else { 2048 };
-    if let Some(msg) = completion_context_refusal(prompt_tokens, max_tokens, ctx) { return Err(rerr(state, StatusCode::BAD_REQUEST, msg)); }
+    if let Some(msg) = Some(apr_transformer.config.context_length).filter(|&c| c > 0).and_then(|c| completion_context_refusal(prompt_tokens, max_tokens, c)) { return Err(rerr(state, StatusCode::BAD_REQUEST, msg)); }
     if let Some(top_n) = request.validated_logprobs().map_err(|e| rerr(state, StatusCode::BAD_REQUEST, e))? {
         let (d, mut session) = (GenerateConfig::default(), crate::session::Session::new(crate::apr_transformer::AprCpuForward::from_arc(std::sync::Arc::clone(apr_transformer))));
         let q_config = crate::gguf::QuantizedGenerateConfig { max_tokens, temperature, top_k: d.top_k, top_p: d.top_p, seed: d.seed, repeat_penalty: d.repetition_penalty, stop_tokens: d.stop_tokens, trace: d.trace, cancel: cancel.clone(), ..Default::default() };

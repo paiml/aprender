@@ -62,6 +62,8 @@ async fn apr_cpu_logprobs_parity_and_over_context_400() {
     assert_lp(&rb, 2 + rb["usage"]["completion_tokens"].as_u64().expect("c") as usize, 1);
     let (p512, p513) = ("t1".repeat(512), "t1".repeat(513));
     for (body, want) in [(format!(r#"{{"model":"default","prompt":"{p512}","echo":true,"logprobs":1,"max_tokens":0}}"#), StatusCode::OK), (format!(r#"{{"model":"default","prompt":"{p512}","logprobs":1,"max_tokens":1}}"#), StatusCode::BAD_REQUEST), (format!(r#"{{"model":"default","prompt":"{p513}","echo":true,"logprobs":1,"max_tokens":0}}"#), StatusCode::BAD_REQUEST), (r#"{"model":"default","prompt":"t1","logprobs":99}"#.into(), StatusCode::BAD_REQUEST)] { assert_eq!(post(st.clone(), "/v1/completions", &body).await.0, want); }
+    let (st0, p2048) = (super::apr_model_routes_2609::apr_transformer_state_ctx(0), "t1".repeat(2048));
+    assert_eq!(post(st0, "/v1/completions", &format!(r#"{{"model":"default","prompt":"{p2048}","max_tokens":1}}"#)).await.0, StatusCode::OK);
 }
 #[test]
 fn non_finite_logits_fail_closed_and_echo_context_allows_limit() {
