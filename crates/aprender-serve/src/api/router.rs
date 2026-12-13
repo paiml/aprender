@@ -595,6 +595,7 @@ async fn sanitize_json_rejection(
     request: axum::http::Request<axum::body::Body>,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
+    let is_completions = request.uri().path() == "/v1/completions";
     let (request, root_lacks_model) = if is_model_route(request.uri().path()) {
         match pre_read_model_body(request).await {
             Ok(pre_read) => pre_read,
@@ -631,7 +632,9 @@ async fn sanitize_json_rejection(
         .await
         .unwrap_or_default();
     let text = String::from_utf8_lossy(&raw);
-    let message = client_visible_reason(&text)
+    let visible = client_visible_reason(&text);
+    let has_visible = visible.is_some();
+    let message = visible
         // The text alone is not enough under `serde(flatten)`, which drops the nested
         // path: the parsed root must also be an object with no `model` key.
         .or_else(|| missing_model_reason(status, &text).filter(|_| root_lacks_model))
@@ -645,6 +648,9 @@ async fn sanitize_json_rejection(
     // representation — rebuilding the response from scratch would silently drop
     // headers a client depends on.
     let (mut parts, _discarded) = response.into_parts();
+    if is_completions && has_visible {
+        parts.status = StatusCode::BAD_REQUEST;
+    }
     parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     parts.headers.insert(
         axum::http::header::CONTENT_TYPE,
