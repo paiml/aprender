@@ -24,13 +24,13 @@ fn run_grade(contract: &Path, evidence: &Path, extra: &[&str]) -> (i32, String, 
     )
 }
 
+fn grade_fx(contract: &str, evidence: &str, extra: &[&str]) -> (i32, String, String) {
+    run_grade(&fixture(contract), &fixture(evidence), extra)
+}
+
 #[test]
 fn grade_pass_exits_0() {
-    let (rc, out, err) = run_grade(
-        &fixture("grading_contract.yaml"),
-        &fixture("evidence_pass.nt"),
-        &[],
-    );
+    let (rc, out, err) = grade_fx("grading_contract.yaml", "evidence_pass.nt", &[]);
     assert_eq!(rc, 0, "stderr={err}");
     assert!(
         out.starts_with("PASS lab=lab-01 score=1.0000 (100/100)"),
@@ -40,20 +40,12 @@ fn grade_pass_exits_0() {
 
 #[test]
 fn grade_fail_and_hostile_exit_1() {
-    let (rc, out, err) = run_grade(
-        &fixture("grading_contract.yaml"),
-        &fixture("evidence_fail.nt"),
-        &[],
-    );
+    let (rc, out, err) = grade_fx("grading_contract.yaml", "evidence_fail.nt", &[]);
     assert_eq!(rc, 1, "stderr={err}");
     assert!(out.starts_with("FAIL lab=lab-01"), "{out}");
     assert!(out.contains("unit tests failed"), "{out}");
 
-    let (rc_h, out_h, err_h) = run_grade(
-        &fixture("grading_contract.yaml"),
-        &fixture("evidence_hostile.nt"),
-        &[],
-    );
+    let (rc_h, out_h, err_h) = grade_fx("grading_contract.yaml", "evidence_hostile.nt", &[]);
     assert_eq!(rc_h, 1, "stderr={err_h}");
     assert!(out_h.starts_with("FAIL lab=lab-01"), "{out_h}");
 }
@@ -68,13 +60,12 @@ fn grade_malformed_and_bad_format_exit_2() {
 
     let (rc_yaml, _, _) = run_grade(&bad_yaml, &fixture("evidence_pass.nt"), &[]);
     assert_eq!(rc_yaml, 2);
-
     let (rc_nt, _, _) = run_grade(&fixture("grading_contract.yaml"), &bad_nt, &[]);
     assert_eq!(rc_nt, 2);
 
-    let (rc_fmt, _, err_fmt) = run_grade(
-        &fixture("grading_contract.yaml"),
-        &fixture("evidence_pass.nt"),
+    let (rc_fmt, _, err_fmt) = grade_fx(
+        "grading_contract.yaml",
+        "evidence_pass.nt",
         &["--format", "xml"],
     );
     assert_eq!(rc_fmt, 2);
@@ -83,18 +74,9 @@ fn grade_malformed_and_bad_format_exit_2() {
 
 #[test]
 fn grade_empty_sha_mismatch_and_unsupported_clause_exit_3() {
-    let (rc_empty, _, _) = run_grade(
-        &fixture("grading_contract.yaml"),
-        &fixture("evidence_empty.nt"),
-        &[],
-    );
+    let (rc_empty, _, _) = grade_fx("grading_contract.yaml", "evidence_empty.nt", &[]);
     assert_eq!(rc_empty, 3);
-
-    let (rc_sha, _, _) = run_grade(
-        &fixture("grading_contract.yaml"),
-        &fixture("evidence_sha_mismatch.nt"),
-        &[],
-    );
+    let (rc_sha, _, _) = grade_fx("grading_contract.yaml", "evidence_sha_mismatch.nt", &[]);
     assert_eq!(rc_sha, 3);
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -112,9 +94,9 @@ fn grade_empty_sha_mismatch_and_unsupported_clause_exit_3() {
 #[test]
 fn grade_behaviour_orphan_exits_1() {
     let behaviour = fixture("behaviour_contract.yaml");
-    let (rc, _, err) = run_grade(
-        &fixture("grading_contract_orphan.yaml"),
-        &fixture("evidence_empty.nt"),
+    let (rc, _, err) = grade_fx(
+        "grading_contract_orphan.yaml",
+        "evidence_empty.nt",
         &["--behaviour", behaviour.to_str().expect("utf8")],
     );
     assert_eq!(rc, 1);
