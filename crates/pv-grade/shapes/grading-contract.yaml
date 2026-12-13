@@ -1,0 +1,18 @@
+shape:
+  targetClass: grade:GradingContract
+  properties:
+    - {path: grade:labId, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1}
+    - {path: grade:tier, minCount: 1, maxCount: 1, in: [practice, graded]}
+    - {path: grade:passMark, minCount: 1, maxCount: 1, datatype: xsd:double, minInclusive: 0.0, maxInclusive: 1.0}
+    - path: grade:clause
+      minCount: 1
+      nodeKind: IRI
+      node:
+        properties:
+          - {path: grade:clauseId, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1}
+          - {path: grade:behaviourClauseId, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1}
+          - {path: grade:points, minCount: 1, maxCount: 1, datatype: xsd:integer, minInclusive: 0}
+          - {path: grade:required, minCount: 1, maxCount: 1, datatype: xsd:boolean}
+          - {path: grade:visibility, minCount: 1, maxCount: 1, in: [public, private]}
+          - {path: grade:message, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1}
+          - {path: grade:hint, maxCount: 1, datatype: xsd:string}
