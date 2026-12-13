@@ -3954,6 +3954,18 @@ pub(crate) struct CudaLoraGradWorkspace {
     pub(crate) grad_lora_a_o: GpuBuffer<f32>,
     /// Gradient for LoRA B_o [rank, hidden_size]
     pub(crate) grad_lora_b_o: GpuBuffer<f32>,
+    /// Gradient for LoRA A_gate [hidden_size, rank]
+    pub(crate) grad_lora_a_gate: GpuBuffer<f32>,
+    /// Gradient for LoRA B_gate [rank, intermediate_size]
+    pub(crate) grad_lora_b_gate: GpuBuffer<f32>,
+    /// Gradient for LoRA A_up [hidden_size, rank]
+    pub(crate) grad_lora_a_up: GpuBuffer<f32>,
+    /// Gradient for LoRA B_up [rank, intermediate_size]
+    pub(crate) grad_lora_b_up: GpuBuffer<f32>,
+    /// Gradient for LoRA A_down [intermediate_size, rank]
+    pub(crate) grad_lora_a_down: GpuBuffer<f32>,
+    /// Gradient for LoRA B_down [rank, hidden_size]
+    pub(crate) grad_lora_b_down: GpuBuffer<f32>,
     /// Gradient for input norm weight [hidden_size]
     pub(crate) grad_input_norm: GpuBuffer<f32>,
     /// Gradient for post-attention norm weight [hidden_size]
@@ -3971,6 +3983,7 @@ impl CudaLoraGradWorkspace {
         let h = config.hidden_size;
         let q_dim = config.q_dim();
         let kv = config.num_kv_heads * config.head_dim();
+        let inter = config.intermediate_size;
         let r = lora_rank;
 
         Ok(Self {
@@ -3982,6 +3995,12 @@ impl CudaLoraGradWorkspace {
             grad_lora_b_v: GpuBuffer::new(ctx, r * kv)?,
             grad_lora_a_o: GpuBuffer::new(ctx, q_dim * r)?,
             grad_lora_b_o: GpuBuffer::new(ctx, r * h)?,
+            grad_lora_a_gate: GpuBuffer::new(ctx, h * r)?,
+            grad_lora_b_gate: GpuBuffer::new(ctx, r * inter)?,
+            grad_lora_a_up: GpuBuffer::new(ctx, h * r)?,
+            grad_lora_b_up: GpuBuffer::new(ctx, r * inter)?,
+            grad_lora_a_down: GpuBuffer::new(ctx, inter * r)?,
+            grad_lora_b_down: GpuBuffer::new(ctx, r * h)?,
             grad_input_norm: GpuBuffer::new(ctx, h)?,
             grad_post_attn_norm: GpuBuffer::new(ctx, h)?,
         })
@@ -4119,7 +4138,7 @@ impl CudaNf4TransformerBlock {
             e
         })?;
 
-        // === Step 1: FFN backward (NF4 transpose, no weight grads for frozen projections) ===
+        // === Step 1: FFN backward (NF4 + LoRA for gate/up/down, #8634) ===
         self.backward_nf4_ffn(
             grad_output,
             seq_len,
@@ -4127,6 +4146,7 @@ impl CudaNf4TransformerBlock {
             intermediate_size,
             stream,
             scratch,
+            grad_lora,
         )?;
 
         // === Step 2: Post-attn norm backward ===
@@ -4173,11 +4193,13 @@ impl CudaNf4TransformerBlock {
         Ok(())
     }
 
-    /// FFN backward for NF4 blocks (ENT-287: cuBLAS fp32 GEMM).
+    /// FFN backward for NF4 blocks with LoRA gradient computation (ENT-287, `#8634`).
     ///
     /// Propagates gradient through: down_proj → SwiGLU → gate/up projections.
+    /// Computes LoRA weight gradients for gate, up, and down projections.
     /// Uses cuBLAS GEMM with pre-dequantized fp32 weights for correct layout.
     /// No weight gradients for frozen NF4 weights.
+    #[allow(clippy::too_many_arguments)]
     fn backward_nf4_ffn(
         &self,
         grad_output: &GpuBuffer<f32>,
@@ -4186,6 +4208,7 @@ impl CudaNf4TransformerBlock {
         intermediate_size: usize,
         stream: &CudaStream,
         scratch: &mut CudaBlockScratch,
+        grad_lora: &mut CudaLoraGradWorkspace,
     ) -> Result<()> {
         let s = saturating_u32(seq_len);
         let h = saturating_u32(hidden_size);
@@ -4226,6 +4249,19 @@ impl CudaNf4TransformerBlock {
         }
 
         scratch.op_end(_t, OP_DOWN_BWD);
+
+        // Down LoRA backward BEFORE Step 2 overwrites scratch.swiglu_out.
+        lora_backward(
+            (&self.lora_a_down, &self.lora_b_down),
+            &scratch.swiglu_out,
+            grad_output,
+            (&mut grad_lora.grad_lora_a_down, &mut grad_lora.grad_lora_b_down),
+            Some(&mut scratch.grad_swiglu),
+            (&mut scratch.lora_temp, &mut scratch.lora_inter),
+            (seq_len, intermediate_size, self.lora_rank, hidden_size),
+            self.lora_scale,
+            stream,
+        )?;
 
         // Step 2: SwiGLU backward: swiglu = silu(gate) * up
         // d_gate = d_swiglu * up * silu'(gate)
@@ -4363,6 +4399,30 @@ impl CudaNf4TransformerBlock {
             )?;
         }
         scratch.op_end(_t, OP_GATE_UP_BWD);
+
+        // Gate & Up LoRA backward (Step 2 stored d_gate in up_out and d_up in gate_out).
+        lora_backward(
+            (&self.lora_a_gate, &self.lora_b_gate),
+            &scratch.norm2_out,
+            &scratch.up_out,
+            (&mut grad_lora.grad_lora_a_gate, &mut grad_lora.grad_lora_b_gate),
+            Some(&mut scratch.grad_hidden),
+            (&mut scratch.lora_temp, &mut scratch.lora_inter),
+            (seq_len, hidden_size, self.lora_rank, intermediate_size),
+            self.lora_scale,
+            stream,
+        )?;
+        lora_backward(
+            (&self.lora_a_up, &self.lora_b_up),
+            &scratch.norm2_out,
+            &scratch.gate_out,
+            (&mut grad_lora.grad_lora_a_up, &mut grad_lora.grad_lora_b_up),
+            Some(&mut scratch.grad_hidden),
+            (&mut scratch.lora_temp, &mut scratch.lora_inter),
+            (seq_len, hidden_size, self.lora_rank, intermediate_size),
+            self.lora_scale,
+            stream,
+        )?;
 
         Ok(())
     }
