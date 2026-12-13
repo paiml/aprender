@@ -29,6 +29,49 @@ pub struct Transformer {
     pub lm_head: Option<Tensor>,
 }
 
+struct ResidualBridgeBwd {
+    x: Tensor,
+    x_in: Tensor,
+    inner: Tensor,
+    result_grad: std::rc::Rc<std::cell::RefCell<Option<ndarray::Array1<f32>>>>,
+}
+
+impl crate::autograd::BackwardOp for ResidualBridgeBwd {
+    fn backward(&self) {
+        let Some(g) = self.result_grad.borrow().as_ref().cloned() else { return };
+        self.inner.accumulate_grad(g);
+        if let Some(op) = self.inner.backward_op() {
+            op.backward();
+        }
+        if let (true, Some(gx)) =
+            (self.x.requires_grad(), self.x_in.grad_cell().borrow_mut().take())
+        {
+            self.x.accumulate_grad(gx);
+            if let Some(op) = self.x.backward_op() {
+                op.backward();
+            }
+        }
+    }
+}
+
+/// Isolate residual skip/branch fan-out so upstream backward executes once per layer.
+fn apply_residual_isolated(x: &Tensor, branch_fn: impl FnOnce(&Tensor) -> Tensor) -> Tensor {
+    let x_in = Tensor::from_vec(x.data().to_vec(), x.requires_grad());
+    let branch = branch_fn(&x_in);
+    let inner = crate::autograd::add(&x_in, &branch);
+    if !inner.requires_grad() {
+        return inner;
+    }
+    let mut out = Tensor::from_vec(inner.data().to_vec(), true);
+    out.set_backward_op(std::rc::Rc::new(ResidualBridgeBwd {
+        x: x.clone(),
+        x_in,
+        inner,
+        result_grad: out.grad_cell(),
+    }));
+    out
+}
+
 impl Transformer {
     /// Create new transformer with initialized weights
     pub fn new(config: &TransformerConfig) -> Self {
@@ -456,8 +499,6 @@ impl Transformer {
         let per = if n > 0 { lora_layers.len() / n } else { 0 };
 
         for (layer_idx, layer) in self.layers.iter().enumerate() {
-            let norm1 = layer.input_norm.forward_batched(&hidden, seq_len, hidden_size);
-
             let (attn_ad, ffn_ad) = if per > 0 {
                 let s = &lora_layers[layer_idx * per..(layer_idx + 1) * per];
                 let mut tagged = None;
@@ -485,20 +526,18 @@ impl Transformer {
                 ([None; 4], [None; 3])
             };
 
-            let attn_out = if attn_ad.iter().any(Option::is_some) {
-                layer.self_attn.forward_with_lora_adapters(&norm1, seq_len, attn_ad)
-            } else {
-                layer.self_attn.forward(&norm1, seq_len)
-            };
-
-            let residual = crate::autograd::add(&hidden, &attn_out);
-            let norm2 = layer.post_attn_norm.forward_batched(&residual, seq_len, hidden_size);
-            let ffn_out = if ffn_ad.iter().any(Option::is_some) {
+            let residual = apply_residual_isolated(&hidden, |h_in| {
+                let norm1 = layer.input_norm.forward_batched(h_in, seq_len, hidden_size);
+                if attn_ad.iter().any(Option::is_some) {
+                    layer.self_attn.forward_with_lora_adapters(&norm1, seq_len, attn_ad)
+                } else {
+                    layer.self_attn.forward(&norm1, seq_len)
+                }
+            });
+            hidden = apply_residual_isolated(&residual, |r_in| {
+                let norm2 = layer.post_attn_norm.forward_batched(r_in, seq_len, hidden_size);
                 layer.ffn.forward_with_lora_adapters(&norm2, seq_len, ffn_ad)
-            } else {
-                layer.ffn.forward(&norm2, seq_len)
-            };
-            hidden = crate::autograd::add(&residual, &ffn_out);
+            });
         }
 
         let result = self.norm.forward_batched(&hidden, seq_len, hidden_size);

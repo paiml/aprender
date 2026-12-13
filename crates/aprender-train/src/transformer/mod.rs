@@ -21,6 +21,7 @@ mod model;
 mod norm;
 mod ple;
 pub mod qsa;
+pub mod qwen4_fixture;
 pub mod qwen4_gated_residual;
 pub(crate) mod weights;
 #[cfg(feature = "gpu")]
@@ -44,6 +45,12 @@ pub use feedforward::EncoderFeedForward;
 pub use model::Transformer;
 pub use norm::LayerNorm;
 pub use ple::{FrozenNgramTable, PleLayer};
+#[cfg(not(target_arch = "wasm32"))]
+pub use qwen4_fixture::build_seeded_qwen4_pipeline;
+pub use qwen4_fixture::{
+    build_seeded_qwen4_transformer, qwen4_fixture_config, qwen4_fixture_spec,
+    qwen4_fixture_vram_budget_bytes, qwen4_fixture_weight_checksum, QWEN4_FIXTURE_DEFAULT_SEED,
+};
 pub use weights::{load_safetensors_weights, validate_weights, Architecture};
 #[cfg(feature = "gpu")]
 pub use wgpu_block::WgpuForwardPass;
