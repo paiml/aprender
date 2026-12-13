@@ -257,6 +257,7 @@ async fn try_apr_q4k_generate(
             seed: request.seed.unwrap_or(crate::sampling::DEFAULT_SEED),
             eos_ids,
             cancel: cancel.clone(),
+            logprobs: None,
             response_tx,
         })
         .await
