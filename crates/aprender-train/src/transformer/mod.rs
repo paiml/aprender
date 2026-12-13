@@ -19,6 +19,7 @@ mod feedforward;
 pub mod init;
 mod model;
 mod norm;
+pub mod qwen4_gated_residual;
 pub(crate) mod weights;
 #[cfg(feature = "gpu")]
 pub mod wgpu_block;
