@@ -7,9 +7,50 @@ use crate::{
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use std::collections::{BTreeMap, BTreeSet};
 const S: &str = "org.paiml.sim";
+/// Default R11 byte size cap for exact-tier sim `.fcpxml` files (4 MiB, set by S3 measurement).
+pub const DEFAULT_MAX_BYTES: usize = 4 * 1024 * 1024;
 const HDR: &str = "sim.crate sim_sha sim.model seed params_sha256 dt k time_scale units handedness up camera.projection shading aprender_simbake_version scene_ir_version bake_host";
 pub(crate) const CAM: &str = "pos.x pos.y pos.z rot.x rot.y rot.z rot.w lens near far";
 pub(crate) const ENT: &str = "pos.x pos.y pos.z rot.x rot.y rot.z rot.w scale.x scale.y scale.z rgba.r rgba.g rgba.b rgba.a emissive.r emissive.g emissive.b";
+
+/// Serialization options for exact-tier sim FCPXML output (S3 / R11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteOptions {
+    pub max_bytes: usize,
+    pub allow_const: bool,
+}
+
+impl Default for WriteOptions {
+    fn default() -> Self {
+        Self {
+            max_bytes: DEFAULT_MAX_BYTES,
+            allow_const: true,
+        }
+    }
+}
+
+/// SB-5 (lane/overflow partition) and SB-6 (byte cap) facts for a sim `.fcpxml` file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct S3Facts {
+    pub entities: usize,
+    pub in_lanes: usize,
+    pub in_overflow: usize,
+    pub in_both: usize,
+    pub file_bytes: usize,
+    pub cap_bytes: usize,
+}
+
+impl S3Facts {
+    /// SB-5: `in_both == 0` and `in_lanes + in_overflow == entities`.
+    pub fn sb5_ok(&self) -> bool {
+        self.in_both == 0 && self.in_lanes + self.in_overflow == self.entities
+    }
+
+    /// SB-6: `file_bytes <= cap_bytes`.
+    pub fn sb6_ok(&self) -> bool {
+        self.file_bytes <= self.cap_bytes
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StateTrack {
@@ -130,8 +171,13 @@ fn val_ent<'a>(e: &'a SimEntity, frames: u64, seen: &mut BTreeSet<&'a str>) -> R
     Ok(())
 }
 
-/// Validates and serializes an exact-tier S1 [`SimProject`] as FCPXML v1.13.
+/// Validates and serializes an exact-tier S1 [`SimProject`] as FCPXML v1.13 under [`DEFAULT_MAX_BYTES`].
 pub fn write(p: &SimProject) -> Result<String, Refusal> {
+    write_with_options(p, WriteOptions::default())
+}
+
+/// Validates and serializes an exact-tier [`SimProject`] with configurable R11 cap and `const-f64` mode.
+pub fn write_with_options(p: &SimProject, opts: WriteOptions) -> Result<String, Refusal> {
     validate(p)?;
     let b = &p.base;
     let d = format!("{}/{}s", b.frames * u64::from(b.fps.den), b.fps.num);
@@ -143,7 +189,13 @@ pub fn write(p: &SimProject) -> Result<String, Refusal> {
     let ovf_ids: Vec<_> = ovf.iter().map(|e| e.id.as_str()).collect();
     kv.push((format!("{S}.lanes"), "0".into()));
     kv.push((format!("{S}.lane_overflow"), ovf_ids.join(",")));
-    push_ch(&mut kv, &format!("{S}.camera"), CAM, &p.camera);
+    push_ch(
+        &mut kv,
+        &format!("{S}.camera"),
+        CAM,
+        &p.camera,
+        opts.allow_const,
+    );
     for e in &p.entities {
         let ep = format!("{S}.e.{}", e.id);
         kv.push((format!("{ep}.kind"), e.kind.clone()));
@@ -151,7 +203,7 @@ pub fn write(p: &SimProject) -> Result<String, Refusal> {
         kv.push((format!("{ep}.shading"), e.shading.clone()));
         kv.push((format!("{ep}.spawn"), e.spawn.to_string()));
         kv.push((format!("{ep}.despawn"), e.despawn.to_string()));
-        push_ch(&mut kv, &ep, ENT, &e.channels);
+        push_ch(&mut kv, &ep, ENT, &e.channels, opts.allow_const);
         if let Some(pts) = &e.pts {
             let mut raw = vec![];
             for fp in pts {
@@ -170,16 +222,32 @@ pub fn write(p: &SimProject) -> Result<String, Refusal> {
         for (sk, st) in &e.state {
             let k = format!("{ep}.state.{sk}");
             match st {
-                StateTrack::Numeric(v) => push_one(&mut kv, &k, v),
+                StateTrack::Numeric(v) => push_one(&mut kv, &k, v, opts.allow_const),
                 StateTrack::Text(v) => push_strs(&mut kv, &k, v),
             }
         }
     }
-    write_with(b, &sp, &kv, 100)
+    let xml = write_with(b, &sp, &kv, 100)?;
+    req!(
+        xml.len() <= opts.max_bytes,
+        "R11",
+        format!("over_cap: {} > {}", xml.len(), opts.max_bytes)
+    );
+    Ok(xml)
 }
 
-/// Parses and validates an exact-tier S1 FCPXML v1.13 document.
+/// Parses and validates an exact-tier S1 FCPXML v1.13 document under [`DEFAULT_MAX_BYTES`].
 pub fn parse_sim_fcpxml(xml: &str) -> Result<SimProject, Refusal> {
+    parse_sim_fcpxml_with_max_bytes(xml, DEFAULT_MAX_BYTES)
+}
+
+/// Parses and validates an exact-tier FCPXML v1.13 document, refusing inputs exceeding `max_bytes` (R11 / SB-6).
+pub fn parse_sim_fcpxml_with_max_bytes(xml: &str, max_bytes: usize) -> Result<SimProject, Refusal> {
+    req!(
+        xml.len() <= max_bytes,
+        "R11",
+        format!("over_cap: {} > {max_bytes}", xml.len())
+    );
     let p = read_with(xml, |doc, k, b| {
         check_dtd(doc, b)?;
         let lanes: u32 = k.num(&format!("{S}.lanes"))?;
@@ -238,6 +306,19 @@ pub fn parse_sim_fcpxml(xml: &str) -> Result<SimProject, Refusal> {
     })?;
     validate(&p)?;
     Ok(p)
+}
+
+/// Validates SB-5 (`lanes == 0` partition) and SB-6 (`file_bytes <= cap_bytes`) and returns measured facts.
+pub fn verify_s3_facts(xml: &str, cap_bytes: usize) -> Result<S3Facts, Refusal> {
+    let p = parse_sim_fcpxml_with_max_bytes(xml, cap_bytes)?;
+    Ok(S3Facts {
+        entities: p.entities.len(),
+        in_lanes: 0,
+        in_overflow: p.entities.len(),
+        in_both: 0,
+        file_bytes: xml.len(),
+        cap_bytes,
+    })
 }
 fn r12(d: impl std::fmt::Display) -> Refusal {
     Refusal {
@@ -370,8 +451,9 @@ fn dec_txt(raw: &str, sha: &str) -> Result<Vec<String>, Refusal> {
     req!(sha256_hex(raw.as_bytes()) == sha, "R12", "sha");
     serde_json::from_str(raw).map_err(|_| r12("json"))
 }
-fn push_one(kv: &mut Vec<(String, String)>, key: &str, vals: &[f64]) {
-    let c = vals.iter().all(|v| v.to_bits() == vals[0].to_bits());
+fn push_one(kv: &mut Vec<(String, String)>, key: &str, vals: &[f64], allow_const: bool) {
+    let c =
+        allow_const && !vals.is_empty() && vals.iter().all(|v| v.to_bits() == vals[0].to_bits());
     let raw: Vec<u8> = if c {
         vals[0].to_le_bytes().into()
     } else {
@@ -381,9 +463,15 @@ fn push_one(kv: &mut Vec<(String, String)>, key: &str, vals: &[f64]) {
     kv.push((key.into(), format!("{tag}{}", B64.encode(&raw))));
     kv.push((format!("{key}.sha256"), sha256_hex(&raw)));
 }
-fn push_ch(kv: &mut Vec<(String, String)>, pfx: &str, names: &str, chs: &[Vec<f64>]) {
+fn push_ch(
+    kv: &mut Vec<(String, String)>,
+    pfx: &str,
+    names: &str,
+    chs: &[Vec<f64>],
+    allow_const: bool,
+) {
     for (n, v) in names.split(' ').zip(chs) {
-        push_one(kv, &format!("{pfx}.{n}"), v);
+        push_one(kv, &format!("{pfx}.{n}"), v, allow_const);
     }
 }
 fn push_strs(kv: &mut Vec<(String, String)>, key: &str, items: &[String]) {

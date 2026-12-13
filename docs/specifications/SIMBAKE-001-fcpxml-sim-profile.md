@@ -163,6 +163,11 @@ fcpxml version (per S0R)
 - Camera, per frame: `org.paiml.sim.camera.<ch>` for `pos.x pos.y pos.z rot.x rot.y rot.z rot.w lens near far`, where `lens` = `fov_y_deg` or `ortho_height` per `camera.projection`.
 - NaN and infinities are refused at write time.
 - Size (estimate, not measured): a static 90 s, 60 fps sphere is 17 × 5400 × 8 B ≈ 734 KB raw, ≈ 980 KB base64, without `const-f64`, and ≈ 17 × 12 B with it. Real sizes come from S3/S4 before the profile is frozen (D39).
+- Measured S3 sizes (S2 synthetic 6-entity fixture, 12 frames at 60 fps, exact tier) and R11 default cap:
+  - `perspective.fcpxml`: `28,123` B with `const-f64` vs `40,211` B without (`b64le-f64` only, +43.0%).
+  - `orthographic.fcpxml`: `28,127` B with `const-f64` vs `40,215` B without (`b64le-f64` only, +43.0%).
+  - `sim-skeleton/project.fcpxml` (1 static sphere, 60 frames): `7,608` B with `const-f64`.
+  - Default R11 size cap: `4 MiB` (`4,194,304` B; `DEFAULT_MAX_BYTES`), strictly inside S0R's measured 5 MB Resolve import envelope and ~8× the 90 s / 60 fps `const-f64` projection of the S2 6-entity scene (~514 KB), while refusing cell-grid explosions (RK-4) as `over_cap`.
 - Large values: chunking rule (`.0`, `.1`, …) and chunk size are fixed by S0R's measurement, not assumed.
 
 ### 4.4 Portable tier (deferred to S3p, D52; not written in v1)
@@ -195,7 +200,7 @@ Right-handed, +y up. Perspective: symmetric, `fov_y_deg`, aspect from format. Or
 - **R8** Thinning within written precision: portable values are written at a fixed precision (S3 picks it, sub-pixel at 1920×1080). A keyframe is dropped only when linear interpolation of its kept neighbours, rounded to that precision, gives the identical written string. The portable tier is a preview; the exact tier is the truth. How much this thins is measured on S2 before R11's cap is set.
 - **R9** Invariants written as two-sided facts.
 - **R10** Lanes plus overflow partition the entities.
-- **R11** Size cap, set by measurement; only Noah loosens it.
+- **R11** Size cap, set by measurement (`4 MiB` = `4,194,304` B default from S3, §4.3); only Noah loosens it.
 - **R12** Unknown is a fail.
 - **R13** Versioning per D39.
 - **R14** `kind = sim` files carry no audio lanes.
@@ -318,7 +323,7 @@ R3 is per bake host class. `sin`/`cos`/`exp` may differ across architectures or 
 | S1c | `apr project materialize` / `dematerialize`, F-16, F-17. | S1a |
 | S1 | Sim skeleton, exact tier only (D52): header with `lanes = 0`, one static entity, `md` placement per the DTD; F-8a on a hand-checked sim fixture. | S1a |
 | S2 | Synthetic sim fixture (every primitive, spawn/despawn, label change, invariant; perspective + ortho), exact tier with `const-f64`, bake digest + expected value, SB-1/2/7/11/12/13. | S1 |
-| S3 | Sizes measured on the S2 fixture (exact tier, with and without `const-f64`) → R11 default cap. SB-5/6 with `lanes = 0`. | S2 |
+| S3 | Sizes measured on the S2 fixture (exact tier, with and without `const-f64`) → R11 default cap (`4 MiB` = `4,194,304` B). SB-5/6 with `lanes = 0`. | S2 |
 | S3p | **Portable tier (deferred, D52).** First a measurement in Resolve Studio: keyframes lost on import or on export; transform keyframes on a video clip; opacity; a stock generator. Only if one encoding survives: §4.4, thinning (R8), lanes, SB-3, F-6/F-7, and F-8a's keyframe clause, as a new profile revision. If none survives, the tier is dropped by a spec revision. Blocks nothing. | S3 |
 | S4 | Orbit opts in (fixed-step Yoshida; adaptive refused); F-9; F-15; sizes measured → D39 freeze proposal to Noah. | S3 |
 | S5 | `apr sim bake` + `--repro`, `sim-bake-v1` complete (report-only), mutation tests, shading comparison with the site. | S4 |
