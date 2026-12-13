@@ -504,15 +504,13 @@ fn one_recipe_trains_the_same_model_from_safetensors_apr_and_gguf() {
     assert_eq!(m_st, m_gguf, ".safetensors and .gguf metrics differ");
     let raw = std::fs::read(dir.join("out-apr/receipt.json")).expect("receipt.json");
     let rc: serde_json::Value = serde_json::from_slice(&raw).expect("receipt json");
-    assert_eq!(rc["loss_mask_mode"], "response-only");
+    assert!(rc["loss_mask_mode"] == "response-only" && rc["backend"] == "cpu");
     assert_eq!(rc["padded_vocab_size"], VOCAB);
-    assert_eq!(rc["backend_actually_used"], "cpu");
     let hp = &rc["hyperparameters"];
     assert_eq!(hp["target_set"], serde_json::json!(["q_proj", "v_proj"]));
-    assert_eq!(hp["alpha"], 8.0);
-    assert_eq!(hp["dropout"], 0.0);
+    assert!(hp["alpha"] == 8.0 && hp["dropout"] == 0.0);
+    let (i, f) = (&rc["initial_eval_loss"], &rc["final_eval_loss"]);
     assert!(rc["scored_tokens"].as_u64().is_some_and(|n| n > 0));
-    assert!(rc["initial_eval_loss"].as_f64().is_some_and(f64::is_finite));
-    assert!(rc["final_eval_loss"].as_f64().is_some_and(f64::is_finite));
+    assert!(i.is_f64() && f.is_f64() && i != f);
     std::fs::remove_dir_all(&dir).ok();
 }

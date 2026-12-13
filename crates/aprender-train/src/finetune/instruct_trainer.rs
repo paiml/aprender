@@ -157,8 +157,8 @@ pub struct InstructTrainer {
     rng_seed: u64,
     /// SHA-256 hash of training data for provenance
     data_hash: String,
-    /// Total response tokens scored in the most recent `train()` call
-    scored_tokens: Option<usize>,
+    /// Response tokens scored and pre-step-0 eval loss from the most recent `train()` call
+    telemetry: (Option<usize>, Option<f64>),
 }
 
 impl InstructTrainer {
@@ -194,10 +194,10 @@ impl InstructTrainer {
             )));
         }
 
-        let (rng_seed, scored_tokens) = (config.seed, None);
+        let rng_seed = config.seed;
         let data_hash = Self::compute_data_hash(&corpus);
-
-        Ok(Self { pipeline, config, train_data, val_data, rng_seed, data_hash, scored_tokens })
+        let telemetry = (None, None);
+        Ok(Self { pipeline, config, train_data, val_data, rng_seed, data_hash, telemetry })
     }
 
     /// Create a trainer that trains on all of `corpus` and validates on `heldout`
@@ -222,9 +222,10 @@ impl InstructTrainer {
         if config.epochs == 0 {
             return Err(crate::Error::ConfigError("GH-371: epochs must be > 0".to_string()));
         }
-        let (train_data, val_data, rng_seed, scored_tokens) = (corpus, heldout, config.seed, None);
-        let data_hash = Self::compute_data_hash(&train_data);
-        Ok(Self { pipeline, config, train_data, val_data, rng_seed, data_hash, scored_tokens })
+        let rng_seed = config.seed;
+        let data_hash = Self::compute_data_hash(&corpus);
+        let (train_data, val_data, telemetry) = (corpus, heldout, (None, None));
+        Ok(Self { pipeline, config, train_data, val_data, rng_seed, data_hash, telemetry })
     }
 
     /// Write the per-epoch checkpoint when `epoch` falls on the `save_every` cadence.
@@ -277,6 +278,9 @@ impl InstructTrainer {
             val_prepared.iter().map(|s| s.prompt_ids.clone()).collect();
         let val_responses: Vec<Vec<u32>> =
             val_prepared.iter().map(|s| s.response_ids.clone()).collect();
+        let init_eval = self.pipeline.evaluate(&val_prompts, &val_responses);
+        let init_loss = (init_eval.total_response_tokens > 0 && init_eval.avg_loss.is_finite())
+            .then(|| f64::from(init_eval.avg_loss));
 
         for epoch in 0..self.config.epochs {
             let epoch_start = std::time::Instant::now();
@@ -390,7 +394,7 @@ impl InstructTrainer {
             self.pipeline.profiler.print_json_report();
         }
 
-        self.scored_tokens = Some(total_scored);
+        self.telemetry = ((total_scored > 0).then_some(total_scored), init_loss);
         Ok(InstructTrainResult {
             epoch_metrics,
             best_epoch,
@@ -491,10 +495,10 @@ impl InstructTrainer {
         self.val_data.len()
     }
 
-    /// Total response tokens scored across all epochs in the most recent `train()` call.
+    /// Scored token count and pre-step-0 validation loss from the most recent `train()` call.
     #[must_use]
-    pub fn scored_tokens(&self) -> Option<usize> {
-        self.scored_tokens
+    pub fn telemetry(&self) -> (Option<usize>, Option<f64>) {
+        self.telemetry
     }
 
     /// Save a checkpoint with LoRA adapter weights and training metadata.

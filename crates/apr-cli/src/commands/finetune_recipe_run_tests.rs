@@ -77,8 +77,7 @@ fn receipt_carries_hashes_version_commit_and_hyperparameters() {
     assert_eq!(h["seed"], 11);
     assert_eq!(h["method"], "qlora");
     assert_eq!(h["rank"], 4);
-    assert_eq!(h["alpha"], 8.0);
-    assert_eq!(h["dropout"], 0.0);
+    assert!(h["alpha"] == 8.0 && h["dropout"] == 0.0);
     assert_eq!(h["target_set"], json!(["q_proj", "v_proj"]));
     assert_eq!(h["epochs"], 2);
     assert_eq!(h["learning_rate"], 0.0002);
@@ -97,10 +96,8 @@ fn receipt_carries_hashes_version_commit_and_hyperparameters() {
 fn receipt_includes_f2_fields_and_null_when_unmeasured() {
     let dir = scratch("f2-unmeasured");
     let v = receipt_for(&dir, 11);
-    let keys = concat!(
-        "loss_mask_mode scored_tokens padded_vocab_size ",
-        "backend_actually_used initial_eval_loss final_eval_loss"
-    );
+    let keys =
+        "loss_mask_mode scored_tokens padded_vocab_size backend initial_eval_loss final_eval_loss";
     assert!(keys.split(' ').all(|k| v.get(k) == Some(&Value::Null)));
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -632,6 +629,12 @@ fn receipt_records_the_values_the_run_used_when_the_recipe_omits_them() {
         h["max_seq_len"].as_u64().is_some_and(|m| m > 0),
         "max_seq_len resolved: {h}"
     );
+    std::fs::write(&path, format!("{}lora:\n  dropout: 0.2\n", recipe_text(1))).expect("drop");
+    let (rec2, rc2) = crate::commands::finetune::recipe_receipt_for_run(&path, &flags).expect("p2");
+    crate::commands::finetune::run_recipe_with(&rec2, &rc2, &flags, &mut out, |_, _, _| Ok(()))
+        .expect("run2");
+    let d_raw = std::fs::read_to_string(dir.join("out").join(RECEIPT_FILE)).expect("r2");
+    assert!(d_raw.contains("\"dropout\": 0.0") && d_raw.contains("\"lora.dropout\""));
     std::fs::remove_dir_all(&dir).ok();
 }
 

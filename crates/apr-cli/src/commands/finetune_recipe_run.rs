@@ -100,8 +100,9 @@ pub(crate) struct RunMeasurements {
     pub(crate) scored_tokens: Option<usize>,
     pub(crate) padded_vocab_size: Option<usize>,
     pub(crate) target_set: Option<Vec<String>>,
-    pub(crate) backend_actually_used: Option<&'static str>,
-    pub(crate) eval_loss: Option<(f64, f64)>,
+    pub(crate) backend: Option<&'static str>,
+    pub(crate) initial_eval_loss: Option<f64>,
+    pub(crate) final_eval_loss: Option<f64>,
 }
 
 thread_local! {
@@ -123,24 +124,8 @@ impl Drop for RunMeasurementsGuard {
     }
 }
 
-pub(crate) fn record_run(
-    loss_mask_mode: Option<&'static str>,
-    scored_tokens: Option<usize>,
-    vocab: usize,
-    targets: Vec<String>,
-    backend: &'static str,
-    eval: Option<(f32, f32)>,
-) {
-    RUN_MEAS.with(|c| {
-        *c.borrow_mut() = Some(RunMeasurements {
-            loss_mask_mode,
-            scored_tokens,
-            padded_vocab_size: Some(vocab),
-            target_set: Some(targets),
-            backend_actually_used: Some(backend),
-            eval_loss: eval.map(|(i, f)| (f64::from(i), f64::from(f))),
-        });
-    });
+pub(crate) fn record_run(m: RunMeasurements) {
+    RUN_MEAS.with(|c| *c.borrow_mut() = Some(m));
 }
 
 pub(crate) fn take_run_measurements() -> RunMeasurements {
@@ -162,7 +147,7 @@ pub(crate) struct ResolvedRun<'a> {
     pub(crate) loss_mask_mode: Option<&'a str>,
     pub(crate) scored_tokens: Option<usize>,
     pub(crate) padded_vocab_size: Option<usize>,
-    pub(crate) backend_actually_used: Option<&'a str>,
+    pub(crate) backend: Option<&'a str>,
     pub(crate) initial_eval_loss: Option<f64>,
     pub(crate) final_eval_loss: Option<f64>,
 }
@@ -199,7 +184,7 @@ pub(crate) fn build_receipt(
         "loss_mask_mode": resolved.loss_mask_mode,
         "scored_tokens": resolved.scored_tokens,
         "padded_vocab_size": resolved.padded_vocab_size,
-        "backend_actually_used": resolved.backend_actually_used,
+        "backend": resolved.backend,
         "initial_eval_loss": resolved.initial_eval_loss,
         "final_eval_loss": resolved.final_eval_loss,
         "overrides": base.overrides,
@@ -220,11 +205,15 @@ pub(crate) fn write_receipt(dir: &Path, receipt: &Value) -> Result<PathBuf> {
     std::fs::create_dir_all(dir)
         .map_err(|e| CliError::ValidationFailed(format!("cannot create {}: {e}", dir.display())))?;
     let path = dir.join(RECEIPT_FILE);
+    let tmp = dir.join(format!(".{RECEIPT_FILE}.tmp"));
     let mut text = serde_json::to_string_pretty(receipt)
         .map_err(|e| CliError::ValidationFailed(format!("cannot serialize receipt: {e}")))?;
     text.push('\n');
-    std::fs::write(&path, text)
-        .map_err(|e| CliError::ValidationFailed(format!("cannot write {}: {e}", path.display())))?;
+    std::fs::write(&tmp, text)
+        .map_err(|e| CliError::ValidationFailed(format!("cannot write {}: {e}", tmp.display())))?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        CliError::ValidationFailed(format!("cannot rename {}: {e}", path.display()))
+    })?;
     Ok(path)
 }
 
