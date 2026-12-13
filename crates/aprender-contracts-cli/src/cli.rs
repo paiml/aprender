@@ -135,27 +135,6 @@ pub enum Commands {
         #[arg(long)]
         shapes: PathBuf,
     },
-    /// Judge an N-Triples evidence graph against a grading contract. Exit 0 pass, 1 fail, 2 unreadable, 3 nothing judged
-    #[command(args_conflicts_with_subcommands = true)]
-    Grade {
-        #[command(subcommand)]
-        action: Option<GradeAction>,
-        /// Path to the grading contract YAML
-        #[arg(value_name = "GRADING_YAML")]
-        contract: Option<PathBuf>,
-        /// Path to the N-Triples evidence graph
-        #[arg(value_name = "EVIDENCE_NT")]
-        evidence: Option<PathBuf>,
-        /// Optional behaviour contract YAML to check against
-        #[arg(long)]
-        behaviour: Option<PathBuf>,
-        /// Output format (`text`, `json`, `coursera`, `edx`)
-        #[arg(long, default_value = "text")]
-        format: String,
-        /// Judge only public clauses
-        #[arg(long)]
-        public_only: bool,
-    },
     /// Σ as OWL and its advisory TBox (ONT-001 §3.8, ONT-2c)
     Ontology {
         #[command(subcommand)]
@@ -555,6 +534,27 @@ pub enum Commands {
         contract_dir: PathBuf,
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Judge an N-Triples evidence graph against a grading contract. Exit 0 pass, 1 fail, 2 unreadable, 3 nothing judged
+    #[command(args_conflicts_with_subcommands = true)]
+    Grade {
+        #[command(subcommand)]
+        action: Option<GradeAction>,
+        /// Path to the grading contract YAML
+        #[arg(value_name = "GRADING_YAML")]
+        contract: Option<PathBuf>,
+        /// Path to the N-Triples evidence graph
+        #[arg(value_name = "EVIDENCE_NT")]
+        evidence: Option<PathBuf>,
+        /// Optional behaviour contract YAML to check against
+        #[arg(long)]
+        behaviour: Option<PathBuf>,
+        /// Output format (`text`, `json`, `coursera`, `edx`)
+        #[arg(long, default_value = "text")]
+        format: String,
+        /// Judge only public clauses
+        #[arg(long)]
+        public_only: bool,
     },
 }
 
