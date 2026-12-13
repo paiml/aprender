@@ -80,6 +80,8 @@ pub enum TrainEventPayload {
 #[derive(Copy, Clone, Debug)]
 pub struct SequencedTrainEvent { pub seq_id: u64, pub timestamp_unix_ms: u64, pub payload: TrainEventPayload }
 const _: () = assert!(core::mem::size_of::<SequencedTrainEvent>() == 128);
+pub mod ring;
+pub use ring::{spsc_ring, spsc_ring_typed, RingFull, SpscConsumer, SpscProducer, RING_CAPACITY};
 #[cfg(test)]
 mod tests {
     use super::*;
