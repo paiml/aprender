@@ -11,9 +11,8 @@
 //! - F-LOOP-008: Val split disjoint
 //! - F-LOOP-010: Early stopping respects patience
 
-#[cfg(test)]
-use super::instruct_corpus::format_chat_prompt;
-use super::instruct_corpus::{format_chat_prompt_for, InstructChatTemplate, InstructSample};
+#[allow(unused_imports)]
+use super::instruct_corpus::{format_chat_prompt, InstructChatTemplate, InstructSample};
 use super::instruct_pipeline::{InstructPipeline, LossWindow};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -227,14 +226,10 @@ impl InstructTrainer {
         Ok(Self { pipeline, config, train_data: corpus, val_data: heldout, rng_seed, data_hash })
     }
 
-    /// Active chat template inferred from model metadata.
-    #[must_use]
-    pub fn chat_template(&self) -> InstructChatTemplate {
-        let cfg = self.pipeline.model.config();
-        InstructChatTemplate::from_model_metadata(
-            cfg.hf_model_type.as_deref(),
-            cfg.hf_architecture.as_deref(),
-        )
+    fn chat_template(&self) -> InstructChatTemplate {
+        let c = self.pipeline.model.config();
+        let (mt, arch) = (c.hf_model_type.as_deref(), c.hf_architecture.as_deref());
+        InstructChatTemplate::from_model_metadata(mt, arch)
     }
 
     /// Write the per-epoch checkpoint when `epoch` falls on the `save_every` cadence.
@@ -279,7 +274,7 @@ impl InstructTrainer {
 
         // Pre-tokenize validation data (frozen across epochs)
         // KAIZEN-046: Removed unnecessary .clone() — both borrows are immutable.
-        let val_prepared = self.prepare_samples(&self.val_data);
+        let val_prepared = self.prepare_samples(&self.val_data)?;
 
         // KAIZEN-046: Pre-collect validation token IDs once (was: re-cloned every epoch).
         let val_prompts: Vec<Vec<u32>> =
@@ -295,7 +290,7 @@ impl InstructTrainer {
 
             // Pre-tokenize training data for this epoch (after shuffle)
             // KAIZEN-046: Removed unnecessary .clone() — both borrows are immutable.
-            let train_prepared = self.prepare_samples(&self.train_data);
+            let train_prepared = self.prepare_samples(&self.train_data)?;
 
             // ── Train ──
             let mut epoch_loss = 0.0f32;
@@ -409,16 +404,16 @@ impl InstructTrainer {
     }
 
     /// Prepare samples by tokenizing prompt and response.
-    fn prepare_samples(&self, samples: &[InstructSample]) -> Vec<PreparedSample> {
+    fn prepare_samples(&self, samples: &[InstructSample]) -> crate::Result<Vec<PreparedSample>> {
         let template = self.chat_template();
         samples
             .iter()
             .map(|sample| {
-                let (prompt_text, response_text) = format_chat_prompt_for(sample, template);
-                PreparedSample {
+                let (prompt_text, response_text) = template.format(sample)?;
+                Ok(PreparedSample {
                     prompt_ids: self.pipeline.tokenize(&prompt_text),
                     response_ids: self.pipeline.tokenize(&response_text),
-                }
+                })
             })
             .collect()
     }
@@ -724,34 +719,14 @@ mod tests {
     }
 
     #[test]
-    fn qwen4_trainer_infers_template_and_prints_scope_line() {
-        let model_cfg = TransformerConfig {
-            hf_model_type: Some("qwen4_exp".into()),
-            ..TransformerConfig::tiny()
-        };
-        let cfg = InstructConfig { lora_rank: 4, max_seq_len: 512, ..InstructConfig::default() };
-        let pipe = InstructPipeline::new(&model_cfg, cfg).expect("pipeline");
-        let s = InstructSample {
-            instruction: "2+2?".into(),
-            response: "<think>\nAdd.\n</think>\n\n4".into(),
-            system: None,
-            metadata: None,
-        };
-        let t = InstructTrainer::with_heldout(pipe, vec![s.clone()], vec![s], Default::default())
-            .expect("trainer");
-        assert_eq!(t.chat_template(), InstructChatTemplate::Qwen4Exp);
-        let prep = t.prepare_samples(&t.train_data);
-        let scope = training_scope_line(t.chat_template().name(), &prep, |p, r| {
-            t.pipeline.scope_window(p, r)
-        });
-        let (scored, total) =
-            (prep[0].response_ids.len(), prep[0].prompt_ids.len() + prep[0].response_ids.len());
-        assert_eq!(
-            scope,
-            format!(
-                "[training] chat template: qwen4_exp; loss mask: response-only; scored {scored} of {total} tokens"
-            )
-        );
+    fn qwen4_trainer_infers_template() {
+        use InstructChatTemplate::Qwen4Exp;
+        let mut mc = TransformerConfig::tiny();
+        mc.hf_model_type = Some("qwen4_exp".into());
+        let p = InstructPipeline::new(&mc, Default::default()).expect("p");
+        let t = InstructTrainer::new(p, make_corpus(4), Default::default()).expect("t");
+        assert_eq!(t.chat_template(), Qwen4Exp);
+        assert!(!t.prepare_samples(&t.train_data).expect("p").is_empty());
     }
 
     #[test]

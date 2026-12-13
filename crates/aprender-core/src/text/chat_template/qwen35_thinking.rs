@@ -405,3 +405,47 @@ pub fn split_thinking(text: &str) -> (Option<String>, String) {
         None => (None, text.to_string()),
     }
 }
+
+/// Rejects unclosed, orphan, nested, extra, or non-leading `<think>` spans.
+pub fn try_split_thinking(text: &str) -> Result<(Option<String>, String), AprenderError> {
+    let t = text.trim_start();
+    if !t.contains("<think>") && !t.contains("</think>") {
+        return Ok((None, text.into()));
+    }
+    let (i, a) = t
+        .strip_prefix("<think>")
+        .and_then(|r| r.split_once("</think>"))
+        .ok_or_else(|| qwen35_err("malformed <think>"))?;
+    if i.contains("<think>") || a.contains("<think>") || a.contains("</think>") {
+        return Err(qwen35_err("nested <think>"));
+    }
+    let r = i.trim();
+    Ok(((!r.is_empty()).then(|| r.into()), a.trim().into()))
+}
+
+/// Render a Qwen4 (`qwen4_exp`) SFT turn split at `{%- generation %}`.
+pub fn render_qwen4_sft_turn(
+    sys: Option<&str>,
+    u: &str,
+    r: &str,
+) -> Result<(String, String), AprenderError> {
+    let (think, ans) = try_split_thinking(r)?;
+    let mut opts = Qwen35ThinkingOptions::default();
+    opts.add_generation_prompt = false;
+    let mk = |r: &str, c: &str, rc| ThinkingMessage {
+        role: r.into(),
+        content: c.into(),
+        reasoning_content: rc,
+        ..Default::default()
+    };
+    let mut m = vec![mk("user", u, None)];
+    if let Some(s) = sys.filter(|s| !s.trim().is_empty()) {
+        m.insert(0, mk("system", s, None));
+    }
+    let mut p = Qwen35ThinkingTemplate.render(&m, &opts)?;
+    p.push_str("<|im_start|>assistant\n");
+    m.push(mk("assistant", &ans, think));
+    let full = Qwen35ThinkingTemplate.render(&m, &opts)?;
+    let b = full.strip_prefix(&p).ok_or_else(|| qwen35_err("prefix"))?;
+    Ok((p, b.strip_suffix('\n').unwrap_or(b).into()))
+}

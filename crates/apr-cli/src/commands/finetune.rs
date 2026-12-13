@@ -820,7 +820,11 @@ fn execute_training_wgpu(
     if is_dpo {
         train_wgpu_dpo(&mut pipeline, data_path, epochs, json_output)?;
     } else {
-        train_wgpu_sft(&mut pipeline, &corpus, epochs, json_output)?;
+        let tpl = entrenar::finetune::InstructChatTemplate::from_model_metadata(
+            model_config.hf_model_type.as_deref(),
+            model_config.hf_architecture.as_deref(),
+        );
+        train_wgpu_sft(&mut pipeline, &corpus, tpl, epochs, json_output)?;
     }
 
     eprintln!(
@@ -999,6 +1003,7 @@ fn train_wgpu_dpo(
 fn train_wgpu_sft(
     pipeline: &mut entrenar::finetune::wgpu_pipeline::WgpuInstructPipeline,
     corpus: &[entrenar::finetune::instruct_corpus::InstructSample],
+    chat_template: entrenar::finetune::InstructChatTemplate,
     epochs: u32,
     json_output: bool,
 ) -> Result<()> {
@@ -1007,8 +1012,11 @@ fn train_wgpu_sft(
         let mut total_tokens = 0usize;
 
         for (i, sample) in corpus.iter().enumerate() {
-            let prompt_ids = pipeline.encode(&sample.instruction);
-            let response_ids = pipeline.encode(&sample.response);
+            let (prompt, response) = chat_template
+                .format(sample)
+                .map_err(|e| CliError::ValidationFailed(e.to_string()))?;
+            let prompt_ids = pipeline.encode(&prompt);
+            let response_ids = pipeline.encode(&response);
             let result = pipeline.train_step(&prompt_ids, &response_ids);
             check_wgpu_finite(epoch, i, result.loss)?;
             total_loss += result.loss * result.num_response_tokens as f32;
