@@ -400,8 +400,9 @@ impl CudaBlockScratch {
         let num_heads = config.num_attention_heads;
         let head_dim = config.head_dim();
 
-        // LoRA scratch: cover projection outputs, hidden_size (grad_norm1), and lora_rank
-        let max_proj_dim = q_dim.max(kv_hidden_size).max(hidden_size).max(lora_rank);
+        // LoRA scratch: cover projection outputs, FFN intermediate, hidden_size, and lora_rank
+        let max_proj_dim =
+            q_dim.max(kv_hidden_size).max(hidden_size).max(intermediate_size).max(lora_rank);
         let lora_inter_size = (max_seq_len * lora_rank).max(1);
         let lora_temp_size = if lora_rank > 0 { (max_seq_len * max_proj_dim).max(1) } else { 1 };
 
@@ -2767,6 +2768,26 @@ impl CudaBlock {
             CudaBlock::Fp32(_) => Err(CudaTensorError::KernelError("NF4 only".into())),
         }
     }
+    /// Set optional FFN (`gate`, `up`, `down`) LoRA weights on an NF4 block (`#8634`).
+    pub fn set_lora_ffn(
+        &mut self,
+        gate: Option<(&[f32], &[f32])>,
+        up: Option<(&[f32], &[f32])>,
+        down: Option<(&[f32], &[f32])>,
+    ) -> Result<()> {
+        match self {
+            CudaBlock::Nf4(b) => b.set_lora_ffn(gate, up, down),
+            CudaBlock::Fp32(_) => Err(CudaTensorError::KernelError("NF4 only".into())),
+        }
+    }
+
+    /// Download FFN LoRA weights (`[A_gate, s*B_gate, A_up, s*B_up, A_down, s*B_down]`, `#8634`).
+    pub fn download_lora_ffn_weights(&self) -> Result<[Vec<f32>; 6]> {
+        match self {
+            CudaBlock::Nf4(b) => b.download_lora_ffn_weights(),
+            CudaBlock::Fp32(_) => Err(CudaTensorError::KernelError("NF4 only".into())),
+        }
+    }
 }
 
 /// CPU fallback stub for CudaBlock.
@@ -2825,16 +2846,22 @@ pub struct CudaNf4TransformerBlock {
     w_gate_fp32: GpuBuffer<f32>,
     w_up_fp32: GpuBuffer<f32>,
     w_down_fp32: GpuBuffer<f32>,
-    // LoRA adapters for Q, K, V, and O projections (ENT-153, #8634)
+    // LoRA adapters for Q, K, V, O, and FFN (gate/up/down) projections (ENT-153, #8634)
     // None when LoRA is not active (inference-only or non-QLoRA training)
-    lora_a_q: Option<GpuBuffer<f32>>, // [hidden_size, rank]
-    lora_b_q: Option<GpuBuffer<f32>>, // [rank, q_dim]
-    lora_a_k: Option<GpuBuffer<f32>>, // [hidden_size, rank]
-    lora_b_k: Option<GpuBuffer<f32>>, // [rank, kv_hidden]
-    lora_a_v: Option<GpuBuffer<f32>>, // [hidden_size, rank]
-    lora_b_v: Option<GpuBuffer<f32>>, // [rank, kv_hidden]
-    lora_a_o: Option<GpuBuffer<f32>>, // [q_dim, rank]
-    lora_b_o: Option<GpuBuffer<f32>>, // [rank, hidden_size]
+    lora_a_q: Option<GpuBuffer<f32>>,    // [hidden_size, rank]
+    lora_b_q: Option<GpuBuffer<f32>>,    // [rank, q_dim]
+    lora_a_k: Option<GpuBuffer<f32>>,    // [hidden_size, rank]
+    lora_b_k: Option<GpuBuffer<f32>>,    // [rank, kv_hidden]
+    lora_a_v: Option<GpuBuffer<f32>>,    // [hidden_size, rank]
+    lora_b_v: Option<GpuBuffer<f32>>,    // [rank, kv_hidden]
+    lora_a_o: Option<GpuBuffer<f32>>,    // [q_dim, rank]
+    lora_b_o: Option<GpuBuffer<f32>>,    // [rank, hidden_size]
+    lora_a_gate: Option<GpuBuffer<f32>>, // [hidden_size, rank]
+    lora_b_gate: Option<GpuBuffer<f32>>, // [rank, intermediate_size]
+    lora_a_up: Option<GpuBuffer<f32>>,   // [hidden_size, rank]
+    lora_b_up: Option<GpuBuffer<f32>>,   // [rank, intermediate_size]
+    lora_a_down: Option<GpuBuffer<f32>>, // [intermediate_size, rank]
+    lora_b_down: Option<GpuBuffer<f32>>, // [rank, hidden_size]
     lora_scale: f32,
     lora_rank: usize,
     // QK-norm weights (ENT-270: per-head RMSNorm on Q and K, shape=[head_dim])
@@ -3161,6 +3188,12 @@ impl CudaNf4TransformerBlock {
             lora_b_v,
             lora_a_o: None,
             lora_b_o: None,
+            lora_a_gate: None,
+            lora_b_gate: None,
+            lora_a_up: None,
+            lora_b_up: None,
+            lora_a_down: None,
+            lora_b_down: None,
             lora_scale,
             lora_rank,
             q_norm_weight,
@@ -3493,6 +3526,9 @@ impl CudaNf4TransformerBlock {
 
         scratch.op_end(_t, OP_GATE_UP_GEMM);
 
+        add_lora_forward((&self.lora_a_gate, &self.lora_b_gate), &scratch.norm2_out, &mut scratch.gate_out, (&mut scratch.lora_temp, &mut scratch.lora_inter), (seq_len, hidden_size, self.lora_rank, intermediate_size), self.lora_scale, stream)?;
+        add_lora_forward((&self.lora_a_up, &self.lora_b_up), &scratch.norm2_out, &mut scratch.up_out, (&mut scratch.lora_temp, &mut scratch.lora_inter), (seq_len, hidden_size, self.lora_rank, intermediate_size), self.lora_scale, stream)?;
+
         if nan_scan_enabled() {
             let l = self.layer_idx;
             nan_scan_f32(&format!("L{l} gate"), &scratch.gate_out, seq_len * intermediate_size, stream);
@@ -3532,6 +3568,8 @@ impl CudaNf4TransformerBlock {
         }
 
         scratch.op_end(_t, OP_DOWN_GEMM);
+
+        add_lora_forward((&self.lora_a_down, &self.lora_b_down), &scratch.swiglu_out, &mut scratch.ffn_out, (&mut scratch.lora_temp, &mut scratch.lora_inter), (seq_len, intermediate_size, self.lora_rank, hidden_size), self.lora_scale, stream)?;
 
         if nan_scan_enabled() {
             let l = self.layer_idx;
@@ -5217,19 +5255,37 @@ impl CudaNf4TransformerBlock {
         Ok((a_q, b_q, a_v, b_v))
     }
 
+    fn rd_lora(&self, b: Option<&GpuBuffer<f32>>, sc: f32) -> Result<Vec<f32>> {
+        let Some(buf) = b else { return Ok(Vec::new()) };
+        let mut h = vec![0.0f32; buf.len()];
+        buf.copy_to_host(&mut h)?;
+        Ok(h.into_iter().map(|v| v * sc).collect())
+    }
+
+    fn up_lora(
+        &self,
+        p: Option<(&[f32], &[f32])>,
+        i: usize,
+        o: usize,
+    ) -> Result<(Option<GpuBuffer<f32>>, Option<GpuBuffer<f32>>)> {
+        let r = self.lora_rank;
+        match p {
+            None => Ok((None, None)),
+            Some((a, b)) if r > 0 && a.len() == i * r && b.len() == r * o => Ok((
+                Some(GpuBuffer::from_host(&self.ctx, a)?),
+                Some(GpuBuffer::from_host(&self.ctx, b)?),
+            )),
+            Some(_) => Err(CudaTensorError::TransferFailed("LoRA mismatch".into())),
+        }
+    }
+
     /// Download K and O LoRA weights (`(A_k, scale*B_k, A_o, scale*B_o)`).
     pub fn download_lora_ko_weights(&self) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>)> {
-        let rd = |b: Option<&GpuBuffer<f32>>, sc: f32| -> Result<Vec<f32>> {
-            let Some(buf) = b else { return Ok(Vec::new()) };
-            let mut h = vec![0.0f32; buf.len()];
-            buf.copy_to_host(&mut h)?;
-            Ok(h.into_iter().map(|v| v * sc).collect())
-        };
         Ok((
-            rd(self.lora_a_k.as_ref(), 1.0)?,
-            rd(self.lora_b_k.as_ref(), self.lora_scale)?,
-            rd(self.lora_a_o.as_ref(), 1.0)?,
-            rd(self.lora_b_o.as_ref(), self.lora_scale)?,
+            self.rd_lora(self.lora_a_k.as_ref(), 1.0)?,
+            self.rd_lora(self.lora_b_k.as_ref(), self.lora_scale)?,
+            self.rd_lora(self.lora_a_o.as_ref(), 1.0)?,
+            self.rd_lora(self.lora_b_o.as_ref(), self.lora_scale)?,
         ))
     }
 
@@ -5239,18 +5295,36 @@ impl CudaNf4TransformerBlock {
         kl: Option<(&[f32], &[f32])>,
         ol: Option<(&[f32], &[f32])>,
     ) -> Result<()> {
-        let (r, h, qd) = (self.lora_rank, self.config.hidden_size, self.config.q_dim());
+        let (h, qd) = (self.config.hidden_size, self.config.q_dim());
         let kv = self.config.num_kv_heads * self.config.head_dim();
-        let up = |p: Option<(&[f32], &[f32])>, i: usize, o: usize| match p {
-            None => Ok((None, None)),
-            Some((a, b)) if r > 0 && a.len() == i * r && b.len() == r * o => Ok((
-                Some(GpuBuffer::from_host(&self.ctx, a)?),
-                Some(GpuBuffer::from_host(&self.ctx, b)?),
-            )),
-            Some(_) => Err(CudaTensorError::TransferFailed("LoRA mismatch".into())),
-        };
-        (self.lora_a_k, self.lora_b_k) = up(kl, h, kv)?;
-        (self.lora_a_o, self.lora_b_o) = up(ol, qd, h)?;
+        (self.lora_a_k, self.lora_b_k) = self.up_lora(kl, h, kv)?;
+        (self.lora_a_o, self.lora_b_o) = self.up_lora(ol, qd, h)?;
+        Ok(())
+    }
+
+    /// Download FFN LoRA weights (`[A_gate, s*B_gate, A_up, s*B_up, A_down, s*B_down]`).
+    pub fn download_lora_ffn_weights(&self) -> Result<[Vec<f32>; 6]> {
+        Ok([
+            self.rd_lora(self.lora_a_gate.as_ref(), 1.0)?,
+            self.rd_lora(self.lora_b_gate.as_ref(), self.lora_scale)?,
+            self.rd_lora(self.lora_a_up.as_ref(), 1.0)?,
+            self.rd_lora(self.lora_b_up.as_ref(), self.lora_scale)?,
+            self.rd_lora(self.lora_a_down.as_ref(), 1.0)?,
+            self.rd_lora(self.lora_b_down.as_ref(), self.lora_scale)?,
+        ])
+    }
+
+    /// Set optional FFN (`gate`/`up`: `[hidden, rank]/[rank, inter]`; `down`: `[inter, rank]/[rank, hidden]`) LoRA adapters.
+    pub fn set_lora_ffn(
+        &mut self,
+        gate: Option<(&[f32], &[f32])>,
+        up: Option<(&[f32], &[f32])>,
+        down: Option<(&[f32], &[f32])>,
+    ) -> Result<()> {
+        let (h, inter) = (self.config.hidden_size, self.config.intermediate_size);
+        (self.lora_a_gate, self.lora_b_gate) = self.up_lora(gate, h, inter)?;
+        (self.lora_a_up, self.lora_b_up) = self.up_lora(up, h, inter)?;
+        (self.lora_a_down, self.lora_b_down) = self.up_lora(down, inter, h)?;
         Ok(())
     }
 
@@ -5641,3 +5715,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "cuda"))]
+#[path = "cuda_block_ffn_tests.rs"]
+mod ffn_tests;
