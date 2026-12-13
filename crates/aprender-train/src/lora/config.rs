@@ -70,6 +70,12 @@ impl LoRAConfig {
         self
     }
 
+    /// Target Qwen4 attention + shared-expert projections while keeping MoE router frozen.
+    pub fn target_qwen4_attention_shared_expert(mut self) -> Self {
+        self.target_modules = super::qwen4_attention_shared_expert_targets().into_iter().collect();
+        self
+    }
+
     /// Target specific layer indices
     ///
     /// # Example
