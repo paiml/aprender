@@ -458,31 +458,46 @@ impl Transformer {
         for (layer_idx, layer) in self.layers.iter().enumerate() {
             let norm1 = layer.input_norm.forward_batched(&hidden, seq_len, hidden_size);
 
-            // KAIZEN-011: Apply LoRA to attention Q/V projections
-            let attn_out = if per > 0 {
+            let (attn_ad, ffn_ad) = if per > 0 {
                 let s = &lora_layers[layer_idx * per..(layer_idx + 1) * per];
-                let mut ad = None;
+                let mut tagged = None;
                 #[cfg(not(target_arch = "wasm32"))]
                 if s.iter().any(|l| l.target().is_some()) {
                     use crate::finetune::instruct_pipeline::LoraModule as M;
                     assert!(s.iter().all(|l| l.target().is_some()), "mixed LoRA targets");
-                    let ms = [M::QProj, M::KProj, M::VProj, M::OProj];
-                    ad = Some(ms.map(|m| s.iter().find(|l| l.target() == Some(m))));
+                    let find = |m| s.iter().find(|l| l.target() == Some(m));
+                    tagged = Some((
+                        [M::QProj, M::KProj, M::VProj, M::OProj].map(find),
+                        [M::GateProj, M::UpProj, M::DownProj].map(find),
+                    ));
                 }
-                let ad = ad.unwrap_or_else(|| match s.len() {
-                    1 => [Some(&s[0]), None, None, None],
-                    2 => [Some(&s[0]), None, Some(&s[1]), None],
-                    4 => [Some(&s[0]), Some(&s[1]), Some(&s[2]), Some(&s[3])],
+                tagged.unwrap_or_else(|| match s.len() {
+                    1 => ([Some(&s[0]), None, None, None], [None; 3]),
+                    2 => ([Some(&s[0]), None, Some(&s[1]), None], [None; 3]),
+                    4 => ([Some(&s[0]), Some(&s[1]), Some(&s[2]), Some(&s[3])], [None; 3]),
+                    7 => (
+                        [Some(&s[0]), Some(&s[1]), Some(&s[2]), Some(&s[3])],
+                        [Some(&s[4]), Some(&s[5]), Some(&s[6])],
+                    ),
                     k => panic!("unsupported untagged LoRA count {k}"),
-                });
-                layer.self_attn.forward_with_lora_adapters(&norm1, seq_len, ad)
+                })
+            } else {
+                ([None; 4], [None; 3])
+            };
+
+            let attn_out = if attn_ad.iter().any(Option::is_some) {
+                layer.self_attn.forward_with_lora_adapters(&norm1, seq_len, attn_ad)
             } else {
                 layer.self_attn.forward(&norm1, seq_len)
             };
 
             let residual = crate::autograd::add(&hidden, &attn_out);
             let norm2 = layer.post_attn_norm.forward_batched(&residual, seq_len, hidden_size);
-            let ffn_out = layer.ffn.forward(&norm2, seq_len);
+            let ffn_out = if ffn_ad.iter().any(Option::is_some) {
+                layer.ffn.forward_with_lora_adapters(&norm2, seq_len, ffn_ad)
+            } else {
+                layer.ffn.forward(&norm2, seq_len)
+            };
             hidden = crate::autograd::add(&residual, &ffn_out);
         }
 
