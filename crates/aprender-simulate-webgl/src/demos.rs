@@ -57,7 +57,7 @@ impl QueueingDemo {
                     Some(s) => *s = ev + exp(self.st[1]),
                     None => self.queue_len += 1,
                 }
-            } else if let Some(s) = self.slots.iter_mut().find(|&&mut t| t == dep) {
+            } else if let Some(s) = self.slots.iter_mut().find(|t| t.to_bits() == dep.to_bits()) {
                 self.departures += 1;
                 *s = if self.queue_len > 0 {
                     self.queue_len -= 1;
@@ -108,6 +108,9 @@ impl TspGraspDemo {
     }
     pub fn step(&mut self) -> bool {
         let (n, t, c) = (self.tour.len(), &mut self.tour, &self.cities);
+        if n < 4 || c.len() < n {
+            return false;
+        }
         for i in 0..n - 1 {
             for j in i + 2..n {
                 let d = |u: usize, v: usize| d2(c, t[u], t[v]);
@@ -170,9 +173,8 @@ impl SirEpidemicDemo {
         let k2 = f(s0 + 0.5 * dt * k1[0], i0 + 0.5 * dt * k1[1]);
         let k3 = f(s0 + 0.5 * dt * k2[0], i0 + 0.5 * dt * k2[1]);
         let k4 = f(s0 + dt * k3[0], i0 + dt * k3[1]);
-        for j in 0..3 {
-            self.0[j] += (dt / 6.0) * (k1[j] + 2.0 * k2[j] + 2.0 * k3[j] + k4[j]);
-        }
+        let rk = |j: usize| (dt / 6.0) * (k1[j] + 2.0 * k2[j] + 2.0 * k3[j] + k4[j]);
+        self.0 = [self.0[0] + rk(0), self.0[1] + rk(1), self.0[2] + rk(2)];
         self.1 = self.1.max(self.0[1]);
     }
 }

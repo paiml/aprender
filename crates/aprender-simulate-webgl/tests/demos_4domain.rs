@@ -98,3 +98,8 @@ fn sir_epidemic_rk4_conserves_population_and_tracks_peak() {
     assert!(sir.1 > 300.0);
     assert!(sir.0[2] > 900.0);
 }
+
+#[test]
+fn tsp_grasp_default_step_returns_false_without_panicking() {
+    assert!(!TspGraspDemo::default().step());
+}
