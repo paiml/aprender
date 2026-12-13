@@ -225,7 +225,8 @@ fn extract_vocab_with_added_tokens(
 /// Extract a u32 field from a config JSON, returning 0 if missing.
 fn get_config_u32(config: Option<&serde_json::Value>, key: &str) -> u32 {
     config
-        .and_then(|cfg| cfg.get(key).and_then(|v| v.as_u64()))
+        .and_then(|c| c.get(key).or_else(|| c.get("text_config").and_then(|t| t.get(key))))
+        .and_then(|v| v.as_u64())
         .map(|v| v as u32)
         .unwrap_or(0)
 }
@@ -236,11 +237,11 @@ fn resolve_bos_eos(
     sibling_config: Option<&serde_json::Value>,
 ) -> (Option<u32>, Option<u32>) {
     let mut bos = sibling_config
-        .and_then(|cfg| cfg.get("bos_token_id").and_then(|v| v.as_u64()))
-        .map(|v| v as u32);
+        .and_then(|c| c.get("bos_token_id").or_else(|| c.get("text_config").and_then(|t| t.get("bos_token_id"))))
+        .and_then(|v| v.as_u64()).map(|v| v as u32);
     let mut eos = sibling_config
-        .and_then(|cfg| cfg.get("eos_token_id").and_then(|v| v.as_u64()))
-        .map(|v| v as u32);
+        .and_then(|c| c.get("eos_token_id").or_else(|| c.get("text_config").and_then(|t| t.get("eos_token_id"))))
+        .and_then(|v| v.as_u64()).map(|v| v as u32);
 
     if bos.is_none() || eos.is_none() {
         if let Some(added_tokens) = json.get("added_tokens").and_then(|v| v.as_array()) {

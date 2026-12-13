@@ -81,6 +81,7 @@ fn test_run_no_model() {
         0,
         None,
         None,
+        None,
     );
     assert!(result.is_err());
 }
@@ -118,6 +119,7 @@ fn test_run_plan_with_model_size() {
         false,
         false,
         0,
+        None,
         None,
         None,
     );
@@ -159,6 +161,7 @@ fn test_run_plan_json() {
         0,
         None,
         None,
+        None,
     );
     assert!(result.is_ok());
 }
@@ -198,6 +201,7 @@ fn test_run_with_model_file() {
         false,
         false,
         0,
+        None,
         None,
         None,
     );
@@ -330,6 +334,7 @@ fn test_run_training_creates_adapter() {
         true,
         false,
         0,
+        None,
         None,
         None,
     );
@@ -1325,6 +1330,7 @@ fn run_with_missing_model_file_errors() {
         false,         // experimental_mps
         0,             // gpu_share
         None,          // lora_alpha
+        None,          // lora_dropout
         None,          // target_modules
     );
     assert!(result.is_err());

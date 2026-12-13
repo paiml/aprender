@@ -315,6 +315,7 @@ mod tests {
             gradient_clip_norm: Some(1.0),
             quantize_nf4: true,
             lora_target_modules: LoraModule::default_targets(),
+            lora_dropout: 0.0,
         };
         let mut p = InstructPipeline::new(&cfg, icfg).expect("pipeline");
         // Empty block list isolates final RMSNorm backward output in `grad_buf_a`.

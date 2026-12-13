@@ -106,6 +106,17 @@ pub fn rms_norm_forward(
     rms_norm_forward_with_eps(input, gamma, output, batch_size, hidden_size, 1e-5, stream)
 }
 
+/// Validate that an RMSNorm epsilon is finite and non-negative.
+#[cfg(feature = "cuda")]
+pub(crate) fn validate_rmsnorm_eps(eps: f32) -> Result<()> {
+    if !eps.is_finite() || eps < 0.0 {
+        return Err(CudaTensorError::KernelError(format!(
+            "Invalid RMSNorm eps: {eps} (must be finite and non-negative)"
+        )));
+    }
+    Ok(())
+}
+
 /// FALSIFY-CUDA-RMSNORM-EPS-PARITY-001 (eps-aware variant): batched RMSNorm
 /// forward that honours `config.rms_norm_eps` instead of hardcoding 1e-5.
 ///
@@ -129,6 +140,7 @@ pub fn rms_norm_forward_with_eps(
     eps: f32,
     stream: &CudaStream,
 ) -> Result<()> {
+    validate_rmsnorm_eps(eps)?;
     let cache = FORWARD_KERNEL_CACHE.get().ok_or(CudaTensorError::DeviceNotInitialized)?;
     let mut cache = cache.lock().map_err(|_err| {
         CudaTensorError::KernelError("Failed to acquire kernel cache lock".to_string())
@@ -485,6 +497,7 @@ pub fn fused_residual_rmsnorm_forward(
     // 4. Missing pre-warm: this kernel JIT-compiled mid-training
     //    (Blackwell stream-poisoning class, PMAT-698). pre_warm_for_model
     //    now warms it at both Qwen2 (1e-6) and Llama (1e-5) eps.
+    validate_rmsnorm_eps(eps)?;
     let cache = FORWARD_KERNEL_CACHE.get().ok_or(CudaTensorError::DeviceNotInitialized)?;
     let mut cache = cache.lock().map_err(|_err| {
         CudaTensorError::KernelError("Failed to acquire kernel cache lock".to_string())
@@ -784,5 +797,76 @@ mod tests {
             "FALSIFY-CUDA-FUSED-RMSNORM-DEADLOCK-001: output disagrees with CPU \
              RMSNorm(residual+input) reference (max_diff={max_norm_diff})"
         );
+    }
+
+    #[test]
+    fn test_prewarm_does_not_poison_qwen_rmsnorm_eps() {
+        let device = match CudaDevice::default_device() {
+            Ok(d) => d,
+            Err(_) => return,
+        };
+        let ctx = device.context().clone();
+        let stream = device.stream();
+        init_forward_kernel_cache(ctx.clone()).expect("cache init");
+        // Unique hidden_size=384 so prior tests never pre-populate this cache slot.
+        let hidden = 384usize;
+        crate::autograd::cuda_forward::pre_warm_forward_kernels(hidden, 1024, 6, 2, 64, 8)
+            .expect("pre_warm");
+
+        // Small magnitude (~0.005) makes eps=1e-5 vs 1e-6 shift RMS denominator by ~25%.
+        let input: Vec<f32> = (0..hidden).map(|i| ((i as f32) * 0.013).sin() * 0.005).collect();
+        let gamma: Vec<f32> = vec![1.0; hidden];
+        let cpu_1e6 = cpu_rmsnorm_reference(&input, &gamma, 1e-6);
+
+        let inp_gpu = GpuBuffer::from_host(&ctx, &input).expect("input");
+        let gam_gpu = GpuBuffer::from_host(&ctx, &gamma).expect("gamma");
+        let mut out_gpu = GpuBuffer::<f32>::new(&ctx, hidden).expect("output");
+        rms_norm_forward_with_eps(&inp_gpu, &gam_gpu, &mut out_gpu, 1, hidden as u32, 1e-6, stream)
+            .expect("rms_norm_forward_with_eps");
+        stream.synchronize().expect("sync");
+        let mut gpu_out = vec![0.0f32; hidden];
+        out_gpu.copy_to_host(&mut gpu_out).expect("download");
+        let diff = cpu_1e6.iter().zip(&gpu_out).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(diff < 1e-4, "pre-warm poisoned eps=1e-6 cache key: max_diff={diff}");
+    }
+
+    #[test]
+    fn test_rms_norm_forward_rejects_invalid_eps() {
+        let device = match CudaDevice::default_device() {
+            Ok(d) => d,
+            Err(_) => return,
+        };
+        let ctx = device.context().clone();
+        let stream = device.stream();
+        init_forward_kernel_cache(ctx.clone()).expect("cache init");
+        let b = GpuBuffer::<f32>::new(&ctx, 64).expect("buf");
+        let mut ro = GpuBuffer::<f32>::new(&ctx, 64).expect("res_out");
+        let mut o = GpuBuffer::<f32>::new(&ctx, 64).expect("out");
+        for bad in [-1e-6f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(rms_norm_forward_with_eps(&b, &b, &mut o, 1, 64, bad, stream).is_err());
+            assert!(fused_residual_rmsnorm_forward(
+                &b, &b, &mut ro, &mut o, &b, 1, 64, bad, stream
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn test_rmsnorm_eps_validation_cache_key_and_ptx_no_gpu() {
+        for good in [0.0f32, 1e-6, 1e-5] {
+            assert!(validate_rmsnorm_eps(good).is_ok());
+        }
+        for bad in [-1e-6f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(validate_rmsnorm_eps(bad).is_err());
+        }
+        assert_ne!(
+            keys::batched_rmsnorm_fwd(896, keys::QWEN2_RMS_EPS),
+            keys::batched_rmsnorm_fwd(896, keys::LLAMA_RMS_EPS)
+        );
+        let ptx_qwen =
+            BatchedVectorizedRmsNormKernel::new(64, 1).with_epsilon(keys::QWEN2_RMS_EPS).emit_ptx();
+        let ptx_llama =
+            BatchedVectorizedRmsNormKernel::new(64, 1).with_epsilon(keys::LLAMA_RMS_EPS).emit_ptx();
+        assert_ne!(ptx_qwen, ptx_llama);
     }
 }

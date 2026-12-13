@@ -459,8 +459,12 @@ impl Transformer {
             let q_idx = layer_idx * 2;
             let v_idx = layer_idx * 2 + 1;
             let attn_out = if v_idx < lora_layers.len() {
+                let q_x = lora_layers[q_idx].apply_input_dropout(&norm1);
+                let v_x = lora_layers[v_idx].apply_input_dropout(&norm1);
                 layer.self_attn.forward_with_lora(
                     &norm1,
+                    &q_x,
+                    &v_x,
                     seq_len,
                     lora_layers[q_idx].lora_a(),
                     lora_layers[q_idx].lora_b(),

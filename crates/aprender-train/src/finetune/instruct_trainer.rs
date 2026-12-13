@@ -537,6 +537,7 @@ impl InstructTrainer {
             "samples_per_sec": metrics.samples_per_sec,
             "lora_rank": self.pipeline.config.lora_rank,
             "lora_alpha": self.pipeline.config.lora_alpha,
+            "lora_dropout": self.pipeline.config.lora_dropout,
             "data_hash": self.data_hash,
         });
 

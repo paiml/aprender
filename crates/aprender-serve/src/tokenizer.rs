@@ -190,7 +190,7 @@ impl BPETokenizer {
                 operation: "convert_token_id".to_string(),
                 reason: format!("Token ID {id} exceeds u32 limit"),
             })?;
-            token_to_id.insert(token.clone(), id);
+            token_to_id.entry(token.clone()).or_insert(id);
             id_to_token.insert(id, token);
         }
 
@@ -223,7 +223,7 @@ impl BPETokenizer {
 
         // PMAT-805: Cache vocabulary properties at construction (vLLM pattern)
         // This avoids repeated HashMap operations during inference
-        let vocab_size = token_to_id.len();
+        let vocab_size = id_to_token.len();
         let max_token_id = id_to_token.keys().copied().max().unwrap_or(0);
         let chat_markers = token_to_id
             .iter()

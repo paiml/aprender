@@ -5,7 +5,7 @@ use entrenar::finetune::instruct_pipeline::LoraModule;
 fn run_tm(mp: Option<&Path>, sz: Option<&str>, plan: bool, tm: Option<&str>) -> Result<()> {
     run(mp, "lora", Some(8), 16.0, plan, None, None, None, false, 1, Some(1e-4), sz,
         None, 2, "auto", false, None, false, None, "auto", None, None, None, None, 0,
-        &[], None, true, false, 0, None, tm)
+        &[], None, true, false, 0, None, None, tm)
 }
 
 #[test]
