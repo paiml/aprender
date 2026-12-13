@@ -353,15 +353,14 @@ fn bridge(orig: &Tensor, px: Option<Tensor>, inner: Tensor) -> Tensor {
 
 type LoraRef<'a> = Option<(&'a Tensor, &'a Tensor, usize, f32)>;
 fn proj_lora(x: &Tensor, w: &Tensor, [s, i, o]: [usize; 3], l: LoraRef<'_>) -> Tensor {
-    assert!(x.len() == s * i && w.len() == o * i, "proj_lora shape mismatch: s={s} i={i} o={o}");
+    assert!(x.len() == s * i && w.len() == o * i, "proj_lora shape");
     let Some((a, b, r, scale)) = l else { return matmul_nt(x, w, s, i, o) };
-    assert!(r > 0 && a.len() == r * i && b.len() == o * r, "proj_lora lora mismatch: r={r}");
+    assert!(r > 0 && a.len() == r * i && b.len() == o * r, "proj_lora lora");
     let px = (x.requires_grad() && x.backward_op().is_some())
         .then(|| Tensor::from_vec(x.data().to_vec(), true));
     let xi = px.as_ref().unwrap_or(x);
     let dl = matmul_nt(&matmul_nt(xi, a, s, i, r), b, s, r, o);
-    let inner = add_scaled(&matmul_nt(xi, w, s, i, o), &dl, scale);
-    bridge(x, px, inner)
+    bridge(x, px.clone(), add_scaled(&matmul_nt(xi, w, s, i, o), &dl, scale))
 }
 
 /// Multi-head self-attention layer
@@ -695,7 +694,6 @@ impl MultiHeadAttention {
     }
 
     fn forward_with_lora_proj(&self, x: &Tensor, seq_len: usize, p: [LoraRef<'_>; 4]) -> Tensor {
-        let [q_lora, k_lora, v_lora, o_lora] = p;
         contract_pre_lora_forward!();
         let hidden_size = self.config.hidden_size;
         let num_heads = self.config.num_attention_heads;
@@ -716,9 +714,9 @@ impl MultiHeadAttention {
         // matmul_nt(mid, B, seq, rank, d_out) computes mid @ B^T = (seq, rank) @ (rank, d_out) = (seq, d_out)
         let x_in = x.requires_grad().then(|| Tensor::from_vec(x.data().to_vec(), true));
         let xin = x_in.as_ref().unwrap_or(x);
-        let q = proj_lora(xin, &self.w_q, [seq_len, hidden_size, q_dim], q_lora);
-        let k = proj_lora(xin, &self.w_k, [seq_len, hidden_size, kv_hidden_size], k_lora);
-        let v = proj_lora(xin, &self.w_v, [seq_len, hidden_size, kv_hidden_size], v_lora);
+        let q = proj_lora(xin, &self.w_q, [seq_len, hidden_size, q_dim], p[0]);
+        let k = proj_lora(xin, &self.w_k, [seq_len, hidden_size, kv_hidden_size], p[1]);
+        let v = proj_lora(xin, &self.w_v, [seq_len, hidden_size, kv_hidden_size], p[2]);
 
         // FALSIFY-CPU-LORA-QKV-BIAS-001: apply the SAME Q/K/V projection
         // biases forward() applies (Qwen2-family use_bias=true). Dropping
@@ -882,7 +880,7 @@ impl MultiHeadAttention {
         }
 
         // Output projection — w_o is [hidden_size, q_dim] in HF (ENT-269)
-        let result = proj_lora(&concat_tensor, &self.w_o, [seq_len, q_dim, hidden_size], o_lora);
+        let result = proj_lora(&concat_tensor, &self.w_o, [seq_len, q_dim, hidden_size], p[3]);
         let result = bridge(x, x_in, result);
         contract_post_lora_forward!(result);
         result

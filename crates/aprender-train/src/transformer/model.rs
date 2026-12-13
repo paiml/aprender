@@ -447,30 +447,30 @@ impl Transformer {
 
         let mut hidden = self.embed_tokens.forward(token_ids);
         let n = self.layers.len();
-        let per_layer =
-            if n > 0 && lora_layers.len().is_multiple_of(n) { lora_layers.len() / n } else { 0 };
+        assert!(n == 0 || lora_layers.len().is_multiple_of(n), "LoRA/layer count mismatch");
+        let per = if n > 0 { lora_layers.len() / n } else { 0 };
 
         for (layer_idx, layer) in self.layers.iter().enumerate() {
             let norm1 = layer.input_norm.forward_batched(&hidden, seq_len, hidden_size);
 
             // KAIZEN-011: Apply LoRA to attention Q/V projections
-            let attn_out = if per_layer > 0 {
-                let s = &lora_layers[layer_idx * per_layer..(layer_idx + 1) * per_layer];
-                let mut a = match s.len() {
-                    1 => Some([Some(&s[0]), None, None, None]),
-                    2 => Some([Some(&s[0]), None, Some(&s[1]), None]),
-                    _ => None,
-                };
+            let attn_out = if per > 0 {
+                let s = &lora_layers[layer_idx * per..(layer_idx + 1) * per];
+                let mut ad = None;
                 #[cfg(not(target_arch = "wasm32"))]
                 if s.iter().any(|l| l.target().is_some()) {
                     use crate::finetune::instruct_pipeline::LoraModule as M;
+                    assert!(s.iter().all(|l| l.target().is_some()), "mixed LoRA targets");
                     let ms = [M::QProj, M::KProj, M::VProj, M::OProj];
-                    a = Some(ms.map(|m| s.iter().find(|l| l.target() == Some(m))));
+                    ad = Some(ms.map(|m| s.iter().find(|l| l.target() == Some(m))));
                 }
-                match a {
-                    Some(ad) => layer.self_attn.forward_with_lora_adapters(&norm1, seq_len, ad),
-                    None => layer.self_attn.forward(&norm1, seq_len),
-                }
+                let ad = ad.unwrap_or_else(|| match s.len() {
+                    1 => [Some(&s[0]), None, None, None],
+                    2 => [Some(&s[0]), None, Some(&s[1]), None],
+                    4 => [Some(&s[0]), Some(&s[1]), Some(&s[2]), Some(&s[3])],
+                    k => panic!("unsupported untagged LoRA count {k}"),
+                });
+                layer.self_attn.forward_with_lora_adapters(&norm1, seq_len, ad)
             } else {
                 layer.self_attn.forward(&norm1, seq_len)
             };
@@ -3041,25 +3041,29 @@ mod tests {
         fn forward_hidden_with_lora_dispatch() {
             use crate::finetune::instruct_pipeline::LoraModule as M;
             let c = TransformerConfig { num_hidden_layers: 1, ..TransformerConfig::tiny() };
-            let mut t = Transformer::new(&c);
+            let (mut t, t2) = (Transformer::new(&c), Transformer::new(&TransformerConfig::tiny()));
             let (h, kv) = (c.hidden_size, c.num_kv_heads * c.head_dim());
             let a = &t.layers[0].self_attn;
-            let mk = |w: &Tensor, o, v| {
+            let mk = |w: &Tensor, o| {
                 let mut l = crate::lora::LoRALayer::new(w.clone(), o, h, 2, 2.0);
-                l.lora_b_mut().data_mut().fill(v);
+                l.lora_b_mut().data_mut().fill(0.5);
                 l
             };
-            let base = t.forward_hidden_with_lora(&[1, 2], &[]).data().to_vec();
-            let qv = [mk(&a.w_q, h, 0.0), mk(&a.w_v, kv, 0.5)];
-            assert_ne!(t.forward_hidden_with_lora(&[1, 2], &qv).data().to_vec(), base);
-            let [q0, v0] = qv;
-            let u4 = [q0, mk(&a.w_k, kv, 0.5), v0, mk(&a.w_o, h, 0.0)];
-            assert_eq!(t.forward_hidden_with_lora(&[1, 2], &u4).data().to_vec(), base);
-            let ms = [M::QProj, M::KProj, M::VProj, M::OProj];
-            let qkvo: Vec<_> = ms.into_iter().zip(u4).map(|(m, l)| l.with_target(m)).collect();
-            assert_ne!(t.forward_hidden_with_lora(&[1, 2], &qkvo).data().to_vec(), base);
+            let u4 = [mk(&a.w_q, h), mk(&a.w_k, kv), mk(&a.w_v, kv), mk(&a.w_o, h)];
+            let m = [M::QProj, M::KProj, M::VProj, M::OProj];
+            let t4: Vec<_> = m.into_iter().zip(u4.clone()).map(|(m, l)| l.with_target(m)).collect();
+            let u2 = [u4[0].clone(), u4[2].clone()];
+            let fwd = |r: &Transformer, l: &[_]| r.forward_hidden_with_lora(&[1, 2], l);
+            let base = fwd(&t, &[]).data().to_vec();
+            for sl in [&t4[0..1], &t4[1..2], &t4[2..3], &t4[3..4], &u4[..1], &u2, &u4] {
+                assert_ne!(fwd(&t, sl).data().to_vec(), base);
+            }
+            use std::panic::{catch_unwind, AssertUnwindSafe};
+            for (r, l) in [(&t, &u4[..3]), (&t2, &u4[..1])] {
+                assert!(catch_unwind(AssertUnwindSafe(|| fwd(r, l))).is_err());
+            }
             t.layers.clear();
-            let _ = t.forward_hidden_with_lora(&[1, 2], &qkvo);
+            let _ = fwd(&t, &u4);
         }
     }
 }

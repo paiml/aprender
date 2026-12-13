@@ -1,4 +1,4 @@
-//! Finite-difference gradient check for the LoRA q and v adapters (#8633, B1).
+//! Finite-difference gradient check for the LoRA q, k, v, and o adapters (#8633, #8634).
 //!
 //! Geometry is the Qwen2.5-0.5B attention block: hidden 896, `q_proj` 896 to 896,
 //! `v_proj` 896 to 128 (grouped-query attention). The analytic gradient that the
@@ -127,7 +127,7 @@ fn fd_check(g: &[f32], eps: f32, mut f: impl FnMut(usize, f32) -> f32) -> f32 {
     let sm = g.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
     assert!(sm > 1e-4, "grad too small: {sm:.3e}");
     (0..SAMPLES).fold(0.0_f32, |w, k| {
-        let i = (k * 2_654_435_761_usize + 12_345) % g.len();
+        let i = k.wrapping_mul(2_654_435_761).wrapping_add(12_345) % g.len();
         w.max((g[i] - (f(i, eps) - f(i, -eps)) / (2.0 * eps)).abs() / sm)
     })
 }
@@ -148,12 +148,9 @@ fn fd_lora(l: &mut LoRALayer, eps: f32, f: impl Fn(&LoRALayer) -> f32) -> f32 {
 
 #[test]
 fn fd_gradient_k_o_lora_scale_1_and_2() {
-    use crate::transformer::{MultiHeadAttention, TransformerConfig};
-    let mut cfg = TransformerConfig::tiny();
-    (cfg.hidden_size, cfg.num_attention_heads, cfg.num_kv_heads, cfg.use_bias) =
-        (HIDDEN, 14, 2, true);
-    let mut attn = MultiHeadAttention::new(&cfg);
-    for (w, f) in [(&mut attn.w_q, 3.0), (&mut attn.w_v, 20.0), (&mut attn.w_o, 20.0)] {
+    use crate::transformer::{MultiHeadAttention as Mha, TransformerConfig as Cfg};
+    let mut attn = Mha::new(&Cfg::qwen2_0_5b());
+    for (w, f) in [(&mut attn.w_q, 4.0), (&mut attn.w_v, 25.0), (&mut attn.w_o, 25.0)] {
         *w.data_mut() *= f;
     }
     let c = pseudo(3 * HIDDEN, 2.1, 1.0);
@@ -170,7 +167,7 @@ fn fd_gradient_k_o_lora_scale_1_and_2() {
         y.set_grad(ndarray::Array1::from(c.clone()));
         y.backward_op().expect("backward").backward();
         let (ke, oe) =
-            (fd_lora(&mut k, EPS * 0.5, |l| d(&x, l, &o)), fd_lora(&mut o, EPS, |l| d(&x, &k, l)));
+            (fd_lora(&mut k, EPS, |l| d(&x, l, &o)), fd_lora(&mut o, EPS, |l| d(&x, &k, l)));
         let ze = fd_check(&z.grad().expect("gz").to_vec(), EPS, |i, dv| {
             let ov = z.data()[i];
             z.data_mut()[i] = ov + dv;
