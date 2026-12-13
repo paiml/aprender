@@ -1069,7 +1069,7 @@ fn start_safetensors_server_with_fallback(model_path: &Path, config: &ServerConf
 /// Shared state for APR server endpoints (extracted from inline struct)
 #[cfg(feature = "inference")]
 #[derive(Clone)]
-struct AprServerState {
+pub(super) struct AprServerState {
     /// PMAT-4269: the APR CPU decode loop, driven through
     /// `realizar::session::Session` (the one engine, #4263) — never
     /// `AprTransformer::generate_with_cache*` directly.
@@ -1300,7 +1300,10 @@ mod tests_apr_cpu_gen_config_4265;
 
 /// Load APR model, tokenizer, and transformer into shared server state.
 #[cfg(feature = "inference")]
-fn load_apr_model_state(model_path: &Path, config: &ServerConfig) -> Result<AprServerState> {
+pub(super) fn load_apr_model_state(
+    model_path: &Path,
+    config: &ServerConfig,
+) -> Result<AprServerState> {
     use realizar::apr::AprModel;
 
     println!("{}", "Loading APR v2 model...".dimmed());
@@ -1438,11 +1441,23 @@ struct AprHealthResponse {
 }
 
 #[cfg(feature = "inference")]
+#[cfg(feature = "inference")]
+struct StrictCompletionFields {
+    prompt: String,
+    max_tokens: Option<usize>,
+    temperature: Option<f32>,
+    top_p: Option<f32>,
+    model: Option<String>,
+    echo: bool,
+    logprobs: Option<i64>,
+}
+
+#[cfg(feature = "inference")]
 struct StrictCompletionVisitor(bool);
 
 #[cfg(feature = "inference")]
 impl<'de> serde::de::Visitor<'de> for StrictCompletionVisitor {
-    type Value = (String, Option<usize>, Option<f32>, Option<f32>);
+    type Value = StrictCompletionFields;
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("a JSON object")
     }
@@ -1463,8 +1478,8 @@ impl<'de> serde::de::Visitor<'de> for StrictCompletionVisitor {
             }
         };
         let mut seen = std::collections::HashSet::new();
-        let (mut prompt, mut max_tokens, mut temp, mut top_p, mut unknown) =
-            (None, None, None, None, Vec::new());
+        let (mut prompt, mut max_tokens, mut temp, mut top_p) = (None, None, None, None);
+        let (mut model, mut echo, mut logprobs, mut unknown) = (None, None, None, Vec::new());
         while let Some(key) = map.next_key::<String>()? {
             if !seen.insert(key.clone()) {
                 return Err(serde::de::Error::custom(format!(
@@ -1477,6 +1492,9 @@ impl<'de> serde::de::Visitor<'de> for StrictCompletionVisitor {
                 "max_tokens" => max_tokens = Some(map.next_value()?),
                 "temperature" if self.0 => temp = map.next_value()?,
                 "top_p" if self.0 => top_p = map.next_value()?,
+                "model" if self.0 => model = map.next_value()?,
+                "echo" if self.0 => echo = map.next_value()?,
+                "logprobs" if self.0 => logprobs = map.next_value()?,
                 _ => {
                     let _: serde::de::IgnoredAny = map.next_value()?;
                     unknown.push(clean(&key));
@@ -1490,7 +1508,15 @@ impl<'de> serde::de::Visitor<'de> for StrictCompletionVisitor {
             )));
         }
         let p = prompt.ok_or_else(|| serde::de::Error::missing_field("prompt"))?;
-        Ok((p, max_tokens, temp, top_p))
+        Ok(StrictCompletionFields {
+            prompt: p,
+            max_tokens,
+            temperature: temp,
+            top_p,
+            model,
+            echo: echo.unwrap_or(false),
+            logprobs,
+        })
     }
 }
 
@@ -1525,18 +1551,23 @@ struct AprCompletionRequest {
     temperature: Option<f32>,
     /// #4265: honoured on the APR CPU path; absent means the shared serve default.
     top_p: Option<f32>,
+    model: Option<String>,
+    echo: bool,
+    logprobs: Option<i64>,
 }
 
 #[cfg(feature = "inference")]
 impl<'de> serde::Deserialize<'de> for AprCompletionRequest {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        let (prompt, max_tokens, temperature, top_p) =
-            d.deserialize_map(StrictCompletionVisitor(true))?;
+        let f = d.deserialize_map(StrictCompletionVisitor(true))?;
         Ok(Self {
-            prompt,
-            max_tokens: max_tokens.unwrap_or_else(default_max_tokens_apr),
-            temperature,
-            top_p,
+            prompt: f.prompt,
+            max_tokens: f.max_tokens.unwrap_or_else(default_max_tokens_apr),
+            temperature: f.temperature,
+            top_p: f.top_p,
+            model: f.model,
+            echo: f.echo,
+            logprobs: f.logprobs,
         })
     }
 }
@@ -1730,7 +1761,10 @@ fn try_apr_quantized_cpu(model_path: &Path, config: &ServerConfig) -> Result<()>
 /// `AuthGate::disabled()` to bypass.
 #[cfg(feature = "inference")]
 #[allow(clippy::disallowed_methods)] // serde_json::json!() macro uses infallible unwrap
-fn build_apr_cpu_router(state: AprServerState, auth_gate: super::auth::AuthGate) -> axum::Router {
+pub(super) fn build_apr_cpu_router(
+    state: AprServerState,
+    auth_gate: super::auth::AuthGate,
+) -> axum::Router {
     use axum::{
         http::StatusCode,
         response::IntoResponse,
