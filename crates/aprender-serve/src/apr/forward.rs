@@ -433,10 +433,10 @@ impl AprV2Model {
                     .map(|v| v as u32);
 
                 if let (Some(content), Some(id)) = (content, id) {
-                    if content == "<|endoftext|>" || content == "</s>" || content == "<eos>" {
+                    if matches!(content, "<|endoftext|>" | "</s>" | "<eos>") {
                         eos_id = Some(id);
                     }
-                    if content == "<s>" || content == "<bos>" {
+                    if matches!(content, "<s>" | "<bos>") {
                         bos_id = Some(id);
                     }
                     // ALB-109: Merge added_tokens into vocab so BPETokenizer can decode them.
@@ -446,11 +446,7 @@ impl AprV2Model {
             }
         }
 
-        // Sort by ID after merging added_tokens
-        vocab_vec.sort_by_key(|(_, id)| *id);
-        let vocab: Vec<String> = vocab_vec.into_iter().map(|(token, _)| token).collect();
-
-        Some((vocab, bos_id, eos_id))
+        align_sibling_vocab(model_path, vocab_vec, bos_id, eos_id)
     }
 
     /// Decode token IDs to text using vocabulary
@@ -472,4 +468,32 @@ impl AprV2Model {
         }
         result
     }
+}
+
+fn align_sibling_vocab(
+    model_path: &Path,
+    vocab_vec: Vec<(String, u32)>,
+    bos_id: Option<u32>,
+    eos_id: Option<u32>,
+) -> Option<(Vec<String>, Option<u32>, Option<u32>)> {
+    let by_id: std::collections::BTreeMap<u32, String> =
+        vocab_vec.into_iter().map(|(t, id)| (id, t)).collect();
+    let cfg: Option<serde_json::Value> = find_sibling_file(model_path, "config.json")
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok());
+    let u = |k: &str| -> Option<u32> {
+        let c = cfg.as_ref()?;
+        let v = c.get("text_config").and_then(|t| t.get(k)).or_else(|| c.get(k))?;
+        u32::try_from(v.as_u64()?).ok()
+    };
+    let (max_id, expected) = (by_id.keys().max().copied().unwrap_or(0), u("vocab_size").unwrap_or(0));
+    if expected > 0 && max_id >= expected {
+        return None;
+    }
+    let pad = if by_id.values().any(|t| t == "<unk>") { "<unk>" } else { "" };
+    let mut vocab = vec![pad.to_string(); expected.max(max_id + 1) as usize];
+    for (id, t) in by_id {
+        vocab[id as usize] = t;
+    }
+    Some((vocab, u("bos_token_id").or(bos_id), u("eos_token_id").or(eos_id)))
 }

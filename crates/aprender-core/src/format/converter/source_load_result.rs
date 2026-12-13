@@ -458,8 +458,10 @@ pub(crate) fn parse_tokenizer_json(
         .map(|a| a.len())
         .unwrap_or(0);
 
-    // Step 2: Build padded vocabulary vector
-    let expected_vocab_size = config_json
+    // Step 2: Build padded vocabulary vector (text_config-aware for multimodal configs)
+    let merged_cfg = config_json.map(merge_text_config);
+    let expected_vocab_size = merged_cfg
+        .as_ref()
         .and_then(|cfg| cfg.get("vocab_size").and_then(|v| v.as_u64()))
         .map(|v| v as u32)
         .unwrap_or(0);
@@ -479,7 +481,7 @@ pub(crate) fn parse_tokenizer_json(
     }
 
     // Step 3: Extract BOS/EOS special token IDs
-    let (bos_token_id, eos_token_id) = parse_special_tokens(json, config_json);
+    let (bos_token_id, eos_token_id) = parse_special_tokens(json, merged_cfg.as_ref());
 
     Some(GgufTokenizer {
         vocabulary,
@@ -763,5 +765,15 @@ mod load_model_config_from_json_tests {
         let cfg = load_model_config_from_json(&model_path)
             .expect("load_model_config_from_json returned None");
         assert_eq!(cfg.hf_architecture.as_deref(), Some("Qwen2ForCausalLM"));
+    }
+
+    #[test]
+    fn parse_tokenizer_json_pads_to_text_config_vocab_g6() {
+        let tok: serde_json::Value = serde_json::from_str(
+            r#"{"model":{"type":"BPE","vocab":{"<unk>":0,"a":1,"b":2},"merges":[]},"added_tokens":[{"id":5,"content":"<|endoftext|>","special":true}]}"#,
+        ).expect("tok");
+        let cfg = serde_json::json!({"model_type":"qwen4_exp","text_config":{"vocab_size":8,"bos_token_id":5,"eos_token_id":5}});
+        let got = parse_tokenizer_json(&tok, Some(&cfg)).expect("valid nested vocab");
+        assert_eq!((got.vocabulary.len(), got.bos_token_id, got.eos_token_id), (8, Some(5), Some(5)));
     }
 }

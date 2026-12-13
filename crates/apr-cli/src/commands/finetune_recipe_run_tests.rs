@@ -119,6 +119,27 @@ fn the_same_recipe_gives_byte_identical_receipt_and_another_seed_does_not() {
 }
 
 #[test]
+fn write_receipt_uses_unique_temp_file_when_static_tmp_is_blocked() {
+    let dir = scratch("unique-tmp");
+    std::fs::create_dir_all(dir.join(format!(".{RECEIPT_FILE}.tmp"))).expect("block static tmp");
+    let v = receipt_for(&dir, 7);
+    let path = write_receipt(&dir, &v).expect("write receipt with unique tmp");
+    assert_eq!(path, dir.join(RECEIPT_FILE));
+    let left_tmp = std::fs::read_dir(&dir)
+        .expect("read dir")
+        .filter_map(|e| e.ok())
+        .any(|e| {
+            let name = e.file_name();
+            let s = name.to_string_lossy();
+            s != format!(".{RECEIPT_FILE}.tmp")
+                && s.starts_with(&format!(".{RECEIPT_FILE}."))
+                && s.ends_with(".tmp")
+        });
+    assert!(!left_tmp, "unique temp file should be renamed away");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_missing_base_hash_is_null_never_invented() {
     let dir = scratch("nullbase");
     std::fs::remove_file(dir.join("base.apr")).expect("rm base");
