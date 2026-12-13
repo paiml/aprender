@@ -186,6 +186,8 @@ impl AprScene for DemoScene {
         arena: &'a mut ScenePacketArena,
     ) -> ScenePacketRef<'a> {
         arena.clear();
+        arena.push_asset(crate::AssetKind::Mesh, 1, [0x11; 32]);
+        arena.push_asset(crate::AssetKind::Material, 2, [0x22; 32]);
         arena.instances_3d.push(Instance3d {
             mesh_id: 1,
             material_id: 2,
@@ -2708,4 +2710,66 @@ fn text_manifest_needs_one_finite_positive_box_per_run() {
         finish(orphan),
         invalid(PacketItem::TextRun, 0, "glyph box without a text run")
     );
+}
+
+/// FALSIFY-SCENE-IR-V2-006: every `Instance3d`'s `mesh_id` and `material_id` resolves in the
+/// packet asset table to a unique non-zero `.glb` SHA-256 digest.
+#[test]
+fn asset_table_resolves_mesh_and_material_digests() {
+    use crate::{packet::asset_err, AssetKind};
+
+    let (mut scene, mut arena) = (DemoScene::new(), ScenePacketArena::new());
+    scene.reset(7);
+    let theme = ResolvedTheme::sovereign_default(1920, 1080).expect("theme");
+    let z = &theme.safe_zones;
+    let good = scene.extract_scene(&theme, &mut arena);
+    let (hdr, cam, rig) = (good.header, good.camera, good.lighting_rig);
+    let base = good.instances_3d[0];
+    assert_eq!(good.resolve_mesh(1), Ok([0x11; 32]));
+    assert_eq!(good.resolve_material(2), Ok([0x22; 32]));
+
+    // Same numeric id (1) across Mesh/Material resolves independently; instancing reuses entries.
+    let mut sh = arena.clone();
+    sh.push_asset(AssetKind::Material, 1, [0x33; 32]);
+    sh.instances_3d.push(base);
+    sh.instances_3d[1].material_id = 1;
+    let pkt = sh.finish(hdr, cam, rig);
+    assert_eq!(pkt.validate(z), Ok(()));
+    assert_eq!(pkt.resolve_material(1), Ok([0x33; 32]));
+
+    for (mesh, kind, id, rule) in [
+        (true, AssetKind::Mesh, 42, "unresolved mesh_id"),
+        (false, AssetKind::Material, 99, "unresolved material_id"),
+    ] {
+        let mut a = arena.clone();
+        a.instances_3d.push(base);
+        *if mesh {
+            &mut a.instances_3d[1].mesh_id
+        } else {
+            &mut a.instances_3d[1].material_id
+        } = id;
+        let p = a.finish(hdr, cam, rig);
+        let err = p.validate(z).expect_err("unresolved id");
+        assert_eq!(err, asset_err(kind, id, 1, rule));
+        assert!(format!("{err}").contains(&format!("{id}")));
+        assert_eq!(p.resolve_asset(kind, id), Err(asset_err(kind, id, 0, rule)));
+    }
+
+    for (id, sha, rule) in [
+        (13, [0; 32], "glb_sha256 not set"),
+        (1, [0x44; 32], "duplicate asset id"),
+    ] {
+        let mut a = arena.clone();
+        a.push_asset(AssetKind::Mesh, id, sha);
+        let p = a.finish(hdr, cam, rig);
+        let err = p.validate(z).expect_err(rule);
+        assert_eq!(err, asset_err(AssetKind::Mesh, id, 2, rule));
+        assert!(format!("{err}").contains(&format!("{id}")));
+        assert_eq!(p.resolve_mesh(id), Err(err));
+    }
+
+    let cap = arena.asset_table.capacity();
+    arena.clear();
+    assert!(arena.asset_table.is_empty());
+    assert_eq!(arena.asset_table.capacity(), cap);
 }
