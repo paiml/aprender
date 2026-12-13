@@ -1429,6 +1429,18 @@ pub(crate) fn resolve_run_config(
     Ok(config)
 }
 
+/// The alpha a run trains with: the user's `--lora-alpha` when given, else the planned alpha.
+/// A non-positive or non-finite `--lora-alpha` is refused here, before any model is loaded.
+pub(crate) fn cli_lora_alpha_or(planned: f32, cli: Option<f32>) -> Result<f32> {
+    match cli {
+        None => Ok(planned),
+        Some(alpha) if alpha.is_finite() && alpha > 0.0 => Ok(alpha),
+        Some(alpha) => Err(CliError::ValidationFailed(format!(
+            "--lora-alpha must be a positive number, got {alpha}"
+        ))),
+    }
+}
+
 /// Run the finetune command
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::disallowed_methods)]
@@ -1467,6 +1479,7 @@ pub(crate) fn run(
     json_output: bool,
     experimental_mps: bool,
     gpu_share: u32,
+    lora_alpha: Option<f32>,
 ) -> Result<()> {
     contract_pre_rank_bounds_safety!();
     contract_pre_alpha_rank_ratio!();
@@ -1529,7 +1542,10 @@ pub(crate) fn run(
 
     let model_params = resolve_model_params(model_size, model_path)?;
 
-    let config = resolve_run_config(model_params, vram_gb, ft_method, rank)?;
+    let mut config = resolve_run_config(model_params, vram_gb, ft_method, rank)?;
+    // `--lora-alpha` is applied after the plan so the banner, the plan and the training
+    // config all carry the same alpha. `--recipe` refuses this flag, so the two never mix.
+    config.alpha = cli_lora_alpha_or(config.alpha, lora_alpha)?;
 
     // FALSIFY-QLORA-RANK-AWARE-LR: resolve the effective learning rate. An
     // explicit --learning-rate wins; otherwise use the rank-aware recommendation
@@ -1817,6 +1833,8 @@ pub(crate) fn run_from_recipe(recipe_path: &Path, flags: &RecipeRunFlags<'_>) ->
                 flags.json_output,
                 flags.experimental_mps,
                 flags.gpu_share,
+                // `--recipe` refuses `--lora-alpha` (clap conflict), so a recipe run never sets one.
+                None,
             )
         },
     )
@@ -2947,3 +2965,7 @@ mod display_tests;
 #[cfg(test)]
 #[path = "finetune_recipe_tests.rs"]
 mod recipe_tests;
+
+#[cfg(test)]
+#[path = "finetune_lora_alpha_tests.rs"]
+mod lora_alpha_tests;
