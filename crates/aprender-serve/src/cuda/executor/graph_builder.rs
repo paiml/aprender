@@ -26,14 +26,25 @@ use crate::cuda::types::{ValidatedLayerWeights, WeightQuantType};
 /// dispatcher used to assume.
 fn ggml_code(q: WeightQuantType) -> u32 {
     match q {
+        WeightQuantType::F32 => 0,
+        WeightQuantType::F16 => 1,
         WeightQuantType::Q4_0 => 2,
         WeightQuantType::Q4_1 => 3,
         WeightQuantType::Q5_0 => 6,
+        WeightQuantType::Q5_1 => 7,
         WeightQuantType::Q8_0 => 8,
+        WeightQuantType::Q2K => 10,
+        WeightQuantType::Q3K => 11,
         WeightQuantType::Q4K => 12,
         WeightQuantType::Q5K => 13,
         WeightQuantType::Q6K => 14,
-        _ => 12,
+        WeightQuantType::IQ2XXS => 16,
+        WeightQuantType::IQ3XXS => 18,
+        WeightQuantType::IQ4NL => 20,
+        WeightQuantType::IQ3S => 21,
+        WeightQuantType::IQ2S => 22,
+        WeightQuantType::IQ4XS => 23,
+        WeightQuantType::BF16 => 30,
     }
 }
 
@@ -403,5 +414,11 @@ mod tests {
         // 13 ops per layer: 2 rmsnorm + 7 mul_mat + 1 attention + 2 add + 1 swiglu
         assert_eq!(n, 13);
         assert_eq!(counter.0, 13);
+    }
+
+    #[test]
+    fn test_ggml_code_maps_q3k_to_11_not_q4k() {
+        assert_eq!(ggml_code(WeightQuantType::Q3K), 11);
+        assert_eq!(ggml_code(WeightQuantType::Q4K), 12);
     }
 }

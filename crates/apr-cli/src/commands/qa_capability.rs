@@ -519,7 +519,7 @@ mod qa_capability_ssm_tests {
     fn qwen35_with_a_gpu_unsupported_quant_fails_the_gpu_rung() {
         let tensors = vec![
             ("token_embd.weight".to_string(), 12u32),
-            ("blk.0.ssm_beta.weight".to_string(), 11), // Q3_K: no GPU kernel
+            ("blk.0.ssm_beta.weight".to_string(), 15), // Q8_K: no GPU kernel
         ];
         let result = super::hybrid_quant_gate_result(
             "qwen35",
@@ -527,7 +527,7 @@ mod qa_capability_ssm_tests {
             Backend::Gpu,
             std::time::Duration::from_millis(1),
         )
-        .expect("a Q3_K DeltaNet projection has no GPU GEMV kernel");
+        .expect("a Q8_K DeltaNet projection has no GPU GEMV kernel");
         assert!(
             !result.passed,
             "the GPU rung must FAIL, not warn: {result:?}"
@@ -548,9 +548,10 @@ mod qa_capability_ssm_tests {
             .is_none(),
             "the CPU forward runs any quant type — only the GPU rung asks"
         );
-        // A hybrid whose projections are all GPU-eligible passes through.
+        // A hybrid whose projections are all GPU-eligible (including Q3_K=11, #8599) passes through.
         let ok = vec![
             ("blk.0.attn_qkv.weight".to_string(), 8u32),
+            ("blk.0.ssm_beta.weight".to_string(), 11),
             ("blk.0.ssm_out.weight".to_string(), 12),
         ];
         assert!(
@@ -561,7 +562,7 @@ mod qa_capability_ssm_tests {
                 std::time::Duration::from_millis(1)
             )
             .is_none(),
-            "Q8_0/Q4_K have verified GPU kernels — this model is GPU-eligible"
+            "Q8_0/Q3_K/Q4_K have verified GPU kernels — this model is GPU-eligible"
         );
     }
 

@@ -812,6 +812,7 @@ fn shape_free_dequant(
         WeightQuantType::IQ3S => ("qp_iq3s_dequant", KernelType::Iq3SDequant { k, n }),
         WeightQuantType::IQ3XXS => ("qp_iq3xxs_dequant", KernelType::Iq3XxsDequant { k, n }),
         WeightQuantType::Q2K => ("qp_q2k_dequant", KernelType::Q2KDequant { k, n }),
+        WeightQuantType::Q3K => ("qp_q3k_dequant", KernelType::Q3KDequant { k, n }),
         _ => return None,
     })
 }
