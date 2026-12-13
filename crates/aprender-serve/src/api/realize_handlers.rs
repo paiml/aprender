@@ -688,22 +688,24 @@ impl<'de> Deserialize<'de> for CompletionRequest {
                 self,
                 mut map: A,
             ) -> Result<Self::Value, A::Error> {
+                use serde::de::Error;
                 const KNOWN: &str = "model prompt max_tokens temperature top_p stop stream n echo logprobs user stream_options";
+                let vis =
+                    |msg| A::Error::custom(format!("{}{msg}", crate::api::CLIENT_VISIBLE_MARKER));
                 let mut seen = std::collections::HashSet::new();
                 let mut filtered = serde_json::Map::new();
                 while let Some(key) = map.next_key::<String>()? {
+                    let clean = key.replace(['[', ']'], "");
                     if !seen.insert(key.clone()) {
-                        return Err(serde::de::Error::custom(format!("duplicate field {key:?}")));
+                        return Err(vis(format!("duplicate field {clean:?}")));
                     }
                     let value: serde_json::Value = map.next_value()?;
                     if value.is_null() {
                         continue;
                     }
                     if !KNOWN.split(' ').any(|f| f == key) {
-                        let clean = key.replace(['[', ']'], "");
-                        return Err(serde::de::Error::custom(format!(
-                            "{}unknown or unsupported field {clean:?} is not supported",
-                            crate::api::CLIENT_VISIBLE_MARKER
+                        return Err(vis(format!(
+                            "unknown or unsupported field {clean:?} is not supported"
                         )));
                     }
                     filtered.insert(key, value);
@@ -850,15 +852,12 @@ mod completion_unknown_field_tests {
         }
     }
 
-    async fn post_err(body: &str) -> (StatusCode, String) {
+    async fn post_err(app: &axum::Router, body: &str) -> (StatusCode, String) {
         let req = Request::post("/v1/completions")
             .header("content-type", "application/json")
             .body(Body::from(body.to_owned()))
             .expect("req");
-        let resp = create_router(AppState::demo().expect("demo"))
-            .oneshot(req)
-            .await
-            .expect("resp");
+        let resp = app.clone().oneshot(req).await.expect("resp");
         let st = resp.status();
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
@@ -869,17 +868,31 @@ mod completion_unknown_field_tests {
 
     #[tokio::test]
     async fn http_completions_unknown_duplicate_and_missing_model() {
-        let (st, e) = post_err(r#"{"model":"m","prompt":"p","seed":1}"#).await;
-        assert!(st.is_client_error() && e.contains("seed"));
-        assert!(!e.contains("expected one of"));
-        let (st, e) = post_err(r#"{"model":"m","prompt":"p","[request] evil":1}"#).await;
-        assert!(st.is_client_error() && e.contains("evil"));
-        assert!(!e.contains("[request]") && !e.contains("expected one of"));
-        let (st1, _) = post_err(r#"{"model":"m","prompt":"p","seed":1,"seed":null}"#).await;
-        let (st2, _) = post_err(r#"{"model":"a","model":"b","prompt":"p"}"#).await;
-        assert!(st1.is_client_error() && st2.is_client_error());
-        let (st, e) = post_err(r#"{"prompt":"p"}"#).await;
+        let app = create_router(AppState::demo().expect("demo"));
+        for (body, key) in [
+            (r#"{"model":"m","prompt":"p","seed":1}"#, "seed"),
+            (r#"{"model":"m","prompt":"p","[request] evil":1}"#, "evil"),
+            (r#"{"model":"m","prompt":"p","seed":1,"seed":null}"#, "seed"),
+            (r#"{"model":"a","model":"b","prompt":"p"}"#, "duplicate"),
+        ] {
+            let (st, e) = post_err(&app, body).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{body}: {e}");
+            assert!(
+                e.contains(key) && !e.contains("[request]") && !e.contains("expected one of"),
+                "{body}: {e}"
+            );
+        }
+        let (st, e) = post_err(&app, r#"{"prompt":"p"}"#).await;
         assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(e.contains("model"));
+        for bad in ["{bad", "[]"] {
+            let (st, e) = post_err(&app, bad).await;
+            assert!(
+                matches!(
+                    st,
+                    StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+                ) && !e.is_empty()
+            );
+        }
     }
 }
