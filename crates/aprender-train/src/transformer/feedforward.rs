@@ -2,9 +2,13 @@
 //!
 //! This module provides position-wise feed-forward networks with SwiGLU activation.
 
-use crate::autograd::matmul_nt;
+use crate::autograd::{add_scaled, matmul_nt, mul, swish, BackwardOp};
+use crate::lora::LoRALayer;
 use crate::Tensor;
+use ndarray::Array1;
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use super::config::TransformerConfig;
 
@@ -115,6 +119,32 @@ impl FeedForward {
         matmul_nt(&hidden, &self.w_down, seq_len, intermediate_size, hidden_size)
     }
 
+    /// Forward pass with optional LoRA adapters for `[gate_proj, up_proj, down_proj]`.
+    pub fn forward_with_lora_adapters(
+        &self,
+        x: &Tensor,
+        seq_len: usize,
+        adapters: [Option<&LoRALayer>; 3],
+    ) -> Tensor {
+        let h = self.config.hidden_size;
+        let inter = self.config.intermediate_size;
+        assert!(seq_len > 0 && x.len() == seq_len * h, "FFN x shape mismatch: [{seq_len}, {h}]");
+        assert_eq!(self.w_gate.len(), inter * h, "w_gate expected {inter}x{h}");
+        assert_eq!(self.w_up.len(), inter * h, "w_up expected {inter}x{h}");
+        assert_eq!(self.w_down.len(), h * inter, "w_down expected {h}x{inter}");
+
+        // Isolate x across gate/up fan-out so upstream backward executes once.
+        let x_in = Tensor::new(x.data().clone(), x.requires_grad());
+        let gate =
+            project_with_lora(&x_in, &self.w_gate, seq_len, h, inter, adapters[0], "gate_proj");
+        let up = project_with_lora(&x_in, &self.w_up, seq_len, h, inter, adapters[1], "up_proj");
+        let hidden = mul(&swish(&gate), &up);
+        contract_post_swiglu!(hidden.data().as_slice().unwrap_or(&[]));
+        let down =
+            project_with_lora(&hidden, &self.w_down, seq_len, inter, h, adapters[2], "down_proj");
+        wrap_bridge(down, x_in, x)
+    }
+
     /// Get all parameters as a vector
     pub fn parameters(&self) -> Vec<&Tensor> {
         vec![&self.w_gate, &self.w_up, &self.w_down]
@@ -124,6 +154,65 @@ impl FeedForward {
     pub fn parameters_mut(&mut self) -> Vec<&mut Tensor> {
         vec![&mut self.w_gate, &mut self.w_up, &mut self.w_down]
     }
+}
+
+struct FfnBridgeBackward {
+    inner: Tensor,
+    x_in: Tensor,
+    x: Tensor,
+    result_grad: Rc<RefCell<Option<Array1<f32>>>>,
+}
+
+impl BackwardOp for FfnBridgeBackward {
+    fn backward(&self) {
+        let Some(grad_out) = self.result_grad.borrow().as_ref().cloned() else {
+            return;
+        };
+        self.inner.accumulate_grad(grad_out);
+        if let Some(op) = self.inner.backward_op() {
+            op.backward();
+        }
+        if let (true, Some(gx)) =
+            (self.x.requires_grad(), self.x_in.grad_cell().borrow_mut().take())
+        {
+            self.x.accumulate_grad(gx);
+            if let Some(op) = self.x.backward_op() {
+                op.backward();
+            }
+        }
+    }
+}
+
+fn wrap_bridge(inner: Tensor, x_in: Tensor, x: &Tensor) -> Tensor {
+    if !inner.requires_grad() {
+        return inner;
+    }
+    let mut out = Tensor::new(inner.data().clone(), true);
+    let op = FfnBridgeBackward { inner, x_in, x: x.clone(), result_grad: out.grad_cell() };
+    out.set_backward_op(Rc::new(op));
+    out
+}
+
+fn project_with_lora(
+    x: &Tensor,
+    w: &Tensor,
+    seq_len: usize,
+    d_in: usize,
+    d_out: usize,
+    adapter: Option<&LoRALayer>,
+    name: &str,
+) -> Tensor {
+    let Some(lora) = adapter else {
+        return matmul_nt(x, w, seq_len, d_in, d_out);
+    };
+    let r = lora.rank();
+    assert_eq!((lora.d_out(), lora.d_in()), (d_out, d_in), "{name} expected [{d_out}, {d_in}]");
+    assert!(r > 0 && lora.lora_a().len() == r * d_in && lora.lora_b().len() == d_out * r, "{name}");
+    let x_p = Tensor::new(x.data().clone(), x.requires_grad());
+    let base = matmul_nt(&x_p, w, seq_len, d_in, d_out);
+    let mid = matmul_nt(&x_p, lora.lora_a(), seq_len, d_in, r);
+    let delta = matmul_nt(&mid, lora.lora_b(), seq_len, r, d_out);
+    wrap_bridge(add_scaled(&base, &delta, lora.scale()), x_p, x)
 }
 
 /// GELU activation function (used by BERT/RoBERTa encoders).
@@ -689,5 +778,113 @@ mod tests {
         // Should still produce finite gradients
         let grad_gate = ffn.w_gate.grad().expect("gradient should be available");
         assert!(grad_gate.iter().all(|&v| v.is_finite()));
+    }
+
+    fn tiny_cfg() -> TransformerConfig {
+        let mut cfg = TransformerConfig::tiny();
+        (cfg.hidden_size, cfg.intermediate_size) = (4, 6);
+        cfg
+    }
+
+    fn mk_lora(d_out: usize, d_in: usize, r: usize, s: f32, seed: f32) -> LoRALayer {
+        let mut l =
+            LoRALayer::new(Tensor::zeros(d_out * d_in, false), d_out, d_in, r, s * r as f32);
+        let mk = |n, k: f32| {
+            Tensor::from_vec((0..n).map(|i| 0.25 * (i as f32 * k + seed).sin()).collect(), true)
+        };
+        (*l.lora_a_mut(), *l.lora_b_mut()) = (mk(r * d_in, 0.37), mk(d_out * r, 0.53));
+        l
+    }
+
+    fn fd_check(
+        f: &FeedForward,
+        x: &mut Tensor,
+        ls: &mut [LoRALayer; 3],
+        c: &[f32],
+        items: &[(Option<(usize, bool)>, Vec<f32>)],
+    ) {
+        let eps = 1e-2_f32;
+        for (slot, analytic) in items {
+            for (i, &ga) in analytic.iter().enumerate() {
+                let mut eval = |d: f32| -> f64 {
+                    match *slot {
+                        None => x.data_mut()[i] += d,
+                        Some((k, false)) => ls[k].lora_a_mut().data_mut()[i] += d,
+                        Some((k, true)) => ls[k].lora_b_mut().data_mut()[i] += d,
+                    }
+                    let xs = crate::autograd::scale(x, 1.5);
+                    let ads = [Some(&ls[0]), Some(&ls[1]), Some(&ls[2])];
+                    let out = f.forward_with_lora_adapters(&xs, 2, ads);
+                    out.data().iter().zip(c).map(|(&y, &w)| f64::from(y) * f64::from(w)).sum()
+                };
+                let fd = ((eval(eps) - eval(-2.0 * eps)) / (2.0 * f64::from(eps))) as f32;
+                let _ = eval(eps);
+                assert!((ga - fd).abs() < 5e-3, "{slot:?}[{i}]: {ga} vs {fd}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_ffn_lora_fd_gradients() {
+        let cfg = tiny_cfg();
+        let (h, inter, rank) = (cfg.hidden_size, cfg.intermediate_size, 2);
+        let mk_w = |n: usize, s: f32| {
+            Tensor::from_vec((0..n).map(|i| 0.3 * (i as f32 * 0.29 + s).sin()).collect(), false)
+        };
+        let mut ffn = FeedForward::new(&cfg);
+        (ffn.w_gate, ffn.w_up, ffn.w_down) =
+            (mk_w(inter * h, 0.1), mk_w(inter * h, 1.2), mk_w(h * inter, 2.3));
+        let coeffs: Vec<f32> = (0..2 * h).map(|i| 0.5 + 0.2 * (i as f32 * 0.41).cos()).collect();
+
+        for scale in [1.0_f32, 2.0_f32] {
+            let mut x_leaf = Tensor::from_vec(
+                (0..2 * h).map(|i| 0.4 * (i as f32 * 0.31 - 0.5).sin()).collect(),
+                true,
+            );
+            let mut ls = [
+                mk_lora(inter, h, rank, scale, 0.4),
+                mk_lora(inter, h, rank, scale, 1.4),
+                mk_lora(h, inter, rank, scale, 2.4),
+            ];
+            let xs = crate::autograd::scale(&x_leaf, 1.5);
+            let out =
+                ffn.forward_with_lora_adapters(&xs, 2, [Some(&ls[0]), Some(&ls[1]), Some(&ls[2])]);
+            out.set_grad(Array1::from(coeffs.clone()));
+            out.backward_op().expect("backward op").backward();
+
+            let mut items = vec![(None, x_leaf.grad().expect("x").to_vec())];
+            for (k, l) in ls.iter().enumerate() {
+                items.push((Some((k, false)), l.lora_a().grad().expect("A").to_vec()));
+                items.push((Some((k, true)), l.lora_b().grad().expect("B").to_vec()));
+            }
+            fd_check(&ffn, &mut x_leaf, &mut ls, &coeffs, &items);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "down_proj")]
+    fn test_ffn_lora_rejects_transposed_down_adapter() {
+        let c = tiny_cfg();
+        let b = mk_lora(c.intermediate_size, c.hidden_size, 2, 1.0, 0.5);
+        let x = Tensor::zeros(c.hidden_size, false);
+        let _ = FeedForward::new(&c).forward_with_lora_adapters(&x, 1, [None, None, Some(&b)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "gate_proj")]
+    fn test_ffn_lora_rejects_transposed_gate_adapter() {
+        let c = tiny_cfg();
+        let b = mk_lora(c.hidden_size, c.intermediate_size, 2, 1.0, 0.5);
+        let x = Tensor::zeros(c.hidden_size, false);
+        let _ = FeedForward::new(&c).forward_with_lora_adapters(&x, 1, [Some(&b), None, None]);
+    }
+
+    #[test]
+    #[should_panic(expected = "w_up")]
+    fn test_ffn_lora_rejects_mismatched_base_weight_shape() {
+        let c = tiny_cfg();
+        let mut f = FeedForward::new(&c);
+        f.w_up = Tensor::zeros(4, false);
+        let _ = f.forward_with_lora_adapters(&Tensor::zeros(c.hidden_size, false), 1, [None; 3]);
     }
 }
