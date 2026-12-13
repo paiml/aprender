@@ -705,7 +705,8 @@ fn verify_dematerialized(xml: String) -> Result<String, Refusal> {
     for n in doc.descendants() {
         let t: String = n
             .children()
-            .filter_map(|c| c.is_text().then(|| c.text().unwrap_or("")))
+            .filter(|&c| c.is_text())
+            .map(|c| c.text().unwrap_or(""))
             .collect();
         let u = n.pi().and_then(|p| p.value).or(n.text()).unwrap_or("");
         let rep = n.has_tag_name("media-rep");
