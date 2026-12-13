@@ -216,9 +216,6 @@ pub(crate) struct ImportDescription {
 ///
 /// Rendering is kept separate from the pipeline so a unit test can assert the
 /// exact string a consumer parses.
-// serde_json::json!() uses infallible unwrap internally
-#[allow(clippy::disallowed_methods)]
-///
 /// `score` is `None` when no QA check ran — `null`, never `0`. A zero score
 /// and an unmeasured score are different facts, and printing the first for the
 /// second is the #1866 defect in miniature.
@@ -227,6 +224,18 @@ pub(crate) fn import_json_stdout(
     score: Option<u8>,
     grade: &str,
     passed: bool,
+) -> String {
+    import_json_stdout_with_warnings(describe, score, grade, passed, &[])
+}
+
+// serde_json::json!() uses infallible unwrap internally
+#[allow(clippy::disallowed_methods)]
+fn import_json_stdout_with_warnings(
+    describe: &ImportDescription,
+    score: Option<u8>,
+    grade: &str,
+    passed: bool,
+    warnings: &[String],
 ) -> String {
     let doc = serde_json::json!({
         "source": describe.source,
@@ -237,8 +246,25 @@ pub(crate) fn import_json_stdout(
         "score": score,
         "grade": grade,
         "status": if passed { "ok" } else { "warnings" },
+        "warnings": warnings,
     });
     serde_json::to_string_pretty(&doc).unwrap_or_default()
+}
+
+/// Format `apr import --json` stdout from a [`ValidationReport`], including actionable warnings.
+pub(crate) fn import_json_report(
+    describe: &ImportDescription,
+    report: &aprender::format::ValidationReport,
+) -> String {
+    let score = report.implemented_score();
+    let pct = score.pct().map(|p| p.round() as u8);
+    let passed = report.passed(95);
+    let warnings = if passed {
+        Vec::new()
+    } else {
+        format_import_warnings(report)
+    };
+    import_json_stdout_with_warnings(describe, pct, report.grade(), passed, &warnings)
 }
 
 /// Expected value and next step for the checks `apr import` can run.
@@ -335,8 +361,7 @@ fn print_import_result(
 
             if json {
                 // Exactly one JSON document on stdout, nothing else.
-                let pct = score.pct().map(|p| p.round() as u8);
-                println!("{}", import_json_stdout(describe, pct, grade, passed));
+                println!("{}", import_json_report(describe, &report));
                 return Ok(());
             }
 

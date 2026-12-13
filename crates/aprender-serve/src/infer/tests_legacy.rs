@@ -66,7 +66,7 @@ fn test_is_legacy_gguf_quant_edge_values_gh219() {
     assert!(is_legacy_gguf_quant(4)); // Q4_2 (removed) — no kernel
     assert!(is_legacy_gguf_quant(5)); // Q4_3 (removed) — no kernel
     assert!(!is_legacy_gguf_quant(10)); // Q2_K — #3960 GEMV kernel
-    assert!(is_legacy_gguf_quant(11)); // Q3_K — no kernel
+    assert!(!is_legacy_gguf_quant(11)); // Q3_K — #8599 GEMV kernel
     assert!(is_legacy_gguf_quant(100)); // IQ* / unknown — no kernel
     assert!(is_legacy_gguf_quant(u32::MAX));
 }

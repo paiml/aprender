@@ -19,6 +19,8 @@ mod feedforward;
 pub mod init;
 mod model;
 mod norm;
+pub mod qsa;
+pub mod qwen4_gated_residual;
 pub(crate) mod weights;
 #[cfg(feature = "gpu")]
 pub mod wgpu_block;
@@ -43,3 +45,4 @@ pub use norm::LayerNorm;
 pub use weights::{load_safetensors_weights, validate_weights, Architecture};
 #[cfg(feature = "gpu")]
 pub use wgpu_block::WgpuForwardPass;
+pub mod deltanet;

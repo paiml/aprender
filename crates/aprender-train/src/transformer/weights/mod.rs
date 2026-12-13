@@ -13,6 +13,7 @@
 mod convert;
 mod detect;
 pub(crate) mod mapping;
+pub mod mtp;
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,9 @@ pub(crate) use detect::{
     detect_architecture, find_safetensors_files, parse_checkpoint_step_from_path,
 };
 pub(crate) use mapping::map_weight_name;
+pub use mtp::{
+    is_mtp_target_name, is_mtp_tensor_name, refuse_mtp_training, validate_hf_mtp_config,
+};
 
 /// Architecture type for weight name mapping
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +77,7 @@ pub fn load_safetensors_weights(
 
     let mut weights = HashMap::new();
     let mut detected_arch = arch;
+    let mut skipped_mtp = 0usize;
 
     // Process each SafeTensors file
     for st_path in &st_files {
@@ -90,8 +95,13 @@ pub fn load_safetensors_weights(
             eprintln!("  Detected architecture: {detected_arch:?}");
         }
 
-        // Load and map tensors
+        // Load and map tensors (skipping validated MTP head tensors)
         for name in tensors.names() {
+            if is_mtp_tensor_name(name) {
+                mtp::validate_st_mtp(&tensors, name, st_path)?;
+                skipped_mtp += 1;
+                continue;
+            }
             if let Ok(tensor_view) = tensors.tensor(name) {
                 // Convert tensor to f32 values
                 if let Some(values) = tensor_to_f32_vec(&tensor_view) {
@@ -104,6 +114,7 @@ pub fn load_safetensors_weights(
         }
     }
 
+    mtp::validate_mtp_skip(skipped_mtp, weights.len(), &model_path.display().to_string())?;
     eprintln!("  Loaded {} weight tensors", weights.len());
     Ok(weights)
 }

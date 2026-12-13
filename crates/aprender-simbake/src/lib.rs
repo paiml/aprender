@@ -10,11 +10,13 @@
 pub mod blob;
 pub mod fcpxml;
 pub mod model;
+pub mod sim;
 
 pub use fcpxml::{dematerialize, materialize};
 pub use model::{
     Asset, BaseProject, Captions, Clip, Lane, LaneKind, Marker, ProjectKind, Rational, Refusal,
 };
+pub use sim::{parse_sim_fcpxml, SimEntity, SimProject};
 
 #[cfg(test)]
 mod fixture_tests {

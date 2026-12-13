@@ -387,6 +387,7 @@ mod server_commands {
         let vocab = crate::apr::AprV2Model::load_tokenizer_from_sibling(model_path_obj)
             .map(|(v, _, _)| v)
             .ok_or_else(|| no_vocabulary("the SafeTensors model (no sibling tokenizer.json)"))?;
+        let vocab = super::align_serve_vocab(vocab, transformer.config.vocab_size)?;
 
         println!("  Vocab size: {}", vocab.len());
         println!("  Mode: CPU (F32 inference)");
@@ -451,6 +452,7 @@ mod server_commands {
                     .map(|t| t.id_to_token.clone())
             })
             .ok_or_else(|| no_vocabulary("the APR model (no sibling tokenizer.json, no embedded tokenizer)"))?;
+        let vocab = super::align_serve_vocab(vocab, model.config.vocab_size)?;
 
         println!("  Vocab size: {}", vocab.len());
         println!("  Mode: CPU (per-tensor scratch dequant)");
@@ -491,6 +493,7 @@ mod server_commands {
             .and_then(|m| m.metadata().get_embedded_vocabulary())
             .or_else(|| crate::apr::AprV2Model::load_tokenizer_from_sibling(path).map(|(v, _, _)| v))
             .ok_or_else(|| no_vocabulary("the APR model (no embedded vocabulary, no sibling tokenizer.json)"))?;
+        let vocab = super::align_serve_vocab(vocab, model.config.vocab_size)?;
         println!("  Vocab size: {}", vocab.len());
 
         // PMAT-785: fail-closed quant gate at GPU-resident construction. An APR
@@ -769,6 +772,20 @@ mod server_commands {
         Ok(())
     }
 } // mod server_commands
+
+#[cfg(any(feature = "server", test))]
+pub(crate) fn align_serve_vocab(mut vocab: Vec<String>, model_vocab: usize) -> Result<Vec<String>> {
+    if model_vocab > 0 && vocab.len() > model_vocab {
+        return Err(crate::error::RealizarError::InvalidShape {
+            reason: format!("Tokenizer vocab ({}) > lm_head ({model_vocab})", vocab.len()),
+        });
+    }
+    if model_vocab > 0 && vocab.len() < model_vocab {
+        let pad = if vocab.iter().any(|t| t == "<unk>") { "<unk>" } else { "" };
+        vocab.resize(model_vocab, pad.to_string());
+    }
+    Ok(vocab)
+}
 
 #[cfg(feature = "server")]
 pub use server_commands::*;

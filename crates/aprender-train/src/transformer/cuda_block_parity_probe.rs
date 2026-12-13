@@ -12,7 +12,7 @@ use super::*;
 use crate::autograd::cuda_training::CudaTrainer;
 use crate::transformer::{Transformer, TransformerConfig};
 
-fn rel_l2(a: &[f32], b: &[f32]) -> f32 {
+pub(super) fn rel_l2(a: &[f32], b: &[f32]) -> f32 {
     let mut num = 0.0f64;
     let mut den = 0.0f64;
     for (&x, &y) in a.iter().zip(b.iter()) {
@@ -30,7 +30,7 @@ fn download(buf: &GpuBuffer<f32>, n: usize) -> Vec<f32> {
 }
 
 /// x[m,k] @ w[n,k]^T -> [m,n] (HF row-major weight convention)
-fn matmul_nt(x: &[f32], w: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
+pub(super) fn matmul_nt(x: &[f32], w: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
     crate::autograd::ops::matmul::matmul_nt_compute(x, w, m, k, n)
 }
 
@@ -43,7 +43,7 @@ fn add_bias(x: &mut [f32], bias: &[f32], rows: usize) {
     }
 }
 
-fn rms_norm(x: &[f32], weight: &[f32], rows: usize, dim: usize, eps: f32) -> Vec<f32> {
+pub(super) fn rms_norm(x: &[f32], weight: &[f32], rows: usize, dim: usize, eps: f32) -> Vec<f32> {
     let mut out = vec![0.0f32; rows * dim];
     for r in 0..rows {
         let row = &x[r * dim..(r + 1) * dim];
@@ -57,7 +57,7 @@ fn rms_norm(x: &[f32], weight: &[f32], rows: usize, dim: usize, eps: f32) -> Vec
 }
 
 /// NeoX half-rotation RoPE, matching `attention.rs::apply_rope`.
-fn rope(x: &mut [f32], seq_len: usize, num_heads: usize, head_dim: usize, theta: f32) {
+pub(super) fn rope(x: &mut [f32], seq_len: usize, num_heads: usize, head_dim: usize, theta: f32) {
     let total = num_heads * head_dim;
     let half = head_dim / 2;
     let inv_freq: Vec<f32> =
@@ -78,7 +78,7 @@ fn rope(x: &mut [f32], seq_len: usize, num_heads: usize, head_dim: usize, theta:
 }
 
 /// Causal softmax attention, GQA, interleaved layout in/out.
-fn attention(
+pub(super) fn attention(
     q: &[f32],
     k: &[f32],
     v: &[f32],

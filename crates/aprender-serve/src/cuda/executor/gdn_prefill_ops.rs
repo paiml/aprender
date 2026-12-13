@@ -340,6 +340,11 @@ impl CudaExecutor {
         rows: u32,
     ) -> Result<(), GpuError> {
         super::gdn_ops::gdn_conv1d_check_dims("qwen35_conv1d_rows", channels, kernel_size)?;
+        if rows == 0 {
+            return Err(GpuError::InvalidParameter(
+                "qwen35_conv1d_rows: rows must be >= 1".to_string(),
+            ));
+        }
         let state = super::gdn_ops::gdn_conv1d_state_ptr(state, input, kernel_size);
         let kern = CausalConv1dSiluSeqKernel::new(channels, kernel_size, channels, channels);
         let key = format!("qp_conv_seq_{channels}_{kernel_size}");
@@ -450,6 +455,7 @@ impl CudaExecutor {
                 "qwen35_conv1d_slots: invalid row_stride={row_stride} channels={channels} slots={slots}"
             )));
         }
+        let states = super::gdn_ops::gdn_conv1d_state_ptr(states, input, kernel_size);
         let kern = CausalConv1dSiluSlotsKernel::new(channels, kernel_size, row_stride);
         let key = format!("qp_conv_slots_{channels}_{kernel_size}_{row_stride}");
         self.qp_prepare(&key, &kern)?;
@@ -812,6 +818,7 @@ fn shape_free_dequant(
         WeightQuantType::IQ3S => ("qp_iq3s_dequant", KernelType::Iq3SDequant { k, n }),
         WeightQuantType::IQ3XXS => ("qp_iq3xxs_dequant", KernelType::Iq3XxsDequant { k, n }),
         WeightQuantType::Q2K => ("qp_q2k_dequant", KernelType::Q2KDequant { k, n }),
+        WeightQuantType::Q3K => ("qp_q3k_dequant", KernelType::Q3KDequant { k, n }),
         _ => return None,
     })
 }

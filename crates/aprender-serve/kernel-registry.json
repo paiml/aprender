@@ -597,6 +597,28 @@
    "contract": "contracts/tensor-layout-v1.yaml"
   },
   {
+   "kernel_id": "cuda.gemv.q3_k",
+   "op": "gemv",
+   "qtype": "Q3_K",
+   "ggml_type": 11,
+   "layout": "row_major",
+   "backend": "cuda",
+   "arch": "any",
+   "isa_features": "none",
+   "requires": "none",
+   "block_elems": 256,
+   "accumulate": "f32",
+   "precision": "f32",
+   "error_model": "EM-DOT",
+   "determinism": "bounded",
+   "shape_class": "m1",
+   "tolerance": "unmeasured",
+   "source_file": "crates/aprender-serve/src/cuda/executor/weight.rs",
+   "source_fn": "q3_k_gemv_into",
+   "selector": "realizar::cuda::CudaExecutor::gemv_dispatch",
+   "contract": "contracts/tensor-layout-v1.yaml"
+  },
+  {
    "kernel_id": "cuda.gemv.q4_k",
    "op": "gemv",
    "qtype": "Q4_K",

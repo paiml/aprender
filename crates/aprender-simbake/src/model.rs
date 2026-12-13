@@ -258,7 +258,7 @@ fn check_xml_chars(field: &str, s: &str) -> Result<(), Refusal> {
 }
 
 /// Refuses free text the writer cannot put in a file the reader accepts.
-fn check_text(field: &str, s: &str) -> Result<(), Refusal> {
+pub(crate) fn check_text(field: &str, s: &str) -> Result<(), Refusal> {
     check_xml_chars(field, s)?;
     if has_absolute_ref(s) {
         return refuse(
