@@ -13,6 +13,12 @@ const K: [u32; 64] = [
 #[derive(Debug, Clone)]
 pub struct Sha256([u32; 8], [u8; 64], usize, u64);
 
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Sha256 {
     /// Create a fresh SHA-256 state.
     #[rustfmt::skip]    pub const fn new() -> Self { Self([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19], [0; 64], 0, 0) }
@@ -65,11 +71,11 @@ impl Sha256 {
             *s = s.wrapping_add(v.0);
         }
     }
-    #[rustfmt::skip]    fn u(&mut self, xs: &[u32]) { xs.iter().for_each(|x| self.update(&x.to_le_bytes())); }
-    #[rustfmt::skip]    fn f(&mut self, xs: &[f32]) { xs.iter().for_each(|&v| self.u(&[if v == 0.0 { 0 } else { v.to_bits() }])); }
+    #[rustfmt::skip]    fn u(&mut self, xs: &[u32]) { for x in xs { self.update(&x.to_le_bytes()); } }
+    #[rustfmt::skip]    fn f(&mut self, xs: &[f32]) { for &v in xs { self.u(&[if v == 0.0 { 0 } else { v.to_bits() }]); } }
     #[rustfmt::skip]    fn c(&mut self, c: RgbaLinear) { self.f(&[c.r, c.g, c.b, c.a]); }
     #[rustfmt::skip]    fn t(&mut self, t: u8, xs: &[f32]) { self.update(&[t]); self.f(xs); }
-    #[rustfmt::skip]    fn s<T>(&mut self, xs: &[T], mut f: impl FnMut(&mut Self, &T)) { self.update(&(xs.len() as u64).to_le_bytes()); xs.iter().for_each(|x| f(self, x)); }
+    #[rustfmt::skip]    fn s<T>(&mut self, xs: &[T], mut f: impl FnMut(&mut Self, &T)) { self.update(&(xs.len() as u64).to_le_bytes()); for x in xs { f(self, x); } }
 }
 
 /// Compute the deterministic 32-byte canonical SHA-256 digest of a [`ScenePacketRef`].
