@@ -114,3 +114,237 @@ fn falsify_8634_nf4_ffn_lora_forward_parity() {
             && md(&dl_w[5], &bs(&bd)) < 1e-5
     );
 }
+
+fn cpu_d_x_with_lora(
+    gy: &[f32],
+    dw: &[f32],
+    la: &[f32],
+    lb: &[f32],
+    (seq, id, od, r): (usize, usize, usize, usize),
+    sc: f32,
+) -> Vec<f32> {
+    let mut dx = vec![0.0f32; seq * id];
+    for (i, p) in (0..seq).flat_map(|i| (0..id).map(move |p| (i, p))) {
+        let base: f32 = (0..od).map(|c| gy[i * od + c] * dw[c * id + p]).sum();
+        let lora: f32 = (0..r)
+            .map(|j| {
+                (0..od).map(|c| sc * gy[i * od + c] * lb[j * od + c]).sum::<f32>() * la[p * r + j]
+            })
+            .sum();
+        dx[i * id + p] = base + lora;
+    }
+    dx
+}
+
+fn cpu_lora_grad(
+    inp: &[f32],
+    gy: &[f32],
+    (la, lb): (&[f32], &[f32]),
+    (seq, id, od, r): (usize, usize, usize, usize),
+    sc: f32,
+) -> (Vec<f32>, Vec<f32>) {
+    let (mut ga, mut gb) = (vec![0.0f32; id * r], vec![0.0f32; r * od]);
+    for (i, j) in (0..seq).flat_map(|i| (0..r).map(move |j| (i, j))) {
+        let it: f32 = (0..id).map(|p| sc * inp[i * id + p] * la[p * r + j]).sum();
+        let gi: f32 = (0..od).map(|c| sc * gy[i * od + c] * lb[j * od + c]).sum();
+        for c in 0..od {
+            gb[j * od + c] += it * gy[i * od + c];
+        }
+        for p in 0..id {
+            ga[p * r + j] += inp[i * id + p] * gi;
+        }
+    }
+    (ga, gb)
+}
+
+fn cpu_ffn_loss_f64(
+    (n2, gb, ub, dwd, dy): (&[f32], &[f32], &[f32], &[f32], &[f32]),
+    w: &[Vec<f64>; 6],
+    (seq, h, inter, r): (usize, usize, usize, usize),
+    sc: f32,
+) -> f64 {
+    let add_lo = |d: &mut [f64], la: &[f64], lb: &[f64]| {
+        for (i, u) in d.iter_mut().enumerate() {
+            for (j, col) in (0..r).flat_map(|j| (0..h).map(move |col| (j, col))) {
+                *u += f64::from(sc)
+                    * f64::from(n2[(i / inter) * h + col])
+                    * la[col * r + j]
+                    * lb[j * inter + i % inter];
+            }
+        }
+    };
+    let (mut gg, mut uu): (Vec<f64>, Vec<f64>) =
+        (gb.iter().map(|&v| f64::from(v)).collect(), ub.iter().map(|&v| f64::from(v)).collect());
+    add_lo(&mut gg, &w[0], &w[1]);
+    add_lo(&mut uu, &w[2], &w[3]);
+    let sw: Vec<f64> = gg.iter().zip(&uu).map(|(&g, &u)| (g / (1.0 + (-g).exp())) * u).collect();
+    let mut dn = vec![0.0f64; seq * h];
+    for (i, c) in (0..seq).flat_map(|i| (0..h).map(move |c| (i, c))) {
+        let mut acc =
+            (0..inter).map(|k| sw[i * inter + k] * f64::from(dwd[c * inter + k])).sum::<f64>();
+        for (j, k) in (0..r).flat_map(|j| (0..inter).map(move |k| (j, k))) {
+            acc += f64::from(sc) * sw[i * inter + k] * w[4][k * r + j] * w[5][j * h + c];
+        }
+        dn[i * h + c] = acc;
+    }
+    dn.iter().zip(dy).map(|(&a, &b)| a * f64::from(b)).sum::<f64>()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_ffn_fd(
+    ctx: (&[f32], &[f32], &[f32], &[f32], &[f32]),
+    loras: [&[f32]; 6],
+    gpu: [&[f32]; 6],
+    cpu: [&[f32]; 6],
+    dims: (usize, usize, usize, usize),
+    sc: f32,
+) {
+    let eps = 1e-5f64;
+    let base: [Vec<f64>; 6] = loras.map(|v| v.iter().map(|&x| f64::from(x)).collect());
+    for which in 0..6 {
+        for idx in [0, 7, gpu[which].len() / 2] {
+            let mut w = base.clone();
+            w[which][idx] += eps;
+            let lp = cpu_ffn_loss_f64(ctx, &w, dims, sc);
+            w[which][idx] -= 2.0 * eps;
+            let lm = cpu_ffn_loss_f64(ctx, &w, dims, sc);
+            let fd = ((lp - lm) / (2.0 * eps)) as f32;
+            let tol = fd.abs().max(1.0);
+            assert!((cpu[which][idx] - fd).abs() <= 1e-3 * tol, "CPU/FD {which}:{idx}");
+            assert!((gpu[which][idx] - fd).abs() <= 2e-2 * tol, "GPU/FD {which}:{idx}");
+        }
+    }
+}
+
+#[test]
+fn falsify_8634_nf4_ffn_lora_backward_parity() {
+    let tr = crate::autograd::cuda_training::CudaTrainer::new().expect("CUDA GPU required");
+    let (h, nh, nkv, inter, seq, r, sc_f) = (64, 4, 2, 128, 3, 3, 2.0f32);
+    let (kvh, hd) = (nkv * (h / nh), h / nh);
+    let mut cfg = TransformerConfig::qwen2_0_5b();
+    (cfg.hidden_size, cfg.num_attention_heads, cfg.num_kv_heads, cfg.intermediate_size) =
+        (h, nh, nkv, inter);
+    let gen = |n: usize, off: usize, s: f32| -> Vec<f32> {
+        (0..n).map(|i| ((((i + off) * 19 + 5) % 17) as f32 - 8.0) * s).collect()
+    };
+    let (w, z, nw, qknw) =
+        (gen(inter * h, 2, 0.03), vec![0.0; inter * h], gen(h, 1, 0.05), gen(hd, 4, 0.05));
+    let (wq, wk, wv, wo) = (&w[..h * h], &w[..kvh * h], &w[..kvh * h], &w[..h * h]);
+    let (wg, wu, wd) = (gen(inter * h, 3, 0.03), gen(inter * h, 7, 0.03), gen(h * inter, 11, 0.03));
+    #[rustfmt::skip]
+    let mut blk = CudaNf4TransformerBlock::new(
+        &cfg, 0, Arc::clone(tr.context()), &nw, &nw, wq, wk, wv, wo, &wg, &wu, &wd,
+        4, Some((&z[..h * r], &z[..r * h])), Some((&z[..h * r], &z[..r * kvh])),
+        sc_f, r, Some(&qknw), Some(&qknw), None, None, None,
+    )
+    .expect("nf4 block");
+    let (x, dy) = (gen(seq * h, 9, 0.1), gen(seq * h, 29, 0.15));
+    let (ag, bg, au, bu, ad, bd) = (
+        gen(h * r, 1, 0.05),
+        gen(r * inter, 2, 0.05),
+        gen(h * r, 3, 0.05),
+        gen(r * inter, 4, 0.05),
+        gen(inter * r, 5, 0.05),
+        gen(r * h, 6, 0.05),
+    );
+    assert!(blk.set_lora_ffn(Some((&z[..1], &bg)), None, None).is_err());
+
+    let (xg, dyg) = (tr.upload(&x).expect("x"), tr.upload(&dy).expect("dy"));
+    let (mut dxg, mut og) = (tr.zeros(seq * h).expect("dx"), tr.zeros(seq * h).expect("o"));
+    let mut sc = CudaBlockScratch::new(&cfg, 4, tr.context(), r).expect("sc");
+    let mut ws = CudaLoraGradWorkspace::new(tr.context(), &cfg, r).expect("ws");
+
+    sc.zero_forward_buffers(tr.stream());
+    blk.backward(&xg, &dyg, &mut dxg, &mut og, seq, tr.stream(), &mut sc, &mut ws).expect("b0");
+    tr.stream().synchronize().expect("s0");
+    let dx0 = tr.download(&dxg).expect("dx0");
+
+    blk.set_lora_ffn(Some((&ag, &bg)), Some((&au, &bu)), Some((&ad, &bd))).expect("set_lora_ffn");
+    sc.zero_forward_buffers(tr.stream());
+    blk.backward(&xg, &dyg, &mut dxg, &mut og, seq, tr.stream(), &mut sc, &mut ws).expect("b1");
+    tr.stream().synchronize().expect("s1");
+    let [gag, gbg, gau, gbu, gad, gbd, gpan, dx1] = [
+        &ws.grad_lora_a_gate,
+        &ws.grad_lora_b_gate,
+        &ws.grad_lora_a_up,
+        &ws.grad_lora_b_up,
+        &ws.grad_lora_a_down,
+        &ws.grad_lora_b_down,
+        &ws.grad_post_attn_norm,
+        &dxg,
+    ]
+    .map(|b| tr.download(b).expect("dl"));
+    assert!(rel_l2(&dx1, &dx0) > 1e-2, "FFN LoRA must affect grad_input");
+
+    let dq = |s: &[f32]| dequantize_nf4(&quantize_nf4(s, s.len() / NF4_BLOCK_SIZE, NF4_BLOCK_SIZE));
+    let (dwq, dwk, dwv, dwo, dwg, dwu, dwd) =
+        (dq(wq), dq(wk), dq(wv), dq(wo), dq(&wg), dq(&wu), dq(&wd));
+    let n1 = rms_norm(&x, &nw, seq, h, cfg.rms_norm_eps);
+    let mut q = rms_norm(&matmul_nt(&n1, &dwq, seq, h, h), &qknw, seq * nh, hd, cfg.rms_norm_eps);
+    let mut k =
+        rms_norm(&matmul_nt(&n1, &dwk, seq, h, kvh), &qknw, seq * nkv, hd, cfg.rms_norm_eps);
+    rope(&mut q, seq, nh, hd, cfg.rope_theta);
+    rope(&mut k, seq, nkv, hd, cfg.rope_theta);
+    let v = matmul_nt(&n1, &dwv, seq, h, kvh);
+    let oo = matmul_nt(&attention(&q, &k, &v, seq, nh, nkv, hd), &dwo, seq, h, h);
+    let res1: Vec<f32> = x.iter().zip(&oo).map(|(a, b)| a + b).collect();
+    let n2 = rms_norm(&res1, &nw, seq, h, cfg.rms_norm_eps);
+    let (gb, ub) = (matmul_nt(&n2, &dwg, seq, h, inter), matmul_nt(&n2, &dwu, seq, h, inter));
+    let (mut gate, mut up) = (gb.clone(), ub.clone());
+    for (d, (la, lb)) in [(&mut gate, (&ag, &bg)), (&mut up, (&au, &bu))] {
+        for (i, u) in d.iter_mut().enumerate() {
+            for (j, col) in (0..r).flat_map(|j| (0..h).map(move |col| (j, col))) {
+                *u +=
+                    sc_f * n2[(i / inter) * h + col] * la[col * r + j] * lb[j * inter + i % inter];
+            }
+        }
+    }
+    let swiglu: Vec<f32> =
+        gate.iter().zip(&up).map(|(&g, &u)| (g / (1.0 + (-g).exp())) * u).collect();
+    let d_swiglu = cpu_d_x_with_lora(&dy, &dwd, &ad, &bd, (seq, inter, h, r), sc_f);
+    let (d_gate, d_up): (Vec<f32>, Vec<f32>) = gate
+        .iter()
+        .zip(&up)
+        .zip(&d_swiglu)
+        .map(|((&g, &u), &ds)| {
+            let sig = 1.0 / (1.0 + (-g).exp());
+            (ds * u * sig * (1.0 + g * (1.0 - sig)), ds * g * sig)
+        })
+        .unzip();
+    let ((cag, cbg), (cau, cbu), (cad, cbd)) = (
+        cpu_lora_grad(&n2, &d_gate, (&ag, &bg), (seq, h, inter, r), sc_f),
+        cpu_lora_grad(&n2, &d_up, (&au, &bu), (seq, h, inter, r), sc_f),
+        cpu_lora_grad(&swiglu, &dy, (&ad, &bd), (seq, inter, h, r), sc_f),
+    );
+    let gpu = [&gag[..], &gbg[..], &gau[..], &gbu[..], &gad[..], &gbd[..]];
+    let cpu = [&cag[..], &cbg[..], &cau[..], &cbu[..], &cad[..], &cbd[..]];
+    for (i, (got, want)) in gpu.iter().zip(&cpu).enumerate() {
+        let l2: f64 = got.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>().sqrt();
+        let e = rel_l2(got, want);
+        assert!(
+            got.iter().all(|v| v.is_finite()) && l2 > 1e-4 && e < 1e-2,
+            "tensor {i} rel_l2={e}"
+        );
+    }
+    let dg = cpu_d_x_with_lora(&d_gate, &dwg, &ag, &bg, (seq, h, inter, r), sc_f);
+    let du = cpu_d_x_with_lora(&d_up, &dwu, &au, &bu, (seq, h, inter, r), sc_f);
+    let d_norm2: Vec<f32> = dg.iter().zip(&du).map(|(a, b)| a + b).collect();
+    let mut c_gpan = vec![0.0f32; h];
+    for i in 0..seq {
+        let rms = (res1[i * h..(i + 1) * h].iter().map(|&v| v * v).sum::<f32>() / h as f32
+            + cfg.rms_norm_eps)
+            .sqrt();
+        for p in 0..h {
+            c_gpan[p] += (res1[i * h + p] / rms) * d_norm2[i * h + p];
+        }
+    }
+    assert!(rel_l2(&gpan, &c_gpan) < 1e-2, "gpan rel_l2={}", rel_l2(&gpan, &c_gpan));
+    verify_ffn_fd(
+        (&n2, &gb, &ub, &dwd, &dy),
+        [&ag, &bg, &au, &bu, &ad, &bd],
+        gpu,
+        cpu,
+        (seq, h, inter, r),
+        sc_f,
+    );
+}
