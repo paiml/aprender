@@ -96,6 +96,8 @@ impl Drop for PlanJsonGuard {
 /// Measured runtime values recorded by `execute_training` during a recipe run.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RunMeasurements {
+    pub(crate) alpha: Option<f64>,
+    pub(crate) dropout: Option<f64>,
     pub(crate) loss_mask_mode: Option<&'static str>,
     pub(crate) scored_tokens: Option<usize>,
     pub(crate) padded_vocab_size: Option<usize>,

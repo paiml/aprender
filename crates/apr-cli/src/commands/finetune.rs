@@ -476,6 +476,8 @@ fn execute_training(
     eprintln!("[training] Loading model via InstructPipeline (F32 dequant)...");
     let targets = &instruct_config.lora_target_modules;
     let target_set = targets.iter().map(|m| m.name().into()).collect();
+    let lora_alpha = f64::from(instruct_config.lora_alpha);
+    let lora_dropout = f64::from(instruct_config.lora_dropout);
     let pipeline = InstructPipeline::from_apr(model_path, &model_config, instruct_config)
         .map_err(|e| CliError::ValidationFailed(format!("Failed to create pipeline: {e}")))?;
     let actual_backend = if pipeline.is_cuda() { "cuda" } else { "cpu" };
@@ -500,6 +502,8 @@ fn execute_training(
     use super::finetune_recipe_run::{record_run, RunMeasurements};
     let (scored_tokens, initial_eval_loss, final_eval_loss) = trainer.telemetry();
     record_run(RunMeasurements {
+        alpha: Some(lora_alpha),
+        dropout: Some(lora_dropout),
         loss_mask_mode: Some("response-only"),
         scored_tokens,
         padded_vocab_size: Some(model_config.vocab_size),
@@ -868,6 +872,8 @@ fn execute_training_wgpu(
     export_wgpu_adapter(&pipeline, output_path, lora_alpha)?;
 
     record_run(RunMeasurements {
+        alpha: Some(f64::from(lora_alpha)),
+        dropout: Some(f64::from(lora_dropout)),
         loss_mask_mode,
         scored_tokens,
         padded_vocab_size: Some(model_config.vocab_size),
@@ -2034,8 +2040,10 @@ fn emit_run_receipt(
         .unwrap_or(&recipe.lora.target_modules);
     let resolved = frr::ResolvedRun {
         rank,
-        alpha,
-        dropout: super::train_recipe_lora::DEFAULT_LORA_DROPOUT,
+        alpha: meas.alpha.unwrap_or(alpha),
+        dropout: meas
+            .dropout
+            .unwrap_or(super::train_recipe_lora::DEFAULT_LORA_DROPOUT),
         target_set,
         learning_rate,
         max_seq_len,
