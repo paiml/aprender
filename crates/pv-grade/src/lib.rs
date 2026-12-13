@@ -137,6 +137,12 @@ fn validate_shape(g: &Graph, stem: &str, yaml: &str) -> Result<(), GradeError> {
 fn parse_grading(yaml: &str) -> Result<GradingContract, GradeError> {
     let c: GradingContract =
         serde_yaml::from_str(yaml).map_err(|e| GradeError::Malformed(e.to_string()))?;
+    if !c.pass_mark.is_finite() || !(0.0..=1.0).contains(&c.pass_mark) {
+        return Err(GradeError::Malformed(format!(
+            "pass_mark must be finite in [0.0, 1.0], got {}",
+            c.pass_mark
+        )));
+    }
     validate_shape(
         &contract_graph(&c),
         "grading-contract",
@@ -198,27 +204,66 @@ pub fn check_grading_contract_against_behaviour(
     Ok(g)
 }
 
-fn lit<'a>(g: &'a Graph, s: &Term, p: &str, dt: &str) -> Option<&'a str> {
-    g.objects_of(s, p)
+fn single_lit<'a>(
+    g: &'a Graph,
+    s: &Term,
+    p: &str,
+    dt: &str,
+) -> Result<Option<&'a str>, GradeError> {
+    let mut vals = g
+        .objects_of(s, p)
         .into_iter()
-        .find_map(|t| t.as_literal().filter(|(_, d)| *d == dt).map(|(v, _)| v))
+        .filter_map(|t| t.as_literal().filter(|(_, d)| *d == dt).map(|(v, _)| v));
+    let first = vals.next();
+    if vals.next().is_some() {
+        return Err(GradeError::Malformed(format!(
+            "duplicate `{p}` literal on {s:?}"
+        )));
+    }
+    Ok(first)
 }
 
-fn score_evidence(g: &Graph, focus: &Term, c: &GradingContract) -> GradeVerdict {
+fn collect_facts(g: &Graph, focus: &Term) -> Result<BTreeMap<String, bool>, GradeError> {
     let mut facts = BTreeMap::new();
     let (cid_p, ok_p) = (iri("clauseId"), iri("passed"));
     for f in g.objects_of(focus, &iri("fact")) {
-        if let Some(cid) = lit(g, f, &cid_p, XSD_STRING) {
-            let ok = lit(g, f, &ok_p, XSD_BOOLEAN) == Some("true");
-            facts
-                .entry(cid.to_string())
-                .and_modify(|p: &mut bool| *p &= ok)
-                .or_insert(ok);
-        }
+        let cid = single_lit(g, f, &cid_p, XSD_STRING)?.ok_or_else(|| {
+            GradeError::Malformed(format!("missing grade:clauseId literal on {f:?}"))
+        })?;
+        let ok = match single_lit(g, f, &ok_p, XSD_BOOLEAN)? {
+            Some("true") => true,
+            Some("false") => false,
+            other => {
+                return Err(GradeError::Malformed(format!(
+                    "invalid grade:passed literal for `{cid}`: {other:?}"
+                )));
+            }
+        };
+        facts
+            .entry(cid.to_string())
+            .and_modify(|p: &mut bool| *p &= ok)
+            .or_insert(ok);
     }
+    Ok(facts)
+}
+
+fn score_evidence(
+    g: &Graph,
+    focus: &Term,
+    c: &GradingContract,
+) -> Result<GradeVerdict, GradeError> {
+    if !c.pass_mark.is_finite() || !(0.0..=1.0).contains(&c.pass_mark) {
+        return Err(GradeError::Malformed(format!(
+            "pass_mark must be finite in [0.0, 1.0], got {}",
+            c.pass_mark
+        )));
+    }
+    let facts = collect_facts(g, focus)?;
     let (mut earned, mut total, mut req_ok, mut failed) = (0_u64, 0_u64, true, Vec::new());
     for cl in &c.clauses {
-        total += cl.points;
+        total = total
+            .checked_add(cl.points)
+            .ok_or_else(|| GradeError::Malformed("total points overflow".into()))?;
         if facts.get(&cl.behaviour_clause_id).copied().unwrap_or(false) {
             earned += cl.points;
         } else {
@@ -226,19 +271,20 @@ fn score_evidence(g: &Graph, focus: &Term, c: &GradingContract) -> GradeVerdict 
             req_ok &= !cl.required;
         }
     }
+    if total == 0 {
+        return Err(GradeError::Malformed(
+            "grading contract defines zero total points".into(),
+        ));
+    }
     #[allow(clippy::cast_precision_loss)]
-    let score = if total > 0 {
-        earned as f64 / total as f64
-    } else {
-        0.0
-    };
-    GradeVerdict {
+    let score = earned as f64 / total as f64;
+    Ok(GradeVerdict {
         passed: req_ok && score >= c.pass_mark,
         earned_points: earned,
         total_points: total,
         score,
         failed_clauses: failed,
-    }
+    })
 }
 
 pub fn check_evidence_against_contract(
@@ -252,20 +298,32 @@ pub fn check_evidence_against_contract(
     }
     validate_shape(&g, "evidence-graph", EVIDENCE_GRAPH_SHAPE_YAML)?;
     let nodes = g.instances_of(&iri("EvidenceGraph"));
-    let focus = nodes.first().ok_or(GradeError::EmptyEvidence)?;
-    let sval = |p| lit(&g, focus, &iri(p), XSD_STRING).unwrap_or_default();
-    let (exp_sha, got_sha) = (contract_sha256(grading_yaml), sval("contractSha"));
+    if nodes.is_empty() {
+        return Err(GradeError::EmptyEvidence);
+    }
+    if nodes.len() > 1 {
+        return Err(GradeError::ShapeViolation(format!(
+            "expected exactly 1 EvidenceGraph node, found {}",
+            nodes.len()
+        )));
+    }
+    let focus = &nodes[0];
+    let sval = |p: &str| -> Result<&str, GradeError> {
+        single_lit(&g, focus, &iri(p), XSD_STRING)?
+            .ok_or_else(|| GradeError::Malformed(format!("missing `{p}` literal")))
+    };
+    let (exp_sha, got_sha) = (contract_sha256(grading_yaml), sval("contractSha")?);
     if got_sha != exp_sha {
         return Err(GradeError::ContractShaMismatch(exp_sha, got_sha.into()));
     }
-    if sval("labId") != c.lab_id {
+    let got_lab = sval("labId")?;
+    if got_lab != c.lab_id {
         return Err(GradeError::ShapeViolation(format!(
-            "lab_id mismatch: {} != {}",
-            sval("labId"),
+            "lab_id mismatch: {got_lab} != {}",
             c.lab_id
         )));
     }
-    Ok(score_evidence(&g, focus, &c))
+    score_evidence(&g, focus, &c)
 }
 
 #[cfg(test)]
@@ -384,5 +442,110 @@ type_invariants:
             (e.exit_code(), e),
             (1, GradeError::OrphanClause("g1".into(), "c999".into()))
         );
+    }
+
+    #[test]
+    fn total_zero_and_invalid_pass_mark_fail_malformed() {
+        let zero_gc = "lab_id: lab-01\ntier: graded\npass_mark: 0.0\nclauses:\n\
+            - {id: g1, behaviour_clause_id: c1, points: 0, required: false, visibility: public, message: m}\n";
+        let nt = fx!("evidence_pass.nt").replace(&contract_sha256(GC), &contract_sha256(zero_gc));
+        assert!(matches!(
+            check_evidence_against_contract(&nt, zero_gc),
+            Err(GradeError::Malformed(_))
+        ));
+        for bad_pm in ["1.5", "-0.1", ".nan"] {
+            let bad_gc = GC.replace("pass_mark: 0.8", &format!("pass_mark: {bad_pm}"));
+            let bad_nt =
+                fx!("evidence_pass.nt").replace(&contract_sha256(GC), &contract_sha256(&bad_gc));
+            assert!(matches!(
+                check_evidence_against_contract(&bad_nt, &bad_gc),
+                Err(GradeError::Malformed(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn multiple_evidence_graph_nodes_fail_shape_violation() {
+        let extra = format!(
+            "{}{}",
+            fx!("evidence_pass.nt"),
+            fx!("evidence_pass.nt")
+                .replace("/ev/pass>", "/ev/pass2>")
+                .replace("/fact/pass/", "/fact/pass2/")
+        );
+        let e = ev(&extra).expect_err("multiple EvidenceGraph nodes");
+        assert!(matches!(e, GradeError::ShapeViolation(_)), "got {e:?}");
+    }
+
+    #[test]
+    fn duplicate_or_invalid_passed_literal_fails_malformed() {
+        let dup = format!(
+            "{}<https://ont.paiml.dev/v1alpha1/grade/fact/pass/1> <https://ont.paiml.dev/v1alpha1/grade/passed> \"false\"^^<http://www.w3.org/2001/XMLSchema#boolean> .\n",
+            fx!("evidence_pass.nt")
+        );
+        let dup_g = ntriples::parse(&dup).expect("nt");
+        let focus = &dup_g.instances_of(&iri("EvidenceGraph"))[0];
+        assert!(matches!(
+            collect_facts(&dup_g, focus),
+            Err(GradeError::Malformed(_))
+        ));
+        assert!(matches!(
+            ev(&dup),
+            Err(GradeError::ShapeViolation(_) | GradeError::Malformed(_))
+        ));
+        let bad_bool = fx!("evidence_pass.nt").replace(
+            "\"true\"^^<http://www.w3.org/2001/XMLSchema#boolean>",
+            "\"yes\"^^<http://www.w3.org/2001/XMLSchema#boolean>",
+        );
+        let bad_g = ntriples::parse(&bad_bool).expect("nt");
+        assert!(matches!(
+            collect_facts(&bad_g, &bad_g.instances_of(&iri("EvidenceGraph"))[0]),
+            Err(GradeError::Malformed(_))
+        ));
+        assert!(matches!(
+            ev(&bad_bool),
+            Err(GradeError::ShapeViolation(_) | GradeError::Malformed(_))
+        ));
+        let dup_cid = format!(
+            "{}<https://ont.paiml.dev/v1alpha1/grade/fact/pass/1> <https://ont.paiml.dev/v1alpha1/grade/clauseId> \"c2\" .\n",
+            fx!("evidence_pass.nt")
+        );
+        let dup_cg = ntriples::parse(&dup_cid).expect("nt");
+        assert!(matches!(
+            collect_facts(&dup_cg, &dup_cg.instances_of(&iri("EvidenceGraph"))[0]),
+            Err(GradeError::Malformed(_))
+        ));
+        let dup_sha = format!(
+            "{}<https://ont.paiml.dev/v1alpha1/grade/ev/pass> <https://ont.paiml.dev/v1alpha1/grade/contractSha> \"{}\" .\n",
+            fx!("evidence_pass.nt"),
+            "0".repeat(64)
+        );
+        let sha_g = ntriples::parse(&dup_sha).expect("nt");
+        let sha_f = &sha_g.instances_of(&iri("EvidenceGraph"))[0];
+        assert!(matches!(
+            single_lit(&sha_g, sha_f, &iri("contractSha"), XSD_STRING),
+            Err(GradeError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn lab_id_mismatch_in_behaviour_and_evidence_fails_shape_violation() {
+        let wrong_lab_gc = GC.replace("lab_id: lab-01", "lab_id: other-lab");
+        let e1 =
+            check_grading_contract_against_behaviour(&wrong_lab_gc, BC).expect_err("lab mismatch");
+        assert!(matches!(e1, GradeError::ShapeViolation(_)), "got {e1:?}");
+        let nt_bad_sha =
+            fx!("evidence_pass.nt").replace(&contract_sha256(GC), &contract_sha256(&wrong_lab_gc));
+        let e2 = check_evidence_against_contract(&nt_bad_sha, &wrong_lab_gc)
+            .expect_err("ev lab mismatch");
+        assert!(matches!(e2, GradeError::ShapeViolation(_)), "got {e2:?}");
+    }
+
+    #[test]
+    fn malformed_yaml_and_ntriples_fail_closed() {
+        let e1 = check_grading_contract_against_behaviour(":::not yaml", BC).expect_err("bad yaml");
+        assert!(matches!(e1, GradeError::Malformed(_)), "got {e1:?}");
+        let e2 = ev("not valid ntriples <unclosed").expect_err("bad nt");
+        assert!(matches!(e2, GradeError::Malformed(_)), "got {e2:?}");
     }
 }
