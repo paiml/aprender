@@ -29,9 +29,6 @@ fn fin(x: &[f32]) -> bool {
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| f64::from(*x) * f64::from(*y)).sum::<f64>() as f32
 }
-fn axpy(dst: &mut [f32], src: &[f32], a: f32) {
-    dst.iter_mut().zip(src).for_each(|(y, x)| *y += a * x);
-}
 fn check_dims(c: QsaConfig, q: &[&[f32]], kv: &[&[f32]]) -> Result<(usize, usize)> {
     let (t, h, nkv, d) = (c.seq_len, c.num_heads, c.num_kv_heads, c.head_dim);
     let qn = t.checked_mul(h).and_then(|x| x.checked_mul(d));
@@ -89,23 +86,23 @@ pub fn qsa_forward(
                 return Err(err("non-finite QSA score"));
             }
             let m = sc.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            let mut p: Vec<f32> = sc.iter().map(|s| (s - m).exp()).collect();
-            let sum: f32 = p.iter().sum();
-            for x in &mut p {
-                *x /= sum;
-            }
-            for (&j, &w) in act.iter().zip(&p) {
-                axpy(&mut attn_out[qo..qo + d], &v[(j * kvl + kvh) * d..][..d], w);
-            }
+            let e64: Vec<f64> = sc.iter().map(|s| f64::from(s - m).exp()).collect();
+            let sum: f64 = e64.iter().sum();
+            let p: Vec<f32> = e64.iter().map(|w| (w / sum) as f32).collect();
             for i in 0..d {
-                sig[qo + i] = 1.0 / (1.0 + (-gate[qo + i]).exp());
-                out[qo + i] = sig[qo + i] * attn_out[qo + i];
+                let num: f64 = act
+                    .iter()
+                    .zip(&e64)
+                    .map(|(&j, &w)| w * f64::from(v[(j * kvl + kvh) * d + i]))
+                    .sum();
+                let a = (num / sum).clamp(f64::from(f32::MIN), f64::from(f32::MAX));
+                attn_out[qo + i] = a as f32;
+                let s = 1.0_f64 / (1.0 + f64::from(-gate[qo + i]).exp());
+                sig[qo + i] = s as f32;
+                out[qo + i] = (s * a) as f32;
             }
             probs.push(p);
         }
-    }
-    if !fin(&out) || !fin(&attn_out) {
-        return Err(err("non-finite QSA output"));
     }
     Ok((out, QsaForwardCache { config: cfg, active, probs, attn_out, sig }))
 }
@@ -128,16 +125,12 @@ mod tests {
         assert_eq!(cache.active, vec![vec![0], vec![0, 1], vec![0, 1, 2], vec![0, 2, 3]]);
         assert_eq!(cache.probs.len(), 16);
         assert!(cache.probs.iter().all(|p| (p.iter().sum::<f32>() - 1.0).abs() < 1e-6));
-        assert_eq!(
-            out,
-            cache.sig.iter().zip(&cache.attn_out).map(|(s, a)| s * a).collect::<Vec<_>>()
-        );
-        for x in &mut k[8..16] {
-            *x += 5.0;
-        }
-        for x in &mut v[8..16] {
-            *x -= 3.0;
-        }
+        assert!(out
+            .iter()
+            .zip(cache.sig.iter().zip(&cache.attn_out))
+            .all(|(&o, (&s, &a))| (o - s * a).abs() < 1e-6));
+        k[8..16].fill(9.0);
+        v[8..16].fill(-3.0);
         let (out2, _) = qsa_forward(c, &q, &k, &v, &g, &sel).expect("fwd2");
         assert_eq!(out[48..64], out2[48..64]);
     }
@@ -156,5 +149,44 @@ mod tests {
         assert!(qsa_forward(c1, &[1e20; 2], &[1e20; 2], &[1.0; 2], &[0.0; 2], &[vec![]]).is_err());
         let ov = QsaConfig { seq_len: 1 << 32, num_heads: 1 << 32, ..c1 };
         assert!(qsa_forward(ov, z, z, z, z, &[]).is_err());
+        let cm = QsaConfig { seq_len: 12, local_window: 12, head_dim: 1, ..c1 };
+        let (zm, e12) = ([0.0; 12], vec![vec![]; 12]);
+        let (om, cmc) = qsa_forward(cm, &zm, &zm, &[f32::MAX; 12], &zm, &e12).expect("max");
+        assert!(cmc.attn_out.iter().chain(&om).all(|x| x.is_finite()));
+        assert!(om.iter().all(|&x| (x - 0.5 * f32::MAX).abs() / f32::MAX < 1e-6));
+        let c0 = QsaConfig { seq_len: 2, head_dim: 1, local_window: 0, ..c1 };
+        let c0c = qsa_forward(c0, &q[..2], &k[..2], &v[..2], &g[..2], &[vec![0], vec![0]])
+            .expect("lw0")
+            .1;
+        assert_eq!(c0c.active, vec![vec![0], vec![0]]);
+    }
+    #[test]
+    fn qsa_forward_matches_f64_reference() {
+        let c =
+            QsaConfig { seq_len: 2, num_heads: 1, num_kv_heads: 1, head_dim: 2, local_window: 2 };
+        let (q, k, v, g) = (
+            [0.4_f32, -0.3, 0.7, 0.2],
+            [-0.5, 0.6, 0.3, -0.8],
+            [1.2, -0.4, -0.9, 1.5],
+            [0.5, -0.7, 1.1, -0.2],
+        );
+        let (got, _) = qsa_forward(c, &q, &k, &v, &g, &[vec![], vec![]]).expect("fwd");
+        let sc = 2.0_f64.sqrt().recip();
+        let mut exp_out = [0.0_f32; 4];
+        for t in 0..2 {
+            let e: Vec<f64> = (0..=t)
+                .map(|j| {
+                    ((0..2).map(|i| f64::from(q[t * 2 + i]) * f64::from(k[j * 2 + i])).sum::<f64>()
+                        * sc)
+                        .exp()
+                })
+                .collect();
+            let s: f64 = e.iter().sum();
+            for i in 0..2 {
+                let a: f64 = (0..=t).map(|j| e[j] * f64::from(v[j * 2 + i])).sum::<f64>() / s;
+                exp_out[t * 2 + i] = (a / (1.0 + f64::from(-g[t * 2 + i]).exp())) as f32;
+            }
+        }
+        assert!(got.iter().zip(exp_out).all(|(&a, b)| (a - b).abs() < 1e-5));
     }
 }
