@@ -18,7 +18,7 @@ pub use fcpxml::{dematerialize, materialize};
 pub use model::{
     Asset, BaseProject, Captions, Clip, Lane, LaneKind, Marker, ProjectKind, Rational, Refusal,
 };
-pub use sim::{parse_sim_fcpxml, SimEntity, SimProject};
+pub use sim::{parse_sim_fcpxml, SimEntity, SimProject, StateTrack};
 
 #[cfg(test)]
 mod fixture_tests {

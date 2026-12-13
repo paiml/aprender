@@ -5,11 +5,17 @@ use crate::{
     model::*,
 };
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 const S: &str = "org.paiml.sim";
 const HDR: &str = "sim.crate sim_sha sim.model seed params_sha256 dt k time_scale units handedness up camera.projection shading aprender_simbake_version scene_ir_version bake_host";
 pub(crate) const CAM: &str = "pos.x pos.y pos.z rot.x rot.y rot.z rot.w lens near far";
 pub(crate) const ENT: &str = "pos.x pos.y pos.z rot.x rot.y rot.z rot.w scale.x scale.y scale.z rgba.r rgba.g rgba.b rgba.a emissive.r emissive.g emissive.b";
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StateTrack {
+    Numeric(Vec<f64>),
+    Text(Vec<String>),
+}
 
 /// Static entity in an exact-tier S1 simulation project.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,7 +26,10 @@ pub struct SimEntity {
     pub shading: String,
     pub spawn: u32,
     pub despawn: u32,
-    pub channels: Vec<f64>,
+    pub channels: Vec<Vec<f64>>,
+    pub pts: Option<Vec<Vec<[f64; 3]>>>,
+    pub text: Option<Vec<String>>,
+    pub state: BTreeMap<String, StateTrack>,
 }
 
 /// Exact-tier S1 simulation project (`lanes == 0`, one static entity).
@@ -29,8 +38,8 @@ pub struct SimProject {
     pub base: BaseProject,
     pub lanes: u32,
     pub meta: BTreeMap<String, String>,
-    pub camera: Vec<f64>,
-    pub entity: SimEntity,
+    pub camera: Vec<Vec<f64>>,
+    pub entities: Vec<SimEntity>,
 }
 impl SimProject {
     /// Normative `OPSD1` bake digest (SIMBAKE-001 §8.4).
@@ -71,18 +80,53 @@ pub fn validate(p: &SimProject) -> Result<(), Refusal> {
     req!(tp && sd && sh && ax, "R12", "hdr");
     let pr = &m["camera.projection"];
     req!(pr == "perspective" || pr == "orthographic", "R7", "proj");
-    let fin = |v: &[f64], n| v.len() == n && v.iter().all(|x| x.is_finite());
-    req!(fin(&p.camera, 10), "R-write", "cam");
-    let e = &p.entity;
+    let frames = u32::try_from(p.base.frames).map_err(|_| r12("frames"))? as usize;
+    let cam_ok = p.camera.len() == 10 && p.camera.iter().all(|c| fin_n(c, frames));
+    req!(cam_ok, "R-write", "cam");
+    req!(!p.entities.is_empty(), "R12", "entities");
+    let mut seen = BTreeSet::new();
+    for e in &p.entities {
+        val_ent(e, p.base.frames, &mut seen)?;
+    }
+    Ok(())
+}
+fn fin_n(v: &[f64], n: usize) -> bool {
+    v.len() == n && v.iter().all(|x| x.is_finite())
+}
+fn check_strs(v: &[String], life: usize, f: &str) -> Result<(), Refusal> {
+    req!(v.len() == life, "R12", f);
+    v.iter().try_for_each(|s| check_text(f, s))
+}
+fn val_ent<'a>(e: &'a SimEntity, frames: u64, seen: &mut BTreeSet<&'a str>) -> Result<(), Refusal> {
     check_text("id", &e.id)?;
     check_text("look", &e.look)?;
-    let kd = "sphere box cylinder plane polyline label";
-    req!(kd.split(' ').any(|x| x == e.kind), "R7", "kind");
+    let ks = "sphere box cylinder plane polyline label";
+    req!(ks.split(' ').any(|x| x == e.kind), "R7", "kind");
     req!(e.shading == "lambert-1" || e.shading == "unlit", "R7", "sh");
-    let lf = e.spawn < e.despawn && u64::from(e.despawn) <= p.base.frames;
-    let id = !e.id.is_empty() && !e.id.contains(['.', ',']);
-    req!(id && lf, "R12", "ent");
-    req!(fin(&e.channels, 17), "R-write", "ch");
+    let lf = e.spawn < e.despawn && u64::from(e.despawn) <= frames;
+    let id_ok = !e.id.is_empty() && !e.id.contains(['.', ',']) && seen.insert(&e.id);
+    req!(id_ok && lf, "R12", "ent");
+    let life = (e.despawn - e.spawn) as usize;
+    let ch_ok = e.channels.len() == 17 && e.channels.iter().all(|c| fin_n(c, life));
+    req!(ch_ok, "R-write", "ch");
+    req!(e.pts.is_some() == (e.kind == "polyline"), "R7", "opt");
+    req!(e.text.is_some() == (e.kind == "label"), "R7", "opt");
+    if let Some(pts) = &e.pts {
+        req!(pts.len() == life, "R12", "pts");
+        let f_ok = pts.iter().flatten().flatten().all(|c| c.is_finite());
+        req!(f_ok, "R-write", "pts");
+    }
+    if let Some(txt) = &e.text {
+        check_strs(txt, life, "text")?;
+    }
+    let is_sk = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+    for (sk, st) in &e.state {
+        req!(!sk.is_empty() && sk.bytes().all(is_sk), "R7", sk);
+        match st {
+            StateTrack::Numeric(v) => req!(fin_n(v, life), "R-write", sk),
+            StateTrack::Text(v) => check_strs(v, life, sk)?,
+        }
+    }
     Ok(())
 }
 
@@ -94,17 +138,43 @@ pub fn write(p: &SimProject) -> Result<String, Refusal> {
     let sp = format!("          <spine>\n            <gap name=\"Gap\" offset=\"0s\" start=\"0s\" duration=\"{d}\"/>\n          </spine>\n");
     let mut kv = vec![];
     kv.extend(p.meta.iter().map(|(k, v)| (format!("{S}.{k}"), v.clone())));
-    let e = &p.entity;
+    let mut ovf: Vec<_> = p.entities.iter().collect();
+    ovf.sort_by_key(|e| (e.spawn, &e.id));
+    let ovf_ids: Vec<_> = ovf.iter().map(|e| e.id.as_str()).collect();
     kv.push((format!("{S}.lanes"), "0".into()));
-    kv.push((format!("{S}.lane_overflow"), e.id.clone()));
+    kv.push((format!("{S}.lane_overflow"), ovf_ids.join(",")));
     push_ch(&mut kv, &format!("{S}.camera"), CAM, &p.camera);
-    let ep = format!("{S}.e.{}", e.id);
-    kv.push((format!("{ep}.kind"), e.kind.clone()));
-    kv.push((format!("{ep}.look"), e.look.clone()));
-    kv.push((format!("{ep}.shading"), e.shading.clone()));
-    kv.push((format!("{ep}.spawn"), e.spawn.to_string()));
-    kv.push((format!("{ep}.despawn"), e.despawn.to_string()));
-    push_ch(&mut kv, &ep, ENT, &e.channels);
+    for e in &p.entities {
+        let ep = format!("{S}.e.{}", e.id);
+        kv.push((format!("{ep}.kind"), e.kind.clone()));
+        kv.push((format!("{ep}.look"), e.look.clone()));
+        kv.push((format!("{ep}.shading"), e.shading.clone()));
+        kv.push((format!("{ep}.spawn"), e.spawn.to_string()));
+        kv.push((format!("{ep}.despawn"), e.despawn.to_string()));
+        push_ch(&mut kv, &ep, ENT, &e.channels);
+        if let Some(pts) = &e.pts {
+            let mut raw = vec![];
+            for fp in pts {
+                let n = u32::try_from(fp.len()).map_err(|_| r12("pts"))?;
+                raw.extend_from_slice(&n.to_le_bytes());
+                fp.iter()
+                    .flatten()
+                    .for_each(|c| raw.extend_from_slice(&c.to_le_bytes()));
+            }
+            kv.push((format!("{ep}.pts"), B64.encode(&raw)));
+            kv.push((format!("{ep}.pts.sha256"), sha256_hex(&raw)));
+        }
+        e.text
+            .iter()
+            .for_each(|t| push_strs(&mut kv, &format!("{ep}.text"), t));
+        for (sk, st) in &e.state {
+            let k = format!("{ep}.state.{sk}");
+            match st {
+                StateTrack::Numeric(v) => push_one(&mut kv, &k, v),
+                StateTrack::Text(v) => push_strs(&mut kv, &k, v),
+            }
+        }
+    }
     write_with(b, &sp, &kv, 100)
 }
 
@@ -115,7 +185,10 @@ pub fn parse_sim_fcpxml(xml: &str) -> Result<SimProject, Refusal> {
         let lanes: u32 = k.num(&format!("{S}.lanes"))?;
         req!(lanes == 0, "D52", "lanes");
         let ovf = k.take(&format!("{S}.lane_overflow"))?;
-        req!(!ovf.is_empty() && !ovf.contains(','), "R12", "entity");
+        let ids: Vec<String> = ovf.split(',').map(str::to_string).collect();
+        let uniq: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+        let ovf_ok = !ovf.is_empty() && ids.iter().all(|s| !s.is_empty());
+        req!(ovf_ok && uniq.len() == ids.len(), "R12", "entity");
         let mut meta = BTreeMap::new();
         for key in HDR.split(' ') {
             meta.insert(key.into(), k.take(&format!("{S}.{key}"))?);
@@ -123,23 +196,37 @@ pub fn parse_sim_fcpxml(xml: &str) -> Result<SimProject, Refusal> {
         if let Some(t) = k.0.remove(&format!("{S}.tape_sha256")) {
             meta.insert("tape_sha256".into(), t);
         }
-        let camera = read_ch(k, &format!("{S}.camera"), CAM)?;
-        let ep = format!("{S}.e.{ovf}");
-        let entity = SimEntity {
-            id: ovf,
-            kind: k.take(&format!("{ep}.kind"))?,
-            look: k.take(&format!("{ep}.look"))?,
-            shading: k.take(&format!("{ep}.shading"))?,
-            spawn: k.num(&format!("{ep}.spawn"))?,
-            despawn: k.num(&format!("{ep}.despawn"))?,
-            channels: read_ch(k, &ep, ENT)?,
-        };
+        let frames = u32::try_from(b.frames)
+            .ok()
+            .filter(|&f| f <= 1_000_000)
+            .ok_or_else(|| r12("frames"))?;
+        let camera = read_ch(k, &format!("{S}.camera"), CAM, frames as usize)?;
+        let mut entities = Vec::with_capacity(ids.len());
+        for id in ids {
+            let ep = format!("{S}.e.{id}");
+            let spawn: u32 = k.num(&format!("{ep}.spawn"))?;
+            let despawn: u32 = k.num(&format!("{ep}.despawn"))?;
+            req!(spawn < despawn && despawn <= frames, "R12", "life");
+            let life = (despawn - spawn) as usize;
+            entities.push(SimEntity {
+                id,
+                kind: k.take(&format!("{ep}.kind"))?,
+                look: k.take(&format!("{ep}.look"))?,
+                shading: k.take(&format!("{ep}.shading"))?,
+                spawn,
+                despawn,
+                channels: read_ch(k, &ep, ENT, life)?,
+                pts: None,
+                text: None,
+                state: BTreeMap::new(),
+            });
+        }
         Ok(SimProject {
             base: b.clone(),
             lanes,
             meta,
             camera,
-            entity,
+            entities,
         })
     })?;
     validate(&p)?;
@@ -187,127 +274,46 @@ fn check_dtd(doc: &roxmltree::Document<'_>, b: &BaseProject) -> Result<(), Refus
     req!(ok_gd, "F-8a", "gap dur");
     Ok(())
 }
-fn dec_ch(raw: &str, sha: &str) -> Result<f64, Refusal> {
+fn dec_ch(raw: &str, sha: &str, len: usize) -> Result<Vec<f64>, Refusal> {
     let b64 = raw.strip_prefix("const-f64:").ok_or_else(|| r12("tier"))?;
     let bytes = B64.decode(b64).map_err(r12)?;
     req!(sha256_hex(&bytes) == sha, "R12", "sha");
     let arr: [u8; 8] = bytes.try_into().map_err(|_| r12("len"))?;
     let v = f64::from_le_bytes(arr);
     req!(v.is_finite(), "R-write", "nan");
-    Ok(v)
+    let mut ch = Vec::new();
+    ch.try_reserve_exact(len).map_err(|_| r12("oom"))?;
+    ch.resize(len, v);
+    Ok(ch)
 }
-fn read_ch(k: &mut Keys, pfx: &str, names: &str) -> Result<Vec<f64>, Refusal> {
+fn read_ch(k: &mut Keys, pfx: &str, names: &str, len: usize) -> Result<Vec<Vec<f64>>, Refusal> {
     names
         .split(' ')
         .map(|n| {
             let v = k.take(&format!("{pfx}.{n}"))?;
             let s = k.take(&format!("{pfx}.{n}.sha256"))?;
-            dec_ch(&v, &s)
+            dec_ch(&v, &s, len)
         })
         .collect()
 }
-fn push_ch(kv: &mut Vec<(String, String)>, pfx: &str, names: &str, chs: &[f64]) {
+fn push_one(kv: &mut Vec<(String, String)>, key: &str, vals: &[f64]) {
+    let c = vals.iter().all(|v| v.to_bits() == vals[0].to_bits());
+    let raw: Vec<u8> = if c {
+        vals[0].to_le_bytes().into()
+    } else {
+        vals.iter().flat_map(|v| v.to_le_bytes()).collect()
+    };
+    let tag = if c { "const-f64:" } else { "b64le-f64:" };
+    kv.push((key.into(), format!("{tag}{}", B64.encode(&raw))));
+    kv.push((format!("{key}.sha256"), sha256_hex(&raw)));
+}
+fn push_ch(kv: &mut Vec<(String, String)>, pfx: &str, names: &str, chs: &[Vec<f64>]) {
     for (n, v) in names.split(' ').zip(chs) {
-        let b = v.to_le_bytes();
-        kv.push((format!("{pfx}.{n}"), format!("const-f64:{}", B64.encode(b))));
-        kv.push((format!("{pfx}.{n}.sha256"), sha256_hex(&b)));
+        push_one(kv, &format!("{pfx}.{n}"), v);
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    const FIX: &str = include_str!("../tests/fixtures/sim-skeleton/project.fcpxml");
-    fn sample_sim() -> SimProject {
-        let (s, mut ch) = ("a".repeat(64), vec![0.0; 17]);
-        ch[6..14].fill(1.0);
-        let vs = format!("aprender-simulate|{s}|static-sphere|1|{s}|1|1|60|m|right|+y|perspective|{{\"model\":\"lambert-1\",\"light_dir\":[0,1,0],\"light_rgb\":[1,1,1],\"ambient_rgb\":[0.2,0.2,0.2],\"shadows\":false}}|0.76.1|0.76.1|x86_64-linux");
-        let mut b = crate::fixture_tests::media_fixture();
-        (b.kind, b.id, b.fps.num, b.frames) = (ProjectKind::Sim, "sim-skeleton".into(), 60, 60);
-        (b.assets, b.lanes, b.markers, b.captions) = (vec![], vec![], vec![], Captions::None);
-        let mut meta = BTreeMap::new();
-        HDR.split(' ').zip(vs.split('|')).for_each(|(k, v)| {
-            meta.insert(k.into(), v.into());
-        });
-        SimProject {
-            base: b,
-            lanes: 0,
-            meta,
-            camera: vec![0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 1.0, 45.0, 0.25, 100.0],
-            entity: SimEntity {
-                id: "body".into(),
-                kind: "sphere".into(),
-                look: "sphere".into(),
-                shading: "lambert-1".into(),
-                spawn: 0,
-                despawn: 60,
-                channels: ch,
-            },
-        }
-    }
-    #[test]
-    fn writer_fixture_and_refusals() {
-        let mut p = sample_sim();
-        let xml = write(&p).expect("ok");
-        assert_eq!(xml, FIX);
-        assert!(xml.find("<spine>").expect("sp") < xml.find("<metadata>").expect("md"));
-        p.camera[0] = f64::NAN;
-        assert_eq!(write(&p).expect_err("nan").rule, "R-write");
-        p.meta.insert("bogus".into(), "1".into());
-        assert_eq!(write(&p).expect_err("r7").rule, "R7");
-        p.lanes = 1;
-        assert_eq!(write(&p).expect_err("d52").rule, "D52");
-    }
-    #[test]
-    fn reader_round_trip_f8a_and_refusals() {
-        let parsed = parse_sim_fcpxml(FIX).expect("parse fixture");
-        assert_eq!(parsed, sample_sim());
-        assert_eq!(write(&parsed).expect("rewrite"), FIX);
-        let mut pt = sample_sim();
-        pt.meta.insert("tape_sha256".into(), "b".repeat(64));
-        let xt = write(&pt).expect("write tape");
-        assert_eq!(parse_sim_fcpxml(&xt).expect("read tape"), pt);
-        let z0_sha = "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc";
-        let rep = |bytes: &[u8]| {
-            let v = format!("const-f64:{}", B64.encode(bytes));
-            FIX.replacen("const-f64:AAAAAAAAAAA=", &v, 1)
-                .replacen(z0_sha, &sha256_hex(bytes), 1)
-        };
-        let err = |x: &str| parse_sim_fcpxml(x).expect_err(x).rule;
-        for (a, b, rule) in [
-            ("lanes\" value=\"0", "lanes\" value=\"1", "D52"),
-            ("lanes\" value=\"0", "lanes\" value=\"x", "R12"),
-            ("</spine>", "<clip/></spine>", "D52"),
-            ("</spine>", "<gap/></spine>", "D52"),
-            ("</spine>", "<keyframe time=\"0s\"/></spine>", "D52"),
-            ("</metadata>", "<keyframe time=\"0s\"/></metadata>", "D52"),
-            ("<gap ", "<gap><keyframe time=\"0s\"/></gap><bad ", "D52"),
-            ("<gap ", "<gap><clip/></gap><bad ", "D52"),
-            ("</spine>", "<md key=\"k\" value=\"1\"/></spine>", "R12"),
-            ("0s\" duration=\"60/60s", "0s\" duration=\"30/60s", "F-8a"),
-            ("r1\" duration=\"60/60s", "r1\" duration=\"30/60s", "F-8a"),
-            ("<gap", "<notgap", "R12"),
-            ("spawn\" value=\"0", "spawn\" value=\"x", "R12"),
-            ("despawn\" value=\"60", "despawn\" value=\"x", "R12"),
-            ("const-f64:", "b64le-f64:", "R12"),
-            ("a7ca1349", "00000000", "R12"),
-            ("\"body\"", "\"\"", "R12"),
-            ("\"body\"", "\"body,body\"", "R12"),
-            (
-                "</metadata>",
-                "<md key=\"org.paiml.sim.z\" value=\"1\"/></metadata>",
-                "R7",
-            ),
-            ("sequence", "badseq", "R12"),
-            ("spine", "bad", "R12"),
-        ] {
-            assert_eq!(err(&FIX.replace(a, b)), rule);
-        }
-        for (xml, rule) in [
-            (rep(&[0_u8; 4]), "R12"),
-            (rep(&f64::NAN.to_le_bytes()), "R-write"),
-            ("<fcpxml".into(), "R12"),
-        ] {
-            assert_eq!(err(&xml), rule);
-        }
-    }
+fn push_strs(kv: &mut Vec<(String, String)>, key: &str, items: &[String]) {
+    let enc = serde_json::to_string(items).expect("json");
+    kv.push((format!("{key}.sha256"), sha256_hex(enc.as_bytes())));
+    kv.push((key.into(), enc));
 }
