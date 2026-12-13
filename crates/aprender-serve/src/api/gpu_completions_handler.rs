@@ -159,20 +159,11 @@ fn try_apr_transformer_completions(
             "Prompt cannot be empty",
         ));
     }
-    let prompt_tokens = prompt_ids.len();
-    if let Some(top_n) = request.validated_logprobs().ok().flatten() {
-        let mut session = crate::session::Session::new(
-            crate::apr_transformer::AprCpuForward::from_arc(std::sync::Arc::clone(apr_transformer)),
-        );
-        let q_config = crate::gguf::QuantizedGenerateConfig {
-            max_tokens,
-            temperature,
-            top_k: crate::infer::sampling_top_k(temperature, None),
-            stop_tokens: completion_stop_tokens(&tokenizer, state.model_eos_token_id()),
-            trace: state.is_trace_enabled(),
-            cancel: cancel.clone(),
-            ..Default::default()
-        };
+    let (prompt_tokens, ctx) = (prompt_ids.len(), if apr_transformer.config.context_length > 0 { apr_transformer.config.context_length } else { 2048 });
+    if let Some(msg) = completion_context_refusal(prompt_tokens, max_tokens, ctx) { return Err(rerr(state, StatusCode::BAD_REQUEST, msg)); }
+    if let Some(top_n) = request.validated_logprobs().map_err(|e| rerr(state, StatusCode::BAD_REQUEST, e))? {
+        let (d, mut session) = (GenerateConfig::default(), crate::session::Session::new(crate::apr_transformer::AprCpuForward::from_arc(std::sync::Arc::clone(apr_transformer))));
+        let q_config = crate::gguf::QuantizedGenerateConfig { max_tokens, temperature, top_k: d.top_k, top_p: d.top_p, seed: d.seed, repeat_penalty: d.repetition_penalty, stop_tokens: d.stop_tokens, trace: d.trace, cancel: cancel.clone(), ..Default::default() };
         return session_completion_resp(state, &mut session, &tokenizer, "cmpl", request, &prompt_ids, &q_config, max_tokens, top_n, start).map(Some);
     }
 
@@ -328,6 +319,8 @@ async fn try_apr_q4k_completions(
         return Err(rerr(state, StatusCode::BAD_REQUEST, "Prompt cannot be empty"));
     }
     let prompt_tokens = prompt_ids.len();
+    let logprobs = request.validated_logprobs().map_err(|e| rerr(state, StatusCode::BAD_REQUEST, e))?.map(|n| (n, request.echo));
+    if let Some(msg) = state.serving_context().and_then(|ctx| completion_context_refusal(prompt_tokens, max_tokens, ctx)) { return Err(rerr(state, StatusCode::BAD_REQUEST, msg)); }
 
     let (response_tx, response_rx) = tokio::sync::oneshot::channel();
     // ALB-109: Get EOS token IDs from model config or tokenizer, plus every
@@ -343,7 +336,7 @@ async fn try_apr_q4k_completions(
             seed: crate::sampling::DEFAULT_SEED,
             eos_ids,
             cancel: cancel.clone(),
-            logprobs: request.validated_logprobs().ok().flatten().map(|n| (n, request.echo)),
+            logprobs,
             response_tx,
         })
         .await
@@ -353,9 +346,7 @@ async fn try_apr_q4k_completions(
         .await
         .map_err(|_| rerr(state, StatusCode::INTERNAL_SERVER_ERROR, "Q4K thread dropped response"))?;
 
-    let resp = result.map_err(|e| {
-        rerr(state, StatusCode::INTERNAL_SERVER_ERROR, format!("Q4K generation failed: {e}"))
-    })?;
+    let resp = result.map_err(|e| rerr(state, if e.contains("Context limit exceeded") || e.contains("cannot fit with room to answer") { StatusCode::BAD_REQUEST } else { StatusCode::INTERNAL_SERVER_ERROR }, format!("Q4K generation failed: {e}")))?;
 
     let text = tokenizer
         .decode(&resp.output_tokens)
@@ -376,9 +367,7 @@ async fn try_apr_q4k_completions(
         // backend flag, so this arm cannot report what ran (#3894).
         None,
     );
-    if let Some(entries) = resp.logprob_entries {
-        completion.choices[0].logprobs = Some(completion_logprobs_json(&tokenizer, &entries));
-    }
+    if let Some(entries) = resp.logprob_entries { completion.choices[0].logprobs = Some(completion_logprobs_json(&tokenizer, &entries).map_err(|e| rerr(state, StatusCode::INTERNAL_SERVER_ERROR, e))?); }
     Ok(Some(completion))
 }
 
@@ -403,9 +392,7 @@ async fn try_cuda_gguf_completions(
         Some(tx) => tx,
         None => return Ok(None),
     };
-    if request.logprobs.is_some() && state.cuda_model().is_some() {
-        return Ok(None);
-    }
+    if request.logprobs.is_some() && state.cuda_model().is_some() { return Ok(None); }
     reject_unsupported_completion_logprobs(state, request, "CUDA batch")?;
     let tokenizer = state.tokenizer.clone().ok_or_else(|| {
         rerr(state, StatusCode::INTERNAL_SERVER_ERROR, "No tokenizer available")
@@ -644,7 +631,7 @@ async fn completions_inner(
     }
 
     #[cfg(feature = "cuda")]
-    if let Some(r) = try_cuda_direct_completions(&state, &request, max_tokens, temperature, start)? {
+    if let Some(r) = try_cuda_direct_completions(&state, &request, max_tokens, temperature, start, &cancel).await? {
         return Ok(r);
     }
 
@@ -659,16 +646,26 @@ async fn completions_inner(
     registry_completions(&state, &request, max_tokens, temperature, start, &cancel)
 }
 
+#[cfg(feature = "cuda")]
+async fn acquire_cuda_write<'a>(state: &AppState, lock: &'a std::sync::RwLock<crate::gguf::OwnedQuantizedModelCuda>, cancel: &CancelToken) -> Result<std::sync::RwLockWriteGuard<'a, crate::gguf::OwnedQuantizedModelCuda>, RErr> {
+    loop {
+        if cancel.peek_cancelled() { return Err(rerr(state, StatusCode::REQUEST_TIMEOUT, "Request cancelled")); }
+        match lock.try_write() { Ok(g) => return Ok(g), Err(std::sync::TryLockError::WouldBlock) => {}, Err(std::sync::TryLockError::Poisoned(e)) => return Err(rerr(state, StatusCode::INTERNAL_SERVER_ERROR, format!("CUDA lock: {e}"))) }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
 /// GH-627/637/670: Direct CUDA model fallback for APR GPU path.
 /// with_cuda_model_and_vocab sets cuda_model but NOT model,
 /// so registry_completions fails with "No model available".
 #[cfg(feature = "cuda")]
-fn try_cuda_direct_completions(
+async fn try_cuda_direct_completions(
     state: &AppState,
     request: &CompletionRequest,
     max_tokens: usize,
     temperature: f32,
     start: std::time::Instant,
+    cancel: &CancelToken,
 ) -> Result<Option<CompletionResponse>, RErr> {
     if let Some(cuda_lock) = state.cuda_model() {
         use crate::gguf::QuantizedGenerateConfig;
@@ -679,26 +676,23 @@ fn try_cuda_direct_completions(
         if prompt_ids.is_empty() {
             return Err(rerr(&state, StatusCode::BAD_REQUEST, "Prompt cannot be empty"));
         }
+        let max_tokens = max_tokens.min(4096);
         let eos = state.cached_eos_token_id.unwrap_or(151643);
         let config = QuantizedGenerateConfig {
-            max_tokens: max_tokens.min(4096),
+            max_tokens,
             temperature,
             top_k: crate::infer::sampling_top_k(temperature, None),
             stop_tokens: crate::api::realize_handlers::completion_stop_tokens(&tokenizer, Some(eos)), // aprender#4345
+            cancel: cancel.clone(),
             ..Default::default()
         };
-        if let Some(top_n) = request.validated_logprobs().ok().flatten() {
-            if let Some(msg) = state.serving_context().and_then(|ctx| super::serve_context_refusal(prompt_ids.len(), ctx)) {
-                return Err(rerr(&state, StatusCode::BAD_REQUEST, msg));
-            }
-            let mut model = cuda_lock.write().expect("CUDA model lock");
-            let mut session = crate::session::Session::new(
-                crate::gguf::dense_session_borrowed::BorrowedCudaForward::new(&mut model),
-            );
-            return session_completion_resp(&state, &mut session, &tokenizer, "cmpl-cuda", request, &prompt_ids, &config, max_tokens, top_n, start).map(Some);
+        if let Some(top_n) = request.validated_logprobs().map_err(|e| rerr(state, StatusCode::BAD_REQUEST, e))? {
+            if let Some(msg) = state.serving_context().and_then(|ctx| completion_context_refusal(prompt_ids.len(), if request.echo { max_tokens } else { max_tokens.max(1) }, ctx)) { return Err(rerr(state, StatusCode::BAD_REQUEST, msg)); }
+            let mut model = acquire_cuda_write(state, cuda_lock, cancel).await?;
+            return session_completion_resp(state, &mut crate::session::Session::new(crate::gguf::dense_session_borrowed::BorrowedCudaForward::new(&mut model)), &tokenizer, "cmpl-cuda", request, &prompt_ids, &config, max_tokens, top_n, start).map(Some);
         }
         let result = {
-            let mut model = cuda_lock.write().expect("CUDA model lock");
+            let mut model = acquire_cuda_write(state, cuda_lock, cancel).await?;
             model.generate_gpu_resident_logprobs(
                 &prompt_ids.iter().map(|&id| id as u32).collect::<Vec<_>>(),
                 &config,

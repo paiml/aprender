@@ -51,7 +51,6 @@ pub struct AprQ4kRequest {
     /// Required rather than `Option`, so a new call site cannot silently submit
     /// work that runs on after its client hangs up. Pass the request's
     /// `Extension<CancelToken>`; [`CancelToken::never`] means "run to completion".
-    /// Cancel token.
     pub cancel: CancelToken,
     /// Optional `(top_n, echo)` for OpenAI `/v1/completions` prompt+decode logprobs (#8636).
     pub logprobs: Option<(usize, bool)>,
@@ -351,12 +350,12 @@ fn generate_q4k(
     let mut session = AprQ4kSession::new(AprQ4kForward::new(step, true, context_length));
     let gen_config = q4k_generate_config(max_tokens, temperature, seed, eos_ids, cancel);
     let (output_tokens, logprob_entries) = match logprobs {
-        Some((top_n, echo)) => {
+        Some((n, echo)) => {
             let (ids, entries) = crate::api::realize_handlers::score_session_completion_entries(
                 &mut session,
                 prompt_ids,
                 &gen_config,
-                top_n,
+                n,
                 echo,
             )
             .map_err(|e| format!("Q4K logprobs failed: {e}"))?;
