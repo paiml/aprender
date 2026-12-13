@@ -19,6 +19,7 @@ mod feedforward;
 pub mod init;
 mod model;
 mod norm;
+mod ple;
 pub(crate) mod weights;
 #[cfg(feature = "gpu")]
 pub mod wgpu_block;
@@ -40,6 +41,7 @@ pub use encoder_block::EncoderBlock;
 pub use feedforward::EncoderFeedForward;
 pub use model::Transformer;
 pub use norm::LayerNorm;
+pub use ple::{FrozenNgramTable, PleLayer};
 pub use weights::{load_safetensors_weights, validate_weights, Architecture};
 #[cfg(feature = "gpu")]
 pub use wgpu_block::WgpuForwardPass;
