@@ -98,6 +98,14 @@ pub fn validate_evidence_graph(
     lab_id: &str,
     sha: &str,
 ) -> Result<BTreeMap<String, bool>, GradeError> {
+    validate_evidence_with_sha(nt, lab_id, sha).map(|(_, facts)| facts)
+}
+
+pub(crate) fn validate_evidence_with_sha(
+    nt: &str,
+    lab_id: &str,
+    sha: &str,
+) -> Result<(String, BTreeMap<String, bool>), GradeError> {
     let g = parse_evidence_ntriples(nt)?;
     let forb = ["clock", "hostname", "random"];
     if let Some(t) = g
@@ -122,10 +130,11 @@ pub fn validate_evidence_graph(
     (lit(&g, &focus, "labId", XSD_STRING)? == lab_id)
         .then_some(())
         .ok_or_else(|| sv("lab_id mismatch"))?;
+    let sub_sha = lit(&g, &focus, "submissionSha", XSD_STRING)?.to_string();
     let mut facts = BTreeMap::new();
     for f in g.objects_of(&focus, &iri("fact")) {
         let cid = lit(&g, f, "clauseId", XSD_STRING)?;
         *facts.entry(cid.to_string()).or_insert(true) &= bool_lit(&g, f, "passed")?;
     }
-    Ok(facts)
+    Ok((sub_sha, facts))
 }

@@ -5,8 +5,10 @@ use serde::{de::DeserializeOwned, Deserialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+mod judge;
 mod validate;
 
+pub use judge::{judge_contract, judge_facts, ClauseStatus, ClauseVerdict, Verdict};
 pub use validate::{
     check_grading_contract_against_behaviour, contract_graph, validate_evidence_graph,
 };
@@ -23,6 +25,8 @@ pub enum GradeError {
     EmptyEvidence,
     #[error("nothing judged: contract SHA mismatch (expected {0}, got {1})")]
     ContractShaMismatch(String, String),
+    #[error("nothing judged: unsupported {0}")]
+    Unsupported(String),
     #[error("shape violation: {0}")]
     ShapeViolation(String),
     #[error("orphan clause `{0}` references unknown behaviour clause `{1}`")]
@@ -33,7 +37,7 @@ impl GradeError {
     pub fn exit_code(&self) -> i32 {
         match self {
             Self::Malformed(_) => 2,
-            Self::EmptyEvidence | Self::ContractShaMismatch(_, _) => 3,
+            Self::EmptyEvidence | Self::ContractShaMismatch(_, _) | Self::Unsupported(_) => 3,
             Self::ShapeViolation(_) | Self::OrphanClause(_, _) => 1,
         }
     }
