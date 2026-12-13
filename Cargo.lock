@@ -546,6 +546,7 @@ dependencies = [
  "aprender-contracts",
  "aprender-update",
  "clap",
+ "pv-grade",
  "regex",
  "serde",
  "serde-saphyr",

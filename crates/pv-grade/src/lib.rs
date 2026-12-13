@@ -30,6 +30,8 @@ pub enum GradeError {
     ShapeViolation(String),
     #[error("orphan clause `{0}` references unknown behaviour clause `{1}`")]
     OrphanClause(String, String),
+    #[error("nothing judged: unsupported clause `{0}` kind `{1}`")]
+    UnsupportedClause(String, String),
 }
 
 impl GradeError {
@@ -37,10 +39,16 @@ impl GradeError {
     pub fn exit_code(&self) -> i32 {
         match self {
             Self::Malformed(_) => 2,
-            Self::EmptyEvidence | Self::ContractShaMismatch(_, _) => 3,
+            Self::EmptyEvidence
+            | Self::ContractShaMismatch(_, _)
+            | Self::UnsupportedClause(_, _) => 3,
             Self::ShapeViolation(_) | Self::OrphanClause(_, _) => 1,
         }
     }
+}
+
+fn default_pass_mark() -> f64 {
+    0.8
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -61,11 +69,14 @@ pub struct GradingClause {
     pub visibility: String,
     pub message: String,
     pub hint: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize)]
 pub struct GradingContract {
     pub lab_id: String,
     pub tier: String,
+    #[serde(default = "default_pass_mark")]
     pub pass_mark: f64,
     pub clauses: Vec<GradingClause>,
 }
@@ -137,6 +148,22 @@ fn validate_shape(g: &Graph, stem: &str, yaml: &str) -> Result<(), GradeError> {
 fn parse_grading(yaml: &str) -> Result<GradingContract, GradeError> {
     let c: GradingContract =
         serde_yaml::from_str(yaml).map_err(|e| GradeError::Malformed(e.to_string()))?;
+    if !c.pass_mark.is_finite() || c.pass_mark <= 0.0 || c.pass_mark > 1.0 {
+        return Err(GradeError::Malformed(format!(
+            "pass_mark must be finite in (0.0, 1.0], got {}",
+            c.pass_mark
+        )));
+    }
+    if let Some(bad) = c
+        .clauses
+        .iter()
+        .find(|cl| matches!(cl.kind.as_deref(), Some(k) if k != "fact"))
+    {
+        return Err(GradeError::UnsupportedClause(
+            bad.id.clone(),
+            bad.kind.clone().unwrap_or_default(),
+        ));
+    }
     validate_shape(
         &contract_graph(&c),
         "grading-contract",
@@ -178,12 +205,20 @@ fn lit<'a>(g: &'a Graph, s: &Term, p: &str, dt: &str) -> Option<&'a str> {
         .find_map(|t| t.as_literal().filter(|(_, d)| *d == dt).map(|(v, _)| v))
 }
 
+impl GradeVerdict {
+    #[must_use]
+    pub fn exit_code(&self) -> i32 {
+        i32::from(!self.passed)
+    }
+}
+
 fn score_evidence(g: &Graph, focus: &Term, c: &GradingContract) -> GradeVerdict {
     let mut facts = BTreeMap::new();
-    let (cid_p, ok_p) = (iri("clauseId"), iri("passed"));
+    let (cid_p, ok_p, st_p) = (iri("clauseId"), iri("passed"), iri("status"));
     for f in g.objects_of(focus, &iri("fact")) {
         if let Some(cid) = lit(g, f, &cid_p, XSD_STRING) {
-            let ok = lit(g, f, &ok_p, XSD_BOOLEAN) == Some("true");
+            let not_run = lit(g, f, &st_p, XSD_STRING) == Some("NOT_RUN");
+            let ok = !not_run && lit(g, f, &ok_p, XSD_BOOLEAN) == Some("true");
             facts
                 .entry(cid.to_string())
                 .and_modify(|p: &mut bool| *p &= ok)
@@ -201,9 +236,11 @@ fn score_evidence(g: &Graph, focus: &Term, c: &GradingContract) -> GradeVerdict 
         }
     }
     #[allow(clippy::cast_precision_loss)]
-    let score = (total > 0)
-        .then(|| earned as f64 / total as f64)
-        .unwrap_or(0.0);
+    let score = if total > 0 {
+        earned as f64 / total as f64
+    } else {
+        0.0
+    };
     GradeVerdict {
         passed: req_ok && score >= c.pass_mark,
         earned_points: earned,
@@ -213,10 +250,52 @@ fn score_evidence(g: &Graph, focus: &Term, c: &GradingContract) -> GradeVerdict 
     }
 }
 
-pub fn check_evidence_against_contract(
+#[must_use]
+pub fn render_text(verdict: &GradeVerdict, contract: &GradingContract) -> String {
+    let mut out = String::new();
+    let status = if verdict.passed { "PASS" } else { "FAIL" };
+    let _ = writeln!(
+        out,
+        "{status} lab={} score={:.4} ({}/{}) pass_mark={:.4}",
+        contract.lab_id,
+        verdict.score,
+        verdict.earned_points,
+        verdict.total_points,
+        contract.pass_mark,
+    );
+    for failed_id in &verdict.failed_clauses {
+        if let Some(cl) = contract
+            .clauses
+            .iter()
+            .find(|c| c.behaviour_clause_id == *failed_id)
+        {
+            match &cl.hint {
+                Some(h) => {
+                    let _ = writeln!(
+                        out,
+                        "  FAIL {} ({}): {} (hint: {h})",
+                        cl.id, cl.behaviour_clause_id, cl.message
+                    );
+                }
+                None => {
+                    let _ = writeln!(
+                        out,
+                        "  FAIL {} ({}): {}",
+                        cl.id, cl.behaviour_clause_id, cl.message
+                    );
+                }
+            }
+        } else {
+            let _ = writeln!(out, "  FAIL ({failed_id})");
+        }
+    }
+    out
+}
+
+pub fn judge_evidence(
     evidence_nt: &str,
     grading_yaml: &str,
-) -> Result<GradeVerdict, GradeError> {
+) -> Result<(GradingContract, GradeVerdict), GradeError> {
     let c = parse_grading(grading_yaml)?;
     let g = ntriples::parse(evidence_nt).map_err(GradeError::Malformed)?;
     if g.is_empty() {
@@ -237,7 +316,15 @@ pub fn check_evidence_against_contract(
             c.lab_id
         )));
     }
-    Ok(score_evidence(&g, focus, &c))
+    let verdict = score_evidence(&g, focus, &c);
+    Ok((c, verdict))
+}
+
+pub fn check_evidence_against_contract(
+    evidence_nt: &str,
+    grading_yaml: &str,
+) -> Result<GradeVerdict, GradeError> {
+    judge_evidence(evidence_nt, grading_yaml).map(|(_, v)| v)
 }
 
 #[cfg(test)]
@@ -305,6 +392,95 @@ mod tests {
     fn hostile_evidence_shape_validates_without_accepting_literal_pass() {
         let r = val_ev(fx!("evidence_hostile.nt"));
         assert!(r.conforms() && r.focus_nodes_n == 1, "{:?}", r.results);
-        assert!(!ev(fx!("evidence_hostile.nt")).expect("verdict").passed);
+        let v = ev(fx!("evidence_hostile.nt")).expect("verdict");
+        assert!(!v.passed);
+        assert_eq!(v.exit_code(), 1);
+    }
+
+    fn base_evidence(sha: &str, facts_nt: &str) -> String {
+        format!(
+            "<https://ont.paiml.dev/v1alpha1/grade/ev/t> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/grade/EvidenceGraph> .\n\
+             <https://ont.paiml.dev/v1alpha1/grade/ev/t> <https://ont.paiml.dev/v1alpha1/grade/runnerName> \"pv-runner\" .\n\
+             <https://ont.paiml.dev/v1alpha1/grade/ev/t> <https://ont.paiml.dev/v1alpha1/grade/runnerVersion> \"0.1.0\" .\n\
+             <https://ont.paiml.dev/v1alpha1/grade/ev/t> <https://ont.paiml.dev/v1alpha1/grade/labId> \"lab-01\" .\n\
+             <https://ont.paiml.dev/v1alpha1/grade/ev/t> <https://ont.paiml.dev/v1alpha1/grade/contractSha> \"{sha}\" .\n\
+             <https://ont.paiml.dev/v1alpha1/grade/ev/t> <https://ont.paiml.dev/v1alpha1/grade/submissionSha> \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" .\n\
+             <https://ont.paiml.dev/v1alpha1/grade/ev/t> <https://ont.paiml.dev/v1alpha1/grade/limitsApplied> \"true\"^^<http://www.w3.org/2001/XMLSchema#boolean> .\n\
+             {facts_nt}"
+        )
+    }
+
+    #[test]
+    fn p4_required_floor_fails_even_when_score_exceeds_pass_mark() {
+        let contract = "lab_id: lab-01\ntier: graded\nclauses:\n\
+            - {id: g1, behaviour_clause_id: c1, points: 10, required: true, visibility: public, message: \"must build\", hint: \"fix compile\"}\n\
+            - {id: g2, behaviour_clause_id: c2, points: 90, required: false, visibility: public, message: \"tests failed\"}\n";
+        let sha = contract_sha256(contract);
+        let facts = "<https://ont.paiml.dev/v1alpha1/grade/ev/t> <https://ont.paiml.dev/v1alpha1/grade/fact> <https://ont.paiml.dev/v1alpha1/grade/fact/1> .\n\
+            <https://ont.paiml.dev/v1alpha1/grade/ev/t> <https://ont.paiml.dev/v1alpha1/grade/fact> <https://ont.paiml.dev/v1alpha1/grade/fact/2> .\n\
+            <https://ont.paiml.dev/v1alpha1/grade/fact/1> <https://ont.paiml.dev/v1alpha1/grade/clauseId> \"c1\" .\n\
+            <https://ont.paiml.dev/v1alpha1/grade/fact/1> <https://ont.paiml.dev/v1alpha1/grade/passed> \"false\"^^<http://www.w3.org/2001/XMLSchema#boolean> .\n\
+            <https://ont.paiml.dev/v1alpha1/grade/fact/2> <https://ont.paiml.dev/v1alpha1/grade/clauseId> \"c2\" .\n\
+            <https://ont.paiml.dev/v1alpha1/grade/fact/2> <https://ont.paiml.dev/v1alpha1/grade/passed> \"true\"^^<http://www.w3.org/2001/XMLSchema#boolean> .\n";
+        let (c, v) = judge_evidence(&base_evidence(&sha, facts), contract).expect("verdict");
+        assert!((c.pass_mark - 0.8).abs() < f64::EPSILON);
+        assert_eq!((v.earned_points, v.total_points, v.score), (90, 100, 0.9));
+        assert!(!v.passed);
+        assert_eq!(v.exit_code(), 1);
+    }
+
+    #[test]
+    fn p8_unsupported_clause_kind_exits_3_naming_clause_id() {
+        let contract = "lab_id: lab-01\ntier: graded\nclauses:\n\
+            - {id: g_custom, behaviour_clause_id: c1, points: 100, required: true, visibility: public, message: \"custom\", kind: \"sparql_custom\"}\n";
+        let err = check_evidence_against_contract(fx!("evidence_empty.nt"), contract)
+            .expect_err("unsupported");
+        assert_eq!(err.exit_code(), 3);
+        assert!(matches!(err, GradeError::UnsupportedClause(_, _)));
+        assert!(err.to_string().contains("g_custom"), "{err}");
+    }
+
+    #[test]
+    fn not_run_status_is_never_credited_and_invalid_pass_mark_refused() {
+        let sha = contract_sha256(GC);
+        let facts = "<https://ont.paiml.dev/v1alpha1/grade/ev/t> <https://ont.paiml.dev/v1alpha1/grade/fact> <https://ont.paiml.dev/v1alpha1/grade/fact/1> .\n\
+            <https://ont.paiml.dev/v1alpha1/grade/fact/1> <https://ont.paiml.dev/v1alpha1/grade/clauseId> \"c1\" .\n\
+            <https://ont.paiml.dev/v1alpha1/grade/fact/1> <https://ont.paiml.dev/v1alpha1/grade/status> \"NOT_RUN\" .\n\
+            <https://ont.paiml.dev/v1alpha1/grade/fact/1> <https://ont.paiml.dev/v1alpha1/grade/passed> \"true\"^^<http://www.w3.org/2001/XMLSchema#boolean> .\n";
+        let v = check_evidence_against_contract(&base_evidence(&sha, facts), GC).expect("verdict");
+        assert!(!v.passed);
+        assert_eq!(v.earned_points, 0);
+        assert_eq!(v.failed_clauses, vec!["c1", "c2", "c3"]);
+
+        for bad_pm in ["0.0", "1.5", ".nan"] {
+            let bad = format!("lab_id: lab-01\ntier: graded\npass_mark: {bad_pm}\nclauses: []\n");
+            let e = check_evidence_against_contract(fx!("evidence_empty.nt"), &bad)
+                .expect_err("bad pass_mark");
+            assert_eq!(e.exit_code(), 2, "{bad_pm}: {e}");
+        }
+    }
+
+    #[test]
+    fn render_text_is_deterministic_and_shows_failed_messages_and_hints() {
+        let (c, v_fail) = judge_evidence(fx!("evidence_fail.nt"), GC).expect("fail");
+        let a = render_text(&v_fail, &c);
+        let b = render_text(&v_fail, &c);
+        assert_eq!(a, b);
+        assert!(
+            a.starts_with("FAIL lab=lab-01 score=0.4000 (40/100)"),
+            "{a}"
+        );
+        assert!(
+            a.contains("unit tests failed (hint: check test output)"),
+            "{a}"
+        );
+        assert!(a.contains("edge cases failed"), "{a}");
+
+        let (c_pass, v_pass) = judge_evidence(fx!("evidence_pass.nt"), GC).expect("pass");
+        let p = render_text(&v_pass, &c_pass);
+        assert_eq!(
+            p,
+            "PASS lab=lab-01 score=1.0000 (100/100) pass_mark=0.8000\n"
+        );
     }
 }
