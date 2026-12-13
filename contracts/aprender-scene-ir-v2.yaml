@@ -227,15 +227,15 @@ falsification_tests:
     if_fails: "a recorded web session cannot be reproduced headless, and the inputs of a run are not identified"
 
   - id: FALSIFY-SCENE-IR-V2-009
-    status: planned
-    rule: "scene_ir_version. PLANNED RED TEST (not written): a packet stamped with an unknown scene_ir_version must be refused by ScenePacketRef::validate. On main: PacketHeader has no version field."
+    test: "cargo test -p aprender-scene-ir --lib -- scene_ir_version_accepts_known_and_refuses_unknown"
+    rule: "scene_ir_version. PacketHeader carries scene_ir_version (semver plus schema hash); ScenePacketRef::validate refuses any packet whose schema_hash or semver differs from scene_ir_version() with \"unknown scene_ir_version\". Bound by the test named above."
     prediction: "a known version is accepted; an unknown version is refused; a schema change moves the schema hash"
     if_fails: "a renderer built against one schema draws another without an error"
 
 qa_gate:
   id: F-SCENE-IR-V2-001
   name: aprender-scene-ir-v2 Contract
-  description: "Packet contract between the aprender simulation core and renderers; falsifiers 003, 004, 005 and 006 bound, the rest planned"
+  description: "Packet contract between the aprender simulation core and renderers; falsifiers 003, 004, 005, 006 and 009 bound, the rest planned"
   checks:
     - validation
     - falsification

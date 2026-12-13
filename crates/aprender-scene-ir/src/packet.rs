@@ -13,6 +13,7 @@ use core::fmt;
 use crate::color::{rect_is_valid, BroadcastSafeZones};
 use crate::scene::SceneKind;
 use crate::time::{CueAnchor, Rational};
+use crate::version::{scene_ir_version, SceneIrVersion};
 
 /// Packet item class named by a [`PacketError::Invalid`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,10 +188,18 @@ pub struct PacketHeader {
     /// 32-byte scene digest (scene recipe plus event tape), computed by the producer. Checked
     /// only for being set (not all zero).
     pub scene_sha: [u8; 32],
+    /// Scene IR schema version (semver plus schema hash), checked by [`ScenePacketRef::validate`].
+    pub scene_ir_version: SceneIrVersion,
 }
 
 /// Header-field rule: the first broken rule, or `None` when the header is sound.
 fn header_rule(h: &PacketHeader) -> Option<&'static str> {
+    let expected = scene_ir_version();
+    if h.scene_ir_version.schema_hash != expected.schema_hash
+        || h.scene_ir_version.semver != expected.semver
+    {
+        return Some("unknown scene_ir_version");
+    }
     if h.sim_sha == [0; 32] {
         return Some("sim_sha not set");
     }

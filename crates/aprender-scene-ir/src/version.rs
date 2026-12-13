@@ -11,7 +11,7 @@ pub const SCENE_IR_SEMVER: &str = "2.0.0";
 /// Canonical Scene IR v2 schema descriptor hashed into [`SceneIrVersion::schema_hash`].
 pub const SCENE_IR_SCHEMA_SPEC: &str = "\
 APR-SCENE-IR-SCHEMA-V2\n\
-PacketHeader:frame_index:u64,pts_90k:u64,width:u32,height:u32,kind:SceneKind,state_hash:[u8;32],fps:Rational,seed:u64,sim_sha:[u8;32],scene_sha:[u8;32]\n\
+PacketHeader:frame_index:u64,pts_90k:u64,width:u32,height:u32,kind:SceneKind,state_hash:[u8;32],fps:Rational,seed:u64,sim_sha:[u8;32],scene_sha:[u8;32],scene_ir_version:SceneIrVersion\n\
 CameraRig:eye:[f32;3],target:[f32;3],up:[f32;3],fov_y_rad:f32,near:f32,far:f32,zoom:f32,max_coord:65536\n\
 LightingRigId:u16\n\
 AssetDigestEntry:kind:AssetKind,id:u32,glb_sha256:[u8;32]\n\

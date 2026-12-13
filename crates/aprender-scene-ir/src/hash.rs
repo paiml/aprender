@@ -82,6 +82,8 @@ impl Sha256 {
 pub fn state_hash(p: &ScenePacketRef<'_>) -> [u8; 32] {
     let (mut h, r, c) = (Sha256::new(), &p.header, &p.camera);
     h.update(b"APR-SCENE-STATE-V1");
+    h.update(r.scene_ir_version.semver.as_bytes());
+    h.update(&r.scene_ir_version.schema_hash);
     h.update(&r.sim_sha);
     h.update(&r.scene_sha);
     for v in [r.frame_index, r.pts_90k, r.fps.num(), r.fps.den(), r.seed] {
@@ -155,7 +157,7 @@ mod tests {
     use super::*;
     use crate::{packet::*, scene::SceneKind, time::Rational};
 
-    #[rustfmt::skip] fn hdr() -> PacketHeader { PacketHeader { frame_index: 7, pts_90k: 21_000, width: 1920, height: 1080, kind: SceneKind::Gfx3d, state_hash: [0; 32], fps: Rational::new(30, 1).unwrap(), seed: 42, sim_sha: [0x11; 32], scene_sha: [0x22; 32] } }
+    #[rustfmt::skip] fn hdr() -> PacketHeader { PacketHeader { frame_index: 7, pts_90k: 21_000, width: 1920, height: 1080, kind: SceneKind::Gfx3d, state_hash: [0; 32], fps: Rational::new(30, 1).unwrap(), seed: 42, sim_sha: [0x11; 32], scene_sha: [0x22; 32], scene_ir_version: crate::version::scene_ir_version() } }
 
     #[test]
     fn state_hash_is_deterministic_and_sensitive_to_one_ulp() {

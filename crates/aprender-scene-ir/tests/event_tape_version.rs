@@ -161,6 +161,7 @@ fn event_tape_records_looks_up_and_hashes_deterministically() {
         seed: 7,
         sim_sha: scene_ir_version().schema_hash,
         scene_sha: t1.digest(),
+        scene_ir_version: scene_ir_version(),
     };
     let arena = ScenePacketArena::new();
     let pkt = arena.finish(header, CameraRig::default(), LightingRigId::FLAT_UI);
@@ -229,6 +230,7 @@ impl AprScene for Dummy {
                 seed: 0,
                 sim_sha: [1; 32],
                 scene_sha: [1; 32],
+                scene_ir_version: scene_ir_version(),
             },
             CameraRig::default(),
             LightingRigId::FLAT_UI,
