@@ -135,7 +135,7 @@ impl PleLayer {
         };
         let (key, val) = (lin(kp, ch), lin(vp, h));
         let (inv_s, mut out, mut gates) = ((h as f32).sqrt().recip(), Vec::new(), Vec::new());
-        let vs = val.chunks(h).flat_map(|vr| std::iter::repeat(vr).take(c));
+        let vs = val.chunks(h).flat_map(|vr| std::iter::repeat_n(vr, c));
         for ((kr, qr), vr) in key.chunks(h).zip(hs.chunks(h)).zip(vs) {
             let raw = dot(kr, qr) * inv_s;
             let sg = if raw == 0.0 { 0.0 } else { raw.abs().max(1e-6).sqrt() * raw.signum() };
