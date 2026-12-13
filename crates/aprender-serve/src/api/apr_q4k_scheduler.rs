@@ -349,24 +349,15 @@ fn generate_q4k(
     let step = CudaQ4kStep::new(executor, config, weights);
     let mut session = AprQ4kSession::new(AprQ4kForward::new(step, true, context_length));
     let gen_config = q4k_generate_config(max_tokens, temperature, seed, eos_ids, cancel);
-    let (output_tokens, logprob_entries) = match logprobs {
-        Some((n, echo)) => {
-            let (ids, entries) = crate::api::realize_handlers::score_session_completion_entries(
-                &mut session,
-                prompt_ids,
-                &gen_config,
-                n,
-                echo,
-            )
+    let (output_tokens, logprob_entries) = if let Some((n, echo)) = logprobs {
+        let f = crate::api::realize_handlers::score_session_completion_entries;
+        let (ids, entries) = f(&mut session, prompt_ids, &gen_config, n, echo)
             .map_err(|e| format!("Q4K logprobs failed: {e}"))?;
-            (ids, Some(entries))
-        },
-        None => {
-            let turn = session
-                .generate(prompt_ids, &gen_config, &mut |_| true)
-                .map_err(|e| format!("Q4K generate failed: {e}"))?;
-            (turn.tokens[prompt_ids.len()..].to_vec(), None)
-        },
+        (ids, Some(entries))
+    } else {
+        let t = session.generate(prompt_ids, &gen_config, &mut |_| true);
+        let turn = t.map_err(|e| format!("Q4K generate failed: {e}"))?;
+        (turn.tokens[prompt_ids.len()..].to_vec(), None)
     };
 
     let gen_time = gen_start.elapsed();

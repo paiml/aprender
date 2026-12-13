@@ -651,14 +651,23 @@ fn reject_unsupported_completion_logprobs(state: &AppState, request: &Completion
     Ok(())
 }
 
-fn step_is_finite(s: &crate::gguf::logprobs::StepLogprobs) -> bool { s.chosen_logprob.is_finite() && s.top.iter().all(|t| t.logprob.is_finite()) }
+fn step_is_finite(s: &crate::gguf::logprobs::StepLogprobs) -> bool {
+    s.chosen_logprob.is_finite() && s.top.iter().all(|t| t.logprob.is_finite())
+}
 
+/// Score optional prompt (`echo`) and optional generation (`max_tokens > 0`) on a `Session` (#8542).
 pub(crate) fn score_session_completion_entries<F: crate::session::ArchForward>(
-    session: &mut crate::session::Session<F>, prompt_ids: &[u32], config: &crate::gguf::QuantizedGenerateConfig, top_n: usize, echo: bool,
+    session: &mut crate::session::Session<F>,
+    prompt_ids: &[u32],
+    config: &crate::gguf::QuantizedGenerateConfig,
+    top_n: usize,
+    echo: bool,
 ) -> crate::error::Result<(Vec<u32>, Vec<(u32, Option<crate::gguf::logprobs::StepLogprobs>)>)> {
-    let mut entries: Vec<(u32, Option<crate::gguf::logprobs::StepLogprobs>)> = if echo { prompt_ids.iter().map(|&id| (id, None)).collect() } else { Vec::new() };
+    let mut entries: Vec<(u32, Option<crate::gguf::logprobs::StepLogprobs>)> =
+        if echo { prompt_ids.iter().map(|&id| (id, None)).collect() } else { Vec::new() };
     if echo && !prompt_ids.is_empty() {
-        let (last_needed, mut non_finite) = (prompt_ids.len().saturating_sub(2), None);
+        let last_needed = prompt_ids.len().saturating_sub(2);
+        let mut non_finite = None;
         session.score(prompt_ids, &mut |pos, logits| {
             if let Some(&next_tok) = prompt_ids.get(pos + 1) {
                 if !logits.iter().all(|x| x.is_finite()) { non_finite = Some(pos + 1); return false; }
@@ -682,9 +691,14 @@ pub(crate) fn completion_logprobs_json(tokenizer: &crate::tokenizer::BPETokenize
     let (mut tokens, mut token_logprobs, mut top_logprobs, mut text_offset, mut offset) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0usize);
     for (pos, (id, step)) in entries.iter().enumerate() {
         if step.as_ref().is_some_and(|s| !step_is_finite(s)) { return Err(format!("non-finite logprob at pos {pos}")); }
-        let tok = crate::api::chat_logprobs::token_text(tokenizer, *id).0;
-        text_offset.push(offset); offset += tok.len(); tokens.push(tok); token_logprobs.push(step.as_ref().map(|s| s.chosen_logprob));
-        top_logprobs.push(step.as_ref().map(|s| s.top.iter().map(|t| (crate::api::chat_logprobs::token_text(tokenizer, t.token_id).0, serde_json::json!(t.logprob))).collect::<serde_json::Map<_, _>>()));
+        let (tok, _) = crate::api::chat_logprobs::token_text(tokenizer, *id);
+        text_offset.push(offset);
+        offset += tok.len();
+        tokens.push(tok);
+        token_logprobs.push(step.as_ref().map(|s| s.chosen_logprob));
+        top_logprobs.push(step.as_ref().map(|s| {
+            s.top.iter().map(|t| (crate::api::chat_logprobs::token_text(tokenizer, t.token_id).0, serde_json::json!(t.logprob))).collect::<serde_json::Map<_, _>>()
+        }));
     }
     Ok(serde_json::json!({ "tokens": tokens, "token_logprobs": token_logprobs, "top_logprobs": top_logprobs, "text_offset": text_offset }))
 }

@@ -159,7 +159,8 @@ fn try_apr_transformer_completions(
             "Prompt cannot be empty",
         ));
     }
-    let (prompt_tokens, ctx) = (prompt_ids.len(), if apr_transformer.config.context_length > 0 { apr_transformer.config.context_length } else { 2048 });
+    let prompt_tokens = prompt_ids.len();
+    let ctx = if apr_transformer.config.context_length > 0 { apr_transformer.config.context_length } else { 2048 };
     if let Some(msg) = completion_context_refusal(prompt_tokens, max_tokens, ctx) { return Err(rerr(state, StatusCode::BAD_REQUEST, msg)); }
     if let Some(top_n) = request.validated_logprobs().map_err(|e| rerr(state, StatusCode::BAD_REQUEST, e))? {
         let (d, mut session) = (GenerateConfig::default(), crate::session::Session::new(crate::apr_transformer::AprCpuForward::from_arc(std::sync::Arc::clone(apr_transformer))));
