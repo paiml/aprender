@@ -20,7 +20,7 @@ use crate::session::ArchForward;
 /// fallback when the model carries no `context_length`) — it is never grown or
 /// dropped, so [`ArchForward::reserve`] never reports the state was dropped.
 pub struct AprCpuForward {
-    model: AprTransformer,
+    model: std::sync::Arc<AprTransformer>,
     cache: AprKVCache,
     /// [`AprKVCache::capacity`] at construction — the state's fixed size, and
     /// what [`ArchForward::context_length`] reports.
@@ -31,6 +31,12 @@ impl AprCpuForward {
     /// Wrap `model` with a freshly-allocated decode state.
     #[must_use]
     pub fn new(model: AprTransformer) -> Self {
+        Self::from_arc(std::sync::Arc::new(model))
+    }
+
+    /// Wrap a shared `model` without cloning its weights.
+    #[must_use]
+    pub fn from_arc(model: std::sync::Arc<AprTransformer>) -> Self {
         let cache = AprKVCache::new(&model.config);
         let context_length = cache.capacity();
         Self {

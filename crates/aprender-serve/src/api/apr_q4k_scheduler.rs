@@ -51,7 +51,10 @@ pub struct AprQ4kRequest {
     /// Required rather than `Option`, so a new call site cannot silently submit
     /// work that runs on after its client hangs up. Pass the request's
     /// `Extension<CancelToken>`; [`CancelToken::never`] means "run to completion".
+    /// Cancel token.
     pub cancel: CancelToken,
+    /// Optional `(top_n, echo)` for OpenAI `/v1/completions` prompt+decode logprobs (#8636).
+    pub logprobs: Option<(usize, bool)>,
     /// Channel to send the response back.
     pub response_tx: tokio::sync::oneshot::Sender<Result<AprQ4kResponse, String>>,
 }
@@ -68,6 +71,8 @@ pub struct AprQ4kResponse {
     pub generation_time_ms: f64,
     /// Tokens per second.
     pub tokens_per_second: f64,
+    /// Per-position `(token_id, StepLogprobs)` entries when `logprobs` was requested (#8636).
+    pub logprob_entries: Option<Vec<(u32, Option<crate::gguf::logprobs::StepLogprobs>)>>,
 }
 
 /// Spawn a dedicated Q4K GPU inference thread.
@@ -170,6 +175,7 @@ pub fn spawn_apr_q4k_inference_thread(
                     req.seed,
                     &req.eos_ids,
                     &req.cancel,
+                    req.logprobs,
                 );
                 let _ = req.response_tx.send(result);
             }
@@ -335,6 +341,7 @@ fn generate_q4k(
     seed: u64,
     eos_ids: &[u32],
     cancel: &CancelToken,
+    logprobs: Option<(usize, bool)>,
 ) -> Result<AprQ4kResponse, String> {
     use crate::api::apr_q4k_forward::{AprQ4kForward, AprQ4kSession, CudaQ4kStep};
     use std::time::Instant;
@@ -343,10 +350,25 @@ fn generate_q4k(
     let step = CudaQ4kStep::new(executor, config, weights);
     let mut session = AprQ4kSession::new(AprQ4kForward::new(step, true, context_length));
     let gen_config = q4k_generate_config(max_tokens, temperature, seed, eos_ids, cancel);
-    let turn = session
-        .generate(prompt_ids, &gen_config, &mut |_| true)
-        .map_err(|e| format!("Q4K generate failed: {e}"))?;
-    let output_tokens = turn.tokens[prompt_ids.len()..].to_vec();
+    let (output_tokens, logprob_entries) = match logprobs {
+        Some((top_n, echo)) => {
+            let (ids, entries) = crate::api::realize_handlers::score_session_completion_entries(
+                &mut session,
+                prompt_ids,
+                &gen_config,
+                top_n,
+                echo,
+            )
+            .map_err(|e| format!("Q4K logprobs failed: {e}"))?;
+            (ids, Some(entries))
+        },
+        None => {
+            let turn = session
+                .generate(prompt_ids, &gen_config, &mut |_| true)
+                .map_err(|e| format!("Q4K generate failed: {e}"))?;
+            (turn.tokens[prompt_ids.len()..].to_vec(), None)
+        },
+    };
 
     let gen_time = gen_start.elapsed();
     let tokens_generated = output_tokens.len();
@@ -361,6 +383,7 @@ fn generate_q4k(
         tokens_generated,
         generation_time_ms: gen_time.as_secs_f64() * 1000.0,
         tokens_per_second,
+        logprob_entries,
     })
 }
 

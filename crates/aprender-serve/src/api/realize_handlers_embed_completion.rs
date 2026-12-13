@@ -651,15 +651,14 @@ fn reject_unsupported_completion_logprobs(state: &AppState, request: &Completion
     Ok(())
 }
 
-/// Score optional prompt (`echo`) and optional generation (`max_tokens > 0`) on a `Session` (#8542).
-fn run_session_completion_logprobs<F: crate::session::ArchForward>(
+/// Score optional prompt (`echo`) and optional generation (`max_tokens > 0`) on a `Session` (#8542, #8636).
+pub(crate) fn score_session_completion_entries<F: crate::session::ArchForward>(
     session: &mut crate::session::Session<F>,
-    tokenizer: &crate::tokenizer::BPETokenizer,
     prompt_ids: &[u32],
     config: &crate::gguf::QuantizedGenerateConfig,
     top_n: usize,
     echo: bool,
-) -> crate::error::Result<(Vec<u32>, serde_json::Value)> {
+) -> crate::error::Result<(Vec<u32>, Vec<(u32, Option<crate::gguf::logprobs::StepLogprobs>)>)> {
     let mut entries: Vec<(u32, Option<crate::gguf::logprobs::StepLogprobs>)> =
         if echo { prompt_ids.iter().map(|&id| (id, None)).collect() } else { Vec::new() };
     if echo && !prompt_ids.is_empty() {
@@ -677,8 +676,16 @@ fn run_session_completion_logprobs<F: crate::session::ArchForward>(
         entries.extend(ids.iter().copied().zip(steps.into_iter().map(Some)));
         ids
     } else { Vec::new() };
+    Ok((gen_ids, entries))
+}
+
+/// Format OpenAI `/v1/completions` `logprobs` JSON (`tokens`, `token_logprobs`, `top_logprobs`, `text_offset`).
+pub(crate) fn completion_logprobs_json(
+    tokenizer: &crate::tokenizer::BPETokenizer,
+    entries: &[(u32, Option<crate::gguf::logprobs::StepLogprobs>)],
+) -> serde_json::Value {
     let (mut tokens, mut token_logprobs, mut top_logprobs, mut text_offset, mut offset) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0usize);
-    for (id, step) in &entries {
+    for (id, step) in entries {
         let (tok, _) = crate::api::chat_logprobs::token_text(tokenizer, *id);
         text_offset.push(offset);
         offset += tok.len();
@@ -688,7 +695,29 @@ fn run_session_completion_logprobs<F: crate::session::ArchForward>(
             s.top.iter().map(|t| (crate::api::chat_logprobs::token_text(tokenizer, t.token_id).0, serde_json::json!(t.logprob))).collect::<serde_json::Map<_, _>>()
         }));
     }
-    Ok((gen_ids, serde_json::json!({ "tokens": tokens, "token_logprobs": token_logprobs, "top_logprobs": top_logprobs, "text_offset": text_offset })))
+    serde_json::json!({ "tokens": tokens, "token_logprobs": token_logprobs, "top_logprobs": top_logprobs, "text_offset": text_offset })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn session_completion_resp<F: crate::session::ArchForward>(
+    state: &AppState,
+    session: &mut crate::session::Session<F>,
+    tokenizer: &crate::tokenizer::BPETokenizer,
+    id_prefix: &str,
+    request: &CompletionRequest,
+    prompt_ids: &[u32],
+    config: &crate::gguf::QuantizedGenerateConfig,
+    max_tokens: usize,
+    top_n: usize,
+    start: std::time::Instant,
+) -> Result<CompletionResponse, RErr> {
+    let (token_ids, entries) = score_session_completion_entries(session, prompt_ids, config, top_n, request.echo)
+        .map_err(|e| rerr(state, super::generation_error_status(&e), e))?;
+    let text = tokenizer.decode(&token_ids).map_err(|e| rerr(state, StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    state.metrics.record_success(token_ids.len(), start.elapsed());
+    let mut resp = completion_resp(id_prefix, request.model.clone(), text, prompt_ids.len(), token_ids.len(), max_tokens, request.stop.as_deref(), None);
+    resp.choices[0].logprobs = Some(completion_logprobs_json(tokenizer, &entries));
+    Ok(resp)
 }
 
 /// Try the batch completion path (PARITY-054). Returns None if batch not available or failed.
@@ -1108,13 +1137,7 @@ fn try_quantized_completions(
         if let Some(top_n) = request.validated_logprobs().ok().flatten() {
             quantized_model.effective_max_tokens(prompt_tokens, max_tokens).map_err(|e| rerr(state, super::generation_error_status(&e), e))?;
             let mut session = crate::gguf::dense_session::DenseSession::new(crate::gguf::dense_session::DenseForward::cpu(std::sync::Arc::clone(quantized_model)));
-            let (token_ids, lp) = run_session_completion_logprobs(&mut session, &tokenizer, &prompt_ids, &q_config, top_n, request.echo)
-                .map_err(|e| rerr(state, super::generation_error_status(&e), e))?;
-            let text = tokenizer.decode(&token_ids).map_err(|e| rerr(state, StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            state.metrics.record_success(token_ids.len(), start.elapsed());
-            let mut resp = completion_resp("cmpl-q4k", request.model.clone(), text, prompt_tokens, token_ids.len(), max_tokens, request.stop.as_deref(), None);
-            resp.choices[0].logprobs = Some(lp);
-            return Ok(Some(resp));
+            return session_completion_resp(state, &mut session, &tokenizer, "cmpl-q4k", request, &prompt_ids, &q_config, max_tokens, top_n, start).map(Some);
         }
     }
     let (generated, used_gpu) = if moe_arch.is_some() {
