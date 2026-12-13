@@ -131,6 +131,9 @@ impl LoRAConfig {
                         .map(String::from)
                         .collect()
                 }
+                "qwen4-attn-shared" | "qwen4_attn_shared" | "attention+shared_expert" => {
+                    return super::qwen4_attention_shared_expert_targets()
+                }
                 _ => {}
             }
         }
@@ -143,26 +146,29 @@ impl LoRAConfig {
     /// * `module_name` - Name of the module (e.g., "q_proj", "k_proj")
     /// * `layer_idx` - Layer index (if applicable)
     pub fn should_apply(&self, module_name: &str, layer_idx: Option<usize>) -> bool {
+        let (parsed_layer, rest) = strip_layer_prefix(module_name);
+        let canon = canonical_target_name(module_name);
         if crate::transformer::weights::is_mtp_tensor_name(module_name)
             || crate::transformer::weights::is_mtp_target_name(module_name)
+            || crate::transformer::weights::is_mtp_tensor_name(rest)
+            || crate::transformer::weights::is_mtp_target_name(rest)
+            || crate::transformer::weights::is_mtp_target_name(canon)
         {
             return false;
         }
-        // Check layer index filter
-        if let Some(layers) = &self.layers {
-            if let Some(idx) = layer_idx {
-                if !layers.contains(&idx) {
-                    return false;
-                }
+        if let (Some(layers), Some(idx)) = (&self.layers, layer_idx.or(parsed_layer)) {
+            if !layers.contains(&idx) {
+                return false;
             }
         }
-
-        // Check module name filter
         if self.all_linear {
-            // Apply to all linear layers (assuming module names ending in "proj" or "linear")
-            module_name.ends_with("proj") || module_name.ends_with("linear")
+            canon.ends_with("proj")
+                || canon.ends_with("linear")
+                || canon.starts_with("linear_attn.in_proj_")
         } else {
             self.target_modules.contains(module_name)
+                || self.target_modules.contains(canon)
+                || self.target_modules.iter().any(|t| canonical_target_name(t) == canon)
         }
     }
 
@@ -180,6 +186,49 @@ impl LoRAConfig {
     pub fn get_target_modules(&self) -> Vec<&str> {
         self.target_modules.iter().map(String::as_str).collect()
     }
+}
+
+fn strip_layer_prefix(name: &str) -> (Option<usize>, &str) {
+    let base = name.strip_suffix(".weight").or_else(|| name.strip_suffix(".bias")).unwrap_or(name);
+    let body = base
+        .strip_prefix("model.language_model.")
+        .or_else(|| base.strip_prefix("model."))
+        .unwrap_or(base);
+    let tail = body.strip_prefix("blk.").or_else(|| body.strip_prefix("layers."));
+    if let Some((idx, rest)) = tail.and_then(|s| s.split_once('.')) {
+        if let Ok(n) = idx.parse::<usize>() {
+            return (Some(n), rest);
+        }
+    }
+    (None, base)
+}
+
+const ALIASES: [(&str, &str); 18] = [
+    ("attn_q", "q_proj"),
+    ("attn_k", "k_proj"),
+    ("attn_v", "v_proj"),
+    ("attn_output", "o_proj"),
+    ("ffn_gate", "gate_proj"),
+    ("ffn_up", "up_proj"),
+    ("ffn_down", "down_proj"),
+    ("ffn_gate_shexp", "shared_expert.gate_proj"),
+    ("shared_expert_gate_proj", "shared_expert.gate_proj"),
+    ("ffn_up_shexp", "shared_expert.up_proj"),
+    ("shared_expert_up_proj", "shared_expert.up_proj"),
+    ("ffn_down_shexp", "shared_expert.down_proj"),
+    ("shared_expert_down_proj", "shared_expert.down_proj"),
+    ("attn_qkv", "linear_attn.in_proj_qkv"),
+    ("attn_gate", "linear_attn.in_proj_z"),
+    ("ssm_alpha", "linear_attn.in_proj_a"),
+    ("ssm_beta", "linear_attn.in_proj_b"),
+    ("ssm_out", "linear_attn.out_proj"),
+];
+
+pub(super) fn canonical_target_name(name: &str) -> &str {
+    let (_, rest) = strip_layer_prefix(name);
+    let leaf =
+        rest.strip_prefix("self_attn.").or_else(|| rest.strip_prefix("mlp.")).unwrap_or(rest);
+    ALIASES.iter().find(|&&(k, _)| k == leaf).map_or(leaf, |&(_, v)| v)
 }
 
 impl Default for LoRAConfig {
@@ -470,5 +519,17 @@ mod tests {
         assert_eq!(modules.len(), 2);
         assert!(modules.contains(&"q_proj"));
         assert!(modules.contains(&"v_proj"));
+    }
+
+    #[test]
+    fn test_qwen4_shorthand_and_hf_gguf_layer_filter() {
+        let expanded = LoRAConfig::expand_shorthand(&["qwen4-attn-shared".to_string()]);
+        assert_eq!(expanded, crate::lora::qwen4_attention_shared_expert_targets());
+        let cfg = LoRAConfig::new(8, 8.0).target_modules(&["q_proj"]).target_layers(&[3]);
+        assert!(cfg.should_apply("blk.3.attn_q.weight", None));
+        assert!(!cfg.should_apply("blk.0.attn_q.weight", None));
+        let all = LoRAConfig::new(8, 8.0).all_linear_layers();
+        assert!(all.should_apply("model.language_model.layers.0.linear_attn.in_proj_qkv", None));
+        assert!(!all.should_apply("model.language_model.layers.0.nextn.eh_proj", None));
     }
 }
