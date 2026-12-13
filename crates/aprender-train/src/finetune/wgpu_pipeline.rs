@@ -974,7 +974,7 @@ impl WgpuInstructPipeline {
             let bt = self.trainer.zeros((rank * proj.out_dim) as usize);
             self.dispatch_transpose(&proj.b, &bt, rank, proj.out_dim, 1.0);
             let d_xa = self.trainer.zeros((s * rank) as usize);
-            self.trainer.matmul_forward(&grad_buf, &bt, &d_xa, s, proj.out_dim, rank);
+            self.trainer.matmul_forward(grad_buf, &bt, &d_xa, s, proj.out_dim, rank);
             let xt = self.trainer.zeros((s * proj.in_dim) as usize);
             self.dispatch_transpose(input_buf, &xt, s, proj.in_dim, scale);
             let da_buf = self.trainer.zeros((proj.in_dim * rank) as usize);

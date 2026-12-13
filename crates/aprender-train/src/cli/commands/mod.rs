@@ -1,6 +1,5 @@
 //! CLI command implementations
 
-mod audit;
 mod bench;
 mod completion;
 mod experiments;
@@ -9,7 +8,6 @@ mod info;
 mod init;
 mod inspect;
 mod merge;
-mod monitor;
 mod publish;
 mod quantize;
 mod research;
@@ -44,8 +42,6 @@ pub fn run_command(cli: Cli) -> Result<(), String> {
         Command::Completion(args) => completion::run_completion(args, log_level),
         Command::Bench(args) => bench::run_bench(args, log_level),
         Command::Inspect(args) => inspect::run_inspect(args, log_level),
-        Command::Audit(args) => audit::run_audit(args, log_level),
-        Command::Monitor(args) => monitor::run_monitor(args, log_level),
         Command::Publish(args) => publish::run_publish(args, log_level),
         Command::Finetune(args) => finetune::run_finetune(args, log_level),
         Command::Experiments(args) => experiments::run_experiments(args, log_level),

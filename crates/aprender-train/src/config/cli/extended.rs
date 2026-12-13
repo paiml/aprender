@@ -1,9 +1,9 @@
-//! Extended command types - Completion, Bench, Inspect, Audit, Monitor, Publish
+//! Extended command types - Completion, Bench, Inspect, Publish
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
-use super::types::{AuditType, InspectMode, OutputFormat, ShellType};
+use super::types::{InspectMode, OutputFormat, ShellType};
 
 /// Arguments for completion command
 #[derive(Parser, Debug, Clone, PartialEq)]
@@ -55,54 +55,6 @@ pub struct InspectArgs {
     /// Z-score threshold for outlier detection
     #[arg(long, default_value = "3.0")]
     pub z_threshold: f32,
-}
-
-/// Arguments for audit command
-#[derive(Parser, Debug, Clone, PartialEq)]
-pub struct AuditArgs {
-    /// Path to model or config file
-    #[arg(value_name = "INPUT")]
-    pub input: PathBuf,
-
-    /// Audit type
-    #[arg(short, long, default_value = "bias")]
-    pub audit_type: AuditType,
-
-    /// Protected attribute column
-    #[arg(long)]
-    pub protected_attr: Option<String>,
-
-    /// Fairness threshold (0.0-1.0)
-    #[arg(long, default_value = "0.8")]
-    pub threshold: f32,
-
-    /// Output format (text, json, html)
-    #[arg(short, long, default_value = "text")]
-    pub format: OutputFormat,
-}
-
-/// Arguments for monitor command
-#[derive(Parser, Debug, Clone, PartialEq)]
-pub struct MonitorArgs {
-    /// Path to model or config file
-    #[arg(value_name = "INPUT")]
-    pub input: PathBuf,
-
-    /// Baseline statistics file
-    #[arg(long)]
-    pub baseline: Option<PathBuf>,
-
-    /// Drift detection threshold (PSI)
-    #[arg(long, default_value = "0.2")]
-    pub threshold: f32,
-
-    /// Monitoring interval in seconds
-    #[arg(long, default_value = "60")]
-    pub interval: u64,
-
-    /// Output format (text, json)
-    #[arg(short, long, default_value = "text")]
-    pub format: OutputFormat,
 }
 
 /// Arguments for the publish command
@@ -398,87 +350,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_parse_audit_command() {
-        let cli = parse_args(["entrenar", "audit", "model.gguf"]).expect("parsing should succeed");
-        match cli.command {
-            crate::config::cli::Command::Audit(args) => {
-                assert_eq!(args.input, PathBuf::from("model.gguf"));
-                assert_eq!(args.audit_type, AuditType::Bias);
-                assert!((args.threshold - 0.8).abs() < 1e-6);
-            }
-            _ => panic!("Expected Audit command"),
-        }
-    }
-
-    #[test]
-    fn test_parse_audit_with_options() {
-        let cli = parse_args([
-            "entrenar",
-            "audit",
-            "model.gguf",
-            "--audit-type",
-            "fairness",
-            "--protected-attr",
-            "gender",
-            "--threshold",
-            "0.9",
-            "--format",
-            "json",
-        ])
-        .expect("operation should succeed");
-        match cli.command {
-            crate::config::cli::Command::Audit(args) => {
-                assert_eq!(args.audit_type, AuditType::Fairness);
-                assert_eq!(args.protected_attr, Some("gender".to_string()));
-                assert!((args.threshold - 0.9).abs() < 1e-6);
-                assert_eq!(args.format, OutputFormat::Json);
-            }
-            _ => panic!("Expected Audit command"),
-        }
-    }
-
-    #[test]
-    fn test_parse_monitor_command() {
-        let cli =
-            parse_args(["entrenar", "monitor", "model.gguf"]).expect("parsing should succeed");
-        match cli.command {
-            crate::config::cli::Command::Monitor(args) => {
-                assert_eq!(args.input, PathBuf::from("model.gguf"));
-                assert!((args.threshold - 0.2).abs() < 1e-6);
-                assert_eq!(args.interval, 60);
-            }
-            _ => panic!("Expected Monitor command"),
-        }
-    }
-
-    #[test]
-    fn test_parse_monitor_with_options() {
-        let cli = parse_args([
-            "entrenar",
-            "monitor",
-            "model.gguf",
-            "--baseline",
-            "baseline.json",
-            "--threshold",
-            "0.3",
-            "--interval",
-            "120",
-            "--format",
-            "json",
-        ])
-        .expect("operation should succeed");
-        match cli.command {
-            crate::config::cli::Command::Monitor(args) => {
-                assert_eq!(args.baseline, Some(PathBuf::from("baseline.json")));
-                assert!((args.threshold - 0.3).abs() < 1e-6);
-                assert_eq!(args.interval, 120);
-                assert_eq!(args.format, OutputFormat::Json);
-            }
-            _ => panic!("Expected Monitor command"),
-        }
-    }
-
     // Additional coverage tests for derive traits
 
     #[test]
@@ -523,38 +394,6 @@ mod tests {
     }
 
     #[test]
-    fn test_audit_args_debug_clone() {
-        let args = AuditArgs {
-            input: PathBuf::from("model.bin"),
-            audit_type: AuditType::Bias,
-            protected_attr: Some("age".to_string()),
-            threshold: 0.75,
-            format: OutputFormat::Json,
-        };
-        let debug = format!("{args:?}");
-        assert!(debug.contains("AuditArgs"));
-
-        let cloned = args.clone();
-        assert_eq!(args, cloned);
-    }
-
-    #[test]
-    fn test_monitor_args_debug_clone() {
-        let args = MonitorArgs {
-            input: PathBuf::from("model.bin"),
-            baseline: Some(PathBuf::from("base.json")),
-            threshold: 0.25,
-            interval: 30,
-            format: OutputFormat::Text,
-        };
-        let debug = format!("{args:?}");
-        assert!(debug.contains("MonitorArgs"));
-
-        let cloned = args.clone();
-        assert_eq!(args, cloned);
-    }
-
-    #[test]
     fn test_completion_other_shells() {
         // Test other shell types for coverage
         let cli = parse_args(["entrenar", "completion", "zsh"]).expect("parsing should succeed");
@@ -583,27 +422,6 @@ mod tests {
                 assert_eq!(args.mode, InspectMode::Distribution);
             }
             _ => panic!("Expected Inspect command"),
-        }
-    }
-
-    #[test]
-    fn test_audit_privacy_security_types() {
-        let cli = parse_args(["entrenar", "audit", "model.bin", "--audit-type", "privacy"])
-            .expect("parsing should succeed");
-        match cli.command {
-            crate::config::cli::Command::Audit(args) => {
-                assert_eq!(args.audit_type, AuditType::Privacy);
-            }
-            _ => panic!("Expected Audit command"),
-        }
-
-        let cli = parse_args(["entrenar", "audit", "model.bin", "--audit-type", "security"])
-            .expect("parsing should succeed");
-        match cli.command {
-            crate::config::cli::Command::Audit(args) => {
-                assert_eq!(args.audit_type, AuditType::Security);
-            }
-            _ => panic!("Expected Audit command"),
         }
     }
 }

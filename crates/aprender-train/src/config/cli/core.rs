@@ -4,8 +4,7 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 use super::extended::{
-    AuditArgs, BenchArgs, CompletionArgs, ExperimentsArgs, FinetuneArgs, InspectArgs, MonitorArgs,
-    PublishArgs,
+    BenchArgs, CompletionArgs, ExperimentsArgs, FinetuneArgs, InspectArgs, PublishArgs,
 };
 use super::init::InitArgs;
 use super::quant_merge::{MergeArgs, QuantizeArgs};
@@ -66,12 +65,6 @@ pub enum Command {
 
     /// Inspect data or model statistics
     Inspect(InspectArgs),
-
-    /// Audit model for bias and fairness
-    Audit(AuditArgs),
-
-    /// Monitor model for drift
-    Monitor(MonitorArgs),
 
     /// Publish a trained model to HuggingFace Hub
     Publish(PublishArgs),
