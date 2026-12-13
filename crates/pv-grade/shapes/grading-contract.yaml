@@ -2,7 +2,7 @@ shape:
   targetClass: grade:GradingContract
   properties:
     - {path: grade:labId, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1}
-    - {path: grade:tier, minCount: 1, maxCount: 1, in: [practice, graded]}
+    - {path: grade:tier, minCount: 1, maxCount: 1, in: [practice, graded, browser_practice, graded_container]}
     - {path: grade:passMark, minCount: 1, maxCount: 1, datatype: xsd:double, minInclusive: 0.0, maxInclusive: 1.0}
     - path: grade:clause
       minCount: 1
