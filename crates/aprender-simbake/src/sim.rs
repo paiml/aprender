@@ -208,17 +208,24 @@ pub fn parse_sim_fcpxml(xml: &str) -> Result<SimProject, Refusal> {
             let despawn: u32 = k.num(&format!("{ep}.despawn"))?;
             req!(spawn < despawn && despawn <= frames, "R12", "life");
             let life = (despawn - spawn) as usize;
+            let kind = k.take(&format!("{ep}.kind"))?;
+            let pts = (kind == "polyline")
+                .then(|| read_pts(k, &ep, life))
+                .transpose()?;
+            let text = (kind == "label")
+                .then(|| read_txt(k, &format!("{ep}.text")))
+                .transpose()?;
             entities.push(SimEntity {
                 id,
-                kind: k.take(&format!("{ep}.kind"))?,
+                kind,
                 look: k.take(&format!("{ep}.look"))?,
                 shading: k.take(&format!("{ep}.shading"))?,
                 spawn,
                 despawn,
                 channels: read_ch(k, &ep, ENT, life)?,
-                pts: None,
-                text: None,
-                state: BTreeMap::new(),
+                pts,
+                text,
+                state: read_state(k, &ep, life)?,
             });
         }
         Ok(SimProject {
@@ -274,27 +281,94 @@ fn check_dtd(doc: &roxmltree::Document<'_>, b: &BaseProject) -> Result<(), Refus
     req!(ok_gd, "F-8a", "gap dur");
     Ok(())
 }
+fn take2(k: &mut Keys, key: &str) -> Result<(String, String), Refusal> {
+    Ok((k.take(key)?, k.take(&format!("{key}.sha256"))?))
+}
 fn dec_ch(raw: &str, sha: &str, len: usize) -> Result<Vec<f64>, Refusal> {
-    let b64 = raw.strip_prefix("const-f64:").ok_or_else(|| r12("tier"))?;
-    let bytes = B64.decode(b64).map_err(r12)?;
+    let (p, b) = raw.split_once(':').ok_or_else(|| r12("tier"))?;
+    req!(p == "const-f64" || p == "b64le-f64", "R12", "tier");
+    let (c, bytes) = (p == "const-f64", B64.decode(b).map_err(r12)?);
     req!(sha256_hex(&bytes) == sha, "R12", "sha");
-    let arr: [u8; 8] = bytes.try_into().map_err(|_| r12("len"))?;
-    let v = f64::from_le_bytes(arr);
-    req!(v.is_finite(), "R-write", "nan");
-    let mut ch = Vec::new();
-    ch.try_reserve_exact(len).map_err(|_| r12("oom"))?;
-    ch.resize(len, v);
-    Ok(ch)
+    let want = if c {
+        8
+    } else {
+        len.checked_mul(8).ok_or_else(|| r12("len"))?
+    };
+    req!(bytes.len() == want, "R12", "len");
+    let mut vals = Vec::with_capacity(bytes.len() / 8);
+    for ch in bytes.chunks_exact(8) {
+        let v = f64::from_le_bytes(ch.try_into().expect("8"));
+        req!(v.is_finite(), "R-write", "nan");
+        vals.push(v);
+    }
+    if !c {
+        return Ok(vals);
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| r12("oom"))?;
+    out.resize(len, vals[0]);
+    Ok(out)
 }
 fn read_ch(k: &mut Keys, pfx: &str, names: &str, len: usize) -> Result<Vec<Vec<f64>>, Refusal> {
-    names
-        .split(' ')
-        .map(|n| {
-            let v = k.take(&format!("{pfx}.{n}"))?;
-            let s = k.take(&format!("{pfx}.{n}.sha256"))?;
-            dec_ch(&v, &s, len)
-        })
-        .collect()
+    let mut out = Vec::new();
+    for n in names.split(' ') {
+        let (v, s) = take2(k, &format!("{pfx}.{n}"))?;
+        out.push(dec_ch(&v, &s, len)?);
+    }
+    Ok(out)
+}
+fn read_pts(k: &mut Keys, ep: &str, life: usize) -> Result<Vec<Vec<[f64; 3]>>, Refusal> {
+    let (v, s) = take2(k, &format!("{ep}.pts"))?;
+    let raw = B64.decode(v).map_err(r12)?;
+    req!(sha256_hex(&raw) == s, "R12", "sha");
+    let mut out = Vec::new();
+    out.try_reserve_exact(life).map_err(|_| r12("oom"))?;
+    let mut o = 0usize;
+    for _ in 0..life {
+        let b4 = raw.get(o..o + 4).ok_or_else(|| r12("pts"))?;
+        let n = u32::from_le_bytes(b4.try_into().expect("4")) as usize;
+        let bytes_n = n.checked_mul(24).ok_or_else(|| r12("pts"))?;
+        let end = o
+            .checked_add(4)
+            .and_then(|x| x.checked_add(bytes_n))
+            .ok_or_else(|| r12("pts"))?;
+        let sl = raw.get(o + 4..end).ok_or_else(|| r12("pts"))?;
+        let mut pts = Vec::with_capacity(n);
+        for c in sl.chunks_exact(24) {
+            let f = |i| f64::from_le_bytes(c[i..i + 8].try_into().expect("8"));
+            let p = [f(0), f(8), f(16)];
+            req!(p.iter().all(|x| x.is_finite()), "R-write", "pts");
+            pts.push(p);
+        }
+        out.push(pts);
+        o = end;
+    }
+    req!(o == raw.len(), "R12", "pts");
+    Ok(out)
+}
+fn read_state(k: &mut Keys, ep: &str, len: usize) -> Result<BTreeMap<String, StateTrack>, Refusal> {
+    let (pfx, mut out) = (format!("{ep}.state."), BTreeMap::new());
+    let keys: Vec<_> = k.0.keys().cloned().collect();
+    for key in keys {
+        if let Some(sk) = key.strip_prefix(&pfx).filter(|x| !x.contains('.')) {
+            let (r, s) = take2(k, &key)?;
+            let tr = if r.starts_with('[') {
+                StateTrack::Text(dec_txt(&r, &s)?)
+            } else {
+                StateTrack::Numeric(dec_ch(&r, &s, len)?)
+            };
+            out.insert(sk.into(), tr);
+        }
+    }
+    Ok(out)
+}
+fn read_txt(k: &mut Keys, key: &str) -> Result<Vec<String>, Refusal> {
+    let (r, s) = take2(k, key)?;
+    dec_txt(&r, &s)
+}
+fn dec_txt(raw: &str, sha: &str) -> Result<Vec<String>, Refusal> {
+    req!(sha256_hex(raw.as_bytes()) == sha, "R12", "sha");
+    serde_json::from_str(raw).map_err(|_| r12("json"))
 }
 fn push_one(kv: &mut Vec<(String, String)>, key: &str, vals: &[f64]) {
     let c = vals.iter().all(|v| v.to_bits() == vals[0].to_bits());
