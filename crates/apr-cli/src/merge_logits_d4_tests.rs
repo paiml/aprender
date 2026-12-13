@@ -1,6 +1,6 @@
 //! Issue #8635 D4: merged LoRA logits must equal unmerged adapter logits.
 //!
-//! The CLI merge (`apr finetune merge`) folds each adapter pair into its base
+//! The CLI merge (`apr finetune --merge`) folds each adapter pair into its base
 //! tensor with `entrenar_lora::MergeEngine::merge`. Training keeps the adapter
 //! live and computes `W x + scale * B (A x)` in `entrenar::lora::LoRALayer`.
 //! This harness runs both paths on one small two-projection model built here
