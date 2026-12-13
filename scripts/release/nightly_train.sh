@@ -460,11 +460,13 @@ NIGHT_WF="nightly.yml"
 # night_pick RUNS.json NOW -> "id<TAB>created<TAB>sha" of that night's NIGHT_WF run: the newest run on main
 #   with event schedule or workflow_dispatch created at or before NOW and less than 24 h before it, which must be completed; else
 #   "none<TAB>why". A push or other-branch run is never picked, and an incomplete newest run is not skipped for
-#   an older one: the night has no C yet.
+#   an older one: the night has no C yet. The reading run itself ($GITHUB_RUN_ID, the nightly.yml run that judges the
+#   night) is never a candidate: it is the newest scheduled run on main and in progress, so it would hide the night before
+#   it and every lane would read not_measured (#8388). Outside CI GITHUB_RUN_ID is empty and nothing is excluded.
 night_pick() {
-    jq -r --arg now "$2" '
+    jq -r --arg now "$2" --arg self "${GITHUB_RUN_ID:-}" '
         ($now | fromdateiso8601) as $t
-        | [(.workflow_runs // [])[] | select((.event == "schedule" or .event == "workflow_dispatch") and .head_branch == "main" and ((.created_at | fromdateiso8601) <= $t))]
+        | [(.workflow_runs // [])[] | select((.event == "schedule" or .event == "workflow_dispatch") and .head_branch == "main" and ((.created_at | fromdateiso8601) <= $t) and ((.id | tostring) != $self))]
         | (sort_by(.created_at) | last) as $r
         | if $r == null then "none\tno scheduled or dispatched \($ENV.NIGHT_WF) run on main by \($now)"
           elif ($t - ($r.created_at | fromdateiso8601)) >= 86400 then "none\tthe newest night \($ENV.NIGHT_WF) run \($r.id) (\($r.created_at)) is 24 h or more before \($now)"
@@ -1025,6 +1027,7 @@ v-e;verdict;check E;-;-;-" "$d"
     st_night future "$(st_nr 902 schedule main 2026-10-04T07:00:00Z completed "$ST_X")" "$(st_nr 900 schedule main 2026-10-04T04:00:00Z completed "$ST_C")"
     st_night branch "$(st_nr 903 schedule release/x 2026-10-04T05:00:00Z completed "$ST_X")" "$(st_nr 900 schedule main 2026-10-04T04:00:00Z completed "$ST_C")"
     st_night nosha "$(st_nr 900 schedule main 2026-10-04T04:00:00Z completed "")"
+    st_night solo "$(st_nr 901 schedule main 2026-10-04T05:00:00Z in_progress "$ST_X")"
     printf 'not json\n' > "$tmp/night-garbage.json"
     # fetch against a stub gh: the refusals happen before any real call could be made
     mkdir -p "$tmp/bin"
@@ -1054,7 +1057,8 @@ v-e;verdict;check E;-;-;-" "$d"
     st_fetch_refuses_a_graphql_error() { CALLS=0; st_fetch 3; }
     row fetch_refuses_a_graphql_error 0 "failed: GraphQL errors" "" -- st_fetch_refuses_a_graphql_error
     # B1: C is the head of the night's SCHEDULED nightly.yml run, never main's head at read time
-    st_pick() { NIGHT_WF=nightly.yml night_pick "$tmp/night-$1.json" 2026-10-04T06:00:00Z; }
+    # st_pick NAME [SELF] -> night_pick of fixture NAME, as run SELF (GITHUB_RUN_ID of the reading run; empty outside CI)
+    st_pick() { GITHUB_RUN_ID="${2:-}" NIGHT_WF=nightly.yml night_pick "$tmp/night-$1.json" 2026-10-04T06:00:00Z; }
     # every lane whose producer runs at night takes its dispatched run on main too: one rule, schedule|workflow_dispatch
     st_lane_events() { printf '%s\n' "$LANES" | awk -F ';' '$5 == "^schedule$" { n++; print $1 } END { printf "schedule-only=%d\n", n }'; }
     row every_night_lane_takes_a_dispatched_run 0 "schedule-only=0" "" -- st_lane_events
@@ -1063,6 +1067,9 @@ v-e;verdict;check E;-;-;-" "$d"
     row night_pick_never_counts_a_push 0 "none	no scheduled or dispatched nightly.yml run on main by" "$ST_X" -- st_pick push
     row night_pick_never_counts_a_dispatch_on_another_branch 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_pick dbranch
     row night_pick_never_skips_a_running_night 0 "none	the night nightly.yml run 901 is in_progress" "$ST_C" -- st_pick running
+    # #8388: the reading run is the newest scheduled run on main and is in_progress; it must not hide the completed night before it
+    row night_pick_excludes_the_reading_run 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "none" -- st_pick running 901
+    row night_pick_with_no_older_night_is_none_when_the_reading_run_is_the_only_one 0 "none	no scheduled or dispatched nightly.yml run on main by" "$ST_X" -- st_pick solo 901
     row night_pick_refuses_a_run_24h_old 0 "is 24 h or more before" "$ST_C" -- st_pick stale
     row night_pick_ignores_a_run_after_now 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_pick future
     row night_pick_ignores_another_branch 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_pick branch
@@ -1532,7 +1539,7 @@ m89_stale_night_counts	s/>= 86400 then/>= 864000000 then/
 m90_setup_fault_unprinted	s/(pwhy == "" \&\& other != "" ? "setup fault: /(0 ? "setup fault: /
 m140_disabled_producer_reads_as_setup_fault	s/WS\[WF\[i\]\] !~ \/^(active)?$\//0/
 m91_receipt_drops_read_c	/# read C\\t%s\\t%s\\n/d
-m92_after_now_night_counts	s/ and ((.created_at | fromdateiso8601) <= \$t))\]/)]/
+m92_after_now_night_counts	s/ and ((.created_at | fromdateiso8601) <= \$t)//
 m93_other_branch_night_counts	s/ and .head_branch == "main"//
 m94_setup_fault_row_drops_its_c	s/(r == "" ? OH : RH\[r\])/(r == "" ? "" : RH[r])/
 m95_producer_gap_not_refused	s/^producer_gaps() {$/producer_gaps() { return 0/
@@ -1552,6 +1559,7 @@ m108_lanes_run_on_c_reread	s/if (id != "" \&\& h != C) print id/if (id != "") pr
 m109_self_test_runs_the_bundle	s/ \&\& SCRIPT_PATH="\$tmp\/self\/\${SCRIPT_PATH##\*\/}" || exit 3/ || exit 3/
 m110_lab_lanes_vote	s/\$2 == "verdict" { nv++/($2 == "verdict" || $2 == "lab") { nv++/
 m112_edge_lane_flipped_to_verdict	/^edge;lab;/s/^edge;lab;/edge;verdict;/
+m113_reading_run_not_excluded	s/ and ((\.id | tostring) != \$self))\]/)]/
 '
 # each planted mutant must change the file, still parse, and turn at least one row RED
 mutants() {

@@ -15,6 +15,8 @@ mod qlora;
 #[cfg(test)]
 mod benchmarks;
 #[cfg(test)]
+mod fd_gradient_tests;
+#[cfg(test)]
 mod gradient_tests;
 #[cfg(test)]
 mod train_to_loss_tests;

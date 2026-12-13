@@ -168,6 +168,33 @@ fn falsify_4228_005_prefill_bit_identical_4b() {
     check_model(&model_path("Qwen3.5-4B-Q4_K_M.gguf"));
 }
 
+/// #8465: a file whose `rope.dimension_sections` rotate more dims than its attention head is refused
+/// at load, not at the first forward. The real 0.8B file is the base; only the sections keys change
+/// (512 rotated dims over a 256-wide head), and the unmodified file must load.
+#[test]
+fn load_refuses_rope_sections_wider_than_head_8465() {
+    use crate::gguf::types::GGUFValue;
+    let path = model_path("Qwen3.5-0.8B-Q4_K_M.gguf");
+    let Some(mapped) = load(&path) else { return };
+    let base = Qwen35Model::create_base_model(&mapped.model, mapped.data()).expect("base model");
+    Qwen35Model::from_model_and_layers(&base, &mapped.model, mapped.data())
+        .expect("the unmodified file loads");
+
+    let mut wide = mapped.model.clone();
+    let sections = GGUFValue::Array(vec![GGUFValue::UInt32(64); 4]);
+    wide.metadata.insert(
+        "qwen2.rope.dimension_sections".to_string(),
+        sections.clone(),
+    );
+    wide.metadata
+        .insert("qwen35.rope.dimension_sections".to_string(), sections);
+    let refused = Qwen35Model::from_model_and_layers(&base, &wide, mapped.data());
+    assert!(
+        refused.is_err(),
+        "512 rotated dims over a 256-wide head must be refused at load"
+    );
+}
+
 /// Prefill throughput, batched vs per-token (#4228 acceptance). Not a gate: run with
 /// `APR_QWEN35_PREFILL_MODEL=<gguf> APR_QWEN35_PREFILL_N=850 cargo test --release ... -- --ignored`.
 #[test]

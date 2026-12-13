@@ -293,6 +293,7 @@ Workspace crates:
 | `aprender-scene-ir` | no_std + alloc Scene IR (libm is the only dependency), AprScene trait, Sovereign Visual Design System OKLab LUTs, OKLCh gamut bisection, and broadcast-safe QA primitives |
 | `aprender-serve` | Pure Rust ML inference engine built from scratch - model serving for GGUF and safetensors |
 | `aprender-shell` | AI-powered shell completion trained on your history |
+| `aprender-simbake` | SIMBAKE base layer (org.paiml.project): FCPXML writer and reader, OPBD1 base digest, blob generator for public fixtures. Native-only; not published. |
 | `aprender-simulate` | Unified Simulation Engine for the Sovereign AI Stack |
 | `aprender-simulate-webgl` | WebGL2 + WASM 3D orbital mechanics renderer for aprender-simulate |
 | `aprender-solve` | Dense linear algebra solvers — LU, QR, SVD, Cholesky with provable contracts |
