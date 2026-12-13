@@ -6,12 +6,14 @@
 
 use simular::orbit::camera3d::OrbitCamera3D;
 use simular::orbit::jidoka::{JidokaResponse, OrbitJidokaConfig, OrbitJidokaGuard};
-use simular::orbit::physics::{NBodyState, YoshidaIntegrator};
+use simular::orbit::physics::{NBodyState, OrbitBody, YoshidaIntegrator};
 use simular::orbit::scenarios::{
     KeplerConfig, LagrangeConfig, NBodyConfig, EMC_KEPLER_TWO_BODY, EMC_NBODY_GRAVITATIONAL,
     EMC_RESTRICTED_THREE_BODY, EMC_YOSHIDA_SYMPLECTIC_4TH,
 };
-use simular::orbit::units::OrbitTime;
+use simular::orbit::units::{
+    OrbitMass, OrbitTime, Position3D, Velocity3D, AU, EARTH_MASS, G, SOLAR_MASS,
+};
 
 use crate::mesh::{build_trail_ribbon, TrailMesh, TrailRing};
 
@@ -83,6 +85,33 @@ pub enum Preset {
     InnerPlanets,
     /// Sun-Earth L4 Trojan Lagrange restricted three-body system (`"lagrange"`).
     Lagrange,
+    /// Earth-to-Mars Hohmann transfer orbit (`"hohmann"`).
+    Hohmann,
+    /// Highly eccentric Halley-class comet orbit (`"halley_comet"`).
+    HalleyComet,
+    /// Equal-mass binary star with circumbinary planet (`"binary_star"`).
+    BinaryStar,
+    /// Earth-Moon-Sun three-body system (`"earth_moon"`).
+    EarthMoon,
+    /// Sun-Jupiter L4/L5 Trojan asteroid equilibrium cluster (`"trojan_swarm"`).
+    TrojanSwarm,
+}
+
+fn body_xy(m: f64, x: f64, y: f64, vx: f64, vy: f64) -> OrbitBody {
+    OrbitBody::new(
+        OrbitMass::from_kg(m),
+        Position3D::from_meters(x, y, 0.0),
+        Velocity3D::from_mps(vx, vy, 0.0),
+    )
+}
+
+const fn vis(r: f32, c: [f32; 3], e: f32, t: f32) -> BodyVisual {
+    BodyVisual {
+        radius_au: r,
+        color: c,
+        emissive: e,
+        trail_half_width_au: t,
+    }
 }
 
 impl Preset {
@@ -94,6 +123,11 @@ impl Preset {
             "earth_sun" | "earth-sun" => Some(Self::EarthSun),
             "inner_planets" | "inner-planets" => Some(Self::InnerPlanets),
             "lagrange" | "lagrange_l4" | "lagrange-l4" => Some(Self::Lagrange),
+            "hohmann" | "hohmann_transfer" | "hohmann-transfer" => Some(Self::Hohmann),
+            "halley_comet" | "halley-comet" | "halley" => Some(Self::HalleyComet),
+            "binary_star" | "binary-star" => Some(Self::BinaryStar),
+            "earth_moon" | "earth-moon" => Some(Self::EarthMoon),
+            "trojan_swarm" | "trojan-swarm" | "trojans" => Some(Self::TrojanSwarm),
             _ => None,
         }
     }
@@ -105,6 +139,11 @@ impl Preset {
             Self::EarthSun => "earth_sun",
             Self::InnerPlanets => "inner_planets",
             Self::Lagrange => "lagrange",
+            Self::Hohmann => "hohmann",
+            Self::HalleyComet => "halley_comet",
+            Self::BinaryStar => "binary_star",
+            Self::EarthMoon => "earth_moon",
+            Self::TrojanSwarm => "trojan_swarm",
         }
     }
 
@@ -113,8 +152,12 @@ impl Preset {
     pub const fn emc_id(self) -> &'static str {
         match self {
             Self::EarthSun => EMC_KEPLER_TWO_BODY,
-            Self::InnerPlanets => EMC_NBODY_GRAVITATIONAL,
-            Self::Lagrange => EMC_RESTRICTED_THREE_BODY,
+            Self::InnerPlanets
+            | Self::Hohmann
+            | Self::HalleyComet
+            | Self::BinaryStar
+            | Self::EarthMoon => EMC_NBODY_GRAVITATIONAL,
+            Self::Lagrange | Self::TrojanSwarm => EMC_RESTRICTED_THREE_BODY,
         }
     }
 
@@ -122,8 +165,10 @@ impl Preset {
     #[must_use]
     pub const fn fixed_dt_seconds(self) -> f64 {
         match self {
-            Self::EarthSun | Self::Lagrange => 3_600.0, // 1 hour
-            Self::InnerPlanets => 1_800.0,              // 30 minutes (Mercury perihelion accuracy)
+            Self::EarthSun | Self::Lagrange | Self::Hohmann => 3_600.0,
+            Self::InnerPlanets | Self::HalleyComet | Self::BinaryStar => 1_800.0,
+            Self::EarthMoon => 900.0,
+            Self::TrojanSwarm => 7_200.0,
         }
     }
 
@@ -131,30 +176,111 @@ impl Preset {
     #[must_use]
     pub const fn default_substeps(self) -> u32 {
         match self {
-            Self::EarthSun | Self::Lagrange => 12,
-            Self::InnerPlanets => 24,
+            Self::EarthSun | Self::Lagrange | Self::Hohmann => 12,
+            Self::InnerPlanets | Self::HalleyComet | Self::BinaryStar => 24,
+            Self::EarthMoon => 16,
+            Self::TrojanSwarm => 32,
         }
     }
 
     /// Build the initial `NBodyState` for this preset.
     #[must_use]
     pub fn build_state(self) -> NBodyState {
+        let mu_sun = G * SOLAR_MASS;
         match self {
             Self::EarthSun => KeplerConfig::earth_sun().build(1e6),
             Self::InnerPlanets => NBodyConfig::inner_solar_system().build(1e9),
             Self::Lagrange => LagrangeConfig::sun_earth_l4().build(1e9),
+            Self::Hohmann => {
+                let (r1, r2) = (AU, 1.524 * AU);
+                let (v1, v2) = ((mu_sun / r1).sqrt(), (mu_sun / r2).sqrt());
+                let v_tr = (2.0 * mu_sun * r2 / (r1 * (r1 + r2))).sqrt();
+                let (ea, ma) = (-0.08_f64, 0.77_f64);
+                let (ex, ey, evx, evy) =
+                    (r1 * ea.cos(), r1 * ea.sin(), -v1 * ea.sin(), v1 * ea.cos());
+                let (mx, my, mvx, mvy) =
+                    (r2 * ma.cos(), r2 * ma.sin(), -v2 * ma.sin(), v2 * ma.cos());
+                NBodyState::new(
+                    vec![
+                        body_xy(SOLAR_MASS, 0.0, 0.0, 0.0, 0.0),
+                        body_xy(EARTH_MASS, ex, ey, evx, evy),
+                        body_xy(6.417e23, mx, my, mvx, mvy),
+                        body_xy(1_000.0, r1, 0.0, 0.0, v_tr),
+                    ],
+                    1e9,
+                )
+            }
+            Self::HalleyComet => {
+                let (ecc, a) = (0.967, 17.834 * AU);
+                let rp = a * (1.0 - ecc);
+                let (vp, ve) = ((mu_sun * (1.0 + ecc) / rp).sqrt(), (mu_sun / AU).sqrt());
+                NBodyState::new(
+                    vec![
+                        body_xy(SOLAR_MASS, 0.0, 0.0, 0.0, 0.0),
+                        body_xy(EARTH_MASS, -AU, 0.0, 0.0, -ve),
+                        body_xy(2.2e14, rp, 0.0, 0.0, vp),
+                    ],
+                    1e9,
+                )
+            }
+            Self::BinaryStar => {
+                let (ms, rs, rp) = (0.5 * SOLAR_MASS, 0.2 * AU, 1.6 * AU);
+                let (vs, vp) = ((G * ms / (4.0 * rs)).sqrt(), -(mu_sun / rp).sqrt());
+                NBodyState::new(
+                    vec![
+                        body_xy(ms, -rs, 0.0, 0.0, -vs),
+                        body_xy(ms, rs, 0.0, 0.0, vs),
+                        body_xy(EARTH_MASS, 0.0, rp, vp, 0.0),
+                    ],
+                    1e9,
+                )
+            }
+            Self::EarthMoon => {
+                let (rm, mm) = (3.844e8, 7.342e22);
+                let mu = mm / (EARTH_MASS + mm);
+                let (ve, vm) = ((mu_sun / AU).sqrt(), (G * (EARTH_MASS + mm) / rm).sqrt());
+                let (xe, xm) = (AU - mu * rm, AU + (1.0 - mu) * rm);
+                NBodyState::new(
+                    vec![
+                        body_xy(SOLAR_MASS, 0.0, 0.0, 0.0, 0.0),
+                        body_xy(EARTH_MASS, xe, 0.0, 0.0, ve - mu * vm),
+                        body_xy(mm, xm, 0.0, 0.0, ve + (1.0 - mu) * vm),
+                    ],
+                    1e6,
+                )
+            }
+            Self::TrojanSwarm => {
+                let (mj, rj) = (1.898_13e27, 5.204 * AU);
+                let (m_tot, mu) = (SOLAR_MASS + mj, mj / (SOLAR_MASS + mj));
+                let w = (G * m_tot / rj.powi(3)).sqrt();
+                let (xj, vj) = ((1.0 - mu) * rj, w * (1.0 - mu) * rj);
+                let mut bodies = vec![
+                    body_xy(SOLAR_MASS, -mu * rj, 0.0, 0.0, -w * mu * rj),
+                    body_xy(mj, xj, 0.0, 0.0, vj),
+                ];
+                for deg in [56.0_f64, 60.0, 64.0, -56.0, -60.0, -64.0] {
+                    let th = deg.to_radians();
+                    let (x, y) = (-mu * rj + rj * th.cos(), rj * th.sin());
+                    bodies.push(body_xy(1e18, x, y, -w * y, w * x));
+                }
+                NBodyState::new(bodies, 1e9)
+            }
         }
     }
 
     /// Default 3D orbit camera framing the preset's XY orbital plane obliquely.
     #[must_use]
     pub fn default_camera(self) -> OrbitCamera3D {
-        let distance_au = match self {
-            Self::EarthSun | Self::Lagrange => 2.8,
-            Self::InnerPlanets => 3.8,
+        let (target, distance_au) = match self {
+            Self::EarthSun | Self::Lagrange => ([0.0, 0.0, 0.0], 2.8),
+            Self::InnerPlanets | Self::Hohmann => ([0.0, 0.0, 0.0], 3.8),
+            Self::BinaryStar => ([0.0, 0.0, 0.0], 4.2),
+            Self::HalleyComet => ([0.0, 0.0, 0.0], 6.0),
+            Self::EarthMoon => ([1.0, 0.0, 0.0], 0.05),
+            Self::TrojanSwarm => ([0.0, 0.0, 0.0], 13.5),
         };
         OrbitCamera3D::new(
-            [0.0, 0.0, 0.0],
+            target,
             std::f64::consts::FRAC_PI_2 + 0.35,
             0.45,
             distance_au,
@@ -166,66 +292,29 @@ impl Preset {
     #[must_use]
     pub const fn body_visual(self, index: usize) -> BodyVisual {
         match (self, index) {
-            (_, 0) => BodyVisual {
-                radius_au: 0.11,
-                color: [1.0, 0.85, 0.35],
-                emissive: 1.0,
-                trail_half_width_au: 0.0,
-            },
-            (Self::EarthSun, 1) => BodyVisual {
-                radius_au: 0.048,
-                color: [0.25, 0.62, 0.98],
-                emissive: 0.15,
-                trail_half_width_au: 0.008,
-            },
-            (Self::InnerPlanets, 1) => BodyVisual {
-                // Mercury
-                radius_au: 0.028,
-                color: [0.76, 0.72, 0.68],
-                emissive: 0.15,
-                trail_half_width_au: 0.006,
-            },
-            (Self::InnerPlanets, 2) => BodyVisual {
-                // Venus
-                radius_au: 0.040,
-                color: [0.95, 0.78, 0.45],
-                emissive: 0.15,
-                trail_half_width_au: 0.007,
-            },
-            (Self::InnerPlanets, 3) => BodyVisual {
-                // Earth
-                radius_au: 0.044,
-                color: [0.25, 0.62, 0.98],
-                emissive: 0.15,
-                trail_half_width_au: 0.008,
-            },
-            (Self::InnerPlanets, 4) => BodyVisual {
-                // Mars
-                radius_au: 0.036,
-                color: [0.90, 0.42, 0.28],
-                emissive: 0.15,
-                trail_half_width_au: 0.007,
-            },
-            (Self::Lagrange, 1) => BodyVisual {
-                // Earth
-                radius_au: 0.046,
-                color: [0.25, 0.62, 0.98],
-                emissive: 0.15,
-                trail_half_width_au: 0.008,
-            },
-            (Self::Lagrange, 2) => BodyVisual {
-                // L4 Trojan test body
-                radius_au: 0.032,
-                color: [0.35, 0.95, 0.65],
-                emissive: 0.35,
-                trail_half_width_au: 0.007,
-            },
-            _ => BodyVisual {
-                radius_au: 0.032,
-                color: [0.85, 0.85, 0.90],
-                emissive: 0.2,
-                trail_half_width_au: 0.006,
-            },
+            (Self::EarthMoon, 0) => vis(0.06, [1.0, 0.85, 0.35], 1.0, 0.0),
+            (Self::BinaryStar, 0) => vis(0.085, [1.0, 0.85, 0.35], 1.0, 0.0),
+            (_, 0) => vis(0.11, [1.0, 0.85, 0.35], 1.0, 0.0),
+            (Self::EarthSun, 1) => vis(0.048, [0.25, 0.62, 0.98], 0.15, 0.008),
+            (Self::InnerPlanets, 1) => vis(0.028, [0.76, 0.72, 0.68], 0.15, 0.006),
+            (Self::InnerPlanets, 2) => vis(0.040, [0.95, 0.78, 0.45], 0.15, 0.007),
+            (Self::InnerPlanets, 3) | (Self::Hohmann | Self::HalleyComet, 1) => {
+                vis(0.044, [0.25, 0.62, 0.98], 0.15, 0.008)
+            }
+            (Self::InnerPlanets, 4) | (Self::Hohmann, 2) => {
+                vis(0.036, [0.90, 0.42, 0.28], 0.15, 0.007)
+            }
+            (Self::Hohmann, 3) => vis(0.024, [0.45, 0.95, 1.0], 0.60, 0.006),
+            (Self::HalleyComet, 2) => vis(0.032, [0.70, 0.92, 1.0], 0.65, 0.008),
+            (Self::BinaryStar, 1) => vis(0.085, [0.65, 0.82, 1.0], 1.0, 0.006),
+            (Self::BinaryStar, 2) => vis(0.045, [0.25, 0.62, 0.98], 0.15, 0.007),
+            (Self::EarthMoon, 1) => vis(0.0008, [0.25, 0.62, 0.98], 0.20, 0.00018),
+            (Self::EarthMoon, 2) => vis(0.0005, [0.86, 0.88, 0.94], 0.30, 0.00014),
+            (Self::Lagrange, 1) => vis(0.046, [0.25, 0.62, 0.98], 0.15, 0.008),
+            (Self::Lagrange, 2) => vis(0.032, [0.35, 0.95, 0.65], 0.35, 0.007),
+            (Self::TrojanSwarm, 1) => vis(0.10, [0.88, 0.68, 0.45], 0.20, 0.012),
+            (Self::TrojanSwarm, _) => vis(0.045, [0.45, 0.92, 0.62], 0.35, 0.008),
+            _ => vis(0.032, [0.85, 0.85, 0.90], 0.20, 0.006),
         }
     }
 }
@@ -590,6 +679,10 @@ impl OrbitWebController {
         if executed > 0 {
             for (body, ring) in self.state.bodies.iter().zip(self.trails.iter_mut()) {
                 ring.push(body.position.as_meters());
+            }
+            if self.preset == Preset::EarthMoon {
+                let (x, y, z) = self.state.bodies[1].position.as_meters();
+                self.camera.target_au = [x / AU, y / AU, z / AU];
             }
             self.dirty = true;
         }
