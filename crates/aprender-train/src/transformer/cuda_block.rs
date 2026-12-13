@@ -107,6 +107,32 @@ fn add_lora_forward(
 }
 
 #[cfg(feature = "cuda")]
+#[allow(clippy::too_many_arguments)]
+fn lora_backward(
+    pair: (&Option<GpuBuffer<f32>>, &Option<GpuBuffer<f32>>),
+    x: &GpuBuffer<f32>,
+    grad_y: &GpuBuffer<f32>,
+    (grad_a, grad_b): (&mut GpuBuffer<f32>, &mut GpuBuffer<f32>),
+    grad_x_accum: Option<&mut GpuBuffer<f32>>,
+    (t, o): (&mut GpuBuffer<f32>, &mut GpuBuffer<f32>),
+    (seq_len, in_dim, rank, out_dim): (usize, usize, usize, usize),
+    scale: f32,
+    stream: &CudaStream,
+) -> Result<()> {
+    let (Some(a), Some(b)) = pair else { return Ok(()) };
+    let (s, i, r, out) = (seq_len as u32, in_dim as u32, rank as u32, out_dim as u32);
+    lora_gemm((x, a), (t, o), (s, i, r), scale, false, stream)?;
+    gemm_backward_b(o, grad_y, grad_b, s, r, out, stream)?;
+    lora_gemm((grad_y, b), (t, o), (s, r, out), scale, true, stream)?;
+    gemm_backward_b(x, o, grad_a, s, i, r, stream)?;
+    gemm_backward_a(o, a, t, s, i, r, stream)?;
+    if let Some(dst) = grad_x_accum {
+        cuda_add_inplace(dst, t, seq_len * in_dim, stream)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "cuda")]
 #[inline]
 fn saturating_u32(v: usize) -> u32 {
     v.min(u32::MAX as usize) as u32
@@ -3878,10 +3904,18 @@ pub(crate) struct CudaLoraGradWorkspace {
     pub(crate) grad_lora_a_q: GpuBuffer<f32>,
     /// Gradient for LoRA B_q [rank, q_dim]
     pub(crate) grad_lora_b_q: GpuBuffer<f32>,
+    /// Gradient for LoRA A_k [hidden_size, rank]
+    pub(crate) grad_lora_a_k: GpuBuffer<f32>,
+    /// Gradient for LoRA B_k [rank, kv_hidden]
+    pub(crate) grad_lora_b_k: GpuBuffer<f32>,
     /// Gradient for LoRA A_v [hidden_size, rank]
     pub(crate) grad_lora_a_v: GpuBuffer<f32>,
     /// Gradient for LoRA B_v [rank, kv_hidden]
     pub(crate) grad_lora_b_v: GpuBuffer<f32>,
+    /// Gradient for LoRA A_o [q_dim, rank]
+    pub(crate) grad_lora_a_o: GpuBuffer<f32>,
+    /// Gradient for LoRA B_o [rank, hidden_size]
+    pub(crate) grad_lora_b_o: GpuBuffer<f32>,
     /// Gradient for input norm weight [hidden_size]
     pub(crate) grad_input_norm: GpuBuffer<f32>,
     /// Gradient for post-attention norm weight [hidden_size]
@@ -3904,8 +3938,12 @@ impl CudaLoraGradWorkspace {
         Ok(Self {
             grad_lora_a_q: GpuBuffer::new(ctx, h * r)?,
             grad_lora_b_q: GpuBuffer::new(ctx, r * q_dim)?,
+            grad_lora_a_k: GpuBuffer::new(ctx, h * r)?,
+            grad_lora_b_k: GpuBuffer::new(ctx, r * kv)?,
             grad_lora_a_v: GpuBuffer::new(ctx, h * r)?,
             grad_lora_b_v: GpuBuffer::new(ctx, r * kv)?,
+            grad_lora_a_o: GpuBuffer::new(ctx, q_dim * r)?,
+            grad_lora_b_o: GpuBuffer::new(ctx, r * h)?,
             grad_input_norm: GpuBuffer::new(ctx, h)?,
             grad_post_attn_norm: GpuBuffer::new(ctx, h)?,
         })
@@ -4291,10 +4329,10 @@ impl CudaNf4TransformerBlock {
         Ok(())
     }
 
-    /// Attention backward for NF4 blocks with LoRA gradient computation (ENT-287).
+    /// Attention backward for NF4 blocks with LoRA gradient computation (ENT-287, `#8634`).
     ///
     /// Propagates gradient through O projection, attention mechanism, and Q/K/V projections.
-    /// Computes LoRA weight gradients for Q and V projections.
+    /// Computes LoRA weight gradients for Q, K, V, and O projections.
     /// Uses cuBLAS GEMM with pre-dequantized fp32 weights.
     fn backward_nf4_attention(
         &self,
@@ -4314,6 +4352,19 @@ impl CudaNf4TransformerBlock {
         let h = saturating_u32(hidden_size);
         let qd = saturating_u32(q_dim);
         let kvh = saturating_u32(kv_hidden_size);
+
+        // O LoRA backward BEFORE W_o backward overwrites scratch.attn_out; delta stays in lora_temp.
+        lora_backward(
+            (&self.lora_a_o, &self.lora_b_o),
+            &scratch.attn_out,
+            grad_residual1,
+            (&mut grad_lora.grad_lora_a_o, &mut grad_lora.grad_lora_b_o),
+            None,
+            (&mut scratch.lora_temp, &mut scratch.lora_inter),
+            (seq_len, q_dim, self.lora_rank, hidden_size),
+            self.lora_scale,
+            stream,
+        )?;
 
         // Step 1: O projection backward (PMAT-481: TC dispatch)
         static USE_NF4_TC_BWD_O: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -4344,6 +4395,9 @@ impl CudaNf4TransformerBlock {
                 stream,
                 &self.ctx,
             )?;
+        }
+        if self.lora_a_o.is_some() && self.lora_b_o.is_some() {
+            cuda_add_inplace(&mut scratch.attn_out, &scratch.lora_temp, seq_len * q_dim, stream)?;
         }
 
         // Step 2: Attention mechanism backward
@@ -4567,6 +4621,19 @@ impl CudaNf4TransformerBlock {
                 stream,
             )?;
         }
+
+        // LoRA K backward
+        lora_backward(
+            (&self.lora_a_k, &self.lora_b_k),
+            &scratch.norm1_out,
+            &scratch.k,
+            (&mut grad_lora.grad_lora_a_k, &mut grad_lora.grad_lora_b_k),
+            Some(&mut scratch.o_proj_out),
+            (&mut scratch.lora_temp, &mut scratch.lora_inter),
+            (seq_len, hidden_size, self.lora_rank, kv_hidden_size),
+            self.lora_scale,
+            stream,
+        )?;
 
         // LoRA V backward
         if let (Some(a_v), Some(b_v)) = (&self.lora_a_v, &self.lora_b_v) {
@@ -5449,5 +5516,128 @@ mod tests {
         let (dk, dkb, do_, dob) = blk.download_lora_ko_weights().expect("dl ko");
         let bs: Vec<f32> = b.iter().map(|v| v * sc_f).collect();
         assert!(dk == a && do_ == a && md(&dkb, &bs[..r * kvh]) < 1e-5 && md(&dob, &bs) < 1e-5);
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn falsify_8634_nf4_ko_lora_backward_parity() {
+        use super::parity_probe::{attention, matmul_nt, rel_l2, rms_norm, rope};
+        use super::*;
+        use trueno_gpu::kernels::{dequantize_nf4, quantize_nf4, NF4_BLOCK_SIZE};
+
+        let tr = crate::autograd::cuda_training::CudaTrainer::new().expect("CUDA GPU required");
+        let (h, nh, nkv, seq, r, sc_f) = (64, 4, 2, 2, 2, 2.0f32);
+        let (kvh, hd) = (nkv * (h / nh), h / nh);
+        let mut cfg = TransformerConfig::qwen2_0_5b();
+        (cfg.hidden_size, cfg.num_attention_heads, cfg.num_kv_heads, cfg.intermediate_size) =
+            (h, nh, nkv, 128);
+        let gen = |n: usize, off: usize, s: f32| -> Vec<f32> {
+            (0..n).map(|i| ((((i + off) * 19 + 5) % 17) as f32 - 8.0) * s).collect()
+        };
+        let (w, nw, z) = (gen(128 * h, 2, 0.03), gen(h, 1, 0.05), vec![0.0; 128 * h]);
+        let (wq, wk, wv, wo) = (&w[..h * h], &w[..kvh * h], &w[..kvh * h], &w[..h * h]);
+        let (q_l, v_l) = (Some((&z[..h * r], &z[..r * h])), Some((&z[..h * r], &z[..r * kvh])));
+        #[rustfmt::skip]
+        let mut blk = CudaNf4TransformerBlock::new(
+            &cfg, 0, Arc::clone(tr.context()), &nw, &nw, wq, wk, wv, wo, &w, &w, &z,
+            4, q_l, v_l, sc_f, r, None, None, None, None, None,
+        ).expect("nf4");
+        let (ak, bk) = (gen(h * r, 3, 0.08), gen(r * kvh, 7, 0.08));
+        let (ao, bo) = (gen(h * r, 11, 0.08), gen(r * h, 13, 0.08));
+        let (x, dy) = (gen(seq * h, 23, 0.1), gen(seq * h, 29, 0.15));
+        let (xg, dyg) = (tr.upload(&x).expect("x"), tr.upload(&dy).expect("dy"));
+        let (mut dxg, mut og) = (tr.zeros(seq * h).expect("dx"), tr.zeros(seq * h).expect("o"));
+        let mut sc = CudaBlockScratch::new(&cfg, 4, tr.context(), r).expect("sc");
+        let mut ws = CudaLoraGradWorkspace::new(tr.context(), &cfg, r).expect("ws");
+        sc.zero_forward_buffers(tr.stream());
+        blk.backward(&xg, &dyg, &mut dxg, &mut og, seq, tr.stream(), &mut sc, &mut ws).expect("b");
+        tr.stream().synchronize().expect("s0");
+        let dx0 = tr.download(&dxg).expect("dx0");
+        blk.set_lora_ko(Some((&ak, &bk)), Some((&ao, &bo))).expect("set_lora_ko");
+        sc.zero_forward_buffers(tr.stream());
+        blk.backward(&xg, &dyg, &mut dxg, &mut og, seq, tr.stream(), &mut sc, &mut ws).expect("b");
+        tr.stream().synchronize().expect("s");
+        let [gak, gbk, gao, gbo, dx1] =
+            [&ws.grad_lora_a_k, &ws.grad_lora_b_k, &ws.grad_lora_a_o, &ws.grad_lora_b_o, &dxg]
+                .map(|b| tr.download(b).expect("dl"));
+        assert!(rel_l2(&dx1, &dx0) > 1e-2, "K/O LoRA must affect grad_input");
+
+        let [dwq, dwk, dwv, dwo] = [wq, wk, wv, wo]
+            .map(|s| dequantize_nf4(&quantize_nf4(s, s.len() / NF4_BLOCK_SIZE, NF4_BLOCK_SIZE)));
+        let n1 = rms_norm(&x, &nw, seq, h, cfg.rms_norm_eps);
+        let (mut q, mut k, v) = (
+            matmul_nt(&n1, &dwq, seq, h, h),
+            matmul_nt(&n1, &dwk, seq, h, kvh),
+            matmul_nt(&n1, &dwv, seq, h, kvh),
+        );
+        for (i, u) in k.iter_mut().enumerate() {
+            for j in 0..r {
+                for p in 0..h {
+                    *u += sc_f * n1[(i / kvh) * h + p] * ak[p * r + j] * bk[j * kvh + i % kvh];
+                }
+            }
+        }
+        rope(&mut q, seq, nh, hd, cfg.rope_theta);
+        rope(&mut k, seq, nkv, hd, cfg.rope_theta);
+        let attn = attention(&q, &k, &v, seq, nh, nkv, hd);
+        let mut g_attn = vec![0.0f32; seq * h];
+        for (i, p) in (0..seq).flat_map(|i| (0..h).map(move |p| (i, p))) {
+            let base: f32 = (0..h).map(|c| dy[i * h + c] * dwo[c * h + p]).sum();
+            let lora: f32 = (0..r)
+                .map(|j| {
+                    (0..h).map(|c| sc_f * dy[i * h + c] * bo[j * h + c]).sum::<f32>()
+                        * ao[p * r + j]
+                })
+                .sum();
+            g_attn[i * h + p] = base + lora;
+        }
+        let mut gk = vec![0.0f32; seq * kvh];
+        for (head, i) in (0..nh).flat_map(|hd_i| (0..seq).map(move |i| (hd_i, i))) {
+            let (kh, sc_a) = (head / (nh / nkv), 1.0 / (hd as f32).sqrt());
+            let (qh, gh) = (&q[i * h + head * hd..], &g_attn[i * h + head * hd..]);
+            let raw: Vec<f32> = (0..=i)
+                .map(|j| (0..hd).map(|d| qh[d] * k[j * kvh + kh * hd + d]).sum::<f32>() * sc_a)
+                .collect();
+            let m = raw.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let exps: Vec<f32> = raw.iter().map(|&s| (s - m).exp()).collect();
+            let den: f32 = exps.iter().sum();
+            let dp: Vec<f32> =
+                (0..=i).map(|j| (0..hd).map(|d| gh[d] * v[j * kvh + kh * hd + d]).sum()).collect();
+            let dot: f32 = exps.iter().zip(&dp).map(|(&e, &p)| (e / den) * p).sum();
+            for (j, (&e, &p)) in exps.iter().zip(&dp).enumerate() {
+                let ds = (e / den) * (p - dot) * sc_a;
+                for d in 0..hd {
+                    gk[j * kvh + kh * hd + d] += ds * qh[d];
+                }
+            }
+        }
+        for (pos, kh, d) in
+            (0..seq).flat_map(|p| (0..nkv).flat_map(move |kh| (0..hd / 2).map(move |d| (p, kh, d))))
+        {
+            let off = pos * kvh + kh * hd;
+            let (sn, cs) = (pos as f32 / cfg.rope_theta.powf(2.0 * d as f32 / hd as f32)).sin_cos();
+            let (a, b) = (gk[off + d], gk[off + d + hd / 2]);
+            (gk[off + d], gk[off + d + hd / 2]) = (a * cs + b * sn, b * cs - a * sn);
+        }
+        let lora_cpu = |inp: &[f32], gy: &[f32], la: &[f32], lb: &[f32], id: usize, od: usize| {
+            let (mut ga, mut gb) = (vec![0.0f32; id * r], vec![0.0f32; r * od]);
+            for (i, j) in (0..seq).flat_map(|i| (0..r).map(move |j| (i, j))) {
+                let inter: f32 = (0..id).map(|p| sc_f * inp[i * id + p] * la[p * r + j]).sum();
+                let gi: f32 = (0..od).map(|c| sc_f * gy[i * od + c] * lb[j * od + c]).sum();
+                for c in 0..od {
+                    gb[j * od + c] += inter * gy[i * od + c];
+                }
+                for p in 0..id {
+                    ga[p * r + j] += inp[i * id + p] * gi;
+                }
+            }
+            (ga, gb)
+        };
+        let ((cak, cbk), (cao, cbo)) =
+            (lora_cpu(&n1, &gk, &ak, &bk, h, kvh), lora_cpu(&attn, &dy, &ao, &bo, h, h));
+        for (got, want) in [(&gak, &cak), (&gbk, &cbk), (&gao, &cao), (&gbo, &cbo)] {
+            let l2: f64 = got.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>().sqrt();
+            assert!(got.iter().all(|v| v.is_finite()) && l2 > 1e-4 && rel_l2(got, want) < 1e-2);
+        }
     }
 }
