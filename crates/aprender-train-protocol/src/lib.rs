@@ -1,6 +1,8 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
+use core::fmt;
 use core::ops::{Deref, DerefMut};
-use serde::{Deserialize, Serialize};
+use serde::de::{self, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 include!(concat!(env!("OUT_DIR"), "/recipe_contract.rs"));
 #[rustfmt::skip]
 #[cfg_attr(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm64ec", target_arch = "powerpc64"), repr(align(128)))]
@@ -16,10 +18,84 @@ impl<T> CachePadded<T> {
 impl<T> Deref for CachePadded<T> { type Target = T; fn deref(&self) -> &T { &self.0 } }
 #[rustfmt::skip]
 impl<T> DerefMut for CachePadded<T> { fn deref_mut(&mut self) -> &mut T { &mut self.0 } }
-#[derive(Copy, Clone, Debug, Default, PartialEq)]
+#[derive(Copy, Clone, Debug, Default)]
 pub struct MetricF32(pub f32);
+#[rustfmt::skip]
+impl PartialEq for MetricF32 {
+    fn eq(&self, o: &Self) -> bool { (self.0.is_nan() && o.0.is_nan()) || self.0 == o.0 }
+}
+impl Eq for MetricF32 {}
+#[rustfmt::skip]
+impl Serialize for MetricF32 {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if self.0.is_nan() { s.serialize_str("NaN") }
+        else if self.0.is_infinite() { s.serialize_str(if self.0.is_sign_positive() { "Inf" } else { "-Inf" }) }
+        else { s.serialize_f32(self.0) }
+    }
+}
+impl<'de> Deserialize<'de> for MetricF32 {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        #[rustfmt::skip]
+        impl Visitor<'_> for V {
+            type Value = MetricF32;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("finite number, \"NaN\", \"Inf\", \"-Inf\", or null") }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(MetricF32(f32::NAN)) }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> { Ok(MetricF32(v as f32)) }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> { Ok(MetricF32(v as f32)) }
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                let f = v as f32;
+                f.is_finite().then_some(MetricF32(f)).ok_or_else(|| E::custom("non-finite f32"))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                match v {
+                    "NaN" => Ok(MetricF32(f32::NAN)),
+                    "Inf" => Ok(MetricF32(f32::INFINITY)),
+                    "-Inf" => Ok(MetricF32(f32::NEG_INFINITY)),
+                    _ => Err(E::custom("expected \"NaN\", \"Inf\", or \"-Inf\"")),
+                }
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sha256Digest(pub [u8; 32]);
+impl Serialize for Sha256Digest {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut buf = [0u8; 64];
+        for (i, &b) in self.0.iter().enumerate() {
+            (buf[i * 2], buf[i * 2 + 1]) = (HEX[usize::from(b >> 4)], HEX[usize::from(b & 0x0f)]);
+        }
+        s.serialize_str(core::str::from_utf8(&buf).unwrap_or(""))
+    }
+}
+#[rustfmt::skip]
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b { b'0'..=b'9' => Some(b - b'0'), b'a'..=b'f' => Some(b - b'a' + 10), _ => None }
+}
+impl<'de> Deserialize<'de> for Sha256Digest {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        #[rustfmt::skip]
+        impl Visitor<'_> for V {
+            type Value = Sha256Digest;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("64 lowercase hex characters") }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                let raw = v.as_bytes();
+                if raw.len() != 64 { return Err(E::custom("expected 64 lowercase hex characters")); }
+                let mut out = [0u8; 32];
+                for (dst, pair) in out.iter_mut().zip(raw.chunks_exact(2)) {
+                    let (Some(hi), Some(lo)) = (hex_nibble(pair[0]), hex_nibble(pair[1])) else { return Err(E::custom("invalid hex")); };
+                    *dst = (hi << 4) | lo;
+                }
+                Ok(Sha256Digest(out))
+            }
+        }
+        d.deserialize_str(V)
+    }
+}
 #[rustfmt::skip]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct InlineStr<const CAP: usize> { len: u8, buf: [u8; CAP] }
@@ -55,6 +131,29 @@ impl<const CAP: usize> InlineStr<CAP> {
     }
 }
 #[rustfmt::skip]
+impl<const CAP: usize> Serialize for InlineStr<CAP> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.serialize_str(self.as_str()) }
+}
+impl<'de, const CAP: usize> Deserialize<'de> for InlineStr<CAP> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V<const N: usize>;
+        #[rustfmt::skip]
+        impl<const N: usize> Visitor<'_> for V<N> {
+            type Value = InlineStr<N>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "UTF-8 string <= {N} bytes without NUL") }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                let () = InlineStr::<N>::VALID_CAP;
+                if v.len() > N || v.as_bytes().contains(&0) { return Err(E::custom("InlineStr bounds or NUL violation")); }
+                let mut out = InlineStr::<N>::default();
+                out.buf[..v.len()].copy_from_slice(v.as_bytes());
+                out.len = u8::try_from(v.len()).map_err(|_| E::custom("length overflow"))?;
+                Ok(out)
+            }
+        }
+        d.deserialize_str(V::<CAP>)
+    }
+}
+#[rustfmt::skip]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum JobStatus { Validating, Planned, Queued, Running, Cancelling, Succeeded, Failed, Cancelled }
@@ -66,7 +165,7 @@ pub enum AndonCode { TelemetryOverflow, LossDivergence, NanGradient, VramOom, Th
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GpuTelemetry { pub util_pct: u8, pub temp_c: u8, pub power_w: u16, pub vram_used_mib: u32, pub vram_total_mib: u32 }
 #[rustfmt::skip]
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum TrainEventPayload {
     StateChanged { from: JobStatus, to: JobStatus },
@@ -77,7 +176,7 @@ pub enum TrainEventPayload {
     CheckpointSaved { step: u64, sha256: Sha256Digest, path: InlineStr<63> },
 }
 #[rustfmt::skip]
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SequencedTrainEvent { pub seq_id: u64, pub timestamp_unix_ms: u64, pub payload: TrainEventPayload }
 const _: () = assert!(core::mem::size_of::<SequencedTrainEvent>() == 128);
 #[cfg(test)]

@@ -1,0 +1,23 @@
+[package]
+name = "aprender-pv-grade"
+description = "Contract-enforced lab grading shapes, fixtures, and verdict judge for provable-contracts"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "pv_grade"
+
+[dependencies]
+aprender-contracts = { workspace = true }
+serde = { workspace = true }
+serde_yaml = { package = "serde_norway", version = "0.9" }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true
