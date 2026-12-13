@@ -247,7 +247,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn post_v1_responses_stream_event_order_matches_vendored_fixture() {
+    async fn post_v1_responses_stream_frames_are_documented_and_terminal() {
         let req = r#"{"model":"m","input":"What is 2+2?","stream":true}"#;
         let resp = create_router(demo())
             .oneshot(
@@ -288,27 +288,52 @@ mod tests {
             assert_eq!(data["type"], name.as_str());
         }
 
-        // Collapse each run of deltas to one entry and compare with the fixture order.
-        // The demo model's reply can be empty, and an empty reply emits no delta
-        // frames; the delta step is then expected to be absent. With deltas, the
-        // full fixture order is checked by the unit test in openai_responses.rs.
-        let mut got: Vec<String> = Vec::new();
-        for (name, _) in &frames {
-            if name == "response.output_text.delta" && got.last() == Some(name) {
-                continue;
-            }
-            got.push(name.clone());
-        }
-        let mut want = fixture_text_order();
-        if !got.iter().any(|n| n == "response.output_text.delta") {
-            want.retain(|n| n != "response.output_text.delta");
-        }
-        assert_eq!(got, want);
-
+        // The order is checked on a non-empty reply in
+        // `stream_event_order_matches_vendored_fixture`; the demo reply here may be
+        // empty, so this test checks only the frame names and the terminal event.
         let (last_name, last) = frames.last().expect("frames");
         assert_eq!(last_name, "response.completed");
         assert_eq!(last["response"]["status"], "completed");
         assert_eq!(last["response"]["object"], "response");
+    }
+
+    /// The fixture order with its one delta entry repeated `deltas` times. No entry
+    /// is removed; the count comes from the reply's deltas.
+    fn expand_deltas(order: Vec<String>, deltas: usize) -> Vec<String> {
+        order
+            .into_iter()
+            .flat_map(|n| {
+                let copies = if n == "response.output_text.delta" {
+                    deltas
+                } else {
+                    1
+                };
+                vec![n; copies]
+            })
+            .collect()
+    }
+
+    /// A non-empty reply through the stream path: the full fixture order with the
+    /// delta run included, and the deltas joined back to the reply text.
+    #[test]
+    fn stream_event_order_matches_vendored_fixture() {
+        use super::reply_stream_events;
+        let reply = "Hello, streamed world. Two plus two is four.";
+        let events = reply_stream_events("resp_7484", "m", reply, 3, 5);
+        let got: Vec<String> = events.iter().map(|e| e.name.to_owned()).collect();
+        let deltas: Vec<&str> = events
+            .iter()
+            .filter(|e| e.name == "response.output_text.delta")
+            .map(|e| e.data["delta"].as_str().expect("delta str"))
+            .collect();
+        assert!(
+            deltas.len() > 1,
+            "a non-empty reply must emit several deltas, got {}",
+            deltas.len()
+        );
+        assert_eq!(deltas.concat(), reply);
+        let want = expand_deltas(fixture_text_order(), deltas.len());
+        assert_eq!(got, want);
     }
 
     #[tokio::test]

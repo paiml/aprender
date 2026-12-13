@@ -4,7 +4,8 @@
     "reference": "https://developers.openai.com/api/reference/resources/responses/streaming-events",
     "guide": "https://developers.openai.com/api/docs/guides/streaming-responses",
     "fetched_utc": "2026-12-12",
-    "method": "WebFetch of the two pages above, read in segments; event headings and fields quoted from the reference"
+    "method": "WebFetch of the two pages above, read in segments; event headings and fields quoted from the reference",
+    "order_source_check": "2026-12-13 WebFetch of the reference asked for the text-reply sequence: the first 100k of 1.9M characters gave no full sequence and no content_part events. The order in event_names_emitted_for_text_reply is therefore NOT verified against an independent source; it is the implementation's recorded choice."
   },
   "event_names_documented": [
     "response.created",
