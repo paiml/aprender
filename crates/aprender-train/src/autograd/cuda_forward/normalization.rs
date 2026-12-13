@@ -106,6 +106,17 @@ pub fn rms_norm_forward(
     rms_norm_forward_with_eps(input, gamma, output, batch_size, hidden_size, 1e-5, stream)
 }
 
+/// Validate that an RMSNorm epsilon is finite and non-negative.
+#[cfg(feature = "cuda")]
+pub(crate) fn validate_rmsnorm_eps(eps: f32) -> Result<()> {
+    if !eps.is_finite() || eps < 0.0 {
+        return Err(CudaTensorError::KernelError(format!(
+            "Invalid RMSNorm eps: {eps} (must be finite and non-negative)"
+        )));
+    }
+    Ok(())
+}
+
 /// FALSIFY-CUDA-RMSNORM-EPS-PARITY-001 (eps-aware variant): batched RMSNorm
 /// forward that honours `config.rms_norm_eps` instead of hardcoding 1e-5.
 ///
@@ -119,16 +130,6 @@ pub fn rms_norm_forward(
 /// Cache key includes eps bits so two different epsilons compile to two
 /// different PTX modules; otherwise a stale cached module would silently
 /// shadow the new eps.
-#[cfg(feature = "cuda")]
-pub(crate) fn validate_rmsnorm_eps(eps: f32) -> Result<()> {
-    if !eps.is_finite() || eps < 0.0 {
-        return Err(CudaTensorError::KernelError(format!(
-            "Invalid RMSNorm eps: {eps} (must be finite and non-negative)"
-        )));
-    }
-    Ok(())
-}
-
 #[cfg(feature = "cuda")]
 pub fn rms_norm_forward_with_eps(
     input: &GpuBuffer<f32>,
@@ -848,5 +849,24 @@ mod tests {
             )
             .is_err());
         }
+    }
+
+    #[test]
+    fn test_rmsnorm_eps_validation_cache_key_and_ptx_no_gpu() {
+        for good in [0.0f32, 1e-6, 1e-5] {
+            assert!(validate_rmsnorm_eps(good).is_ok());
+        }
+        for bad in [-1e-6f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(validate_rmsnorm_eps(bad).is_err());
+        }
+        assert_ne!(
+            keys::batched_rmsnorm_fwd(896, keys::QWEN2_RMS_EPS),
+            keys::batched_rmsnorm_fwd(896, keys::LLAMA_RMS_EPS)
+        );
+        let ptx_qwen =
+            BatchedVectorizedRmsNormKernel::new(64, 1).with_epsilon(keys::QWEN2_RMS_EPS).emit_ptx();
+        let ptx_llama =
+            BatchedVectorizedRmsNormKernel::new(64, 1).with_epsilon(keys::LLAMA_RMS_EPS).emit_ptx();
+        assert_ne!(ptx_qwen, ptx_llama);
     }
 }
