@@ -335,8 +335,8 @@ quant_types:
     reason: ''
   - name: Q3_K
     ggml_type: 11
-    gpu_supported: false
-    reason: no GPU GEMV kernel
+    gpu_supported: true
+    reason: ''
   - name: Q4_K
     ggml_type: 12
     gpu_supported: true

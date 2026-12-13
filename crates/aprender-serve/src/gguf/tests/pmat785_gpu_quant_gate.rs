@@ -38,7 +38,7 @@ fn test_config() -> GGUFConfig {
 
 /// The whitelist predicate is the single source of truth. GPU-eligible set is
 /// exactly {F32(0), F16(1), Q4_0(2), Q4_1(3), Q5_0(6), Q5_1(7), Q8_0(8),
-/// Q2_K(10), Q4_K(12), Q5_K(13), Q6_K(14), IQ2_XXS(16), IQ3_XXS(18), IQ4_NL(20), IQ3_S(21), IQ2_S(22),
+/// Q2_K(10), Q3_K(11), Q4_K(12), Q5_K(13), Q6_K(14), IQ2_XXS(16), IQ3_XXS(18), IQ4_NL(20), IQ3_S(21), IQ2_S(22),
 /// IQ4_XS(23), BF16(30)}; everything
 /// else gates to CPU. This is what the construction gate and the primary-path
 /// gate both consume — they MUST agree.
@@ -68,7 +68,7 @@ fn gpu_unsupported_quant_qtype_whitelist_is_exact() {
     // #3960: Q2_K(10) joined in the same combined admission (every real value
     // bitwise vs gguf-py; A/B 4.3e-9; four faults RED on real bytes).
     for &q in &[
-        0u32, 1, 2, 3, 6, 7, 8, 10, 12, 13, 14, 16, 18, 20, 21, 22, 23, 30,
+        0u32, 1, 2, 3, 6, 7, 8, 10, 11, 12, 13, 14, 16, 18, 20, 21, 22, 23, 30,
     ] {
         assert!(
             !gpu_unsupported_quant_qtype(q),
@@ -78,7 +78,6 @@ fn gpu_unsupported_quant_qtype_whitelist_is_exact() {
     // Unsupported → gated to CPU (would hit resolve_qtype's unwrap_or(Q4K)).
     for &q in &[
         9u32, /*Q8_1*/
-        11,   /*Q3_K*/
         15,   /*Q8_K*/
         17,   /*IQ2_XS*/
         100,  /*IQ*/
@@ -136,10 +135,10 @@ fn unsupported_quant_in_qkv_forces_cpu() {
 fn unsupported_quant_in_ffn_gate_forces_cpu() {
     let mut model = create_test_model_with_config(&test_config());
     if let Some(g) = model.layers[0].ffn_gate_weight.as_mut() {
-        g.qtype = 11; // Q3_K — no GPU kernel
+        g.qtype = 15; // Q8_K — no GPU kernel (was Q3_K until #8599 admitted it)
         assert!(
             model.has_gpu_unsupported_quant(),
-            "Q3_K hidden in the FFN gate must force CPU"
+            "Q8_K hidden in the FFN gate must force CPU"
         );
     }
 }

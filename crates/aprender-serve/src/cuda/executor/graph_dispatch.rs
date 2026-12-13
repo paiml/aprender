@@ -25,6 +25,7 @@ impl CudaExecutor {
             3 => W::Q4_1,
             6 => W::Q5_0,
             8 => W::Q8_0,
+            11 => W::Q3K,
             13 => W::Q5K,
             14 => W::Q6K,
             _ => W::Q4K,
