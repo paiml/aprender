@@ -137,6 +137,11 @@ impl LoRAConfig {
     /// * `module_name` - Name of the module (e.g., "q_proj", "k_proj")
     /// * `layer_idx` - Layer index (if applicable)
     pub fn should_apply(&self, module_name: &str, layer_idx: Option<usize>) -> bool {
+        if crate::transformer::weights::is_mtp_tensor_name(module_name)
+            || crate::transformer::weights::is_mtp_target_name(module_name)
+        {
+            return false;
+        }
         // Check layer index filter
         if let Some(layers) = &self.layers {
             if let Some(idx) = layer_idx {

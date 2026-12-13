@@ -2171,3 +2171,12 @@ fn test_try_load_apr_round_trips_weights_with_training_tensor_present() {
     let b = loaded.embed_tokens.weight.data();
     assert_eq!(a.as_slice(), b.as_slice(), "embedding weights round-trip");
 }
+
+#[test]
+fn test_parse_hf_config_refuses_train_mtp_and_skips_mtp_layers() {
+    let mut c = serde_json::json!({"hidden_size":64,"num_attention_heads":4,"num_hidden_layers":2,"vocab_size":128,"intermediate_size":128,"mtp_num_hidden_layers":1});
+    assert!(parse_hf_config(&c).is_ok());
+    c["train_mtp"] = serde_json::json!(true);
+    let m = parse_hf_config(&c).expect_err("r").to_string().to_ascii_lowercase();
+    assert!(m.contains("mtp") && m.contains("unsupported"));
+}
