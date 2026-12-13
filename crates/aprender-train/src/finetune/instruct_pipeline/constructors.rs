@@ -252,6 +252,15 @@ impl InstructPipeline {
                 }
             }
         };
+        if let Some(ref tok) = tokenizer {
+            if model_config.vocab_size > 0 && tok.vocab_size() > model_config.vocab_size {
+                return Err(crate::Error::ConfigError(format!(
+                    "Tokenizer vocab_size ({}) exceeds model vocab_size ({})",
+                    tok.vocab_size(),
+                    model_config.vocab_size,
+                )));
+            }
+        }
 
         #[allow(unused_mut)]
         let mut pipeline = Self {
