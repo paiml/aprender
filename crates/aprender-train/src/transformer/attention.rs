@@ -335,7 +335,7 @@ impl BackwardOp for BridgeBwd {
         if let Some(op) = self.2.backward_op() {
             op.backward();
         }
-        if let Some(gx) = self.1.grad() {
+        if let Some(gx) = self.1.grad_cell().borrow_mut().take() {
             self.0.accumulate_grad(gx);
             if let Some(op) = self.0.backward_op() {
                 op.backward();
@@ -352,7 +352,6 @@ fn bridge(orig: &Tensor, px: Option<Tensor>, inner: Tensor) -> Tensor {
 }
 
 type LoraRef<'a> = Option<(&'a Tensor, &'a Tensor, usize, f32)>;
-
 fn proj_lora(x: &Tensor, w: &Tensor, [s, i, o]: [usize; 3], l: LoraRef<'_>) -> Tensor {
     assert!(x.len() == s * i && w.len() == o * i, "proj_lora shape mismatch: s={s} i={i} o={o}");
     let Some((a, b, r, scale)) = l else { return matmul_nt(x, w, s, i, o) };

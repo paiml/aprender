@@ -456,8 +456,11 @@ impl Transformer {
             // KAIZEN-011: Apply LoRA to attention Q/V projections
             let attn_out = if per_layer > 0 {
                 let s = &lora_layers[layer_idx * per_layer..(layer_idx + 1) * per_layer];
-                let mut a =
-                    if s.len() == 2 { Some([Some(&s[0]), None, Some(&s[1]), None]) } else { None };
+                let mut a = match s.len() {
+                    1 => Some([Some(&s[0]), None, None, None]),
+                    2 => Some([Some(&s[0]), None, Some(&s[1]), None]),
+                    _ => None,
+                };
                 #[cfg(not(target_arch = "wasm32"))]
                 if s.iter().any(|l| l.target().is_some()) {
                     use crate::finetune::instruct_pipeline::LoraModule as M;
@@ -3049,8 +3052,8 @@ mod tests {
             let base = t.forward_hidden_with_lora(&[1, 2], &[]).data().to_vec();
             let qv = [mk(&a.w_q, h, 0.0), mk(&a.w_v, kv, 0.5)];
             assert_ne!(t.forward_hidden_with_lora(&[1, 2], &qv).data().to_vec(), base);
-            let u4 =
-                [mk(&a.w_q, h, 0.0), mk(&a.w_k, kv, 0.5), mk(&a.w_v, kv, 0.0), mk(&a.w_o, h, 0.0)];
+            let [q0, v0] = qv;
+            let u4 = [q0, mk(&a.w_k, kv, 0.5), v0, mk(&a.w_o, h, 0.0)];
             assert_eq!(t.forward_hidden_with_lora(&[1, 2], &u4).data().to_vec(), base);
             let ms = [M::QProj, M::KProj, M::VProj, M::OProj];
             let qkvo: Vec<_> = ms.into_iter().zip(u4).map(|(m, l)| l.with_target(m)).collect();
