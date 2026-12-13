@@ -410,15 +410,10 @@ impl WgpuForwardPass {
                         let q_idx = layer_idx * 2;
                         let v_idx = layer_idx * 2 + 1;
                         if v_idx < loras.len() {
-                            layer.self_attn.forward_with_lora(
+                            layer.self_attn.forward_with_lora_adapters(
                                 &norm1,
                                 seq_len,
-                                loras[q_idx].lora_a(),
-                                loras[q_idx].lora_b(),
-                                loras[v_idx].lora_a(),
-                                loras[v_idx].lora_b(),
-                                loras[q_idx].rank(),
-                                loras[q_idx].scale(),
+                                [Some(&loras[q_idx]), None, Some(&loras[v_idx]), None],
                             )
                         } else {
                             layer.self_attn.forward(&norm1, seq_len)
@@ -556,6 +551,41 @@ mod tests {
         // Verify no NaN/Inf
         for (i, &val) in gpu_data.data().iter().enumerate() {
             assert!(val.is_finite(), "NaN/Inf at index {i}: {val}");
+        }
+    }
+
+    #[test]
+    fn test_wgpu_forward_hidden_batch_with_lora_adapters() {
+        let mut config = TransformerConfig::tiny();
+        config.num_hidden_layers = 1;
+        let model = Transformer::new(&config);
+        let h = config.hidden_size;
+        let q_dim = config.q_dim();
+        let kv_dim = config.num_kv_heads * config.head_dim();
+        let lora_q =
+            LoRALayer::new(Tensor::from_vec(vec![0.0; q_dim * h], false), h, q_dim, 2, 4.0);
+        let lora_v =
+            LoRALayer::new(Tensor::from_vec(vec![0.0; kv_dim * h], false), h, kv_dim, 2, 4.0);
+        let loras = [lora_q, lora_v];
+
+        let x = Tensor::from_vec(vec![0.1_f32; 2 * h], false);
+        let out_adapters = model.layers[0].self_attn.forward_with_lora_adapters(
+            &x,
+            2,
+            [Some(&loras[0]), None, Some(&loras[1]), None],
+        );
+        assert_eq!(out_adapters.len(), 2 * h);
+        assert!(out_adapters.data().iter().all(|v| v.is_finite()));
+
+        if GpuDevice::is_available() {
+            let pass =
+                WgpuForwardPass::new_default(&config).expect("GPU available but creation failed");
+            let out = pass
+                .forward_hidden_batch(&model, &[vec![1, 2]], Some(&loras))
+                .expect("wgpu forward_hidden_batch with LoRA");
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].len(), 2 * h);
+            assert!(out[0].data().iter().all(|v| v.is_finite()));
         }
     }
 }

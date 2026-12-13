@@ -439,3 +439,15 @@ fn test_parse_init_with_template() {
         _ => panic!("Expected Init command"),
     }
 }
+
+#[test]
+fn test_audit_and_monitor_stubs_removed() {
+    assert!(
+        parse_args(["entrenar", "audit", "model.bin"]).is_err(),
+        "audit stub subcommand must be removed"
+    );
+    assert!(
+        parse_args(["entrenar", "monitor", "model.bin"]).is_err(),
+        "monitor stub subcommand must be removed"
+    );
+}

@@ -12,12 +12,12 @@
 #
 #   default     (no flags)
 #   cuda        --features cuda     no CUDA toolkit is needed: the driver is dlopen'd (libloading), nothing links CUDA
+#   wgpu        --features wgpu     WebGPU/Vulkan/Metal backend (#4056)
 #   full        --features full     pulls in cuda-batch, training-gpu, code, xet and trueno-explain
 #   dev         --features dev
 #   dhat-heap   --features dhat-heap
 #
 # EXCLUDED, by name and ticket, never by omission:
-#   wgpu         --features wgpu does not COMPILE (5 errors) — #4056 (P1)
 #   no-default   --no-default-features does not COMPILE (8 errors) — #4041 decides whether it is a supported
 #                configuration; it joins this list when it is.
 #
@@ -35,11 +35,12 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2
 cd "$ROOT" || exit 2
 PROG=check_clippy_feature_matrix
-AXES=(default cuda full dev dhat-heap)
+AXES=(default cuda wgpu full dev dhat-heap)
 flags_for() { # prints nothing; fills the global array F for axis $1
   case "$1" in
     default)   F=() ;;
     cuda)      F=(--features cuda) ;;
+    wgpu)      F=(--features wgpu) ;;
     full)      F=(--features full) ;;
     dev)       F=(--features dev) ;;
     dhat-heap) F=(--features dhat-heap) ;;
@@ -47,8 +48,8 @@ flags_for() { # prints nothing; fills the global array F for axis $1
   esac
 }
 # Features no axis may claim, each with its ticket (the no-default MODE is excluded above, not a feature).
-EXCLUDED_FEATURES="wgpu=#4056"
-EXCLUDED="wgpu (#4056: does not compile), no-default (#4041: does not compile)"
+EXCLUDED_FEATURES=""
+EXCLUDED="no-default (#4041: does not compile)"
 
 # Every apr-cli feature must be reached by an axis or excluded with a ticket: derived from cargo metadata.
 coverage() { # -> 0 every feature accounted for; 1 names each unreached feature; 2 metadata unreadable
@@ -140,10 +141,10 @@ if [ "${1:-}" = "--self-test" ]; then
   printf '%s\n' "$out"
   git checkout -- "$PLANT_FILE"; PLANTED=
   if grep -q '^  FAIL  cuda' <<< "$out" && grep -q '^  FAIL  full' <<< "$out" && grep -q '^  ok    default' <<< "$out" \
-     && grep -q '^  ok    dev' <<< "$out" && grep -q '^  ok    dhat-heap' <<< "$out"; then
+     && grep -q '^  ok    wgpu' <<< "$out" && grep -q '^  ok    dev' <<< "$out" && grep -q '^  ok    dhat-heap' <<< "$out"; then
     echo "$PROG --self-test: PASS — the planted cuda-only finding turned exactly the cuda-reaching axes (cuda, full) red"; exit 0
   fi
-  echo "$PROG --self-test: FAIL (rc $rc) — want cuda and full RED, default/dev/dhat-heap GREEN"; exit 1
+  echo "$PROG --self-test: FAIL (rc $rc) — want cuda and full RED, default/wgpu/dev/dhat-heap GREEN"; exit 1
 fi
 
 echo "$PROG: axes ${AXES[*]}; excluded: $EXCLUDED"

@@ -270,31 +270,3 @@ fn test_inspect_mode_display() {
 fn test_inspect_mode_default() {
     assert_eq!(InspectMode::default(), InspectMode::Summary);
 }
-
-#[test]
-fn test_audit_type_from_str() {
-    assert_eq!("bias".parse::<AuditType>().expect("parsing should succeed"), AuditType::Bias);
-    assert_eq!(
-        "fairness".parse::<AuditType>().expect("parsing should succeed"),
-        AuditType::Fairness
-    );
-    assert_eq!("privacy".parse::<AuditType>().expect("parsing should succeed"), AuditType::Privacy);
-    assert_eq!(
-        "security".parse::<AuditType>().expect("parsing should succeed"),
-        AuditType::Security
-    );
-    assert!("invalid".parse::<AuditType>().is_err());
-}
-
-#[test]
-fn test_audit_type_display() {
-    assert_eq!(format!("{}", AuditType::Bias), "bias");
-    assert_eq!(format!("{}", AuditType::Fairness), "fairness");
-    assert_eq!(format!("{}", AuditType::Privacy), "privacy");
-    assert_eq!(format!("{}", AuditType::Security), "security");
-}
-
-#[test]
-fn test_audit_type_default() {
-    assert_eq!(AuditType::default(), AuditType::Bias);
-}
