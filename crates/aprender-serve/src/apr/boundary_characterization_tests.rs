@@ -131,3 +131,21 @@ fn dequant_dtype_to_ggml_qtype_admits_only_the_quantized_subset() {
         );
     }
 }
+
+#[test]
+fn sibling_tokenizer_pads_to_text_config_vocab_and_refuses_oob_g6() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let model = dir.path().join("model.apr");
+    let tok = r#"{"model":{"vocab":{"<unk>":0,"a":1,"b":2}},"added_tokens":[{"id":5,"content":"<|endoftext|>"}]}"#;
+    std::fs::write(dir.path().join("tokenizer.json"), tok).expect("tok");
+    let cfg = r#"{"text_config":{"vocab_size":8,"bos_token_id":5,"eos_token_id":5}}"#;
+    std::fs::write(dir.path().join("config.json"), cfg).expect("cfg");
+    let (v, b, e) = crate::apr::AprV2Model::load_tokenizer_from_sibling(&model).expect("ok");
+    assert_eq!((v.len(), b, e), (8, Some(5), Some(5)));
+    assert_eq!(v[5], "<|endoftext|>");
+    let oob = r#"{"text_config":{"vocab_size":5}}"#;
+    std::fs::write(dir.path().join("config.json"), oob).expect("oob");
+    assert!(crate::apr::AprV2Model::load_tokenizer_from_sibling(&model).is_none());
+    assert_eq!(crate::cli::align_serve_vocab(v, 10).expect("pad").len(), 10);
+    assert!(crate::cli::align_serve_vocab(vec!["x".into(); 5], 4).is_err());
+}

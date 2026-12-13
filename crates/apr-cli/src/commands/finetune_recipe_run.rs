@@ -202,18 +202,29 @@ pub(crate) fn receipt_dir(output: Option<&Path>) -> PathBuf {
 
 /// Write `receipt.json` (pretty, trailing newline) and return its path.
 pub(crate) fn write_receipt(dir: &Path, receipt: &Value) -> Result<PathBuf> {
+    use std::io::Write;
     std::fs::create_dir_all(dir)
         .map_err(|e| CliError::ValidationFailed(format!("cannot create {}: {e}", dir.display())))?;
     let path = dir.join(RECEIPT_FILE);
-    let tmp = dir.join(format!(".{RECEIPT_FILE}.tmp"));
+    let ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let tmp = dir.join(format!(".{RECEIPT_FILE}.{}.{ns}.tmp", std::process::id()));
     let mut text = serde_json::to_string_pretty(receipt)
         .map_err(|e| CliError::ValidationFailed(format!("cannot serialize receipt: {e}")))?;
     text.push('\n');
-    std::fs::write(&tmp, text)
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
         .map_err(|e| CliError::ValidationFailed(format!("cannot write {}: {e}", tmp.display())))?;
-    std::fs::rename(&tmp, &path).map_err(|e| {
-        CliError::ValidationFailed(format!("cannot rename {}: {e}", path.display()))
-    })?;
+    let res = f.write_all(text.as_bytes()).and_then(|()| f.sync_all());
+    drop(f);
+    res.and_then(|()| std::fs::rename(&tmp, &path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            CliError::ValidationFailed(format!("cannot write {}: {e}", path.display()))
+        })?;
     Ok(path)
 }
 

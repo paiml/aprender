@@ -114,7 +114,6 @@ impl Kernel for CausalConv1dSiluSlotsKernel {
                 let output_ptr = ctx.load_param_u64("output_ptr");
                 let input_row = slot_base(ctx, input_ptr, slot, row_bytes);
                 let output_row = slot_base(ctx, output_ptr, slot, row_bytes);
-                let state_ptr = slot_state(ctx, states_ptr, slot);
 
                 let four = ctx.mov_u32_imm(4);
                 let chan_bytes = ctx.mul_wide_u32_reg(chan, four);
@@ -122,21 +121,28 @@ impl Kernel for CausalConv1dSiluSlotsKernel {
                 let in_addr = ctx.add_u64(input_row, chan_bytes);
                 let x = ctx.ld_global_f32(in_addr);
 
-                let s_stride = ctx.mov_u32_imm(state_len * 4);
-                let s_off = ctx.mul_wide_u32_reg(chan, s_stride);
-                let s_base = ctx.add_u64(state_ptr, s_off);
                 let w_stride = ctx.mov_u32_imm(k * 4);
                 let w_off = ctx.mul_wide_u32_reg(chan, w_stride);
                 let w_base = ctx.add_u64(weight_ptr, w_off);
 
                 // From here on, the single-token kernel's body: read the whole window,
                 // sum in the CPU's order with separate multiply and add, shift, SiLU.
-                let state_addrs: Vec<_> = (0..state_len)
-                    .map(|i| {
-                        let off = ctx.mov_u64_imm(u64::from(i * 4));
-                        ctx.add_u64(s_base, off)
-                    })
-                    .collect();
+                // Skip `states_ptr` indirection when `state_len == 0` (`kernel_size == 1`)
+                // so a zero-length state buffer or empty slot table is never dereferenced.
+                let state_addrs: Vec<_> = if state_len > 0 {
+                    let state_ptr = slot_state(ctx, states_ptr, slot);
+                    let s_stride = ctx.mov_u32_imm(state_len * 4);
+                    let s_off = ctx.mul_wide_u32_reg(chan, s_stride);
+                    let s_base = ctx.add_u64(state_ptr, s_off);
+                    (0..state_len)
+                        .map(|i| {
+                            let off = ctx.mov_u64_imm(u64::from(i * 4));
+                            ctx.add_u64(s_base, off)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let state_vals: Vec<_> = state_addrs
                     .iter()
                     .map(|&addr| ctx.ld_global_f32(addr))
@@ -536,5 +542,13 @@ mod ptx_tests {
     #[should_panic(expected = "every channel")]
     fn conv_slots_refuses_a_stride_narrower_than_the_channels() {
         let _ = CausalConv1dSiluSlotsKernel::new(8, 4, 7);
+    }
+
+    #[test]
+    fn conv_slots_kernel_1_emits_no_state_loads() {
+        let ptx = CausalConv1dSiluSlotsKernel::new(16, 1, 16).emit_ptx();
+        assert!(!ptx.contains("ld.global.u64"), "{ptx}");
+        assert_eq!(ptx.matches("ld.global.f32").count(), 2, "{ptx}");
+        assert_eq!(ptx.matches("st.global.f32").count(), 1, "{ptx}");
     }
 }

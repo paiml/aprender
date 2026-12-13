@@ -1222,4 +1222,77 @@ mod gdn_conv1d_zero_buf_tests {
             .gdn_causal_conv1d_silu_into(&inp, &empty, &w, &out, 0, 1)
             .is_err());
     }
+
+    #[test]
+    fn gdn_conv1d_slots_kernel_1_zero_len_state_and_null_table_matches_cpu() {
+        let Ok(mut exec) = CudaExecutor::new(0) else {
+            eprintln!("SKIP #8531 gdn_prefill_ops slots kernel=1: no CUDA device");
+            return;
+        };
+        let (ch, slots) = (16usize, 2usize);
+        let inp_h: Vec<f32> = (0..slots * ch).map(|i| (i as f32) * 0.1 - 0.8).collect();
+        let w_h: Vec<f32> = (0..ch).map(|i| 0.3 + (i as f32) * 0.04).collect();
+        let inp = GpuBuffer::from_host(&exec.context, &inp_h).expect("in");
+        let table = GpuBuffer::from_host(&exec.context, &vec![0u64; slots]).expect("table");
+        let w = GpuBuffer::from_host(&exec.context, &w_h).expect("w");
+        let out = GpuBuffer::<f32>::new(&exec.context, slots * ch).expect("out");
+        for states_ptr in [table.as_ptr(), 0u64] {
+            exec.qwen35_conv1d_slots(
+                inp.as_ptr(),
+                states_ptr,
+                w.as_ptr(),
+                out.as_ptr(),
+                ch as u32,
+                1,
+                ch as u32,
+                slots as u32,
+            )
+            .expect("qwen35_conv1d_slots kernel_size=1 accepts zero-length state");
+            exec.stream.synchronize().expect("sync");
+            let mut got = vec![0.0f32; slots * ch];
+            out.copy_to_host(&mut got).expect("d2h");
+            for s in 0..slots {
+                for c in 0..ch {
+                    assert!((got[s * ch + c] - silu_ref(inp_h[s * ch + c] * w_h[c])).abs() <= 1e-4);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gdn_conv1d_rows_and_slots_refuse_zero_batch() {
+        let Ok(mut exec) = CudaExecutor::new(0) else {
+            eprintln!("SKIP #8531 hostile batch dims: no CUDA device");
+            return;
+        };
+        let ch = 8usize;
+        let inp = GpuBuffer::from_host(&exec.context, &vec![1.0f32; ch]).expect("in");
+        let empty = GpuBuffer::<f32>::new(&exec.context, 0).expect("empty");
+        let table = GpuBuffer::from_host(&exec.context, &[0u64]).expect("table");
+        let w = GpuBuffer::from_host(&exec.context, &vec![1.0f32; ch]).expect("w");
+        let out = GpuBuffer::<f32>::new(&exec.context, ch).expect("out");
+        assert!(exec
+            .qwen35_conv1d_rows(
+                inp.as_ptr(),
+                empty.as_ptr(),
+                w.as_ptr(),
+                out.as_ptr(),
+                ch as u32,
+                1,
+                0,
+            )
+            .is_err());
+        assert!(exec
+            .qwen35_conv1d_slots(
+                inp.as_ptr(),
+                table.as_ptr(),
+                w.as_ptr(),
+                out.as_ptr(),
+                ch as u32,
+                1,
+                ch as u32,
+                0,
+            )
+            .is_err());
+    }
 }

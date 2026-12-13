@@ -535,6 +535,11 @@ fn gate_metadata_structural(bytes: &[u8]) -> Result<()> {
                 .to_string(),
         ));
     }
+    if let Some(mv) = map.get("vocab_size").and_then(|v| v.as_u64()).filter(|&v| v > 0) {
+        if vocab_len != mv as usize {
+            return Err(CliError::ValidationFailed(format!("vocab len {vocab_len} != vocab_size {mv}")));
+        }
+    }
     let merges_len = map
         .get("tokenizer.merges")
         .and_then(serde_json::Value::as_array)
@@ -932,6 +937,28 @@ fn format_params(params: u64) -> String {
         format!("{:.1}M", params as f64 / 1_000_000.0)
     } else {
         format!("{params}")
+    }
+}
+
+#[cfg(test)]
+mod g6_vocab_merge_tests {
+    use super::gate_metadata_structural;
+    use aprender::format::v2::{AprV2Metadata, AprV2Writer};
+    fn apr(vs: usize, tv: usize) -> Vec<u8> {
+        let mut m = AprV2Metadata {
+            architecture: Some("qwen2".into()),
+            hidden_size: Some(4), num_layers: Some(1), num_heads: Some(1),
+            intermediate_size: Some(4), vocab_size: Some(vs), ..AprV2Metadata::new("qwen2")
+        };
+        let v: Vec<String> = (0..tv).map(|i| format!("t{i}")).collect();
+        m.custom.insert("tokenizer.vocabulary".into(), serde_json::json!(v));
+        m.custom.insert("tokenizer.merges".into(), serde_json::json!(["t0 t1"]));
+        AprV2Writer::new(m).write().expect("apr")
+    }
+    #[test]
+    fn gate_metadata_structural_enforces_vocab_len_matches_vocab_size_g6() {
+        assert!(gate_metadata_structural(&apr(6, 6)).is_ok());
+        assert!(gate_metadata_structural(&apr(6, 5)).is_err() && gate_metadata_structural(&apr(6, 7)).is_err());
     }
 }
 

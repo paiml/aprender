@@ -486,8 +486,7 @@ fn execute_training(
     report_checkpoint_output(output_path, json_output)?;
 
     use super::finetune_recipe_run::{record_run, RunMeasurements};
-    let (scored_tokens, initial_eval_loss) = trainer.telemetry();
-    let final_eval_loss = result.epoch_metrics.last().map(|m| f64::from(m.val_loss));
+    let (scored_tokens, initial_eval_loss, final_eval_loss) = trainer.telemetry();
     record_run(RunMeasurements {
         loss_mask_mode: Some("response-only"),
         scored_tokens,
@@ -495,7 +494,7 @@ fn execute_training(
         target_set: Some(target_set),
         backend: Some(actual_backend),
         initial_eval_loss,
-        final_eval_loss: final_eval_loss.filter(|v| v.is_finite()),
+        final_eval_loss,
     });
 
     Ok(())

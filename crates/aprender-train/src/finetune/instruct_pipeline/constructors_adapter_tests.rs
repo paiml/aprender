@@ -405,3 +405,23 @@ fn from_pretrained_and_from_apr_refuse_unsupported_targets_before_loading_8542()
         assert!(err.to_string().contains("LoRA target modules"), "from_apr: got {err}");
     }
 }
+
+#[test]
+fn from_apr_refuses_tokenizer_exceeding_model_vocab_g6() {
+    use aprender::format::v2::{AprV2Metadata, AprV2Writer};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let apr_path = dir.path().join("oob_vocab.apr");
+    let mut m = AprV2Metadata::new("llama");
+    m.custom.insert("tokenizer.vocabulary".into(), serde_json::json!(["a", "b", "c", "d", "e"]));
+    m.custom.insert("tokenizer.merges".into(), serde_json::json!(["a b"]));
+    let mut w = AprV2Writer::new(m);
+    w.add_f32_tensor("model.embed_tokens.weight", vec![4, 4], &[0.1; 16]);
+    w.add_f32_tensor("model.norm.weight", vec![4], &[1.0; 4]);
+    w.write_to(&mut std::fs::File::create(&apr_path).expect("c")).expect("w");
+    let mut cfg = TransformerConfig::tiny();
+    (cfg.hidden_size, cfg.num_attention_heads, cfg.num_kv_heads) = (4, 1, 1);
+    (cfg.intermediate_size, cfg.num_hidden_layers, cfg.vocab_size) = (8, 0, 4);
+    let res = InstructPipeline::from_apr(&apr_path, &cfg, InstructConfig::default());
+    let err = res.err().expect("vocab 5 > model vocab 4 must refuse");
+    assert!(err.to_string().contains("vocab"), "{err}");
+}
