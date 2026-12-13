@@ -184,6 +184,7 @@ pub fn rms_norm_backward(
     eps: f32,
     stream: &CudaStream,
 ) -> Result<()> {
+    crate::autograd::cuda_forward::validate_rmsnorm_eps(eps)?;
     let cache = KERNEL_CACHE.get().ok_or(CudaTensorError::DeviceNotInitialized)?;
     let mut cache = cache.lock().map_err(|_err| {
         CudaTensorError::KernelError("Failed to acquire kernel cache lock".to_string())
@@ -312,16 +313,32 @@ pub fn rms_norm_forward(
     hidden_size: u32,
     stream: &CudaStream,
 ) -> Result<()> {
+    rms_norm_forward_with_eps(input, gamma, output, batch_size, hidden_size, 1e-5, stream)
+}
+
+/// RMSNorm forward pass on GPU with explicit `eps` (KAIZEN-066 / B4b).
+#[cfg(feature = "cuda")]
+pub fn rms_norm_forward_with_eps(
+    input: &GpuBuffer<f32>,
+    gamma: &GpuBuffer<f32>,
+    output: &mut GpuBuffer<f32>,
+    batch_size: u32,
+    hidden_size: u32,
+    eps: f32,
+    stream: &CudaStream,
+) -> Result<()> {
+    crate::autograd::cuda_forward::validate_rmsnorm_eps(eps)?;
     let cache = KERNEL_CACHE.get().ok_or(CudaTensorError::DeviceNotInitialized)?;
     let mut cache = cache.lock().map_err(|_err| {
         CudaTensorError::KernelError("Failed to acquire kernel cache lock".to_string())
     })?;
 
-    let key = format!("batched_rmsnorm_fwd_{hidden_size}");
+    let key = crate::autograd::cuda_forward_keys::batched_rmsnorm_fwd(hidden_size, eps);
     let module = match cache.get_cached(&key) {
         Some(m) => m,
         None => {
-            let kernel = BatchedVectorizedRmsNormKernel::new(hidden_size, batch_size);
+            let kernel =
+                BatchedVectorizedRmsNormKernel::new(hidden_size, batch_size).with_epsilon(eps);
             let ptx = kernel.emit_ptx_for_target(cache.sm_target());
             cache.get_or_compile(&key, &ptx)?
         }
@@ -427,6 +444,55 @@ mod tests {
     use super::super::init_kernel_cache;
     use super::*;
     use trueno_gpu::driver::{cuda_available, CudaContext};
+
+    #[test]
+    fn test_rms_norm_backward_cache_forward_honors_eps_and_validates() {
+        if !cuda_available() {
+            return;
+        }
+        let ctx = match CudaContext::new(0) {
+            Ok(c) => std::sync::Arc::new(c),
+            Err(_) => return,
+        };
+        init_kernel_cache(ctx.clone()).expect("init_kernel_cache");
+        let stream = CudaStream::new(&ctx).expect("CudaStream::new");
+
+        let (h, s) = (384usize, &stream);
+        let input: Vec<f32> = (0..h).map(|i| ((i as f32) * 0.013).sin() * 0.005).collect();
+        let gamma: Vec<f32> = vec![1.0; h];
+        let gy: Vec<f32> = (0..h).map(|i| ((i as f32) * 0.029).cos()).collect();
+        let mean_sq = input.iter().map(|&x| f64::from(x) * f64::from(x)).sum::<f64>() / h as f64;
+        let rms_1e6 = (mean_sq + 1e-6f64).sqrt();
+        let cpu_1e6: Vec<f32> = input.iter().map(|&x| (f64::from(x) / rms_1e6) as f32).collect();
+
+        let ig = GpuBuffer::from_host(&ctx, &input).expect("ig");
+        let gg = GpuBuffer::from_host(&ctx, &gamma).expect("gg");
+        let gyg = GpuBuffer::from_host(&ctx, &gy).expect("gyg");
+        let mut og = GpuBuffer::<f32>::new(&ctx, h).expect("og");
+        let mut gx = GpuBuffer::<f32>::new(&ctx, h).expect("gx");
+        let mut ggg = GpuBuffer::<f32>::new(&ctx, h).expect("ggg");
+
+        let run_fwd = |eps: f32, og: &mut GpuBuffer<f32>| -> Vec<f32> {
+            rms_norm_forward_with_eps(&ig, &gg, og, 1, h as u32, eps, s).expect("fwd");
+            s.synchronize().expect("sync");
+            let mut out = vec![0.0f32; h];
+            og.copy_to_host(&mut out).expect("download");
+            out
+        };
+        let got_1e5 = run_fwd(1e-5, &mut og);
+        let got_1e6 = run_fwd(1e-6, &mut og);
+        let diff = cpu_1e6.iter().zip(&got_1e6).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        let sep = got_1e5.iter().zip(&got_1e6).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(diff < 1e-4, "cuda_backward rms_norm_forward_with_eps ignored eps=1e-6: {diff}");
+        assert!(sep > 1e-2, "eps=1e-5 vs 1e-6 must produce distinct outputs: sep={sep}");
+
+        for bad in [-1e-6f32, f32::NAN, f32::INFINITY] {
+            assert!(rms_norm_forward_with_eps(&ig, &gg, &mut og, 1, h as u32, bad, s).is_err());
+            assert!(
+                rms_norm_backward(&ig, &gg, &gyg, &mut gx, &mut ggg, 1, h as u32, bad, s).is_err()
+            );
+        }
+    }
 
     #[test]
     fn test_batched_softmax_backward_reused_across_smaller_shapes() {

@@ -46,5 +46,5 @@ pub use gemm::{
 };
 pub use structured::{
     batched_softmax_backward, layer_norm_backward, rms_norm_backward, rms_norm_forward,
-    softmax_backward,
+    rms_norm_forward_with_eps, softmax_backward,
 };
