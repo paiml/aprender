@@ -333,24 +333,25 @@ mod tests {
             (0..seq_len * vocab).map(|i| ((i as f32) * 0.3).sin()).collect();
         let labels_data: Vec<u32> = vec![2, 5, 1, 7]; // target tokens
 
-        let buf = |data: &[u8], rw: bool| -> wgpu::Buffer {
+        // wgpu::BufferUsages::STORAGE covers both read-only and read-write shader bindings
+        // (access mode is controlled by BindGroupLayoutEntry::Storage { read_only }).
+        let buf = |data: &[u8]| -> wgpu::Buffer {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
                 size: data.len() as u64,
                 usage: wgpu::BufferUsages::STORAGE
                     | wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::COPY_DST
-                    | if rw { wgpu::BufferUsages::empty() } else { wgpu::BufferUsages::empty() },
+                    | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             queue.write_buffer(&buffer, 0, data);
             buffer
         };
 
-        let logits = buf(bytemuck::cast_slice(&logits_data), true);
-        let labels = buf(bytemuck::cast_slice(&labels_data), false);
-        let losses = buf(&vec![0u8; seq_len as usize * 4], true);
-        let logsumexp_buf = buf(&vec![0u8; seq_len as usize * 4], true);
+        let logits = buf(bytemuck::cast_slice(&logits_data));
+        let labels = buf(bytemuck::cast_slice(&labels_data));
+        let losses = buf(&vec![0u8; seq_len as usize * 4]);
+        let logsumexp_buf = buf(&vec![0u8; seq_len as usize * 4]);
 
         // All tokens are response (loss_start=0, loss_end=4)
         let gpu_loss =
