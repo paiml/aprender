@@ -162,7 +162,7 @@ fn qwen4_response_only_loss_masks_prompt_and_scores_thinking_and_response() {
     let w = super::training::cpu_loss_window(pi.len(), ri.len(), 512);
     let mut logits = vec![0.1_f32; full.len() * v];
     let ce =
-        |l: &[f32]| InstructPipeline::compute_causal_lm_loss(l, &full, w.loss_start, w.loss_end, v);
+        |l: &[_]| InstructPipeline::compute_causal_lm_loss(l, &full, w.loss_start, w.loss_end, v);
     let (base, grad) = ce(&logits);
     assert!(grad[..w.loss_start * v].iter().all(|&g| g == 0.0));
     (0..w.loss_start).for_each(|k| logits[k * v] += 5.0);

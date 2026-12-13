@@ -36,6 +36,15 @@ fn esc(s: &str) -> String {
 /// # Errors
 /// Returns the [`Refusal`] from [`BaseProject::validate`].
 pub fn write(p: &BaseProject) -> Result<String, Refusal> {
+    write_with(p, "", &[], 1)
+}
+
+pub(crate) fn write_with(
+    p: &BaseProject,
+    sp: &str,
+    ex: &[(String, String)],
+    n: usize,
+) -> Result<String, Refusal> {
     p.validate()?;
     let mut kv: Vec<(String, String)> = Vec::new();
     let mut put = |k: String, v: String| kv.push((k, v));
@@ -102,6 +111,7 @@ pub fn write(p: &BaseProject) -> Result<String, Refusal> {
         put(format!("{P}.marker.{i}.note"), mk.note.clone());
     }
 
+    kv.extend_from_slice(ex);
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     out.push_str("<fcpxml version=\"1.13\">\n  <resources>\n");
     out.push_str(&format!(
@@ -121,16 +131,16 @@ pub fn write(p: &BaseProject) -> Result<String, Refusal> {
         esc(&p.id)
     ));
     out.push_str(&format!(
-        "        <sequence format=\"r1\" duration=\"{}/{}s\">\n          <metadata>\n",
+        "        <sequence format=\"r1\" duration=\"{}/{}s\">\n{sp}          <metadata>\n",
         p.frames * u64::from(p.fps.den),
         p.fps.num
     ));
-    for (k, v) in &kv {
-        out.push_str(&format!(
-            "            <md key=\"{}\" value=\"{}\"/>\n",
-            esc(k),
-            esc(v)
-        ));
+    for chunk in kv.chunks(n) {
+        out.push_str("            ");
+        for (k, v) in chunk {
+            out.push_str(&format!("<md key=\"{}\" value=\"{}\"/>", esc(k), esc(v)));
+        }
+        out.push('\n');
     }
     out.push_str("          </metadata>\n        </sequence>\n      </project>\n    </event>\n  </library>\n</fcpxml>\n");
     Ok(out)

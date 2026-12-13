@@ -412,10 +412,10 @@ pub fn try_split_thinking(text: &str) -> Result<(Option<String>, String), Aprend
     if !t.contains("<think>") && !t.contains("</think>") {
         return Ok((None, text.into()));
     }
-    let (i, a) = t
+    let r = t
         .strip_prefix("<think>")
-        .and_then(|r| r.split_once("</think>"))
-        .ok_or_else(|| qwen35_err("malformed <think>"))?;
+        .and_then(|s| s.split_once("</think>"));
+    let (i, a) = r.ok_or_else(|| qwen35_err("malformed <think>"))?;
     if i.contains("<think>") || a.contains("<think>") || a.contains("</think>") {
         return Err(qwen35_err("nested <think>"));
     }
@@ -424,11 +424,7 @@ pub fn try_split_thinking(text: &str) -> Result<(Option<String>, String), Aprend
 }
 
 /// Render a Qwen4 (`qwen4_exp`) SFT turn split at `{%- generation %}`.
-pub fn render_qwen4_sft_turn(
-    sys: Option<&str>,
-    u: &str,
-    r: &str,
-) -> Result<(String, String), AprenderError> {
+pub fn qwen4_turn(s: Option<&str>, u: &str, r: &str) -> Result<(String, String), AprenderError> {
     let (think, ans) = try_split_thinking(r)?;
     let mut opts = Qwen35ThinkingOptions::default();
     opts.add_generation_prompt = false;
@@ -439,8 +435,8 @@ pub fn render_qwen4_sft_turn(
         ..Default::default()
     };
     let mut m = vec![mk("user", u, None)];
-    if let Some(s) = sys.filter(|s| !s.trim().is_empty()) {
-        m.insert(0, mk("system", s, None));
+    if let Some(sys) = s.filter(|t| !t.trim().is_empty()) {
+        m.insert(0, mk("system", sys, None));
     }
     let mut p = Qwen35ThinkingTemplate.render(&m, &opts)?;
     p.push_str("<|im_start|>assistant\n");

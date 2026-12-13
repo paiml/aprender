@@ -71,7 +71,7 @@ impl InstructChatTemplate {
             return Ok(format_chat_prompt(s));
         }
         let (sys, ins, resp) = (s.system.as_deref(), &s.instruction, &s.response);
-        aprender::text::chat_template::render_qwen4_sft_turn(sys, ins, resp)
+        aprender::text::chat_template::qwen4_turn(sys, ins, resp)
             .map_err(|e| crate::Error::Validation(format!("qwen4_exp: {e}")))
     }
 }
