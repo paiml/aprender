@@ -210,7 +210,8 @@ fn project_with_lora(
     assert!(r > 0 && lora.lora_a().len() == r * d_in && lora.lora_b().len() == d_out * r, "{name}");
     let x_p = Tensor::new(x.data().clone(), x.requires_grad());
     let base = matmul_nt(&x_p, w, seq_len, d_in, d_out);
-    let mid = matmul_nt(&x_p, lora.lora_a(), seq_len, d_in, r);
+    let x_l = lora.apply_input_dropout(&x_p);
+    let mid = matmul_nt(&x_l, lora.lora_a(), seq_len, d_in, r);
     let delta = matmul_nt(&mid, lora.lora_b(), seq_len, r, d_out);
     wrap_bridge(add_scaled(&base, &delta, lora.scale()), x_p, x)
 }
