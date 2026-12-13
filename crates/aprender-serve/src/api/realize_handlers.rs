@@ -604,10 +604,11 @@ pub struct ReloadResponse {
 
 /// OpenAI-compatible completions request (non-chat)
 ///
-/// Unknown keys are refused, naming the key (#8636 E3). A key this endpoint
-/// does not honour (`seed`, the penalties, `best_of`, `suffix`, `logit_bias`) is
-/// refused the same way, never dropped, so a client cannot get output that
-/// ignores what it asked for.
+/// A key this struct does not model is refused, and the refusal names the key
+/// (#8636 E3, `deny_unknown_fields`). So `seed`, the penalties, `best_of`,
+/// `suffix` and `logit_bias` are refused, not dropped. `user` and
+/// `stream_options` are modelled and accepted so a client sending them is not
+/// refused, but their values are not read: they change no output and no usage.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompletionRequest {
@@ -656,9 +657,12 @@ pub struct CompletionRequest {
     /// cannot change the generated text, so accepting it drops nothing a client asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
-    /// OpenAI `stream_options`, e.g. `{"include_usage": true}`. Accepted so such a
-    /// client is not refused: the terminal stream chunk always carries `usage`
-    /// (see [`CompletionChunk`]), so the option changes nothing.
+    /// OpenAI `stream_options`, e.g. `{"include_usage": true}`. Accepted, with any
+    /// JSON value, so a client that sends it is not refused. The value is NOT read:
+    /// `include_usage: false` does not suppress `usage`. `usage` is on the terminal
+    /// chunk of every streamed response except a Qwen3.5 live stream that fails
+    /// mid-generation, which ends with an `{"error": ...}` event and no `usage`
+    /// (see [`CompletionChunk`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_options: Option<serde_json::Value>,
 }
