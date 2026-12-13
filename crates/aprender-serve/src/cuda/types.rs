@@ -210,8 +210,6 @@ pub enum WeightQuantType {
     ///
     /// Declared-only, like [`Self::BF16`]: 110 B/256 is also IQ3_S's size, so the variant is
     /// ABSENT from `from_size`'s ladder and reached only through the declared type id.
-    /// S1 adds the variant and its kernel arms; admission (`declared(11)`, the registry row
-    /// and the dtype gate) is S2, so no GGUF tensor reaches this variant yet.
     Q3K,
 }
 
@@ -219,16 +217,28 @@ pub enum WeightQuantType {
 /// Q3_K GPU kernels from #8581 / #8586, not fall through to CPU.
 #[cfg(test)]
 mod qwen38_q3k_dispatch_tests {
-    use super::WeightQuantType;
+    use super::{BoundWeight, GemvKernel, WeightQuantType};
 
-    /// S2 (flips admission): stays ignored until `declared(11)`, the registry row and the
-    /// dtype-gate entry land together. S1 is inert scaffolding and cannot make this green.
+    /// S2 (flips admission): Q3_K (type 11) in a Qwen3.5 UD layer selects the Q3_K GPU kernel,
+    /// while a non-Q3_K tensor in the same file keeps its own kernel.
     #[test]
-    #[ignore = "S2: flips admission; see #8599"]
     fn qwen38_27b_ud_q3k_tensors_dispatch_to_gpu_kernel() {
-        // Q3_K (type 11) must be admitted to a GPU kernel binding, not just declared.
+        // Hybrid header gate admits a Qwen3.5 UD layer carrying Q3_K alongside non-Q3_K weights.
         assert_eq!(
-            WeightQuantType::from_ggml_type(11),
+            crate::gguf::hybrid_gpu_quant_refusal(
+                "qwen35",
+                [
+                    ("blk.0.attn_qkv.weight", 11u32),
+                    ("blk.0.ffn_down.weight", 12u32),
+                ],
+            ),
+            None,
+            "Qwen3.5 UD layer with Q3_K (type 11) must not be refused to CPU"
+        );
+        // Q3_K (type 11) must be admitted to a GPU kernel binding, not just declared.
+        let q3k = WeightQuantType::from_ggml_type(11);
+        assert_eq!(
+            q3k,
             Some(WeightQuantType::Q3K),
             "Q3_K (ggml type 11) has no admitted GPU kernel binding"
         );
@@ -237,11 +247,16 @@ mod qwen38_q3k_dispatch_tests {
             !crate::gguf::gpu_unsupported_quant_qtype(11),
             "Q3_K (ggml type 11) is still refused by the GPU dtype gate"
         );
-        // A non-Q3_K tensor in the same UD file keeps its own binding.
         assert_eq!(
-            WeightQuantType::from_ggml_type(12),
-            Some(WeightQuantType::Q4K)
+            BoundWeight::bind(0x1000, 110, q3k.expect("Q3K"), 1, 256).kernel(),
+            GemvKernel::Q3K
         );
+        // A non-Q3_K tensor in the same UD file keeps its own binding (not Q3K).
+        let q4k = WeightQuantType::from_ggml_type(12);
+        assert_eq!(q4k, Some(WeightQuantType::Q4K));
+        let non_q3k_kernel = BoundWeight::bind(0x2000, 144, q4k.expect("Q4K"), 1, 256).kernel();
+        assert_eq!(non_q3k_kernel, GemvKernel::Q4K);
+        assert_ne!(non_q3k_kernel, GemvKernel::Q3K);
     }
 
     /// Q3_K and IQ3_S are both 110 bytes per 256 elements, so the size ladder alone cannot
@@ -355,6 +370,7 @@ impl WeightQuantType {
             22 => Some(Self::IQ2S),   // #3953: IQ2_S, 5/320 of Qwen3.5-0.8B-UD-IQ2_XXS
             18 => Some(Self::IQ3XXS), // #3963: IQ3_XXS, 24/320 of Qwen3.5-0.8B-UD-IQ2_XXS
             10 => Some(Self::Q2K),    // #3960: Q2_K, 3/320 of Qwen3.5-0.8B-UD-IQ2_XXS
+            11 => Some(Self::Q3K),    // #8599: Q3_K, Qwen3.5-27B UD
             7 => Some(Self::Q5_1),    // #3885: Q5_1, the remaining IQ4_XS blocker
             30 => Some(Self::BF16),   // #3908: BF16, measured BIT-EXACT (0 ULP)
             2 => Some(Self::Q4_0),
