@@ -1221,6 +1221,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aprender-pv-grade"
+version = "0.76.1"
+dependencies = [
+ "aprender-contracts",
+ "serde",
+ "serde_norway",
+ "sha2 0.10.9",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "aprender-qa-certify"
 version = "0.76.1"
 dependencies = [
