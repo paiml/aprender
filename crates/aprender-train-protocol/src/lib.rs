@@ -16,23 +16,37 @@ impl<T> CachePadded<T> {
 impl<T> Deref for CachePadded<T> { type Target = T; fn deref(&self) -> &T { &self.0 } }
 #[rustfmt::skip]
 impl<T> DerefMut for CachePadded<T> { fn deref_mut(&mut self) -> &mut T { &mut self.0 } }
-#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct MetricF32(pub f32);
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sha256Digest(pub [u8; 32]);
 #[rustfmt::skip]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct InlineStr<const CAP: usize> { len: u8, buf: [u8; CAP] }
 #[rustfmt::skip]
-impl<const CAP: usize> Default for InlineStr<CAP> { fn default() -> Self { Self { len: 0, buf: [0; CAP] } } }
+impl<const CAP: usize> Default for InlineStr<CAP> {
+    fn default() -> Self { let () = Self::VALID_CAP; Self { len: 0, buf: [0; CAP] } }
+}
 impl<const CAP: usize> InlineStr<CAP> {
+    const VALID_CAP: () = assert!(CAP <= u8::MAX as usize);
     pub fn from_trunc(s: &str) -> Self {
+        let () = Self::VALID_CAP;
         let mut out = Self::default();
-        let mut end = s.len().min(CAP.min(u8::MAX as usize));
+        if s.len() <= CAP {
+            out.buf[..s.len()].copy_from_slice(s.as_bytes());
+            out.len = u8::try_from(s.len()).unwrap_or(u8::MAX);
+            return out;
+        }
+        let lim = if CAP >= 3 { CAP - 3 } else { CAP };
+        let mut end = s.len().min(lim);
         while end > 0 && !s.is_char_boundary(end) {
             end -= 1;
         }
         out.buf[..end].copy_from_slice(&s.as_bytes()[..end]);
+        if CAP >= 3 {
+            out.buf[end..end + 3].copy_from_slice("…".as_bytes());
+            end += 3;
+        }
         out.len = u8::try_from(end).unwrap_or(u8::MAX);
         out
     }
@@ -66,30 +80,6 @@ pub enum TrainEventPayload {
 #[derive(Copy, Clone, Debug)]
 pub struct SequencedTrainEvent { pub seq_id: u64, pub timestamp_unix_ms: u64, pub payload: TrainEventPayload }
 const _: () = assert!(core::mem::size_of::<SequencedTrainEvent>() == 128);
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OverrideEntry(pub String, pub String);
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OverrideSet(pub Vec<OverrideEntry>);
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InputDigest(pub String, pub Sha256Digest);
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GitStamp(pub String, pub bool);
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecipeV1(pub String);
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TrainPlan(pub RecipeV1, pub OverrideSet);
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TrainingSnapshot(pub JobStatus, pub u64, pub MetricF32);
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReceiptV1(pub Sha256Digest, pub JobStatus);
-pub trait JobController {
-    type EventRx;
-    type SnapshotRx;
-    fn status(&self) -> JobStatus;
-    fn events(&self) -> Self::EventRx;
-    fn snapshots(&self) -> Self::SnapshotRx;
-    fn cancel(&self);
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,27 +95,27 @@ mod tests {
                 deps.insert(l.split(['=', '.']).next().unwrap().trim());
             }
         }
-        assert_eq!(
-            deps,
-            BTreeSet::from(["serde", "serde_json", "serde-saphyr"])
-        );
+        let want = BTreeSet::from(["serde", "serde_json", "serde-saphyr"]);
+        assert_eq!(deps, want);
         assert_eq!(deps.len(), 3);
     }
     #[test]
+    #[rustfmt::skip]
     fn f_proto_002_event_size_and_cache_padded_align() {
         assert_eq!(core::mem::size_of::<SequencedTrainEvent>(), 128);
-        let expect = if cfg!(any(
-            target_arch = "x86_64",
-            target_arch = "aarch64",
-            target_arch = "arm64ec",
-            target_arch = "powerpc64"
-        )) {
-            128
-        } else {
-            64
-        };
+        let expect = if cfg!(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm64ec", target_arch = "powerpc64")) { 128 } else { 64 };
         assert_eq!(core::mem::align_of::<CachePadded<u8>>(), expect);
         assert_eq!(RECIPE_SCHEMA, "apr-recipe-v1");
         assert!(!RECIPE_CONTRACT_VERSION.is_empty());
+    }
+    #[test]
+    fn inline_str_truncates_with_ellipsis_on_utf8_boundary() {
+        assert_eq!(InlineStr::<5>::from_trunc("hello").as_str(), "hello");
+        let over = InlineStr::<5>::from_trunc("hello world");
+        assert!(over.as_str() == "he…" && over.as_str().ends_with('…'));
+        assert_eq!(InlineStr::<5>::from_trunc("aééé").as_str(), "a…");
+        assert_eq!(InlineStr::<5>::from_trunc("🦀🦀").as_str(), "…");
+        assert_eq!(InlineStr::<2>::from_trunc("hello").as_str(), "he");
+        assert_eq!(InlineStr::<2>::from_trunc("🦀").as_str(), "");
     }
 }

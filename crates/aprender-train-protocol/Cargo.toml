@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+description = "Typed training protocol, cache-padded event payloads, and recipe contract schema constants"
 publish = false
 [lib]
 name = "aprender_train_protocol"
