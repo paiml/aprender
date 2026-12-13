@@ -79,6 +79,7 @@ fn falsify_cuda_eval_adapter_sync_001() {
         gradient_clip_norm: None,
         quantize_nf4: true,
         lora_target_modules: LoraModule::default_targets(),
+        lora_dropout: 0.0,
     };
     let mut p = InstructPipeline::from_apr(&model_path, &model_config, instruct_config)
         .expect("pipeline from_apr");
@@ -192,6 +193,7 @@ fn falsify_cuda_eval_gpu_forward_001() {
         gradient_clip_norm: None,
         quantize_nf4: true,
         lora_target_modules: LoraModule::default_targets(),
+        lora_dropout: 0.0,
     };
     let mut p = InstructPipeline::from_apr(&model_path, &model_config, instruct_config)
         .expect("pipeline from_apr");
@@ -275,6 +277,7 @@ fn diag_cpu_eval_loss_bisect() {
         gradient_clip_norm: None,
         quantize_nf4: true,
         lora_target_modules: LoraModule::default_targets(),
+        lora_dropout: 0.0,
     };
     let mut p =
         InstructPipeline::from_apr(&model_path, &model_config, instruct_config).expect("pipeline");

@@ -80,6 +80,7 @@ fn test_run_no_model() {
         false,
         0,
         None,
+        None,
     );
     assert!(result.is_err());
 }
@@ -118,6 +119,7 @@ fn test_run_plan_with_model_size() {
         false,
         0,
         None,
+        None,
     );
     assert!(result.is_ok());
 }
@@ -155,6 +157,7 @@ fn test_run_plan_json() {
         true,
         false,
         0,
+        None,
         None,
     );
     assert!(result.is_ok());
@@ -195,6 +198,7 @@ fn test_run_with_model_file() {
         false,
         false,
         0,
+        None,
         None,
     );
     assert!(result.is_ok());
@@ -326,6 +330,7 @@ fn test_run_training_creates_adapter() {
         true,
         false,
         0,
+        None,
         None,
     );
     // Training fails with a minimal model (missing norm weights, etc.)
@@ -1319,6 +1324,7 @@ fn run_with_missing_model_file_errors() {
         false,         // experimental_mps
         0,             // gpu_share
         None,          // lora_alpha
+        None,          // lora_dropout
     );
     assert!(result.is_err());
 }

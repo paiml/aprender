@@ -90,6 +90,7 @@ fn test_cov3_instruct_config_custom_all_fields() {
         gradient_clip_norm: None,
         quantize_nf4: true,
         lora_target_modules: LoraModule::default_targets(),
+        lora_dropout: 0.0,
     };
     assert_eq!(config.lora_rank, 64);
     assert!((config.lora_alpha - 128.0).abs() < f32::EPSILON);

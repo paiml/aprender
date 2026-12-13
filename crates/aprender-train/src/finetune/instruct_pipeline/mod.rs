@@ -84,6 +84,8 @@ pub struct InstructConfig {
     /// Projections that receive a LoRA adapter in each layer (default: q and v).
     /// `LoraModule::parse_list(&["all-linear"])` selects all seven.
     pub lora_target_modules: Vec<LoraModule>,
+    /// LoRA dropout probability applied to input `x` before down-projection `A` (`[0.0, 1.0)`).
+    pub lora_dropout: f32,
 }
 
 impl Default for InstructConfig {
@@ -97,6 +99,7 @@ impl Default for InstructConfig {
             gradient_clip_norm: Some(1.0),
             quantize_nf4: false,
             lora_target_modules: LoraModule::default_targets(),
+            lora_dropout: 0.0,
         }
     }
 }

@@ -116,6 +116,13 @@ impl InstructPipeline {
             self.model.config(),
             self.config.lora_rank,
         )?;
+        if self.config.lora_dropout > 0.0 && self.is_cuda() {
+            return Err(crate::Error::ConfigError("no --lora-dropout on CUDA QLoRA".into()));
+        }
+        #[cfg(feature = "gpu")]
+        if self.config.lora_dropout > 0.0 && self.wgpu_training.is_some() {
+            return Err(crate::Error::ConfigError("no --lora-dropout on WGPU".into()));
+        }
         Ok(self.train_step_unchecked(prompt_ids, response_ids))
     }
 
@@ -161,8 +168,9 @@ impl InstructPipeline {
 
         // ── CPU path ──────────────────────────────────────────────────
 
-        // 1. Zero gradients
+        // 1. Zero gradients and enable training mode for dropout
         for lora in &mut self.lora_layers {
+            lora.train();
             for param in lora.trainable_params() {
                 param.zero_grad();
             }
@@ -584,6 +592,9 @@ impl InstructPipeline {
     ) -> InstructBatchResult {
         // FALSIFY-CUDA-EVAL-ADAPTER-SYNC-001: pull GPU-trained adapters to CPU.
         self.sync_lora_to_cpu();
+        for lora in &mut self.lora_layers {
+            lora.eval();
+        }
 
         let mut total_loss = 0.0f32;
         let mut total_response_tokens = 0usize;

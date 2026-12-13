@@ -2773,3 +2773,79 @@ fn asset_table_resolves_mesh_and_material_digests() {
     assert!(arena.asset_table.is_empty());
     assert_eq!(arena.asset_table.capacity(), cap);
 }
+
+/// FALSIFY-SCENE-IR-V2-004: coordinates are camera-relative f32 (f64 subtract before f32 cast)
+/// and any coordinate with magnitude above 65536 is refused by `validate`.
+#[test]
+fn camera_relative_geometry_and_bound() {
+    use crate::{camera_relative_point, MAX_CAMERA_RELATIVE_COORD};
+
+    let (eye_w, inst_x) = ([16_777_216.0_f64, 0.0, 0.0], 16_777_217.0_f64);
+    assert_eq!((inst_x as f32) - (eye_w[0] as f32), 0.0_f32);
+    let cam_rel = CameraRig::from_world(eye_w, [eye_w[0], 0.0, -5.0], CameraRig::default());
+    assert_eq!((cam_rel.eye, cam_rel.target), ([0.0; 3], [0.0, 0.0, -5.0]));
+    let pt = camera_relative_point([inst_x, 0.0, 0.0], eye_w);
+    assert_eq!(pt, [1.0, 0.0, 0.0]);
+
+    let mut world_xform = [0.0_f64; 16];
+    for i in [0, 5, 10, 15] {
+        world_xform[i] = 1.0;
+    }
+    world_xform[12] = inst_x;
+
+    let mut scene = DemoScene::new();
+    scene.reset(7);
+    let theme = ResolvedTheme::sovereign_default(1920, 1080).expect("theme");
+    let z = &theme.safe_zones;
+    let mut arena = ScenePacketArena::new();
+    let good = scene.extract_scene(&theme, &mut arena);
+
+    let rel_i = [good.instances_3d[0].from_world_transform(world_xform, eye_w)];
+    let rel_l = [good.lights[0].from_world_position([inst_x, 2.0, 0.0], eye_w)];
+    assert_eq!(rel_i[0].transform[12], 1.0_f32);
+    assert_eq!(rel_l[0].position, [1.0, 2.0, 0.0]);
+    let pkt = ScenePacketRef {
+        camera: cam_rel,
+        instances_3d: &rel_i,
+        lights: &rel_l,
+        ..good
+    };
+    assert_eq!(pkt.validate(z), Ok(()));
+
+    let bound = MAX_CAMERA_RELATIVE_COORD;
+    let mut cam = CameraRig::default();
+    (cam.eye[0], cam.target[0]) = (bound, -bound);
+    let mut inst = [good.instances_3d[0]];
+    inst[0].transform[12] = -bound;
+    let mut light = [good.lights[0]];
+    light[0].position[1] = bound;
+    let ok_pkt = ScenePacketRef {
+        camera: cam,
+        instances_3d: &inst,
+        lights: &light,
+        ..good
+    };
+    assert_eq!(ok_pkt.validate(z), Ok(()));
+
+    let rule = "camera-relative coordinate exceeds 65536";
+    for bad in [65_537.0_f32, -65_537.0_f32] {
+        inst[0].transform[12] = bad;
+        light[0].position[1] = bad;
+        let pi = ScenePacketRef {
+            instances_3d: &inst,
+            ..good
+        };
+        let pl = ScenePacketRef {
+            lights: &light,
+            ..good
+        };
+        assert_eq!(pi.validate(z), invalid(PacketItem::Instance3d, 0, rule));
+        assert_eq!(pl.validate(z), invalid(PacketItem::Light, 0, rule));
+        for idx in 0..3 {
+            let mut c = CameraRig::default();
+            *[&mut c.eye[0], &mut c.target[0], &mut c.up[1]][idx] = bad;
+            let pc = ScenePacketRef { camera: c, ..good };
+            assert_eq!(pc.validate(z), invalid(PacketItem::Camera, 0, rule));
+        }
+    }
+}

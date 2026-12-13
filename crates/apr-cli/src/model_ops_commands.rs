@@ -1,14 +1,14 @@
-
 /// The flags `apr finetune --recipe` refuses, because the recipe carries their value
 /// (CRUX-001). clap ignores defaults here: only a flag the user typed conflicts.
 /// Two values the recipe may carry are NOT here: `--model-size` and `--output` are accepted
 /// and win over `model_size` and `output.dir` (finetune.rs `recipe_overrides` records it).
 #[cfg(feature = "training")]
-pub(crate) const FINETUNE_RECIPE_CARRIES: [&str; 20] = [
+pub(crate) const FINETUNE_RECIPE_CARRIES: [&str; 21] = [
     "file",
     "method",
     "rank",
     "lora_alpha",
+    "lora_dropout",
     "data",
     "adapter",
     "merge",
@@ -44,6 +44,9 @@ pub enum ModelOpsCommands {
         /// LoRA alpha (scaling numerator). Must be positive. Default: the planner's alpha (2 x rank).
         #[arg(long, value_name = "ALPHA")]
         lora_alpha: Option<f32>,
+        /// LoRA dropout probability in [0.0, 1.0) (default: 0.0)
+        #[arg(long, value_name = "DROPOUT")]
+        lora_dropout: Option<f32>,
         /// Available VRAM in GB
         #[arg(long, default_value = "16.0")]
         vram: f64,

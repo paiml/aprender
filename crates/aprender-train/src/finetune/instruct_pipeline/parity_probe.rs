@@ -68,6 +68,7 @@ fn parity_probe_layer_bisect() {
         gradient_clip_norm: Some(1.0),
         quantize_nf4: true,
         lora_target_modules: LoraModule::default_targets(),
+        lora_dropout: 0.0,
     };
     let mut p = InstructPipeline::from_apr(&model_path, &model_config, instruct_config)
         .expect("pipeline from_apr");
@@ -215,6 +216,7 @@ fn falsify_cuda_nf4_train_loss_parity_001() {
         gradient_clip_norm: Some(1.0),
         quantize_nf4: true,
         lora_target_modules: LoraModule::default_targets(),
+        lora_dropout: 0.0,
     };
 
     let mut p = InstructPipeline::from_apr(&model_path, &model_config, instruct_config)
