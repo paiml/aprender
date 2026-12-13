@@ -19,7 +19,8 @@ const EV_SHA_MISMATCH: &str = include_str!("../fixtures/evidence_sha_mismatch.nt
 fn valid_grading_contract_and_pass_fail_evidence_validate() {
     let c = check_grading_contract_against_behaviour(GC, BC).expect("valid grading contract");
     assert_eq!(c.clauses.len(), 3);
-    let gc_shape = parse_shapes_str("grading-contract", GRADING_CONTRACT_SHAPE_YAML).unwrap();
+    let gc_shape = parse_shapes_str("grading-contract", GRADING_CONTRACT_SHAPE_YAML)
+        .expect("grading shape parses");
     assert!(validate(&contract_graph(&c), &gc_shape).conforms());
 
     let sha = contract_sha256(GC);
@@ -76,9 +77,14 @@ fn tier_visibility_and_lab_id_rules_enforced() {
 #[test]
 fn p1_empty_evidence_and_p2_sha_mismatch_fail_closed() {
     let sha = contract_sha256(GC);
-    let eg_shape = parse_shapes_str("evidence-graph", EVIDENCE_GRAPH_SHAPE_YAML).unwrap();
+    let eg_shape = parse_shapes_str("evidence-graph", EVIDENCE_GRAPH_SHAPE_YAML)
+        .expect("evidence shape parses");
     assert_eq!(
-        validate(&ntriples::parse(EV_EMPTY).unwrap(), &eg_shape).focus_nodes_n,
+        validate(
+            &ntriples::parse(EV_EMPTY).expect("empty evidence parses"),
+            &eg_shape
+        )
+        .focus_nodes_n,
         0
     );
 
