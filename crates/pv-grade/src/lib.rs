@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use provable_contracts::ontology::ntriples;
-use provable_contracts::ontology::rdf::{Graph, Term, RDF_TYPE, XSD_BOOLEAN, XSD_STRING};
-use provable_contracts::ontology::shapes::{parse_shapes_str, validate};
+use provable_contracts::ontology::rdf::{iri_path, Graph, Term, RDF_TYPE, XSD_BOOLEAN, XSD_STRING};
+use provable_contracts::ontology::shapes::{instances_closed, parse_shapes_str, validate};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -52,15 +52,20 @@ fn default_pass_mark() -> f64 {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BehaviourClause {
     pub id: String,
+    #[serde(default)]
+    pub description: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BehaviourContract {
     pub lab_id: String,
     pub clauses: Vec<BehaviourClause>,
 }
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GradingClause {
     pub id: String,
     pub behaviour_clause_id: String,
@@ -73,6 +78,7 @@ pub struct GradingClause {
     pub kind: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GradingContract {
     pub lab_id: String,
     pub tier: String,
@@ -105,13 +111,13 @@ fn iri(local: &str) -> String {
 
 fn contract_graph(c: &GradingContract) -> Graph {
     let mut g = Graph::new();
-    let s = format!("{GRADE_NS}contract/{}", c.lab_id);
+    let s = iri_path("grade/contract", &[&c.lab_id]);
     g.insert(&s, RDF_TYPE, Term::iri(iri("GradingContract")));
     g.insert(&s, iri("labId"), Term::string(&c.lab_id));
     g.insert(&s, iri("tier"), Term::string(&c.tier));
     g.insert(&s, iri("passMark"), Term::double(c.pass_mark));
     for cl in &c.clauses {
-        let ci = format!("{GRADE_NS}clause/{}/{}", c.lab_id, cl.id);
+        let ci = iri_path("grade/clause", &[&c.lab_id, &cl.id]);
         g.insert(&s, iri("clause"), Term::iri(&ci));
         g.insert(&ci, iri("clauseId"), Term::string(&cl.id));
         g.insert(
@@ -145,9 +151,49 @@ fn validate_shape(g: &Graph, stem: &str, yaml: &str) -> Result<(), GradeError> {
     Ok(())
 }
 
+fn validate_grading_clauses(clauses: &[GradingClause]) -> Result<(), GradeError> {
+    let mut seen_ids = BTreeSet::new();
+    let mut seen_beh_ids = BTreeSet::new();
+    let mut total = 0_u64;
+    for cl in clauses {
+        if cl.id.trim().is_empty()
+            || cl.behaviour_clause_id.trim().is_empty()
+            || cl.message.trim().is_empty()
+        {
+            return Err(GradeError::Malformed(
+                "grading clause id, behaviour_clause_id, and message must not be empty".into(),
+            ));
+        }
+        if !seen_ids.insert(cl.id.as_str()) {
+            return Err(GradeError::Malformed(format!(
+                "duplicate grading clause id `{}`",
+                cl.id
+            )));
+        }
+        if !seen_beh_ids.insert(cl.behaviour_clause_id.as_str()) {
+            return Err(GradeError::Malformed(format!(
+                "duplicate behaviour_clause_id `{}`",
+                cl.behaviour_clause_id
+            )));
+        }
+        total = total
+            .checked_add(cl.points)
+            .ok_or_else(|| GradeError::Malformed("total points overflow".into()))?;
+    }
+    if total == 0 {
+        return Err(GradeError::Malformed(
+            "grading contract defines zero total points".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn parse_grading(yaml: &str) -> Result<GradingContract, GradeError> {
     let c: GradingContract =
         serde_yaml::from_str(yaml).map_err(|e| GradeError::Malformed(e.to_string()))?;
+    if c.lab_id.trim().is_empty() {
+        return Err(GradeError::Malformed("lab_id must not be empty".into()));
+    }
     if !c.pass_mark.is_finite() || c.pass_mark <= 0.0 || c.pass_mark > 1.0 {
         return Err(GradeError::Malformed(format!(
             "pass_mark must be finite in (0.0, 1.0], got {}",
@@ -164,6 +210,7 @@ fn parse_grading(yaml: &str) -> Result<GradingContract, GradeError> {
             bad.kind.clone().unwrap_or_default(),
         ));
     }
+    validate_grading_clauses(&c.clauses)?;
     validate_shape(
         &contract_graph(&c),
         "grading-contract",
@@ -172,18 +219,65 @@ fn parse_grading(yaml: &str) -> Result<GradingContract, GradeError> {
     Ok(c)
 }
 
-fn known_clauses(
+fn check_yaml_lab_id(val: &serde_yaml::Value, expected_lab_id: &str) -> Result<(), GradeError> {
+    let got = val
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            GradeError::Malformed("behaviour contract lab_id must be a non-empty string".into())
+        })?;
+    if got != expected_lab_id {
+        return Err(GradeError::ShapeViolation(format!(
+            "lab_id mismatch: {expected_lab_id} != {got}"
+        )));
+    }
+    Ok(())
+}
+
+fn behaviour_contract_clauses(
     behaviour_yaml: &str,
     expected_lab_id: &str,
 ) -> Result<BTreeSet<String>, GradeError> {
-    if let Ok(b) = serde_yaml::from_str::<BehaviourContract>(behaviour_yaml) {
-        if expected_lab_id != b.lab_id {
-            return Err(GradeError::ShapeViolation(format!(
-                "lab_id mismatch: {expected_lab_id} != {}",
-                b.lab_id
-            )));
+    let b: BehaviourContract =
+        serde_yaml::from_str(behaviour_yaml).map_err(|e| GradeError::Malformed(e.to_string()))?;
+    if b.lab_id.trim().is_empty() {
+        return Err(GradeError::Malformed(
+            "behaviour contract lab_id must not be empty".into(),
+        ));
+    }
+    if expected_lab_id != b.lab_id {
+        return Err(GradeError::ShapeViolation(format!(
+            "lab_id mismatch: {expected_lab_id} != {}",
+            b.lab_id
+        )));
+    }
+    if b.clauses.is_empty() {
+        return Err(GradeError::Malformed(
+            "behaviour contract defines no clauses".into(),
+        ));
+    }
+    let mut known = BTreeSet::new();
+    for cl in b.clauses {
+        if cl.id.trim().is_empty() {
+            return Err(GradeError::Malformed(
+                "behaviour clause id must not be empty".into(),
+            ));
         }
-        return Ok(b.clauses.into_iter().map(|c| c.id).collect());
+        known.insert(cl.id);
+    }
+    Ok(known)
+}
+
+fn kernel_contract_clauses(
+    doc: &serde_yaml::Value,
+    behaviour_yaml: &str,
+    expected_lab_id: &str,
+) -> Result<BTreeSet<String>, GradeError> {
+    if let Some(v) = doc.get("lab_id") {
+        check_yaml_lab_id(v, expected_lab_id)?;
+    }
+    if let Some(v) = doc.get("metadata").and_then(|m| m.get("lab_id")) {
+        check_yaml_lab_id(v, expected_lab_id)?;
     }
     let c = provable_contracts::schema::parse_contract_str(behaviour_yaml)
         .map_err(|e| GradeError::Malformed(e.to_string()))?;
@@ -204,6 +298,19 @@ fn known_clauses(
         ));
     }
     Ok(known)
+}
+
+fn known_clauses(
+    behaviour_yaml: &str,
+    expected_lab_id: &str,
+) -> Result<BTreeSet<String>, GradeError> {
+    let doc: serde_yaml::Value =
+        serde_yaml::from_str(behaviour_yaml).map_err(|e| GradeError::Malformed(e.to_string()))?;
+    if doc.get("metadata").is_none() {
+        behaviour_contract_clauses(behaviour_yaml, expected_lab_id)
+    } else {
+        kernel_contract_clauses(&doc, behaviour_yaml, expected_lab_id)
+    }
 }
 
 pub fn check_grading_contract_against_behaviour(
@@ -231,17 +338,21 @@ fn single_lit<'a>(
     p: &str,
     dt: &str,
 ) -> Result<Option<&'a str>, GradeError> {
-    let mut vals = g
-        .objects_of(s, p)
-        .into_iter()
-        .filter_map(|t| t.as_literal().filter(|(_, d)| *d == dt).map(|(v, _)| v));
-    let first = vals.next();
-    if vals.next().is_some() {
+    let objs = g.objects_of(s, p);
+    if objs.len() > 1 {
         return Err(GradeError::Malformed(format!(
             "duplicate `{p}` literal on {s:?}"
         )));
     }
-    Ok(first)
+    match objs.first().copied() {
+        None => Ok(None),
+        Some(t) => match t.as_literal() {
+            Some((v, d)) if d == dt => Ok(Some(v)),
+            _ => Err(GradeError::Malformed(format!(
+                "invalid `{p}` literal on {s:?}: expected datatype {dt}"
+            ))),
+        },
+    }
 }
 
 impl GradeVerdict {
@@ -476,6 +587,30 @@ pub fn render(
     )
 }
 
+fn evidence_focus_node(g: &Graph) -> Result<Term, GradeError> {
+    let nodes = instances_closed(g, &iri("EvidenceGraph"));
+    match nodes.as_slice() {
+        [] => Err(GradeError::EmptyEvidence),
+        [focus] => Ok(focus.clone()),
+        many => Err(GradeError::ShapeViolation(format!(
+            "expected exactly 1 EvidenceGraph node, found {}",
+            many.len()
+        ))),
+    }
+}
+
+fn require_limits_applied(g: &Graph, focus: &Term) -> Result<(), GradeError> {
+    match single_lit(g, focus, &iri("limitsApplied"), XSD_BOOLEAN)? {
+        Some("true") => Ok(()),
+        Some("false") => Err(GradeError::ShapeViolation(
+            "limitsApplied must be true".into(),
+        )),
+        other => Err(GradeError::Malformed(format!(
+            "invalid grade:limitsApplied literal: {other:?}"
+        ))),
+    }
+}
+
 pub fn judge_evidence_with_options(
     evidence_nt: &str,
     grading_yaml: &str,
@@ -488,19 +623,10 @@ pub fn judge_evidence_with_options(
         return Err(GradeError::EmptyEvidence);
     }
     validate_shape(&g, "evidence-graph", EVIDENCE_GRAPH_SHAPE_YAML)?;
-    let nodes = g.instances_of(&iri("EvidenceGraph"));
-    if nodes.is_empty() {
-        return Err(GradeError::EmptyEvidence);
-    }
-    if nodes.len() > 1 {
-        return Err(GradeError::ShapeViolation(format!(
-            "expected exactly 1 EvidenceGraph node, found {}",
-            nodes.len()
-        )));
-    }
-    let focus = &nodes[0];
+    let focus = evidence_focus_node(&g)?;
+    require_limits_applied(&g, &focus)?;
     let sval = |p: &str| -> Result<&str, GradeError> {
-        single_lit(&g, focus, &iri(p), XSD_STRING)?
+        single_lit(&g, &focus, &iri(p), XSD_STRING)?
             .ok_or_else(|| GradeError::Malformed(format!("missing `{p}` literal")))
     };
     let (exp_sha, got_sha) = (contract_sha256(grading_yaml), sval("contractSha")?);
@@ -514,7 +640,7 @@ pub fn judge_evidence_with_options(
             c.lab_id
         )));
     }
-    let verdict = score_evidence(&g, focus, &c)?;
+    let verdict = score_evidence(&g, &focus, &c)?;
     Ok((c, verdict))
 }
 
@@ -899,5 +1025,143 @@ type_invariants:
         assert!(matches!(e1, GradeError::Malformed(_)), "got {e1:?}");
         let e2 = ev("not valid ntriples <unclosed").expect_err("bad nt");
         assert!(matches!(e2, GradeError::Malformed(_)), "got {e2:?}");
+    }
+
+    #[test]
+    fn limits_applied_false_fails_shape_violation() {
+        let nt = fx!("evidence_pass.nt").replace(
+            "<https://ont.paiml.dev/v1alpha1/grade/limitsApplied> \"true\"",
+            "<https://ont.paiml.dev/v1alpha1/grade/limitsApplied> \"false\"",
+        );
+        let e = ev(&nt).expect_err("limitsApplied false must fail closed");
+        assert!(
+            matches!(e, GradeError::ShapeViolation(_)),
+            "expected ShapeViolation, got {e:?}"
+        );
+    }
+
+    #[test]
+    fn duplicate_clause_ids_and_zero_total_fail_in_parse_grading() {
+        let dup_identical = "lab_id: lab-01\ntier: graded\npass_mark: 0.8\nclauses:\n\
+            - {id: g1, behaviour_clause_id: c1, points: 50, required: true, visibility: public, message: m}\n\
+            - {id: g1, behaviour_clause_id: c1, points: 50, required: true, visibility: public, message: m}\n";
+        assert!(
+            gc(dup_identical).is_err(),
+            "identical duplicate clause must be rejected"
+        );
+        let dup_beh = "lab_id: lab-01\ntier: graded\npass_mark: 0.8\nclauses:\n\
+            - {id: g1, behaviour_clause_id: c1, points: 50, required: true, visibility: public, message: m}\n\
+            - {id: g2, behaviour_clause_id: c1, points: 50, required: true, visibility: public, message: m}\n";
+        assert!(
+            gc(dup_beh).is_err(),
+            "duplicate behaviour_clause_id across distinct grading clauses must be rejected"
+        );
+        let zero_total = "lab_id: lab-01\ntier: graded\npass_mark: 0.8\nclauses:\n\
+            - {id: g1, behaviour_clause_id: c1, points: 0, required: true, visibility: public, message: m}\n";
+        assert!(
+            matches!(gc(zero_total), Err(GradeError::Malformed(_))),
+            "zero total points must be rejected in check_grading_contract_against_behaviour"
+        );
+    }
+
+    #[test]
+    fn subclass_evidence_graph_is_judged_and_multiple_subclass_nodes_rejected() {
+        let sub_nt = format!(
+            "{}<https://ont.paiml.dev/v1alpha1/grade/CustomEvidence> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <https://ont.paiml.dev/v1alpha1/grade/EvidenceGraph> .\n",
+            fx!("evidence_pass.nt").replace(
+                "<https://ont.paiml.dev/v1alpha1/grade/EvidenceGraph>",
+                "<https://ont.paiml.dev/v1alpha1/grade/CustomEvidence>",
+            )
+        );
+        let v = ev(&sub_nt).expect("subclass EvidenceGraph must be judged");
+        assert!(v.passed && v.earned_points == 100);
+
+        let two_nt = format!(
+            "{}{}",
+            fx!("evidence_pass.nt"),
+            sub_nt
+                .replace("/ev/pass>", "/ev/pass_sub>")
+                .replace("/fact/pass/", "/fact/pass_sub/")
+        );
+        let e = ev(&two_nt).expect_err("direct + subclass EvidenceGraph must fail");
+        assert!(matches!(e, GradeError::ShapeViolation(_)), "got {e:?}");
+    }
+
+    #[test]
+    fn unknown_fields_whitespace_ids_empty_behaviour_and_iri_encoding() {
+        let unk_gc = format!("{GC}unknown_top: true\n");
+        assert!(matches!(gc(&unk_gc), Err(GradeError::Malformed(_))));
+        let unk_gcl = "lab_id: lab-01\ntier: graded\npass_mark: 0.8\nclauses:\n\
+            - {id: g1, behaviour_clause_id: c1, points: 100, required: true, visibility: public, message: m, extra: 1}\n";
+        assert!(matches!(gc(unk_gcl), Err(GradeError::Malformed(_))));
+        let unk_bc = format!("{BC}unknown_top: true\n");
+        assert!(matches!(
+            check_grading_contract_against_behaviour(GC, &unk_bc),
+            Err(GradeError::Malformed(_))
+        ));
+        let unk_bcl = "lab_id: lab-01\nclauses:\n  - {id: c1, extra: 1}\n";
+        assert!(matches!(
+            check_grading_contract_against_behaviour(GC, unk_bcl),
+            Err(GradeError::Malformed(_))
+        ));
+
+        let ws_gc = "lab_id: \"   \"\ntier: graded\npass_mark: 0.8\nclauses:\n\
+            - {id: g1, behaviour_clause_id: c1, points: 100, required: true, visibility: public, message: m}\n";
+        assert!(matches!(gc(ws_gc), Err(GradeError::Malformed(_))));
+        let ws_cl = "lab_id: lab-01\ntier: graded\npass_mark: 0.8\nclauses:\n\
+            - {id: \"  \", behaviour_clause_id: c1, points: 100, required: true, visibility: public, message: m}\n";
+        assert!(matches!(gc(ws_cl), Err(GradeError::Malformed(_))));
+
+        let empty_bc = "lab_id: lab-01\nclauses: []\n";
+        assert!(matches!(
+            check_grading_contract_against_behaviour(GC, empty_bc),
+            Err(GradeError::Malformed(_))
+        ));
+        let ws_bc = "lab_id: lab-01\nclauses:\n  - {id: \"  \"}\n";
+        assert!(matches!(
+            check_grading_contract_against_behaviour(GC, ws_bc),
+            Err(GradeError::Malformed(_))
+        ));
+
+        let tricky_gc = "lab_id: \"lab 01/a\"\ntier: graded\npass_mark: 0.8\nclauses:\n\
+            - {id: \"g 1/b\", behaviour_clause_id: c1, points: 100, required: true, visibility: public, message: m}\n";
+        let tricky_bc = "lab_id: \"lab 01/a\"\nclauses:\n  - {id: c1}\n";
+        let parsed = check_grading_contract_against_behaviour(tricky_gc, tricky_bc)
+            .expect("percent-encoded IRIs must validate cleanly");
+        let nt = contract_graph(&parsed).to_ntriples();
+        assert!(nt.contains("lab%2001%2Fa"), "{nt}");
+        assert!(nt.contains("g%201%2Fb"), "{nt}");
+        assert!(ntriples::parse(&nt).is_ok());
+    }
+
+    #[test]
+    fn single_lit_rejects_mixed_datatype_multi_valued_and_kernel_lab_mismatch() {
+        let mixed = format!(
+            "{}<https://ont.paiml.dev/v1alpha1/grade/fact/pass/1> <https://ont.paiml.dev/v1alpha1/grade/passed> \"false\" .\n",
+            fx!("evidence_pass.nt")
+        );
+        let g = ntriples::parse(&mixed).expect("nt");
+        let focus = &g.instances_of(&iri("EvidenceGraph"))[0];
+        assert!(
+            matches!(collect_facts(&g, focus), Err(GradeError::Malformed(_))),
+            "multi-valued passed with different datatype must fail closed"
+        );
+        assert!(ev(&mixed).is_err());
+
+        const KERNEL_WITH_LAB: &str = r#"
+metadata:
+  version: 1.0.0
+  created: '2026-02-18'
+  author: PAIML Engineering
+  description: Softmax kernel contract
+lab_id: other-lab
+requires:
+  - {id: PRE-1, statement: non-empty finite input, formal_status: prose}
+"#;
+        let g_yaml = "lab_id: softmax-lab\ntier: graded_container\npass_mark: 0.8\nclauses:\n\
+            - {id: g1, behaviour_clause_id: PRE-1, points: 100, required: true, visibility: public, message: m}\n";
+        let e = check_grading_contract_against_behaviour(g_yaml, KERNEL_WITH_LAB)
+            .expect_err("mismatched lab_id on kernel contract must fail");
+        assert!(matches!(e, GradeError::ShapeViolation(_)), "got {e:?}");
     }
 }
