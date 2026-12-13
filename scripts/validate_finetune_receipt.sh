@@ -7,7 +7,7 @@ SHAPES="${FINETUNE_RECEIPT_SHAPES:-"$SCRIPT_DIR/finetune-receipt-shapes.yaml"}"
 NS="https://ont.paiml.dev/v1alpha1/finetune#"
 SCRATCH=(); trap 'rm -rf -- "${SCRATCH[@]}"' EXIT
 
-usage() { printf 'usage: %s <receipt.json> | --self-test\n' "$0"; }
+usage() { printf 'usage: %s <receipt.json> | --verify-shapes\n' "$0"; }
 
 resolve_pv() {
     if [ -n "${PV:-}" ] && [ -x "${PV:-}" ]; then return 0; fi
@@ -38,9 +38,9 @@ json_to_nt() {
             elif $t == "boolean" then
                 if ($v | type) == "boolean" then "<\($s)> <\($ns)\($p)> \"\($v | tostring | esc)\"^^<http://www.w3.org/2001/XMLSchema#boolean> ." else bad($p) end
             elif $t == "integer" then
-                if ($v | type) == "number" and ($v == ($v | floor)) then "<\($s)> <\($ns)\($p)> \"\($v | tostring | esc)\"^^<http://www.w3.org/2001/XMLSchema#integer> ." else bad($p) end
+                if ($v | type) == "number" and ($v | isnan | not) and ($v | isinfinite | not) and ($v == ($v | floor)) then "<\($s)> <\($ns)\($p)> \"\($v | tostring | esc)\"^^<http://www.w3.org/2001/XMLSchema#integer> ." else bad($p) end
             elif $t == "double" then
-                if ($v | type) == "number" then "<\($s)> <\($ns)\($p)> \"\($v | tostring | esc)\"^^<http://www.w3.org/2001/XMLSchema#double> ." else bad($p) end
+                if ($v | type) == "number" and ($v | isnan | not) and ($v | isinfinite | not) then "<\($s)> <\($ns)\($p)> \"\($v | tostring | esc)\"^^<http://www.w3.org/2001/XMLSchema#double> ." else bad($p) end
             else bad($p) end;
         def targets($v):
             if $v == null then empty
@@ -77,9 +77,13 @@ assert_nonempty_graph() {
 }
 
 plant_fault_final_eval_loss() {
-    sed 's|<https://ont\.paiml\.dev/v1alpha1/finetune#finalEvalLoss> "[^"]*"|<https://ont.paiml.dev/v1alpha1/finetune#finalEvalLoss> "-1.0"|g' "$1" > "$2"
+    if grep -q "<${NS}finalEvalLoss>" "$1"; then
+        sed 's|<https://ont\.paiml\.dev/v1alpha1/finetune#finalEvalLoss> "[^"]*"|<https://ont\.paiml\.dev/v1alpha1/finetune#finalEvalLoss> "-1.0"|g' "$1" > "$2"
+    else
+        sed 's|<https://ont\.paiml\.dev/v1alpha1/finetune#rank> "[^"]*"|<https://ont\.paiml\.dev/v1alpha1/finetune#rank> "0"|g' "$1" > "$2"
+    fi
     if cmp -s "$1" "$2"; then
-        printf 'error: planted-fault pattern did not mutate %sfinalEvalLoss\n' "$NS" >&2
+        printf 'error: planted-fault pattern did not mutate receipt\n' >&2
         return 1
     fi
 }
@@ -94,7 +98,7 @@ run_expect_rc() {
 }
 
 validate_receipt() {
-    local receipt_json=$1 d nt_file fault_nt
+    local receipt_json=$1 d nt_file fault_nt rc=0
     if [ ! -r "$receipt_json" ]; then printf 'error: cannot read receipt: %s\n' "$receipt_json" >&2; return 2; fi
     if [ ! -r "$SHAPES" ]; then printf 'error: shapes file missing: %s\n' "$SHAPES" >&2; return 2; fi
     resolve_pv || return 2
@@ -103,13 +107,14 @@ validate_receipt() {
     nt_file="$d/receipt.nt"; fault_nt="$d/receipt-fault.nt"
     json_to_nt "$receipt_json" "$nt_file" || return 2
     assert_nonempty_graph "$nt_file" || return 1
-    "$PV" shape-validate "$nt_file" --shapes "$SHAPES" || return 1
+    "$PV" shape-validate "$nt_file" --shapes "$SHAPES" || rc=$?
+    if [ "$rc" -ne 0 ]; then return "$rc"; fi
     plant_fault_final_eval_loss "$nt_file" "$fault_nt" || return 1
     run_expect_rc 1 "$fault_nt" || return 1
 }
 
-self_test() {
-    local d empty_nt valid_json valid_nt fault_nt rc expr
+verify_shapes() {
+    local d empty_nt valid_json valid_nt fault_nt rc expr tok
     if [ ! -r "$SHAPES" ]; then printf 'FAIL: shapes file missing: %s\n' "$SHAPES" >&2; return 1; fi
     resolve_pv || return 2
     d=$(mktemp -d) || return 2
@@ -122,23 +127,32 @@ self_test() {
 {"schema":"apr-finetune-receipt-v1","recipe_name":"edge-lora","recipe_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","apr":{"version":"0.76.1","commit":"94ebda867"},"hyperparameters":{"method":"lora","seed":42,"rank":8,"epochs":1,"learning_rate":0.0002,"max_seq_len":512,"quantize_nf4":false},"quantize_nf4":"bad","loss_mask_mode":"assistant_only","scored_tokens":1024,"padded_vocab_size":151936,"target_set":["q_proj","v_proj"],"alpha":16.0,"dropout":0.0,"backend":"cuda","initial_eval_loss":2.45,"final_eval_loss":1.82}
 JSON
     validate_receipt "$valid_json" || return 1
+    jq '.backend = "wgpu" | del(.initial_eval_loss, .final_eval_loss, .scored_tokens)' "$valid_json" > "$d/wgpu.json"
+    validate_receipt "$d/wgpu.json" || return 1
+    jq '.backend = "wgpu" | .initial_eval_loss = null | .final_eval_loss = null | .scored_tokens = null' "$valid_json" > "$d/wgpu-null.json"
+    validate_receipt "$d/wgpu-null.json" || return 1
     json_to_nt "$valid_json" "$valid_nt" || return 1
     plant_fault_final_eval_loss "$valid_nt" "$fault_nt" || return 1
     if grep -q 'ft#finalEvalLoss' "$valid_nt"; then printf 'FAIL: short prefix in graph\n' >&2; return 1; fi
-    for expr in 'del(.backend)' '.recipe_name = 123' '.target_set = "q_proj"' '.target_set = [null, "q_proj"]' '.target_set = [123, {}]' '.hyperparameters.quantize_nf4 = "true"' '.hyperparameters.quantize_nf4 = 1' '.hyperparameters.max_seq_len = "42"' '.hyperparameters.max_seq_len = "42\"\n"' '.dropout = 1.0' '.dropout = -0.1' '.alpha = 0.0' '.scored_tokens = 0'; do
+    for expr in 'del(.backend)' 'del(.final_eval_loss)' '.recipe_name = 123' '.target_set = "q_proj"' '.target_set = [null, "q_proj"]' '.target_set = [123, {}]' '.hyperparameters.quantize_nf4 = "true"' '.hyperparameters.quantize_nf4 = 1' '.hyperparameters.max_seq_len = "42"' '.hyperparameters.max_seq_len = "42\"\n"' '.dropout = 1.0' '.dropout = -0.1' '.alpha = 0.0' '.scored_tokens = 0' '.backend = "wgpu" | .final_eval_loss = -0.1'; do
         jq "$expr" "$valid_json" > "$d/case.json"
         rc=0; if validate_receipt "$d/case.json" >/dev/null 2>&1; then rc=0; else rc=$?; fi
         if [ "$rc" -ne 1 ]; then printf 'FAIL: case (%s) exited %s, expected 1\n' "$expr" "$rc" >&2; return 1; fi
     done
+    for tok in Infinity -Infinity NaN 1e500; do
+        awk -v tok="$tok" '{ sub(/"alpha":16\.0/, "\"alpha\":" tok); print }' "$valid_json" > "$d/case.json"
+        rc=0; if validate_receipt "$d/case.json" >/dev/null 2>&1; then rc=0; else rc=$?; fi
+        if [ "$rc" -ne 1 ] && [ "$rc" -ne 2 ]; then printf 'FAIL: non-finite (%s) exited %s, expected 1 or 2\n' "$tok" "$rc" >&2; return 1; fi
+    done
     printf '{bad json\n' > "$d/bad.json"
     rc=0; if validate_receipt "$d/bad.json" >/dev/null 2>&1; then rc=0; else rc=$?; fi
     if [ "$rc" -ne 2 ]; then printf 'FAIL: malformed JSON exited %s, expected 2\n' "$rc" >&2; return 1; fi
-    printf 'PASS: finetune receipt shape validation self-test (empty=refused, valid=conforms, missing/wrong-types/boundaries=rejected-1, malformed=2, planted-fault=rejected)\n'
+    printf 'PASS: finetune receipt shape verification (empty=refused, valid/wgpu=conforms, missing/wrong-types/non-finite/boundaries=rejected-1, malformed=2, planted-fault=rejected)\n'
 }
 
 case "${1:-}" in
     -h|--help) usage; exit 0 ;;
-    --self-test) self_test; exit $? ;;
+    --verify-shapes) verify_shapes; exit $? ;;
     "") usage >&2; exit 2 ;;
     *) if [ "$#" -ne 1 ]; then usage >&2; exit 2; fi; validate_receipt "$1" ;;
 esac

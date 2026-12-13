@@ -16,11 +16,18 @@ shapes:
       - { path: https://ont.paiml.dev/v1alpha1/finetune#aprVersion, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1 }
       - { path: https://ont.paiml.dev/v1alpha1/finetune#aprCommit, minCount: 1, maxCount: 1, pattern: "^[0-9a-f]+$" }
       - { path: https://ont.paiml.dev/v1alpha1/finetune#lossMaskMode, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1 }
-      - { path: https://ont.paiml.dev/v1alpha1/finetune#scoredTokens, minCount: 1, maxCount: 1, datatype: xsd:integer, minInclusive: 1 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#scoredTokens, maxCount: 1, datatype: xsd:integer, minInclusive: 1 }
       - { path: https://ont.paiml.dev/v1alpha1/finetune#paddedVocabSize, minCount: 1, maxCount: 1, datatype: xsd:integer, minInclusive: 1 }
       - { path: https://ont.paiml.dev/v1alpha1/finetune#targetSet, minCount: 1, datatype: xsd:string, minLength: 1 }
       - { path: https://ont.paiml.dev/v1alpha1/finetune#alpha, minCount: 1, maxCount: 1, datatype: xsd:double, minExclusive: 0.0 }
       - { path: https://ont.paiml.dev/v1alpha1/finetune#dropout, minCount: 1, maxCount: 1, datatype: xsd:double, minInclusive: 0.0, maxExclusive: 1.0 }
       - { path: https://ont.paiml.dev/v1alpha1/finetune#backend, minCount: 1, maxCount: 1, in: ["cuda", "cpu", "wgpu"] }
-      - { path: https://ont.paiml.dev/v1alpha1/finetune#initialEvalLoss, minCount: 1, maxCount: 1, datatype: xsd:double, minInclusive: 0.0 }
-      - { path: https://ont.paiml.dev/v1alpha1/finetune#finalEvalLoss, minCount: 1, maxCount: 1, datatype: xsd:double, minInclusive: 0.0 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#initialEvalLoss, maxCount: 1, datatype: xsd:double, minInclusive: 0.0 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#finalEvalLoss, maxCount: 1, datatype: xsd:double, minInclusive: 0.0 }
+    or:
+      - properties:
+          - { path: https://ont.paiml.dev/v1alpha1/finetune#backend, minCount: 1, in: ["wgpu"] }
+      - properties:
+          - { path: https://ont.paiml.dev/v1alpha1/finetune#scoredTokens, minCount: 1 }
+          - { path: https://ont.paiml.dev/v1alpha1/finetune#initialEvalLoss, minCount: 1 }
+          - { path: https://ont.paiml.dev/v1alpha1/finetune#finalEvalLoss, minCount: 1 }
