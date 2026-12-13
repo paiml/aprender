@@ -12,6 +12,8 @@ fn test_completion_request_clone() {
         stop: Some(vec!["stop".to_string()]),
         echo: false,
         logprobs: None,
+        user: None,
+        stream_options: None,
     };
 
     let cloned = req.clone();
@@ -36,6 +38,8 @@ fn test_completion_request_debug() {
         stop: None,
         echo: false,
         logprobs: None,
+        user: None,
+        stream_options: None,
     };
 
     let debug_str = format!("{:?}", req);

@@ -1188,6 +1188,7 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             file,
             method,
             rank,
+            lora_alpha,
             lora_dropout,
             vram,
             plan,
@@ -1270,6 +1271,7 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
                 cli.json,
                 *experimental_mps,
                 *gpu_share,
+                *lora_alpha,
                 *lora_dropout,
             )
         }

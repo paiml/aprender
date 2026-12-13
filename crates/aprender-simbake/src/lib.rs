@@ -10,6 +10,7 @@
 pub mod blob;
 pub mod fcpxml;
 pub mod model;
+pub mod sim;
 
 pub use model::{
     Asset, BaseProject, Captions, Clip, Lane, LaneKind, Marker, ProjectKind, Rational, Refusal,

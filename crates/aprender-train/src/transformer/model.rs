@@ -183,9 +183,14 @@ impl Transformer {
         // ~vocab*hidden f32s) — the dominant term in the construction wall. Rayon-parallel
         // dequant scales with cores; the AprReader.read_tensor_as_f32 path is read-only
         // (offsets into the mmap'd/owned byte buffer) so it is data-parallel-safe.
+        // Skip MTP head tensors cleanly after validating their descriptors (#8638 G5).
+        let trunk_descs = super::weights::mtp::partition_apr_trunk(
+            &reader.tensors,
+            &apr_path.display().to_string(),
+        )?;
+
         let t_dequant = std::time::Instant::now();
-        let dequanted: Vec<(String, Vec<f32>)> = reader
-            .tensors
+        let dequanted: Vec<(String, Vec<f32>)> = trunk_descs
             .par_iter()
             .map(|desc| {
                 let data = reader.read_tensor_as_f32(&desc.name).map_err(|e| {
