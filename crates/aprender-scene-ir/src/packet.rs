@@ -12,6 +12,7 @@ use core::fmt;
 
 use crate::color::{rect_is_valid, BroadcastSafeZones};
 use crate::scene::SceneKind;
+use crate::time::{CueAnchor, Rational};
 
 /// Packet item class named by a [`PacketError::Invalid`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +140,31 @@ pub struct PacketHeader {
     pub kind: SceneKind,
     /// Deterministic 32-byte canonical simulation state digest.
     pub state_hash: [u8; 32],
+    /// Frame clock rate; `pts_90k` must follow from `frame_index` and this rate.
+    pub fps: Rational,
+    /// Seed the simulation was stepped with.
+    pub seed: u64,
+    /// 32-byte simulation digest, computed by the producer. This crate carries it and checks
+    /// only that it is set (not all zero); it does not compute it.
+    pub sim_sha: [u8; 32],
+    /// 32-byte scene digest (scene recipe plus event tape), computed by the producer. Checked
+    /// only for being set (not all zero).
+    pub scene_sha: [u8; 32],
+}
+
+/// Header-field rule: the first broken rule, or `None` when the header is sound.
+fn header_rule(h: &PacketHeader) -> Option<&'static str> {
+    if h.sim_sha == [0; 32] {
+        return Some("sim_sha not set");
+    }
+    if h.scene_sha == [0; 32] {
+        return Some("scene_sha not set");
+    }
+    match CueAnchor::Frame(h.frame_index).pts_90k(h.fps.num(), h.fps.den(), None) {
+        Ok(pts) if pts == h.pts_90k => None,
+        Ok(_) => Some("pts_90k does not follow from frame_index and fps"),
+        Err(_) => Some("frame clock overflows u64"),
+    }
 }
 
 /// Perspective or orthographic camera rig for Stage A 3D rendering.
@@ -348,6 +374,8 @@ pub struct ScenePacketArena {
     pub text_bytes: Vec<u8>,
     /// Flat text runs.
     pub text_runs: Vec<TextRun>,
+    /// Glyph box per text run (the TextManifest), in the same order as `text_runs`.
+    pub text_boxes: Vec<Rect2d>,
     /// Flat HUD overlay items.
     pub hud_layer: Vec<HudItem>,
 }
@@ -375,6 +403,7 @@ impl ScenePacketArena {
             path_batches: Vec::with_capacity(path_ops / 4 + 1),
             text_bytes: Vec::with_capacity(text_bytes),
             text_runs: Vec::with_capacity(hud_items + 8),
+            text_boxes: Vec::with_capacity(hud_items + 8),
             hud_layer: Vec::with_capacity(hud_items),
         }
     }
@@ -388,7 +417,14 @@ impl ScenePacketArena {
         self.path_batches.clear();
         self.text_bytes.clear();
         self.text_runs.clear();
+        self.text_boxes.clear();
         self.hud_layer.clear();
+    }
+
+    /// Append the glyph box of the next text run. Box `n` belongs to run `n`; the validator
+    /// refuses a run without a box and a box without a run.
+    pub fn push_text_box(&mut self, rect: Rect2d) {
+        self.text_boxes.push(rect);
     }
 
     /// Append a UTF-8 text run and return its index in `text_runs`.
@@ -495,6 +531,7 @@ impl ScenePacketArena {
             path_batches: &self.path_batches,
             text_bytes: &self.text_bytes,
             text_runs: &self.text_runs,
+            text_boxes: &self.text_boxes,
             hud_layer: &self.hud_layer,
         }
     }
@@ -523,6 +560,8 @@ pub struct ScenePacketRef<'a> {
     pub text_bytes: &'a [u8],
     /// Stage C text runs.
     pub text_runs: &'a [TextRun],
+    /// Glyph box per text run, same order as `text_runs`.
+    pub text_boxes: &'a [Rect2d],
     /// Stage C broadcast-safe HUD layer.
     pub hud_layer: &'a [HudItem],
 }
@@ -545,7 +584,8 @@ impl<'a> ScenePacketRef<'a> {
 
     /// Check every rule written on the packet's types against the target `zones`.
     ///
-    /// Header resolution must equal `zones`. Colors: finite, non-negative RGB, alpha in
+    /// Header resolution must equal `zones`; `sim_sha` and `scene_sha` must be set (not all
+    /// zero); `pts_90k` must equal the frame clock's PTS for `frame_index` at `fps`. Colors: finite, non-negative RGB, alpha in
     /// `[0, 1]`; Stage C colors (2D instances, path batches, text runs, HUD items) are also
     /// premultiplied, each RGB channel `<= alpha`. Camera: finite vectors, non-zero `up`,
     /// `eye != target`, `fov_y_rad` in `(0, pi)`, `0 < near < far`, finite `zoom > 0`. 3D instances: finite transform, metallic
@@ -567,6 +607,13 @@ impl<'a> ScenePacketRef<'a> {
                 rule: "resolution differs from safe zones",
             });
         }
+        if let Some(rule) = header_rule(&self.header) {
+            return Err(PacketError::Invalid {
+                item: PacketItem::Header,
+                index: 0,
+                rule,
+            });
+        }
         first_invalid(
             PacketItem::Camera,
             core::slice::from_ref(&self.camera),
@@ -583,9 +630,35 @@ impl<'a> ScenePacketRef<'a> {
         first_invalid(PacketItem::TextRun, self.text_runs, |r| {
             self.text_run_rule(r, zones)
         })?;
+        self.validate_text_boxes()?;
         first_invalid(PacketItem::HudItem, self.hud_layer, |h| {
             self.hud_rule(h, zones)
         })
+    }
+
+    /// TextManifest rule: one box per run, each finite with width and height above zero.
+    /// A run without a box, or a box past the last run, is refused by index.
+    fn validate_text_boxes(&self) -> Result<(), PacketError> {
+        for index in 0..self.text_runs.len() {
+            let rule = match self.text_boxes.get(index) {
+                None => "no glyph box for run",
+                Some(b) if !text_box_is_valid(*b) => "glyph box not finite or not positive",
+                Some(_) => continue,
+            };
+            return Err(PacketError::Invalid {
+                item: PacketItem::TextRun,
+                index,
+                rule,
+            });
+        }
+        if self.text_boxes.len() > self.text_runs.len() {
+            return Err(PacketError::Invalid {
+                item: PacketItem::TextRun,
+                index: self.text_runs.len(),
+                rule: "glyph box without a text run",
+            });
+        }
+        Ok(())
     }
 
     fn path_batch_rule(&self, b: &PathBatch, z: &BroadcastSafeZones) -> Option<&'static str> {
@@ -706,6 +779,17 @@ pub(crate) fn stage_c_color_rule(c: RgbaLinear) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// A glyph box is usable when all four fields are finite and its width and height are above zero.
+#[inline]
+fn text_box_is_valid(b: Rect2d) -> bool {
+    b.x.is_finite()
+        && b.y.is_finite()
+        && b.w.is_finite()
+        && b.h.is_finite()
+        && b.w > 0.0
+        && b.h > 0.0
 }
 
 #[inline]
