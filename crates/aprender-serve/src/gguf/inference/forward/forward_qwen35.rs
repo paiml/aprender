@@ -42,6 +42,9 @@ pub fn l2_norm(x: &mut [f32], eps: f32) {
 /// over one head is `x_h / sqrt(sum(x_h^2) + eps)`). One norm over all heads scales every
 /// head by the other heads' magnitudes.
 pub fn l2_norm_per_head(x: &mut [f32], head_dim: usize, eps: f32) {
+    if head_dim == 0 {
+        return;
+    }
     for head in x.chunks_exact_mut(head_dim) {
         l2_norm(head, eps);
     }
@@ -65,6 +68,9 @@ pub fn gated_rmsnorm(
     head_v_dim: usize,
     output: &mut [f32],
 ) {
+    if head_v_dim == 0 {
+        return;
+    }
     assert_eq!(input.len(), gate.len());
     assert_eq!(input.len(), output.len());
     assert_eq!(weight.len(), head_v_dim);
@@ -1214,21 +1220,22 @@ fn load_conv1d_weight(
 ) -> Result<Vec<f32>> {
     use crate::error::RealizarError::FormatError;
     validate_conv_kernel(conv_kernel)?;
-    let expected_bytes = conv_kernel
-        .checked_mul(conv_dim)
-        .and_then(|n| n.checked_mul(size_of::<f32>()))
-        .ok_or_else(|| FormatError {
+    let expected_elems = conv_kernel.checked_mul(conv_dim);
+    let expected_bytes = expected_elems.and_then(|n| n.checked_mul(size_of::<f32>()));
+    let (Some(expected_elems), Some(expected_bytes)) = (expected_elems, expected_bytes) else {
+        return Err(FormatError {
             reason: format!(
                 "qwen35: ssm_conv1d.weight overflow (conv_kernel={conv_kernel}, conv_dim={conv_dim})"
             ),
-        })?;
+        });
+    };
     if tensor_ref.qtype == crate::gguf::types::GGUF_TYPE_F32
-        && tensor_ref.byte_size != expected_bytes
+        && (tensor_ref.num_elements != expected_elems || tensor_ref.byte_size != expected_bytes)
     {
         return Err(FormatError {
             reason: format!(
-                "qwen35: ssm_conv1d.weight length mismatch: {} bytes != {expected_bytes} ({conv_kernel}*{conv_dim} f32s)",
-                tensor_ref.byte_size
+                "qwen35: ssm_conv1d.weight length mismatch: {} elems / {} bytes != {expected_elems} / {expected_bytes} ({conv_kernel}*{conv_dim} f32s)",
+                tensor_ref.num_elements, tensor_ref.byte_size
             ),
         });
     }
@@ -1254,6 +1261,12 @@ fn own_deltanet_layer(
     data: &[u8],
     dims: &Qwen35LayerDims,
 ) -> Result<Qwen35OwnedDeltaNetLayer> {
+    if dims.head_v_dim == 0 || dims.num_v_heads == 0 || dims.conv_dim == 0 {
+        return Err(fmt_err(format!(
+            "qwen35: DeltaNet layer requires positive SSM dims (head_v_dim={}, num_v_heads={}, conv_dim={})",
+            dims.head_v_dim, dims.num_v_heads, dims.conv_dim
+        )));
+    }
     let ssm_conv1d_weight =
         load_conv1d_weight(&d.ssm_conv1d_weight, data, dims.conv_kernel, dims.conv_dim)?;
     let (hd, id) = (dims.hidden_dim, dims.intermediate_dim);
@@ -3151,6 +3164,81 @@ mod qwen35_ssm_meta_tests {
         assert!(super::own_attention_layer(&attn, &data, &dims).is_err());
         attn.attn_q_norm.num_elements = usize::MAX;
         assert!(super::own_attention_layer(&attn, &data, &dims).is_err());
+        let mut bad_conv = layer.clone();
+        bad_conv.ssm_conv1d_weight = QuantizedTensorRef {
+            offset: 0,
+            byte_size: 96,
+            num_elements: 0,
+            qtype: GGUF_TYPE_F32,
+        };
+        assert!(own_deltanet_layer(&bad_conv, &data, &dims).is_err());
+        dims.head_v_dim = 0;
+        let mut z_layer = layer.clone();
+        z_layer.ssm_norm_weight = rf(0);
+        assert!(own_deltanet_layer(&z_layer, &data, &dims).is_err());
+        dims.head_v_dim = 1;
+        dims.num_v_heads = 0;
+        let mut zv_layer = layer;
+        zv_layer.ssm_a = rf(0);
+        zv_layer.ssm_dt_bias = rf(0);
+        assert!(own_deltanet_layer(&zv_layer, &data, &dims).is_err());
+    }
+
+    #[test]
+    fn from_model_and_layers_refuses_state_size_zero_and_short_deltanet_weights() {
+        use super::Qwen35Model;
+        use crate::gguf::{test_factory::GGUFBuilder, GGUFModel};
+        let build =
+            |state_size: u32, norm_len: usize, a_len: usize, dt_len: usize, conv_len: usize| {
+                let b = GGUFBuilder::new()
+                    .architecture("qwen35")
+                    .hidden_dim("qwen35", 4)
+                    .num_layers("qwen35", 1)
+                    .num_heads("qwen35", 1)
+                    .num_kv_heads("qwen35", 1)
+                    .ffn_hidden_dim("qwen35", 4)
+                    .context_length("qwen35", 16)
+                    .add_u32("qwen35.full_attention_interval", 4)
+                    .add_u32("qwen35.ssm.state_size", state_size)
+                    .add_u32("qwen35.ssm.group_count", 1)
+                    .add_u32("qwen35.ssm.time_step_rank", 1)
+                    .add_u32("qwen35.ssm.conv_kernel", 2)
+                    .add_f32_tensor("token_embd.weight", &[4, 4], &[0.1; 16])
+                    .add_f32_tensor("output_norm.weight", &[4], &[1.0; 4])
+                    .add_f32_tensor("output.weight", &[4, 4], &[0.1; 16])
+                    .add_f32_tensor("blk.0.attn_norm.weight", &[4], &[1.0; 4])
+                    .add_f32_tensor("blk.0.attn_qkv.weight", &[4, 6], &[0.1; 24])
+                    .add_f32_tensor("blk.0.attn_gate.weight", &[4, 2], &[0.1; 8])
+                    .add_f32_tensor("blk.0.ssm_alpha.weight", &[4, 1], &[0.1; 4])
+                    .add_f32_tensor("blk.0.ssm_beta.weight", &[4, 1], &[0.1; 4])
+                    .add_f32_tensor("blk.0.ssm_a", &[a_len as u64], &vec![0.1; a_len])
+                    .add_f32_tensor("blk.0.ssm_dt.bias", &[dt_len as u64], &vec![0.1; dt_len])
+                    .add_f32_tensor(
+                        "blk.0.ssm_conv1d.weight",
+                        &[conv_len as u64],
+                        &vec![0.1; conv_len],
+                    )
+                    .add_f32_tensor(
+                        "blk.0.ssm_norm.weight",
+                        &[norm_len as u64],
+                        &vec![1.0; norm_len],
+                    )
+                    .add_f32_tensor("blk.0.ssm_out.weight", &[2, 4], &[0.1; 8])
+                    .add_f32_tensor("blk.0.post_attention_norm.weight", &[4], &[1.0; 4])
+                    .add_f32_tensor("blk.0.ffn_gate.weight", &[4, 4], &[0.1; 16])
+                    .add_f32_tensor("blk.0.ffn_up.weight", &[4, 4], &[0.1; 16])
+                    .add_f32_tensor("blk.0.ffn_down.weight", &[4, 4], &[0.1; 16])
+                    .build();
+                let gm = GGUFModel::from_bytes(&b).expect("gguf");
+                let base = Qwen35Model::create_base_model(&gm, &b).expect("base");
+                Qwen35Model::from_model_and_layers(&base, &gm, &b).map(|_| ())
+            };
+        assert!(build(2, 2, 1, 1, 12).is_ok());
+        assert!(build(0, 2, 1, 1, 12).is_err());
+        assert!(build(2, 1, 1, 1, 12).is_err());
+        assert!(build(2, 2, 0, 1, 12).is_err());
+        assert!(build(2, 2, 1, 0, 12).is_err());
+        assert!(build(2, 2, 1, 1, 6).is_err());
     }
 
     #[test]
@@ -3363,6 +3451,17 @@ mod qwen35_math_tests {
             "the (0,2) pair was all zeros: {x:?}"
         );
         assert_eq!(&x[4..], &[5.0, 6.0, 7.0, 8.0]);
+    }
+
+    #[test]
+    fn zero_head_dim_guards_do_not_panic() {
+        let mut x = [1.0, 2.0, 3.0];
+        l2_norm_per_head(&mut x, 0, 1e-5);
+        assert_eq!(x, [1.0, 2.0, 3.0]);
+        let mut out = [7.0, 8.0];
+        gated_rmsnorm(&[1.0, 2.0], &[1.0, 2.0], &[], 1e-5, 0, &mut out);
+        assert_eq!(out, [7.0, 8.0]);
+        gated_rmsnorm(&[], &[], &[], 1e-5, 0, &mut []);
     }
 }
 

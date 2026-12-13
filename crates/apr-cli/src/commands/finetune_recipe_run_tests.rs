@@ -28,11 +28,15 @@ fn receipt_for(dir: &Path, seed: u64) -> Value {
     let (recipe, base) = crate::commands::finetune::preflight_recipe(&path, false).expect("ok");
     let resolved = ResolvedRun {
         rank: 4,
+        alpha: 8.0,
+        dropout: recipe.lora.dropout,
+        target_set: &recipe.lora.target_modules,
         learning_rate: 0.0002,
         max_seq_len: 128,
         epochs: 2,
         quantize_nf4: true,
         model_size: Some("0.8B"),
+        ..ResolvedRun::default()
     };
     build_receipt(&recipe, &base, &apr_engine(), &resolved)
 }
@@ -73,6 +77,8 @@ fn receipt_carries_hashes_version_commit_and_hyperparameters() {
     assert_eq!(h["seed"], 11);
     assert_eq!(h["method"], "qlora");
     assert_eq!(h["rank"], 4);
+    assert!(h["alpha"] == 8.0 && h["dropout"] == 0.0);
+    assert_eq!(h["target_set"], json!(["q_proj", "v_proj"]));
     assert_eq!(h["epochs"], 2);
     assert_eq!(h["learning_rate"], 0.0002);
     assert_eq!(h["max_seq_len"], 128);
@@ -83,6 +89,16 @@ fn receipt_carries_hashes_version_commit_and_hyperparameters() {
         json!([]),
         "the trainer applies the eval: nothing is validated-only"
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn receipt_includes_f2_fields_and_null_when_unmeasured() {
+    let dir = scratch("f2-unmeasured");
+    let v = receipt_for(&dir, 11);
+    let keys =
+        "loss_mask_mode scored_tokens padded_vocab_size backend initial_eval_loss final_eval_loss";
+    assert!(keys.split(' ').all(|k| v.get(k) == Some(&Value::Null)));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -114,8 +130,7 @@ fn a_missing_base_hash_is_null_never_invented() {
         learning_rate: 0.0002,
         max_seq_len: 128,
         epochs: 1,
-        quantize_nf4: false,
-        model_size: None,
+        ..ResolvedRun::default()
     };
     let v = build_receipt(&recipe, &base, &apr_engine(), &resolved);
     assert!(v["base_model_sha256"].is_null());
@@ -614,6 +629,12 @@ fn receipt_records_the_values_the_run_used_when_the_recipe_omits_them() {
         h["max_seq_len"].as_u64().is_some_and(|m| m > 0),
         "max_seq_len resolved: {h}"
     );
+    std::fs::write(&path, format!("{}lora:\n  dropout: 0.2\n", recipe_text(1))).expect("drop");
+    let (rec2, rc2) = crate::commands::finetune::recipe_receipt_for_run(&path, &flags).expect("p2");
+    crate::commands::finetune::run_recipe_with(&rec2, &rc2, &flags, &mut out, |_, _, _| Ok(()))
+        .expect("run2");
+    let d_raw = std::fs::read_to_string(dir.join("out").join(RECEIPT_FILE)).expect("r2");
+    assert!(d_raw.contains("\"dropout\": 0.0") && d_raw.contains("\"lora.dropout\""));
     std::fs::remove_dir_all(&dir).ok();
 }
 
