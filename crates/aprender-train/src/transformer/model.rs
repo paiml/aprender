@@ -183,9 +183,14 @@ impl Transformer {
         // ~vocab*hidden f32s) — the dominant term in the construction wall. Rayon-parallel
         // dequant scales with cores; the AprReader.read_tensor_as_f32 path is read-only
         // (offsets into the mmap'd/owned byte buffer) so it is data-parallel-safe.
+        // Skip MTP head tensors cleanly after validating their descriptors (#8638 G5).
+        let trunk_descs = super::weights::mtp::partition_apr_trunk(
+            &reader.tensors,
+            &apr_path.display().to_string(),
+        )?;
+
         let t_dequant = std::time::Instant::now();
-        let dequanted: Vec<(String, Vec<f32>)> = reader
-            .tensors
+        let dequanted: Vec<(String, Vec<f32>)> = trunk_descs
             .par_iter()
             .map(|desc| {
                 let data = reader.read_tensor_as_f32(&desc.name).map_err(|e| {
@@ -3040,25 +3045,22 @@ mod tests {
         #[test]
         fn forward_hidden_with_lora_dispatch() {
             use crate::finetune::instruct_pipeline::LoraModule as M;
+            use std::panic::{catch_unwind, AssertUnwindSafe};
             let c = TransformerConfig { num_hidden_layers: 1, ..TransformerConfig::tiny() };
             let (mut t, t2) = (Transformer::new(&c), Transformer::new(&TransformerConfig::tiny()));
-            let (h, kv) = (c.hidden_size, c.num_kv_heads * c.head_dim());
-            let a = &t.layers[0].self_attn;
-            let mk = |w: &Tensor, o| {
+            let (h, kv, a) = (c.hidden_size, c.num_kv_heads * c.head_dim(), &t.layers[0].self_attn);
+            let u4 = [(&a.w_q, h), (&a.w_k, kv), (&a.w_v, kv), (&a.w_o, h)].map(|(w, o)| {
                 let mut l = crate::lora::LoRALayer::new(w.clone(), o, h, 2, 2.0);
                 l.lora_b_mut().data_mut().fill(0.5);
                 l
-            };
-            let u4 = [mk(&a.w_q, h), mk(&a.w_k, kv), mk(&a.w_v, kv), mk(&a.w_o, h)];
+            });
             let m = [M::QProj, M::KProj, M::VProj, M::OProj];
             let t4: Vec<_> = m.into_iter().zip(u4.clone()).map(|(m, l)| l.with_target(m)).collect();
-            let u2 = [u4[0].clone(), u4[2].clone()];
             let fwd = |r: &Transformer, l: &[_]| r.forward_hidden_with_lora(&[1, 2], l);
-            let base = fwd(&t, &[]).data().to_vec();
+            let (base, u2) = (fwd(&t, &[]).data().to_vec(), [u4[0].clone(), u4[2].clone()]);
             for sl in [&t4[0..1], &t4[1..2], &t4[2..3], &t4[3..4], &u4[..1], &u2, &u4] {
                 assert_ne!(fwd(&t, sl).data().to_vec(), base);
             }
-            use std::panic::{catch_unwind, AssertUnwindSafe};
             for (r, l) in [(&t, &u4[..3]), (&t2, &u4[..1])] {
                 assert!(catch_unwind(AssertUnwindSafe(|| fwd(r, l))).is_err());
             }

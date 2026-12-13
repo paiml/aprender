@@ -155,6 +155,7 @@ fn read_hf_config_json(dir: &Path) -> Option<entrenar::transformer::TransformerC
 fn read_hf_config_file(config_path: &Path) -> Option<entrenar::transformer::TransformerConfig> {
     let data = std::fs::read_to_string(config_path).ok()?;
     let json: serde_json::Value = serde_json::from_str(&data).ok()?;
+    let json = json.get("text_config").unwrap_or(&json);
 
     let hidden_size = json.get("hidden_size")?.as_u64()? as usize;
     let num_heads = json.get("num_attention_heads")?.as_u64()? as usize;
@@ -162,7 +163,10 @@ fn read_hf_config_file(config_path: &Path) -> Option<entrenar::transformer::Tran
         .get("num_key_value_heads")
         .and_then(|v| v.as_u64())
         .map_or(num_heads, |v| v as usize);
-    let intermediate_size = json.get("intermediate_size")?.as_u64()? as usize;
+    let intermediate_size = json
+        .get("intermediate_size")
+        .or_else(|| json.get("moe_intermediate_size"))?
+        .as_u64()? as usize;
     let num_layers = json.get("num_hidden_layers")?.as_u64()? as usize;
     let vocab_size = json.get("vocab_size")?.as_u64()? as usize;
     let max_pos = json
@@ -396,6 +400,16 @@ mod arch_resolution_tests {
             config.hidden_size, 896,
             "0.5B is qwen2-0.5b: hidden size 896"
         );
+    }
+
+    #[test]
+    fn read_hf_config_file_reads_nested_qwen4_exp_text_config_g6() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let p = dir.path().join("config.json");
+        let raw = include_str!("../../../aprender-serve/tests/fixtures/qwen4_exp/config.json");
+        std::fs::write(&p, raw).expect("write");
+        let cfg = read_hf_config_file(&p).expect("nested text_config must parse");
+        assert_eq!((cfg.vocab_size, cfg.hidden_size), (248_320, 2560));
     }
 }
 

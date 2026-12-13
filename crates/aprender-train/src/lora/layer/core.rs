@@ -19,7 +19,7 @@
 //! surviving activations by `1/(1-p)` so the expected value is preserved.
 
 use crate::autograd::matmul;
-use crate::autograd::ops::{add, scale};
+use crate::autograd::ops::{add, mul, scale};
 use crate::Tensor;
 use std::cell::Cell;
 
@@ -70,7 +70,7 @@ pub struct LoRALayer {
     dropout: f32,
     /// Training mode flag. `false` (eval) is the default so inference output is
     /// deterministic and dropout-free, matching PEFT (`nn.Dropout` is identity in eval).
-    training: bool,
+    training: Cell<bool>,
     /// Base seed for the deterministic dropout RNG (PMAT-879).
     dropout_seed: u64,
     /// Per-forward counter that advances the dropout RNG so successive training
@@ -124,7 +124,7 @@ impl LoRALayer {
             scale,
             merged: false,
             dropout: 0.0,
-            training: false,
+            training: Cell::new(false),
             dropout_seed: 0,
             dropout_step: Cell::new(0),
             target: None,
@@ -203,24 +203,24 @@ impl LoRALayer {
     }
 
     /// Switch the layer to training mode. Dropout is active when `dropout > 0.0`.
-    pub fn train(&mut self) {
-        self.training = true;
+    pub fn train(&self) {
+        self.training.set(true);
     }
 
     /// Switch the layer to evaluation mode (the default). Dropout is the identity,
     /// so inference output is unchanged — matching PEFT `nn.Dropout` in eval.
-    pub fn eval(&mut self) {
-        self.training = false;
+    pub fn eval(&self) {
+        self.training.set(false);
     }
 
     /// Set training/eval mode explicitly.
-    pub fn set_training(&mut self, training: bool) {
-        self.training = training;
+    pub fn set_training(&self, training: bool) {
+        self.training.set(training);
     }
 
     /// Whether the layer is in training mode.
     pub fn is_training(&self) -> bool {
-        self.training
+        self.training.get()
     }
 
     /// LoRA dropout probability.
@@ -237,8 +237,8 @@ impl LoRALayer {
     ///
     /// Uses a deterministic RNG seeded from `(dropout_seed, dropout_step)` so the
     /// mask is reproducible for a given seed while advancing per forward call.
-    fn apply_input_dropout(&self, x: &Tensor) -> Tensor {
-        if !self.training || self.dropout <= 0.0 {
+    pub(crate) fn apply_input_dropout(&self, x: &Tensor) -> Tensor {
+        if !self.training.get() || self.dropout <= 0.0 {
             return x.clone();
         }
 
@@ -255,13 +255,13 @@ impl LoRALayer {
         let keep = 1.0 - self.dropout;
         let inv_keep = 1.0 / keep;
 
-        let dropped: Vec<f32> = x
+        let mask: Vec<f32> = x
             .data()
             .iter()
-            .map(|&v| if rng.random::<f32>() < self.dropout { 0.0 } else { v * inv_keep })
+            .map(|_| if rng.random::<f32>() < self.dropout { 0.0 } else { inv_keep })
             .collect();
 
-        Tensor::from_vec(dropped, x.requires_grad())
+        mul(x, &Tensor::from_vec(mask, false))
     }
 
     /// Forward pass: y = W@x + scale * (B @ (A @ dropout(x)))

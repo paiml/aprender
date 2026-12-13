@@ -252,6 +252,15 @@ impl InstructPipeline {
                 }
             }
         };
+        if let Some(ref tok) = tokenizer {
+            if model_config.vocab_size > 0 && tok.vocab_size() > model_config.vocab_size {
+                return Err(crate::Error::ConfigError(format!(
+                    "Tokenizer vocab_size ({}) exceeds model vocab_size ({})",
+                    tok.vocab_size(),
+                    model_config.vocab_size,
+                )));
+            }
+        }
 
         #[allow(unused_mut)]
         let mut pipeline = Self {
@@ -362,8 +371,11 @@ impl InstructPipeline {
                     weight.data().as_slice().expect("contiguous projection weight").to_vec(),
                     false,
                 );
+                let seed = lora_layers.len() as u64 + 1;
                 lora_layers.push(
                     LoRALayer::new(base, d_out, d_in, config.lora_rank, config.lora_alpha)
+                        .with_dropout(config.lora_dropout)
+                        .with_dropout_seed(seed)
                         .with_target(module),
                 );
             }

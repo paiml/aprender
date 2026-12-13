@@ -330,37 +330,38 @@ fn scatter_head_grads_kv(
 struct BridgeBwd(Tensor, Tensor, Tensor, Rc<RefCell<Option<Array1<f32>>>>);
 impl BackwardOp for BridgeBwd {
     fn backward(&self) {
-        let Some(g) = self.3.borrow().as_ref().cloned() else { return };
-        self.2.accumulate_grad(g);
-        if let Some(op) = self.2.backward_op() {
-            op.backward();
-        }
-        if let Some(gx) = self.1.grad_cell().borrow_mut().take() {
-            self.0.accumulate_grad(gx);
-            if let Some(op) = self.0.backward_op() {
+        let run = |t: &Tensor, g| {
+            t.accumulate_grad(g);
+            if let Some(op) = t.backward_op() {
                 op.backward();
+            }
+        };
+        if let Some(g) = self.3.borrow().clone() {
+            run(&self.2, g);
+            if let Some(gx) = self.1.grad_cell().borrow_mut().take() {
+                run(&self.0, gx);
             }
         }
     }
 }
-
 fn bridge(orig: &Tensor, px: Option<Tensor>, inner: Tensor) -> Tensor {
     let Some(p) = px else { return inner };
     let mut out = Tensor::from_vec(inner.data().to_vec(), true);
     out.set_backward_op(Rc::new(BridgeBwd(orig.clone(), p, inner, out.grad_cell())));
     out
 }
-
-type LoraRef<'a> = Option<(&'a Tensor, &'a Tensor, usize, f32)>;
+type LoraRef<'a> =
+    Option<(&'a Tensor, &'a Tensor, usize, f32, Result<&'a Tensor, &'a crate::lora::LoRALayer>)>;
 fn proj_lora(x: &Tensor, w: &Tensor, [s, i, o]: [usize; 3], l: LoraRef<'_>) -> Tensor {
     assert!(x.len() == s * i && w.len() == o * i, "proj_lora shape");
-    let Some((a, b, r, scale)) = l else { return matmul_nt(x, w, s, i, o) };
+    let Some((a, b, r, scale, src)) = l else { return matmul_nt(x, w, s, i, o) };
     assert!(r > 0 && a.len() == r * i && b.len() == o * r, "proj_lora lora");
-    let px = (x.requires_grad() && x.backward_op().is_some())
+    let px = (x.requires_grad() && x.backward_op().is_some() && src.is_err())
         .then(|| Tensor::from_vec(x.data().to_vec(), true));
     let xi = px.as_ref().unwrap_or(x);
-    let dl = matmul_nt(&matmul_nt(xi, a, s, i, r), b, s, r, o);
-    bridge(x, px.clone(), add_scaled(&matmul_nt(xi, w, s, i, o), &dl, scale))
+    let lx = src.map_or_else(|l| l.apply_input_dropout(xi), Clone::clone);
+    let dl = matmul_nt(&matmul_nt(&lx, a, s, i, r), b, s, r, o);
+    bridge(x, px, add_scaled(&matmul_nt(xi, w, s, i, o), &dl, scale))
 }
 
 /// Multi-head self-attention layer
@@ -665,9 +666,12 @@ impl MultiHeadAttention {
     /// * `lora_a_v`, `lora_b_v` - V projection LoRA matrices (rank×d_in, d_out×rank)
     /// * `lora_rank` - LoRA rank
     /// * `lora_scale` - LoRA scaling factor (alpha/rank)
+    #[allow(clippy::too_many_arguments)]
     pub fn forward_with_lora(
         &self,
         x: &Tensor,
+        q_lora_x: &Tensor,
+        v_lora_x: &Tensor,
         seq_len: usize,
         lora_a_q: &Tensor,
         // contract_pre_attention applied via forward()
@@ -677,11 +681,10 @@ impl MultiHeadAttention {
         lora_rank: usize,
         lora_scale: f32,
     ) -> Tensor {
-        let q = Some((lora_a_q, lora_b_q, lora_rank, lora_scale));
-        let v = Some((lora_a_v, lora_b_v, lora_rank, lora_scale));
+        let q = Some((lora_a_q, lora_b_q, lora_rank, lora_scale, Ok(q_lora_x)));
+        let v = Some((lora_a_v, lora_b_v, lora_rank, lora_scale, Ok(v_lora_x)));
         self.forward_with_lora_proj(x, seq_len, [q, None, v, None])
     }
-
     /// Forward pass with optional LoRA adapters on `[q_proj, k_proj, v_proj, o_proj]`.
     pub fn forward_with_lora_adapters(
         &self,
@@ -689,10 +692,9 @@ impl MultiHeadAttention {
         seq_len: usize,
         adapters: [Option<&crate::lora::LoRALayer>; 4],
     ) -> Tensor {
-        let proj = adapters.map(|o| o.map(|l| (l.lora_a(), l.lora_b(), l.rank(), l.scale())));
-        self.forward_with_lora_proj(x, seq_len, proj)
+        let p = adapters.map(|o| o.map(|l| (l.lora_a(), l.lora_b(), l.rank(), l.scale(), Err(l))));
+        self.forward_with_lora_proj(x, seq_len, p)
     }
-
     fn forward_with_lora_proj(&self, x: &Tensor, seq_len: usize, p: [LoraRef<'_>; 4]) -> Tensor {
         contract_pre_lora_forward!();
         let hidden_size = self.config.hidden_size;
@@ -712,7 +714,8 @@ impl MultiHeadAttention {
         // LoRA layout: A is (rank, d_in), B is (d_out, rank)
         // matmul_nt(x, A, seq, d_in, rank) computes x @ A^T = (seq, d_in) @ (d_in, rank) = (seq, rank)
         // matmul_nt(mid, B, seq, rank, d_out) computes mid @ B^T = (seq, rank) @ (rank, d_out) = (seq, d_out)
-        let x_in = x.requires_grad().then(|| Tensor::from_vec(x.data().to_vec(), true));
+        let x_in = (x.requires_grad() && p.iter().any(|o| o.is_some_and(|t| t.4.is_err())))
+            .then(|| Tensor::from_vec(x.data().to_vec(), true));
         let xin = x_in.as_ref().unwrap_or(x);
         let q = proj_lora(xin, &self.w_q, [seq_len, hidden_size, q_dim], p[0]);
         let k = proj_lora(xin, &self.w_k, [seq_len, hidden_size, kv_hidden_size], p[1]);
@@ -880,8 +883,8 @@ impl MultiHeadAttention {
         }
 
         // Output projection — w_o is [hidden_size, q_dim] in HF (ENT-269)
-        let result = proj_lora(&concat_tensor, &self.w_o, [seq_len, q_dim, hidden_size], p[3]);
-        let result = bridge(x, x_in, result);
+        let o = proj_lora(&concat_tensor, &self.w_o, [seq_len, q_dim, hidden_size], p[3]);
+        let result = bridge(x, x_in, o);
         contract_post_lora_forward!(result);
         result
     }
@@ -1296,6 +1299,8 @@ mod tests {
 
         // (1) The real composed forward.
         let out_lora = attn.forward_with_lora(
+            &x,
+            &x,
             &x,
             seq,
             &Tensor::from_vec(a_q.clone(), true),

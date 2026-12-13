@@ -602,8 +602,10 @@ pub struct ReloadResponse {
     pub reload_time_ms: u64,
 }
 
-/// OpenAI-compatible completions request (non-chat)
+/// OpenAI-compatible completions request (non-chat); rejects non-null unknown keys and duplicates.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+#[serde(deny_unknown_fields)]
 pub struct CompletionRequest {
     /// Model ID
     pub model: String,
@@ -646,6 +648,12 @@ pub struct CompletionRequest {
     /// Include log probabilities for the top N tokens (0..=5) at each position (#8542).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logprobs: Option<i64>,
+    /// OpenAI `user` identifier (accepted, unused).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// OpenAI `stream_options` (accepted, unused; see [`CompletionChunk`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_options: Option<serde_json::Value>,
 }
 
 impl CompletionRequest {
@@ -657,6 +665,56 @@ impl CompletionRequest {
                 "logprobs must be an integer between 0 and 5, got {n}"
             )),
         }
+    }
+}
+
+/// Forward `#[serde(remote = "Self")]` while enforcing unique keys, `null`-as-unset,
+/// and sanitized client-visible errors for unknown/unhonoured keys.
+impl Serialize for CompletionRequest {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        CompletionRequest::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for CompletionRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct CompletionVisitor;
+        impl<'de> serde::de::Visitor<'de> for CompletionVisitor {
+            type Value = CompletionRequest;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a completions request object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                use serde::de::Error;
+                const KNOWN: &str = "model prompt max_tokens temperature top_p stop stream n echo logprobs user stream_options";
+                let vis =
+                    |msg| A::Error::custom(format!("{}{msg}", crate::api::CLIENT_VISIBLE_MARKER));
+                let mut seen = std::collections::HashSet::new();
+                let mut filtered = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    let clean = key.replace(['[', ']'], "");
+                    if !seen.insert(key.clone()) {
+                        return Err(vis(format!("duplicate field {clean:?}")));
+                    }
+                    let value: serde_json::Value = map.next_value()?;
+                    if value.is_null() {
+                        continue;
+                    }
+                    if !KNOWN.split(' ').any(|f| f == key) {
+                        return Err(vis(format!(
+                            "unknown or unsupported field {clean:?} is not supported"
+                        )));
+                    }
+                    filtered.insert(key, value);
+                }
+                CompletionRequest::deserialize(serde_json::Value::Object(filtered))
+                    .map_err(serde::de::Error::custom)
+            }
+        }
+        deserializer.deserialize_map(CompletionVisitor)
     }
 }
 
@@ -711,10 +769,9 @@ pub struct CompletionChoice {
 
 /// One `data:` frame of a streamed `/v1/completions` response.
 ///
-/// Same envelope as [`CompletionResponse`]. `finish_reason` is `null` on every
-/// chunk but the last — clients use exactly that transition to know the stream
-/// ended — and the last also carries `usage` (#4272: it was null, so a
-/// streaming client could not count what it was billed for).
+/// Same envelope as [`CompletionResponse`]. `finish_reason` is `null` until the
+/// terminal chunk. On normal completion that chunk carries `usage` (#4272); not
+/// guaranteed on abnormal termination (see [`Self::usage`], [`CompletionRequest::stream_options`]).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompletionChunk {
     /// Response ID (identical across every chunk of one completion)
@@ -727,7 +784,9 @@ pub struct CompletionChunk {
     pub model: String,
     /// Chunk choices
     pub choices: Vec<CompletionChunkChoice>,
-    /// Token counts — on the terminal chunk only.
+    /// Token counts on normal completion's terminal chunk; not guaranteed on
+    /// generation error, poisoned lock, task panic, serialization failure, or
+    /// disconnect (`try_qwen35_completions_stream`; [`CompletionRequest::stream_options`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
 }
@@ -752,3 +811,88 @@ include!("gpu_completions_handler.rs");
 include!("realize_handlers_model_lineage.rs");
 
 include!("realize_handlers_official_3990_tests.rs");
+
+#[cfg(test)]
+mod completion_unknown_field_tests {
+    use super::CompletionRequest;
+    use crate::api::{create_router, AppState};
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use tower::util::ServiceExt;
+
+    #[test]
+    fn completions_refuses_unknown_and_unhonoured_fields_naming_them() {
+        let keys = "bogus seed presence_penalty frequency_penalty best_of suffix logit_bias";
+        for key in keys.split(' ') {
+            let body = format!(r#"{{"model":"m","prompt":"p","{key}":1}}"#);
+            let msg = serde_json::from_str::<CompletionRequest>(&body)
+                .expect_err("err")
+                .to_string();
+            assert!(msg.contains(key));
+            assert!(!msg.contains("expected one of"));
+        }
+        let full = r#"{"model":"m","prompt":"p","max_tokens":4,"temperature":0.0,"top_p":1.0,"stop":["\n"],"stream":false,"n":1,"echo":true,"logprobs":1,"user":"u-1","stream_options":{"include_usage":true}}"#;
+        let req: CompletionRequest = serde_json::from_str(full).expect("parse");
+        assert!(req.model == "m" && req.user.as_deref() == Some("u-1") && req.echo);
+        let nulls = r#"{"model":"m","prompt":"p","seed":null,"presence_penalty":null}"#;
+        assert!(serde_json::from_str::<CompletionRequest>(nulls)
+            .expect("null")
+            .max_tokens
+            .is_none());
+        let bad_cases = concat!(
+            r#"{"model":null,"prompt":"p"}|"#,
+            r#"{"model":"a","model":"b","prompt":"p"}|"#,
+            r#"{"model":"m","prompt":"p","seed":1,"seed":null}|"#,
+            r#"{"model":"m","prompt":"p","seed":null,"seed":1}"#
+        );
+        for bad in bad_cases.split('|') {
+            assert!(serde_json::from_str::<CompletionRequest>(bad).is_err());
+        }
+    }
+
+    async fn post_err(app: &axum::Router, body: &str) -> (StatusCode, String) {
+        let req = Request::post("/v1/completions")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .expect("req");
+        let resp = app.clone().oneshot(req).await.expect("resp");
+        let st = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .expect("bytes");
+        let v: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        (st, v["error"].as_str().expect("error").to_owned())
+    }
+
+    #[tokio::test]
+    async fn http_completions_unknown_duplicate_and_missing_model() {
+        let app = create_router(AppState::demo().expect("demo"));
+        for (body, key) in [
+            (r#"{"model":"m","prompt":"p","seed":1}"#, "seed"),
+            (r#"{"model":"m","prompt":"p","[request] evil":1}"#, "evil"),
+            (r#"{"model":"m","prompt":"p","seed":1,"seed":null}"#, "seed"),
+            (r#"{"model":"a","model":"b","prompt":"p"}"#, "duplicate"),
+        ] {
+            let (st, e) = post_err(&app, body).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{body}: {e}");
+            assert!(
+                e.contains(key) && !e.contains("[request]") && !e.contains("expected one of"),
+                "{body}: {e}"
+            );
+        }
+        let (st, e) = post_err(&app, r#"{"prompt":"p"}"#).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(e.contains("model"));
+        for bad in ["{bad", "[]"] {
+            let (st, e) = post_err(&app, bad).await;
+            assert!(
+                matches!(
+                    st,
+                    StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+                ) && !e.is_empty()
+            );
+        }
+    }
+}

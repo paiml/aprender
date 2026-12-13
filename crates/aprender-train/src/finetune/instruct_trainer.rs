@@ -157,6 +157,8 @@ pub struct InstructTrainer {
     rng_seed: u64,
     /// SHA-256 hash of training data for provenance
     data_hash: String,
+    /// Response tokens scored, pre-step-0 eval loss, and final epoch eval loss from `train()`
+    telemetry: (Option<usize>, Option<f64>, Option<f64>),
 }
 
 impl InstructTrainer {
@@ -194,8 +196,8 @@ impl InstructTrainer {
 
         let rng_seed = config.seed;
         let data_hash = Self::compute_data_hash(&corpus);
-
-        Ok(Self { pipeline, config, train_data, val_data, rng_seed, data_hash })
+        let telemetry = (None, None, None);
+        Ok(Self { pipeline, config, train_data, val_data, rng_seed, data_hash, telemetry })
     }
 
     /// Create a trainer that trains on all of `corpus` and validates on `heldout`
@@ -222,7 +224,8 @@ impl InstructTrainer {
         }
         let rng_seed = config.seed;
         let data_hash = Self::compute_data_hash(&corpus);
-        Ok(Self { pipeline, config, train_data: corpus, val_data: heldout, rng_seed, data_hash })
+        let (train_data, val_data, telemetry) = (corpus, heldout, (None, None, None));
+        Ok(Self { pipeline, config, train_data, val_data, rng_seed, data_hash, telemetry })
     }
 
     /// Write the per-epoch checkpoint when `epoch` falls on the `save_every` cadence.
@@ -259,6 +262,8 @@ impl InstructTrainer {
             WarmupCosineDecayLR::new(base_lr, self.config.lr_min, warmup_steps, total_steps);
 
         let mut epoch_metrics = Vec::new();
+        let mut total_scored = 0usize;
+        let mut final_loss = None;
         let mut best_val_loss = f32::INFINITY;
         let mut best_epoch = 0usize;
         let mut patience_counter = 0usize;
@@ -274,6 +279,10 @@ impl InstructTrainer {
             val_prepared.iter().map(|s| s.prompt_ids.clone()).collect();
         let val_responses: Vec<Vec<u32>> =
             val_prepared.iter().map(|s| s.response_ids.clone()).collect();
+        let eval_loss = |r: &super::instruct_pipeline::InstructBatchResult| {
+            (r.total_response_tokens > 0 && r.avg_loss.is_finite()).then(|| f64::from(r.avg_loss))
+        };
+        let init_loss = eval_loss(&self.pipeline.evaluate(&val_prompts, &val_responses));
 
         for epoch in 0..self.config.epochs {
             let epoch_start = std::time::Instant::now();
@@ -316,6 +325,7 @@ impl InstructTrainer {
             }
 
             let train_loss = if epoch_tokens > 0 { epoch_loss / epoch_tokens as f32 } else { 0.0 };
+            total_scored += epoch_tokens;
 
             // PMAT-512: Emit per-epoch loss to stderr so canary parser can extract it.
             // Format matches WGPU path (finetune.rs:678) for parser compatibility.
@@ -331,6 +341,7 @@ impl InstructTrainer {
             // ── Validate ──
             // KAIZEN-046: val_prompts/val_responses hoisted outside epoch loop.
             let val_result = self.pipeline.evaluate(&val_prompts, &val_responses);
+            final_loss = eval_loss(&val_result);
             LossDivergenceGuard::check_epoch(epoch, train_loss, val_result.avg_loss)?;
 
             let epoch_time_ms = epoch_start.elapsed().as_millis() as u64;
@@ -386,6 +397,7 @@ impl InstructTrainer {
             self.pipeline.profiler.print_json_report();
         }
 
+        self.telemetry = ((total_scored > 0).then_some(total_scored), init_loss, final_loss);
         Ok(InstructTrainResult {
             epoch_metrics,
             best_epoch,
@@ -486,6 +498,12 @@ impl InstructTrainer {
         self.val_data.len()
     }
 
+    /// Scored token count, initial eval loss, and final eval loss from the most recent `train()` call.
+    #[must_use]
+    pub fn telemetry(&self) -> (Option<usize>, Option<f64>, Option<f64>) {
+        self.telemetry
+    }
+
     /// Save a checkpoint with LoRA adapter weights and training metadata.
     ///
     /// Creates a directory at `path` containing:
@@ -519,6 +537,7 @@ impl InstructTrainer {
             "samples_per_sec": metrics.samples_per_sec,
             "lora_rank": self.pipeline.config.lora_rank,
             "lora_alpha": self.pipeline.config.lora_alpha,
+            "lora_dropout": self.pipeline.config.lora_dropout,
             "data_hash": self.data_hash,
         });
 
@@ -961,5 +980,21 @@ mod tests {
         }
         let msg = g.check(0, 7, 18.47, 1).unwrap_err().to_string();
         assert!(msg.contains("step 8") && msg.contains("diverged"), "{msg}");
+    }
+
+    #[test]
+    fn zero_val_response_tokens_leaves_eval_losses_none() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg = InstructConfig { lora_rank: 4, max_seq_len: 128, ..InstructConfig::default() };
+        let pipe = InstructPipeline::new(&TransformerConfig::tiny(), cfg).expect("pipeline");
+        let mut heldout = make_corpus(1);
+        heldout[0].instruction = "x".repeat(128);
+        let mut tcfg = InstructTrainingConfig { epochs: 1, ..Default::default() };
+        tcfg.checkpoint_dir = tmp.path().to_path_buf();
+        let mut t =
+            InstructTrainer::with_heldout(pipe, make_corpus(1), heldout, tcfg).expect("trainer");
+        assert_eq!(t.train().expect("train").epoch_metrics[0].val_loss, 0.0);
+        let (scored, init, fin) = t.telemetry();
+        assert!(scored.is_some_and(|n| n > 0) && init.is_none() && fin.is_none());
     }
 }

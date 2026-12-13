@@ -159,3 +159,14 @@ fn vocabulary_unk_token_names_only_an_unk_that_is_present() {
     assert_eq!(vocabulary_unk_token(&["a".into(), "b".into()]), None);
     assert_eq!(vocabulary_unk_token(&[]), None);
 }
+
+#[test]
+fn padded_vocab_preserves_lm_head_vocab_size_and_unk_slot_g6() {
+    let mut v = byte_level_vocab();
+    v.extend(std::iter::repeat_n(String::new(), 16));
+    let t1 = BPETokenizer::new(v, vec![], None).expect("padded byte");
+    assert_eq!((t1.vocab_size(), t1.unk_token_id()), (272, None));
+    let u = vec!["<unk>".into(), "a".into(), "b".into(), "<unk>".into(), "<unk>".into()];
+    let t2 = BPETokenizer::new(u, vec![], "<unk>").expect("padded unk");
+    assert_eq!((t2.vocab_size(), t2.unk_token_id()), (5, Some(0)));
+}

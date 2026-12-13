@@ -123,19 +123,18 @@ fn fd_gradient_q_v_lora_scale_2_0() {
     assert_gradients_match(2.0);
 }
 
-fn fd_check(g: &[f32], eps: f32, mut f: impl FnMut(usize, f32) -> f32) -> f32 {
+fn fd_check(g: &[f32], mut f: impl FnMut(usize, f32) -> f32) -> f32 {
     let sm = g.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
     assert!(sm > 1e-4, "grad too small: {sm:.3e}");
     (0..SAMPLES).fold(0.0_f32, |w, k| {
         let i = k.wrapping_mul(2_654_435_761).wrapping_add(12_345) % g.len();
-        w.max((g[i] - (f(i, eps) - f(i, -eps)) / (2.0 * eps)).abs() / sm)
+        w.max((g[i] - (f(i, EPS) - f(i, -EPS)) / (2.0 * EPS)).abs() / sm)
     })
 }
-
-fn fd_lora(l: &mut LoRALayer, eps: f32, f: impl Fn(&LoRALayer) -> f32) -> f32 {
+fn fd_lora(l: &mut LoRALayer, f: impl Fn(&LoRALayer) -> f32) -> f32 {
     let mut w = 0.0_f32;
     for (p, t) in [(Param::A, l.lora_a().clone()), (Param::B, l.lora_b().clone())] {
-        w = w.max(fd_check(&t.grad().expect("g").to_vec(), eps, |i, dv| {
+        w = w.max(fd_check(&t.grad().expect("g").to_vec(), |i, dv| {
             let ov = get(l, p, i);
             set(l, p, i, ov + dv);
             let v = f(l);
@@ -145,11 +144,11 @@ fn fd_lora(l: &mut LoRALayer, eps: f32, f: impl Fn(&LoRALayer) -> f32) -> f32 {
     }
     w
 }
-
 #[test]
 fn fd_gradient_k_o_lora_scale_1_and_2() {
-    use crate::transformer::{MultiHeadAttention as Mha, TransformerConfig as Cfg};
-    let mut attn = Mha::new(&Cfg::qwen2_0_5b());
+    let mut attn = crate::transformer::MultiHeadAttention::new(
+        &crate::transformer::TransformerConfig::qwen2_0_5b(),
+    );
     for (w, f) in [(&mut attn.w_q, 4.0), (&mut attn.w_v, 25.0), (&mut attn.w_o, 25.0)] {
         *w.data_mut() *= f;
     }
@@ -166,9 +165,8 @@ fn fd_gradient_k_o_lora_scale_1_and_2() {
         let y = attn.forward_with_lora_adapters(&x, 3, [None, Some(&k), None, Some(&o)]);
         y.set_grad(ndarray::Array1::from(c.clone()));
         y.backward_op().expect("backward").backward();
-        let (ke, oe) =
-            (fd_lora(&mut k, EPS, |l| d(&x, l, &o)), fd_lora(&mut o, EPS, |l| d(&x, &k, l)));
-        let ze = fd_check(&z.grad().expect("gz").to_vec(), EPS, |i, dv| {
+        let (ke, oe) = (fd_lora(&mut k, |l| d(&x, l, &o)), fd_lora(&mut o, |l| d(&x, &k, l)));
+        let ze = fd_check(&z.grad().expect("gz").to_vec(), |i, dv| {
             let ov = z.data()[i];
             z.data_mut()[i] = ov + dv;
             let v = d(&crate::autograd::ops::scale(&z, 1.0), &k, &o);

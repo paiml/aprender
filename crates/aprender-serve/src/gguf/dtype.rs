@@ -33,10 +33,10 @@ fn apr_qtype_to_dtype(qtype: u32) -> Result<&'static str> {
 /// this whitelist is SILENTLY decoded as Q4_K → garbage logits.
 ///
 /// The whitelist of GPU-eligible types is exactly:
-///   0=F32, 1=F16, 2=Q4_0, 3=Q4_1, 6=Q5_0, 7=Q5_1, 8=Q8_0, 10=Q2_K, 12=Q4_K,
-///   13=Q5_K, 14=Q6_K, 16=IQ2_XXS, 18=IQ3_XXS, 20=IQ4_NL, 21=IQ3_S, 22=IQ2_S,
-///   23=IQ4_XS, 30=BF16.
-/// Everything else — Q8_1(9), Q3_K(11), Q8_K(15), the rest of the IQ*
+///   0=F32, 1=F16, 2=Q4_0, 3=Q4_1, 6=Q5_0, 7=Q5_1, 8=Q8_0, 10=Q2_K, 11=Q3_K,
+///   12=Q4_K, 13=Q5_K, 14=Q6_K, 16=IQ2_XXS, 18=IQ3_XXS, 20=IQ4_NL, 21=IQ3_S,
+///   22=IQ2_S, 23=IQ4_XS, 30=BF16.
+/// Everything else — Q8_1(9), Q8_K(15), the rest of the IQ*
 /// families, unknown — is gated to CPU.
 ///
 /// #3931: this list is PARSED by `the_prose_whitelist_equals_the_expression`
@@ -78,7 +78,7 @@ fn apr_qtype_to_dtype(qtype: u32) -> Result<&'static str> {
 pub(crate) fn gpu_unsupported_quant_qtype(qtype: u32) -> bool {
     !matches!(
         qtype,
-        0 | 1 | 2 | 3 | 6 | 7 | 8 | 10 | 12 | 13 | 14 | 16 | 18 | 20 | 21 | 22 | 23 | 30
+        0 | 1 | 2 | 3 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 16 | 18 | 20 | 21 | 22 | 23 | 30
     )
 }
 

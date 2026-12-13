@@ -675,11 +675,17 @@ fn format_chatml(messages: &[serde_json::Value]) -> String {
 }
 
 #[cfg(feature = "inference")]
-#[derive(serde::Deserialize)]
-struct GpuCompletionRequest {
-    prompt: String,
-    #[serde(default = "default_max_tokens_gpu")]
-    max_tokens: usize,
+pub(super) struct GpuCompletionRequest {
+    pub(super) prompt: String,
+    pub(super) max_tokens: usize,
+}
+
+#[cfg(feature = "inference")]
+impl<'de> serde::Deserialize<'de> for GpuCompletionRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let (prompt, max_tokens, _, _) = d.deserialize_map(StrictCompletionVisitor(false))?;
+        Ok(Self { prompt, max_tokens: max_tokens.unwrap_or_else(default_max_tokens_gpu) })
+    }
 }
 
 #[cfg(feature = "inference")]

@@ -75,6 +75,8 @@ pub(crate) use matmul::{
 pub use matmul::{gemm_nf4_backward_a_cublas, gemm_nf4_dequant_cublas};
 #[cfg(feature = "cuda")]
 pub use matmul_f16::{gemm_f16_to_f32_backward_a, gemm_f16_to_f32_forward, gemm_forward_f16};
+#[cfg(feature = "cuda")]
+pub(crate) use normalization::validate_rmsnorm_eps;
 pub use normalization::{
     batched_rope_neox_backward, batched_rope_neox_forward, fused_residual_rmsnorm_forward,
     layer_norm_forward, per_head_rmsnorm_forward, rms_norm_forward, rms_norm_forward_with_eps,

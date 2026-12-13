@@ -93,15 +93,63 @@ impl Drop for PlanJsonGuard {
     }
 }
 
+/// Measured runtime values recorded by `execute_training` during a recipe run.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RunMeasurements {
+    pub(crate) loss_mask_mode: Option<&'static str>,
+    pub(crate) scored_tokens: Option<usize>,
+    pub(crate) padded_vocab_size: Option<usize>,
+    pub(crate) target_set: Option<Vec<String>>,
+    pub(crate) backend: Option<&'static str>,
+    pub(crate) initial_eval_loss: Option<f64>,
+    pub(crate) final_eval_loss: Option<f64>,
+}
+
+thread_local! {
+    static RUN_MEAS: std::cell::RefCell<Option<RunMeasurements>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Scopes [`RUN_MEAS`] to one `run_recipe_with` call and restores on drop.
+pub(crate) struct RunMeasurementsGuard(Option<RunMeasurements>);
+
+impl RunMeasurementsGuard {
+    pub(crate) fn start() -> Self {
+        Self(RUN_MEAS.with(|c| c.borrow_mut().take()))
+    }
+}
+
+impl Drop for RunMeasurementsGuard {
+    fn drop(&mut self) {
+        RUN_MEAS.with(|c| *c.borrow_mut() = self.0.take());
+    }
+}
+
+pub(crate) fn record_run(m: RunMeasurements) {
+    RUN_MEAS.with(|c| *c.borrow_mut() = Some(m));
+}
+
+pub(crate) fn take_run_measurements() -> RunMeasurements {
+    RUN_MEAS.with(|c| c.borrow_mut().take()).unwrap_or_default()
+}
+
 /// The values the run resolved after recipe defaults and flags.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct ResolvedRun<'a> {
     pub(crate) rank: u32,
+    pub(crate) alpha: f64,
+    pub(crate) dropout: f64,
+    pub(crate) target_set: &'a [String],
     pub(crate) learning_rate: f64,
     pub(crate) max_seq_len: usize,
     pub(crate) epochs: u32,
     pub(crate) quantize_nf4: bool,
     pub(crate) model_size: Option<&'a str>,
+    pub(crate) loss_mask_mode: Option<&'a str>,
+    pub(crate) scored_tokens: Option<usize>,
+    pub(crate) padded_vocab_size: Option<usize>,
+    pub(crate) backend: Option<&'a str>,
+    pub(crate) initial_eval_loss: Option<f64>,
+    pub(crate) final_eval_loss: Option<f64>,
 }
 
 /// Build the receipt object, written to `receipt.json` and printed by `--json`.
@@ -123,6 +171,9 @@ pub(crate) fn build_receipt(
             "method": recipe.method.as_str(),
             "seed": recipe.seed,
             "rank": resolved.rank,
+            "alpha": resolved.alpha,
+            "dropout": resolved.dropout,
+            "target_set": resolved.target_set,
             "epochs": resolved.epochs,
             "learning_rate": resolved.learning_rate,
             "max_seq_len": resolved.max_seq_len,
@@ -130,6 +181,12 @@ pub(crate) fn build_receipt(
             "model_size": resolved.model_size,
             "eval_benchmark": recipe.benchmark,
         },
+        "loss_mask_mode": resolved.loss_mask_mode,
+        "scored_tokens": resolved.scored_tokens,
+        "padded_vocab_size": resolved.padded_vocab_size,
+        "backend": resolved.backend,
+        "initial_eval_loss": resolved.initial_eval_loss,
+        "final_eval_loss": resolved.final_eval_loss,
         "overrides": base.overrides,
         "validated_not_applied": base.validated_not_applied,
     })
@@ -145,14 +202,29 @@ pub(crate) fn receipt_dir(output: Option<&Path>) -> PathBuf {
 
 /// Write `receipt.json` (pretty, trailing newline) and return its path.
 pub(crate) fn write_receipt(dir: &Path, receipt: &Value) -> Result<PathBuf> {
+    use std::io::Write;
     std::fs::create_dir_all(dir)
         .map_err(|e| CliError::ValidationFailed(format!("cannot create {}: {e}", dir.display())))?;
     let path = dir.join(RECEIPT_FILE);
+    let ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let tmp = dir.join(format!(".{RECEIPT_FILE}.{}.{ns}.tmp", std::process::id()));
     let mut text = serde_json::to_string_pretty(receipt)
         .map_err(|e| CliError::ValidationFailed(format!("cannot serialize receipt: {e}")))?;
     text.push('\n');
-    std::fs::write(&path, text)
-        .map_err(|e| CliError::ValidationFailed(format!("cannot write {}: {e}", path.display())))?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| CliError::ValidationFailed(format!("cannot write {}: {e}", tmp.display())))?;
+    let res = f.write_all(text.as_bytes()).and_then(|()| f.sync_all());
+    drop(f);
+    res.and_then(|()| std::fs::rename(&tmp, &path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            CliError::ValidationFailed(format!("cannot write {}: {e}", path.display()))
+        })?;
     Ok(path)
 }
 

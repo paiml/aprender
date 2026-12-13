@@ -33,6 +33,8 @@ fn test_completion_request_serde() {
         stop: Some(vec!["END".to_string()]),
         echo: false,
         logprobs: None,
+        user: None,
+        stream_options: None,
     };
     let json = serde_json::to_string(&req).expect("JSON serialization failed");
     let parsed: CompletionRequest = serde_json::from_str(&json).expect("JSON deserialization failed");

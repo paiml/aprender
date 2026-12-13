@@ -349,6 +349,7 @@ fn build_instruct_config(
         gradient_clip_norm: Some(1.0),
         quantize_nf4: matches!(config.method, Method::QLoRA),
         lora_target_modules: InstructConfig::default().lora_target_modules,
+        ..InstructConfig::default()
     }
 }
 
@@ -384,6 +385,7 @@ fn execute_training(
     model_size: Option<&str>,
     gpu_backend: &str,
     max_seq_len: Option<usize>,
+    lora_dropout: f32,
 ) -> Result<()> {
     use entrenar::finetune::instruct_corpus::InstructSample;
     use entrenar::finetune::instruct_pipeline::InstructPipeline;
@@ -418,7 +420,8 @@ fn execute_training(
 
     // 3. Create InstructPipeline from APR model.
     // Defect 2 fix: thread the CLI --max-seq-len through instead of hardcoding 512.
-    let instruct_config = build_instruct_config(config, learning_rate, epochs, max_seq_len);
+    let mut instruct_config = build_instruct_config(config, learning_rate, epochs, max_seq_len);
+    instruct_config.lora_dropout = lora_dropout;
 
     if !json_output {
         output::pipeline_stage("Training", output::StageStatus::Running);
@@ -453,6 +456,7 @@ fn execute_training(
             json_output,
             corpus,
             wgpu_instruct_max_seq_len(&instruct_config),
+            lora_dropout,
         );
     }
 
@@ -462,8 +466,11 @@ fn execute_training(
     // On gx10 (120GB VRAM), the 20-min CPU dequant is acceptable for the 15-40x
     // backward speedup from cuBLAS vs WGSL.
     eprintln!("[training] Loading model via InstructPipeline (F32 dequant)...");
+    let targets = &instruct_config.lora_target_modules;
+    let target_set = targets.iter().map(|m| m.name().into()).collect();
     let pipeline = InstructPipeline::from_apr(model_path, &model_config, instruct_config)
         .map_err(|e| CliError::ValidationFailed(format!("Failed to create pipeline: {e}")))?;
+    let actual_backend = if pipeline.is_cuda() { "cuda" } else { "cpu" };
 
     // 4. Create trainer and run
     let train_config = instruct_training_config(epochs, corpus.len(), output_path);
@@ -481,6 +488,18 @@ fn execute_training(
     display_training_result(&result, json_output);
 
     report_checkpoint_output(output_path, json_output)?;
+
+    use super::finetune_recipe_run::{record_run, RunMeasurements};
+    let (scored_tokens, initial_eval_loss, final_eval_loss) = trainer.telemetry();
+    record_run(RunMeasurements {
+        loss_mask_mode: Some("response-only"),
+        scored_tokens,
+        padded_vocab_size: Some(model_config.vocab_size),
+        target_set: Some(target_set),
+        backend: Some(actual_backend),
+        initial_eval_loss,
+        final_eval_loss,
+    });
 
     Ok(())
 }
@@ -700,7 +719,9 @@ fn execute_training_wgpu(
     json_output: bool,
     corpus: Vec<entrenar::finetune::instruct_corpus::InstructSample>,
     max_seq_len: usize,
+    lora_dropout: f32,
 ) -> Result<()> {
+    check_lora_dropout_compat(false, None, &[], "wgpu", lora_dropout)?;
     use entrenar::finetune::wgpu_pipeline::WgpuInstructPipeline;
     use entrenar::tokenizer::HfTokenizer;
 
@@ -803,7 +824,7 @@ fn execute_training_wgpu(
         inter,
         lora_rank,
         lora_alpha,
-        &["q_proj", "v_proj"],
+        &super::train_recipe_lora::DEFAULT_TARGET_MODULES,
         eps,
         learning_rate as f32,
     );
@@ -817,11 +838,17 @@ fn execute_training_wgpu(
     // DPO data has "chosen" field; SFT data has "instruction"/"response"
     let is_dpo = wgpu_data_is_dpo(data_path);
 
-    if is_dpo {
+    use super::finetune_recipe_run::{record_run, RunMeasurements};
+    use super::train_recipe_lora::DEFAULT_TARGET_MODULES;
+    let (loss_mask_mode, scored_tokens) = if is_dpo {
         train_wgpu_dpo(&mut pipeline, data_path, epochs, json_output)?;
+        (Some("dpo"), None)
     } else {
-        train_wgpu_sft(&mut pipeline, &corpus, epochs, json_output)?;
-    }
+        (
+            Some("response-only"),
+            train_wgpu_sft(&mut pipeline, &corpus, epochs, json_output)?,
+        )
+    };
 
     eprintln!(
         "[wgpu] Training complete in {:.1}s",
@@ -831,6 +858,15 @@ fn execute_training_wgpu(
     // Save LoRA adapter in PEFT format
     let lora_alpha = config.alpha;
     export_wgpu_adapter(&pipeline, output_path, lora_alpha)?;
+
+    record_run(RunMeasurements {
+        loss_mask_mode,
+        scored_tokens,
+        padded_vocab_size: Some(model_config.vocab_size),
+        target_set: Some(DEFAULT_TARGET_MODULES.map(str::to_string).to_vec()),
+        backend: Some("wgpu"),
+        ..Default::default()
+    });
 
     Ok(())
 }
@@ -1001,7 +1037,8 @@ fn train_wgpu_sft(
     corpus: &[entrenar::finetune::instruct_corpus::InstructSample],
     epochs: u32,
     json_output: bool,
-) -> Result<()> {
+) -> Result<Option<usize>> {
+    let mut total_scored = 0usize;
     for epoch in 0..epochs {
         let mut total_loss = 0.0f32;
         let mut total_tokens = 0usize;
@@ -1026,6 +1063,7 @@ fn train_wgpu_sft(
             }
         }
 
+        total_scored += total_tokens;
         let avg_loss = if total_tokens > 0 {
             total_loss / total_tokens as f32
         } else {
@@ -1033,7 +1071,7 @@ fn train_wgpu_sft(
         };
         eprintln!("  Epoch {} complete: avg_loss={:.4}", epoch + 1, avg_loss);
     }
-    Ok(())
+    Ok((total_scored > 0).then_some(total_scored))
 }
 
 /// Decide whether a wgpu adapter export left a usable file. The export must succeed and the file
@@ -1100,7 +1138,12 @@ fn execute_training(
     epochs: u32,
     learning_rate: f64,
     json_output: bool,
+    _model_size: Option<&str>,
+    _gpu_backend: &str,
+    _max_seq_len: Option<usize>,
+    lora_dropout: f32,
 ) -> Result<()> {
+    check_lora_dropout_compat(false, Some("non-training stub"), &[], "", lora_dropout)?;
     execute_training_stub(
         model_path,
         config,
@@ -1429,6 +1472,45 @@ pub(crate) fn resolve_run_config(
     Ok(config)
 }
 
+/// The alpha a run trains with: the user's `--lora-alpha` when given, else the planned alpha.
+/// A non-positive or non-finite `--lora-alpha` is refused here, before any model is loaded.
+pub(crate) fn cli_lora_alpha_or(planned: f32, cli: Option<f32>) -> Result<f32> {
+    match cli {
+        None => Ok(planned),
+        Some(alpha) if alpha.is_finite() && alpha > 0.0 => Ok(alpha),
+        Some(alpha) => Err(CliError::ValidationFailed(format!(
+            "--lora-alpha must be a positive number, got {alpha}"
+        ))),
+    }
+}
+
+pub(crate) fn cli_lora_dropout_or(default: f32, cli: Option<f32>) -> Result<f32> {
+    match cli.unwrap_or(default) {
+        d if d.is_finite() && (0.0..1.0).contains(&d) => Ok(d),
+        d => Err(CliError::ValidationFailed(format!(
+            "--lora-dropout invalid: {d}"
+        ))),
+    }
+}
+
+pub(crate) fn check_lora_dropout_compat(
+    merge: bool,
+    task: Option<&str>,
+    adapters: &[String],
+    gpu: &str,
+    d: f32,
+) -> Result<()> {
+    let m = merge
+        .then_some("--merge")
+        .or_else(|| task.filter(|t| matches!(*t, "classify" | "instruct" | "non-training stub")))
+        .or_else(|| (!adapters.is_empty()).then_some("--adapters"))
+        .or_else(|| (gpu == "wgpu").then_some("WGPU"));
+    m.filter(|_| d > 0.0).map_or(Ok(()), |t| {
+        Err(CliError::ValidationFailed(format!(
+            "--lora-dropout unsupported on {t}"
+        )))
+    })
+}
 /// Run the finetune command
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::disallowed_methods)]
@@ -1467,10 +1549,13 @@ pub(crate) fn run(
     json_output: bool,
     experimental_mps: bool,
     gpu_share: u32,
+    lora_alpha: Option<f32>,
+    lora_dropout: Option<f32>,
 ) -> Result<()> {
     contract_pre_rank_bounds_safety!();
     contract_pre_alpha_rank_ratio!();
     contract_pre_checkpoint_metadata_roundtrip!();
+    let lora_dropout = cli_lora_dropout_or(0.0, lora_dropout)?;
     let checkpoint_format =
         super::finetune_ckpt_format::resolve_for_run(checkpoint_format, task, merge_mode)?;
     if experimental_mps {
@@ -1483,6 +1568,8 @@ pub(crate) fn run(
     if wait_gpu > 0 {
         wait_for_gpu_vram(wait_gpu, vram_gb, task)?;
     }
+
+    check_lora_dropout_compat(merge_mode, task, adapters, gpu_backend, lora_dropout)?;
 
     // Early sub-modes (merge / classify / multi-adapter) keep the classic 2e-4
     // default when --learning-rate is omitted. The rank-aware auto-lowering
@@ -1529,7 +1616,10 @@ pub(crate) fn run(
 
     let model_params = resolve_model_params(model_size, model_path)?;
 
-    let config = resolve_run_config(model_params, vram_gb, ft_method, rank)?;
+    let mut config = resolve_run_config(model_params, vram_gb, ft_method, rank)?;
+    // `--lora-alpha` is applied after the plan so the banner, the plan and the training
+    // config all carry the same alpha. `--recipe` refuses this flag, so the two never mix.
+    config.alpha = cli_lora_alpha_or(config.alpha, lora_alpha)?;
 
     // FALSIFY-QLORA-RANK-AWARE-LR: resolve the effective learning rate. An
     // explicit --learning-rate wins; otherwise use the rank-aware recommendation
@@ -1572,6 +1662,7 @@ pub(crate) fn run(
         model_size,
         gpu_backend,
         max_seq_len,
+        lora_dropout,
     )
 }
 
@@ -1580,7 +1671,7 @@ pub(crate) fn run(
 fn resolve_recipe_hparams(
     recipe: &super::train_recipe::TrainRecipe,
     flags: &RecipeRunFlags<'_>,
-) -> Result<(u32, f64, usize)> {
+) -> Result<(u32, f64, f64, usize)> {
     let ft_method: FinetuneMethod = recipe
         .method
         .as_str()
@@ -1588,11 +1679,12 @@ fn resolve_recipe_hparams(
         .map_err(CliError::ValidationFailed)?;
     let params = resolve_model_params(recipe_model_size(flags, recipe), Some(&recipe.base))?;
     let config = resolve_run_config(params, flags.vram_gb, ft_method, recipe.rank)?;
+    let alpha = recipe.lora.alpha.unwrap_or_else(|| f64::from(config.alpha));
     let lr = recipe
         .learning_rate
         .unwrap_or_else(|| f64::from(config.learning_rate));
     let max_seq_len = wgpu_max_seq_len(recipe.max_seq_len);
-    Ok((config.rank, lr, max_seq_len))
+    Ok((config.rank, alpha, lr, max_seq_len))
 }
 
 /// The `apr finetune` flags that still apply beside `--recipe`: where and how
@@ -1817,6 +1909,9 @@ pub(crate) fn run_from_recipe(recipe_path: &Path, flags: &RecipeRunFlags<'_>) ->
                 flags.json_output,
                 flags.experimental_mps,
                 flags.gpu_share,
+                // `--recipe` refuses `--lora-alpha` and `--lora-dropout` (clap conflict).
+                None,
+                None,
             )
         },
     )
@@ -1843,6 +1938,7 @@ where
     let _lora = super::train_recipe_lora::activate(&recipe.lora);
     let _plan_json =
         super::finetune_recipe_run::PlanJsonGuard::suppress(flags.json_output && !flags.plan_only);
+    let _meas = super::finetune_recipe_run::RunMeasurementsGuard::start();
     if !receipt.overrides.is_empty() {
         eprintln!(
             "[recipe] overridden by flags: {}",
@@ -1876,14 +1972,28 @@ fn emit_run_receipt(
     out: &mut dyn std::io::Write,
 ) -> Result<()> {
     use super::finetune_recipe_run as frr;
-    let (rank, learning_rate, max_seq_len) = resolve_recipe_hparams(recipe, flags)?;
+    let (rank, alpha, learning_rate, max_seq_len) = resolve_recipe_hparams(recipe, flags)?;
+    let meas = frr::take_run_measurements();
+    let target_set = meas
+        .target_set
+        .as_deref()
+        .unwrap_or(&recipe.lora.target_modules);
     let resolved = frr::ResolvedRun {
         rank,
+        alpha,
+        dropout: super::train_recipe_lora::DEFAULT_LORA_DROPOUT,
+        target_set,
         learning_rate,
         max_seq_len,
         epochs,
         quantize_nf4,
         model_size: recipe_model_size(flags, recipe),
+        loss_mask_mode: meas.loss_mask_mode,
+        scored_tokens: meas.scored_tokens,
+        padded_vocab_size: meas.padded_vocab_size,
+        backend: meas.backend,
+        initial_eval_loss: meas.initial_eval_loss,
+        final_eval_loss: meas.final_eval_loss,
     };
     let value = frr::build_receipt(
         recipe,
@@ -1948,6 +2058,7 @@ fn run_finetune_training(
     model_size: Option<&str>,
     gpu_backend: &str,
     max_seq_len: Option<usize>,
+    lora_dropout: f32,
 ) -> Result<()> {
     let data = match data_path {
         Some(d) if d.exists() => d,
@@ -1985,6 +2096,7 @@ fn run_finetune_training(
         model_size,
         gpu_backend,
         max_seq_len,
+        lora_dropout,
     )
 }
 
@@ -2947,3 +3059,11 @@ mod display_tests;
 #[cfg(test)]
 #[path = "finetune_recipe_tests.rs"]
 mod recipe_tests;
+
+#[cfg(test)]
+#[path = "finetune_lora_alpha_tests.rs"]
+mod lora_alpha_tests;
+
+#[cfg(test)]
+#[path = "finetune_lora_dropout_tests.rs"]
+mod lora_dropout_tests;

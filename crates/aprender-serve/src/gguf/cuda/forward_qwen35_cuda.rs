@@ -484,12 +484,51 @@ impl<'a> Qwen35CudaModel<'a> {
         })
     }
 
+    fn check_conv_config(
+        conv_kernel: usize,
+        head_k_dim: usize,
+        head_v_dim: usize,
+        conv_dim: usize,
+    ) -> Result<usize> {
+        let shape = |reason: String| RealizarError::InvalidShape { reason };
+        if conv_kernel == 0 || head_k_dim == 0 || head_v_dim == 0 || conv_dim == 0 {
+            return Err(shape(format!(
+                "qwen35_cuda: conv_kernel ({conv_kernel}) and conv_dim ({conv_dim}) must be >= 1"
+            )));
+        }
+        let ck = u32::try_from(conv_kernel)
+            .map_err(|_| shape(format!("qwen35_cuda: conv_kernel {conv_kernel} > u32::MAX")))?;
+        let cd = u32::try_from(conv_dim)
+            .map_err(|_| shape(format!("qwen35_cuda: conv_dim {conv_dim} > u32::MAX")))?;
+        (cd as usize)
+            .checked_mul((ck - 1) as usize)
+            .ok_or_else(|| shape("qwen35_cuda: conv state length overflows usize".to_string()))
+    }
+
+    fn check_conv1d_weight_len(conv_dim: u32, conv_kernel: u32, weight_len: usize) -> Result<()> {
+        let expected = (conv_dim as usize)
+            .checked_mul(conv_kernel as usize)
+            .ok_or_else(|| RealizarError::InvalidShape {
+                reason: "qwen35_cuda: ssm_conv1d weight length overflows usize".to_string(),
+            })?;
+        if weight_len != expected {
+            return Err(RealizarError::InvalidShape {
+                reason: format!(
+                    "qwen35_cuda: ssm_conv1d weight has {weight_len} floats, expected {expected}"
+                ),
+            });
+        }
+        Ok(())
+    }
+
     /// Upload one `DeltaNet` layer's tensors.
     fn build_layer(
         executor: &mut CudaExecutor,
         il: usize,
         d: &crate::gguf::forward_qwen35::Qwen35OwnedDeltaNetLayer,
+        dims: Qwen35CudaDims,
     ) -> Result<CudaDeltaNetLayer> {
+        Self::check_conv1d_weight_len(dims.conv_dim, dims.conv_kernel, d.ssm_conv1d_weight.len())?;
         let q = |e: &mut CudaExecutor, suffix: &str, t: &OwnedQuantizedTensor| {
             Self::upload_quant(e, &format!("qwen35.blk.{il}.{suffix}"), t)
         };
@@ -610,11 +649,12 @@ impl<'a> Qwen35CudaModel<'a> {
     ) -> Result<Self> {
         let dims = Self::dims_of(model);
         Self::check_head_grouping(dims)?;
-        if dims.conv_kernel == 0 {
-            return Err(RealizarError::InvalidShape {
-                reason: "qwen35_cuda: conv_kernel must be at least 1".to_string(),
-            });
-        }
+        Self::check_conv_config(
+            model.conv_kernel,
+            model.head_k_dim,
+            model.head_v_dim,
+            model.head_k_dim * model.num_k_heads * 2 + model.head_v_dim * model.num_v_heads,
+        )?;
         if max_seq_len == 0 {
             return Err(RealizarError::InvalidShape {
                 reason: "qwen35_cuda: max_seq_len must be at least 1".to_string(),
@@ -639,7 +679,7 @@ impl<'a> Qwen35CudaModel<'a> {
         for (il, layer) in model.layers.iter().enumerate() {
             layers.push(match layer {
                 Qwen35OwnedLayer::DeltaNet(d) => {
-                    CudaLayer::DeltaNet(Box::new(Self::build_layer(&mut executor, il, d)?))
+                    CudaLayer::DeltaNet(Box::new(Self::build_layer(&mut executor, il, d, dims)?))
                 },
                 Qwen35OwnedLayer::Attention(a) => CudaLayer::Attention(Box::new(
                     Self::build_attention_layer(&mut executor, il, a)?,
@@ -1998,3 +2038,140 @@ mod qwen35_cuda_tests;
 #[cfg(test)]
 #[path = "forward_qwen35_decode_overhead_tests.rs"]
 mod qwen35_decode_overhead_tests;
+
+#[cfg(test)]
+mod qwen35_cuda_conv1_tests {
+    use super::*;
+    use crate::gguf::{test_factory::GGUFBuilder, GGUFModel};
+
+    fn q8_0(rows: usize, cols: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(rows * (cols / 32) * 34);
+        let scale = half::f16::from_f32(0.05).to_le_bytes();
+        for _ in 0..rows * (cols / 32) {
+            out.extend_from_slice(&scale);
+            out.extend_from_slice(&[1u8; 32]);
+        }
+        out
+    }
+
+    fn build_conv1_model_bytes() -> Vec<u8> {
+        let h = 32usize;
+        let mut b = GGUFBuilder::new()
+            .architecture("qwen35")
+            .hidden_dim("qwen35", h as u32)
+            .num_layers("qwen35", 1)
+            .num_heads("qwen35", 1)
+            .num_kv_heads("qwen35", 1)
+            .ffn_hidden_dim("qwen35", h as u32)
+            .context_length("qwen35", 16)
+            .add_u32("qwen35.attention.key_length", h as u32)
+            .add_u32("qwen35.full_attention_interval", 4)
+            .add_u32("qwen35.ssm.state_size", h as u32)
+            .add_u32("qwen35.ssm.group_count", 1)
+            .add_u32("qwen35.ssm.time_step_rank", 1)
+            .add_u32("qwen35.ssm.conv_kernel", 1)
+            .add_f32_tensor("token_embd.weight", &[4, h as u64], &vec![0.1; 4 * h])
+            .add_q8_0_tensor("output.weight", &[4, h as u64], &q8_0(4, h));
+        for (n, len, v) in [
+            ("output_norm.weight", h, 1.0),
+            ("blk.0.attn_norm.weight", h, 1.0),
+            ("blk.0.ssm_a", 1, 0.1),
+            ("blk.0.ssm_dt.bias", 1, 0.1),
+            ("blk.0.ssm_conv1d.weight", 96, 0.25),
+            ("blk.0.ssm_norm.weight", h, 1.0),
+            ("blk.0.post_attention_norm.weight", h, 1.0),
+        ] {
+            b = b.add_f32_tensor(n, &[len as u64], &vec![v; len]);
+        }
+        for (n, r) in [
+            ("blk.0.attn_qkv.weight", 96),
+            ("blk.0.attn_gate.weight", h),
+            ("blk.0.ssm_alpha.weight", 1),
+            ("blk.0.ssm_beta.weight", 1),
+            ("blk.0.ssm_out.weight", h),
+            ("blk.0.ffn_gate.weight", h),
+            ("blk.0.ffn_up.weight", h),
+            ("blk.0.ffn_down.weight", h),
+        ] {
+            b = b.add_q8_0_tensor(n, &[r as u64, h as u64], &q8_0(r, h));
+        }
+        b.build()
+    }
+
+    #[test]
+    fn qwen35_cuda_conv_config_and_weight_len_guards_run_without_gpu() {
+        for (ck, hk, hv, cd) in [
+            (0, 32, 32, 96),
+            ((1 << 32) + 1, 32, 32, 96),
+            (1, 0, 32, 96),
+            (1, 32, 0, 96),
+            (1, 32, 32, 0),
+        ] {
+            assert!(Qwen35CudaModel::check_conv_config(ck, hk, hv, cd).is_err());
+        }
+        assert_eq!(
+            Qwen35CudaModel::check_conv_config(1, 32, 32, 96).expect("k=1"),
+            0
+        );
+        assert_eq!(
+            Qwen35CudaModel::check_conv_config(4, 32, 32, 96).expect("k=4"),
+            288
+        );
+        assert!(Qwen35CudaModel::check_conv1d_weight_len(96, 1, 4).is_err());
+        assert!(Qwen35CudaModel::check_conv1d_weight_len(96, 1, 97).is_err());
+        assert!(Qwen35CudaModel::check_conv1d_weight_len(96, 1, 96).is_ok());
+    }
+
+    #[test]
+    fn qwen35_cuda_conv_kernel_1_guards_and_zero_len_state_end_to_end() {
+        let Ok(exec) = CudaExecutor::new(0) else {
+            return;
+        };
+        let bytes = build_conv1_model_bytes();
+        let gm = GGUFModel::from_bytes(&bytes).expect("gguf");
+        let base = Qwen35Model::create_base_model(&gm, &bytes).expect("base");
+        let mut qwen = Qwen35Model::from_model_and_layers(&base, &gm, &bytes).expect("qwen35");
+        if let Qwen35OwnedLayer::DeltaNet(ref mut dn) = qwen.layers[0] {
+            dn.ssm_conv1d_weight = vec![0.1; 4];
+        }
+        assert!(Qwen35CudaModel::new(&qwen, exec).is_err());
+        if let Qwen35OwnedLayer::DeltaNet(ref mut dn) = qwen.layers[0] {
+            dn.ssm_conv1d_weight = vec![0.25; 96];
+        }
+        if let Ok(exec2) = CudaExecutor::new(0) {
+            qwen.conv_kernel = (1usize << 32) + 1;
+            assert!(Qwen35CudaModel::new(&qwen, exec2).is_err());
+            qwen.conv_kernel = 1;
+        }
+        let mut gpu =
+            Qwen35CudaModel::new(&qwen, CudaExecutor::new(0).expect("exec")).expect("conv=1");
+        assert_eq!(gpu.state().conv_len(), 0);
+        let ssm0 = vec![0.0f32; gpu.state().ssm_len()];
+        gpu.upload_layer(0, &[], &ssm0).expect("upload");
+        assert!(gpu.download_layer(0).expect("download").0.is_empty());
+        let mut st = gpu.new_state().expect("st");
+        let mut ckpt = None;
+        gpu.save_checkpoint(&st, &mut ckpt).expect("save");
+        assert!(gpu
+            .restore_checkpoint(ckpt.as_ref().expect("ckpt"), &mut st)
+            .expect("restore"));
+        gpu.reset_state(&mut st).expect("reset");
+        let logits = gpu.forward_single(0, &mut st, 0).expect("eager");
+        assert!(logits.len() == 4 && logits.iter().all(|v| v.is_finite()));
+        gpu.set_decode_graph(true);
+        let mut st_g = gpu.new_state().expect("g");
+        assert_eq!(gpu.forward_single(0, &mut st_g, 0).expect("graph"), logits);
+        let mut st_p = gpu.new_state().expect("p");
+        assert_eq!(
+            gpu.prefill(&[0, 1], &mut st_p, 0).expect("prefill").len(),
+            4
+        );
+        let mut bs = vec![gpu.new_state().expect("b0"), gpu.new_state().expect("b1")];
+        assert_eq!(
+            gpu.forward_batch(&[0, 1], &mut bs, &[0, 0], &[true, true])
+                .expect("batch")
+                .len(),
+            2
+        );
+    }
+}
