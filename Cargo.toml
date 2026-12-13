@@ -60,6 +60,7 @@ members = [
     "crates/aprender-train-shell",
     "crates/aprender-train-bench",
     "crates/aprender-train-wasm",
+    "crates/aprender-train-protocol",
     # "crates/aprender-train-canary",  # Excluded: sqlite3/burn link conflict AND
     #   non-portable absolute `path = "/home/noah/src/trueno"` patch (breaks any
     #   checkout without that sibling — intel, clean-room, CI). Dev-only, publish=false.
