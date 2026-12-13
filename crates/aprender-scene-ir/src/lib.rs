@@ -33,9 +33,9 @@ pub use color::{
     VIRIDIS_ANCHORS_OKLAB, VIRIDIS_ANCHORS_SRGB, VIRIDIS_LUT,
 };
 pub use packet::{
-    CameraRig, HudItem, Instance2d, Instance3d, Light, LightKind, LightingRigId, PacketError,
-    PacketHeader, PacketItem, PathBatch, PathOp, Rect2d, RgbaLinear, ScenePacketArena,
-    ScenePacketRef, Shape2d, TextRun,
+    AssetDigestEntry, AssetKind, CameraRig, HudItem, Instance2d, Instance3d, Light, LightKind,
+    LightingRigId, PacketError, PacketHeader, PacketItem, PathBatch, PathOp, Rect2d, RgbaLinear,
+    ScenePacketArena, ScenePacketRef, Shape2d, TextRun,
 };
 pub use raster::{over_linear, roi_ssim, worst_tile_ssim_64, FrameTarget, SimdSwRaster};
 pub use safety::{
