@@ -5,6 +5,7 @@
 
 use alloc::vec::Vec;
 
+use crate::hash::Sha256;
 use crate::safety::{BudgetError, MAX_EVENTS};
 
 /// One input applied on a frame.
@@ -75,5 +76,40 @@ impl EventTape {
     /// `true` when the tape holds no events.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Iterate over all `(frame_index, event)` entries in deterministic replay order.
+    pub fn iter(&self) -> impl Iterator<Item = (u64, &TapeEvent)> {
+        self.entries.iter().map(|(frame, event)| (*frame, event))
+    }
+
+    /// Canonical 32-byte SHA-256 digest of the sorted tape entries (`-0.0` normalized to `+0.0`).
+    pub fn digest(&self) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(b"APR-EVENT-TAPE-V1");
+        h.update(&(self.entries.len() as u64).to_le_bytes());
+        for &(frame, event) in &self.entries {
+            h.update(&frame.to_le_bytes());
+            match event {
+                TapeEvent::ParamSet { param_id, value } => {
+                    h.update(&[0]);
+                    h.update(&param_id.to_le_bytes());
+                    let bits = if value == 0.0 { 0 } else { value.to_bits() };
+                    h.update(&bits.to_le_bytes());
+                }
+                TapeEvent::PointerImpulse { x, y } => {
+                    h.update(&[1]);
+                    for v in [x, y] {
+                        let bits = if v == 0.0 { 0 } else { v.to_bits() };
+                        h.update(&bits.to_le_bytes());
+                    }
+                }
+                TapeEvent::ScenarioSwitch { scenario_id } => {
+                    h.update(&[2]);
+                    h.update(&scenario_id.to_le_bytes());
+                }
+            }
+        }
+        h.finalize()
     }
 }
