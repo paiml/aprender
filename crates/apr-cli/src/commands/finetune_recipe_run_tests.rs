@@ -682,3 +682,32 @@ fn wgpu_run_trains_at_the_recipe_max_seq_len_not_a_hardcoded_512() {
         "the WGPU pipeline must take max_seq_len, not a literal 512"
     );
 }
+
+#[test]
+fn receipt_records_measured_lora_alpha_and_dropout_verbatim() {
+    let dir = scratch("measured-alpha-dropout");
+    let path = dir.join("r.yaml");
+    std::fs::write(&path, recipe_text(9)).expect("recipe");
+    let adapter = dir.join("out/adapter.apr");
+    let flags = run_flags(Some(&adapter), false, true);
+    let (recipe, receipt) =
+        crate::commands::finetune::recipe_receipt_for_run(&path, &flags).expect("preflight");
+    let mut out: Vec<u8> = Vec::new();
+    crate::commands::finetune::run_recipe_with(&recipe, &receipt, &flags, &mut out, |_, _, _| {
+        record_run(RunMeasurements {
+            alpha: Some(12.5),
+            dropout: Some(0.25),
+            target_set: Some(vec!["q_proj".into(), "v_proj".into()]),
+            ..Default::default()
+        });
+        Ok(())
+    })
+    .expect("run ok");
+    let v: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("out").join(RECEIPT_FILE)).expect("receipt"),
+    )
+    .expect("json");
+    assert_eq!(v["hyperparameters"]["alpha"], 12.5);
+    assert_eq!(v["hyperparameters"]["dropout"], 0.25);
+    std::fs::remove_dir_all(&dir).ok();
+}

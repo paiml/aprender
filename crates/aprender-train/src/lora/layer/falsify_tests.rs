@@ -212,7 +212,7 @@ fn test_falsify_f_dropout_001_training_dropout_changes_output() {
     let y_baseline = baseline.forward(&x);
 
     // Training mode with dropout p = 0.5 and a fixed seed.
-    let mut dropped =
+    let dropped =
         lora_with_nonzero_adapter(d_out, d_in, rank).with_dropout(0.5).with_dropout_seed(42);
     dropped.train();
     let y_dropped = dropped.forward(&x);
@@ -267,9 +267,9 @@ fn test_falsify_f_dropout_003_seed_is_deterministic() {
     let rank = 3;
     let x = Tensor::from_vec((0..d_in).map(|i| (i as f32 * 0.31).cos() + 1.0).collect(), true);
 
-    let mut a = lora_with_nonzero_adapter(d_out, d_in, rank).with_dropout(0.4).with_dropout_seed(7);
+    let a = lora_with_nonzero_adapter(d_out, d_in, rank).with_dropout(0.4).with_dropout_seed(7);
     a.train();
-    let mut b = lora_with_nonzero_adapter(d_out, d_in, rank).with_dropout(0.4).with_dropout_seed(7);
+    let b = lora_with_nonzero_adapter(d_out, d_in, rank).with_dropout(0.4).with_dropout_seed(7);
     b.train();
 
     let ya = a.forward(&x);
@@ -297,7 +297,7 @@ fn test_falsify_f_dropout_004_some_inputs_zeroed_in_training() {
     let baseline = lora_with_nonzero_adapter(d_out, d_in, rank);
     let y_baseline = baseline.forward(&x);
 
-    let mut dropped =
+    let dropped =
         lora_with_nonzero_adapter(d_out, d_in, rank).with_dropout(0.5).with_dropout_seed(99);
     dropped.train();
     let y_dropped = dropped.forward(&x);
