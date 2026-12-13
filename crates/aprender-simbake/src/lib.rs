@@ -5,7 +5,7 @@
 //! * [`blob`]: the §8.3 blob generator for public fixtures.
 //!
 //! Not in this slice: `apr project digest`, the sim extension and OPSD1 (§8.4),
-//! materialize/dematerialize (S1c) and the wasm-safe reader split (S7).
+//! and the wasm-safe reader split (S7).
 
 pub mod blob;
 pub mod digest;
@@ -14,6 +14,7 @@ pub mod model;
 pub mod sim;
 
 pub use digest::bake_digest;
+pub use fcpxml::{dematerialize, materialize};
 pub use model::{
     Asset, BaseProject, Captions, Clip, Lane, LaneKind, Marker, ProjectKind, Rational, Refusal,
 };
@@ -26,6 +27,7 @@ mod fixture_tests {
     use crate::model::{
         Asset, BaseProject, Captions, Clip, Lane, LaneKind, Marker, ProjectKind, Rational,
     };
+    use crate::{dematerialize as dm, materialize as mt};
 
     const BLOBS: &str = include_str!("../tests/fixtures/media-blob/blobs.txt");
     const FIXTURE: &str = include_str!("../tests/fixtures/media-blob/project.fcpxml");
@@ -894,5 +896,61 @@ mod fixture_tests {
         );
         assert_ne!(edited, FIXTURE, "the edit must change the file");
         assert_eq!(refusal_rule(&edited), "R12");
+    }
+
+    #[test]
+    fn materialize_dematerialize_and_planted_faults() {
+        type R = std::collections::BTreeMap<String, std::path::PathBuf>;
+        let dir = std::env::temp_dir().join(format!("simbake-s1c-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (line, a) in BLOBS.lines().zip(assets()) {
+            let p = dir.join(&a.rel_path);
+            std::fs::create_dir_all(p.parent().expect("p")).expect("d");
+            let (l, _) = line.split_once(' ').expect("blob");
+            std::fs::write(p, blob(l, a.bytes as usize)).expect("w");
+        }
+        let roots = R::from([("r0".into(), dir.clone())]);
+        let mat = mt(FIXTURE, &roots).expect("mat");
+        assert!(!mat.contains("file:///__ROOT__/") && dm(&mat, &roots).expect("dm") == FIXTURE);
+        let m = format!("file://{}/media/", dir.display());
+        let ed = format!("<fcpxml><media-rep src='{m}video-b.mov'/></fcpxml>");
+        let r0 = "<fcpxml><media-rep src='file:///__ROOT__/r0/media/video-b.mov'/></fcpxml>";
+        assert_eq!(dm(&ed, &roots).expect("ed"), r0);
+        std::fs::write(dir.join("media/it's #2 50%.mov"), blob("video-a", 4096)).expect("w");
+        let sq = FIXTURE.replace("\"media/video-a.mov\"", "\"media/it&apos;s #2 50%.mov\"");
+        let sq = sq.replace("video-a.mov", "it&apos;s%20%232%2050%25.mov");
+        let sq = sq.replace('"', "'");
+        let m2 = mt(&sq, &roots).expect("m2");
+        assert!(m2.contains("it&apos;s%20%232%2050%25.mov") && dm(&m2, &roots).expect("d2") == sq);
+        let f16 = |x: &str| assert_eq!(dm(x, &roots).expect_err(x).rule, "F-16");
+        let bad = "file:///etc/passwd|ééé|file:///__ROOT__/r9/media/video-b.mov|\
+        file:///__ROOT__/r0/media/video-b.mov?q=1|file:///__ROOT__/r0/media/video b.mov|\
+        @..%2f..%2fetc/passwd|@video-b.mov?q=/etc/passwd|@video%+5.mov";
+        for u in bad.split('|') {
+            let x = format!("<fcpxml><media-rep src='{}'/></fcpxml>", u.replace('@', &m));
+            f16(&x);
+        }
+        f16(&ed.replace("<fcpxml>", "<fcpxml><note>/<!--c-->etc/passwd</note>"));
+        f16(&ed.replace("<fcpxml>", "<fcpxml><b xmlns:x='/etc/1998/namespace'/>"));
+        let sat = ed.replace("src=", &format!("src={}=", " ".repeat(260)));
+        assert_eq!(dm(&sat, &roots).expect_err("R12").rule, "R12");
+        let rel = R::from([("r0".into(), "rel".into())]);
+        let bad_id = R::from([("r/0".into(), dir.clone())]);
+        assert_eq!(dm(&ed, &rel).expect_err("r").rule, "F-16");
+        assert_eq!(mt(FIXTURE, &bad_id).expect_err("r").rule, "F-16");
+        let v = dir.join("media/video-a.mov");
+        let mut fl = blob("video-a", 4096);
+        fl[0] ^= 1;
+        for d in [blob("video-a", 10), fl] {
+            std::fs::write(&v, d).expect("w");
+            assert_eq!(mt(FIXTURE, &roots).expect_err("F-17").rule, "F-17");
+        }
+        std::fs::remove_file(&v).expect("rm");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc/passwd", &v).expect("sym");
+            assert_eq!(mt(FIXTURE, &roots).expect_err("sym").rule, "F-16");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

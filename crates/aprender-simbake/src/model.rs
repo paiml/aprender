@@ -281,7 +281,7 @@ fn is_parent_component(c: &str) -> bool {
 /// separator once the file URI is resolved, and component checks never see it. `#`
 /// and `?` would start a fragment or query in the URI, so they are refused too.
 /// A control character is refused because a URL parser drops tab, CR and LF.
-fn check_root_id(root_id: &str) -> Result<(), Refusal> {
+pub(crate) fn check_root_id(root_id: &str) -> Result<(), Refusal> {
     if root_id.is_empty()
         || root_id.contains(['/', '\\', '%', '#', '?'])
         || root_id.contains(char::is_control)
@@ -301,7 +301,7 @@ fn check_root_id(root_id: &str) -> Result<(), Refusal> {
 /// media `src`). Refused: an absolute path, a drive letter, a `file:` URI, a `\`, a
 /// control character (a URL parser drops tab, CR and LF, so `<tab>..` would resolve
 /// as `..`) and a `..` component or its encoded spelling.
-fn check_rel_path(rel_path: &str) -> Result<(), Refusal> {
+pub(crate) fn check_rel_path(rel_path: &str) -> Result<(), Refusal> {
     if rel_path.is_empty()
         || rel_path.starts_with('/')
         || rel_path.contains('\\')
