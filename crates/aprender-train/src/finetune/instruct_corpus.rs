@@ -40,6 +40,10 @@ pub struct InstructMetadata {
     pub complexity: Option<u32>,
 }
 
+/// Name of the chat template that [`format_chat_prompt`] applies. The training
+/// startup line prints it, so change it only together with that format.
+pub const CHAT_TEMPLATE_NAME: &str = "chatml";
+
 /// Format an instruction sample as a Qwen chat prompt.
 ///
 /// Uses the `<|im_start|>` / `<|im_end|>` template that Qwen2.5 models expect.

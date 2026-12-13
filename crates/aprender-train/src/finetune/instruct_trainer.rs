@@ -11,7 +11,7 @@
 //! - F-LOOP-008: Val split disjoint
 //! - F-LOOP-010: Early stopping respects patience
 
-use super::instruct_corpus::{format_chat_prompt, InstructSample};
+use super::instruct_corpus::{format_chat_prompt, InstructSample, CHAT_TEMPLATE_NAME};
 use super::instruct_pipeline::InstructPipeline;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -289,6 +289,9 @@ impl InstructTrainer {
             let mut epoch_loss = 0.0f32;
             let mut epoch_tokens = 0usize;
             let n_steps = train_prepared.len();
+            if epoch == 0 {
+                eprintln!("{}", training_scope_line(CHAT_TEMPLATE_NAME, &train_prepared));
+            }
 
             // Per-step progress so a slow CPU epoch does not look like a frozen
             // hang. Low-noise: emit on every 10th step, on the final step, and
@@ -568,6 +571,16 @@ impl InstructTrainer {
     }
 }
 
+/// Startup line stating what the run trains on (#8633 B3): the chat template, the
+/// loss mask, and scored response tokens over all prompt and response tokens.
+fn training_scope_line(template: &str, samples: &[PreparedSample]) -> String {
+    let scored: usize = samples.iter().map(|s| s.response_ids.len()).sum();
+    let total: usize = samples.iter().map(|s| s.prompt_ids.len() + s.response_ids.len()).sum();
+    format!(
+        "[training] chat template: {template}; loss mask: response-only; scored {scored} of {total} tokens"
+    )
+}
+
 /// Samples per second, 0 when no time elapsed.
 fn samples_per_second(samples: usize, elapsed_ms: u64) -> f32 {
     if elapsed_ms > 0 {
@@ -617,6 +630,18 @@ mod tests {
     fn samples_per_second_guards_zero_time() {
         assert_eq!(samples_per_second(10, 0), 0.0);
         assert_eq!(samples_per_second(10, 2000), 5.0);
+    }
+
+    #[test]
+    fn training_scope_line_counts_scored_response_tokens_over_all_tokens() {
+        let samples = vec![
+            PreparedSample { prompt_ids: vec![1; 10], response_ids: vec![2; 10] },
+            PreparedSample { prompt_ids: vec![1; 5], response_ids: vec![2; 3] },
+        ];
+        assert_eq!(
+            training_scope_line("chatml", &samples),
+            "[training] chat template: chatml; loss mask: response-only; scored 13 of 28 tokens"
+        );
     }
 
     #[test]
