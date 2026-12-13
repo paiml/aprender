@@ -1,0 +1,5 @@
+lab_id: lab-01
+clauses:
+  - {id: c1, description: builds cleanly}
+  - {id: c2, description: unit tests pass}
+  - {id: c3, description: edge cases handled}

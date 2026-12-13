@@ -1,0 +1,5 @@
+lab_id: lab-01
+tier: graded
+pass_mark: 0.8
+clauses:
+  - {id: g1, behaviour_clause_id: c999, points: 100, required: true, visibility: public, message: "orphan clause"}
