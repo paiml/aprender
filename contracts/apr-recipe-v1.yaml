@@ -133,9 +133,11 @@ equations:
           schema: "apr-finetune-receipt-v1",
           recipe_name, recipe_sha256, base_model_sha256, dataset_sha256, eval_sha256,
           apr: {version, commit},
-          hyperparameters: {method, seed, rank, epochs, learning_rate, max_seq_len,
-                            quantize_nf4, model_size, eval_benchmark},
-          overrides, validated_not_applied
+          hyperparameters: {method, seed, rank, alpha, dropout, target_set,
+                            epochs, learning_rate, max_seq_len, quantize_nf4,
+                            model_size, eval_benchmark},
+          loss_mask_mode, scored_tokens, padded_vocab_size, backend,
+          initial_eval_loss, final_eval_loss, overrides, validated_not_applied
         }
         --json prints the same object on stdout
       trainer.seed = R.seed

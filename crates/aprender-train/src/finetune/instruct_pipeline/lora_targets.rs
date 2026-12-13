@@ -170,6 +170,9 @@ impl LoraModule {
         }
         let mut selected = [false; 7];
         for name in names {
+            if crate::transformer::weights::is_mtp_target_name(name) {
+                return Err(crate::transformer::weights::refuse_mtp_training(name));
+            }
             let key = name.trim().to_ascii_lowercase();
             if matches!(key.as_str(), "all-linear" | "all_linear") {
                 selected = [true; 7];

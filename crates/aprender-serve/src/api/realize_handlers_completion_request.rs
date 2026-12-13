@@ -12,6 +12,8 @@
             stop: Some(vec!["\n".to_string(), "END".to_string()]),
             echo: false,
             logprobs: None,
+            user: None,
+            stream_options: None,
         };
         let json = serde_json::to_string(&request).expect("serialize");
         assert!(json.contains("llama2"));
@@ -35,6 +37,8 @@
             stop: None,
             echo: false,
             logprobs: None,
+            user: None,
+            stream_options: None,
         };
         let json = serde_json::to_string(&request).expect("serialize");
         assert!(!json.contains("max_tokens"));
@@ -56,6 +60,8 @@
             stop: None,
             echo: false,
             logprobs: None,
+            user: None,
+            stream_options: None,
         };
         let debug = format!("{:?}", request);
         assert!(debug.contains("CompletionRequest"));
@@ -75,6 +81,8 @@
             stop: None,
             echo: false,
             logprobs: None,
+            user: None,
+            stream_options: None,
         };
         let cloned = request.clone();
         assert_eq!(cloned.model, "test");

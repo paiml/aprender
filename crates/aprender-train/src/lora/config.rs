@@ -70,6 +70,12 @@ impl LoRAConfig {
         self
     }
 
+    /// Target Qwen4 attention + shared-expert projections while keeping MoE router frozen.
+    pub fn target_qwen4_attention_shared_expert(mut self) -> Self {
+        self.target_modules = super::qwen4_attention_shared_expert_targets().into_iter().collect();
+        self
+    }
+
     /// Target specific layer indices
     ///
     /// # Example
@@ -137,6 +143,11 @@ impl LoRAConfig {
     /// * `module_name` - Name of the module (e.g., "q_proj", "k_proj")
     /// * `layer_idx` - Layer index (if applicable)
     pub fn should_apply(&self, module_name: &str, layer_idx: Option<usize>) -> bool {
+        if crate::transformer::weights::is_mtp_tensor_name(module_name)
+            || crate::transformer::weights::is_mtp_target_name(module_name)
+        {
+            return false;
+        }
         // Check layer index filter
         if let Some(layers) = &self.layers {
             if let Some(idx) = layer_idx {
