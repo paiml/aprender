@@ -401,12 +401,15 @@ fn build_gpu_router(
         .route(
             "POST",
             "/v1/completions",
-            post(move |Json(req): Json<GpuCompletionRequest>| {
+            post(move |h: axum::http::HeaderMap, b: axum::body::Bytes| {
                 let cuda = cuda_for_completions.clone();
                 let tok_info = tok_for_completions.clone();
                 let cpu = cpu_for_completions.clone();
                 async move {
-                    handle_gpu_completion(cuda, tok_info, req, cpu).await
+                    match parse_strict_completion::<GpuCompletionRequest>(&h, &b) {
+                        Ok(req) => handle_gpu_completion(cuda, tok_info, req, cpu).await,
+                        Err(resp) => resp,
+                    }
                 }
             }),
         )

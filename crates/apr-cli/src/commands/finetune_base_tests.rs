@@ -502,5 +502,15 @@ fn one_recipe_trains_the_same_model_from_safetensors_apr_and_gguf() {
     // vocabulary, so it trains to the same adapter.
     assert_eq!(w_st, w_gguf, ".safetensors and .gguf adapters differ");
     assert_eq!(m_st, m_gguf, ".safetensors and .gguf metrics differ");
+    let raw = std::fs::read(dir.join("out-apr/receipt.json")).expect("receipt.json");
+    let rc: serde_json::Value = serde_json::from_slice(&raw).expect("receipt json");
+    assert!(rc["loss_mask_mode"] == "response-only" && rc["backend"] == "cpu");
+    assert_eq!(rc["padded_vocab_size"], VOCAB);
+    let hp = &rc["hyperparameters"];
+    assert_eq!(hp["target_set"], serde_json::json!(["q_proj", "v_proj"]));
+    assert!(hp["alpha"] == 8.0 && hp["dropout"] == 0.0);
+    let (i, f) = (&rc["initial_eval_loss"], &rc["final_eval_loss"]);
+    assert!(rc["scored_tokens"].as_u64().is_some_and(|n| n > 0));
+    assert!(i.is_f64() && f.is_f64() && i != f);
     std::fs::remove_dir_all(&dir).ok();
 }
