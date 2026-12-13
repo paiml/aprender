@@ -13,7 +13,7 @@
 # concept we control", operator, relayed verbatim 2026-10-11) -> the head sha of the newest nightly.yml run on main
 # whose event is schedule or workflow_dispatch, if GitHub created it in the last MAX_AGE_H hours (tonight's, not last
 # night's). Any other event -> SHA. A night with no such run, or a failed read, prints not_measured and exits 2: the
-# night path never falls back to SHA. One API call, no poll.
+# night path never falls back to SHA. Bounded API calls (no poll): run list plus /jobs per skipped candidate.
 #
 # EXIT  c: 0 C printed · 2 not_measured · 3 a caller error. --self-test / --mutants: 0 green, 1 red.
 set -uo pipefail
@@ -24,25 +24,50 @@ MAX_AGE_H=12            # the crons are 17 min apart and nightly.yml runs every 
 caller_error() { printf 'lanes_pick_c: %s\n' "$1" >&2; exit 3; }
 not_measured() { printf 'not_measured: %s\n' "$1" >&2; return 2; }
 
-# NIGHT_JQ: the run list -> "sha epoch" of the newest run whose event is a night's (schedule or workflow_dispatch) and
-# whose branch is main; nothing when there is none. GitHub lists runs newest first.
-NIGHT_JQ='[.workflow_runs[] | select((.event == "schedule" or .event == "workflow_dispatch") and .head_branch == "main")][0] // empty | "\(.head_sha) \(.created_at | fromdateiso8601)"'
+# NIGHT_JQ: the run list -> "sha epoch id" per candidate run whose event is a night's (schedule or workflow_dispatch) and
+# whose branch is main, newest first; nothing when there is none. GitHub lists runs newest first.
+NIGHT_JQ='[.workflow_runs[] | select((.event == "schedule" or .event == "workflow_dispatch") and .head_branch == "main")][] | "\(.head_sha) \(.created_at | fromdateiso8601) \(.id // "")"'
 
-# tonight REPO -> the head sha of tonight's nightly.yml run on main (scheduled or dispatched), rc 0; else rc 2
+# JOBS_JQ: a run's /jobs JSON -> "ok" when at least one non-skipped, non-queued real night producer job ran (not
+# release-rehearsal `pick` and not release-lanes consumers), "skip" on non-producer/queued runs, or "bad"/"cut"/"empty".
+JOBS_JQ='if (.jobs | type) != "array" or (.total_count | type) != "number" then "bad"
+elif .total_count > (.jobs | length) then "cut"
+elif (.jobs | length) == 0 then "empty"
+elif any(.jobs[]; .name == "pick" and .conclusion != "skipped") then "skip"
+elif any(.jobs[]; (.status == "in_progress" or (.status == "completed" and .conclusion != "skipped")) and (.name | test("^(gate|deep-doctests|deep-nodefault|deep-bins-smoke|examples|models|readiness|milestone|preflight|crate-contents|reconcile)$"))) then "ok"
+else "skip" end'
+
+# tonight REPO -> the head sha of tonight's nightly.yml run on main (scheduled or dispatched) that ran lane jobs, rc 0; else rc 2
 tonight() {
-    local row sha created now age
-    row="$(gh api "repos/$1/actions/workflows/nightly.yml/runs?branch=main&per_page=10" \
+    local row sha created id now age jobs_ok saw=0
+    row="$(gh api "repos/$1/actions/workflows/nightly.yml/runs?branch=main&per_page=30" \
         --jq "$NIGHT_JQ" 2>/dev/null)" \
         || { not_measured "the nightly.yml run list could not be read"; return; }
     [ -n "$row" ] || { not_measured "nightly.yml has no scheduled or dispatched run on main"; return; }
-    sha=${row%% *}; created=${row#* }
-    [[ $sha =~ ^[0-9a-f]{40}$ ]] || { not_measured "nightly.yml's newest run names no full sha: ${sha:0:60}"; return; }
-    [[ $created =~ ^[0-9]+$ ]] || { not_measured "nightly.yml's newest run has no readable created_at"; return; }
     now="${LANES_NOW:-$EPOCHSECONDS}"   # bash 5; created_at is parsed by gh's jq: no date call (bashrs DET002)
-    age=$((now - created))
-    [ "$age" -ge 0 ] && [ "$age" -le $((MAX_AGE_H * 3600)) ] \
-        || { not_measured "nightly.yml's newest night run is not tonight's (created ${age}s ago, $sha)"; return; }
-    printf '%s\n' "$sha"
+    while IFS=' ' read -r sha created id; do
+        if [ -n "${GITHUB_RUN_ID:-}" ] && [ "$id" = "$GITHUB_RUN_ID" ]; then continue; fi
+        saw=1
+        [[ $sha =~ ^[0-9a-f]{40}$ ]] || { not_measured "nightly.yml's newest run names no full sha: ${sha:0:60}"; return; }
+        [[ $created =~ ^[0-9]+$ ]] || { not_measured "nightly.yml's newest run has no readable created_at"; return; }
+        [[ $id =~ ^[0-9]+$ ]] || { not_measured "nightly.yml's newest run has no readable id"; return; }
+        age=$((now - created))
+        [ "$age" -ge 0 ] && [ "$age" -le $((MAX_AGE_H * 3600)) ] \
+            || { not_measured "nightly.yml's newest night run is not tonight's (created ${age}s ago, $sha)"; return; }
+        jobs_ok="$(gh api "repos/$1/actions/runs/$id/jobs?per_page=100" \
+            --jq "$JOBS_JQ" 2>/dev/null)" \
+            || { not_measured "the jobs of nightly.yml run $id could not be read"; return; }
+        case "$jobs_ok" in
+            ok) printf '%s\n' "$sha"; return 0 ;;
+            skip) ;;
+            *) not_measured "the jobs of nightly.yml run $id could not be read (${jobs_ok:-empty})"; return ;;
+        esac
+    done <<< "$row"
+    if [ "$saw" -eq 0 ]; then
+        not_measured "nightly.yml has no scheduled or dispatched run on main"
+    else
+        not_measured "nightly.yml has no scheduled or dispatched run on main with lane jobs"
+    fi
 }
 
 # pick_c REPO REF EVENT SHA -> C on stdout
@@ -63,46 +88,95 @@ self_test() {
     tmp="$(mktemp -d)" || return 1
     head=$(printf 'a%.0s' {1..40}); night=$(printf 'b%.0s' {1..40}); old=$(printf 'c%.0s' {1..40})
     mkdir -p "$tmp/bin"
-    # the fixture gh: prints $FX_ROW as the --jq result, then exits FX_RC (a read that fails part way)
-    printf '#!/usr/bin/env bash\nprintf "%%s" "$FX_ROW"\nexit "${FX_RC:-0}"\n' > "$tmp/bin/gh"
+    # the fixture gh: routes runs list and per-run jobs queries (FX_RC / FX_JOBS_RC simulate read failures)
+    cat > "$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  */actions/workflows/nightly.yml/runs*)
+    [ -z "${FX_ROW:-}" ] || printf '%s\n' "$FX_ROW"
+    exit "${FX_RC:-0}" ;;
+  */actions/runs/*/jobs*)
+    set -euo pipefail
+    if [ -n "${FX_JOBS_RC:-}" ]; then exit "$FX_JOBS_RC"; fi
+    id="${2##*runs/}"; id="${id%%/*}"
+    if [ -n "${FX_JOBS_FAIL_ID:-}" ] && [ "$id" = "$FX_JOBS_FAIL_ID" ]; then exit 1; fi
+    if [ -n "${FX_JOBS_MAP:-}" ]; then
+      jq -c --arg id "$id" '.[$id] // error("missing run")' "$FX_JOBS_MAP" | jq -r "${4:-.}"
+    else
+      printf '%s\n' "${FX_JOBS:-ok}"
+    fi ;;
+  *) exit 1 ;;
+esac
+GH
     chmod +x "$tmp/bin/gh"
     at() { printf '%s' "$1"; }   # created_at as gh's jq prints it: epoch seconds (fromdateiso8601)
     # case_ NAME WANT_RC WANT_STDOUT WANT_STDERR ROW FX_RC REF EVENT SHA : WANT_STDERR is a substring ("" = any)
     case_() {
         local name=$1 want_rc=$2 want=$3 err=$4 o rc=0
-        o="$(PATH="$tmp/bin:$PATH" FX_ROW="$5" FX_RC="$6" LANES_NOW=$now bash "$SCRIPT_PATH" c paiml/aprender "$7" "$8" "$9" 2> "$tmp/err")" || rc=$?
+        o="$(PATH="$tmp/bin:$PATH" GITHUB_RUN_ID="${FX_SELF_ID:-}" FX_ROW="$5" FX_RC="$6" FX_JOBS_MAP="${FX_JOBS_MAP:-}" FX_JOBS_RC="${FX_JOBS_RC:-}" FX_JOBS_FAIL_ID="${FX_JOBS_FAIL_ID:-}" LANES_NOW=$now bash "$SCRIPT_PATH" c paiml/aprender "$7" "$8" "$9" 2> "$tmp/err")" || rc=$?
         if [ "$rc" = "$want_rc" ] && [ "$o" = "$want" ] && { [ -z "$err" ] || grep -qF -- "$err" "$tmp/err"; }; then printf '  ok    %s\n' "$name"; pass=$((pass + 1))
         else printf '  BROKE %-46s rc %s stdout [%s] stderr [%s], wanted rc %s [%s] [%s]\n' "$name" "$rc" "$o" "$(head -c 120 "$tmp/err")" "$want_rc" "$want" "$err"; fail=$((fail + 1)); fi
     }
     # late start: main moved after nightly.yml was created, so github.sha is a later head; C is the train's commit
-    case_ late_start_measures_the_nightlys_commit 0 "$night" "" "$night $(at $((now - 7 * 3600)))" "" "" schedule "$head"
-    case_ an_on_time_night_measures_the_nightlys_commit 0 "$night" "" "$night $(at $((now - 600)))" "" "" schedule "$head"
-    case_ lanes_created_before_nightly_is_not_measured 2 "" "is not tonight's" "$old $(at $((now - 24 * 3600)))" "" "" schedule "$head"
+    case_ late_start_measures_the_nightlys_commit 0 "$night" "" "$night $(at $((now - 7 * 3600))) 101" "" "" schedule "$head"
+    case_ an_on_time_night_measures_the_nightlys_commit 0 "$night" "" "$night $(at $((now - 600))) 101" "" "" schedule "$head"
+    case_ lanes_created_before_nightly_is_not_measured 2 "" "is not tonight's" "$old $(at $((now - 24 * 3600))) 101" "" "" schedule "$head"
     case_ no_scheduled_nightly_is_not_measured 2 "" "has no scheduled or dispatched run" "" "" "" schedule "$head"
-    case_ a_failed_read_is_not_measured 2 "" "could not be read" "$night $(at $((now - 600)))" 1 "" schedule "$head"
-    case_ a_short_sha_is_not_measured 2 "" "names no full sha" "${night:0:10} $(at $((now - 600)))" "" "" schedule "$head"
-    case_ a_run_dated_after_now_is_not_measured 2 "" "is not tonight's" "$night $(at $((now + 600)))" "" "" schedule "$head"
-    case_ an_unreadable_date_is_not_measured 2 "" "no readable created_at" "$night yesterday-ish" "" "" schedule "$head"
-    case_ a_callers_ref_is_c 0 "$old" "" "$night $(at $((now - 600)))" "" "$old" schedule "$head"
+    case_ a_failed_read_is_not_measured 2 "" "could not be read" "$night $(at $((now - 600))) 101" 1 "" schedule "$head"
+    case_ a_short_sha_is_not_measured 2 "" "names no full sha" "${night:0:10} $(at $((now - 600))) 101" "" "" schedule "$head"
+    case_ a_run_dated_after_now_is_not_measured 2 "" "is not tonight's" "$night $(at $((now + 600))) 101" "" "" schedule "$head"
+    case_ an_unreadable_date_is_not_measured 2 "" "no readable created_at" "$night yesterday-ish 101" "" "" schedule "$head"
+    case_ a_missing_id_is_not_measured 2 "" "no readable id" "$night $(at $((now - 600)))" "" "" schedule "$head"
+    case_ a_callers_ref_is_c 0 "$old" "" "$night $(at $((now - 600))) 101" "" "$old" schedule "$head"
     case_ a_short_ref_is_a_caller_error 3 "" "REF is not" "" "" "${old:0:10}" schedule "$head"
     # a dispatch is a night: it measures tonight's nightly.yml commit, as a schedule does, and never falls back to SHA
-    case_ a_dispatch_measures_the_nightlys_commit 0 "$night" "" "$night $(at $((now - 600)))" "" "" workflow_dispatch "$head"
+    case_ a_dispatch_measures_the_nightlys_commit 0 "$night" "" "$night $(at $((now - 600))) 101" "" "" workflow_dispatch "$head"
     case_ a_dispatch_with_no_night_is_not_measured 2 "" "has no scheduled or dispatched run" "" "" "" workflow_dispatch "$head"
     case_ another_event_measures_its_sha 0 "$head" "" "" "" "" push "$head"
     case_ another_event_with_no_sha_is_a_caller_error 3 "" "SHA is not" "" "" "" push ""
-    # NIGHT_JQ over a run list (newest first): jcase NAME WANT RUN... with RUN = "event branch sha"
+    # #8388: filter by real producer lane jobs (reject preflight, rehearsal, assets, train, evidence-only, release-lanes, queued, 0-job)
+    cat > "$tmp/jobs.json" <<'JOBS'
+{
+  "900": {"total_count": 2, "jobs": [{"name": "deep-doctests", "status": "completed", "conclusion": "success"}, {"name": "gate", "status": "completed", "conclusion": "skipped"}]},
+  "901": {"total_count": 3, "jobs": [{"name": "preflight-scope", "status": "completed", "conclusion": "success"}, {"name": "nightly-preflight", "status": "completed", "conclusion": "success"}, {"name": "gate", "status": "completed", "conclusion": "skipped"}]},
+  "902": {"total_count": 2, "jobs": [{"name": "pick", "status": "completed", "conclusion": "success"}, {"name": "models", "status": "completed", "conclusion": "success"}]},
+  "903": {"total_count": 2, "jobs": [{"name": "Rehearsal tag, and the rehearsal is still the release's build", "status": "completed", "conclusion": "success"}, {"name": "pv x86_64-unknown-linux-gnu on yoga", "status": "completed", "conclusion": "success"}]},
+  "904": {"total_count": 2, "jobs": [{"name": "train", "status": "completed", "conclusion": "success"}, {"name": "andon", "status": "completed", "conclusion": "success"}]},
+  "905": {"total_count": 4, "jobs": [{"name": "models-evidence", "status": "completed", "conclusion": "success"}, {"name": "readiness-inputs", "status": "completed", "conclusion": "success"}, {"name": "models", "status": "completed", "conclusion": "skipped"}, {"name": "readiness", "status": "completed", "conclusion": "skipped"}]},
+  "906": {"total_count": 2, "jobs": [{"name": "deep-doctests", "status": "in_progress", "conclusion": null}, {"name": "gate", "status": "completed", "conclusion": "skipped"}]},
+  "907": {"total_count": 44, "jobs": [{"name": "deep-doctests", "status": "completed", "conclusion": "success"}]},
+  "908": {"total_count": 4, "jobs": [{"name": "pick C", "status": "completed", "conclusion": "success"}, {"name": "cleanroom-gpu", "status": "completed", "conclusion": "success"}, {"name": "cleanroom-cpu", "status": "completed", "conclusion": "success"}, {"name": "publish-dryrun", "status": "completed", "conclusion": "success"}]},
+  "909": {"total_count": 3, "jobs": [{"name": "models-evidence", "status": "in_progress", "conclusion": null}, {"name": "models", "status": "queued", "conclusion": null}, {"name": "readiness", "status": "queued", "conclusion": null}]},
+  "910": {"total_count": 0, "jobs": []}
+}
+JOBS
+    FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_skips_preflight_only_run_and_picks_lane_run 0 "$night" "" "$(printf '%s %s 901\n%s %s 900' "$head" "$(at $((now - 600)))" "$night" "$(at $((now - 7200)))")" "" "" schedule "$head"
+    FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_returns_not_measured_when_only_preflight_runs_exist 2 "" "with lane jobs" "$head $(at $((now - 600))) 901" "" "" schedule "$head"
+    FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_skips_rehearsal_assets_and_train_runs 0 "$night" "" "$(printf '%s %s 903\n%s %s 902\n%s %s 904\n%s %s 900' "$head" "$(at $((now - 300)))" "$head" "$(at $((now - 600)))" "$head" "$(at $((now - 900)))" "$night" "$(at $((now - 3600)))")" "" "" schedule "$head"
+    FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_skips_models_evidence_only_run 0 "$night" "" "$(printf '%s %s 905\n%s %s 900' "$head" "$(at $((now - 600)))" "$night" "$(at $((now - 3600)))")" "" "" schedule "$head"
+    FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_skips_release_lanes_consumer_run 0 "$night" "" "$(printf '%s %s 908\n%s %s 900' "$head" "$(at $((now - 600)))" "$night" "$(at $((now - 3600)))")" "" "" schedule "$head"
+    FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_skips_queued_gated_lane_jobs 0 "$night" "" "$(printf '%s %s 909\n%s %s 900' "$head" "$(at $((now - 600)))" "$night" "$(at $((now - 3600)))")" "" "" schedule "$head"
+    FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_fails_closed_on_zero_job_run 2 "" "could not be read" "$(printf '%s %s 910\n%s %s 900' "$head" "$(at $((now - 600)))" "$night" "$(at $((now - 3600)))")" "" "" schedule "$head"
+    FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_accepts_in_progress_lane_run 0 "$night" "" "$night $(at $((now - 600))) 906" "" "" schedule "$head"
+    FX_JOBS_RC=1 case_ tonight_fails_closed_when_jobs_unreadable 2 "" "could not be read" "$night $(at $((now - 600))) 900" "" "" schedule "$head"
+    FX_JOBS_MAP="$tmp/jobs.json" FX_JOBS_FAIL_ID=908 case_ tonight_fails_closed_on_candidate_jobs_error 2 "" "could not be read" "$(printf '%s %s 908\n%s %s 900' "$head" "$(at $((now - 600)))" "$night" "$(at $((now - 3600)))")" "" "" schedule "$head"
+    FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_fails_closed_when_jobs_truncated 2 "" "could not be read" "$night $(at $((now - 600))) 907" "" "" schedule "$head"
+    FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_does_not_pick_past_max_age_after_preflight 2 "" "is not tonight's" "$(printf '%s %s 901\n%s %s 900' "$head" "$(at $((now - 600)))" "$old" "$(at $((now - 24 * 3600)))")" "" "" schedule "$head"
+    FX_SELF_ID=906 FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_excludes_self_run_id 0 "$night" "" "$(printf '%s %s 906\n%s %s 900' "$head" "$(at $((now - 600)))" "$night" "$(at $((now - 3600)))")" "" "" schedule "$head"
+    # NIGHT_JQ over a run list (newest first): jcase NAME WANT RUN... with RUN = "event branch sha id"
     jcase() {
-        local name=$1 want=$2 o r ev br sh js="" ; shift 2
-        for r in "$@"; do read -r ev br sh <<< "$r"; js="$js${js:+,}{\"event\":\"$ev\",\"head_branch\":\"$br\",\"head_sha\":\"$sh\",\"created_at\":\"2026-10-11T04:00:00Z\"}"; done
+        local name=$1 want=$2 o r ev br sh id js="" ; shift 2
+        for r in "$@"; do read -r ev br sh id <<< "$r"; js="$js${js:+,}{\"id\":$id,\"event\":\"$ev\",\"head_branch\":\"$br\",\"head_sha\":\"$sh\",\"created_at\":\"2026-10-11T04:00:00Z\"}"; done
         o="$(printf '{"workflow_runs":[%s]}' "$js" | jq -r "$NIGHT_JQ" 2>&1)"
-        if [ "${o%% *}" = "$want" ]; then printf '  ok    %s\n' "$name"; pass=$((pass + 1))
+        if [ "$o" = "$want" ]; then printf '  ok    %s\n' "$name"; pass=$((pass + 1))
         else printf '  BROKE %-46s got [%s], wanted [%s]\n' "$name" "$o" "$want"; fail=$((fail + 1)); fi
     }
-    jcase the_list_read_takes_a_scheduled_run "$night" "schedule main $night" "schedule main $old"
-    jcase the_list_read_takes_a_dispatched_run "$night" "workflow_dispatch main $night" "schedule main $old"
-    jcase the_list_read_skips_a_push "$night" "push main $head" "schedule main $night"
-    jcase the_list_read_skips_another_branch "$night" "workflow_dispatch feature $head" "workflow_dispatch main $night"
-    jcase the_list_read_of_no_night_is_empty "" "push main $head"
+    local ts=1791691200
+    jcase the_list_read_takes_a_scheduled_run "$(printf '%s %s 11\n%s %s 10' "$night" "$ts" "$old" "$ts")" "schedule main $night 11" "schedule main $old 10"
+    jcase the_list_read_takes_a_dispatched_run "$(printf '%s %s 12\n%s %s 10' "$night" "$ts" "$old" "$ts")" "workflow_dispatch main $night 12" "schedule main $old 10"
+    jcase the_list_read_skips_a_push "$night $ts 13" "push main $head 14" "schedule main $night 13"
+    jcase the_list_read_skips_another_branch "$night $ts 15" "workflow_dispatch feature $head 16" "workflow_dispatch main $night 15"
+    jcase the_list_read_of_no_night_is_empty "" "push main $head 17"
     rm -rf -- "${tmp:?}"
     printf -- '--- %s/%s rows ---\n' "$pass" "$((pass + fail))"
     [ "$fail" -eq 0 ]
@@ -120,7 +194,17 @@ m8_empty_run_list_passes s/\[ -n "\$row" \] || { not_measured/true || { not_meas
 m9_dispatch_is_not_a_night s/ || \[ "\$event" = workflow_dispatch \]//
 m10_list_drops_dispatch s/ or .event == "workflow_dispatch"//
 m11_list_takes_any_event s/(.event == "schedule" or .event == "workflow_dispatch") and //
-m12_list_takes_any_branch s/ and .head_branch == "main"//'
+m12_list_takes_any_branch s/ and .head_branch == "main"//
+m13_preflight_only_run_accepted s/elif any(.jobs\[\]; (.status == "in_progress".*then "ok"/elif true then "ok"/
+m14_rehearsal_pick_accepted s/\.name == "pick" and \.conclusion != "skipped"/false/
+m15_skipped_lane_job_counts s/\.status == "completed" and \.conclusion != "skipped"/.status == "completed"/
+m16_queued_lane_job_counts s/\.status == "in_progress"/.status == "in_progress" or .status == "queued"/
+m17_zero_job_run_skipped s/then "empty"/then "skip"/
+m18_failed_jobs_read_ignored s/not_measured "the jobs of nightly\.yml run \$id could not be read"; return/jobs_ok=ok/
+m19_truncated_jobs_accepted s/elif \.total_count > (\.jobs | length) then "cut"/elif false then "cut"/
+m20_missing_id_accepted s/has no readable id"; return; }/has no readable id"; :; }/
+m21_self_run_not_excluded s/^        if \[ -n "\${GITHUB_RUN_ID:-}" \] && \[ "\$id" = "\$GITHUB_RUN_ID" \]; then continue; fi$/        :/
+m22_release_lanes_job_counts s/|reconcile)/|reconcile|cleanroom-gpu)/'
 
 mutants() {
     local tmp pass=0 fail=0 name expr o rc m
