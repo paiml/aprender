@@ -21,6 +21,7 @@ pub mod safety;
 pub mod scene;
 pub mod tape;
 pub mod time;
+pub mod version;
 
 #[cfg(test)]
 mod tests;
@@ -55,3 +56,4 @@ pub use time::{
     av_sync_drift_us, rational_to_pts_90k, rational_to_sample_48k, shutter_180_substep_ns,
     CueAnchor, Easing, Rational, TimeError, AUDIO_SAMPLE_RATE_HZ, NS_PER_SEC, PTS_TIMEBASE_HZ,
 };
+pub use version::{scene_ir_version, SceneIrVersion, SCENE_IR_SCHEMA_SPEC, SCENE_IR_SEMVER};
