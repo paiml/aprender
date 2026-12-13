@@ -2341,6 +2341,7 @@ fn falsify_8542_item5_merge_accepts_checkpoint_dir_and_rejects_ambiguous() {
     }
 }
 
+#[cfg(feature = "training")]
 #[test]
 fn adapter_output_lines_names_the_written_adapter_and_merge_command_8635() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -2371,6 +2372,7 @@ fn adapter_output_lines_names_the_written_adapter_and_merge_command_8635() {
     );
 }
 
+#[cfg(feature = "training")]
 #[test]
 fn adapter_output_lines_refuses_a_run_that_wrote_no_adapter_8635() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -2381,6 +2383,7 @@ fn adapter_output_lines_refuses_a_run_that_wrote_no_adapter_8635() {
     assert!(err.contains("model.safetensors"), "{err}");
 }
 
+#[cfg(feature = "training")]
 #[test]
 fn adapter_output_lines_refuses_a_zero_byte_adapter_8635() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -2391,6 +2394,57 @@ fn adapter_output_lines_refuses_a_zero_byte_adapter_8635() {
         .expect_err("zero-byte adapter must fail")
         .to_string();
     assert!(err.contains("missing or empty"), "{err}");
+}
+
+/// #8635 D2: the wgpu adapter export decision. A failed export, a missing file and a zero-byte
+/// file each fail and name the target; a written, non-empty file succeeds.
+#[cfg(feature = "training")]
+#[cfg(feature = "wgpu")]
+#[test]
+fn wgpu_adapter_export_outcome_refuses_a_failed_export_8635() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("adapter.safetensors");
+    let err = wgpu_adapter_export_outcome(Err("disk full".to_string()), &target)
+        .expect_err("a failed export must fail")
+        .to_string();
+    assert!(err.contains("disk full"), "{err}");
+    assert!(err.contains(&target.display().to_string()), "{err}");
+}
+
+#[cfg(feature = "training")]
+#[cfg(feature = "wgpu")]
+#[test]
+fn wgpu_adapter_export_outcome_refuses_a_missing_file_8635() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("adapter.safetensors");
+    let err = wgpu_adapter_export_outcome(Ok(()), &target)
+        .expect_err("an export that wrote no file must fail")
+        .to_string();
+    assert!(err.contains("wrote no file"), "{err}");
+    assert!(err.contains(&target.display().to_string()), "{err}");
+}
+
+#[cfg(feature = "training")]
+#[cfg(feature = "wgpu")]
+#[test]
+fn wgpu_adapter_export_outcome_refuses_a_zero_byte_file_8635() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("adapter.safetensors");
+    std::fs::write(&target, b"").expect("write empty adapter");
+    let err = wgpu_adapter_export_outcome(Ok(()), &target)
+        .expect_err("a zero-byte export must fail")
+        .to_string();
+    assert!(err.contains("wrote no file"), "{err}");
+}
+
+#[cfg(feature = "training")]
+#[cfg(feature = "wgpu")]
+#[test]
+fn wgpu_adapter_export_outcome_accepts_a_written_adapter_8635() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("adapter.safetensors");
+    std::fs::write(&target, b"st").expect("write adapter");
+    wgpu_adapter_export_outcome(Ok(()), &target).expect("a written adapter must succeed");
 }
 
 /// #8635 D3: a folder with several known adapter names resolves by precedence

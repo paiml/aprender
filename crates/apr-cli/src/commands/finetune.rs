@@ -830,7 +830,7 @@ fn execute_training_wgpu(
 
     // Save LoRA adapter in PEFT format
     let lora_alpha = config.alpha;
-    export_wgpu_adapter(&pipeline, output_path, lora_alpha);
+    export_wgpu_adapter(&pipeline, output_path, lora_alpha)?;
 
     Ok(())
 }
@@ -1036,26 +1036,58 @@ fn train_wgpu_sft(
     Ok(())
 }
 
-/// Save the LoRA adapter in PEFT format; a failed export warns, it does not
-/// fail the run (unchanged from the inline tail of `execute_training_wgpu`).
+/// Decide whether a wgpu adapter export left a usable file. The export must succeed and the file
+/// it names must exist with bytes in it; any other outcome is an error that names the target and
+/// the cause, so a run that wrote no adapter cannot exit 0 (#8635 D2).
+#[cfg(feature = "training")]
+#[cfg(feature = "wgpu")]
+fn wgpu_adapter_export_outcome(
+    export: std::result::Result<(), String>,
+    target: &Path,
+) -> Result<()> {
+    if let Err(cause) = export {
+        return Err(CliError::ValidationFailed(format!(
+            "adapter export to {} failed: {cause}",
+            target.display()
+        )));
+    }
+    let written = std::fs::metadata(target).is_ok_and(|m| m.is_file() && m.len() > 0);
+    if !written {
+        return Err(CliError::ValidationFailed(format!(
+            "adapter export to {} wrote no file (missing or empty)",
+            target.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Save the LoRA adapter in PEFT format. A failed export is an error, so the run exits non-zero
+/// rather than reporting success with no adapter on disk (#8635 D2). Its only caller is
+/// `execute_training_wgpu`, which propagates the result with `?`.
 #[cfg(feature = "training")]
 #[cfg(feature = "wgpu")]
 fn export_wgpu_adapter(
     pipeline: &entrenar::finetune::wgpu_pipeline::WgpuInstructPipeline,
     output_path: &Path,
     lora_alpha: f32,
-) {
+) -> Result<()> {
     let export_target = if resolve_output_dir(output_path) == output_path {
-        let _ = std::fs::create_dir_all(output_path);
+        std::fs::create_dir_all(output_path).map_err(|e| {
+            CliError::ValidationFailed(format!(
+                "adapter export to {} failed: cannot create directory: {e}",
+                output_path.display()
+            ))
+        })?;
         output_path.join("adapter.safetensors")
     } else {
         output_path.to_path_buf()
     };
-    if let Err(e) = pipeline.export_adapter(&export_target, lora_alpha) {
-        eprintln!("[wgpu] WARNING: adapter export failed: {e}");
-    } else {
-        eprintln!("[wgpu] Adapter saved to {}", export_target.display());
-    }
+    wgpu_adapter_export_outcome(
+        pipeline.export_adapter(&export_target, lora_alpha),
+        &export_target,
+    )?;
+    eprintln!("[wgpu] Adapter saved to {}", export_target.display());
+    Ok(())
 }
 
 /// Fallback: adapter-only creation when training feature is disabled.
