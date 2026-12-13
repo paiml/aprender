@@ -162,7 +162,7 @@ fn try_apr_transformer_completions(
     let prompt_tokens = prompt_ids.len();
     if let Some(msg) = Some(apr_transformer.config.context_length).filter(|&c| c > 0).and_then(|c| completion_context_refusal(prompt_tokens, max_tokens, c)) { return Err(rerr(state, StatusCode::BAD_REQUEST, msg)); }
     if let Some(top_n) = request.validated_logprobs().map_err(|e| rerr(state, StatusCode::BAD_REQUEST, e))? {
-        let (d, mut session) = (GenerateConfig::default(), crate::session::Session::new(crate::apr_transformer::AprCpuForward::from_arc(std::sync::Arc::clone(apr_transformer))));
+        let (d, mut session) = (GenerateConfig::default(), crate::session::Session::new(crate::apr_transformer::AprCpuForward::from_arc_for_positions(std::sync::Arc::clone(apr_transformer), prompt_tokens.saturating_add(max_tokens))));
         let q_config = crate::gguf::QuantizedGenerateConfig { max_tokens, temperature, top_k: d.top_k, top_p: d.top_p, seed: d.seed, repeat_penalty: d.repetition_penalty, stop_tokens: d.stop_tokens, trace: d.trace, cancel: cancel.clone(), ..Default::default() };
         return session_completion_resp(state, &mut session, &tokenizer, "cmpl", request, &prompt_ids, &q_config, max_tokens, top_n, start).map(Some);
     }
@@ -646,13 +646,15 @@ async fn completions_inner(
     registry_completions(&state, &request, max_tokens, temperature, start, &cancel)
 }
 
+#[cfg_attr(not(feature = "cuda"), allow(dead_code))] pub(crate) fn clamp_cuda_max_tokens(n: usize) -> usize { n.min(4096) }
+
 #[cfg(feature = "cuda")]
 async fn acquire_cuda_write<'a>(state: &AppState, lock: &'a std::sync::RwLock<crate::gguf::OwnedQuantizedModelCuda>, cancel: &CancelToken) -> Result<std::sync::RwLockWriteGuard<'a, crate::gguf::OwnedQuantizedModelCuda>, RErr> {
-    loop {
-        if cancel.peek_cancelled() { return Err(rerr(state, StatusCode::REQUEST_TIMEOUT, "Request cancelled")); }
-        match lock.try_write() { Ok(g) => return Ok(g), Err(std::sync::TryLockError::WouldBlock) => {}, Err(std::sync::TryLockError::Poisoned(e)) => return Err(rerr(state, StatusCode::INTERNAL_SERVER_ERROR, format!("CUDA lock: {e}"))) }
+    while !cancel.peek_cancelled() {
+        match lock.try_write() { Ok(g) => return Ok(g), Err(std::sync::TryLockError::WouldBlock) => {}, Err(e) => return Err(rerr(state, StatusCode::INTERNAL_SERVER_ERROR, format!("CUDA lock: {e}"))) }
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
+    Err(rerr(state, StatusCode::REQUEST_TIMEOUT, "Request cancelled"))
 }
 
 /// GH-627/637/670: Direct CUDA model fallback for APR GPU path.
@@ -676,7 +678,7 @@ async fn try_cuda_direct_completions(
         if prompt_ids.is_empty() {
             return Err(rerr(&state, StatusCode::BAD_REQUEST, "Prompt cannot be empty"));
         }
-        let max_tokens = max_tokens.min(4096);
+        let max_tokens = clamp_cuda_max_tokens(max_tokens);
         let eos = state.cached_eos_token_id.unwrap_or(151643);
         let config = QuantizedGenerateConfig {
             max_tokens,
