@@ -146,3 +146,51 @@ fn response_only_loss_depends_on_last_response_token() {
         b.loss
     );
 }
+
+#[test]
+fn qwen4_response_only_loss_masks_prompt_and_scores_thinking_and_response() {
+    use super::training::cpu_loss_window;
+    use crate::finetune::instruct_corpus::{
+        format_chat_prompt_for, InstructChatTemplate, InstructSample,
+    };
+
+    let s = InstructSample {
+        instruction: "2+2?".into(),
+        response: "<think>\nAdd.\n</think>\n\n4".into(),
+        system: Some("Be brief.".into()),
+        metadata: None,
+    };
+    let (prompt, response) = format_chat_prompt_for(&s, InstructChatTemplate::Qwen4Exp);
+    assert!(prompt.contains("Be brief.") && prompt.ends_with("<|im_start|>assistant\n"));
+    assert!(!prompt.contains("<think>") && response.starts_with("<think>\nAdd.\n</think>\n\n4"));
+
+    let mut pipe = frozen_pipeline(512);
+    let (p_ids, r_ids) = (pipe.tokenize(&prompt), pipe.tokenize(&response));
+    let step = pipe.train_step(&p_ids, &r_ids).expect("train_step");
+    assert_eq!(step.num_response_tokens, r_ids.len());
+    assert!(step.loss.is_finite() && step.loss > 0.0, "loss={}", step.loss);
+
+    let (full_ids, w, v) = (
+        p_ids.iter().chain(&r_ids).copied().collect::<Vec<_>>(),
+        cpu_loss_window(p_ids.len(), r_ids.len(), 512),
+        pipe.model.config().vocab_size,
+    );
+    let logits: Vec<f32> = (0..full_ids.len() * v).map(|i| ((i % 17) as f32) * 0.05).collect();
+    let loss_at = |l: &[f32]| {
+        InstructPipeline::compute_causal_lm_loss(l, &full_ids, w.loss_start, w.loss_end, v)
+    };
+    let (base, grad) = loss_at(&logits);
+    assert!(grad[..w.loss_start * v].iter().all(|&g| g == 0.0), "non-zero prompt grad");
+
+    let mut p_logits = logits.clone();
+    for pos in 0..w.loss_start {
+        p_logits[pos * v] += 5.0;
+    }
+    assert_eq!(loss_at(&p_logits).0.to_bits(), base.to_bits(), "prompt must contribute zero loss");
+
+    for pos in [w.loss_start, w.loss_end - 1] {
+        let mut r_logits = logits.clone();
+        r_logits[pos * v] += 5.0;
+        assert!((loss_at(&r_logits).0 - base).abs() > 1e-4, "pos {pos} must be scored");
+    }
+}

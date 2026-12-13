@@ -44,6 +44,79 @@ pub struct InstructMetadata {
 /// startup line prints it, so change it only together with that format.
 pub const CHAT_TEMPLATE_NAME: &str = "chatml";
 
+/// Chat template used for instruction formatting and response-only loss masking.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum InstructChatTemplate {
+    /// Standard ChatML (`<|im_start|>...<|im_end|>`) used by Qwen2.5 and Qwen3.
+    #[default]
+    ChatMl,
+    /// Qwen4 (`qwen4_exp`) ChatML + `<think>...</think>` reasoning template.
+    Qwen4Exp,
+}
+
+impl InstructChatTemplate {
+    /// Canonical template label emitted in the training startup scope line.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ChatMl => CHAT_TEMPLATE_NAME,
+            Self::Qwen4Exp => "qwen4_exp",
+        }
+    }
+
+    /// Infer the chat template from HuggingFace `model_type` or `architectures`.
+    #[must_use]
+    pub fn from_model_metadata(model_type: Option<&str>, architecture: Option<&str>) -> Self {
+        if matches!(model_type, Some("qwen4_exp" | "qwen4_exp_text"))
+            || matches!(architecture, Some("Qwen4ExpForConditionalGeneration"))
+        {
+            return Self::Qwen4Exp;
+        }
+        Self::ChatMl
+    }
+}
+
+/// Format an instruction sample with `template`, returning `(prompt_text, response_text)`.
+///
+/// For `Qwen4Exp`, splits at `{%- generation %}`: system/user turns and `<|im_start|>assistant\n`
+/// stay in `prompt_text` (masked), while `<think>\n...\n</think>\n\n{answer}<|im_end|>` is scored.
+#[must_use]
+pub fn format_chat_prompt_for(
+    sample: &InstructSample,
+    template: InstructChatTemplate,
+) -> (String, String) {
+    if template == InstructChatTemplate::ChatMl {
+        return format_chat_prompt(sample);
+    }
+    use aprender::text::chat_template::{
+        split_thinking, Qwen35ThinkingOptions, Qwen35ThinkingTemplate, ThinkingMessage,
+    };
+    let opts = Qwen35ThinkingOptions { add_generation_prompt: false, ..Default::default() };
+    let msg = |r: &str, c: &str, t| ThinkingMessage {
+        role: r.into(),
+        content: c.into(),
+        reasoning_content: t,
+        ..Default::default()
+    };
+    let mut msgs = Vec::with_capacity(3);
+    if let Some(sys) = sample.system.as_deref().filter(|s| !s.trim().is_empty()) {
+        msgs.push(msg("system", sys, None));
+    }
+    msgs.push(msg("user", &sample.instruction, None));
+    let (Ok(turns), (think, ans)) =
+        (Qwen35ThinkingTemplate.render(&msgs, &opts), split_thinking(&sample.response))
+    else {
+        return format_chat_prompt(sample);
+    };
+    let prompt = format!("{turns}<|im_start|>assistant\n");
+    msgs.push(msg("assistant", &ans, think));
+    let Ok(full) = Qwen35ThinkingTemplate.render(&msgs, &opts) else {
+        return format_chat_prompt(sample);
+    };
+    let body = full.strip_prefix(&prompt).unwrap_or(&full);
+    (prompt, body.strip_suffix('\n').unwrap_or(body).to_string())
+}
+
 /// Format an instruction sample as a Qwen chat prompt.
 ///
 /// Uses the `<|im_start|>` / `<|im_end|>` template that Qwen2.5 models expect.
@@ -347,6 +420,23 @@ mod tests {
         let stats = instruct_corpus_stats(&[]);
         assert_eq!(stats.total, 0);
         assert_eq!(stats.avg_instruction_len, 0);
+    }
+
+    #[test]
+    fn qwen4_chat_prompt_splits_prompt_and_thinking_response() {
+        use InstructChatTemplate::{ChatMl, Qwen4Exp};
+        assert_eq!((ChatMl.name(), Qwen4Exp.name()), ("chatml", "qwen4_exp"));
+        assert_eq!(InstructChatTemplate::from_model_metadata(Some("qwen4_exp"), None), Qwen4Exp);
+        assert_eq!(InstructChatTemplate::from_model_metadata(Some("qwen2"), None), ChatMl);
+        let s = InstructSample {
+            instruction: "2+2?".into(),
+            response: "<think>\nAdd.\n</think>\n\n4".into(),
+            system: None,
+            metadata: None,
+        };
+        let (p, r) = format_chat_prompt_for(&s, Qwen4Exp);
+        assert!(p.ends_with("<|im_start|>assistant\n") && !p.contains("<think>"));
+        assert_eq!(r, "<think>\nAdd.\n</think>\n\n4<|im_end|>");
     }
 }
 

@@ -11,7 +11,9 @@
 //! - F-LOOP-008: Val split disjoint
 //! - F-LOOP-010: Early stopping respects patience
 
-use super::instruct_corpus::{format_chat_prompt, InstructSample, CHAT_TEMPLATE_NAME};
+#[cfg(test)]
+use super::instruct_corpus::format_chat_prompt;
+use super::instruct_corpus::{format_chat_prompt_for, InstructChatTemplate, InstructSample};
 use super::instruct_pipeline::{InstructPipeline, LossWindow};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -225,6 +227,16 @@ impl InstructTrainer {
         Ok(Self { pipeline, config, train_data: corpus, val_data: heldout, rng_seed, data_hash })
     }
 
+    /// Active chat template inferred from model metadata.
+    #[must_use]
+    pub fn chat_template(&self) -> InstructChatTemplate {
+        let cfg = self.pipeline.model.config();
+        InstructChatTemplate::from_model_metadata(
+            cfg.hf_model_type.as_deref(),
+            cfg.hf_architecture.as_deref(),
+        )
+    }
+
     /// Write the per-epoch checkpoint when `epoch` falls on the `save_every` cadence.
     fn save_periodic_checkpoint(
         &mut self,
@@ -290,9 +302,10 @@ impl InstructTrainer {
             let mut epoch_tokens = 0usize;
             let n_steps = train_prepared.len();
             if epoch == 0 {
-                let scope = training_scope_line(CHAT_TEMPLATE_NAME, &train_prepared, |p, r| {
-                    self.pipeline.scope_window(p, r)
-                });
+                let scope =
+                    training_scope_line(self.chat_template().name(), &train_prepared, |p, r| {
+                        self.pipeline.scope_window(p, r)
+                    });
                 eprintln!("{scope}");
             }
 
@@ -397,10 +410,11 @@ impl InstructTrainer {
 
     /// Prepare samples by tokenizing prompt and response.
     fn prepare_samples(&self, samples: &[InstructSample]) -> Vec<PreparedSample> {
+        let template = self.chat_template();
         samples
             .iter()
             .map(|sample| {
-                let (prompt_text, response_text) = format_chat_prompt(sample);
+                let (prompt_text, response_text) = format_chat_prompt_for(sample, template);
                 PreparedSample {
                     prompt_ids: self.pipeline.tokenize(&prompt_text),
                     response_ids: self.pipeline.tokenize(&response_text),
@@ -706,6 +720,37 @@ mod tests {
         assert_eq!(
             training_scope_line("chatml", &samples, |p, r| pipe.scope_window(p, r)),
             "[training] chat template: chatml; loss mask: response-only; scored 14 of 64 tokens"
+        );
+    }
+
+    #[test]
+    fn qwen4_trainer_infers_template_and_prints_scope_line() {
+        let model_cfg = TransformerConfig {
+            hf_model_type: Some("qwen4_exp".into()),
+            ..TransformerConfig::tiny()
+        };
+        let cfg = InstructConfig { lora_rank: 4, max_seq_len: 512, ..InstructConfig::default() };
+        let pipe = InstructPipeline::new(&model_cfg, cfg).expect("pipeline");
+        let s = InstructSample {
+            instruction: "2+2?".into(),
+            response: "<think>\nAdd.\n</think>\n\n4".into(),
+            system: None,
+            metadata: None,
+        };
+        let t = InstructTrainer::with_heldout(pipe, vec![s.clone()], vec![s], Default::default())
+            .expect("trainer");
+        assert_eq!(t.chat_template(), InstructChatTemplate::Qwen4Exp);
+        let prep = t.prepare_samples(&t.train_data);
+        let scope = training_scope_line(t.chat_template().name(), &prep, |p, r| {
+            t.pipeline.scope_window(p, r)
+        });
+        let (scored, total) =
+            (prep[0].response_ids.len(), prep[0].prompt_ids.len() + prep[0].response_ids.len());
+        assert_eq!(
+            scope,
+            format!(
+                "[training] chat template: qwen4_exp; loss mask: response-only; scored {scored} of {total} tokens"
+            )
         );
     }
 
