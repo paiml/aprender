@@ -206,3 +206,38 @@ fn s2b1_parse_sim_fcpxml_s1_compat_multi_entity_const_f64() {
     assert_eq!(parsed, p);
     assert_eq!(sha256_hex(xml.as_bytes()).len(), 64);
 }
+
+#[test]
+fn s2b1_parse_sim_fcpxml_refuses_despawn_exceeding_frames_without_oom() {
+    let mut p = s2b_project("perspective", 45.0);
+    p.entities[0].channels[0].fill(0.0);
+    p.entities[0].state.clear();
+    p.entities.truncate(1);
+    let xml = write(&p).expect("write");
+
+    let bad_despawn = xml.replace(
+        "org.paiml.sim.e.e0_sphere.despawn\" value=\"12\"",
+        "org.paiml.sim.e.e0_sphere.despawn\" value=\"4294967295\"",
+    );
+    assert_ne!(bad_despawn, xml);
+    assert_eq!(
+        parse_sim_fcpxml(&bad_despawn)
+            .expect_err("despawn > frames must fail without OOM")
+            .rule,
+        "R12"
+    );
+
+    let huge_frames = xml
+        .replace(
+            "org.paiml.project.frames\" value=\"12\"",
+            "org.paiml.project.frames\" value=\"4294967295\"",
+        )
+        .replace("duration=\"12/60s\"", "duration=\"4294967295/60s\"");
+    assert_ne!(huge_frames, xml);
+    assert_eq!(
+        parse_sim_fcpxml(&huge_frames)
+            .expect_err("unbounded frames must fail without OOM")
+            .rule,
+        "R12"
+    );
+}

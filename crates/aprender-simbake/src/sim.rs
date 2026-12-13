@@ -196,14 +196,17 @@ pub fn parse_sim_fcpxml(xml: &str) -> Result<SimProject, Refusal> {
         if let Some(t) = k.0.remove(&format!("{S}.tape_sha256")) {
             meta.insert("tape_sha256".into(), t);
         }
-        let frames = usize::try_from(b.frames).map_err(|_| r12("frames"))?;
-        let camera = read_ch(k, &format!("{S}.camera"), CAM, frames)?;
+        let frames = u32::try_from(b.frames)
+            .ok()
+            .filter(|&f| f <= 1_000_000)
+            .ok_or_else(|| r12("frames"))?;
+        let camera = read_ch(k, &format!("{S}.camera"), CAM, frames as usize)?;
         let mut entities = Vec::with_capacity(ids.len());
         for id in ids {
             let ep = format!("{S}.e.{id}");
             let spawn: u32 = k.num(&format!("{ep}.spawn"))?;
             let despawn: u32 = k.num(&format!("{ep}.despawn"))?;
-            req!(spawn < despawn, "R12", "life");
+            req!(spawn < despawn && despawn <= frames, "R12", "life");
             let life = (despawn - spawn) as usize;
             entities.push(SimEntity {
                 id,
@@ -278,7 +281,10 @@ fn dec_ch(raw: &str, sha: &str, len: usize) -> Result<Vec<f64>, Refusal> {
     let arr: [u8; 8] = bytes.try_into().map_err(|_| r12("len"))?;
     let v = f64::from_le_bytes(arr);
     req!(v.is_finite(), "R-write", "nan");
-    Ok(vec![v; len])
+    let mut ch = Vec::new();
+    ch.try_reserve_exact(len).map_err(|_| r12("oom"))?;
+    ch.resize(len, v);
+    Ok(ch)
 }
 fn read_ch(k: &mut Keys, pfx: &str, names: &str, len: usize) -> Result<Vec<Vec<f64>>, Refusal> {
     names
