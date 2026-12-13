@@ -44,6 +44,7 @@ members = [
     "crates/aprender-contracts",
     "crates/aprender-contracts-macros",
     "crates/aprender-contracts-cli",
+    "crates/pv-grade",
     # EPIC #4232: shared update check + `<bin> update` for every sovereign binary.
     "crates/aprender-update",
     # Explicit member (was implicit via path dep): clean-room GATE A0 strips path deps, so an

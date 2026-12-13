@@ -1,0 +1,15 @@
+shape:
+  targetClass: grade:EvidenceGraph
+  properties:
+    - {path: grade:runnerName, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1}
+    - {path: grade:runnerVersion, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1}
+    - {path: grade:labId, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1}
+    - {path: grade:contractSha, minCount: 1, maxCount: 1, datatype: xsd:string, pattern: "^[0-9a-f]{64}$"}
+    - {path: grade:submissionSha, minCount: 1, maxCount: 1, datatype: xsd:string, pattern: "^[0-9a-f]{64}$"}
+    - {path: grade:limitsApplied, minCount: 1, maxCount: 1, datatype: xsd:boolean}
+    - path: grade:fact
+      nodeKind: IRI
+      node:
+        properties:
+          - {path: grade:clauseId, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1}
+          - {path: grade:passed, minCount: 1, maxCount: 1, datatype: xsd:boolean}
