@@ -80,7 +80,9 @@ pub fn deltanet_forward(p: &DeltaNetParams) -> Result<DeltaNetForwardCache, Stri
             (va[th], vb[th]) = (a, b);
             for j in 0..d {
                 let row = &mut s[j * d..(j + 1) * d];
-                row.iter_mut().for_each(|x| *x *= a);
+                for x in row.iter_mut() {
+                    *x *= a;
+                }
                 axpy(row, &kh[vs..vs + d], (p.v[vs + j] - dot(row, &kh[vs..vs + d])) * b);
                 o[vs + j] = dot(row, &qh[vs..vs + d]) * scale;
                 out[vs + j] = o[vs + j] * p.gate[vs + j] * sigmoid(p.gate[vs + j]);
@@ -115,7 +117,8 @@ pub fn deltanet_backward(
             let sp = &c.states[th * sd..(th + 1) * sd];
             let sn = &c.states[(th + h_len) * sd..(th + h_len + 1) * sd];
             let (a, b) = (va[th], vb[th]);
-            (dqh.fill(0.0), dkh.fill(0.0));
+            dqh.fill(0.0);
+            dkh.fill(0.0);
             for j in 0..d {
                 let (z, sig) = (p.gate[vs + j], sigmoid(p.gate[vs + j]));
                 d_gate[vs + j] = dy[vs + j] * o[vs + j] * sig * (1.0 + z * (1.0 - sig));
@@ -138,7 +141,9 @@ pub fn deltanet_backward(
             d_beta[th] = db * b * (1.0 - b);
             l2_bwd(&kh[vs..vs + d], rk[th], &dkh, &mut d_k[vs..vs + d]);
             let da = dot(&ds, sp);
-            ds.iter_mut().for_each(|v| *v *= a);
+            for v in &mut ds {
+                *v *= a;
+            }
             d_alpha[th] = da * a * (1.0 - a);
         }
     }
@@ -149,20 +154,12 @@ mod tests {
     use super::*;
     #[test]
     fn fd_gradient_and_refusals() {
-        let (t, h, d, nv, ng) = (4, 3, 4, 48, 12);
+        let (seq_len, num_heads, head_dim, eps, nv, ng) = (4, 3, 4, 1e-6, 48, 12);
         let f = |n, s: f32, a: f32| (0..n).map(|i| ((i as f32) * 0.37 + s).sin() * a).collect();
-        let mut p = DeltaNetParams {
-            seq_len: t,
-            num_heads: h,
-            head_dim: d,
-            eps: 1e-6,
-            q: f(nv, 0.1, 0.8),
-            k: f(nv, 0.5, 0.8),
-            v: f(nv, 1.1, 0.9),
-            alpha: f(ng, 1.7, 1.2),
-            beta: f(ng, 2.3, 1.0),
-            gate: f(nv, 2.9, 0.9),
-        };
+        let (q, k, v) = (f(nv, 0.1, 0.8), f(nv, 0.5, 0.8), f(nv, 1.1, 0.9));
+        let (alpha, beta, gate) = (f(ng, 1.7, 1.2), f(ng, 2.3, 1.0), f(nv, 2.9, 0.9));
+        let mut p =
+            DeltaNetParams { seq_len, num_heads, head_dim, eps, q, k, v, alpha, beta, gate };
         let c: Vec<f32> = f(nv, 3.3, 1.0);
         let cache = deltanet_forward(&p).expect("forward");
         let g = deltanet_backward(&p, &cache, &c).expect("backward");
