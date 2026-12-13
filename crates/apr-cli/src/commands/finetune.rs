@@ -338,6 +338,7 @@ fn build_instruct_config(
     learning_rate: f64,
     epochs: u32,
     max_seq_len: Option<usize>,
+    lora_target_modules: Vec<entrenar::finetune::instruct_pipeline::LoraModule>,
 ) -> entrenar::finetune::instruct_pipeline::InstructConfig {
     use entrenar::finetune::instruct_pipeline::InstructConfig;
     InstructConfig {
@@ -348,7 +349,7 @@ fn build_instruct_config(
         max_seq_len: max_seq_len.unwrap_or(InstructConfig::default().max_seq_len),
         gradient_clip_norm: Some(1.0),
         quantize_nf4: matches!(config.method, Method::QLoRA),
-        lora_target_modules: InstructConfig::default().lora_target_modules,
+        lora_target_modules,
     }
 }
 
@@ -384,6 +385,7 @@ fn execute_training(
     model_size: Option<&str>,
     gpu_backend: &str,
     max_seq_len: Option<usize>,
+    lora_targets: &[entrenar::finetune::instruct_pipeline::LoraModule],
 ) -> Result<()> {
     use entrenar::finetune::instruct_corpus::InstructSample;
     use entrenar::finetune::instruct_pipeline::InstructPipeline;
@@ -418,7 +420,13 @@ fn execute_training(
 
     // 3. Create InstructPipeline from APR model.
     // Defect 2 fix: thread the CLI --max-seq-len through instead of hardcoding 512.
-    let instruct_config = build_instruct_config(config, learning_rate, epochs, max_seq_len);
+    let instruct_config = build_instruct_config(
+        config,
+        learning_rate,
+        epochs,
+        max_seq_len,
+        lora_targets.to_vec(),
+    );
 
     if !json_output {
         output::pipeline_stage("Training", output::StageStatus::Running);
@@ -1473,6 +1481,30 @@ pub(crate) fn cli_lora_alpha_or(planned: f32, cli: Option<f32>) -> Result<f32> {
     }
 }
 
+/// Parse and validate `--target-modules` before any model is loaded.
+/// Absent flag preserves the default (`q_proj,v_proj`).
+pub(crate) fn cli_target_modules_or(
+    cli: Option<&str>,
+) -> Result<Vec<entrenar::finetune::instruct_pipeline::LoraModule>> {
+    use entrenar::finetune::instruct_pipeline::LoraModule;
+    let modules = match cli {
+        None => LoraModule::default_targets(),
+        Some(raw) => {
+            let parsed = if raw.trim().is_empty() {
+                LoraModule::parse_list(&[])
+            } else {
+                let parts: Vec<&str> = raw.split(',').collect();
+                LoraModule::parse_list(&parts)
+            };
+            parsed.map_err(|e| {
+                CliError::ValidationFailed(format!("invalid --target-modules '{raw}': {e}"))
+            })?
+        }
+    };
+    LoraModule::check_supported(&modules).map_err(|e| CliError::ValidationFailed(e.to_string()))?;
+    Ok(modules)
+}
+
 /// Run the finetune command
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::disallowed_methods)]
@@ -1512,12 +1544,14 @@ pub(crate) fn run(
     experimental_mps: bool,
     gpu_share: u32,
     lora_alpha: Option<f32>,
+    target_modules: Option<&str>,
 ) -> Result<()> {
     contract_pre_rank_bounds_safety!();
     contract_pre_alpha_rank_ratio!();
     contract_pre_checkpoint_metadata_roundtrip!();
     let checkpoint_format =
         super::finetune_ckpt_format::resolve_for_run(checkpoint_format, task, merge_mode)?;
+    let lora_targets = cli_target_modules_or(target_modules)?;
     if experimental_mps {
         setup_mps(gpu_share, json_output)?;
     }
@@ -1578,6 +1612,7 @@ pub(crate) fn run(
     // `--lora-alpha` is applied after the plan so the banner, the plan and the training
     // config all carry the same alpha. `--recipe` refuses this flag, so the two never mix.
     config.alpha = cli_lora_alpha_or(config.alpha, lora_alpha)?;
+    config.target_modules = lora_targets.iter().map(|m| m.name().to_string()).collect();
 
     // FALSIFY-QLORA-RANK-AWARE-LR: resolve the effective learning rate. An
     // explicit --learning-rate wins; otherwise use the rank-aware recommendation
@@ -1620,6 +1655,7 @@ pub(crate) fn run(
         model_size,
         gpu_backend,
         max_seq_len,
+        &lora_targets,
     )
 }
 
@@ -1868,6 +1904,8 @@ pub(crate) fn run_from_recipe(recipe_path: &Path, flags: &RecipeRunFlags<'_>) ->
                 flags.gpu_share,
                 // `--recipe` refuses `--lora-alpha` (clap conflict), so a recipe run never sets one.
                 None,
+                // `--recipe` refuses `--target-modules` (clap conflict).
+                None,
             )
         },
     )
@@ -2014,6 +2052,7 @@ fn run_finetune_training(
     model_size: Option<&str>,
     gpu_backend: &str,
     max_seq_len: Option<usize>,
+    lora_targets: &[entrenar::finetune::instruct_pipeline::LoraModule],
 ) -> Result<()> {
     let data = match data_path {
         Some(d) if d.exists() => d,
@@ -2051,6 +2090,7 @@ fn run_finetune_training(
         model_size,
         gpu_backend,
         max_seq_len,
+        lora_targets,
     )
 }
 
@@ -3017,3 +3057,7 @@ mod recipe_tests;
 #[cfg(test)]
 #[path = "finetune_lora_alpha_tests.rs"]
 mod lora_alpha_tests;
+
+#[cfg(test)]
+#[path = "finetune_target_modules_tests.rs"]
+mod target_modules_tests;

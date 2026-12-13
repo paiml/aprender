@@ -937,11 +937,12 @@
     #[cfg(feature = "training")]
     #[test]
     fn test_finetune_recipe_conflicts_with_every_flag_it_carries() {
-        let cases: [(&str, &[&str]); 20] = [
+        let cases: [(&str, &[&str]); 21] = [
             ("file", &["model.apr"]),
             ("method", &["--method", "lora"]),
             ("rank", &["--rank", "8"]),
             ("lora_alpha", &["--lora-alpha", "8"]),
+            ("target_modules", &["--target-modules", "q_proj,v_proj"]),
             ("data", &["--data", "d.jsonl"]),
             ("adapter", &["--adapter", "a"]),
             ("merge", &["--merge"]),
