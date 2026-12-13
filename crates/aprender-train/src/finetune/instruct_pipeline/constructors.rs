@@ -364,6 +364,7 @@ impl InstructPipeline {
                 );
                 lora_layers.push(
                     LoRALayer::new(base, d_out, d_in, config.lora_rank, config.lora_alpha)
+                        .with_dropout(config.lora_dropout)
                         .with_target(module),
                 );
             }

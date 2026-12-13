@@ -2143,6 +2143,7 @@ checkpoint = "c"
             gradient_clip_norm: Some(2.0),
             quantize_nf4: true,
             lora_target_modules: crate::finetune::instruct_pipeline::LoraModule::default_targets(),
+            lora_dropout: 0.0,
         };
         let adapters = config.to_adapter_configs(&base);
         // All base values should be inherited

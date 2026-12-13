@@ -1,13 +1,13 @@
-
 /// The flags `apr finetune --recipe` refuses, because the recipe carries their value
 /// (CRUX-001). clap ignores defaults here: only a flag the user typed conflicts.
 /// Two values the recipe may carry are NOT here: `--model-size` and `--output` are accepted
 /// and win over `model_size` and `output.dir` (finetune.rs `recipe_overrides` records it).
 #[cfg(feature = "training")]
-pub(crate) const FINETUNE_RECIPE_CARRIES: [&str; 19] = [
+pub(crate) const FINETUNE_RECIPE_CARRIES: [&str; 20] = [
     "file",
     "method",
     "rank",
+    "lora_dropout",
     "data",
     "adapter",
     "merge",
@@ -40,6 +40,9 @@ pub enum ModelOpsCommands {
         /// LoRA rank (default: auto-selected)
         #[arg(long, short = 'r')]
         rank: Option<u32>,
+        /// LoRA dropout probability in [0.0, 1.0) (default: 0.0)
+        #[arg(long, value_name = "DROPOUT")]
+        lora_dropout: Option<f32>,
         /// Available VRAM in GB
         #[arg(long, default_value = "16.0")]
         vram: f64,
@@ -232,4 +235,39 @@ pub enum ModelOpsCommands {
         #[arg(long, value_name = "DIR")]
         dataset: Option<InputFile>,
     },
+}
+
+#[cfg(all(test, feature = "training"))]
+mod finetune_lora_dropout_parse_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser, Debug)]
+    struct Harness {
+        #[command(subcommand)]
+        cmd: ModelOpsCommands,
+    }
+
+    fn parse_dropout(args: &[&str]) -> Result<Option<f32>, clap::Error> {
+        let argv = ["harness", "finetune"]
+            .into_iter()
+            .chain(args.iter().copied());
+        match Harness::try_parse_from(argv)?.cmd {
+            ModelOpsCommands::Finetune { lora_dropout, .. } => Ok(lora_dropout),
+            other => panic!("expected Finetune, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn lora_dropout_parses_defaults_and_conflicts_with_recipe() {
+        assert_eq!(
+            parse_dropout(&["--lora-dropout", "0.05"]).expect("parse"),
+            Some(0.05)
+        );
+        assert_eq!(parse_dropout(&[]).expect("absent"), None);
+        let err = parse_dropout(&["--recipe", "r.yaml", "--lora-dropout", "0.05"])
+            .expect_err("--recipe must refuse --lora-dropout");
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert!(FINETUNE_RECIPE_CARRIES.contains(&"lora_dropout"));
+    }
 }

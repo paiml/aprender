@@ -161,8 +161,9 @@ impl InstructPipeline {
 
         // ── CPU path ──────────────────────────────────────────────────
 
-        // 1. Zero gradients
+        // 1. Zero gradients and enable training mode for dropout
         for lora in &mut self.lora_layers {
+            lora.train();
             for param in lora.trainable_params() {
                 param.zero_grad();
             }
@@ -584,6 +585,9 @@ impl InstructPipeline {
     ) -> InstructBatchResult {
         // FALSIFY-CUDA-EVAL-ADAPTER-SYNC-001: pull GPU-trained adapters to CPU.
         self.sync_lora_to_cpu();
+        for lora in &mut self.lora_layers {
+            lora.eval();
+        }
 
         let mut total_loss = 0.0f32;
         let mut total_response_tokens = 0usize;
