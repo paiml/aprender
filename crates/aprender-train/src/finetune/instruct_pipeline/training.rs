@@ -6,6 +6,57 @@ use crate::autograd::cuda_forward::gemm_forward;
 #[cfg(feature = "cuda")]
 use crate::autograd::cuda_optim::fused_causal_cross_entropy_cuda;
 
+/// The token window the CPU causal-LM loss scores for one sample.
+///
+/// `train_step` and the startup scope line both take their counts from
+/// [`cpu_loss_window`], so the printed numbers cannot drift from the loss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CpuLossWindow {
+    /// Sequence length after truncation to `max_seq_len` (the forward pass length).
+    pub(crate) seq_len: usize,
+    /// Prompt length, capped at `seq_len`.
+    pub(crate) prompt_len: usize,
+    /// First logit position scored (it predicts token `prompt_len`).
+    pub(crate) loss_start: usize,
+    /// One past the last logit position scored (it predicts token `seq_len - 1`).
+    pub(crate) loss_end: usize,
+}
+
+impl CpuLossWindow {
+    /// Response positions scored. The one-position shift is already inside the window.
+    pub(crate) fn scored(&self) -> usize {
+        self.loss_end.saturating_sub(self.loss_start)
+    }
+}
+
+/// Window for one sample of `prompt_len` and `response_len` untruncated tokens.
+///
+/// Truncation keeps the first `max_seq_len` tokens. A prompt at or over the limit
+/// leaves no response position inside the window.
+pub(crate) fn cpu_loss_window(
+    prompt_len: usize,
+    response_len: usize,
+    max_seq_len: usize,
+) -> CpuLossWindow {
+    let seq_len = (prompt_len + response_len).min(max_seq_len);
+    if response_len == 0 || prompt_len + response_len < 2 {
+        // Mirrors the early return in `train_step_unchecked`: nothing is scored.
+        return CpuLossWindow {
+            seq_len,
+            prompt_len: prompt_len.min(seq_len),
+            loss_start: 0,
+            loss_end: 0,
+        };
+    }
+    let prompt_len = prompt_len.min(seq_len);
+    CpuLossWindow {
+        seq_len,
+        prompt_len,
+        loss_start: prompt_len.saturating_sub(1),
+        loss_end: seq_len.saturating_sub(1),
+    }
+}
+
 impl InstructPipeline {
     /// Compute causal LM loss on a single instruction-response pair.
     ///
@@ -36,9 +87,9 @@ impl InstructPipeline {
         response_ids: &[u32],
     ) -> InstructStepResult {
         self.profiler.begin_step();
-        let full_ids: Vec<u32> = prompt_ids.iter().chain(response_ids.iter()).copied().collect();
+        let mut full_ids: Vec<u32> =
+            prompt_ids.iter().chain(response_ids.iter()).copied().collect();
 
-        let prompt_len = prompt_ids.len();
         let response_len = response_ids.len();
 
         if response_len == 0 || full_ids.len() < 2 {
@@ -46,17 +97,12 @@ impl InstructPipeline {
             return InstructStepResult { loss: 0.0, num_response_tokens: 0, perplexity: 1.0 };
         }
 
-        let full_ids = if full_ids.len() > self.config.max_seq_len {
-            full_ids[..self.config.max_seq_len].to_vec()
-        } else {
-            full_ids
-        };
-        let seq_len = full_ids.len();
+        // Truncation and the scored window come from `cpu_loss_window`, which the
+        // startup scope line also calls. If the prompt alone exceeds max_seq_len,
+        // every response token is truncated away.
+        let window = cpu_loss_window(prompt_ids.len(), response_len, self.config.max_seq_len);
+        full_ids.truncate(window.seq_len);
         let vocab_size = self.model.config().vocab_size;
-
-        // Cap prompt_len at truncated sequence length. If the prompt alone
-        // exceeds max_seq_len, all response tokens were truncated away.
-        let prompt_len = prompt_len.min(seq_len);
 
         // ── CUDA GPU path (NF4 QLoRA) ─────────────────────────────────
         // ── CUDA GPU path (NF4 QLoRA) ─────────────────────────────────
@@ -64,7 +110,8 @@ impl InstructPipeline {
         // forward (fresh buffers, saves inputs) replaces the NaN-prone training forward.
         #[cfg(feature = "cuda")]
         if self.cuda_blocks.is_some() {
-            let result = self.cuda_train_step(&full_ids, prompt_len, seq_len, vocab_size);
+            let result =
+                self.cuda_train_step(&full_ids, window.prompt_len, window.seq_len, vocab_size);
             self.profiler.finish_step();
             return result;
         }
@@ -72,7 +119,7 @@ impl InstructPipeline {
         // ── wgpu GPU path (§26 WgpuTrainingPipeline) ─────────────────
         #[cfg(feature = "gpu")]
         if self.wgpu_training.is_some() {
-            return self.wgpu_train_step(&full_ids, prompt_len, seq_len, vocab_size);
+            return self.wgpu_train_step(&full_ids, window.prompt_len, window.seq_len, vocab_size);
         }
 
         // ── CPU path ──────────────────────────────────────────────────
@@ -100,9 +147,9 @@ impl InstructPipeline {
         let logits_data = logits.data().as_slice().expect("contiguous logits").to_vec();
 
         // 3. Causal LM loss on response tokens only
-        let loss_start = prompt_len.saturating_sub(1);
-        let loss_end = seq_len - 1;
-        let num_loss_tokens = loss_end.saturating_sub(loss_start);
+        let loss_start = window.loss_start;
+        let loss_end = window.loss_end;
+        let num_loss_tokens = window.scored();
 
         if num_loss_tokens == 0 {
             return InstructStepResult { loss: 0.0, num_response_tokens: 0, perplexity: 1.0 };

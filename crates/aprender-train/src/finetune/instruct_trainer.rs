@@ -12,7 +12,7 @@
 //! - F-LOOP-010: Early stopping respects patience
 
 use super::instruct_corpus::{format_chat_prompt, InstructSample, CHAT_TEMPLATE_NAME};
-use super::instruct_pipeline::InstructPipeline;
+use super::instruct_pipeline::{cpu_loss_window, InstructPipeline};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
@@ -290,7 +290,14 @@ impl InstructTrainer {
             let mut epoch_tokens = 0usize;
             let n_steps = train_prepared.len();
             if epoch == 0 {
-                eprintln!("{}", training_scope_line(CHAT_TEMPLATE_NAME, &train_prepared));
+                eprintln!(
+                    "{}",
+                    training_scope_line(
+                        CHAT_TEMPLATE_NAME,
+                        &train_prepared,
+                        self.pipeline.config.max_seq_len,
+                    )
+                );
             }
 
             // Per-step progress so a slow CPU epoch does not look like a frozen
@@ -572,10 +579,16 @@ impl InstructTrainer {
 }
 
 /// Startup line stating what the run trains on (#8633 B3): the chat template, the
-/// loss mask, and scored response tokens over all prompt and response tokens.
-fn training_scope_line(template: &str, samples: &[PreparedSample]) -> String {
-    let scored: usize = samples.iter().map(|s| s.response_ids.len()).sum();
-    let total: usize = samples.iter().map(|s| s.prompt_ids.len() + s.response_ids.len()).sum();
+/// loss mask, and scored response tokens over the tokens the forward pass sees.
+///
+/// Counts come from `cpu_loss_window`, the window `train_step` scores on the CPU
+/// path, so truncation at `max_seq_len` and the one-position shift are applied
+/// exactly as the loss applies them.
+fn training_scope_line(template: &str, samples: &[PreparedSample], max_seq_len: usize) -> String {
+    let (scored, total) = samples.iter().fold((0usize, 0usize), |(scored, total), s| {
+        let window = cpu_loss_window(s.prompt_ids.len(), s.response_ids.len(), max_seq_len);
+        (scored + window.scored(), total + window.seq_len)
+    });
     format!(
         "[training] chat template: {template}; loss mask: response-only; scored {scored} of {total} tokens"
     )
@@ -639,8 +652,30 @@ mod tests {
             PreparedSample { prompt_ids: vec![1; 5], response_ids: vec![2; 3] },
         ];
         assert_eq!(
-            training_scope_line("chatml", &samples),
+            training_scope_line("chatml", &samples, 512),
             "[training] chat template: chatml; loss mask: response-only; scored 13 of 28 tokens"
+        );
+    }
+
+    #[test]
+    fn training_scope_line_prompt_over_limit_scores_nothing() {
+        // Prompt 70 > limit 64: truncation leaves 64 prompt tokens and no response
+        // position, so train_step scores 0 (loss_start 63, loss_end 63).
+        let samples = vec![PreparedSample { prompt_ids: vec![1; 70], response_ids: vec![2; 10] }];
+        assert_eq!(
+            training_scope_line("chatml", &samples, 64),
+            "[training] chat template: chatml; loss mask: response-only; scored 0 of 64 tokens"
+        );
+    }
+
+    #[test]
+    fn training_scope_line_response_cut_by_limit_counts_surviving_positions() {
+        // Prompt 50 + response 30 = 80 > limit 64: the window keeps 64 tokens, and the
+        // loss predicts tokens 50..=63 from positions 49..=62, so 14 are scored.
+        let samples = vec![PreparedSample { prompt_ids: vec![1; 50], response_ids: vec![2; 30] }];
+        assert_eq!(
+            training_scope_line("chatml", &samples, 64),
+            "[training] chat template: chatml; loss mask: response-only; scored 14 of 64 tokens"
         );
     }
 
