@@ -486,8 +486,7 @@ fn execute_training(
     report_checkpoint_output(output_path, json_output)?;
 
     use super::finetune_recipe_run::{record_run, RunMeasurements};
-    let (scored_tokens, initial_eval_loss) = trainer.telemetry();
-    let final_eval_loss = result.epoch_metrics.last().map(|m| f64::from(m.val_loss));
+    let (scored_tokens, initial_eval_loss, final_eval_loss) = trainer.telemetry();
     record_run(RunMeasurements {
         loss_mask_mode: Some("response-only"),
         scored_tokens,
@@ -495,7 +494,7 @@ fn execute_training(
         target_set: Some(target_set),
         backend: Some(actual_backend),
         initial_eval_loss,
-        final_eval_loss: final_eval_loss.filter(|v| v.is_finite()),
+        final_eval_loss,
     });
 
     Ok(())
@@ -1877,7 +1876,7 @@ where
     let _lora = super::train_recipe_lora::activate(&recipe.lora);
     let _plan_json =
         super::finetune_recipe_run::PlanJsonGuard::suppress(flags.json_output && !flags.plan_only);
-    let _meas = super::finetune_recipe_run::RunMeasurementsGuard::start();
+    let _meas = super::finetune_recipe_run::start_run_measurements();
     if !receipt.overrides.is_empty() {
         eprintln!(
             "[recipe] overridden by flags: {}",
@@ -1913,26 +1912,16 @@ fn emit_run_receipt(
     use super::finetune_recipe_run as frr;
     let (rank, alpha, learning_rate, max_seq_len) = resolve_recipe_hparams(recipe, flags)?;
     let meas = frr::take_run_measurements();
-    let target_set = meas
-        .target_set
-        .as_deref()
-        .unwrap_or(&recipe.lora.target_modules);
     let resolved = frr::ResolvedRun {
         rank,
         alpha,
         dropout: super::train_recipe_lora::DEFAULT_LORA_DROPOUT,
-        target_set,
         learning_rate,
         max_seq_len,
         epochs,
         quantize_nf4,
         model_size: recipe_model_size(flags, recipe),
-        loss_mask_mode: meas.loss_mask_mode,
-        scored_tokens: meas.scored_tokens,
-        padded_vocab_size: meas.padded_vocab_size,
-        backend: meas.backend,
-        initial_eval_loss: meas.initial_eval_loss,
-        final_eval_loss: meas.final_eval_loss,
+        meas,
     };
     let value = frr::build_receipt(
         recipe,

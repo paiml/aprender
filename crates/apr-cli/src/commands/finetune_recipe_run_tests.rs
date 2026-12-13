@@ -30,7 +30,6 @@ fn receipt_for(dir: &Path, seed: u64) -> Value {
         rank: 4,
         alpha: 8.0,
         dropout: recipe.lora.dropout,
-        target_set: &recipe.lora.target_modules,
         learning_rate: 0.0002,
         max_seq_len: 128,
         epochs: 2,
@@ -89,13 +88,6 @@ fn receipt_carries_hashes_version_commit_and_hyperparameters() {
         json!([]),
         "the trainer applies the eval: nothing is validated-only"
     );
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-#[test]
-fn receipt_includes_f2_fields_and_null_when_unmeasured() {
-    let dir = scratch("f2-unmeasured");
-    let v = receipt_for(&dir, 11);
     let keys =
         "loss_mask_mode scored_tokens padded_vocab_size backend initial_eval_loss final_eval_loss";
     assert!(keys.split(' ').all(|k| v.get(k) == Some(&Value::Null)));
