@@ -206,6 +206,9 @@ jobs:
         run: setsid --wait bash scripts/check_publish_safety.sh
       - name: Perf gate can still discriminate (APR-PERF-GATE-001, case table)
         run: bash scripts/perf_gate.sh --selftest
+      - name: Finetune receipt shape validation self-test (#8637 F3, LAB)
+        if: ${{ !cancelled() }}
+        run: bash scripts/validate_finetune_receipt.sh --self-test
       - name: Book rust examples compile
         run: setsid --wait bash scripts/check_book_examples_compile.sh
       - name: "Harness fixture servers die with their harness (LAB, quarantined from the merge path, #5873)"
