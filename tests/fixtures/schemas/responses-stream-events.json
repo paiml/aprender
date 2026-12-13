@@ -1,5 +1,5 @@
 {
-  "$comment": "Vendored key-set fixture for POST /v1/responses streaming (#7484 G-02b). Event names are copied from the official OpenAI API reference and streaming guide, not invented. Verified by scripts/check_vendored_schemas.sh (KEYSET).",
+  "$comment": "Vendored key-set fixture for POST /v1/responses streaming (#7484 G-02b). Only the event names in event_names_documented are copied from the official OpenAI API reference and streaming guide. The order in event_names_emitted_for_text_reply is this implementation's choice, not taken from the docs: the docs give no fixed sequence for a text reply (see order_not_stated_by_docs). Verified by scripts/check_vendored_schemas.sh (KEYSET).",
   "source": {
     "reference": "https://developers.openai.com/api/reference/resources/responses/streaming-events",
     "guide": "https://developers.openai.com/api/docs/guides/streaming-responses",

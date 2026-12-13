@@ -12,7 +12,9 @@ use axum::{
 use super::{
     ollama_handlers::content_fragments,
     openai_chat_completions_handler,
-    openai_responses::{build_response_body, parse_responses_request, response_stream_events},
+    openai_responses::{
+        build_response_body, parse_responses_request, response_stream_events, ResponseStreamEvent,
+    },
     AppState, ChatCompletionRequest, ChatCompletionResponse, ChatMessage, ErrorResponse,
 };
 use crate::generate::CancelToken;
@@ -70,6 +72,22 @@ fn to_chat_request(
     Ok((model, chat, stream))
 }
 
+/// The SSE events for one finished reply: split into deltas, then the ordered events.
+///
+/// Generation has already completed when this runs; the events are replayed, not
+/// produced token by token.
+fn reply_stream_events(
+    id: &str,
+    model: &str,
+    text: &str,
+    input_tokens: u64,
+    output_tokens: u64,
+) -> Vec<ResponseStreamEvent> {
+    let frags = content_fragments(text);
+    let deltas: Vec<&str> = frags.iter().map(String::as_str).collect();
+    response_stream_events(id, model, &deltas, input_tokens, output_tokens)
+}
+
 /// `POST /v1/responses` — text-only OpenAI Responses API endpoint.
 pub(crate) async fn responses_handler(
     State(state): State<AppState>,
@@ -111,9 +129,7 @@ pub(crate) async fn responses_handler(
         chat.usage.completion_tokens as u64,
     );
     if stream {
-        let frags = content_fragments(&text);
-        let deltas: Vec<&str> = frags.iter().map(String::as_str).collect();
-        let evts = response_stream_events(&id, &model, &deltas, in_tok, out_tok);
+        let evts = reply_stream_events(&id, &model, &text, in_tok, out_tok);
         let iter = evts
             .into_iter()
             .map(|e| Ok::<_, Infallible>(Event::default().event(e.name).data(e.data.to_string())));
@@ -313,6 +329,39 @@ mod tests {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{k}: {b}");
             assert!(b["error"].as_str().is_some_and(|e| e.contains(k)));
         }
+    }
+
+    /// A non-empty reply through the stream path: deltas, done text and the completed
+    /// body all carry the reply, and the completed body equals the non-stream body.
+    #[test]
+    fn stream_path_with_nonempty_reply_matches_non_stream_body() {
+        use super::{build_response_body, reply_stream_events};
+        let reply = "Hello, streamed world. Two plus two is four.";
+        let (id, model) = ("resp_7484", "m");
+        let events = reply_stream_events(id, model, reply, 3, 5);
+
+        let deltas: Vec<&str> = events
+            .iter()
+            .filter(|e| e.name == "response.output_text.delta")
+            .map(|e| e.data["delta"].as_str().expect("delta str"))
+            .collect();
+        assert!(!deltas.is_empty(), "a non-empty reply must emit deltas");
+        assert_eq!(deltas.concat(), reply);
+
+        let done = events
+            .iter()
+            .find(|e| e.name == "response.output_text.done")
+            .expect("output_text.done");
+        assert_eq!(done.data["text"], reply);
+
+        let completed = events.last().expect("events");
+        assert_eq!(completed.name, "response.completed");
+        assert_eq!(
+            completed.data["response"]["output"][0]["content"][0]["text"],
+            reply
+        );
+        let non_stream = build_response_body(id, model, reply, 3, 5);
+        assert_eq!(completed.data["response"], non_stream);
     }
 
     #[tokio::test]
