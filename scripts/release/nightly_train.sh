@@ -471,9 +471,9 @@ night_job_re() {
 #   newest run whose required jobs ran (or are running) is not skipped for an older one: the night has no C yet. The reading run
 #   itself ($GITHUB_RUN_ID, the nightly.yml run that judges the night) is never a candidate (#8388). Outside CI GITHUB_RUN_ID is empty.
 night_pick() {
-    local jmap="${3:-}" jre="${4:-$(night_job_re)}"
+    local jmap="${3:-}" jre="${4:-$(night_job_re)}" assets_job="Rehearsal tag, and the rehearsal is still the release's build"
     [ -n "$jmap" ] || { printf 'none\tno jobs map given for %s\n' "$NIGHT_WF"; return 0; }
-    jq -r --arg now "$2" --arg self "${GITHUB_RUN_ID:-}" --arg jre "$jre" --slurpfile jm "$jmap" '
+    jq -r --arg now "$2" --arg self "${GITHUB_RUN_ID:-}" --arg jre "$jre" --arg assets "$assets_job" --slurpfile jm "$jmap" '
         def pick_run($t; $now; $jre; $jmap; $had):
             if length == 0 then
                 (if $had then "none\tno scheduled or dispatched \($ENV.NIGHT_WF) run on main with required jobs by \($now)"
@@ -489,7 +489,7 @@ night_pick() {
                       elif $j.total_count > ($j.jobs | length) then
                         "none\tthe jobs of \($ENV.NIGHT_WF) run \($r.id) are cut short"
                       else ([$j.jobs[] | select(.conclusion != "skipped")]) as $ns
-                        | if ($j.jobs | length) > 0 and (($ns | any(.name == "pick")) or ($ns | any(.name | test($jre)) | not)) then
+                        | if ($j.jobs | length) > 0 and (($ns | any(.name == "pick")) or ($ns | any(.name == $assets)) or ($r.status == "completed" and ($ns | any(.name | test($jre)) | not)) or (($ns | any(.name == "preflight-scope" or .name == "nightly-preflight" or .name == "train" or .name == "andon")) and ($ns | any(.name | test($jre)) | not))) then
                             (.[1:] | pick_run($t; $now; $jre; $jmap; true))
                           elif $r.status != "completed" then
                             "none\tthe night \($ENV.NIGHT_WF) run \($r.id) is \($r.status)"
@@ -1088,6 +1088,8 @@ v-e;verdict;check E;-;-;-" "$d"
     printf '{"901":{"total_count":4,"jobs":[{"name":"preflight-scope","status":"completed","conclusion":"success"},{"name":"nightly-preflight","status":"completed","conclusion":"success"},{"name":"gate","status":"completed","conclusion":"skipped"},{"name":"deep-doctests","status":"completed","conclusion":"skipped"}]},"900":{"total_count":2,"jobs":[{"name":"gate","status":"completed","conclusion":"success"},{"name":"deep-doctests","status":"completed","conclusion":"skipped"}]}}\n' > "$tmp/night-jobs-preflight.json"
     printf '{"901":{"total_count":2,"jobs":[{"name":"preflight-scope","status":"completed","conclusion":"success"},{"name":"gate","status":"completed","conclusion":"skipped"}]},"900":{"total_count":2,"jobs":[{"name":"gate","status":"completed","conclusion":"skipped"},{"name":"deep-doctests","status":"completed","conclusion":"success"}]}}\n' > "$tmp/night-jobs-verdict.json"
     printf '{"901":{"total_count":2,"jobs":[{"name":"pick","status":"completed","conclusion":"success"},{"name":"models","status":"completed","conclusion":"success"}]},"900":{"total_count":1,"jobs":[{"name":"deep-doctests","status":"completed","conclusion":"success"}]}}\n' > "$tmp/night-jobs-rehearsal.json"
+    printf '{"901":{"total_count":3,"jobs":[{"name":"Rehearsal tag, and the rehearsal is still the release'"'"'s build","status":"completed","conclusion":"success"},{"name":"pv x86_64-unknown-linux-gnu on yoga","status":"completed","conclusion":"success"},{"name":"gate","status":"completed","conclusion":"skipped"}]},"900":{"total_count":1,"jobs":[{"name":"gate","status":"completed","conclusion":"success"}]}}\n' > "$tmp/night-jobs-assets.json"
+    printf '{"901":{"total_count":2,"jobs":[{"name":"models-evidence","status":"in_progress","conclusion":null},{"name":"gate","status":"completed","conclusion":"skipped"}]}}\n' > "$tmp/night-jobs-upstream.json"
     printf '{"901":{"total_count":100,"jobs":[{"name":"preflight-scope","status":"completed","conclusion":"success"}]}}\n' > "$tmp/night-jobs-cut.json"
     printf '{"901":{"total_count":0,"jobs":[]}}\n' > "$tmp/night-jobs-zero.json"
     printf 'not json\n' > "$tmp/night-garbage.json"
@@ -1113,7 +1115,7 @@ GH
     st_fetch() {
         local f; f="$(realpath -m -s -- "$tmp/f$1")"
         mkdir -p "$f"
-        PATH="$tmp/bin:$PATH" STUB_WF="$tmp/wfall.json" STUB_NIGHT="${STUB_NIGHT:-$tmp/night-ok.json}" NOW=2026-10-04T06:00:00Z LANES="$ST_LANES" fetch "$f" "$f/cache"
+        PATH="$tmp/bin:$PATH" STUB_WF="$tmp/wfall.json" STUB_NIGHT="${STUB_NIGHT:-$tmp/night-ok.json}" NOW=2026-10-04T06:00:00Z LANES="${STUB_LANES:-$ST_LANES}" fetch "$f" "$f/cache"
         cat "$f/read"
     }
     st_fetch_refuses_under_the_rate_floor() { STUB_REM=999 st_fetch 1; }
@@ -1151,6 +1153,8 @@ GH
     row night_pick_accepts_verdict_lane_run 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_pick preflight "" "$tmp/night-jobs-verdict.json"
     row night_pick_with_preflight_only_is_none 0 "none	no scheduled or dispatched nightly.yml run on main" "$ST_X" -- st_pick preflight_solo "" "$tmp/night-jobs-preflight.json"
     row night_pick_skips_rehearsal_pick_run 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_pick rehearsal "" "$tmp/night-jobs-rehearsal.json"
+    row night_pick_skips_assets_rehearsal_run 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_pick preflight "" "$tmp/night-jobs-assets.json"
+    row night_pick_keeps_in_progress_upstream_run 0 "none	the night nightly.yml run 901 is in_progress" "$ST_C" -- st_pick running "" "$tmp/night-jobs-upstream.json"
     row night_pick_refuses_cut_jobs_list 0 "none	the jobs of nightly.yml run 901 are cut short" "$ST_X" -- st_pick cutjobs "" "$tmp/night-jobs-cut.json"
     row night_pick_keeps_zero_job_run 0 "$(printf '901\t2026-10-04T05:00:00Z\t%s' "$ST_C")" "none" -- st_pick zero "" "$tmp/night-jobs-zero.json"
     st_fetch_night() { CALLS=0; STUB_NIGHT="$tmp/night-$1.json" st_fetch "n$1"; }
@@ -1160,6 +1164,8 @@ GH
     row an_unparsed_night_list_fails_the_read 0 "failed: the nightly.yml run list did not parse" "GraphQL" -- st_fetch_night garbage
     row an_unread_night_list_fails_the_read 0 "failed: the nightly.yml run list" "GraphQL" -- st_fetch_night absent
     row night_head_skips_preflight_only_run 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_fetch_pick preflight "$tmp/night-jobs-preflight.json"
+    st_fetch_pick_assets() { CALLS=0; STUB_LANES="$LANES" STUB_NIGHT="$tmp/night-preflight.json" STUB_NJOBS="$tmp/night-jobs-assets.json" st_fetch "passets" > /dev/null; cat "$tmp/fpassets/night"; }
+    row night_head_skips_assets_rehearsal_run 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_fetch_pick_assets
     st_fetch_njfail() { CALLS=0; STUB_NJOBS_FAIL=901 STUB_NIGHT="$tmp/night-preflight.json" st_fetch "njfail"; }
     row night_head_fails_closed_when_jobs_unread 0 "failed: the nightly.yml run 901 jobs" "$ST_C" -- st_fetch_njfail
     # the late-start night: the producers ran on C1, main moved on to C2 before the read. The line judges C1, and a lane whose
@@ -1644,12 +1650,14 @@ m109_self_test_runs_the_bundle	s/ \&\& SCRIPT_PATH="\$tmp\/self\/\${SCRIPT_PATH#
 m110_lab_lanes_vote	s/\$2 == "verdict" { nv++/($2 == "verdict" || $2 == "lab") { nv++/
 m112_edge_lane_flipped_to_verdict	/^edge;lab;/s/^edge;lab;/edge;verdict;/
 m113_reading_run_not_excluded	s/ and ((\.id | tostring) != \$self))\]/)]/
-m114_preflight_only_run_picked	s/(\$j\.jobs | length) > 0 and ((\$ns | any(\.name == "pick")) or (\$ns | any(\.name | test(\$jre)) | not))/false/
+m114_preflight_only_run_picked	s/(\$j\.jobs | length) > 0 and ((\$ns | any(\.name == "pick")) or (\$ns | any(\.name == \$assets)) or (\$r\.status == "completed" and (\$ns | any(\.name | test(\$jre)) | not)) or ((\$ns | any(\.name == "preflight-scope" or \.name == "nightly-preflight" or \.name == "train" or \.name == "andon")) and (\$ns | any(\.name | test(\$jre)) | not)))/false/
 m115_rehearsal_pick_run_picked	s/(\$ns | any(\.name == "pick")) or /false or /
 m116_cut_night_jobs_skipped	s/elif \$j\.total_count > (\$j\.jobs | length) then/elif false then/
 m117_unread_night_jobs_skipped	s/|| { printf .failed: the %s run %s jobs\\n. "\$NIGHT_WF" "\$id" > "\$raw\/read"; return 1; }/|| jraw="{\\"total_count\\":1,\\"jobs\\":[{\\"name\\":\\"preflight-scope\\",\\"status\\":\\"completed\\",\\"conclusion\\":\\"success\\"}]}"/
 m118_empty_jobs_skipped	s/(\$j\.jobs | length) > 0 and //
 m119_verdict_lanes_ignored_in_night_pick	s/\$2 == "verdict" && \$4 == w && \$6 != ""/0/
+m120_assets_rehearsal_run_picked	s/(\$ns | any(\.name == \$assets)) or /false or /
+m121_in_progress_upstream_skipped	s/\$r\.status == "completed" and /true and /
 '
 # each planted mutant must change the file, still parse, and turn at least one row RED
 mutants() {
