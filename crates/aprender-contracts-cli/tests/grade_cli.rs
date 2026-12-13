@@ -148,3 +148,64 @@ fn grade_formats_and_public_only_practice_mode() {
     assert_eq!(ex["correct"], false);
     assert!((ex["score"].as_f64().expect("s") - 0.4).abs() < 1e-12);
 }
+
+#[test]
+fn grade_selftest_passes_deterministically_and_catches_tampered_lab() {
+    let lab = fixture("selftest_lab");
+    for fmt in ["text", "json"] {
+        let mut outs = Vec::new();
+        for _ in 0..2 {
+            let out = Command::new(env!("CARGO_BIN_EXE_pv"))
+                .args(["grade", "selftest"])
+                .arg(&lab)
+                .args(["--format", fmt])
+                .output()
+                .expect("spawn pv grade selftest");
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "fmt={fmt} stderr={}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            outs.push(String::from_utf8_lossy(&out.stdout).into_owned());
+        }
+        assert_eq!(outs[0], outs[1], "fmt={fmt} nondeterministic");
+        if fmt == "json" {
+            let v: serde_json::Value = serde_json::from_str(&outs[0]).expect("selftest json");
+            assert_eq!(
+                (v["passed"].clone(), v["planted_count"].clone()),
+                (serde_json::json!(true), serde_json::json!(5))
+            );
+            assert_eq!(v["invariants"].as_array().expect("inv").len(), 6);
+        } else {
+            assert!(outs[0].starts_with("SELFTEST PASS lab=selftest-lab planted=5"));
+        }
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    for entry in std::fs::read_dir(&lab).expect("readdir") {
+        let entry = entry.expect("entry");
+        let dst = tmp.path().join(entry.file_name());
+        if entry.path().is_dir() {
+            std::fs::create_dir_all(&dst).expect("mkdir");
+            for sub in std::fs::read_dir(entry.path()).expect("sub") {
+                let sub = sub.expect("subentry");
+                std::fs::copy(sub.path(), dst.join(sub.file_name())).expect("copy sub");
+            }
+        } else {
+            std::fs::copy(entry.path(), dst).expect("copy");
+        }
+    }
+    std::fs::copy(
+        tmp.path().join("evidence_solution.nt"),
+        tmp.path().join("evidence_starter.nt"),
+    )
+    .expect("tamper starter");
+    let bad = Command::new(env!("CARGO_BIN_EXE_pv"))
+        .args(["grade", "selftest"])
+        .arg(tmp.path())
+        .output()
+        .expect("spawn tampered selftest");
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad.stdout).contains("FAIL G1"));
+}

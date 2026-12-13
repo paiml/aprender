@@ -153,18 +153,24 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
         Commands::Ontology { command } => commands::ontology::run(&command),
         Commands::ShapeValidate { data, shapes } => commands::shape_validate::run(&data, &shapes),
         Commands::Grade {
+            action,
             contract,
             evidence,
             behaviour,
             format,
             public_only,
-        } => commands::grade::run(
-            &contract,
-            &evidence,
-            behaviour.as_deref(),
-            &format,
-            public_only,
-        ),
+        } => match action {
+            Some(cli::GradeAction::Selftest { lab_dir, format }) => {
+                commands::grade::run_selftest(&lab_dir, &format)
+            }
+            None => commands::grade::run(
+                contract.as_deref(),
+                evidence.as_deref(),
+                behaviour.as_deref(),
+                &format,
+                public_only,
+            ),
+        },
         Commands::Coverage {
             contract_dir,
             binding,

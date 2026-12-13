@@ -136,17 +136,20 @@ pub enum Commands {
         shapes: PathBuf,
     },
     /// Judge an N-Triples evidence graph against a grading contract. Exit 0 pass, 1 fail, 2 unreadable, 3 nothing judged
+    #[command(args_conflicts_with_subcommands = true)]
     Grade {
+        #[command(subcommand)]
+        action: Option<GradeAction>,
         /// Path to the grading contract YAML
         #[arg(value_name = "GRADING_YAML")]
-        contract: PathBuf,
+        contract: Option<PathBuf>,
         /// Path to the N-Triples evidence graph
         #[arg(value_name = "EVIDENCE_NT")]
-        evidence: PathBuf,
+        evidence: Option<PathBuf>,
         /// Optional behaviour contract YAML to check against
         #[arg(long)]
         behaviour: Option<PathBuf>,
-        /// Output format (S2 supports `text`)
+        /// Output format (`text`, `json`, `coursera`, `edx`)
         #[arg(long, default_value = "text")]
         format: String,
         /// Judge only public clauses
@@ -778,6 +781,20 @@ impl ReleaseArgs {
         s.v2_gate_utc.clone_from(&self.gate_utc);
         Ok(Some(s))
     }
+}
+
+/// Subcommands for `pv grade` (GH-8690).
+#[derive(Subcommand, Clone, Debug)]
+pub enum GradeAction {
+    /// Run G1-G6 grader self-proof over a lab fixture directory
+    Selftest {
+        /// Path to the lab fixture directory
+        #[arg(value_name = "LAB_DIR")]
+        lab_dir: PathBuf,
+        /// Output format (`text` or `json`)
+        #[arg(long, default_value = "text")]
+        format: String,
+    },
 }
 
 /// `pv ontology …` (ONT-001 §3.8, row ONT-2c).

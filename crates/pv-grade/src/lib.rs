@@ -8,6 +8,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+pub mod selftest;
+
 pub const GRADING_CONTRACT_SHAPE_YAML: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/shapes/grading-contract.yaml"
@@ -145,7 +147,7 @@ fn validate_shape(g: &Graph, stem: &str, yaml: &str) -> Result<(), GradeError> {
     Ok(())
 }
 
-fn parse_grading(yaml: &str) -> Result<GradingContract, GradeError> {
+pub(crate) fn parse_grading(yaml: &str) -> Result<GradingContract, GradeError> {
     let c: GradingContract =
         serde_yaml::from_str(yaml).map_err(|e| GradeError::Malformed(e.to_string()))?;
     if !c.pass_mark.is_finite() || c.pass_mark <= 0.0 || c.pass_mark > 1.0 {
