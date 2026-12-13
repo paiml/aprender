@@ -120,12 +120,12 @@ pub fn sigmoid_tensor(x: &Tensor) -> Tensor {
 
 /// Differentiable weighted sum `w[0] * a + w[1] * b`.
 pub fn weighted_branch_sum(w: &Tensor, a: &Tensor, b: &Tensor) -> Tensor {
-    let out = (&*a.data() * w.data()[0] + &*b.data() * w.data()[1]).to_vec();
+    let out = (a.data() * w.data()[0] + b.data() * w.data()[1]).to_vec();
     let mut res = Tensor::from_vec(out, [w, a, b].iter().any(|t| t.requires_grad()));
     let (wc, ac, bc, g) = (w.clone(), a.clone(), b.clone(), res.grad_cell());
     res.set_backward_op(Rc::new(FnBwd(move || {
         let Some(go) = g.borrow().as_ref().cloned() else { return };
-        prop(&wc, vec![go.dot(&*ac.data()), go.dot(&*bc.data())]);
+        prop(&wc, vec![go.dot(ac.data()), go.dot(bc.data())]);
         prop(&ac, (&go * wc.data()[0]).to_vec());
         prop(&bc, (&go * wc.data()[1]).to_vec());
     })));
@@ -185,9 +185,9 @@ mod tests {
             for i in (0..grad.len()).step_by((grad.len() / 4).max(1)) {
                 let o = p[idx].data()[i];
                 p[idx].data_mut()[i] = o + 5e-2;
-                let lp = run(&p).data().dot(&*c.data());
+                let lp = run(&p).data().dot(c.data());
                 p[idx].data_mut()[i] = o - 5e-2;
-                let lm = run(&p).data().dot(&*c.data());
+                let lm = run(&p).data().dot(c.data());
                 p[idx].data_mut()[i] = o;
                 let fd = (lp - lm) / 1e-1;
                 assert!((grad[i] - fd).abs() / sc < 2e-2, "{idx}:{i} {} {fd}", grad[i]);
