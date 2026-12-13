@@ -578,8 +578,9 @@ impl InstructTrainer {
 /// loss mask, and scored response tokens over the tokens the forward pass sees.
 ///
 /// `window` is `InstructPipeline::scope_window` for the backend this run uses, so each
-/// count is the window that backend scores. A skipped sample has an empty window and
-/// adds nothing to either count.
+/// count is the window that backend scores. A sample the backend never forwards (a
+/// skipped sample, or on CUDA and wgpu a sample scoring no response position) has an
+/// empty window and adds nothing to either count.
 fn training_scope_line(
     template: &str,
     samples: &[PreparedSample],

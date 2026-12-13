@@ -29,6 +29,17 @@ impl LossWindow {
     }
 }
 
+/// Empties a window that scores no response position when the backend returns before its
+/// forward pass for such a window (`forwards_unscored == false`: CUDA and wgpu). The CPU
+/// path runs its forward pass for it (`forwards_unscored == true`), so the window is kept.
+pub(crate) fn scored_window(window: LossWindow, forwards_unscored: bool) -> LossWindow {
+    if forwards_unscored || window.scored() > 0 {
+        window
+    } else {
+        LossWindow { seq_len: 0, prompt_len: 0, loss_start: 0, loss_end: 0 }
+    }
+}
+
 /// Window for one sample of `prompt_len` and `response_len` untruncated tokens.
 ///
 /// Truncation keeps the first `max_seq_len` tokens. A prompt at or over the limit
@@ -59,9 +70,11 @@ impl InstructPipeline {
     ///
     /// The CUDA branch applies the two clamps its train path applies, in the same order:
     /// the CPU window (`train_step_unchecked`), then `cuda_loss_window` with this
-    /// pipeline's scratch capacity (`cuda_train_step`). The CPU and wgpu paths score the
-    /// CPU window unchanged (`wgpu_train_step` clamps nothing further). A skipped sample
-    /// has an empty window.
+    /// pipeline's scratch capacity (`cuda_train_step`). The wgpu path scores the CPU
+    /// window unchanged (`wgpu_train_step` clamps nothing further). A skipped sample
+    /// has an empty window. On the CUDA and wgpu paths a window that scores no response
+    /// position is empty too, because those paths return before the forward pass for it;
+    /// the CPU path runs the forward pass, so its window is kept.
     pub(crate) fn scope_window(&self, prompt_len: usize, response_len: usize) -> LossWindow {
         let window = cpu_loss_window(prompt_len, response_len, self.config.max_seq_len);
         #[cfg(feature = "cuda")]
@@ -74,9 +87,13 @@ impl InstructPipeline {
                 scratch_capacity,
                 self.model.config().max_position_embeddings,
             );
-            return LossWindow { seq_len, prompt_len, loss_start, loss_end };
+            return scored_window(LossWindow { seq_len, prompt_len, loss_start, loss_end }, false);
         }
-        window
+        #[cfg(feature = "gpu")]
+        if self.wgpu_training.is_some() {
+            return scored_window(window, false);
+        }
+        scored_window(window, true)
     }
 
     /// Compute causal LM loss on a single instruction-response pair.
@@ -732,6 +749,38 @@ pub(crate) fn cuda_loss_window(
     let loss_end = seq_len.saturating_sub(1);
     let num_loss_tokens = loss_end.saturating_sub(loss_start);
     (loss_start, loss_end, num_loss_tokens, seq_len, prompt_len)
+}
+
+#[cfg(test)]
+mod scored_window_tests {
+    use super::{cpu_loss_window, scored_window, LossWindow};
+
+    const EMPTY: LossWindow = LossWindow { seq_len: 0, prompt_len: 0, loss_start: 0, loss_end: 0 };
+
+    /// Prompt 70 over max_seq_len 64: the window is 64 tokens long but scores 0 positions.
+    /// CUDA and wgpu return before forward for it, so its window must be empty.
+    #[test]
+    fn unforwarded_zero_scored_window_is_empty() {
+        let window = cpu_loss_window(70, 30, 64);
+        assert_eq!(window.seq_len, 64);
+        assert_eq!(window.scored(), 0);
+        assert_eq!(scored_window(window, false), EMPTY);
+    }
+
+    /// Prompt 50 + response 30 cut at 64 scores positions 49..=62 (14 tokens): kept.
+    #[test]
+    fn unforwarded_scored_window_is_kept() {
+        let window = cpu_loss_window(50, 30, 64);
+        assert_eq!(window.scored(), 14);
+        assert_eq!(scored_window(window, false), window);
+    }
+
+    /// The CPU path forwards a zero-scored window, so its window is kept as is.
+    #[test]
+    fn forwarded_zero_scored_window_is_kept() {
+        let window = cpu_loss_window(70, 30, 64);
+        assert_eq!(scored_window(window, true), window);
+    }
 }
 
 #[cfg(all(test, feature = "cuda"))]
