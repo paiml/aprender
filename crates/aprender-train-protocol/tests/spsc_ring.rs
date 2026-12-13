@@ -29,8 +29,8 @@ fn f_wal_005_stalled_consumer_drops_904_of_5000_and_drains_4096_fifo() {
     for seq in 0..5_000u64 {
         match prod.try_push(make_event(seq)) {
             Ok(()) => ok_count += 1,
-            Err(RingFull(ev)) => {
-                assert_eq!(ev.seq_id, seq);
+            Err(full) => {
+                assert_eq!(full.into_inner().seq_id, seq);
                 err_count += 1;
             }
         }
@@ -165,4 +165,27 @@ fn spsc_ring_drops_unread_initialized_items_including_wraparound() {
         }
     }
     assert_eq!(wrap_drops.load(Ordering::Relaxed), RING_CAPACITY + 2000);
+
+    // Completely full 4096-item unread ring drop (tail == head + RING_CAPACITY).
+    let full_drops = Arc::new(AtomicUsize::new(0));
+    {
+        let (mut prod, _cons) = spsc_ring_typed::<DropTracker>();
+        for id in 0..RING_CAPACITY {
+            assert!(prod
+                .try_push(DropTracker {
+                    drops: Arc::clone(&full_drops),
+                    id,
+                })
+                .is_ok());
+        }
+    }
+    assert_eq!(full_drops.load(Ordering::Relaxed), RING_CAPACITY);
+
+    // Send + !Sync element type transfers cleanly across threads.
+    let (mut prod, mut cons) = spsc_ring_typed::<core::cell::Cell<usize>>();
+    let handle = std::thread::spawn(move || {
+        assert!(prod.try_push(core::cell::Cell::new(42)).is_ok());
+    });
+    handle.join().expect("send+!sync thread joined");
+    assert_eq!(cons.try_pop().expect("cell present").get(), 42);
 }

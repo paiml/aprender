@@ -39,11 +39,13 @@ struct RingInner<T> {
     slots: Box<[UnsafeCell<MaybeUninit<T>>]>,
 }
 
-// SAFETY: `SpscProducer` and `SpscConsumer` enforce exclusive single-writer/single-reader
-// access to disjoint slot ranges synchronized via Release/Acquire on `head` and `tail`.
-// Values of `T` are moved across threads without shared `&T` access, requiring only `T: Send`.
+// SAFETY: `RingInner<T>` owns heap-allocated `T` values moved across threads via `Arc`,
+// so transferring ownership of `RingInner<T>` across threads requires only `T: Send`.
 #[allow(unsafe_code)]
 unsafe impl<T: Send> Send for RingInner<T> {}
+// SAFETY: Single producer writes each slot then publishes `tail` (`Release`), single consumer
+// reads `tail` (`Acquire`) before reading the slot and publishes `head` (`Release`), so slots
+// are never aliased concurrently and `&T` is never shared across threads (`T: Send` suffices).
 #[allow(unsafe_code)]
 unsafe impl<T: Send> Sync for RingInner<T> {}
 
