@@ -21,6 +21,7 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 # Already in Cargo.lock (0.21.1), read-only XML parser for the reader side.
 roxmltree = "0.21"

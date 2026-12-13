@@ -135,7 +135,7 @@ pub(crate) fn write_with(
         p.frames * u64::from(p.fps.den),
         p.fps.num
     ));
-    for chunk in kv.chunks(n) {
+    for chunk in kv.chunks(n.max(1)) {
         out.push_str("            ");
         for (k, v) in chunk {
             out.push_str(&format!("<md key=\"{}\" value=\"{}\"/>", esc(k), esc(v)));

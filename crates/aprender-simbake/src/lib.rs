@@ -4,7 +4,7 @@
 //! * [`fcpxml`]: the FCPXML carrier writer and the reader that refuses what the model refuses.
 //! * [`blob`]: the §8.3 blob generator for public fixtures.
 //!
-//! Not in this slice: `apr project digest`, the sim extension and OPSD1 (§8.4),
+//! Not in this slice: `apr project digest`, the sim FCPXML reader and OPSD1 (§8.4),
 //! materialize/dematerialize (S1c) and the wasm-safe reader split (S7).
 
 pub mod blob;
