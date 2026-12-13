@@ -61,9 +61,11 @@ impl InstructChatTemplate {
     /// Infer template from HF `model_type` or `architectures`.
     #[must_use]
     pub fn from_model_metadata(mt: Option<&str>, arch: Option<&str>) -> Self {
-        let q = matches!(mt, Some("qwen4_exp" | "qwen4_exp_text"));
-        let a = arch == Some("Qwen4ExpForConditionalGeneration");
-        (q || a).then_some(Self::Qwen4Exp).unwrap_or(Self::ChatMl)
+        match (mt, arch) {
+            (Some("qwen4_exp" | "qwen4_exp_text"), _)
+            | (_, Some("Qwen4ExpForConditionalGeneration")) => Self::Qwen4Exp,
+            _ => Self::ChatMl,
+        }
     }
     /// Format `s`; fails on malformed `Qwen4Exp` spans or render errors.
     pub fn format(self, s: &InstructSample) -> crate::Result<(String, String)> {
