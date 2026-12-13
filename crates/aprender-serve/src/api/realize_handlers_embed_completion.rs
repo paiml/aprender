@@ -651,9 +651,7 @@ fn reject_unsupported_completion_logprobs(state: &AppState, request: &Completion
     Ok(())
 }
 
-fn step_is_finite(s: &crate::gguf::logprobs::StepLogprobs) -> bool {
-    s.chosen_logprob.is_finite() && s.top.iter().all(|t| t.logprob.is_finite())
-}
+fn step_is_finite(s: &crate::gguf::logprobs::StepLogprobs) -> bool { s.chosen_logprob.is_finite() && s.top.iter().all(|t| t.logprob.is_finite()) }
 
 /// Score optional prompt (`echo`) and optional generation (`max_tokens > 0`) on a `Session` (#8542).
 pub(crate) fn score_session_completion_entries<F: crate::session::ArchForward>(
@@ -663,8 +661,7 @@ pub(crate) fn score_session_completion_entries<F: crate::session::ArchForward>(
     top_n: usize,
     echo: bool,
 ) -> crate::error::Result<(Vec<u32>, Vec<(u32, Option<crate::gguf::logprobs::StepLogprobs>)>)> {
-    let mut entries: Vec<(u32, Option<crate::gguf::logprobs::StepLogprobs>)> =
-        if echo { prompt_ids.iter().map(|&id| (id, None)).collect() } else { Vec::new() };
+    let mut entries: Vec<(u32, Option<crate::gguf::logprobs::StepLogprobs>)> = if echo { prompt_ids.iter().map(|&id| (id, None)).collect() } else { Vec::new() };
     if echo && !prompt_ids.is_empty() {
         let last_needed = prompt_ids.len().saturating_sub(2);
         let mut non_finite = None;
@@ -696,28 +693,20 @@ pub(crate) fn completion_logprobs_json(tokenizer: &crate::tokenizer::BPETokenize
         offset += tok.len();
         tokens.push(tok);
         token_logprobs.push(step.as_ref().map(|s| s.chosen_logprob));
-        top_logprobs.push(step.as_ref().map(|s| {
-            s.top.iter().map(|t| (crate::api::chat_logprobs::token_text(tokenizer, t.token_id).0, serde_json::json!(t.logprob))).collect::<serde_json::Map<_, _>>()
-        }));
+        top_logprobs.push(step.as_ref().map(|s| s.top.iter().map(|t| (crate::api::chat_logprobs::token_text(tokenizer, t.token_id).0, serde_json::json!(t.logprob))).collect::<serde_json::Map<_, _>>()));
     }
     Ok(serde_json::json!({ "tokens": tokens, "token_logprobs": token_logprobs, "top_logprobs": top_logprobs, "text_offset": text_offset }))
 }
 
-pub(crate) fn completion_context_refusal(prompt_tokens: usize, max_tokens: usize, ctx: usize) -> Option<String> {
-    if max_tokens == 0 { (prompt_tokens > ctx).then(|| format!("context exceeds {ctx}: {prompt_tokens} > {ctx}")) } else { super::serve_context_refusal(prompt_tokens, ctx) }
-}
+pub(crate) fn completion_context_refusal(prompt_tokens: usize, max_tokens: usize, ctx: usize) -> Option<String> { if max_tokens == 0 { (prompt_tokens > ctx).then(|| format!("context exceeds {ctx}: {prompt_tokens} > {ctx}")) } else { super::serve_context_refusal(prompt_tokens, ctx) } }
 
 #[allow(clippy::too_many_arguments)]
-fn session_completion_resp<F: crate::session::ArchForward>(
-    state: &AppState, session: &mut crate::session::Session<F>, tokenizer: &crate::tokenizer::BPETokenizer, id_prefix: &str,
-    request: &CompletionRequest, prompt_ids: &[u32], config: &crate::gguf::QuantizedGenerateConfig, max_tokens: usize, top_n: usize, start: std::time::Instant,
-) -> Result<CompletionResponse, RErr> {
+fn session_completion_resp<F: crate::session::ArchForward>(state: &AppState, session: &mut crate::session::Session<F>, tokenizer: &crate::tokenizer::BPETokenizer, id_prefix: &str, request: &CompletionRequest, prompt_ids: &[u32], config: &crate::gguf::QuantizedGenerateConfig, max_tokens: usize, top_n: usize, start: std::time::Instant) -> Result<CompletionResponse, RErr> {
     let (token_ids, entries) = score_session_completion_entries(session, prompt_ids, config, top_n, request.echo).map_err(|e| rerr(state, super::generation_error_status(&e), e))?;
     let text = tokenizer.decode(&token_ids).map_err(|e| rerr(state, StatusCode::INTERNAL_SERVER_ERROR, e))?;
     state.metrics.record_success(token_ids.len(), start.elapsed());
     let mut resp = completion_resp(id_prefix, request.model.clone(), text, prompt_ids.len(), token_ids.len(), max_tokens, request.stop.as_deref(), None);
-    resp.choices[0].logprobs = Some(completion_logprobs_json(tokenizer, &entries).map_err(|e| rerr(state, StatusCode::INTERNAL_SERVER_ERROR, e))?);
-    Ok(resp)
+    resp.choices[0].logprobs = Some(completion_logprobs_json(tokenizer, &entries).map_err(|e| rerr(state, StatusCode::INTERNAL_SERVER_ERROR, e))?); Ok(resp)
 }
 
 /// Try the batch completion path (PARITY-054). Returns None if batch not available or failed.

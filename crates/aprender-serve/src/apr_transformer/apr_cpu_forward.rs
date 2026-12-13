@@ -12,7 +12,6 @@
 use super::{AprKVCache, AprTransformer};
 use crate::error::{RealizarError, Result};
 use crate::session::ArchForward;
-use std::sync::Arc;
 
 /// The APR transformer's forward, wired to a [`crate::session::Session`].
 ///
@@ -32,21 +31,18 @@ impl AprCpuForward {
     /// Wrap `model` with a freshly-allocated decode state.
     #[must_use]
     pub fn new(model: AprTransformer) -> Self {
-        Self::from_arc(std::sync::Arc::new(model))
+        Self::from_arc_for_positions(std::sync::Arc::new(model), 0)
     }
 
-    /// Wrap a shared `model` without cloning its weights.
+    /// Wrap a shared `model`, sizing cache for `min_positions` (capped at 8192) when `context_length == 0`.
     #[must_use]
-    pub fn from_arc(model: Arc<AprTransformer>) -> Self {
-        Self::from_arc_for_positions(model, 0)
-    }
-
-    /// Wrap a shared `model`, sizing cache for `min_positions` when `context_length == 0`.
-    #[must_use]
-    pub fn from_arc_for_positions(model: Arc<AprTransformer>, min_positions: usize) -> Self {
+    pub fn from_arc_for_positions(
+        model: std::sync::Arc<AprTransformer>,
+        min_positions: usize,
+    ) -> Self {
         let mut cfg = model.config.clone();
         if cfg.context_length == 0 && min_positions > 2048 {
-            cfg.context_length = min_positions;
+            cfg.context_length = min_positions.min(8192);
         }
         let cache = AprKVCache::new(&cfg);
         Self {

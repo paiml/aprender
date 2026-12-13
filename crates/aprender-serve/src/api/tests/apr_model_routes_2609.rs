@@ -57,9 +57,7 @@ const VOCAB_SIZE: usize = 256;
 /// An `AprTransformer`-only server: a tokenizer plus `apr_transformer`, and NO
 /// dense f32 `Model` and NO quantized model — exactly what
 /// `AppState::with_apr_transformer_and_vocab` builds on the CPU serve path.
-pub(super) fn apr_transformer_state() -> AppState {
-    apr_transformer_state_ctx(512)
-}
+pub(super) fn apr_transformer_state() -> AppState { apr_transformer_state_ctx(512) }
 
 pub(super) fn apr_transformer_state_ctx(context_length: usize) -> AppState {
     use crate::apr_transformer::{AprTransformer, AprTransformerConfig, AprTransformerLayer};
