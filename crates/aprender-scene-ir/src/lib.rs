@@ -14,6 +14,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod color;
+pub mod hash;
 pub mod packet;
 pub mod raster;
 pub mod safety;
@@ -32,6 +33,7 @@ pub use color::{
     OKABE_ITO_ANCHORS_SRGB, OKABE_ITO_LUT, RDBU_ANCHORS_OKLAB, RDBU_ANCHORS_SRGB, RDBU_LUT,
     VIRIDIS_ANCHORS_OKLAB, VIRIDIS_ANCHORS_SRGB, VIRIDIS_LUT,
 };
+pub use hash::state_hash;
 pub use packet::{
     AssetDigestEntry, AssetKind, CameraRig, HudItem, Instance2d, Instance3d, Light, LightKind,
     LightingRigId, PacketError, PacketHeader, PacketItem, PathBatch, PathOp, Rect2d, RgbaLinear,
