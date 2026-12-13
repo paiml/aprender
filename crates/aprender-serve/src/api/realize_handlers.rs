@@ -603,7 +603,13 @@ pub struct ReloadResponse {
 }
 
 /// OpenAI-compatible completions request (non-chat)
+///
+/// Unknown keys are refused, naming the key (#8636 E3). A key this endpoint
+/// does not honour (`seed`, the penalties, `best_of`, `suffix`, `logit_bias`) is
+/// refused the same way, never dropped, so a client cannot get output that
+/// ignores what it asked for.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CompletionRequest {
     /// Model ID
     pub model: String,
@@ -646,6 +652,15 @@ pub struct CompletionRequest {
     /// Include log probabilities for the top N tokens (0..=5) at each position (#8542).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logprobs: Option<i64>,
+    /// OpenAI `user`: a caller identifier. Accepted and not used, because it
+    /// cannot change the generated text, so accepting it drops nothing a client asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// OpenAI `stream_options`, e.g. `{"include_usage": true}`. Accepted so such a
+    /// client is not refused: the terminal stream chunk always carries `usage`
+    /// (see [`CompletionChunk`]), so the option changes nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_options: Option<serde_json::Value>,
 }
 
 impl CompletionRequest {
@@ -752,3 +767,46 @@ include!("gpu_completions_handler.rs");
 include!("realize_handlers_model_lineage.rs");
 
 include!("realize_handlers_official_3990_tests.rs");
+
+#[cfg(test)]
+mod completion_unknown_field_tests {
+    use super::CompletionRequest;
+
+    /// #8636 E3: a key this endpoint does not model is refused, and the refusal names it.
+    /// Fails without `deny_unknown_fields`: serde then accepts the body and `expect_err` panics.
+    #[test]
+    fn completions_refuses_unknown_and_unhonoured_fields_naming_them() {
+        for key in [
+            "bogus",
+            "seed",
+            "presence_penalty",
+            "frequency_penalty",
+            "best_of",
+            "suffix",
+            "logit_bias",
+        ] {
+            let body = format!(r#"{{"model":"m","prompt":"p","{key}":1}}"#);
+            let err = serde_json::from_str::<CompletionRequest>(&body)
+                .expect_err("deny_unknown_fields must refuse a key the endpoint does not model");
+            assert!(
+                err.to_string().contains(key),
+                "the refusal should name `{key}`: {err}"
+            );
+        }
+    }
+
+    /// Every field this endpoint models, plus the two OpenAI fields it accepts
+    /// without honouring (`user`, `stream_options`), still parses.
+    #[test]
+    fn completions_accepts_every_modelled_and_documented_field() {
+        let body = r#"{"model":"m","prompt":"p","max_tokens":4,"temperature":0.0,
+            "top_p":1.0,"stop":["\n"],"stream":false,"n":1,"echo":true,"logprobs":1,
+            "user":"u-1","stream_options":{"include_usage":true}}"#;
+        let req = serde_json::from_str::<CompletionRequest>(body)
+            .expect("every accepted field must parse");
+        assert_eq!(req.model, "m");
+        assert_eq!(req.user.as_deref(), Some("u-1"));
+        assert!(req.echo);
+        assert_eq!(req.logprobs, Some(1));
+    }
+}
