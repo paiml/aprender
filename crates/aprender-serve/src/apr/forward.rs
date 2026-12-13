@@ -492,6 +492,8 @@ fn align_sibling_vocab(
     }
     let pad = if by_id.values().any(|t| t == "<unk>") { "<unk>" } else { "" };
     let mut vocab = vec![pad.to_string(); expected.max(max_id + 1) as usize];
-    by_id.into_iter().for_each(|(id, t)| vocab[id as usize] = t);
+    for (id, t) in by_id {
+        vocab[id as usize] = t;
+    }
     Some((vocab, u("bos_token_id").or(bos_id), u("eos_token_id").or(eos_id)))
 }
