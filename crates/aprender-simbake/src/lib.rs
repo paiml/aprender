@@ -11,6 +11,7 @@ pub mod blob;
 pub mod fcpxml;
 pub mod model;
 
+pub use fcpxml::{dematerialize, materialize};
 pub use model::{
     Asset, BaseProject, Captions, Clip, Lane, LaneKind, Marker, ProjectKind, Rational, Refusal,
 };
@@ -18,10 +19,10 @@ pub use model::{
 #[cfg(test)]
 mod fixture_tests {
     use crate::blob::{blob, sha256_hex};
-    use crate::fcpxml;
     use crate::model::{
         Asset, BaseProject, Captions, Clip, Lane, LaneKind, Marker, ProjectKind, Rational,
     };
+    use crate::{dematerialize, fcpxml, materialize};
 
     const BLOBS: &str = include_str!("../tests/fixtures/media-blob/blobs.txt");
     const FIXTURE: &str = include_str!("../tests/fixtures/media-blob/project.fcpxml");
@@ -890,5 +891,57 @@ mod fixture_tests {
         );
         assert_ne!(edited, FIXTURE, "the edit must change the file");
         assert_eq!(refusal_rule(&edited), "R12");
+    }
+
+    /// S1c: round-trip materialize/dematerialize plus F-16 and F-17 planted faults.
+    #[test]
+    fn materialize_dematerialize_and_planted_faults() {
+        type Roots = std::collections::BTreeMap<String, std::path::PathBuf>;
+        let dir = std::env::temp_dir().join(format!("simbake-s1c-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["media", "captions"] {
+            std::fs::create_dir_all(dir.join(d)).expect("d");
+        }
+        for (line, a) in BLOBS.lines().zip(assets()) {
+            let (l, n) = line.split_once(' ').expect("blob");
+            std::fs::write(dir.join(&a.rel_path), blob(l, n.parse().expect("n"))).expect("w");
+        }
+        let roots = Roots::from([("r0".into(), dir.clone())]);
+        let mat = materialize(FIXTURE, &roots).expect("mat");
+        assert!(!mat.contains("file:///__ROOT__/"));
+        assert_eq!(dematerialize(&mat, &roots).expect("demat"), FIXTURE);
+        let ed = format!("<fcpxml><resources><asset id=\"a0\"><media-rep src=\"file://{}/media/video-b.mov\"/></asset></resources></fcpxml>", dir.display());
+        assert!(dematerialize(&ed, &roots)
+            .expect("ed")
+            .contains("__ROOT__/r0/media/video-b.mov"));
+        let mut p = media_fixture();
+        p.assets[0].rel_path = "media/Interview #2 50%.mov".into();
+        std::fs::write(dir.join(&p.assets[0].rel_path), blob("video-a", 4096)).expect("w");
+        let xml = fcpxml::write(&p).expect("write");
+        let mat2 = materialize(&xml, &roots).expect("mat2");
+        assert!(mat2.contains("Interview%20%232%2050%25.mov"));
+        assert_eq!(dematerialize(&mat2, &roots).expect("demat2"), xml);
+        let mut ambig = roots.clone();
+        ambig.insert("r1".into(), dir.join("media"));
+        let t = format!("file://{}/media/video-a.mov", dir.display());
+        let leak = mat.replace(
+            "<resources>",
+            "<resources><note>/home/noah/.ssh/id_rsa</note>",
+        );
+        let esc = mat.replace("media/video-a.mov", "..%2f..%2fetc/passwd");
+        for x in [mat.replace(&t, "file:///etc/passwd"), leak, esc] {
+            assert_eq!(dematerialize(&x, &roots).expect_err("F-16").rule, "F-16");
+        }
+        assert_eq!(dematerialize(&mat, &ambig).expect_err("F-16").rule, "F-16");
+        let v = dir.join("media/video-a.mov");
+        let mut b = std::fs::read(&v).expect("read");
+        b[0] ^= 1;
+        std::fs::write(&v, &b).expect("write");
+        assert_eq!(materialize(FIXTURE, &roots).expect_err("F-17").rule, "F-17");
+        std::fs::remove_file(&v).expect("rm");
+        assert_eq!(materialize(FIXTURE, &roots).expect_err("miss").rule, "F-17");
+        let empty = Roots::new();
+        assert_eq!(materialize(FIXTURE, &empty).expect_err("r").rule, "F-17");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
