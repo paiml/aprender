@@ -257,12 +257,12 @@ impl ForwardKernelCache {
         let llama_eps_bits = keys::LLAMA_RMS_EPS.to_bits(); // 0x3727c5ac
         warm!(
             keys::batched_rmsnorm_fwd(h, keys::QWEN2_RMS_EPS),
-            BatchedVectorizedRmsNormKernel::new(h, 1)
+            BatchedVectorizedRmsNormKernel::new(h, 1).with_epsilon(keys::QWEN2_RMS_EPS)
         );
         if qwen2_eps_bits != llama_eps_bits {
             warm!(
                 keys::batched_rmsnorm_fwd(h, keys::LLAMA_RMS_EPS),
-                BatchedVectorizedRmsNormKernel::new(h, 1)
+                BatchedVectorizedRmsNormKernel::new(h, 1).with_epsilon(keys::LLAMA_RMS_EPS)
             );
         }
 
