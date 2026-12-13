@@ -3,6 +3,8 @@ use core::fmt;
 use core::ops::{Deref, DerefMut};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+pub mod lifecycle;
+pub use lifecycle::{Interrupter, JobStateMachine, TransitionError, ALLOWED_TRANSITIONS};
 include!(concat!(env!("OUT_DIR"), "/recipe_contract.rs"));
 #[rustfmt::skip]
 #[cfg_attr(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm64ec", target_arch = "powerpc64"), repr(align(128)))]
