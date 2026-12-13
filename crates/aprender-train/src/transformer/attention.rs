@@ -629,9 +629,12 @@ impl MultiHeadAttention {
     /// * `lora_a_v`, `lora_b_v` - V projection LoRA matrices (rank×d_in, d_out×rank)
     /// * `lora_rank` - LoRA rank
     /// * `lora_scale` - LoRA scaling factor (alpha/rank)
+    #[allow(clippy::too_many_arguments)]
     pub fn forward_with_lora(
         &self,
         x: &Tensor,
+        q_lora_x: &Tensor,
+        v_lora_x: &Tensor,
         seq_len: usize,
         lora_a_q: &Tensor,
         // contract_pre_attention applied via forward()
@@ -660,7 +663,7 @@ impl MultiHeadAttention {
         // matmul_nt(x, A, seq, d_in, rank) computes x @ A^T = (seq, d_in) @ (d_in, rank) = (seq, rank)
         // matmul_nt(mid, B, seq, rank, d_out) computes mid @ B^T = (seq, rank) @ (rank, d_out) = (seq, d_out)
         let q_base = matmul_nt(x, &self.w_q, seq_len, hidden_size, q_dim);
-        let q_mid = crate::autograd::matmul_nt(x, lora_a_q, seq_len, hidden_size, lora_rank);
+        let q_mid = crate::autograd::matmul_nt(q_lora_x, lora_a_q, seq_len, hidden_size, lora_rank);
         let q_lora = crate::autograd::matmul_nt(&q_mid, lora_b_q, seq_len, lora_rank, q_dim);
         let q = crate::autograd::add_scaled(&q_base, &q_lora, lora_scale);
 
@@ -669,7 +672,7 @@ impl MultiHeadAttention {
 
         // V projection with LoRA (same pattern as Q)
         let v_base = matmul_nt(x, &self.w_v, seq_len, hidden_size, kv_hidden_size);
-        let v_mid = crate::autograd::matmul_nt(x, lora_a_v, seq_len, hidden_size, lora_rank);
+        let v_mid = crate::autograd::matmul_nt(v_lora_x, lora_a_v, seq_len, hidden_size, lora_rank);
         let v_lora =
             crate::autograd::matmul_nt(&v_mid, lora_b_v, seq_len, lora_rank, kv_hidden_size);
         let v = crate::autograd::add_scaled(&v_base, &v_lora, lora_scale);
@@ -1251,6 +1254,8 @@ mod tests {
 
         // (1) The real composed forward.
         let out_lora = attn.forward_with_lora(
+            &x,
+            &x,
             &x,
             seq,
             &Tensor::from_vec(a_q.clone(), true),
