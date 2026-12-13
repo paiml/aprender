@@ -107,6 +107,108 @@ pub fn qsa_forward(
     Ok((out, QsaForwardCache { config: cfg, active, probs, attn_out, sig }))
 }
 
+/// Analytical gradients for causal sparse gated-output attention (`dq`, `dk`, `dv`, `dgate`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct QsaGrads {
+    pub dq: Vec<f32>,
+    pub dk: Vec<f32>,
+    pub dv: Vec<f32>,
+    pub dgate: Vec<f32>,
+}
+
+struct GradAcc {
+    dq: Vec<f64>,
+    dk: Vec<f64>,
+    dv: Vec<f64>,
+    dgate: Vec<f32>,
+}
+
+fn check_cache(c: &QsaForwardCache, qn: usize) -> Result<()> {
+    let cfg = c.config;
+    let bad_hdr = c.active.len() != cfg.seq_len
+        || c.probs.len() != cfg.seq_len * cfg.num_heads
+        || [c.attn_out.as_slice(), c.sig.as_slice()].iter().any(|x| x.len() != qn || !fin(x));
+    let bad_act =
+        c.active.iter().enumerate().any(|(t, a)| a.is_empty() || a.iter().any(|&j| j > t));
+    if bad_hdr || bad_act {
+        return Err(err("invalid QSA cache"));
+    }
+    let bad_pr = c.active.iter().enumerate().any(|(t, act)| {
+        (0..cfg.num_heads).any(|h| {
+            let p = &c.probs[t * cfg.num_heads + h];
+            p.len() != act.len() || !fin(p)
+        })
+    });
+    if bad_pr {
+        return Err(err("invalid QSA cache probs"));
+    }
+    Ok(())
+}
+
+fn bwd_head(
+    c: &QsaForwardCache,
+    [q, k, v, d_out]: [&[f32]; 4],
+    (t, h): (usize, usize),
+    acc: &mut GradAcc,
+) {
+    let (hl, kvl, d) = (c.config.num_heads, c.config.num_kv_heads, c.config.head_dim);
+    let (qo, kvh) = ((t * hl + h) * d, h / (hl / kvl));
+    let scale = f64::from((d as f32).sqrt().recip());
+    let (act, p) = (&c.active[t], &c.probs[t * hl + h]);
+    let mut da = vec![0.0_f64; d];
+    for i in 0..d {
+        let (go, s) = (f64::from(d_out[qo + i]), f64::from(c.sig[qo + i]));
+        acc.dgate[qo + i] = (go * f64::from(c.attn_out[qo + i]) * s * (1.0 - s)) as f32;
+        da[i] = go * s;
+    }
+    let mut dp = vec![0.0_f64; act.len()];
+    for (idx, &j) in act.iter().enumerate() {
+        let (pv, kvo) = (f64::from(p[idx]), (j * kvl + kvh) * d);
+        for i in 0..d {
+            acc.dv[kvo + i] += pv * da[i];
+            dp[idx] += da[i] * f64::from(v[kvo + i]);
+        }
+    }
+    let p_dot_dp: f64 = p.iter().zip(&dp).map(|(&pi, &dpi)| f64::from(pi) * dpi).sum();
+    for (idx, &j) in act.iter().enumerate() {
+        let (ds, kvo) = (f64::from(p[idx]) * (dp[idx] - p_dot_dp) * scale, (j * kvl + kvh) * d);
+        for i in 0..d {
+            acc.dq[qo + i] += ds * f64::from(k[kvo + i]);
+            acc.dk[kvo + i] += ds * f64::from(q[qo + i]);
+        }
+    }
+}
+
+/// Analytical backward pass for causal sparse gated-output attention (`qsa_forward`).
+pub fn qsa_backward(
+    cache: &QsaForwardCache,
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    d_out: &[f32],
+) -> Result<QsaGrads> {
+    let cfg = cache.config;
+    let (qn, kvn) = check_dims(cfg, &[q, d_out], &[k, v])?;
+    check_cache(cache, qn)?;
+    let mut acc = GradAcc {
+        dq: vec![0.0_f64; qn],
+        dk: vec![0.0_f64; kvn],
+        dv: vec![0.0_f64; kvn],
+        dgate: vec![0.0_f32; qn],
+    };
+    for t in 0..cfg.seq_len {
+        for h in 0..cfg.num_heads {
+            bwd_head(cache, [q, k, v, d_out], (t, h), &mut acc);
+        }
+    }
+    let to_f32 = |xs: Vec<f64>| xs.into_iter().map(|x| x as f32).collect::<Vec<f32>>();
+    let (dq, dk, dv, dgate) = (to_f32(acc.dq), to_f32(acc.dk), to_f32(acc.dv), acc.dgate);
+    if [&dq, &dk, &dv, &dgate].iter().any(|g| !fin(g)) {
+        return Err(err("non-finite QSA backward gradient"));
+    }
+    Ok(QsaGrads { dq, dk, dv, dgate })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,5 +290,84 @@ mod tests {
             }
         }
         assert!(got.iter().zip(exp_out).all(|(&a, b)| (a - b).abs() < 1e-5));
+    }
+    #[test]
+    fn qsa_backward_finite_diff_gqa_sparse() {
+        let c =
+            QsaConfig { seq_len: 4, num_heads: 4, num_kv_heads: 2, head_dim: 4, local_window: 2 };
+        let (mut q, mut k, mut v, mut g) =
+            (pseudo(64, 0.1), pseudo(32, 1.3), pseudo(32, 2.5), pseudo(64, 3.7));
+        let (sel, d_out) = ([vec![], vec![], vec![0], vec![0]], pseudo(64, 0.9));
+        let (_, cache) = qsa_forward(c, &q, &k, &v, &g, &sel).expect("fwd");
+        let grads = qsa_backward(&cache, &q, &k, &v, &d_out).expect("bwd");
+        let loss = |q_: &[f32], k_: &[f32], v_: &[f32], g_: &[f32]| -> f64 {
+            let (out, _) = qsa_forward(c, q_, k_, v_, g_, &sel).expect("fd fwd");
+            out.iter().zip(&d_out).map(|(&a, &b)| f64::from(a) * f64::from(b)).sum()
+        };
+        let eps = 1e-3_f32;
+        for (tag, analytic, buf) in [
+            ("dq", &grads.dq, 0_usize),
+            ("dk", &grads.dk, 1),
+            ("dv", &grads.dv, 2),
+            ("dgate", &grads.dgate, 3),
+        ] {
+            for (idx, &ga) in analytic.iter().enumerate() {
+                let mut eval = |delta: f32| -> f64 {
+                    let s = match buf {
+                        0 => &mut q,
+                        1 => &mut k,
+                        2 => &mut v,
+                        _ => &mut g,
+                    };
+                    let orig = s[idx];
+                    s[idx] = orig + delta;
+                    let l = loss(&q, &k, &v, &g);
+                    let s2 = match buf {
+                        0 => &mut q,
+                        1 => &mut k,
+                        2 => &mut v,
+                        _ => &mut g,
+                    };
+                    s2[idx] = orig;
+                    l
+                };
+                let fd = ((eval(eps) - eval(-eps)) / f64::from(2.0 * eps)) as f32;
+                assert!((ga - fd).abs() < 1e-3, "{tag}[{idx}] analytic={ga} fd={fd}");
+            }
+        }
+    }
+    #[test]
+    fn qsa_backward_validation_and_zero_grad_mutation() {
+        let c =
+            QsaConfig { seq_len: 4, num_heads: 4, num_kv_heads: 2, head_dim: 4, local_window: 2 };
+        let (q, mut k, mut v, g) =
+            (pseudo(64, 0.1), pseudo(32, 1.3), pseudo(32, 2.5), pseudo(64, 3.7));
+        let sel = [vec![], vec![], vec![0], vec![0]];
+        let (_, cache) = qsa_forward(c, &q, &k, &v, &g, &sel).expect("fwd");
+        assert!(qsa_backward(&cache, &q, &k, &v, &pseudo(63, 0.1)).is_err());
+        assert!(qsa_backward(&cache, &q[..60], &k, &v, &pseudo(64, 0.1)).is_err());
+        assert!(qsa_backward(&cache, &q, &k[..30], &v, &pseudo(64, 0.1)).is_err());
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut bad_d = pseudo(64, 0.2);
+            bad_d[5] = bad;
+            assert!(qsa_backward(&cache, &q, &k, &v, &bad_d).is_err());
+        }
+        let mut bad_q = q.clone();
+        bad_q[0] = f32::NAN;
+        assert!(qsa_backward(&cache, &bad_q, &k, &v, &pseudo(64, 0.2)).is_err());
+        let mut bad_cache = cache.clone();
+        bad_cache.probs.pop();
+        assert!(qsa_backward(&bad_cache, &q, &k, &v, &pseudo(64, 0.2)).is_err());
+        let zg = qsa_backward(&cache, &q, &k, &v, &[0.0; 64]).expect("zero d_out");
+        assert!(zg.dq.iter().chain(&zg.dk).chain(&zg.dv).chain(&zg.dgate).all(|&x| x == 0.0));
+        let mut d_t3 = vec![0.0; 64];
+        d_t3[48..64].copy_from_slice(&pseudo(16, 0.7));
+        let g1 = qsa_backward(&cache, &q, &k, &v, &d_t3).expect("t3 bwd");
+        assert!(g1.dk[8..16].iter().chain(&g1.dv[8..16]).all(|&x| x == 0.0));
+        k[8..16].fill(9.0);
+        v[8..16].fill(-3.0);
+        let (_, cache2) = qsa_forward(c, &q, &k, &v, &g, &sel).expect("fwd2");
+        let g2 = qsa_backward(&cache2, &q, &k, &v, &d_t3).expect("t3 bwd2");
+        assert_eq!(g1, g2);
     }
 }
