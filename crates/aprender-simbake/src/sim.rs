@@ -1,5 +1,9 @@
 //! SIMBAKE S1 writer slice: sim skeleton, exact tier only (SIMBAKE-001 §4.1-4.3, D52).
-use crate::{blob::sha256_hex, fcpxml::write_with, model::*};
+use crate::{
+    blob::sha256_hex,
+    fcpxml::{read_with, write_with, Keys},
+    model::*,
+};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use std::collections::BTreeMap;
 const S: &str = "org.paiml.sim";
@@ -94,6 +98,113 @@ pub fn write(p: &SimProject) -> Result<String, Refusal> {
     push_ch(&mut kv, &ep, ENT, &e.channels);
     write_with(b, &sp, &kv, 100)
 }
+
+/// Parses and validates an exact-tier S1 FCPXML v1.13 document.
+pub fn parse_sim_fcpxml(xml: &str) -> Result<SimProject, Refusal> {
+    let p = read_with(xml, |doc, k, b| {
+        check_dtd(doc, &b)?;
+        let lanes: u32 = k.num(&format!("{S}.lanes"))?;
+        req!(lanes == 0, "D52", "lanes");
+        let ovf = k.take(&format!("{S}.lane_overflow"))?;
+        req!(!ovf.is_empty() && !ovf.contains(','), "R12", "entity");
+        let mut meta = BTreeMap::new();
+        for key in HDR.split(' ') {
+            meta.insert(key.into(), k.take(&format!("{S}.{key}"))?);
+        }
+        if let Some(t) = k.0.remove(&format!("{S}.tape_sha256")) {
+            meta.insert("tape_sha256".into(), t);
+        }
+        let camera = read_ch(k, &format!("{S}.camera"), CAM)?;
+        let ep = format!("{S}.e.{ovf}");
+        let entity = SimEntity {
+            id: ovf,
+            kind: k.take(&format!("{ep}.kind"))?,
+            look: k.take(&format!("{ep}.look"))?,
+            shading: k.take(&format!("{ep}.shading"))?,
+            spawn: k.num(&format!("{ep}.spawn"))?,
+            despawn: k.num(&format!("{ep}.despawn"))?,
+            channels: read_ch(k, &ep, ENT)?,
+        };
+        Ok(SimProject {
+            base: b,
+            lanes,
+            meta,
+            camera,
+            entity,
+        })
+    })?;
+    validate(&p)?;
+    Ok(p)
+}
+fn check_dtd(doc: &roxmltree::Document<'_>, b: &BaseProject) -> Result<(), Refusal> {
+    let bad_md = doc
+        .descendants()
+        .filter(|n| n.has_tag_name("md"))
+        .any(|n| !n.parent().is_some_and(|p| p.has_tag_name("metadata")));
+    req!(!bad_md, "R12", "md placement");
+    let has_kf = doc.descendants().any(|n| n.has_tag_name("keyframe"));
+    req!(!has_kf, "D52", "keyframe");
+    let r12 = |d: &str| Refusal {
+        rule: "R12",
+        detail: d.into(),
+    };
+    let seq = doc
+        .descendants()
+        .find(|n| n.has_tag_name("sequence"))
+        .ok_or_else(|| r12("seq"))?;
+    let dur = format!("{}/{}s", b.frames * u64::from(b.fps.den), b.fps.num);
+    req!(
+        seq.attribute("duration") == Some(dur.as_str()),
+        "F-8a",
+        "seq dur"
+    );
+    let kids = seq.children().filter(|n| n.is_element());
+    req!(
+        kids.map(|n| n.tag_name().name()).eq(["spine", "metadata"]),
+        "R12",
+        "dtd"
+    );
+    let sp = seq.first_element_child().ok_or_else(|| r12("spine"))?;
+    let gap = sp
+        .children()
+        .find(|n| n.has_tag_name("gap"))
+        .ok_or_else(|| r12("gap"))?;
+    let has_lane = gap
+        .children()
+        .any(|n| n.is_element() && !n.has_tag_name("marker"));
+    req!(!has_lane, "D52", "lanes");
+    req!(
+        gap.attribute("duration") == Some(dur.as_str()),
+        "F-8a",
+        "gap dur"
+    );
+    Ok(())
+}
+fn dec_ch(raw: &str, sha: &str) -> Result<f64, Refusal> {
+    let r12 = |d: String| Refusal {
+        rule: "R12",
+        detail: d,
+    };
+    let b64 = raw
+        .strip_prefix("const-f64:")
+        .ok_or_else(|| r12("tier".into()))?;
+    let bytes = B64.decode(b64).map_err(|e| r12(e.to_string()))?;
+    req!(sha256_hex(&bytes) == sha, "R12", "sha");
+    let arr: [u8; 8] = bytes.try_into().map_err(|_| r12("len".into()))?;
+    let v = f64::from_le_bytes(arr);
+    req!(v.is_finite(), "R-write", "nan");
+    Ok(v)
+}
+fn read_ch(k: &mut Keys, pfx: &str, names: &str) -> Result<Vec<f64>, Refusal> {
+    names
+        .split(' ')
+        .map(|n| {
+            let v = k.take(&format!("{pfx}.{n}"))?;
+            let s = k.take(&format!("{pfx}.{n}.sha256"))?;
+            dec_ch(&v, &s)
+        })
+        .collect()
+}
 fn push_ch(kv: &mut Vec<(String, String)>, pfx: &str, names: &str, chs: &[f64]) {
     for (n, v) in names.split(' ').zip(chs) {
         let b = v.to_le_bytes();
@@ -105,8 +216,7 @@ fn push_ch(kv: &mut Vec<(String, String)>, pfx: &str, names: &str, chs: &[f64]) 
 mod tests {
     use super::*;
     const FIX: &str = include_str!("../tests/fixtures/sim-skeleton/project.fcpxml");
-    #[test]
-    fn writer_fixture_and_refusals() {
+    fn sample_sim() -> SimProject {
         let (s, mut ch) = ("a".repeat(64), vec![0.0; 17]);
         ch[6..14].fill(1.0);
         let vs = format!("aprender-simulate|{s}|static-sphere|1|{s}|1|1|60|m|right|+y|perspective|{{\"model\":\"lambert-1\",\"light_dir\":[0,1,0],\"light_rgb\":[1,1,1],\"ambient_rgb\":[0.2,0.2,0.2],\"shadows\":false}}|0.76.1|0.76.1|x86_64-linux");
@@ -117,7 +227,7 @@ mod tests {
         HDR.split(' ').zip(vs.split('|')).for_each(|(k, v)| {
             meta.insert(k.into(), v.into());
         });
-        let mut p = SimProject {
+        SimProject {
             base: b,
             lanes: 0,
             meta,
@@ -131,7 +241,11 @@ mod tests {
                 despawn: 60,
                 channels: ch,
             },
-        };
+        }
+    }
+    #[test]
+    fn writer_fixture_and_refusals() {
+        let mut p = sample_sim();
         let xml = write(&p).expect("ok");
         assert_eq!(xml, FIX);
         assert!(xml.find("<spine>").expect("sp") < xml.find("<metadata>").expect("md"));
@@ -141,5 +255,53 @@ mod tests {
         assert_eq!(write(&p).expect_err("r7").rule, "R7");
         p.lanes = 1;
         assert_eq!(write(&p).expect_err("d52").rule, "D52");
+    }
+    #[test]
+    fn reader_round_trip_f8a_and_refusals() {
+        let parsed = parse_sim_fcpxml(FIX).expect("parse fixture");
+        assert_eq!(parsed, sample_sim());
+        assert_eq!(write(&parsed).expect("rewrite"), FIX);
+        let err = |x: &str| parse_sim_fcpxml(x).expect_err("refusal").rule;
+        assert_eq!(
+            err(&FIX.replace("lanes\" value=\"0", "lanes\" value=\"1")),
+            "D52"
+        );
+        assert_eq!(
+            err(&FIX.replace("<gap ", "<gap><keyframe time=\"0s\"/></gap><bad ")),
+            "D52"
+        );
+        assert_eq!(
+            err(&FIX.replace("0s\" duration=\"60/60s", "0s\" duration=\"30/60s")),
+            "F-8a"
+        );
+        assert_eq!(
+            err(&FIX.replace("r1\" duration=\"60/60s", "r1\" duration=\"30/60s")),
+            "F-8a"
+        );
+        assert_eq!(
+            err(&FIX
+                .replace("<spine>", "<bad>")
+                .replace("</spine>", "</bad>")),
+            "R12"
+        );
+        assert_eq!(err(&FIX.replace("<gap ", "<gap><clip/></gap><bad ")), "D52");
+        assert_eq!(err(&FIX.replace("const-f64:", "b64le-f64:")), "R12");
+        assert_eq!(err(&FIX.replace("a7ca1349", "00000000")), "R12");
+        assert_eq!(
+            err(&FIX.replace("overflow\" value=\"body", "overflow\" value=\"")),
+            "R12"
+        );
+        assert_eq!(
+            err(&FIX.replace("overflow\" value=\"body", "overflow\" value=\"body,body")),
+            "R12"
+        );
+        assert_eq!(
+            err(&FIX.replace(
+                "<metadata>",
+                "<metadata><md key=\"org.paiml.sim.z\" value=\"1\"/>"
+            )),
+            "R7"
+        );
+        assert_eq!(err("<fcpxml"), "R12");
     }
 }
