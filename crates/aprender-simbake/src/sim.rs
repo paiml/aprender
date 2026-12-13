@@ -8,8 +8,8 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use std::collections::BTreeMap;
 const S: &str = "org.paiml.sim";
 const HDR: &str = "sim.crate sim_sha sim.model seed params_sha256 dt k time_scale units handedness up camera.projection shading aprender_simbake_version scene_ir_version bake_host";
-const CAM: &str = "pos.x pos.y pos.z rot.x rot.y rot.z rot.w lens near far";
-const ENT: &str = "pos.x pos.y pos.z rot.x rot.y rot.z rot.w scale.x scale.y scale.z rgba.r rgba.g rgba.b rgba.a emissive.r emissive.g emissive.b";
+pub(crate) const CAM: &str = "pos.x pos.y pos.z rot.x rot.y rot.z rot.w lens near far";
+pub(crate) const ENT: &str = "pos.x pos.y pos.z rot.x rot.y rot.z rot.w scale.x scale.y scale.z rgba.r rgba.g rgba.b rgba.a emissive.r emissive.g emissive.b";
 
 /// Static entity in an exact-tier S1 simulation project.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +31,15 @@ pub struct SimProject {
     pub meta: BTreeMap<String, String>,
     pub camera: Vec<f64>,
     pub entity: SimEntity,
+}
+impl SimProject {
+    /// Normative `OPSD1` bake digest (SIMBAKE-001 §8.4).
+    ///
+    /// # Errors
+    /// Returns [`Refusal`] if validation fails or `frames` exceeds `u32`.
+    pub fn bake_digest(&self) -> Result<String, Refusal> {
+        crate::digest::bake_digest(self)
+    }
 }
 macro_rules! req {
     ($ok:expr, $r:expr, $m:expr) => {
