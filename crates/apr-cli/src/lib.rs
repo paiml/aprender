@@ -58,6 +58,9 @@ mod accel;
 
 mod commands;
 pub mod error;
+// Issue #8635 D4: merged LoRA logits vs unmerged adapter logits (CLI MergeEngine vs training LoRALayer).
+#[cfg(all(test, feature = "training"))]
+mod merge_logits_d4_tests;
 mod output;
 pub mod pipe;
 // #3745 S1: the surface the binary actually has, emitted by the binary.
