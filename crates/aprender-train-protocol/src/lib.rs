@@ -183,6 +183,8 @@ pub struct SequencedTrainEvent { pub seq_id: u64, pub timestamp_unix_ms: u64, pu
 const _: () = assert!(core::mem::size_of::<SequencedTrainEvent>() == 128);
 pub mod ring;
 pub use ring::{spsc_ring, spsc_ring_typed, RingFull, SpscConsumer, SpscProducer, RING_CAPACITY};
+pub mod wal;
+pub use wal::*;
 #[cfg(test)]
 mod tests {
     use super::*;
