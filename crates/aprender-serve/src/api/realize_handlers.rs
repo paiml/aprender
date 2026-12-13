@@ -769,9 +769,10 @@ pub struct CompletionChoice {
 /// One `data:` frame of a streamed `/v1/completions` response.
 ///
 /// Same envelope as [`CompletionResponse`]. `finish_reason` is `null` on every
-/// chunk but the last — clients use exactly that transition to know the stream
-/// ended — and the last also carries `usage` (#4272: it was null, so a
-/// streaming client could not count what it was billed for).
+/// chunk before the terminal chunk — clients use that transition to know the
+/// stream ended. On normal completion, the terminal chunk also carries `usage`
+/// (#4272: it was previously null); it is not guaranteed on abnormal
+/// termination (see [`Self::usage`] and [`CompletionRequest::stream_options`]).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompletionChunk {
     /// Response ID (identical across every chunk of one completion)
@@ -784,7 +785,10 @@ pub struct CompletionChunk {
     pub model: String,
     /// Chunk choices
     pub choices: Vec<CompletionChunkChoice>,
-    /// Token counts — on the terminal chunk only.
+    /// Token counts — on the terminal chunk when a streamed completion finishes
+    /// normally; not guaranteed on generation error, poisoned lock, task panic,
+    /// serialization failure, or client disconnect (verified against
+    /// `try_qwen35_completions_stream`; see [`CompletionRequest::stream_options`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
 }
