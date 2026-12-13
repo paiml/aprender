@@ -323,10 +323,19 @@ impl TransformerConfig {
                 }
                 _ => ModelArchitecture::Decoder,
             },
-            hf_architecture: None,
-            hf_model_type: None,
+            hf_architecture: Self::hf_metadata_from_arch(architecture).0,
+            hf_model_type: Self::hf_metadata_from_arch(architecture).1,
             tie_word_embeddings: false,
         })
+    }
+
+    /// Split an architecture/model-type string into `(hf_architecture, hf_model_type)`.
+    #[must_use]
+    pub fn hf_metadata_from_arch(arch: Option<&str>) -> (Option<String>, Option<String>) {
+        match arch {
+            Some(a) if a.starts_with(|c: char| c.is_ascii_uppercase()) => (Some(a.into()), None),
+            a => (None, a.map(Into::into)),
+        }
     }
 
     /// Resolve config from a model size string. Errors on unknown sizes.
