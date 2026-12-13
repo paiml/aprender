@@ -546,6 +546,26 @@ fn strip_non_prod(src: &str) -> String {
     out
 }
 
+fn is_table_at(b: &[u8], j: usize, limit: usize) -> bool {
+    let id = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_';
+    b[j..limit].starts_with(b"table") && !b.get(j.wrapping_sub(1)).is_some_and(id) && !b.get(j + 5).is_some_and(id)
+}
+fn let_pat_has_table(prod: &str, mut j: usize, limit: usize) -> bool {
+    let (b, mut d) = (prod.as_bytes(), 0usize);
+    while j < limit {
+        if let Some((n, _)) = lex_end(b, j) { j = n; continue; }
+        match b[j] {
+            b'(' | b'[' | b'{' | b'<' => d += 1,
+            b')' | b']' | b'}' => d = d.saturating_sub(1),
+            b'>' if b.get(j.wrapping_sub(1)) != Some(&b'-') => d = d.saturating_sub(1),
+            b'=' | b';' if d == 0 => return false,
+            b't' if is_table_at(b, j, limit) => return true,
+            _ => {}
+        }
+        j += 1;
+    }
+    false
+}
 fn update_table_bind(prod: &str, j: usize, e: usize, limit: usize, d: usize, bind: &mut Option<usize>) -> usize {
     let b = prod.as_bytes();
     let t: String = prod[e..limit].chars().filter(|c| !c.is_whitespace()).take(18).collect();
@@ -555,7 +575,7 @@ fn update_table_bind(prod: &str, j: usize, e: usize, limit: usize, d: usize, bin
             *bind = t.starts_with("table=route_table(").then_some(d);
             return prod[e..limit].find('=').map_or(e, |p| e + p + 1);
         }
-        b"let" if t.starts_with("muttable=") => *bind = None,
+        b"let" if let_pat_has_table(prod, e, limit) => *bind = None,
         b"table" if !matches!(b.get(j.wrapping_sub(1)), Some(b'.' | b':')) && (t.starts_with('.') || (t.starts_with('=') && !t.starts_with("=="))) => *bind = None,
         _ => {}
     }
@@ -609,7 +629,8 @@ fn mount_call_parts(prod: &str, i: usize) -> Option<(&str, &str, usize)> {
     let method = &prod[m..m_end];
     if !matches!(method, "route" | "route_service" | "nest" | "nest_service" | "merge") { return None; }
     let mut k = skip_ws(b, m_end);
-    if b[k..].starts_with(b"::<") { k = skip_ws(b, skip_balanced(b, k + 3, b'<', b'>', 1)); }
+    let lt = b[k..].starts_with(b"::").then(|| skip_ws(b, k + 2)).filter(|&x| b.get(x) == Some(&b'<'));
+    if let Some(lt) = lt { k = skip_ws(b, skip_balanced(b, lt + 1, b'<', b'>', 1)); }
     (b.get(k) == Some(&b'(')).then(|| (&prod[i..i + sep], method, skip_ws(b, k + 1)))
 }
 fn check_route_call(prod: &str, i: usize, hand_mounted: &[&str]) -> Option<Result<(usize, String), String>> {
@@ -644,6 +665,9 @@ fn audit_router_mounts(src: &str, hand_mounted: &[&str]) -> Result<Vec<String>, 
     }
     Ok(literal_mounts)
 }
+fn api_sources() -> &'static [(&'static str, &'static str)] {
+    &[("mod.rs", include_str!("../mod.rs")), ("mod_app_state_gpu.rs", include_str!("../mod_app_state_gpu.rs")), ("mod_app_state_new.rs", include_str!("../mod_app_state_new.rs")), ("mod_app_state_qwen35.rs", include_str!("../mod_app_state_qwen35.rs")), ("mod_app_state_embedding.rs", include_str!("../mod_app_state_embedding.rs")), ("mod_create_demo.rs", include_str!("../mod_create_demo.rs")), ("router.rs", include_str!("../router.rs")), ("dispatch_metrics.rs", include_str!("../dispatch_metrics.rs"))]
+}
 fn audit_api_sources(sources: &[(&str, &str)], hand_mounted: &[&str]) -> Result<Vec<String>, String> {
     sources.iter().try_fold(Vec::new(), |mut acc, &(f, s)| { acc.extend(audit_router_mounts(s, if f == "router.rs" { hand_mounted } else { &[] }).map_err(|e| format!("{f}: {e}"))?); Ok(acc) })
 }
@@ -669,11 +693,7 @@ fn every_mounted_route_comes_from_the_route_table() {
          thing, or the table was dismantled. Fix the parser, not this number."
     );
 
-    let literal_mounts = audit_api_sources(&[
-        ("mod_app_state_gpu.rs", include_str!("../mod_app_state_gpu.rs")), ("mod_app_state_new.rs", include_str!("../mod_app_state_new.rs")),
-        ("mod_app_state_qwen35.rs", include_str!("../mod_app_state_qwen35.rs")), ("mod_app_state_embedding.rs", include_str!("../mod_app_state_embedding.rs")),
-        ("mod_create_demo.rs", include_str!("../mod_create_demo.rs")), ("router.rs", src), ("dispatch_metrics.rs", include_str!("../dispatch_metrics.rs")),
-    ], HAND_MOUNTED).unwrap_or_else(|e| panic!("{e}"));
+    let literal_mounts = audit_api_sources(api_sources(), HAND_MOUNTED).unwrap_or_else(|e| panic!("{e}"));
 
     // And the hand-mounted allowlist must not rot: `/` really is still mounted.
     assert!(
@@ -698,6 +718,8 @@ fn non_literal_and_cfg_test_mount_guards() {
         ("fn f() { let _ = match x { #[cfg(test)] 1 => 2, _ => 3 }; r.route(\"/x\", get(h)); }", "/x"), ("#[cfg(all(feature = \"x\", test_only))]\nfn p(r: R) { r.route(\"/x\", get(h)); }", "/x"),
         ("fn p(mut router: R) { let table = vec![(\"GET\", \"/x\", get(h))]; for (_, path, handler) in table { router = router.route(path, handler); } }", "route_table"),
         ("fn p(mut router: R) { let table = route_table(&c, caps); let table = vec![]; for (_, path, handler) in table { router = router.route(path, handler); } }", "route_table"),
+        ("fn p(mut router: R) { let table = route_table(&c, caps); let table: Vec<_> = vec![]; for (_, path, handler) in table { router = router.route(path, handler); } }", "route_table"), ("fn p(mut router: R) { let table = route_table(&c, caps); let (table,) = (vec![],); for (_, path, handler) in table { router = router.route(path, handler); } }", "route_table"),
+        ("fn p(r: R) { r.route:: <R>(\"/x\", get(h)); }", "route"), ("fn p(r: R) { r.merge::/*c*/<R>(other); }", "merge"),
         ("fn p(mut router: R) { let table = route_table(&c, caps); for (_, path, handler) in table { router = router.route(path, handler); } for (_, path, handler) in table { router = router.route(path, handler); } }", "path"),
     ] {
         let err = audit_router_mounts(src, &["/"]).expect_err("mutant mount must fail");
@@ -705,8 +727,8 @@ fn non_literal_and_cfg_test_mount_guards() {
     }
     let ok_src = "fn p(mut router: R) { let table = route_table(&c, caps); router = router.route(\"/\", get(h)).route_layer(m); for (_, path, handler) in table { router = router.route(path, handler); } }\n#[cfg(all(feature = \"x\", test))]\nfn t<A, B>() -> R<X, Y> { R::new().route(TEST_CONST, post(h)) }";
     assert!(audit_router_mounts(ok_src, &["/"]).is_ok());
-    let sib = audit_api_sources(&[("router.rs", ok_src), ("mod_create_demo.rs", "fn p(r: R) { r.route(\"/x\", get(h)); }")], &["/"]).unwrap_err();
-    assert!(sib.contains("mod_create_demo.rs") && sib.contains("/x"), "{sib}");
+    for f in ["mod_create_demo.rs", "mod.rs"] { assert!(audit_api_sources(&[("router.rs", ok_src), (f, "fn p(r: R) { r.route(\"/x\", get(h)); }")], &["/"]).unwrap_err().contains(f)); }
+    assert!(api_sources().iter().any(|(f, _)| *f == "mod.rs"));
 }
 
 /// The Ollama discovery surface must EXIST, not merely be self-consistent.
