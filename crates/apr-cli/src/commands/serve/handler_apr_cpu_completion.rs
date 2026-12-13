@@ -23,6 +23,10 @@ async fn handle_apr_cpu_completion(
         }
     };
 
+    if req.echo || req.logprobs.is_some() {
+        return handle_apr_cpu_openai_completion(s, req).await;
+    }
+
     let max_tokens = req.max_tokens.min(4096);
     let prompt = req.prompt.clone();
     let temperature = req.temperature.unwrap_or(0.0);
@@ -52,6 +56,75 @@ async fn handle_apr_cpu_completion(
             Json(serde_json::json!({"error": format!("Task failed: {e}")})),
         )
             .into_response(),
+    }
+}
+
+#[cfg(feature = "inference")]
+#[allow(clippy::disallowed_methods)]
+async fn handle_apr_cpu_openai_completion(
+    s: AprServerState,
+    req: &AprCompletionRequest,
+) -> axum::response::Response {
+    use axum::{http::StatusCode, response::IntoResponse, Json};
+    let err = |st: StatusCode, msg: String| (st, Json(serde_json::json!({"error": msg}))).into_response();
+    let top_n = match req.logprobs {
+        None => None,
+        Some(n) if (0..=5).contains(&n) => Some(n as usize),
+        Some(n) => return err(StatusCode::BAD_REQUEST, format!("logprobs must be an integer between 0 and 5, got {n}")),
+    };
+    let prompt = req.prompt.clone();
+    let max_tokens = req.max_tokens.min(4096);
+    let temperature = req.temperature.unwrap_or(0.0);
+    let top_p = req.top_p;
+    let model = req.model.clone().unwrap_or_else(|| s.model_name.clone());
+    let echo = req.echo;
+    let res = tokio::task::spawn_blocking(move || {
+        let session_arc = s.transformer.as_ref().ok_or((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Transformer not loaded, inference not supported".to_string(),
+        ))?;
+        let prompt_ids: Vec<u32> = if let Some(ref tok) = s.embedded_tokenizer {
+            tok.encode(&prompt)
+        } else if let Some(ref tok) = s.tokenizer {
+            tok.tokenizer.encode(&prompt)
+        } else {
+            prompt.chars().map(|c| c as u32).collect()
+        };
+        if prompt_ids.is_empty() {
+            return Err((StatusCode::BAD_REQUEST, "Prompt cannot be empty".to_string()));
+        }
+        let bpe_tok = if let Some(ref tok) = s.tokenizer {
+            Arc::clone(&tok.tokenizer)
+        } else if let Some(ref tok) = s.embedded_tokenizer {
+            let unk = tok.id_to_token.first().map_or("<unk>", String::as_str);
+            let bpe = realizar::tokenizer::BPETokenizer::new(tok.id_to_token.clone(), vec![], unk)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            Arc::new(bpe)
+        } else {
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, "No tokenizer available".to_string()));
+        };
+        let gen_config = apr_cpu_generate_config(max_tokens, temperature, top_p, apr_cpu_stop_tokens(&s));
+        let mut guard = session_arc.lock().map_err(|_| {
+            (StatusCode::INTERNAL_SERVER_ERROR, "Server state corrupted (lock poisoned).".to_string())
+        })?;
+        realizar::api::session_completion_with_logprobs(
+            &mut guard,
+            &bpe_tok,
+            model,
+            &prompt,
+            &prompt_ids,
+            &gen_config,
+            max_tokens,
+            top_n,
+            echo,
+            None,
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err((st, msg))) => err(st, msg),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("Task failed: {e}")),
     }
 }
 
@@ -683,8 +756,8 @@ pub(super) struct GpuCompletionRequest {
 #[cfg(feature = "inference")]
 impl<'de> serde::Deserialize<'de> for GpuCompletionRequest {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        let (prompt, max_tokens, _, _) = d.deserialize_map(StrictCompletionVisitor(false))?;
-        Ok(Self { prompt, max_tokens: max_tokens.unwrap_or_else(default_max_tokens_gpu) })
+        let f = d.deserialize_map(StrictCompletionVisitor(false))?;
+        Ok(Self { prompt: f.prompt, max_tokens: f.max_tokens.unwrap_or_else(default_max_tokens_gpu) })
     }
 }
 

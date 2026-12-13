@@ -709,6 +709,44 @@ fn session_completion_resp<F: crate::session::ArchForward>(state: &AppState, ses
     resp.choices[0].logprobs = Some(completion_logprobs_json(tokenizer, &entries).map_err(|e| rerr(state, StatusCode::INTERNAL_SERVER_ERROR, e))?); Ok(resp)
 }
 
+/// Score optional prompt (`echo`) and optional generation on any `Session` (#8636).
+#[allow(clippy::too_many_arguments)]
+pub fn session_completion_with_logprobs<F: crate::session::ArchForward>(
+    session: &mut crate::session::Session<F>,
+    tokenizer: &crate::tokenizer::BPETokenizer,
+    model_name: String,
+    prompt: &str,
+    prompt_ids: &[u32],
+    config: &crate::gguf::QuantizedGenerateConfig,
+    max_tokens: usize,
+    top_n: Option<usize>,
+    echo: bool,
+    stop: Option<&[String]>,
+) -> Result<CompletionResponse, (StatusCode, String)> {
+    if let Some(msg) = completion_context_refusal(prompt_ids.len(), max_tokens, session.context_length()) {
+        return Err((StatusCode::BAD_REQUEST, msg));
+    }
+    if let Some(n) = top_n {
+        let (token_ids, entries) = score_session_completion_entries(session, prompt_ids, config, n, echo)
+            .map_err(|e| (super::generation_error_status(&e), e.to_string()))?;
+        let gen_text = tokenizer.decode(&token_ids).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let text = if echo { format!("{prompt}{gen_text}") } else { gen_text };
+        let mut resp = completion_resp("cmpl-apr", model_name, text, prompt_ids.len(), token_ids.len(), max_tokens, stop, None);
+        resp.choices[0].logprobs = Some(completion_logprobs_json(tokenizer, &entries).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?);
+        return Ok(resp);
+    }
+    let token_ids = if config.max_tokens > 0 {
+        session.generate(prompt_ids, config, &mut |_| true)
+            .map_err(|e| (super::generation_error_status(&e), e.to_string()))?
+            .tokens.get(prompt_ids.len()..).unwrap_or(&[]).to_vec()
+    } else {
+        Vec::new()
+    };
+    let gen_text = tokenizer.decode(&token_ids).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let text = if echo { format!("{prompt}{gen_text}") } else { gen_text };
+    Ok(completion_resp("cmpl-apr", model_name, text, prompt_ids.len(), token_ids.len(), max_tokens, stop, None))
+}
+
 /// Try the batch completion path (PARITY-054). Returns None if batch not available or failed.
 ///
 /// aprender#2465 finding 2: takes `stops` because this path ALSO answers

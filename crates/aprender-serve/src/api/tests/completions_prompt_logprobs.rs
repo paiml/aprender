@@ -71,3 +71,127 @@ struct FakeStep(bool); impl crate::api::apr_q4k_forward::Q4kStep for FakeStep { 
     let st = AppState::with_cuda_model_and_vocab(OwnedQuantizedModelCuda::with_max_seq_len(model, 0, ctx).expect("cuda model"), std::iter::once("<unk>".into()).chain((1..v).map(|i| format!("t{i}"))).collect()).expect("cuda state");
     for (body, want, total) in [(r#"{"model":"default","prompt":"t1t2t3","echo":true,"logprobs":1,"max_tokens":1,"temperature":0.0}"#.into(), StatusCode::OK, 4), (format!(r#"{{"model":"default","prompt":"{}","echo":true,"logprobs":1,"max_tokens":0}}"#, "t1".repeat(ctx)), StatusCode::OK, ctx), (format!(r#"{{"model":"default","prompt":"{}","logprobs":1,"max_tokens":0}}"#, "t1".repeat(ctx)), StatusCode::BAD_REQUEST, 0), (format!(r#"{{"model":"default","prompt":"{}","echo":true,"logprobs":1,"max_tokens":0}}"#, "t1".repeat(ctx + 1)), StatusCode::BAD_REQUEST, 0)] { let (s, b) = post(st.clone(), "/v1/completions", &body).await; assert_eq!(s, want, "{b}"); if total > 0 { assert_lp(&serde_json::from_str(&b).expect("json"), total, 1); } }
 }
+
+#[tokio::test]
+async fn real_apr_f32_prompt_logprobs_matches_forward() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let apr_path = dir.path().join("pygmy_f32.apr");
+    std::fs::write(&apr_path, crate::apr::test_factory::build_executable_pygmy_apr()).expect("write apr");
+    let xformer = crate::apr_transformer::AprTransformer::from_apr_file(&apr_path).expect("from_apr_file");
+    let vocab: Vec<String> = std::iter::once("<unk>".into()).chain((1..xformer.config.vocab_size).map(|i| format!("t{i}"))).collect();
+    let st = AppState::with_apr_transformer_and_vocab(xformer.clone(), vocab).expect("state");
+    let (status, body) = post(st, "/v1/completions", r#"{"model":"default","prompt":"t1t2t3","echo":true,"logprobs":2,"max_tokens":0}"#).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_lp(&reply, 3, 2);
+    let lps = reply["choices"][0]["logprobs"]["token_logprobs"].as_array().expect("lps");
+    let ids = [1u32, 2, 3];
+    for pos in 1..3 {
+        let logits = xformer.forward(&ids[..pos]).expect("forward");
+        let expected = crate::gguf::logprobs::logprob_of(&logits, ids[pos]) as f64;
+        let got = lps[pos].as_f64().expect("finite");
+        assert!((got - expected).abs() < 1e-4, "pos {pos}: got {got} vs {expected}");
+    }
+}
+
+#[cfg(feature = "cuda")]
+fn build_pygmy_q4k_apr_bytes(vocab: &[String]) -> Vec<u8> {
+    let (h, inter, v, ctx) = (64usize, 128usize, vocab.len(), 16usize);
+    let vocab_json = serde_json::to_string(vocab).expect("vocab json");
+    let meta = format!(
+        r#"{{"architecture":"llama","model_type":"transformer_lm","hidden_size":{h},"num_layers":1,"num_heads":4,"num_kv_heads":4,"vocab_size":{v},"intermediate_size":{inter},"max_position_embeddings":{ctx},"rms_norm_eps":1e-5,"tokenizer.vocabulary":{vocab_json}}}"#
+    );
+    let mb = meta.as_bytes();
+    let mpad = mb.len().div_ceil(64) * 64;
+    let q4k_bytes = |in_d: usize, out_d: usize| -> Vec<u8> {
+        let sb = in_d.div_ceil(256);
+        let mut data = vec![0u8; out_d * sb * 144];
+        for r in 0..out_d {
+            let b = &mut data[r * sb * 144..(r + 1) * sb * 144];
+            b[0..2].copy_from_slice(&half::f16::from_f32(0.05 + 0.005 * (r % 8) as f32).to_le_bytes());
+            b[4..16].fill(1);
+            b[16..144].fill(0x11);
+        }
+        data
+    };
+    let f32_bytes = |vals: Vec<f32>| -> Vec<u8> { vals.into_iter().flat_map(f32::to_le_bytes).collect() };
+    let embed: Vec<f32> = (0..v * h).map(|i| 0.05 + 0.001 * (i % 17) as f32).collect();
+    let tensors: [(&str, u8, &[u64], Vec<u8>); 12] = [
+        ("model.embed_tokens.weight", 0, &[v as u64, h as u64], f32_bytes(embed)),
+        ("model.layers.0.input_layernorm.weight", 0, &[h as u64], f32_bytes(vec![1.0; h])),
+        ("model.layers.0.self_attn.q_proj.weight", 12, &[h as u64, h as u64], q4k_bytes(h, h)),
+        ("model.layers.0.self_attn.k_proj.weight", 12, &[h as u64, h as u64], q4k_bytes(h, h)),
+        ("model.layers.0.self_attn.v_proj.weight", 12, &[h as u64, h as u64], q4k_bytes(h, h)),
+        ("model.layers.0.self_attn.o_proj.weight", 12, &[h as u64, h as u64], q4k_bytes(h, h)),
+        ("model.layers.0.post_attention_layernorm.weight", 0, &[h as u64], f32_bytes(vec![1.0; h])),
+        ("model.layers.0.mlp.gate_proj.weight", 12, &[inter as u64, h as u64], q4k_bytes(h, inter)),
+        ("model.layers.0.mlp.up_proj.weight", 12, &[inter as u64, h as u64], q4k_bytes(h, inter)),
+        ("model.layers.0.mlp.down_proj.weight", 12, &[h as u64, inter as u64], q4k_bytes(inter, h)),
+        ("model.norm.weight", 0, &[h as u64], f32_bytes(vec![1.0; h])),
+        ("lm_head.weight", 12, &[v as u64, h as u64], q4k_bytes(h, v)),
+    ];
+    let (mut idx, mut off) = (Vec::new(), 0u64);
+    for (name, dtype, shape, data) in &tensors {
+        idx.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        idx.extend_from_slice(name.as_bytes());
+        idx.push(*dtype);
+        idx.push(shape.len() as u8);
+        for &d in *shape {
+            idx.extend_from_slice(&d.to_le_bytes());
+        }
+        idx.extend_from_slice(&off.to_le_bytes());
+        idx.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        off += data.len() as u64;
+    }
+    let idx_off = 64u64 + mpad as u64;
+    let data_off = idx_off + idx.len() as u64;
+    let mut apr = vec![0u8; data_off as usize];
+    apr[0..4].copy_from_slice(&crate::apr::MAGIC);
+    apr[4] = 2;
+    apr[8..12].copy_from_slice(&(tensors.len() as u32).to_le_bytes());
+    apr[12..20].copy_from_slice(&64u64.to_le_bytes());
+    apr[20..24].copy_from_slice(&(mb.len() as u32).to_le_bytes());
+    apr[24..32].copy_from_slice(&idx_off.to_le_bytes());
+    apr[32..40].copy_from_slice(&data_off.to_le_bytes());
+    apr[64..64 + mb.len()].copy_from_slice(mb);
+    apr[idx_off as usize..idx_off as usize + idx.len()].copy_from_slice(&idx);
+    for (_, _, _, data) in tensors {
+        apr.extend_from_slice(&data);
+    }
+    apr
+}
+
+#[cfg(feature = "cuda")]
+#[tokio::test]
+async fn real_apr_q4k_cuda_vs_cpu_prompt_logprobs_parity() {
+    if !crate::cuda::CudaExecutor::is_available() {
+        eprintln!("SKIP: no CUDA device");
+        return;
+    }
+    let vocab: Vec<String> = std::iter::once("<unk>".into()).chain((1..16).map(|i| format!("t{i}"))).collect();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let apr_path = dir.path().join("pygmy_q4k.apr");
+    std::fs::write(&apr_path, build_pygmy_q4k_apr_bytes(&vocab)).expect("write q4k apr");
+
+    let mapped = crate::apr::MappedAprModel::from_path(&apr_path).expect("map apr");
+    let cpu_model = crate::gguf::OwnedQuantizedModel::from_apr(&mapped).expect("from_apr");
+    let cpu_state = AppState::with_quantized_model_and_vocab(cpu_model, vocab.clone()).expect("cpu state");
+
+    let tx = crate::api::apr_q4k_scheduler::spawn_apr_q4k_inference_thread(apr_path.to_str().expect("path")).expect("q4k thread");
+    let cuda_state = AppState::with_apr_q4k_and_vocab_eos(tx, vocab, None).expect("cuda state");
+
+    let req = r#"{"model":"default","prompt":"t1t2t3","echo":true,"logprobs":2,"max_tokens":0,"temperature":0.0}"#;
+    let ((sc, bc), (sg, bg)) = (post(cpu_state, "/v1/completions", req).await, post(cuda_state, "/v1/completions", req).await);
+    assert_eq!(sc, StatusCode::OK, "CPU: {bc}");
+    assert_eq!(sg, StatusCode::OK, "CUDA: {bg}");
+    let (rc, rg): (serde_json::Value, serde_json::Value) = (serde_json::from_str(&bc).expect("cpu json"), serde_json::from_str(&bg).expect("cuda json"));
+    assert_lp(&rc, 3, 2);
+    assert_lp(&rg, 3, 2);
+    let lpc = rc["choices"][0]["logprobs"]["token_logprobs"].as_array().expect("cpu lps");
+    let lpg = rg["choices"][0]["logprobs"]["token_logprobs"].as_array().expect("cuda lps");
+    for pos in 1..3 {
+        let vc = lpc[pos].as_f64().expect("cpu lp");
+        let vg = lpg[pos].as_f64().expect("cuda lp");
+        assert!((vc - vg).abs() < 1e-2, "pos {pos} parity mismatch: cpu={vc} vs cuda={vg}");
+    }
+}
