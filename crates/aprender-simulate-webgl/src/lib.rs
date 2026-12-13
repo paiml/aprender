@@ -11,6 +11,7 @@
 
 pub mod boot;
 pub mod controller;
+pub mod demos;
 pub mod e2e;
 pub mod mesh;
 pub mod shaders;
