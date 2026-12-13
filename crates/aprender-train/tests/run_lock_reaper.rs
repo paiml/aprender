@@ -1,4 +1,4 @@
-use std::fs::{self, TryLockError};
+use std::fs;
 use std::io;
 use std::path::Path;
 use std::sync::Barrier;
@@ -102,8 +102,7 @@ fn nolock_lease_fallback_spares_fresh_and_reaps_expired() {
     let heartbeat = 5_000_000;
     write_snapshot(run_dir, &sample_snapshot(JobStatus::Running, heartbeat));
 
-    let nolock =
-        |_file: &fs::File| Err(TryLockError::Error(io::Error::from(io::ErrorKind::Unsupported)));
+    let nolock = |_file: &fs::File| Err(io::Error::from(io::ErrorKind::Unsupported));
 
     // Exactly at lease boundary (30_000 ms): still active.
     let at_boundary = reap_stale_run_with_probe(

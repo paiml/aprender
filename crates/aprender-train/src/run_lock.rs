@@ -1,10 +1,11 @@
 //! Exclusive `run.lock` guard and lock-first stale-run reaper.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::path::Path;
 
 pub use aprender_train_protocol::JobStatus;
+use fs4::fs_std::FileExt;
 use serde::{Deserialize, Serialize};
 
 /// Default heartbeat staleness lease when flock is unavailable (`nolock` NFS).
@@ -79,10 +80,10 @@ impl RunLockGuard {
     /// Acquires an exclusive non-blocking lock on `<run_dir>/run.lock`.
     pub fn acquire(run_dir: &Path) -> Result<Self, RunLockError> {
         let file = open_lock_file(run_dir)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
-            Err(TryLockError::WouldBlock) => Err(RunLockError::AlreadyLocked),
-            Err(TryLockError::Error(err)) => Err(RunLockError::Io(err)),
+        if file.try_lock_exclusive()? {
+            Ok(Self { _file: file })
+        } else {
+            Err(RunLockError::AlreadyLocked)
         }
     }
 }
@@ -91,7 +92,7 @@ impl RunLockGuard {
 /// terminal `.receipt.json` via atomic tmp-rename if the worker died abnormally.
 #[rustfmt::skip]
 pub fn reap_stale_run(run_dir: &Path, now_unix_ms: u64, lease_ms: u64) -> Result<ReapOutcome, RunLockError> {
-    reap_stale_run_with_probe(run_dir, now_unix_ms, lease_ms, |f| f.try_lock())
+    reap_stale_run_with_probe(run_dir, now_unix_ms, lease_ms, |f| f.try_lock_exclusive())
 }
 
 /// Lock-probe variant of [`reap_stale_run`] enabling deterministic testing of lock-error fallbacks.
@@ -102,7 +103,7 @@ pub fn reap_stale_run_with_probe<F>(
     mut try_lock: F,
 ) -> Result<ReapOutcome, RunLockError>
 where
-    F: FnMut(&File) -> Result<(), TryLockError>,
+    F: FnMut(&File) -> std::io::Result<bool>,
 {
     let receipt_path = run_dir.join(".receipt.json");
     let snap_path = run_dir.join("snapshot.json");
@@ -111,9 +112,9 @@ where
     };
     let lock_file = open_lock_file(run_dir)?;
     match try_lock(&lock_file) {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Ok(ReapOutcome::StillLocked),
-        Err(TryLockError::Error(_)) => {
+        Ok(true) => {}
+        Ok(false) => return Ok(ReapOutcome::StillLocked),
+        Err(_) => {
             if now_unix_ms.saturating_sub(initial.heartbeat_unix_ms) <= lease_ms {
                 return Ok(ReapOutcome::LeaseActive);
             }
@@ -128,7 +129,12 @@ where
 }
 
 fn open_lock_file(run_dir: &Path) -> std::io::Result<File> {
-    OpenOptions::new().create(true).read(true).write(true).open(run_dir.join("run.lock"))
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(run_dir.join("run.lock"))
 }
 
 fn load_running_snapshot(
