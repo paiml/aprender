@@ -827,6 +827,8 @@ fn test_completion_request_serialization() {
         stop: Some(vec!["END".to_string()]),
         echo: false,
         logprobs: None,
+        user: None,
+        stream_options: None,
     };
 
     let json = serde_json::to_string(&request).expect("should serialize");
@@ -2757,6 +2759,8 @@ fn test_completion_request_with_multiple_stop_sequences() {
         ]),
         echo: false,
         logprobs: None,
+        user: None,
+        stream_options: None,
     };
 
     let json = serde_json::to_string(&request).expect("should serialize");
@@ -3801,6 +3805,8 @@ fn test_completion_request_with_all_params() {
         stop: Some(vec!["THE END".to_string()]),
         echo: false,
         logprobs: None,
+        user: None,
+        stream_options: None,
     };
 
     let json = serde_json::to_string(&request).expect("should serialize");
@@ -4427,6 +4433,8 @@ fn test_completion_request_stop_sequences() {
         stop: None,
         echo: false,
         logprobs: None,
+        user: None,
+        stream_options: None,
     };
     let json1 = serde_json::to_string(&no_stop).expect("serialize");
     assert!(!json1.contains("stop"));
@@ -4448,6 +4456,8 @@ fn test_completion_request_stop_sequences() {
         ]),
         echo: false,
         logprobs: None,
+        user: None,
+        stream_options: None,
     };
     let json2 = serde_json::to_string(&multi_stop).expect("serialize");
     assert!(json2.contains("```"));
