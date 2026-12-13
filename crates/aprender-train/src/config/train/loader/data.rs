@@ -506,6 +506,7 @@ fn fallback_demo_config() -> TransformerConfig {
 /// num_hidden_layers, vocab_size, intermediate_size) must be present — no silent defaults.
 /// R-04: Optional fields use generic defaults with warnings for likely-wrong values.
 fn parse_hf_config(hf_config: &serde_json::Value) -> Result<TransformerConfig> {
+    crate::transformer::weights::validate_hf_mtp_config(hf_config)?;
     let hidden_size = hf_config["hidden_size"].as_u64().ok_or_else(|| {
         Error::ConfigError(
             "C-11: config.json missing 'hidden_size' — cannot train without model dimensions"
