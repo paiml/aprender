@@ -1043,6 +1043,20 @@ pub enum Commands {
     /// Pure Rust; the logic is `aprender_bio::cli_ops`.
     #[command(subcommand)]
     Bio(BioCommands),
+    /// Project base-layer tools: compute the OPBD1 base digest of an FCPXML project.
+    #[command(subcommand)]
+    Project(ProjectCommands),
+}
+
+/// Subcommands for `apr project`.
+#[derive(clap::Subcommand, Debug, Clone)]
+pub enum ProjectCommands {
+    /// Print the OPBD1 base digest of an `org.paiml.project` FCPXML file.
+    Digest {
+        /// Path to the FCPXML project file.
+        #[arg(value_name = "PATH")]
+        path: InputFile,
+    },
 }
 
 /// Subcommands for `apr bio` (BIO-CLI-001). Each one parses its flags here and
