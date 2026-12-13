@@ -457,35 +457,86 @@ commit_ok() {
         || { printf 'failed: the read is of %s, not of %s %s\n' "$(cat "$1/C" 2>/dev/null)" "$lab" "$w" > "$1/read"; return 1; }
 }
 NIGHT_WF="nightly.yml"
-# night_pick RUNS.json NOW -> "id<TAB>created<TAB>sha" of that night's NIGHT_WF run: the newest run on main
-#   with event schedule or workflow_dispatch created at or before NOW and less than 24 h before it, which must be completed; else
-#   "none<TAB>why". A push or other-branch run is never picked, and an incomplete newest run is not skipped for
-#   an older one: the night has no C yet. The reading run itself ($GITHUB_RUN_ID, the nightly.yml run that judges the
-#   night) is never a candidate: it is the newest scheduled run on main and in progress, so it would hide the night before
-#   it and every lane would read not_measured (#8388). Outside CI GITHUB_RUN_ID is empty and nothing is excluded.
+NIGHT_JOB_CHECKS=12
+# night_job_re -> ERE matching any job of NIGHT_WF whose non-skipped run marks a producer night run (the nightly gate or any verdict lane on NIGHT_WF)
+night_job_re() {
+    printf '%s\n' "$LANES" | awk -F ';' -v w=".github/workflows/$NIGHT_WF" '
+        $2 == "verdict" && $4 == w && $6 != "" { p = p (p ? "|" : "") "(" $6 ")" }
+        END { print "(^gate$)" (p ? "|" p : "") }'
+}
+# night_pick RUNS.json NOW JOBS.json [JRE] -> "id<TAB>created<TAB>sha" of that night's NIGHT_WF run: the newest run on main
+#   with event schedule or workflow_dispatch created at or before NOW and less than 24 h before it, whose jobs show it ran
+#   required night jobs (not preflight-only, train-only, assets-only, or rehearsal-pick) and is completed; else "need<TAB>id<TAB>attempt"
+#   when JOBS.json lacks the candidate's jobs, or "none<TAB>why". A push or other-branch run is never picked, and an incomplete
+#   newest run whose required jobs ran (or are running) is not skipped for an older one: the night has no C yet. The reading run
+#   itself ($GITHUB_RUN_ID, the nightly.yml run that judges the night) is never a candidate (#8388). Outside CI GITHUB_RUN_ID is empty.
 night_pick() {
-    jq -r --arg now "$2" --arg self "${GITHUB_RUN_ID:-}" '
+    local jmap="${3:-}" jre="${4:-$(night_job_re)}"
+    [ -n "$jmap" ] || { printf 'none\tno jobs map given for %s\n' "$NIGHT_WF"; return 0; }
+    jq -r --arg now "$2" --arg self "${GITHUB_RUN_ID:-}" --arg jre "$jre" --slurpfile jm "$jmap" '
+        def pick_run($t; $now; $jre; $jmap; $had):
+            if length == 0 then
+                (if $had then "none\tno scheduled or dispatched \($ENV.NIGHT_WF) run on main with required jobs by \($now)"
+                 else "none\tno scheduled or dispatched \($ENV.NIGHT_WF) run on main by \($now)" end)
+            else .[0] as $r
+                | if ($t - ($r.created_at | fromdateiso8601)) >= 86400 then
+                    "none\tthe newest night \($ENV.NIGHT_WF) run \($r.id) (\($r.created_at)) is 24 h or more before \($now)"
+                  elif ($jmap[$r.id | tostring] // null) == null then
+                    "need\t\($r.id)\t\($r.run_attempt // 1)"
+                  else ($jmap[$r.id | tostring]) as $j
+                    | if ($j.jobs | type) != "array" or ($j.total_count | type) != "number" then
+                        "none\tthe jobs of \($ENV.NIGHT_WF) run \($r.id) cannot be read"
+                      elif $j.total_count > ($j.jobs | length) then
+                        "none\tthe jobs of \($ENV.NIGHT_WF) run \($r.id) are cut short"
+                      else ([$j.jobs[] | select(.conclusion != "skipped")]) as $ns
+                        | if ($j.jobs | length) > 0 and (($ns | any(.name == "pick")) or ($ns | any(.name | test($jre)) | not)) then
+                            (.[1:] | pick_run($t; $now; $jre; $jmap; true))
+                          elif $r.status != "completed" then
+                            "none\tthe night \($ENV.NIGHT_WF) run \($r.id) is \($r.status)"
+                          elif (($r.head_sha // "") | test("^[0-9a-f]{40}$") | not) then
+                            "none\tthe night \($ENV.NIGHT_WF) run \($r.id) has no head sha"
+                          else "\($r.id)\t\($r.created_at)\t\($r.head_sha)"
+                          end
+                      end
+                  end
+            end;
         ($now | fromdateiso8601) as $t
         | [(.workflow_runs // [])[] | select((.event == "schedule" or .event == "workflow_dispatch") and .head_branch == "main" and ((.created_at | fromdateiso8601) <= $t) and ((.id | tostring) != $self))]
-        | (sort_by(.created_at) | last) as $r
-        | if $r == null then "none\tno scheduled or dispatched \($ENV.NIGHT_WF) run on main by \($now)"
-          elif ($t - ($r.created_at | fromdateiso8601)) >= 86400 then "none\tthe newest night \($ENV.NIGHT_WF) run \($r.id) (\($r.created_at)) is 24 h or more before \($now)"
-          elif $r.status != "completed" then "none\tthe night \($ENV.NIGHT_WF) run \($r.id) is \($r.status)"
-          elif (($r.head_sha // "") | test("^[0-9a-f]{40}$") | not) then "none\tthe night \($ENV.NIGHT_WF) run \($r.id) has no head sha"
-          else "\($r.id)\t\($r.created_at)\t\($r.head_sha)" end' "$1" 2>/dev/null
+        | sort_by(.created_at) | reverse
+        | pick_run($t; $now; $jre; ($jm | first // {}); false)' "$1" 2>/dev/null
 }
 # night_head RAW -> RAW/night (id, created, sha); 1, with RAW/read saying why, on no C
 night_head() {
-    local n
-    call_ok || { printf 'failed: call budget\n' > "$1/read"; return 1; }
-    gh api "repos/$REPO/actions/workflows/$NIGHT_WF/runs?branch=main&per_page=10" > "$1/night.json" 2>/dev/null \
-        || { printf 'failed: the %s run list\n' "$NIGHT_WF" > "$1/read"; return 1; }
-    n="$(NIGHT_WF="$NIGHT_WF" night_pick "$1/night.json" "${NOW:-}")"
-    case "$n" in
-        [1-9]*) printf '%s\n' "$n" > "$1/night" ;;
-        none*) printf 'failed: %s\n' "${n#none	}" > "$1/read"; return 1 ;;
-        *) printf 'failed: the %s run list did not parse\n' "$NIGHT_WF" > "$1/read"; return 1 ;;
-    esac
+    local raw="$1" n id att jre jraw jmap='{}' checked=0
+    jre="$(night_job_re)"
+    call_ok || { printf 'failed: call budget\n' > "$raw/read"; return 1; }
+    gh api "repos/$REPO/actions/workflows/$NIGHT_WF/runs?branch=main&per_page=30" > "$raw/night.json" 2>/dev/null \
+        || { printf 'failed: the %s run list\n' "$NIGHT_WF" > "$raw/read"; return 1; }
+    while :; do
+        n="$(NIGHT_WF="$NIGHT_WF" night_pick "$raw/night.json" "${NOW:-}" <(printf '%s\n' "$jmap") "$jre")"
+        case "$n" in
+            need$'\t'*)
+                IFS='	' read -r _ id att <<< "$n"
+                case "$id:$att" in ''|*[!0-9:]*|:*|*:) printf 'failed: the %s run list did not parse\n' "$NIGHT_WF" > "$raw/read"; return 1 ;; esac
+                if [ "$checked" -ge "$NIGHT_JOB_CHECKS" ]; then
+                    printf 'failed: checked %s %s runs without finding a night run\n' "$checked" "$NIGHT_WF" > "$raw/read"; return 1
+                fi
+                checked=$((checked + 1))
+                MAX_CALLS=$((MAX_CALLS + 1))
+                call_ok || { printf 'failed: call budget\n' > "$raw/read"; return 1; }
+                jraw="$(gh api "repos/$REPO/actions/runs/$id/attempts/$att/jobs?per_page=100" 2>/dev/null)" \
+                    || { printf 'failed: the %s run %s jobs\n' "$NIGHT_WF" "$id" > "$raw/read"; return 1; }
+                jmap="$(printf '%s\n' "$jraw" | jq -c --arg id "$id" --argjson m "$jmap" '
+                    if (.jobs | type) == "array" and (.total_count | type) == "number" then
+                        $m + {($id): {total_count: .total_count, jobs: [.jobs[] | {name, status, conclusion}]}}
+                    else error("bad jobs") end' 2>/dev/null)" \
+                    || { printf 'failed: the %s run %s jobs did not parse\n' "$NIGHT_WF" "$id" > "$raw/read"; return 1; }
+                ;;
+            [1-9]*) printf '%s\n' "$n" > "$raw/night"; return 0 ;;
+            none*) printf 'failed: %s\n' "${n#none	}" > "$raw/read"; return 1 ;;
+            *) printf 'failed: the %s run list did not parse\n' "$NIGHT_WF" > "$raw/read"; return 1 ;;
+        esac
+    done
 }
 # ---------------------------------------------------------------- the rehearsal's own lanes (--in-run) ------------
 # INRUN_FROM's run calls INRUN_WF as its job INRUN_CALLER, at the pick C (B1 Q3). GitHub names each called job
@@ -1028,15 +1079,36 @@ v-e;verdict;check E;-;-;-" "$d"
     st_night branch "$(st_nr 903 schedule release/x 2026-10-04T05:00:00Z completed "$ST_X")" "$(st_nr 900 schedule main 2026-10-04T04:00:00Z completed "$ST_C")"
     st_night nosha "$(st_nr 900 schedule main 2026-10-04T04:00:00Z completed "")"
     st_night solo "$(st_nr 901 schedule main 2026-10-04T05:00:00Z in_progress "$ST_X")"
+    st_night preflight "$(st_nr 901 schedule main 2026-10-04T05:00:00Z completed "$ST_X")" "$(st_nr 900 schedule main 2026-10-04T04:00:00Z completed "$ST_C")"
+    st_night preflight_solo "$(st_nr 901 schedule main 2026-10-04T05:00:00Z completed "$ST_X")"
+    st_night rehearsal "$(st_nr 901 schedule main 2026-10-04T05:00:00Z completed "$ST_X")" "$(st_nr 900 schedule main 2026-10-04T04:00:00Z completed "$ST_C")"
+    st_night cutjobs "$(st_nr 901 schedule main 2026-10-04T05:00:00Z completed "$ST_X")" "$(st_nr 900 schedule main 2026-10-04T04:00:00Z completed "$ST_C")"
+    st_night zero "$(st_nr 901 schedule main 2026-10-04T05:00:00Z completed "$ST_C")"
+    printf '{"800":{"total_count":1,"jobs":[{"name":"gate","status":"completed","conclusion":"success"}]},"900":{"total_count":1,"jobs":[{"name":"gate","status":"completed","conclusion":"success"}]},"901":{"total_count":1,"jobs":[{"name":"gate","status":"completed","conclusion":"success"}]},"902":{"total_count":1,"jobs":[{"name":"gate","status":"completed","conclusion":"success"}]},"903":{"total_count":1,"jobs":[{"name":"gate","status":"completed","conclusion":"success"}]},"905":{"total_count":1,"jobs":[{"name":"gate","status":"completed","conclusion":"success"}]},"906":{"total_count":1,"jobs":[{"name":"gate","status":"completed","conclusion":"success"}]},"907":{"total_count":1,"jobs":[{"name":"gate","status":"completed","conclusion":"success"}]}}\n' > "$tmp/night-jobs-ok.json"
+    printf '{"901":{"total_count":4,"jobs":[{"name":"preflight-scope","status":"completed","conclusion":"success"},{"name":"nightly-preflight","status":"completed","conclusion":"success"},{"name":"gate","status":"completed","conclusion":"skipped"},{"name":"deep-doctests","status":"completed","conclusion":"skipped"}]},"900":{"total_count":2,"jobs":[{"name":"gate","status":"completed","conclusion":"success"},{"name":"deep-doctests","status":"completed","conclusion":"skipped"}]}}\n' > "$tmp/night-jobs-preflight.json"
+    printf '{"901":{"total_count":2,"jobs":[{"name":"preflight-scope","status":"completed","conclusion":"success"},{"name":"gate","status":"completed","conclusion":"skipped"}]},"900":{"total_count":2,"jobs":[{"name":"gate","status":"completed","conclusion":"skipped"},{"name":"deep-doctests","status":"completed","conclusion":"success"}]}}\n' > "$tmp/night-jobs-verdict.json"
+    printf '{"901":{"total_count":2,"jobs":[{"name":"pick","status":"completed","conclusion":"success"},{"name":"models","status":"completed","conclusion":"success"}]},"900":{"total_count":1,"jobs":[{"name":"deep-doctests","status":"completed","conclusion":"success"}]}}\n' > "$tmp/night-jobs-rehearsal.json"
+    printf '{"901":{"total_count":100,"jobs":[{"name":"preflight-scope","status":"completed","conclusion":"success"}]}}\n' > "$tmp/night-jobs-cut.json"
+    printf '{"901":{"total_count":0,"jobs":[]}}\n' > "$tmp/night-jobs-zero.json"
     printf 'not json\n' > "$tmp/night-garbage.json"
     # fetch against a stub gh: the refusals happen before any real call could be made
     mkdir -p "$tmp/bin"
-    printf '%s\n' '#!/bin/bash' 'case "$*" in' \
-        '  *rate_limit*) echo "${STUB_LIM-5000} ${STUB_REM:-5000}" ;;' \
-        '  *nightly.yml/runs*) cat "$STUB_NIGHT" ;;' \
-        '  *actions/workflows*) printf "HTTP/2.0 200 OK\r\netag: \"e1\"\r\n\r\n"; cat "$STUB_WF" ;;' \
-        '  *graphql*) echo "{\"errors\":[{\"message\":\"stub\"}]}" ;;' \
-        '  *) echo 1 ;;' 'esac' > "$tmp/bin/gh"; chmod +x "$tmp/bin/gh"
+    cat > "$tmp/bin/gh" <<'GH'
+#!/bin/bash
+case "$*" in
+  *rate_limit*) echo "${STUB_LIM-5000} ${STUB_REM:-5000}" ;;
+  *nightly.yml/runs*) cat "$STUB_NIGHT" ;;
+  *actions/workflows*) printf "HTTP/2.0 200 OK\r\netag: \"e1\"\r\n\r\n"; cat "$STUB_WF" ;;
+  *actions/runs/*/jobs*)
+    id="${*%/*}"; id="${id##*runs/}"; id="${id%%/*}"
+    if [ "${STUB_NJOBS_FAIL:-}" = "$id" ]; then exit 1; fi
+    if [ -n "${STUB_NJOBS:-}" ]; then jq -c --arg id "$id" '.[$id] // {total_count:1,jobs:[{name:"gate",status:"completed",conclusion:"success"}]}' "$STUB_NJOBS"
+    else echo '{"total_count":1,"jobs":[{"name":"gate","status":"completed","conclusion":"success"}]}'; fi ;;
+  *graphql*) echo '{"errors":[{"message":"stub"}]}' ;;
+  *) echo 1 ;;
+esac
+GH
+    chmod +x "$tmp/bin/gh"
     printf '{"workflows":[%s]}\n' '{"node_id":"WA","path":".github/workflows/a.yml"},{"node_id":"WB","path":".github/workflows/b.yml"},{"node_id":"WC","path":".github/workflows/c.yml"},{"node_id":"WD","path":".github/workflows/d.yml"}' > "$tmp/wfall.json"
     st_fetch() {
         local f; f="$(realpath -m -s -- "$tmp/f$1")"
@@ -1057,8 +1129,8 @@ v-e;verdict;check E;-;-;-" "$d"
     st_fetch_refuses_a_graphql_error() { CALLS=0; st_fetch 3; }
     row fetch_refuses_a_graphql_error 0 "failed: GraphQL errors" "" -- st_fetch_refuses_a_graphql_error
     # B1: C is the head of the night's SCHEDULED nightly.yml run, never main's head at read time
-    # st_pick NAME [SELF] -> night_pick of fixture NAME, as run SELF (GITHUB_RUN_ID of the reading run; empty outside CI)
-    st_pick() { GITHUB_RUN_ID="${2:-}" NIGHT_WF=nightly.yml night_pick "$tmp/night-$1.json" 2026-10-04T06:00:00Z; }
+    # st_pick NAME [SELF [JOBS]] -> night_pick of fixture NAME, as run SELF (GITHUB_RUN_ID of the reading run; empty outside CI)
+    st_pick() { GITHUB_RUN_ID="${2:-}" NIGHT_WF=nightly.yml night_pick "$tmp/night-$1.json" 2026-10-04T06:00:00Z "${3:-$tmp/night-jobs-ok.json}"; }
     # every lane whose producer runs at night takes its dispatched run on main too: one rule, schedule|workflow_dispatch
     st_lane_events() { printf '%s\n' "$LANES" | awk -F ';' '$5 == "^schedule$" { n++; print $1 } END { printf "schedule-only=%d\n", n }'; }
     row every_night_lane_takes_a_dispatched_run 0 "schedule-only=0" "" -- st_lane_events
@@ -1074,11 +1146,22 @@ v-e;verdict;check E;-;-;-" "$d"
     row night_pick_ignores_a_run_after_now 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_pick future
     row night_pick_ignores_another_branch 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_pick branch
     row night_pick_refuses_a_run_without_a_sha 0 "has no head sha" "" -- st_pick nosha
+    # #8388: a preflight-only completed run (and a release-rehearsal pick run) must be skipped for a run where required night jobs ran
+    row night_pick_skips_preflight_only_run 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_pick preflight "" "$tmp/night-jobs-preflight.json"
+    row night_pick_accepts_verdict_lane_run 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_pick preflight "" "$tmp/night-jobs-verdict.json"
+    row night_pick_with_preflight_only_is_none 0 "none	no scheduled or dispatched nightly.yml run on main" "$ST_X" -- st_pick preflight_solo "" "$tmp/night-jobs-preflight.json"
+    row night_pick_skips_rehearsal_pick_run 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_pick rehearsal "" "$tmp/night-jobs-rehearsal.json"
+    row night_pick_refuses_cut_jobs_list 0 "none	the jobs of nightly.yml run 901 are cut short" "$ST_X" -- st_pick cutjobs "" "$tmp/night-jobs-cut.json"
+    row night_pick_keeps_zero_job_run 0 "$(printf '901\t2026-10-04T05:00:00Z\t%s' "$ST_C")" "none" -- st_pick zero "" "$tmp/night-jobs-zero.json"
     st_fetch_night() { CALLS=0; STUB_NIGHT="$tmp/night-$1.json" st_fetch "n$1"; }
+    st_fetch_pick() { CALLS=0; STUB_NIGHT="$tmp/night-$1.json" STUB_NJOBS="${2:-}" st_fetch "p$1" > /dev/null; cat "$tmp/fp$1/night"; }
     row a_push_only_night_fails_the_read 0 "failed: no scheduled or dispatched nightly.yml run on main" "GraphQL" -- st_fetch_night push
     row a_running_night_fails_the_read 0 "failed: the night nightly.yml run 901 is in_progress" "GraphQL" -- st_fetch_night running
     row an_unparsed_night_list_fails_the_read 0 "failed: the nightly.yml run list did not parse" "GraphQL" -- st_fetch_night garbage
     row an_unread_night_list_fails_the_read 0 "failed: the nightly.yml run list" "GraphQL" -- st_fetch_night absent
+    row night_head_skips_preflight_only_run 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_fetch_pick preflight "$tmp/night-jobs-preflight.json"
+    st_fetch_njfail() { CALLS=0; STUB_NJOBS_FAIL=901 STUB_NIGHT="$tmp/night-preflight.json" st_fetch "njfail"; }
+    row night_head_fails_closed_when_jobs_unread 0 "failed: the nightly.yml run 901 jobs" "$ST_C" -- st_fetch_njfail
     # the late-start night: the producers ran on C1, main moved on to C2 before the read. The line judges C1, and a lane whose
     #   only run is on C2 is a setup fault, not_measured, with C2 in its row
     mkdir -p "$tmp/ls/bin"
@@ -1091,6 +1174,7 @@ v-e;verdict;check E;-;-;-" "$d"
         '  *rate_limit*) echo "5000 5000" ;;' \
         '  *nightly.yml/runs*) cat "$STUB_NIGHT" ;;' \
         '  *actions/workflows*) printf "HTTP/2.0 200 OK\r\netag: \"e1\"\r\n\r\n"; cat "$STUB_WF" ;;' \
+        '  *actions/runs/*/jobs*) echo "{\"total_count\":1,\"jobs\":[{\"name\":\"gate\",\"status\":\"completed\",\"conclusion\":\"success\"}]}" ;;' \
         "  *graphql*object\\(oid:*$ST_C*) cat \"\$STUB_LS/c1.json\" ;;" \
         '  *graphql*) cat "$STUB_LS/c2.json" ;;' \
         '  *) echo 1 ;;' 'esac' > "$tmp/ls/bin/gh"; chmod +x "$tmp/ls/bin/gh"
@@ -1560,6 +1644,12 @@ m109_self_test_runs_the_bundle	s/ \&\& SCRIPT_PATH="\$tmp\/self\/\${SCRIPT_PATH#
 m110_lab_lanes_vote	s/\$2 == "verdict" { nv++/($2 == "verdict" || $2 == "lab") { nv++/
 m112_edge_lane_flipped_to_verdict	/^edge;lab;/s/^edge;lab;/edge;verdict;/
 m113_reading_run_not_excluded	s/ and ((\.id | tostring) != \$self))\]/)]/
+m114_preflight_only_run_picked	s/(\$j\.jobs | length) > 0 and ((\$ns | any(\.name == "pick")) or (\$ns | any(\.name | test(\$jre)) | not))/false/
+m115_rehearsal_pick_run_picked	s/(\$ns | any(\.name == "pick")) or /false or /
+m116_cut_night_jobs_skipped	s/elif \$j\.total_count > (\$j\.jobs | length) then/elif false then/
+m117_unread_night_jobs_skipped	s/|| { printf .failed: the %s run %s jobs\\n. "\$NIGHT_WF" "\$id" > "\$raw\/read"; return 1; }/|| jraw="{\\"total_count\\":1,\\"jobs\\":[{\\"name\\":\\"preflight-scope\\",\\"status\\":\\"completed\\",\\"conclusion\\":\\"success\\"}]}"/
+m118_empty_jobs_skipped	s/(\$j\.jobs | length) > 0 and //
+m119_verdict_lanes_ignored_in_night_pick	s/\$2 == "verdict" && \$4 == w && \$6 != ""/0/
 '
 # each planted mutant must change the file, still parse, and turn at least one row RED
 mutants() {
