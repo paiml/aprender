@@ -1,5 +1,4 @@
 //! Qwen Sparse Attention (QSA) forward and analytical backward (#8638 G1b).
-
 use crate::{Error, Result};
 
 /// Configuration for a causal sparse gated-output attention (QSA) layer.
@@ -30,7 +29,6 @@ pub struct QsaGrads {
     pub d_v: Vec<f32>,
     pub d_gate: Vec<f32>,
 }
-
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| f64::from(*x) * f64::from(*y)).sum::<f64>() as f32
 }
@@ -94,7 +92,9 @@ pub fn qsa_forward(
             let m = sc.iter().copied().fold(f32::NEG_INFINITY, f32::max);
             let mut p: Vec<f32> = sc.iter().map(|s| (s - m).exp()).collect();
             let sum: f32 = p.iter().sum();
-            p.iter_mut().for_each(|x| *x /= sum);
+            for x in &mut p {
+                *x /= sum;
+            }
             for (&j, &w) in act.iter().zip(&p) {
                 axpy(&mut attn_out[qo..qo + d], &v[(j * kvl + kvh) * d..][..d], w);
             }
