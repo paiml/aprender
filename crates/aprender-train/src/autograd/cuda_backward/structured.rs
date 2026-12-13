@@ -112,8 +112,7 @@ pub fn batched_softmax_backward(
     })?;
 
     // Contract: dimension-independent-kernels-v1.yaml
-    // Note: BatchedSoftmaxBackwardKernel not yet dimension-independent in trueno,
-    // but using generic key prepares for the fix.
+    // BatchedSoftmaxBackwardKernel loads total_rows and row_size from kernel params at runtime.
     let key = "batched_softmax_backward";
     let module = match cache.get_cached(key) {
         Some(m) => m,
@@ -421,4 +420,91 @@ pub fn layer_norm_backward(
     }
 
     Ok(())
+}
+
+#[cfg(all(test, feature = "cuda"))]
+mod tests {
+    use super::super::init_kernel_cache;
+    use super::*;
+    use trueno_gpu::driver::{cuda_available, CudaContext};
+
+    #[test]
+    fn test_batched_softmax_backward_reused_across_smaller_shapes() {
+        if !cuda_available() {
+            return;
+        }
+        let ctx = match CudaContext::new(0) {
+            Ok(c) => std::sync::Arc::new(c),
+            Err(_) => return,
+        };
+        init_kernel_cache(ctx.clone()).expect("init_kernel_cache");
+        let stream = CudaStream::new(&ctx).expect("CudaStream::new");
+
+        // Warm cache with larger attention shape (14 heads * seq_len=16)
+        let warm_rows = 14u32 * 16;
+        let warm_cols = 16u32;
+        let warm_len = (warm_rows * warm_cols) as usize;
+        let warm_y = GpuBuffer::from_host(&ctx, &vec![1.0f32 / warm_cols as f32; warm_len])
+            .expect("upload warm_y");
+        let warm_gy = GpuBuffer::from_host(&ctx, &vec![0.1f32; warm_len]).expect("upload warm_gy");
+        let mut warm_gx =
+            GpuBuffer::from_host(&ctx, &vec![0.0f32; warm_len]).expect("upload warm_gx");
+        batched_softmax_backward(&warm_y, &warm_gy, &mut warm_gx, warm_rows, warm_cols, &stream)
+            .expect("warmup batched_softmax_backward");
+        stream.synchronize().expect("sync warmup");
+
+        // Now invoke with smaller shape (4 x 8) on buffers poisoned with 1e6 past 4 * 8
+        let rows = 4usize;
+        let cols = 8usize;
+        let active = rows * cols;
+        let buf_len = warm_len;
+        let mut y_host = vec![1e6f32; buf_len];
+        let mut gy_host = vec![1e6f32; buf_len];
+        for r in 0..rows {
+            let mut exps = Vec::with_capacity(cols);
+            let mut sum_exp = 0.0f64;
+            for c in 0..cols {
+                let v = (((r * cols + c) as f64) * 0.37 - 1.2).exp();
+                exps.push(v);
+                sum_exp += v;
+            }
+            for c in 0..cols {
+                y_host[r * cols + c] = (exps[c] / sum_exp) as f32;
+                gy_host[r * cols + c] = (((r * cols + c) as f32) * 0.53 + 0.1).sin();
+            }
+        }
+
+        let y_gpu = GpuBuffer::from_host(&ctx, &y_host).expect("upload y");
+        let gy_gpu = GpuBuffer::from_host(&ctx, &gy_host).expect("upload gy");
+        let mut gx_gpu = GpuBuffer::from_host(&ctx, &vec![1e6f32; buf_len]).expect("upload gx");
+
+        batched_softmax_backward(&y_gpu, &gy_gpu, &mut gx_gpu, rows as u32, cols as u32, &stream)
+            .expect("small batched_softmax_backward");
+        stream.synchronize().expect("sync small");
+
+        let mut got = vec![0.0f32; buf_len];
+        gx_gpu.copy_to_host(&mut got).expect("download gx");
+
+        let mut max_diff = 0.0f64;
+        for r in 0..rows {
+            let base = r * cols;
+            let dot: f64 =
+                (0..cols).map(|c| f64::from(y_host[base + c]) * f64::from(gy_host[base + c])).sum();
+            for c in 0..cols {
+                let expected = f64::from(y_host[base + c]) * (f64::from(gy_host[base + c]) - dot);
+                let diff = (f64::from(got[base + c]) - expected).abs();
+                if diff > max_diff {
+                    max_diff = diff;
+                }
+            }
+        }
+        assert!(
+            max_diff < 1e-6,
+            "batched_softmax_backward reused with smaller shape diverged: max_diff={max_diff}"
+        );
+        assert!(
+            got[active..].iter().all(|&v| (v - 1e6).abs() == 0.0),
+            "poisoned tail past 4*8 was modified"
+        );
+    }
 }

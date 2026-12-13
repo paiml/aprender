@@ -255,7 +255,6 @@ fn test_falsify_dim_001_softmax_backward_dimension_independent() {
 }
 
 #[test]
-#[ignore = "FALSIFY-DIM-001: BatchedSoftmaxBackward bakes ALL dims (params never loaded) — trueno#203"]
 fn test_falsify_dim_001_batched_softmax_backward_dimension_independent() {
     let a = BatchedSoftmaxBackwardKernel::new(64, 128);
     let b = BatchedSoftmaxBackwardKernel::new(128, 256);
@@ -337,7 +336,6 @@ fn test_falsify_dim_006_batched_rms_norm_backward_params_loaded() {
 }
 
 #[test]
-#[ignore = "FALSIFY-DIM-006: BatchedSoftmaxBackward declares params but uses baked immediates — trueno#203"]
 fn test_falsify_dim_006_batched_softmax_backward_params_loaded() {
     let kernel = BatchedSoftmaxBackwardKernel::new(64, 128);
     let ptx = kernel.emit_ptx();
