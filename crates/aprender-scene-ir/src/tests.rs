@@ -2682,6 +2682,12 @@ fn text_manifest_needs_one_finite_positive_box_per_run() {
         Rect2d::new(110.0, 125.0, 0.0, 22.0),
         Rect2d::new(110.0, 125.0, 40.0, -1.0),
         Rect2d::new(f32::NAN, 125.0, 40.0, 22.0),
+        Rect2d::new(110.0, f32::NAN, 40.0, 22.0),
+        Rect2d::new(f32::INFINITY, 125.0, 40.0, 22.0),
+        Rect2d::new(110.0, f32::INFINITY, 40.0, 22.0),
+        Rect2d::new(110.0, 125.0, f32::INFINITY, 22.0),
+        Rect2d::new(110.0, 125.0, 40.0, f32::INFINITY),
+        Rect2d::new(110.0, 125.0, 40.0, 0.0),
     ] {
         let mut arena = ScenePacketArena::new();
         add_run(&mut arena);
