@@ -59,7 +59,7 @@ equations:
   header_fields:
     formula: "PacketHeader carries sim_sha, scene_sha, seed, fps beside frame_index, pts_90k, state_hash"
     domain: "one PacketHeader"
-    codomain: "accepted, or refused naming the missing field"
+    codomain: "accepted, or refused naming the broken rule; a missing field is a compile error, not a runtime refusal"
     invariants:
       - "all four new fields are present and typed; none defaults silently"
       - "pts_90k = rational_to_pts_90k(frame_index * fps.den, fps.num), rounded half up"
@@ -194,7 +194,7 @@ falsification_tests:
     status: planned
     test: packet_header_refuses_unset_digests_and_a_pts_off_the_clock
     rule: "Row 3, header fields. A PacketHeader whose sim_sha or scene_sha is all zero, or whose pts_90k does not follow from frame_index and fps (at 60000/1001, frame 1 is 1502, 1501 is refused), must fail ScenePacketRef::validate. A missing field is a compile error, not a runtime refusal. seed and fps are typed and carried. Bound by the test named above."
-    prediction: "each packet carries all four fields; a header without one of them is refused naming the field"
+    prediction: "each header carries all four fields typed (a header missing one does not compile); a sim_sha or scene_sha that is all zero is refused naming that field, and a pts_90k off the frame clock is refused"
     if_fails: "a rendered clip cannot be traced to its simulation from the packet"
 
   - id: FALSIFY-SCENE-IR-V2-004
