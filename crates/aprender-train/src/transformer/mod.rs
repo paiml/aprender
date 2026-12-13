@@ -43,3 +43,4 @@ pub use norm::LayerNorm;
 pub use weights::{load_safetensors_weights, validate_weights, Architecture};
 #[cfg(feature = "gpu")]
 pub use wgpu_block::WgpuForwardPass;
+pub mod deltanet;
