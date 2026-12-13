@@ -5,6 +5,12 @@ use serde::{de::DeserializeOwned, Deserialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+mod validate;
+
+pub use validate::{
+    check_grading_contract_against_behaviour, contract_graph, validate_evidence_graph,
+};
+
 pub const GRADING_CONTRACT_SHAPE_YAML: &str = include_str!("../shapes/grading-contract.yaml");
 pub const EVIDENCE_GRAPH_SHAPE_YAML: &str = include_str!("../shapes/evidence-graph.yaml");
 pub const GRADE_NS: &str = "https://ont.paiml.dev/v1alpha1/grade/";

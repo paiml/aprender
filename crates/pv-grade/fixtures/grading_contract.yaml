@@ -1,0 +1,7 @@
+lab_id: lab-01
+tier: graded
+pass_mark: 0.8
+clauses:
+  - {id: g1, behaviour_clause_id: c1, points: 40, required: true, visibility: public, message: "build failed", hint: "run cargo check"}
+  - {id: g2, behaviour_clause_id: c2, points: 40, required: true, visibility: public, message: "unit tests failed", hint: "check test output"}
+  - {id: g3, behaviour_clause_id: c3, points: 20, required: false, visibility: private, message: "edge cases failed"}
