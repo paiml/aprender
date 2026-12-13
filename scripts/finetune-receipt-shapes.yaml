@@ -1,0 +1,26 @@
+# SHACL shapes for finetune receipts (FINETUNE_RECEIPT_SCHEMA + #8637 F2 fields).
+shapes:
+  - id: finetune-receipt
+    targetClass: https://ont.paiml.dev/v1alpha1/finetune#FinetuneReceipt
+    properties:
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#schema, minCount: 1, maxCount: 1, in: ["apr-finetune-receipt-v1"] }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#recipeName, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#recipeSha256, minCount: 1, maxCount: 1, pattern: "^[0-9a-f]{64}$" }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#method, minCount: 1, maxCount: 1, in: ["lora", "qlora", "distill"] }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#seed, minCount: 1, maxCount: 1, datatype: xsd:integer, minInclusive: 0 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#rank, minCount: 1, maxCount: 1, datatype: xsd:integer, minInclusive: 1 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#epochs, minCount: 1, maxCount: 1, datatype: xsd:integer, minInclusive: 1 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#learningRate, minCount: 1, maxCount: 1, datatype: xsd:double, minExclusive: 0.0 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#maxSeqLen, minCount: 1, maxCount: 1, datatype: xsd:integer, minInclusive: 1 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#quantizeNf4, minCount: 1, maxCount: 1, datatype: xsd:boolean }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#aprVersion, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#aprCommit, minCount: 1, maxCount: 1, pattern: "^[0-9a-f]+$" }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#lossMaskMode, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#scoredTokens, minCount: 1, maxCount: 1, datatype: xsd:integer, minInclusive: 1 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#paddedVocabSize, minCount: 1, maxCount: 1, datatype: xsd:integer, minInclusive: 1 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#targetSet, minCount: 1, datatype: xsd:string, minLength: 1 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#alpha, minCount: 1, maxCount: 1, datatype: xsd:double, minExclusive: 0.0 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#dropout, minCount: 1, maxCount: 1, datatype: xsd:double, minInclusive: 0.0, maxExclusive: 1.0 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#backend, minCount: 1, maxCount: 1, in: ["cuda", "cpu", "wgpu"] }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#initialEvalLoss, minCount: 1, maxCount: 1, datatype: xsd:double, minInclusive: 0.0 }
+      - { path: https://ont.paiml.dev/v1alpha1/finetune#finalEvalLoss, minCount: 1, maxCount: 1, datatype: xsd:double, minInclusive: 0.0 }
