@@ -25,6 +25,8 @@ fn test_completion_request_with_stop_sequences() {
         stop: Some(vec!["</s>".to_string(), "<|end|>".to_string()]),
         echo: false,
         logprobs: None,
+        user: None,
+        stream_options: None,
     };
 
     let json = serde_json::to_string(&req).expect("serialize");
@@ -53,6 +55,8 @@ fn test_completion_request_traits() {
         stop: Some(vec!["stop".to_string()]),
         echo: false,
         logprobs: None,
+        user: None,
+        stream_options: None,
     };
 
     let cloned = req.clone();

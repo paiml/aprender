@@ -3,7 +3,7 @@
 # Seven rows, plus EventTape and scene_ir_version. Master ticket aprender#8467, step 2b.
 #
 # STATUS: this is the target shape. Rows 1 and 2, forbid(unsafe_code) from row 7 and the EventTape type are on
-# main (#8626); the rest is not. Rows 003 and 005 are bound: each names its test in its `test:` field, and the
+# main (#8626); the rest is not. Rows 003, 005 and 006 are bound: each names its test in its `test:` field, and the
 # test-binding guard (scripts/check_contract_test_binding.sh) resolves it. The other falsifiers are planned: each
 # describes a red test and binds no test function yet, so the guard has nothing to resolve for them. When a test
 # lands, its falsifier gains a `test:` field. The "On main" notes were measured on origin/main ad7991590.
@@ -209,9 +209,9 @@ falsification_tests:
     if_fails: "the text-only test cannot see where text sits, so a text-only beat passes the animation check"
 
   - id: FALSIFY-SCENE-IR-V2-006
-    status: planned
-    rule: "Row 6, asset table. PLANNED RED TEST (not written): an Instance3d whose mesh_id or material_id has no digest in the asset table must fail resolution. On main: mesh_id and material_id are bare u32 indices with no digest table (packet.rs)."
-    prediction: "an unresolved id is refused; every resolved id maps to one .glb digest"
+    test: "cargo test -p aprender-scene-ir --lib -- asset_table_resolves_mesh_and_material_digests"
+    rule: "Row 6, asset table. An Instance3d whose mesh_id or material_id has no non-zero .glb SHA-256 digest in asset_table, or a table with duplicate (kind, id) entries or all-zero digests, must fail ScenePacketRef::validate and resolve_asset naming the offending id. Bound by the test named above. On main before row 6: mesh_id and material_id are bare u32 indices with no digest table (packet.rs)."
+    prediction: "an unresolved, duplicate or zero-digest id is refused naming the id; every resolved id maps to one .glb digest"
     if_fails: "a renderer loads a mesh it cannot identify, so one packet draws different meshes on two consumers"
 
   - id: FALSIFY-SCENE-IR-V2-007
@@ -235,7 +235,7 @@ falsification_tests:
 qa_gate:
   id: F-SCENE-IR-V2-001
   name: aprender-scene-ir-v2 Contract
-  description: "Packet contract between the aprender simulation core and renderers; falsifiers 003 and 005 bound, the rest planned"
+  description: "Packet contract between the aprender simulation core and renderers; falsifiers 003, 005 and 006 bound, the rest planned"
   checks:
     - validation
     - falsification

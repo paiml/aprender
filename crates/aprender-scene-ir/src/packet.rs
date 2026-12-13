@@ -35,6 +35,26 @@ pub enum PacketItem {
     HudItem,
 }
 
+/// Asset category in `ScenePacketRef::asset_table`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetKind {
+    /// 3D mesh `.glb` asset referenced by `Instance3d::mesh_id`.
+    Mesh,
+    /// PBR material `.glb` asset referenced by `Instance3d::material_id`.
+    Material,
+}
+
+/// Maps one mesh or material ID to its 32-byte `.glb` SHA-256 digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AssetDigestEntry {
+    /// Mesh or material asset class.
+    pub kind: AssetKind,
+    /// Asset identifier (`mesh_id` or `material_id`).
+    pub id: u32,
+    /// 32-byte `.glb` SHA-256 digest computed by the producer (must not be all zero).
+    pub glb_sha256: [u8; 32],
+}
+
 /// Errors from arena appends and from [`ScenePacketRef::validate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PacketError {
@@ -49,6 +69,17 @@ pub enum PacketError {
         /// The rule that failed (stable text, used by tests).
         rule: &'static str,
     },
+    /// Asset lookup or table entry `id` of `kind` at `index` breaks `rule`.
+    Asset {
+        /// Mesh or material asset class.
+        kind: AssetKind,
+        /// Unresolved or offending asset identifier (`mesh_id` or `material_id`).
+        id: u32,
+        /// Index within `asset_table` or `instances_3d`.
+        index: usize,
+        /// The rule that failed (stable text, used by tests).
+        rule: &'static str,
+    },
 }
 
 impl fmt::Display for PacketError {
@@ -56,6 +87,12 @@ impl fmt::Display for PacketError {
         match self {
             Self::IndexOverflow => f.write_str("packet index exceeds u32"),
             Self::Invalid { item, index, rule } => write!(f, "{item:?}[{index}]: {rule}"),
+            Self::Asset {
+                kind,
+                id,
+                index,
+                rule,
+            } => write!(f, "{kind:?}({id})[{index}]: {rule}"),
         }
     }
 }
@@ -362,6 +399,8 @@ pub struct HudItem {
 pub struct ScenePacketArena {
     /// Flat 3D PBR instances.
     pub instances_3d: Vec<Instance3d>,
+    /// Asset digest table mapping `mesh_id` and `material_id` to `.glb` SHA-256 digests.
+    pub asset_table: Vec<AssetDigestEntry>,
     /// Flat scene lights.
     pub lights: Vec<Light>,
     /// Flat 2D UI instances.
@@ -397,6 +436,7 @@ impl ScenePacketArena {
     ) -> Self {
         Self {
             instances_3d: Vec::with_capacity(instances_3d),
+            asset_table: Vec::with_capacity(instances_3d * 2 + 2),
             lights: Vec::with_capacity(lights),
             instances_2d: Vec::with_capacity(instances_2d),
             path_ops: Vec::with_capacity(path_ops),
@@ -411,6 +451,7 @@ impl ScenePacketArena {
     /// Clear all frame buffers while retaining allocated capacities.
     pub fn clear(&mut self) {
         self.instances_3d.clear();
+        self.asset_table.clear();
         self.lights.clear();
         self.instances_2d.clear();
         self.path_ops.clear();
@@ -419,6 +460,15 @@ impl ScenePacketArena {
         self.text_runs.clear();
         self.text_boxes.clear();
         self.hud_layer.clear();
+    }
+
+    /// Append an asset digest entry mapping `id` of `kind` to its `.glb` SHA-256 digest.
+    pub fn push_asset(&mut self, kind: AssetKind, id: u32, glb_sha256: [u8; 32]) {
+        self.asset_table.push(AssetDigestEntry {
+            kind,
+            id,
+            glb_sha256,
+        });
     }
 
     /// Append the glyph box of the next text run. Box `n` belongs to run `n`; the validator
@@ -525,6 +575,7 @@ impl ScenePacketArena {
             camera,
             lighting_rig,
             instances_3d: &self.instances_3d,
+            asset_table: &self.asset_table,
             lights: &self.lights,
             instances_2d: &self.instances_2d,
             path_ops: &self.path_ops,
@@ -548,6 +599,8 @@ pub struct ScenePacketRef<'a> {
     pub lighting_rig: LightingRigId,
     /// Stage A 3D PBR instances.
     pub instances_3d: &'a [Instance3d],
+    /// Asset table mapping `mesh_id` and `material_id` to `.glb` SHA-256 digests.
+    pub asset_table: &'a [AssetDigestEntry],
     /// Stage A scene lights.
     pub lights: &'a [Light],
     /// Stage C 2D UI instances.
@@ -573,6 +626,38 @@ impl<'a> ScenePacketRef<'a> {
         let end = start.checked_add(run.text_len as usize)?;
         let slice = self.text_bytes.get(start..end)?;
         core::str::from_utf8(slice).ok()
+    }
+
+    /// Resolve an asset `id` of `kind` through `asset_table` to its unique non-zero `.glb` SHA-256 digest.
+    pub fn resolve_asset(&self, kind: AssetKind, id: u32) -> Result<[u8; 32], PacketError> {
+        let mut found: Option<(usize, [u8; 32])> = None;
+        for (index, entry) in self.asset_table.iter().enumerate() {
+            if entry.kind == kind && entry.id == id {
+                if found.is_some() {
+                    return Err(asset_err(kind, id, index, "duplicate asset id"));
+                }
+                found = Some((index, entry.glb_sha256));
+            }
+        }
+        let rule = if kind == AssetKind::Mesh {
+            "unresolved mesh_id"
+        } else {
+            "unresolved material_id"
+        };
+        let (index, digest) = found.ok_or(asset_err(kind, id, 0, rule))?;
+        (digest != [0; 32])
+            .then_some(digest)
+            .ok_or_else(|| asset_err(kind, id, index, "glb_sha256 not set"))
+    }
+
+    /// Resolve `mesh_id` through `asset_table` to its `.glb` SHA-256 digest.
+    pub fn resolve_mesh(&self, mesh_id: u32) -> Result<[u8; 32], PacketError> {
+        self.resolve_asset(AssetKind::Mesh, mesh_id)
+    }
+
+    /// Resolve `material_id` through `asset_table` to its `.glb` SHA-256 digest.
+    pub fn resolve_material(&self, material_id: u32) -> Result<[u8; 32], PacketError> {
+        self.resolve_asset(AssetKind::Material, material_id)
     }
 
     /// Resolve a `PathBatch` back to its slice of `PathOp`s.
@@ -620,6 +705,7 @@ impl<'a> ScenePacketRef<'a> {
             camera_rule,
         )?;
         first_invalid(PacketItem::Instance3d, self.instances_3d, instance_3d_rule)?;
+        self.validate_assets()?;
         first_invalid(PacketItem::Light, self.lights, light_rule)?;
         first_invalid(PacketItem::Instance2d, self.instances_2d, |i| {
             instance_2d_rule(i, zones)
@@ -634,6 +720,24 @@ impl<'a> ScenePacketRef<'a> {
         first_invalid(PacketItem::HudItem, self.hud_layer, |h| {
             self.hud_rule(h, zones)
         })
+    }
+
+    /// Asset table rule: non-zero digests, unique `(kind, id)`, and every `Instance3d` resolves.
+    fn validate_assets(&self) -> Result<(), PacketError> {
+        for e in self.asset_table {
+            self.resolve_asset(e.kind, e.id)?;
+        }
+        for (index, inst) in self.instances_3d.iter().enumerate() {
+            for (kind, id) in [
+                (AssetKind::Mesh, inst.mesh_id),
+                (AssetKind::Material, inst.material_id),
+            ] {
+                if let Err(PacketError::Asset { rule, .. }) = self.resolve_asset(kind, id) {
+                    return Err(asset_err(kind, id, index, rule));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// TextManifest rule: one box per run, each finite with width and height above zero.
@@ -711,6 +815,21 @@ impl<'a> ScenePacketRef<'a> {
             }
         }
         None
+    }
+}
+
+#[inline]
+pub(crate) const fn asset_err(
+    kind: AssetKind,
+    id: u32,
+    index: usize,
+    rule: &'static str,
+) -> PacketError {
+    PacketError::Asset {
+        kind,
+        id,
+        index,
+        rule,
     }
 }
 
