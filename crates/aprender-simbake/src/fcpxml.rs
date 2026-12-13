@@ -193,12 +193,12 @@ impl Keys {
 /// Returns a [`Refusal`] for malformed XML, an unknown or missing key, a media
 /// reference outside the root placeholder (F-16), or any model rule (F-19, R14).
 pub fn read(xml: &str) -> Result<BaseProject, Refusal> {
-    read_with(xml, |_, _, p| Ok(p))
+    read_with(xml, |_, _, p| Ok(p.clone()))
 }
 
 pub(crate) fn read_with<T>(
     xml: &str,
-    extra: impl FnOnce(&roxmltree::Document<'_>, &mut Keys, BaseProject) -> Result<T, Refusal>,
+    extra: impl FnOnce(&roxmltree::Document<'_>, &mut Keys, &BaseProject) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
     let doc = roxmltree::Document::parse(xml).map_err(|e| Refusal {
         rule: "R12",
@@ -223,11 +223,11 @@ pub(crate) fn read_with<T>(
         markers,
         captions,
     };
-    project.validate()?;
-    let out = extra(&doc, &mut k, project)?;
+    let out = extra(&doc, &mut k, &project)?;
     if let Some(key) = k.0.keys().next() {
         return refuse("R7", format!("key outside the closed vocabulary: {key}"));
     }
+    project.validate()?;
     Ok(out)
 }
 
