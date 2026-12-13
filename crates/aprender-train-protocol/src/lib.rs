@@ -1,6 +1,8 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 use core::ops::{Deref, DerefMut};
 use serde::{Deserialize, Serialize};
+pub mod lifecycle;
+pub use lifecycle::{Interrupter, JobStateMachine, TransitionError, ALLOWED_TRANSITIONS};
 include!(concat!(env!("OUT_DIR"), "/recipe_contract.rs"));
 #[rustfmt::skip]
 #[cfg_attr(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm64ec", target_arch = "powerpc64"), repr(align(128)))]
