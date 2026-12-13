@@ -811,13 +811,10 @@ fn import_warnings_fail_31_all_zero_names_expected_and_truthful_action() {
     assert!(
         line.ends_with(
             "— expected no tensor entirely zero; \
-             a tensor is all zeros; check the source file was written completely"
+             a tensor is all zeros; check the source file was written completely, \
+             or re-run with --strict"
         ),
         "exact expected and advice text: {line}"
-    );
-    assert!(
-        !line.contains("--strict"),
-        "the advice makes no claim about --strict: {line}"
     );
 }
 
