@@ -246,7 +246,7 @@ fn test_falsify_f_edge_002_full_rank() {
     // Verify rank matches hidden_size
     assert_eq!(lora[0].rank(), full_rank, "LoRA rank should equal hidden_size");
 
-    let batches = make_training_batches(50, 8);
+    let batches = vec![LMBatch::single((1..=8).collect(), (2..=9).collect()); 50];
     let first_loss = trainer.train_batch(&batches[0]);
     assert!(first_loss.is_finite(), "Full-rank LoRA must produce finite loss");
 

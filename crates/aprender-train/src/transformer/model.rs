@@ -451,28 +451,31 @@ impl Transformer {
         let hidden_size = self.config.hidden_size;
 
         let mut hidden = self.embed_tokens.forward(token_ids);
+        let n = self.layers.len();
+        assert!(n == 0 || lora_layers.len().is_multiple_of(n), "LoRA/layer count mismatch");
+        let per = if n > 0 { lora_layers.len() / n } else { 0 };
 
         for (layer_idx, layer) in self.layers.iter().enumerate() {
             let norm1 = layer.input_norm.forward_batched(&hidden, seq_len, hidden_size);
 
             // KAIZEN-011: Apply LoRA to attention Q/V projections
-            let q_idx = layer_idx * 2;
-            let v_idx = layer_idx * 2 + 1;
-            let attn_out = if v_idx < lora_layers.len() {
-                let q_x = lora_layers[q_idx].apply_input_dropout(&norm1);
-                let v_x = lora_layers[v_idx].apply_input_dropout(&norm1);
-                layer.self_attn.forward_with_lora(
-                    &norm1,
-                    &q_x,
-                    &v_x,
-                    seq_len,
-                    lora_layers[q_idx].lora_a(),
-                    lora_layers[q_idx].lora_b(),
-                    lora_layers[v_idx].lora_a(),
-                    lora_layers[v_idx].lora_b(),
-                    lora_layers[q_idx].rank(),
-                    lora_layers[q_idx].scale(),
-                )
+            let attn_out = if per > 0 {
+                let s = &lora_layers[layer_idx * per..(layer_idx + 1) * per];
+                let mut ad = None;
+                #[cfg(not(target_arch = "wasm32"))]
+                if s.iter().any(|l| l.target().is_some()) {
+                    use crate::finetune::instruct_pipeline::LoraModule as M;
+                    assert!(s.iter().all(|l| l.target().is_some()), "mixed LoRA targets");
+                    let ms = [M::QProj, M::KProj, M::VProj, M::OProj];
+                    ad = Some(ms.map(|m| s.iter().find(|l| l.target() == Some(m))));
+                }
+                let ad = ad.unwrap_or_else(|| match s.len() {
+                    1 => [Some(&s[0]), None, None, None],
+                    2 => [Some(&s[0]), None, Some(&s[1]), None],
+                    4 => [Some(&s[0]), Some(&s[1]), Some(&s[2]), Some(&s[3])],
+                    k => panic!("unsupported untagged LoRA count {k}"),
+                });
+                layer.self_attn.forward_with_lora_adapters(&norm1, seq_len, ad)
             } else {
                 layer.self_attn.forward(&norm1, seq_len)
             };
@@ -3036,6 +3039,33 @@ mod tests {
                 "Extra bias tensors should not cause failure: {}",
                 result.as_ref().err().map_or(String::new(), std::string::ToString::to_string)
             );
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        #[test]
+        fn forward_hidden_with_lora_dispatch() {
+            use crate::finetune::instruct_pipeline::LoraModule as M;
+            use std::panic::{catch_unwind, AssertUnwindSafe};
+            let c = TransformerConfig { num_hidden_layers: 1, ..TransformerConfig::tiny() };
+            let (mut t, t2) = (Transformer::new(&c), Transformer::new(&TransformerConfig::tiny()));
+            let (h, kv, a) = (c.hidden_size, c.num_kv_heads * c.head_dim(), &t.layers[0].self_attn);
+            let u4 = [(&a.w_q, h), (&a.w_k, kv), (&a.w_v, kv), (&a.w_o, h)].map(|(w, o)| {
+                let mut l = crate::lora::LoRALayer::new(w.clone(), o, h, 2, 2.0);
+                l.lora_b_mut().data_mut().fill(0.5);
+                l
+            });
+            let m = [M::QProj, M::KProj, M::VProj, M::OProj];
+            let t4: Vec<_> = m.into_iter().zip(u4.clone()).map(|(m, l)| l.with_target(m)).collect();
+            let fwd = |r: &Transformer, l: &[_]| r.forward_hidden_with_lora(&[1, 2], l);
+            let (base, u2) = (fwd(&t, &[]).data().to_vec(), [u4[0].clone(), u4[2].clone()]);
+            for sl in [&t4[0..1], &t4[1..2], &t4[2..3], &t4[3..4], &u4[..1], &u2, &u4] {
+                assert_ne!(fwd(&t, sl).data().to_vec(), base);
+            }
+            for (r, l) in [(&t, &u4[..3]), (&t2, &u4[..1])] {
+                assert!(catch_unwind(AssertUnwindSafe(|| fwd(r, l))).is_err());
+            }
+            t.layers.clear();
+            let _ = fwd(&t, &u4);
         }
     }
 }
