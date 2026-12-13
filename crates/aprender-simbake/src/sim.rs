@@ -102,7 +102,7 @@ pub fn write(p: &SimProject) -> Result<String, Refusal> {
 /// Parses and validates an exact-tier S1 FCPXML v1.13 document.
 pub fn parse_sim_fcpxml(xml: &str) -> Result<SimProject, Refusal> {
     let p = read_with(xml, |doc, k, b| {
-        check_dtd(doc, &b)?;
+        check_dtd(doc, b)?;
         let lanes: u32 = k.num(&format!("{S}.lanes"))?;
         req!(lanes == 0, "D52", "lanes");
         let ovf = k.take(&format!("{S}.lane_overflow"))?;
