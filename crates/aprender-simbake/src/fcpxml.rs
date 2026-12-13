@@ -573,47 +573,43 @@ fn recipe_key_is_sha(key: &str) -> Option<bool> {
 }
 
 type R<T> = Result<T, Refusal>;
-fn err(r: &'static str, d: &str) -> Refusal {
-    Refusal {
-        rule: r,
-        detail: d.into(),
-    }
+fn err(rule: &'static str, d: &str) -> Refusal {
+    refuse::<()>(rule, d).expect_err("err")
 }
-fn f17<T>(r: std::io::Result<T>) -> Result<T, Refusal> {
+fn req(ok: bool, rule: &'static str, d: &str) -> R<()> {
+    ok.then_some(()).ok_or_else(|| err(rule, d))
+}
+fn f17<T>(r: std::io::Result<T>) -> R<T> {
     r.map_err(|e| err("F-17", &e.to_string()))
 }
 fn encode_uri(s: &str) -> String {
     let s = s.replace('%', "%25").replace('#', "%23");
     s.replace('?', "%3F").replace(' ', "%20")
 }
-fn validate_roots(roots: &BTreeMap<String, PathBuf>) -> Result<(), Refusal> {
+fn validate_roots(roots: &BTreeMap<String, PathBuf>) -> R<()> {
     for (id, d) in roots {
         crate::model::check_root_id(id)?;
-        if !d.is_absolute() {
-            return refuse("F-16", "root not absolute");
-        }
+        req(d.is_absolute(), "F-16", "root not absolute")?;
     }
     Ok(())
 }
 
 /// Resolves `file:///__ROOT__/<root_id>/<rel_path>` via `roots` after verifying SHA-256 (F-17).
 pub fn materialize(xml: &str, roots: &BTreeMap<String, PathBuf>) -> Result<String, Refusal> {
+    use std::io::Read;
     validate_roots(roots)?;
     let mut uris = HashMap::new();
     for a in &read(xml)?.assets {
         let r = roots.get(&a.root_id).ok_or_else(|| err("F-17", "root"))?;
         let p = r.join(&a.rel_path);
-        let cp = f17(p.canonicalize())?;
-        if !cp.starts_with(&f17(r.canonicalize())?) {
-            return refuse("F-16", "symlink escapes root");
-        }
-        let m = f17(cp.metadata())?;
-        if !m.is_file()
-            || m.len() != a.bytes
-            || crate::blob::sha256_hex(&f17(std::fs::read(&cp))?) != a.sha256
-        {
-            return refuse("F-17", "asset mismatch");
-        }
+        let (cp, cr) = (f17(p.canonicalize())?, f17(r.canonicalize())?);
+        req(cp.starts_with(&cr), "F-16", "symlink escape")?;
+        let (f, mut buf) = (f17(std::fs::File::open(&cp))?, Vec::new());
+        let m = f17(f.metadata())?;
+        req(m.is_file() && m.len() == a.bytes, "F-17", "size mismatch")?;
+        f17(f.take(a.bytes.saturating_add(1)).read_to_end(&mut buf))?;
+        let ok = buf.len() as u64 == a.bytes && crate::blob::sha256_hex(&buf) == a.sha256;
+        req(ok, "F-17", "asset mismatch")?;
         let abs = p.to_str().ok_or_else(|| err("R12", "non-UTF-8"))?;
         uris.insert(media_src(a), format!("file://{}", encode_uri(abs)));
     }
@@ -628,9 +624,15 @@ fn map_media_srcs(xml: &str, mut f: impl FnMut(&str) -> R<String>) -> R<String> 
     let doc = roxmltree::Document::parse(xml).map_err(|e| err("R12", &e.to_string()))?;
     let mut edits = Vec::new();
     for rep in doc.descendants().filter(|n| n.has_tag_name("media-rep")) {
-        let src = rep.attribute_node("src");
-        let src = src.ok_or_else(|| err("F-16", "no src"))?;
-        edits.push((src.range_value(), esc(&f(src.value())?)));
+        let src = rep
+            .attribute_node("src")
+            .ok_or_else(|| err("F-16", "no src"))?;
+        let (a, r, b) = (src.range(), src.range_value(), xml.as_bytes());
+        let ok = r.start > a.start && r.end < a.end && xml.get(r.clone()).is_some();
+        let q = ok.then(|| b[r.start - 1]);
+        let ok = matches!(q, Some(b'"' | b'\'')) && b.get(r.end) == q.as_ref();
+        req(ok, "R12", "bad src span")?;
+        edits.push((r, esc(&f(src.value())?)));
     }
     let mut out = xml.to_string();
     for (r, v) in edits.into_iter().rev() {
@@ -641,10 +643,12 @@ fn map_media_srcs(xml: &str, mut f: impl FnMut(&str) -> R<String>) -> R<String> 
 fn decode_uri(s: &str) -> Result<String, Refusal> {
     let mut parts = s.split('%');
     let mut out = parts.next().unwrap_or_default().as_bytes().to_vec();
-    for part in parts {
-        let h = part.get(..2).ok_or_else(|| err("F-16", "bad %"))?;
-        out.push(u8::from_str_radix(h, 16).map_err(|_| err("F-16", "bad %"))?);
-        out.extend_from_slice(&part.as_bytes()[2..]);
+    for p in parts {
+        let h = p
+            .get(..2)
+            .filter(|x| x.bytes().all(|b| b.is_ascii_hexdigit()));
+        out.push(u8::from_str_radix(h.ok_or_else(|| err("F-16", "bad %"))?, 16).expect("hex"));
+        out.extend_from_slice(&p.as_bytes()[2..]);
     }
     String::from_utf8(out).map_err(|_| err("F-16", "non-UTF-8 URI"))
 }
@@ -654,24 +658,21 @@ fn dematerialize_src(src: &str, roots: &BTreeMap<String, PathBuf>) -> Result<Str
         let rel = decode_uri(enc)?;
         crate::model::check_root_id(id)?;
         crate::model::check_rel_path(&rel)?;
-        if !roots.contains_key(id) || enc != encode_uri(&rel) {
-            return refuse("F-16", "unmapped root or bad URI");
-        }
+        let ok = roots.contains_key(id) && enc == encode_uri(&rel);
+        req(ok, "F-16", "bad root URI")?;
         return Ok(src.into());
     }
     let pfx: &[u8] = src.as_bytes().get(..8).unwrap_or(&[]);
-    if !pfx.eq_ignore_ascii_case(b"file:///") {
-        return refuse("F-16", "bad media URI");
-    }
+    let bad = |c: &u8| matches!(c, b'?' | b'#') || c.is_ascii_whitespace();
+    let ok = pfx.eq_ignore_ascii_case(b"file:///") && !src.as_bytes()[7..].iter().any(bad);
+    req(ok, "F-16", "bad media URI")?;
     let decoded = decode_uri(&src[7..])?;
     let mut hit = None;
     for (id, dir) in roots {
         if let Ok(rel) = Path::new(&decoded).strip_prefix(dir) {
             let s = rel.to_str().ok_or_else(|| err("F-16", "non-UTF-8"))?;
             crate::model::check_rel_path(s)?;
-            if hit.is_some() {
-                return refuse("F-16", "ambiguous root");
-            }
+            req(hit.is_none(), "F-16", "ambiguous root")?;
             hit = Some(format!("{ROOT_PREFIX}{id}/{}", encode_uri(s)));
         }
     }
@@ -696,9 +697,7 @@ fn verify_dematerialized(xml: String) -> Result<String, Refusal> {
         let at = n
             .attributes()
             .any(|a| !(rep && a.name() == "src" && a.namespace().is_none()) && abs(a.value()));
-        if abs(&t) || abs(u) || ns || at {
-            return refuse("F-16", "absolute path");
-        }
+        req(!(abs(&t) || abs(u) || ns || at), "F-16", "absolute path")?;
     }
     Ok(xml)
 }

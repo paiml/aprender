@@ -4,7 +4,7 @@
 //! * [`fcpxml`]: the FCPXML carrier writer and the reader that refuses what the model refuses.
 //! * [`blob`]: the §8.3 blob generator for public fixtures.
 //!
-//! Not in this slice: `apr project` CLI verbs, the sim extension and OPSD1 (§8.4),
+//! Not in this slice: `apr project digest`, the sim extension and OPSD1 (§8.4),
 //! and the wasm-safe reader split (S7).
 
 pub mod blob;
@@ -23,7 +23,7 @@ mod fixture_tests {
     use crate::model::{
         Asset, BaseProject, Captions, Clip, Lane, LaneKind, Marker, ProjectKind, Rational,
     };
-    use crate::{dematerialize, materialize};
+    use crate::{dematerialize as dm, materialize as mt};
 
     const BLOBS: &str = include_str!("../tests/fixtures/media-blob/blobs.txt");
     const FIXTURE: &str = include_str!("../tests/fixtures/media-blob/project.fcpxml");
@@ -899,54 +899,53 @@ mod fixture_tests {
         type R = std::collections::BTreeMap<String, std::path::PathBuf>;
         let dir = std::env::temp_dir().join(format!("simbake-s1c-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("media")).expect("d");
-        std::fs::create_dir_all(dir.join("captions")).expect("d");
         for (line, a) in BLOBS.lines().zip(assets()) {
-            let (l, n) = line.split_once(' ').expect("blob");
-            std::fs::write(dir.join(&a.rel_path), blob(l, n.parse().expect("n"))).expect("w");
+            let p = dir.join(&a.rel_path);
+            std::fs::create_dir_all(p.parent().expect("p")).expect("d");
+            let (l, _) = line.split_once(' ').expect("blob");
+            std::fs::write(p, blob(l, a.bytes as usize)).expect("w");
         }
         let roots = R::from([("r0".into(), dir.clone())]);
-        let mat = materialize(FIXTURE, &roots).expect("mat");
-        assert!(!mat.contains("file:///__ROOT__/"));
-        assert_eq!(dematerialize(&mat, &roots).expect("demat"), FIXTURE);
-        let b = format!("file://{}/media/video-b.mov", dir.display());
-        let ed = format!("<fcpxml><media-rep src='{b}'/></fcpxml>");
-        let r0 = ed.replace(&b, "file:///__ROOT__/r0/media/video-b.mov");
-        assert_eq!(dematerialize(&ed, &roots).expect("ed"), r0);
+        let mat = mt(FIXTURE, &roots).expect("mat");
+        assert!(!mat.contains("file:///__ROOT__/") && dm(&mat, &roots).expect("dm") == FIXTURE);
+        let m = format!("file://{}/media/", dir.display());
+        let ed = format!("<fcpxml><media-rep src='{m}video-b.mov'/></fcpxml>");
+        let r0 = "<fcpxml><media-rep src='file:///__ROOT__/r0/media/video-b.mov'/></fcpxml>";
+        assert_eq!(dm(&ed, &roots).expect("ed"), r0);
         std::fs::write(dir.join("media/it's #2 50%.mov"), blob("video-a", 4096)).expect("w");
         let sq = FIXTURE.replace("\"media/video-a.mov\"", "\"media/it&apos;s #2 50%.mov\"");
         let sq = sq.replace("video-a.mov", "it&apos;s%20%232%2050%25.mov");
         let sq = sq.replace('"', "'");
-        let mat2 = materialize(&sq, &roots).expect("mat2");
-        assert!(mat2.contains("it&apos;s%20%232%2050%25.mov"));
-        assert_eq!(dematerialize(&mat2, &roots).expect("demat2"), sq);
-        let f16 = |x: &str, m: &R| assert_eq!(dematerialize(x, m).expect_err("F-16").rule, "F-16");
-        let f17 = |m: &R| assert_eq!(materialize(FIXTURE, m).expect_err("F-17").rule, "F-17");
-        f16(&ed.replace(&b, "file:///etc/passwd"), &roots);
-        f16(&ed.replace(&b, "ééé"), &roots);
-        f16(&r0.replace("r0", "r9"), &roots);
-        f16(&r0.replace(".mov", ".mov?q=1"), &roots);
-        f16(&r0.replace("-b", " b"), &roots);
-        let f = |s: &str| f16(&ed.replace("<fcpxml>", s), &roots);
-        f("<fcpxml><note>/<!--c-->etc/passwd</note>");
-        f("<fcpxml><b xmlns:x='/etc/1998/namespace'/>");
-        f16(&ed.replace("video-b.mov", "..%2f..%2fetc/passwd"), &roots);
+        let m2 = mt(&sq, &roots).expect("m2");
+        assert!(m2.contains("it&apos;s%20%232%2050%25.mov") && dm(&m2, &roots).expect("d2") == sq);
+        let f16 = |x: &str| assert_eq!(dm(x, &roots).expect_err(x).rule, "F-16");
+        let bad = "file:///etc/passwd|ééé|file:///__ROOT__/r9/media/video-b.mov|\
+        file:///__ROOT__/r0/media/video-b.mov?q=1|file:///__ROOT__/r0/media/video b.mov|\
+        @..%2f..%2fetc/passwd|@video-b.mov?q=/etc/passwd|@video%+5.mov";
+        for u in bad.split('|') {
+            let x = format!("<fcpxml><media-rep src='{}'/></fcpxml>", u.replace('@', &m));
+            f16(&x);
+        }
+        f16(&ed.replace("<fcpxml>", "<fcpxml><note>/<!--c-->etc/passwd</note>"));
+        f16(&ed.replace("<fcpxml>", "<fcpxml><b xmlns:x='/etc/1998/namespace'/>"));
+        let sat = ed.replace("src=", &format!("src={}=", " ".repeat(260)));
+        assert_eq!(dm(&sat, &roots).expect_err("R12").rule, "R12");
         let rel = R::from([("r0".into(), "rel".into())]);
-        let bad = R::from([("r/0".into(), dir.clone())]);
-        f16(&ed, &rel);
-        assert_eq!(materialize(FIXTURE, &bad).expect_err("r").rule, "F-16");
+        let bad_id = R::from([("r/0".into(), dir.clone())]);
+        assert_eq!(dm(&ed, &rel).expect_err("r").rule, "F-16");
+        assert_eq!(mt(FIXTURE, &bad_id).expect_err("r").rule, "F-16");
         let v = dir.join("media/video-a.mov");
-        let mut flipped = blob("video-a", 4096);
-        flipped[0] ^= 1;
-        for d in [blob("video-a", 10), flipped] {
+        let mut fl = blob("video-a", 4096);
+        fl[0] ^= 1;
+        for d in [blob("video-a", 10), fl] {
             std::fs::write(&v, d).expect("w");
-            f17(&roots);
+            assert_eq!(mt(FIXTURE, &roots).expect_err("F-17").rule, "F-17");
         }
         std::fs::remove_file(&v).expect("rm");
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("/etc/passwd", &v).expect("sym");
-            assert_eq!(materialize(FIXTURE, &roots).expect_err("sym").rule, "F-16");
+            assert_eq!(mt(FIXTURE, &roots).expect_err("sym").rule, "F-16");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
