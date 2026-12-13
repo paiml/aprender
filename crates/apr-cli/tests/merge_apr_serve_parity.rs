@@ -1,13 +1,12 @@
 //! Issue #8635 D4: merged `.apr` writer + `aprender-serve` logit parity.
 #![cfg(all(feature = "inference", feature = "training"))]
 
-use std::{collections::BTreeMap, fs, path::Path, process::Command};
-
 use aprender::format::v2::{AprV2Metadata, AprV2Writer};
 use entrenar::{lora::LoRALayer, Tensor};
 use realizar::apr_transformer::AprTransformer;
 use safetensors::tensor::{Dtype, TensorView};
 use serde_json::json;
+use std::{collections::BTreeMap, fs, path::Path, process::Command};
 use tempfile::tempdir;
 
 const H: usize = 16;
@@ -66,13 +65,12 @@ fn write_peft(dir: &Path) -> Vec<Vec<f32>> {
         ("v_proj.lora_A", [4, H], 53),
         ("v_proj.lora_B", [8, 4], 59),
     ];
-    let (mut mats, mut raw) = (Vec::new(), Vec::new());
+    let (mut mats, mut raw, mut views) = (Vec::new(), Vec::new(), Vec::new());
     for &(_, s, sd) in &sp {
         let m = gen(s[0] * s[1], sd, 0.7, 0.0);
         raw.push(m.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
         mats.push(m);
     }
-    let mut views = Vec::new();
     for (i, &(k, s, _)) in sp.iter().enumerate() {
         let tv = TensorView::new(Dtype::F32, s.into(), &raw[i]).expect("tv");
         views.push((format!("{p}.{k}.weight"), tv));
@@ -131,10 +129,9 @@ fn ref_logits(m: &M, ad: &[Vec<f32>], toks: &[u32], live: bool) -> Vec<f32> {
     let p = |s: &str| m[&format!("model.layers.0.{s}.weight")].as_slice();
     let q_l = lora(p("self_attn.q_proj"), H, &ad[0], &ad[1], live);
     let v_l = lora(p("self_attn.v_proj"), 8, &ad[2], &ad[3], live);
-    let emb = &m["model.embed_tokens.weight"];
     let (mut hid, mut qkv) = (Vec::new(), Vec::new());
     for (pos, &t) in toks.iter().enumerate() {
-        let h = emb[t as usize * H..][..H].to_vec();
+        let h = m["model.embed_tokens.weight"][t as usize * H..][..H].to_vec();
         let n = rms(&h, p("input_layernorm"));
         let (mut q, mut k) = (lfwd(&q_l, &n), mv(&n, p("self_attn.k_proj"), 8, H));
         rope_qk(&mut q, &mut k, pos);
@@ -176,8 +173,7 @@ fn d4_merged_apr_served_by_aprender_serve_matches_unmerged_lora_logits() {
     let dp = dir.path();
     let (bp, ap, mp) = (dp.join("b.apr"), dp.join("best"), dp.join("m.apr"));
     fs::create_dir_all(&ap).expect("mkdir best");
-    let map = setup_base(&bp);
-    let ad = write_peft(&ap);
+    let (map, ad) = (setup_base(&bp), write_peft(&ap));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_apr"));
     cmd.arg("finetune").arg(&bp).arg("--merge");
     cmd.arg("--adapter").arg(&ap).arg("-o").arg(&mp);
@@ -187,8 +183,7 @@ fn d4_merged_apr_served_by_aprender_serve_matches_unmerged_lora_logits() {
     for toks in [&[1_u32, 3, 7][..], &[2, 5, 9, 11][..], &[0, 4, 8][..]] {
         let (bl, ml) = (btx.forward(toks).expect("b"), mtx.forward(toks).expect("m"));
         let ul = ref_logits(&map, &ad, toks, true);
-        let zl = ref_logits(&map, &ad, toks, false);
-        assert!(max_d(&ml, &bl) > 1e-2 && max_d(&ml, &zl) > 1e-2);
+        assert!(max_d(&ml, &bl) > 1e-2 && max_d(&ml, &ref_logits(&map, &ad, toks, false)) > 1e-2);
         assert_eq!(top1(&ml), top1(&ul), "top-1 mismatch");
         assert!(max_d(&ml, &ul) <= 1e-5, "diverged: {}", max_d(&ml, &ul));
     }
