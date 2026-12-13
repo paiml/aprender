@@ -11,8 +11,8 @@
 //! - F-LOOP-008: Val split disjoint
 //! - F-LOOP-010: Early stopping respects patience
 
-use super::instruct_corpus::{format_chat_prompt, InstructSample};
-use super::instruct_pipeline::InstructPipeline;
+use super::instruct_corpus::{format_chat_prompt, InstructSample, CHAT_TEMPLATE_NAME};
+use super::instruct_pipeline::{InstructPipeline, LossWindow};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
@@ -289,6 +289,12 @@ impl InstructTrainer {
             let mut epoch_loss = 0.0f32;
             let mut epoch_tokens = 0usize;
             let n_steps = train_prepared.len();
+            if epoch == 0 {
+                let scope = training_scope_line(CHAT_TEMPLATE_NAME, &train_prepared, |p, r| {
+                    self.pipeline.scope_window(p, r)
+                });
+                eprintln!("{scope}");
+            }
 
             // Per-step progress so a slow CPU epoch does not look like a frozen
             // hang. Low-noise: emit on every 10th step, on the final step, and
@@ -568,6 +574,27 @@ impl InstructTrainer {
     }
 }
 
+/// Startup line stating what the run trains on (#8633 B3): the chat template, the
+/// loss mask, and scored response tokens over the tokens the forward pass sees.
+///
+/// `window` is `InstructPipeline::scope_window` for the backend this run uses, so each
+/// count is the window that backend scores. A sample the backend never forwards (a
+/// skipped sample, or on CUDA and wgpu a sample scoring no response position) has an
+/// empty window and adds nothing to either count.
+fn training_scope_line(
+    template: &str,
+    samples: &[PreparedSample],
+    window: impl Fn(usize, usize) -> LossWindow,
+) -> String {
+    let (scored, total) = samples.iter().fold((0usize, 0usize), |(scored, total), s| {
+        let w = window(s.prompt_ids.len(), s.response_ids.len());
+        (scored + w.scored(), total + w.seq_len)
+    });
+    format!(
+        "[training] chat template: {template}; loss mask: response-only; scored {scored} of {total} tokens"
+    )
+}
+
 /// Samples per second, 0 when no time elapsed.
 fn samples_per_second(samples: usize, elapsed_ms: u64) -> f32 {
     if elapsed_ms > 0 {
@@ -617,6 +644,69 @@ mod tests {
     fn samples_per_second_guards_zero_time() {
         assert_eq!(samples_per_second(10, 0), 0.0);
         assert_eq!(samples_per_second(10, 2000), 5.0);
+    }
+
+    /// CPU-backend pipeline (no GPU blocks in tests) with the given `max_seq_len`.
+    fn scope_pipeline(max_seq_len: usize) -> InstructPipeline {
+        InstructPipeline::new(
+            &TransformerConfig::tiny(),
+            InstructConfig { lora_rank: 4, max_seq_len, ..InstructConfig::default() },
+        )
+        .expect("pipeline")
+    }
+
+    #[test]
+    fn training_scope_line_counts_scored_response_tokens_over_all_tokens() {
+        let samples = vec![
+            PreparedSample { prompt_ids: vec![1; 10], response_ids: vec![2; 10] },
+            PreparedSample { prompt_ids: vec![1; 5], response_ids: vec![2; 3] },
+        ];
+        let pipe = scope_pipeline(512);
+        assert_eq!(
+            training_scope_line("chatml", &samples, |p, r| pipe.scope_window(p, r)),
+            "[training] chat template: chatml; loss mask: response-only; scored 13 of 28 tokens"
+        );
+    }
+
+    #[test]
+    fn training_scope_line_skipped_samples_add_no_tokens() {
+        // An empty response and a one-token sample are never trained (train_step_unchecked
+        // returns first), so neither may raise the total. The answer stays 13 of 28.
+        let samples = vec![
+            PreparedSample { prompt_ids: vec![1; 10], response_ids: vec![2; 10] },
+            PreparedSample { prompt_ids: vec![1; 5], response_ids: vec![2; 3] },
+            PreparedSample { prompt_ids: vec![1; 5], response_ids: vec![] },
+            PreparedSample { prompt_ids: vec![], response_ids: vec![2] },
+        ];
+        let pipe = scope_pipeline(512);
+        assert_eq!(
+            training_scope_line("chatml", &samples, |p, r| pipe.scope_window(p, r)),
+            "[training] chat template: chatml; loss mask: response-only; scored 13 of 28 tokens"
+        );
+    }
+
+    #[test]
+    fn training_scope_line_prompt_over_limit_scores_nothing() {
+        // Prompt 70 > limit 64: truncation leaves 64 prompt tokens and no response
+        // position, so train_step scores 0 (loss_start 63, loss_end 63).
+        let samples = vec![PreparedSample { prompt_ids: vec![1; 70], response_ids: vec![2; 10] }];
+        let pipe = scope_pipeline(64);
+        assert_eq!(
+            training_scope_line("chatml", &samples, |p, r| pipe.scope_window(p, r)),
+            "[training] chat template: chatml; loss mask: response-only; scored 0 of 64 tokens"
+        );
+    }
+
+    #[test]
+    fn training_scope_line_response_cut_by_limit_counts_surviving_positions() {
+        // Prompt 50 + response 30 = 80 > limit 64: the window keeps 64 tokens, and the
+        // loss predicts tokens 50..=63 from positions 49..=62, so 14 are scored.
+        let samples = vec![PreparedSample { prompt_ids: vec![1; 50], response_ids: vec![2; 30] }];
+        let pipe = scope_pipeline(64);
+        assert_eq!(
+            training_scope_line("chatml", &samples, |p, r| pipe.scope_window(p, r)),
+            "[training] chat template: chatml; loss mask: response-only; scored 14 of 64 tokens"
+        );
     }
 
     #[test]
