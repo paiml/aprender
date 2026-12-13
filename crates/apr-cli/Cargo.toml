@@ -148,7 +148,6 @@ batuta-common = { workspace = true, features = ["cli-roles"] }
 
 # BIO-CLI-001: `apr bio` delegates to the pure-Rust `aprender_bio::cli_ops` handlers.
 aprender-bio = { workspace = true }
-# `apr project digest` reads org.paiml.project FCPXML via aprender_simbake.
 aprender-simbake = { workspace = true }
 
 # Sovereign coding assistant (apr code → batuta agent engine) — PMAT-182.

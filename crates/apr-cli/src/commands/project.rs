@@ -9,8 +9,7 @@ use crate::ProjectCommands;
 pub(crate) fn run(command: &ProjectCommands, json: bool) -> Result<()> {
     match command {
         ProjectCommands::Digest { path } => {
-            let line = digest_output(path.as_path(), json)?;
-            println!("{line}");
+            println!("{}", digest_output(path.as_path(), json)?);
             Ok(())
         }
     }

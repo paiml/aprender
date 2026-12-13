@@ -1961,6 +1961,7 @@ fn apr_bio_validate_failures_exit_three_four_and_twelve() {
 fn apr_project_digest_matches_media_blob_fixture() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../aprender-simbake/tests/fixtures/media-blob/project.fcpxml");
+    let want = "b6aeefdf70e41f22b386e894744b79f073692c10b7dfbf25e09aafd7cc8852b8";
     let out = apr_binary()
         .args(["project", "digest"])
         .arg(&fixture)
@@ -1971,10 +1972,7 @@ fn apr_project_digest_matches_media_blob_fixture() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "b6aeefdf70e41f22b386e894744b79f073692c10b7dfbf25e09aafd7cc8852b8"
-    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), want);
 
     let json_out = apr_binary()
         .args(["--json", "project", "digest"])
@@ -1988,12 +1986,7 @@ fn apr_project_digest_matches_media_blob_fixture() {
     );
     let value: serde_json::Value =
         serde_json::from_slice(&json_out.stdout).expect("stdout is JSON");
-    assert_eq!(
-        value,
-        serde_json::json!({
-            "digest": "b6aeefdf70e41f22b386e894744b79f073692c10b7dfbf25e09aafd7cc8852b8"
-        })
-    );
+    assert_eq!(value, serde_json::json!({ "digest": want }));
 }
 
 #[test]
