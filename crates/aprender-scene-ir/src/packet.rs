@@ -204,14 +204,43 @@ fn header_rule(h: &PacketHeader) -> Option<&'static str> {
     }
 }
 
+/// Maximum allowed magnitude (`2^16`) of any camera-relative `f32` coordinate in a packet.
+pub const MAX_CAMERA_RELATIVE_COORD: f32 = 65_536.0;
+
+/// Subtract `camera_eye` from `world` in `f64` before casting to camera-relative `f32`.
+#[must_use]
+pub fn camera_relative_point(world: [f64; 3], camera_eye: [f64; 3]) -> [f32; 3] {
+    [
+        (world[0] - camera_eye[0]) as f32,
+        (world[1] - camera_eye[1]) as f32,
+        (world[2] - camera_eye[2]) as f32,
+    ]
+}
+
+/// Convert a column-major 4x4 world transform to camera-relative `f32`, subtracting
+/// `camera_eye` from translation indices `12..=14` in `f64` before casting to `f32`.
+#[must_use]
+pub fn camera_relative_transform(world: [f64; 16], camera_eye: [f64; 3]) -> [f32; 16] {
+    let mut out = [0.0_f32; 16];
+    for i in 0..16 {
+        out[i] = match i {
+            12 => (world[12] - camera_eye[0]) as f32,
+            13 => (world[13] - camera_eye[1]) as f32,
+            14 => (world[14] - camera_eye[2]) as f32,
+            _ => world[i] as f32,
+        };
+    }
+    out
+}
+
 /// Perspective or orthographic camera rig for Stage A 3D rendering.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraRig {
-    /// Camera world-space eye position.
+    /// Camera-relative eye position (typically `[0.0, 0.0, 0.0]`, magnitude `<= 65536.0`).
     pub eye: [f32; 3],
-    /// Camera look-at target position.
+    /// Camera-relative look-at target position (magnitude `<= 65536.0`).
     pub target: [f32; 3],
-    /// Camera up vector.
+    /// Camera up vector (magnitude `<= 65536.0`).
     pub up: [f32; 3],
     /// Vertical field of view in radians; must be in `(0, pi)`.
     pub fov_y_rad: f32,
@@ -221,6 +250,19 @@ pub struct CameraRig {
     pub far: f32,
     /// Zoom factor; must be finite and `> 0.0`.
     pub zoom: f32,
+}
+
+impl CameraRig {
+    /// Construct a camera-relative `CameraRig` from world-space `f64` `eye` and `target`.
+    /// Subtracting `eye` in `f64` before casting to `f32` sets `eye` to `[0.0, 0.0, 0.0]`.
+    #[must_use]
+    pub fn from_world(eye_world: [f64; 3], target_world: [f64; 3], base: Self) -> Self {
+        Self {
+            eye: camera_relative_point(eye_world, eye_world),
+            target: camera_relative_point(target_world, eye_world),
+            ..base
+        }
+    }
 }
 
 impl Default for CameraRig {
@@ -267,6 +309,16 @@ pub struct Instance3d {
     pub roughness: f32,
 }
 
+impl Instance3d {
+    /// Set `transform` from a world-space `f64` matrix by subtracting `camera_eye` in `f64`
+    /// before casting to camera-relative `f32`.
+    #[must_use]
+    pub fn from_world_transform(mut self, world: [f64; 16], camera_eye: [f64; 3]) -> Self {
+        self.transform = camera_relative_transform(world, camera_eye);
+        self
+    }
+}
+
 /// Analytical light source kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LightKind {
@@ -292,6 +344,16 @@ pub struct Light {
     pub color: RgbaLinear,
     /// Radiant intensity multiplier; must be finite and `>= 0.0`.
     pub intensity: f32,
+}
+
+impl Light {
+    /// Set `position` from a world-space `f64` coordinate by subtracting `camera_eye` in `f64`
+    /// before casting to camera-relative `f32`.
+    #[must_use]
+    pub fn from_world_position(mut self, world: [f64; 3], camera_eye: [f64; 3]) -> Self {
+        self.position = camera_relative_point(world, camera_eye);
+        self
+    }
 }
 
 /// 2D primitive shape kind (Stage C post-tone-map UI).
@@ -929,9 +991,28 @@ fn path_op_is_finite(op: &PathOp) -> bool {
     }
 }
 
+#[inline]
+fn coords_within_bound(coords: &[f32]) -> bool {
+    coords
+        .iter()
+        .all(|v| (-MAX_CAMERA_RELATIVE_COORD..=MAX_CAMERA_RELATIVE_COORD).contains(v))
+}
+
+#[inline]
+fn camera_vec_rule(c: &CameraRig) -> Option<&'static str> {
+    let vecs = [c.eye, c.target, c.up];
+    if !vecs.iter().all(|v| vec3_finite(*v)) {
+        Some("non-finite camera vector")
+    } else if !vecs.iter().all(|v| coords_within_bound(v)) {
+        Some("camera-relative coordinate exceeds 65536")
+    } else {
+        None
+    }
+}
+
 fn camera_rule(c: &CameraRig) -> Option<&'static str> {
-    if !vec3_finite(c.eye) || !vec3_finite(c.target) || !vec3_finite(c.up) {
-        return Some("non-finite camera vector");
+    if let Some(rule) = camera_vec_rule(c) {
+        return Some(rule);
     }
     if !vec3_nonzero(c.up) {
         return Some("zero up vector");
@@ -955,6 +1036,9 @@ fn instance_3d_rule(i: &Instance3d) -> Option<&'static str> {
     if !i.transform.iter().all(|v| v.is_finite()) {
         return Some("non-finite transform");
     }
+    if !coords_within_bound(&i.transform) {
+        return Some("camera-relative coordinate exceeds 65536");
+    }
     if !color_is_valid(i.base_color) {
         return Some("invalid color");
     }
@@ -970,6 +1054,9 @@ fn instance_3d_rule(i: &Instance3d) -> Option<&'static str> {
 fn light_rule(l: &Light) -> Option<&'static str> {
     if !vec3_finite(l.position) {
         return Some("non-finite position");
+    }
+    if !coords_within_bound(&l.position) {
+        return Some("camera-relative coordinate exceeds 65536");
     }
     if !vec3_finite(l.direction) || !vec3_nonzero(l.direction) {
         return Some("direction not finite and non-zero");
