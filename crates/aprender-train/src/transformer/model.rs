@@ -446,24 +446,28 @@ impl Transformer {
         let hidden_size = self.config.hidden_size;
 
         let mut hidden = self.embed_tokens.forward(token_ids);
-        let num_layers = self.layers.len();
-        let per_layer = (!lora_layers.is_empty() && lora_layers.len() % num_layers == 0)
-            .then(|| lora_layers.len() / num_layers)
-            .unwrap_or(0);
+        let n = self.layers.len();
+        let per_layer =
+            if n > 0 && lora_layers.len().is_multiple_of(n) { lora_layers.len() / n } else { 0 };
 
         for (layer_idx, layer) in self.layers.iter().enumerate() {
             let norm1 = layer.input_norm.forward_batched(&hidden, seq_len, hidden_size);
 
+            // KAIZEN-011: Apply LoRA to attention Q/V projections
             let attn_out = if per_layer > 0 {
-                use crate::finetune::instruct_pipeline::LoraModule as M;
                 let s = &lora_layers[layer_idx * per_layer..(layer_idx + 1) * per_layer];
-                let a = if s.iter().any(|l| l.target().is_some()) {
-                    [M::QProj, M::KProj, M::VProj, M::OProj]
-                        .map(|m| s.iter().find(|l| l.target() == Some(m)))
-                } else {
-                    [s.first(), None, s.get(1), None]
-                };
-                layer.self_attn.forward_with_lora_adapters(&norm1, seq_len, a)
+                let mut a =
+                    if s.len() == 2 { Some([Some(&s[0]), None, Some(&s[1]), None]) } else { None };
+                #[cfg(not(target_arch = "wasm32"))]
+                if s.iter().any(|l| l.target().is_some()) {
+                    use crate::finetune::instruct_pipeline::LoraModule as M;
+                    let ms = [M::QProj, M::KProj, M::VProj, M::OProj];
+                    a = Some(ms.map(|m| s.iter().find(|l| l.target() == Some(m))));
+                }
+                match a {
+                    Some(ad) => layer.self_attn.forward_with_lora_adapters(&norm1, seq_len, ad),
+                    None => layer.self_attn.forward(&norm1, seq_len),
+                }
             } else {
                 layer.self_attn.forward(&norm1, seq_len)
             };
@@ -3027,6 +3031,32 @@ mod tests {
                 "Extra bias tensors should not cause failure: {}",
                 result.as_ref().err().map_or(String::new(), std::string::ToString::to_string)
             );
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        #[test]
+        fn forward_hidden_with_lora_dispatch() {
+            use crate::finetune::instruct_pipeline::LoraModule as M;
+            let c = TransformerConfig { num_hidden_layers: 1, ..TransformerConfig::tiny() };
+            let mut t = Transformer::new(&c);
+            let (h, kv) = (c.hidden_size, c.num_kv_heads * c.head_dim());
+            let a = &t.layers[0].self_attn;
+            let mk = |w: &Tensor, o, v| {
+                let mut l = crate::lora::LoRALayer::new(w.clone(), o, h, 2, 2.0);
+                l.lora_b_mut().data_mut().fill(v);
+                l
+            };
+            let base = t.forward_hidden_with_lora(&[1, 2], &[]).data().to_vec();
+            let qv = [mk(&a.w_q, h, 0.0), mk(&a.w_v, kv, 0.5)];
+            assert_ne!(t.forward_hidden_with_lora(&[1, 2], &qv).data().to_vec(), base);
+            let u4 =
+                [mk(&a.w_q, h, 0.0), mk(&a.w_k, kv, 0.5), mk(&a.w_v, kv, 0.0), mk(&a.w_o, h, 0.0)];
+            assert_eq!(t.forward_hidden_with_lora(&[1, 2], &u4).data().to_vec(), base);
+            let ms = [M::QProj, M::KProj, M::VProj, M::OProj];
+            let qkvo: Vec<_> = ms.into_iter().zip(u4).map(|(m, l)| l.with_target(m)).collect();
+            assert_ne!(t.forward_hidden_with_lora(&[1, 2], &qkvo).data().to_vec(), base);
+            t.layers.clear();
+            let _ = t.forward_hidden_with_lora(&[1, 2], &qkvo);
         }
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! This module provides multi-head self-attention with grouped-query attention support.
 
-use crate::autograd::{matmul, matmul_compute, matmul_nt, transpose, BackwardOp};
+use crate::autograd::{add_scaled, matmul, matmul_nt, BackwardOp};
 use crate::Tensor;
 use ndarray::Array1;
 use std::cell::RefCell;
@@ -327,76 +327,42 @@ fn scatter_head_grads_kv(
     target.accumulate_grad(Array1::from(grad));
 }
 
-struct LoraLinearBackward {
-    t: [Tensor; 4],
-    mid: Vec<f32>,
-    dims: [usize; 4],
-    scale: f32,
-    rg: Rc<RefCell<Option<Array1<f32>>>>,
-}
-
-impl BackwardOp for LoraLinearBackward {
+struct BridgeBwd(Tensor, Tensor, Tensor, Rc<RefCell<Option<Array1<f32>>>>);
+impl BackwardOp for BridgeBwd {
     fn backward(&self) {
-        let Some(gy) = self.rg.borrow().as_ref().cloned() else { return };
-        let ([s, i, r, o], [x, w, a, b], gy) = (self.dims, &self.t, gy.as_slice().expect("gy"));
-        let mut gm = matmul_compute(gy, b.data().as_slice().expect("b"), s, o, r);
-        gm.iter_mut().for_each(|v| *v *= self.scale);
-        if a.requires_grad() {
-            let xd = x.data();
-            a.accumulate_grad(Array1::from(matmul_compute(
-                &transpose(&gm, s, r),
-                xd.as_slice().expect("x"),
-                r,
-                s,
-                i,
-            )));
+        let Some(g) = self.3.borrow().as_ref().cloned() else { return };
+        self.2.accumulate_grad(g);
+        if let Some(op) = self.2.backward_op() {
+            op.backward();
         }
-        if b.requires_grad() {
-            let mut gb = matmul_compute(&transpose(gy, s, o), &self.mid, o, s, r);
-            gb.iter_mut().for_each(|v| *v *= self.scale);
-            b.accumulate_grad(Array1::from(gb));
-        }
-        if x.requires_grad() {
-            let mut gx = matmul_compute(gy, w.data().as_slice().expect("w"), s, o, i);
-            gx.iter_mut()
-                .zip(matmul_compute(&gm, a.data().as_slice().expect("a"), s, r, i))
-                .for_each(|(d, l)| *d += l);
-            x.accumulate_grad(Array1::from(gx));
-            if let Some(op) = x.backward_op() {
+        if let Some(gx) = self.1.grad() {
+            self.0.accumulate_grad(gx);
+            if let Some(op) = self.0.backward_op() {
                 op.backward();
             }
         }
     }
 }
 
-fn proj_lora(
-    x: &Tensor,
-    w: &Tensor,
-    [seq_len, d_in, d_out]: [usize; 3],
-    lora: Option<(&Tensor, &Tensor, usize, f32)>,
-) -> Tensor {
-    let Some((a, b, rank, scale)) = lora else {
-        return matmul_nt(x, w, seq_len, d_in, d_out);
-    };
-    use crate::autograd::ops::matmul::matmul_nt_compute;
-    let xs = x.data();
-    let xs = xs.as_slice().expect("x");
-    let mut out = matmul_nt_compute(xs, w.data().as_slice().expect("w"), seq_len, d_in, d_out);
-    let mid = matmul_nt_compute(xs, a.data().as_slice().expect("a"), seq_len, d_in, rank);
-    let delta = matmul_nt_compute(&mid, b.data().as_slice().expect("b"), seq_len, rank, d_out);
-    out.iter_mut().zip(delta).for_each(|(y, d)| *y += scale * d);
-    let req = x.requires_grad() || a.requires_grad() || b.requires_grad();
-    let mut res = Tensor::from_vec(out, req);
-    if req {
-        res.set_backward_op(Rc::new(LoraLinearBackward {
-            t: [x.clone(), w.clone(), a.clone(), b.clone()],
-            mid,
-            dims: [seq_len, d_in, rank, d_out],
-            scale,
-            rg: res.grad_cell(),
-        }));
-    }
-    res
+fn bridge(orig: &Tensor, px: Option<Tensor>, inner: Tensor) -> Tensor {
+    let Some(p) = px else { return inner };
+    let mut out = Tensor::from_vec(inner.data().to_vec(), true);
+    out.set_backward_op(Rc::new(BridgeBwd(orig.clone(), p, inner, out.grad_cell())));
+    out
+}
+
+type LoraRef<'a> = Option<(&'a Tensor, &'a Tensor, usize, f32)>;
+
+fn proj_lora(x: &Tensor, w: &Tensor, [s, i, o]: [usize; 3], l: LoraRef<'_>) -> Tensor {
+    assert!(x.len() == s * i && w.len() == o * i, "proj_lora shape mismatch: s={s} i={i} o={o}");
+    let Some((a, b, r, scale)) = l else { return matmul_nt(x, w, s, i, o) };
+    assert!(r > 0 && a.len() == r * i && b.len() == o * r, "proj_lora lora mismatch: r={r}");
+    let px = (x.requires_grad() && x.backward_op().is_some())
+        .then(|| Tensor::from_vec(x.data().to_vec(), true));
+    let xi = px.as_ref().unwrap_or(x);
+    let dl = matmul_nt(&matmul_nt(xi, a, s, i, r), b, s, r, o);
+    let inner = add_scaled(&matmul_nt(xi, w, s, i, o), &dl, scale);
+    bridge(x, px, inner)
 }
 
 /// Multi-head self-attention layer
@@ -729,12 +695,8 @@ impl MultiHeadAttention {
         self.forward_with_lora_proj(x, seq_len, proj)
     }
 
-    fn forward_with_lora_proj(
-        &self,
-        x: &Tensor,
-        seq_len: usize,
-        [q_lora, k_lora, v_lora, o_lora]: [Option<(&Tensor, &Tensor, usize, f32)>; 4],
-    ) -> Tensor {
+    fn forward_with_lora_proj(&self, x: &Tensor, seq_len: usize, p: [LoraRef<'_>; 4]) -> Tensor {
+        let [q_lora, k_lora, v_lora, o_lora] = p;
         contract_pre_lora_forward!();
         let hidden_size = self.config.hidden_size;
         let num_heads = self.config.num_attention_heads;
@@ -743,9 +705,21 @@ impl MultiHeadAttention {
         let q_dim = self.config.q_dim();
         let kv_hidden_size = num_kv_heads * head_dim;
 
-        let q = proj_lora(x, &self.w_q, [seq_len, hidden_size, q_dim], q_lora);
-        let k = proj_lora(x, &self.w_k, [seq_len, hidden_size, kv_hidden_size], k_lora);
-        let v = proj_lora(x, &self.w_v, [seq_len, hidden_size, kv_hidden_size], v_lora);
+        // Q projection with LoRA: Q = x @ W_q + scale * (x @ A_q^T) @ B_q^T
+        //
+        // KAIZEN-011: Use matmul_nt to compute x @ A^T directly on the ORIGINAL
+        // LoRA tensors. Previous impl created transposed copies via Tensor::from_vec
+        // which broke gradient flow — gradients accumulated on ephemeral copies
+        // instead of the actual trainable LoRA parameters.
+        //
+        // LoRA layout: A is (rank, d_in), B is (d_out, rank)
+        // matmul_nt(x, A, seq, d_in, rank) computes x @ A^T = (seq, d_in) @ (d_in, rank) = (seq, rank)
+        // matmul_nt(mid, B, seq, rank, d_out) computes mid @ B^T = (seq, rank) @ (rank, d_out) = (seq, d_out)
+        let x_in = x.requires_grad().then(|| Tensor::from_vec(x.data().to_vec(), true));
+        let xin = x_in.as_ref().unwrap_or(x);
+        let q = proj_lora(xin, &self.w_q, [seq_len, hidden_size, q_dim], q_lora);
+        let k = proj_lora(xin, &self.w_k, [seq_len, hidden_size, kv_hidden_size], k_lora);
+        let v = proj_lora(xin, &self.w_v, [seq_len, hidden_size, kv_hidden_size], v_lora);
 
         // FALSIFY-CPU-LORA-QKV-BIAS-001: apply the SAME Q/K/V projection
         // biases forward() applies (Qwen2-family use_bias=true). Dropping
@@ -910,6 +884,7 @@ impl MultiHeadAttention {
 
         // Output projection — w_o is [hidden_size, q_dim] in HF (ENT-269)
         let result = proj_lora(&concat_tensor, &self.w_o, [seq_len, q_dim, hidden_size], o_lora);
+        let result = bridge(x, x_in, result);
         contract_post_lora_forward!(result);
         result
     }
