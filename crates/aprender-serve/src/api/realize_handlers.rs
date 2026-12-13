@@ -606,10 +606,17 @@ pub struct ReloadResponse {
 ///
 /// A key this struct does not model is refused, and the refusal names the key
 /// (#8636 E3, `deny_unknown_fields`). So `seed`, the penalties, `best_of`,
-/// `suffix` and `logit_bias` are refused, not dropped. `user` and
-/// `stream_options` are modelled and accepted so a client sending them is not
-/// refused, but their values are not read: they change no output and no usage.
+/// `suffix` and `logit_bias` are refused, not dropped. A key whose value is
+/// `null` is removed before parsing, for every key, modelled or not:
+/// `{"seed": null}` is accepted and `{"seed": 1}` is refused. A modelled
+/// `Option` field is `None` either way. A modelled field with a serde default
+/// (`stream`, `echo`, `n`) takes that default. A required field (`model`,
+/// `prompt`) given `null` is refused as `missing field`, where it was refused
+/// as `invalid type: null` before. `user` and `stream_options` are modelled and
+/// accepted so a client sending them is not refused, but their values are not
+/// read: they change no output and no usage.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 #[serde(deny_unknown_fields)]
 pub struct CompletionRequest {
     /// Model ID
@@ -658,11 +665,16 @@ pub struct CompletionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
     /// OpenAI `stream_options`, e.g. `{"include_usage": true}`. Accepted, with any
-    /// JSON value, so a client that sends it is not refused. The value is NOT read:
-    /// `include_usage: false` does not suppress `usage`. `usage` is on the terminal
-    /// chunk of every streamed response except a Qwen3.5 live stream that fails
-    /// mid-generation, which ends with an `{"error": ...}` event and no `usage`
-    /// (see [`CompletionChunk`]).
+    /// JSON value (`null` is unset), so a client that sends it is not refused. The
+    /// value is NOT read: `include_usage: false` does not suppress `usage`.
+    /// `usage` is on the terminal chunk of a streamed response that completes
+    /// normally. It is not guaranteed when the Qwen3.5 live stream fails: a
+    /// generation error or a poisoned session lock ends the stream with an
+    /// `{"error": ...}` event and no `usage`; a panic in the generation task ends
+    /// it with `[DONE]` and no error event; a chunk that fails to serialize is
+    /// dropped; a client that disconnects gets no terminal chunk. That list is
+    /// read from `try_qwen35_completions_stream`. It is not verified as exhaustive
+    /// for other backends (see [`CompletionChunk`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_options: Option<serde_json::Value>,
 }
@@ -676,6 +688,32 @@ impl CompletionRequest {
                 "logprobs must be an integer between 0 and 5, got {n}"
             )),
         }
+    }
+}
+
+/// `CompletionRequest` is `#[serde(remote = "Self")]`, so the derives above emit
+/// inherent `serialize` and `deserialize` functions, not trait impls. These two
+/// trait impls forward to them. `deserialize` drops `null` values first, then
+/// runs the derived strict parse, so `deny_unknown_fields` still refuses a
+/// non-null unmodelled key and names it.
+impl Serialize for CompletionRequest {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        CompletionRequest::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for CompletionRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let mut map = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        map.retain(|_, value| !value.is_null());
+        CompletionRequest::deserialize(serde_json::Value::Object(map))
+            .map_err(<D::Error as serde::de::Error>::custom)
     }
 }
 
@@ -812,5 +850,43 @@ mod completion_unknown_field_tests {
         assert_eq!(req.user.as_deref(), Some("u-1"));
         assert!(req.echo);
         assert_eq!(req.logprobs, Some(1));
+    }
+
+    /// A `null` is unset for every key, so unmodelled keys sent as `null` (what a
+    /// client that serializes unset options writes) are accepted and change nothing.
+    #[test]
+    fn completions_accepts_null_unmodelled_keys_as_unset() {
+        let body = r#"{"model":"m","prompt":"p","seed":null,"presence_penalty":null,
+            "frequency_penalty":null,"best_of":null,"suffix":null,"logit_bias":null}"#;
+        let req = serde_json::from_str::<CompletionRequest>(body)
+            .expect("null values for unmodelled keys must be accepted");
+        assert_eq!(req.model, "m");
+        assert_eq!(req.prompt, "p");
+        assert_eq!(req.max_tokens, None);
+        assert!(!req.stream);
+    }
+
+    /// A non-null `seed` is still refused, and the refusal names it.
+    #[test]
+    fn completions_refuses_non_null_seed_naming_it() {
+        let body = r#"{"model":"m","prompt":"p","seed":1}"#;
+        let err = serde_json::from_str::<CompletionRequest>(body)
+            .expect_err("a non-null seed must be refused");
+        assert!(
+            err.to_string().contains("seed"),
+            "the refusal should name `seed`: {err}"
+        );
+    }
+
+    /// Null on a required field is still refused: null is unset, so the field is missing.
+    #[test]
+    fn completions_null_required_field_is_still_refused() {
+        let body = r#"{"model":null,"prompt":"p"}"#;
+        let err = serde_json::from_str::<CompletionRequest>(body)
+            .expect_err("a null model must still be refused");
+        assert!(
+            err.to_string().contains("model"),
+            "the refusal should name `model`: {err}"
+        );
     }
 }
