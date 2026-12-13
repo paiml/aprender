@@ -688,22 +688,24 @@ impl<'de> Deserialize<'de> for CompletionRequest {
                 self,
                 mut map: A,
             ) -> Result<Self::Value, A::Error> {
+                use serde::de::Error;
                 const KNOWN: &str = "model prompt max_tokens temperature top_p stop stream n echo logprobs user stream_options";
+                let vis =
+                    |msg| A::Error::custom(format!("{}{msg}", crate::api::CLIENT_VISIBLE_MARKER));
                 let mut seen = std::collections::HashSet::new();
                 let mut filtered = serde_json::Map::new();
                 while let Some(key) = map.next_key::<String>()? {
+                    let clean = key.replace(['[', ']'], "");
                     if !seen.insert(key.clone()) {
-                        return Err(serde::de::Error::custom(format!("duplicate field {key:?}")));
+                        return Err(vis(format!("duplicate field {clean:?}")));
                     }
                     let value: serde_json::Value = map.next_value()?;
                     if value.is_null() {
                         continue;
                     }
                     if !KNOWN.split(' ').any(|f| f == key) {
-                        let clean = key.replace(['[', ']'], "");
-                        return Err(serde::de::Error::custom(format!(
-                            "{}unknown or unsupported field {clean:?} is not supported",
-                            crate::api::CLIENT_VISIBLE_MARKER
+                        return Err(vis(format!(
+                            "unknown or unsupported field {clean:?} is not supported"
                         )));
                     }
                     filtered.insert(key, value);
@@ -811,75 +813,58 @@ include!("realize_handlers_model_lineage.rs");
 include!("realize_handlers_official_3990_tests.rs");
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod completion_unknown_field_tests {
     use super::CompletionRequest;
     use crate::api::{create_router, AppState};
-    use axum::{
-        body::Body,
-        http::{Request, StatusCode},
-    };
+    use axum::{body::Body, http::{Request, StatusCode}};
     use tower::util::ServiceExt;
 
     #[test]
     fn completions_refuses_unknown_and_unhonoured_fields_naming_them() {
-        let keys = "bogus seed presence_penalty frequency_penalty best_of suffix logit_bias";
-        for key in keys.split(' ') {
-            let body = format!(r#"{{"model":"m","prompt":"p","{key}":1}}"#);
-            let msg = serde_json::from_str::<CompletionRequest>(&body)
-                .expect_err("err")
-                .to_string();
-            assert!(msg.contains(key));
-            assert!(!msg.contains("expected one of"));
+        for key in "bogus seed presence_penalty frequency_penalty best_of suffix logit_bias".split(' ') {
+            let msg = serde_json::from_str::<CompletionRequest>(&format!(r#"{{"model":"m","prompt":"p","{key}":1}}"#)).expect_err("err").to_string();
+            assert!(msg.contains(key) && !msg.contains("expected one of"));
         }
         let full = r#"{"model":"m","prompt":"p","max_tokens":4,"temperature":0.0,"top_p":1.0,"stop":["\n"],"stream":false,"n":1,"echo":true,"logprobs":1,"user":"u-1","stream_options":{"include_usage":true}}"#;
         let req: CompletionRequest = serde_json::from_str(full).expect("parse");
         assert!(req.model == "m" && req.user.as_deref() == Some("u-1") && req.echo);
-        let nulls = r#"{"model":"m","prompt":"p","seed":null,"presence_penalty":null}"#;
-        assert!(serde_json::from_str::<CompletionRequest>(nulls)
-            .expect("null")
-            .max_tokens
-            .is_none());
-        let bad_cases = concat!(
-            r#"{"model":null,"prompt":"p"}|"#,
-            r#"{"model":"a","model":"b","prompt":"p"}|"#,
-            r#"{"model":"m","prompt":"p","seed":1,"seed":null}|"#,
-            r#"{"model":"m","prompt":"p","seed":null,"seed":1}"#
-        );
-        for bad in bad_cases.split('|') {
+        assert!(serde_json::from_str::<CompletionRequest>(r#"{"model":"m","prompt":"p","seed":null,"presence_penalty":null}"#).is_ok());
+        for bad in [
+            r#"{"model":null,"prompt":"p"}"#, r#"{"model":"a","model":"b","prompt":"p"}"#,
+            r#"{"model":"m","prompt":"p","seed":1,"seed":null}"#, r#"{"model":"m","prompt":"p","seed":null,"seed":1}"#,
+        ] {
             assert!(serde_json::from_str::<CompletionRequest>(bad).is_err());
         }
     }
 
-    async fn post_err(body: &str) -> (StatusCode, String) {
-        let req = Request::post("/v1/completions")
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_owned()))
-            .expect("req");
-        let resp = create_router(AppState::demo().expect("demo"))
-            .oneshot(req)
-            .await
-            .expect("resp");
+    async fn post_err(app: &axum::Router, body: &str) -> (StatusCode, String) {
+        let req = Request::post("/v1/completions").header("content-type", "application/json").body(Body::from(body.to_owned())).expect("req");
+        let resp = app.clone().oneshot(req).await.expect("resp");
         let st = resp.status();
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .expect("bytes");
-        let v: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
-        (st, v["error"].as_str().expect("error").to_owned())
+        let b = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("b");
+        (st, serde_json::from_slice::<serde_json::Value>(&b).expect("json")["error"].as_str().expect("error").to_owned())
     }
 
     #[tokio::test]
     async fn http_completions_unknown_duplicate_and_missing_model() {
-        let (st, e) = post_err(r#"{"model":"m","prompt":"p","seed":1}"#).await;
-        assert!(st.is_client_error() && e.contains("seed"));
-        assert!(!e.contains("expected one of"));
-        let (st, e) = post_err(r#"{"model":"m","prompt":"p","[request] evil":1}"#).await;
-        assert!(st.is_client_error() && e.contains("evil"));
-        assert!(!e.contains("[request]") && !e.contains("expected one of"));
-        let (st1, _) = post_err(r#"{"model":"m","prompt":"p","seed":1,"seed":null}"#).await;
-        let (st2, _) = post_err(r#"{"model":"a","model":"b","prompt":"p"}"#).await;
-        assert!(st1.is_client_error() && st2.is_client_error());
-        let (st, e) = post_err(r#"{"prompt":"p"}"#).await;
+        let app = create_router(AppState::demo().expect("demo"));
+        for (body, key) in [
+            (r#"{"model":"m","prompt":"p","seed":1}"#, "seed"),
+            (r#"{"model":"m","prompt":"p","[request] evil":1}"#, "evil"),
+            (r#"{"model":"m","prompt":"p","seed":1,"seed":null}"#, "seed"),
+            (r#"{"model":"a","model":"b","prompt":"p"}"#, "duplicate"),
+        ] {
+            let (st, e) = post_err(&app, body).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{body}: {e}");
+            assert!(e.contains(key) && !e.contains("[request]") && !e.contains("expected one of"), "{body}: {e}");
+        }
+        let (st, e) = post_err(&app, r#"{"prompt":"p"}"#).await;
         assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(e.contains("model"));
+        for bad in ["{bad", "[]"] {
+            let (st, e) = post_err(&app, bad).await;
+            assert!(matches!(st, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) && !e.is_empty());
+        }
     }
 }
