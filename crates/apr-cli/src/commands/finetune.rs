@@ -462,8 +462,14 @@ fn execute_training(
     // On gx10 (120GB VRAM), the 20-min CPU dequant is acceptable for the 15-40x
     // backward speedup from cuBLAS vs WGSL.
     eprintln!("[training] Loading model via InstructPipeline (F32 dequant)...");
+    let target_set = instruct_config
+        .lora_target_modules
+        .iter()
+        .map(|m| m.name().into())
+        .collect();
     let pipeline = InstructPipeline::from_apr(model_path, &model_config, instruct_config)
         .map_err(|e| CliError::ValidationFailed(format!("Failed to create pipeline: {e}")))?;
+    let actual_backend = if pipeline.is_cuda() { "cuda" } else { "cpu" };
 
     // 4. Create trainer and run
     let train_config = instruct_training_config(epochs, corpus.len(), output_path);
@@ -481,6 +487,20 @@ fn execute_training(
     display_training_result(&result, json_output);
 
     report_checkpoint_output(output_path, json_output)?;
+
+    let em = &result.epoch_metrics;
+    let eval = em
+        .first()
+        .zip(em.last())
+        .map(|(a, b)| (a.val_loss, b.val_loss));
+    super::finetune_recipe_run::record_run(
+        Some("response-only"),
+        trainer.scored_tokens(),
+        model_config.vocab_size,
+        target_set,
+        actual_backend,
+        eval,
+    );
 
     Ok(())
 }
@@ -817,11 +837,13 @@ fn execute_training_wgpu(
     // DPO data has "chosen" field; SFT data has "instruction"/"response"
     let is_dpo = wgpu_data_is_dpo(data_path);
 
-    if is_dpo {
+    let (loss_mask_mode, scored_tokens) = if is_dpo {
         train_wgpu_dpo(&mut pipeline, data_path, epochs, json_output)?;
+        (Some("dpo"), None)
     } else {
-        train_wgpu_sft(&mut pipeline, &corpus, epochs, json_output)?;
-    }
+        let scored = train_wgpu_sft(&mut pipeline, &corpus, epochs, json_output)?;
+        (Some("response-only"), Some(scored))
+    };
 
     eprintln!(
         "[wgpu] Training complete in {:.1}s",
@@ -831,6 +853,15 @@ fn execute_training_wgpu(
     // Save LoRA adapter in PEFT format
     let lora_alpha = config.alpha;
     export_wgpu_adapter(&pipeline, output_path, lora_alpha)?;
+
+    super::finetune_recipe_run::record_run(
+        loss_mask_mode,
+        scored_tokens,
+        model_config.vocab_size,
+        vec!["q_proj".into(), "v_proj".into()],
+        "wgpu",
+        None,
+    );
 
     Ok(())
 }
@@ -1001,7 +1032,8 @@ fn train_wgpu_sft(
     corpus: &[entrenar::finetune::instruct_corpus::InstructSample],
     epochs: u32,
     json_output: bool,
-) -> Result<()> {
+) -> Result<usize> {
+    let mut total_scored = 0usize;
     for epoch in 0..epochs {
         let mut total_loss = 0.0f32;
         let mut total_tokens = 0usize;
@@ -1026,6 +1058,7 @@ fn train_wgpu_sft(
             }
         }
 
+        total_scored += total_tokens;
         let avg_loss = if total_tokens > 0 {
             total_loss / total_tokens as f32
         } else {
@@ -1033,7 +1066,7 @@ fn train_wgpu_sft(
         };
         eprintln!("  Epoch {} complete: avg_loss={:.4}", epoch + 1, avg_loss);
     }
-    Ok(())
+    Ok(total_scored)
 }
 
 /// Decide whether a wgpu adapter export left a usable file. The export must succeed and the file
@@ -1580,7 +1613,7 @@ pub(crate) fn run(
 fn resolve_recipe_hparams(
     recipe: &super::train_recipe::TrainRecipe,
     flags: &RecipeRunFlags<'_>,
-) -> Result<(u32, f64, usize)> {
+) -> Result<(u32, f64, f64, usize)> {
     let ft_method: FinetuneMethod = recipe
         .method
         .as_str()
@@ -1588,11 +1621,12 @@ fn resolve_recipe_hparams(
         .map_err(CliError::ValidationFailed)?;
     let params = resolve_model_params(recipe_model_size(flags, recipe), Some(&recipe.base))?;
     let config = resolve_run_config(params, flags.vram_gb, ft_method, recipe.rank)?;
+    let alpha = recipe.lora.alpha.unwrap_or_else(|| f64::from(config.alpha));
     let lr = recipe
         .learning_rate
         .unwrap_or_else(|| f64::from(config.learning_rate));
     let max_seq_len = wgpu_max_seq_len(recipe.max_seq_len);
-    Ok((config.rank, lr, max_seq_len))
+    Ok((config.rank, alpha, lr, max_seq_len))
 }
 
 /// The `apr finetune` flags that still apply beside `--recipe`: where and how
@@ -1843,6 +1877,7 @@ where
     let _lora = super::train_recipe_lora::activate(&recipe.lora);
     let _plan_json =
         super::finetune_recipe_run::PlanJsonGuard::suppress(flags.json_output && !flags.plan_only);
+    let _meas = super::finetune_recipe_run::RunMeasurementsGuard::start();
     if !receipt.overrides.is_empty() {
         eprintln!(
             "[recipe] overridden by flags: {}",
@@ -1876,14 +1911,28 @@ fn emit_run_receipt(
     out: &mut dyn std::io::Write,
 ) -> Result<()> {
     use super::finetune_recipe_run as frr;
-    let (rank, learning_rate, max_seq_len) = resolve_recipe_hparams(recipe, flags)?;
+    let (rank, alpha, learning_rate, max_seq_len) = resolve_recipe_hparams(recipe, flags)?;
+    let meas = frr::take_run_measurements();
+    let target_set = meas
+        .target_set
+        .as_deref()
+        .unwrap_or(&recipe.lora.target_modules);
     let resolved = frr::ResolvedRun {
         rank,
+        alpha,
+        dropout: recipe.lora.dropout,
+        target_set,
         learning_rate,
         max_seq_len,
         epochs,
         quantize_nf4,
         model_size: recipe_model_size(flags, recipe),
+        loss_mask_mode: meas.loss_mask_mode,
+        scored_tokens: meas.scored_tokens,
+        padded_vocab_size: meas.padded_vocab_size,
+        backend_actually_used: meas.backend_actually_used,
+        initial_eval_loss: meas.eval_loss.map(|e| e.0),
+        final_eval_loss: meas.eval_loss.map(|e| e.1),
     };
     let value = frr::build_receipt(
         recipe,

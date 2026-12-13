@@ -157,6 +157,8 @@ pub struct InstructTrainer {
     rng_seed: u64,
     /// SHA-256 hash of training data for provenance
     data_hash: String,
+    /// Total response tokens scored in the most recent `train()` call
+    scored_tokens: Option<usize>,
 }
 
 impl InstructTrainer {
@@ -192,10 +194,10 @@ impl InstructTrainer {
             )));
         }
 
-        let rng_seed = config.seed;
+        let (rng_seed, scored_tokens) = (config.seed, None);
         let data_hash = Self::compute_data_hash(&corpus);
 
-        Ok(Self { pipeline, config, train_data, val_data, rng_seed, data_hash })
+        Ok(Self { pipeline, config, train_data, val_data, rng_seed, data_hash, scored_tokens })
     }
 
     /// Create a trainer that trains on all of `corpus` and validates on `heldout`
@@ -220,9 +222,9 @@ impl InstructTrainer {
         if config.epochs == 0 {
             return Err(crate::Error::ConfigError("GH-371: epochs must be > 0".to_string()));
         }
-        let rng_seed = config.seed;
-        let data_hash = Self::compute_data_hash(&corpus);
-        Ok(Self { pipeline, config, train_data: corpus, val_data: heldout, rng_seed, data_hash })
+        let (train_data, val_data, rng_seed, scored_tokens) = (corpus, heldout, config.seed, None);
+        let data_hash = Self::compute_data_hash(&train_data);
+        Ok(Self { pipeline, config, train_data, val_data, rng_seed, data_hash, scored_tokens })
     }
 
     /// Write the per-epoch checkpoint when `epoch` falls on the `save_every` cadence.
@@ -259,6 +261,7 @@ impl InstructTrainer {
             WarmupCosineDecayLR::new(base_lr, self.config.lr_min, warmup_steps, total_steps);
 
         let mut epoch_metrics = Vec::new();
+        let mut total_scored = 0usize;
         let mut best_val_loss = f32::INFINITY;
         let mut best_epoch = 0usize;
         let mut patience_counter = 0usize;
@@ -316,6 +319,7 @@ impl InstructTrainer {
             }
 
             let train_loss = if epoch_tokens > 0 { epoch_loss / epoch_tokens as f32 } else { 0.0 };
+            total_scored += epoch_tokens;
 
             // PMAT-512: Emit per-epoch loss to stderr so canary parser can extract it.
             // Format matches WGPU path (finetune.rs:678) for parser compatibility.
@@ -386,6 +390,7 @@ impl InstructTrainer {
             self.pipeline.profiler.print_json_report();
         }
 
+        self.scored_tokens = Some(total_scored);
         Ok(InstructTrainResult {
             epoch_metrics,
             best_epoch,
@@ -484,6 +489,12 @@ impl InstructTrainer {
     #[must_use]
     pub fn val_size(&self) -> usize {
         self.val_data.len()
+    }
+
+    /// Total response tokens scored across all epochs in the most recent `train()` call.
+    #[must_use]
+    pub fn scored_tokens(&self) -> Option<usize> {
+        self.scored_tokens
     }
 
     /// Save a checkpoint with LoRA adapter weights and training metadata.
