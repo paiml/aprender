@@ -673,6 +673,7 @@ mod tests {
         // returns first), so neither may raise the total. The answer stays 13 of 28.
         let samples = vec![
             PreparedSample { prompt_ids: vec![1; 10], response_ids: vec![2; 10] },
+            PreparedSample { prompt_ids: vec![1; 5], response_ids: vec![2; 3] },
             PreparedSample { prompt_ids: vec![1; 5], response_ids: vec![] },
             PreparedSample { prompt_ids: vec![], response_ids: vec![2] },
         ];
