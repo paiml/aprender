@@ -160,17 +160,17 @@ fn media_src(a: &Asset) -> String {
 }
 
 /// Keys not yet consumed by the reader. Whatever is left at the end is refused.
-pub(crate) struct Keys(pub(crate) BTreeMap<String, String>);
+struct Keys(BTreeMap<String, String>);
 
 impl Keys {
-    pub(crate) fn take(&mut self, key: &str) -> Result<String, Refusal> {
+    fn take(&mut self, key: &str) -> Result<String, Refusal> {
         self.0.remove(key).ok_or_else(|| Refusal {
             rule: "R12",
             detail: format!("missing key {key}"),
         })
     }
 
-    pub(crate) fn num<T: std::str::FromStr>(&mut self, key: &str) -> Result<T, Refusal> {
+    fn num<T: std::str::FromStr>(&mut self, key: &str) -> Result<T, Refusal> {
         let text = self.take(key)?;
         text.parse::<T>().map_err(|_| Refusal {
             rule: "R12",
@@ -193,13 +193,6 @@ impl Keys {
 /// Returns a [`Refusal`] for malformed XML, an unknown or missing key, a media
 /// reference outside the root placeholder (F-16), or any model rule (F-19, R14).
 pub fn read(xml: &str) -> Result<BaseProject, Refusal> {
-    read_with(xml, |_, _, p| Ok(p))
-}
-
-pub(crate) fn read_with<T>(
-    xml: &str,
-    extra: impl FnOnce(&roxmltree::Document<'_>, &mut Keys, BaseProject) -> Result<T, Refusal>,
-) -> Result<T, Refusal> {
     let doc = roxmltree::Document::parse(xml).map_err(|e| Refusal {
         rule: "R12",
         detail: format!("not well-formed XML: {e}"),
@@ -213,6 +206,11 @@ pub(crate) fn read_with<T>(
     let markers = read_markers(&mut k)?;
     read_information(&mut k)?;
     read_recipes(&mut k)?;
+
+    if let Some(extra) = k.0.keys().next() {
+        return refuse("R7", format!("key outside the closed vocabulary: {extra}"));
+    }
+
     let project = BaseProject {
         kind,
         id,
@@ -224,11 +222,7 @@ pub(crate) fn read_with<T>(
         captions,
     };
     project.validate()?;
-    let out = extra(&doc, &mut k, project)?;
-    if let Some(key) = k.0.keys().next() {
-        return refuse("R7", format!("key outside the closed vocabulary: {key}"));
-    }
-    Ok(out)
+    Ok(project)
 }
 
 fn collect_md(doc: &roxmltree::Document<'_>) -> Result<BTreeMap<String, String>, Refusal> {
