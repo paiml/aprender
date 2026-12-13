@@ -4,10 +4,11 @@
 /// Two values the recipe may carry are NOT here: `--model-size` and `--output` are accepted
 /// and win over `model_size` and `output.dir` (finetune.rs `recipe_overrides` records it).
 #[cfg(feature = "training")]
-pub(crate) const FINETUNE_RECIPE_CARRIES: [&str; 19] = [
+pub(crate) const FINETUNE_RECIPE_CARRIES: [&str; 20] = [
     "file",
     "method",
     "rank",
+    "lora_alpha",
     "data",
     "adapter",
     "merge",
@@ -40,6 +41,9 @@ pub enum ModelOpsCommands {
         /// LoRA rank (default: auto-selected)
         #[arg(long, short = 'r')]
         rank: Option<u32>,
+        /// LoRA alpha (scaling numerator). Must be positive. Default: the planner's alpha (2 x rank).
+        #[arg(long, value_name = "ALPHA")]
+        lora_alpha: Option<f32>,
         /// Available VRAM in GB
         #[arg(long, default_value = "16.0")]
         vram: f64,
@@ -232,4 +236,50 @@ pub enum ModelOpsCommands {
         #[arg(long, value_name = "DIR")]
         dataset: Option<InputFile>,
     },
+}
+
+#[cfg(all(test, feature = "training"))]
+mod lora_alpha_parse_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser, Debug)]
+    struct Harness {
+        #[command(subcommand)]
+        cmd: ModelOpsCommands,
+    }
+
+    fn finetune_lora_alpha(args: &[&str]) -> Result<Option<f32>, clap::Error> {
+        let mut argv = vec!["harness", "finetune"];
+        argv.extend_from_slice(args);
+        let parsed = Harness::try_parse_from(argv)?;
+        match parsed.cmd {
+            ModelOpsCommands::Finetune { lora_alpha, .. } => Ok(lora_alpha),
+            other => panic!("expected Finetune, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn lora_alpha_flag_parses_to_its_value() {
+        let got = finetune_lora_alpha(&["--lora-alpha", "8"]).expect("flag must parse");
+        assert_eq!(got, Some(8.0));
+    }
+
+    #[test]
+    fn lora_alpha_absent_is_none() {
+        let got = finetune_lora_alpha(&[]).expect("no flag must parse");
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn lora_alpha_conflicts_with_recipe() {
+        let err = finetune_lora_alpha(&["--recipe", "recipe.yaml", "--lora-alpha", "8"])
+            .expect_err("--recipe must refuse --lora-alpha");
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn lora_alpha_is_listed_as_a_recipe_carried_flag() {
+        assert!(FINETUNE_RECIPE_CARRIES.contains(&"lora_alpha"));
+    }
 }
