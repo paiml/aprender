@@ -226,16 +226,29 @@ impl InstructTrainer {
     }
 
     /// Write the per-epoch checkpoint when `epoch` falls on the `save_every` cadence.
-    fn save_periodic_checkpoint(&mut self, epoch: usize, metrics: &InstructEpochMetrics) {
+    fn save_periodic_checkpoint(
+        &mut self,
+        epoch: usize,
+        metrics: &InstructEpochMetrics,
+    ) -> crate::Result<()> {
         if periodic_save_due(self.config.epochs, self.config.save_every, epoch) {
             let epoch_path = self.config.checkpoint_dir.join(format!("epoch-{epoch}"));
-            let _ = self.save_checkpoint(&epoch_path, epoch, metrics);
+            self.save_checkpoint(&epoch_path, epoch, metrics)?;
         }
+        Ok(())
     }
 
     /// Run the full training loop.
+    ///
+    /// # Errors
+    /// Returns an error when `epochs` is 0, when training diverges, or when any
+    /// checkpoint save fails. A failed save never reports success.
     pub fn train(&mut self) -> crate::Result<InstructTrainResult> {
         use crate::optim::{LRScheduler, WarmupCosineDecayLR};
+
+        if self.config.epochs == 0 {
+            return Err(crate::Error::ConfigError("GH-371: epochs must be > 0".to_string()));
+        }
 
         let total_start = std::time::Instant::now();
         let base_lr = self.pipeline.learning_rate();
@@ -336,13 +349,13 @@ impl InstructTrainer {
 
                 // Save best checkpoint
                 let best_path = self.config.checkpoint_dir.join("best");
-                let _ = self.save_checkpoint(&best_path, epoch, &metrics);
+                self.save_checkpoint(&best_path, epoch, &metrics)?;
             } else {
                 patience_counter += 1;
             }
 
             // Periodic checkpoint
-            self.save_periodic_checkpoint(epoch, &metrics);
+            self.save_periodic_checkpoint(epoch, &metrics)?;
 
             epoch_metrics.push(metrics);
 
@@ -753,6 +766,65 @@ mod tests {
             sorted.sort_unstable();
             assert_eq!(keys, sorted, "checkpoint {i}: metadata keys not sorted: {obj}");
         }
+    }
+
+    fn tiny_trainer(
+        corpus: Vec<InstructSample>,
+        config: InstructTrainingConfig,
+    ) -> InstructTrainer {
+        let instruct_config =
+            InstructConfig { lora_rank: 4, max_seq_len: 32, ..InstructConfig::default() };
+        let pipeline =
+            InstructPipeline::new(&TransformerConfig::tiny(), instruct_config).expect("pipeline");
+        InstructTrainer::new(pipeline, corpus, config).expect("trainer")
+    }
+
+    /// A failed best-checkpoint save must fail the run. The save error used to be dropped
+    /// (`let _ = save_checkpoint`), so a stale `best/model.safetensors` from an earlier run
+    /// was reported as this run's adapter.
+    #[test]
+    fn train_fails_when_best_checkpoint_save_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let best = tmp.path().join("best");
+        std::fs::create_dir_all(&best).unwrap();
+        std::fs::write(best.join("model.safetensors"), b"stale adapter from an earlier run")
+            .unwrap();
+        // A directory where metadata.json must be written makes the save fail.
+        std::fs::create_dir_all(best.join("metadata.json")).unwrap();
+        let config = InstructTrainingConfig {
+            epochs: 1,
+            checkpoint_dir: tmp.path().to_path_buf(),
+            ..Default::default()
+        };
+        let mut trainer = tiny_trainer(make_corpus(10), config);
+        assert!(trainer.train().is_err(), "a failed best save must fail the run");
+    }
+
+    /// The periodic checkpoint save is held to the same rule as the best save.
+    #[test]
+    fn train_fails_when_periodic_checkpoint_save_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("epoch-0").join("metadata.json")).unwrap();
+        let config = InstructTrainingConfig {
+            epochs: 1,
+            checkpoint_dir: tmp.path().to_path_buf(),
+            ..Default::default()
+        };
+        let mut trainer = tiny_trainer(make_corpus(10), config);
+        assert!(trainer.train().is_err(), "a failed periodic save must fail the run");
+    }
+
+    /// Zero epochs trains nothing and saves nothing, so it is refused before any write.
+    #[test]
+    fn train_refuses_zero_epochs_before_saving() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ckpt = tmp.path().join("ckpt");
+        let config = InstructTrainingConfig { checkpoint_dir: ckpt.clone(), ..Default::default() };
+        let mut trainer = tiny_trainer(make_corpus(10), config);
+        trainer.config.epochs = 0;
+        let msg = trainer.train().expect_err("zero epochs must be refused").to_string();
+        assert!(msg.contains("epochs must be > 0"), "{msg}");
+        assert!(!ckpt.exists(), "nothing may be written for a zero-epoch run");
     }
 
     #[test]

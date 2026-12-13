@@ -480,9 +480,7 @@ fn execute_training(
 
     display_training_result(&result, json_output);
 
-    // 5. Export trained LoRA adapters to APR
-    // Deferred (PMAT-750): export trained weights from the pipeline; for now the checkpoint dir is saved.
-    report_checkpoint_output(output_path, json_output);
+    report_checkpoint_output(output_path, json_output)?;
 
     Ok(())
 }
@@ -634,32 +632,49 @@ fn display_training_result(
     }
 }
 
-/// Report where the trainer's checkpoints landed.
-///
-/// The trainer saves checkpoints to `train_config.checkpoint_dir`. A proper
-/// export would extract LoRA A/B tensors and write an APR adapter file
-/// (deferred, PMAT-750).
+/// What a finished instruct run leaves on disk (#8635 D1): the LoRA adapter the trainer wrote under
+/// `<checkpoint_dir>/best/`, and the command that merges it. The trainer drops a failed save, so a
+/// run that wrote no adapter is an error here, never a success line.
 #[cfg(feature = "training")]
-fn report_checkpoint_output(output_path: &Path, json_output: bool) {
+pub(crate) fn adapter_output_lines(checkpoint_dir: &Path) -> Result<Vec<String>> {
+    let best = checkpoint_dir.join("best");
+    let adapter = best.join("model.safetensors");
+    // A zero-byte file is a failed write, not an adapter.
+    let written = std::fs::metadata(&adapter).is_ok_and(|m| m.is_file() && m.len() > 0);
+    if !written {
+        return Err(CliError::ValidationFailed(format!(
+            "training finished but no adapter was written: {} is missing or empty",
+            adapter.display()
+        )));
+    }
+    Ok(vec![
+        format!("Adapter (LoRA, safetensors): {}", adapter.display()),
+        format!("Checkpoints: {}", checkpoint_dir.display()),
+        format!(
+            "Merge: apr finetune <base.apr> --merge --adapter {} -o merged.apr",
+            best.display()
+        ),
+    ])
+}
+
+/// Verify and report where the trainer's adapter and checkpoints landed.
+#[cfg(feature = "training")]
+fn report_checkpoint_output(output_path: &Path, json_output: bool) -> Result<()> {
     if !json_output {
         output::pipeline_stage("Saving", output::StageStatus::Running);
     }
 
-    // For now, touch the output file to indicate training completed.
-    // Full APR export requires reading trained LoRA weights from the pipeline
-    // and writing them via AprWriter — this is Phase 3 of §26.
     let checkpoint_dir = resolve_checkpoint_dir(output_path);
+    let lines = adapter_output_lines(&checkpoint_dir)?;
     if !json_output {
         output::pipeline_stage("Saving", output::StageStatus::Done);
-        println!("  Checkpoints: {}", checkpoint_dir.display());
+        for line in lines {
+            println!("  {line}");
+        }
         println!();
         println!("  Training complete. Loss metrics reported above.");
-        println!("  APR adapter export (§26 Phase 3) not yet implemented.");
-        println!(
-            "  Checkpoint weights saved by trainer to: {}",
-            checkpoint_dir.display()
-        );
     }
+    Ok(())
 }
 
 /// The sequence length the WGPU pipeline trains at: the requested value, else entrenar's default
@@ -815,7 +830,7 @@ fn execute_training_wgpu(
 
     // Save LoRA adapter in PEFT format
     let lora_alpha = config.alpha;
-    export_wgpu_adapter(&pipeline, output_path, lora_alpha);
+    export_wgpu_adapter(&pipeline, output_path, lora_alpha)?;
 
     Ok(())
 }
@@ -1021,26 +1036,58 @@ fn train_wgpu_sft(
     Ok(())
 }
 
-/// Save the LoRA adapter in PEFT format; a failed export warns, it does not
-/// fail the run (unchanged from the inline tail of `execute_training_wgpu`).
+/// Decide whether a wgpu adapter export left a usable file. The export must succeed and the file
+/// it names must exist with bytes in it; any other outcome is an error that names the target and
+/// the cause, so a run that wrote no adapter cannot exit 0 (#8635 D2).
+#[cfg(feature = "training")]
+#[cfg(feature = "wgpu")]
+fn wgpu_adapter_export_outcome(
+    export: std::result::Result<(), String>,
+    target: &Path,
+) -> Result<()> {
+    if let Err(cause) = export {
+        return Err(CliError::ValidationFailed(format!(
+            "adapter export to {} failed: {cause}",
+            target.display()
+        )));
+    }
+    let written = std::fs::metadata(target).is_ok_and(|m| m.is_file() && m.len() > 0);
+    if !written {
+        return Err(CliError::ValidationFailed(format!(
+            "adapter export to {} wrote no file (missing or empty)",
+            target.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Save the LoRA adapter in PEFT format. A failed export is an error, so the run exits non-zero
+/// rather than reporting success with no adapter on disk (#8635 D2). Its only caller is
+/// `execute_training_wgpu`, which propagates the result with `?`.
 #[cfg(feature = "training")]
 #[cfg(feature = "wgpu")]
 fn export_wgpu_adapter(
     pipeline: &entrenar::finetune::wgpu_pipeline::WgpuInstructPipeline,
     output_path: &Path,
     lora_alpha: f32,
-) {
+) -> Result<()> {
     let export_target = if resolve_output_dir(output_path) == output_path {
-        let _ = std::fs::create_dir_all(output_path);
+        std::fs::create_dir_all(output_path).map_err(|e| {
+            CliError::ValidationFailed(format!(
+                "adapter export to {} failed: cannot create directory: {e}",
+                output_path.display()
+            ))
+        })?;
         output_path.join("adapter.safetensors")
     } else {
         output_path.to_path_buf()
     };
-    if let Err(e) = pipeline.export_adapter(&export_target, lora_alpha) {
-        eprintln!("[wgpu] WARNING: adapter export failed: {e}");
-    } else {
-        eprintln!("[wgpu] Adapter saved to {}", export_target.display());
-    }
+    wgpu_adapter_export_outcome(
+        pipeline.export_adapter(&export_target, lora_alpha),
+        &export_target,
+    )?;
+    eprintln!("[wgpu] Adapter saved to {}", export_target.display());
+    Ok(())
 }
 
 /// Fallback: adapter-only creation when training feature is disabled.
