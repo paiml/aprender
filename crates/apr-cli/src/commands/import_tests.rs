@@ -820,4 +820,50 @@ fn import_warnings_fail_31_all_zero_names_expected_and_truthful_action() {
     assert!(!line.contains("--strict"), "no --strict advice: {line}");
 }
 
+#[test]
+fn import_json_3_of_4_includes_failing_check_warnings_with_observed_expected_and_action() {
+    let mut report = aprender::format::ValidationReport::new();
+    report.add_check(import_check(26, aprender::format::CheckStatus::Pass));
+    report.add_check(import_check(27, aprender::format::CheckStatus::Pass));
+    report.add_check(import_check(
+        28,
+        aprender::format::CheckStatus::Fail(
+            "Invalid LayerNorm weights: blk.0.ln_1.weight (mean=4.0000)".into(),
+        ),
+    ));
+    report.add_check(import_check(31, aprender::format::CheckStatus::Pass));
+
+    let stdout = import_json_report(&import_description_fixture(), &report);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("valid json");
+    assert_eq!(parsed["status"], "warnings");
+    assert_eq!(parsed["score"], 75);
+    assert_eq!(parsed["grade"], "F");
+    let warnings = parsed["warnings"]
+        .as_array()
+        .expect("warnings array must be present in --json output");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let line = warnings[0].as_str().expect("warning string");
+    assert!(line.contains("Check #28"), "{line}");
+    assert!(line.contains("mean=4.0000"), "{line}");
+    assert!(
+        line.contains("expected LayerNorm weight mean in [0.5, 3.0]"),
+        "{line}"
+    );
+    assert!(line.contains("norm weights out of range"), "{line}");
+
+    let mut ok_report = aprender::format::ValidationReport::new();
+    for id in [26, 27, 28, 31] {
+        ok_report.add_check(import_check(id, aprender::format::CheckStatus::Pass));
+    }
+    let ok_json: serde_json::Value = serde_json::from_str(&import_json_report(
+        &import_description_fixture(),
+        &ok_report,
+    ))
+    .expect("valid ok json");
+    assert_eq!(ok_json["status"], "ok");
+    assert_eq!(ok_json["score"], 100);
+    assert_eq!(ok_json["grade"], "A+");
+    assert_eq!(ok_json["warnings"], serde_json::json!([]));
+}
+
 include!("import_tests_include_01.rs");
