@@ -242,20 +242,22 @@ mod tests {
             prop_assert_eq!(config.should_apply("q_proj", Some(test_layer)), in_list);
         }
 
-        /// all_linear mode should match any *proj or *linear suffix
+        /// all_linear mode should match any *proj or *linear suffix except MTP targets
         #[test]
         fn prop_all_linear_matches_suffixes(
             prefix in "[a-z]{1,8}",
         ) {
             let config = LoRAConfig::new(8, 8.0).all_linear_layers();
 
-            // Should match *_proj and *_linear
+            // Should match *_proj and *_linear unless excluded as an MTP target
             let proj_name = format!("{prefix}_proj");
             let linear_name = format!("{prefix}_linear");
             let other_name = format!("{prefix}_norm");
+            let proj_is_mtp = crate::transformer::weights::is_mtp_target_name(&proj_name);
+            let linear_is_mtp = crate::transformer::weights::is_mtp_target_name(&linear_name);
 
-            prop_assert!(config.should_apply(&proj_name, None));
-            prop_assert!(config.should_apply(&linear_name, None));
+            prop_assert_eq!(config.should_apply(&proj_name, None), !proj_is_mtp);
+            prop_assert_eq!(config.should_apply(&linear_name, None), !linear_is_mtp);
             prop_assert!(!config.should_apply(&other_name, None));
         }
 
@@ -372,6 +374,17 @@ mod tests {
         assert!(config.should_apply("mlp_proj", None));
         assert!(config.should_apply("fc_linear", None));
         assert!(!config.should_apply("layer_norm", None));
+    }
+
+    #[test]
+    fn test_all_linear_excludes_mtp_targets() {
+        let config = LoRAConfig::new(8, 8.0).all_linear_layers();
+        for excluded in ["eh_proj", "mtp_proj", "nextn_proj", "mtp_linear"] {
+            assert!(!config.should_apply(excluded, None), "expected {excluded} excluded");
+        }
+        for allowed in ["q_proj", "gate_proj", "q_linear"] {
+            assert!(config.should_apply(allowed, None), "expected {allowed} allowed");
+        }
     }
 
     #[test]
