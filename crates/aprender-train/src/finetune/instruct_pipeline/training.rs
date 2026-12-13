@@ -116,6 +116,13 @@ impl InstructPipeline {
             self.model.config(),
             self.config.lora_rank,
         )?;
+        if self.config.lora_dropout > 0.0 && self.is_cuda() {
+            return Err(crate::Error::ConfigError("no --lora-dropout on CUDA QLoRA".into()));
+        }
+        #[cfg(feature = "gpu")]
+        if self.config.lora_dropout > 0.0 && self.wgpu_training.is_some() {
+            return Err(crate::Error::ConfigError("no --lora-dropout on WGPU".into()));
+        }
         Ok(self.train_step_unchecked(prompt_ids, response_ids))
     }
 

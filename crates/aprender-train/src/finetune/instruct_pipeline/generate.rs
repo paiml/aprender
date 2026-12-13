@@ -20,6 +20,9 @@ impl InstructPipeline {
     /// # Errors
     /// Returns error if no tokenizer is loaded.
     pub fn generate(&self, prompt: &str, config: &GenerateConfig) -> crate::Result<String> {
+        for lora in &self.lora_layers {
+            lora.eval();
+        }
         let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
             crate::Error::ConfigError("No tokenizer loaded — cannot generate text".into())
         })?;

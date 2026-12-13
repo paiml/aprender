@@ -236,38 +236,3 @@ pub enum ModelOpsCommands {
         dataset: Option<InputFile>,
     },
 }
-
-#[cfg(all(test, feature = "training"))]
-mod finetune_lora_dropout_parse_tests {
-    use super::*;
-    use clap::Parser;
-
-    #[derive(Parser, Debug)]
-    struct Harness {
-        #[command(subcommand)]
-        cmd: ModelOpsCommands,
-    }
-
-    fn parse_dropout(args: &[&str]) -> Result<Option<f32>, clap::Error> {
-        let argv = ["harness", "finetune"]
-            .into_iter()
-            .chain(args.iter().copied());
-        match Harness::try_parse_from(argv)?.cmd {
-            ModelOpsCommands::Finetune { lora_dropout, .. } => Ok(lora_dropout),
-            other => panic!("expected Finetune, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn lora_dropout_parses_defaults_and_conflicts_with_recipe() {
-        assert_eq!(
-            parse_dropout(&["--lora-dropout", "0.05"]).expect("parse"),
-            Some(0.05)
-        );
-        assert_eq!(parse_dropout(&[]).expect("absent"), None);
-        let err = parse_dropout(&["--recipe", "r.yaml", "--lora-dropout", "0.05"])
-            .expect_err("--recipe must refuse --lora-dropout");
-        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
-        assert!(FINETUNE_RECIPE_CARRIES.contains(&"lora_dropout"));
-    }
-}

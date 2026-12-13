@@ -122,9 +122,9 @@ fn resolve_model_params(model_size: Option<&str>, model_path: Option<&Path>) -> 
     }
 }
 
-/// Build plan configuration JSON value (tested directly; `lora_dropout` is emitted only when > 0).
+/// Display plan configuration as JSON.
 #[allow(clippy::disallowed_methods)]
-fn plan_json_value(
+fn display_plan_json(
     config: &OptimalConfig,
     req: &MemoryRequirement,
     model_params: u64,
@@ -132,9 +132,8 @@ fn plan_json_value(
     epochs: u32,
     learning_rate: f64,
     plan_only: bool,
-    lora_dropout: f32,
-) -> serde_json::Value {
-    let mut json = serde_json::json!({
+) {
+    let json = serde_json::json!({
         "model_params": model_params,
         "vram_gb": vram_gb,
         "recommended_method": format!("{:?}", config.method),
@@ -157,19 +156,14 @@ fn plan_json_value(
             "savings_percent": req.savings_percent,
         },
     });
-    if lora_dropout > 0.0 {
-        json["lora_dropout"] = serde_json::json!(lora_dropout);
-    }
-    json
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json).unwrap_or_default()
+    );
 }
 
 /// Display plan configuration as human-readable text.
-fn display_plan_text(
-    config: &OptimalConfig,
-    req: &MemoryRequirement,
-    vram_gb: f64,
-    lora_dropout: f32,
-) {
+fn display_plan_text(config: &OptimalConfig, req: &MemoryRequirement, vram_gb: f64) {
     println!("{}", "RECOMMENDED CONFIGURATION".white().bold());
     println!("{}", "═".repeat(50));
     println!();
@@ -179,9 +173,6 @@ fn display_plan_text(
     );
     println!("  Rank:             {}", config.rank.to_string().green());
     println!("  Alpha:            {:.1}", config.alpha);
-    if lora_dropout > 0.0 {
-        println!("  Dropout:          {lora_dropout}");
-    }
     println!(
         "  Trainable params: {} ({:.2}%)",
         format_params(config.trainable_params).yellow(),
@@ -347,7 +338,6 @@ fn build_instruct_config(
     learning_rate: f64,
     epochs: u32,
     max_seq_len: Option<usize>,
-    lora_dropout: f32,
 ) -> entrenar::finetune::instruct_pipeline::InstructConfig {
     use entrenar::finetune::instruct_pipeline::InstructConfig;
     InstructConfig {
@@ -359,7 +349,7 @@ fn build_instruct_config(
         gradient_clip_norm: Some(1.0),
         quantize_nf4: matches!(config.method, Method::QLoRA),
         lora_target_modules: InstructConfig::default().lora_target_modules,
-        lora_dropout,
+        ..InstructConfig::default()
     }
 }
 
@@ -430,16 +420,13 @@ fn execute_training(
 
     // 3. Create InstructPipeline from APR model.
     // Defect 2 fix: thread the CLI --max-seq-len through instead of hardcoding 512.
-    let instruct_config =
-        build_instruct_config(config, learning_rate, epochs, max_seq_len, lora_dropout);
+    let mut instruct_config = build_instruct_config(config, learning_rate, epochs, max_seq_len);
+    instruct_config.lora_dropout = lora_dropout;
 
     if !json_output {
         output::pipeline_stage("Training", output::StageStatus::Running);
         println!("  Method: {:?}", config.method);
         println!("  Rank: {}, Alpha: {:.1}", config.rank, config.alpha);
-        if lora_dropout > 0.0 {
-            println!("  LoRA dropout: {lora_dropout}");
-        }
         println!("  Epochs: {epochs}, LR: {learning_rate:.1e}");
         println!("  Data: {} samples", corpus.len());
     }
@@ -469,6 +456,7 @@ fn execute_training(
             json_output,
             corpus,
             wgpu_instruct_max_seq_len(&instruct_config),
+            lora_dropout,
         );
     }
 
@@ -716,7 +704,9 @@ fn execute_training_wgpu(
     json_output: bool,
     corpus: Vec<entrenar::finetune::instruct_corpus::InstructSample>,
     max_seq_len: usize,
+    lora_dropout: f32,
 ) -> Result<()> {
+    check_lora_dropout_compat(false, None, &[], "wgpu", lora_dropout)?;
     use entrenar::finetune::wgpu_pipeline::WgpuInstructPipeline;
     use entrenar::tokenizer::HfTokenizer;
 
@@ -1116,7 +1106,12 @@ fn execute_training(
     epochs: u32,
     learning_rate: f64,
     json_output: bool,
+    _model_size: Option<&str>,
+    _gpu_backend: &str,
+    _max_seq_len: Option<usize>,
+    lora_dropout: f32,
 ) -> Result<()> {
+    check_lora_dropout_compat(false, Some("non-training stub"), &[], "", lora_dropout)?;
     execute_training_stub(
         model_path,
         config,
@@ -1445,16 +1440,32 @@ pub(crate) fn resolve_run_config(
     Ok(config)
 }
 
-/// The LoRA dropout a run trains with: the user's `--lora-dropout` when given, else `default` (0.0).
-/// A value outside `[0.0, 1.0)` or non-finite is refused before any model is loaded.
 pub(crate) fn cli_lora_dropout_or(default: f32, cli: Option<f32>) -> Result<f32> {
-    match cli {
-        None => Ok(default),
-        Some(d) if d.is_finite() && (0.0..1.0).contains(&d) => Ok(d),
-        Some(d) => Err(CliError::ValidationFailed(format!(
-            "--lora-dropout must be a finite number in [0.0, 1.0), got {d}"
+    match cli.unwrap_or(default) {
+        d if d.is_finite() && (0.0..1.0).contains(&d) => Ok(d),
+        d => Err(CliError::ValidationFailed(format!(
+            "--lora-dropout invalid: {d}"
         ))),
     }
+}
+
+pub(crate) fn check_lora_dropout_compat(
+    merge: bool,
+    task: Option<&str>,
+    adapters: &[String],
+    gpu: &str,
+    d: f32,
+) -> Result<()> {
+    let m = merge
+        .then_some("--merge")
+        .or_else(|| task.filter(|t| matches!(*t, "classify" | "instruct" | "non-training stub")))
+        .or_else(|| (!adapters.is_empty()).then_some("--adapters"))
+        .or_else(|| (gpu == "wgpu").then_some("WGPU"));
+    m.filter(|_| d > 0.0).map_or(Ok(()), |t| {
+        Err(CliError::ValidationFailed(format!(
+            "--lora-dropout unsupported on {t}"
+        )))
+    })
 }
 
 /// Run the finetune command
@@ -1513,6 +1524,8 @@ pub(crate) fn run(
     if wait_gpu > 0 {
         wait_for_gpu_vram(wait_gpu, vram_gb, task)?;
     }
+
+    check_lora_dropout_compat(merge_mode, task, adapters, gpu_backend, lora_dropout)?;
 
     // Early sub-modes (merge / classify / multi-adapter) keep the classic 2e-4
     // default when --learning-rate is omitted. The rank-aware auto-lowering
@@ -1584,7 +1597,6 @@ pub(crate) fn run(
         epochs,
         learning_rate,
         plan_only,
-        lora_dropout,
         json_output,
     );
 
@@ -1849,7 +1861,6 @@ pub(crate) fn run_from_recipe(recipe_path: &Path, flags: &RecipeRunFlags<'_>) ->
                 flags.json_output,
                 flags.experimental_mps,
                 flags.gpu_share,
-                // `--recipe` refuses `--lora-dropout` (clap conflict), so a recipe run never sets one.
                 None,
             )
         },
@@ -2025,7 +2036,6 @@ fn run_finetune_training(
 }
 
 /// Display finetune plan (text or JSON).
-#[allow(clippy::too_many_arguments)]
 fn display_finetune_plan(
     config: &OptimalConfig,
     model_params: u64,
@@ -2033,7 +2043,6 @@ fn display_finetune_plan(
     epochs: u32,
     learning_rate: f64,
     plan_only: bool,
-    lora_dropout: f32,
     json_output: bool,
 ) {
     contract_pre_vram_feasibility!();
@@ -2043,7 +2052,7 @@ fn display_finetune_plan(
     if json_output {
         // A `--json` recipe run prints one document, the receipt, so the plan object is held back.
         if !super::finetune_recipe_run::plan_json_suppressed() {
-            let json = plan_json_value(
+            display_plan_json(
                 config,
                 &req,
                 model_params,
@@ -2051,15 +2060,10 @@ fn display_finetune_plan(
                 epochs,
                 learning_rate,
                 plan_only,
-                lora_dropout,
-            );
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json).unwrap_or_default()
             );
         }
     } else {
-        display_plan_text(config, &req, vram_gb, lora_dropout);
+        display_plan_text(config, &req, vram_gb);
     }
     contract_post_vram_feasibility!(&());
 }
