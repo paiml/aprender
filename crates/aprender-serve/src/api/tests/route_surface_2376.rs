@@ -406,6 +406,152 @@ async fn route_list_survives_the_envelope() {
 /// again mounted and advertised to nobody.
 ///
 /// Source-level because axum exposes no way to enumerate a `Router`'s paths.
+fn raw_str_end(b: &[u8], i: usize) -> Option<usize> {
+    let mut k = i + usize::from(b.get(i..i + 2) == Some(b"br"));
+    if b.get(k) != Some(&b'r') { return None; }
+    k += 1;
+    let h = b[k..].iter().take_while(|&&c| c == b'#').count();
+    if b.get(k + h) != Some(&b'"') { return None; }
+    let mut j = k + h + 1;
+    while j + h < b.len() {
+        if b[j] == b'"' && b[j + 1..=j + h].iter().all(|&c| c == b'#') {
+            return Some(j + 1 + h);
+        }
+        j += 1;
+    }
+    Some(b.len())
+}
+
+fn str_or_char_end(b: &[u8], i: usize) -> Option<usize> {
+    if b[i] == b'"' || b[i..].starts_with(b"b\"") {
+        let mut j = i + 1 + usize::from(b[i] == b'b');
+        while j < b.len() && b[j] != b'"' {
+            j += 1 + usize::from(b[j] == b'\\');
+        }
+        return Some((j + 1).min(b.len()));
+    }
+    if b[i] != b'\'' { return None; }
+    if b.get(i + 1) == Some(&b'\\') {
+        let off = b.get(i + 3..b.len().min(i + 16))?.iter().position(|&c| c == b'\'')?;
+        return Some(i + 4 + off);
+    }
+    let ch = std::str::from_utf8(b.get(i + 1..)?).ok()?.chars().next()?;
+    let end = i + 1 + ch.len_utf8();
+    (ch != '\'' && b.get(end) == Some(&b'\'')).then_some(end + 1)
+}
+
+fn lex_end(b: &[u8], i: usize) -> Option<(usize, bool)> {
+    if b[i..].starts_with(b"//") {
+        return Some((i + b[i..].iter().position(|&c| c == b'\n').unwrap_or(b.len() - i), true));
+    }
+    if b[i..].starts_with(b"/*") {
+        let off = b[i + 2..].windows(2).position(|w| w == b"*/").map_or(b.len() - i, |p| p + 4);
+        return Some((i + off, true));
+    }
+    raw_str_end(b, i).or_else(|| str_or_char_end(b, i)).map(|n| (n, false))
+}
+
+fn skip_balanced(b: &[u8], mut j: usize, open: u8, close: u8, mut depth: usize, stop_semi: bool) -> usize {
+    while j < b.len() {
+        if let Some((next, _)) = lex_end(b, j) { j = next; continue; }
+        if stop_semi && depth == 0 && b[j] == b';' { return j + 1; }
+        if b[j] == close && depth == 1 { return j + 1; }
+        depth = depth + usize::from(b[j] == open) - usize::from(b[j] == close && depth > 0);
+        j += 1;
+    }
+    b.len()
+}
+
+fn strip_non_prod(src: &str) -> String {
+    let (b, mut out, mut i) = (src.as_bytes(), String::with_capacity(src.len()), 0);
+    while i < b.len() {
+        if let Some((next, is_comment)) = lex_end(b, i) {
+            if is_comment { out.push(' '); } else { out.push_str(&src[i..next]); }
+            i = next;
+        } else if b[i..].starts_with(b"#[") {
+            let end = skip_balanced(b, i + 2, b'[', b']', 1, false);
+            let compact: String = src[i + 2..end.saturating_sub(1)].chars().filter(|c| !c.is_whitespace()).collect();
+            if compact == "cfg(test)" || compact.starts_with("cfg(all(test,") {
+                out.push(' ');
+                i = skip_balanced(b, end, b'{', b'}', 0, true);
+            } else {
+                out.push_str(&src[i..end]);
+                i = end;
+            }
+        } else if let Some(ch) = src[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn skip_table_fold(src: &str, i: usize) -> Option<usize> {
+    let b = src.as_bytes();
+    let ident = |&c: &u8| c.is_ascii_alphanumeric() || c == b'_';
+    if !b[i..].starts_with(b"for") || b.get(i.wrapping_sub(1)).is_some_and(ident) || b.get(i + 3).is_some_and(ident) {
+        return None;
+    }
+    let close = skip_balanced(b, src[i..].find('{')? + i, b'{', b'}', 0, true);
+    let compact: String = src[i..close].chars().filter(|c| !c.is_whitespace()).collect();
+    let allowed = [
+        "for(_,path,handler)intable{router=router.route(path,handler);}",
+        "for(_,path,handler)intable{router=router.route(path,handler,);}",
+    ];
+    allowed.contains(&compact.as_str()).then_some(close)
+}
+
+fn first_arg_end(b: &[u8], mut j: usize) -> usize {
+    let mut depth = 0usize;
+    while j < b.len() {
+        if let Some((next, _)) = lex_end(b, j) { j = next; continue; }
+        if matches!(b[j], b'(' | b'[' | b'{') { depth += 1; }
+        else if depth > 0 && matches!(b[j], b')' | b']' | b'}') { depth -= 1; }
+        else if depth == 0 && matches!(b[j], b',' | b')') { return j; }
+        j += 1;
+    }
+    b.len()
+}
+
+fn check_route_call(prod: &str, i: usize, hand_mounted: &[&str]) -> Option<Result<(usize, String), String>> {
+    let b = prod.as_bytes();
+    if !b[i..].starts_with(b".route") || b.get(i.wrapping_sub(1)) == Some(&b'.') {
+        return None;
+    }
+    let k = i + 6 + b[i + 6..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+    if b.get(k) != Some(&b'(') { return None; }
+    let a = k + 1 + b[k + 1..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+    if b.get(a) != Some(&b'"') {
+        let expr = prod[a..first_arg_end(b, a)].trim();
+        return Some(Err(format!("non-literal `.route({expr}, ...)` bypasses route_table()")));
+    }
+    let end = lex_end(b, a).map_or(b.len(), |(n, _)| n);
+    let path = &prod[a + 1..end.saturating_sub(1)];
+    if !hand_mounted.contains(&path) {
+        return Some(Err(format!("`{path}` mounted directly outside route_table()")));
+    }
+    Some(Ok((end, path.to_string())))
+}
+
+/// Audit `router.rs` production source so every `.route(...)` comes from
+/// `route_table()` or an explicit `hand_mounted` string literal allowlist.
+fn audit_router_mounts(src: &str, hand_mounted: &[&str]) -> Result<Vec<String>, String> {
+    let prod = strip_non_prod(src);
+    let (b, mut literal_mounts, mut i) = (prod.as_bytes(), Vec::new(), 0);
+    while i < b.len() {
+        if let Some(next) = lex_end(b, i).map(|(n, _)| n).or_else(|| skip_table_fold(&prod, i)) {
+            i = next;
+        } else if let Some(res) = check_route_call(&prod, i, hand_mounted) {
+            let (next, path) = res?;
+            literal_mounts.push(path);
+            i = next;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(literal_mounts)
+}
+
 #[test]
 fn every_mounted_route_comes_from_the_route_table() {
     let src = include_str!("../router.rs");
@@ -427,33 +573,29 @@ fn every_mounted_route_comes_from_the_route_table() {
          thing, or the table was dismantled. Fix the parser, not this number."
     );
 
-    // Any `.route(` whose first argument is a string literal is a direct mount
-    // that bypasses the table. `.route(path, handler)` in the fold loop is not.
-    let literal_mounts: Vec<&str> = src
-        .match_indices(".route(")
-        .filter_map(|(i, m)| {
-            let rest = &src[i + m.len()..];
-            let arg = rest.trim_start();
-            let arg = arg.strip_prefix('"')?;
-            let end = arg.find('"')?;
-            Some(&arg[..end])
-        })
-        .collect();
-
-    for path in &literal_mounts {
-        assert!(
-            HAND_MOUNTED.contains(path),
-            "`{path}` is mounted by a hand-written .route() call rather than from \
-             route_table(), so it is advertised to nobody — neither the 404 body nor \
-             the `apr serve` startup banner will name it. Add it to a *_routes() table."
-        );
-    }
+    let literal_mounts =
+        audit_router_mounts(src, HAND_MOUNTED).unwrap_or_else(|e| panic!("{e}"));
 
     // And the hand-mounted allowlist must not rot: `/` really is still mounted.
     assert!(
-        literal_mounts.contains(&"/"),
+        literal_mounts.iter().any(|p| p == "/"),
         "`GET /` is no longer mounted directly; the allowlist is stale: {literal_mounts:?}"
     );
+}
+
+#[test]
+fn non_literal_and_cfg_test_mount_guards() {
+    for (src, needle) in [
+        ("const MUTANT_PATH: &str = \"/s\"; fn p(r: R) { r.route(MUTANT_PATH, get(h)); }", "MUTANT_PATH"),
+        ("fn p(r: R) { r.route (\n    MUTANT_PATH,\n    get(h),\n); }", "MUTANT_PATH"),
+        ("fn p(r: R) { r.route(\"/unlisted\", get(h)); }", "/unlisted"),
+        ("#[cfg(test)]\nmod t { fn f() { R::new().route(TEST_CONST, post(h)); } }\nfn p(r: R) { r.route(MUTANT_PATH, get(h)); }", "MUTANT_PATH"),
+    ] {
+        let err = audit_router_mounts(src, &["/"]).expect_err("mutant mount must fail");
+        assert!(err.contains(needle), "missing `{needle}` in `{err}`");
+    }
+    let ok_src = "fn p(mut router: R) { router = router.route(\"/\", get(h)); for (_, path, handler) in table { router = router.route(path, handler); } }\n#[cfg(test)]\nmod t { const TEST_CONST: &str = \"/x\"; fn f() { R::new().route(TEST_CONST, post(h)); } }";
+    assert!(audit_router_mounts(ok_src, &["/"]).is_ok());
 }
 
 /// The Ollama discovery surface must EXIST, not merely be self-consistent.
