@@ -261,7 +261,7 @@ fn check_guidance(id: u8) -> Option<(&'static str, &'static str)> {
         )),
         31 => Some((
             "no tensor entirely zero",
-            "a tensor is all zeros; check the source file was written completely, or re-run with --strict",
+            "a tensor is all zeros; check the source file was written completely",
         )),
         _ => None,
     }

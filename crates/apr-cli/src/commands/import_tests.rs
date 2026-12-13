@@ -568,7 +568,9 @@ fn import_warnings_name_failed_checks_8542() {
     let fail = mk(31, CheckStatus::Fail("All-zero tensors: foo.weight".into()));
     assert!(fail
         .iter()
-        .any(|m| m.contains("All-zero tensors: foo.weight") && m.contains("--strict")));
+        .any(|m| m.contains("All-zero tensors: foo.weight")
+            && m.contains("Check #31")
+            && m.contains("check the source file")));
     let skip = mk(6, CheckStatus::Skip("Not implemented".into()));
     assert!(skip
         .iter()
@@ -811,11 +813,11 @@ fn import_warnings_fail_31_all_zero_names_expected_and_truthful_action() {
     assert!(
         line.ends_with(
             "— expected no tensor entirely zero; \
-             a tensor is all zeros; check the source file was written completely, \
-             or re-run with --strict"
+             a tensor is all zeros; check the source file was written completely"
         ),
         "exact expected and advice text: {line}"
     );
+    assert!(!line.contains("--strict"), "no --strict advice: {line}");
 }
 
 include!("import_tests_include_01.rs");
