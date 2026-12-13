@@ -2380,3 +2380,15 @@ fn adapter_output_lines_refuses_a_run_that_wrote_no_adapter_8635() {
     assert!(err.contains("no adapter was written"), "{err}");
     assert!(err.contains("model.safetensors"), "{err}");
 }
+
+#[test]
+fn adapter_output_lines_refuses_a_zero_byte_adapter_8635() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let best = dir.path().join("best");
+    std::fs::create_dir_all(&best).expect("mkdir best");
+    std::fs::write(best.join("model.safetensors"), b"").expect("write empty adapter");
+    let err = adapter_output_lines(dir.path())
+        .expect_err("zero-byte adapter must fail")
+        .to_string();
+    assert!(err.contains("missing or empty"), "{err}");
+}

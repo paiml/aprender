@@ -639,9 +639,11 @@ fn display_training_result(
 pub(crate) fn adapter_output_lines(checkpoint_dir: &Path) -> Result<Vec<String>> {
     let best = checkpoint_dir.join("best");
     let adapter = best.join("model.safetensors");
-    if !adapter.is_file() {
+    // A zero-byte file is a failed write, not an adapter.
+    let written = std::fs::metadata(&adapter).is_ok_and(|m| m.is_file() && m.len() > 0);
+    if !written {
         return Err(CliError::ValidationFailed(format!(
-            "training finished but no adapter was written: {} does not exist",
+            "training finished but no adapter was written: {} is missing or empty",
             adapter.display()
         )));
     }
