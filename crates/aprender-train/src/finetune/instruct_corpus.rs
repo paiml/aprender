@@ -44,6 +44,31 @@ pub struct InstructMetadata {
 /// startup line prints it, so change it only together with that format.
 pub const CHAT_TEMPLATE_NAME: &str = "chatml";
 
+/// Chat template (`ChatMl` or `Qwen4Exp`) for response-only masking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstructChatTemplate {
+    ChatMl,
+    Qwen4Exp,
+}
+
+impl InstructChatTemplate {
+    /// Infer template from HF `model_type` or `architectures`.
+    #[must_use]
+    pub fn from_model_metadata(mt: Option<&str>, arch: Option<&str>) -> Self {
+        let q = matches!(mt, Some("qwen4_exp" | "qwen4_exp_text"))
+            || arch == Some("Qwen4ExpForConditionalGeneration");
+        [Self::ChatMl, Self::Qwen4Exp][usize::from(q)]
+    }
+    /// Format `s`; fails on malformed `Qwen4Exp` spans or render errors.
+    pub fn format(self, s: &InstructSample) -> crate::Result<(String, String)> {
+        if self == Self::ChatMl {
+            return Ok(format_chat_prompt(s));
+        }
+        aprender::text::chat_template::qwen4_turn(s.system.as_deref(), &s.instruction, &s.response)
+            .map_err(|e| crate::Error::Validation(format!("qwen4_exp: {e}")))
+    }
+}
+
 /// Format an instruction sample as a Qwen chat prompt.
 ///
 /// Uses the `<|im_start|>` / `<|im_end|>` template that Qwen2.5 models expect.

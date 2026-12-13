@@ -1,0 +1,24 @@
+[package]
+name = "aprender-train-protocol"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Typed training protocol, cache-padded event payloads, and recipe contract schema constants"
+publish = false
+[lib]
+name = "aprender_train_protocol"
+[lints]
+workspace = true
+[features]
+yaml = ["dep:serde-saphyr"]
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+serde-saphyr = { workspace = true, optional = true }
+[build-dependencies]
+provable-contracts.workspace = true
+[dev-dependencies]
+provable-contracts.workspace = true

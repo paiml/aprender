@@ -561,3 +561,15 @@ fn chat_template_qwen4_exp_agrees_with_the_published_jinja_on_edge_shapes() {
         }
     }
 }
+
+#[test]
+fn chat_template_qwen4_exp_try_split_thinking_rejects_malformed_spans() {
+    let f = try_split_thinking;
+    assert!(f("ok").expect("ok") == (None, "ok".into()));
+    assert!(f("<think>\nA\n</think>\n\n4").expect("ok") == (Some("A".into()), "4".into()));
+    let a = ["<think>\nu", "x</think>4", "p<think>a</think>4"];
+    assert!(a.into_iter().all(|s| f(s).is_err()));
+    assert!(f("<think>a<think>b</think></think>4").is_err());
+    assert!(f("<think>a</think>b</think>4").is_err());
+    assert!(qwen4_turn(None, "<tool_response>x</tool_response>", "4").is_err());
+}
