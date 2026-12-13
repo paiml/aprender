@@ -247,6 +247,7 @@ impl AprScene for DemoScene {
             seed: self.seed,
             sim_sha: [0x5a; 32],
             scene_sha: [0xa5; 32],
+            scene_ir_version: crate::version::scene_ir_version(),
         };
         arena.finish(header, CameraRig::default(), LightingRigId::THREE_POINT)
     }
@@ -2599,6 +2600,7 @@ fn packet_header_refuses_unset_digests_and_a_pts_off_the_clock() {
         seed: 7,
         sim_sha: [1; 32],
         scene_sha: [2; 32],
+        scene_ir_version: crate::version::scene_ir_version(),
     };
     let check = |h: PacketHeader| {
         ScenePacketArena::new()
@@ -2656,6 +2658,7 @@ fn text_manifest_needs_one_finite_positive_box_per_run() {
         seed: 7,
         sim_sha: [1; 32],
         scene_sha: [2; 32],
+        scene_ir_version: crate::version::scene_ir_version(),
     };
     let finish = |arena: ScenePacketArena| {
         arena
@@ -2848,4 +2851,55 @@ fn camera_relative_geometry_and_bound() {
             assert_eq!(pc.validate(z), invalid(PacketItem::Camera, 0, rule));
         }
     }
+}
+
+/// FALSIFY-SCENE-IR-V2-009: a packet carries `scene_ir_version` (semver plus schema hash) and
+/// `ScenePacketRef::validate` fails closed on any unknown semver or schema hash.
+#[test]
+fn scene_ir_version_accepts_known_and_refuses_unknown() {
+    use crate::{scene_ir_version, SceneIrVersion, SCENE_IR_SCHEMA_SPEC, SCENE_IR_SEMVER};
+
+    let mut scene = DemoScene::new();
+    scene.reset(7);
+    let theme = ResolvedTheme::sovereign_default(1920, 1080).expect("theme");
+    let z = &theme.safe_zones;
+    let mut arena = ScenePacketArena::new();
+    let good = scene.extract_scene(&theme, &mut arena);
+
+    assert_eq!(good.header.scene_ir_version, scene_ir_version());
+    assert_eq!(good.validate(z), Ok(()));
+
+    // Mutating schema_hash while keeping semver must be refused: schema hash is the compat key.
+    let mut bad_hash = good.header;
+    bad_hash.scene_ir_version.schema_hash[0] ^= 0xff;
+    let pkt_bad_hash = ScenePacketRef {
+        header: bad_hash,
+        ..good
+    };
+    assert_eq!(
+        pkt_bad_hash.validate(z),
+        invalid(PacketItem::Header, 0, "unknown scene_ir_version")
+    );
+
+    // Mutating semver while keeping schema_hash must also be refused.
+    let mut bad_semver = good.header;
+    bad_semver.scene_ir_version = SceneIrVersion {
+        semver: "9.9.9",
+        schema_hash: scene_ir_version().schema_hash,
+    };
+    let pkt_bad_semver = ScenePacketRef {
+        header: bad_semver,
+        ..good
+    };
+    assert_eq!(
+        pkt_bad_semver.validate(z),
+        invalid(PacketItem::Header, 0, "unknown scene_ir_version")
+    );
+
+    // Changing the canonical schema spec moves the schema hash.
+    assert!(SCENE_IR_SCHEMA_SPEC.contains("scene_ir_version:SceneIrVersion"));
+    assert_ne!(
+        SceneIrVersion::compute(SCENE_IR_SEMVER, "mutated-spec").schema_hash,
+        scene_ir_version().schema_hash
+    );
 }
