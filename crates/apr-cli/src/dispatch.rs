@@ -1189,6 +1189,8 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             method,
             rank,
             lora_alpha,
+            lora_dropout,
+            target_modules,
             vram,
             plan,
             data,
@@ -1271,6 +1273,8 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
                 *experimental_mps,
                 *gpu_share,
                 *lora_alpha,
+                *lora_dropout,
+                target_modules.as_deref(),
             )
         }
         Commands::ModelOps(ModelOpsCommands::Prune {

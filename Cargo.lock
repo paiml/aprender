@@ -1892,6 +1892,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aprender-train-protocol"
+version = "0.76.1"
+dependencies = [
+ "aprender-contracts",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+]
+
+[[package]]
 name = "aprender-train-shell"
 version = "0.76.1"
 dependencies = [

@@ -1,14 +1,15 @@
-
 /// The flags `apr finetune --recipe` refuses, because the recipe carries their value
 /// (CRUX-001). clap ignores defaults here: only a flag the user typed conflicts.
 /// Two values the recipe may carry are NOT here: `--model-size` and `--output` are accepted
 /// and win over `model_size` and `output.dir` (finetune.rs `recipe_overrides` records it).
 #[cfg(feature = "training")]
-pub(crate) const FINETUNE_RECIPE_CARRIES: [&str; 20] = [
+pub(crate) const FINETUNE_RECIPE_CARRIES: [&str; 22] = [
     "file",
     "method",
     "rank",
     "lora_alpha",
+    "lora_dropout",
+    "target_modules",
     "data",
     "adapter",
     "merge",
@@ -44,6 +45,12 @@ pub enum ModelOpsCommands {
         /// LoRA alpha (scaling numerator). Must be positive. Default: the planner's alpha (2 x rank).
         #[arg(long, value_name = "ALPHA")]
         lora_alpha: Option<f32>,
+        /// LoRA dropout probability in [0.0, 1.0) (default: 0.0)
+        #[arg(long, value_name = "DROPOUT")]
+        lora_dropout: Option<f32>,
+        /// LoRA target modules (comma-separated, e.g. `q_proj,v_proj` or `all-linear`; default: `q_proj,v_proj`)
+        #[arg(long, value_name = "MODULES")]
+        target_modules: Option<FreeText>,
         /// Available VRAM in GB
         #[arg(long, default_value = "16.0")]
         vram: f64,
@@ -281,5 +288,37 @@ mod lora_alpha_parse_tests {
     #[test]
     fn lora_alpha_is_listed_as_a_recipe_carried_flag() {
         assert!(FINETUNE_RECIPE_CARRIES.contains(&"lora_alpha"));
+    }
+}
+
+#[cfg(all(test, feature = "training"))]
+mod target_modules_parse_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser, Debug)]
+    struct Harness {
+        #[command(subcommand)]
+        cmd: ModelOpsCommands,
+    }
+
+    fn parse_tm(args: &[&str]) -> Result<Option<String>, clap::Error> {
+        let mut argv = vec!["harness", "finetune"];
+        argv.extend_from_slice(args);
+        match Harness::try_parse_from(argv)?.cmd {
+            ModelOpsCommands::Finetune { target_modules, .. } => {
+                Ok(target_modules.map(|t| t.as_str().to_string()))
+            }
+            other => panic!("expected Finetune, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn target_modules_cli_parses_defaults_and_conflicts_with_recipe() {
+        assert_eq!(parse_tm(&["--target-modules", "q_proj,v_proj"]).unwrap().as_deref(), Some("q_proj,v_proj"));
+        assert_eq!(parse_tm(&[]).unwrap(), None);
+        let err = parse_tm(&["--recipe", "r.yaml", "--target-modules", "q_proj,v_proj"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert!(FINETUNE_RECIPE_CARRIES.contains(&"target_modules"));
     }
 }

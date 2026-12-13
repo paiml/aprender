@@ -310,6 +310,7 @@ Workspace crates:
 | `aprender-train-distill` | End-to-end knowledge distillation CLI |
 | `aprender-train-inspect` | SafeTensors model inspection and format conversion |
 | `aprender-train-lora` | LoRA/QLoRA configuration optimizer and memory planner |
+| `aprender-train-protocol` | Typed training protocol, cache-padded event payloads, and recipe contract schema constants |
 | `aprender-train-shell` | Interactive REPL for HuggingFace model exploration and distillation |
 | `aprender-train-wasm` | WASM bindings for Entrenar training monitor |
 | `aprender-tsp` | Local TSP optimization with personalized .apr models |

@@ -46,6 +46,12 @@ pub(crate) fn read_apr_architecture(
         metadata.rope_theta,
         metadata.architecture.as_deref(),
     )
+    .map(|mut c| {
+        let m = Some(metadata.model_type).filter(|s| !s.is_empty() && s != "unknown");
+        c.hf_architecture = metadata.hf_architecture.or(c.hf_architecture);
+        c.hf_model_type = metadata.hf_model_type.or(m).or(c.hf_model_type);
+        c
+    })
 }
 
 /// Whether `path` starts with an APR magic (`APR\0` v2 or `APRN` v1).
@@ -155,6 +161,8 @@ fn read_hf_config_json(dir: &Path) -> Option<entrenar::transformer::TransformerC
 fn read_hf_config_file(config_path: &Path) -> Option<entrenar::transformer::TransformerConfig> {
     let data = std::fs::read_to_string(config_path).ok()?;
     let json: serde_json::Value = serde_json::from_str(&data).ok()?;
+    let ha = json["architectures"][0].as_str().map(Into::into);
+    let hm = json["model_type"].as_str().map(str::to_string);
     let json = json.get("text_config").unwrap_or(&json);
 
     let hidden_size = json.get("hidden_size")?.as_u64()? as usize;
@@ -203,8 +211,8 @@ fn read_hf_config_file(config_path: &Path) -> Option<entrenar::transformer::Tran
         use_bias,
         head_dim_override: None,
         architecture: entrenar::transformer::ModelArchitecture::Decoder,
-        hf_architecture: None,
-        hf_model_type: None,
+        hf_architecture: ha,
+        hf_model_type: hm.or_else(|| json["model_type"].as_str().map(Into::into)),
         tie_word_embeddings: false,
     })
 }
@@ -301,6 +309,7 @@ fn transformer_config_from_apr_metadata(
     // Determine use_bias from architecture family
     let use_bias = matches!(architecture, Some(a) if a.starts_with("qwen2"));
 
+    let (hf_architecture, hf_model_type) = TransformerConfig::hf_metadata_from_arch(architecture);
     Some(TransformerConfig {
         hidden_size: hidden,
         num_attention_heads: heads,
@@ -314,8 +323,8 @@ fn transformer_config_from_apr_metadata(
         use_bias,
         head_dim_override: None,
         architecture: entrenar::transformer::ModelArchitecture::Decoder,
-        hf_architecture: None,
-        hf_model_type: None,
+        hf_architecture,
+        hf_model_type,
         tie_word_embeddings: false,
     })
 }
@@ -400,6 +409,13 @@ mod arch_resolution_tests {
             config.hidden_size, 896,
             "0.5B is qwen2-0.5b: hidden size 896"
         );
+    }
+
+    #[test]
+    fn qwen4_metadata_plumbing_reaches_qwen4_template() {
+        let (a, b, c, d, n, f) = (Some(64), Some(2), Some(256), Some(1000), None, None);
+        let m = transformer_config_from_apr_metadata(a, b, n, c, b, d, n, f, f, Some("qwen4_exp"));
+        assert_eq!(m.expect("apr").hf_model_type.as_deref(), Some("qwen4_exp"));
     }
 
     #[test]

@@ -80,6 +80,8 @@ fn test_run_no_model() {
         false,
         0,
         None,
+        None,
+        None,
     );
     assert!(result.is_err());
 }
@@ -118,6 +120,8 @@ fn test_run_plan_with_model_size() {
         false,
         0,
         None,
+        None,
+        None,
     );
     assert!(result.is_ok());
 }
@@ -155,6 +159,8 @@ fn test_run_plan_json() {
         true,
         false,
         0,
+        None,
+        None,
         None,
     );
     assert!(result.is_ok());
@@ -195,6 +201,8 @@ fn test_run_with_model_file() {
         false,
         false,
         0,
+        None,
+        None,
         None,
     );
     assert!(result.is_ok());
@@ -326,6 +334,8 @@ fn test_run_training_creates_adapter() {
         true,
         false,
         0,
+        None,
+        None,
         None,
     );
     // Training fails with a minimal model (missing norm weights, etc.)
@@ -1208,9 +1218,10 @@ fn build_classify_config_defaults_max_seq_len_when_none() {
 fn build_instruct_config_threads_max_seq_len() {
     // A user-supplied --max-seq-len must reach InstructConfig.max_seq_len on the
     // instruct/LoRA path, NOT be silently dropped to the old hardcoded 512.
+    use entrenar::finetune::instruct_pipeline::LoraModule;
     let mut config = plan(1_000_000_000, 24.0, Method::LoRA).expect("plan lora");
     config.method = Method::LoRA;
-    let cfg = build_instruct_config(&config, 1e-4, 3, Some(384));
+    let cfg = build_instruct_config(&config, 1e-4, 3, Some(384), LoraModule::default_targets());
     assert_eq!(
         cfg.max_seq_len, 384,
         "--max-seq-len 384 must be honored, not dropped to 512"
@@ -1221,10 +1232,10 @@ fn build_instruct_config_threads_max_seq_len() {
 
 #[test]
 fn build_instruct_config_defaults_max_seq_len_to_512_when_absent() {
-    use entrenar::finetune::instruct_pipeline::InstructConfig;
+    use entrenar::finetune::instruct_pipeline::{InstructConfig, LoraModule};
     let mut config = plan(1_000_000_000, 24.0, Method::QLoRA).expect("plan qlora");
     config.method = Method::QLoRA;
-    let cfg = build_instruct_config(&config, 5e-5, 1, None);
+    let cfg = build_instruct_config(&config, 5e-5, 1, None, LoraModule::default_targets());
     assert_eq!(cfg.max_seq_len, InstructConfig::default().max_seq_len);
     assert_eq!(cfg.max_seq_len, 512);
     assert!(cfg.quantize_nf4, "QLoRA method → NF4 on");
@@ -1319,6 +1330,8 @@ fn run_with_missing_model_file_errors() {
         false,         // experimental_mps
         0,             // gpu_share
         None,          // lora_alpha
+        None,          // lora_dropout
+        None,          // target_modules
     );
     assert!(result.is_err());
 }
@@ -2485,4 +2498,16 @@ fn resolve_adapter_path_prefers_known_names_8635() {
     let d = dir(&["model.safetensors", "extra.apr"]);
     let err = resolve_adapter_path(d.path()).unwrap_err().to_string();
     assert!(err.contains("multiple adapter files"), "{err}");
+}
+
+#[cfg(feature = "training")]
+#[test]
+fn wgpu_sft_turn_wraps_only_qwen4_exp_8638() {
+    let j = r#"{"instruction":"q","response":"<think>\nA\n</think>\n\n4","system":"S"}"#;
+    let s = serde_json::from_str(j).expect("s");
+    let mut mc = entrenar::transformer::TransformerConfig::tiny();
+    assert!(wgpu_sft_turn(&s, &mc).expect("raw") == ("q".into(), s.response.clone()));
+    mc.hf_model_type = Some("qwen4_exp".into());
+    let (p, r) = wgpu_sft_turn(&s, &mc).expect("q4");
+    assert!(p.ends_with("<|im_start|>assistant\n") && r == format!("{}<|im_end|>", s.response));
 }

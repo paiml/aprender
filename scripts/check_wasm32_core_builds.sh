@@ -40,6 +40,7 @@ BROWSER_PKG="aprender-present-lib"
 # aprender-viz needs its `wasm` feature for the wasm-bindgen deps. It did not build for wasm32
 # until aprender#6911 (the deps sat under a linux-only target table). Checked with --features wasm.
 VIZ_PKG="aprender-viz"
+PROTO_PKG="aprender-train-protocol"
 PKG_FEATURES=""
 # One of the two MMIX constants from #2310. Kept as data so the self-test and
 # the comment above cannot drift apart.
@@ -186,6 +187,9 @@ case "${1:-}" in
         main_check || exit 1
         PKG="${VIZ_PKG}"
         PKG_FEATURES="wasm"
+        main_check || exit 1
+        PKG="${PROTO_PKG}"
+        PKG_FEATURES=""
         main_check || exit 1
         ;;
     *)

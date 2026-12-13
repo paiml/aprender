@@ -11,7 +11,10 @@
 //! - F-LOOP-008: Val split disjoint
 //! - F-LOOP-010: Early stopping respects patience
 
-use super::instruct_corpus::{format_chat_prompt, InstructSample, CHAT_TEMPLATE_NAME};
+#[allow(unused_imports)]
+use super::instruct_corpus::{
+    format_chat_prompt, InstructChatTemplate, InstructSample, CHAT_TEMPLATE_NAME,
+};
 use super::instruct_pipeline::{InstructPipeline, LossWindow};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -228,6 +231,12 @@ impl InstructTrainer {
         Ok(Self { pipeline, config, train_data, val_data, rng_seed, data_hash, telemetry })
     }
 
+    fn chat_template(&self) -> InstructChatTemplate {
+        let c = self.pipeline.model.config();
+        let (mt, arch) = (c.hf_model_type.as_deref(), c.hf_architecture.as_deref());
+        InstructChatTemplate::from_model_metadata(mt, arch)
+    }
+
     /// Write the per-epoch checkpoint when `epoch` falls on the `save_every` cadence.
     fn save_periodic_checkpoint(
         &mut self,
@@ -272,7 +281,7 @@ impl InstructTrainer {
 
         // Pre-tokenize validation data (frozen across epochs)
         // KAIZEN-046: Removed unnecessary .clone() — both borrows are immutable.
-        let val_prepared = self.prepare_samples(&self.val_data);
+        let val_prepared = self.prepare_samples(&self.val_data)?;
 
         // KAIZEN-046: Pre-collect validation token IDs once (was: re-cloned every epoch).
         let val_prompts: Vec<Vec<u32>> =
@@ -292,14 +301,15 @@ impl InstructTrainer {
 
             // Pre-tokenize training data for this epoch (after shuffle)
             // KAIZEN-046: Removed unnecessary .clone() — both borrows are immutable.
-            let train_prepared = self.prepare_samples(&self.train_data);
+            let train_prepared = self.prepare_samples(&self.train_data)?;
 
             // ── Train ──
             let mut epoch_loss = 0.0f32;
             let mut epoch_tokens = 0usize;
             let n_steps = train_prepared.len();
             if epoch == 0 {
-                let scope = training_scope_line(CHAT_TEMPLATE_NAME, &train_prepared, |p, r| {
+                let tpl = [CHAT_TEMPLATE_NAME, "qwen4_exp"][self.chat_template() as usize];
+                let scope = training_scope_line(tpl, &train_prepared, |p, r| {
                     self.pipeline.scope_window(p, r)
                 });
                 eprintln!("{scope}");
@@ -408,15 +418,15 @@ impl InstructTrainer {
     }
 
     /// Prepare samples by tokenizing prompt and response.
-    fn prepare_samples(&self, samples: &[InstructSample]) -> Vec<PreparedSample> {
+    fn prepare_samples(&self, samples: &[InstructSample]) -> crate::Result<Vec<PreparedSample>> {
         samples
             .iter()
             .map(|sample| {
-                let (prompt_text, response_text) = format_chat_prompt(sample);
-                PreparedSample {
+                let (prompt_text, response_text) = self.chat_template().format(sample)?;
+                Ok(PreparedSample {
                     prompt_ids: self.pipeline.tokenize(&prompt_text),
                     response_ids: self.pipeline.tokenize(&response_text),
-                }
+                })
             })
             .collect()
     }
@@ -537,6 +547,7 @@ impl InstructTrainer {
             "samples_per_sec": metrics.samples_per_sec,
             "lora_rank": self.pipeline.config.lora_rank,
             "lora_alpha": self.pipeline.config.lora_alpha,
+            "lora_dropout": self.pipeline.config.lora_dropout,
             "data_hash": self.data_hash,
         });
 
@@ -725,6 +736,15 @@ mod tests {
             training_scope_line("chatml", &samples, |p, r| pipe.scope_window(p, r)),
             "[training] chat template: chatml; loss mask: response-only; scored 14 of 64 tokens"
         );
+    }
+
+    #[test]
+    fn qwen4_trainer_infers_template() {
+        let mut mc = TransformerConfig::tiny();
+        mc.hf_model_type = Some("qwen4_exp".into());
+        let p = InstructPipeline::new(&mc, Default::default()).expect("p");
+        let t = InstructTrainer::new(p, make_corpus(2), Default::default()).expect("t");
+        assert_eq!(t.chat_template(), InstructChatTemplate::Qwen4Exp);
     }
 
     #[test]
