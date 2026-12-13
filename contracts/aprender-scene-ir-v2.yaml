@@ -197,8 +197,8 @@ falsification_tests:
     if_fails: "a rendered clip cannot be traced to its simulation from the packet"
 
   - id: FALSIFY-SCENE-IR-V2-004
-    status: planned
-    rule: "Row 4, camera-relative geometry. PLANNED RED TEST (not written): with the camera at world x = 16777216 and an instance at x = 16777217, the packet must hold eye x = 0 and instance x = 1 (casting to f32 before subtracting gives 0); a packet holding a coordinate of magnitude above 65536 must be refused by validate. On main: CameraRig.eye, target and up, and Instance3d.transform, are world-space f32 with no subtract step (packet.rs)."
+    test: "cargo test -p aprender-scene-ir --lib -- camera_relative_geometry_and_bound"
+    rule: "Row 4, camera-relative geometry. With the camera at world x = 16777216 and an instance at x = 16777217, the packet holds eye x = 0 and instance x = 1 via f64 subtraction before the f32 cast (casting to f32 before subtracting gives 0); any packet coordinate of magnitude above 65536 in CameraRig, Instance3d, or Light is refused by ScenePacketRef::validate. Bound by the test named above."
     prediction: "the subtraction runs in f64 before the f32 cast; a coordinate above 2^16 in a packet is refused"
     if_fails: "large world coordinates lose precision before the subtract, and web and video frames drift apart"
 
@@ -235,7 +235,7 @@ falsification_tests:
 qa_gate:
   id: F-SCENE-IR-V2-001
   name: aprender-scene-ir-v2 Contract
-  description: "Packet contract between the aprender simulation core and renderers; falsifiers 003, 005 and 006 bound, the rest planned"
+  description: "Packet contract between the aprender simulation core and renderers; falsifiers 003, 004, 005 and 006 bound, the rest planned"
   checks:
     - validation
     - falsification
