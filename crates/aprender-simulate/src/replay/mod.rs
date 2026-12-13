@@ -99,6 +99,8 @@ mod codec {
             Err(off())
         }
 
+        // Preserve `finish(self)` signature parity with the `zstd`-enabled `Encoder`.
+        #[allow(clippy::unused_self)]
         pub fn finish(self) -> SimResult<File> {
             Err(off())
         }
@@ -957,8 +959,10 @@ impl SchemaMigrator {
 mod tests {
     use super::*;
     use crate::engine::rng::SimRng;
+    #[cfg(feature = "zstd")]
     use crate::engine::state::Vec3;
 
+    #[cfg(feature = "zstd")]
     #[test]
     fn test_checkpoint_create_restore() {
         let mut state = SimState::new();
@@ -980,6 +984,7 @@ mod tests {
         assert!((restored.positions()[0].x - 1.0).abs() < f64::EPSILON);
     }
 
+    #[cfg(feature = "zstd")]
     #[test]
     fn test_checkpoint_integrity_check() {
         let state = SimState::new();
@@ -999,6 +1004,7 @@ mod tests {
         assert!(result.is_err());
     }
 
+    #[cfg(feature = "zstd")]
     #[test]
     fn test_checkpoint_manager() {
         let mut manager = CheckpointManager::new(10, 1024 * 1024, 3);
@@ -1063,6 +1069,7 @@ mod tests {
         assert!(!entries.is_empty());
     }
 
+    #[cfg(feature = "zstd")]
     #[test]
     fn test_time_scrubber() {
         let mut scrubber = TimeScrubber::new(10, 1024 * 1024, 3, false);
@@ -1277,6 +1284,7 @@ mod tests {
 
     // === Streaming Checkpoint Manager Tests (Section 4.3.3) ===
 
+    #[cfg(feature = "zstd")]
     #[test]
     fn test_streaming_checkpoint_roundtrip() {
         let temp_dir = tempfile::tempdir().ok().unwrap();
@@ -1324,6 +1332,7 @@ mod tests {
 
     // === Additional Coverage Tests ===
 
+    #[cfg(feature = "zstd")]
     #[test]
     fn test_checkpoint_manager_clear() {
         let mut manager = CheckpointManager::new(10, 1024 * 1024, 3);
@@ -1436,6 +1445,7 @@ mod tests {
         assert!(!scrubber.journal().is_empty());
     }
 
+    #[cfg(feature = "zstd")]
     #[test]
     fn test_streaming_checkpoint_total_bytes() {
         let temp_dir = tempfile::tempdir().ok().unwrap();
@@ -1455,6 +1465,7 @@ mod tests {
         assert!(manager.total_bytes_written() > 0);
     }
 
+    #[cfg(feature = "zstd")]
     #[test]
     fn test_checkpoint_compressed_size() {
         let state = SimState::new();
@@ -1468,6 +1479,7 @@ mod tests {
         assert!(checkpoint.compressed_size() > 0);
     }
 
+    #[cfg(feature = "zstd")]
     #[test]
     fn test_checkpoint_clone() {
         let state = SimState::new();
@@ -1575,9 +1587,30 @@ mod tests {
         let idx = journal.seek_to_time(SimTime::from_secs(1.0));
         assert_eq!(idx, None);
     }
+
+    #[cfg(not(feature = "zstd"))]
+    #[test]
+    fn test_codec_stub_errors_without_zstd() {
+        assert!(codec::encode(b"state", 3).is_err());
+        assert!(codec::decode(b"state").is_err());
+        assert!(codec::Encoder.finish().is_err());
+
+        let state = SimState::new();
+        let rng = SimRng::new(42);
+        let cp = Checkpoint::create(SimTime::from_secs(1.0), 1, &state, rng.save_state(), 3);
+        assert!(cp.is_err());
+
+        let temp_dir = tempfile::tempdir().ok().unwrap();
+        let mut mgr = StreamingCheckpointManager::new(temp_dir.path(), 10, 3)
+            .ok()
+            .unwrap();
+        let streamed =
+            mgr.checkpoint_streaming(SimTime::from_secs(1.0), 1, &state, &rng.save_state());
+        assert!(streamed.is_err());
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "zstd"))]
 mod proptests {
     use super::*;
     use crate::engine::rng::SimRng;
