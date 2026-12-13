@@ -278,51 +278,171 @@ fn score_evidence(g: &Graph, focus: &Term, c: &GradingContract) -> GradeVerdict 
 
 #[must_use]
 pub fn render_text(verdict: &GradeVerdict, contract: &GradingContract) -> String {
-    let mut out = String::new();
-    let status = if verdict.passed { "PASS" } else { "FAIL" };
-    let _ = writeln!(
-        out,
-        "{status} lab={} score={:.4} ({}/{}) pass_mark={:.4}",
-        contract.lab_id,
-        verdict.score,
-        verdict.earned_points,
-        verdict.total_points,
-        contract.pass_mark,
-    );
-    for failed_id in &verdict.failed_clauses {
-        if let Some(cl) = contract
-            .clauses
-            .iter()
-            .find(|c| c.behaviour_clause_id == *failed_id)
-        {
-            match &cl.hint {
-                Some(h) => {
+    render(verdict, contract, GradeFormat::Text, false)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GradeFormat {
+    Text,
+    Json,
+    Coursera,
+    Edx,
+}
+
+impl std::str::FromStr for GradeFormat {
+    type Err = GradeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "text" => Ok(Self::Text),
+            "json" => Ok(Self::Json),
+            "coursera" => Ok(Self::Coursera),
+            "edx" => Ok(Self::Edx),
+            _ => Err(GradeError::Malformed(format!(
+                "unsupported format `{s}` (supported: text, json, coursera, edx)"
+            ))),
+        }
+    }
+}
+
+pub fn filter_contract_for_visibility(
+    contract: &GradingContract,
+    public_only: bool,
+) -> Result<GradingContract, GradeError> {
+    if !public_only {
+        return Ok(contract.clone());
+    }
+    let clauses: Vec<GradingClause> = contract
+        .clauses
+        .iter()
+        .filter(|cl| cl.visibility == "public")
+        .cloned()
+        .collect();
+    if clauses.is_empty() {
+        return Err(GradeError::EmptyEvidence);
+    }
+    Ok(GradingContract {
+        clauses,
+        ..contract.clone()
+    })
+}
+
+fn failed_clauses_for<'a>(
+    verdict: &GradeVerdict,
+    contract: &'a GradingContract,
+) -> Vec<&'a GradingClause> {
+    verdict
+        .failed_clauses
+        .iter()
+        .filter_map(|id| {
+            contract
+                .clauses
+                .iter()
+                .find(|c| c.behaviour_clause_id == *id)
+        })
+        .collect()
+}
+
+fn feedback_string(failed: &[&GradingClause], passed: bool) -> String {
+    if failed.is_empty() {
+        return if passed { "Passed" } else { "Failed" }.into();
+    }
+    failed
+        .iter()
+        .map(|cl| match &cl.hint {
+            Some(h) => format!(
+                "{} ({}): {} (hint: {h})",
+                cl.id, cl.behaviour_clause_id, cl.message
+            ),
+            None => format!("{} ({}): {}", cl.id, cl.behaviour_clause_id, cl.message),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+#[must_use]
+pub fn render(
+    verdict: &GradeVerdict,
+    contract: &GradingContract,
+    format: GradeFormat,
+    public_only: bool,
+) -> String {
+    let mode = if public_only { "PRACTICE" } else { "GRADED" };
+    let failed = failed_clauses_for(verdict, contract);
+    if format == GradeFormat::Text {
+        let mut out = String::new();
+        let prefix = if public_only { "PRACTICE " } else { "" };
+        let status = if verdict.passed { "PASS" } else { "FAIL" };
+        let _ = writeln!(
+            out,
+            "{prefix}{status} lab={} score={:.4} ({}/{}) pass_mark={:.4}",
+            contract.lab_id,
+            verdict.score,
+            verdict.earned_points,
+            verdict.total_points,
+            contract.pass_mark
+        );
+        for id in &verdict.failed_clauses {
+            match contract
+                .clauses
+                .iter()
+                .find(|c| c.behaviour_clause_id == *id)
+            {
+                Some(cl) => {
+                    let h = cl
+                        .hint
+                        .as_deref()
+                        .map_or(String::new(), |x| format!(" (hint: {x})"));
                     let _ = writeln!(
                         out,
-                        "  FAIL {} ({}): {} (hint: {h})",
+                        "  FAIL {} ({}): {}{h}",
                         cl.id, cl.behaviour_clause_id, cl.message
                     );
                 }
                 None => {
-                    let _ = writeln!(
-                        out,
-                        "  FAIL {} ({}): {}",
-                        cl.id, cl.behaviour_clause_id, cl.message
-                    );
+                    let _ = writeln!(out, "  FAIL ({id})");
                 }
             }
-        } else {
-            let _ = writeln!(out, "  FAIL ({failed_id})");
         }
+        return out;
     }
-    out
+    let val = match format {
+        GradeFormat::Text => unreachable!(),
+        GradeFormat::Json => {
+            let items: Vec<_> = failed
+                .iter()
+                .map(|cl| serde_json::json!({"id": cl.id, "behaviour_clause_id": cl.behaviour_clause_id, "message": cl.message, "hint": cl.hint}))
+                .collect();
+            serde_json::json!({
+                "mode": mode, "public_only": public_only, "lab_id": contract.lab_id, "tier": contract.tier,
+                "passed": verdict.passed, "score": verdict.score, "earned_points": verdict.earned_points,
+                "total_points": verdict.total_points, "pass_mark": contract.pass_mark, "failed_clauses": items
+            })
+        }
+        GradeFormat::Coursera => serde_json::json!({
+            "fractionalScore": verdict.score, "score": verdict.score, "passed": verdict.passed, "mode": mode,
+            "lab_id": contract.lab_id, "earned_points": verdict.earned_points, "total_points": verdict.total_points,
+            "feedback": feedback_string(&failed, verdict.passed)
+        }),
+        GradeFormat::Edx => serde_json::json!({
+            "correct": verdict.passed, "score": verdict.score, "mode": mode, "lab_id": contract.lab_id,
+            "earned_points": verdict.earned_points, "total_points": verdict.total_points,
+            "msg": feedback_string(&failed, verdict.passed)
+        }),
+    };
+    format!(
+        "{}\n",
+        serde_json::to_string(&val).unwrap_or_else(|_| "{}".into())
+    )
 }
 
-pub fn judge_evidence(
+pub fn judge_evidence_with_options(
     evidence_nt: &str,
     grading_yaml: &str,
+    public_only: bool,
 ) -> Result<(GradingContract, GradeVerdict), GradeError> {
-    let c = parse_grading(grading_yaml)?;
+    let full = parse_grading(grading_yaml)?;
+    let c = filter_contract_for_visibility(&full, public_only)?;
     let g = ntriples::parse(evidence_nt).map_err(GradeError::Malformed)?;
     if g.is_empty() {
         return Err(GradeError::EmptyEvidence);
@@ -344,6 +464,13 @@ pub fn judge_evidence(
     }
     let verdict = score_evidence(&g, focus, &c);
     Ok((c, verdict))
+}
+
+pub fn judge_evidence(
+    evidence_nt: &str,
+    grading_yaml: &str,
+) -> Result<(GradingContract, GradeVerdict), GradeError> {
+    judge_evidence_with_options(evidence_nt, grading_yaml, false)
 }
 
 pub fn check_evidence_against_contract(
@@ -558,5 +685,62 @@ type_invariants:
             (e.exit_code(), e),
             (1, GradeError::OrphanClause("g1".into(), "c999".into()))
         );
+    }
+
+    #[test]
+    fn p6_public_only_excludes_private_clauses_and_recomputes_score() {
+        let (c, v) =
+            judge_evidence_with_options(fx!("evidence_fail.nt"), GC, true).expect("public");
+        assert_eq!((v.earned_points, v.total_points, v.passed), (40, 80, false));
+        assert!(!v.failed_clauses.contains(&"c3".to_string()));
+        for fmt in [
+            GradeFormat::Text,
+            GradeFormat::Json,
+            GradeFormat::Coursera,
+            GradeFormat::Edx,
+        ] {
+            let out = render(&v, &c, fmt, true);
+            assert!(out.contains("PRACTICE"), "{fmt:?}: {out}");
+            for secret in ["g3", "c3", "edge cases failed"] {
+                assert!(!out.contains(secret), "{fmt:?} leaked {secret}: {out}");
+            }
+        }
+        let all_priv = "lab_id: lab-01\ntier: graded\nclauses:\n\
+            - {id: g3, behaviour_clause_id: c3, points: 100, required: true, visibility: private, message: \"secret\"}\n";
+        let e = judge_evidence_with_options(fx!("evidence_pass.nt"), all_priv, true)
+            .expect_err("empty");
+        assert_eq!((e.exit_code(), e), (3, GradeError::EmptyEvidence));
+    }
+
+    #[test]
+    fn p7_json_coursera_edx_preserve_verdict_and_are_deterministic() {
+        let (c, v) = judge_evidence_with_options(fx!("evidence_fail.nt"), GC, false).expect("fail");
+        for (fmt, pass_k) in [
+            (GradeFormat::Json, "passed"),
+            (GradeFormat::Coursera, "passed"),
+            (GradeFormat::Edx, "correct"),
+        ] {
+            let s = render(&v, &c, fmt, false);
+            assert_eq!(s, render(&v, &c, fmt, false));
+            let val: serde_json::Value = serde_json::from_str(&s).expect("json");
+            assert_eq!(
+                (
+                    &val["mode"],
+                    &val[pass_k],
+                    &val["earned_points"],
+                    &val["total_points"]
+                ),
+                (
+                    &serde_json::json!("GRADED"),
+                    &serde_json::json!(v.passed),
+                    &serde_json::json!(v.earned_points),
+                    &serde_json::json!(v.total_points)
+                )
+            );
+            assert!((val["score"].as_f64().expect("score") - v.score).abs() < 1e-12);
+            if fmt == GradeFormat::Coursera {
+                assert!((val["fractionalScore"].as_f64().expect("fs") - v.score).abs() < 1e-12);
+            }
+        }
     }
 }

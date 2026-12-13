@@ -120,3 +120,31 @@ fn grade_behaviour_orphan_exits_1() {
     assert_eq!(rc, 1);
     assert!(err.contains("c999"), "{err}");
 }
+
+#[test]
+fn grade_formats_and_public_only_practice_mode() {
+    let gc = fixture("grading_contract.yaml");
+    let ev = fixture("evidence_fail.nt");
+    for fmt in ["text", "json", "coursera", "edx"] {
+        let (rc, out, err) = run_grade(&gc, &ev, &["--public-only", "--format", fmt]);
+        assert_eq!(rc, 1, "fmt={fmt} stderr={err}");
+        assert!(out.contains("PRACTICE"), "fmt={fmt} out={out}");
+        for secret in ["g3", "c3", "edge cases failed"] {
+            assert!(!out.contains(secret), "fmt={fmt} leaked {secret}: {out}");
+        }
+    }
+
+    let (rc_c1, out_c1, _) = run_grade(&gc, &ev, &["--format", "coursera"]);
+    let (rc_c2, out_c2, _) = run_grade(&gc, &ev, &["--format", "coursera"]);
+    assert_eq!((rc_c1, rc_c2), (1, 1));
+    assert_eq!(out_c1, out_c2);
+    let cr: serde_json::Value = serde_json::from_str(&out_c1).expect("coursera json");
+    assert_eq!(cr["passed"], false);
+    assert!((cr["fractionalScore"].as_f64().expect("fs") - 0.4).abs() < 1e-12);
+
+    let (rc_e, out_e, _) = run_grade(&gc, &ev, &["--format", "edx"]);
+    assert_eq!(rc_e, 1);
+    let ex: serde_json::Value = serde_json::from_str(&out_e).expect("edx json");
+    assert_eq!(ex["correct"], false);
+    assert!((ex["score"].as_f64().expect("s") - 0.4).abs() < 1e-12);
+}

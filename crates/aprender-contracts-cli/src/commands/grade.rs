@@ -26,11 +26,13 @@ pub fn run(
     format: &str,
     public_only: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if format != "text" {
-        eprintln!("error: unsupported format `{format}` (supported: text)");
-        std::process::exit(2);
-    }
-    let _ = public_only;
+    let fmt: pv_grade::GradeFormat = match format.parse() {
+        Ok(f) => f,
+        Err(err) => {
+            eprintln!("error: {err}");
+            std::process::exit(err.exit_code());
+        }
+    };
 
     let grading_yaml = read_input(contract);
     let evidence_nt = read_input(evidence);
@@ -45,9 +47,12 @@ pub fn run(
         }
     }
 
-    match pv_grade::judge_evidence(&evidence_nt, &grading_yaml) {
+    match pv_grade::judge_evidence_with_options(&evidence_nt, &grading_yaml, public_only) {
         Ok((parsed_contract, verdict)) => {
-            print!("{}", pv_grade::render_text(&verdict, &parsed_contract));
+            print!(
+                "{}",
+                pv_grade::render(&verdict, &parsed_contract, fmt, public_only)
+            );
             if verdict.passed {
                 Ok(())
             } else {
