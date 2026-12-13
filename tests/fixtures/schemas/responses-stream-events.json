@@ -1,0 +1,43 @@
+{
+  "$comment": "Vendored key-set fixture for POST /v1/responses streaming (#7484 G-02b). Event names in event_names_documented are copied from the official OpenAI API reference and streaming guide. The order in event_names_emitted_for_text_reply follows the streamed text example in the OpenAI OpenAPI spec (see source.openapi_example). That example is one reply, so it is the order for this shape only. Verified by scripts/check_vendored_schemas.sh (KEYSET).",
+  "source": {
+    "reference": "https://developers.openai.com/api/reference/resources/responses/streaming-events",
+    "guide": "https://developers.openai.com/api/docs/guides/streaming-responses",
+    "fetched_utc": "2026-12-12",
+    "method": "WebFetch of the two pages above, read in segments; event headings and fields quoted from the reference",
+    "openapi_example": "https://raw.githubusercontent.com/openai/openai-openapi/manual_spec/openapi.yaml: the streamed text example for POST /responses (the `response:` block of the example that streams a text reply, lines 11372-11398 of the file fetched 2026-12-13). Its event sequence is the order in event_names_emitted_for_text_reply."
+  },
+  "event_names_documented": [
+    "response.created",
+    "response.in_progress",
+    "response.output_item.added",
+    "response.output_item.done",
+    "response.content_part.added",
+    "response.content_part.done",
+    "response.output_text.delta",
+    "response.output_text.done",
+    "response.completed",
+    "response.failed",
+    "response.incomplete",
+    "error"
+  ],
+  "event_names_emitted_for_text_reply": [
+    "response.created",
+    "response.in_progress",
+    "response.output_item.added",
+    "response.content_part.added",
+    "response.output_text.delta",
+    "response.output_text.done",
+    "response.content_part.done",
+    "response.output_item.done",
+    "response.completed"
+  ],
+  "order_rules_stated_by_docs": [
+    "response.created is the first event of a response stream (guide: the common events begin with response.created).",
+    "response.completed is the terminal event of a successful reply (guide: keep streamed text provisional until response.completed arrives).",
+    "response.output_text.delta is emitted repeatedly while text is generated (guide: some events are emitted once, others multiple times)."
+  ],
+  "order_not_stated_by_docs": [
+    "The reference pages checked (first 100k of about 1.9M characters) give no full sequence for a plain text reply. The only full sequence checked is the streamed text example in the OpenAI OpenAPI spec (source.openapi_example), a single reply; it is not a general rule for every reply shape."
+  ]
+}
