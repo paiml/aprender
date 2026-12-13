@@ -145,20 +145,46 @@ fn parse_grading(yaml: &str) -> Result<GradingContract, GradeError> {
     Ok(c)
 }
 
+fn known_clauses(
+    behaviour_yaml: &str,
+    expected_lab_id: &str,
+) -> Result<BTreeSet<String>, GradeError> {
+    if let Ok(b) = serde_yaml::from_str::<BehaviourContract>(behaviour_yaml) {
+        if expected_lab_id != b.lab_id {
+            return Err(GradeError::ShapeViolation(format!(
+                "lab_id mismatch: {expected_lab_id} != {}",
+                b.lab_id
+            )));
+        }
+        return Ok(b.clauses.into_iter().map(|c| c.id).collect());
+    }
+    let c = provable_contracts::schema::parse_contract_str(behaviour_yaml)
+        .map_err(|e| GradeError::Malformed(e.to_string()))?;
+    let known: BTreeSet<String> = c
+        .requires
+        .into_iter()
+        .chain(c.ensures)
+        .map(|cl| cl.id)
+        .chain(c.proof_obligations.into_iter().filter_map(|po| po.id))
+        .chain(c.falsification_tests.into_iter().map(|ft| ft.id))
+        .chain(c.type_invariants.into_iter().map(|ti| ti.name))
+        .chain(c.equations.into_keys())
+        .filter(|id| !id.trim().is_empty())
+        .collect();
+    if known.is_empty() {
+        return Err(GradeError::Malformed(
+            "behaviour contract defines no clauses".into(),
+        ));
+    }
+    Ok(known)
+}
+
 pub fn check_grading_contract_against_behaviour(
     grading_yaml: &str,
     behaviour_yaml: &str,
 ) -> Result<GradingContract, GradeError> {
     let g = parse_grading(grading_yaml)?;
-    let b: BehaviourContract =
-        serde_yaml::from_str(behaviour_yaml).map_err(|e| GradeError::Malformed(e.to_string()))?;
-    if g.lab_id != b.lab_id {
-        return Err(GradeError::ShapeViolation(format!(
-            "lab_id mismatch: {} != {}",
-            g.lab_id, b.lab_id
-        )));
-    }
-    let known: BTreeSet<&str> = b.clauses.iter().map(|c| c.id.as_str()).collect();
+    let known = known_clauses(behaviour_yaml, &g.lab_id)?;
     if let Some(bad) = g
         .clauses
         .iter()
@@ -201,9 +227,11 @@ fn score_evidence(g: &Graph, focus: &Term, c: &GradingContract) -> GradeVerdict 
         }
     }
     #[allow(clippy::cast_precision_loss)]
-    let score = (total > 0)
-        .then(|| earned as f64 / total as f64)
-        .unwrap_or(0.0);
+    let score = if total > 0 {
+        earned as f64 / total as f64
+    } else {
+        0.0
+    };
     GradeVerdict {
         passed: req_ok && score >= c.pass_mark,
         earned_points: earned,
@@ -306,5 +334,55 @@ mod tests {
         let r = val_ev(fx!("evidence_hostile.nt"));
         assert!(r.conforms() && r.focus_nodes_n == 1, "{:?}", r.results);
         assert!(!ev(fx!("evidence_hostile.nt")).expect("verdict").passed);
+    }
+
+    #[test]
+    fn kernel_contract_clauses_and_lab_tiers_validate_and_reject_orphan() {
+        const KERNEL_YAML: &str = r#"
+metadata:
+  version: 1.0.0
+  created: '2026-02-18'
+  author: PAIML Engineering
+  description: Softmax kernel contract
+requires:
+  - {id: PRE-1, statement: non-empty finite input, formal_status: prose}
+ensures:
+  - {id: POST-1, statement: output sums to 1, formal_status: prose}
+equations:
+  softmax:
+    formula: "sigma(x)_i = exp(x_i) / sum(exp(x))"
+proof_obligations:
+  - {id: OB-1, type: invariant, property: sum equals 1}
+  - {id: SM54B5-PRE-001, type: precondition, property: finite input}
+falsification_tests:
+  - {id: FALSIFY-1, rule: sum equals 1, prediction: ok, if_fails: drift}
+type_invariants:
+  - {name: ValidProb, type: ProbVec, predicate: "!self.is_empty()"}
+"#;
+        for tier in ["browser_practice", "graded_container"] {
+            let g = format!(
+                "lab_id: softmax-lab\ntier: {tier}\npass_mark: 0.8\nclauses:\n\
+                 - {{id: g1, behaviour_clause_id: PRE-1, points: 25, required: true, visibility: public, message: m}}\n\
+                 - {{id: g2, behaviour_clause_id: POST-1, points: 25, required: true, visibility: public, message: m}}\n\
+                 - {{id: g3, behaviour_clause_id: OB-1, points: 25, required: true, visibility: public, message: m}}\n\
+                 - {{id: g4, behaviour_clause_id: FALSIFY-1, points: 25, required: true, visibility: public, message: m}}\n\
+                 - {{id: g5, behaviour_clause_id: softmax, points: 0, required: false, visibility: public, message: m}}\n\
+                 - {{id: g6, behaviour_clause_id: ValidProb, points: 0, required: false, visibility: public, message: m}}\n"
+            );
+            assert_eq!(
+                check_grading_contract_against_behaviour(&g, KERNEL_YAML)
+                    .expect("kernel contract")
+                    .clauses
+                    .len(),
+                6
+            );
+        }
+        let orphan = "lab_id: softmax-lab\ntier: graded_container\npass_mark: 0.8\nclauses:\n\
+            - {id: g1, behaviour_clause_id: c999, points: 100, required: true, visibility: public, message: m}\n";
+        let e = check_grading_contract_against_behaviour(orphan, KERNEL_YAML).expect_err("orphan");
+        assert_eq!(
+            (e.exit_code(), e),
+            (1, GradeError::OrphanClause("g1".into(), "c999".into()))
+        );
     }
 }
