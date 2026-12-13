@@ -27,7 +27,7 @@ mod training;
 mod wgpu;
 
 pub use lora_targets::LoraModule;
-pub(crate) use training::cpu_loss_window;
+pub(crate) use training::LossWindow;
 
 #[cfg(all(test, feature = "cuda"))]
 mod eval_sync_probe;

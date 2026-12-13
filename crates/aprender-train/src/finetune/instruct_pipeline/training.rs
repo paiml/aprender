@@ -6,12 +6,12 @@ use crate::autograd::cuda_forward::gemm_forward;
 #[cfg(feature = "cuda")]
 use crate::autograd::cuda_optim::fused_causal_cross_entropy_cuda;
 
-/// The token window the CPU causal-LM loss scores for one sample.
+/// The token window one sample's causal-LM loss scores.
 ///
-/// `train_step` and the startup scope line both take their counts from
-/// [`cpu_loss_window`], so the printed numbers cannot drift from the loss.
+/// [`cpu_loss_window`] builds the CPU window. [`InstructPipeline::scope_window`] builds
+/// the window for the backend the pipeline dispatches to, and the startup scope line reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CpuLossWindow {
+pub(crate) struct LossWindow {
     /// Sequence length after truncation to `max_seq_len` (the forward pass length).
     pub(crate) seq_len: usize,
     /// Prompt length, capped at `seq_len`.
@@ -22,7 +22,7 @@ pub(crate) struct CpuLossWindow {
     pub(crate) loss_end: usize,
 }
 
-impl CpuLossWindow {
+impl LossWindow {
     /// Response positions scored. The one-position shift is already inside the window.
     pub(crate) fn scored(&self) -> usize {
         self.loss_end.saturating_sub(self.loss_start)
@@ -32,24 +32,20 @@ impl CpuLossWindow {
 /// Window for one sample of `prompt_len` and `response_len` untruncated tokens.
 ///
 /// Truncation keeps the first `max_seq_len` tokens. A prompt at or over the limit
-/// leaves no response position inside the window.
+/// leaves no response position inside the window. A skipped sample (empty response,
+/// or under two tokens) gets an empty window, because `train_step_unchecked` returns
+/// before any forward pass for it.
 pub(crate) fn cpu_loss_window(
     prompt_len: usize,
     response_len: usize,
     max_seq_len: usize,
-) -> CpuLossWindow {
-    let seq_len = (prompt_len + response_len).min(max_seq_len);
+) -> LossWindow {
     if response_len == 0 || prompt_len + response_len < 2 {
-        // Mirrors the early return in `train_step_unchecked`: nothing is scored.
-        return CpuLossWindow {
-            seq_len,
-            prompt_len: prompt_len.min(seq_len),
-            loss_start: 0,
-            loss_end: 0,
-        };
+        return LossWindow { seq_len: 0, prompt_len: 0, loss_start: 0, loss_end: 0 };
     }
+    let seq_len = (prompt_len + response_len).min(max_seq_len);
     let prompt_len = prompt_len.min(seq_len);
-    CpuLossWindow {
+    LossWindow {
         seq_len,
         prompt_len,
         loss_start: prompt_len.saturating_sub(1),
@@ -58,6 +54,31 @@ pub(crate) fn cpu_loss_window(
 }
 
 impl InstructPipeline {
+    /// The token window `train_step` scores for one sample of `prompt_len` and
+    /// `response_len` untruncated tokens, on the backend this pipeline dispatches to.
+    ///
+    /// The CUDA branch applies the two clamps its train path applies, in the same order:
+    /// the CPU window (`train_step_unchecked`), then `cuda_loss_window` with this
+    /// pipeline's scratch capacity (`cuda_train_step`). The CPU and wgpu paths score the
+    /// CPU window unchanged (`wgpu_train_step` clamps nothing further). A skipped sample
+    /// has an empty window.
+    pub(crate) fn scope_window(&self, prompt_len: usize, response_len: usize) -> LossWindow {
+        let window = cpu_loss_window(prompt_len, response_len, self.config.max_seq_len);
+        #[cfg(feature = "cuda")]
+        if self.cuda_blocks.is_some() {
+            let hidden_size = self.model.config().hidden_size;
+            let scratch_capacity = self.shared_scratch.as_ref().map(|s| s.max_seq_len(hidden_size));
+            let (loss_start, loss_end, _, seq_len, prompt_len) = cuda_loss_window(
+                window.prompt_len,
+                window.seq_len,
+                scratch_capacity,
+                self.model.config().max_position_embeddings,
+            );
+            return LossWindow { seq_len, prompt_len, loss_start, loss_end };
+        }
+        window
+    }
+
     /// Compute causal LM loss on a single instruction-response pair.
     ///
     /// # Contract (F-INST-002)
@@ -97,9 +118,8 @@ impl InstructPipeline {
             return InstructStepResult { loss: 0.0, num_response_tokens: 0, perplexity: 1.0 };
         }
 
-        // Truncation and the scored window come from `cpu_loss_window`, which the
-        // startup scope line also calls. If the prompt alone exceeds max_seq_len,
-        // every response token is truncated away.
+        // Truncation and the scored window come from `cpu_loss_window`. If the prompt
+        // alone exceeds max_seq_len, every response token is truncated away.
         let window = cpu_loss_window(prompt_ids.len(), response_len, self.config.max_seq_len);
         full_ids.truncate(window.seq_len);
         let vocab_size = self.model.config().vocab_size;
