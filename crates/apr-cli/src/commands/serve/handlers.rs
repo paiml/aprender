@@ -1438,16 +1438,107 @@ struct AprHealthResponse {
 }
 
 #[cfg(feature = "inference")]
-#[derive(serde::Deserialize)]
+struct StrictCompletionVisitor(bool);
+
+#[cfg(feature = "inference")]
+impl<'de> serde::de::Visitor<'de> for StrictCompletionVisitor {
+    type Value = (String, Option<usize>, Option<f32>, Option<f32>);
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON object")
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
+        let clean = |raw: &str| {
+            let s: String = raw
+                .chars()
+                .filter(|c| !c.is_control() && !"[]{}<>".contains(*c))
+                .take(64)
+                .collect();
+            if s.is_empty() {
+                "unnamed".into()
+            } else {
+                s
+            }
+        };
+        let mut seen = std::collections::HashSet::new();
+        let (mut prompt, mut max_tokens, mut temp, mut top_p, mut unknown) =
+            (None, None, None, None, Vec::new());
+        while let Some(key) = map.next_key::<String>()? {
+            if !seen.insert(key.clone()) {
+                return Err(serde::de::Error::custom(format!(
+                    "duplicate field `{}`",
+                    clean(&key)
+                )));
+            }
+            match key.as_str() {
+                "prompt" => prompt = Some(map.next_value()?),
+                "max_tokens" => max_tokens = Some(map.next_value()?),
+                "temperature" if self.0 => temp = map.next_value()?,
+                "top_p" if self.0 => top_p = map.next_value()?,
+                _ => {
+                    let _: serde::de::IgnoredAny = map.next_value()?;
+                    unknown.push(clean(&key));
+                }
+            }
+        }
+        if !unknown.is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "unknown field(s): {}",
+                unknown.join(", ")
+            )));
+        }
+        let p = prompt.ok_or_else(|| serde::de::Error::missing_field("prompt"))?;
+        Ok((p, max_tokens, temp, top_p))
+    }
+}
+
+#[cfg(feature = "inference")]
+#[allow(clippy::disallowed_methods)]
+pub(super) fn parse_strict_completion<T: serde::de::DeserializeOwned>(
+    headers: &axum::http::HeaderMap,
+    bytes: &[u8],
+) -> std::result::Result<T, axum::response::Response> {
+    use axum::{http::StatusCode, response::IntoResponse};
+    let err = |s, msg: String| (s, axum::Json(serde_json::json!({ "error": msg }))).into_response();
+    let is_json = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            let m = ct.split(';').next().unwrap_or("").trim();
+            m.eq_ignore_ascii_case("application/json") || m.to_ascii_lowercase().ends_with("+json")
+        });
+    if !is_json {
+        return Err(err(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Expected application/json".into(),
+        ));
+    }
+    serde_json::from_slice::<T>(bytes).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))
+}
+
+#[cfg(feature = "inference")]
 struct AprCompletionRequest {
     prompt: String,
-    #[serde(default = "default_max_tokens_apr")]
     max_tokens: usize,
-    #[serde(default)]
     temperature: Option<f32>,
     /// #4265: honoured on the APR CPU path; absent means the shared serve default.
-    #[serde(default)]
     top_p: Option<f32>,
+}
+
+#[cfg(feature = "inference")]
+impl<'de> serde::Deserialize<'de> for AprCompletionRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let (prompt, max_tokens, temperature, top_p) =
+            d.deserialize_map(StrictCompletionVisitor(true))?;
+        Ok(Self {
+            prompt,
+            max_tokens: max_tokens.unwrap_or_else(default_max_tokens_apr),
+            temperature,
+            top_p,
+        })
+    }
 }
 
 #[cfg(feature = "inference")]
@@ -1679,9 +1770,14 @@ fn build_apr_cpu_router(state: AprServerState, auth_gate: super::auth::AuthGate)
         .route(
             "POST",
             "/v1/completions",
-            post(move |Json(req): Json<AprCompletionRequest>| {
+            post(move |h: axum::http::HeaderMap, b: axum::body::Bytes| {
                 let state = state_for_completions.clone();
-                async move { handle_apr_cpu_completion(&state, &req).await }
+                async move {
+                    match parse_strict_completion::<AprCompletionRequest>(&h, &b) {
+                        Ok(req) => handle_apr_cpu_completion(&state, &req).await,
+                        Err(resp) => resp,
+                    }
+                }
             }),
         )
         .route(
