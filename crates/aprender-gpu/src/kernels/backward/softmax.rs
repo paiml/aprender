@@ -229,10 +229,10 @@ impl Kernel for BatchedSoftmaxBackwardKernel {
                 let grad_input_ptr = ctx.load_param_u64("grad_input_ptr");
                 let row_size_reg = ctx.load_param_u32("row_size");
 
-                // Calculate row base addresses (runtime stride = row_size * sizeof(f32))
+                // Calculate row base addresses (runtime stride = row_size * sizeof(f32) in 64-bit to avoid u32 wrap)
                 let four = ctx.mov_u32_imm(4);
-                let row_byte_stride = ctx.mul_lo_u32(row_size_reg, four);
-                let row_offset = ctx.mul_wide_u32_reg(row_idx, row_byte_stride);
+                let row_elem_offset = ctx.mul_wide_u32_reg(row_idx, row_size_reg);
+                let row_offset = ctx.mul_u64(row_elem_offset, 4);
                 let output_row_base = ctx.add_u64(output_ptr, row_offset);
                 let grad_out_row_base = ctx.add_u64(grad_output_ptr, row_offset);
                 let grad_in_row_base = ctx.add_u64(grad_input_ptr, row_offset);
@@ -468,6 +468,23 @@ mod tests {
         assert!(
             !ptx_large.contains("512") && !ptx_large.contains("2048"),
             "PTX must not bake total_rows (512) or row_size*4 (2048) immediates"
+        );
+    }
+
+    #[test]
+    fn test_batched_softmax_backward_row_stride_64bit_no_u32_wrap() {
+        let ptx = BatchedSoftmaxBackwardKernel::new(2, 1 << 30).emit_ptx();
+        assert!(
+            ptx.contains("mul.wide.u32"),
+            "PTX must compute 64-bit row_idx * row_size via mul.wide.u32:\n{ptx}"
+        );
+        assert!(
+            ptx.contains("mul.lo.u64") && ptx.contains(", 4;"),
+            "PTX must scale 64-bit element offset by 4 using mul.lo.u64:\n{ptx}"
+        );
+        assert!(
+            !ptx.contains("mul.lo.u32"),
+            "PTX must not compute row stride in u32 (wraps when row_size >= 2^30):\n{ptx}"
         );
     }
 }
