@@ -45,35 +45,26 @@ pub struct InstructMetadata {
 pub const CHAT_TEMPLATE_NAME: &str = "chatml";
 
 /// Chat template (`ChatMl` or `Qwen4Exp`) for response-only masking.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstructChatTemplate {
-    #[default]
     ChatMl,
     Qwen4Exp,
 }
 
 impl InstructChatTemplate {
-    /// Template label emitted at training startup.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        [CHAT_TEMPLATE_NAME, "qwen4_exp"][self as usize]
-    }
     /// Infer template from HF `model_type` or `architectures`.
     #[must_use]
     pub fn from_model_metadata(mt: Option<&str>, arch: Option<&str>) -> Self {
-        match (mt, arch) {
-            (Some("qwen4_exp" | "qwen4_exp_text"), _)
-            | (_, Some("Qwen4ExpForConditionalGeneration")) => Self::Qwen4Exp,
-            _ => Self::ChatMl,
-        }
+        let q = matches!(mt, Some("qwen4_exp" | "qwen4_exp_text"))
+            || arch == Some("Qwen4ExpForConditionalGeneration");
+        [Self::ChatMl, Self::Qwen4Exp][usize::from(q)]
     }
     /// Format `s`; fails on malformed `Qwen4Exp` spans or render errors.
     pub fn format(self, s: &InstructSample) -> crate::Result<(String, String)> {
         if self == Self::ChatMl {
             return Ok(format_chat_prompt(s));
         }
-        let (sys, ins, resp) = (s.system.as_deref(), &s.instruction, &s.response);
-        aprender::text::chat_template::qwen4_turn(sys, ins, resp)
+        aprender::text::chat_template::qwen4_turn(s.system.as_deref(), &s.instruction, &s.response)
             .map_err(|e| crate::Error::Validation(format!("qwen4_exp: {e}")))
     }
 }

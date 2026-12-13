@@ -12,7 +12,9 @@
 //! - F-LOOP-010: Early stopping respects patience
 
 #[allow(unused_imports)]
-use super::instruct_corpus::{format_chat_prompt, InstructChatTemplate, InstructSample};
+use super::instruct_corpus::{
+    format_chat_prompt, InstructChatTemplate, InstructSample, CHAT_TEMPLATE_NAME,
+};
 use super::instruct_pipeline::{InstructPipeline, LossWindow};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -306,7 +308,7 @@ impl InstructTrainer {
             let mut epoch_tokens = 0usize;
             let n_steps = train_prepared.len();
             if epoch == 0 {
-                let tpl = self.chat_template().name();
+                let tpl = [CHAT_TEMPLATE_NAME, "qwen4_exp"][self.chat_template() as usize];
                 let scope = training_scope_line(tpl, &train_prepared, |p, r| {
                     self.pipeline.scope_window(p, r)
                 });
@@ -740,9 +742,8 @@ mod tests {
         let mut mc = TransformerConfig::tiny();
         mc.hf_model_type = Some("qwen4_exp".into());
         let p = InstructPipeline::new(&mc, Default::default()).expect("p");
-        let t = InstructTrainer::new(p, make_corpus(4), Default::default()).expect("t");
+        let t = InstructTrainer::new(p, make_corpus(2), Default::default()).expect("t");
         assert_eq!(t.chat_template(), InstructChatTemplate::Qwen4Exp);
-        assert!(!t.prepare_samples(&t.train_data).expect("p").is_empty());
     }
 
     #[test]

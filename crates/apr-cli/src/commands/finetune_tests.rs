@@ -2486,3 +2486,15 @@ fn resolve_adapter_path_prefers_known_names_8635() {
     let err = resolve_adapter_path(d.path()).unwrap_err().to_string();
     assert!(err.contains("multiple adapter files"), "{err}");
 }
+
+#[cfg(feature = "training")]
+#[test]
+fn wgpu_sft_turn_wraps_only_qwen4_exp_8638() {
+    let j = r#"{"instruction":"q","response":"<think>\nA\n</think>\n\n4","system":"S"}"#;
+    let s = serde_json::from_str(j).expect("s");
+    let mut mc = entrenar::transformer::TransformerConfig::tiny();
+    assert!(wgpu_sft_turn(&s, &mc).expect("raw") == ("q".into(), s.response.clone()));
+    mc.hf_model_type = Some("qwen4_exp".into());
+    let (p, r) = wgpu_sft_turn(&s, &mc).expect("q4");
+    assert!(p.ends_with("<|im_start|>assistant\n") && r == format!("{}<|im_end|>", s.response));
+}

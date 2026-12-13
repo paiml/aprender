@@ -47,8 +47,7 @@ pub(crate) fn read_apr_architecture(
         metadata.architecture.as_deref(),
     )
     .map(|mut c| {
-        let m = (!metadata.model_type.is_empty() && metadata.model_type != "unknown")
-            .then_some(metadata.model_type);
+        let m = Some(metadata.model_type).filter(|s| !s.is_empty() && s != "unknown");
         c.hf_architecture = metadata.hf_architecture.or(c.hf_architecture);
         c.hf_model_type = metadata.hf_model_type.or(m).or(c.hf_model_type);
         c
@@ -161,8 +160,10 @@ fn read_hf_config_json(dir: &Path) -> Option<entrenar::transformer::TransformerC
 /// Parse one HuggingFace `config.json` file into a `TransformerConfig`.
 fn read_hf_config_file(config_path: &Path) -> Option<entrenar::transformer::TransformerConfig> {
     let data = std::fs::read_to_string(config_path).ok()?;
-    let root: serde_json::Value = serde_json::from_str(&data).ok()?;
-    let json = root.get("text_config").unwrap_or(&root);
+    let json: serde_json::Value = serde_json::from_str(&data).ok()?;
+    let ha = json["architectures"][0].as_str().map(Into::into);
+    let hm = json["model_type"].as_str().map(str::to_string);
+    let json = json.get("text_config").unwrap_or(&json);
 
     let hidden_size = json.get("hidden_size")?.as_u64()? as usize;
     let num_heads = json.get("num_attention_heads")?.as_u64()? as usize;
@@ -210,11 +211,8 @@ fn read_hf_config_file(config_path: &Path) -> Option<entrenar::transformer::Tran
         use_bias,
         head_dim_override: None,
         architecture: entrenar::transformer::ModelArchitecture::Decoder,
-        hf_architecture: root["architectures"][0].as_str().map(Into::into),
-        hf_model_type: root["model_type"]
-            .as_str()
-            .or_else(|| json["model_type"].as_str())
-            .map(Into::into),
+        hf_architecture: ha,
+        hf_model_type: hm.or_else(|| json["model_type"].as_str().map(Into::into)),
         tie_word_embeddings: false,
     })
 }
@@ -415,11 +413,9 @@ mod arch_resolution_tests {
 
     #[test]
     fn qwen4_metadata_plumbing_reaches_qwen4_template() {
-        use entrenar::finetune::InstructChatTemplate as T;
         let (a, b, c, d, n, f) = (Some(64), Some(2), Some(256), Some(1000), None, None);
         let m = transformer_config_from_apr_metadata(a, b, n, c, b, d, n, f, f, Some("qwen4_exp"));
-        let mt = m.expect("apr").hf_model_type;
-        assert_eq!(T::from_model_metadata(mt.as_deref(), None), T::Qwen4Exp);
+        assert_eq!(m.expect("apr").hf_model_type.as_deref(), Some("qwen4_exp"));
     }
 
     #[test]

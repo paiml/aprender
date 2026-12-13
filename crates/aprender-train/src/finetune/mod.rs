@@ -81,8 +81,8 @@ pub use gradient_server::{
     AllReduceResult, BlockAllReduceResult, GradientServer, NonBlockAllReduceResult,
 };
 pub use instruct_corpus::{
-    format_chat_prompt, instruct_corpus_stats, load_instruct_corpus, InstructChatTemplate,
-    InstructCorpusStats, InstructMetadata, InstructSample,
+    format_chat_prompt, instruct_corpus_stats, load_instruct_corpus, InstructCorpusStats,
+    InstructMetadata, InstructSample,
 };
 pub use instruct_pipeline::{
     GenerateConfig, InstructBatchResult, InstructConfig, InstructPipeline, InstructStepResult,

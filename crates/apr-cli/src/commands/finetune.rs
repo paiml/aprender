@@ -838,13 +838,9 @@ fn execute_training_wgpu(
         train_wgpu_dpo(&mut pipeline, data_path, epochs, json_output)?;
         (Some("dpo"), None)
     } else {
-        let tpl = entrenar::finetune::InstructChatTemplate::from_model_metadata(
-            model_config.hf_model_type.as_deref(),
-            model_config.hf_architecture.as_deref(),
-        );
         (
             Some("response-only"),
-            train_wgpu_sft(&mut pipeline, &corpus, tpl, epochs, json_output)?,
+            train_wgpu_sft(&mut pipeline, &corpus, &model_config, epochs, json_output)?,
         )
     };
 
@@ -1027,13 +1023,25 @@ fn train_wgpu_dpo(
     Ok(())
 }
 
+#[cfg(all(feature = "training", any(feature = "wgpu", test)))]
+fn wgpu_sft_turn(
+    s: &entrenar::finetune::instruct_corpus::InstructSample,
+    mc: &entrenar::transformer::TransformerConfig,
+) -> entrenar::Result<(String, String)> {
+    use entrenar::finetune::instruct_corpus::InstructChatTemplate as T;
+    match T::from_model_metadata(mc.hf_model_type.as_deref(), mc.hf_architecture.as_deref()) {
+        T::ChatMl => Ok((s.instruction.clone(), s.response.clone())),
+        t => t.format(s),
+    }
+}
+
 /// Standard SFT training on the WGPU pipeline.
 #[cfg(feature = "training")]
 #[cfg(feature = "wgpu")]
 fn train_wgpu_sft(
     pipeline: &mut entrenar::finetune::wgpu_pipeline::WgpuInstructPipeline,
     corpus: &[entrenar::finetune::instruct_corpus::InstructSample],
-    chat_template: entrenar::finetune::InstructChatTemplate,
+    model_config: &entrenar::transformer::TransformerConfig,
     epochs: u32,
     json_output: bool,
 ) -> Result<Option<usize>> {
@@ -1043,8 +1051,7 @@ fn train_wgpu_sft(
         let mut total_tokens = 0usize;
 
         for (i, sample) in corpus.iter().enumerate() {
-            let (prompt, response) = chat_template
-                .format(sample)
+            let (prompt, response) = wgpu_sft_turn(sample, model_config)
                 .map_err(|e| CliError::ValidationFailed(e.to_string()))?;
             let prompt_ids = pipeline.encode(&prompt);
             let response_ids = pipeline.encode(&response);
