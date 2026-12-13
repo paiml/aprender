@@ -8,10 +8,12 @@
 //! materialize/dematerialize (S1c) and the wasm-safe reader split (S7).
 
 pub mod blob;
+pub mod digest;
 pub mod fcpxml;
 pub mod model;
 pub mod sim;
 
+pub use digest::bake_digest;
 pub use model::{
     Asset, BaseProject, Captions, Clip, Lane, LaneKind, Marker, ProjectKind, Rational, Refusal,
 };

@@ -420,7 +420,7 @@ impl BaseProject {
         sha256_hex(&self.digest_stream())
     }
 
-    fn digest_stream(&self) -> Vec<u8> {
+    pub(crate) fn digest_stream(&self) -> Vec<u8> {
         let mut s = Stream::default();
         s.raw(b"OPBD1\0");
         s.str(PROFILE_VERSION);
