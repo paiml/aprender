@@ -1048,13 +1048,13 @@ mod unsupported_architecture_tests {
             "qwen35",
             [
                 ("token_embd.weight", 12u32),
-                ("blk.0.ssm_alpha.weight", 11), // Q3_K: no GPU GEMV kernel
+                ("blk.0.ssm_alpha.weight", 15), // Q8_K: no GPU GEMV kernel
                 ("blk.0.ffn_down.weight", 12),
             ],
         )
-        .expect("a Q3_K DeltaNet projection has no GPU kernel — it must be refused");
+        .expect("a Q8_K DeltaNet projection has no GPU kernel — it must be refused");
         assert!(
-            reason.contains("blk.0.ssm_alpha.weight") && reason.contains("11"),
+            reason.contains("blk.0.ssm_alpha.weight") && reason.contains("15"),
             "the refusal must name the tensor and its GGML type: {reason}"
         );
         assert_eq!(

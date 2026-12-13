@@ -182,7 +182,7 @@ fn test_is_legacy_gguf_quant() {
     assert!(!is_legacy_gguf_quant(22)); // IQ2_S — #3953 GEMV kernel, 5/5 measured
     assert!(is_legacy_gguf_quant(9)); // Q8_1
     assert!(!is_legacy_gguf_quant(10)); // Q2_K — #3960 GEMV kernel, 3/3 measured
-    assert!(is_legacy_gguf_quant(11)); // Q3_K
+    assert!(!is_legacy_gguf_quant(11)); // Q3_K — #8599 GEMV kernel
     assert!(is_legacy_gguf_quant(15)); // Q8_K
     assert!(!is_legacy_gguf_quant(30)); // BF16 — #3908 GEMV kernel, 0 ULP
     assert!(is_legacy_gguf_quant(100)); // Unknown / IQ* families
@@ -234,13 +234,13 @@ fn test_model_has_legacy_quant_checks_qkv_and_gate() {
         "IQ1_S in QKV must force CPU"
     );
 
-    // Q3_K (type 11) hidden ONLY in the FFN gate must still gate to CPU.
+    // Q8_K (type 15) hidden ONLY in the FFN gate must still gate to CPU (was Q3_K until #8599).
     let mut gate_model = create_test_model_with_config(&config);
     if let Some(g) = gate_model.layers[0].ffn_gate_weight.as_mut() {
-        g.qtype = 11; // Q3_K — no GPU kernel
+        g.qtype = 15; // Q8_K — no GPU kernel
         assert!(
             model_has_legacy_quant(&gate_model),
-            "Q3_K in FFN gate must force CPU"
+            "Q8_K in FFN gate must force CPU"
         );
     }
 }
