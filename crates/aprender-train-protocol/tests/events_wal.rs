@@ -232,3 +232,59 @@ fn f_wal_005_drain_ring_persists_events_and_single_overflow_andon_to_wal() {
 
     let _ = fs::remove_dir_all(wal.parent().expect("parent"));
 }
+
+#[test]
+fn eof_single_byte_newline_truncation_drops_unterminated_tail_and_heals_cleanly() {
+    let wal = temp_wal_path("eof-1byte-nl");
+    {
+        let mut w = EventWalWriter::open(&wal).expect("open wal");
+        w.append(&step_event(0, 0, 2.5)).expect("append 0");
+        w.append(&step_event(1, 1, 2.0)).expect("append 1");
+        w.sync().expect("sync wal");
+    }
+    let raw = fs::read(&wal).expect("read raw wal");
+    assert!(raw.ends_with(b"\n"));
+    let trunc_len = raw.len() - 1; // Drop only the trailing '\n' of seq_id 1.
+    OpenOptions::new()
+        .write(true)
+        .open(&wal)
+        .expect("open trunc")
+        .set_len(trunc_len as u64)
+        .expect("truncate 1 byte");
+
+    let rec = recover_events_wal(&wal).expect("recover after 1-byte newline drop");
+    assert_eq!(rec.events.len(), 1, "unterminated record 1 must be dropped");
+    assert_eq!(rec.events[0].seq_id, 0);
+    assert!(rec.dropped_tail_bytes > 0);
+
+    {
+        let mut w = EventWalWriter::open(&wal).expect("reopen wal");
+        assert_eq!(w.last_seq_id(), Some(0));
+        w.append(&step_event(1, 1, 1.75))
+            .expect("append replacement 1");
+        w.sync().expect("sync healed wal");
+    }
+    let healed = recover_events_wal(&wal).expect("recover healed wal");
+    assert_eq!(healed.events.len(), 2);
+    assert_eq!(healed.dropped_tail_bytes, 0);
+    assert_eq!(healed.events[0].seq_id, 0);
+    assert_eq!(healed.events[1].seq_id, 1);
+
+    // Reject '+' sign in 8-byte crc32 hex field instead of letting from_str_radix accept it.
+    let (mut step, mut payload, mut crc) = (0u64, String::new(), u32::MAX);
+    while crc >= 0x1000_0000 {
+        payload = serde_json::to_string(&step_event(0, step, 0.0)).expect("serialize");
+        crc = crc32_ieee(payload.as_bytes());
+        step += 1;
+    }
+    let signed_crc_line = format!("{{\"crc32\":\"+{crc:07x}\",\"event\":{payload}}}\n");
+    let bad_hex_wal = temp_wal_path("plus-crc-hex");
+    fs::write(&bad_hex_wal, signed_crc_line).expect("write plus crc");
+    assert!(matches!(
+        recover_events_wal(&bad_hex_wal),
+        Err(WalError::CorruptLine(1, _))
+    ));
+    let _ = fs::remove_dir_all(bad_hex_wal.parent().expect("parent"));
+
+    let _ = fs::remove_dir_all(wal.parent().expect("parent"));
+}

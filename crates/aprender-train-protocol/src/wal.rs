@@ -68,6 +68,9 @@ fn decode_slice(raw: &[u8], line_no: usize) -> Result<SequencedTrainEvent, WalEr
         return Err(bad("invalid envelope"));
     }
     let hex = std::str::from_utf8(&rb[..8]).map_err(|_| bad("bad hex"))?;
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad("bad crc32"));
+    }
     let want = u32::from_str_radix(hex, 16).map_err(|_| bad("bad crc32"))?;
     let payload = &rb[18..rb.len() - 1];
     if crc32_ieee(payload) != want {
@@ -86,21 +89,13 @@ pub fn recover_events_wal(path: &Path) -> Result<WalRecovery, WalError> {
     let (mut events, mut off, mut line_no, mut dropped_tail_bytes) = (Vec::new(), 0, 0, 0);
     while off < raw.len() {
         line_no += 1;
-        let nl = raw[off..].iter().position(|&b| b == b'\n');
-        let end = nl.map_or(raw.len(), |i| off + i);
-        let s = &raw[off..end];
-        let s = s.strip_suffix(b"\r").unwrap_or(s);
-        let last_seq = events.last().map(|p: &SequencedTrainEvent| p.seq_id);
-        if nl.is_none() {
-            if let Ok(ev) = decode_slice(s, line_no) {
-                if check_seq(last_seq, ev.seq_id).is_ok() {
-                    events.push(ev);
-                    off = end;
-                }
-            }
+        let Some(nl) = raw[off..].iter().position(|&b| b == b'\n') else {
             dropped_tail_bytes = (raw.len() - off) as u64;
             break;
-        }
+        };
+        let end = off + nl;
+        let s = raw[off..end].strip_suffix(b"\r").unwrap_or(&raw[off..end]);
+        let last_seq = events.last().map(|p: &SequencedTrainEvent| p.seq_id);
         if !s.is_empty() {
             let ev = decode_slice(s, line_no)?;
             check_seq(last_seq, ev.seq_id)?;
@@ -182,7 +177,12 @@ impl EventWalWriter {
         let code = AndonCode::TelemetryOverflow;
         let message = InlineStr::from_trunc(&format!("dropped {dropped} telemetry events"));
         let payload = TrainEventPayload::AndonAlert { code, message };
-        let seq_id = self.last_seq.map_or(0, |s| s + 1);
+        let seq_id = match self.last_seq {
+            None => 0,
+            Some(s) => s
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("seq_id overflow"))?,
+        };
         let ev = SequencedTrainEvent {
             seq_id,
             timestamp_unix_ms,
