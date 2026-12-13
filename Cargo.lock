@@ -271,6 +271,7 @@ dependencies = [
  "aprender-rag-cli",
  "aprender-registry",
  "aprender-serve",
+ "aprender-simbake",
  "aprender-simulate",
  "aprender-test-lib",
  "aprender-train",

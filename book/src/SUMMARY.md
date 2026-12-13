@@ -355,6 +355,7 @@
 - [apr pretrain](./cli/pretrain.md)
 - [apr test](./cli/test.md)
 - [apr profile](./cli/profile.md)
+- [apr project](./cli/project.md)
 - [apr prometheus-lint](./cli/prometheus-lint.md)
 - [apr prune](./cli/prune.md)
 - [apr map](./cli/map.md)

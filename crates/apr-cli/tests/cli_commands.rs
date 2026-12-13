@@ -160,6 +160,7 @@ fn registered_commands() -> Vec<&'static str> {
         "map",
         // APR-BIO-001 BIO-CLI-001 (#7806): `apr bio` (aprender_bio::cli_ops)
         "bio",
+        "project",
     ]
 }
 
@@ -1954,4 +1955,64 @@ fn apr_bio_validate_failures_exit_three_four_and_twelve() {
     assert_eq!(unknown.status.code(), Some(12), "{unknown:?}");
     assert!(unknown.stdout.is_empty(), "{unknown:?}");
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("BIO_ERR_UNKNOWN_FORMAT"));
+}
+
+#[test]
+fn apr_project_digest_matches_media_blob_fixture() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../aprender-simbake/tests/fixtures/media-blob/project.fcpxml");
+    let want = "b6aeefdf70e41f22b386e894744b79f073692c10b7dfbf25e09aafd7cc8852b8";
+    let out = apr_binary()
+        .args(["project", "digest"])
+        .arg(&fixture)
+        .output()
+        .expect("run apr project digest");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), want);
+
+    let json_out = apr_binary()
+        .args(["--json", "project", "digest"])
+        .arg(&fixture)
+        .output()
+        .expect("run apr --json project digest");
+    assert!(
+        json_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_slice(&json_out.stdout).expect("stdout is JSON");
+    assert_eq!(value, serde_json::json!({ "digest": want }));
+}
+
+#[test]
+fn apr_project_digest_refuses_missing_and_invalid_inputs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let absent = dir.path().join("missing.fcpxml");
+    let missing = apr_binary()
+        .args(["project", "digest"])
+        .arg(&absent)
+        .output()
+        .expect("run apr project digest missing");
+    assert_eq!(missing.status.code(), Some(3), "{missing:?}");
+
+    let bad = dir.path().join("bad.fcpxml");
+    std::fs::write(&bad, "<fcpxml/>").expect("write bad fcpxml");
+    let invalid = apr_binary()
+        .args(["project", "digest"])
+        .arg(&bad)
+        .output()
+        .expect("run apr project digest bad");
+    assert_eq!(invalid.status.code(), Some(4), "{invalid:?}");
+
+    let dir_err = apr_binary()
+        .args(["project", "digest"])
+        .arg(dir.path())
+        .output()
+        .expect("run apr project digest directory");
+    assert_eq!(dir_err.status.code(), Some(3), "{dir_err:?}");
 }
