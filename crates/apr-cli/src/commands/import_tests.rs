@@ -809,16 +809,15 @@ fn import_warnings_fail_31_all_zero_names_expected_and_truthful_action() {
         "expected: {line}"
     );
     assert!(
-        line.contains("check the source file was written completely"),
-        "action: {line}"
+        line.ends_with(
+            "— expected no tensor entirely zero; \
+             a tensor is all zeros; check the source file was written completely"
+        ),
+        "exact expected and advice text: {line}"
     );
     assert!(
-        line.contains("--strict does not fail the import for this check"),
-        "action must not claim --strict is a remedy: {line}"
-    );
-    assert!(
-        !line.contains("or re-run with --strict"),
-        "old misleading advice leaked: {line}"
+        !line.contains("--strict"),
+        "the advice makes no claim about --strict: {line}"
     );
 }
 
