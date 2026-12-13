@@ -72,37 +72,38 @@ fn analytic(layer: &LoRALayer, x: &Tensor, c: &[f32]) -> (Vec<f32>, Vec<f32>) {
     (ga, gb)
 }
 
-/// Worst relative error between analytic and central-difference gradients over sampled coordinates.
-fn worst_relative_error(d_out: usize, alpha: f32, label: &str) -> f32 {
-    let mut layer = build(d_out, alpha);
-    let x = Tensor::from_vec(pseudo(HIDDEN, 1.3, 1.0), false);
-    let c = pseudo(d_out, 2.1, 1.0);
-    let (grad_a, grad_b) = analytic(&layer, &x, &c);
-
-    let mut worst = 0.0_f32;
-    for (p, grads, n) in [(Param::A, &grad_a, RANK * HIDDEN), (Param::B, &grad_b, d_out * RANK)] {
-        let scale_max = grads.iter().fold(0.0_f32, |m, g| m.max(g.abs())).max(1e-6);
+fn check_fd_samples(
+    layer: &mut LoRALayer,
+    d_out: usize,
+    eps: f32,
+    label: &str,
+    eval: impl Fn(&LoRALayer) -> f32,
+) -> f32 {
+    let g = |t: &Tensor| t.grad().expect("grad").iter().copied().collect::<Vec<f32>>();
+    let (ga, gb, mut worst) = (g(layer.lora_a()), g(layer.lora_b()), 0.0_f32);
+    for (p, grads, n) in [(Param::A, &ga, RANK * HIDDEN), (Param::B, &gb, d_out * RANK)] {
+        let scale_max = grads.iter().fold(0.0_f32, |m, g| m.max(g.abs()));
+        assert!(scale_max > 1e-4, "{label} gradient vacuously small: {scale_max:.3e}");
         for k in 0..SAMPLES {
             let i = (k * 2_654_435_761_usize + 12_345) % n;
-            let original = get(&layer, p, i);
-            set(&mut layer, p, i, original + EPS);
-            let plus = loss(&layer, &x, &c);
-            set(&mut layer, p, i, original - EPS);
-            let minus = loss(&layer, &x, &c);
-            set(&mut layer, p, i, original);
-
-            let numeric = (plus - minus) / (2.0 * EPS);
-            let analytic_value = grads[i];
-            let rel = (analytic_value - numeric).abs() / scale_max;
-            eprintln!(
-                "[FD-8633] {label} {} idx={i} analytic={analytic_value:.6e} numeric={numeric:.6e} rel={rel:.3e}",
-                if matches!(p, Param::A) { "A" } else { "B" }
-            );
-            worst = worst.max(rel);
+            let orig = get(layer, p, i);
+            set(layer, p, i, orig + eps);
+            let plus = eval(layer);
+            set(layer, p, i, orig - eps);
+            let minus = eval(layer);
+            set(layer, p, i, orig);
+            worst = worst.max((grads[i] - (plus - minus) / (2.0 * eps)).abs() / scale_max);
         }
     }
-    eprintln!("[FD-8633] {label} alpha={alpha} worst_rel={worst:.3e} (TOL {TOL:.0e})");
+    eprintln!("[FD-8634] {label} worst_rel={worst:.3e} (TOL {TOL:.0e})");
     worst
+}
+
+fn worst_relative_error(d_out: usize, alpha: f32, label: &str) -> f32 {
+    let mut layer = build(d_out, alpha);
+    let (x, c) = (Tensor::from_vec(pseudo(HIDDEN, 1.3, 1.0), false), pseudo(d_out, 2.1, 1.0));
+    let _ = analytic(&layer, &x, &c);
+    check_fd_samples(&mut layer, d_out, EPS, label, |l| loss(l, &x, &c))
 }
 
 fn assert_gradients_match(scale: f32) {
@@ -113,12 +114,63 @@ fn assert_gradients_match(scale: f32) {
     assert!(v < TOL, "v_proj gradient disagrees with finite differences: rel={v:.3e}");
 }
 
+fn assert_ko_gradients_match(scale: f32) {
+    use crate::transformer::{MultiHeadAttention, TransformerConfig};
+    let (seq_len, kv_dim, alpha) = (3usize, 128usize, RANK as f32 * scale);
+    let cfg = TransformerConfig {
+        hidden_size: HIDDEN,
+        num_attention_heads: 14,
+        num_kv_heads: 2,
+        num_hidden_layers: 1,
+        rope_theta: 1_000_000.0,
+        use_bias: true,
+        ..TransformerConfig::tiny()
+    };
+    let pw = |n: usize, s: f32, a: f32| {
+        Tensor::from_vec((0..n).map(|i| ((i as f32) * 0.61 + s).sin() * a).collect(), false)
+    };
+    let mut attn = MultiHeadAttention::new(&cfg);
+    attn.w_q = pw(HIDDEN * HIDDEN, 0.1, 0.22);
+    attn.w_k = pw(kv_dim * HIDDEN, 0.2, 0.02);
+    attn.w_v = pw(kv_dim * HIDDEN, 0.3, 0.2);
+    attn.w_o = pw(HIDDEN * HIDDEN, 0.4, 0.2);
+    let mut k_lora = build(kv_dim, alpha);
+    *k_lora.lora_a_mut().data_mut() = ndarray::Array1::from(pseudo(RANK * HIDDEN, 0.3, 0.03));
+    *k_lora.lora_b_mut().data_mut() = ndarray::Array1::from(pseudo(kv_dim * RANK, 0.7, 0.35));
+    let mut o_lora = build(HIDDEN, alpha);
+    let (x, c) = (
+        Tensor::from_vec(pseudo(seq_len * HIDDEN, 1.3, 1.0), false),
+        pseudo(seq_len * HIDDEN, 2.1, 1.0),
+    );
+    let dot = |y: Tensor| {
+        y.data().iter().zip(&c).map(|(a, b)| f64::from(*a) * f64::from(*b)).sum::<f64>() as f32
+    };
+    let y =
+        attn.forward_with_lora_adapters(&x, seq_len, [None, Some(&k_lora), None, Some(&o_lora)]);
+    y.set_grad(ndarray::Array1::from(c.clone()));
+    y.backward_op().expect("backward").backward();
+    let k_err = check_fd_samples(&mut k_lora, kv_dim, 5e-2 / scale, "k_proj 896->128", |l| {
+        dot(attn.forward_with_lora_adapters(&x, seq_len, [None, Some(l), None, Some(&o_lora)]))
+    });
+    let o_err = check_fd_samples(&mut o_lora, HIDDEN, EPS, "o_proj 896->896", |l| {
+        dot(attn.forward_with_lora_adapters(&x, seq_len, [None, Some(&k_lora), None, Some(l)]))
+    });
+    assert!(k_err < TOL && o_err < TOL, "FD mismatch: k={k_err:.3e} o={o_err:.3e}");
+}
+
 #[test]
 fn fd_gradient_q_v_lora_scale_1_0() {
     assert_gradients_match(1.0);
 }
-
 #[test]
 fn fd_gradient_q_v_lora_scale_2_0() {
     assert_gradients_match(2.0);
+}
+#[test]
+fn fd_gradient_k_o_lora_scale_1_0() {
+    assert_ko_gradients_match(1.0);
+}
+#[test]
+fn fd_gradient_k_o_lora_scale_2_0() {
+    assert_ko_gradients_match(2.0);
 }

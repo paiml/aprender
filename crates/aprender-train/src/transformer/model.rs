@@ -446,24 +446,24 @@ impl Transformer {
         let hidden_size = self.config.hidden_size;
 
         let mut hidden = self.embed_tokens.forward(token_ids);
+        let num_layers = self.layers.len();
+        let per_layer = (!lora_layers.is_empty() && lora_layers.len() % num_layers == 0)
+            .then(|| lora_layers.len() / num_layers)
+            .unwrap_or(0);
 
         for (layer_idx, layer) in self.layers.iter().enumerate() {
             let norm1 = layer.input_norm.forward_batched(&hidden, seq_len, hidden_size);
 
-            // KAIZEN-011: Apply LoRA to attention Q/V projections
-            let q_idx = layer_idx * 2;
-            let v_idx = layer_idx * 2 + 1;
-            let attn_out = if v_idx < lora_layers.len() {
-                layer.self_attn.forward_with_lora(
-                    &norm1,
-                    seq_len,
-                    lora_layers[q_idx].lora_a(),
-                    lora_layers[q_idx].lora_b(),
-                    lora_layers[v_idx].lora_a(),
-                    lora_layers[v_idx].lora_b(),
-                    lora_layers[q_idx].rank(),
-                    lora_layers[q_idx].scale(),
-                )
+            let attn_out = if per_layer > 0 {
+                use crate::finetune::instruct_pipeline::LoraModule as M;
+                let s = &lora_layers[layer_idx * per_layer..(layer_idx + 1) * per_layer];
+                let a = if s.iter().any(|l| l.target().is_some()) {
+                    [M::QProj, M::KProj, M::VProj, M::OProj]
+                        .map(|m| s.iter().find(|l| l.target() == Some(m)))
+                } else {
+                    [s.first(), None, s.get(1), None]
+                };
+                layer.self_attn.forward_with_lora_adapters(&norm1, seq_len, a)
             } else {
                 layer.self_attn.forward(&norm1, seq_len)
             };

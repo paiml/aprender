@@ -2,7 +2,7 @@
 //!
 //! This module provides multi-head self-attention with grouped-query attention support.
 
-use crate::autograd::{matmul, matmul_nt, BackwardOp};
+use crate::autograd::{matmul, matmul_compute, matmul_nt, transpose, BackwardOp};
 use crate::Tensor;
 use ndarray::Array1;
 use std::cell::RefCell;
@@ -327,6 +327,78 @@ fn scatter_head_grads_kv(
     target.accumulate_grad(Array1::from(grad));
 }
 
+struct LoraLinearBackward {
+    t: [Tensor; 4],
+    mid: Vec<f32>,
+    dims: [usize; 4],
+    scale: f32,
+    rg: Rc<RefCell<Option<Array1<f32>>>>,
+}
+
+impl BackwardOp for LoraLinearBackward {
+    fn backward(&self) {
+        let Some(gy) = self.rg.borrow().as_ref().cloned() else { return };
+        let ([s, i, r, o], [x, w, a, b], gy) = (self.dims, &self.t, gy.as_slice().expect("gy"));
+        let mut gm = matmul_compute(gy, b.data().as_slice().expect("b"), s, o, r);
+        gm.iter_mut().for_each(|v| *v *= self.scale);
+        if a.requires_grad() {
+            let xd = x.data();
+            a.accumulate_grad(Array1::from(matmul_compute(
+                &transpose(&gm, s, r),
+                xd.as_slice().expect("x"),
+                r,
+                s,
+                i,
+            )));
+        }
+        if b.requires_grad() {
+            let mut gb = matmul_compute(&transpose(gy, s, o), &self.mid, o, s, r);
+            gb.iter_mut().for_each(|v| *v *= self.scale);
+            b.accumulate_grad(Array1::from(gb));
+        }
+        if x.requires_grad() {
+            let mut gx = matmul_compute(gy, w.data().as_slice().expect("w"), s, o, i);
+            gx.iter_mut()
+                .zip(matmul_compute(&gm, a.data().as_slice().expect("a"), s, r, i))
+                .for_each(|(d, l)| *d += l);
+            x.accumulate_grad(Array1::from(gx));
+            if let Some(op) = x.backward_op() {
+                op.backward();
+            }
+        }
+    }
+}
+
+fn proj_lora(
+    x: &Tensor,
+    w: &Tensor,
+    [seq_len, d_in, d_out]: [usize; 3],
+    lora: Option<(&Tensor, &Tensor, usize, f32)>,
+) -> Tensor {
+    let Some((a, b, rank, scale)) = lora else {
+        return matmul_nt(x, w, seq_len, d_in, d_out);
+    };
+    use crate::autograd::ops::matmul::matmul_nt_compute;
+    let xs = x.data();
+    let xs = xs.as_slice().expect("x");
+    let mut out = matmul_nt_compute(xs, w.data().as_slice().expect("w"), seq_len, d_in, d_out);
+    let mid = matmul_nt_compute(xs, a.data().as_slice().expect("a"), seq_len, d_in, rank);
+    let delta = matmul_nt_compute(&mid, b.data().as_slice().expect("b"), seq_len, rank, d_out);
+    out.iter_mut().zip(delta).for_each(|(y, d)| *y += scale * d);
+    let req = x.requires_grad() || a.requires_grad() || b.requires_grad();
+    let mut res = Tensor::from_vec(out, req);
+    if req {
+        res.set_backward_op(Rc::new(LoraLinearBackward {
+            t: [x.clone(), w.clone(), a.clone(), b.clone()],
+            mid,
+            dims: [seq_len, d_in, rank, d_out],
+            scale,
+            rg: res.grad_cell(),
+        }));
+    }
+    res
+}
+
 /// Multi-head self-attention layer
 pub struct MultiHeadAttention {
     /// Configuration
@@ -641,6 +713,28 @@ impl MultiHeadAttention {
         lora_rank: usize,
         lora_scale: f32,
     ) -> Tensor {
+        let q = Some((lora_a_q, lora_b_q, lora_rank, lora_scale));
+        let v = Some((lora_a_v, lora_b_v, lora_rank, lora_scale));
+        self.forward_with_lora_proj(x, seq_len, [q, None, v, None])
+    }
+
+    /// Forward pass with optional LoRA adapters on `[q_proj, k_proj, v_proj, o_proj]`.
+    pub fn forward_with_lora_adapters(
+        &self,
+        x: &Tensor,
+        seq_len: usize,
+        adapters: [Option<&crate::lora::LoRALayer>; 4],
+    ) -> Tensor {
+        let proj = adapters.map(|o| o.map(|l| (l.lora_a(), l.lora_b(), l.rank(), l.scale())));
+        self.forward_with_lora_proj(x, seq_len, proj)
+    }
+
+    fn forward_with_lora_proj(
+        &self,
+        x: &Tensor,
+        seq_len: usize,
+        [q_lora, k_lora, v_lora, o_lora]: [Option<(&Tensor, &Tensor, usize, f32)>; 4],
+    ) -> Tensor {
         contract_pre_lora_forward!();
         let hidden_size = self.config.hidden_size;
         let num_heads = self.config.num_attention_heads;
@@ -649,30 +743,9 @@ impl MultiHeadAttention {
         let q_dim = self.config.q_dim();
         let kv_hidden_size = num_kv_heads * head_dim;
 
-        // Q projection with LoRA: Q = x @ W_q + scale * (x @ A_q^T) @ B_q^T
-        //
-        // KAIZEN-011: Use matmul_nt to compute x @ A^T directly on the ORIGINAL
-        // LoRA tensors. Previous impl created transposed copies via Tensor::from_vec
-        // which broke gradient flow — gradients accumulated on ephemeral copies
-        // instead of the actual trainable LoRA parameters.
-        //
-        // LoRA layout: A is (rank, d_in), B is (d_out, rank)
-        // matmul_nt(x, A, seq, d_in, rank) computes x @ A^T = (seq, d_in) @ (d_in, rank) = (seq, rank)
-        // matmul_nt(mid, B, seq, rank, d_out) computes mid @ B^T = (seq, rank) @ (rank, d_out) = (seq, d_out)
-        let q_base = matmul_nt(x, &self.w_q, seq_len, hidden_size, q_dim);
-        let q_mid = crate::autograd::matmul_nt(x, lora_a_q, seq_len, hidden_size, lora_rank);
-        let q_lora = crate::autograd::matmul_nt(&q_mid, lora_b_q, seq_len, lora_rank, q_dim);
-        let q = crate::autograd::add_scaled(&q_base, &q_lora, lora_scale);
-
-        // K projection (no LoRA) — HF weights [out, in] (ENT-269)
-        let k = matmul_nt(x, &self.w_k, seq_len, hidden_size, kv_hidden_size);
-
-        // V projection with LoRA (same pattern as Q)
-        let v_base = matmul_nt(x, &self.w_v, seq_len, hidden_size, kv_hidden_size);
-        let v_mid = crate::autograd::matmul_nt(x, lora_a_v, seq_len, hidden_size, lora_rank);
-        let v_lora =
-            crate::autograd::matmul_nt(&v_mid, lora_b_v, seq_len, lora_rank, kv_hidden_size);
-        let v = crate::autograd::add_scaled(&v_base, &v_lora, lora_scale);
+        let q = proj_lora(x, &self.w_q, [seq_len, hidden_size, q_dim], q_lora);
+        let k = proj_lora(x, &self.w_k, [seq_len, hidden_size, kv_hidden_size], k_lora);
+        let v = proj_lora(x, &self.w_v, [seq_len, hidden_size, kv_hidden_size], v_lora);
 
         // FALSIFY-CPU-LORA-QKV-BIAS-001: apply the SAME Q/K/V projection
         // biases forward() applies (Qwen2-family use_bias=true). Dropping
@@ -836,7 +909,7 @@ impl MultiHeadAttention {
         }
 
         // Output projection — w_o is [hidden_size, q_dim] in HF (ENT-269)
-        let result = matmul_nt(&concat_tensor, &self.w_o, seq_len, q_dim, hidden_size);
+        let result = proj_lora(&concat_tensor, &self.w_o, [seq_len, q_dim, hidden_size], o_lora);
         contract_post_lora_forward!(result);
         result
     }
