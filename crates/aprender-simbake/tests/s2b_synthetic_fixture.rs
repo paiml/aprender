@@ -236,29 +236,34 @@ fn push_ref_entity(buf: &mut Vec<u8>, e: &SimEntity) {
     for (name, ch) in ent_names.iter().zip(&e.channels) {
         put_ref_str(buf, name);
         buf.extend_from_slice(&(ch.len() as u32).to_le_bytes());
-        ch.iter()
-            .for_each(|v| buf.extend_from_slice(&v.to_le_bytes()));
+        for v in ch {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
     }
     for frame_pts in e.pts.iter().flatten() {
         buf.extend_from_slice(&(frame_pts.len() as u32).to_le_bytes());
-        frame_pts
-            .iter()
-            .flatten()
-            .for_each(|c| buf.extend_from_slice(&c.to_le_bytes()));
+        for c in frame_pts.iter().flatten() {
+            buf.extend_from_slice(&c.to_le_bytes());
+        }
     }
-    e.text.iter().flatten().for_each(|t| put_ref_str(buf, t));
+    for t in e.text.iter().flatten() {
+        put_ref_str(buf, t);
+    }
     buf.extend_from_slice(&(e.state.len() as u32).to_le_bytes());
     for (k, track) in &e.state {
         put_ref_str(buf, k);
         match track {
             StateTrack::Numeric(vals) => {
                 buf.push(1);
-                vals.iter()
-                    .for_each(|v| buf.extend_from_slice(&v.to_le_bytes()));
+                for v in vals {
+                    buf.extend_from_slice(&v.to_le_bytes());
+                }
             }
             StateTrack::Text(vals) => {
                 buf.push(2);
-                vals.iter().for_each(|s| put_ref_str(buf, s));
+                for s in vals {
+                    put_ref_str(buf, s);
+                }
             }
         }
     }
@@ -286,13 +291,16 @@ fn independent_opsd1(p: &SimProject) -> String {
     for (name, ch) in cam_names.iter().zip(&p.camera) {
         put_ref_str(&mut buf, name);
         buf.extend_from_slice(&(ch.len() as u32).to_le_bytes());
-        ch.iter()
-            .for_each(|v| buf.extend_from_slice(&v.to_le_bytes()));
+        for v in ch {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
     }
     let mut sorted: Vec<&SimEntity> = p.entities.iter().collect();
     sorted.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
     buf.extend_from_slice(&(sorted.len() as u32).to_le_bytes());
-    sorted.iter().for_each(|e| push_ref_entity(&mut buf, e));
+    for e in sorted {
+        push_ref_entity(&mut buf, e);
+    }
     sha256_hex(&buf)
 }
 
@@ -353,10 +361,10 @@ fn mutations_change_opsd1_digest_across_primitives_lifetime_label_invariant_and_
         ("cylinder_color", |p| p.entities[2].channels[10][0] = 0.5),
         ("plane_emissive", |p| p.entities[3].channels[14][0] = 0.25),
         ("polyline_pts", |p| {
-            p.entities[4].pts.as_mut().unwrap()[0][0][1] = 0.75;
+            p.entities[4].pts.as_mut().expect("polyline pts")[0][0][1] = 0.75;
         }),
         ("label_change", |p| {
-            p.entities[5].text.as_mut().unwrap()[6] = "phase-mutated".into();
+            p.entities[5].text.as_mut().expect("label text")[6] = "phase-mutated".into();
         }),
         ("spawn_change", |p| {
             p.entities[1].spawn = 3;
@@ -371,7 +379,8 @@ fn mutations_change_opsd1_digest_across_primitives_lifetime_label_invariant_and_
             }
         }),
         ("invariant_state", |p| {
-            let StateTrack::Numeric(v) = p.entities[0].state.get_mut("inv_rhs").unwrap() else {
+            let StateTrack::Numeric(v) = p.entities[0].state.get_mut("inv_rhs").expect("inv_rhs")
+            else {
                 panic!("numeric state");
             };
             v[3] = 2.0;
