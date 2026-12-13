@@ -344,7 +344,7 @@ impl BackwardOp for BridgeBwd {
         }
     }
 }
-fn bridge(orig: &Tensor, px: Option<Tensor>, inner: Tensor) -> Tensor {
+fn bridge(orig: &Tensor, inner: Tensor, px: Option<Tensor>) -> Tensor {
     let Some(p) = px else { return inner };
     let mut out = Tensor::from_vec(inner.data().to_vec(), true);
     out.set_backward_op(Rc::new(BridgeBwd(orig.clone(), p, inner, out.grad_cell())));
@@ -361,7 +361,7 @@ fn proj_lora(x: &Tensor, w: &Tensor, [s, i, o]: [usize; 3], l: LoraRef<'_>) -> T
     let xi = px.as_ref().unwrap_or(x);
     let lx = src.map_or_else(|l| l.apply_input_dropout(xi), Clone::clone);
     let dl = matmul_nt(&matmul_nt(&lx, a, s, i, r), b, s, r, o);
-    bridge(x, px, add_scaled(&matmul_nt(xi, w, s, i, o), &dl, scale))
+    bridge(x, add_scaled(&matmul_nt(xi, w, s, i, o), &dl, scale), px)
 }
 
 /// Multi-head self-attention layer
@@ -884,7 +884,7 @@ impl MultiHeadAttention {
 
         // Output projection — w_o is [hidden_size, q_dim] in HF (ENT-269)
         let o = proj_lora(&concat_tensor, &self.w_o, [seq_len, q_dim, hidden_size], p[3]);
-        let result = bridge(x, x_in, o);
+        let result = bridge(x, o, x_in);
         contract_post_lora_forward!(result);
         result
     }
