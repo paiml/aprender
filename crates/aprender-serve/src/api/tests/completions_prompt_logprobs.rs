@@ -249,7 +249,12 @@ fn apr_serve_tokenizer_preserves_added_tokens_config_eos_and_merges() {
 
     let tok = crate::tokenizer::BPETokenizer::with_merges(vocab, merges, "<unk>")
         .expect("BPETokenizer::with_merges");
-    assert_eq!(tok.decode(&[6]).expect("decode added_token"), "<|im_end|>");
+    assert_eq!(tok.get_token(6), Some("<|im_end|>"));
+    assert_eq!(
+        crate::api::chat_logprobs::token_text(&tok, 6).0,
+        "<|im_end|>"
+    );
+    assert_eq!(tok.decode(&[6]).expect("decode special"), "");
     assert_eq!(tok.encode("<|im_start|>abc<|im_end|>"), vec![5, 1, 4, 6]);
 }
 
