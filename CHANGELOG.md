@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.76.2] - 2026-12-14
+
+Patch release of the 0.76 line: 436 pull requests merged since 0.76.1 (190 added, 144 fixed, 102 changed).
+Full list: https://github.com/paiml/aprender/compare/v0.76.1...v0.76.2
+
+### Added
+
+- Server features, biology file formats, and further `simbake`, scene-graph and notebook tooling.
+
+### Fixed
+
+- Publishable crates no longer depend on unpublishable ones: `aprender-simbake` and `aprender-train-protocol` can now be published (#8825).
+- `apr serve` answers HTTP 400 to an out-of-range `top_p` on every generate route, instead of ignoring it on some paths (#8808).
+- Finetuning refuses an unsupported WGPU `--target-modules` before preparing the base model (#8836).
+
+### Known limits
+
+- No smoke run of this release was taken at its tag.
+- Some release-contract text still describes a smoke requirement that does not apply to this patch release.
+- A certification run made for this release, whose files are not part of it, compared against a llama.cpp build other than the pinned one.
+- In that run, `Qwen3.5-2B` Q4_K_M with thinking on has no control result on `chat`, `code`, `run`, `serve run` and `serve stream`.
+
 ## [0.76.1] - 2026-12-06
 
 Release 0.76.1: version bump and changelog. The entries below summarize the net commits on `main` since v0.76.0, grouped by conventional-commit prefix.
