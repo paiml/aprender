@@ -280,11 +280,10 @@ done
 # BUILD-PERF-002: the cargo calls of pr_fast_cargo.sh agree on their package set (scripts/ci/pr_fast_cargo_parity_test.sh).
 if bash "$here/pr_fast_cargo_parity_test.sh"; then ok; else no "pr_fast_cargo_parity_test.sh"; fi
 
-# BP-28 (#8491): pr-fast must not leave root-owned entries in $HOME/data/sccache.
+# BP-28 (#8491): pr-fast build container runs as seat uid:gid (no root writes to /sccache) AND a later
+# `if: always()` step inspects /sccache inside Docker (never runner-local $HOME) with -ignore_readdir_race.
 check_pr_fast_sccache_owner() {
-  local yf="$1" n i run if_expr has_build=0 build_idx=-1 restore_idx=-1
-  local ch_rx='chown[[:space:]]+'
-  ch_rx="${ch_rx}-R"
+  local yf="$1" n i run if_expr build_idx=-1 verify_idx=-1
   n="$(yq '.jobs["pr-fast"].steps | length' "$yf")"
   [ "${n:-0}" -gt 0 ] || { echo "pr-fast has no steps"; return 1; }
   for ((i = 0; i < n; i++)); do
@@ -292,27 +291,23 @@ check_pr_fast_sccache_owner() {
     if_expr="$(I="$i" yq -r '.jobs["pr-fast"].steps[env(I)].if // ""' "$yf")"
     grep -q 'docker run' <<< "$run" && grep -q ':/sccache' <<< "$run" || continue
     if grep -q 'pr_fast_cargo\.sh' <<< "$run"; then
-      has_build=1
+      if ! grep -qE -- '--user[= ]"?\$\(id -u\):\$\(id -g\)"?' <<< "$run"; then
+        echo "build step $i lacks --user \$(id -u):\$(id -g)"; return 1
+      fi
+      if ! grep -qF 'HOME=/tmp' <<< "$run" || ! grep -qF 'CARGO_HOME=/tmp/cargo' <<< "$run" || ! grep -qF '/tmp/cargo/registry' <<< "$run" || ! grep -qF '/tmp/workspace' <<< "$run"; then
+        echo "build step $i missing non-root /tmp workspace or cargo home settings"; return 1
+      fi
       build_idx="$i"
-      if grep -qE -- '--user[= ]"?\$\(id -u\):\$\(id -g\)"?' <<< "$run"; then
-        return 0
+    elif grep -qE 'find[[:space:]]+/sccache' <<< "$run"; then
+      case "$if_expr" in *always\(\)*) ;; *) echo "verify step $i missing if: always()"; return 1 ;; esac
+      if ! grep -qE 'ls[[:space:]]+-l[ad]*[[:space:]]+/sccache' <<< "$run" || ! grep -qE 'find[[:space:]]+/sccache[[:space:]]+-ignore_readdir_race[[:space:]]+-user[[:space:]]+0' <<< "$run"; then
+        echo "verify step $i must inspect /sccache inside Docker with ls and find -ignore_readdir_race -user 0"; return 1
       fi
-    elif grep -qE "$ch_rx" <<< "$run"; then
-      case "$if_expr" in *always\(\)*) ;; *) echo "restore step $i missing if: always()"; return 1 ;; esac
-      if ! grep -qF 'OWNER="$(id -u):$(id -g)"' <<< "$run" || ! grep -qE "${ch_rx}[[:space:]]+\"\\\$OWNER\"[[:space:]]+/sccache" <<< "$run"; then
-        echo "restore step $i does not chown /sccache to \$OWNER"; return 1
-      fi
-      if grep -qE '1000:1000|2>/dev/null|\|\|[[:space:]]*(true|:)' <<< "$run"; then
-        echo "restore step $i hardcodes uid or silences errors"; return 1
-      fi
-      if ! grep -qE 'find[[:space:]].*-user[[:space:]]+0' <<< "$run" || ! grep -qE '(^|[[:space:]])ls[[:space:]]' <<< "$run"; then
-        echo "restore step $i missing mount listing or -user 0 check"; return 1
-      fi
-      restore_idx="$i"
+      verify_idx="$i"
     fi
   done
-  [ "$has_build" -eq 1 ] || { echo "pr-fast sccache build step missing"; return 1; }
-  [ "$restore_idx" -gt "$build_idx" ] || { echo "pr-fast container writes /sccache as root without --user or later always() restore"; return 1; }
+  [ "$build_idx" -ge 0 ] || { echo "pr-fast sccache build step missing"; return 1; }
+  [ "$verify_idx" -gt "$build_idx" ] || { echo "pr-fast missing later if: always() in-container /sccache verify step"; return 1; }
 }
 
 if out="$(check_pr_fast_sccache_owner "$Y")"; then ok; else no "BP-28 live ci.yml: $out"; fi
@@ -323,14 +318,15 @@ sc_mut() {
   yq "$expr" "$Y" > "$t/mut.yml"
   if check_pr_fast_sccache_owner "$t/mut.yml" > /dev/null 2>&1; then no "BP-28 mutant [$name] stayed green"; else ok; fi
 }
-sc_mut "no restore step" 'del(.jobs["pr-fast"].steps[] | select((.name // "") | test("BP-28")))'
+sc_mut "root build container (no --user)" '(.jobs["pr-fast"].steps[] | select((.run // "") | test("pr_fast_cargo\\.sh"))).run |= sub("--user \"\\$\\(id -u\\):\\$\\(id -g\\)\""; "")'
+sc_mut "no verify step" 'del(.jobs["pr-fast"].steps[] | select((.name // "") | test("BP-28")))'
 sc_mut "if success instead of always" '(.jobs["pr-fast"].steps[] | select((.name // "") | test("BP-28"))).if = "success()"'
-sc_mut "hardcoded 1000:1000" '(.jobs["pr-fast"].steps[] | select((.name // "") | test("BP-28"))).run |= sub("OWNER=\"\\$\\(id -u\\):\\$\\(id -g\\)\"", "OWNER=1000:1000") | (.jobs["pr-fast"].steps[] | select((.name // "") | test("BP-28"))).run |= sub("\\$OWNER", "1000:1000")'
-sc_mut "missing -user 0 verify" '(.jobs["pr-fast"].steps[] | select((.name // "") | test("BP-28"))).run |= sub("-user 0", "-maxdepth 0")'
+sc_mut "vacuous host-side ls/find" '(.jobs["pr-fast"].steps[] | select((.name // "") | test("BP-28"))).run |= sub("find /sccache"; "find \"$SCCACHE_HOST_DIR\"")'
+sc_mut "missing -ignore_readdir_race" '(.jobs["pr-fast"].steps[] | select((.name // "") | test("BP-28"))).run |= sub(" -ignore_readdir_race"; "")'
 
-# Behavioral check of the extracted restore step (hermetic stub docker / find).
-yq -r '.jobs["pr-fast"].steps[] | select((.name // "") | test("BP-28")) | .run' "$Y" > "$t/sc-restore.sh"
-if [ -s "$t/sc-restore.sh" ]; then
+# Behavioral check of the extracted verify step (hermetic stub docker mapping /sccache -> host temp dir).
+yq -r '.jobs["pr-fast"].steps[] | select((.name // "") | test("BP-28")) | .run' "$Y" > "$t/sc-verify.sh"
+if [ -s "$t/sc-verify.sh" ]; then
   mkdir -p "$t/sc-bin-absent" "$t/sc-bin-ok" "$t/sc-bin-dirty" "$t/h-absent" "$t/h-ok/data/sccache/preprocessor"
   cat > "$t/sc-bin-absent/docker" <<'STUB'
 #!/usr/bin/env bash
@@ -340,23 +336,26 @@ STUB
   cat > "$t/sc-bin-ok/docker" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" > "$DOCKER_LOG"
+for a in "$@"; do case "$a" in *:/sccache) h="${a%:/sccache}" ;; esac; done
+for last in "$@"; do :; done
+exec bash -c "${last//\/sccache/$h}"
 STUB
   cat > "$t/sc-bin-dirty/find" <<'STUB'
 #!/usr/bin/env bash
 echo "/fake/sccache/preprocessor"
 STUB
   chmod +x "$t/sc-bin-absent/docker" "$t/sc-bin-ok/docker" "$t/sc-bin-dirty/find"
-  if HOME="$t/h-absent" PATH="$t/sc-bin-absent:$PATH" bash "$t/sc-restore.sh" > "$t/sc-absent.log" 2>&1; then ok; else no "BP-28 absent dir: $(cat "$t/sc-absent.log")"; fi
-  if DOCKER_LOG="$t/sc-docker.log" HOME="$t/h-ok" PATH="$t/sc-bin-ok:$PATH" bash "$t/sc-restore.sh" > "$t/sc-ok.log" 2>&1 \
-    && grep -qF "OWNER=$(id -u):$(id -g)" "$t/sc-docker.log" \
-    && grep -qF "$t/h-ok/data/sccache:/sccache" "$t/sc-docker.log"; then ok; else no "BP-28 ok restore: $(cat "$t/sc-ok.log")"; fi
-  if HOME="$t/h-ok" PATH="$t/sc-bin-dirty:$t/sc-bin-ok:$PATH" DOCKER_LOG="$t/sc-docker2.log" bash "$t/sc-restore.sh" > "$t/sc-dirty.log" 2>&1; then
+  if HOME="$t/h-absent" PATH="$t/sc-bin-absent:$PATH" bash "$t/sc-verify.sh" > "$t/sc-absent.log" 2>&1; then ok; else no "BP-28 absent dir: $(cat "$t/sc-absent.log")"; fi
+  if DOCKER_LOG="$t/sc-docker.log" HOME="$t/h-ok" PATH="$t/sc-bin-ok:$PATH" bash "$t/sc-verify.sh" > "$t/sc-ok.log" 2>&1 \
+    && grep -qF -- "--user $(id -u):$(id -g) -v $t/h-ok/data/sccache:/sccache" "$t/sc-docker.log" \
+    && grep -qF "0 root-owned entries in $t/h-ok/data/sccache" "$t/sc-ok.log"; then ok; else no "BP-28 ok verify: $(cat "$t/sc-ok.log")"; fi
+  if HOME="$t/h-ok" PATH="$t/sc-bin-dirty:$t/sc-bin-ok:$PATH" DOCKER_LOG="$t/sc-docker2.log" bash "$t/sc-verify.sh" > "$t/sc-dirty.log" 2>&1; then
     no "BP-28 dirty find must fail"
   else
     ok
   fi
 else
-  no "BP-28 extracted restore step empty"
+  no "BP-28 extracted verify step empty"
 fi
 
 echo "pr_fast_plan_test: $pass ok, $fail failed"
