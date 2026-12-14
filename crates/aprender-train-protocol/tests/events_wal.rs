@@ -323,52 +323,107 @@ fn wal_rejects_truncated_records_and_corrupt_crc32_lines() {
     let line1_payload = serde_json::to_string(&line1_ev).expect("serialize line1");
     let line1_crc = crc32_ieee(line1_payload.as_bytes());
     let empty_obj_crc = crc32_ieee(b"{}");
+    // Every envelope/shape case carries the CRC of the payload its own check slices out,
+    // so the CRC check cannot be what rejects it: each case fails only through its own check.
+    let crc_of = |payload: &str| format!("{:08x}", crc32_ieee(payload.as_bytes()));
+    let trailing_crc = crc_of(&format!("{line1_payload}}}"));
+    let serde_msg = serde_json::from_slice::<SequencedTrainEvent>(b"{}")
+        .unwrap_err()
+        .to_string();
+    let utf8_msg = std::str::from_utf8(&[0xff, 0xfe]).unwrap_err().to_string();
 
-    let corrupt_lines: Vec<Vec<u8>> = vec![
-        b"{\n".to_vec(),
-        b"{\"crc32\":\"\n".to_vec(),
-        b"{\"crc32\":\"12345678\"\n".to_vec(),
-        b"{\"crc32\":\"12345678\",\"event\":}\n".to_vec(),
-        b"{\"crc32\":\"12345678\",\"event\":1}\n".to_vec(),
-        b"{\"crc32\":\"12345678\",\"event\":{}\n".to_vec(),
-        b"{\"crc32\":\"12345678\",\"other\":{}}\n".to_vec(),
-        format!("{{\"crc32\":\"{line1_crc:08x}\",\"event\":{line1_payload}}} \n").into_bytes(),
-        format!("{{\"crc32\":\"{empty_obj_crc:08x}\",\"event\":{{}}}}\n").into_bytes(),
-        vec![0xff, 0xfe, b'\n'],
-        format!(
-            "{{\"crc32\":\"{:08x}\",\"event\":{line1_payload}}}\n",
-            line1_crc ^ 0x1
-        )
-        .into_bytes(),
-        format!(
-            "{{\"crc32\":\"{:08x}\",\"event\":{line1_payload}}}\n",
-            line1_crc ^ 0x1000_0000
-        )
-        .into_bytes(),
-        format!("{{\"crc32\":\"00000000\",\"event\":{line1_payload}}}\n").into_bytes(),
-        format!("{{\"crc32\":\"ffffffff\",\"event\":{line1_payload}}}\n").into_bytes(),
-        format!("{{\"crc32\":\"zzzzzzzz\",\"event\":{line1_payload}}}\n").into_bytes(),
-        format!("{{\"crc32\":\"-0000001\",\"event\":{line1_payload}}}\n").into_bytes(),
-        format!("{{\"crc32\":\"        \",\"event\":{line1_payload}}}\n").into_bytes(),
-        format!(
-            "{{\"crc32\":\"{line1_crc:08x}\",\"event\":{}}}\n",
-            serde_json::to_string(&step_event(2, 1, 1.25)).expect("serialize mutated seq")
-        )
-        .into_bytes(),
+    // (raw line bytes, exact expected CorruptLine message)
+    let corrupt_lines: Vec<(Vec<u8>, String)> = vec![
+        (b"{\n".to_vec(), "missing crc32".to_string()),
+        (b"{\"crc32\":\"\n".to_vec(), "invalid envelope".to_string()),
+        // No event field, so there is no payload to checksum; the envelope check rejects first.
+        (
+            b"{\"crc32\":\"12345678\"\n".to_vec(),
+            "invalid envelope".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"{}\",\"event\":}}\n", crc_of("")).into_bytes(),
+            "invalid envelope".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"{}\",\"event\":1}}\n", crc_of("1")).into_bytes(),
+            "invalid envelope".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"{}\",\"event\":{{}}\n", crc_of("{")).into_bytes(),
+            "invalid envelope".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"{}\",\"other\":{{}}}}\n", crc_of("{}")).into_bytes(),
+            "invalid envelope".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"{trailing_crc}\",\"event\":{line1_payload}}} \n").into_bytes(),
+            "invalid envelope".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"{empty_obj_crc:08x}\",\"event\":{{}}}}\n").into_bytes(),
+            serde_msg,
+        ),
+        (vec![0xff, 0xfe, b'\n'], utf8_msg),
+        (
+            format!(
+                "{{\"crc32\":\"{:08x}\",\"event\":{line1_payload}}}\n",
+                line1_crc ^ 0x1
+            )
+            .into_bytes(),
+            "crc32 mismatch".to_string(),
+        ),
+        (
+            format!(
+                "{{\"crc32\":\"{:08x}\",\"event\":{line1_payload}}}\n",
+                line1_crc ^ 0x1000_0000
+            )
+            .into_bytes(),
+            "crc32 mismatch".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"00000000\",\"event\":{line1_payload}}}\n").into_bytes(),
+            "crc32 mismatch".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"ffffffff\",\"event\":{line1_payload}}}\n").into_bytes(),
+            "crc32 mismatch".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"zzzzzzzz\",\"event\":{line1_payload}}}\n").into_bytes(),
+            "bad crc32".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"-0000001\",\"event\":{line1_payload}}}\n").into_bytes(),
+            "bad crc32".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"        \",\"event\":{line1_payload}}}\n").into_bytes(),
+            "bad crc32".to_string(),
+        ),
+        (
+            format!(
+                "{{\"crc32\":\"{line1_crc:08x}\",\"event\":{}}}\n",
+                serde_json::to_string(&step_event(2, 1, 1.25)).expect("serialize mutated seq")
+            )
+            .into_bytes(),
+            "crc32 mismatch".to_string(),
+        ),
     ];
 
-    for (idx, bad) in corrupt_lines.iter().enumerate() {
+    for (idx, (bad, want)) in corrupt_lines.iter().enumerate() {
         let mut bytes = line0.as_bytes().to_vec();
         bytes.extend_from_slice(bad);
         fs::write(&wal, &bytes).expect("write corrupt case");
         let err = recover_events_wal(&wal).unwrap_err_or_panic(idx);
         assert!(
-            matches!(err, WalError::CorruptLine(2, _)),
-            "case {idx} expected CorruptLine(2, _), got {err:?}"
+            matches!(&err, WalError::CorruptLine(2, m) if m == want),
+            "case {idx} expected CorruptLine(2, {want:?}), got {err:?}"
         );
         assert!(matches!(
             EventWalWriter::open(&wal),
-            Err(WalError::CorruptLine(2, _))
+            Err(WalError::CorruptLine(2, ref m)) if m == want
         ));
     }
 
