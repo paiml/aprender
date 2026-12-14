@@ -59,6 +59,11 @@ fn unreadable_file_is_skipped_and_other_docs_still_get_assets() {
         idx.chunks[0].asset_id.is_empty(),
         "unreadable chunk stays unbound"
     );
+    assert_eq!(
+        idx.chunks[0].source.as_deref(),
+        Some("root/missing.txt"),
+        "unreadable chunk source is canonicalized, not the absolute host path"
+    );
     assert_eq!(idx.chunks[1].asset_id, crate::sha256_hex(b"readable body"));
     assert_eq!(idx.chunks[1].source.as_deref(), Some("root/good.txt"));
 }
