@@ -31,28 +31,28 @@ fn f16_planted_absolute_path_is_refused_by_dematerialize() {
             "media-rep outside every root",
             FIXTURE.replace(
                 "file:///__ROOT__/r0/media/video-a.mov",
-                "file:///home/noah/.ssh/id_rsa",
+                "file:///home/example/.ssh/id_rsa",
             ),
         ),
         (
             "format attribute",
             FIXTURE.replace(
                 "<format id=\"r1\" frameDuration=",
-                "<format id=\"r1\" src=\"/home/noah/x\" frameDuration=",
+                "<format id=\"r1\" src=\"/home/example/x\" frameDuration=",
             ),
         ),
         (
             "metadata value",
             FIXTURE.replace(
                 "<metadata>\n",
-                "<metadata>\n            <md key=\"org.paiml.project.bogus\" value=\"/home/noah/x\"/>\n",
+                "<metadata>\n            <md key=\"org.paiml.project.bogus\" value=\"/home/example/x\"/>\n",
             ),
         ),
         (
             "comment",
             FIXTURE.replace(
                 "<fcpxml version=\"1.13\">",
-                "<!--/home/noah/x-->\n<fcpxml version=\"1.13\">",
+                "<!--/home/example/x-->\n<fcpxml version=\"1.13\">",
             ),
         ),
     ];
@@ -71,14 +71,14 @@ fn f16_planted_absolute_path_is_refused_by_read() {
             "format attribute",
             FIXTURE.replace(
                 "<format id=\"r1\" frameDuration=",
-                "<format id=\"r1\" src=\"/home/noah/x\" frameDuration=",
+                "<format id=\"r1\" src=\"/home/example/x\" frameDuration=",
             ),
         ),
         (
             "metadata value",
             FIXTURE.replace(
                 "<metadata>\n",
-                "<metadata>\n            <md key=\"org.paiml.project.bogus\" value=\"file:///home/noah/x\"/>\n",
+                "<metadata>\n            <md key=\"org.paiml.project.bogus\" value=\"file:///home/example/x\"/>\n",
             ),
         ),
     ];
