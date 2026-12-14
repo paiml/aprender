@@ -52,6 +52,8 @@
 //! }
 //! ```
 
+#[cfg(all(feature = "bake", not(target_arch = "wasm32")))]
+pub mod bake;
 pub mod camera3d;
 pub mod heijunka;
 pub mod jidoka;
