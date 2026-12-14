@@ -1380,7 +1380,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci_guards.sh guard-tree
+        run: |
+          decision="$(bash scripts/ci/guard_tree_filter.sh --decide)" || decision="run"
+          if [ "$decision" = "skip" ]; then
+            echo "skipped: no guard input changed"
+          else
+            bash scripts/ci_guards.sh guard-tree
+          fi
       # APR-RELEASE-001 §6 R-2, WIRED (#3200 shipped the guard; this is its
       # caller). This step is its ONLY runner: guard_tree.sh skips it as
       # wired-with-args (it needs a body), so its case table ran in NO job until
@@ -1814,6 +1820,8 @@ jobs:
         run: |
           setsid --wait bash scripts/check_guard_steps_run_all.sh --self-test
           setsid --wait bash scripts/check_guard_steps_run_all.sh
+      - name: "guard-tree PR path filter case table (BP-37, #8497)"
+        run: bash scripts/ci/guard_tree_filter.sh --self-test
 
   # ── THE CARGO-USING GUARDS, PARALLEL TO workspace-test ────────────────────
   #
