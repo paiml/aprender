@@ -426,7 +426,7 @@ fn with_handle_resets_reused_job_handle_status_and_interrupter() {
     assert_eq!(shell_reused.controller().status(), JobStatus::Planned);
 
     // Reusing `handle` after cancellation must also reset its interrupter and status.
-    let mut shell_after_cancel = TrainEngineShell::with_handle(mock_engine(), Arc::clone(&handle));
+    let shell_after_cancel = TrainEngineShell::with_handle(mock_engine(), Arc::clone(&handle));
     assert_eq!(shell_after_cancel.controller().status(), JobStatus::Validating);
     assert!(!shell_after_cancel.controller().interrupter().should_stop());
 }
