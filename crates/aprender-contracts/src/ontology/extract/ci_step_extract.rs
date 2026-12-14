@@ -72,25 +72,28 @@ fn read_mk(p: &Path, req: bool) -> Res<Map> {
         .then_some(ts)
         .ok_or_else(|| err("Makefile", "unclosed define"))
 }
-fn mk_cut(l: &str) -> &str {
-    let (mut q, mut e) = (None, false);
+fn mk_cut(l: &str) -> (&str, bool) {
+    let (mut q, mut e, mut d, mut eq) = (None, false, 0u32, false);
     for (i, c) in l.char_indices() {
-        if qstep(&mut q, &mut e, c).1 && (c == ';' || c == '#') {
-            return if c == '#' { &l[..i] } else { l };
+        match (qstep(&mut q, &mut e, c).1, c, d) {
+            (true, '#', _) => return (&l[..i], eq),
+            (true, ';', 0) => return (l, eq),
+            (true, '(' | '{', _) => d += 1,
+            (true, ')' | '}', _) => d = d.saturating_sub(1),
+            (true, '=', 0) => eq = true,
+            _ => {}
         }
     }
-    l
+    (l, eq)
 }
 fn mk_ln(i: usize, l: &str, c: &mut Vec<String>, d: &mut bool, m: &mut Map) -> Res {
-    let l = if l.starts_with('\t') || *d {
-        l
+    let (l, eq) = if *d || l.starts_with('\t') {
+        (l, false)
     } else {
         mk_cut(l)
     };
     let t = l.trim();
     let kw = t.split([' ', '\t', '(', '#']).next().unwrap_or("");
-    let hd = l.split(';').next().unwrap_or(l);
-    let eq = hd.split(':').next().is_some_and(|a| a.contains('=')) || hd.contains(":=");
     let dirs = "include -include sinclude export unexport override vpath undefine";
     match (l.starts_with('\t'), *d, l.starts_with(' ')) {
         (_, true, _) => *d = kw != "endef",
@@ -103,10 +106,9 @@ fn mk_ln(i: usize, l: &str, c: &mut Vec<String>, d: &mut bool, m: &mut Map) -> R
         }
         _ if t.is_empty() => {}
         (false, _, _) if has("ifeq ifneq ifdef ifndef else endif", kw) => {}
-        (true, _, _) if !c.is_empty() => {
-            c.iter()
-                .for_each(|n| m.entry(n.clone()).or_default().1.push(t.into()));
-        }
+        (true, _, _) if !c.is_empty() => c
+            .iter()
+            .for_each(|n| m.entry(n.clone()).or_default().1.push(t.into())),
         (false, _, _) if has(dirs, kw) || eq => c.clear(),
         (false, false, false) => {
             let (lhs, rest) = t.split_once(':').ok_or_else(|| err("Makefile", i))?;
@@ -177,18 +179,15 @@ fn resolve(
     }
     let calls: Vec<_> = st.iter().map(|t| format!("make:{t}")).collect();
     while let Some(k) = st.pop() {
-        let (deps, cmds) = mk[&mf]
-            .get(&k)
-            .cloned()
-            .ok_or_else(|| err("Makefile", &k))?;
+        let Some((deps, cmds)) = mk[&mf].get(&k).cloned() else {
+            return Err(err("Makefile", &k));
+        };
         if vis.insert((mf.clone(), k)) {
             deps.iter()
                 .filter(|d| mk[&mf].contains_key(*d))
                 .for_each(|d| st.push(d.clone()));
-            for l in cmds {
-                for s in split_cmds(&l, true) {
-                    resolve(r, &dir, &s, mk, vis, out)?;
-                }
+            for s in cmds.iter().flat_map(|l| split_cmds(l, true)) {
+                resolve(r, &dir, &s, mk, vis, out)?;
             }
         }
     }
@@ -342,7 +341,11 @@ fn parse_args(cmd: &str, bin: &str) -> Res<Option<Args>> {
     let Some(mut it) = find_bin(cmd, bin) else {
         return Ok(None);
     };
-    let vf = "-c --config -f --file --makefile -C --directory -I --include-dir -o --old-file --assume-old -W --what-if --new-file --assume-new -p --profile --format --env -t --target --component --eval -E";
+    let vf = if bin == "make" {
+        "-I --include-dir -o --old-file --assume-old -W --what-if --new-file --assume-new -E --eval"
+    } else {
+        "-c --config -f --file -C --directory -p --profile --format --env -t --target --component"
+    };
     let (mut cf, mut ts, mut num) = ([Vec::new(), Vec::new()], Vec::new(), false);
     while let Some(t) = it.next() {
         let n = take(&mut num);

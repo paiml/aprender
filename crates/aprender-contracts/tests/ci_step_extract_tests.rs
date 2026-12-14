@@ -651,3 +651,127 @@ fn regression_adversarial_comments_colon_eq_make_dirs_and_recursion() {
             .contains("UNMEASURED"));
     }
 }
+
+#[test]
+fn regression_target_specific_vars_and_make_boolean_flags() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let wf_dir = root.join(".github/workflows");
+    std::fs::create_dir_all(&wf_dir).expect("create workflows dir");
+
+    std::fs::write(
+        root.join("Makefile"),
+        concat!(
+            "all:\n",
+            "\t@echo default-all\n",
+            "lint: FOO = gate-target\n",
+            "lint:\n",
+            "\t@echo ok\n",
+            "lint-plus: FOO += gate-target\n",
+            "lint-plus:\n",
+            "\t@echo ok\n",
+            "lint-q: FOO ?= gate-target\n",
+            "lint-q:\n",
+            "\t@echo ok\n",
+            "lint-bang: FOO != gate-target\n",
+            "lint-bang:\n",
+            "\t@echo ok\n",
+            "lint-colon: FOO := gate-target\n",
+            "lint-colon:\n",
+            "\t@echo ok\n",
+            "lint-dcolon: FOO ::= gate-target\n",
+            "lint-dcolon:\n",
+            "\t@echo ok\n",
+            "lint-tcolon: FOO :::= gate-target\n",
+            "lint-tcolon:\n",
+            "\t@echo ok\n",
+            "lint-qsemi: FOO = \"a;gate-target\"\n",
+            "lint-qsemi:\n",
+            "\t@echo ok\n",
+            "lint-semi: FOO = a;gate-target\n",
+            "lint-semi:\n",
+            "\t@echo ok\n",
+            "double-colon:: gate-target\n",
+            "\t@echo dc\n",
+            "subst-ref: $(OBJS:.c=.o) gate-target\n",
+            "\t@echo sr\n",
+            "quoted-eq: \"a=b\" gate-target\n",
+            "\t@echo qe\n",
+            "inl-eq: ; FOO=1 forjar gate check\n",
+            "gate:\n",
+            "\t@forjar gate check\n",
+            "gate-target:\n",
+            "\t@forjar gate check\n",
+        ),
+    )
+    .expect("write Makefile");
+
+    let wf = wf_dir.join("mk2.yml");
+    std::fs::write(
+        &wf,
+        concat!(
+            "jobs:\n",
+            "  mk2:\n",
+            "    steps:\n",
+            "      - run: make lint\n",
+            "      - run: make lint-plus\n",
+            "      - run: make lint-q\n",
+            "      - run: make lint-bang\n",
+            "      - run: make lint-colon\n",
+            "      - run: make lint-dcolon\n",
+            "      - run: make lint-tcolon\n",
+            "      - run: make lint-qsemi\n",
+            "      - run: make lint-semi\n",
+            "      - run: make double-colon\n",
+            "      - run: make subst-ref\n",
+            "      - run: make quoted-eq\n",
+            "      - run: make inl-eq\n",
+            "      - run: make -p gate\n",
+            "      - run: make -t gate\n",
+            "      - run: make --print-data-base gate\n",
+            "      - run: make --touch gate\n",
+            "      - run: make -pt gate\n",
+            "      - run: make -I inc -o old -W new -E 'X=1' gate\n",
+        ),
+    )
+    .expect("write mk2.yml");
+
+    let g = extract(root, None).expect("target-specific vars & make flags extract");
+    let w = ".github/workflows/mk2.yml";
+    let expected = [
+        "none",
+        "none",
+        "none",
+        "none",
+        "none",
+        "none",
+        "none",
+        "none",
+        "none",
+        "forjar_gate",
+        "forjar_gate",
+        "forjar_gate",
+        "forjar_gate",
+        "forjar_gate",
+        "forjar_gate",
+        "forjar_gate",
+        "forjar_gate",
+        "forjar_gate",
+        "forjar_gate",
+    ];
+    for (i, cls) in expected.iter().enumerate() {
+        assert_eq!(
+            step_class(&g, w, "mk2", &format!("step-{i}")),
+            *cls,
+            "step-{i}"
+        );
+    }
+    for i in [13, 14, 15, 16, 17, 18] {
+        let subj = iri_path("ci-step", &[w, "mk2", &format!("step-{i}")]);
+        assert!(
+            g.objects(&subj, &ci("calls"))
+                .contains(&&Term::string("make:gate")),
+            "step-{i} must call make:gate"
+        );
+    }
+}
