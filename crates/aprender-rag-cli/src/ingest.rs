@@ -234,9 +234,12 @@ fn populate_assets(p: &mut PersistedIndex, docs: &[Document], base: &Path, r: &s
     for d in docs.iter().filter(|d| !d.content.is_empty()) {
         let raw = d.source.as_deref().unwrap_or("");
         let fp = Path::new(raw);
-        let bytes = fs::read(fp).unwrap_or_else(|_| d.content.as_bytes().to_vec());
-        let sha = format!("{:x}", Sha256::digest(&bytes));
-        let source = crate::format_asset_source(r, fp.strip_prefix(base).unwrap_or(fp))?;
+        let mut f =
+            fs::File::open(fp).with_context(|| format!("Failed to read {}", fp.display()))?;
+        let mut hasher = Sha256::new();
+        std::io::copy(&mut f, &mut hasher)
+            .with_context(|| format!("Failed to hash {}", fp.display()))?;
+        let sha = format!("{:x}", hasher.finalize());
         let ext = fp
             .extension()
             .and_then(|e| e.to_str())
@@ -245,9 +248,9 @@ fn populate_assets(p: &mut PersistedIndex, docs: &[Document], base: &Path, r: &s
             asset_id: sha.clone(),
             sha256: sha,
             kind: ext.to_ascii_lowercase(),
-            source: source.clone(),
+            source: crate::canonical_source(base, r, fp)?,
         };
-        map.insert(raw.into(), (p.upsert_asset(row)?, source));
+        map.insert(raw.into(), p.upsert_asset(row)?);
     }
     for pc in &mut p.chunks {
         if let Some((aid, src)) = pc.source.as_deref().and_then(|s| map.get(s)) {
@@ -469,19 +472,16 @@ pub(crate) fn run_index(
     dedup: bool,
     sqlite: bool,
     root_id: Option<&str>,
+    cites: &[String],
 ) -> Result<()> {
     let path = Path::new(path);
     if !path.exists() {
         anyhow::bail!("Path not found: {}", path.display());
     }
-    let base = path
-        .is_file()
-        .then(|| path.parent())
-        .flatten()
-        .unwrap_or(path);
-    let def = base.file_name().and_then(|n| n.to_str()).unwrap_or("local");
-    let root_id = root_id.unwrap_or(def).trim_end_matches(['/', '\\']);
-    crate::validate_asset_source(root_id)?;
+    let (base, root_id) = (
+        crate::base_dir(path),
+        crate::resolve_root_id(path, root_id)?,
+    );
 
     let exclude = build_exclude_set(exclude_patterns)?;
     let (files, classification, documents) = discover_and_load(path, recursive, jobs, &exclude)?;
@@ -513,7 +513,11 @@ pub(crate) fn run_index(
         model_name,
         ..Default::default()
     };
-    populate_assets(&mut persisted, &documents, base, root_id)?;
+    populate_assets(&mut persisted, &documents, base, &root_id)?;
+    for spec in cites {
+        let (c, d) = spec.split_once(':').context("Bad --cite (CITING:CITED)")?;
+        persisted.add_cite(c, d)?;
+    }
 
     save_index(
         &persisted,
@@ -582,6 +586,7 @@ mod tests {
             dedup,
             false,
             None,
+            &[],
         )
     }
 
@@ -718,9 +723,19 @@ mod tests {
             false,
             true,
             None,
+            &[],
         )
         .expect_err("sqlite feature off");
         assert!(err.to_string().contains("'sqlite' feature"), "{err}");
         assert!(out.join("index.json").exists());
+    }
+
+    #[test]
+    fn populate_assets_fails_loudly_on_unreadable_file() {
+        let mut d = Document::new("x");
+        d.source = Some("/nonexistent/rag/asset.txt".into());
+        assert!(
+            populate_assets(&mut PersistedIndex::default(), &[d], Path::new("/"), "r").is_err()
+        );
     }
 }

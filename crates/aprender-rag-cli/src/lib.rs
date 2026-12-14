@@ -39,6 +39,7 @@ use anyhow::Result;
 use aprender_rag::loader::LoaderRegistry;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 /// Embedder type selection
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
@@ -182,6 +183,9 @@ pub enum Commands {
         /// Logical root identifier prepended to relative asset paths (never absolute)
         #[arg(long)]
         root_id: Option<String>,
+        /// Citation edge CITING_SHA256:CITED_SHA256 (repeatable)
+        #[arg(long = "cite", value_name = "CITING:CITED")]
+        cites: Vec<String>,
     },
 
     /// Query the RAG pipeline
@@ -490,45 +494,56 @@ pub struct AssetRow {
     pub kind: String,
     pub source: String,
 }
-
 /// Citation edge in the `cites` table.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CiteRow {
     pub citing_sha256: String,
     pub cited_sha256: String,
 }
-
 fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
-
 fn check_cite(c: &str, d: &str, ok: bool) -> Result<()> {
-    if !(ok && is_sha256(c) && is_sha256(d) && !c.eq_ignore_ascii_case(d)) {
-        anyhow::bail!("Invalid cite ({c} -> {d})");
-    }
+    anyhow::ensure!(
+        ok && is_sha256(c) && is_sha256(d) && !c.eq_ignore_ascii_case(d),
+        "Bad cite"
+    );
     Ok(())
 }
-
 /// Reject empty, absolute, UNC/drive-prefixed, `file://`, or `..` traversal sources.
 pub fn validate_asset_source(s: &str) -> Result<()> {
-    let (b, p) = (s.as_bytes(), std::path::Path::new(s));
-    let bad = s.trim().is_empty() || p.is_absolute() || s.starts_with(['/', '\\']);
+    let (b, p) = (s.as_bytes(), Path::new(s));
     let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
     let up = p.components().any(|c| c == std::path::Component::ParentDir);
-    if bad || drive || up || s.starts_with("file://") {
-        anyhow::bail!("Absolute or invalid asset source: '{s}'");
-    }
+    let bad = s.trim().is_empty() || p.is_absolute() || s.starts_with(['/', '\\']);
+    anyhow::ensure!(
+        !(bad || drive || up || s.starts_with("file://")),
+        "Absolute/invalid: '{s}'"
+    );
     Ok(())
 }
-
 /// Format and validate `root_id + "/" + rel_path` (never absolute).
-pub fn format_asset_source(root_id: &str, rel_path: &std::path::Path) -> Result<String> {
+pub fn format_asset_source(root_id: &str, rel_path: &Path) -> Result<String> {
     let root = root_id.trim_end_matches(['/', '\\']);
-    let rel_str = rel_path.to_string_lossy().replace('\\', "/");
-    let rel = rel_str.trim_start_matches("./");
-    validate_asset_source(root)?;
-    validate_asset_source(rel)?;
+    let rel_s = rel_path.to_string_lossy().replace('\\', "/");
+    let rel = rel_s.trim_start_matches("./");
+    validate_asset_source(root).and_then(|()| validate_asset_source(rel))?;
     Ok(format!("{root}/{rel}"))
+}
+pub(crate) fn base_dir(p: &Path) -> &Path {
+    p.is_file().then(|| p.parent()).flatten().unwrap_or(p)
+}
+pub(crate) fn resolve_root_id(path: &Path, root_id: Option<&str>) -> Result<String> {
+    let def = base_dir(path).file_name().and_then(|n| n.to_str());
+    let root = root_id
+        .or(def)
+        .unwrap_or("local")
+        .trim_end_matches(['/', '\\']);
+    validate_asset_source(root)?;
+    Ok(root.to_string())
+}
+pub(crate) fn canonical_source(base: &Path, root_id: &str, fp: &Path) -> Result<String> {
+    format_asset_source(root_id, fp.strip_prefix(base).unwrap_or(fp))
 }
 
 /// Persisted index structure
@@ -566,22 +581,21 @@ pub struct PersistedChunk {
 }
 
 impl PersistedIndex {
-    /// Insert or deduplicate an asset row by `sha256`, rejecting invalid/absolute sources.
-    pub fn upsert_asset(&mut self, asset: AssetRow) -> Result<String> {
+    /// Insert or deduplicate an asset row by `sha256`, returning canonical `(asset_id, source)`.
+    pub fn upsert_asset(&mut self, asset: AssetRow) -> Result<(String, String)> {
         anyhow::ensure!(is_sha256(&asset.sha256), "Bad sha256: {}", asset.sha256);
         validate_asset_source(&asset.source)?;
         if let Some(a) = self.assets.iter().find(|a| a.sha256 == asset.sha256) {
-            return Ok(a.asset_id.clone());
+            return Ok((a.asset_id.clone(), a.source.clone()));
         }
-        let id = asset.asset_id.clone();
+        let res = (asset.asset_id.clone(), asset.source.clone());
         self.assets.push(asset);
-        Ok(id)
+        Ok(res)
     }
-
     /// Add a citation edge `(citing, cited)`, deduplicated and rejecting self-cites or missing citing sha.
     pub fn add_cite(&mut self, citing: &str, cited: &str) -> Result<bool> {
-        let has = self.assets.iter().any(|a| a.sha256 == citing);
-        check_cite(citing, cited, has)?;
+        let ok = self.assets.iter().any(|a| a.sha256 == citing);
+        check_cite(citing, cited, ok)?;
         let edge = CiteRow {
             citing_sha256: citing.into(),
             cited_sha256: cited.into(),
@@ -592,23 +606,21 @@ impl PersistedIndex {
         self.cites.push(edge);
         Ok(true)
     }
-
     /// Verify asset table, chunk `asset_id` integrity, non-absolute sources, and `cites` invariants.
     pub fn validate(&self) -> Result<()> {
         use std::collections::HashSet;
         let (mut shas, mut ids, mut cites) = (HashSet::new(), HashSet::new(), HashSet::new());
         for a in &self.assets {
-            anyhow::ensure!(is_sha256(&a.sha256), "Bad sha256: {}", a.sha256);
+            anyhow::ensure!(is_sha256(&a.sha256) && shas.insert(&a.sha256), "Bad sha");
             validate_asset_source(&a.source)?;
-            anyhow::ensure!(shas.insert(a.sha256.as_str()), "Duplicate asset sha256");
             ids.insert(a.asset_id.as_str());
         }
         for c in &self.chunks {
             anyhow::ensure!(ids.contains(c.asset_id.as_str()), "Chunk missing asset_id");
         }
         for e in &self.cites {
-            let has = shas.contains(e.citing_sha256.as_str());
-            check_cite(&e.citing_sha256, &e.cited_sha256, has)?;
+            let ok = shas.contains(&e.citing_sha256);
+            check_cite(&e.citing_sha256, &e.cited_sha256, ok)?;
             anyhow::ensure!(cites.insert(e), "Duplicate cite");
         }
         Ok(())
@@ -652,8 +664,10 @@ pub fn dispatch(command: Commands) -> Result<()> {
             sqlite,
             incremental,
             root_id,
+            cites,
         } => {
             if incremental {
+                anyhow::ensure!(cites.is_empty(), "--cite unsupported with --incremental");
                 incremental::run_index_incremental(
                     &path,
                     &output,
@@ -667,6 +681,7 @@ pub fn dispatch(command: Commands) -> Result<()> {
                     jobs,
                     &exclude,
                     dedup,
+                    root_id.as_deref(),
                 )?
             } else {
                 ingest::run_index(
@@ -685,6 +700,7 @@ pub fn dispatch(command: Commands) -> Result<()> {
                     dedup,
                     sqlite,
                     root_id.as_deref(),
+                    &cites,
                 )?
             }
         }
@@ -1780,7 +1796,7 @@ mod tests {
         ];
         let stored: HashMap<String, Vec<u8>> = HashMap::new();
 
-        let (changed, deleted) = diff_fingerprints(&current, &stored);
+        let (changed, deleted) = diff_fingerprints(&current, &stored, None).unwrap();
         assert_eq!(changed.len(), 2);
         assert!(deleted.is_empty());
     }
@@ -1791,7 +1807,7 @@ mod tests {
         let mut stored: HashMap<String, Vec<u8>> = HashMap::new();
         stored.insert("/a.md".to_string(), vec![1u8; 32]);
 
-        let (changed, deleted) = diff_fingerprints(&current, &stored);
+        let (changed, deleted) = diff_fingerprints(&current, &stored, None).unwrap();
         assert_eq!(changed.len(), 1);
         assert!(deleted.is_empty());
     }
@@ -1802,7 +1818,7 @@ mod tests {
         let mut stored: HashMap<String, Vec<u8>> = HashMap::new();
         stored.insert("/a.md".to_string(), vec![1u8; 32]);
 
-        let (changed, deleted) = diff_fingerprints(&current, &stored);
+        let (changed, deleted) = diff_fingerprints(&current, &stored, None).unwrap();
         assert!(changed.is_empty());
         assert!(deleted.is_empty());
     }
@@ -1813,7 +1829,7 @@ mod tests {
         let mut stored: HashMap<String, Vec<u8>> = HashMap::new();
         stored.insert("/a.md".to_string(), vec![1u8; 32]);
 
-        let (changed, deleted) = diff_fingerprints(&current, &stored);
+        let (changed, deleted) = diff_fingerprints(&current, &stored, None).unwrap();
         assert!(changed.is_empty());
         assert_eq!(deleted.len(), 1);
         assert_eq!(deleted[0], "/a.md");

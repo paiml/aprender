@@ -754,9 +754,44 @@ fn test_index_dedup_by_sha256_produces_one_asset_row() {
     let idx: serde_json::Value = serde_json::from_str(&raw).expect("parse index.json");
     let assets = idx["assets"].as_array().expect("assets");
     assert_eq!(assets.len(), 1, "same sha256 produces one asset row");
+    let asset_ids: std::collections::HashSet<&str> = assets
+        .iter()
+        .filter_map(|a| a["asset_id"].as_str())
+        .collect();
+    let asset_sources: std::collections::HashSet<&str> =
+        assets.iter().filter_map(|a| a["source"].as_str()).collect();
     let chunks = idx["chunks"].as_array().expect("chunks");
     assert_eq!(chunks.len(), 1);
-    assert_eq!(chunks[0]["asset_id"], assets[0]["asset_id"]);
+    for c in chunks {
+        assert!(asset_ids.contains(c["asset_id"].as_str().expect("asset_id")));
+        assert!(asset_sources.contains(c["source"].as_str().expect("source")));
+    }
+
+    // Without --dedup: both files produce chunks, and every chunk still points to the canonical asset source.
+    let no_dedup_dir = tmp.path().join("no_dedup");
+    cli()
+        .args([
+            "index",
+            "--path",
+            docs_dir.to_str().expect("utf8"),
+            "--output",
+            no_dedup_dir.to_str().expect("utf8"),
+        ])
+        .assert()
+        .success();
+    let nd: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(no_dedup_dir.join("index.json")).unwrap())
+            .unwrap();
+    let nd_assets = nd["assets"].as_array().expect("nd assets");
+    assert_eq!(nd_assets.len(), 1);
+    let nd_aid = nd_assets[0]["asset_id"].as_str().expect("aid");
+    let nd_src = nd_assets[0]["source"].as_str().expect("src");
+    let nd_chunks = nd["chunks"].as_array().expect("nd chunks");
+    assert_eq!(nd_chunks.len(), 2);
+    for c in nd_chunks {
+        assert_eq!(c["asset_id"].as_str(), Some(nd_aid));
+        assert_eq!(c["source"].as_str(), Some(nd_src));
+    }
 }
 
 fn empty_persisted_index() -> aprender_rag_cli::PersistedIndex {
@@ -766,47 +801,213 @@ fn empty_persisted_index() -> aprender_rag_cli::PersistedIndex {
     idx
 }
 
-fn index_asset_chunks_dedup(
-    idx: &mut aprender_rag_cli::PersistedIndex,
-    asset: aprender_rag_cli::AssetRow,
-    contents: &[&str],
-) -> anyhow::Result<bool> {
-    let id = idx.upsert_asset(asset)?;
-    if idx.chunks.iter().any(|c| c.asset_id == id) {
-        return Ok(false);
+fn make_index_cmd(
+    path: &std::path::Path,
+    output: &std::path::Path,
+    dedup: bool,
+    sqlite: bool,
+    incremental: bool,
+    root_id: Option<&str>,
+    cites: Vec<String>,
+) -> aprender_rag_cli::Commands {
+    aprender_rag_cli::Commands::Index {
+        path: path.to_string_lossy().into_owned(),
+        output: output.to_string_lossy().into_owned(),
+        chunk_size: 512,
+        chunk_overlap: 64,
+        dimension: 64,
+        embedder: aprender_rag_cli::EmbedderType::Tfidf,
+        model: aprender_rag_cli::SemanticModel::MiniLm,
+        recursive: true,
+        chunk_strategy: aprender_rag_cli::ChunkStrategy::Recursive,
+        jobs: 1,
+        manifest: false,
+        exclude: vec![],
+        dedup,
+        sqlite,
+        incremental,
+        root_id: root_id.map(str::to_string),
+        cites,
     }
-    for &s in contents {
-        let mut c = aprender_rag_cli::PersistedChunk::default();
-        c.content = s.into();
-        c.asset_id = id.clone();
-        idx.chunks.push(c);
-        idx.embeddings.push(vec![0.0; idx.dimension]);
-    }
-    Ok(true)
 }
 
 #[test]
 fn asset_index_twice_same_sha_produces_one_row_without_duplicating_chunks() {
-    let mut idx = empty_persisted_index();
-    let sha = "a".repeat(64);
-    let asset = aprender_rag_cli::AssetRow {
-        asset_id: sha.clone(),
-        sha256: sha,
-        kind: "text".to_string(),
-        source: "docs/note.txt".to_string(),
-    };
-    assert!(
-        index_asset_chunks_dedup(&mut idx, asset.clone(), &["unique text content"])
-            .expect("first index")
-    );
-    assert!(
-        !index_asset_chunks_dedup(&mut idx, asset, &["unique text content"])
-            .expect("second index with same sha"),
-        "second index of same sha should deduplicate"
-    );
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("docs");
+    fs::create_dir(&docs).expect("mkdir");
+    fs::write(docs.join("first.txt"), "unique text content").expect("write first");
+    fs::write(docs.join("second.txt"), "unique text content").expect("write second");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(
+        &docs,
+        &out,
+        true,
+        false,
+        false,
+        None,
+        vec![],
+    ))
+    .expect("first dispatch index");
+    aprender_rag_cli::dispatch(make_index_cmd(
+        &docs,
+        &out,
+        true,
+        false,
+        false,
+        None,
+        vec![],
+    ))
+    .expect("second dispatch index");
+
+    let idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&fs::read_to_string(out.join("index.json")).expect("read")).unwrap();
     assert_eq!(idx.assets.len(), 1);
     assert_eq!((idx.chunks.len(), idx.embeddings.len()), (1, 1));
+    assert_eq!(idx.chunks[0].asset_id, idx.assets[0].asset_id);
+    assert_eq!(
+        idx.chunks[0].source.as_deref(),
+        Some(idx.assets[0].source.as_str())
+    );
     idx.validate().expect("valid index");
+}
+
+#[test]
+fn index_dispatch_wires_cite_flag_and_rejects_bad_cites() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("docs");
+    fs::create_dir(&docs).expect("mkdir");
+    fs::write(docs.join("a.txt"), "Alpha paper content").expect("write a");
+    fs::write(docs.join("b.txt"), "Beta paper content").expect("write b");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(
+        &docs,
+        &out,
+        false,
+        false,
+        false,
+        None,
+        vec![],
+    ))
+    .expect("initial index");
+    let initial: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&fs::read_to_string(out.join("index.json")).unwrap()).unwrap();
+    let sha_a = &initial.assets[0].sha256;
+    let sha_b = &initial.assets[1].sha256;
+    let sha_ext = "f".repeat(64);
+    let sha_missing = "0".repeat(64);
+
+    aprender_rag_cli::dispatch(make_index_cmd(
+        &docs,
+        &out,
+        false,
+        false,
+        false,
+        None,
+        vec![format!("{sha_a}:{sha_b}"), format!("{sha_a}:{sha_ext}")],
+    ))
+    .expect("index with --cite");
+    let cited: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&fs::read_to_string(out.join("index.json")).unwrap()).unwrap();
+    assert_eq!(cited.cites.len(), 2);
+    assert_eq!(cited.cites[0].citing_sha256, *sha_a);
+    assert_eq!(cited.cites[0].cited_sha256, *sha_b);
+    assert_eq!(cited.cites[1].cited_sha256, sha_ext);
+    cited.validate().expect("valid cited index");
+
+    for bad_cite in [
+        "missing-colon".to_string(),
+        format!("{sha_a}:{sha_a}"),
+        format!("{sha_missing}:{sha_b}"),
+    ] {
+        assert!(
+            aprender_rag_cli::dispatch(make_index_cmd(
+                &docs,
+                &out,
+                false,
+                false,
+                false,
+                None,
+                vec![bad_cite.clone()],
+            ))
+            .is_err(),
+            "expected error for cite '{bad_cite}'"
+        );
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_incremental_matches_full_sqlite_doc_ids_with_and_without_root_id() {
+    for root in [None, Some("custom-root")] {
+        let tmp = TempDir::new().expect("tempdir");
+        let docs = tmp.path().join("corpus");
+        fs::create_dir(&docs).expect("mkdir");
+        fs::write(docs.join("a.txt"), "Alpha original content about Rust.").expect("write a");
+        fs::write(docs.join("b.txt"), "Beta content to be deleted later.").expect("write b");
+
+        let out = tmp.path().join("idx");
+        aprender_rag_cli::dispatch(make_index_cmd(
+            &docs,
+            &out,
+            false,
+            true,
+            false,
+            root,
+            vec![],
+        ))
+        .expect("full sqlite index");
+        let db = aprender_rag::SqliteIndex::open(out.join("index.sqlite")).expect("open sqlite");
+        assert_eq!(db.document_count().expect("count"), 2);
+        drop(db);
+
+        // Unchanged incremental run: still 2 docs (never duplicates raw path vs root/rel).
+        aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, true, true, root, vec![]))
+            .expect("noop incremental");
+        let db = aprender_rag::SqliteIndex::open(out.join("index.sqlite")).expect("open sqlite");
+        assert_eq!(db.document_count().expect("count"), 2);
+        drop(db);
+
+        // Mutate corpus: update a.txt, remove b.txt, add c.txt.
+        fs::write(docs.join("a.txt"), "Alpha updated content about Tokio.").expect("update a");
+        fs::remove_file(docs.join("b.txt")).expect("remove b");
+        fs::write(docs.join("c.txt"), "Gamma brand new file about SIMD.").expect("write c");
+
+        aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, true, true, root, vec![]))
+            .expect("delta incremental");
+        let db = aprender_rag::SqliteIndex::open(out.join("index.sqlite")).expect("open sqlite");
+        assert_eq!(
+            db.document_count().expect("count"),
+            2,
+            "exact unique files for root={root:?}"
+        );
+        assert!(!db.search_fts("Tokio", 5).expect("fts").is_empty());
+        assert!(!db.search_fts("SIMD", 5).expect("fts").is_empty());
+        assert!(db.search_fts("deleted", 5).expect("fts").is_empty());
+        let prefix = root.unwrap_or("corpus");
+        assert_eq!(
+            db.remove_by_source(&format!("{prefix}/a.txt")).expect("rm"),
+            1
+        );
+    }
+
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    fs::write(docs.join("a.txt"), "hello").expect("write");
+    let out = tmp.path().join("idx");
+    assert!(aprender_rag_cli::dispatch(make_index_cmd(
+        &docs,
+        &out,
+        false,
+        true,
+        true,
+        Some("/abs/bad"),
+        vec![],
+    ))
+    .is_err());
 }
 
 #[test]
