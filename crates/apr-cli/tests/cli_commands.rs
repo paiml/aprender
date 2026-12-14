@@ -1957,6 +1957,149 @@ fn apr_bio_validate_failures_exit_three_four_and_twelve() {
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("BIO_ERR_UNKNOWN_FORMAT"));
 }
 
+/// BIO-CLI-001: `apr bio convert` through the built binary: stdout rewrite, `-o`
+/// with `--from`/`--to`/`--allow-lossy`/`--json`, and `--force` overwrite.
+#[test]
+fn apr_bio_convert_rewrites_and_reports_json() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fasta = dir.path().join("seqs.fa");
+    std::fs::write(&fasta, ">chr1 desc\nACGTACGT\nAC\n>chr2\nTTTT\n").expect("write fasta");
+    let stdout_run = apr_binary()
+        .args(["bio", "convert"])
+        .arg(&fasta)
+        .args(["--to", "fasta"])
+        .output()
+        .expect("run apr bio convert stdout");
+    assert!(stdout_run.status.success(), "{stdout_run:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&stdout_run.stdout),
+        ">chr1 desc\nACGTACGTAC\n>chr2\nTTTT\n"
+    );
+
+    let fastq_txt = dir.path().join("reads.txt");
+    std::fs::write(&fastq_txt, "@r1 lane=2\nACGT\n+\nIIII\n").expect("write fastq");
+    let out_fa = dir.path().join("reads.fa");
+    let json_run = apr_binary()
+        .args(["--json", "bio", "convert"])
+        .arg(&fastq_txt)
+        .args(["--from", "fastq", "--to", "fasta", "--allow-lossy", "-o"])
+        .arg(&out_fa)
+        .output()
+        .expect("run apr --json bio convert");
+    assert!(json_run.status.success(), "{json_run:?}");
+    assert_eq!(
+        std::fs::read_to_string(&out_fa).expect("converted fasta"),
+        ">r1 lane=2\nACGT\n"
+    );
+    let value: serde_json::Value =
+        serde_json::from_slice(&json_run.stdout).expect("one JSON object");
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "output": out_fa.display().to_string(),
+            "format": "fasta",
+            "bytes": ">r1 lane=2\nACGT\n".len(),
+        })
+    );
+
+    let force_run = apr_binary()
+        .args(["bio", "convert"])
+        .arg(&fastq_txt)
+        .args([
+            "--from",
+            "fq",
+            "--to",
+            "fa",
+            "--allow-lossy",
+            "--force",
+            "-o",
+        ])
+        .arg(&out_fa)
+        .output()
+        .expect("run apr bio convert --force");
+    assert!(force_run.status.success(), "{force_run:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&force_run.stdout),
+        format!(
+            "wrote {} ({} bytes, fasta)\n",
+            out_fa.display(),
+            ">r1 lane=2\nACGT\n".len()
+        )
+    );
+}
+
+/// BIO-CLI-001: `apr bio convert` exit codes 3 (missing), 4 (malformed), 5 (exists
+/// without `--force`), and 12 (lossy without `--allow-lossy` or `-o` == input).
+#[test]
+fn apr_bio_convert_failures_exit_three_four_five_and_twelve() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let absent = dir.path().join("absent.fa");
+    let missing_out = dir.path().join("missing_out.fa");
+    let missing = apr_binary()
+        .args(["bio", "convert"])
+        .arg(&absent)
+        .args(["--to", "fasta", "-o"])
+        .arg(&missing_out)
+        .output()
+        .expect("run apr bio convert missing");
+    assert_eq!(missing.status.code(), Some(3), "{missing:?}");
+    assert!(missing.stdout.is_empty() && !missing_out.exists());
+
+    let bad = dir.path().join("bad.fq");
+    std::fs::write(&bad, "@r1\nACGT\n+\nII\n").expect("write bad fastq");
+    let bad_out = dir.path().join("bad_out.fa");
+    let malformed = apr_binary()
+        .args(["bio", "convert"])
+        .arg(&bad)
+        .args(["--to", "fasta", "--allow-lossy", "-o"])
+        .arg(&bad_out)
+        .output()
+        .expect("run apr bio convert malformed");
+    assert_eq!(malformed.status.code(), Some(4), "{malformed:?}");
+    assert!(malformed.stdout.is_empty() && !bad_out.exists());
+    assert!(String::from_utf8_lossy(&malformed.stderr).contains("BIO_ERR_FASTQ"));
+
+    let fq = dir.path().join("reads.fq");
+    std::fs::write(&fq, "@r1\nACGT\n+\nIIII\n").expect("write fastq");
+    let refused_out = dir.path().join("refused.fa");
+    let lossy = apr_binary()
+        .args(["bio", "convert"])
+        .arg(&fq)
+        .args(["--to", "fasta", "-o"])
+        .arg(&refused_out)
+        .output()
+        .expect("run apr bio convert lossy");
+    assert_eq!(lossy.status.code(), Some(12), "{lossy:?}");
+    assert!(lossy.stdout.is_empty() && !refused_out.exists());
+    assert!(String::from_utf8_lossy(&lossy.stderr).contains("BIO_ERR_LOSSY_CONVERSION"));
+
+    let existing = dir.path().join("existing.fa");
+    std::fs::write(&existing, "untouched").expect("write existing");
+    let exists = apr_binary()
+        .args(["bio", "convert"])
+        .arg(&fq)
+        .args(["--to", "fasta", "--allow-lossy", "-o"])
+        .arg(&existing)
+        .output()
+        .expect("run apr bio convert exists");
+    assert_eq!(exists.status.code(), Some(5), "{exists:?}");
+    assert!(exists.stdout.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(&existing).expect("untouched"),
+        "untouched"
+    );
+
+    let same = apr_binary()
+        .args(["bio", "convert"])
+        .arg(&fq)
+        .args(["--to", "fastq", "--force", "-o"])
+        .arg(&fq)
+        .output()
+        .expect("run apr bio convert output is input");
+    assert_eq!(same.status.code(), Some(12), "{same:?}");
+    assert!(String::from_utf8_lossy(&same.stderr).contains("BIO_ERR_OUTPUT_IS_INPUT"));
+}
+
 #[test]
 fn apr_project_digest_matches_media_blob_fixture() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

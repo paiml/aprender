@@ -1171,6 +1171,163 @@ mod tests {
         assert_eq!(std::fs::read(&src).expect("input kept"), FASTA);
     }
 
+    fn run_bio(
+        src: &Path,
+        from: Option<&str>,
+        to: &str,
+        out: Option<&Path>,
+        flags: (bool, bool),
+        report: Report,
+    ) -> Result<String> {
+        let mut sink = Vec::new();
+        convert_cmd(
+            &input_of(src),
+            from.map(free).as_ref(),
+            &free(to),
+            out.map(output_of).as_ref(),
+            flags.0,
+            flags.1,
+            report,
+            &mut sink,
+        )?;
+        Ok(String::from_utf8(sink).expect("utf-8"))
+    }
+
+    #[test]
+    fn convert_rewrites_every_text_format_to_exact_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fq_in = b"@r1\nACGT\n+r1\nIIII\n@r2\nGGCC\n+\nJJJJ\n";
+        let bed_in = b"track name=t\nchr1\t0\t10\nchr1\t20\t30\nchr2\t5\t8\n";
+        let sam_in =
+            b"@HD\tVN:1.6\n@SQ\tSN:chr1\tLN:100\nr1\t0\tchr1\t01\t60\t4M\t*\t0\t0\tACGT\tIIII\n";
+        for (name, input, to, want) in [
+            ("a.fna", FASTA, "fa", FASTA_OUT.as_bytes()),
+            ("a.fq", fq_in, "FQ", FASTQ),
+            ("a.bed", bed_in, "bed", BED),
+            ("a.sam", sam_in, "SAM", SAM),
+            ("a.vcf", VCF, "vcf", VCF),
+            ("a.gff", GFF3, "gff3", GFF3),
+        ] {
+            let src = write(&dir, name, input);
+            let got = run_bio(&src, None, to, None, (false, false), Report::Text).expect(name);
+            assert_eq!(got.as_bytes(), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn convert_wraps_fasta_and_fastq_to_fasta_at_80_columns() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (a, c, g) = ("A".repeat(80), "C".repeat(80), "G".repeat(10));
+        let seq = format!("{a}{c}{g}");
+        let want = format!(">long desc\n{a}\n{c}\n{g}\n");
+        let fa = write(&dir, "long.fa", format!(">long desc\n{seq}\n").as_bytes());
+        let fa_out = run_bio(&fa, None, "fasta", None, (false, false), Report::Text).expect("fa");
+        assert_eq!(fa_out, want);
+        let fq_body = format!("@long desc\n{seq}\n+\n{}\n", "I".repeat(seq.len()));
+        let fq = write(&dir, "long.fq", fq_body.as_bytes());
+        let fq_out = run_bio(&fq, None, "fa", None, (true, false), Report::Text).expect("fq");
+        assert_eq!(fq_out, want);
+    }
+
+    #[test]
+    fn convert_file_report_json_and_overwrite_refusal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "regions.bed", BED);
+        let out = dir.path().join("rewritten.bed");
+        let r = run_bio(&src, None, "bed", Some(&out), (false, false), Report::Json).expect("json");
+        let want = serde_json::json!({"output": out.display().to_string(), "format": "bed", "bytes": BED.len()});
+        assert_eq!(json_line(&r), want);
+        assert_eq!(std::fs::read(&out).expect("bed written"), BED);
+        std::fs::write(&out, b"keep-existing").expect("plant");
+        let err = run_bio(&src, None, "bed", Some(&out), (false, false), Report::Text)
+            .expect_err("exists");
+        assert!(matches!(err, CliError::ValidationFailed(_)) && err.exit_code_value() == 5);
+        assert_eq!(std::fs::read(&out).expect("kept"), b"keep-existing");
+    }
+
+    #[test]
+    fn convert_exit_12_refusals_leave_no_output() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fa = write(&dir, "seqs.fa", FASTA);
+        let fq = write(&dir, "reads.fq", FASTQ);
+        let bare = write(&dir, "noext", FASTA);
+        let bgz = write(&dir, "blocks.bgz", &aprender_bio::bgzf::compress(b"ACGT"));
+        let cases = [
+            (&fq, None, "fasta", "BIO_ERR_LOSSY_CONVERSION"),
+            (&fa, None, "fastq", "BIO_ERR_UNSUPPORTED_CONVERSION"),
+            (&bgz, None, "bgzf", "BIO_ERR_UNSUPPORTED_CONVERSION"),
+            (&bgz, None, "fasta", "BIO_ERR_UNSUPPORTED_CONVERSION"),
+            (&bare, None, "fasta", "BIO_ERR_NO_FORMAT"),
+            (&fa, Some("cram"), "fasta", "BIO_ERR_UNKNOWN_FORMAT"),
+            (&fa, None, "parquet", "BIO_ERR_UNKNOWN_FORMAT"),
+        ];
+        for (i, (src, from, to, code)) in cases.into_iter().enumerate() {
+            let out = dir.path().join(format!("refused_{i}.out"));
+            let err =
+                run_bio(src, from, to, Some(&out), (false, false), Report::Text).expect_err(code);
+            assert!(matches!(err, CliError::Refused(_)) && err.exit_code_value() == 12);
+            assert!(err.to_string().contains(code) && !out.exists(), "{code}");
+        }
+    }
+
+    #[test]
+    fn convert_malformed_missing_and_closed_pipe_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bad_fq = write(&dir, "bad.fq", FASTQ_BAD);
+        let bad_utf8 = write(&dir, "bad.fa", &[0xff, 0xfe]);
+        for (src, to, code) in [
+            (&bad_fq, "fastq", "BIO_ERR_FASTQ"),
+            (&bad_utf8, "fasta", "BIO_ERR_UTF8"),
+        ] {
+            let out = dir.path().join("no_out.fa");
+            let err =
+                run_bio(src, None, to, Some(&out), (false, false), Report::Text).expect_err(code);
+            assert!(matches!(err, CliError::InvalidInput(_)) && err.exit_code_value() == 4);
+            assert!(err.to_string().contains(code) && !out.exists());
+        }
+        let kept = write(&dir, "kept.fa", b"keep");
+        let err = run_bio(
+            &bad_fq,
+            None,
+            "fasta",
+            Some(&kept),
+            (true, true),
+            Report::Text,
+        )
+        .expect_err("bad");
+        assert!(err.exit_code_value() == 4 && std::fs::read(&kept).expect("kept") == b"keep");
+        for bad_path in [&dir.path().join("absent.fa"), dir.path()] {
+            let out = dir.path().join("missing_out.fa");
+            let err = run_bio(
+                bad_path,
+                Some("fasta"),
+                "fasta",
+                Some(&out),
+                (false, false),
+                Report::Text,
+            )
+            .expect_err("exit 3");
+            assert!(err.exit_code_value() == 3 && !out.exists());
+        }
+        let fa = write(&dir, "seqs.fa", FASTA);
+        let out = output_of(&dir.path().join("pipe.fa"));
+        for report in [Report::Text, Report::Json] {
+            let f = free("fasta");
+            let err = convert_cmd(
+                &input_of(&fa),
+                None,
+                &f,
+                Some(&out),
+                false,
+                true,
+                report,
+                &mut ClosedPipe,
+            )
+            .expect_err("exit 7");
+            assert!(matches!(err, CliError::Io(_)) && err.exit_code_value() == 7);
+        }
+    }
+
     #[test]
     fn index_fasta_writes_fai_beside_input() {
         let dir = tempfile::tempdir().expect("tempdir");
