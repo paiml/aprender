@@ -192,6 +192,18 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
     #[test]
+    fn recipe_contract_copy_matches_workspace() {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        let copy = std::fs::read(format!("{dir}/contracts/apr-recipe-v1.yaml"))
+            .expect("read crate copy of apr-recipe-v1.yaml");
+        let workspace = std::fs::read(format!("{dir}/../../contracts/apr-recipe-v1.yaml"))
+            .expect("read workspace apr-recipe-v1.yaml");
+        assert!(
+            copy == workspace,
+            "crates/aprender-train-protocol/contracts/apr-recipe-v1.yaml differs from the workspace contracts/apr-recipe-v1.yaml; re-copy it: cp contracts/apr-recipe-v1.yaml crates/aprender-train-protocol/contracts/"
+        );
+    }
+    #[test]
     fn f_proto_001_runtime_deps_only() {
         let mut in_deps = false;
         let mut deps = BTreeSet::new();

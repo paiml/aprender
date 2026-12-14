@@ -1,8 +1,9 @@
 use std::path::Path;
 
 fn main() {
-    // The contract ships inside the package as a symlink to the workspace copy
-    // (contracts/apr-recipe-v1.yaml), so a published build finds it too.
+    // The contract ships inside the package as a copy of the workspace file
+    // (contracts/apr-recipe-v1.yaml), kept identical by a unit test in src/lib.rs,
+    // so a published build finds it too.
     println!("cargo:rerun-if-changed=contracts/apr-recipe-v1.yaml");
     println!("cargo:rerun-if-changed=build.rs");
     let p = Path::new("contracts/apr-recipe-v1.yaml");
