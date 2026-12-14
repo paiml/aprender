@@ -16,7 +16,7 @@ use aprender_rag::{
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 #[cfg(feature = "embeddings")]
@@ -543,17 +543,38 @@ fn extract_cites(
     let parent = Path::new(d.source.as_deref().unwrap_or(""))
         .parent()
         .unwrap_or(base);
+    let nb = normalize_lexical(base);
     for seg in d.content.split("](").skip(1) {
         let tgt = seg.split([')', '#']).next().unwrap_or("").trim();
         if tgt.is_empty() || tgt.contains("://") || tgt.starts_with('/') {
             continue;
         }
-        let canon = crate::canonical_source(base, root, &parent.join(tgt)).ok();
+        // `../` links resolve lexically; a target that leaves the base stays outside `nb`.
+        let full = normalize_lexical(&parent.join(tgt));
+        let canon = full
+            .starts_with(&nb)
+            .then(|| crate::canonical_source(&nb, root, &full).ok())
+            .flatten();
         if let Some(cited) = canon.and_then(|c| by_canon.get(&*c).copied()) {
             idx.add_cite(citing, cited)?;
         }
     }
     Ok(())
+}
+
+/// Collapse `.` and `..` lexically. A `..` with nothing to pop is kept, so the path stays refused.
+fn normalize_lexical(p: &Path) -> PathBuf {
+    let mut out: Vec<Component<'_>> = Vec::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(out.last(), Some(Component::Normal(_))) => {
+                out.pop();
+            }
+            _ => out.push(c),
+        }
+    }
+    out.iter().map(|c| c.as_os_str()).collect()
 }
 
 /// Build a JSON manifest of indexed files and chunks.

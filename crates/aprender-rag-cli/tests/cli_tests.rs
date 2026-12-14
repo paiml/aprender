@@ -959,3 +959,62 @@ fn cites_table_stores_and_queries_without_reindexing_cited_text() {
         .expect("idempotent add_cite");
     assert_eq!(idx.cited_by(&paper_sha).len(), 2);
 }
+
+#[test]
+fn cross_directory_markdown_link_records_cite_edge() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    let sub = docs.join("sub");
+    fs::create_dir_all(&sub).expect("mkdir");
+    let notes_body = "Top-level notes on sparse retrieval.";
+    let paper_body = "Survey that links [notes](../notes.md) from a subdirectory.";
+    fs::write(docs.join("notes.md"), notes_body).expect("write notes");
+    fs::write(sub.join("paper.md"), paper_body).expect("write paper");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("xdir")))
+        .expect("index cross-directory links");
+
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+
+    let paper_sha = aprender_rag_cli::sha256_hex(paper_body.as_bytes());
+    let notes_sha = aprender_rag_cli::sha256_hex(notes_body.as_bytes());
+    assert!(
+        idx.cited_by(&paper_sha).contains(&notes_sha.as_str()),
+        "../notes.md from sub/paper.md must resolve to the notes asset"
+    );
+}
+
+#[test]
+fn query_json_carries_asset_id_for_indexed_chunks() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let body = "Rust retrieval pipeline with asset provenance.";
+    fs::write(docs.join("guide.md"), body).expect("write guide");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("qa")))
+        .expect("index guide");
+
+    let stdout = cli()
+        .args(["query", "rust retrieval", "--index"])
+        .arg(&out)
+        .args(["--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let results: Vec<serde_json::Value> =
+        serde_json::from_slice(&stdout).expect("query JSON array");
+    assert!(!results.is_empty(), "query returned no results");
+    let sha = aprender_rag_cli::sha256_hex(body.as_bytes());
+    assert_eq!(
+        results[0]["asset_id"].as_str(),
+        Some(sha.as_str()),
+        "query JSON must carry the chunk's asset_id"
+    );
+}
