@@ -53,7 +53,7 @@ falsification_tests:
     On a build with no accelerator feature, `--gpu` returns Err naming both
     `cargo install aprender --features cuda` and the `--no-gpu` escape hatch.
     Exit code is non-zero.
-  test: 'cargo test -p apr-cli --lib accelerator_guard'
+  test: 'cargo test -p apr-cli --lib accel::tests::a_request_this_build_cannot_honour_is_refused'
   if_fails: >-
     the request is dropped in silence and the server runs on CPU. Measured
     2026-08-25 on an idle RTX 4090: 15.7 tok/s decode and 7.5s TTFT against
@@ -66,7 +66,7 @@ falsification_tests:
   prediction: >-
     `--backend wgpu|cuda|gpu` errors on a build without the feature, and the
     message quotes back the flag the user typed rather than a generic one.
-  test: 'cargo test -p apr-cli --lib accelerator_guard'
+  test: 'cargo test -p apr-cli --lib accel::tests::the_refusal_quotes_the_backend_flag_the_user_typed'
   if_fails: the same defect wearing a different flag ships unguarded
   mutation: >-
     drop `wants_backend` from the `wants_gpu` disjunction; the
@@ -76,7 +76,7 @@ falsification_tests:
   prediction: >-
     default, `--no-gpu`, `--no-gpu` together with `--gpu`, and `--backend cpu`
     all return Ok on every build.
-  test: 'cargo test -p apr-cli --lib accelerator_guard'
+  test: 'cargo test -p apr-cli --lib accel::tests::no_request_is_never_refused'
   if_fails: >-
     the guard breaks working configurations, which is how a gate gets reverted
     wholesale instead of satisfied
@@ -87,7 +87,7 @@ falsification_tests:
   prediction: >-
     `serve::run` contains `ensure_accelerator_available(config)?` before any
     server starts.
-  test: 'cargo test -p apr-cli --lib accelerator_guard'
+  test: 'cargo test -p apr-cli --lib accel::tests::every_accelerator_surface_calls_the_refusal'
   if_fails: >-
     `--gpu` is silently ignored again while the unit tests stay green, because
     they call the function directly and cannot see the wiring
@@ -95,6 +95,21 @@ falsification_tests:
     remove the call from serve::run — observed RED 2026-08-25
     (the_guard_is_actually_wired_into_run FAILED; the other three PASSED, which
     is the discrimination evidence)
+- id: F-ACCEL-008
+  rule: conflicting flags quote the one the user typed, and --gpu wins the quote
+  prediction: >-
+    `asked_flag(gpu=true, backend=cuda|wgpu|cpu)` quotes `--gpu`;
+    `asked_flag(gpu=false, backend=wgpu)` quotes `--backend wgpu`; a CPU
+    backend alone is never quoted as an accelerator request. The refusal
+    message contains the quoted flag verbatim.
+  test: 'cargo test -p apr-cli --lib accel::tests::conflicting_flags_quote_the_gpu_flag_first'
+  if_fails: >-
+    the refusal sends the user to a flag they did not type, which is the
+    misdirection the quoted-back argument exists to prevent
+  mutation: >-
+    in asked_flag, move the backend arm above `if gpu` (RED: asked_flag(true,
+    Some("cuda")) quotes `--backend cuda`); or replace `format!("--backend {b}")`
+    with `"--backend".to_string()` (RED: the wgpu case loses its name)
 
 proof_obligations:
 - id: AR-INV-001

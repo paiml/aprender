@@ -146,4 +146,59 @@ mod tests {
         assert_eq!(asked_flag(false, Some("cuda")), "--backend cuda");
         assert_eq!(asked_flag(false, Some("cpu")), "--gpu");
     }
+
+    /// Four-input truth table, reduced to the two live inputs: with no request
+    /// the answer is always Ok; with a request it is Err in exactly one cell,
+    /// the one where this build has no accelerator.
+    #[test]
+    fn the_refusal_has_exactly_one_error_cell() {
+        assert!(ensure_available(false, "--gpu").is_ok());
+        assert!(ensure_available(false, "--backend cuda").is_ok());
+        assert_eq!(
+            ensure_available(true, "--gpu").is_err(),
+            !build_has_accelerator(),
+            "a request is refused exactly when this build has no accelerator"
+        );
+    }
+
+    /// The refusal quotes the flag the user typed, not a generic `--gpu`.
+    #[test]
+    fn the_refusal_quotes_the_backend_flag_the_user_typed() {
+        let r = ensure_available(true, "--backend cuda");
+        if build_has_accelerator() {
+            assert!(r.is_ok(), "a capable build honours the request");
+            return;
+        }
+        let m = r.expect_err("must refuse").to_string();
+        assert!(
+            m.contains("--backend cuda was requested"),
+            "the message must quote the typed flag back: {m}"
+        );
+    }
+
+    /// The remedy names both real install features and the CPU escape hatch.
+    #[test]
+    fn the_refusal_names_both_real_install_features() {
+        if build_has_accelerator() {
+            assert!(ensure_available(true, "--gpu").is_ok());
+            return;
+        }
+        let m = ensure_available(true, "--gpu")
+            .expect_err("must refuse")
+            .to_string();
+        assert!(m.contains("cargo install aprender --features cuda"), "{m}");
+        assert!(m.contains("cargo install aprender --features wgpu"), "{m}");
+        assert!(m.contains("--no-gpu"), "{m}");
+    }
+
+    /// Conflicting flags: `--gpu` wins over any backend, and a CPU backend is
+    /// never quoted as an accelerator request.
+    #[test]
+    fn conflicting_flags_quote_the_gpu_flag_first() {
+        assert_eq!(asked_flag(true, Some("cuda")), "--gpu");
+        assert_eq!(asked_flag(true, Some("wgpu")), "--gpu");
+        assert_eq!(asked_flag(true, Some("cpu")), "--gpu");
+        assert_eq!(asked_flag(false, Some("wgpu")), "--backend wgpu");
+        assert_eq!(asked_flag(false, None), "--gpu");
+    }
 }
