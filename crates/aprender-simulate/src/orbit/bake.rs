@@ -1,6 +1,6 @@
 //! SIMBAKE S4a (#8443): deterministic fixed-step Yoshida opt-in for orbit.
 use crate::orbit::{camera3d::OrbitCamera3D, physics::*, scenarios::ScenarioType, units::*};
-use aprender_simbake::*;
+use aprender_simbake::{blob::sha256_hex, *};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrbitBakeIntegrator {
     YoshidaFixed,
@@ -36,9 +36,8 @@ impl OrbitBake {
             ScenarioType::Hohmann(s) => s.build_initial(1e6),
             ScenarioType::Lagrange(s) => s.build(1e9),
         };
-        let h =
-            blob::sha256_hex(concat!("aprender-simulate:", env!("CARGO_PKG_VERSION")).as_bytes());
-        let p = blob::sha256_hex(format!("{scenario:?}:{dt_s}").as_bytes());
+        let h = sha256_hex(concat!("aprender-simulate:", env!("CARGO_PKG_VERSION")).as_bytes());
+        let p = sha256_hex(format!("{scenario:?}:{dt_s}").as_bytes());
         let d = seed.map_or_else(|| "none".into(), |s| s.to_string());
         let id = ["aprender-simulate", &h, scenario.emc_id(), &d, &p, "AU"].map(str::to_string);
         Ok(Self(state, dt_s, id))

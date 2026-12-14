@@ -52,7 +52,7 @@ pub fn bake_sim<B: Bakeable>(
         return refuse("R6", "invalid frames, k, or dt");
     }
     let mut cam: [_; 10] = std::array::from_fn(|_| Vec::with_capacity(nframes as usize));
-    let mut ents = BTreeMap::new();
+    let (mut ents, mut m) = (BTreeMap::new(), BTreeMap::new());
     for f in 0..nframes {
         for _ in 0..u32::from(f > 0) * k {
             sim.step().or_else(|e| refuse("R6", e))?;
@@ -70,11 +70,9 @@ pub fn bake_sim<B: Bakeable>(
     let (p, v, ax) = (proj.0, env!("CARGO_PKG_VERSION"), "right\n+y");
     let h = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
     let sh = "{\"model\":\"lambert-1\",\"light_dir\":[0,1,0],\"light_rgb\":[1,1,1],\"ambient_rgb\":[0.2,0.2,0.2],\"shadows\":false}";
-    let kv =
-        format!("{a}\n{b}\n{c}\n{d}\n{e}\n{dt}\n{k}\n{t}\n{u}\n{ax}\n{p}\n{sh}\n{v}\n{v}\n{h}");
-    let mut m = BTreeMap::new();
+    let s = format!("{a}\n{b}\n{c}\n{d}\n{e}\n{dt}\n{k}\n{t}\n{u}\n{ax}\n{p}\n{sh}\n{v}\n{v}\n{h}");
     HDR.split(' ')
-        .zip(kv.lines())
+        .zip(s.lines())
         .for_each(|(k, v)| drop(m.insert(k.into(), v.into())));
     let project = SimProject {
         base: BaseProject {
