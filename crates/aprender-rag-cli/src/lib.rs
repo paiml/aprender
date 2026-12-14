@@ -504,10 +504,9 @@ fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 fn check_cite(c: &str, d: &str, ok: bool) -> Result<()> {
-    anyhow::ensure!(
-        ok && is_sha256(c) && is_sha256(d) && !c.eq_ignore_ascii_case(d),
-        "Bad cite"
-    );
+    if !(ok && is_sha256(c) && is_sha256(d) && !c.eq_ignore_ascii_case(d)) {
+        anyhow::bail!("Bad cite");
+    }
     Ok(())
 }
 /// Reject empty, absolute, UNC/drive-prefixed, `file://`, or `..` traversal sources.
@@ -516,10 +515,9 @@ pub fn validate_asset_source(s: &str) -> Result<()> {
     let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
     let up = p.components().any(|c| c == std::path::Component::ParentDir);
     let bad = s.trim().is_empty() || p.is_absolute() || s.starts_with(['/', '\\']);
-    anyhow::ensure!(
-        !(bad || drive || up || s.starts_with("file://")),
-        "Absolute/invalid: '{s}'"
-    );
+    if bad || drive || up || s.starts_with("file://") {
+        anyhow::bail!("Absolute/invalid: '{s}'");
+    }
     Ok(())
 }
 /// Format and validate `root_id + "/" + rel_path` (never absolute).
@@ -534,7 +532,8 @@ pub(crate) fn base_dir(p: &Path) -> &Path {
     p.is_file().then(|| p.parent()).flatten().unwrap_or(p)
 }
 pub(crate) fn resolve_root_id(path: &Path, root_id: Option<&str>) -> Result<String> {
-    let def = base_dir(path).file_name().and_then(|n| n.to_str());
+    let base = base_dir(path);
+    let def = base.file_name().and_then(|n| n.to_str());
     let root = root_id
         .or(def)
         .unwrap_or("local")

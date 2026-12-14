@@ -234,11 +234,9 @@ fn populate_assets(p: &mut PersistedIndex, docs: &[Document], base: &Path, r: &s
     for d in docs.iter().filter(|d| !d.content.is_empty()) {
         let raw = d.source.as_deref().unwrap_or("");
         let fp = Path::new(raw);
-        let mut f =
-            fs::File::open(fp).with_context(|| format!("Failed to read {}", fp.display()))?;
+        let mut f = fs::File::open(fp).with_context(|| format!("Read {}", fp.display()))?;
         let mut hasher = Sha256::new();
-        std::io::copy(&mut f, &mut hasher)
-            .with_context(|| format!("Failed to hash {}", fp.display()))?;
+        std::io::copy(&mut f, &mut hasher)?;
         let sha = format!("{:x}", hasher.finalize());
         let ext = fp
             .extension()
