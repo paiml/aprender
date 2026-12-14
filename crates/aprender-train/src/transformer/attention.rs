@@ -33,39 +33,16 @@ fn add_bias(x: &Tensor, bias: &Tensor, seq_len: usize) -> Tensor {
 ///
 /// Input: [seq_len * total_dim] where total_dim = num_heads * head_dim.
 /// Norm weight: [head_dim]. Applied independently to each head's head_dim slice.
-fn apply_qk_norm(
+pub(crate) fn apply_qk_norm(
     x: &Tensor,
     norm_weight: &Tensor,
     seq_len: usize,
     num_heads: usize,
     head_dim: usize,
 ) -> Tensor {
-    let xd = x.data();
-    let x_slice = xd.as_slice().expect("contiguous qk");
-    let wd = norm_weight.data();
-    let w_slice = wd.as_slice().expect("contiguous norm weight");
-    let total_dim = num_heads * head_dim;
-    let eps = 1e-6_f32;
-    let mut out = vec![0.0f32; seq_len * total_dim];
-
-    for s in 0..seq_len {
-        for h in 0..num_heads {
-            let offset = s * total_dim + h * head_dim;
-            // RMSNorm: x * weight / sqrt(mean(x^2) + eps)
-            let mut sum_sq = 0.0f32;
-            for d in 0..head_dim {
-                let v = x_slice[offset + d];
-                sum_sq += v * v;
-            }
-            let rms = (sum_sq / head_dim as f32 + eps).sqrt();
-            let inv_rms = 1.0 / rms;
-            for d in 0..head_dim {
-                out[offset + d] = x_slice[offset + d] * inv_rms * w_slice[d];
-            }
-        }
-    }
-
-    Tensor::from_vec(out, x.requires_grad())
+    let mut norm = super::norm::RMSNorm::new(0, 1e-6);
+    norm.weight = norm_weight.clone();
+    norm.forward_batched(x, seq_len * num_heads, head_dim)
 }
 
 /// Apply Rotary Position Embedding (RoPE) to Q or K tensor (ENT-269).
@@ -76,7 +53,7 @@ fn apply_qk_norm(
 ///   result = x * cos + rotate_half(x) * sin
 ///
 /// freq[i] = 1 / (theta ^ (2i / head_dim))
-fn apply_rope(
+pub(crate) fn apply_rope(
     x: &Tensor,
     seq_len: usize,
     num_heads: usize,
