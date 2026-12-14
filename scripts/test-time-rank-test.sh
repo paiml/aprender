@@ -37,7 +37,7 @@ expect_not_measured() {
     grep -q 'not_measured' <<< "$out" || fail "$label missing not_measured: $out"
     if [ "$#" -gt 0 ]; then
         local last="${!#}"
-        grep -qF "$last" <<< "$out" || fail "$label missing filename $last: $out"
+        grep -qF -- "$last" <<< "$out" || fail "$label missing filename $last: $out"
     fi
     printf 'ok    %s -> exit 2 + not_measured\n' "$label"
 }
@@ -49,6 +49,35 @@ expect_not_measured "empty.xml" "$FIX/empty.xml"
 expect_not_measured "malformed.xml" "$FIX/malformed.xml"
 expect_not_measured "plain text" "$TMP/text.xml"
 expect_not_measured "good + malformed" "$FIX/conforming.xml" "$FIX/malformed.xml"
+expect_not_measured "dash option" -
+
+cat > "$TMP/quoted.xml" <<'XML'
+<testsuite description="name='fake'" name="real_suite">
+  <testcase name="check time=0" classname="c"/>
+  <testcase name="check time='99'" classname="c" time="1.0"/>
+  <testcase classname="foo name='bar'" name="real" time="2.0"/>
+</testsuite>
+XML
+q_out="$(bash "$SUT" "$TMP/quoted.xml")"
+grep -qxF $'1\t2.000\treal_suite\treal' <<< "$q_out" || fail "quoted attr name mismatch"
+grep -qxF $'2\t1.000\treal_suite\tcheck time=\x2799\x27' <<< "$q_out" || fail "quoted attr time mismatch"
+grep -qxF $'3\t0.000\treal_suite\tcheck time=0' <<< "$q_out" || fail "quoted attr missing-time mismatch"
+grep -qxF 'total_seconds: 3.000' <<< "$q_out" || fail "quoted attr total mismatch"
+printf 'ok    quote-aware attribute parsing\n'
+
+mkdir -p "$TMP/a=1"; cp "$FIX/extra.xml" "$TMP/foo=bar.xml"; cp "$FIX/extra.xml" "$TMP/a=1/junit.xml"; cp "$FIX/extra.xml" "$TMP/-"
+eq_out="$(cd "$TMP" && timeout 5 bash "$SUT" "foo=bar.xml" "a=1/junit.xml")" || fail "relative = filename failed"
+grep -qxF 'executed_count: 6' <<< "$eq_out" || fail "relative = filename count mismatch"
+dash_out="$(cd "$TMP" && timeout 5 bash "$SUT" -- -)" || fail "literal - filename failed"
+grep -qxF 'executed_count: 3' <<< "$dash_out" || fail "literal - filename count mismatch"
+printf 'ok    relative = and -- - filenames\n'
+
+printf '<?xml version="1.0"?>GARBAGE<testsuite name="s"><testcase name="a" time="1.5"/></testsuite>\n' > "$TMP/pre-pi.xml"
+printf '<!-- c -->GARBAGE<testsuite name="s"><testcase name="a" time="1.5"/></testsuite>\n' > "$TMP/pre-cm.xml"
+printf '<testsuite name="s"><testcase name="a" time="1.5"/></testsuite><!-- c -->GARBAGE\n' > "$TMP/post-cm.xml"
+expect_not_measured "pre-root after pi" "$TMP/pre-pi.xml"
+expect_not_measured "pre-root after comment" "$TMP/pre-cm.xml"
+expect_not_measured "post-root after comment" "$TMP/post-cm.xml"
 
 run_mutant() {
     local name="$1" find_s="$2" repl_s="$3" m="$TMP/mut_${1}.sh"
