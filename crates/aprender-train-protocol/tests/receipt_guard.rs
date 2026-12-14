@@ -42,9 +42,7 @@ fn f_wal_003_panic_inside_step_loop_is_caught_and_writes_failed_receipt() {
         1_700_000_000_000,
         |step| {
             ran_steps.push(step);
-            if step == 2 {
-                panic!("simulated CUDA OOM");
-            }
+            assert!(step != 2, "simulated CUDA OOM");
             Ok::<(), String>(())
         },
     )
@@ -245,9 +243,7 @@ fn empty_and_non_string_panic_reason_produces_non_empty_reason() {
         3,
         1_700_000_000_400,
         |step| -> Result<(), String> {
-            if step == 0 {
-                panic!("");
-            }
+            assert!(step != 0, "");
             Ok(())
         },
     )
@@ -259,6 +255,9 @@ fn empty_and_non_string_panic_reason_produces_non_empty_reason() {
         .reason
         .as_deref()
         .is_some_and(|r| !r.trim().is_empty()));
+
+    let empty_err = std::panic::catch_unwind(|| panic!("")).expect_err("empty panic must unwind");
+    assert!(!extract_panic_reason(empty_err).trim().is_empty());
 
     let non_str = std::panic::catch_unwind(|| std::panic::panic_any(0_u64))
         .expect_err("panic_any must unwind into Err");
@@ -306,28 +305,18 @@ fn step_error_result_and_tampered_disk_receipt_behave_correctly() {
     assert_eq!(read_receipt(&receipt_path).expect("read back"), receipt);
 
     // Invalid schema on disk is refused cleanly.
-    let bad_schema = serde_json::json!({
-        "schema": "wrong-schema-v0",
-        "status": "Failed",
-        "final_step": 0,
-        "reason": "x",
-        "timestamp_unix_ms": 1
-    });
-    fs::write(&receipt_path, bad_schema.to_string()).expect("write bad schema");
+    let bad_schema = r#"{"schema":"wrong-schema-v0","status":"Failed","final_step":0,"reason":"x","timestamp_unix_ms":1}"#;
+    fs::write(&receipt_path, bad_schema).expect("write bad schema");
     assert!(matches!(
         read_receipt(&receipt_path),
         Err(ReceiptError::InvalidSchema(_))
     ));
 
     // Non-terminal status on disk is refused cleanly.
-    let non_terminal = serde_json::json!({
-        "schema": RECEIPT_SCHEMA,
-        "status": "Running",
-        "final_step": 0,
-        "reason": null,
-        "timestamp_unix_ms": 1
-    });
-    fs::write(&receipt_path, non_terminal.to_string()).expect("write non-terminal");
+    let non_terminal = format!(
+        r#"{{"schema":"{RECEIPT_SCHEMA}","status":"Running","final_step":0,"reason":null,"timestamp_unix_ms":1}}"#
+    );
+    fs::write(&receipt_path, non_terminal).expect("write non-terminal");
     assert!(matches!(
         read_receipt(&receipt_path),
         Err(ReceiptError::NonTerminalStatus(JobStatus::Running))
