@@ -399,3 +399,63 @@ fn adversarial_load_lab_rejects_symlinks_and_non_utf8_planted_filenames() {
         Err(GradeError::Malformed(_))
     ));
 }
+
+#[cfg(unix)]
+#[test]
+fn adversarial_load_lab_rejects_trailing_slash_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let lab_root = TempLab::copy_canonical();
+    let root_link =
+        std::env::temp_dir().join(format!("pv_grade_s8_slash_link_{}", std::process::id()));
+    let _ = fs::remove_file(&root_link);
+    symlink(lab_root.path(), &root_link).expect("symlink lab_dir");
+    let dir_with_slash = PathBuf::from(format!("{}/", root_link.display()));
+    let res = run_selftest(&dir_with_slash);
+    let _ = fs::remove_file(&root_link);
+    assert!(matches!(res, Err(GradeError::Malformed(_))), "got {res:?}");
+}
+
+#[test]
+fn adversarial_g6_rejects_trimmed_private_tokens_and_case_insensitive_planted_names() {
+    let lab_ws = TempLab::copy_canonical();
+    lab_ws.write(
+        "behaviour.yaml",
+        "lab_id: selftest-lab\nclauses: [{id: c1}, {id: \" c2 \"}]\n",
+    );
+    lab_ws.replace_all_nt("\"c2\"", "\" c2 \"");
+    let gr_ws = lab_ws
+        .read("grading.yaml")
+        .replace("id: g2,", "id: \" g2 \",")
+        .replace("behaviour_clause_id: c2", "behaviour_clause_id: \" c2 \"")
+        .replace("build failed", "\"build failed (g2) [c2]\"");
+    lab_ws.rehash_grading(&gr_ws);
+    assert_fails_only(lab_ws.path(), "G6");
+
+    let lab_case = TempLab::copy_canonical();
+    let gr_case = lab_case
+        .read("grading.yaml")
+        .replace("build failed", "see wrong_01");
+    lab_case.rehash_grading(&gr_case);
+    fs::rename(
+        lab_case.path().join("planted/wrong_01.nt"),
+        lab_case.path().join("planted/Wrong_01.nt"),
+    )
+    .expect("rename wrong_01.nt to Wrong_01.nt");
+    assert_fails_only(lab_case.path(), "G6");
+}
+
+#[test]
+fn adversarial_g5_duplicate_trimmed_behaviour_clause_ids_fail() {
+    let lab_dup = TempLab::copy_canonical();
+    lab_dup.write(
+        "behaviour.yaml",
+        "lab_id: selftest-lab\nclauses: [{id: c1}, {id: \" c1 \"}, {id: c2}]\n",
+    );
+    let r = run_selftest(lab_dup.path()).expect("selftest returns receipt");
+    assert!(!r.passed);
+    let g5 = r.invariants.iter().find(|i| i.id == "G5").expect("G5");
+    assert!(!g5.passed);
+    assert_eq!(g5.detail, "dup/empty id");
+    assert_fails_only(lab_dup.path(), "G5");
+}

@@ -40,14 +40,14 @@ fn inv(id: &str, passed: bool, detail: impl Into<String>) -> InvariantResult {
 
 #[rustfmt::skip]
 fn read_reg(p: &Path) -> Result<String, GradeError> {
-    let m = fs::symlink_metadata(p).map_err(mal)?;
+    let m = fs::symlink_metadata(p.components().as_path()).map_err(mal)?;
     if m.file_type().is_symlink() || !m.is_file() { return Err(mal(format!("symlink/non-file: {}", p.display()))); }
     fs::read_to_string(p).map_err(mal)
 }
 
 #[rustfmt::skip]
 fn load_lab(dir: &Path) -> Result<Lab, GradeError> {
-    let is_dir = |p: &Path| fs::symlink_metadata(p).map_err(mal).and_then(|m| if !m.file_type().is_symlink() && m.is_dir() { Ok(()) } else { Err(mal("invalid dir")) });
+    let is_dir = |p: &Path| fs::symlink_metadata(p.components().as_path()).map_err(mal).and_then(|m| if !m.file_type().is_symlink() && m.is_dir() { Ok(()) } else { Err(mal("invalid dir")) });
     is_dir(dir)?;
     let pdir = dir.join("planted");
     is_dir(&pdir)?;
@@ -85,32 +85,26 @@ fn eval_g2(l: &Lab) -> InvariantResult {
 
 #[rustfmt::skip]
 fn eval_g5(l: &Lab) -> InvariantResult {
-    if let Err(e) = check_grading_contract_against_behaviour(&l.gr, &l.beh) {
-        return inv("G5", false, e.to_string());
-    }
+    if let Err(e) = check_grading_contract_against_behaviour(&l.gr, &l.beh) { return inv("G5", false, e.to_string()); }
     let Ok(bc) = parse_behaviour_contract(&l.beh) else { return inv("G5", false, "bad behaviour"); };
-    let cs = &l.c.clauses;
+    let (cs, bs) = (&l.c.clauses, &bc.clauses);
     let ids: BTreeSet<&str> = cs.iter().map(|x| x.id.trim()).collect();
     let bcs: BTreeSet<&str> = cs.iter().map(|x| x.behaviour_clause_id.trim()).collect();
-    if ids.contains("") || bcs.contains("") || ids.len() != cs.len() || bcs.len() != cs.len() {
+    let beh: BTreeSet<&str> = bs.iter().map(|c| c.id.trim()).collect();
+    if ids.contains("") || bcs.contains("") || beh.contains("") || ids.len() != cs.len() || bcs.len() != cs.len() || beh.len() != bs.len() {
         return inv("G5", false, "dup/empty id");
     }
-    let unref: Vec<&str> = bc.clauses.iter().map(|c| c.id.trim()).filter(|id| !bcs.contains(id)).collect();
+    let unref: Vec<&str> = beh.into_iter().filter(|id| !bcs.contains(id)).collect();
     if !unref.is_empty() { return inv("G5", false, format!("unreferenced: {}", unref.join(","))); }
-    let failed: BTreeSet<String> = std::iter::once(&l.st)
-        .chain(l.planted.iter().map(|x| &x.1))
-        .filter_map(|nt| judge_contract(&l.gr, nt).ok())
-        .flat_map(|v| v.clauses)
-        .filter(|c| c.status != ClauseStatus::Pass)
-        .map(|c| c.behaviour_clause_id.trim().to_owned())
-        .collect();
+    let failed: BTreeSet<String> = std::iter::once(&l.st).chain(l.planted.iter().map(|x| &x.1))
+        .filter_map(|nt| judge_contract(&l.gr, nt).ok()).flat_map(|v| v.clauses)
+        .filter(|c| c.status != ClauseStatus::Pass).map(|c| c.behaviour_clause_id.trim().to_owned()).collect();
     let dead: Vec<&str> = bcs.into_iter().filter(|id| !failed.contains(*id)).collect();
-    let msg = if dead.is_empty() { "no orphan/dead".into() } else { format!("dead: {}", dead.join(",")) };
-    inv("G5", dead.is_empty(), msg)
+    inv("G5", dead.is_empty(), if dead.is_empty() { "no orphan/dead".into() } else { format!("dead: {}", dead.join(",")) })
 }
 
 #[rustfmt::skip]
-fn check_pub(gr: &str, ev: &str, sec: &[&str]) -> Option<String> {
+fn check_pub(gr: &str, ev: &str, sec: &[String]) -> Option<String> {
     use VerdictFormat::{Coursera, Edx, Json, Text};
     let pv = match judge_contract_with_options(gr, ev, GradeOptions { public_only: true }) {
         Ok(v) => v, Err(e) => return Some(format!("--public-only: {e}")),
@@ -119,27 +113,26 @@ fn check_pub(gr: &str, ev: &str, sec: &[&str]) -> Option<String> {
         let mut out = match format_verdict(&pv, fmt) { Ok(s) => s, Err(e) => return Some(format!("{fmt:?}: {e}")) };
         if !out.contains("PRACTICE") { return Some(format!("{fmt:?} no PRACTICE")); }
         for sha in [&pv.contract_sha, &pv.submission_sha, &pv.evidence_sha] { out = out.replace(sha, ""); }
-        if let Some(s) = sec.iter().find(|s| !s.is_empty() && out.contains(**s)) {
-            return Some(format!("{fmt:?} leak `{s}`"));
-        }
+        let low = out.to_ascii_lowercase();
+        if let Some(s) = sec.iter().find(|s| low.contains(s.as_str())) { return Some(format!("{fmt:?} leak `{s}`")); }
     }
     None
 }
 
 #[rustfmt::skip]
 fn eval_g6(l: &Lab) -> InvariantResult {
-    let mut tok = Vec::new();
+    let mut tok = BTreeSet::new();
+    let mut add = |s: &str| { let t = s.trim().to_ascii_lowercase(); if !t.is_empty() { tok.insert(t); } };
     for x in l.c.clauses.iter().filter(|x| x.visibility == "private") {
-        tok.extend([&*x.id, &*x.behaviour_clause_id, &*x.message]);
-        tok.extend(x.hint.as_deref());
+        [&x.id, &x.behaviour_clause_id, &x.message].into_iter().chain(x.hint.as_ref()).for_each(|s| add(s));
     }
-    for (n, _) in &l.planted { tok.extend([n.as_str()].into_iter().chain(n.strip_suffix(".nt"))); }
-    if let Some(t) = tok.iter().find(|t| !t.is_empty() && l.c.lab_id.contains(**t)) {
-        return inv("G6", false, format!("lab_id leaked `{t}`"));
-    }
+    for (n, _) in &l.planted { add(n); if let Some(s) = n.strip_suffix(".nt") { add(s); } }
+    let tok: Vec<String> = tok.into_iter().collect();
+    let lab_low = l.c.lab_id.to_ascii_lowercase();
+    if let Some(t) = tok.iter().find(|t| lab_low.contains(t.as_str())) { return inv("G6", false, format!("lab_id leaked `{t}`")); }
     for x in l.c.clauses.iter().filter(|x| x.visibility == "public") {
-        let flds = [&*x.id, &*x.behaviour_clause_id, &*x.message, x.hint.as_deref().unwrap_or("")];
-        if let Some(t) = tok.iter().find(|t| !t.is_empty() && flds.iter().any(|f| f.contains(**t))) {
+        let flds = [&*x.id, &*x.behaviour_clause_id, &*x.message, x.hint.as_deref().unwrap_or("")].map(|f| f.to_ascii_lowercase());
+        if let Some(t) = tok.iter().find(|t| flds.iter().any(|f| f.contains(t.as_str()))) {
             return inv("G6", false, format!("`{}` leaked `{t}`", x.id));
         }
     }
