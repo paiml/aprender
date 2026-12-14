@@ -174,13 +174,35 @@ module_of() { # module_of <root> <crate> <file> [depth] -> the module path; rc 1
     return 1
 }
 
+pkg_name_of() { # pkg_name_of <root> <dir> -> Cargo [package] name (falls back to <dir> when Cargo.toml is absent or has none)
+    local toml="$1/crates/$2/Cargo.toml" cache="$INDEX_DIR/$2.pkg" p="" rc=0
+    if [ -f "$cache" ]; then cat "$cache"; return 0; fi
+    if [ -f "$toml" ]; then
+        p=$(awk '
+            /^[[:space:]]*\[/ { in_pkg = ($0 ~ /^[[:space:]]*\[package\][[:space:]]*(#.*)?$/); next }
+            in_pkg && /^[[:space:]]*name[[:space:]]*=/ {
+                sub(/^[^=]*=[[:space:]]*/, "")
+                if ($0 ~ /^"[^"]+"/) { sub(/^"/, ""); sub(/".*$/, ""); print; exit }
+                if ($0 ~ /^\047[^\047]+\047/) { sub(/^\047/, ""); sub(/\047.*$/, ""); print; exit }
+            }
+        ' "$toml") || rc=$?
+        if [ "$rc" -gt 0 ]; then
+            printf 'FAIL  discovery producer failed (rc=%s): awk over %s — no partial list\n' "$rc" "$toml" >&2
+            return 2
+        fi
+    fi
+    [ -n "$p" ] || p=$2
+    printf '%s\n' "$p" > "$cache"
+    printf '%s\n' "$p"
+}
+
 derive() { # derive <repo root> -> sorted rows: crate\t--test\tname | crate\t--lib[\tmodule] | crate\t--bins
     # FAIL-CLOSED. Every discovery producer writes to a file and ITS exit status decides.
     # A `done < <(find | xargs grep)` discards that status: with a failing find the
     # lib/bins readers vanished and rc was 0 (70 rows where 226 were derived). Here:
     # grep 0 = matched, 1 = no match (legitimate), 2+ = error; find: any nonzero is an
     # error. On any error: a named message, rc 1, and NO rows (rows go out only at the end).
-    local root=$1 f c m rc t mrc
+    local root=$1 f c p m rc t mrc
     local -a sdirs=() tfiles=() srcs=() hits=() tests=()
     INDEX_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tree-reader-idx.XXXXXX")
     trap 'rm -rf "${INDEX_DIR:?}"' RETURN
@@ -220,11 +242,13 @@ derive() { # derive <repo root> -> sorted rows: crate\t--test\tname | crate\t--l
             [ -f "$f" ] || continue
             # parameter expansion, not 4 forks per file: crates/<c>/tests/<t>.rs -> c, t
             c=${f%/*}; c=${c%/*}; c=${c##*/}; t=${f##*/}; t=${t%.rs}
-            printf '%s\t--test\t%s\n' "$c" "$t"
+            p=$(pkg_name_of "$root" "$c") || return 1
+            printf '%s\t--test\t%s\n' "$p" "$t"
         done
         mapfile -d '' -t hits < "$INDEX_DIR/hits.nul"
         for f in ${hits[@]+"${hits[@]}"}; do
             c=${f#"$root"/crates/}; c=${c%%/*}
+            p=$(pkg_name_of "$root" "$c") || return 1
             # `--lib` on a crate with NO library target is a hard error, never a
             # passable gate: `error: no library targets found in package X`.
             # aprender-compute-xtask is bin-only and its src carries a cfg(test)
@@ -232,14 +256,14 @@ derive() { # derive <repo root> -> sorted rows: crate\t--test\tname | crate\t--l
             # cohete shipped this exact shape as a pre-push hook and every push
             # then used --no-verify. The target follows the crate.
             if [ ! -f "$root/crates/$c/src/lib.rs" ]; then
-                printf '%s\t--bins\n' "$c"
+                printf '%s\t--bins\n' "$p"
             else
                 # rc 1 = unresolvable (the whole-crate fallback, already WARNed); rc 2+ = a
                 # producer failed, and that is an error, never a fallback row.
                 mrc=0; m=$(module_of "$root" "$c" "$f") || mrc=$?
                 if [ "$mrc" -gt 1 ]; then printf 'FAIL  discovery producer failed: module path of %s — no partial list\n' "$f" >&2; return 1; fi
-                if [ "$mrc" -eq 0 ]; then printf '%s\t--lib\t%s\n' "$c" "$m"
-                else printf '%s\t--lib\n' "$c"; fi
+                if [ "$mrc" -eq 0 ]; then printf '%s\t--lib\t%s\n' "$p" "$m"
+                else printf '%s\t--lib\n' "$p"; fi
             fi
         done
     } > "$INDEX_DIR/rows" || return 1
@@ -528,6 +552,20 @@ unwired|cargo test -p other --test manifest_dir|same test name, ANOTHER package
 unwired|cargo test -p gamma-extra --test manifest_dir|a package that only PREFIXES gamma
 unwired|cargo test -p gamma\ncargo test -p other --test manifest_dir|package and test on DIFFERENT commands
 CASES
+    # A crate whose directory name differs from its Cargo.toml [package] name
+    # (e.g. crates/pv-grade -> aprender-pv-grade) must emit the Cargo package name
+    # so `cargo test -p <pkg>` and `binary_id(<pkg>::...)` stay valid.
+    mkdir -p "$td/pkgmap/crates/dir-only/tests" "$td/pkgmap/ci/explicit-test-commands.d"
+    printf '[package]\nname = "renamed-pkg"\nversion = "0.1.0"\n' > "$td/pkgmap/crates/dir-only/Cargo.toml"
+    printf '#[test] fn t() { let _ = std::fs::read_to_string("README.md"); }\n' > "$td/pkgmap/crates/dir-only/tests/reads_tree.rs"
+    printf 'cargo test -p renamed-pkg --test reads_tree\n' > "$td/pkgmap/ci/explicit-test-commands.d/010-renamed.cmd"
+    n=$((n + 1))
+    w=$(bash "$T" --print "$td/pkgmap" 2>/dev/null); u=$(bash "$T" --print-unwired "$td/pkgmap" 2>/dev/null)
+    if grep -q '^renamed-pkg	--test	reads_tree$' <<< "$w" && [ -z "$u" ]; then
+        printf 'ok    row %-2s        crate dir != [package] name resolves to Cargo package name (renamed-pkg)\n' "$n"
+    else
+        printf 'FAIL  row %-2s        crate dir != [package] name: wired=[%s] unwired=[%s]\n' "$n" "$(printf '%s' "$w" | tr '\n' ';')" "$(printf '%s' "$u" | tr '\n' ';')"; red=1
+    fi
     # THE LIST IS THE SOURCES: no hand-kept registry exists, so the derived check
     # needs no file. The tree $td has none, and must still pass.
     row 0 "derived check on a tree with NO registry file -> PASS (no hand-kept list to drift)" '^PASS' bash "$T" --check-derived "$td"

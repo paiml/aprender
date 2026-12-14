@@ -1103,3 +1103,85 @@ fn test_validate_merge_vocab_shapes_refuses_malformed_tokenizer_json_g6() {
         .expect_err("malformed sibling tokenizer.json must fail merge");
     assert!(err.contains("Invalid tokenizer.json"), "got: {err}");
 }
+
+#[test]
+fn test_validate_merge_vocab_shapes_refuses_sparse_added_token_g6() {
+    use safetensors::tensor::{Dtype, TensorView};
+    use safetensors::SafeTensors;
+
+    let dir = TempDir::new().expect("tempdir");
+    let base_path = dir.path().join("base.safetensors");
+    let bytes = vec![0u8; 8 * 2 * 4];
+    let views = vec![(
+        "lm_head.weight",
+        TensorView::new(Dtype::F32, vec![8, 2], &bytes).expect("tensor view"),
+    )];
+    safetensors::serialize_to_file(views, None, &base_path).expect("write safetensors");
+    let tok_json = r#"{
+        "version": "1.0",
+        "added_tokens": [{"id": 100, "content": "<|im_start|>", "special": true}],
+        "model": {"type": "BPE", "vocab": {"a": 0, "b": 1, "c": 2, "d": 3}, "merges": []}
+    }"#;
+    std::fs::write(dir.path().join("tokenizer.json"), tok_json).expect("write tokenizer");
+    let data = std::fs::read(&base_path).expect("read safetensors");
+    let st = SafeTensors::deserialize(&data).expect("parse safetensors");
+    let err = super::super::merge::validate_merge_vocab_shapes(&base_path, &st)
+        .expect_err("sparse added_token id 100 >= lm_head vocab 8 must refuse");
+    assert!(err.contains("exceeds lm_head vocab (8)"), "got: {err}");
+}
+
+#[test]
+fn test_lora_merge_rejects_undersized_and_oversized_adapter_shapes_g6() {
+    use safetensors::tensor::{Dtype, TensorView};
+
+    let write_st = |path: &std::path::Path, items: &[(&str, Vec<usize>, Vec<f32>)]| {
+        let raw: Vec<(&str, Vec<usize>, Vec<u8>)> = items
+            .iter()
+            .map(|(n, s, v)| (*n, s.clone(), v.iter().flat_map(|x| x.to_le_bytes()).collect()))
+            .collect();
+        let views: Vec<(&str, TensorView<'_>)> = raw
+            .iter()
+            .map(|(n, s, b)| (*n, TensorView::new(Dtype::F32, s.clone(), b).expect("tv")))
+            .collect();
+        safetensors::serialize_to_file(views, None, path).expect("write st");
+    };
+
+    let dir = TempDir::new().expect("tempdir");
+    let adapter_dir = dir.path();
+    std::fs::write(
+        adapter_dir.join("adapter_config.json"),
+        r#"{"r": 4, "lora_alpha": 4, "use_rslora": false}"#,
+    )
+    .expect("write cfg");
+    let base_path = adapter_dir.join("base.safetensors");
+    write_st(&base_path, &[("lm_head.weight", vec![32, 16], vec![0.5; 32 * 16])]);
+
+    for bad_out in [16usize, 64] {
+        write_st(
+            &adapter_dir.join("adapter_model.safetensors"),
+            &[
+                ("base_model.model.lm_head.lora_A.weight", vec![4, 16], vec![1.0; 4 * 16]),
+                (
+                    "base_model.model.lm_head.lora_B.weight",
+                    vec![bad_out, 4],
+                    vec![1.0; bad_out * 4],
+                ),
+            ],
+        );
+        let out = dir.path().join(format!("merged_{bad_out}.safetensors"));
+        let args = MergeArgs {
+            models: vec![],
+            output: out.clone(),
+            method: MergeMethod::LoraAdapter,
+            weight: None,
+            density: None,
+            weights: None,
+            base: Some(base_path.clone()),
+            adapter: Some(adapter_dir.to_path_buf()),
+        };
+        let err = super::super::merge::run_lora_adapter_merge(&args, LogLevel::Quiet)
+            .expect_err("mismatched LoRA shape must return Err, not partial merge or OOB panic");
+        assert!(err.contains("LoRA shape mismatch"), "bad_out={bad_out}, got: {err}");
+        assert!(!out.exists(), "refused merge must not write output file");
+    }
+}

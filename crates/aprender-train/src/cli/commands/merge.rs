@@ -240,13 +240,42 @@ fn add_scaled_lora_delta(
     a: &[f32],
     (d_out, r, d_in): (usize, usize, usize),
     scale: f32,
-) {
+) -> Result<(), String> {
+    if merged.len() != d_out * d_in || b.len() != d_out * r || a.len() != r * d_in {
+        return Err(format!(
+            "LoRA buffer length mismatch: merged={} B={} A={} for ({d_out}, {r}, {d_in})",
+            merged.len(),
+            b.len(),
+            a.len(),
+        ));
+    }
     for i in 0..d_out {
         for j in 0..d_in {
             let sum: f32 = (0..r).map(|k| b[i * r + k] * a[k * d_in + j]).sum();
             merged[i * d_in + j] += scale * sum;
         }
     }
+    Ok(())
+}
+
+fn validate_lora_pair_shape(
+    name: &str,
+    base_shape: &[usize],
+    a_shape: &[usize],
+    b_shape: &[usize],
+) -> Result<(usize, usize, usize), String> {
+    let ([base_out, base_in], [r_a, d_in], [d_out, r_b]) = (base_shape, a_shape, b_shape) else {
+        return Err(format!(
+            "LoRA adapter requires 2D tensors for {name}: \
+             base={base_shape:?}, A={a_shape:?}, B={b_shape:?}"
+        ));
+    };
+    if *r_a == 0 || r_a != r_b || d_out != base_out || d_in != base_in {
+        return Err(format!(
+            "LoRA shape mismatch for {name}: base={base_shape:?}, A={a_shape:?}, B={b_shape:?}"
+        ));
+    }
+    Ok((*d_out, *r_b, *d_in))
 }
 
 pub(super) fn validate_merge_vocab_shapes(
@@ -274,10 +303,10 @@ pub(super) fn validate_merge_vocab_shapes(
     {
         let tok = crate::tokenizer::HfTokenizer::from_file(&p)
             .map_err(|e| format!("Invalid tokenizer.json: {e}"))?;
-        if tok.vocab_size() > lm_vocab {
+        let extent = tok.vocab_extent();
+        if extent > lm_vocab {
             return Err(format!(
-                "Tokenizer vocab_size ({}) exceeds lm_head vocab ({lm_vocab})",
-                tok.vocab_size()
+                "Tokenizer vocab_size ({extent}) exceeds lm_head vocab ({lm_vocab})"
             ));
         }
     }
@@ -288,7 +317,7 @@ pub(super) fn validate_merge_vocab_shapes(
 ///
 /// Computes W_merged = W_base + scale * B @ A for each adapted module,
 /// producing a standard safetensors model with no LoRA tensors.
-fn run_lora_adapter_merge(args: &MergeArgs, level: LogLevel) -> Result<(), String> {
+pub(super) fn run_lora_adapter_merge(args: &MergeArgs, level: LogLevel) -> Result<(), String> {
     let base_path = args.base.as_ref().ok_or("--base required for lora-adapter merge")?;
     let adapter_dir = args.adapter.as_ref().ok_or("--adapter required for lora-adapter merge")?;
 
@@ -366,6 +395,8 @@ fn run_lora_adapter_merge(args: &MergeArgs, level: LogLevel) -> Result<(), Strin
         if let Some(((a_data, a_shape, a_dtype), (b_data, b_shape, b_dtype))) =
             lora_pairs.get(name.as_str())
         {
+            let (d_out, r, d_in) = validate_lora_pair_shape(name, &shape, a_shape, b_shape)?;
+
             // W_merged = W_base + scale * B @ A
             // F-LORA-MERGE-ADAPTER-DTYPE-001: decode each factor with its OWN dtype
             // (PEFT/Unsloth adapters are typically BF16/FP16), not a hardcoded f32.
@@ -373,12 +404,8 @@ fn run_lora_adapter_merge(args: &MergeArgs, level: LogLevel) -> Result<(), Strin
             let a_f32 = bytes_to_f32(a_data, *a_dtype);
             let b_f32 = bytes_to_f32(b_data, *b_dtype);
 
-            let d_out = b_shape[0];
-            let r = b_shape[1];
-            let d_in = a_shape[1];
-
             let mut merged: Vec<f32> = base_f32;
-            add_scaled_lora_delta(&mut merged, &b_f32, &a_f32, (d_out, r, d_in), scale);
+            add_scaled_lora_delta(&mut merged, &b_f32, &a_f32, (d_out, r, d_in), scale)?;
 
             let bytes: Vec<u8> = bytemuck::cast_slice(&merged).to_vec();
             output_tensors.push((name.clone(), bytes, shape, Dtype::F32));

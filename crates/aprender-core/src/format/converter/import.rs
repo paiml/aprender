@@ -292,6 +292,12 @@ pub(crate) fn apr_import_gguf_raw(
     // GH-279: Architecture completeness gate — refuse to write incomplete models
     enforce_arch_completeness_gate(&effective_arch, &mapped_tensors, &raw_result.model_config)?;
 
+    if effective_arch.is_llm() || effective_arch == Architecture::Auto {
+        let v = raw_result.model_config.vocab_size.unwrap_or(0);
+        let h = raw_result.model_config.hidden_size.unwrap_or(0);
+        validate_import_vocab_lm_head(&mapped_tensors, v, h, Some(&effective_tokenizer))?;
+    }
+
     let mut validation_result = ValidationReport::new();
     validation_result.total_score = 85;
 
@@ -474,20 +480,42 @@ fn enforce_arch_completeness_gate_inferred(
         })
 }
 
+pub(super) trait HasShape {
+    fn shape(&self) -> &[usize];
+}
+
+impl HasShape for (Vec<f32>, Vec<usize>) {
+    fn shape(&self) -> &[usize] {
+        &self.1
+    }
+}
+
+impl HasShape for GgufRawTensor {
+    fn shape(&self) -> &[usize] {
+        &self.shape
+    }
+}
+
+impl HasShape for Vec<usize> {
+    fn shape(&self) -> &[usize] {
+        self
+    }
+}
+
 pub(super) fn valid_vocab_2d(s: &[usize], v: usize, h: usize) -> bool {
     let [r, c] = *s else { return false };
     let ok = |a, b| (v == 0 || a == v) && (h == 0 || b == h);
     r > 0 && c > 0 && (ok(r, c) || ok(c, r))
 }
 
-pub(super) fn validate_import_vocab_lm_head(
-    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+pub(super) fn validate_import_vocab_lm_head<T: HasShape>(
+    tensors: &BTreeMap<String, T>,
     v: usize,
     h: usize,
     tokenizer: Option<&GgufTokenizer>,
 ) -> Result<()> {
     let err = |message| Err(AprenderError::FormatError { message });
-    let get = |a, b| tensors.get(a).or_else(|| tensors.get(b)).map(|(_, s)| s);
+    let get = |a, b| tensors.get(a).or_else(|| tensors.get(b)).map(T::shape);
     let embed = get("model.embed_tokens.weight", "token_embd.weight");
     let head = get("lm_head.weight", "output.weight");
     for (lbl, shp) in [("embed_tokens", embed), ("lm_head", head)] {
@@ -767,10 +795,13 @@ fn streaming_sharded_import(
         tokenizer.as_ref(),
         output_path,
     );
-    let mv = model_config
-        .as_ref()
-        .map_or(0, |c| c.vocab_size.unwrap_or(0));
-    validate_import_vocab_lm_head(&BTreeMap::new(), mv, 0, tokenizer.as_ref())?;
+    if metadata_arch.is_llm() || metadata_arch == Architecture::Auto {
+        let shapes = collect_sharded_vocab_shapes(base_dir, &index, &metadata_arch)?;
+        let (mv, mh) = model_config
+            .as_ref()
+            .map_or((0, 0), |c| (c.vocab_size.unwrap_or(0), c.hidden_size.unwrap_or(0)));
+        validate_import_vocab_lm_head(&shapes, mv, mh, tokenizer.as_ref())?;
+    }
 
     eprintln!(
         "[realizar#136] Streaming import: {} shards, {} tensors → {}",
@@ -792,21 +823,7 @@ fn streaming_sharded_import(
     let mut tying = WeightTying::default();
 
     for shard_file in index.shard_files() {
-        let shard_path = base_dir.join(shard_file);
-        if !shard_path.exists() {
-            return Err(AprenderError::FormatError {
-                message: format!(
-                    "Shard file {} not found at {}",
-                    shard_file,
-                    shard_path.display()
-                ),
-            });
-        }
-
-        let mapped =
-            MappedSafeTensors::open(&shard_path).map_err(|e| AprenderError::FormatError {
-                message: format!("Failed to mmap shard {shard_file}: {e}"),
-            })?;
+        let mapped = open_safetensors_shard(base_dir, shard_file)?;
 
         let shard = StreamingShard {
             mapped: &mapped,
@@ -867,6 +884,44 @@ fn streaming_sharded_import(
 
     // Return a basic validation report
     Ok(ValidationReport::new())
+}
+
+fn open_safetensors_shard(base_dir: &Path, shard_file: &str) -> Result<MappedSafeTensors> {
+    let shard_path = base_dir.join(shard_file);
+    if !shard_path.exists() {
+        return Err(AprenderError::FormatError {
+            message: format!(
+                "Shard file {shard_file} not found at {}",
+                shard_path.display()
+            ),
+        });
+    }
+    MappedSafeTensors::open(&shard_path).map_err(|e| AprenderError::FormatError {
+        message: format!("Failed to mmap shard {shard_file}: {e}"),
+    })
+}
+
+fn collect_sharded_vocab_shapes(
+    base_dir: &Path,
+    index: &ShardIndex,
+    arch: &Architecture,
+) -> Result<BTreeMap<String, Vec<usize>>> {
+    let mut shapes = BTreeMap::new();
+    for shard_file in index.shard_files() {
+        let mapped = open_safetensors_shard(base_dir, shard_file)?;
+        for name in mapped.tensor_names() {
+            let mapped_name = arch.map_name(name);
+            if matches!(
+                mapped_name.as_str(),
+                "model.embed_tokens.weight" | "token_embd.weight" | "lm_head.weight" | "output.weight"
+            ) {
+                if let Some(meta) = mapped.get_metadata(name) {
+                    shapes.insert(mapped_name, meta.shape.clone());
+                }
+            }
+        }
+    }
+    Ok(shapes)
 }
 
 /// realizar#136: APR metadata for the streaming path, from config.json and the tokenizer.

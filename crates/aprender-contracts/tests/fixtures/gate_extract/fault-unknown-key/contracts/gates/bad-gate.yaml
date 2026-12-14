@@ -1,0 +1,13 @@
+id: bad-gate
+gate:
+  id: bad-gate-script
+  script_hash: sha256:1111
+  regenerated_hash: sha256:1111
+steps:
+  - id: run-bad
+    run: "true"
+predicate: exit_code == 0
+unmeasured: []
+falsifier: none
+proofs: []
+unexpected_key: must_be_rejected

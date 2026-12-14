@@ -5,6 +5,11 @@
 use super::*;
 use provable_contracts_macros::{ensures, requires};
 
+fn check_instruct_lora_targets(c: &TransformerConfig, ic: &InstructConfig) -> crate::Result<()> {
+    LoraModule::check_supported(&ic.lora_target_modules)?;
+    let n: Vec<String> = ic.lora_target_modules.iter().map(|m| m.name().into()).collect();
+    crate::lora::LoRAConfig::validate_for(&n, c).map(|_| ())
+}
 impl InstructPipeline {
     /// Create a new pipeline with random weights.
     ///
@@ -15,7 +20,7 @@ impl InstructPipeline {
         model_config: &TransformerConfig,
         instruct_config: InstructConfig,
     ) -> crate::Result<Self> {
-        LoraModule::check_supported(&instruct_config.lora_target_modules)?;
+        check_instruct_lora_targets(model_config, &instruct_config)?;
         let model = Transformer::new(model_config);
         let mut lora_layers = Self::build_lora_layers(&model, model_config, &instruct_config);
 
@@ -81,17 +86,18 @@ impl InstructPipeline {
         Ok(pipeline)
     }
 
-    /// Reject tokenizers whose vocab_size exceeds the model's vocab_size.
+    /// Reject tokenizers whose vocab extent (`max_id + 1`) exceeds the model's `vocab_size`.
     fn validate_tokenizer_vocab(tok: &HfTokenizer, model_vocab_size: usize) -> crate::Result<()> {
-        if model_vocab_size > 0 && tok.vocab_size() > model_vocab_size {
+        let extent = tok.vocab_extent();
+        if model_vocab_size > 0 && extent > model_vocab_size {
             return Err(crate::Error::ConfigError(format!(
-                "Tokenizer vocab_size ({}) exceeds model vocab_size ({model_vocab_size})",
-                tok.vocab_size(),
+                "Tokenizer vocab_size ({extent}) exceeds model vocab_size ({model_vocab_size})",
             )));
         }
         Ok(())
     }
 
+    /// Load a BPE tokenizer from `path` and enforce its vocab extent against `vocab`.
     fn load_bpe_tokenizer(path: &Path, vocab: usize) -> crate::Result<HfTokenizer> {
         let tok = HfTokenizer::from_file(path)
             .map_err(|e| crate::Error::ConfigError(format!("Failed to load tokenizer: {e}")))?;
@@ -110,7 +116,7 @@ impl InstructPipeline {
         model_config: &TransformerConfig,
         instruct_config: InstructConfig,
     ) -> crate::Result<Self> {
-        LoraModule::check_supported(&instruct_config.lora_target_modules)?;
+        check_instruct_lora_targets(model_config, &instruct_config)?;
         // CONTRACT: Training requires a BPE tokenizer — byte-fallback is not acceptable.
         let tok_path = model_dir.join("tokenizer.json");
         let early_tok = tok_path
@@ -192,7 +198,7 @@ impl InstructPipeline {
         model_config: &TransformerConfig,
         instruct_config: InstructConfig,
     ) -> crate::Result<Self> {
-        LoraModule::check_supported(&instruct_config.lora_target_modules)?;
+        check_instruct_lora_targets(model_config, &instruct_config)?;
         let model = Transformer::from_apr(apr_path, model_config)?;
         let mut lora_layers = Self::build_lora_layers(&model, model_config, &instruct_config);
 

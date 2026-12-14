@@ -417,6 +417,7 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             contract_dir,
             dry_run,
         } => commands::migrate::run(&contract_dir, dry_run),
+        Commands::Grade(args) => commands::grade::run(&args),
     }
 }
 

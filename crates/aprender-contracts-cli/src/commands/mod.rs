@@ -17,6 +17,7 @@ pub mod extract_rdf;
 pub mod flux;
 pub mod fuzz;
 pub mod generate;
+pub mod grade;
 pub mod graph;
 pub mod infer;
 pub mod invariants;

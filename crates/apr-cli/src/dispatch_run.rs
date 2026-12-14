@@ -169,6 +169,7 @@ pub(crate) fn build_serve_config(
 #[allow(clippy::too_many_arguments)]
 fn dispatch_serve(
     file: &Path,
+    model_name: Option<String>,
     port: u16,
     host: &str,
     no_cors: bool,
@@ -192,7 +193,7 @@ fn dispatch_serve(
         eprintln!("OTLP tracing enabled → {endpoint}");
         eprintln!("  Spans exported as W3C Trace Context (PMAT-485)");
     }
-    let config = build_serve_config(
+    let mut config = build_serve_config(
         port,
         host,
         no_cors,
@@ -212,6 +213,7 @@ fn dispatch_serve(
         ollama_compat,
         api_key,
     )?;
+    config.model_name = model_name;
     serve::run(file, &config)
 }
 
@@ -273,10 +275,16 @@ fn dispatch_serve_command(command: &ServeCommands, cli: &Cli) -> Result<(), CliE
             } else {
                 crate::commands::pull::store_path_for_name(&file.to_string_lossy())
             };
+            let explicit_store_name = stored
+                .as_ref()
+                .map(|_| file.to_string_lossy().into_owned());
             let file: &std::path::Path = stored.as_deref().unwrap_or(file.as_path());
             crate::error::resolve_model_path(file).and_then(|r| {
+            let model_name = explicit_store_name
+                .or_else(|| crate::commands::pull::store_name_for_path(&r));
             dispatch_serve(
                 &r,
+                model_name,
                 *port,
                 host,
                 *no_cors,

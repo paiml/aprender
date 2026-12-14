@@ -551,6 +551,9 @@ pub async fn openai_completions_handler(
     Extension(cancel): Extension<CancelToken>,
     Json(request): Json<CompletionRequest>,
 ) -> Result<axum::response::Response, RErr> {
+    if let Some(msg) = state.unknown_model_error(&request.model) {
+        return Err(rerr(&state, StatusCode::NOT_FOUND, msg));
+    }
     use axum::response::IntoResponse;
 
     if let Err(reason) = request.validated_logprobs() {

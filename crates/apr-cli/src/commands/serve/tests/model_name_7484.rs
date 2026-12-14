@@ -1,0 +1,113 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use super::*;
+use axum::body::{to_bytes, Body};
+use axum::http::{Method, Request, StatusCode};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+async fn hit(
+    app: axum::Router,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    let req_body = if let Some(b) = body {
+        builder = builder.header("content-type", "application/json");
+        Body::from(b.to_string())
+    } else {
+        Body::empty()
+    };
+    let resp = app
+        .oneshot(builder.body(req_body).expect("request"))
+        .await
+        .expect("response");
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.expect("body");
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn gguf_serve_router_reports_store_name_and_rejects_unknown_model() {
+    let store_name = "Qwen/Qwen2.5-Test-7484";
+    let f = tests_tags_health_sp13::fixture();
+    let total_layers = u32::try_from(f.owned_model().layers().len()).expect("layers");
+    let mut cfg = f.config.clone();
+    cfg.model_name = Some(store_name.to_string());
+    let offload = Some(super::super::offload_report(&cfg, 0, total_layers));
+    let state = build_cpu_gguf_state(
+        f.owned_model(),
+        f.vocab.clone(),
+        Some(f.mapped.clone()),
+        &cfg,
+        offload,
+    )
+    .expect("cpu state");
+    let app = build_gguf_router(state, &cfg, super::super::auth::AuthGate::disabled());
+
+    let (status, models) = hit(app.clone(), Method::GET, "/v1/models", None).await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    assert_eq!(models["data"][0]["id"], store_name, "{models}");
+
+    let unknown = "wrong/model-7484";
+    for (uri, payload) in [
+        (
+            "/v1/chat/completions",
+            json!({"model": unknown, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}),
+        ),
+        (
+            "/v1/completions",
+            json!({"model": unknown, "prompt": "hi", "max_tokens": 1}),
+        ),
+        (
+            "/v1/messages",
+            json!({"model": unknown, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}),
+        ),
+        (
+            "/v1/responses",
+            json!({"model": unknown, "input": "hi", "max_output_tokens": 1}),
+        ),
+    ] {
+        let (st, body) = hit(app.clone(), Method::POST, uri, Some(payload)).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{uri} unknown: {body}");
+        assert!(
+            body.to_string().contains(unknown),
+            "{uri} must name {unknown}: {body}"
+        );
+    }
+
+    for (uri, payload) in [
+        (
+            "/v1/chat/completions",
+            json!({"model": store_name, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}),
+        ),
+        (
+            "/v1/completions",
+            json!({"model": store_name, "prompt": "hi", "max_tokens": 1}),
+        ),
+        (
+            "/v1/messages",
+            json!({"model": store_name, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}),
+        ),
+        (
+            "/v1/responses",
+            json!({"model": store_name, "input": "hi", "max_output_tokens": 1}),
+        ),
+    ] {
+        let (st, body) = hit(app.clone(), Method::POST, uri, Some(payload)).await;
+        assert_eq!(st, StatusCode::OK, "{uri} known store model: {body}");
+    }
+}
+
+#[test]
+fn dispatch_run_threads_store_name_into_serve_config() {
+    let src = include_str!("../../../dispatch_run.rs");
+    assert!(
+        src.contains("store_name_for_path") && src.contains("model_name"),
+        "dispatch_run.rs must preserve store name into ServerConfig.model_name"
+    );
+}

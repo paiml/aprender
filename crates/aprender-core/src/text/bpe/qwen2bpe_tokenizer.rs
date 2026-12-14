@@ -289,6 +289,19 @@ impl BpeTokenizer {
         self.id_to_token.len().max(self.vocab.len())
     }
 
+    /// Minimum embedding/vocab dimension required to index every token ID (`max_id + 1`).
+    #[must_use]
+    pub fn vocab_extent(&self) -> usize {
+        let max_id_plus_one = self
+            .id_to_token
+            .keys()
+            .chain(self.vocab.values())
+            .copied()
+            .max()
+            .map_or(0, |m| m as usize + 1);
+        self.vocab_size().max(max_id_plus_one)
+    }
+
     /// Get token ID for a token
     #[must_use]
     pub fn token_to_id(&self, token: &str) -> Option<u32> {

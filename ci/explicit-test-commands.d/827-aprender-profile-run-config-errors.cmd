@@ -1,1 +1,1 @@
-cargo test -p aprender-profile --test run_config_errors_5713
+cargo test -p aprender-profile --test it -- run_config_errors_5713::

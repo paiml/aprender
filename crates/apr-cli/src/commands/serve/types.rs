@@ -84,6 +84,9 @@ pub struct ServerConfig {
     /// measure size/format from this file. Before it existed they reported
     /// constants — `size_bytes: 0`, `format: "gguf"` — for every model.
     pub model_path: Option<std::path::PathBuf>,
+    /// Store or configured model name (e.g. `org/repo` from `apr pull`), recorded
+    /// by `dispatch_serve_command` / `serve::run`.
+    pub model_name: Option<String>,
 }
 
 impl std::fmt::Debug for ServerConfig {
@@ -111,6 +114,7 @@ impl std::fmt::Debug for ServerConfig {
             .field("ollama_compat", &self.ollama_compat)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("model_path", &self.model_path)
+            .field("model_name", &self.model_name)
             .finish()
     }
 }
@@ -140,6 +144,7 @@ impl Default for ServerConfig {
             ollama_compat: false,
             api_key: None,
             model_path: None,
+            model_name: None,
         }
     }
 }
@@ -260,6 +265,26 @@ impl ServerConfig {
         self.gpu_layers
             .is_some_and(GpuLayerRequest::wants_accelerator)
             && !self.no_gpu
+    }
+
+    /// Resolved model name for API discovery and validation: explicit store
+    /// name first, else file stem from `model_path`.
+    #[cfg(feature = "inference")]
+    pub(crate) fn resolved_model_name(&self) -> Option<String> {
+        if let Some(name) = self
+            .model_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(name.to_string());
+        }
+        self.model_path
+            .as_deref()
+            .and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
     }
     /// Translate the operator-facing hardening flags into realizar's
     /// [`RouterConfig`](realizar::api::RouterConfig).

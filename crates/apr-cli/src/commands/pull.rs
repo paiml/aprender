@@ -272,6 +272,21 @@ pub(crate) fn get_pacha_cache_dir() -> Result<std::path::PathBuf> {
         .join("models"))
 }
 
+/// Reverse-lookup the registered pacha store name (`org/repo`) for a cached
+/// model file path, if it came from the store.
+pub(crate) fn store_name_for_path(path: &Path) -> Option<String> {
+    let fetcher = ModelFetcher::new().ok()?;
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    fetcher
+        .list()
+        .into_iter()
+        .find(|m| {
+            m.path == path || std::fs::canonicalize(&m.path).ok().as_ref() == Some(&canonical)
+        })
+        .map(|m| m.name)
+        .filter(|n| !n.trim().is_empty())
+}
+
 /// Handle a model that is already cached in pacha.
 fn handle_cached_model(fetcher: &mut ModelFetcher, model_ref: &str) -> Result<()> {
     println!("{} Model already cached", "✓".green());

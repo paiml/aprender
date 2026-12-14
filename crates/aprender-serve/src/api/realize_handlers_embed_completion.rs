@@ -423,9 +423,10 @@ pub async fn realize_model_handler(
         let models = registry.list();
         models.first().cloned()
     } else {
+        let configured = state.configured_model_name();
         Some(ModelInfo {
-            id: "default".to_string(),
-            name: "Default Model".to_string(),
+            id: configured.clone().unwrap_or_else(|| "default".to_string()),
+            name: configured.unwrap_or_else(|| "Default Model".to_string()),
             description: "Single model deployment".to_string(),
             // aprender#2376(6): `format` was the literal "gguf" while GET /models
             // hardcoded "unknown", so the two endpoints contradicted each other
@@ -1049,7 +1050,9 @@ async fn try_cached_completions(
     // `finish_reason` right when a stop matched at the token budget.
     Ok(Some(completion_resp(
         "cmpl-cached",
-        "cached-q4k".to_string(),
+        state
+            .configured_model_name()
+            .unwrap_or_else(|| "cached-q4k".to_string()),
         text,
         prompt_tokens,
         completion_tokens,
