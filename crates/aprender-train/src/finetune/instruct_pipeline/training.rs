@@ -143,7 +143,7 @@ impl InstructPipeline {
 
         let response_len = response_ids.len();
 
-        if response_len == 0 || full_ids.len() < 2 {
+        if response_len == 0 || full_ids.len() < 2 || self.config.max_seq_len == 0 {
             self.profiler.finish_step();
             return InstructStepResult { loss: 0.0, num_response_tokens: 0, perplexity: 1.0 };
         }
