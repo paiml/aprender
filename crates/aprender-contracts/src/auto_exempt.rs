@@ -109,8 +109,8 @@ fn is_exact_exempt(name: &str) -> bool {
         "leaf",
         "left",
         "len",
-        "lenient",
         "length",
+        "lenient",
         "level",
         "listen",
         "lock",
@@ -319,3 +319,7 @@ fn matches_suffix(name: &str) -> bool {
     ];
     SUFFIXES.iter().any(|s| name.ends_with(s))
 }
+
+#[cfg(test)]
+#[path = "auto_exempt_tests.rs"]
+mod tests;

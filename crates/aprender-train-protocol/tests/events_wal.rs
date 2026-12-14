@@ -288,3 +288,323 @@ fn eof_single_byte_newline_truncation_drops_unterminated_tail_and_heals_cleanly(
 
     let _ = fs::remove_dir_all(wal.parent().expect("parent"));
 }
+
+fn signed_line(ev: &SequencedTrainEvent) -> String {
+    let payload = serde_json::to_string(ev).expect("serialize event");
+    let crc = crc32_ieee(payload.as_bytes());
+    format!("{{\"crc32\":\"{crc:08x}\",\"event\":{payload}}}\n")
+}
+
+#[test]
+fn wal_rejects_truncated_records_and_corrupt_crc32_lines() {
+    assert_eq!(crc32_ieee(b""), 0);
+
+    // Missing file returns empty default recovery; directory path returns WalError::Io.
+    let missing = temp_wal_path("missing-file");
+    let empty_rec = recover_events_wal(&missing).expect("missing file is empty");
+    assert!(empty_rec.events.is_empty());
+    assert_eq!(empty_rec.valid_bytes, 0);
+    assert_eq!(empty_rec.dropped_tail_bytes, 0);
+    let dir_err = recover_events_wal(missing.parent().expect("parent"))
+        .expect_err("directory path must return Io error");
+    assert!(matches!(dir_err, WalError::Io(_)));
+    assert!(dir_err.to_string().contains("wal i/o:"));
+    assert!(WalError::CorruptLine(3, "bad".into())
+        .to_string()
+        .contains("wal line 3: bad"));
+    assert!(WalError::NonMonotonicSeq(5, 4)
+        .to_string()
+        .contains("non-monotonic seq 4 <= 5"));
+    let _ = fs::remove_dir_all(missing.parent().expect("parent"));
+
+    let wal = temp_wal_path("corrupt-cases");
+    let line0 = signed_line(&step_event(0, 0, 1.5));
+    let line1_ev = step_event(1, 1, 1.25);
+    let line1_payload = serde_json::to_string(&line1_ev).expect("serialize line1");
+    let line1_crc = crc32_ieee(line1_payload.as_bytes());
+    let empty_obj_crc = crc32_ieee(b"{}");
+    // Every envelope/shape case carries the CRC of the payload its own check slices out,
+    // so the CRC check cannot be what rejects it: each case fails only through its own check.
+    let crc_of = |payload: &str| format!("{:08x}", crc32_ieee(payload.as_bytes()));
+    let trailing_crc = crc_of(&format!("{line1_payload}}}"));
+    let serde_msg = serde_json::from_slice::<SequencedTrainEvent>(b"{}")
+        .unwrap_err()
+        .to_string();
+    let utf8_msg = std::str::from_utf8(&[0xff, 0xfe]).unwrap_err().to_string();
+
+    // (raw line bytes, exact expected CorruptLine message)
+    let corrupt_lines: Vec<(Vec<u8>, String)> = vec![
+        (b"{\n".to_vec(), "missing crc32".to_string()),
+        (b"{\"crc32\":\"\n".to_vec(), "invalid envelope".to_string()),
+        // No event field, so there is no payload to checksum; the envelope check rejects first.
+        (
+            b"{\"crc32\":\"12345678\"\n".to_vec(),
+            "invalid envelope".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"{}\",\"event\":}}\n", crc_of("")).into_bytes(),
+            "invalid envelope".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"{}\",\"event\":1}}\n", crc_of("1")).into_bytes(),
+            "invalid envelope".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"{}\",\"event\":{{}}\n", crc_of("{")).into_bytes(),
+            "invalid envelope".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"{}\",\"other\":{{}}}}\n", crc_of("{}")).into_bytes(),
+            "invalid envelope".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"{trailing_crc}\",\"event\":{line1_payload}}} \n").into_bytes(),
+            "invalid envelope".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"{empty_obj_crc:08x}\",\"event\":{{}}}}\n").into_bytes(),
+            serde_msg,
+        ),
+        (vec![0xff, 0xfe, b'\n'], utf8_msg),
+        (
+            format!(
+                "{{\"crc32\":\"{:08x}\",\"event\":{line1_payload}}}\n",
+                line1_crc ^ 0x1
+            )
+            .into_bytes(),
+            "crc32 mismatch".to_string(),
+        ),
+        (
+            format!(
+                "{{\"crc32\":\"{:08x}\",\"event\":{line1_payload}}}\n",
+                line1_crc ^ 0x1000_0000
+            )
+            .into_bytes(),
+            "crc32 mismatch".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"00000000\",\"event\":{line1_payload}}}\n").into_bytes(),
+            "crc32 mismatch".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"ffffffff\",\"event\":{line1_payload}}}\n").into_bytes(),
+            "crc32 mismatch".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"zzzzzzzz\",\"event\":{line1_payload}}}\n").into_bytes(),
+            "bad crc32".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"-0000001\",\"event\":{line1_payload}}}\n").into_bytes(),
+            "bad crc32".to_string(),
+        ),
+        (
+            format!("{{\"crc32\":\"        \",\"event\":{line1_payload}}}\n").into_bytes(),
+            "bad crc32".to_string(),
+        ),
+        (
+            format!(
+                "{{\"crc32\":\"{line1_crc:08x}\",\"event\":{}}}\n",
+                serde_json::to_string(&step_event(2, 1, 1.25)).expect("serialize mutated seq")
+            )
+            .into_bytes(),
+            "crc32 mismatch".to_string(),
+        ),
+    ];
+
+    for (idx, (bad, want)) in corrupt_lines.iter().enumerate() {
+        let mut bytes = line0.as_bytes().to_vec();
+        bytes.extend_from_slice(bad);
+        fs::write(&wal, &bytes).expect("write corrupt case");
+        let err = recover_events_wal(&wal).unwrap_err_or_panic(idx);
+        assert!(
+            matches!(&err, WalError::CorruptLine(2, m) if m == want),
+            "case {idx} expected CorruptLine(2, {want:?}), got {err:?}"
+        );
+        assert!(matches!(
+            EventWalWriter::open(&wal),
+            Err(WalError::CorruptLine(2, ref m)) if m == want
+        ));
+    }
+
+    // Uppercase CRC32 hex is accepted when checksum matches.
+    let upper = format!("{line0}{{\"crc32\":\"{line1_crc:08X}\",\"event\":{line1_payload}}}\n");
+    fs::write(&wal, upper).expect("write uppercase crc");
+    let rec = recover_events_wal(&wal).expect("uppercase hex recovers");
+    assert_eq!(rec.events.len(), 2);
+    assert_eq!(rec.events[1].seq_id, 1);
+
+    // Non-monotonic seq_id on disk (equal and decreasing) must fail closed during recovery.
+    for dup_seq in [5_u64, 4_u64] {
+        let content = format!(
+            "{}{}",
+            signed_line(&step_event(5, 1, 1.0)),
+            signed_line(&step_event(dup_seq, 2, 0.9))
+        );
+        fs::write(&wal, content).expect("write non-monotonic wal");
+        let err = recover_events_wal(&wal).expect_err("non-monotonic seq on disk must fail");
+        assert!(matches!(err, WalError::NonMonotonicSeq(5, g) if g == dup_seq));
+        assert!(matches!(
+            EventWalWriter::open(&wal),
+            Err(WalError::NonMonotonicSeq(5, g)) if g == dup_seq
+        ));
+    }
+
+    let _ = fs::remove_dir_all(wal.parent().expect("parent"));
+}
+
+trait ExpectErrExt<T, E> {
+    fn unwrap_err_or_panic(self, idx: usize) -> E;
+}
+
+impl<T: std::fmt::Debug, E> ExpectErrExt<T, E> for Result<T, E> {
+    fn unwrap_err_or_panic(self, idx: usize) -> E {
+        match self {
+            Ok(v) => panic!("case {idx} unexpectedly succeeded: {v:?}"),
+            Err(e) => e,
+        }
+    }
+}
+
+#[test]
+fn wal_handles_blank_and_whitespace_only_lines() {
+    let wal = temp_wal_path("blank-whitespace");
+
+    // Empty file and blank-only files recover 0 events with 0 dropped tail bytes.
+    fs::write(&wal, b"").expect("write empty");
+    assert_eq!(recover_events_wal(&wal).expect("empty"), Default::default());
+    fs::write(&wal, b"\n\r\n\n").expect("write blank lines");
+    let blank_only = recover_events_wal(&wal).expect("blank-only");
+    assert!(blank_only.events.is_empty());
+    assert_eq!(blank_only.valid_bytes, 4);
+    assert_eq!(blank_only.dropped_tail_bytes, 0);
+
+    // Leading, intermediate, and trailing blank lines (\n and \r\n) and CRLF records recover.
+    let l0 = signed_line(&step_event(0, 0, 2.0));
+    let l1_crlf = format!(
+        "{}\r\n",
+        signed_line(&step_event(1, 1, 1.5)).trim_end_matches('\n')
+    );
+    let with_blanks = format!("\n{l0}\r\n\n{l1_crlf}\n");
+    fs::write(&wal, &with_blanks).expect("write blanks around records");
+    let rec = recover_events_wal(&wal).expect("recover with blanks");
+    assert_eq!(rec.events.len(), 2);
+    assert_eq!(rec.events[0].seq_id, 0);
+    assert_eq!(rec.events[1].seq_id, 1);
+    assert_eq!(rec.valid_bytes, with_blanks.len() as u64);
+    assert_eq!(rec.dropped_tail_bytes, 0);
+
+    // Blank lines still increment 1-based line_no for subsequent corrupt lines.
+    let err = recover_events_wal(&{
+        let p = wal.with_file_name("blank-lineno.jsonl");
+        fs::write(&p, format!("\n\r\n{l0}\nbad\n")).expect("write");
+        p
+    })
+    .expect_err("line 5 must fail");
+    assert!(matches!(err, WalError::CorruptLine(5, _)));
+
+    // Newline-terminated whitespace-only lines fail closed as CorruptLine.
+    for ws in ["   \n", "\t\n", " \r\n"] {
+        fs::write(&wal, format!("{l0}{ws}")).expect("write ws line");
+        let err = recover_events_wal(&wal).expect_err("whitespace-only line must fail closed");
+        assert!(matches!(err, WalError::CorruptLine(2, _)));
+        assert!(matches!(
+            EventWalWriter::open(&wal),
+            Err(WalError::CorruptLine(2, _))
+        ));
+    }
+
+    // Unterminated whitespace-only EOF tail is dropped and healed cleanly on reopen.
+    fs::write(&wal, format!("{l0}   \t")).expect("write unterminated ws tail");
+    let tail_rec = recover_events_wal(&wal).expect("recover unterminated ws tail");
+    assert_eq!(tail_rec.events.len(), 1);
+    assert_eq!(tail_rec.valid_bytes, l0.len() as u64);
+    assert_eq!(tail_rec.dropped_tail_bytes, 4);
+    {
+        let mut w = EventWalWriter::open(&wal).expect("reopen after ws tail");
+        w.append(&step_event(1, 1, 1.2)).expect("append seq 1");
+        w.sync().expect("sync");
+    }
+    let healed = recover_events_wal(&wal).expect("recover healed ws tail");
+    assert_eq!(healed.events.len(), 2);
+    assert_eq!(healed.dropped_tail_bytes, 0);
+
+    let _ = fs::remove_dir_all(wal.parent().expect("parent"));
+}
+
+#[test]
+fn wal_unterminated_trailing_line_truncates_and_supports_subsequent_appends() {
+    // Case 1: unterminated tail on line 1 (valid_bytes == 0, last_seq_id == None).
+    let wal1 = temp_wal_path("unterminated-line1");
+    let first_tail = b"{\"crc32\":\"deadbeef\",\"event\":{\"seq_id\":0";
+    fs::write(&wal1, first_tail).expect("write line-1 tail");
+    let rec1 = recover_events_wal(&wal1).expect("recover line-1 tail");
+    assert!(rec1.events.is_empty());
+    assert_eq!(rec1.valid_bytes, 0);
+    assert_eq!(rec1.dropped_tail_bytes, first_tail.len() as u64);
+    {
+        let mut w = EventWalWriter::open(&wal1).expect("open heals line-1 tail");
+        assert_eq!(w.last_seq_id(), None);
+        w.append(&step_event(0, 0, 2.5)).expect("append 0");
+        w.append(&step_event(1, 1, 2.0)).expect("append 1");
+        w.sync().expect("sync");
+    }
+    let healed1 = recover_events_wal(&wal1).expect("recover after line-1 heal");
+    assert_eq!(healed1.events.len(), 2);
+    assert_eq!(healed1.dropped_tail_bytes, 0);
+    assert_eq!(healed1.events[0].seq_id, 0);
+    assert_eq!(healed1.events[1].seq_id, 1);
+    let _ = fs::remove_dir_all(wal1.parent().expect("parent"));
+
+    // Case 2: dropped tail is longer than the subsequent appended record (verifies set_len).
+    let wal2 = temp_wal_path("unterminated-long-tail");
+    let valid0 = signed_line(&step_event(0, 0, 3.0));
+    let mut long_tail = String::from("{\"crc32\":\"00000000\",\"event\":");
+    long_tail.push_str(&"x".repeat(512));
+    fs::write(&wal2, format!("{valid0}{long_tail}")).expect("write long tail");
+    let rec2 = recover_events_wal(&wal2).expect("recover long tail");
+    assert_eq!(rec2.events.len(), 1);
+    assert_eq!(rec2.valid_bytes, valid0.len() as u64);
+    assert_eq!(rec2.dropped_tail_bytes, long_tail.len() as u64);
+
+    let written_len = {
+        let mut w = EventWalWriter::open(&wal2).expect("open heals long tail");
+        assert_eq!(w.last_seq_id(), Some(0));
+        let n = w.append(&step_event(1, 1, 2.25)).expect("append shorter 1");
+        w.sync().expect("sync");
+        n
+    };
+    let meta_len = fs::metadata(&wal2).expect("metadata").len();
+    assert_eq!(meta_len, rec2.valid_bytes + written_len as u64);
+    let healed2 = recover_events_wal(&wal2).expect("recover after long tail");
+    assert_eq!(healed2.events.len(), 2);
+    assert_eq!(healed2.dropped_tail_bytes, 0);
+
+    // Case 3: blank lines + unterminated tail, multiple appends, then second reopen.
+    let mut f = OpenOptions::new()
+        .append(true)
+        .open(&wal2)
+        .expect("open append");
+    f.write_all(b"\n\r\n{\"crc32\":\"abcd")
+        .expect("append blanks + tail");
+    drop(f);
+    {
+        let mut w = EventWalWriter::open(&wal2).expect("reopen after blanks + tail");
+        assert_eq!(w.last_seq_id(), Some(1));
+        w.append(&step_event(2, 2, 1.8)).expect("append 2");
+        w.append(&step_event(3, 3, 1.4)).expect("append 3");
+        w.sync().expect("sync");
+    }
+    {
+        let mut w = EventWalWriter::open(&wal2).expect("second reopen");
+        assert_eq!(w.last_seq_id(), Some(3));
+        w.append(&step_event(4, 4, 1.1)).expect("append 4");
+        w.sync().expect("sync");
+    }
+    let final_rec = recover_events_wal(&wal2).expect("final recover");
+    assert_eq!(final_rec.dropped_tail_bytes, 0);
+    let seqs: Vec<u64> = final_rec.events.iter().map(|e| e.seq_id).collect();
+    assert_eq!(seqs, vec![0, 1, 2, 3, 4]);
+
+    let _ = fs::remove_dir_all(wal2.parent().expect("parent"));
+}

@@ -1,0 +1,14 @@
+# SHACL-style shape for one CI step, as `pv extract` emits it (ci_step_extract.rs, #8380).
+# Class and predicates are the ones the extractor writes: ci:Step, ci:workflow, ci:job, ci:stepId, ci:stepClass.
+shapes:
+  - id: ci-step
+    targetClass: https://ont.paiml.dev/v1alpha1/ci/Step
+    properties:
+      - path: https://ont.paiml.dev/v1alpha1/ci/workflow
+        minCount: 1
+      - path: https://ont.paiml.dev/v1alpha1/ci/job
+        minCount: 1
+      - path: https://ont.paiml.dev/v1alpha1/ci/stepId
+        minCount: 1
+      - path: https://ont.paiml.dev/v1alpha1/ci/stepClass
+        minCount: 1

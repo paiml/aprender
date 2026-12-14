@@ -9,6 +9,7 @@ pub(crate) mod auto_exempt;
 pub mod binding;
 pub mod book_gen;
 pub mod build_helper;
+pub mod bundle_hygiene;
 pub mod codegen;
 pub mod coq_gen;
 pub mod coverage;

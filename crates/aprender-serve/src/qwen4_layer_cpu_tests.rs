@@ -500,3 +500,29 @@ fn qwen4_layer_refuses_by_name_and_leaves_the_state_alone() {
     assert!(refuse(true, true, &|c, _| c.rope_dim = 3).contains("rope_dim"));
     assert!(refuse(false, false, &|_, w| w.moe.experts[2] = &[]).contains("ffn_exps"));
 }
+
+/// Router rows of `inf` give a non-finite logit for any finite input, so the MoE
+/// refuses after the mixer has already advanced the state. The state must come back.
+#[test]
+fn qwen4_layer_router_refusal_rolls_the_state_back() {
+    let fx = tiny();
+    let x = &fx.inputs()[0];
+    let inf = vec![f32::INFINITY; fx.cfg.num_experts * fx.cfg.attn.indexer.hidden];
+    for qsa in [false, true] {
+        let ok = fx.weights(qsa);
+        let mut st = LayerState::cold(&fx.cfg, &ok.mixer);
+        layer_step(&fx.cfg, &ok, &mut st, x).expect("warm step");
+        let before = format!("{st:?}");
+        let mut bad = fx.weights(qsa);
+        bad.moe.router = inf.as_slice();
+        let err = layer_step(&fx.cfg, &bad, &mut st, x).expect_err("router refused");
+        assert!(err.contains("moe router"), "qsa={qsa} {err}");
+        assert_eq!(before, format!("{st:?}"), "qsa={qsa}");
+        // The rolled-back state still steps exactly as it did before the refusal.
+        let again = layer_step(&fx.cfg, &ok, &mut st, x).expect("step after refusal");
+        let mut clean = LayerState::cold(&fx.cfg, &ok.mixer);
+        layer_step(&fx.cfg, &ok, &mut clean, x).expect("warm step");
+        let fresh = layer_step(&fx.cfg, &ok, &mut clean, x).expect("second step");
+        assert_eq!(again, fresh, "qsa={qsa}");
+    }
+}

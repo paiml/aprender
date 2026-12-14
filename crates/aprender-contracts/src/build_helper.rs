@@ -206,13 +206,20 @@ pub fn verify_source_functions(
     hard_fail: bool,
 ) -> Vec<String> {
     let path = Path::new(binding_yaml_path);
-    let Ok(yaml_content) = std::fs::read_to_string(path) else {
-        println!("cargo:warning=verify_source_functions: cannot read {binding_yaml_path}");
-        return vec![];
-    };
-    let Ok(registry) = serde_yaml::from_str::<BindingRegistry>(&yaml_content) else {
-        println!("cargo:warning=verify_source_functions: cannot parse {binding_yaml_path}");
-        return vec![];
+    let registry: BindingRegistry = match std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {binding_yaml_path}: {e}"))
+        .and_then(|c| {
+            serde_yaml::from_str(&c).map_err(|e| format!("cannot parse {binding_yaml_path}: {e}"))
+        }) {
+        Ok(registry) => registry,
+        Err(why) => {
+            // hard_fail must not turn a broken binding file into a green build (KZN-RESULT).
+            if hard_fail {
+                panic!("[contract] verify_source_functions: {why}");
+            }
+            println!("cargo:warning=verify_source_functions: {why}");
+            return vec![];
+        }
     };
 
     // Collect all function names from bindings
@@ -286,39 +293,54 @@ fn scan_source_fns(dir: &Path, found: &mut std::collections::HashSet<String>) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name != "target" && name != ".git" {
+            if !is_scan_skipped_dir(&path) {
                 scan_source_fns(&path, found);
             }
         } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
             if let Ok(content) = std::fs::read_to_string(&path) {
-                for line in content.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.starts_with("pub fn ")
-                        || trimmed.starts_with("pub async fn ")
-                        || trimmed.starts_with("pub(crate) fn ")
-                    {
-                        let fn_part = trimmed
-                            .trim_start_matches("pub async fn ")
-                            .trim_start_matches("pub(crate) fn ")
-                            .trim_start_matches("pub fn ");
-                        let fn_name = fn_part
-                            .split('(')
-                            .next()
-                            .unwrap_or("")
-                            .split('<')
-                            .next()
-                            .unwrap_or("")
-                            .trim()
-                            .to_lowercase();
-                        if !fn_name.is_empty() {
-                            found.insert(fn_name);
-                        }
-                    }
-                }
+                record_pub_fns(&content, found);
             }
         }
     }
+}
+
+/// `target` and `.git` are never scanned (behaviour-preserving split, KZN-RESULT).
+fn is_scan_skipped_dir(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    name == "target" || name == ".git"
+}
+
+/// Insert the lowercased name of every `pub fn` declared in `content`.
+fn record_pub_fns(content: &str, found: &mut std::collections::HashSet<String>) {
+    for line in content.lines() {
+        if let Some(fn_name) = pub_fn_name(line.trim()) {
+            found.insert(fn_name);
+        }
+    }
+}
+
+/// The lowercased name declared by a `pub fn` / `pub async fn` / `pub(crate) fn` line.
+fn pub_fn_name(trimmed: &str) -> Option<String> {
+    let is_decl = trimmed.starts_with("pub fn ")
+        || trimmed.starts_with("pub async fn ")
+        || trimmed.starts_with("pub(crate) fn ");
+    if !is_decl {
+        return None;
+    }
+    let fn_part = trimmed
+        .trim_start_matches("pub async fn ")
+        .trim_start_matches("pub(crate) fn ")
+        .trim_start_matches("pub fn ");
+    let fn_name = fn_part
+        .split('(')
+        .next()
+        .unwrap_or("")
+        .split('<')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    (!fn_name.is_empty()).then_some(fn_name)
 }
 
 // One definition, shared with this crate's own build.rs (#4369).
@@ -785,6 +807,22 @@ bindings:
         let (_dir, path) = write_temp_yaml("not: [valid: {{yaml");
         let missing = verify_source_functions(&path, "src/", false);
         assert!(missing.is_empty());
+    }
+
+    /// KZN-RESULT: with `hard_fail`, an unparseable binding YAML must fail the
+    /// build. Returning an empty list let a broken binding file pass silently.
+    #[test]
+    #[should_panic(expected = "verify_source_functions")]
+    fn verify_source_functions_hard_fail_panics_on_invalid_yaml() {
+        let (_dir, path) = write_temp_yaml("not: [valid: {{yaml");
+        verify_source_functions(&path, "src/", true);
+    }
+
+    /// KZN-RESULT: with `hard_fail`, an unreadable binding YAML must fail the build.
+    #[test]
+    #[should_panic(expected = "verify_source_functions")]
+    fn verify_source_functions_hard_fail_panics_on_missing_yaml() {
+        verify_source_functions("/nonexistent/binding.yaml", "src/", true);
     }
 
     #[test]
