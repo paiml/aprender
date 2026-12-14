@@ -1,3 +1,4 @@
+// Pulled in with include!(); scripts/include_fmt_ratchet.sh still requires rustfmt layout here (#8844).
 #[test]
 fn impl_status_display_round_trip() {
     let variants = [
