@@ -781,7 +781,7 @@ fn sqlite_incremental_matches_full_sqlite_doc_ids_with_and_without_root_id() {
 }
 
 // ============================================================================
-// ASSET TABLE TESTS (#8446)
+// ASSET TABLE & CITES TABLE TESTS (#8446)
 // ============================================================================
 
 #[test]
@@ -911,6 +911,83 @@ fn indexing_same_sha256_twice_produces_one_asset_row() {
 }
 
 #[test]
+fn cites_table_stores_and_queries_without_reindexing_cited_text() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let external_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let cited_body = "Cited internal note about attention sinks.";
+    let citing_body =
+        format!("Main paper referencing [notes](notes.md) and external sha256:{external_sha}.");
+    fs::write(docs.join("paper.md"), &citing_body).expect("write paper");
+    fs::write(docs.join("notes.md"), cited_body).expect("write notes");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("papers")))
+        .expect("index papers");
+
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let mut idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+
+    let paper_sha = aprender_rag_cli::sha256_hex(citing_body.as_bytes());
+    let notes_sha = aprender_rag_cli::sha256_hex(cited_body.as_bytes());
+
+    // External cited asset was NOT added to assets or chunks (no re-indexing of its text)
+    assert_eq!(idx.assets.len(), 2);
+    assert!(!idx.assets.iter().any(|a| a.sha256 == external_sha));
+    assert_eq!(
+        idx.chunks
+            .iter()
+            .filter(|c| c.asset_id == paper_sha && c.content.contains("attention sinks"))
+            .count(),
+        0,
+        "citing asset must not re-index cited asset text"
+    );
+
+    let cited = idx.cited_by(&paper_sha);
+    assert_eq!(cited.len(), 2);
+    assert!(cited.contains(&external_sha));
+    assert!(cited.contains(&notes_sha.as_str()));
+    assert!(idx
+        .cites
+        .iter()
+        .any(|c| c.citing_sha256 == paper_sha && c.cited_sha256 == external_sha));
+
+    // Duplicate cite insertion is idempotent
+    idx.add_cite(&paper_sha, external_sha)
+        .expect("idempotent add_cite");
+    assert_eq!(idx.cited_by(&paper_sha).len(), 2);
+}
+
+#[test]
+fn cross_directory_markdown_link_records_cite_edge() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    let sub = docs.join("sub");
+    fs::create_dir_all(&sub).expect("mkdir");
+    let notes_body = "Top-level notes on sparse retrieval.";
+    let paper_body = "Survey that links [notes](../notes.md) from a subdirectory.";
+    fs::write(docs.join("notes.md"), notes_body).expect("write notes");
+    fs::write(sub.join("paper.md"), paper_body).expect("write paper");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("xdir")))
+        .expect("index cross-directory links");
+
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+
+    let paper_sha = aprender_rag_cli::sha256_hex(paper_body.as_bytes());
+    let notes_sha = aprender_rag_cli::sha256_hex(notes_body.as_bytes());
+    assert!(
+        idx.cited_by(&paper_sha).contains(&notes_sha.as_str()),
+        "../notes.md from sub/paper.md must resolve to the notes asset"
+    );
+}
+
+#[test]
 fn query_json_carries_asset_id_for_indexed_chunks() {
     let tmp = TempDir::new().expect("tempdir");
     let docs = tmp.path().join("corpus");
@@ -939,5 +1016,39 @@ fn query_json_carries_asset_id_for_indexed_chunks() {
         results[0]["asset_id"].as_str(),
         Some(sha.as_str()),
         "query JSON must carry the chunk's asset_id"
+    );
+}
+
+#[test]
+fn markdown_link_escaping_base_records_no_cite_edge_despite_same_named_file() {
+    // Relative base so the escaped target collapses to `outside.md`, the same key
+    // as the indexed `corpus/outside.md`. Only the `starts_with` guard keeps it out.
+    let tmp = TempDir::new().expect("tempdir");
+    let sub = tmp.path().join("corpus").join("sub");
+    fs::create_dir_all(&sub).expect("mkdir");
+    let outside = tmp.path().join("outside.md");
+    fs::write(&outside, "Stray file outside the indexed base.").expect("write outside");
+    let indexed = tmp.path().join("corpus").join("outside.md");
+    fs::write(&indexed, "Same-named file inside the base.").expect("write indexed");
+    let paper_body = "Escapes the base via [outside](../../outside.md).";
+    fs::write(sub.join("paper.md"), paper_body).expect("write paper");
+
+    let out = tmp.path().join("idx");
+    cli()
+        .current_dir(tmp.path())
+        .args(["index", "--path", "corpus", "--recursive"])
+        .args(["--root-id", "xdir", "--output"])
+        .arg(&out)
+        .assert()
+        .success();
+
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+    assert_eq!(idx.assets.len(), 2, "both corpus files must be indexed");
+    let paper_sha = aprender_rag_cli::sha256_hex(paper_body.as_bytes());
+    assert!(
+        idx.cited_by(&paper_sha).is_empty(),
+        "a link leaving the base must record no cite edge"
     );
 }
