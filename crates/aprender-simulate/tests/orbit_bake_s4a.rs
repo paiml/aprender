@@ -174,10 +174,11 @@ fn measure_orbit_f9(follow: bool, dist_au: f64) -> [f64; 3] {
     let mut state = KeplerConfig::earth_sun().build(1e6);
     let yoshida = YoshidaIntegrator::new();
     let dt = OrbitTime::from_seconds(3600.0);
-    let mut cam = OrbitCamera3D::new([1.0, 0.0, 0.0], 0.4, 0.3, dist_au);
-    if !follow {
-        cam = OrbitCamera3D::default();
-    }
+    let mut cam = if follow {
+        OrbitCamera3D::new([1.0, 0.0, 0.0], 0.4, 0.3, dist_au)
+    } else {
+        OrbitCamera3D::default()
+    };
     let mut max_px = [0.0_f64; 3];
     for frame in 0..365 {
         if frame > 0 {
