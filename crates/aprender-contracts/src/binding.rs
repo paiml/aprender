@@ -567,4 +567,6 @@ bindings:
         assert_eq!(v.bindings[1].status, ImplStatus::NotImplemented);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    include!("binding_tests.rs");
 }

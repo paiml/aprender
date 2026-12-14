@@ -1,0 +1,4 @@
+<https://ont.paiml.dev/v1alpha1/ci-step/ci.yml/test/step-0> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/ci/Step> .
+<https://ont.paiml.dev/v1alpha1/ci-step/ci.yml/test/step-0> <https://ont.paiml.dev/v1alpha1/ci/job> "test" .
+<https://ont.paiml.dev/v1alpha1/ci-step/ci.yml/test/step-0> <https://ont.paiml.dev/v1alpha1/ci/stepId> "step-0" .
+<https://ont.paiml.dev/v1alpha1/ci-step/ci.yml/test/step-0> <https://ont.paiml.dev/v1alpha1/ci/stepClass> "none" .
