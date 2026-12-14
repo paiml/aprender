@@ -1,6 +1,6 @@
-# measured 2026-12-14T22:14:11Z
+# measured 2026-12-14T23:44:12Z
 lambda-labs	apr	GREEN	ok (installed v0.76.1@1ef3151, target v0.76.1@1ef3151)
-lambda-labs	pv	GREEN	ok (installed v0.76.1@1ef3151, target v0.76.1@1ef3151)
+lambda-labs	pv	RED	bytes-not-recorded (installed v0.76.1@1ef3151, target v0.76.1@1ef3151)
 lambda-labs	forjar	RED	behind (installed nightly@2eae097, target v1.35.0@fd77f44)
 lambda-labs	bashrs	GREEN	ok (installed v7.6.0@f696aa6, target v7.6.0@f696aa6)
 lambda-labs	pmat	GREEN	ok (installed v3.48.1@7465c82, target v3.48.1@7465c82)
