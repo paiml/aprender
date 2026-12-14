@@ -1227,6 +1227,7 @@ version = "0.76.1"
 dependencies = [
  "aprender-contracts",
  "serde",
+ "serde_json",
  "serde_norway",
  "sha2 0.10.9",
  "thiserror 2.0.18",
@@ -1558,6 +1559,7 @@ dependencies = [
  "aprender-present-core",
  "aprender-present-terminal",
  "aprender-present-test",
+ "aprender-simbake",
  "bitflags 2.13.0",
  "blake3",
  "clap",
@@ -1768,6 +1770,7 @@ dependencies = [
  "aprender-rag",
  "aprender-serve",
  "aprender-test-lib",
+ "aprender-train-protocol",
  "aprender-viz",
  "arrow 60.0.0",
  "axum 0.8.9",

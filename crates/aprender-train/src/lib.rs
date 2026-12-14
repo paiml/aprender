@@ -88,6 +88,7 @@ pub mod quality;
 pub mod quant;
 pub mod research;
 pub mod run;
+pub mod run_lock;
 pub mod safety;
 pub mod search;
 pub mod server;
@@ -99,6 +100,8 @@ pub mod tokenizer;
 pub mod trace;
 pub mod tracking;
 pub mod train;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod train_engine;
 pub mod training;
 pub mod transformer;
 #[cfg(feature = "viz")]

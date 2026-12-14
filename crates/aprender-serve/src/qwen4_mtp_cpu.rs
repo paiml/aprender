@@ -1,5 +1,7 @@
-//! MTP config and step checks (f64 CPU). The decoder block of the 1-layer MTP head is NOT in this
-//! file; it is tracked in ticket 8306, and no spec in this repository defines it.
+//! MTP config, step checks, and CPU forward step (`logits = lm_head · out_norm(eh_proj ·
+//! [enorm(emb) || hnorm(h)])`, f32 buffers with f64 accumulation). The decoder block of the
+//! 1-layer MTP head is NOT in this file; it is tracked in ticket 8306, and no spec in this
+//! repository defines it.
 
 use thiserror::Error;
 
@@ -174,6 +176,17 @@ impl MtpWeights {
             lm_head,
         })
     }
+
+    fn check_shapes(&self, cfg: &MtpConfig) -> Result<(), MtpError> {
+        let d = cfg.hidden_dim;
+        let eh_len = product(d, product(2, d)?)?;
+        let head_len = product(cfg.vocab_size, d)?;
+        ensure_len(self.enorm_gain.len(), d, "enorm_gain")?;
+        ensure_len(self.hnorm_gain.len(), d, "hnorm_gain")?;
+        ensure_len(self.eh_proj.len(), eh_len, "eh_proj")?;
+        ensure_len(self.out_norm_gain.len(), d, "out_norm_gain")?;
+        ensure_len(self.lm_head.len(), head_len, "lm_head")
+    }
 }
 
 /// Checked RMSNorm: `y_i = x_i / sqrt(mean(x^2) + eps) * gain_i`. The mean is accumulated in
@@ -205,6 +218,64 @@ pub fn rms_norm(x: &[f32], gain: &[f32], eps: f32) -> Result<Vec<f32>, MtpError>
         .collect();
     ensure_finite(&out, "rms_norm output")?;
     Ok(out)
+}
+
+fn eps_as_f32(eps: f64) -> Result<f32, MtpError> {
+    let eps_f32 = eps as f32;
+    if !eps_f32.is_finite() || eps_f32 <= 0.0 {
+        return Err(MtpError::InvalidConfig(
+            "rms_norm_eps does not fit in finite positive f32",
+        ));
+    }
+    Ok(eps_f32)
+}
+
+fn matvec_f32(matrix: &[f32], x: &[f32], out_name: &'static str) -> Result<Vec<f32>, MtpError> {
+    let out: Vec<f32> = matrix
+        .chunks_exact(x.len())
+        .map(|row| {
+            let acc: f64 = row
+                .iter()
+                .zip(x)
+                .map(|(&a, &b)| f64::from(a) * f64::from(b))
+                .sum();
+            acc as f32
+        })
+        .collect();
+    ensure_finite(&out, out_name)?;
+    Ok(out)
+}
+
+/// Runs one MTP forward step on CPU: `lm_head · out_norm(eh_proj · [enorm(token_embedding) || hnorm(prev_hidden)])`.
+///
+/// Buffers stay `f32`; every sum-of-squares and dot product accumulates in `f64` and rounds to
+/// `f32` once per output element. `cfg.rms_norm_eps` is converted from `f64` to `f32` at the
+/// call boundary and refused if it overflows or underflows `f32`.
+///
+/// # Errors
+/// [`MtpError::InvalidConfig`] for an invalid config, non-`f32`-representable `rms_norm_eps`,
+/// or overflowing shape; [`MtpError::ShapeMismatch`] for mismatched `prev_hidden`,
+/// `token_embedding`, or `weights` lengths; and [`MtpError::NonFinite`] for non-finite inputs
+/// or overflowing intermediate/output buffers (`hidden`, `rms_norm output`, `logits`).
+pub fn mtp_step_forward(
+    cfg: &MtpConfig,
+    weights: &MtpWeights,
+    prev_hidden: &[f32],
+    token_embedding: &[f32],
+) -> Result<Vec<f32>, MtpError> {
+    cfg.validate()?;
+    let eps = eps_as_f32(cfg.rms_norm_eps)?;
+    weights.check_shapes(cfg)?;
+    let d = cfg.hidden_dim;
+    ensure_len(prev_hidden.len(), d, "prev_hidden")?;
+    ensure_len(token_embedding.len(), d, "token_embedding")?;
+    ensure_finite(prev_hidden, "prev_hidden")?;
+    ensure_finite(token_embedding, "token_embedding")?;
+    let mut concat = rms_norm(token_embedding, &weights.enorm_gain, eps)?;
+    concat.extend(rms_norm(prev_hidden, &weights.hnorm_gain, eps)?);
+    let hidden = matvec_f32(&weights.eh_proj, &concat, "hidden")?;
+    let normed = rms_norm(&hidden, &weights.out_norm_gain, eps)?;
+    matvec_f32(&weights.lm_head, &normed, "logits")
 }
 
 #[cfg(test)]
@@ -444,6 +515,115 @@ mod tests {
         let bad_eps = MtpError::InvalidConfig("rms_norm eps must be finite and > 0");
         for eps in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             assert_eq!(rms_norm(&x, &g, eps), Err(bad_eps.clone()));
+        }
+    }
+
+    fn hand_step_fixture() -> (MtpConfig, MtpWeights) {
+        let c = cfg(2, 3, 9.5);
+        let b = [
+            vec![2.0, 4.0],
+            vec![10.0, 2.0],
+            vec![-1.0, 2.0, 1.0, -2.0, 5.0, -5.0, 3.0, -4.0],
+            vec![0.5, 2.0],
+            vec![1.0, 2.0, -1.0, 0.5, 0.25, 3.0],
+        ];
+        (c, build(&c, b).expect("hand fixture is valid"))
+    }
+
+    /// Hand-computed forward step (`d = 2, vocab = 3, eps = 9.5`):
+    /// - `token_embedding = [2, 3]`: `mean = 6.5`, `rms = sqrt(6.5+9.5) = 4`, `enorm = [1, 3]`.
+    /// - `prev_hidden = [9, 10]`: `mean = 90.5`, `rms = sqrt(90.5+9.5) = 10`, `hnorm = [9, 2]`.
+    /// - `concat = [1, 3, 9, 2]`; `eh_proj` rows `[-1, 2, 1, -2]`, `[5, -5, 3, -4]`:
+    ///   `hidden = [-1 + 6 + 9 - 4, 5 - 15 + 27 - 8] = [10, 9]`.
+    /// - `out_norm([10, 9])`: `rms = sqrt(90.5+9.5) = 10`, `normed = [10/10*0.5, 9/10*2] = [0.5, 1.8]`.
+    /// - `lm_head` rows `[1, 2]`, `[-1, 0.5]`, `[0.25, 3]`:
+    ///   `logits = [0.5+3.6, -0.5+0.9, 0.125+5.4] = [4.1, 0.4, 5.525]`.
+    #[test]
+    fn mtp_step_forward_matches_hand_computed_values() {
+        let (c, w) = hand_step_fixture();
+        let logits = mtp_step_forward(&c, &w, &[9.0, 10.0], &[2.0, 3.0]).expect("valid step");
+        assert_close(&logits, &[4.1, 0.4, 5.525]);
+        let alt = mtp_step_forward(&c, &w, &[10.0, 9.0], &[2.0, 3.0]).expect("alt hidden");
+        assert_ne!(logits, alt);
+    }
+
+    #[test]
+    fn mtp_step_forward_accumulates_dot_products_in_f64() {
+        // [3, 4] with eps=12.5 -> rms=5; gain=[5/3, 5/4] -> enorm=hnorm=[1, 1], concat=[1, 1, 1, 1].
+        // Row [1, 1e8, -1e8, 0] cancels 1.0 in f32 left-to-right sum but preserves 1.0 in f64.
+        let c = cfg(2, 3, 12.5);
+        let gain = vec![5.0 / 3.0, 5.0 / 4.0];
+        let mut b = gain_bufs();
+        b[0] = gain.clone();
+        b[1] = gain;
+        b[2] = vec![1.0, 1e8, -1e8, 0.0, 0.0, 0.0, 0.0, 0.0];
+        b[4] = vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let w = build(&c, b).expect("valid f64-accum weights");
+        let logits = mtp_step_forward(&c, &w, &[3.0, 4.0], &[3.0, 4.0]).expect("f64 accum");
+        assert_close(&logits, &[(1.0_f64 / 13.0_f64.sqrt()) as f32, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn mtp_step_forward_refuses_bad_shapes_and_non_finite_inputs() {
+        let (c, w) = hand_step_fixture();
+        assert_eq!(
+            mtp_step_forward(&c, &w, &[9.0], &[2.0, 3.0]),
+            Err(MtpError::ShapeMismatch("prev_hidden"))
+        );
+        assert_eq!(
+            mtp_step_forward(&c, &w, &[9.0, 10.0], &[2.0, 3.0, 4.0]),
+            Err(MtpError::ShapeMismatch("token_embedding"))
+        );
+        for bad in [f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                mtp_step_forward(&c, &w, &[bad, 10.0], &[2.0, 3.0]),
+                Err(MtpError::NonFinite("prev_hidden"))
+            );
+            assert_eq!(
+                mtp_step_forward(&c, &w, &[9.0, 10.0], &[2.0, bad]),
+                Err(MtpError::NonFinite("token_embedding"))
+            );
+        }
+    }
+
+    #[test]
+    fn mtp_step_forward_refuses_bad_config_weights_and_overflow() {
+        let (c, w) = hand_step_fixture();
+        let non_f32 = "rms_norm_eps does not fit in finite positive f32";
+        for (bad_cfg, msg) in [
+            (cfg(0, 3, 9.5), "hidden_dim must be > 0"),
+            (cfg(2, 0, 9.5), "vocab_size must be > 0"),
+            (cfg(2, 3, 0.0), "eps must be finite and > 0"),
+            (cfg(2, 3, 1e40), non_f32),
+            (cfg(2, 3, 1e-50), non_f32),
+        ] {
+            assert_eq!(
+                mtp_step_forward(&bad_cfg, &w, &[9.0, 10.0], &[2.0, 3.0]),
+                Err(MtpError::InvalidConfig(msg))
+            );
+        }
+        let mut v4 = gain_bufs();
+        v4[4] = vec![1.0; 8];
+        let w_v4 = build(&cfg(2, 4, 9.5), v4).expect("vocab=4");
+        assert_eq!(
+            mtp_step_forward(&c, &w_v4, &[9.0, 10.0], &[2.0, 3.0]),
+            Err(MtpError::ShapeMismatch("lm_head"))
+        );
+        for (idx, val, name) in [
+            (2, f32::MAX, "hidden"),
+            (3, f32::MAX, "rms_norm output"),
+            (4, f32::MAX, "logits"),
+        ] {
+            let mut b = gain_bufs();
+            b[idx] = vec![val; b[idx].len()];
+            if idx == 3 {
+                b[2] = vec![10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            }
+            let w_bad = build(&c, b).expect("finite");
+            assert_eq!(
+                mtp_step_forward(&c, &w_bad, &[9.0, 10.0], &[2.0, 3.0]),
+                Err(MtpError::NonFinite(name))
+            );
         }
     }
 }

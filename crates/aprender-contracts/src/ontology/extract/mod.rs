@@ -22,6 +22,7 @@ pub mod code;
 pub mod covering;
 pub mod csv;
 pub mod example;
+pub mod forjar_extract;
 pub mod ggplot2_core;
 pub mod gguf;
 pub mod json;

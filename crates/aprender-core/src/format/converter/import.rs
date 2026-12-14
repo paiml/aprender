@@ -180,6 +180,10 @@ pub fn apr_import<P: AsRef<Path>>(
         hidden_dim,
         options.strict,
     )?;
+    if effective_arch.is_llm() {
+        let tok = load_result.tokenizer.as_ref();
+        validate_import_vocab_lm_head(&mapped_tensors, vocab_size, hidden_dim, tok)?;
+    }
 
     // GH-279: Architecture completeness gate for SafeTensors path
     // PMAT-296: Gate MUST run even without model_config — infer num_layers from tensor names
@@ -470,6 +474,43 @@ fn enforce_arch_completeness_gate_inferred(
         })
 }
 
+pub(super) fn valid_vocab_2d(s: &[usize], v: usize, h: usize) -> bool {
+    let [r, c] = *s else { return false };
+    let ok = |a, b| (v == 0 || a == v) && (h == 0 || b == h);
+    r > 0 && c > 0 && (ok(r, c) || ok(c, r))
+}
+
+pub(super) fn validate_import_vocab_lm_head(
+    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+    v: usize,
+    h: usize,
+    tokenizer: Option<&GgufTokenizer>,
+) -> Result<()> {
+    let err = |message| Err(AprenderError::FormatError { message });
+    let get = |a, b| tensors.get(a).or_else(|| tensors.get(b)).map(|(_, s)| s);
+    let embed = get("model.embed_tokens.weight", "token_embd.weight");
+    let head = get("lm_head.weight", "output.weight");
+    for (lbl, shp) in [("embed_tokens", embed), ("lm_head", head)] {
+        if let Some(s) = shp.filter(|s| !valid_vocab_2d(s, v, h)) {
+            return err(format!("Import {lbl} {s:?} mismatches [{v}, {h}]"));
+        }
+    }
+    if let (Some(e), Some(hd)) = (embed, head) {
+        if e != hd {
+            return err(format!("Import embed_tokens {e:?} != lm_head {hd:?}"));
+        }
+    }
+    let s = head.or(embed).filter(|_| v == 0);
+    let lm = s.map_or(v, |s| s[usize::from(h > 0 && s[0] == h)]);
+    if let Some(tok) = tokenizer.filter(|t| lm > 0 && t.vocabulary.len() > lm) {
+        return err(format!(
+            "Import tokenizer vocab ({}) exceeds lm_head vocab ({lm})",
+            tok.vocabulary.len()
+        ));
+    }
+    Ok(())
+}
+
 /// Infer the number of transformer layers from tensor name patterns.
 ///
 /// Scans for `blk.{N}.` or `model.layers.{N}.` patterns and returns max(N) + 1.
@@ -726,6 +767,10 @@ fn streaming_sharded_import(
         tokenizer.as_ref(),
         output_path,
     );
+    let mv = model_config
+        .as_ref()
+        .map_or(0, |c| c.vocab_size.unwrap_or(0));
+    validate_import_vocab_lm_head(&BTreeMap::new(), mv, 0, tokenizer.as_ref())?;
 
     eprintln!(
         "[realizar#136] Streaming import: {} shards, {} tensors → {}",

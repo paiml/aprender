@@ -1043,7 +1043,7 @@ pub enum Commands {
     /// Pure Rust; the logic is `aprender_bio::cli_ops`.
     #[command(subcommand)]
     Bio(BioCommands),
-    /// Project base-layer tools: compute the OPBD1 base digest of an FCPXML project.
+    /// Project base-layer tools: digest, materialize, and dematerialize FCPXML projects.
     #[command(subcommand)]
     Project(ProjectCommands),
 }
@@ -1057,6 +1057,27 @@ pub enum ProjectCommands {
         #[arg(value_name = "PATH")]
         path: InputFile,
     },
+    /// Materialize stored `file:///__ROOT__/` URLs to local `file://` URLs after verifying SHA-256 (F-17).
+    Materialize(ProjectTransformArgs),
+    /// Dematerialize local `file://` URLs back to `file:///__ROOT__/` and verify no absolute paths remain (F-16).
+    Dematerialize(ProjectTransformArgs),
+}
+
+/// Shared flags for `apr project materialize` and `apr project dematerialize`.
+#[derive(clap::Args, Debug, Clone)]
+pub struct ProjectTransformArgs {
+    /// Path to the FCPXML project file.
+    #[arg(value_name = "PATH")]
+    pub path: InputFile,
+    /// Path to a TOML roots file (`id = "/abs/dir"` or `[roots]`).
+    #[arg(long, value_name = "FILE", required_unless_present = "root")]
+    pub roots: Option<InputFile>,
+    /// Inline root mapping (`ID=DIR`, repeatable).
+    #[arg(long = "root", value_name = "ID=DIR")]
+    pub root: Vec<FreeText>,
+    /// Write the resulting FCPXML to PATH instead of stdout.
+    #[arg(short, long, value_name = "PATH")]
+    pub output: Option<OutputPath>,
 }
 
 /// Subcommands for `apr bio` (BIO-CLI-001). Each one parses its flags here and

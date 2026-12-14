@@ -381,28 +381,62 @@ fn embedded_tokenizer_skips_malformed_merge_keeps_valid_merge_8542() {
 /// LoRA target refusals at the two file-loading entry points. The refusal comes before
 /// any file is parsed, so an empty directory or a non-APR file is enough to reach it.
 #[test]
-fn from_pretrained_and_from_apr_refuse_unsupported_targets_before_loading_8542() {
+fn from_pretrained_and_from_apr_refuse_empty_targets_before_loading_8542() {
     use super::LoraModule;
     let dir = tempfile::tempdir().expect("tempdir");
     let apr_path = dir.path().join("model.apr");
     std::fs::write(&apr_path, b"not an apr file").expect("write fixture");
     let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
-    for targets in
-        [LoraModule::ALL.to_vec(), vec![LoraModule::QProj, LoraModule::KProj], Vec::new()]
-    {
-        let config = || InstructConfig {
-            lora_rank: 4,
-            lora_target_modules: targets.clone(),
-            ..InstructConfig::default()
+    let config = || InstructConfig {
+        lora_rank: 4,
+        lora_target_modules: Vec::new(),
+        ..InstructConfig::default()
+    };
+    let err = InstructPipeline::from_pretrained(dir.path(), &model_config, config())
+        .err()
+        .expect("from_pretrained must refuse empty targets before reading weights");
+    assert!(err.to_string().contains("LoRA target modules"), "from_pretrained: got {err}");
+    let err = InstructPipeline::from_apr(&apr_path, &model_config, config())
+        .err()
+        .expect("from_apr must refuse empty targets before parsing the file");
+    assert!(err.to_string().contains("LoRA target modules"), "from_apr: got {err}");
+
+    let _all = LoraModule::ALL;
+}
+
+#[test]
+fn all_linear_peft_adapter_loads_into_all_linear_layers() {
+    use super::LoraModule;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
+    let model = Transformer::new(&model_config);
+    let config = InstructConfig {
+        lora_rank: 4,
+        lora_target_modules: LoraModule::ALL.to_vec(),
+        ..InstructConfig::default()
+    };
+    let mut layers = InstructPipeline::build_lora_layers(&model, &model_config, &config);
+    let mut tensors = Vec::new();
+    for (idx, layer) in layers.iter().enumerate() {
+        let l = idx / 7;
+        let m = layer.target().expect("tagged");
+        let grp = match m {
+            LoraModule::GateProj | LoraModule::UpProj | LoraModule::DownProj => "mlp",
+            _ => "self_attn",
         };
-        let err = InstructPipeline::from_pretrained(dir.path(), &model_config, config())
-            .err()
-            .expect("from_pretrained must refuse before reading weights");
-        assert!(err.to_string().contains("LoRA target modules"), "from_pretrained: got {err}");
-        let err = InstructPipeline::from_apr(&apr_path, &model_config, config())
-            .err()
-            .expect("from_apr must refuse before parsing the file");
-        assert!(err.to_string().contains("LoRA target modules"), "from_apr: got {err}");
+        let base = format!("base_model.model.model.layers.{l}.{grp}.{}", m.name());
+        tensors.push((format!("{base}.lora_A.weight"), layer.lora_a().data().len()));
+        tensors.push((format!("{base}.lora_B.weight"), layer.lora_b().data().len()));
+    }
+    write_adapter(dir.path(), &borrowed(&tensors));
+    let peft_cfg = r#"{"peft_type":"LORA","r":4,"lora_alpha":32.0,"target_modules":["q_proj","k_proj","v_proj","o_proj","gate_proj","up_proj","down_proj"],"lora_dropout":0.0,"bias":"none"}"#;
+    std::fs::write(dir.path().join("adapter_config.json"), peft_cfg).expect("write config");
+
+    InstructPipeline::load_trained_adapter(dir.path(), &mut layers, model_config.num_hidden_layers)
+        .expect("all-linear PEFT adapter must load");
+    for (i, slot) in snapshot(&layers).iter().enumerate() {
+        let want = (i + 1) as f32;
+        assert!(slot.iter().all(|&x| x == want), "slot {i} must hold {want}");
     }
 }
 
@@ -424,4 +458,88 @@ fn from_apr_refuses_tokenizer_exceeding_model_vocab_g6() {
     let res = InstructPipeline::from_apr(&apr_path, &cfg, InstructConfig::default());
     let err = res.err().expect("vocab 5 > model vocab 4 must refuse");
     assert!(err.to_string().contains("vocab"), "{err}");
+}
+
+#[test]
+fn from_pretrained_refuses_tokenizer_exceeding_model_vocab_g6() {
+    use safetensors::tensor::{Dtype, TensorView};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tok_json = r#"{
+        "version": "1.0",
+        "model": {
+            "type": "BPE",
+            "vocab": {"a": 0, "b": 1, "c": 2, "d": 3, "e": 4, "f": 5},
+            "merges": ["a b"]
+        }
+    }"#;
+    std::fs::write(dir.path().join("tokenizer.json"), tok_json).expect("write tokenizer");
+    let emb = vec![0u8; 4 * 4 * 4];
+    let norm = vec![0u8; 4 * 4];
+    let views = vec![
+        ("model.embed_tokens.weight", TensorView::new(Dtype::F32, vec![4, 4], &emb).expect("emb")),
+        ("model.norm.weight", TensorView::new(Dtype::F32, vec![4], &norm).expect("norm")),
+    ];
+    safetensors::serialize_to_file(views, None, &dir.path().join("model.safetensors"))
+        .expect("write safetensors");
+    let mut cfg = TransformerConfig::tiny();
+    (cfg.hidden_size, cfg.num_attention_heads, cfg.num_kv_heads) = (4, 1, 1);
+    (cfg.intermediate_size, cfg.num_hidden_layers, cfg.vocab_size) = (8, 0, 4);
+    cfg.hf_model_type = Some("qwen4_exp".into());
+    let res = InstructPipeline::from_pretrained(dir.path(), &cfg, InstructConfig::default());
+    let err = res.err().expect("from_pretrained vocab 6 > model vocab 4 must refuse");
+    assert!(err.to_string().contains("Tokenizer vocab_size"), "{err}");
+}
+
+#[test]
+fn from_pretrained_refuses_oversized_tokenizer_before_reading_weights_g6() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tok_json = r#"{
+        "version": "1.0",
+        "model": {
+            "type": "BPE",
+            "vocab": {"a": 0, "b": 1, "c": 2, "d": 3, "e": 4, "f": 5},
+            "merges": ["a b"]
+        }
+    }"#;
+    std::fs::write(dir.path().join("tokenizer.json"), tok_json).expect("write tokenizer");
+    let mut cfg = TransformerConfig::tiny();
+    (cfg.hidden_size, cfg.num_attention_heads, cfg.num_kv_heads) = (4, 1, 1);
+    (cfg.intermediate_size, cfg.num_hidden_layers, cfg.vocab_size) = (8, 0, 4);
+    let err = InstructPipeline::from_pretrained(dir.path(), &cfg, InstructConfig::default())
+        .err()
+        .expect("early tokenizer check must refuse before looking for safetensors");
+    assert!(err.to_string().contains("Tokenizer vocab_size"), "{err}");
+}
+
+#[test]
+fn from_pretrained_preserves_padded_lm_head_g6() {
+    use safetensors::tensor::{Dtype, TensorView};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tok_json = r#"{
+        "version": "1.0",
+        "model": {
+            "type": "BPE",
+            "vocab": {"a": 0, "b": 1, "c": 2, "d": 3},
+            "merges": ["a b"]
+        }
+    }"#;
+    std::fs::write(dir.path().join("tokenizer.json"), tok_json).expect("write tokenizer");
+    let emb = vec![0u8; 8 * 4 * 4];
+    let head = vec![0u8; 8 * 4 * 4];
+    let norm = vec![0u8; 4 * 4];
+    let views = vec![
+        ("model.embed_tokens.weight", TensorView::new(Dtype::F32, vec![8, 4], &emb).expect("emb")),
+        ("lm_head.weight", TensorView::new(Dtype::F32, vec![8, 4], &head).expect("head")),
+        ("model.norm.weight", TensorView::new(Dtype::F32, vec![4], &norm).expect("norm")),
+    ];
+    safetensors::serialize_to_file(views, None, &dir.path().join("model.safetensors"))
+        .expect("write safetensors");
+    let mut cfg = TransformerConfig::tiny();
+    (cfg.hidden_size, cfg.num_attention_heads, cfg.num_kv_heads) = (4, 1, 1);
+    (cfg.intermediate_size, cfg.num_hidden_layers, cfg.vocab_size) = (8, 0, 8);
+    cfg.hf_model_type = Some("qwen4_exp".into());
+    cfg.tie_word_embeddings = false;
+    let p = InstructPipeline::from_pretrained(dir.path(), &cfg, InstructConfig::default())
+        .expect("padded lm_head 8 >= tokenizer 4 must load");
+    assert_eq!(p.model.config.vocab_size, 8);
 }

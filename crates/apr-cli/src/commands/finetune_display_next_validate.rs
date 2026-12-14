@@ -536,8 +536,11 @@ fn gate_metadata_structural(bytes: &[u8]) -> Result<()> {
         ));
     }
     if let Some(mv) = map.get("vocab_size").and_then(|v| v.as_u64()).filter(|&v| v > 0) {
-        if vocab_len != mv as usize {
-            return Err(CliError::ValidationFailed(format!("vocab len {vocab_len} != vocab_size {mv}")));
+        // Padded lm_head/vocab_size (e.g. Qwen2.5/Qwen4) allows vocab_len <= mv; only > mv causes OOB.
+        if vocab_len > mv as usize {
+            return Err(CliError::ValidationFailed(format!(
+                "vocab len {vocab_len} > vocab_size {mv}"
+            )));
         }
     }
     let merges_len = map
@@ -956,9 +959,10 @@ mod g6_vocab_merge_tests {
         AprV2Writer::new(m).write().expect("apr")
     }
     #[test]
-    fn gate_metadata_structural_enforces_vocab_len_matches_vocab_size_g6() {
+    fn gate_metadata_structural_allows_padded_lm_head_and_refuses_tokenizer_exceeding_vocab_g6() {
         assert!(gate_metadata_structural(&apr(6, 6)).is_ok());
-        assert!(gate_metadata_structural(&apr(6, 5)).is_err() && gate_metadata_structural(&apr(6, 7)).is_err());
+        assert!(gate_metadata_structural(&apr(6, 5)).is_ok());
+        assert!(gate_metadata_structural(&apr(6, 7)).is_err());
     }
 }
 

@@ -1,0 +1,45 @@
+{
+  "source_url": "https://platform.claude.com/docs/en/api/messages",
+  "retrieved_date": "2026-12-14",
+  "title": "Anthropic Messages API non-streaming response",
+  "required_keys": [
+    "id",
+    "type",
+    "role",
+    "model",
+    "content",
+    "stop_reason",
+    "stop_sequence",
+    "usage"
+  ],
+  "allowed_keys": [
+    "id",
+    "type",
+    "role",
+    "model",
+    "content",
+    "stop_reason",
+    "stop_sequence",
+    "usage"
+  ],
+  "content_text_block": {
+    "required_keys": [
+      "type",
+      "text"
+    ],
+    "allowed_keys": [
+      "type",
+      "text"
+    ]
+  },
+  "usage": {
+    "required_keys": [
+      "input_tokens",
+      "output_tokens"
+    ],
+    "allowed_keys": [
+      "input_tokens",
+      "output_tokens"
+    ]
+  }
+}
