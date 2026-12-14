@@ -101,13 +101,13 @@ fn missing_or_unparseable_makefile_target_is_unmeasured_and_names_file() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path();
     let wf_dir = root.join(".github/workflows");
-    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::create_dir_all(&wf_dir).expect("create workflows dir");
     std::fs::write(
         wf_dir.join("ci.yml"),
         "jobs:\n  lint:\n    steps:\n      - id: call-missing\n        run: make missing-recipe\n",
     )
-    .unwrap();
-    std::fs::write(root.join("Makefile"), "other:\n\techo ok\n").unwrap();
+    .expect("write ci.yml");
+    std::fs::write(root.join("Makefile"), "other:\n\techo ok\n").expect("write Makefile");
 
     let err = extract(root, None).expect_err("missing Makefile target must fail");
     assert!(err.contains("UNMEASURED"), "{err}");
@@ -120,7 +120,7 @@ fn missing_or_unparseable_makefile_target_is_unmeasured_and_names_file() {
         "  bad_indent:\n",
         ": empty_lhs\n",
     ] {
-        std::fs::write(root.join("Makefile"), bad).unwrap();
+        std::fs::write(root.join("Makefile"), bad).expect("write malformed Makefile");
         let err = extract(root, None).expect_err("unparseable Makefile must fail");
         assert!(err.contains("UNMEASURED"), "{bad}: {err}");
         assert!(err.contains("Makefile"), "{bad}: {err}");
@@ -145,32 +145,37 @@ fn edge_cases_for_classification_makefile_syntax_and_completeness() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path();
 
-    assert!(extract(root, None).unwrap_err().contains("UNMEASURED"));
+    assert!(extract(root, None)
+        .expect_err("missing workflows dir must fail")
+        .contains("UNMEASURED"));
     let wf_dir = root.join(".github/workflows");
-    std::fs::create_dir_all(&wf_dir).unwrap();
-    assert!(extract(root, None).unwrap_err().contains("UNMEASURED"));
+    std::fs::create_dir_all(&wf_dir).expect("create workflows dir");
+    assert!(extract(root, None)
+        .expect_err("empty workflows dir must fail")
+        .contains("UNMEASURED"));
 
-    std::fs::create_dir_all(wf_dir.join("ignored-subdir")).unwrap();
+    std::fs::create_dir_all(wf_dir.join("ignored-subdir")).expect("create ignored-subdir");
     std::fs::write(
         root.join("Makefile"),
-        "# comment\nFOO := bar\nifeq ($(FOO),bar)\nBAR = baz\nendif\n.PHONY: agg\nagg: gate-sub\ngate-sub:\n\tforjar --config f.yaml gate \\\n\t  check\n",
+        "# comment\nFOO := bar\nifeq ($(FOO),bar)\nBAR = baz\nendif\n.PHONY: agg\nagg: gate-sub\ngate-sub:\n\tforjar --config f.yaml gate \\\n\t  check\nsilent-action:\n\t@-forjar action run deploy\n",
     )
-    .unwrap();
+    .expect("write edge Makefile");
     std::fs::write(
         wf_dir.join("edge.yml"),
-        "on: push\njobs:\n  reusable:\n    uses: org/repo/.github/workflows/r.yml@v1\n  real:\n    steps:\n      - uses: Swatinem/rust-cache@v2\n      - uses: dtolnay/rust-toolchain@master\n      - uses: actions/checkout\n      - run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh\n      - run: rustup toolchain install 1.82.0\n      - run: make -C sub -j4 agg && echo done\n",
+        "on: push\njobs:\n  reusable:\n    uses: org/repo/.github/workflows/r.yml@v1\n  real:\n    steps:\n      - uses: Swatinem/rust-cache@v2\n      - uses: dtolnay/rust-toolchain@master\n      - uses: actions/checkout\n      - run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh\n      - run: rustup toolchain install 1.82.0\n      - run: make -C sub -j4 agg && echo done\n      - run: make silent-action\n",
     )
-    .unwrap();
+    .expect("write edge.yml");
 
     let g = extract(root, None).expect("edge workflow extracts");
     let wf = ".github/workflows/edge.yml";
-    assert_eq!(g.instances_of(&ci("Step")).len(), 6);
+    assert_eq!(g.instances_of(&ci("Step")).len(), 7);
     assert_eq!(step_class(&g, wf, "real", "step-0"), "allowlisted_setup");
     assert_eq!(step_class(&g, wf, "real", "step-1"), "none");
     assert_eq!(step_class(&g, wf, "real", "step-2"), "none");
     assert_eq!(step_class(&g, wf, "real", "step-3"), "allowlisted_setup");
     assert_eq!(step_class(&g, wf, "real", "step-4"), "allowlisted_setup");
     assert_eq!(step_class(&g, wf, "real", "step-5"), "forjar_gate");
+    assert_eq!(step_class(&g, wf, "real", "step-6"), "forjar_action");
 
     let subj5 = iri_path("ci-step", &[wf, "real", "step-5"]);
     assert!(g
@@ -188,9 +193,10 @@ fn edge_cases_for_classification_makefile_syntax_and_completeness() {
 fn adversarial_checks_reject_symlinks_non_utf8_duplicates_and_empty_ids() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let wf_dir = tmp.path().join(".github/workflows");
-    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::create_dir_all(&wf_dir).expect("create workflows dir");
     let wf = wf_dir.join("ci.yml");
-    std::fs::write(&wf, "jobs:\n  lint:\n    steps:\n      - run: echo ok\n").unwrap();
+    std::fs::write(&wf, "jobs:\n  lint:\n    steps:\n      - run: echo ok\n")
+        .expect("write ci.yml");
 
     // Duplicate expected_workflows must fail even when unique set matches disk.
     let dup_exp = extract(
@@ -207,19 +213,20 @@ fn adversarial_checks_reject_symlinks_non_utf8_duplicates_and_empty_ids() {
     #[cfg(unix)]
     {
         let link = wf_dir.join("sym.yml");
-        std::os::unix::fs::symlink(&wf, &link).unwrap();
+        std::os::unix::fs::symlink(&wf, &link).expect("create symlink");
         let err_sym = extract(tmp.path(), None).expect_err("symlink workflow must fail");
         assert!(err_sym.contains("UNMEASURED"), "{err_sym}");
-        std::fs::remove_file(&link).unwrap();
+        std::fs::remove_file(&link).expect("remove symlink");
 
         use std::ffi::OsString;
         use std::os::unix::ffi::OsStringExt;
         let bad_name = OsString::from_vec(vec![b'b', b'a', b'd', 0xff, b'.', b'y', b'm', b'l']);
         let bad_path = wf_dir.join(bad_name);
-        std::fs::write(&bad_path, "jobs:\n  a:\n    steps:\n      - run: echo x\n").unwrap();
+        std::fs::write(&bad_path, "jobs:\n  a:\n    steps:\n      - run: echo x\n")
+            .expect("write non-utf8 workflow");
         let err_utf8 = extract(tmp.path(), None).expect_err("non-utf8 filename must fail");
         assert!(err_utf8.contains("UNMEASURED"), "{err_utf8}");
-        std::fs::remove_file(&bad_path).unwrap();
+        std::fs::remove_file(&bad_path).expect("remove non-utf8 workflow");
     }
 
     // Duplicate step id, auto-id collision, empty id, and empty job id must all fail.
@@ -229,7 +236,7 @@ fn adversarial_checks_reject_symlinks_non_utf8_duplicates_and_empty_ids() {
         "jobs:\n  lint:\n    steps:\n      - id: \"\"\n        run: echo a\n",
         "jobs:\n  \"  \":\n    steps:\n      - run: echo a\n",
     ] {
-        std::fs::write(&wf, bad_yaml).unwrap();
+        std::fs::write(&wf, bad_yaml).expect("write bad id yaml");
         let err = extract(tmp.path(), None).expect_err("bad/dup id must fail");
         assert!(err.contains("UNMEASURED"), "{bad_yaml}: {err}");
     }

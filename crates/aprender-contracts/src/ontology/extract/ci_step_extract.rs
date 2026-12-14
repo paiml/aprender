@@ -62,7 +62,8 @@ fn mk_ln<'a>(i: usize, l: &'a str, c: &mut Vec<&'a str>, m: &mut Map<'a>) -> Res
     let kw = t.split([' ', '\t', '(']).next().unwrap_or("");
     let eq = t.split(':').next().is_some_and(|a| a.contains('=')) || t.contains(":=");
     if l.starts_with('\t') && !c.is_empty() {
-        c.iter().for_each(|n| m.entry(n).or_default().1.push(t));
+        let r = t.trim_start_matches(['@', '-', '+', ' ', '\t']);
+        c.iter().for_each(|n| m.entry(n).or_default().1.push(r));
     } else if l.starts_with(['\t', ' ']) {
         return Err(err("Makefile", format_args!("line {i}: `{t}`")));
     } else if kws.split(' ').any(|k| k == kw) || eq {
@@ -121,9 +122,7 @@ fn step(wf: &str, j: &str, i: usize, v: &Value, m: &Map<'_>, g: &mut Graph) -> R
     }
     g.insert(subj.clone(), RDF_TYPE, Term::iri(ci("Step")));
     let mut add = |p, v: Option<&str>| v.map(|x| g.insert(subj.clone(), ci(p), Term::string(x)));
-    add("workflow", Some(wf));
-    add("job", Some(j));
-    add("stepId", Some(&sid));
+    let _ = [("workflow", wf), ("job", j), ("stepId", &sid)].map(|(p, v)| add(p, Some(v)));
     add("name", ys(sm, "name", wf)?);
     let (uses, mut cmds) = (ys(sm, "uses", wf)?, Vec::new());
     add("calls", uses);
