@@ -457,6 +457,27 @@ fn from_pretrained_refuses_tokenizer_exceeding_model_vocab_g6() {
 }
 
 #[test]
+fn from_pretrained_refuses_oversized_tokenizer_before_reading_weights_g6() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tok_json = r#"{
+        "version": "1.0",
+        "model": {
+            "type": "BPE",
+            "vocab": {"a": 0, "b": 1, "c": 2, "d": 3, "e": 4, "f": 5},
+            "merges": ["a b"]
+        }
+    }"#;
+    std::fs::write(dir.path().join("tokenizer.json"), tok_json).expect("write tokenizer");
+    let mut cfg = TransformerConfig::tiny();
+    (cfg.hidden_size, cfg.num_attention_heads, cfg.num_kv_heads) = (4, 1, 1);
+    (cfg.intermediate_size, cfg.num_hidden_layers, cfg.vocab_size) = (8, 0, 4);
+    let err = InstructPipeline::from_pretrained(dir.path(), &cfg, InstructConfig::default())
+        .err()
+        .expect("early tokenizer check must refuse before looking for safetensors");
+    assert!(err.to_string().contains("Tokenizer vocab_size"), "{err}");
+}
+
+#[test]
 fn from_pretrained_preserves_padded_lm_head_g6() {
     use safetensors::tensor::{Dtype, TensorView};
     let dir = tempfile::tempdir().expect("tempdir");

@@ -2152,4 +2152,25 @@ mod tests {
             merged[0]
         );
     }
+
+    #[test]
+    fn test_validate_merge_vocab_shapes_refuses_malformed_tokenizer_json_g6() {
+        let dir = tempfile::tempdir().unwrap();
+        let base_path = dir.path().join("base.safetensors");
+        write_st(
+            &base_path,
+            &[(
+                "lm_head.weight",
+                safetensors::tensor::Dtype::F32,
+                vec![4, 2],
+                f32_bytes(&[0.0; 8]),
+            )],
+        );
+        std::fs::write(dir.path().join("tokenizer.json"), b"{not valid json").unwrap();
+        let data = std::fs::read(&base_path).unwrap();
+        let st = SafeTensors::deserialize(&data).unwrap();
+        let err = validate_merge_vocab_shapes(&base_path, &st)
+            .expect_err("malformed sibling tokenizer.json must fail merge");
+        assert!(err.contains("Invalid tokenizer.json"), "got: {err}");
+    }
 }

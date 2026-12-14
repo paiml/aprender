@@ -285,5 +285,51 @@ mod tests {
         assert_eq!(infer_intermediate_size_from_tensors(&tensors), None);
     }
 
+    #[test]
+    fn valid_vocab_2d_accepts_hf_and_gguf_transposed_rejects_mismatch_g6() {
+        assert!(valid_vocab_2d(&[32, 16], 32, 16));
+        assert!(valid_vocab_2d(&[16, 32], 32, 16));
+        assert!(valid_vocab_2d(&[16, 32], 0, 16));
+        assert!(!valid_vocab_2d(&[32, 32], 32, 16));
+        assert!(!valid_vocab_2d(&[16, 16], 32, 16));
+        assert!(!valid_vocab_2d(&[0, 16], 32, 16));
+        assert!(!valid_vocab_2d(&[32], 32, 16));
+    }
+
+    #[test]
+    fn validate_import_vocab_lm_head_gguf_transposed_and_mismatch_g6() {
+        let mut tensors = BTreeMap::new();
+        tensors.insert("token_embd.weight".to_string(), (vec![], vec![16, 32]));
+        tensors.insert("output.weight".to_string(), (vec![], vec![16, 32]));
+        let tok_ok = GgufTokenizer {
+            vocabulary: (0..24).map(|i| format!("t{i}")).collect(),
+            ..Default::default()
+        };
+        validate_import_vocab_lm_head(&tensors, 32, 16, Some(&tok_ok))
+            .expect("GGUF [hidden, vocab] with padded vocab 32 >= tok 24 must pass");
+        validate_import_vocab_lm_head(&tensors, 0, 16, Some(&tok_ok))
+            .expect("GGUF [hidden, vocab] with inferred vocab_size=0 must use vocab=32");
+
+        let tok_oob = GgufTokenizer {
+            vocabulary: (0..40).map(|i| format!("t{i}")).collect(),
+            ..Default::default()
+        };
+        let err = validate_import_vocab_lm_head(&tensors, 32, 16, Some(&tok_oob))
+            .expect_err("tokenizer 40 > vocab 32 must refuse");
+        assert!(err.to_string().contains("exceeds lm_head vocab"), "{err}");
+
+        let mut mismatch = tensors.clone();
+        mismatch.insert("output.weight".to_string(), (vec![], vec![16, 20]));
+        let err = validate_import_vocab_lm_head(&mismatch, 32, 16, Some(&tok_ok))
+            .expect_err("truncated GGUF output.weight must refuse");
+        assert!(err.to_string().contains("mismatches"), "{err}");
+
+        let mut orient_mismatch = tensors;
+        orient_mismatch.insert("token_embd.weight".to_string(), (vec![], vec![32, 16]));
+        let err = validate_import_vocab_lm_head(&orient_mismatch, 32, 16, Some(&tok_ok))
+            .expect_err("embed [32,16] vs head [16,32] must refuse");
+        assert!(err.to_string().contains("!="), "{err}");
+    }
+
     include!("import_tests_infer_arch.rs");
 }

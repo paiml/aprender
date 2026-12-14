@@ -479,7 +479,9 @@ fn enforce_arch_completeness_gate_inferred(
 }
 
 fn valid_vocab_2d(s: &[usize], vocab_size: usize, hidden_dim: usize) -> bool {
-    s.len() == 2 && s[0] > 0 && s[1] > 0 && (vocab_size == 0 || s[0] == vocab_size) && (hidden_dim == 0 || s[1] == hidden_dim)
+    let [r, c] = *s else { return false };
+    let ok = |v, h| (vocab_size == 0 || v == vocab_size) && (hidden_dim == 0 || h == hidden_dim);
+    r > 0 && c > 0 && (ok(r, c) || ok(c, r))
 }
 
 fn validate_import_vocab_lm_head(
@@ -489,22 +491,33 @@ fn validate_import_vocab_lm_head(
     tokenizer: Option<&GgufTokenizer>,
 ) -> Result<()> {
     let err = |message| Err(AprenderError::FormatError { message });
-    let embed = tensors.get("model.embed_tokens.weight").or_else(|| tensors.get("token_embd.weight")).map(|(_, s)| s);
-    let head = tensors.get("lm_head.weight").or_else(|| tensors.get("output.weight")).map(|(_, s)| s);
-    if let Some(s) = embed.filter(|s| !valid_vocab_2d(s, vocab_size, hidden_dim)) {
-        return err(format!("Import embed_tokens shape {s:?} mismatches config [{vocab_size}, {hidden_dim}]"));
-    }
-    if let Some(s) = head.filter(|s| !valid_vocab_2d(s, vocab_size, hidden_dim)) {
-        return err(format!("Import lm_head shape {s:?} mismatches config [{vocab_size}, {hidden_dim}]"));
+    let get = |a, b| tensors.get(a).or_else(|| tensors.get(b)).map(|(_, s)| s);
+    let embed = get("model.embed_tokens.weight", "token_embd.weight");
+    let head = get("lm_head.weight", "output.weight");
+    for (lbl, shp) in [("embed_tokens", embed), ("lm_head", head)] {
+        if let Some(s) = shp.filter(|s| !valid_vocab_2d(s, vocab_size, hidden_dim)) {
+            return err(format!(
+                "Import {lbl} {s:?} mismatches [{vocab_size}, {hidden_dim}]"
+            ));
+        }
     }
     if let (Some(e), Some(h)) = (embed, head) {
         if e != h {
-            return err(format!("Import embed_tokens shape {e:?} != lm_head shape {h:?}"));
+            return err(format!("Import embed_tokens {e:?} != lm_head {h:?}"));
         }
     }
-    let lm_vocab = head.or(embed).map_or(vocab_size, |s| s[0]);
+    let lm_vocab = head.or(embed).map_or(vocab_size, |s| {
+        if vocab_size > 0 {
+            vocab_size
+        } else {
+            s[usize::from(hidden_dim > 0 && s[0] == hidden_dim)]
+        }
+    });
     if let Some(tok) = tokenizer.filter(|t| lm_vocab > 0 && t.vocabulary.len() > lm_vocab) {
-        return err(format!("Import tokenizer vocab ({}) exceeds lm_head vocab ({lm_vocab})", tok.vocabulary.len()));
+        return err(format!(
+            "Import tokenizer vocab ({}) exceeds lm_head vocab ({lm_vocab})",
+            tok.vocabulary.len()
+        ));
     }
     Ok(())
 }
@@ -765,12 +778,14 @@ fn streaming_sharded_import(
         tokenizer.as_ref(),
         output_path,
     );
-    if let (Some(tok), Some(mv)) = (tokenizer.as_ref(), model_config.as_ref().and_then(|c| c.vocab_size)) {
-        if mv > 0 && tok.vocabulary.len() > mv {
-            return Err(AprenderError::FormatError {
-                message: format!("Import tokenizer vocab ({}) exceeds model vocab_size ({mv})", tok.vocabulary.len()),
-            });
-        }
+    let mv = model_config.as_ref().and_then(|c| c.vocab_size).unwrap_or(0);
+    if let Some(tok) = tokenizer.as_ref().filter(|t| mv > 0 && t.vocabulary.len() > mv) {
+        return Err(AprenderError::FormatError {
+            message: format!(
+                "Import tokenizer vocab ({}) exceeds model vocab_size ({mv})",
+                tok.vocabulary.len()
+            ),
+        });
     }
 
     eprintln!(

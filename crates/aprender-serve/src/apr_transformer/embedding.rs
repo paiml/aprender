@@ -257,39 +257,53 @@ impl AprTransformer {
         tensors
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn validate_vocab_tensor_shape(
         tensors: &std::collections::BTreeMap<String, (usize, usize, Vec<usize>, u8)>,
         names: &[&str],
         elements: usize,
-        vocab_size: usize,
-        hidden_dim: usize,
+        v: usize,
+        h: usize,
         label: &str,
         allow_empty: bool,
     ) -> Result<()> {
-        if vocab_size == 0 || hidden_dim == 0 || (allow_empty && elements == 0) {
+        if v == 0 || h == 0 || (allow_empty && elements == 0) {
             return Ok(());
         }
-        let expected = vocab_size * hidden_dim;
+        let expected = v * h;
+        let err = |reason| Err(RealizarError::FormatError { reason });
         if elements != expected {
-            return Err(RealizarError::FormatError { reason: format!("{label} len {elements} != {expected}") });
+            return err(format!("{label} len {elements} != {expected}"));
         }
-        let Some((name, dims)) = names.iter().find_map(|n| tensors.get(*n).map(|t| (*n, &t.2))) else { return Ok(()); };
+        let Some((name, dims)) = names.iter().find_map(|n| tensors.get(*n).map(|t| (*n, &t.2)))
+        else {
+            return Ok(());
+        };
         let valid = match dims.as_slice() {
             [d] => *d == expected,
-            [r, c] => (*r == vocab_size && *c == hidden_dim) || (*r == hidden_dim && *c == vocab_size),
+            [r, c] => (*r == v && *c == h) || (*r == h && *c == v),
             _ => true,
         };
         if !valid {
-            return Err(RealizarError::FormatError { reason: format!("{label} '{name}' dims {dims:?} != [{vocab_size}, {hidden_dim}]") });
+            return err(format!("{label} '{name}' dims {dims:?} != [{v}, {h}]"));
         }
         Ok(())
     }
 
-    fn validate_metadata_tok_vocab(metadata: &serde_json::Value, vocab_size: usize) -> Result<()> {
-        let arr_len = metadata.get("tokenizer.vocabulary").and_then(serde_json::Value::as_array).map_or(0, Vec::len);
-        let tok_vocab = arr_len.max(metadata.get("tokenizer.vocab_size").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize);
-        if vocab_size > 0 && tok_vocab > vocab_size {
-            return Err(RealizarError::FormatError { reason: format!("Tokenizer vocab ({tok_vocab}) exceeds vocab_size ({vocab_size})") });
+    fn validate_metadata_tok_vocab(meta: &serde_json::Value, vocab: usize) -> Result<()> {
+        let arr = meta
+            .get("tokenizer.vocabulary")
+            .and_then(|v| v.as_array())
+            .map_or(0, Vec::len);
+        let u = meta
+            .get("tokenizer.vocab_size")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize;
+        let n = arr.max(u);
+        if vocab > 0 && n > vocab {
+            return Err(RealizarError::FormatError {
+                reason: format!("Tokenizer vocab ({n}) exceeds vocab_size ({vocab})"),
+            });
         }
         Ok(())
     }
@@ -442,11 +456,7 @@ impl AprTransformer {
         Self::validate_vocab_tensor_shape(
             tensors,
             &["model.embed_tokens.weight", "token_embd.weight", "tok_embeddings.weight"],
-            token_embedding.len(),
-            vocab_size,
-            hidden_dim,
-            "Embedding",
-            false,
+            token_embedding.len(), vocab_size, hidden_dim, "Embedding", false,
         )?;
 
         // GH-253: Only log embedding size in debug mode
@@ -483,12 +493,13 @@ impl AprTransformer {
         debug_enabled: bool,
     ) -> Result<(Vec<f32>, Option<Vec<u8>>, Option<Vec<u8>>, bool)> {
         if debug_enabled {
-            if let Some((name, dims, dtype)) = ["lm_head.weight", "output.weight"]
+            if let Some((n, dims, dt)) = ["lm_head.weight", "output.weight"]
                 .iter()
                 .find_map(|n| tensors.get(*n).map(|(_, _, dims, dt)| (*n, dims, dt)))
             {
                 eprintln!(
-                    "[APR-LOAD] LM head tensor '{name}': dims={dims:?}, dtype={dtype}, expected [vocab={vocab_size}, hidden={hidden_dim}]"
+                    "[APR-LOAD] LM head '{n}': dims={dims:?}, dtype={dt}, \
+                     expected [vocab={vocab_size}, hidden={hidden_dim}]"
                 );
             }
         }
@@ -687,13 +698,8 @@ impl AprTransformer {
                 &lookup, &tensors, config.vocab_size, config.hidden_dim, debug_enabled,
             )?;
         Self::validate_vocab_tensor_shape(
-            &tensors,
-            &["lm_head.weight", "output.weight"],
-            lm_head_weight.len(),
-            config.vocab_size,
-            config.hidden_dim,
-            "LM head",
-            true,
+            &tensors, &["lm_head.weight", "output.weight"], lm_head_weight.len(),
+            config.vocab_size, config.hidden_dim, "LM head", true,
         )?;
 
         // ALB-094: Use explicit head_dim when available (MoE models like Qwen3.5)

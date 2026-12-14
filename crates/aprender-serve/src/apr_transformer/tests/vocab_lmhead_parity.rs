@@ -180,7 +180,10 @@ fn from_apr_bytes_preserves_padded_lm_head_and_qwen4_text_config() {
     assert_eq!(apr.lm_head_f32().len(), vocab * hidden);
     let logits = apr.forward(&[1, 2]).expect("forward with padded lm_head");
     assert_eq!(logits.len(), vocab);
-    assert!(logits.iter().all(|v| v.is_finite()), "logits must be finite");
+    assert!(
+        logits.iter().all(|v| v.is_finite()),
+        "logits must be finite"
+    );
 }
 
 #[test]
