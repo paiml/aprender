@@ -1,3 +1,16 @@
+#[cfg(all(feature = "inference", feature = "cuda"))]
+fn apr_gpu_provenance(
+    path: &Path, config: &ServerConfig, arch: Option<&str>, max_ctx: Option<usize>, layers: Option<usize>,
+) -> Result<(realizar::api::ModelSourceInfo, Option<realizar::api::OffloadReport>)> {
+    let mut src = realizar::api::ModelSourceInfo::from_path(path).with_context_length(config.context_length);
+    if let Some(a) = arch { src = src.with_architecture(a); }
+    if let Some(c) = max_ctx { src = src.with_model_max_context_length(c); }
+    let offload = layers.map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+        .map(|tot| config.resolve_layers(tot).map(|res| super::offload_report(config, res, tot)))
+        .transpose()?;
+    Ok((src, offload))
+}
+
 /// GH-87 / GH-471: APR GPU serve with Q4K detection.
 ///
 /// Two paths:
@@ -55,32 +68,37 @@ fn start_apr_server_gpu(
         .green()
     );
 
-    // Extract vocabulary from embedded APR metadata
-    let vocab = mapped
-        .metadata
-        .get_embedded_vocabulary()
-        .ok_or_else(|| no_vocabulary("the APR file (no embedded vocabulary)"))?;
-
-    // GH-88: Extract merge rules for proper BPE tokenization (HuggingFace models)
-    let merges = mapped.metadata.get_embedded_merges();
+    let cfg = quantized.config();
+    let (model_source, offload) = apr_gpu_provenance(
+        model_path, config, Some(cfg.architecture.as_str()), Some(cfg.context_length), Some(quantized.layers().len()),
+    )?;
+    if quantized.first_gpu_unsupported_quant().is_some() {
+        return Err(CliError::InferenceFailed("APR model uses a quantization type without a verified GPU kernel (PMAT-785)".into()));
+    }
+    let (vocab, merges, eos_id) = AppState::load_apr_serve_tokenizer(model_path, Some(&mapped.metadata), true)
+        .ok_or_else(|| no_vocabulary("the APR file (no embedded vocabulary, no sibling tokenizer.json)"))?;
+    let vocab = AppState::align_serve_vocab(vocab, cfg.vocab_size).map_err(|e| CliError::InferenceFailed(e.to_string()))?;
 
     println!("{}", "Enabling fused CUDA acceleration (GH-87)...".cyan());
 
-    let mut cuda_model = OwnedQuantizedModelCuda::new(quantized, 0)
-        .map_err(|e| CliError::InferenceFailed(format!("CUDA init failed: {e}")))?;
+    let mut cuda_model =
+        OwnedQuantizedModelCuda::with_max_seq_len(quantized, 0, config.context_length)
+            .map_err(|e| CliError::InferenceFailed(format!("CUDA init failed: {e}")))?;
 
     preload_gpu_weights(&mut cuda_model);
     println!("{}", "CUDA fused Q4K model ready".green());
 
     // GH-88: Use BPE tokenizer with merge rules when available (SafeTensors/HF imports).
-    let state = if let Some(merge_rules) = merges {
-        AppState::with_cuda_model_and_bpe(cuda_model, vocab, merge_rules)
-    } else {
+    let mut state = if merges.is_empty() {
         AppState::with_cuda_model_and_vocab(cuda_model, vocab)
+    } else {
+        AppState::with_cuda_model_and_bpe(cuda_model, vocab, merges)
     }
     .map_err(|e| CliError::InferenceFailed(format!("Failed to create state: {e}")))?
-    .with_verbose(false) // with_batch_config deferred until realizar API stabilizes
+    .with_eos_token_id(eos_id)
+    .with_model_source(model_source)
     .with_verbose(config.verbose);
+    if let Some(offload) = offload { state = state.with_offload_report(offload); }
 
     let app = build_gguf_router_from_config(state, config)?; // #5478
     run_server_async(app, &config.bind_addr(), "APR GPU (fused Q4K kernels)")
@@ -116,20 +134,12 @@ fn start_apr_q4k_server_gpu(
 
     let model_str = model_path.to_string_lossy();
 
+    let apr = AprV2Model::load(model_path).ok();
     // Load tokenizer from sibling file or embedded metadata
     // ALB-109: Capture EOS token ID — Qwen3 uses 151643, not 0/2
     eprintln!("[GH-471] Loading tokenizer...");
-    let (vocab, eos_id) = AprV2Model::load_tokenizer_from_sibling(model_path)
-        .map(|(v, _, eos)| (v, eos))
-        .or_else(|| {
-            AprV2Model::load(model_path)
-                .ok()
-                .and_then(|m| m.load_embedded_tokenizer())
-                .map(|t| (t.id_to_token.clone(), None))
-        })
-        .ok_or_else(|| {
-            no_vocabulary("the APR model (no sibling tokenizer.json, no embedded tokenizer)")
-        })?;
+    let (vocab, merges, eos_id) = AppState::load_apr_serve_tokenizer(model_path, apr.as_ref().map(AprV2Model::metadata), false)
+        .ok_or_else(|| no_vocabulary("the APR model (no sibling tokenizer.json, no embedded tokenizer)"))?;
 
     println!("  Vocab: {} tokens", vocab.len());
     if let Some(eos) = eos_id {
@@ -142,15 +152,18 @@ fn start_apr_q4k_server_gpu(
     // refuses a missing `num_layers` by name (`parse_apr_q4k_config`).
     // #3791: the declared architecture also picks the chat template — this state holds no
     // model object for the shared selector to read it from.
-    let mut declared_architecture = None;
-    if let Ok(apr) = AprV2Model::load(model_path) {
+    let (mut declared_architecture, mut offload) = (None, None);
+    let mut model_source = realizar::api::ModelSourceInfo::from_path(model_path)
+        .with_context_length(config.context_length);
+    if let Some(ref apr) = apr {
         let meta = apr.metadata();
         declared_architecture = meta.architecture.clone();
         if let Some(refusal) = meta.num_layers.and_then(|layers| {
-            zero_layer_refusal(meta.architecture.as_deref().unwrap_or("apr"), layers)
+            zero_layer_refusal(declared_architecture.as_deref().unwrap_or("apr"), layers)
         }) {
             return Err(refusal);
         }
+        (model_source, offload) = apr_gpu_provenance(model_path, config, declared_architecture.as_deref(), meta.max_position_embeddings, meta.num_layers)?;
 
         // #3885: THE LOAD-TIME REJECTION THE FALLBACK DEPENDS ON.
         //
@@ -184,9 +197,13 @@ fn start_apr_q4k_server_gpu(
     let q4k_tx = apr_q4k_scheduler::spawn_apr_q4k_inference_thread(&model_str)
         .map_err(|e| CliError::InferenceFailed(format!("Q4K inference thread failed: {e}")))?;
 
-    let mut state = AppState::with_apr_q4k_and_vocab_eos(q4k_tx, vocab, eos_id)
+    let mut state = AppState::with_apr_q4k_and_bpe_eos(q4k_tx, vocab, merges, eos_id)
         .map_err(|e| CliError::InferenceFailed(format!("Failed to create state: {e}")))?
+        .with_model_source(model_source)
         .with_verbose(config.verbose);
+    if let Some(offload) = offload {
+        state = state.with_offload_report(offload);
+    }
     if let Some(architecture) = declared_architecture {
         state = state.with_architecture(architecture);
     }
