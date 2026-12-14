@@ -529,6 +529,12 @@ pub struct AssetRow {
     pub kind: String,
     pub source: String,
 }
+/// One edge in the index `cites` table (`citing_sha256` -> `cited_sha256`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiteRow {
+    pub citing_sha256: String,
+    pub cited_sha256: String,
+}
 /// Compute lowercase hex SHA-256 digest of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
@@ -539,6 +545,8 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 pub struct PersistedIndex {
     #[serde(default, alias = "asset")]
     pub assets: Vec<AssetRow>,
+    #[serde(default)]
+    pub cites: Vec<CiteRow>,
     pub chunks: Vec<PersistedChunk>,
     embeddings: Vec<Vec<f32>>,
     dimension: usize,
@@ -559,6 +567,24 @@ impl PersistedIndex {
             self.assets.push(a);
         }
         Ok(())
+    }
+    /// Record a citation edge without re-indexing the cited asset's text.
+    pub fn add_cite(&mut self, citing: &str, cited: &str) -> Result<()> {
+        let ok = !citing.trim().is_empty() && !cited.trim().is_empty();
+        anyhow::ensure!(ok, "empty");
+        let e = CiteRow {
+            citing_sha256: citing.into(),
+            cited_sha256: cited.into(),
+        };
+        if !self.cites.contains(&e) {
+            self.cites.push(e);
+        }
+        Ok(())
+    }
+    /// Query `cited_sha256` values referenced by `citing_sha256`.
+    pub fn cited_by(&self, s: &str) -> Vec<&str> {
+        let it = self.cites.iter().filter(|c| c.citing_sha256 == s);
+        it.map(|c| &*c.cited_sha256).collect()
     }
     /// Verify every asset has a relative `source`, unique `sha256`, and no chunk lacks an asset.
     pub fn validate_assets(&self) -> Result<()> {
