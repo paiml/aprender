@@ -76,6 +76,16 @@ impl LoRAConfig {
         self
     }
 
+    /// Validate Qwen4 target names (refusing `all_linear`, router, routed experts, and unknown modules).
+    pub fn validate_qwen4_targets(&self) -> Result<Vec<String>, super::Qwen4TargetError> {
+        if self.all_linear {
+            return super::resolve_qwen4_targets(&["all_linear"]);
+        }
+        let mut refs: Vec<&str> = self.target_modules.iter().map(String::as_str).collect();
+        refs.sort_unstable();
+        super::resolve_qwen4_targets(&refs)
+    }
+
     /// Target specific layer indices
     ///
     /// # Example
@@ -131,10 +141,11 @@ impl LoRAConfig {
                         .map(String::from)
                         .collect()
                 }
-                "qwen4-attn-shared" | "qwen4_attn_shared" | "attention+shared_expert" => {
-                    return super::qwen4_attention_shared_expert_targets()
+                _ => {
+                    if super::Qwen4TargetPreset::from_name(&modules[0]).is_ok() {
+                        return super::qwen4_attention_shared_expert_targets();
+                    }
                 }
-                _ => {}
             }
         }
         modules.to_vec()
