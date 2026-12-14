@@ -317,7 +317,7 @@ fn gpu_backend_notice(
 /// selection is exactly `[q_proj, v_proj]`. Pure, so it is testable without a GPU.
 /// Compiled only where it is called (the `wgpu` route) or tested, so a default build has no
 /// dead code.
-#[cfg(any(feature = "wgpu", test))]
+#[cfg(all(feature = "training", any(feature = "wgpu", test)))]
 fn wgpu_target_refusal(
     targets: &[entrenar::finetune::instruct_pipeline::LoraModule],
 ) -> Option<String> {

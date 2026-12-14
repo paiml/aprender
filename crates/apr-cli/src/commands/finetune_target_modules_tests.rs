@@ -81,7 +81,7 @@ fn run_refuses_bad_targets_and_plans_all_linear_before_model_load() {
 }
 
 #[test]
-fn wgpu_route_refuses_every_target_set_but_q_and_v_before_any_work() {
+fn wgpu_route_refuses_every_target_set_but_q_and_v() {
     assert_eq!(wgpu_target_refusal(&LoraModule::default_targets()), None);
     let msg = wgpu_target_refusal(&LoraModule::ALL).expect("all-linear must be refused on WGPU");
     assert!(
