@@ -18,52 +18,75 @@ fn absent_and_valid_target_modules_preserve_canonical_q_and_v() {
 }
 
 #[test]
-fn bogus_empty_and_unsupported_target_modules_are_refused() {
-    let err = |s: &str| cli_target_modules_or(Some(s)).unwrap_err().to_string();
-    assert!(err("q_proj,bogus_proj").contains("bogus_proj"));
+fn bogus_and_empty_target_modules_are_refused_by_name() {
+    let err = |s: &str| {
+        cli_target_modules_or(Some(s))
+            .expect_err("must refuse")
+            .to_string()
+    };
+    for bad in ["bogus_proj", "embed_tokens", "lm_head"] {
+        assert!(err(bad).contains(bad), "must name {bad}: {}", err(bad));
+        let combo = format!("q_proj,{bad}");
+        assert!(
+            err(&combo).contains(bad),
+            "must name {bad}: {}",
+            err(&combo)
+        );
+    }
     for empty in ["", "   "] {
         assert!(err(empty).contains("empty"), "{empty:?}");
-    }
-    for (raw, name) in [
-        ("all-linear", "down_proj"),
-        ("all_linear", "k_proj"),
-        ("q_proj,k_proj", "k_proj"),
-    ] {
-        let msg = err(raw);
-        assert!(
-            msg.contains("not supported") && msg.contains(name),
-            "{raw}: {msg}"
-        );
     }
 }
 
 #[test]
-fn run_refuses_bad_and_unsupported_targets_before_model_load() {
+fn all_linear_and_subsets_are_accepted_in_canonical_order() {
+    assert_eq!(
+        cli_target_modules_or(Some("all-linear")).expect("all-linear"),
+        LoraModule::ALL.to_vec()
+    );
+    assert_eq!(
+        cli_target_modules_or(Some("ALL_LINEAR")).expect("ALL_LINEAR"),
+        LoraModule::ALL.to_vec()
+    );
+    assert_eq!(
+        cli_target_modules_or(Some("down_proj, q_proj, k_proj, gate_proj")).expect("subset"),
+        vec![
+            LoraModule::QProj,
+            LoraModule::KProj,
+            LoraModule::GateProj,
+            LoraModule::DownProj,
+        ]
+    );
+}
+
+#[test]
+fn run_refuses_bad_targets_and_plans_all_linear_before_model_load() {
     let missing = Path::new("/nonexistent/8634-c2-model.apr");
     for (raw, name) in [
         ("bogus_proj", "bogus_proj"),
+        ("embed_tokens", "embed_tokens"),
+        ("lm_head", "lm_head"),
         ("", "empty"),
-        ("all-linear", "down_proj"),
-        ("q_proj,k_proj", "k_proj"),
     ] {
         let msg = run_tm(Some(missing), None, false, Some(raw))
-            .unwrap_err()
+            .expect_err("bad target must refuse")
             .to_string();
         assert!(
             msg.contains(name) && !msg.contains("Cannot read model"),
             "{raw:?}: {msg}"
         );
     }
+    run_tm(None, Some("1B"), true, Some("all-linear")).expect("plan all-linear");
+    run_tm(None, Some("1B"), true, Some("q_proj,k_proj,v_proj,o_proj")).expect("plan attn");
 }
 
 #[test]
 fn valid_target_modules_populates_instruct_config_and_plans() {
-    let targets = cli_target_modules_or(Some("q_proj,v_proj")).unwrap();
-    let opt = resolve_run_config(1_000_000_000, 16.0, FinetuneMethod::LoRA, Some(8)).unwrap();
-    assert_eq!(
-        build_instruct_config(&opt, 1e-4, 1, None, targets.clone()).lora_target_modules,
-        targets
-    );
-    run_tm(None, Some("1B"), true, Some("q_proj,v_proj")).unwrap();
-    run_tm(None, Some("1B"), true, None).unwrap();
+    let targets = cli_target_modules_or(Some("all-linear")).expect("all-linear");
+    let opt = resolve_run_config(1_000_000_000, 16.0, FinetuneMethod::LoRA, Some(8)).expect("plan");
+    let cfg = build_instruct_config(&opt, 1e-4, 1, None, targets.clone());
+    assert_eq!(cfg.lora_target_modules.len(), 7);
+    assert_eq!(cfg.lora_target_modules, targets);
+    run_tm(None, Some("1B"), true, Some("q_proj,v_proj")).expect("plan qv");
+    run_tm(None, Some("1B"), true, None).expect("plan default");
 }

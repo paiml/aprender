@@ -25,7 +25,7 @@ impl InstructPipeline {
         vocab_size: usize,
     ) -> InstructStepResult {
         let loss_start = prompt_len.saturating_sub(1);
-        let loss_end = seq_len - 1;
+        let loss_end = seq_len.saturating_sub(1);
         let num_loss_tokens = loss_end.saturating_sub(loss_start);
 
         if num_loss_tokens == 0 {

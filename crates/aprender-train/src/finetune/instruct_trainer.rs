@@ -565,23 +565,28 @@ impl InstructTrainer {
         // Save LoRA adapter weights as SafeTensors
         let mut tensor_data: Vec<(String, Vec<u8>, Vec<usize>)> = Vec::new();
 
+        let num_layers = self.pipeline.model.config().num_hidden_layers.max(1);
+        let per_layer = (self.pipeline.lora_layers.len() / num_layers).max(1);
         for (idx, lora) in self.pipeline.lora_layers.iter().enumerate() {
-            let layer = idx / 2;
-            let proj = if idx % 2 == 0 { "q" } else { "v" };
+            let layer = idx / per_layer;
+            let proj_name = lora.target().map_or(
+                if idx % 2 == 0 { "q_proj" } else { "v_proj" },
+                super::instruct_pipeline::LoraModule::name,
+            );
 
             // LoRA A: [rank, d_in]
             let a_data = lora.lora_a().data();
             let a_bytes: Vec<u8> =
                 bytemuck::cast_slice(a_data.as_slice().expect("contiguous lora_a")).to_vec();
             let a_shape = vec![lora.rank(), lora.d_in()];
-            tensor_data.push((format!("lora.{layer}.{proj}_proj.lora_a"), a_bytes, a_shape));
+            tensor_data.push((format!("lora.{layer}.{proj_name}.lora_a"), a_bytes, a_shape));
 
             // LoRA B: [d_out, rank]
             let b_data = lora.lora_b().data();
             let b_bytes: Vec<u8> =
                 bytemuck::cast_slice(b_data.as_slice().expect("contiguous lora_b")).to_vec();
             let b_shape = vec![lora.d_out(), lora.rank()];
-            tensor_data.push((format!("lora.{layer}.{proj}_proj.lora_b"), b_bytes, b_shape));
+            tensor_data.push((format!("lora.{layer}.{proj_name}.lora_b"), b_bytes, b_shape));
         }
 
         let views: Vec<(&str, safetensors::tensor::TensorView<'_>)> = tensor_data
