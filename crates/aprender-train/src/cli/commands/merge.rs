@@ -249,18 +249,13 @@ fn add_scaled_lora_delta(
     }
 }
 
-fn validate_merge_vocab_shapes(
+pub(super) fn validate_merge_vocab_shapes(
     base_path: &Path,
     base_tensors: &SafeTensors<'_>,
 ) -> Result<(), String> {
-    let embed = base_tensors
-        .tensor("model.embed_tokens.weight")
-        .or_else(|_| base_tensors.tensor("embed_tokens.weight"))
-        .ok();
-    let head = base_tensors
-        .tensor("lm_head.weight")
-        .or_else(|_| base_tensors.tensor("output.weight"))
-        .ok();
+    let get = |a, b| base_tensors.tensor(a).or_else(|_| base_tensors.tensor(b)).ok();
+    let embed = get("model.embed_tokens.weight", "embed_tokens.weight");
+    let head = get("lm_head.weight", "output.weight");
     for (label, tv) in [("embed_tokens", &embed), ("lm_head", &head)] {
         if let Some(t) =
             tv.as_ref().filter(|t| t.shape().len() != 2 || t.shape()[0] == 0 || t.shape()[1] == 0)
@@ -2151,26 +2146,5 @@ mod tests {
             "BF16 adapter must decode to base+scale*(B@A)=6.5; got {} (main: BF16 read as f32 → garbage)",
             merged[0]
         );
-    }
-
-    #[test]
-    fn test_validate_merge_vocab_shapes_refuses_malformed_tokenizer_json_g6() {
-        let dir = tempfile::tempdir().unwrap();
-        let base_path = dir.path().join("base.safetensors");
-        write_st(
-            &base_path,
-            &[(
-                "lm_head.weight",
-                safetensors::tensor::Dtype::F32,
-                vec![4, 2],
-                f32_bytes(&[0.0; 8]),
-            )],
-        );
-        std::fs::write(dir.path().join("tokenizer.json"), b"{not valid json").unwrap();
-        let data = std::fs::read(&base_path).unwrap();
-        let st = SafeTensors::deserialize(&data).unwrap();
-        let err = validate_merge_vocab_shapes(&base_path, &st)
-            .expect_err("malformed sibling tokenizer.json must fail merge");
-        assert!(err.contains("Invalid tokenizer.json"), "got: {err}");
     }
 }

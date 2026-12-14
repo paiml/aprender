@@ -93,12 +93,8 @@ impl InstructPipeline {
     }
 
     fn load_bpe_tokenizer(path: &Path, vocab: usize) -> crate::Result<HfTokenizer> {
-        let tok = HfTokenizer::from_file(path).map_err(|e| {
-            crate::Error::ConfigError(format!(
-                "Failed to load tokenizer from '{}': {e}. Training requires a BPE tokenizer.",
-                path.display(),
-            ))
-        })?;
+        let tok = HfTokenizer::from_file(path)
+            .map_err(|e| crate::Error::ConfigError(format!("Failed to load tokenizer: {e}")))?;
         Self::validate_tokenizer_vocab(&tok, vocab)?;
         Ok(tok)
     }
@@ -135,10 +131,7 @@ impl InstructPipeline {
         let optimizer = AdamW::default_params(instruct_config.learning_rate);
 
         let tokenizer = Some(early_tok.ok_or_else(|| {
-            crate::Error::ConfigError(format!(
-                "No tokenizer.json found in '{}'. Training requires a BPE tokenizer.",
-                model_dir.display(),
-            ))
+            crate::Error::ConfigError(format!("No tokenizer.json in '{}'", model_dir.display()))
         })?);
 
         #[allow(unused_mut)]

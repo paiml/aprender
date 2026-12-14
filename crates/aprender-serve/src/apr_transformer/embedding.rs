@@ -11,14 +11,10 @@ impl AprTransformer {
             .get("model_config")
             .and_then(serde_json::Value::as_str)
             .and_then(|s| serde_json::from_str(s).ok());
-        let text_config = metadata.get("text_config").filter(|v| v.is_object());
-        let fallback = |key: &str| -> Option<&serde_json::Value> {
-            text_config.and_then(|tc| tc.get(key)).or_else(|| {
-                model_config_parsed.as_ref().and_then(|mc| {
-                    mc.get(key)
-                        .or_else(|| mc.get("text_config").and_then(|tc| tc.get(key)))
-                })
-            })
+        let tc = metadata.get("text_config").filter(|v| v.is_object());
+        let fallback = |k: &str| -> Option<&serde_json::Value> {
+            tc.and_then(|c| c.get(k))
+                .or_else(|| model_config_parsed.as_ref().and_then(|m| m.get(k).or_else(|| m["text_config"].get(k))))
         };
 
         let hidden_dim = metadata
@@ -257,13 +253,11 @@ impl AprTransformer {
         tensors
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn validate_vocab_tensor_shape(
         tensors: &std::collections::BTreeMap<String, (usize, usize, Vec<usize>, u8)>,
         names: &[&str],
         elements: usize,
-        v: usize,
-        h: usize,
+        (v, h): (usize, usize),
         label: &str,
         allow_empty: bool,
     ) -> Result<()> {
@@ -291,15 +285,10 @@ impl AprTransformer {
     }
 
     fn validate_metadata_tok_vocab(meta: &serde_json::Value, vocab: usize) -> Result<()> {
-        let arr = meta
-            .get("tokenizer.vocabulary")
-            .and_then(|v| v.as_array())
-            .map_or(0, Vec::len);
-        let u = meta
-            .get("tokenizer.vocab_size")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as usize;
-        let n = arr.max(u);
+        let n = meta["tokenizer.vocabulary"]
+            .as_array()
+            .map_or(0, Vec::len)
+            .max(meta["tokenizer.vocab_size"].as_u64().unwrap_or(0) as usize);
         if vocab > 0 && n > vocab {
             return Err(RealizarError::FormatError {
                 reason: format!("Tokenizer vocab ({n}) exceeds vocab_size ({vocab})"),
@@ -456,7 +445,7 @@ impl AprTransformer {
         Self::validate_vocab_tensor_shape(
             tensors,
             &["model.embed_tokens.weight", "token_embd.weight", "tok_embeddings.weight"],
-            token_embedding.len(), vocab_size, hidden_dim, "Embedding", false,
+            token_embedding.len(), (vocab_size, hidden_dim), "Embedding", false,
         )?;
 
         // GH-253: Only log embedding size in debug mode
@@ -497,10 +486,7 @@ impl AprTransformer {
                 .iter()
                 .find_map(|n| tensors.get(*n).map(|(_, _, dims, dt)| (*n, dims, dt)))
             {
-                eprintln!(
-                    "[APR-LOAD] LM head '{n}': dims={dims:?}, dtype={dt}, \
-                     expected [vocab={vocab_size}, hidden={hidden_dim}]"
-                );
+                eprintln!("[APR-LOAD] LM head '{n}': dims={dims:?}, dtype={dt}");
             }
         }
 
@@ -699,7 +685,7 @@ impl AprTransformer {
             )?;
         Self::validate_vocab_tensor_shape(
             &tensors, &["lm_head.weight", "output.weight"], lm_head_weight.len(),
-            config.vocab_size, config.hidden_dim, "LM head", true,
+            (config.vocab_size, config.hidden_dim), "LM head", true,
         )?;
 
         // ALB-094: Use explicit head_dim when available (MoE models like Qwen3.5)

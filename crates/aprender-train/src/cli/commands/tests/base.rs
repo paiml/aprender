@@ -1082,3 +1082,24 @@ fn test_run_command_normal_log_level() {
     let result = run_command(cli);
     assert!(result.is_ok());
 }
+
+#[test]
+fn test_validate_merge_vocab_shapes_refuses_malformed_tokenizer_json_g6() {
+    use safetensors::tensor::{Dtype, TensorView};
+    use safetensors::SafeTensors;
+
+    let dir = TempDir::new().expect("tempdir");
+    let base_path = dir.path().join("base.safetensors");
+    let bytes = vec![0u8; 4 * 2 * 4];
+    let views = vec![(
+        "lm_head.weight",
+        TensorView::new(Dtype::F32, vec![4, 2], &bytes).expect("tensor view"),
+    )];
+    safetensors::serialize_to_file(views, None, &base_path).expect("write safetensors");
+    std::fs::write(dir.path().join("tokenizer.json"), b"{not valid json").expect("write bad json");
+    let data = std::fs::read(&base_path).expect("read safetensors");
+    let st = SafeTensors::deserialize(&data).expect("parse safetensors");
+    let err = super::super::merge::validate_merge_vocab_shapes(&base_path, &st)
+        .expect_err("malformed sibling tokenizer.json must fail merge");
+    assert!(err.contains("Invalid tokenizer.json"), "got: {err}");
+}

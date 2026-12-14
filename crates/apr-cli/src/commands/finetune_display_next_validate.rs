@@ -950,18 +950,12 @@ mod g6_vocab_merge_tests {
     fn apr(vs: usize, tv: usize) -> Vec<u8> {
         let mut m = AprV2Metadata {
             architecture: Some("qwen2".into()),
-            hidden_size: Some(4),
-            num_layers: Some(1),
-            num_heads: Some(1),
-            intermediate_size: Some(4),
-            vocab_size: Some(vs),
-            ..AprV2Metadata::new("qwen2")
+            hidden_size: Some(4), num_layers: Some(1), num_heads: Some(1),
+            intermediate_size: Some(4), vocab_size: Some(vs), ..AprV2Metadata::new("qwen2")
         };
         let v: Vec<String> = (0..tv).map(|i| format!("t{i}")).collect();
-        m.custom
-            .insert("tokenizer.vocabulary".into(), serde_json::json!(v));
-        m.custom
-            .insert("tokenizer.merges".into(), serde_json::json!(["t0 t1"]));
+        m.custom.insert("tokenizer.vocabulary".into(), serde_json::json!(v));
+        m.custom.insert("tokenizer.merges".into(), serde_json::json!(["t0 t1"]));
         AprV2Writer::new(m).write().expect("apr")
     }
     #[test]

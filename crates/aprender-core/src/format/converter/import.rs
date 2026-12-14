@@ -181,12 +181,8 @@ pub fn apr_import<P: AsRef<Path>>(
         options.strict,
     )?;
     if effective_arch.is_llm() {
-        validate_import_vocab_lm_head(
-            &mapped_tensors,
-            vocab_size,
-            hidden_dim,
-            load_result.tokenizer.as_ref(),
-        )?;
+        let tok = load_result.tokenizer.as_ref();
+        validate_import_vocab_lm_head(&mapped_tensors, vocab_size, hidden_dim, tok)?;
     }
 
     // GH-279: Architecture completeness gate for SafeTensors path
@@ -478,16 +474,16 @@ fn enforce_arch_completeness_gate_inferred(
         })
 }
 
-fn valid_vocab_2d(s: &[usize], vocab_size: usize, hidden_dim: usize) -> bool {
+pub(super) fn valid_vocab_2d(s: &[usize], v: usize, h: usize) -> bool {
     let [r, c] = *s else { return false };
-    let ok = |v, h| (vocab_size == 0 || v == vocab_size) && (hidden_dim == 0 || h == hidden_dim);
+    let ok = |a, b| (v == 0 || a == v) && (h == 0 || b == h);
     r > 0 && c > 0 && (ok(r, c) || ok(c, r))
 }
 
-fn validate_import_vocab_lm_head(
+pub(super) fn validate_import_vocab_lm_head(
     tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
-    vocab_size: usize,
-    hidden_dim: usize,
+    v: usize,
+    h: usize,
     tokenizer: Option<&GgufTokenizer>,
 ) -> Result<()> {
     let err = |message| Err(AprenderError::FormatError { message });
@@ -495,27 +491,20 @@ fn validate_import_vocab_lm_head(
     let embed = get("model.embed_tokens.weight", "token_embd.weight");
     let head = get("lm_head.weight", "output.weight");
     for (lbl, shp) in [("embed_tokens", embed), ("lm_head", head)] {
-        if let Some(s) = shp.filter(|s| !valid_vocab_2d(s, vocab_size, hidden_dim)) {
-            return err(format!(
-                "Import {lbl} {s:?} mismatches [{vocab_size}, {hidden_dim}]"
-            ));
+        if let Some(s) = shp.filter(|s| !valid_vocab_2d(s, v, h)) {
+            return err(format!("Import {lbl} {s:?} mismatches [{v}, {h}]"));
         }
     }
-    if let (Some(e), Some(h)) = (embed, head) {
-        if e != h {
-            return err(format!("Import embed_tokens {e:?} != lm_head {h:?}"));
+    if let (Some(e), Some(hd)) = (embed, head) {
+        if e != hd {
+            return err(format!("Import embed_tokens {e:?} != lm_head {hd:?}"));
         }
     }
-    let lm_vocab = head.or(embed).map_or(vocab_size, |s| {
-        if vocab_size > 0 {
-            vocab_size
-        } else {
-            s[usize::from(hidden_dim > 0 && s[0] == hidden_dim)]
-        }
-    });
-    if let Some(tok) = tokenizer.filter(|t| lm_vocab > 0 && t.vocabulary.len() > lm_vocab) {
+    let s = head.or(embed).filter(|_| v == 0);
+    let lm = s.map_or(v, |s| s[usize::from(h > 0 && s[0] == h)]);
+    if let Some(tok) = tokenizer.filter(|t| lm > 0 && t.vocabulary.len() > lm) {
         return err(format!(
-            "Import tokenizer vocab ({}) exceeds lm_head vocab ({lm_vocab})",
+            "Import tokenizer vocab ({}) exceeds lm_head vocab ({lm})",
             tok.vocabulary.len()
         ));
     }
@@ -778,15 +767,10 @@ fn streaming_sharded_import(
         tokenizer.as_ref(),
         output_path,
     );
-    let mv = model_config.as_ref().and_then(|c| c.vocab_size).unwrap_or(0);
-    if let Some(tok) = tokenizer.as_ref().filter(|t| mv > 0 && t.vocabulary.len() > mv) {
-        return Err(AprenderError::FormatError {
-            message: format!(
-                "Import tokenizer vocab ({}) exceeds model vocab_size ({mv})",
-                tok.vocabulary.len()
-            ),
-        });
-    }
+    let mv = model_config
+        .as_ref()
+        .map_or(0, |c| c.vocab_size.unwrap_or(0));
+    validate_import_vocab_lm_head(&BTreeMap::new(), mv, 0, tokenizer.as_ref())?;
 
     eprintln!(
         "[realizar#136] Streaming import: {} shards, {} tensors → {}",
