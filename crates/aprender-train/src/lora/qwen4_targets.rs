@@ -25,14 +25,6 @@ pub enum Qwen4TargetError {
     #[error("{reason}")]
     InvalidSizeSpec { reason: String },
 }
-impl Qwen4TargetError {
-    pub fn rejected(&self) -> &[(String, Qwen4TargetRefusalKind)] {
-        match self {
-            Self::RejectedTargets { rejected } => rejected,
-            _ => &[],
-        }
-    }
-}
 /// Named LoRA target preset for Qwen4 checkpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Qwen4TargetPreset {
@@ -47,10 +39,10 @@ impl Qwen4TargetPreset {
     /// Resolve a preset by name (`# Errors` on unknown preset).
     pub fn from_name(name: &str) -> Result<Self, Qwen4TargetError> {
         match name.trim().to_ascii_lowercase().as_str() {
-            "qwen4-attn-shared"
-            | "qwen4_attn_shared"
-            | "attention+shared_expert"
-            | "attentionplussharedexpert" => Ok(Self::AttentionPlusSharedExpert),
+            "qwen4-attn-shared" | "qwen4_attn_shared" | "attention+shared_expert" => {
+                Ok(Self::AttentionPlusSharedExpert)
+            }
+            "attentionplussharedexpert" => Ok(Self::AttentionPlusSharedExpert),
             _ => Err(Qwen4TargetError::UnknownPreset { name: name.to_string() }),
         }
     }
@@ -161,18 +153,16 @@ fn classify_rejected_target(raw: &str) -> Qwen4TargetRefusalKind {
     use Qwen4TargetRefusalKind as K;
     let low = raw.trim().to_ascii_lowercase();
     let b = low.strip_suffix(".weight").or_else(|| low.strip_suffix(".bias")).unwrap_or(&low);
-    let tail = b.rsplit('.').next();
     let has = |w: &str| w.split(' ').any(|p| low.contains(p));
-    if tail == Some("gate") || has("router ffn_gate_inp") {
-        K::RouterFrozen
-    } else if tail == Some("experts") || has("routed_expert experts. gate_up_proj _exps") {
-        K::RoutedExpertFrozen
-    } else if low.split(['.', '_', '-', '/']).any(|s| s == "ple" || s == "mtp")
-        || has("per_layer ngram nextn eh_proj indexer shared_expert_gate hyper_connection")
-    {
-        K::FrozenModule
-    } else {
-        K::UnsupportedModule
+    match b.rsplit('.').next() {
+        Some("gate") => K::RouterFrozen,
+        Some("experts") => K::RoutedExpertFrozen,
+        _ if has("router ffn_gate_inp") => K::RouterFrozen,
+        _ if has("routed_expert experts. gate_up_proj _exps") => K::RoutedExpertFrozen,
+        _ if low.split(['.', '_', '-', '/']).any(|s| s == "ple" || s == "mtp") => K::FrozenModule,
+        _ if has("per_layer ngram nextn eh_proj indexer") => K::FrozenModule,
+        _ if has("shared_expert_gate hyper_connection") => K::FrozenModule,
+        _ => K::UnsupportedModule,
     }
 }
 
@@ -210,8 +200,10 @@ pub fn qwen4_adapter_size_for_config(
 ) -> Result<Qwen4AdapterSize, Qwen4TargetError> {
     let (r, h, l, nv) = (cfg.rank, s.hidden_size, s.num_hidden_layers, s.linear_num_value_heads);
     let raw: Vec<String> = cfg.target_modules.iter().cloned().collect();
-    let all = cfg.all_linear || raw == ["all_linear"];
-    let tm = LoRAConfig::expand_shorthand(&raw).into_iter().collect();
+    let all = cfg.all_linear || raw.iter().any(|s| s.trim() == "all_linear");
+    let exp = LoRAConfig::expand_shorthand(&raw);
+    let refs: Vec<&str> = exp.iter().map(String::as_str).collect();
+    let tm = resolve_qwen4_targets(&refs).unwrap_or(exp).into_iter().collect();
     let e = LoRAConfig { all_linear: all, target_modules: tm, ..cfg.clone() };
     let cnt = |w: &str| w.split(' ').filter(|n| e.should_apply(n, None)).count();
     let eh = |x: &str| e.target_modules.iter().any(|m| m.contains("experts") && c(m).ends_with(x));
@@ -224,26 +216,29 @@ pub fn qwen4_adapter_size_for_config(
         + usize::from(all || rx || eh("down_proj") || cnt("ffn_down_exps") > 0);
     let (cm, ca) = (usize::checked_mul, usize::checked_add);
     (|| -> Option<Qwen4AdapterSize> {
-        let zero = [r, b, l, h, nv, s.num_attention_heads, s.num_key_value_heads, s.head_dim]
-            .contains(&0)
+        (!([r, b, l, h, s.num_attention_heads, s.num_key_value_heads, s.head_dim].contains(&0)
             || [s.full_attention_interval, s.q_gate_mult, s.linear_num_key_heads].contains(&0)
             || [s.linear_key_head_dim, s.linear_value_head_dim, s.num_experts].contains(&0)
-            || [s.moe_intermediate_size, s.shared_expert_intermediate_size].contains(&0);
-        (!zero).then_some(())?;
+            || [nv, s.moe_intermediate_size, s.shared_expert_intermediate_size].contains(&0)))
+        .then_some(())?;
+        let u: std::collections::BTreeSet<_> = cfg.layers.iter().flatten().copied().collect();
+        (!u.iter().any(|&i| i >= l)).then_some(())?;
+        let (nl, fl) = cfg.layers.as_ref().map_or((l, l / s.full_attention_interval), |_| {
+            (u.len(), u.iter().filter(|&&i| (i + 1) % s.full_attention_interval == 0).count())
+        });
         let t = |n: &str, v: Option<usize>| cm(cnt(n), if cnt(n) > 0 { v? } else { 0 });
-        let (fl, oi) = (l / s.full_attention_interval, cm(s.num_attention_heads, s.head_dim)?);
-        let (qo, kv) = (cm(s.q_gate_mult, oi)?, cm(s.num_key_value_heads, s.head_dim)?);
+        let (oi, vd) = (cm(s.num_attention_heads, s.head_dim)?, cm(nv, s.linear_value_head_dim)?);
+        let q = t("q_proj", ca(h, cm(s.q_gate_mult, oi)?))?;
+        let kv = t("k_proj v_proj", ca(h, cm(s.num_key_value_heads, s.head_dim)?))?;
+        let fs = ca(ca(q, kv)?, t("o_proj", ca(oi, h))?)?;
         let kd = cm(s.linear_num_key_heads, s.linear_key_head_dim)?;
-        let vd = cm(nv, s.linear_value_head_dim)?;
         let qkv = cm(2, kd).and_then(|x| ca(h, x)).and_then(|x| ca(x, vd));
-        let q = t("q_proj", ca(h, qo))?;
-        let fs = ca(ca(q, t("k_proj v_proj", ca(h, kv))?)?, t("o_proj", ca(oi, h))?)?;
         let l0 = ca(t("attn_qkv", qkv)?, t("attn_gate", ca(h, vd))?)?;
         let l1 = ca(t("ssm_alpha ssm_beta", ca(h, nv))?, t("ssm_out", ca(vd, h))?)?;
-        let ap = ca(cm(fl, cm(r, fs)?)?, cm(l - fl, cm(r, ca(l0, l1)?)?)?)?;
-        let sp = cm(cm(l, sh)?, cm(r, ca(h, s.shared_expert_intermediate_size)?)?)?;
-        let rp = if rh { cm(l, cm(r, ca(h, s.num_experts)?)?)? } else { 0 };
-        let xp = cm(cm(l, s.num_experts)?, cm(rc, cm(r, ca(h, s.moe_intermediate_size)?)?)?)?;
+        let ap = ca(cm(fl, cm(r, fs)?)?, cm(nl - fl, cm(r, ca(l0, l1)?)?)?)?;
+        let sp = cm(cm(nl, sh)?, cm(r, ca(h, s.shared_expert_intermediate_size)?)?)?;
+        let rp = if rh { cm(nl, cm(r, ca(h, s.num_experts)?)?)? } else { 0 };
+        let xp = cm(cm(nl, s.num_experts)?, cm(rc, cm(r, ca(h, s.moe_intermediate_size)?)?)?)?;
         let tp = ca(ca(ap, sp)?, ca(rp, xp)?)?;
         Some(Qwen4AdapterSize {
             trainable_params: tp,
@@ -279,12 +274,13 @@ pub fn qwen4_compare_adapter_sizes(
     r: usize,
 ) -> Result<Qwen4AdapterComparison, Qwen4TargetError> {
     let all = qwen4_adapter_size_for_config(s, &LoRAConfig::new(r, 1.0).all_linear_layers(), 2)?;
+    let o = || Qwen4TargetError::InvalidSizeSpec { reason: "qwen4 overflow".into() };
     Ok(Qwen4AdapterComparison {
         preset: qwen4_adapter_size(s, r, 2)?,
         routed_expert_params: all.routed_expert_params_touched,
         router_params: all.router_params_touched,
         all_linear_params: all.trainable_params,
-        all_linear_bytes_f32: all.trainable_params.saturating_mul(4),
+        all_linear_bytes_f32: all.trainable_params.checked_mul(4).ok_or_else(o)?,
         all_linear_bytes_bf16: all.bytes,
     })
 }
@@ -324,8 +320,7 @@ mod tests {
             .expect("alias");
         assert_eq!(alias, vec!["q_proj", "shared_expert.gate_proj", "linear_attn.in_proj_qkv"]);
         for bad in ["router", "routed_experts", "experts.0.gate_proj", "ple", "mtp", "bogus"] {
-            let msg = resolve_qwen4_targets(&["q_proj", bad]).expect_err("bad").to_string();
-            assert!(msg.contains(bad));
+            assert!(resolve_qwen4_targets(&["q_proj", bad]).unwrap_err().to_string().contains(bad));
         }
         let multi = resolve_qwen4_targets(&["router", "mtp"]).expect_err("multi").to_string();
         assert!(multi.contains("router") && multi.contains("mtp"));

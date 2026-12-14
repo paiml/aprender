@@ -3,7 +3,7 @@
 //! Allows selective application of LoRA adapters to specific modules/layers,
 //! commonly used for transformer attention projections (q/k/v/o_proj).
 
-use crate::transformer::TransformerConfig;
+use crate::transformer::TransformerConfig as TC;
 use std::collections::HashSet;
 
 /// Configuration for LoRA adapter targeting
@@ -83,14 +83,14 @@ impl LoRAConfig {
         r.sort_unstable();
         super::resolve_qwen4_targets(if self.all_linear { &["all_linear"] } else { &r })
     }
-    pub(crate) fn validate_for(m: &[String], c: &TransformerConfig) -> crate::Result<()> {
-        let q4 = |s: Option<&str>| s.is_some_and(|v| v.to_ascii_lowercase().contains("qwen4"));
-        if q4(c.hf_model_type.as_deref()) || q4(c.hf_architecture.as_deref()) {
-            let r: Vec<&str> = m.iter().map(String::as_str).collect();
-            super::resolve_qwen4_targets(&r)
-                .map_err(|e| crate::Error::ConfigError(e.to_string()))?;
+    pub(crate) fn validate_for(m: &[String], c: &TC) -> crate::Result<(bool, Vec<String>)> {
+        let f = |s: Option<&str>| s.is_some_and(|v| v.to_ascii_lowercase().contains("qwen4"));
+        if !f(c.hf_model_type.as_deref()) && !f(c.hf_architecture.as_deref()) {
+            return Ok((false, Self::expand_shorthand(m)));
         }
-        Ok(())
+        super::resolve_qwen4_targets(&m.iter().map(String::as_str).collect::<Vec<_>>())
+            .map(|v| (true, v))
+            .map_err(|e| crate::Error::ConfigError(e.to_string()))
     }
     /// Target specific layer indices
     ///
@@ -118,6 +118,9 @@ impl LoRAConfig {
     /// - `"mlp"` → gate/up/down projections
     /// - Explicit module names passed through unchanged
     pub fn expand_shorthand(modules: &[String]) -> Vec<String> {
+        if modules.len() > 1 {
+            return Self::expand_multi(modules);
+        }
         if modules.len() == 1 {
             match modules[0].as_str() {
                 "all_linear" => {
@@ -154,6 +157,13 @@ impl LoRAConfig {
             }
         }
         modules.to_vec()
+    }
+    fn expand_multi(modules: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        for s in modules.iter().flat_map(|m| Self::expand_shorthand(std::slice::from_ref(m))) {
+            (!out.contains(&s)).then(|| out.push(s));
+        }
+        out
     }
 
     /// Check if a module should have LoRA applied

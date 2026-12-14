@@ -8,7 +8,7 @@ use provable_contracts_macros::{ensures, requires};
 fn check_instruct_lora_targets(c: &TransformerConfig, ic: &InstructConfig) -> crate::Result<()> {
     LoraModule::check_supported(&ic.lora_target_modules)?;
     let n: Vec<String> = ic.lora_target_modules.iter().map(|m| m.name().into()).collect();
-    crate::lora::LoRAConfig::validate_for(&n, c)
+    crate::lora::LoRAConfig::validate_for(&n, c).map(|_| ())
 }
 impl InstructPipeline {
     /// Create a new pipeline with random weights.

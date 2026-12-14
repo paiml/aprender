@@ -17,6 +17,14 @@ use entrenar::transformer::{qwen4_fixture_config, qwen4_fixture_spec, Transforme
 use std::collections::HashMap;
 use std::path::Path;
 
+fn rejected_of(err: &Qwen4TargetError) -> &[(String, Qwen4TargetRefusalKind)] {
+    if let Qwen4TargetError::RejectedTargets { rejected } = err {
+        rejected
+    } else {
+        &[]
+    }
+}
+
 const QWEN4_35B_A3B_CONFIG_JSON: &str = r#"{
   "architectures": ["Qwen4ExpForConditionalGeneration"],
   "model_type": "qwen4_exp",
@@ -138,7 +146,7 @@ fn qwen4_refuses_unsupported_and_routed_expert_and_router_targets_by_name() {
         let msg = err.to_string();
         assert!(msg.contains(target), "error must name '{target}': {msg}");
         assert!(
-            err.rejected().iter().any(|(t, k)| t == target && *k == expected_kind),
+            rejected_of(&err).iter().any(|(t, k)| t == target && *k == expected_kind),
             "expected kind {expected_kind:?} for '{target}', got {err:?}"
         );
 
@@ -298,7 +306,7 @@ fn qwen4_ple_token_matching_and_gate_suffix_classification() {
     for unsupported in ["simple_proj", "example_proj", "sample_proj"] {
         let err = resolve_qwen4_targets(&["q_proj", unsupported]).expect_err("must refuse");
         assert_eq!(
-            err.rejected(),
+            rejected_of(&err),
             &[(unsupported.to_string(), Qwen4TargetRefusalKind::UnsupportedModule)],
             "{unsupported} must be UnsupportedModule, not FrozenModule"
         );
@@ -306,7 +314,7 @@ fn qwen4_ple_token_matching_and_gate_suffix_classification() {
     for frozen_ple in ["embed_tokens_per_layer", "per_layer_embed", "mlp.ple_proj", "ple.weight"] {
         let err = resolve_qwen4_targets(&["q_proj", frozen_ple]).expect_err("must refuse");
         assert_eq!(
-            err.rejected(),
+            rejected_of(&err),
             &[(frozen_ple.to_string(), Qwen4TargetRefusalKind::FrozenModule)],
             "{frozen_ple} must be FrozenModule"
         );
@@ -314,14 +322,14 @@ fn qwen4_ple_token_matching_and_gate_suffix_classification() {
     for router in ["gate", "model.layers.0.mlp.gate", "model.layers.0.mlp.gate.weight"] {
         let err = resolve_qwen4_targets(&["q_proj", router]).expect_err("must refuse");
         assert_eq!(
-            err.rejected(),
+            rejected_of(&err),
             &[(router.to_string(), Qwen4TargetRefusalKind::RouterFrozen)],
             "{router} must be RouterFrozen"
         );
     }
     let exp_err = resolve_qwen4_targets(&["q_proj", "experts"]).expect_err("must refuse");
     assert_eq!(
-        exp_err.rejected(),
+        rejected_of(&exp_err),
         &[("experts".to_string(), Qwen4TargetRefusalKind::RoutedExpertFrozen)]
     );
 }
@@ -563,7 +571,7 @@ fn qwen4_classify_rejected_target_labels_bare_gate_and_layer_experts() {
     for router in ["gate.weight", "mlp.gate.bias"] {
         let err = resolve_qwen4_targets(&["q_proj", router]).expect_err("must refuse router");
         assert_eq!(
-            err.rejected(),
+            rejected_of(&err),
             &[(router.to_string(), Qwen4TargetRefusalKind::RouterFrozen)],
             "{router} must classify as RouterFrozen"
         );
@@ -571,9 +579,154 @@ fn qwen4_classify_rejected_target_labels_bare_gate_and_layer_experts() {
     for exp in ["blk.0.experts", "layers.0.experts"] {
         let err = resolve_qwen4_targets(&["q_proj", exp]).expect_err("must refuse experts");
         assert_eq!(
-            err.rejected(),
+            rejected_of(&err),
             &[(exp.to_string(), Qwen4TargetRefusalKind::RoutedExpertFrozen)],
             "{exp} must classify as RoutedExpertFrozen"
         );
     }
+}
+
+#[test]
+fn qwen4_multi_element_shorthand_and_layers_and_compare_overflow() {
+    let multi_q4 =
+        LoRAConfig::expand_shorthand(&["q_proj".to_string(), "qwen4-attn-shared".to_string()]);
+    assert_eq!(multi_q4.len(), 12);
+    assert_eq!(multi_q4[0], "q_proj");
+
+    let multi_std = LoRAConfig::expand_shorthand(&[
+        "attention".to_string(),
+        "mlp".to_string(),
+        "q_proj".to_string(),
+    ]);
+    assert_eq!(
+        multi_std,
+        vec!["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+    );
+
+    let spec = qwen4_fixture_spec();
+    let r = 8;
+    let mixed_preset = LoRAConfig::new(r, 16.0).target_modules(&["q_proj", "qwen4-attn-shared"]);
+    assert_eq!(mixed_preset.validate_qwen4_targets().expect("valid").len(), 12);
+    let sz_mixed = qwen4_adapter_size_for_config(&spec, &mixed_preset, 2).expect("mixed preset");
+    assert_eq!(sz_mixed.trainable_params, 30_400);
+    assert_eq!((sz_mixed.router_params_touched, sz_mixed.routed_expert_params_touched), (0, 0));
+
+    for all_tok in ["all_linear", " all_linear "] {
+        let mixed_all = LoRAConfig::new(r, 16.0).target_modules(&["q_proj", all_tok]);
+        let sz_all = qwen4_adapter_size_for_config(&spec, &mixed_all, 2).expect("mixed all_linear");
+        assert_eq!(sz_all.trainable_params, 131_008);
+        assert_eq!(sz_all.router_params_touched, 2_304);
+        assert_eq!(sz_all.routed_expert_params_touched, 98_304);
+    }
+
+    // Layer-scoped sizing respects cfg.layers, deduplicates, handles empty, and rejects >= L.
+    let layer3 = mixed_preset.clone().target_layers(&[3]);
+    let sz_l3 = qwen4_adapter_size_for_config(&spec, &layer3, 2).expect("layer 3");
+    assert_eq!((sz_l3.attention_params, sz_l3.shared_expert_params), (4_096, 3_072));
+    assert_eq!(sz_l3.trainable_params, 7_168);
+    assert_eq!(
+        qwen4_adapter_size_for_config(&spec, &mixed_preset.clone().target_layers(&[3, 3]), 2)
+            .expect("dedup layers"),
+        sz_l3
+    );
+
+    let layer0 = mixed_preset.clone().target_layers(&[0]);
+    let sz_l0 = qwen4_adapter_size_for_config(&spec, &layer0, 2).expect("layer 0");
+    assert_eq!(sz_l0.attention_params, (18_112 - 4_096) / 3);
+    assert_eq!(sz_l0.shared_expert_params, 3_072);
+
+    let all_layers = mixed_preset.clone().target_layers(&[0, 1, 2, 3]);
+    assert_eq!(qwen4_adapter_size_for_config(&spec, &all_layers, 2).expect("all layers"), sz_mixed);
+
+    let empty_layers = mixed_preset.clone().target_layers(&[]);
+    let sz_empty = qwen4_adapter_size_for_config(&spec, &empty_layers, 2).expect("empty layers");
+    assert_eq!((sz_empty.trainable_params, sz_empty.bytes), (0, 0));
+
+    let oob_layers = mixed_preset.target_layers(&[4]);
+    assert!(matches!(
+        qwen4_adapter_size_for_config(&spec, &oob_layers, 2).expect_err("oob layer"),
+        Qwen4TargetError::InvalidSizeSpec { .. }
+    ));
+
+    // qwen4_compare_adapter_sizes refuses all_linear_params * 4 overflow instead of saturating.
+    let overflow_cmp_spec = Qwen4ModelSpec {
+        num_hidden_layers: 4,
+        hidden_size: 1,
+        num_attention_heads: 1,
+        num_key_value_heads: 1,
+        head_dim: 1,
+        full_attention_interval: 4,
+        q_gate_mult: 1,
+        linear_num_key_heads: 1,
+        linear_num_value_heads: 1,
+        linear_key_head_dim: 1,
+        linear_value_head_dim: 1,
+        num_experts: 1,
+        moe_intermediate_size: usize::MAX / 36,
+        shared_expert_intermediate_size: 1,
+    };
+    let err_cmp = qwen4_compare_adapter_sizes(&overflow_cmp_spec, 1)
+        .expect_err("checked_mul(4) overflow must fail");
+    assert_eq!(err_cmp, Qwen4TargetError::InvalidSizeSpec { reason: "qwen4 overflow".into() });
+}
+
+#[test]
+fn qwen4_transformer_trainer_canonicalizes_multi_targets_and_refuses_rank0_and_zero_adapters() {
+    let lora_param_sum = |t: &TransformerTrainer| -> usize {
+        t.lora_layers()
+            .expect("lora active")
+            .iter()
+            .map(|l| l.rank() * (l.d_in() + l.d_out()))
+            .sum()
+    };
+
+    let multi_cfg = TransformerTrainConfig::new(qwen4_fixture_config())
+        .with_use_cuda(false)
+        .with_lora(4, 8.0, vec!["q_proj".into(), "qwen4-attn-shared".into()]);
+    let t_multi = TransformerTrainer::new(multi_cfg);
+    assert!(t_multi.is_lora());
+    assert_eq!(t_multi.lora_layers().expect("lora").len(), 16);
+    assert_eq!(lora_param_sum(&t_multi), 7_168);
+
+    let alias_cfg = TransformerTrainConfig::new(qwen4_fixture_config())
+        .with_use_cuda(false)
+        .with_lora(4, 8.0, vec!["attn_q".into(), "attn_v".into()]);
+    let t_alias = TransformerTrainer::new(alias_cfg);
+    assert_eq!(t_alias.lora_layers().expect("lora").len(), 8);
+    assert_eq!(lora_param_sum(&t_alias), 3_584);
+
+    for single_q in ["model.language_model.layers.0.self_attn.q_proj", " q_proj "] {
+        let cfg = TransformerTrainConfig::new(qwen4_fixture_config())
+            .with_use_cuda(false)
+            .with_lora(4, 8.0, vec![single_q.into()]);
+        let t = TransformerTrainer::new(cfg);
+        assert_eq!(t.lora_layers().expect("lora").len(), 4, "target={single_q}");
+        assert_eq!(lora_param_sum(&t), 2_048, "target={single_q}");
+    }
+
+    let panic_msg = |res: Result<TransformerTrainer, Box<dyn std::any::Any + Send>>| -> String {
+        let err = res.err().expect("expected panic");
+        err.downcast_ref::<String>()
+            .cloned()
+            .or_else(|| err.downcast_ref::<&str>().map(|s| (*s).to_string()))
+            .unwrap_or_default()
+    };
+
+    for bad_rank_target in ["attn_q", "shared_expert.gate_proj"] {
+        let cfg = TransformerTrainConfig::new(qwen4_fixture_config())
+            .with_use_cuda(false)
+            .with_lora(0, 8.0, vec![bad_rank_target.into()]);
+        let msg = panic_msg(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            TransformerTrainer::new(cfg)
+        })));
+        assert!(msg.contains("rank"), "expected rank error for {bad_rank_target}: {msg}");
+    }
+
+    let zero_adapter_cfg = TransformerTrainConfig::new(qwen4_fixture_config())
+        .with_use_cuda(false)
+        .with_lora(4, 8.0, vec!["shared_expert.gate_proj".into()]);
+    let msg_zero = panic_msg(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        TransformerTrainer::new(zero_adapter_cfg)
+    })));
+    assert!(msg_zero.contains("0 LoRA"), "expected 0-adapter refusal: {msg_zero}");
 }
