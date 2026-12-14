@@ -257,27 +257,46 @@ jobs:
           set -euo pipefail
           bash scripts/ci/pr_fast_plan.sh "$BASE_SHA" "$HEAD_SHA" "$RUNNER_TEMP/pf"
       - name: Build, lint and test the planned crates, inside the sovereign-ci container
+        id: build
         run: |
           set -euo pipefail
           # The checkout is mounted read-only and copied inside the container, so root writes nothing into the runner's workspace.
           reg="/mnt/nvme-raid0/cargo-ci/registry/${PR_OR_REF}"
           tgt="/mnt/nvme-raid0/targets/aprender-ci/${PR_OR_REF}/run-${GITHUB_RUN_ID}"
+          cargo_home="${RUNNER_TEMP}/cargo-home-${GITHUB_RUN_ID}"
           # sccache dir: $HOME/data/sccache of whichever seat runs this (a pr-x64 seat now; warm only if that seat kept one, else it
           # starts cold and the job is slower, not wrong). Derived from $HOME, never a literal: check_hardcoded_paths.sh ratchets `/home/<user>/...`.
           SCCACHE_HOST_DIR="$HOME/data/sccache"
-          mkdir -p "$reg" "$tgt" "$SCCACHE_HOST_DIR"
+          mkdir -p "$reg" "$tgt" "$cargo_home/registry" "$SCCACHE_HOST_DIR"
           cname="pr-fast-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           reap() { if docker rm -f "$cname" >/dev/null 2>&1; then :; fi; }
           trap reap EXIT INT TERM
           jobs="${RUNNER_THREAD_CAP:-8}"
           timeout --foreground -k 30 10200 docker run --rm --init --name "$cname" --cpus "$jobs" --memory 32g --memory-swap 32g --pids-limit 8192 \
-            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/workspace \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp -e USER=runner -e CARGO_HOME=/tmp/cargo \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/tmp/workspace \
             -e CARGO_TARGET_DIR=/target -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
             -e CARGO_BUILD_JOBS="$jobs" -e NEXTEST_TEST_THREADS="$jobs" -e RUST_TEST_THREADS="$jobs" \
             -e RUSTC_WRAPPER=/usr/local/cargo/bin/sccache -e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE=50G \
-            -v "$GITHUB_WORKSPACE:/w:ro" -v "$RUNNER_TEMP/pf:/pf:ro" -v "$reg:/usr/local/cargo/registry" -v "$tgt:/target" -v "$SCCACHE_HOST_DIR:/sccache" \
+            -v "$GITHUB_WORKSPACE:/w:ro" -v "$RUNNER_TEMP/pf:/pf:ro" -v "$cargo_home:/tmp/cargo" -v "$reg:/tmp/cargo/registry" -v "$tgt:/target" -v "$SCCACHE_HOST_DIR:/sccache" \
             localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
-            bash -c 'set -euo pipefail; mkdir -p /workspace; cp -a /w/. /workspace/; cd /workspace; exec bash scripts/ci/pr_fast_cargo.sh /pf'
+            bash -c 'set -euo pipefail; mkdir -p /tmp/workspace; cp -a /w/. /tmp/workspace/; cd /tmp/workspace; exec bash scripts/ci/pr_fast_cargo.sh /pf'
+      - name: Restore and verify sccache mount ownership inside container (runs on cancel too, BP-28)
+        if: always() && steps.build.outcome != 'skipped'
+        run: |
+          set -euo pipefail
+          # BP-28 (#8491): repair any legacy/sibling root-owned entries inside /sccache and verify zero remain.
+          # Inspects inside Docker (on burst-* runners $HOME/data/sccache is runner-local while Docker mounts the
+          # host cache at /sccache) using -ignore_readdir_race for concurrent multi-slot cache churn.
+          SCCACHE_HOST_DIR="$HOME/data/sccache"
+          if [ ! -d "$SCCACHE_HOST_DIR" ]; then
+            echo "sccache mount absent ($SCCACHE_HOST_DIR); skipping inspection"
+            exit 0
+          fi
+          docker run --rm -e OWNER="$(id -u):$(id -g)" -v "$SCCACHE_HOST_DIR:/sccache" \
+            localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
+            bash -c 'set -euo pipefail; case "${OWNER:-}" in *[!0-9:]*|*:*:*) echo "::error::invalid OWNER=${OWNER:-}" >&2; exit 1 ;; [0-9]*:[0-9]*) ;; *) echo "::error::invalid OWNER=${OWNER:-}" >&2; exit 1 ;; esac; find /sccache -ignore_readdir_race -user 0 -print0 | xargs -0 -r chown -h "$OWNER"; find /sccache -maxdepth 2 -ignore_readdir_race -ls; bad="$(find /sccache -ignore_readdir_race -user 0)"; if [ -n "$bad" ]; then printf "::error::root-owned entries remain in /sccache:\n%s\n" "$bad"; exit 1; fi; echo "sccache mount ownership verified: 0 root-owned entries in /sccache"'
       - name: Free this run's target dir (runs on cancel too)
         if: always()
         run: if [ -f scripts/ci/free_own_target_dir.sh ]; then bash scripts/ci/free_own_target_dir.sh "$PR_OR_REF" "$GITHUB_RUN_ID"; fi
