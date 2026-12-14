@@ -1,0 +1,2 @@
+lab_id: selftest-lab
+clauses: [{id: c1}, {id: c2}]
