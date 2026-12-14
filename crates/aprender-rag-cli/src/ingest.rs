@@ -537,7 +537,7 @@ fn attach_assets(
         .filter_map(|(s, c)| Some((c.as_str(), s.as_deref()?)))
         .collect();
     for d in docs {
-        if let Some((Some(sha), c)) = d.source.as_deref().and_then(|r| meta.get(r)) {
+        if let Some((Some(sha), _)) = d.source.as_deref().and_then(|r| meta.get(r)) {
             extract_cites(base, root, sha, d, &by_canon, idx)?;
         }
     }
