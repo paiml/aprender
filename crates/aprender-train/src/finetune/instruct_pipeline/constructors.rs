@@ -456,20 +456,27 @@ impl InstructPipeline {
 
     /// The `(lora layer index, is lora_A)` slot a PEFT tensor name addresses.
     ///
-    /// `None` for anything but `...layers.{idx}.self_attn.{q,v}_proj.lora_{A,B}.weight`
-    /// with a single `layers` segment and an `idx` the model has.
-    fn adapter_slot(name: &str, num_layers: usize) -> Option<(usize, bool)> {
+    /// `None` unless `...layers.{idx}.{self_attn,mlp}.{proj}.lora_{A,B}.weight` matches a configured slot.
+    fn adapter_slot(
+        name: &str,
+        lora_layers: &[LoRALayer],
+        num_layers: usize,
+    ) -> Option<(usize, bool)> {
         let parts: Vec<&str> = name.split('.').collect();
-        let [head @ .., "layers", idx, "self_attn", proj, matrix, "weight"] = parts.as_slice()
-        else {
+        let [head @ .., "layers", idx, group, proj, matrix, "weight"] = parts.as_slice() else {
             return None;
         };
-        if head.contains(&"layers") {
+        if head.contains(&"layers") || num_layers == 0 {
             return None;
         }
-        let is_v = match *proj {
-            "q_proj" => false,
-            "v_proj" => true,
+        let module = match (*group, *proj) {
+            ("self_attn", "q_proj") => LoraModule::QProj,
+            ("self_attn", "k_proj") => LoraModule::KProj,
+            ("self_attn", "v_proj") => LoraModule::VProj,
+            ("self_attn", "o_proj") => LoraModule::OProj,
+            ("mlp", "gate_proj") => LoraModule::GateProj,
+            ("mlp", "up_proj") => LoraModule::UpProj,
+            ("mlp", "down_proj") => LoraModule::DownProj,
             _ => return None,
         };
         let is_a = match *matrix {
@@ -477,29 +484,38 @@ impl InstructPipeline {
             "lora_B" => false,
             _ => return None,
         };
-        let idx = idx.parse::<usize>().ok()?;
-        (idx < num_layers).then(|| (idx * 2 + usize::from(is_v), is_a))
+        let idx = idx.parse::<usize>().ok().filter(|&i| i < num_layers)?;
+        let per_layer = lora_layers.len() / num_layers;
+        let offset = idx * per_layer;
+        let pos = lora_layers
+            .get(offset..offset + per_layer)?
+            .iter()
+            .position(|l| l.target() == Some(module))?;
+        Some((offset + pos, is_a))
     }
 
-    /// Refuse an adapter that leaves a configured q_proj/v_proj slot empty, or whose
-    /// `lora_alpha / r` is not the scale the layers apply.
+    /// Refuse an adapter targeting an unconfigured module, leaving a slot empty, filling an untargeted slot, or mismatching scale/rank.
     fn check_adapter_fit(
         config: &crate::lora::PeftAdapterConfig,
         lora_layers: &[LoRALayer],
-        num_layers: usize,
         taken: &std::collections::HashSet<(usize, bool)>,
     ) -> crate::Result<()> {
-        let foreign = config.target_modules.iter().find(|t| *t != "q_proj" && *t != "v_proj");
+        let foreign = config
+            .target_modules
+            .iter()
+            .find(|t| !lora_layers.iter().any(|l| l.target().is_some_and(|m| m.name() == *t)));
         if let Some(module) = foreign {
             return Err(crate::Error::ConfigError(format!(
                 "adapter targets {module}, which this pipeline cannot load"
             )));
         }
         let targets = |lora_idx: usize| {
-            let proj = if lora_idx % 2 == 0 { "q_proj" } else { "v_proj" };
-            config.target_modules.iter().any(|t| t == proj)
+            lora_layers
+                .get(lora_idx)
+                .and_then(LoRALayer::target)
+                .is_some_and(|m| config.target_modules.iter().any(|t| t == m.name()))
         };
-        let empty = (0..num_layers * 2)
+        let empty = (0..lora_layers.len())
             .filter(|&i| targets(i))
             .flat_map(|i| [(i, true), (i, false)])
             .filter(|slot| !taken.contains(slot))
@@ -557,7 +573,7 @@ impl InstructPipeline {
         let mut staged = Vec::with_capacity(weights.len());
         let mut taken = std::collections::HashSet::new();
         for (name, data) in weights {
-            let Some((lora_idx, is_a)) = Self::adapter_slot(name, num_layers) else {
+            let Some((lora_idx, is_a)) = Self::adapter_slot(name, lora_layers, num_layers) else {
                 continue;
             };
             let Some(layer) = lora_layers.get(lora_idx) else {
@@ -576,7 +592,7 @@ impl InstructPipeline {
                 weights.len()
             )));
         }
-        Self::check_adapter_fit(config, lora_layers, num_layers, &taken)?;
+        Self::check_adapter_fit(config, lora_layers, &taken)?;
         for (lora_idx, is_a, data) in staged {
             let tensor = Tensor::from_vec(data.clone(), true);
             if is_a {

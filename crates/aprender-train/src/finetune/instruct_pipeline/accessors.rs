@@ -76,33 +76,28 @@ impl InstructPipeline {
     /// - **Postcondition**: CPU LoRA layers match GPU-trained LoRA weights
     #[cfg(feature = "cuda")]
     pub fn sync_lora_to_cpu(&mut self) {
+        use LoraModule::{DownProj, GateProj, KProj, OProj, QProj, UpProj, VProj};
         let blocks = match self.cuda_blocks.as_ref() {
             Some(b) => b,
             None => return,
         };
-
+        let Some(per_layer) = self.lora_layers.len().checked_div(blocks.len()).filter(|&n| n > 0)
+        else {
+            return;
+        };
         let lora_scale = self.config.lora_alpha / self.config.lora_rank.max(1) as f32;
         let inv_scale = if lora_scale.abs() > 1e-10 { 1.0 / lora_scale } else { 1.0 };
 
-        for (layer_idx, block) in blocks.iter().enumerate() {
-            if let Ok((a_q, b_q, a_v, b_v)) = block.download_lora_weights() {
-                let q_lora_idx = layer_idx * 2;
-                let v_lora_idx = layer_idx * 2 + 1;
-
-                // Un-scale B matrices (GPU stores B * lora_scale)
-                let b_q_unscaled: Vec<f32> = b_q.iter().map(|&v| v * inv_scale).collect();
-                let b_v_unscaled: Vec<f32> = b_v.iter().map(|&v| v * inv_scale).collect();
-
-                if q_lora_idx < self.lora_layers.len() {
-                    *self.lora_layers[q_lora_idx].lora_a_mut() = crate::Tensor::from_vec(a_q, true);
-                    *self.lora_layers[q_lora_idx].lora_b_mut() =
-                        crate::Tensor::from_vec(b_q_unscaled, true);
-                }
-                if v_lora_idx < self.lora_layers.len() {
-                    *self.lora_layers[v_lora_idx].lora_a_mut() = crate::Tensor::from_vec(a_v, true);
-                    *self.lora_layers[v_lora_idx].lora_b_mut() =
-                        crate::Tensor::from_vec(b_v_unscaled, true);
-                }
+        for (i, block) in blocks.iter().enumerate() {
+            let s = &mut self.lora_layers[i * per_layer..(i + 1) * per_layer];
+            if let Ok((aq, bq, av, bv)) = block.download_lora_weights() {
+                sync_gpu_group(s, &[QProj, VProj], &[aq, bq, av, bv], inv_scale);
+            }
+            if let Ok((ak, bk, ao, bo)) = block.download_lora_ko_weights() {
+                sync_gpu_group(s, &[KProj, OProj], &[ak, bk, ao, bo], inv_scale);
+            }
+            if let Ok(ffn) = block.download_lora_ffn_weights() {
+                sync_gpu_group(s, &[GateProj, UpProj, DownProj], &ffn, inv_scale);
             }
         }
     }
@@ -186,5 +181,21 @@ impl InstructPipeline {
     /// Call `profiler.print_report()` or `profiler.print_json_report()` to get results.
     pub fn enable_profiler(&mut self, report_interval: usize) {
         self.profiler = StepProfiler::new(true, report_interval);
+    }
+}
+
+#[cfg(feature = "cuda")]
+fn sync_gpu_group(slice: &mut [LoRALayer], mods: &[LoraModule], mats: &[Vec<f32>], inv_scale: f32) {
+    for (&target, pair) in mods.iter().zip(mats.chunks_exact(2)) {
+        let Some(l) = slice.iter_mut().find(|l| l.target() == Some(target)) else { continue };
+        let (r, d_in, d_out) = (l.rank(), l.d_in(), l.d_out());
+        if pair[0].len() != d_in * r || pair[1].len() != r * d_out || pair[0].is_empty() {
+            continue;
+        }
+        let b_unscaled: Vec<f32> = pair[1].iter().map(|&v| v * inv_scale).collect();
+        *l.lora_a_mut() =
+            crate::Tensor::from_vec(super::cuda_init::transpose_2d(&pair[0], d_in, r), true);
+        *l.lora_b_mut() =
+            crate::Tensor::from_vec(super::cuda_init::transpose_2d(&b_unscaled, r, d_out), true);
     }
 }

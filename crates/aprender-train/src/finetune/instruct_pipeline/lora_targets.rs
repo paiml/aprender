@@ -8,46 +8,50 @@ use crate::transformer::TransformerConfig;
 
 /// Refuses a `lora_layers` set the training path cannot train. An empty set is only
 /// valid at rank 0 (the no-adapter path); at rank > 0 it would train nothing and still
-/// return a loss. A non-empty set must hold exactly a q_proj and a v_proj adapter per
-/// layer, in that order.
+/// return a loss. A non-empty set must hold one adapter per configured `LoraModule` per
+/// layer, in canonical `LoraModule::ALL` order (`q, k, v, o, gate, up, down`).
 ///
 /// Each adapter must carry the role of its slot (set by `build_lora_layers`), and its
 /// `(d_out, d_in)` must match that projection's shape in the model config. The role is
-/// what tells q from v when they have the same shape (MHA). Each must also be in a
-/// trainable state (`check_adapter_factors`).
+/// what tells projections apart when they share a shape (e.g. MHA q/k/v/o). Each must
+/// also be in a trainable state (`check_adapter_factors`).
 ///
 /// # Errors
-/// Returns `ConfigError` for an empty set at rank > 0, for a count other than
-/// two per layer, or for the first adapter whose role, shape or state does not fit its slot.
+/// Returns `ConfigError` for an empty set at rank > 0, for an empty target list, for a
+/// count other than `targets.len()` per layer, or for the first adapter whose role, shape
+/// or state does not fit its slot.
 pub(super) fn check_trainable_layers(
     layers: &[LoRALayer],
     cfg: &TransformerConfig,
     lora_rank: usize,
+    targets: &[LoraModule],
 ) -> crate::Result<()> {
+    let roles: Vec<LoraModule> =
+        LoraModule::ALL.into_iter().filter(|m| targets.contains(m)).collect();
     if layers.is_empty() {
         if lora_rank > 0 {
             return Err(crate::Error::ConfigError(format!(
                 "lora_layers is empty but lora_rank is {lora_rank}: the training path would \
-                 train no adapters (expected {} q_proj and v_proj adapters)",
-                2 * cfg.num_hidden_layers
+                 train no adapters (expected {} adapters across {} layer(s))",
+                roles.len() * cfg.num_hidden_layers,
+                cfg.num_hidden_layers
             )));
         }
         return Ok(());
     }
-    let expected = 2 * cfg.num_hidden_layers;
+    LoraModule::check_supported(targets)?;
+    let per_layer = roles.len();
+    let expected = per_layer * cfg.num_hidden_layers;
     if layers.len() != expected {
         return Err(crate::Error::ConfigError(format!(
             "lora_layers holds {} adapters, the training path trains {expected} \
-             (q_proj and v_proj per layer)",
+             ({per_layer} per layer)",
             layers.len()
         )));
     }
     for (index, layer) in layers.iter().enumerate() {
-        let (role, name) = if index % 2 == 0 {
-            (LoraModule::QProj, "q_proj")
-        } else {
-            (LoraModule::VProj, "v_proj")
-        };
+        let role = roles[index % per_layer];
+        let name = role.name();
         if layer.target() != Some(role) {
             return Err(crate::Error::ConfigError(format!(
                 "lora_layers[{index}] must be the {name} adapter, got {:?}",
@@ -121,30 +125,18 @@ impl LoraModule {
         vec![LoraModule::QProj, LoraModule::VProj]
     }
 
-    /// Refuses a target set the pipeline cannot run yet.
-    ///
-    /// Only the default (q and v) is consumed end to end. The CPU forward
-    /// (`forward_hidden_with_lora`), the adapter sync and slot maps, save, and the CUDA
-    /// path still assume exactly two adapters per layer. Any other selection, including
-    /// an empty one, is refused until the later slices of #8542 teach them the rest.
+    /// Refuses an empty target set.
     ///
     /// # Errors
-    /// Returns `ConfigError` naming the selected modules.
+    /// Returns `ConfigError` when `targets` is empty.
     pub fn check_supported(targets: &[LoraModule]) -> crate::Result<()> {
-        let selected: Vec<LoraModule> =
-            Self::ALL.into_iter().filter(|m| targets.contains(m)).collect();
-        if selected == Self::default_targets() {
+        if Self::ALL.into_iter().any(|m| targets.contains(&m)) {
             return Ok(());
         }
-        let names = if selected.is_empty() {
-            "(empty list)".to_string()
-        } else {
-            selected.iter().map(|m| m.name()).collect::<Vec<_>>().join(", ")
-        };
-        Err(crate::Error::ConfigError(format!(
-            "LoRA target modules [{names}] are not supported yet: forward, save and CUDA \
-             consume only the default q_proj, v_proj (later slices of #8542)"
-        )))
+        Err(crate::Error::ConfigError(
+            "LoRA target modules [(empty list)] are not supported: specify at least one target"
+                .into(),
+        ))
     }
 
     /// PEFT module name of this projection.
@@ -265,52 +257,8 @@ mod tests {
     }
 
     #[test]
-    fn pipeline_new_refuses_non_default_targets_and_accepts_default() {
-        let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
-        for targets in
-            [LoraModule::ALL.to_vec(), vec![LoraModule::QProj, LoraModule::KProj], Vec::new()]
-        {
-            let config = InstructConfig {
-                lora_rank: 4,
-                lora_target_modules: targets.clone(),
-                ..InstructConfig::default()
-            };
-            let err = InstructPipeline::new(&model_config, config)
-                .err()
-                .unwrap_or_else(|| panic!("{targets:?} must be refused"));
-            assert!(err.to_string().contains("not supported"), "wrong refusal, got: {err}");
-        }
-        let config = InstructConfig { lora_rank: 4, ..InstructConfig::default() };
-        assert!(InstructPipeline::new(&model_config, config).is_ok(), "default targets must build");
-    }
-
-    #[test]
     fn default_targets_are_q_then_v() {
         assert_eq!(LoraModule::default_targets(), vec![LoraModule::QProj, LoraModule::VProj]);
-    }
-
-    #[test]
-    fn check_supported_accepts_the_default_set_in_any_order() {
-        assert!(LoraModule::check_supported(&LoraModule::default_targets()).is_ok());
-        let shuffled = [LoraModule::VProj, LoraModule::QProj, LoraModule::QProj];
-        assert!(
-            LoraModule::check_supported(&shuffled).is_ok(),
-            "order and duplicates are not a change"
-        );
-    }
-
-    #[test]
-    fn check_supported_refuses_other_sets_naming_them() {
-        for (targets, must_name) in [
-            (LoraModule::ALL.to_vec(), "down_proj"),
-            (vec![LoraModule::QProj, LoraModule::KProj], "k_proj"),
-            (Vec::new(), "empty"),
-        ] {
-            let err = LoraModule::check_supported(&targets)
-                .expect_err("a set the forward does not consume must be refused");
-            assert!(err.to_string().contains("not supported"), "wrong refusal, got: {err}");
-            assert!(err.to_string().contains(must_name), "must name {must_name}, got: {err}");
-        }
     }
 
     #[test]

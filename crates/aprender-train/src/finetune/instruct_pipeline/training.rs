@@ -115,6 +115,7 @@ impl InstructPipeline {
             &self.lora_layers,
             self.model.config(),
             self.config.lora_rank,
+            &self.config.lora_target_modules,
         )?;
         if self.config.lora_dropout > 0.0 && self.is_cuda() {
             return Err(crate::Error::ConfigError("no --lora-dropout on CUDA QLoRA".into()));
