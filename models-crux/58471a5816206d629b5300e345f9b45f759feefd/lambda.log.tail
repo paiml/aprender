@@ -1,0 +1,3 @@
+refused: TMPDIR resolves onto / (use /mnt/nvme-raid0/...)
+cargo-memcap: TMPDIR -> '/tmp' is on the root filesystem; the job is NOT started
+MODELS-LEG lambda BUILD-FAILED
