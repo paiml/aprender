@@ -278,6 +278,111 @@ pub fn mtp_step_forward(
     matvec_f32(&weights.lm_head, &normed, "logits")
 }
 
+/// Per-row greedy verdict: `accepted` iff draft token matches target argmax (`token`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RowVerdict {
+    accepted: bool,
+    token: usize,
+}
+
+/// Outcome of verifying `K` draft tokens against `K + 1` target logit rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MtpVerifyOutcome {
+    /// Draft tokens accepted before the first mismatch; `K` when all match.
+    pub accepted_draft_count: usize,
+    /// Accepted draft prefix plus the correction (or bonus) token (`accepted_draft_count + 1`).
+    pub emitted_tokens: Vec<usize>,
+    /// Index of the first draft token that disagreed with the target, if any.
+    pub first_mismatch: Option<usize>,
+}
+
+/// Index of the first maximal element under `f32::total_cmp`.
+/// Tie-breaking rule: lowest token ID wins on exact tie (strict `Greater` only updates `best`).
+fn argmax_f32(xs: &[f32]) -> usize {
+    let mut best = 0;
+    for (i, &v) in xs.iter().enumerate().skip(1) {
+        if v.total_cmp(&xs[best]) == std::cmp::Ordering::Greater {
+            best = i;
+        }
+    }
+    best
+}
+
+/// Verifies one draft token against one target row; ties take the lowest token ID.
+fn verify_row(draft_token: usize, target_logits: &[f32]) -> Result<RowVerdict, MtpError> {
+    if target_logits.is_empty() {
+        return Err(MtpError::ShapeMismatch("verify logits are empty"));
+    }
+    if draft_token >= target_logits.len() {
+        let vocab_size = target_logits.len();
+        return Err(MtpError::TokenOutOfRange {
+            token: draft_token,
+            vocab_size,
+        });
+    }
+    ensure_finite(target_logits, "target_logits")?;
+    let token = argmax_f32(target_logits);
+    Ok(RowVerdict {
+        accepted: draft_token == token,
+        token,
+    })
+}
+
+/// Greedy speculative verification of `K` draft tokens against `K + 1` target logit rows.
+///
+/// Row `i` is the target distribution where `draft_tokens[i]` was proposed; row `K` is the
+/// bonus position after all `K` drafts. Tie-breaking rule: `argmax_f32` uses `f32::total_cmp`
+/// so the lowest token ID wins on an exact tie.
+///
+/// # Errors
+/// [`MtpError::InvalidConfig`] for an empty draft or zero `vocab_size`,
+/// [`MtpError::ShapeMismatch`] for wrong row count (`!= K + 1`) or row length (`!= vocab_size`),
+/// [`MtpError::NonFinite`] for non-finite logits, and [`MtpError::TokenOutOfRange`] when a draft
+/// token is `>= vocab_size`.
+pub fn verify_mtp_draft(
+    draft_tokens: &[usize],
+    target_logits: &[&[f32]],
+    vocab_size: usize,
+) -> Result<MtpVerifyOutcome, MtpError> {
+    if vocab_size == 0 {
+        return Err(MtpError::InvalidConfig("vocab_size must be > 0"));
+    }
+    if draft_tokens.is_empty() {
+        return Err(MtpError::InvalidConfig(
+            "draft must contain at least one token",
+        ));
+    }
+    let expected_rows = draft_tokens.len() + 1;
+    ensure_len(target_logits.len(), expected_rows, "target_logits rows")?;
+    for &row in target_logits {
+        ensure_len(row.len(), vocab_size, "target_logits row")?;
+        ensure_finite(row, "target_logits")?;
+    }
+    for &token in draft_tokens {
+        if token >= vocab_size {
+            return Err(MtpError::TokenOutOfRange { token, vocab_size });
+        }
+    }
+    let mut emitted = Vec::with_capacity(expected_rows);
+    let mut first_mismatch = None;
+    for (i, (&draft, &row)) in draft_tokens.iter().zip(target_logits).enumerate() {
+        let v = verify_row(draft, row)?;
+        emitted.push(v.token);
+        if !v.accepted {
+            first_mismatch = Some(i);
+            break;
+        }
+    }
+    if let (None, Some(&bonus)) = (first_mismatch, target_logits.last()) {
+        emitted.push(argmax_f32(bonus));
+    }
+    Ok(MtpVerifyOutcome {
+        accepted_draft_count: first_mismatch.unwrap_or(draft_tokens.len()),
+        emitted_tokens: emitted,
+        first_mismatch,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -624,6 +729,100 @@ mod tests {
                 mtp_step_forward(&c, &w_bad, &[9.0, 10.0], &[2.0, 3.0]),
                 Err(MtpError::NonFinite(name))
             );
+        }
+    }
+
+    fn oor(token: usize, vocab_size: usize) -> MtpError {
+        MtpError::TokenOutOfRange { token, vocab_size }
+    }
+
+    #[test]
+    fn verify_row_accept_reject_tie_and_refusals() {
+        let check = |d, r: &[f32]| verify_row(d, r).map(|v| (v.accepted, v.token));
+        let (sm, nf) = (MtpError::ShapeMismatch, MtpError::NonFinite);
+        assert_eq!(check(1, &[-3.0, 0.5, 0.25]), Ok((true, 1)));
+        assert_eq!(check(1, &[4.0, 0.5, 0.25]), Ok((false, 0)));
+        // Tie rule: lowest token ID wins under total_cmp (+0.0 > -0.0, equal ties keep lowest).
+        assert_eq!(check(0, &[0.5, 0.5, -2.0]), Ok((true, 0)));
+        assert_eq!(check(0, &[0.0, 2.0, 2.0]), Ok((false, 1)));
+        assert_eq!(check(1, &[-0.0, 0.0]), Ok((true, 1)));
+        assert_eq!(check(0, &[]), Err(sm("verify logits are empty")));
+        assert_eq!(check(2, &[1.0, 2.0]), Err(oor(2, 2)));
+        assert_eq!(check(0, &[f32::INFINITY, 0.0]), Err(nf("target_logits")));
+    }
+
+    #[test]
+    fn verify_mtp_draft_all_accept_early_mismatch_and_ties() {
+        let [r0, r1, r2]: [&[f32]; 3] = [&[5.0, 0.0, 0.0], &[0.0, 5.0, 0.0], &[0.0, 1.0, 5.0]];
+        let all = verify_mtp_draft(&[0, 1], &[r0, r1, r2], 3).expect("all accept");
+        assert_eq!((all.accepted_draft_count, all.first_mismatch), (2, None));
+        assert_eq!(all.emitted_tokens, [0, 1, 2]);
+        let miss = verify_mtp_draft(&[0, 2, 1], &[r0, r1, &[0.0, 0.0, 5.0], r0], 3).expect("miss");
+        assert_eq!(miss.accepted_draft_count, 1);
+        assert_eq!(miss.first_mismatch, Some(1));
+        assert_eq!(miss.emitted_tokens, [0, 1]);
+        let tie: [&[f32]; 2] = [&[1.0, 1.0, 0.0], &[0.0, 2.0, 2.0]];
+        let tie_out = verify_mtp_draft(&[0], &tie, 3).expect("tie");
+        assert_eq!(tie_out.emitted_tokens, [0, 1]);
+    }
+
+    #[test]
+    fn verify_mtp_draft_refuses_every_invalid_input() {
+        let (r, v) = (&[1.0_f32, 0.0, 0.0] as &[f32], verify_mtp_draft);
+        let (ic, sm) = (MtpError::InvalidConfig, MtpError::ShapeMismatch);
+        assert_eq!(v(&[0], &[r, r], 0), Err(ic("vocab_size must be > 0")));
+        assert_eq!(
+            v(&[], &[r], 3),
+            Err(ic("draft must contain at least one token"))
+        );
+        assert_eq!(v(&[0], &[r], 3), Err(sm("target_logits rows")));
+        assert_eq!(v(&[0], &[r, &[]], 3), Err(sm("target_logits row")));
+        assert_eq!(v(&[0], &[r, &[1.0, 0.0]], 3), Err(sm("target_logits row")));
+        let nf = MtpError::NonFinite("target_logits");
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(v(&[0], &[r, &[bad, 0.0, 0.0]], 3), Err(nf.clone()));
+        }
+        assert_eq!(v(&[3], &[r, r], 3), Err(oor(3, 3)));
+    }
+
+    fn lm_logits(seq: &[usize]) -> Vec<f32> {
+        let next = (seq.last().copied().unwrap_or(0) * 7 + seq.len() * 3 + 1) % 5;
+        (0..5_usize).map(|v| -(v.abs_diff(next) as f32)).collect()
+    }
+
+    fn run_spec(miss: Option<usize>) -> (Vec<usize>, Vec<usize>) {
+        let (mut seq, mut counts) = (vec![1], Vec::new());
+        while seq.len() < 13 {
+            let (mut draft, mut ctx) = (Vec::with_capacity(3), seq.clone());
+            for _ in 0..3 {
+                let t = argmax_f32(&lm_logits(&ctx));
+                ctx.push(t);
+                draft.push(t);
+            }
+            if let Some(i) = miss {
+                draft[i] = (draft[i] + 1) % 5;
+            }
+            let rows: Vec<_> = (0..=3)
+                .map(|i| lm_logits(&[&seq[..], &draft[..i]].concat()))
+                .collect();
+            let refs: Vec<&[f32]> = rows.iter().map(Vec::as_slice).collect();
+            let out = verify_mtp_draft(&draft, &refs, 5).expect("verify");
+            counts.push(out.accepted_draft_count);
+            seq.extend(out.emitted_tokens.into_iter().take(13 - seq.len()));
+        }
+        (seq, counts)
+    }
+
+    #[test]
+    fn verify_mtp_draft_matches_sequential_greedy_falsifiers() {
+        let mut seq = vec![1];
+        while seq.len() < 13 {
+            seq.push(argmax_f32(&lm_logits(&seq)));
+        }
+        for (miss, want) in [(None, 3), (Some(1), 1), (Some(0), 0)] {
+            let (got, counts) = run_spec(miss);
+            assert_eq!(got, seq);
+            assert!(counts.iter().all(|&c| c == want), "rounds: {counts:?}");
         }
     }
 }
