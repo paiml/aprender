@@ -16,23 +16,18 @@
 set -euo pipefail
 plan="${1:?usage: $0 PLANDIR}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-stats="$here/build_perf_stats.sh"
-tmp_marks=""
-if [ -n "${BUILD_PERF_MARKS_FILE:-}" ]; then
-  marks_file="$BUILD_PERF_MARKS_FILE"
-else
-  tmp_marks="$(mktemp)"
-  marks_file="$tmp_marks"
-fi
+stats="$here/build_perf_stats.sh"; ranker="$here/../test-time-rank.sh"
+tmp_marks=""; tmp_integ="$(mktemp)"; nx_emitted=0; integ_emitted=0
+if [ -n "${BUILD_PERF_MARKS_FILE:-}" ]; then marks_file="$BUILD_PERF_MARKS_FILE"
+else tmp_marks="$(mktemp)"; marks_file="$tmp_marks"; fi
+emit_executed() { printf 'BUILD-PERF-002 executed-tests step=%s count=%s\n' "$1" "$2"; }
 report_stats() {
   local rc=$?
+  [ "$nx_emitted" -ne 0 ] || emit_executed nextest_run not_measured
+  [ "$integ_emitted" -ne 0 ] || emit_executed integration_tests not_measured
   bash "$stats" report "$marks_file" || true
-  if [ -n "${BUILD_PERF_REPORTED_FLAG:-}" ]; then
-    : > "$BUILD_PERF_REPORTED_FLAG" 2>/dev/null || true
-  fi
-  if [ -n "$tmp_marks" ]; then
-    rm -f -- "$tmp_marks"
-  fi
+  [ -z "${BUILD_PERF_REPORTED_FLAG:-}" ] || : > "$BUILD_PERF_REPORTED_FLAG" 2>/dev/null || true
+  rm -f -- "$tmp_integ" ${tmp_marks:+"$tmp_marks"}
   exit "$rc"
 }
 trap report_stats EXIT
@@ -44,6 +39,35 @@ IFS= read -r mode < "$plan/mode.txt"
 run() { echo "== cargo $*"; cargo "$@" </dev/null; }
 mark() { bash "$stats" mark "$1" "$marks_file"; }
 run_phase() { local phase="$1"; shift; mark "${phase}_start"; run "$@"; mark "${phase}_end"; }
+count_nextest_junit() {
+  local j="$1" out cnt=""
+  if [ -s "$j" ] && [ -f "$ranker" ] && out="$(bash "$ranker" "$j" 2>/dev/null)"; then
+    cnt="$(awk -F': ' '/^executed_count: /{print $2; exit}' <<< "$out")"
+    case "$cnt" in ''|*[!0-9]*) ;; *) printf '%s' "$cnt"; return 0 ;; esac
+  fi
+  printf 'not_measured'
+}
+count_cargo_test_log() {
+  awk '{sub(/\r$/,"")} /^test result: (ok|FAILED)\. [0-9]+ passed; [0-9]+ failed(;|$)/{t+=$4+$6; s++} END{print (s>0 ? t : "not_measured")}' "$1"
+}
+run_nextest() {
+  local rc=0 j="${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
+  mark nextest_run_start; run "$@" || rc=$?
+  [ "$rc" -ne 0 ] || mark nextest_run_end
+  [ -z "${BUILD_PERF_MARKS_FILE:-}" ] || [ ! -s "$j" ] || cp -f -- "$j" "$(dirname -- "$BUILD_PERF_MARKS_FILE")/junit.xml" 2>/dev/null || true
+  emit_executed nextest_run "$(count_nextest_junit "$j")"; nx_emitted=1; return "$rc"
+}
+run_integ_cmd() {
+  local rc=0
+  echo "== cargo $*"
+  set +e; cargo "$@" </dev/null 2>&1 | tee -a "$tmp_integ"; rc=${PIPESTATUS[0]}; set -e
+  return "$rc"
+}
+finish_integ() {
+  local rc="$1" ran="$2" cnt=not_measured
+  if [ "$rc" -eq 0 ]; then mark integration_tests_end; [ "$ran" -eq 0 ] || cnt="$(count_cargo_test_log "$tmp_integ")"; fi
+  emit_executed integration_tests "$cnt"; integ_emitted=1; [ "$rc" -eq 0 ] || exit "$rc"
+}
 # strip_row RAW: REPLY = RAW without any trailing carriage returns (a CRLF file may end `\r\r\n` after an editor)
 strip_row() { REPLY="$1"; while [ "${REPLY%$'\r'}" != "$REPLY" ]; do REPLY="${REPLY%$'\r'}"; done; }
 # every field of every plan row is validated against a whitelist before any cargo call; anything else fails closed
@@ -56,8 +80,10 @@ case "$mode" in
   ALL)
     run_phase clippy clippy --workspace "${gpu[@]}" --lib --bins --locked -- -D warnings
     run_phase check check --workspace "${gpu[@]}" --all-targets --locked
-    run_phase nextest_run nextest run --profile ci --workspace "${gpu[@]}" --lib --bins --locked
-    run_phase integration_tests test -p aprender --tests --locked
+    run_nextest nextest run --profile ci --workspace "${gpu[@]}" --lib --bins --locked
+    mark integration_tests_start; integ_rc=0
+    run_integ_cmd test -p aprender --tests --locked || integ_rc=$?
+    finish_integ "$integ_rc" 1
     ;;
   SOME)
     all=() integ=()
@@ -105,11 +131,13 @@ case "$mode" in
     targets=()
     [ "$lib" = 0 ] || targets+=(--lib)
     [ "$bin" = 0 ] || targets+=(--bins)
-    [ "${#targets[@]}" -eq 0 ] || run_phase clippy clippy "${all[@]}" "${targets[@]}" --locked -- -D warnings
-    # BUILD-PERF-002 (BP-36): nextest names the SAME package set and target flags as every other compile call
-    # (aprender-compute included, no filter and no separate compute call). A different -p set is a different
-    # feature unification, so nextest used to rebuild the test profile (measured, run 48496575166).
-    [ "${#targets[@]}" -eq 0 ] || run_phase nextest_run nextest run --profile ci "${all[@]}" "${targets[@]}" --locked --no-tests=pass
+    if [ "${#targets[@]}" -ne 0 ]; then
+      run_phase clippy clippy "${all[@]}" "${targets[@]}" --locked -- -D warnings
+      # BUILD-PERF-002 (BP-36): nextest names the SAME package set and target flags as every other compile call
+      # (aprender-compute included, no filter and no separate compute call). A different -p set is a different
+      # feature unification, so nextest used to rebuild the test profile (measured, run 48496575166).
+      run_nextest nextest run --profile ci "${all[@]}" "${targets[@]}" --locked --no-tests=pass
+    fi
     run_phase check check "${all[@]}" --all-targets --locked
     run_phase integration_build test "${all[@]}" --tests --no-run --locked
     # The plan's list (targets WITHOUT required-features; `--test '*'` also matches gated targets, which cargo refuses
@@ -120,15 +148,13 @@ case "$mode" in
     # crate is never handed to a call, and would otherwise be dropped in silence
     tused=()
     if [ "${#integ[@]}" -gt 0 ]; then
-      mark integration_tests_start
+      mark integration_tests_start; integ_rc=0; integ_ran=0
       for c in "${integ[@]}"; do
-        targs=()
-        for i in "${!tests_c[@]}"; do
-          if [ "${tests_c[$i]}" = "$c" ]; then targs+=(--test "${tests_t[$i]}"); tused[$i]=1; fi
-        done
-        if [ "${#targs[@]}" -eq 0 ]; then echo "skip $c: every test target needs features that are off"; else run test -p "$c" "${targs[@]}" --locked; fi
+        targs=(); for i in "${!tests_c[@]}"; do if [ "${tests_c[$i]}" = "$c" ]; then targs+=(--test "${tests_t[$i]}"); tused[$i]=1; fi; done
+        if [ "${#targs[@]}" -eq 0 ]; then echo "skip $c: every test target needs features that are off"
+        else integ_ran=1; run_integ_cmd test -p "$c" "${targs[@]}" --locked || { integ_rc=$?; break; }; fi
       done
-      mark integration_tests_end
+      finish_integ "$integ_rc" "$integ_ran"
     fi
     for i in "${!tests_c[@]}"; do
       [ -n "${tused[$i]+x}" ] || plan_fail tests.txt "${tests_l[$i]}" "package '${tests_c[$i]}' is not a planned direct crate with a test target; its row '${tests_t[$i]}' would be dropped"
