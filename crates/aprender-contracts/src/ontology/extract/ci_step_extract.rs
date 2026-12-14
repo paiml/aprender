@@ -63,14 +63,13 @@ fn mk_ln<'a>(i: usize, l: &'a str, c: &mut Vec<&'a str>, d: &mut bool, m: &mut M
     let kw = t.split([' ', '\t', '(']).next().unwrap_or("");
     let eq = l.split(':').next().is_some_and(|a| a.contains('=')) || l.contains(":=");
     let dirs = "include -include sinclude export unexport override vpath undefine";
-    match (l.starts_with('\t'), *d) {
-        (_, true) => *d = kw != "endef",
-        (false, _) if kw == "define" || t.starts_with("override define") => *d = true,
+    match (l.starts_with('\t'), *d, l.starts_with(' ')) {
+        (_, true, _) => *d = kw != "endef",
+        (false, _, _) if kw == "define" || t.starts_with("override define") => *d = true,
         _ if t.is_empty() || has("ifeq ifneq ifdef ifndef else endif", kw) => {}
-        (true, _) if !c.is_empty() => c.iter().for_each(|n| m.entry(*n).or_default().1.push(t)),
-        (false, _) if has(dirs, kw) || eq => c.clear(),
-        (tab, _) if tab || l.starts_with(' ') => return Err(err("Makefile", i)),
-        (false, _) => {
+        (true, _, _) if !c.is_empty() => c.iter().for_each(|n| m.entry(*n).or_default().1.push(t)),
+        (false, _, _) if has(dirs, kw) || eq => c.clear(),
+        (false, false, false) => {
             let (lhs, rest) = t.split_once(':').ok_or_else(|| err("Makefile", i))?;
             *c = lhs.split_whitespace().collect();
             c.first().ok_or_else(|| err("Makefile", i))?;
@@ -81,6 +80,7 @@ fn mk_ln<'a>(i: usize, l: &'a str, c: &mut Vec<&'a str>, d: &mut bool, m: &mut M
                 .for_each(|n| m.entry(*n).or_default().0.extend(ds.clone()));
             c.iter().for_each(|n| m.entry(*n).or_default().1.extend(r));
         }
+        _ => return Err(err("Makefile", i)),
     }
     Ok(())
 }
@@ -179,11 +179,11 @@ fn args<'a>(cmd: &'a str, bin: &str) -> Option<Vec<&'a str>> {
 }
 fn split_cmds(run: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let t = |x: &str| x.trim_start_matches(['@', '-', '+', ' ', '\t']).trim();
+    let p = ['@', '-', '+', ' ', '\t'];
     for l in super::claims::normalise(run) {
         let s = l.replace("||", ";").replace("&&", ";");
-        let xs = s.split(';').map(t).filter(|x| !x.is_empty());
-        out.extend(xs.map(String::from));
+        let xs = s.split(';').map(|x| x.trim_start_matches(p).trim());
+        out.extend(xs.filter(|x| !x.is_empty()).map(String::from));
     }
     out
 }
