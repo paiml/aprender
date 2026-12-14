@@ -1,0 +1,10 @@
+[package]
+name = "clean-bundle"
+version = "0.1.0"
+
+[[bin]]
+name = "clean-bundle"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

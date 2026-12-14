@@ -1,0 +1,6 @@
+[package]
+name = "leaky-bundle"
+version = "0.1.0"
+
+[dependencies]
+helper = { git = "https://example.invalid/helper.git" }
