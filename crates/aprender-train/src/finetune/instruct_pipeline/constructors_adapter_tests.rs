@@ -381,28 +381,62 @@ fn embedded_tokenizer_skips_malformed_merge_keeps_valid_merge_8542() {
 /// LoRA target refusals at the two file-loading entry points. The refusal comes before
 /// any file is parsed, so an empty directory or a non-APR file is enough to reach it.
 #[test]
-fn from_pretrained_and_from_apr_refuse_unsupported_targets_before_loading_8542() {
+fn from_pretrained_and_from_apr_refuse_empty_targets_before_loading_8542() {
     use super::LoraModule;
     let dir = tempfile::tempdir().expect("tempdir");
     let apr_path = dir.path().join("model.apr");
     std::fs::write(&apr_path, b"not an apr file").expect("write fixture");
     let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
-    for targets in
-        [LoraModule::ALL.to_vec(), vec![LoraModule::QProj, LoraModule::KProj], Vec::new()]
-    {
-        let config = || InstructConfig {
-            lora_rank: 4,
-            lora_target_modules: targets.clone(),
-            ..InstructConfig::default()
+    let config = || InstructConfig {
+        lora_rank: 4,
+        lora_target_modules: Vec::new(),
+        ..InstructConfig::default()
+    };
+    let err = InstructPipeline::from_pretrained(dir.path(), &model_config, config())
+        .err()
+        .expect("from_pretrained must refuse empty targets before reading weights");
+    assert!(err.to_string().contains("LoRA target modules"), "from_pretrained: got {err}");
+    let err = InstructPipeline::from_apr(&apr_path, &model_config, config())
+        .err()
+        .expect("from_apr must refuse empty targets before parsing the file");
+    assert!(err.to_string().contains("LoRA target modules"), "from_apr: got {err}");
+
+    let _all = LoraModule::ALL;
+}
+
+#[test]
+fn all_linear_peft_adapter_loads_into_all_linear_layers() {
+    use super::LoraModule;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
+    let model = Transformer::new(&model_config);
+    let config = InstructConfig {
+        lora_rank: 4,
+        lora_target_modules: LoraModule::ALL.to_vec(),
+        ..InstructConfig::default()
+    };
+    let mut layers = InstructPipeline::build_lora_layers(&model, &model_config, &config);
+    let mut tensors = Vec::new();
+    for (idx, layer) in layers.iter().enumerate() {
+        let l = idx / 7;
+        let m = layer.target().expect("tagged");
+        let grp = match m {
+            LoraModule::GateProj | LoraModule::UpProj | LoraModule::DownProj => "mlp",
+            _ => "self_attn",
         };
-        let err = InstructPipeline::from_pretrained(dir.path(), &model_config, config())
-            .err()
-            .expect("from_pretrained must refuse before reading weights");
-        assert!(err.to_string().contains("LoRA target modules"), "from_pretrained: got {err}");
-        let err = InstructPipeline::from_apr(&apr_path, &model_config, config())
-            .err()
-            .expect("from_apr must refuse before parsing the file");
-        assert!(err.to_string().contains("LoRA target modules"), "from_apr: got {err}");
+        let base = format!("base_model.model.model.layers.{l}.{grp}.{}", m.name());
+        tensors.push((format!("{base}.lora_A.weight"), layer.lora_a().data().len()));
+        tensors.push((format!("{base}.lora_B.weight"), layer.lora_b().data().len()));
+    }
+    write_adapter(dir.path(), &borrowed(&tensors));
+    let peft_cfg = r#"{"peft_type":"LORA","r":4,"lora_alpha":32.0,"target_modules":["q_proj","k_proj","v_proj","o_proj","gate_proj","up_proj","down_proj"],"lora_dropout":0.0,"bias":"none"}"#;
+    std::fs::write(dir.path().join("adapter_config.json"), peft_cfg).expect("write config");
+
+    InstructPipeline::load_trained_adapter(dir.path(), &mut layers, model_config.num_hidden_layers)
+        .expect("all-linear PEFT adapter must load");
+    for (i, slot) in snapshot(&layers).iter().enumerate() {
+        let want = (i + 1) as f32;
+        assert!(slot.iter().all(|&x| x == want), "slot {i} must hold {want}");
     }
 }
 

@@ -129,228 +129,15 @@ impl InstructPipeline {
         let ctx = Arc::clone(trainer.context());
         let max_seq_len = config.max_seq_len;
 
-        // C-PREWARM-001: JIT-compile forward kernels before block upload
-        if let Err(e) = pre_warm_forward_kernels(
-            model_config.hidden_size,
-            model_config.intermediate_size,
-            model_config.num_attention_heads,
-            model_config.num_kv_heads,
-            model_config.head_dim(),
-            max_seq_len,
-        ) {
-            eprintln!("[CUDA] Failed to pre-warm forward kernels: {e} — using CPU");
+        if !prewarm_cuda_kernels(model_config, config) {
             return (None, None, None);
         }
-
         let quantize_nf4 = config.quantize_nf4;
-        if quantize_nf4 {
-            eprintln!(
-                "[CUDA] NF4 quantization enabled — frozen weights will be 4-bit (~8x compression)"
-            );
-        }
 
-        let head_dim = model_config.head_dim();
-        if let Err(e) = pre_warm_lora_backward_kernels(
-            model_config.hidden_size,
-            model_config.num_attention_heads * head_dim,
-            model_config.num_kv_heads * head_dim,
-            max_seq_len,
-            config.lora_rank,
-        ) {
-            eprintln!("[CUDA] Failed to pre-warm LoRA backward kernels: {e} — using CPU");
+        let Some(mut blocks) = upload_cuda_blocks(model, model_config, config, lora_layers, &ctx)
+        else {
             return (None, None, None);
-        }
-
-        if let Err(e) = pre_warm_backward_cache_kernels(
-            model_config.hidden_size,
-            model_config.num_attention_heads * head_dim,
-            model_config.num_kv_heads * head_dim,
-            max_seq_len,
-            config.lora_rank,
-            model_config.intermediate_size,
-            model_config.num_attention_heads,
-            quantize_nf4,
-        ) {
-            eprintln!("[CUDA] Failed to pre-warm backward cache kernels: {e}");
-            eprintln!("[CUDA] STOP THE LINE: backward kernel pre-warming failed.");
-            eprintln!("[CUDA] This is a FATAL error — training will produce loss=0.0 if backward");
-            eprintln!("[CUDA] kernels are compiled during active GPU work (trueno#200).");
-            return (None, None, None);
-        }
-        eprintln!("[CUDA] Backward kernels pre-warmed successfully");
-        if let Err(e) = pre_warm_lora_adamw_kernels(
-            model_config.hidden_size,
-            model_config.num_attention_heads * head_dim,
-            model_config.num_kv_heads * head_dim,
-            config.lora_rank,
-            0, // instruct has no classifier head
-            model_config.intermediate_size,
-            quantize_nf4,
-        ) {
-            eprintln!("[CUDA] Failed to pre-warm AdamW kernels: {e} — using CPU");
-            return (None, None, None);
-        }
-
-        let mut blocks = Vec::with_capacity(model.config.num_hidden_layers);
-        for (i, layer) in model.layers.iter().enumerate() {
-            let input_norm = layer.input_norm.weight.data();
-            let input_norm = input_norm.as_slice().expect("contiguous input_norm");
-            let post_attn_norm = layer.post_attn_norm.weight.data();
-            let post_attn_norm = post_attn_norm.as_slice().expect("contiguous post_attn_norm");
-            let w_q = layer.self_attn.w_q.data();
-            let w_q = w_q.as_slice().expect("contiguous w_q");
-            let w_k = layer.self_attn.w_k.data();
-            let w_k = w_k.as_slice().expect("contiguous w_k");
-            let w_v = layer.self_attn.w_v.data();
-            let w_v = w_v.as_slice().expect("contiguous w_v");
-            let w_o = layer.self_attn.w_o.data();
-            let w_o = w_o.as_slice().expect("contiguous w_o");
-            let w_gate = layer.ffn.w_gate.data();
-            let w_gate = w_gate.as_slice().expect("contiguous w_gate");
-            let w_up = layer.ffn.w_up.data();
-            let w_up = w_up.as_slice().expect("contiguous w_up");
-            let w_down = layer.ffn.w_down.data();
-            let w_down = w_down.as_slice().expect("contiguous w_down");
-
-            let result = if quantize_nf4 {
-                let lora_scale = config.lora_alpha / config.lora_rank as f32;
-                let lora_rank = config.lora_rank;
-                let q_lora_idx = i * 2;
-                let v_lora_idx = i * 2 + 1;
-
-                // Q LoRA
-                let q_a_data;
-                let q_b_data;
-                let q_lora = if q_lora_idx < lora_layers.len() {
-                    q_a_data = lora_layers[q_lora_idx].lora_a().data();
-                    q_b_data = lora_layers[q_lora_idx].lora_b().data();
-                    Some((
-                        q_a_data.as_slice().expect("contiguous lora_a_q"),
-                        q_b_data.as_slice().expect("contiguous lora_b_q"),
-                    ))
-                } else {
-                    None
-                };
-
-                // V LoRA
-                let v_a_data;
-                let v_b_data;
-                let v_lora = if v_lora_idx < lora_layers.len() {
-                    v_a_data = lora_layers[v_lora_idx].lora_a().data();
-                    v_b_data = lora_layers[v_lora_idx].lora_b().data();
-                    Some((
-                        v_a_data.as_slice().expect("contiguous lora_a_v"),
-                        v_b_data.as_slice().expect("contiguous lora_b_v"),
-                    ))
-                } else {
-                    None
-                };
-
-                // ENT-270: Extract QK-norm weights if present
-                let q_norm_data = layer
-                    .self_attn
-                    .q_norm
-                    .as_ref()
-                    .map(|t| t.data().as_slice().expect("contiguous q_norm").to_vec());
-                let k_norm_data = layer
-                    .self_attn
-                    .k_norm
-                    .as_ref()
-                    .map(|t| t.data().as_slice().expect("contiguous k_norm").to_vec());
-
-                // FALSIFY-CUDA-NF4-TRAIN-LOSS-PARITY-001: thread Q/K/V biases
-                // (Qwen2 family) into the GPU block — pre-fix they were dropped.
-                let b_q_data = layer
-                    .self_attn
-                    .b_q
-                    .as_ref()
-                    .map(|t| t.data().as_slice().expect("contiguous b_q").to_vec());
-                let b_k_data = layer
-                    .self_attn
-                    .b_k
-                    .as_ref()
-                    .map(|t| t.data().as_slice().expect("contiguous b_k").to_vec());
-                let b_v_data = layer
-                    .self_attn
-                    .b_v
-                    .as_ref()
-                    .map(|t| t.data().as_slice().expect("contiguous b_v").to_vec());
-
-                crate::transformer::CudaNf4TransformerBlock::new(
-                    model_config,
-                    i,
-                    Arc::clone(&ctx),
-                    input_norm,
-                    post_attn_norm,
-                    w_q,
-                    w_k,
-                    w_v,
-                    w_o,
-                    w_gate,
-                    w_up,
-                    w_down,
-                    max_seq_len,
-                    q_lora,
-                    v_lora,
-                    lora_scale,
-                    lora_rank,
-                    q_norm_data.as_deref(),
-                    k_norm_data.as_deref(),
-                    b_q_data.as_deref(),
-                    b_k_data.as_deref(),
-                    b_v_data.as_deref(),
-                )
-                .map(CudaBlock::Nf4)
-            } else {
-                // FALSIFY-CUDA-NF4-TRAIN-LOSS-PARITY-001: surface biases on the
-                // FP32 path too (block already supported them since
-                // FALSIFY-CUDA-FORWARD-PARITY-002; this site passed None).
-                let b_q_data = layer
-                    .self_attn
-                    .b_q
-                    .as_ref()
-                    .map(|t| t.data().as_slice().expect("contiguous b_q").to_vec());
-                let b_k_data = layer
-                    .self_attn
-                    .b_k
-                    .as_ref()
-                    .map(|t| t.data().as_slice().expect("contiguous b_k").to_vec());
-                let b_v_data = layer
-                    .self_attn
-                    .b_v
-                    .as_ref()
-                    .map(|t| t.data().as_slice().expect("contiguous b_v").to_vec());
-                CudaTransformerBlock::new(
-                    model_config,
-                    i,
-                    Arc::clone(&ctx),
-                    input_norm,
-                    post_attn_norm,
-                    w_q,
-                    w_k,
-                    w_v,
-                    w_o,
-                    w_gate,
-                    w_up,
-                    w_down,
-                    max_seq_len,
-                    b_q_data.as_deref(),
-                    b_k_data.as_deref(),
-                    b_v_data.as_deref(),
-                )
-                .map(CudaBlock::Fp32)
-            };
-
-            match result {
-                Ok(block) => blocks.push(block),
-                Err(e) => {
-                    eprintln!(
-                        "[CUDA] Failed to upload layer {i} to GPU: {e} — falling back to CPU"
-                    );
-                    return (None, None, None);
-                }
-            }
-        }
+        };
 
         eprintln!(
             "[CUDA] Uploaded {} transformer layers to GPU (max_seq_len={})",
@@ -545,4 +332,263 @@ impl InstructPipeline {
 
         (Some(grad_ws), Some(opt_states))
     }
+}
+
+#[cfg(feature = "cuda")]
+fn prewarm_cuda_kernels(model_config: &TransformerConfig, config: &InstructConfig) -> bool {
+    let max_seq_len = config.max_seq_len;
+    if let Err(e) = pre_warm_forward_kernels(
+        model_config.hidden_size,
+        model_config.intermediate_size,
+        model_config.num_attention_heads,
+        model_config.num_kv_heads,
+        model_config.head_dim(),
+        max_seq_len,
+    ) {
+        eprintln!("[CUDA] Failed to pre-warm forward kernels: {e} — using CPU");
+        return false;
+    }
+    let quantize_nf4 = config.quantize_nf4;
+    if quantize_nf4 {
+        eprintln!(
+            "[CUDA] NF4 quantization enabled — frozen weights will be 4-bit (~8x compression)"
+        );
+    }
+    let head_dim = model_config.head_dim();
+    if let Err(e) = pre_warm_lora_backward_kernels(
+        model_config.hidden_size,
+        model_config.num_attention_heads * head_dim,
+        model_config.num_kv_heads * head_dim,
+        max_seq_len,
+        config.lora_rank,
+    ) {
+        eprintln!("[CUDA] Failed to pre-warm LoRA backward kernels: {e} — using CPU");
+        return false;
+    }
+    if let Err(e) = pre_warm_backward_cache_kernels(
+        model_config.hidden_size,
+        model_config.num_attention_heads * head_dim,
+        model_config.num_kv_heads * head_dim,
+        max_seq_len,
+        config.lora_rank,
+        model_config.intermediate_size,
+        model_config.num_attention_heads,
+        quantize_nf4,
+    ) {
+        eprintln!("[CUDA] Failed to pre-warm backward cache kernels: {e}");
+        eprintln!("[CUDA] STOP THE LINE: backward kernel pre-warming failed.");
+        return false;
+    }
+    eprintln!("[CUDA] Backward kernels pre-warmed successfully");
+    if let Err(e) = pre_warm_lora_adamw_kernels(
+        model_config.hidden_size,
+        model_config.num_attention_heads * head_dim,
+        model_config.num_kv_heads * head_dim,
+        config.lora_rank,
+        0,
+        model_config.intermediate_size,
+        quantize_nf4,
+    ) {
+        eprintln!("[CUDA] Failed to pre-warm AdamW kernels: {e} — using CPU");
+        return false;
+    }
+    true
+}
+
+#[cfg(feature = "cuda")]
+fn upload_cuda_blocks(
+    model: &Transformer,
+    model_config: &TransformerConfig,
+    config: &InstructConfig,
+    lora_layers: &[LoRALayer],
+    ctx: &Arc<trueno_gpu::driver::CudaContext>,
+) -> Option<Vec<CudaBlock>> {
+    let per_layer =
+        if model.layers.is_empty() { 0 } else { lora_layers.len() / model.layers.len() };
+    let mut blocks = Vec::with_capacity(model.config.num_hidden_layers);
+    for (i, layer) in model.layers.iter().enumerate() {
+        let layer_loras =
+            if per_layer > 0 { &lora_layers[i * per_layer..(i + 1) * per_layer] } else { &[] };
+        let res = if config.quantize_nf4 {
+            build_nf4_block(model_config, i, ctx, layer, config, layer_loras)
+        } else {
+            build_fp32_block(model_config, i, ctx, layer, config.max_seq_len)
+        };
+        match res {
+            Ok(block) => blocks.push(block),
+            Err(e) => {
+                eprintln!("[CUDA] Failed to upload layer {i} to GPU: {e} — falling back to CPU");
+                return None;
+            }
+        }
+    }
+    Some(blocks)
+}
+
+#[cfg(feature = "cuda")]
+fn build_fp32_block(
+    model_config: &TransformerConfig,
+    layer_idx: usize,
+    ctx: &Arc<trueno_gpu::driver::CudaContext>,
+    layer: &crate::transformer::TransformerLayer,
+    max_seq_len: usize,
+) -> crate::autograd::cuda_tensor::Result<CudaBlock> {
+    let opt_vec = |t: Option<&crate::Tensor>| -> Option<Vec<f32>> {
+        t.map(|x| x.data().as_slice().expect("contiguous tensor").to_vec())
+    };
+    let (input_norm, post_attn_norm) =
+        (layer.input_norm.weight.data(), layer.post_attn_norm.weight.data());
+    let (w_q, w_k, w_v, w_o) = (
+        layer.self_attn.w_q.data(),
+        layer.self_attn.w_k.data(),
+        layer.self_attn.w_v.data(),
+        layer.self_attn.w_o.data(),
+    );
+    let (w_gate, w_up, w_down) =
+        (layer.ffn.w_gate.data(), layer.ffn.w_up.data(), layer.ffn.w_down.data());
+    let (b_q, b_k, b_v) = (
+        opt_vec(layer.self_attn.b_q.as_ref()),
+        opt_vec(layer.self_attn.b_k.as_ref()),
+        opt_vec(layer.self_attn.b_v.as_ref()),
+    );
+    CudaTransformerBlock::new(
+        model_config,
+        layer_idx,
+        Arc::clone(ctx),
+        input_norm.as_slice().expect("contiguous input_norm"),
+        post_attn_norm.as_slice().expect("contiguous post_attn_norm"),
+        w_q.as_slice().expect("contiguous w_q"),
+        w_k.as_slice().expect("contiguous w_k"),
+        w_v.as_slice().expect("contiguous w_v"),
+        w_o.as_slice().expect("contiguous w_o"),
+        w_gate.as_slice().expect("contiguous w_gate"),
+        w_up.as_slice().expect("contiguous w_up"),
+        w_down.as_slice().expect("contiguous w_down"),
+        max_seq_len,
+        b_q.as_deref(),
+        b_k.as_deref(),
+        b_v.as_deref(),
+    )
+    .map(CudaBlock::Fp32)
+}
+
+#[cfg(feature = "cuda")]
+fn build_nf4_block(
+    model_config: &TransformerConfig,
+    layer_idx: usize,
+    ctx: &Arc<trueno_gpu::driver::CudaContext>,
+    layer: &crate::transformer::TransformerLayer,
+    config: &InstructConfig,
+    layer_loras: &[LoRALayer],
+) -> crate::autograd::cuda_tensor::Result<CudaBlock> {
+    let lora_scale =
+        if config.lora_rank > 0 { config.lora_alpha / config.lora_rank as f32 } else { 1.0 };
+    let q_bufs = extract_gpu_lora(layer_loras, super::LoraModule::QProj, 1.0);
+    let v_bufs = extract_gpu_lora(layer_loras, super::LoraModule::VProj, 1.0);
+    let q_lora = q_bufs.as_ref().map(|(a, b)| (a.as_slice(), b.as_slice()));
+    let v_lora = v_bufs.as_ref().map(|(a, b)| (a.as_slice(), b.as_slice()));
+    let opt_vec = |t: Option<&crate::Tensor>| -> Option<Vec<f32>> {
+        t.map(|x| x.data().as_slice().expect("contiguous tensor").to_vec())
+    };
+    let (input_norm, post_attn_norm) =
+        (layer.input_norm.weight.data(), layer.post_attn_norm.weight.data());
+    let (w_q, w_k, w_v, w_o) = (
+        layer.self_attn.w_q.data(),
+        layer.self_attn.w_k.data(),
+        layer.self_attn.w_v.data(),
+        layer.self_attn.w_o.data(),
+    );
+    let (w_gate, w_up, w_down) =
+        (layer.ffn.w_gate.data(), layer.ffn.w_up.data(), layer.ffn.w_down.data());
+    let q_norm = opt_vec(layer.self_attn.q_norm.as_ref());
+    let k_norm = opt_vec(layer.self_attn.k_norm.as_ref());
+    let b_q = opt_vec(layer.self_attn.b_q.as_ref());
+    let b_k = opt_vec(layer.self_attn.b_k.as_ref());
+    let b_v = opt_vec(layer.self_attn.b_v.as_ref());
+    let blk = crate::transformer::CudaNf4TransformerBlock::new(
+        model_config,
+        layer_idx,
+        Arc::clone(ctx),
+        input_norm.as_slice().expect("contiguous input_norm"),
+        post_attn_norm.as_slice().expect("contiguous post_attn_norm"),
+        w_q.as_slice().expect("contiguous w_q"),
+        w_k.as_slice().expect("contiguous w_k"),
+        w_v.as_slice().expect("contiguous w_v"),
+        w_o.as_slice().expect("contiguous w_o"),
+        w_gate.as_slice().expect("contiguous w_gate"),
+        w_up.as_slice().expect("contiguous w_up"),
+        w_down.as_slice().expect("contiguous w_down"),
+        config.max_seq_len,
+        q_lora,
+        v_lora,
+        lora_scale,
+        config.lora_rank,
+        q_norm.as_deref(),
+        k_norm.as_deref(),
+        b_q.as_deref(),
+        b_k.as_deref(),
+        b_v.as_deref(),
+    )?;
+    let mut block = CudaBlock::Nf4(blk);
+    upload_extra_lora_weights(&mut block, layer_loras, lora_scale)?;
+    Ok(block)
+}
+
+#[cfg(feature = "cuda")]
+pub(super) fn transpose_2d(data: &[f32], rows: usize, cols: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; rows * cols];
+    for r in 0..rows {
+        for c in 0..cols {
+            out[c * rows + r] = data[r * cols + c];
+        }
+    }
+    out
+}
+
+#[cfg(feature = "cuda")]
+fn extract_gpu_lora(
+    layer_loras: &[LoRALayer],
+    target: super::LoraModule,
+    b_scale: f32,
+) -> Option<(Vec<f32>, Vec<f32>)> {
+    let lora = layer_loras.iter().find(|l| l.target() == Some(target))?;
+    let a_data = lora.lora_a().data();
+    let b_data = lora.lora_b().data();
+    let a = transpose_2d(a_data.as_slice().expect("contiguous lora_a"), lora.rank(), lora.d_in());
+    let mut b =
+        transpose_2d(b_data.as_slice().expect("contiguous lora_b"), lora.d_out(), lora.rank());
+    if (b_scale - 1.0).abs() > 1e-7 {
+        for v in &mut b {
+            *v *= b_scale;
+        }
+    }
+    Some((a, b))
+}
+
+#[cfg(feature = "cuda")]
+fn slice_pair(opt: &Option<(Vec<f32>, Vec<f32>)>) -> (&[f32], &[f32]) {
+    opt.as_ref().map_or((&[], &[]), |(a, b)| (a.as_slice(), b.as_slice()))
+}
+
+#[cfg(feature = "cuda")]
+fn upload_extra_lora_weights(
+    block: &mut CudaBlock,
+    layer_loras: &[LoRALayer],
+    lora_scale: f32,
+) -> crate::autograd::cuda_tensor::Result<()> {
+    let k_bufs = extract_gpu_lora(layer_loras, super::LoraModule::KProj, lora_scale);
+    let o_bufs = extract_gpu_lora(layer_loras, super::LoraModule::OProj, lora_scale);
+    if k_bufs.is_some() || o_bufs.is_some() {
+        let ((ak, bk), (ao, bo)) = (slice_pair(&k_bufs), slice_pair(&o_bufs));
+        block.upload_lora_ko_weights([ak, bk, ao, bo])?;
+    }
+    let gate_bufs = extract_gpu_lora(layer_loras, super::LoraModule::GateProj, lora_scale);
+    let up_bufs = extract_gpu_lora(layer_loras, super::LoraModule::UpProj, lora_scale);
+    let down_bufs = extract_gpu_lora(layer_loras, super::LoraModule::DownProj, lora_scale);
+    if gate_bufs.is_some() || up_bufs.is_some() || down_bufs.is_some() {
+        let ((ag, bg), (au, bu), (ad, bd)) =
+            (slice_pair(&gate_bufs), slice_pair(&up_bufs), slice_pair(&down_bufs));
+        block.upload_lora_ffn_weights([ag, bg, au, bu, ad, bd])?;
+    }
+    Ok(())
 }

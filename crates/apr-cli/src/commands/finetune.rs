@@ -453,6 +453,11 @@ fn execute_training(
 
     #[cfg(feature = "wgpu")]
     if use_wgpu {
+        if lora_targets != entrenar::finetune::instruct_pipeline::LoraModule::default_targets() {
+            return Err(CliError::ValidationFailed(
+                "--target-modules other than q_proj,v_proj is unsupported on WGPU".to_string(),
+            ));
+        }
         return execute_training_wgpu(
             model_path,
             &model_config,
