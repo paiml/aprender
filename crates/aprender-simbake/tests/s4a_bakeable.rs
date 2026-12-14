@@ -91,7 +91,7 @@ fn bake_sim_is_byte_identical_and_round_trips() {
 
     let bad = xml_a.replace(
         "value=\"lambert-1\"",
-        "value=\"const-f64:/home/noah/.ssh/id_rsa\"",
+        "value=\"const-f64:/home/example/.ssh/id_rsa\"",
     );
     assert_eq!(
         parse_sim_fcpxml(&bad).expect_err("path refused").rule,
