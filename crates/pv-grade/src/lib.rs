@@ -7,12 +7,16 @@ use thiserror::Error;
 
 mod format;
 mod judge;
+pub mod selftest;
 mod validate;
 
 pub use format::{format_verdict, VerdictFormat};
 pub use judge::{
     judge_contract, judge_contract_with_options, judge_facts, judge_facts_with_options,
     ClauseStatus, ClauseVerdict, GradeOptions, Verdict,
+};
+pub use selftest::{
+    render_selftest, run_selftest, run_selftest_with_eval, InvariantResult, SelftestReceipt,
 };
 pub use validate::{
     check_grading_contract_against_behaviour, contract_graph, validate_evidence_graph,
