@@ -1176,14 +1176,14 @@ fn log_chat_request(state: &AppState, request: &ChatCompletionRequest) {
 /// answered through the one engine, or refused by name.
 async fn answered_before_the_chain(
     state: &AppState,
-    request: &ChatCompletionRequest,
+    request: &mut ChatCompletionRequest,
     request_id: &str,
     trace_level: Option<&str>,
     start: Instant,
     cancel: &CancelToken,
 ) -> Option<Response> {
-    if let Some(msg) = state.unknown_model_error(&request.model) {
-        return Some(fail_response(state, StatusCode::NOT_FOUND, msg));
+    if let Err((status, msg)) = state.apply_request_model(&mut request.model) {
+        return Some(fail_response(state, status, msg));
     }
     if let Some(reason) = request.field_conflict() {
         return Some(fail_response(state, StatusCode::BAD_REQUEST, reason));
@@ -1196,7 +1196,7 @@ pub async fn openai_chat_completions_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Extension(cancel): Extension<CancelToken>,
-    Json(request): Json<ChatCompletionRequest>,
+    Json(mut request): Json<ChatCompletionRequest>,
 ) -> Response {
     let start = Instant::now();
     log_chat_request(&state, &request);
@@ -1216,7 +1216,7 @@ pub async fn openai_chat_completions_handler(
 
     if let Some(r) = answered_before_the_chain(
         &state,
-        &request,
+        &mut request,
         &request_id,
         trace_level.as_deref(),
         start,

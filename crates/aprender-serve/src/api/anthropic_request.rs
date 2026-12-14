@@ -80,6 +80,7 @@ pub fn parse_messages_request(body: &Value) -> Result<MessagesRequest, MessagesE
     let model = body
         .get("model")
         .and_then(Value::as_str)
+        .map(str::trim)
         .filter(|m| !m.is_empty())
         .ok_or_else(|| refuse("`model` is required"))?;
 

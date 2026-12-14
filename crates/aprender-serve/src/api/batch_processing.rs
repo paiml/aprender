@@ -422,10 +422,11 @@ pub async fn models_handler(
         Ok(Json(ModelsResponse { models }))
     } else {
         // Single model mode - return the single model info
+        let configured = state.configured_model_name();
         Ok(Json(ModelsResponse {
             models: vec![ModelInfo {
-                id: "default".to_string(),
-                name: "Default Model".to_string(),
+                id: configured.clone().unwrap_or_else(|| "default".to_string()),
+                name: configured.unwrap_or_else(|| "Default Model".to_string()),
                 description: "Single model deployment".to_string(),
                 // aprender#2376(6): was the literal "unknown" while /realize/model
                 // hardcoded "gguf" — two endpoints on one server contradicting each

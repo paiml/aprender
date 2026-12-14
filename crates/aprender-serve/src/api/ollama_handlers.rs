@@ -360,11 +360,38 @@ fn created_at_now() -> String {
 }
 
 /// Default model label when the request omits `model`.
+#[cfg(test)]
 fn model_label(model: &Option<String>) -> String {
     model
         .clone()
         .filter(|m| !m.is_empty())
         .unwrap_or_else(|| "apr".to_string())
+}
+
+fn format_tag(base: &str) -> String {
+    if base.contains(':') {
+        base.to_string()
+    } else {
+        format!("{base}:latest")
+    }
+}
+
+fn resolve_ollama_model(state: &AppState, model: &Option<String>) -> String {
+    match model.as_deref() {
+        Some(raw) if !raw.is_empty() => {
+            let t = raw.trim();
+            if t.is_empty() {
+                return raw.to_string();
+            }
+            match state.configured_model_name() {
+                Some(s) if t == format_tag(&s) => s,
+                _ => t.to_string(),
+            }
+        },
+        _ => state
+            .configured_model_name()
+            .unwrap_or_else(|| "apr".to_string()),
+    }
 }
 
 /// Build a [`ChatCompletionRequest`] from Ollama messages + options.
@@ -565,15 +592,16 @@ fn parameter_size_label(count: u64) -> String {
 /// identifier the client sends back as `model`, not a provenance claim.
 fn tag_name(source: Option<&ModelSourceInfo>) -> String {
     let stem = source
-        .and_then(ModelSourceInfo::path)
-        .and_then(|p| {
-            std::path::Path::new(p)
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
+        .and_then(|s| {
+            s.name().or_else(|| {
+                s.path()
+                    .and_then(|p| std::path::Path::new(p).file_stem()?.to_str())
+            })
         })
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "apr".to_string());
-    format!("{stem}:latest")
+        .unwrap_or("apr");
+    format_tag(stem)
 }
 
 /// Build the `details` block from measured facts only.
@@ -723,7 +751,7 @@ pub async fn ollama_chat_handler(
     Json(request): Json<OllamaChatRequest>,
 ) -> Response {
     let started = std::time::Instant::now();
-    let model = model_label(&request.model);
+    let model = resolve_ollama_model(&state, &request.model);
     let stream = request.stream;
     let mut chat_req = to_chat_request(&model, request.messages, &request.options);
     chat_req.think = request.think;
@@ -814,7 +842,7 @@ pub async fn ollama_generate_handler(
     Json(request): Json<OllamaGenerateRequest>,
 ) -> Response {
     let started = std::time::Instant::now();
-    let model = model_label(&request.model);
+    let model = resolve_ollama_model(&state, &request.model);
     let stream = request.stream;
 
     let mut messages = Vec::new();
@@ -871,7 +899,9 @@ fn ollama_generate_reply(
 /// at all.
 pub async fn ollama_tags_handler(State(state): State<AppState>) -> Json<OllamaTagsResponse> {
     let source = state.model_source();
-    let name = tag_name(source);
+    let name = state
+        .configured_model_name()
+        .map_or_else(|| tag_name(source), |n| format_tag(&n));
     Json(OllamaTagsResponse {
         models: vec![OllamaTag {
             model: name.clone(),
@@ -964,13 +994,14 @@ pub async fn ollama_embeddings_handler(
         },
         _ => super::EmbeddingInput::Single(request.prompt),
     };
-    let (embeddings, _prompt_tokens) = super::realize_handlers::embed_inputs(
-        &state,
-        request.model.as_deref(),
-        &input,
-        None,
-        "/api/embeddings",
-    )?;
+    let resolved = resolve_ollama_model(&state, &request.model);
+    let model_id = request
+        .model
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|_| resolved.as_str());
+    let (embeddings, _prompt_tokens) =
+        super::realize_handlers::embed_inputs(&state, model_id, &input, None, "/api/embeddings")?;
 
     Ok(Json(OllamaEmbeddingsResponse {
         // Exactly one input went in, so exactly one vector comes back.
@@ -1492,6 +1523,10 @@ mod stream_and_discovery_tests {
         std::fs::write(&path, b"GGUF\0\0\0\0").expect("write");
         let src = ModelSourceInfo::from_path(&path);
         assert_eq!(tag_name(Some(&src)), "qwen2.5-coder-1.5b:latest");
+        let named = src.clone().with_name("org/qwen2.5-coder");
+        assert_eq!(tag_name(Some(&named)), "org/qwen2.5-coder:latest");
+        let tagged = src.with_name("org/qwen2.5-coder:7b");
+        assert_eq!(tag_name(Some(&tagged)), "org/qwen2.5-coder:7b");
         std::fs::remove_dir_all(&dir).ok();
     }
 
