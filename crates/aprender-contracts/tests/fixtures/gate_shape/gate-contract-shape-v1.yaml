@@ -1,0 +1,38 @@
+shapes:
+  - id: gate-contract
+    targetClass: gate:Contract
+    closed: true
+    properties:
+      - {path: gate:id, minCount: 1, maxCount: 1, datatype: xsd:string, pattern: "^[a-z0-9][a-z0-9._-]*$"}
+      - {path: gate:file, minCount: 1, maxCount: 1, datatype: xsd:string, pattern: "^contracts/gates/.+\\.yaml$"}
+      - {path: gate:gate, minCount: 1, maxCount: 1, nodeKind: IRI, class: gate:Gate}
+      - {path: gate:step, minCount: 1, nodeKind: IRI, class: gate:Step}
+      - {path: gate:predicate, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1}
+      - {path: gate:falsifier, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1}
+      - {path: gate:unmeasuredCase, datatype: xsd:string, minLength: 1}
+      - {path: gate:proof, datatype: xsd:string, minLength: 1}
+  - id: action-contract
+    targetClass: gate:ActionContract
+    closed: true
+    properties:
+      - {path: gate:id, minCount: 1, maxCount: 1, datatype: xsd:string, pattern: "^[a-z0-9][a-z0-9._-]*$"}
+      - {path: gate:file, minCount: 1, maxCount: 1, datatype: xsd:string, pattern: "^contracts/actions/.+\\.yaml$"}
+      - {path: gate:step, minCount: 1, nodeKind: IRI, class: gate:Step}
+      - {path: gate:predicate, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1}
+      - {path: gate:falsifier, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1}
+      - {path: gate:unmeasuredCase, datatype: xsd:string, minLength: 1}
+      - {path: gate:proof, datatype: xsd:string, minLength: 1}
+  - id: gate-target
+    targetClass: gate:Gate
+    closed: true
+    properties:
+      - {path: gate:id, minCount: 1, maxCount: 1, datatype: xsd:string, pattern: "^[a-z0-9][a-z0-9._-]*$"}
+      - {path: gate:scriptHash, minCount: 1, maxCount: 1, datatype: xsd:string, pattern: "^sha256:[0-9a-f]+$"}
+      - {path: gate:regeneratedHash, minCount: 1, maxCount: 1, datatype: xsd:string, pattern: "^sha256:[0-9a-f]+$", equals: gate:scriptHash}
+  - id: gate-step
+    targetClass: gate:Step
+    closed: true
+    properties:
+      - {path: gate:id, minCount: 1, maxCount: 1, datatype: xsd:string, pattern: "^[a-z0-9][a-z0-9._-]*$"}
+      - {path: gate:order, minCount: 1, maxCount: 1, datatype: xsd:integer, minInclusive: 0}
+      - {path: gate:run, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1}

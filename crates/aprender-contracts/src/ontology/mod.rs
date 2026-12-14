@@ -35,4 +35,6 @@ pub mod witness;
 pub mod witness_small;
 // ONT-9: planted-solution generation for `ont_planted` (F-12).
 #[cfg(test)]
+mod gate_shape_tests;
+#[cfg(test)]
 mod witness_planted;
