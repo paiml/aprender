@@ -856,7 +856,6 @@ pub const TIMINGS_CLOCK: &str = "server std::time::Instant (CLOCK_MONOTONIC)";
 
 pub use crate::phase_timings::PhaseTimings;
 
-
 impl PhaseTimings {
     /// The split an engine that marked its phase edges reports (#4954):
     /// prefill from `prefill_started` to `prefill_ended`, decode from there to
