@@ -16,6 +16,7 @@ use crate::ontology::receipts;
 
 pub mod apr_model;
 pub mod binary;
+pub mod ci_step_extract;
 pub mod claims;
 pub mod cli_surface;
 pub mod code;

@@ -1,0 +1,236 @@
+use std::path::{Path, PathBuf};
+
+use provable_contracts::ontology::extract::ci_step_extract::{ci, extract};
+use provable_contracts::ontology::rdf::{iri_path, Term, RDF_TYPE};
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ci_step_extract")
+        .join(name)
+}
+
+fn step_class(
+    g: &provable_contracts::ontology::rdf::Graph,
+    wf: &str,
+    job: &str,
+    id: &str,
+) -> String {
+    let subj = iri_path("ci-step", &[wf, job, id]);
+    let objs = g.objects(&subj, &ci("stepClass"));
+    assert_eq!(objs.len(), 1, "expected 1 stepClass for {subj}");
+    objs[0]
+        .as_literal()
+        .map(|(v, _)| v.to_string())
+        .expect("stepClass literal")
+}
+
+#[test]
+fn conforming_fixture_matches_expected_nt_and_is_deterministic_without_blank_nodes() {
+    let root = fixture("conforming");
+    let g1 = extract(&root, None).expect("conforming fixture extracts");
+    let g2 = extract(
+        &root,
+        Some(&[
+            ".github/workflows/ci.yml".to_string(),
+            ".github/workflows/release.yaml".to_string(),
+        ]),
+    )
+    .expect("conforming fixture with expected list extracts");
+
+    assert!(!g1.has_blank_nodes(), "must emit zero blank nodes");
+    let nt1 = g1.to_ntriples();
+    let nt2 = g2.to_ntriples();
+    assert!(
+        !nt1.contains("_:"),
+        "N-Triples must contain no _: blank nodes"
+    );
+    assert_eq!(nt1, nt2, "extractions must be byte-identical across runs");
+
+    let expected = std::fs::read_to_string(root.join("expected.nt")).expect("read expected.nt");
+    assert_eq!(nt1, expected, "output must match checked-in expected.nt");
+}
+
+#[test]
+fn completeness_mismatch_returns_unmeasured_naming_missing_and_extra_files() {
+    let root = fixture("conforming");
+    let err = extract(
+        &root,
+        Some(&[
+            ".github/workflows/ci.yml".to_string(),
+            ".github/workflows/missing.yml".to_string(),
+        ]),
+    )
+    .expect_err("workflow list mismatch must fail");
+    assert!(err.contains("UNMEASURED"), "{err}");
+    assert!(err.contains(".github/workflows/missing.yml"), "{err}");
+    assert!(err.contains(".github/workflows/release.yaml"), "{err}");
+}
+
+#[test]
+fn planted_fault_glob_mismatch_is_unmeasured_and_names_file() {
+    let root = fixture("fault_glob_mismatch");
+    let err = extract(&root, None).expect_err("glob-excluded file must fail");
+    assert!(err.contains("UNMEASURED"), "{err}");
+    assert!(err.contains(".github/workflows/excluded.yam"), "{err}");
+
+    let err_ls = extract(
+        &root,
+        Some(&[
+            ".github/workflows/ci.yml".to_string(),
+            ".github/workflows/excluded.yam".to_string(),
+        ]),
+    )
+    .expect_err("glob-excluded file in expected list must fail");
+    assert!(err_ls.contains("UNMEASURED"), "{err_ls}");
+    assert!(
+        err_ls.contains(".github/workflows/excluded.yam"),
+        "{err_ls}"
+    );
+}
+
+#[test]
+fn planted_fault_unparseable_yaml_is_unmeasured_and_names_file() {
+    let root = fixture("fault_bad_yaml");
+    let err = extract(&root, None).expect_err("broken YAML must fail");
+    assert!(err.contains("UNMEASURED"), "{err}");
+    assert!(err.contains(".github/workflows/broken.yml"), "{err}");
+}
+
+#[test]
+fn missing_or_unparseable_makefile_target_is_unmeasured_and_names_file() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let wf_dir = root.join(".github/workflows");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::write(
+        wf_dir.join("ci.yml"),
+        "jobs:\n  lint:\n    steps:\n      - id: call-missing\n        run: make missing-recipe\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("Makefile"), "other:\n\techo ok\n").unwrap();
+
+    let err = extract(root, None).expect_err("missing Makefile target must fail");
+    assert!(err.contains("UNMEASURED"), "{err}");
+    assert!(err.contains("missing-recipe"), "{err}");
+    assert!(err.contains("Makefile"), "{err}");
+
+    for bad in [
+        "broken_without_colon\n",
+        "\techo orphan\n",
+        "  bad_indent:\n",
+        ": empty_lhs\n",
+    ] {
+        std::fs::write(root.join("Makefile"), bad).unwrap();
+        let err = extract(root, None).expect_err("unparseable Makefile must fail");
+        assert!(err.contains("UNMEASURED"), "{bad}: {err}");
+        assert!(err.contains("Makefile"), "{bad}: {err}");
+    }
+}
+
+#[test]
+fn unclassified_steps_are_extracted_with_step_class_none_never_dropped() {
+    let root = fixture("step_class_none");
+    let g = extract(&root, None).expect("step_class_none must extract, not fail");
+    let wf = ".github/workflows/ci.yml";
+    assert_eq!(g.instances_of(&ci("Step")).len(), 5);
+    assert_eq!(step_class(&g, wf, "check", "setup"), "allowlisted_setup");
+    assert_eq!(step_class(&g, wf, "check", "direct-test"), "none");
+    assert_eq!(step_class(&g, wf, "check", "third-party"), "none");
+    assert_eq!(step_class(&g, wf, "check", "plain-make"), "none");
+    assert_eq!(step_class(&g, wf, "check", "unpinned-tc"), "none");
+}
+
+#[test]
+fn edge_cases_for_classification_makefile_syntax_and_completeness() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    assert!(extract(root, None).unwrap_err().contains("UNMEASURED"));
+    let wf_dir = root.join(".github/workflows");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    assert!(extract(root, None).unwrap_err().contains("UNMEASURED"));
+
+    std::fs::create_dir_all(wf_dir.join("ignored-subdir")).unwrap();
+    std::fs::write(
+        root.join("Makefile"),
+        "# comment\nFOO := bar\nifeq ($(FOO),bar)\nBAR = baz\nendif\n.PHONY: agg\nagg: gate-sub\ngate-sub:\n\tforjar --config f.yaml gate \\\n\t  check\n",
+    )
+    .unwrap();
+    std::fs::write(
+        wf_dir.join("edge.yml"),
+        "on: push\njobs:\n  reusable:\n    uses: org/repo/.github/workflows/r.yml@v1\n  real:\n    steps:\n      - uses: Swatinem/rust-cache@v2\n      - uses: dtolnay/rust-toolchain@master\n      - uses: actions/checkout\n      - run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh\n      - run: rustup toolchain install 1.82.0\n      - run: make -C sub -j4 agg && echo done\n",
+    )
+    .unwrap();
+
+    let g = extract(root, None).expect("edge workflow extracts");
+    let wf = ".github/workflows/edge.yml";
+    assert_eq!(g.instances_of(&ci("Step")).len(), 6);
+    assert_eq!(step_class(&g, wf, "real", "step-0"), "allowlisted_setup");
+    assert_eq!(step_class(&g, wf, "real", "step-1"), "none");
+    assert_eq!(step_class(&g, wf, "real", "step-2"), "none");
+    assert_eq!(step_class(&g, wf, "real", "step-3"), "allowlisted_setup");
+    assert_eq!(step_class(&g, wf, "real", "step-4"), "allowlisted_setup");
+    assert_eq!(step_class(&g, wf, "real", "step-5"), "forjar_gate");
+
+    let subj5 = iri_path("ci-step", &[wf, "real", "step-5"]);
+    assert!(g
+        .objects(&subj5, &RDF_TYPE)
+        .contains(&&Term::iri(ci("Step"))));
+    assert!(g
+        .objects(&subj5, &ci("calls"))
+        .contains(&&Term::string("make:agg")));
+    assert!(g
+        .objects(&subj5, &ci("calls"))
+        .contains(&&Term::string("echo done")));
+}
+
+#[test]
+fn adversarial_checks_reject_symlinks_non_utf8_duplicates_and_empty_ids() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wf_dir = tmp.path().join(".github/workflows");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    let wf = wf_dir.join("ci.yml");
+    std::fs::write(&wf, "jobs:\n  lint:\n    steps:\n      - run: echo ok\n").unwrap();
+
+    // Duplicate expected_workflows must fail even when unique set matches disk.
+    let dup_exp = extract(
+        tmp.path(),
+        Some(&[
+            ".github/workflows/ci.yml".to_string(),
+            ".github/workflows/ci.yml".to_string(),
+        ]),
+    )
+    .expect_err("duplicate expected_workflows must fail");
+    assert!(dup_exp.contains("UNMEASURED"), "{dup_exp}");
+
+    // Symlink in .github/workflows must be rejected loudly.
+    #[cfg(unix)]
+    {
+        let link = wf_dir.join("sym.yml");
+        std::os::unix::fs::symlink(&wf, &link).unwrap();
+        let err_sym = extract(tmp.path(), None).expect_err("symlink workflow must fail");
+        assert!(err_sym.contains("UNMEASURED"), "{err_sym}");
+        std::fs::remove_file(&link).unwrap();
+
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let bad_name = OsString::from_vec(vec![b'b', b'a', b'd', 0xff, b'.', b'y', b'm', b'l']);
+        let bad_path = wf_dir.join(bad_name);
+        std::fs::write(&bad_path, "jobs:\n  a:\n    steps:\n      - run: echo x\n").unwrap();
+        let err_utf8 = extract(tmp.path(), None).expect_err("non-utf8 filename must fail");
+        assert!(err_utf8.contains("UNMEASURED"), "{err_utf8}");
+        std::fs::remove_file(&bad_path).unwrap();
+    }
+
+    // Duplicate step id, auto-id collision, empty id, and empty job id must all fail.
+    for bad_yaml in [
+        "jobs:\n  lint:\n    steps:\n      - id: s\n        run: echo a\n      - id: s\n        run: echo b\n",
+        "jobs:\n  lint:\n    steps:\n      - run: echo a\n      - id: step-0\n        run: echo b\n",
+        "jobs:\n  lint:\n    steps:\n      - id: \"\"\n        run: echo a\n",
+        "jobs:\n  \"  \":\n    steps:\n      - run: echo a\n",
+    ] {
+        std::fs::write(&wf, bad_yaml).unwrap();
+        let err = extract(tmp.path(), None).expect_err("bad/dup id must fail");
+        assert!(err.contains("UNMEASURED"), "{bad_yaml}: {err}");
+    }
+}
