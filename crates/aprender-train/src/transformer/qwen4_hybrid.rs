@@ -1,6 +1,9 @@
 //! Differentiable `qwen4_exp` hybrid block: gated DeltaNet + QSA sparse attention (#8638 G1).
 use super::{attention::*, config::*, feedforward::*, norm::*, qsa::*, qwen4_gated_residual::*};
 use crate::{autograd::*, Error, Result, Tensor};
+fn fin(t: &Tensor) -> bool {
+    t.data().iter().all(|v| v.is_finite())
+}
 fn bridge(x: &Tensor, xin: &Tensor, out: Tensor, extra: impl Fn() + 'static) -> Tensor {
     let mut r = Tensor::from_vec(out.data().to_vec(), out.requires_grad());
     if let (true, xc, xi, rg) = (r.requires_grad(), x.clone(), xin.clone(), r.grad_cell()) {
@@ -104,12 +107,34 @@ impl Qwen4HybridBlock {
         (cfg.hidden_size, cfg.intermediate_size) = (hidden, inter);
         Self { hidden, input_norm: n(), mixer, post_attn_norm: n(), ffn: FeedForward::new(&cfg) }
     }
-    pub fn forward(&self, x: &Tensor, seq: usize, sel: &[Vec<usize>]) -> Result<Tensor> {
-        let (h, ok) = (self.hidden, x.data().iter().all(|v| v.is_finite()));
+    fn validate(&self, x: &Tensor, seq: usize) -> Result<()> {
+        let h = self.hidden;
+        let (fh, inter) = self.ffn.dims();
+        let bad_x = h == 0 || seq == 0 || seq.checked_mul(h) != Some(x.len()) || !fin(x);
         let bad_n = [self.input_norm.weight.len(), self.post_attn_norm.weight.len()] != [h; 2];
-        if seq == 0 || seq.checked_mul(h) != Some(x.len()) || !ok || bad_n {
-            return Err(Error::InvalidParameter("invalid hybrid block input or norm".into()));
+        let Some(fn_) = fh.checked_mul(inter).filter(|&n| fh == h && n > 0) else {
+            return Err(Error::InvalidParameter("invalid hybrid block FFN dims".into()));
+        };
+        let bad_f = [self.ffn.w_gate.len(), self.ffn.w_up.len(), self.ffn.w_down.len()] != [fn_; 3];
+        let mw: &[Tensor] = match &self.mixer {
+            Qwen4HybridMixer::DeltaNet { w, .. } => w,
+            Qwen4HybridMixer::SparseAttn { w, .. } => w,
+        };
+        let ws = [
+            &self.input_norm.weight,
+            &self.post_attn_norm.weight,
+            &self.ffn.w_gate,
+            &self.ffn.w_up,
+            &self.ffn.w_down,
+        ];
+        if bad_x || bad_n || bad_f || !ws.into_iter().chain(mw).all(fin) {
+            return Err(Error::InvalidParameter("invalid hybrid block input or weights".into()));
         }
+        Ok(())
+    }
+    pub fn forward(&self, x: &Tensor, seq: usize, sel: &[Vec<usize>]) -> Result<Tensor> {
+        self.validate(x, seq)?;
+        let h = self.hidden;
         let xi = Tensor::from_vec(x.data().to_vec(), x.requires_grad());
         let n1 = self.input_norm.forward_batched(&xi, seq, h);
         let m = match &self.mixer {
