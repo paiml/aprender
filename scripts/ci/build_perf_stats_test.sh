@@ -185,4 +185,84 @@ check "pr_fast_cargo.sh red preserves failing exit code 7" test "$rc" -eq 7
 check "pr_fast_cargo.sh red still prints BUILD-PERF-002 block" grep -qF 'BUILD-PERF-002 begin' "$TD/pf-red.out"
 check "pr_fast_cargo.sh red records check_start before failure" grep -qF 'check_start' "$TD/pf-red.out"
 check "pr_fast_cargo.sh red touches reported flag" test -f "$TD/pf-reported-red"
+
+# --- BP-26 (#8489): JUnit upload, print-only test-time-rank, and executed-tests lines ---
+check_bp26_wiring() {
+  local yf="$1" cf="$2" pf
+  pf="$(extract_job "pr-fast" "$yf")"
+  [ -n "$pf" ] || { printf 'FAIL missing pr-fast job\n' >&2; return 1; }
+  awk '
+    /^[[:space:]]*-/ { in_always=0 }
+    /^[[:space:]]*if:[[:space:]]*always\(\)/ { in_always=1 }
+    in_always && /scripts\/test-time-rank\.sh/ && /\|\|[[:space:]]*true/ { rank_line=NR }
+    in_always && /actions\/upload-artifact@/ { in_up=1 }
+    in_up && /junit\.xml/ { up_line=NR }
+    /free_own_target_dir\.sh/ { if (!free_line) free_line=NR }
+    END { exit !(rank_line && up_line && free_line && rank_line < free_line && up_line < free_line) }
+  ' <<< "$pf" || return 1
+  grep -qF 'if-no-files-found: ignore' <<< "$pf" && grep -qF 'BUILD-PERF-002 executed-tests step=%s count=%s' "$cf"
+}
+check "BP-26 live ci.yml + pr_fast_cargo.sh wiring passes" check_bp26_wiring "$CI_YML" "$CARGO_SH"
+expect_bp26_mut_red() {
+  if check_bp26_wiring "$2" "$3" 2>/dev/null; then printf 'FAIL BP-26 mutant [%s] stayed green\n' "$1" >&2; fail=1
+  else printf 'ok   BP-26 mutant [%s] turns red\n' "$1"; fi
+}
+awk '/^  pr-fast:/{in_j=1} in_j && /^  pr-light:/{in_j=0} !(in_j && /test-time-rank\.sh/){print}' "$CI_YML" > "$TD/bp26-no-rank.yml"
+expect_bp26_mut_red "remove test-time-rank.sh from pr-fast" "$TD/bp26-no-rank.yml" "$CARGO_SH"
+awk '/^  pr-fast:/{in_j=1} in_j && /^  pr-light:/{in_j=0} !(in_j && /junit\.xml/){print}' "$CI_YML" > "$TD/bp26-no-up.yml"
+expect_bp26_mut_red "remove junit upload from pr-fast" "$TD/bp26-no-up.yml" "$CARGO_SH"
+sed 's/test-time-rank\.sh "$junit" || true/test-time-rank.sh "$junit"/' "$CI_YML" > "$TD/bp26-rank-fail.yml"
+expect_bp26_mut_red "make test-time-rank.sh non-print-only" "$TD/bp26-rank-fail.yml" "$CARGO_SH"
+awk '/^  pr-fast:/{in_j=1} in_j && /^  pr-light:/{in_j=0} in_j && /Rank slowest tests/{print "      - run: bash scripts/ci/free_own_target_dir.sh"} !(in_j && /free_own_target_dir\.sh/){print}' "$CI_YML" > "$TD/bp26-free-early.yml"
+expect_bp26_mut_red "free target dir before rank/upload" "$TD/bp26-free-early.yml" "$CARGO_SH"
+
+mkdir -p "$TD/bp26bin" "$TD/bp26all"
+cat > "$TD/bp26bin/cargo" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  "nextest run "*)
+    if [ -n "${STUB_JUNIT_SRC:-}" ]; then
+      mkdir -p "${CARGO_TARGET_DIR:-target}/nextest/ci"
+      if [ "$STUB_JUNIT_SRC" = "EMPTY" ]; then : > "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
+      else cp "$STUB_JUNIT_SRC" "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"; fi
+    fi ;;
+  "test "*"--no-run"*) ;;
+  "test "*) [ -z "${STUB_CARGO_OUT:-}" ] || printf '%b\n' "$STUB_CARGO_OUT" ;;
+esac
+case "$*" in *"${CARGO_FAIL:-@never@}"*) exit "${CARGO_FAIL_RC:-7}" ;; esac
+STUB
+chmod +x "$TD/bp26bin/cargo"
+
+FIX_XML="$REPO/scripts/fixtures/test-time-rank/conforming.xml"
+BAD_XML="$REPO/scripts/fixtures/test-time-rank/malformed.xml"
+printf 'ALL\n' > "$TD/bp26all/mode.txt"; : > "$TD/bp26all/crates.txt"
+run_bp26() { # id plan junit_src cargo_out fail_pat fail_rc want_rc want_nx want_int
+  local id="$1" plan="$2" js="$3" co="$4" fp="$5" fr="$6" wrc="$7" wnx="$8" wint="$9" rc=0
+  mkdir -p "$TD/$id/tgt"
+  PATH="$TD/bp26bin:$BIN:$PATH" CARGO_TARGET_DIR="$TD/$id/tgt" STUB_JUNIT_SRC="$js" STUB_CARGO_OUT="$co" \
+    CARGO_FAIL="$fp" CARGO_FAIL_RC="$fr" BUILD_PERF_MARKS_FILE="$TD/$id/marks.txt" BUILD_PERF_CGROUP_DIR="$CG" \
+    bash "$CARGO_SH" "$plan" > "$TD/$id.out" 2>&1 || rc=$?
+  check "BP-26 $id rc=$wrc" test "$rc" -eq "$wrc"
+  check "BP-26 $id nextest=$wnx" grep -qxF "BUILD-PERF-002 executed-tests step=nextest_run count=$wnx" "$TD/$id.out"
+  check "BP-26 $id integ=$wint" grep -qxF "BUILD-PERF-002 executed-tests step=integration_tests count=$wint" "$TD/$id.out"
+}
+run_bp26 green-some "$TD/cplan" "$FIX_XML" 'test result: ok. 3 passed; 0 failed; 1 ignored\ntest result: ok. 4 passed; 0 failed; 0 ignored' '@never@' 0 0 55 7
+check "BP-26 green-some single begin/end" test "$(grep -cxF 'BUILD-PERF-002 begin' "$TD/green-some.out")$(grep -cxF 'BUILD-PERF-002 end' "$TD/green-some.out")" = "11"
+check "BP-26 green-some stages junit" test -s "$TD/green-some/junit.xml"
+run_bp26 missing-junit "$TD/cplan" '' '' '@never@' 0 0 not_measured not_measured
+run_bp26 empty-junit "$TD/cplan" EMPTY '' '@never@' 0 0 not_measured not_measured
+run_bp26 malformed-junit "$TD/cplan" "$BAD_XML" '' '@never@' 0 0 not_measured not_measured
+run_bp26 red-nextest "$TD/cplan" "$FIX_XML" '' 'nextest run' 100 100 55 not_measured
+check "BP-26 red-nextest still stages junit" test -s "$TD/red-nextest/junit.xml"
+run_bp26 cut-nextest "$TD/cplan" '' '' 'nextest run' 7 7 not_measured not_measured
+run_bp26 red-integ "$TD/cplan" "$FIX_XML" 'test result: FAILED. 2 passed; 1 failed' '--test plain' 9 9 55 not_measured
+run_bp26 green-all "$TD/bp26all" "$FIX_XML" 'test result: ok. 12 passed; 0 failed; 0 ignored\ntest result: ok. 8 passed; 0 failed; 0 ignored' '@never@' 0 0 55 20
+
+rc=0; bash "$REPO/scripts/test-time-rank.sh" "$TD/green-some/junit.xml" > "$TD/rank-ok.out" 2>&1 || rc=$?
+check "BP-26 ranker staged junit rc=0" test "$rc" -eq 0
+check "BP-26 ranker executed_count=55" grep -qxF 'executed_count: 55' "$TD/rank-ok.out"
+rc=0; { bash "$REPO/scripts/test-time-rank.sh" "$BAD_XML" > "$TD/rank-bad.out" 2>&1 || true; } || rc=$?
+check "BP-26 print-only ranker malformed rc=0" test "$rc" -eq 0
+check "BP-26 print-only ranker malformed not_measured" grep -qF 'not_measured' "$TD/rank-bad.out"
+
 exit "$fail"
