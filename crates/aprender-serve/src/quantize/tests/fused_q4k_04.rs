@@ -463,7 +463,9 @@ fn test_fused_q4k_q8k_dot_zero_scales() {
 // Forward-error bound checks (PMAT-8834)
 // -----------------------------------------------------------------------------
 
-/// The 144-byte Q4_K super-block from CI run 151708211526 (prop_fused_q4k_dot_simd_matches_scalar).
+/// The 144-byte Q4_K super-block from CI job 151708211526 (run 49305228100, `pr-fast`,
+/// prop_fused_q4k_dot_simd_matches_scalar). Bytes and activations below are the proptest
+/// minimal failing input, copied verbatim from that job's log; all three retries printed it identically.
 const FAILING_BLOCK: [u8; 144] = [
     33, 68, 79, 0, 248, 221, 238, 187, 0, 0, 0, 13, 70, 72, 215, 226, 221, 176, 11, 187, 170, 251,
     114, 182, 93, 92, 224, 251, 101, 100, 70, 218, 194, 54, 117, 227, 130, 218, 212, 136, 2, 93,
@@ -474,13 +476,69 @@ const FAILING_BLOCK: [u8; 144] = [
     234, 225, 219, 126, 184, 120, 117, 45, 149, 172, 85, 236, 11, 86, 42, 171, 28, 154,
 ];
 
+/// The 256 activations of the same CI failing input (proptest minimal failing input, from the log).
+const FAILING_ACTIVATIONS: [f32; QK_K] = [
+1.1671364, -8.779626, 2.1401596, 7.8925385, 9.146225, 5.393218, -8.331932, -2.6257315,
+2.894327, 3.1911817, -1.5245868, -3.7734401, -6.9344497, 1.9865719, 8.724934, 3.8449118,
+8.123721, 0.19375874, -3.467532, 9.403508, 2.927759, -0.5374901, -9.220756, -6.712897,
+3.8965948, -6.4786415, 2.9150574, -5.4105377, -0.5630515, -9.404774, -9.833562, 0.5386911,
+-4.496436, 4.5528336, 2.4798648, 7.2492485, 7.5974245, 9.964468, -5.3845115, 8.378141,
+-8.075597, 9.834598, 6.972775, -0.0692857, 0.45284522, -0.31062406, 5.88575, -5.4462576,
+-0.18360674, -4.297372, -7.9607277, 9.3715105, -8.187889, 4.687863, 8.245577, 4.559221,
+-1.1865911, -7.8098335, 5.7939105, 9.347703, -3.118937, 7.1929007, 8.515527, 5.185756,
+-5.7282057, 6.102898, 3.4720247, 1.6668203, -0.2219, 6.5549088, -8.308603, 2.2610846,
+0.6456383, 9.293619, 7.18634, 5.7923455, 7.43553, 0.22950968, 9.395366, -9.106965,
+1.2997483, 8.809995, -3.2441695, -2.7764878, -9.736408, 3.468657, 9.786042, -7.9946456,
+-5.1575303, -5.104356, -8.529671, 4.374447, 8.890577, 5.4759264, 3.9966774, -9.472562,
+1.5084635, 9.232663, 0.052087642, 1.942073, 6.951006, 1.8623601, 5.119133, -2.8328137,
+1.4127, 0.4716361, 9.120778, -6.1463723, -8.2414055, 3.627176, -9.306548, 7.190664,
+2.9556065, -4.2508397, 7.930034, 9.481729, 7.7231445, 0.06525244, -7.465663, -1.6904331,
+-6.8037176, 2.430522, 6.2403526, 2.3342607, 0.92473525, -2.80566, 1.6118522, 9.293211,
+-4.991077, 4.360373, -3.9078653, -7.4421926, -3.955243, 7.7812414, -2.8734078, -5.927304,
+3.2559516, -3.30206, 9.637506, 3.742715, -7.9744287, -8.409088, -6.9721794, -3.6552956,
+-4.4789395, -9.25554, 0.61777693, 5.549824, 5.1152687, -4.1270785, 6.564399, -3.562533,
+2.306663, 9.363867, 3.8053656, -7.005676, -8.914756, 2.65725, 7.885546, -9.079082,
+-4.875344, -6.763983, -8.272974, 3.1738136, 9.625235, -4.8606615, 8.70265, 6.696399,
+7.591961, -6.2018657, 6.9453354, 0.54761064, -0.3083863, -8.842266, 6.192684, -5.5357404,
+8.82335, -4.925202, 1.9554397, -5.6952376, -4.9064174, -5.468662, 0.75393313, 8.566442,
+-8.493147, -1.6141646, 5.8471107, 3.5227394, -4.003183, -3.7475204, -0.31432137, -3.7995176,
+0.890807, -8.116422, -5.4343853, -8.633481, -4.5822935, 4.702147, -9.312987, 2.7675054,
+-7.721987, -6.3676577, -0.37824807, 4.975285, -1.0703863, -7.048186, 3.2551363, -5.1484137,
+-0.6124341, 8.236798, -6.2988605, 4.875175, 9.747056, -6.0158887, 2.6173859, -1.0062665,
+7.178995, 7.630782, 2.8113313, -4.131184, 4.2534494, 6.191921, 8.634554, 6.077474,
+-4.5797157, 6.2646003, -6.099941, -6.4509687, -6.469798, -1.0613651, -4.2965837, 6.0544004,
+-7.7851696, -1.0794077, 7.1049256, -2.953692, -6.4183316, -3.707389, -7.161961, 7.8284764,
+7.772671, 6.7529087, -7.201663, -8.515287, 8.739942, 7.792709, -1.5942346, -8.24341,
+-1.1849, -5.559897, 1.6737964, 5.3319125, -9.57614, 8.859199, 6.4098253, -9.081881,
+];
+
 #[test]
 fn test_fused_q4k_dot_simd_failing_block_within_bound() {
-    let activations: Vec<f32> = (0..QK_K).map(|i| ((i * 37 % 21) as f32) - 10.0).collect();
+    let activations = FAILING_ACTIVATIONS.to_vec();
     let dequantized = dequantize_q4_k(&FAILING_BLOCK).expect("Dequant should succeed");
     let scalar = fused_q4k_dot(&FAILING_BLOCK, &activations).expect("Scalar should succeed");
     let simd = fused_q4k_dot_simd(&FAILING_BLOCK, &activations).expect("SIMD should succeed");
     let bound = q4k_dot_error_bound(&dequantized, &activations);
+    // f64 reference: exact sum of the dequantized weights times the activations.
+    let reference: f64 = dequantized
+        .iter()
+        .zip(&activations)
+        .map(|(w, a)| f64::from(*w) * f64::from(*a))
+        .sum();
+    assert!(
+        (f64::from(scalar) - reference).abs() <= f64::from(bound),
+        "Scalar should be within bound of f64 reference: scalar={}, reference={}, bound={}",
+        scalar,
+        reference,
+        bound
+    );
+    assert!(
+        (f64::from(simd) - reference).abs() <= f64::from(bound),
+        "SIMD should be within bound of f64 reference: simd={}, reference={}, bound={}",
+        simd,
+        reference,
+        bound
+    );
     assert!(
         (scalar - simd).abs() <= bound,
         "SIMD should match scalar within bound: scalar={}, simd={}, diff={}, bound={}",
@@ -494,8 +552,9 @@ fn test_fused_q4k_dot_simd_failing_block_within_bound() {
 #[test]
 fn test_q4k_dot_error_bound_rejects_dropped_block() {
     // d = 1.0, dmin = 0, every sub-block scale = 1, every nibble = 15, activations = 1.0:
-    // each super-block contributes exactly 256 * 15 = 3840, so the bound (~0.24 here)
-    // is tiny and a kernel that drops one block must be caught.
+    // each super-block contributes exactly 256 * 15 = 3840. For two blocks the bound is
+    // (512 + 2) * f32::EPSILON * (512 * 15) ~= 0.47, far below one dropped block's 3840,
+    // so a kernel that drops one block must be caught.
     let mut block = vec![0u8; 144];
     block[0..2].copy_from_slice(&0x3C00u16.to_le_bytes());
     block[4..8].fill(1);
