@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="55">
+  <testsuite name="alpha::lib" tests="5">
+    <testcase name="t_fast" classname="alpha::lib" time="0.100"/><testcase name="t_slow1" classname="alpha::lib" time="46.900"/><testcase name="t_slow2" classname="alpha::lib" time="5.000"/><testcase name="t_slow3" classname="alpha::lib" time="3.000"/><testcase name="t_mid" classname="alpha::lib" time="1.000"/>
+  </testsuite>
+  <testsuite name="beta::it" tests="50">
+    <testcase name="b_01" time="2.000"/><testcase name="b_02" time="2.000"/><testcase name="b_03" time="2.000"/><testcase name="b_04" time="2.000"/><testcase name="b_05" time="2.000"/><testcase name="b_06" time="2.000"/><testcase name="b_07" time="2.000"/><testcase name="b_08" time="2.000"/><testcase name="b_09" time="2.000"/><testcase name="b_10" time="2.000"/>
+    <testcase name="b_11" time="2.000"/><testcase name="b_12" time="2.000"/><testcase name="b_13" time="2.000"/><testcase name="b_14" time="2.000"/><testcase name="b_15" time="2.000"/><testcase name="b_16" time="2.000"/><testcase name="b_17" time="1.500"/><testcase name="b_18" time="1.500"/><testcase name="b_19" time="1.500"/><testcase name="b_20" time="1.500"/>
+    <testcase name="b_21" time="0.200"/><testcase name="b_22" time="0.200"/><testcase name="b_23" time="0.200"/><testcase name="b_24" time="0.200"/><testcase name="b_25" time="0.200"/><testcase name="b_26" time="0.200"/><testcase name="b_27" time="0.200"/><testcase name="b_28" time="0.200"/><testcase name="b_29" time="0.200"/><testcase name="b_30" time="0.200"/>
+    <testcase name="b_31" time="0.200"/><testcase name="b_32" time="0.200"/><testcase name="b_33" time="0.200"/><testcase name="b_34" time="0.200"/><testcase name="b_35" time="0.200"/><testcase name="b_36" time="0.200"/><testcase name="b_37" time="0.200"/><testcase name="b_38" time="0.200"/><testcase name="b_39" time="0.200"/><testcase name="b_40" time="0.200"/>
+    <testcase name="b_41" time="0.200"/><testcase name="b_42" time="0.200"/><testcase name="b_43" time="0.200"/><testcase name="b_44" time="0.200"/><testcase name="b_45" time="0.200"/><testcase name="b_46" time="0.200"/><testcase name="b_47" time="0.200"/><testcase name="b_48" time="0.200"/><testcase name="b_49" time="0.200"/><testcase name="b_50" time="0.200"/>
+  </testsuite>
+</testsuites>
