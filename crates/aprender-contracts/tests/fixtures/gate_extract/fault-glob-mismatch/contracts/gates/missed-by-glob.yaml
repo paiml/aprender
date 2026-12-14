@@ -1,0 +1,12 @@
+id: missed-by-glob
+gate:
+  id: missed-gate-script
+  script_hash: sha256:2222
+  regenerated_hash: sha256:2222
+steps:
+  - id: check-missed
+    run: "true"
+predicate: exit_code == 0
+unmeasured: []
+falsifier: none
+proofs: []

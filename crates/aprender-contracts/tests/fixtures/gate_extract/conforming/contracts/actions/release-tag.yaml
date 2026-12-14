@@ -1,0 +1,12 @@
+id: release-tag
+steps:
+  - id: verify-clean-tree
+    run: git diff --exit-code
+  - id: push-tag
+    run: git tag v1.0.0
+predicate: tag created only when working tree is clean
+unmeasured:
+  - remote git push unreachable
+falsifier: Dirty working tree prevents tag creation
+proofs:
+  - git rev-parse v1.0.0

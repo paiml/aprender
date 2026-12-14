@@ -22,6 +22,7 @@ pub mod code;
 pub mod covering;
 pub mod csv;
 pub mod example;
+pub mod gate_contract;
 pub mod ggplot2_core;
 pub mod gguf;
 pub mod json;
