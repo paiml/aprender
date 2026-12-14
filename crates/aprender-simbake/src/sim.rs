@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const S: &str = "org.paiml.sim";
 /// Default R11 byte size cap for exact-tier sim `.fcpxml` files (4 MiB, set by S3 measurement).
 pub const DEFAULT_MAX_BYTES: usize = 4 * 1024 * 1024;
-const HDR: &str = "sim.crate sim_sha sim.model seed params_sha256 dt k time_scale units handedness up camera.projection shading aprender_simbake_version scene_ir_version bake_host";
+pub(crate) const HDR: &str = "sim.crate sim_sha sim.model seed params_sha256 dt k time_scale units handedness up camera.projection shading aprender_simbake_version scene_ir_version bake_host";
 pub(crate) const CAM: &str = "pos.x pos.y pos.z rot.x rot.y rot.z rot.w lens near far";
 pub(crate) const ENT: &str = "pos.x pos.y pos.z rot.x rot.y rot.z rot.w scale.x scale.y scale.z rgba.r rgba.g rgba.b rgba.a emissive.r emissive.g emissive.b";
 

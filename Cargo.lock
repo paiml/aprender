@@ -1558,6 +1558,7 @@ dependencies = [
  "aprender-present-core",
  "aprender-present-terminal",
  "aprender-present-test",
+ "aprender-simbake",
  "bitflags 2.13.0",
  "blake3",
  "clap",
