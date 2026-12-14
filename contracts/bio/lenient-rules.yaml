@@ -5,9 +5,9 @@
 contract_id: BIO-LENIENT-001
 version: 1.0.0
 status: PROPOSED
-statement: "A reader accepts a grammar deviation only when it is a named entry of the lenient-rules table, and every entry has a test that runs its opt-in; the table is empty today"
+statement: "The lenient-rules table is empty, and the in-crate check refuses any content other than `rules: []`. NOT YET ENFORCED: that a reader accepts only named deviations, and that every table row has a tested opt-in; no test reads any reader."
 checked_by: "crates/aprender-bio/src/refusal_registry_tests.rs (lenient_rules_table_is_empty, lenient_check_names_an_entry_when_the_table_gains_one)"
-planted_defect: "An unnamed lenient deviation, or a table entry with no test, added without changing the check"
+planted_defect: "Detected: a table row added without changing check_lenient (FALSIFY-BIO-LENIENT-001). NOT detected: a reader that accepts a deviation with no table row, or a row whose opt-in has no test."
 spec_ref: "docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md#8.2"
 bound_modules:
   - crates/aprender-bio/tables/lenient-rules.yaml
@@ -22,17 +22,17 @@ metadata:
   references:
     - "APR-BIO-NB-001 (docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md)"
     - "BIO-Q4 (writers are strict; lenient applies to reading only)"
-  description: "Lenient mode is opt-in, read-only, and limited to named grammar deltas. Unlisted deviations always error."
+  description: "Intended design: lenient mode is opt-in, read-only, and limited to named grammar deltas. Only the empty-table rule is tested; reader behaviour is NOT YET ENFORCED."
 
 equations:
   named_only:
-    description: "A lenient deviation exists only as a row of the lenient-rules table"
+    description: "NOT YET ENFORCED. Intended: a lenient deviation exists only as a row of the lenient-rules table. No test checks any reader."
     formula: "lenient_accepted(d) implies d in rules(lenient-rules.yaml)"
   tested_entry:
-    description: "Each row has a test that executes its --lenient opt-in"
+    description: "NOT YET ENFORCED. Intended: each row has a test that executes its --lenient opt-in. The check does not look for that test."
     formula: "r in rules implies exists test t: executes(t, opt_in(r))"
   empty_today:
-    description: "The table holds no rows until the two conditions above are met"
+    description: "The table holds no rows. Enforced by FALSIFY-BIO-LENIENT-001 and -002, which refuse any row."
     formula: "|rules(lenient-rules.yaml)| == 0"
 
 falsification_tests:
