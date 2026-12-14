@@ -261,7 +261,11 @@ impl AprTransformer {
         label: &str,
         allow_empty: bool,
     ) -> Result<()> {
-        if v == 0 || h == 0 || (allow_empty && elements == 0) {
+        if v == 0 || h == 0 {
+            return Ok(());
+        }
+        let tensor = names.iter().find_map(|n| tensors.get(*n).map(|t| (*n, &t.2)));
+        if tensor.is_none() && allow_empty && elements == 0 {
             return Ok(());
         }
         let expected = v * h;
@@ -269,17 +273,14 @@ impl AprTransformer {
         if elements != expected {
             return err(format!("{label} len {elements} != {expected}"));
         }
-        let Some((name, dims)) = names.iter().find_map(|n| tensors.get(*n).map(|t| (*n, &t.2)))
-        else {
-            return Ok(());
-        };
-        let valid = match dims.as_slice() {
-            [d] => *d == expected,
-            [r, c] => (*r == v && *c == h) || (*r == h && *c == v),
-            _ => true,
-        };
-        if !valid {
-            return err(format!("{label} '{name}' dims {dims:?} != [{v}, {h}]"));
+        if let Some((name, dims)) = tensor {
+            let valid = matches!(
+                dims.as_slice(),
+                [r, c] if (*r == v && *c == h) || (*r == h && *c == v)
+            );
+            if !valid {
+                return err(format!("{label} '{name}' dims {dims:?} != [{v}, {h}]"));
+            }
         }
         Ok(())
     }
