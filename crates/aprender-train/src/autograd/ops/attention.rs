@@ -67,10 +67,8 @@ fn attention_impl(
     causal: bool,
 ) -> Tensor {
     if seq_len == 0 {
-        return Tensor::from_vec(
-            Vec::new(),
-            q.requires_grad() || k.requires_grad() || v.requires_grad(),
-        );
+        let grad = q.requires_grad() || k.requires_grad() || v.requires_grad();
+        return Tensor::from_vec(Vec::new(), grad);
     }
     let scale = (d_k as f32).sqrt();
 

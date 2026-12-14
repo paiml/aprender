@@ -41,8 +41,8 @@ pub(crate) fn apply_qk_norm(
     head_dim: usize,
 ) -> crate::Result<Tensor> {
     let expected = seq_len.checked_mul(num_heads).and_then(|n| n.checked_mul(head_dim));
-    if num_heads == 0 || head_dim == 0 || expected != Some(x.len()) || norm_weight.len() != head_dim
-    {
+    let bad = num_heads == 0 || head_dim == 0 || norm_weight.len() != head_dim;
+    if bad || expected != Some(x.len()) {
         return Err(crate::Error::InvalidParameter("invalid qk_norm shape".into()));
     }
     let mut norm = super::norm::RMSNorm::new(0, 1e-6);
@@ -66,8 +66,7 @@ pub(crate) fn apply_rope(
     rope_theta: f32,
 ) -> crate::Result<Tensor> {
     let expected = seq_len.checked_mul(num_heads).and_then(|n| n.checked_mul(head_dim));
-    let bad_r = num_heads == 0
-        || head_dim == 0
+    let bad_r = [num_heads, head_dim].contains(&0)
         || !rope_theta.is_finite()
         || rope_theta <= 0.0
         || !head_dim.is_multiple_of(2);
@@ -2224,39 +2223,28 @@ mod tests {
 
     #[test]
     fn apply_rope_and_qk_norm_allow_seq_len_zero_and_reject_invalid_dims() {
-        let empty = Tensor::from_vec(vec![], false);
-        let empty_grad = Tensor::from_vec(vec![], true);
-        let r0 = apply_rope(&empty, 0, 2, 4, 10_000.0).expect("seq_len=0 rope ok");
-        assert_eq!(r0.len(), 0);
-        assert!(!r0.requires_grad());
-        let r0g = apply_rope(&empty_grad, 0, 2, 4, 10_000.0).expect("seq_len=0 rope grad ok");
-        assert_eq!(r0g.len(), 0);
-        assert!(r0g.requires_grad());
-
-        let w4 = Tensor::ones(4, false);
-        let qn0 = apply_qk_norm(&empty, &w4, 0, 2, 4).expect("seq_len=0 qk_norm ok");
-        assert_eq!(qn0.len(), 0);
-
-        // Zero heads/head_dim, odd head_dim, bad theta, and shape mismatches still fail closed.
-        assert!(apply_rope(&empty, 0, 0, 4, 10_000.0).is_err());
-        assert!(apply_rope(&empty, 0, 2, 0, 10_000.0).is_err());
-        assert!(apply_rope(&empty, 0, 2, 3, 10_000.0).is_err());
-        assert!(apply_rope(&empty, 0, 2, 4, 0.0).is_err());
-        assert!(apply_rope(&empty, 0, 2, 4, f32::NAN).is_err());
-        assert!(apply_rope(&Tensor::from_vec(vec![1.0], false), 0, 2, 4, 10_000.0).is_err());
-        assert!(apply_rope(&Tensor::from_vec(vec![1.0; 8], false), 2, 2, 4, 10_000.0).is_err());
-
-        assert!(apply_qk_norm(&empty, &w4, 0, 0, 4).is_err());
-        assert!(apply_qk_norm(&empty, &Tensor::ones(0, false), 0, 2, 0).is_err());
-        assert!(apply_qk_norm(&empty, &Tensor::ones(2, false), 0, 2, 4).is_err());
-        assert!(apply_qk_norm(&Tensor::from_vec(vec![1.0; 8], false), &w4, 2, 2, 4).is_err());
-
-        // Full forward_with_lora_adapters also succeeds on seq_len == 0 with QK-norm + RoPE.
-        let config = TransformerConfig::tiny();
-        let mut attn = MultiHeadAttention::new(&config);
-        let hd = config.head_dim();
-        attn.q_norm = Some(Tensor::ones(hd, false));
-        attn.k_norm = Some(Tensor::ones(hd, false));
+        let (empty, w4) = (Tensor::from_vec(vec![], false), Tensor::ones(4, false));
+        for req in [false, true] {
+            let r = apply_rope(&Tensor::from_vec(vec![], req), 0, 2, 4, 10_000.0).expect("r0");
+            assert_eq!((r.len(), r.requires_grad()), (0, req));
+        }
+        assert_eq!(apply_qk_norm(&empty, &w4, 0, 2, 4).expect("qn0").len(), 0);
+        for (h, d, th) in [(0, 4, 1e4), (2, 0, 1e4), (2, 3, 1e4), (2, 4, 0.0), (2, 4, f32::NAN)] {
+            assert!(apply_rope(&empty, 0, h, d, th).is_err());
+        }
+        assert!(apply_rope(&Tensor::from_vec(vec![1.0], false), 0, 2, 4, 1e4).is_err());
+        assert!(apply_rope(&Tensor::from_vec(vec![1.0; 8], false), 2, 2, 4, 1e4).is_err());
+        for (x, w, s, h, d) in [
+            (empty.clone(), w4.clone(), 0, 0, 4),
+            (empty.clone(), Tensor::ones(0, false), 0, 2, 0),
+            (empty.clone(), Tensor::ones(2, false), 0, 2, 4),
+            (Tensor::from_vec(vec![1.0; 8], false), w4, 2, 2, 4),
+        ] {
+            assert!(apply_qk_norm(&x, &w, s, h, d).is_err());
+        }
+        let mut attn = MultiHeadAttention::new(&TransformerConfig::tiny());
+        let hd = attn.config.head_dim();
+        (attn.q_norm, attn.k_norm) = (Some(Tensor::ones(hd, false)), Some(Tensor::ones(hd, false)));
         assert_eq!(attn.forward_with_lora_adapters(&empty, 0, [None; 4]).len(), 0);
     }
 }
