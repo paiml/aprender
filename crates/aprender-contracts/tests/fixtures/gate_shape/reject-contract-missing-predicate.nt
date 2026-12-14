@@ -1,0 +1,36 @@
+<https://ont.paiml.dev/v1alpha1/action-contract/release-tag> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
+<https://ont.paiml.dev/v1alpha1/action-contract/release-tag> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/gate/ActionContract> .
+<https://ont.paiml.dev/v1alpha1/action-contract/release-tag> <https://ont.paiml.dev/v1alpha1/gate/falsifier> "Dirty working tree prevents tag creation"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/action-contract/release-tag> <https://ont.paiml.dev/v1alpha1/gate/file> "contracts/actions/release-tag.yaml"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/action-contract/release-tag> <https://ont.paiml.dev/v1alpha1/gate/id> "release-tag"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/action-contract/release-tag> <https://ont.paiml.dev/v1alpha1/gate/predicate> "tag created only when working tree is clean"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/action-contract/release-tag> <https://ont.paiml.dev/v1alpha1/gate/proof> "git rev-parse v1.0.0"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/action-contract/release-tag> <https://ont.paiml.dev/v1alpha1/gate/step> <https://ont.paiml.dev/v1alpha1/gate-step/action/release-tag/0> .
+<https://ont.paiml.dev/v1alpha1/action-contract/release-tag> <https://ont.paiml.dev/v1alpha1/gate/step> <https://ont.paiml.dev/v1alpha1/gate-step/action/release-tag/1> .
+<https://ont.paiml.dev/v1alpha1/action-contract/release-tag> <https://ont.paiml.dev/v1alpha1/gate/unmeasuredCase> "remote git push unreachable"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/gate-contract/fmt-gate> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
+<https://ont.paiml.dev/v1alpha1/gate-contract/fmt-gate> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/gate/Contract> .
+<https://ont.paiml.dev/v1alpha1/gate-contract/fmt-gate> <https://ont.paiml.dev/v1alpha1/gate/falsifier> "Introduce unformatted Rust file and assert gate exits non-zero"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/gate-contract/fmt-gate> <https://ont.paiml.dev/v1alpha1/gate/file> "contracts/gates/fmt-gate.yaml"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/gate-contract/fmt-gate> <https://ont.paiml.dev/v1alpha1/gate/gate> <https://ont.paiml.dev/v1alpha1/gate/cargo-fmt-check> .
+<https://ont.paiml.dev/v1alpha1/gate-contract/fmt-gate> <https://ont.paiml.dev/v1alpha1/gate/id> "fmt-gate"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/gate-contract/fmt-gate> <https://ont.paiml.dev/v1alpha1/gate/proof> "cargo fmt --all -- --check"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/gate-contract/fmt-gate> <https://ont.paiml.dev/v1alpha1/gate/step> <https://ont.paiml.dev/v1alpha1/gate-step/gate/fmt-gate/0> .
+<https://ont.paiml.dev/v1alpha1/gate-contract/fmt-gate> <https://ont.paiml.dev/v1alpha1/gate/unmeasuredCase> "rustfmt binary missing"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/gate-step/action/release-tag/0> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/gate/Step> .
+<https://ont.paiml.dev/v1alpha1/gate-step/action/release-tag/0> <https://ont.paiml.dev/v1alpha1/gate/id> "verify-clean-tree"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/gate-step/action/release-tag/0> <https://ont.paiml.dev/v1alpha1/gate/order> "0"^^<http://www.w3.org/2001/XMLSchema#integer> .
+<https://ont.paiml.dev/v1alpha1/gate-step/action/release-tag/0> <https://ont.paiml.dev/v1alpha1/gate/run> "git diff --exit-code"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/gate-step/action/release-tag/1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/gate/Step> .
+<https://ont.paiml.dev/v1alpha1/gate-step/action/release-tag/1> <https://ont.paiml.dev/v1alpha1/gate/id> "push-tag"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/gate-step/action/release-tag/1> <https://ont.paiml.dev/v1alpha1/gate/order> "1"^^<http://www.w3.org/2001/XMLSchema#integer> .
+<https://ont.paiml.dev/v1alpha1/gate-step/action/release-tag/1> <https://ont.paiml.dev/v1alpha1/gate/run> "git tag v1.0.0"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/gate-step/gate/fmt-gate/0> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/gate/Step> .
+<https://ont.paiml.dev/v1alpha1/gate-step/gate/fmt-gate/0> <https://ont.paiml.dev/v1alpha1/gate/id> "check-fmt"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/gate-step/gate/fmt-gate/0> <https://ont.paiml.dev/v1alpha1/gate/order> "0"^^<http://www.w3.org/2001/XMLSchema#integer> .
+<https://ont.paiml.dev/v1alpha1/gate-step/gate/fmt-gate/0> <https://ont.paiml.dev/v1alpha1/gate/run> "cargo fmt --all -- --check"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/gate/cargo-fmt-check> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
+<https://ont.paiml.dev/v1alpha1/gate/cargo-fmt-check> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/gate/Gate> .
+<https://ont.paiml.dev/v1alpha1/gate/cargo-fmt-check> <https://ont.paiml.dev/v1alpha1/gate/id> "cargo-fmt-check"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/gate/cargo-fmt-check> <https://ont.paiml.dev/v1alpha1/gate/regeneratedHash> "sha256:aaaa1111"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/gate/cargo-fmt-check> <https://ont.paiml.dev/v1alpha1/gate/scriptHash> "sha256:aaaa1111"^^<http://www.w3.org/2001/XMLSchema#string> .
