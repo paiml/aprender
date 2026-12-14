@@ -45,18 +45,19 @@ fn components(data: &Path) -> Vec<&'static str> {
         .collect()
 }
 
-/// Each rejecting fixture, and the one component it is written to break.
+/// Each rejecting fixture, and the one component it is written to break. One fixture per constraint in the shape.
 const REJECTS: &[(&str, &str)] = &[
-    ("reject-config-without-resource.nt", "minCount"),
-    ("reject-missing-resource-type.nt", "minCount"),
-    ("reject-two-machines.nt", "maxCount"),
-    ("reject-unknown-resource-type.nt", "in"),
-    ("reject-bad-file-mode.nt", "pattern"),
-    ("reject-empty-name.nt", "minLength"),
-    ("reject-literal-machine.nt", "nodeKind"),
-    ("reject-machine-not-a-machine.nt", "class"),
-    ("reject-resource-not-a-resource.nt", "class"),
-    ("reject-address-typed.nt", "datatype"),
+    ("reject-missing-id.nt", "minCount"),
+    ("reject-two-ids.nt", "maxCount"),
+    ("reject-id-typed.nt", "datatype"),
+    ("reject-empty-id.nt", "minLength"),
+    ("reject-bad-id.nt", "pattern"),
+    ("reject-missing-file.nt", "minCount"),
+    ("reject-file-typed.nt", "datatype"),
+    ("reject-missing-kind.nt", "minCount"),
+    ("reject-two-kinds.nt", "maxCount"),
+    ("reject-unknown-kind.nt", "in"),
+    ("reject-literal-dependency.nt", "nodeKind"),
 ];
 
 #[test]
@@ -74,10 +75,10 @@ fn every_rejecting_fixture_is_refused_at_exit_1_for_its_constraint() {
     for (name, component) in REJECTS {
         let fixture = fixture_dir().join(name);
         assert_eq!(pv_exit(&fixture), 1, "{name} must be refused at exit 1");
-        assert!(
-            components(&fixture).contains(component),
-            "{name} must fail the `{component}` constraint, got {:?}",
-            components(&fixture)
+        assert_eq!(
+            components(&fixture),
+            vec![*component],
+            "{name} must break exactly the `{component}` constraint"
         );
     }
 }

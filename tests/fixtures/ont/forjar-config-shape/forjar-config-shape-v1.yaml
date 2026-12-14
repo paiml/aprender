@@ -1,48 +1,31 @@
-# #8797 (#8381): SHACL-style shape over a forjar config graph.
+# #8797 (#8381): SHACL-style shape over a forjar config graph, as the merged extractor emits it
+# (crates/aprender-contracts/src/ontology/extract/forjar_extract.rs, PR #8752).
 #
 # Judged by: pv shape-validate <facts.nt> --shapes tests/fixtures/ont/forjar-config-shape/forjar-config-shape-v1.yaml
 # Exit 0 conforms, 1 at least one violation, 2 unreadable input, 3 a shape with no focus node.
 #
-# Vocabulary: `forjar:Term` expands to https://ont.paiml.dev/v1alpha1/forjar/Term. Facts must use
-# full absolute IRIs and no blank nodes (crates/aprender-contracts/src/ontology/ntriples.rs).
+# Vocabulary: `fj:Term` expands to https://ont.paiml.dev/v1alpha1/fj/Term. The extractor emits one
+# fj:Resource per forjar resource (plus rdf:type fj:Resource) with fj:id, fj:file, fj:kind and
+# fj:dependsOn. It emits no Config, Machine, name, machine or class-level facts, so this shape judges
+# only those. `class` is not used on fj:dependsOn: a literal value fails any `class` check, so a
+# class constraint there would make a literal dependency break two constraints.
 # Fixtures: tests/fixtures/ont/forjar-config-shape/ (valid.nt conforms; reject-*.nt each violate one constraint).
 shapes:
-  - id: forjar-config-shape-v1/Config
-    targetClass: forjar:Config
-    properties:
-      - path: forjar:name
-        minCount: 1
-        maxCount: 1
-        datatype: xsd:string
-        minLength: 1
-      - path: forjar:hasResource
-        minCount: 1
-        nodeKind: IRI
-        class: forjar:Resource
-
   - id: forjar-config-shape-v1/Resource
-    targetClass: forjar:Resource
+    targetClass: fj:Resource
     properties:
-      - path: forjar:name
-        minCount: 1
-        maxCount: 1
-        minLength: 1
-      - path: forjar:resourceType
-        minCount: 1
-        maxCount: 1
-        in: [package, file, service]
-      - path: forjar:machine
-        minCount: 1
-        maxCount: 1
-        nodeKind: IRI
-        class: forjar:Machine
-      - path: forjar:fileMode
-        pattern: "^0[0-7]{3}$"
-
-  - id: forjar-config-shape-v1/Machine
-    targetClass: forjar:Machine
-    properties:
-      - path: forjar:address
+      - path: fj:id
         minCount: 1
         maxCount: 1
         datatype: xsd:string
+        minLength: 1
+        pattern: "^[A-Za-z0-9_.-]*$"
+      - path: fj:file
+        minCount: 1
+        datatype: xsd:string
+      - path: fj:kind
+        minCount: 1
+        maxCount: 1
+        in: [gate, action, loop, file, task, package, service, mount, user, group, cron, network, recipe, docker, build, model, gpu, wasm, github_release, pepita]
+      - path: fj:dependsOn
+        nodeKind: IRI
