@@ -161,8 +161,9 @@ impl LayerState {
 ///
 /// # Errors
 /// PLE layers, a state of the other kind and every shape violation are refused by
-/// name before `state` changes. Non-finite router logits are refused after it: the
-/// caller must then discard the sequence.
+/// name before `state` changes. A refusal later in the call (non-finite router logits,
+/// for one) puts `state` back as it was before the call, so the caller can retry or
+/// continue the sequence from the same point.
 pub fn layer_step(
     cfg: &LayerConfig,
     w: &LayerWeights<'_>,
@@ -179,7 +180,25 @@ pub fn layer_step(
         eps: cfg.attn.indexer.eps,
     };
     validate(cfg, w, &hc, streams)?;
-    let m = hc_mix(&w.hc_attn, &hc, streams)?;
+    let before = state.checkpoint();
+    match layer_body(cfg, w, &hc, state, streams) {
+        Ok(out) => Ok(out),
+        Err(e) => {
+            state.rollback(before);
+            Err(e)
+        },
+    }
+}
+
+/// The part of [`layer_step`] that may change `state` before it can refuse.
+fn layer_body(
+    cfg: &LayerConfig,
+    w: &LayerWeights<'_>,
+    hc: &HcShape,
+    state: &mut LayerState,
+    streams: &[f32],
+) -> OpResult<Vec<f32>> {
+    let m = hc_mix(&w.hc_attn, hc, streams)?;
     let cur = match (&w.mixer, state) {
         (Mixer::Gdn(g), LayerState::Gdn { conv, recurrent }) => {
             gdn_step(cfg, g, conv, recurrent, &m.mixed)?
@@ -187,10 +206,76 @@ pub fn layer_step(
         (Mixer::Qsa(q), LayerState::Qsa(cache)) => qsa_step(cfg, q, cache, &m.mixed)?,
         _ => return Err("layer state kind differs from the layer's mixer".into()),
     };
-    let x = hc_combine(&hc, streams, &cur, &m.inject)?;
-    let m = hc_mix(&w.hc_ffn, &hc, &x)?;
+    let x = hc_combine(hc, streams, &cur, &m.inject)?;
+    let m = hc_mix(&w.hc_ffn, hc, &x)?;
     let cur = moe(cfg, &w.moe, &m.mixed)?;
-    hc_combine(&hc, &x, &cur, &m.inject)
+    hc_combine(hc, &x, &cur, &m.inject)
+}
+
+/// The values [`LayerState::rollback`] needs to undo one step.
+enum Checkpoint {
+    /// Copies of the conv history and the recurrent state.
+    Gdn { conv: Vec<f32>, recurrent: Vec<f32> },
+    /// Lengths of the append-only KV and indexer buffers. A step only appends to them.
+    Qsa {
+        k: usize,
+        v: usize,
+        index_k: usize,
+        cos: usize,
+        sin: usize,
+    },
+}
+
+impl LayerState {
+    fn checkpoint(&self) -> Checkpoint {
+        match self {
+            Self::Gdn { conv, recurrent } => Checkpoint::Gdn {
+                conv: conv.clone(),
+                recurrent: recurrent.clone(),
+            },
+            Self::Qsa(c) => Checkpoint::Qsa {
+                k: c.k.len(),
+                v: c.v.len(),
+                index_k: c.index_k.len(),
+                cos: c.cos.len(),
+                sin: c.sin.len(),
+            },
+        }
+    }
+
+    /// Restores what `checkpoint` recorded. The kind of a state never changes, so the
+    /// two variants always pair up.
+    fn rollback(&mut self, cp: Checkpoint) {
+        match (self, cp) {
+            (
+                Self::Gdn { conv, recurrent },
+                Checkpoint::Gdn {
+                    conv: c,
+                    recurrent: r,
+                },
+            ) => {
+                *conv = c;
+                *recurrent = r;
+            },
+            (
+                Self::Qsa(cache),
+                Checkpoint::Qsa {
+                    k,
+                    v,
+                    index_k,
+                    cos,
+                    sin,
+                },
+            ) => {
+                cache.k.truncate(k);
+                cache.v.truncate(v);
+                cache.index_k.truncate(index_k);
+                cache.cos.truncate(cos);
+                cache.sin.truncate(sin);
+            },
+            _ => {},
+        }
+    }
 }
 
 fn validate(cfg: &LayerConfig, w: &LayerWeights<'_>, hc: &HcShape, x: &[f32]) -> OpResult<()> {
