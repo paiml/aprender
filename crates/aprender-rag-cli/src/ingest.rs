@@ -574,12 +574,15 @@ fn extract_cites(
         .unwrap_or(base);
     let nb = normalize_lexical(base);
     for seg in d.content.split("](").skip(1) {
-        let tgt = seg.split([')', '#']).next().unwrap_or("").trim();
+        let Some(tgt) = link_target(seg) else {
+            continue;
+        };
         if tgt.is_empty() || tgt.contains("://") || tgt.starts_with('/') {
             continue;
         }
         // `../` links resolve lexically; a target that leaves the base stays outside `nb`.
-        let full = normalize_lexical(&parent.join(tgt));
+        // This runs after decoding, so `%2e%2e%2f` is refused like `../`.
+        let full = normalize_lexical(&parent.join(&tgt));
         let canon = full
             .starts_with(&nb)
             .then(|| crate::canonical_source(&nb, root, &full).ok())
@@ -589,6 +592,48 @@ fn extract_cites(
         }
     }
     Ok(())
+}
+
+/// Destination of the markdown link whose `](` precedes `seg`: `<dest>` or a bare run up to
+/// whitespace or `)` (an optional title follows), then `#fragment` dropped and `%XX` decoded.
+fn link_target(seg: &str) -> Option<String> {
+    let seg = seg.trim_start();
+    let raw = match seg.strip_prefix('<') {
+        Some(rest) => rest.split('>').next().unwrap_or(""),
+        None => seg
+            .split(|c: char| c == ')' || c.is_whitespace())
+            .next()
+            .unwrap_or(""),
+    };
+    percent_decode(raw.split('#').next().unwrap_or(""))
+}
+
+/// Decode `%XX` escapes. A `%` not followed by two hex digits stays literal. `None` if the
+/// result is not UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    fn hex(c: u8) -> Option<u8> {
+        u8::try_from((c as char).to_digit(16)?).ok()
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let escape = b.get(i + 1..i + 3).and_then(|p| match p {
+            [h, l] => Some(hex(*h)? * 16 + hex(*l)?),
+            _ => None,
+        });
+        match (b[i], escape) {
+            (b'%', Some(v)) => {
+                out.push(v);
+                i += 3;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// Collapse `.` and `..` lexically. A `..` with nothing to pop is kept, so the path stays refused.

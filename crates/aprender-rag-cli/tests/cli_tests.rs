@@ -1071,6 +1071,103 @@ fn markdown_link_escaping_base_records_no_cite_edge_despite_same_named_file() {
     );
 }
 
+fn cites_from_corpus(tmp: &TempDir, root_id: &str) -> aprender_rag_cli::PersistedIndex {
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(
+        &tmp.path().join("corpus"),
+        &out,
+        false,
+        false,
+        Some(root_id),
+    ))
+    .expect("index");
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    serde_json::from_str(&raw).expect("parse PersistedIndex")
+}
+
+#[test]
+fn markdown_link_with_title_records_cite_edge() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let notes = "Notes body.";
+    let paper = "See [n](notes.md \"Notes\") for detail.";
+    fs::write(docs.join("notes.md"), notes).expect("write notes");
+    fs::write(docs.join("paper.md"), paper).expect("write paper");
+    let idx = cites_from_corpus(&tmp, "title");
+    let paper_sha = aprender_rag_cli::sha256_hex(paper.as_bytes());
+    let notes_sha = aprender_rag_cli::sha256_hex(notes.as_bytes());
+    assert_eq!(idx.cited_by(&paper_sha), vec![notes_sha.as_str()]);
+}
+
+#[test]
+fn markdown_link_in_angle_brackets_records_cite_edge() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let notes = "Notes body.";
+    let paper = "See [n](<notes.md>) for detail.";
+    fs::write(docs.join("notes.md"), notes).expect("write notes");
+    fs::write(docs.join("paper.md"), paper).expect("write paper");
+    let idx = cites_from_corpus(&tmp, "angle");
+    let paper_sha = aprender_rag_cli::sha256_hex(paper.as_bytes());
+    let notes_sha = aprender_rag_cli::sha256_hex(notes.as_bytes());
+    assert_eq!(idx.cited_by(&paper_sha), vec![notes_sha.as_str()]);
+}
+
+#[test]
+fn percent_encoded_markdown_link_records_cite_edge() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let notes = "Notes body.";
+    let paper = "See [n](my%20notes.md) for detail.";
+    fs::write(docs.join("my notes.md"), notes).expect("write notes");
+    fs::write(docs.join("paper.md"), paper).expect("write paper");
+    let idx = cites_from_corpus(&tmp, "pct");
+    let paper_sha = aprender_rag_cli::sha256_hex(paper.as_bytes());
+    let notes_sha = aprender_rag_cli::sha256_hex(notes.as_bytes());
+    assert_eq!(idx.cited_by(&paper_sha), vec![notes_sha.as_str()]);
+}
+
+#[test]
+fn percent_encoded_escape_outside_base_records_no_cite_edge() {
+    // `%2e%2e%2f` decodes to `../`, so the escape is refused after decoding.
+    let tmp = TempDir::new().expect("tempdir");
+    let sub = tmp.path().join("corpus").join("sub");
+    fs::create_dir_all(&sub).expect("mkdir");
+    fs::write(
+        tmp.path().join("outside.md"),
+        "Stray file outside the base.",
+    )
+    .expect("write");
+    fs::write(
+        tmp.path().join("corpus").join("outside.md"),
+        "Same-named file inside the base.",
+    )
+    .expect("write");
+    let paper = "Escapes via [o](%2e%2e%2f%2e%2e%2foutside.md).";
+    fs::write(sub.join("paper.md"), paper).expect("write paper");
+    let idx = cites_from_corpus(&tmp, "enc-escape");
+    let paper_sha = aprender_rag_cli::sha256_hex(paper.as_bytes());
+    assert!(idx.cited_by(&paper_sha).is_empty());
+}
+
+#[test]
+fn self_markdown_link_records_no_cite_edge() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let paper = "This page links [itself](paper.md).";
+    fs::write(docs.join("paper.md"), paper).expect("write paper");
+    let idx = cites_from_corpus(&tmp, "self");
+    let paper_sha = aprender_rag_cli::sha256_hex(paper.as_bytes());
+    assert!(
+        idx.cited_by(&paper_sha).is_empty(),
+        "self-citation is not an edge"
+    );
+}
+
 #[test]
 fn cite_sha_with_65_hex_digits_records_no_edge() {
     let tmp = TempDir::new().expect("tempdir");

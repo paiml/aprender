@@ -572,6 +572,9 @@ impl PersistedIndex {
     pub fn add_cite(&mut self, citing: &str, cited: &str) -> Result<()> {
         let ok = !citing.trim().is_empty() && !cited.trim().is_empty();
         anyhow::ensure!(ok, "empty");
+        if citing == cited {
+            return Ok(()); // a document citing itself is not an edge
+        }
         let e = CiteRow {
             citing_sha256: citing.into(),
             cited_sha256: cited.into(),
