@@ -251,11 +251,19 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install the toolchain rust-toolchain.toml pins
-        run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bp"
+          bash scripts/ci/build_perf_stats.sh mark toolchain_start "$RUNNER_TEMP/bp/marks.txt"
+          setsid --wait bash scripts/ci/install_pinned_toolchain.sh
+          bash scripts/ci/build_perf_stats.sh mark toolchain_end "$RUNNER_TEMP/bp/marks.txt"
       - name: Plan the crates from the diff (fail closed)
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bp"
+          bash scripts/ci/build_perf_stats.sh mark plan_start "$RUNNER_TEMP/bp/marks.txt"
           bash scripts/ci/pr_fast_plan.sh "$BASE_SHA" "$HEAD_SHA" "$RUNNER_TEMP/pf"
+          bash scripts/ci/build_perf_stats.sh mark plan_end "$RUNNER_TEMP/bp/marks.txt"
       - name: Build, lint and test the planned crates, inside the sovereign-ci container
         id: build
         run: |
@@ -264,10 +272,11 @@ jobs:
           reg="/mnt/nvme-raid0/cargo-ci/registry/${PR_OR_REF}"
           tgt="/mnt/nvme-raid0/targets/aprender-ci/${PR_OR_REF}/run-${GITHUB_RUN_ID}"
           cargo_home="${RUNNER_TEMP}/cargo-home-${GITHUB_RUN_ID}"
+          bp_dir="${RUNNER_TEMP}/bp"
           # sccache dir: $HOME/data/sccache of whichever seat runs this (a pr-x64 seat now; warm only if that seat kept one, else it
           # starts cold and the job is slower, not wrong). Derived from $HOME, never a literal: check_hardcoded_paths.sh ratchets `/home/<user>/...`.
           SCCACHE_HOST_DIR="$HOME/data/sccache"
-          mkdir -p "$reg" "$tgt" "$cargo_home/registry" "$SCCACHE_HOST_DIR"
+          mkdir -p "$reg" "$tgt" "$cargo_home/registry" "$SCCACHE_HOST_DIR" "$bp_dir"
           cname="pr-fast-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           reap() { if docker rm -f "$cname" >/dev/null 2>&1; then :; fi; }
           trap reap EXIT INT TERM
@@ -279,7 +288,8 @@ jobs:
             -e CARGO_TARGET_DIR=/target -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
             -e CARGO_BUILD_JOBS="$jobs" -e NEXTEST_TEST_THREADS="$jobs" -e RUST_TEST_THREADS="$jobs" \
             -e RUSTC_WRAPPER=/usr/local/cargo/bin/sccache -e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE=50G \
-            -v "$GITHUB_WORKSPACE:/w:ro" -v "$RUNNER_TEMP/pf:/pf:ro" -v "$cargo_home:/tmp/cargo" -v "$reg:/tmp/cargo/registry" -v "$tgt:/target" -v "$SCCACHE_HOST_DIR:/sccache" \
+            -e BUILD_PERF_MARKS_FILE=/bp/marks.txt -e BUILD_PERF_REPORTED_FLAG=/bp/reported \
+            -v "$GITHUB_WORKSPACE:/w:ro" -v "$RUNNER_TEMP/pf:/pf:ro" -v "$cargo_home:/tmp/cargo" -v "$reg:/tmp/cargo/registry" -v "$tgt:/target" -v "$SCCACHE_HOST_DIR:/sccache" -v "$bp_dir:/bp" \
             localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
             bash -c 'set -euo pipefail; mkdir -p /tmp/workspace; cp -a /w/. /tmp/workspace/; cd /tmp/workspace; exec bash scripts/ci/pr_fast_cargo.sh /pf'
       - name: Restore and verify sccache mount ownership inside container (runs on cancel too, BP-28)
@@ -297,6 +307,12 @@ jobs:
           docker run --rm -e OWNER="$(id -u):$(id -g)" -v "$SCCACHE_HOST_DIR:/sccache" \
             localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
             bash -c 'set -euo pipefail; case "${OWNER:-}" in *[!0-9:]*|*:*:*) echo "::error::invalid OWNER=${OWNER:-}" >&2; exit 1 ;; [0-9]*:[0-9]*) ;; *) echo "::error::invalid OWNER=${OWNER:-}" >&2; exit 1 ;; esac; find /sccache -ignore_readdir_race -user 0 -print0 | xargs -0 -r chown -h "$OWNER"; find /sccache -maxdepth 2 -ignore_readdir_race -ls; bad="$(find /sccache -ignore_readdir_race -user 0)"; if [ -n "$bad" ]; then printf "::error::root-owned entries remain in /sccache:\n%s\n" "$bad"; exit 1; fi; echo "sccache mount ownership verified: 0 root-owned entries in /sccache"'
+      - name: Print build performance stats if container did not report (BUILD-PERF-002, runs on green and red)
+        if: always()
+        run: |
+          if [ ! -f "$RUNNER_TEMP/bp/reported" ] && [ -f scripts/ci/build_perf_stats.sh ]; then
+            bash scripts/ci/build_perf_stats.sh report "$RUNNER_TEMP/bp/marks.txt"
+          fi
       - name: Free this run's target dir (runs on cancel too)
         if: always()
         run: if [ -f scripts/ci/free_own_target_dir.sh ]; then bash scripts/ci/free_own_target_dir.sh "$PR_OR_REF" "$GITHUB_RUN_ID"; fi
@@ -359,6 +375,7 @@ jobs:
           echo "$d" >> "$GITHUB_PATH"
       - name: no pull-request-target and workflow-budget guards (P0; every push, a dependency of the required gate)
         run: |
+          bash scripts/ci/build_perf_stats.sh mark guards_start
           sh scripts/guards/test-no-pull-request-target-guard.sh && sh scripts/guards/no-pull-request-target-guard.sh
           bash scripts/guards/workflow-budget-guard.sh --self-test && bash scripts/guards/workflow-budget-guard.sh
       - name: Workflow integrity guards (wired, path-filters, hosted-runners, mutants-pool, coverage-producers)
@@ -374,9 +391,11 @@ jobs:
           setsid --wait bash scripts/check_mutants_pool.sh
           setsid --wait bash scripts/check_coverage_has_producers.sh --self-test
           setsid --wait bash scripts/check_coverage_has_producers.sh
+          bash scripts/ci/build_perf_stats.sh mark guards_end
       - name: Cheap checks (fmt, falsification-ID order, guard case tables)
         run: |
           set -euo pipefail
+          bash scripts/ci/build_perf_stats.sh mark cheap_checks_start
           python3 scripts/ci/fail_fast.py self-test
           python3 scripts/ci/fail_fast.py ids --base origin/main
           docker run --rm -v "$GITHUB_WORKSPACE:/w:ro" -w /w \
@@ -391,6 +410,7 @@ jobs:
           bash scripts/release/falsify_one_command.sh
           bash scripts/pr_light.sh --self-test
           setsid --wait bash scripts/ci/pr_fast_plan_test.sh
+          setsid --wait bash scripts/ci/build_perf_stats.sh --self-test
           setsid --wait bash scripts/post_publish_smoke.sh --self-test
           setsid --wait bash scripts/check_no_claim_literals.sh --selftest
           setsid --wait bash scripts/check_hardcoded_paths.sh --self-test
@@ -401,6 +421,7 @@ jobs:
           setsid --wait bash scripts/check_one_gate_parity.sh
           setsid --wait bash scripts/ci/fetch_p6.sh --self-test
           setsid --wait bash scripts/ci/fetch_p6.sh --check-wiring
+          bash scripts/ci/build_perf_stats.sh mark cheap_checks_end
       - name: fat_driver case table must still turn RED
         run: setsid --wait bash scripts/ci/fixture_quiet.sh "fat_driver self-test" -- python3 scripts/ci/fat_driver.py self-test
       - name: FAT_SECRET plumbing guard case table
@@ -417,22 +438,34 @@ jobs:
           setsid --wait bash scripts/ci/pr_release_lanes_gate.sh --self-test
           setsid --wait bash scripts/ci/pr_release_lanes_gate.sh origin/${{ github.base_ref }}
       - name: install the toolchain rust-toolchain.toml pins
-        run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh
+        run: |
+          set -euo pipefail
+          bash scripts/ci/build_perf_stats.sh mark toolchain_start
+          setsid --wait bash scripts/ci/install_pinned_toolchain.sh
+          bash scripts/ci/build_perf_stats.sh mark toolchain_end
       # Noah 15:09Z (#5955), Opus-A on #5964: the sections that exist ONLY for a pull request (guard-tree with its
       # R-2 and 11.1 steps, pr-review-sign) ran inside x86-main, which a PR no longer runs.
       # They run here, on a PR only, so arming still sees guard-tree and the receipt signed.
       - name: PR-only sections (guard-tree, pr-review-sign)
-        run: >-
-          python3 scripts/ci/fat_driver.py run
-          --sections 'guard-tree,pr-review-sign'
-          --results "$RUNNER_TEMP/fat/results.json"
-          --background-until 'guard-tree'
+        run: |
+          set -euo pipefail
+          bash scripts/ci/build_perf_stats.sh mark fat_sections_start
+          python3 scripts/ci/fat_driver.py run \
+            --sections 'guard-tree,pr-review-sign' \
+            --results "$RUNNER_TEMP/fat/results.json" \
+            --background-until 'guard-tree'
       - name: PR-only sections (wait for every one to finish)
         if: ${{ !cancelled() }}
-        run: python3 scripts/ci/fat_driver.py wait --results "$RUNNER_TEMP/fat/results.json"
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/fat_driver.py wait --results "$RUNNER_TEMP/fat/results.json"
+          bash scripts/ci/build_perf_stats.sh mark fat_sections_end
       - name: Remove this job's section containers (runs on cancel too)
         if: always()
         run: if [ -f scripts/ci/fat_teardown.sh ]; then bash scripts/ci/fat_teardown.sh "$GITHUB_RUN_ID" "$RUNNER_TEMP"; fi
+      - name: Print build performance stats (BUILD-PERF-002, runs on green and red)
+        if: always()
+        run: if [ -f scripts/ci/build_perf_stats.sh ]; then bash scripts/ci/build_perf_stats.sh report; fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:

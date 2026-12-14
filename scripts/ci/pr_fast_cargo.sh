@@ -15,12 +15,35 @@
 # set -e and no pipes around cargo: the first non-zero exit is the script's. stdin is /dev/null for every cargo call.
 set -euo pipefail
 plan="${1:?usage: $0 PLANDIR}"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+stats="$here/build_perf_stats.sh"
+tmp_marks=""
+if [ -n "${BUILD_PERF_MARKS_FILE:-}" ]; then
+  marks_file="$BUILD_PERF_MARKS_FILE"
+else
+  tmp_marks="$(mktemp)"
+  marks_file="$tmp_marks"
+fi
+report_stats() {
+  local rc=$?
+  bash "$stats" report "$marks_file" || true
+  if [ -n "${BUILD_PERF_REPORTED_FLAG:-}" ]; then
+    : > "$BUILD_PERF_REPORTED_FLAG" 2>/dev/null || true
+  fi
+  if [ -n "$tmp_marks" ]; then
+    rm -f -- "$tmp_marks"
+  fi
+  exit "$rc"
+}
+trap report_stats EXIT
 # `docker run` does not inherit the runner's CI variable and workspace-test's job container has it. Without it
 # aprender-orchestrate's test_find_apr_binary demands a host-installed `apr`.
 export CI=true
 [ -f "$plan/mode.txt" ] && [ -f "$plan/crates.txt" ] || { echo "::error::no plan in $plan" >&2; exit 1; }
 IFS= read -r mode < "$plan/mode.txt"
 run() { echo "== cargo $*"; cargo "$@" </dev/null; }
+mark() { bash "$stats" mark "$1" "$marks_file"; }
+run_phase() { local phase="$1"; shift; mark "${phase}_start"; run "$@"; mark "${phase}_end"; }
 # strip_row RAW: REPLY = RAW without any trailing carriage returns (a CRLF file may end `\r\r\n` after an editor)
 strip_row() { REPLY="$1"; while [ "${REPLY%$'\r'}" != "$REPLY" ]; do REPLY="${REPLY%$'\r'}"; done; }
 # every field of every plan row is validated against a whitelist before any cargo call; anything else fails closed
@@ -31,11 +54,11 @@ gpu=(--exclude aprender-gpu --exclude aprender-cuda-edge)
 case "$mode" in
   NONE) echo "pr-fast cargo: nothing to compile" ;;
   ALL)
-    run clippy --workspace "${gpu[@]}" --lib --bins --locked -- -D warnings
-    run check --workspace "${gpu[@]}" --all-targets --locked
-    run nextest run --profile ci --workspace "${gpu[@]}" --exclude aprender-compute --lib --bins --locked
-    run test -p aprender-compute --lib --locked
-    run test -p aprender --tests --locked
+    run_phase clippy clippy --workspace "${gpu[@]}" --lib --bins --locked -- -D warnings
+    run_phase check check --workspace "${gpu[@]}" --all-targets --locked
+    run_phase nextest_run nextest run --profile ci --workspace "${gpu[@]}" --exclude aprender-compute --lib --bins --locked
+    run_phase compute_test test -p aprender-compute --lib --locked
+    run_phase integration_tests test -p aprender --tests --locked
     ;;
   SOME)
     all=() unit=() integ=()
@@ -95,19 +118,19 @@ case "$mode" in
     [ "$bin" = 0 ] || targets+=(--bins)
     [ "$ulib" = 0 ] || utargets+=(--lib)
     [ "$ubin" = 0 ] || utargets+=(--bins)
-    [ "${#targets[@]}" -eq 0 ] || run clippy "${all[@]}" "${targets[@]}" --locked -- -D warnings
+    [ "${#targets[@]}" -eq 0 ] || run_phase clippy clippy "${all[@]}" "${targets[@]}" --locked -- -D warnings
     # BUILD-PERF-002: nextest names the SAME package set as every other compile call (aprender-compute included) and
     # filters aprender-compute's tests out, which its own call below runs. A different -p set is a different feature
     # unification, so nextest used to rebuild the test profile that the next call had just built (measured, run 48496575166).
     nx=()
     [ "$compute" = 0 ] || nx=(-E 'not package(aprender-compute)')
-    [ "${#utargets[@]}" -eq 0 ] || run nextest run --profile ci "${all[@]}" "${utargets[@]}" ${nx[@]+"${nx[@]}"} --locked --no-tests=pass
+    [ "${#utargets[@]}" -eq 0 ] || run_phase nextest_run nextest run --profile ci "${all[@]}" "${utargets[@]}" ${nx[@]+"${nx[@]}"} --locked --no-tests=pass
     ctargs=()
     [ "$clib" = 0 ] || ctargs+=(--lib)
     [ "$cbin" = 0 ] || ctargs+=(--bins)
-    [ "${#ctargs[@]}" -eq 0 ] || run test -p aprender-compute "${ctargs[@]}" --locked
-    run check "${all[@]}" --all-targets --locked
-    run test "${all[@]}" --tests --no-run --locked
+    [ "${#ctargs[@]}" -eq 0 ] || run_phase compute_test test -p aprender-compute "${ctargs[@]}" --locked
+    run_phase check check "${all[@]}" --all-targets --locked
+    run_phase integration_build test "${all[@]}" --tests --no-run --locked
     # The plan's list (targets WITHOUT required-features; `--test '*'` also matches gated targets, which cargo refuses
     # while their features are off). Per crate, ONE cargo call holds every listed target as --test <name>; a crate with
     # none gets a skip line, never a silent pass. A missing list is an error.
@@ -115,13 +138,17 @@ case "$mode" in
     # every tests.txt row is consumed exactly once or the run fails: a row whose package is not a planned direct+test
     # crate is never handed to a call, and would otherwise be dropped in silence
     tused=()
-    for c in "${integ[@]+"${integ[@]}"}"; do
-      targs=()
-      for i in "${!tests_c[@]}"; do
-        if [ "${tests_c[$i]}" = "$c" ]; then targs+=(--test "${tests_t[$i]}"); tused[$i]=1; fi
+    if [ "${#integ[@]}" -gt 0 ]; then
+      mark integration_tests_start
+      for c in "${integ[@]}"; do
+        targs=()
+        for i in "${!tests_c[@]}"; do
+          if [ "${tests_c[$i]}" = "$c" ]; then targs+=(--test "${tests_t[$i]}"); tused[$i]=1; fi
+        done
+        if [ "${#targs[@]}" -eq 0 ]; then echo "skip $c: every test target needs features that are off"; else run test -p "$c" "${targs[@]}" --locked; fi
       done
-      if [ "${#targs[@]}" -eq 0 ]; then echo "skip $c: every test target needs features that are off"; else run test -p "$c" "${targs[@]}" --locked; fi
-    done
+      mark integration_tests_end
+    fi
     for i in "${!tests_c[@]}"; do
       [ -n "${tused[$i]+x}" ] || plan_fail tests.txt "${tests_l[$i]}" "package '${tests_c[$i]}' is not a planned direct crate with a test target; its row '${tests_t[$i]}' would be dropped"
     done
