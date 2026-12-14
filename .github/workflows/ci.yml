@@ -409,6 +409,7 @@ jobs:
           bash scripts/release/falsify_exec_bit_guard.sh --mutants
           bash scripts/release/falsify_one_command.sh
           bash scripts/pr_light.sh --self-test
+          bash scripts/ci/guard_tree_filter.sh --self-test
           setsid --wait bash scripts/ci/pr_fast_plan_test.sh
           setsid --wait bash scripts/ci/build_perf_stats.sh --self-test
           setsid --wait bash scripts/post_publish_smoke.sh --self-test
