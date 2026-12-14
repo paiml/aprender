@@ -1,4 +1,4 @@
-//! Regression tests for the source-less skip in `attach_assets_and_cites`.
+//! Regression tests for the source-less skip in `attach_assets`.
 
 use super::*;
 
@@ -16,7 +16,7 @@ fn source_less_doc_and_chunk_stay_unbound_instead_of_aborting() {
         ..Default::default()
     };
     let docs = [Document::new("source-less body")];
-    attach_assets_and_cites(Path::new("."), "root", &docs, &mut idx)
+    attach_assets(Path::new("."), "root", &docs, &mut idx)
         .expect("a source-less document or chunk must be kept, not abort the run");
     assert_eq!(idx.chunks.len(), 1, "the chunk is kept");
     assert!(idx.chunks[0].asset_id.is_empty(), "and stays unbound");

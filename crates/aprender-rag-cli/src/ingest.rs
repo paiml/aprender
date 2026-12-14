@@ -16,7 +16,7 @@ use aprender_rag::{
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 #[cfg(feature = "embeddings")]
@@ -478,7 +478,7 @@ pub(crate) fn run_index(
         model_name,
         ..Default::default()
     };
-    attach_assets_and_cites(base, &root_id, &documents, &mut persisted)?;
+    attach_assets(base, &root_id, &documents, &mut persisted)?;
 
     save_index(
         &persisted,
@@ -490,7 +490,7 @@ pub(crate) fn run_index(
     )
 }
 
-fn attach_assets_and_cites(
+fn attach_assets(
     base: &Path,
     root: &str,
     docs: &[Document],
@@ -518,66 +518,7 @@ fn attach_assets_and_cites(
             (pc.asset_id, pc.source) = (sha.clone(), Some(canon.clone()));
         }
     }
-    let by_canon: HashMap<_, _> = meta.values().map(|(s, c)| (&**c, &**s)).collect();
-    for d in docs {
-        if let Some((c, _)) = d.source.as_deref().and_then(|r| meta.get(r)) {
-            extract_cites(base, root, c, d, &by_canon, idx)?;
-        }
-    }
     idx.validate_assets()
-}
-
-fn extract_cites(
-    base: &Path,
-    root: &str,
-    citing: &str,
-    d: &Document,
-    by_canon: &HashMap<&str, &str>,
-    idx: &mut PersistedIndex,
-) -> Result<()> {
-    for w in d.content.split("sha256:").skip(1) {
-        if let Some(h) = w
-            .get(..64)
-            .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            idx.add_cite(citing, &h.to_ascii_lowercase())?;
-        }
-    }
-    let parent = Path::new(d.source.as_deref().unwrap_or(""))
-        .parent()
-        .unwrap_or(base);
-    let nb = normalize_lexical(base);
-    for seg in d.content.split("](").skip(1) {
-        let tgt = seg.split([')', '#']).next().unwrap_or("").trim();
-        if tgt.is_empty() || tgt.contains("://") || tgt.starts_with('/') {
-            continue;
-        }
-        // `../` links resolve lexically; a target that leaves the base stays outside `nb`.
-        let full = normalize_lexical(&parent.join(tgt));
-        let canon = full
-            .starts_with(&nb)
-            .then(|| crate::canonical_source(&nb, root, &full).ok())
-            .flatten();
-        if let Some(cited) = canon.and_then(|c| by_canon.get(&*c).copied()) {
-            idx.add_cite(citing, cited)?;
-        }
-    }
-    Ok(())
-}
-
-/// Collapse `.` and `..` lexically. A `..` with nothing to pop is kept, so the path stays refused.
-fn normalize_lexical(p: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir if out.file_name().is_some() => {
-                out.pop();
-            }
-            _ => out.push(c),
-        }
-    }
-    out
 }
 
 /// Build a JSON manifest of indexed files and chunks.
