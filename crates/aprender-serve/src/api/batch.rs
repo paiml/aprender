@@ -11,10 +11,11 @@ pub(super) struct QuantizedSampling {
 /// strategy, and `0` (or `-0.0`) is also refused under `strategy: "top_p"`, because the
 /// dense `sample_top_p` rejects `p = 0` at generation.
 ///
-/// Called at the top of the handlers that take `top_p` on these routes only:
-/// `POST /generate` and `/realize/generate`, `POST /stream/generate`, and
-/// `POST /batch/generate` and `/realize/batch`. Not covered: `/v1/chat/completions`,
-/// `/v1/completions`, and the Ollama and Anthropic routes.
+/// Called at the top of the three handlers that take `top_p` on these routes:
+/// `generate_handler` (`POST /generate`), `stream_generate_handler` (`POST /stream/generate`
+/// and `/realize/generate`) and `batch_generate_handler` (`POST /batch/generate` and
+/// `/realize/batch`). Not covered: `/v1/chat/completions`, `/v1/completions`, and the
+/// Ollama and Anthropic routes.
 pub(super) fn check_top_p(strategy: &str, top_p: f32) -> Result<(), ApiErr> {
     if !super::types::top_p_is_servable(top_p) {
         return Err(api_err(
@@ -40,8 +41,9 @@ pub(super) fn check_top_p(strategy: &str, top_p: f32) -> Result<(), ApiErr> {
 /// byte-identical to no `top_p` at all, and negative temperatures were accepted
 /// with HTTP 200 while inverting the softmax into multilingual garbage.
 ///
-/// `top_p` is validated only on the branch that consumes it, so a request that
-/// merely carries a `top_p` alongside `strategy:"greedy"` is still accepted.
+/// The `(0, 1]` bound applies only on the nucleus branch, so a `top_p` of `0` alongside
+/// `strategy:"greedy"` is still accepted here. A `top_p` outside `[0, 1]` is refused
+/// earlier, by `check_top_p` in the handler, whatever the strategy.
 ///
 /// # Errors
 ///
