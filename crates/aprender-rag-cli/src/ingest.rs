@@ -16,7 +16,7 @@ use aprender_rag::{
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 #[cfg(feature = "embeddings")]
@@ -532,7 +532,123 @@ fn attach_assets(
             }
         }
     }
+    let by_canon: HashMap<&str, &str> = meta
+        .values()
+        .filter_map(|(s, c)| Some((c.as_str(), s.as_deref()?)))
+        .collect();
+    // Walk citers in source order so the edge list does not depend on parallel load order.
+    let mut citers: Vec<&Document> = docs.iter().collect();
+    citers.sort_by(|a, b| a.source.cmp(&b.source));
+    for d in citers {
+        if let Some((Some(sha), _)) = d.source.as_deref().and_then(|r| meta.get(r)) {
+            extract_cites(base, root, sha, d, &by_canon, idx)?;
+        }
+    }
+    idx.cites.sort_by(|a, b| {
+        (&a.citing_sha256, &a.cited_sha256).cmp(&(&b.citing_sha256, &b.cited_sha256))
+    });
     idx.validate_assets()
+}
+
+/// Record `sha256:<hex>` mentions and in-base markdown links from `d` as cite edges.
+fn extract_cites(
+    base: &Path,
+    root: &str,
+    citing: &str,
+    d: &Document,
+    by_canon: &HashMap<&str, &str>,
+    idx: &mut PersistedIndex,
+) -> Result<()> {
+    for w in d.content.split("sha256:").skip(1) {
+        // Exactly 64 hex digits: a 65th hex digit means this is not a sha256 digest.
+        let next_is_hex = w.as_bytes().get(64).is_some_and(u8::is_ascii_hexdigit);
+        if let Some(h) = w
+            .get(..64)
+            .filter(|s| !next_is_hex && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            idx.add_cite(citing, &h.to_ascii_lowercase())?;
+        }
+    }
+    let parent = Path::new(d.source.as_deref().unwrap_or(""))
+        .parent()
+        .unwrap_or(base);
+    let nb = normalize_lexical(base);
+    for seg in d.content.split("](").skip(1) {
+        let Some(tgt) = link_target(seg) else {
+            continue;
+        };
+        if tgt.is_empty() || tgt.contains("://") || tgt.starts_with('/') {
+            continue;
+        }
+        // `../` links resolve lexically; a target that leaves the base stays outside `nb`.
+        // This runs after decoding, so `%2e%2e%2f` is refused like `../`.
+        let full = normalize_lexical(&parent.join(&tgt));
+        let canon = full
+            .starts_with(&nb)
+            .then(|| crate::canonical_source(&nb, root, &full).ok())
+            .flatten();
+        if let Some(cited) = canon.and_then(|c| by_canon.get(&*c).copied()) {
+            idx.add_cite(citing, cited)?;
+        }
+    }
+    Ok(())
+}
+
+/// Destination of the markdown link whose `](` precedes `seg`: `<dest>` or a bare run up to
+/// whitespace or `)` (an optional title follows), then `#fragment` dropped and `%XX` decoded.
+fn link_target(seg: &str) -> Option<String> {
+    let seg = seg.trim_start();
+    let raw = match seg.strip_prefix('<') {
+        Some(rest) => rest.split('>').next().unwrap_or(""),
+        None => seg
+            .split(|c: char| c == ')' || c.is_whitespace())
+            .next()
+            .unwrap_or(""),
+    };
+    percent_decode(raw.split('#').next().unwrap_or(""))
+}
+
+/// Decode `%XX` escapes. A `%` not followed by two hex digits stays literal. `None` if the
+/// result is not UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    fn hex(c: u8) -> Option<u8> {
+        u8::try_from((c as char).to_digit(16)?).ok()
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let escape = b.get(i + 1..i + 3).and_then(|p| match p {
+            [h, l] => Some(hex(*h)? * 16 + hex(*l)?),
+            _ => None,
+        });
+        match (b[i], escape) {
+            (b'%', Some(v)) => {
+                out.push(v);
+                i += 3;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Collapse `.` and `..` lexically. A `..` with nothing to pop is kept, so the path stays refused.
+fn normalize_lexical(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir if out.file_name().is_some() => {
+                out.pop();
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Build a JSON manifest of indexed files and chunks.
