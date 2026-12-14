@@ -14,6 +14,7 @@ use crate::api::{create_router, AppState};
 
 const KEYSET_FIXTURE: &str =
     include_str!("../../../../../tests/fixtures/schemas/anthropic-messages-keyset.json");
+const MESSAGES_SCHEMA: &str = include_str!("anthropic_messages_response.schema.json");
 
 fn fixture() -> Value {
     serde_json::from_str(KEYSET_FIXTURE).expect("keyset fixture is JSON")
@@ -143,4 +144,132 @@ fn fixture_records_source_url_and_date() {
     let date = f["fetched_utc"].as_str().expect("fetched_utc is a string");
     assert!(!date.is_empty());
     assert!(parses_as_yyyy_mm_dd(date), "{date}");
+}
+
+fn key_set_of_array(v: &Value, field: &str) -> Result<BTreeSet<String>, String> {
+    let arr = v
+        .get(field)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("schema array `{field}` missing"))?;
+    arr.iter()
+        .map(|k| {
+            k.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("non-string key in `{field}`"))
+        })
+        .collect()
+}
+
+pub(in crate::api) fn validate_schema_provenance(schema: &Value) {
+    let url = schema["source_url"]
+        .as_str()
+        .expect("schema source_url is a string");
+    assert!(
+        url.starts_with("https://"),
+        "schema source_url must be https: {url}"
+    );
+    let date = schema["retrieved_date"]
+        .as_str()
+        .expect("schema retrieved_date is a string");
+    assert!(
+        parses_as_yyyy_mm_dd(date),
+        "schema retrieved_date must be YYYY-MM-DD: {date}"
+    );
+}
+
+pub(in crate::api) fn validate_object_keys(
+    obj: &Value,
+    spec: &Value,
+    path: &str,
+) -> Result<(), String> {
+    let map = obj
+        .as_object()
+        .ok_or_else(|| format!("{path}: expected JSON object"))?;
+    let got: BTreeSet<String> = map.keys().cloned().collect();
+    let required = key_set_of_array(spec, "required_keys")?;
+    let allowed = key_set_of_array(spec, "allowed_keys")?;
+    for req in &required {
+        if !got.contains(req) {
+            return Err(format!("{path}: missing required key `{req}`"));
+        }
+    }
+    for key in &got {
+        if !allowed.contains(key) {
+            return Err(format!("{path}: unexpected key `{key}`"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_anthropic_response(body: &Value, schema: &Value) -> Result<(), String> {
+    validate_object_keys(body, schema, "response")?;
+    let content = body
+        .get("content")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| "response.content must be a non-empty array".to_owned())?;
+    for (idx, block) in content.iter().enumerate() {
+        validate_object_keys(
+            block,
+            &schema["content_text_block"],
+            &format!("content[{idx}]"),
+        )?;
+    }
+    validate_object_keys(&body["usage"], &schema["usage"], "usage")
+}
+
+#[tokio::test]
+async fn anthropic_messages_body_key_set_matches_vendored_schema() {
+    let schema: Value = serde_json::from_str(MESSAGES_SCHEMA).expect("vendored schema is JSON");
+    validate_schema_provenance(&schema);
+
+    let state = AppState::demo().expect("demo state");
+    let req = r#"{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"What is 2+2?"}]}"#;
+    let (status, raw) = post(state, "/v1/messages", req).await;
+    assert_eq!(status, StatusCode::OK, "body: {raw}");
+
+    let body: Value = serde_json::from_str(&raw).expect("response is JSON");
+    validate_anthropic_response(&body, &schema)
+        .expect("POST /v1/messages 200 OK body must match vendored schema");
+
+    assert_eq!(body["type"], "message");
+    assert_eq!(body["role"], "assistant");
+    assert_eq!(body["model"], "m");
+    assert_eq!(body["content"][0]["type"], "text");
+    assert!(body["content"][0]["text"].is_string());
+    assert!(matches!(
+        body["stop_reason"].as_str(),
+        Some("end_turn" | "max_tokens" | "stop_sequence")
+    ));
+    assert!(body["stop_sequence"].is_null() || body["stop_sequence"].is_string());
+    assert!(body["usage"]["input_tokens"].is_u64());
+    assert!(body["usage"]["output_tokens"].is_u64());
+
+    // Planted-defect negative checks: validator must reject missing or unexpected keys.
+    let mut missing_stop_seq = body.clone();
+    missing_stop_seq
+        .as_object_mut()
+        .expect("object")
+        .remove("stop_sequence");
+    let err = validate_anthropic_response(&missing_stop_seq, &schema)
+        .expect_err("missing stop_sequence must fail schema check");
+    assert!(err.contains("stop_sequence"), "{err}");
+
+    let mut missing_out_tok = body.clone();
+    missing_out_tok["usage"]
+        .as_object_mut()
+        .expect("usage object")
+        .remove("output_tokens");
+    let err = validate_anthropic_response(&missing_out_tok, &schema)
+        .expect_err("missing usage.output_tokens must fail schema check");
+    assert!(err.contains("output_tokens"), "{err}");
+
+    let mut extra_key = body;
+    extra_key
+        .as_object_mut()
+        .expect("object")
+        .insert("unexpected_field".to_owned(), Value::Bool(true));
+    let err = validate_anthropic_response(&extra_key, &schema)
+        .expect_err("unexpected key must fail schema check");
+    assert!(err.contains("unexpected_field"), "{err}");
 }
