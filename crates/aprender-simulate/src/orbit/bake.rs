@@ -19,6 +19,11 @@ pub enum OrbitBakeError {
 #[derive(Debug, Clone)]
 pub struct OrbitBake(NBodyState, f64, [String; 6]);
 impl OrbitBake {
+    /// Construct a deterministic fixed-step `OrbitBake` wrapper for `scenario`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OrbitBakeError`] if `integrator` is adaptive or `dt_s` is non-finite or `<= 0.0`.
     pub fn new(
         scenario: &ScenarioType,
         integrator: OrbitBakeIntegrator,
@@ -44,6 +49,11 @@ impl OrbitBake {
         let id = ["aprender-simulate", &sha, m, &sd, &psha, "AU"].map(str::to_string);
         Ok(Self(state, dt_s, id))
     }
+    /// Type-level refusal for adaptive integrators during deterministic baking.
+    ///
+    /// # Errors
+    ///
+    /// Always returns [`OrbitBakeError::AdaptiveIntegratorRefused`].
     pub fn refuse_adaptive(_: &AdaptiveIntegrator) -> Result<Self, OrbitBakeError> {
         Err(OrbitBakeError::AdaptiveIntegratorRefused)
     }
