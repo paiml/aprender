@@ -228,29 +228,18 @@ impl super::AppState {
         if self.registry.is_some() {
             return None;
         }
-        if let Some(name) = self
-            .model_source
-            .as_deref()
-            .and_then(ModelSourceInfo::name)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(name.to_string());
+        fn non_empty(o: Option<&str>) -> Option<&str> {
+            o.map(str::trim).filter(|s| !s.is_empty())
         }
-        if let Some(id) = self
-            .default_model_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(id.to_string());
-        }
-        self.model_source
-            .as_deref()
-            .and_then(ModelSourceInfo::path)
-            .and_then(|p| Path::new(p).file_stem())
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
+        let src = self.model_source.as_deref();
+        non_empty(src.and_then(ModelSourceInfo::name))
+            .or_else(|| non_empty(self.default_model_id.as_deref()))
+            .or_else(|| {
+                non_empty(
+                    src.and_then(ModelSourceInfo::path)
+                        .and_then(|p| Path::new(p).file_stem()?.to_str()),
+                )
+            })
             .map(str::to_string)
     }
 
@@ -276,12 +265,45 @@ impl super::AppState {
     pub(crate) fn unknown_model_error(&self, requested: &str) -> Option<String> {
         let served = self.configured_model_name()?;
         let req = requested.trim();
-        if !req.is_empty() && req != served {
+        if !requested.is_empty() && req != served {
             return Some(format!(
                 "Model '{req}' not found (this server is serving '{served}')"
             ));
         }
         None
+    }
+
+    /// Reject blank or unknown `requested` models, returning the normalized name.
+    pub(crate) fn resolve_request_model(
+        &self,
+        requested: &str,
+    ) -> Result<String, (axum::http::StatusCode, String)> {
+        let req = requested.trim();
+        if !requested.is_empty() && req.is_empty() {
+            return Err((
+                axum::http::StatusCode::BAD_REQUEST,
+                "`model` must not be blank".to_string(),
+            ));
+        }
+        if let Some(msg) = self.unknown_model_error(req) {
+            return Err((axum::http::StatusCode::NOT_FOUND, msg));
+        }
+        Ok(if req.is_empty() {
+            self.configured_model_name()
+                .or_else(|| self.default_model_id.clone())
+                .unwrap_or_else(|| "default".to_string())
+        } else {
+            req.to_string()
+        })
+    }
+
+    /// Validate `model` in place and normalize it for response echoing.
+    pub(crate) fn apply_request_model(
+        &self,
+        model: &mut String,
+    ) -> Result<(), (axum::http::StatusCode, String)> {
+        *model = self.resolve_request_model(model)?;
+        Ok(())
     }
 }
 
@@ -407,5 +429,28 @@ mod tests {
         // Removed upstream (Q4_2, Q4_3): not a quantization anything can hold.
         assert_eq!(gguf_qtype_name(4), None);
         assert_eq!(gguf_qtype_name(5), None);
+    }
+
+    #[test]
+    fn resolve_request_model_handles_blank_untrimmed_and_unknown() {
+        let src =
+            ModelSourceInfo::from_path(Path::new("/tmp/deadbeef.gguf")).with_name("org/model");
+        let state = super::super::AppState::demo()
+            .expect("demo")
+            .with_model_source(src);
+        assert_eq!(state.resolve_request_model(""), Ok("org/model".to_string()));
+        assert_eq!(
+            state.resolve_request_model("  org/model  "),
+            Ok("org/model".to_string())
+        );
+        assert_eq!(
+            state.resolve_request_model("   ").unwrap_err().0,
+            axum::http::StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            state.resolve_request_model("other").unwrap_err().0,
+            axum::http::StatusCode::NOT_FOUND
+        );
+        assert!(state.unknown_model_error("   ").is_some());
     }
 }

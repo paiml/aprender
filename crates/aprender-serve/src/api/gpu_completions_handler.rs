@@ -549,10 +549,10 @@ pub(crate) fn completion_sse_response(response: &CompletionResponse) -> axum::re
 pub async fn openai_completions_handler(
     State(state): State<AppState>,
     Extension(cancel): Extension<CancelToken>,
-    Json(request): Json<CompletionRequest>,
+    Json(mut request): Json<CompletionRequest>,
 ) -> Result<axum::response::Response, RErr> {
-    if let Some(msg) = state.unknown_model_error(&request.model) {
-        return Err(rerr(&state, StatusCode::NOT_FOUND, msg));
+    if let Err((status, msg)) = state.apply_request_model(&mut request.model) {
+        return Err(rerr(&state, status, msg));
     }
     use axum::response::IntoResponse;
 

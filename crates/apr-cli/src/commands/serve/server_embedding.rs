@@ -43,7 +43,7 @@ fn build_embedding_state(
         )
         .green()
     );
-    let model_source = config
+    let mut model_source = config
         .model_path
         .as_deref()
         .map(realizar::api::ModelSourceInfo::from_path)
@@ -51,10 +51,12 @@ fn build_embedding_state(
         .with_architecture(&architecture)
         .with_parameter_count(gguf_parameter_count(&mapped_model.model))
         .with_quantization_mix(gguf_quantization_mix(&mapped_model.model));
-    let model_source = match gguf_dominant_quantization(&mapped_model.model) {
-        Some(q) => model_source.with_quantization(q),
-        None => model_source,
-    };
+    if let Some(q) = gguf_dominant_quantization(&mapped_model.model) {
+        model_source = model_source.with_quantization(q);
+    }
+    if let Some(name) = config.resolved_model_name() {
+        model_source = model_source.with_name(name);
+    }
     Ok(state
         .with_model_source(model_source)
         .with_verbose(config.verbose))

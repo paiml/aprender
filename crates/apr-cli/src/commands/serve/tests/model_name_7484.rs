@@ -111,3 +111,47 @@ fn dispatch_run_threads_store_name_into_serve_config() {
         "dispatch_run.rs must preserve store name into ServerConfig.model_name"
     );
 }
+
+#[test]
+fn server_embedding_attaches_resolved_model_name() {
+    let src = include_str!("../server_embedding.rs");
+    assert!(
+        src.contains("resolved_model_name") && src.contains("with_name"),
+        "server_embedding.rs must attach resolved_model_name() via ModelSourceInfo::with_name"
+    );
+}
+
+#[tokio::test]
+async fn build_gguf_router_overrides_path_stem_when_config_model_name_set() {
+    let f = tests_tags_health_sp13::fixture();
+    let mut cfg = f.config.clone();
+    let store_name = "org/explicit-override-7484";
+    cfg.model_name = Some(store_name.to_string());
+    let state = realizar::api::AppState::demo()
+        .expect("demo")
+        .with_model_source(realizar::api::ModelSourceInfo::from_path(
+            std::path::Path::new("/tmp/deadbeef.gguf"),
+        ));
+    let app = build_gguf_router(state, &cfg, super::super::auth::AuthGate::disabled());
+    let (status, models) = hit(app, Method::GET, "/v1/models", None).await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    assert_eq!(models["data"][0]["id"], store_name, "{models}");
+}
+
+#[tokio::test]
+async fn build_gguf_router_ignores_blank_config_model_name() {
+    let f = tests_tags_health_sp13::fixture();
+    let mut cfg = f.config.clone();
+    cfg.model_name = Some("   ".to_string());
+    let preserved = "org/already-configured-7484";
+    let state = realizar::api::AppState::demo()
+        .expect("demo")
+        .with_model_source(realizar::api::ModelSourceInfo::from_path(
+            std::path::Path::new("/tmp/deadbeef.gguf"),
+        ))
+        .with_served_model_name(preserved);
+    let app = build_gguf_router(state, &cfg, super::super::auth::AuthGate::disabled());
+    let (status, models) = hit(app, Method::GET, "/v1/models", None).await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    assert_eq!(models["data"][0]["id"], preserved, "{models}");
+}
