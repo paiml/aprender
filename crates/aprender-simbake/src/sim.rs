@@ -365,6 +365,18 @@ fn check_dtd(doc: &roxmltree::Document<'_>, b: &BaseProject) -> Result<(), Refus
 fn take2(k: &mut Keys, key: &str) -> Result<(String, String), Refusal> {
     Ok((k.take(key)?, k.take(&format!("{key}.sha256"))?))
 }
+pub(crate) fn is_b64_md(n: roxmltree::Node<'_, '_>) -> bool {
+    let k = n.attribute("key").unwrap_or("");
+    let v = n.attribute("value").unwrap_or("");
+    let (s, c) = match (k.starts_with("org.paiml.sim."), v.split_once(':')) {
+        (true, Some(("const-f64", x))) => (x, 1),
+        (true, Some(("b64le-f64", x))) => (x, 2),
+        (true, _) if k.ends_with(".pts") => (v, 0),
+        _ => return false,
+    };
+    let l = B64.decode(s).map_or(0, |r| r.len());
+    !s.is_empty() && s.len() % 4 == 0 && l > 0 && [true, s.len() == 12 && l == 8, l % 8 == 0][c]
+}
 fn dec_ch(raw: &str, sha: &str, len: usize) -> Result<Vec<f64>, Refusal> {
     let (p, b) = raw.split_once(':').ok_or_else(|| r12("tier"))?;
     req!(p == "const-f64" || p == "b64le-f64", "R12", "tier");
@@ -478,4 +490,94 @@ fn push_strs(kv: &mut Vec<(String, String)>, key: &str, items: &[String]) {
     let enc = serde_json::to_string(items).expect("json");
     kv.push((format!("{key}.sha256"), sha256_hex(enc.as_bytes())));
     kv.push((key.into(), enc));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn poly_project() -> SimProject {
+        let sha = "a".repeat(64);
+        let meta: BTreeMap<String, String> = [
+            ("sim.crate", "aprender-simbake-test"),
+            ("sim_sha", &sha),
+            ("sim.model", "b64-plus-slash"),
+            ("seed", "1"),
+            ("params_sha256", &sha),
+            ("dt", "1"),
+            ("k", "1"),
+            ("time_scale", "24"),
+            ("units", "m"),
+            ("handedness", "right"),
+            ("up", "+y"),
+            ("camera.projection", "perspective"),
+            ("shading", "{\"model\":\"lambert-1\"}"),
+            ("aprender_simbake_version", "0.76.1"),
+            ("scene_ir_version", "0.76.1"),
+            ("bake_host", "x86_64-linux"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+        let mut cam = vec![vec![0.0; 2]; 10];
+        cam[7].fill(45.0);
+        cam[8].fill(0.1);
+        cam[9].fill(100.0);
+        // Bytes [0xFB, 0xF0, 0x00] encode to "+/AA" in base64: the exact trigger for the
+        // absolute-path check unless is_b64_md admits canonical b64le-f64: and .pts payloads.
+        let mut ch = vec![vec![0.0; 2]; 17];
+        ch[0] = vec![
+            f64::from_bits(0x3FF0_0000_0000_F0FB),
+            f64::from_bits(0x3FF0_0000_0000_F0FC),
+        ];
+        ch[6].fill(1.0);
+        let pts = vec![
+            vec![[f64::from_bits(0x3FF0_0000_F0FB_0000), 0.0, 0.0]],
+            vec![[1.0, 0.0, 0.0]],
+        ];
+        SimProject {
+            base: BaseProject {
+                kind: ProjectKind::Sim,
+                id: "plus-slash-b64".into(),
+                fps: Rational { num: 24, den: 1 },
+                frames: 2,
+                assets: vec![],
+                lanes: vec![],
+                markers: vec![],
+                captions: Captions::None,
+            },
+            lanes: 0,
+            meta,
+            camera: cam,
+            entities: vec![SimEntity {
+                id: "poly".into(),
+                kind: "polyline".into(),
+                look: "polyline".into(),
+                shading: "unlit".into(),
+                spawn: 0,
+                despawn: 2,
+                channels: ch,
+                pts: Some(pts),
+                text: None,
+                state: BTreeMap::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn b64_md_with_plus_slash_is_not_refused_as_absolute_path() {
+        let xml = write(&poly_project()).expect("write");
+        assert!(xml.contains("value=\"b64le-f64:+/"));
+        // Exempted: the base reader gets past F-16 and refuses on R7 instead.
+        let err = crate::fcpxml::read(&xml).expect_err("base reader");
+        assert_eq!(err.rule, "R7");
+        // The exemption admits only canonical payloads: a rooted path stays refused.
+        let bad = xml.replacen(
+            "org.paiml.sim.e.poly.pts\" value=\"",
+            "org.paiml.sim.e.poly.pts\" value=\"/etc/passwd\" data-old=\"",
+            1,
+        );
+        let err = crate::fcpxml::read(&bad).expect_err("rooted path");
+        assert_eq!(err.rule, "F-16");
+    }
 }
