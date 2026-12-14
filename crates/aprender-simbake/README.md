@@ -1,6 +1,6 @@
 # aprender-simbake
 
-The base layer of an `org.paiml.project` file: a validated project model, its digest, and the FCPXML carrier that stores it. Native only. Not published to crates.io.
+The base layer of an `org.paiml.project` file: a validated project model, its digest, and the FCPXML carrier that stores it. Native only.
 
 | Module | What it does |
 |--------|--------------|
