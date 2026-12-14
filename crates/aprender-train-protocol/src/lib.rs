@@ -5,7 +5,11 @@ use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub mod lifecycle;
 pub use lifecycle::{Interrupter, JobStateMachine, TransitionError, ALLOWED_TRANSITIONS};
-include!(concat!(env!("OUT_DIR"), "/recipe_contract.rs"));
+/// `metadata.version` of the workspace `contracts/apr-recipe-v1.yaml`.
+/// The `recipe_contract_matches_workspace` test reads that file at runtime and fails if this drifts.
+pub const RECIPE_CONTRACT_VERSION: &str = "1.0.0";
+/// Schema name of the recipe contract: the file stem of `contracts/apr-recipe-v1.yaml`.
+pub const RECIPE_SCHEMA: &str = "apr-recipe-v1";
 #[rustfmt::skip]
 #[cfg_attr(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm64ec", target_arch = "powerpc64"), repr(align(128)))]
 #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm64ec", target_arch = "powerpc64")), repr(align(64)))]
@@ -192,15 +196,18 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
     #[test]
-    fn recipe_contract_copy_matches_workspace() {
-        let dir = env!("CARGO_MANIFEST_DIR");
-        let copy = std::fs::read(format!("{dir}/contracts/apr-recipe-v1.yaml"))
-            .expect("read crate copy of apr-recipe-v1.yaml");
-        let workspace = std::fs::read(format!("{dir}/../../contracts/apr-recipe-v1.yaml"))
-            .expect("read workspace apr-recipe-v1.yaml");
+    fn recipe_contract_matches_workspace() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../contracts/apr-recipe-v1.yaml");
+        let c = provable_contracts::schema::parse_contract(&path).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(c.metadata.version, RECIPE_CONTRACT_VERSION);
+        assert_eq!(
+            path.file_stem().and_then(|s| s.to_str()),
+            Some(RECIPE_SCHEMA)
+        );
         assert!(
-            copy == workspace,
-            "crates/aprender-train-protocol/contracts/apr-recipe-v1.yaml differs from the workspace contracts/apr-recipe-v1.yaml; re-copy it: cp contracts/apr-recipe-v1.yaml crates/aprender-train-protocol/contracts/"
+            c.equations.contains_key("recipe_schema"),
+            "missing recipe_schema"
         );
     }
     #[test]
