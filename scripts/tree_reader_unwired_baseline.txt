@@ -30,7 +30,6 @@ aprender-present-lib	--test	showcase_shell_autocomplete
 aprender-present-terminal	--test	pixel_perfect_tests
 aprender-present-yaml	--test	examples
 aprender-present-yaml	--test	prs_examples
-aprender-scene-ir	--test	event_tape_version
 aprender-serve	--test	fusion_gate_contract_falsify
 aprender-serve	--test	infer_deep_coverage
 aprender-serve	--test	parity_contract_falsify
@@ -38,4 +37,3 @@ aprender-serve	--test	qwen3_moe_argmax_parity
 aprender-serve	--test	qwen3_moe_parity
 aprender-serve	--test	tokenizer_nonascii_4005
 aprender-train	--test	yaml_mode_integration
-pv-grade	--test	s8_selftest_tests

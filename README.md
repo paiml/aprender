@@ -279,6 +279,7 @@ Workspace crates:
 | `aprender-profile` | Pure Rust system call tracer with source-aware correlation for Rust binaries |
 | `aprender-profile-core` | Core tracing primitives for renacer — zero-dep span/event types for CPU-GPU pipelining instrumentation |
 | `aprender-ptx-debug` | Pure Rust PTX debugging and static analysis tool |
+| `aprender-pv-grade` | Contract-enforced lab grading shapes, fixtures, and verdict judge for provable-contracts |
 | `aprender-qa-certify` | Model certification tools and README synchronization |
 | `aprender-qa-cli` | CLI for APR model qualification testing |
 | `aprender-qa-gen` | Property-based scenario generator for APR model qualification |
