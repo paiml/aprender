@@ -2,7 +2,7 @@
 
 use crate::autograd::{checkpoint, GradScaler};
 use crate::io::{save_model, Model, ModelFormat, ModelMetadata, SaveConfig};
-use crate::lora::LoRALayer;
+use crate::lora::{LoRAConfig, LoRALayer};
 use crate::optim::{clip_grad_norm_refs, AdamW, Optimizer};
 use crate::train::{CausalLMLoss, LossFn, MetricsTracker};
 use crate::transformer::Transformer;
@@ -70,6 +70,9 @@ impl TransformerTrainer {
             let default_targets = vec!["q_proj".to_string(), "v_proj".to_string()];
             // ENT-LoRA-005: Expand shorthand targets ("all_linear", "attention", etc.)
             let raw_targets = config.lora_target_modules.as_deref().unwrap_or(&default_targets);
+            assert!(alpha.is_finite() && alpha > 0.0, "Invalid LoRA alpha: {alpha}");
+            LoRAConfig::validate_for(raw_targets, &config.model_config)
+                .unwrap_or_else(|e| panic!("{e}"));
             let expanded = crate::lora::LoRAConfig::expand_shorthand(raw_targets);
             let target_modules = expanded.as_slice();
 

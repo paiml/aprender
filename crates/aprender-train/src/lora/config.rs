@@ -79,24 +79,19 @@ impl LoRAConfig {
 
     /// Validate Qwen4 target names (refusing `all_linear`, router, routed experts, and unknown modules).
     pub fn validate_qwen4_targets(&self) -> Result<Vec<String>, super::Qwen4TargetError> {
-        if self.all_linear {
-            return super::resolve_qwen4_targets(&["all_linear"]);
-        }
-        let mut refs: Vec<&str> = self.target_modules.iter().map(String::as_str).collect();
-        refs.sort_unstable();
-        super::resolve_qwen4_targets(&refs)
+        let mut r: Vec<&str> = self.target_modules.iter().map(String::as_str).collect();
+        r.sort_unstable();
+        super::resolve_qwen4_targets(if self.all_linear { &["all_linear"] } else { &r })
     }
     pub(crate) fn validate_for(m: &[String], c: &TransformerConfig) -> crate::Result<()> {
-        let f = |s: Option<&str>| s.is_some_and(|v| v.to_ascii_lowercase().contains("qwen4"));
-        if f(c.hf_model_type.as_deref()) || f(c.hf_architecture.as_deref()) {
+        let q4 = |s: Option<&str>| s.is_some_and(|v| v.to_ascii_lowercase().contains("qwen4"));
+        if q4(c.hf_model_type.as_deref()) || q4(c.hf_architecture.as_deref()) {
             let r: Vec<&str> = m.iter().map(String::as_str).collect();
-            if let Err(e) = Self::new(1, 1.0).target_modules(&r).validate_qwen4_targets() {
-                return Err(crate::Error::ConfigError(e.to_string()));
-            }
+            super::resolve_qwen4_targets(&r)
+                .map_err(|e| crate::Error::ConfigError(e.to_string()))?;
         }
         Ok(())
     }
-
     /// Target specific layer indices
     ///
     /// # Example

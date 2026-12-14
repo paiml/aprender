@@ -2,14 +2,19 @@
 //! Qwen4 (`qwen4_exp`) `AttentionPlusSharedExpert` adapter preset, exact parameter/byte
 //! sizing vs full all-linear, router/routed-expert freezing, and fail-closed target refusal.
 
-use entrenar::config::train_from_yaml;
+use entrenar::config::{
+    train_from_yaml, validate_config, DataConfig, LoRASpec, ModelRef, OptimSpec, TrainSpec,
+    TrainingParams, ValidationError,
+};
 use entrenar::finetune::{InstructConfig, InstructPipeline};
 use entrenar::lora::{
     qwen4_adapter_size, qwen4_adapter_size_for_config, qwen4_compare_adapter_sizes,
     qwen4_routed_experts_adapter_params, resolve_qwen4_targets, LoRAConfig, Qwen4ModelSpec,
     Qwen4TargetError, Qwen4TargetPreset, Qwen4TargetRefusalKind,
 };
-use entrenar::transformer::{qwen4_fixture_config, qwen4_fixture_spec};
+use entrenar::train::{TransformerTrainConfig, TransformerTrainer};
+use entrenar::transformer::{qwen4_fixture_config, qwen4_fixture_spec, Transformer};
+use std::collections::HashMap;
 use std::path::Path;
 
 const QWEN4_35B_A3B_CONFIG_JSON: &str = r#"{
@@ -362,6 +367,213 @@ fn qwen4_production_callers_enforce_target_validation() {
         assert!(
             msg.contains(bad_mod) && msg.contains(expected_kind),
             "expected '{bad_mod}' and '{expected_kind}' in error: {msg}"
+        );
+    }
+}
+
+#[test]
+fn qwen4_adapter_size_rejects_arithmetic_overflow_without_panic() {
+    let huge_hidden = Qwen4ModelSpec { hidden_size: usize::MAX, ..Qwen4ModelSpec::a3b_35b() };
+    let err_hidden = qwen4_adapter_size(&huge_hidden, 16, 2)
+        .expect_err("usize::MAX hidden_size must return Err instead of panicking");
+    assert!(matches!(err_hidden, Qwen4TargetError::InvalidSizeSpec { .. }));
+
+    let huge_k_head = Qwen4ModelSpec {
+        linear_num_key_heads: 1,
+        linear_key_head_dim: usize::MAX / 2 + 1,
+        ..Qwen4ModelSpec::a3b_35b()
+    };
+    let err_kd = qwen4_adapter_size(&huge_k_head, 16, 2)
+        .expect_err("overflowing 2 * kd in qkv must return Err instead of panicking");
+    assert!(matches!(err_kd, Qwen4TargetError::InvalidSizeSpec { .. }));
+
+    let overflow_json = QWEN4_35B_A3B_CONFIG_JSON.replacen(
+        "\"hidden_size\": 2048",
+        "\"hidden_size\": 18446744073709551615",
+        1,
+    );
+    let err_json = Qwen4ModelSpec::from_hf_config_json(&overflow_json)
+        .expect_err("from_hf_config_json must reject overflowing hidden_size");
+    assert!(matches!(err_json, Qwen4TargetError::InvalidSizeSpec { .. }));
+}
+
+#[test]
+fn qwen4_adapter_size_for_config_counts_fused_gguf_routed_and_shorthand_targets() {
+    let spec = qwen4_fixture_spec();
+    let r = 8;
+    let full_routed = qwen4_routed_experts_adapter_params(&spec, r);
+
+    // 1. Unindexed HF fused routed-expert down_proj tensor
+    let fused_down = LoRAConfig::new(r, 16.0)
+        .target_modules(&["model.language_model.layers.0.mlp.experts.down_proj"]);
+    let sz_down = qwen4_adapter_size_for_config(&spec, &fused_down, 2).expect("fused down_proj");
+    assert_eq!(sz_down.routed_expert_params_touched, full_routed / 3);
+    assert_eq!(sz_down.trainable_params, full_routed / 3);
+
+    // 2. GGUF routed-expert tensor names (gate/up/down_exps)
+    for gguf_exp in
+        ["blk.0.ffn_gate_exps.weight", "blk.0.ffn_up_exps.weight", "blk.0.ffn_down_exps.weight"]
+    {
+        let cfg = LoRAConfig::new(r, 16.0).target_modules(&[gguf_exp]);
+        let sz = qwen4_adapter_size_for_config(&spec, &cfg, 2).expect("gguf routed expert");
+        assert_eq!(sz.routed_expert_params_touched, full_routed / 3, "target={gguf_exp}");
+        assert_eq!(sz.trainable_params, full_routed / 3, "target={gguf_exp}");
+    }
+
+    // 3. Shorthand preset name in target_modules expands before measuring
+    let shorthand_preset = LoRAConfig::new(r, 16.0).target_modules(&["qwen4-attn-shared"]);
+    let sz_preset = qwen4_adapter_size_for_config(&spec, &shorthand_preset, 2)
+        .expect("qwen4-attn-shared shorthand");
+    assert_eq!(sz_preset, qwen4_adapter_size(&spec, r, 2).expect("direct preset"));
+    assert_eq!(sz_preset.trainable_params, 30_400);
+    assert_eq!((sz_preset.router_params_touched, sz_preset.routed_expert_params_touched), (0, 0));
+
+    // 4. Shorthand "all_linear" in target_modules expands to all_linear mode
+    let shorthand_all = LoRAConfig::new(r, 16.0).target_modules(&["all_linear"]);
+    let sz_all =
+        qwen4_adapter_size_for_config(&spec, &shorthand_all, 2).expect("all_linear shorthand");
+    assert_eq!(sz_all.trainable_params, 131_008);
+    assert!(sz_all.router_params_touched > 0 && sz_all.routed_expert_params_touched == full_routed);
+}
+
+#[test]
+fn qwen4_transformer_trainer_refuses_all_linear_and_nonfinite_alpha() {
+    let valid_cfg = TransformerTrainConfig::new(qwen4_fixture_config())
+        .with_use_cuda(false)
+        .with_lora(4, 8.0, vec!["qwen4-attn-shared".into()]);
+    let _ok = TransformerTrainer::new(valid_cfg);
+
+    let panic_msg = |res: Result<TransformerTrainer, Box<dyn std::any::Any + Send>>| -> String {
+        let err = res.err().expect("expected TransformerTrainer construction to panic");
+        err.downcast_ref::<String>()
+            .cloned()
+            .or_else(|| err.downcast_ref::<&str>().map(|s| (*s).to_string()))
+            .unwrap_or_default()
+    };
+
+    let all_lin_cfg = TransformerTrainConfig::new(qwen4_fixture_config())
+        .with_use_cuda(false)
+        .with_lora(4, 8.0, vec!["all_linear".into()]);
+    let msg_new = panic_msg(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        TransformerTrainer::new(all_lin_cfg)
+    })));
+    assert!(msg_new.contains("all_linear"), "expected 'all_linear' in panic: {msg_new}");
+
+    let model = Transformer::new(&qwen4_fixture_config());
+    let router_cfg = TransformerTrainConfig::new(qwen4_fixture_config())
+        .with_use_cuda(false)
+        .with_lora(4, 8.0, vec!["router".into()]);
+    let msg_with = panic_msg(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        TransformerTrainer::with_model(model, router_cfg)
+    })));
+    assert!(msg_with.contains("router"), "expected 'router' in panic: {msg_with}");
+
+    for bad_alpha in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -4.0] {
+        let bad_cfg = TransformerTrainConfig::new(qwen4_fixture_config())
+            .with_use_cuda(false)
+            .with_lora(4, bad_alpha, vec!["q_proj".into()]);
+        let msg_alpha = panic_msg(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            TransformerTrainer::new(bad_cfg)
+        })));
+        assert!(
+            msg_alpha.contains("alpha"),
+            "expected 'alpha' in panic for {bad_alpha}: {msg_alpha}"
+        );
+    }
+}
+
+#[test]
+fn train_from_yaml_and_validate_config_reject_nan_and_inf_lora_alpha_and_dropout() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("config.json");
+    let data_path = dir.path().join("train.json");
+    let out_dir = dir.path().join("out");
+    std::fs::write(
+        &cfg_path,
+        r#"{"architectures":["Qwen4ExpForConditionalGeneration"],"model_type":"qwen4_exp","hidden_size":64,"num_attention_heads":2,"num_key_value_heads":1,"num_hidden_layers":4,"vocab_size":256,"intermediate_size":128}"#,
+    )
+    .expect("write config.json");
+    std::fs::write(&data_path, r#"{"examples": [{"input_ids": [1, 2, 3]}]}"#).expect("write data");
+
+    let base_spec = || TrainSpec {
+        model: ModelRef { path: dir.path().to_path_buf(), ..Default::default() },
+        data: DataConfig { train: data_path.clone(), batch_size: 8, ..Default::default() },
+        optimizer: OptimSpec { name: "adamw".to_string(), lr: 0.001, params: HashMap::new() },
+        lora: Some(LoRASpec {
+            rank: 8,
+            alpha: 16.0,
+            target_modules: vec!["q_proj".to_string()],
+            dropout: 0.0,
+            lora_plus_ratio: 1.0,
+            double_quantize: false,
+            quantize_base: false,
+        }),
+        quantize: None,
+        merge: None,
+        training: TrainingParams::default(),
+        publish: None,
+    };
+
+    for bad_alpha in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -1.0] {
+        let mut spec = base_spec();
+        spec.lora.as_mut().expect("lora").alpha = bad_alpha;
+        let err = validate_config(&spec).expect_err("invalid alpha must fail");
+        assert!(matches!(err, ValidationError::InvalidLoRAAlpha(_)), "got {err:?}");
+    }
+
+    for bad_dropout in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.1, 1.0] {
+        let mut spec = base_spec();
+        spec.lora.as_mut().expect("lora").dropout = bad_dropout;
+        let err = validate_config(&spec).expect_err("invalid dropout must fail");
+        assert!(matches!(err, ValidationError::InvalidLoRADropout(_)), "got {err:?}");
+    }
+
+    for (idx, (field, yaml_val, expected_word)) in [
+        ("alpha", ".nan", "NaN"),
+        ("alpha", ".inf", "inf"),
+        ("dropout", ".nan", "NaN"),
+        ("dropout", ".inf", "inf"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (alpha_val, dropout_val) =
+            if field == "alpha" { (yaml_val, "0.0") } else { ("16.0", yaml_val) };
+        let yaml_path = dir.path().join(format!("nonfinite_{idx}.yaml"));
+        let yaml = format!(
+            "model:\n  path: {mp}\n  config: {cp}\n  mode: transformer\ndata:\n  train: {dp}\n  batch_size: 1\noptimizer:\n  name: adamw\n  lr: 0.0001\ntraining:\n  epochs: 1\n  output_dir: {op}\nlora:\n  rank: 8\n  alpha: {alpha_val}\n  dropout: {dropout_val}\n  target_modules: [q_proj]\n",
+            mp = dir.path().display(),
+            cp = cfg_path.display(),
+            dp = data_path.display(),
+            op = out_dir.display(),
+        );
+        std::fs::write(&yaml_path, yaml).expect("write yaml");
+        let err = train_from_yaml(&yaml_path)
+            .expect_err("train_from_yaml must reject non-finite LoRA hyperparameter");
+        let msg = err.to_string();
+        assert!(
+            msg.contains(field) && msg.contains(expected_word),
+            "expected '{field}' and '{expected_word}' in error: {msg}"
+        );
+    }
+}
+
+#[test]
+fn qwen4_classify_rejected_target_labels_bare_gate_and_layer_experts() {
+    for router in ["gate.weight", "mlp.gate.bias"] {
+        let err = resolve_qwen4_targets(&["q_proj", router]).expect_err("must refuse router");
+        assert_eq!(
+            err.rejected(),
+            &[(router.to_string(), Qwen4TargetRefusalKind::RouterFrozen)],
+            "{router} must classify as RouterFrozen"
+        );
+    }
+    for exp in ["blk.0.experts", "layers.0.experts"] {
+        let err = resolve_qwen4_targets(&["q_proj", exp]).expect_err("must refuse experts");
+        assert_eq!(
+            err.rejected(),
+            &[(exp.to_string(), Qwen4TargetRefusalKind::RoutedExpertFrozen)],
+            "{exp} must classify as RoutedExpertFrozen"
         );
     }
 }
