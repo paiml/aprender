@@ -236,7 +236,7 @@ pub struct OwnedQuantizedModelCuda {
     /// §3: the phase split of the LAST request this model served on the
     /// serialized (write-lock) path. Valid only while that write lock is held,
     /// which is exactly when the handler reads it.
-    last_phase_timings: crate::api::PhaseTimings,
+    last_phase_timings: crate::phase_timings::PhaseTimings,
 }
 
 /// #3992: is this a Mixture-of-Experts model? `is_moe` from the constraints table,
@@ -798,7 +798,7 @@ impl OwnedQuantizedModelCuda {
             prefix_cache: crate::gguf::batch_scheduler::PrefixCache::new(16),
             max_batch_sizing: None,
             free_after_preload: None,
-            last_phase_timings: crate::api::PhaseTimings::default(),
+            last_phase_timings: crate::phase_timings::PhaseTimings::default(),
         };
 
         // GH-199 ROOT CAUSE B + PARITY-GATE: preload weights and verify GPU correctness.
@@ -891,7 +891,7 @@ impl OwnedQuantizedModelCuda {
     /// exclusive lock the request ran under, so what it takes belongs to that
     /// request — and a later request that skipped prefill (prefix-cache hit)
     /// finds the slot empty instead of inheriting its predecessor's numbers.
-    pub fn take_phase_timings(&mut self) -> crate::api::PhaseTimings {
+    pub fn take_phase_timings(&mut self) -> crate::phase_timings::PhaseTimings {
         std::mem::take(&mut self.last_phase_timings)
     }
 
