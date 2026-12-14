@@ -19,6 +19,10 @@ println!("{}", project.base_digest());
 
 A breach is returned as a `Refusal` whose `rule` field names the rule that was broken.
 
+## Stability
+
+The API is 0.x and may change in any release. Dependents should pin the exact version, for example `aprender-simbake = "=X.Y.Z"`. The draft project profile version (`profile_version` = `1-draft`) may break readers: a reader refuses a profile version it does not know, so files written with the draft may stop reading when the profile changes.
+
 ## Not here yet
 
 A command-line digest, the simulation extension, materialize and dematerialize, and a wasm-safe reader.

@@ -195,8 +195,17 @@ pub use receipt::*;
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    /// A packaged .crate has no workspace root above it; the in-tree checks skip there.
+    fn in_workspace() -> bool {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../Cargo.toml")
+            .is_file()
+    }
     #[test]
     fn recipe_contract_matches_workspace() {
+        if !in_workspace() {
+            return;
+        }
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../contracts/apr-recipe-v1.yaml");
         let c = provable_contracts::schema::parse_contract(&path).unwrap_or_else(|e| panic!("{e}"));
@@ -212,6 +221,9 @@ mod tests {
     }
     #[test]
     fn f_proto_001_runtime_deps_only() {
+        if !in_workspace() {
+            return;
+        }
         let mut in_deps = false;
         let mut deps = BTreeSet::new();
         for l in include_str!("../Cargo.toml").lines().map(str::trim) {
