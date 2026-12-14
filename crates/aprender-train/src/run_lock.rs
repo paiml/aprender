@@ -71,10 +71,9 @@ pub enum RunLockError {
 }
 
 /// Exclusive advisory flock on `<run_dir>/run.lock` released automatically on drop or process death.
+#[rustfmt::skip]
 #[derive(Debug)]
-pub struct RunLockGuard {
-    _file: File,
-}
+pub struct RunLockGuard { _file: File }
 
 impl RunLockGuard {
     /// Acquires an exclusive non-blocking lock on `<run_dir>/run.lock`.
@@ -166,7 +165,9 @@ fn write_abnormal_receipt(
         ended_unix_ms, final_step: snap.step, git: snap.git, inputs: snap.inputs,
         overrides: snap.overrides, artifacts: snap.artifacts,
     };
-    let tmp_path = run_dir.join(format!(".receipt.json.tmp.{}", std::process::id()));
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = run_dir.join(format!(".receipt.json.tmp.{}.{seq}", std::process::id()));
     let bytes = serde_json::to_vec_pretty(&receipt)?;
     let write_res = (|| -> std::io::Result<()> {
         let mut file =
@@ -176,10 +177,10 @@ fn write_abnormal_receipt(
         file.sync_all()?;
         fs::rename(&tmp_path, receipt_path)
     })();
-    if write_res.is_err() {
+    write_res.map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
-    }
-    write_res.map_err(RunLockError::Io)
+        RunLockError::Io(e)
+    })
 }
 
 #[cfg(test)]
