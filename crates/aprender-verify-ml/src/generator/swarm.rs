@@ -271,8 +271,15 @@ impl SwarmGenerator {
     /// Extract features used in a code snippet
     fn extract_features(&self, code: &str) -> HashSet<Feature> {
         let mut features = HashSet::new();
+        Self::detect_literals(code, &mut features);
+        Self::detect_operators(code, &mut features);
+        Self::detect_statements(code, &mut features);
+        Self::detect_structure(code, &mut features);
+        features
+    }
 
-        // Detect literals
+    /// Literal features: integers, floats, strings, booleans and None.
+    fn detect_literals(code: &str, features: &mut HashSet<Feature>) {
         if code.chars().any(|c| c.is_ascii_digit()) {
             features.insert(Feature::IntLiterals);
         }
@@ -294,8 +301,10 @@ impl SwarmGenerator {
         if code.contains("None") {
             features.insert(Feature::NoneLiteral);
         }
+    }
 
-        // Detect operators
+    /// Operator features: arithmetic, logical, unary and comparison operators.
+    fn detect_operators(code: &str, features: &mut HashSet<Feature>) {
         for op in ['+', '-', '*', '/', '%'] {
             if code.contains(op) {
                 features.insert(Feature::ArithmeticOps);
@@ -311,16 +320,16 @@ impl SwarmGenerator {
         if code.contains("not ") {
             features.insert(Feature::UnaryOps);
         }
-
-        // Detect comparisons
         for op in ["==", "!=", "<=", ">=", " < ", " > "] {
             if code.contains(op) {
                 features.insert(Feature::Comparisons);
                 break;
             }
         }
+    }
 
-        // Detect control flow
+    /// Statement features: control flow, function definitions and returns.
+    fn detect_statements(code: &str, features: &mut HashSet<Feature>) {
         if code.contains("if ") {
             features.insert(Feature::IfStatements);
         }
@@ -339,24 +348,22 @@ impl SwarmGenerator {
         if code.contains("break") || code.contains("continue") || code.contains("pass") {
             features.insert(Feature::ControlFlow);
         }
+    }
 
-        // Detect lists
+    /// Structural features: lists, function calls, assignments and variables.
+    fn detect_structure(code: &str, features: &mut HashSet<Feature>) {
         if code.contains('[') && code.contains(']') {
             features.insert(Feature::Lists);
         }
-
         // Detect function calls (simplified: look for `name(`)
         if code.contains("print(") || code.contains("len(") || code.contains("range(") {
             features.insert(Feature::FunctionCalls);
         }
-
         // Variables and assignments are almost always present
         if code.contains(" = ") {
             features.insert(Feature::Assignments);
             features.insert(Feature::Variables);
         }
-
-        features
     }
 
     /// Generate multiple batches worth of programs
@@ -586,5 +593,134 @@ mod tests {
         let gen = SwarmGenerator::new(2, 5);
         let features = gen.extract_features("x = None");
         assert!(features.contains(&Feature::NoneLiteral));
+    }
+
+    /// Pins the exact feature set for every detector branch, so a refactor
+    /// of `extract_features` cannot add or drop a feature unnoticed.
+    #[test]
+    fn test_extract_features_pins_each_detector() {
+        let gen = SwarmGenerator::new(2, 5);
+        let cases: &[(&str, &[Feature])] = &[
+            ("", &[]),
+            ("x=1.5", &[Feature::IntLiterals]),
+            (
+                "x = 1.5",
+                &[
+                    Feature::IntLiterals,
+                    Feature::FloatLiterals,
+                    Feature::Assignments,
+                    Feature::Variables,
+                ],
+            ),
+            (
+                "x = 5 - 2.5",
+                &[
+                    Feature::IntLiterals,
+                    Feature::FloatLiterals,
+                    Feature::ArithmeticOps,
+                    Feature::Assignments,
+                    Feature::Variables,
+                ],
+            ),
+            (
+                "s = 'hi'",
+                &[
+                    Feature::StringLiterals,
+                    Feature::Assignments,
+                    Feature::Variables,
+                ],
+            ),
+            (
+                "x = True or None",
+                &[
+                    Feature::BoolLiterals,
+                    Feature::NoneLiteral,
+                    Feature::LogicalOps,
+                    Feature::Assignments,
+                    Feature::Variables,
+                ],
+            ),
+            (
+                "x = a and b",
+                &[
+                    Feature::LogicalOps,
+                    Feature::Assignments,
+                    Feature::Variables,
+                ],
+            ),
+            (
+                "y = not x",
+                &[Feature::UnaryOps, Feature::Assignments, Feature::Variables],
+            ),
+            (
+                "a ** 2 // 3",
+                &[Feature::IntLiterals, Feature::ArithmeticOps],
+            ),
+            ("a < b > c", &[Feature::Comparisons]),
+            (
+                "if a == b:\n    x = 1",
+                &[
+                    Feature::IntLiterals,
+                    Feature::Comparisons,
+                    Feature::IfStatements,
+                    Feature::Assignments,
+                    Feature::Variables,
+                ],
+            ),
+            (
+                "if x:\n    pass",
+                &[Feature::IfStatements, Feature::ControlFlow],
+            ),
+            (
+                "while x <= 3:\n    break",
+                &[
+                    Feature::IntLiterals,
+                    Feature::Comparisons,
+                    Feature::WhileLoops,
+                    Feature::ControlFlow,
+                ],
+            ),
+            (
+                "for i in range(3):\n    continue",
+                &[
+                    Feature::IntLiterals,
+                    Feature::ForLoops,
+                    Feature::FunctionCalls,
+                    Feature::ControlFlow,
+                ],
+            ),
+            (
+                "def f(a):\n    return a > 0",
+                &[
+                    Feature::IntLiterals,
+                    Feature::Comparisons,
+                    Feature::Functions,
+                    Feature::Returns,
+                ],
+            ),
+            (
+                "print(x != 2.0)",
+                &[
+                    Feature::IntLiterals,
+                    Feature::Comparisons,
+                    Feature::FunctionCalls,
+                ],
+            ),
+            (
+                "x = len([1])",
+                &[
+                    Feature::IntLiterals,
+                    Feature::Lists,
+                    Feature::FunctionCalls,
+                    Feature::Assignments,
+                    Feature::Variables,
+                ],
+            ),
+        ];
+        for (code, expected) in cases {
+            let got = gen.extract_features(code);
+            let want: std::collections::HashSet<Feature> = expected.iter().copied().collect();
+            assert_eq!(got, want, "extract_features({code:?})");
+        }
     }
 }
