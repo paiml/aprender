@@ -95,6 +95,40 @@ falsification_tests:
     remove the call from serve::run — observed RED 2026-08-25
     (the_guard_is_actually_wired_into_run FAILED; the other three PASSED, which
     is the discrimination evidence)
+# v2.0 (PERF-021) closes the N4 limitation v1.0 recorded.
+- id: F-ACCEL-005
+  rule: an explicit instruction is never lowered by automation (I-17)
+  prediction: >-
+    `--gpu-layers all` on a model that does not fit, and `--gpu-layers N` with
+    N above what fits, both ERROR. Only `auto` is reduced, because `auto` is the
+    value that asked to be fitted.
+  test: 'cargo test -p apr-cli --lib commands::serve::'
+  if_fails: >-
+    automation overrides an explicit user instruction and the override is
+    unobservable — the v2.2 root cause of defect #1, restored
+  mutation: >-
+    replace the `fits >= total_layers` guard with `true` (RED 2026-08-25,
+    250 passed 1 failed); likewise `n <= fits` (RED, 250 passed 1 failed)
+- id: F-ACCEL-006
+  rule: the quantity reaches the same refusal as the boolean (I-18)
+  prediction: >-
+    `--gpu-layers all` on a build with no accelerator is refused with a message
+    quoting `--gpu-layers`; `--gpu-layers 0` is NOT an accelerator request and
+    passes.
+  test: 'cargo test -p apr-cli --lib commands::serve::'
+  if_fails: >-
+    retiring the boolean reopens the hole the boolean's guard closed
+  mutation: >-
+    set `wants_layers = false` (RED 2026-08-25, 250 passed 1 failed)
+- id: F-ACCEL-007
+  rule: a mistyped request is rejected, not defaulted
+  prediction: >-
+    `--gpu-layers gpu`, `--gpu-layers -1` and an empty value are errors naming
+    the legal values.
+  test: 'cargo test -p apr-cli --lib commands::serve::'
+  if_fails: >-
+    a typo silently becomes CPU, which is silent degradation in miniature
+  mutation: make the fallback arm return Ok(Self::None) instead of Err
 - id: F-ACCEL-008
   rule: conflicting flags quote the one the user typed, and --gpu wins the quote
   prediction: >-
@@ -197,40 +231,6 @@ mutation_registry:
     reverted, 5/5 green on default and 4/4 on cuda. A CPU run without --gpu
     succeeds under every mutated build too, so the guard is not simply
     rejecting everything.
-# v2.0 (PERF-021) closes the N4 limitation v1.0 recorded.
-- id: F-ACCEL-005
-  rule: an explicit instruction is never lowered by automation (I-17)
-  prediction: >-
-    `--gpu-layers all` on a model that does not fit, and `--gpu-layers N` with
-    N above what fits, both ERROR. Only `auto` is reduced, because `auto` is the
-    value that asked to be fitted.
-  test: 'cargo test -p apr-cli --lib commands::serve::'
-  if_fails: >-
-    automation overrides an explicit user instruction and the override is
-    unobservable — the v2.2 root cause of defect #1, restored
-  mutation: >-
-    replace the `fits >= total_layers` guard with `true` (RED 2026-08-25,
-    250 passed 1 failed); likewise `n <= fits` (RED, 250 passed 1 failed)
-- id: F-ACCEL-006
-  rule: the quantity reaches the same refusal as the boolean (I-18)
-  prediction: >-
-    `--gpu-layers all` on a build with no accelerator is refused with a message
-    quoting `--gpu-layers`; `--gpu-layers 0` is NOT an accelerator request and
-    passes.
-  test: 'cargo test -p apr-cli --lib commands::serve::'
-  if_fails: >-
-    retiring the boolean reopens the hole the boolean's guard closed
-  mutation: >-
-    set `wants_layers = false` (RED 2026-08-25, 250 passed 1 failed)
-- id: F-ACCEL-007
-  rule: a mistyped request is rejected, not defaulted
-  prediction: >-
-    `--gpu-layers gpu`, `--gpu-layers -1` and an empty value are errors naming
-    the legal values.
-  test: 'cargo test -p apr-cli --lib commands::serve::'
-  if_fails: >-
-    a typo silently becomes CPU, which is silent degradation in miniature
-  mutation: make the fallback arm return Ok(Self::None) instead of Err
 
 known_limitations:
 - >-
