@@ -72,7 +72,7 @@ fn start_apr_server_gpu(
     let (model_source, offload) = apr_gpu_provenance(
         model_path, config, Some(cfg.architecture.as_str()), Some(cfg.context_length), Some(quantized.layers().len()),
     )?;
-    if quantized.has_gpu_unsupported_quant() {
+    if quantized.first_gpu_unsupported_quant().is_some() {
         return Err(CliError::InferenceFailed("APR model uses a quantization type without a verified GPU kernel (PMAT-785)".into()));
     }
     let (vocab, merges, eos_id) = AppState::load_apr_serve_tokenizer(model_path, Some(&mapped.metadata), true)
