@@ -13,7 +13,6 @@ use entrenar::finetune::{
 };
 use entrenar::transformer::{ModelArchitecture, TransformerConfig};
 use realizar::apr_transformer::AprTransformer;
-use serde_json::json;
 use std::{fs, path::Path, process::Command};
 use tempfile::tempdir;
 
@@ -56,11 +55,18 @@ fn write_qwen2_base_apr(path: &Path) {
         "ab".to_string(),
     ]);
     assert_eq!(vocab.len(), VOCAB);
+    md.custom.insert(
+        "tokenizer.vocabulary".into(),
+        serde_json::to_value(&vocab).expect("vocab value"),
+    );
+    md.custom.insert(
+        "tokenizer.merges".into(),
+        serde_json::Value::from(vec!["a b"]),
+    );
     md.custom
-        .insert("tokenizer.vocabulary".into(), json!(vocab));
-    md.custom.insert("tokenizer.merges".into(), json!(["a b"]));
-    md.custom.insert("tokenizer.bos_token_id".into(), json!(0));
-    md.custom.insert("tokenizer.eos_token_id".into(), json!(1));
+        .insert("tokenizer.bos_token_id".into(), serde_json::Value::from(0));
+    md.custom
+        .insert("tokenizer.eos_token_id".into(), serde_json::Value::from(1));
 
     let mut w = AprV2Writer::new(md);
     w.add_f32_tensor(
