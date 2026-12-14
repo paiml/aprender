@@ -66,6 +66,10 @@ fn attention_impl(
     d_v: usize,
     causal: bool,
 ) -> Tensor {
+    if seq_len == 0 {
+        let grad = q.requires_grad() || k.requires_grad() || v.requires_grad();
+        return Tensor::from_vec(Vec::new(), grad);
+    }
     let scale = (d_k as f32).sqrt();
 
     // Step 1: Compute Q @ K^T (seq_len x seq_len) using GPU GEMM

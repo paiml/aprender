@@ -191,7 +191,6 @@ fn train_step_and_evaluate_score_response_only_not_full_sequence() {
         full_ids.len() - 2,
         vocab_size,
     );
-    drop(logits_data);
 
     let eval_res =
         pipeline.evaluate(std::slice::from_ref(&prompt), std::slice::from_ref(&response));
@@ -240,7 +239,6 @@ fn train_step_changing_response_target_strictly_changes_loss_with_frozen_lr() {
     let last_pos = probe_ids.len() - 2;
     let (best_tok, worst_tok) =
         row_argmax_argmin(&logits_slice[last_pos * vocab_size..(last_pos + 1) * vocab_size]);
-    drop(logits_data);
 
     let response_best = vec![100, 101, best_tok];
     let response_worst = vec![100, 101, worst_tok];
