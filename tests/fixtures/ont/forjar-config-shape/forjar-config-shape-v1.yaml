@@ -1,0 +1,48 @@
+# #8797 (#8381): SHACL-style shape over a forjar config graph.
+#
+# Judged by: pv shape-validate <facts.nt> --shapes tests/fixtures/ont/forjar-config-shape/forjar-config-shape-v1.yaml
+# Exit 0 conforms, 1 at least one violation, 2 unreadable input, 3 a shape with no focus node.
+#
+# Vocabulary: `forjar:Term` expands to https://ont.paiml.dev/v1alpha1/forjar/Term. Facts must use
+# full absolute IRIs and no blank nodes (crates/aprender-contracts/src/ontology/ntriples.rs).
+# Fixtures: tests/fixtures/ont/forjar-config-shape/ (valid.nt conforms; reject-*.nt each violate one constraint).
+shapes:
+  - id: forjar-config-shape-v1/Config
+    targetClass: forjar:Config
+    properties:
+      - path: forjar:name
+        minCount: 1
+        maxCount: 1
+        datatype: xsd:string
+        minLength: 1
+      - path: forjar:hasResource
+        minCount: 1
+        nodeKind: IRI
+        class: forjar:Resource
+
+  - id: forjar-config-shape-v1/Resource
+    targetClass: forjar:Resource
+    properties:
+      - path: forjar:name
+        minCount: 1
+        maxCount: 1
+        minLength: 1
+      - path: forjar:resourceType
+        minCount: 1
+        maxCount: 1
+        in: [package, file, service]
+      - path: forjar:machine
+        minCount: 1
+        maxCount: 1
+        nodeKind: IRI
+        class: forjar:Machine
+      - path: forjar:fileMode
+        pattern: "^0[0-7]{3}$"
+
+  - id: forjar-config-shape-v1/Machine
+    targetClass: forjar:Machine
+    properties:
+      - path: forjar:address
+        minCount: 1
+        maxCount: 1
+        datatype: xsd:string
