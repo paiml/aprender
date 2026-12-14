@@ -4,8 +4,8 @@ use serde::Serialize;
 
 use crate::{
     check_grading_contract_against_behaviour, format_verdict, judge_contract,
-    judge_contract_with_options, parse_grading_contract, ClauseStatus, GradeError, GradeOptions,
-    GradingContract, VerdictFormat,
+    judge_contract_with_options, parse_behaviour_contract, parse_evidence_ntriples,
+    parse_grading_contract, ClauseStatus, GradeError, GradeOptions, GradingContract, VerdictFormat,
 };
 
 #[rustfmt::skip]
@@ -39,17 +39,28 @@ fn inv(id: &str, passed: bool, detail: impl Into<String>) -> InvariantResult {
 }
 
 #[rustfmt::skip]
+fn read_reg(p: &Path) -> Result<String, GradeError> {
+    let m = fs::symlink_metadata(p).map_err(mal)?;
+    if m.file_type().is_symlink() || !m.is_file() { return Err(mal(format!("symlink/non-file: {}", p.display()))); }
+    fs::read_to_string(p).map_err(mal)
+}
+
+#[rustfmt::skip]
 fn load_lab(dir: &Path) -> Result<Lab, GradeError> {
+    let is_dir = |p: &Path| fs::symlink_metadata(p).map_err(mal).and_then(|m| if !m.file_type().is_symlink() && m.is_dir() { Ok(()) } else { Err(mal("invalid dir")) });
+    is_dir(dir)?;
+    let pdir = dir.join("planted");
+    is_dir(&pdir)?;
     let mut planted = Vec::new();
-    for entry in fs::read_dir(dir.join("planted")).map_err(mal)? {
+    for entry in fs::read_dir(&pdir).map_err(mal)? {
         let p = entry.map_err(mal)?.path();
         if p.extension().and_then(|s| s.to_str()) == Some("nt") {
-            let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_owned();
-            planted.push((n, fs::read_to_string(&p).map_err(mal)?));
+            let n = p.file_name().and_then(|s| s.to_str()).ok_or_else(|| mal("non-utf8 filename"))?.to_owned();
+            planted.push((n, read_reg(&p)?));
         }
     }
     planted.sort_by(|a, b| a.0.cmp(&b.0));
-    let r = |f: &str| fs::read_to_string(dir.join(f)).map_err(mal);
+    let r = |f: &str| read_reg(&dir.join(f));
     let gr = r("grading.yaml")?;
     let c = parse_grading_contract(&gr)?;
     Ok(Lab {
@@ -77,18 +88,21 @@ fn eval_g5(l: &Lab) -> InvariantResult {
     if let Err(e) = check_grading_contract_against_behaviour(&l.gr, &l.beh) {
         return inv("G5", false, e.to_string());
     }
+    let Ok(bc) = parse_behaviour_contract(&l.beh) else { return inv("G5", false, "bad behaviour"); };
     let cs = &l.c.clauses;
     let ids: BTreeSet<&str> = cs.iter().map(|x| x.id.trim()).collect();
     let bcs: BTreeSet<&str> = cs.iter().map(|x| x.behaviour_clause_id.trim()).collect();
     if ids.contains("") || bcs.contains("") || ids.len() != cs.len() || bcs.len() != cs.len() {
         return inv("G5", false, "dup/empty id");
     }
+    let unref: Vec<&str> = bc.clauses.iter().map(|c| c.id.trim()).filter(|id| !bcs.contains(id)).collect();
+    if !unref.is_empty() { return inv("G5", false, format!("unreferenced: {}", unref.join(","))); }
     let failed: BTreeSet<String> = std::iter::once(&l.st)
         .chain(l.planted.iter().map(|x| &x.1))
         .filter_map(|nt| judge_contract(&l.gr, nt).ok())
         .flat_map(|v| v.clauses)
         .filter(|c| c.status != ClauseStatus::Pass)
-        .map(|c| c.behaviour_clause_id)
+        .map(|c| c.behaviour_clause_id.trim().to_owned())
         .collect();
     let dead: Vec<&str> = bcs.into_iter().filter(|id| !failed.contains(*id)).collect();
     let msg = if dead.is_empty() { "no orphan/dead".into() } else { format!("dead: {}", dead.join(",")) };
@@ -102,7 +116,7 @@ fn check_pub(gr: &str, ev: &str, sec: &[&str]) -> Option<String> {
         Ok(v) => v, Err(e) => return Some(format!("--public-only: {e}")),
     };
     for fmt in [Text, Json, Coursera, Edx] {
-        let mut out = format_verdict(&pv, fmt).ok()?;
+        let mut out = match format_verdict(&pv, fmt) { Ok(s) => s, Err(e) => return Some(format!("{fmt:?}: {e}")) };
         if !out.contains("PRACTICE") { return Some(format!("{fmt:?} no PRACTICE")); }
         for sha in [&pv.contract_sha, &pv.submission_sha, &pv.evidence_sha] { out = out.replace(sha, ""); }
         if let Some(s) = sec.iter().find(|s| !s.is_empty() && out.contains(**s)) {
@@ -114,20 +128,22 @@ fn check_pub(gr: &str, ev: &str, sec: &[&str]) -> Option<String> {
 
 #[rustfmt::skip]
 fn eval_g6(l: &Lab) -> InvariantResult {
-    let mut sec = Vec::new();
+    let mut tok = Vec::new();
     for x in l.c.clauses.iter().filter(|x| x.visibility == "private") {
-        sec.extend([&*x.id, &*x.behaviour_clause_id, &*x.message]);
-        sec.extend(x.hint.as_deref());
+        tok.extend([&*x.id, &*x.behaviour_clause_id, &*x.message]);
+        tok.extend(x.hint.as_deref());
     }
-    let mut tok = sec.clone();
     for (n, _) in &l.planted { tok.extend([n.as_str()].into_iter().chain(n.strip_suffix(".nt"))); }
+    if let Some(t) = tok.iter().find(|t| !t.is_empty() && l.c.lab_id.contains(**t)) {
+        return inv("G6", false, format!("lab_id leaked `{t}`"));
+    }
     for x in l.c.clauses.iter().filter(|x| x.visibility == "public") {
-        let hay = format!("{} {}", x.message, x.hint.as_deref().unwrap_or(""));
-        if let Some(t) = tok.iter().find(|t| !t.is_empty() && hay.contains(**t)) {
+        let flds = [&*x.id, &*x.behaviour_clause_id, &*x.message, x.hint.as_deref().unwrap_or("")];
+        if let Some(t) = tok.iter().find(|t| !t.is_empty() && flds.iter().any(|f| f.contains(**t))) {
             return inv("G6", false, format!("`{}` leaked `{t}`", x.id));
         }
     }
-    match [&l.st, &l.sol].into_iter().find_map(|e| check_pub(&l.gr, e, &sec)) {
+    match [&l.st, &l.sol].into_iter().find_map(|e| check_pub(&l.gr, e, &tok)) {
         Some(err) => inv("G6", false, err), None => inv("G6", true, "PRACTICE zero leaks"),
     }
 }
@@ -150,8 +166,10 @@ where
     let l = load_lab(lab_dir)?;
     let g1 = matches!(judge_contract(&l.gr, &l.st), Ok(v) if !v.passed)
         && matches!(judge_contract(&l.gr, &l.sol), Ok(v) if v.passed && v.total_points > 0 && v.earned_points == v.total_points);
+    let hos_pass = parse_evidence_ntriples(&l.hos)
+        .is_ok_and(|g| g.iter().any(|t| t.object.as_literal().is_some_and(|(v, _)| v == "PASS")));
     let g3 = matches!(judge_contract(&l.gr, &l.emp), Err(GradeError::EmptyEvidence))
-        && l.hos.contains("PASS") && matches!(judge_contract(&l.gr, &l.hos), Ok(v) if !v.passed);
+        && hos_pass && matches!(judge_contract(&l.gr, &l.hos), Ok(v) if !v.passed);
     let g4 = eval(&l.gr, &l.sol)? == eval(&l.gr, &l.sol)?;
     let invariants = vec![
         inv("G1", g1, if g1 { "ok" } else { "G1 fail" }), eval_g2(&l),

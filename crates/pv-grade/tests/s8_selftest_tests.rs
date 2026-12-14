@@ -36,9 +36,7 @@ impl TempLab {
         fs::write(self.dir.join(rel), text).expect("write lab file");
     }
 
-    fn rehash_grading(&self, new_gr: &str) {
-        self.write("grading.yaml", new_gr);
-        let new_sha = contract_sha256(new_gr);
+    fn replace_all_nt(&self, from: &str, to: &str) {
         for rel in [
             "evidence_starter.nt",
             "evidence_solution.nt",
@@ -49,9 +47,15 @@ impl TempLab {
             "planted/wrong_04.nt",
             "planted/wrong_05.nt",
         ] {
-            let updated = self.read(rel).replace(ORIG_SHA, &new_sha);
+            let updated = self.read(rel).replace(from, to);
             self.write(rel, &updated);
         }
+    }
+
+    fn rehash_grading(&self, new_gr: &str) {
+        self.write("grading.yaml", new_gr);
+        let new_sha = contract_sha256(new_gr);
+        self.replace_all_nt(ORIG_SHA, &new_sha);
     }
 }
 
@@ -269,4 +273,129 @@ fn planted_defect_g6_leaked_private_hint_planted_name_and_no_public() {
         .replace("visibility: public", "visibility: private");
     lab_no_pub.rehash_grading(&no_pub);
     assert_fails_only(lab_no_pub.path(), "G6");
+}
+
+#[test]
+fn adversarial_g6_rejects_public_id_behaviour_clause_id_and_lab_id_leaks() {
+    let lab_id_leak = TempLab::copy_canonical();
+    let gr_id = lab_id_leak
+        .read("grading.yaml")
+        .replace("id: g1,", "id: wrong_01,");
+    lab_id_leak.rehash_grading(&gr_id);
+    assert_fails_only(lab_id_leak.path(), "G6");
+
+    let lab_bci = TempLab::copy_canonical();
+    lab_bci.write(
+        "behaviour.yaml",
+        &lab_bci.read("behaviour.yaml").replace("c1", "wrong_01"),
+    );
+    lab_bci.replace_all_nt("\"c1\"", "\"wrong_01\"");
+    let gr_bci = lab_bci
+        .read("grading.yaml")
+        .replace("behaviour_clause_id: c1", "behaviour_clause_id: wrong_01");
+    lab_bci.rehash_grading(&gr_bci);
+    assert_fails_only(lab_bci.path(), "G6");
+
+    let lab_name = TempLab::copy_canonical();
+    lab_name.write(
+        "behaviour.yaml",
+        &lab_name
+            .read("behaviour.yaml")
+            .replace("selftest-lab", "wrong_01"),
+    );
+    lab_name.replace_all_nt("\"selftest-lab\"", "\"wrong_01\"");
+    let gr_name = lab_name
+        .read("grading.yaml")
+        .replace("lab_id: selftest-lab", "lab_id: wrong_01");
+    lab_name.rehash_grading(&gr_name);
+    assert_fails_only(lab_name.path(), "G6");
+}
+
+#[test]
+fn adversarial_g5_unreferenced_behaviour_clause_fails_and_trimmed_ids_pass() {
+    let lab_unref = TempLab::copy_canonical();
+    lab_unref.write(
+        "behaviour.yaml",
+        "lab_id: selftest-lab\nclauses: [{id: c1}, {id: c2}, {id: c3}]\n",
+    );
+    assert_fails_only(lab_unref.path(), "G5");
+
+    let lab_trim = TempLab::copy_canonical();
+    lab_trim.write(
+        "behaviour.yaml",
+        "lab_id: selftest-lab\nclauses: [{id: \" c1 \"}, {id: c2}]\n",
+    );
+    lab_trim.replace_all_nt("\"c1\"", "\" c1 \"");
+    let gr_trim = lab_trim
+        .read("grading.yaml")
+        .replace("behaviour_clause_id: c1", "behaviour_clause_id: \" c1 \"");
+    lab_trim.rehash_grading(&gr_trim);
+    let r = run_selftest(lab_trim.path()).expect("trimmed clause ids should pass");
+    assert!(r.passed, "expected pass with trimmed ids: {r:?}");
+}
+
+#[test]
+fn adversarial_g3_rejects_comment_only_pass_in_hostile_evidence() {
+    let lab_comment = TempLab::copy_canonical();
+    let hos = lab_comment
+        .read("evidence_hostile.nt")
+        .replace(
+            "<https://ont.paiml.dev/v1alpha1/grade/ev/hostile> <https://ont.paiml.dev/v1alpha1/grade/claim> \"PASS\" .",
+            "# PASS",
+        );
+    lab_comment.write("evidence_hostile.nt", &hos);
+    assert_fails_only(lab_comment.path(), "G3");
+}
+
+#[cfg(unix)]
+#[test]
+fn adversarial_load_lab_rejects_symlinks_and_non_utf8_planted_filenames() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::symlink;
+
+    let lab_file = TempLab::copy_canonical();
+    let target = lab_file.path().join("planted/wrong_05.nt");
+    fs::remove_file(&target).expect("rm wrong_05");
+    symlink("../evidence_starter.nt", &target).expect("symlink planted file");
+    assert!(matches!(
+        run_selftest(lab_file.path()),
+        Err(GradeError::Malformed(_))
+    ));
+
+    let lab_req = TempLab::copy_canonical();
+    let gr = lab_req.path().join("grading.yaml");
+    fs::remove_file(&gr).expect("rm grading.yaml");
+    symlink("behaviour.yaml", &gr).expect("symlink grading.yaml");
+    assert!(matches!(
+        run_selftest(lab_req.path()),
+        Err(GradeError::Malformed(_))
+    ));
+
+    let lab_pdir = TempLab::copy_canonical();
+    let pdir = lab_pdir.path().join("planted");
+    let real_pdir = lab_pdir.path().join("planted_real");
+    fs::rename(&pdir, &real_pdir).expect("rename planted");
+    symlink(&real_pdir, &pdir).expect("symlink planted dir");
+    assert!(matches!(
+        run_selftest(lab_pdir.path()),
+        Err(GradeError::Malformed(_))
+    ));
+
+    let lab_root = TempLab::copy_canonical();
+    let root_link = std::env::temp_dir().join(format!("pv_grade_s8_link_{}", std::process::id()));
+    let _ = fs::remove_file(&root_link);
+    symlink(lab_root.path(), &root_link).expect("symlink lab_dir");
+    let res = run_selftest(&root_link);
+    let _ = fs::remove_file(&root_link);
+    assert!(matches!(res, Err(GradeError::Malformed(_))));
+
+    let lab_utf8 = TempLab::copy_canonical();
+    let bad_name = OsString::from_vec(b"bad\xff.nt".to_vec());
+    let bad_path = lab_utf8.path().join("planted").join(bad_name);
+    fs::write(&bad_path, lab_utf8.read("planted/wrong_01.nt")).expect("write non-utf8 nt");
+    assert!(matches!(
+        run_selftest(lab_utf8.path()),
+        Err(GradeError::Malformed(_))
+    ));
 }
