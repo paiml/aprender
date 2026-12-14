@@ -77,8 +77,9 @@ pub struct GenerateRequest {
     #[serde(default = "default_top_k")]
     pub top_k: usize,
     /// Top-p value (if strategy is "`top_p`"). Refused at deserialization unless
-    /// finite and within `[0, 1]`: the sampler ignores an out-of-range value
-    /// silently, so a hostile one would otherwise be served as "nucleus off".
+    /// finite and within `[0, 1]`, whatever the strategy. Parse acceptance is not
+    /// a generation guarantee: on the dense `strategy=top_p` path `0` still
+    /// errors at generation (see [`top_p_is_servable`]).
     #[serde(default = "default_top_p", deserialize_with = "deserialize_top_p_f32")]
     pub top_p: f32,
     /// Random seed for reproducibility
@@ -338,8 +339,11 @@ where
     Ok(deserialize_temperature_f32(deserializer)?.map(f64::from))
 }
 
-/// Is this top-p one the nucleus filter can honour? The domain is `[0, 1]`
-/// finite; `0` and `1` are both accepted (the sampler treats them as "off").
+/// Is this top-p accepted at parse? The domain is `[0, 1]` finite. This is a
+/// parse-time check only. `1` is nucleus off on every path. `0` parses here, but
+/// the dense `strategy=top_p` path refuses it at generation (`sample_top_p`,
+/// generate/mod.rs:363-366: "p must be in (0, 1]"), while `sampling::draw`
+/// treats it as off.
 #[must_use]
 pub(crate) fn top_p_is_servable(top_p: f32) -> bool {
     top_p.is_finite() && (0.0..=1.0).contains(&top_p)
