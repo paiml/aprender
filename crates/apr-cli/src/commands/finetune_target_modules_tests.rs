@@ -81,6 +81,22 @@ fn run_refuses_bad_targets_and_plans_all_linear_before_model_load() {
 }
 
 #[test]
+fn wgpu_route_refuses_every_target_set_but_q_and_v_before_any_work() {
+    assert_eq!(wgpu_target_refusal(&LoraModule::default_targets()), None);
+    let msg = wgpu_target_refusal(&LoraModule::ALL).expect("all-linear must be refused on WGPU");
+    assert!(
+        msg.contains("q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")
+            && msg.contains("q_proj,v_proj")
+            && msg.contains("--gpu-backend cpu"),
+        "{msg}"
+    );
+    assert!(wgpu_target_refusal(&[LoraModule::QProj]).is_some());
+    assert!(wgpu_target_refusal(&[])
+        .expect("empty refused")
+        .contains("(none)"));
+}
+
+#[test]
 fn valid_target_modules_populates_instruct_config_and_plans() {
     let targets = cli_target_modules_or(Some("all-linear")).expect("all-linear");
     let opt = resolve_run_config(1_000_000_000, 16.0, FinetuneMethod::LoRA, Some(8)).expect("plan");
