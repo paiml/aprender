@@ -128,9 +128,13 @@ pub fn pre_warm_lora_adamw_kernels(
     let target = cache.sm_target().to_string();
 
     let mut sizes: Vec<u32> = vec![
-        (hidden_size * lora_rank) as u32,    // A_q, A_v
+        (hidden_size * lora_rank) as u32,    // A_q, A_k, A_v, A_gate, A_up
         (lora_rank * q_dim) as u32,          // B_q
-        (lora_rank * kv_hidden_size) as u32, // B_v
+        (q_dim * lora_rank) as u32,          // A_o
+        (lora_rank * kv_hidden_size) as u32, // B_k, B_v
+        (lora_rank * hidden_size) as u32,    // B_o, B_down
+        (lora_rank * intermediate_size) as u32, // B_gate, B_up
+        (intermediate_size * lora_rank) as u32, // A_down
         hidden_size as u32,                  // norm weights
     ];
 
