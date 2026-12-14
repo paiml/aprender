@@ -93,8 +93,10 @@ fn nonblank(s: Option<&str>) -> Option<&str> {
 /// Watch what a commit or checkout moves, and nothing else. `refs/heads` is shared by every
 /// worktree of the repository, so watching it stamps this build on another branch's commit.
 /// Registered, only when present: this worktree's HEAD, the loose ref HEAD names, the shared
-/// `packed-refs` and this worktree's HEAD reflog. When neither the loose ref nor the reflog
-/// exists (a packed-only branch), `refs/heads` stays watched: a commit creates a loose ref there.
+/// `packed-refs` and this worktree's HEAD reflog. A detached HEAD names no branch, so
+/// `refs/heads` is never watched for it. When HEAD names a branch whose loose ref is absent
+/// and there is no reflog (a packed-only branch), `refs/heads` stays watched: a commit creates
+/// a loose ref there.
 fn register_git_rerun_triggers() {
     let (Some(git_dir), Some(common_dir)) = (
         run_git(&["rev-parse", "--git-dir"]),
@@ -118,7 +120,7 @@ fn register_git_rerun_triggers() {
         reflog.clone(),
     ];
     watched.extend(loose.clone());
-    if !reflog.exists() && !loose.as_ref().is_some_and(|p| p.exists()) {
+    if loose.as_ref().is_some_and(|p| !p.exists()) && !reflog.exists() {
         watched.push(common_dir.join("refs/heads"));
     }
     for path in watched.iter().filter(|p| p.exists()) {

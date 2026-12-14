@@ -375,14 +375,20 @@ fn rerun_linked_worktree_does_not_watch_other_branches() {
     );
 }
 
+/// A repository with its HEAD detached at its one commit: no branch names that commit.
+fn detached(root: &Path, name: &str) -> PathBuf {
+    let dir = repo(root, name);
+    git(&dir, &["checkout", "-q", "--detach"]);
+    dir
+}
+
 /// Row: a detached HEAD is watched through its own HEAD file and reflog, never the directory.
 #[test]
 fn rerun_detached_head_watches_head_not_refs() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path();
     let bin = compile(&shipped(), root, "rerun_detached");
-    let main = repo(root, "main");
-    git(&main, &["checkout", "-q", "--detach"]);
+    let main = detached(root, "main");
     let lines = watched(&bin, &main, Some(root));
     assert!(
         lines.iter().any(|p| p.ends_with(".git/HEAD")),
@@ -391,6 +397,27 @@ fn rerun_detached_head_watches_head_not_refs() {
     assert!(
         !lines.iter().any(|p| p.ends_with("refs/heads")),
         "detached HEAD watches the shared refs directory: {lines:#?}"
+    );
+}
+
+/// Row: a detached HEAD with no reflog (`core.logAllRefUpdates=false`). A detached HEAD names no
+/// branch, so no commit can move any ref under `refs/heads`: the shared directory is not watched.
+#[test]
+fn rerun_detached_head_without_reflog_skips_refs() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let bin = compile(&shipped(), root, "rerun_detached_no_reflog");
+    let main = detached(root, "main");
+    git(&main, &["config", "core.logAllRefUpdates", "false"]);
+    std::fs::remove_dir_all(main.join(".git/logs")).expect("drop the reflog");
+    let lines = watched(&bin, &main, Some(root));
+    assert!(
+        lines.iter().any(|p| p.ends_with(".git/HEAD")),
+        "detached HEAD without a reflog does not watch HEAD: {lines:#?}"
+    );
+    assert!(
+        !lines.iter().any(|p| p.ends_with("refs/heads")),
+        "detached HEAD without a reflog watches the shared refs directory: {lines:#?}"
     );
 }
 
