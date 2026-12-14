@@ -46,10 +46,13 @@ plan_stdin() {
 }
 
 decide() {
-  local evt="$1" base="$2" head="$3" repo="$4" base_sha head_sha mb p1 p2 p_extra k v changed p count=0
+  local evt="$1" base="$2" head="$3" repo="$4" head_ref="${GITHUB_HEAD_REF:-}" base_sha head_sha mb p1 p2 p_extra k v changed p count=0
   if [ "$evt" != "pull_request" ]; then
     printf '%s: run (event=%s)\n' "$PROG" "${evt:-unset}" >&2; printf 'run\n'; return 0
   fi
+  case "$head_ref" in
+    laya-train/*) printf '%s: run (laya-train branch: %s)\n' "$PROG" "$head_ref" >&2; printf 'run\n'; return 0 ;;
+  esac
   if [ -z "$base" ] || [ -z "$head" ] || [ -z "$repo" ] || [ ! -d "$repo" ]; then
     printf '%s: run (unreadable diff: invalid repo or ref)\n' "$PROG" >&2; printf 'run\n'; return 0
   fi
@@ -131,7 +134,8 @@ self_test() {
   git -C "$d1" fetch -q --no-tags --depth=1 origin refs/pull/1/merge && git -C "$d1" checkout -q --detach FETCH_HEAD
   git -C "$d1" fetch -q --no-tags --depth=1 origin main && git -C "$d1" update-ref refs/remotes/origin/main FETCH_HEAD
 
-  chk "git_pr_product_only_skips" "skip" "$(decide pull_request origin/main HEAD "$d1" 2>/dev/null)"
+  chk "git_pr_product_only_skips" "skip" "$(env GITHUB_HEAD_REF=feat/prod bash "$HERE/guard_tree_filter.sh" --decide --event pull_request --base origin/main --head HEAD --repo "$d1" 2>/dev/null)"
+  chk "git_pr_laya_train_branch_runs" "run" "$(env GITHUB_EVENT_NAME=pull_request GITHUB_HEAD_REF=laya-train/feat bash "$HERE/guard_tree_filter.sh" --decide --base origin/main --head HEAD --repo "$d1" 2>/dev/null)"
   chk "git_merge_group_always_runs" "run" "$(decide merge_group origin/main HEAD "$d1" 2>/dev/null)"
   chk "git_push_always_runs" "run" "$(decide push origin/main HEAD "$d1" 2>/dev/null)"
   chk "git_schedule_always_runs" "run" "$(decide schedule origin/main HEAD "$d1" 2>/dev/null)"
