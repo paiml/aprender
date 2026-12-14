@@ -787,7 +787,7 @@ mod tests {
 
     fn lm_logits(seq: &[usize]) -> Vec<f32> {
         let next = (seq.last().copied().unwrap_or(0) * 7 + seq.len() * 3 + 1) % 5;
-        (0..5).map(|v| -(v.abs_diff(next) as f32)).collect()
+        (0..5_usize).map(|v| -(v.abs_diff(next) as f32)).collect()
     }
 
     fn run_spec(miss: Option<usize>) -> (Vec<usize>, Vec<usize>) {
