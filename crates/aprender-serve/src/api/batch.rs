@@ -6,6 +6,19 @@ pub(super) struct QuantizedSampling {
     pub(super) top_p: f32,
 }
 
+/// Refuse a `top_p` outside the servable domain with 400, whatever the strategy
+/// (aprender#8794). Called at the top of every handler that reads `top_p`:
+/// `generate_handler`, `stream_generate_handler` and `batch_generate_handler`.
+pub(super) fn check_top_p(top_p: f32) -> Result<(), ApiErr> {
+    if super::types::top_p_is_servable(top_p) {
+        return Ok(());
+    }
+    Err(api_err(
+        StatusCode::BAD_REQUEST,
+        format!("top_p must be a finite number in [0, 1], got {top_p}"),
+    ))
+}
+
 /// Resolve `strategy` / `top_k` / `top_p` / `temperature` onto the engine's knobs.
 ///
 /// aprender#2376(2) and (4): `strategy`, `top_p` and `seed` are documented public
@@ -422,6 +435,8 @@ pub async fn generate_handler(
         );
     }
 
+    check_top_p(request.top_p)?;
+
     #[cfg(feature = "cuda")]
     if let Some(resp) = try_cuda_generate(&state, &request, &cancel)? {
         state
@@ -768,6 +783,7 @@ pub async fn batch_generate_handler(
             "Prompts array cannot be empty",
         ));
     }
+    check_top_p(request.top_p)?;
 
     #[cfg(feature = "cuda")]
     if let Some(results) = try_cuda_batch_generate(&state, &request, &cancel)? {

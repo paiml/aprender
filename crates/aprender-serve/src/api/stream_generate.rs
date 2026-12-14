@@ -289,6 +289,7 @@ pub async fn stream_generate_handler(
     Extension(cancel): Extension<CancelToken>,
     Json(request): Json<GenerateRequest>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, (StatusCode, Json<ErrorResponse>)> {
+    check_top_p(request.top_p)?;
     // #3991: CUDA first, as `/generate` does — a `--gpu` GGUF server has no
     // `quantized_model`, and this handler used to fall through to a 503.
     #[cfg(feature = "cuda")]
