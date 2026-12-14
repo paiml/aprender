@@ -1,14 +1,12 @@
 //! Qwen4 (`qwen4_exp`) LoRA target preset, validation, and adapter size estimation.
 
 use super::LoRAConfig;
-use std::fmt;
 
 const ATTN_SHARED_SPEC: &str = "q_proj k_proj v_proj o_proj \
     linear_attn.in_proj_qkv linear_attn.in_proj_z linear_attn.in_proj_a \
     linear_attn.in_proj_b linear_attn.out_proj \
     shared_expert.gate_proj shared_expert.up_proj shared_expert.down_proj";
 
-/// Reason a requested Qwen4 LoRA target module name was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Qwen4TargetRefusalKind {
     RouterFrozen,
@@ -16,49 +14,26 @@ pub enum Qwen4TargetRefusalKind {
     FrozenModule,
     UnsupportedModule,
 }
-
-/// Typed error for Qwen4 LoRA target preset parsing, refusal, and adapter size estimation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Qwen4TargetError {
+    #[error("qwen4 target list cannot be empty")]
     EmptyTargets,
+    #[error("unsupported qwen4 target preset: {name}")]
     UnknownPreset { name: String },
+    #[error("refused qwen4 target(s) [{}]", rejected.iter().map(|(t, k)| format!("{t} ({k:?})")).collect::<Vec<_>>().join(", "))]
     RejectedTargets { rejected: Vec<(String, Qwen4TargetRefusalKind)> },
+    #[error("{reason}")]
     InvalidSizeSpec { reason: String },
 }
-
 impl Qwen4TargetError {
-    /// Rejected `(target, kind)` entries when this error is [`Self::RejectedTargets`].
-    #[must_use]
     pub fn rejected(&self) -> &[(String, Qwen4TargetRefusalKind)] {
-        match self {
-            Self::RejectedTargets { rejected } => rejected,
-            _ => &[],
+        if let Self::RejectedTargets { rejected } = self {
+            rejected
+        } else {
+            &[]
         }
     }
 }
-
-impl fmt::Display for Qwen4TargetError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyTargets => f.write_str("qwen4 target list cannot be empty"),
-            Self::UnknownPreset { name } => write!(f, "unsupported qwen4 target preset: {name}"),
-            Self::InvalidSizeSpec { reason } => f.write_str(reason),
-            Self::RejectedTargets { rejected } => {
-                let list: Vec<String> =
-                    rejected.iter().map(|(t, k)| format!("{t} ({k:?})")).collect();
-                write!(f, "refused qwen4 target(s) [{}]", list.join(", "))
-            }
-        }
-    }
-}
-
-impl std::error::Error for Qwen4TargetError {}
-impl From<Qwen4TargetError> for crate::Error {
-    fn from(err: Qwen4TargetError) -> Self {
-        Self::ConfigError(err.to_string())
-    }
-}
-
 /// Named LoRA target preset for Qwen4 checkpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Qwen4TargetPreset {
@@ -145,27 +120,15 @@ impl Qwen4ModelSpec {
         }
     }
 
-    /// Parse HuggingFace `config.json` text into a [`Qwen4ModelSpec`] (`# Errors` on missing/zero keys).
     pub fn from_hf_config_json(json: &str) -> Result<Self, Qwen4TargetError> {
-        let inv =
-            |e: serde_json::Error| Qwen4TargetError::InvalidSizeSpec { reason: e.to_string() };
+        let inv = |e| Qwen4TargetError::InvalidSizeSpec { reason: format!("{e}") };
         let val: serde_json::Value = serde_json::from_str(json).map_err(inv)?;
         let tc = val.get("text_config").unwrap_or(&val);
         let mut spec: Self = serde_json::from_value(tc.clone()).map_err(inv)?;
         spec.q_gate_mult = 1 + usize::from(tc["output_gate_type"].as_str() == Some("sigmoid"));
-        qwen4_adapter_size(&spec, 1, 2)?;
-        if [spec.num_experts, spec.moe_intermediate_size, spec.shared_expert_intermediate_size]
-            .contains(&0)
-        {
-            return Err(Qwen4TargetError::InvalidSizeSpec {
-                reason: "qwen4 expert dims must be non-zero".into(),
-            });
-        }
-        Ok(spec)
+        qwen4_adapter_size(&spec, 1, 2).map(|_| spec)
     }
 }
-
-/// Measured LoRA adapter parameter and byte budget for [`Qwen4TargetPreset`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Qwen4AdapterSize {
     pub trainable_params: usize,
@@ -175,23 +138,6 @@ pub struct Qwen4AdapterSize {
     pub router_params_touched: usize,
     pub routed_expert_params_touched: usize,
 }
-
-impl Qwen4AdapterSize {
-    #[must_use]
-    pub const fn param_count(&self) -> usize {
-        self.trainable_params
-    }
-    #[must_use]
-    pub const fn bytes_f32(&self) -> usize {
-        self.trainable_params.saturating_mul(4)
-    }
-    #[must_use]
-    pub const fn bytes_bf16(&self) -> usize {
-        self.trainable_params.saturating_mul(2)
-    }
-}
-
-/// Comparison between `AttentionPlusSharedExpert` and full all-linear (routed experts + router).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Qwen4AdapterComparison {
     pub preset: Qwen4AdapterSize,
@@ -201,14 +147,6 @@ pub struct Qwen4AdapterComparison {
     pub all_linear_bytes_f32: usize,
     pub all_linear_bytes_bf16: usize,
 }
-
-impl Qwen4AdapterComparison {
-    #[must_use]
-    pub fn reduction_ratio(&self) -> f64 {
-        self.all_linear_params as f64 / self.preset.trainable_params as f64
-    }
-}
-
 /// Attention + shared-expert linear projection target names (router/routed experts excluded).
 #[must_use]
 pub fn qwen4_attention_shared_expert_targets() -> Vec<String> {
@@ -228,20 +166,24 @@ fn canonical_module(name: &str) -> Option<&'static str> {
 }
 
 fn classify_rejected_target(raw: &str) -> Qwen4TargetRefusalKind {
+    use Qwen4TargetRefusalKind as K;
     let low = raw.trim().to_ascii_lowercase();
-    let has = |words: &str| words.split(' ').any(|p| low.contains(p));
+    let has = |w: &str| w.split(' ').any(|p| low.contains(p));
+    let tok = |w: &str| w.split(' ').any(|t| low.split(['.', '_', '-', '/']).any(|s| s == t));
     if matches!(low.as_str(), "router" | "mlp.gate" | "gate")
         || has("router ffn_gate_inp")
         || low.ends_with(".gate")
         || low.ends_with(".gate.weight")
     {
-        Qwen4TargetRefusalKind::RouterFrozen
+        K::RouterFrozen
     } else if low == "experts" || has("routed_expert mlp.experts experts. gate_up_proj _exps") {
-        Qwen4TargetRefusalKind::RoutedExpertFrozen
-    } else if has("ple ngram mtp nextn eh_proj indexer shared_expert_gate hyper_connection") {
-        Qwen4TargetRefusalKind::FrozenModule
+        K::RoutedExpertFrozen
+    } else if tok("ple mtp")
+        || has("per_layer ngram nextn eh_proj indexer shared_expert_gate hyper_connection")
+    {
+        K::FrozenModule
     } else {
-        Qwen4TargetRefusalKind::UnsupportedModule
+        K::UnsupportedModule
     }
 }
 
@@ -272,49 +214,66 @@ pub fn resolve_qwen4_targets(requested: &[&str]) -> Result<Vec<String>, Qwen4Tar
     }
     Ok(out)
 }
-
-fn ovf(v: Option<usize>) -> Result<usize, Qwen4TargetError> {
-    v.ok_or_else(|| Qwen4TargetError::InvalidSizeSpec { reason: "qwen4 overflow".to_string() })
+pub fn qwen4_adapter_size_for_config(
+    s: &Qwen4ModelSpec,
+    cfg: &LoRAConfig,
+    b: usize,
+) -> Result<Qwen4AdapterSize, Qwen4TargetError> {
+    let r = cfg.rank;
+    if [r, b, s.num_hidden_layers, s.hidden_size, s.num_attention_heads].contains(&0)
+        || [s.num_key_value_heads, s.head_dim, s.full_attention_interval].contains(&0)
+        || [s.q_gate_mult, s.linear_num_key_heads, s.linear_num_value_heads].contains(&0)
+        || [s.linear_key_head_dim, s.linear_value_head_dim, s.num_experts].contains(&0)
+        || [s.moe_intermediate_size, s.shared_expert_intermediate_size].contains(&0)
+    {
+        return Err(Qwen4TargetError::InvalidSizeSpec { reason: "qwen4 dims > 0".into() });
+    }
+    let (h, l, nv) = (s.hidden_size, s.num_hidden_layers, s.linear_num_value_heads);
+    let (cm, ca) = (usize::checked_mul, usize::checked_add);
+    let t = |n: &str, v: usize| usize::from(cfg.should_apply(n, None)) * v;
+    let cnt = |ns: &[&str]| ns.iter().filter(|n| cfg.should_apply(n, None)).count();
+    let sh = cnt(&["shared_expert.gate_proj", "shared_expert.up_proj", "shared_expert.down_proj"]);
+    let rh = cfg.is_all_linear() || cnt(&["mlp.gate", "router", "blk.0.ffn_gate_inp.weight"]) > 0;
+    let rx = cnt(&["routed_expert", "routed_experts", "mlp.experts", "experts"]) > 0;
+    let gu = rx || cnt(&["mlp.experts.gate_up_proj", "gate_up_proj"]) > 0;
+    let rc = usize::from(gu || t("mlp.experts.0.gate_proj", 1) > 0)
+        + usize::from(gu || t("mlp.experts.0.up_proj", 1) > 0)
+        + usize::from(rx || t("mlp.experts.0.down_proj", 1) > 0);
+    (|| -> Option<Qwen4AdapterSize> {
+        let (fl, oi) = (l / s.full_attention_interval, cm(s.num_attention_heads, s.head_dim)?);
+        let (qo, kv) = (cm(s.q_gate_mult, oi)?, cm(s.num_key_value_heads, s.head_dim)?);
+        let kd = cm(s.linear_num_key_heads, s.linear_key_head_dim)?;
+        let vd = cm(nv, s.linear_value_head_dim)?;
+        let fs = t("q_proj", h + qo) + cnt(&["k_proj", "v_proj"]) * (h + kv) + t("o_proj", oi + h);
+        let ls = t("linear_attn.in_proj_qkv", h + 2 * kd + vd)
+            + t("linear_attn.in_proj_z", h + vd)
+            + cnt(&["linear_attn.in_proj_a", "linear_attn.in_proj_b"]) * (h + nv)
+            + t("linear_attn.out_proj", vd + h);
+        let ap = ca(cm(fl, cm(r, fs)?)?, cm(l - fl, cm(r, ls)?)?)?;
+        let sp = cm(cm(l, sh)?, cm(r, ca(h, s.shared_expert_intermediate_size)?)?)?;
+        let rp = if rh { cm(l, cm(r, ca(h, s.num_experts)?)?)? } else { 0 };
+        let xp = cm(cm(l, s.num_experts)?, cm(rc, cm(r, ca(h, s.moe_intermediate_size)?)?)?)?;
+        let tp = ca(ca(ap, sp)?, ca(rp, xp)?)?;
+        Some(Qwen4AdapterSize {
+            trainable_params: tp,
+            bytes: cm(tp, b)?,
+            attention_params: ap,
+            shared_expert_params: sp,
+            router_params_touched: rp,
+            routed_expert_params_touched: xp,
+        })
+    })()
+    .ok_or_else(|| Qwen4TargetError::InvalidSizeSpec { reason: "qwen4 overflow".into() })
 }
-
 /// Estimate trainable adapter parameters and bytes for attention + shared-expert (`# Errors` on 0).
 pub fn qwen4_adapter_size(
     s: &Qwen4ModelSpec,
     r: usize,
     b: usize,
 ) -> Result<Qwen4AdapterSize, Qwen4TargetError> {
-    let bad = r == 0 || b == 0 || s.full_attention_interval == 0 || s.q_gate_mult == 0;
-    if bad || s.hidden_size == 0 || s.num_hidden_layers == 0 {
-        return Err(Qwen4TargetError::InvalidSizeSpec {
-            reason: "qwen4 adapter parameters must be non-zero".into(),
-        });
-    }
-    let (cm, ca) =
-        (|x: usize, y: usize| ovf(x.checked_mul(y)), |x: usize, y: usize| ovf(x.checked_add(y)));
-    let (h, l) = (s.hidden_size, s.num_hidden_layers);
-    let full_l = l / s.full_attention_interval;
-    let lin_l = l - full_l;
-    let o_in = cm(s.num_attention_heads, s.head_dim)?;
-    let (q_out, kv) = (cm(s.q_gate_mult, o_in)?, cm(s.num_key_value_heads, s.head_dim)?);
-    let full_per = cm(r, ca(ca(cm(4, h)?, q_out)?, ca(o_in, cm(2, kv)?)?)?)?;
-    let kd = cm(s.linear_num_key_heads, s.linear_key_head_dim)?;
-    let vd = cm(s.linear_num_value_heads, s.linear_value_head_dim)?;
-    let lin_sum =
-        ca(ca(cm(5, h)?, ca(cm(2, kd)?, vd)?)?, ca(cm(2, vd)?, cm(2, s.linear_num_value_heads)?)?)?;
-    let lin_per = cm(r, lin_sum)?;
-    let attention_params = ca(cm(full_l, full_per)?, cm(lin_l, lin_per)?)?;
-    let shared_expert_params = cm(cm(l, 3)?, cm(r, ca(h, s.shared_expert_intermediate_size)?)?)?;
-    let trainable_params = ca(attention_params, shared_expert_params)?;
-    Ok(Qwen4AdapterSize {
-        trainable_params,
-        bytes: cm(trainable_params, b)?,
-        attention_params,
-        shared_expert_params,
-        router_params_touched: 0,
-        routed_expert_params_touched: 0,
-    })
+    let cfg = Qwen4TargetPreset::AttentionPlusSharedExpert.to_lora_config(r, r as f32 * 2.0);
+    qwen4_adapter_size_for_config(s, &cfg, b)
 }
-
 /// Baseline LoRA parameter count if all routed MoE experts were adapted instead.
 #[must_use]
 pub fn qwen4_routed_experts_adapter_params(s: &Qwen4ModelSpec, r: usize) -> usize {
@@ -324,28 +283,19 @@ pub fn qwen4_routed_experts_adapter_params(s: &Qwen4ModelSpec, r: usize) -> usiz
         .saturating_mul(r)
         .saturating_mul(s.hidden_size.saturating_add(s.moe_intermediate_size))
 }
-
-/// Measure `AttentionPlusSharedExpert` adapter size against full all-linear (`routed_experts` + `router`).
 pub fn qwen4_compare_adapter_sizes(
     s: &Qwen4ModelSpec,
     r: usize,
 ) -> Result<Qwen4AdapterComparison, Qwen4TargetError> {
     let preset = qwen4_adapter_size(s, r, 2)?;
-    let routed_expert_params = qwen4_routed_experts_adapter_params(s, r);
-    let router_params = s
-        .num_hidden_layers
-        .saturating_mul(r)
-        .saturating_mul(s.hidden_size.saturating_add(s.num_experts));
-    let all_linear_params = ovf(preset
-        .trainable_params
-        .checked_add(ovf(routed_expert_params.checked_add(router_params))?))?;
+    let all = qwen4_adapter_size_for_config(s, &LoRAConfig::new(r, 1.0).all_linear_layers(), 2)?;
     Ok(Qwen4AdapterComparison {
         preset,
-        routed_expert_params,
-        router_params,
-        all_linear_params,
-        all_linear_bytes_f32: ovf(all_linear_params.checked_mul(4))?,
-        all_linear_bytes_bf16: ovf(all_linear_params.checked_mul(2))?,
+        routed_expert_params: all.routed_expert_params_touched,
+        router_params: all.router_params_touched,
+        all_linear_params: all.trainable_params,
+        all_linear_bytes_f32: all.trainable_params.saturating_mul(4),
+        all_linear_bytes_bf16: all.trainable_params.saturating_mul(2),
     })
 }
 
@@ -393,12 +343,11 @@ mod tests {
     }
 
     #[test]
-    fn adapter_size_measured_for_35b_and_fixture_with_zero_router_and_routed_params() {
+    fn adapter_size_measured_for_35b_and_fixture() {
         let s35 = Qwen4ModelSpec::a3b_35b();
         let a3b = qwen4_adapter_size(&s35, 16, 2).expect("35B");
         assert_eq!((a3b.attention_params, a3b.shared_expert_params), (16_250_880, 4_915_200));
         assert_eq!((a3b.trainable_params, a3b.bytes), (21_166_080, 42_332_160));
-        assert_eq!((a3b.router_params_touched, a3b.routed_expert_params_touched), (0, 0));
         assert!(a3b.trainable_params * 50 < qwen4_routed_experts_adapter_params(&s35, 16));
         let prev = Qwen4ModelSpec::flash_next_preview();
         let fp = qwen4_adapter_size(&prev, 16, 2).expect("flash_next_preview");

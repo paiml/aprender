@@ -3,6 +3,7 @@
 //! Allows selective application of LoRA adapters to specific modules/layers,
 //! commonly used for transformer attention projections (q/k/v/o_proj).
 
+use crate::transformer::TransformerConfig;
 use std::collections::HashSet;
 
 /// Configuration for LoRA adapter targeting
@@ -85,6 +86,16 @@ impl LoRAConfig {
         refs.sort_unstable();
         super::resolve_qwen4_targets(&refs)
     }
+    pub(crate) fn validate_for(m: &[String], c: &TransformerConfig) -> crate::Result<()> {
+        let f = |s: Option<&str>| s.is_some_and(|v| v.to_ascii_lowercase().contains("qwen4"));
+        if f(c.hf_model_type.as_deref()) || f(c.hf_architecture.as_deref()) {
+            let r: Vec<&str> = m.iter().map(String::as_str).collect();
+            if let Err(e) = Self::new(1, 1.0).target_modules(&r).validate_qwen4_targets() {
+                return Err(crate::Error::ConfigError(e.to_string()));
+            }
+        }
+        Ok(())
+    }
 
     /// Target specific layer indices
     ///
@@ -141,11 +152,10 @@ impl LoRAConfig {
                         .map(String::from)
                         .collect()
                 }
-                _ => {
-                    if super::Qwen4TargetPreset::from_name(&modules[0]).is_ok() {
-                        return super::qwen4_attention_shared_expert_targets();
-                    }
+                _ if super::Qwen4TargetPreset::from_name(&modules[0]).is_ok() => {
+                    return super::qwen4_attention_shared_expert_targets();
                 }
+                _ => {}
             }
         }
         modules.to_vec()

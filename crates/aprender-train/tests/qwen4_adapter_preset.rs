@@ -2,10 +2,12 @@
 //! Qwen4 (`qwen4_exp`) `AttentionPlusSharedExpert` adapter preset, exact parameter/byte
 //! sizing vs full all-linear, router/routed-expert freezing, and fail-closed target refusal.
 
+use entrenar::config::train_from_yaml;
+use entrenar::finetune::{InstructConfig, InstructPipeline};
 use entrenar::lora::{
-    qwen4_adapter_size, qwen4_compare_adapter_sizes, qwen4_routed_experts_adapter_params,
-    resolve_qwen4_targets, LoRAConfig, Qwen4ModelSpec, Qwen4TargetError, Qwen4TargetPreset,
-    Qwen4TargetRefusalKind,
+    qwen4_adapter_size, qwen4_adapter_size_for_config, qwen4_compare_adapter_sizes,
+    qwen4_routed_experts_adapter_params, resolve_qwen4_targets, LoRAConfig, Qwen4ModelSpec,
+    Qwen4TargetError, Qwen4TargetPreset, Qwen4TargetRefusalKind,
 };
 use entrenar::transformer::{qwen4_fixture_config, qwen4_fixture_spec};
 use std::path::Path;
@@ -47,9 +49,9 @@ fn qwen4_preset_exact_size_on_fixture_and_35b_vs_all_linear() {
     let fix_cmp = qwen4_compare_adapter_sizes(&fix_spec, 8).expect("fixture size");
     assert_eq!(fix_cmp.preset.attention_params, 18_112);
     assert_eq!(fix_cmp.preset.shared_expert_params, 12_288);
-    assert_eq!(fix_cmp.preset.param_count(), 30_400);
-    assert_eq!(fix_cmp.preset.bytes_bf16(), 60_800);
-    assert_eq!(fix_cmp.preset.bytes_f32(), 121_600);
+    assert_eq!(fix_cmp.preset.trainable_params, 30_400);
+    assert_eq!(fix_cmp.preset.bytes, 60_800);
+    assert_eq!(fix_cmp.preset.trainable_params * 4, 121_600);
     assert_eq!(fix_cmp.preset.router_params_touched, 0);
     assert_eq!(fix_cmp.preset.routed_expert_params_touched, 0);
     assert_eq!(fix_cmp.routed_expert_params, 98_304);
@@ -57,7 +59,7 @@ fn qwen4_preset_exact_size_on_fixture_and_35b_vs_all_linear() {
     assert_eq!(fix_cmp.all_linear_params, 131_008);
     assert_eq!(fix_cmp.all_linear_bytes_bf16, 262_016);
     assert_eq!(fix_cmp.all_linear_bytes_f32, 524_032);
-    assert!(fix_cmp.reduction_ratio() > 4.0);
+    assert!(fix_cmp.all_linear_params as f64 / fix_cmp.preset.trainable_params as f64 > 4.0);
 
     // 2. Real Qwen4-35B-A3B config dims parsed from config.json at rank=16.
     let a3b_from_json = Qwen4ModelSpec::from_hf_config_json(QWEN4_35B_A3B_CONFIG_JSON)
@@ -66,9 +68,9 @@ fn qwen4_preset_exact_size_on_fixture_and_35b_vs_all_linear() {
     let a3b_cmp = qwen4_compare_adapter_sizes(&a3b_from_json, 16).expect("35B size");
     assert_eq!(a3b_cmp.preset.attention_params, 16_250_880);
     assert_eq!(a3b_cmp.preset.shared_expert_params, 4_915_200);
-    assert_eq!(a3b_cmp.preset.param_count(), 21_166_080);
-    assert_eq!(a3b_cmp.preset.bytes_bf16(), 42_332_160);
-    assert_eq!(a3b_cmp.preset.bytes_f32(), 84_664_320);
+    assert_eq!(a3b_cmp.preset.trainable_params, 21_166_080);
+    assert_eq!(a3b_cmp.preset.bytes, 42_332_160);
+    assert_eq!(a3b_cmp.preset.trainable_params * 4, 84_664_320);
     assert_eq!(a3b_cmp.preset.router_params_touched, 0);
     assert_eq!(a3b_cmp.preset.routed_expert_params_touched, 0);
     assert_eq!(
@@ -80,13 +82,13 @@ fn qwen4_preset_exact_size_on_fixture_and_35b_vs_all_linear() {
     assert_eq!(a3b_cmp.all_linear_params, 1_280_931_840);
     assert_eq!(a3b_cmp.all_linear_bytes_bf16, 2_561_863_680);
     assert_eq!(a3b_cmp.all_linear_bytes_f32, 5_123_727_360);
-    assert!(a3b_cmp.reduction_ratio() > 60.0);
+    assert!(a3b_cmp.all_linear_params as f64 / a3b_cmp.preset.trainable_params as f64 > 60.0);
 
     // Cross-check qwen4_adapter_size agrees with preset measure_adapter_size.
     let direct_bf16 = qwen4_adapter_size(&a3b_from_json, 16, 2).expect("direct bf16");
     let direct_f32 = qwen4_adapter_size(&a3b_from_json, 16, 4).expect("direct f32");
-    assert_eq!(direct_bf16.bytes, a3b_cmp.preset.bytes_bf16());
-    assert_eq!(direct_f32.bytes, a3b_cmp.preset.bytes_f32());
+    assert_eq!(direct_bf16.bytes, a3b_cmp.preset.bytes);
+    assert_eq!(direct_f32.bytes, a3b_cmp.preset.trainable_params * 4);
 
     // 3. Checked-in 180B preview config.json fixture matches flash_next_preview().
     let preview_cfg_path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -97,9 +99,9 @@ fn qwen4_preset_exact_size_on_fixture_and_35b_vs_all_linear() {
         Qwen4ModelSpec::from_hf_config_json(&preview_json).expect("preview config.json must parse");
     assert_eq!(preview_spec, Qwen4ModelSpec::flash_next_preview());
     let preview_size = qwen4_adapter_size(&preview_spec, 16, 2).expect("preview size");
-    assert_eq!(preview_size.param_count(), 33_478_656);
-    assert_eq!(preview_size.bytes_bf16(), 66_957_312);
-    assert_eq!(preview_size.bytes_f32(), 133_914_624);
+    assert_eq!(preview_size.trainable_params, 33_478_656);
+    assert_eq!(preview_size.bytes, 66_957_312);
+    assert_eq!(preview_size.trainable_params * 4, 133_914_624);
 }
 
 #[test]
@@ -218,4 +220,148 @@ fn qwen4_preset_keeps_router_and_routed_experts_frozen_across_checkpoint_index()
     );
     assert!(!layer3.should_apply("model.language_model.layers.3.mlp.gate.weight", None));
     assert!(!layer3.should_apply("model.language_model.layers.3.mlp.experts.gate_up_proj", None));
+}
+
+#[test]
+fn qwen4_adapter_size_for_config_tracks_router_and_routed_experts_dynamically() {
+    let spec = qwen4_fixture_spec();
+    let r = 8;
+    let preset_cfg = Qwen4TargetPreset::AttentionPlusSharedExpert.to_lora_config(r, 16.0);
+    let preset = qwen4_adapter_size_for_config(&spec, &preset_cfg, 2).expect("preset");
+    assert_eq!(preset, qwen4_adapter_size(&spec, r, 2).expect("qwen4_adapter_size"));
+    assert_eq!((preset.router_params_touched, preset.routed_expert_params_touched), (0, 0));
+
+    let router_cfg = LoRAConfig::new(r, 16.0).target_modules(&["mlp.gate"]);
+    let router = qwen4_adapter_size_for_config(&spec, &router_cfg, 2).expect("router");
+    let expected_router = spec.num_hidden_layers * r * (spec.hidden_size + spec.num_experts);
+    assert_eq!(router.router_params_touched, expected_router);
+    assert_eq!(router.routed_expert_params_touched, 0);
+    assert_eq!(router.trainable_params, expected_router);
+
+    let full_routed = qwen4_routed_experts_adapter_params(&spec, r);
+    let one_proj = LoRAConfig::new(r, 16.0).target_modules(&["mlp.experts.0.gate_proj"]);
+    let sz_one = qwen4_adapter_size_for_config(&spec, &one_proj, 2).expect("one routed proj");
+    assert_eq!(sz_one.router_params_touched, 0);
+    assert_eq!(sz_one.routed_expert_params_touched, full_routed / 3);
+
+    let gate_up = LoRAConfig::new(r, 16.0).target_modules(&["mlp.experts.gate_up_proj"]);
+    let sz_gu = qwen4_adapter_size_for_config(&spec, &gate_up, 2).expect("gate_up_proj");
+    assert_eq!(sz_gu.routed_expert_params_touched, (full_routed / 3) * 2);
+
+    let all_routed = LoRAConfig::new(r, 16.0).target_modules(&["routed_experts"]);
+    let sz_rx = qwen4_adapter_size_for_config(&spec, &all_routed, 2).expect("routed_experts");
+    assert_eq!(sz_rx.routed_expert_params_touched, full_routed);
+
+    let all_lin =
+        qwen4_adapter_size_for_config(&spec, &LoRAConfig::new(r, 16.0).all_linear_layers(), 2)
+            .expect("all_linear");
+    assert_eq!(all_lin.router_params_touched, expected_router);
+    assert_eq!(all_lin.routed_expert_params_touched, full_routed);
+    assert_eq!(all_lin.trainable_params, preset.trainable_params + expected_router + full_routed);
+}
+
+#[test]
+fn qwen4_from_hf_config_json_rejects_zero_dimensions() {
+    let keys = [
+        ("head_dim", "256"),
+        ("num_attention_heads", "16"),
+        ("num_key_value_heads", "2"),
+        ("linear_num_key_heads", "16"),
+        ("linear_num_value_heads", "32"),
+        ("linear_key_head_dim", "128"),
+        ("linear_value_head_dim", "128"),
+        ("num_experts", "256"),
+        ("moe_intermediate_size", "512"),
+        ("shared_expert_intermediate_size", "512"),
+        ("hidden_size", "2048"),
+        ("num_hidden_layers", "40"),
+        ("full_attention_interval", "4"),
+    ];
+    for (key, val) in keys {
+        let needle = format!("\"{key}\": {val}");
+        let replacement = format!("\"{key}\": 0");
+        assert!(QWEN4_35B_A3B_CONFIG_JSON.contains(&needle), "missing {needle}");
+        let mutated = QWEN4_35B_A3B_CONFIG_JSON.replacen(&needle, &replacement, 1);
+        let err = Qwen4ModelSpec::from_hf_config_json(&mutated)
+            .expect_err("zero dimension must be rejected");
+        assert!(matches!(err, Qwen4TargetError::InvalidSizeSpec { .. }), "key={key}: {err:?}");
+    }
+}
+
+#[test]
+fn qwen4_ple_token_matching_and_gate_suffix_classification() {
+    for unsupported in ["simple_proj", "example_proj", "sample_proj"] {
+        let err = resolve_qwen4_targets(&["q_proj", unsupported]).expect_err("must refuse");
+        assert_eq!(
+            err.rejected(),
+            &[(unsupported.to_string(), Qwen4TargetRefusalKind::UnsupportedModule)],
+            "{unsupported} must be UnsupportedModule, not FrozenModule"
+        );
+    }
+    for frozen_ple in ["embed_tokens_per_layer", "per_layer_embed", "mlp.ple_proj", "ple.weight"] {
+        let err = resolve_qwen4_targets(&["q_proj", frozen_ple]).expect_err("must refuse");
+        assert_eq!(
+            err.rejected(),
+            &[(frozen_ple.to_string(), Qwen4TargetRefusalKind::FrozenModule)],
+            "{frozen_ple} must be FrozenModule"
+        );
+    }
+    for router in ["gate", "model.layers.0.mlp.gate", "model.layers.0.mlp.gate.weight"] {
+        let err = resolve_qwen4_targets(&["q_proj", router]).expect_err("must refuse");
+        assert_eq!(
+            err.rejected(),
+            &[(router.to_string(), Qwen4TargetRefusalKind::RouterFrozen)],
+            "{router} must be RouterFrozen"
+        );
+    }
+    let exp_err = resolve_qwen4_targets(&["q_proj", "experts"]).expect_err("must refuse");
+    assert_eq!(
+        exp_err.rejected(),
+        &[("experts".to_string(), Qwen4TargetRefusalKind::RoutedExpertFrozen)]
+    );
+}
+
+#[test]
+fn qwen4_production_callers_enforce_target_validation() {
+    let fix_cfg = qwen4_fixture_config();
+    let pipeline = InstructPipeline::new(&fix_cfg, InstructConfig::default());
+    assert!(pipeline.is_ok(), "InstructPipeline::new must pass valid default Qwen4 targets");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("config.json");
+    let data_path = dir.path().join("train.json");
+    let out_dir = dir.path().join("out");
+    let flat_qwen4_cfg = r#"{
+  "architectures": ["Qwen4ExpForConditionalGeneration"],
+  "model_type": "qwen4_exp",
+  "hidden_size": 64,
+  "num_attention_heads": 2,
+  "num_key_value_heads": 1,
+  "num_hidden_layers": 4,
+  "vocab_size": 256,
+  "intermediate_size": 128
+}"#;
+    std::fs::write(&cfg_path, flat_qwen4_cfg).expect("write config.json");
+    std::fs::write(&data_path, r#"{"examples": [{"input_ids": [1, 2, 3]}]}"#).expect("write data");
+
+    for (bad_mod, expected_kind) in
+        [("router", "RouterFrozen"), ("mlp.experts.gate_up_proj", "RoutedExpertFrozen")]
+    {
+        let yaml_path = dir.path().join(format!("bad_{bad_mod}.yaml").replace('.', "_"));
+        let yaml = format!(
+            "model:\n  path: {mp}\n  config: {cp}\n  mode: transformer\ndata:\n  train: {dp}\n  batch_size: 1\noptimizer:\n  name: adamw\n  lr: 0.0001\ntraining:\n  epochs: 1\n  output_dir: {op}\nlora:\n  rank: 8\n  alpha: 16.0\n  target_modules: [{bad_mod}]\n",
+            mp = dir.path().display(),
+            cp = cfg_path.display(),
+            dp = data_path.display(),
+            op = out_dir.display(),
+        );
+        std::fs::write(&yaml_path, yaml).expect("write yaml");
+        let err = train_from_yaml(&yaml_path)
+            .expect_err("train_from_yaml must reject frozen Qwen4 LoRA target");
+        let msg = err.to_string();
+        assert!(
+            msg.contains(bad_mod) && msg.contains(expected_kind),
+            "expected '{bad_mod}' and '{expected_kind}' in error: {msg}"
+        );
+    }
 }

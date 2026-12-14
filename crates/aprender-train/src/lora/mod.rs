@@ -39,9 +39,10 @@ pub use paged_optim::{PagedOptimStates, PagedState, PagingStats, PagingStrategy,
 pub use pissa::pissa_init;
 pub use qlora::{MemoryStats, QLoRALayer};
 pub use qwen4_targets::{
-    qwen4_adapter_size, qwen4_attention_shared_expert_targets, qwen4_compare_adapter_sizes,
-    qwen4_routed_experts_adapter_params, resolve_qwen4_targets, Qwen4AdapterComparison,
-    Qwen4AdapterSize, Qwen4ModelSpec, Qwen4TargetError, Qwen4TargetPreset, Qwen4TargetRefusalKind,
+    qwen4_adapter_size, qwen4_adapter_size_for_config, qwen4_attention_shared_expert_targets,
+    qwen4_compare_adapter_sizes, qwen4_routed_experts_adapter_params, resolve_qwen4_targets,
+    Qwen4AdapterComparison, Qwen4AdapterSize, Qwen4ModelSpec, Qwen4TargetError, Qwen4TargetPreset,
+    Qwen4TargetRefusalKind,
 };
 
 #[cfg(test)]
