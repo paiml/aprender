@@ -57,7 +57,8 @@ const REJECTS: &[(&str, &str)] = &[
     ("reject-missing-kind.nt", "minCount"),
     ("reject-two-kinds.nt", "maxCount"),
     ("reject-unknown-kind.nt", "in"),
-    ("reject-literal-dependency.nt", "nodeKind"),
+    ("reject-blank-dependency.nt", "nodeKind"),
+    ("reject-dangling-dependency.nt", "class"),
 ];
 
 #[test]
