@@ -600,6 +600,21 @@ pub struct DataSketch {
     pub source: Option<String>,
 }
 
+/// Downcast `array` to `A` and collect its non-null values through `value`.
+/// Returns `None` when the downcast fails.
+fn collect_non_null<A: arrow::array::Array + 'static>(
+    array: &dyn arrow::array::Array,
+    value: impl Fn(&A, usize) -> f64,
+) -> Option<Vec<f64>> {
+    let arr = array.as_any().downcast_ref::<A>()?;
+    Some(
+        (0..arr.len())
+            .filter(|&i| !arr.is_null(i))
+            .map(|i| value(arr, i))
+            .collect(),
+    )
+}
+
 impl DataSketch {
     /// Create a new empty data sketch
     pub fn new(sketch_type: SketchType) -> Self {
@@ -628,98 +643,64 @@ impl DataSketch {
 
     /// Add data from dataset to sketch
     pub fn add_dataset(&mut self, dataset: &ArrowDataset) -> Result<()> {
-        use arrow::{
-            array::{Array, Float64Array, Int32Array, Int64Array},
-            datatypes::DataType,
-        };
-
         let schema = dataset.schema();
 
         for batch in dataset.iter() {
             self.row_count += batch.num_rows() as u64;
 
             for (col_idx, field) in schema.fields().iter().enumerate() {
-                // Only sketch numeric columns
-                let is_numeric = matches!(
-                    field.data_type(),
-                    DataType::Float64 | DataType::Float32 | DataType::Int32 | DataType::Int64
-                );
-
-                if !is_numeric {
-                    continue;
-                }
-
-                let col_name = field.name();
+                // Only numeric columns are sketched; `None` skips the column
                 let array = batch.column(col_idx);
-
-                // Collect values
-                let values: Vec<f64> = match field.data_type() {
-                    DataType::Float64 => {
-                        if let Some(arr) = array.as_any().downcast_ref::<Float64Array>() {
-                            (0..arr.len())
-                                .filter(|&i| !arr.is_null(i))
-                                .map(|i| arr.value(i))
-                                .collect()
-                        } else {
-                            continue;
-                        }
-                    }
-                    DataType::Float32 => {
-                        if let Some(arr) =
-                            array.as_any().downcast_ref::<arrow::array::Float32Array>()
-                        {
-                            (0..arr.len())
-                                .filter(|&i| !arr.is_null(i))
-                                .map(|i| f64::from(arr.value(i)))
-                                .collect()
-                        } else {
-                            continue;
-                        }
-                    }
-                    DataType::Int32 => {
-                        if let Some(arr) = array.as_any().downcast_ref::<Int32Array>() {
-                            (0..arr.len())
-                                .filter(|&i| !arr.is_null(i))
-                                .map(|i| f64::from(arr.value(i)))
-                                .collect()
-                        } else {
-                            continue;
-                        }
-                    }
-                    DataType::Int64 => {
-                        if let Some(arr) = array.as_any().downcast_ref::<Int64Array>() {
-                            (0..arr.len())
-                                .filter(|&i| !arr.is_null(i))
-                                .map(|i| arr.value(i) as f64)
-                                .collect()
-                        } else {
-                            continue;
-                        }
-                    }
-                    _ => continue,
+                let Some(values) = Self::numeric_values(array.as_ref(), field.data_type()) else {
+                    continue;
                 };
-
-                // Add to appropriate sketch
-                match self.sketch_type {
-                    SketchType::TDigest => {
-                        let digest = self
-                            .tdigests
-                            .entry(col_name.clone())
-                            .or_insert_with(|| TDigest::new(100.0));
-                        digest.add_batch(&values);
-                    }
-                    SketchType::DDSketch => {
-                        let sketch = self
-                            .ddsketches
-                            .entry(col_name.clone())
-                            .or_insert_with(|| DDSketch::new(0.01));
-                        sketch.add_batch(&values);
-                    }
-                }
+                self.add_values(field.name(), &values);
             }
         }
 
         Ok(())
+    }
+
+    /// Collect the non-null values of a numeric column as `f64`.
+    /// Returns `None` for non-numeric types and failed downcasts.
+    fn numeric_values(
+        array: &dyn arrow::array::Array,
+        data_type: &arrow::datatypes::DataType,
+    ) -> Option<Vec<f64>> {
+        use arrow::{
+            array::{Float32Array, Float64Array, Int32Array, Int64Array},
+            datatypes::DataType,
+        };
+
+        match data_type {
+            DataType::Float64 => collect_non_null::<Float64Array>(array, |a, i| a.value(i)),
+            DataType::Float32 => {
+                collect_non_null::<Float32Array>(array, |a, i| f64::from(a.value(i)))
+            }
+            DataType::Int32 => collect_non_null::<Int32Array>(array, |a, i| f64::from(a.value(i))),
+            DataType::Int64 => collect_non_null::<Int64Array>(array, |a, i| a.value(i) as f64),
+            _ => None,
+        }
+    }
+
+    /// Feed one batch of values for a column into the sketch matching `sketch_type`
+    fn add_values(&mut self, col_name: &str, values: &[f64]) {
+        match self.sketch_type {
+            SketchType::TDigest => {
+                let digest = self
+                    .tdigests
+                    .entry(col_name.to_owned())
+                    .or_insert_with(|| TDigest::new(100.0));
+                digest.add_batch(values);
+            }
+            SketchType::DDSketch => {
+                let sketch = self
+                    .ddsketches
+                    .entry(col_name.to_owned())
+                    .or_insert_with(|| DDSketch::new(0.01));
+                sketch.add_batch(values);
+            }
+        }
     }
 
     /// Merge multiple data sketches
@@ -742,8 +723,19 @@ impl DataSketch {
         let mut result = Self::new(sketch_type);
         result.row_count = sketches.iter().map(|s| s.row_count).sum();
 
-        // Collect column names based on sketch type
-        let columns: std::collections::HashSet<String> = match sketch_type {
+        for col in Self::merged_columns(sketches, sketch_type) {
+            result.merge_column(sketches, sketch_type, col);
+        }
+
+        Ok(result)
+    }
+
+    /// Union of the column names held by `sketches` for `sketch_type`
+    fn merged_columns(
+        sketches: &[Self],
+        sketch_type: SketchType,
+    ) -> std::collections::HashSet<String> {
+        match sketch_type {
             SketchType::TDigest => sketches
                 .iter()
                 .flat_map(|s| s.tdigests.keys().cloned())
@@ -752,33 +744,31 @@ impl DataSketch {
                 .iter()
                 .flat_map(|s| s.ddsketches.keys().cloned())
                 .collect(),
-        };
+        }
+    }
 
-        // Merge each column
-        for col in columns {
-            match sketch_type {
-                SketchType::TDigest => {
-                    let digests: Vec<TDigest> = sketches
-                        .iter()
-                        .filter_map(|s| s.tdigests.get(&col).cloned())
-                        .collect();
-                    if !digests.is_empty() {
-                        result.tdigests.insert(col, TDigest::merge(&digests));
-                    }
+    /// Merge one column across `sketches` into `self`; a column no sketch holds is skipped
+    fn merge_column(&mut self, sketches: &[Self], sketch_type: SketchType, col: String) {
+        match sketch_type {
+            SketchType::TDigest => {
+                let digests: Vec<TDigest> = sketches
+                    .iter()
+                    .filter_map(|s| s.tdigests.get(&col).cloned())
+                    .collect();
+                if !digests.is_empty() {
+                    self.tdigests.insert(col, TDigest::merge(&digests));
                 }
-                SketchType::DDSketch => {
-                    let dd_sketches: Vec<DDSketch> = sketches
-                        .iter()
-                        .filter_map(|s| s.ddsketches.get(&col).cloned())
-                        .collect();
-                    if !dd_sketches.is_empty() {
-                        result.ddsketches.insert(col, DDSketch::merge(&dd_sketches));
-                    }
+            }
+            SketchType::DDSketch => {
+                let dd_sketches: Vec<DDSketch> = sketches
+                    .iter()
+                    .filter_map(|s| s.ddsketches.get(&col).cloned())
+                    .collect();
+                if !dd_sketches.is_empty() {
+                    self.ddsketches.insert(col, DDSketch::merge(&dd_sketches));
                 }
             }
         }
-
-        Ok(result)
     }
 
     /// Get quantile for a column
