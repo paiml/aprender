@@ -45,22 +45,23 @@ fn components(data: &Path) -> Vec<&'static str> {
         .collect()
 }
 
-/// Each rejecting fixture, and the one component it is written to break. One fixture per constraint in the shape.
-const REJECTS: &[(&str, &str)] = &[
-    ("reject-missing-id.nt", "minCount"),
-    ("reject-two-ids.nt", "maxCount"),
-    ("reject-id-typed.nt", "datatype"),
-    ("reject-empty-id.nt", "minLength"),
-    ("reject-bad-id.nt", "pattern"),
-    ("reject-missing-file.nt", "minCount"),
-    ("reject-two-files.nt", "maxCount"),
-    ("reject-empty-file.nt", "minLength"),
-    ("reject-file-typed.nt", "datatype"),
-    ("reject-missing-kind.nt", "minCount"),
-    ("reject-two-kinds.nt", "maxCount"),
-    ("reject-unknown-kind.nt", "in"),
-    ("reject-blank-dependency.nt", "nodeKind"),
-    ("reject-dangling-dependency.nt", "class"),
+/// Each rejecting fixture, and the exact set of components it is written to break. One fixture per constraint in the
+/// shape; a fixture that breaks two constraints lists both.
+const REJECTS: &[(&str, &[&str])] = &[
+    ("reject-missing-id.nt", &["minCount"]),
+    ("reject-two-ids.nt", &["maxCount"]),
+    ("reject-id-typed.nt", &["datatype"]),
+    ("reject-empty-id.nt", &["minLength"]),
+    ("reject-bad-id.nt", &["pattern"]),
+    ("reject-missing-file.nt", &["minCount"]),
+    ("reject-two-files.nt", &["maxCount"]),
+    ("reject-empty-file.nt", &["minLength"]),
+    ("reject-file-typed.nt", &["datatype"]),
+    ("reject-missing-kind.nt", &["minCount"]),
+    ("reject-two-kinds.nt", &["maxCount"]),
+    ("reject-unknown-kind.nt", &["in"]),
+    ("reject-literal-dependency.nt", &["class", "nodeKind"]),
+    ("reject-dangling-dependency.nt", &["class"]),
 ];
 
 #[test]
@@ -75,13 +76,16 @@ fn the_valid_fixture_conforms_at_exit_0() {
 
 #[test]
 fn every_rejecting_fixture_is_refused_at_exit_1_for_its_constraint() {
-    for (name, component) in REJECTS {
+    for (name, expected) in REJECTS {
         let fixture = fixture_dir().join(name);
         assert_eq!(pv_exit(&fixture), 1, "{name} must be refused at exit 1");
+        let mut got = components(&fixture);
+        got.sort_unstable();
+        let mut want: Vec<&str> = expected.to_vec();
+        want.sort_unstable();
         assert_eq!(
-            components(&fixture),
-            vec![*component],
-            "{name} must break exactly the `{component}` constraint"
+            got, want,
+            "{name} must break exactly the constraints {want:?}"
         );
     }
 }
