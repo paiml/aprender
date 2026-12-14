@@ -222,3 +222,10 @@ fn grade_selftest_deterministic_and_catches_tampered_starter() {
     assert_eq!(rc_bad, 1);
     assert!(out_bad.contains("FAIL G1"), "{out_bad}");
 }
+
+#[test]
+fn grade_help_labels_evidence_format_as_draft() {
+    let (rc, out, err) = pv_grade(&["--help"]);
+    assert_eq!(rc, 0, "stderr={err}");
+    assert!(out.contains("DRAFT format"), "{out}");
+}

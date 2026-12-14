@@ -19,13 +19,13 @@ pub struct GradeArgs {
     /// Path to the grading contract YAML
     #[arg(long = "contract", value_name = "GRADING_YAML")]
     pub contract_flag: Option<PathBuf>,
-    /// Path to the N-Triples evidence graph
+    /// Path to the N-Triples evidence graph (DRAFT format: the evidence graph format is a draft and may change)
     #[arg(long = "evidence", value_name = "EVIDENCE_NT")]
     pub evidence_flag: Option<PathBuf>,
     /// Path to the grading contract YAML
     #[arg(value_name = "GRADING_YAML")]
     pub contract_pos: Option<PathBuf>,
-    /// Path to the N-Triples evidence graph
+    /// Path to the N-Triples evidence graph (DRAFT format: the evidence graph format is a draft and may change)
     #[arg(value_name = "EVIDENCE_NT")]
     pub evidence_pos: Option<PathBuf>,
     /// Optional behaviour contract YAML to check against
