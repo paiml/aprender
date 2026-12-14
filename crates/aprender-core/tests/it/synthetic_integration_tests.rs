@@ -48,5 +48,5 @@ impl Embeddable for TextSample {
     }
 }
 
-include!("includes/synthetic_integration_eda.rs");
-include!("includes/synthetic_integration_cache.rs");
+include!("../includes/synthetic_integration_eda.rs");
+include!("../includes/synthetic_integration_cache.rs");

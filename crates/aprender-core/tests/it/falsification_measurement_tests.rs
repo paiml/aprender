@@ -59,5 +59,5 @@ fn run_cbtop(id: &str, args: &[&str]) -> std::process::Output {
     output
 }
 
-include!("includes/falsification_measurement.rs");
-include!("includes/falsification_measurement_scoring.rs");
+include!("../includes/falsification_measurement.rs");
+include!("../includes/falsification_measurement_scoring.rs");

@@ -25,7 +25,7 @@ use aprender::primitives::Vector;
 use std::fs;
 use tempfile::tempdir;
 
-const AUTH_SOURCE: &str = include_str!("../src/index/persistent_hnsw.rs");
+const AUTH_SOURCE: &str = include_str!("../../src/index/persistent_hnsw.rs");
 
 fn fixture(idx: &mut PersistentHnsw) {
     idx.add("a", Vector::from_slice(&[1.0, 0.0, 0.0]));
