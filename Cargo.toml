@@ -885,6 +885,9 @@ path = "src/lib.rs"
 [profile.dev]
 debug = "line-tables-only"
 
+[profile.dev.package."*"]
+debug = 0
+
 # ----------------------------------------------------------------------------
 # proptest debug-assertion workaround (Toyota Way: root-cause flaky-test fix)
 # ----------------------------------------------------------------------------
