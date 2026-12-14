@@ -357,6 +357,7 @@ pub mod paged_kv;
 /// - Data Parallelism (DP): Replicate model, split batches
 /// - ZeRO-Inference: Memory offload to CPU
 pub mod parallel;
+pub(crate) mod phase_timings;
 /// PTX Parity Validation — GH-219
 ///
 /// Validates that batched GPU kernels maintain structural parity with their
