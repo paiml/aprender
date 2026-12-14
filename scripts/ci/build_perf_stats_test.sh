@@ -221,10 +221,11 @@ cat > "$TD/bp26bin/cargo" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
   "nextest run "*)
+    # real nextest writes its JUnit under <workspace>/target/nextest even when CARGO_TARGET_DIR is set (#8495)
     if [ -n "${STUB_JUNIT_SRC:-}" ]; then
-      mkdir -p "${CARGO_TARGET_DIR:-target}/nextest/ci"
-      if [ "$STUB_JUNIT_SRC" = "EMPTY" ]; then : > "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
-      else cp "$STUB_JUNIT_SRC" "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"; fi
+      mkdir -p "target/nextest/ci"
+      if [ "$STUB_JUNIT_SRC" = "EMPTY" ]; then : > "target/nextest/ci/junit.xml"
+      else cp "$STUB_JUNIT_SRC" "target/nextest/ci/junit.xml"; fi
     fi ;;
   "test "*"--no-run"*) ;;
   "test "*) [ -z "${STUB_CARGO_OUT:-}" ] || printf '%b\n' "$STUB_CARGO_OUT" ;;
@@ -238,10 +239,11 @@ BAD_XML="$REPO/scripts/fixtures/test-time-rank/malformed.xml"
 printf 'ALL\n' > "$TD/bp26all/mode.txt"; : > "$TD/bp26all/crates.txt"
 run_bp26() { # id plan junit_src cargo_out fail_pat fail_rc want_rc want_nx want_int
   local id="$1" plan="$2" js="$3" co="$4" fp="$5" fr="$6" wrc="$7" wnx="$8" wint="$9" rc=0
-  mkdir -p "$TD/$id/tgt"
-  PATH="$TD/bp26bin:$BIN:$PATH" CARGO_TARGET_DIR="$TD/$id/tgt" STUB_JUNIT_SRC="$js" STUB_CARGO_OUT="$co" \
+  mkdir -p "$TD/$id/tgt" "$TD/$id/ws"
+  # run from a workspace root, as ci.yml does: the stub writes nextest's JUnit under $PWD/target
+  ( cd "$TD/$id/ws" && PATH="$TD/bp26bin:$BIN:$PATH" CARGO_TARGET_DIR="$TD/$id/tgt" STUB_JUNIT_SRC="$js" STUB_CARGO_OUT="$co" \
     CARGO_FAIL="$fp" CARGO_FAIL_RC="$fr" BUILD_PERF_MARKS_FILE="$TD/$id/marks.txt" BUILD_PERF_CGROUP_DIR="$CG" \
-    bash "$CARGO_SH" "$plan" > "$TD/$id.out" 2>&1 || rc=$?
+    bash "$CARGO_SH" "$plan" > "$TD/$id.out" 2>&1 ) || rc=$?
   check "BP-26 $id rc=$wrc" test "$rc" -eq "$wrc"
   check "BP-26 $id nextest=$wnx" grep -qxF "BUILD-PERF-002 executed-tests step=nextest_run count=$wnx" "$TD/$id.out"
   check "BP-26 $id integ=$wint" grep -qxF "BUILD-PERF-002 executed-tests step=integration_tests count=$wint" "$TD/$id.out"

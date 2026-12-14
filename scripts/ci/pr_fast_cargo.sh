@@ -51,7 +51,10 @@ count_cargo_test_log() {
   awk '{sub(/\r$/,"")} /^test result: (ok|FAILED)\. [0-9]+ passed; [0-9]+ failed(;|$)/{t+=$4+$6; s++} END{print (s>0 ? t : "not_measured")}' "$1"
 }
 run_nextest() {
-  local rc=0 j="${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
+  # nextest's store is <workspace>/target/nextest, even when CARGO_TARGET_DIR is set (only
+  # build artifacts move). The script runs from the workspace root (ci.yml cd's to it), so
+  # this path is where the JUnit report actually lands (#8495).
+  local rc=0 j="target/nextest/ci/junit.xml"
   mark nextest_run_start; run "$@" || rc=$?
   [ "$rc" -ne 0 ] || mark nextest_run_end
   [ -z "${BUILD_PERF_MARKS_FILE:-}" ] || [ ! -s "$j" ] || cp -f -- "$j" "$(dirname -- "$BUILD_PERF_MARKS_FILE")/junit.xml" 2>/dev/null || true
