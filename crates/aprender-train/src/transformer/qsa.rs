@@ -209,6 +209,14 @@ pub fn qsa_backward(
     Ok(QsaGrads { dq, dk, dv, dgate })
 }
 
+/// Differentiable tensor op for [`qsa_forward`] / [`qsa_backward`].
+pub fn qsa_tensor(c: QsaConfig, x: [&crate::Tensor; 4], s: &[Vec<usize>]) -> Result<crate::Tensor> {
+    let [q, k, v, g] = x.map(|t| t.data().to_vec());
+    let (out, cache) = qsa_forward(c, &q, &k, &v, &g, s)?;
+    Ok(super::qwen4_gated_residual::wrap_op(out, x, move |go| {
+        qsa_backward(&cache, &q, &k, &v, go).ok().map(|gr| [gr.dq, gr.dk, gr.dv, gr.dgate])
+    }))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

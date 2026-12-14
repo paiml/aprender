@@ -11,19 +11,34 @@ pub struct Qwen4GatedResidual {
     pub w: [Tensor; 4],
 }
 
-struct FnBwd<F: Fn()>(F);
+pub(crate) struct FnBwd<F: Fn()>(pub(crate) F);
 impl<F: Fn()> BackwardOp for FnBwd<F> {
     fn backward(&self) {
         (self.0)();
     }
 }
-fn prop(t: &Tensor, g: Vec<f32>) {
+pub(crate) fn prop(t: &Tensor, g: Vec<f32>) {
     if t.requires_grad() {
         t.accumulate_grad(Array1::from(g));
         if let Some(op) = t.backward_op() {
             op.backward();
         }
     }
+}
+pub(crate) fn wrap_op<const N: usize>(
+    out: Vec<f32>,
+    ins: [&Tensor; N],
+    f: impl Fn(&[f32]) -> Option<[Vec<f32>; N]> + 'static,
+) -> Tensor {
+    let mut res = Tensor::from_vec(out, ins.iter().any(|t| t.requires_grad()));
+    if let (true, cs, rg) = (res.requires_grad(), ins.map(Clone::clone), res.grad_cell()) {
+        res.set_backward_op(Rc::new(FnBwd(move || {
+            if let Some(gs) = rg.borrow().as_ref().and_then(|g| f(g.as_slice().unwrap_or(&[]))) {
+                cs.iter().zip(gs).for_each(|(t, g)| prop(t, g));
+            }
+        })));
+    }
+    res
 }
 
 impl Qwen4GatedResidual {
