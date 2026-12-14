@@ -6,8 +6,9 @@ use std::path::{Component, Path, PathBuf};
 use std::{fmt::Display, fs, io::ErrorKind, mem::take};
 type Map = BTreeMap<String, (Vec<String>, Vec<String>)>;
 type Cache = BTreeMap<PathBuf, Map>;
-type Vis = BTreeSet<(PathBuf, String)>;
+type Acc = (BTreeSet<(PathBuf, String)>, Vec<String>);
 type Args = ([Vec<String>; 2], Vec<String>);
+type It = std::vec::IntoIter<String>;
 type Res<T = ()> = Result<T, String>;
 /// A `ci:*` vocabulary term under `https://ont.paiml.dev/v1alpha1/ci/`.
 pub fn ci(name: &str) -> String {
@@ -72,9 +73,9 @@ fn read_mk(p: &Path, req: bool) -> Res<Map> {
         .then_some(ts)
         .ok_or_else(|| err("Makefile", "unclosed define"))
 }
-fn mk_cut(l: &str) -> (&str, bool) {
+fn mk_cut(l: &str, raw: bool) -> (&str, bool) {
     let (mut q, mut e, mut d, mut eq) = (None, false, 0u32, false);
-    for (i, c) in l.char_indices() {
+    for (i, c) in l.char_indices().take_while(|_| !raw) {
         match (qstep(&mut q, &mut e, c).1, c, d) {
             (true, '#', _) => return (&l[..i], eq),
             (true, ';', 0) => return (l, eq),
@@ -87,23 +88,14 @@ fn mk_cut(l: &str) -> (&str, bool) {
     (l, eq)
 }
 fn mk_ln(i: usize, l: &str, c: &mut Vec<String>, d: &mut bool, m: &mut Map) -> Res {
-    let (l, eq) = if *d || l.starts_with('\t') {
-        (l, false)
-    } else {
-        mk_cut(l)
-    };
+    let (l, eq) = mk_cut(l, *d || l.starts_with('\t'));
     let t = l.trim();
     let kw = t.split([' ', '\t', '(', '#']).next().unwrap_or("");
+    let df = kw == "define" || t.starts_with("override define") || t.starts_with("export define");
     let dirs = "include -include sinclude export unexport override vpath undefine";
     match (l.starts_with('\t'), *d, l.starts_with(' ')) {
         (_, true, _) => *d = kw != "endef",
-        (false, _, _)
-            if kw == "define"
-                || t.starts_with("override define")
-                || t.starts_with("export define") =>
-        {
-            *d = true;
-        }
+        (false, _, _) if df => *d = true,
         _ if t.is_empty() => {}
         (false, _, _) if has("ifeq ifneq ifdef ifndef else endif", kw) => {}
         (true, _, _) if !c.is_empty() => c
@@ -157,16 +149,9 @@ fn rel(r: &Path, cur: &Path, arg: &str, dir: bool) -> Res<PathBuf> {
     }
     Ok(out)
 }
-fn resolve(
-    r: &Path,
-    c: &Path,
-    cmd: &str,
-    mk: &mut Cache,
-    vis: &mut Vis,
-    out: &mut Vec<String>,
-) -> Res<Vec<String>> {
+fn resolve(r: &Path, c: &Path, cmd: &str, mk: &mut Cache, a: &mut Acc) -> Res<Vec<String>> {
     let Some(([dirs, files], mut st)) = parse_args(cmd, "make")? else {
-        out.push(cmd.into());
+        a.1.push(cmd.into());
         return Ok(vec![cmd.into()]);
     };
     st.is_empty().then(|| st.push("all".into()));
@@ -182,12 +167,12 @@ fn resolve(
         let Some((deps, cmds)) = mk[&mf].get(&k).cloned() else {
             return Err(err("Makefile", &k));
         };
-        if vis.insert((mf.clone(), k)) {
+        if a.0.insert((mf.clone(), k)) {
             deps.iter()
                 .filter(|d| mk[&mf].contains_key(*d))
                 .for_each(|d| st.push(d.clone()));
             for s in cmds.iter().flat_map(|l| split_cmds(l, true)) {
-                resolve(r, &dir, &s, mk, vis, out)?;
+                resolve(r, &dir, &s, mk, a)?;
             }
         }
     }
@@ -237,14 +222,14 @@ fn step(root: &Path, wf: &str, j: &str, i: usize, v: &Value, mk: &mut Cache, g: 
     g.insert(subj.clone(), RDF_TYPE, Term::iri(ci("Step")));
     let mut add = |p, v: Option<&str>| v.map(|x| g.insert(subj.clone(), ci(p), Term::string(x)));
     let _ = [("workflow", wf), ("job", j), ("stepId", &sid)].map(|(p, v)| add(p, Some(v)));
-    let (uses, mut cmds, mut vis) = (ys(sm, "uses", wf)?, Vec::new(), BTreeSet::new());
+    let (uses, mut acc) = (ys(sm, "uses", wf)?, (BTreeSet::new(), Vec::new()));
     let _ = [("name", ys(sm, "name", wf)?), ("calls", uses)].map(|(p, v)| add(p, v));
     for cmd in ys(sm, "run", wf)?.map_or(vec![], |r| split_cmds(r, false)) {
-        resolve(root, Path::new(""), &cmd, mk, &mut vis, &mut cmds)?
+        resolve(root, Path::new(""), &cmd, mk, &mut acc)?
             .iter()
             .for_each(|c| _ = add("calls", Some(c)));
     }
-    let fjs: Vec<_> = cmds.iter().filter_map(|c| args(c, "forjar")).collect();
+    let fjs: Vec<_> = acc.1.iter().filter_map(|c| args(c, "forjar")).collect();
     let fj = |s: &str| fjs.iter().any(|a| a.first().is_some_and(|x| x == s));
     let allow = "actions/checkout actions/cache actions/cache/restore actions/cache/save swatinem/rust-cache actions/upload-artifact actions/download-artifact";
     let ok_u = uses.and_then(|u| u.split_once('@')).is_some_and(|(a, r)| {
@@ -257,7 +242,7 @@ fn step(root: &Path, wf: &str, j: &str, i: usize, v: &Value, mk: &mut Cache, g: 
         (true, _, _) => "forjar_gate",
         (_, true, _) => "forjar_action",
         (_, _, Some(_)) if ok_u => "allowlisted_setup",
-        (_, _, None) if !cmds.is_empty() && cmds.iter().all(|c| tc(c)) => "allowlisted_setup",
+        (_, _, None) if !acc.1.is_empty() && acc.1.iter().all(|c| tc(c)) => "allowlisted_setup",
         _ => "none",
     };
     add("stepClass", Some(cls));
@@ -307,7 +292,7 @@ fn sh(s: &str, ops: bool) -> Vec<String> {
     }
     out
 }
-fn find_bin(cmd: &str, bin: &str) -> Option<std::vec::IntoIter<String>> {
+fn find_bin(cmd: &str, bin: &str) -> Option<It> {
     let mut it = sh(cmd, false).into_iter();
     while let Some(t) = it.next() {
         if has("-u --unset -C --chdir -S --split-string", &t) {
@@ -321,43 +306,50 @@ fn find_bin(cmd: &str, bin: &str) -> Option<std::vec::IntoIter<String>> {
     }
     None
 }
-fn mk_opt(t: &str, it: &mut impl Iterator<Item = String>, out: &mut [Vec<String>; 2]) -> Res<bool> {
-    for p in ["--directory", "-C", "--file", "--makefile", "-f"] {
-        let i = usize::from(has("--file --makefile -f", p));
-        if t == p {
-            out[i].push(it.next().ok_or_else(|| err("Makefile", t))?);
-            return Ok(true);
+fn mk_val(t: &str, it: &mut It, r: Option<&str>) -> Res<String> {
+    r.map(str::to_string)
+        .or_else(|| it.next())
+        .ok_or_else(|| err("Makefile", t))
+}
+fn mk_opt(t: &str, it: &mut It, out: &mut [Vec<String>; 2], num: &mut bool) -> Res<bool> {
+    let Some(s) = t.strip_prefix('-') else {
+        return Ok(false);
+    };
+    if let Some(l) = s.strip_prefix('-') {
+        let (k, eq) = l.split_once('=').map_or((l, None), |(a, b)| (a, Some(b)));
+        if !has("directory file makefile", k) {
+            return Ok(false);
         }
-        let s = t.strip_prefix(p);
-        let v = s.and_then(|x| (p.len() <= 2).then_some(x).or_else(|| x.strip_prefix('=')));
-        if let Some(v) = v {
-            out[i].push(v.into());
-            return Ok(true);
+        out[usize::from(k != "directory")].push(mk_val(t, it, eq)?);
+    } else if let Some((i, c)) = s.char_indices().find(|&(_, c)| "CfIoWEjl".contains(c)) {
+        let r = &s[i + 1..];
+        match (c, r.is_empty()) {
+            ('C' | 'f', e) => out[usize::from(c == 'f')].push(mk_val(t, it, (!e).then_some(r))?),
+            ('I' | 'o' | 'W' | 'E', true) => _ = it.next(),
+            ('j' | 'l', true) => *num = true,
+            _ => {}
         }
     }
-    Ok(false)
+    Ok(true)
 }
 fn parse_args(cmd: &str, bin: &str) -> Res<Option<Args>> {
     let Some(mut it) = find_bin(cmd, bin) else {
         return Ok(None);
     };
-    let vf = if bin == "make" {
-        "-I --include-dir -o --old-file --assume-old -W --what-if --new-file --assume-new -E --eval"
-    } else {
-        "-c --config -f --file -C --directory -p --profile --format --env -t --target --component"
-    };
-    let (mut cf, mut ts, mut num) = ([Vec::new(), Vec::new()], Vec::new(), false);
+    let m = "--include-dir --old-file --assume-old --what-if --new-file --assume-new --eval";
+    let o =
+        "-c --config -f --file -C --directory -p --profile --format --env -t --target --component";
+    let vf = if bin == "make" { m } else { o };
+    let (mut cf, mut ts, mut num, mut end) = ([Vec::new(), Vec::new()], Vec::new(), false, false);
     while let Some(t) = it.next() {
-        let n = take(&mut num);
-        if t.is_empty() || (n && is_ver(&t)) || (bin == "make" && mk_opt(&t, &mut it, &mut cf)?) {
-            continue;
-        }
-        if has(vf, &t) {
-            let _ = it.next();
-        } else if has("-j --jobs -l --load-average", &t) {
-            num = true;
-        } else if !t.starts_with('-') && !t.contains('=') {
-            ts.push(t);
+        match (t.is_empty(), take(&mut num) && is_ver(&t), end) {
+            (true, _, _) | (_, true, _) => {}
+            (_, _, false) if t == "--" => end = true,
+            (_, _, false) if bin == "make" && mk_opt(&t, &mut it, &mut cf, &mut num)? => {}
+            (_, _, false) if has(vf, &t) => _ = it.next(),
+            (_, _, false) if has("--jobs --load-average", &t) => num = true,
+            (_, _, e) if (e || !t.starts_with('-')) && !t.contains('=') => ts.push(t),
+            _ => {}
         }
     }
     Ok(Some((cf, ts)))

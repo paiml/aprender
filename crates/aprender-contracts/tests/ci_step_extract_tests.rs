@@ -775,3 +775,93 @@ fn regression_target_specific_vars_and_make_boolean_flags() {
         );
     }
 }
+
+#[test]
+fn regression_combined_short_make_flags_and_double_dash() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let wf_dir = root.join(".github/workflows");
+    let sub = root.join("sub");
+    std::fs::create_dir_all(&wf_dir).expect("create workflows dir");
+    std::fs::create_dir_all(&sub).expect("create sub dir");
+
+    std::fs::write(
+        root.join("Makefile"),
+        concat!(
+            "all:\n",
+            "\t@echo default-all\n",
+            "gate:\n",
+            "\t@forjar gate check\n",
+            "-p:\n",
+            "\t@forjar gate check\n",
+            "-f:\n",
+            "\t@forjar action run dash-f\n",
+        ),
+    )
+    .expect("write root Makefile");
+    std::fs::write(sub.join("Makefile"), "gate:\n\t@forjar action run sub\n")
+        .expect("write sub/Makefile");
+    std::fs::write(root.join("custom.mk"), "gate:\n\t@echo custom-ok\n").expect("write custom.mk");
+
+    let wf = wf_dir.join("mk3.yml");
+    std::fs::write(
+        &wf,
+        concat!(
+            "jobs:\n",
+            "  mk3:\n",
+            "    steps:\n",
+            "      - run: make -sC sub gate\n",
+            "      - run: make -sCsub gate\n",
+            "      - run: make -pC sub gate\n",
+            "      - run: make -sf custom.mk gate\n",
+            "      - run: make -sfcustom.mk gate\n",
+            "      - run: make -sI inc gate\n",
+            "      - run: make -sIinc gate\n",
+            "      - run: make -sj 4 gate\n",
+            "      - run: make -sj4 gate\n",
+            "      - run: make -- -p\n",
+            "      - run: make -- -f\n",
+        ),
+    )
+    .expect("write mk3.yml");
+
+    let g = extract(root, None).expect("combined short flags & -- extract");
+    let w = ".github/workflows/mk3.yml";
+    let expected = [
+        ("forjar_action", "make:gate"),
+        ("forjar_action", "make:gate"),
+        ("forjar_action", "make:gate"),
+        ("none", "make:gate"),
+        ("none", "make:gate"),
+        ("forjar_gate", "make:gate"),
+        ("forjar_gate", "make:gate"),
+        ("forjar_gate", "make:gate"),
+        ("forjar_gate", "make:gate"),
+        ("forjar_gate", "make:-p"),
+        ("forjar_action", "make:-f"),
+    ];
+    for (i, (cls, call)) in expected.iter().enumerate() {
+        let id = format!("step-{i}");
+        assert_eq!(step_class(&g, w, "mk3", &id), *cls, "{id}");
+        let subj = iri_path("ci-step", &[w, "mk3", &id]);
+        assert!(
+            g.objects(&subj, &ci("calls"))
+                .contains(&&Term::string(*call)),
+            "{id} must call {call}"
+        );
+    }
+
+    for bad in ["make -sC missing_dir gate", "make -sC", "make -sf"] {
+        std::fs::write(
+            &wf,
+            format!("jobs:\n  b:\n    steps:\n      - run: {bad}\n"),
+        )
+        .expect("write bad mk3.yml");
+        assert!(
+            extract(root, None)
+                .expect_err("bad combined short flag must fail closed")
+                .contains("UNMEASURED"),
+            "{bad}"
+        );
+    }
+}
