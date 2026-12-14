@@ -174,7 +174,7 @@ fn edge_cases_for_classification_makefile_syntax_and_completeness() {
 
     let subj5 = iri_path("ci-step", &[wf, "real", "step-5"]);
     assert!(g
-        .objects(&subj5, &RDF_TYPE)
+        .objects(&subj5, RDF_TYPE)
         .contains(&&Term::iri(ci("Step"))));
     assert!(g
         .objects(&subj5, &ci("calls"))

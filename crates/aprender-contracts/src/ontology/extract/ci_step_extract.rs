@@ -116,7 +116,7 @@ fn step(wf: &str, j: &str, i: usize, v: &Value, m: &Map<'_>, g: &mut Graph) -> R
     let sm = v.as_mapping().ok_or_else(|| err(wf, j))?;
     let sid = ys(sm, "id", wf)?.map_or_else(|| format!("step-{i}"), str::to_string);
     let subj = iri_path("ci-step", &[wf, j, &sid]);
-    if j.trim().is_empty() || sid.trim().is_empty() || !g.objects(&subj, &RDF_TYPE).is_empty() {
+    if j.trim().is_empty() || sid.trim().is_empty() || !g.objects(&subj, RDF_TYPE).is_empty() {
         return Err(err(wf, format_args!("bad id `{j}/{sid}`")));
     }
     g.insert(subj.clone(), RDF_TYPE, Term::iri(ci("Step")));
