@@ -14,7 +14,7 @@ fn apr_gpu_provenance(
 /// GH-87 / GH-471: APR GPU serve with Q4K detection.
 ///
 /// Two paths:
-///   1. Q4K APR (ALB-095): spawn_apr_q4k_inference_thread → pool allocator → 15 tok/s
+///   1. Q4K APR (ALB-095): spawn_apr_q4k_inference_thread → pool allocator
 ///   2. F32 APR: MappedAprModel → OwnedQuantizedModel → OwnedQuantizedModelCuda (GGUF path)
 ///
 /// Try Q4K path first (avoids redundant is_apr_q4k scan). Falls back to F32 on error.

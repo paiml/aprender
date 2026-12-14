@@ -188,7 +188,7 @@ mod fixture_tests {
     /// F-16 (scaffolding): a stored media reference must sit under the root placeholder.
     #[test]
     fn reader_refuses_an_absolute_media_reference() {
-        let edited = FIXTURE.replace("file:///__ROOT__/", "file:///home/noah/");
+        let edited = FIXTURE.replace("file:///__ROOT__/", "file:///home/example/");
         let refusal = fcpxml::read(&edited).expect_err("absolute path is refused");
         assert_eq!(refusal.rule, "F-16");
     }
@@ -196,7 +196,7 @@ mod fixture_tests {
     #[test]
     fn writer_refuses_an_absolute_relative_path() {
         let mut p = media_fixture();
-        p.assets[0].rel_path = "/home/noah/video-a.mov".into();
+        p.assets[0].rel_path = "/home/example/video-a.mov".into();
         assert_eq!(fcpxml::write(&p).expect_err("refused").rule, "F-16");
     }
 
@@ -304,7 +304,7 @@ mod fixture_tests {
     fn reader_refuses_an_uncounted_asset_with_an_absolute_source() {
         let edited = FIXTURE.replace(
             "  </resources>",
-            "    <asset id=\"a9\"><media-rep kind=\"original-media\" src=\"file:///home/noah/.ssh/id_rsa\"/></asset>\n  </resources>",
+            "    <asset id=\"a9\"><media-rep kind=\"original-media\" src=\"file:///home/example/.ssh/id_rsa\"/></asset>\n  </resources>",
         );
         assert_ne!(edited, FIXTURE, "the edit must change the file");
         assert_eq!(refusal_rule(&edited), "F-16");
@@ -338,7 +338,7 @@ mod fixture_tests {
     fn reader_refuses_an_absolute_path_in_any_element() {
         let edited = FIXTURE.replace(
             "<format id=\"r1\" frameDuration=",
-            "<format id=\"r1\" src=\"/home/noah/x\" frameDuration=",
+            "<format id=\"r1\" src=\"/home/example/x\" frameDuration=",
         );
         assert_ne!(edited, FIXTURE, "the edit must change the file");
         assert_eq!(refusal_rule(&edited), "F-16");
@@ -488,10 +488,10 @@ mod fixture_tests {
     #[test]
     fn reference_after_non_ascii_whitespace_is_refused() {
         for note in [
-            "x\u{a0}/home/noah/.ssh/id_rsa",
-            "see\u{2028}/home/noah/x",
-            "see\u{3000}/home/noah/x",
-            "see\u{a0}file:///home/noah/x",
+            "x\u{a0}/home/example/.ssh/id_rsa",
+            "see\u{2028}/home/example/x",
+            "see\u{3000}/home/example/x",
+            "see\u{a0}file:///home/example/x",
         ] {
             let mut p = media_fixture();
             p.markers[0].note = note.into();
@@ -503,7 +503,7 @@ mod fixture_tests {
         }
         let edited = FIXTURE.replace(
             "  </resources>",
-            "    <note>x\u{a0}/home/noah/x</note>\n  </resources>",
+            "    <note>x\u{a0}/home/example/x</note>\n  </resources>",
         );
         assert_eq!(refusal_rule(&edited), "F-16");
     }
@@ -519,7 +519,7 @@ mod fixture_tests {
         let table: &[(&str, bool)] = &[
             // refused
             ("x)/home/x", true),
-            ("x)/home/noah/.ssh/id_rsa", true),
+            ("x)/home/example/.ssh/id_rsa", true),
             ("50%/etc", true),
             ("~/x", true),
             (" //etc/x", true),
@@ -535,7 +535,7 @@ mod fixture_tests {
             ("C:/x", true),
             ("a \\\\server\\share", true),
             // a URL parser drops tab, CR and LF
-            ("see /\thome/noah/.ssh/id_rsa", true),
+            ("see /\thome/example/.ssh/id_rsa", true),
             ("see /\n/home/x", true),
             ("fi\tle://etc/passwd", true),
             ("fi\r\nle:/home/x", true),
@@ -614,20 +614,20 @@ mod fixture_tests {
     fn reader_refuses_a_path_in_comment_pi_or_cdata() {
         let comment = FIXTURE.replace(
             "  </resources>",
-            "    <!-- /home/noah/.ssh/id_rsa -->\n  </resources>",
+            "    <!-- /home/example/.ssh/id_rsa -->\n  </resources>",
         );
         assert_ne!(comment, FIXTURE, "the edit must change the file");
         assert_eq!(refusal_rule(&comment), "F-16");
 
         let pi = FIXTURE.replace(
             "  </resources>",
-            "    <?leak /home/noah/.ssh/id_rsa?>\n  </resources>",
+            "    <?leak /home/example/.ssh/id_rsa?>\n  </resources>",
         );
         assert_eq!(refusal_rule(&pi), "F-16");
 
         let cdata = FIXTURE.replace(
             "  </resources>",
-            "    <note><![CDATA[file:///home/noah/x]]></note>\n  </resources>",
+            "    <note><![CDATA[file:///home/example/x]]></note>\n  </resources>",
         );
         assert_eq!(refusal_rule(&cdata), "F-16");
     }
@@ -688,9 +688,9 @@ mod fixture_tests {
             "<!-- a note -->",
             "<?tool setting?>",
             "<note>hello</note>",
-            "<note>x <!--c-->/<!--c-->home/noah/.ssh/id_rsa</note>",
-            "<note>/<b/>home/noah/.ssh/id_rsa</note>",
-            "<note>/<?p?>home/noah/.ssh/id_rsa</note>",
+            "<note>x <!--c-->/<!--c-->home/example/.ssh/id_rsa</note>",
+            "<note>/<b/>home/example/.ssh/id_rsa</note>",
+            "<note>/<?p?>home/example/.ssh/id_rsa</note>",
         ] {
             assert_eq!(refusal_rule(&fixture_with(node)), "R7", "{node:?}");
         }
@@ -701,8 +701,8 @@ mod fixture_tests {
     #[test]
     fn reader_refuses_namespace_declarations() {
         for (node, rule) in [
-            ("<b xmlns:x=\"file:///home/noah/.ssh/id_rsa\"/>", "F-16"),
-            ("<b xmlns=\"/home/noah/.ssh/id_rsa\"/>", "F-16"),
+            ("<b xmlns:x=\"file:///home/example/.ssh/id_rsa\"/>", "F-16"),
+            ("<b xmlns=\"/home/example/.ssh/id_rsa\"/>", "F-16"),
             ("<b xmlns:x=\"urn:x\"/>", "R7"),
         ] {
             assert_eq!(refusal_rule(&fixture_with(node)), rule, "{node:?}");
@@ -716,9 +716,12 @@ mod fixture_tests {
         for (after, added) in [
             (
                 "src=\"file:///__ROOT__/r0/media/video-a.mov\"",
-                " xml:src=\"/home/noah/x\"",
+                " xml:src=\"/home/example/x\"",
             ),
-            ("value=\"media/video-a.mov\"", " xml:value=\"/home/noah/x\""),
+            (
+                "value=\"media/video-a.mov\"",
+                " xml:value=\"/home/example/x\"",
+            ),
         ] {
             let edited = FIXTURE.replacen(after, &format!("{after}{added}"), 1);
             assert_ne!(edited, FIXTURE, "the edit must change the file");
@@ -732,8 +735,8 @@ mod fixture_tests {
     #[test]
     fn doctype_cannot_hide_a_path() {
         for subset in [
-            "<!ENTITY leak \"/home/noah/.ssh/id_rsa\">",
-            "<!-- /home/noah/.ssh/id_rsa -->",
+            "<!ENTITY leak \"/home/example/.ssh/id_rsa\">",
+            "<!-- /home/example/.ssh/id_rsa -->",
         ] {
             let edited = FIXTURE.replace(
                 "<fcpxml version",
@@ -758,7 +761,7 @@ mod fixture_tests {
     /// in an id, a marker note, an attribute and element text.
     #[test]
     fn absolute_path_is_refused_anywhere_in_a_value() {
-        for id in ["see /home/noah/.ssh/id_rsa", "x C:\\Users\\noah"] {
+        for id in ["see /home/example/.ssh/id_rsa", "x C:\\Users\\example"] {
             let mut p = media_fixture();
             p.id = id.into();
             assert_eq!(
@@ -768,17 +771,17 @@ mod fixture_tests {
             );
         }
         let mut p = media_fixture();
-        p.markers[0].note = "see /home/noah/.ssh/id_rsa".into();
+        p.markers[0].note = "see /home/example/.ssh/id_rsa".into();
         assert_eq!(fcpxml::write(&p).expect_err("refused").rule, "F-16");
 
         let attr = FIXTURE.replace(
             "<format id=\"r1\" frameDuration=",
-            "<format id=\"r1\" note=\"see /home/noah/.ssh/id_rsa\" frameDuration=",
+            "<format id=\"r1\" note=\"see /home/example/.ssh/id_rsa\" frameDuration=",
         );
         assert_eq!(refusal_rule(&attr), "F-16");
         let text = FIXTURE.replace(
             "  </resources>",
-            "    <note>see /home/noah/.ssh/id_rsa</note>\n  </resources>",
+            "    <note>see /home/example/.ssh/id_rsa</note>\n  </resources>",
         );
         assert_eq!(refusal_rule(&text), "F-16");
     }
@@ -788,11 +791,11 @@ mod fixture_tests {
     #[test]
     fn file_uri_is_refused_anywhere_in_a_value() {
         let mut p = media_fixture();
-        p.id = "open file:///home/noah/.ssh/id_rsa now".into();
+        p.id = "open file:///home/example/.ssh/id_rsa now".into();
         assert_eq!(fcpxml::write(&p).expect_err("refused").rule, "F-16");
 
         let mut p = media_fixture();
-        p.markers[0].note = "copied from file:/home/noah/x".into();
+        p.markers[0].note = "copied from file:/home/example/x".into();
         assert_eq!(fcpxml::write(&p).expect_err("refused").rule, "F-16");
     }
 
