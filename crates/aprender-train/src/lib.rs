@@ -99,8 +99,6 @@ pub mod tokenizer;
 pub mod trace;
 pub mod tracking;
 pub mod train;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod train_engine;
 pub mod training;
 pub mod transformer;
 #[cfg(feature = "viz")]

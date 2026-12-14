@@ -24,6 +24,5 @@ mod run_tracing_test;
 mod runtime_wiring_pins;
 mod ship_two_001_const_pinning;
 mod storage_test;
-mod train_engine;
 mod tui_snapshot_test;
 mod wgpu_cuda_parity;
