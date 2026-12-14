@@ -6,6 +6,7 @@
 use anyhow::{Context, Result};
 use globset::GlobSet;
 use rayon::prelude::*;
+use sha2::{Digest, Sha256};
 
 use aprender_rag::{
     chunk::{RecursiveChunker, TimestampChunker},
@@ -143,6 +144,7 @@ fn to_persisted_chunk(chunk: &Chunk, doc: &Document) -> PersistedChunk {
         content: chunk.content.clone(),
         title: chunk.metadata.title.clone(),
         source: doc.source.clone(),
+        asset_id: String::new(),
         start_secs: chunk
             .metadata
             .custom
@@ -225,6 +227,34 @@ pub(crate) fn chunk_and_embed(
     }
 
     Ok((all_chunks, all_embeddings))
+}
+
+fn populate_assets(p: &mut PersistedIndex, docs: &[Document], base: &Path, r: &str) -> Result<()> {
+    let mut map: HashMap<String, (String, String)> = HashMap::new();
+    for d in docs.iter().filter(|d| !d.content.is_empty()) {
+        let raw = d.source.as_deref().unwrap_or("");
+        let fp = Path::new(raw);
+        let bytes = fs::read(fp).unwrap_or_else(|_| d.content.as_bytes().to_vec());
+        let sha = format!("{:x}", Sha256::digest(&bytes));
+        let source = crate::format_asset_source(r, fp.strip_prefix(base).unwrap_or(fp))?;
+        let ext = fp
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("document");
+        let row = crate::AssetRow {
+            asset_id: sha.clone(),
+            sha256: sha,
+            kind: ext.to_ascii_lowercase(),
+            source: source.clone(),
+        };
+        map.insert(raw.into(), (p.upsert_asset(row)?, source));
+    }
+    for pc in &mut p.chunks {
+        if let Some((aid, src)) = pc.source.as_deref().and_then(|s| map.get(s)) {
+            (pc.asset_id, pc.source) = (aid.clone(), Some(src.clone()));
+        }
+    }
+    Ok(())
 }
 
 /// Discover files and load documents, reporting progress.
@@ -334,6 +364,7 @@ pub(crate) fn save_index(
     classification: &HashMap<String, usize>,
     sqlite: bool,
 ) -> Result<()> {
+    persisted.validate()?;
     let output_path = Path::new(output);
     fs::create_dir_all(output_path)?;
 
@@ -437,11 +468,20 @@ pub(crate) fn run_index(
     exclude_patterns: &[String],
     dedup: bool,
     sqlite: bool,
+    root_id: Option<&str>,
 ) -> Result<()> {
     let path = Path::new(path);
     if !path.exists() {
         anyhow::bail!("Path not found: {}", path.display());
     }
+    let base = path
+        .is_file()
+        .then(|| path.parent())
+        .flatten()
+        .unwrap_or(path);
+    let def = base.file_name().and_then(|n| n.to_str()).unwrap_or("local");
+    let root_id = root_id.unwrap_or(def).trim_end_matches(['/', '\\']);
+    crate::validate_asset_source(root_id)?;
 
     let exclude = build_exclude_set(exclude_patterns)?;
     let (files, classification, documents) = discover_and_load(path, recursive, jobs, &exclude)?;
@@ -465,13 +505,15 @@ pub(crate) fn run_index(
         all_chunks.len()
     );
 
-    let persisted = PersistedIndex {
+    let mut persisted = PersistedIndex {
         chunks: all_chunks,
         embeddings: all_embeddings,
         dimension: actual_dimension,
         embedder_type: embedder_name,
         model_name,
+        ..Default::default()
     };
+    populate_assets(&mut persisted, &documents, base, root_id)?;
 
     save_index(
         &persisted,
@@ -539,6 +581,7 @@ mod tests {
             exclude,
             dedup,
             false,
+            None,
         )
     }
 
@@ -674,6 +717,7 @@ mod tests {
             &[],
             false,
             true,
+            None,
         )
         .expect_err("sqlite feature off");
         assert!(err.to_string().contains("'sqlite' feature"), "{err}");

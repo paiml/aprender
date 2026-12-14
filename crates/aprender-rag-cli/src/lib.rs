@@ -178,6 +178,10 @@ pub enum Commands {
         /// Incremental mode: only re-index changed files (requires --sqlite)
         #[arg(long, default_value = "false")]
         incremental: bool,
+
+        /// Logical root identifier prepended to relative asset paths (never absolute)
+        #[arg(long)]
+        root_id: Option<String>,
     },
 
     /// Query the RAG pipeline
@@ -478,32 +482,137 @@ enum EvalAction {
     },
 }
 
+/// Asset table row (one per deduplicated source file).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetRow {
+    pub asset_id: String,
+    pub sha256: String,
+    pub kind: String,
+    pub source: String,
+}
+
+/// Citation edge in the `cites` table.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CiteRow {
+    pub citing_sha256: String,
+    pub cited_sha256: String,
+}
+
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn check_cite(c: &str, d: &str, ok: bool) -> Result<()> {
+    if !(ok && is_sha256(c) && is_sha256(d) && !c.eq_ignore_ascii_case(d)) {
+        anyhow::bail!("Invalid cite ({c} -> {d})");
+    }
+    Ok(())
+}
+
+/// Reject empty, absolute, UNC/drive-prefixed, `file://`, or `..` traversal sources.
+pub fn validate_asset_source(s: &str) -> Result<()> {
+    let (b, p) = (s.as_bytes(), std::path::Path::new(s));
+    let bad = s.trim().is_empty() || p.is_absolute() || s.starts_with(['/', '\\']);
+    let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+    let up = p.components().any(|c| c == std::path::Component::ParentDir);
+    if bad || drive || up || s.starts_with("file://") {
+        anyhow::bail!("Absolute or invalid asset source: '{s}'");
+    }
+    Ok(())
+}
+
+/// Format and validate `root_id + "/" + rel_path` (never absolute).
+pub fn format_asset_source(root_id: &str, rel_path: &std::path::Path) -> Result<String> {
+    let root = root_id.trim_end_matches(['/', '\\']);
+    let rel_str = rel_path.to_string_lossy().replace('\\', "/");
+    let rel = rel_str.trim_start_matches("./");
+    validate_asset_source(root)?;
+    validate_asset_source(rel)?;
+    Ok(format!("{root}/{rel}"))
+}
+
 /// Persisted index structure
-#[derive(Serialize, Deserialize)]
-struct PersistedIndex {
-    chunks: Vec<PersistedChunk>,
-    embeddings: Vec<Vec<f32>>,
-    dimension: usize,
+#[derive(Default, Serialize, Deserialize)]
+pub struct PersistedIndex {
+    pub chunks: Vec<PersistedChunk>,
+    pub embeddings: Vec<Vec<f32>>,
+    pub dimension: usize,
     /// Embedder type used (for query compatibility)
     #[serde(default)]
-    embedder_type: String,
+    pub embedder_type: String,
     /// Model name (for semantic embeddings)
     #[serde(default)]
     model_name: Option<String>,
+    #[serde(default)]
+    pub assets: Vec<AssetRow>,
+    #[serde(default)]
+    pub cites: Vec<CiteRow>,
 }
 
 /// Persisted chunk data
-#[derive(Serialize, Deserialize)]
-struct PersistedChunk {
-    content: String,
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct PersistedChunk {
+    pub content: String,
     title: Option<String>,
-    source: Option<String>,
+    pub source: Option<String>,
+    #[serde(default)]
+    pub asset_id: String,
     /// Timestamp metadata for media-derived chunks
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start_secs: Option<f64>,
     /// Timestamp metadata for media-derived chunks
     #[serde(default, skip_serializing_if = "Option::is_none")]
     end_secs: Option<f64>,
+}
+
+impl PersistedIndex {
+    /// Insert or deduplicate an asset row by `sha256`, rejecting invalid/absolute sources.
+    pub fn upsert_asset(&mut self, asset: AssetRow) -> Result<String> {
+        anyhow::ensure!(is_sha256(&asset.sha256), "Bad sha256: {}", asset.sha256);
+        validate_asset_source(&asset.source)?;
+        if let Some(a) = self.assets.iter().find(|a| a.sha256 == asset.sha256) {
+            return Ok(a.asset_id.clone());
+        }
+        let id = asset.asset_id.clone();
+        self.assets.push(asset);
+        Ok(id)
+    }
+
+    /// Add a citation edge `(citing, cited)`, deduplicated and rejecting self-cites or missing citing sha.
+    pub fn add_cite(&mut self, citing: &str, cited: &str) -> Result<bool> {
+        let has = self.assets.iter().any(|a| a.sha256 == citing);
+        check_cite(citing, cited, has)?;
+        let edge = CiteRow {
+            citing_sha256: citing.into(),
+            cited_sha256: cited.into(),
+        };
+        if self.cites.contains(&edge) {
+            return Ok(false);
+        }
+        self.cites.push(edge);
+        Ok(true)
+    }
+
+    /// Verify asset table, chunk `asset_id` integrity, non-absolute sources, and `cites` invariants.
+    pub fn validate(&self) -> Result<()> {
+        use std::collections::HashSet;
+        let (mut shas, mut ids, mut cites) = (HashSet::new(), HashSet::new(), HashSet::new());
+        for a in &self.assets {
+            anyhow::ensure!(is_sha256(&a.sha256), "Bad sha256: {}", a.sha256);
+            validate_asset_source(&a.source)?;
+            anyhow::ensure!(shas.insert(a.sha256.as_str()), "Duplicate asset sha256");
+            ids.insert(a.asset_id.as_str());
+        }
+        for c in &self.chunks {
+            anyhow::ensure!(ids.contains(c.asset_id.as_str()), "Chunk missing asset_id");
+        }
+        for e in &self.cites {
+            let has = shas.contains(e.citing_sha256.as_str());
+            check_cite(&e.citing_sha256, &e.cited_sha256, has)?;
+            anyhow::ensure!(cites.insert(e), "Duplicate cite");
+        }
+        Ok(())
+    }
 }
 
 /// Parse `argv` and run one command. This is the whole of the standalone
@@ -542,6 +651,7 @@ pub fn dispatch(command: Commands) -> Result<()> {
             dedup,
             sqlite,
             incremental,
+            root_id,
         } => {
             if incremental {
                 incremental::run_index_incremental(
@@ -574,6 +684,7 @@ pub fn dispatch(command: Commands) -> Result<()> {
                     &exclude,
                     dedup,
                     sqlite,
+                    root_id.as_deref(),
                 )?
             }
         }
@@ -886,6 +997,7 @@ mod tests {
                     content: "Rust is a systems language.".to_string(),
                     title: Some("Rust Basics".to_string()),
                     source: Some("docs/rust.txt".to_string()),
+                    asset_id: String::new(),
                     start_secs: None,
                     end_secs: None,
                 },
@@ -893,6 +1005,7 @@ mod tests {
                     content: "The borrow checker ensures safety.".to_string(),
                     title: Some("Rust Basics".to_string()),
                     source: Some("docs/rust.txt".to_string()),
+                    asset_id: String::new(),
                     start_secs: None,
                     end_secs: None,
                 },
@@ -900,6 +1013,7 @@ mod tests {
                     content: "Python is interpreted.".to_string(),
                     title: Some("Python Intro".to_string()),
                     source: Some("docs/python.txt".to_string()),
+                    asset_id: String::new(),
                     start_secs: None,
                     end_secs: None,
                 },
@@ -908,6 +1022,7 @@ mod tests {
             dimension: 4,
             embedder_type: "tfidf".to_string(),
             model_name: None,
+            ..Default::default()
         };
 
         export_sqlite(&persisted, &dir).unwrap();
@@ -945,6 +1060,7 @@ mod tests {
                     content: "chunk A1".to_string(),
                     title: Some("Doc A".to_string()),
                     source: Some("a.txt".to_string()),
+                    asset_id: String::new(),
                     start_secs: None,
                     end_secs: None,
                 },
@@ -952,6 +1068,7 @@ mod tests {
                     content: "chunk A2".to_string(),
                     title: Some("Doc A".to_string()),
                     source: Some("a.txt".to_string()),
+                    asset_id: String::new(),
                     start_secs: None,
                     end_secs: None,
                 },
@@ -959,6 +1076,7 @@ mod tests {
                     content: "chunk B1".to_string(),
                     title: None,
                     source: Some("b.txt".to_string()),
+                    asset_id: String::new(),
                     start_secs: None,
                     end_secs: None,
                 },
@@ -966,6 +1084,7 @@ mod tests {
                     content: "chunk B2".to_string(),
                     title: None,
                     source: Some("b.txt".to_string()),
+                    asset_id: String::new(),
                     start_secs: None,
                     end_secs: None,
                 },
@@ -974,6 +1093,7 @@ mod tests {
             dimension: 4,
             embedder_type: "tfidf".to_string(),
             model_name: None,
+            ..Default::default()
         };
 
         export_sqlite(&persisted, &dir).unwrap();
@@ -997,6 +1117,7 @@ mod tests {
                 content: "orphan chunk".to_string(),
                 title: None,
                 source: None, // no source
+                asset_id: String::new(),
                 start_secs: None,
                 end_secs: None,
             }],
@@ -1004,6 +1125,7 @@ mod tests {
             dimension: 4,
             embedder_type: "tfidf".to_string(),
             model_name: None,
+            ..Default::default()
         };
 
         export_sqlite(&persisted, &dir).unwrap();
@@ -1030,6 +1152,7 @@ mod tests {
                 content: "fresh content".to_string(),
                 title: None,
                 source: Some("fresh.txt".to_string()),
+                asset_id: String::new(),
                 start_secs: None,
                 end_secs: None,
             }],
@@ -1037,6 +1160,7 @@ mod tests {
             dimension: 4,
             embedder_type: "tfidf".to_string(),
             model_name: None,
+            ..Default::default()
         };
 
         export_sqlite(&persisted, &dir).unwrap();
@@ -1061,6 +1185,7 @@ mod tests {
             dimension: 4,
             embedder_type: "tfidf".to_string(),
             model_name: None,
+            ..Default::default()
         };
 
         let result = export_sqlite(&persisted, &dir);
@@ -1086,6 +1211,7 @@ mod tests {
             dimension: 4,
             embedder_type: "tfidf".to_string(),
             model_name: None,
+            ..Default::default()
         };
 
         export_sqlite(&persisted, &dir).unwrap();
@@ -1212,6 +1338,7 @@ mod tests {
                     content: "Rust borrow checker and ownership model".to_string(),
                     title: Some("Rust".to_string()),
                     source: Some("rust.txt".to_string()),
+                    asset_id: String::new(),
                     start_secs: None,
                     end_secs: None,
                 },
@@ -1219,6 +1346,7 @@ mod tests {
                     content: "Python garbage collector and reference counting".to_string(),
                     title: Some("Python".to_string()),
                     source: Some("python.txt".to_string()),
+                    asset_id: String::new(),
                     start_secs: None,
                     end_secs: None,
                 },
@@ -1227,6 +1355,7 @@ mod tests {
             dimension: 4,
             embedder_type: "tfidf".to_string(),
             model_name: None,
+            ..Default::default()
         };
 
         let results = query_sparse("borrow checker", &persisted, 5);
@@ -1243,6 +1372,7 @@ mod tests {
             dimension: 4,
             embedder_type: "tfidf".to_string(),
             model_name: None,
+            ..Default::default()
         };
 
         let results = query_sparse("anything", &persisted, 5);
@@ -1258,6 +1388,7 @@ mod tests {
                     content: "alpha beta gamma".to_string(),
                     title: None,
                     source: None,
+                    asset_id: String::new(),
                     start_secs: None,
                     end_secs: None,
                 },
@@ -1265,6 +1396,7 @@ mod tests {
                     content: "delta epsilon zeta".to_string(),
                     title: None,
                     source: None,
+                    asset_id: String::new(),
                     start_secs: None,
                     end_secs: None,
                 },
@@ -1273,6 +1405,7 @@ mod tests {
             dimension: 4,
             embedder_type: "tfidf".to_string(),
             model_name: None,
+            ..Default::default()
         };
 
         let result = query_dense("alpha beta", &persisted, 2);
@@ -1287,6 +1420,7 @@ mod tests {
             content: "Rust is a systems programming language focused on safety".to_string(),
             title: Some("Rust Intro".to_string()),
             source: Some("rust.txt".to_string()),
+            asset_id: String::new(),
             start_secs: None,
             end_secs: None,
         }];
@@ -1301,6 +1435,7 @@ mod tests {
             content: "Rust is a systems programming language".to_string(),
             title: Some("Rust".to_string()),
             source: Some("rust.txt".to_string()),
+            asset_id: String::new(),
             start_secs: Some(10.5),
             end_secs: Some(25.0),
         }];
@@ -1315,6 +1450,7 @@ mod tests {
             content: "plain text content without timestamps".to_string(),
             title: None,
             source: Some("doc.txt".to_string()),
+            asset_id: String::new(),
             start_secs: None,
             end_secs: None,
         }];
@@ -1330,6 +1466,7 @@ mod tests {
                 content: "lecture content about PDCA cycle in software engineering and continuous improvement".to_string(),
                 title: Some("PDCA Lecture".to_string()),
                 source: Some("lecture.srt".to_string()),
+                asset_id: String::new(),
                 start_secs: Some(120.0),
                 end_secs: Some(180.0),
             },
@@ -1345,6 +1482,7 @@ mod tests {
             content: "alpha".to_string(),
             title: None,
             source: None,
+            asset_id: String::new(),
             start_secs: None,
             end_secs: None,
         }];
@@ -1361,6 +1499,7 @@ mod tests {
                 content: "Rust borrow checker ensures memory safety through ownership".to_string(),
                 title: Some("Rust Safety".to_string()),
                 source: Some("rust.txt".to_string()),
+                asset_id: String::new(),
                 start_secs: None,
                 end_secs: None,
             },
@@ -1370,6 +1509,7 @@ mod tests {
                         .to_string(),
                 title: Some("Python GC".to_string()),
                 source: Some("python.txt".to_string()),
+                asset_id: String::new(),
                 start_secs: None,
                 end_secs: None,
             },

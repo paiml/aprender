@@ -594,3 +594,303 @@ fn test_subcommand_help() {
         .success()
         .stdout(predicate::str::contains("Index documents"));
 }
+
+// ============================================================================
+// ASSET TABLE & CITES TABLE TESTS (#8446)
+// ============================================================================
+
+#[test]
+fn test_index_populates_asset_table_with_relative_sources_and_valid_chunk_asset_ids() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs_dir = tmp.path().join("corpus");
+    let sub_dir = docs_dir.join("nested");
+    fs::create_dir_all(&sub_dir).expect("mkdir");
+    fs::write(docs_dir.join("alpha.txt"), "Alpha document about Rust.").expect("write alpha");
+    fs::write(
+        sub_dir.join("beta.md"),
+        "# Beta\n\nBeta document about RAG.",
+    )
+    .expect("write beta");
+
+    let index_dir = tmp.path().join("index");
+    cli()
+        .args([
+            "index",
+            "--path",
+            docs_dir.to_str().expect("utf8 docs_dir"),
+            "--output",
+            index_dir.to_str().expect("utf8 index_dir"),
+            "--recursive",
+            "--root-id",
+            "my-corpus",
+        ])
+        .assert()
+        .success();
+
+    let raw = fs::read_to_string(index_dir.join("index.json")).expect("read index.json");
+    let idx: serde_json::Value = serde_json::from_str(&raw).expect("parse index.json");
+    let assets = idx["assets"].as_array().expect("assets table present");
+    assert_eq!(assets.len(), 2, "one asset row per unique source file");
+
+    let mut asset_ids = std::collections::HashSet::new();
+    let mut sources = Vec::new();
+    for asset in assets {
+        let aid = asset["asset_id"].as_str().expect("asset_id string");
+        let sha = asset["sha256"].as_str().expect("sha256 string");
+        let kind = asset["kind"].as_str().expect("kind string");
+        let source = asset["source"].as_str().expect("source string");
+        assert!(!aid.is_empty());
+        assert_eq!(sha.len(), 64, "sha256 hex digest length");
+        assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(!kind.is_empty());
+        assert!(
+            !std::path::Path::new(source).is_absolute() && !source.starts_with('/'),
+            "asset source must never be absolute: {source}"
+        );
+        assert!(
+            source.starts_with("my-corpus/"),
+            "expected root_id prefix: {source}"
+        );
+        asset_ids.insert(aid.to_string());
+        sources.push(source.to_string());
+    }
+    assert!(sources.contains(&"my-corpus/alpha.txt".to_string()));
+    assert!(sources.contains(&"my-corpus/nested/beta.md".to_string()));
+
+    let chunks = idx["chunks"].as_array().expect("chunks array");
+    assert!(!chunks.is_empty());
+    for chunk in chunks {
+        let cid = chunk["asset_id"].as_str().expect("chunk carries asset_id");
+        assert!(
+            asset_ids.contains(cid),
+            "chunk asset_id {cid} missing from asset table"
+        );
+    }
+    assert!(idx["cites"].is_array(), "cites table present");
+}
+
+#[test]
+fn test_index_rebuild_has_no_orphan_chunks() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs_dir = tmp.path().join("docs");
+    fs::create_dir(&docs_dir).expect("mkdir");
+    fs::write(docs_dir.join("one.txt"), "First file version one.").expect("write one");
+
+    let index_dir = tmp.path().join("index");
+    let docs_str = docs_dir.to_str().expect("utf8");
+    let idx_str = index_dir.to_str().expect("utf8");
+
+    cli()
+        .args(["index", "--path", docs_str, "--output", idx_str])
+        .assert()
+        .success();
+
+    fs::remove_file(docs_dir.join("one.txt")).expect("remove one");
+    fs::write(docs_dir.join("two.txt"), "Second file rebuilt index.").expect("write two");
+
+    cli()
+        .args(["index", "--path", docs_str, "--output", idx_str])
+        .assert()
+        .success();
+
+    let raw = fs::read_to_string(index_dir.join("index.json")).expect("read rebuilt index");
+    let idx: serde_json::Value = serde_json::from_str(&raw).expect("parse rebuilt index");
+    let assets = idx["assets"].as_array().expect("assets");
+    assert_eq!(assets.len(), 1);
+    let aid = assets[0]["asset_id"].as_str().expect("asset_id");
+    assert_eq!(assets[0]["source"].as_str(), Some("docs/two.txt"));
+    let chunks = idx["chunks"].as_array().expect("chunks");
+    assert!(!chunks.is_empty());
+    for c in chunks {
+        assert_eq!(c["asset_id"].as_str(), Some(aid));
+    }
+}
+
+#[test]
+fn test_index_rejects_absolute_root_id() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs_dir = tmp.path().join("docs");
+    fs::create_dir(&docs_dir).expect("mkdir");
+    fs::write(docs_dir.join("a.txt"), "hello world").expect("write");
+
+    let index_dir = tmp.path().join("index");
+    cli()
+        .args([
+            "index",
+            "--path",
+            docs_dir.to_str().expect("utf8"),
+            "--output",
+            index_dir.to_str().expect("utf8"),
+            "--root-id",
+            "/abs/forbidden",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Absolute").or(predicate::str::contains("absolute")));
+}
+
+#[test]
+fn test_index_dedup_by_sha256_produces_one_asset_row() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs_dir = tmp.path().join("docs");
+    fs::create_dir(&docs_dir).expect("mkdir");
+    fs::write(docs_dir.join("a.txt"), "identical content for sha256 dedup").expect("write a");
+    fs::write(docs_dir.join("b.txt"), "identical content for sha256 dedup").expect("write b");
+
+    let index_dir = tmp.path().join("index");
+    cli()
+        .args([
+            "index",
+            "--path",
+            docs_dir.to_str().expect("utf8"),
+            "--output",
+            index_dir.to_str().expect("utf8"),
+            "--dedup",
+        ])
+        .assert()
+        .success();
+
+    let raw = fs::read_to_string(index_dir.join("index.json")).expect("read index.json");
+    let idx: serde_json::Value = serde_json::from_str(&raw).expect("parse index.json");
+    let assets = idx["assets"].as_array().expect("assets");
+    assert_eq!(assets.len(), 1, "same sha256 produces one asset row");
+    let chunks = idx["chunks"].as_array().expect("chunks");
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0]["asset_id"], assets[0]["asset_id"]);
+}
+
+fn empty_persisted_index() -> aprender_rag_cli::PersistedIndex {
+    let mut idx = aprender_rag_cli::PersistedIndex::default();
+    idx.dimension = 4;
+    idx.embedder_type = "tfidf".into();
+    idx
+}
+
+fn index_asset_chunks_dedup(
+    idx: &mut aprender_rag_cli::PersistedIndex,
+    asset: aprender_rag_cli::AssetRow,
+    contents: &[&str],
+) -> anyhow::Result<bool> {
+    let id = idx.upsert_asset(asset)?;
+    if idx.chunks.iter().any(|c| c.asset_id == id) {
+        return Ok(false);
+    }
+    for &s in contents {
+        let mut c = aprender_rag_cli::PersistedChunk::default();
+        c.content = s.into();
+        c.asset_id = id.clone();
+        idx.chunks.push(c);
+        idx.embeddings.push(vec![0.0; idx.dimension]);
+    }
+    Ok(true)
+}
+
+#[test]
+fn asset_index_twice_same_sha_produces_one_row_without_duplicating_chunks() {
+    let mut idx = empty_persisted_index();
+    let sha = "a".repeat(64);
+    let asset = aprender_rag_cli::AssetRow {
+        asset_id: sha.clone(),
+        sha256: sha,
+        kind: "text".to_string(),
+        source: "docs/note.txt".to_string(),
+    };
+    assert!(
+        index_asset_chunks_dedup(&mut idx, asset.clone(), &["unique text content"])
+            .expect("first index")
+    );
+    assert!(
+        !index_asset_chunks_dedup(&mut idx, asset, &["unique text content"])
+            .expect("second index with same sha"),
+        "second index of same sha should deduplicate"
+    );
+    assert_eq!(idx.assets.len(), 1);
+    assert_eq!((idx.chunks.len(), idx.embeddings.len()), (1, 1));
+    idx.validate().expect("valid index");
+}
+
+#[test]
+fn asset_rejects_absolute_and_traversal_sources() {
+    for bad in [
+        "/etc/passwd",
+        "\\\\server\\share",
+        "C:\\docs\\a.txt",
+        "file:///a.txt",
+        "../escape.txt",
+    ] {
+        assert!(
+            aprender_rag_cli::validate_asset_source(bad).is_err(),
+            "expected refusal for {bad}"
+        );
+    }
+    assert!(aprender_rag_cli::format_asset_source("/abs", std::path::Path::new("a.txt")).is_err());
+    assert!(
+        aprender_rag_cli::format_asset_source("docs", std::path::Path::new("/abs/a.txt")).is_err()
+    );
+    assert!(
+        aprender_rag_cli::format_asset_source("docs", std::path::Path::new("../a.txt")).is_err()
+    );
+    assert_eq!(
+        aprender_rag_cli::format_asset_source("docs", std::path::Path::new("sub/a.txt"))
+            .expect("valid"),
+        "docs/sub/a.txt"
+    );
+}
+
+#[test]
+fn validate_rejects_chunk_without_valid_asset() {
+    let mut idx = empty_persisted_index();
+    let mut orphan = aprender_rag_cli::PersistedChunk::default();
+    orphan.content = "orphan".into();
+    orphan.source = Some("docs/a.txt".into());
+    idx.chunks.push(orphan);
+    idx.embeddings.push(vec![0.0; 4]);
+    let err = idx
+        .validate()
+        .expect_err("orphan chunk must fail validation");
+    assert!(err.to_string().contains("asset"), "{err}");
+}
+
+#[test]
+fn cites_table_edge_cases_in_persisted_index() {
+    let mut idx = empty_persisted_index();
+    let sha_a = "1".repeat(64);
+    let sha_b = "2".repeat(64);
+    let sha_ext = "3".repeat(64);
+    let sha_missing = "4".repeat(64);
+
+    idx.upsert_asset(aprender_rag_cli::AssetRow {
+        asset_id: sha_a.clone(),
+        sha256: sha_a.clone(),
+        kind: "markdown".to_string(),
+        source: "docs/a.md".to_string(),
+    })
+    .expect("asset a");
+    idx.upsert_asset(aprender_rag_cli::AssetRow {
+        asset_id: sha_b.clone(),
+        sha256: sha_b.clone(),
+        kind: "markdown".to_string(),
+        source: "docs/b.md".to_string(),
+    })
+    .expect("asset b");
+
+    // Cite another asset without re-indexing its text (chunks remain 0).
+    assert!(idx.add_cite(&sha_a, &sha_b).expect("cite b"));
+    assert_eq!(idx.chunks.len(), 0);
+    // Cite an external sha without indexing its text.
+    assert!(idx.add_cite(&sha_a, &sha_ext).expect("cite ext"));
+    // Duplicate cite deduplicates cleanly.
+    assert!(!idx.add_cite(&sha_a, &sha_b).expect("dedup cite"));
+    assert_eq!(idx.cites.len(), 2);
+    assert_eq!(idx.cites[1].cited_sha256, sha_ext);
+
+    // Self-cite rejected.
+    assert!(idx.add_cite(&sha_a, &sha_a).is_err());
+    // Missing citing sha rejected.
+    assert!(idx.add_cite(&sha_missing, &sha_b).is_err());
+    // Malformed sha rejected.
+    assert!(idx.add_cite("not-a-sha", &sha_b).is_err());
+    assert!(idx.add_cite(&sha_a, "short").is_err());
+
+    idx.validate().expect("cites valid");
+}
