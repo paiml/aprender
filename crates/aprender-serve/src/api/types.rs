@@ -343,9 +343,9 @@ where
 /// `strategy=top_p` path refuses it at generation (`sample_top_p`,
 /// generate/mod.rs: "p must be in (0, 1]"), while `sampling::draw` treats it as off.
 ///
-/// Enforced by `gpu_handlers::check_top_p` (400) in every handler that reads
-/// `top_p`. Not a `deserialize_with`: that would answer 422 from the extractor
-/// (aprender#8794).
+/// Enforced by `gpu_handlers::check_top_p` (400) on the generate routes that take
+/// `top_p` (see its doc for the list). Not a `deserialize_with`: that would answer
+/// 422 from the extractor (aprender#8794).
 #[must_use]
 pub(crate) fn top_p_is_servable(top_p: f32) -> bool {
     top_p.is_finite() && (0.0..=1.0).contains(&top_p)
@@ -378,11 +378,30 @@ mod top_p_domain_tests {
     use super::{top_p_is_servable, BatchGenerateRequest, GenerateRequest};
     use axum::http::StatusCode;
 
-    /// `true` when the handler-side check answers 400 for this top-p.
-    fn refused_400(top_p: f32) -> bool {
-        match crate::api::gpu_handlers::check_top_p(top_p) {
+    /// `true` when the handler-side check answers 400 for this strategy and top-p.
+    fn refused_under(strategy: &str, top_p: f32) -> bool {
+        match crate::api::gpu_handlers::check_top_p(strategy, top_p) {
             Ok(()) => false,
             Err((status, _)) => status == StatusCode::BAD_REQUEST,
+        }
+    }
+
+    /// The domain check, under a strategy that never reads `top_p`.
+    fn refused_400(top_p: f32) -> bool {
+        refused_under("greedy", top_p)
+    }
+
+    #[test]
+    fn top_p_zero_is_refused_only_under_the_top_p_strategy() {
+        for raw in ["0.0", "-0.0"] {
+            let body = format!(r#"{{"prompt":"hi","strategy":"top_p","top_p":{raw}}}"#);
+            let request: GenerateRequest = serde_json::from_str(&body).expect("parses");
+            assert!(
+                refused_under(&request.strategy, request.top_p),
+                "top_p={raw} under top_p must be 400"
+            );
+            assert!(!refused_under("greedy", request.top_p));
+            assert!(!refused_under("top_k", request.top_p));
         }
     }
 
