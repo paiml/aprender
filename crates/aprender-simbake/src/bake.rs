@@ -35,6 +35,36 @@ fn push_ent(m: &mut BTreeMap<String, SimEntity>, b: Body, f: u32) -> Result<(), 
     e.channels.iter_mut().zip(r).for_each(|(ch, v)| ch.push(v));
     Ok(())
 }
+fn build_hdr_meta(
+    [a, b, c, d, e, u]: [String; 6],
+    dt: f64,
+    k: u32,
+    fps: Rational,
+    proj_kind: &str,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    if proj_kind.contains(['\n', '\r']) {
+        return refuse("R7", "newline in camera.projection");
+    }
+    if [&a, &b, &c, &d, &e, &u]
+        .iter()
+        .any(|s| s.contains(['\n', '\r']))
+    {
+        return refuse("R12", "newline in header metadata");
+    }
+    let t = f64::from(k) * dt * f64::from(fps.num) / f64::from(fps.den);
+    let v = env!("CARGO_PKG_VERSION");
+    let h = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+    let sh = "{\"model\":\"lambert-1\",\"light_dir\":[0,1,0],\"light_rgb\":[1,1,1],\"ambient_rgb\":[0.2,0.2,0.2],\"shadows\":false}";
+    let (ds, ks, ts) = (dt.to_string(), k.to_string(), t.to_string());
+    let vals: [&str; 16] = [
+        &a, &b, &c, &d, &e, &ds, &ks, &ts, &u, "right", "+y", proj_kind, sh, v, v, &h,
+    ];
+    Ok(HDR
+        .split(' ')
+        .zip(vals)
+        .map(|(key, val)| (key.into(), val.into()))
+        .collect())
+}
 /// Deterministic frame-by-frame baker for any [`Bakeable`] simulation (§4.5).
 pub fn bake_sim<B: Bakeable>(
     sim: &mut B,
@@ -52,7 +82,7 @@ pub fn bake_sim<B: Bakeable>(
         return refuse("R6", "invalid frames, k, or dt");
     }
     let mut cam: [_; 10] = std::array::from_fn(|_| Vec::with_capacity(nframes as usize));
-    let (mut ents, mut m) = (BTreeMap::new(), BTreeMap::new());
+    let mut ents = BTreeMap::new();
     for f in 0..nframes {
         for _ in 0..u32::from(f > 0) * k {
             sim.step().or_else(|e| refuse("R6", e))?;
@@ -65,15 +95,7 @@ pub fn bake_sim<B: Bakeable>(
         cam.iter_mut().zip(row).for_each(|(ch, v)| ch.push(v));
         bs.into_iter().try_for_each(|b| push_ent(&mut ents, b, f))?;
     }
-    let [a, b, c, d, e, u] = sim.identity();
-    let t = f64::from(k) * dt * f64::from(fps.num) / f64::from(fps.den);
-    let (p, v, ax) = (proj.0, env!("CARGO_PKG_VERSION"), "right\n+y");
-    let h = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
-    let sh = "{\"model\":\"lambert-1\",\"light_dir\":[0,1,0],\"light_rgb\":[1,1,1],\"ambient_rgb\":[0.2,0.2,0.2],\"shadows\":false}";
-    let s = format!("{a}\n{b}\n{c}\n{d}\n{e}\n{dt}\n{k}\n{t}\n{u}\n{ax}\n{p}\n{sh}\n{v}\n{v}\n{h}");
-    HDR.split(' ')
-        .zip(s.lines())
-        .for_each(|(k, v)| drop(m.insert(k.into(), v.into())));
+    let meta = build_hdr_meta(sim.identity(), dt, k, fps, proj.0)?;
     let project = SimProject {
         base: BaseProject {
             kind: ProjectKind::Sim,
@@ -86,7 +108,7 @@ pub fn bake_sim<B: Bakeable>(
             captions: Captions::None,
         },
         lanes: 0,
-        meta: m,
+        meta,
         camera: cam.into(),
         entities: ents.into_values().collect(),
     };

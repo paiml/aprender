@@ -316,3 +316,55 @@ fn sim_b64_and_pts_with_plus_and_slash_round_trip_cleanly() {
         "F-16"
     );
 }
+
+#[test]
+fn bake_sim_refuses_newlines_without_shifting_header_metadata() {
+    let fps = Rational { num: 24, den: 1 };
+    let mut sim = StepSim::fixed(1.0);
+    for bad_proj in [
+        "perspective\n{\"model\":\"lambert-1\"}",
+        "perspective\r{\"model\":\"lambert-1\"}",
+    ] {
+        let err = bake_sim(&mut sim, "step-sim-nl-proj", fps, 2, 1, (bad_proj, 45.0))
+            .expect_err("newline in camera.projection must be refused");
+        assert_eq!(err.rule, "R7");
+    }
+
+    struct NewlineIdSim {
+        inner: StepSim,
+        model: &'static str,
+    }
+    impl Bakeable for NewlineIdSim {
+        fn dt(&self) -> f64 {
+            self.inner.dt()
+        }
+        fn step(&mut self) -> Result<(), String> {
+            self.inner.step()
+        }
+        fn snapshot(&self) -> ([f64; 3], [f64; 4], Vec<Body>) {
+            self.inner.snapshot()
+        }
+        fn identity(&self) -> [String; 6] {
+            let mut id = self.inner.identity();
+            id[2] = self.model.into();
+            id
+        }
+    }
+
+    for bad_model in ["step-sim\ninjected", "step-sim\rinjected"] {
+        let mut nl_id = NewlineIdSim {
+            inner: StepSim::fixed(1.0),
+            model: bad_model,
+        };
+        let err = bake_sim(
+            &mut nl_id,
+            "step-sim-nl-id",
+            fps,
+            2,
+            1,
+            ("perspective", 45.0),
+        )
+        .expect_err("newline in identity metadata must be refused");
+        assert_eq!(err.rule, "R12");
+    }
+}
