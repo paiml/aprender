@@ -514,6 +514,12 @@ impl InstructTrainer {
         self.telemetry
     }
 
+    /// Read-only access to the underlying pipeline (for post-training eval/parity).
+    #[must_use]
+    pub fn pipeline(&self) -> &InstructPipeline {
+        &self.pipeline
+    }
+
     /// Save a checkpoint with LoRA adapter weights and training metadata.
     ///
     /// Creates a directory at `path` containing:

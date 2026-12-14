@@ -16,7 +16,7 @@
 
 #[cfg(feature = "cuda")]
 use crate::autograd::cuda_optim::{
-    clip_scale_reduce_cuda, gradient_clip_gpu_scale_cuda, squared_sum_launch_into, FusedClipState,
+    clip_scale_reduce_cuda, gradient_clip_gpu_scale_cuda, squared_sum_launch_into,
 };
 #[cfg(feature = "cuda")]
 use crate::transformer::cuda_block::CudaLoraGradWorkspace;
@@ -25,90 +25,52 @@ use trueno_gpu::driver::{CudaContext, CudaStream, GpuBuffer};
 #[cfg(feature = "cuda")]
 use trueno_gpu::kernels::SquaredSumKernel;
 
-/// Initialize a `FusedClipState` sized for the 6 LoRA gradient buffers.
-///
-/// Pre-allocates the contiguous partials buffer and scale output buffer.
-/// Called once at training init, reused every backward step.
+/// Pre-allocated state for fused clipping across all 14 LoRA gradient buffers (`#8634`).
+#[cfg(feature = "cuda")]
+pub(crate) struct LoraFusedClipState {
+    partials_buf: GpuBuffer<f32>,
+    scale_buf: GpuBuffer<f32>,
+    offsets: [u32; 14],
+    total_partials: u32,
+}
+
+/// Initialize a `LoraFusedClipState` sized for all 14 LoRA gradient buffers.
 #[cfg(feature = "cuda")]
 pub(crate) fn init_lora_fused_clip(
     ws: &CudaLoraGradWorkspace,
     ctx: &std::sync::Arc<CudaContext>,
-) -> Option<FusedClipState> {
-    let sizes: [u32; 4] = [
-        ws.grad_lora_a_q.len() as u32,
-        ws.grad_lora_b_q.len() as u32,
-        ws.grad_lora_a_v.len() as u32,
-        ws.grad_lora_b_v.len() as u32,
-    ];
-
-    let mut offsets = [0u32; 9]; // FusedClipState uses [9] — pad unused
+) -> Option<LoraFusedClipState> {
+    let mut offsets = [0u32; 14];
     let mut total = 0u32;
-    for (i, &n) in sizes.iter().enumerate() {
+    for (i, buf) in ws.lora_grad_bufs().into_iter().enumerate() {
         offsets[i] = total;
-        let kernel = SquaredSumKernel::new(n);
-        total += kernel.num_blocks();
+        total += SquaredSumKernel::new(buf.len() as u32).num_blocks();
     }
-
     let partials_buf = GpuBuffer::<f32>::new(ctx, total as usize).ok()?;
     let scale_buf = GpuBuffer::<f32>::new(ctx, 2).ok()?;
-
-    Some(FusedClipState {
-        partials_buf,
-        scale_buf,
-        offsets,
-        num_blocks: [0; 9],
-        total_partials: total,
-    })
+    Some(LoraFusedClipState { partials_buf, scale_buf, offsets, total_partials: total })
 }
 
-/// Apply fused gradient clipping to LoRA workspace — zero D2H sync.
-///
-/// Three-phase pipeline (all GPU-side, CUDA graph capturable):
-/// 1. Launch squared-sum reductions for all 6 gradient buffers (async)
-/// 2. Reduce partials and compute clip scale on GPU
-/// 3. Apply clip scale from GPU memory to all 6 buffers
+/// Apply fused gradient clipping to all 14 LoRA gradient buffers — zero D2H sync.
 #[cfg(feature = "cuda")]
 pub(crate) fn clip_lora_gradients_fused(
     ws: &mut CudaLoraGradWorkspace,
     max_norm: f32,
-    state: &FusedClipState,
+    s: &LoraFusedClipState,
     stream: &CudaStream,
 ) {
-    // Phase 1: Launch all 4 trainable LoRA squared-sum reductions (async, no sync).
-    let bufs: [&GpuBuffer<f32>; 4] =
-        [&ws.grad_lora_a_q, &ws.grad_lora_b_q, &ws.grad_lora_a_v, &ws.grad_lora_b_v];
-
-    for (i, buf) in bufs.iter().enumerate() {
-        let n = buf.len() as u32;
-        if n == 0 {
-            continue;
+    for (i, buf) in ws.lora_grad_bufs().into_iter().enumerate() {
+        let ptr = s.partials_buf.as_ptr() + u64::from(s.offsets[i]) * 4;
+        if !buf.is_empty() {
+            let _ = squared_sum_launch_into(buf, buf.len() as u32, ptr, stream);
         }
-        let output_ptr = state.partials_buf.as_ptr() + u64::from(state.offsets[i]) * 4;
-        let _ = squared_sum_launch_into(buf, n, output_ptr, stream);
     }
-
-    // Phase 2: Reduce all partials → clip_scale on GPU (no D2H).
-    let _ = clip_scale_reduce_cuda(
-        &state.partials_buf,
-        state.total_partials,
-        max_norm,
-        &state.scale_buf,
-        stream,
-    );
-
-    // Phase 3: Apply clip scale from GPU memory (no D2H).
-    let scale_ptr = state.scale_buf.as_ptr();
-    let bufs_mut: [&mut GpuBuffer<f32>; 4] = [
-        &mut ws.grad_lora_a_q,
-        &mut ws.grad_lora_b_q,
-        &mut ws.grad_lora_a_v,
-        &mut ws.grad_lora_b_v,
-    ];
-    for buf in bufs_mut {
-        let n = buf.len() as u32;
-        if n == 0 {
-            continue;
+    let _ =
+        clip_scale_reduce_cuda(&s.partials_buf, s.total_partials, max_norm, &s.scale_buf, stream);
+    let scale_ptr = s.scale_buf.as_ptr();
+    for buf in ws.lora_grad_bufs_mut() {
+        if !buf.is_empty() {
+            let _ = gradient_clip_gpu_scale_cuda(buf, scale_ptr, buf.len() as u32, stream);
         }
-        let _ = gradient_clip_gpu_scale_cuda(buf, scale_ptr, n, stream);
     }
 }

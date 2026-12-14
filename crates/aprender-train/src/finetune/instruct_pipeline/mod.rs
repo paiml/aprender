@@ -230,7 +230,7 @@ pub struct InstructPipeline {
     cuda_lora_grad_workspace: Option<CudaLoraGradWorkspace>,
     /// PMAT-477: Fused clip state -- zero D2H sync gradient clipping
     #[cfg(feature = "cuda")]
-    lora_fused_clip: Option<crate::autograd::cuda_optim::FusedClipState>,
+    lora_fused_clip: Option<super::fused_lora_clip::LoraFusedClipState>,
     /// Per-layer LoRA optimizer states for NF4 QLoRA training
     #[cfg(feature = "cuda")]
     cuda_lora_optimizer_states: Option<Vec<GpuLoraOptimizerState>>,
