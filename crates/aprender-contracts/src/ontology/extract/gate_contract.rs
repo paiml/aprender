@@ -70,6 +70,13 @@ fn req<'a>(ctx: &str, f: &str, v: &'a str) -> Res<&'a str> {
         .then_some(v)
         .ok_or_else(|| err(format!("empty `{f}` in `{ctx}`")))
 }
+fn uniq<'a>(set: &mut Seen, ctx: &str, f: &str, v: &'a str) -> Res<&'a str> {
+    let v = req(ctx, f, v)?;
+    if !set.insert(v.to_string()) {
+        return Err(err(format!("duplicate {f} `{v}` in `{ctx}`")));
+    }
+    Ok(v)
+}
 fn emit_str(g: &mut Graph, s: &str, pred: &str, val: &str) {
     g.insert(s.to_string(), gate(pred), Term::string(val));
 }
@@ -101,9 +108,7 @@ fn walk_yaml_rel(root: &Path, sub: &str, out: &mut Seen) -> Res<()> {
 }
 fn emit(g: &mut Graph, m: [&str; 4], s: Strs<'_>, l: Lists<'_>, seen: &mut Seen) -> Res<usize> {
     let ([kind, stem, class, rel], (id, pred, fals), (unm, prf, steps)) = (m, s, l);
-    if !seen.insert(req(rel, "id", id)?.to_string()) {
-        return Err(err(format!("duplicate contract id `{id}` in `{rel}`")));
-    }
+    let id = uniq(seen, rel, "id", id)?;
     let subj = iri(&format!("{kind}-contract"), stem);
     g.insert(subj.clone(), RDF_TYPE, Term::iri(gate(class)));
     g.insert(subj.clone(), RDF_TYPE, Term::iri(PROV_ENTITY));
@@ -126,17 +131,6 @@ fn emit(g: &mut Graph, m: [&str; 4], s: Strs<'_>, l: Lists<'_>, seen: &mut Seen)
     }
     Ok(steps.len())
 }
-fn parse_exp(files: &[String]) -> Res<Seen> {
-    let mut exp = Seen::new();
-    for raw in files {
-        let norm = req("expected_files", "entry", &raw.replace('\\', "/"))?.to_string();
-        if !exp.insert(norm.clone()) {
-            return Err(err(format!("duplicate expected_files `{norm}`")));
-        }
-    }
-    Ok(exp)
-}
-
 /// Extract gate and action contracts under `root` into `graph`, enforcing completeness against `expected_files`.
 ///
 /// # Errors
@@ -146,10 +140,12 @@ pub fn extract(root: &Path, expected_files: &[String], graph: &mut Graph) -> Res
     if cm.is_ok_and(|m| m.file_type().is_symlink() || !m.is_dir()) {
         return Err(err("`contracts` not a real dir"));
     }
-    let mut discovered = Seen::new();
+    let (mut discovered, mut exp) = (Seen::new(), Seen::new());
     walk_yaml_rel(root, GATES_DIR, &mut discovered)?;
     walk_yaml_rel(root, ACTIONS_DIR, &mut discovered)?;
-    let exp = parse_exp(expected_files)?;
+    for raw in expected_files {
+        uniq(&mut exp, "expected_files", "entry", &raw.replace('\\', "/"))?;
+    }
     if exp.is_empty() && discovered.is_empty() {
         return Err(err(format!("empty corpus under `{}`", root.display())));
     }
@@ -165,10 +161,7 @@ pub fn extract(root: &Path, expected_files: &[String], graph: &mut Graph) -> Res
         let stem = stem.rsplit('/').next().unwrap_or(stem);
         stats.steps += if rel.starts_with("contracts/gates/") {
             let d: GateContractYaml = parse_yaml(root, rel)?;
-            let gid = req(rel, "gate.id", &d.gate.id)?;
-            if !seen_g.insert(gid.to_string()) {
-                return Err(err(format!("duplicate gate id `{gid}` in `{rel}`")));
-            }
+            let gid = uniq(&mut seen_g, rel, "gate.id", &d.gate.id)?;
             let s = (&*d.id, &*d.predicate, &*d.falsifier);
             let l = (&*d.unmeasured, &*d.proofs, &*d.steps);
             let n = emit(graph, ["gate", stem, "Contract", rel], s, l, &mut seen_c)?;
