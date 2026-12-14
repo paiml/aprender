@@ -76,8 +76,10 @@ pub struct GenerateRequest {
     /// Top-k value (if strategy is "`top_k`")
     #[serde(default = "default_top_k")]
     pub top_k: usize,
-    /// Top-p value (if strategy is "`top_p`")
-    #[serde(default = "default_top_p")]
+    /// Top-p value (if strategy is "`top_p`"). Refused at deserialization unless
+    /// finite and within `[0, 1]`: the sampler ignores an out-of-range value
+    /// silently, so a hostile one would otherwise be served as "nucleus off".
+    #[serde(default = "default_top_p", deserialize_with = "deserialize_top_p_f32")]
     pub top_p: f32,
     /// Random seed for reproducibility
     pub seed: Option<u64>,
@@ -157,8 +159,8 @@ pub struct BatchGenerateRequest {
     /// Top-k value (shared)
     #[serde(default = "default_top_k")]
     pub top_k: usize,
-    /// Top-p value (shared)
-    #[serde(default = "default_top_p")]
+    /// Top-p value (shared). Refused at deserialization unless finite and within `[0, 1]`.
+    #[serde(default = "default_top_p", deserialize_with = "deserialize_top_p_f32")]
     pub top_p: f32,
     /// Random seed for reproducibility
     pub seed: Option<u64>,
@@ -336,6 +338,34 @@ where
     Ok(deserialize_temperature_f32(deserializer)?.map(f64::from))
 }
 
+/// Is this top-p one the nucleus filter can honour? The domain is `[0, 1]`
+/// finite; `0` and `1` are both accepted (the sampler treats them as "off").
+#[must_use]
+pub(crate) fn top_p_is_servable(top_p: f32) -> bool {
+    top_p.is_finite() && (0.0..=1.0).contains(&top_p)
+}
+
+/// `deserialize_with` for an `f32` top-p field. A missing field takes
+/// `default_top_p`; a present one must satisfy [`top_p_is_servable`].
+///
+/// # Errors
+///
+/// Rejects a top-p outside `[0, 1]` or non-finite.
+pub(crate) fn deserialize_top_p_f32<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let top_p = f32::deserialize(deserializer)?;
+    if top_p_is_servable(top_p) {
+        Ok(top_p)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "{}top_p must be a finite number in [0, 1], got {top_p}",
+            crate::api::CLIENT_VISIBLE_MARKER
+        )))
+    }
+}
+
 /// `deserialize_with` for a non-`Option` `f32` temperature field.
 ///
 /// A MISSING field never reaches here — serde's `default` attribute answers it —
@@ -356,4 +386,53 @@ where
             crate::api::CLIENT_VISIBLE_MARKER
         ))
     })
+}
+
+#[cfg(test)]
+mod top_p_domain_tests {
+    use super::{top_p_is_servable, BatchGenerateRequest, GenerateRequest};
+
+    #[test]
+    fn generate_request_refuses_top_p_outside_unit_interval() {
+        // Before the guard these were accepted and the sampler silently ignored them.
+        for raw in ["-0.5", "1.5", "-1e30", "1e30"] {
+            let body = format!(r#"{{"prompt":"hi","top_p":{raw}}}"#);
+            assert!(
+                serde_json::from_str::<GenerateRequest>(&body).is_err(),
+                "top_p={raw} must be refused at deserialization"
+            );
+        }
+    }
+
+    #[test]
+    fn batch_generate_request_refuses_top_p_outside_unit_interval() {
+        for raw in ["-0.5", "2.0"] {
+            let body = format!(r#"{{"prompts":["hi"],"top_p":{raw}}}"#);
+            assert!(
+                serde_json::from_str::<BatchGenerateRequest>(&body).is_err(),
+                "top_p={raw} must be refused at deserialization"
+            );
+        }
+    }
+
+    #[test]
+    fn servable_top_p_still_deserializes() {
+        for raw in ["0.0", "0.5", "1.0"] {
+            let body = format!(r#"{{"prompt":"hi","top_p":{raw}}}"#);
+            assert!(
+                serde_json::from_str::<GenerateRequest>(&body).is_ok(),
+                "top_p={raw} is servable"
+            );
+        }
+        let omitted = serde_json::from_str::<GenerateRequest>(r#"{"prompt":"hi"}"#);
+        assert!(omitted.is_ok(), "an omitted top_p takes the default");
+    }
+
+    #[test]
+    fn top_p_predicate_rejects_non_finite_values() {
+        assert!(!top_p_is_servable(f32::NAN));
+        assert!(!top_p_is_servable(f32::INFINITY));
+        assert!(!top_p_is_servable(f32::NEG_INFINITY));
+        assert!(top_p_is_servable(0.9));
+    }
 }
