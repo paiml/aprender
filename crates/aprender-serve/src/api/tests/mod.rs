@@ -84,6 +84,6 @@ mod logprobs_4971; // aprender#4971: chat logprobs/top_logprobs honoured on the 
 mod logprobs_cuda_4971; // aprender#4971: chat logprobs on the dense CUDA backend, direct, through the batch scheduler and on the iteration scheduler (needs a device + tinyllama; SKIP = not_measured)
 mod embed_kind_eg3_4902; // APR-EMBED-001 EG-3 (#4902): embedding routes serve the CLI vector, generative routes name the kind, media refused (I-7)
 mod apr_predict_5698; // #5698: apr_predict_handler branches, called directly
-mod anthropic_messages_7484; // #7484 G-01: POST /v1/messages route tests
+pub(crate) mod anthropic_messages_7484; // #7484 G-01: POST /v1/messages route tests
 mod completions_prompt_logprobs; // #8542 Item 7: /v1/completions echo + prompt logprobs + max_tokens=0
 mod openai_responses_keyset_7484; // #7484 G-02: /v1/responses body key set against a vendored fixture

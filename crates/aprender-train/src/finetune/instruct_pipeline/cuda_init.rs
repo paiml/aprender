@@ -129,67 +129,15 @@ impl InstructPipeline {
         let ctx = Arc::clone(trainer.context());
         let max_seq_len = config.max_seq_len;
 
-        // C-PREWARM-001: JIT-compile forward kernels before block upload
-        if let Err(e) = pre_warm_forward_kernels(
-            model_config.hidden_size,
-            model_config.intermediate_size,
-            model_config.num_attention_heads,
-            model_config.num_kv_heads,
-            model_config.head_dim(),
-            max_seq_len,
-        ) {
-            eprintln!("[CUDA] Failed to pre-warm forward kernels: {e} — using CPU");
+        if !prewarm_cuda_kernels(model_config, config) {
             return (None, None, None);
         }
-
         let quantize_nf4 = config.quantize_nf4;
-        if quantize_nf4 {
-            eprintln!(
-                "[CUDA] NF4 quantization enabled — frozen weights will be 4-bit (~8x compression)"
-            );
-        }
-
-        let head_dim = model_config.head_dim();
-        if let Err(e) = pre_warm_lora_backward_kernels(
-            model_config.hidden_size,
-            model_config.num_attention_heads * head_dim,
-            model_config.num_kv_heads * head_dim,
-            max_seq_len,
-            config.lora_rank,
-        ) {
-            eprintln!("[CUDA] Failed to pre-warm LoRA backward kernels: {e} — using CPU");
-            return (None, None, None);
-        }
-
-        if let Err(e) = pre_warm_backward_cache_kernels(
-            model_config.hidden_size,
-            model_config.num_attention_heads * head_dim,
-            model_config.num_kv_heads * head_dim,
-            max_seq_len,
-            config.lora_rank,
-            model_config.intermediate_size,
-            model_config.num_attention_heads,
-            quantize_nf4,
-        ) {
-            eprintln!("[CUDA] Failed to pre-warm backward cache kernels: {e}");
-            eprintln!("[CUDA] STOP THE LINE: backward kernel pre-warming failed.");
-            eprintln!("[CUDA] This is a FATAL error — training will produce loss=0.0 if backward");
-            eprintln!("[CUDA] kernels are compiled during active GPU work (trueno#200).");
-            return (None, None, None);
-        }
-        eprintln!("[CUDA] Backward kernels pre-warmed successfully");
-        if let Err(e) = pre_warm_lora_adamw_kernels(
-            model_config.hidden_size,
-            model_config.num_attention_heads * head_dim,
-            model_config.num_kv_heads * head_dim,
-            config.lora_rank,
-            0, // instruct has no classifier head
-            model_config.intermediate_size,
-            quantize_nf4,
-        ) {
-            eprintln!("[CUDA] Failed to pre-warm AdamW kernels: {e} — using CPU");
-            return (None, None, None);
-        }
+        let per_layer =
+            if model.layers.is_empty() { 0 } else { lora_layers.len() / model.layers.len() };
+        let lora_scale =
+            if config.lora_rank > 0 { config.lora_alpha / config.lora_rank as f32 } else { 1.0 };
+        let lora_rank = config.lora_rank;
 
         let mut blocks = Vec::with_capacity(model.config.num_hidden_layers);
         for (i, layer) in model.layers.iter().enumerate() {
@@ -213,38 +161,12 @@ impl InstructPipeline {
             let w_down = w_down.as_slice().expect("contiguous w_down");
 
             let result = if quantize_nf4 {
-                let lora_scale = config.lora_alpha / config.lora_rank as f32;
-                let lora_rank = config.lora_rank;
-                let q_lora_idx = i * 2;
-                let v_lora_idx = i * 2 + 1;
-
-                // Q LoRA
-                let q_a_data;
-                let q_b_data;
-                let q_lora = if q_lora_idx < lora_layers.len() {
-                    q_a_data = lora_layers[q_lora_idx].lora_a().data();
-                    q_b_data = lora_layers[q_lora_idx].lora_b().data();
-                    Some((
-                        q_a_data.as_slice().expect("contiguous lora_a_q"),
-                        q_b_data.as_slice().expect("contiguous lora_b_q"),
-                    ))
-                } else {
-                    None
-                };
-
-                // V LoRA
-                let v_a_data;
-                let v_b_data;
-                let v_lora = if v_lora_idx < lora_layers.len() {
-                    v_a_data = lora_layers[v_lora_idx].lora_a().data();
-                    v_b_data = lora_layers[v_lora_idx].lora_b().data();
-                    Some((
-                        v_a_data.as_slice().expect("contiguous lora_a_v"),
-                        v_b_data.as_slice().expect("contiguous lora_b_v"),
-                    ))
-                } else {
-                    None
-                };
+                let layer_loras =
+                    lora_layers.get(i * per_layer..(i + 1) * per_layer).unwrap_or(&[]);
+                let (qa, qb) = gpu_lora(layer_loras, super::LoraModule::QProj, 1.0);
+                let (va, vb) = gpu_lora(layer_loras, super::LoraModule::VProj, 1.0);
+                let q_lora = (!qa.is_empty()).then_some((qa.as_slice(), qb.as_slice()));
+                let v_lora = (!va.is_empty()).then_some((va.as_slice(), vb.as_slice()));
 
                 // ENT-270: Extract QK-norm weights if present
                 let q_norm_data = layer
@@ -301,6 +223,9 @@ impl InstructPipeline {
                     b_v_data.as_deref(),
                 )
                 .map(CudaBlock::Nf4)
+                .and_then(|mut block| {
+                    upload_extra_lora_weights(&mut block, layer_loras, lora_scale).map(|()| block)
+                })
             } else {
                 // FALSIFY-CUDA-NF4-TRAIN-LOSS-PARITY-001: surface biases on the
                 // FP32 path too (block already supported them since
@@ -365,16 +290,15 @@ impl InstructPipeline {
         }
 
         // C-SCRATCH-001: Shared scratch for NF4
-        let shared_scratch = if quantize_nf4 {
-            match CudaBlockScratch::new(model_config, max_seq_len, &ctx, config.lora_rank) {
-                Ok(s) => Some(s),
-                Err(e) => {
-                    eprintln!("[CUDA] Failed to allocate shared scratch: {e} — using CPU");
-                    return (None, None, None);
-                }
+        let shared_scratch = match quantize_nf4
+            .then(|| CudaBlockScratch::new(model_config, max_seq_len, &ctx, config.lora_rank))
+            .transpose()
+        {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("[CUDA] Failed to allocate shared scratch: {e} — using CPU");
+                return (None, None, None);
             }
-        } else {
-            None
         };
 
         (Some(trainer), Some(blocks), shared_scratch)
@@ -545,4 +469,61 @@ impl InstructPipeline {
 
         (Some(grad_ws), Some(opt_states))
     }
+}
+
+#[cfg(feature = "cuda")]
+fn prewarm_cuda_kernels(mc: &TransformerConfig, cfg: &InstructConfig) -> bool {
+    let (hd, ms, nf4, r, i) =
+        (mc.head_dim(), cfg.max_seq_len, cfg.quantize_nf4, cfg.lora_rank, mc.intermediate_size);
+    let (h, na, nkv) = (mc.hidden_size, mc.num_attention_heads, mc.num_kv_heads);
+    if nf4 {
+        eprintln!(
+            "[CUDA] NF4 quantization enabled — frozen weights will be 4-bit (~8x compression)"
+        );
+    }
+    pre_warm_forward_kernels(h, i, na, nkv, hd, ms).is_ok()
+        && pre_warm_lora_backward_kernels(h, na * hd, nkv * hd, ms, r).is_ok()
+        && pre_warm_backward_cache_kernels(h, na * hd, nkv * hd, ms, r, i, na, nf4).is_ok()
+        && pre_warm_lora_adamw_kernels(h, na * hd, nkv * hd, r, 0, i, nf4).is_ok()
+}
+
+#[cfg(feature = "cuda")]
+pub(super) fn transpose_2d(data: &[f32], rows: usize, cols: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; rows * cols];
+    for (idx, &v) in data.iter().enumerate() {
+        out[(idx % cols) * rows + (idx / cols)] = v;
+    }
+    out
+}
+
+#[cfg(feature = "cuda")]
+fn gpu_lora(ls: &[LoRALayer], t: super::LoraModule, s: f32) -> (Vec<f32>, Vec<f32>) {
+    let Some(l) = ls.iter().find(|l| l.target() == Some(t)) else {
+        return (Vec::new(), Vec::new());
+    };
+    let a = transpose_2d(l.lora_a().data().as_slice().expect("a"), l.rank(), l.d_in());
+    let mut b = transpose_2d(l.lora_b().data().as_slice().expect("b"), l.d_out(), l.rank());
+    if (s - 1.0).abs() > 1e-7 {
+        b.iter_mut().for_each(|v| *v *= s);
+    }
+    (a, b)
+}
+
+#[cfg(feature = "cuda")]
+fn upload_extra_lora_weights(
+    block: &mut CudaBlock,
+    ls: &[LoRALayer],
+    s: f32,
+) -> crate::autograd::cuda_tensor::Result<()> {
+    use super::LoraModule::{DownProj, GateProj, KProj, OProj, UpProj};
+    let ((ka, kb), (oa, ob)) = (gpu_lora(ls, KProj, s), gpu_lora(ls, OProj, s));
+    if !ka.is_empty() || !oa.is_empty() {
+        block.upload_lora_ko_weights([&ka, &kb, &oa, &ob])?;
+    }
+    let ((ga, gb), (ua, ub), (da, db)) =
+        (gpu_lora(ls, GateProj, s), gpu_lora(ls, UpProj, s), gpu_lora(ls, DownProj, s));
+    if !ga.is_empty() || !ua.is_empty() || !da.is_empty() {
+        block.upload_lora_ffn_weights([&ga, &gb, &ua, &ub, &da, &db])?;
+    }
+    Ok(())
 }

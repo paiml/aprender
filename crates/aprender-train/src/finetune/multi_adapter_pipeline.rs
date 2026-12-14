@@ -219,7 +219,14 @@ impl MultiAdapterPipeline {
         train_samples: Vec<InstructSample>,
         val_samples: Vec<InstructSample>,
     ) -> crate::Result<()> {
-        LoraModule::check_supported(&config.instruct_config.lora_target_modules)?;
+        let targets = &config.instruct_config.lora_target_modules;
+        LoraModule::check_supported(targets)?;
+        let canonical = LoraModule::ALL.into_iter().filter(|m| targets.contains(m));
+        if !canonical.eq(LoraModule::default_targets()) {
+            return Err(crate::Error::ConfigError(
+                "MultiAdapterPipeline: LoRA target modules must be q_proj, v_proj".into(),
+            ));
+        }
         let model_config = &self.base_pipeline.model.config;
         let lora_layers = InstructPipeline::build_lora_layers(
             &self.base_pipeline.model,

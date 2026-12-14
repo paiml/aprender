@@ -89,11 +89,11 @@ apr,apr audio-inspect-lint,1,x86_64-linux,NONE,yes,1,apr-lint-diag,crates/apr-cl
 apr,apr awq-lint,1,x86_64-linux,NONE,yes,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:903,high
 apr,apr beat-run,2,x86_64-linux,NONE,yes,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:517,high
 apr,apr bench,6,x86_64-linux,llama.cpp,yes,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:116 (--no-gpu crates/apr-cli/src/extended_commands.rs:149),high
-apr,apr bio convert,6,x86_64-linux,NONE,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:1103,high
-apr,apr bio featurize,6,x86_64-linux,NONE,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:1145,high
-apr,apr bio index,6,x86_64-linux,NONE,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:1127,high
-apr,apr bio inspect,6,x86_64-linux,NONE,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:1073,high
-apr,apr bio validate,6,x86_64-linux,NONE,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:1088,high
+apr,apr bio convert,6,x86_64-linux,NONE,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:1124,high
+apr,apr bio featurize,6,x86_64-linux,NONE,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:1166,high
+apr,apr bio index,6,x86_64-linux,NONE,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:1148,high
+apr,apr bio inspect,6,x86_64-linux,NONE,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:1094,high
+apr,apr bio validate,6,x86_64-linux,NONE,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:1109,high
 apr,apr canary check,4,x86_64-linux,NONE,no,10,apr-core-commands,crates/apr-cli/src/commands/canary.rs:45,medium
 apr,apr canary create,4,x86_64-linux,NONE,no,10,apr-core-commands,crates/apr-cli/src/commands/canary.rs:31,medium
 apr,apr capability,6,x86_64-linux,NONE,no,10,apr-core-commands,crates/apr-cli/src/extended_commands.rs:680,high
@@ -178,7 +178,7 @@ apr,apr data x view,6,x86_64-linux,huggingface-transformers,no,4,data-pipeline,c
 apr,apr dataset audio-inspect,6,x86_64-linux,huggingface-transformers,no,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1515,low
 apr,apr ddp-metrics-lint,1,x86_64-linux,NONE,yes,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:978,high
 apr,apr debug,3,x86_64-linux,safetensors,yes,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:348,high
-apr,apr debug embed-viz,6,x86_64-linux,safetensors,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:1212,low
+apr,apr debug embed-viz,6,x86_64-linux,safetensors,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:1233,low
 apr,apr decrypt,9,x86_64-linux,NONE,yes,10,apr-core-commands,crates/apr-cli/src/tool_commands.rs:140,medium
 apr,apr devices,8,x86_64-linux;nvidia-cuda,ollama,yes,10,apr-core-commands,crates/apr-cli/src/extended_commands.rs:672,high
 apr,apr diagnose,9,x86_64-linux,NONE,yes,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:859,medium
@@ -257,7 +257,9 @@ apr,apr plot,6,x86_64-linux,NONE,no,0,entrypoint-and-mcp,crates/apr-cli/src/comm
 apr,apr ppl,9,x86_64-linux,llama.cpp,yes,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1223,medium
 apr,apr pretrain,6,x86_64-linux,pytorch,yes,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:745,high
 apr,apr profile,3,x86_64-linux;nvidia-cuda,llama.cpp,yes,9,profiling,crates/apr-cli/src/extended_commands.rs:186,high
+apr,apr project dematerialize,6,x86_64-linux,NONE,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:1063,high
 apr,apr project digest,6,x86_64-linux,NONE,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:1055,high
+apr,apr project materialize,6,x86_64-linux,NONE,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:1061,high
 apr,apr prometheus-lint,1,x86_64-linux,NONE,yes,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1138,high
 apr,apr prune,4,x86_64-linux,unsloth,yes,10,apr-core-commands,crates/apr-cli/src/model_ops_commands.rs:158,high
 apr,apr ptx,4,x86_64-linux,NONE,yes,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:407,high
@@ -374,19 +376,19 @@ apr,apr quantize --scheme fp16,4,x86_64-linux,llama.cpp,no,10,apr-core-commands,
 apr,apr quantize --scheme int4,4,x86_64-linux,llama.cpp,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:837,high
 apr,apr quantize --scheme int8,4,x86_64-linux,llama.cpp,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:837,high
 apr,apr quantize --scheme q4k,4,x86_64-linux,llama.cpp,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:837,high
-apr,apr rag demo,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:107,low
-apr,apr rag eval compare,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:455,high
-apr,apr rag eval gate,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:466,high
-apr,apr rag eval generate,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:341,high
-apr,apr rag eval judge,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:413,high
-apr,apr rag eval metrics,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:440,high
-apr,apr rag eval retrieve,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:368,high
-apr,apr rag eval sample,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:322,high
-apr,apr rag extract-frames,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:272,low
-apr,apr rag index,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:121,low
-apr,apr rag info,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:307,low
-apr,apr rag query,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:184,low
-apr,apr rag transcribe,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:228,low
+apr,apr rag demo,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:108,low
+apr,apr rag eval compare,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:459,high
+apr,apr rag eval gate,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:470,high
+apr,apr rag eval generate,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:345,high
+apr,apr rag eval judge,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:417,high
+apr,apr rag eval metrics,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:444,high
+apr,apr rag eval retrieve,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:372,high
+apr,apr rag eval sample,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:326,high
+apr,apr rag extract-frames,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:276,low
+apr,apr rag index,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:122,low
+apr,apr rag info,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:311,low
+apr,apr rag query,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:188,low
+apr,apr rag transcribe,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:232,low
 apr,apr react-trace-lint,1,x86_64-linux,NONE,yes,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:948,low
 apr,apr readme comply,6,x86_64-linux,NONE,no,6,contracts-pv,crates/apr-cli/src/commands_enum.rs:1037,high
 apr,apr readme render,6,x86_64-linux,NONE,no,6,contracts-pv,crates/apr-cli/src/commands_enum.rs:1037,high
@@ -865,19 +867,19 @@ aprender-simulate,aprender-simulate run,6,UNKNOWN,NONE,no,11,simulation,crates/a
 aprender-simulate,aprender-simulate validate,6,UNKNOWN,NONE,no,11,simulation,crates/aprender-simulate/src/cli/args.rs:193,high
 aprender-simulate,aprender-simulate verify,6,UNKNOWN,NONE,no,11,simulation,crates/aprender-simulate/src/cli/args.rs:198,high
 aprender-simulate,aprender-simulate version,6,UNKNOWN,NONE,no,11,simulation,crates/aprender-simulate/src/cli/args.rs:220,high
-aprender-rag,aprender-rag demo,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:107,high
-aprender-rag,aprender-rag eval compare,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:455,high
-aprender-rag,aprender-rag eval gate,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:466,high
-aprender-rag,aprender-rag eval generate,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:341,high
-aprender-rag,aprender-rag eval judge,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:413,high
-aprender-rag,aprender-rag eval metrics,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:440,high
-aprender-rag,aprender-rag eval retrieve,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:368,high
-aprender-rag,aprender-rag eval sample,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:322,high
-aprender-rag,aprender-rag extract-frames,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:272,high
-aprender-rag,aprender-rag index,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:121,high
-aprender-rag,aprender-rag info,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:307,high
-aprender-rag,aprender-rag query,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:184,high
-aprender-rag,aprender-rag transcribe,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:228,high
+aprender-rag,aprender-rag demo,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:108,high
+aprender-rag,aprender-rag eval compare,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:459,high
+aprender-rag,aprender-rag eval gate,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:470,high
+aprender-rag,aprender-rag eval generate,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:345,high
+aprender-rag,aprender-rag eval judge,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:417,high
+aprender-rag,aprender-rag eval metrics,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:444,high
+aprender-rag,aprender-rag eval retrieve,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:372,high
+aprender-rag,aprender-rag eval sample,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:326,high
+aprender-rag,aprender-rag extract-frames,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:276,high
+aprender-rag,aprender-rag index,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:122,high
+aprender-rag,aprender-rag info,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:311,high
+aprender-rag,aprender-rag query,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:188,high
+aprender-rag,aprender-rag transcribe,6,UNKNOWN,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:232,high
 aprender-zram,aprender-zram benchmark,6,UNKNOWN,NONE,no,8,rag-eval,crates/aprender-zram-cli/src/lib.rs:47,high
 aprender-zram,aprender-zram create,6,UNKNOWN,NONE,no,8,rag-eval,crates/aprender-zram-cli/src/lib.rs:38,high
 aprender-zram,aprender-zram remove,6,UNKNOWN,NONE,no,8,rag-eval,crates/aprender-zram-cli/src/lib.rs:41,high

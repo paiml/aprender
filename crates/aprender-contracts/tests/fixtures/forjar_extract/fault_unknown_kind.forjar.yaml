@@ -1,0 +1,9 @@
+version: '1.0'
+name: fault-unknown-kind
+resources:
+  ok-task:
+    type: task
+    command: "echo ok"
+  mystery-widget:
+    type: quantum_teleport
+    command: "echo nope"

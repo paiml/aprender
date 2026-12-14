@@ -433,3 +433,92 @@ fn instruct_checkpoint_merge_matches_unmerged_lora_logits_and_logprobs() {
     let merged_served = AprTransformer::from_apr_file(&merged_apr).expect("load merged.apr");
     assert_eval_prompts_parity(trainer.pipeline(), &base_served, &merged_served);
 }
+
+#[test]
+fn instruct_all_linear_checkpoint_merge_matches_unmerged_lora_logits_and_logprobs() {
+    use entrenar::finetune::instruct_pipeline::LoraModule;
+    let tmp = tempdir().expect("tempdir");
+    let base_apr = tmp.path().join("base.apr");
+    let ckpt_dir = tmp.path().join("checkpoints");
+    let merged_apr = tmp.path().join("merged.apr");
+    write_qwen2_base_apr(&base_apr);
+
+    let targets = LoraModule::parse_list(&["all-linear"]).expect("all-linear");
+    assert_eq!(targets, LoraModule::ALL.to_vec());
+    let instruct_cfg = InstructConfig {
+        lora_rank: 4,
+        lora_alpha: 12.0,
+        learning_rate: 5e-2,
+        epochs: 1,
+        max_seq_len: 128,
+        gradient_clip_norm: Some(1.0),
+        quantize_nf4: false,
+        lora_target_modules: targets,
+        lora_dropout: 0.1,
+    };
+    let pipeline =
+        InstructPipeline::from_apr(&base_apr, &qwen2_config(), instruct_cfg).expect("from_apr");
+    assert_eq!(pipeline.lora_layers().len(), 7 * LAYERS);
+
+    let train_corpus: Vec<InstructSample> = (0..6)
+        .map(|i| InstructSample {
+            instruction: format!("ab{}", (b'c' + i as u8) as char),
+            response: format!("xyzw{}", (b'm' + i as u8) as char),
+            system: None,
+            metadata: None,
+        })
+        .collect();
+    let val_corpus = vec![InstructSample {
+        instruction: "abcd".into(),
+        response: "efgh".into(),
+        system: None,
+        metadata: None,
+    }];
+    let tcfg = InstructTrainingConfig {
+        epochs: 1,
+        save_every: 1,
+        checkpoint_dir: ckpt_dir.clone(),
+        seed: 7,
+        ..InstructTrainingConfig::default()
+    };
+    let mut trainer =
+        InstructTrainer::with_heldout(pipeline, train_corpus, val_corpus, tcfg).expect("trainer");
+    trainer.train().expect("train");
+
+    let best_dir = ckpt_dir.join("best");
+    let st_bytes = fs::read(best_dir.join("model.safetensors")).expect("read safetensors");
+    let st = safetensors::SafeTensors::deserialize(&st_bytes).expect("parse safetensors");
+    assert_eq!(st.len(), 2 * 7 * LAYERS);
+    for layer in 0..LAYERS {
+        for m in LoraModule::ALL {
+            let b_name = format!("lora.{layer}.{}.lora_b", m.name());
+            let view = st.tensor(&b_name).expect("b tensor present");
+            let floats: &[f32] = bytemuck::cast_slice(view.data());
+            let max_b = floats.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+            assert!(
+                max_b > 1e-6,
+                "{b_name} stayed zero after all-linear training"
+            );
+        }
+    }
+
+    let merge_out = run_apr_merge(&base_apr, &best_dir, &merged_apr);
+    assert!(
+        merge_out.status.success(),
+        "apr finetune --merge failed: {}",
+        String::from_utf8_lossy(&merge_out.stderr)
+    );
+    let merged_bytes = fs::read(&merged_apr).expect("read merged.apr");
+    let reader = AprV2Reader::from_bytes(&merged_bytes).expect("parse merged.apr");
+    assert!(
+        !reader
+            .tensor_names()
+            .iter()
+            .any(|n| n.to_ascii_lowercase().contains("lora_")),
+        "merged.apr must not contain residual LoRA tensors"
+    );
+
+    let base_served = AprTransformer::from_apr_file(&base_apr).expect("load base.apr");
+    let merged_served = AprTransformer::from_apr_file(&merged_apr).expect("load merged.apr");
+    assert_eval_prompts_parity(trainer.pipeline(), &base_served, &merged_served);
+}

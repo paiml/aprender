@@ -594,3 +594,188 @@ fn test_subcommand_help() {
         .success()
         .stdout(predicate::str::contains("Index documents"));
 }
+
+// ============================================================================
+// ROOT_ID & SQLITE INCREMENTAL DOC_ID PARITY TESTS (#8446 Slice 1)
+// ============================================================================
+
+fn make_index_cmd(
+    path: &std::path::Path,
+    output: &std::path::Path,
+    sqlite: bool,
+    incremental: bool,
+    root_id: Option<&str>,
+) -> aprender_rag_cli::Commands {
+    aprender_rag_cli::Commands::Index {
+        path: path.to_string_lossy().into_owned(),
+        output: output.to_string_lossy().into_owned(),
+        chunk_size: 512,
+        chunk_overlap: 64,
+        dimension: 64,
+        embedder: aprender_rag_cli::EmbedderType::Tfidf,
+        model: aprender_rag_cli::SemanticModel::MiniLm,
+        recursive: true,
+        chunk_strategy: aprender_rag_cli::ChunkStrategy::Recursive,
+        jobs: 1,
+        manifest: false,
+        exclude: vec![],
+        dedup: false,
+        sqlite,
+        incremental,
+        root_id: root_id.map(str::to_string),
+    }
+}
+
+#[test]
+fn test_index_rejects_absolute_root_id() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs_dir = tmp.path().join("docs");
+    fs::create_dir(&docs_dir).expect("mkdir");
+    fs::write(docs_dir.join("a.txt"), "hello world").expect("write");
+
+    let index_dir = tmp.path().join("index");
+    cli()
+        .args([
+            "index",
+            "--path",
+            docs_dir.to_str().expect("utf8"),
+            "--output",
+            index_dir.to_str().expect("utf8"),
+            "--root-id",
+            "/abs/forbidden",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Absolute").or(predicate::str::contains("absolute")));
+}
+
+#[test]
+fn index_canonicalizes_sources_with_root_id_and_dirname_fallback() {
+    for root in [None, Some("my-corpus")] {
+        let tmp = TempDir::new().expect("tempdir");
+        let docs_dir = tmp.path().join("corpus");
+        let sub_dir = docs_dir.join("nested");
+        fs::create_dir_all(&sub_dir).expect("mkdir");
+        fs::write(docs_dir.join("alpha.txt"), "Alpha document about Rust.").expect("write alpha");
+        fs::write(
+            sub_dir.join("beta.md"),
+            "# Beta\n\nBeta document about RAG.",
+        )
+        .expect("write beta");
+
+        let index_dir = tmp.path().join("index");
+        aprender_rag_cli::dispatch(make_index_cmd(&docs_dir, &index_dir, false, false, root))
+            .expect("dispatch index");
+
+        let raw = fs::read_to_string(index_dir.join("index.json")).expect("read index.json");
+        let idx: serde_json::Value = serde_json::from_str(&raw).expect("parse index.json");
+        let chunks = idx["chunks"].as_array().expect("chunks array");
+        assert!(!chunks.is_empty());
+
+        let prefix = root.unwrap_or("corpus");
+        let sources: Vec<&str> = chunks.iter().filter_map(|c| c["source"].as_str()).collect();
+        assert!(sources.contains(&format!("{prefix}/alpha.txt").as_str()));
+        assert!(sources.contains(&format!("{prefix}/nested/beta.md").as_str()));
+        for s in sources {
+            assert!(
+                !std::path::Path::new(s).is_absolute() && !s.starts_with('/'),
+                "source must never be absolute: {s}"
+            );
+        }
+    }
+}
+
+#[test]
+fn root_id_rejects_absolute_and_traversal_sources() {
+    for bad in [
+        "",
+        "   ",
+        "/etc/passwd",
+        "\\\\server\\share",
+        "C:\\docs\\a.txt",
+        "file:///a.txt",
+        "../escape.txt",
+    ] {
+        assert!(
+            aprender_rag_cli::validate_asset_source(bad).is_err(),
+            "expected refusal for {bad}"
+        );
+    }
+    assert!(aprender_rag_cli::format_asset_source("/abs", std::path::Path::new("a.txt")).is_err());
+    assert!(
+        aprender_rag_cli::format_asset_source("docs", std::path::Path::new("/abs/a.txt")).is_err()
+    );
+    assert!(
+        aprender_rag_cli::format_asset_source("docs", std::path::Path::new("../a.txt")).is_err()
+    );
+    assert_eq!(
+        aprender_rag_cli::format_asset_source("docs", std::path::Path::new("sub/a.txt"))
+            .expect("valid"),
+        "docs/sub/a.txt"
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_incremental_matches_full_sqlite_doc_ids_with_and_without_root_id() {
+    for root in [None, Some("custom-root")] {
+        let tmp = TempDir::new().expect("tempdir");
+        let docs = tmp.path().join("corpus");
+        fs::create_dir(&docs).expect("mkdir");
+        fs::write(docs.join("a.txt"), "Alpha original content about Rust.").expect("write a");
+        fs::write(docs.join("b.txt"), "Beta content to be deleted later.").expect("write b");
+
+        let out = tmp.path().join("idx");
+        aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, true, false, root))
+            .expect("full sqlite index");
+        let db = aprender_rag::SqliteIndex::open(out.join("index.sqlite")).expect("open sqlite");
+        assert_eq!(db.document_count().expect("count"), 2);
+        drop(db);
+
+        // Unchanged incremental run: updates existing rows by identical doc_id, zero duplicates.
+        aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, true, true, root))
+            .expect("noop incremental");
+        let db = aprender_rag::SqliteIndex::open(out.join("index.sqlite")).expect("open sqlite");
+        assert_eq!(db.document_count().expect("count"), 2);
+        drop(db);
+
+        // Mutate corpus: update a.txt, remove b.txt, add c.txt.
+        fs::write(docs.join("a.txt"), "Alpha updated content about Tokio.").expect("update a");
+        fs::remove_file(docs.join("b.txt")).expect("remove b");
+        fs::write(docs.join("c.txt"), "Gamma brand new file about SIMD.").expect("write c");
+
+        aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, true, true, root))
+            .expect("delta incremental");
+        let db = aprender_rag::SqliteIndex::open(out.join("index.sqlite")).expect("open sqlite");
+        assert_eq!(
+            db.document_count().expect("count"),
+            2,
+            "exact unique files for root={root:?}"
+        );
+        assert!(!db.search_fts("Tokio", 5).expect("fts").is_empty());
+        assert!(!db.search_fts("SIMD", 5).expect("fts").is_empty());
+        assert!(db.search_fts("deleted", 5).expect("fts").is_empty());
+        let prefix = root.unwrap_or("corpus");
+        assert_eq!(
+            db.remove_by_source(&format!("{prefix}/a.txt"))
+                .expect("rm a"),
+            1
+        );
+        assert_eq!(
+            db.remove_by_source(&format!("{prefix}/c.txt"))
+                .expect("rm c"),
+            1
+        );
+        assert_eq!(db.document_count().expect("empty after removals"), 0);
+    }
+
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    fs::write(docs.join("a.txt"), "hello").expect("write");
+    let out = tmp.path().join("idx");
+    assert!(
+        aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, true, true, Some("/abs/bad")))
+            .is_err()
+    );
+}

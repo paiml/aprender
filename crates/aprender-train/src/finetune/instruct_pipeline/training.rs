@@ -111,10 +111,16 @@ impl InstructPipeline {
         prompt_ids: &[u32],
         response_ids: &[u32],
     ) -> crate::Result<InstructStepResult> {
+        self.validate_runtime_config()?;
+        Ok(self.train_step_unchecked(prompt_ids, response_ids))
+    }
+
+    pub(crate) fn validate_runtime_config(&self) -> crate::Result<()> {
         super::lora_targets::check_trainable_layers(
             &self.lora_layers,
             self.model.config(),
             self.config.lora_rank,
+            &self.config.lora_target_modules,
         )?;
         if self.config.lora_dropout > 0.0 && self.is_cuda() {
             return Err(crate::Error::ConfigError("no --lora-dropout on CUDA QLoRA".into()));
@@ -123,7 +129,7 @@ impl InstructPipeline {
         if self.config.lora_dropout > 0.0 && self.wgpu_training.is_some() {
             return Err(crate::Error::ConfigError("no --lora-dropout on WGPU".into()));
         }
-        Ok(self.train_step_unchecked(prompt_ids, response_ids))
+        Ok(())
     }
 
     fn train_step_unchecked(
@@ -600,22 +606,19 @@ impl InstructPipeline {
         let mut total_response_tokens = 0usize;
 
         for (prompt_ids, response_ids) in prompt_ids_batch.iter().zip(response_ids_batch.iter()) {
-            let full_ids: Vec<u32> =
-                prompt_ids.iter().chain(response_ids.iter()).copied().collect();
-
-            let prompt_len = prompt_ids.len();
-            if response_ids.is_empty() || full_ids.len() < 2 {
+            let window =
+                cpu_loss_window(prompt_ids.len(), response_ids.len(), self.config.max_seq_len);
+            if window.scored() == 0 {
                 continue;
             }
 
-            let full_ids = if full_ids.len() > self.config.max_seq_len {
-                full_ids[..self.config.max_seq_len].to_vec()
-            } else {
-                full_ids
-            };
-            let seq_len = full_ids.len();
+            let full_ids: Vec<u32> = prompt_ids
+                .iter()
+                .chain(response_ids.iter())
+                .copied()
+                .take(window.seq_len)
+                .collect();
             let vocab_size = self.model.config().vocab_size;
-            let prompt_len = prompt_len.min(seq_len);
 
             // FALSIFY-CUDA-EVAL-GPU-FORWARD-001: when CUDA blocks exist, run
             // validation through the SAME GPU forward train_step optimizes
@@ -649,9 +652,9 @@ impl InstructPipeline {
                 logits.data().as_slice().expect("contiguous logits").to_vec()
             };
 
-            let loss_start = prompt_len.saturating_sub(1);
-            let loss_end = seq_len - 1;
-            let num_loss_tokens = loss_end.saturating_sub(loss_start);
+            let loss_start = window.loss_start;
+            let loss_end = window.loss_end;
+            let num_loss_tokens = window.scored();
 
             let (sample_loss, _) = Self::compute_causal_lm_loss(
                 &logits_data,
@@ -677,8 +680,10 @@ impl InstructPipeline {
     }
     /// Compute causal LM loss and gradients for the given position range.
     ///
-    /// Returns (average_loss, gradient_logits).
-    pub(super) fn compute_causal_lm_loss(
+    /// Scores positions `loss_start..loss_end` (predicting `full_ids[pos + 1]`).
+    /// Positions outside `loss_start..loss_end` receive zero gradient.
+    /// Returns `(average_loss, gradient_logits)`.
+    pub fn compute_causal_lm_loss(
         logits_data: &[f32],
         full_ids: &[u32],
         loss_start: usize,
@@ -686,6 +691,8 @@ impl InstructPipeline {
         vocab_size: usize,
     ) -> (f32, Vec<f32>) {
         let seq_len = full_ids.len();
+        let loss_end = loss_end.min(seq_len.saturating_sub(1));
+        let loss_start = loss_start.min(loss_end);
         let num_loss_tokens = loss_end.saturating_sub(loss_start);
         let mut total_loss = 0.0f32;
         let mut grad_logits = vec![0.0f32; seq_len * vocab_size];

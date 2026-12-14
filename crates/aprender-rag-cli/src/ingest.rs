@@ -437,11 +437,16 @@ pub(crate) fn run_index(
     exclude_patterns: &[String],
     dedup: bool,
     sqlite: bool,
+    root_id: Option<&str>,
 ) -> Result<()> {
     let path = Path::new(path);
     if !path.exists() {
         anyhow::bail!("Path not found: {}", path.display());
     }
+    let (base, root_id) = (
+        crate::base_dir(path),
+        crate::resolve_root_id(path, root_id)?,
+    );
 
     let exclude = build_exclude_set(exclude_patterns)?;
     let (files, classification, documents) = discover_and_load(path, recursive, jobs, &exclude)?;
@@ -450,7 +455,7 @@ pub(crate) fn run_index(
 
     let recursive_chunker = RecursiveChunker::new(chunk_size, chunk_overlap);
     let timestamp_chunker = TimestampChunker::new(60.0);
-    let (all_chunks, all_embeddings) = chunk_and_embed(
+    let (mut all_chunks, all_embeddings) = chunk_and_embed(
         &documents,
         &*embedder_box,
         &recursive_chunker,
@@ -464,6 +469,12 @@ pub(crate) fn run_index(
         documents.len(),
         all_chunks.len()
     );
+    for pc in &mut all_chunks {
+        if let Some(s) = pc.source.as_deref() {
+            let canon = crate::canonical_source(base, &root_id, Path::new(s))?;
+            pc.source = Some(canon);
+        }
+    }
 
     let persisted = PersistedIndex {
         chunks: all_chunks,
@@ -539,6 +550,7 @@ mod tests {
             exclude,
             dedup,
             false,
+            None,
         )
     }
 
@@ -674,6 +686,7 @@ mod tests {
             &[],
             false,
             true,
+            None,
         )
         .expect_err("sqlite feature off");
         assert!(err.to_string().contains("'sqlite' feature"), "{err}");
