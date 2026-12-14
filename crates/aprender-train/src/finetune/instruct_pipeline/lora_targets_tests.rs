@@ -2,8 +2,9 @@
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::finetune::instruct_corpus::InstructSample;
 use crate::finetune::instruct_trainer::{
-    InstructEpochMetrics, InstructSample, InstructTrainer, InstructTrainingConfig,
+    InstructEpochMetrics, InstructTrainer, InstructTrainingConfig,
 };
 
 #[test]
