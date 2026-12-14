@@ -355,7 +355,7 @@ mod tests_quantization {
 
     #[test]
     fn valid_vocab_2d_accepts_hf_and_gguf_transposed_rejects_mismatch_g6() {
-        use super::super::import::valid_vocab_2d;
+        use super::super::super::import::valid_vocab_2d;
         assert!(valid_vocab_2d(&[32, 16], 32, 16));
         assert!(valid_vocab_2d(&[16, 32], 32, 16));
         assert!(valid_vocab_2d(&[16, 32], 0, 16));
@@ -367,7 +367,7 @@ mod tests_quantization {
 
     #[test]
     fn validate_import_vocab_lm_head_gguf_transposed_and_mismatch_g6() {
-        use super::super::import::validate_import_vocab_lm_head;
+        use super::super::super::import::validate_import_vocab_lm_head;
         let mut tensors = BTreeMap::new();
         tensors.insert("token_embd.weight".to_string(), (vec![], vec![16, 32]));
         tensors.insert("output.weight".to_string(), (vec![], vec![16, 32]));
