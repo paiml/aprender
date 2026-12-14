@@ -418,4 +418,94 @@ mod tests {
         let (status, b) = post(mock, r#"{"model":"m","input":"Hi"}"#).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "body: {b}");
     }
+
+    fn validate_responses_body(body: &Value, schema: &Value) -> Result<(), String> {
+        use crate::api::tests::anthropic_messages_7484::validate_object_keys;
+        validate_object_keys(body, schema, "response")?;
+        let output = body
+            .get("output")
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+            .ok_or_else(|| "response.output must be a non-empty array".to_owned())?;
+        for (idx, item) in output.iter().enumerate() {
+            validate_object_keys(item, &schema["output_message"], &format!("output[{idx}]"))?;
+            let parts = item
+                .get("content")
+                .and_then(Value::as_array)
+                .filter(|a| !a.is_empty())
+                .ok_or_else(|| format!("output[{idx}].content must be a non-empty array"))?;
+            for (pidx, part) in parts.iter().enumerate() {
+                validate_object_keys(
+                    part,
+                    &schema["output_text_part"],
+                    &format!("output[{idx}].content[{pidx}]"),
+                )?;
+            }
+        }
+        validate_object_keys(&body["usage"], &schema["usage"], "usage")
+    }
+
+    #[tokio::test]
+    async fn post_v1_responses_key_set_matches_vendored_schema() {
+        use crate::api::tests::anthropic_messages_7484::validate_schema_provenance;
+        let schema: Value =
+            serde_json::from_str(include_str!("tests/openai_responses_response.schema.json"))
+                .expect("vendored responses schema is JSON");
+        validate_schema_provenance(&schema);
+
+        let (status, body) = post(demo(), r#"{"model":"m","input":"What is 2+2?"}"#).await;
+        assert_eq!(status, StatusCode::OK, "body: {body}");
+        validate_responses_body(&body, &schema)
+            .expect("POST /v1/responses 200 OK body must match vendored schema");
+
+        assert_eq!(body["object"], "response");
+        assert_eq!(body["status"], "completed");
+        assert_eq!(body["model"], "m");
+        assert_eq!(body["output"][0]["type"], "message");
+        assert_eq!(body["output"][0]["role"], "assistant");
+        assert_eq!(body["output"][0]["status"], "completed");
+        assert_eq!(body["output"][0]["content"][0]["type"], "output_text");
+        assert!(body["output"][0]["content"][0]["text"].is_string());
+        assert!(body["output"][0]["content"][0]["annotations"].is_array());
+        assert!(body["usage"]["input_tokens"].is_u64());
+        assert!(body["usage"]["output_tokens"].is_u64());
+        assert!(body["usage"]["total_tokens"].is_u64());
+
+        // Planted-defect negative checks: validator must reject missing or unexpected keys.
+        let mut missing_status = body.clone();
+        missing_status
+            .as_object_mut()
+            .expect("object")
+            .remove("status");
+        let err = validate_responses_body(&missing_status, &schema)
+            .expect_err("missing status must fail schema check");
+        assert!(err.contains("status"), "{err}");
+
+        let mut missing_annotations = body.clone();
+        missing_annotations["output"][0]["content"][0]
+            .as_object_mut()
+            .expect("content part object")
+            .remove("annotations");
+        let err = validate_responses_body(&missing_annotations, &schema)
+            .expect_err("missing annotations must fail schema check");
+        assert!(err.contains("annotations"), "{err}");
+
+        let mut missing_total = body.clone();
+        missing_total["usage"]
+            .as_object_mut()
+            .expect("usage object")
+            .remove("total_tokens");
+        let err = validate_responses_body(&missing_total, &schema)
+            .expect_err("missing total_tokens must fail schema check");
+        assert!(err.contains("total_tokens"), "{err}");
+
+        let mut extra_key = body;
+        extra_key
+            .as_object_mut()
+            .expect("object")
+            .insert("unexpected_field".to_owned(), Value::Bool(true));
+        let err = validate_responses_body(&extra_key, &schema)
+            .expect_err("unexpected key must fail schema check");
+        assert!(err.contains("unexpected_field"), "{err}");
+    }
 }
