@@ -390,3 +390,74 @@ fn qwen4_hybrid_rejects_odd_rope_head_dim_and_allows_zero_rope() {
         }
     }
 }
+
+#[test]
+fn qwen4_hybrid_rejects_zero_inter_hidden_and_mismatched_ffn() {
+    let (sel, x4) = ([vec![], vec![]], Tensor::from_vec(vec![0.2; 2 * 4], false));
+    let mut dn_zero_inter = mk_dn_block([4, 1, 2, 2]);
+    let zero_inter_ffn = Qwen4HybridBlock::new(4, 0, mk_dn_block([4, 1, 2, 2]).mixer);
+    assert!(zero_inter_ffn.forward(&x4, 2, &sel).is_err(), "inter==0 (DeltaNet) must error");
+    dn_zero_inter.ffn = zero_inter_ffn.ffn;
+    assert!(dn_zero_inter.forward(&x4, 2, &sel).is_err(), "swapped inter==0 ffn must error");
+
+    let qsa_zero_inter = Qwen4HybridBlock::new(4, 0, mk_qsa_block([4, 1, 1, 4, 2], 10_000.0).mixer);
+    assert!(qsa_zero_inter.forward(&x4, 2, &sel).is_err(), "inter==0 (QSA) must error");
+
+    let mut zero_hidden = mk_dn_block([4, 1, 2, 2]);
+    zero_hidden.hidden = 0;
+    zero_hidden.input_norm.weight = Tensor::ones(0, true);
+    zero_hidden.post_attn_norm.weight = Tensor::ones(0, true);
+    assert!(
+        zero_hidden.forward(&Tensor::from_vec(vec![], false), 2, &sel).is_err(),
+        "hidden==0 must error"
+    );
+
+    // Same element product (2 * 8 == 4 * 4 == 16) but mismatched ffn.config.hidden_size.
+    let mut swap_h = mk_dn_block([4, 1, 2, 2]);
+    swap_h.ffn = Qwen4HybridBlock::new(2, 8, mk_dn_block([2, 1, 1, 2]).mixer).ffn;
+    assert!(swap_h.forward(&x4, 2, &sel).is_err(), "ffn hidden_size != block.hidden must error");
+
+    for bad_len in [0usize, 2, 32] {
+        for field in 0..3 {
+            let mut blk = mk_dn_block([4, 1, 2, 2]);
+            match field {
+                0 => blk.ffn.w_gate = Tensor::ones(bad_len, true),
+                1 => blk.ffn.w_up = Tensor::ones(bad_len, true),
+                _ => blk.ffn.w_down = Tensor::ones(bad_len, true),
+            }
+            assert!(
+                blk.forward(&x4, 2, &sel).is_err(),
+                "ffn field={field} len={bad_len} must error"
+            );
+        }
+    }
+
+    let mut bad_post = mk_dn_block([4, 1, 2, 2]);
+    bad_post.post_attn_norm.weight = Tensor::ones(2, true);
+    assert!(bad_post.forward(&x4, 2, &sel).is_err(), "post_attn_norm mismatch must error");
+}
+
+#[test]
+fn qwen4_hybrid_rejects_non_finite_weights() {
+    let (sel, x4) = ([vec![], vec![]], Tensor::from_vec(vec![0.2; 2 * 4], false));
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for is_qsa in [false, true] {
+            let mk = || {
+                if is_qsa {
+                    mk_qsa_block([4, 1, 1, 4, 2], 10_000.0)
+                } else {
+                    mk_dn_block([4, 1, 2, 2])
+                }
+            };
+            let n_params = mk().params_mut().len();
+            for idx in 0..n_params {
+                let mut blk = mk();
+                blk.params_mut()[idx].data_mut()[0] = bad;
+                assert!(
+                    blk.forward(&x4, 2, &sel).is_err(),
+                    "non-finite {bad} in param[{idx}] (is_qsa={is_qsa}) must error"
+                );
+            }
+        }
+    }
+}

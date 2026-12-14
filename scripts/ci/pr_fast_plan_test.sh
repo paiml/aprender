@@ -221,15 +221,16 @@ if cargo_run ALL @never@; then ok; else no "ALL run"; fi
 # `docker run` does not inherit the runner's CI; tests that need a host-installed binary read it
 if grep -qx true "$t/cargo.log.ci" && ! grep -qvx true "$t/cargo.log.ci"; then ok; else no "cargo must see CI=true inside the container"; fi
 has "ALL lint" "^clippy --workspace $X --lib --bins --locked -- -D warnings"
-has "ALL tests" "^nextest run --profile ci --workspace $X --exclude aprender-compute --lib --bins --locked"
-has "ALL compute" "^test -p aprender-compute --lib --locked"
+has "ALL tests" "^nextest run --profile ci --workspace $X --lib --bins --locked$"
+hasnot "ALL has no separate compute call" "^test -p aprender-compute "
 has "ALL root e2e" "^test -p aprender --tests --locked"
 has "ALL compile-only every target of the workspace" "^check --workspace $X --all-targets --locked$"
 rows=("leaf direct lib,test" "top dep bin" "aprender-compute dep lib,test")
 if cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run"; fi
 has "SOME lint" "^clippy -p leaf -p top -p aprender-compute --lib --bins --locked -- -D warnings"
-has "SOME lib+bin tests name the same packages as every compile call, minus compute's tests" "^nextest run --profile ci -p leaf -p top -p aprender-compute --lib --bins -E not package\\(aprender-compute\\) --locked"
-has "SOME compute" "^test -p aprender-compute --lib --locked"
+has "SOME lib+bin tests name the same packages as every compile call (compute included)" "^nextest run --profile ci -p leaf -p top -p aprender-compute --lib --bins --locked --no-tests=pass$"
+hasnot "SOME nextest does not filter out compute" "not package\\(aprender-compute\\)"
+hasnot "SOME has no separate compute call" "^test -p aprender-compute --lib"
 has "SOME compiles all test targets" "^test -p leaf -p top -p aprender-compute --tests --no-run --locked"
 has "SOME compile-only every target incl. examples and benches" "^check -p leaf -p top -p aprender-compute --all-targets --locked$"
 has "SOME runs the non-gated test targets of changed crates" "^test -p leaf --test plain --locked$"
@@ -247,10 +248,10 @@ n="$(grep -c '^test -p leaf --test ' "$t/cargo.log" || true)"
 if [ "$n" = 1 ]; then ok; else no "two targets: want 1 test call holding --test, got $n: $(grep '^test -p leaf' "$t/cargo.log" | tr '\n' ';')"; fi
 has "two targets: one call with both, in order" "^test -p leaf --test plain --test second --locked$"
 if cargo_run NONE @never@ && [ ! -s "$t/cargo.log" ]; then ok; else no "NONE must run no cargo"; fi
-for f in clippy nextest "-p aprender-compute" "-p aprender --tests"; do
+for f in clippy nextest "-p aprender --tests" "--all-targets"; do
   if cargo_run ALL "$f"; then no "ALL swallowed a failing [$f]"; else ok; fi
 done
-for f in clippy nextest "-p aprender-compute --lib" --no-run "--test plain" "--all-targets"; do
+for f in clippy nextest --no-run "--test plain" "--all-targets"; do
   if cargo_run SOME "$f" "${rows[@]}"; then no "SOME swallowed a failing [$f]"; else ok; fi
 done
 if cargo_run BOGUS @never@; then no "unknown mode must fail"; else ok; fi

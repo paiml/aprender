@@ -289,6 +289,10 @@ pub(super) fn embed_inputs(
     dimensions: Option<usize>,
     route: &str,
 ) -> Result<(Vec<Vec<f32>>, usize), RErr> {
+    let _ = state
+        .resolve_request_model(model_id.unwrap_or(""))
+        .map_err(|(s, m)| rerr(state, s, m))?;
+    let model_id = model_id.map(str::trim).filter(|s| !s.is_empty());
     refuse_unsupported_input(inputs, route)?;
     if let Some(served) = state.embedding_model() {
         return embed_with_gemma2(&served, inputs, dimensions);
@@ -373,6 +377,9 @@ pub(super) fn embed_for_route(
     request: EmbeddingRequest,
     route: &str,
 ) -> Result<Json<EmbeddingResponse>, (StatusCode, Json<ErrorResponse>)> {
+    let model = state
+        .resolve_request_model(request.model.as_deref().unwrap_or(""))
+        .map_err(|(s, m)| rerr(&state, s, m))?;
     let (embeddings, prompt_tokens) = embed_inputs(
         &state,
         request.model.as_deref(),
@@ -394,7 +401,7 @@ pub(super) fn embed_for_route(
     Ok(Json(EmbeddingResponse {
         object: "list".to_string(),
         data,
-        model: request.model.unwrap_or_else(|| "default".to_string()),
+        model,
         usage: EmbeddingUsage {
             prompt_tokens,
             total_tokens: prompt_tokens,
