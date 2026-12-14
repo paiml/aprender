@@ -96,26 +96,6 @@ impl InstructPipeline {
         scored_window(window, true)
     }
 
-    /// Validate trainable LoRA layers and backend dropout constraints.
-    ///
-    /// # Errors
-    /// Refuses a `lora_layers` set or dropout setting that the active backend cannot train.
-    pub(crate) fn validate_runtime_config(&self) -> crate::Result<()> {
-        super::lora_targets::check_trainable_layers(
-            &self.lora_layers,
-            self.model.config(),
-            self.config.lora_rank,
-        )?;
-        if self.config.lora_dropout > 0.0 && self.is_cuda() {
-            return Err(crate::Error::ConfigError("no --lora-dropout on CUDA QLoRA".into()));
-        }
-        #[cfg(feature = "gpu")]
-        if self.config.lora_dropout > 0.0 && self.wgpu_training.is_some() {
-            return Err(crate::Error::ConfigError("no --lora-dropout on WGPU".into()));
-        }
-        Ok(())
-    }
-
     /// Compute causal LM loss on a single instruction-response pair.
     ///
     /// # Contract (F-INST-002)
@@ -133,6 +113,22 @@ impl InstructPipeline {
     ) -> crate::Result<InstructStepResult> {
         self.validate_runtime_config()?;
         Ok(self.train_step_unchecked(prompt_ids, response_ids))
+    }
+
+    pub(crate) fn validate_runtime_config(&self) -> crate::Result<()> {
+        super::lora_targets::check_trainable_layers(
+            &self.lora_layers,
+            self.model.config(),
+            self.config.lora_rank,
+        )?;
+        if self.config.lora_dropout > 0.0 && self.is_cuda() {
+            return Err(crate::Error::ConfigError("no --lora-dropout on CUDA QLoRA".into()));
+        }
+        #[cfg(feature = "gpu")]
+        if self.config.lora_dropout > 0.0 && self.wgpu_training.is_some() {
+            return Err(crate::Error::ConfigError("no --lora-dropout on WGPU".into()));
+        }
+        Ok(())
     }
 
     fn train_step_unchecked(

@@ -1,26 +1,12 @@
 //! Unified [`TrainEngine`] shell and [`JobController`] wrapping [`InstructPipeline`].
 
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
-use std::sync::{
-    atomic::{AtomicU8, Ordering},
-    Arc,
-};
-use std::{
-    fmt::Display,
-    time::{SystemTime, UNIX_EPOCH},
-};
+#[rustfmt::skip]
+use std::{fmt::Display, io::ErrorKind, path::{Path, PathBuf}, sync::{atomic::{AtomicU8, Ordering}, Arc}, time::{SystemTime, UNIX_EPOCH}};
 
 #[rustfmt::skip]
-pub use aprender_train_protocol::{
-    read_receipt, run_guarded_step_loop, spsc_ring, write_receipt_atomic, EventWalWriter,
-    Interrupter, JobStateMachine, JobStatus, MetricF32, ReceiptError, ReceiptV1,
-    SequencedTrainEvent, SpscConsumer, SpscProducer, TrainEventPayload, TransitionError, WalError,
-};
-use crate::finetune::instruct_pipeline::{
-    InstructBatchResult, InstructPipeline, InstructStepResult,
-};
-use crate::run_lock::{RunLockError, RunLockGuard};
+use aprender_train_protocol::{read_receipt, run_guarded_step_loop, spsc_ring, write_receipt_atomic, EventWalWriter, Interrupter, JobStateMachine, JobStatus, MetricF32, ReceiptError, ReceiptV1, SequencedTrainEvent, SpscConsumer, SpscProducer, TrainEventPayload, TransitionError, WalError};
+#[rustfmt::skip]
+use crate::{finetune::instruct_pipeline::{InstructBatchResult, InstructPipeline, InstructStepResult}, run_lock::{RunLockError, RunLockGuard}};
 
 /// Engine-agnostic outcome of a single training step.
 #[rustfmt::skip]
@@ -58,9 +44,7 @@ impl TrainEngine for InstructPipeline {
         if !self.config.learning_rate.is_finite() || self.config.learning_rate <= 0.0 {
             return Err(crate::Error::ConfigError(format!("invalid learning_rate: {}", self.config.learning_rate)));
         }
-        if self.config.max_seq_len == 0 {
-            return Err(crate::Error::ConfigError("max_seq_len must be > 0".into()));
-        }
+        if self.config.max_seq_len == 0 { return Err(crate::Error::ConfigError("max_seq_len must be > 0".into())); }
         self.validate_runtime_config()
     }
     fn step(&mut self, prompt_ids: &[u32], response_ids: &[u32]) -> crate::Result<TrainStepOutcome> { self.train_step(prompt_ids, response_ids).map(TrainStepOutcome::from) }
@@ -100,22 +84,20 @@ pub enum TrainEngineError {
 #[rustfmt::skip]
 #[derive(Debug)]
 pub struct JobHandle { run_dir: PathBuf, live_status: AtomicU8, interrupter: Arc<Interrupter> }
-
 #[rustfmt::skip]
 impl JobHandle {
-    #[must_use] pub fn new(run_dir: impl Into<PathBuf>) -> Self {
-        Self { run_dir: run_dir.into(), live_status: AtomicU8::new(JobStatus::Validating as u8), interrupter: Arc::new(Interrupter::new()) }
-    }
+    #[must_use] pub fn new(run_dir: impl Into<PathBuf>) -> Self { Self { run_dir: run_dir.into(), live_status: AtomicU8::new(JobStatus::Validating as u8), interrupter: Arc::new(Interrupter::new()) } }
     #[must_use] pub fn run_dir(&self) -> &Path { &self.run_dir }
     #[must_use] pub fn receipt_path(&self) -> PathBuf { self.run_dir.join(".receipt.json") }
     #[must_use] pub fn wal_path(&self) -> PathBuf { self.run_dir.join("events.jsonl") }
     fn set_status(&self, status: JobStatus) { self.live_status.store(status as u8, Ordering::Release); }
 }
-
 #[rustfmt::skip]
 impl JobController for JobHandle {
     fn status(&self) -> JobStatus {
-        let raw = status_from_u8(self.live_status.load(Ordering::Acquire));
+        let raw = match self.live_status.load(Ordering::Acquire) {
+            0 => JobStatus::Validating, 1 => JobStatus::Planned, 2 => JobStatus::Queued, 3 => JobStatus::Running, 4 => JobStatus::Cancelling, 5 => JobStatus::Succeeded, 6 => JobStatus::Failed, _ => JobStatus::Cancelled,
+        };
         if raw == JobStatus::Running && self.interrupter.should_stop() { JobStatus::Cancelling } else { raw }
     }
     fn cancel(&self) { self.interrupter.request_stop(); }
@@ -132,10 +114,7 @@ impl JobController for JobHandle {
 
 /// Lifecycle-managed shell binding a [`TrainEngine`] to `run.lock`, `events.jsonl`, and `.receipt.json`.
 #[rustfmt::skip]
-pub struct TrainEngineShell<E: TrainEngine> {
-    engine: E, handle: Arc<JobHandle>, state: JobStateMachine, producer: SpscProducer, consumer: SpscConsumer,
-}
-
+pub struct TrainEngineShell<E: TrainEngine> { engine: E, handle: Arc<JobHandle>, state: JobStateMachine, producer: SpscProducer, consumer: SpscConsumer }
 #[rustfmt::skip]
 impl<E: TrainEngine> TrainEngineShell<E> {
     #[must_use] pub fn new(engine: E, run_dir: impl Into<PathBuf>) -> Self { Self::with_handle(engine, Arc::new(JobHandle::new(run_dir))) }
@@ -152,16 +131,12 @@ impl<E: TrainEngine> TrainEngineShell<E> {
     /// # Errors
     /// Returns [`TrainEngineError`] if the lifecycle state is not `Validating` or validation fails.
     pub fn validate(&mut self) -> Result<(), TrainEngineError> {
-        if self.state.status() != JobStatus::Validating {
-            return Err(TransitionError { from: self.state.status(), to: JobStatus::Planned }.into());
-        }
+        if self.state.status() != JobStatus::Validating { return Err(TransitionError { from: self.state.status(), to: JobStatus::Planned }.into()); }
         match self.engine.validate_config() {
             Ok(()) => self.transition(JobStatus::Planned),
             Err(err) => {
                 let _ = self.transition(JobStatus::Failed);
-                if let Ok(r) = ReceiptV1::new(JobStatus::Failed, 0, Some(err.to_string()), now_unix_ms()) {
-                    let _ = write_receipt_atomic(&self.handle.receipt_path(), &r);
-                }
+                if let Ok(r) = ReceiptV1::new(JobStatus::Failed, 0, Some(err.to_string()), now_unix_ms()) { let _ = write_receipt_atomic(&self.handle.receipt_path(), &r); }
                 Err(TrainEngineError::Engine(err))
             }
         }
@@ -174,7 +149,8 @@ impl<E: TrainEngine> TrainEngineShell<E> {
         self.execute_guarded(samples.len() as u64, |engine, step, prod| {
             let (prompt, response) = &samples[step as usize];
             let out = engine.step(prompt, response)?;
-            let _ = prod.try_push(step_event(step, out.loss, engine.learning_rate()));
+            let payload = TrainEventPayload::StepMetrics { step, epoch: 0, train_loss: MetricF32(out.loss), lr: MetricF32(engine.learning_rate()), grad_norm: MetricF32(0.0), tokens_per_sec: MetricF32(0.0) };
+            let _ = prod.try_push(SequencedTrainEvent { seq_id: step.saturating_add(1), timestamp_unix_ms: now_unix_ms(), payload });
             Ok::<(), crate::Error>(())
         })
     }
@@ -182,9 +158,7 @@ impl<E: TrainEngine> TrainEngineShell<E> {
     ///
     /// # Errors
     /// Returns [`TrainEngineError`] on lock contention, lifecycle error, or I/O/receipt failure.
-    pub fn execute_guarded<Err: Display, F: FnMut(&mut E, u64, &mut SpscProducer) -> Result<(), Err>>(
-        &mut self, total_steps: u64, mut step_fn: F,
-    ) -> Result<ReceiptV1, TrainEngineError> {
+    pub fn execute_guarded<Err: Display, F: FnMut(&mut E, u64, &mut SpscProducer) -> Result<(), Err>>(&mut self, total_steps: u64, mut step_fn: F) -> Result<ReceiptV1, TrainEngineError> {
         std::fs::create_dir_all(self.handle.run_dir())?;
         let _lock = RunLockGuard::acquire(self.handle.run_dir())?;
         if self.state.status() == JobStatus::Validating { self.validate()?; }
@@ -202,26 +176,12 @@ impl<E: TrainEngine> TrainEngineShell<E> {
         res.map_err(TrainEngineError::from)
     }
     /// Drain all queued telemetry events currently in the SPSC consumer.
-    pub fn drain_telemetry(&mut self) -> Vec<SequencedTrainEvent> {
-        let mut out = Vec::new();
-        while let Some(ev) = self.consumer.try_pop() { out.push(ev); }
-        out
-    }
+    pub fn drain_telemetry(&mut self) -> Vec<SequencedTrainEvent> { core::iter::from_fn(|| self.consumer.try_pop()).collect() }
     fn transition(&mut self, next: JobStatus) -> Result<(), TrainEngineError> {
         self.state.transition(next)?;
         self.handle.set_status(self.state.status());
         Ok(())
     }
-}
-
-#[rustfmt::skip]
-const fn status_from_u8(code: u8) -> JobStatus {
-    match code { 0 => JobStatus::Validating, 1 => JobStatus::Planned, 2 => JobStatus::Queued, 3 => JobStatus::Running, 4 => JobStatus::Cancelling, 5 => JobStatus::Succeeded, 6 => JobStatus::Failed, _ => JobStatus::Cancelled }
-}
-#[rustfmt::skip]
-fn step_event(step: u64, loss: f32, lr: f32) -> SequencedTrainEvent {
-    let payload = TrainEventPayload::StepMetrics { step, epoch: 0, train_loss: MetricF32(loss), lr: MetricF32(lr), grad_norm: MetricF32(0.0), tokens_per_sec: MetricF32(0.0) };
-    SequencedTrainEvent { seq_id: step.saturating_add(1), timestamp_unix_ms: now_unix_ms(), payload }
 }
 #[rustfmt::skip]
 fn now_unix_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }

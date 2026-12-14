@@ -3,14 +3,15 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use aprender_train_protocol::{recover_events_wal, JobStatus, TrainEventPayload};
+use aprender_train_protocol::{
+    recover_events_wal, Interrupter, JobStatus, SpscProducer, TrainEventPayload,
+};
 use entrenar::finetune::instruct_pipeline::{
     InstructBatchResult, InstructConfig, InstructPipeline,
 };
 use entrenar::run_lock::{RunLockError, RunLockGuard};
 use entrenar::train_engine::{
-    Interrupter, JobController, JobHandle, SpscProducer, TrainEngine, TrainEngineError,
-    TrainEngineShell, TrainStepOutcome,
+    JobController, JobHandle, TrainEngine, TrainEngineError, TrainEngineShell, TrainStepOutcome,
 };
 use entrenar::transformer::init::lock_init_seed;
 use entrenar::transformer::TransformerConfig;
