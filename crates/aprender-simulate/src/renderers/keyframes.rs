@@ -1,8 +1,7 @@
-//! Keyframe export for rmedia SVG animation pipeline.
+//! Keyframe export for SVG animation.
 //!
 //! Captures per-frame element positions and properties from render commands,
-//! then exports as JSON for consumption by resolve-pipeline's `animate.*`
-//! properties on rmedia SVG producers.
+//! then exports them as JSON keyed by element ID and SVG attribute.
 //!
 //! # Output Format
 //!
