@@ -24,7 +24,7 @@ printf '%s' "$rows" | awk '{ s[NR]=$3; j[NR]=$4 } END { n=NR; asort(s); asort(j)
 
 ## 2. Self-Tests in `guard-tree` (111 Distinct) and Where Else They Run
 
-Every `guard-tree` run (`m0` `scripts/guard_tree.sh --no-cargo` = 75 `[self-test]` + 74 `[run]`-only, plus 36 additional explicit self-tests in `guard-tree` wrapper and `guard-tree-steps` `m1..m45`; `check_receipt_gate_base_owned.sh` and `check_guard_steps_run_all.sh` run in both `m0` and `m41`/`m45`) also runs unconditionally in `ci.yml` `guards` (`merge_group`, gating main), `ci.yml` `x86-main` (`push`, `schedule`, `workflow_dispatch`), and `ops-maintenance.yml` (`x86-main-shadow`, `probe` on `workflow_dispatch`). Column 3 lists **other** jobs/triggers outside the `guard-tree` section (`wts` = `ci.yml` `workspace-test-shard` (`push`, `schedule`) + `ops-maintenance.yml` `x86-main-shadow` (`workflow_dispatch`); `x86m` = `ci.yml` `x86-main` (`push`, `schedule`, `workflow_dispatch`); `prl` = `ci.yml` `pr-light` (`pull_request`) direct step; `gcs` = `ci.yml` `guards` (`merge_group`) + `x86m` + `ops-maintenance.yml` via `guard-cargo-steps`).
+Every `guard-tree` run (`m0` `scripts/guard_tree.sh --no-cargo` = 75 `[self-test]` + 74 `[run]`-only, plus 36 additional explicit self-tests in `guard-tree` wrapper and `guard-tree-steps` `m1..m45`; `check_receipt_gate_base_owned.sh` and `check_guard_steps_run_all.sh` run in both `m0` and `m41`/`m45`) also runs unconditionally in `ci.yml` `guards` (`merge_group`, gating main), `ci.yml` `x86-main` (`push`, `schedule`), and `ops-maintenance.yml` `x86-main-shadow` (`workflow_dispatch`; `ops-maintenance.yml` `probe` searches `ci.yml` for `guard-tree:` while `guard-tree` lives in `ci/sections.yml`, so `probe` fails plan extraction and does not run it). Column 3 lists **other** jobs/triggers outside the `guard-tree` section (`wts` = `ci.yml` `workspace-test-shard` (`push`, `schedule`) + `ops-maintenance.yml` `x86-main-shadow` (`workflow_dispatch`); `x86m` = `ci.yml` `x86-main` (`push`, `schedule`); `prl` = `ci.yml` `pr-light` (`pull_request`) direct step; `gcs` = `ci.yml` `guards` (`merge_group`) + `x86m` + `ops-maintenance.yml` via `guard-cargo-steps`).
 
 | Self-test (invoked in `guard-tree`) | Input paths (self-test & script scope) | Other places it runs (job & trigger, or `none`) |
 |---|---|---|
@@ -66,7 +66,7 @@ Every `guard-tree` run (`m0` `scripts/guard_tree.sh --no-cargo` = 75 `[self-test
 | `scripts/check_ladder_serve_verdict.sh --self-test` (`m0`) | `scripts/model_ladder.sh` | `none` |
 | `scripts/check_ladder_write_errors.sh --self-test` (`m0`) | `scripts/model_ladder.sh` | `none` |
 | `scripts/check_laya_train_rules.sh --self-test` (`m0`) | `evidence/laya-train/**`, `crates/aprender-{decide,decide-train,train}/**`, `contracts/apr-cli-commands-v1.yaml` (+ synthetic git repo) | `wts` (`795-laya-train-rules-self-test.cmd`) |
-| `scripts/check_leanchecker_scoped.sh --self-test` (`m0`) | `.github/workflows/*.{yml,yaml}`, `Makefile`, `*.mk`, `*.sh`, `crates/aprender-contracts-staging/lean/**` | `gcs` (`ci/sections.yml` `guard-cargo-steps`) |
+| `scripts/check_leanchecker_scoped.sh --self-test` (`m0`) | `.github/workflows/*.{yml,yaml}`, `Makefile`, `**/*.mk`, `**/*.sh`, `crates/aprender-contracts-staging/lean/**` | `gcs` (`ci/sections.yml` `guard-cargo-steps`) |
 | `scripts/check_lean_modules_reachable.sh --self-test` (`m0`) | `crates/aprender-contracts-staging/lean/**` | `gcs` (`ci/sections.yml` `guard-cargo-steps`) |
 | `scripts/check_mktemp_exit_trap.sh --self-test` (`m0`) | `scripts/*.sh`, `scripts/ci/*.sh` | `none` |
 | `scripts/check_model_parity.sh --self-test` (`m23`) | `evidence/models/supported.yaml`, `evidence/parity/thresholds.yaml`, `evidence/parity/l0-1/{lambda,gx10}`, `tests/fixtures/parity/**` | `none` |
@@ -98,7 +98,7 @@ Every `guard-tree` run (`m0` `scripts/guard_tree.sh --no-cargo` = 75 `[self-test
 | `scripts/check_reconcile.sh --self-test` (`m37`) | `scripts/check_reconcile.sh`, `scripts/check_pr_closes_issue.sh` (+ synthetic git repo/gh shim) | `nightly.yml` `reconcile` (`schedule`, `workflow_dispatch`) |
 | `scripts/check_release_policy_selftest.sh --self-test` (`m0`) | `scripts/lib/release_policy.sh`, `scripts/lib/release_policy_*.awk`, `contracts/model-capability-ladder-v1.yaml` | `none` |
 | `scripts/check_release_scripts_derive_identity.sh --self-test` (`m0`) | `scripts/release/*` (+ synthetic release scripts) | `none` |
-| `scripts/check_review_tier.sh --self-test` (`m0`) | `scripts/review_tier.sh`, `.github/workflows/*.yml`, `ci/sections.yml`, `ci/explicit-test-commands.d/*.cmd`, `Makefile` | `wts` (`846-review-tier.cmd`) |
+| `scripts/check_review_tier.sh --self-test` (`m0`) | `scripts/review_tier.sh`, `tools/review-tiers.yaml`, `.github/workflows/*.yml`, `ci/sections.yml`, `ci/explicit-test-commands.d/*.cmd`, `Makefile` | `wts` (`846-review-tier.cmd`) |
 | `scripts/check_roadmap_completion_is_cited.sh --self-test` (`m0`) | `docs/roadmaps/{roadmap,roadmap-base}.yaml`, `scripts/{roadmap_uncited_completion_baseline.txt,lib_baseline_ratchet.sh}` | `none` |
 | `scripts/check_roadmap_fragment_required.sh --self-test` (`m0`) | `docs/roadmaps/{roadmap,roadmap-base}.yaml`, `docs/roadmaps/entries/**`, `scripts/lib/{roadmap_fragments.py,resolve_base.sh}` | `none` |
 | `scripts/check_roadmap_ids_unique.sh --self-test` (`m0`) | `docs/roadmaps/roadmap.yaml`, `scripts/lib/python_fleet_state.sh` | `none` |
@@ -140,7 +140,7 @@ Every `guard-tree` run (`m0` `scripts/guard_tree.sh --no-cargo` = 75 `[self-test
 | `scripts/tests/make_contracts_propagates.sh` (`m4`) | `Makefile`, `scripts/{pv_bin.sh,contracts_gate.sh}`, `crates/aprender-contracts-cli/Cargo.toml` | `none` |
 | `tests/spec/pp066_v16_defects.sh` + `--v15-red` (`m16`) | `docs/specifications/{PP-066-release-spec.md,PP-LLAMA-001-MASTER.md}`, `docs/audits/pp-066-{s0-ledger,plan-quorum}.md`, `evidence/parity/LEDGER.md`, `crates/apr-cli/src/error.rs`, `crates/aprender-serve/src/api/handlers.rs` | `none` |
 
-*Note on the remaining 74 `m0` `[run]`-only guards & explicit live checks (`m7,m8,m10,m12,m14,m17..m19,m22,m29,m32,m33,m35,m38,m40,m42,m44`, `check_pr_ont_delta.sh`):* these run live checks (no `--self-test` in `guard-tree`, though several have explicit `.cmd` self-tests under `workspace-test-shard`: `check_{chown_loud,ci_draft_skip,ci_no_pr_shadow,ci_required_x64,laya_train_rules,one_gate_parity,queue_merge_plain,review_tier,shard_count_single_source,shard_union}.sh`). Their inputs add `Cargo.lock`, `.cargo/**`, `.config/nextest.toml`, `.pmat*`, `deny.toml`, `rust-toolchain.toml`, `.gitignore`, `.github/silicon-coverage.txt`, `tools/**`, `scripts/release/**`, plus source scans of `crates/**/*.rs` / `src/**/*.rs`.
+*Note on the remaining 74 `m0` `[run]`-only guards & explicit live checks (`m7,m8,m10,m12,m14,m17..m19,m22,m29,m32,m33,m35,m38,m40,m42,m44`, `check_pr_ont_delta.sh`):* these run live checks (no `--self-test` in `guard-tree`, though several have explicit `.cmd` self-tests under `workspace-test-shard`: `check_{chown_loud,ci_draft_skip,ci_no_pr_shadow,ci_required_x64,laya_train_rules,one_gate_parity,queue_merge_plain,review_tier,shard_count_single_source,shard_union}.sh`). Their inputs add `Cargo.lock`, `.cargo/**`, `.config/nextest.toml`, `.pmat*`, `deny.toml`, `rust-toolchain.toml`, `.gitignore`, `.github/silicon-coverage.txt`, `tools/**`, `scripts/release/**`, non-`scripts/` shell/make files (`**/*.sh`, `**/*.mk`, `crates/*/Makefile`), plus source scans of `crates/**/*.rs` / `src/**/*.rs`.
 
 ## 3. Proposed Path Filter for `BP-37` (`#8497`: Guard or Its Inputs)
 
@@ -148,10 +148,12 @@ Every `guard-tree` run (`m0` `scripts/guard_tree.sh --no-cargo` = 75 `[self-test
 guard_tree:
   - 'scripts/**'
   - 'tests/**'
+  - '**/*.sh'
+  - '**/*.mk'
   - '.github/**'
   - 'ci/**'
   - 'Makefile'
-  - '*.mk'
+  - 'crates/*/Makefile'
   - 'contracts/**'
   - 'schemas/**'
   - 'evidence/**'
@@ -163,6 +165,8 @@ guard_tree:
   - 'Cargo.lock'
   - 'crates/**/Cargo.toml'
   - 'tools/**/Cargo.toml'
+  - 'tools/review-tiers.yaml'
+  - 'crates/aprender-contracts-staging/lean/**'
   - 'deny.toml'
   - 'rust-toolchain.toml'
   - '.gitattributes'
@@ -174,6 +178,6 @@ guard_tree:
   - 'pmat.toml'
 ```
 
-1. **Why self-tests remain gated before `main`:** `ci.yml` `guards` (`merge_group`, required by `gate` before merge) runs the full `guard-tree` section unconditionally, and `ci.yml` `pr-light` (`pull_request`) + `x86-main` (`push`, `schedule`, `workflow_dispatch`) directly run 8 core guard self-tests outside `guard-tree`.
+1. **Why self-tests remain gated before `main`:** `ci.yml` `guards` (`merge_group`, required by `gate` before merge) runs the full `guard-tree` section unconditionally. Outside `guard-tree`, `ci.yml` `pr-light` (`pull_request`) + `x86-main` (`push`, `schedule`) directly run 7 of `guard-tree`'s self-tests (`check_{no_hosted_runners,mutants_pool,coverage_has_producers,hardcoded_paths,pr_review_wiring}.sh`, `bump-version.sh`, `guard_tree_test.sh`) alongside other wired guard self-tests (`check_{guards_are_wired,workflow_path_filters,ci_fat_secrets_plumbed}.sh`, `check_no_claim_literals.sh`, `workflow-budget-guard.sh`, etc.), while `check_one_gate_parity.sh --self-test` runs directly in `pr-light` only.
 2. **Must split `pr-review-sign` first:** `ci.yml` currently pairs `guard-tree` and `pr-review-sign` in one step (`PR-only sections (guard-tree, pr-review-sign)`). `check_pr_review_wiring.sh` refuses path-filtering PR review receipt signing, and `check_pr_closes_issue.sh` / `check_pr_ont_delta.sh` judge every PR body, so `BP-37` must run `pr-review-sign` + PR-body checks unconditionally while path-filtering only `guard-tree`.
-3. **Why `crates/**/*.rs` / `src/**/*.rs` are omitted (product PR savings trade-off):** Including `crates/**/*.rs` would defeat filtering on product PRs. Omitting `.rs` defers ~14 whole-tree source-scanning `[run]` guards (`check_assertions_exclude.sh`, `check_src_test_files_wired.sh`, `check_test_fixture_paths.sh`, `check_unwired_capabilities.sh`, `check_moe_routes_through_one_dispatch.sh`, `check_include_files.sh`, `check_pathonly_devdeps_unused_in_src.sh`, `check_hardcoded_paths.sh --full-if-capable`, `check_mcp_no_bare_apr_literal.sh`, `check_arch_constraints_contract_covers_fallback.sh`, `check_one_ggml_type_enum.sh`, `check_perf_receipt_fields_have_producers.sh`, `check_crux_*`) from `pr-light` to `guards` (`merge_group`), unless `BP-37` splits those `.rs`-scanning `[run]` checks into their own lightweight step. Also note `check_row_pr_write_set.sh` (`m19`) only renders a verdict on `pull_request` (its targets `docs/specifications/pp-066-dag.yaml`, `PP-066-release-spec.md`, `docs/roadmaps/roadmap.yaml`, `README.md` are all covered above).
+3. **Why only `crates/**/*.rs` / `src/**/*.rs` are omitted (product PR savings trade-off):** All active non-`.rs` inputs (`tools/review-tiers.yaml`, `crates/aprender-contracts-staging/lean/**`, `**/*.sh`, `**/*.mk`, `crates/*/Makefile`) are kept in `guard_tree` above. Only general Rust sources (`crates/**/*.rs` / `src/**/*.rs`) are omitted so product PRs skip `guard-tree`; that defers `.rs`-scanning `[run]` guards (`check_assertions_exclude.sh`, `check_src_test_files_wired.sh`, `check_test_fixture_paths.sh`, `check_unwired_capabilities.sh`, `check_moe_routes_through_one_dispatch.sh`, `check_include_files.sh`, `check_pathonly_devdeps_unused_in_src.sh`, `check_hardcoded_paths.sh --full-if-capable`, `check_mcp_no_bare_apr_literal.sh`, `check_arch_constraints_contract_covers_fallback.sh`, `check_one_ggml_type_enum.sh`, `check_perf_receipt_fields_have_producers.sh`, `check_crux_*`) from `pr-light` to `guards` (`merge_group`), unless `BP-37` splits those `.rs`-scanning `[run]` checks into their own lightweight step. Also note `check_row_pr_write_set.sh` (`m19`) only renders a verdict on `pull_request` (its targets `docs/specifications/pp-066-dag.yaml`, `PP-066-release-spec.md`, `docs/roadmaps/roadmap.yaml`, `README.md` are all covered above).
