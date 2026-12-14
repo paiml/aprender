@@ -1,4 +1,3 @@
-
 // =============================================================================
 // Q4_K × Q8_K SIMD Variant Tests
 // =============================================================================
@@ -95,7 +94,23 @@ fn q4k_dot_error_bound(dequantized: &[f32], activations: &[f32]) -> f32 {
         .zip(activations)
         .map(|(w, a)| (f64::from(*w) * f64::from(*a)).abs())
         .sum();
-    ((dequantized.len() + 2) as f64 * f64::from(f32::EPSILON) * abs_sum) as f32
+    let bound = ((dequantized.len() + 2) as f64 * f64::from(f32::EPSILON) * abs_sum) as f32;
+    // A non-finite bound (inf from an overflowing sum, NaN from 0 * inf) makes every
+    // `<= bound` comparison pass, so it must never reach a call site.
+    assert!(
+        bound.is_finite(),
+        "Q4K error bound must be finite, got {bound}"
+    );
+    bound
+}
+
+/// Exact f64 sum of `dequantized[i] * activations[i]`, the reference for the kernels.
+fn q4k_f64_reference(dequantized: &[f32], activations: &[f32]) -> f64 {
+    dequantized
+        .iter()
+        .zip(activations)
+        .map(|(w, a)| f64::from(*w) * f64::from(*a))
+        .sum()
 }
 
 proptest! {
@@ -128,6 +143,17 @@ proptest! {
         };
 
         let tolerance = q4k_dot_error_bound(&dequantized, &activations);
+        let reference = q4k_f64_reference(&dequantized, &activations);
+        prop_assert!(
+            (f64::from(scalar) - reference).abs() <= f64::from(tolerance),
+            "Scalar should be within bound of f64 reference: scalar={}, reference={}, tolerance={}",
+            scalar, reference, tolerance
+        );
+        prop_assert!(
+            (f64::from(simd) - reference).abs() <= f64::from(tolerance),
+            "SIMD should be within bound of f64 reference: simd={}, reference={}, tolerance={}",
+            simd, reference, tolerance
+        );
         prop_assert!(
             (scalar - simd).abs() <= tolerance,
             "SIMD should match scalar: scalar={}, simd={}, diff={}, tolerance={}",
@@ -782,8 +808,11 @@ fn test_fused_q4k_dot_simd_failing_block_within_bound() {
     let probe_scalar = fused_q4k_dot(&FAILING_BLOCK, &probe).expect("Scalar probe should succeed");
     let probe_simd = fused_q4k_dot_simd(&FAILING_BLOCK, &probe).expect("SIMD probe should succeed");
     let probe_bound = q4k_dot_error_bound(&dequantized, &probe);
-    let probe_reference: f64 =
-        dequantized.iter().zip(&probe).map(|(w, a)| f64::from(*w) * f64::from(*a)).sum();
+    let probe_reference: f64 = dequantized
+        .iter()
+        .zip(&probe)
+        .map(|(w, a)| f64::from(*w) * f64::from(*a))
+        .sum();
     assert!(
         probe_reference > 100.0 * f64::from(probe_bound),
         "Probe reference must exceed 100x its bound: reference={}, bound={}",
@@ -825,7 +854,22 @@ fn test_q4k_dot_error_bound_rejects_dropped_block() {
     let dropped = fused_q4k_dot(&data[..144], &activations[..QK_K]).expect("One block");
     let dequantized = dequantize_q4_k(&data).expect("Dequant should succeed");
     let bound = q4k_dot_error_bound(&dequantized, &activations);
+    let reference = q4k_f64_reference(&dequantized, &activations);
 
+    assert!(
+        (f64::from(full) - reference).abs() <= f64::from(bound),
+        "Full kernel should be within bound of f64 reference: full={}, reference={}, bound={}",
+        full,
+        reference,
+        bound
+    );
+    assert!(
+        (f64::from(simd) - reference).abs() <= f64::from(bound),
+        "SIMD should be within bound of f64 reference: simd={}, reference={}, bound={}",
+        simd,
+        reference,
+        bound
+    );
     assert!(
         (full - simd).abs() <= bound,
         "Correct kernel must be within bound: full={}, simd={}, bound={}",
