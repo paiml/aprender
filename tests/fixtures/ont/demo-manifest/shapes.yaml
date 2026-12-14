@@ -1,0 +1,29 @@
+shapes:
+  - id: demo-manifest
+    targetClass: https://example.org/demo#Manifest
+    properties:
+      - path: https://example.org/demo#pinnedCommit
+        minCount: 1
+        maxCount: 1
+        pattern: "^[0-9a-f]{40}$"
+      - path: https://example.org/demo#declaredTargetCount
+        minCount: 1
+        maxCount: 1
+        pattern: "^[0-9]+$"
+      - path: https://example.org/demo#bundle
+        minCount: 1
+        node:
+          properties:
+            - path: https://example.org/demo#path
+              minCount: 1
+              maxCount: 1
+            - path: https://example.org/demo#sha256
+              minCount: 1
+              maxCount: 1
+              pattern: "^[0-9a-f]{64}$"
+  - id: demo-target
+    targetClass: https://example.org/demo#Target
+    properties:
+      - path: https://example.org/demo#ofManifest
+        minCount: 1
+        maxCount: 1
