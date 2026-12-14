@@ -1,0 +1,61 @@
+{
+  "source_url": "https://platform.openai.com/docs/api-reference/responses/object",
+  "retrieved_date": "2026-12-14",
+  "title": "OpenAI Responses API non-streaming text response",
+  "required_keys": [
+    "id",
+    "object",
+    "status",
+    "model",
+    "output",
+    "usage"
+  ],
+  "allowed_keys": [
+    "id",
+    "object",
+    "created_at",
+    "status",
+    "model",
+    "output",
+    "usage"
+  ],
+  "output_message": {
+    "required_keys": [
+      "type",
+      "role",
+      "status",
+      "content"
+    ],
+    "allowed_keys": [
+      "id",
+      "type",
+      "role",
+      "status",
+      "content"
+    ]
+  },
+  "output_text_part": {
+    "required_keys": [
+      "type",
+      "text",
+      "annotations"
+    ],
+    "allowed_keys": [
+      "type",
+      "text",
+      "annotations"
+    ]
+  },
+  "usage": {
+    "required_keys": [
+      "input_tokens",
+      "output_tokens",
+      "total_tokens"
+    ],
+    "allowed_keys": [
+      "input_tokens",
+      "output_tokens",
+      "total_tokens"
+    ]
+  }
+}
