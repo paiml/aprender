@@ -46,7 +46,7 @@ Every `guard-tree` run (`m0` `scripts/guard_tree.sh --no-cargo` = 75 `[self-test
 | `scripts/check_ci_reusable_workflow_pinned.sh --self-test` (`m31`) | `ci/sections.yml`, `ci/vendor/sovereign-ci.yml`, `.github/workflows/sovereign-ci.yml` | `none` |
 | `scripts/check_coverage_has_producers.sh --self-test` (`m0`) | `Makefile`, `scripts/dogfood.sh`, `.github/workflows/{ci,nightly-quality,coverage-nightly}.yml`, `ci/sections.yml` | `ci.yml` `prl` (`pull_request`), `x86m` |
 | `scripts/check_coverage_log_complete.sh --self-test` (`m0`) | `scripts/check_coverage_log_complete.sh` (+ synthetic log fixtures) | `none` |
-| `scripts/check_coverage_receipt.sh` (`m1`) | `scripts/coverage_receipt.sh`, `.github/workflows/nightly-quality.yml`, `scripts/release/tag_coverage_gate.sh` | `none` |
+| `guard-tree-steps` `#m1` (coverage receipt guard, `#4672`) | `nightly-quality.yml`, `scripts/release/tag_coverage_gate.sh`, coverage receipt producer | `none` |
 | `scripts/check_coverage_report_scoped.sh --self-test` (`m0`) | `Makefile`, `scripts/*.sh`, `.github/workflows/*.yml`, `scripts/coverage_report_scope.{py,sh}` | `none` |
 | `scripts/check_dogfood_coverage.sh --self-test` (`m0`) | `docs/audits/{surface_audit.csv,dogfood-the-44.yaml,cluster_reassignments.yaml}`, `contracts/{apr-dogfood-coverage-v1,cluster-floor}.yaml`, `scripts/{lib/dogfood_*,bin_renames.txt,feature_renames.txt}`, `.claude/skills/apr-dogfood/SKILL.md` | `none` |
 | `scripts/check_dogfood_reads_ci.sh --self-test` (`m0`) | `scripts/dogfood.sh`, `scripts/release/{sha_checks,tag_coverage_gate}.sh` | `none` |
