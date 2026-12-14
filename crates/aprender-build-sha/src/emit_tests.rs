@@ -89,6 +89,23 @@ fn package(root: &Path, name: &str, vcs: Option<&str>) -> PathBuf {
 /// Runs the compiled build script like cargo does; returns the APR_GIT_SHA it emits.
 /// `ceiling` stops git's upward search there (None: search freely, as a real install would).
 fn run(bin: &Path, pkg: &Path, ceiling: Option<&Path>, env: &[(&str, &str)]) -> String {
+    stdout_of(bin, pkg, ceiling, env)
+        .lines()
+        .find_map(|l| l.strip_prefix("cargo:rustc-env=APR_GIT_SHA="))
+        .unwrap_or("<none>")
+        .to_string()
+}
+
+/// Every `cargo:rerun-if-changed=` path the build script registers, joined onto `pkg`.
+fn watched(bin: &Path, pkg: &Path, ceiling: Option<&Path>) -> Vec<PathBuf> {
+    stdout_of(bin, pkg, ceiling, &[])
+        .lines()
+        .filter_map(|l| l.strip_prefix("cargo:rerun-if-changed="))
+        .map(|p| pkg.join(p))
+        .collect()
+}
+
+fn stdout_of(bin: &Path, pkg: &Path, ceiling: Option<&Path>, env: &[(&str, &str)]) -> String {
     let out_dir = pkg.join("target-out");
     std::fs::create_dir_all(&out_dir).expect("mkdir OUT_DIR");
     let mut cmd = Command::new(bin);
@@ -104,11 +121,29 @@ fn run(bin: &Path, pkg: &Path, ceiling: Option<&Path>, env: &[(&str, &str)]) -> 
         .envs(env.iter().copied());
     scrub_git_env(&mut cmd);
     let out = cmd.output().expect("run build script");
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .find_map(|l| l.strip_prefix("cargo:rustc-env=APR_GIT_SHA="))
-        .unwrap_or("<none>")
-        .to_string()
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A repository with one commit at `root/name`.
+fn repo(root: &Path, name: &str) -> PathBuf {
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir).expect("mkdir repo");
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    dir
+}
+
+/// A linked worktree of `main` on a new branch `name`, at `root/name`.
+fn linked(root: &Path, main: &Path, name: &str) -> PathBuf {
+    let wt = root.join(name);
+    let arg = wt.display().to_string();
+    git(main, &["worktree", "add", "-q", "-b", name, arg.as_str()]);
+    wt
+}
+
+/// Modification time of a watched path, `None` when it cannot be read.
+fn mtime(p: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
 /// git's own test knob, in a config-free environment so a runner's global or system
@@ -311,4 +346,97 @@ fn short_arg_names_short_sha_len() {
         super::SHORT_ARG,
         format!("--short={}", super::SHORT_SHA_LEN)
     );
+}
+
+/// Row: a linked worktree on `feature` never watches the shared `refs/heads` directory, so a
+/// commit on another branch in the primary checkout does not stamp this worktree's build.
+#[test]
+fn rerun_linked_worktree_does_not_watch_other_branches() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let bin = compile(&shipped(), root, "rerun_linked");
+    let main = repo(root, "main");
+    git(&main, &["branch", "other"]);
+    let wt = linked(root, &main, "feature");
+    let lines = watched(&bin, &wt, Some(root));
+    let shared_dir = lines.iter().filter(|p| p.ends_with("refs/heads")).count();
+    let other = lines
+        .iter()
+        .filter(|p| p.to_string_lossy().contains("refs/heads/other"))
+        .count();
+    assert_eq!(
+        (shared_dir, other),
+        (0, 0),
+        "linked worktree watches another branch: {lines:#?}"
+    );
+    assert!(
+        lines.iter().any(|p| p.ends_with("refs/heads/feature")),
+        "linked worktree does not watch its own branch ref: {lines:#?}"
+    );
+}
+
+/// Row: a detached HEAD is watched through its own HEAD file and reflog, never the directory.
+#[test]
+fn rerun_detached_head_watches_head_not_refs() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let bin = compile(&shipped(), root, "rerun_detached");
+    let main = repo(root, "main");
+    git(&main, &["checkout", "-q", "--detach"]);
+    let lines = watched(&bin, &main, Some(root));
+    assert!(
+        lines.iter().any(|p| p.ends_with(".git/HEAD")),
+        "detached HEAD does not watch HEAD: {lines:#?}"
+    );
+    assert!(
+        !lines.iter().any(|p| p.ends_with("refs/heads")),
+        "detached HEAD watches the shared refs directory: {lines:#?}"
+    );
+}
+
+/// Row: after `pack-refs --prune` with no reflog, the branch lives only in `packed-refs`. A commit
+/// writes a loose ref into `refs/heads`, so some registered path must change: the directory
+/// fallback. A packed-only branch must never leave the stamp watching nothing.
+#[test]
+fn rerun_packed_only_branch_watches_something_that_moves_on_commit() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let bin = compile(&shipped(), root, "rerun_packed");
+    let main = repo(root, "main");
+    git(&main, &["pack-refs", "--all", "--prune"]);
+    std::fs::remove_dir_all(main.join(".git/logs")).expect("drop the reflog");
+    let before = watched(&bin, &main, Some(root));
+    let stamps: Vec<_> = before.iter().map(|p| mtime(p)).collect();
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "next"]);
+    let moved = before.iter().zip(&stamps).any(|(p, old)| mtime(p) != *old);
+    assert!(
+        moved,
+        "no registered path changed on a commit to a packed-only branch: {before:#?}"
+    );
+}
+
+/// Row: every registered path exists, in each layout the narrowing has to handle.
+#[test]
+fn rerun_every_watched_path_exists() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let bin = compile(&shipped(), root, "rerun_exists");
+    let main = repo(root, "main");
+    let wt = linked(root, &main, "feature");
+    let detached = repo(root, "detached");
+    git(&detached, &["checkout", "-q", "--detach"]);
+    let packed = repo(root, "packed");
+    git(&packed, &["pack-refs", "--all", "--prune"]);
+    std::fs::remove_dir_all(packed.join(".git/logs")).expect("drop the reflog");
+    for pkg in [&main, &wt, &detached, &packed] {
+        let missing: Vec<_> = watched(&bin, pkg, Some(root))
+            .into_iter()
+            .filter(|p| !p.exists())
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "{} registers paths that do not exist: {missing:#?}",
+            pkg.display()
+        );
+    }
 }
