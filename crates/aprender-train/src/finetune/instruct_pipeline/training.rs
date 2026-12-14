@@ -111,6 +111,11 @@ impl InstructPipeline {
         prompt_ids: &[u32],
         response_ids: &[u32],
     ) -> crate::Result<InstructStepResult> {
+        self.validate_runtime_config()?;
+        Ok(self.train_step_unchecked(prompt_ids, response_ids))
+    }
+
+    pub(crate) fn validate_runtime_config(&self) -> crate::Result<()> {
         super::lora_targets::check_trainable_layers(
             &self.lora_layers,
             self.model.config(),
@@ -124,7 +129,7 @@ impl InstructPipeline {
         if self.config.lora_dropout > 0.0 && self.wgpu_training.is_some() {
             return Err(crate::Error::ConfigError("no --lora-dropout on WGPU".into()));
         }
-        Ok(self.train_step_unchecked(prompt_ids, response_ids))
+        Ok(())
     }
 
     fn train_step_unchecked(
