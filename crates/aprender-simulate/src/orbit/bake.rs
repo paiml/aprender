@@ -1,6 +1,8 @@
 //! SIMBAKE S4a (#8443): deterministic fixed-step Yoshida opt-in for orbit.
-use crate::orbit::{camera3d::OrbitCamera3D, physics::*, scenarios::ScenarioType, units::*};
-use aprender_simbake::{blob::sha256_hex, *};
+use crate::orbit::physics::{AdaptiveIntegrator, NBodyState, YoshidaIntegrator};
+use crate::orbit::units::{OrbitTime, AU};
+use crate::orbit::{camera3d::OrbitCamera3D, scenarios::ScenarioType};
+use aprender_simbake::{blob::sha256_hex, Bakeable, Body};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrbitBakeIntegrator {
     YoshidaFixed,
@@ -66,8 +68,7 @@ impl Bakeable for OrbitBake {
             q(1.0 - m[0] - m[5] + m[10], m[4] - m[1]),
             q(1.0 + m[0] + m[5] + m[10], 1.0),
         ];
-        let cols = [[1.0, 0.8, 0.0, 1.0], [0.39, 0.58, 0.93, 1.0]];
-        let mut bodies = Vec::with_capacity(self.0.bodies.len());
+        let (cols, mut bodies) = ([[1.0, 0.8, 0.0, 1.0], [0.39, 0.58, 0.93, 1.0]], vec![]);
         for (i, b) in self.0.bodies.iter().enumerate() {
             let p = b.position.as_meters();
             let (s, c) = (if i == 0 { 0.08 } else { 0.04 }, cols[usize::from(i > 0)]);
