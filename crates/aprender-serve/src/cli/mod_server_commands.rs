@@ -487,11 +487,8 @@ mod server_commands {
         println!("  Layers: {}, Hidden: {}, Vocab: {}",
             model.config.num_layers, model.config.hidden_dim, model.config.vocab_size);
 
-        // Load vocab from embedded APR metadata (needed for both GPU and CPU paths)
-        let apr_v2 = crate::apr::AprV2Model::load(path).ok();
-        let vocab = apr_v2.as_ref()
-            .and_then(|m| m.metadata().get_embedded_vocabulary())
-            .or_else(|| crate::apr::AprV2Model::load_tokenizer_from_sibling(path).map(|(v, _, _)| v))
+        // Load vocab and BPE merge rules from embedded APR metadata or sibling tokenizer.json
+        let (vocab, merges, _) = crate::api::AppState::load_apr_serve_tokenizer(path, true)
             .ok_or_else(|| no_vocabulary("the APR model (no embedded vocabulary, no sibling tokenizer.json)"))?;
         let vocab = super::align_serve_vocab(vocab, model.config.vocab_size)?;
         println!("  Vocab size: {}", vocab.len());
@@ -524,7 +521,11 @@ mod server_commands {
 
         println!("  CUDA model on GPU: {}", cuda_model.device_name());
 
-        let state = crate::api::AppState::with_cuda_model_and_vocab(cuda_model, vocab)?;
+        let state = if merges.is_empty() {
+            crate::api::AppState::with_cuda_model_and_vocab(cuda_model, vocab)?
+        } else {
+            crate::api::AppState::with_cuda_model_and_bpe(cuda_model, vocab, merges)?
+        };
 
         Ok(PreparedServer {
             state,
@@ -544,14 +545,7 @@ mod server_commands {
         // Load tokenizer for the HTTP serving path
         // ALB-109: Capture EOS token ID — Qwen3 uses 151643, not 0/2
         let model_path_obj = Path::new(model_path);
-        let (vocab, eos_id) = AprV2Model::load_tokenizer_from_sibling(model_path_obj)
-            .map(|(v, _, eos)| (v, eos))
-            .or_else(|| {
-                AprV2Model::load(model_path_obj)
-                    .ok()
-                    .and_then(|m| m.load_embedded_tokenizer())
-                    .map(|t| (t.id_to_token.clone(), None))
-            })
+        let (vocab, merges, eos_id) = crate::api::AppState::load_apr_serve_tokenizer(model_path_obj, false)
             .ok_or_else(|| no_vocabulary("the APR model (no sibling tokenizer.json, no embedded tokenizer)"))?;
 
         println!("  Vocab: {} tokens", vocab.len());
@@ -567,7 +561,7 @@ mod server_commands {
                 }
             })?;
 
-        let state = crate::api::AppState::with_apr_q4k_and_vocab_eos(q4k_tx, vocab, eos_id)?;
+        let state = crate::api::AppState::with_apr_q4k_and_bpe_eos(q4k_tx, vocab, merges, eos_id)?;
 
         Ok(PreparedServer {
             state,

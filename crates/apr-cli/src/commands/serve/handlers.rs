@@ -1631,6 +1631,7 @@ fn start_apr_server(model_path: &Path, config: &ServerConfig) -> Result<()> {
                 Ok(()) => return Ok(()),
                 Err(e) => {
                     let e = propagate_auth_validation(e)?;
+                    config.refuse_unengaged_accelerator(&e.to_string())?;
                     println!(
                         "{}",
                         format!("GPU init failed, falling back to CPU: {e}").yellow()

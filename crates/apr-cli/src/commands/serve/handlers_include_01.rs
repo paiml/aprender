@@ -55,28 +55,35 @@ fn start_apr_server_gpu(
         .green()
     );
 
-    // Extract vocabulary from embedded APR metadata
-    let vocab = mapped
+    // Extract vocabulary + merge rules from embedded APR metadata, falling back to sibling tokenizer.json
+    let (vocab, merges) = mapped
         .metadata
         .get_embedded_vocabulary()
-        .ok_or_else(|| no_vocabulary("the APR file (no embedded vocabulary)"))?;
-
-    // GH-88: Extract merge rules for proper BPE tokenization (HuggingFace models)
-    let merges = mapped.metadata.get_embedded_merges();
+        .map(|v| {
+            (
+                v,
+                mapped.metadata.get_embedded_merges().unwrap_or_default(),
+            )
+        })
+        .or_else(|| AppState::load_apr_serve_tokenizer(model_path, false).map(|(v, m, _)| (v, m)))
+        .ok_or_else(|| {
+            no_vocabulary("the APR file (no embedded vocabulary, no sibling tokenizer.json)")
+        })?;
 
     println!("{}", "Enabling fused CUDA acceleration (GH-87)...".cyan());
 
-    let mut cuda_model = OwnedQuantizedModelCuda::new(quantized, 0)
-        .map_err(|e| CliError::InferenceFailed(format!("CUDA init failed: {e}")))?;
+    let mut cuda_model =
+        OwnedQuantizedModelCuda::with_max_seq_len(quantized, 0, config.context_length)
+            .map_err(|e| CliError::InferenceFailed(format!("CUDA init failed: {e}")))?;
 
     preload_gpu_weights(&mut cuda_model);
     println!("{}", "CUDA fused Q4K model ready".green());
 
     // GH-88: Use BPE tokenizer with merge rules when available (SafeTensors/HF imports).
-    let state = if let Some(merge_rules) = merges {
-        AppState::with_cuda_model_and_bpe(cuda_model, vocab, merge_rules)
-    } else {
+    let state = if merges.is_empty() {
         AppState::with_cuda_model_and_vocab(cuda_model, vocab)
+    } else {
+        AppState::with_cuda_model_and_bpe(cuda_model, vocab, merges)
     }
     .map_err(|e| CliError::InferenceFailed(format!("Failed to create state: {e}")))?
     .with_verbose(false) // with_batch_config deferred until realizar API stabilizes
@@ -119,14 +126,7 @@ fn start_apr_q4k_server_gpu(
     // Load tokenizer from sibling file or embedded metadata
     // ALB-109: Capture EOS token ID — Qwen3 uses 151643, not 0/2
     eprintln!("[GH-471] Loading tokenizer...");
-    let (vocab, eos_id) = AprV2Model::load_tokenizer_from_sibling(model_path)
-        .map(|(v, _, eos)| (v, eos))
-        .or_else(|| {
-            AprV2Model::load(model_path)
-                .ok()
-                .and_then(|m| m.load_embedded_tokenizer())
-                .map(|t| (t.id_to_token.clone(), None))
-        })
+    let (vocab, merges, eos_id) = AppState::load_apr_serve_tokenizer(model_path, false)
         .ok_or_else(|| {
             no_vocabulary("the APR model (no sibling tokenizer.json, no embedded tokenizer)")
         })?;
@@ -184,7 +184,7 @@ fn start_apr_q4k_server_gpu(
     let q4k_tx = apr_q4k_scheduler::spawn_apr_q4k_inference_thread(&model_str)
         .map_err(|e| CliError::InferenceFailed(format!("Q4K inference thread failed: {e}")))?;
 
-    let mut state = AppState::with_apr_q4k_and_vocab_eos(q4k_tx, vocab, eos_id)
+    let mut state = AppState::with_apr_q4k_and_bpe_eos(q4k_tx, vocab, merges, eos_id)
         .map_err(|e| CliError::InferenceFailed(format!("Failed to create state: {e}")))?
         .with_verbose(config.verbose);
     if let Some(architecture) = declared_architecture {

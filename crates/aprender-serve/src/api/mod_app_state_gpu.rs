@@ -607,8 +607,23 @@ impl AppState {
         vocab: Vec<String>,
         eos_id: Option<u32>,
     ) -> Result<Self, RealizarError> {
+        Self::with_apr_q4k_and_bpe_eos(q4k_tx, vocab, Vec::new(), eos_id)
+    }
+
+    /// Create state for Q4K GPU inference preserving BPE merge rules and explicit EOS token ID.
+    #[cfg(feature = "cuda")]
+    pub fn with_apr_q4k_and_bpe_eos(
+        q4k_tx: tokio::sync::mpsc::Sender<apr_q4k_scheduler::AprQ4kRequest>,
+        vocab: Vec<String>,
+        merges: Vec<(String, String)>,
+        eos_id: Option<u32>,
+    ) -> Result<Self, RealizarError> {
         let unk = crate::tokenizer::vocabulary_unk_token(&vocab); // #3609: never a literal
-        let tokenizer = BPETokenizer::new(vocab, vec![], unk)?;
+        let tokenizer = if merges.is_empty() {
+            BPETokenizer::new(vocab, vec![], unk)?
+        } else {
+            BPETokenizer::with_merges(vocab, merges, unk)?
+        };
         let (audit_logger, audit_sink) = create_audit_state();
         Ok(Self {
             model: None,
@@ -650,6 +665,33 @@ impl AppState {
             model_source: None,
             effective: EffectiveConfigState::new(),
         })
+    }
+
+    /// Load `(vocab, merges, eos_id)` for APR serving from embedded metadata and/or sibling `tokenizer.json`.
+    pub fn load_apr_serve_tokenizer(
+        model_path: &std::path::Path,
+        prefer_embedded: bool,
+    ) -> Option<(Vec<String>, Vec<(String, String)>, Option<u32>)> {
+        let from_embedded = || {
+            let model = crate::apr::AprV2Model::load(model_path).ok()?;
+            let meta = model.metadata();
+            let vocab = meta.get_embedded_vocabulary()?;
+            let merges = meta.get_embedded_merges().unwrap_or_default();
+            Some((vocab, merges, meta.get_embedded_eos_token_id()))
+        };
+        let from_sibling = || {
+            crate::apr::AprV2Model::load_tokenizer(model_path)
+                .map(|t| (t.id_to_token, t.merge_rules, t.eos_id))
+                .or_else(|| {
+                    crate::apr::AprV2Model::load_tokenizer_from_sibling(model_path)
+                        .map(|(v, _, eos)| (v, Vec::new(), eos))
+                })
+        };
+        if prefer_embedded {
+            from_embedded().or_else(from_sibling)
+        } else {
+            from_sibling().or_else(from_embedded)
+        }
     }
 
     /// #3791: the architecture the model file declares, for states that hold no
