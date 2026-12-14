@@ -771,6 +771,16 @@ fn test_fused_q4k_dot_simd_failing_block_within_bound() {
         (scalar - simd).abs(),
         bound
     );
+    // The bound (~60) is ~90x the result (~-0.67) on this cancellation input, so it cannot
+    // reject a kernel that returns 0.0 or flips the sign of the total. Check those directly:
+    // the reference is negative, and both kernels must return a negative value.
+    assert!(
+        reference < 0.0 && f64::from(scalar) < 0.0 && f64::from(simd) < 0.0,
+        "Both kernels must keep the reference sign: scalar={}, simd={}, reference={}",
+        scalar,
+        simd,
+        reference
+    );
 }
 
 #[test]
