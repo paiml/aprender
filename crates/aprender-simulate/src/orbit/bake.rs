@@ -19,11 +19,8 @@ pub enum OrbitBakeError {
 #[derive(Debug, Clone)]
 pub struct OrbitBake(NBodyState, f64, [String; 6]);
 impl OrbitBake {
-    /// Construct a deterministic fixed-step `OrbitBake` wrapper for `scenario`.
-    ///
     /// # Errors
-    ///
-    /// Returns [`OrbitBakeError`] if `integrator` is adaptive or `dt_s` is non-finite or `<= 0.0`.
+    /// Returns [`OrbitBakeError`] if `integrator` is adaptive or `dt_s` is non-finite / `<= 0.0`.
     pub fn new(
         scenario: &ScenarioType,
         integrator: OrbitBakeIntegrator,
@@ -42,17 +39,13 @@ impl OrbitBake {
             ScenarioType::Hohmann(s) => s.build_initial(1e6),
             ScenarioType::Lagrange(s) => s.build(1e9),
         };
-        let ver = concat!("aprender-simulate:", env!("CARGO_PKG_VERSION"));
-        let (sha, m) = (sha256_hex(ver.as_bytes()), scenario.emc_id());
-        let psha = sha256_hex(format!("{scenario:?}:{dt_s}").as_bytes());
-        let sd = seed.map_or_else(|| "none".into(), |s| s.to_string());
-        let id = ["aprender-simulate", &sha, m, &sd, &psha, "AU"].map(str::to_string);
+        let h = sha256_hex(concat!("aprender-simulate:", env!("CARGO_PKG_VERSION")).as_bytes());
+        let p = sha256_hex(format!("{scenario:?}:{dt_s}").as_bytes());
+        let d = seed.map_or_else(|| "none".into(), |s| s.to_string());
+        let id = ["aprender-simulate", &h, scenario.emc_id(), &d, &p, "AU"].map(str::to_string);
         Ok(Self(state, dt_s, id))
     }
-    /// Type-level refusal for adaptive integrators during deterministic baking.
-    ///
     /// # Errors
-    ///
     /// Always returns [`OrbitBakeError::AdaptiveIntegratorRefused`].
     pub fn refuse_adaptive(_: &AdaptiveIntegrator) -> Result<Self, OrbitBakeError> {
         Err(OrbitBakeError::AdaptiveIntegratorRefused)

@@ -12,9 +12,7 @@ pub trait Bakeable {
     fn identity(&self) -> [String; 6];
 }
 fn push_row(dst: &mut [Vec<f64>], src: &[f64]) {
-    for (c, &v) in dst.iter_mut().zip(src) {
-        c.push(v);
-    }
+    dst.iter_mut().zip(src).for_each(|(c, &v)| c.push(v));
 }
 fn push_ent(m: &mut BTreeMap<String, SimEntity>, b: Body, f: u32) -> Result<(), Refusal> {
     let (eid, kind, pos, s, c) = b;
