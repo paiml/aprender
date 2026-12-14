@@ -537,7 +537,8 @@ pub struct CiteRow {
 }
 /// Compute lowercase hex SHA-256 digest of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
+    use sha2::Digest;
+    format!("{:x}", sha2::Sha256::digest(bytes))
 }
 /// Persisted index structure
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -559,10 +560,8 @@ pub struct PersistedIndex {
 impl PersistedIndex {
     /// Upsert an asset row, rejecting absolute sources and deduplicating by `sha256`.
     pub fn upsert_asset(&mut self, a: AssetRow) -> Result<()> {
-        anyhow::ensure!(
-            !a.sha256.trim().is_empty() && !a.kind.trim().is_empty(),
-            "empty"
-        );
+        let ok = !a.sha256.trim().is_empty() && !a.kind.trim().is_empty();
+        anyhow::ensure!(ok, "empty");
         validate_asset_source(&a.source)?;
         if !self.assets.iter().any(|x| x.sha256 == a.sha256) {
             self.assets.push(a);
@@ -571,10 +570,8 @@ impl PersistedIndex {
     }
     /// Record a citation edge without re-indexing the cited asset's text.
     pub fn add_cite(&mut self, citing: &str, cited: &str) -> Result<()> {
-        anyhow::ensure!(
-            !citing.trim().is_empty() && !cited.trim().is_empty(),
-            "empty"
-        );
+        let ok = !citing.trim().is_empty() && !cited.trim().is_empty();
+        anyhow::ensure!(ok, "empty");
         let e = CiteRow {
             citing_sha256: citing.into(),
             cited_sha256: cited.into(),
@@ -594,15 +591,15 @@ impl PersistedIndex {
         let mut seen = std::collections::HashSet::new();
         for a in &self.assets {
             validate_asset_source(&a.source)?;
+            let ok = !a.sha256.trim().is_empty() && seen.insert(&*a.sha256);
+            anyhow::ensure!(ok, "bad sha");
+        }
+        for c in &self.chunks {
             anyhow::ensure!(
-                !a.sha256.trim().is_empty() && seen.insert(&*a.sha256),
-                "bad sha"
+                c.asset_id.is_empty() || seen.contains(&*c.asset_id),
+                "no asset"
             );
         }
-        anyhow::ensure!(
-            self.chunks.iter().all(|c| seen.contains(&*c.asset_id)),
-            "no asset"
-        );
         Ok(())
     }
 }

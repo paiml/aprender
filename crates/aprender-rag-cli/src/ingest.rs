@@ -23,7 +23,7 @@ use std::sync::Mutex;
 use aprender_rag::{EmbeddingModelType, FastEmbedder};
 
 use crate::discover::{build_exclude_set, classify_files, discover_files};
-use crate::{ChunkStrategy, EmbedderType, PersistedChunk, PersistedIndex, SemanticModel};
+use crate::{AssetRow, ChunkStrategy, EmbedderType, PersistedChunk, PersistedIndex, SemanticModel};
 
 /// Load documents from discovered files, reporting progress and errors.
 /// Uses rayon parallel loading when `jobs` > 1.
@@ -498,12 +498,14 @@ fn attach_assets_and_cites(
 ) -> Result<()> {
     let mut meta = HashMap::new();
     for d in docs.iter().filter(|d| !d.content.is_empty()) {
-        let raw = d.source.as_deref().context("Missing source")?;
+        let Some(raw) = d.source.as_deref() else {
+            continue;
+        };
         let p = Path::new(raw);
         let sha = crate::sha256_hex(&fs::read(p)?);
         let src = crate::canonical_source(base, root, p)?;
         let kind = p.extension().and_then(|e| e.to_str()).unwrap_or("unknown");
-        idx.upsert_asset(crate::AssetRow {
+        idx.upsert_asset(AssetRow {
             sha256: sha.clone(),
             kind: kind.to_lowercase(),
             source: src.clone(),
@@ -512,15 +514,15 @@ fn attach_assets_and_cites(
     }
     for pc in &mut idx.chunks {
         let hit = pc.source.as_deref().and_then(|s| meta.get(s));
-        let (sha, canon) = hit.context("No asset")?;
-        (pc.asset_id, pc.source) = (sha.clone(), Some(canon.clone()));
+        if let Some((sha, canon)) = hit {
+            (pc.asset_id, pc.source) = (sha.clone(), Some(canon.clone()));
+        }
     }
     let by_canon: HashMap<_, _> = meta.values().map(|(s, c)| (&**c, &**s)).collect();
     for d in docs {
-        let Some((c, _)) = d.source.as_deref().and_then(|r| meta.get(r)) else {
-            continue;
-        };
-        extract_cites(base, root, c, d, &by_canon, idx)?;
+        if let Some((c, _)) = d.source.as_deref().and_then(|r| meta.get(r)) {
+            extract_cites(base, root, c, d, &by_canon, idx)?;
+        }
     }
     idx.validate_assets()
 }
@@ -534,8 +536,10 @@ fn extract_cites(
     idx: &mut PersistedIndex,
 ) -> Result<()> {
     for w in d.content.split("sha256:").skip(1) {
-        let Some(h) = w.get(..64) else { continue };
-        if h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if let Some(h) = w
+            .get(..64)
+            .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
             idx.add_cite(citing, &h.to_ascii_lowercase())?;
         }
     }
@@ -550,9 +554,10 @@ fn extract_cites(
         }
         // `../` links resolve lexically; a target that leaves the base stays outside `nb`.
         let full = normalize_lexical(&parent.join(tgt));
-        let canon = crate::canonical_source(&nb, root, &full)
-            .ok()
-            .filter(|_| full.starts_with(&nb));
+        let canon = full
+            .starts_with(&nb)
+            .then(|| crate::canonical_source(&nb, root, &full).ok())
+            .flatten();
         if let Some(cited) = canon.and_then(|c| by_canon.get(&*c).copied()) {
             idx.add_cite(citing, cited)?;
         }
@@ -562,17 +567,17 @@ fn extract_cites(
 
 /// Collapse `.` and `..` lexically. A `..` with nothing to pop is kept, so the path stays refused.
 fn normalize_lexical(p: &Path) -> PathBuf {
-    let mut out: Vec<Component<'_>> = Vec::new();
+    let mut out = PathBuf::new();
     for c in p.components() {
         match c {
             Component::CurDir => {}
-            Component::ParentDir if matches!(out.last(), Some(Component::Normal(_))) => {
+            Component::ParentDir if out.file_name().is_some() => {
                 out.pop();
             }
             _ => out.push(c),
         }
     }
-    out.iter().map(|c| c.as_os_str()).collect()
+    out
 }
 
 /// Build a JSON manifest of indexed files and chunks.
@@ -633,6 +638,26 @@ mod tests {
             false,
             None,
         )
+    }
+
+    #[test]
+    fn source_less_doc_and_chunk_stay_unbound_instead_of_aborting() {
+        let mut idx = PersistedIndex {
+            chunks: vec![PersistedChunk {
+                content: "orphan".into(),
+                title: None,
+                source: None,
+                asset_id: String::new(),
+                start_secs: None,
+                end_secs: None,
+            }],
+            ..Default::default()
+        };
+        let docs = [Document::new("source-less body")];
+        attach_assets_and_cites(Path::new("."), "root", &docs, &mut idx)
+            .expect("a source-less document or chunk must be kept, not abort the run");
+        assert_eq!(idx.chunks.len(), 1, "the chunk is kept");
+        assert!(idx.chunks[0].asset_id.is_empty(), "and stays unbound");
     }
 
     fn read_index(out: &Path) -> serde_json::Value {
