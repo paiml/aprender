@@ -224,6 +224,10 @@ fn planted_defect_g5_orphan_and_dead_clause() {
         lab_orphan.read("grading.yaml")
     );
     lab_orphan.rehash_grading(&orphan_gr);
+    lab_orphan.write(
+        "evidence_solution.nt",
+        &append_passing_fact(&lab_orphan.read("evidence_solution.nt"), "c999"),
+    );
     assert_fails_only(lab_orphan.path(), "G5");
 
     let lab_dead = TempLab::copy_canonical();
@@ -458,4 +462,129 @@ fn adversarial_g5_duplicate_trimmed_behaviour_clause_ids_fail() {
     assert!(!g5.passed);
     assert_eq!(g5.detail, "dup/empty id");
     assert_fails_only(lab_dup.path(), "G5");
+}
+
+#[test]
+fn adversarial_g1_g5_reject_optional_zero_point_fail_not_run_and_empty_facts() {
+    let setup_c3 = |points: u64| {
+        let lab = TempLab::copy_canonical();
+        lab.write(
+            "behaviour.yaml",
+            "lab_id: selftest-lab\nclauses: [{id: c1}, {id: c2}, {id: c3}]\n",
+        );
+        let gr = format!(
+            "{}  - {{id: g3, behaviour_clause_id: c3, points: {points}, required: false, visibility: public, message: optional check}}\n",
+            lab.read("grading.yaml")
+        );
+        lab.rehash_grading(&gr);
+        lab
+    };
+
+    let lab_opt_fail = setup_c3(0);
+    for rel in [
+        "evidence_starter.nt",
+        "planted/wrong_01.nt",
+        "planted/wrong_02.nt",
+        "planted/wrong_03.nt",
+        "planted/wrong_04.nt",
+    ] {
+        lab_opt_fail.write(rel, &append_passing_fact(&lab_opt_fail.read(rel), "c3"));
+    }
+    lab_opt_fail.write(
+        "planted/wrong_05.nt",
+        &append_passing_fact(&lab_opt_fail.read("planted/wrong_05.nt"), "c3").replace(
+            "<https://ont.paiml.dev/v1alpha1/grade/fact/extra/c3> <https://ont.paiml.dev/v1alpha1/grade/passed> \"true\"",
+            "<https://ont.paiml.dev/v1alpha1/grade/fact/extra/c3> <https://ont.paiml.dev/v1alpha1/grade/passed> \"false\"",
+        ),
+    );
+    let sol_fail = append_passing_fact(&lab_opt_fail.read("evidence_solution.nt"), "c3")
+        .replace(
+            "<https://ont.paiml.dev/v1alpha1/grade/fact/extra/c3> <https://ont.paiml.dev/v1alpha1/grade/passed> \"true\"",
+            "<https://ont.paiml.dev/v1alpha1/grade/fact/extra/c3> <https://ont.paiml.dev/v1alpha1/grade/passed> \"false\"",
+        );
+    lab_opt_fail.write("evidence_solution.nt", &sol_fail);
+    assert_fails_only(lab_opt_fail.path(), "G1");
+
+    let lab_opt_not_run = setup_c3(0);
+    for rel in [
+        "evidence_starter.nt",
+        "planted/wrong_01.nt",
+        "planted/wrong_02.nt",
+        "planted/wrong_03.nt",
+        "planted/wrong_04.nt",
+    ] {
+        lab_opt_not_run.write(rel, &append_passing_fact(&lab_opt_not_run.read(rel), "c3"));
+    }
+    lab_opt_not_run.write(
+        "planted/wrong_05.nt",
+        &append_passing_fact(&lab_opt_not_run.read("planted/wrong_05.nt"), "c3").replace(
+            "<https://ont.paiml.dev/v1alpha1/grade/fact/extra/c3> <https://ont.paiml.dev/v1alpha1/grade/passed> \"true\"",
+            "<https://ont.paiml.dev/v1alpha1/grade/fact/extra/c3> <https://ont.paiml.dev/v1alpha1/grade/passed> \"false\"",
+        ),
+    );
+    assert_fails_only(lab_opt_not_run.path(), "G1");
+
+    let lab_empty_facts_g5 = setup_c3(10);
+    for rel in [
+        "evidence_starter.nt",
+        "evidence_solution.nt",
+        "planted/wrong_01.nt",
+        "planted/wrong_02.nt",
+        "planted/wrong_03.nt",
+        "planted/wrong_04.nt",
+    ] {
+        lab_empty_facts_g5.write(
+            rel,
+            &append_passing_fact(&lab_empty_facts_g5.read(rel), "c3"),
+        );
+    }
+    assert_fails_only(lab_empty_facts_g5.path(), "G5");
+}
+
+#[cfg(unix)]
+#[test]
+fn adversarial_load_lab_rejects_parent_dir_and_intermediate_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let lab_root = TempLab::copy_canonical();
+    let root_link =
+        std::env::temp_dir().join(format!("pv_grade_s8_r3_link_{}", std::process::id()));
+    let _ = fs::remove_file(&root_link);
+    symlink(lab_root.path(), &root_link).expect("symlink lab_dir");
+
+    let parent_bypass = root_link.join("planted").join("..");
+    let res_parent = run_selftest(&parent_bypass);
+    assert!(
+        matches!(res_parent, Err(GradeError::Malformed(_))),
+        "got {res_parent:?}"
+    );
+
+    let nested_real =
+        std::env::temp_dir().join(format!("pv_grade_s8_r3_real_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&nested_real);
+    fs::create_dir_all(&nested_real).expect("mkdir nested_real");
+    copy_dir(Path::new(LAB), &nested_real.join("nested"));
+    let nested_link =
+        std::env::temp_dir().join(format!("pv_grade_s8_r3_nlink_{}", std::process::id()));
+    let _ = fs::remove_file(&nested_link);
+    symlink(&nested_real, &nested_link).expect("symlink nested parent");
+    let res_nested = run_selftest(&nested_link.join("nested"));
+    let _ = fs::remove_file(&root_link);
+    let _ = fs::remove_file(&nested_link);
+    let _ = fs::remove_dir_all(&nested_real);
+    assert!(
+        matches!(res_nested, Err(GradeError::Malformed(_))),
+        "got {res_nested:?}"
+    );
+}
+
+#[test]
+fn adversarial_g6_rejects_unicode_case_folding_leak() {
+    let lab = TempLab::copy_canonical();
+    let gr = lab
+        .read("grading.yaml")
+        .replace("hidden edge hint", "Überprüfen")
+        .replace("build failed", "check überprüfen");
+    lab.rehash_grading(&gr);
+    assert_fails_only(lab.path(), "G6");
 }
