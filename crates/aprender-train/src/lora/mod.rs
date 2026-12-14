@@ -38,10 +38,7 @@ pub use multi_adapter::{MultiAdapterManager, NamedAdapter};
 pub use paged_optim::{PagedOptimStates, PagedState, PagingStats, PagingStrategy, VramBudget};
 pub use pissa::pissa_init;
 pub use qlora::{MemoryStats, QLoRALayer};
-pub use qwen4_targets::{
-    qwen4_adapter_size, qwen4_attention_shared_expert_targets, qwen4_routed_experts_adapter_params,
-    resolve_qwen4_targets, Qwen4AdapterSize, Qwen4ModelSpec, Qwen4TargetPreset,
-};
+pub use qwen4_targets::*;
 
 #[cfg(test)]
 pub use benchmarks::{

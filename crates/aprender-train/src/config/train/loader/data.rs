@@ -443,6 +443,9 @@ fn build_transformer_config_from_spec(spec: &TrainSpec) -> Result<TransformerCon
     if let Some(ref overrides) = spec.model.architecture {
         apply_architecture_overrides(&mut config, overrides);
     }
+    if let Some(ref l) = spec.lora {
+        crate::lora::LoRAConfig::validate_for(&l.target_modules, &config)?;
+    }
 
     Ok(config)
 }
@@ -1263,4 +1266,3 @@ pub fn load_config<P: AsRef<Path>>(config_path: P) -> Result<TrainSpec> {
         Ok(spec)
     }
 }
-

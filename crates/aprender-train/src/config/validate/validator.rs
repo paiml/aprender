@@ -169,7 +169,7 @@ fn validate_lora_rank(rank: usize) -> Result<(), ValidationError> {
 
 /// Validate LoRA alpha (must be positive)
 fn validate_lora_alpha(alpha: f32) -> Result<(), ValidationError> {
-    if alpha <= 0.0 {
+    if !(alpha.is_finite() && alpha > 0.0) {
         return Err(ValidationError::InvalidLoRAAlpha(alpha));
     }
     Ok(())
@@ -177,7 +177,7 @@ fn validate_lora_alpha(alpha: f32) -> Result<(), ValidationError> {
 
 /// Validate LoRA dropout (0.0 to <1.0)
 fn validate_lora_dropout(dropout: f32) -> Result<(), ValidationError> {
-    if !(0.0..1.0).contains(&dropout) {
+    if !(dropout.is_finite() && (0.0..1.0).contains(&dropout)) {
         return Err(ValidationError::InvalidLoRADropout(dropout));
     }
     Ok(())

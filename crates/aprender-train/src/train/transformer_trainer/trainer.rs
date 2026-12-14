@@ -2,7 +2,7 @@
 
 use crate::autograd::{checkpoint, GradScaler};
 use crate::io::{save_model, Model, ModelFormat, ModelMetadata, SaveConfig};
-use crate::lora::LoRALayer;
+use crate::lora::{LoRAConfig, LoRALayer};
 use crate::optim::{clip_grad_norm_refs, AdamW, Optimizer};
 use crate::train::{CausalLMLoss, LossFn, MetricsTracker};
 use crate::transformer::Transformer;
@@ -70,7 +70,10 @@ impl TransformerTrainer {
             let default_targets = vec!["q_proj".to_string(), "v_proj".to_string()];
             // ENT-LoRA-005: Expand shorthand targets ("all_linear", "attention", etc.)
             let raw_targets = config.lora_target_modules.as_deref().unwrap_or(&default_targets);
-            let expanded = crate::lora::LoRAConfig::expand_shorthand(raw_targets);
+            assert!(rank > 0, "Invalid LoRA rank: {rank}");
+            assert!(alpha.is_finite() && alpha > 0.0, "Invalid LoRA alpha: {alpha}");
+            let (is_q4, expanded) = LoRAConfig::validate_for(raw_targets, &config.model_config)
+                .unwrap_or_else(|e| panic!("{e}"));
             let target_modules = expanded.as_slice();
 
             let mut layers = Vec::new();
@@ -149,6 +152,7 @@ impl TransformerTrainer {
                     ));
                 }
             }
+            assert!(!is_q4 || !layers.is_empty(), "0 LoRA");
 
             let lora_param_count: usize =
                 layers.iter().map(|l| l.rank() * (l.d_in() + l.d_out())).sum();
@@ -443,7 +447,7 @@ impl TransformerTrainer {
             .unwrap_or_else(|| vec!["q_proj".to_string(), "v_proj".to_string()]);
 
         // ENT-LoRA-005: Expand shorthand targets for correct naming
-        let expanded = crate::lora::LoRAConfig::expand_shorthand(&target_modules);
+        let (_, expanded) = LoRAConfig::validate_for(&target_modules, &self.config.model_config)?;
         let lora_config = crate::lora::LoRAConfig::new(rank, alpha)
             .target_modules(&expanded.iter().map(String::as_str).collect::<Vec<_>>());
 
