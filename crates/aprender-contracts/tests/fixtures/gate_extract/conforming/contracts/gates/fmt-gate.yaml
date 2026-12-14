@@ -1,0 +1,14 @@
+id: fmt-gate
+gate:
+  id: cargo-fmt-check
+  script_hash: sha256:aaaa1111
+  regenerated_hash: sha256:aaaa1111
+steps:
+  - id: check-fmt
+    run: cargo fmt --all -- --check
+predicate: exit_code == 0
+unmeasured:
+  - rustfmt binary missing
+falsifier: Introduce unformatted Rust file and assert gate exits non-zero
+proofs:
+  - cargo fmt --all -- --check
