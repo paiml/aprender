@@ -2089,8 +2089,8 @@ jobs:
       # x86-main (#5544, #5449 killed at 3563-3567 s) because its pv cargo build ran on the HOST,
       # outside the sccache the workspace-test containers share. The build moves into the CI image
       # here; the guard itself (its python3 rows need an interpreter the image lacks) stays on the
-      # host; its own `cargo build -q` then equals a host-only second build (12 compile
-      # commands), and the step FAILs above 12. Same-path mounts: the
+      # host; its own `cargo build -q` then equals a host-only second build (13 compile
+      # commands), and the step FAILs above 13. Same-path mounts: the
       # workspace and CARGO_HOME are mounted at their HOST paths, so cargo's fingerprints and the
       # `src_path` that pv.d checks (#2745) are identical inside and outside. rustc stays 1.93.0
       # (rust-toolchain.toml): the host toolchain is mounted read-only ahead of the image's 1.95.
@@ -2153,13 +2153,14 @@ jobs:
             echo "FAIL  the container build moved Cargo.lock (restored); run scripts/check_lockfile_current.sh"
             exit 1
           fi
-          # the proof that the split costs the guard nothing: the host build equals a host-only second build (12)
+          # the proof that the split costs the guard nothing: the host build equals a host-only second build (13;
+          # 12 until pv gained the aprender-pv-grade path dependency, #8848)
           t0=$(date +%s)
           # the probe fails on a failed build (rc read before the count), so it never reads as 0 units
           n=$(bash scripts/guard_host_rebuild.sh "$ch" "$td") || exit 1
           printf 'host cargo build after the container build: %s compile commands, %s s\n' "$n" "$(( $(date +%s) - t0 ))"
-          if [ "$n" -gt 12 ]; then
-            echo "FAIL  the host rebuilt $n units after the container build (host-only second build is 12): env/toolchain mismatch"
+          if [ "$n" -gt 13 ]; then
+            echo "FAIL  the host rebuilt $n units after the container build (host-only second build is 13): env/toolchain mismatch"
             exit 1
           fi
           setsid --wait bash scripts/check_verifier_pinning.sh
