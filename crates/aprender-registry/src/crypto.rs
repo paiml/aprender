@@ -849,10 +849,10 @@ mod falsify_2590 {
 
         let mut toy_shaped = 0usize;
         for block in 0..BLOCKS {
-            if body[64 * block + 31] % 32 == 0 {
+            if body[64 * block + 31].is_multiple_of(32) {
                 toy_shaped += 1;
             }
-            if body[64 * block + 63] % 64 == 0 {
+            if body[64 * block + 63].is_multiple_of(64) {
                 toy_shaped += 1;
             }
         }
