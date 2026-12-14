@@ -249,7 +249,7 @@ impl DataPipeline {
         _invalid_count: &Arc<AtomicUsize>,
     ) -> Vec<GeneratedCode> {
         let batch_size = 100;
-        let num_batches = (count + batch_size - 1) / batch_size;
+        let num_batches = count.div_ceil(batch_size);
 
         (0..num_batches)
             .into_par_iter()
