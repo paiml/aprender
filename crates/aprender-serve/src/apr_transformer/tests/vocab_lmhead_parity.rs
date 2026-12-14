@@ -266,3 +266,57 @@ fn from_apr_bytes_rejects_truncated_embedding_weight() {
         "unexpected error: {msg}"
     );
 }
+
+#[test]
+fn from_apr_bytes_rejects_present_zero_byte_lm_head_g6() {
+    let vocab = 16;
+    let hidden = 8;
+    let tok_arr = vocab_json_array(12);
+    let meta = format!(
+        r#"{{
+            "architecture": "qwen2",
+            "hidden_size": {hidden},
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 2,
+            "vocab_size": {vocab},
+            "intermediate_size": 16,
+            "tokenizer.vocabulary": {tok_arr}
+        }}"#
+    );
+    let mut tensors = base_tensors(vocab, vocab, hidden);
+    let lm = tensors.last_mut().expect("lm_head");
+    lm.dims = vec![8, 8];
+    lm.data.clear();
+    let data = build_apr_v2(&meta, &tensors);
+    let err = AprTransformer::from_apr_bytes(&data)
+        .expect_err("present 0-byte lm_head.weight must fail closed instead of zero logits");
+    assert!(err.to_string().contains("LM head len 0"), "got: {err}");
+}
+
+#[test]
+fn from_apr_bytes_rejects_non_2d_lm_head_dims_g6() {
+    let vocab = 16;
+    let hidden = 8;
+    let tok_arr = vocab_json_array(12);
+    let meta = format!(
+        r#"{{
+            "architecture": "qwen2",
+            "hidden_size": {hidden},
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 2,
+            "vocab_size": {vocab},
+            "intermediate_size": 16,
+            "tokenizer.vocabulary": {tok_arr}
+        }}"#
+    );
+    for bad_dims in [vec![2, 8, 8], vec![128]] {
+        let mut tensors = base_tensors(vocab, vocab, hidden);
+        tensors.last_mut().expect("lm_head").dims = bad_dims.clone();
+        let data = build_apr_v2(&meta, &tensors);
+        let err = AprTransformer::from_apr_bytes(&data)
+            .expect_err("non-2D lm_head.weight dims must fail closed");
+        assert!(err.to_string().contains("dims"), "dims={bad_dims:?}, got: {err}");
+    }
+}

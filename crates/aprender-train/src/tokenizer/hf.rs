@@ -93,6 +93,12 @@ impl HfTokenizer {
         self.inner.vocab_size()
     }
 
+    /// Minimum model vocab dimension required to index every token ID (`max_id + 1`).
+    #[must_use]
+    pub fn vocab_extent(&self) -> usize {
+        self.inner.vocab_extent()
+    }
+
     /// Encode text to token IDs
     #[must_use]
     pub fn encode(&self, text: &str) -> Vec<u32> {

@@ -81,17 +81,18 @@ impl InstructPipeline {
         Ok(pipeline)
     }
 
-    /// Reject tokenizers whose vocab_size exceeds the model's vocab_size.
+    /// Reject tokenizers whose vocab extent (`max_id + 1`) exceeds the model's `vocab_size`.
     fn validate_tokenizer_vocab(tok: &HfTokenizer, model_vocab_size: usize) -> crate::Result<()> {
-        if model_vocab_size > 0 && tok.vocab_size() > model_vocab_size {
+        let extent = tok.vocab_extent();
+        if model_vocab_size > 0 && extent > model_vocab_size {
             return Err(crate::Error::ConfigError(format!(
-                "Tokenizer vocab_size ({}) exceeds model vocab_size ({model_vocab_size})",
-                tok.vocab_size(),
+                "Tokenizer vocab_size ({extent}) exceeds model vocab_size ({model_vocab_size})",
             )));
         }
         Ok(())
     }
 
+    /// Load a BPE tokenizer from `path` and enforce its vocab extent against `vocab`.
     fn load_bpe_tokenizer(path: &Path, vocab: usize) -> crate::Result<HfTokenizer> {
         let tok = HfTokenizer::from_file(path)
             .map_err(|e| crate::Error::ConfigError(format!("Failed to load tokenizer: {e}")))?;

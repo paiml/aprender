@@ -400,4 +400,103 @@ mod tests_quantization {
             .expect_err("embed [32,16] vs head [16,32] must refuse");
         assert!(err.to_string().contains("!="), "{err}");
     }
+
+    #[test]
+    fn apr_import_raw_gguf_refuses_truncated_output_and_oversized_tokenizer_g6() {
+        use crate::format::gguf::{export_tensors_to_gguf, GgmlType, GgufTensor, GgufValue};
+
+        let make_gguf = |path: &Path, out_vocab: u64, n_toks: usize| {
+            let h = 16u64;
+            let inter = 32u64;
+            let t = |name: &str, shape: Vec<u64>, val: f32| -> GgufTensor {
+                let n: usize = shape.iter().product::<u64>() as usize;
+                let data: Vec<u8> = vec![val; n].into_iter().flat_map(f32::to_le_bytes).collect();
+                GgufTensor { name: name.into(), shape, dtype: GgmlType::F32, data }
+            };
+            let tensors = vec![
+                t("token_embd.weight", vec![h, 32], 0.05),
+                t("output.weight", vec![h, out_vocab], 0.03),
+                t("output_norm.weight", vec![h], 1.0),
+                t("blk.0.attn_norm.weight", vec![h], 1.0),
+                t("blk.0.attn_q.weight", vec![h, h], 0.02),
+                t("blk.0.attn_k.weight", vec![h, h], 0.02),
+                t("blk.0.attn_v.weight", vec![h, h], 0.02),
+                t("blk.0.attn_output.weight", vec![h, h], 0.02),
+                t("blk.0.ffn_norm.weight", vec![h], 1.0),
+                t("blk.0.ffn_gate.weight", vec![h, inter], 0.02),
+                t("blk.0.ffn_up.weight", vec![h, inter], 0.02),
+                t("blk.0.ffn_down.weight", vec![inter, h], 0.02),
+            ];
+            let toks: Vec<String> = (0..n_toks).map(|i| format!("t{i}")).collect();
+            let meta = vec![
+                ("general.architecture".into(), GgufValue::String("llama".into())),
+                ("llama.embedding_length".into(), GgufValue::Uint32(h as u32)),
+                ("llama.block_count".into(), GgufValue::Uint32(1)),
+                ("llama.attention.head_count".into(), GgufValue::Uint32(2)),
+                ("llama.attention.head_count_kv".into(), GgufValue::Uint32(2)),
+                ("llama.feed_forward_length".into(), GgufValue::Uint32(inter as u32)),
+                ("llama.context_length".into(), GgufValue::Uint32(64)),
+                ("tokenizer.ggml.model".into(), GgufValue::String("llama".into())),
+                ("tokenizer.ggml.tokens".into(), GgufValue::ArrayString(toks)),
+            ];
+            let mut f = std::fs::File::create(path).expect("create gguf");
+            export_tensors_to_gguf(&mut f, &tensors, &meta).expect("write gguf");
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let trunc_gguf = dir.path().join("trunc.gguf");
+        let trunc_apr = dir.path().join("trunc.apr");
+        make_gguf(&trunc_gguf, 8, 24);
+        let err = apr_import(&trunc_gguf.to_string_lossy(), &trunc_apr, ImportOptions::default())
+            .expect_err("raw GGUF truncated output.weight must fail before writing APR");
+        assert!(!trunc_apr.exists(), "refused raw GGUF import must not write APR: {err}");
+
+        let oob_gguf = dir.path().join("oob.gguf");
+        let oob_apr = dir.path().join("oob.apr");
+        make_gguf(&oob_gguf, 32, 40);
+        let err = apr_import(&oob_gguf.to_string_lossy(), &oob_apr, ImportOptions::default())
+            .expect_err("raw GGUF oversized tokenizer (40 > 32) must fail before writing APR");
+        assert!(!oob_apr.exists(), "refused raw GGUF import must not write APR: {err}");
+    }
+
+    #[test]
+    fn apr_import_sharded_safetensors_refuses_truncated_lm_head_g6() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut s0 = BTreeMap::new();
+        s0.insert("model.embed_tokens.weight".into(), (vec![0.05f32; 32 * 16], vec![32, 16]));
+        save_safetensors(&dir.path().join("shard-0.safetensors"), &s0).expect("write shard-0");
+
+        let mut s1 = BTreeMap::new();
+        s1.insert("lm_head.weight".into(), (vec![0.03f32; 16 * 16], vec![16, 16]));
+        s1.insert("model.norm.weight".into(), (vec![1.0f32; 16], vec![16]));
+        save_safetensors(&dir.path().join("shard-1.safetensors"), &s1).expect("write shard-1");
+
+        let idx = r#"{
+            "weight_map": {
+                "model.embed_tokens.weight": "shard-0.safetensors",
+                "lm_head.weight": "shard-1.safetensors",
+                "model.norm.weight": "shard-1.safetensors"
+            }
+        }"#;
+        let idx_path = dir.path().join("model.safetensors.index.json");
+        std::fs::write(&idx_path, idx).expect("write index");
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"model_type":"qwen2","vocab_size":32,"hidden_size":16}"#,
+        )
+        .expect("write config");
+        let vocab_obj: Vec<String> = (0..24).map(|i| format!("\"t{i}\":{i}")).collect();
+        std::fs::write(
+            dir.path().join("tokenizer.json"),
+            format!(r#"{{"model":{{"type":"BPE","vocab":{{{}}},"merges":[]}}}}"#, vocab_obj.join(",")),
+        )
+        .expect("write tokenizer");
+
+        let out_apr = dir.path().join("sharded.apr");
+        let err = apr_import(&idx_path.to_string_lossy(), &out_apr, ImportOptions::default())
+            .expect_err("sharded SafeTensors truncated lm_head.weight [16,16] must fail closed");
+        let msg = err.to_string();
+        assert!(msg.contains("mismatches") || msg.contains("!="), "{msg}");
+        assert!(!out_apr.exists(), "refused sharded import must not create output APR");
+    }
 }
