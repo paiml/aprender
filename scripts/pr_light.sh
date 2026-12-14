@@ -19,6 +19,7 @@ fmt|cargo fmt --all -- --check
 fail-fast self-test|python3 scripts/ci/fail_fast.py self-test
 falsification ids|python3 scripts/ci/fail_fast.py ids --base origin/main
 guard-tree case table|bash scripts/tests/guard_tree_test.sh
+guard-tree filter|bash scripts/ci/guard_tree_filter.sh --self-test
 guard-tree (cargo-free)|bash scripts/guard_tree.sh --no-cargo
 readme contract count|bash scripts/check_readme_claims.sh --claim contract_count
 readme states no count|bash scripts/check_readme_claims.sh --claim no_counts
