@@ -1,0 +1,6 @@
+<testsuite name="gamma::lib" tests="3"><!-- single-suite & multiline -->
+  <testcase
+    name="g_1"
+    time="20.000"><failure message="a > b"><![CDATA[trace <1>]]></failure></testcase>
+  <testcase name="g_2" time="1.200"/><testcase name='g_3' time='0.300'/>
+</testsuite>

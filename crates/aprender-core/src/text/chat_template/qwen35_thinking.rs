@@ -412,19 +412,28 @@ pub fn try_split_thinking(text: &str) -> Result<(Option<String>, String), Aprend
     if !t.contains("<think>") && !t.contains("</think>") {
         return Ok((None, text.into()));
     }
-    let Some((i, a)) = t.strip_prefix("<think>").and_then(|s| s.split_once("</think>")) else {
+    let Some((i, a)) = t
+        .strip_prefix("<think>")
+        .and_then(|s| s.split_once("</think>"))
+    else {
         return Err(qwen35_err("malformed <think>"));
     };
     if i.contains("<think>") || a.contains("<think>") || a.contains("</think>") {
         return Err(qwen35_err("nested <think>"));
     }
-    Ok(((!i.trim().is_empty()).then(|| i.trim().into()), a.trim().into()))
+    Ok((
+        (!i.trim().is_empty()).then(|| i.trim().into()),
+        a.trim().into(),
+    ))
 }
 
 /// Render a Qwen4 (`qwen4_exp`) SFT turn split at `{%- generation %}`.
 pub fn qwen4_turn(s: Option<&str>, u: &str, r: &str) -> Result<(String, String), AprenderError> {
     let (think, ans) = try_split_thinking(r)?;
-    let opts = Qwen35ThinkingOptions { add_generation_prompt: false, ..Default::default() };
+    let opts = Qwen35ThinkingOptions {
+        add_generation_prompt: false,
+        ..Default::default()
+    };
     let mk = |r: &str, c: &str, rc| ThinkingMessage {
         role: r.into(),
         content: c.into(),

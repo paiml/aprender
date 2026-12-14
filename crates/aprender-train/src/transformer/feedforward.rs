@@ -145,6 +145,11 @@ impl FeedForward {
         wrap_bridge(down, x_in, x)
     }
 
+    /// Configured `(hidden_size, intermediate_size)` dimensions.
+    pub(super) fn dims(&self) -> (usize, usize) {
+        (self.config.hidden_size, self.config.intermediate_size)
+    }
+
     /// Get all parameters as a vector
     pub fn parameters(&self) -> Vec<&Tensor> {
         vec![&self.w_gate, &self.w_up, &self.w_down]
