@@ -17,23 +17,23 @@ Workflow-trigger run counts are reported per workflow event (`per-job` execution
 
 | Workflow / Job | Trigger(s) | Required? | Runs (14d, workflow-trigger) | Int. Tests Linked | Int. Tests Run | Command / Evidence |
 |---|---|---|---|---|---|---|
-| `ci.yml` / `mg-reuse` | `push` (`main`) | no | `push(main): 551` | no | no | `scripts/ci_mg_reuse.sh` |
+| `ci.yml` / `mg-reuse` | `push` (`main`) | no (in `gate`, `ci / gate`) | `push(main): 551` | no | no | `scripts/ci_mg_reuse.sh` |
 | `ci.yml` / `mg-reuse-wt` | `merge_group` | no | `MG: 0` | no | no | `scripts/ci_mg_reuse.sh` (hardcodes `wt=0`) |
 | `ci.yml` / `mg-reuse-self-test` | `pull_request` (!draft), `merge_group`, `push`, `schedule` | no (in `gate`) | `PR: 1946; MG: 0; push: 553; sched: 11` | subset (`1`) | subset (`1`) | `cargo test --locked -p aprender-contracts --test falsification_pr_spot_labels` |
 | `ci.yml` / `pr-fast` | `pull_request` (!draft) | no (in `gate`, `ci / gate`) | `PR: 1946` | subset | subset | `scripts/ci/pr_fast_cargo.sh` (`ALL`: root `--tests`; `SOME`: planned `--tests --no-run`, direct `--test`) |
 | `ci.yml` / `pr-light` | `pull_request` (!draft) | no (in `gate`, `ci / gate`) | `PR: 1946` | no | no | `guard-tree`, `pr-review-sign`, `cargo fmt --check`, cheap script checks |
-| `ci.yml` / `x86-main` | `push`, `schedule` | no (in `gate`, `ci / gate`) | `push: 553; sched: 11; PR: 0; MG: 0` | subset (`4`) | subset (`4`) | `guard-cargo`: `validate_contracts`, `kani_harness_generation`, `probar_test_generation`, `falsification_spec_v10_tests`; `sov.test`: `--lib` |
+| `ci.yml` / `x86-main` | `push`, `schedule` | no (in `gate`, `ci / gate`) | `push: 553; sched: 11; PR: 0; MG: 0` | subset (`6`) | subset (`6`) | `guard-cargo`: `validate_contracts`, `kani_harness_generation`, `probar_test_generation`, `falsification_spec_v10_tests`; `determinism[X64]`: `render_determinism`, `raster_determinism`; `sov.test`: `--lib` |
 | `ci.yml` / `guards` | `merge_group` | no (in `gate`) | `MG: 0` | subset (`4`) | subset (`4`) | `guard-tree`, `guard-cargo` (same `4` targets), `vendored-schemas` |
 | `ci.yml` / `runner-smells` | `pull_request` (!draft,!fork), `merge_group`, `push`, `schedule` | no | `PR: 1946; MG: 0; push: 553; sched: 11` | no | no | `paiml/.github/.github/workflows/runner-smells.yml` |
 | `ci.yml` / `pr-authorize` | `pull_request` (!fork) | no | `PR: 1946` | no | no | `paiml/.github/.github/workflows/pr-gate.yml` |
 | `ci.yml` / `no-pull-request-target` | `pull_request` (!fork) | no | `PR: 1946` | no | no | `no-pull-request-target-guard.sh`, `workflow-budget-guard.sh`, `check-pr-runner-labels.sh` |
-| `ci.yml` / `x86-main-advisories` | `push` (when `mg-reuse.x86 == 1`) | no | `push: 553` (skipped if `x86!=1`) | no | no | `scripts/ci/advisory_gate.sh` |
+| `ci.yml` / `x86-main-advisories` | `push` (when `mg-reuse.x86 == 1`) | no (in `gate`, `ci / gate`) | `push: 553` (skipped if `x86!=1`) | no | no | `scripts/ci/advisory_gate.sh` |
 | `ci.yml` / `determinism` | `push`, `schedule` | no (in `gate`) | `push: 553; sched: 11; PR: 0; MG: 0` | subset (`2`) | subset (`2`) | `aprender-viz --test render_determinism`, `--test raster_determinism` |
 | `ci.yml` / `workspace-test-shard` | `push`, `schedule` (4 shards) | no (feeds `workspace-test`) | `push: 553; sched: 11; PR: 0; MG: 0` | subset | subset | `--lib` + `ci/explicit-test-commands.d/` (`196` cmds) on `full`; touched+tree-readers on `quick` |
 | `ci.yml` / `workspace-test-ran` | `pull_request` (needs `workspace-test-shard`) | no | `PR: 1946` (always skipped) | no | no | `echo` only (skipped because `workspace-test-shard` is `push \|\| schedule`) |
 | `ci.yml` / `workspace-test` | `push`, `schedule` | **yes** | `push: 553; sched: 11; PR: 0; MG: 0` | no | no | Verdict fan-in + `sigma_executed.py` over `workspace-test-shard` |
 | `ci.yml` / `ci-gate` (`ci / gate`) | `pull_request`, `merge_group`, `push`, `schedule` | **yes** | `PR: 1946; MG: 0; push: 553; sched: 11` | no | no | Verdict aggregator (`pr-light`+`pr-fast` on PR; `sov.gate` on push/MG/sched) |
-| `ci.yml` / `gate` | `pull_request`, `merge_group`, `push`, `schedule` | **yes** | `PR: 1946; MG: 0; push: 553; sched: 11` | no | no | Verdict aggregator + `gate_truth_test.sh` (push/MG) |
+| `ci.yml` / `gate` | `pull_request`, `merge_group`, `push`, `schedule` | **yes** | `PR: 1946; MG: 0; push: 553; sched: 11` | no | no | Verdict aggregator + `gate_truth_test.sh` (non-PR: `push`, `merge_group`, `schedule`, `workflow_dispatch`) |
 | `ci.yml` / `ci-paths` | `pull_request` (!draft), `push`, `schedule` | no | `PR: 1946; push: 553; sched: 11` | no | no | `git diff --name-only` path filter |
 | `ci.yml` / `book-build` | `pull_request` (path), `push` (path), `schedule` | no | `PR: 1946; push: 553; sched: 11` (wf) | no | no | `mdbook build book`, `check_book_*.sh`, `pmat comply check` |
 | `ci.yml` / `book-deploy` | `push` (`main`, path) | no | `push(main): 551` (wf) | no | no | `actions/deploy-pages@v5` |
