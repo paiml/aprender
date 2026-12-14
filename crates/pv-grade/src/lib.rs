@@ -5,10 +5,15 @@ use serde::{de::DeserializeOwned, Deserialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+mod format;
 mod judge;
 mod validate;
 
-pub use judge::{judge_contract, judge_facts, ClauseStatus, ClauseVerdict, Verdict};
+pub use format::{format_verdict, VerdictFormat};
+pub use judge::{
+    judge_contract, judge_contract_with_options, judge_facts, judge_facts_with_options,
+    ClauseStatus, ClauseVerdict, GradeOptions, Verdict,
+};
 pub use validate::{
     check_grading_contract_against_behaviour, contract_graph, validate_evidence_graph,
 };

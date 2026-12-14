@@ -1227,6 +1227,7 @@ version = "0.76.1"
 dependencies = [
  "aprender-contracts",
  "serde",
+ "serde_json",
  "serde_norway",
  "sha2 0.10.9",
  "thiserror 2.0.18",
