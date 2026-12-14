@@ -98,6 +98,20 @@ mod tests {
         assert!(ensure_available(false, "--gpu").is_ok());
     }
 
+    /// The body of serve's `run()`, cut at its closing brace. Serve's own test
+    /// module repeats the guard literal, so a whole-file match stays green when
+    /// the call in `run()` is deleted; the scan has to stop at `run()`'s end.
+    fn serve_run_body(src: &str) -> &str {
+        match src.find("pub(crate) fn run(model_path: &Path, config: &ServerConfig)") {
+            Some(start) => {
+                let body = &src[start..];
+                let end = body.find("\n}\n").unwrap_or(body.len());
+                &body[..end]
+            }
+            None => "",
+        }
+    }
+
     /// I-18 / THE THREE-SURFACE GATE.
     ///
     /// Every accelerator-accepting surface must call the refusal. The original
@@ -126,8 +140,12 @@ mod tests {
         let mut missing = Vec::new();
         for (name, src) in surfaces {
             // serve keeps its own named wrapper; run and chat call accel directly.
-            let guarded = src.contains("accel::ensure_available")
-                || src.contains("ensure_accelerator_available(config)?");
+            let guarded = if name.starts_with("apr serve") {
+                serve_run_body(src).contains("ensure_accelerator_available(config)?")
+            } else {
+                src.contains("accel::ensure_available")
+                    || src.contains("ensure_accelerator_available(config)?")
+            };
             if !guarded {
                 missing.push(name);
             }
