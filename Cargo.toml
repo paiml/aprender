@@ -335,6 +335,7 @@ aprender-train-common = { path = "crates/aprender-train-common", version = "0.76
 aprender-train-distill = { path = "crates/aprender-train-distill", version = "0.76.1" }
 aprender-orchestrate = { path = "crates/aprender-orchestrate", version = "0.76.1" }
 aprender-contracts = { path = "crates/aprender-contracts", version = "0.76.1" }
+aprender-pv-grade = { path = "crates/pv-grade", version = "0.76.1" }
 aprender-legacy-codec = { path = "crates/aprender-legacy-codec", version = "0.76.1" }
 aprender-build-sha = { path = "crates/aprender-build-sha", version = "0.76.1" }
 aprender-rollup = { path = "crates/aprender-rollup", version = "0.76.1" }

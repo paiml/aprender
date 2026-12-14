@@ -545,6 +545,7 @@ dependencies = [
  "aprender-build-sha",
  "aprender-common",
  "aprender-contracts",
+ "aprender-pv-grade",
  "aprender-update",
  "clap",
  "regex",

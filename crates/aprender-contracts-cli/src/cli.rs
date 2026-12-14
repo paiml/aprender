@@ -535,6 +535,8 @@ pub enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Judge an N-Triples evidence graph against a grading contract or run G1-G6 selftest (#8690)
+    Grade(crate::commands::grade::GradeArgs),
 }
 
 /// `pv discharge` actions (PVL-001 EV-6a, #4139).
