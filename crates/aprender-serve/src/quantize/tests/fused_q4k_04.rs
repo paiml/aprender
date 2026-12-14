@@ -772,14 +772,37 @@ fn test_fused_q4k_dot_simd_failing_block_within_bound() {
         bound
     );
     // The bound (~60) is ~90x the result (~-0.67) on this cancellation input, so it cannot
-    // reject a kernel that returns 0.0 or flips the sign of the total. Check those directly:
-    // the reference is negative, and both kernels must return a negative value.
+    // reject a kernel that returns 0.0 or flips the sign. Probe the same block with
+    // non-cancelling activations (every product w * a >= 0) so the bound is tiny next to the sum.
+    let probe: Vec<f32> = FAILING_ACTIVATIONS
+        .iter()
+        .zip(&dequantized)
+        .map(|(a, w)| if *w < 0.0 { -a.abs() } else { a.abs() })
+        .collect();
+    let probe_scalar = fused_q4k_dot(&FAILING_BLOCK, &probe).expect("Scalar probe should succeed");
+    let probe_simd = fused_q4k_dot_simd(&FAILING_BLOCK, &probe).expect("SIMD probe should succeed");
+    let probe_bound = q4k_dot_error_bound(&dequantized, &probe);
+    let probe_reference: f64 =
+        dequantized.iter().zip(&probe).map(|(w, a)| f64::from(*w) * f64::from(*a)).sum();
     assert!(
-        reference < 0.0 && f64::from(scalar) < 0.0 && f64::from(simd) < 0.0,
-        "Both kernels must keep the reference sign: scalar={}, simd={}, reference={}",
-        scalar,
-        simd,
-        reference
+        probe_reference > 100.0 * f64::from(probe_bound),
+        "Probe reference must exceed 100x its bound: reference={}, bound={}",
+        probe_reference,
+        probe_bound
+    );
+    assert!(
+        (f64::from(probe_scalar) - probe_reference).abs() <= f64::from(probe_bound),
+        "Scalar probe should be within bound of reference: scalar={}, reference={}, bound={}",
+        probe_scalar,
+        probe_reference,
+        probe_bound
+    );
+    assert!(
+        (f64::from(probe_simd) - probe_reference).abs() <= f64::from(probe_bound),
+        "SIMD probe should be within bound of reference: simd={}, reference={}, bound={}",
+        probe_simd,
+        probe_reference,
+        probe_bound
     );
 }
 
