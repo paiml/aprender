@@ -120,7 +120,7 @@ impl InstructPipeline {
     #[cfg(feature = "cuda")]
     fn clip_layer_lora_grads(
         max_norm: Option<f32>,
-        fused_clip: Option<&crate::autograd::cuda_optim::FusedClipState>,
+        fused_clip: Option<&super::super::fused_lora_clip::LoraFusedClipState>,
         use_graph: bool,
         grad_lora: &mut CudaLoraGradWorkspace,
         stream: &trueno_gpu::driver::CudaStream,

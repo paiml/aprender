@@ -207,7 +207,9 @@ use crate::autograd::cuda_forward::{
     silu_forward,
 };
 #[cfg(feature = "cuda")]
-use crate::autograd::cuda_optim::{adamw_step_cuda, gradient_clip_cuda, squared_sum_cuda};
+use crate::autograd::cuda_optim::{
+    adamw_step_cuda, gradient_clip_cuda, squared_sum_collect, squared_sum_launch_cuda,
+};
 #[cfg(feature = "cuda")]
 use crate::autograd::cuda_tensor::{CudaTensorError, Result};
 
@@ -2788,6 +2790,22 @@ impl CudaBlock {
             CudaBlock::Fp32(_) => Err(CudaTensorError::KernelError("NF4 only".into())),
         }
     }
+
+    /// Upload K and O LoRA weights (`[A_k, s*B_k, A_o, s*B_o]`, `#8634`).
+    pub fn upload_lora_ko_weights(&mut self, weights: [&[f32]; 4]) -> Result<()> {
+        match self {
+            CudaBlock::Nf4(b) => b.upload_lora_ko_weights(weights),
+            CudaBlock::Fp32(_) => Err(CudaTensorError::KernelError("NF4 only".into())),
+        }
+    }
+
+    /// Upload FFN LoRA weights (with scaled B) for checkpoint resume (`#8634`).
+    pub fn upload_lora_ffn_weights(&mut self, weights: [&[f32]; 6]) -> Result<()> {
+        match self {
+            CudaBlock::Nf4(b) => b.upload_lora_ffn_weights(weights),
+            CudaBlock::Fp32(_) => Err(CudaTensorError::KernelError("NF4 only".into())),
+        }
+    }
 }
 
 /// CPU fallback stub for CudaBlock.
@@ -3973,8 +3991,19 @@ pub(crate) struct CudaLoraGradWorkspace {
 }
 
 #[cfg(feature = "cuda")]
+#[rustfmt::skip]
+macro_rules! lora_bufs {
+    ($s:expr $(, $m:ident)?) => {[
+        &$($m)? $s.grad_lora_a_q, &$($m)? $s.grad_lora_b_q, &$($m)? $s.grad_lora_a_k, &$($m)? $s.grad_lora_b_k,
+        &$($m)? $s.grad_lora_a_v, &$($m)? $s.grad_lora_b_v, &$($m)? $s.grad_lora_a_o, &$($m)? $s.grad_lora_b_o,
+        &$($m)? $s.grad_lora_a_gate, &$($m)? $s.grad_lora_b_gate, &$($m)? $s.grad_lora_a_up, &$($m)? $s.grad_lora_b_up,
+        &$($m)? $s.grad_lora_a_down, &$($m)? $s.grad_lora_b_down,
+    ]};
+}
+
+#[cfg(feature = "cuda")]
 impl CudaLoraGradWorkspace {
-    /// Allocate shared LoRA gradient workspace.
+    /// Allocate shared LoRA gradient workspace (zero-initialized so inactive adapters stay 0).
     pub(crate) fn new(
         ctx: &Arc<CudaContext>,
         config: &super::config::TransformerConfig,
@@ -3986,7 +4015,7 @@ impl CudaLoraGradWorkspace {
         let inter = config.intermediate_size;
         let r = lora_rank;
 
-        Ok(Self {
+        let mut ws = Self {
             grad_lora_a_q: GpuBuffer::new(ctx, h * r)?,
             grad_lora_b_q: GpuBuffer::new(ctx, r * q_dim)?,
             grad_lora_a_k: GpuBuffer::new(ctx, h * r)?,
@@ -4003,58 +4032,58 @@ impl CudaLoraGradWorkspace {
             grad_lora_b_down: GpuBuffer::new(ctx, r * h)?,
             grad_input_norm: GpuBuffer::new(ctx, h)?,
             grad_post_attn_norm: GpuBuffer::new(ctx, h)?,
-        })
+        };
+        let z =
+            vec![0.0f32; ws.lora_grad_bufs().into_iter().map(GpuBuffer::len).max().unwrap_or(0)];
+        for buf in ws.lora_grad_bufs_mut() {
+            buf.copy_from_host(&z[..buf.len()])?;
+        }
+        Ok(ws)
     }
 
-    /// ENT-265: Clip all 6 LoRA gradient buffers by global L2 norm.
-    ///
-    /// Computes the global L2 norm across A_q, B_q, A_v, B_v, input_norm,
-    /// and post_attn_norm. If the norm exceeds `max_norm`, scales all buffers
-    /// down by `max_norm / (total_norm + 1e-6)`.
-    ///
-    /// Two-phase design: phase 1 reads norms (immutable), phase 2 applies
-    /// scale (mutable). This satisfies the borrow checker when the workspace
-    /// is behind a mutable reference.
-    pub(crate) fn clip_gradients(&mut self, max_norm: f32, stream: &CudaStream) {
-        // Phase 1: compute global L2 norm
-        let sq_a_q = squared_sum_cuda(&self.grad_lora_a_q, self.grad_lora_a_q.len() as u32, stream)
-            .unwrap_or(0.0);
-        let sq_b_q = squared_sum_cuda(&self.grad_lora_b_q, self.grad_lora_b_q.len() as u32, stream)
-            .unwrap_or(0.0);
-        let sq_a_v = squared_sum_cuda(&self.grad_lora_a_v, self.grad_lora_a_v.len() as u32, stream)
-            .unwrap_or(0.0);
-        let sq_b_v = squared_sum_cuda(&self.grad_lora_b_v, self.grad_lora_b_v.len() as u32, stream)
-            .unwrap_or(0.0);
-        let total_norm = combine_l2_norms(&[sq_a_q, sq_b_q, sq_a_v, sq_b_v]);
+    pub(crate) fn lora_grad_bufs(&self) -> [&GpuBuffer<f32>; 14] {
+        lora_bufs!(self)
+    }
 
+    pub(crate) fn lora_grad_bufs_mut(&mut self) -> [&mut GpuBuffer<f32>; 14] {
+        lora_bufs!(self, mut)
+    }
+
+    /// Zero all 14 LoRA gradient buffers asynchronously on `stream`.
+    pub(crate) fn zero_lora_gradients(&mut self, stream: &CudaStream) {
+        for buf in self.lora_grad_bufs_mut() {
+            let _ = buf.zero_async(stream);
+        }
+    }
+
+    /// Clip all 14 trainable LoRA gradient buffers (Q/K/V/O/gate/up/down) by global L2 norm.
+    ///
+    /// Base RMSNorm gradients remain excluded because norms are frozen in QLoRA.
+    pub(crate) fn clip_gradients(&mut self, max_norm: f32, stream: &CudaStream) {
+        let pending: Vec<_> = self
+            .lora_grad_bufs()
+            .into_iter()
+            .filter_map(|b| squared_sum_launch_cuda(b, saturating_u32(b.len()), stream).ok())
+            .collect();
+        if stream.synchronize().is_err() {
+            return;
+        }
+        let norms: Vec<f32> = pending.iter().filter_map(|p| squared_sum_collect(p).ok()).collect();
+        let total_norm = combine_l2_norms(&norms);
         if total_norm <= max_norm {
             return;
         }
-
-        // Phase 2: apply clip scale
         let clip_scale = max_norm / (total_norm + 1e-6);
-        let n_aq = self.grad_lora_a_q.len() as u32;
-        let n_bq = self.grad_lora_b_q.len() as u32;
-        let n_av = self.grad_lora_a_v.len() as u32;
-        let n_bv = self.grad_lora_b_v.len() as u32;
-        let _ = gradient_clip_cuda(&mut self.grad_lora_a_q, clip_scale, n_aq, stream);
-        let _ = gradient_clip_cuda(&mut self.grad_lora_b_q, clip_scale, n_bq, stream);
-        let _ = gradient_clip_cuda(&mut self.grad_lora_a_v, clip_scale, n_av, stream);
-        let _ = gradient_clip_cuda(&mut self.grad_lora_b_v, clip_scale, n_bv, stream);
+        for buf in self.lora_grad_bufs_mut() {
+            let _ = gradient_clip_cuda(buf, clip_scale, saturating_u32(buf.len()), stream);
+        }
     }
 }
 
 /// GPU-resident AdamW optimizer state for LoRA adapters in one NF4 block.
 ///
-/// Stores first (m) and second (v) moment estimates for:
-/// - 4 LoRA weight tensors (A_q, B_q, A_v, B_v)
-/// - 2 RMSNorm weights (input_norm, post_attn_norm)
-///
-/// # Contract (C-LORAOPT-001)
-///
-/// - **Precondition**: CUDA context valid, buffers match weight dimensions
-/// - **Postcondition**: m and v initialized to zero
-/// - **Invariant**: Buffer sizes immutable after creation
+/// Stores first (m) and second (v) moment estimates for Q/V and lazily/conditionally
+/// for optional K/O/gate/up/down LoRA adapters (`#8634`).
 #[cfg(feature = "cuda")]
 pub(crate) struct GpuLoraOptimizerState {
     m_lora_a_q: GpuBuffer<f32>,
@@ -4065,6 +4094,7 @@ pub(crate) struct GpuLoraOptimizerState {
     v_lora_a_v: GpuBuffer<f32>,
     m_lora_b_v: GpuBuffer<f32>,
     v_lora_b_v: GpuBuffer<f32>,
+    extra_mv: [Option<(GpuBuffer<f32>, GpuBuffer<f32>)>; 10],
 }
 
 #[cfg(feature = "cuda")]
@@ -4074,16 +4104,9 @@ impl GpuLoraOptimizerState {
         config: &super::config::TransformerConfig,
         lora_rank: usize,
     ) -> Result<Self> {
-        let h = config.hidden_size;
-        let q_dim = config.q_dim();
-        let kv = config.num_kv_heads * config.head_dim();
-        let r = lora_rank;
-
-        // CRITICAL: Must zero-initialize m/v buffers. GpuBuffer::new() does NOT
-        // zero memory (cuMemAlloc returns uninitialized VRAM).
-        let z = |n: usize| -> Result<GpuBuffer<f32>> {
-            Ok(GpuBuffer::from_host(ctx, &vec![0.0f32; n])?)
-        };
+        let (h, q_dim) = (config.hidden_size, config.q_dim());
+        let (kv, r) = (config.num_kv_heads * config.head_dim(), lora_rank);
+        let z = |n| GpuBuffer::from_host(ctx, &vec![0.0f32; n]).map_err(CudaTensorError::from);
         Ok(Self {
             m_lora_a_q: z(h * r)?,
             v_lora_a_q: z(h * r)?,
@@ -4093,6 +4116,7 @@ impl GpuLoraOptimizerState {
             v_lora_a_v: z(h * r)?,
             m_lora_b_v: z(r * kv)?,
             v_lora_b_v: z(r * kv)?,
+            extra_mv: std::array::from_fn(|_| None),
         })
     }
 }
@@ -5196,12 +5220,35 @@ impl CudaNf4TransformerBlock {
         Ok(())
     }
 
-    /// Initialize LoRA optimizer state for this block.
-    pub(crate) fn init_lora_optimizer_state(&self) -> Result<GpuLoraOptimizerState> {
-        GpuLoraOptimizerState::new(&self.ctx, &self.config, self.lora_rank)
+    fn zero_mv(ctx: &Arc<CudaContext>, len: usize) -> Result<(GpuBuffer<f32>, GpuBuffer<f32>)> {
+        let z = vec![0.0f32; len];
+        Ok((GpuBuffer::from_host(ctx, &z)?, GpuBuffer::from_host(ctx, &z)?))
     }
 
-    /// LoRA optimizer step: update A_q, B_q, A_v, B_v and norm weights using AdamW.
+    /// Initialize LoRA optimizer state for this block (pre-allocating active K/O/FFN adapters).
+    pub(crate) fn init_lora_optimizer_state(&self) -> Result<GpuLoraOptimizerState> {
+        let mut st = GpuLoraOptimizerState::new(&self.ctx, &self.config, self.lora_rank)?;
+        #[rustfmt::skip]
+        let extras = [&self.lora_a_k, &self.lora_b_k, &self.lora_a_o, &self.lora_b_o, &self.lora_a_gate, &self.lora_b_gate, &self.lora_a_up, &self.lora_b_up, &self.lora_a_down, &self.lora_b_down];
+        for (w, slot) in extras.into_iter().zip(st.extra_mv.iter_mut()) {
+            if let Some(b) = w {
+                *slot = Some(Self::zero_mv(&self.ctx, b.len())?);
+            }
+        }
+        Ok(st)
+    }
+
+    #[rustfmt::skip]
+    fn adamw_buf(
+        w: &mut Option<GpuBuffer<f32>>, g: &GpuBuffer<f32>,
+        m: &mut GpuBuffer<f32>, v: &mut GpuBuffer<f32>,
+        (lr, b1, b2, eps, wd, step): (f32, f32, f32, f32, f32, u32), stream: &CudaStream,
+    ) -> Result<()> {
+        let Some(b) = w.as_mut() else { return Ok(()) };
+        adamw_step_cuda(b, g, m, v, lr, b1, b2, eps, wd, step, saturating_u32(b.len()), stream)
+    }
+
+    /// LoRA optimizer step: update active Q/K/V/O/gate/up/down LoRA adapters using AdamW.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn lora_optimizer_step(
         &mut self,
@@ -5215,78 +5262,34 @@ impl CudaNf4TransformerBlock {
         stream: &CudaStream,
         grad_lora: &CudaLoraGradWorkspace,
     ) -> Result<()> {
-        let h = self.config.hidden_size;
-        let q_dim = self.config.q_dim();
-        let kv = self.config.num_kv_heads * self.config.head_dim();
-        let r = self.lora_rank;
-
-        // AdamW step for each LoRA weight
-        if let Some(ref mut a_q) = self.lora_a_q {
-            adamw_step_cuda(
-                a_q,
-                &grad_lora.grad_lora_a_q,
-                &mut state.m_lora_a_q,
-                &mut state.v_lora_a_q,
-                lr,
-                beta1,
-                beta2,
-                eps,
-                weight_decay,
-                step,
-                saturating_u32(h * r),
-                stream,
-            )?;
+        let hp = (lr, beta1, beta2, eps, weight_decay, step);
+        #[rustfmt::skip]
+        let qv = [
+            (&mut self.lora_a_q, &grad_lora.grad_lora_a_q, &mut state.m_lora_a_q, &mut state.v_lora_a_q),
+            (&mut self.lora_b_q, &grad_lora.grad_lora_b_q, &mut state.m_lora_b_q, &mut state.v_lora_b_q),
+            (&mut self.lora_a_v, &grad_lora.grad_lora_a_v, &mut state.m_lora_a_v, &mut state.v_lora_a_v),
+            (&mut self.lora_b_v, &grad_lora.grad_lora_b_v, &mut state.m_lora_b_v, &mut state.v_lora_b_v),
+        ];
+        for (w, g, m, v) in qv {
+            Self::adamw_buf(w, g, m, v, hp, stream)?;
         }
-        if let Some(ref mut b_q) = self.lora_b_q {
-            adamw_step_cuda(
-                b_q,
-                &grad_lora.grad_lora_b_q,
-                &mut state.m_lora_b_q,
-                &mut state.v_lora_b_q,
-                lr,
-                beta1,
-                beta2,
-                eps,
-                weight_decay,
-                step,
-                saturating_u32(r * q_dim),
-                stream,
-            )?;
+        #[rustfmt::skip]
+        let extras = [
+            (&mut self.lora_a_k, &grad_lora.grad_lora_a_k), (&mut self.lora_b_k, &grad_lora.grad_lora_b_k),
+            (&mut self.lora_a_o, &grad_lora.grad_lora_a_o), (&mut self.lora_b_o, &grad_lora.grad_lora_b_o),
+            (&mut self.lora_a_gate, &grad_lora.grad_lora_a_gate), (&mut self.lora_b_gate, &grad_lora.grad_lora_b_gate),
+            (&mut self.lora_a_up, &grad_lora.grad_lora_a_up), (&mut self.lora_b_up, &grad_lora.grad_lora_b_up),
+            (&mut self.lora_a_down, &grad_lora.grad_lora_a_down), (&mut self.lora_b_down, &grad_lora.grad_lora_b_down),
+        ];
+        for ((w, g), slot) in extras.into_iter().zip(state.extra_mv.iter_mut()) {
+            let Some(n) = w.as_ref().map(GpuBuffer::len) else { continue };
+            if slot.is_none() {
+                *slot = Some(Self::zero_mv(&self.ctx, n)?);
+            }
+            if let Some((m, v)) = slot.as_mut() {
+                Self::adamw_buf(w, g, m, v, hp, stream)?;
+            }
         }
-        if let Some(ref mut a_v) = self.lora_a_v {
-            adamw_step_cuda(
-                a_v,
-                &grad_lora.grad_lora_a_v,
-                &mut state.m_lora_a_v,
-                &mut state.v_lora_a_v,
-                lr,
-                beta1,
-                beta2,
-                eps,
-                weight_decay,
-                step,
-                saturating_u32(h * r),
-                stream,
-            )?;
-        }
-        if let Some(ref mut b_v) = self.lora_b_v {
-            adamw_step_cuda(
-                b_v,
-                &grad_lora.grad_lora_b_v,
-                &mut state.m_lora_b_v,
-                &mut state.v_lora_b_v,
-                lr,
-                beta1,
-                beta2,
-                eps,
-                weight_decay,
-                step,
-                saturating_u32(r * kv),
-                stream,
-            )?;
-        }
-
-        // Base RMSNorm weights remain frozen in QLoRA — only LoRA A/B adapters update.
         Ok(())
     }
 
@@ -5385,6 +5388,34 @@ impl CudaNf4TransformerBlock {
         (self.lora_a_gate, self.lora_b_gate) = self.up_lora(gate, h, inter)?;
         (self.lora_a_up, self.lora_b_up) = self.up_lora(up, h, inter)?;
         (self.lora_a_down, self.lora_b_down) = self.up_lora(down, inter, h)?;
+        Ok(())
+    }
+
+    #[rustfmt::skip]
+    fn up_scaled_pair(&self, a: &[f32], b: &[f32], i: usize, o: usize) -> Result<(Option<GpuBuffer<f32>>, Option<GpuBuffer<f32>>)> {
+        if a.is_empty() && b.is_empty() {
+            return Ok((None, None));
+        }
+        let sc = if self.lora_scale.abs() > 1e-10 { 1.0 / self.lora_scale } else { 1.0 };
+        let bu: Vec<f32> = b.iter().map(|&v| v * sc).collect();
+        self.up_lora(Some((a, &bu)), i, o)
+    }
+
+    /// Upload K and O LoRA weights (`[A_k, s*B_k, A_o, s*B_o]`, `#8634`).
+    pub fn upload_lora_ko_weights(&mut self, w: [&[f32]; 4]) -> Result<()> {
+        let (h, qd) = (self.config.hidden_size, self.config.q_dim());
+        let kv = self.config.num_kv_heads * self.config.head_dim();
+        (self.lora_a_k, self.lora_b_k) = self.up_scaled_pair(w[0], w[1], h, kv)?;
+        (self.lora_a_o, self.lora_b_o) = self.up_scaled_pair(w[2], w[3], qd, h)?;
+        Ok(())
+    }
+
+    /// Upload FFN LoRA weights (`[A_gate, s*B_gate, A_up, s*B_up, A_down, s*B_down]`, `#8634`).
+    pub fn upload_lora_ffn_weights(&mut self, w: [&[f32]; 6]) -> Result<()> {
+        let (h, inter) = (self.config.hidden_size, self.config.intermediate_size);
+        (self.lora_a_gate, self.lora_b_gate) = self.up_scaled_pair(w[0], w[1], h, inter)?;
+        (self.lora_a_up, self.lora_b_up) = self.up_scaled_pair(w[2], w[3], h, inter)?;
+        (self.lora_a_down, self.lora_b_down) = self.up_scaled_pair(w[4], w[5], inter, h)?;
         Ok(())
     }
 

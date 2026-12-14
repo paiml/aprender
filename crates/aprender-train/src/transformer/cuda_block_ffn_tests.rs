@@ -348,3 +348,159 @@ fn falsify_8634_nf4_ffn_lora_backward_parity() {
         sc_f,
     );
 }
+
+#[test]
+fn falsify_8634_nf4_ffn_lora_optim_clip_upload_parity() {
+    let tr = crate::autograd::cuda_training::CudaTrainer::new().expect("CUDA GPU required");
+    let (h, nh, nkv, inter, seq, r, sc_f) = (64, 4, 2, 128, 3, 3, 2.0f32);
+    let (kvh, hd) = (nkv * (h / nh), h / nh);
+    let mut cfg = TransformerConfig::qwen2_0_5b();
+    (cfg.hidden_size, cfg.num_attention_heads, cfg.num_kv_heads, cfg.intermediate_size) =
+        (h, nh, nkv, inter);
+    let gen = |n: usize, off: usize, s: f32| -> Vec<f32> {
+        (0..n).map(|i| ((((i + off) * 19 + 5) % 17) as f32 - 8.0) * s).collect()
+    };
+    let (w, z, nw, qknw) =
+        (gen(inter * h, 2, 0.03), vec![0.0; inter * h], gen(h, 1, 0.05), gen(hd, 4, 0.05));
+    let (wq, wk, wv, wo) = (&w[..h * h], &w[..kvh * h], &w[..kvh * h], &w[..h * h]);
+    let (wg, wu, wd) = (gen(inter * h, 3, 0.03), gen(inter * h, 7, 0.03), gen(h * inter, 11, 0.03));
+    #[rustfmt::skip]
+    let mut blk = CudaNf4TransformerBlock::new(
+        &cfg, 0, Arc::clone(tr.context()), &nw, &nw, wq, wk, wv, wo, &wg, &wu, &wd,
+        4, Some((&z[..h * r], &z[..r * h])), Some((&z[..h * r], &z[..r * kvh])),
+        sc_f, r, Some(&qknw), Some(&qknw), None, None, None,
+    )
+    .expect("nf4 block");
+
+    let (ak, bk, ao, bo) =
+        (gen(h * r, 10, 0.05), gen(r * kvh, 11, 0.05), gen(h * r, 12, 0.05), gen(r * h, 13, 0.05));
+    let (ag, bg, au, bu, ad, bd) = (
+        gen(h * r, 1, 0.05),
+        gen(r * inter, 2, 0.05),
+        gen(h * r, 3, 0.05),
+        gen(r * inter, 4, 0.05),
+        gen(inter * r, 5, 0.05),
+        gen(r * h, 6, 0.05),
+    );
+    blk.set_lora_ko(Some((&ak, &bk)), Some((&ao, &bo))).expect("set_lora_ko");
+    blk.set_lora_ffn(Some((&ag, &bg)), Some((&au, &bu)), Some((&ad, &bd))).expect("set_lora_ffn");
+
+    let mut sc = CudaBlockScratch::new(&cfg, 4, tr.context(), r).expect("sc");
+    let mut ws = CudaLoraGradWorkspace::new(tr.context(), &cfg, r).expect("ws");
+    let mut opt = blk.init_lora_optimizer_state().expect("init_lora_optimizer_state");
+    let l2 = |v: &[f32]| v.iter().map(|&u| f64::from(u) * f64::from(u)).sum::<f64>().sqrt();
+
+    // 1. clip_gradients must include FFN/K/O LoRA gradients (not only Q/V).
+    let mut ag_grad = vec![0.0f32; ws.grad_lora_a_gate.len()];
+    ag_grad[..100].fill(10.0); // L2 norm = 100.0
+    ws.grad_lora_a_gate.copy_from_host(&ag_grad).expect("copy gate grad");
+    for buf in [
+        &mut ws.grad_lora_a_q,
+        &mut ws.grad_lora_b_q,
+        &mut ws.grad_lora_a_v,
+        &mut ws.grad_lora_b_v,
+        &mut ws.grad_lora_a_k,
+        &mut ws.grad_lora_b_k,
+        &mut ws.grad_lora_a_o,
+        &mut ws.grad_lora_b_o,
+        &mut ws.grad_lora_b_gate,
+        &mut ws.grad_lora_a_up,
+        &mut ws.grad_lora_b_up,
+        &mut ws.grad_lora_a_down,
+        &mut ws.grad_lora_b_down,
+    ] {
+        buf.copy_from_host(&z[..buf.len()]).expect("zero other grad");
+    }
+    ws.clip_gradients(1.0, tr.stream());
+    tr.stream().synchronize().expect("sync clip");
+    let gate_norm = l2(&tr.download(&ws.grad_lora_a_gate).expect("dl gate grad"));
+    assert!((gate_norm - 1.0).abs() < 0.02, "FFN gate grad unclipped: norm={gate_norm}");
+
+    // 2. Multi-step FFN + K/O AdamW optimizer steps must update weights and lower loss.
+    let x = gen(seq * h, 9, 0.1);
+    let target = gen(seq * h, 21, 0.15);
+    let xg = tr.upload(&x).expect("x");
+    let (mut dxg, mut og) = (tr.zeros(seq * h).expect("dx"), tr.zeros(seq * h).expect("o"));
+    let init_ko = blk.download_lora_ko_weights().expect("init ko");
+    let init_ffn = blk.download_lora_ffn_weights().expect("init ffn");
+    let mut losses = Vec::new();
+    for step in 1..=5u32 {
+        sc.zero_forward_buffers(tr.stream());
+        blk.forward(&xg, &mut og, seq, tr.stream(), &mut sc).expect("fwd");
+        tr.stream().synchronize().expect("sync fwd");
+        let out = tr.download(&og).expect("dl out");
+        let dy: Vec<f32> = out.iter().zip(&target).map(|(o, t)| o - t).collect();
+        let loss: f64 = dy.iter().map(|&d| 0.5 * f64::from(d) * f64::from(d)).sum();
+        losses.push(loss);
+        let dyg = tr.upload(&dy).expect("dy");
+        sc.zero_forward_buffers(tr.stream());
+        blk.backward(&xg, &dyg, &mut dxg, &mut og, seq, tr.stream(), &mut sc, &mut ws)
+            .expect("bwd");
+        ws.clip_gradients(1.0, tr.stream());
+        blk.lora_optimizer_step(&mut opt, step, 5e-2, 0.9, 0.999, 1e-8, 0.0, tr.stream(), &ws)
+            .expect("optim");
+    }
+    tr.stream().synchronize().expect("sync optim");
+    let after_ko = blk.download_lora_ko_weights().expect("after ko");
+    let after_ffn = blk.download_lora_ffn_weights().expect("after ffn");
+    for (i, (a, b)) in [
+        (&init_ko.0, &after_ko.0),
+        (&init_ko.1, &after_ko.1),
+        (&init_ko.2, &after_ko.2),
+        (&init_ko.3, &after_ko.3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(rel_l2(a, b) > 1e-3, "K/O LoRA tensor {i} stayed unchanged");
+    }
+    for (i, (a, b)) in init_ffn.iter().zip(&after_ffn).enumerate() {
+        assert!(rel_l2(a, b) > 1e-3, "FFN LoRA tensor {i} stayed unchanged");
+    }
+    assert!(
+        losses[4] < losses[0] * 0.5,
+        "MSE loss did not drop enough across 5 FFN/KO LoRA steps: {losses:?}"
+    );
+
+    // 3. Scaled-B upload/download checkpoint round-trip parity (scale=2.0).
+    let (up_ko, up_ffn) = (
+        (gen(h * r, 31, 0.04), gen(r * kvh, 32, 0.04), gen(h * r, 33, 0.04), gen(r * h, 34, 0.04)),
+        [
+            gen(h * r, 41, 0.04),
+            gen(r * inter, 42, 0.04),
+            gen(h * r, 43, 0.04),
+            gen(r * inter, 44, 0.04),
+            gen(inter * r, 45, 0.04),
+            gen(r * h, 46, 0.04),
+        ],
+    );
+    blk.upload_lora_ko_weights([&up_ko.0, &up_ko.1, &up_ko.2, &up_ko.3]).expect("upload ko");
+    blk.upload_lora_ffn_weights([
+        &up_ffn[0], &up_ffn[1], &up_ffn[2], &up_ffn[3], &up_ffn[4], &up_ffn[5],
+    ])
+    .expect("upload ffn");
+    let dl_ko = blk.download_lora_ko_weights().expect("dl ko");
+    let dl_ffn = blk.download_lora_ffn_weights().expect("dl ffn");
+    let md = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+    assert!(
+        dl_ko.0 == up_ko.0
+            && md(&dl_ko.1, &up_ko.1) < 1e-5
+            && dl_ko.2 == up_ko.2
+            && md(&dl_ko.3, &up_ko.3) < 1e-5
+    );
+    for (i, (got, want)) in dl_ffn.iter().zip(&up_ffn).enumerate() {
+        assert!(md(got, want) < 1e-5, "ffn roundtrip {i} max_diff={}", md(got, want));
+    }
+
+    // 4. Fused GPU gradient clip + zero_lora_gradients cover FFN/K/O buffers.
+    ws.zero_lora_gradients(tr.stream());
+    tr.stream().synchronize().expect("sync zero");
+    assert!(l2(&tr.download(&ws.grad_lora_a_gate).expect("dl z")) == 0.0);
+    ws.grad_lora_a_gate.copy_from_host(&ag_grad).expect("copy gate grad");
+    let fused =
+        crate::finetune::fused_lora_clip::init_lora_fused_clip(&ws, tr.context()).expect("fused");
+    crate::finetune::fused_lora_clip::clip_lora_gradients_fused(&mut ws, 1.0, &fused, tr.stream());
+    tr.stream().synchronize().expect("sync fused");
+    let fused_norm = l2(&tr.download(&ws.grad_lora_a_gate).expect("dl fused"));
+    assert!((fused_norm - 1.0).abs() < 0.02, "fused FFN gate grad norm={fused_norm}");
+}

@@ -28,7 +28,7 @@ pub mod distributed;
 mod eval;
 pub mod format_messages;
 pub mod format_sharegpt;
-mod fused_lora_clip;
+pub(crate) mod fused_lora_clip;
 pub mod gpu_backward_fallback;
 pub mod gradient_server;
 pub mod instruct_corpus;
