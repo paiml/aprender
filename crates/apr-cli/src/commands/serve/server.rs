@@ -705,7 +705,12 @@ fn build_gguf_router(
     config: &ServerConfig,
     auth_gate: super::auth::AuthGate,
 ) -> axum::Router {
-    if state.configured_model_name().is_none() || config.model_name.is_some() {
+    let has_model_name = config
+        .model_name
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if state.configured_model_name().is_none() || has_model_name {
         if let Some(name) = config.resolved_model_name() {
             state = state.with_served_model_name(name);
         }

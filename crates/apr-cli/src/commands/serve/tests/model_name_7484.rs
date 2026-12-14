@@ -137,3 +137,21 @@ async fn build_gguf_router_overrides_path_stem_when_config_model_name_set() {
     assert_eq!(status, StatusCode::OK, "{models}");
     assert_eq!(models["data"][0]["id"], store_name, "{models}");
 }
+
+#[tokio::test]
+async fn build_gguf_router_ignores_blank_config_model_name() {
+    let f = tests_tags_health_sp13::fixture();
+    let mut cfg = f.config.clone();
+    cfg.model_name = Some("   ".to_string());
+    let preserved = "org/already-configured-7484";
+    let state = realizar::api::AppState::demo()
+        .expect("demo")
+        .with_model_source(realizar::api::ModelSourceInfo::from_path(
+            std::path::Path::new("/tmp/deadbeef.gguf"),
+        ))
+        .with_served_model_name(preserved);
+    let app = build_gguf_router(state, &cfg, super::super::auth::AuthGate::disabled());
+    let (status, models) = hit(app, Method::GET, "/v1/models", None).await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    assert_eq!(models["data"][0]["id"], preserved, "{models}");
+}
