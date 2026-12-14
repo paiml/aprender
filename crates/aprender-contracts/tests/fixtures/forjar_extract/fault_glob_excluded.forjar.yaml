@@ -1,0 +1,6 @@
+version: '1.0'
+name: fault-glob-excluded
+resources:
+  excluded-gate:
+    type: gate
+    command: "echo missed-by-glob"

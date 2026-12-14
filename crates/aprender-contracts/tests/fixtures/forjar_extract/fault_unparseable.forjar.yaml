@@ -1,0 +1,9 @@
+version: '1.0'
+name: fault-unparseable
+resources:
+  ok-file:
+    type: file
+    path: /tmp/ok
+  broken-resource:
+    type: task
+    depends_on: [unclosed
