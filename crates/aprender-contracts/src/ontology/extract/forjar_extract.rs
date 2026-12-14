@@ -1,13 +1,9 @@
 //! `forjar.yaml` configuration RDF extractor (aprender#8380, Slice 2).
 
-use serde_yaml::Value;
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-    process::Command,
-};
-
 use crate::ontology::rdf::{iri_path, ont, Graph, Term, RDF_TYPE};
+use serde_yaml::Value;
+use std::path::{Path, PathBuf};
+use std::{collections::BTreeSet, fs, process::Command};
 
 const KINDS: &str = "gate action loop file task package service mount user group cron network recipe docker build model gpu wasm github_release pepita";
 
@@ -16,23 +12,15 @@ const KINDS: &str = "gate action loop file task package service mount user group
 pub fn fj(name: &str) -> String {
     ont(&format!("fj/{name}"))
 }
-
 /// Canonical blank-node-free IRI for a resource inside a `forjar.yaml` file.
 #[must_use]
 pub fn resource_iri(file: &str, id: &str) -> String {
     iri_path("fj-resource", &[file, id])
 }
-
 /// Failure when extracting `forjar.yaml` files; always formats with `UNMEASURED`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
 pub struct ForjarError(pub String);
-impl std::fmt::Display for ForjarError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-impl std::error::Error for ForjarError {}
-
 fn unm(msg: impl std::fmt::Display) -> ForjarError {
     ForjarError(format!("UNMEASURED: {msg}"))
 }
@@ -40,136 +28,151 @@ fn req<'a>(v: Option<&'a Value>, ctx: &str) -> Result<&'a str, ForjarError> {
     let s = v.and_then(Value::as_str).map(str::trim);
     s.filter(|x| !x.is_empty()).ok_or_else(|| unm(ctx))
 }
-fn blk_start(l: &str) -> bool {
-    let a = l.split_once(':').map_or("", |x| x.1);
-    ["|", ">", "|-", ">-", "|+", ">+"].contains(&a.split('#').next().unwrap_or("").trim())
+fn is_blk(t: &str) -> bool {
+    let a = t.split_once(':').map_or("", |x| x.1);
+    let v = a.split('#').next().unwrap_or("").trim();
+    v.starts_with(['|', '>']) && v[1..].bytes().all(|c| b"+-0123456789".contains(&c))
 }
-fn find_resources(lines: &[&str]) -> Result<Option<usize>, String> {
-    for (i, line) in lines.iter().enumerate() {
-        if let Some(r) = line.strip_prefix("resources:") {
-            return match r.split('#').next().unwrap_or("").trim() {
-                "{}" => Ok(None),
-                "" => Ok(Some(i + 1)),
-                v => Err(format!("inline resources `{v}`")),
-            };
+fn scan_q(s: &str, mut q: Option<u8>) -> Option<u8> {
+    let (b, mut i) = (s.as_bytes(), 0);
+    while let Some(&c) = b.get(i) {
+        match (q, c) {
+            (None, b'#') if i == 0 || b[i - 1].is_ascii_whitespace() => break,
+            (None, b'"' | b'\'') if i == 0 || b" \t:[{,".contains(&b[i - 1]) => q = Some(c),
+            (Some(b'"'), b'\\') => i += 1,
+            (Some(b'\''), b'\'') if b.get(i + 1) == Some(&b'\'') => i += 1,
+            (Some(x), _) if x == c => q = None,
+            _ => {}
         }
+        i += 1;
     }
-    Err("missing `resources:`".into())
+    q
 }
-fn res_entry(t: &str, ind: usize, ri: &mut Option<usize>) -> Result<usize, String> {
-    let target = *ri.get_or_insert(ind);
-    if ind < target {
-        return Err(format!("bad indent `{t}`"));
-    }
-    if ind == target && (t.starts_with('-') || !t.contains(':')) {
-        return Err(format!("malformed `{t}`"));
-    }
-    Ok(usize::from(ind == target))
+fn hdr(t: &str, f: &mut bool) -> Result<bool, String> {
+    let v = t
+        .strip_prefix("resources:")
+        .map(|r| r.split('#').next().unwrap_or("").trim());
+    *f = matches!(v, Some("" | "{}"));
+    v.filter(|_| !*f).map_or(Ok(v == Some("{}")), |x| {
+        Err(format!("inline resources `{x}`"))
+    })
 }
-
+fn entry(t: &str, ind: usize, ri: &mut Option<usize>) -> Result<usize, String> {
+    let tgt = *ri.get_or_insert(ind);
+    let bad = ind < tgt || (ind == tgt && (t.starts_with('-') || !t.contains(':')));
+    (!bad)
+        .then_some(usize::from(ind == tgt))
+        .ok_or_else(|| format!("malformed `{t}`"))
+}
 /// Independent line scan counting top-level keys under `resources:`.
 pub fn independent_resource_key_count(yaml: &str) -> Result<usize, String> {
-    let lines: Vec<&str> = yaml.lines().collect();
-    let Some(start) = find_resources(&lines)? else {
-        return Ok(0);
-    };
-    let (mut ri, mut blk, mut count) = (None, None, 0usize);
-    for line in &lines[start..] {
+    let (mut f, mut ri, mut blk, mut q, mut n) = (false, None, None, None, 0usize);
+    for line in yaml.lines() {
+        if q.is_some() {
+            q = scan_q(line, q);
+            continue;
+        }
         let (t, ind) = (line.trim_start(), line.len() - line.trim_start().len());
         if t.is_empty() || t.starts_with('#') || blk.is_some_and(|b| ind > b) {
             continue;
         }
-        if ind == 0 {
-            break;
-        }
-        blk = blk_start(t).then_some(ind);
-        count += res_entry(t, ind, &mut ri)?;
-    }
-    Ok(count)
-}
-
-fn emit_resource(g: &mut Graph, f: &str, k: &Value, v: &Value) -> Result<(), ForjarError> {
-    let key = req(Some(k), &format!("{f} [<non-string>]: invalid key"))?;
-    let bad = |m: &str| unm(format!("{f} [{key}]: {m}"));
-    let map = v.as_mapping().ok_or_else(|| bad("not map"))?;
-    let kind = req(map.get("type"), &bad("missing type").0)?;
-    if !KINDS.split(' ').any(|x| x == kind) {
-        return Err(bad(&format!("unknown kind `{kind}`")));
-    }
-    let s = resource_iri(f, key);
-    g.insert(s.clone(), RDF_TYPE, Term::iri(fj("Resource")));
-    if kind == "gate" {
-        g.insert(s.clone(), RDF_TYPE, Term::iri(fj("GateResource")));
-    } else if kind == "action" {
-        g.insert(s.clone(), RDF_TYPE, Term::iri(fj("ActionResource")));
-    }
-    if kind == "loop" || map.get("loop").is_some_and(|l| !l.is_null()) {
-        g.insert(s.clone(), RDF_TYPE, Term::iri(fj("Loop")));
-    }
-    for (p, val) in [("id", key), ("file", f), ("kind", kind)] {
-        g.insert(s.clone(), fj(p), Term::string(val));
-    }
-    if let Some(deps) = map.get("depends_on") {
-        for item in deps.as_sequence().ok_or_else(|| bad("depends_on"))? {
-            let dep = req(Some(item), &bad("depends_on item").0)?;
-            g.insert(s.clone(), fj("dependsOn"), Term::iri(resource_iri(f, dep)));
+        blk = is_blk(t).then_some(ind);
+        q = blk.is_none().then(|| scan_q(t, None)).flatten();
+        match (ind, f) {
+            (0, true) => break,
+            (0, false) if hdr(t, &mut f)? => break,
+            (1.., true) => n += entry(t, ind, &mut ri)?,
+            _ => {}
         }
     }
-    Ok(())
+    f.then_some(n).ok_or_else(|| "missing `resources:`".into())
 }
-
 /// Extract one `forjar.yaml` document into `g`, returning extracted resource count.
 pub fn extract_file_into(g: &mut Graph, f: &str, yaml: &str) -> Result<usize, ForjarError> {
     let scanned = independent_resource_key_count(yaml).map_err(|r| unm(format!("{f}: {r}")))?;
     let doc: Value = serde_yaml::from_str(yaml).map_err(|e| unm(format!("{f}: {e}")))?;
     let res = doc.get("resources").and_then(Value::as_mapping);
     let res = res.ok_or_else(|| unm(format!("{f}: missing resources")))?;
+    let (mut tmp, mut seen) = (Graph::new(), BTreeSet::new());
     for (k, v) in res {
-        emit_resource(g, f, k, v)?;
+        let key = req(Some(k), &format!("{f} [<non-string>]: invalid key"))?;
+        let bad = |m: &str| unm(format!("{f} [{key}]: {m}"));
+        seen.insert(key)
+            .then_some(())
+            .ok_or_else(|| bad("duplicate key"))?;
+        let map = v.as_mapping().ok_or_else(|| bad("not map"))?;
+        let kind = req(map.get("type"), &bad("missing type").0)?;
+        if !KINDS.split(' ').any(|x| x == kind) {
+            return Err(bad(&format!("unknown kind `{kind}`")));
+        }
+        let s = resource_iri(f, key);
+        let mut ins = |p: &str, o| tmp.insert(s.clone(), p, o);
+        ins(RDF_TYPE, Term::iri(fj("Resource")));
+        match kind {
+            "gate" => ins(RDF_TYPE, Term::iri(fj("GateResource"))),
+            "action" => ins(RDF_TYPE, Term::iri(fj("ActionResource"))),
+            _ => {}
+        }
+        if kind == "loop" || map.get("loop").is_some_and(|l| !l.is_null()) {
+            ins(RDF_TYPE, Term::iri(fj("Loop")));
+        }
+        for (p, val) in [("id", key), ("file", f), ("kind", kind)] {
+            ins(&fj(p), Term::string(val));
+        }
+        if let Some(d) = map.get("depends_on") {
+            for item in d.as_sequence().ok_or_else(|| bad("depends_on"))? {
+                let dep = req(Some(item), &bad("depends_on item").0)?;
+                ins(&fj("dependsOn"), Term::iri(resource_iri(f, dep)));
+            }
+        }
     }
     if res.len() != scanned {
         return Err(unm(format!("{f}: count {} != {scanned}", res.len())));
     }
+    g.extend(&tmp);
     Ok(res.len())
 }
-
-fn visit_entry(p: PathBuf, stk: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>) {
-    let n = p.file_name().and_then(|s| s.to_str());
-    if p.is_dir() && n.is_some_and(|x| x != ".git" && x != "target") {
-        stk.push(p);
-    } else if !p.is_dir() && n == Some("forjar.yaml") {
-        out.push(p);
+fn walk_forjar(root: &Path) -> Result<Vec<PathBuf>, ForjarError> {
+    let io = |p: &Path, e: std::io::Error| unm(format!("{}: {e}", p.display()));
+    let (mut stk, mut out) = (vec![root.to_path_buf()], Vec::new());
+    while let Some(dir) = stk.pop() {
+        for ent in fs::read_dir(&dir).map_err(|e| io(&dir, e))? {
+            let e = ent.map_err(|er| io(&dir, er))?;
+            let (p, ft) = (e.path(), e.file_type().map_err(|er| io(&e.path(), er))?);
+            let n = p.file_name().and_then(|s| s.to_str());
+            let tgt = n == Some("target") && p.join("CACHEDIR.TAG").is_file();
+            if ft.is_dir() && n != Some(".git") && !tgt {
+                stk.push(p);
+            } else if ft.is_file() && n == Some("forjar.yaml") {
+                out.push(p);
+            }
+        }
     }
+    out.sort();
+    Ok(out)
 }
 /// Recursively discover `forjar.yaml` files under `root`, sorted.
 #[must_use]
 pub fn discover_forjar_files(root: &Path) -> Vec<PathBuf> {
-    let (mut stack, mut out) = (vec![root.to_path_buf()], Vec::new());
-    while let Some(dir) = stack.pop() {
-        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            visit_entry(e.path(), &mut stack, &mut out);
-        }
-    }
-    out.sort();
-    out
+    walk_forjar(root).unwrap_or_default()
 }
-
 /// Independent `git ls-files` enumeration of `forjar.yaml` files under `root`.
 pub fn git_ls_forjar_files(root: &Path) -> Result<Vec<String>, ForjarError> {
-    let r = root.to_string_lossy();
-    let a = ["-C", &r, "ls-files", "forjar.yaml", "**/forjar.yaml"];
-    let out = Command::new("git").args(a).output();
-    let out = out.map_err(|e| unm(format!("<git>: {e}")))?;
+    let (r, q) = (root.to_string_lossy(), "core.quotePath=false");
+    let a = ["-C", &r, "-c", q, "ls-files", "-z", "*forjar.yaml"];
+    let cmd = Command::new("git").args(a).output();
+    let out = cmd.map_err(|e| unm(format!("<git>: {e}")))?;
     if !out.status.success() {
         return Err(unm(format!("<git>: exit {}", out.status)));
     }
-    let s = String::from_utf8_lossy(&out.stdout);
-    let mut files: Vec<_> = s.lines().map(|l| l.trim().replace('\\', "/")).collect();
-    files.retain(|l| !l.is_empty());
+    let mut files: Vec<_> = String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|l| *l == "forjar.yaml" || l.ends_with("/forjar.yaml"))
+        .map(str::to_string)
+        .collect();
     files.sort();
     Ok(files)
 }
-
 /// Extract `discovered` files after verifying exact set/count parity with `expected`.
 pub fn extract_from_files(root: &Path, d: &[PathBuf], e: &[String]) -> Result<Graph, ForjarError> {
     let mut dset = BTreeSet::new();
@@ -184,15 +187,12 @@ pub fn extract_from_files(root: &Path, d: &[PathBuf], e: &[String]) -> Result<Gr
     }
     let mut g = Graph::new();
     for rel in &dset {
-        let text =
-            std::fs::read_to_string(root.join(rel)).map_err(|er| unm(format!("{rel}: {er}")))?;
+        let text = fs::read_to_string(root.join(rel)).map_err(|er| unm(format!("{rel}: {er}")))?;
         extract_file_into(&mut g, rel, &text)?;
     }
     Ok(g)
 }
-
 /// Discover and extract all `forjar.yaml` files under `root`, cross-checked against `git ls-files`.
 pub fn extract_repo(root: &Path) -> Result<Graph, ForjarError> {
-    let d = discover_forjar_files(root);
-    extract_from_files(root, &d, &git_ls_forjar_files(root)?)
+    extract_from_files(root, &walk_forjar(root)?, &git_ls_forjar_files(root)?)
 }

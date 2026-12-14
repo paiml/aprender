@@ -248,3 +248,144 @@ policy:
     assert!(missing_err.to_string().contains("UNMEASURED"));
     assert!(missing_err.to_string().contains("nores/forjar.yaml"));
 }
+
+#[cfg(unix)]
+#[test]
+fn symlink_loops_and_symlinked_dirs_do_not_hang_or_mismatch() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let conforming = read_fixture("conforming/forjar.yaml");
+    git_init_and_commit(tmp.path(), &[("real/forjar.yaml", &conforming)]);
+    symlink(".", tmp.path().join("l1")).expect("symlink l1");
+    symlink(".", tmp.path().join("l2")).expect("symlink l2");
+    symlink("real", tmp.path().join("linkdir")).expect("symlink linkdir");
+
+    let run = |args: &[&str]| {
+        let st = Command::new("git")
+            .arg("-C")
+            .arg(tmp.path())
+            .args(args)
+            .status()
+            .expect("git");
+        assert!(st.success(), "git {args:?} failed");
+    };
+    run(&["add", "l1", "l2", "linkdir"]);
+    run(&["commit", "-q", "-m", "symlinks"]);
+
+    let disc = discover_forjar_files(tmp.path());
+    assert_eq!(disc, vec![tmp.path().join("real/forjar.yaml")]);
+    let g = extract_repo(tmp.path()).expect("symlinks must not hang or mismatch");
+    assert_eq!(g.instances_of(&fj("Resource")).len(), 5);
+}
+
+#[test]
+fn trimmed_duplicate_resource_ids_are_rejected_as_unmeasured() {
+    let yaml =
+        "version: '1.0'\nresources:\n  \"dup\":\n    type: file\n  \"dup \":\n    type: task\n";
+    let err = extract_file("dup_ws/forjar.yaml", yaml).expect_err("trimmed collision must fail");
+    let msg = err.to_string();
+    assert!(msg.contains("UNMEASURED"), "got: {msg}");
+    assert!(msg.contains("dup_ws/forjar.yaml"), "got: {msg}");
+    assert!(msg.contains("dup"), "got: {msg}");
+}
+
+#[test]
+fn non_ascii_utf8_paths_extract_cleanly_from_git_repo() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let conforming = read_fixture("conforming/forjar.yaml");
+    git_init_and_commit(tmp.path(), &[("café/forjar.yaml", &conforming)]);
+
+    let tracked = git_ls_forjar_files(tmp.path()).expect("git ls-files");
+    assert_eq!(tracked, vec!["café/forjar.yaml"]);
+    let g = extract_repo(tmp.path()).expect("UTF-8 path must extract cleanly");
+    assert_eq!(g.instances_of(&fj("Resource")).len(), 5);
+}
+
+#[test]
+fn extract_file_into_is_atomic_on_error() {
+    let conforming = read_fixture("conforming/forjar.yaml");
+    let mut g = extract_file("seed/forjar.yaml", &conforming).expect("seed");
+    let before_len = g.len();
+    let before_nt = g.to_ntriples();
+
+    let partial_bad = "\
+version: '1.0'
+resources:
+  a-ok:
+    type: task
+  b-bad:
+    type: unknown_xyz
+";
+    let err = extract_file_into(&mut g, "partial/forjar.yaml", partial_bad)
+        .expect_err("bad second resource must fail");
+    assert!(err.to_string().contains("UNMEASURED"));
+    assert!(err.to_string().contains("b-bad"));
+    assert_eq!(g.len(), before_len, "graph len must remain unchanged");
+    assert_eq!(
+        g.to_ntriples(),
+        before_nt,
+        "graph triples must be untouched"
+    );
+
+    let dup_bad = "resources:\n  a-ok:\n    type: task\n  a-ok:\n    type: task\n";
+    let err2 =
+        extract_file_into(&mut g, "dup/forjar.yaml", dup_bad).expect_err("duplicate key must fail");
+    assert!(err2.to_string().contains("UNMEASURED"));
+    assert_eq!(g.len(), before_len);
+    assert_eq!(g.to_ntriples(), before_nt);
+}
+
+#[test]
+fn multiline_quoted_yaml_and_dir_target_parity_extract_cleanly() {
+    let yaml = "\
+description: \"hello
+resources:
+  fake: 1\"
+note: it's fine
+resources:
+  one:
+    type: task
+    command: \"echo hello
+  world \\\"ok\\\"
+col0\"
+  two:
+    type: gate
+    command: 'it''s
+  multiline'
+";
+    assert_eq!(independent_resource_key_count(yaml), Ok(2));
+    let g = extract_file("mq/forjar.yaml", yaml).expect("multiline quotes extract");
+    assert_eq!(g.instances_of(&fj("Resource")).len(), 2);
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let extra = read_fixture("fault_glob_excluded.forjar.yaml");
+    git_init_and_commit(
+        tmp.path(),
+        &[
+            ("forjar.yaml/x", "not-a-forjar-manifest"),
+            ("forjar.yaml/forjar.yaml", &extra),
+            ("target/forjar.yaml", &extra),
+        ],
+    );
+    let tracked = git_ls_forjar_files(tmp.path()).expect("git ls-files");
+    assert_eq!(
+        tracked,
+        vec!["forjar.yaml/forjar.yaml", "target/forjar.yaml"]
+    );
+    let repo_g = extract_repo(tmp.path()).expect("dir/target parity succeeds");
+    assert_eq!(repo_g.instances_of(&fj("Resource")).len(), 2);
+
+    // Cargo target/ cache with CACHEDIR.TAG is ignored cleanly during discovery.
+    let cache = tempfile::tempdir().expect("cache tempdir");
+    git_init_and_commit(cache.path(), &[("a/forjar.yaml", &extra)]);
+    std::fs::create_dir_all(cache.path().join("target")).expect("mkdir target");
+    std::fs::write(
+        cache.path().join("target/CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55\n",
+    )
+    .expect("write CACHEDIR.TAG");
+    std::fs::write(cache.path().join("target/forjar.yaml"), &extra).expect("write cached copy");
+    let cache_g = extract_repo(cache.path()).expect("Cargo target cache skipped");
+    assert_eq!(cache_g.instances_of(&fj("Resource")).len(), 1);
+}
