@@ -456,10 +456,10 @@ jobs:
             --background-until 'guard-tree'
       - name: PR-only sections (wait for every one to finish)
         if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          python3 scripts/ci/fat_driver.py wait --results "$RUNNER_TEMP/fat/results.json"
-          bash scripts/ci/build_perf_stats.sh mark fat_sections_end
+        run: python3 scripts/ci/fat_driver.py wait --results "$RUNNER_TEMP/fat/results.json"
+      - name: Record fat sections end time (BUILD-PERF-002)
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/build_perf_stats.sh mark fat_sections_end
       - name: Remove this job's section containers (runs on cancel too)
         if: always()
         run: if [ -f scripts/ci/fat_teardown.sh ]; then bash scripts/ci/fat_teardown.sh "$GITHUB_RUN_ID" "$RUNNER_TEMP"; fi
