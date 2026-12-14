@@ -1,10 +1,11 @@
 //! `forjar.yaml` configuration RDF extractor (aprender#8380, Slice 2).
 
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
 use serde_yaml::Value;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use crate::ontology::rdf::{iri_path, ont, Graph, Term, RDF_TYPE};
 
@@ -36,26 +37,22 @@ fn unm(msg: impl std::fmt::Display) -> ForjarError {
     ForjarError(format!("UNMEASURED: {msg}"))
 }
 fn req<'a>(v: Option<&'a Value>, ctx: &str) -> Result<&'a str, ForjarError> {
-    v.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|x| !x.is_empty())
-        .ok_or_else(|| unm(ctx))
+    let s = v.and_then(Value::as_str).map(str::trim);
+    s.filter(|x| !x.is_empty()).ok_or_else(|| unm(ctx))
 }
-fn blk_start(line: &str) -> bool {
-    line.split_once(':').is_some_and(|(_, a)| {
-        ["|", ">", "|-", ">-", "|+", ">+"].contains(&a.split('#').next().unwrap_or("").trim())
-    })
+fn blk_start(l: &str) -> bool {
+    let a = l.split_once(':').map_or("", |x| x.1);
+    ["|", ">", "|-", ">-", "|+", ">+"].contains(&a.split('#').next().unwrap_or("").trim())
 }
 fn find_resources(lines: &[&str]) -> Result<Option<usize>, String> {
     for (i, line) in lines.iter().enumerate() {
-        let Some(r) = line.strip_prefix("resources:") else {
-            continue;
-        };
-        return match r.split('#').next().unwrap_or("").trim() {
-            "{}" => Ok(None),
-            "" => Ok(Some(i + 1)),
-            v => Err(format!("inline resources `{v}`")),
-        };
+        if let Some(r) = line.strip_prefix("resources:") {
+            return match r.split('#').next().unwrap_or("").trim() {
+                "{}" => Ok(None),
+                "" => Ok(Some(i + 1)),
+                v => Err(format!("inline resources `{v}`")),
+            };
+        }
     }
     Err("missing `resources:`".into())
 }
@@ -64,13 +61,10 @@ fn res_entry(t: &str, ind: usize, ri: &mut Option<usize>) -> Result<usize, Strin
     if ind < target {
         return Err(format!("bad indent `{t}`"));
     }
-    if ind > target {
-        return Ok(0);
-    }
-    if t.starts_with('-') || !t.contains(':') {
+    if ind == target && (t.starts_with('-') || !t.contains(':')) {
         return Err(format!("malformed `{t}`"));
     }
-    Ok(1)
+    Ok(usize::from(ind == target))
 }
 
 /// Independent line scan counting top-level keys under `resources:`.
@@ -104,13 +98,12 @@ fn emit_resource(g: &mut Graph, f: &str, k: &Value, v: &Value) -> Result<(), For
     }
     let s = resource_iri(f, key);
     g.insert(s.clone(), RDF_TYPE, Term::iri(fj("Resource")));
-    match kind {
-        "gate" => g.insert(s.clone(), RDF_TYPE, Term::iri(fj("GateResource"))),
-        "action" => g.insert(s.clone(), RDF_TYPE, Term::iri(fj("ActionResource"))),
-        "loop" => g.insert(s.clone(), RDF_TYPE, Term::iri(fj("Loop"))),
-        _ => {}
+    if kind == "gate" {
+        g.insert(s.clone(), RDF_TYPE, Term::iri(fj("GateResource")));
+    } else if kind == "action" {
+        g.insert(s.clone(), RDF_TYPE, Term::iri(fj("ActionResource")));
     }
-    if map.get("loop").is_some_and(|l| !l.is_null()) {
+    if kind == "loop" || map.get("loop").is_some_and(|l| !l.is_null()) {
         g.insert(s.clone(), RDF_TYPE, Term::iri(fj("Loop")));
     }
     for (p, val) in [("id", key), ("file", f), ("kind", kind)] {
@@ -129,9 +122,8 @@ fn emit_resource(g: &mut Graph, f: &str, k: &Value, v: &Value) -> Result<(), For
 pub fn extract_file_into(g: &mut Graph, f: &str, yaml: &str) -> Result<usize, ForjarError> {
     let scanned = independent_resource_key_count(yaml).map_err(|r| unm(format!("{f}: {r}")))?;
     let doc: Value = serde_yaml::from_str(yaml).map_err(|e| unm(format!("{f}: {e}")))?;
-    let Some(res) = doc.get("resources").and_then(Value::as_mapping) else {
-        return Err(unm(format!("{f}: missing resources")));
-    };
+    let res = doc.get("resources").and_then(Value::as_mapping);
+    let res = res.ok_or_else(|| unm(format!("{f}: missing resources")))?;
     for (k, v) in res {
         emit_resource(g, f, k, v)?;
     }
@@ -149,7 +141,6 @@ fn visit_entry(p: PathBuf, stk: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>) {
         out.push(p);
     }
 }
-
 /// Recursively discover `forjar.yaml` files under `root`, sorted.
 #[must_use]
 pub fn discover_forjar_files(root: &Path) -> Vec<PathBuf> {
