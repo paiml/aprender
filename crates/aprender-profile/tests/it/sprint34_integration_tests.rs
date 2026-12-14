@@ -9,6 +9,7 @@
 #![allow(deprecated)] // assert_cmd::Command::cargo_bin deprecation
 #![allow(unreachable_pub)] // Test utility structs
 
+#[path = "../utils/mod.rs"]
 mod utils;
 
 use assert_cmd::Command;
