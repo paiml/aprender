@@ -956,11 +956,11 @@ commands:
 
   - name: project
     category: tools
-    description: "Project base-layer tools: `digest` computes the OPBD1 base digest of an FCPXML project"
+    description: "Project base-layer tools: `digest` computes the OPBD1 base digest; `materialize` and `dematerialize` map local and stored media URLs"
     requires_model: false
     kinds: {generative: no-model, embedding: no-model}
-    side_effects: []
-    subcommands: [digest]
+    side_effects: [filesystem]
+    subcommands: [digest, materialize, dematerialize]
 
   # Hidden (#[command(hide = true)]): a gate input, not a user command, so it is
   # absent from `apr --help` and from cli_commands.rs registered_commands().
