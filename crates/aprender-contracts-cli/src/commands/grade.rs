@@ -61,6 +61,13 @@ fn die_grade(err: GradeError) -> ! {
     die(err.exit_code(), err);
 }
 
+fn unwrap_or_die<T>(res: Result<T, GradeError>) -> T {
+    match res {
+        Ok(val) => val,
+        Err(err) => die_grade(err),
+    }
+}
+
 fn read_input(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| die(2, format!("{}: {e}", path.display())))
 }
@@ -115,7 +122,7 @@ pub fn run(args: &GradeArgs) -> Result<(), Box<dyn std::error::Error>> {
         );
     };
 
-    let fmt: VerdictFormat = args.format.parse().unwrap_or_else(die_grade);
+    let fmt: VerdictFormat = unwrap_or_die(args.format.parse());
     let contract_yaml = read_input(contract);
     let evidence_nt = read_input(evidence);
     if let Some(beh_path) = &args.behaviour {
@@ -127,15 +134,18 @@ pub fn run(args: &GradeArgs) -> Result<(), Box<dyn std::error::Error>> {
     let opts = GradeOptions {
         public_only: args.public_only,
     };
-    let verdict =
-        judge_contract_with_options(&contract_yaml, &evidence_nt, opts).unwrap_or_else(die_grade);
-    let text = format_verdict(&verdict, fmt).unwrap_or_else(die_grade);
+    let verdict = unwrap_or_die(judge_contract_with_options(
+        &contract_yaml,
+        &evidence_nt,
+        opts,
+    ));
+    let text = unwrap_or_die(format_verdict(&verdict, fmt));
     emit_and_exit(&text, verdict.passed, verdict.exit_code())
 }
 
 pub fn run_selftest(lab_dir: &Path, format: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let fmt: VerdictFormat = format.parse().unwrap_or_else(die_grade);
-    let receipt = selftest::run_selftest(lab_dir).unwrap_or_else(die_grade);
-    let text = selftest::render_selftest(&receipt, fmt).unwrap_or_else(die_grade);
+    let fmt: VerdictFormat = unwrap_or_die(format.parse());
+    let receipt = unwrap_or_die(selftest::run_selftest(lab_dir));
+    let text = unwrap_or_die(selftest::render_selftest(&receipt, fmt));
     emit_and_exit(&text, receipt.passed, receipt.exit_code())
 }
