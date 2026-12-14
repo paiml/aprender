@@ -41,6 +41,7 @@ pub struct ModelSourceInfo {
     model_max_context_length: Option<usize>,
     content_hash: Option<String>,
     parameter_count: Option<u64>,
+    name: Option<String>,
 }
 
 /// Identify a model container from its leading bytes.
@@ -200,6 +201,87 @@ impl ModelSourceInfo {
     #[must_use]
     pub fn parameter_count(&self) -> Option<u64> {
         self.parameter_count
+    }
+
+    /// Record the store/display name of the served model (e.g. `org/repo`).
+    #[must_use]
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        if !name.trim().is_empty() {
+            self.name = Some(name);
+        }
+        self
+    }
+
+    /// Store or configured name of the served model, if recorded.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+}
+
+impl super::AppState {
+    /// Configured single-model name: store name (`ModelSourceInfo::name`),
+    /// `default_model_id`, or file stem (`ModelSourceInfo::path`).
+    #[must_use]
+    pub fn configured_model_name(&self) -> Option<String> {
+        if self.registry.is_some() {
+            return None;
+        }
+        if let Some(name) = self
+            .model_source
+            .as_deref()
+            .and_then(ModelSourceInfo::name)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(name.to_string());
+        }
+        if let Some(id) = self
+            .default_model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(id.to_string());
+        }
+        self.model_source
+            .as_deref()
+            .and_then(ModelSourceInfo::path)
+            .and_then(|p| Path::new(p).file_stem())
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
+    /// Attach or update the served model name on this `AppState`.
+    #[must_use]
+    pub fn with_served_model_name(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        if !name.trim().is_empty() {
+            let updated = self
+                .model_source
+                .as_deref()
+                .cloned()
+                .unwrap_or_default()
+                .with_name(name);
+            self.model_source = Some(std::sync::Arc::new(updated));
+        }
+        self
+    }
+
+    /// Validate `requested` against the configured served model name.
+    /// Returns `Some(error_message)` if a non-empty unknown model was requested.
+    #[must_use]
+    pub(crate) fn unknown_model_error(&self, requested: &str) -> Option<String> {
+        let served = self.configured_model_name()?;
+        let req = requested.trim();
+        if !req.is_empty() && req != served {
+            return Some(format!(
+                "Model '{req}' not found (this server is serving '{served}')"
+            ));
+        }
+        None
     }
 }
 

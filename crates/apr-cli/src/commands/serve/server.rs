@@ -50,6 +50,9 @@ fn measured_model_source(
         .with_architecture(model.config().architecture.as_str())
         .with_model_max_context_length(model.config().context_length)
         .with_context_length(config.context_length);
+    if let Some(name) = config.resolved_model_name() {
+        source = source.with_name(name);
+    }
     if let Some(quantization) = dominant_quantization(model) {
         source = source.with_quantization(quantization);
     }
@@ -294,6 +297,10 @@ fn build_qwen35_state(
     // #4254: the v0.69.1 CPU asset served this model with `quantization: null`.
     let model_source = match gguf_dominant_quantization(&mapped_model.model) {
         Some(q) => model_source.with_quantization(q),
+        None => model_source,
+    };
+    let model_source = match config.resolved_model_name() {
+        Some(name) => model_source.with_name(name),
         None => model_source,
     };
     let state = AppState::with_qwen35_session(session, mapped_model, vocab)
@@ -694,10 +701,15 @@ mod gguf_router_auth_tests {
 /// the seam exists so the wiring is testable without a socket or model weights.
 #[cfg(feature = "inference")]
 fn build_gguf_router(
-    state: realizar::api::AppState,
+    mut state: realizar::api::AppState,
     config: &ServerConfig,
     auth_gate: super::auth::AuthGate,
 ) -> axum::Router {
+    if state.configured_model_name().is_none() {
+        if let Some(name) = config.resolved_model_name() {
+            state = state.with_served_model_name(name);
+        }
+    }
     super::auth::layer(
         auth_gate,
         realizar::api::create_router_with_config(state, config.router_config()),
@@ -954,3 +966,7 @@ pub(super) fn gguf_parity_routers_for_test(gate: &super::auth::AuthGate) -> Pari
         _fixture: f,
     }
 }
+
+#[cfg(all(test, feature = "inference"))]
+#[path = "tests/model_name_7484.rs"]
+mod tests_model_name_7484;

@@ -21,7 +21,9 @@ use super::{
 use crate::generate::CancelToken;
 
 fn err_resp(status: StatusCode, msg: &str) -> Response {
-    let kind = if status.is_client_error() {
+    let kind = if status == StatusCode::NOT_FOUND {
+        "not_found_error"
+    } else if status.is_client_error() {
         "invalid_request_error"
     } else {
         "api_error"
