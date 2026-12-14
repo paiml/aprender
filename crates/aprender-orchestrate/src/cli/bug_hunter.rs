@@ -889,8 +889,18 @@ mod tests {
 
     #[test]
     fn test_handle_analyze_command() {
+        // Use an isolated tempdir without Cargo.toml so cargo clippy exits
+        // immediately instead of rebuilding the whole crate (#8487).
+        let dir = tempfile::tempdir().expect("create tempdir");
+        std::fs::create_dir_all(dir.path().join("src")).expect("create src dir");
+        std::fs::write(
+            dir.path().join("src/lib.rs"),
+            "pub fn sample(v: &[u8]) -> usize {\n    if v.is_empty() {\n        panic!(\"empty\");\n    }\n    0\n}\n",
+        )
+        .expect("write fixture source");
+
         let cmd = BugHunterCommand::Analyze {
-            path: PathBuf::from("."),
+            path: dir.path().to_path_buf(),
             target: vec!["src".to_string()],
             llm_filter: false,
             min_suspiciousness: 0.5,
@@ -908,6 +918,6 @@ mod tests {
             model_parity_auto: false,
         };
         // Should not panic
-        let _ = handle_bug_hunter_command(cmd);
+        assert!(handle_bug_hunter_command(cmd).is_ok());
     }
 }
