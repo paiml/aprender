@@ -39,6 +39,7 @@ use anyhow::Result;
 use aprender_rag::loader::LoaderRegistry;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 /// Embedder type selection
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
@@ -178,6 +179,9 @@ pub enum Commands {
         /// Incremental mode: only re-index changed files (requires --sqlite)
         #[arg(long, default_value = "false")]
         incremental: bool,
+        /// Logical root identifier prepended to relative paths (never absolute)
+        #[arg(long)]
+        root_id: Option<String>,
     },
 
     /// Query the RAG pipeline
@@ -478,6 +482,46 @@ enum EvalAction {
     },
 }
 
+/// Reject empty, absolute, UNC/drive-prefixed, `file://`, or `..` traversal sources.
+pub fn validate_asset_source(s: &str) -> Result<()> {
+    let (b, p) = (s.as_bytes(), Path::new(s));
+    let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+    let up = p.components().any(|c| c == std::path::Component::ParentDir);
+    let bad = s.trim().is_empty() || p.is_absolute() || s.starts_with(['/', '\\']);
+    if bad || drive || up || s.starts_with("file://") {
+        anyhow::bail!("Absolute/invalid: '{s}'");
+    }
+    Ok(())
+}
+
+/// Format and validate `root_id + "/" + rel_path` (never absolute).
+pub fn format_asset_source(root_id: &str, rel_path: &Path) -> Result<String> {
+    let root = root_id.trim_end_matches(['/', '\\']);
+    let rel_s = rel_path.to_string_lossy().replace('\\', "/");
+    let rel = rel_s.trim_start_matches("./");
+    validate_asset_source(root).and_then(|()| validate_asset_source(rel))?;
+    Ok(format!("{root}/{rel}"))
+}
+
+pub(crate) fn base_dir(p: &Path) -> &Path {
+    p.is_file().then(|| p.parent()).flatten().unwrap_or(p)
+}
+
+pub(crate) fn resolve_root_id(path: &Path, root_id: Option<&str>) -> Result<String> {
+    let base = base_dir(path);
+    let def = base.file_name().and_then(|n| n.to_str());
+    let root = root_id
+        .or(def)
+        .unwrap_or("local")
+        .trim_end_matches(['/', '\\']);
+    validate_asset_source(root)?;
+    Ok(root.to_string())
+}
+
+pub(crate) fn canonical_source(base: &Path, root_id: &str, fp: &Path) -> Result<String> {
+    format_asset_source(root_id, fp.strip_prefix(base).unwrap_or(fp))
+}
+
 /// Persisted index structure
 #[derive(Serialize, Deserialize)]
 struct PersistedIndex {
@@ -542,6 +586,7 @@ pub fn dispatch(command: Commands) -> Result<()> {
             dedup,
             sqlite,
             incremental,
+            root_id,
         } => {
             if incremental {
                 incremental::run_index_incremental(
@@ -557,6 +602,7 @@ pub fn dispatch(command: Commands) -> Result<()> {
                     jobs,
                     &exclude,
                     dedup,
+                    root_id.as_deref(),
                 )?
             } else {
                 ingest::run_index(
@@ -574,6 +620,7 @@ pub fn dispatch(command: Commands) -> Result<()> {
                     &exclude,
                     dedup,
                     sqlite,
+                    root_id.as_deref(),
                 )?
             }
         }
@@ -1640,7 +1687,7 @@ mod tests {
         ];
         let stored: HashMap<String, Vec<u8>> = HashMap::new();
 
-        let (changed, deleted) = diff_fingerprints(&current, &stored);
+        let (changed, deleted) = diff_fingerprints(&current, &stored, None).unwrap();
         assert_eq!(changed.len(), 2);
         assert!(deleted.is_empty());
     }
@@ -1651,7 +1698,7 @@ mod tests {
         let mut stored: HashMap<String, Vec<u8>> = HashMap::new();
         stored.insert("/a.md".to_string(), vec![1u8; 32]);
 
-        let (changed, deleted) = diff_fingerprints(&current, &stored);
+        let (changed, deleted) = diff_fingerprints(&current, &stored, None).unwrap();
         assert_eq!(changed.len(), 1);
         assert!(deleted.is_empty());
     }
@@ -1662,7 +1709,7 @@ mod tests {
         let mut stored: HashMap<String, Vec<u8>> = HashMap::new();
         stored.insert("/a.md".to_string(), vec![1u8; 32]);
 
-        let (changed, deleted) = diff_fingerprints(&current, &stored);
+        let (changed, deleted) = diff_fingerprints(&current, &stored, None).unwrap();
         assert!(changed.is_empty());
         assert!(deleted.is_empty());
     }
@@ -1673,7 +1720,7 @@ mod tests {
         let mut stored: HashMap<String, Vec<u8>> = HashMap::new();
         stored.insert("/a.md".to_string(), vec![1u8; 32]);
 
-        let (changed, deleted) = diff_fingerprints(&current, &stored);
+        let (changed, deleted) = diff_fingerprints(&current, &stored, None).unwrap();
         assert!(changed.is_empty());
         assert_eq!(deleted.len(), 1);
         assert_eq!(deleted[0], "/a.md");

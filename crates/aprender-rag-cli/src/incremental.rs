@@ -7,7 +7,7 @@
 use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{ChunkStrategy, EmbedderType, SemanticModel};
 
@@ -20,7 +20,6 @@ use {
         chunk::{RecursiveChunker, TimestampChunker},
         loader::LoaderRegistry,
     },
-    std::path::Path,
 };
 
 /// Entry point for incremental indexing. Delegates to the feature-gated inner implementation.
@@ -38,6 +37,7 @@ pub(crate) fn run_index_incremental(
     jobs: usize,
     exclude_patterns: &[String],
     dedup: bool,
+    root_id: Option<&str>,
 ) -> Result<()> {
     run_index_incremental_inner(
         path,
@@ -52,6 +52,7 @@ pub(crate) fn run_index_incremental(
         jobs,
         exclude_patterns,
         dedup,
+        root_id,
     )
 }
 
@@ -77,15 +78,19 @@ pub(crate) fn compute_file_hashes(files: &[PathBuf]) -> Result<Vec<(PathBuf, [u8
 pub(crate) fn diff_fingerprints(
     current: &[(PathBuf, [u8; 32])],
     stored: &HashMap<String, Vec<u8>>,
-) -> (Vec<(PathBuf, [u8; 32])>, Vec<String>) {
+    base_root: Option<(&Path, &str)>,
+) -> Result<(Vec<(PathBuf, [u8; 32])>, Vec<String>)> {
     let mut changed = Vec::new();
     let mut current_paths: HashSet<String> = HashSet::new();
 
     for (path, hash) in current {
-        let path_str = path.to_string_lossy().to_string();
-        current_paths.insert(path_str.clone());
+        let key = match base_root {
+            Some((b, r)) => crate::canonical_source(b, r, path)?,
+            None => path.to_string_lossy().to_string(),
+        };
+        current_paths.insert(key.clone());
 
-        match stored.get(&path_str) {
+        match stored.get(&key) {
             Some(stored_hash) if stored_hash.as_slice() == hash.as_slice() => {
                 // Unchanged -- skip
             }
@@ -102,7 +107,7 @@ pub(crate) fn diff_fingerprints(
         .cloned()
         .collect();
 
-    (changed, deleted)
+    Ok((changed, deleted))
 }
 
 // ── SQLite-gated implementation ────────────────────────────────────────
@@ -131,11 +136,16 @@ fn run_index_incremental_inner(
     jobs: usize,
     exclude_patterns: &[String],
     dedup: bool,
+    root_id: Option<&str>,
 ) -> Result<()> {
     let path = Path::new(path);
     if !path.exists() {
         anyhow::bail!("Path not found: {}", path.display());
     }
+    let (base, root_id) = (
+        crate::base_dir(path),
+        crate::resolve_root_id(path, root_id)?,
+    );
 
     let sqlite_index = open_existing_index(output)?;
 
@@ -146,7 +156,7 @@ fn run_index_incremental_inner(
     println!("Found {} files on disk", files.len());
 
     let file_hashes = compute_file_hashes(&files)?;
-    let (changed, deleted) = diff_against_stored(&sqlite_index, &file_hashes)?;
+    let (changed, deleted) = diff_against_stored(&sqlite_index, &file_hashes, (base, &root_id))?;
 
     if changed.is_empty() && deleted.is_empty() {
         println!("No changes detected — index is up to date.");
@@ -190,7 +200,7 @@ fn run_index_incremental_inner(
     )?;
 
     // Insert changed documents into SQLite
-    incremental_insert(&sqlite_index, &all_chunks, &changed)?;
+    incremental_insert(&sqlite_index, &all_chunks, &changed, base, &root_id)?;
     optimize_and_report(&sqlite_index)?;
 
     Ok(())
@@ -215,12 +225,13 @@ fn open_existing_index(output: &str) -> Result<aprender_rag::SqliteIndex> {
 fn diff_against_stored(
     sqlite_index: &aprender_rag::SqliteIndex,
     file_hashes: &[(PathBuf, [u8; 32])],
+    base_root: (&Path, &str),
 ) -> Result<(Vec<(PathBuf, [u8; 32])>, Vec<String>)> {
     let stored_fps = sqlite_index
         .list_fingerprints()
         .map_err(|e| anyhow::anyhow!("Failed to list fingerprints: {e}"))?;
     let stored_map: HashMap<String, Vec<u8>> = stored_fps.into_iter().collect();
-    Ok(diff_fingerprints(file_hashes, &stored_map))
+    diff_fingerprints(file_hashes, &stored_map, Some(base_root))
 }
 
 /// Remove deleted sources from the SQLite index, printing each removal.
@@ -265,21 +276,26 @@ fn incremental_insert(
     sqlite_index: &aprender_rag::SqliteIndex,
     chunks: &[PersistedChunk],
     changed: &[(PathBuf, [u8; 32])],
+    base: &Path,
+    root_id: &str,
 ) -> Result<()> {
     use std::collections::BTreeMap;
 
     // Build a hash lookup for changed files
     let hash_map: HashMap<String, [u8; 32]> = changed
         .iter()
-        .map(|(p, h)| (p.to_string_lossy().to_string(), *h))
-        .collect();
+        .map(|(p, h)| Ok((crate::canonical_source(base, root_id, p)?, *h)))
+        .collect::<Result<_>>()?;
 
     // Group chunks by source
     let mut doc_chunks: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     let mut doc_titles: HashMap<String, Option<String>> = HashMap::new();
 
     for (i, pc) in chunks.iter().enumerate() {
-        let doc_id = pc.source.as_deref().unwrap_or("unknown").to_string();
+        let doc_id = match pc.source.as_deref() {
+            Some(s) => crate::canonical_source(base, root_id, Path::new(s))?,
+            None => "unknown".to_string(),
+        };
         let chunk_id = format!("{}#{}", doc_id, i);
         doc_chunks
             .entry(doc_id.clone())
@@ -331,6 +347,7 @@ fn run_index_incremental_inner(
     _jobs: usize,
     _exclude_patterns: &[String],
     _dedup: bool,
+    _root_id: Option<&str>,
 ) -> Result<()> {
     anyhow::bail!(
         "Incremental indexing requires the 'sqlite' feature.\n\
