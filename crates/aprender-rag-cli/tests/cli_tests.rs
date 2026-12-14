@@ -1070,3 +1070,68 @@ fn markdown_link_escaping_base_records_no_cite_edge_despite_same_named_file() {
         "a link leaving the base must record no cite edge"
     );
 }
+
+#[test]
+fn cite_sha_with_65_hex_digits_records_no_edge() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let sha64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let body = format!("Digest sha256:{sha64}0 is one byte too long.");
+    fs::write(docs.join("paper.md"), &body).expect("write paper");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("hexlen")))
+        .expect("index");
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+
+    let paper_sha = aprender_rag_cli::sha256_hex(body.as_bytes());
+    assert!(
+        idx.cited_by(&paper_sha).is_empty(),
+        "65 hex digits after sha256: must not record the 64-digit prefix"
+    );
+}
+
+#[test]
+fn cite_sha_of_exactly_64_hex_digits_before_punctuation_is_recorded() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let sha64 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let body = format!("See sha256:{sha64}. Also sha256:{sha64}, done.");
+    fs::write(docs.join("paper.md"), &body).expect("write paper");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("punct")))
+        .expect("index");
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+
+    let paper_sha = aprender_rag_cli::sha256_hex(body.as_bytes());
+    assert_eq!(idx.cited_by(&paper_sha), vec![sha64]);
+}
+
+#[test]
+fn citing_doc_sorting_before_its_target_still_records_cite_edge() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let citing_body = "Early-sorting doc linking [late](zz-target.md).";
+    let target_body = "Late-sorting target note on retrieval.";
+    fs::write(docs.join("aa-citing.md"), citing_body).expect("write citing");
+    fs::write(docs.join("zz-target.md"), target_body).expect("write target");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("order")))
+        .expect("index");
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+
+    let citing_sha = aprender_rag_cli::sha256_hex(citing_body.as_bytes());
+    let target_sha = aprender_rag_cli::sha256_hex(target_body.as_bytes());
+    assert_eq!(idx.cited_by(&citing_sha), vec![target_sha.as_str()]);
+}

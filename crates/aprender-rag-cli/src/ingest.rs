@@ -536,11 +536,17 @@ fn attach_assets(
         .values()
         .filter_map(|(s, c)| Some((c.as_str(), s.as_deref()?)))
         .collect();
-    for d in docs {
+    // Walk citers in source order so the edge list does not depend on parallel load order.
+    let mut citers: Vec<&Document> = docs.iter().collect();
+    citers.sort_by(|a, b| a.source.cmp(&b.source));
+    for d in citers {
         if let Some((Some(sha), _)) = d.source.as_deref().and_then(|r| meta.get(r)) {
             extract_cites(base, root, sha, d, &by_canon, idx)?;
         }
     }
+    idx.cites.sort_by(|a, b| {
+        (&a.citing_sha256, &a.cited_sha256).cmp(&(&b.citing_sha256, &b.cited_sha256))
+    });
     idx.validate_assets()
 }
 
@@ -554,9 +560,11 @@ fn extract_cites(
     idx: &mut PersistedIndex,
 ) -> Result<()> {
     for w in d.content.split("sha256:").skip(1) {
+        // Exactly 64 hex digits: a 65th hex digit means this is not a sha256 digest.
+        let next_is_hex = w.as_bytes().get(64).is_some_and(u8::is_ascii_hexdigit);
         if let Some(h) = w
             .get(..64)
-            .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .filter(|s| !next_is_hex && s.bytes().all(|b| b.is_ascii_hexdigit()))
         {
             idx.add_cite(citing, &h.to_ascii_lowercase())?;
         }
