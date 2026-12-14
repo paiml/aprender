@@ -1015,7 +1015,9 @@ pub async fn openai_models_handler(State(state): State<AppState>) -> Json<OpenAI
     } else {
         // Single model mode
         vec![OpenAIModel {
-            id: "default".to_string(),
+            id: state
+                .configured_model_name()
+                .unwrap_or_else(|| "default".to_string()),
             object: "model".to_string(),
             created,
             owned_by: "realizar".to_string(),
@@ -1180,6 +1182,9 @@ async fn answered_before_the_chain(
     start: Instant,
     cancel: &CancelToken,
 ) -> Option<Response> {
+    if let Some(msg) = state.unknown_model_error(&request.model) {
+        return Some(fail_response(state, StatusCode::NOT_FOUND, msg));
+    }
     if let Some(reason) = request.field_conflict() {
         return Some(fail_response(state, StatusCode::BAD_REQUEST, reason));
     }

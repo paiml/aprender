@@ -1231,20 +1231,8 @@ async fn dispatch_reset_handler(State(_state): State<AppState>) -> axum::respons
 /// id `/v1/models` advertises, and only reporting `"N/A"` when nothing is
 /// resident to name.
 fn served_model_name(state: &AppState) -> String {
-    if let Some(stem) = state
-        .model_source()
-        .and_then(crate::api::ModelSourceInfo::path)
-        .and_then(|p| {
-            std::path::Path::new(p)
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-        })
-        .filter(|s| !s.is_empty())
-    {
-        return stem;
-    }
-    if let Some(id) = state.default_model_id.clone() {
-        return id;
+    if let Some(name) = state.configured_model_name() {
+        return name;
     }
     if state.model_loaded() {
         // The id `GET /v1/models` lists in single-model mode, so a client can
