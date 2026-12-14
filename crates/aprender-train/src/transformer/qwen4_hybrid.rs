@@ -38,14 +38,13 @@ fn dn_fwd(hid: usize, dm: [usize; 4], w: &[Tensor; 5], x: &Tensor, seq: usize) -
     Ok(bridge(x, &xi, matmul_nt(&core, &w[4], seq, vd, h), move || {
         let [Some(gq), Some(gk), Some(gv)] = [qt.grad(), kt.grad(), vt.grad()] else { return };
         let mut g = vec![0.0_f32; seq * st];
-        for (t, row) in g.chunks_exact_mut(st).enumerate() {
-            for v in 0..vh {
-                let (s, ko) = ((t * vh + v) * d, (v / grp) * d);
-                for i in 0..d {
-                    row[ko + i] += gq[s + i];
-                    row[kd + ko + i] += gk[s + i];
-                    row[2 * kd + v * d + i] = gv[s + i];
-                }
+        for tv in 0..seq * vh {
+            let (t, v, s) = (tv / vh, tv % vh, tv * d);
+            let (o, ko) = (t * st, (v / grp) * d);
+            for i in 0..d {
+                g[o + ko + i] += gq[s + i];
+                g[o + kd + ko + i] += gk[s + i];
+                g[o + 2 * kd + v * d + i] = gv[s + i];
             }
         }
         prop(&qkv, g);

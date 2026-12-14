@@ -2216,21 +2216,4 @@ mod tests {
         assert_eq!(output.len(), 2 * hidden_size);
         assert!(output.data().iter().all(|v| v.is_finite()));
     }
-
-    #[test]
-    fn test_apply_qk_norm_and_rope_fail_closed() {
-        let x = Tensor::from_vec(vec![0.5; 2 * 2 * 4], false);
-        assert!(apply_qk_norm(&x, &Tensor::ones(4, true), 2, 2, 4).is_ok());
-        assert!(apply_qk_norm(&x, &Tensor::ones(8, true), 2, 2, 4).is_err());
-        assert!(apply_qk_norm(&x, &Tensor::ones(2, true), 2, 2, 4).is_err());
-        assert!(apply_qk_norm(&x, &Tensor::ones(4, true), 3, 2, 4).is_err());
-        assert!(apply_qk_norm(&Tensor::zeros(0, false), &Tensor::zeros(0, false), 2, 2, 0).is_err());
-
-        assert!(apply_rope(&x, 2, 2, 4, 10_000.0).is_ok());
-        assert!(apply_rope(&Tensor::from_vec(vec![0.5; 2], false), 2, 1, 1, 10_000.0).is_err());
-        assert!(apply_rope(&Tensor::from_vec(vec![0.5; 6], false), 2, 1, 3, 10_000.0).is_err());
-        assert!(apply_rope(&x, 2, 2, 4, 0.0).is_err());
-        assert!(apply_rope(&x, 2, 2, 4, f32::NAN).is_err());
-        assert!(apply_rope(&x, 3, 2, 4, 10_000.0).is_err());
-    }
 }

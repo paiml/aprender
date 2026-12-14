@@ -217,7 +217,6 @@ pub fn qsa_tensor(c: QsaConfig, x: [&crate::Tensor; 4], s: &[Vec<usize>]) -> Res
         qsa_backward(&cache, &q, &k, &v, go).ok().map(|gr| [gr.dq, gr.dk, gr.dv, gr.dgate])
     }))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
