@@ -2,14 +2,16 @@
 //! adaptive integrator refusal, byte-identical two-run bake & OPSD1 digest,
 //! and F-9 AU-scale `f64` vs `f32` projection precision measurement.
 
-use aprender_simbake::bake::bake_sim;
+use aprender_simbake::bake::{bake_sim, Bakeable};
 use aprender_simbake::model::Rational;
 use aprender_simbake::sim::{verify_s3_facts, DEFAULT_MAX_BYTES};
 use aprender_simbake::{bake_digest, parse_sim_fcpxml};
 use simular::orbit::bake::{OrbitBake, OrbitBakeError, OrbitBakeIntegrator};
 use simular::orbit::camera3d::OrbitCamera3D;
 use simular::orbit::physics::{AdaptiveIntegrator, YoshidaIntegrator};
-use simular::orbit::scenarios::{KeplerConfig, NBodyConfig, ScenarioType};
+use simular::orbit::scenarios::{
+    HohmannConfig, KeplerConfig, LagrangeConfig, NBodyConfig, ScenarioType,
+};
 use simular::orbit::units::{OrbitTime, AU};
 
 fn earth_sun(
@@ -202,12 +204,89 @@ fn s4a_f9_au_scale_f64_vs_f32_projection_difference_measured() {
     for v in default_px.into_iter().chain(closeup_px) {
         assert!(v.is_finite());
     }
-    assert!(default_px[0] < 0.01);
-    assert!(closeup_px[0] < 0.01);
+    // Tight numeric bounds on cam_rel, world_au, and raw_m projection deltas (1920x1080).
+    assert!(default_px[0] < 1e-3, "default cam_rel={}", default_px[0]);
+    assert!(default_px[1] < 1e-3, "default world_au={}", default_px[1]);
+    assert!(default_px[2] < 1e-3, "default raw_m={}", default_px[2]);
+    assert!((default_px[1] - default_px[2]).abs() < 1e-4);
+
+    assert!(closeup_px[0] < 1e-4, "closeup cam_rel={}", closeup_px[0]);
+    assert!(closeup_px[1] < 1e-2, "closeup world_au={}", closeup_px[1]);
+    assert!(closeup_px[2] < 1e-2, "closeup raw_m={}", closeup_px[2]);
+    assert!(
+        closeup_px[0] < closeup_px[1],
+        "cam_rel ({}) must beat world_au ({}) in close-up",
+        closeup_px[0],
+        closeup_px[1]
+    );
+    assert!((closeup_px[1] - closeup_px[2]).abs() < 5e-3);
     assert_eq!(default_px, measure_orbit_f9(false, 3.0));
     eprintln!(
         "F-9 AU-scale f64 vs f32 (1920x1080, 365 frames): default(cam_rel={:.6e} px, world_au={:.6e} px, raw_m={:.6e} px); closeup_0.05AU(cam_rel={:.6e} px, world_au={:.6e} px, raw_m={:.6e} px)",
         default_px[0], default_px[1], default_px[2],
         closeup_px[0], closeup_px[1], closeup_px[2],
     );
+}
+
+#[test]
+fn s4a_orbit_bake_supports_hohmann_lagrange_and_none_seed() {
+    let fps = Rational { num: 24, den: 1 };
+    let proj = ("perspective", 45.0);
+
+    let mut hohmann = OrbitBake::new(
+        &ScenarioType::Hohmann(HohmannConfig::earth_to_mars()),
+        OrbitBakeIntegrator::YoshidaFixed,
+        3600.0,
+        None,
+    )
+    .expect("hohmann");
+    assert_eq!(hohmann.identity()[3], "none");
+    let (h_proj, h_xml, h_dig) =
+        bake_sim(&mut hohmann, "orbit-hohmann", fps, 10, 4, proj).expect("bake hohmann");
+    assert_eq!(h_proj.entities.len(), 2);
+    assert_eq!(
+        bake_digest(&parse_sim_fcpxml(&h_xml).expect("parse hohmann")).expect("digest"),
+        h_dig
+    );
+
+    let mut lagrange = OrbitBake::new(
+        &ScenarioType::Lagrange(LagrangeConfig::sun_earth_l2()),
+        OrbitBakeIntegrator::YoshidaFixed,
+        3600.0,
+        Some(7),
+    )
+    .expect("lagrange");
+    assert_eq!(lagrange.identity()[3], "7");
+    let (l_proj, l_xml, l_dig) =
+        bake_sim(&mut lagrange, "orbit-lagrange", fps, 10, 4, proj).expect("bake lagrange");
+    assert_eq!(l_proj.entities.len(), 3);
+    assert_eq!(
+        bake_digest(&parse_sim_fcpxml(&l_xml).expect("parse lagrange")).expect("digest"),
+        l_dig
+    );
+}
+
+#[test]
+fn s4a_orbit_bake_propagates_step_failure_as_r6() {
+    let bad_kepler = KeplerConfig {
+        central_mass: f64::NAN,
+        ..KeplerConfig::earth_sun()
+    };
+    let mut bake = OrbitBake::new(
+        &ScenarioType::Kepler(bad_kepler),
+        OrbitBakeIntegrator::YoshidaFixed,
+        3600.0,
+        Some(1),
+    )
+    .expect("dt is valid so constructor succeeds");
+    let err = bake_sim(
+        &mut bake,
+        "orbit-nan",
+        Rational { num: 24, den: 1 },
+        3,
+        1,
+        ("perspective", 45.0),
+    )
+    .expect_err("NonFiniteValue step failure must refuse with R6");
+    assert_eq!(err.rule, "R6");
 }

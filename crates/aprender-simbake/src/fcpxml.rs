@@ -321,7 +321,7 @@ fn check_node_refs(node: roxmltree::Node<'_, '_>) -> Result<(), Refusal> {
         .try_for_each(|ns| check_namespace(ns.uri()))?;
     let rep = node.has_tag_name("media-rep");
     let structural = node.has_tag_name("md")
-        && (is_structural_key(node.attribute("key")) || is_sim_b64_md(node));
+        && (is_structural_key(node.attribute("key")) || crate::sim::is_b64_md(node));
     node.attributes()
         .filter(|attr| {
             let exempt = (rep && attr.name() == "src") || (structural && attr.name() == "value");
@@ -340,15 +340,6 @@ fn check_namespace(uri: &str) -> Result<(), Refusal> {
         return refuse("F-16", "namespace URI holds an absolute path or file: URI");
     }
     refuse("R7", "namespace declaration outside the closed vocabulary")
-}
-
-fn is_sim_b64_md(n: roxmltree::Node<'_, '_>) -> bool {
-    let k = n.attribute("key").unwrap_or("");
-    let v = n.attribute("value").unwrap_or("");
-    let (p, q) = (v.strip_prefix("const-f64:"), v.strip_prefix("b64le-f64:"));
-    let s = p.or(q).unwrap_or(if k.ends_with(".pts") { v } else { "" });
-    let ok = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=');
-    k.starts_with("org.paiml.sim.") && !s.is_empty() && s.bytes().all(ok)
 }
 
 /// `org.paiml.project.asset.<n>.root_id` or `.rel_path`: a structural name, not free text.

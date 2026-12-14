@@ -1,9 +1,6 @@
 //! SIMBAKE S4a (#8443): deterministic fixed-step Yoshida opt-in for orbit.
-use crate::orbit::physics::{AdaptiveIntegrator, NBodyState, YoshidaIntegrator};
-use crate::orbit::units::{OrbitTime, AU};
-use crate::orbit::{camera3d::OrbitCamera3D, scenarios::ScenarioType};
-use aprender_simbake::bake::{Bakeable, Body};
-use aprender_simbake::blob::sha256_hex;
+use crate::orbit::{camera3d::OrbitCamera3D, physics::*, scenarios::ScenarioType, units::*};
+use aprender_simbake::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrbitBakeIntegrator {
     YoshidaFixed,
@@ -39,8 +36,9 @@ impl OrbitBake {
             ScenarioType::Hohmann(s) => s.build_initial(1e6),
             ScenarioType::Lagrange(s) => s.build(1e9),
         };
-        let h = sha256_hex(concat!("aprender-simulate:", env!("CARGO_PKG_VERSION")).as_bytes());
-        let p = sha256_hex(format!("{scenario:?}:{dt_s}").as_bytes());
+        let h =
+            blob::sha256_hex(concat!("aprender-simulate:", env!("CARGO_PKG_VERSION")).as_bytes());
+        let p = blob::sha256_hex(format!("{scenario:?}:{dt_s}").as_bytes());
         let d = seed.map_or_else(|| "none".into(), |s| s.to_string());
         let id = ["aprender-simulate", &h, scenario.emc_id(), &d, &p, "AU"].map(str::to_string);
         Ok(Self(state, dt_s, id))
@@ -55,8 +53,9 @@ impl Bakeable for OrbitBake {
     fn dt(&self) -> f64 {
         self.1
     }
-    fn step(&mut self) {
-        let _ = YoshidaIntegrator::new().step(&mut self.0, OrbitTime::from_seconds(self.1));
+    fn step(&mut self) -> Result<(), String> {
+        let r = YoshidaIntegrator::new().step(&mut self.0, OrbitTime::from_seconds(self.1));
+        r.map_err(|e| e.to_string())
     }
     fn snapshot(&self) -> ([f64; 3], [f64; 4], Vec<Body>) {
         let cam = OrbitCamera3D::default();
@@ -71,10 +70,10 @@ impl Bakeable for OrbitBake {
         let cols = [[1.0, 0.8, 0.0, 1.0], [0.39, 0.58, 0.93, 1.0]];
         let mut bodies = Vec::with_capacity(self.0.bodies.len());
         for (i, b) in self.0.bodies.iter().enumerate() {
-            let (x, y, z) = b.position.as_meters();
-            let (sc, col) = (if i == 0 { 0.08 } else { 0.04 }, cols[usize::from(i > 0)]);
-            let pos = [x / AU, y / AU, z / AU];
-            bodies.push((format!("body_{i}"), "sphere", pos, sc, col));
+            let p = b.position.as_meters();
+            let (s, c) = (if i == 0 { 0.08 } else { 0.04 }, cols[usize::from(i > 0)]);
+            let pos = [p.0 / AU, p.1 / AU, p.2 / AU];
+            bodies.push((format!("body_{i}"), "sphere", pos, s, c));
         }
         (cam.eye_position_au(), rot, bodies)
     }

@@ -365,6 +365,18 @@ fn check_dtd(doc: &roxmltree::Document<'_>, b: &BaseProject) -> Result<(), Refus
 fn take2(k: &mut Keys, key: &str) -> Result<(String, String), Refusal> {
     Ok((k.take(key)?, k.take(&format!("{key}.sha256"))?))
 }
+pub(crate) fn is_b64_md(n: roxmltree::Node<'_, '_>) -> bool {
+    let k = n.attribute("key").unwrap_or("");
+    let v = n.attribute("value").unwrap_or("");
+    let (s, c) = match (k.starts_with("org.paiml.sim."), v.split_once(':')) {
+        (true, Some(("const-f64", x))) => (x, 1),
+        (true, Some(("b64le-f64", x))) => (x, 2),
+        (true, _) if k.ends_with(".pts") => (v, 0),
+        _ => return false,
+    };
+    let l = B64.decode(s).map_or(0, |r| r.len());
+    !s.is_empty() && s.len() % 4 == 0 && l > 0 && [true, s.len() == 12 && l == 8, l % 8 == 0][c]
+}
 fn dec_ch(raw: &str, sha: &str, len: usize) -> Result<Vec<f64>, Refusal> {
     let (p, b) = raw.split_once(':').ok_or_else(|| r12("tier"))?;
     req!(p == "const-f64" || p == "b64le-f64", "R12", "tier");
