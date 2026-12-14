@@ -522,10 +522,32 @@ pub(crate) fn canonical_source(base: &Path, root_id: &str, fp: &Path) -> Result<
     format_asset_source(root_id, fp.strip_prefix(base).unwrap_or(fp))
 }
 
+/// One row in the index `asset` table (deduplicated by `sha256`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetRow {
+    pub sha256: String,
+    pub kind: String,
+    pub source: String,
+}
+/// One edge in the index `cites` table (`citing_sha256` -> `cited_sha256`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiteRow {
+    pub citing_sha256: String,
+    pub cited_sha256: String,
+}
+/// Compute lowercase hex SHA-256 digest of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    format!("{:x}", sha2::Sha256::digest(bytes))
+}
 /// Persisted index structure
-#[derive(Serialize, Deserialize)]
-struct PersistedIndex {
-    chunks: Vec<PersistedChunk>,
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PersistedIndex {
+    #[serde(default, alias = "asset")]
+    pub assets: Vec<AssetRow>,
+    #[serde(default)]
+    pub cites: Vec<CiteRow>,
+    pub chunks: Vec<PersistedChunk>,
     embeddings: Vec<Vec<f32>>,
     dimension: usize,
     /// Embedder type used (for query compatibility)
@@ -535,13 +557,58 @@ struct PersistedIndex {
     #[serde(default)]
     model_name: Option<String>,
 }
+impl PersistedIndex {
+    /// Upsert an asset row, rejecting absolute sources and deduplicating by `sha256`.
+    pub fn upsert_asset(&mut self, a: AssetRow) -> Result<()> {
+        let ok = !a.sha256.trim().is_empty() && !a.kind.trim().is_empty();
+        anyhow::ensure!(ok, "empty");
+        validate_asset_source(&a.source)?;
+        if !self.assets.iter().any(|x| x.sha256 == a.sha256) {
+            self.assets.push(a);
+        }
+        Ok(())
+    }
+    /// Record a citation edge without re-indexing the cited asset's text.
+    pub fn add_cite(&mut self, citing: &str, cited: &str) -> Result<()> {
+        let ok = !citing.trim().is_empty() && !cited.trim().is_empty();
+        anyhow::ensure!(ok, "empty");
+        let e = CiteRow {
+            citing_sha256: citing.into(),
+            cited_sha256: cited.into(),
+        };
+        if !self.cites.contains(&e) {
+            self.cites.push(e);
+        }
+        Ok(())
+    }
+    /// Query `cited_sha256` values referenced by `citing_sha256`.
+    pub fn cited_by(&self, s: &str) -> Vec<&str> {
+        let it = self.cites.iter().filter(|c| c.citing_sha256 == s);
+        it.map(|c| &*c.cited_sha256).collect()
+    }
+    /// Verify every asset has a relative `source`, unique `sha256`, and no chunk lacks an asset.
+    pub fn validate_assets(&self) -> Result<()> {
+        let mut seen = std::collections::HashSet::new();
+        for a in &self.assets {
+            validate_asset_source(&a.source)?;
+            let ok = !a.sha256.trim().is_empty() && seen.insert(&*a.sha256);
+            anyhow::ensure!(ok, "bad sha");
+        }
+        for c in &self.chunks {
+            anyhow::ensure!(seen.contains(&*c.asset_id), "no asset");
+        }
+        Ok(())
+    }
+}
 
 /// Persisted chunk data
-#[derive(Serialize, Deserialize)]
-struct PersistedChunk {
-    content: String,
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PersistedChunk {
+    pub content: String,
     title: Option<String>,
-    source: Option<String>,
+    pub source: Option<String>,
+    #[serde(default)]
+    pub asset_id: String,
     /// Timestamp metadata for media-derived chunks
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start_secs: Option<f64>,
@@ -933,28 +1000,25 @@ mod tests {
                     content: "Rust is a systems language.".to_string(),
                     title: Some("Rust Basics".to_string()),
                     source: Some("docs/rust.txt".to_string()),
-                    start_secs: None,
-                    end_secs: None,
+                    ..Default::default()
                 },
                 PersistedChunk {
                     content: "The borrow checker ensures safety.".to_string(),
                     title: Some("Rust Basics".to_string()),
                     source: Some("docs/rust.txt".to_string()),
-                    start_secs: None,
-                    end_secs: None,
+                    ..Default::default()
                 },
                 PersistedChunk {
                     content: "Python is interpreted.".to_string(),
                     title: Some("Python Intro".to_string()),
                     source: Some("docs/python.txt".to_string()),
-                    start_secs: None,
-                    end_secs: None,
+                    ..Default::default()
                 },
             ],
             embeddings: vec![vec![0.0; 4]; 3],
             dimension: 4,
             embedder_type: "tfidf".to_string(),
-            model_name: None,
+            ..Default::default()
         };
 
         export_sqlite(&persisted, &dir).unwrap();
@@ -992,35 +1056,29 @@ mod tests {
                     content: "chunk A1".to_string(),
                     title: Some("Doc A".to_string()),
                     source: Some("a.txt".to_string()),
-                    start_secs: None,
-                    end_secs: None,
+                    ..Default::default()
                 },
                 PersistedChunk {
                     content: "chunk A2".to_string(),
                     title: Some("Doc A".to_string()),
                     source: Some("a.txt".to_string()),
-                    start_secs: None,
-                    end_secs: None,
+                    ..Default::default()
                 },
                 PersistedChunk {
                     content: "chunk B1".to_string(),
-                    title: None,
                     source: Some("b.txt".to_string()),
-                    start_secs: None,
-                    end_secs: None,
+                    ..Default::default()
                 },
                 PersistedChunk {
                     content: "chunk B2".to_string(),
-                    title: None,
                     source: Some("b.txt".to_string()),
-                    start_secs: None,
-                    end_secs: None,
+                    ..Default::default()
                 },
             ],
             embeddings: vec![vec![0.0; 4]; 4],
             dimension: 4,
             embedder_type: "tfidf".to_string(),
-            model_name: None,
+            ..Default::default()
         };
 
         export_sqlite(&persisted, &dir).unwrap();
@@ -1042,15 +1100,12 @@ mod tests {
         let persisted = PersistedIndex {
             chunks: vec![PersistedChunk {
                 content: "orphan chunk".to_string(),
-                title: None,
-                source: None, // no source
-                start_secs: None,
-                end_secs: None,
+                ..Default::default()
             }],
             embeddings: vec![vec![0.0; 4]],
             dimension: 4,
             embedder_type: "tfidf".to_string(),
-            model_name: None,
+            ..Default::default()
         };
 
         export_sqlite(&persisted, &dir).unwrap();
@@ -1075,15 +1130,13 @@ mod tests {
         let persisted = PersistedIndex {
             chunks: vec![PersistedChunk {
                 content: "fresh content".to_string(),
-                title: None,
                 source: Some("fresh.txt".to_string()),
-                start_secs: None,
-                end_secs: None,
+                ..Default::default()
             }],
             embeddings: vec![vec![0.0; 4]],
             dimension: 4,
             embedder_type: "tfidf".to_string(),
-            model_name: None,
+            ..Default::default()
         };
 
         export_sqlite(&persisted, &dir).unwrap();
@@ -1103,11 +1156,9 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
 
         let persisted = PersistedIndex {
-            chunks: vec![],
-            embeddings: vec![],
             dimension: 4,
             embedder_type: "tfidf".to_string(),
-            model_name: None,
+            ..Default::default()
         };
 
         let result = export_sqlite(&persisted, &dir);
@@ -1128,11 +1179,9 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
 
         let persisted = PersistedIndex {
-            chunks: vec![],
-            embeddings: vec![],
             dimension: 4,
             embedder_type: "tfidf".to_string(),
-            model_name: None,
+            ..Default::default()
         };
 
         export_sqlite(&persisted, &dir).unwrap();
@@ -1259,21 +1308,19 @@ mod tests {
                     content: "Rust borrow checker and ownership model".to_string(),
                     title: Some("Rust".to_string()),
                     source: Some("rust.txt".to_string()),
-                    start_secs: None,
-                    end_secs: None,
+                    ..Default::default()
                 },
                 PersistedChunk {
                     content: "Python garbage collector and reference counting".to_string(),
                     title: Some("Python".to_string()),
                     source: Some("python.txt".to_string()),
-                    start_secs: None,
-                    end_secs: None,
+                    ..Default::default()
                 },
             ],
             embeddings: vec![vec![0.0; 4]; 2],
             dimension: 4,
             embedder_type: "tfidf".to_string(),
-            model_name: None,
+            ..Default::default()
         };
 
         let results = query_sparse("borrow checker", &persisted, 5);
@@ -1285,11 +1332,9 @@ mod tests {
     #[test]
     fn test_query_sparse_empty_corpus() {
         let persisted = PersistedIndex {
-            chunks: vec![],
-            embeddings: vec![],
             dimension: 4,
             embedder_type: "tfidf".to_string(),
-            model_name: None,
+            ..Default::default()
         };
 
         let results = query_sparse("anything", &persisted, 5);
@@ -1303,23 +1348,17 @@ mod tests {
             chunks: vec![
                 PersistedChunk {
                     content: "alpha beta gamma".to_string(),
-                    title: None,
-                    source: None,
-                    start_secs: None,
-                    end_secs: None,
+                    ..Default::default()
                 },
                 PersistedChunk {
                     content: "delta epsilon zeta".to_string(),
-                    title: None,
-                    source: None,
-                    start_secs: None,
-                    end_secs: None,
+                    ..Default::default()
                 },
             ],
             embeddings: vec![vec![1.0, 0.0, 0.0, 0.0], vec![0.0, 1.0, 0.0, 0.0]],
             dimension: 4,
             embedder_type: "tfidf".to_string(),
-            model_name: None,
+            ..Default::default()
         };
 
         let result = query_dense("alpha beta", &persisted, 2);
@@ -1334,8 +1373,7 @@ mod tests {
             content: "Rust is a systems programming language focused on safety".to_string(),
             title: Some("Rust Intro".to_string()),
             source: Some("rust.txt".to_string()),
-            start_secs: None,
-            end_secs: None,
+            ..Default::default()
         }];
         let scores = vec![(0_usize, 0.95_f32)];
         let result = format_query_results("Rust", &scores, &chunks, "text");
@@ -1350,6 +1388,7 @@ mod tests {
             source: Some("rust.txt".to_string()),
             start_secs: Some(10.5),
             end_secs: Some(25.0),
+            ..Default::default()
         }];
         let scores = vec![(0_usize, 0.8_f32)];
         let result = format_query_results("Rust", &scores, &chunks, "json");
@@ -1360,10 +1399,8 @@ mod tests {
     fn test_format_query_results_json_no_timestamps() {
         let chunks = vec![PersistedChunk {
             content: "plain text content without timestamps".to_string(),
-            title: None,
             source: Some("doc.txt".to_string()),
-            start_secs: None,
-            end_secs: None,
+            ..Default::default()
         }];
         let scores = vec![(0_usize, 0.5_f32)];
         let result = format_query_results("plain", &scores, &chunks, "json");
@@ -1379,6 +1416,7 @@ mod tests {
                 source: Some("lecture.srt".to_string()),
                 start_secs: Some(120.0),
                 end_secs: Some(180.0),
+                ..Default::default()
             },
         ];
         let scores = vec![(0_usize, 0.9_f32)];
@@ -1390,10 +1428,7 @@ mod tests {
     fn test_apply_rerank_none() {
         let chunks = vec![PersistedChunk {
             content: "alpha".to_string(),
-            title: None,
-            source: None,
-            start_secs: None,
-            end_secs: None,
+            ..Default::default()
         }];
         let scores = vec![(0_usize, 1.0_f32)];
         let result = apply_rerank("none", "test", &scores, &chunks, 5).unwrap();
@@ -1408,8 +1443,7 @@ mod tests {
                 content: "Rust borrow checker ensures memory safety through ownership".to_string(),
                 title: Some("Rust Safety".to_string()),
                 source: Some("rust.txt".to_string()),
-                start_secs: None,
-                end_secs: None,
+                ..Default::default()
             },
             PersistedChunk {
                 content:
@@ -1417,8 +1451,7 @@ mod tests {
                         .to_string(),
                 title: Some("Python GC".to_string()),
                 source: Some("python.txt".to_string()),
-                start_secs: None,
-                end_secs: None,
+                ..Default::default()
             },
         ];
         let scores = vec![(0_usize, 0.9_f32), (1_usize, 0.5_f32)];

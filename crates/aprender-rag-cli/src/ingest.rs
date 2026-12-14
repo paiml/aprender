@@ -23,7 +23,7 @@ use std::sync::Mutex;
 use aprender_rag::{EmbeddingModelType, FastEmbedder};
 
 use crate::discover::{build_exclude_set, classify_files, discover_files};
-use crate::{ChunkStrategy, EmbedderType, PersistedChunk, PersistedIndex, SemanticModel};
+use crate::{AssetRow, ChunkStrategy, EmbedderType, PersistedChunk, PersistedIndex, SemanticModel};
 
 /// Load documents from discovered files, reporting progress and errors.
 /// Uses rayon parallel loading when `jobs` > 1.
@@ -143,6 +143,7 @@ fn to_persisted_chunk(chunk: &Chunk, doc: &Document) -> PersistedChunk {
         content: chunk.content.clone(),
         title: chunk.metadata.title.clone(),
         source: doc.source.clone(),
+        asset_id: String::new(),
         start_secs: chunk
             .metadata
             .custom
@@ -455,7 +456,7 @@ pub(crate) fn run_index(
 
     let recursive_chunker = RecursiveChunker::new(chunk_size, chunk_overlap);
     let timestamp_chunker = TimestampChunker::new(60.0);
-    let (mut all_chunks, all_embeddings) = chunk_and_embed(
+    let (all_chunks, all_embeddings) = chunk_and_embed(
         &documents,
         &*embedder_box,
         &recursive_chunker,
@@ -469,20 +470,15 @@ pub(crate) fn run_index(
         documents.len(),
         all_chunks.len()
     );
-    for pc in &mut all_chunks {
-        if let Some(s) = pc.source.as_deref() {
-            let canon = crate::canonical_source(base, &root_id, Path::new(s))?;
-            pc.source = Some(canon);
-        }
-    }
-
-    let persisted = PersistedIndex {
+    let mut persisted = PersistedIndex {
         chunks: all_chunks,
         embeddings: all_embeddings,
         dimension: actual_dimension,
         embedder_type: embedder_name,
         model_name,
+        ..Default::default()
     };
+    attach_assets_and_cites(base, &root_id, &documents, &mut persisted)?;
 
     save_index(
         &persisted,
@@ -492,6 +488,72 @@ pub(crate) fn run_index(
         &classification,
         sqlite,
     )
+}
+
+fn attach_assets_and_cites(
+    base: &Path,
+    root: &str,
+    docs: &[Document],
+    idx: &mut PersistedIndex,
+) -> Result<()> {
+    let mut meta = HashMap::new();
+    for d in docs.iter().filter(|d| !d.content.is_empty()) {
+        let raw = d.source.as_deref().context("Missing source")?;
+        let p = Path::new(raw);
+        let sha = crate::sha256_hex(&fs::read(p)?);
+        let src = crate::canonical_source(base, root, p)?;
+        let kind = p.extension().and_then(|e| e.to_str()).unwrap_or("unknown");
+        idx.upsert_asset(AssetRow {
+            sha256: sha.clone(),
+            kind: kind.to_lowercase(),
+            source: src.clone(),
+        })?;
+        meta.insert(raw.to_string(), (sha, src));
+    }
+    for pc in &mut idx.chunks {
+        let hit = pc.source.as_deref().and_then(|s| meta.get(s));
+        let (sha, canon) = hit.context("No asset")?;
+        (pc.asset_id, pc.source) = (sha.clone(), Some(canon.clone()));
+    }
+    let by_canon: HashMap<_, _> = meta.values().map(|(s, c)| (&**c, &**s)).collect();
+    for d in docs {
+        if let Some((c, _)) = d.source.as_deref().and_then(|r| meta.get(r)) {
+            extract_cites(base, root, c, d, &by_canon, idx)?;
+        }
+    }
+    idx.validate_assets()
+}
+
+fn extract_cites(
+    base: &Path,
+    root: &str,
+    citing: &str,
+    d: &Document,
+    by_canon: &HashMap<&str, &str>,
+    idx: &mut PersistedIndex,
+) -> Result<()> {
+    for w in d.content.split("sha256:").skip(1) {
+        if let Some(h) = w
+            .get(..64)
+            .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            idx.add_cite(citing, &h.to_ascii_lowercase())?;
+        }
+    }
+    let parent = Path::new(d.source.as_deref().unwrap_or(""))
+        .parent()
+        .unwrap_or(base);
+    for seg in d.content.split("](").skip(1) {
+        let tgt = seg.split([')', '#']).next().unwrap_or("").trim();
+        if tgt.is_empty() || tgt.contains("://") || tgt.starts_with('/') {
+            continue;
+        }
+        let canon = crate::canonical_source(base, root, &parent.join(tgt)).ok();
+        if let Some(cited) = canon.and_then(|c| by_canon.get(&*c).copied()) {
+            idx.add_cite(citing, cited)?;
+        }
+    }
+    Ok(())
 }
 
 /// Build a JSON manifest of indexed files and chunks.

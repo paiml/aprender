@@ -468,6 +468,9 @@ pub(crate) fn format_query_results(
                     "title": chunk.title,
                     "source": chunk.source,
                 });
+                if !chunk.asset_id.is_empty() {
+                    result["asset_id"] = serde_json::json!(chunk.asset_id);
+                }
                 if let Some(start) = chunk.start_secs {
                     result["start_secs"] = serde_json::json!(start);
                 }
