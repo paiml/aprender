@@ -31,11 +31,9 @@ pub(crate) fn wrap_op<const N: usize>(
     f: impl Fn(&[f32]) -> Option<[Vec<f32>; N]> + 'static,
 ) -> Tensor {
     let mut res = Tensor::from_vec(out, ins.iter().any(|t| t.requires_grad()));
-    if res.requires_grad() {
-        let (cs, rg) = (ins.map(Clone::clone), res.grad_cell());
-        res.set_backward_op(std::rc::Rc::new(FnBwd(move || {
-            let Some(go) = rg.borrow().as_ref().cloned() else { return };
-            if let Some(gs) = f(go.as_slice().unwrap_or(&[])) {
+    if let (true, cs, rg) = (res.requires_grad(), ins.map(Clone::clone), res.grad_cell()) {
+        res.set_backward_op(Rc::new(FnBwd(move || {
+            if let Some(gs) = rg.borrow().as_ref().and_then(|g| f(g.as_slice().unwrap_or(&[]))) {
                 cs.iter().zip(gs).for_each(|(t, g)| prop(t, g));
             }
         })));

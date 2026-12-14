@@ -285,3 +285,108 @@ fn qwen4_hybrid_fail_closed_guards() {
     }
     assert!(layers[0].forward(&x, 2, &[vec![], vec![]]).is_err());
 }
+
+fn mk_qsa_block(dims: [usize; 5], rope: f32) -> Qwen4HybridBlock {
+    let [h, nh, nkv, d, _] = dims;
+    let (qd, kvd) = (nh * d, nkv * d);
+    let w = [
+        wi(2 * qd, h, 7, "q"),
+        wi(kvd, h, 7, "k"),
+        wi(kvd, h, 7, "v"),
+        wi(h, qd, 7, "o"),
+        Tensor::ones(d, true),
+        Tensor::ones(d, true),
+    ];
+    Qwen4HybridBlock::new(h, h, Qwen4HybridMixer::SparseAttn { dims, rope_theta: rope, w })
+}
+
+fn mk_dn_block(dims: [usize; 4]) -> Qwen4HybridBlock {
+    let [h, kh, vh, d] = dims;
+    let (kd, vd) = (kh * d, vh * d);
+    let w = [
+        wi(2 * kd + vd, h, 9, "qkv"),
+        wi(vd, h, 9, "z"),
+        wi(vh, h, 9, "a"),
+        wi(vh, h, 9, "b"),
+        wi(h, vd, 9, "o"),
+    ];
+    Qwen4HybridBlock::new(h, h, Qwen4HybridMixer::DeltaNet { dims, w })
+}
+
+#[test]
+fn qwen4_hybrid_rejects_mismatched_qk_norm_and_hidden_dims() {
+    let (sel, x4) = ([vec![], vec![]], Tensor::from_vec(vec![0.2; 2 * 4], false));
+    for idx in [4, 5] {
+        for bad_len in [8, 2] {
+            let mut blk = mk_qsa_block([4, 1, 1, 4, 2], 10_000.0);
+            if let Qwen4HybridMixer::SparseAttn { ref mut w, .. } = blk.mixer {
+                w[idx] = Tensor::ones(bad_len, true);
+            }
+            assert!(blk.forward(&x4, 2, &sel).is_err(), "norm w[{idx}] len={bad_len} must error");
+        }
+    }
+
+    let mut bad_h_qsa = mk_qsa_block([4, 1, 1, 4, 2], 10_000.0);
+    if let Qwen4HybridMixer::SparseAttn { ref mut dims, .. } = bad_h_qsa.mixer {
+        dims[0] = 2;
+    }
+    assert!(bad_h_qsa.forward(&x4, 2, &sel).is_err(), "QSA dims[0] != hidden must error");
+
+    let mut bad_h_dn = mk_dn_block([4, 1, 2, 2]);
+    if let Qwen4HybridMixer::DeltaNet { ref mut dims, .. } = bad_h_dn.mixer {
+        dims[0] = 2;
+    }
+    assert!(bad_h_dn.forward(&x4, 2, &sel).is_err(), "DeltaNet dims[0] != hidden must error");
+
+    let mut bad_norm = mk_dn_block([4, 1, 2, 2]);
+    bad_norm.input_norm.weight = Tensor::ones(2, true);
+    assert!(bad_norm.forward(&x4, 2, &sel).is_err(), "input_norm mismatch must error");
+}
+
+#[test]
+fn qwen4_hybrid_rejects_wrong_projection_weight_lengths() {
+    let (sel, x4) = ([vec![], vec![]], Tensor::from_vec(vec![0.2; 2 * 4], false));
+    for i in 0..5 {
+        for delta in [-1_isize, 1] {
+            let mut blk = mk_dn_block([4, 1, 2, 2]);
+            if let Qwen4HybridMixer::DeltaNet { ref mut w, .. } = blk.mixer {
+                let n = (w[i].len() as isize + delta).max(0) as usize;
+                w[i] = Tensor::ones(n, true);
+            }
+            assert!(blk.forward(&x4, 2, &sel).is_err(), "DeltaNet w[{i}] delta={delta} must error");
+        }
+    }
+    for i in 0..4 {
+        for delta in [-1_isize, 1] {
+            let mut blk = mk_qsa_block([4, 1, 1, 4, 2], 10_000.0);
+            if let Qwen4HybridMixer::SparseAttn { ref mut w, .. } = blk.mixer {
+                let n = (w[i].len() as isize + delta).max(0) as usize;
+                w[i] = Tensor::ones(n, true);
+            }
+            assert!(blk.forward(&x4, 2, &sel).is_err(), "QSA w[{i}] delta={delta} must error");
+        }
+    }
+}
+
+#[test]
+fn qwen4_hybrid_rejects_odd_rope_head_dim_and_allows_zero_rope() {
+    let sel = [vec![], vec![]];
+    for (h, d) in [(2, 1), (6, 3)] {
+        let x = Tensor::from_vec((0..2 * h).map(|i| (i as f32 * 0.3).sin()).collect(), true);
+        let blk_rope = mk_qsa_block([h, 1, 1, d, 2], 10_000.0);
+        assert!(blk_rope.forward(&x, 2, &sel).is_err(), "odd d={d} with rope>0 must error");
+        assert!(mk_qsa_block([h, 1, 1, d, 2], -1.0).forward(&x, 2, &sel).is_err());
+        assert!(mk_qsa_block([h, 1, 1, d, 2], f32::NAN).forward(&x, 2, &sel).is_err());
+
+        let blk_norope = mk_qsa_block([h, 1, 1, d, 2], 0.0);
+        let mut out = blk_norope.forward(&x, 2, &sel).expect("odd d with rope==0 allowed");
+        assert_eq!(out.len(), 2 * h);
+        backward(&mut out, Some(ndarray::Array1::ones(2 * h)));
+        if let Qwen4HybridMixer::SparseAttn { ref w, .. } = blk_norope.mixer {
+            for (idx, wt) in w.iter().enumerate() {
+                let g = wt.grad().expect("odd d rope==0 grad");
+                assert!(g.iter().any(|v| v.abs() > 1e-8), "w[{idx}] grad zero for d={d}");
+            }
+        }
+    }
+}

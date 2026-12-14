@@ -214,8 +214,7 @@ pub fn qsa_tensor(c: QsaConfig, x: [&crate::Tensor; 4], s: &[Vec<usize>]) -> Res
     let [q, k, v, g] = x.map(|t| t.data().to_vec());
     let (out, cache) = qsa_forward(c, &q, &k, &v, &g, s)?;
     Ok(super::qwen4_gated_residual::wrap_op(out, x, move |go| {
-        let gr = qsa_backward(&cache, &q, &k, &v, go).ok()?;
-        Some([gr.dq, gr.dk, gr.dv, gr.dgate])
+        qsa_backward(&cache, &q, &k, &v, go).ok().map(|gr| [gr.dq, gr.dk, gr.dv, gr.dgate])
     }))
 }
 

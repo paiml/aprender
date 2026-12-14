@@ -149,19 +149,17 @@ pub fn deltanet_backward(
     }
     Ok(DeltaNetGrads { d_q, d_k, d_v, d_alpha, d_beta, d_gate })
 }
-
 /// Differentiable tensor op for [`deltanet_forward`] / [`deltanet_backward`].
-pub(crate) fn dn_tensor(d: [usize; 3], x: [&crate::Tensor; 6]) -> Result<crate::Tensor, String> {
-    let ([seq_len, num_heads, head_dim], [q, k, v, alpha, beta, gate]) =
-        (d, x.map(|t| t.data().to_vec()));
-    let p = DeltaNetParams { seq_len, num_heads, head_dim, eps: 1e-6, q, k, v, alpha, beta, gate };
-    let cache = deltanet_forward(&p)?;
+pub(crate) fn dn_tensor(d: [usize; 3], x: [&crate::Tensor; 6]) -> crate::Result<crate::Tensor> {
+    let ([seq_len, num_heads, head_dim], eps) = (d, 1e-6);
+    let [q, k, v, alpha, beta, gate] = x.map(|t| t.data().to_vec());
+    let p = DeltaNetParams { seq_len, num_heads, head_dim, eps, q, k, v, alpha, beta, gate };
+    let cache = deltanet_forward(&p).map_err(crate::Error::InvalidParameter)?;
     Ok(super::qwen4_gated_residual::wrap_op(cache.output.clone(), x, move |go| {
         let g = deltanet_backward(&p, &cache, go).ok()?;
         Some([g.d_q, g.d_k, g.d_v, g.d_alpha, g.d_beta, g.d_gate])
     }))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

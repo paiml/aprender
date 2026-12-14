@@ -1,35 +1,27 @@
 //! Differentiable `qwen4_exp` hybrid block: gated DeltaNet + QSA sparse attention (#8638 G1).
-
-use super::{attention::*, config::TransformerConfig, feedforward::FeedForward, norm::RMSNorm};
-use super::{
-    qsa::QsaConfig,
-    qwen4_gated_residual::{prop, FnBwd},
-};
-use crate::autograd::{add, matmul_nt};
-use crate::{Error, Result, Tensor};
-
+use super::{attention::*, config::*, feedforward::*, norm::*, qsa::*, qwen4_gated_residual::*};
+use crate::{autograd::*, Error, Result, Tensor};
 fn bridge(x: &Tensor, xin: &Tensor, out: Tensor, extra: impl Fn() + 'static) -> Tensor {
-    let mut res = Tensor::from_vec(out.data().to_vec(), out.requires_grad());
-    if res.requires_grad() {
-        let (xc, xi, rg) = (x.clone(), xin.clone(), res.grad_cell());
-        res.set_backward_op(std::rc::Rc::new(FnBwd(move || {
+    let mut r = Tensor::from_vec(out.data().to_vec(), out.requires_grad());
+    if let (true, xc, xi, rg) = (r.requires_grad(), x.clone(), xin.clone(), r.grad_cell()) {
+        r.set_backward_op(std::rc::Rc::new(FnBwd(move || {
             let Some(go) = rg.borrow().as_ref().cloned() else { return };
             prop(&out, go.to_vec());
             extra();
-            if let Some(gx) = xi.grad_cell().borrow_mut().take() {
-                prop(&xc, gx.to_vec());
-            }
+            xi.grad_cell().borrow_mut().take().into_iter().for_each(|g| prop(&xc, g.to_vec()));
         })));
     }
-    res
+    r
 }
-
-fn dn_fwd([h, kh, vh, d]: [usize; 4], w: &[Tensor; 5], x: &Tensor, seq: usize) -> Result<Tensor> {
-    if [h, kh, vh, d].contains(&0) || !vh.is_multiple_of(kh) {
-        return Err(Error::InvalidParameter("invalid DeltaNet dims".into()));
+fn dn_fwd(hid: usize, dm: [usize; 4], w: &[Tensor; 5], x: &Tensor, seq: usize) -> Result<Tensor> {
+    let [h, kh, vh, d] = dm;
+    let (kd, vd) = (kh.saturating_mul(d), vh.saturating_mul(d));
+    let st = kd.saturating_mul(2).saturating_add(vd);
+    let bad_w = w.iter().zip([st, vd, vh, vh, vd]).any(|(t, r)| t.len() != r.saturating_mul(h));
+    if h != hid || dm.contains(&0) || !vh.is_multiple_of(kh) || bad_w {
+        return Err(Error::InvalidParameter("invalid DeltaNet dims or weights".into()));
     }
-    let (kd, vd, grp, st) = (kh * d, vh * d, vh / kh, (2 * kh + vh) * d);
-    let xi = Tensor::from_vec(x.data().to_vec(), x.requires_grad());
+    let (grp, xi) = (vh / kh, Tensor::from_vec(x.data().to_vec(), x.requires_grad()));
     let qkv = matmul_nt(&xi, &w[0], seq, h, st);
     let [mut qv, mut kv, mut vv] = [0; 3].map(|_| vec![0.0; seq * vd]);
     for (t, row) in qkv.data().as_slice().unwrap_or(&[]).chunks_exact(st).enumerate() {
@@ -41,10 +33,8 @@ fn dn_fwd([h, kh, vh, d]: [usize; 4], w: &[Tensor; 5], x: &Tensor, seq: usize) -
         }
     }
     let [qt, kt, vt] = [qv, kv, vv].map(|u| Tensor::from_vec(u, qkv.requires_grad()));
-    let ms = [(&w[1], vd), (&w[2], vh), (&w[3], vh)];
-    let [z, a, b] = ms.map(|(m, n)| matmul_nt(&xi, m, seq, h, n));
-    let core = super::deltanet::dn_tensor([seq, vh, d], [&qt, &kt, &vt, &a, &b, &z])
-        .map_err(Error::InvalidParameter)?;
+    let [z, a, b] = [(1, vd), (2, vh), (3, vh)].map(|(i, n)| matmul_nt(&xi, &w[i], seq, h, n));
+    let core = super::deltanet::dn_tensor([seq, vh, d], [&qt, &kt, &vt, &a, &b, &z])?;
     Ok(bridge(x, &xi, matmul_nt(&core, &w[4], seq, vd, h), move || {
         let [Some(gq), Some(gk), Some(gv)] = [qt.grad(), kt.grad(), vt.grad()] else { return };
         let mut g = vec![0.0_f32; seq * st];
@@ -61,48 +51,46 @@ fn dn_fwd([h, kh, vh, d]: [usize; 4], w: &[Tensor; 5], x: &Tensor, seq: usize) -
         prop(&qkv, g);
     }))
 }
-
-fn qsa_fwd(m: &Qwen4HybridMixer, x: &Tensor, seq: usize, sel: &[Vec<usize>]) -> Result<Tensor> {
-    let &Qwen4HybridMixer::SparseAttn { dims: [h, nh, nkv, d, lw], rope_theta: r, ref w } = m
+fn qsa_fwd(b: &Qwen4HybridBlock, x: &Tensor, s: usize, sel: &[Vec<usize>]) -> Result<Tensor> {
+    let &Qwen4HybridMixer::SparseAttn { dims: [h, nh, kv, d, l], rope_theta: r, ref w } = &b.mixer
     else {
         unreachable!();
     };
-    if [h, nh, nkv, d].contains(&0) || !nh.is_multiple_of(nkv) {
-        return Err(Error::InvalidParameter("invalid QSA dims".into()));
+    let (qd, kvd) = (nh.saturating_mul(d), kv.saturating_mul(d));
+    let m = [qd.saturating_mul(2), kvd, kvd, qd];
+    let bad_w = w[..4].iter().zip(m).any(|(t, n)| t.len() != n.saturating_mul(h));
+    let bad_q = [w[4].len(), w[5].len()] != [d, d]
+        || (!r.is_finite() || r < 0.0 || (r > 0.0 && !d.is_multiple_of(2)));
+    if h != b.hidden || [h, nh, kv, d].contains(&0) || !nh.is_multiple_of(kv) || bad_w || bad_q {
+        return Err(Error::InvalidParameter("invalid QSA dims, rope, or weights".into()));
     }
-    let (qd, kvd) = (nh * d, nkv * d);
     let xi = Tensor::from_vec(x.data().to_vec(), x.requires_grad());
-    let ms = [(&w[0], 2 * qd), (&w[1], kvd), (&w[2], kvd)];
-    let [qg, k, v] = ms.map(|(m, n)| matmul_nt(&xi, m, seq, h, n));
-    let [mut qv, mut gv] = [0; 2].map(|_| Vec::with_capacity(seq * qd));
+    let [qg, k, v] = [(0, 2 * qd), (1, kvd), (2, kvd)].map(|(i, n)| matmul_nt(&xi, &w[i], s, h, n));
+    let [mut qv, mut gv] = [0; 2].map(|_| Vec::with_capacity(s * qd));
     for ch in qg.data().as_slice().unwrap_or(&[]).chunks_exact(2 * d) {
         qv.extend_from_slice(&ch[..d]);
         gv.extend_from_slice(&ch[d..]);
     }
     let [qi, gi] = [qv, gv].map(|u| Tensor::from_vec(u, qg.requires_grad()));
-    let (mut qn, mut kn) =
-        (apply_qk_norm(&qi, &w[4], seq, nh, d), apply_qk_norm(&k, &w[5], seq, nkv, d));
+    let mut qn = apply_qk_norm(&qi, &w[4], s, nh, d)?;
+    let mut kn = apply_qk_norm(&k, &w[5], s, kv, d)?;
     if r > 0.0 {
-        (qn, kn) = (apply_rope(&qn, seq, nh, d, r), apply_rope(&kn, seq, nkv, d, r));
+        (qn, kn) = (apply_rope(&qn, s, nh, d, r)?, apply_rope(&kn, s, kv, d, r)?);
     }
-    let cfg =
-        QsaConfig { seq_len: seq, num_heads: nh, num_kv_heads: nkv, head_dim: d, local_window: lw };
-    let out = matmul_nt(&super::qsa::qsa_tensor(cfg, [&qn, &kn, &v, &gi], sel)?, &w[3], seq, qd, h);
+    let c = QsaConfig { seq_len: s, num_heads: nh, num_kv_heads: kv, head_dim: d, local_window: l };
+    let out = matmul_nt(&qsa_tensor(c, [&qn, &kn, &v, &gi], sel)?, &w[3], s, qd, h);
     Ok(bridge(x, &xi, out, move || {
         let [Some(gq), Some(gg)] = [qi.grad(), gi.grad()] else { return };
         let (a, b) = (gq.as_slice().unwrap_or(&[]), gg.as_slice().unwrap_or(&[]));
-        let grad =
-            (0..seq * nh).flat_map(|t| [&a[t * d..(t + 1) * d], &b[t * d..(t + 1) * d]]).flatten();
-        prop(&qg, grad.copied().collect());
+        let g = (0..s * nh).flat_map(|t| [&a[t * d..(t + 1) * d], &b[t * d..(t + 1) * d]]);
+        prop(&qg, g.flatten().copied().collect());
     }))
 }
-
 /// Mixer branch inside [`Qwen4HybridBlock`].
 pub enum Qwen4HybridMixer {
     DeltaNet { dims: [usize; 4], w: [Tensor; 5] },
     SparseAttn { dims: [usize; 5], rope_theta: f32, w: [Tensor; 6] },
 }
-
 /// Single `qwen4_exp` hybrid transformer block (DeltaNet or QSA + SwiGLU shared-expert FFN).
 pub struct Qwen4HybridBlock {
     pub hidden: usize,
@@ -111,31 +99,30 @@ pub struct Qwen4HybridBlock {
     pub post_attn_norm: RMSNorm,
     pub ffn: FeedForward,
 }
-
 impl Qwen4HybridBlock {
     pub fn new(hidden: usize, inter: usize, mixer: Qwen4HybridMixer) -> Self {
         let (mut cfg, n) = (TransformerConfig::tiny(), || RMSNorm::new(hidden, 1e-6));
         (cfg.hidden_size, cfg.intermediate_size) = (hidden, inter);
         Self { hidden, input_norm: n(), mixer, post_attn_norm: n(), ffn: FeedForward::new(&cfg) }
     }
-
     pub fn forward(&self, x: &Tensor, seq: usize, sel: &[Vec<usize>]) -> Result<Tensor> {
-        if seq == 0 || x.len() != seq * self.hidden || !x.data().iter().all(|v| v.is_finite()) {
-            return Err(Error::InvalidParameter("invalid hybrid block input".into()));
+        let (h, ok) = (self.hidden, x.data().iter().all(|v| v.is_finite()));
+        let bad_n = [self.input_norm.weight.len(), self.post_attn_norm.weight.len()] != [h; 2];
+        if seq == 0 || seq.checked_mul(h) != Some(x.len()) || !ok || bad_n {
+            return Err(Error::InvalidParameter("invalid hybrid block input or norm".into()));
         }
         let xi = Tensor::from_vec(x.data().to_vec(), x.requires_grad());
-        let n1 = self.input_norm.forward_batched(&xi, seq, self.hidden);
+        let n1 = self.input_norm.forward_batched(&xi, seq, h);
         let m = match &self.mixer {
-            Qwen4HybridMixer::DeltaNet { dims, w } => dn_fwd(*dims, w, &n1, seq)?,
-            Qwen4HybridMixer::SparseAttn { .. } => qsa_fwd(&self.mixer, &n1, seq, sel)?,
+            Qwen4HybridMixer::DeltaNet { dims, w } => dn_fwd(h, *dims, w, &n1, seq)?,
+            Qwen4HybridMixer::SparseAttn { .. } => qsa_fwd(self, &n1, seq, sel)?,
         };
         let x1 = bridge(x, &xi, add(&xi, &m), || {});
         let ri = Tensor::from_vec(x1.data().to_vec(), x1.requires_grad());
-        let n2 = self.post_attn_norm.forward_batched(&ri, seq, self.hidden);
+        let n2 = self.post_attn_norm.forward_batched(&ri, seq, h);
         let ff = self.ffn.forward_with_lora_adapters(&n2, seq, [None; 3]);
         Ok(bridge(&x1, &ri, add(&ri, &ff), || {}))
     }
-
     pub fn params_mut(&mut self) -> Vec<&mut Tensor> {
         let (mut out, f) = (vec![&mut self.input_norm.weight], &mut self.ffn);
         match &mut self.mixer {
