@@ -39,12 +39,7 @@ pub(super) fn check_trainable_layers(
         }
         return Ok(());
     }
-    if roles.is_empty() {
-        return Err(crate::Error::ConfigError(
-            "LoRA target modules [(empty list)] are not supported: specify at least one target"
-                .to_string(),
-        ));
-    }
+    LoraModule::check_supported(targets)?;
     let per_layer = roles.len();
     let expected = per_layer * cfg.num_hidden_layers;
     if layers.len() != expected {
@@ -130,9 +125,7 @@ impl LoraModule {
         vec![LoraModule::QProj, LoraModule::VProj]
     }
 
-    /// Refuses an empty target set. All seven projections (`q_proj`, `k_proj`, `v_proj`,
-    /// `o_proj`, `gate_proj`, `up_proj`, `down_proj`) and any non-empty subset (including
-    /// `all-linear`) are supported end-to-end across forward, backward, checkpoint, and CUDA.
+    /// Refuses an empty target set.
     ///
     /// # Errors
     /// Returns `ConfigError` when `targets` is empty.
@@ -142,7 +135,7 @@ impl LoraModule {
         }
         Err(crate::Error::ConfigError(
             "LoRA target modules [(empty list)] are not supported: specify at least one target"
-                .to_string(),
+                .into(),
         ))
     }
 
@@ -264,87 +257,8 @@ mod tests {
     }
 
     #[test]
-    fn pipeline_new_refuses_empty_targets_and_accepts_all_linear_and_subsets() {
-        let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
-        let empty_cfg = InstructConfig {
-            lora_rank: 4,
-            lora_target_modules: Vec::new(),
-            ..InstructConfig::default()
-        };
-        let err = InstructPipeline::new(&model_config, empty_cfg)
-            .err()
-            .expect("empty targets must be refused");
-        assert!(err.to_string().contains("empty"), "wrong refusal, got: {err}");
-
-        for (targets, per_layer) in [
-            (LoraModule::default_targets(), 2),
-            (vec![LoraModule::QProj, LoraModule::KProj], 2),
-            (vec![LoraModule::GateProj, LoraModule::UpProj, LoraModule::DownProj], 3),
-            (LoraModule::ALL.to_vec(), 7),
-        ] {
-            let config = InstructConfig {
-                lora_rank: 4,
-                lora_target_modules: targets.clone(),
-                ..InstructConfig::default()
-            };
-            let pipeline = InstructPipeline::new(&model_config, config)
-                .unwrap_or_else(|e| panic!("{targets:?} must build: {e}"));
-            assert_eq!(
-                pipeline.lora_layers.len(),
-                per_layer * model_config.num_hidden_layers,
-                "{targets:?}"
-            );
-        }
-    }
-
-    #[test]
     fn default_targets_are_q_then_v() {
         assert_eq!(LoraModule::default_targets(), vec![LoraModule::QProj, LoraModule::VProj]);
-    }
-
-    #[test]
-    fn check_supported_accepts_default_subsets_and_all_linear() {
-        assert!(LoraModule::check_supported(&LoraModule::default_targets()).is_ok());
-        let shuffled = [LoraModule::VProj, LoraModule::QProj, LoraModule::QProj];
-        assert!(LoraModule::check_supported(&shuffled).is_ok());
-        assert!(LoraModule::check_supported(&LoraModule::ALL).is_ok());
-        assert!(LoraModule::check_supported(&[LoraModule::QProj, LoraModule::KProj]).is_ok());
-        assert!(LoraModule::check_supported(&[LoraModule::DownProj]).is_ok());
-    }
-
-    #[test]
-    fn check_supported_refuses_empty_list() {
-        let err =
-            LoraModule::check_supported(&[]).expect_err("an empty target list must be refused");
-        assert!(err.to_string().contains("not supported"), "wrong refusal, got: {err}");
-        assert!(err.to_string().contains("empty"), "must name empty, got: {err}");
-    }
-
-    #[test]
-    fn train_step_all_linear_updates_all_seven_projections() {
-        let model_config = TransformerConfig { num_kv_heads: 1, ..TransformerConfig::tiny() };
-        let config = InstructConfig {
-            lora_rank: 4,
-            lora_alpha: 8.0,
-            learning_rate: 1e-2,
-            max_seq_len: 64,
-            gradient_clip_norm: None,
-            lora_target_modules: LoraModule::ALL.to_vec(),
-            ..InstructConfig::default()
-        };
-        let mut pipeline = InstructPipeline::new(&model_config, config).expect("all-linear");
-        assert_eq!(pipeline.lora_layers.len(), 7 * model_config.num_hidden_layers);
-
-        let first = pipeline.train_step(&[1, 2, 3], &[4, 5, 6]).expect("step 1");
-        let mut last = first.loss;
-        for _ in 0..8 {
-            last = pipeline.train_step(&[1, 2, 3], &[4, 5, 6]).expect("step").loss;
-        }
-        assert!(last < first.loss, "loss did not drop: {} -> {}", first.loss, last);
-        for (i, layer) in pipeline.lora_layers.iter().enumerate() {
-            let max_b = layer.lora_b().data().iter().map(|v| v.abs()).fold(0.0f32, f32::max);
-            assert!(max_b > 1e-5, "adapter {i} ({:?}) lora_b stayed zero", layer.target());
-        }
     }
 
     #[test]

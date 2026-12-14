@@ -31,6 +31,8 @@ pub(crate) use training::LossWindow;
 
 #[cfg(all(test, feature = "cuda"))]
 mod eval_sync_probe;
+#[cfg(test)]
+mod lora_targets_tests;
 #[cfg(all(test, feature = "cuda"))]
 mod parity_probe;
 #[cfg(test)]

@@ -456,9 +456,7 @@ impl InstructPipeline {
 
     /// The `(lora layer index, is lora_A)` slot a PEFT tensor name addresses.
     ///
-    /// `None` for anything but `...layers.{idx}.{self_attn,mlp}.{proj}.lora_{A,B}.weight`
-    /// with a single `layers` segment, an `idx` the model has, and a `proj` configured in
-    /// `lora_layers`.
+    /// `None` unless `...layers.{idx}.{self_attn,mlp}.{proj}.lora_{A,B}.weight` matches a configured slot.
     fn adapter_slot(
         name: &str,
         lora_layers: &[LoRALayer],
@@ -496,8 +494,7 @@ impl InstructPipeline {
         Some((offset + pos, is_a))
     }
 
-    /// Refuse an adapter that targets a module not in `lora_layers`, leaves a configured
-    /// slot empty, fills an untargeted slot, or whose `lora_alpha / r` differs.
+    /// Refuse an adapter targeting an unconfigured module, leaving a slot empty, filling an untargeted slot, or mismatching scale/rank.
     fn check_adapter_fit(
         config: &crate::lora::PeftAdapterConfig,
         lora_layers: &[LoRALayer],

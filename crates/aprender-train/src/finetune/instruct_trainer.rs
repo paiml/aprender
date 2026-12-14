@@ -1013,42 +1013,6 @@ mod tests {
     }
 
     #[test]
-    fn save_checkpoint_writes_all_linear_projection_names() {
-        use crate::finetune::instruct_pipeline::LoraModule;
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let model_config = TransformerConfig::tiny();
-        let instruct_config = InstructConfig {
-            lora_rank: 4,
-            max_seq_len: 32,
-            lora_target_modules: LoraModule::ALL.to_vec(),
-            ..InstructConfig::default()
-        };
-        let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
-        let config = InstructTrainingConfig { epochs: 1, seed: 7, ..Default::default() };
-        let mut trainer = InstructTrainer::new(pipeline, make_corpus(10), config).expect("trainer");
-        let metrics = InstructEpochMetrics {
-            epoch: 0,
-            train_loss: 1.0,
-            train_perplexity: 2.0,
-            val_loss: 1.5,
-            val_perplexity: 4.0,
-            learning_rate: 1e-4,
-            epoch_time_ms: 0,
-            samples_per_sec: 0.0,
-        };
-        trainer.save_checkpoint(tmp.path(), 0, &metrics).expect("save_checkpoint");
-        let bytes = std::fs::read(tmp.path().join("model.safetensors")).expect("read safetensors");
-        let st = safetensors::SafeTensors::deserialize(&bytes).expect("parse safetensors");
-        assert_eq!(st.len(), 2 * 7 * model_config.num_hidden_layers);
-        for layer in 0..model_config.num_hidden_layers {
-            for m in LoraModule::ALL {
-                assert!(st.tensor(&format!("lora.{layer}.{}.lora_a", m.name())).is_ok());
-                assert!(st.tensor(&format!("lora.{layer}.{}.lora_b", m.name())).is_ok());
-            }
-        }
-    }
-
-    #[test]
     fn zero_val_response_tokens_leaves_eval_losses_none() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let cfg = InstructConfig { lora_rank: 4, max_seq_len: 128, ..InstructConfig::default() };
