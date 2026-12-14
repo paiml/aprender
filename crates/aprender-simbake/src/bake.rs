@@ -56,7 +56,7 @@ pub fn bake_sim<B: Bakeable>(
     if nframes == 0 || k == 0 || !dt.is_finite() || dt <= 0.0 {
         return refuse("R6", "invalid frames, k, or dt");
     }
-    let mut cam = vec![Vec::with_capacity(nframes as usize); 10];
+    let mut cam: [_; 10] = std::array::from_fn(|_| Vec::with_capacity(nframes as usize));
     let mut ents = BTreeMap::<String, SimEntity>::new();
     for f in 0..nframes {
         if (0..u32::from(f > 0) * k).any(|_| {
@@ -91,7 +91,7 @@ pub fn bake_sim<B: Bakeable>(
         },
         lanes: 0,
         meta,
-        camera: cam,
+        camera: cam.into(),
         entities: ents.into_values().collect(),
     };
     let (fcpxml, digest) = (write(&project)?, project.bake_digest()?);
