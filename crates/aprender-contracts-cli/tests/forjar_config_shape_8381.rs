@@ -53,6 +53,8 @@ const REJECTS: &[(&str, &str)] = &[
     ("reject-empty-id.nt", "minLength"),
     ("reject-bad-id.nt", "pattern"),
     ("reject-missing-file.nt", "minCount"),
+    ("reject-two-files.nt", "maxCount"),
+    ("reject-empty-file.nt", "minLength"),
     ("reject-file-typed.nt", "datatype"),
     ("reject-missing-kind.nt", "minCount"),
     ("reject-two-kinds.nt", "maxCount"),

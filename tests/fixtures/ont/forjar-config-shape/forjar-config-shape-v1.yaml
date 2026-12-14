@@ -22,7 +22,9 @@ shapes:
         pattern: "^[A-Za-z0-9_.-]*$"
       - path: fj:file
         minCount: 1
+        maxCount: 1
         datatype: xsd:string
+        minLength: 1
       - path: fj:kind
         minCount: 1
         maxCount: 1
