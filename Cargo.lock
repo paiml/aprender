@@ -1768,6 +1768,7 @@ dependencies = [
  "aprender-rag",
  "aprender-serve",
  "aprender-test-lib",
+ "aprender-train-protocol",
  "aprender-viz",
  "arrow 60.0.0",
  "axum 0.8.9",
