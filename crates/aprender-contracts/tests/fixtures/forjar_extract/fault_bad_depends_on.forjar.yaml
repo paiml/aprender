@@ -1,0 +1,10 @@
+version: '1.0'
+name: fault-bad-depends-on
+resources:
+  base-file:
+    type: file
+    path: /tmp/base
+  bad-dep-task:
+    type: task
+    depends_on: base-file
+    command: "echo fail"

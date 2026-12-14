@@ -1,0 +1,43 @@
+version: '1.0'
+name: forjar-extract-fixture
+description: Conforming fixture exercising GateResource, ActionResource, Loop, Resource, and dependsOn
+
+machines:
+  local:
+    hostname: localhost
+    addr: 127.0.0.1
+
+resources:
+  config-file:
+    type: file
+    machine: local
+    path: /tmp/app.conf
+    content: "ok=1"
+
+  check-gate:
+    type: gate
+    machine: local
+    depends_on: [config-file]
+    command: "pv lint --gate"
+
+  deploy-action:
+    type: action
+    machine: local
+    depends_on: [check-gate]
+    command: |
+      set -euo pipefail
+      echo "deploying"
+
+  rollout-loop:
+    type: loop
+    machine: local
+    depends_on: [deploy-action]
+
+  verify-hosts:
+    type: task
+    machine: local
+    loop: [host-a, host-b]
+    depends_on:
+      - config-file
+      - check-gate
+    command: "echo verified"
