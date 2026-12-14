@@ -124,6 +124,8 @@ fn unclassified_steps_are_extracted_with_step_class_none_never_dropped() {
         "jobs: { check: { steps: [{ id: setup, uses: actions/checkout@v4 }, { id: direct-test, run: cargo test }, { id: third-party, uses: third-party/custom@v1 }, { id: plain-make, run: make plain-check }, { id: unpinned-tc, run: rustup toolchain install nightly }] } }\n",
     )
     .expect("write ci.yml");
+    std::fs::write(tmp.path().join("Makefile"), "plain-check:\n\techo ok\n")
+        .expect("write Makefile");
 
     let g = extract(tmp.path(), None).expect("step_class_none must extract, not fail");
     let wf = ".github/workflows/ci.yml";
@@ -314,5 +316,168 @@ fn regression_quotes_pipes_redirections_toolchain_symlinks_and_empty_jobs() {
         assert!(extract(root, None)
             .expect_err("symlinked workflows dir must fail")
             .contains("UNMEASURED"));
+    }
+}
+
+#[test]
+fn missing_or_unparseable_makefile_target_is_unmeasured_and_names_file() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let wf_dir = root.join(".github/workflows");
+    std::fs::create_dir_all(&wf_dir).expect("create workflows dir");
+    std::fs::write(
+        wf_dir.join("ci.yml"),
+        "jobs:\n  lint:\n    steps:\n      - id: call-missing\n        run: make missing-recipe\n",
+    )
+    .expect("write ci.yml");
+    std::fs::write(root.join("Makefile"), "other:\n\techo ok\n").expect("write Makefile");
+
+    let err = extract(root, None).expect_err("missing Makefile target must fail");
+    assert!(err.contains("UNMEASURED"), "{err}");
+    assert!(err.contains("missing-recipe"), "{err}");
+    assert!(err.contains("Makefile"), "{err}");
+
+    for bad in [
+        "broken_without_colon\n",
+        "\techo orphan\n",
+        "  bad_indent:\n",
+        ": empty_lhs\n",
+        "define UNCLOSED\nbody without endef\n",
+    ] {
+        std::fs::write(root.join("Makefile"), bad).expect("write malformed Makefile");
+        let err = extract(root, None).expect_err("unparseable Makefile must fail");
+        assert!(err.contains("UNMEASURED"), "{bad}: {err}");
+        assert!(err.contains("Makefile"), "{bad}: {err}");
+    }
+}
+
+#[test]
+fn makefile_target_expansion_conditionals_prefixes_and_symlinks() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let wf_dir = root.join(".github/workflows");
+    std::fs::create_dir_all(&wf_dir).expect("create workflows dir");
+
+    std::fs::write(
+        root.join("Makefile"),
+        concat!(
+            "ifdef NVME_TARGET_DIR\n",
+            "  COV_TARGET_DIR := /tmp/cov\n",
+            "  BAR = baz\n",
+            "endif\n",
+            "define HELP_PROSE\n",
+            "arbitrary prose without colon\n",
+            "endef\n",
+            "# comment \\\n",
+            "all:\n",
+            "\t@forjar action run default-all\n",
+            "agg: gate-sub ## doc comment mentioning other targets: missing-target\n",
+            "gate-sub:\n",
+            "\t@# comment inside recipe\n",
+            "\tforjar --config f.yaml gate \\\n",
+            "\t  check\n",
+            "silent-action:\n",
+            "\t@-forjar action run deploy\n",
+            "cond-gate:\n",
+            "\t@echo before\n",
+            "ifeq ($(X),1)\n",
+            "\t@forjar gate run lint\n",
+            "else\n",
+            "\t+echo fallback\n",
+            "endif\n",
+            "inl-gate: dep ; @echo hi; @forjar gate run lint\n",
+            "dep:\n",
+            "\t-echo dep\n",
+            "tc-setup:\n",
+            "\t@# silent comment should not break allowlisted_setup\n",
+            "\t@rustup toolchain install 1.82.0\n",
+            "cov:\n",
+            "\t@echo running cov\n",
+        ),
+    )
+    .expect("write Makefile");
+
+    let wf = wf_dir.join("mk.yml");
+    std::fs::write(
+        &wf,
+        concat!(
+            "jobs:\n",
+            "  mk:\n",
+            "    steps:\n",
+            "      - run: make -C sub -j4 agg && echo done\n",
+            "      - run: make silent-action\n",
+            "      - run: make -j 4 cond-gate\n",
+            "      - run: make -j cond-gate\n",
+            "      - run: env -u FOO make inl-gate\n",
+            "      - run: make FOO=\"a b\" inl-gate\n",
+            "      - run: make FOO=\"a>b\" inl-gate\n",
+            "      - run: make cov COV_TARGET_DIR= 2>&1 | tee \"$RUNNER_TEMP\"/cov.log\n",
+            "      - run: make -C sub\n",
+            "      - run: make tc-setup\n",
+        ),
+    )
+    .expect("write mk.yml");
+
+    let g = extract(root, None).expect("Makefile workflow extracts");
+    let w = ".github/workflows/mk.yml";
+    let expected = [
+        "forjar_gate",
+        "forjar_action",
+        "forjar_gate",
+        "forjar_gate",
+        "forjar_gate",
+        "forjar_gate",
+        "forjar_gate",
+        "none",
+        "forjar_action",
+        "allowlisted_setup",
+    ];
+    for (i, cls) in expected.iter().enumerate() {
+        assert_eq!(
+            step_class(&g, w, "mk", &format!("step-{i}")),
+            *cls,
+            "step-{i}"
+        );
+    }
+
+    let subj0 = iri_path("ci-step", &[w, "mk", "step-0"]);
+    assert!(g
+        .objects(&subj0, &ci("calls"))
+        .contains(&&Term::string("make:agg")));
+    assert!(g
+        .objects(&subj0, &ci("calls"))
+        .contains(&&Term::string("echo done")));
+
+    let subj7 = iri_path("ci-step", &[w, "mk", "step-7"]);
+    assert!(g
+        .objects(&subj7, &ci("calls"))
+        .contains(&&Term::string("make:cov")));
+    assert!(g
+        .objects(&subj7, &ci("calls"))
+        .contains(&&Term::string("tee \"$RUNNER_TEMP\"/cov.log")));
+
+    let subj8 = iri_path("ci-step", &[w, "mk", "step-8"]);
+    assert!(g
+        .objects(&subj8, &ci("calls"))
+        .contains(&&Term::string("make:all")));
+
+    #[cfg(unix)]
+    {
+        std::fs::write(&wf, "jobs:\n  ok:\n    steps:\n      - run: echo ok\n")
+            .expect("restore mk.yml");
+        let real_mk = root.join("real.mk");
+        std::fs::write(&real_mk, "all:\n\techo ok\n").expect("write real.mk");
+        std::fs::remove_file(root.join("Makefile")).expect("remove Makefile");
+        std::os::unix::fs::symlink(&real_mk, root.join("Makefile"))
+            .expect("symlink valid Makefile");
+        assert!(extract(root, None)
+            .expect_err("valid symlink Makefile must fail")
+            .contains("UNMEASURED"));
+        std::fs::remove_file(&real_mk).expect("remove real.mk for dangling symlink");
+        assert!(extract(root, None)
+            .expect_err("dangling symlink Makefile must fail")
+            .contains("UNMEASURED"));
+        std::fs::remove_file(root.join("Makefile")).expect("remove dangling Makefile");
+        assert!(extract(root, None).is_ok(), "absent Makefile must succeed");
     }
 }

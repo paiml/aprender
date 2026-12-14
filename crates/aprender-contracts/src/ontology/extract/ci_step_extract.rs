@@ -1,7 +1,9 @@
-//! CI workflows RDF extractor (`ci:Step`, #8380, Slice 3a).
+//! CI workflows and Makefile recipes RDF extractor (`ci:Step`, #8380, Slice 3b).
 use crate::ontology::rdf::{iri_path, ont, Graph, Term, RDF_TYPE};
 use serde_yaml::Value;
-use std::{collections::BTreeSet, fmt::Display, fs, mem::take, path::Path};
+use std::collections::{BTreeMap, BTreeSet};
+use std::{fmt::Display, fs, io::ErrorKind, mem::take, path::Path};
+type Map<'a> = BTreeMap<&'a str, (Vec<&'a str>, Vec<&'a str>)>;
 type Res<T = ()> = Result<T, String>;
 /// A `ci:*` vocabulary term under `https://ont.paiml.dev/v1alpha1/ci/`.
 pub fn ci(name: &str) -> String {
@@ -16,7 +18,7 @@ fn is_ver(s: &str) -> bool {
 fn has(l: &str, t: &str) -> bool {
     l.split(' ').any(|x| x == t)
 }
-/// Extract `.github/workflows/*.{yml,yaml}` steps (`Err("UNMEASURED...")` on fault).
+/// Extract `.github/workflows/*.{yml,yaml}` and `Makefile` recipes (`Err("UNMEASURED...")` on fault).
 pub fn extract(root: &Path, exp: Option<&[String]>) -> Res<Graph> {
     let wfd = root.join(".github/workflows");
     if !fs::symlink_metadata(&wfd).is_ok_and(|m| m.file_type().is_dir()) {
@@ -42,11 +44,100 @@ pub fn extract(root: &Path, exp: Option<&[String]>) -> Res<Graph> {
         let d: Vec<_> = w.symmetric_difference(&hit).collect();
         return Err(err("workflows", format_args!("mismatch {d:?}")));
     }
-    let mut g = Graph::new();
-    hit.iter().try_for_each(|w| wf(root, w, &mut g))?;
+    let (mut mk, mut g) = (String::new(), Graph::new());
+    let ts = read_makefile(root, &mut mk)?;
+    hit.iter().try_for_each(|w| wf(root, w, &ts, &mut g))?;
     Ok(g)
 }
-fn wf(root: &Path, wf: &str, g: &mut Graph) -> Res {
+fn read_makefile<'a>(root: &Path, buf: &'a mut String) -> Res<Map<'a>> {
+    let (p, mut ts, mut cur, mut def) = (root.join("Makefile"), Map::new(), Vec::new(), false);
+    let raw = match fs::symlink_metadata(&p) {
+        Ok(m) if !m.file_type().is_file() => return Err(err("Makefile", p.display())),
+        Ok(_) => fs::read_to_string(&p).map_err(|e| err("Makefile", e))?,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(ts),
+        Err(e) => return Err(err("Makefile", e)),
+    };
+    let k = |l: &&str| l.starts_with('\t') || !l.trim_start().starts_with('#');
+    let xs: Vec<_> = raw.lines().filter(k).collect();
+    *buf = xs.join("\n").replace("\\\n", " ");
+    for (i, l) in buf.lines().enumerate() {
+        mk_ln(i + 1, l, &mut cur, &mut def, &mut ts)?;
+    }
+    if def {
+        return Err(err("Makefile", "unclosed define"));
+    }
+    Ok(ts)
+}
+fn mk_ln<'a>(i: usize, l: &'a str, c: &mut Vec<&'a str>, d: &mut bool, m: &mut Map<'a>) -> Res {
+    let t = l.trim();
+    let kw = t.split([' ', '\t', '(', '#']).next().unwrap_or("");
+    let hd = l.split(';').next().unwrap_or(l);
+    let eq = hd.split(':').next().is_some_and(|a| a.contains('=')) || hd.contains(":=");
+    let dirs = "include -include sinclude export unexport override vpath undefine";
+    match (l.starts_with('\t'), *d, l.starts_with(' ')) {
+        (_, true, _) => *d = kw != "endef",
+        (false, _, _)
+            if kw == "define"
+                || t.starts_with("override define")
+                || t.starts_with("export define") =>
+        {
+            *d = true;
+        }
+        _ if t.is_empty() => {}
+        (false, _, _) if has("ifeq ifneq ifdef ifndef else endif", kw) => {}
+        (true, _, _) if !c.is_empty() => c.iter().for_each(|n| m.entry(*n).or_default().1.push(t)),
+        (false, _, _) if has(dirs, kw) || eq => c.clear(),
+        (false, false, false) => {
+            let (lhs, rest) = t.split_once(':').ok_or_else(|| err("Makefile", i))?;
+            *c = lhs.split_whitespace().collect();
+            c.first().ok_or_else(|| err("Makefile", i))?;
+            let (rhs, inl) = match rest.split_once('#') {
+                Some((before, _)) if !before.contains(';') => (before, ""),
+                _ => rest.split_once(';').unwrap_or((rest, "")),
+            };
+            let ds = rhs.trim_start_matches(':').split_whitespace();
+            let r = Some(inl.trim()).filter(|s| !s.is_empty());
+            c.iter()
+                .for_each(|n| m.entry(*n).or_default().0.extend(ds.clone()));
+            c.iter().for_each(|n| m.entry(*n).or_default().1.extend(r));
+        }
+        _ => return Err(err("Makefile", i)),
+    }
+    Ok(())
+}
+fn split_cmds(s: &str, mk: bool) -> Vec<String> {
+    let p: &[char] = if mk {
+        &['@', '-', '+', ' ', '\t']
+    } else {
+        &[' ', '\t']
+    };
+    super::claims::normalise(s)
+        .iter()
+        .flat_map(|l| sh(l, true))
+        .map(|c| c.trim_start_matches(p).trim().to_string())
+        .filter(|c| !c.is_empty() && (!mk || !c.starts_with('#')))
+        .collect()
+}
+fn resolve(cmd: &str, ts: &Map<'_>, out: &mut Vec<String>) -> Res<Vec<String>> {
+    let Some(mut st) = args(cmd, "make") else {
+        out.push(cmd.into());
+        return Ok(vec![cmd.into()]);
+    };
+    st.is_empty().then(|| st.push("all".into()));
+    let calls: Vec<_> = st.iter().map(|t| format!("make:{t}")).collect();
+    let mut seen = BTreeSet::new();
+    while let Some(k) = st.pop() {
+        let (deps, cmds) = ts.get(k.as_str()).ok_or_else(|| err("Makefile", &k))?;
+        if seen.insert(k) {
+            deps.iter()
+                .filter(|d| ts.contains_key(**d))
+                .for_each(|d| st.push((*d).into()));
+            cmds.iter().for_each(|c| out.extend(split_cmds(c, true)));
+        }
+    }
+    Ok(calls)
+}
+fn wf(root: &Path, wf: &str, ts: &Map<'_>, g: &mut Graph) -> Res {
     let raw = fs::read_to_string(root.join(wf)).map_err(|e| err(wf, e))?;
     let doc: Value = serde_yaml::from_str(&raw).map_err(|e| err(wf, e))?;
     let jobs = doc["jobs"].as_mapping().filter(|m| !m.is_empty());
@@ -58,7 +149,7 @@ fn wf(root: &Path, wf: &str, g: &mut Graph) -> Res {
             Some(Value::Sequence(xs)) if !xs.is_empty() => xs,
             _ => return Err(err(wf, job)),
         };
-        (0..xs.len()).try_for_each(|i| step(wf, job, i, &xs[i], g))?;
+        (0..xs.len()).try_for_each(|i| step(wf, job, i, &xs[i], ts, g))?;
     }
     Ok(())
 }
@@ -80,7 +171,7 @@ fn tc(c: &str) -> bool {
             || sc("sh")
             || sc("bash"))
 }
-fn step(wf: &str, j: &str, i: usize, v: &Value, g: &mut Graph) -> Res {
+fn step(wf: &str, j: &str, i: usize, v: &Value, ts: &Map<'_>, g: &mut Graph) -> Res {
     let sm = v.as_mapping().ok_or_else(|| err(wf, j))?;
     let sid = ys(sm, "id", wf)?.map_or_else(|| format!("step-{i}"), str::to_string);
     let subj = iri_path("ci-step", &[wf, j, &sid]);
@@ -90,18 +181,16 @@ fn step(wf: &str, j: &str, i: usize, v: &Value, g: &mut Graph) -> Res {
     g.insert(subj.clone(), RDF_TYPE, Term::iri(ci("Step")));
     let mut add = |p, v: Option<&str>| v.map(|x| g.insert(subj.clone(), ci(p), Term::string(x)));
     let _ = [("workflow", wf), ("job", j), ("stepId", &sid)].map(|(p, v)| add(p, Some(v)));
-    let uses = ys(sm, "uses", wf)?;
+    let (uses, mut cmds) = (ys(sm, "uses", wf)?, Vec::new());
     let _ = [("name", ys(sm, "name", wf)?), ("calls", uses)].map(|(p, v)| add(p, v));
-    let xs = ys(sm, "run", wf)?
-        .map(super::claims::normalise)
-        .unwrap_or_default();
-    let cmds: Vec<String> = xs
-        .iter()
-        .flat_map(|l| sh(l, true))
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| s.trim().into())
-        .collect();
-    cmds.iter().for_each(|c| _ = add("calls", Some(c)));
+    for cmd in ys(sm, "run", wf)?
+        .map(|r| split_cmds(r, false))
+        .unwrap_or_default()
+    {
+        resolve(&cmd, ts, &mut cmds)?
+            .iter()
+            .for_each(|c| _ = add("calls", Some(c)));
+    }
     let fjs: Vec<_> = cmds.iter().filter_map(|c| args(c, "forjar")).collect();
     let fj = |s: &str| fjs.iter().any(|a| a.first().is_some_and(|x| x == s));
     let allow = "actions/checkout actions/cache actions/cache/restore actions/cache/save swatinem/rust-cache actions/upload-artifact actions/download-artifact";
