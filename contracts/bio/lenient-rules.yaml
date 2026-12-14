@@ -1,0 +1,48 @@
+# Contract BIO-LENIENT-001: the lenient-read rule set is closed, named, and empty until each rule is tested.
+# Source: docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md (Part I, section 8.2)
+# Code of record: crates/aprender-bio/tables/lenient-rules.yaml (the table the crate reads)
+
+contract_id: BIO-LENIENT-001
+version: 1.0.0
+status: PROPOSED
+statement: "A reader accepts a grammar deviation only when it is a named entry of the lenient-rules table, and every entry has a test that runs its opt-in; the table is empty today"
+checked_by: "crates/aprender-bio/src/refusal_registry_tests.rs (lenient_rules_table_is_empty, lenient_check_names_an_entry_when_the_table_gains_one)"
+planted_defect: "An unnamed lenient deviation, or a table entry with no test, added without changing the check"
+spec_ref: "docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md#8.2"
+bound_modules:
+  - crates/aprender-bio/tables/lenient-rules.yaml
+  - crates/aprender-bio/src/refusal_registry_tests.rs
+
+metadata:
+  version: "1.0.0"
+  created: "2026-12-14"
+  author: "PAIML Engineering"
+  kind: "schema"
+  layer: "3"
+  references:
+    - "APR-BIO-NB-001 (docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md)"
+    - "BIO-Q4 (writers are strict; lenient applies to reading only)"
+  description: "Lenient mode is opt-in, read-only, and limited to named grammar deltas. Unlisted deviations always error."
+
+equations:
+  named_only:
+    description: "A lenient deviation exists only as a row of the lenient-rules table"
+    formula: "lenient_accepted(d) implies d in rules(lenient-rules.yaml)"
+  tested_entry:
+    description: "Each row has a test that executes its --lenient opt-in"
+    formula: "r in rules implies exists test t: executes(t, opt_in(r))"
+  empty_today:
+    description: "The table holds no rows until the two conditions above are met"
+    formula: "|rules(lenient-rules.yaml)| == 0"
+
+falsification_tests:
+  - id: FALSIFY-BIO-LENIENT-001
+    description: "The table has no entries; the in-crate check passes only on `rules: []`"
+    test: "crates/aprender-bio/src/refusal_registry_tests.rs::lenient_rules_table_is_empty"
+    prediction: "check_lenient accepts the table only when its sole body line is `rules: []`"
+    if_fails: "An entry was added to lenient-rules.yaml without its test and check change"
+  - id: FALSIFY-BIO-LENIENT-002
+    description: "The check names the first body line when the table gains an entry or extra content"
+    test: "crates/aprender-bio/src/refusal_registry_tests.rs::lenient_check_names_an_entry_when_the_table_gains_one"
+    prediction: "`rules:` followed by an entry, `rules: []` followed by extra content, and an empty file are each refused"
+    if_fails: "The check accepts a non-empty or malformed lenient table"
