@@ -37,19 +37,37 @@ fn a_complete_manifest_conforms_exit_0() {
     assert!(text.contains("0 violation(s)"), "{text}");
 }
 
+/// Number of `Violation` lines in the report; a rejecting case must break exactly one constraint.
+fn violations(text: &str) -> usize {
+    text.lines().filter(|l| l.starts_with("Violation ")).count()
+}
+
 #[test]
 fn each_rule_violation_exits_1_and_names_the_rule() {
+    // One case per constraint in shapes.yaml (14), each breaking exactly that one constraint.
     for (case, want) in [
         ("missing-sha", "pinnedCommit"),
+        ("pinned-two-commits", "pinnedCommit"),
         ("short-sha", "pinnedCommit"),
         ("missing-target-count", "declaredTargetCount"),
+        ("target-count-two", "declaredTargetCount"),
+        ("target-count-not-integer", "declaredTargetCount"),
+        ("no-bundle", "#bundle"),
         ("bundle-no-path", "#path"),
+        ("bundle-two-paths", "#path"),
         ("bundle-no-sha256", "sha256"),
+        ("bundle-two-sha256", "sha256"),
         ("bundle-short-sha256", "sha256"),
         ("target-no-manifest", "ofManifest"),
+        ("target-two-manifests", "ofManifest"),
     ] {
         let (code, text) = judge(case);
         assert_eq!(code, 1, "{case}: {text}");
+        assert_eq!(
+            violations(&text),
+            1,
+            "{case} must break exactly one constraint: {text}"
+        );
         assert!(text.contains(want), "{case}: {text}");
     }
 }

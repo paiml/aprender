@@ -1,0 +1,7 @@
+<https://example.org/demo#m1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://example.org/demo#Manifest> .
+<https://example.org/demo#m1> <https://example.org/demo#pinnedCommit> "0123456789abcdef0123456789abcdef01234567" .
+<https://example.org/demo#m1> <https://example.org/demo#declaredTargetCount> "2" .
+<https://example.org/demo#t1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://example.org/demo#Target> .
+<https://example.org/demo#t1> <https://example.org/demo#ofManifest> <https://example.org/demo#m1> .
+<https://example.org/demo#t2> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://example.org/demo#Target> .
+<https://example.org/demo#t2> <https://example.org/demo#ofManifest> <https://example.org/demo#m1> .
