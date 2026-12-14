@@ -1,0 +1,265 @@
+//! G6 Vocab / `lm_head` dimension alignment tests for `AprTransformer::from_apr_bytes`.
+
+use crate::apr_transformer::AprTransformer;
+
+const MAGIC: [u8; 4] = [0x41, 0x50, 0x52, 0x00];
+const HEADER_SIZE: usize = 64;
+const DTYPE_F32: u8 = 0;
+
+struct TensorDef {
+    name: String,
+    dtype: u8,
+    dims: Vec<u64>,
+    data: Vec<u8>,
+}
+
+fn build_apr_v2(metadata_json: &str, tensors: &[TensorDef]) -> Vec<u8> {
+    let metadata_bytes = metadata_json.as_bytes();
+    let metadata_padded_size = metadata_bytes.len().div_ceil(64) * 64;
+
+    let mut index_bytes = Vec::new();
+    let mut current_offset = 0u64;
+    for t in tensors {
+        index_bytes.extend_from_slice(&(t.name.len() as u16).to_le_bytes());
+        index_bytes.extend_from_slice(t.name.as_bytes());
+        index_bytes.push(t.dtype);
+        index_bytes.push(t.dims.len() as u8);
+        for &dim in &t.dims {
+            index_bytes.extend_from_slice(&dim.to_le_bytes());
+        }
+        index_bytes.extend_from_slice(&current_offset.to_le_bytes());
+        index_bytes.extend_from_slice(&(t.data.len() as u64).to_le_bytes());
+        current_offset += t.data.len() as u64;
+    }
+
+    let tensor_index_offset = HEADER_SIZE as u64 + metadata_padded_size as u64;
+    let data_offset = tensor_index_offset + index_bytes.len() as u64;
+    let total_data_size: usize = tensors.iter().map(|t| t.data.len()).sum();
+    let mut buf = vec![0u8; data_offset as usize + total_data_size];
+
+    buf[0..4].copy_from_slice(&MAGIC);
+    buf[4] = 2;
+    buf[8..12].copy_from_slice(&(tensors.len() as u32).to_le_bytes());
+    buf[12..20].copy_from_slice(&(HEADER_SIZE as u64).to_le_bytes());
+    buf[20..24].copy_from_slice(&(metadata_bytes.len() as u32).to_le_bytes());
+    buf[24..32].copy_from_slice(&tensor_index_offset.to_le_bytes());
+    buf[32..40].copy_from_slice(&data_offset.to_le_bytes());
+    buf[HEADER_SIZE..HEADER_SIZE + metadata_bytes.len()].copy_from_slice(metadata_bytes);
+
+    let idx_start = tensor_index_offset as usize;
+    buf[idx_start..idx_start + index_bytes.len()].copy_from_slice(&index_bytes);
+
+    let mut pos = data_offset as usize;
+    for t in tensors {
+        buf[pos..pos + t.data.len()].copy_from_slice(&t.data);
+        pos += t.data.len();
+    }
+    buf
+}
+
+fn make_f32_data(num_elements: usize, value: f32) -> Vec<u8> {
+    let mut data = Vec::with_capacity(num_elements * 4);
+    for i in 0..num_elements {
+        let v = value + ((i % 13) as f32) * 0.001;
+        data.extend_from_slice(&v.to_le_bytes());
+    }
+    data
+}
+
+fn vocab_json_array(count: usize) -> String {
+    let quoted: Vec<String> = (0..count).map(|i| format!("\"tok_{i}\"")).collect();
+    format!("[{}]", quoted.join(","))
+}
+
+fn base_tensors(embed_vocab: usize, lm_head_vocab: usize, hidden: usize) -> Vec<TensorDef> {
+    let intermediate = hidden * 2;
+    vec![
+        TensorDef {
+            name: "model.embed_tokens.weight".into(),
+            dtype: DTYPE_F32,
+            dims: vec![embed_vocab as u64, hidden as u64],
+            data: make_f32_data(embed_vocab * hidden, 0.05),
+        },
+        TensorDef {
+            name: "model.layers.0.input_layernorm.weight".into(),
+            dtype: DTYPE_F32,
+            dims: vec![hidden as u64],
+            data: make_f32_data(hidden, 1.0),
+        },
+        TensorDef {
+            name: "model.layers.0.self_attn.q_proj.weight".into(),
+            dtype: DTYPE_F32,
+            dims: vec![hidden as u64, hidden as u64],
+            data: make_f32_data(hidden * hidden, 0.02),
+        },
+        TensorDef {
+            name: "model.layers.0.self_attn.k_proj.weight".into(),
+            dtype: DTYPE_F32,
+            dims: vec![hidden as u64, hidden as u64],
+            data: make_f32_data(hidden * hidden, 0.02),
+        },
+        TensorDef {
+            name: "model.layers.0.self_attn.v_proj.weight".into(),
+            dtype: DTYPE_F32,
+            dims: vec![hidden as u64, hidden as u64],
+            data: make_f32_data(hidden * hidden, 0.02),
+        },
+        TensorDef {
+            name: "model.layers.0.self_attn.o_proj.weight".into(),
+            dtype: DTYPE_F32,
+            dims: vec![hidden as u64, hidden as u64],
+            data: make_f32_data(hidden * hidden, 0.02),
+        },
+        TensorDef {
+            name: "model.layers.0.post_attention_layernorm.weight".into(),
+            dtype: DTYPE_F32,
+            dims: vec![hidden as u64],
+            data: make_f32_data(hidden, 1.0),
+        },
+        TensorDef {
+            name: "model.layers.0.mlp.gate_proj.weight".into(),
+            dtype: DTYPE_F32,
+            dims: vec![intermediate as u64, hidden as u64],
+            data: make_f32_data(intermediate * hidden, 0.02),
+        },
+        TensorDef {
+            name: "model.layers.0.mlp.up_proj.weight".into(),
+            dtype: DTYPE_F32,
+            dims: vec![intermediate as u64, hidden as u64],
+            data: make_f32_data(intermediate * hidden, 0.02),
+        },
+        TensorDef {
+            name: "model.layers.0.mlp.down_proj.weight".into(),
+            dtype: DTYPE_F32,
+            dims: vec![hidden as u64, intermediate as u64],
+            data: make_f32_data(hidden * intermediate, 0.02),
+        },
+        TensorDef {
+            name: "model.norm.weight".into(),
+            dtype: DTYPE_F32,
+            dims: vec![hidden as u64],
+            data: make_f32_data(hidden, 1.0),
+        },
+        TensorDef {
+            name: "lm_head.weight".into(),
+            dtype: DTYPE_F32,
+            dims: vec![lm_head_vocab as u64, hidden as u64],
+            data: make_f32_data(lm_head_vocab * hidden, 0.03),
+        },
+    ]
+}
+
+#[test]
+fn from_apr_bytes_preserves_padded_lm_head_and_qwen4_text_config() {
+    let vocab = 32;
+    let tok_len = 20;
+    let hidden = 16;
+    let tok_arr = vocab_json_array(tok_len);
+    let meta = format!(
+        r#"{{
+            "architecture": "qwen2",
+            "hf_model_type": "qwen4_exp",
+            "text_config": {{
+                "hidden_size": {hidden},
+                "num_hidden_layers": 1,
+                "num_attention_heads": 4,
+                "num_key_value_heads": 4,
+                "vocab_size": {vocab},
+                "intermediate_size": 32,
+                "rms_norm_eps": 1e-6,
+                "rope_theta": 10000.0
+            }},
+            "tokenizer.vocabulary": {tok_arr}
+        }}"#
+    );
+    let data = build_apr_v2(&meta, &base_tensors(vocab, vocab, hidden));
+    let apr = AprTransformer::from_apr_bytes(&data)
+        .expect("padded lm_head with qwen4 text_config must load");
+    assert_eq!(apr.config.vocab_size, vocab);
+    assert_eq!(apr.config.hidden_dim, hidden);
+    assert_eq!(apr.lm_head_f32().len(), vocab * hidden);
+    let logits = apr.forward(&[1, 2]).expect("forward with padded lm_head");
+    assert_eq!(logits.len(), vocab);
+    assert!(logits.iter().all(|v| v.is_finite()), "logits must be finite");
+}
+
+#[test]
+fn from_apr_bytes_rejects_tokenizer_exceeding_lm_head_vocab() {
+    let vocab = 16;
+    let hidden = 8;
+    let tok_arr = vocab_json_array(20);
+    let meta = format!(
+        r#"{{
+            "architecture": "qwen2",
+            "hidden_size": {hidden},
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 2,
+            "vocab_size": {vocab},
+            "intermediate_size": 16,
+            "tokenizer.vocabulary": {tok_arr}
+        }}"#
+    );
+    let data = build_apr_v2(&meta, &base_tensors(vocab, vocab, hidden));
+    let err = AprTransformer::from_apr_bytes(&data)
+        .expect_err("tokenizer.vocabulary (20) > lm_head_vocab (16) must fail closed");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("vocab") || msg.contains("tokenizer"),
+        "unexpected error: {msg}"
+    );
+}
+
+#[test]
+fn from_apr_bytes_rejects_truncated_lm_head_weight() {
+    let vocab = 16;
+    let hidden = 8;
+    let tok_arr = vocab_json_array(12);
+    let meta = format!(
+        r#"{{
+            "architecture": "qwen2",
+            "hidden_size": {hidden},
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 2,
+            "vocab_size": {vocab},
+            "intermediate_size": 16,
+            "tokenizer.vocabulary": {tok_arr}
+        }}"#
+    );
+    let data = build_apr_v2(&meta, &base_tensors(vocab, 8, hidden));
+    let err = AprTransformer::from_apr_bytes(&data)
+        .expect_err("truncated lm_head.weight (8 vs 16) must fail closed");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("LM head") || msg.contains("vocab") || msg.contains("dims"),
+        "unexpected error: {msg}"
+    );
+}
+
+#[test]
+fn from_apr_bytes_rejects_truncated_embedding_weight() {
+    let vocab = 16;
+    let hidden = 8;
+    let tok_arr = vocab_json_array(12);
+    let meta = format!(
+        r#"{{
+            "architecture": "qwen2",
+            "hidden_size": {hidden},
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 2,
+            "vocab_size": {vocab},
+            "intermediate_size": 16,
+            "tokenizer.vocabulary": {tok_arr}
+        }}"#
+    );
+    let data = build_apr_v2(&meta, &base_tensors(8, vocab, hidden));
+    let err = AprTransformer::from_apr_bytes(&data)
+        .expect_err("truncated embed_tokens.weight (8 vs 16) must fail closed");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("Embedding") || msg.contains("vocab") || msg.contains("dims"),
+        "unexpected error: {msg}"
+    );
+}

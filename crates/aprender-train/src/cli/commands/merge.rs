@@ -8,7 +8,7 @@ use crate::merge::{
     dare_merge, ensemble_merge, slerp_merge, ties_merge, DareConfig, EnsembleConfig, Model,
     SlerpConfig, TiesConfig,
 };
-use safetensors::SafeTensors;
+use safetensors::{tensor::Dtype, SafeTensors};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -249,6 +249,46 @@ fn add_scaled_lora_delta(
     }
 }
 
+fn validate_merge_vocab_shapes(
+    base_path: &Path,
+    base_tensors: &SafeTensors<'_>,
+) -> Result<(), String> {
+    let embed = base_tensors
+        .tensor("model.embed_tokens.weight")
+        .or_else(|_| base_tensors.tensor("embed_tokens.weight"))
+        .ok();
+    let head = base_tensors
+        .tensor("lm_head.weight")
+        .or_else(|_| base_tensors.tensor("output.weight"))
+        .ok();
+    for (label, tv) in [("embed_tokens", &embed), ("lm_head", &head)] {
+        if let Some(t) =
+            tv.as_ref().filter(|t| t.shape().len() != 2 || t.shape()[0] == 0 || t.shape()[1] == 0)
+        {
+            return Err(format!("Base {label} tensor has invalid shape {:?}", t.shape()));
+        }
+    }
+    if let (Some(e), Some(h)) = (&embed, &head) {
+        if e.shape() != h.shape() {
+            return Err(format!("Base embed_tokens {:?} != lm_head {:?}", e.shape(), h.shape()));
+        }
+    }
+    let lm_vocab = head.or(embed).map_or(0, |t| t.shape()[0]);
+    if let Some(p) =
+        base_path.parent().map(|d| d.join("tokenizer.json")).filter(|p| p.exists() && lm_vocab > 0)
+    {
+        let tok = crate::tokenizer::HfTokenizer::from_file(&p)
+            .map_err(|e| format!("Invalid tokenizer.json: {e}"))?;
+        if tok.vocab_size() > lm_vocab {
+            return Err(format!(
+                "Tokenizer vocab_size ({}) exceeds lm_head vocab ({lm_vocab})",
+                tok.vocab_size()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Merge LoRA adapter into base model (ENT-LoRA-017)
 ///
 /// Computes W_merged = W_base + scale * B @ A for each adapted module,
@@ -304,6 +344,7 @@ fn run_lora_adapter_merge(args: &MergeArgs, level: LogLevel) -> Result<(), Strin
     let base_data = std::fs::read(base_path).map_err(|e| format!("Read base model: {e}"))?;
     let base_tensors =
         SafeTensors::deserialize(&base_data).map_err(|e| format!("Parse base model: {e}"))?;
+    validate_merge_vocab_shapes(base_path, &base_tensors)?;
 
     // Load adapter
     let adapter_data = std::fs::read(&adapter_path).map_err(|e| format!("Read adapter: {e}"))?;
@@ -319,8 +360,8 @@ fn run_lora_adapter_merge(args: &MergeArgs, level: LogLevel) -> Result<(), Strin
     let lora_pairs = build_lora_pairs(&adapter_names, &adapter_tensors)?;
     let mut merged_count = 0usize;
 
-    // Prepare output tensors
-    let mut output_tensors: Vec<(String, Vec<u8>, Vec<usize>)> = Vec::new();
+    // Prepare output tensors (preserving original dtype for passthrough weights)
+    let mut output_tensors: Vec<(String, Vec<u8>, Vec<usize>, Dtype)> = Vec::new();
 
     for name in &base_names {
         let base_t = base_tensors.tensor(name).map_err(|e| format!("Get tensor {name}: {e}"))?;
@@ -345,27 +386,23 @@ fn run_lora_adapter_merge(args: &MergeArgs, level: LogLevel) -> Result<(), Strin
             add_scaled_lora_delta(&mut merged, &b_f32, &a_f32, (d_out, r, d_in), scale);
 
             let bytes: Vec<u8> = bytemuck::cast_slice(&merged).to_vec();
-            output_tensors.push((name.clone(), bytes, shape));
+            output_tensors.push((name.clone(), bytes, shape, Dtype::F32));
             merged_count += 1;
         } else {
-            // Pass through base tensor unchanged
-            output_tensors.push((name.clone(), base_t.data().to_vec(), shape));
+            // Pass through base tensor unchanged with its native dtype
+            output_tensors.push((name.clone(), base_t.data().to_vec(), shape, base_t.dtype()));
         }
     }
 
-    // Serialize to safetensors
+    // Serialize to safetensors without silently dropping tensors
     let views: Vec<(&str, safetensors::tensor::TensorView<'_>)> = output_tensors
         .iter()
-        .filter_map(|(name, bytes, shape)| {
-            safetensors::tensor::TensorView::new(
-                safetensors::tensor::Dtype::F32,
-                shape.clone(),
-                bytes,
-            )
-            .ok()
-            .map(|view| (name.as_str(), view))
+        .map(|(n, b, s, dt)| {
+            safetensors::tensor::TensorView::new(*dt, s.clone(), b)
+                .map(|v| (n.as_str(), v))
+                .map_err(|e| format!("Tensor {n}: {e}"))
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
 
     let mut metadata = std::collections::BTreeMap::new();
     metadata.insert("format".to_string(), "entrenar-merged-lora".to_string());

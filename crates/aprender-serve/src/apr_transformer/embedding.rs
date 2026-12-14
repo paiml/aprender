@@ -11,8 +11,14 @@ impl AprTransformer {
             .get("model_config")
             .and_then(serde_json::Value::as_str)
             .and_then(|s| serde_json::from_str(s).ok());
+        let text_config = metadata.get("text_config").filter(|v| v.is_object());
         let fallback = |key: &str| -> Option<&serde_json::Value> {
-            model_config_parsed.as_ref().and_then(|mc| mc.get(key))
+            text_config.and_then(|tc| tc.get(key)).or_else(|| {
+                model_config_parsed.as_ref().and_then(|mc| {
+                    mc.get(key)
+                        .or_else(|| mc.get("text_config").and_then(|tc| tc.get(key)))
+                })
+            })
         };
 
         let hidden_dim = metadata
@@ -251,6 +257,43 @@ impl AprTransformer {
         tensors
     }
 
+    fn validate_vocab_tensor_shape(
+        tensors: &std::collections::BTreeMap<String, (usize, usize, Vec<usize>, u8)>,
+        names: &[&str],
+        elements: usize,
+        vocab_size: usize,
+        hidden_dim: usize,
+        label: &str,
+        allow_empty: bool,
+    ) -> Result<()> {
+        if vocab_size == 0 || hidden_dim == 0 || (allow_empty && elements == 0) {
+            return Ok(());
+        }
+        let expected = vocab_size * hidden_dim;
+        if elements != expected {
+            return Err(RealizarError::FormatError { reason: format!("{label} len {elements} != {expected}") });
+        }
+        let Some((name, dims)) = names.iter().find_map(|n| tensors.get(*n).map(|t| (*n, &t.2))) else { return Ok(()); };
+        let valid = match dims.as_slice() {
+            [d] => *d == expected,
+            [r, c] => (*r == vocab_size && *c == hidden_dim) || (*r == hidden_dim && *c == vocab_size),
+            _ => true,
+        };
+        if !valid {
+            return Err(RealizarError::FormatError { reason: format!("{label} '{name}' dims {dims:?} != [{vocab_size}, {hidden_dim}]") });
+        }
+        Ok(())
+    }
+
+    fn validate_metadata_tok_vocab(metadata: &serde_json::Value, vocab_size: usize) -> Result<()> {
+        let arr_len = metadata.get("tokenizer.vocabulary").and_then(serde_json::Value::as_array).map_or(0, Vec::len);
+        let tok_vocab = arr_len.max(metadata.get("tokenizer.vocab_size").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize);
+        if vocab_size > 0 && tok_vocab > vocab_size {
+            return Err(RealizarError::FormatError { reason: format!("Tokenizer vocab ({tok_vocab}) exceeds vocab_size ({vocab_size})") });
+        }
+        Ok(())
+    }
+
     /// Search for embedding tensor name and return its dimensions
     fn find_embedding_dims(
         tensors: &std::collections::BTreeMap<String, (usize, usize, Vec<usize>, u8)>,
@@ -396,6 +439,15 @@ impl AprTransformer {
 
         // GH-187: Sanity check - verify embedding produces non-garbage for token 0
         Self::validate_embedding_token0(&token_embedding, hidden_dim, debug_enabled);
+        Self::validate_vocab_tensor_shape(
+            tensors,
+            &["model.embed_tokens.weight", "token_embd.weight", "tok_embeddings.weight"],
+            token_embedding.len(),
+            vocab_size,
+            hidden_dim,
+            "Embedding",
+            false,
+        )?;
 
         // GH-253: Only log embedding size in debug mode
         if debug_enabled {
@@ -431,14 +483,13 @@ impl AprTransformer {
         debug_enabled: bool,
     ) -> Result<(Vec<f32>, Option<Vec<u8>>, Option<Vec<u8>>, bool)> {
         if debug_enabled {
-            for name in &["lm_head.weight", "output.weight"] {
-                if let Some((_offset, _size, dims, dtype)) = tensors.get(*name) {
-                    eprintln!(
-                        "[APR-LOAD] LM head tensor '{}': dims={:?}, dtype={}, expected [vocab={}, hidden={}]",
-                        name, dims, dtype, vocab_size, hidden_dim
-                    );
-                    break;
-                }
+            if let Some((name, dims, dtype)) = ["lm_head.weight", "output.weight"]
+                .iter()
+                .find_map(|n| tensors.get(*n).map(|(_, _, dims, dt)| (*n, dims, dt)))
+            {
+                eprintln!(
+                    "[APR-LOAD] LM head tensor '{name}': dims={dims:?}, dtype={dtype}, expected [vocab={vocab_size}, hidden={hidden_dim}]"
+                );
             }
         }
 
@@ -560,6 +611,7 @@ impl AprTransformer {
 
         // Extract architecture info from metadata
         let config = Self::parse_apr_metadata_config(&metadata);
+        Self::validate_metadata_tok_vocab(&metadata, config.vocab_size)?;
 
         let debug_enabled = std::env::var("REALIZE_DEBUG").is_ok();
         if debug_enabled {
@@ -634,6 +686,15 @@ impl AprTransformer {
             Self::load_apr_lm_head(
                 &lookup, &tensors, config.vocab_size, config.hidden_dim, debug_enabled,
             )?;
+        Self::validate_vocab_tensor_shape(
+            &tensors,
+            &["lm_head.weight", "output.weight"],
+            lm_head_weight.len(),
+            config.vocab_size,
+            config.hidden_dim,
+            "LM head",
+            true,
+        )?;
 
         // ALB-094: Use explicit head_dim when available (MoE models like Qwen3.5)
         let head_dim = config.explicit_head_dim.unwrap_or(config.hidden_dim / config.num_heads);

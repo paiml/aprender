@@ -87,6 +87,16 @@ impl InstructPipeline {
     ///
     /// # Errors
     /// Returns error if model files cannot be loaded.
+    fn validate_tokenizer_vocab(tok: &HfTokenizer, model_vocab_size: usize) -> crate::Result<()> {
+        if model_vocab_size > 0 && tok.vocab_size() > model_vocab_size {
+            return Err(crate::Error::ConfigError(format!(
+                "Tokenizer vocab_size ({}) exceeds model vocab_size ({model_vocab_size})",
+                tok.vocab_size(),
+            )));
+        }
+        Ok(())
+    }
+
     pub fn from_pretrained(
         model_dir: &Path,
         model_config: &TransformerConfig,
@@ -109,13 +119,15 @@ impl InstructPipeline {
         // CONTRACT: Training requires a BPE tokenizer — byte-fallback is not acceptable.
         let tokenizer_path = model_dir.join("tokenizer.json");
         let tokenizer = if tokenizer_path.exists() {
-            Some(HfTokenizer::from_file(&tokenizer_path).map_err(|e| {
+            let tok = HfTokenizer::from_file(&tokenizer_path).map_err(|e| {
                 crate::Error::ConfigError(format!(
                     "Failed to load tokenizer from '{}': {e}. \
                      Training requires a BPE tokenizer.",
                     tokenizer_path.display(),
                 ))
-            })?)
+            })?;
+            Self::validate_tokenizer_vocab(&tok, model_config.vocab_size)?;
+            Some(tok)
         } else {
             return Err(crate::Error::ConfigError(format!(
                 "No tokenizer.json found in '{}'. Training requires a BPE tokenizer.",
@@ -253,13 +265,7 @@ impl InstructPipeline {
             }
         };
         if let Some(ref tok) = tokenizer {
-            if model_config.vocab_size > 0 && tok.vocab_size() > model_config.vocab_size {
-                return Err(crate::Error::ConfigError(format!(
-                    "Tokenizer vocab_size ({}) exceeds model vocab_size ({})",
-                    tok.vocab_size(),
-                    model_config.vocab_size,
-                )));
-            }
+            Self::validate_tokenizer_vocab(tok, model_config.vocab_size)?;
         }
 
         #[allow(unused_mut)]

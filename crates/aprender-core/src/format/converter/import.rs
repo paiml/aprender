@@ -180,6 +180,14 @@ pub fn apr_import<P: AsRef<Path>>(
         hidden_dim,
         options.strict,
     )?;
+    if effective_arch.is_llm() {
+        validate_import_vocab_lm_head(
+            &mapped_tensors,
+            vocab_size,
+            hidden_dim,
+            load_result.tokenizer.as_ref(),
+        )?;
+    }
 
     // GH-279: Architecture completeness gate for SafeTensors path
     // PMAT-296: Gate MUST run even without model_config — infer num_layers from tensor names
@@ -470,6 +478,37 @@ fn enforce_arch_completeness_gate_inferred(
         })
 }
 
+fn valid_vocab_2d(s: &[usize], vocab_size: usize, hidden_dim: usize) -> bool {
+    s.len() == 2 && s[0] > 0 && s[1] > 0 && (vocab_size == 0 || s[0] == vocab_size) && (hidden_dim == 0 || s[1] == hidden_dim)
+}
+
+fn validate_import_vocab_lm_head(
+    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+    vocab_size: usize,
+    hidden_dim: usize,
+    tokenizer: Option<&GgufTokenizer>,
+) -> Result<()> {
+    let err = |message| Err(AprenderError::FormatError { message });
+    let embed = tensors.get("model.embed_tokens.weight").or_else(|| tensors.get("token_embd.weight")).map(|(_, s)| s);
+    let head = tensors.get("lm_head.weight").or_else(|| tensors.get("output.weight")).map(|(_, s)| s);
+    if let Some(s) = embed.filter(|s| !valid_vocab_2d(s, vocab_size, hidden_dim)) {
+        return err(format!("Import embed_tokens shape {s:?} mismatches config [{vocab_size}, {hidden_dim}]"));
+    }
+    if let Some(s) = head.filter(|s| !valid_vocab_2d(s, vocab_size, hidden_dim)) {
+        return err(format!("Import lm_head shape {s:?} mismatches config [{vocab_size}, {hidden_dim}]"));
+    }
+    if let (Some(e), Some(h)) = (embed, head) {
+        if e != h {
+            return err(format!("Import embed_tokens shape {e:?} != lm_head shape {h:?}"));
+        }
+    }
+    let lm_vocab = head.or(embed).map_or(vocab_size, |s| s[0]);
+    if let Some(tok) = tokenizer.filter(|t| lm_vocab > 0 && t.vocabulary.len() > lm_vocab) {
+        return err(format!("Import tokenizer vocab ({}) exceeds lm_head vocab ({lm_vocab})", tok.vocabulary.len()));
+    }
+    Ok(())
+}
+
 /// Infer the number of transformer layers from tensor name patterns.
 ///
 /// Scans for `blk.{N}.` or `model.layers.{N}.` patterns and returns max(N) + 1.
@@ -726,6 +765,13 @@ fn streaming_sharded_import(
         tokenizer.as_ref(),
         output_path,
     );
+    if let (Some(tok), Some(mv)) = (tokenizer.as_ref(), model_config.as_ref().and_then(|c| c.vocab_size)) {
+        if mv > 0 && tok.vocabulary.len() > mv {
+            return Err(AprenderError::FormatError {
+                message: format!("Import tokenizer vocab ({}) exceeds model vocab_size ({mv})", tok.vocabulary.len()),
+            });
+        }
+    }
 
     eprintln!(
         "[realizar#136] Streaming import: {} shards, {} tensors → {}",
