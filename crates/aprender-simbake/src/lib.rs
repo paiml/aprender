@@ -7,14 +7,12 @@
 //! Not in this slice: `apr project digest`, the sim extension and OPSD1 (§8.4),
 //! and the wasm-safe reader split (S7).
 
-pub mod bake;
 pub mod blob;
 pub mod digest;
 pub mod fcpxml;
 pub mod model;
 pub mod sim;
 
-pub use bake::{bake_sim, Bakeable, Body};
 pub use digest::bake_digest;
 pub use fcpxml::{dematerialize, materialize};
 pub use model::{

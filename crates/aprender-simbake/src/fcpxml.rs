@@ -320,8 +320,7 @@ fn check_node_refs(node: roxmltree::Node<'_, '_>) -> Result<(), Refusal> {
     node.namespaces()
         .try_for_each(|ns| check_namespace(ns.uri()))?;
     let rep = node.has_tag_name("media-rep");
-    let structural = node.has_tag_name("md")
-        && (is_structural_key(node.attribute("key")) || crate::sim::is_b64_md(node));
+    let structural = node.has_tag_name("md") && is_structural_key(node.attribute("key"));
     node.attributes()
         .filter(|attr| {
             let exempt = (rep && attr.name() == "src") || (structural && attr.name() == "value");

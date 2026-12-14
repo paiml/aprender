@@ -148,8 +148,6 @@ batuta-common = { workspace = true, features = ["cli-roles"] }
 
 # BIO-CLI-001: `apr bio` delegates to the pure-Rust `aprender_bio::cli_ops` handlers.
 aprender-bio = { workspace = true }
-aprender-simbake = { workspace = true }
-toml = { workspace = true }
 
 # Sovereign coding assistant (apr code → batuta agent engine) — PMAT-182.
 # Non-optional since claude-code-parity-apr M150 (outcome-parity Phase 3
@@ -310,6 +308,7 @@ aprender-build-sha = { workspace = true }  # #4219: APR_GIT_SHA for --version
 
 [dev-dependencies]
 # #3745 S3 — the hand-list guard reads the dogfood gate list from the root Cargo.toml
+toml = { workspace = true }
 jsonschema = "0.28"  # apr devices --json validated against contracts/schemas/apr-devices-v1.schema.json (PP-066 R-0a)
 assert_cmd = "2.0"
 predicates = "3.1"

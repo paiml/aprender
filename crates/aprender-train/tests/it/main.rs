@@ -20,7 +20,6 @@ mod property_llama;
 mod quality_test;
 mod qwen4_merged_logits_parity;
 mod qwen4_seeded_fixture;
-mod run_lock_reaper;
 mod run_tracing_test;
 mod runtime_wiring_pins;
 mod ship_two_001_const_pinning;
