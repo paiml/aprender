@@ -2,8 +2,11 @@
 use crate::ontology::rdf::{iri_path, ont, Graph, Term, RDF_TYPE};
 use serde_yaml::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::{fmt::Display, fs, io::ErrorKind, mem::take, path::Path};
-type Map<'a> = BTreeMap<&'a str, (Vec<&'a str>, Vec<&'a str>)>;
+use std::path::{Component, Path, PathBuf};
+use std::{fmt::Display, fs, io::ErrorKind, mem::take};
+type Map = BTreeMap<String, (Vec<String>, Vec<String>)>;
+type Cache = BTreeMap<PathBuf, Map>;
+type Args = (Vec<String>, Vec<String>, Vec<String>);
 type Res<T = ()> = Result<T, String>;
 /// A `ci:*` vocabulary term under `https://ont.paiml.dev/v1alpha1/ci/`.
 pub fn ci(name: &str) -> String {
@@ -44,31 +47,45 @@ pub fn extract(root: &Path, exp: Option<&[String]>) -> Res<Graph> {
         let d: Vec<_> = w.symmetric_difference(&hit).collect();
         return Err(err("workflows", format_args!("mismatch {d:?}")));
     }
-    let (mut mk, mut g) = (String::new(), Graph::new());
-    let ts = read_makefile(root, &mut mk)?;
-    hit.iter().try_for_each(|w| wf(root, w, &ts, &mut g))?;
+    let (mut mk, mut g) = (Cache::new(), Graph::new());
+    mk.insert("Makefile".into(), read_mk(&root.join("Makefile"), false)?);
+    hit.iter().try_for_each(|w| wf(root, w, &mut mk, &mut g))?;
     Ok(g)
 }
-fn read_makefile<'a>(root: &Path, buf: &'a mut String) -> Res<Map<'a>> {
-    let (p, mut ts, mut cur, mut def) = (root.join("Makefile"), Map::new(), Vec::new(), false);
-    let raw = match fs::symlink_metadata(&p) {
+fn read_mk(p: &Path, req: bool) -> Res<Map> {
+    let mut ts = Map::new();
+    let raw = match fs::symlink_metadata(p) {
         Ok(m) if !m.file_type().is_file() => return Err(err("Makefile", p.display())),
-        Ok(_) => fs::read_to_string(&p).map_err(|e| err("Makefile", e))?,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(ts),
-        Err(e) => return Err(err("Makefile", e)),
+        Ok(_) => fs::read_to_string(p).map_err(|e| err("Makefile", e))?,
+        Err(e) if !req && e.kind() == ErrorKind::NotFound => return Ok(ts),
+        Err(_) => return Err(err("Makefile", p.display())),
     };
     let k = |l: &&str| l.starts_with('\t') || !l.trim_start().starts_with('#');
     let xs: Vec<_> = raw.lines().filter(k).collect();
-    *buf = xs.join("\n").replace("\\\n", " ");
+    let buf = xs.join("\n").replace("\\\n", " ");
+    let (mut cur, mut def) = (Vec::new(), false);
     for (i, l) in buf.lines().enumerate() {
         mk_ln(i + 1, l, &mut cur, &mut def, &mut ts)?;
     }
-    if def {
-        return Err(err("Makefile", "unclosed define"));
-    }
-    Ok(ts)
+    (!def)
+        .then_some(ts)
+        .ok_or_else(|| err("Makefile", "unclosed define"))
 }
-fn mk_ln<'a>(i: usize, l: &'a str, c: &mut Vec<&'a str>, d: &mut bool, m: &mut Map<'a>) -> Res {
+fn strip_mk_comment(l: &str) -> &str {
+    let (mut q, mut e) = (None, false);
+    for (i, c) in l.char_indices() {
+        if qstep(&mut q, &mut e, c).1 && (c == ';' || c == '#') {
+            return if c == '#' { &l[..i] } else { l };
+        }
+    }
+    l
+}
+fn mk_ln(i: usize, l: &str, c: &mut Vec<String>, d: &mut bool, m: &mut Map) -> Res {
+    let l = if !l.starts_with('\t') && !*d {
+        strip_mk_comment(l)
+    } else {
+        l
+    };
     let t = l.trim();
     let kw = t.split([' ', '\t', '(', '#']).next().unwrap_or("");
     let hd = l.split(';').next().unwrap_or(l);
@@ -85,21 +102,26 @@ fn mk_ln<'a>(i: usize, l: &'a str, c: &mut Vec<&'a str>, d: &mut bool, m: &mut M
         }
         _ if t.is_empty() => {}
         (false, _, _) if has("ifeq ifneq ifdef ifndef else endif", kw) => {}
-        (true, _, _) if !c.is_empty() => c.iter().for_each(|n| m.entry(*n).or_default().1.push(t)),
+        (true, _, _) if !c.is_empty() => {
+            c.iter()
+                .for_each(|n| m.entry(n.clone()).or_default().1.push(t.into()));
+        }
         (false, _, _) if has(dirs, kw) || eq => c.clear(),
         (false, false, false) => {
             let (lhs, rest) = t.split_once(':').ok_or_else(|| err("Makefile", i))?;
-            *c = lhs.split_whitespace().collect();
+            *c = lhs.split_whitespace().map(str::to_string).collect();
             c.first().ok_or_else(|| err("Makefile", i))?;
-            let (rhs, inl) = match rest.split_once('#') {
-                Some((before, _)) if !before.contains(';') => (before, ""),
-                _ => rest.split_once(';').unwrap_or((rest, "")),
-            };
-            let ds = rhs.trim_start_matches(':').split_whitespace();
-            let r = Some(inl.trim()).filter(|s| !s.is_empty());
-            c.iter()
-                .for_each(|n| m.entry(*n).or_default().0.extend(ds.clone()));
-            c.iter().for_each(|n| m.entry(*n).or_default().1.extend(r));
+            let (rhs, inl) = rest.split_once(';').unwrap_or((rest, ""));
+            let ds = rhs
+                .trim_start_matches(':')
+                .split_whitespace()
+                .map(str::to_string);
+            let r = Some(inl.trim().to_string()).filter(|s| !s.is_empty());
+            for n in c.iter() {
+                let e = m.entry(n.clone()).or_default();
+                e.0.extend(ds.clone());
+                e.1.extend(r.clone());
+            }
         }
         _ => return Err(err("Makefile", i)),
     }
@@ -111,6 +133,7 @@ fn split_cmds(s: &str, mk: bool) -> Vec<String> {
     } else {
         &[' ', '\t']
     };
+    let s = if mk { s.trim_start_matches(p) } else { s };
     super::claims::normalise(s)
         .iter()
         .flat_map(|l| sh(l, true))
@@ -118,26 +141,69 @@ fn split_cmds(s: &str, mk: bool) -> Vec<String> {
         .filter(|c| !c.is_empty() && (!mk || !c.starts_with('#')))
         .collect()
 }
-fn resolve(cmd: &str, ts: &Map<'_>, out: &mut Vec<String>) -> Res<Vec<String>> {
-    let Some(mut st) = args(cmd, "make") else {
+fn step_rel(root: &Path, cur: &Path, arg: &str, must_dir: bool) -> Res<PathBuf> {
+    let mut out = (!arg.is_empty())
+        .then(|| cur.to_path_buf())
+        .ok_or_else(|| err("Makefile", "empty path"))?;
+    let cs: Vec<_> = Path::new(arg).components().collect();
+    for (i, c) in cs.iter().enumerate() {
+        match c {
+            Component::CurDir => continue,
+            Component::ParentDir if out.pop() => continue,
+            Component::Normal(s) => out.push(s),
+            _ => return Err(err("Makefile", arg)),
+        }
+        let p = root.join(&out);
+        if (must_dir || i + 1 < cs.len())
+            && !fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_dir())
+        {
+            return Err(err("Makefile", p.display()));
+        }
+    }
+    Ok(out)
+}
+fn resolve(
+    root: &Path,
+    cur: &Path,
+    cmd: &str,
+    mk: &mut Cache,
+    vis: &mut BTreeSet<(PathBuf, String)>,
+    out: &mut Vec<String>,
+) -> Res<Vec<String>> {
+    let Some((dirs, files, mut st)) = parse_args(cmd, "make")? else {
         out.push(cmd.into());
         return Ok(vec![cmd.into()]);
     };
     st.is_empty().then(|| st.push("all".into()));
+    let dir = dirs
+        .iter()
+        .try_fold(cur.to_path_buf(), |d, x| step_rel(root, &d, x, true))?;
+    let rel = files
+        .iter()
+        .try_fold(dir.join("Makefile"), |_, f| step_rel(root, &dir, f, false))?;
+    if !mk.contains_key(&rel) {
+        mk.insert(rel.clone(), read_mk(&root.join(&rel), true)?);
+    }
     let calls: Vec<_> = st.iter().map(|t| format!("make:{t}")).collect();
-    let mut seen = BTreeSet::new();
     while let Some(k) = st.pop() {
-        let (deps, cmds) = ts.get(k.as_str()).ok_or_else(|| err("Makefile", &k))?;
-        if seen.insert(k) {
+        let (deps, cmds) = mk[&rel]
+            .get(&k)
+            .cloned()
+            .ok_or_else(|| err(&rel.display().to_string(), &k))?;
+        if vis.insert((rel.clone(), k)) {
             deps.iter()
-                .filter(|d| ts.contains_key(**d))
-                .for_each(|d| st.push((*d).into()));
-            cmds.iter().for_each(|c| out.extend(split_cmds(c, true)));
+                .filter(|d| mk[&rel].contains_key(*d))
+                .for_each(|d| st.push(d.clone()));
+            for c in cmds {
+                split_cmds(&c, true)
+                    .iter()
+                    .try_for_each(|s| resolve(root, &dir, s, mk, vis, out).map(|_| ()))?;
+            }
         }
     }
     Ok(calls)
 }
-fn wf(root: &Path, wf: &str, ts: &Map<'_>, g: &mut Graph) -> Res {
+fn wf(root: &Path, wf: &str, mk: &mut Cache, g: &mut Graph) -> Res {
     let raw = fs::read_to_string(root.join(wf)).map_err(|e| err(wf, e))?;
     let doc: Value = serde_yaml::from_str(&raw).map_err(|e| err(wf, e))?;
     let jobs = doc["jobs"].as_mapping().filter(|m| !m.is_empty());
@@ -149,7 +215,7 @@ fn wf(root: &Path, wf: &str, ts: &Map<'_>, g: &mut Graph) -> Res {
             Some(Value::Sequence(xs)) if !xs.is_empty() => xs,
             _ => return Err(err(wf, job)),
         };
-        (0..xs.len()).try_for_each(|i| step(wf, job, i, &xs[i], ts, g))?;
+        (0..xs.len()).try_for_each(|i| step(root, wf, job, i, &xs[i], mk, g))?;
     }
     Ok(())
 }
@@ -171,7 +237,7 @@ fn tc(c: &str) -> bool {
             || sc("sh")
             || sc("bash"))
 }
-fn step(wf: &str, j: &str, i: usize, v: &Value, ts: &Map<'_>, g: &mut Graph) -> Res {
+fn step(root: &Path, wf: &str, j: &str, i: usize, v: &Value, mk: &mut Cache, g: &mut Graph) -> Res {
     let sm = v.as_mapping().ok_or_else(|| err(wf, j))?;
     let sid = ys(sm, "id", wf)?.map_or_else(|| format!("step-{i}"), str::to_string);
     let subj = iri_path("ci-step", &[wf, j, &sid]);
@@ -181,13 +247,13 @@ fn step(wf: &str, j: &str, i: usize, v: &Value, ts: &Map<'_>, g: &mut Graph) -> 
     g.insert(subj.clone(), RDF_TYPE, Term::iri(ci("Step")));
     let mut add = |p, v: Option<&str>| v.map(|x| g.insert(subj.clone(), ci(p), Term::string(x)));
     let _ = [("workflow", wf), ("job", j), ("stepId", &sid)].map(|(p, v)| add(p, Some(v)));
-    let (uses, mut cmds) = (ys(sm, "uses", wf)?, Vec::new());
+    let (uses, mut cmds, mut vis) = (ys(sm, "uses", wf)?, Vec::new(), BTreeSet::new());
     let _ = [("name", ys(sm, "name", wf)?), ("calls", uses)].map(|(p, v)| add(p, v));
     for cmd in ys(sm, "run", wf)?
         .map(|r| split_cmds(r, false))
         .unwrap_or_default()
     {
-        resolve(&cmd, ts, &mut cmds)?
+        resolve(root, Path::new(""), &cmd, mk, &mut vis, &mut cmds)?
             .iter()
             .for_each(|c| _ = add("calls", Some(c)));
     }
@@ -261,25 +327,63 @@ fn find_bin(cmd: &str, bin: &str) -> Option<std::vec::IntoIter<String>> {
             let _ = it.next();
         } else if !t.is_empty() && !has("setsid --wait -w env -i -0 --null", &t) && !t.contains('=')
         {
-            return (t.rsplit('/').next() == Some(bin)).then_some(it);
+            let hit = t.rsplit('/').next() == Some(bin)
+                || (bin == "make" && (t == "$(MAKE)" || t == "${MAKE}"));
+            return hit.then_some(it);
         }
     }
     None
 }
-fn args(cmd: &str, bin: &str) -> Option<Vec<String>> {
-    let vf = "-c --config -f --file --makefile -C --directory -I --include-dir -o --old-file --output -W --what-if -p --profile --format --env -t --target --component --eval -E";
-    let (mut out, mut skip, mut num) = (Vec::new(), false, false);
-    for t in find_bin(cmd, bin)? {
-        if t.is_empty() || take(&mut skip) || (take(&mut num) && is_ver(&t)) {
+fn mk_opt(
+    bin: &str,
+    t: &str,
+    it: &mut impl Iterator<Item = String>,
+    dirs: &mut Vec<String>,
+    files: &mut Vec<String>,
+) -> Res<bool> {
+    if bin != "make" {
+        return Ok(false);
+    }
+    for (pfx, out) in [
+        (&["--directory=", "-C"][..], dirs),
+        (&["--file=", "--makefile=", "-f"][..], files),
+    ] {
+        if let Some(r) = pfx.iter().find_map(|p| {
+            t.strip_prefix(p)
+                .filter(|_| p.ends_with('=') || t.len() > p.len())
+                .map(|v| Ok(v.into()))
+                .or_else(|| {
+                    (t == p.trim_end_matches('='))
+                        .then(|| it.next().ok_or_else(|| err("Makefile", t)))
+                })
+        }) {
+            out.push(r?);
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+fn parse_args(cmd: &str, bin: &str) -> Res<Option<Args>> {
+    let Some(mut it) = find_bin(cmd, bin) else {
+        return Ok(None);
+    };
+    let vf = "-c --config -f --file --makefile -C --directory -I --include-dir -o --old-file --assume-old -W --what-if --new-file --assume-new -p --profile --format --env -t --target --component --eval -E";
+    let (mut dirs, mut files, mut ts, mut num) = (Vec::new(), Vec::new(), Vec::new(), false);
+    while let Some(t) = it.next() {
+        let n = take(&mut num);
+        if t.is_empty() || (n && is_ver(&t)) || mk_opt(bin, &t, &mut it, &mut dirs, &mut files)? {
             continue;
         }
         if has(vf, &t) {
-            skip = true;
+            let _ = it.next();
         } else if has("-j --jobs -l --load-average", &t) {
             num = true;
         } else if !t.starts_with('-') && !t.contains('=') {
-            out.push(t);
+            ts.push(t);
         }
     }
-    Some(out)
+    Ok(Some((dirs, files, ts)))
+}
+fn args(cmd: &str, bin: &str) -> Option<Vec<String>> {
+    parse_args(cmd, bin).ok().flatten().map(|x| x.2)
 }

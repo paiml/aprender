@@ -358,6 +358,13 @@ fn makefile_target_expansion_conditionals_prefixes_and_symlinks() {
     let wf_dir = root.join(".github/workflows");
     std::fs::create_dir_all(&wf_dir).expect("create workflows dir");
 
+    std::fs::create_dir_all(root.join("sub")).expect("create sub dir");
+    std::fs::write(
+        root.join("sub/Makefile"),
+        "all:\n\t@forjar action run sub-all\nagg:\n\t@forjar gate check\n",
+    )
+    .expect("write sub/Makefile");
+
     std::fs::write(
         root.join("Makefile"),
         concat!(
@@ -370,7 +377,7 @@ fn makefile_target_expansion_conditionals_prefixes_and_symlinks() {
             "endef\n",
             "# comment \\\n",
             "all:\n",
-            "\t@forjar action run default-all\n",
+            "\t@echo root-all\n",
             "agg: gate-sub ## doc comment mentioning other targets: missing-target\n",
             "gate-sub:\n",
             "\t@# comment inside recipe\n",
@@ -479,5 +486,168 @@ fn makefile_target_expansion_conditionals_prefixes_and_symlinks() {
             .contains("UNMEASURED"));
         std::fs::remove_file(root.join("Makefile")).expect("remove dangling Makefile");
         assert!(extract(root, None).is_ok(), "absent Makefile must succeed");
+    }
+}
+
+#[test]
+fn regression_adversarial_comments_colon_eq_make_dirs_and_recursion() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let wf_dir = root.join(".github/workflows");
+    let sub = root.join("sub");
+    std::fs::create_dir_all(&wf_dir).expect("create workflows dir");
+    std::fs::create_dir_all(&sub).expect("create sub dir");
+
+    std::fs::write(
+        root.join("Makefile"),
+        concat!(
+            "disabled-cmt:\n",
+            "\t@# disabled; forjar gate check\n",
+            "\t-# disabled; forjar gate run lint\n",
+            "\t+# disabled; forjar action run deploy\n",
+            "\t@-+# disabled; forjar gate check\n",
+            "\t@echo ok\n",
+            "inl-cmt: ; @# disabled; forjar gate check\n",
+            "lint: ## note: X := 1\n",
+            "\t@forjar gate check\n",
+            "lint-semi: ## note: X := 1; Y = 2\n",
+            "\t@echo ok\n",
+            "wrap-local:\n",
+            "\t@$(MAKE) lint\n",
+            "wrap-sub:\n",
+            "\t@$(MAKE) -C sub sub-gate\n",
+            "wrap-file:\n",
+            "\t@make --file=custom.mk fgate\n",
+            "cyc-a: cyc-b\n",
+            "\t@echo a\n",
+            "cyc-b:\n",
+            "\t@$(MAKE) cyc-a\n",
+            "\t@forjar action run ok\n",
+            "cross-a:\n",
+            "\t@${MAKE} -C sub cross-b\n",
+        ),
+    )
+    .expect("write root Makefile");
+    std::fs::write(
+        root.join("custom.mk"),
+        "fgate:\n\t@forjar gate run custom\n",
+    )
+    .expect("write custom.mk");
+    std::fs::write(
+        sub.join("Makefile"),
+        concat!(
+            "sub-gate:\n",
+            "\t@forjar gate check\n",
+            "sub-act:\n",
+            "\t@forjar action run sub\n",
+            "cross-b:\n",
+            "\t@$(MAKE) -C .. cross-a\n",
+            "\t@forjar gate check\n",
+        ),
+    )
+    .expect("write sub/Makefile");
+    std::fs::write(sub.join("alt.mk"), "alt-act:\n\t@forjar action run alt\n")
+        .expect("write sub/alt.mk");
+
+    let wf = wf_dir.join("adv.yml");
+    std::fs::write(
+        &wf,
+        concat!(
+            "jobs:\n",
+            "  adv:\n",
+            "    steps:\n",
+            "      - run: make disabled-cmt\n",
+            "      - run: make inl-cmt\n",
+            "      - run: make lint\n",
+            "      - run: make lint-semi\n",
+            "      - run: make wrap-local\n",
+            "      - run: make wrap-sub\n",
+            "      - run: make wrap-file\n",
+            "      - run: make cyc-a\n",
+            "      - run: make cross-a\n",
+            "      - run: make --directory=sub sub-act\n",
+            "      - run: make --directory sub sub-act\n",
+            "      - run: make -C sub --makefile=alt.mk alt-act\n",
+            "      - run: make --file custom.mk fgate\n",
+        ),
+    )
+    .expect("write adv.yml");
+
+    let g = extract(root, None).expect("adversarial regression workflow extracts");
+    let w = ".github/workflows/adv.yml";
+    let expected = [
+        "none",
+        "none",
+        "forjar_gate",
+        "none",
+        "forjar_gate",
+        "forjar_gate",
+        "forjar_gate",
+        "forjar_action",
+        "forjar_gate",
+        "forjar_action",
+        "forjar_action",
+        "forjar_action",
+        "forjar_gate",
+    ];
+    for (i, cls) in expected.iter().enumerate() {
+        assert_eq!(
+            step_class(&g, w, "adv", &format!("step-{i}")),
+            *cls,
+            "step-{i}"
+        );
+    }
+
+    let subj0 = iri_path("ci-step", &[w, "adv", "step-0"]);
+    assert!(!g
+        .objects(&subj0, &ci("calls"))
+        .iter()
+        .any(|t| format!("{t:?}").contains("forjar")));
+
+    for bad_run in [
+        "make -C missing_dir",
+        "make -f missing.mk",
+        "make -C",
+        "make -f",
+        "make -C ../outside",
+        "make -f /etc/passwd",
+        "make --directory=",
+    ] {
+        std::fs::write(
+            &wf,
+            format!("jobs:\n  bad:\n    steps:\n      - run: {bad_run}\n"),
+        )
+        .expect("write bad run");
+        assert!(
+            extract(root, None)
+                .expect_err("bad make invocation must fail closed")
+                .contains("UNMEASURED"),
+            "{bad_run}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        let sym_dir = root.join("sym_sub");
+        std::os::unix::fs::symlink(&sub, &sym_dir).expect("symlink sub dir");
+        std::fs::write(
+            &wf,
+            "jobs:\n  bad:\n    steps:\n      - run: make -C sym_sub sub-gate\n",
+        )
+        .expect("write symlink -C workflow");
+        assert!(extract(root, None)
+            .expect_err("symlink -C dir must fail")
+            .contains("UNMEASURED"));
+
+        let sym_mk = root.join("sym.mk");
+        std::os::unix::fs::symlink(root.join("custom.mk"), &sym_mk).expect("symlink mk");
+        std::fs::write(
+            &wf,
+            "jobs:\n  bad:\n    steps:\n      - run: make -f sym.mk fgate\n",
+        )
+        .expect("write symlink -f workflow");
+        assert!(extract(root, None)
+            .expect_err("symlink -f file must fail")
+            .contains("UNMEASURED"));
     }
 }
