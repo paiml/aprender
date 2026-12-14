@@ -2016,3 +2016,122 @@ fn apr_project_digest_refuses_missing_and_invalid_inputs() {
         .expect("run apr project digest directory");
     assert_eq!(dir_err.status.code(), Some(3), "{dir_err:?}");
 }
+
+fn populate_media_root(root: &std::path::Path) {
+    for (label, n, rel) in [
+        ("video-a", 4096_usize, "media/video-a.mov"),
+        ("video-b", 2048, "media/video-b.mov"),
+        ("dialogue", 1000, "media/dialogue.wav"),
+        ("music", 1000, "media/music.wav"),
+        ("caption", 512, "captions/caption.srt"),
+    ] {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&p, aprender_simbake::blob::blob(label, n)).expect("write blob");
+    }
+}
+
+#[test]
+fn apr_project_materialize_dematerialize_round_trip_and_refusals() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let media_root = dir.path().join("media_root");
+    populate_media_root(&media_root);
+    let roots_toml = dir.path().join("roots.toml");
+    std::fs::write(&roots_toml, format!("r0 = {:?}\n", media_root.display())).expect("roots");
+
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../aprender-simbake/tests/fixtures/media-blob/project.fcpxml");
+    let fixture_bytes = std::fs::read_to_string(&fixture).expect("read fixture");
+    let local_out = dir.path().join("project.local.fcpxml");
+    let mat = apr_binary()
+        .args(["project", "materialize"])
+        .arg(&fixture)
+        .args([
+            "--roots",
+            &roots_toml.display().to_string(),
+            "-o",
+            &local_out.display().to_string(),
+        ])
+        .output()
+        .expect("materialize");
+    assert!(
+        mat.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mat.stderr)
+    );
+    let local_xml = std::fs::read_to_string(&local_out).expect("local");
+    assert!(
+        !local_xml.contains("file:///__ROOT__/")
+            && local_xml.contains(&format!(
+                "file://{}/media/video-a.mov",
+                media_root.display()
+            ))
+    );
+
+    let restored_out = dir.path().join("project.restored.fcpxml");
+    let demat = apr_binary()
+        .args(["project", "dematerialize"])
+        .arg(&local_out)
+        .args([
+            "--roots",
+            &roots_toml.display().to_string(),
+            "-o",
+            &restored_out.display().to_string(),
+        ])
+        .output()
+        .expect("dematerialize");
+    assert!(
+        demat.status.success(),
+        "{}",
+        String::from_utf8_lossy(&demat.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&restored_out).expect("restored"),
+        fixture_bytes
+    );
+
+    let json_demat = apr_binary()
+        .args(["--json", "project", "dematerialize"])
+        .arg(&local_out)
+        .args(["--root", &format!("r0={}", media_root.display())])
+        .output()
+        .expect("json dematerialize");
+    assert!(json_demat.status.success());
+    let val: serde_json::Value = serde_json::from_slice(&json_demat.stdout).expect("JSON");
+    assert_eq!(val["fcpxml"].as_str(), Some(fixture_bytes.as_str()));
+
+    // F-16: refuse absolute path outside roots on dematerialize.
+    let outside = dir.path().join("outside.fcpxml");
+    std::fs::write(
+        &outside,
+        fixture_bytes.replace(
+            "file:///__ROOT__/r0/media/video-a.mov",
+            "file:///etc/passwd",
+        ),
+    )
+    .expect("outside");
+    let f16 = apr_binary()
+        .args(["project", "dematerialize"])
+        .arg(&outside)
+        .arg("--roots")
+        .arg(&roots_toml)
+        .output()
+        .expect("F-16");
+    assert_eq!(f16.status.code(), Some(4), "{f16:?}");
+    assert!(String::from_utf8_lossy(&f16.stderr).contains("F-16"));
+
+    // F-17: refuse flipped asset byte on materialize.
+    let asset = media_root.join("media/video-a.mov");
+    let mut bad = std::fs::read(&asset).expect("read");
+    bad[0] ^= 1;
+    std::fs::write(&asset, bad).expect("flip");
+    let f17 = apr_binary()
+        .args(["project", "materialize"])
+        .arg(&fixture)
+        .arg("--roots")
+        .arg(&roots_toml)
+        .output()
+        .expect("F-17");
+    assert_eq!(f17.status.code(), Some(4), "{f17:?}");
+    assert!(String::from_utf8_lossy(&f17.stderr).contains("F-17"));
+}

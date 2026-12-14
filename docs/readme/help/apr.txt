@@ -151,8 +151,8 @@ Commands:
                            shapes and a CSV
   bio                      Bioinformatics file operations (BIO-CLI-001): inspect, validate, convert,
                            index, featurize. Pure Rust; the logic is `aprender_bio::cli_ops`
-  project                  Project base-layer tools: compute the OPBD1 base digest of an FCPXML
-                           project
+  project                  Project base-layer tools: digest, materialize, and dematerialize FCPXML
+                           projects
   help                     Print this message or the help of the given subcommand(s)
 
 Options:
