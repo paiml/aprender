@@ -2,17 +2,13 @@
 //! with independent completeness enforcement (`#8380`).
 
 use std::collections::BTreeSet;
-use std::fmt;
 use std::path::Path;
 
-use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize};
 
 use crate::ontology::rdf::{iri, iri_path, ont, Graph, Term, PROV_ENTITY, RDF_TYPE};
 
-/// Relative directory holding gate contracts.
 pub const GATES_DIR: &str = "contracts/gates";
-/// Relative directory holding action contracts.
 pub const ACTIONS_DIR: &str = "contracts/actions";
 
 /// A `gate:*` vocabulary term (`https://ont.paiml.dev/v1alpha1/gate/<name>`).
@@ -21,7 +17,6 @@ pub fn gate(name: &str) -> String {
     ont(&format!("gate/{name}"))
 }
 
-/// One ordered step inside a gate or action contract.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct StepYaml {
@@ -29,7 +24,6 @@ pub struct StepYaml {
     pub run: String,
 }
 
-/// Gate implementation reference carrying script and regenerated hashes.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GateRefYaml {
@@ -38,7 +32,6 @@ pub struct GateRefYaml {
     pub regenerated_hash: String,
 }
 
-/// Strict schema for `contracts/gates/*.yaml`.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GateContractYaml {
@@ -51,7 +44,6 @@ pub struct GateContractYaml {
     pub proofs: Vec<String>,
 }
 
-/// Strict schema for `contracts/actions/*.yaml`.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ActionContractYaml {
@@ -63,21 +55,10 @@ pub struct ActionContractYaml {
     pub proofs: Vec<String>,
 }
 
-/// Refusal emitted when completeness fails or a contract file cannot be parsed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GateExtractError {
-    pub message: String,
-}
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct GateExtractError(pub String);
 
-impl fmt::Display for GateExtractError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for GateExtractError {}
-
-/// Counts produced by [`extract`] for completeness verification.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GateExtractStats {
     pub expected_files: usize,
@@ -88,192 +69,124 @@ pub struct GateExtractStats {
     pub steps: usize,
 }
 
-struct ContractView<'a> {
-    kind_tag: &'a str,
-    stem: &'a str,
-    class_name: &'a str,
-    rel: &'a str,
-    id: &'a str,
-    steps: &'a [StepYaml],
-    predicate: &'a str,
-    unmeasured: &'a [String],
-    falsifier: &'a str,
-    proofs: &'a [String],
-}
+type Res<T> = Result<T, GateExtractError>;
 
-fn walk_yaml_rel(
-    root: &Path,
-    sub: &str,
-    out: &mut BTreeSet<String>,
-) -> Result<(), GateExtractError> {
+fn walk_yaml_rel(root: &Path, sub: &str, out: &mut BTreeSet<String>) -> Res<()> {
     let dir = root.join(sub);
     if !dir.exists() {
         return Ok(());
     }
-    let entries = std::fs::read_dir(&dir).map_err(|e| GateExtractError {
-        message: format!("UNMEASURED: cannot read `{sub}`: {e}"),
-    })?;
+    let entries = std::fs::read_dir(&dir)
+        .map_err(|e| GateExtractError(format!("UNMEASURED: cannot read `{sub}`: {e}")))?;
     for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("yaml") {
+        let p = entry.path();
+        if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("yaml") {
             out.insert(format!("{sub}/{}", entry.file_name().to_string_lossy()));
         }
     }
     Ok(())
 }
 
-fn parse_yaml<T: DeserializeOwned>(root: &Path, rel: &str) -> Result<T, GateExtractError> {
-    let raw = std::fs::read_to_string(root.join(rel)).map_err(|e| GateExtractError {
-        message: format!("UNMEASURED: cannot read `{rel}`: {e}"),
-    })?;
-    serde_yaml::from_str(&raw).map_err(|e| GateExtractError {
-        message: format!("UNMEASURED: invalid contract `{rel}`: {e}"),
-    })
+fn parse_yaml<T: DeserializeOwned>(root: &Path, rel: &str) -> Res<T> {
+    let raw = std::fs::read_to_string(root.join(rel))
+        .map_err(|e| GateExtractError(format!("UNMEASURED: cannot read `{rel}`: {e}")))?;
+    serde_yaml::from_str(&raw)
+        .map_err(|e| GateExtractError(format!("UNMEASURED: invalid contract `{rel}`: {e}")))
 }
 
-fn emit_body(g: &mut Graph, subj: &str, view: &ContractView<'_>) {
-    g.insert(subj.to_string(), RDF_TYPE, Term::iri(gate(view.class_name)));
+fn emit_str(g: &mut Graph, s: &str, pred: &str, val: &str) {
+    g.insert(s.to_string(), gate(pred), Term::string(val));
+}
+
+fn emit_contract(g: &mut Graph, meta: [&str; 5], d: &ActionContractYaml) {
+    let [subj, kind, stem, class, rel] = meta;
+    g.insert(subj.to_string(), RDF_TYPE, Term::iri(gate(class)));
     g.insert(subj.to_string(), RDF_TYPE, Term::iri(PROV_ENTITY));
-    g.insert(subj.to_string(), gate("id"), Term::string(view.id));
-    g.insert(subj.to_string(), gate("file"), Term::string(view.rel));
-    g.insert(
-        subj.to_string(),
-        gate("predicate"),
-        Term::string(view.predicate),
-    );
-    g.insert(
-        subj.to_string(),
-        gate("falsifier"),
-        Term::string(view.falsifier),
-    );
-    for item in view.unmeasured {
-        g.insert(subj.to_string(), gate("unmeasuredCase"), Term::string(item));
+    emit_str(g, subj, "id", &d.id);
+    emit_str(g, subj, "file", rel);
+    emit_str(g, subj, "predicate", &d.predicate);
+    emit_str(g, subj, "falsifier", &d.falsifier);
+    for v in &d.unmeasured {
+        emit_str(g, subj, "unmeasuredCase", v);
     }
-    for proof in view.proofs {
-        g.insert(subj.to_string(), gate("proof"), Term::string(proof));
+    for v in &d.proofs {
+        emit_str(g, subj, "proof", v);
     }
-    for (idx, step) in view.steps.iter().enumerate() {
-        let s_iri = iri_path("gate-step", &[view.kind_tag, view.stem, &idx.to_string()]);
-        g.insert(subj.to_string(), gate("step"), Term::iri(&s_iri));
-        g.insert(s_iri.clone(), RDF_TYPE, Term::iri(gate("Step")));
-        g.insert(s_iri.clone(), gate("id"), Term::string(&step.id));
-        g.insert(s_iri.clone(), gate("order"), Term::integer(idx as u64));
-        g.insert(s_iri, gate("run"), Term::string(&step.run));
+    for (idx, step) in d.steps.iter().enumerate() {
+        let s = iri_path("gate-step", &[kind, stem, &idx.to_string()]);
+        g.insert(subj.to_string(), gate("step"), Term::iri(&s));
+        g.insert(s.clone(), RDF_TYPE, Term::iri(gate("Step")));
+        emit_str(g, &s, "id", &step.id);
+        g.insert(s.clone(), gate("order"), Term::integer(idx as u64));
+        emit_str(g, &s, "run", &step.run);
     }
 }
 
 /// Extract gate and action contracts under `root` into `graph`, enforcing completeness against `expected_files`.
 ///
 /// # Errors
-/// Returns an `UNMEASURED` [`GateExtractError`] if zero files are found, `discovered != expected_files`, or any
-/// contract file fails strict YAML parsing.
-pub fn extract(
-    root: &Path,
-    expected_files: &[String],
-    graph: &mut Graph,
-) -> Result<GateExtractStats, GateExtractError> {
+/// Returns an `UNMEASURED` [`GateExtractError`] on empty corpus, completeness mismatch, or strict YAML error.
+pub fn extract(root: &Path, expected_files: &[String], graph: &mut Graph) -> Res<GateExtractStats> {
     let mut discovered = BTreeSet::new();
     walk_yaml_rel(root, GATES_DIR, &mut discovered)?;
     walk_yaml_rel(root, ACTIONS_DIR, &mut discovered)?;
-
-    let expected: BTreeSet<String> = expected_files
+    let exp: BTreeSet<String> = expected_files
         .iter()
         .map(|s| s.replace('\\', "/"))
         .collect();
-    if expected.is_empty() && discovered.is_empty() {
-        return Err(GateExtractError {
-            message: format!(
-                "UNMEASURED: no gate or action contracts under `{}`",
-                root.display()
-            ),
-        });
+    if exp.is_empty() && discovered.is_empty() {
+        return Err(GateExtractError(format!(
+            "UNMEASURED: no gate or action contracts under `{}`",
+            root.display()
+        )));
     }
-    if discovered != expected {
-        let missing: Vec<&str> = expected
-            .difference(&discovered)
-            .map(String::as_str)
-            .collect();
-        let extra: Vec<&str> = discovered
-            .difference(&expected)
-            .map(String::as_str)
-            .collect();
-        return Err(GateExtractError {
-            message: format!(
-                "UNMEASURED: completeness mismatch (expected {}, discovered {}); missing: {missing:?}; extra: {extra:?}",
-                expected.len(),
-                discovered.len(),
-            ),
-        });
+    if discovered != exp {
+        let missing: Vec<_> = exp.difference(&discovered).collect();
+        let extra: Vec<_> = discovered.difference(&exp).collect();
+        return Err(GateExtractError(format!(
+            "UNMEASURED: completeness mismatch (expected {}, discovered {}); missing: {missing:?}; extra: {extra:?}",
+            exp.len(),
+            discovered.len(),
+        )));
     }
-
     let mut stats = GateExtractStats {
-        expected_files: expected.len(),
-        ..GateExtractStats::default()
+        expected_files: exp.len(),
+        ..Default::default()
     };
     for rel in &discovered {
-        let stem = Path::new(rel)
-            .file_stem()
-            .and_then(|s| s.to_str())
+        let stem = rel
+            .strip_suffix(".yaml")
+            .and_then(|s| s.rsplit('/').next())
             .unwrap_or(rel);
-        if rel.starts_with("contracts/gates/") {
-            let doc: GateContractYaml = parse_yaml(root, rel)?;
-            let c_iri = iri("gate-contract", stem);
-            let g_iri = iri("gate", &doc.gate.id);
-            emit_body(
-                graph,
-                &c_iri,
-                &ContractView {
-                    kind_tag: "gate",
-                    stem,
-                    class_name: "Contract",
-                    rel,
-                    id: &doc.id,
-                    steps: &doc.steps,
-                    predicate: &doc.predicate,
-                    unmeasured: &doc.unmeasured,
-                    falsifier: &doc.falsifier,
-                    proofs: &doc.proofs,
-                },
-            );
-            graph.insert(c_iri, gate("gate"), Term::iri(&g_iri));
-            graph.insert(g_iri.clone(), RDF_TYPE, Term::iri(gate("Gate")));
-            graph.insert(g_iri.clone(), RDF_TYPE, Term::iri(PROV_ENTITY));
-            graph.insert(g_iri.clone(), gate("id"), Term::string(&doc.gate.id));
-            graph.insert(
-                g_iri.clone(),
-                gate("scriptHash"),
-                Term::string(&doc.gate.script_hash),
-            );
-            graph.insert(
-                g_iri,
-                gate("regeneratedHash"),
-                Term::string(&doc.gate.regenerated_hash),
-            );
+        let steps_len = if rel.starts_with("contracts/gates/") {
+            let d: GateContractYaml = parse_yaml(root, rel)?;
+            let (c, g) = (iri("gate-contract", stem), iri("gate", &d.gate.id));
+            let ac = ActionContractYaml {
+                id: d.id,
+                steps: d.steps,
+                predicate: d.predicate,
+                unmeasured: d.unmeasured,
+                falsifier: d.falsifier,
+                proofs: d.proofs,
+            };
+            emit_contract(graph, [&c, "gate", stem, "Contract", rel], &ac);
+            graph.insert(c, gate("gate"), Term::iri(&g));
+            graph.insert(g.clone(), RDF_TYPE, Term::iri(gate("Gate")));
+            graph.insert(g.clone(), RDF_TYPE, Term::iri(PROV_ENTITY));
+            emit_str(graph, &g, "id", &d.gate.id);
+            emit_str(graph, &g, "scriptHash", &d.gate.script_hash);
+            emit_str(graph, &g, "regeneratedHash", &d.gate.regenerated_hash);
             stats.gate_contracts += 1;
             stats.gates += 1;
-            stats.steps += doc.steps.len();
+            ac.steps.len()
         } else {
-            let doc: ActionContractYaml = parse_yaml(root, rel)?;
-            let c_iri = iri("action-contract", stem);
-            emit_body(
-                graph,
-                &c_iri,
-                &ContractView {
-                    kind_tag: "action",
-                    stem,
-                    class_name: "ActionContract",
-                    rel,
-                    id: &doc.id,
-                    steps: &doc.steps,
-                    predicate: &doc.predicate,
-                    unmeasured: &doc.unmeasured,
-                    falsifier: &doc.falsifier,
-                    proofs: &doc.proofs,
-                },
-            );
+            let d: ActionContractYaml = parse_yaml(root, rel)?;
+            let c = iri("action-contract", stem);
+            emit_contract(graph, [&c, "action", stem, "ActionContract", rel], &d);
             stats.action_contracts += 1;
-            stats.steps += doc.steps.len();
-        }
+            d.steps.len()
+        };
+        stats.steps += steps_len;
         stats.extracted_files += 1;
     }
     Ok(stats)
