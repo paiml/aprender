@@ -1,0 +1,2 @@
+@prefix ex: <http://example.com/ns#> .
+ex:w1 a ex:Widget .

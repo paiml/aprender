@@ -63,6 +63,7 @@ fn the_scoped_run_is_red_with_one_violation_per_unproven_row() {
     let opts = ShapesOptions {
         only: Some("ggplot2-core".into()),
         release: None,
+        data: None,
     };
     let ShapesOutcome::Ran { result, findings } = run_shapes_gate_with(&corpus(), &opts) else {
         panic!("the scoped shapes gate did not run");

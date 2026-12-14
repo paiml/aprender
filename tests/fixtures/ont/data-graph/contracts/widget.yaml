@@ -1,0 +1,15 @@
+metadata:
+  version: "1.0.0"
+  kind: pattern
+  created: '2026-12-14'
+  last_modified: '2026-12-14'
+  author: fixture
+  description: fixture — a shape judged over an external N-Triples data graph (--data, aprender#8854)
+name: widget
+version: "1.0.0"
+scope: fixture
+status: active
+shape:
+  targetClass: "http://example.com/ns#Widget"
+  properties:
+    - {path: "http://example.com/ns#size", minCount: 1, maxCount: 1, datatype: xsd:integer}
