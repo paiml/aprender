@@ -5,7 +5,9 @@ use std::process::Command;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../pv-grade/fixtures")
+        .parent()
+        .expect("crates dir")
+        .join("pv-grade/fixtures")
         .join(name)
 }
 
@@ -61,6 +63,14 @@ fn grade_pass_positional_and_flagged_exit_0() {
     ]);
     assert_eq!(rc_flag, 0, "stderr={err_flag}");
     assert_eq!(out_pos, out_flag);
+
+    let (rc_mix, out_mix, err_mix) = pv_grade(&[
+        "--contract",
+        gc.to_str().expect("utf8"),
+        ev.to_str().expect("utf8"),
+    ]);
+    assert_eq!(rc_mix, 0, "stderr={err_mix}");
+    assert_eq!(out_pos, out_mix);
 }
 
 #[test]

@@ -105,16 +105,26 @@ pub fn run(args: &GradeArgs) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(GradeAction::Selftest { lab_dir, format }) = &args.action {
         return run_selftest(lab_dir, format);
     }
-    let contract = resolve_path(
-        args.contract_flag.as_ref(),
-        args.contract_pos.as_ref(),
-        "contract",
-    );
-    let evidence = resolve_path(
-        args.evidence_flag.as_ref(),
-        args.evidence_pos.as_ref(),
-        "evidence",
-    );
+    let (contract, evidence) = match (
+        args.contract_flag.as_deref(),
+        args.evidence_flag.as_deref(),
+        args.contract_pos.as_deref(),
+        args.evidence_pos.as_deref(),
+    ) {
+        (Some(c), None, Some(e), None) => (Some(c), Some(e)),
+        _ => (
+            resolve_path(
+                args.contract_flag.as_ref(),
+                args.contract_pos.as_ref(),
+                "contract",
+            ),
+            resolve_path(
+                args.evidence_flag.as_ref(),
+                args.evidence_pos.as_ref(),
+                "evidence",
+            ),
+        ),
+    };
     let (Some(contract), Some(evidence)) = (contract, evidence) else {
         die(
             2,
