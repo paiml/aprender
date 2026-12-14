@@ -278,6 +278,30 @@ jobs:
             -v "$GITHUB_WORKSPACE:/w:ro" -v "$RUNNER_TEMP/pf:/pf:ro" -v "$reg:/usr/local/cargo/registry" -v "$tgt:/target" -v "$SCCACHE_HOST_DIR:/sccache" \
             localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
             bash -c 'set -euo pipefail; mkdir -p /workspace; cp -a /w/. /workspace/; cd /workspace; exec bash scripts/ci/pr_fast_cargo.sh /pf'
+      - name: Restore sccache mount ownership to the seat user (runs on cancel too, BP-28)
+        if: always()
+        run: |
+          set -euo pipefail
+          # BP-28 (#8491): the build container runs as root (so /workspace and /usr/local/cargo work unchanged)
+          # and writes $HOME/data/sccache at /sccache. Give the tree back to the seat uid:gid, list the mount
+          # in the job log, and fail loudly if any root-owned entry remains.
+          SCCACHE_HOST_DIR="$HOME/data/sccache"
+          if [ ! -d "$SCCACHE_HOST_DIR" ]; then
+            echo "sccache mount absent ($SCCACHE_HOST_DIR); nothing to restore"
+            exit 0
+          fi
+          docker run --rm -e OWNER="$(id -u):$(id -g)" -v "$SCCACHE_HOST_DIR:/sccache" \
+            localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
+            bash -c 'chown -R "$OWNER" /sccache'
+          ls -ld "$SCCACHE_HOST_DIR"
+          ls -la "$SCCACHE_HOST_DIR"
+          if [ -d "$SCCACHE_HOST_DIR/preprocessor" ]; then ls -la "$SCCACHE_HOST_DIR/preprocessor"; fi
+          bad="$(find "$SCCACHE_HOST_DIR" -user 0)"
+          if [ -n "$bad" ]; then
+            printf '::error::root-owned entries remain in %s:\n%s\n' "$SCCACHE_HOST_DIR" "$bad"
+            exit 1
+          fi
+          echo "sccache mount ownership verified: 0 root-owned entries in $SCCACHE_HOST_DIR"
       - name: Free this run's target dir (runs on cancel too)
         if: always()
         run: if [ -f scripts/ci/free_own_target_dir.sh ]; then bash scripts/ci/free_own_target_dir.sh "$PR_OR_REF" "$GITHUB_RUN_ID"; fi
