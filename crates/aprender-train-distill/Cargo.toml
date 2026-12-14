@@ -2,6 +2,7 @@
 name = "aprender-train-distill"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 authors = ["PAIML <hello@paiml.com>"]
 description = "End-to-end knowledge distillation CLI"
 license = "MIT"

@@ -2,6 +2,7 @@
 name = "aprender-cuda-edge"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 authors = ["Pragmatic AI Labs"]
 license = "MIT"
 description = "GPU edge-case test framework — null fuzzing, shared memory probing, lifecycle chaos, quantization parity, PTX poison trapping"

@@ -9,7 +9,7 @@ description = "Model, Data and Recipe Registry with full lineage tracking"
 repository = "https://github.com/paiml/aprender"
 keywords = ["ml", "registry", "mlops", "lineage", "reproducibility"]
 categories = ["science", "database"]
-rust-version = "1.75"
+rust-version.workspace = true
 readme = "README.md"
 
 [dependencies]

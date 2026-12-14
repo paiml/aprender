@@ -2,6 +2,7 @@
 name = "aprender-rag-cli"
 version = "0.76.1"
 edition = "2021"
+rust-version.workspace = true
 authors = ["Pragmatic AI Labs"]
 description = "CLI for Trueno-RAG pipeline"
 license = "MIT"

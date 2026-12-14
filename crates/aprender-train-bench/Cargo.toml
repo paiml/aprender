@@ -2,6 +2,7 @@
 name = "aprender-train-bench"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 authors = ["PAIML <hello@paiml.com>"]
 description = "Distillation benchmarking and hyperparameter sweep tool"
 license = "MIT"

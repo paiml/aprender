@@ -2,6 +2,7 @@
 name = "aprender-bench-tokenizer"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 publish = false
 description = "Head-to-head BPE tokenizer benchmarks: aprender vs HuggingFace tokenizers v0.22"
 
