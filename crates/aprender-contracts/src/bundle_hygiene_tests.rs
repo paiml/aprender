@@ -6,7 +6,7 @@ const LINE_CASES: &[(&str, Option<Rule>)] = &[
     // must match: local absolute paths
     ("see /home/alice/src/project", Some(Rule::AbsolutePath)),
     ("built under /Users/alice/work", Some(Rule::AbsolutePath)),
-    ("cache at /mnt/nvme-raid0/x", Some(Rule::AbsolutePath)),
+    ("cache at /mnt/scratch/x", Some(Rule::AbsolutePath)),
     ("/root/.cargo/bin", Some(Rule::AbsolutePath)),
     (r"installed at C:\Users\alice\bin", Some(Rule::AbsolutePath)),
     // must match: credential shapes
