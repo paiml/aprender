@@ -123,6 +123,36 @@ async fn post_v1_messages_non_streaming_and_streaming() {
     }
 }
 
+/// The success path through the real router on the default (non-GPU) build.
+/// The test above that checks the same body fields is `cfg(feature = "gpu")`,
+/// so without this one nothing on a CPU build sends a 200 to `/v1/messages`
+/// and reads the body back.
+#[tokio::test]
+async fn post_v1_messages_success_body_through_router_without_gpu() {
+    let state = AppState::demo().expect("demo state");
+    let req = r#"{"model":"m","max_tokens":4,"messages":[{"role":"user","content":"What is 2+2?"}]}"#;
+    let (st, raw) = post(state.clone(), "/v1/messages", req).await;
+    assert_eq!(st, StatusCode::OK, "{raw}");
+    let p: Value = serde_json::from_str(&raw).expect("json");
+    assert_eq!(p["type"], "message", "{raw}");
+    assert_eq!(p["role"], "assistant", "{raw}");
+    assert_eq!(p["model"], "m", "{raw}");
+    assert_eq!(p["content"][0]["type"], "text", "{raw}");
+    assert!(p["stop_reason"].is_string(), "{raw}");
+    assert!(p["usage"]["input_tokens"].is_u64(), "{raw}");
+    assert!(p["usage"]["output_tokens"].is_u64(), "{raw}");
+
+    let sreq = r#"{"model":"m","max_tokens":4,"stream":true,"messages":[{"role":"user","content":"What is 2+2?"}]}"#;
+    let (st, raw) = post(state, "/v1/messages", sreq).await;
+    assert_eq!(st, StatusCode::OK, "{raw}");
+    let evts: Vec<_> = raw
+        .lines()
+        .filter_map(|l| l.strip_prefix("event: "))
+        .collect();
+    assert_eq!(evts.first().copied(), Some("message_start"), "{evts:?}");
+    assert_eq!(evts.last().copied(), Some("message_stop"), "{evts:?}");
+}
+
 #[test]
 fn anthropic_body_key_set_matches_vendored_fixture() {
     let f = fixture();

@@ -694,6 +694,7 @@ fn root_id_rejects_absolute_and_traversal_sources() {
         "\\\\server\\share",
         "C:\\docs\\a.txt",
         "file:///a.txt",
+        "https://x/y.txt",
         "../escape.txt",
     ] {
         assert!(
@@ -777,5 +778,184 @@ fn sqlite_incremental_matches_full_sqlite_doc_ids_with_and_without_root_id() {
     assert!(
         aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, true, true, Some("/abs/bad")))
             .is_err()
+    );
+}
+
+// ============================================================================
+// ASSET TABLE TESTS (#8446)
+// ============================================================================
+
+#[test]
+fn rebuilt_index_attaches_asset_to_every_chunk_and_forbids_absolute_sources() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    let sub = docs.join("sub");
+    fs::create_dir_all(&sub).expect("mkdir");
+    fs::write(
+        docs.join("readme.md"),
+        "# Guide\n\nRust retrieval pipeline.",
+    )
+    .expect("write md");
+    fs::write(sub.join("notes.txt"), "Secondary plain text document.").expect("write txt");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("kb")))
+        .expect("initial index");
+    // Rebuild into the same output directory
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("kb")))
+        .expect("rebuilt index");
+
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+
+    assert_eq!(idx.assets.len(), 2);
+    assert!(!idx.chunks.is_empty());
+    idx.validate_assets()
+        .expect("every chunk has a valid asset");
+    for a in &idx.assets {
+        assert_eq!(a.sha256.len(), 64);
+        assert!(
+            !std::path::Path::new(&a.source).is_absolute() && !a.source.starts_with('/'),
+            "asset source must never be absolute: {}",
+            a.source
+        );
+        assert!(
+            a.source.starts_with("kb/"),
+            "expected root_id prefix: {}",
+            a.source
+        );
+    }
+    for c in &idx.chunks {
+        assert!(!c.asset_id.is_empty(), "chunk missing asset_id");
+        assert!(
+            idx.assets.iter().any(|a| a.sha256 == c.asset_id),
+            "chunk asset_id {} missing from asset table",
+            c.asset_id
+        );
+    }
+}
+
+#[test]
+fn asset_table_rejects_absolute_source_and_orphan_chunks() {
+    let mut idx = aprender_rag_cli::PersistedIndex::default();
+    for bad in [
+        "/abs/file.txt",
+        "C:\\win\\file.txt",
+        "file:///a.txt",
+        "../up.txt",
+        "",
+    ] {
+        let err = idx.upsert_asset(aprender_rag_cli::AssetRow {
+            sha256: "a".repeat(64),
+            kind: "text".to_string(),
+            source: bad.to_string(),
+        });
+        assert!(err.is_err(), "must reject invalid/absolute source: {bad}");
+    }
+
+    // An orphan: a chunk whose non-empty asset_id is absent from the table.
+    // (An EMPTY asset_id is a source-less chunk and is allowed by design.)
+    let mut orphan = aprender_rag_cli::PersistedChunk::default();
+    orphan.asset_id = "c".repeat(64);
+    idx.chunks.push(orphan);
+    assert!(
+        idx.validate_assets().is_err(),
+        "chunk naming an asset absent from the table must fail"
+    );
+
+    idx.assets.push(aprender_rag_cli::AssetRow {
+        sha256: "b".repeat(64),
+        kind: "text".to_string(),
+        source: "/abs/leaked.txt".to_string(),
+    });
+    idx.chunks[0].asset_id = "b".repeat(64);
+    assert!(
+        idx.validate_assets().is_err(),
+        "absolute asset source must fail"
+    );
+}
+
+#[test]
+fn indexing_same_sha256_twice_produces_one_asset_row() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let body = "Identical file bytes shared across two filenames.";
+    fs::write(docs.join("first.txt"), body).expect("write first");
+    fs::write(docs.join("second.txt"), body).expect("write second");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("dup")))
+        .expect("index duplicate files");
+
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let mut idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+
+    assert_eq!(
+        idx.assets.len(),
+        1,
+        "same sha256 must produce one asset row"
+    );
+    let sha = idx.assets[0].sha256.clone();
+    assert_eq!(sha, aprender_rag_cli::sha256_hex(body.as_bytes()));
+    assert_eq!(idx.chunks.len(), 2);
+    assert!(idx.chunks.iter().all(|c| c.asset_id == sha));
+    // Dedup is per asset row only: each chunk keeps its own source file.
+    let sources: Vec<&str> = idx
+        .chunks
+        .iter()
+        .filter_map(|c| c.source.as_deref())
+        .collect();
+    assert!(
+        sources.iter().any(|s| s.ends_with("/first.txt")),
+        "a chunk must name first.txt: {sources:?}"
+    );
+    assert!(
+        sources.iter().any(|s| s.ends_with("/second.txt")),
+        "a chunk must name second.txt: {sources:?}"
+    );
+    idx.validate_assets().expect("valid");
+
+    // Re-upserting the same sha256 still keeps one asset row
+    idx.upsert_asset(aprender_rag_cli::AssetRow {
+        sha256: sha.clone(),
+        kind: "text".to_string(),
+        source: "dup/third.txt".to_string(),
+    })
+    .expect("upsert duplicate sha");
+    assert_eq!(idx.assets.len(), 1);
+}
+
+#[test]
+fn query_json_carries_asset_id_for_indexed_chunks() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let body = "Rust retrieval pipeline with asset provenance.";
+    fs::write(docs.join("guide.md"), body).expect("write guide");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("qa")))
+        .expect("index guide");
+
+    let stdout = cli()
+        .args(["query", "rust retrieval", "--index"])
+        .arg(&out)
+        .args(["--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let results: Vec<serde_json::Value> =
+        serde_json::from_slice(&stdout).expect("query JSON array");
+    assert!(!results.is_empty(), "query returned no results");
+    let sha = aprender_rag_cli::sha256_hex(body.as_bytes());
+    assert_eq!(
+        results[0]["asset_id"].as_str(),
+        Some(sha.as_str()),
+        "query JSON must carry the chunk's asset_id"
     );
 }
