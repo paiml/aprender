@@ -172,3 +172,82 @@ async fn apr_cpu_router_supports_echo_logprobs_prompt_scoring() {
     assert_eq!(bad_status, StatusCode::BAD_REQUEST, "{bad_body}");
     assert!(bad_body.contains("logprobs"), "{bad_body}");
 }
+
+#[test]
+fn apr_serve_explicit_gpu_and_wgpu_refuse_cpu_fallback_on_apr() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let apr_path = write_pygmy_apr_with_sibling_tokenizer(dir.path());
+
+    // `--backend wgpu` on an `.apr` file must fail instead of falling through to CPU.
+    let wgpu_cfg = super::ServerConfig {
+        port: 0,
+        backend: Some("wgpu".to_string()),
+        ..super::ServerConfig::default()
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let p_wgpu = apr_path.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(
+            super::handlers::start_realizar_server(&p_wgpu, &wgpu_cfg).map_err(|e| e.to_string()),
+        );
+    });
+    let wgpu_res = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("--backend wgpu on .apr fell back to blocking CPU server");
+    assert!(wgpu_res.is_err(), "--backend wgpu on .apr must refuse");
+
+    // Explicit `--gpu` without a usable vocabulary (or without `cuda` feature) refuses #4089.
+    let no_vocab_dir = tempfile::tempdir().expect("tempdir");
+    let no_vocab_apr = no_vocab_dir.path().join("no_vocab.apr");
+    std::fs::copy(&apr_path, &no_vocab_apr).expect("copy apr without sibling tokenizer");
+    let gpu_cfg = super::ServerConfig {
+        port: 0,
+        gpu: true,
+        gpu_layers: Some(super::GpuLayerRequest::All),
+        gpu_layers_defaulted: false,
+        ..super::ServerConfig::default()
+    };
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx2.send(
+            super::handlers::start_realizar_server(&no_vocab_apr, &gpu_cfg)
+                .map_err(|e| e.to_string()),
+        );
+    });
+    let msg = rx2
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("explicit --gpu fell back to blocking CPU server")
+        .expect_err("explicit --gpu must refuse CPU fallback");
+    assert!(
+        msg.contains("Refusing to serve on the CPU instead (#4089)"),
+        "expected explicit GPU refusal, got: {msg}"
+    );
+}
+
+#[cfg(not(feature = "cuda"))]
+#[test]
+fn apr_serve_explicit_gpu_refuses_valid_apr_when_cuda_feature_disabled() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let apr_path = write_pygmy_apr_with_sibling_tokenizer(dir.path());
+    let cfg = super::ServerConfig {
+        port: 0,
+        gpu: true,
+        gpu_layers: Some(super::GpuLayerRequest::All),
+        gpu_layers_defaulted: false,
+        ..super::ServerConfig::default()
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(
+            super::handlers::start_realizar_server(&apr_path, &cfg).map_err(|e| e.to_string()),
+        );
+    });
+    let msg = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("not(cuda) explicit --gpu fell back to blocking CPU server")
+        .expect_err("not(cuda) explicit --gpu must refuse CPU fallback");
+    assert!(
+        msg.contains("Refusing to serve on the CPU instead (#4089)"),
+        "expected explicit GPU refusal, got: {msg}"
+    );
+}

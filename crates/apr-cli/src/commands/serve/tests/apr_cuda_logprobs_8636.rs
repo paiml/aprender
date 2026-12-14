@@ -227,6 +227,10 @@ fn build_f32_qwen2_apr(
     apr_path
 }
 
+fn cuda_device_available() -> bool {
+    realizar::cuda::CudaExecutor::is_available() && realizar::cuda::CudaExecutor::new(0).is_ok()
+}
+
 fn load_cuda_apr_router(apr_path: &std::path::Path, vocab: Vec<String>) -> axum::Router {
     let mapped = realizar::apr::MappedAprModel::from_path(apr_path).expect("MappedAprModel");
     let quantized = realizar::gguf::OwnedQuantizedModel::from_apr(&mapped).expect("from_apr");
@@ -239,6 +243,10 @@ fn load_cuda_apr_router(apr_path: &std::path::Path, vocab: Vec<String>) -> axum:
 
 #[tokio::test]
 async fn f32_apr_cuda_echo_logprobs_parity_and_tuned_beats_base() {
+    if !cuda_device_available() {
+        eprintln!("SKIP: CUDA device unavailable");
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let base_path = build_f32_qwen2_apr(dir.path(), "base.apr", None, true);
     let tuned_path = build_f32_qwen2_apr(dir.path(), "tuned.apr", Some(3), true);
@@ -398,6 +406,10 @@ fn post_completions_http(port: u16, body: &str) -> (u16, String) {
 
 #[test]
 fn apr_serve_gpu_f32_embedded_vocab_echo_logprobs_and_strict_400() {
+    if !cuda_device_available() {
+        eprintln!("SKIP: CUDA device unavailable");
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let base_path = build_f32_qwen2_apr(dir.path(), "base.apr", None, true);
     let port = spawn_apr_serve_gpu(base_path.clone());
@@ -464,6 +476,10 @@ fn apr_serve_gpu_f32_embedded_vocab_echo_logprobs_and_strict_400() {
 
 #[test]
 fn apr_serve_gpu_f32_sibling_tokenizer_echo_logprobs() {
+    if !cuda_device_available() {
+        eprintln!("SKIP: CUDA device unavailable");
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let apr_path = build_f32_qwen2_apr(dir.path(), "sibling.apr", None, false);
     let mut vocab = serde_json::Map::new();
@@ -543,6 +559,10 @@ fn apr_serve_gpu_explicit_refuses_cpu_fallback_when_cuda_fails() {
 
 #[test]
 fn apr_serve_gpu_q4k_preserves_bpe_merges_and_prompt_logprobs() {
+    if !cuda_device_available() {
+        eprintln!("SKIP: CUDA device unavailable");
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let (h, inter, v, ctx, heads, kv_heads) =
         (256usize, 256usize, 32usize, 64usize, 4usize, 4usize);

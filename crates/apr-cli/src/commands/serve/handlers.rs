@@ -1641,6 +1641,9 @@ fn start_apr_server(model_path: &Path, config: &ServerConfig) -> Result<()> {
         }
     }
 
+    #[cfg(not(feature = "cuda"))]
+    config.refuse_unengaged_accelerator("APR GPU serving requires the 'cuda' feature")?;
+
     // Contract: apr-cpu-q4k-routing-v1.yaml
     // Try fused Q4K CPU path first (same engine as GGUF/SafeTensors, 3x faster than AprTransformer).
     // APR files from GGUF/SafeTensors import already contain Q4K tensors — no conversion needed.

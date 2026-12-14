@@ -195,3 +195,210 @@ async fn real_apr_q4k_cuda_vs_cpu_prompt_logprobs_parity() {
         assert!((vc - vg).abs() < 1e-2, "pos {pos} parity mismatch: cpu={vc} vs cuda={vg}");
     }
 }
+
+fn write_minimal_meta_apr(path: &std::path::Path, meta: &serde_json::Value) {
+    let mb = meta.to_string().into_bytes();
+    let mpad = mb.len().div_ceil(64) * 64;
+    let idx_off = 64u64 + mpad as u64;
+    let mut apr = vec![0u8; idx_off as usize];
+    apr[0..4].copy_from_slice(&crate::apr::MAGIC);
+    apr[4] = 2;
+    apr[12..20].copy_from_slice(&64u64.to_le_bytes());
+    apr[20..24].copy_from_slice(&(mb.len() as u32).to_le_bytes());
+    apr[24..32].copy_from_slice(&idx_off.to_le_bytes());
+    apr[32..40].copy_from_slice(&idx_off.to_le_bytes());
+    apr[64..64 + mb.len()].copy_from_slice(&mb);
+    std::fs::write(path, apr).expect("write minimal apr");
+}
+
+#[test]
+fn apr_serve_tokenizer_preserves_added_tokens_config_eos_and_merges() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let apr_path = dir.path().join("model.apr");
+    write_minimal_meta_apr(&apr_path, &serde_json::json!({"architecture": "qwen2"}));
+    std::fs::write(
+        dir.path().join("tokenizer.json"),
+        serde_json::json!({
+            "model": {
+                "vocab": {"<unk>": 0, "a": 1, "b": 2, "c": 3, "bc": 4},
+                "merges": ["b c"]
+            },
+            "added_tokens": [
+                {"id": 5, "content": "<|im_start|>"},
+                {"id": 6, "content": "<|im_end|>"},
+                {"id": 7, "content": "<|endoftext|>"}
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write tokenizer.json");
+    std::fs::write(
+        dir.path().join("config.json"),
+        serde_json::json!({"vocab_size": 8, "eos_token_id": 6}).to_string(),
+    )
+    .expect("write config.json");
+
+    let (vocab, merges, eos_id) =
+        AppState::load_apr_serve_tokenizer(&apr_path, None, false).expect("load tokenizer");
+    assert_eq!(vocab.len(), 8);
+    assert_eq!(vocab[5], "<|im_start|>");
+    assert_eq!(vocab[6], "<|im_end|>");
+    assert_eq!(vocab[7], "<|endoftext|>");
+    assert_eq!(merges, vec![("b".to_string(), "c".to_string())]);
+    assert_eq!(eos_id, Some(6));
+
+    let tok = crate::tokenizer::BPETokenizer::with_merges(vocab, merges, "<unk>")
+        .expect("BPETokenizer::with_merges");
+    assert_eq!(tok.decode(&[6]).expect("decode added_token"), "<|im_end|>");
+    assert_eq!(tok.encode("<|im_start|>abc<|im_end|>"), vec![5, 1, 4, 6]);
+}
+
+#[test]
+fn apr_serve_tokenizer_fallback_empty_vocab_corrupt_prefixed_and_embedded_merges() {
+    // 1) Empty "vocab": {} must not shadow embedded vocabulary.
+    let dir1 = tempfile::tempdir().expect("tempdir");
+    let apr1 = dir1.path().join("m1.apr");
+    write_minimal_meta_apr(
+        &apr1,
+        &serde_json::json!({"tokenizer.vocabulary": ["<unk>", "x", "y"]}),
+    );
+    std::fs::write(
+        dir1.path().join("tokenizer.json"),
+        serde_json::json!({"model": {"vocab": {}, "merges": []}}).to_string(),
+    )
+    .expect("write empty vocab tokenizer");
+    let (v1, m1, _) = AppState::load_apr_serve_tokenizer(&apr1, None, false).expect("fallback to embedded");
+    assert_eq!(v1, vec!["<unk>", "x", "y"]);
+    assert!(m1.is_empty());
+
+    // 2) Directory or corrupt <stem>.tokenizer.json falls back to sibling tokenizer.json.
+    let dir2 = tempfile::tempdir().expect("tempdir");
+    let apr2 = dir2.path().join("dirmask.apr");
+    let apr3 = dir2.path().join("corrupt.apr");
+    write_minimal_meta_apr(&apr2, &serde_json::json!({}));
+    write_minimal_meta_apr(&apr3, &serde_json::json!({}));
+    std::fs::create_dir(dir2.path().join("dirmask.tokenizer.json")).expect("mkdir");
+    std::fs::write(dir2.path().join("corrupt.tokenizer.json"), "{not-json").expect("corrupt");
+    std::fs::write(
+        dir2.path().join("tokenizer.json"),
+        serde_json::json!({
+            "model": {"vocab": {"<unk>": 0, "a": 1, "b": 2, "ab": 3}, "merges": ["a b"]},
+            "added_tokens": [{"id": 4, "content": "<|im_end|>"}]
+        })
+        .to_string(),
+    )
+    .expect("write sibling tokenizer.json");
+    for path in [&apr2, &apr3] {
+        let (v, m, eos) = AppState::load_apr_serve_tokenizer(path, None, false).expect("fallback");
+        assert_eq!(v.len(), 5);
+        assert_eq!(v[4], "<|im_end|>");
+        assert_eq!(m, vec![("a".to_string(), "b".to_string())]);
+        assert_eq!(eos, None);
+    }
+
+    // 3) Embedded vocab without embedded merges enriches merges and eos_id from sibling files.
+    let dir3 = tempfile::tempdir().expect("tempdir");
+    let apr4 = dir3.path().join("emb.apr");
+    write_minimal_meta_apr(
+        &apr4,
+        &serde_json::json!({"tokenizer.vocabulary": ["<unk>", "a", "b", "c", "bc"]}),
+    );
+    std::fs::write(
+        dir3.path().join("tokenizer.json"),
+        serde_json::json!({
+            "model": {"vocab": {"<unk>": 0, "a": 1, "b": 2, "c": 3, "bc": 4}, "merges": ["b c"]}
+        })
+        .to_string(),
+    )
+    .expect("write sibling tokenizer");
+    std::fs::write(
+        dir3.path().join("config.json"),
+        serde_json::json!({"vocab_size": 5, "eos_token_id": 4}).to_string(),
+    )
+    .expect("write sibling config");
+    let (v4, m4, eos4) = AppState::load_apr_serve_tokenizer(&apr4, None, true).expect("embedded+merges");
+    assert_eq!(v4, vec!["<unk>", "a", "b", "c", "bc"]);
+    assert_eq!(m4, vec![("b".to_string(), "c".to_string())]);
+    assert_eq!(eos4, Some(4));
+}
+
+#[cfg(feature = "cli")]
+#[test]
+fn prepare_apr_serve_state_refuses_explicit_gpu_fallback() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let apr_path = dir.path().join("model.apr");
+    #[cfg(not(feature = "cuda"))]
+    {
+        std::fs::write(&apr_path, crate::apr::test_factory::build_executable_pygmy_apr())
+            .expect("write apr");
+        let err = crate::cli::prepare_serve_state(apr_path.to_str().expect("path"), false, true)
+            .expect_err("not(cuda) must refuse force_gpu");
+        assert!(err.to_string().contains("cuda"), "{err}");
+    }
+    #[cfg(feature = "cuda")]
+    {
+        let (h, inter, v) = (8usize, 16usize, 10usize);
+        let vocab: Vec<String> = std::iter::once("<unk>".to_string())
+            .chain((1..v).map(|i| format!("t{i}")))
+            .collect();
+        let meta = serde_json::json!({
+            "architecture": "llama",
+            "model_type": "transformer_lm",
+            "hidden_size": h,
+            "num_layers": 1,
+            "num_heads": 2,
+            "num_kv_heads": 2,
+            "vocab_size": v,
+            "intermediate_size": inter,
+            "max_position_embeddings": 64,
+            "rms_norm_eps": 1e-6_f64,
+            "tokenizer.vocabulary": vocab,
+        })
+        .to_string()
+        .into_bytes();
+        let mpad = meta.len().div_ceil(64) * 64;
+        let defs: [(&str, u8, &[u64], usize); 12] = [
+            ("model.embed_tokens.weight", 0, &[v as u64, h as u64], v * h * 4),
+            ("model.layers.0.input_layernorm.weight", 0, &[h as u64], h * 4),
+            ("model.layers.0.self_attn.q_proj.weight", 0, &[h as u64, h as u64], h * h * 4),
+            ("model.layers.0.self_attn.k_proj.weight", 0, &[h as u64, h as u64], h * h * 4),
+            ("model.layers.0.self_attn.v_proj.weight", 0, &[h as u64, h as u64], h * h * 4),
+            ("model.layers.0.self_attn.o_proj.weight", 0, &[h as u64, h as u64], h * h * 4),
+            ("model.layers.0.post_attention_layernorm.weight", 0, &[h as u64], h * 4),
+            ("model.layers.0.mlp.gate_proj.weight", 0, &[inter as u64, h as u64], inter * h * 4),
+            ("model.layers.0.mlp.up_proj.weight", 0, &[inter as u64, h as u64], inter * h * 4),
+            ("model.layers.0.mlp.down_proj.weight", 0, &[h as u64, inter as u64], h * inter * 4),
+            ("model.norm.weight", 0, &[h as u64], h * 4),
+            ("lm_head.weight", 17, &[v as u64, h as u64], 74), // IQ2_XS: unsupported GPU quant
+        ];
+        let (mut idx, mut off) = (Vec::new(), 0u64);
+        for (name, dtype, shape, sz) in &defs {
+            idx.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            idx.extend_from_slice(name.as_bytes());
+            idx.push(*dtype);
+            idx.push(shape.len() as u8);
+            for &d in *shape {
+                idx.extend_from_slice(&d.to_le_bytes());
+            }
+            idx.extend_from_slice(&off.to_le_bytes());
+            idx.extend_from_slice(&(*sz as u64).to_le_bytes());
+            off += *sz as u64;
+        }
+        let idx_off = 64u64 + mpad as u64;
+        let data_off = idx_off + idx.len() as u64;
+        let mut apr = vec![0u8; data_off as usize + off as usize];
+        apr[0..4].copy_from_slice(&crate::apr::MAGIC);
+        apr[4] = 2;
+        apr[8..12].copy_from_slice(&(defs.len() as u32).to_le_bytes());
+        apr[12..20].copy_from_slice(&64u64.to_le_bytes());
+        apr[20..24].copy_from_slice(&(meta.len() as u32).to_le_bytes());
+        apr[24..32].copy_from_slice(&idx_off.to_le_bytes());
+        apr[32..40].copy_from_slice(&data_off.to_le_bytes());
+        apr[64..64 + meta.len()].copy_from_slice(&meta);
+        apr[idx_off as usize..idx_off as usize + idx.len()].copy_from_slice(&idx);
+        std::fs::write(&apr_path, apr).expect("write iq2_xs apr");
+        let err = crate::cli::prepare_serve_state(apr_path.to_str().expect("path"), false, true)
+            .expect_err("unsupported quant must refuse force_gpu");
+        assert!(err.to_string().contains("PMAT-785"), "{err}");
+    }
+}
