@@ -313,6 +313,28 @@ jobs:
           if [ ! -f "$RUNNER_TEMP/bp/reported" ] && [ -f scripts/ci/build_perf_stats.sh ]; then
             bash scripts/ci/build_perf_stats.sh report "$RUNNER_TEMP/bp/marks.txt"
           fi
+      - name: Rank slowest tests from JUnit and stage artifact (BP-26, print-only, runs on green and red)
+        if: always() && steps.build.outcome != 'skipped'
+        run: |
+          junit="$RUNNER_TEMP/bp/junit.xml"
+          tgt_junit="/mnt/nvme-raid0/targets/aprender-ci/${PR_OR_REF}/run-${GITHUB_RUN_ID}/nextest/ci/junit.xml"
+          if [ ! -s "$junit" ] && [ -s "$tgt_junit" ]; then
+            mkdir -p "$RUNNER_TEMP/bp"
+            cp "$tgt_junit" "$junit" || true
+          fi
+          if [ -s "$junit" ]; then
+            bash scripts/test-time-rank.sh "$junit" || true
+          else
+            echo "BUILD-PERF-002 test-time-rank: not_measured (missing or empty target/nextest/ci/junit.xml)"
+          fi
+      - name: Upload pr-fast JUnit XML artifact (BP-26)
+        if: always() && steps.build.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-fast-junit
+          path: ${{ runner.temp }}/bp/junit.xml
+          retention-days: 90
+          if-no-files-found: ignore
       - name: Free this run's target dir (runs on cancel too)
         if: always()
         run: if [ -f scripts/ci/free_own_target_dir.sh ]; then bash scripts/ci/free_own_target_dir.sh "$PR_OR_REF" "$GITHUB_RUN_ID"; fi
