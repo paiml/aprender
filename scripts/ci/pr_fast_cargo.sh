@@ -5,10 +5,10 @@
 #
 # ALL:  clippy --workspace --lib --bins -D warnings (without aprender-gpu, aprender-cuda-edge);
 #       check --workspace --all-targets (compile-only: every lib, bin, test, example and bench target);
-#       nextest --workspace --lib --bins (also without aprender-compute); cargo test -p aprender-compute --lib;
+#       nextest --workspace --lib --bins (without aprender-gpu, aprender-cuda-edge; includes aprender-compute);
 #       cargo test -p aprender --tests (root e2e). Other integration tests run on push to main and nightly.
-# SOME: over the planned packages, clippy --lib --bins -D warnings; nextest --lib --bins (aprender-compute:
-#       cargo test --lib; a selection with no unit test passes nextest); compile-only check --all-targets
+# SOME: over the planned packages, clippy --lib --bins -D warnings; nextest --lib --bins (includes
+#       aprender-compute; a selection with no unit test passes nextest); compile-only check --all-targets
 #       (every target, examples and benches included); compile every test target (--tests --no-run); run the
 #       integration tests of the DIRECTLY changed packages.
 # NONE: nothing.
@@ -33,13 +33,12 @@ case "$mode" in
   ALL)
     run clippy --workspace "${gpu[@]}" --lib --bins --locked -- -D warnings
     run check --workspace "${gpu[@]}" --all-targets --locked
-    run nextest run --profile ci --workspace "${gpu[@]}" --exclude aprender-compute --lib --bins --locked
-    run test -p aprender-compute --lib --locked
+    run nextest run --profile ci --workspace "${gpu[@]}" --lib --bins --locked
     run test -p aprender --tests --locked
     ;;
   SOME)
-    all=() unit=() integ=()
-    lib=0 bin=0 ulib=0 ubin=0 compute=0 clib=0 cbin=0
+    all=() integ=()
+    lib=0 bin=0
     # every row counts: `|| [ -n "$raw" ]` keeps an unterminated last line; strip_row drops every trailing \r; every
     # field is checked (plan_fail names file and line). Format: "<package> direct|dep <lib,bin,test>", planner-written.
     lineno=0
@@ -58,16 +57,6 @@ case "$mode" in
       all+=(-p "$c")
       case ",$kinds," in *,lib,*) lib=1 ;; esac
       case ",$kinds," in *,bin,*) bin=1 ;; esac
-      if [ "$c" = aprender-compute ]; then
-        # its unit targets run in the compute call below, each only when the row lists it
-        compute=1
-        case ",$kinds," in *,lib,*) clib=1 ;; esac
-        case ",$kinds," in *,bin,*) cbin=1 ;; esac
-      else
-        unit+=(-p "$c")
-        case ",$kinds," in *,lib,*) ulib=1 ;; esac
-        case ",$kinds," in *,bin,*) ubin=1 ;; esac
-      fi
       if [ "$role" = direct ]; then case ",$kinds," in *,test,*) integ+=("$c") ;; esac; fi
     done < "$plan/crates.txt"
     [ "${#all[@]}" -gt 0 ] || { echo "::error::mode SOME with no package" >&2; exit 1; }
@@ -90,22 +79,14 @@ case "$mode" in
         tests_c+=("$pc") tests_t+=("$tn") tests_l+=("$lineno")
       done < "$plan/tests.txt"
     fi
-    targets=() utargets=()
+    targets=()
     [ "$lib" = 0 ] || targets+=(--lib)
     [ "$bin" = 0 ] || targets+=(--bins)
-    [ "$ulib" = 0 ] || utargets+=(--lib)
-    [ "$ubin" = 0 ] || utargets+=(--bins)
     [ "${#targets[@]}" -eq 0 ] || run clippy "${all[@]}" "${targets[@]}" --locked -- -D warnings
-    # BUILD-PERF-002: nextest names the SAME package set as every other compile call (aprender-compute included) and
-    # filters aprender-compute's tests out, which its own call below runs. A different -p set is a different feature
-    # unification, so nextest used to rebuild the test profile that the next call had just built (measured, run 48496575166).
-    nx=()
-    [ "$compute" = 0 ] || nx=(-E 'not package(aprender-compute)')
-    [ "${#utargets[@]}" -eq 0 ] || run nextest run --profile ci "${all[@]}" "${utargets[@]}" ${nx[@]+"${nx[@]}"} --locked --no-tests=pass
-    ctargs=()
-    [ "$clib" = 0 ] || ctargs+=(--lib)
-    [ "$cbin" = 0 ] || ctargs+=(--bins)
-    [ "${#ctargs[@]}" -eq 0 ] || run test -p aprender-compute "${ctargs[@]}" --locked
+    # BUILD-PERF-002 (BP-36): nextest names the SAME package set and target flags as every other compile call
+    # (aprender-compute included, no filter and no separate compute call). A different -p set is a different
+    # feature unification, so nextest used to rebuild the test profile (measured, run 48496575166).
+    [ "${#targets[@]}" -eq 0 ] || run nextest run --profile ci "${all[@]}" "${targets[@]}" --locked --no-tests=pass
     run check "${all[@]}" --all-targets --locked
     run test "${all[@]}" --tests --no-run --locked
     # The plan's list (targets WITHOUT required-features; `--test '*'` also matches gated targets, which cargo refuses

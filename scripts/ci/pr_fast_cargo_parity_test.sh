@@ -40,16 +40,18 @@ check_calls() {
     case "$line" in
       "nextest run "*)
         nx_n=$((nx_n + 1))
-        if ! grep -q "not package(aprender-compute)" <<< "$line"; then
-          echo "nextest call runs aprender-compute tests and the separate compute call runs them again: [$line]"; bad=1
+        if grep -qE "not package\(aprender-compute\)|--exclude[= ]aprender-compute" <<< "$line"; then
+          echo "nextest call must not exclude aprender-compute (BP-36): [$line]"; bad=1
         fi
+        ;;
+      "test -p aprender-compute --lib"*|"test -p aprender-compute --bins"*)
+        echo "separate aprender-compute unit test call must not run (BP-36): [$line]"; bad=1
         ;;
     esac
   done < "$calls"
   if [ -z "$ref" ]; then echo "no compile call recorded"; bad=1; fi
   if [ "$nx_n" -eq 0 ]; then echo "nextest run call missing"; bad=1; fi
   if [ "$tn_n" -eq 0 ]; then echo "test --tests --no-run call missing"; bad=1; fi
-  if ! grep -qx 'test -p aprender-compute --lib --locked' "$calls"; then echo "compute lib test call is missing"; bad=1; fi
   return "$bad"
 }
 
@@ -76,12 +78,11 @@ PATH="$t/bin:$PATH" bash "$here/pr_fast_cargo.sh" "$P" > "$t/run.log" 2>&1 || { 
 # case 1: the real recording obeys every rule
 if out="$(check_calls "$CALLS")"; then ok; else no "real recording: $out"; fi
 
-# case 2: the control fixture (nextest named, filter present, same package set) passes
+# case 2: the control fixture (nextest named, no compute filter, no separate compute call, same package set) passes
 mkdir -p "$t/fx"
 cat > "$t/fx/good.txt" <<'EOF'
 clippy -p a -p b -p compute --lib --bins --locked -- -D warnings
-nextest run --profile ci -p a -p b -p compute --lib --bins -E not package(aprender-compute) --locked --no-tests=pass
-test -p aprender-compute --lib --locked
+nextest run --profile ci -p a -p b -p compute --lib --bins --locked --no-tests=pass
 check -p a -p b -p compute --all-targets --locked
 test -p a -p b -p compute --tests --no-run --locked
 EOF
@@ -90,45 +91,51 @@ if out="$(check_calls "$t/fx/good.txt")"; then ok; else no "control fixture shou
 # case 3: nextest line dropped entirely must FAIL (the empty-capture defect passed this as ok)
 cat > "$t/fx/no-nextest.txt" <<'EOF'
 clippy -p a -p b -p compute --lib --bins --locked -- -D warnings
-test -p aprender-compute --lib --locked
 check -p a -p b -p compute --all-targets --locked
 test -p a -p b -p compute --tests --no-run --locked
 EOF
 if out="$(check_calls "$t/fx/no-nextest.txt")"; then no "dropped nextest line passed the parity check"; else ok; fi
 
-# case 4: nextest without the compute filter must FAIL
-cat > "$t/fx/no-filter.txt" <<'EOF'
+# case 4: nextest with the compute filter must FAIL
+cat > "$t/fx/with-filter.txt" <<'EOF'
+clippy -p a -p b -p compute --lib --bins --locked -- -D warnings
+nextest run --profile ci -p a -p b -p compute --lib --bins -E not package(aprender-compute) --locked --no-tests=pass
+check -p a -p b -p compute --all-targets --locked
+test -p a -p b -p compute --tests --no-run --locked
+EOF
+if out="$(check_calls "$t/fx/with-filter.txt")"; then no "nextest with compute filter passed"; else ok; fi
+
+# case 4b: separate compute lib test call must FAIL
+cat > "$t/fx/sep-compute.txt" <<'EOF'
 clippy -p a -p b -p compute --lib --bins --locked -- -D warnings
 nextest run --profile ci -p a -p b -p compute --lib --bins --locked --no-tests=pass
 test -p aprender-compute --lib --locked
 check -p a -p b -p compute --all-targets --locked
 test -p a -p b -p compute --tests --no-run --locked
 EOF
-if out="$(check_calls "$t/fx/no-filter.txt")"; then no "nextest without the compute filter passed"; else ok; fi
+if out="$(check_calls "$t/fx/sep-compute.txt")"; then no "separate compute lib test call passed"; else ok; fi
 
 # case 5: one call names a different package set must FAIL
 cat > "$t/fx/skewed.txt" <<'EOF'
 clippy -p a -p b -p compute --lib --bins --locked -- -D warnings
-nextest run --profile ci -p a -p b -p compute --lib --bins -E not package(aprender-compute) --locked --no-tests=pass
-test -p aprender-compute --lib --locked
+nextest run --profile ci -p a -p b -p compute --lib --bins --locked --no-tests=pass
 check -p a -p b --all-targets --locked
 test -p a -p b -p compute --tests --no-run --locked
 EOF
 if out="$(check_calls "$t/fx/skewed.txt")"; then no "skewed package set passed"; else ok; fi
 
-# case 6: two nextest calls, the second without the compute filter, must FAIL (a joined grep passed this)
+# case 6: two nextest calls, the second with the compute filter, must FAIL (a joined grep passed this)
 cat > "$t/fx/two-nextest.txt" <<'EOF'
 clippy -p a -p b -p compute --lib --bins --locked -- -D warnings
-nextest run --profile ci -p a -p b -p compute --lib --bins -E not package(aprender-compute) --locked --no-tests=pass
 nextest run --profile ci -p a -p b -p compute --lib --bins --locked --no-tests=pass
-test -p aprender-compute --lib --locked
+nextest run --profile ci -p a -p b -p compute --lib --bins -E not package(aprender-compute) --locked --no-tests=pass
 check -p a -p b -p compute --all-targets --locked
 test -p a -p b -p compute --tests --no-run --locked
 EOF
-if out="$(check_calls "$t/fx/two-nextest.txt")"; then no "second nextest call without the filter passed"; else ok; fi
+if out="$(check_calls "$t/fx/two-nextest.txt")"; then no "second nextest call with the filter passed"; else ok; fi
 
 # case 7: the last line has no trailing newline and names a wrong package set; it must FAIL (a bare read dropped it)
-printf '%s\n' 'clippy -p a -p b -p compute --lib --bins --locked' 'nextest run --profile ci -p a -p b -p compute --lib --bins -E not package(aprender-compute) --locked' 'test -p aprender-compute --lib --locked' > "$t/fx/no-eol.txt"
+printf '%s\n' 'clippy -p a -p b -p compute --lib --bins --locked' 'nextest run --profile ci -p a -p b -p compute --lib --bins --locked' > "$t/fx/no-eol.txt"
 printf '%s' 'check -p a -p b --all-targets --locked' >> "$t/fx/no-eol.txt"
 if out="$(check_calls "$t/fx/no-eol.txt")"; then no "unterminated wrong-set last line passed"; else ok; fi
 
@@ -146,18 +153,18 @@ expect_call() { # $1 name, $2 exact recorded line
 }
 CRATES_OK='aprender-serve direct lib,test\napr-cli direct bin,lib\naprender-core dep lib\naprender-compute dep lib\n'
 TESTS_OK='aprender-serve activation_parity\n'
-COMPUTE='test -p aprender-compute --lib --locked'
+NEXTEST_COMPUTE='nextest run --profile ci -p aprender-serve -p apr-cli -p aprender-core -p aprender-compute --lib --bins --locked --no-tests=pass'
 INTEG='test -p aprender-serve --test activation_parity --locked'
 
 run_plan crates-eof 'aprender-serve direct lib,test\napr-cli direct bin,lib\naprender-core dep lib\naprender-compute dep lib' "$TESTS_OK" || no "crates-eof: pr_fast_cargo.sh failed"
-expect_call crates-eof "$COMPUTE"
+expect_call crates-eof "$NEXTEST_COMPUTE"
 expect_call crates-eof "$INTEG"
 
 run_plan tests-eof "$CRATES_OK" 'aprender-serve activation_parity' || no "tests-eof: pr_fast_cargo.sh failed"
 expect_call tests-eof "$INTEG"
 
 run_plan crates-crlf 'aprender-serve direct lib,test\r\napr-cli direct bin,lib\r\naprender-core dep lib\r\naprender-compute dep lib\r\n' "$TESTS_OK" || no "crates-crlf: pr_fast_cargo.sh failed"
-expect_call crates-crlf "$COMPUTE"
+expect_call crates-crlf "$NEXTEST_COMPUTE"
 expect_call crates-crlf "$INTEG"
 
 run_plan tests-crlf "$CRATES_OK" 'aprender-serve activation_parity\r\n' || no "tests-crlf: pr_fast_cargo.sh failed"
@@ -165,7 +172,7 @@ expect_call tests-crlf "$INTEG"
 
 # cases 12-15: a row ending in several CRs is still read whole; a row the script cannot read fails closed, naming file and line.
 run_plan crates-crcr 'aprender-serve direct lib,test\r\r\napr-cli direct bin,lib\r\naprender-core dep lib\r\naprender-compute dep lib\r\r\n' "$TESTS_OK" || no "crates-crcr: pr_fast_cargo.sh failed"
-expect_call crates-crcr "$COMPUTE"
+expect_call crates-crcr "$NEXTEST_COMPUTE"
 expect_call crates-crcr "$INTEG"
 
 run_plan tests-crcr "$CRATES_OK" 'aprender-serve activation_parity\r\r\n' || no "tests-crcr: pr_fast_cargo.sh failed"
@@ -206,25 +213,27 @@ reject tests-dash-test "$CRATES_OK" 'aprender-serve --activation\n' tests.txt
 reject crates-dup "aprender-serve direct lib,test\naprender-serve direct lib,test\n$REST_OK" "$TESTS_OK" crates.txt
 reject tests-dup "$CRATES_OK" 'aprender-serve activation_parity\naprender-serve activation_parity\n' tests.txt
 
-# cases 30-35: aprender-compute's row is honoured like every other: its lib and bin unit tests run exactly when listed
-# (its unit tests run in the compute call, because nextest filters them out), and its listed test targets run as well.
+# cases 30-35: aprender-compute's row is honoured like every other: its lib and bin unit tests run inside nextest
+# (never in a separate compute call), and its listed test targets run as well.
 absent() { # $1 name, $2 exact line that must NOT be recorded
-  if grep -qxF -- "$2" "$t/calls-$1.txt"; then no "$1: [$2] ran but the row does not list it"; else ok; fi
+  if grep -qxF -- "$2" "$t/calls-$1.txt"; then no "$1: [$2] ran unexpectedly"; else ok; fi
 }
 COMP_TESTS='aprender-compute some_t\n'
 run_plan compute-lib-bin-test 'aprender-compute direct lib,bin,test\naprender-core dep lib\n' "$COMP_TESTS" || no "compute-lib-bin-test: pr_fast_cargo.sh failed"
-expect_call compute-lib-bin-test 'test -p aprender-compute --lib --bins --locked'
+expect_call compute-lib-bin-test 'nextest run --profile ci -p aprender-compute -p aprender-core --lib --bins --locked --no-tests=pass'
+absent compute-lib-bin-test 'test -p aprender-compute --lib --bins --locked'
 expect_call compute-lib-bin-test 'test -p aprender-compute --test some_t --locked'
-run_plan compute-bin-test 'aprender-compute direct bin,test\naprender-core dep lib\n' "$COMP_TESTS" || no "compute-bin-test: pr_fast_cargo.sh failed"
-expect_call compute-bin-test 'test -p aprender-compute --bins --locked'
-absent compute-bin-test 'test -p aprender-compute --lib --locked'
-expect_call compute-bin-test 'test -p aprender-compute --test some_t --locked'
+run_plan compute-bin-only 'aprender-compute direct bin,test\n' "$COMP_TESTS" || no "compute-bin-only: pr_fast_cargo.sh failed"
+expect_call compute-bin-only 'nextest run --profile ci -p aprender-compute --bins --locked --no-tests=pass'
+absent compute-bin-only 'nextest run --profile ci -p aprender-compute --lib --bins --locked --no-tests=pass'
+absent compute-bin-only 'test -p aprender-compute --bins --locked'
+expect_call compute-bin-only 'test -p aprender-compute --test some_t --locked'
 run_plan compute-lib 'aprender-compute dep lib\naprender-core dep lib\n' '' || no "compute-lib: pr_fast_cargo.sh failed"
-expect_call compute-lib 'test -p aprender-compute --lib --locked'
-absent compute-lib 'test -p aprender-compute --bins --locked'
-run_plan compute-bin 'aprender-compute dep bin\naprender-core dep lib\n' '' || no "compute-bin: pr_fast_cargo.sh failed"
-expect_call compute-bin 'test -p aprender-compute --bins --locked'
-absent compute-bin 'test -p aprender-compute --lib --locked'
+expect_call compute-lib 'nextest run --profile ci -p aprender-compute -p aprender-core --lib --locked --no-tests=pass'
+absent compute-lib 'test -p aprender-compute --lib --locked'
+run_plan compute-bin 'aprender-compute dep bin\n' '' || no "compute-bin: pr_fast_cargo.sh failed"
+expect_call compute-bin 'nextest run --profile ci -p aprender-compute --bins --locked --no-tests=pass'
+absent compute-bin 'test -p aprender-compute --bins --locked'
 
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
