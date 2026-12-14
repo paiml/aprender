@@ -1018,3 +1018,37 @@ fn query_json_carries_asset_id_for_indexed_chunks() {
         "query JSON must carry the chunk's asset_id"
     );
 }
+
+#[test]
+fn markdown_link_escaping_base_records_no_cite_edge_despite_same_named_file() {
+    // Relative base so the escaped target collapses to `outside.md`, the same key
+    // as the indexed `corpus/outside.md`. Only the `starts_with` guard keeps it out.
+    let tmp = TempDir::new().expect("tempdir");
+    let sub = tmp.path().join("corpus").join("sub");
+    fs::create_dir_all(&sub).expect("mkdir");
+    let outside = tmp.path().join("outside.md");
+    fs::write(&outside, "Stray file outside the indexed base.").expect("write outside");
+    let indexed = tmp.path().join("corpus").join("outside.md");
+    fs::write(&indexed, "Same-named file inside the base.").expect("write indexed");
+    let paper_body = "Escapes the base via [outside](../../outside.md).";
+    fs::write(sub.join("paper.md"), paper_body).expect("write paper");
+
+    let out = tmp.path().join("idx");
+    cli()
+        .current_dir(tmp.path())
+        .args(["index", "--path", "corpus", "--recursive"])
+        .args(["--root-id", "xdir", "--output"])
+        .arg(&out)
+        .assert()
+        .success();
+
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+    assert_eq!(idx.assets.len(), 2, "both corpus files must be indexed");
+    let paper_sha = aprender_rag_cli::sha256_hex(paper_body.as_bytes());
+    assert!(
+        idx.cited_by(&paper_sha).is_empty(),
+        "a link leaving the base must record no cite edge"
+    );
+}

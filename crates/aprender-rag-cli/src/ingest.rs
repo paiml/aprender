@@ -23,7 +23,7 @@ use std::sync::Mutex;
 use aprender_rag::{EmbeddingModelType, FastEmbedder};
 
 use crate::discover::{build_exclude_set, classify_files, discover_files};
-use crate::{AssetRow, ChunkStrategy, EmbedderType, PersistedChunk, PersistedIndex, SemanticModel};
+use crate::{ChunkStrategy, EmbedderType, PersistedChunk, PersistedIndex, SemanticModel};
 
 /// Load documents from discovered files, reporting progress and errors.
 /// Uses rayon parallel loading when `jobs` > 1.
@@ -503,7 +503,7 @@ fn attach_assets_and_cites(
         let sha = crate::sha256_hex(&fs::read(p)?);
         let src = crate::canonical_source(base, root, p)?;
         let kind = p.extension().and_then(|e| e.to_str()).unwrap_or("unknown");
-        idx.upsert_asset(AssetRow {
+        idx.upsert_asset(crate::AssetRow {
             sha256: sha.clone(),
             kind: kind.to_lowercase(),
             source: src.clone(),
@@ -517,9 +517,10 @@ fn attach_assets_and_cites(
     }
     let by_canon: HashMap<_, _> = meta.values().map(|(s, c)| (&**c, &**s)).collect();
     for d in docs {
-        if let Some((c, _)) = d.source.as_deref().and_then(|r| meta.get(r)) {
-            extract_cites(base, root, c, d, &by_canon, idx)?;
-        }
+        let Some((c, _)) = d.source.as_deref().and_then(|r| meta.get(r)) else {
+            continue;
+        };
+        extract_cites(base, root, c, d, &by_canon, idx)?;
     }
     idx.validate_assets()
 }
@@ -533,10 +534,8 @@ fn extract_cites(
     idx: &mut PersistedIndex,
 ) -> Result<()> {
     for w in d.content.split("sha256:").skip(1) {
-        if let Some(h) = w
-            .get(..64)
-            .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
+        let Some(h) = w.get(..64) else { continue };
+        if h.bytes().all(|b| b.is_ascii_hexdigit()) {
             idx.add_cite(citing, &h.to_ascii_lowercase())?;
         }
     }
@@ -551,10 +550,9 @@ fn extract_cites(
         }
         // `../` links resolve lexically; a target that leaves the base stays outside `nb`.
         let full = normalize_lexical(&parent.join(tgt));
-        let canon = full
-            .starts_with(&nb)
-            .then(|| crate::canonical_source(&nb, root, &full).ok())
-            .flatten();
+        let canon = crate::canonical_source(&nb, root, &full)
+            .ok()
+            .filter(|_| full.starts_with(&nb));
         if let Some(cited) = canon.and_then(|c| by_canon.get(&*c).copied()) {
             idx.add_cite(citing, cited)?;
         }
