@@ -76,7 +76,9 @@ pub struct GenerateRequest {
     /// Top-k value (if strategy is "`top_k`")
     #[serde(default = "default_top_k")]
     pub top_k: usize,
-    /// Top-p value (if strategy is "`top_p`")
+    /// Top-p value (if strategy is "`top_p`"). Every handler that takes it answers
+    /// 400 unless finite and within `[0, 1]`, whatever the strategy (see
+    /// [`top_p_is_servable`]).
     #[serde(default = "default_top_p")]
     pub top_p: f32,
     /// Random seed for reproducibility
@@ -157,7 +159,7 @@ pub struct BatchGenerateRequest {
     /// Top-k value (shared)
     #[serde(default = "default_top_k")]
     pub top_k: usize,
-    /// Top-p value (shared)
+    /// Top-p value (shared). Refused with 400 unless finite and within `[0, 1]`.
     #[serde(default = "default_top_p")]
     pub top_p: f32,
     /// Random seed for reproducibility
@@ -336,6 +338,19 @@ where
     Ok(deserialize_temperature_f32(deserializer)?.map(f64::from))
 }
 
+/// Is this top-p one the nucleus filter can honour? The domain is `[0, 1]` finite.
+/// `1` is nucleus off on every path. `0` passes here, but the dense
+/// `strategy=top_p` path refuses it at generation (`sample_top_p`,
+/// generate/mod.rs: "p must be in (0, 1]"), while `sampling::draw` treats it as off.
+///
+/// Enforced by `gpu_handlers::check_top_p` (400) on the generate routes that take
+/// `top_p` (see its doc for the list). Not a `deserialize_with`: that would answer
+/// 422 from the extractor (aprender#8794).
+#[must_use]
+pub(crate) fn top_p_is_servable(top_p: f32) -> bool {
+    top_p.is_finite() && (0.0..=1.0).contains(&top_p)
+}
+
 /// `deserialize_with` for a non-`Option` `f32` temperature field.
 ///
 /// A MISSING field never reaches here — serde's `default` attribute answers it —
@@ -356,4 +371,81 @@ where
             crate::api::CLIENT_VISIBLE_MARKER
         ))
     })
+}
+
+#[cfg(test)]
+mod top_p_domain_tests {
+    use super::{top_p_is_servable, BatchGenerateRequest, GenerateRequest};
+    use axum::http::StatusCode;
+
+    /// `true` when the handler-side check answers 400 for this strategy and top-p.
+    fn refused_under(strategy: &str, top_p: f32) -> bool {
+        match crate::api::gpu_handlers::check_top_p(strategy, top_p) {
+            Ok(()) => false,
+            Err((status, _)) => status == StatusCode::BAD_REQUEST,
+        }
+    }
+
+    /// The domain check, under a strategy that never reads `top_p`.
+    fn refused_400(top_p: f32) -> bool {
+        refused_under("greedy", top_p)
+    }
+
+    #[test]
+    fn top_p_zero_is_refused_only_under_the_top_p_strategy() {
+        for raw in ["0.0", "-0.0"] {
+            let body = format!(r#"{{"prompt":"hi","strategy":"top_p","top_p":{raw}}}"#);
+            let request: GenerateRequest = serde_json::from_str(&body).expect("parses");
+            assert!(
+                refused_under(&request.strategy, request.top_p),
+                "top_p={raw} under top_p must be 400"
+            );
+            assert!(!refused_under("greedy", request.top_p));
+            assert!(!refused_under("top_k", request.top_p));
+        }
+    }
+
+    #[test]
+    fn generate_request_refuses_top_p_outside_unit_interval() {
+        // Parse accepts the body (a 422 would come from the extractor); the handler answers 400.
+        for raw in ["-0.5", "1.5", "-1e30", "1e30"] {
+            let body = format!(r#"{{"prompt":"hi","top_p":{raw}}}"#);
+            let request: GenerateRequest = serde_json::from_str(&body).expect("parses");
+            assert!(refused_400(request.top_p), "top_p={raw} must be 400");
+        }
+    }
+
+    #[test]
+    fn batch_generate_request_refuses_top_p_outside_unit_interval() {
+        for raw in ["-0.5", "2.0"] {
+            let body = format!(r#"{{"prompts":["hi"],"top_p":{raw}}}"#);
+            let request: BatchGenerateRequest = serde_json::from_str(&body).expect("parses");
+            assert!(refused_400(request.top_p), "top_p={raw} must be 400");
+        }
+    }
+
+    #[test]
+    fn servable_top_p_still_deserializes() {
+        for raw in ["0.0", "0.5", "1.0"] {
+            let body = format!(r#"{{"prompt":"hi","top_p":{raw}}}"#);
+            assert!(
+                serde_json::from_str::<GenerateRequest>(&body).is_ok(),
+                "top_p={raw} is servable"
+            );
+        }
+        let omitted = serde_json::from_str::<GenerateRequest>(r#"{"prompt":"hi"}"#);
+        assert!(omitted.is_ok(), "an omitted top_p takes the default");
+    }
+
+    #[test]
+    fn top_p_predicate_rejects_non_finite_values() {
+        assert!(!top_p_is_servable(f32::NAN));
+        assert!(!top_p_is_servable(f32::INFINITY));
+        assert!(!top_p_is_servable(f32::NEG_INFINITY));
+        assert!(top_p_is_servable(0.9));
+        for top_p in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 9.9] {
+            assert!(refused_400(top_p), "top_p={top_p} must be 400");
+        }
+        assert!(!refused_400(0.9));
+    }
 }
