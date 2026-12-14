@@ -33,39 +33,20 @@ fn add_bias(x: &Tensor, bias: &Tensor, seq_len: usize) -> Tensor {
 ///
 /// Input: [seq_len * total_dim] where total_dim = num_heads * head_dim.
 /// Norm weight: [head_dim]. Applied independently to each head's head_dim slice.
-fn apply_qk_norm(
+pub(crate) fn apply_qk_norm(
     x: &Tensor,
     norm_weight: &Tensor,
     seq_len: usize,
     num_heads: usize,
     head_dim: usize,
-) -> Tensor {
-    let xd = x.data();
-    let x_slice = xd.as_slice().expect("contiguous qk");
-    let wd = norm_weight.data();
-    let w_slice = wd.as_slice().expect("contiguous norm weight");
-    let total_dim = num_heads * head_dim;
-    let eps = 1e-6_f32;
-    let mut out = vec![0.0f32; seq_len * total_dim];
-
-    for s in 0..seq_len {
-        for h in 0..num_heads {
-            let offset = s * total_dim + h * head_dim;
-            // RMSNorm: x * weight / sqrt(mean(x^2) + eps)
-            let mut sum_sq = 0.0f32;
-            for d in 0..head_dim {
-                let v = x_slice[offset + d];
-                sum_sq += v * v;
-            }
-            let rms = (sum_sq / head_dim as f32 + eps).sqrt();
-            let inv_rms = 1.0 / rms;
-            for d in 0..head_dim {
-                out[offset + d] = x_slice[offset + d] * inv_rms * w_slice[d];
-            }
-        }
+) -> crate::Result<Tensor> {
+    let expected = seq_len.checked_mul(num_heads).and_then(|n| n.checked_mul(head_dim));
+    if expected.filter(|&n| n > 0) != Some(x.len()) || norm_weight.len() != head_dim {
+        return Err(crate::Error::InvalidParameter("invalid qk_norm shape".into()));
     }
-
-    Tensor::from_vec(out, x.requires_grad())
+    let mut norm = super::norm::RMSNorm::new(0, 1e-6);
+    norm.weight = norm_weight.clone();
+    Ok(norm.forward_batched(x, seq_len * num_heads, head_dim))
 }
 
 /// Apply Rotary Position Embedding (RoPE) to Q or K tensor (ENT-269).
@@ -76,13 +57,18 @@ fn apply_qk_norm(
 ///   result = x * cos + rotate_half(x) * sin
 ///
 /// freq[i] = 1 / (theta ^ (2i / head_dim))
-fn apply_rope(
+pub(crate) fn apply_rope(
     x: &Tensor,
     seq_len: usize,
     num_heads: usize,
     head_dim: usize,
     rope_theta: f32,
-) -> Tensor {
+) -> crate::Result<Tensor> {
+    let expected = seq_len.checked_mul(num_heads).and_then(|n| n.checked_mul(head_dim));
+    let bad_r = !rope_theta.is_finite() || rope_theta <= 0.0 || !head_dim.is_multiple_of(2);
+    if bad_r || expected.filter(|&n| n > 0) != Some(x.len()) {
+        return Err(crate::Error::InvalidParameter("invalid rope dims".into()));
+    }
     let xd = x.data();
     let x_slice = xd.as_slice().expect("contiguous qk for rope");
     let total_dim = num_heads * head_dim;
@@ -133,7 +119,7 @@ fn apply_rope(
     }
 
     contract_post_rope!(result.data().as_slice().unwrap_or(&[]));
-    result
+    Ok(result)
 }
 
 /// Backward for [`apply_rope`].
@@ -532,17 +518,17 @@ impl MultiHeadAttention {
 
         // Apply Q/K RMSNorm if present (Qwen3 QK-norm, ENT-269)
         if let Some(ref qn) = self.q_norm {
-            q = apply_qk_norm(&q, qn, seq_len, num_heads, head_dim);
+            q = apply_qk_norm(&q, qn, seq_len, num_heads, head_dim).expect("qk_norm");
         }
         if let Some(ref kn) = self.k_norm {
-            k = apply_qk_norm(&k, kn, seq_len, num_kv_heads, head_dim);
+            k = apply_qk_norm(&k, kn, seq_len, num_kv_heads, head_dim).expect("qk_norm");
         }
 
         // Apply Rotary Position Embedding (RoPE) to Q and K (ENT-269)
         // Skip for encoder models (BERT/RoBERTa use learned positions, not RoPE)
         if self.config.rope_theta > 0.0 {
-            q = apply_rope(&q, seq_len, num_heads, head_dim, self.config.rope_theta);
-            k = apply_rope(&k, seq_len, num_kv_heads, head_dim, self.config.rope_theta);
+            q = apply_rope(&q, seq_len, num_heads, head_dim, self.config.rope_theta).expect("r");
+            k = apply_rope(&k, seq_len, num_kv_heads, head_dim, self.config.rope_theta).expect("r");
         }
 
         let requires_grad = q.requires_grad() || k.requires_grad() || v.requires_grad();
@@ -761,12 +747,12 @@ impl MultiHeadAttention {
 
         // Apply Q/K RMSNorm if present (Qwen3 QK-norm, ENT-269)
         let q = if let Some(ref qn) = self.q_norm {
-            apply_qk_norm(&q, qn, seq_len, num_heads, head_dim)
+            apply_qk_norm(&q, qn, seq_len, num_heads, head_dim).expect("qk_norm")
         } else {
             q
         };
         let k = if let Some(ref kn) = self.k_norm {
-            apply_qk_norm(&k, kn, seq_len, num_kv_heads, head_dim)
+            apply_qk_norm(&k, kn, seq_len, num_kv_heads, head_dim).expect("qk_norm")
         } else {
             k
         };
@@ -775,8 +761,8 @@ impl MultiHeadAttention {
         // Skip for encoder models (BERT/RoBERTa use learned positions, not RoPE)
         let (q, k) = if self.config.rope_theta > 0.0 {
             (
-                apply_rope(&q, seq_len, num_heads, head_dim, self.config.rope_theta),
-                apply_rope(&k, seq_len, num_kv_heads, head_dim, self.config.rope_theta),
+                apply_rope(&q, seq_len, num_heads, head_dim, self.config.rope_theta).expect("r"),
+                apply_rope(&k, seq_len, num_kv_heads, head_dim, self.config.rope_theta).expect("r"),
             )
         } else {
             (q, k)
@@ -1366,7 +1352,7 @@ mod tests {
 
         // Analytical gradient via RopeBackward.
         let x = Tensor::from_vec(x_data.clone(), true);
-        let y = apply_rope(&x, seq_len, num_heads, head_dim, theta);
+        let y = apply_rope(&x, seq_len, num_heads, head_dim, theta).expect("rope");
         y.set_grad(Array1::from(w.clone()));
         y.backward_op().expect("rope must have a backward op").backward();
         let analytical = x.grad().expect("x must have grad after rope backward").to_vec();
@@ -1375,7 +1361,7 @@ mod tests {
         let h = 1e-3f32;
         let loss = |xv: &[f32]| -> f32 {
             let t = Tensor::from_vec(xv.to_vec(), false);
-            let r = apply_rope(&t, seq_len, num_heads, head_dim, theta);
+            let r = apply_rope(&t, seq_len, num_heads, head_dim, theta).expect("rope");
             r.data().iter().zip(&w).map(|(a, b)| a * b).sum()
         };
         for j in 0..total {
