@@ -18,7 +18,7 @@
 <https://ont.paiml.dev/v1alpha1/ci-step/.github%2Fworkflows%2Fci.yml/verify/deploy-action> <https://ont.paiml.dev/v1alpha1/ci/stepId> "deploy-action"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/ci-step/.github%2Fworkflows%2Fci.yml/verify/deploy-action> <https://ont.paiml.dev/v1alpha1/ci/workflow> ".github/workflows/ci.yml"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/ci-step/.github%2Fworkflows%2Fci.yml/verify/gate-lint> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/ci/Step> .
-<https://ont.paiml.dev/v1alpha1/ci-step/.github%2Fworkflows%2Fci.yml/verify/gate-lint> <https://ont.paiml.dev/v1alpha1/ci/calls> "make:gate-lint"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/ci-step/.github%2Fworkflows%2Fci.yml/verify/gate-lint> <https://ont.paiml.dev/v1alpha1/ci/calls> "forjar gate run lint"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/ci-step/.github%2Fworkflows%2Fci.yml/verify/gate-lint> <https://ont.paiml.dev/v1alpha1/ci/job> "verify"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/ci-step/.github%2Fworkflows%2Fci.yml/verify/gate-lint> <https://ont.paiml.dev/v1alpha1/ci/name> "Lint gate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/ci-step/.github%2Fworkflows%2Fci.yml/verify/gate-lint> <https://ont.paiml.dev/v1alpha1/ci/stepClass> "forjar_gate"^^<http://www.w3.org/2001/XMLSchema#string> .
