@@ -459,3 +459,87 @@ fn from_apr_refuses_tokenizer_exceeding_model_vocab_g6() {
     let err = res.err().expect("vocab 5 > model vocab 4 must refuse");
     assert!(err.to_string().contains("vocab"), "{err}");
 }
+
+#[test]
+fn from_pretrained_refuses_tokenizer_exceeding_model_vocab_g6() {
+    use safetensors::tensor::{Dtype, TensorView};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tok_json = r#"{
+        "version": "1.0",
+        "model": {
+            "type": "BPE",
+            "vocab": {"a": 0, "b": 1, "c": 2, "d": 3, "e": 4, "f": 5},
+            "merges": ["a b"]
+        }
+    }"#;
+    std::fs::write(dir.path().join("tokenizer.json"), tok_json).expect("write tokenizer");
+    let emb = vec![0u8; 4 * 4 * 4];
+    let norm = vec![0u8; 4 * 4];
+    let views = vec![
+        ("model.embed_tokens.weight", TensorView::new(Dtype::F32, vec![4, 4], &emb).expect("emb")),
+        ("model.norm.weight", TensorView::new(Dtype::F32, vec![4], &norm).expect("norm")),
+    ];
+    safetensors::serialize_to_file(views, None, &dir.path().join("model.safetensors"))
+        .expect("write safetensors");
+    let mut cfg = TransformerConfig::tiny();
+    (cfg.hidden_size, cfg.num_attention_heads, cfg.num_kv_heads) = (4, 1, 1);
+    (cfg.intermediate_size, cfg.num_hidden_layers, cfg.vocab_size) = (8, 0, 4);
+    cfg.hf_model_type = Some("qwen4_exp".into());
+    let res = InstructPipeline::from_pretrained(dir.path(), &cfg, InstructConfig::default());
+    let err = res.err().expect("from_pretrained vocab 6 > model vocab 4 must refuse");
+    assert!(err.to_string().contains("Tokenizer vocab_size"), "{err}");
+}
+
+#[test]
+fn from_pretrained_refuses_oversized_tokenizer_before_reading_weights_g6() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tok_json = r#"{
+        "version": "1.0",
+        "model": {
+            "type": "BPE",
+            "vocab": {"a": 0, "b": 1, "c": 2, "d": 3, "e": 4, "f": 5},
+            "merges": ["a b"]
+        }
+    }"#;
+    std::fs::write(dir.path().join("tokenizer.json"), tok_json).expect("write tokenizer");
+    let mut cfg = TransformerConfig::tiny();
+    (cfg.hidden_size, cfg.num_attention_heads, cfg.num_kv_heads) = (4, 1, 1);
+    (cfg.intermediate_size, cfg.num_hidden_layers, cfg.vocab_size) = (8, 0, 4);
+    let err = InstructPipeline::from_pretrained(dir.path(), &cfg, InstructConfig::default())
+        .err()
+        .expect("early tokenizer check must refuse before looking for safetensors");
+    assert!(err.to_string().contains("Tokenizer vocab_size"), "{err}");
+}
+
+#[test]
+fn from_pretrained_preserves_padded_lm_head_g6() {
+    use safetensors::tensor::{Dtype, TensorView};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tok_json = r#"{
+        "version": "1.0",
+        "model": {
+            "type": "BPE",
+            "vocab": {"a": 0, "b": 1, "c": 2, "d": 3},
+            "merges": ["a b"]
+        }
+    }"#;
+    std::fs::write(dir.path().join("tokenizer.json"), tok_json).expect("write tokenizer");
+    let emb = vec![0u8; 8 * 4 * 4];
+    let head = vec![0u8; 8 * 4 * 4];
+    let norm = vec![0u8; 4 * 4];
+    let views = vec![
+        ("model.embed_tokens.weight", TensorView::new(Dtype::F32, vec![8, 4], &emb).expect("emb")),
+        ("lm_head.weight", TensorView::new(Dtype::F32, vec![8, 4], &head).expect("head")),
+        ("model.norm.weight", TensorView::new(Dtype::F32, vec![4], &norm).expect("norm")),
+    ];
+    safetensors::serialize_to_file(views, None, &dir.path().join("model.safetensors"))
+        .expect("write safetensors");
+    let mut cfg = TransformerConfig::tiny();
+    (cfg.hidden_size, cfg.num_attention_heads, cfg.num_kv_heads) = (4, 1, 1);
+    (cfg.intermediate_size, cfg.num_hidden_layers, cfg.vocab_size) = (8, 0, 8);
+    cfg.hf_model_type = Some("qwen4_exp".into());
+    cfg.tie_word_embeddings = false;
+    let p = InstructPipeline::from_pretrained(dir.path(), &cfg, InstructConfig::default())
+        .expect("padded lm_head 8 >= tokenizer 4 must load");
+    assert_eq!(p.model.config.vocab_size, 8);
+}
