@@ -694,6 +694,7 @@ fn root_id_rejects_absolute_and_traversal_sources() {
         "\\\\server\\share",
         "C:\\docs\\a.txt",
         "file:///a.txt",
+        "https://x/y.txt",
         "../escape.txt",
     ] {
         assert!(
@@ -853,11 +854,14 @@ fn asset_table_rejects_absolute_source_and_orphan_chunks() {
         assert!(err.is_err(), "must reject invalid/absolute source: {bad}");
     }
 
-    // Direct validation also catches orphan chunks and absolute sources
-    idx.chunks.push(aprender_rag_cli::PersistedChunk::default());
+    // An orphan: a chunk whose non-empty asset_id is absent from the table.
+    // (An EMPTY asset_id is a source-less chunk and is allowed by design.)
+    let mut orphan = aprender_rag_cli::PersistedChunk::default();
+    orphan.asset_id = "c".repeat(64);
+    idx.chunks.push(orphan);
     assert!(
         idx.validate_assets().is_err(),
-        "chunk without asset must fail"
+        "chunk naming an asset absent from the table must fail"
     );
 
     idx.assets.push(aprender_rag_cli::AssetRow {
@@ -898,6 +902,20 @@ fn indexing_same_sha256_twice_produces_one_asset_row() {
     assert_eq!(sha, aprender_rag_cli::sha256_hex(body.as_bytes()));
     assert_eq!(idx.chunks.len(), 2);
     assert!(idx.chunks.iter().all(|c| c.asset_id == sha));
+    // Dedup is per asset row only: each chunk keeps its own source file.
+    let sources: Vec<&str> = idx
+        .chunks
+        .iter()
+        .filter_map(|c| c.source.as_deref())
+        .collect();
+    assert!(
+        sources.iter().any(|s| s.ends_with("/first.txt")),
+        "a chunk must name first.txt: {sources:?}"
+    );
+    assert!(
+        sources.iter().any(|s| s.ends_with("/second.txt")),
+        "a chunk must name second.txt: {sources:?}"
+    );
     idx.validate_assets().expect("valid");
 
     // Re-upserting the same sha256 still keeps one asset row

@@ -502,7 +502,14 @@ fn attach_assets(
             continue;
         };
         let p = Path::new(raw);
-        let sha = crate::sha256_hex(&fs::read(p)?);
+        let bytes = match fs::read(p) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                eprintln!("  Warning: skipping asset for {}: {}", p.display(), e);
+                continue;
+            }
+        };
+        let sha = crate::sha256_hex(&bytes);
         let src = crate::canonical_source(base, root, p)?;
         let kind = p.extension().and_then(|e| e.to_str()).unwrap_or("unknown");
         idx.upsert_asset(AssetRow {

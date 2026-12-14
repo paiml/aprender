@@ -482,13 +482,13 @@ enum EvalAction {
     },
 }
 
-/// Reject empty, absolute, UNC/drive-prefixed, `file://`, or `..` traversal sources.
+/// Reject empty, absolute, UNC/drive-prefixed, any URL-scheme (`<scheme>://`), or `..` traversal sources.
 pub fn validate_asset_source(s: &str) -> Result<()> {
     let (b, p) = (s.as_bytes(), Path::new(s));
     let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
     let up = p.components().any(|c| c == std::path::Component::ParentDir);
     let bad = s.trim().is_empty() || p.is_absolute() || s.starts_with(['/', '\\']);
-    if bad || drive || up || s.starts_with("file://") {
+    if bad || drive || up || s.contains("://") {
         anyhow::bail!("Absolute/invalid: '{s}'");
     }
     Ok(())
