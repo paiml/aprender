@@ -607,8 +607,23 @@ impl AppState {
         vocab: Vec<String>,
         eos_id: Option<u32>,
     ) -> Result<Self, RealizarError> {
+        Self::with_apr_q4k_and_bpe_eos(q4k_tx, vocab, Vec::new(), eos_id)
+    }
+
+    /// Create state for Q4K GPU inference preserving BPE merge rules and explicit EOS token ID.
+    #[cfg(feature = "cuda")]
+    pub fn with_apr_q4k_and_bpe_eos(
+        q4k_tx: tokio::sync::mpsc::Sender<apr_q4k_scheduler::AprQ4kRequest>,
+        vocab: Vec<String>,
+        merges: Vec<(String, String)>,
+        eos_id: Option<u32>,
+    ) -> Result<Self, RealizarError> {
         let unk = crate::tokenizer::vocabulary_unk_token(&vocab); // #3609: never a literal
-        let tokenizer = BPETokenizer::new(vocab, vec![], unk)?;
+        let tokenizer = if merges.is_empty() {
+            BPETokenizer::new(vocab, vec![], unk)?
+        } else {
+            BPETokenizer::with_merges(vocab, merges, unk)?
+        };
         let (audit_logger, audit_sink) = create_audit_state();
         Ok(Self {
             model: None,
@@ -650,6 +665,48 @@ impl AppState {
             model_source: None,
             effective: EffectiveConfigState::new(),
         })
+    }
+
+    /// Override cached EOS token ID when resolved from tokenizer or sibling `config.json`.
+    #[must_use]
+    pub fn with_eos_token_id(mut self, eos_id: Option<u32>) -> Self {
+        if eos_id.is_some() { self.cached_eos_token_id = eos_id; }
+        self
+    }
+
+    /// Align loaded serving vocabulary length to `model_vocab` (`lm_head` width).
+    pub fn align_serve_vocab(mut vocab: Vec<String>, model_vocab: usize) -> Result<Vec<String>, RealizarError> {
+        if model_vocab > 0 && vocab.len() > model_vocab {
+            return Err(RealizarError::InvalidShape { reason: format!("Tokenizer vocab ({}) > lm_head ({model_vocab})", vocab.len()) });
+        }
+        if model_vocab > 0 && vocab.len() < model_vocab {
+            let pad = if vocab.iter().any(|t| t == "<unk>") { "<unk>" } else { "" };
+            vocab.resize(model_vocab, pad.to_string());
+        }
+        Ok(vocab)
+    }
+
+    /// Load `(vocab, merges, eos_id)` for APR serving from embedded metadata and/or sibling `tokenizer.json`.
+    pub fn load_apr_serve_tokenizer(
+        model_path: &std::path::Path,
+        embedded_meta: Option<&crate::apr::AprMetadata>,
+        prefer_embedded: bool,
+    ) -> Option<(Vec<String>, Vec<(String, String)>, Option<u32>)> {
+        let sib_cell = std::cell::OnceCell::new();
+        let sib = || sib_cell.get_or_init(|| crate::apr::AprV2Model::load_tokenizer_with_merges_from_sibling(model_path)).clone();
+        let from_sib = || sib().map(|(v, m, _, eos)| (v, m, eos));
+        let from_emb = || {
+            let loaded;
+            let meta = match embedded_meta { Some(m) => m, None => { loaded = crate::apr::AprV2Model::load(model_path).ok()?; loaded.metadata() } };
+            let vocab = meta.get_embedded_vocabulary().filter(|v| !v.is_empty())?;
+            let (mut merges, mut eos) = (meta.get_embedded_merges().unwrap_or_default(), meta.get_embedded_eos_token_id());
+            if let Some((_, sm, _, se)) = (merges.is_empty() || eos.is_none()).then(sib).flatten() {
+                if merges.is_empty() { merges = sm; }
+                eos = eos.or(se);
+            }
+            Some((vocab, merges, eos))
+        };
+        if prefer_embedded { from_emb().or_else(from_sib) } else { from_sib().or_else(from_emb) }
     }
 
     /// #3791: the architecture the model file declares, for states that hold no

@@ -47,6 +47,9 @@ mod tests_logprobs_4971;
 #[cfg(all(test, feature = "inference"))]
 #[path = "tests/apr_cpu_logprobs_8636.rs"]
 mod tests_apr_cpu_logprobs_8636;
+#[cfg(all(test, feature = "cuda"))]
+#[path = "tests/apr_cuda_logprobs_8636.rs"]
+mod tests_apr_cuda_logprobs_8636;
 #[cfg(all(test, feature = "inference"))]
 mod tests_completions_strict_8636;
 // #5478: every realizar router a serve starter builds sits behind auth::layer.

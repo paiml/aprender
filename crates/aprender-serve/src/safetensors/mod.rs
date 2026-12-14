@@ -63,7 +63,7 @@ pub fn find_sibling_file(
 
         // GAP-UX-002: Try hash-prefixed first (e.g., "d71534cb.config.json")
         let prefixed = parent.join(format!("{stem}.{companion_name}"));
-        if prefixed.exists() {
+        if prefixed.is_file() {
             return Some(prefixed);
         }
     }
@@ -72,7 +72,7 @@ pub fn find_sibling_file(
     // This is the primary path for sharded models where config.json/tokenizer.json
     // are siblings in the same directory from `apr pull`.
     let plain = parent.join(companion_name);
-    if plain.exists() {
+    if plain.is_file() {
         return Some(plain);
     }
 

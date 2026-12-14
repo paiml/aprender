@@ -416,7 +416,15 @@ mod server_commands {
                 .map(|v| v.eq_ignore_ascii_case("cuda"))
                 .unwrap_or(false)
         {
-            return prepare_gguf_cuda_state_from_apr(model_path);
+            return prepare_gguf_cuda_state_from_apr(model_path, force_gpu);
+        }
+        #[cfg(not(feature = "cuda"))]
+        if force_gpu {
+            return Err(crate::error::RealizarError::UnsupportedOperation {
+                operation: "prepare_apr_serve_state".to_string(),
+                reason: "--gpu requested, but aprender-serve was built without the 'cuda' feature"
+                    .to_string(),
+            });
         }
 
         // GH-479: CPU path loads via MappedAprModel + OwnedQuantizedModel (per-tensor
@@ -469,7 +477,7 @@ mod server_commands {
     /// ALB-095: Load APR Q4K model and spawn GPU inference thread for serving
     /// #170: Load APR model through GGUF CUDA path (OwnedQuantizedModel::from_apr)
     #[cfg(feature = "cuda")]
-    fn prepare_gguf_cuda_state_from_apr(model_path: &str) -> Result<PreparedServer> {
+    fn prepare_gguf_cuda_state_from_apr(model_path: &str, force_gpu: bool) -> Result<PreparedServer> {
         use crate::apr::MappedAprModel;
         use crate::gguf::{OwnedQuantizedModel, OwnedQuantizedModelCuda};
         use std::path::Path;
@@ -487,21 +495,26 @@ mod server_commands {
         println!("  Layers: {}, Hidden: {}, Vocab: {}",
             model.config.num_layers, model.config.hidden_dim, model.config.vocab_size);
 
-        // Load vocab from embedded APR metadata (needed for both GPU and CPU paths)
-        let apr_v2 = crate::apr::AprV2Model::load(path).ok();
-        let vocab = apr_v2.as_ref()
-            .and_then(|m| m.metadata().get_embedded_vocabulary())
-            .or_else(|| crate::apr::AprV2Model::load_tokenizer_from_sibling(path).map(|(v, _, _)| v))
-            .ok_or_else(|| no_vocabulary("the APR model (no embedded vocabulary, no sibling tokenizer.json)"))?;
+        // Load vocab and BPE merge rules from embedded APR metadata or sibling tokenizer.json
+        let (vocab, merges, eos_id) =
+            crate::api::AppState::load_apr_serve_tokenizer(path, Some(&mapped.metadata), true)
+                .ok_or_else(|| no_vocabulary("the APR model (no embedded vocabulary, no sibling tokenizer.json)"))?;
         let vocab = super::align_serve_vocab(vocab, model.config.vocab_size)?;
         println!("  Vocab size: {}", vocab.len());
 
         // PMAT-785: fail-closed quant gate at GPU-resident construction. An APR
         // model carrying a quant type without a verified GPU GEMV kernel would be
-        // silently decoded as Q4_K on the GPU → garbage. Serve it on CPU (loud,
-        // via the same try_quantized_generate path as the CPU APR serve branch)
-        // instead of shipping GPU garbage through the chat/completions handlers.
+        // silently decoded as Q4_K on the GPU → garbage. Refuse explicit --gpu;
+        // otherwise serve on CPU (loud, via try_quantized_generate).
         if model.has_gpu_unsupported_quant() {
+            if force_gpu {
+                return Err(crate::error::RealizarError::UnsupportedOperation {
+                    operation: "prepare_apr_gpu".to_string(),
+                    reason: "APR model uses a quantization type without a verified GPU kernel \
+                             (PMAT-785); refusing CPU fallback for explicit --gpu"
+                        .to_string(),
+                });
+            }
             println!(
                 "  Mode: CPU — APR model uses a quant type without a verified GPU \
                  kernel (PMAT-785). Serving on CPU to avoid silent Q4_K-decode garbage."
@@ -524,7 +537,12 @@ mod server_commands {
 
         println!("  CUDA model on GPU: {}", cuda_model.device_name());
 
-        let state = crate::api::AppState::with_cuda_model_and_vocab(cuda_model, vocab)?;
+        let state = if merges.is_empty() {
+            crate::api::AppState::with_cuda_model_and_vocab(cuda_model, vocab)?
+        } else {
+            crate::api::AppState::with_cuda_model_and_bpe(cuda_model, vocab, merges)?
+        }
+        .with_eos_token_id(eos_id);
 
         Ok(PreparedServer {
             state,
@@ -536,7 +554,6 @@ mod server_commands {
     #[cfg(feature = "cuda")]
     fn prepare_apr_q4k_serve_state(model_path: &str) -> Result<PreparedServer> {
         use crate::api::apr_q4k_scheduler;
-        use crate::apr::AprV2Model;
         use std::path::Path;
 
         println!("  Mode: GPU (Q4K CUDA — ALB-095)");
@@ -544,14 +561,7 @@ mod server_commands {
         // Load tokenizer for the HTTP serving path
         // ALB-109: Capture EOS token ID — Qwen3 uses 151643, not 0/2
         let model_path_obj = Path::new(model_path);
-        let (vocab, eos_id) = AprV2Model::load_tokenizer_from_sibling(model_path_obj)
-            .map(|(v, _, eos)| (v, eos))
-            .or_else(|| {
-                AprV2Model::load(model_path_obj)
-                    .ok()
-                    .and_then(|m| m.load_embedded_tokenizer())
-                    .map(|t| (t.id_to_token.clone(), None))
-            })
+        let (vocab, merges, eos_id) = crate::api::AppState::load_apr_serve_tokenizer(model_path_obj, None, false)
             .ok_or_else(|| no_vocabulary("the APR model (no sibling tokenizer.json, no embedded tokenizer)"))?;
 
         println!("  Vocab: {} tokens", vocab.len());
@@ -567,7 +577,7 @@ mod server_commands {
                 }
             })?;
 
-        let state = crate::api::AppState::with_apr_q4k_and_vocab_eos(q4k_tx, vocab, eos_id)?;
+        let state = crate::api::AppState::with_apr_q4k_and_bpe_eos(q4k_tx, vocab, merges, eos_id)?;
 
         Ok(PreparedServer {
             state,

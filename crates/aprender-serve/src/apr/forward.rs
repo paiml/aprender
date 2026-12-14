@@ -404,49 +404,51 @@ impl AprV2Model {
     pub fn load_tokenizer_from_sibling(
         model_path: &Path,
     ) -> Option<(Vec<String>, Option<u32>, Option<u32>)> {
-        let tokenizer_path = find_sibling_file(model_path, "tokenizer.json")?;
+        Self::load_tokenizer_with_merges_from_sibling(model_path)
+            .map(|(v, _, bos, eos)| (v, bos, eos))
+    }
 
-        let content = fs::read_to_string(&tokenizer_path).ok()?;
-        let json: serde_json::Value = serde_json::from_str(&content).ok()?;
+    /// Load `(vocab, merges, bos_token_id, eos_token_id)` from sibling `tokenizer.json`.
+    pub(crate) fn load_tokenizer_with_merges_from_sibling(
+        model_path: &Path,
+    ) -> Option<(Vec<String>, Vec<(String, String)>, Option<u32>, Option<u32>)> {
+        let parent = model_path.parent()?;
+        let stem = (!model_path.file_name()?.to_str()?.ends_with(".index.json"))
+            .then(|| model_path.file_stem()?.to_str())
+            .flatten();
+        stem.map(|s| parent.join(format!("{s}.tokenizer.json")))
+            .into_iter()
+            .chain(std::iter::once(parent.join("tokenizer.json")))
+            .find_map(|p| Self::parse_sibling_tokenizer_json(model_path, &p))
+    }
 
-        // Extract vocabulary from model.vocab
-        let vocab_obj = json.get("model")?.get("vocab")?;
-        let vocab_map = vocab_obj.as_object()?;
-
-        // Build vocab vector (sorted by ID)
-        let mut vocab_vec: Vec<(String, u32)> = vocab_map
-            .iter()
-            .filter_map(|(token, id)| Some((token.clone(), id.as_u64()? as u32)))
+    fn parse_sibling_tokenizer_json(
+        model_path: &Path,
+        tok_path: &Path,
+    ) -> Option<(Vec<String>, Vec<(String, String)>, Option<u32>, Option<u32>)> {
+        let raw = tok_path.is_file().then(|| fs::read_to_string(tok_path).ok()).flatten()?;
+        let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let model = json.get("model")?;
+        let mut vocab_vec: Vec<(String, u32)> = model
+            .get("vocab")?.as_object()?.iter()
+            .filter_map(|(t, id)| Some((t.clone(), u32::try_from(id.as_u64()?).ok()?)))
             .collect();
-        vocab_vec.sort_by_key(|(_, id)| *id);
-
-        // Extract special tokens AND merge added_tokens into vocab
-        let mut bos_id = None;
-        let mut eos_id = None;
-
-        if let Some(added_tokens) = json.get("added_tokens").and_then(|v| v.as_array()) {
-            for token in added_tokens {
-                let content = token.get("content").and_then(|v| v.as_str());
-                let id = token
-                    .get("id")
-                    .and_then(serde_json::Value::as_u64)
-                    .map(|v| v as u32);
-
-                if let (Some(content), Some(id)) = (content, id) {
-                    if matches!(content, "<|endoftext|>" | "</s>" | "<eos>") {
-                        eos_id = Some(id);
-                    }
-                    if matches!(content, "<s>" | "<bos>") {
-                        bos_id = Some(id);
-                    }
-                    // ALB-109: Merge added_tokens into vocab so BPETokenizer can decode them.
-                    // Without this, special tokens (EOS, im_start, im_end) cause decode errors.
-                    vocab_vec.push((content.to_string(), id));
-                }
+        if vocab_vec.is_empty() { return None; }
+        let merges = model.get("merges").and_then(|v| v.as_array()).map(|a| {
+            a.iter().filter_map(|m| m.as_str()?.split_once(' ').map(|(x, y)| (x.into(), y.into()))).collect()
+        }).unwrap_or_default();
+        let (mut bos, mut eos) = (None, None);
+        for tok in json.get("added_tokens").and_then(|v| v.as_array()).into_iter().flatten() {
+            let content = tok.get("content").and_then(|v| v.as_str());
+            let id = tok.get("id").and_then(serde_json::Value::as_u64).and_then(|v| u32::try_from(v).ok());
+            if let (Some(c), Some(id)) = (content, id) {
+                if matches!(c, "<|endoftext|>" | "</s>" | "<eos>") { eos = Some(id); }
+                if matches!(c, "<s>" | "<bos>") { bos = Some(id); }
+                vocab_vec.push((c.to_string(), id));
             }
         }
-
-        align_sibling_vocab(model_path, vocab_vec, bos_id, eos_id)
+        let (vocab, bos, eos) = align_sibling_vocab(model_path, vocab_vec, bos, eos)?;
+        Some((vocab, merges, bos, eos))
     }
 
     /// Decode token IDs to text using vocabulary
@@ -478,6 +480,9 @@ fn align_sibling_vocab(
 ) -> Option<(Vec<String>, Option<u32>, Option<u32>)> {
     let by_id: std::collections::BTreeMap<u32, String> =
         vocab_vec.into_iter().map(|(t, id)| (id, t)).collect();
+    if by_id.is_empty() {
+        return None;
+    }
     let cfg: Option<serde_json::Value> = find_sibling_file(model_path, "config.json")
         .and_then(|p| fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok());
