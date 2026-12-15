@@ -135,10 +135,14 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
         Commands::Extract {
             contract_dir,
             check,
+            gate_graph,
             out,
             cells_out,
             release,
         } => {
+            if gate_graph {
+                return commands::extract_rdf::run_gate_graph(&contract_dir, out.as_deref());
+            }
             let subject = release
                 .subject()
                 .map_err(crate::contract_walk::ReleaseArgsRefused)?;

@@ -25,6 +25,26 @@ struct ExtractReport<'a> {
     check: Option<Vec<String>>,
 }
 
+/// `--gate-graph` (#8380): extract gate/action contracts, forjar resources, and CI workflow/Makefile
+/// steps under `root` into one deterministic sorted N-Triples graph. Exits 2 on any `UNMEASURED`
+/// completeness mismatch or parse fault.
+pub fn run_gate_graph(root: &Path, out: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
+    let (graph, _stats) = match extract::gate_graph::extract_all(root, None) {
+        Ok(res) => res,
+        Err(msg) => {
+            eprintln!("{msg}");
+            std::process::exit(2);
+        }
+    };
+    let nt = graph.to_ntriples();
+    if let Some(path) = out {
+        std::fs::write(path, &nt)?;
+    } else {
+        print!("{nt}");
+    }
+    Ok(())
+}
+
 /// `--out` and `--cells-out` describe a release; without a release subject they are refused.
 fn refuse_release_only_args(
     out: Option<&Path>,

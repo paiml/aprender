@@ -116,6 +116,11 @@ pub enum Commands {
         /// Write nothing; exit 1 if the tracked files differ from a fresh extraction (what CI runs)
         #[arg(long)]
         check: bool,
+        /// Extract the unified gate graph (contracts/gates, contracts/actions, forjar.yaml,
+        /// .github/workflows + Makefile) from `contract_dir` as sorted N-Triples (aprender#8380).
+        /// Exits 2 on UNMEASURED (completeness mismatch or parse fault).
+        #[arg(long)]
+        gate_graph: bool,
         /// With `--release-*`: write the corpus graph PLUS the release evidence to this N-Triples file, and leave
         /// the tracked contracts.nt / shapes.ttl untouched (aprender#3715)
         #[arg(long)]
