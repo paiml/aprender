@@ -447,8 +447,9 @@ pub fn generate_baseline(
 
 /// Load a golden trace baseline from directory
 pub fn load_baseline(baseline_dir: &Path) -> Result<GoldenBaseline> {
-    // Check directory exists
-    if !baseline_dir.exists() {
+    // A baseline is a directory: a missing path and an existing file both fail here.
+    // The file case is reported against the file itself, not `<file>/manifest.json`.
+    if !baseline_dir.is_dir() {
         return Err(ValidateError::BaselineNotFound { path: baseline_dir.to_path_buf() });
     }
 
@@ -662,6 +663,20 @@ mod tests {
         match result {
             Err(ValidateError::BaselineNotFound { .. }) => {}
             _ => panic!("Expected BaselineNotFound error"),
+        }
+    }
+
+    #[test]
+    fn test_load_baseline_file_reports_the_file_not_a_manifest_path() {
+        // A regular file exists, so it must not be reported as a missing manifest
+        // under it (`<file>/manifest.json`). The error names the file itself.
+        let temp_dir = TempDir::new().expect("failed to create temp dir");
+        let file = temp_dir.path().join("baseline.txt");
+        fs::write(&file, "not a directory").expect("failed to write file");
+
+        match load_baseline(&file) {
+            Err(ValidateError::BaselineNotFound { path }) => assert_eq!(path, file),
+            other => panic!("Expected BaselineNotFound for a file, got {other:?}"),
         }
     }
 

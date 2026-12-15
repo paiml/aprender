@@ -93,7 +93,11 @@ fn load_baseline_with_exit_code(
 ) -> std::result::Result<GoldenBaseline, ValidateExitCode> {
     load_baseline(baseline_dir).map_err(|e| match e {
         ValidateError::BaselineNotFound { path } => {
-            eprintln!("Baseline not found: {}", path.display());
+            if path.is_file() {
+                eprintln!("Baseline must be a directory: {}", path.display());
+            } else {
+                eprintln!("Baseline not found: {}", path.display());
+            }
             ValidateExitCode::BaselineNotFound
         }
         ValidateError::InvalidManifest { reason } => {
