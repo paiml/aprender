@@ -2,6 +2,7 @@
 name = "aprender-sparse"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 description = "Sparse matrix formats and operations — CSR, COO, BSR with SIMD-accelerated SpMV/SpMM"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/paiml/aprender"

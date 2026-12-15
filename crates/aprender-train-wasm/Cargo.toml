@@ -2,6 +2,7 @@
 name = "aprender-train-wasm"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 description = "WASM bindings for Entrenar training monitor"
 license = "MIT"
 

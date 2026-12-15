@@ -2,6 +2,7 @@
 name = "aprender-train-lora"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 authors = ["PAIML <hello@paiml.com>"]
 description = "LoRA/QLoRA configuration optimizer and memory planner"
 license = "MIT"

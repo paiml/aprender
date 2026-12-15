@@ -2,6 +2,7 @@
 name = "aprender-train-inspect"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 authors = ["PAIML <hello@paiml.com>"]
 description = "SafeTensors model inspection and format conversion"
 license = "MIT"
