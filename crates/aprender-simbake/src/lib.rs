@@ -12,6 +12,7 @@ pub mod blob;
 pub mod digest;
 pub mod fcpxml;
 pub mod model;
+pub mod repro;
 pub mod sim;
 
 pub use bake::{bake_sim, Bakeable, Body};
@@ -20,6 +21,7 @@ pub use fcpxml::{dematerialize, materialize};
 pub use model::{
     Asset, BaseProject, Captions, Clip, Lane, LaneKind, Marker, ProjectKind, Rational, Refusal,
 };
+pub use repro::{canonical_bake_digest, verify_repro, BakeCliRequest};
 pub use sim::{
     parse_sim_fcpxml, parse_sim_fcpxml_with_max_bytes, verify_s3_facts, write_with_options,
     S3Facts, SimEntity, SimProject, StateTrack, WriteOptions, DEFAULT_MAX_BYTES,
