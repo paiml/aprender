@@ -7,18 +7,18 @@ use crate::ptx::builder::{
 };
 use crate::ptx::{PtxKernel, PtxReg, PtxType, VirtualReg};
 
-fn ld_at(ctx: &mut KernelBuilder, ptr: VirtualReg, off: VirtualReg) -> VirtualReg {
+fn ld_at(ctx: &mut KernelBuilder<'_>, ptr: VirtualReg, off: VirtualReg) -> VirtualReg {
     let a = ctx.add_u64(ptr, off);
     ctx.ld_global_f32(a)
 }
 
-fn atom_at(ctx: &mut KernelBuilder, ptr: VirtualReg, off: VirtualReg, val: VirtualReg) {
+fn atom_at(ctx: &mut KernelBuilder<'_>, ptr: VirtualReg, off: VirtualReg, val: VirtualReg) {
     let a = ctx.add_u64(ptr, off);
     let _ = ctx.atom_add_global_f32(a, val);
 }
 
 fn ld_ds(
-    ctx: &mut KernelBuilder,
+    ctx: &mut KernelBuilder<'_>,
     j_d: VirtualReg,
     i: VirtualReg,
     four: VirtualReg,
