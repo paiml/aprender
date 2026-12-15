@@ -9,7 +9,7 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 const NEEDLE: &str = "TANGERINE-4417";
 const TMPL: &str = "{% if enable_thinking %}<think>{% endif %}{% if add_generation_prompt %}<|im_start|>assistant{% endif %}";
