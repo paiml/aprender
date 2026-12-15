@@ -7,6 +7,7 @@ mod attention;
 mod basic;
 #[cfg(test)]
 mod correctness_tests;
+pub mod gdn_cuda_bridge;
 pub(crate) mod matmul;
 mod normalize;
 
@@ -14,6 +15,7 @@ mod normalize;
 pub use activations::{gelu, relu, softmax, swish};
 pub use attention::{attention, attention_causal};
 pub use basic::{add, add_scaled, mul, scale, sum};
+pub use gdn_cuda_bridge::{require_cuda_bridge, GdnDeviceConfig, GdnDevicePlan};
 #[cfg(all(feature = "realizar", feature = "cuda"))]
 pub use matmul::pre_warm_realizador_gemm;
 pub use matmul::{matmul, matmul_compute, matmul_nt, transpose, transpose_tracked};
