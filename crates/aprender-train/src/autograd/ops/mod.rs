@@ -23,3 +23,6 @@ pub use matmul::{
 #[cfg(feature = "gpu")]
 pub use matmul::{suppress_per_op_wgpu, unsuppress_per_op_wgpu};
 pub use normalize::layer_norm;
+
+pub mod gdn_cuda_bridge;
+pub use gdn_cuda_bridge::{require_cuda_bridge, GdnDeviceConfig, GdnDevicePlan};
