@@ -33,10 +33,10 @@ run_measure() {
     local t0 t1 wall_s rss_kb="" time_log="$out/time.log" rc=0
     t0=$(date +%s)
     if command -v /usr/bin/time >/dev/null 2>&1; then
-        /usr/bin/time -v "$APR" finetune "$model" --method qlora --rank 16 --learning-rate 2e-5 --out "$out/finetune" >"$out/finetune.log" 2>"$time_log" || rc=$?
+        /usr/bin/time -v "$APR" finetune "$model" --method qlora --rank 16 --learning-rate 2e-5 --output "$out/finetune" >"$out/finetune.log" 2>"$time_log" || rc=$?
         rss_kb=$(awk -F: '/Maximum resident set size/ {gsub(/^[ \t]+/, "", $2); print $2; exit}' "$time_log" 2>/dev/null || true)
     else
-        "$APR" finetune "$model" --method qlora --rank 16 --learning-rate 2e-5 --out "$out/finetune" >"$out/finetune.log" 2>"$time_log" || rc=$?
+        "$APR" finetune "$model" --method qlora --rank 16 --learning-rate 2e-5 --output "$out/finetune" >"$out/finetune.log" 2>"$time_log" || rc=$?
         rss_kb=$(awk '/VmHWM:/ {print $2; exit}' /proc/self/status 2>/dev/null || true)
     fi
     t1=$(date +%s)
@@ -82,8 +82,9 @@ EOF
 set -euo pipefail
 out=""
 while [ $# -gt 0 ]; do
-    case "$1" in --out) out="$2"; shift 2 ;; *) shift ;; esac
+    case "$1" in --out) echo "error: unexpected argument '--out'" >&2; exit 2 ;; --output) out="$2"; shift 2 ;; *) shift ;; esac
 done
+[ -n "$out" ] || { echo "error: missing --output" >&2; exit 2; }
 mkdir -p "$out"
 printf '{"schema":"finetune-receipt-v1","final_eval_loss":0.42}\n' > "$out/receipt.json"
 EOF
@@ -101,8 +102,9 @@ EOF
 set -euo pipefail
 out=""
 while [ $# -gt 0 ]; do
-    case "$1" in --out) out="$2"; shift 2 ;; *) shift ;; esac
+    case "$1" in --out) echo "error: unexpected argument '--out'" >&2; exit 2 ;; --output) out="$2"; shift 2 ;; *) shift ;; esac
 done
+[ -n "$out" ] || { echo "error: missing --output" >&2; exit 2; }
 mkdir -p "$out"
 printf '{"schema":"finetune-receipt-v1","final_eval_loss":-1.0}\n' > "$out/receipt.json"
 EOF
@@ -140,7 +142,7 @@ EOF
         die "self-test: non-zero APR exit did not write NOT_MEASURED cell-6.json"
     fi
 
-    printf 'edge_finetune_f1.sh --self-test: PASS (4/4)\n'
+    printf 'edge_finetune_f1.sh --self-test: PASS (5/5)\n'
 }
 
 MODEL=""
