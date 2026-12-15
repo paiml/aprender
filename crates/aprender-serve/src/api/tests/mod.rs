@@ -89,3 +89,4 @@ mod completions_prompt_logprobs; // #8542 Item 7: /v1/completions echo + prompt 
 mod openai_responses_keyset_7484; // #7484 G-02: /v1/responses body key set against a vendored fixture
 mod model_name_7484; // #7484 G-03: served model name is store name; unknown model returns 404
 mod top_p_router_8808; // aprender#8808: top_p 400s on every generate route, through the router
+mod top_p_router_8824; // aprender#8824: top_p 400s on the chat, completions and Ollama routes

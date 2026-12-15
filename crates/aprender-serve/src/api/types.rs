@@ -351,6 +351,16 @@ pub(crate) fn top_p_is_servable(top_p: f32) -> bool {
     top_p.is_finite() && (0.0..=1.0).contains(&top_p)
 }
 
+/// The 400 message for a `top_p` outside `[0, 1]` or non-finite, on the chat and
+/// completions routes (aprender#8824). Checked in `f64`, so `/v1/completions`, whose
+/// `top_p` is an `f64`, is not rounded to `1.0` before the bound test. An `f32` field
+/// widens to `f64` exactly, so its check is the same.
+#[must_use]
+pub(crate) fn top_p_refusal(top_p: f64) -> Option<String> {
+    (!(top_p.is_finite() && (0.0..=1.0).contains(&top_p)))
+        .then(|| format!("top_p must be a finite number in [0, 1], got {top_p}"))
+}
+
 /// `deserialize_with` for a non-`Option` `f32` temperature field.
 ///
 /// A MISSING field never reaches here — serde's `default` attribute answers it —
