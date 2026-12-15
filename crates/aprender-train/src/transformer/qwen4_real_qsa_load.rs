@@ -26,22 +26,31 @@ pub struct Qwen4LoadedQsaLayer {
     pub q_gate: Option<Tensor>,
 }
 
-/// Split `attn_q.weight` into `(w_q, optional q_gate)` without silent truncation.
+/// Split `attn_q.weight` into `(w_q, optional q_gate)` matching GGUF per-head interleaved layout
+/// (`[Q_h (head_dim rows), gate_h (head_dim rows)]` per head, as in `qwen4_qsa_qmat.rs`).
 ///
-/// Refuses any element count other than `q_rows * hidden` (ungated) or `2 * q_rows * hidden` (gated).
+/// Refuses any element count other than `num_heads * head_dim * hidden` (ungated) or
+/// `2 * num_heads * head_dim * hidden` (gated).
 pub fn split_q_and_gate(
     q_full: Vec<f32>,
-    q_rows: usize,
+    num_heads: usize,
+    head_dim: usize,
     hidden: usize,
     tensor_name: &str,
 ) -> Result<(Tensor, Option<Tensor>)> {
+    let q_rows = num_heads * head_dim;
     let ungated = q_rows * hidden;
     if q_full.len() == ungated {
         return Ok((Tensor::from_vec(q_full, true), None));
     }
     if q_full.len() == 2 * ungated {
-        let mut q = q_full;
-        let gate = q.split_off(ungated);
+        let head_elems = head_dim * hidden;
+        let mut q = Vec::with_capacity(ungated);
+        let mut gate = Vec::with_capacity(ungated);
+        for head_chunk in q_full.chunks_exact(2 * head_elems) {
+            q.extend_from_slice(&head_chunk[..head_elems]);
+            gate.extend_from_slice(&head_chunk[head_elems..]);
+        }
         return Ok((Tensor::from_vec(q, true), Some(Tensor::from_vec(gate, true))));
     }
     Err(Error::InvalidParameter(format!(
@@ -74,7 +83,7 @@ pub fn load_qsa_block(reader: &Qwen4SplitReader, il: usize) -> Result<Qwen4Loade
 
     let q_full = read_dequant_f32(reader, &t("attn_q.weight"))?;
     let q_rows = nh * hd;
-    let (w_q, q_gate) = split_q_and_gate(q_full, q_rows, h, &t("attn_q.weight"))?;
+    let (w_q, q_gate) = split_q_and_gate(q_full, nh, hd, h, &t("attn_q.weight"))?;
     let w_k = load_tensor_checked(reader, &t("attn_k.weight"), nkv * hd * h)?;
     let w_v = load_tensor_checked(reader, &t("attn_v.weight"), nkv * hd * h)?;
     let w_o = load_tensor_checked(reader, &t("attn_output.weight"), h * q_rows)?;
