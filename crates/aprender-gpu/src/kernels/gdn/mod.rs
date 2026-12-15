@@ -205,3 +205,6 @@ mod helper_ptx_tests {
 
 mod conv_gates_bwd;
 pub use conv_gates_bwd::{CausalConv1dSiluBwdKernel, GdnGatesBwdKernel};
+
+mod delta_scan_states;
+pub use delta_scan_states::DeltaRuleScanSaveStatesKernel;
