@@ -45,7 +45,7 @@ async fn assert_refused(uri: &str, body: &str) {
 async fn v1_chat_completions_refuses_out_of_range_top_p() {
     for top_p in ["-0.5", "1.5", "1e30", "-1e30"] {
         let body = format!(
-            r#"{{"messages":[{{"role":"user","content":"hi"}}],"max_tokens":2,"top_p":{top_p}}}"#
+            r#"{{"model":"m","messages":[{{"role":"user","content":"hi"}}],"max_tokens":2,"top_p":{top_p}}}"#
         );
         assert_refused("/v1/chat/completions", &body).await;
     }
@@ -53,7 +53,7 @@ async fn v1_chat_completions_refuses_out_of_range_top_p() {
 
 #[tokio::test]
 async fn v1_chat_completions_serves_a_valid_top_p() {
-    let body = r#"{"messages":[{"role":"user","content":"hi"}],"max_tokens":2,"top_p":0.9}"#;
+    let body = r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":2,"top_p":0.9}"#;
     let (status, text) = post("/v1/chat/completions", body.to_string()).await;
     assert_ne!(status, StatusCode::BAD_REQUEST, "valid top_p refused: {text}");
 }
@@ -62,7 +62,7 @@ async fn v1_chat_completions_serves_a_valid_top_p() {
 /// so it is refused by the same check.
 #[tokio::test]
 async fn v1_chat_completions_stream_refuses_out_of_range_top_p() {
-    let body = r#"{"messages":[{"role":"user","content":"hi"}],"max_tokens":2,"top_p":-0.5}"#;
+    let body = r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":2,"top_p":-0.5}"#;
     assert_refused("/v1/chat/completions/stream", body).await;
 }
 
@@ -70,14 +70,14 @@ async fn v1_chat_completions_stream_refuses_out_of_range_top_p() {
 async fn v1_completions_refuses_out_of_range_top_p() {
     // `1.00000001` is inside `f32` rounding range of 1.0, so only the f64 check refuses it.
     for top_p in ["-0.5", "1.5", "1.00000001", "1e30"] {
-        let body = format!(r#"{{"prompt":"hi","max_tokens":2,"top_p":{top_p}}}"#);
+        let body = format!(r#"{{"model":"m","prompt":"hi","max_tokens":2,"top_p":{top_p}}}"#);
         assert_refused("/v1/completions", &body).await;
     }
 }
 
 #[tokio::test]
 async fn v1_completions_serves_a_valid_top_p() {
-    let body = r#"{"prompt":"hi","max_tokens":2,"top_p":0.9}"#;
+    let body = r#"{"model":"m","prompt":"hi","max_tokens":2,"top_p":0.9}"#;
     let (status, text) = post("/v1/completions", body.to_string()).await;
     assert_ne!(status, StatusCode::BAD_REQUEST, "valid top_p refused: {text}");
 }
