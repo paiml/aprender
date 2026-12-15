@@ -35,7 +35,8 @@ equations:
       For a token sequence x[0..T) and LayerState::cold:
         y_ref[t] = realizar::qwen4_layer_cpu::layer_step(layer, state, x[t])
         y_ours[t] = Qwen4RealGdnBlock::forward(x[t], state)
-        max_t max_i |y_ours[t][i] - y_ref[t][i]| <= 1e-4
+        max_t max_i |y_ours[t][i] - y_ref[t][i]| <= 1e-4     (CPU path)
+        device: max_t max_i |y_dev[t][i] - y_cpu_block[t][i]| <= 1e-3   (CPU block is the reference)
     domain: token sequence of length T, identical weights, cold state
     codomain: bool (max-abs parity within tolerance)
     invariants:
@@ -49,8 +50,8 @@ equations:
       For each trainable parameter p and sampled coordinate k:
         g_fd = (L(p + eps e_k) - L(p - eps e_k)) / (2 eps)
         g_ad = dL/dp[k] from backward
-        cos(g_fd_vector, g_ad_vector) >= 0.99
-      with eps chosen so the FD step is well above f32 round-off.
+        cos(g_fd_vector, g_ad_vector) >= 0.99   (CPU block)
+      eps = 1e-3 (f32), the step tests/qwen4_hybrid_fd_grad.rs uses on origin/main.
     domain: trainable parameters of the real block (shared expert, shared gate, GDN and HC projections)
     codomain: bool
     invariants:
@@ -60,43 +61,38 @@ equations:
 
   receipt_schema:
     formula: |
-      Receipt JSON MUST contain ALL of:
-        git_sha: string (40 hex)
-        host: string
-        arch: string
-        gguf_paths: array of string (exactly 2 shards)
-        gguf_sha256_prefix: array of string
-        device: string ∈ {"cuda", "cpu"}
-        cuda_matmul_calls: u64 >= 0
-        cuda_matmul_disabled: bool
-        nvidia_smi_l: string
-        layer: u64 ∈ {0, 3}
-        kind: string ∈ {"gdn", "qsa"}
-        seq: u64 >= 1
-        tensors_read: u64 >= 1
-        bytes_read: u64 >= 1
-        parity_max_abs: f64 >= 0.0
-        loss: f64 finite
-        grad_norm_total: f64 finite >= 0.0
-        grad_norm_by_param: object of finite f64
-        nonzero_grad_params: u64 >= 1
-        fd_probe_cos: f64 ∈ [-1.0, 1.0]
-        peak_rss_bytes: u64 > 0 (VmHWM)
-        wall_ms: u64 > 0
-        rc: i64 == 0 for a passing receipt
+      Receipt JSON MUST contain ALL of these fields (a missing field fails the receipt):
+        base: git_sha (40 hex), host, arch, gguf_paths (exactly 2), gguf_sha256_prefix,
+          layer ∈ {0, 3}, kind ∈ {"gdn", "qsa", "g9_acceptance"}, seq >= 1, tensors_read >= 1,
+          bytes_read >= 1, parity_max_abs >= 0, loss finite, grad_norm_total >= 0,
+          grad_norm_by_param (finite f64 object), nonzero_grad_params >= 1, fd_probe_cos ∈ [-1, 1],
+          peak_rss_bytes > 0 (VmHWM), wall_ms > 0, rc
+        device: device ∈ {"cuda", "cpu"}, device_name, compute_capability, driver_version,
+          nvidia_smi_l, cuda_matmul_calls, cpu_matmul_calls, cuda_matmul_disabled, launches_by_kernel,
+          launches_expected, launch_total, jit_compiles_after_prewarm, device_ms, mem_used_bytes,
+          device_vs_cpu {fwd_max_abs, grad_cos_min, grad_max_abs_by_param}, bitwise_identical_to_cpu,
+          host_ops[]
+      rc: 0 = all gates hold; 3 = device-honesty failure
     domain: qwen4_real_block_backward JSON output
     codomain: JSON object
     invariants:
     - "every field above is present; a missing field fails the receipt"
     - "layer 0 is kind gdn and layer 3 is kind qsa"
+    - "a G9 acceptance receipt (kind g9_acceptance, layers 0 and 3) MUST have device == \"cuda\""
+    - "a device \"cpu\" receipt is valid only for CI-side CPU parity runs and is NOT acceptable evidence for #8638 G9"
     - "a receipt with rc != 0 is never posted as a pass"
 
   device_honesty:
     formula: |
-      claimed_device == "cuda" IMPLIES cuda_matmul_calls > 0
+      claimed_device == "cuda" IMPLIES compute_capability == "sm_121" AND nvidia_smi_l non-empty
+                                AND cuda_matmul_calls > 0 AND cpu_matmul_calls == 0
                                 AND cuda_matmul_disabled == false
-                                AND nvidia_smi_l is non-empty
-      claimed_device == "cpu"  IMPLIES the receipt says "cpu" and nothing CUDA-related
+                                AND launch_total > 0 AND launches_by_kernel == launches_expected
+                                AND jit_compiles_after_prewarm == 0
+                                AND bitwise_identical_to_cpu == false
+                                AND device_vs_cpu.fwd_max_abs <= 1e-3
+                                AND device_vs_cpu.grad_cos_min >= 0.999
+      claimed_device == "cpu"  IMPLIES the receipt says "cpu" and carries no CUDA counters
     domain: receipt device claim plus device counters
     codomain: bool
     invariants:
@@ -158,6 +154,12 @@ falsification_tests:
   prediction: "a run claiming cuda with cuda_matmul_calls == 0, or with CUDA_MATMUL_DISABLED set, is refused and posts no pass"
   test: "PLANNED (G9 S7): harness device honesty test, not yet written; becomes a cargo test binding when S7 lands"
   if_fails: "a CPU run is reported as a CUDA receipt"
+
+- id: FALSIFY-QWEN4-RB-010
+  rule: planted-fault control (S10)
+  prediction: "the device receipt run with --fault-skip-op delta_rule_bptt exits nonzero and posts no pass"
+  test: "PLANNED (G9 S10): harness --fault-skip-op control test, not yet written; becomes a cargo test binding when S10 lands"
+  if_fails: "a backward with the BPTT op skipped still passes the device gates, so the gates cannot fail"
 
 proof_obligations:
 - id: QRB-INV-001
