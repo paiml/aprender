@@ -75,3 +75,31 @@ fn refuses_non_finite_f9_max_proj_err() {
         assert!(err.contains("f9_max_proj_err"), "unexpected error: {err}");
     }
 }
+
+#[test]
+fn evaluate_freeze_proposal_rejects_f15_mismatch_when_other_fields_valid() {
+    let proposal = FreezeProposal {
+        profile_version: "1".to_string(),
+        f9_max_proj_err: 1e-6,
+        records: vec![rec("x86_64", DIGEST_A), rec("aarch64", DIGEST_B)],
+    };
+    let err = evaluate_freeze_proposal(&proposal).expect_err("F-15 mismatch must fail D39 gate");
+    assert!(
+        err.contains("x86_64") && err.contains("aarch64"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn refuses_bad_length_and_uppercase_sha256_digests() {
+    let short_63 = "a".repeat(63);
+    let long_65 = "a".repeat(65);
+    let upper_64 = "A".repeat(64);
+    for bad in [&short_63, &long_65, &upper_64] {
+        let records = vec![rec("x86_64", bad), rec("aarch64", DIGEST_A)];
+        assert!(
+            verify_f15_cross_arch(&records).is_err(),
+            "must reject digest {bad}"
+        );
+    }
+}
