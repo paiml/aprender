@@ -133,6 +133,20 @@ impl Qwen4RealQsaBlock {
         top_k_indices: &[usize],
         q_gate: Option<&Tensor>,
     ) -> Result<Tensor> {
+        self.forward_train_full(x, seq_len, top_k_indices, q_gate, None, None)
+    }
+
+    /// Forward pass with optional packed Q-gate and per-head Q/K RMSNorm weights `[head_dim]`,
+    /// matching `aprender-serve/src/qwen4_qsa_qmat.rs:86-93` (Q/K per-head RMSNorm -> RoPE -> attn -> sigmoid gate).
+    pub fn forward_train_full(
+        &self,
+        x: &Tensor,
+        seq_len: usize,
+        top_k_indices: &[usize],
+        q_gate: Option<&Tensor>,
+        q_norm: Option<&Tensor>,
+        k_norm: Option<&Tensor>,
+    ) -> Result<Tensor> {
         let h = self.hidden;
         if seq_len == 0 || h == 0 || x.len() != seq_len * h {
             return Err(Error::InvalidParameter(format!(
@@ -140,11 +154,41 @@ impl Qwen4RealQsaBlock {
                 x.len()
             )));
         }
+        if let Some(qn) = q_norm {
+            if qn.len() != self.head_dim {
+                return Err(Error::InvalidParameter(format!(
+                    "qwen4_real_qsa_block: q_norm len {} != head_dim({})",
+                    qn.len(),
+                    self.head_dim
+                )));
+            }
+        }
+        if let Some(kn) = k_norm {
+            if kn.len() != self.head_dim {
+                return Err(Error::InvalidParameter(format!(
+                    "qwen4_real_qsa_block: k_norm len {} != head_dim({})",
+                    kn.len(),
+                    self.head_dim
+                )));
+            }
+        }
         let sel = build_causal_selection(seq_len, top_k_indices)?;
         let xn = rms_norm_tensor(x, &self.attn_norm, seq_len, h, self.rms_eps);
         let q = matmul_nt(&xn, &self.w_q, seq_len, h, self.num_heads * self.head_dim);
         let k = matmul_nt(&xn, &self.w_k, seq_len, h, self.num_kv_heads * self.head_dim);
         let v = matmul_nt(&xn, &self.w_v, seq_len, h, self.num_kv_heads * self.value_dim);
+        let q = match q_norm {
+            Some(qn) => {
+                rms_norm_tensor(&q, qn, seq_len * self.num_heads, self.head_dim, self.rms_eps)
+            }
+            None => q,
+        };
+        let k = match k_norm {
+            Some(kn) => {
+                rms_norm_tensor(&k, kn, seq_len * self.num_kv_heads, self.head_dim, self.rms_eps)
+            }
+            None => k,
+        };
         let q_rope = partial_rope_tensor(
             &q,
             seq_len,
