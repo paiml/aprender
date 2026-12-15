@@ -142,6 +142,8 @@ pub mod graph;
 /// but produces PTX text that requires CUDA driver to execute. Dead code without `cuda`.
 #[cfg(feature = "cuda")]
 pub mod kernels;
+#[path = "driver/launch_counters.rs"]
+pub mod launch_counters;
 /// GPU memory management — feature-gated behind `cuda` (uses driver FFI).
 #[cfg(feature = "cuda")]
 pub mod memory;
