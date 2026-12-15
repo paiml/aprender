@@ -397,9 +397,11 @@ check_tp_state() {
   return 0
 }
 
+# On failure, sets _OIDC_FIX_ERR to the reason (callers print it in their BROKE row).
+_OIDC_FIX_ERR=''
 seed_fixture() {
   local d=$1 mode=${2:-good}
-  mkdir -p "$d/scripts" "$d/.github/workflows" "$d/docs/release" || return 2
+  mkdir -p "$d/scripts" "$d/.github/workflows" "$d/docs/release" || { _OIDC_FIX_ERR="cannot create fixture dirs under $d"; return 2; }
   if [ "$mode" = empty_tiers ]; then
     printf '#!/usr/bin/env bash\necho no tiers here\n' > "$d/scripts/cascade-publish.sh"
   else
@@ -608,6 +610,7 @@ EOF
       print_doc "$d" > "$d/docs/release/oidc-trusted-publisher.md"
       ;;
   esac
+  [ -s "$d/docs/release/oidc-trusted-publisher.md" ] || { _OIDC_FIX_ERR="doc not written under $d"; return 2; }
 }
 
 self_test() {
@@ -617,7 +620,7 @@ self_test() {
 
   row() {
     local name=$1 mode=$2 want_rc=$3 want_sub=$4 fx="$tmp/$1" out rc=0
-    seed_fixture "$fx" "$mode" || { printf '  BROKE %-40s fixture failed\n' "$name"; fail=$((fail + 1)); return; }
+    seed_fixture "$fx" "$mode" || { printf '  BROKE %-40s fixture failed: %s\n' "$name" "$_OIDC_FIX_ERR"; fail=$((fail + 1)); return; }
     out=$(bash "$SELF_PATH" --workflow-only --root "$fx" 2>&1) || rc=$?
     if [ "$rc" = "$want_rc" ] && { [ -z "$want_sub" ] || grep -qF -- "$want_sub" <<<"$out"; }; then
       printf '  ok    %s\n' "$name"
@@ -658,7 +661,7 @@ self_test() {
       fail=$((fail + 1))
     fi
   }
-  seed_fixture "$tmp/good" good || fail=$((fail + 1))
+  seed_fixture "$tmp/good" good || { printf '  BROKE %-40s fixture failed: %s\n' seed_fixture_good "$_OIDC_FIX_ERR"; fail=$((fail + 1)); }
   arow red_no_attestation_file        1 "MISSING tp: crate-a" ""  none
   arow red_empty_attestation          1 "owner=paiml repo=aprender workflow=release.yml environment=infra-read" "# none
 "
@@ -674,10 +677,54 @@ crate-c
 
   if [ "${OIDC_MUTANTS:-1}" = "1" ]; then
     mutants || fail=$((fail + 1))
+    diag_check "$tmp" || fail=$((fail+1))
   fi
 
   rm -rf -- "${tmp:?}"
   [ "$fail" -eq 0 ]
+}
+
+# Guard for the CI tail: a red case row must survive `tail -n 8` of --self-test output.
+# Plants one wrong expectation in a copy of this script and requires its BROKE row in the last 8 lines.
+diag_check() {
+  local tmp="$1" copy out l seen=0 rc=0
+  copy="$tmp/diag-oidc_ready.sh"
+  out="$tmp/diag-out.txt"
+  sed -e '/^  row red_oidc_token_not_wired /s/"outputs\.token"$/"NO-SUCH-SUBSTRING"/' "$SELF_PATH" > "$copy"
+  if cmp -s "$SELF_PATH" "$copy"; then
+    printf '  BROKE %-40s sentinel row not found in self-test table\n' diagnosability
+    return 1
+  fi
+  env OIDC_MUTANTS=0 bash "$copy" --self-test > "$out" 2>&1; rc=$?
+  while IFS= read -r l; do
+    [[ "$l" == *'  BROKE red_oidc_token_not_wired '* ]] && seen=1
+  done < <(tail -n 8 -- "$out")
+  if [ "$rc" -ne 0 ] && [ "$seen" = 1 ]; then
+    printf '  ok    %-40s BROKE row present in tail -n 8\n' diagnosability
+    return 0
+  fi
+  printf '  BROKE %-40s red row not in tail -n 8\n' diagnosability
+  return 1
+}
+
+# Re-print every BROKE row and the case/mutant totals from a failed --self-test log.
+self_test_summary() {
+  grep -E '^  BROKE ' -- "$1"
+  grep -E '^--- [0-9]+/[0-9]+ (case rows|mutants killed) ---$' -- "$1"
+}
+
+# --self-test entry point: full output first, then (on failure) the BROKE rows and totals again, last.
+self_test_cli() {
+  local st_dir st_log rc=0
+  mapfile -t st_paths < <(mk_tmpdir)
+  st_dir=${st_paths[0]:-}
+  [ -n "$st_dir" ] || return 2
+  st_log="$st_dir/self-test.log"
+  self_test > "$st_log" 2>&1; rc=$?
+  cat -- "$st_log"
+  [ "$rc" -eq 0 ] || self_test_summary "$st_log"
+  rm -rf -- "${st_dir:?}" || return 2
+  [ "$rc" -eq 0 ]
 }
 
 # One mutant per check/guard; each must turn --self-test RED.
@@ -771,7 +818,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$MODE" in
-  self-test) self_test; exit $? ;;
+  self-test) self_test_cli; exit $? ;;
   mutants) mutants; exit $? ;;
   crates)
     validate_dir "$ROOT" || exit $?
