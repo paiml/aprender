@@ -1,0 +1,5 @@
+<https://ont.paiml.dev/v1alpha1/ci-step/ci.yml/build/checkout> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/ci/Step> .
+<https://ont.paiml.dev/v1alpha1/ci-step/ci.yml/build/checkout> <https://ont.paiml.dev/v1alpha1/ci/workflow> ".github/workflows/ci.yml" .
+<https://ont.paiml.dev/v1alpha1/ci-step/ci.yml/build/checkout> <https://ont.paiml.dev/v1alpha1/ci/job> "build" .
+<https://ont.paiml.dev/v1alpha1/ci-step/ci.yml/build/checkout> <https://ont.paiml.dev/v1alpha1/ci/stepId> "checkout" .
+<https://ont.paiml.dev/v1alpha1/ci-step/ci.yml/build/checkout> <https://ont.paiml.dev/v1alpha1/ci/calls> "actions/checkout@v4" .
