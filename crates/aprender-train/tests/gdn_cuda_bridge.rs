@@ -12,19 +12,27 @@ const EXPECTED_STAGES: [&str; 7] = [
 ];
 
 #[test]
-fn forward_plan_qwen4_35b_a3b_has_all_seven_stages_with_nonzero_dims() {
+fn forward_plan_qwen4_35b_a3b_has_all_seven_stages_with_exact_dims() {
     let cfg =
-        GdnDeviceConfig { seq_len: 32, n_heads: 32, head_dim: 128, conv_kernel: 4, hc_streams: 4 };
+        GdnDeviceConfig { seq_len: 17, n_heads: 32, head_dim: 128, conv_kernel: 4, hc_streams: 5 };
     let plan = cfg.forward_plan().expect("valid config should produce a plan");
     assert_eq!(plan.stages.len(), 7);
 
     let names: Vec<&str> = plan.stages.iter().map(|(name, _, _)| *name).collect();
     assert_eq!(names, EXPECTED_STAGES);
 
-    for (name, grid, block) in &plan.stages {
-        assert!(grid.0 > 0 && grid.1 > 0 && grid.2 > 0, "zero grid dim in {name}");
-        assert!(block.0 > 0 && block.1 > 0 && block.2 > 0, "zero block dim in {name}");
-    }
+    // Exact grid/block assertions with asymmetric seq_len=17, hc_streams=5, n_heads=32, head_dim=128
+    // so swapping any dimension (e.g. seq vs streams) fails immediately.
+    let expected = [
+        ("hc_residual", (17, 5, 1), (128, 1, 1)),
+        ("causal_conv1d", (32, 17, 1), (128, 1, 1)),
+        ("gdn_gates", (17, 32, 1), (128, 1, 1)),
+        ("l2_norm", (17, 32, 1), (128, 1, 1)),
+        ("delta_rule_scan", (32, 1, 1), (128, 1, 1)),
+        ("gated_rmsnorm", (17, 32, 1), (128, 1, 1)),
+        ("qwen4_moe_router", (17, 1, 1), (128, 1, 1)),
+    ];
+    assert_eq!(plan.stages, expected);
 }
 
 #[test]

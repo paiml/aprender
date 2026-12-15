@@ -63,11 +63,16 @@ pub struct GdnDevicePlan {
     pub stages: Vec<(&'static str, (u32, u32, u32), (u32, u32, u32))>,
 }
 
-/// Verify CUDA bridge readiness; refuses on CPU-only builds when `device_strict` is true.
+/// Verify CUDA bridge readiness; refuses when `device_strict` is true without an available CUDA device.
 pub fn require_cuda_bridge(device_strict: bool) -> Result<(), Error> {
     #[cfg(all(feature = "realizar", feature = "cuda"))]
     {
-        let _ = device_strict;
+        if device_strict && !realizar::cuda::CudaExecutor::is_available() {
+            return Err(Error::InvalidParameter(
+                "CUDA bridge required (device_strict=true) but no CUDA device is available"
+                    .to_string(),
+            ));
+        }
         Ok(())
     }
     #[cfg(not(all(feature = "realizar", feature = "cuda")))]
