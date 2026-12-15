@@ -112,7 +112,8 @@ fn main() {
             ps.extend([blk.moe.shexp_gate, blk.moe.shexp_up, blk.moe.shexp_down]);
             (y, ps)
         } else {
-            let blk = load_qsa_block(&reader, layer as usize).expect("load_qsa_block");
+            let loaded_qsa = load_qsa_block(&reader, layer as usize).expect("load_qsa_block");
+            let blk = loaded_qsa.block;
             let y = blk
                 .forward_train(
                     &dt(seq_len * blk.hidden, 0.05),
@@ -232,6 +233,11 @@ fn main() {
     if cuda_calls > 0 {
         launches.insert("gemm".to_string(), cuda_calls);
     }
+    let mut launches_expected = BTreeMap::new();
+    if device == "cuda" {
+        let expected_gemms: u64 = if layer == 0 { 45 } else { 48 };
+        launches_expected.insert("gemm".to_string(), expected_gemms);
+    }
     let receipt = Qwen4BlockReceipt {
         git_sha: option_env!("GIT_SHA").unwrap_or("unknown").into(),
         host: std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".into()),
@@ -245,8 +251,8 @@ fn main() {
         cuda_matmul_disabled: is_cuda_matmul_disabled(),
         jit_compiles_after_prewarm: 0,
         launch_total: cuda_calls,
-        launches_by_kernel: launches.clone(),
-        launches_expected: launches,
+        launches_by_kernel: launches,
+        launches_expected,
         bitwise_identical_to_cpu: device == "cpu",
         loss: loss_val as f64,
         grad_norm_total: sq.sqrt(),
