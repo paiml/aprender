@@ -303,8 +303,56 @@ fn cuda_matmul(
     Ok(c)
 }
 
+static CPU_MATMUL_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DEVICE_STRICT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Return the number of CPU matmul executions recorded.
+#[must_use]
+pub fn cpu_matmul_calls_count() -> u64 {
+    CPU_MATMUL_CALLS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Reset the CPU matmul execution counter to zero.
+pub fn reset_cpu_matmul_calls() {
+    CPU_MATMUL_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Enable or disable `DeviceStrict` mode (refuses silent CPU matmul fallback).
+pub fn set_device_strict(strict: bool) {
+    DEVICE_STRICT.store(strict, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Return whether `DeviceStrict` mode is currently enabled.
+#[must_use]
+pub fn is_device_strict() -> bool {
+    DEVICE_STRICT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Scoped RAII guard for `DeviceStrict` mode.
+pub struct DeviceStrictGuard {
+    prev: bool,
+}
+
+impl DeviceStrictGuard {
+    /// Set `DeviceStrict` to `strict` and restore the previous value on drop.
+    #[must_use]
+    pub fn new(strict: bool) -> Self {
+        let prev = is_device_strict();
+        set_device_strict(strict);
+        Self { prev }
+    }
+}
+
+impl Drop for DeviceStrictGuard {
+    fn drop(&mut self) {
+        set_device_strict(self.prev);
+    }
+}
+
 /// CPU fallback using trueno SIMD GEMM
 fn cpu_matmul(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
+    assert!(!is_device_strict(), "DeviceStrict: refusing silent CPU matmul fallback");
+    CPU_MATMUL_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut c = vec![0.0f32; m * n];
 
     if let Err(_e) = trueno::blis::gemm(m, n, k, a, b, &mut c) {
@@ -599,13 +647,58 @@ pub fn matmul_nt(a: &Tensor, b: &Tensor, m: usize, k: usize, n: usize) -> Tensor
     result
 }
 
-/// Raw compute for C = A @ B^T using trueno SIMD GEMM
-///
-/// A is (M, K), B is (N, K), output is (M, N)
-pub fn matmul_nt_compute(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
+/// CPU fallback for C = A @ B^T using trueno SIMD GEMM
+fn cpu_matmul_nt(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
     // Transpose B to (K, N) then use standard matmul
     let b_t = transpose(b, n, k); // (N,K) → (K,N)
     cpu_matmul(a, &b_t, m, k, n)
+}
+
+/// CUDA matrix multiplication C = A @ B^T via realizar's CudaExecutor
+#[cfg(all(feature = "realizar", feature = "cuda"))]
+fn cuda_matmul_nt(
+    executor: &mut CudaExecutor,
+    a: &[f32],
+    b: &[f32],
+    m: usize,
+    k: usize,
+    n: usize,
+) -> Result<Vec<f32>, String> {
+    let b_t = transpose(b, n, k);
+    cuda_matmul(executor, a, &b_t, m, k, n)
+}
+
+/// Compute C = A @ B^T using realizar CUDA if available, else SIMD CPU.
+///
+/// A is (M, K), B is (N, K), output is (M, N).
+#[cfg(all(feature = "realizar", feature = "cuda"))]
+pub fn matmul_nt_compute(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
+    if !CUDA_MATMUL_DISABLED.load(Ordering::Relaxed) {
+        if let Some(executor_mutex) = get_cuda_executor() {
+            if let Ok(mut executor) = executor_mutex.lock() {
+                match cuda_matmul_nt(&mut executor, a, b, m, k, n) {
+                    Ok(result) => return result,
+                    Err(_e) => {
+                        CUDA_MATMUL_DISABLED.store(true, Ordering::Relaxed);
+                        TRACER.end(
+                            TraceStep::Matmul,
+                            "realizar CUDA matmul_nt disabled (JIT failure), using trueno SIMD",
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    cpu_matmul_nt(a, b, m, k, n)
+}
+
+/// Raw compute for C = A @ B^T using trueno SIMD GEMM
+///
+/// A is (M, K), B is (N, K), output is (M, N)
+#[cfg(not(all(feature = "realizar", feature = "cuda")))]
+pub fn matmul_nt_compute(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
+    cpu_matmul_nt(a, b, m, k, n)
 }
 
 struct MatmulNtBackward {
