@@ -112,7 +112,12 @@ pub(super) fn parse_all_tensor_info(
     start: usize,
     count: u64,
 ) -> Result<Vec<GgufTensorInfo>, FetchError> {
-    let mut tensors = Vec::with_capacity(count as usize);
+    // Cap the reservation at the bytes left: every entry is at least 24 bytes
+    // (name length 8, n_dims 4, dtype 4, offset 8), so a count that exceeds
+    // the buffer can only fail on truncation, never fit in it.
+    let remaining = data.len().saturating_sub(start);
+    let mut tensors =
+        Vec::with_capacity(usize::try_from(count).unwrap_or(usize::MAX).min(remaining));
     let mut pos = start;
     for _ in 0..count {
         let (info, new_pos) = parse_tensor_info(data, pos)?;
@@ -270,5 +275,14 @@ mod tests {
     fn test_skip_gguf_value_unknown_type() {
         let data = [0u8; 16];
         assert!(skip_gguf_value(&data, 0, 99).is_err());
+    }
+
+    #[test]
+    fn test_parse_all_tensor_info_hostile_count_is_error() {
+        // The tensor count is file-controlled. A count of u64::MAX must not
+        // size the reservation: Vec capacity overflow panics before any entry
+        // is read. It must return a truncation error instead.
+        let data = [0u8; 8];
+        assert!(parse_all_tensor_info(&data, 0, u64::MAX).is_err());
     }
 }
