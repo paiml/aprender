@@ -140,7 +140,10 @@ fn eval_g5(l: &Lab) -> InvariantResult {
     let unref: Vec<&str> = beh.into_iter().filter(|id| !bcs.contains(id)).collect();
     if !unref.is_empty() { return inv("G5", false, format!("unreferenced: {}", unref.join(","))); }
     let evs: Vec<&str> = std::iter::once(l.st.as_str()).chain(l.planted.iter().map(|x| x.1.as_str())).collect();
-    let dead = find_dead_clauses(&l.gr, &evs).unwrap_or_default();
+    let dead = match find_dead_clauses(&l.gr, &evs) {
+        Ok(d) => d,
+        Err(e) => return inv("G5", false, format!("dead-clause check failed: {e}")),
+    };
     inv("G5", dead.is_empty(), if dead.is_empty() { "no orphan/dead".into() } else { format!("dead: {}", dead.join(",")) })
 }
 
