@@ -199,6 +199,7 @@ pub fn parse_instruct_line(line: &str) -> Result<InstructSample, String> {
     #[derive(Deserialize)]
     struct Probe {
         response: Option<serde_json::Value>,
+        output: Option<serde_json::Value>,
         conversations: Option<serde_json::Value>,
         messages: Option<serde_json::Value>,
     }
@@ -206,11 +207,15 @@ pub fn parse_instruct_line(line: &str) -> Result<InstructSample, String> {
     if probe.response.is_some() {
         return serde_json::from_str(line).map_err(|e| e.to_string());
     }
-    if probe.conversations.is_some() {
-        return sample_from_sharegpt(line);
-    }
-    if probe.messages.is_some() {
-        return sample_from_messages(line);
+    // Chat routing only for rows with no `output`: an Alpaca row may carry extra
+    // `messages` / `conversations` metadata and must keep loading as Alpaca.
+    if probe.output.is_none() {
+        if probe.conversations.is_some() {
+            return sample_from_sharegpt(line);
+        }
+        if probe.messages.is_some() {
+            return sample_from_messages(line);
+        }
     }
 
     #[derive(Deserialize)]
@@ -499,6 +504,19 @@ mod alpaca_tests {
         let err = parse_instruct_line(r#"{"instruction":"Add","input":[1,2],"output":"3"}"#)
             .expect_err("non-string input must be refused, not dropped");
         assert!(err.contains("expected a string"), "unclear error: {err}");
+    }
+
+    #[test]
+    fn alpaca_row_with_chat_key_loads_as_alpaca() {
+        // Extra `messages` / `conversations` metadata on an Alpaca row must not re-route it.
+        for line in [
+            r#"{"instruction":"Add","output":"3","messages":[]}"#,
+            r#"{"instruction":"Add","output":"3","conversations":[]}"#,
+        ] {
+            let s = parse_instruct_line(line).expect("alpaca row with chat metadata must load");
+            assert_eq!(s.instruction, "Add", "row: {line}");
+            assert_eq!(s.response, "3", "row: {line}");
+        }
     }
 
     #[test]
