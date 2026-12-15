@@ -78,6 +78,7 @@ fn main() {
     let _strict = DeviceStrictGuard::new(device == "cuda");
     reset_cpu_matmul_calls();
     reset_cuda_matmul_calls();
+    let mut qsa_gated = false;
     let (mut out, params): (Tensor, Vec<Tensor>) = if let Some(dir) = &model_dir {
         let mut shards: Vec<_> = std::fs::read_dir(dir)
             .expect("read --model-dir")
@@ -114,27 +115,30 @@ fn main() {
         } else {
             let loaded_qsa = load_qsa_block(&reader, layer as usize).expect("load_qsa_block");
             let blk = loaded_qsa.block;
+            qsa_gated = loaded_qsa.q_gate.is_some();
             let y = blk
-                .forward_train(
+                .forward_train_with_gate(
                     &dt(seq_len * blk.hidden, 0.05),
                     seq_len,
                     &(0..seq_len.min(2)).collect::<Vec<_>>(),
+                    loaded_qsa.q_gate.as_ref(),
                 )
                 .expect("real qsa fwd");
-            (
-                y,
-                vec![
-                    blk.attn_norm,
-                    blk.w_q,
-                    blk.w_k,
-                    blk.w_v,
-                    blk.w_o,
-                    blk.ffn_norm,
-                    blk.moe.shexp_gate,
-                    blk.moe.shexp_up,
-                    blk.moe.shexp_down,
-                ],
-            )
+            let mut ps = vec![
+                blk.attn_norm,
+                blk.w_q,
+                blk.w_k,
+                blk.w_v,
+                blk.w_o,
+                blk.ffn_norm,
+                blk.moe.shexp_gate,
+                blk.moe.shexp_up,
+                blk.moe.shexp_down,
+            ];
+            if let Some(qg) = loaded_qsa.q_gate {
+                ps.push(qg);
+            }
+            (y, ps)
         }
     } else if layer == 0 {
         let (nk, nv, hk, hv, ck, ch) = (2, 4, 4, 4, 2, hc * h);
@@ -235,7 +239,13 @@ fn main() {
     }
     let mut launches_expected = BTreeMap::new();
     if device == "cuda" {
-        let expected_gemms: u64 = if layer == 0 { 45 } else { 48 };
+        let expected_gemms: u64 = if layer == 0 {
+            45
+        } else if qsa_gated {
+            57
+        } else {
+            48
+        };
         launches_expected.insert("gemm".to_string(), expected_gemms);
     }
     let receipt = Qwen4BlockReceipt {

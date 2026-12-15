@@ -93,6 +93,26 @@ fn build_causal_selection(seq_len: usize, top_k_indices: &[usize]) -> Result<Vec
         .collect())
 }
 
+fn apply_sigmoid_gate_tensor(attn: &Tensor, gate_logits: &Tensor) -> Tensor {
+    let (ad, gd) = (attn.data().to_vec(), gate_logits.data().to_vec());
+    let mut sig = vec![0.0_f32; ad.len()];
+    let mut out = vec![0.0_f32; ad.len()];
+    for i in 0..ad.len() {
+        let s = 1.0_f32 / (1.0_f32 + (-gd[i]).exp());
+        sig[i] = s;
+        out[i] = ad[i] * s;
+    }
+    wrap_op(out, [attn, gate_logits], move |dout| {
+        let (mut da, mut dg) = (vec![0.0_f32; ad.len()], vec![0.0_f32; ad.len()]);
+        for i in 0..ad.len() {
+            let s = sig[i];
+            da[i] = dout[i] * s;
+            dg[i] = dout[i] * ad[i] * s * (1.0_f32 - s);
+        }
+        Some([da, dg])
+    })
+}
+
 impl Qwen4RealQsaBlock {
     /// Forward pass for training with autograd backward through QSA attention and shared MoE.
     pub fn forward_train(
@@ -100,6 +120,18 @@ impl Qwen4RealQsaBlock {
         x: &Tensor,
         seq_len: usize,
         top_k_indices: &[usize],
+    ) -> Result<Tensor> {
+        self.forward_train_with_gate(x, seq_len, top_k_indices, None)
+    }
+
+    /// Forward pass with optional packed Q-gate projection `[num_heads * value_dim, hidden]`,
+    /// applying `attn * sigmoid(x_norm @ q_gate^T)` before `w_o` (matching `qwen4_qsa_qmat.rs`).
+    pub fn forward_train_with_gate(
+        &self,
+        x: &Tensor,
+        seq_len: usize,
+        top_k_indices: &[usize],
+        q_gate: Option<&Tensor>,
     ) -> Result<Tensor> {
         let h = self.hidden;
         if seq_len == 0 || h == 0 || x.len() != seq_len * h {
@@ -142,6 +174,12 @@ impl Qwen4RealQsaBlock {
             self.value_dim,
             &sel,
         )?;
+        let attn = if let Some(gw) = q_gate {
+            let gate_logits = matmul_nt(&xn, gw, seq_len, h, self.num_heads * self.value_dim);
+            apply_sigmoid_gate_tensor(&attn, &gate_logits)
+        } else {
+            attn
+        };
         let o = matmul_nt(&attn, &self.w_o, seq_len, self.num_heads * self.value_dim, h);
         let h1 = add(x, &o);
         let fn_in = rms_norm_tensor(&h1, &self.ffn_norm, seq_len, h, self.rms_eps);
