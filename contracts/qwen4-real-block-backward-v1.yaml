@@ -51,7 +51,7 @@ equations:
         g_fd = (L(p + eps e_k) - L(p - eps e_k)) / (2 eps)
         g_ad = dL/dp[k] from backward
         cos(g_fd_vector, g_ad_vector) >= 0.99   (CPU block)
-      eps = 1e-3 (f32), the step tests/qwen4_hybrid_fd_grad.rs uses on origin/main.
+      eps = 1e-3 (f32), matching qwen4_hybrid_cycle_all_params_exact_fd_gradient_parity (line 142) in tests/qwen4_hybrid_fd_grad.rs on origin/main.
     domain: trainable parameters of the real block (shared expert, shared gate, GDN and HC projections)
     codomain: bool
     invariants:
@@ -63,7 +63,9 @@ equations:
     formula: |
       Receipt JSON MUST contain ALL of these fields (a missing field fails the receipt):
         base: git_sha (40 hex), host, arch, gguf_paths (exactly 2), gguf_sha256_prefix,
-          layer ∈ {0, 3}, kind ∈ {"gdn", "qsa", "g9_acceptance"}, seq >= 1, tensors_read >= 1,
+          single-layer: layer ∈ {0, 3}, kind ∈ {"gdn", "qsa"};
+          g9_acceptance receipt: g9_acceptance == true, layers: [{layer: 0, kind: "gdn"}, {layer: 3, kind: "qsa"}];
+          seq >= 1, tensors_read >= 1,
           bytes_read >= 1, parity_max_abs >= 0, loss finite, grad_norm_total >= 0,
           grad_norm_by_param (finite f64 object), nonzero_grad_params >= 1, fd_probe_cos ∈ [-1, 1],
           peak_rss_bytes > 0 (VmHWM), wall_ms > 0, rc
@@ -78,12 +80,14 @@ equations:
     invariants:
     - "every field above is present; a missing field fails the receipt"
     - "layer 0 is kind gdn and layer 3 is kind qsa"
-    - "a G9 acceptance receipt (kind g9_acceptance, layers 0 and 3) MUST have device == \"cuda\""
+    - "a G9 acceptance receipt (g9_acceptance == true, layers [{layer: 0, kind: \"gdn\"}, {layer: 3, kind: \"qsa\"}]) MUST have device == \"cuda\""
     - "a device \"cpu\" receipt is valid only for CI-side CPU parity runs and is NOT acceptable evidence for #8638 G9"
     - "a receipt with rc != 0 is never posted as a pass"
 
   device_honesty:
     formula: |
+      g9_acceptance == true  IMPLIES device == "cuda" (else rc == 3)
+      launches_expected(config, seq, layer) = sum_{op in layer_ops(config, layer)} op_launches(op, seq) (analytic from config/seq/layer, never copied from observed counts)
       claimed_device == "cuda" IMPLIES compute_capability == "sm_121" AND nvidia_smi_l non-empty
                                 AND cuda_matmul_calls > 0 AND cpu_matmul_calls == 0
                                 AND cuda_matmul_disabled == false
@@ -99,6 +103,7 @@ equations:
     - "CUDA claimed with zero CUDA matmul calls is refused, not reported"
     - "CUDA claimed while CUDA_MATMUL_DISABLED is set is refused"
     - "device is taken from the counters the kernels bump, never from CUDA_VISIBLE_DEVICES"
+    - "cpu_matmul_calls counts ONLY the device forward+backward execution path under test, excluding the separate CPU reference pass (device_vs_cpu)"
 
 falsification_tests:
 - id: FALSIFY-QWEN4-RB-001
@@ -157,7 +162,7 @@ falsification_tests:
 
 - id: FALSIFY-QWEN4-RB-010
   rule: planted-fault control (S10)
-  prediction: "the device receipt run with --fault-skip-op delta_rule_bptt exits nonzero and posts no pass"
+  prediction: "the device receipt run with --fault-skip-op delta_rule_bptt exits with rc == 3 and fails device_honesty (specifically device_vs_cpu.grad_cos_min < 0.999), posting no pass"
   test: "PLANNED (G9 S10): harness --fault-skip-op control test, not yet written; becomes a cargo test binding when S10 lands"
   if_fails: "a backward with the BPTT op skipped still passes the device gates, so the gates cannot fail"
 
