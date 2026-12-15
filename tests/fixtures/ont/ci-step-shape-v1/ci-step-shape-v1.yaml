@@ -1,0 +1,40 @@
+# #8381: SHACL-style shape over a CI workflow step graph as emitted by ci_step_extract.rs.
+#
+# Judged by: pv shape-validate <facts.nt> --shapes tests/fixtures/ont/ci-step-shape-v1/ci-step-shape-v1.yaml
+# Exit 0 conforms, 1 at least one Violation, 2 unreadable input, 3 no focus node (vacuous-pass guard).
+#
+# Enforced severity (default Violation): any step with ci:stepClass "none" is refused.
+# For pilot repos where unallowlisted steps warn instead of blocking, use ci-step-shape-pilot-v1.yaml.
+shapes:
+  - id: ci-step-shape-v1/Step
+    targetClass: ci:Step
+    closed: true
+    properties:
+      - path: ci:workflow
+        minCount: 1
+        maxCount: 1
+        datatype: xsd:string
+        pattern: "^\\.github/workflows/.+\\.ya?ml$"
+      - path: ci:job
+        minCount: 1
+        maxCount: 1
+        datatype: xsd:string
+        minLength: 1
+      - path: ci:stepId
+        minCount: 1
+        maxCount: 1
+        datatype: xsd:string
+        minLength: 1
+      - path: ci:name
+        maxCount: 1
+        datatype: xsd:string
+        minLength: 1
+      - path: ci:calls
+        minCount: 1
+        datatype: xsd:string
+        minLength: 1
+      - path: ci:stepClass
+        minCount: 1
+        maxCount: 1
+        datatype: xsd:string
+        in: [forjar_gate, forjar_action, allowlisted_setup]

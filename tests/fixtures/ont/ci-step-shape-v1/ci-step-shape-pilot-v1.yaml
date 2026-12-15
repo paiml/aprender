@@ -1,0 +1,39 @@
+# #8381: Pilot-mode variant of ci-step-shape-v1.yaml.
+#
+# Identical to ci-step-shape-v1.yaml except `ci:stepClass` carries `severity: warning`,
+# so a repo in pilot reports unallowlisted steps (`stepClass = "none"`) as warnings
+# rather than hard violations.
+shapes:
+  - id: ci-step-shape-pilot-v1/Step
+    targetClass: ci:Step
+    closed: true
+    properties:
+      - path: ci:workflow
+        minCount: 1
+        maxCount: 1
+        datatype: xsd:string
+        pattern: "^\\.github/workflows/.+\\.ya?ml$"
+      - path: ci:job
+        minCount: 1
+        maxCount: 1
+        datatype: xsd:string
+        minLength: 1
+      - path: ci:stepId
+        minCount: 1
+        maxCount: 1
+        datatype: xsd:string
+        minLength: 1
+      - path: ci:name
+        maxCount: 1
+        datatype: xsd:string
+        minLength: 1
+      - path: ci:calls
+        minCount: 1
+        datatype: xsd:string
+        minLength: 1
+      - path: ci:stepClass
+        minCount: 1
+        maxCount: 1
+        datatype: xsd:string
+        in: [forjar_gate, forjar_action, allowlisted_setup]
+        severity: warning
