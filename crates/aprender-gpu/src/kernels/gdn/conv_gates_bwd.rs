@@ -27,7 +27,6 @@ fn ld_at(ctx: &mut KernelBuilder<'_>, ptr: VirtualReg, off: VirtualReg) -> Virtu
     let addr = ctx.add_u64(ptr, off);
     ctx.ld_global_f32(addr)
 }
-
 fn load_tap(
     ctx: &mut KernelBuilder<'_>,
     pos: [VirtualReg; 4],
@@ -56,20 +55,6 @@ fn load_tap(
         skip_lbl,
     )
 }
-
-fn fma_st(
-    ctx: &mut KernelBuilder<'_>,
-    ptr: VirtualReg,
-    off: VirtualReg,
-    a: VirtualReg,
-    b: VirtualReg,
-) {
-    let prev = ld_at(ctx, ptr, off);
-    let next = ctx.fma_f32(a, b, prev);
-    let addr = ctx.add_u64(ptr, off);
-    ctx.st_global_f32(addr, next);
-}
-
 /// Backward PTX kernel for causal depthwise `conv1d + SiLU`.
 #[derive(Debug, Clone, Copy)]
 pub struct CausalConv1dSiluBwdKernel {
@@ -143,8 +128,12 @@ impl Kernel for CausalConv1dSiluBwdKernel {
             for k in 0..k_size {
                 let ([src_off, k_off, x_val, w_val], skip_lbl) =
                     load_tap(ctx, pos, [x_ptr, w_base], k_size, k, "conv_bwd_acc_skip");
-                fma_st(ctx, dx_ptr, src_off, d_conv, w_val);
-                fma_st(ctx, dw_base, k_off, d_conv, x_val);
+                for (ptr, off, v) in [(dx_ptr, src_off, w_val), (dw_base, k_off, x_val)] {
+                    let prev = ld_at(ctx, ptr, off);
+                    let next = ctx.fma_f32(d_conv, v, prev);
+                    let addr = ctx.add_u64(ptr, off);
+                    ctx.st_global_f32(addr, next);
+                }
                 ctx.label(&skip_lbl);
             }
             ctx.add_u32_inplace(t, 1);
@@ -154,7 +143,6 @@ impl Kernel for CausalConv1dSiluBwdKernel {
         })
     }
 }
-
 /// Backward PTX kernel for GDN decay/beta gates.
 #[derive(Debug, Clone, Copy)]
 pub struct GdnGatesBwdKernel {
