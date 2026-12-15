@@ -48,6 +48,7 @@ mod decode_attention;
 mod decode_attention_split;
 mod delta_rule;
 mod delta_rule_scan;
+mod delta_scan_states;
 mod gated_rmsnorm;
 mod gdn_gates;
 mod hc_residual;
@@ -71,6 +72,7 @@ pub use decode_attention_split::{
 };
 pub use delta_rule::DeltaRuleRecurrenceKernel;
 pub use delta_rule_scan::DeltaRuleChunkScanKernel;
+pub use delta_scan_states::DeltaRuleScanSaveStatesKernel;
 pub use gated_rmsnorm::GatedRmsNormKernel;
 pub use gdn_gates::GdnGatesKernel;
 pub use hc_residual::{HcExpandInputKernel, HcPostInjectKernel, HcPreMixKernel};
