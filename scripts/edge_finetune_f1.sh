@@ -78,19 +78,14 @@ jq -e '.schema == "finetune-receipt-v1" and (.final_eval_loss | type == "number"
 EOF
     chmod +x "$stub_val"
 
-    # 1. Happy path
+    # 1 & 2. Happy path + planted-fault failure path (strict flag validation)
     cat > "$stub_apr" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-out=""
-data=""
-method=""
-rank=""
-lr=""
+out="" data="" method="" rank="" lr=""
 while [ $# -gt 0 ]; do
     case "$1" in
         finetune) shift ;;
-        --out) echo "error: unexpected argument '--out'" >&2; exit 2 ;;
         --output) out="$2"; shift 2 ;;
         --data) data="$2"; shift 2 ;;
         --method) method="$2"; shift 2 ;;
@@ -101,47 +96,18 @@ while [ $# -gt 0 ]; do
         *) shift ;;
     esac
 done
-[ -n "$out" ] && [ -r "$data" ] && [ -n "$method" ] && [ -n "$rank" ] && [ -n "$lr" ] || { echo "error: missing required finetune flags" >&2; exit 2; }
+[ -n "$out" ] && [ -r "$data" ] && [ -n "$method" ] && [ -n "$rank" ] && [ -n "$lr" ] || { echo "error: missing required flags" >&2; exit 2; }
 mkdir -p "$out"
-printf '{"schema":"finetune-receipt-v1","final_eval_loss":0.42}\n' > "$out/receipt.json"
+printf '{"schema":"finetune-receipt-v1","final_eval_loss":%s}\n' "${STUB_LOSS:-0.42}" > "$out/receipt.json"
 EOF
     chmod +x "$stub_apr"
-    if ! APR="$stub_apr" FINETUNE_VALIDATOR="$stub_val" bash "$0" --model "$fake_model" --out "$tmp/happy" >/dev/null; then
+    if ! STUB_LOSS=0.42 APR="$stub_apr" FINETUNE_VALIDATOR="$stub_val" bash "$0" --model "$fake_model" --out "$tmp/happy" >/dev/null; then
         die "self-test: happy path failed"
     fi
     if ! jq -e '.id == "edge.m6.finetune_f1" and .state == "MEASURED"' "$tmp/happy/cell-6.json" >/dev/null; then
         die "self-test: happy path cell-6.json invalid"
     fi
-
-    # 2. Planted-fault failure path
-    cat > "$stub_apr" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-out=""
-data=""
-method=""
-rank=""
-lr=""
-while [ $# -gt 0 ]; do
-    case "$1" in
-        finetune) shift ;;
-        --out) echo "error: unexpected argument '--out'" >&2; exit 2 ;;
-        --output) out="$2"; shift 2 ;;
-        --data) data="$2"; shift 2 ;;
-        --method) method="$2"; shift 2 ;;
-        --rank) rank="$2"; shift 2 ;;
-        --learning-rate) lr="$2"; shift 2 ;;
-        --epochs) shift 2 ;;
-        --*) echo "error: unexpected flag '$1'" >&2; exit 2 ;;
-        *) shift ;;
-    esac
-done
-[ -n "$out" ] && [ -r "$data" ] && [ -n "$method" ] && [ -n "$rank" ] && [ -n "$lr" ] || { echo "error: missing required finetune flags" >&2; exit 2; }
-mkdir -p "$out"
-printf '{"schema":"finetune-receipt-v1","final_eval_loss":-1.0}\n' > "$out/receipt.json"
-EOF
-    chmod +x "$stub_apr"
-    if APR="$stub_apr" FINETUNE_VALIDATOR="$stub_val" bash "$0" --model "$fake_model" --out "$tmp/fault" >/dev/null 2>&1; then
+    if STUB_LOSS=-1.0 APR="$stub_apr" FINETUNE_VALIDATOR="$stub_val" bash "$0" --model "$fake_model" --out "$tmp/fault" >/dev/null 2>&1; then
         die "self-test: planted-fault path unexpectedly succeeded"
     fi
 
