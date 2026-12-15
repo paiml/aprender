@@ -1,4 +1,4 @@
-# measured 2026-12-15T06:29:26Z
+# measured 2026-12-15T06:59:28Z
 lambda-labs	apr	RED	behind (installed v0.76.1@1ef3151, target v0.76.2@bfa5ffb)
 lambda-labs	pv	RED	behind (installed v0.76.1@1ef3151, target v0.76.2@bfa5ffb)
 lambda-labs	forjar	RED	behind (installed nightly@2eae097, target v1.35.0@fd77f44)
@@ -22,7 +22,7 @@ gx10	rmedia	RED	behind (installed v-rmedia-cli-0.9.8@9305f25, target v-rmedia-cl
 gx10	apex	GREEN	ok (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.4@7f503e9)
 gx10	rmedia-courier	RED	behind (installed v-rmedia-cli-0.9.8@9305f25, target v-rmedia-cli-0.9.12@2975b5d)
 gx10	ollama	GREEN	ok (installed 0.40.22, target v0.40.22)
-gx10	llama.cpp	GREEN	lag (installed b13305, target b13326)
+gx10	llama.cpp	GREEN	ok (installed b13326, target b13326)
 yoga	apr	RED	behind (installed nightly@58471a5, target v0.76.2@bfa5ffb)
 yoga	pv	RED	behind (installed v0.76.1@1ef3151, target v0.76.2@bfa5ffb)
 yoga	forjar	RED	behind (installed nightly@8515b5e, target v1.35.0@fd77f44)
