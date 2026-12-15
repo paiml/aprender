@@ -141,6 +141,19 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             release,
         } => {
             if gate_graph {
+                if check
+                    || cells_out.is_some()
+                    || release
+                        .subject()
+                        .map_err(crate::contract_walk::ReleaseArgsRefused)?
+                        .is_some()
+                {
+                    return Err(crate::contract_walk::ReleaseArgsRefused(
+                        "--gate-graph cannot be combined with --check, --cells-out, or --release-* flags"
+                            .into(),
+                    )
+                    .into());
+                }
                 return commands::extract_rdf::run_gate_graph(&contract_dir, out.as_deref());
             }
             let subject = release
