@@ -219,3 +219,6 @@ pub use prewarm_manifest::{
 
 mod hc_residual_seq;
 pub use hc_residual_seq::{HcMixSeqBwdKernel, HcMixSeqFwdKernel};
+
+mod norm_bwd;
+pub use norm_bwd::{GatedRmsNormBwdKernel, L2NormBwdKernel};
