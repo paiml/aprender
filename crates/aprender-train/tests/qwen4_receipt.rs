@@ -125,3 +125,35 @@ fn cpu_parity_gate_accepts_within_1e4_and_rejects_above() {
     assert_eq!(err.0, 3);
     assert!(err.1.contains("1e-4"), "unexpected gate msg: {}", err.1);
 }
+
+#[test]
+fn fault_cuda_honesty_counters_and_device_bounds_fail() {
+    let mut r = valid_cuda_acceptance_receipt();
+    r.cuda_matmul_calls = 0;
+    assert_eq!(evaluate_receipt_gates(&r).expect_err("cuda_matmul_calls == 0").0, 3);
+
+    let mut r = valid_cuda_acceptance_receipt();
+    r.launch_total = 0;
+    assert_eq!(evaluate_receipt_gates(&r).expect_err("launch_total == 0").0, 3);
+
+    let mut r = valid_cuda_acceptance_receipt();
+    r.cuda_matmul_disabled = true;
+    assert_eq!(evaluate_receipt_gates(&r).expect_err("cuda_matmul_disabled").0, 3);
+
+    let mut r = valid_cuda_acceptance_receipt();
+    r.jit_compiles_after_prewarm = 1;
+    assert_eq!(evaluate_receipt_gates(&r).expect_err("jit_compiles_after_prewarm > 0").0, 3);
+
+    let mut r = valid_cuda_acceptance_receipt();
+    r.device_vs_cpu.fwd_max_abs = 2e-3;
+    assert_eq!(evaluate_receipt_gates(&r).expect_err("cuda fwd_max_abs > 1e-3").0, 3);
+
+    let mut r = valid_cuda_acceptance_receipt();
+    r.g9_acceptance = false;
+    r.device = "wgpu".to_string();
+    assert_eq!(evaluate_receipt_gates(&r).expect_err("unknown device").0, 3);
+
+    let mut r = valid_cuda_acceptance_receipt();
+    r.layers = vec![0];
+    assert_eq!(evaluate_receipt_gates(&r).expect_err("g9_acceptance layers != [0, 3]").0, 3);
+}
