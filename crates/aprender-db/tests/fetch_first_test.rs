@@ -138,3 +138,14 @@ fn cte_nested_with_without_limit_parses() {
     let sql = "WITH a AS (WITH b AS (SELECT x FROM s) SELECT x FROM b) SELECT x FROM a";
     assert_eq!(parse_ok(sql).limit, None);
 }
+
+#[test]
+fn derived_table_with_fetch_is_refused_not_dropped() {
+    let sql = "SELECT a FROM (SELECT a FROM s FETCH FIRST 3 ROWS ONLY) AS x";
+    let err = QueryEngine::new().parse(sql).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("Derived tables / subqueries in FROM are not supported"),
+        "expected derived-table parse error, got: {msg}"
+    );
+}

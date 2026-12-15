@@ -22,7 +22,7 @@ pub mod executor;
 
 pub use executor::QueryExecutor;
 
-use sqlparser::ast::{Expr, Fetch, Query, Select, SelectItem, SetExpr, Statement};
+use sqlparser::ast::{Expr, Fetch, Query, Select, SelectItem, SetExpr, Statement, TableFactor};
 use sqlparser::dialect::GenericDialect;
 use sqlparser::parser::Parser;
 
@@ -202,7 +202,15 @@ impl QueryEngine {
             return Err(crate::Error::ParseError("JOINs not supported in Phase 1".to_string()));
         }
 
-        Ok(table_with_joins.relation.to_string())
+        match &table_with_joins.relation {
+            TableFactor::Table { .. } => Ok(table_with_joins.relation.to_string()),
+            TableFactor::Derived { .. } => Err(crate::Error::ParseError(
+                "Derived tables / subqueries in FROM are not supported in Phase 1".to_string(),
+            )),
+            _ => Err(crate::Error::ParseError(
+                "Unsupported table factor in FROM in Phase 1".to_string(),
+            )),
+        }
     }
 
     fn extract_columns(
