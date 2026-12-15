@@ -304,6 +304,60 @@ fn test_top_k_greater_than_expert_count_with_nan_does_not_panic() {
     }
 }
 
+#[test]
+fn softmax_plus_inf_wins_over_nan() {
+    let router = diag_router(&[f32::NAN, f32::INFINITY, 0.0], 1, 4.0);
+    let result = router.route(&Array2::ones((1, 3)));
+
+    assert_eq!(result.expert_indices[0], vec![1], "+inf expert must beat the NaN expert");
+    assert!((result.expert_weights[0][0] - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn softmax_plus_inf_beats_finite() {
+    let router = diag_router(&[0.0, f32::INFINITY], 1, 4.0);
+    let result = router.route(&Array2::ones((1, 2)));
+
+    assert_eq!(result.expert_indices[0], vec![1], "+inf argmax must be selected");
+    let probs = result.routing_probs.row(0);
+    assert!(probs[0].abs() < 1e-6, "finite expert gets 0, got {}", probs[0]);
+    assert!((probs[1] - 1.0).abs() < 1e-6, "+inf expert gets 1, got {}", probs[1]);
+}
+
+#[test]
+fn softmax_two_plus_inf_split_evenly() {
+    let logits = Array2::from_shape_vec((1, 3), vec![f32::INFINITY, f32::INFINITY, 0.0])
+        .expect("shape is valid");
+    let probs = softmax_rows(&logits);
+    let row = probs.row(0);
+    assert!((row[0] - 0.5).abs() < 1e-6, "got {}", row[0]);
+    assert!((row[1] - 0.5).abs() < 1e-6, "got {}", row[1]);
+    assert!(row[2].abs() < 1e-6, "got {}", row[2]);
+    let sum: f32 = row.iter().sum();
+    assert!((sum - 1.0).abs() < 1e-6, "row must sum to 1, got {sum}");
+}
+
+#[test]
+fn softmax_all_neg_inf_is_uniform() {
+    let logits =
+        Array2::from_shape_vec((1, 2), vec![f32::NEG_INFINITY; 2]).expect("shape is valid");
+    let probs = softmax_rows(&logits);
+    for &p in &probs {
+        assert!((p - 0.5).abs() < 1e-6, "got {p}");
+    }
+}
+
+#[test]
+fn nan_ranks_below_underflowed_finite_expert() {
+    // exp(-205) underflows to 0.0 in f32, tying the NaN expert's probability.
+    // The NaN expert must still rank strictly below every non-NaN expert.
+    let router = diag_router(&[f32::NAN, -200.0, 5.0], 2, 4.0);
+    let result = router.route(&Array2::ones((1, 3)));
+
+    assert_eq!(result.expert_indices[0], vec![2, 1], "NaN expert must rank last");
+    assert!(result.expert_weights[0].iter().all(|w| w.is_finite()));
+}
+
 // ---------------------------------------------------------------------------
 // NoisyTopKRouter
 // ---------------------------------------------------------------------------

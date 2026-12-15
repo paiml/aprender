@@ -72,7 +72,7 @@ impl TopKRouter {
 
         // Select top-k experts per token, respecting capacity
         let (expert_indices, expert_weights) =
-            select_top_k_with_capacity(&routing_probs, self.top_k, capacity);
+            select_top_k_with_capacity(&routing_probs, &logits, self.top_k, capacity);
 
         RoutingResult { expert_indices, expert_weights, routing_probs }
     }
@@ -115,7 +115,7 @@ impl NoisyTopKRouter {
         let capacity =
             capacity_limit(batch_size, self.inner.top_k, num_experts, self.inner.capacity_factor);
         let (expert_indices, expert_weights) =
-            select_top_k_with_capacity(&routing_probs, self.inner.top_k, capacity);
+            select_top_k_with_capacity(&routing_probs, &logits, self.inner.top_k, capacity);
 
         RoutingResult { expert_indices, expert_weights, routing_probs }
     }
@@ -125,15 +125,24 @@ impl NoisyTopKRouter {
 ///
 /// NaN handling (chosen to match the router's no-error API: `route` returns
 /// `RoutingResult`, not a `Result`, so NaN is never refused):
-/// - a NaN logit gets probability `0.0`, so it sorts last in top-k selection
-///   and is never chosen while any finite expert is available;
-/// - a row with no finite logit gets uniform probabilities `1 / num_experts`,
-///   so top-k selection resolves the ties by ascending expert index.
+/// - a NaN logit gets probability `0.0`; top-k selection also ranks NaN experts
+///   below every non-NaN expert, even when underflow ties their probability;
+/// - a `+inf` logit is the limit of softmax: the `+inf` entries split the mass
+///   equally and every other entry gets `0.0`;
+/// - a row with no finite or `+inf` logit gets uniform probabilities
+///   `1 / num_experts`, so top-k selection resolves ties by ascending index.
 ///
 /// Never panics and is deterministic for every input.
 pub(crate) fn softmax_rows(logits: &Array2<f32>) -> Array2<f32> {
     let mut result = logits.clone();
     for mut row in result.rows_mut() {
+        // Handled before the max-shift, where (+inf - +inf) would be NaN.
+        let pos_inf = row.iter().filter(|&&v| v == f32::INFINITY).count();
+        if pos_inf > 0 {
+            let share = 1.0 / pos_inf as f32;
+            row.mapv_inplace(|v| if v == f32::INFINITY { share } else { 0.0 });
+            continue;
+        }
         // f32::max ignores NaN, so this is the max over the finite logits
         // (NEG_INFINITY when there are none).
         let max_val = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -169,6 +178,7 @@ pub(crate) fn capacity_limit(
 /// highest-scoring expert.
 fn select_top_k_with_capacity(
     probs: &Array2<f32>,
+    logits: &Array2<f32>,
     top_k: usize,
     capacity: usize,
 ) -> (Vec<Vec<usize>>, Vec<Vec<f32>>) {
@@ -180,7 +190,9 @@ fn select_top_k_with_capacity(
 
     for i in 0..batch_size {
         let row: Vec<f32> = probs.row(i).to_vec();
-        let (indices, weights) = assign_token_experts(&row, top_k, capacity, &mut expert_counts);
+        let is_nan: Vec<bool> = logits.row(i).iter().map(|v| v.is_nan()).collect();
+        let (indices, weights) =
+            assign_token_experts(&row, &is_nan, top_k, capacity, &mut expert_counts);
         all_indices.push(indices);
         all_weights.push(weights);
     }
@@ -188,26 +200,19 @@ fn select_top_k_with_capacity(
     (all_indices, all_weights)
 }
 
-/// Sort key for routing: NaN ranks below every finite value, so it sorts last.
-fn routing_key(p: f32) -> f32 {
-    if p.is_nan() {
-        f32::NEG_INFINITY
-    } else {
-        p
-    }
-}
-
 /// Assign top-k experts for a single token, respecting capacity limits.
 fn assign_token_experts(
     row: &[f32],
+    is_nan: &[bool],
     top_k: usize,
     capacity: usize,
     expert_counts: &mut [usize],
 ) -> (Vec<usize>, Vec<f32>) {
     let mut sorted: Vec<(usize, f32)> = row.iter().copied().enumerate().collect();
-    // Descending by probability with a total order; the stable sort keeps
-    // equal probabilities in ascending expert index.
-    sorted.sort_by(|a, b| routing_key(b.1).total_cmp(&routing_key(a.1)));
+    // Order by (is_nan, probability descending): NaN experts rank after every
+    // non-NaN expert regardless of probability ties. The stable sort keeps
+    // equal keys in ascending expert index.
+    sorted.sort_by(|a, b| is_nan[a.0].cmp(&is_nan[b.0]).then_with(|| b.1.total_cmp(&a.1)));
 
     let mut indices = Vec::with_capacity(top_k);
     let mut weights = Vec::with_capacity(top_k);
