@@ -383,6 +383,143 @@ pub fn verify_mtp_draft(
     })
 }
 
+fn validate_prob_dist(
+    probs: &[f64],
+    name: &'static str,
+    vocab_size: usize,
+) -> Result<(), MtpError> {
+    ensure_len(probs.len(), vocab_size, name)?;
+    ensure_finite(probs, name)?;
+    if probs.iter().any(|&p| p < 0.0) {
+        return Err(MtpError::InvalidConfig(
+            "probabilities must be non-negative",
+        ));
+    }
+    let sum: f64 = probs.iter().sum();
+    if (sum - 1.0).abs() > 1e-6 {
+        return Err(MtpError::InvalidConfig("probabilities must sum to 1.0"));
+    }
+    Ok(())
+}
+
+fn sample_from_probs(probs: &[f64], u: f64) -> usize {
+    let mut cdf = 0.0_f64;
+    let mut last_nonzero = 0_usize;
+    for (i, &p) in probs.iter().enumerate() {
+        if p > 0.0 {
+            last_nonzero = i;
+        }
+        cdf += p;
+        if u < cdf {
+            return i;
+        }
+    }
+    last_nonzero
+}
+
+fn validate_sampling_inputs(
+    draft_tokens: &[u32],
+    q_probs: &[&[f64]],
+    p_probs: &[&[f64]],
+    uniforms: &[f64],
+) -> Result<(), MtpError> {
+    if draft_tokens.is_empty() {
+        return Err(MtpError::InvalidConfig(
+            "draft must contain at least one token",
+        ));
+    }
+    let k = draft_tokens.len();
+    ensure_len(q_probs.len(), k, "q_probs rows")?;
+    ensure_len(p_probs.len(), k + 1, "p_probs rows")?;
+    ensure_len(uniforms.len(), k + 1, "uniforms")?;
+    let vocab_size = p_probs[0].len();
+    if vocab_size == 0 {
+        return Err(MtpError::InvalidConfig("vocab_size must be > 0"));
+    }
+    for &row in q_probs {
+        validate_prob_dist(row, "q_probs", vocab_size)?;
+    }
+    for &row in p_probs {
+        validate_prob_dist(row, "p_probs", vocab_size)?;
+    }
+    for &token in draft_tokens {
+        let tok = token as usize;
+        if tok >= vocab_size {
+            return Err(MtpError::TokenOutOfRange {
+                token: tok,
+                vocab_size,
+            });
+        }
+    }
+    ensure_finite(uniforms, "uniforms")?;
+    if uniforms.iter().any(|&u| !(0.0..1.0).contains(&u)) {
+        return Err(MtpError::InvalidConfig("uniforms must be in [0.0, 1.0)"));
+    }
+    Ok(())
+}
+
+fn sample_residual(p_row: &[f64], q_row: &[f64], u: f64) -> usize {
+    let mut residual: Vec<f64> = p_row
+        .iter()
+        .zip(q_row)
+        .map(|(&p, &q)| (p - q).max(0.0))
+        .collect();
+    let r_sum: f64 = residual.iter().sum();
+    if r_sum > 0.0 {
+        for r in &mut residual {
+            *r /= r_sum;
+        }
+        sample_from_probs(&residual, u)
+    } else {
+        sample_from_probs(p_row, u)
+    }
+}
+
+/// Speculative sampling verification (Leviathan et al. / Chen et al.) of `K` draft tokens
+/// against `K` draft distributions `q_probs`, `K + 1` target distributions `p_probs`, and
+/// `K + 1` uniform random values `uniforms` in `[0.0, 1.0)`.
+///
+/// # Errors
+/// [`MtpError::InvalidConfig`] for an empty draft, zero `vocab_size`, negative or unnormalized
+/// probabilities, or uniforms outside `[0.0, 1.0)`; [`MtpError::ShapeMismatch`] for mismatched
+/// lengths; [`MtpError::NonFinite`] for non-finite probabilities or uniforms; and
+/// [`MtpError::TokenOutOfRange`] when a draft token is `>= vocab_size`.
+pub fn verify_mtp_draft_sampling(
+    draft_tokens: &[u32],
+    q_probs: &[&[f64]],
+    p_probs: &[&[f64]],
+    uniforms: &[f64],
+) -> Result<MtpVerifyOutcome, MtpError> {
+    validate_sampling_inputs(draft_tokens, q_probs, p_probs, uniforms)?;
+    let k = draft_tokens.len();
+    let mut emitted = Vec::with_capacity(k + 1);
+    for (i, &token) in draft_tokens.iter().enumerate() {
+        let x = token as usize;
+        let (p_x, q_x) = (p_probs[i][x], q_probs[i][x]);
+        let accept_prob = if q_x == 0.0 {
+            f64::from(u8::from(p_x > 0.0))
+        } else {
+            (p_x / q_x).min(1.0)
+        };
+        if uniforms[i] < accept_prob {
+            emitted.push(x);
+        } else {
+            emitted.push(sample_residual(p_probs[i], q_probs[i], uniforms[k]));
+            return Ok(MtpVerifyOutcome {
+                accepted_draft_count: i,
+                emitted_tokens: emitted,
+                first_mismatch: Some(i),
+            });
+        }
+    }
+    emitted.push(sample_from_probs(p_probs[k], uniforms[k]));
+    Ok(MtpVerifyOutcome {
+        accepted_draft_count: k,
+        emitted_tokens: emitted,
+        first_mismatch: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
