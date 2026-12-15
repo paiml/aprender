@@ -26,8 +26,10 @@ run_measure() {
     local model=$1 out=$2
     [ -r "$model" ] || die "model not found: $model"
     [ -x "$APR" ] || die "apr binary not executable: $APR"
-    rm -rf -- "$out/finetune"
-    mkdir -p "$out/finetune"
+    [ -n "$out" ] && [ "$out" != "/" ] || die "invalid output dir: $out"
+    case "$out" in *..*) die "invalid output dir (..): $out" ;; esac
+    rm -rf -- "${out:?}/finetune"
+    mkdir -p "${out:?}/finetune"
     local t0 t1 wall_s rss_kb="" time_log="$out/time.log" rc=0
     t0=$(date +%s)
     if command -v /usr/bin/time >/dev/null 2>&1; then
