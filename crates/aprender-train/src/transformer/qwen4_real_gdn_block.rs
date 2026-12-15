@@ -6,7 +6,6 @@ use super::qwen4_moe::Qwen4FrozenMoe;
 use super::qwen4_real_gdn_load::Qwen4RealGdnLayer;
 use crate::autograd::matmul_nt;
 use crate::{Error, Result, Tensor};
-use std::cell::RefCell;
 use std::{cell::Cell, rc::Rc};
 /// Geometry and hyperparameters for [`Qwen4RealGdnBlock`].
 #[derive(Debug, Clone, Copy)]
