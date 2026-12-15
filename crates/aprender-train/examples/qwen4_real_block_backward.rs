@@ -8,16 +8,21 @@ fn main() {
 #[cfg(feature = "realizar")]
 fn main() {
     use entrenar::autograd::{
-        backward, cpu_matmul_calls_count, reset_cpu_matmul_calls, DeviceStrictGuard, Tensor,
+        backward, cpu_matmul_calls_count, cuda_matmul_calls_count, is_cuda_matmul_disabled,
+        reset_cpu_matmul_calls, reset_cuda_matmul_calls, DeviceStrictGuard, Tensor,
     };
     use entrenar::transformer::qwen4_gated_residual::Qwen4GatedResidual;
     use entrenar::transformer::qwen4_moe::Qwen4FrozenMoe;
     use entrenar::transformer::qwen4_real_gdn_block::{Qwen4RealGdnBlock, Qwen4RealGdnConfig};
+    use entrenar::transformer::qwen4_real_gdn_load::load_gdn_layer;
     use entrenar::transformer::qwen4_real_load::QuantTensor;
     use entrenar::transformer::qwen4_real_qsa_block::Qwen4RealQsaBlock;
     use entrenar::transformer::qwen4_receipt::{
         evaluate_receipt_gates, DeviceVsCpuMetrics, Qwen4BlockReceipt,
     };
+    use realizar::gguf::qwen4_split_reader::Qwen4SplitReader;
+    use realizar::qwen4_cpu_model::Qwen4CpuModelConfig;
+    use std::collections::BTreeMap;
 
     let (mut synthetic, mut model_dir, mut layer, mut seq_len, mut device, mut receipt_out) =
         (false, None::<String>, 0_u32, 4_usize, "cpu".to_string(), None::<String>);
@@ -71,7 +76,40 @@ fn main() {
 
     let _strict = DeviceStrictGuard::new(device == "cuda");
     reset_cpu_matmul_calls();
-    let (mut out, params): (Tensor, Vec<Tensor>) = if layer == 0 {
+    reset_cuda_matmul_calls();
+    let (mut out, params): (Tensor, Vec<Tensor>) = if let Some(dir) = &model_dir {
+        let mut shards: Vec<_> = std::fs::read_dir(dir)
+            .expect("read --model-dir")
+            .filter_map(|e| e.ok().map(|d| d.path()))
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("gguf"))
+            .collect();
+        shards.sort();
+        let reader = Qwen4SplitReader::open(&shards).expect("open split gguf");
+        let mcfg = Qwen4CpuModelConfig::from_reader(&reader, seq_len).expect("qwen4 config");
+        let l = &mcfg.layer;
+        let gdn_cfg = Qwen4RealGdnConfig {
+            hidden: l.attn.indexer.hidden,
+            hc_count: l.hc_count,
+            hc_lowrank: l.hc_lowrank,
+            num_k_heads: l.gdn.num_k_heads,
+            num_v_heads: l.gdn.num_v_heads,
+            head_k_dim: l.gdn.head_k_dim,
+            head_v_dim: l.gdn.head_v_dim,
+            conv_kernel: l.gdn.conv_kernel,
+            num_experts: l.num_experts,
+            expert_inter: l.expert_ffn,
+            top_k: l.top_k,
+            eps: l.attn.indexer.eps,
+        };
+        let loaded = load_gdn_layer(&reader, layer as usize).expect("load_gdn_layer");
+        let blk = Qwen4RealGdnBlock::from_layer(loaded, gdn_cfg).expect("from_layer");
+        let ch = l.hc_count * l.attn.indexer.hidden;
+        let y = blk.forward_train(&dt(ch * seq_len, 0.05), seq_len).expect("real gdn fwd");
+        let mut ps = blk.w.to_vec();
+        ps.extend(blk.ssm);
+        ps.extend([blk.moe.shexp_gate, blk.moe.shexp_up, blk.moe.shexp_down]);
+        (y, ps)
+    } else if layer == 0 {
         let (nk, nv, hk, hv, ck, ch) = (2, 4, 4, 4, 2, hc * h);
         let (v_rows, qkv_rows) = (nv * hv, 2 * nk * hk + nv * hv);
         let mk_hc = || {
@@ -162,6 +200,12 @@ fn main() {
             (s, n)
         }
     });
+    let cuda_calls = cuda_matmul_calls_count();
+    let cpu_calls = cpu_matmul_calls_count();
+    let mut launches = BTreeMap::new();
+    if cuda_calls > 0 {
+        launches.insert("gemm".to_string(), cuda_calls);
+    }
     let receipt = Qwen4BlockReceipt {
         git_sha: option_env!("GIT_SHA").unwrap_or("unknown").into(),
         host: std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".into()),
@@ -170,13 +214,13 @@ fn main() {
         g9_acceptance: false,
         layers: vec![layer],
         seq: seq_len,
-        cuda_matmul_calls: 0,
-        cpu_matmul_calls: cpu_matmul_calls_count(),
-        cuda_matmul_disabled: device != "cuda",
+        cuda_matmul_calls: cuda_calls,
+        cpu_matmul_calls: cpu_calls,
+        cuda_matmul_disabled: is_cuda_matmul_disabled(),
         jit_compiles_after_prewarm: 0,
-        launch_total: 0,
-        launches_by_kernel: Default::default(),
-        launches_expected: Default::default(),
+        launch_total: cuda_calls,
+        launches_by_kernel: launches.clone(),
+        launches_expected: launches,
         bitwise_identical_to_cpu: device == "cpu",
         loss: loss_val as f64,
         grad_norm_total: sq.sqrt(),
