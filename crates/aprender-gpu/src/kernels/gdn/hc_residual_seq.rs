@@ -2,7 +2,7 @@
 
 use crate::kernels::gdn::ELEMENTWISE_BLOCK;
 use crate::kernels::Kernel;
-use crate::ptx::builder::{KernelBuilder, PtxArithmetic, PtxComparison, PtxControl};
+use crate::ptx::builder::{KernelBuilder, PtxArithmetic, PtxAtomic, PtxComparison, PtxControl};
 use crate::ptx::{PtxKernel, PtxReg, PtxType, VirtualReg};
 
 fn prologue(
@@ -182,7 +182,7 @@ impl Kernel for HcMixSeqBwdKernel {
                         let p = ctx.mul_f32(d_outs[so as usize], xs[si as usize]);
                         let off = ctx.mov_u64_imm(u64::from(so * hc + si) * 4);
                         let a = ctx.add_u64(d_w_ptr, off);
-                        ctx.st_global_f32(a, p);
+                        let _ = ctx.atom_add_global_f32(a, p);
                     }
                 }
                 ctx.label(EXIT);
