@@ -1,0 +1,90 @@
+//! G9 S10 (#8892): real Qwen4 Layer 3 QSA block loader from a [`Qwen4SplitReader`].
+
+use super::qwen4_moe::Qwen4FrozenMoe;
+use super::qwen4_real_load::{read_dequant_f32, read_quant};
+use super::qwen4_real_qsa_block::Qwen4RealQsaBlock;
+use crate::{Error, Result, Tensor};
+use realizar::gguf::qwen4_split_reader::Qwen4SplitReader;
+use realizar::qwen4_cpu_model::Qwen4CpuModelConfig;
+
+fn load_tensor_checked(reader: &Qwen4SplitReader, name: &str, want: usize) -> Result<Tensor> {
+    let v = read_dequant_f32(reader, name)?;
+    if v.len() != want {
+        return Err(Error::InvalidParameter(format!(
+            "tensor {name}: expected {want} elements, got {}",
+            v.len()
+        )));
+    }
+    Ok(Tensor::from_vec(v, true))
+}
+
+/// Load QSA layer `il` (e.g. layer 3) from `reader` into a trainable [`Qwen4RealQsaBlock`].
+pub fn load_qsa_block(reader: &Qwen4SplitReader, il: usize) -> Result<Qwen4RealQsaBlock> {
+    let cfg = Qwen4CpuModelConfig::from_reader(reader, 1).map_err(Error::InvalidParameter)?;
+    let l = &cfg.layer;
+    let (h, nh, nkv, hd) = (l.attn.indexer.hidden, l.attn.n_heads, l.attn.n_kv, l.attn.head_dim);
+    let (ne, ff, hc) = (l.num_experts, l.expert_ffn, l.hc_count);
+    let t = |s: &str| format!("blk.{il}.{s}");
+
+    let attn_norm_full = read_dequant_f32(reader, &t("hc_attn_norm.weight"))?;
+    let ffn_norm_full = read_dequant_f32(reader, &t("hc_ffn_norm.weight"))?;
+    if attn_norm_full.len() != hc * h || ffn_norm_full.len() != hc * h {
+        return Err(Error::InvalidParameter(format!(
+            "blk.{il}: expected hc_norm len {}, got {} / {}",
+            hc * h,
+            attn_norm_full.len(),
+            ffn_norm_full.len()
+        )));
+    }
+    let attn_norm = Tensor::from_vec(attn_norm_full[..h].to_vec(), true);
+    let ffn_norm = Tensor::from_vec(ffn_norm_full[..h].to_vec(), true);
+
+    let q_full = read_dequant_f32(reader, &t("attn_q.weight"))?;
+    let q_rows = nh * hd;
+    if q_full.len() != q_rows * h && q_full.len() != 2 * q_rows * h {
+        return Err(Error::InvalidParameter(format!(
+            "tensor blk.{il}.attn_q.weight: expected {} or {} elements, got {}",
+            q_rows * h,
+            2 * q_rows * h,
+            q_full.len()
+        )));
+    }
+    let w_q = Tensor::from_vec(q_full[..q_rows * h].to_vec(), true);
+    let w_k = load_tensor_checked(reader, &t("attn_k.weight"), nkv * hd * h)?;
+    let w_v = load_tensor_checked(reader, &t("attn_v.weight"), nkv * hd * h)?;
+    let w_o = load_tensor_checked(reader, &t("attn_output.weight"), h * q_rows)?;
+
+    let moe = Qwen4FrozenMoe {
+        hidden: h,
+        expert_inter: ff,
+        shared_inter: ff,
+        num_experts: ne,
+        top_k: l.top_k,
+        router: read_quant(reader, &t("ffn_gate_inp.weight"))?,
+        gate_exps: read_quant(reader, &t("ffn_gate_exps.weight"))?,
+        up_exps: read_quant(reader, &t("ffn_up_exps.weight"))?,
+        down_exps: read_quant(reader, &t("ffn_down_exps.weight"))?,
+        shexp_gate: load_tensor_checked(reader, &t("ffn_gate_shexp.weight"), ff * h)?,
+        shexp_up: load_tensor_checked(reader, &t("ffn_up_shexp.weight"), ff * h)?,
+        shexp_down: load_tensor_checked(reader, &t("ffn_down_shexp.weight"), h * ff)?,
+        ffn_gate_inp_shexp: load_tensor_checked(reader, &t("ffn_gate_inp_shexp.weight"), h)?,
+    };
+
+    Ok(Qwen4RealQsaBlock {
+        hidden: h,
+        num_heads: nh,
+        num_kv_heads: nkv,
+        head_dim: hd,
+        value_dim: hd,
+        rotary_dim: l.rope_dim,
+        rope_theta: l.rope_theta as f32,
+        rms_eps: l.attn.indexer.eps,
+        attn_norm,
+        w_q,
+        w_k,
+        w_v,
+        w_o,
+        ffn_norm,
+        moe,
+    })
+}
