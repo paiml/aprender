@@ -299,11 +299,13 @@ fn cuda_matmul(
 
     TRACER.start(TraceStep::Matmul);
     executor.gemm(a, b, &mut c, m as u32, n as u32, k as u32).map_err(|e| format!("{e:?}"))?;
+    CUDA_MATMUL_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     TRACER.end(TraceStep::Matmul, format!("{m}x{k}x{n}"));
     Ok(c)
 }
 
 static CPU_MATMUL_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CUDA_MATMUL_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 thread_local! {
     static DEVICE_STRICT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -317,6 +319,31 @@ pub fn cpu_matmul_calls_count() -> u64 {
 /// Reset the CPU matmul execution counter to zero.
 pub fn reset_cpu_matmul_calls() {
     CPU_MATMUL_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Return the number of CUDA matmul executions recorded.
+#[must_use]
+pub fn cuda_matmul_calls_count() -> u64 {
+    CUDA_MATMUL_CALLS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Reset the CUDA matmul execution counter to zero.
+pub fn reset_cuda_matmul_calls() {
+    CUDA_MATMUL_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Return whether CUDA matmul is currently disabled (either not compiled with `realizar,cuda`
+/// or tripped after a CUDA executor failure).
+#[must_use]
+pub fn is_cuda_matmul_disabled() -> bool {
+    #[cfg(all(feature = "realizar", feature = "cuda"))]
+    {
+        CUDA_MATMUL_DISABLED.load(Ordering::Relaxed)
+    }
+    #[cfg(not(all(feature = "realizar", feature = "cuda")))]
+    {
+        true
+    }
 }
 
 /// Enable or disable `DeviceStrict` mode on the current thread (refuses silent CPU matmul fallback).
