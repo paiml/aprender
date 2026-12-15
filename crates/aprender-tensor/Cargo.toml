@@ -2,6 +2,7 @@
 name = "aprender-tensor"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 description = "N-dimensional tensor contractions — Einstein summation via TTGT (cuTENSOR parity)"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/paiml/aprender"

@@ -2,6 +2,7 @@
 name = "aprender-fft"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 description = "Fast Fourier Transform — Stockham auto-sort algorithm with SIMD acceleration"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/paiml/aprender"

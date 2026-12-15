@@ -2,6 +2,7 @@
 name = "aprender-shell"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 authors = ["paiml"]
 description = "AI-powered shell completion trained on your history"
 license = "MIT"

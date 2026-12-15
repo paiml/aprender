@@ -2,6 +2,7 @@
 name = "aprender-monte-carlo"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 authors = ["paiml"]
 description = "Monte Carlo simulations for finance, stock market, and business forecasting"
 license = "MIT"

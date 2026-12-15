@@ -2,6 +2,7 @@
 name = "aprender-common"
 version.workspace = true
 edition = "2024"
+rust-version.workspace = true
 authors = ["Noah Gift <noah@paiml.com>"]
 description = "Shared utilities for the Batuta stack: formatting, system info, display helpers"
 license = "MIT OR Apache-2.0"
