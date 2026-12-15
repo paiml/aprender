@@ -973,6 +973,10 @@ jobs:
         if: '!cancelled() && steps.build.outcome == ''success'''
         timeout-minutes: 5
         run: bash scripts/edge_fast_verbs_nightly.sh --only 5 --step-timeout 240 --model "$HOME/models/$MODEL_FILE" --out "$RUNNER_TEMP/edge" --host jetson
+      - name: 'Measure 6: QLoRA finetune recipe (#8637 F1)'
+        if: '!cancelled() && steps.build.outcome == ''success'''
+        timeout-minutes: 10
+        run: bash scripts/edge_finetune_f1.sh --model "$HOME/models/$MODEL_FILE" --out "$RUNNER_TEMP/edge"
       - name: Receipt
         if: always()
         timeout-minutes: 3
@@ -983,7 +987,7 @@ jobs:
           d="$RUNNER_TEMP/edge"; mkdir -p "$d"; why=run_failed; cells=""
           [ "$JOB" != cancelled ] || why=step_timeout
           [ "$BUILD" != failure ] || why=build_failed
-          for p in h:health 0:m0.template 1:m1.crux 2:m2.decode 3:m3.ollama 4:m4.cpu_decode 5:m5.profile; do
+          for p in h:health 0:m0.template 1:m1.crux 2:m2.decode 3:m3.ollama 4:m4.cpu_decode 5:m5.profile 6:m6.finetune_f1; do
             [ -s "$d/cell-${p%%:*}.json" ] || printf '{"id":"edge.%s","state":"NOT_MEASURED","value":null,"unit":null,"n":0,"median":null,"spread":null,"baseline":null,"delta_pct":null,"reason":"%s"}\n' "${p#*:}" "$why" > "$d/cell-${p%%:*}.json"
             cells="${cells:+$cells,}$(cat "$d/cell-${p%%:*}.json")"
           done
