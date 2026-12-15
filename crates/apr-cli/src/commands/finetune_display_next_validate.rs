@@ -166,7 +166,7 @@ fn read_adapter_lora_params(adapter: &Path) -> Result<(u32, f32)> {
         let (sidecar_rank, sidecar_alpha) = read_sidecar_lora_params(adapter);
         let rank = header_rank.or(sidecar_rank).unwrap_or(64);
         let alpha = header_alpha.or(sidecar_alpha).ok_or_else(missing_alpha_err)?;
-        return Ok((rank, alpha));
+        return validate_lora_scale(rank, alpha);
     }
     // APR format adapter
     let reader = aprender::serialization::apr::AprReader::open(adapter)
@@ -179,6 +179,25 @@ fn read_adapter_lora_params(adapter: &Path) -> Result<(u32, f32)> {
         .get_metadata("lora_alpha")
         .and_then(serde_json::Value::as_f64)
         .ok_or_else(missing_alpha_err)? as f32;
+    validate_lora_scale(rank, alpha)
+}
+
+/// The merge scale is `lora_alpha / lora_rank`. A zero or negative alpha merges nothing or
+/// flips the delta's sign, a non-finite alpha poisons the weights, and rank 0 divides by zero:
+/// refuse each one by field name instead of reporting a success.
+fn validate_lora_scale(rank: u32, alpha: f32) -> Result<(u32, f32)> {
+    if rank == 0 {
+        return Err(CliError::ValidationFailed(
+            "adapter lora_rank must be > 0 (got 0); refusing a merge with scale = lora_alpha / 0"
+                .to_string(),
+        ));
+    }
+    if !alpha.is_finite() || alpha <= 0.0 {
+        return Err(CliError::ValidationFailed(format!(
+            "adapter lora_alpha must be finite and > 0 (got {alpha}); refusing a zero, negative \
+             or non-finite merge scale"
+        )));
+    }
     Ok((rank, alpha))
 }
 
