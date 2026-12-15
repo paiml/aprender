@@ -62,6 +62,8 @@ impl Kernel for DeltaRuleBpttBwdKernel {
                 let j = ctx.special_reg(PtxReg::TidX);
                 let four = ctx.mov_u32_imm(4);
                 let d_reg = ctx.mov_u32_imm(d);
+                let seq_reg = ctx.mov_u32_imm(seq_len);
+                let bh_seq = ctx.mul_u32_reg(bh, seq_reg);
                 let scale_r = ctx.mov_f32_imm(scale);
 
                 let q_ptr = ctx.load_param_u64("q_ptr");
@@ -86,12 +88,10 @@ impl Kernel for DeltaRuleBpttBwdKernel {
                 let t_idx = ctx.sub_u32_reg(t, one);
                 ctx.mov_u32_reg(t, t_idx);
 
-                let bh_t = ctx.mul_u32_reg(bh, d_reg);
-                let elem = ctx.add_u32_reg(bh_t, j);
-                let tok_off = ctx.mul_u32_reg(t, d_reg);
-                let idx = ctx.add_u32_reg(tok_off, elem);
+                let scalar_idx = ctx.add_u32_reg(bh_seq, t);
+                let tok_off = ctx.mul_u32_reg(scalar_idx, d_reg);
+                let idx = ctx.add_u32_reg(tok_off, j);
                 let byte_off = ctx.mul_wide_u32_reg(idx, four);
-                let scalar_idx = ctx.add_u32_reg(bh, t);
                 let scalar_off = ctx.mul_wide_u32_reg(scalar_idx, four);
 
                 let q_addr = ctx.add_u64(q_ptr, byte_off);
@@ -112,15 +112,25 @@ impl Kernel for DeltaRuleBpttBwdKernel {
                 let decay = emit_exp_f32(ctx, g_val);
                 let d_out_scaled = ctx.mul_f32(d_out, scale_r);
                 let s_decayed = ctx.mul_f32(s_in, decay);
-                let kv_diff = ctx.sub_f32(v_val, s_decayed);
-                let s_new = ctx.fma_f32(k_val, beta_val, s_decayed);
+                let retrieved = ctx.mul_f32(s_decayed, k_val);
+                let kv_diff = ctx.sub_f32(v_val, retrieved);
+                let delta = ctx.mul_f32(kv_diff, beta_val);
+                let s_new = ctx.fma_f32(k_val, delta, s_decayed);
 
                 let d_q_val = ctx.mul_f32(d_out_scaled, s_new);
                 let ds_cur = ctx.fma_f32(d_out_scaled, q_val, ds);
-                let d_beta_val = ctx.mul_f32(ds_cur, kv_diff);
-                let d_v_val = ctx.mul_f32(ds_cur, beta_val);
-                let d_k_val = ctx.mul_f32(ds_cur, beta_val);
-                let d_g_val = ctx.mul_f32(ds_cur, s_decayed);
+                let k_kv = ctx.mul_f32(k_val, kv_diff);
+                let d_beta_val = ctx.mul_f32(ds_cur, k_kv);
+                let bk = ctx.mul_f32(beta_val, k_val);
+                let d_v_val = ctx.mul_f32(ds_cur, bk);
+                let b_ret = ctx.mul_f32(beta_val, retrieved);
+                let dk_fac = ctx.sub_f32(delta, b_ret);
+                let d_k_val = ctx.mul_f32(ds_cur, dk_fac);
+                let one_f = ctx.mov_f32_imm(1.0);
+                let bk2 = ctx.mul_f32(bk, k_val);
+                let one_minus_bk2 = ctx.sub_f32(one_f, bk2);
+                let ds_decayed = ctx.mul_f32(ds_cur, one_minus_bk2);
+                let d_g_val = ctx.mul_f32(ds_decayed, s_decayed);
 
                 let dq_addr = ctx.add_u64(d_q_ptr, byte_off);
                 ctx.st_global_f32(dq_addr, d_q_val);
@@ -133,7 +143,7 @@ impl Kernel for DeltaRuleBpttBwdKernel {
                 let dbeta_addr = ctx.add_u64(d_beta_ptr, scalar_off);
                 ctx.st_global_f32(dbeta_addr, d_beta_val);
 
-                let ds_next = ctx.mul_f32(ds_cur, decay);
+                let ds_next = ctx.mul_f32(ds_decayed, decay);
                 ctx.mov_f32_reg(ds, ds_next);
 
                 let cont = ctx.setp_gt_u32(t, zero_u);
