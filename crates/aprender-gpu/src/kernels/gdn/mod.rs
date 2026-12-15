@@ -55,6 +55,7 @@ mod kv_row_scatter;
 mod l2_norm;
 mod partial_rope;
 mod prefill_flash_attention;
+mod prewarm_manifest;
 mod rows;
 mod sigmoid_gate;
 mod slots;
@@ -78,6 +79,9 @@ pub use kv_row_scatter::KvRowScatterIndirectKernel;
 pub use l2_norm::PerHeadL2NormKernel;
 pub use partial_rope::PartialNeoxRopeKernel;
 pub use prefill_flash_attention::{PrefillFlashAttention256Kernel, FLASH_HEAD_DIM};
+pub use prewarm_manifest::{
+    g9_prewarm_manifest, launches_expected, G9LayerKind, PassDirection, PrewarmEntry,
+};
 pub use rows::{GdnGatesRowsKernel, PartialNeoxRopeRowsKernel, PerHeadL2NormRowsKernel};
 pub use sigmoid_gate::SigmoidGateKernel;
 pub use slots::{CausalConv1dSiluSlotsKernel, DeltaRuleSlotsKernel};
