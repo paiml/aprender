@@ -22,7 +22,7 @@ pub mod executor;
 
 pub use executor::QueryExecutor;
 
-use sqlparser::ast::{Expr, Query, Select, SelectItem, SetExpr, Statement};
+use sqlparser::ast::{Expr, Fetch, Query, Select, SelectItem, SetExpr, Statement};
 use sqlparser::dialect::GenericDialect;
 use sqlparser::parser::Parser;
 
@@ -167,8 +167,9 @@ impl QueryEngine {
             return Err(crate::Error::ParseError("OFFSET is not supported".to_string()));
         }
 
-        // Extract LIMIT
-        let limit = Self::extract_limit(query.limit.as_ref());
+        // Extract LIMIT, or its SQL-standard spelling FETCH FIRST/NEXT n ROWS ONLY
+        let fetch_limit = Self::extract_fetch(query.fetch.as_ref(), query.limit.as_ref())?;
+        let limit = Self::extract_limit(query.limit.as_ref()).or(fetch_limit);
 
         Ok(QueryPlan { columns, table, filter, group_by, aggregations, order_by, limit })
     }
@@ -290,5 +291,93 @@ impl QueryEngine {
                 None
             }
         })
+    }
+
+    /// `FETCH { FIRST | NEXT } [n] { ROW | ROWS } ONLY` is the SQL-standard
+    /// spelling of `LIMIT n`. Map it onto the same plan field so both forms
+    /// execute identically. Shapes that cannot be honoured are refused rather
+    /// than silently returning every row.
+    fn extract_fetch(fetch: Option<&Fetch>, limit: Option<&Expr>) -> crate::Result<Option<usize>> {
+        let Some(fetch) = fetch else {
+            return Ok(None);
+        };
+        if fetch.with_ties {
+            return Err(crate::Error::ParseError("FETCH ... WITH TIES not supported".to_string()));
+        }
+        if fetch.percent {
+            return Err(crate::Error::ParseError("FETCH ... PERCENT not supported".to_string()));
+        }
+        if limit.is_some() {
+            return Err(crate::Error::ParseError(
+                "LIMIT and FETCH cannot be combined in one query".to_string(),
+            ));
+        }
+        match fetch.quantity.as_ref() {
+            // `FETCH FIRST ROW ONLY` names no count: it means one row.
+            None => Ok(Some(1)),
+            Some(Expr::Value(sqlparser::ast::Value::Number(n, _))) => n
+                .parse::<usize>()
+                .map(Some)
+                .map_err(|_| crate::Error::ParseError(format!("invalid FETCH count: {n}"))),
+            Some(other) => Err(crate::Error::ParseError(format!(
+                "FETCH count must be a non-negative integer literal, got: {other}"
+            ))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_ok(sql: &str) -> QueryPlan {
+        QueryEngine::new().parse(sql).expect("query should parse")
+    }
+
+    fn is_parse_error(sql: &str) -> bool {
+        matches!(QueryEngine::new().parse(sql), Err(crate::Error::ParseError(_)))
+    }
+
+    #[test]
+    fn fetch_first_n_rows_only_sets_limit() {
+        assert_eq!(parse_ok("SELECT a FROM t FETCH FIRST 3 ROWS ONLY").limit, Some(3));
+    }
+
+    #[test]
+    fn fetch_next_is_accepted_like_fetch_first() {
+        assert_eq!(parse_ok("SELECT a FROM t FETCH NEXT 2 ROWS ONLY").limit, Some(2));
+    }
+
+    #[test]
+    fn fetch_singular_row_keyword_is_accepted() {
+        assert_eq!(parse_ok("SELECT a FROM t FETCH FIRST ROW ONLY").limit, Some(1));
+        assert_eq!(parse_ok("SELECT a FROM t FETCH FIRST 1 ROW ONLY").limit, Some(1));
+    }
+
+    #[test]
+    fn fetch_plan_matches_limit_plan_with_order_by() {
+        let fetch = parse_ok("SELECT a FROM t ORDER BY a FETCH FIRST 3 ROWS ONLY");
+        let limit = parse_ok("SELECT a FROM t ORDER BY a LIMIT 3");
+        assert_eq!(fetch, limit);
+    }
+
+    #[test]
+    fn fetch_with_ties_is_refused() {
+        assert!(is_parse_error("SELECT a FROM t ORDER BY a FETCH FIRST 3 ROWS WITH TIES"));
+    }
+
+    #[test]
+    fn fetch_percent_is_refused() {
+        assert!(is_parse_error("SELECT a FROM t FETCH FIRST 10 PERCENT ROWS ONLY"));
+    }
+
+    #[test]
+    fn fetch_non_integer_count_is_refused() {
+        assert!(is_parse_error("SELECT a FROM t FETCH FIRST 1.5 ROWS ONLY"));
+    }
+
+    #[test]
+    fn limit_and_fetch_together_is_refused() {
+        assert!(is_parse_error("SELECT a FROM t LIMIT 2 FETCH FIRST 3 ROWS ONLY"));
     }
 }
