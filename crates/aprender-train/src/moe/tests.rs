@@ -358,6 +358,29 @@ fn nan_ranks_below_underflowed_finite_expert() {
     assert!(result.expert_weights[0].iter().all(|w| w.is_finite()));
 }
 
+#[test]
+fn test_nan_experts_get_zero_under_neg_inf_fallback() {
+    // Only expert 1 is a real logit (-inf), so it takes all the mass and the
+    // NaN experts get 0. The second slot is NaN only because top_k=2 > 1 live expert.
+    let router = diag_router(&[f32::NAN, f32::NEG_INFINITY, f32::NAN, f32::NAN], 2, 4.0);
+    let result = router.route(&Array2::ones((1, 4)));
+
+    assert_eq!(result.routing_probs.row(0).to_vec(), vec![0.0, 1.0, 0.0, 0.0]);
+    assert_eq!(result.expert_indices[0], vec![1, 0]);
+    assert!((result.expert_weights[0][0] - 1.0).abs() < 1e-6);
+    assert_eq!(result.expert_weights[0][1], 0.0, "NaN slot carries zero weight");
+}
+
+#[test]
+fn test_neg_inf_fallback_spreads_over_non_nan_only() {
+    let router = diag_router(&[f32::NAN, f32::NEG_INFINITY, f32::NEG_INFINITY], 2, 4.0);
+    let result = router.route(&Array2::ones((1, 3)));
+
+    assert_eq!(result.routing_probs.row(0).to_vec(), vec![0.0, 0.5, 0.5]);
+    assert_eq!(result.expert_indices[0], vec![1, 2]);
+    assert!(result.expert_weights[0].iter().all(|w| (w - 0.5).abs() < 1e-6));
+}
+
 // ---------------------------------------------------------------------------
 // NoisyTopKRouter
 // ---------------------------------------------------------------------------

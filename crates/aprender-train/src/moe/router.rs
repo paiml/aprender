@@ -3,7 +3,7 @@
 //! Provides `TopKRouter` (deterministic) and `NoisyTopKRouter` (with exploration noise)
 //! for selecting which experts process each input token.
 
-use ndarray::{Array1, Array2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayViewMut1};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
@@ -129,13 +129,14 @@ impl NoisyTopKRouter {
 ///   below every non-NaN expert, even when underflow ties their probability;
 /// - a `+inf` logit is the limit of softmax: the `+inf` entries split the mass
 ///   equally and every other entry gets `0.0`;
-/// - a row with no finite or `+inf` logit gets uniform probabilities
-///   `1 / num_experts`, so top-k selection resolves ties by ascending index.
+/// - a row with no finite or `+inf` logit spreads mass uniformly over its
+///   non-NaN experts (`1 / k` for `k` non-NaN logits; NaN experts get `0.0`);
+///   an all-NaN row gets `1 / num_experts`, so top-k resolves ties by index.
 ///
 /// Never panics and is deterministic for every input.
 pub(crate) fn softmax_rows(logits: &Array2<f32>) -> Array2<f32> {
     let mut result = logits.clone();
-    for mut row in result.rows_mut() {
+    for (mut row, logit_row) in result.rows_mut().into_iter().zip(logits.rows()) {
         // Handled before the max-shift, where (+inf - +inf) would be NaN.
         let pos_inf = row.iter().filter(|&&v| v == f32::INFINITY).count();
         if pos_inf > 0 {
@@ -151,11 +152,22 @@ pub(crate) fn softmax_rows(logits: &Array2<f32>) -> Array2<f32> {
         if sum > 0.0 {
             row.mapv_inplace(|v| v / sum);
         } else {
-            let uniform = 1.0 / row.len() as f32;
-            row.fill(uniform);
+            spread_uniform_over_live(logit_row, row);
         }
     }
     result
+}
+
+/// Spread probability mass uniformly over the non-NaN experts of one row.
+///
+/// Used when no logit is finite or `+inf`. NaN experts get `0.0`; an all-NaN
+/// row has no live expert and falls back to `1 / num_experts`.
+fn spread_uniform_over_live(logit_row: ArrayView1<f32>, mut row: ArrayViewMut1<f32>) {
+    let live = logit_row.iter().filter(|v| !v.is_nan()).count();
+    let share = if live > 0 { 1.0 / live as f32 } else { 1.0 / row.len() as f32 };
+    for (p, l) in row.iter_mut().zip(logit_row.iter()) {
+        *p = if live > 0 && l.is_nan() { 0.0 } else { share };
+    }
 }
 
 /// Compute the capacity limit per expert.
