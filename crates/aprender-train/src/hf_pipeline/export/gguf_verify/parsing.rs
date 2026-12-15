@@ -124,12 +124,14 @@ pub(super) fn parse_all_tensor_info(
 
 /// Read a GGUF string at the given position, return (string, new_position)
 pub(super) fn read_gguf_string(data: &[u8], pos: usize) -> Result<(String, usize), FetchError> {
-    let len = read_u64_le(data, pos)? as usize;
+    let len = read_u64_le(data, pos)?;
+    // `read_u64_le` succeeded, so `pos + 8 <= data.len()` and this cannot overflow.
     let start = pos + 8;
-    let end = start + len;
-    if end > data.len() {
-        return Err(truncation_error(start));
-    }
+    let end = usize::try_from(len)
+        .ok()
+        .and_then(|len| start.checked_add(len))
+        .filter(|&end| end <= data.len())
+        .ok_or_else(|| truncation_error(start))?;
     let s = String::from_utf8_lossy(&data[start..end]).to_string();
     Ok((s, end))
 }
@@ -246,6 +248,22 @@ mod tests {
         // count = 2 (u64 LE)
         data[4] = 2;
         assert_eq!(skip_gguf_value(&data, 0, 9).expect("operation should succeed"), 14);
+    }
+
+    #[test]
+    fn test_read_gguf_string_length_overflow_is_error() {
+        // A corrupt length of u64::MAX must be a truncation error, not an
+        // arithmetic overflow while computing the string end.
+        let mut data = vec![0u8; 16];
+        data[..8].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(read_gguf_string(&data, 0).is_err());
+    }
+
+    #[test]
+    fn test_read_gguf_string_length_past_end_is_error() {
+        let mut data = vec![0u8; 16];
+        data[..8].copy_from_slice(&9u64.to_le_bytes());
+        assert!(read_gguf_string(&data, 0).is_err());
     }
 
     #[test]
