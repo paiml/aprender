@@ -29,7 +29,7 @@ tempfile = "3.14"
 # Zero-copy memory-mapped loading (v2 container).
 memmap2 = { version = "0.9", optional = true }
 # Payload compression for the v1 container.
-lz4_flex = { version = "0.11", optional = true }
+lz4_flex = { version = "0.14", optional = true }
 zstd = { version = "0.14", optional = true }
 
 [dev-dependencies]

@@ -20,7 +20,7 @@ presentar-core = { workspace = true }
 crossterm = "0.28"
 
 # Zero-allocation cell buffer (PROBAR-SPEC-009 compliant)
-compact_str = "0.8"
+compact_str = "0.9"
 bitvec = "1.0"
 unicode-width = "0.2"
 unicode-segmentation = "1.12"

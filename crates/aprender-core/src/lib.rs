@@ -211,3 +211,33 @@ pub use traits::{Estimator, Transformer, UnsupervisedEstimator};
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
+
+#[cfg(test)]
+mod lockfile_dedup_tests {
+    /// Crate versions that no workspace requirement pulls in after #8857.
+    const RETIRED: [(&str, &str); 5] = [
+        ("colored", "2.2.0"),
+        ("compact_str", "0.8.2"),
+        ("dirs", "5.0.1"),
+        ("gif", "0.13.3"),
+        ("lz4_flex", "0.11.6"),
+    ];
+
+    #[test]
+    fn retired_duplicate_versions_are_not_locked() {
+        let lock =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"))
+                .expect("workspace Cargo.lock is readable");
+        let present: Vec<String> = RETIRED
+            .iter()
+            .filter(|(name, version)| {
+                lock.contains(&format!("name = \"{name}\"\nversion = \"{version}\"\n"))
+            })
+            .map(|(name, version)| format!("{name} {version}"))
+            .collect();
+        assert!(
+            present.is_empty(),
+            "duplicate versions re-locked: {present:?}"
+        );
+    }
+}

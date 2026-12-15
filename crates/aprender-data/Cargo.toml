@@ -45,7 +45,7 @@ serde_json = "1"
 # Format serialization
 rmp-serde = "1"
 zstd = "0.14"
-lz4_flex = "0.11"
+lz4_flex = "0.14"
 
 # Random (for shuffle) - with JS support for WASM
 rand = { version = "0.9", optional = true }
@@ -74,7 +74,7 @@ aws-config = { version = "1", optional = true }
 
 # HTTP (feature-gated)
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking", "json", "multipart"], optional = true }
-base64 = { version = "0.22", optional = true }
+base64 = { version = "0.23", optional = true }
 hex = { version = "0.4", optional = true }
 
 # WASM (feature-gated)

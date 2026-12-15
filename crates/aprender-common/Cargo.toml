@@ -22,7 +22,7 @@ zstd = ["dep:zstd"]
 
 [dependencies]
 clap = { workspace = true, optional = true }
-lz4_flex = { version = "0.11", default-features = false, features = ["safe-encode", "safe-decode"] }
+lz4_flex = { version = "0.14", default-features = false, features = ["safe-encode", "safe-decode", "alloc"] }
 zstd = { version = "0.14", default-features = false, optional = true }
 
 [lints.clippy]
