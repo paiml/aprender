@@ -214,3 +214,6 @@ mod prewarm_manifest;
 pub use prewarm_manifest::{
     g9_prewarm_manifest, launches_expected, G9LayerKind, PassDirection, PrewarmEntry,
 };
+
+mod hc_residual_seq;
+pub use hc_residual_seq::{HcMixSeqBwdKernel, HcMixSeqFwdKernel};
