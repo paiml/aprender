@@ -2547,7 +2547,7 @@
       },
       "git_context": null
     },
-    "./tests/convert_extended_coverage.rs": {
+    "./tests/convert_harness/convert_extended_coverage.rs": {
       "content_hash": [
         85,
         53,
@@ -2594,7 +2594,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/convert_extended_coverage.rs",
+        "file_path": "./tests/convert_harness/convert_extended_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -5217,7 +5217,7 @@
       },
       "git_context": null
     },
-    "./tests/fkr_cuda.rs": {
+    "./tests/fkr_harness/fkr_cuda.rs": {
       "content_hash": [
         165,
         3,
@@ -5264,7 +5264,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/fkr_cuda.rs",
+        "file_path": "./tests/fkr_harness/fkr_cuda.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -12292,7 +12292,7 @@
       },
       "git_context": null
     },
-    "./tests/property_tokenizer.rs": {
+    "./tests/property_domain_harness/property_tokenizer.rs": {
       "content_hash": [
         141,
         243,
@@ -12339,7 +12339,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/property_tokenizer.rs",
+        "file_path": "./tests/property_domain_harness/property_tokenizer.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -13569,7 +13569,7 @@
       },
       "git_context": null
     },
-    "./tests/gpu_parity_workflow.rs": {
+    "./tests/gpu_harness/gpu_parity_workflow.rs": {
       "content_hash": [
         249,
         250,
@@ -13616,7 +13616,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gpu_parity_workflow.rs",
+        "file_path": "./tests/gpu_harness/gpu_parity_workflow.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -15708,7 +15708,7 @@
       },
       "git_context": null
     },
-    "./tests/gguf_gpu_coverage.rs": {
+    "./tests/gguf_harness/gguf_gpu_coverage.rs": {
       "content_hash": [
         153,
         231,
@@ -15755,7 +15755,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gguf_gpu_coverage.rs",
+        "file_path": "./tests/gguf_harness/gguf_gpu_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Coupling",
@@ -17208,7 +17208,7 @@
       },
       "git_context": null
     },
-    "./tests/property_lambda.rs": {
+    "./tests/property_domain_harness/property_lambda.rs": {
       "content_hash": [
         39,
         2,
@@ -17255,7 +17255,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/property_lambda.rs",
+        "file_path": "./tests/property_domain_harness/property_lambda.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -17358,7 +17358,7 @@
       },
       "git_context": null
     },
-    "./tests/cuda_synthetic_graph.rs": {
+    "./tests/cuda_harness/cuda_synthetic_graph.rs": {
       "content_hash": [
         161,
         172,
@@ -17405,7 +17405,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/cuda_synthetic_graph.rs",
+        "file_path": "./tests/cuda_harness/cuda_synthetic_graph.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -22580,7 +22580,7 @@
       },
       "git_context": null
     },
-    "./tests/integration_multi_model_api.rs": {
+    "./tests/integration_domain_harness/integration_multi_model_api.rs": {
       "content_hash": [
         46,
         206,
@@ -22627,7 +22627,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/integration_multi_model_api.rs",
+        "file_path": "./tests/integration_domain_harness/integration_multi_model_api.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -24745,7 +24745,7 @@
       },
       "git_context": null
     },
-    "./tests/cuda_combinatorial_coverage.rs": {
+    "./tests/cuda_harness/cuda_combinatorial_coverage.rs": {
       "content_hash": [
         141,
         20,
@@ -24792,7 +24792,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/cuda_combinatorial_coverage.rs",
+        "file_path": "./tests/cuda_harness/cuda_combinatorial_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -25369,7 +25369,7 @@
       },
       "git_context": null
     },
-    "./tests/convert_coverage.rs": {
+    "./tests/convert_harness/convert_coverage.rs": {
       "content_hash": [
         225,
         225,
@@ -25416,7 +25416,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/convert_coverage.rs",
+        "file_path": "./tests/convert_harness/convert_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -25764,7 +25764,7 @@
       },
       "git_context": null
     },
-    "./tests/apr_transformer_deep_coverage.rs": {
+    "./tests/apr_harness/apr_transformer_deep_coverage.rs": {
       "content_hash": [
         116,
         131,
@@ -25811,7 +25811,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/apr_transformer_deep_coverage.rs",
+        "file_path": "./tests/apr_harness/apr_transformer_deep_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -26388,7 +26388,7 @@
       },
       "git_context": null
     },
-    "./tests/property_layers.rs": {
+    "./tests/property_domain_harness/property_layers.rs": {
       "content_hash": [
         140,
         144,
@@ -26435,7 +26435,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/property_layers.rs",
+        "file_path": "./tests/property_domain_harness/property_layers.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -27431,7 +27431,7 @@
       },
       "git_context": null
     },
-    "./tests/gguf_model_coverage.rs": {
+    "./tests/gguf_harness/gguf_model_coverage.rs": {
       "content_hash": [
         0,
         72,
@@ -27478,7 +27478,7 @@
         "grade": "BPlus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gguf_model_coverage.rs",
+        "file_path": "./tests/gguf_harness/gguf_model_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -30821,7 +30821,7 @@
       },
       "git_context": null
     },
-    "./tests/cuda_heavy_integration_gguf.rs": {
+    "./tests/cuda_harness/cuda_heavy_integration_gguf.rs": {
       "content_hash": [
         170,
         239,
@@ -30868,7 +30868,7 @@
         "grade": "BMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/cuda_heavy_integration_gguf.rs",
+        "file_path": "./tests/cuda_harness/cuda_heavy_integration_gguf.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -32511,7 +32511,7 @@
       },
       "git_context": null
     },
-    "./tests/quantize_deep_coverage.rs": {
+    "./tests/quantize_harness/quantize_deep_coverage.rs": {
       "content_hash": [
         5,
         249,
@@ -32558,7 +32558,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/quantize_deep_coverage.rs",
+        "file_path": "./tests/quantize_harness/quantize_deep_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -35146,7 +35146,7 @@
       },
       "git_context": null
     },
-    "./tests/integration_gguf_real.rs": {
+    "./tests/integration_domain_harness/integration_gguf_real.rs": {
       "content_hash": [
         106,
         57,
@@ -35193,7 +35193,7 @@
         "grade": "B",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/integration_gguf_real.rs",
+        "file_path": "./tests/integration_domain_harness/integration_gguf_real.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -44509,7 +44509,7 @@
       },
       "git_context": null
     },
-    "./tests/property_safetensors.rs": {
+    "./tests/property_domain_harness/property_safetensors.rs": {
       "content_hash": [
         251,
         175,
@@ -44556,7 +44556,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/property_safetensors.rs",
+        "file_path": "./tests/property_domain_harness/property_safetensors.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -47740,7 +47740,7 @@
       },
       "git_context": null
     },
-    "./tests/cuda_deep_coverage.rs": {
+    "./tests/cuda_harness/cuda_deep_coverage.rs": {
       "content_hash": [
         148,
         48,
@@ -47787,7 +47787,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/cuda_deep_coverage.rs",
+        "file_path": "./tests/cuda_harness/cuda_deep_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -48197,7 +48197,7 @@
       },
       "git_context": null
     },
-    "./tests/gpu_coverage.rs": {
+    "./tests/gpu_harness/gpu_coverage.rs": {
       "content_hash": [
         49,
         57,
@@ -48244,7 +48244,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gpu_coverage.rs",
+        "file_path": "./tests/gpu_harness/gpu_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -51108,7 +51108,7 @@
       },
       "git_context": null
     },
-    "./tests/integration_apr_serving.rs": {
+    "./tests/integration_domain_harness/integration_apr_serving.rs": {
       "content_hash": [
         90,
         161,
@@ -51155,7 +51155,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/integration_apr_serving.rs",
+        "file_path": "./tests/integration_domain_harness/integration_apr_serving.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -53301,7 +53301,7 @@
       },
       "git_context": null
     },
-    "./tests/ffn_swiglu_parity.rs": {
+    "./tests/ffn_harness/ffn_swiglu_parity.rs": {
       "content_hash": [
         95,
         246,
@@ -53348,7 +53348,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/ffn_swiglu_parity.rs",
+        "file_path": "./tests/ffn_harness/ffn_swiglu_parity.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -54975,7 +54975,7 @@
       },
       "git_context": null
     },
-    "./tests/cuda_synthetic_coverage.rs": {
+    "./tests/cuda_harness/cuda_synthetic_coverage.rs": {
       "content_hash": [
         23,
         2,
@@ -55022,7 +55022,7 @@
         "grade": "B",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/cuda_synthetic_coverage.rs",
+        "file_path": "./tests/cuda_harness/cuda_synthetic_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -55757,7 +55757,7 @@
       },
       "git_context": null
     },
-    "./tests/integration_lambda.rs": {
+    "./tests/integration_domain_harness/integration_lambda.rs": {
       "content_hash": [
         67,
         229,
@@ -55804,7 +55804,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/integration_lambda.rs",
+        "file_path": "./tests/integration_domain_harness/integration_lambda.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -55836,7 +55836,7 @@
       },
       "git_context": null
     },
-    "./tests/ffn_gguf_parity.rs": {
+    "./tests/ffn_harness/ffn_gguf_parity.rs": {
       "content_hash": [
         205,
         220,
@@ -55883,7 +55883,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/ffn_gguf_parity.rs",
+        "file_path": "./tests/ffn_harness/ffn_gguf_parity.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -62001,7 +62001,7 @@
       },
       "git_context": null
     },
-    "./tests/quantize_helpers.rs": {
+    "./tests/quantize_harness/quantize_helpers.rs": {
       "content_hash": [
         36,
         31,
@@ -62048,7 +62048,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/quantize_helpers.rs",
+        "file_path": "./tests/quantize_harness/quantize_helpers.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -62562,7 +62562,7 @@
       },
       "git_context": null
     },
-    "./tests/property_generate.rs": {
+    "./tests/property_domain_harness/property_generate.rs": {
       "content_hash": [
         190,
         164,
@@ -62609,7 +62609,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/property_generate.rs",
+        "file_path": "./tests/property_domain_harness/property_generate.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -66264,7 +66264,7 @@
       },
       "git_context": null
     },
-    "./tests/gguf_scheduler_coverage.rs": {
+    "./tests/gguf_harness/gguf_scheduler_coverage.rs": {
       "content_hash": [
         28,
         47,
@@ -66311,7 +66311,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gguf_scheduler_coverage.rs",
+        "file_path": "./tests/gguf_harness/gguf_scheduler_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -66580,7 +66580,7 @@
       },
       "git_context": null
     },
-    "./tests/apr_format_boundaries.rs": {
+    "./tests/apr_harness/apr_format_boundaries.rs": {
       "content_hash": [
         74,
         66,
@@ -66627,7 +66627,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/apr_format_boundaries.rs",
+        "file_path": "./tests/apr_harness/apr_format_boundaries.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -70591,7 +70591,7 @@
       },
       "git_context": null
     },
-    "./tests/quantize_error_coverage.rs": {
+    "./tests/quantize_harness/quantize_error_coverage.rs": {
       "content_hash": [
         134,
         81,
@@ -70638,7 +70638,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/quantize_error_coverage.rs",
+        "file_path": "./tests/quantize_harness/quantize_error_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -70970,7 +70970,7 @@
       },
       "git_context": null
     },
-    "./tests/api_deep_coverage.rs": {
+    "./tests/api_harness/api_deep_coverage.rs": {
       "content_hash": [
         140,
         20,
@@ -71017,7 +71017,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/api_deep_coverage.rs",
+        "file_path": "./tests/api_harness/api_deep_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -72736,7 +72736,7 @@
       },
       "git_context": null
     },
-    "./tests/quantize_fuzzing.rs": {
+    "./tests/quantize_harness/quantize_fuzzing.rs": {
       "content_hash": [
         223,
         220,
@@ -72783,7 +72783,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/quantize_fuzzing.rs",
+        "file_path": "./tests/quantize_harness/quantize_fuzzing.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -74487,7 +74487,7 @@
       },
       "git_context": null
     },
-    "./tests/gguf_config_coverage.rs": {
+    "./tests/gguf_harness/gguf_config_coverage.rs": {
       "content_hash": [
         158,
         144,
@@ -74534,7 +74534,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gguf_config_coverage.rs",
+        "file_path": "./tests/gguf_harness/gguf_config_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -75481,7 +75481,7 @@
       },
       "git_context": null
     },
-    "./tests/gguf_speculative_coverage.rs": {
+    "./tests/gguf_harness/gguf_speculative_coverage.rs": {
       "content_hash": [
         142,
         167,
@@ -75528,7 +75528,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gguf_speculative_coverage.rs",
+        "file_path": "./tests/gguf_harness/gguf_speculative_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -76333,7 +76333,7 @@
       },
       "git_context": null
     },
-    "./tests/fkr_perf.rs": {
+    "./tests/fkr_harness/fkr_perf.rs": {
       "content_hash": [
         67,
         136,
@@ -76380,7 +76380,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/fkr_perf.rs",
+        "file_path": "./tests/fkr_harness/fkr_perf.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -77714,7 +77714,7 @@
       },
       "git_context": null
     },
-    "./tests/property_tensor.rs": {
+    "./tests/property_domain_harness/property_tensor.rs": {
       "content_hash": [
         59,
         146,
@@ -77761,7 +77761,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/property_tensor.rs",
+        "file_path": "./tests/property_domain_harness/property_tensor.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -81100,7 +81100,7 @@
       },
       "git_context": null
     },
-    "./tests/gguf_vocab_tests.rs": {
+    "./tests/gguf_harness/gguf_vocab_tests.rs": {
       "content_hash": [
         6,
         232,
@@ -81147,7 +81147,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gguf_vocab_tests.rs",
+        "file_path": "./tests/gguf_harness/gguf_vocab_tests.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -82268,7 +82268,7 @@
       },
       "git_context": null
     },
-    "./tests/falsify_apr_format.rs": {
+    "./tests/falsify_domain_harness/falsify_apr_format.rs": {
       "content_hash": [
         63,
         17,
@@ -82315,7 +82315,7 @@
         "grade": "BPlus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/falsify_apr_format.rs",
+        "file_path": "./tests/falsify_domain_harness/falsify_apr_format.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -82884,7 +82884,7 @@
       },
       "git_context": null
     },
-    "./tests/gguf_deep_coverage.rs": {
+    "./tests/gguf_harness/gguf_deep_coverage.rs": {
       "content_hash": [
         125,
         67,
@@ -82931,7 +82931,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gguf_deep_coverage.rs",
+        "file_path": "./tests/gguf_harness/gguf_deep_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -83129,7 +83129,7 @@
       },
       "git_context": null
     },
-    "./tests/gguf_coverage.rs": {
+    "./tests/gguf_harness/gguf_coverage.rs": {
       "content_hash": [
         32,
         136,
@@ -83176,7 +83176,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gguf_coverage.rs",
+        "file_path": "./tests/gguf_harness/gguf_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -83445,7 +83445,7 @@
       },
       "git_context": null
     },
-    "./tests/api_fault_injection.rs": {
+    "./tests/api_harness/api_fault_injection.rs": {
       "content_hash": [
         79,
         30,
@@ -83492,7 +83492,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/api_fault_injection.rs",
+        "file_path": "./tests/api_harness/api_fault_injection.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -83761,7 +83761,7 @@
       },
       "git_context": null
     },
-    "./tests/gguf_quantize_coverage.rs": {
+    "./tests/gguf_harness/gguf_quantize_coverage.rs": {
       "content_hash": [
         235,
         98,
@@ -83808,7 +83808,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gguf_quantize_coverage.rs",
+        "file_path": "./tests/gguf_harness/gguf_quantize_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -84401,7 +84401,7 @@
       },
       "git_context": null
     },
-    "./tests/gguf_value_coverage.rs": {
+    "./tests/gguf_harness/gguf_value_coverage.rs": {
       "content_hash": [
         104,
         238,
@@ -84448,7 +84448,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gguf_value_coverage.rs",
+        "file_path": "./tests/gguf_harness/gguf_value_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -86691,7 +86691,7 @@
       },
       "git_context": null
     },
-    "./tests/gguf_kv_cache_coverage.rs": {
+    "./tests/gguf_harness/gguf_kv_cache_coverage.rs": {
       "content_hash": [
         28,
         17,
@@ -86738,7 +86738,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gguf_kv_cache_coverage.rs",
+        "file_path": "./tests/gguf_harness/gguf_kv_cache_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -88371,7 +88371,7 @@
       },
       "git_context": null
     },
-    "./tests/property_gguf.rs": {
+    "./tests/property_domain_harness/property_gguf.rs": {
       "content_hash": [
         62,
         161,
@@ -88418,7 +88418,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/property_gguf.rs",
+        "file_path": "./tests/property_domain_harness/property_gguf.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -93600,7 +93600,7 @@
       },
       "git_context": null
     },
-    "./tests/fkr_budget.rs": {
+    "./tests/fkr_harness/fkr_budget.rs": {
       "content_hash": [
         113,
         24,
@@ -93647,7 +93647,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/fkr_budget.rs",
+        "file_path": "./tests/fkr_harness/fkr_budget.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -94498,7 +94498,7 @@
       },
       "git_context": null
     },
-    "./tests/gguf_error_fuzzing.rs": {
+    "./tests/gguf_harness/gguf_error_fuzzing.rs": {
       "content_hash": [
         238,
         219,
@@ -94545,7 +94545,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gguf_error_fuzzing.rs",
+        "file_path": "./tests/gguf_harness/gguf_error_fuzzing.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -95374,7 +95374,7 @@
       },
       "git_context": null
     },
-    "./tests/fkr_brick.rs": {
+    "./tests/fkr_harness/fkr_brick.rs": {
       "content_hash": [
         153,
         229,
@@ -95421,7 +95421,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/fkr_brick.rs",
+        "file_path": "./tests/fkr_harness/fkr_brick.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -96322,7 +96322,7 @@
       },
       "git_context": null
     },
-    "./tests/cuda_live_layer_tests.rs": {
+    "./tests/cuda_harness/cuda_live_layer_tests.rs": {
       "content_hash": [
         251,
         136,
@@ -96369,7 +96369,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/cuda_live_layer_tests.rs",
+        "file_path": "./tests/cuda_harness/cuda_live_layer_tests.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -97231,7 +97231,7 @@
       },
       "git_context": null
     },
-    "./tests/apr_q4_kernel_trace.rs": {
+    "./tests/apr_harness/apr_q4_kernel_trace.rs": {
       "content_hash": [
         83,
         230,
@@ -97278,7 +97278,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/apr_q4_kernel_trace.rs",
+        "file_path": "./tests/apr_harness/apr_q4_kernel_trace.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -97468,7 +97468,7 @@
       },
       "git_context": null
     },
-    "./tests/property_api.rs": {
+    "./tests/property_domain_harness/property_api.rs": {
       "content_hash": [
         75,
         229,
@@ -97515,7 +97515,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/property_api.rs",
+        "file_path": "./tests/property_domain_harness/property_api.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -97760,7 +97760,7 @@
       },
       "git_context": null
     },
-    "./tests/api_coverage.rs": {
+    "./tests/api_harness/api_coverage.rs": {
       "content_hash": [
         80,
         238,
@@ -97807,7 +97807,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/api_coverage.rs",
+        "file_path": "./tests/api_harness/api_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -101737,7 +101737,7 @@
       },
       "git_context": null
     },
-    "./tests/cuda_proptest_batched.rs": {
+    "./tests/cuda_harness/cuda_proptest_batched.rs": {
       "content_hash": [
         201,
         9,
@@ -101784,7 +101784,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/cuda_proptest_batched.rs",
+        "file_path": "./tests/cuda_harness/cuda_proptest_batched.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -103031,7 +103031,7 @@
       },
       "git_context": null
     },
-    "./tests/apr_transformer_coverage.rs": {
+    "./tests/apr_harness/apr_transformer_coverage.rs": {
       "content_hash": [
         9,
         31,
@@ -103078,7 +103078,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/apr_transformer_coverage.rs",
+        "file_path": "./tests/apr_harness/apr_transformer_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -104618,7 +104618,7 @@
       },
       "git_context": null
     },
-    "./tests/ffn_coverage.rs": {
+    "./tests/ffn_harness/ffn_coverage.rs": {
       "content_hash": [
         207,
         135,
@@ -104665,7 +104665,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/ffn_coverage.rs",
+        "file_path": "./tests/ffn_harness/ffn_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -108188,7 +108188,7 @@
       },
       "git_context": null
     },
-    "./tests/gguf_batch_coverage.rs": {
+    "./tests/gguf_harness/gguf_batch_coverage.rs": {
       "content_hash": [
         162,
         237,
@@ -108235,7 +108235,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gguf_batch_coverage.rs",
+        "file_path": "./tests/gguf_harness/gguf_batch_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -108645,7 +108645,7 @@
       },
       "git_context": null
     },
-    "./tests/gguf_parsing_tests.rs": {
+    "./tests/gguf_harness/gguf_parsing_tests.rs": {
       "content_hash": [
         133,
         211,
@@ -108692,7 +108692,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gguf_parsing_tests.rs",
+        "file_path": "./tests/gguf_harness/gguf_parsing_tests.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -108969,7 +108969,7 @@
       },
       "git_context": null
     },
-    "./tests/integration_api.rs": {
+    "./tests/integration_domain_harness/integration_api.rs": {
       "content_hash": [
         170,
         218,
@@ -109016,7 +109016,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/integration_api.rs",
+        "file_path": "./tests/integration_domain_harness/integration_api.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -109435,7 +109435,7 @@
       },
       "git_context": null
     },
-    "./tests/property_quantize.rs": {
+    "./tests/property_domain_harness/property_quantize.rs": {
       "content_hash": [
         228,
         224,
@@ -109482,7 +109482,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/property_quantize.rs",
+        "file_path": "./tests/property_domain_harness/property_quantize.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -110332,7 +110332,7 @@
       },
       "git_context": null
     },
-    "./tests/gguf_extended_coverage.rs": {
+    "./tests/gguf_harness/gguf_extended_coverage.rs": {
       "content_hash": [
         125,
         84,
@@ -110379,7 +110379,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gguf_extended_coverage.rs",
+        "file_path": "./tests/gguf_harness/gguf_extended_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -111940,7 +111940,7 @@
       },
       "git_context": null
     },
-    "./tests/cuda_coverage.rs": {
+    "./tests/cuda_harness/cuda_coverage.rs": {
       "content_hash": [
         14,
         69,
@@ -111987,7 +111987,7 @@
         "grade": "BPlus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/cuda_coverage.rs",
+        "file_path": "./tests/cuda_harness/cuda_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -113345,7 +113345,7 @@
       },
       "git_context": null
     },
-    "./tests/integration_gpu_apr.rs": {
+    "./tests/integration_domain_harness/integration_gpu_apr.rs": {
       "content_hash": [
         194,
         101,
@@ -113392,7 +113392,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/integration_gpu_apr.rs",
+        "file_path": "./tests/integration_domain_harness/integration_gpu_apr.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -119205,7 +119205,7 @@
       },
       "git_context": null
     },
-    "./tests/cuda_heavy_integration.rs": {
+    "./tests/cuda_harness/cuda_heavy_integration.rs": {
       "content_hash": [
         93,
         47,
@@ -119252,7 +119252,7 @@
         "grade": "BMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/cuda_heavy_integration.rs",
+        "file_path": "./tests/cuda_harness/cuda_heavy_integration.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -121606,7 +121606,7 @@
       },
       "git_context": null
     },
-    "./tests/fkr_backend.rs": {
+    "./tests/fkr_harness/fkr_backend.rs": {
       "content_hash": [
         140,
         128,
@@ -121653,7 +121653,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/fkr_backend.rs",
+        "file_path": "./tests/fkr_harness/fkr_backend.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -124732,7 +124732,7 @@
       },
       "git_context": null
     },
-    "./tests/ffn_debug_forward.rs": {
+    "./tests/ffn_harness/ffn_debug_forward.rs": {
       "content_hash": [
         223,
         90,
@@ -124779,7 +124779,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/ffn_debug_forward.rs",
+        "file_path": "./tests/ffn_harness/ffn_debug_forward.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -128554,7 +128554,7 @@
       },
       "git_context": null
     },
-    "./tests/gpu_deep_coverage.rs": {
+    "./tests/gpu_harness/gpu_deep_coverage.rs": {
       "content_hash": [
         63,
         94,
@@ -128601,7 +128601,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gpu_deep_coverage.rs",
+        "file_path": "./tests/gpu_harness/gpu_deep_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -128720,7 +128720,7 @@
       },
       "git_context": null
     },
-    "./tests/apr_coverage.rs": {
+    "./tests/apr_harness/apr_coverage.rs": {
       "content_hash": [
         207,
         251,
@@ -128767,7 +128767,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/apr_coverage.rs",
+        "file_path": "./tests/apr_harness/apr_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -131047,7 +131047,7 @@
       },
       "git_context": null
     },
-    "./tests/gpu_q4_integration.rs": {
+    "./tests/gpu_harness/gpu_q4_integration.rs": {
       "content_hash": [
         172,
         106,
@@ -131094,7 +131094,7 @@
         "grade": "BPlus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gpu_q4_integration.rs",
+        "file_path": "./tests/gpu_harness/gpu_q4_integration.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -131790,7 +131790,7 @@
       },
       "git_context": null
     },
-    "./tests/cuda_ptx_coverage.rs": {
+    "./tests/cuda_harness/cuda_ptx_coverage.rs": {
       "content_hash": [
         59,
         41,
@@ -131837,7 +131837,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/cuda_ptx_coverage.rs",
+        "file_path": "./tests/cuda_harness/cuda_ptx_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -131964,7 +131964,7 @@
       },
       "git_context": null
     },
-    "./tests/cuda_edge_cases.rs": {
+    "./tests/cuda_harness/cuda_edge_cases.rs": {
       "content_hash": [
         243,
         85,
@@ -132011,7 +132011,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/cuda_edge_cases.rs",
+        "file_path": "./tests/cuda_harness/cuda_edge_cases.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -134073,7 +134073,7 @@
       },
       "git_context": null
     },
-    "./tests/gguf_transformer_coverage.rs": {
+    "./tests/gguf_harness/gguf_transformer_coverage.rs": {
       "content_hash": [
         131,
         37,
@@ -134120,7 +134120,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gguf_transformer_coverage.rs",
+        "file_path": "./tests/gguf_harness/gguf_transformer_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -134364,7 +134364,7 @@
       },
       "git_context": null
     },
-    "./tests/convert_deep_coverage.rs": {
+    "./tests/convert_harness/convert_deep_coverage.rs": {
       "content_hash": [
         155,
         6,
@@ -134411,7 +134411,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/convert_deep_coverage.rs",
+        "file_path": "./tests/convert_harness/convert_deep_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -136707,7 +136707,7 @@
       },
       "git_context": null
     },
-    "./tests/integration_gguf_transformer.rs": {
+    "./tests/integration_domain_harness/integration_gguf_transformer.rs": {
       "content_hash": [
         127,
         143,
@@ -136754,7 +136754,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/integration_gguf_transformer.rs",
+        "file_path": "./tests/integration_domain_harness/integration_gguf_transformer.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -147667,7 +147667,7 @@
       },
       "git_context": null
     },
-    "./tests/quantize_property_tests.rs": {
+    "./tests/quantize_harness/quantize_property_tests.rs": {
       "content_hash": [
         193,
         117,
@@ -147714,7 +147714,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/quantize_property_tests.rs",
+        "file_path": "./tests/quantize_harness/quantize_property_tests.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -151540,7 +151540,7 @@
       },
       "git_context": null
     },
-    "./tests/quantize_coverage.rs": {
+    "./tests/quantize_harness/quantize_coverage.rs": {
       "content_hash": [
         37,
         250,
@@ -151587,7 +151587,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/quantize_coverage.rs",
+        "file_path": "./tests/quantize_harness/quantize_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -156219,7 +156219,7 @@
       },
       "git_context": null
     },
-    "./tests/apr_fuzz_corpus.rs": {
+    "./tests/apr_harness/apr_fuzz_corpus.rs": {
       "content_hash": [
         216,
         33,
@@ -156266,7 +156266,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/apr_fuzz_corpus.rs",
+        "file_path": "./tests/apr_harness/apr_fuzz_corpus.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
