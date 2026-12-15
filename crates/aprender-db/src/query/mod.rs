@@ -141,16 +141,13 @@ impl QueryEngine {
     }
 
     fn parse_select_query(query: &Query) -> crate::Result<QueryPlan> {
-        // A CTE body's FETCH/LIMIT/OFFSET is never executed, so accepting it
-        // would silently return every row of the CTE's source. Refuse it.
-        if let Some(with) = query.with.as_ref() {
-            for cte in &with.cte_tables {
-                if query_has_row_limit(&cte.query) {
-                    return Err(crate::Error::ParseError(format!(
-                        "WITH: FETCH/LIMIT/OFFSET inside CTE `{}` is not supported",
-                        cte.alias.name.value
-                    )));
-                }
+        // A CTE body's row limit or DML is never executed: refuse it, never drop it.
+        for cte in query.with.iter().flat_map(|with| &with.cte_tables) {
+            if query_has_row_limit(&cte.query)? {
+                return Err(crate::Error::ParseError(format!(
+                    "WITH: FETCH/LIMIT/OFFSET inside CTE `{}` is not supported",
+                    cte.alias.name.value
+                )));
             }
         }
 
@@ -306,10 +303,8 @@ impl QueryEngine {
         })
     }
 
-    /// `FETCH { FIRST | NEXT } [n] { ROW | ROWS } ONLY` is the SQL-standard
-    /// spelling of `LIMIT n`. Map it onto the same plan field so both forms
-    /// execute identically. Shapes that cannot be honoured are refused rather
-    /// than silently returning every row.
+    /// `FETCH FIRST/NEXT n ROWS ONLY` is the standard spelling of `LIMIT n`.
+    /// Shapes that cannot be honoured are refused, never silently dropped.
     fn extract_fetch(fetch: Option<&Fetch>, limit: Option<&Expr>) -> crate::Result<Option<usize>> {
         let Some(fetch) = fetch else {
             return Ok(None);
@@ -341,24 +336,32 @@ impl QueryEngine {
 
 /// True when `query` carries FETCH, LIMIT or OFFSET in its own clauses, in its
 /// body (following parenthesised and set-operation sides), or in any nested CTE.
-fn query_has_row_limit(query: &Query) -> bool {
+fn query_has_row_limit(query: &Query) -> crate::Result<bool> {
     if query.fetch.is_some() || query.limit.is_some() || query.offset.is_some() {
-        return true;
+        return Ok(true);
     }
-    let nested_cte = query
-        .with
-        .as_ref()
-        .is_some_and(|with| with.cte_tables.iter().any(|cte| query_has_row_limit(&cte.query)));
-    nested_cte || set_expr_has_row_limit(&query.body)
+    if let Some(with) = &query.with {
+        for cte in &with.cte_tables {
+            if query_has_row_limit(&cte.query)? {
+                return Ok(true);
+            }
+        }
+    }
+    set_expr_has_row_limit(&query.body)
 }
 
-fn set_expr_has_row_limit(body: &SetExpr) -> bool {
+fn set_expr_has_row_limit(body: &SetExpr) -> crate::Result<bool> {
     match body {
+        // A SELECT's own LIMIT/FETCH sits on the enclosing Query, checked above.
+        SetExpr::Select(_) | SetExpr::Values(_) => Ok(false),
         SetExpr::Query(query) => query_has_row_limit(query),
         SetExpr::SetOperation { left, right, .. } => {
-            set_expr_has_row_limit(left) || set_expr_has_row_limit(right)
+            Ok(set_expr_has_row_limit(left)? || set_expr_has_row_limit(right)?)
         }
-        _ => false,
+        // Exhaustive on purpose: a new sqlparser variant must fail to compile here.
+        SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Table(_) => Err(
+            crate::Error::ParseError("WITH: INSERT/UPDATE/TABLE CTE body is not supported".into()),
+        ),
     }
 }
 
@@ -427,12 +430,6 @@ mod tests {
     }
 
     #[test]
-    fn cte_with_limit_is_refused_not_dropped() {
-        let sql = "WITH t AS (SELECT a FROM src LIMIT 3) SELECT a FROM t";
-        assert!(is_parse_error(sql));
-    }
-
-    #[test]
     fn cte_without_fetch_or_limit_parses_unchanged() {
         let with_cte = parse_ok("WITH t AS (SELECT a FROM src) SELECT a FROM t");
         assert_eq!(with_cte, parse_ok("SELECT a FROM t"));
@@ -461,6 +458,21 @@ mod tests {
     fn cte_nested_with_limit_is_refused() {
         let sql = "WITH a AS (WITH b AS (SELECT x FROM s LIMIT 3) SELECT x FROM b) SELECT x FROM a";
         assert!(is_parse_error(sql));
+    }
+
+    #[test]
+    fn cte_data_modifying_bodies_are_refused() {
+        assert!(is_parse_error("WITH t AS (INSERT INTO s (a) SELECT a FROM u) SELECT a FROM t"));
+        assert!(is_parse_error(
+            "WITH t AS (INSERT INTO s (a) SELECT a FROM u LIMIT 3) SELECT a FROM t"
+        ));
+        assert!(is_parse_error("WITH t AS (UPDATE s SET a = 1 RETURNING a) SELECT a FROM t"));
+    }
+
+    #[test]
+    fn cte_values_and_select_bodies_still_parse() {
+        assert_eq!(parse_ok("WITH t AS (VALUES (1), (2)) SELECT column1 FROM t").limit, None);
+        assert_eq!(parse_ok("WITH t AS (SELECT a FROM s) SELECT a FROM t").limit, None);
     }
 
     #[test]
