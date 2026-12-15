@@ -1,3 +1,4 @@
+#![cfg(feature = "cuda")]
 use trueno_gpu::kernels::gdn::MoeSharedGateBwdKernel;
 use trueno_gpu::kernels::Kernel;
 

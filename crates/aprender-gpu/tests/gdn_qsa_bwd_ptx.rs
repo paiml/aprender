@@ -1,3 +1,4 @@
+#![cfg(feature = "cuda")]
 use trueno_gpu::kernels::gdn::{PartialRopeBwdKernel, QsaSelectedSoftmaxBwdKernel};
 use trueno_gpu::kernels::Kernel;
 
