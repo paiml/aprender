@@ -141,3 +141,21 @@ fn pv_extract_gate_graph_cli_exits_2_on_empty_non_git_dir() {
     );
     assert!(stderr.contains("UNMEASURED:"), "{stderr}");
 }
+
+#[test]
+fn pv_extract_gate_graph_refuses_incompatible_check_flag() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let out = Command::new(pv_bin())
+        .args(["extract", "--gate-graph", "--check"])
+        .arg(tmp.path())
+        .output()
+        .expect("run pv extract --gate-graph --check");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "must exit 3 (ReleaseArgsRefused) on incompatible --check, got {:?}, stderr={stderr}",
+        out.status.code()
+    );
+    assert!(stderr.contains("--gate-graph"), "{stderr}");
+}

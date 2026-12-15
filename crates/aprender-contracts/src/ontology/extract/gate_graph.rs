@@ -79,7 +79,10 @@ pub fn extract_all(
         Some(list) => list.clone(),
         None => git_ls_matching(
             root,
-            &["contracts/gates/*.yaml", "contracts/actions/*.yaml"],
+            &[
+                ":(glob)contracts/gates/*.yaml",
+                ":(glob)contracts/actions/*.yaml",
+            ],
         )?,
     };
     let forjar_expected = match expected.and_then(|e| e.forjar_files.as_ref()) {
@@ -92,7 +95,10 @@ pub fn extract_all(
         Some(list) => Some(list.clone()),
         None => Some(git_ls_matching(
             root,
-            &[".github/workflows/*.yml", ".github/workflows/*.yaml"],
+            &[
+                ":(glob).github/workflows/*.yml",
+                ":(glob).github/workflows/*.yaml",
+            ],
         )?),
     };
 

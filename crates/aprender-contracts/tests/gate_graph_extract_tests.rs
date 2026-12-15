@@ -140,3 +140,21 @@ fn planted_fault_contract_unknown_key_is_unmeasured() {
     assert!(err.starts_with("UNMEASURED:"), "got: {err}");
     assert!(err.contains("fmt-gate.yaml"), "must name file, got: {err}");
 }
+
+#[test]
+fn glob_pathspec_does_not_match_nested_yaml_under_gates_or_workflows() {
+    let mut owned = conforming_files();
+    owned.push((
+        "contracts/gates/nested/ignored.yaml",
+        "not: a top-level gate".to_string(),
+    ));
+    owned.push((
+        ".github/workflows/nested/ignored.yml",
+        "not: a top-level workflow".to_string(),
+    ));
+    let refs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let repo = build_git_repo(&refs);
+
+    let (_g, stats) = extract_all(repo.path(), None).expect("nested files ignored by :(glob)");
+    assert_eq!(stats.gate_contract_files, 2);
+}
