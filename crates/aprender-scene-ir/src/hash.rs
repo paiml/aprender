@@ -157,7 +157,7 @@ mod tests {
     use super::*;
     use crate::{packet::*, scene::SceneKind, time::Rational};
 
-    #[rustfmt::skip] fn hdr() -> PacketHeader { PacketHeader { frame_index: 7, pts_90k: 21_000, width: 1920, height: 1080, kind: SceneKind::Gfx3d, state_hash: [0; 32], fps: Rational::new(30, 1).unwrap(), seed: 42, sim_sha: [0x11; 32], scene_sha: [0x22; 32], scene_ir_version: crate::version::scene_ir_version() } }
+    #[rustfmt::skip] fn hdr() -> PacketHeader { PacketHeader { frame_index: 7, pts_90k: 21_000, width: 1920, height: 1080, kind: SceneKind::Gfx3d, state_hash: [0; 32], fps: Rational::new(30, 1).expect("30/1 is a valid rational"), seed: 42, sim_sha: [0x11; 32], scene_sha: [0x22; 32], scene_ir_version: crate::version::scene_ir_version() } }
 
     #[test]
     fn state_hash_is_deterministic_and_sensitive_to_one_ulp() {
@@ -182,14 +182,18 @@ mod tests {
             BAD.lines().find(|n| p.contains(n)).map_or(Ok(()), Err)
         };
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let lib = std::fs::read_to_string(dir.join("lib.rs")).unwrap();
+        let lib = std::fs::read_to_string(dir.join("lib.rs")).expect("read src/lib.rs");
         assert!(lib
             .split("pub mod")
             .next()
             .is_some_and(|t| t.contains("#![forbid(unsafe_code)]")));
-        for p in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()) {
+        for p in std::fs::read_dir(&dir)
+            .expect("read src dir")
+            .map(|e| e.expect("src dir entry").path())
+        {
             if p.extension() == Some("rs".as_ref()) && p.file_name() != Some("tests.rs".as_ref()) {
-                scan(&std::fs::read_to_string(&p).unwrap()).unwrap();
+                let src = std::fs::read_to_string(&p).expect("read src file");
+                scan(&src).expect("no banned pattern in src");
             }
         }
         for b in ["x.mul_add(y, z)", "core::arch::", "#[allow(unsafe_code)]"] {
