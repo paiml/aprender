@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use provable_contracts::ontology::ntriples;
 use provable_contracts::ontology::rdf::{iri_path, Graph, Term, RDF_TYPE};
 
 use crate::{contract_sha256, GradeError, GRADE_NS};
@@ -177,7 +176,7 @@ impl EvidenceBuilder {
     /// Emit deterministic sorted N-Triples for the recorded facts.
     pub fn to_ntriples(&self) -> Result<String, GradeError> {
         let g = self.build_graph()?;
-        Ok(ntriples::emit(&g))
+        Ok(g.to_ntriples())
     }
 }
 

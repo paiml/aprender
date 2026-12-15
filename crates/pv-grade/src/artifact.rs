@@ -1,7 +1,6 @@
 //! PVG-S5: Artifact/config evidence runner parsing YAML, JSON, and TOML into typed RDF triples
 //! with exact `file:line:col` parse error reporting (zero extra crate dependencies).
 
-use provable_contracts::ontology::ntriples;
 use provable_contracts::ontology::rdf::{iri_path, Graph, Term, RDF_TYPE};
 use serde_json::Value;
 
@@ -57,7 +56,7 @@ pub fn artifact_to_ntriples(
     format: ArtifactFormat,
 ) -> Result<String, GradeError> {
     let g = parse_artifact_to_rdf(file, content, format)?;
-    Ok(ntriples::emit(&g))
+    Ok(g.to_ntriples())
 }
 
 fn emit_value(g: &mut Graph, parent: &str, file: &str, path: &str, val: &Value) {
