@@ -14,10 +14,13 @@ pub(super) fn read_u32_le(data: &[u8], pos: usize) -> Result<u32, FetchError> {
 }
 
 /// Read a little-endian u64 from a byte slice at the given offset.
-/// Caller must ensure `pos + 8 <= data.len()`.
+///
+/// Returns a truncation error when `pos + 8` overflows `usize` or runs past
+/// `data.len()`. `pos` comes from the file being parsed, so it is untrusted.
 pub(super) fn read_u64_le(data: &[u8], pos: usize) -> Result<u64, FetchError> {
-    let bytes: [u8; 8] = data
-        .get(pos..pos + 8)
+    let bytes: [u8; 8] = pos
+        .checked_add(8)
+        .and_then(|end| data.get(pos..end))
         .and_then(|s| s.try_into().ok())
         .ok_or_else(|| truncation_error(pos))?;
     Ok(u64::from_le_bytes(bytes))
@@ -275,6 +278,37 @@ mod tests {
     fn test_skip_gguf_value_unknown_type() {
         let data = [0u8; 16];
         assert!(skip_gguf_value(&data, 0, 99).is_err());
+    }
+
+    #[test]
+    fn test_read_u64_le_offset_near_usize_max_is_error() {
+        // A hostile offset near usize::MAX: `pos + 8` overflowed before the fix
+        // (panic in debug builds). It must be a truncation error.
+        let data = [0u8; 16];
+        assert!(read_u64_le(&data, usize::MAX).is_err());
+        assert!(read_u64_le(&data, usize::MAX - 7).is_err());
+        assert!(read_u64_le(&data, usize::MAX - 1).is_err());
+    }
+
+    #[test]
+    fn test_read_u64_le_exact_end_is_ok() {
+        // Offset exactly at len - 8 is the last valid position.
+        let mut data = vec![0u8; 16];
+        data[8..16].copy_from_slice(&0x0102_0304_0506_0708u64.to_le_bytes());
+        assert_eq!(read_u64_le(&data, 8).expect("operation should succeed"), 0x0102_0304_0506_0708);
+    }
+
+    #[test]
+    fn test_read_u64_le_one_past_end_is_error() {
+        // Offset at len - 7 leaves only 7 bytes: must be an error, not a short read.
+        let data = [0u8; 16];
+        assert!(read_u64_le(&data, 9).is_err());
+    }
+
+    #[test]
+    fn test_read_u64_le_empty_input_is_error() {
+        let data: [u8; 0] = [];
+        assert!(read_u64_le(&data, 0).is_err());
     }
 
     #[test]
