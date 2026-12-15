@@ -18,12 +18,14 @@ fn load_tensor_checked(reader: &Qwen4SplitReader, name: &str, want: usize) -> Re
     Ok(Tensor::from_vec(v, true))
 }
 
-/// Loaded Qwen4 QSA layer: trainable [`Qwen4RealQsaBlock`] plus optional packed Q-gate tensor
-/// when `attn_q.weight` stores `[2 * n_heads * head_dim, hidden]` (Q + sigmoid gate).
+/// Loaded Qwen4 QSA layer: trainable [`Qwen4RealQsaBlock`], optional packed Q-gate tensor
+/// when `attn_q.weight` stores `[2 * n_heads * head_dim, hidden]`, and per-head Q/K RMSNorm weights.
 #[derive(Clone)]
 pub struct Qwen4LoadedQsaLayer {
     pub block: Qwen4RealQsaBlock,
     pub q_gate: Option<Tensor>,
+    pub q_norm: Tensor,
+    pub k_norm: Tensor,
 }
 
 /// Split `attn_q.weight` into `(w_q, optional q_gate)` matching GGUF per-head interleaved layout
@@ -87,6 +89,8 @@ pub fn load_qsa_block(reader: &Qwen4SplitReader, il: usize) -> Result<Qwen4Loade
     let w_k = load_tensor_checked(reader, &t("attn_k.weight"), nkv * hd * h)?;
     let w_v = load_tensor_checked(reader, &t("attn_v.weight"), nkv * hd * h)?;
     let w_o = load_tensor_checked(reader, &t("attn_output.weight"), h * q_rows)?;
+    let q_norm = load_tensor_checked(reader, &t("attn_q_norm.weight"), hd)?;
+    let k_norm = load_tensor_checked(reader, &t("attn_k_norm.weight"), hd)?;
 
     let moe = Qwen4FrozenMoe {
         hidden: h,
@@ -123,5 +127,7 @@ pub fn load_qsa_block(reader: &Qwen4SplitReader, il: usize) -> Result<Qwen4Loade
             moe,
         },
         q_gate,
+        q_norm,
+        k_norm,
     })
 }

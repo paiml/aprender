@@ -152,4 +152,77 @@ fn qsa_forward_train_with_gate_changes_output_and_backprops_nonzero_gate_grad() 
     let gate_grad = q_gate.grad().expect("q_gate must receive gradient");
     let norm_sq: f32 = gate_grad.iter().map(|v| v * v).sum();
     assert!(norm_sq > 0.0, "q_gate gradient must be nonzero, got {norm_sq}");
+
+    // Per-head Q/K RMSNorm must alter output, backprop nonzero grads, and refuse bad lengths.
+    let q_norm = Tensor::from_vec(vec![1.5, 0.5, 2.0, 0.25], true);
+    let k_norm = Tensor::from_vec(vec![0.75, 1.25, 0.5, 1.75], true);
+    let q_gate2 = dt(8 * h, 0.1);
+    let mut y_full = blk
+        .forward_train_full(&x, seq, &[0, 1], Some(&q_gate2), Some(&q_norm), Some(&k_norm))
+        .expect("full qsa");
+    assert_ne!(
+        y_full.data().as_slice().expect("s"),
+        y_gated.data().as_slice().expect("s"),
+        "per-head Q/K RMSNorm must affect QSA output"
+    );
+    let grad_out2 = ndarray::Array1::from_vec(vec![1.0_f32; y_full.len()]);
+    backward(&mut y_full, Some(grad_out2));
+    let qn_sq: f32 = q_norm.grad().expect("q_norm grad").iter().map(|v| v * v).sum();
+    let kn_sq: f32 = k_norm.grad().expect("k_norm grad").iter().map(|v| v * v).sum();
+    assert!(qn_sq > 0.0 && qn_sq.is_finite(), "q_norm grad must be finite nonzero: {qn_sq}");
+    assert!(kn_sq > 0.0 && kn_sq.is_finite(), "k_norm grad must be finite nonzero: {kn_sq}");
+
+    let bad_norm = Tensor::from_vec(vec![1.0; 3], true);
+    assert!(blk.forward_train_full(&x, seq, &[0, 1], None, Some(&bad_norm), None).is_err());
+    assert!(blk.forward_train_full(&x, seq, &[0, 1], None, None, Some(&bad_norm)).is_err());
+}
+
+#[cfg(feature = "realizar")]
+#[test]
+fn read_dequant_f32_decodes_q8_0_and_refuses_missing_and_unsupported_dtype() {
+    use aprender::format::gguf::{export_tensors_to_gguf, GgmlType, GgufTensor, GgufValue};
+    use entrenar::transformer::qwen4_real_load::read_dequant_f32;
+    use realizar::gguf::qwen4_split_reader::Qwen4SplitReader;
+    use std::fs::File;
+
+    let mut q8_bytes = vec![0x00u8, 0x38]; // f16 scale = 0.5
+    let mut expect = Vec::with_capacity(32);
+    for i in 0..32i32 {
+        let q = (i - 16) as i8;
+        q8_bytes.push(q as u8);
+        expect.push(f32::from(q) * 0.5);
+    }
+    let tensors = vec![
+        GgufTensor {
+            name: "blk.3.q8_good.weight".to_string(),
+            shape: vec![32],
+            dtype: GgmlType::Q8_0,
+            data: q8_bytes,
+        },
+        GgufTensor {
+            name: "blk.3.f16_bad.weight".to_string(),
+            shape: vec![4],
+            dtype: GgmlType::F16,
+            data: vec![0u8; 8],
+        },
+    ];
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("s-00001.gguf");
+    let meta = vec![
+        ("split.no".to_string(), GgufValue::Uint32(0)),
+        ("split.count".to_string(), GgufValue::Uint32(1)),
+        ("split.tensors.count".to_string(), GgufValue::Uint32(tensors.len() as u32)),
+    ];
+    let mut file = File::create(&path).expect("create");
+    export_tensors_to_gguf(&mut file, &tensors, &meta).expect("export");
+    let reader = Qwen4SplitReader::open(&[path]).expect("open");
+
+    let got = read_dequant_f32(&reader, "blk.3.q8_good.weight").expect("q8_0 dequant");
+    assert_eq!(got, expect);
+
+    let err_missing = read_dequant_f32(&reader, "blk.3.missing.weight").expect_err("missing");
+    assert!(err_missing.to_string().contains("blk.3.missing.weight"), "got: {err_missing}");
+
+    let err_dtype = read_dequant_f32(&reader, "blk.3.f16_bad.weight").expect_err("bad dtype");
+    assert!(err_dtype.to_string().contains("blk.3.f16_bad.weight"), "got: {err_dtype}");
 }

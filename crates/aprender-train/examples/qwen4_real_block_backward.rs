@@ -117,11 +117,13 @@ fn main() {
             let blk = loaded_qsa.block;
             qsa_gated = loaded_qsa.q_gate.is_some();
             let y = blk
-                .forward_train_with_gate(
+                .forward_train_full(
                     &dt(seq_len * blk.hidden, 0.05),
                     seq_len,
                     &(0..seq_len.min(2)).collect::<Vec<_>>(),
                     loaded_qsa.q_gate.as_ref(),
+                    Some(&loaded_qsa.q_norm),
+                    Some(&loaded_qsa.k_norm),
                 )
                 .expect("real qsa fwd");
             let mut ps = vec![
@@ -131,6 +133,8 @@ fn main() {
                 blk.w_v,
                 blk.w_o,
                 blk.ffn_norm,
+                loaded_qsa.q_norm,
+                loaded_qsa.k_norm,
                 blk.moe.shexp_gate,
                 blk.moe.shexp_up,
                 blk.moe.shexp_down,
@@ -239,6 +243,8 @@ fn main() {
     }
     let mut launches_expected = BTreeMap::new();
     if device == "cuda" {
+        // Measured per-block CUDA GEMM dispatch counts (fwd + bwd across all matmul_nt ops):
+        // GDN layer 0 = 45, ungated QSA = 48, gated QSA = 57 (+9 from q_gate matmul_nt fwd+bwd).
         let expected_gemms: u64 = if layer == 0 {
             45
         } else if qsa_gated {
