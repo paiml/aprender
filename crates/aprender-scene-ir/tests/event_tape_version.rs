@@ -103,7 +103,7 @@ fn event_tape_records_looks_up_and_hashes_deterministically() {
     let mut t_pos_zero = EventTape::new();
     t_pos_zero
         .push(2, TapeEvent::PointerImpulse { x: 0.0, y: 0.25 })
-        .unwrap();
+        .expect("push");
     t_pos_zero
         .push(
             5,
@@ -112,8 +112,8 @@ fn event_tape_records_looks_up_and_hashes_deterministically() {
                 value: 0.0,
             },
         )
-        .unwrap();
-    t_pos_zero.push(5, ev_c).unwrap();
+        .expect("push");
+    t_pos_zero.push(5, ev_c).expect("push");
     assert_eq!(t1.digest(), t_pos_zero.digest());
 
     let mut t_ulp = EventTape::new();
@@ -125,7 +125,7 @@ fn event_tape_records_looks_up_and_hashes_deterministically() {
                 y: f32::from_bits(0.25_f32.to_bits() + 1),
             },
         )
-        .unwrap();
+        .expect("push");
     t_ulp
         .push(
             5,
@@ -134,8 +134,8 @@ fn event_tape_records_looks_up_and_hashes_deterministically() {
                 value: 0.0,
             },
         )
-        .unwrap();
-    t_ulp.push(5, ev_c).unwrap();
+        .expect("push");
+    t_ulp.push(5, ev_c).expect("push");
     assert_ne!(t1.digest(), t_ulp.digest());
 
     // Per-frame cap enforcement remains active.
@@ -226,7 +226,7 @@ impl AprScene for Dummy {
                 height: 1080,
                 kind: SceneKind::Sim,
                 state_hash: [0; 32],
-                fps: Rational::new(60, 1).unwrap(),
+                fps: Rational::new(60, 1).expect("60/1 is a valid rational"),
                 seed: 0,
                 sim_sha: [1; 32],
                 scene_sha: [1; 32],

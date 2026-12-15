@@ -197,20 +197,6 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::version_line;
-
-    #[test]
-    fn version_line_names_bin_version_and_build_sha() {
-        let l = version_line();
-        let want = format!("aprender-rollup {} (", env!("CARGO_PKG_VERSION"));
-        assert!(l.starts_with(&want) && l.ends_with(')'), "{l}");
-        let sha = &l[want.len()..l.len() - 1];
-        assert!(!sha.is_empty() && sha == env!("APR_GIT_SHA"), "{l}");
-    }
-}
-
 fn fold_cmd(args: &[String]) -> ExitCode {
     match aprender_rollup::fold::parse_args(args)
         .and_then(|(base, entries)| aprender_rollup::fold::fold(&base, &entries))
@@ -242,5 +228,19 @@ fn check_cmd(args: &[String]) -> ExitCode {
             eprintln!("FAIL {e}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::version_line;
+
+    #[test]
+    fn version_line_names_bin_version_and_build_sha() {
+        let l = version_line();
+        let want = format!("aprender-rollup {} (", env!("CARGO_PKG_VERSION"));
+        assert!(l.starts_with(&want) && l.ends_with(')'), "{l}");
+        let sha = &l[want.len()..l.len() - 1];
+        assert!(!sha.is_empty() && sha == env!("APR_GIT_SHA"), "{l}");
     }
 }
