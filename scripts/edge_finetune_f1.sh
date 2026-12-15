@@ -26,18 +26,15 @@ run_measure() {
     local model=$1 out=$2
     [ -r "$model" ] || die "model not found: $model"
     [ -x "$APR" ] || die "apr binary not executable: $APR"
+    rm -rf -- "$out/finetune"
     mkdir -p "$out/finetune"
     local t0 t1 wall_s rss_kb="" time_log="$out/time.log" rc=0
     t0=$(date +%s)
     if command -v /usr/bin/time >/dev/null 2>&1; then
-        if ! /usr/bin/time -v "$APR" finetune "$model" --method qlora --rank 16 --learning-rate 2e-5 --out "$out/finetune" >"$out/finetune.log" 2>"$time_log"; then
-            rc=$?
-        fi
+        /usr/bin/time -v "$APR" finetune "$model" --method qlora --rank 16 --learning-rate 2e-5 --out "$out/finetune" >"$out/finetune.log" 2>"$time_log" || rc=$?
         rss_kb=$(awk -F: '/Maximum resident set size/ {gsub(/^[ \t]+/, "", $2); print $2; exit}' "$time_log" 2>/dev/null || true)
     else
-        if ! "$APR" finetune "$model" --method qlora --rank 16 --learning-rate 2e-5 --out "$out/finetune" >"$out/finetune.log" 2>"$time_log"; then
-            rc=$?
-        fi
+        "$APR" finetune "$model" --method qlora --rank 16 --learning-rate 2e-5 --out "$out/finetune" >"$out/finetune.log" 2>"$time_log" || rc=$?
         rss_kb=$(awk '/VmHWM:/ {print $2; exit}' /proc/self/status 2>/dev/null || true)
     fi
     t1=$(date +%s)
@@ -126,6 +123,19 @@ EOF
     chmod +x "$stub_apr"
     if APR="$stub_apr" FINETUNE_VALIDATOR="$stub_val" bash "$0" --model "$fake_model" --out "$tmp/vacuous" >/dev/null 2>&1; then
         die "self-test: zero-receipt path unexpectedly succeeded"
+    fi
+
+    # 5. Non-zero APR exit failure path (must propagate failure & emit NOT_MEASURED cell)
+    cat > "$stub_apr" <<'EOF'
+#!/usr/bin/env bash
+exit 7
+EOF
+    chmod +x "$stub_apr"
+    if APR="$stub_apr" FINETUNE_VALIDATOR="$stub_val" bash "$0" --model "$fake_model" --out "$tmp/nonzero" >/dev/null 2>&1; then
+        die "self-test: non-zero APR exit unexpectedly succeeded"
+    fi
+    if ! jq -e '.id == "edge.m6.finetune_f1" and .state == "NOT_MEASURED" and .reason == "run_failed"' "$tmp/nonzero/cell-6.json" >/dev/null; then
+        die "self-test: non-zero APR exit did not write NOT_MEASURED cell-6.json"
     fi
 
     printf 'edge_finetune_f1.sh --self-test: PASS (4/4)\n'
