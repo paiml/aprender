@@ -45,7 +45,7 @@ pub fn parse_artifact_to_rdf(
     let root = iri_path("grade/artifact", &[file]);
     g.insert(&root, RDF_TYPE, Term::iri(iri("ArtifactEvidence")));
     g.insert(&root, iri("sourceFile"), Term::string(file));
-    emit_value(&mut g, &root, file, "", &root_val);
+    emit_value(&mut g, &root, file, &[], &root_val);
     Ok(g)
 }
 
@@ -59,32 +59,58 @@ pub fn artifact_to_ntriples(
     Ok(g.to_ntriples())
 }
 
-fn emit_value(g: &mut Graph, parent: &str, file: &str, path: &str, val: &Value) {
+fn escape_pointer_token(token: &str) -> String {
+    token.replace('~', "~0").replace('/', "~1")
+}
+
+fn format_key_path(segments: &[String]) -> String {
+    if segments.is_empty() {
+        return "/".to_owned();
+    }
+    let mut out = String::new();
+    for seg in segments {
+        out.push('/');
+        out.push_str(&escape_pointer_token(seg));
+    }
+    out
+}
+
+fn emit_value(g: &mut Graph, parent: &str, file: &str, segments: &[String], val: &Value) {
     match val {
         Value::Object(map) => {
             for (k, v) in map {
-                let next = if path.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{path}.{k}")
-                };
+                let mut next = segments.to_vec();
+                next.push(k.clone());
                 emit_value(g, parent, file, &next, v);
             }
         }
         Value::Array(items) => {
             for (idx, v) in items.iter().enumerate() {
-                emit_value(g, parent, file, &format!("{path}[{idx}]"), v);
+                let mut next = segments.to_vec();
+                next.push(idx.to_string());
+                emit_value(g, parent, file, &next, v);
             }
         }
         scalar => {
-            let entry = iri_path("grade/artifact/entry", &[file, path]);
+            let key_path = format_key_path(segments);
+            let mut iri_segs: Vec<&str> = Vec::with_capacity(segments.len() + 1);
+            iri_segs.push(file);
+            for seg in segments {
+                iri_segs.push(seg.as_str());
+            }
+            let entry = iri_path("grade/artifact/entry", &iri_segs);
             g.insert(parent, iri("entry"), Term::iri(&entry));
-            g.insert(&entry, iri("keyPath"), Term::string(path));
+            g.insert(&entry, iri("keyPath"), Term::string(&key_path));
             let term = match scalar {
                 Value::Bool(b) => Term::boolean(*b),
                 Value::Number(n) => {
                     if let Some(u) = n.as_u64() {
                         Term::integer(u)
+                    } else if let Some(i) = n.as_i64() {
+                        Term::Literal {
+                            value: i.to_string(),
+                            datatype: "http://www.w3.org/2001/XMLSchema#integer".into(),
+                        }
                     } else if let Some(f) = n.as_f64() {
                         Term::double(f)
                     } else {
@@ -92,7 +118,7 @@ fn emit_value(g: &mut Graph, parent: &str, file: &str, path: &str, val: &Value) 
                     }
                 }
                 Value::String(s) => Term::string(s),
-                Value::Null => Term::string("null"),
+                Value::Null => Term::iri(iri("Null")),
                 Value::Array(_) | Value::Object(_) => unreachable!(),
             };
             g.insert(&entry, iri("value"), term);
@@ -172,6 +198,9 @@ fn parse_toml_scalar(file: &str, line: usize, col: usize, s: &str) -> Result<Val
     }
     if let Ok(u) = s.parse::<u64>() {
         return Ok(Value::Number(u.into()));
+    }
+    if let Ok(i) = s.parse::<i64>() {
+        return Ok(Value::Number(i.into()));
     }
     if let Ok(f) = s.parse::<f64>() {
         if let Some(num) = serde_json::Number::from_f64(f) {
