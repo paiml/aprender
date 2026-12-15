@@ -1,3 +1,5 @@
+# An edit to this file makes CI run the full test tier. Releases are tagged only
+# from a commit whose push to main ran that tier.
 [workspace]
 members = [
     ".",
