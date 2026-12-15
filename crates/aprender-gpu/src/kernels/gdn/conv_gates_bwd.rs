@@ -56,6 +56,7 @@ fn load_tap(
     )
 }
 /// Backward PTX kernel for causal depthwise `conv1d + SiLU`.
+/// Callers must zero-initialize `dx_ptr` and `dw_ptr` before launch (kernel accumulates `+=`).
 #[derive(Debug, Clone, Copy)]
 pub struct CausalConv1dSiluBwdKernel {
     /// Sequence length, channel dimension, and kernel width.
