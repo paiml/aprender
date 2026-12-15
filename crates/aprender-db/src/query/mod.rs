@@ -141,11 +141,13 @@ impl QueryEngine {
     }
 
     fn parse_select_query(query: &Query) -> crate::Result<QueryPlan> {
-        // A CTE body's row limit or DML is never executed: refuse it, never drop it.
+        // A CTE body is never executed. Its WHERE, FETCH, LIMIT and OFFSET are refused,
+        // not dropped. Its other clauses (projection, FROM, GROUP BY, ORDER BY) are still
+        // dropped without error, so the plan names the CTE's own name as the table.
         for cte in query.with.iter().flat_map(|with| &with.cte_tables) {
-            if query_has_row_limit(&cte.query)? {
+            if cte_body_is_unsupported(&cte.query)? {
                 return Err(crate::Error::ParseError(format!(
-                    "WITH: FETCH/LIMIT/OFFSET inside CTE `{}` is not supported",
+                    "WITH: WHERE/FETCH/LIMIT/OFFSET inside CTE `{}` is not supported",
                     cte.alias.name.value
                 )));
             }
@@ -334,34 +336,42 @@ impl QueryEngine {
     }
 }
 
-/// True when `query` carries FETCH, LIMIT or OFFSET in its own clauses, in its
-/// body (following parenthesised and set-operation sides), or in any nested CTE.
-fn query_has_row_limit(query: &Query) -> crate::Result<bool> {
-    if query.fetch.is_some() || query.limit.is_some() || query.offset.is_some() {
-        return Ok(true);
-    }
-    if let Some(with) = &query.with {
-        for cte in &with.cte_tables {
-            if query_has_row_limit(&cte.query)? {
-                return Ok(true);
-            }
-        }
-    }
-    set_expr_has_row_limit(&query.body)
+/// True when a CTE body carries a WHERE, FETCH, LIMIT or OFFSET: in its own clauses,
+/// in its body (following parenthesised and set-operation sides), or in a nested CTE.
+/// A body WHERE is refused too, because the rows it filters are never read.
+fn cte_body_is_unsupported(query: &Query) -> crate::Result<bool> {
+    Ok(has_own_row_limit(query)
+        || nested_ctes_are_unsupported(query)?
+        || set_expr_is_unsupported(&query.body)?)
 }
 
-fn set_expr_has_row_limit(body: &SetExpr) -> crate::Result<bool> {
+fn has_own_row_limit(query: &Query) -> bool {
+    query.fetch.is_some() || query.limit.is_some() || query.offset.is_some()
+}
+
+fn nested_ctes_are_unsupported(query: &Query) -> crate::Result<bool> {
+    for cte in query.with.iter().flat_map(|with| &with.cte_tables) {
+        if cte_body_is_unsupported(&cte.query)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn set_expr_is_unsupported(body: &SetExpr) -> crate::Result<bool> {
     match body {
         // A SELECT's own LIMIT/FETCH sits on the enclosing Query, checked above.
-        SetExpr::Select(_) | SetExpr::Values(_) => Ok(false),
-        SetExpr::Query(query) => query_has_row_limit(query),
+        SetExpr::Select(select) => Ok(select.selection.is_some()),
+        SetExpr::Values(_) | SetExpr::Table(_) => Ok(false),
+        SetExpr::Query(query) => cte_body_is_unsupported(query),
         SetExpr::SetOperation { left, right, .. } => {
-            Ok(set_expr_has_row_limit(left)? || set_expr_has_row_limit(right)?)
+            Ok(set_expr_is_unsupported(left)? || set_expr_is_unsupported(right)?)
         }
-        // Exhaustive on purpose: a new sqlparser variant must fail to compile here.
-        SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Table(_) => Err(
-            crate::Error::ParseError("WITH: INSERT/UPDATE/TABLE CTE body is not supported".into()),
-        ),
+        // Data-modifying bodies. Exhaustive on purpose: a new sqlparser variant must
+        // fail to compile here.
+        SetExpr::Insert(_) | SetExpr::Update(_) => {
+            Err(crate::Error::ParseError("WITH: INSERT/UPDATE CTE body is not supported".into()))
+        }
     }
 }
 
@@ -462,11 +472,15 @@ mod tests {
 
     #[test]
     fn cte_data_modifying_bodies_are_refused() {
-        assert!(is_parse_error("WITH t AS (INSERT INTO s (a) SELECT a FROM u) SELECT a FROM t"));
-        assert!(is_parse_error(
-            "WITH t AS (INSERT INTO s (a) SELECT a FROM u LIMIT 3) SELECT a FROM t"
-        ));
-        assert!(is_parse_error("WITH t AS (UPDATE s SET a = 1 RETURNING a) SELECT a FROM t"));
+        assert_cte_refused(
+            "WITH t AS (INSERT INTO s (a) SELECT a FROM u) SELECT a FROM t",
+            "INSERT",
+        );
+        assert_cte_refused(
+            "WITH t AS (INSERT INTO s (a) SELECT a FROM u LIMIT 3) SELECT a FROM t",
+            "INSERT",
+        );
+        assert_cte_refused("WITH t AS (UPDATE s SET a = 1 RETURNING a) SELECT a FROM t", "UPDATE");
     }
 
     #[test]
@@ -479,6 +493,34 @@ mod tests {
     fn cte_union_body_without_limit_parses() {
         let sql = "WITH t AS ((SELECT a FROM s) UNION ALL (SELECT a FROM u)) SELECT a FROM t";
         assert_eq!(parse_ok(sql).limit, None);
+    }
+
+    fn assert_cte_refused(sql: &str, needle: &str) {
+        match QueryEngine::new().parse(sql) {
+            Err(crate::Error::ParseError(msg)) => assert!(msg.contains(needle), "{msg}"),
+            other => panic!("expected a WITH parse refusal for {sql}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cte_table_body_is_a_read_not_refused() {
+        // sqlparser 0.52 cannot parse `TABLE s` in a CTE body (its syntax error
+        // is the only refusal today), so the guard arm is exercised on the node.
+        let table = sqlparser::ast::Table { table_name: Some("s".into()), schema_name: None };
+        let body = SetExpr::Table(Box::new(table));
+        assert!(matches!(set_expr_is_unsupported(&body), Ok(false)));
+    }
+
+    #[test]
+    fn cte_where_body_is_refused_not_dropped() {
+        assert_cte_refused("WITH t AS (SELECT a FROM src WHERE a > 5) SELECT a FROM t", "WHERE");
+    }
+
+    #[test]
+    fn cte_subquery_limit_inside_where_is_refused() {
+        let sql =
+            "WITH t AS (SELECT a FROM s WHERE a IN (SELECT a FROM u LIMIT 2)) SELECT a FROM t";
+        assert_cte_refused(sql, "WHERE");
     }
 
     #[test]
