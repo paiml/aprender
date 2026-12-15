@@ -141,6 +141,22 @@ impl QueryEngine {
     }
 
     fn parse_select_query(query: &Query) -> crate::Result<QueryPlan> {
+        // A CTE body's FETCH/LIMIT/OFFSET is never executed, so accepting it
+        // would silently return every row of the CTE's source. Refuse it.
+        if let Some(with) = query.with.as_ref() {
+            for cte in &with.cte_tables {
+                if cte.query.fetch.is_some()
+                    || cte.query.limit.is_some()
+                    || cte.query.offset.is_some()
+                {
+                    return Err(crate::Error::ParseError(format!(
+                        "WITH: FETCH/LIMIT/OFFSET inside CTE `{}` is not supported",
+                        cte.alias.name.value
+                    )));
+                }
+            }
+        }
+
         // Extract SELECT body
         let SetExpr::Select(select) = query.body.as_ref() else {
             return Err(crate::Error::ParseError("Only SELECT queries supported".to_string()));
@@ -379,5 +395,34 @@ mod tests {
     #[test]
     fn limit_and_fetch_together_is_refused() {
         assert!(is_parse_error("SELECT a FROM t LIMIT 2 FETCH FIRST 3 ROWS ONLY"));
+    }
+
+    #[test]
+    fn cte_with_fetch_is_refused_not_dropped() {
+        let sql = "WITH t AS (SELECT a FROM src FETCH FIRST 3 ROWS ONLY) SELECT a FROM t";
+        match QueryEngine::new().parse(sql) {
+            Err(crate::Error::ParseError(msg)) => assert!(msg.contains("WITH"), "{msg}"),
+            other => panic!("CTE FETCH must be a WITH parse error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cte_with_limit_is_refused_not_dropped() {
+        let sql = "WITH t AS (SELECT a FROM src LIMIT 3) SELECT a FROM t";
+        assert!(is_parse_error(sql));
+    }
+
+    #[test]
+    fn cte_without_fetch_or_limit_parses_unchanged() {
+        let with_cte = parse_ok("WITH t AS (SELECT a FROM src) SELECT a FROM t");
+        assert_eq!(with_cte, parse_ok("SELECT a FROM t"));
+        assert_eq!(with_cte.limit, None);
+    }
+
+    #[test]
+    fn top_level_fetch_still_works_alongside_a_cte() {
+        let plan =
+            parse_ok("WITH t AS (SELECT a FROM src) SELECT a FROM t FETCH FIRST 3 ROWS ONLY");
+        assert_eq!(plan.limit, Some(3));
     }
 }
