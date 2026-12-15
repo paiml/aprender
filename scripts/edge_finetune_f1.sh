@@ -33,22 +33,27 @@ run_measure() {
     local data_file="$out/train.jsonl" eval_file="$out/eval.jsonl" recipe_file="$out/recipe.yaml"
     printf '{"instruction":"Say hi","response":"Hello"}\n{"instruction":"Count to 2","response":"1, 2"}\n' > "$data_file"
     printf '{"instruction":"Say bye","response":"Goodbye"}\n' > "$eval_file"
+    local q_model q_data q_eval q_dir
+    q_model=$(jq -Rn --arg v "$model" '$v')
+    q_data=$(jq -Rn --arg v "$data_file" '$v')
+    q_eval=$(jq -Rn --arg v "$eval_file" '$v')
+    q_dir=$(jq -Rn --arg v "$out/finetune" '$v')
     cat > "$recipe_file" <<EOF
 recipe: apr-recipe-v1
 name: edge-finetune-f1
-base: $model
+base: $q_model
 method: qlora
 data:
-  train: $data_file
+  train: $q_data
 eval:
-  heldout: $eval_file
+  heldout: $q_eval
 seed: 42
 training:
   rank: 16
   epochs: 1
   learning_rate: 2e-5
 output:
-  dir: $out/finetune
+  dir: $q_dir
 EOF
     local t0 t1 wall_s rss_kb="" time_log="$out/time.log" rc=0
     t0=$(date +%s)
@@ -102,7 +107,7 @@ EOF
 set -euo pipefail
 [ $# -eq 3 ] && [ "$1" = "finetune" ] && [ "$2" = "--recipe" ] && [ -r "$3" ] || { echo "error: expected finetune --recipe <file>" >&2; exit 2; }
 grep -q '^recipe: apr-recipe-v1$' "$3" || { echo "error: bad recipe schema" >&2; exit 2; }
-out=$(awk '/^  dir: / {print $2; exit}' "$3")
+out=$(awk '/^  dir: / {sub(/^  dir: /, ""); print; exit}' "$3" | jq -r '.')
 [ -n "$out" ] || { echo "error: missing output.dir" >&2; exit 2; }
 mkdir -p "$out"
 printf '{"schema":"apr-recipe-receipt-v1","final_eval_loss":%s}\n' "${STUB_LOSS:-0.42}" > "$out/receipt.json"
