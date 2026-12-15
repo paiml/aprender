@@ -204,21 +204,13 @@ fn read_u32_le(input: &[u8], pos: &mut usize, what: &str) -> Result<u32> {
 }
 
 fn read_u64_le(input: &[u8], pos: &mut usize, what: &str) -> Result<u64> {
-    if *pos + 8 > input.len() {
-        return Err(Error::CorruptedData(format!("missing {what}")));
-    }
-    let v = u64::from_le_bytes([
-        input[*pos],
-        input[*pos + 1],
-        input[*pos + 2],
-        input[*pos + 3],
-        input[*pos + 4],
-        input[*pos + 5],
-        input[*pos + 6],
-        input[*pos + 7],
-    ]);
+    let bytes: [u8; 8] = pos
+        .checked_add(8)
+        .and_then(|end| input.get(*pos..end))
+        .and_then(|s| s.try_into().ok())
+        .ok_or_else(|| Error::CorruptedData(format!("missing {what}")))?;
     *pos += 8;
-    Ok(v)
+    Ok(u64::from_le_bytes(bytes))
 }
 
 fn read_window_size(input: &[u8], pos: &mut usize, single_segment: bool) -> Result<u64> {
@@ -289,7 +281,20 @@ fn decompress_block(input: &[u8], output: &mut [u8]) -> Result<usize> {
         return Ok(0);
     }
 
-    // Read literals section header
+    let (lit_size, lit_end) = decode_literals_section(input, output)?;
+
+    // No sequences section, or a zero sequence count: literals only.
+    if sequences_absent(input, lit_end) {
+        return Ok(lit_size);
+    }
+
+    // Full sequence decoding would go here
+    // For now, return error for non-zero sequences
+    Err(Error::Unsupported("sequence decoding".to_string()))
+}
+
+/// Decode the literals section into `output`. Returns `(lit_size, lit_end)`.
+fn decode_literals_section(input: &[u8], output: &mut [u8]) -> Result<(usize, usize)> {
     let (lit_type, lit_size, lit_header_size) = read_literals_header(input)?;
 
     if lit_header_size >= input.len() {
@@ -299,12 +304,7 @@ fn decompress_block(input: &[u8], output: &mut [u8]) -> Result<usize> {
     }
 
     let lit_start = lit_header_size;
-    let lit_end = lit_start
-        + match lit_type {
-            0 => lit_size, // Raw literals
-            1 => 1,        // RLE
-            _ => lit_size, // Compressed (simplified)
-        };
+    let lit_end = lit_start + literal_payload_len(lit_type, lit_size);
 
     if lit_end > input.len() {
         return Err(Error::CorruptedData(
@@ -312,52 +312,53 @@ fn decompress_block(input: &[u8], output: &mut [u8]) -> Result<usize> {
         ));
     }
 
-    // Handle literals
-    match lit_type {
-        0 => {
-            // Raw literals
-            if lit_size > output.len() {
-                return Err(Error::BufferTooSmall {
-                    needed: lit_size,
-                    available: output.len(),
-                });
-            }
-            output[..lit_size].copy_from_slice(&input[lit_start..lit_end]);
-        }
-        1 => {
-            // RLE literals
-            let byte = input[lit_start];
-            if lit_size > output.len() {
-                return Err(Error::BufferTooSmall {
-                    needed: lit_size,
-                    available: output.len(),
-                });
-            }
-            for i in 0..lit_size {
-                output[i] = byte;
-            }
-        }
-        _ => {
-            // Compressed literals - simplified handling
-            return Err(Error::Unsupported("compressed literals".to_string()));
-        }
+    if lit_type == 0 {
+        copy_raw_literals(&input[lit_start..lit_end], lit_size, output)?;
+    } else if lit_type == 1 {
+        fill_rle_literals(input[lit_start], lit_size, output)?;
+    } else {
+        // Compressed literals - simplified handling
+        return Err(Error::Unsupported("compressed literals".to_string()));
     }
 
-    // Read sequences section
-    let seq_start = lit_end;
-    if seq_start >= input.len() {
-        // No sequences, just literals
-        return Ok(lit_size);
-    }
+    Ok((lit_size, lit_end))
+}
 
-    let num_sequences = input[seq_start] as usize;
-    if num_sequences == 0 {
-        return Ok(lit_size);
+/// Number of input bytes the literals payload occupies: one byte for RLE,
+/// `lit_size` otherwise (raw, and compressed in the simplified model).
+fn literal_payload_len(lit_type: u8, lit_size: usize) -> usize {
+    if lit_type == 1 {
+        1
+    } else {
+        lit_size
     }
+}
 
-    // Full sequence decoding would go here
-    // For now, return error for non-zero sequences
-    Err(Error::Unsupported("sequence decoding".to_string()))
+fn copy_raw_literals(payload: &[u8], lit_size: usize, output: &mut [u8]) -> Result<()> {
+    if lit_size > output.len() {
+        return Err(Error::BufferTooSmall {
+            needed: lit_size,
+            available: output.len(),
+        });
+    }
+    output[..lit_size].copy_from_slice(payload);
+    Ok(())
+}
+
+fn fill_rle_literals(byte: u8, lit_size: usize, output: &mut [u8]) -> Result<()> {
+    if lit_size > output.len() {
+        return Err(Error::BufferTooSmall {
+            needed: lit_size,
+            available: output.len(),
+        });
+    }
+    output[..lit_size].fill(byte);
+    Ok(())
+}
+
+/// True when the sequences section is missing or declares zero sequences.
+fn sequences_absent(input: &[u8], seq_start: usize) -> bool {
+    seq_start >= input.len() || input[seq_start] == 0
 }
 
 fn read_literals_header(input: &[u8]) -> Result<(u8, usize, usize)> {
@@ -757,5 +758,58 @@ mod tests {
         assert!(result.is_ok());
         let header = result.unwrap();
         assert!(header.checksum);
+    }
+
+    #[test]
+    fn test_read_u64_le_pos_usize_max_is_truncation_error() {
+        let input = [0u8; 16];
+        let mut pos = usize::MAX;
+        assert!(matches!(
+            read_u64_le(&input, &mut pos, "frame content size"),
+            Err(Error::CorruptedData(_))
+        ));
+    }
+
+    #[test]
+    fn test_read_u64_le_pos_usize_max_minus_7_is_truncation_error() {
+        let input = [0u8; 16];
+        let mut pos = usize::MAX - 7;
+        assert!(matches!(
+            read_u64_le(&input, &mut pos, "frame content size"),
+            Err(Error::CorruptedData(_))
+        ));
+    }
+
+    #[test]
+    fn test_read_u64_le_pos_usize_max_minus_8_is_truncation_error() {
+        let input = [0u8; 16];
+        let mut pos = usize::MAX - 8;
+        assert!(matches!(
+            read_u64_le(&input, &mut pos, "frame content size"),
+            Err(Error::CorruptedData(_))
+        ));
+    }
+
+    #[test]
+    fn test_read_u64_le_exact_fit_at_end_is_ok() {
+        // len = 16, pos = len - 8 = 8: the last valid 8-byte read.
+        let mut input = [0u8; 16];
+        input[8..].copy_from_slice(&0x0102_0304_0506_0708u64.to_le_bytes());
+        let mut pos = 8;
+        let v = read_u64_le(&input, &mut pos, "frame content size").expect("exact fit");
+        assert_eq!(v, 0x0102_0304_0506_0708);
+        assert_eq!(pos, 16);
+    }
+
+    #[test]
+    fn test_read_u64_le_one_past_fit_is_truncation_error() {
+        // len = 16, pos = len - 7 = 9: only 7 bytes remain.
+        let input = [0u8; 16];
+        let mut pos = 9;
+        assert!(matches!(
+            read_u64_le(&input, &mut pos, "frame content size"),
+            Err(Error::CorruptedData(_))
+        ));
+        assert_eq!(pos, 9, "pos must not advance on error");
     }
 }
