@@ -200,3 +200,6 @@ mod helper_ptx_tests {
         assert!(ptx.contains("setp.gt.f32"), "{ptx}");
     }
 }
+
+mod conv_gates_bwd;
+pub use conv_gates_bwd::{CausalConv1dSiluBwdKernel, GdnGatesBwdKernel};
