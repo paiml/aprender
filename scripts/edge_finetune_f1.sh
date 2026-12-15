@@ -30,13 +30,15 @@ run_measure() {
     case "$out" in *..*) die "invalid output dir (..): $out" ;; esac
     rm -rf -- "${out:?}/finetune"
     mkdir -p "${out:?}/finetune"
+    local data_file="$out/train.jsonl"
+    printf '{"instruction":"Say hi","response":"Hello"}\n{"instruction":"Count to 2","response":"1, 2"}\n' > "$data_file"
     local t0 t1 wall_s rss_kb="" time_log="$out/time.log" rc=0
     t0=$(date +%s)
     if command -v /usr/bin/time >/dev/null 2>&1; then
-        /usr/bin/time -v "$APR" finetune "$model" --method qlora --rank 16 --learning-rate 2e-5 --output "$out/finetune" >"$out/finetune.log" 2>"$time_log" || rc=$?
+        /usr/bin/time -v "$APR" finetune "$model" --method qlora --rank 16 --epochs 1 --learning-rate 2e-5 --data "$data_file" --output "$out/finetune" >"$out/finetune.log" 2>"$time_log" || rc=$?
         rss_kb=$(awk -F: '/Maximum resident set size/ {gsub(/^[ \t]+/, "", $2); print $2; exit}' "$time_log" 2>/dev/null || true)
     else
-        "$APR" finetune "$model" --method qlora --rank 16 --learning-rate 2e-5 --output "$out/finetune" >"$out/finetune.log" 2>"$time_log" || rc=$?
+        "$APR" finetune "$model" --method qlora --rank 16 --epochs 1 --learning-rate 2e-5 --data "$data_file" --output "$out/finetune" >"$out/finetune.log" 2>"$time_log" || rc=$?
         rss_kb=$(awk '/VmHWM:/ {print $2; exit}' /proc/self/status 2>/dev/null || true)
     fi
     t1=$(date +%s)
@@ -81,10 +83,25 @@ EOF
 #!/usr/bin/env bash
 set -euo pipefail
 out=""
+data=""
+method=""
+rank=""
+lr=""
 while [ $# -gt 0 ]; do
-    case "$1" in --out) echo "error: unexpected argument '--out'" >&2; exit 2 ;; --output) out="$2"; shift 2 ;; *) shift ;; esac
+    case "$1" in
+        finetune) shift ;;
+        --out) echo "error: unexpected argument '--out'" >&2; exit 2 ;;
+        --output) out="$2"; shift 2 ;;
+        --data) data="$2"; shift 2 ;;
+        --method) method="$2"; shift 2 ;;
+        --rank) rank="$2"; shift 2 ;;
+        --learning-rate) lr="$2"; shift 2 ;;
+        --epochs) shift 2 ;;
+        --*) echo "error: unexpected flag '$1'" >&2; exit 2 ;;
+        *) shift ;;
+    esac
 done
-[ -n "$out" ] || { echo "error: missing --output" >&2; exit 2; }
+[ -n "$out" ] && [ -r "$data" ] && [ -n "$method" ] && [ -n "$rank" ] && [ -n "$lr" ] || { echo "error: missing required finetune flags" >&2; exit 2; }
 mkdir -p "$out"
 printf '{"schema":"finetune-receipt-v1","final_eval_loss":0.42}\n' > "$out/receipt.json"
 EOF
@@ -101,10 +118,25 @@ EOF
 #!/usr/bin/env bash
 set -euo pipefail
 out=""
+data=""
+method=""
+rank=""
+lr=""
 while [ $# -gt 0 ]; do
-    case "$1" in --out) echo "error: unexpected argument '--out'" >&2; exit 2 ;; --output) out="$2"; shift 2 ;; *) shift ;; esac
+    case "$1" in
+        finetune) shift ;;
+        --out) echo "error: unexpected argument '--out'" >&2; exit 2 ;;
+        --output) out="$2"; shift 2 ;;
+        --data) data="$2"; shift 2 ;;
+        --method) method="$2"; shift 2 ;;
+        --rank) rank="$2"; shift 2 ;;
+        --learning-rate) lr="$2"; shift 2 ;;
+        --epochs) shift 2 ;;
+        --*) echo "error: unexpected flag '$1'" >&2; exit 2 ;;
+        *) shift ;;
+    esac
 done
-[ -n "$out" ] || { echo "error: missing --output" >&2; exit 2; }
+[ -n "$out" ] && [ -r "$data" ] && [ -n "$method" ] && [ -n "$rank" ] && [ -n "$lr" ] || { echo "error: missing required finetune flags" >&2; exit 2; }
 mkdir -p "$out"
 printf '{"schema":"finetune-receipt-v1","final_eval_loss":-1.0}\n' > "$out/receipt.json"
 EOF
