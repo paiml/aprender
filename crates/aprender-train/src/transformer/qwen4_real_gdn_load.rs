@@ -1,6 +1,6 @@
 //! G9 S2 (#8892): real Qwen4 GDN layer loader from a [`Qwen4SplitReader`].
 
-use super::qwen4_real_load::{read_either, read_f32, read_quant, QuantTensor};
+use super::qwen4_real_load::{read_dequant_f32, read_either_dequant, read_quant, QuantTensor};
 use crate::{Error, Result};
 use realizar::gguf::qwen4_split_reader::Qwen4SplitReader;
 use realizar::qwen4_cpu_model::Qwen4CpuModelConfig;
@@ -47,7 +47,7 @@ fn refuse_layer(il: usize, kind: &str, tensor: &str) -> Error {
 }
 
 fn f32_checked(reader: &Qwen4SplitReader, name: &str, want: usize) -> Result<Vec<f32>> {
-    let v = read_f32(reader, name)?;
+    let v = read_dequant_f32(reader, name)?;
     if v.len() != want {
         return Err(Error::InvalidParameter(format!(
             "tensor {name}: expected {want} elements, got {}",
@@ -122,8 +122,12 @@ pub fn load_gdn_layer(reader: &Qwen4SplitReader, il: usize) -> Result<Qwen4RealG
     let ssm_dt_bias = f32_checked(reader, &t("ssm_dt.bias"), nv)?;
     let ssm_a = f32_checked(reader, &t("ssm_a"), nv)?;
     let ssm_norm = f32_checked(reader, &t("ssm_norm.weight"), hv)?;
-    let beta_alpha =
-        read_either(reader, il, "ssm_beta_alpha.weight", ["ssm_beta.weight", "ssm_alpha.weight"])?;
+    let beta_alpha = read_either_dequant(
+        reader,
+        il,
+        "ssm_beta_alpha.weight",
+        ["ssm_beta.weight", "ssm_alpha.weight"],
+    )?;
     if beta_alpha.len() != 2 * nv * h {
         return Err(Error::InvalidParameter(format!(
             "tensor blk.{il}.ssm_beta_alpha.weight: expected {} elements, got {}",
