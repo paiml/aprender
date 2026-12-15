@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "apr-cli"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "anyhow",
  "aprender-bio",
@@ -291,10 +291,10 @@ dependencies = [
  "bytemuck",
  "chrono",
  "clap",
- "colored 2.2.0",
+ "colored",
  "crossterm 0.28.1",
  "dhat",
- "dirs 5.0.1",
+ "dirs",
  "futures-util",
  "gag",
  "glob",
@@ -329,12 +329,12 @@ dependencies = [
 
 [[package]]
 name = "apr-format"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-legacy-codec",
  "cargo_metadata",
  "half",
- "lz4_flex 0.11.6",
+ "lz4_flex 0.14.0",
  "memmap2",
  "proptest",
  "rmp-serde",
@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "aprender"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "apr-cli",
  "aprender-core",
@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-bench-compute"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-core",
  "criterion 0.7.0",
@@ -364,7 +364,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-bench-tokenizer"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-core",
  "criterion 0.7.0",
@@ -373,21 +373,21 @@ dependencies = [
 
 [[package]]
 name = "aprender-bio"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "aprender-build-sha"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "aprender-cbtop"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "anyhow",
  "aprender-build-sha",
@@ -399,7 +399,7 @@ dependencies = [
  "aprender-test-lib",
  "clap",
  "crossterm 0.28.1",
- "dirs 5.0.1",
+ "dirs",
  "libc",
  "pollster",
  "proptest",
@@ -412,13 +412,13 @@ dependencies = [
 
 [[package]]
 name = "aprender-cgp"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "anyhow",
  "aprender-build-sha",
  "aprender-gpu",
  "clap",
- "colored 3.1.1",
+ "colored",
  "comfy-table 7.1.4",
  "num_cpus",
  "proptest",
@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-ci-tools"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "aprender-rollup",
@@ -448,16 +448,16 @@ dependencies = [
 
 [[package]]
 name = "aprender-common"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "clap",
- "lz4_flex 0.11.6",
+ "lz4_flex 0.14.0",
  "zstd",
 ]
 
 [[package]]
 name = "aprender-compute"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "anyhow",
  "aprender-contracts",
@@ -476,7 +476,7 @@ dependencies = [
  "criterion 0.7.0",
  "crossterm 0.28.1",
  "dhat",
- "dirs 5.0.1",
+ "dirs",
  "faer",
  "futures-intrusive",
  "half",
@@ -506,12 +506,12 @@ dependencies = [
 
 [[package]]
 name = "aprender-compute-xtask"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "anyhow",
  "aprender-build-sha",
  "clap",
- "colored 2.2.0",
+ "colored",
  "regex",
  "serial_test",
  "tempfile",
@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-contracts"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-contracts-macros",
  "blake3",
@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-contracts-cli"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "aprender-common",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-contracts-macros"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -569,7 +569,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-contrastive-data"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-contracts-macros",
  "aprender-rand",
@@ -584,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-core"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aes-gcm",
  "alsa",
@@ -604,7 +604,7 @@ dependencies = [
  "argon2",
  "criterion 0.7.0",
  "ctrlc",
- "dirs 6.0.0",
+ "dirs",
  "ed25519-dalek",
  "getrandom 0.2.17",
  "half",
@@ -612,7 +612,7 @@ dependencies = [
  "hf-xet",
  "hkdf",
  "js-sys",
- "lz4_flex 0.11.6",
+ "lz4_flex 0.14.0",
  "memmap2",
  "minijinja",
  "proptest",
@@ -638,7 +638,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-cuda-edge"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-gpu",
  "proptest",
@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-cupti"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "bindgen",
  "bitflags 2.13.0",
@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-data"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aes-gcm",
  "aprender-build-sha",
@@ -671,7 +671,7 @@ dependencies = [
  "assert_cmd",
  "aws-config",
  "aws-sdk-s3",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "chrono",
  "clap",
@@ -683,7 +683,7 @@ dependencies = [
  "hex",
  "hkdf",
  "js-sys",
- "lz4_flex 0.11.6",
+ "lz4_flex 0.14.0",
  "memmap2",
  "nu-ansi-term",
  "parquet",
@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-db"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "anyhow",
  "aprender-build-sha",
@@ -730,7 +730,7 @@ dependencies = [
  "duckdb",
  "futures-intrusive",
  "js-sys",
- "lz4_flex 0.11.6",
+ "lz4_flex 0.14.0",
  "parquet",
  "proptest",
  "prost 0.13.5",
@@ -758,11 +758,11 @@ dependencies = [
 
 [[package]]
 name = "aprender-decide"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-contracts-macros",
  "aprender-core",
- "base64 0.22.1",
+ "base64 0.23.1",
  "rayon",
  "safetensors 0.4.5",
  "serde",
@@ -777,7 +777,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-distribute"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-compute",
  "aprender-db",
@@ -807,14 +807,14 @@ dependencies = [
 
 [[package]]
 name = "aprender-explain"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "aprender-gpu",
  "aprender-present-core",
  "aprender-present-terminal",
  "clap",
- "colored 2.2.0",
+ "colored",
  "crossterm 0.28.1",
  "pretty_assertions",
  "proptest",
@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-fft"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-gemm-codegen"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-gpu"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-common",
  "aprender-simulate",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-graph"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "anyhow",
  "aprender-compute",
@@ -883,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-image"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
@@ -892,14 +892,14 @@ dependencies = [
 
 [[package]]
 name = "aprender-legacy-codec"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "aprender-mcp"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "inventory",
  "jsonschema",
@@ -912,7 +912,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-monte-carlo"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender",
  "assert_cmd",
@@ -931,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-notebook"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "serde",
  "serde-saphyr",
@@ -944,7 +944,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-orchestrate"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "anyhow",
  "aprender-build-sha",
@@ -972,14 +972,14 @@ dependencies = [
  "async-stream",
  "async-trait",
  "axum 0.7.9",
- "base64 0.22.1",
+ "base64 0.23.1",
  "blake3",
  "cargo_metadata",
  "chrono",
  "clap",
  "criterion 0.8.2",
  "crossterm 0.28.1",
- "dirs 5.0.1",
+ "dirs",
  "filetime",
  "futures-util",
  "glob",
@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-cli"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "aprender-contracts",
@@ -1031,7 +1031,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-core"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-contracts",
  "aprender-contracts-macros",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-layout"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-present-core",
  "criterion 0.7.0",
@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-lib"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-contracts",
  "aprender-legacy-codec",
@@ -1086,14 +1086,14 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-terminal"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "aprender-contracts",
  "aprender-present-core",
  "bitvec",
  "clap",
- "compact_str 0.8.2",
+ "compact_str",
  "criterion 0.7.0",
  "crossterm 0.28.1",
  "proptest",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-test"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-present-core",
  "aprender-present-test-macros",
@@ -1119,7 +1119,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-test-macros"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1128,7 +1128,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-widgets"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-present-core",
  "aprender-present-yaml",
@@ -1140,7 +1140,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-yaml"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-present-core",
  "proptest",
@@ -1151,7 +1151,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-profile"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "addr2line 0.25.1",
  "anyhow",
@@ -1204,7 +1204,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-profile-core"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "hex",
  "serde",
@@ -1214,7 +1214,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-ptx-debug"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "clap",
@@ -1224,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-pv-grade"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-contracts",
  "serde",
@@ -1236,7 +1236,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-qa-certify"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "chrono",
@@ -1248,7 +1248,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-qa-cli"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "aprender-qa-certify",
@@ -1257,7 +1257,7 @@ dependencies = [
  "aprender-qa-runner",
  "chrono",
  "clap",
- "colored 2.2.0",
+ "colored",
  "ctrlc",
  "safetensors 0.4.5",
  "serde",
@@ -1268,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-qa-gen"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1285,13 +1285,13 @@ dependencies = [
 
 [[package]]
 name = "aprender-qa-report"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "anyhow",
  "aprender-qa-gen",
  "aprender-qa-runner",
  "chrono",
- "colored 2.2.0",
+ "colored",
  "csv",
  "proptest",
  "serde",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-qa-runner"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "anyhow",
  "aprender-qa-gen",
@@ -1328,7 +1328,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-quant"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "half",
  "serde_json",
@@ -1336,7 +1336,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-rag"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-common",
  "aprender-compute",
@@ -1346,7 +1346,7 @@ dependencies = [
  "async-trait",
  "criterion 0.6.0",
  "fastembed",
- "lz4_flex 0.11.6",
+ "lz4_flex 0.14.0",
  "proptest",
  "rand 0.9.4",
  "rand_chacha 0.9.0",
@@ -1365,7 +1365,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-rag-cli"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "anyhow",
  "aprender-build-sha",
@@ -1379,13 +1379,14 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
 ]
 
 [[package]]
 name = "aprender-rand"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
@@ -1394,7 +1395,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-registry"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "anyhow",
  "aprender-core",
@@ -1424,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-review-experiment"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "half",
  "regex",
@@ -1438,21 +1439,21 @@ dependencies = [
 
 [[package]]
 name = "aprender-rollup"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "aprender-scene-ir"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "aprender-serve"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "anyhow",
  "approx",
@@ -1492,7 +1493,7 @@ dependencies = [
  "jsonschema",
  "libc",
  "llguidance",
- "lz4_flex 0.11.6",
+ "lz4_flex 0.14.0",
  "memmap2",
  "mime",
  "minijinja",
@@ -1526,12 +1527,12 @@ dependencies = [
 
 [[package]]
 name = "aprender-shell"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-core",
  "clap",
  "criterion 0.7.0",
- "dirs 5.0.1",
+ "dirs",
  "proptest",
  "rpassword",
  "serde",
@@ -1541,9 +1542,9 @@ dependencies = [
 
 [[package]]
 name = "aprender-simbake"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "roxmltree 0.21.1",
  "serde_json",
  "sha2 0.10.9",
@@ -1551,7 +1552,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-simulate"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "aprender-contracts",
@@ -1596,7 +1597,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-simulate-webgl"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-simulate",
  "aprender-test-lib",
@@ -1609,7 +1610,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-solve"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "criterion 0.7.0",
  "half",
@@ -1619,7 +1620,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-sparse"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
@@ -1628,7 +1629,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-tensor"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
@@ -1637,7 +1638,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-test-cli"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "aprender-test-lib",
@@ -1666,7 +1667,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-test-derive"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1676,7 +1677,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-test-js-gen"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "blake3",
  "chrono",
@@ -1692,7 +1693,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-test-lib"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-compute",
  "aprender-legacy-codec",
@@ -1701,14 +1702,14 @@ dependencies = [
  "aprender-test-derive",
  "aprender-test-lib",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bollard",
  "chromiumoxide",
  "criterion 0.5.1",
  "crossterm 0.28.1",
  "flate2",
  "futures",
- "gif 0.13.3",
+ "gif",
  "image",
  "js-sys",
  "mp4",
@@ -1737,7 +1738,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-test-showcase"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-present-terminal",
  "aprender-test-lib",
@@ -1754,7 +1755,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-train"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "approx",
  "aprender-common",
@@ -1782,7 +1783,7 @@ dependencies = [
  "criterion 0.7.0",
  "ctrlc",
  "dhat",
- "dirs 5.0.1",
+ "dirs",
  "ed25519-dalek",
  "fs4",
  "getrandom 0.3.4",
@@ -1824,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-train-bench"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "aprender-train",
@@ -1842,7 +1843,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-train-common"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-viz",
  "clap",
@@ -1854,7 +1855,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-train-distill"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "aprender-train",
@@ -1876,7 +1877,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-train-inspect"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "aprender-train",
@@ -1893,7 +1894,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-train-lora"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "aprender-train",
@@ -1910,7 +1911,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-train-protocol"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-contracts",
  "serde",
@@ -1920,13 +1921,13 @@ dependencies = [
 
 [[package]]
 name = "aprender-train-shell"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "aprender-train",
  "aprender-train-common",
  "clap",
- "dirs 5.0.1",
+ "dirs",
  "proptest",
  "rustyline",
  "serde",
@@ -1937,7 +1938,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-train-wasm"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "proptest",
  "serde",
@@ -1948,7 +1949,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-tsp"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender",
  "assert_cmd",
@@ -1963,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-update"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "flate2",
  "semver",
@@ -1977,7 +1978,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-verify"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "chrono",
  "criterion 0.5.1",
@@ -1989,7 +1990,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-verify-ml"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "aprender-compute",
@@ -1999,7 +2000,7 @@ dependencies = [
  "arrow 60.0.0",
  "clap",
  "criterion 0.7.0",
- "indicatif 0.18.4",
+ "indicatif 0.17.11",
  "parquet",
  "pest",
  "pest_derive",
@@ -2021,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-viz"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "approx",
  "aprender-common",
@@ -2032,13 +2033,13 @@ dependencies = [
  "aprender-present-core",
  "arrow-array 60.2.0",
  "arrow-schema 60.2.0",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "clap",
  "criterion 0.6.0",
  "csv",
  "flate2",
- "gif 0.13.3",
+ "gif",
  "js-sys",
  "kurbo 0.13.1",
  "libc",
@@ -2047,7 +2048,7 @@ dependencies = [
  "png 0.17.16",
  "proptest",
  "resvg 0.45.1",
- "roxmltree 0.20.0",
+ "roxmltree 0.21.1",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -2062,7 +2063,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-zram"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-zram-adaptive",
  "aprender-zram-core",
@@ -2072,7 +2073,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-zram-adaptive"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-zram-core",
  "proptest",
@@ -2081,7 +2082,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-zram-cli"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "aprender-zram-adaptive",
@@ -2096,7 +2097,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-zram-core"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-gpu",
  "criterion 0.7.0",
@@ -2108,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-zram-generator"
-version = "0.76.1"
+version = "0.76.2"
 dependencies = [
  "aprender-build-sha",
  "aprender-zram-core",
@@ -4151,16 +4152,6 @@ checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 
 [[package]]
 name = "colored"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "117725a109d387c937a1533ce01b450cbde6b88abceea8473c4d7a85853cda3c"
-dependencies = [
- "lazy_static",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "colored"
 version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
@@ -4240,20 +4231,6 @@ checksum = "b96a46ad395a5e00676eddaca4a45ed78b29c08be5a878d35e4b071c625637dd"
 dependencies = [
  "unicode-segmentation",
  "unicode-width 0.2.0",
-]
-
-[[package]]
-name = "compact_str"
-version = "0.8.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7fd622ebbb56a5b2ccb651b32b911cdeb2a9b4b11776b2473bf26a26a286244e"
-dependencies = [
- "castaway",
- "cfg-if 1.0.4",
- "itoa",
- "rustversion",
- "ryu",
- "static_assertions",
 ]
 
 [[package]]
@@ -5310,32 +5287,11 @@ dependencies = [
 
 [[package]]
 name = "dirs"
-version = "5.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44c45a9d03d6676652bcb5e724c7e988de1acad23a711b5217ab9cbecbec2225"
-dependencies = [
- "dirs-sys 0.4.1",
-]
-
-[[package]]
-name = "dirs"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3e8aa94d75141228480295a7d0e7feb620b1a5ad9f12bc40be62411e38cce4e"
 dependencies = [
- "dirs-sys 0.5.0",
-]
-
-[[package]]
-name = "dirs-sys"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "520f05a5cbd335fae5a99ff7a6ab8627577660ee5cfd6a94a6a929b52ff0321c"
-dependencies = [
- "libc",
- "option-ext",
- "redox_users 0.4.6",
- "windows-sys 0.48.0",
+ "dirs-sys",
 ]
 
 [[package]]
@@ -5346,7 +5302,7 @@ checksum = "e01a3366d27ee9890022452ee61b2b63a67e6f13f58900b651ff5665f0bb1fab"
 dependencies = [
  "libc",
  "option-ext",
- "redox_users 0.5.2",
+ "redox_users",
  "windows-sys 0.61.2",
 ]
 
@@ -6429,16 +6385,6 @@ dependencies = [
 
 [[package]]
 name = "gif"
-version = "0.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ae047235e33e2829703574b54fdec96bfbad892062d97fed2f76022287de61b"
-dependencies = [
- "color_quant",
- "weezl",
-]
-
-[[package]]
-name = "gif"
 version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
@@ -6920,7 +6866,7 @@ version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aef3982638978efa195ff11b305f51f1f22f4f0a6cabee7af79b383ebee6a213"
 dependencies = [
- "dirs 6.0.0",
+ "dirs",
  "futures",
  "http 1.4.2",
  "indicatif 0.18.4",
@@ -7382,7 +7328,7 @@ dependencies = [
  "byteorder-lite",
  "color_quant",
  "exr",
- "gif 0.14.2",
+ "gif",
  "image-webp",
  "moxcms",
  "num-traits",
@@ -8056,15 +8002,6 @@ name = "lru-slab"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
-
-[[package]]
-name = "lz4_flex"
-version = "0.11.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "373f5eceeeab7925e0c1098212f2fbc4d416adec9d35051a6ab251e824c1854a"
-dependencies = [
- "twox-hash",
-]
 
 [[package]]
 name = "lz4_flex"
@@ -10426,17 +10363,6 @@ dependencies = [
 
 [[package]]
 name = "redox_users"
-version = "0.4.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba009ff324d1fc1b900bd1fdb31564febe58a8ccc8a6fdbb93b543d33b13ca43"
-dependencies = [
- "getrandom 0.2.17",
- "libredox",
- "thiserror 1.0.69",
-]
-
-[[package]]
-name = "redox_users"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a4e608c6638b9c18977b00b475ac1f28d14e84b27d8d42f70e0bf1e3dec127ac"
@@ -10687,7 +10613,7 @@ version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9be183ad6a216aa96f33e4c8033b0988b8b3ea6fd2359d19af5bac4643fd8e81"
 dependencies = [
- "gif 0.14.2",
+ "gif",
  "image-webp",
  "log",
  "pico-args",
@@ -11487,7 +11413,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32824fab5e16e6c4d86dc1ba84489390419a39f97699852b66480bb87d297ed8"
 dependencies = [
  "bstr",
- "dirs 6.0.0",
+ "dirs",
  "os_str_bytes",
 ]
 
@@ -12417,7 +12343,7 @@ checksum = "b238e22d44a15349529690fb07bd645cf58149a1b1e44d6cb5bd1641ff1a6223"
 dependencies = [
  "ahash",
  "aho-corasick",
- "compact_str 0.9.1",
+ "compact_str",
  "dary_heap",
  "derive_builder",
  "esaxx-rs",
@@ -12451,7 +12377,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "44e5bea67576e04b6ff8564c5d9e09c2ef0cf476502245f2f120e497769d3112"
 dependencies = [
  "ahash",
- "compact_str 0.9.1",
+ "compact_str",
  "daachorse",
  "dary_heap",
  "derive_builder",
@@ -15437,10 +15363,10 @@ dependencies = [
  "async-trait",
  "bytes",
  "chrono",
- "colored 3.1.1",
+ "colored",
  "const-str",
  "ctor",
- "dirs 6.0.0",
+ "dirs",
  "futures",
  "git-version",
  "humantime",

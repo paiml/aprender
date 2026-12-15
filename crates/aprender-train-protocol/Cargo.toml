@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Typed training protocol, cache-padded event payloads, and recipe contract schema constants"
-publish = false
+# First crates.io publish: approved by a logged review quorum, 2026-12-14.
 [lib]
 name = "aprender_train_protocol"
 [lints]
@@ -18,7 +18,5 @@ yaml = ["dep:serde-saphyr"]
 serde.workspace = true
 serde_json.workspace = true
 serde-saphyr = { workspace = true, optional = true }
-[build-dependencies]
-provable-contracts.workspace = true
 [dev-dependencies]
 provable-contracts.workspace = true

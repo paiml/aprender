@@ -1182,6 +1182,12 @@ async fn answered_before_the_chain(
     start: Instant,
     cancel: &CancelToken,
 ) -> Option<Response> {
+    // aprender#8824: an out-of-range top_p is refused first, before the model lookup and
+    // before any backend, as the generate routes refuse it (aprender#8808). Ollama
+    // `/api/chat` and `/api/generate` reach this path with their `options.top_p`.
+    if let Some(msg) = request.top_p.and_then(|p| super::types::top_p_refusal(f64::from(p))) {
+        return Some(fail_response(state, StatusCode::BAD_REQUEST, msg));
+    }
     if let Err((status, msg)) = state.apply_request_model(&mut request.model) {
         return Some(fail_response(state, status, msg));
     }

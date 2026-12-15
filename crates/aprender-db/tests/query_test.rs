@@ -168,3 +168,13 @@ fn test_invalid_sql_syntax() {
     assert!(result.is_err(), "Invalid SQL should fail");
     assert!(result.unwrap_err().to_string().contains("parse error"));
 }
+
+#[test]
+fn test_offset_is_rejected_not_silently_dropped() {
+    // OFFSET is not implemented. Silently dropping it returns the first rows
+    // instead of the requested page, which is a wrong result, not a parse error.
+    let engine = QueryEngine::new();
+    let result = engine.parse("SELECT * FROM data ORDER BY score DESC LIMIT 2 OFFSET 3");
+    assert!(result.is_err(), "OFFSET must be rejected, got plan: {:?}", result.ok());
+    assert!(result.unwrap_err().to_string().contains("OFFSET"));
+}

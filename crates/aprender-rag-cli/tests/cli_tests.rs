@@ -694,6 +694,7 @@ fn root_id_rejects_absolute_and_traversal_sources() {
         "\\\\server\\share",
         "C:\\docs\\a.txt",
         "file:///a.txt",
+        "https://x/y.txt",
         "../escape.txt",
     ] {
         assert!(
@@ -778,4 +779,456 @@ fn sqlite_incremental_matches_full_sqlite_doc_ids_with_and_without_root_id() {
         aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, true, true, Some("/abs/bad")))
             .is_err()
     );
+}
+
+// ============================================================================
+// ASSET TABLE TESTS (#8446)
+// ============================================================================
+
+#[test]
+fn rebuilt_index_attaches_asset_to_every_chunk_and_forbids_absolute_sources() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    let sub = docs.join("sub");
+    fs::create_dir_all(&sub).expect("mkdir");
+    fs::write(
+        docs.join("readme.md"),
+        "# Guide\n\nRust retrieval pipeline.",
+    )
+    .expect("write md");
+    fs::write(sub.join("notes.txt"), "Secondary plain text document.").expect("write txt");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("kb")))
+        .expect("initial index");
+    // Rebuild into the same output directory
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("kb")))
+        .expect("rebuilt index");
+
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+
+    assert_eq!(idx.assets.len(), 2);
+    assert!(!idx.chunks.is_empty());
+    idx.validate_assets()
+        .expect("every chunk has a valid asset");
+    for a in &idx.assets {
+        assert_eq!(a.sha256.len(), 64);
+        assert!(
+            !std::path::Path::new(&a.source).is_absolute() && !a.source.starts_with('/'),
+            "asset source must never be absolute: {}",
+            a.source
+        );
+        assert!(
+            a.source.starts_with("kb/"),
+            "expected root_id prefix: {}",
+            a.source
+        );
+    }
+    for c in &idx.chunks {
+        assert!(!c.asset_id.is_empty(), "chunk missing asset_id");
+        assert!(
+            idx.assets.iter().any(|a| a.sha256 == c.asset_id),
+            "chunk asset_id {} missing from asset table",
+            c.asset_id
+        );
+    }
+}
+
+#[test]
+fn asset_table_rejects_absolute_source_and_orphan_chunks() {
+    let mut idx = aprender_rag_cli::PersistedIndex::default();
+    for bad in [
+        "/abs/file.txt",
+        "C:\\win\\file.txt",
+        "file:///a.txt",
+        "../up.txt",
+        "",
+    ] {
+        let err = idx.upsert_asset(aprender_rag_cli::AssetRow {
+            sha256: "a".repeat(64),
+            kind: "text".to_string(),
+            source: bad.to_string(),
+        });
+        assert!(err.is_err(), "must reject invalid/absolute source: {bad}");
+    }
+
+    // An orphan: a chunk whose non-empty asset_id is absent from the table.
+    // (An EMPTY asset_id is a source-less chunk and is allowed by design.)
+    let mut orphan = aprender_rag_cli::PersistedChunk::default();
+    orphan.asset_id = "c".repeat(64);
+    idx.chunks.push(orphan);
+    assert!(
+        idx.validate_assets().is_err(),
+        "chunk naming an asset absent from the table must fail"
+    );
+
+    idx.assets.push(aprender_rag_cli::AssetRow {
+        sha256: "b".repeat(64),
+        kind: "text".to_string(),
+        source: "/abs/leaked.txt".to_string(),
+    });
+    idx.chunks[0].asset_id = "b".repeat(64);
+    assert!(
+        idx.validate_assets().is_err(),
+        "absolute asset source must fail"
+    );
+}
+
+#[test]
+fn indexing_same_sha256_twice_produces_one_asset_row() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let body = "Identical file bytes shared across two filenames.";
+    fs::write(docs.join("first.txt"), body).expect("write first");
+    fs::write(docs.join("second.txt"), body).expect("write second");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("dup")))
+        .expect("index duplicate files");
+
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let mut idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+
+    assert_eq!(
+        idx.assets.len(),
+        1,
+        "same sha256 must produce one asset row"
+    );
+    let sha = idx.assets[0].sha256.clone();
+    assert_eq!(sha, aprender_rag_cli::sha256_hex(body.as_bytes()));
+    assert_eq!(idx.chunks.len(), 2);
+    assert!(idx.chunks.iter().all(|c| c.asset_id == sha));
+    // Dedup is per asset row only: each chunk keeps its own source file.
+    let sources: Vec<&str> = idx
+        .chunks
+        .iter()
+        .filter_map(|c| c.source.as_deref())
+        .collect();
+    assert!(
+        sources.iter().any(|s| s.ends_with("/first.txt")),
+        "a chunk must name first.txt: {sources:?}"
+    );
+    assert!(
+        sources.iter().any(|s| s.ends_with("/second.txt")),
+        "a chunk must name second.txt: {sources:?}"
+    );
+    idx.validate_assets().expect("valid");
+
+    // Re-upserting the same sha256 still keeps one asset row
+    idx.upsert_asset(aprender_rag_cli::AssetRow {
+        sha256: sha.clone(),
+        kind: "text".to_string(),
+        source: "dup/third.txt".to_string(),
+    })
+    .expect("upsert duplicate sha");
+    assert_eq!(idx.assets.len(), 1);
+}
+
+#[test]
+fn query_json_carries_asset_id_for_indexed_chunks() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let body = "Rust retrieval pipeline with asset provenance.";
+    fs::write(docs.join("guide.md"), body).expect("write guide");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("qa")))
+        .expect("index guide");
+
+    let stdout = cli()
+        .args(["query", "rust retrieval", "--index"])
+        .arg(&out)
+        .args(["--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let results: Vec<serde_json::Value> =
+        serde_json::from_slice(&stdout).expect("query JSON array");
+    assert!(!results.is_empty(), "query returned no results");
+    let sha = aprender_rag_cli::sha256_hex(body.as_bytes());
+    assert_eq!(
+        results[0]["asset_id"].as_str(),
+        Some(sha.as_str()),
+        "query JSON must carry the chunk's asset_id"
+    );
+}
+
+#[test]
+fn cites_table_stores_and_queries_without_reindexing_cited_text() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let external_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let cited_body = "Cited internal note about attention sinks.";
+    let citing_body =
+        format!("Main paper referencing [notes](notes.md) and external sha256:{external_sha}.");
+    fs::write(docs.join("paper.md"), &citing_body).expect("write paper");
+    fs::write(docs.join("notes.md"), cited_body).expect("write notes");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("papers")))
+        .expect("index papers");
+
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let mut idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+
+    let paper_sha = aprender_rag_cli::sha256_hex(citing_body.as_bytes());
+    let notes_sha = aprender_rag_cli::sha256_hex(cited_body.as_bytes());
+
+    // External cited asset was NOT added to assets or chunks (no re-indexing of its text)
+    assert_eq!(idx.assets.len(), 2);
+    assert!(!idx.assets.iter().any(|a| a.sha256 == external_sha));
+    assert_eq!(
+        idx.chunks
+            .iter()
+            .filter(|c| c.asset_id == paper_sha && c.content.contains("attention sinks"))
+            .count(),
+        0,
+        "citing asset must not re-index cited asset text"
+    );
+
+    let cited = idx.cited_by(&paper_sha);
+    assert_eq!(cited.len(), 2);
+    assert!(cited.contains(&external_sha));
+    assert!(cited.contains(&notes_sha.as_str()));
+    assert!(idx
+        .cites
+        .iter()
+        .any(|c| c.citing_sha256 == paper_sha && c.cited_sha256 == external_sha));
+
+    // Duplicate cite insertion is idempotent
+    idx.add_cite(&paper_sha, external_sha)
+        .expect("idempotent add_cite");
+    assert_eq!(idx.cited_by(&paper_sha).len(), 2);
+}
+
+#[test]
+fn cross_directory_markdown_link_records_cite_edge() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    let sub = docs.join("sub");
+    fs::create_dir_all(&sub).expect("mkdir");
+    let notes_body = "Top-level notes on sparse retrieval.";
+    let paper_body = "Survey that links [notes](../notes.md) from a subdirectory.";
+    fs::write(docs.join("notes.md"), notes_body).expect("write notes");
+    fs::write(sub.join("paper.md"), paper_body).expect("write paper");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("xdir")))
+        .expect("index cross-directory links");
+
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+
+    let paper_sha = aprender_rag_cli::sha256_hex(paper_body.as_bytes());
+    let notes_sha = aprender_rag_cli::sha256_hex(notes_body.as_bytes());
+    assert!(
+        idx.cited_by(&paper_sha).contains(&notes_sha.as_str()),
+        "../notes.md from sub/paper.md must resolve to the notes asset"
+    );
+}
+
+#[test]
+fn markdown_link_escaping_base_records_no_cite_edge_despite_same_named_file() {
+    // Relative base so the escaped target collapses to `outside.md`, the same key
+    // as the indexed `corpus/outside.md`. Only the `starts_with` guard keeps it out.
+    let tmp = TempDir::new().expect("tempdir");
+    let sub = tmp.path().join("corpus").join("sub");
+    fs::create_dir_all(&sub).expect("mkdir");
+    let outside = tmp.path().join("outside.md");
+    fs::write(&outside, "Stray file outside the indexed base.").expect("write outside");
+    let indexed = tmp.path().join("corpus").join("outside.md");
+    fs::write(&indexed, "Same-named file inside the base.").expect("write indexed");
+    let paper_body = "Escapes the base via [outside](../../outside.md).";
+    fs::write(sub.join("paper.md"), paper_body).expect("write paper");
+
+    let out = tmp.path().join("idx");
+    cli()
+        .current_dir(tmp.path())
+        .args(["index", "--path", "corpus", "--recursive"])
+        .args(["--root-id", "xdir", "--output"])
+        .arg(&out)
+        .assert()
+        .success();
+
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+    assert_eq!(idx.assets.len(), 2, "both corpus files must be indexed");
+    let paper_sha = aprender_rag_cli::sha256_hex(paper_body.as_bytes());
+    assert!(
+        idx.cited_by(&paper_sha).is_empty(),
+        "a link leaving the base must record no cite edge"
+    );
+}
+
+fn cites_from_corpus(tmp: &TempDir, root_id: &str) -> aprender_rag_cli::PersistedIndex {
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(
+        &tmp.path().join("corpus"),
+        &out,
+        false,
+        false,
+        Some(root_id),
+    ))
+    .expect("index");
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    serde_json::from_str(&raw).expect("parse PersistedIndex")
+}
+
+#[test]
+fn markdown_link_with_title_records_cite_edge() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let notes = "Notes body.";
+    let paper = "See [n](notes.md \"Notes\") for detail.";
+    fs::write(docs.join("notes.md"), notes).expect("write notes");
+    fs::write(docs.join("paper.md"), paper).expect("write paper");
+    let idx = cites_from_corpus(&tmp, "title");
+    let paper_sha = aprender_rag_cli::sha256_hex(paper.as_bytes());
+    let notes_sha = aprender_rag_cli::sha256_hex(notes.as_bytes());
+    assert_eq!(idx.cited_by(&paper_sha), vec![notes_sha.as_str()]);
+}
+
+#[test]
+fn markdown_link_in_angle_brackets_records_cite_edge() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let notes = "Notes body.";
+    let paper = "See [n](<notes.md>) for detail.";
+    fs::write(docs.join("notes.md"), notes).expect("write notes");
+    fs::write(docs.join("paper.md"), paper).expect("write paper");
+    let idx = cites_from_corpus(&tmp, "angle");
+    let paper_sha = aprender_rag_cli::sha256_hex(paper.as_bytes());
+    let notes_sha = aprender_rag_cli::sha256_hex(notes.as_bytes());
+    assert_eq!(idx.cited_by(&paper_sha), vec![notes_sha.as_str()]);
+}
+
+#[test]
+fn percent_encoded_markdown_link_records_cite_edge() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let notes = "Notes body.";
+    let paper = "See [n](my%20notes.md) for detail.";
+    fs::write(docs.join("my notes.md"), notes).expect("write notes");
+    fs::write(docs.join("paper.md"), paper).expect("write paper");
+    let idx = cites_from_corpus(&tmp, "pct");
+    let paper_sha = aprender_rag_cli::sha256_hex(paper.as_bytes());
+    let notes_sha = aprender_rag_cli::sha256_hex(notes.as_bytes());
+    assert_eq!(idx.cited_by(&paper_sha), vec![notes_sha.as_str()]);
+}
+
+#[test]
+fn percent_encoded_escape_outside_base_records_no_cite_edge() {
+    // `%2e%2e%2f` decodes to `../`, so the escape is refused after decoding.
+    let tmp = TempDir::new().expect("tempdir");
+    let sub = tmp.path().join("corpus").join("sub");
+    fs::create_dir_all(&sub).expect("mkdir");
+    fs::write(
+        tmp.path().join("outside.md"),
+        "Stray file outside the base.",
+    )
+    .expect("write");
+    fs::write(
+        tmp.path().join("corpus").join("outside.md"),
+        "Same-named file inside the base.",
+    )
+    .expect("write");
+    let paper = "Escapes via [o](%2e%2e%2f%2e%2e%2foutside.md).";
+    fs::write(sub.join("paper.md"), paper).expect("write paper");
+    let idx = cites_from_corpus(&tmp, "enc-escape");
+    let paper_sha = aprender_rag_cli::sha256_hex(paper.as_bytes());
+    assert!(idx.cited_by(&paper_sha).is_empty());
+}
+
+#[test]
+fn self_markdown_link_records_no_cite_edge() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let paper = "This page links [itself](paper.md).";
+    fs::write(docs.join("paper.md"), paper).expect("write paper");
+    let idx = cites_from_corpus(&tmp, "self");
+    let paper_sha = aprender_rag_cli::sha256_hex(paper.as_bytes());
+    assert!(
+        idx.cited_by(&paper_sha).is_empty(),
+        "self-citation is not an edge"
+    );
+}
+
+#[test]
+fn cite_sha_with_65_hex_digits_records_no_edge() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let sha64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let body = format!("Digest sha256:{sha64}0 is one byte too long.");
+    fs::write(docs.join("paper.md"), &body).expect("write paper");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("hexlen")))
+        .expect("index");
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+
+    let paper_sha = aprender_rag_cli::sha256_hex(body.as_bytes());
+    assert!(
+        idx.cited_by(&paper_sha).is_empty(),
+        "65 hex digits after sha256: must not record the 64-digit prefix"
+    );
+}
+
+#[test]
+fn cite_sha_of_exactly_64_hex_digits_before_punctuation_is_recorded() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let sha64 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let body = format!("See sha256:{sha64}. Also sha256:{sha64}, done.");
+    fs::write(docs.join("paper.md"), &body).expect("write paper");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("punct")))
+        .expect("index");
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+
+    let paper_sha = aprender_rag_cli::sha256_hex(body.as_bytes());
+    assert_eq!(idx.cited_by(&paper_sha), vec![sha64]);
+}
+
+#[test]
+fn citing_doc_sorting_before_its_target_still_records_cite_edge() {
+    let tmp = TempDir::new().expect("tempdir");
+    let docs = tmp.path().join("corpus");
+    fs::create_dir(&docs).expect("mkdir");
+    let citing_body = "Early-sorting doc linking [late](zz-target.md).";
+    let target_body = "Late-sorting target note on retrieval.";
+    fs::write(docs.join("aa-citing.md"), citing_body).expect("write citing");
+    fs::write(docs.join("zz-target.md"), target_body).expect("write target");
+
+    let out = tmp.path().join("idx");
+    aprender_rag_cli::dispatch(make_index_cmd(&docs, &out, false, false, Some("order")))
+        .expect("index");
+    let raw = fs::read_to_string(out.join("index.json")).expect("read index.json");
+    let idx: aprender_rag_cli::PersistedIndex =
+        serde_json::from_str(&raw).expect("parse PersistedIndex");
+
+    let citing_sha = aprender_rag_cli::sha256_hex(citing_body.as_bytes());
+    let target_sha = aprender_rag_cli::sha256_hex(target_body.as_bytes());
+    assert_eq!(idx.cited_by(&citing_sha), vec![target_sha.as_str()]);
 }

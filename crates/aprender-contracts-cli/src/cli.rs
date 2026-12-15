@@ -340,6 +340,11 @@ pub enum Commands {
         /// whatever `armed_shapes` says (aprender#3715: `--shape release-readiness-v1`).
         #[arg(long)]
         shape: Option<String>,
+        /// With `--gate shapes`: an N-Triples data graph (`.ttl` in N-Triples syntax, no blank nodes) the corpus
+        /// shapes also judge, e.g. one derived from a runtime receipt (aprender#8854). Missing, empty, unparseable
+        /// or untargeted input is refused, never a pass.
+        #[arg(long)]
+        data: Option<PathBuf>,
         #[command(flatten)]
         release: Box<ReleaseArgs>,
     },

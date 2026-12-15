@@ -1,0 +1,34 @@
+# #8797 (#8381): SHACL-style shape over a forjar config graph, as the merged extractor emits it
+# (crates/aprender-contracts/src/ontology/extract/forjar_extract.rs, PR #8752).
+#
+# Judged by: pv shape-validate <facts.nt> --shapes tests/fixtures/ont/forjar-config-shape/forjar-config-shape-v1.yaml
+# Exit 0 conforms, 1 at least one violation, 2 unreadable input, 3 a shape with no focus node.
+#
+# Vocabulary: `fj:Term` expands to https://ont.paiml.dev/v1alpha1/fj/Term. The extractor emits one
+# fj:Resource per forjar resource (plus rdf:type fj:Resource) with fj:id, fj:file, fj:kind and
+# fj:dependsOn. It emits no Config, Machine, name, machine or class-level facts, so this shape judges
+# only those. fj:dependsOn must be an IRI (nodeKind) that names a fj:Resource (class): a dangling
+# IRI, an IRI of another type, or a literal each fail the constraint that matches what they break.
+# Fixtures: tests/fixtures/ont/forjar-config-shape/ (valid.nt conforms; reject-*.nt each violate one constraint).
+shapes:
+  - id: forjar-config-shape-v1/Resource
+    targetClass: fj:Resource
+    properties:
+      - path: fj:id
+        minCount: 1
+        maxCount: 1
+        datatype: xsd:string
+        minLength: 1
+        pattern: "^[A-Za-z0-9_.-]*$"
+      - path: fj:file
+        minCount: 1
+        maxCount: 1
+        datatype: xsd:string
+        minLength: 1
+      - path: fj:kind
+        minCount: 1
+        maxCount: 1
+        in: [gate, action, loop, file, task, package, service, mount, user, group, cron, network, recipe, docker, build, model, gpu, wasm, github_release, pepita]
+      - path: fj:dependsOn
+        nodeKind: IRI
+        class: fj:Resource

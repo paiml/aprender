@@ -6,6 +6,32 @@ pub(super) struct QuantizedSampling {
     pub(super) top_p: f32,
 }
 
+/// Refuse a `top_p` the request cannot honour with 400, before generation
+/// (aprender#8794, aprender#8808). `top_p` must be finite and in `[0, 1]` under every
+/// strategy, and `0` (or `-0.0`) is also refused under `strategy: "top_p"`, because the
+/// dense `sample_top_p` rejects `p = 0` at generation.
+///
+/// Called at the top of the three handlers that take `top_p` on these routes:
+/// `generate_handler` (`POST /generate`), `stream_generate_handler` (`POST /stream/generate`
+/// and `/realize/generate`) and `batch_generate_handler` (`POST /batch/generate` and
+/// `/realize/batch`). Not covered: `/v1/chat/completions`, `/v1/completions`, and the
+/// Ollama and Anthropic routes.
+pub(super) fn check_top_p(strategy: &str, top_p: f32) -> Result<(), ApiErr> {
+    if !super::types::top_p_is_servable(top_p) {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            format!("top_p must be a finite number in [0, 1], got {top_p}"),
+        ));
+    }
+    if strategy == "top_p" && top_p <= 0.0 {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            format!("top_p must be in (0, 1] under strategy \"top_p\", got {top_p}"),
+        ));
+    }
+    Ok(())
+}
+
 /// Resolve `strategy` / `top_k` / `top_p` / `temperature` onto the engine's knobs.
 ///
 /// aprender#2376(2) and (4): `strategy`, `top_p` and `seed` are documented public
@@ -15,8 +41,9 @@ pub(super) struct QuantizedSampling {
 /// byte-identical to no `top_p` at all, and negative temperatures were accepted
 /// with HTTP 200 while inverting the softmax into multilingual garbage.
 ///
-/// `top_p` is validated only on the branch that consumes it, so a request that
-/// merely carries a `top_p` alongside `strategy:"greedy"` is still accepted.
+/// The `(0, 1]` bound applies only on the nucleus branch, so a `top_p` of `0` alongside
+/// `strategy:"greedy"` is still accepted here. A `top_p` outside `[0, 1]` is refused
+/// earlier, by `check_top_p` in the handler, whatever the strategy.
 ///
 /// # Errors
 ///
@@ -422,6 +449,8 @@ pub async fn generate_handler(
         );
     }
 
+    check_top_p(&request.strategy, request.top_p)?;
+
     #[cfg(feature = "cuda")]
     if let Some(resp) = try_cuda_generate(&state, &request, &cancel)? {
         state
@@ -768,6 +797,7 @@ pub async fn batch_generate_handler(
             "Prompts array cannot be empty",
         ));
     }
+    check_top_p(&request.strategy, request.top_p)?;
 
     #[cfg(feature = "cuda")]
     if let Some(results) = try_cuda_batch_generate(&state, &request, &cancel)? {

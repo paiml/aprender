@@ -720,8 +720,6 @@ impl DataSketch {
             SketchType::TDigest => Self::merge_tdigest_columns(sketches, &mut result),
             SketchType::DDSketch => Self::merge_ddsketch_columns(sketches, &mut result),
         }
-
-        Ok(result)
     }
 
     /// Merge every TDigest column across `sketches` into `result`.

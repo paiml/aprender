@@ -3,7 +3,8 @@
 //! Provides session bridge for preserving training history from Ruchy
 //! interactive sessions into Entrenar artifacts.
 //!
-//! This module is feature-gated behind `ruchy-sessions`.
+//! This module is always compiled. The `ruchy-sessions` Cargo feature is a
+//! no-op kept for compatibility, so `--features ruchy-sessions` still resolves.
 
 mod artifact;
 mod error;

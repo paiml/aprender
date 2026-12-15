@@ -16,14 +16,14 @@ use aprender_rag::{
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 #[cfg(feature = "embeddings")]
 use aprender_rag::{EmbeddingModelType, FastEmbedder};
 
 use crate::discover::{build_exclude_set, classify_files, discover_files};
-use crate::{ChunkStrategy, EmbedderType, PersistedChunk, PersistedIndex, SemanticModel};
+use crate::{AssetRow, ChunkStrategy, EmbedderType, PersistedChunk, PersistedIndex, SemanticModel};
 
 /// Load documents from discovered files, reporting progress and errors.
 /// Uses rayon parallel loading when `jobs` > 1.
@@ -143,6 +143,7 @@ fn to_persisted_chunk(chunk: &Chunk, doc: &Document) -> PersistedChunk {
         content: chunk.content.clone(),
         title: chunk.metadata.title.clone(),
         source: doc.source.clone(),
+        asset_id: String::new(),
         start_secs: chunk
             .metadata
             .custom
@@ -455,7 +456,7 @@ pub(crate) fn run_index(
 
     let recursive_chunker = RecursiveChunker::new(chunk_size, chunk_overlap);
     let timestamp_chunker = TimestampChunker::new(60.0);
-    let (mut all_chunks, all_embeddings) = chunk_and_embed(
+    let (all_chunks, all_embeddings) = chunk_and_embed(
         &documents,
         &*embedder_box,
         &recursive_chunker,
@@ -469,20 +470,15 @@ pub(crate) fn run_index(
         documents.len(),
         all_chunks.len()
     );
-    for pc in &mut all_chunks {
-        if let Some(s) = pc.source.as_deref() {
-            let canon = crate::canonical_source(base, &root_id, Path::new(s))?;
-            pc.source = Some(canon);
-        }
-    }
-
-    let persisted = PersistedIndex {
+    let mut persisted = PersistedIndex {
         chunks: all_chunks,
         embeddings: all_embeddings,
         dimension: actual_dimension,
         embedder_type: embedder_name,
         model_name,
+        ..Default::default()
     };
+    attach_assets(base, &root_id, &documents, &mut persisted)?;
 
     save_index(
         &persisted,
@@ -492,6 +488,167 @@ pub(crate) fn run_index(
         &classification,
         sqlite,
     )
+}
+
+fn attach_assets(
+    base: &Path,
+    root: &str,
+    docs: &[Document],
+    idx: &mut PersistedIndex,
+) -> Result<()> {
+    let mut meta: HashMap<String, (Option<String>, String)> = HashMap::new();
+    // Sorted so the first row kept per sha256 does not depend on parallel load order.
+    let mut sorted: Vec<&Document> = docs.iter().filter(|d| !d.content.is_empty()).collect();
+    sorted.sort_by(|a, b| a.source.cmp(&b.source));
+    for d in sorted {
+        let Some(raw) = d.source.as_deref() else {
+            continue;
+        };
+        let p = Path::new(raw);
+        let src = crate::canonical_source(base, root, p)?;
+        let sha = match fs::read(p) {
+            Ok(bytes) => {
+                let sha = crate::sha256_hex(&bytes);
+                let kind = p.extension().and_then(|e| e.to_str()).unwrap_or("unknown");
+                idx.upsert_asset(AssetRow {
+                    sha256: sha.clone(),
+                    kind: kind.to_lowercase(),
+                    source: src.clone(),
+                })?;
+                Some(sha)
+            }
+            Err(e) => {
+                eprintln!("  Warning: skipping asset for {}: {}", p.display(), e);
+                None
+            }
+        };
+        meta.insert(raw.to_string(), (sha, src));
+    }
+    for pc in &mut idx.chunks {
+        if let Some((sha, canon)) = pc.source.as_deref().and_then(|s| meta.get(s)) {
+            pc.source = Some(canon.clone());
+            if let Some(sha) = sha {
+                pc.asset_id = sha.clone();
+            }
+        }
+    }
+    let by_canon: HashMap<&str, &str> = meta
+        .values()
+        .filter_map(|(s, c)| Some((c.as_str(), s.as_deref()?)))
+        .collect();
+    // Walk citers in source order so the edge list does not depend on parallel load order.
+    let mut citers: Vec<&Document> = docs.iter().collect();
+    citers.sort_by(|a, b| a.source.cmp(&b.source));
+    for d in citers {
+        if let Some((Some(sha), _)) = d.source.as_deref().and_then(|r| meta.get(r)) {
+            extract_cites(base, root, sha, d, &by_canon, idx)?;
+        }
+    }
+    idx.cites.sort_by(|a, b| {
+        (&a.citing_sha256, &a.cited_sha256).cmp(&(&b.citing_sha256, &b.cited_sha256))
+    });
+    idx.validate_assets()
+}
+
+/// Record `sha256:<hex>` mentions and in-base markdown links from `d` as cite edges.
+fn extract_cites(
+    base: &Path,
+    root: &str,
+    citing: &str,
+    d: &Document,
+    by_canon: &HashMap<&str, &str>,
+    idx: &mut PersistedIndex,
+) -> Result<()> {
+    for w in d.content.split("sha256:").skip(1) {
+        // Exactly 64 hex digits: a 65th hex digit means this is not a sha256 digest.
+        let next_is_hex = w.as_bytes().get(64).is_some_and(u8::is_ascii_hexdigit);
+        if let Some(h) = w
+            .get(..64)
+            .filter(|s| !next_is_hex && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            idx.add_cite(citing, &h.to_ascii_lowercase())?;
+        }
+    }
+    let parent = Path::new(d.source.as_deref().unwrap_or(""))
+        .parent()
+        .unwrap_or(base);
+    let nb = normalize_lexical(base);
+    for seg in d.content.split("](").skip(1) {
+        let Some(tgt) = link_target(seg) else {
+            continue;
+        };
+        if tgt.is_empty() || tgt.contains("://") || tgt.starts_with('/') {
+            continue;
+        }
+        // `../` links resolve lexically; a target that leaves the base stays outside `nb`.
+        // This runs after decoding, so `%2e%2e%2f` is refused like `../`.
+        let full = normalize_lexical(&parent.join(&tgt));
+        let canon = full
+            .starts_with(&nb)
+            .then(|| crate::canonical_source(&nb, root, &full).ok())
+            .flatten();
+        if let Some(cited) = canon.and_then(|c| by_canon.get(&*c).copied()) {
+            idx.add_cite(citing, cited)?;
+        }
+    }
+    Ok(())
+}
+
+/// Destination of the markdown link whose `](` precedes `seg`: `<dest>` or a bare run up to
+/// whitespace or `)` (an optional title follows), then `#fragment` dropped and `%XX` decoded.
+fn link_target(seg: &str) -> Option<String> {
+    let seg = seg.trim_start();
+    let raw = match seg.strip_prefix('<') {
+        Some(rest) => rest.split('>').next().unwrap_or(""),
+        None => seg
+            .split(|c: char| c == ')' || c.is_whitespace())
+            .next()
+            .unwrap_or(""),
+    };
+    percent_decode(raw.split('#').next().unwrap_or(""))
+}
+
+/// Decode `%XX` escapes. A `%` not followed by two hex digits stays literal. `None` if the
+/// result is not UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    fn hex(c: u8) -> Option<u8> {
+        u8::try_from((c as char).to_digit(16)?).ok()
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let escape = b.get(i + 1..i + 3).and_then(|p| match p {
+            [h, l] => Some(hex(*h)? * 16 + hex(*l)?),
+            _ => None,
+        });
+        match (b[i], escape) {
+            (b'%', Some(v)) => {
+                out.push(v);
+                i += 3;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Collapse `.` and `..` lexically. A `..` with nothing to pop is kept, so the path stays refused.
+fn normalize_lexical(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir if out.file_name().is_some() => {
+                out.pop();
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Build a JSON manifest of indexed files and chunks.
@@ -523,6 +680,10 @@ pub(crate) fn build_index_manifest(
         "files": file_entries,
     })
 }
+
+#[cfg(test)]
+#[path = "ingest_skip_tests.rs"]
+mod skip_tests;
 
 #[cfg(test)]
 mod tests {

@@ -18,7 +18,7 @@ categories = ["visualization", "graphics", "science", "wasm"]
 presentar-core = { workspace = true }
 
 # Core SIMD/GPU acceleration
-trueno = { version = "0.76.1", path = "../aprender-compute", package = "aprender-compute", default-features = false }
+trueno = { version = "0.76.2", path = "../aprender-compute", package = "aprender-compute", default-features = false }
 
 # Shared Batuta stack utilities (display traits, formatting)
 batuta-common = { workspace = true }
@@ -32,11 +32,11 @@ libm = "0.2"
 png = "0.17"
 
 # Base64 encoding for SVG embedded images
-base64 = "0.22"
+base64 = "0.23"
 
 # APEX-001 EV-2e: `SvgEncoder::metadata` refuses a payload that is not well-formed XML. A real
 # parser, not a hand-rolled one; already in the lock through usvg (the `raster` feature).
-roxmltree = "0.20"
+roxmltree = "0.21"
 
 # Error handling
 thiserror = "2.0"
@@ -56,10 +56,10 @@ kurbo = { version = "0.13", optional = true }
 resvg = { version = "0.45", optional = true, default-features = false }
 
 # Optional: ML integration
-aprender = { path = "../aprender-core", version = "0.76.1", package = "aprender-core", optional = true }
+aprender = { path = "../aprender-core", version = "0.76.2", package = "aprender-core", optional = true }
 
 # Optional: Graph integration
-trueno-graph = { version = "0.76.1", path = "../aprender-graph", package = "aprender-graph", default-features = false, optional = true }
+trueno-graph = { version = "0.76.2", path = "../aprender-graph", package = "aprender-graph", default-features = false, optional = true }
 
 # Optional: Database integration
 trueno-db = { workspace = true, optional = true }

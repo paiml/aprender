@@ -161,6 +161,12 @@ impl QueryEngine {
         // Extract ORDER BY
         let order_by = Self::extract_order_by(query.order_by.as_ref());
 
+        // OFFSET is not implemented. Dropping it would return the first rows
+        // instead of the requested page, so refuse the query instead.
+        if query.offset.is_some() {
+            return Err(crate::Error::ParseError("OFFSET is not supported".to_string()));
+        }
+
         // Extract LIMIT
         let limit = Self::extract_limit(query.limit.as_ref());
 

@@ -551,6 +551,10 @@ pub async fn openai_completions_handler(
     Extension(cancel): Extension<CancelToken>,
     Json(mut request): Json<CompletionRequest>,
 ) -> Result<axum::response::Response, RErr> {
+    // aprender#8824: refuse an out-of-range top_p before any backend, checked in f64.
+    if let Some(msg) = request.top_p.and_then(super::types::top_p_refusal) {
+        return Err(rerr(&state, StatusCode::BAD_REQUEST, msg));
+    }
     if let Err((status, msg)) = state.apply_request_model(&mut request.model) {
         return Err(rerr(&state, status, msg));
     }

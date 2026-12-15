@@ -83,6 +83,12 @@ metadata:
     # gpu_completions_handler.rs (+1 at 317). The 2 rows that cite them (POST /v1/chat/completions
     # stream, POST /v1/completions stream) were re-derived: all 18 cited lines moved, and each
     # new line was read back text-identical to its old line on main.
+    # PARTIAL RE-AUDIT, #8854 / PR #8864 (G2.1). Same rule: `measured_commit` does not move. The PR
+    # inserts a 5-line `--data` field into `Commands::Lint` in crates/aprender-contracts-cli/src/cli.rs,
+    # before `Score`. The 58 cites of that file at or past line 341 (29 variants, `apr pv` and `pv`
+    # rows) moved by +5, and each was read back: the cited line on main and the same line +5 on the
+    # branch are the same `Commands::<Variant>` declaration. The cites at or below line 340 are
+    # unchanged. Scoring fields were not re-measured.
     ledger: docs/audits/surface_audit.csv
 
     overall:

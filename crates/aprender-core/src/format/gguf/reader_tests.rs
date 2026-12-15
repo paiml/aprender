@@ -445,6 +445,36 @@ fn test_from_bytes_invalid_magic() {
     );
 }
 
+// ========================================================================
+// Untrusted string length: the bounds check must not overflow
+// ========================================================================
+
+/// A length-prefixed string whose length is u64::MAX must be refused with an
+/// error. Before the fix, `str_start + len` wrapped (or panicked in debug),
+/// so the bounds check passed and the slice then panicked.
+#[test]
+fn test_read_string_u64_max_length_is_error_not_overflow() {
+    let mut data = u64::MAX.to_le_bytes().to_vec();
+    data.extend_from_slice(b"abc");
+    assert!(read_string(&data, 0).is_err());
+}
+
+/// The same refusal reached through the metadata value path (type 8 = string).
+#[test]
+fn test_read_metadata_value_string_u64_max_length_is_error() {
+    let mut data = u64::MAX.to_le_bytes().to_vec();
+    data.extend_from_slice(b"abc");
+    assert!(read_metadata_value(&data, 0, 8).is_err());
+}
+
+/// A length just past the end of the data is refused, not sliced.
+#[test]
+fn test_read_string_length_past_end_is_error() {
+    let mut data = (1u64 << 40).to_le_bytes().to_vec();
+    data.extend_from_slice(b"abc");
+    assert!(read_string(&data, 0).is_err());
+}
+
 #[path = "builder.rs"]
 mod builder;
 #[path = "reader_tests_accessors.rs"]

@@ -311,6 +311,32 @@ fn gpu_backend_notice(
     }
 }
 
+/// The WGPU route applies and trains only the default q_proj and v_proj adapters: its forward
+/// applies no other projection, so a wider selection would be silently dropped or trained with
+/// no effect on the output. Returns the refusal for any other selection, or `None` when the
+/// selection is exactly `[q_proj, v_proj]`. Pure, so it is testable without a GPU.
+/// Compiled only where it is called (the `wgpu` route) or tested, so a default build has no
+/// dead code.
+#[cfg(all(feature = "training", any(feature = "wgpu", test)))]
+fn wgpu_target_refusal(
+    targets: &[entrenar::finetune::instruct_pipeline::LoraModule],
+) -> Option<String> {
+    use entrenar::finetune::instruct_pipeline::LoraModule;
+    if targets == LoraModule::default_targets().as_slice() {
+        return None;
+    }
+    let asked: Vec<&str> = targets.iter().map(|m| m.name()).collect();
+    let asked = if asked.is_empty() {
+        "(none)".to_string()
+    } else {
+        asked.join(",")
+    };
+    Some(format!(
+        "--target-modules {asked} is unsupported on the WGPU route, which applies and trains \
+         only q_proj,v_proj. Use --gpu-backend cpu or cuda to train the requested targets."
+    ))
+}
+
 /// The sequence length a run really uses: the value set by the recipe or `--max-seq-len`, else
 /// `InstructConfig`'s default (512), on every path, the WGPU one included (PMAT-7239).
 /// `--dry-run` prints this number (PMAT-7240).
@@ -392,6 +418,24 @@ fn execute_training(
     use entrenar::finetune::instruct_corpus::InstructSample;
     use entrenar::finetune::instruct_pipeline::InstructPipeline;
 
+    // PMAT-494 FIX / Defect 1: Route based on --gpu-backend flag with a TRUTHFUL notice. The
+    // CUDA/cuBLAS backward path is only engaged when NF4 (QLoRA) is active, since
+    // InstructPipeline::from_apr only calls init_cuda then; for plain LoRA we must NOT claim
+    // GPU — gpu_backend_notice warns it runs on CPU. Decided before prepare_base, which may
+    // import a base to disk, so a refused WGPU run writes nothing.
+    let backend_plan = gpu_backend_notice(
+        gpu_backend,
+        matches!(config.method, Method::QLoRA),
+        cfg!(feature = "wgpu"),
+    );
+    eprintln!("{}", backend_plan.notice);
+    #[cfg(feature = "wgpu")]
+    if backend_plan.use_wgpu {
+        if let Some(msg) = wgpu_target_refusal(lora_targets) {
+            return Err(CliError::ValidationFailed(msg));
+        }
+    }
+
     // 0. PMAT-7241: the pipeline below reads APR only. A SafeTensors or GGUF base is
     // detected by magic bytes and imported to row-major APR first (a quantized GGUF
     // is refused); a corrupt or unsupported file is refused before any training.
@@ -439,25 +483,10 @@ fn execute_training(
         println!("  Data: {} samples", corpus.len());
     }
 
-    // PMAT-494 FIX / Defect 1: Route based on --gpu-backend flag with a TRUTHFUL
-    // notice. The CUDA/cuBLAS backward path is only engaged when NF4 (QLoRA) is
-    // active, since InstructPipeline::from_apr only calls init_cuda then; for
-    // plain LoRA we must NOT claim GPU — gpu_backend_notice warns it runs on CPU.
-    let backend_plan = gpu_backend_notice(
-        gpu_backend,
-        instruct_config.quantize_nf4,
-        cfg!(feature = "wgpu"),
-    );
-    eprintln!("{}", backend_plan.notice);
-    let use_wgpu = backend_plan.use_wgpu;
-
+    // The backend plan (decided at the top of this function) picks the route. The WGPU route
+    // returns here; its target refusal already ran before any file was written.
     #[cfg(feature = "wgpu")]
-    if use_wgpu {
-        if lora_targets != entrenar::finetune::instruct_pipeline::LoraModule::default_targets() {
-            return Err(CliError::ValidationFailed(
-                "--target-modules other than q_proj,v_proj is unsupported on WGPU".to_string(),
-            ));
-        }
+    if backend_plan.use_wgpu {
         return execute_training_wgpu(
             model_path,
             &model_config,

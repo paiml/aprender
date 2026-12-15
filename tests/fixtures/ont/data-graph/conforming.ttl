@@ -1,0 +1,2 @@
+<http://example.com/ns#w1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.com/ns#Widget> .
+<http://example.com/ns#w1> <http://example.com/ns#size> "3"^^<http://www.w3.org/2001/XMLSchema#integer> .

@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 anyhow = "1.0"
 clap = { workspace = true }
-colored = "2.1"
+colored = "3"
 walkdir = "2.4"
 regex = "1.10"
 

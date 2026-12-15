@@ -139,7 +139,7 @@ step_guard_tree() {
 step_guard_cargo() {
   # m5 runs cargo in a container that mounts ~/.cargo, then compares with a host build; so the step runs in the runner's
   # build env (no CARGO_TARGET_DIR / CARGO_INCREMENTAL / CARGO_PROFILE_* / RUSTFLAGS: a dev shell sets them and m5 then
-  # sees 157 units rebuilt instead of 12) and builds into <repo>/target. That target is seeded from, and saved back to,
+  # sees 157 units rebuilt instead of 13) and builds into <repo>/target. That target is seeded from, and saved back to,
   # the keyed cache; CARGO_HOME is the keyed cache's (a ~/.cargo/registry symlink to /dev/shm is invisible to the container).
   local key cache t0 dl_s rc seed_s run_s units comp_s
   key="$(cache_key)" || return 1
@@ -157,7 +157,7 @@ step_guard_cargo() {
   run_s=$((SECONDS - t0))
   units="$(sed -n 's/^host cargo build after the container build: \([0-9]*\) compile commands.*/\1/p' target/ci-guards-local/guard-cargo.m5.log 2> /dev/null | tail -1)"
   comp_s="$(sed -n 's/^host cargo build after the container build: [0-9]* compile commands, \([0-9]*\) s.*/\1/p' target/ci-guards-local/guard-cargo.m5.log 2> /dev/null | tail -1)"
-  echo "guard-cargo split: seed ${seed_s}s, download(cargo fetch) ${dl_s}s, guards ${run_s}s of which m5 host compile ${comp_s:-n/a}s for ${units:-n/a} units (CI shape: 12), rc=$rc"
+  echo "guard-cargo split: seed ${seed_s}s, download(cargo fetch) ${dl_s}s, guards ${run_s}s of which m5 host compile ${comp_s:-n/a}s for ${units:-n/a} units (CI shape: 13), rc=$rc"
   if [ "$rc" = 0 ]; then
     t0=$SECONDS; rm -f "${cache:?}/target/.warm"
     if cp -a --reflink=auto "$ROOT/target/." "$cache/target/"; then

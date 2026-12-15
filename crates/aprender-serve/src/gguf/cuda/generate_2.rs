@@ -691,7 +691,7 @@ impl OwnedQuantizedModelCuda {
         // would inherit the previous request's `prefill_ms` and the server-
         // reported `timings.prompt_ms` that feeds the c=1 `prefill_ratio`
         // would be fabricated. None, never a stale number.
-        self.last_phase_timings = crate::api::PhaseTimings::default();
+        self.last_phase_timings = crate::phase_timings::PhaseTimings::default();
         if prompt.is_empty() {
             return Ok(Vec::new());
         }
@@ -833,7 +833,7 @@ impl OwnedQuantizedModelCuda {
         // would inherit the previous request's `prefill_ms` and the server-
         // reported `timings.prompt_ms` that feeds the c=1 `prefill_ratio`
         // would be fabricated. None, never a stale number.
-        self.last_phase_timings = crate::api::PhaseTimings::default();
+        self.last_phase_timings = crate::phase_timings::PhaseTimings::default();
         if prompt.is_empty() {
             return Ok(GenerateResult { tokens: Vec::new(), logprobs: Vec::new() });
         }

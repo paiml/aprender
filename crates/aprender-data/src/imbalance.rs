@@ -405,8 +405,6 @@ impl ImbalanceDetector {
 
     /// Count class occurrences
     fn count_classes(&self, dataset: &ArrowDataset) -> Result<HashMap<String, usize>> {
-        use arrow::array::{Array, Int32Array, Int64Array, StringArray};
-
         let schema = dataset.schema();
         let col_idx = schema
             .fields()
@@ -422,35 +420,14 @@ impl ImbalanceDetector {
         let mut counts: HashMap<String, usize> = HashMap::new();
 
         for batch in dataset.iter() {
-            let array = batch.column(col_idx);
-
-            // Handle different array types
-            if let Some(arr) = array.as_any().downcast_ref::<StringArray>() {
-                for i in 0..arr.len() {
-                    if !arr.is_null(i) {
-                        let key = arr.value(i).to_string();
-                        *counts.entry(key).or_insert(0) += 1;
-                    }
-                }
-            } else if let Some(arr) = array.as_any().downcast_ref::<Int32Array>() {
-                for i in 0..arr.len() {
-                    if !arr.is_null(i) {
-                        let key = arr.value(i).to_string();
-                        *counts.entry(key).or_insert(0) += 1;
-                    }
-                }
-            } else if let Some(arr) = array.as_any().downcast_ref::<Int64Array>() {
-                for i in 0..arr.len() {
-                    if !arr.is_null(i) {
-                        let key = arr.value(i).to_string();
-                        *counts.entry(key).or_insert(0) += 1;
-                    }
-                }
-            } else {
-                return Err(Error::invalid_config(format!(
+            let keys = label_keys(batch.column(col_idx).as_ref()).ok_or_else(|| {
+                Error::invalid_config(format!(
                     "Unsupported column type for '{}'. Expected string or integer.",
                     self.label_column
-                )));
+                ))
+            })?;
+            for (_, key) in keys {
+                *counts.entry(key).or_insert(0) += 1;
             }
         }
 
@@ -495,47 +472,41 @@ pub enum ResampleStrategy {
 /// Supports `Int64Array`, `Int32Array`, and `StringArray` label types.
 fn group_rows_by_label(
     label_array: &dyn arrow::array::Array,
-    n: usize,
     label_column: &str,
-) -> Result<std::collections::HashMap<String, Vec<u32>>> {
+) -> Result<std::collections::BTreeMap<String, Vec<u32>>> {
+    let keys = label_keys(label_array).ok_or_else(|| {
+        Error::invalid_config(format!("Unsupported column type for '{label_column}'"))
+    })?;
+    let mut groups: std::collections::BTreeMap<String, Vec<u32>> =
+        std::collections::BTreeMap::new();
+    for (row, key) in keys {
+        groups.entry(key).or_default().push(row);
+    }
+    Ok(groups)
+}
+
+/// Non-null `(row, label)` pairs of one label column, or `None` when the
+/// column is not `Int64Array`, `Int32Array` or `StringArray`.
+fn label_keys(array: &dyn arrow::array::Array) -> Option<Vec<(u32, String)>> {
     use arrow::array::{Array, Int32Array, Int64Array, StringArray};
 
-    let mut groups: std::collections::HashMap<String, Vec<u32>> = std::collections::HashMap::new();
-
-    if let Some(arr) = label_array.as_any().downcast_ref::<Int64Array>() {
-        for i in 0..n {
-            if !arr.is_null(i) {
-                groups
-                    .entry(arr.value(i).to_string())
-                    .or_default()
-                    .push(i as u32);
-            }
-        }
-    } else if let Some(arr) = label_array.as_any().downcast_ref::<Int32Array>() {
-        for i in 0..n {
-            if !arr.is_null(i) {
-                groups
-                    .entry(arr.value(i).to_string())
-                    .or_default()
-                    .push(i as u32);
-            }
-        }
-    } else if let Some(arr) = label_array.as_any().downcast_ref::<StringArray>() {
-        for i in 0..n {
-            if !arr.is_null(i) {
-                groups
-                    .entry(arr.value(i).to_string())
-                    .or_default()
-                    .push(i as u32);
-            }
-        }
-    } else {
-        return Err(Error::invalid_config(format!(
-            "Unsupported column type for '{label_column}'"
-        )));
+    fn keyed<A: Array>(arr: &A, key: impl Fn(usize) -> String) -> Vec<(u32, String)> {
+        (0..arr.len())
+            .filter(|&i| !arr.is_null(i))
+            .map(|i| (i as u32, key(i)))
+            .collect()
     }
 
-    Ok(groups)
+    if let Some(arr) = array.as_any().downcast_ref::<Int64Array>() {
+        Some(keyed(arr, |i| arr.value(i).to_string()))
+    } else if let Some(arr) = array.as_any().downcast_ref::<Int32Array>() {
+        Some(keyed(arr, |i| arr.value(i).to_string()))
+    } else {
+        array
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .map(|arr| keyed(arr, |i| arr.value(i).to_string()))
+    }
 }
 
 /// Balance group indices to a target count via oversampling or undersampling.
@@ -544,7 +515,7 @@ fn group_rows_by_label(
 /// subsampled.
 #[cfg(feature = "shuffle")]
 fn balance_group_indices(
-    groups: &std::collections::HashMap<String, Vec<u32>>,
+    groups: &std::collections::BTreeMap<String, Vec<u32>>,
     target: usize,
     rng: &mut rand::rngs::StdRng,
 ) -> Vec<u32> {
@@ -610,11 +581,7 @@ pub fn resample(
             Error::invalid_config(format!("Column '{label_column}' not found in schema"))
         })?;
 
-    let groups = group_rows_by_label(
-        batch.column(col_idx).as_ref(),
-        batch.num_rows(),
-        label_column,
-    )?;
+    let groups = group_rows_by_label(batch.column(col_idx).as_ref(), label_column)?;
 
     if groups.is_empty() {
         return Err(Error::empty_dataset("No valid labels found for resampling"));
@@ -1069,6 +1036,58 @@ mod tests {
         let result = resample(&ds, "label", ResampleStrategy::Oversample, 42).unwrap();
         // Both classes should have 10 samples each = 20 total
         assert_eq!(result.len(), 20);
+    }
+
+    #[cfg(feature = "shuffle")]
+    #[test]
+    fn test_resample_same_seed_same_row_order() {
+        // Regression: balance_group_indices iterated a HashMap, whose order is
+        // randomised per instance, so one seed gave different row orders.
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("text", DataType::Utf8, false),
+            Field::new("label", DataType::Int32, false),
+        ]));
+        let mut texts = Vec::new();
+        let mut labels = Vec::new();
+        for class in 0..8i32 {
+            for i in 0..=class {
+                texts.push(format!("c{class}_{i}"));
+                labels.push(class);
+            }
+        }
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(texts)),
+                Arc::new(Int32Array::from(labels)),
+            ],
+        )
+        .expect("batch");
+        let ds = ArrowDataset::from_batch(batch).expect("dataset");
+
+        let row_order = |seed: u64| -> Vec<String> {
+            let out = resample(&ds, "label", ResampleStrategy::Oversample, seed).expect("resample");
+            use arrow::array::Array;
+            let mut rows = Vec::new();
+            for b in out.iter() {
+                let col = b
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .expect("text column");
+                rows.extend((0..col.len()).map(|i| col.value(i).to_string()));
+            }
+            rows
+        };
+
+        let first = row_order(99);
+        for _ in 0..3 {
+            assert_eq!(
+                row_order(99),
+                first,
+                "same seed must give the same row order"
+            );
+        }
     }
 
     #[cfg(feature = "shuffle")]

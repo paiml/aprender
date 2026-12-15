@@ -1,0 +1,4 @@
+<https://example.test/forjar/resource/a> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/fj/Resource> .
+<https://example.test/forjar/resource/a> <https://ont.paiml.dev/v1alpha1/fj/id> "" .
+<https://example.test/forjar/resource/a> <https://ont.paiml.dev/v1alpha1/fj/file> "forjar.yaml" .
+<https://example.test/forjar/resource/a> <https://ont.paiml.dev/v1alpha1/fj/kind> "package" .

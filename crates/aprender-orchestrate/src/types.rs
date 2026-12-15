@@ -243,7 +243,8 @@ impl std::str::FromStr for Language {
             "typescript" | "ts" => Language::TypeScript,
             "go" | "golang" => Language::Go,
             "java" => Language::Java,
-            other => Language::Other(other.to_string()),
+            // Known names match case-insensitively; an unknown name keeps its original text.
+            _ => Language::Other(s.to_string()),
         })
     }
 }
@@ -932,8 +933,9 @@ mod tests {
 
     #[test]
     fn test_language_from_str_unknown_becomes_other_lowercased() {
-        // The payload is the LOWERCASED input: "Kotlin" is stored as "kotlin".
-        assert_eq!(lang("Kotlin"), Language::Other("kotlin".to_string()));
+        // The payload keeps the ORIGINAL text: "Kotlin" is stored as "Kotlin".
+        assert_eq!(lang("Kotlin"), Language::Other("Kotlin".to_string()));
+        assert_eq!(lang("Kotlin").to_string(), "Kotlin");
         assert_eq!(lang("").to_string(), "");
     }
 
@@ -941,7 +943,7 @@ mod tests {
     fn test_language_from_str_near_misses_are_not_aliases() {
         // Exact match only: no trimming, no prefix or substring matching.
         for s in [" python", "python ", "pyth", "c ++", "jav", "javas", "rust-lang"] {
-            assert_eq!(lang(s), Language::Other(s.to_lowercase()), "{s:?}");
+            assert_eq!(lang(s), Language::Other(s.to_string()), "{s:?}");
         }
     }
 

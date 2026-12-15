@@ -9,7 +9,7 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 const NEEDLE: &str = "TANGERINE-4417";
 const TMPL: &str = "{% if enable_thinking %}<think>{% endif %}{% if add_generation_prompt %}<|im_start|>assistant{% endif %}";
@@ -61,10 +61,20 @@ fn opt<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.get(at + 1).map(String::as_str)
 }
 
+/// A JSON object from `(key, value)` pairs. `json!` unwraps every interpolated value, so the
+/// map is built directly here.
+fn obj<const N: usize>(pairs: [(&str, Value); N]) -> Value {
+    Value::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
 fn backend(mode: &str) -> Value {
     let gpu = mode != "fellback";
     let ran = if gpu { "gpu" } else { "cpu" };
-    json!({"requested": "gpu", "ran": ran, "fell_back": !gpu})
+    obj([
+        ("requested", "gpu".into()),
+        ("ran", ran.into()),
+        ("fell_back", (!gpu).into()),
+    ])
 }
 
 fn ok(stdout: String) -> Called {
@@ -76,13 +86,19 @@ fn refused(why: String) -> Called {
 }
 
 fn inspect() -> Called {
-    let md = json!({"general.architecture": "qwen2", "qwen2.context_length": "32768",
-        "qwen2.block_count": "28", "qwen2.attention.head_count": "12",
-        "qwen2.attention.head_count_kv": "2", "qwen2.embedding_length": "1536",
-        "tokenizer.chat_template": TMPL, "general.file_type": "15"});
+    let md = obj([
+        ("general.architecture", "qwen2".into()),
+        ("qwen2.context_length", "32768".into()),
+        ("qwen2.block_count", "28".into()),
+        ("qwen2.attention.head_count", "12".into()),
+        ("qwen2.attention.head_count_kv", "2".into()),
+        ("qwen2.embedding_length", "1536".into()),
+        ("tokenizer.chat_template", TMPL.into()),
+        ("general.file_type", "15".into()),
+    ]);
     ok(format!(
         "{}\n",
-        json!({"architecture": "qwen2", "metadata": md})
+        obj([("architecture", "qwen2".into()), ("metadata", md)])
     ))
 }
 
@@ -92,8 +108,12 @@ fn run(mode: &str, args: &[String], thinking: &str) -> Called {
         Err(why) => refused(why),
         Ok((tok, text)) => ok(format!(
             "{}\n",
-            json!({"text": text, "prompt_tokens": tok, "used_gpu": mode != "fellback",
-                "backend": backend(mode)})
+            obj([
+                ("text", text.into()),
+                ("prompt_tokens", tok.into()),
+                ("used_gpu", (mode != "fellback").into()),
+                ("backend", backend(mode)),
+            ])
         )),
     }
 }
@@ -102,7 +122,7 @@ fn chat(mode: &str, stdin: &str, thinking: &str) -> Called {
     let first = stdin.split('\n').next().unwrap_or("");
     match answer(mode, first, thinking) {
         Err(why) => refused(why),
-        Ok((_, text)) => ok(format!("{text}\n{}\n", json!({"backend": backend(mode)}))),
+        Ok((_, text)) => ok(format!("{text}\n{}\n", obj([("backend", backend(mode))]))),
     }
 }
 
@@ -117,8 +137,14 @@ fn code(mode: &str, stdin: &str, thinking: &str) -> Called {
             };
             ok(format!(
                 "{}\n",
-                json!({"type": "result", "subtype": "success", "result": text,
-                    "session_id": "x", "duration_ms": 1, "backend": seen})
+                obj([
+                    ("type", "result".into()),
+                    ("subtype", "success".into()),
+                    ("result", text.into()),
+                    ("session_id", "x".into()),
+                    ("duration_ms", 1.into()),
+                    ("backend", seen),
+                ])
             ))
         }
     }
@@ -143,7 +169,7 @@ fn verb(mode: &str, args: &[String], stdin: &str) -> Called {
 /// The reply to one request on the fake serve: `(status, JSON body)`.
 fn reply(mode: &str, method: &str, body: &[u8]) -> (u16, String) {
     if method == "GET" {
-        return (200, json!({"status": "ok"}).to_string());
+        return (200, obj([("status", "ok".into())]).to_string());
     }
     let req: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let on = req["chat_template_kwargs"]["enable_thinking"]
@@ -155,8 +181,17 @@ fn reply(mode: &str, method: &str, body: &[u8]) -> (u16, String) {
         Err(_) => (503, REFUSED_BODY.to_owned()),
         Ok((tok, text)) => (
             200,
-            json!({"choices": [{"message": {"role": "assistant", "content": text}}],
-                "usage": {"prompt_tokens": tok}, "used_gpu": mode != "fellback"})
+            obj([
+                (
+                    "choices",
+                    Value::Array(vec![obj([(
+                        "message",
+                        obj([("role", "assistant".into()), ("content", text.into())]),
+                    )])]),
+                ),
+                ("usage", obj([("prompt_tokens", tok.into())])),
+                ("used_gpu", (mode != "fellback").into()),
+            ])
             .to_string(),
         ),
     }

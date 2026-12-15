@@ -13,7 +13,6 @@
 
 pub mod batuta;
 pub mod realizar;
-#[cfg(feature = "ruchy-sessions")]
 pub mod ruchy;
 
 pub use batuta::{adjust_eta, BatutaClient, BatutaError, FallbackPricing, GpuPricing, QueueState};
@@ -21,5 +20,18 @@ pub use realizar::{
     ExperimentProvenance, GeneralMetadata, GgufExportError, GgufExportResult, GgufExporter,
     GgufMetadata, QuantizationType,
 };
-#[cfg(feature = "ruchy-sessions")]
 pub use ruchy::{session_to_artifact, EntrenarSession, RuchyBridgeError, SessionMetrics};
+
+#[cfg(test)]
+mod default_build_tests {
+    use super::ruchy::{session_to_artifact, EntrenarSession, RuchyBridgeError};
+
+    /// FND-20261018-ruchy-sessions-dark: the ruchy bridge was compiled only with
+    /// the `ruchy-sessions` feature, which default features do not enable, so a
+    /// default `cargo test -p aprender-train --lib` never built or ran it.
+    #[test]
+    fn ruchy_bridge_is_built_without_feature() {
+        let session = EntrenarSession::new("s1", "empty");
+        assert!(matches!(session_to_artifact(&session), Err(RuchyBridgeError::NoTrainingHistory)));
+    }
+}

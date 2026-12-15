@@ -1,6 +1,6 @@
 # aprender-simbake
 
-The base layer of an `org.paiml.project` file: a validated project model, its digest, and the FCPXML carrier that stores it. Native only. Not published to crates.io.
+The base layer of an `org.paiml.project` file: a validated project model, its digest, and the FCPXML carrier that stores it. Native only.
 
 | Module | What it does |
 |--------|--------------|
@@ -18,6 +18,10 @@ println!("{}", project.base_digest());
 ```
 
 A breach is returned as a `Refusal` whose `rule` field names the rule that was broken.
+
+## Stability
+
+The API is 0.x and may change in any release. Dependents should pin the exact version, for example `aprender-simbake = "=X.Y.Z"`. The draft project profile version (`profile_version` = `1-draft`) may break readers: a reader refuses a profile version it does not know, so files written with the draft may stop reading when the profile changes.
 
 ## Not here yet
 

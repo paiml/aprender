@@ -241,6 +241,9 @@ pub struct ShapesOptions {
     pub only: Option<String>,
     /// `--release-*`: the release subject `extract:release-evidence` reads. `None` → no release graph at all.
     pub release: Option<Subject>,
+    /// `--data` (aprender#8854): an external graph the shapes also judge, merged into the corpus graph. A graph no
+    /// shape targets is `NoFocus` — a decline, never a pass.
+    pub data: Option<Graph>,
 }
 
 /// The shapes `only` selects, in declaration order; a name that selects nothing is the CALLER's error (exit 3),
@@ -293,6 +296,15 @@ fn run_or_answer(
     let extraction = extract_gradeable(contract_dir, opts, shapes.len())?;
     // ONT-4c5: the validator's half runs on the gate's own copy — `pv extract` keeps writing what was found
     let mut owned = extraction.graph.clone();
+    if let Some(data) = &opts.data {
+        // aprender#8854: the external graph must be reached by some shape, or it judged nothing.
+        if focus_of(data, &shapes).iter().all(|(_, n)| *n == 0) {
+            return Err(ShapesOutcome::NoFocus {
+                shapes_n: shapes.len(),
+            });
+        }
+        owned.extend(data);
+    }
     let cells = cells_corpus(&mut owned, &shapes, &extraction)?;
     let graph = &owned;
 

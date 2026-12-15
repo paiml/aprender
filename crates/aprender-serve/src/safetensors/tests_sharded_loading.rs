@@ -327,4 +327,50 @@ mod sharded_tests {
         assert!((bf16_vals[0] - 3.0).abs() < 0.1);
         assert!((bf16_vals[1] - 4.0).abs() < 0.1);
     }
+
+    /// A valid shard sitting outside the model directory, referenced from an
+    /// index.json inside it. Returns the index path.
+    fn index_pointing_at(root: &std::path::Path, shard_ref: &str) -> std::path::PathBuf {
+        let model_dir = root.join("model");
+        std::fs::create_dir_all(&model_dir).expect("mkdir");
+        let w: Vec<u8> = [1.0f32, 2.0f32]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        create_shard(
+            root,
+            "outside.safetensors",
+            &[("w", SafetensorsDtype::F32, &[2], &w)],
+        );
+        let index = serde_json::json!({ "weight_map": { "w": shard_ref } });
+        let index_path = model_dir.join("model.safetensors.index.json");
+        std::fs::write(&index_path, serde_json::to_string(&index).expect("json")).expect("write");
+        index_path
+    }
+
+    #[test]
+    fn test_sharded_refuses_parent_dir_shard_reference() {
+        // KZN-FILTER: a shard name with `..` must not reach a file outside the
+        // model directory. The shard exists at root/outside.safetensors.
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let index_path = index_pointing_at(dir.path(), "../outside.safetensors");
+        let result = ShardedSafeTensorsModel::load_from_index(&index_path);
+        assert!(
+            result.is_err(),
+            "shard reference '../outside.safetensors' escaped the model directory"
+        );
+    }
+
+    #[test]
+    fn test_sharded_refuses_absolute_shard_reference() {
+        // An absolute shard name replaces the model directory in `Path::join`.
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let abs = dir.path().join("outside.safetensors");
+        let index_path = index_pointing_at(dir.path(), abs.to_str().expect("utf8"));
+        let result = ShardedSafeTensorsModel::load_from_index(&index_path);
+        assert!(
+            result.is_err(),
+            "absolute shard reference escaped the model directory"
+        );
+    }
 }

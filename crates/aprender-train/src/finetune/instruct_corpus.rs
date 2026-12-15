@@ -8,6 +8,8 @@
 //! - F-INST-001: Each sample must have non-empty instruction and response
 //! - F-INST-002: Total token count (prompt + response) must fit max_seq_len
 
+use crate::finetune::format_messages::sample_from_messages;
+use crate::finetune::format_sharegpt::sample_from_sharegpt;
 use serde::Deserialize;
 use std::path::Path;
 
@@ -189,17 +191,31 @@ pub fn instruct_corpus_stats(samples: &[InstructSample]) -> InstructCorpusStats 
 /// Parses one instruct JSONL line (FT-11a). A row with `response` parses as it always
 /// has. A row with `output` and no `response` is Alpaca: the output is the response, and
 /// a non-empty `input` is appended to the instruction after a blank line. A row with
-/// neither is an error.
+/// neither is an error. A row with `conversations` is ShareGPT and a row with `messages` is
+/// OpenAI chat; both go through their converters (`format_sharegpt`, `format_messages`).
 pub fn parse_instruct_line(line: &str) -> Result<InstructSample, String> {
     // Derived deserializers refuse duplicate keys; a `serde_json::Value` keeps the last one.
     // So every shape is parsed through a typed struct, never through `Value`.
     #[derive(Deserialize)]
     struct Probe {
         response: Option<serde_json::Value>,
+        output: Option<serde_json::Value>,
+        conversations: Option<serde_json::Value>,
+        messages: Option<serde_json::Value>,
     }
     let probe: Probe = serde_json::from_str(line).map_err(|e| e.to_string())?;
     if probe.response.is_some() {
         return serde_json::from_str(line).map_err(|e| e.to_string());
+    }
+    // Chat routing only for rows with no `output`: an Alpaca row may carry extra
+    // `messages` / `conversations` metadata and must keep loading as Alpaca.
+    if probe.output.is_none() {
+        if probe.conversations.is_some() {
+            return sample_from_sharegpt(line);
+        }
+        if probe.messages.is_some() {
+            return sample_from_messages(line);
+        }
     }
 
     #[derive(Deserialize)]
@@ -408,6 +424,50 @@ pub fn load_preference_pairs(path: &std::path::Path) -> Result<Vec<PreferenceSam
     Ok(samples)
 }
 
+/// FT-11a: ShareGPT and OpenAI `messages` rows load through `load_instruct_corpus` and
+/// yield the same sample as their converter.
+#[cfg(test)]
+mod sharegpt_messages_tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    const SHAREGPT: &str = r#"{"conversations":[{"from":"system","value":"S"},{"from":"human","value":"Q"},{"from":"gpt","value":"A"}]}"#;
+    const MESSAGES: &str = r#"{"messages":[{"role":"system","content":"S"},{"role":"user","content":"Q"},{"role":"assistant","content":"A"}]}"#;
+
+    #[test]
+    fn sharegpt_and_messages_rows_load_as_their_converters() {
+        let mut f = NamedTempFile::new().expect("tempfile");
+        writeln!(f, "{SHAREGPT}").expect("write");
+        writeln!(f, "{MESSAGES}").expect("write");
+
+        let loaded = load_instruct_corpus(f.path()).expect("both shapes must load");
+        assert_eq!(loaded.len(), 2);
+
+        let want_sharegpt = sample_from_sharegpt(SHAREGPT).expect("converter");
+        let want_messages = sample_from_messages(MESSAGES).expect("converter");
+        for (got, want) in loaded.iter().zip([&want_sharegpt, &want_messages]) {
+            assert_eq!(got.instruction, want.instruction);
+            assert_eq!(got.response, want.response);
+            assert_eq!(got.system, want.system);
+            assert!(got.metadata.is_none());
+        }
+        assert_eq!(loaded[0].instruction, "Q");
+        assert_eq!(loaded[1].response, "A");
+        assert_eq!(loaded[1].system.as_deref(), Some("S"));
+    }
+
+    #[test]
+    fn malformed_sharegpt_and_messages_rows_are_refused() {
+        // gpt before human, and a messages row with no assistant turn.
+        let bad_sharegpt =
+            r#"{"conversations":[{"from":"gpt","value":"A"},{"from":"human","value":"Q"}]}"#;
+        let bad_messages = r#"{"messages":[{"role":"user","content":"Q"}]}"#;
+        assert!(parse_instruct_line(bad_sharegpt).is_err());
+        assert!(parse_instruct_line(bad_messages).is_err());
+    }
+}
+
 /// FT-11a: Alpaca rows (`output`, optional `input`) load alongside `response` rows.
 #[cfg(test)]
 mod alpaca_tests {
@@ -444,6 +504,19 @@ mod alpaca_tests {
         let err = parse_instruct_line(r#"{"instruction":"Add","input":[1,2],"output":"3"}"#)
             .expect_err("non-string input must be refused, not dropped");
         assert!(err.contains("expected a string"), "unclear error: {err}");
+    }
+
+    #[test]
+    fn alpaca_row_with_chat_key_loads_as_alpaca() {
+        // Extra `messages` / `conversations` metadata on an Alpaca row must not re-route it.
+        for line in [
+            r#"{"instruction":"Add","output":"3","messages":[]}"#,
+            r#"{"instruction":"Add","output":"3","conversations":[]}"#,
+        ] {
+            let s = parse_instruct_line(line).expect("alpaca row with chat metadata must load");
+            assert_eq!(s.instruction, "Add", "row: {line}");
+            assert_eq!(s.response, "3", "row: {line}");
+        }
     }
 
     #[test]

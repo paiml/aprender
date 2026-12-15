@@ -1072,12 +1072,16 @@ showcase-ci: ## Run showcase benchmark in CI mode with threshold check (RED on s
 
 falsification-tests: ## Run all 137 falsification tests (F001-F105, M001-M020, O001-O009, R001)
 	@echo "🧪 Running Popperian falsification test suite (137 tests)..."
-	@PROPTEST_CASES=100 QUICKCHECK_TESTS=100 cargo test --release --test falsification_brick_tests --test falsification_budget_tests --test falsification_correctness_tests --test falsification_cuda_tests --test falsification_measurement_tests --test falsification_performance_tests --test falsification_2x_ollama_tests --test falsification_real_profiling -- --test-threads=2
+	@for m in falsification_brick_tests falsification_budget_tests falsification_correctness_tests falsification_cuda_tests falsification_measurement_tests falsification_performance_tests falsification_2x_ollama_tests falsification_real_profiling; do \
+		PROPTEST_CASES=100 QUICKCHECK_TESTS=100 cargo test -p aprender-core --release --test it -- "$$m::" --test-threads=2 || exit 1; \
+	done
 	@echo "✅ All falsification tests passed (137 tests)"
 
 falsification-quick: ## Run falsification tests in debug mode (faster compile)
 	@echo "⚡ Running falsification tests (debug mode)..."
-	@PROPTEST_CASES=25 QUICKCHECK_TESTS=25 cargo test --test falsification_brick_tests --test falsification_budget_tests --test falsification_correctness_tests --test falsification_cuda_tests --test falsification_measurement_tests --test falsification_performance_tests --test falsification_2x_ollama_tests --test falsification_real_profiling -- --test-threads=2
+	@for m in falsification_brick_tests falsification_budget_tests falsification_correctness_tests falsification_cuda_tests falsification_measurement_tests falsification_performance_tests falsification_2x_ollama_tests falsification_real_profiling; do \
+		PROPTEST_CASES=25 QUICKCHECK_TESTS=25 cargo test -p aprender-core --test it -- "$$m::" --test-threads=2 || exit 1; \
+	done
 	@echo "✅ Falsification tests passed (137 tests)"
 
 showcase-pmat: ## Run PMAT quality gates for showcase (spec section 7.0.2)
@@ -1185,24 +1189,24 @@ mutants-list: ## List mutants without running tests
 property-test: ## Run property-based tests with extended cases
 	@echo "🎲 Running property-based tests..."
 	@if command -v cargo-nextest >/dev/null 2>&1; then \
-		PROPTEST_CASES=250 cargo nextest run --test property_tests --no-fail-fast; \
+		PROPTEST_CASES=250 cargo nextest run -p aprender-core --test it -E 'test(/^property_tests::/)' --no-fail-fast; \
 	else \
-		PROPTEST_CASES=250 cargo test --test property_tests; \
+		PROPTEST_CASES=250 cargo test -p aprender-core --test it -- property_tests::; \
 	fi
 	@echo "✅ Property tests passed"
 
 property-test-fast: ## Run property tests with fewer cases (quick feedback)
 	@echo "⚡ Running property tests (fast mode)..."
 	@if command -v cargo-nextest >/dev/null 2>&1; then \
-		PROPTEST_CASES=25 QUICKCHECK_TESTS=25 cargo nextest run --test property_tests; \
+		PROPTEST_CASES=25 QUICKCHECK_TESTS=25 cargo nextest run -p aprender-core --test it -E 'test(/^property_tests::/)'; \
 	else \
-		PROPTEST_CASES=25 QUICKCHECK_TESTS=25 cargo test --test property_tests; \
+		PROPTEST_CASES=25 QUICKCHECK_TESTS=25 cargo test -p aprender-core --test it -- property_tests::; \
 	fi
 	@echo "✅ Property tests passed"
 
 property-test-extensive: ## Run property tests with maximum coverage (10K cases)
 	@echo "🔬 Running extensive property tests (10K cases per test)..."
-	@PROPTEST_CASES=2500 cargo test --test property_tests -- --test-threads=1
+	@PROPTEST_CASES=2500 cargo test -p aprender-core --test it -- property_tests:: --test-threads=1
 	@echo "✅ Extensive property tests complete"
 
 # ============================================================================

@@ -80,7 +80,7 @@ impl ModelSource {
         if source.starts_with("hf://") {
             let path = source.strip_prefix("hf://").unwrap_or(source);
             let parts: Vec<&str> = path.split('/').collect();
-            if parts.len() >= 2 {
+            if parts.len() >= 2 && !parts[0].is_empty() && !parts[1].is_empty() {
                 // Check if there's a filename (3rd part with extension)
                 let file = if parts.len() >= 3 && parts[2].contains('.') {
                     Some(parts[2..].join("/"))
