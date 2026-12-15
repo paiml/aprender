@@ -31,6 +31,12 @@ impl GdnDeviceConfig {
                 self.conv_kernel
             )));
         }
+        if self.seq_len > 65_535 {
+            return Err(Error::InvalidParameter(format!(
+                "GdnDeviceConfig seq_len {} exceeds CUDA gridDim.y limit 65535",
+                self.seq_len
+            )));
+        }
         Ok(())
     }
 

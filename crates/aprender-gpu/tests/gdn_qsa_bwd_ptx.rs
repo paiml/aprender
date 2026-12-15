@@ -149,7 +149,8 @@ fn qsa_selected_softmax_bwd_cuda_matches_reference() {
     let num_rows = 2u32;
     let probs = vec![0.1f32, 0.2, 0.3, 0.4, 0.5, 0.2, 0.2, 0.1];
     let d_attn = vec![1.0f32, -0.5, 0.25, 0.75, -0.2, 0.4, 0.8, -0.6];
-    let sel_idx: Vec<u32> = vec![0, 1, 2, 3, 4, 5, 6, 7];
+    // Permuted sel_idx pins indirect scatter (identity 0..8 would hide ignoring sel_idx)
+    let sel_idx: Vec<u32> = vec![3, 0, 2, 1, 7, 4, 6, 5];
 
     let mut expected = vec![0.0f32; (num_rows * top_k) as usize];
     for r in 0..num_rows as usize {

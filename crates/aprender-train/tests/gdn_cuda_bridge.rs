@@ -33,6 +33,16 @@ fn forward_plan_qwen4_35b_a3b_has_all_seven_stages_with_exact_dims() {
         ("qwen4_moe_router", (17, 1, 1), (128, 1, 1)),
     ];
     assert_eq!(plan.stages, expected);
+
+    // Non-divisible hidden=300, block_x=256 pins div_ceil (grid.x == 2, not floor 1)
+    let ceil_cfg =
+        GdnDeviceConfig { seq_len: 3, n_heads: 1, head_dim: 300, conv_kernel: 4, hc_streams: 2 };
+    let ceil_plan = ceil_cfg.forward_plan().expect("valid non-divisible config");
+    assert_eq!(ceil_plan.stages[1], ("causal_conv1d", (2, 3, 1), (256, 1, 1)));
+
+    // seq_len > 65535 exceeds CUDA gridDim.y hardware limit
+    let huge_seq = GdnDeviceConfig { seq_len: 70_000, ..cfg };
+    assert!(matches!(huge_seq.validate(), Err(Error::InvalidParameter(_))));
 }
 
 #[test]
