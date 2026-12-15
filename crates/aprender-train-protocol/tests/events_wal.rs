@@ -330,7 +330,10 @@ fn wal_rejects_truncated_records_and_corrupt_crc32_lines() {
     let serde_msg = serde_json::from_slice::<SequencedTrainEvent>(b"{}")
         .unwrap_err()
         .to_string();
-    let utf8_msg = std::str::from_utf8(&[0xff, 0xfe]).unwrap_err().to_string();
+    let bad_utf8: Vec<u8> = vec![0xff, 0xfe];
+    let utf8_msg = std::str::from_utf8(&bad_utf8)
+        .expect_err("0xff is never valid UTF-8")
+        .to_string();
 
     // (raw line bytes, exact expected CorruptLine message)
     let corrupt_lines: Vec<(Vec<u8>, String)> = vec![

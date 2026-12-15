@@ -115,7 +115,7 @@ fn event_pool(outs: &[Vec<String>], ev: &str, names_pool: bool) -> Option<bool> 
     let pr = PR_EVENT_NAMES.contains(&ev);
     let mut acc = names_pool;
     for o in outs {
-        acc = fold_outcome(&o, pr, ev, acc)?;
+        acc = fold_outcome(o, pr, ev, acc)?;
     }
     Some(acc)
 }
@@ -222,8 +222,8 @@ const EXTERNAL_CALLS: [&str; 3] = [
     "paiml/.github/.github/workflows/pr-gate.yml@8289382dfd2852714a7fa14868a7545c91cd98e6",
     "paiml/.github/.github/workflows/fork-pr-closer.yml@830147e62523b292823e3134943de10265c4569e",
 ];
-/// The one `with.runs_on` an external call may pass is the PR-only expression (`smells_pr_expr_ok`); a bare
-/// unconditional tier2 literal is refused, it would scan tier2 on push.
+// The one `with.runs_on` an external call may pass is the PR-only expression (`smells_pr_expr_ok`); a bare
+// unconditional tier2 literal is refused, it would scan tier2 on push.
 
 /// Every scalar (keys and values) under `v`; a merge key or a tag cannot be judged.
 fn scalars(v: &Value, out: &mut Vec<String>, why: &mut Vec<String>) {
@@ -714,16 +714,22 @@ fn check_moved(ctx: &str, j: &Mapping, canon: &str, all: &[String], why: &mut Ve
     }
 }
 
-fn judge_job(
-    file: &str,
-    dir: &Path,
-    name: &str,
-    job: &Value,
+/// The file a job sits in, as the job judge sees it.
+#[derive(Clone, Copy)]
+struct JobSite<'a> {
+    file: &'a str,
+    dir: &'a Path,
     is_ci: bool,
     pr_only: bool,
-    reach: &PrReach,
-    why: &mut Vec<String>,
-) {
+}
+
+fn judge_job(site: JobSite<'_>, name: &str, job: &Value, reach: &PrReach, why: &mut Vec<String>) {
+    let JobSite {
+        file,
+        dir,
+        is_ci,
+        pr_only,
+    } = site;
     let ctx = format!("{file}: job {name}");
     let Value::Mapping(j) = job else {
         return why.push(format!("{ctx} is not a mapping, cannot judge"));
@@ -1188,7 +1194,11 @@ fn parse_file(path: &Path, base: &str, why: &mut Vec<String>) -> Option<Value> {
 }
 
 fn judge_file(path: &Path, reach: &PrReach, why: &mut Vec<String>) {
-    let base = path.file_name().unwrap().to_string_lossy().to_string();
+    let base = path
+        .file_name()
+        .expect("a judged workflow path has a file name")
+        .to_string_lossy()
+        .to_string();
     let Some(doc) = parse_file(path, &base, why) else {
         return;
     };
@@ -1215,7 +1225,18 @@ fn judge_file(path: &Path, reach: &PrReach, why: &mut Vec<String>) {
             }
         }
         match n.as_str() {
-            Some(n) => judge_job(&base, dir, n, j, is_ci, pr_only, reach, why),
+            Some(n) => judge_job(
+                JobSite {
+                    file: &base,
+                    dir,
+                    is_ci,
+                    pr_only,
+                },
+                n,
+                j,
+                reach,
+                why,
+            ),
             None => why.push(format!("{base}: non-string job id, cannot judge")),
         }
     }
@@ -1307,13 +1328,13 @@ fn trigger_order_and_style_do_not_matter() {
 }
 
 fn ci_text() -> String {
-    fs::read_to_string(repo().join(".github/workflows/ci.yml")).unwrap()
+    fs::read_to_string(repo().join(".github/workflows/ci.yml")).expect("ci.yml is readable")
 }
 
 fn dir_with(files: &[(&str, &str)]) -> tempfile::TempDir {
-    let d = tempfile::tempdir().unwrap();
+    let d = tempfile::tempdir().expect("temp dir");
     for (n, t) in files {
-        fs::write(d.path().join(n), t).unwrap();
+        fs::write(d.path().join(n), t).expect("fixture file is writable");
     }
     d
 }
@@ -1385,7 +1406,7 @@ fn trailing_slash_is_the_same_directory() {
 
 #[test]
 fn empty_and_missing_dir_fail() {
-    let d = tempfile::tempdir().unwrap();
+    let d = tempfile::tempdir().expect("temp dir");
     assert!(judge(d.path()).is_err());
     assert!(judge(&d.path().join("absent")).is_err());
 }
@@ -1422,7 +1443,8 @@ fn event_split(ro: &Value) -> Result<(), String> {
 }
 
 fn real_runs_on(file: &str, job: &str) -> Value {
-    let text = fs::read_to_string(repo().join(".github/workflows").join(file)).unwrap();
+    let text = fs::read_to_string(repo().join(".github/workflows").join(file))
+        .expect("workflow file is readable");
     let doc: Value = serde_yaml::from_str(&text).expect("fixture YAML parses");
     doc["jobs"][job]["runs-on"].clone()
 }
@@ -1443,7 +1465,7 @@ fn pr_x64_jobs_are_split_by_event() {
 #[test]
 fn event_split_must_fail_rows() {
     let good = real_runs_on("ci.yml", "mg-reuse-self-test");
-    let g = good.as_str().unwrap().to_string();
+    let g = good.as_str().expect("runs-on is a string").to_string();
     let rows = [
         (
             "intel-on-pr-branch",
@@ -1538,12 +1560,11 @@ fn subset_label_lists_are_red() {
         judge(dir_with(&[("a.yml", &wf("[self-hosted, other-pool]"))]).path()).is_err(),
         "self-hosted list without a discriminating label must be refused"
     );
-    for ok in ["[self-hosted, Linux, clean-room]"] {
-        assert!(
-            judge(dir_with(&[("a.yml", &wf(ok))]).path()).is_ok(),
-            "false red: {ok}"
-        );
-    }
+    let ok = "[self-hosted, Linux, clean-room]";
+    assert!(
+        judge(dir_with(&[("a.yml", &wf(ok))]).path()).is_ok(),
+        "false red: {ok}"
+    );
 }
 
 #[test]
@@ -1585,7 +1606,7 @@ fn unresolvable_expressions_are_red() {
     let push_input =
         wf("[self-hosted, macOS, ARM64, apple-silicon, \"${{ inputs.runner_label }}\"]");
     assert!(judge(dir_with(&[("a.yml", &push_input)]).path()).is_err());
-    assert!(judge(dir_with(&[("a.yml", &mac)]).path()).is_ok());
+    assert!(judge(dir_with(&[("a.yml", mac)]).path()).is_ok());
 }
 
 #[test]
@@ -1716,7 +1737,8 @@ fn spot_label_is_a_spot_seat_label() {
         seat_carried("spot"),
         "spot must be a spot seat label, or the guard cannot see a spot route"
     );
-    let v: Value = serde_yaml::from_str("[self-hosted, Linux, X64, spot]").unwrap();
+    let v: Value =
+        serde_yaml::from_str("[self-hosted, Linux, X64, spot]").expect("fixture YAML parses");
     assert!(
         leaves_spot(&v).is_err(),
         "a runs-on naming spot can land on a spot seat"
@@ -1726,7 +1748,7 @@ fn spot_label_is_a_spot_seat_label() {
 // the three moved jobs: canonical expression only, and nowhere else
 #[test]
 fn only_the_three_aggregators_may_take_the_spot_expression() {
-    let canon = canonical("gate").unwrap();
+    let canon = canonical("gate").expect("gate is a canonical job");
     let on_x86 = job_mut(
         "x86-main",
         "runs-on: [self-hosted, Linux, X64, clean-room]",
@@ -1734,7 +1756,11 @@ fn only_the_three_aggregators_may_take_the_spot_expression() {
     );
     red("canonical-on-x86-main", &on_x86, "opt-in variable outside");
     // `gate` carrying workspace-test's expression is not its one canonical value
-    let swapped = job_mut("gate", &canon, &canonical("workspace-test").unwrap());
+    let swapped = job_mut(
+        "gate",
+        &canon,
+        &canonical("workspace-test").expect("workspace-test is a canonical job"),
+    );
     red(
         "gate-with-workspace-test-expr",
         &swapped,
@@ -2096,12 +2122,14 @@ fn judge_job_refuses_pr_only_plain_list_with_spot_label() {
             .expect("fixture YAML parses");
     let mut why = Vec::new();
     judge_job(
-        "pr-gate.yml",
-        Path::new("."),
+        JobSite {
+            file: "pr-gate.yml",
+            dir: Path::new("."),
+            is_ci: false,
+            pr_only: true,
+        },
         "build",
         &job,
-        false,
-        true,
         &PrReach::default(),
         &mut why,
     );
@@ -2120,12 +2148,14 @@ fn judge_job_refuses_push_tier2_plain_list() {
         .expect("fixture YAML parses");
     let mut why = Vec::new();
     judge_job(
-        "book.yml",
-        Path::new("."),
+        JobSite {
+            file: "book.yml",
+            dir: Path::new("."),
+            is_ci: false,
+            pr_only: false,
+        },
         "deploy",
         &job,
-        false,
-        false,
         &PrReach::default(),
         &mut why,
     );
@@ -2135,12 +2165,14 @@ fn judge_job_refuses_push_tier2_plain_list() {
     );
     let mut ok = Vec::new();
     judge_job(
-        "book.yml",
-        Path::new("."),
+        JobSite {
+            file: "book.yml",
+            dir: Path::new("."),
+            is_ci: false,
+            pr_only: true,
+        },
         "deploy",
         &job,
-        false,
-        true,
         &PrReach::default(),
         &mut ok,
     );
@@ -2152,12 +2184,14 @@ fn judge_job_refuses_push_tier2_plain_list() {
     .expect("fixture YAML parses");
     let mut r = Vec::new();
     judge_job(
-        "ci.yml",
-        Path::new("."),
+        JobSite {
+            file: "ci.yml",
+            dir: Path::new("."),
+            is_ci: false,
+            pr_only: false,
+        },
         "x",
         &ran,
-        false,
-        false,
         &PrReach::default(),
         &mut r,
     );
@@ -2169,12 +2203,14 @@ fn judge_job_refuses_push_tier2_plain_list() {
     .expect("fixture YAML parses");
     let mut rr = Vec::new();
     judge_job(
-        "ci.yml",
-        Path::new("."),
+        JobSite {
+            file: "ci.yml",
+            dir: Path::new("."),
+            is_ci: false,
+            pr_only: false,
+        },
         "x",
         &real,
-        false,
-        false,
         &PrReach::default(),
         &mut rr,
     );
@@ -2196,12 +2232,14 @@ fn judge_job_refuses_push_tier2_plain_list() {
         .expect("fixture YAML parses");
         let mut n = Vec::new();
         judge_job(
-            "ci.yml",
-            Path::new("."),
+            JobSite {
+                file: "ci.yml",
+                dir: Path::new("."),
+                is_ci: false,
+                pr_only: false,
+            },
             "x",
             &neg,
-            false,
-            false,
             &PrReach::default(),
             &mut n,
         );
