@@ -23,6 +23,7 @@ mod ple;
 pub mod qsa;
 pub mod qwen4_fixture;
 pub mod qwen4_gated_residual;
+pub mod qwen4_gdn_ops;
 pub mod qwen4_hybrid;
 pub(crate) mod weights;
 #[cfg(feature = "gpu")]
