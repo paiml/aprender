@@ -457,7 +457,7 @@ The API has comprehensive test coverage:
 Run tests:
 ```bash
 cargo test --lib --features server  # Unit tests
-cargo test --test integration_multi_model_api --features server  # Integration tests
+cargo test --test integration_domain_harness integration_multi_model_api --features server  # Integration tests
 ```
 
 ## Performance

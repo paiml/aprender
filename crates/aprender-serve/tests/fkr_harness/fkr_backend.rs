@@ -1,7 +1,7 @@
 //! Falsification Tests: Backend Correctness (F041-F060)
 //!
 //! Per spec: docs/specifications/qwen2.5-coder-showcase-demo.md §9.2
-//! Run with: cargo test --test fkr_backend
+//! Run with: cargo test --test fkr_harness fkr_backend
 //!
 //! These tests verify numerical correctness of brick computations.
 //! - CUDA output matches CPU baseline

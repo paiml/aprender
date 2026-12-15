@@ -178,7 +178,7 @@ impl Kernel for Q6KDequantKernel {
                     // invariant to GEMM precision -- which is what ruled precision out.
                     // The Q6_K GEMV kernel (q6k/gemv.rs) always had this right, which is
                     // why m < 4 was unaffected.
-                    // Guarded by tests/falsify_q6k_dequant_parity_2770.rs.
+                    // Guarded by tests/falsify_domain_harness/falsify_q6k_dequant_parity_2770.rs.
 
                     let half = step / 4; // 0 for steps 0-3, 1 for steps 4-7
                     let group = step % 4; // 0-3 within each half

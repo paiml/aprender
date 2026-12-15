@@ -721,7 +721,7 @@ cargo test --lib --features cuda
 
 # For integration tests with multiple CudaExecutor instances, use single thread
 # to avoid CUDA_ERROR_NOT_INITIALIZED race condition:
-cargo test --test cuda_combinatorial_coverage --features cuda -- --test-threads=1
+cargo test --test cuda_harness cuda_combinatorial_coverage --features cuda -- --test-threads=1
 
 # DO NOT use #[ignore] for GPU tests
 # ALL GPU tests must execute, not be skipped
@@ -810,10 +810,10 @@ fn test_scheduler_state_isolation() {
 
 ```bash
 # Run all GPU parity workflow tests with visual output
-cargo test --test gpu_parity_workflow --features cuda -- --nocapture
+cargo test --test gpu_harness gpu_parity_workflow --features cuda -- --nocapture
 
 # Specific TUI simulation test
-cargo test --test gpu_parity_workflow test_parity_114_tui_simulation --features cuda -- --nocapture
+cargo test --test gpu_harness test_parity_114_tui_simulation --features cuda -- --nocapture
 ```
 
 ### Failure Analysis Guide
