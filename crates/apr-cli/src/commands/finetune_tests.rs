@@ -2004,6 +2004,14 @@ const FT20_Q_W: &str = "model.layers.0.self_attn.q_proj.weight";
 
 /// PEFT safetensors bundle: `adapter_model.safetensors` (+ optional `adapter_config.json`).
 fn ft20_st_merge(config: Option<&str>) -> (Result<()>, tempfile::TempDir) {
+    ft20_st_merge_meta(config, &[])
+}
+
+/// As `ft20_st_merge`, with extra `__metadata__` entries written into the safetensors header.
+fn ft20_st_merge_meta(
+    config: Option<&str>,
+    extra_meta: &[(&str, &str)],
+) -> (Result<()>, tempfile::TempDir) {
     use safetensors::tensor::{Dtype, TensorView};
     let dir = tempfile::tempdir().expect("tmpdir");
     let ab: Vec<u8> = vec![0.3_f32; 4 * 32]
@@ -2023,10 +2031,13 @@ fn ft20_st_merge(config: Option<&str>) -> (Result<()>, tempfile::TempDir) {
         format!("base_model.model.{FT20_Q}.lora_B.weight"),
         TensorView::new(Dtype::F32, vec![32, 4], &bb).expect("view b"),
     );
-    let meta = Some(std::collections::HashMap::from([(
-        "format".to_string(),
-        "pt".to_string(),
-    )]));
+    let mut meta_map = std::collections::HashMap::from([("format".to_string(), "pt".to_string())]);
+    meta_map.extend(
+        extra_meta
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string())),
+    );
+    let meta = Some(meta_map);
     let st = dir.path().join("adapter_model.safetensors");
     safetensors::serialize_to_file(&t, &meta, &st).expect("write st");
     if let Some(c) = config {
@@ -2042,6 +2053,108 @@ fn ft20_st_merge(config: Option<&str>) -> (Result<()>, tempfile::TempDir) {
         true,
     );
     (res, out_dir)
+}
+
+#[test]
+fn nonpositive_lora_alpha_refused_safetensors() {
+    for alpha in ["-2.0", "0.0"] {
+        let cfg = format!(r#"{{"r":4,"lora_alpha":{alpha}}}"#);
+        let (res, d) = ft20_st_merge(Some(&cfg));
+        let msg = format!("{res:?}");
+        assert!(
+            res.is_err() && msg.contains("lora_alpha"),
+            "lora_alpha {alpha} must be refused by field name: {msg}"
+        );
+        assert!(
+            !d.path().join("merged.apr").exists(),
+            "no output for alpha {alpha}"
+        );
+    }
+}
+
+#[test]
+fn non_finite_lora_alpha_refused_safetensors() {
+    for alpha in ["NaN", "inf", "-inf"] {
+        let (res, d) = ft20_st_merge_meta(Some(r#"{"r":4}"#), &[("lora_alpha", alpha)]);
+        let msg = format!("{res:?}");
+        assert!(
+            res.is_err() && msg.contains("lora_alpha"),
+            "header lora_alpha {alpha} must be refused by field name: {msg}"
+        );
+        assert!(
+            !d.path().join("merged.apr").exists(),
+            "no output for alpha {alpha}"
+        );
+    }
+}
+
+#[test]
+fn zero_lora_rank_refused_safetensors() {
+    let (res, d) = ft20_st_merge(Some(r#"{"r":0,"lora_alpha":8.0}"#));
+    let msg = format!("{res:?}");
+    assert!(
+        res.is_err() && msg.contains("lora_rank"),
+        "lora_rank 0 must be refused by field name: {msg}"
+    );
+    assert!(!d.path().join("merged.apr").exists());
+}
+
+#[test]
+fn nonpositive_lora_alpha_refused_apr() {
+    let a = format!("{FT20_Q}.weight.lora_a");
+    let b = format!("{FT20_Q}.weight.lora_b");
+    for alpha in [-2.0_f64, 0.0] {
+        let (res, d) = ft20_merge(
+            &[(&a, vec![4, 32], 0.3), (&b, vec![32, 4], 0.5)],
+            Some(alpha),
+        );
+        let msg = format!("{res:?}");
+        assert!(
+            res.is_err() && msg.contains("lora_alpha"),
+            "APR lora_alpha {alpha} must be refused by field name: {msg}"
+        );
+        assert!(
+            !d.path().join("merged.apr").exists(),
+            "no output for alpha {alpha}"
+        );
+    }
+}
+
+#[test]
+fn zero_lora_rank_refused_apr() {
+    use aprender::format::v2::{AprV2Metadata, AprV2Writer};
+    let base_file = NamedTempFile::with_suffix(".apr").expect("base tmp");
+    std::fs::write(
+        base_file.path(),
+        build_import_shaped_qwen2_base_v2(32, true),
+    )
+    .expect("base");
+    let mut md = AprV2Metadata::new("ft20-adapter");
+    md.custom
+        .insert("lora_rank".to_string(), serde_json::json!(0));
+    md.custom
+        .insert("lora_alpha".to_string(), serde_json::json!(8.0));
+    let mut w = AprV2Writer::new(md);
+    let a = format!("{FT20_Q}.weight.lora_a");
+    let b = format!("{FT20_Q}.weight.lora_b");
+    w.add_f32_tensor(&a, vec![4, 32], &vec![0.3_f32; 4 * 32]);
+    w.add_f32_tensor(&b, vec![32, 4], &vec![0.5_f32; 32 * 4]);
+    let adapter_file = NamedTempFile::with_suffix(".apr").expect("adapter tmp");
+    std::fs::write(adapter_file.path(), w.write().expect("write adapter")).expect("write");
+    let dir = tempfile::tempdir().expect("tmpdir");
+    let out = dir.path().join("merged.apr");
+    let res = run_merge(
+        Some(base_file.path()),
+        Some(adapter_file.path()),
+        Some(&out),
+        true,
+    );
+    let msg = format!("{res:?}");
+    assert!(
+        res.is_err() && msg.contains("lora_rank"),
+        "APR lora_rank 0 must be refused by field name: {msg}"
+    );
+    assert!(!out.exists());
 }
 
 #[test]
