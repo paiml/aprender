@@ -67,15 +67,17 @@ pub fn evaluate_receipt_gates(r: &Qwen4BlockReceipt) -> Result<(), (i32, &'stati
             (r.cuda_matmul_calls > 0, "cuda_matmul_calls == 0 on cuda"),
             (r.jit_compiles_after_prewarm == 0, "jit_compiles_after_prewarm != 0"),
             (r.launch_total > 0, "launch_total == 0 on cuda"),
-            (r.launches_by_kernel == r.launches_expected, "launches_by_kernel != launches_expected"),
+            (
+                r.launches_by_kernel == r.launches_expected,
+                "launches_by_kernel != launches_expected",
+            ),
             (!r.bitwise_identical_to_cpu, "bitwise_identical_to_cpu is true on cuda"),
             (r.device_vs_cpu.fwd_max_abs <= 1e-3, "cuda forward parity exceeded 1e-3"),
             (r.device_vs_cpu.grad_cos_min >= 0.999, "cuda grad_cos_min < 0.999"),
         ]),
-        "cpu" => check_all(&[(
-            r.device_vs_cpu.fwd_max_abs <= 1e-4,
-            "cpu forward parity exceeded 1e-4",
-        )]),
+        "cpu" => {
+            check_all(&[(r.device_vs_cpu.fwd_max_abs <= 1e-4, "cpu forward parity exceeded 1e-4")])
+        }
         _ => Err((3, "unknown device (expected cuda or cpu)")),
     }
 }
