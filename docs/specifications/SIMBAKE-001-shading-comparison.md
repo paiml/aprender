@@ -38,7 +38,7 @@ SIMBAKE-001 enforces **R1** (no pixels, image, codec, or GPU dependencies in bak
 - **`aprender-scene-ir` (`color.rs:145`, `raster.rs:84`):** Stage B applies `pbr_neutral_tonemap`:
   - Toe offset for `x = min(r, g, b)`: `x - 6.25 * x^2` if `x < 0.08`, else `0.04`.
   - Below `START_COMPRESSION = 0.76` (`0.8 - 0.04`): linear pass-through clamped to `[0, 1]`.
-  - Above `0.76`: hyperbolic peak compression (`new_peak = 1 - d^2 / (peak + d - 0.76)`, `d = 0.24`) and desaturation (`DESATURATION = 0.15`) toward `[1, 1, 1]`.
+  - Above `0.76`: hyperbolic peak compression (`new_peak = 1 - d^2 / (peak + d - 0.76)`, `d = 0.24`) and desaturation (`DESATURATION = 0.15`) toward grey `new_peak` (`new_peak * (1.0 - k)` on all three channels).
 
 ### 3.3 Gamma / sRGB Transfer & Dithering
 - **SIMBAKE-001 §4.6:** Linear space only (no transfer function).

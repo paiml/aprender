@@ -263,3 +263,47 @@ fn mtp_block_step_refuses_subnormal_eps_underflow_to_zero() {
     };
     assert_eq!(cache_len, 0);
 }
+
+#[test]
+fn mtp_block_step_refuses_non_finite_logits_and_output_streams() {
+    let (mtp_cfg, layer_cfg) = make_configs();
+    let token_emb = [2.0_f32, 2.0];
+    let streams = [1.0_f32, 1.0, 1.0, 1.0];
+
+    // Finite weights that overflow logits to +inf -> hits check_finite(&logits, "logits")
+    let mut ow_logits = OwnedWeights::new();
+    ow_logits.hc_head_norm = vec![10.0; 4];
+    ow_logits.lm_head = vec![f32::MAX, f32::MAX, 0.0, 1.0];
+    let w_logits = ow_logits.as_weights();
+    let mut state_l = LayerState::cold(&layer_cfg, &w_logits.layer.mixer);
+    assert_eq!(
+        mtp_block_step(
+            &mtp_cfg,
+            &layer_cfg,
+            &w_logits,
+            &mut state_l,
+            &token_emb,
+            &streams
+        ),
+        Err(MtpError::NonFinite("logits"))
+    );
+
+    // Finite weights that overflow proj_streams/output_streams -> refused before returning
+    let mut ow_streams = OwnedWeights::new();
+    ow_streams.enorm = vec![4.0; 2];
+    ow_streams.eh_proj = vec![f32::MAX; 8];
+    let w_streams = ow_streams.as_weights();
+    let mut state_s = LayerState::cold(&layer_cfg, &w_streams.layer.mixer);
+    assert!(
+        mtp_block_step(
+            &mtp_cfg,
+            &layer_cfg,
+            &w_streams,
+            &mut state_s,
+            &token_emb,
+            &streams
+        )
+        .is_err(),
+        "overflowing proj_streams must never return Ok with non-finite output_streams"
+    );
+}

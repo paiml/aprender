@@ -162,3 +162,10 @@ fn cte_derived_table_with_limit_is_refused_not_dropped() {
     let sql = "WITH t AS (SELECT a FROM (SELECT a FROM s LIMIT 2) x) SELECT a FROM t";
     assert_cte_refused(sql, "LIMIT");
 }
+
+#[test]
+fn cte_join_derived_table_with_limit_is_refused_not_dropped() {
+    let sql =
+        "WITH t AS (SELECT a FROM s JOIN (SELECT a FROM u LIMIT 2) x ON s.a = x.a) SELECT a FROM t";
+    assert_cte_refused(sql, "LIMIT");
+}
