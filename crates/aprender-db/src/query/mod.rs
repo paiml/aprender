@@ -22,7 +22,7 @@ pub mod executor;
 
 pub use executor::QueryExecutor;
 
-use sqlparser::ast::{Expr, Query, Select, SelectItem, SetExpr, Statement};
+use sqlparser::ast::{Expr, Fetch, Query, Select, SelectItem, SetExpr, Statement, TableFactor};
 use sqlparser::dialect::GenericDialect;
 use sqlparser::parser::Parser;
 
@@ -141,6 +141,18 @@ impl QueryEngine {
     }
 
     fn parse_select_query(query: &Query) -> crate::Result<QueryPlan> {
+        // A CTE body is never executed. Its WHERE, FETCH, LIMIT and OFFSET are refused,
+        // not dropped. Its other clauses (projection, FROM, GROUP BY, ORDER BY) are still
+        // dropped without error, so the plan names the CTE's own name as the table.
+        for cte in query.with.iter().flat_map(|with| &with.cte_tables) {
+            if cte_body_is_unsupported(&cte.query)? {
+                return Err(crate::Error::ParseError(format!(
+                    "WITH: WHERE/FETCH/LIMIT/OFFSET inside CTE `{}` is not supported",
+                    cte.alias.name.value
+                )));
+            }
+        }
+
         // Extract SELECT body
         let SetExpr::Select(select) = query.body.as_ref() else {
             return Err(crate::Error::ParseError("Only SELECT queries supported".to_string()));
@@ -167,8 +179,9 @@ impl QueryEngine {
             return Err(crate::Error::ParseError("OFFSET is not supported".to_string()));
         }
 
-        // Extract LIMIT
-        let limit = Self::extract_limit(query.limit.as_ref());
+        // Extract LIMIT, or its SQL-standard spelling FETCH FIRST/NEXT n ROWS ONLY
+        let fetch_limit = Self::extract_fetch(query.fetch.as_ref(), query.limit.as_ref())?;
+        let limit = Self::extract_limit(query.limit.as_ref()).or(fetch_limit);
 
         Ok(QueryPlan { columns, table, filter, group_by, aggregations, order_by, limit })
     }
@@ -189,7 +202,15 @@ impl QueryEngine {
             return Err(crate::Error::ParseError("JOINs not supported in Phase 1".to_string()));
         }
 
-        Ok(table_with_joins.relation.to_string())
+        match &table_with_joins.relation {
+            TableFactor::Table { .. } => Ok(table_with_joins.relation.to_string()),
+            TableFactor::Derived { .. } => Err(crate::Error::ParseError(
+                "Derived tables / subqueries in FROM are not supported in Phase 1".to_string(),
+            )),
+            _ => Err(crate::Error::ParseError(
+                "Unsupported table factor in FROM in Phase 1".to_string(),
+            )),
+        }
     }
 
     fn extract_columns(
@@ -290,5 +311,88 @@ impl QueryEngine {
                 None
             }
         })
+    }
+
+    /// `FETCH FIRST/NEXT n ROWS ONLY` is the standard spelling of `LIMIT n`.
+    /// Shapes that cannot be honoured are refused, never silently dropped.
+    fn extract_fetch(fetch: Option<&Fetch>, limit: Option<&Expr>) -> crate::Result<Option<usize>> {
+        let Some(fetch) = fetch else {
+            return Ok(None);
+        };
+        if fetch.with_ties {
+            return Err(crate::Error::ParseError("FETCH ... WITH TIES not supported".to_string()));
+        }
+        if fetch.percent {
+            return Err(crate::Error::ParseError("FETCH ... PERCENT not supported".to_string()));
+        }
+        if limit.is_some() {
+            return Err(crate::Error::ParseError(
+                "LIMIT and FETCH cannot be combined in one query".to_string(),
+            ));
+        }
+        match fetch.quantity.as_ref() {
+            // `FETCH FIRST ROW ONLY` names no count: it means one row.
+            None => Ok(Some(1)),
+            Some(Expr::Value(sqlparser::ast::Value::Number(n, _))) => n
+                .parse::<usize>()
+                .map(Some)
+                .map_err(|_| crate::Error::ParseError(format!("invalid FETCH count: {n}"))),
+            Some(other) => Err(crate::Error::ParseError(format!(
+                "FETCH count must be a non-negative integer literal, got: {other}"
+            ))),
+        }
+    }
+}
+
+/// True when a CTE body carries a WHERE, FETCH, LIMIT or OFFSET: in its own clauses,
+/// in its body (following parenthesised and set-operation sides), or in a nested CTE.
+/// A body WHERE is refused too, because the rows it filters are never read.
+fn cte_body_is_unsupported(query: &Query) -> crate::Result<bool> {
+    Ok(has_own_row_limit(query)
+        || nested_ctes_are_unsupported(query)?
+        || set_expr_is_unsupported(&query.body)?)
+}
+
+fn has_own_row_limit(query: &Query) -> bool {
+    query.fetch.is_some() || query.limit.is_some() || query.offset.is_some()
+}
+
+fn nested_ctes_are_unsupported(query: &Query) -> crate::Result<bool> {
+    for cte in query.with.iter().flat_map(|with| &with.cte_tables) {
+        if cte_body_is_unsupported(&cte.query)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn set_expr_is_unsupported(body: &SetExpr) -> crate::Result<bool> {
+    match body {
+        // A SELECT's own LIMIT/FETCH sits on the enclosing Query, checked above.
+        SetExpr::Select(select) => Ok(select.selection.is_some()),
+        SetExpr::Values(_) | SetExpr::Table(_) => Ok(false),
+        SetExpr::Query(query) => cte_body_is_unsupported(query),
+        SetExpr::SetOperation { left, right, .. } => {
+            Ok(set_expr_is_unsupported(left)? || set_expr_is_unsupported(right)?)
+        }
+        // Data-modifying bodies. Exhaustive on purpose: a new sqlparser variant must
+        // fail to compile here.
+        SetExpr::Insert(_) | SetExpr::Update(_) => {
+            Err(crate::Error::ParseError("WITH: INSERT/UPDATE CTE body is not supported".into()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cte_table_body_is_a_read_not_refused() {
+        // sqlparser 0.52 cannot parse `TABLE s` in a CTE body (its syntax error
+        // is the only refusal today), so the guard arm is exercised on the node.
+        let table = sqlparser::ast::Table { table_name: Some("s".into()), schema_name: None };
+        let body = SetExpr::Table(Box::new(table));
+        assert!(matches!(set_expr_is_unsupported(&body), Ok(false)));
     }
 }

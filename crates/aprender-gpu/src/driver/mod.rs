@@ -113,6 +113,11 @@ pub(crate) mod ptx_patch;
 // PTX disk cache utilities (not feature-gated — SHA-256, cache I/O testable without CUDA)
 pub(crate) mod ptx_cache;
 
+// G9-S9a: Kernel launch counters (unconditionally compiled at crate::launch_counters)
+pub use crate::launch_counters::{
+    record_kernel_launch, reset_kernel_launches, snapshot_kernel_launches, total_kernel_launches,
+};
+
 // Re-export for use without cuda feature (types only)
 mod types;
 pub use types::*;

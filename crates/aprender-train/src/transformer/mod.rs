@@ -27,6 +27,8 @@ pub mod qwen4_hybrid;
 #[cfg(feature = "realizar")]
 pub mod qwen4_moe;
 #[cfg(feature = "realizar")]
+pub mod qwen4_qsa_ops;
+#[cfg(feature = "realizar")]
 pub mod qwen4_real_gdn_load;
 #[cfg(feature = "realizar")]
 pub mod qwen4_real_load;

@@ -1,0 +1,187 @@
+metadata:
+  version: "1.0.0"
+  created: "2026-12-15"
+  author: PAIML Engineering
+  registry: true
+  references:
+  - "crates/aprender-serve/src/qwen4_layer_cpu.rs"
+  - "crates/aprender-train/src/transformer/qwen4_hybrid.rs"
+  description: >
+    One-block backward on the REAL Qwen4-35B-A3B weights (faithful layers 0 GDN and
+    3 QSA, Q8_0 GGUF shards, read-only). Defines the loader shape contract, forward
+    parity against the realizar layer step, the finite-difference gradient check,
+    the receipt schema, and device honesty (a CUDA claim must be backed by CUDA
+    matmul calls). Ticket paiml/aprender#8892, parent #8638.
+
+equations:
+  loader_shapes:
+    formula: |
+      For each loaded layer il and every tensor t read from the split GGUF:
+        len(t.f32) == product(t.dims)          (byte length matches dtype and dims)
+        t.dims == expected_shape(config, il, t.name)   (from the GGUF header config)
+        dtype(t) in {F32, BF16, Q8_0, Q4_K}    (unsupported dtype is refused, naming t)
+      Layers with PLE, MTP or QSA-only tensors are refused by name for the GDN loader;
+      layer il is GDN iff config.layer_kind(il) == GDN.
+    domain: (Qwen4SplitReader, layer index il, Qwen4 config from GGUF header)
+    codomain: Qwen4RealGdnLayer | refusal naming the tensor
+    invariants:
+    - "ssm_norm length == ssm state dim; a wrong length is an error, not a truncation"
+    - "ssm_beta_alpha maps beta to the FIRST nv rows and alpha to the LAST nv rows"
+    - "dtype outside the decodable set is refused with the tensor name in the error"
+    - "every frozen tensor (router, routed experts, indexer) is marked frozen, never trainable"
+
+  forward_parity_vs_layer_step:
+    formula: |
+      For a token sequence x[0..T) and LayerState::cold:
+        y_ref[t] = realizar::qwen4_layer_cpu::layer_step(layer, state, x[t])
+        y_ours[t] = Qwen4RealGdnBlock::forward(x[t], state)
+        max_t max_i |y_ours[t][i] - y_ref[t][i]| <= 1e-4     (CPU path)
+        device: max_t max_i |y_dev[t][i] - y_cpu_block[t][i]| <= 1e-3   (CPU block is the reference)
+    domain: token sequence of length T, identical weights, cold state
+    codomain: bool (max-abs parity within tolerance)
+    invariants:
+    - "parity is token by token, carrying the recurrent state, not a single final-token check"
+    - "decay g = softplus(alpha + dt_bias) * ssm_a, with the -1 HC-norm offset applied"
+    - "gated_rms_norm(o, z, ssm_norm) uses the sigmoid gate, matching realizar"
+    - "MoE routing is top-8 of 256 with normalization, ties to the lowest index"
+
+  fd_grad_cos_ge_0_99:
+    formula: |
+      For each trainable parameter p and sampled coordinate k:
+        g_fd = (L(p + eps e_k) - L(p - eps e_k)) / (2 eps)
+        g_ad = dL/dp[k] from backward
+        cos(g_fd_vector, g_ad_vector) >= 0.99   (CPU block)
+      eps = 1e-3 (f32), matching qwen4_hybrid_cycle_all_params_exact_fd_gradient_parity (line 142) in tests/qwen4_hybrid_fd_grad.rs on origin/main.
+    domain: trainable parameters of the real block (shared expert, shared gate, GDN and HC projections)
+    codomain: bool
+    invariants:
+    - "a flipped-sign planted gradient gives cos < 0.5 (the check can fail)"
+    - "frozen parameters receive no gradient and are excluded from the cosine"
+    - "no trainable parameter has an all-zero gradient on a non-degenerate input"
+
+  receipt_schema:
+    formula: |
+      Receipt JSON MUST contain ALL of these fields (a missing field fails the receipt):
+        base: git_sha (40 hex), host, arch, gguf_paths (exactly 2), gguf_sha256_prefix,
+          single-layer: layer ∈ {0, 3}, kind ∈ {"gdn", "qsa"};
+          g9_acceptance receipt: g9_acceptance == true, layers: [{layer: 0, kind: "gdn"}, {layer: 3, kind: "qsa"}];
+          seq >= 1, tensors_read >= 1,
+          bytes_read >= 1, parity_max_abs >= 0, loss finite, grad_norm_total >= 0,
+          grad_norm_by_param (finite f64 object), nonzero_grad_params >= 1, fd_probe_cos ∈ [-1, 1],
+          peak_rss_bytes > 0 (VmHWM), wall_ms > 0, rc
+        device: device ∈ {"cuda", "cpu"}, device_name, compute_capability, driver_version,
+          nvidia_smi_l, cuda_matmul_calls, cpu_matmul_calls, cuda_matmul_disabled, launches_by_kernel,
+          launches_expected, launch_total, jit_compiles_after_prewarm, device_ms, mem_used_bytes,
+          device_vs_cpu {fwd_max_abs, grad_cos_min, grad_max_abs_by_param}, bitwise_identical_to_cpu,
+          host_ops[]
+      rc: 0 = all gates hold; 3 = device-honesty failure
+    domain: qwen4_real_block_backward JSON output
+    codomain: JSON object
+    invariants:
+    - "every field above is present; a missing field fails the receipt"
+    - "layer 0 is kind gdn and layer 3 is kind qsa"
+    - "a G9 acceptance receipt (g9_acceptance == true, layers [{layer: 0, kind: \"gdn\"}, {layer: 3, kind: \"qsa\"}]) MUST have device == \"cuda\""
+    - "a device \"cpu\" receipt is valid only for CI-side CPU parity runs and is NOT acceptable evidence for #8638 G9"
+    - "a receipt with rc != 0 is never posted as a pass"
+
+  device_honesty:
+    formula: |
+      g9_acceptance == true  IMPLIES device == "cuda" (else rc == 3)
+      launches_expected(config, seq, layer) = sum_{op in layer_ops(config, layer)} op_launches(op, seq) (analytic from config/seq/layer, never copied from observed counts)
+      claimed_device == "cuda" IMPLIES compute_capability == "sm_121" AND nvidia_smi_l non-empty
+                                AND cuda_matmul_calls > 0 AND cpu_matmul_calls == 0
+                                AND cuda_matmul_disabled == false
+                                AND launch_total > 0 AND launches_by_kernel == launches_expected
+                                AND jit_compiles_after_prewarm == 0
+                                AND bitwise_identical_to_cpu == false
+                                AND device_vs_cpu.fwd_max_abs <= 1e-3
+                                AND device_vs_cpu.grad_cos_min >= 0.999
+      claimed_device == "cpu"  IMPLIES the receipt says "cpu" and carries no CUDA counters
+    domain: receipt device claim plus device counters
+    codomain: bool
+    invariants:
+    - "CUDA claimed with zero CUDA matmul calls is refused, not reported"
+    - "CUDA claimed while CUDA_MATMUL_DISABLED is set is refused"
+    - "device is taken from the counters the kernels bump, never from CUDA_VISIBLE_DEVICES"
+    - "cpu_matmul_calls counts ONLY the device forward+backward execution path under test, excluding the separate CPU reference pass (device_vs_cpu)"
+
+falsification_tests:
+- id: FALSIFY-QWEN4-RB-001
+  rule: loader shapes and refusal
+  prediction: "load_gdn_layer(layer 0) returns Qwen4RealGdnLayer whose tensor shapes equal the GGUF header config; a wrong ssm_norm length, a PLE layer and a missing ssm_a each return an error naming the tensor"
+  test: "PLANNED (G9 S2): qwen4_real_load load_gdn_layer tests, not yet written; becomes a cargo test binding when S2 lands"
+  if_fails: "the real-weight loader accepts a wrong shape, mis-swaps ssm_beta_alpha rows, or silently drops a tensor"
+
+- id: FALSIFY-QWEN4-RB-002
+  rule: f32 tensor reader exact and bounded
+  prediction: "read_f32 returns F32 tensors bit-exact and Q8_0 within 1e-2 of the source; a byte-length mismatch and an unsupported dtype are refused with the tensor name"
+  test: "PLANNED (G9 S1): qwen4_real_load read_f32 tests, not yet written; becomes a cargo test binding when S1 lands"
+  if_fails: "the reader decodes the wrong bytes or accepts an undecodable dtype"
+
+- id: FALSIFY-QWEN4-RB-003
+  rule: causal conv and decay logit
+  prediction: "causal_conv1d_silu_tensor and decay_logit_tensor agree with the reference formula; a flipped sign in decay produces a gradient cosine below 0.5; g >= 0 is refused"
+  test: "PLANNED (G9 S3): qwen4_gdn_ops FD and decay tests, not yet written; becomes a cargo test binding when S3 lands"
+  if_fails: "the GDN ops compute a wrong decay or conv, or the FD check cannot detect a planted sign flip"
+
+- id: FALSIFY-QWEN4-RB-004
+  rule: frozen-expert MoE routing
+  prediction: "Qwen4FrozenMoe routes top-8 of 256 with normalization and ties to the lowest index; router and routed experts receive no gradient; shared expert and shared gate do"
+  test: "PLANNED (G9 S5): qwen4_moe frozen-expert routing tests, not yet written; becomes a cargo test binding when S5 lands"
+  if_fails: "routing is off by one, normalization is skipped, or a frozen expert accumulates gradient"
+
+- id: FALSIFY-QWEN4-RB-005
+  rule: forward parity against the realizar layer step
+  prediction: "Qwen4RealGdnBlock forward matches realizar::qwen4_layer_cpu::layer_step token by token from LayerState::cold within max-abs 1e-4; swapping alpha/beta rows or dropping the -1 HC-norm offset breaks parity"
+  test: "PLANNED (G9 S6): tests/qwen4_real_block_parity.rs, not yet written; becomes a cargo test binding when S6 lands"
+  if_fails: "the real block diverges from the realizar layer step on the faithful GDN layer"
+
+- id: FALSIFY-QWEN4-RB-006
+  rule: finite-difference gradient agreement
+  prediction: "the real block backward matches finite differences with cosine >= 0.99 on every sampled trainable parameter, and a planted sign flip drops it below 0.5"
+  test: "PLANNED (G9 S6): qwen4_real_block FD gradient tests, not yet written; becomes a cargo test binding when S6 lands"
+  if_fails: "analytic gradients disagree with finite differences on the real block"
+
+- id: FALSIFY-QWEN4-RB-007
+  rule: QSA layer 3 parity
+  prediction: "the QSA block with 25% partial RoPE, mrope sections and frozen indexer-computed sel matches realizar on layer 3 within max-abs 1e-4"
+  test: "PLANNED (G9 S8): QSA layer 3 parity test, not yet written; becomes a cargo test binding when S8 lands"
+  if_fails: "the QSA block applies full RoPE, takes sel as an input, or mis-sizes value_dim"
+
+- id: FALSIFY-QWEN4-RB-008
+  rule: receipt schema complete
+  prediction: "the harness JSON output contains every receipt_schema field with the stated domains and exits nonzero on non-finite loss or grad, an all-zero trainable grad, or parity over tolerance"
+  test: "PLANNED (G9 S7): harness receipt schema test, not yet written; becomes a cargo test binding when S7 lands"
+  if_fails: "the receipt is missing a field or the harness reports a failing run as success"
+
+- id: FALSIFY-QWEN4-RB-009
+  rule: device honesty
+  prediction: "a run claiming cuda with cuda_matmul_calls == 0, or with CUDA_MATMUL_DISABLED set, is refused and posts no pass"
+  test: "PLANNED (G9 S7): harness device honesty test, not yet written; becomes a cargo test binding when S7 lands"
+  if_fails: "a CPU run is reported as a CUDA receipt"
+
+- id: FALSIFY-QWEN4-RB-010
+  rule: planted-fault control (S10)
+  prediction: "the device receipt run with --fault-skip-op delta_rule_bptt exits with rc == 3 and fails device_honesty (specifically device_vs_cpu.grad_cos_min < 0.999), posting no pass"
+  test: "PLANNED (G9 S10): harness --fault-skip-op control test, not yet written; becomes a cargo test binding when S10 lands"
+  if_fails: "a backward with the BPTT op skipped still passes the device gates, so the gates cannot fail"
+
+proof_obligations:
+- id: QRB-INV-001
+  type: invariant
+  property: "loaded tensor shapes and dtypes match the GGUF header config; unsupported dtypes are refused"
+- id: QRB-INV-002
+  type: invariant
+  property: "real block forward parity with realizar layer_step within 1e-4 max-abs"
+- id: QRB-INV-003
+  type: invariant
+  property: "analytic backward agrees with finite differences (cos >= 0.99)"
+- id: QRB-INV-004
+  type: invariant
+  property: "a CUDA device claim requires nonzero CUDA matmul calls"
+
+verification_summary:
+  total_obligations: 4
+  proven: 0
+  tested: 0
+  status: pending
