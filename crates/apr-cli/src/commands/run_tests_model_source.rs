@@ -236,6 +236,21 @@
         );
     }
 
+    /// `hf://org/` has an empty repo segment. It must be refused, not parsed into a
+    /// HuggingFace source with `repo: ""` (cache dir `hf/org/`, request for `org/`).
+    /// Bug class: empty path segment accepted as a valid name.
+    #[test]
+    fn parse_hf_empty_repo_is_rejected() {
+        assert!(ModelSource::parse("hf://org/").is_err());
+        assert!(ModelSource::parse("hf://org//model.gguf").is_err());
+    }
+
+    /// `hf:///repo` has an empty org segment and must be refused.
+    #[test]
+    fn parse_hf_empty_org_is_rejected() {
+        assert!(ModelSource::parse("hf:///repo").is_err());
+    }
+
     // ========================================================================
     // md5_hash: avalanche and distribution properties
     // ========================================================================
