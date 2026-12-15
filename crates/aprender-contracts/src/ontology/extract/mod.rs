@@ -25,6 +25,7 @@ pub mod csv;
 pub mod example;
 pub mod forjar_extract;
 pub mod gate_contract;
+pub mod gate_graph;
 pub mod ggplot2_core;
 pub mod gguf;
 pub mod json;
