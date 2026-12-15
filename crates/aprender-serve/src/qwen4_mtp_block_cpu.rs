@@ -6,7 +6,7 @@
 use crate::gguf::ops::rms_norm;
 use crate::qwen4_exp_attn::{hc_gated_residual, linear, HcParams, HcShape};
 use crate::qwen4_layer_cpu::{layer_step, LayerConfig, LayerState, LayerWeights};
-use crate::qwen4_mtp_cpu::{MtpConfig, MtpError};
+use crate::qwen4_mtp_cpu::{eps_as_f32, MtpConfig, MtpError};
 
 /// Weights for one Qwen4 MTP head block.
 pub struct MtpBlockWeights<'a> {
@@ -110,7 +110,7 @@ pub fn mtp_block_step(
     streams: &[f32],
 ) -> Result<(Vec<f32>, Vec<f32>), MtpError> {
     let (d, hc, lr) = validate_inputs(mtp_cfg, layer_cfg, w, token_emb, streams)?;
-    let eps = mtp_cfg.rms_norm_eps as f32;
+    let eps = eps_as_f32(mtp_cfg.rms_norm_eps)?;
 
     let e_norm = rms_norm(token_emb, w.enorm, eps);
     let h_norm = rms_norm(streams, w.hnorm, eps);
@@ -144,6 +144,8 @@ pub fn mtp_block_step(
         .map_err(|_| MtpError::InvalidConfig("mtp hc_head failed"))?;
 
     let logits = linear(w.lm_head, mtp_cfg.vocab_size, d, &hc_out.mixed);
+    check_finite(&output_streams, "output_streams")?;
+    check_finite(&logits, "logits")?;
     *state = staged;
     Ok((logits, output_streams))
 }
