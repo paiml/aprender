@@ -28,6 +28,7 @@ pub mod qwen4_hybrid;
 pub mod qwen4_moe;
 #[cfg(feature = "realizar")]
 pub mod qwen4_real_load;
+pub mod qwen4_receipt;
 pub(crate) mod weights;
 #[cfg(feature = "gpu")]
 pub mod wgpu_block;
