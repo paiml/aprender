@@ -3,7 +3,7 @@
 //! Provides `TopKRouter` (deterministic) and `NoisyTopKRouter` (with exploration noise)
 //! for selecting which experts process each input token.
 
-use ndarray::{Array1, Array2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayViewMut1};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
@@ -72,7 +72,7 @@ impl TopKRouter {
 
         // Select top-k experts per token, respecting capacity
         let (expert_indices, expert_weights) =
-            select_top_k_with_capacity(&routing_probs, self.top_k, capacity);
+            select_top_k_with_capacity(&routing_probs, &logits, self.top_k, capacity);
 
         RoutingResult { expert_indices, expert_weights, routing_probs }
     }
@@ -115,24 +115,59 @@ impl NoisyTopKRouter {
         let capacity =
             capacity_limit(batch_size, self.inner.top_k, num_experts, self.inner.capacity_factor);
         let (expert_indices, expert_weights) =
-            select_top_k_with_capacity(&routing_probs, self.inner.top_k, capacity);
+            select_top_k_with_capacity(&routing_probs, &logits, self.inner.top_k, capacity);
 
         RoutingResult { expert_indices, expert_weights, routing_probs }
     }
 }
 
 /// Compute row-wise softmax of a 2D array.
+///
+/// NaN handling (chosen to match the router's no-error API: `route` returns
+/// `RoutingResult`, not a `Result`, so NaN is never refused):
+/// - a NaN logit gets probability `0.0`; top-k selection also ranks NaN experts
+///   below every non-NaN expert, even when underflow ties their probability;
+/// - a `+inf` logit is the limit of softmax: the `+inf` entries split the mass
+///   equally and every other entry gets `0.0`;
+/// - a row with no finite or `+inf` logit spreads mass uniformly over its
+///   non-NaN experts (`1 / k` for `k` non-NaN logits; NaN experts get `0.0`);
+///   an all-NaN row gets `1 / num_experts`, so top-k resolves ties by index.
+///
+/// Never panics and is deterministic for every input.
 pub(crate) fn softmax_rows(logits: &Array2<f32>) -> Array2<f32> {
     let mut result = logits.clone();
-    for mut row in result.rows_mut() {
+    for (mut row, logit_row) in result.rows_mut().into_iter().zip(logits.rows()) {
+        // Handled before the max-shift, where (+inf - +inf) would be NaN.
+        let pos_inf = row.iter().filter(|&&v| v == f32::INFINITY).count();
+        if pos_inf > 0 {
+            let share = 1.0 / pos_inf as f32;
+            row.mapv_inplace(|v| if v == f32::INFINITY { share } else { 0.0 });
+            continue;
+        }
+        // f32::max ignores NaN, so this is the max over the finite logits
+        // (NEG_INFINITY when there are none).
         let max_val = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        row.mapv_inplace(|v| (v - max_val).exp());
+        row.mapv_inplace(|v| if v.is_nan() { 0.0 } else { (v - max_val).exp() });
         let sum: f32 = row.iter().sum();
         if sum > 0.0 {
             row.mapv_inplace(|v| v / sum);
+        } else {
+            spread_uniform_over_live(logit_row, row);
         }
     }
     result
+}
+
+/// Spread probability mass uniformly over the non-NaN experts of one row.
+///
+/// Used when no logit is finite or `+inf`. NaN experts get `0.0`; an all-NaN
+/// row has no live expert and falls back to `1 / num_experts`.
+fn spread_uniform_over_live(logit_row: ArrayView1<f32>, mut row: ArrayViewMut1<f32>) {
+    let live = logit_row.iter().filter(|v| !v.is_nan()).count();
+    let share = if live > 0 { 1.0 / live as f32 } else { 1.0 / row.len() as f32 };
+    for (p, l) in row.iter_mut().zip(logit_row.iter()) {
+        *p = if live > 0 && l.is_nan() { 0.0 } else { share };
+    }
 }
 
 /// Compute the capacity limit per expert.
@@ -155,6 +190,7 @@ pub(crate) fn capacity_limit(
 /// highest-scoring expert.
 fn select_top_k_with_capacity(
     probs: &Array2<f32>,
+    logits: &Array2<f32>,
     top_k: usize,
     capacity: usize,
 ) -> (Vec<Vec<usize>>, Vec<Vec<f32>>) {
@@ -166,7 +202,9 @@ fn select_top_k_with_capacity(
 
     for i in 0..batch_size {
         let row: Vec<f32> = probs.row(i).to_vec();
-        let (indices, weights) = assign_token_experts(&row, top_k, capacity, &mut expert_counts);
+        let is_nan: Vec<bool> = logits.row(i).iter().map(|v| v.is_nan()).collect();
+        let (indices, weights) =
+            assign_token_experts(&row, &is_nan, top_k, capacity, &mut expert_counts);
         all_indices.push(indices);
         all_weights.push(weights);
     }
@@ -177,12 +215,16 @@ fn select_top_k_with_capacity(
 /// Assign top-k experts for a single token, respecting capacity limits.
 fn assign_token_experts(
     row: &[f32],
+    is_nan: &[bool],
     top_k: usize,
     capacity: usize,
     expert_counts: &mut [usize],
 ) -> (Vec<usize>, Vec<f32>) {
     let mut sorted: Vec<(usize, f32)> = row.iter().copied().enumerate().collect();
-    sorted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    // Order by (is_nan, probability descending): NaN experts rank after every
+    // non-NaN expert regardless of probability ties. The stable sort keeps
+    // equal keys in ascending expert index.
+    sorted.sort_by(|a, b| is_nan[a.0].cmp(&is_nan[b.0]).then_with(|| b.1.total_cmp(&a.1)));
 
     let mut indices = Vec::with_capacity(top_k);
     let mut weights = Vec::with_capacity(top_k);
