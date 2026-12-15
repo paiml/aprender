@@ -102,7 +102,9 @@ fn split_qkv(
         split_qkv_bwd(&vg, &mut g_qkv, (qkv_rows, v_row, 2 * k_row, v_row, 1));
         prop(&qkv_c, g_qkv);
     }));
-    out.iter_mut().for_each(|t| t.set_backward_op(op.clone()));
+    for t in &mut out {
+        t.set_backward_op(op.clone());
+    }
     Ok(out)
 }
 impl Qwen4RealGdnBlock {

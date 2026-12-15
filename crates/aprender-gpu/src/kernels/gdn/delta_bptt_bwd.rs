@@ -90,7 +90,8 @@ impl Kernel for DeltaRuleBpttBwdKernel {
                 let one = ctx.mov_u32_imm(1);
                 let zero_u = ctx.mov_u32_imm(0);
                 let [q_ptr, k_ptr, v_ptr, g_ptr, beta_ptr, states_in_ptr, d_out_ptr, d_q_ptr, d_k_ptr, d_v_ptr, d_g_ptr, d_beta_ptr] =
-                    <[VirtualReg; 12]>::try_from(params.iter().map(|n| ctx.load_param_u64(n)).collect::<Vec<_>>()).unwrap();
+                    <[VirtualReg; 12]>::try_from(params.iter().map(|n| ctx.load_param_u64(n)).collect::<Vec<_>>())
+                        .expect("12 pointer params");
 
                 let j_d = ctx.mul_u32_reg(j, d_reg);
                 let i_init = ctx.mov_u32_imm(0);
