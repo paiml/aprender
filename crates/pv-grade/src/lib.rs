@@ -8,6 +8,7 @@ use thiserror::Error;
 mod evidence;
 mod format;
 mod judge;
+mod sandbox;
 pub mod selftest;
 mod validate;
 
@@ -17,6 +18,7 @@ pub use judge::{
     judge_contract, judge_contract_with_options, judge_facts, judge_facts_with_options,
     ClauseStatus, ClauseVerdict, GradeOptions, Verdict,
 };
+pub use sandbox::{enforce_sandbox_limits, SandboxLimits, SandboxOutcome};
 pub use selftest::{
     render_selftest, run_selftest, run_selftest_with_eval, InvariantResult, SelftestReceipt,
 };
