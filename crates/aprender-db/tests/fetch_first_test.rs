@@ -149,3 +149,16 @@ fn derived_table_with_fetch_is_refused_not_dropped() {
         "expected derived-table parse error, got: {msg}"
     );
 }
+
+#[test]
+fn cte_derived_table_with_fetch_is_refused_not_dropped() {
+    let sql =
+        "WITH t AS (SELECT a FROM (SELECT a FROM s FETCH FIRST 3 ROWS ONLY) x) SELECT a FROM t";
+    assert_cte_refused(sql, "FETCH");
+}
+
+#[test]
+fn cte_derived_table_with_limit_is_refused_not_dropped() {
+    let sql = "WITH t AS (SELECT a FROM (SELECT a FROM s LIMIT 2) x) SELECT a FROM t";
+    assert_cte_refused(sql, "LIMIT");
+}
