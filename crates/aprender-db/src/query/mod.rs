@@ -366,10 +366,28 @@ fn nested_ctes_are_unsupported(query: &Query) -> crate::Result<bool> {
     Ok(false)
 }
 
+fn table_factor_is_unsupported(tf: &TableFactor) -> bool {
+    match tf {
+        TableFactor::Derived { .. } => true,
+        TableFactor::NestedJoin { table_with_joins, .. } => {
+            table_with_joins_is_unsupported(table_with_joins)
+        }
+        _ => false,
+    }
+}
+
+fn table_with_joins_is_unsupported(twj: &sqlparser::ast::TableWithJoins) -> bool {
+    table_factor_is_unsupported(&twj.relation)
+        || twj.joins.iter().any(|j| table_factor_is_unsupported(&j.relation))
+}
+
 fn set_expr_is_unsupported(body: &SetExpr) -> crate::Result<bool> {
     match body {
         // A SELECT's own LIMIT/FETCH sits on the enclosing Query, checked above.
-        SetExpr::Select(select) => Ok(select.selection.is_some()),
+        SetExpr::Select(select) => {
+            Ok(select.selection.is_some()
+                || select.from.iter().any(table_with_joins_is_unsupported))
+        }
         SetExpr::Values(_) | SetExpr::Table(_) => Ok(false),
         SetExpr::Query(query) => cte_body_is_unsupported(query),
         SetExpr::SetOperation { left, right, .. } => {
