@@ -73,6 +73,30 @@ fn evidence_builder_rejects_invalid_metadata_and_empty_facts() {
 }
 
 #[test]
+fn evidence_builder_refuses_duplicate_clause_id_so_timed_out_cannot_be_masked() {
+    let csha = hex("c");
+    let ssha = hex("s");
+    let mut b = EvidenceBuilder::new("r", "0.78.0", "lab", &csha, &ssha, true).expect("ok");
+    b.record_case("C1", CaseStatus::TimedOut, 124, "timeout")
+        .expect("first fact accepted");
+    let err = b
+        .record_case("C1", CaseStatus::Ran, 0, "later pass")
+        .expect_err("duplicate clause_id must be refused");
+    assert!(
+        matches!(&err, GradeError::Malformed(m) if m.contains("duplicate clause_id")),
+        "expected duplicate clause_id error, got: {err:?}"
+    );
+    let nt = b
+        .to_ntriples()
+        .expect("graph still preserves original fact");
+    assert!(
+        nt.contains("\"timed_out\""),
+        "original TimedOut must remain"
+    );
+    assert!(!nt.contains("\"ran\""), "duplicate Ran must not overwrite");
+}
+
+#[test]
 fn case_status_canonical_strings_cover_all_variants() {
     assert_eq!(CaseStatus::Ran.as_str(), "ran");
     assert_eq!(CaseStatus::TimedOut.as_str(), "timed_out");

@@ -112,6 +112,11 @@ impl EvidenceBuilder {
         if clause_id.trim().is_empty() {
             return Err(GradeError::Malformed("empty clause_id".into()));
         }
+        if self.facts.contains_key(&clause_id) {
+            return Err(GradeError::Malformed(format!(
+                "duplicate clause_id `{clause_id}`"
+            )));
+        }
         let fact = CaseFact {
             clause_id: clause_id.clone(),
             status,
