@@ -18,6 +18,7 @@ impl PartialRopeBwdKernel {
     /// Create a new partial RoPE backward kernel.
     #[must_use]
     pub fn new(num_heads: u32, head_dim: u32, rotary_dim: u32) -> Self {
+        assert_eq!(rotary_dim % 2, 0, "rotary_dim must be even");
         Self {
             num_heads,
             head_dim,
