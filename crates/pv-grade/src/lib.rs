@@ -5,6 +5,7 @@ use serde::{de::DeserializeOwned, Deserialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+mod artifact;
 mod evidence;
 mod format;
 mod judge;
@@ -12,6 +13,7 @@ mod sandbox;
 pub mod selftest;
 mod validate;
 
+pub use artifact::{artifact_to_ntriples, parse_artifact_to_rdf, ArtifactFormat};
 pub use evidence::{CaseFact, CaseStatus, EvidenceBuilder};
 pub use format::{format_verdict, VerdictFormat};
 pub use judge::{
