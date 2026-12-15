@@ -2,6 +2,7 @@
 name = "aprender-test-js-gen"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 description = "NASA/DO-178B-grade Rust DSL for type-safe JavaScript generation"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/paiml/aprender"

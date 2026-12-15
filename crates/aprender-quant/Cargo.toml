@@ -2,6 +2,7 @@
 name = "aprender-quant"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 description = "K-quantization formats (Q4_K, Q5_K, Q6_K) for GGUF/APR model weights"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/paiml/aprender"

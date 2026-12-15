@@ -2,6 +2,7 @@
 name = "aprender-gpu"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 authors = ["Pragmatic AI Labs"]
 license = "MIT"
 description = "Pure Rust PTX generation for NVIDIA CUDA - no LLVM, no nvcc"
