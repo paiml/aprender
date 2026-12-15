@@ -142,7 +142,7 @@ apr-format = { path = "../apr-format", version = "0.76.2" }
 # cycle. RAG lives in the aprender-rag crate (which depends on core), not the reverse.
 
 # Compression for .apr format (optional, spec §3.3)
-lz4_flex = { version = "0.11", optional = true }
+lz4_flex = { version = "0.14", optional = true }
 zstd = { version = "0.14", optional = true }
 
 # Half-precision floats for quantization (spec §6.2)

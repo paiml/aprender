@@ -237,7 +237,7 @@ regex = "1.11"
 clap = { version = "4.5", features = ["derive"] }
 
 # Compression
-lz4_flex = "0.11"
+lz4_flex = "0.14"
 zstd = "0.14"
 
 # Crypto
@@ -373,7 +373,7 @@ sysinfo = "0.32"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 image = "0.25"
-base64 = "0.22"
+base64 = "0.23"
 syn = { version = "2", features = ["full", "visit"] }
 quote = "1"
 proc-macro2 = "1"
@@ -395,7 +395,7 @@ getrandom = "0.2"
 wasm-bindgen-test = "0.3"
 
 # Media / image
-gif = "0.13"
+gif = "0.14"
 png = "0.17"
 mp4 = "0.14"
 

@@ -16,7 +16,7 @@ serde-saphyr = { workspace = true }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }
-colored = "2.2"
+colored = "3"
 csv = "1.3"
 aprender-qa-gen = { version = "0.76.2", path = "../aprender-qa-gen" }
 aprender-qa-runner = { version = "0.76.2", path = "../aprender-qa-runner" }
