@@ -90,21 +90,41 @@ fn nonblank(s: Option<&str>) -> Option<&str> {
     s.map(str::trim).filter(|s| !s.is_empty())
 }
 
+/// Watch what a commit or checkout moves, and nothing else. `refs/heads` is shared by every
+/// worktree of the repository, so watching it stamps this build on another branch's commit.
+/// Registered, only when present: this worktree's HEAD, the loose ref HEAD names, the shared
+/// `packed-refs` and this worktree's HEAD reflog. A detached HEAD names no branch, so
+/// `refs/heads` is never watched for it. When HEAD names a branch whose loose ref is absent
+/// and there is no reflog (a packed-only branch), `refs/heads` stays watched: a commit creates
+/// a loose ref there.
 fn register_git_rerun_triggers() {
-    // Worktree-local HEAD: <git-dir>/HEAD. In a worktree this is the per-worktree
-    // HEAD pointer; in a primary checkout it's the same as <common-dir>/HEAD.
-    if let Some(git_dir) = run_git(&["rev-parse", "--git-dir"]) {
-        let head = format!("{git_dir}/HEAD");
-        if std::path::Path::new(&head).exists() {
-            println!("cargo:rerun-if-changed={head}");
-        }
+    let (Some(git_dir), Some(common_dir)) = (
+        run_git(&["rev-parse", "--git-dir"]),
+        run_git(&["rev-parse", "--git-common-dir"]),
+    ) else {
+        return;
+    };
+    let (git_dir, common_dir) = (
+        std::path::Path::new(&git_dir),
+        std::path::Path::new(&common_dir),
+    );
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
+    let loose = head
+        .trim()
+        .strip_prefix("ref:")
+        .map(|name| common_dir.join(name.trim()));
+    let reflog = git_dir.join("logs/HEAD");
+    let mut watched = vec![
+        git_dir.join("HEAD"),
+        common_dir.join("packed-refs"),
+        reflog.clone(),
+    ];
+    watched.extend(loose.clone());
+    if loose.as_ref().is_some_and(|p| !p.exists()) && !reflog.exists() {
+        watched.push(common_dir.join("refs/heads"));
     }
-    // Shared refs live under <common-dir>/refs/heads/ regardless of layout.
-    if let Some(common_dir) = run_git(&["rev-parse", "--git-common-dir"]) {
-        let refs = format!("{common_dir}/refs/heads");
-        if std::path::Path::new(&refs).exists() {
-            println!("cargo:rerun-if-changed={refs}");
-        }
+    for path in watched.iter().filter(|p| p.exists()) {
+        println!("cargo:rerun-if-changed={}", path.display());
     }
 }
 
