@@ -1,3 +1,4 @@
+#![cfg(feature = "cuda")]
 //! PTX emission and CUDA finite-difference tests for `DeltaRuleBpttBwdKernel`.
 
 use trueno_gpu::kernels::gdn::DeltaRuleBpttBwdKernel;

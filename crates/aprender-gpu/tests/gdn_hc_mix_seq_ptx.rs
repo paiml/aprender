@@ -1,3 +1,4 @@
+#![cfg(feature = "cuda")]
 //! PTX emission tests for `HcMixSeqFwdKernel` and `HcMixSeqBwdKernel` (G9 S9i).
 
 use std::collections::HashSet;

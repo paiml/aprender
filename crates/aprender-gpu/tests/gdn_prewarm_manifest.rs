@@ -1,3 +1,4 @@
+#![cfg(feature = "cuda")]
 use std::collections::BTreeSet;
 
 use trueno_gpu::kernels::gdn::{
