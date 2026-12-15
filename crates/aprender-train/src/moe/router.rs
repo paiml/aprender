@@ -122,14 +122,28 @@ impl NoisyTopKRouter {
 }
 
 /// Compute row-wise softmax of a 2D array.
+///
+/// NaN handling (chosen to match the router's no-error API: `route` returns
+/// `RoutingResult`, not a `Result`, so NaN is never refused):
+/// - a NaN logit gets probability `0.0`, so it sorts last in top-k selection
+///   and is never chosen while any finite expert is available;
+/// - a row with no finite logit gets uniform probabilities `1 / num_experts`,
+///   so top-k selection resolves the ties by ascending expert index.
+///
+/// Never panics and is deterministic for every input.
 pub(crate) fn softmax_rows(logits: &Array2<f32>) -> Array2<f32> {
     let mut result = logits.clone();
     for mut row in result.rows_mut() {
+        // f32::max ignores NaN, so this is the max over the finite logits
+        // (NEG_INFINITY when there are none).
         let max_val = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        row.mapv_inplace(|v| (v - max_val).exp());
+        row.mapv_inplace(|v| if v.is_nan() { 0.0 } else { (v - max_val).exp() });
         let sum: f32 = row.iter().sum();
         if sum > 0.0 {
             row.mapv_inplace(|v| v / sum);
+        } else {
+            let uniform = 1.0 / row.len() as f32;
+            row.fill(uniform);
         }
     }
     result
@@ -174,6 +188,15 @@ fn select_top_k_with_capacity(
     (all_indices, all_weights)
 }
 
+/// Sort key for routing: NaN ranks below every finite value, so it sorts last.
+fn routing_key(p: f32) -> f32 {
+    if p.is_nan() {
+        f32::NEG_INFINITY
+    } else {
+        p
+    }
+}
+
 /// Assign top-k experts for a single token, respecting capacity limits.
 fn assign_token_experts(
     row: &[f32],
@@ -182,7 +205,9 @@ fn assign_token_experts(
     expert_counts: &mut [usize],
 ) -> (Vec<usize>, Vec<f32>) {
     let mut sorted: Vec<(usize, f32)> = row.iter().copied().enumerate().collect();
-    sorted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    // Descending by probability with a total order; the stable sort keeps
+    // equal probabilities in ascending expert index.
+    sorted.sort_by(|a, b| routing_key(b.1).total_cmp(&routing_key(a.1)));
 
     let mut indices = Vec::with_capacity(top_k);
     let mut weights = Vec::with_capacity(top_k);

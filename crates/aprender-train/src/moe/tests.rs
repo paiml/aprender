@@ -236,6 +236,75 @@ fn test_capacity_enforcement_limits_expert_usage() {
 }
 
 // ---------------------------------------------------------------------------
+// NaN gate logits: deterministic, non-panicking, NaN never selected
+// ---------------------------------------------------------------------------
+
+/// Router whose logits are exactly `logits`: input is all ones and the gate
+/// matrix is diagonal, so `logit_j = gate[j][j]`. A NaN logit therefore touches
+/// only its own column; the other columns stay finite.
+fn diag_router(logits: &[f32], top_k: usize, capacity_factor: f32) -> TopKRouter {
+    TopKRouter {
+        gate_weight: Array2::from_diag(&ndarray::Array1::from(logits.to_vec())),
+        top_k,
+        capacity_factor,
+    }
+}
+
+#[test]
+fn test_nan_all_logits_row_is_uniform_and_deterministic() {
+    let router = diag_router(&[f32::NAN; 4], 2, 4.0);
+    let input = Array2::ones((1, 4));
+    let result = router.route(&input);
+
+    assert!(result.routing_probs.iter().all(|p| p.is_finite()), "NaN row must not yield NaN probs");
+    assert_eq!(result.expert_indices[0], vec![0, 1], "all-NaN row falls back to index order");
+    for w in &result.expert_weights[0] {
+        assert!((w - 0.5).abs() < 1e-5, "all-NaN row is uniform, got weight {w}");
+    }
+    let again = router.route(&input);
+    assert_eq!(result.expert_indices, again.expert_indices, "NaN routing must be deterministic");
+}
+
+#[test]
+fn test_nan_one_logit_among_finite_is_never_selected() {
+    let router = diag_router(&[1.0, f32::NAN, 3.0, 2.0], 2, 4.0);
+    let input = Array2::ones((1, 4));
+    let result = router.route(&input);
+
+    assert_eq!(result.expert_indices[0], vec![2, 3], "NaN expert sorts last, never selected");
+    let sum: f32 = result.expert_weights[0].iter().sum();
+    assert!((sum - 1.0).abs() < 1e-5, "selected weights must sum to 1.0, got {sum}");
+    assert!(result.expert_weights[0].iter().all(|w| w.is_finite()));
+}
+
+#[test]
+fn test_ties_with_nan_break_by_lower_expert_index() {
+    let router = diag_router(&[f32::NAN, 2.0, 2.0, 1.0], 2, 4.0);
+    let input = Array2::ones((1, 4));
+    let result = router.route(&input);
+
+    assert_eq!(result.expert_indices[0], vec![1, 2], "tied finite experts keep index order");
+    assert!(result.expert_weights[0].iter().all(|w| w.is_finite()));
+}
+
+#[test]
+fn test_top_k_greater_than_expert_count_with_nan_does_not_panic() {
+    let router = diag_router(&[0.0, f32::NAN, 2.0], 5, 10.0);
+    let input = Array2::ones((1, 3));
+    let result = router.route(&input);
+
+    assert_eq!(result.expert_indices[0].len(), 5, "output is always top_k wide");
+    assert_eq!(result.expert_weights[0].len(), 5);
+    assert!(result.expert_indices[0].iter().all(|&i| i < 3), "indices must be valid experts");
+    assert!(result.expert_weights[0].iter().all(|w| w.is_finite()));
+    for (idx, w) in result.expert_indices[0].iter().zip(&result.expert_weights[0]) {
+        if *idx == 1 {
+            assert_eq!(*w, 0.0, "NaN expert slots carry zero weight");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // NoisyTopKRouter
 // ---------------------------------------------------------------------------
 
