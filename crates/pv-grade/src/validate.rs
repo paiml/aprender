@@ -107,7 +107,7 @@ pub(crate) fn validate_evidence_with_sha(
     sha: &str,
 ) -> Result<(String, BTreeMap<String, bool>), GradeError> {
     let g = parse_evidence_ntriples(nt)?;
-    let forb = ["clock", "hostname", "random"];
+    let forb = ["clock", "hostname", "random", "verdict", "passFail"];
     if let Some(t) = g
         .iter()
         .find(|t| forb.contains(&t.predicate.rsplit(['/', '#']).next().unwrap_or("")))
@@ -134,7 +134,29 @@ pub(crate) fn validate_evidence_with_sha(
     let mut facts = BTreeMap::new();
     for f in g.objects_of(&focus, &iri("fact")) {
         let cid = lit(&g, f, "clauseId", XSD_STRING)?;
-        *facts.entry(cid.to_string()).or_insert(true) &= bool_lit(&g, f, "passed")?;
+        let decided = decide_fact_passed(&g, f)?;
+        *facts.entry(cid.to_string()).or_insert(true) &= decided;
     }
     Ok((sub_sha, facts))
+}
+
+fn decide_fact_passed(g: &Graph, f: &Term) -> Result<bool, GradeError> {
+    let has_status = !g.objects_of(f, &iri("runStatus")).is_empty();
+    let has_passed = !g.objects_of(f, &iri("passed")).is_empty();
+    if has_status && has_passed {
+        return Err(sv(
+            "facts-only runner must not emit both runStatus and passed",
+        ));
+    }
+    if has_status {
+        let status = lit(g, f, "runStatus", XSD_STRING)?;
+        let exit_signed = lit(g, f, "exitCodeSigned", XSD_STRING)?;
+        return Ok(status == "ran" && exit_signed == "0");
+    }
+    if has_passed {
+        return bool_lit(g, f, "passed");
+    }
+    Err(sv(
+        "fact must carry either (runStatus, exitCodeSigned) or legacy passed",
+    ))
 }

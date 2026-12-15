@@ -12,4 +12,6 @@ shape:
       node:
         properties:
           - {path: grade:clauseId, minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1}
-          - {path: grade:passed, minCount: 1, maxCount: 1, datatype: xsd:boolean}
+          - {path: grade:passed, maxCount: 1, datatype: xsd:boolean}
+          - {path: grade:runStatus, maxCount: 1, datatype: xsd:string, minLength: 1}
+          - {path: grade:exitCode, maxCount: 1, datatype: xsd:integer}
