@@ -17,6 +17,7 @@ fn main() {
     use entrenar::transformer::qwen4_real_gdn_load::load_gdn_layer;
     use entrenar::transformer::qwen4_real_load::QuantTensor;
     use entrenar::transformer::qwen4_real_qsa_block::Qwen4RealQsaBlock;
+    use entrenar::transformer::qwen4_real_qsa_load::load_qsa_block;
     use entrenar::transformer::qwen4_receipt::{
         evaluate_receipt_gates, DeviceVsCpuMetrics, Qwen4BlockReceipt,
     };
@@ -85,30 +86,55 @@ fn main() {
             .collect();
         shards.sort();
         let reader = Qwen4SplitReader::open(&shards).expect("open split gguf");
-        let mcfg = Qwen4CpuModelConfig::from_reader(&reader, seq_len).expect("qwen4 config");
-        let l = &mcfg.layer;
-        let gdn_cfg = Qwen4RealGdnConfig {
-            hidden: l.attn.indexer.hidden,
-            hc_count: l.hc_count,
-            hc_lowrank: l.hc_lowrank,
-            num_k_heads: l.gdn.num_k_heads,
-            num_v_heads: l.gdn.num_v_heads,
-            head_k_dim: l.gdn.head_k_dim,
-            head_v_dim: l.gdn.head_v_dim,
-            conv_kernel: l.gdn.conv_kernel,
-            num_experts: l.num_experts,
-            expert_inter: l.expert_ffn,
-            top_k: l.top_k,
-            eps: l.attn.indexer.eps,
-        };
-        let loaded = load_gdn_layer(&reader, layer as usize).expect("load_gdn_layer");
-        let blk = Qwen4RealGdnBlock::from_layer(loaded, gdn_cfg).expect("from_layer");
-        let ch = l.hc_count * l.attn.indexer.hidden;
-        let y = blk.forward_train(&dt(ch * seq_len, 0.05), seq_len).expect("real gdn fwd");
-        let mut ps = blk.w.to_vec();
-        ps.extend(blk.ssm);
-        ps.extend([blk.moe.shexp_gate, blk.moe.shexp_up, blk.moe.shexp_down]);
-        (y, ps)
+        if layer == 0 {
+            let mcfg = Qwen4CpuModelConfig::from_reader(&reader, seq_len).expect("qwen4 config");
+            let l = &mcfg.layer;
+            let gdn_cfg = Qwen4RealGdnConfig {
+                hidden: l.attn.indexer.hidden,
+                hc_count: l.hc_count,
+                hc_lowrank: l.hc_lowrank,
+                num_k_heads: l.gdn.num_k_heads,
+                num_v_heads: l.gdn.num_v_heads,
+                head_k_dim: l.gdn.head_k_dim,
+                head_v_dim: l.gdn.head_v_dim,
+                conv_kernel: l.gdn.conv_kernel,
+                num_experts: l.num_experts,
+                expert_inter: l.expert_ffn,
+                top_k: l.top_k,
+                eps: l.attn.indexer.eps,
+            };
+            let loaded = load_gdn_layer(&reader, layer as usize).expect("load_gdn_layer");
+            let blk = Qwen4RealGdnBlock::from_layer(loaded, gdn_cfg).expect("from_layer");
+            let ch = l.hc_count * l.attn.indexer.hidden;
+            let y = blk.forward_train(&dt(ch * seq_len, 0.05), seq_len).expect("real gdn fwd");
+            let mut ps = blk.w.to_vec();
+            ps.extend(blk.ssm);
+            ps.extend([blk.moe.shexp_gate, blk.moe.shexp_up, blk.moe.shexp_down]);
+            (y, ps)
+        } else {
+            let blk = load_qsa_block(&reader, layer as usize).expect("load_qsa_block");
+            let y = blk
+                .forward_train(
+                    &dt(seq_len * blk.hidden, 0.05),
+                    seq_len,
+                    &(0..seq_len.min(2)).collect::<Vec<_>>(),
+                )
+                .expect("real qsa fwd");
+            (
+                y,
+                vec![
+                    blk.attn_norm,
+                    blk.w_q,
+                    blk.w_k,
+                    blk.w_v,
+                    blk.w_o,
+                    blk.ffn_norm,
+                    blk.moe.shexp_gate,
+                    blk.moe.shexp_up,
+                    blk.moe.shexp_down,
+                ],
+            )
+        }
     } else if layer == 0 {
         let (nk, nv, hk, hv, ck, ch) = (2, 4, 4, 4, 2, hc * h);
         let (v_rows, qkv_rows) = (nv * hv, 2 * nk * hk + nv * hv);
