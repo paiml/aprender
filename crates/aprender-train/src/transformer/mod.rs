@@ -35,6 +35,8 @@ pub mod qwen4_qsa_ops;
 pub mod qwen4_real_gdn_load;
 #[cfg(feature = "realizar")]
 pub mod qwen4_real_load;
+#[cfg(feature = "realizar")]
+pub mod qwen4_receipt;
 pub(crate) mod weights;
 #[cfg(feature = "gpu")]
 pub mod wgpu_block;
