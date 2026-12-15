@@ -90,7 +90,11 @@ pub fn launches_expected(
     }
     let mut table = BTreeMap::new();
     for item in g9_prewarm_manifest(kind) {
-        table.insert(item.name.to_string(), item.launches_per_step * n_layers);
+        let count = item
+            .launches_per_step
+            .checked_mul(n_layers)
+            .ok_or("launch count overflow")?;
+        table.insert(item.name.to_string(), count);
     }
     Ok(table)
 }

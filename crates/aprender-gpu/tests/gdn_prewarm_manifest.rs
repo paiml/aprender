@@ -49,6 +49,25 @@ fn launches_expected_refuses_zero_seq_len_or_n_layers() {
 }
 
 #[test]
+fn launches_expected_refuses_u64_overflow_and_is_seq_len_invariant() {
+    assert_eq!(
+        launches_expected(G9LayerKind::Gdn, 1, 1 << 63),
+        Err("launch count overflow")
+    );
+    assert_eq!(
+        launches_expected(G9LayerKind::Qsa, 1, 1 << 63),
+        Err("launch count overflow")
+    );
+    for kind in [G9LayerKind::Gdn, G9LayerKind::Qsa, G9LayerKind::Shared] {
+        assert_eq!(
+            launches_expected(kind, 1, 2).expect("seq_len=1"),
+            launches_expected(kind, 512, 2).expect("seq_len=512"),
+            "per-step launch counts are seq_len-invariant for {kind:?}"
+        );
+    }
+}
+
+#[test]
 fn launches_expected_matches_manifest_and_scales_monotonically_with_n_layers() {
     for kind in [G9LayerKind::Gdn, G9LayerKind::Qsa, G9LayerKind::Shared] {
         let manifest = g9_prewarm_manifest(kind);
