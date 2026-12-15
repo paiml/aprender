@@ -169,16 +169,18 @@ fn report_coverage(
 
 /// aprender#3715: `--shape` and `--release-*` as the shapes gate's options. They mean something ONLY under
 /// `--gate shapes`; anywhere else they are refused (exit 3), because a release flag that was silently ignored is
-/// a release gate that silently did not run.
+/// a release gate that silently did not run. aprender#8854: `--data` is read here, at the file boundary, and is
+/// refused unless it is a non-empty N-Triples graph.
 pub fn shapes_options(
     gate: Option<&str>,
     shape: Option<String>,
+    data: Option<&Path>,
     release: &crate::cli::ReleaseArgs,
 ) -> Result<ShapesOptions, crate::contract_walk::ReleaseArgsRefused> {
     use crate::contract_walk::ReleaseArgsRefused;
-    if (shape.is_some() || release.any()) && gate != Some("shapes") {
+    if (shape.is_some() || data.is_some() || release.any()) && gate != Some("shapes") {
         return Err(ReleaseArgsRefused(
-            "--shape and --release-* / --receipts* / --kernel-receipts / --dogfood-receipt apply only to \
+            "--shape, --data and --release-* / --receipts* / --kernel-receipts / --dogfood-receipt apply only to \
              `--gate shapes`"
                 .into(),
         ));
@@ -186,7 +188,29 @@ pub fn shapes_options(
     Ok(ShapesOptions {
         only: shape,
         release: release.subject().map_err(ReleaseArgsRefused)?,
+        data: data.map(read_data_graph).transpose()?,
     })
+}
+
+/// aprender#8854: an external data graph. Missing, empty or unparseable input is refused (exit 3) — an empty
+/// graph would otherwise be judged as "nothing violated".
+fn read_data_graph(
+    path: &Path,
+) -> Result<provable_contracts::ontology::rdf::Graph, crate::contract_walk::ReleaseArgsRefused> {
+    use crate::contract_walk::ReleaseArgsRefused;
+    use provable_contracts::ontology::ntriples;
+
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| ReleaseArgsRefused(format!("--data {}: {e}", path.display())))?;
+    let graph = ntriples::parse(&text)
+        .map_err(|e| ReleaseArgsRefused(format!("--data {}: {e}", path.display())))?;
+    if graph.is_empty() {
+        return Err(ReleaseArgsRefused(format!(
+            "--data {}: the data graph holds no triples; refusing to judge nothing",
+            path.display()
+        )));
+    }
+    Ok(graph)
 }
 
 /// One gate's report. NOT a `LintReport`: `--gate` answers about one gate, and a reader must be able to tell the

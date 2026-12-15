@@ -237,6 +237,7 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             armed_baseline_ref,
             gate,
             shape,
+            data,
             release,
             ..
         } => {
@@ -273,6 +274,7 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
                 commands::lint::shapes_options(
                     gate.iter().any(|g| g == "shapes").then_some("shapes"),
                     shape,
+                    data.as_deref(),
                     &release,
                 )?,
             )
