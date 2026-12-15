@@ -109,7 +109,7 @@ fn test_matmul_nt_backward_finite_difference() {
 }
 
 #[test]
-#[should_panic(expected = "a.len() == m * k")]
+#[should_panic(expected = "Matrix A size mismatch")]
 fn test_matmul_nt_rejects_a_dimension_mismatch() {
     let a = Tensor::from_vec(vec![1.0; 5], false);
     let b = Tensor::from_vec(vec![1.0; 6], false);
@@ -117,7 +117,7 @@ fn test_matmul_nt_rejects_a_dimension_mismatch() {
 }
 
 #[test]
-#[should_panic(expected = "b.len() == n * k")]
+#[should_panic(expected = "Matrix B size mismatch")]
 fn test_matmul_nt_rejects_b_dimension_mismatch() {
     let a = Tensor::from_vec(vec![1.0; 6], false);
     let b = Tensor::from_vec(vec![1.0; 5], false);
