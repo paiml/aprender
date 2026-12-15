@@ -71,12 +71,15 @@ pub(crate) fn read_u64(data: &[u8], offset: usize) -> Result<u64> {
 pub(crate) fn read_string(data: &[u8], offset: usize) -> Result<(String, usize)> {
     let len = read_u64(data, offset)? as usize;
     let str_start = offset + 8;
-    if str_start + len > data.len() {
-        return Err(AprenderError::FormatError {
+    // checked_add: a header length near u64::MAX must fail the bounds check,
+    // not wrap past it (overflow panics in debug builds).
+    let str_end = str_start
+        .checked_add(len)
+        .filter(|&end| end <= data.len())
+        .ok_or_else(|| AprenderError::FormatError {
             message: format!("String length {len} exceeds data at offset {offset}"),
-        });
-    }
-    let s = String::from_utf8_lossy(&data[str_start..str_start + len]).to_string();
+        })?;
+    let s = String::from_utf8_lossy(&data[str_start..str_end]).to_string();
     Ok((s, 8 + len))
 }
 
