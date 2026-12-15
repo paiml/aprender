@@ -62,12 +62,6 @@ fn git_ls_matching(root: &Path, pathspecs: &[&str]) -> Result<Vec<String>, Strin
     Ok(files.into_iter().collect())
 }
 
-fn merge_graph(dst: &mut Graph, src: &Graph) {
-    for t in src.iter() {
-        dst.insert(t.subject.clone(), t.predicate.clone(), t.object.clone());
-    }
-}
-
 /// Extract gate/action contracts, forjar resources, and CI steps under `root` into one
 /// deterministic sorted RDF graph (no blank nodes).
 ///
@@ -110,10 +104,10 @@ pub fn extract_all(
     let forjar_graph =
         forjar_extract::extract_from_files(root, &discovered_forjar, &forjar_expected)
             .map_err(|e| format!("UNMEASURED: {e}"))?;
-    merge_graph(&mut graph, &forjar_graph);
+    graph.extend(&forjar_graph);
 
     let ci_graph = ci_step_extract::extract(root, wf_expected.as_deref())?;
-    merge_graph(&mut graph, &ci_graph);
+    graph.extend(&ci_graph);
 
     let stats = GateGraphStats {
         gate_contract_files: gate_expected.len(),
