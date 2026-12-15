@@ -11,6 +11,7 @@ pub mod bake;
 pub mod blob;
 pub mod digest;
 pub mod fcpxml;
+pub mod freeze;
 pub mod model;
 pub mod repro;
 pub mod sim;
@@ -18,6 +19,9 @@ pub mod sim;
 pub use bake::{bake_sim, Bakeable, Body};
 pub use digest::bake_digest;
 pub use fcpxml::{dematerialize, materialize};
+pub use freeze::{
+    evaluate_freeze_proposal, verify_f15_cross_arch, ArchDigestRecord, FreezeProposal,
+};
 pub use model::{
     Asset, BaseProject, Captions, Clip, Lane, LaneKind, Marker, ProjectKind, Rational, Refusal,
 };
