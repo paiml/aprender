@@ -152,10 +152,8 @@ fn main() {
 
     let n = out.len().max(1) as f32;
     let loss_val = out.data().iter().map(|&v| v * v).sum::<f32>() / n;
-    backward(
-        &mut out,
-        Some(ndarray::Array1::from_vec(out.data().iter().map(|&v| 2.0 * v / n).collect())),
-    );
+    let grad_out = ndarray::Array1::from_vec(out.data().iter().map(|&v| 2.0 * v / n).collect());
+    backward(&mut out, Some(grad_out));
     let (sq, nz) = params.iter().filter_map(|p| p.grad()).fold((0.0_f64, 0_usize), |(s, n), g| {
         let ns: f64 = g.iter().map(|&v| (v as f64) * (v as f64)).sum();
         if ns > 0.0 {

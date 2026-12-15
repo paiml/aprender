@@ -1,3 +1,4 @@
+#![cfg(feature = "realizar")]
 //! Integration tests for Qwen4 real-block receipt schema and device-honesty gates.
 
 use std::collections::BTreeMap;

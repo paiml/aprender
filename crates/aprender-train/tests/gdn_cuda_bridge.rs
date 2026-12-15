@@ -66,6 +66,16 @@ fn validate_refuses_zero_dims_and_oversized_conv_kernel() {
     let oversized = GdnDeviceConfig { conv_kernel: 17, ..base };
     assert!(matches!(oversized.validate(), Err(Error::InvalidParameter(_))));
     assert!(oversized.forward_plan().is_err());
+
+    let grid_y_cases = [
+        GdnDeviceConfig { seq_len: 70_000, ..base },
+        GdnDeviceConfig { n_heads: 70_000, ..base },
+        GdnDeviceConfig { hc_streams: 70_000, ..base },
+    ];
+    for cfg in grid_y_cases {
+        assert!(matches!(cfg.validate(), Err(Error::InvalidParameter(_))));
+        assert!(cfg.forward_plan().is_err());
+    }
 }
 
 #[test]
