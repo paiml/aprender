@@ -240,3 +240,26 @@ fn mtp_block_step_errors_leave_state_unchanged() {
     );
     assert_eq!(cache_len(&state), 0);
 }
+
+#[test]
+fn mtp_block_step_refuses_subnormal_eps_underflow_to_zero() {
+    let (mut mtp_cfg, layer_cfg) = make_configs();
+    mtp_cfg.rms_norm_eps = 1e-50;
+    let ow = OwnedWeights::new();
+    let w = ow.as_weights();
+    let mut state = LayerState::cold(&layer_cfg, &w.layer.mixer);
+    let token_emb = [0.0_f32, 0.0];
+    let streams = [1.0_f32, 0.0, 0.0, 1.0];
+
+    let err = mtp_block_step(&mtp_cfg, &layer_cfg, &w, &mut state, &token_emb, &streams)
+        .expect_err("1e-50 underflows f32 to 0.0 and must be refused");
+    assert_eq!(
+        err,
+        MtpError::InvalidConfig("rms_norm_eps does not fit in finite positive f32")
+    );
+    let cache_len = match &state {
+        LayerState::Qsa(c) => c.len(layer_cfg.attn.indexer.head_dim),
+        LayerState::Gdn { .. } => 0,
+    };
+    assert_eq!(cache_len, 0);
+}
