@@ -18,8 +18,41 @@ fn load_tensor_checked(reader: &Qwen4SplitReader, name: &str, want: usize) -> Re
     Ok(Tensor::from_vec(v, true))
 }
 
-/// Load QSA layer `il` (e.g. layer 3) from `reader` into a trainable [`Qwen4RealQsaBlock`].
-pub fn load_qsa_block(reader: &Qwen4SplitReader, il: usize) -> Result<Qwen4RealQsaBlock> {
+/// Loaded Qwen4 QSA layer: trainable [`Qwen4RealQsaBlock`] plus optional packed Q-gate tensor
+/// when `attn_q.weight` stores `[2 * n_heads * head_dim, hidden]` (Q + sigmoid gate).
+#[derive(Clone)]
+pub struct Qwen4LoadedQsaLayer {
+    pub block: Qwen4RealQsaBlock,
+    pub q_gate: Option<Tensor>,
+}
+
+/// Split `attn_q.weight` into `(w_q, optional q_gate)` without silent truncation.
+///
+/// Refuses any element count other than `q_rows * hidden` (ungated) or `2 * q_rows * hidden` (gated).
+pub fn split_q_and_gate(
+    q_full: Vec<f32>,
+    q_rows: usize,
+    hidden: usize,
+    tensor_name: &str,
+) -> Result<(Tensor, Option<Tensor>)> {
+    let ungated = q_rows * hidden;
+    if q_full.len() == ungated {
+        return Ok((Tensor::from_vec(q_full, true), None));
+    }
+    if q_full.len() == 2 * ungated {
+        let mut q = q_full;
+        let gate = q.split_off(ungated);
+        return Ok((Tensor::from_vec(q, true), Some(Tensor::from_vec(gate, true))));
+    }
+    Err(Error::InvalidParameter(format!(
+        "tensor {tensor_name}: expected {ungated} or {} elements, got {}",
+        2 * ungated,
+        q_full.len()
+    )))
+}
+
+/// Load QSA layer `il` (e.g. layer 3) from `reader` into a [`Qwen4LoadedQsaLayer`].
+pub fn load_qsa_block(reader: &Qwen4SplitReader, il: usize) -> Result<Qwen4LoadedQsaLayer> {
     let cfg = Qwen4CpuModelConfig::from_reader(reader, 1).map_err(Error::InvalidParameter)?;
     let l = &cfg.layer;
     let (h, nh, nkv, hd) = (l.attn.indexer.hidden, l.attn.n_heads, l.attn.n_kv, l.attn.head_dim);
@@ -41,15 +74,7 @@ pub fn load_qsa_block(reader: &Qwen4SplitReader, il: usize) -> Result<Qwen4RealQ
 
     let q_full = read_dequant_f32(reader, &t("attn_q.weight"))?;
     let q_rows = nh * hd;
-    if q_full.len() != q_rows * h && q_full.len() != 2 * q_rows * h {
-        return Err(Error::InvalidParameter(format!(
-            "tensor blk.{il}.attn_q.weight: expected {} or {} elements, got {}",
-            q_rows * h,
-            2 * q_rows * h,
-            q_full.len()
-        )));
-    }
-    let w_q = Tensor::from_vec(q_full[..q_rows * h].to_vec(), true);
+    let (w_q, q_gate) = split_q_and_gate(q_full, q_rows, h, &t("attn_q.weight"))?;
     let w_k = load_tensor_checked(reader, &t("attn_k.weight"), nkv * hd * h)?;
     let w_v = load_tensor_checked(reader, &t("attn_v.weight"), nkv * hd * h)?;
     let w_o = load_tensor_checked(reader, &t("attn_output.weight"), h * q_rows)?;
@@ -70,21 +95,24 @@ pub fn load_qsa_block(reader: &Qwen4SplitReader, il: usize) -> Result<Qwen4RealQ
         ffn_gate_inp_shexp: load_tensor_checked(reader, &t("ffn_gate_inp_shexp.weight"), h)?,
     };
 
-    Ok(Qwen4RealQsaBlock {
-        hidden: h,
-        num_heads: nh,
-        num_kv_heads: nkv,
-        head_dim: hd,
-        value_dim: hd,
-        rotary_dim: l.rope_dim,
-        rope_theta: l.rope_theta as f32,
-        rms_eps: l.attn.indexer.eps,
-        attn_norm,
-        w_q,
-        w_k,
-        w_v,
-        w_o,
-        ffn_norm,
-        moe,
+    Ok(Qwen4LoadedQsaLayer {
+        block: Qwen4RealQsaBlock {
+            hidden: h,
+            num_heads: nh,
+            num_kv_heads: nkv,
+            head_dim: hd,
+            value_dim: hd,
+            rotary_dim: l.rope_dim,
+            rope_theta: l.rope_theta as f32,
+            rms_eps: l.attn.indexer.eps,
+            attn_norm,
+            w_q,
+            w_k,
+            w_v,
+            w_o,
+            ffn_norm,
+            moe,
+        },
+        q_gate,
     })
 }
