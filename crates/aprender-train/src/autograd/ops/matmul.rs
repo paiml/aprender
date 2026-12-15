@@ -351,9 +351,7 @@ impl Drop for DeviceStrictGuard {
 
 /// CPU fallback using trueno SIMD GEMM
 fn cpu_matmul(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
-    if is_device_strict() {
-        panic!("DeviceStrict: refusing silent CPU matmul fallback");
-    }
+    assert!(!is_device_strict(), "DeviceStrict: refusing silent CPU matmul fallback");
     CPU_MATMUL_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut c = vec![0.0f32; m * n];
 
