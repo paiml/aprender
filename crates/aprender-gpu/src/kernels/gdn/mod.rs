@@ -44,6 +44,7 @@
 
 mod causal_conv1d;
 mod causal_conv1d_seq;
+mod conv_gates_bwd;
 mod decode_attention;
 mod decode_attention_split;
 mod delta_rule;
@@ -65,6 +66,7 @@ mod test_support;
 
 pub use causal_conv1d::CausalConv1dSiluKernel;
 pub use causal_conv1d_seq::CausalConv1dSiluSeqKernel;
+pub use conv_gates_bwd::{CausalConv1dSiluBwdKernel, GdnGatesBwdKernel};
 pub use decode_attention::{DecodeAttention256Kernel, DEFAULT_MAX_POSITIONS_PER_PASS};
 pub use decode_attention_split::{
     DecodeAttentionReduceKernel, DecodeAttentionSplitKernel, DEFAULT_SPLIT_LEN,
