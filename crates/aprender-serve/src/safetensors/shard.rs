@@ -93,7 +93,7 @@ impl ShardedSafeTensorsModel {
         // Load each shard via mmap
         let mut shards = Vec::with_capacity(shard_filenames.len());
         for filename in &shard_filenames {
-            let shard_path = base_path.join(filename);
+            let shard_path = shard_path_in(&base_path, filename)?;
             let shard = MappedSafeTensorsModel::load(&shard_path)?;
             shards.push(shard);
         }
@@ -163,6 +163,27 @@ impl ShardedSafeTensorsModel {
     pub fn shard_count(&self) -> usize {
         self.shards.len()
     }
+}
+
+/// Resolve a shard file name taken from `index.json` to a path inside `base`.
+///
+/// The index is untrusted input. A name with a `..`, root or drive prefix
+/// component would reach outside the model directory, and an absolute name
+/// replaces `base` entirely in `Path::join`. Refuse those before any file is
+/// opened; plain (possibly nested) relative names are unchanged.
+#[cfg(not(target_arch = "wasm32"))]
+fn shard_path_in(base: &std::path::Path, filename: &str) -> Result<std::path::PathBuf> {
+    let mut components = std::path::Path::new(filename).components().peekable();
+    let plain = components.peek().is_some()
+        && components.all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !plain {
+        return Err(RealizarError::FormatError {
+            reason: format!(
+                "shard file '{filename}' must be a relative path inside the model directory"
+            ),
+        });
+    }
+    Ok(base.join(filename))
 }
 
 // PMAT-234/235: Validation contract - makes bad loads IMPOSSIBLE
