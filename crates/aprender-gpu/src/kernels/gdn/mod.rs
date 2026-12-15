@@ -209,3 +209,8 @@ pub use delta_scan_states::DeltaRuleScanSaveStatesKernel;
 
 mod qsa_bwd;
 pub use qsa_bwd::{PartialRopeBwdKernel, QsaSelectedSoftmaxBwdKernel};
+
+mod prewarm_manifest;
+pub use prewarm_manifest::{
+    g9_prewarm_manifest, launches_expected, G9LayerKind, PassDirection, PrewarmEntry,
+};
