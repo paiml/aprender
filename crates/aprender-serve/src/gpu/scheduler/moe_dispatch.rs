@@ -44,10 +44,23 @@ pub fn moe_route(
     // Step 2: softmax with max subtraction for numerical stability
     let probs = router_probs(&logits);
 
-    // Step 3: top-k selection
-    let mut indexed: Vec<(usize, f32)> = probs.iter().copied().enumerate().collect();
-    indexed.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    let top_k: Vec<(usize, f32)> = indexed.into_iter().take(num_experts_per_tok).collect();
+    // Step 3: top-k selection with total order key (is_nan, prob_desc, index)
+    let mut indexed: Vec<(usize, f32, bool)> = probs
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, p)| (i, p, logits[i].is_nan()))
+        .collect();
+    indexed.sort_by(|a, b| {
+        a.2.cmp(&b.2)
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let top_k: Vec<(usize, f32)> = indexed
+        .into_iter()
+        .take(num_experts_per_tok)
+        .map(|(i, p, _)| (i, p))
+        .collect();
 
     // Step 4: renormalize selected weights to sum to 1.0
     let weight_sum: f32 = top_k.iter().map(|(_, w)| w).sum();
@@ -65,11 +78,48 @@ pub fn moe_route(
 /// Router softmax with max subtraction (moe-router-v1 `softmax_normalization`:
 /// the returned probabilities sum to 1.0).
 fn router_probs(logits: &[f32]) -> Vec<f32> {
-    let max_logit = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let mut probs: Vec<f32> = logits.iter().map(|&l| (l - max_logit).exp()).collect();
+    if logits.is_empty() {
+        return Vec::new();
+    }
+    let pos_inf_count = logits.iter().filter(|&&l| l == f32::INFINITY).count();
+    if pos_inf_count > 0 {
+        let mass = 1.0 / pos_inf_count as f32;
+        return logits
+            .iter()
+            .map(|&l| if l == f32::INFINITY { mass } else { 0.0 })
+            .collect();
+    }
+    let max_logit = logits
+        .iter()
+        .copied()
+        .filter(|l| !l.is_nan())
+        .fold(f32::NEG_INFINITY, f32::max);
+    if max_logit == f32::NEG_INFINITY {
+        let non_nan_count = logits.iter().filter(|l| !l.is_nan()).count();
+        if non_nan_count == 0 {
+            return vec![0.0; logits.len()];
+        }
+        let mass = 1.0 / non_nan_count as f32;
+        return logits
+            .iter()
+            .map(|&l| if l.is_nan() { 0.0 } else { mass })
+            .collect();
+    }
+    let mut probs: Vec<f32> = logits
+        .iter()
+        .map(|&l| {
+            if l.is_nan() {
+                0.0
+            } else {
+                (l - max_logit).exp()
+            }
+        })
+        .collect();
     let exp_sum: f32 = probs.iter().sum();
-    for p in &mut probs {
-        *p /= exp_sum;
+    if exp_sum > 0.0 && exp_sum.is_finite() {
+        for p in &mut probs {
+            *p /= exp_sum;
+        }
     }
     probs
 }
