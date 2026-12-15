@@ -89,6 +89,43 @@ fn eval_g2(l: &Lab) -> InvariantResult {
     inv("G2", ok, msg)
 }
 
+/// Return sorted behaviour clause IDs in `grading_yaml` that never fail across `evidence_nts`.
+pub fn find_dead_clauses(
+    grading_yaml: &str,
+    evidence_nts: &[&str],
+) -> Result<Vec<String>, GradeError> {
+    let c = parse_grading_contract(grading_yaml)?;
+    let bcs: BTreeSet<String> = c
+        .clauses
+        .iter()
+        .map(|x| x.behaviour_clause_id.trim().to_owned())
+        .collect();
+    let mut failed = BTreeSet::new();
+    for nt in evidence_nts {
+        if let Ok(v) = judge_contract(grading_yaml, nt) {
+            for cl in v.clauses {
+                if cl.status == ClauseStatus::Fail {
+                    failed.insert(cl.behaviour_clause_id.trim().to_owned());
+                }
+            }
+        }
+    }
+    Ok(bcs.into_iter().filter(|id| !failed.contains(id)).collect())
+}
+
+/// Verify that starter evidence contains no `runStatus = "compile_failed"` fact.
+pub fn starter_compiles(starter_nt: &str) -> Result<bool, GradeError> {
+    let g = parse_evidence_ntriples(starter_nt)?;
+    let pred = format!("{}runStatus", crate::GRADE_NS);
+    let failed = g.iter().any(|t| {
+        t.predicate == pred
+            && t.object
+                .as_literal()
+                .is_some_and(|(v, _)| v == "compile_failed")
+    });
+    Ok(!failed)
+}
+
 #[rustfmt::skip]
 fn eval_g5(l: &Lab) -> InvariantResult {
     if let Err(e) = check_grading_contract_against_behaviour(&l.gr, &l.beh) { return inv("G5", false, e.to_string()); }
@@ -102,10 +139,8 @@ fn eval_g5(l: &Lab) -> InvariantResult {
     }
     let unref: Vec<&str> = beh.into_iter().filter(|id| !bcs.contains(id)).collect();
     if !unref.is_empty() { return inv("G5", false, format!("unreferenced: {}", unref.join(","))); }
-    let failed: BTreeSet<String> = std::iter::once(&l.st).chain(l.planted.iter().map(|x| &x.1))
-        .filter_map(|nt| judge_contract(&l.gr, nt).ok()).flat_map(|v| v.clauses)
-        .filter(|c| c.status == ClauseStatus::Fail).map(|c| c.behaviour_clause_id.trim().to_owned()).collect();
-    let dead: Vec<&str> = bcs.into_iter().filter(|id| !failed.contains(*id)).collect();
+    let evs: Vec<&str> = std::iter::once(l.st.as_str()).chain(l.planted.iter().map(|x| x.1.as_str())).collect();
+    let dead = find_dead_clauses(&l.gr, &evs).unwrap_or_default();
     inv("G5", dead.is_empty(), if dead.is_empty() { "no orphan/dead".into() } else { format!("dead: {}", dead.join(",")) })
 }
 
@@ -163,15 +198,18 @@ where
     F: FnMut(&str, &str) -> Result<(String, String), GradeError>,
 {
     let l = load_lab(lab_dir)?;
-    let g1 = matches!(judge_contract(&l.gr, &l.st), Ok(v) if !v.passed)
+    let st_compiles = starter_compiles(&l.st).unwrap_or(false);
+    let g1 = st_compiles
+        && matches!(judge_contract(&l.gr, &l.st), Ok(v) if !v.passed)
         && matches!(judge_contract(&l.gr, &l.sol), Ok(v) if v.passed && v.total_points > 0 && v.earned_points == v.total_points && v.clauses.iter().all(|c| c.status == ClauseStatus::Pass));
+    let g1_msg = if !st_compiles { "starter does not compile" } else if g1 { "ok" } else { "G1 fail" };
     let hos_pass = parse_evidence_ntriples(&l.hos)
         .is_ok_and(|g| g.iter().any(|t| t.object.as_literal().is_some_and(|(v, _)| v == "PASS")));
     let g3 = matches!(judge_contract(&l.gr, &l.emp), Err(GradeError::EmptyEvidence))
         && hos_pass && matches!(judge_contract(&l.gr, &l.hos), Ok(v) if !v.passed);
     let g4 = eval(&l.gr, &l.sol)? == eval(&l.gr, &l.sol)?;
     let invariants = vec![
-        inv("G1", g1, if g1 { "ok" } else { "G1 fail" }), eval_g2(&l),
+        inv("G1", g1, g1_msg), eval_g2(&l),
         inv("G3", g3, if g3 { "ok" } else { "G3 fail" }),
         inv("G4", g4, if g4 { "ok" } else { "G4 fail" }), eval_g5(&l), eval_g6(&l),
     ];

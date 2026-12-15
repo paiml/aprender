@@ -22,7 +22,8 @@ pub use judge::{
 };
 pub use sandbox::{enforce_sandbox_limits, SandboxLimits, SandboxOutcome};
 pub use selftest::{
-    render_selftest, run_selftest, run_selftest_with_eval, InvariantResult, SelftestReceipt,
+    find_dead_clauses, render_selftest, run_selftest, run_selftest_with_eval, starter_compiles,
+    InvariantResult, SelftestReceipt,
 };
 pub use validate::{
     check_grading_contract_against_behaviour, contract_graph, validate_evidence_graph,
