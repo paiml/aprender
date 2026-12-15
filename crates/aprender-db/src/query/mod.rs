@@ -145,10 +145,7 @@ impl QueryEngine {
         // would silently return every row of the CTE's source. Refuse it.
         if let Some(with) = query.with.as_ref() {
             for cte in &with.cte_tables {
-                if cte.query.fetch.is_some()
-                    || cte.query.limit.is_some()
-                    || cte.query.offset.is_some()
-                {
+                if query_has_row_limit(&cte.query) {
                     return Err(crate::Error::ParseError(format!(
                         "WITH: FETCH/LIMIT/OFFSET inside CTE `{}` is not supported",
                         cte.alias.name.value
@@ -342,6 +339,29 @@ impl QueryEngine {
     }
 }
 
+/// True when `query` carries FETCH, LIMIT or OFFSET in its own clauses, in its
+/// body (following parenthesised and set-operation sides), or in any nested CTE.
+fn query_has_row_limit(query: &Query) -> bool {
+    if query.fetch.is_some() || query.limit.is_some() || query.offset.is_some() {
+        return true;
+    }
+    let nested_cte = query
+        .with
+        .as_ref()
+        .is_some_and(|with| with.cte_tables.iter().any(|cte| query_has_row_limit(&cte.query)));
+    nested_cte || set_expr_has_row_limit(&query.body)
+}
+
+fn set_expr_has_row_limit(body: &SetExpr) -> bool {
+    match body {
+        SetExpr::Query(query) => query_has_row_limit(query),
+        SetExpr::SetOperation { left, right, .. } => {
+            set_expr_has_row_limit(left) || set_expr_has_row_limit(right)
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,5 +444,34 @@ mod tests {
         let plan =
             parse_ok("WITH t AS (SELECT a FROM src) SELECT a FROM t FETCH FIRST 3 ROWS ONLY");
         assert_eq!(plan.limit, Some(3));
+    }
+
+    #[test]
+    fn cte_union_body_with_fetch_is_refused() {
+        let sql = "WITH t AS ((SELECT a FROM s FETCH FIRST 3 ROWS ONLY) UNION ALL (SELECT a FROM u)) SELECT a FROM t";
+        assert!(is_parse_error(sql));
+    }
+
+    #[test]
+    fn cte_parenthesised_body_with_limit_is_refused() {
+        assert!(is_parse_error("WITH t AS ((SELECT a FROM s LIMIT 3)) SELECT a FROM t"));
+    }
+
+    #[test]
+    fn cte_nested_with_limit_is_refused() {
+        let sql = "WITH a AS (WITH b AS (SELECT x FROM s LIMIT 3) SELECT x FROM b) SELECT x FROM a";
+        assert!(is_parse_error(sql));
+    }
+
+    #[test]
+    fn cte_union_body_without_limit_parses() {
+        let sql = "WITH t AS ((SELECT a FROM s) UNION ALL (SELECT a FROM u)) SELECT a FROM t";
+        assert_eq!(parse_ok(sql).limit, None);
+    }
+
+    #[test]
+    fn cte_nested_with_without_limit_parses() {
+        let sql = "WITH a AS (WITH b AS (SELECT x FROM s) SELECT x FROM b) SELECT x FROM a";
+        assert_eq!(parse_ok(sql).limit, None);
     }
 }
