@@ -220,7 +220,7 @@ pub fn rms_norm(x: &[f32], gain: &[f32], eps: f32) -> Result<Vec<f32>, MtpError>
     Ok(out)
 }
 
-fn eps_as_f32(eps: f64) -> Result<f32, MtpError> {
+pub(crate) fn eps_as_f32(eps: f64) -> Result<f32, MtpError> {
     let eps_f32 = eps as f32;
     if !eps_f32.is_finite() || eps_f32 <= 0.0 {
         return Err(MtpError::InvalidConfig(
