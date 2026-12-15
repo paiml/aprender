@@ -35,7 +35,7 @@ fn load_tap(
     k_size: u32,
     k: u32,
     prefix: &str,
-) -> (VirtualReg, VirtualReg, VirtualReg, VirtualReg, String) {
+) -> ([VirtualReg; 4], String) {
     let [t, dim_r, chan, four] = pos;
     let [x_ptr, w_base] = ptrs;
     let shift_r = ctx.mov_u32_imm(k_size - 1 - k);
@@ -47,10 +47,12 @@ fn load_tap(
     let src_off = ctx.mul_wide_u32_reg(src_idx, four);
     let k_off = ctx.mov_u64_imm(u64::from(k * 4));
     (
-        src_off,
-        k_off,
-        ld_at(ctx, x_ptr, src_off),
-        ld_at(ctx, w_base, k_off),
+        [
+            src_off,
+            k_off,
+            ld_at(ctx, x_ptr, src_off),
+            ld_at(ctx, w_base, k_off),
+        ],
         skip_lbl,
     )
 }
@@ -126,7 +128,7 @@ impl Kernel for CausalConv1dSiluBwdKernel {
             let conv_sum = ctx.mov_f32_imm(0.0);
             let pos = [t, dim_r, chan, four];
             for k in 0..k_size {
-                let (_, _, x_val, w_val, skip_lbl) =
+                let ([_, _, x_val, w_val], skip_lbl) =
                     load_tap(ctx, pos, [x_ptr, w_base], k_size, k, "conv_bwd_fwd_skip");
                 let prod = ctx.mul_f32(x_val, w_val);
                 ctx.add_f32_inplace(conv_sum, prod);
@@ -139,7 +141,7 @@ impl Kernel for CausalConv1dSiluBwdKernel {
             let sg = ctx.mul_f32(sig, inner);
             let d_conv = ctx.mul_f32(d_out_val, sg);
             for k in 0..k_size {
-                let (src_off, k_off, x_val, w_val, skip_lbl) =
+                let ([src_off, k_off, x_val, w_val], skip_lbl) =
                     load_tap(ctx, pos, [x_ptr, w_base], k_size, k, "conv_bwd_acc_skip");
                 fma_st(ctx, dx_ptr, src_off, d_conv, w_val);
                 fma_st(ctx, dw_base, k_off, d_conv, x_val);
