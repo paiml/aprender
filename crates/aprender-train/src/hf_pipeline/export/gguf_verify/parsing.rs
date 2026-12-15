@@ -4,10 +4,13 @@ use super::types::GgufTensorInfo;
 use crate::hf_pipeline::error::FetchError;
 
 /// Read a little-endian u32 from a byte slice at the given offset.
-/// Caller must ensure `pos + 4 <= data.len()`.
+///
+/// Returns a truncation error when `pos + 4` overflows `usize` or runs past
+/// `data.len()`. `pos` comes from the file being parsed, so it is untrusted.
 pub(super) fn read_u32_le(data: &[u8], pos: usize) -> Result<u32, FetchError> {
-    let bytes: [u8; 4] = data
-        .get(pos..pos + 4)
+    let bytes: [u8; 4] = pos
+        .checked_add(4)
+        .and_then(|end| data.get(pos..end))
         .and_then(|s| s.try_into().ok())
         .ok_or_else(|| truncation_error(pos))?;
     Ok(u32::from_le_bytes(bytes))
@@ -157,23 +160,38 @@ pub(super) fn skip_gguf_value(
     value_type: u32,
 ) -> Result<usize, FetchError> {
     match value_type {
-        0 | 1 | 7 => Ok(pos + 1),         // UINT8, INT8, BOOL
-        2 | 3 => Ok(pos + 2),             // UINT16, INT16
-        4..=6 => Ok(pos + 4),             // UINT32, INT32, FLOAT32
-        8 => skip_gguf_string(data, pos), // STRING
-        10..=12 => Ok(pos + 8),           // UINT64, INT64, FLOAT64
-        9 => skip_gguf_array(data, pos),  // ARRAY
+        0 | 1 | 7 => skip_fixed(data, pos, 1), // UINT8, INT8, BOOL
+        2 | 3 => skip_fixed(data, pos, 2),     // UINT16, INT16
+        4..=6 => skip_fixed(data, pos, 4),     // UINT32, INT32, FLOAT32
+        8 => skip_gguf_string(data, pos),      // STRING
+        10..=12 => skip_fixed(data, pos, 8),   // UINT64, INT64, FLOAT64
+        9 => skip_gguf_array(data, pos),       // ARRAY
         _ => Err(FetchError::ConfigParseError {
             message: format!("Unknown GGUF metadata type: {value_type}"),
         }),
     }
 }
 
+/// Advance over a fixed-width value of `width` bytes. A value that starts at or
+/// runs past the end of `data` is a truncation error, so every returned
+/// position is `<= data.len()` and later offset arithmetic stays in range.
+fn skip_fixed(data: &[u8], pos: usize, width: usize) -> Result<usize, FetchError> {
+    pos.checked_add(width).filter(|&end| end <= data.len()).ok_or_else(|| truncation_error(pos))
+}
+
 /// Skip a GGUF array value: type(4) + count(8) + values
 pub(super) fn skip_gguf_array(data: &[u8], pos: usize) -> Result<usize, FetchError> {
     let elem_type = read_u32_le(data, pos)?;
-    let count = read_u64_le(data, pos + 4)?;
-    let mut p = pos + 12;
+    let count_pos = pos.checked_add(4).ok_or_else(|| truncation_error(pos))?;
+    let count = read_u64_le(data, count_pos)?;
+    let mut p = pos.checked_add(12).ok_or_else(|| truncation_error(pos))?;
+    // Every element occupies at least one byte (fixed-size types 1+, string 8,
+    // nested array 12), so a count larger than the bytes left can never fit.
+    // Refusing it here bounds the loop below by the buffer length.
+    let fits = usize::try_from(count).is_ok_and(|n| n <= data.len().saturating_sub(p));
+    if !fits {
+        return Err(truncation_error(p));
+    }
     for _ in 0..count {
         p = skip_gguf_value(data, p, elem_type)?;
     }
@@ -318,5 +336,93 @@ mod tests {
         // is read. It must return a truncation error instead.
         let data = [0u8; 8];
         assert!(parse_all_tensor_info(&data, 0, u64::MAX).is_err());
+    }
+
+    #[test]
+    fn test_read_u32_le_offset_near_usize_max_is_error() {
+        // `pos + 4` overflowed before the fix (panic in debug builds).
+        let data = [0u8; 16];
+        assert!(read_u32_le(&data, usize::MAX).is_err());
+        assert!(read_u32_le(&data, usize::MAX - 3).is_err());
+        assert!(read_u32_le(&data, usize::MAX - 4).is_err());
+    }
+
+    #[test]
+    fn test_read_u32_le_exact_end_is_ok() {
+        let mut data = vec![0u8; 8];
+        data[4..8].copy_from_slice(&0x0102_0304u32.to_le_bytes());
+        assert_eq!(read_u32_le(&data, 4).expect("operation should succeed"), 0x0102_0304);
+    }
+
+    #[test]
+    fn test_read_u32_le_one_past_end_is_error() {
+        let data = [0u8; 8];
+        assert!(read_u32_le(&data, 5).is_err());
+    }
+
+    #[test]
+    fn test_skip_gguf_value_fixed_exact_end_is_ok() {
+        let data = [0u8; 16];
+        assert_eq!(skip_gguf_value(&data, 15, 0).expect("operation should succeed"), 16);
+        assert_eq!(skip_gguf_value(&data, 8, 10).expect("operation should succeed"), 16);
+    }
+
+    #[test]
+    fn test_skip_gguf_value_fixed_past_end_is_error() {
+        // A fixed-width value starting at or past the end must be a truncation
+        // error, not a position beyond the buffer.
+        let data = [0u8; 16];
+        assert!(skip_gguf_value(&data, 16, 0).is_err());
+        assert!(skip_gguf_value(&data, 9, 10).is_err());
+        assert!(skip_gguf_value(&data, 13, 4).is_err());
+    }
+
+    #[test]
+    fn test_skip_gguf_value_fixed_near_usize_max_is_error() {
+        let data = [0u8; 16];
+        assert!(skip_gguf_value(&data, usize::MAX, 0).is_err());
+        assert!(skip_gguf_value(&data, usize::MAX - 3, 4).is_err());
+        assert!(skip_gguf_value(&data, usize::MAX - 7, 10).is_err());
+    }
+
+    #[test]
+    fn test_skip_gguf_array_pos_near_usize_max_is_error() {
+        let data = [0u8; 16];
+        assert!(skip_gguf_array(&data, usize::MAX).is_err());
+        assert!(skip_gguf_array(&data, usize::MAX - 3).is_err());
+    }
+
+    #[test]
+    fn test_skip_gguf_array_exact_fit_is_ok() {
+        // Two UINT8 elements at pos 0: 12 header bytes + 2 = 14, the exact buffer.
+        let mut data = vec![0u8; 14];
+        data[4] = 2;
+        assert_eq!(skip_gguf_array(&data, 0).expect("operation should succeed"), 14);
+    }
+
+    #[test]
+    fn test_skip_gguf_array_one_past_fit_is_error() {
+        // Same array in 13 bytes: one byte short.
+        let mut data = vec![0u8; 13];
+        data[4] = 2;
+        assert!(skip_gguf_array(&data, 0).is_err());
+    }
+
+    #[test]
+    fn test_skip_gguf_array_string_elements_past_end_is_error() {
+        // Three empty strings need 24 bytes after the 12-byte header; 23 is short.
+        let mut data = vec![0u8; 35];
+        data[0] = 8;
+        data[4] = 3;
+        assert!(skip_gguf_array(&data, 0).is_err());
+    }
+
+    #[test]
+    fn test_skip_gguf_array_huge_count_short_body_is_error() {
+        // count = u64::MAX with a 4-byte body. Old code spins through 2^64
+        // fixed-size skips without bounds checks; must refuse at once.
+        let mut data = vec![0u8; 16];
+        data[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(skip_gguf_array(&data, 0).is_err());
     }
 }
