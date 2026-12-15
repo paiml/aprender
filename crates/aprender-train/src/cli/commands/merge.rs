@@ -345,8 +345,10 @@ pub(super) fn run_lora_adapter_merge(args: &MergeArgs, level: LogLevel) -> Resul
         serde_json::from_str(&config_str).map_err(|e| format!("Parse adapter config: {e}"))?;
 
     let rank = config.get("r").and_then(serde_json::Value::as_u64).unwrap_or(8) as usize;
-    let alpha =
-        config.get("lora_alpha").and_then(serde_json::Value::as_f64).unwrap_or(rank as f64 * 2.0);
+    // FT-20 (#6548): a missing lora_alpha is an error, never a silent rank*2 guess.
+    let alpha = config.get("lora_alpha").and_then(serde_json::Value::as_f64).ok_or_else(|| {
+        format!("adapter_config.json in {} has no lora_alpha", adapter_dir.display())
+    })?;
     // F-LORA-MERGE-RSLORA-001: honor PEFT/Unsloth `use_rslora`.
     // rsLoRA scale = alpha/sqrt(rank); Standard = alpha/rank. Use the in-tree
     // LoRAScaling enum so the merge matches LoRALayer's training-time scaling.
@@ -1304,6 +1306,52 @@ mod tests {
         };
         let err = run_lora_adapter_merge(&a, LogLevel::Quiet).unwrap_err();
         assert!(err.contains("adapter_model.safetensors"), "Error: {err}");
+    }
+
+    #[test]
+    fn test_lora_adapter_missing_lora_alpha_refused() {
+        // FT-20 (#6548): no lora_alpha must be an error, not a silent rank*2 default.
+        let dir = tempfile::tempdir().unwrap();
+        let base_file = dir.path().join("base.safetensors");
+        std::fs::write(&base_file, b"fake").unwrap();
+        std::fs::write(dir.path().join("adapter_config.json"), r#"{"r": 8}"#).unwrap();
+        std::fs::write(dir.path().join("adapter_model.safetensors"), b"fake").unwrap();
+        let a = MergeArgs {
+            models: vec![],
+            output: PathBuf::from("o"),
+            method: MergeMethod::LoraAdapter,
+            weight: None,
+            density: None,
+            weights: None,
+            base: Some(base_file),
+            adapter: Some(dir.path().to_path_buf()),
+        };
+        let err = run_lora_adapter_merge(&a, LogLevel::Quiet).unwrap_err();
+        assert!(err.contains("lora_alpha"), "Error: {err}");
+    }
+
+    #[test]
+    fn test_lora_adapter_with_lora_alpha_passes_config_check() {
+        // With lora_alpha present the merge gets past the config check and fails
+        // later on the (fake) base model, not on lora_alpha.
+        let dir = tempfile::tempdir().unwrap();
+        let base_file = dir.path().join("base.safetensors");
+        std::fs::write(&base_file, b"fake").unwrap();
+        std::fs::write(dir.path().join("adapter_config.json"), r#"{"r": 8, "lora_alpha": 16}"#)
+            .unwrap();
+        std::fs::write(dir.path().join("adapter_model.safetensors"), b"fake").unwrap();
+        let a = MergeArgs {
+            models: vec![],
+            output: PathBuf::from("o"),
+            method: MergeMethod::LoraAdapter,
+            weight: None,
+            density: None,
+            weights: None,
+            base: Some(base_file),
+            adapter: Some(dir.path().to_path_buf()),
+        };
+        let err = run_lora_adapter_merge(&a, LogLevel::Quiet).unwrap_err();
+        assert!(err.contains("Parse base model"), "Error: {err}");
     }
 
     // ── run_merge with nonexistent model files ──────────────────────────
