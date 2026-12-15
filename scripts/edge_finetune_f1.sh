@@ -30,15 +30,33 @@ run_measure() {
     case "$out" in *..*) die "invalid output dir (..): $out" ;; esac
     rm -rf -- "${out:?}/finetune"
     mkdir -p "${out:?}/finetune"
-    local data_file="$out/train.jsonl"
+    local data_file="$out/train.jsonl" eval_file="$out/eval.jsonl" recipe_file="$out/recipe.yaml"
     printf '{"instruction":"Say hi","response":"Hello"}\n{"instruction":"Count to 2","response":"1, 2"}\n' > "$data_file"
+    printf '{"instruction":"Say bye","response":"Goodbye"}\n' > "$eval_file"
+    cat > "$recipe_file" <<EOF
+recipe: apr-recipe-v1
+name: edge-finetune-f1
+base: $model
+method: qlora
+data:
+  train: $data_file
+eval:
+  heldout: $eval_file
+seed: 42
+training:
+  rank: 16
+  epochs: 1
+  learning_rate: 2e-5
+output:
+  dir: $out/finetune
+EOF
     local t0 t1 wall_s rss_kb="" time_log="$out/time.log" rc=0
     t0=$(date +%s)
     if command -v /usr/bin/time >/dev/null 2>&1; then
-        /usr/bin/time -v "$APR" finetune "$model" --method qlora --rank 16 --epochs 1 --learning-rate 2e-5 --data "$data_file" --output "$out/finetune" >"$out/finetune.log" 2>"$time_log" || rc=$?
+        /usr/bin/time -v "$APR" finetune --recipe "$recipe_file" >"$out/finetune.log" 2>"$time_log" || rc=$?
         rss_kb=$(awk -F: '/Maximum resident set size/ {gsub(/^[ \t]+/, "", $2); print $2; exit}' "$time_log" 2>/dev/null || true)
     else
-        "$APR" finetune "$model" --method qlora --rank 16 --epochs 1 --learning-rate 2e-5 --data "$data_file" --output "$out/finetune" >"$out/finetune.log" 2>"$time_log" || rc=$?
+        "$APR" finetune --recipe "$recipe_file" >"$out/finetune.log" 2>"$time_log" || rc=$?
         rss_kb=$(awk '/VmHWM:/ {print $2; exit}' /proc/self/status 2>/dev/null || true)
     fi
     t1=$(date +%s)
@@ -74,31 +92,20 @@ self_test() {
     cat > "$stub_val" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-jq -e '.schema == "finetune-receipt-v1" and (.final_eval_loss | type == "number" and . > 0)' "$1" >/dev/null
+jq -e '.schema == "apr-recipe-receipt-v1" and (.final_eval_loss | type == "number" and . > 0)' "$1" >/dev/null
 EOF
     chmod +x "$stub_val"
 
-    # 1 & 2. Happy path + planted-fault failure path (strict flag validation)
+    # 1 & 2. Happy path + planted-fault failure path (strict --recipe validation)
     cat > "$stub_apr" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-out="" data="" method="" rank="" lr=""
-while [ $# -gt 0 ]; do
-    case "$1" in
-        finetune) shift ;;
-        --output) out="$2"; shift 2 ;;
-        --data) data="$2"; shift 2 ;;
-        --method) method="$2"; shift 2 ;;
-        --rank) rank="$2"; shift 2 ;;
-        --learning-rate) lr="$2"; shift 2 ;;
-        --epochs) shift 2 ;;
-        --*) echo "error: unexpected flag '$1'" >&2; exit 2 ;;
-        *) shift ;;
-    esac
-done
-[ -n "$out" ] && [ -r "$data" ] && [ -n "$method" ] && [ -n "$rank" ] && [ -n "$lr" ] || { echo "error: missing required flags" >&2; exit 2; }
+[ $# -eq 3 ] && [ "$1" = "finetune" ] && [ "$2" = "--recipe" ] && [ -r "$3" ] || { echo "error: expected finetune --recipe <file>" >&2; exit 2; }
+grep -q '^recipe: apr-recipe-v1$' "$3" || { echo "error: bad recipe schema" >&2; exit 2; }
+out=$(awk '/^  dir: / {print $2; exit}' "$3")
+[ -n "$out" ] || { echo "error: missing output.dir" >&2; exit 2; }
 mkdir -p "$out"
-printf '{"schema":"finetune-receipt-v1","final_eval_loss":%s}\n' "${STUB_LOSS:-0.42}" > "$out/receipt.json"
+printf '{"schema":"apr-recipe-receipt-v1","final_eval_loss":%s}\n' "${STUB_LOSS:-0.42}" > "$out/receipt.json"
 EOF
     chmod +x "$stub_apr"
     if ! STUB_LOSS=0.42 APR="$stub_apr" FINETUNE_VALIDATOR="$stub_val" bash "$0" --model "$fake_model" --out "$tmp/happy" >/dev/null; then
