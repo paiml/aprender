@@ -85,9 +85,10 @@ fn launches_expected_matches_manifest_and_scales_monotonically_with_n_layers() {
             let c1 = expected_1[entry.name];
             let c4 = expected_4[entry.name];
             assert_eq!(c1, entry.launches_per_step);
-            assert!(
-                c4 > c1,
-                "expected launch count for {} must scale monotonically with n_layers ({c4} > {c1})",
+            assert_eq!(
+                c4,
+                entry.launches_per_step * 4,
+                "expected launch count for {} must scale linearly with n_layers ({c4} == 4*{c1})",
                 entry.name
             );
         }
