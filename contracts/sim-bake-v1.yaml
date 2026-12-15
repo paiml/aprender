@@ -96,7 +96,7 @@ proof_obligations:
 - id: SB-INV-002
   type: invariant
   property: Exact-tier FCPXML duration equality (F-8a) and no-keyframe v1 rule (D52)
-  formal: "∀ seq, gap: duration(seq) = duration(gap) ∧ lanes = 0 ∧ keyframes = 0"
+  formal: "∀ seq, gap: duration(seq) = duration(gap) ∧ duration(seq) = frames / fps ∧ lanes = 0 ∧ keyframes = 0"
 - id: SB-INV-003
   type: bound
   property: AU-scale f64 vs f32 projection bound (F-9) and cross-arch digest equality (F-15)
