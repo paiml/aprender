@@ -169,21 +169,30 @@ fn parse_toml_line(
         )));
     }
     let val = parse_toml_scalar(file, line_no, eq + 2, val_str)?;
-    insert_toml_entry(section.as_deref(), root, key, val);
+    insert_toml_entry(file, line_no, section.as_deref(), root, key, val)?;
     Ok(())
 }
 
 fn insert_toml_entry(
+    file: &str,
+    line_no: usize,
     section: Option<&str>,
     root: &mut serde_json::Map<String, Value>,
     key: &str,
     val: Value,
-) {
-    if let Some(Value::Object(map)) = section.and_then(|s| root.get_mut(s)) {
-        map.insert(key.to_owned(), val);
+) -> Result<(), GradeError> {
+    let target = if let Some(Value::Object(map)) = section.and_then(|s| root.get_mut(s)) {
+        map
     } else {
-        root.insert(key.to_owned(), val);
+        root
+    };
+    if target.contains_key(key) {
+        return Err(GradeError::Malformed(format!(
+            "{file}:{line_no}:1: duplicate TOML key `{key}`"
+        )));
     }
+    target.insert(key.to_owned(), val);
+    Ok(())
 }
 
 fn parse_toml_scalar(file: &str, line: usize, col: usize, s: &str) -> Result<Value, GradeError> {

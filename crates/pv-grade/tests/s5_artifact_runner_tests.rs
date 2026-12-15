@@ -95,4 +95,15 @@ fn artifact_runner_reports_exact_file_line_col_on_parse_errors() {
     let err_tv = artifact_to_ntriples("bad.toml", "x = @invalid\n", ArtifactFormat::Toml)
         .expect_err("bad toml val");
     assert!(matches!(&err_tv, GradeError::Malformed(m) if m.starts_with("bad.toml:1:4:")));
+
+    let err_dup = artifact_to_ntriples(
+        "dup.toml",
+        "[app]\nretries = 1\nretries = 2\n",
+        ArtifactFormat::Toml,
+    )
+    .expect_err("duplicate toml key");
+    assert!(
+        matches!(&err_dup, GradeError::Malformed(m) if m.starts_with("dup.toml:3:1:") && m.contains("duplicate TOML key")),
+        "got: {err_dup:?}"
+    );
 }
