@@ -32,6 +32,8 @@ pub mod qwen4_qsa_attn;
 #[cfg(feature = "realizar")]
 pub mod qwen4_qsa_ops;
 #[cfg(feature = "realizar")]
+pub mod qwen4_real_gdn_block;
+#[cfg(feature = "realizar")]
 pub mod qwen4_real_gdn_load;
 #[cfg(feature = "realizar")]
 pub mod qwen4_real_load;
