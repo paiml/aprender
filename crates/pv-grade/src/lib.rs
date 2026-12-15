@@ -5,11 +5,13 @@ use serde::{de::DeserializeOwned, Deserialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+mod evidence;
 mod format;
 mod judge;
 pub mod selftest;
 mod validate;
 
+pub use evidence::{CaseFact, CaseStatus, EvidenceBuilder};
 pub use format::{format_verdict, VerdictFormat};
 pub use judge::{
     judge_contract, judge_contract_with_options, judge_facts, judge_facts_with_options,
