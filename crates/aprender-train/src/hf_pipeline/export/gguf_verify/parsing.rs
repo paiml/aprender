@@ -153,11 +153,26 @@ pub(super) fn skip_gguf_string(data: &[u8], pos: usize) -> Result<usize, FetchEr
     Ok(new_pos)
 }
 
+/// Maximum nesting depth of GGUF arrays. Real files nest one or two levels; a
+/// deeper chain is refused before recursion, so a hostile file cannot overflow
+/// the stack.
+const MAX_GGUF_ARRAY_DEPTH: usize = 8;
+
 /// Skip a GGUF value based on its type, returning the new position
 pub(super) fn skip_gguf_value(
     data: &[u8],
     pos: usize,
     value_type: u32,
+) -> Result<usize, FetchError> {
+    skip_value_at(data, pos, value_type, 0)
+}
+
+/// `enclosing` is the number of arrays that contain this value.
+fn skip_value_at(
+    data: &[u8],
+    pos: usize,
+    value_type: u32,
+    enclosing: usize,
 ) -> Result<usize, FetchError> {
     match value_type {
         0 | 1 | 7 => skip_fixed(data, pos, 1), // UINT8, INT8, BOOL
@@ -165,7 +180,7 @@ pub(super) fn skip_gguf_value(
         4..=6 => skip_fixed(data, pos, 4),     // UINT32, INT32, FLOAT32
         8 => skip_gguf_string(data, pos),      // STRING
         10..=12 => skip_fixed(data, pos, 8),   // UINT64, INT64, FLOAT64
-        9 => skip_gguf_array(data, pos),       // ARRAY
+        9 => skip_gguf_array(data, pos, enclosing), // ARRAY
         _ => Err(FetchError::ConfigParseError {
             message: format!("Unknown GGUF metadata type: {value_type}"),
         }),
@@ -180,7 +195,22 @@ fn skip_fixed(data: &[u8], pos: usize, width: usize) -> Result<usize, FetchError
 }
 
 /// Skip a GGUF array value: type(4) + count(8) + values
-pub(super) fn skip_gguf_array(data: &[u8], pos: usize) -> Result<usize, FetchError> {
+/// Skip an array nested inside `enclosing` arrays (0 at the top level). Refuses
+/// a chain deeper than `MAX_GGUF_ARRAY_DEPTH` before reading anything, so the
+/// recursion stays bounded.
+pub(super) fn skip_gguf_array(
+    data: &[u8],
+    pos: usize,
+    enclosing: usize,
+) -> Result<usize, FetchError> {
+    let depth = enclosing + 1;
+    if depth > MAX_GGUF_ARRAY_DEPTH {
+        return Err(FetchError::ConfigParseError {
+            message: format!(
+                "GGUF array nesting exceeds depth {MAX_GGUF_ARRAY_DEPTH} at byte offset {pos}"
+            ),
+        });
+    }
     let elem_type = read_u32_le(data, pos)?;
     let count_pos = pos.checked_add(4).ok_or_else(|| truncation_error(pos))?;
     let count = read_u64_le(data, count_pos)?;
@@ -193,7 +223,7 @@ pub(super) fn skip_gguf_array(data: &[u8], pos: usize) -> Result<usize, FetchErr
         return Err(truncation_error(p));
     }
     for _ in 0..count {
-        p = skip_gguf_value(data, p, elem_type)?;
+        p = skip_value_at(data, p, elem_type, depth)?;
     }
     Ok(p)
 }
@@ -388,8 +418,8 @@ mod tests {
     #[test]
     fn test_skip_gguf_array_pos_near_usize_max_is_error() {
         let data = [0u8; 16];
-        assert!(skip_gguf_array(&data, usize::MAX).is_err());
-        assert!(skip_gguf_array(&data, usize::MAX - 3).is_err());
+        assert!(skip_gguf_array(&data, usize::MAX, 0).is_err());
+        assert!(skip_gguf_array(&data, usize::MAX - 3, 0).is_err());
     }
 
     #[test]
@@ -397,7 +427,7 @@ mod tests {
         // Two UINT8 elements at pos 0: 12 header bytes + 2 = 14, the exact buffer.
         let mut data = vec![0u8; 14];
         data[4] = 2;
-        assert_eq!(skip_gguf_array(&data, 0).expect("operation should succeed"), 14);
+        assert_eq!(skip_gguf_array(&data, 0, 0).expect("operation should succeed"), 14);
     }
 
     #[test]
@@ -405,7 +435,7 @@ mod tests {
         // Same array in 13 bytes: one byte short.
         let mut data = vec![0u8; 13];
         data[4] = 2;
-        assert!(skip_gguf_array(&data, 0).is_err());
+        assert!(skip_gguf_array(&data, 0, 0).is_err());
     }
 
     #[test]
@@ -414,7 +444,7 @@ mod tests {
         let mut data = vec![0u8; 35];
         data[0] = 8;
         data[4] = 3;
-        assert!(skip_gguf_array(&data, 0).is_err());
+        assert!(skip_gguf_array(&data, 0, 0).is_err());
     }
 
     #[test]
@@ -423,6 +453,45 @@ mod tests {
         // fixed-size skips without bounds checks; must refuse at once.
         let mut data = vec![0u8; 16];
         data[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
-        assert!(skip_gguf_array(&data, 0).is_err());
+        assert!(skip_gguf_array(&data, 0, 0).is_err());
+    }
+
+    /// Build `levels` nested arrays. Each header is `[elem_type][count=1]`
+    /// (12 bytes); the innermost array holds one UINT8 value.
+    fn nested_arrays(levels: usize) -> Vec<u8> {
+        let mut data = Vec::new();
+        for i in 0..levels {
+            let elem_type: u32 = if i + 1 == levels { 0 } else { 9 };
+            data.extend_from_slice(&elem_type.to_le_bytes());
+            data.extend_from_slice(&1u64.to_le_bytes());
+        }
+        data.push(0);
+        data
+    }
+
+    #[test]
+    fn test_skip_gguf_array_depth_max_is_ok() {
+        let data = nested_arrays(MAX_GGUF_ARRAY_DEPTH);
+        assert_eq!(skip_gguf_value(&data, 0, 9).expect("operation should succeed"), data.len());
+    }
+
+    #[test]
+    fn test_skip_gguf_array_depth_max_plus_one_is_error() {
+        let data = nested_arrays(MAX_GGUF_ARRAY_DEPTH + 1);
+        assert!(skip_gguf_value(&data, 0, 9).is_err());
+    }
+
+    #[test]
+    fn test_skip_gguf_array_hostile_nesting_is_error_without_overflow() {
+        // 100_000 levels of [9][1] with no terminator: 1.2 MB of input. Unbounded
+        // recursion overflowed the stack (process abort); the depth bound must
+        // refuse it at once.
+        let mut data = Vec::with_capacity(12 * 100_000 + 1);
+        for _ in 0..100_000 {
+            data.extend_from_slice(&9u32.to_le_bytes());
+            data.extend_from_slice(&1u64.to_le_bytes());
+        }
+        data.push(0);
+        assert!(skip_gguf_value(&data, 0, 9).is_err());
     }
 }
