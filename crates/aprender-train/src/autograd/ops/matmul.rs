@@ -303,8 +303,58 @@ fn cuda_matmul(
     Ok(c)
 }
 
+static CPU_MATMUL_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DEVICE_STRICT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Return the number of CPU matmul executions recorded.
+#[must_use]
+pub fn cpu_matmul_calls_count() -> u64 {
+    CPU_MATMUL_CALLS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Reset the CPU matmul execution counter to zero.
+pub fn reset_cpu_matmul_calls() {
+    CPU_MATMUL_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Enable or disable `DeviceStrict` mode (refuses silent CPU matmul fallback).
+pub fn set_device_strict(strict: bool) {
+    DEVICE_STRICT.store(strict, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Return whether `DeviceStrict` mode is currently enabled.
+#[must_use]
+pub fn is_device_strict() -> bool {
+    DEVICE_STRICT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Scoped RAII guard for `DeviceStrict` mode.
+pub struct DeviceStrictGuard {
+    prev: bool,
+}
+
+impl DeviceStrictGuard {
+    /// Set `DeviceStrict` to `strict` and restore the previous value on drop.
+    #[must_use]
+    pub fn new(strict: bool) -> Self {
+        let prev = is_device_strict();
+        set_device_strict(strict);
+        Self { prev }
+    }
+}
+
+impl Drop for DeviceStrictGuard {
+    fn drop(&mut self) {
+        set_device_strict(self.prev);
+    }
+}
+
 /// CPU fallback using trueno SIMD GEMM
 fn cpu_matmul(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
+    if is_device_strict() {
+        panic!("DeviceStrict: refusing silent CPU matmul fallback");
+    }
+    CPU_MATMUL_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut c = vec![0.0f32; m * n];
 
     if let Err(_e) = trueno::blis::gemm(m, n, k, a, b, &mut c) {

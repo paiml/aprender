@@ -238,6 +238,7 @@ impl CudaStream {
         };
 
         CudaDriver::check(result).map_err(|e| GpuError::KernelLaunch(e.to_string()))?;
+        crate::launch_counters::record_kernel_launch("cuda_kernel");
 
         Ok(())
     }

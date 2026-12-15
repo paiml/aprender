@@ -16,7 +16,10 @@ pub use attention::{attention, attention_causal};
 pub use basic::{add, add_scaled, mul, scale, sum};
 #[cfg(all(feature = "realizar", feature = "cuda"))]
 pub use matmul::pre_warm_realizador_gemm;
-pub use matmul::{matmul, matmul_compute, matmul_nt, transpose, transpose_tracked};
+pub use matmul::{
+    cpu_matmul_calls_count, is_device_strict, matmul, matmul_compute, matmul_nt,
+    reset_cpu_matmul_calls, set_device_strict, transpose, transpose_tracked, DeviceStrictGuard,
+};
 #[cfg(feature = "gpu")]
 pub use matmul::{suppress_per_op_wgpu, unsuppress_per_op_wgpu};
 pub use normalize::layer_norm;
