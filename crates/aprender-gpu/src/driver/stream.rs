@@ -205,7 +205,7 @@ impl CudaStream {
         let func = module.get_function(func_name)?;
 
         // SAFETY: Caller guarantees args are valid pointers matching kernel signature
-        unsafe { self.launch_function(driver, func, config, args) }
+        unsafe { self.launch_function_named(driver, func, func_name, config, args) }
     }
 
     /// Launch a kernel function directly
@@ -217,6 +217,18 @@ impl CudaStream {
         &self,
         driver: &CudaDriver,
         func: CUfunction,
+        config: &LaunchConfig,
+        args: &mut [*mut c_void],
+    ) -> Result<(), GpuError> {
+        // SAFETY: Caller guarantees func and args are valid pointers
+        unsafe { self.launch_function_named(driver, func, "cuda_function", config, args) }
+    }
+
+    unsafe fn launch_function_named(
+        &self,
+        driver: &CudaDriver,
+        func: CUfunction,
+        name: &str,
         config: &LaunchConfig,
         args: &mut [*mut c_void],
     ) -> Result<(), GpuError> {
@@ -238,7 +250,7 @@ impl CudaStream {
         };
 
         CudaDriver::check(result).map_err(|e| GpuError::KernelLaunch(e.to_string()))?;
-        crate::launch_counters::record_kernel_launch("cuda_kernel");
+        crate::launch_counters::record_kernel_launch(name);
 
         Ok(())
     }

@@ -304,7 +304,9 @@ fn cuda_matmul(
 }
 
 static CPU_MATMUL_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static DEVICE_STRICT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    static DEVICE_STRICT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Return the number of CPU matmul executions recorded.
 #[must_use]
@@ -317,15 +319,15 @@ pub fn reset_cpu_matmul_calls() {
     CPU_MATMUL_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Enable or disable `DeviceStrict` mode (refuses silent CPU matmul fallback).
+/// Enable or disable `DeviceStrict` mode on the current thread (refuses silent CPU matmul fallback).
 pub fn set_device_strict(strict: bool) {
-    DEVICE_STRICT.store(strict, std::sync::atomic::Ordering::Relaxed);
+    DEVICE_STRICT.with(|cell| cell.set(strict));
 }
 
-/// Return whether `DeviceStrict` mode is currently enabled.
+/// Return whether `DeviceStrict` mode is currently enabled on the current thread.
 #[must_use]
 pub fn is_device_strict() -> bool {
-    DEVICE_STRICT.load(std::sync::atomic::Ordering::Relaxed)
+    DEVICE_STRICT.with(std::cell::Cell::get)
 }
 
 /// Scoped RAII guard for `DeviceStrict` mode.

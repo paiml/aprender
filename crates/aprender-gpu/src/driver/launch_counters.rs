@@ -7,9 +7,10 @@ static KERNEL_LAUNCHES: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new(
 
 /// Record a successful kernel launch under `name`.
 pub fn record_kernel_launch(name: &str) {
-    if let Ok(mut map) = KERNEL_LAUNCHES.lock() {
-        *map.entry(name.to_owned()).or_insert(0) += 1;
-    }
+    let mut map = KERNEL_LAUNCHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *map.entry(name.to_owned()).or_insert(0) += 1;
 }
 
 /// Return a snapshot of per-kernel launch counts.
@@ -17,15 +18,16 @@ pub fn record_kernel_launch(name: &str) {
 pub fn snapshot_kernel_launches() -> BTreeMap<String, u64> {
     KERNEL_LAUNCHES
         .lock()
-        .map(|map| map.clone())
-        .unwrap_or_default()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 /// Reset all kernel launch counters to zero.
 pub fn reset_kernel_launches() {
-    if let Ok(mut map) = KERNEL_LAUNCHES.lock() {
-        map.clear();
-    }
+    KERNEL_LAUNCHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
 }
 
 /// Return the total number of recorded kernel launches.
@@ -33,6 +35,7 @@ pub fn reset_kernel_launches() {
 pub fn total_kernel_launches() -> u64 {
     KERNEL_LAUNCHES
         .lock()
-        .map(|map| map.values().sum())
-        .unwrap_or(0)
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .values()
+        .sum()
 }
