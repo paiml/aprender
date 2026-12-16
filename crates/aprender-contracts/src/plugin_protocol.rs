@@ -139,3 +139,7 @@ pub fn check_plugin_response(resp: &PluginVerifyResponse) -> Result<(), PluginEr
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "plugin_protocol_tests.rs"]
+mod tests;

@@ -1,6 +1,6 @@
 //! Falsification tests for #8971 PV-2 (`pv-plugin-v1` protocol & anti-vacuity).
 
-use provable_contracts::plugin_protocol::{
+use crate::plugin_protocol::{
     check_plugin_response, validate_plugin_manifest, PluginError, PluginManifest,
     PluginVerifyResponse, PV_PLUGIN_PROTOCOL_V1,
 };
