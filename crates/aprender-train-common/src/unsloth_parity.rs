@@ -2,6 +2,7 @@
 //! plus peak-VRAM ratio and step-phase timing validator.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// Maximum allowed relative eval-loss divergence between `apr` and `Unsloth` (5%).
 pub const MAX_G3_LOSS_DELTA_PCT: f64 = 5.0;
@@ -62,11 +63,24 @@ fn check_hyperparam_match(
             apr.lora_rank, unsloth.lora_rank
         ));
     }
-    if apr.target_modules != unsloth.target_modules
-        || apr.max_seq_len != unsloth.max_seq_len
-        || apr.packing != unsloth.packing
-    {
-        return Some("target_modules, max_seq_len, or packing mismatch".to_string());
+    let apr_mods: BTreeSet<&str> = apr.target_modules.iter().map(String::as_str).collect();
+    let unsloth_mods: BTreeSet<&str> = unsloth.target_modules.iter().map(String::as_str).collect();
+    if apr_mods != unsloth_mods {
+        return Some(format!(
+            "target_modules mismatch: apr={apr_mods:?} vs unsloth={unsloth_mods:?}"
+        ));
+    }
+    if apr.max_seq_len != unsloth.max_seq_len {
+        return Some(format!(
+            "max_seq_len mismatch: apr={} vs unsloth={}",
+            apr.max_seq_len, unsloth.max_seq_len
+        ));
+    }
+    if apr.packing != unsloth.packing {
+        return Some(format!(
+            "packing mismatch: apr={} vs unsloth={}",
+            apr.packing, unsloth.packing
+        ));
     }
     None
 }
@@ -93,25 +107,33 @@ pub fn evaluate_unsloth_parity(
     unsloth_peak_vram_mb: f64,
     phases: Option<StepPhaseBreakdown>,
 ) -> UnslothParityReport {
+    let loss_bad = !apr_eval_loss.is_finite()
+        || apr_eval_loss <= 0.0
+        || !unsloth_eval_loss.is_finite()
+        || unsloth_eval_loss <= 0.0;
     let vram_bad = !apr_peak_vram_mb.is_finite()
         || apr_peak_vram_mb <= 0.0
         || !unsloth_peak_vram_mb.is_finite()
         || unsloth_peak_vram_mb <= 0.0;
-    let measurement_error = vram_bad || check_phase_error(phases);
+    let phase_bad = check_phase_error(phases);
+    let measurement_error = loss_bad || vram_bad || phase_bad;
     let vram_ratio = if vram_bad {
         0.0
     } else {
         apr_peak_vram_mb / unsloth_peak_vram_mb
     };
-    let g3_loss_delta_pct =
-        if unsloth_eval_loss.is_finite() && unsloth_eval_loss > 0.0 && apr_eval_loss.is_finite() {
-            ((apr_eval_loss - unsloth_eval_loss).abs() / unsloth_eval_loss) * 100.0
-        } else {
-            f64::INFINITY
-        };
+    let g3_loss_delta_pct = if loss_bad {
+        f64::INFINITY
+    } else {
+        ((apr_eval_loss - unsloth_eval_loss).abs() / unsloth_eval_loss) * 100.0
+    };
 
     let reason = check_hyperparam_match(apr_hp, unsloth_hp).or_else(|| {
-        if measurement_error {
+        if loss_bad {
+            Some(format!(
+                "measurement_error: invalid_loss (apr={apr_eval_loss}, unsloth={unsloth_eval_loss})"
+            ))
+        } else if vram_bad || phase_bad {
             Some("measurement_error: invalid peak_vram_mb or phase sum > 110% of total_step_ms".to_string())
         } else if g3_loss_delta_pct > MAX_G3_LOSS_DELTA_PCT {
             Some(format!(
