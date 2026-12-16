@@ -28,7 +28,7 @@ check_issue_file() {
                 r = line; sub(/^close-requires:[[:space:]]*/, "", r)
                 if (!req) req = r
                 if (raw ~ /[^\x20-\x7e\t\r]/) bad_req = 1
-                if (tolower(r) ~ /((apr|aprender)[[:space:]_-]*qa|(apr|aprender|apr-cli|aprender-cli)([[:space:]].*)?[[:space:]]+qa([^[:alnum:]_]|$))/) need_qa = 1
+                if (tolower(r) ~ /((^|[^[:alnum:]])qa([^[:alnum:]]|$)|(apr|aprender)[[:space:]_-]*qa)/) need_qa = 1
             }
         }
         END { printf "%d\t%d\t%d\t%s\n", u + 0, need_qa + 0, bad_req + 0, req }
@@ -57,7 +57,7 @@ check_issue_file() {
                 }
                 if (low ~ /capability[[:space:]]+match/) { if (s !~ /^(PASS[[:space:]]+Capability Match|Capability Match[[:space:]]*:[[:space:]]*PASS)$/) exit 1; cap++; next }
                 if (low ~ /golden[[:space:]]+output/) { if (s !~ /^(PASS[[:space:]]+Golden Output|Golden Output[[:space:]]*:[[:space:]]*PASS)$/) exit 1; gold++; next }
-                if (s ~ /^PASS[[:space:]]+[A-Za-z0-9 _.-]+$/ || s ~ /^[A-Za-z0-9 _.-]+:[[:space:]]*PASS$/ || s ~ /^(Date|Model|Host|Commit|SHA|Version|Binary):[[:space:]]+[A-Za-z0-9._\/:@-]+$/) next
+                if (s ~ /^PASS[[:space:]]+[A-Za-z0-9 _.-]+$/ || s ~ /^[A-Za-z0-9 _.-]+:[[:space:]]*PASS$/ || s ~ /^Model:[[:space:]]+[a-z0-9][A-Za-z0-9._\/-]*(\.(gguf|apr|safetensors)|\/[A-Za-z0-9._-]+)$/ || s ~ /^(Date|Host|Commit|SHA|Version|Binary):[[:space:]]+[a-z0-9][A-Za-z0-9._\/:@-]*$/) next
                 exit 1
             }
             END { if (cap < 1 || gold < 1) exit 1 }
@@ -128,7 +128,10 @@ self_test() {
     t aprender_cli_qa 1 '^SKIP: capability qa gate missing receipt' 'close-requires: cargo run -p aprender-cli -- qa model.gguf\n- [x] done\n'
     t qa_model_div    1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'Model: 5 of 5 tensors matched, tensor_2 diverged\nPASS Capability Match\nPASS Golden Output\n'
     t qa_model_cross  1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'Model: \342\234\227 tensor_3 wrong\nPASS Capability Match\nPASS Golden Output\n'
-    printf 'check_issue_close_gate --self-test: PASS (45/45 + epic.md template)\n'
+    t apr_under_cli   1 '^SKIP: capability qa gate missing receipt' 'close-requires: apr_cli qa model.gguf\n- [x] done\n'
+    t apr_dot_cli     1 '^SKIP: capability qa gate missing receipt' 'close-requires: apr.cli qa model.gguf\n- [x] done\n'
+    t qa_model_nomat  1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'Model: NO-MATCH\nPASS Capability Match\nPASS Golden Output\n'
+    printf 'check_issue_close_gate --self-test: PASS (48/48 + epic.md template)\n'
     exit 0
 }
 
