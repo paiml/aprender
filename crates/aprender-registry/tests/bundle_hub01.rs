@@ -65,4 +65,11 @@ fn refuses_path_traversal_absolute_backslash_and_duplicates() {
     }
     let e = BundleEntry::from_bytes("app.wasm", b"123").expect("valid");
     assert!(BundleManifest::build(HubArtifactKind::Space, "s", "1", vec![e.clone(), e]).is_err());
+
+    // NUL in name/version refused and schema_version tamper detected.
+    assert!(BundleManifest::build(HubArtifactKind::Space, "x\0y", "z", vec![]).is_err());
+    assert!(BundleManifest::build(HubArtifactKind::Space, "x", "y\0z", vec![]).is_err());
+    let mut m = BundleManifest::build(HubArtifactKind::Space, "ok", "1.0", vec![]).expect("ok");
+    m.schema_version = 2;
+    assert!(m.verify_integrity().is_err());
 }

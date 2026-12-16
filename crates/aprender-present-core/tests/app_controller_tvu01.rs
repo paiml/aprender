@@ -156,3 +156,35 @@ fn signed_zero_normalizes_identically_in_state_hash() {
         compute_state_hash("a", "1", 0, &p_neg, &m)
     );
 }
+
+#[test]
+fn int_bounds_reject_large_i64_past_f64_mantissa_and_hash_forbids_key_collision() {
+    let spec = ParamSpec {
+        key: "big".into(),
+        kind: ParamKind::Int,
+        default: ParamValue::Int(0),
+        min: Some(-9_007_199_254_740_992.0),
+        max: Some(9_007_199_254_740_992.0),
+        choices: vec![],
+    };
+    assert!(validate_value_against_spec(&spec, &ParamValue::Int(9_007_199_254_740_992)).is_ok());
+    assert!(matches!(
+        validate_value_against_spec(&spec, &ParamValue::Int(9_007_199_254_740_993)),
+        Err(AppControllerError::OutOfRange { .. })
+    ));
+    assert!(matches!(
+        validate_value_against_spec(&spec, &ParamValue::Int(-9_007_199_254_740_993)),
+        Err(AppControllerError::OutOfRange { .. })
+    ));
+
+    let mut p1 = BTreeMap::new();
+    p1.insert("a=b\0\x1epb".into(), ParamValue::Bool(false));
+    let mut p2 = BTreeMap::new();
+    p2.insert("a".into(), ParamValue::Bool(false));
+    p2.insert("b".into(), ParamValue::Bool(false));
+    let m = BTreeMap::new();
+    assert_ne!(
+        compute_state_hash("app", "1", 0, &p1, &m),
+        compute_state_hash("app", "1", 0, &p2, &m)
+    );
+}

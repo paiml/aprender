@@ -12,6 +12,11 @@ pub struct AppFrame {
     pub state_hash: String,
 }
 
+fn hash_str(h: &mut blake3::Hasher, s: &str) {
+    h.update(&(s.len() as u64).to_le_bytes());
+    h.update(s.as_bytes());
+}
+
 /// Canonical BLAKE3 hex digest over `(schema_name, schema_version, tick, params, metrics)`.
 #[must_use]
 pub fn compute_state_hash(
@@ -23,15 +28,13 @@ pub fn compute_state_hash(
 ) -> String {
     let mut h = blake3::Hasher::new();
     h.update(b"tvu-state-v1\0");
-    h.update(schema_name.as_bytes());
-    h.update(b"\0");
-    h.update(schema_version.as_bytes());
-    h.update(b"\0");
+    hash_str(&mut h, schema_name);
+    hash_str(&mut h, schema_version);
     h.update(&tick.to_le_bytes());
+    h.update(&(params.len() as u64).to_le_bytes());
     for (k, v) in params {
         h.update(b"\x1ep");
-        h.update(k.as_bytes());
-        h.update(b"=");
+        hash_str(&mut h, k);
         match v {
             ParamValue::Bool(b) => {
                 h.update(&[b'b', u8::from(*b)]);
@@ -47,21 +50,19 @@ pub fn compute_state_hash(
             }
             ParamValue::Text(s) => {
                 h.update(b"t");
-                h.update(&(s.len() as u64).to_le_bytes());
-                h.update(s.as_bytes());
+                hash_str(&mut h, s);
             }
             ParamValue::Enum(s) => {
                 h.update(b"e");
-                h.update(&(s.len() as u64).to_le_bytes());
-                h.update(s.as_bytes());
+                hash_str(&mut h, s);
             }
         }
     }
+    h.update(&(metrics.len() as u64).to_le_bytes());
     for (k, v) in metrics {
         let norm = if *v == 0.0 { 0.0_f64 } else { *v };
         h.update(b"\x1em");
-        h.update(k.as_bytes());
-        h.update(b"=");
+        hash_str(&mut h, k);
         h.update(&norm.to_bits().to_le_bytes());
     }
     h.finalize().to_hex().to_string()
