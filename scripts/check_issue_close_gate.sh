@@ -34,7 +34,7 @@ check_issue_file() {
             while (match(line, /^ {0,3}>[[:space:]]?/)) { line = substr(line, RLENGTH + 1) }
             sub(/^[[:space:]]+/, "", line)
             is_open = 0
-            if (norm ~ /\[[ \t\r\f\v]+\]/ || norm ~ /\[(&#[xX]?[0-9a-fA-F]+;|&nbsp;)\]/ || tolower(norm) ~ /(&#91;|&#x5b;)/) {
+            if (norm ~ /\[[ \t\r\f\v]+\]/ || norm ~ /\[(&#[xX]?[0-9a-fA-F]+;|&[A-Za-z][A-Za-z0-9]*;)\]/ || line ~ /^([-*+]|[0-9]+[.)])[[:space:]]+&[A-Za-z0-9#]+;/) {
                 is_open = 1
             } else if (line ~ /^([-*+]|[0-9]+[.)])[[:space:]]+\[/ && line !~ /^([-*+]|[0-9]+[.)])[[:space:]]+\[[xX]\]([[:space:]]|$)/) {
                 is_open = 1
@@ -67,9 +67,10 @@ check_issue_file() {
             emit_label
             return 1
         fi
-        # Refuse ANY FAIL/WARN/SKIP/ERROR/mismatch anywhere in the QA receipt,
-        # and require anchored PASS for both Capability Match and Golden Output.
+        # Refuse ANY FAIL/WARN/SKIP/ERROR/mismatch OR partial ratio ("N of M" where N != M)
+        # anywhere in the QA receipt, and require anchored PASS for Capability Match & Golden Output.
         if grep -iEq '(^|[^[:alnum:]_])(FAIL|WARN|SKIP|ERROR|mismatch)' "$qa" \
+            || ! awk '{ while (match($0, /[0-9]+[[:space:]]+of[[:space:]]+[0-9]+/)) { s=substr($0, RSTART, RLENGTH); split(s, a, /[[:space:]]+of[[:space:]]+/); if (a[1]+0 != a[2]+0) exit 1; $0=substr($0, RSTART+RLENGTH) } }' "$qa" \
             || ! grep -Eq '^[[:space:]]*(PASS[[:space:]]+Capability Match|Capability Match[[:space:]:|-]+PASS)([[:space:]]|$)' "$qa" \
             || ! grep -Eq '^[[:space:]]*(PASS[[:space:]]+Golden Output|Golden Output[[:space:]:|-]+PASS)([[:space:]]|$)' "$qa"; then
             printf 'SKIP: capability qa gate failed (need clean Capability Match PASS and Golden Output PASS)\n'
@@ -107,12 +108,17 @@ self_test() {
     t nbsp_box        1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n- [\302\240] nbsp box\n'
     t ent_space_box   1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n- [&#32;] html space box\n'
     t ent_brack_box   1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n- &#91; &#93; html bracket box\n'
+    t ent_091_box     1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n- &#091; &#093; x\n'
+    t ent_lsqb_box    1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n- &lsqb; &rsqb; x\n'
+    t ent_005b_box    1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n- &#x005B; &#x005D; x\n'
+    t ent_lbrack_tab  1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n- &lbrack;&Tab;&rbrack; x\n'
     t release_label   1 'LABEL: released-in-v0\.79\.0' 'close-requires: receipt.md\n- [ ] open\n' 'v0.79.0'
     t cap_qa_fail     1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'FAIL Capability Match\n'
     t cap_qa_warn     1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'WARN Capability Match 1 of 5 mismatched\nPASS Capability Match\nPASS Golden Output\n'
     t cap_qa_mismatch 1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match 1 mismatch\nPASS Golden Output\n'
+    t cap_qa_partial  1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match 4 of 5 ok\nPASS Golden Output\n'
     t cap_qa_subfail  1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match\n  FAIL tensor_0\nPASS Golden Output\n'
-    t cap_qa_pass     0 '^ALLOW-CLOSE' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match\nPASS Golden Output\n'
+    t cap_qa_pass     0 '^ALLOW-CLOSE' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match 5 of 5\nPASS Golden Output\n'
     t plus_uncheck    1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n+ [ ] open plus\n'
     t ordered_uncheck 1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n1. [ ] open ordered\n'
     t quoted_uncheck  1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n> - [ ] open quoted\n'
@@ -120,7 +126,7 @@ self_test() {
     t apr_under_qa    1 '^SKIP: capability qa gate' 'close-requires: apr_qa model.gguf\n- [x] done\n' '' 'FAIL Capability Match\n'
     t apr_no_sep_qa   1 '^SKIP: capability qa gate' 'close-requires: aprqa model.gguf\n- [x] done\n' '' 'FAIL Capability Match\n'
     t qa_pass_fail    1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match 2 of 5 FAIL\nPASS Golden Output\n'
-    printf 'check_issue_close_gate --self-test: PASS (24/24 + epic.md template)\n'
+    printf 'check_issue_close_gate --self-test: PASS (29/29 + epic.md template)\n'
     exit 0
 }
 
