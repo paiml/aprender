@@ -306,7 +306,7 @@ fn demo_falsification_scorecard() {
         (
             "FALSIFY-006",
             "Cross-crate parity (13 tests)",
-            "apr-cli/tests/falsification_cross_crate_parity.rs",
+            "apr-cli/tests/cli_consolidated_01/falsification_cross_crate_parity.rs",
         ),
         (
             "FALSIFY-007",
@@ -327,7 +327,7 @@ fn demo_falsification_scorecard() {
 
     println!("\n  Total: 52 falsification tests across 3 test files");
     println!("  Contract: contracts/tensor-layout-v1.yaml");
-    println!("  Run: cargo test --test falsification_cross_crate_parity --features inference");
+    println!("  Run: cargo test --test cli_consolidated_01 falsification_cross_crate_parity:: --features inference");
 }
 
 /// Print validation error
