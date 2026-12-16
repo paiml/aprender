@@ -76,20 +76,22 @@ build_scorecard() {
     merged=$(mktemp "${work_base}/scorecard-merged.XXXXXX")
     SCRATCH+=("$merged")
     for f in "${files[@]}"; do
-        jq -e '
-            type == "object"
-            and (.cell | type == "string")
-            and (.state | type == "string")
+        jq -es '
+            length == 1
+            and (.[0] | type == "object")
+            and (.[0].cell | type == "string")
+            and (.[0].state | type == "string")
             and (
-                .state != "MEASURED"
+                .[0].state != "MEASURED"
                 or (
-                    (.apr_tok_s | type == "number") and .apr_tok_s > 0
-                    and (.ref_tok_s | type == "number") and .ref_tok_s > 0
-                    and (.speed_ratio | type == "number") and .speed_ratio > 0
+                    (.[0].apr_tok_s | type == "number") and .[0].apr_tok_s > 0
+                    and (.[0].ref_tok_s | type == "number") and .[0].ref_tok_s > 0
+                    and (.[0].speed_ratio | type == "number") and .[0].speed_ratio > 0
+                    and (((.[0].speed_ratio - (.[0].apr_tok_s / .[0].ref_tok_s)) | fabs) <= ((.[0].apr_tok_s / .[0].ref_tok_s) * 0.001 + 1e-6))
                 )
             )
         ' "$f" >/dev/null \
-            || die "malformed receipt JSON (MEASURED requires positive apr_tok_s, ref_tok_s, speed_ratio): $f"
+            || die "malformed receipt JSON (single object; MEASURED requires positive apr_tok_s/ref_tok_s/speed_ratio matching apr/ref): $f"
     done
     jq -s '.' "${files[@]}" > "$merged"
 
@@ -191,7 +193,26 @@ EOF
         die "verify: expected failure on MEASURED receipt lacking numeric fields"
     fi
 
-    printf 'parity_scorecard verify-scorecard: PASS (7/7, 9 contract cells + 10-cell I-07 fixture)\n'
+    # 8. Negative control: concatenated receipt file with invalid first object must fail closed
+    mkdir -p "$td/concat"
+    printf '{"cell":"cuda_x64","state":"MEASURED"}\n{"cell":"cuda_x64","state":"NOT_MEASURED"}\n' > "$td/concat/cuda_x64.json"
+    if bash "$0" --dir "$td/concat" --format json >/dev/null 2>&1; then
+        die "verify: expected failure on concatenated multi-object receipt"
+    fi
+
+    # 9. Negative control: bogus speed_ratio != apr_tok_s / ref_tok_s must fail closed
+    mkdir -p "$td/bad_ratio"
+    printf '{"cell":"cuda_x64","state":"MEASURED","apr_tok_s":1,"ref_tok_s":1000,"speed_ratio":5000}\n' > "$td/bad_ratio/cuda_x64.json"
+    if bash "$0" --dir "$td/bad_ratio" --format json >/dev/null 2>&1; then
+        die "verify: expected failure on inconsistent speed_ratio"
+    fi
+
+    # 10. Negative control: invalid --format (e.g. yaml) must fail closed
+    if bash "$0" --dir "$td/ok" --format yaml >/dev/null 2>&1; then
+        die "verify: expected failure on unsupported --format yaml"
+    fi
+
+    printf 'parity_scorecard verify-scorecard: PASS (10/10, 9 contract cells + 10-cell I-07 fixture)\n'
     exit 0
 }
 
@@ -212,4 +233,8 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$DIR" ] || die "missing --dir <receipt_dir> (or pass --verify-scorecard)"
+case "$FORMAT" in
+    markdown|json) ;;
+    *) die "unsupported --format '$FORMAT' (must be markdown or json)" ;;
+esac
 build_scorecard "$DIR" "$FORMAT" "$CONTRACT"
