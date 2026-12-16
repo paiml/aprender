@@ -48,6 +48,7 @@ pub enum ParamKind {
 
 /// Schema specification for a single parameter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ParamSpec {
     pub key: String,
     pub kind: ParamKind,
@@ -62,6 +63,7 @@ pub struct ParamSpec {
 
 /// Declarative schema of an [`AppController`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppSchema {
     pub name: String,
     pub version: String,

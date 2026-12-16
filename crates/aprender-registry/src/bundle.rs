@@ -71,11 +71,12 @@ impl BundleEntry {
     }
 }
 
-/// Validates a bundle-relative POSIX path: refuses empty, absolute, backslash, NUL, or `..` segments.
+/// Validates a bundle-relative POSIX path: refuses empty, absolute, backslash, drive-colon, NUL, or `..` segments.
 pub fn validate_rel_path(path: &str) -> Result<()> {
     if path.is_empty()
         || path.starts_with('/')
         || path.contains('\\')
+        || path.contains(':')
         || path.contains('\0')
         || path.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
     {
