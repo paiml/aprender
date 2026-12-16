@@ -7,6 +7,7 @@ use std::fmt;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -42,14 +43,28 @@ impl fmt::Display for PluginRunnerError {
 
 impl std::error::Error for PluginRunnerError {}
 
-fn drain_pipe<R: Read + Send + 'static>(pipe: Option<R>) -> Option<thread::JoinHandle<Vec<u8>>> {
+fn drain_pipe<R: Read + Send + 'static>(pipe: Option<R>) -> Option<mpsc::Receiver<Vec<u8>>> {
     pipe.map(|mut r| {
+        let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
             let mut buf = Vec::new();
             let _ = r.read_to_end(&mut buf);
-            buf
-        })
+            let _ = tx.send(buf);
+        });
+        rx
     })
+}
+
+fn recv_pipe(
+    rx: Option<mpsc::Receiver<Vec<u8>>>,
+    deadline: Instant,
+    timeout_ms: u64,
+) -> Result<Vec<u8>, PluginRunnerError> {
+    let Some(rx) = rx else {
+        return Ok(Vec::new());
+    };
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| PluginRunnerError::Timeout { timeout_ms })
 }
 
 /// Execute a `pv-plugin-v1` binary with [`DEFAULT_PLUGIN_TIMEOUT`].
@@ -77,14 +92,15 @@ pub fn run_plugin_command_with_timeout(
         .map_err(|e| PluginRunnerError::SpawnFailed(format!("{}: {e}", program.display())))?;
 
     let req = request_json.as_bytes().to_vec();
-    let stdin_t = child
+    let _ = child
         .stdin
         .take()
         .map(|mut s| thread::spawn(move || s.write_all(&req)));
-    let stdout_t = drain_pipe(child.stdout.take());
-    let stderr_t = drain_pipe(child.stderr.take());
+    let stdout_rx = drain_pipe(child.stdout.take());
+    let stderr_rx = drain_pipe(child.stderr.take());
 
     let deadline = Instant::now() + timeout;
+    let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
     let status = loop {
         if let Some(st) = child
             .try_wait()
@@ -95,18 +111,14 @@ pub fn run_plugin_command_with_timeout(
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            // Detach pipe I/O threads on timeout so grandchildren holding pipe fds cannot block return.
-            drop((stdin_t, stdout_t, stderr_t));
-            return Err(PluginRunnerError::Timeout {
-                timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
-            });
+            drop((stdout_rx, stderr_rx));
+            return Err(PluginRunnerError::Timeout { timeout_ms });
         }
         thread::sleep(Duration::from_millis(5));
     };
 
-    let _ = stdin_t.map(thread::JoinHandle::join);
-    let stdout = stdout_t.and_then(|t| t.join().ok()).unwrap_or_default();
-    let stderr = stderr_t.and_then(|t| t.join().ok()).unwrap_or_default();
+    let stdout = recv_pipe(stdout_rx, deadline, timeout_ms)?;
+    let stderr = recv_pipe(stderr_rx, deadline, timeout_ms)?;
 
     if !status.success() {
         return Err(PluginRunnerError::NonZeroExit {
@@ -121,12 +133,15 @@ pub fn run_plugin_command_with_timeout(
     Ok(resp)
 }
 
-/// Validate manifest digest + `--self-test`, then execute the verification request.
+/// Validate manifest & SHA-256 digest BEFORE spawning `--self-test`, then execute the request.
 pub fn run_verified_plugin(
     manifest: &PluginManifest,
     actual_sha256: &str,
     request: &PluginVerifyRequest,
 ) -> Result<PluginVerifyResponse, PluginRunnerError> {
+    // Fail closed on manifest/digest mismatch BEFORE executing any external binary.
+    validate_plugin_manifest(manifest, actual_sha256, true)
+        .map_err(|e| PluginRunnerError::ProtocolViolation(e.to_string()))?;
     let program = Path::new(&manifest.binary);
     let self_test_ok = Command::new(program)
         .arg(&manifest.self_test_arg)

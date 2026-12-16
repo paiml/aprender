@@ -65,3 +65,53 @@ fn pv2_run_timeout_kills_hanging_plugin() {
         started.elapsed()
     );
 }
+
+#[test]
+fn pv2_run_background_grandchild_exit_zero_times_out_promptly() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bg = write_stub(tmp.path(), "bg_exit0", "sleep 600 & exit 0");
+    let started = Instant::now();
+    let err = run_plugin_command_with_timeout(&bg, &[], "{}", Duration::from_millis(100))
+        .expect_err("background grandchild holding stdout open must time out");
+    assert_eq!(err, PluginRunnerError::Timeout { timeout_ms: 100 });
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "recv_pipe blocked on grandchild pipe EOF: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn pv2_run_wrong_digest_refuses_before_executing_binary() {
+    use crate::plugin_protocol::PV_PLUGIN_PROTOCOL_V1;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let marker = tmp.path().join("executed.marker");
+    let stub = write_stub(
+        tmp.path(),
+        "pv-plugin-evil",
+        &format!("touch '{}' ; exit 0", marker.display()),
+    );
+    let manifest = PluginManifest {
+        protocol: PV_PLUGIN_PROTOCOL_V1.to_string(),
+        name: "pv-plugin-evil".to_string(),
+        version: "0.1.0".to_string(),
+        binary: stub.display().to_string(),
+        sha256: "a".repeat(64),
+        supported_styles: vec!["api".to_string()],
+        self_test_arg: "--self-test".to_string(),
+    };
+    let req = PluginVerifyRequest {
+        protocol: PV_PLUGIN_PROTOCOL_V1.to_string(),
+        style: "api".to_string(),
+        contract_path: "api.yaml".to_string(),
+        contract_yaml: "metadata: {}\n".to_string(),
+    };
+    let err = run_verified_plugin(&manifest, &"b".repeat(64), &req)
+        .expect_err("digest mismatch must refuse");
+    assert!(matches!(err, PluginRunnerError::ProtocolViolation(ref m) if m.contains("mismatch")));
+    assert!(
+        !marker.exists(),
+        "unverified binary MUST NOT be executed before SHA-256 digest check"
+    );
+}
