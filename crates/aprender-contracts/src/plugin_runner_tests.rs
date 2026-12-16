@@ -54,8 +54,14 @@ fn pv2_run_malformed_vacuous_and_missing_refused() {
 #[test]
 fn pv2_run_timeout_kills_hanging_plugin() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let slow = write_stub(tmp.path(), "hang", "exec sleep 2");
+    let slow = write_stub(tmp.path(), "hang", "sleep 600 & sleep 600");
+    let started = Instant::now();
     let err = run_plugin_command_with_timeout(&slow, &[], "{}", Duration::from_millis(100))
-        .expect_err("hanging plugin must time out");
+        .expect_err("hanging plugin with grandchildren must time out");
     assert_eq!(err, PluginRunnerError::Timeout { timeout_ms: 100 });
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "timeout blocked on pipe EOF: {:?}",
+        started.elapsed()
+    );
 }

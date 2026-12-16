@@ -95,11 +95,8 @@ pub fn run_plugin_command_with_timeout(
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = (
-                stdin_t.map(thread::JoinHandle::join),
-                stdout_t.map(thread::JoinHandle::join),
-                stderr_t.map(thread::JoinHandle::join),
-            );
+            // Detach pipe I/O threads on timeout so grandchildren holding pipe fds cannot block return.
+            drop((stdin_t, stdout_t, stderr_t));
             return Err(PluginRunnerError::Timeout {
                 timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
             });
