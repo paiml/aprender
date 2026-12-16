@@ -18,19 +18,31 @@ check_template() {
 check_issue_file() {
     local md="$1" rel="${2:-}" qa="${3:-}"
     [ -f "$md" ] || die "issue file not found: $md"
-    local stats unchecked close_req
+    local stats unchecked rest close_req
     stats=$(awk '
-        /^[[:space:]]*(```|~~~)/ { fence = !fence; next }
-        fence { next }
-        /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+\[[[:space:]]\]/ { u++ }
-        /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+\[[xX]\]/ { c++ }
-        !req && /^[[:space:]]*close-requires:[[:space:]]*[^[:space:]]/ {
-            r = $0; sub(/^[[:space:]]*close-requires:[[:space:]]*/, "", r); req = r
+        {
+            line = $0
+            sub(/^[[:space:]]*(>[[:space:]]*)*/, "", line)
+            if (!in_fence) {
+                if (match(line, /^(`{3,}|~{3,})/)) {
+                    fc = substr(line, 1, 1); fl = RLENGTH; in_fence = 1; next
+                }
+            } else {
+                if (substr(line, 1, 1) == fc && match(line, "^" fc "{" fl ",}[[:space:]]*$")) {
+                    in_fence = 0; fc = ""; fl = 0; next
+                }
+                next
+            }
+            if (line ~ /^([-*+]|[0-9]+[.)])[[:space:]]+\[[[:space:]]\]/) { u++ }
+            else if (line ~ /^([-*+]|[0-9]+[.)])[[:space:]]+\[[xX]\]/) { c++ }
+            if (!req && line ~ /^close-requires:[[:space:]]*[^[:space:]]/) {
+                r = line; sub(/^close-requires:[[:space:]]*/, "", r); req = r
+            }
         }
         END { printf "%d\t%d\t%s\n", u + 0, c + 0, req }
     ' "$md")
     unchecked="${stats%%	*}"
-    local rest="${stats#*	}"
+    rest="${stats#*	}"
     close_req="${rest#*	}"
 
     emit_label() { [ -n "$rel" ] && printf 'LABEL: released-in-%s\n' "$rel" || true; }
@@ -45,7 +57,7 @@ check_issue_file() {
         emit_label
         return 1
     fi
-    if grep -qiE 'apr[[:space:]]+qa' <<<"$close_req"; then
+    if grep -qiE 'apr[[:space:]-]+qa' <<<"$close_req"; then
         if [ -z "$qa" ] || [ ! -f "$qa" ]; then
             printf 'SKIP: capability qa gate missing receipt (--qa-file)\n'
             emit_label
@@ -85,9 +97,12 @@ self_test() {
     t release_label  1 'LABEL: released-in-v0\.79\.0' 'close-requires: receipt.md\n- [ ] open\n' 'v0.79.0'
     t cap_qa_fail    1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'FAIL Capability Match\n'
     t cap_qa_pass    0 '^ALLOW-CLOSE' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match\nPASS Golden Output\n'
-    t plus_uncheck   1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n+ [ ] open plus\n'
+    t plus_uncheck    1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n+ [ ] open plus\n'
     t ordered_uncheck 1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n1. [ ] open ordered\n'
-    printf 'check_issue_close_gate --self-test: PASS (10/10 + epic.md template)\n'
+    t quoted_uncheck  1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n> - [ ] open quoted\n'
+    t mismatch_fence  1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n```md\n~~~\n```\n- [ ] real open after fence\n'
+    t apr_dash_qa     1 '^SKIP: capability qa gate' 'close-requires: apr-qa model.gguf\n- [x] done\n' '' 'FAIL Capability Match\n'
+    printf 'check_issue_close_gate --self-test: PASS (13/13 + epic.md template)\n'
     exit 0
 }
 
