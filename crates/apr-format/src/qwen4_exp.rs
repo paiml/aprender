@@ -3,12 +3,24 @@
 //! Shared by the inference converter (`aprender-serve`), the CUDA loader and
 //! `apr import` (`aprender-core`), so every entry point refuses with the same text.
 
-/// HF `model_type` of the composite checkpoint.
+/// HF `model_type` of the composite checkpoint (experimental / pre-release name).
 pub const MODEL_TYPE: &str = "qwen4_exp";
 /// HF `model_type` of its text sub-config.
 pub const TEXT_MODEL_TYPE: &str = "qwen4_exp_text";
-/// HF `architectures[0]` of the checkpoint.
+/// Official HF `model_type` of the Qwen4-MoE checkpoint (e.g. `Qwen/Qwen4-35B-A3B`, #8079).
+pub const MOE_MODEL_TYPE: &str = "qwen4_moe";
+/// Official HF `model_type` of the Qwen4-MoE text sub-config (#8079).
+pub const MOE_TEXT_MODEL_TYPE: &str = "qwen4_moe_text";
+/// GGUF `general.architecture` identifier for Qwen4-Exp / Qwen4-MoE (#8079).
+pub const GGUF_ARCH_EXP: &str = "qwen4exp";
+/// GGUF `general.architecture` identifier for Qwen4-MoE (#8079).
+pub const GGUF_ARCH_MOE: &str = "qwen4moe";
+/// HF `architectures[0]` of the experimental checkpoint.
 pub const ARCHITECTURE: &str = "Qwen4ExpForConditionalGeneration";
+/// Official HF `architectures[0]` of Qwen4-MoE causal LM checkpoints (#8079).
+pub const MOE_ARCHITECTURE: &str = "Qwen4MoeForCausalLM";
+/// Official HF `architectures[0]` of Qwen4-MoE conditional generation checkpoints (#8079).
+pub const MOE_COND_ARCHITECTURE: &str = "Qwen4MoeForConditionalGeneration";
 
 /// Names of the ops this build has no forward for, in refusal order.
 pub const UNSUPPORTED_OP_NAMES: [&str; 6] = [
@@ -20,11 +32,25 @@ pub const UNSUPPORTED_OP_NAMES: [&str; 6] = [
     "mtp",
 ];
 
-/// Is this `model_type` / `architectures` pair `qwen4_exp`?
+/// Is this `model_type` / `architectures` pair a Qwen4 (`qwen4_exp` or `qwen4_moe` / `qwen4exp`) checkpoint?
 #[must_use]
 pub fn is_qwen4_exp(model_type: Option<&str>, architectures: &[String]) -> bool {
-    matches!(model_type, Some(MODEL_TYPE | TEXT_MODEL_TYPE))
-        || architectures.iter().any(|a| a == ARCHITECTURE)
+    matches!(
+        model_type,
+        Some(
+            MODEL_TYPE
+                | TEXT_MODEL_TYPE
+                | MOE_MODEL_TYPE
+                | MOE_TEXT_MODEL_TYPE
+                | GGUF_ARCH_EXP
+                | GGUF_ARCH_MOE
+        )
+    ) || architectures.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            ARCHITECTURE | MOE_ARCHITECTURE | MOE_COND_ARCHITECTURE
+        )
+    })
 }
 
 /// The named refusal text for the given op names.
@@ -76,8 +102,14 @@ mod tests {
         for j in [
             r#"{"model_type":"qwen4_exp"}"#,
             r#"{"model_type":"qwen4_exp_text"}"#,
+            r#"{"model_type":"qwen4_moe"}"#,
+            r#"{"model_type":"qwen4_moe_text"}"#,
+            r#"{"model_type":"qwen4exp"}"#,
             r#"{"architectures":["Qwen4ExpForConditionalGeneration"]}"#,
+            r#"{"architectures":["Qwen4MoeForCausalLM"]}"#,
+            r#"{"architectures":["Qwen4MoeForConditionalGeneration"]}"#,
             r#"{"model_type":"x","text_config":{"model_type":"qwen4_exp_text"}}"#,
+            r#"{"model_type":"x","text_config":{"model_type":"qwen4_moe_text"}}"#,
         ] {
             let v: serde_json::Value = serde_json::from_str(j).expect("json");
             let r = refusal_for_json(&v).unwrap_or_else(|| panic!("no refusal: {j}"));
