@@ -98,6 +98,16 @@ pub fn run_cli(cli: Cli) -> ExitCode {
         Commands::EmcCheck { experiment_path } => emc_check(&experiment_path),
         Commands::EmcValidate { emc_path } => emc_validate(&emc_path),
         Commands::ListEmc => list_emc(),
+        Commands::Bake {
+            sim,
+            out,
+            frames,
+            fps,
+            fps_den,
+            seed,
+            repro,
+            json,
+        } => super::bake::run_bake(&sim, &out, frames, fps, fps_den, seed, repro, json),
         Commands::Help => {
             print_help();
             ExitCode::SUCCESS

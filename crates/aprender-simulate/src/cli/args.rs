@@ -214,6 +214,33 @@ pub enum Commands {
     },
     /// List available EMCs in the library
     ListEmc,
+    /// Bake a deterministic simulation to FCPXML + receipt (`SIMBAKE S5`, `#8444`)
+    Bake {
+        /// Simulation model identifier (e.g. `orbit`).
+        #[arg(long, default_value = "orbit")]
+        sim: String,
+        /// Output directory for `project.fcpxml` and `bake-receipt.json`.
+        #[arg(long, default_value = ".")]
+        out: PathBuf,
+        /// Frame count to bake (`>= 1`).
+        #[arg(long, default_value_t = 24)]
+        frames: u64,
+        /// Frame rate numerator (`>= 1`, e.g. `24`, `30`, `60`).
+        #[arg(long, default_value_t = 24)]
+        fps: u32,
+        /// Frame rate denominator (`>= 1`, e.g. `1` or `1001`).
+        #[arg(long, default_value_t = 1)]
+        fps_den: u32,
+        /// Deterministic simulation seed.
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        /// Run a second independent bake and enforce F-3 digest identity.
+        #[arg(long)]
+        repro: bool,
+        /// Emit receipt JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show help
     Help,
     /// Show version
