@@ -5,6 +5,7 @@
 //! - Jidoka: Stop on quality issues
 //! - Visualization: Make problems visible
 
+pub mod ab_verdict;
 pub(crate) mod aliases;
 pub(crate) mod threshold_arg;
 // GH-2391 falsifiers for the whole threshold/tolerance flag family, not just

@@ -72,6 +72,14 @@ mod hand_list_guard;
 
 pub use error::CliError;
 
+// CRUX Magnitude M-1 (#8150) interleaved A/B resolution verdict re-export.
+pub mod ab_verdict {
+    pub use crate::commands::ab_verdict::{
+        evaluate_ab, interleaved_round_order, summarize_side, validate_distinct_refs, AbComparison,
+        AbError, AbSample, AbSideStats, AbVerdict,
+    };
+}
+
 // Public re-exports for integration tests
 pub mod qa_types {
     pub use crate::commands::qa::{GateResult, QaReport, SystemInfo};
