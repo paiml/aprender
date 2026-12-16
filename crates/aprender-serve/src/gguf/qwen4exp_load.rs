@@ -491,10 +491,18 @@ impl Qwen4ExpGgufMeta {
     }
 }
 
-/// The file's `general.architecture` is `qwen4exp`.
+/// Returns `true` for any Qwen4 GGUF or HF architecture identifier
+/// (`qwen4exp`, `qwen4moe`, `qwen4_exp`, `qwen4_moe`, and `_text` variants).
+#[must_use]
+pub fn is_qwen4_gguf_arch(arch: &str) -> bool {
+    let lower = arch.to_ascii_lowercase();
+    apr_format::qwen4_exp::is_qwen4_exp(Some(lower.as_str()), &[])
+}
+
+/// The file's `general.architecture` is a Qwen4 architecture (`qwen4exp`, `qwen4moe`, `qwen4_moe`).
 #[must_use]
 pub fn is_qwen4exp_gguf(model: &GGUFModel) -> bool {
-    model.architecture() == Some(GGUF_ARCH)
+    model.architecture().is_some_and(is_qwen4_gguf_arch)
 }
 
 // ---------------------------------------------------------------------------
@@ -1169,15 +1177,22 @@ pub fn load_qwen4exp_gguf(model: &GGUFModel) -> Result<Qwen4ExpGgufMeta> {
 #[must_use]
 pub fn dense_loader_must_refuse(model: &GGUFModel) -> bool {
     match model.architecture() {
-        Some(arch) => arch == GGUF_ARCH,
+        Some(arch) => is_qwen4_gguf_arch(arch),
         None => model.tensors.iter().any(|t| is_nextn_name(&t.name)),
     }
 }
 
-/// What the dense loader returns for a `qwen4exp` file: the [`load_qwen4exp_gguf`] refusal
-/// when it has one, else the named refusal that no qwen4exp forward exists on this path.
+/// What the dense loader returns for a Qwen4 (`qwen4exp` / `qwen4moe` / `qwen4_moe`) file:
+/// the [`load_qwen4exp_gguf`] refusal for `qwen4exp`, or the named Qwen4 refusal.
 #[must_use]
 pub fn dense_loader_refusal(model: &GGUFModel) -> RealizarError {
+    if let Some(arch) = model.architecture() {
+        if arch != GGUF_ARCH && is_qwen4_gguf_arch(arch) {
+            return refuse(apr_format::qwen4_exp::refusal_reason(
+                &apr_format::qwen4_exp::UNSUPPORTED_OP_NAMES,
+            ));
+        }
+    }
     match load_qwen4exp_gguf(model) {
         Err(e) => e,
         Ok(_) => refuse(format!(
