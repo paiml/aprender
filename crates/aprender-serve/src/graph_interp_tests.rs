@@ -282,4 +282,13 @@ fn uk4_forward_hidden_fails_closed_on_nan_input_and_lm_head_shape_mismatch() {
         .forward_hidden(&[1.0, 2.0, 3.0], &w)
         .expect_err("lm_head output length != hidden_in length must fail closed");
     assert!(lm_err.contains("output length"), "got: {lm_err}");
+
+    // 3. rmsnorm on [1e20, 1e20] must not overflow f32 square to inf/0.0; must return ~[1.0, 1.0].
+    let big = rms_interp
+        .forward_hidden(&[1e20_f32, 1e20_f32], &BTreeMap::new())
+        .expect("large finite rmsnorm must succeed");
+    assert_eq!(big.len(), 2);
+    for v in big {
+        assert!(v.is_finite() && (v - 1.0).abs() < 1e-4, "got {v}");
+    }
 }

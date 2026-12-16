@@ -60,22 +60,36 @@ fn is_supported_op(id: &str) -> bool {
 }
 
 fn rmsnorm_f32(x: &[f32], weight: Option<&[f32]>, eps: f32) -> Vec<f32> {
-    let mean_sq = x.iter().map(|v| v * v).sum::<f32>() / (x.len().max(1) as f32);
-    let inv = 1.0 / (mean_sq + eps).sqrt();
+    let n = x.len().max(1) as f64;
+    let mean_sq = x.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / n;
+    let inv = 1.0 / (mean_sq + f64::from(eps)).sqrt();
     x.iter()
         .enumerate()
-        .map(|(i, &v)| v * inv * weight.and_then(|w| w.get(i).copied()).unwrap_or(1.0))
+        .map(|(i, &v)| {
+            let g = f64::from(weight.and_then(|w| w.get(i).copied()).unwrap_or(1.0));
+            (f64::from(v) * inv * g) as f32
+        })
         .collect()
 }
 
 fn layernorm_f32(x: &[f32], weight: Option<&[f32]>, eps: f32) -> Vec<f32> {
-    let n = x.len().max(1) as f32;
-    let mean = x.iter().sum::<f32>() / n;
-    let var = x.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / n;
-    let inv = 1.0 / (var + eps).sqrt();
+    let n = x.len().max(1) as f64;
+    let mean = x.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
+    let var = x
+        .iter()
+        .map(|&v| {
+            let d = f64::from(v) - mean;
+            d * d
+        })
+        .sum::<f64>()
+        / n;
+    let inv = 1.0 / (var + f64::from(eps)).sqrt();
     x.iter()
         .enumerate()
-        .map(|(i, &v)| (v - mean) * inv * weight.and_then(|w| w.get(i).copied()).unwrap_or(1.0))
+        .map(|(i, &v)| {
+            let g = f64::from(weight.and_then(|w| w.get(i).copied()).unwrap_or(1.0));
+            ((f64::from(v) - mean) * inv * g) as f32
+        })
         .collect()
 }
 
