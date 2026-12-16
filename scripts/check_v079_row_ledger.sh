@@ -9,11 +9,11 @@ die() { printf 'check_v079_row_ledger: error: %s\n' "$*" >&2; exit 2; }
 
 has_code_symbol() {
     [[ "$2" =~ ^[A-Za-z_][A-Za-z0-9_:-]{2,}$ ]] || return 1
-    awk -v s="$2" '{ l=$0; gsub(/\/\*[^*]*\*\//, "", l); sub(/\/\/.*$/, "", l); sub(/#.*$/, "", l); if (l ~ /^[[:space:]]*\*/) next; if (l ~ ("(^|[^A-Za-z0-9_])" s "([^A-Za-z0-9_]|$)")) { f=1; exit 0 } } END { exit (f ? 0 : 1) }' "$1"
+    awk -v s="$2" '{ l=$0; out=""; while (length(l) > 0) { if (in_blk) { p=index(l,"*/"); if (!p) { l=""; break } l=substr(l,p+2); in_blk=0 } else { p=index(l,"/*"); if (!p) { out=out l; break } out=out substr(l,1,p-1); l=substr(l,p+2); in_blk=1 } } sub(/\/\/.*$/, "", out); sub(/#.*$/, "", out); if (out ~ ("(^|[^A-Za-z0-9_])" s "([^A-Za-z0-9_]|$)")) { f=1; exit 0 } } END { exit (f ? 0 : 1) }' "$1"
 }
 
 valid_text_receipt() {
-    awk '{ l=tolower($0); if (l ~ /(^|[^[:alnum:]_])(fail|failed|failure|error|err)([^[:alnum:]_]|$)/ || l ~ /(^|[^[:alnum:]_])(exit_code|rc)[[:space:]]*[:=][[:space:]]*-?[1-9]/) { bad=1; exit 1 } if ($0 ~ /^[[:space:]]*(MEASURED|PASS)([^[:alnum:]_]|$)/ || $0 ~ /:[[:space:]]*(MEASURED|PASS)[[:space:]]*$/) ok=1 } END { exit (!bad && ok ? 0 : 1) }' "$1"
+    awk '{ l=tolower($0); if (l ~ /(^|[^[:alnum:]_])(fail|failed|failure|error|err)([^[:alnum:]_]|$)/ || l ~ /(^|[^[:alnum:]_])(exit_code|exit|rc|status_code)[[:space:]]*[:=][[:space:]]*-?[1-9]/) { bad=1; exit 1 } if ($0 ~ /^[[:space:]]*(MEASURED|PASS)([^[:alnum:]_]|$)/ || $0 ~ /:[[:space:]]*(MEASURED|PASS)[[:space:]]*$/) ok=1 } END { exit (!bad && ok ? 0 : 1) }' "$1"
 }
 
 check_ledger() {
@@ -58,7 +58,7 @@ check_ledger() {
             MEASURED)
                 case "$pointer" in evidence/*) ;; *) fail "($row_id) MEASURED must be under evidence/: $pointer"; continue ;; esac
                 if [ ! -f "$root/$pointer" ] || [ ! -s "$root/$pointer" ]; then fail "($row_id) missing/dir/empty receipt $pointer"
-                elif [[ "$pointer" == *.json ]] && ! jq -e 'type == "object" and length > 0 and (.state == "MEASURED" or .verdict == "PASS" or .status == "PASS") and (.verdict != "FAIL") and (.status != "FAIL") and (.state != "NOT_MEASURED") and ((has("exit_code") | not) or .exit_code == 0) and ((has("rc") | not) or .rc == 0)' "$root/$pointer" >/dev/null 2>&1; then fail "($row_id) invalid/failed JSON receipt $pointer"
+                elif [[ "$pointer" == *.json ]] && ! jq -e 'type == "object" and length > 0 and (.state == "MEASURED" or .verdict == "PASS" or .status == "PASS") and (.verdict != "FAIL") and (.status != "FAIL") and (.state != "NOT_MEASURED") and ([to_entries[] | select((.key | test("^(exit(_code)?|rc|status_code)$")) and (.value != 0))] | length == 0)' "$root/$pointer" >/dev/null 2>&1; then fail "($row_id) invalid/failed JSON receipt $pointer"
                 elif [[ "$pointer" != *.json ]] && ! valid_text_receipt "$root/$pointer"; then fail "($row_id) invalid/failed text receipt $pointer"
                 fi
                 ;;
@@ -92,7 +92,10 @@ self_test() {
     printf '"bogus"\n' > "$td/root/evidence/bogus.json"
     printf '{"verdict":"FAIL"}\n' > "$td/root/evidence/fail.json"
     printf '{"verdict":"PASS","exit_code":1}\n' > "$td/root/evidence/rc1.json"
+    printf '{"state":"MEASURED","exit":1}\n' > "$td/root/evidence/exit1.json"
     printf 'PASS\nexit_code: 1\n' > "$td/root/evidence/rc1.txt"
+    printf 'PASS\nexit=1\n' > "$td/root/evidence/exit1.txt"
+    printf '/*\n plan_envelope \n*/\nfn other() {}\n' > "$td/root/crates/blk_comment.rs"
     printf 'BYPASS: 0 of 12 FAILED\n' > "$td/root/evidence/bypass.txt"
     printf 'FAILED 2 checks; PASS not reached\n' > "$td/root/evidence/notreached.txt"
     printf '// plan_envelope\nfn other() {}\n' > "$td/root/crates/comment_only.rs"
@@ -108,12 +111,15 @@ self_test() {
     must_fail bogus_json      'J-1\t#8637\tMEASURED\tevidence/bogus.json\tbad\n' "$td/root"
     must_fail fail_json       'J-1\t#8637\tMEASURED\tevidence/fail.json\tbad\n' "$td/root"
     must_fail rc1_json        'J-1\t#8637\tMEASURED\tevidence/rc1.json\tbad\n' "$td/root"
+    must_fail exit1_json      'J-1\t#8637\tMEASURED\tevidence/exit1.json\tbad\n' "$td/root"
     must_fail rc1_txt         'J-1\t#8637\tMEASURED\tevidence/rc1.txt\tbad\n' "$td/root"
+    must_fail exit1_txt       'J-1\t#8637\tMEASURED\tevidence/exit1.txt\tbad\n' "$td/root"
     must_fail bypass_txt      'J-1\t#8637\tMEASURED\tevidence/bypass.txt\tbad\n' "$td/root"
     must_fail notreached_txt  'J-1\t#8637\tMEASURED\tevidence/notreached.txt\tbad\n' "$td/root"
     must_fail empty_coded     'J-1\t#8637\tCODED\tcrates/empty.rs\tbad\n' "$td/root"
     must_fail comment_sym     'J-1\t#8637\tCODED\tcrates/comment_only.rs:plan_envelope\tbad\n' "$td/root"
     must_fail inline_sym      'J-1\t#8637\tCODED\tcrates/inline_comment.rs:plan_envelope\tbad\n' "$td/root"
+    must_fail blk_sym         'J-1\t#8637\tCODED\tcrates/blk_comment.rs:plan_envelope\tbad\n' "$td/root"
     must_fail coded_docs      'J-1\t#8637\tCODED\tdocs/specifications/v0.79.0-speed-parity-spec.md\tbad\n'
     must_fail bad_wired_sub   'J-1\t#8637\tWIRED\tREADME.md:e\tbad\n'
     must_fail nbsp_rowid      'J-1\302\240\t#8637\tSPECIFIED\tdocs/specifications/v0.79.0-speed-parity-spec.md\tbad\n'
@@ -121,7 +127,7 @@ self_test() {
     must_fail dup_trail_space 'X-1\t#8637\tCODED\tcrates/aprender-train-common/src/jetson_uma.rs\ta\nX-1 \t#8637\tCODED\tcrates/aprender-train-common/src/jetson_uma.rs\tb\n'
     notes="$(render_notes "$DEFAULT_LEDGER")"
     grep -qF 'Not Yet Measured (NOT_MEASURED)' <<<"$notes" || die "self-test failed: render_notes missing NOT_MEASURED"
-    printf 'check_v079_row_ledger --self-test: PASS (23/23 + real ledger)\n'; exit 0
+    printf 'check_v079_row_ledger --self-test: PASS (26/26 + real ledger)\n'; exit 0
 }
 
 case "${1:-}" in
