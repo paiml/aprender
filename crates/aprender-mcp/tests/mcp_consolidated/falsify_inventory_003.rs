@@ -1,4 +1,3 @@
-#![cfg(feature = "apr-tools")] // apr's own tools (PMAT-3954: they exist only under this feature)
 //! FALSIFY-INVENTORY-003 — the inventory dispatch path produces the
 //! same `tools/call` envelope as the pre-migration hardcoded match
 //! arms for every shipped tool. Equivalence is checked at the JSON
@@ -13,8 +12,6 @@
 //! envelope shape (success or `isError: true` with structured content).
 //! Tools that require subprocess args (like `apr.run`) are exercised in
 //! their argument-validation branch where no subprocess is spawned.
-
-#![allow(clippy::unwrap_used, clippy::disallowed_methods)]
 
 use aprender_mcp::{AprMcpServer, JsonRpcRequest};
 

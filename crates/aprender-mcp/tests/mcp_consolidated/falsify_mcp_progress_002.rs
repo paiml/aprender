@@ -1,4 +1,3 @@
-#![cfg(feature = "apr-tools")] // apr's own tools (PMAT-3954: they exist only under this feature)
 //! FALSIFY-MCP-PROGRESS-002 — MCP `notifications/progress` for `apr.run`.
 //!
 //! Spec: `docs/specifications/apr-mcp-server-spec.md` M3 milestone line 156
@@ -23,8 +22,6 @@
 //! binary (which would require a downloaded model and a GPU/SIMD backend) by
 //! driving `tools::run::stream_with_sink` against a mock script that prints
 //! N JSON token lines + 1 final blob and exits 0.
-
-#![allow(clippy::disallowed_methods)] // serde_json::json! expands to code that hits unwrap()
 
 use aprender_mcp::tools::run;
 use aprender_mcp::{AprMcpServer, JsonRpcNotification, JsonRpcRequest, NotificationSink};

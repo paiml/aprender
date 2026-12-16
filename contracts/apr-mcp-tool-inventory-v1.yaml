@@ -112,7 +112,7 @@ falsification_conditions:
       structure-preserving — no tool dropped, no ordering reliance.
       Test runs against a real `AprMcpServer` and compares the output
       of `tools/list` to a frozen golden set.
-    test_file: crates/aprender-mcp/tests/falsify_inventory_001.rs
+    test_file: crates/aprender-mcp/tests/mcp_consolidated/falsify_inventory_001.rs
     test_name: inventory_yields_same_tool_set_as_hardcoded_list
     status: ENFORCED
 
@@ -129,7 +129,7 @@ falsification_conditions:
       that constructs `AprMcpServer::default()` exercises the check —
       a production duplicate would fail every test in the suite, not
       just one targeted gate.
-    test_file: crates/aprender-mcp/tests/falsify_inventory_002.rs
+    test_file: crates/aprender-mcp/tests/mcp_consolidated/falsify_inventory_002.rs
     test_name: duplicate_tool_name_panics_at_index_build
     status: ENFORCED
 
@@ -143,7 +143,7 @@ falsification_conditions:
       Equivalence is checked at the JSON envelope level, not at the
       subprocess output level (subprocess output is covered by
       FALSIFY-MCP-003 / FALSIFY-MCP-004 in the parent contract).
-    test_file: crates/aprender-mcp/tests/falsify_inventory_003.rs
+    test_file: crates/aprender-mcp/tests/mcp_consolidated/falsify_inventory_003.rs
     test_name: inventory_dispatch_envelope_matches_hardcoded_path
     status: ENFORCED
 

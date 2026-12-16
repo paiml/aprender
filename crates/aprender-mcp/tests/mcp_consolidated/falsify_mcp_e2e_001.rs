@@ -1,4 +1,3 @@
-#![cfg(feature = "apr-tools")] // apr's own tools (PMAT-3954: they exist only under this feature)
 //! FALSIFY-MCP-E2E-001 — Real-model end-to-end validation for `apr.run` and `apr.qa`.
 //!
 //! Spec: `docs/specifications/apr-mcp-server-spec.md` M4 milestone — "End-to-end
@@ -41,8 +40,6 @@
 //! - the `ToolCallResult` shape (content[0].text JSON payload).
 //!
 //! That's the full M4 "real-model" surface; the mock tests cover M2.
-
-#![allow(clippy::disallowed_methods)] // serde_json::json! expands to code that hits unwrap()
 
 use aprender_mcp::tools::{qa, run};
 use std::path::Path;
