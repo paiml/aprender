@@ -1,6 +1,6 @@
 //! Falsification tests for v0.79.0 Spec L-5, L-6, U-5 (`llama.cpp` parity & migration).
 
-use entrenar_common::llamacpp_parity::{classify_llamacpp_receipt, map_llamacpp_flag};
+use crate::llamacpp_parity::{classify_llamacpp_receipt, map_llamacpp_flag};
 
 #[test]
 fn l5_l6_negative_controls_unpinned_mismatch_short_ctx_warm_or_zero_metrics_ineligible() {

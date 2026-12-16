@@ -109,3 +109,7 @@ pub fn map_llamacpp_flag(flag: &str) -> Result<&'static str, UnsupportedLlamaFla
         }),
     }
 }
+
+#[cfg(test)]
+#[path = "llamacpp_parity_tests.rs"]
+mod tests;

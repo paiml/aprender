@@ -1,8 +1,6 @@
 //! Falsification tests for v0.79.0 Spec F-1 & F-2 (Unsloth parity lock & VRAM/phase validator).
 
-use entrenar_common::unsloth_parity::{
-    evaluate_unsloth_parity, FinetuneHyperparams, StepPhaseBreakdown,
-};
+use crate::unsloth_parity::{evaluate_unsloth_parity, FinetuneHyperparams, StepPhaseBreakdown};
 
 fn base_hp() -> FinetuneHyperparams {
     FinetuneHyperparams {

@@ -1,6 +1,6 @@
 //! Falsification tests for v0.79.0 Spec W-1..W-3 (WASM linear memory, WebGPU probe & yield).
 
-use entrenar_common::wasm_budget::{
+use crate::wasm_budget::{
     select_wasm_backend, validate_wasm_memory, validate_wasm_yield, WasmBackend, WasmBudgetError,
     WasmCapabilities, WasmYieldConfig, BROWSER_WASM_MAX_LINEAR_BYTES,
 };

@@ -197,3 +197,7 @@ pub fn validate_wasm_yield(cfg: WasmYieldConfig) -> Result<(), WasmBudgetError> 
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "wasm_budget_tests.rs"]
+mod tests;

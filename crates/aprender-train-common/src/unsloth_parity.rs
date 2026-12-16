@@ -130,3 +130,7 @@ pub fn evaluate_unsloth_parity(
         measurement_error,
     }
 }
+
+#[cfg(test)]
+#[path = "unsloth_parity_tests.rs"]
+mod tests;
