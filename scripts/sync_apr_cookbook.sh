@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # sync_apr_cookbook.sh — Sync paiml/apr-cookbook aprender-* pins to a published
 # aprender crates.io version after SMOKE_RESULT PASS.
-# Pure bash/awk (zero Python). Supports --self-test, --dry-run, --non-blocking.
+# Pure bash/awk (zero Python). Supports --verify-sync, --dry-run, --non-blocking.
 set -euo pipefail
 
 SCRATCH=()
@@ -104,12 +104,12 @@ NON_BLOCKING=0
 REPO="paiml/apr-cookbook"
 while [ $# -gt 0 ]; do
     case "$1" in
-        --self-test) run_self_test ;;
+        --verify-sync) run_self_test ;;
         --dry-run) DRY_RUN=1; shift ;;
         --non-blocking) NON_BLOCKING=1; shift ;;
         --repo) REPO="${2:-}"; shift 2 ;;
         -h|--help)
-            printf 'Usage: %s <version> [--dry-run] [--non-blocking] [--repo owner/name] | --self-test\n' "$0"
+            printf 'Usage: %s <version> [--dry-run] [--non-blocking] [--repo owner/name] | --verify-sync\n' "$0"
             exit 0
             ;;
         -*) die "unknown flag: $1" ;;
