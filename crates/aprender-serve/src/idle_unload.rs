@@ -104,19 +104,15 @@ impl KeepAliveState {
 
     /// Begin serving a request at `now_ms`.
     ///
-    /// Transitions `Unloaded` -> `Loading` (`Reload`), cancels `Unloading` -> `Loaded`
-    /// (`KeepLoaded`, avoiding double load), and keeps `Loaded`/`Loading` active.
+    /// Transitions `Unloaded` or `Unloading` -> `Loading` (`Reload`) so a request never
+    /// serves against weights the caller is actively freeing, and keeps `Loaded`/`Loading` active.
     pub fn on_request_start(&mut self, now_ms: u64) -> LifecycleAction {
         self.in_flight = self.in_flight.saturating_add(1);
         self.request_count = self.request_count.saturating_add(1);
         self.last_activity_ms = now_ms;
         match self.residency {
             ModelResidency::Loaded | ModelResidency::Loading => LifecycleAction::KeepLoaded,
-            ModelResidency::Unloading => {
-                self.residency = ModelResidency::Loaded;
-                LifecycleAction::KeepLoaded
-            },
-            ModelResidency::Unloaded => {
+            ModelResidency::Unloading | ModelResidency::Unloaded => {
                 self.residency = ModelResidency::Loading;
                 self.load_count = self.load_count.saturating_add(1);
                 LifecycleAction::Reload

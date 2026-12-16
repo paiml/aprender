@@ -94,19 +94,20 @@ fn p07_fail_load_recovers_from_loading_without_wedging() {
 }
 
 #[test]
-fn p07_request_start_during_unloading_cancels_unload_back_to_loaded() {
+fn p07_request_start_during_unloading_requests_reload() {
     let mut state = KeepAliveState::new_loaded(0, KeepAlivePolicy::Immediate, 0);
     assert_eq!(state.on_request_start(10), LifecycleAction::KeepLoaded);
     assert_eq!(state.on_request_end(20), LifecycleAction::Unload);
     assert_eq!(state.residency, ModelResidency::Unloading);
     let loads_before = state.load_count;
 
-    // Request arrives before finish_unload: cancels unload back to Loaded without double load.
-    assert_eq!(state.on_request_start(25), LifecycleAction::KeepLoaded);
-    assert_eq!(state.residency, ModelResidency::Loaded);
-    assert_eq!(state.load_count, loads_before);
-    // Stale finish_unload must be a no-op once cancelled.
+    // Request arrives while weights are being freed: must Reload, never KeepLoaded.
+    assert_eq!(state.on_request_start(25), LifecycleAction::Reload);
+    assert_eq!(state.residency, ModelResidency::Loading);
+    assert_eq!(state.load_count, loads_before + 1);
+    // Stale finish_unload must not clobber Loading.
     state.finish_unload();
+    assert_eq!(state.residency, ModelResidency::Loading);
+    state.finish_load(35);
     assert_eq!(state.residency, ModelResidency::Loaded);
-    assert_eq!(state.unload_count, 0);
 }
