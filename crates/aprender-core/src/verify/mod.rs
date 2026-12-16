@@ -27,6 +27,8 @@
 
 mod delta;
 mod ground_truth;
+/// CRUX Magnitude K-2 (#8150): fixed numerical corpus & agreement classifier.
+pub mod kernel_corpus;
 /// CRUX Magnitude K-1 (#8150): declared write-region sentinel guard.
 pub mod kernel_sentinel;
 mod pipeline;
