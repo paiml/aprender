@@ -117,6 +117,7 @@
 #[allow(unused_macros, unused_variables)]
 mod generated_contracts;
 pub mod aliases;
+pub mod bundle;
 pub mod cache;
 pub mod catalog;
 pub mod cli;
