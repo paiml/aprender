@@ -10,8 +10,8 @@
 //! make smoke
 //!
 //! # Individual backends
-//! cargo test --test smoke_e2e smoke_simd -- --nocapture
-//! cargo test --test smoke_e2e smoke_wgpu --features gpu -- --nocapture
+//! cargo test --test compute_consolidated smoke_e2e:: smoke_simd -- --nocapture
+//! cargo test --test compute_consolidated smoke_e2e:: smoke_wgpu --features gpu -- --nocapture
 //! ```
 //!
 //! # Toyota Way Alignment

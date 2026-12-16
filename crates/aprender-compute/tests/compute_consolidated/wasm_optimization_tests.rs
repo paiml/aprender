@@ -2,7 +2,7 @@
 //! WASM Optimization Falsification Tests
 //!
 //! Tests from Appendix C of wasm-optimization-spec.md
-//! Run: cargo test --test wasm_optimization_tests
+//! Run: cargo test --test compute_consolidated wasm_optimization_tests::
 //!
 //! For WASM: wasm-pack test --headless --chrome
 
