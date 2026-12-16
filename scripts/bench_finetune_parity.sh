@@ -25,15 +25,16 @@ emit_receipt() {
     local host_cell="$1" comparator="$2" apr_tps="$3" ref_tps="$4" apr_vram="$5" ref_vram="$6" out_path="$7"
     local apr_sha="${8:-$(git rev-parse HEAD 2>/dev/null || printf '')}"
     local ref_sha="${9:-$apr_sha}"
-    local mods="${10:-[\"q_proj\",\"v_proj\"]}"
-    local rank="${11:-16}" seq="${12:-512}" apr_loss="${13:-null}" ref_loss="${14:-null}"
-    local ratio state="NOT_MEASURED"
+    local mods="${10:-null}" rank="${11:-null}" seq="${12:-null}" apr_loss="${13:-null}" ref_loss="${14:-null}"
+    local ratio state="NOT_MEASURED" mods_ok=0
     ratio=$(compute_ratio "$apr_tps" "$ref_tps")
-    if is_pos_num "$apr_loss" && is_pos_num "$ref_loss"; then
+    jq -e 'type == "array" and length > 0' <<<"$mods" >/dev/null 2>&1 && mods_ok=1 || mods="null"
+    is_pos_num "$rank" || rank="null"
+    is_pos_num "$seq" || seq="null"
+    is_pos_num "$apr_loss" || apr_loss="null"
+    is_pos_num "$ref_loss" || ref_loss="null"
+    if [ "$mods_ok" -eq 1 ] && [ "$rank" != "null" ] && [ "$seq" != "null" ] && [ "$apr_loss" != "null" ] && [ "$ref_loss" != "null" ]; then
         state="MEASURED"
-    else
-        is_pos_num "$apr_loss" || apr_loss="null"
-        is_pos_num "$ref_loss" || ref_loss="null"
     fi
     jq -n \
         --arg schema "parity-ft-v1" --arg cell "$host_cell" --arg comparator "$comparator" \
@@ -103,12 +104,12 @@ run_self_test() {
     jq -e '.schema == "parity-ft-v1" and .speed_ratio == 1.25 and .state == "MEASURED"' "$td/ok.json" >/dev/null \
         || die "verify: valid receipt check failed"
     verify_receipt "$td/ok.json" 1.0 >/dev/null || die "verify: emit_receipt -> verify_receipt round-trip failed"
-    emit_receipt "cuda_x64" "unsloth" "1250.0" "1000.0" "4200" "5100" "$td/noloss.json" "$sha" "$sha"
-    jq -e '.state == "NOT_MEASURED" and .apr_final_loss == null' "$td/noloss.json" >/dev/null \
-        || die "verify: missing losses must emit NOT_MEASURED with null loss"
-    if verify_receipt "$td/noloss.json" 1.0 >/dev/null 2>&1; then
-        die "verify: NOT_MEASURED receipt without losses must be refused"
-    fi
+    emit_receipt "cuda_x64" "unsloth" "1250.0" "1000.0" "4200" "5100" "$td/noloss.json" "$sha" "$sha" '["q_proj","v_proj"]' 16 512
+    jq -e '.state == "NOT_MEASURED" and .apr_final_loss == null' "$td/noloss.json" >/dev/null || die "verify: missing losses must emit NOT_MEASURED"
+    if verify_receipt "$td/noloss.json" 1.0 >/dev/null 2>&1; then die "verify: NOT_MEASURED without losses passed"; fi
+    emit_receipt "cuda_x64" "unsloth" "1250.0" "1000.0" "4200" "5100" "$td/nohp.json" "$sha" "$sha" "null" "null" "null" "1.42" "1.40"
+    jq -e '.state == "NOT_MEASURED" and .apr_lora_rank == null and .apr_seq_len == null and .apr_target_modules == null' "$td/nohp.json" >/dev/null || die "verify: missing hyperparams must emit NOT_MEASURED"
+    if verify_receipt "$td/nohp.json" 1.0 >/dev/null 2>&1; then die "verify: NOT_MEASURED without hyperparams passed"; fi
     if emit_receipt "cuda_x64" "unsloth" "0" "1000.0" "4200" "5100" "$td/zero.json" "$sha" "$sha" 2>/dev/null; then die "verify: zero apr_tok_s passed"; fi
     if emit_receipt "cuda_x64" "unsloth" "NaN" "1000.0" "4200" "5100" "$td/nan.json" "$sha" "$sha" 2>/dev/null; then die "verify: NaN apr_tok_s passed"; fi
 
@@ -134,17 +135,20 @@ run_self_test() {
     [ "$missing_rc" -eq 1 ] || die "self-test missing_file: rc=$missing_rc want 1"
     grep -qE 'missing or empty' <<<"$missing_out" || die "self-test missing_file: unexpected output $missing_out"
 
-    printf 'bench_finetune_parity --self-test: PASS (16/16)\n'
+    printf 'bench_finetune_parity --self-test: PASS (17/17)\n'
     exit 0
 }
 
 HOST_CELL="cuda_x64"; COMPARATOR="unsloth"; APR_CMD=""; REF_CMD=""
-OUT_FILE=""; VERIFY_FILE=""; MIN_RATIO="1.0"
+OUT_FILE=""; VERIFY_FILE=""; MIN_RATIO="1.0"; LORA_RANK="null"; SEQ_LEN="null"; TARGET_MODS="null"
 while [ $# -gt 0 ]; do
     case "$1" in
         --verify-harness|--self-test) run_self_test ;;
         --verify-receipt) VERIFY_FILE="${2:-}"; shift 2 ;;
         --min-ratio) MIN_RATIO="${2:-}"; shift 2 ;;
+        --lora-rank) LORA_RANK="${2:-null}"; shift 2 ;;
+        --seq-len) SEQ_LEN="${2:-null}"; shift 2 ;;
+        --target-modules) TARGET_MODS="${2:-null}"; shift 2 ;;
         --cell) HOST_CELL="${2:-}"; shift 2 ;;
         --comparator) COMPARATOR="${2:-}"; shift 2 ;;
         --apr-cmd) APR_CMD="${2:-}"; shift 2 ;;
@@ -180,5 +184,8 @@ APR_VRAM=$(jq -er '.peak_vram_mb // 0' "$WORK/a.json")
 REF_VRAM=$(jq -er '.peak_vram_mb // 0' "$WORK/b.json")
 APR_LOSS=$(jq -r '.final_loss // "null"' "$WORK/a.json")
 REF_LOSS=$(jq -r '.final_loss // "null"' "$WORK/b.json")
-emit_receipt "$HOST_CELL" "$COMPARATOR" "$APR_TPS" "$REF_TPS" "$APR_VRAM" "$REF_VRAM" "$OUT_FILE" "" "" '["q_proj","v_proj"]' 16 512 "$APR_LOSS" "$REF_LOSS"
+[ "$TARGET_MODS" = "null" ] && TARGET_MODS=$(jq -c '.target_modules // null' "$WORK/a.json")
+[ "$LORA_RANK" = "null" ] && LORA_RANK=$(jq -r '.lora_rank // "null"' "$WORK/a.json")
+[ "$SEQ_LEN" = "null" ] && SEQ_LEN=$(jq -r '.seq_len // "null"' "$WORK/a.json")
+emit_receipt "$HOST_CELL" "$COMPARATOR" "$APR_TPS" "$REF_TPS" "$APR_VRAM" "$REF_VRAM" "$OUT_FILE" "" "" "$TARGET_MODS" "$LORA_RANK" "$SEQ_LEN" "$APR_LOSS" "$REF_LOSS"
 printf 'PARITY_FT_STATUS=%s cell=%s comparator=%s out=%s\n' "$(jq -r '.state' "$OUT_FILE")" "$HOST_CELL" "$COMPARATOR" "$OUT_FILE"
