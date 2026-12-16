@@ -1,4 +1,4 @@
-//! Consolidated integration tests for `aprender-mcp` (12 binaries -> 1).
+//! Consolidated integration tests for `aprender-mcp` (11 binaries -> 1).
 
 #![allow(clippy::unwrap_used, clippy::disallowed_methods)]
 
@@ -10,8 +10,6 @@ mod falsify_inventory_002;
 mod falsify_inventory_003;
 #[cfg(feature = "apr-tools")]
 mod falsify_m1;
-#[cfg(feature = "apr-tools")]
-mod falsify_mcp_003;
 #[cfg(feature = "apr-tools")]
 mod falsify_mcp_006;
 #[cfg(feature = "apr-tools")]

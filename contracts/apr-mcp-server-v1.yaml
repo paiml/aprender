@@ -87,7 +87,7 @@ falsification_conditions:
     description: >
       `initialize` responds within 500ms with protocolVersion "2024-11-05"
       (spec budget 500ms; test budget 50ms for 10× CI headroom).
-    test_file: crates/aprender-mcp/tests/falsify_m1.rs
+    test_file: crates/aprender-mcp/tests/mcp_consolidated/falsify_m1.rs
     test_name: falsify_mcp_001_initialize_under_500ms
     status: ENFORCED
 
@@ -96,7 +96,7 @@ falsification_conditions:
       Every tool returned by `tools/list` exposes an `inputSchema` that
       compiles as a valid JSON Schema Draft 7 document (meta-validated via
       `jsonschema::validator_for`).
-    test_file: crates/aprender-mcp/tests/falsify_schema.rs
+    test_file: crates/aprender-mcp/tests/mcp_consolidated/falsify_schema.rs
     test_name: every_tool_input_schema_is_valid_jsonschema_draft_7
     status: ENFORCED
 
@@ -134,7 +134,7 @@ falsification_conditions:
       JSON-RPC error code -32600 (Invalid Request) before method dispatch;
       the server must not crash and must not route to initialize / tools/list
       / tools/call.
-    test_file: crates/aprender-mcp/tests/falsify_m1.rs
+    test_file: crates/aprender-mcp/tests/mcp_consolidated/falsify_m1.rs
     test_name: falsify_mcp_005_invalid_jsonrpc_version_is_minus_32600
     status: ENFORCED
 
@@ -143,7 +143,7 @@ falsification_conditions:
       `notifications/cancelled` during a long-running tool call stops the
       spawned subprocess within the configured grace window (SIGTERM then
       SIGKILL) and returns a partial result flagged `isError: true`.
-    test_file: crates/aprender-mcp/tests/falsify_mcp_006.rs
+    test_file: crates/aprender-mcp/tests/mcp_consolidated/falsify_mcp_006.rs
     test_name: falsify_mcp_006_cancel_stops_subprocess_within_grace
     status: ENFORCED
 
@@ -157,7 +157,7 @@ falsification_conditions:
       every client proposing a newer dated version (Claude Code / Cursor
       propose 2025-03-26 / 2025-06-18) from connecting at all. Revised
       2026-08-10 from the inverted gate found by the 0.63.0 dogfood (#2393).
-    test_file: crates/aprender-mcp/tests/falsify_m1.rs
+    test_file: crates/aprender-mcp/tests/mcp_consolidated/falsify_m1.rs
     test_name: falsify_mcp_007_protocol_version_mismatch_negotiates_down
     status: ENFORCED
 
