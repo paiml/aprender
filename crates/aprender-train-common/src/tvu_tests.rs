@@ -1,11 +1,11 @@
 //! Integration tests for TVU Track A (`recipe_override`, `plan_budget`) and Track B (`wasm_bundle`).
 
-use entrenar_common::plan_budget::{check_vram_budget, estimate_vram_bytes, VramPlanInput};
-use entrenar_common::recipe_override::{
+use crate::plan_budget::{check_vram_budget, estimate_vram_bytes, VramPlanInput};
+use crate::recipe_override::{
     apply_set_overrides, parse_set_override, redact_secrets, SecretValue,
 };
-use entrenar_common::tape_runner::{run_tape, TapeAction, TapeTarget};
-use entrenar_common::wasm_bundle::{assemble_wasm_bundle, build_static_index_html, WasmBundleSpec};
+use crate::tape_runner::{run_tape, TapeAction, TapeTarget};
+use crate::wasm_bundle::{assemble_wasm_bundle, build_static_index_html, WasmBundleSpec};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
