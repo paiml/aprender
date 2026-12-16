@@ -110,7 +110,7 @@ fn test_deterministic_rendering_same_output() {
 // F-PIXEL-002: Baseline exists and is readable
 #[test]
 fn test_baseline_exists() {
-    let baseline = include_str!("../__pixel_baselines__/ptop_120x40_deterministic.txt");
+    let baseline = include_str!("../../__pixel_baselines__/ptop_120x40_deterministic.txt");
     assert!(!baseline.is_empty(), "Baseline file should not be empty");
     assert!(
         baseline.lines().count() >= 40,
@@ -124,7 +124,7 @@ fn test_rendering_matches_baseline_format() {
     let app = create_deterministic_app();
     let output = render_to_string(&app, 120, 40);
 
-    let baseline = include_str!("../__pixel_baselines__/ptop_120x40_deterministic.txt");
+    let baseline = include_str!("../../__pixel_baselines__/ptop_120x40_deterministic.txt");
 
     // Check dimensions match
     let output_lines = output.lines().count();
