@@ -135,7 +135,7 @@ pub fn dijkstra(graph: &CsrGraph, source: NodeId) -> HashMap<NodeId, f32> {
             let next_cost = cost + weight;
 
             // Update if this path is shorter
-            let is_shorter = distances.get(&neighbor_id).map_or(true, |&d| next_cost < d);
+            let is_shorter = distances.get(&neighbor_id).is_none_or(|&d| next_cost < d);
 
             if is_shorter {
                 distances.insert(neighbor_id, next_cost);
@@ -234,7 +234,7 @@ pub fn dijkstra_path(
             let weight = weights.get(i).copied().unwrap_or(1.0);
             let next_cost = cost + weight;
 
-            if distances.get(&neighbor_id).map_or(true, |&d| next_cost < d) {
+            if distances.get(&neighbor_id).is_none_or(|&d| next_cost < d) {
                 distances.insert(neighbor_id, next_cost);
                 predecessors.insert(neighbor_id, node_id);
                 heap.push(State { cost: next_cost, node: neighbor as usize });
