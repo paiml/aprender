@@ -15,18 +15,33 @@ die() { printf 'check_v079_row_ledger: error: %s\n' "$*" >&2; exit 2; }
 
 check_ledger() {
     local tsv="$1" root="${2:-$REPO_ROOT}"
-    local lineno=0 rows=0 errs=0 row_id epic state pointer summary fpath sym
+    local lineno=0 rows=0 errs=0 line rest tab_only row_id row_key epic state pointer summary fpath sym
     local -A seen=()
     [ -f "$tsv" ] || { printf 'FAIL: ledger not found: %s\n' "$tsv" >&2; return 1; }
-    while IFS=$'\t' read -r row_id epic state pointer summary || [ -n "${row_id:-}" ]; do
+    while IFS= read -r line || [ -n "$line" ]; do
         lineno=$((lineno + 1))
+        line="${line%$'\r'}"
+        [ -z "$line" ] && continue
+        tab_only="${line//[^$'\t']/}"
+        if [ "${#tab_only}" -ne 4 ]; then
+            printf 'FAIL line %d: expected 5 tab-separated columns, found %d\n' "$lineno" "$((${#tab_only} + 1))" >&2
+            errs=$((errs + 1)); continue
+        fi
+        rest="$line"
+        row_id="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        epic="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        state="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        pointer="${rest%%$'\t'*}"; summary="${rest#*$'\t'}"
         [ "$lineno" -eq 1 ] && [ "$row_id" = "row_id" ] && continue
-        [ -z "${row_id:-}" ] && continue
+        if [ -z "$row_id" ]; then
+            printf 'FAIL line %d: empty row_id\n' "$lineno" >&2; errs=$((errs + 1)); continue
+        fi
         rows=$((rows + 1))
-        if [ -n "${seen[$row_id]:-}" ]; then
+        row_key="${row_id^^}"
+        if [ -n "${seen[$row_key]:-}" ]; then
             printf 'FAIL line %d: duplicate row_id %s\n' "$lineno" "$row_id" >&2; errs=$((errs + 1))
         fi
-        seen["$row_id"]=1
+        seen["$row_key"]=1
         case "$state" in
             SPECIFIED|CODED|WIRED|IN-CI|MEASURED) ;;
             *) printf 'FAIL line %d (%s): invalid state %s\n' "$lineno" "$row_id" "$state" >&2; errs=$((errs + 1)); continue ;;
@@ -34,6 +49,10 @@ check_ledger() {
         if [ -z "${pointer:-}" ]; then
             printf 'FAIL line %d (%s): empty pointer\n' "$lineno" "$row_id" >&2; errs=$((errs + 1)); continue
         fi
+        case "$pointer" in
+            *..*|/*)
+                printf 'FAIL line %d (%s): forbidden path traversal/absolute pointer %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1)); continue ;;
+        esac
         case "$state" in
             SPECIFIED|CODED)
                 [ -f "$root/$pointer" ] || { printf 'FAIL line %d (%s): missing file %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1)); }
@@ -53,7 +72,9 @@ check_ledger() {
                     evidence/*) ;;
                     *) printf 'FAIL line %d (%s): MEASURED pointer must be under evidence/, got %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1)); continue ;;
                 esac
-                [ -s "$root/$pointer" ] || { printf 'FAIL line %d (%s): missing or empty receipt %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1)); }
+                if [ ! -f "$root/$pointer" ] || [ ! -s "$root/$pointer" ]; then
+                    printf 'FAIL line %d (%s): missing, directory, or empty receipt %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1))
+                fi
                 ;;
         esac
     done < "$tsv"
@@ -101,10 +122,27 @@ self_test() {
     printf 'row_id\tepic\tstate\tpointer\tsummary\n' > "$td/empty.tsv"
     rc=0; check_ledger "$td/empty.tsv" "$REPO_ROOT" 2>/dev/null || rc=$?
     [ "$rc" -ne 0 ] || die "self-test failed: empty ledger passed"
-    # 6. Render notes never claims unmeasured row under Measured section
+    # 6. Empty pointer with consecutive tabs must not collapse into summary column
+    printf 'row_id\tepic\tstate\tpointer\tsummary\nJ-1\t#8637\tCODED\t\tREADME.md\n' > "$td/empty_ptr_tab.tsv"
+    rc=0; check_ledger "$td/empty_ptr_tab.tsv" "$REPO_ROOT" 2>/dev/null || rc=$?
+    [ "$rc" -ne 0 ] || die "self-test failed: empty pointer with consecutive tabs passed"
+    # 7. MEASURED row with .. path traversal must fail
+    printf 'row_id\tepic\tstate\tpointer\tsummary\nJ-1\t#8637\tMEASURED\tevidence/../README.md\tbad\n' > "$td/bad_traversal.tsv"
+    rc=0; check_ledger "$td/bad_traversal.tsv" "$REPO_ROOT" 2>/dev/null || rc=$?
+    [ "$rc" -ne 0 ] || die "self-test failed: MEASURED path traversal passed"
+    # 8. MEASURED row pointing at bare evidence/ directory must fail
+    mkdir -p "$td/root/evidence"
+    printf 'row_id\tepic\tstate\tpointer\tsummary\nJ-1\t#8637\tMEASURED\tevidence/\tbad\n' > "$td/bad_dir.tsv"
+    rc=0; check_ledger "$td/bad_dir.tsv" "$td/root" 2>/dev/null || rc=$?
+    [ "$rc" -ne 0 ] || die "self-test failed: MEASURED bare evidence/ directory passed"
+    # 9. Case-insensitive duplicate row_id (X-1 vs x-1) must fail
+    printf 'row_id\tepic\tstate\tpointer\tsummary\nX-1\t#8637\tCODED\tREADME.md\ta\nx-1\t#8637\tCODED\tREADME.md\tb\n' > "$td/dup_case.tsv"
+    rc=0; check_ledger "$td/dup_case.tsv" "$REPO_ROOT" 2>/dev/null || rc=$?
+    [ "$rc" -ne 0 ] || die "self-test failed: case-insensitive duplicate row_id X-1/x-1 passed"
+    # 10. Render notes never claims unmeasured row under Measured section
     notes="$(render_notes "$DEFAULT_LEDGER")"
     grep -qF 'Not Yet Measured (NOT_MEASURED)' <<<"$notes" || die "self-test failed: render_notes missing NOT_MEASURED section"
-    printf 'check_v079_row_ledger --self-test: PASS (6/6 + real ledger)\n'
+    printf 'check_v079_row_ledger --self-test: PASS (10/10 + real ledger)\n'
     exit 0
 }
 
