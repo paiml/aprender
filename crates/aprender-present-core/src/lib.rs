@@ -67,6 +67,7 @@ mod generated_contracts;
 
 pub mod accessibility;
 pub mod animation;
+pub mod ansi_diff;
 pub mod app_controller;
 pub mod app_controller_hash;
 pub mod binding;
