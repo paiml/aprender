@@ -22,8 +22,8 @@ check_issue_file() {
     stats=$(awk '
         /^[[:space:]]*(```|~~~)/ { fence = !fence; next }
         fence { next }
-        /^[[:space:]]*[-*][[:space:]]+\[[[:space:]]\]/ { u++ }
-        /^[[:space:]]*[-*][[:space:]]+\[[xX]\]/ { c++ }
+        /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+\[[[:space:]]\]/ { u++ }
+        /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+\[[xX]\]/ { c++ }
         !req && /^[[:space:]]*close-requires:[[:space:]]*[^[:space:]]/ {
             r = $0; sub(/^[[:space:]]*close-requires:[[:space:]]*/, "", r); req = r
         }
@@ -85,7 +85,9 @@ self_test() {
     t release_label  1 'LABEL: released-in-v0\.79\.0' 'close-requires: receipt.md\n- [ ] open\n' 'v0.79.0'
     t cap_qa_fail    1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'FAIL Capability Match\n'
     t cap_qa_pass    0 '^ALLOW-CLOSE' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match\nPASS Golden Output\n'
-    printf 'check_issue_close_gate --self-test: PASS (8/8 + epic.md template)\n'
+    t plus_uncheck   1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n+ [ ] open plus\n'
+    t ordered_uncheck 1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n1. [ ] open ordered\n'
+    printf 'check_issue_close_gate --self-test: PASS (10/10 + epic.md template)\n'
     exit 0
 }
 
