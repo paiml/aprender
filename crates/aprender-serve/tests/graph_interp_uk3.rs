@@ -202,4 +202,35 @@ fn uk3_negative_control_refuses_unimplemented_rope_moe_and_qwen4_before_reading_
         .forward_hidden(&[1.0, 2.0], &w)
         .expect_err("mismatched residual_add must fail closed");
     assert!(rerr.contains("residual_add length mismatch"), "got: {rerr}");
+
+    // 5. residual_add with 0 inputs (empty) or 3 inputs must fail closed (no silent hidden_in fallback).
+    for bad_inputs in [
+        vec![],
+        vec![
+            "hidden_in".to_string(),
+            "hidden_in".to_string(),
+            "hidden_in".to_string(),
+        ],
+    ] {
+        let spec = ModelGraphSpec {
+            architecture: "bad_arity".to_string(),
+            model_types: vec!["bad_arity".to_string()],
+            hidden_size: 2,
+            num_layers: 1,
+            num_heads: 1,
+            num_kv_heads: 1,
+            nodes: vec![GraphNode {
+                id: "res".to_string(),
+                op: OpKind::ResidualAdd,
+                inputs: bad_inputs,
+                weight: None,
+            }],
+        };
+        let interp = GraphInterpreter::from_json(&serde_json::to_string(&spec).expect("json"))
+            .expect("parse");
+        let err = interp
+            .forward_hidden(&[1.0, 2.0], &BTreeMap::new())
+            .expect_err("bad residual_add arity must fail closed");
+        assert!(err.contains("expects 1 or 2 inputs"), "got: {err}");
+    }
 }
