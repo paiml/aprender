@@ -34,6 +34,30 @@ impl AgentTarget {
             Self::Cline => "openAiBaseUrl",
         }
     }
+
+    /// HTTP route that `apr serve` must advertise before configuring this agent.
+    #[must_use]
+    pub const fn required_route(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "/v1/messages",
+            Self::Codex | Self::OpenCode | Self::Cline => "/v1/chat/completions",
+        }
+    }
+}
+
+/// Configuration write scope for `apr connect` (defaults to project-local).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ConnectScope {
+    /// Write only to a project-local configuration file (default).
+    #[default]
+    ProjectLocal,
+    /// Print environment variable lines only; do not write any config file.
+    EnvOnly,
+    /// Explicitly modify a global user config file with a recorded backup path.
+    Global {
+        /// Path where the original global config is backed up before writing.
+        backup_path: String,
+    },
 }
 
 /// Refusal reasons for `apr connect`.
@@ -41,6 +65,15 @@ impl AgentTarget {
 pub enum ConnectError {
     /// No `apr serve` instance is reachable; nothing may be written.
     ServerNotRunning(String),
+    /// Server is reachable but does not advertise the agent's required route.
+    MissingRoute {
+        /// Target agent whose required route is missing.
+        agent: AgentTarget,
+        /// Required HTTP route path that the server did not advertise.
+        route: &'static str,
+    },
+    /// Global scope was requested without a non-empty backup path.
+    GlobalBackupRequired,
     /// Existing config JSON is not a JSON object.
     ConfigNotObject,
 }
@@ -51,6 +84,14 @@ impl fmt::Display for ConnectError {
             Self::ServerNotRunning(url) => {
                 write!(f, "no apr serve instance running at {url}; nothing written")
             },
+            Self::MissingRoute { agent, route } => write!(
+                f,
+                "apr serve does not advertise required route {route} for {agent:?}; nothing written"
+            ),
+            Self::GlobalBackupRequired => write!(
+                f,
+                "global agent config write requires a non-empty backup_path; nothing written"
+            ),
             Self::ConfigNotObject => write!(f, "existing agent config root must be a JSON object"),
         }
     }
@@ -65,33 +106,81 @@ pub struct ConnectPlan {
     pub agent: AgentTarget,
     /// Base URL written into the agent config.
     pub base_url: String,
+    /// Effective write scope for this plan.
+    pub scope: ConnectScope,
     /// Updated JSON document with all unrelated keys preserved.
     pub updated_config: Value,
     /// Recommended CLI run command printed for the user.
     pub run_command: String,
 }
 
-/// Plan a non-destructive JSON config update for `agent` pointing at `base_url`.
+impl ConnectPlan {
+    /// Whether applying this plan writes a configuration file on disk.
+    #[must_use]
+    pub fn writes_file(&self) -> bool {
+        !matches!(self.scope, ConnectScope::EnvOnly)
+    }
+}
+
+/// Plan a non-destructive project-local JSON config update for `agent` pointing at `base_url`.
 ///
-/// Refuses with [`ConnectError::ServerNotRunning`] if `server_reachable` is `false`.
+/// Refuses with [`ConnectError::ServerNotRunning`] if `server_reachable` is `false`, or
+/// [`ConnectError::MissingRoute`] if `agent.required_route()` is absent from `advertised_routes`.
 pub fn plan_agent_connect(
     agent: AgentTarget,
     base_url: &str,
     server_reachable: bool,
+    advertised_routes: &[&str],
+    existing_config: Option<Value>,
+) -> Result<ConnectPlan, ConnectError> {
+    plan_agent_connect_with_scope(
+        agent,
+        base_url,
+        server_reachable,
+        advertised_routes,
+        ConnectScope::default(),
+        existing_config,
+    )
+}
+
+/// Plan an `apr connect` update with an explicit [`ConnectScope`].
+pub fn plan_agent_connect_with_scope(
+    agent: AgentTarget,
+    base_url: &str,
+    server_reachable: bool,
+    advertised_routes: &[&str],
+    scope: ConnectScope,
     existing_config: Option<Value>,
 ) -> Result<ConnectPlan, ConnectError> {
     if !server_reachable {
         return Err(ConnectError::ServerNotRunning(base_url.to_string()));
+    }
+    let required = agent.required_route();
+    if !advertised_routes
+        .iter()
+        .any(|route| route.trim_end_matches('/') == required)
+    {
+        return Err(ConnectError::MissingRoute {
+            agent,
+            route: required,
+        });
+    }
+    if let ConnectScope::Global { ref backup_path } = scope {
+        if backup_path.trim().is_empty() {
+            return Err(ConnectError::GlobalBackupRequired);
+        }
     }
     let mut obj: Map<String, Value> = match existing_config {
         None => Map::new(),
         Some(Value::Object(m)) => m,
         Some(_) => return Err(ConnectError::ConfigNotObject),
     };
-    obj.insert(
-        agent.endpoint_key().to_string(),
-        Value::String(base_url.to_string()),
-    );
+    if !matches!(scope, ConnectScope::EnvOnly) {
+        obj.insert(
+            agent.endpoint_key().to_string(),
+            Value::String(base_url.to_string()),
+        );
+    }
     let run_command = match agent {
         AgentTarget::ClaudeCode => format!("ANTHROPIC_BASE_URL={base_url} claude"),
         AgentTarget::Codex => format!("OPENAI_BASE_URL={base_url} codex"),
@@ -101,9 +190,23 @@ pub fn plan_agent_connect(
     Ok(ConnectPlan {
         agent,
         base_url: base_url.to_string(),
+        scope,
         updated_config: Value::Object(obj),
         run_command,
     })
+}
+
+/// Reverse an `apr connect` write by removing `agent`'s endpoint key from
+/// `existing_config` while preserving all unrelated keys identically.
+pub fn disconnect_agent_config(
+    agent: AgentTarget,
+    existing_config: Value,
+) -> Result<Value, ConnectError> {
+    let Value::Object(mut obj) = existing_config else {
+        return Err(ConnectError::ConfigNotObject);
+    };
+    obj.remove(agent.endpoint_key());
+    Ok(Value::Object(obj))
 }
 
 #[cfg(test)]

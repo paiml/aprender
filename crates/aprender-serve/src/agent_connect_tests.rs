@@ -1,7 +1,13 @@
 //! Falsification tests for CRUX Magnitude U-2 (#8150) `apr connect <agent>` planner.
 
-use crate::agent_connect::{plan_agent_connect, AgentTarget, ConnectError};
+use crate::agent_connect::{
+    disconnect_agent_config, plan_agent_connect, plan_agent_connect_with_scope, AgentTarget,
+    ConnectError, ConnectScope,
+};
 use serde_json::json;
+
+const ALL: &[&str] = &["/v1/messages", "/v1/chat/completions"];
+const URL: &str = "http://127.0.0.1:8080";
 
 #[test]
 fn u2_negative_control_no_server_running_refuses_and_writes_nothing() {
@@ -10,6 +16,7 @@ fn u2_negative_control_no_server_running_refuses_and_writes_nothing() {
         AgentTarget::ClaudeCode,
         "http://127.0.0.1:8080",
         false,
+        ALL,
         Some(existing),
     )
     .expect_err("unreachable server must be refused");
@@ -31,6 +38,7 @@ fn u2_negative_control_preserves_unrelated_keys_identically() {
         AgentTarget::ClaudeCode,
         "http://127.0.0.1:8080",
         true,
+        ALL,
         Some(existing),
     )
     .expect("valid connect plan");
@@ -55,7 +63,7 @@ fn u2_supports_all_four_agents_and_refuses_non_object_config() {
         AgentTarget::OpenCode,
         AgentTarget::Cline,
     ] {
-        let plan = plan_agent_connect(agent, "http://127.0.0.1:8080", true, None)
+        let plan = plan_agent_connect(agent, "http://127.0.0.1:8080", true, ALL, None)
             .expect("empty config should succeed");
         assert_eq!(
             plan.updated_config[agent.endpoint_key()],
@@ -67,8 +75,73 @@ fn u2_supports_all_four_agents_and_refuses_non_object_config() {
             AgentTarget::Codex,
             "http://127.0.0.1:8080",
             true,
+            ALL,
             Some(json!(["not-an-object"]))
         ),
+        Err(ConnectError::ConfigNotObject)
+    );
+}
+
+#[test]
+fn d16_chat_completions_only_server_refuses_claude_code_naming_messages_route() {
+    let chat = &["/v1/chat/completions"];
+    let err = plan_agent_connect(AgentTarget::ClaudeCode, URL, true, chat, None)
+        .expect_err("ClaudeCode must refuse when /v1/messages is not advertised");
+    assert_eq!(
+        err,
+        ConnectError::MissingRoute {
+            agent: AgentTarget::ClaudeCode,
+            route: "/v1/messages",
+        }
+    );
+    assert!(err.to_string().contains("/v1/messages"));
+    assert!(err.to_string().contains("nothing written"));
+    assert!(plan_agent_connect(AgentTarget::Codex, URL, true, chat, None).is_ok());
+}
+
+#[test]
+fn d16_defaults_to_project_local_and_reversible_disconnect_round_trips() {
+    let existing = json!({"theme": "nord", "nested": {"keep": true}});
+    let plan = plan_agent_connect(
+        AgentTarget::ClaudeCode,
+        URL,
+        true,
+        ALL,
+        Some(existing.clone()),
+    )
+    .expect("project-local connect plan");
+    assert_eq!(plan.scope, ConnectScope::ProjectLocal);
+    assert!(plan.writes_file());
+    assert_eq!(
+        disconnect_agent_config(AgentTarget::ClaudeCode, plan.updated_config),
+        Ok(existing.clone())
+    );
+
+    let env_plan = plan_agent_connect_with_scope(
+        AgentTarget::Codex,
+        URL,
+        true,
+        ALL,
+        ConnectScope::EnvOnly,
+        Some(existing.clone()),
+    )
+    .expect("env-only plan");
+    assert!(!env_plan.writes_file());
+    assert_eq!(env_plan.updated_config, existing);
+
+    let bad = ConnectScope::Global {
+        backup_path: "  ".into(),
+    };
+    let ok = ConnectScope::Global {
+        backup_path: ".apr/backup.json".into(),
+    };
+    assert_eq!(
+        plan_agent_connect_with_scope(AgentTarget::Codex, URL, true, ALL, bad, None),
+        Err(ConnectError::GlobalBackupRequired)
+    );
+    assert!(plan_agent_connect_with_scope(AgentTarget::Codex, URL, true, ALL, ok, None).is_ok());
+    assert_eq!(
+        disconnect_agent_config(AgentTarget::Codex, json!(["bad"])),
         Err(ConnectError::ConfigNotObject)
     );
 }
