@@ -21,6 +21,7 @@ pub mod plan_budget;
 pub mod progress;
 pub mod recipe_override;
 pub mod tape_runner;
+pub mod unsloth_parity;
 pub mod wasm_budget;
 pub mod wasm_bundle;
 
