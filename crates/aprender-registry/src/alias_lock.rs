@@ -194,4 +194,29 @@ mod tests {
         assert_eq!(overridden.commit, "main");
         assert!(overridden.overridden);
     }
+
+    #[test]
+    fn i06_rejects_short_and_uppercase_commit_shas() {
+        for bad in ["deadbeef", "ABCDEF0123456789ABCDEF0123456789ABCDEF01"] {
+            let mut lock = AliasLockFile::new();
+            lock.entries.insert(
+                "qwen3-0.6b".to_string(),
+                PinnedAlias {
+                    repo: "Qwen/Qwen3-0.6B-GGUF".to_string(),
+                    commit: bad.to_string(),
+                    sha256: None,
+                },
+            );
+            let err = lock
+                .resolve("qwen3-0.6b", None, None)
+                .expect_err("short or uppercase SHA must be rejected");
+            assert_eq!(
+                err,
+                AliasLockError::InvalidCommit {
+                    alias: "qwen3-0.6b".to_string(),
+                    commit: bad.to_string(),
+                }
+            );
+        }
+    }
 }
