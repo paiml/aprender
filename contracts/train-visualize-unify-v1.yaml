@@ -49,7 +49,7 @@ equations:
     domain: "kind: HubArtifactKind, entries: Vec<BundleEntry>"
     codomain: Result<BundleManifest, PachaError>
     invariants:
-    - "F-HUB-001: Relative path validation refuses absolute, backslash, NUL, empty, '.', and '..' segments."
+    - "F-TVU-003: Relative path validation refuses absolute, backslash, NUL, empty, '.', and '..' segments."
     - "Tampering with any entry byte count, digest, or artifact kind fails verify_integrity."
     preconditions:
     - "!name.is_empty() && !version.is_empty()"
@@ -67,7 +67,7 @@ falsification_tests:
     prediction: Duplicate or out-of-order seq_id returns Err(WalError::NonMonotonicSeq).
     test: crates/aprender-train-protocol/tests/monitor_tvu03.rs
     if_fails: Check TrainingMonitorState::apply seq_id guard in aprender-train-protocol/src/monitor.rs.
-  - id: F-HUB-001
+  - id: F-TVU-003
     rule: BundleManifest computes order-independent BLAKE3 Merkle roots and refuses traversal or tampering.
     prediction: Path traversal or modified entry fails validate_rel_path or verify_integrity.
     test: crates/aprender-registry/tests/bundle_hub01.rs
