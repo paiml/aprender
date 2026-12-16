@@ -1,6 +1,6 @@
 //! Falsification tests for CRUX Magnitude L-3 (#8150) rival cache-state receipt.
 
-use realizar::rival_receipt::record_rival_run;
+use crate::rival_receipt::record_rival_run;
 
 #[test]
 fn l3_negative_control_repeated_prompt_without_reload_is_ineligible() {

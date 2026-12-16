@@ -105,3 +105,7 @@ pub fn plan_agent_connect(
         run_command,
     })
 }
+
+#[cfg(test)]
+#[path = "agent_connect_tests.rs"]
+mod tests;

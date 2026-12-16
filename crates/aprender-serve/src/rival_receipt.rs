@@ -58,3 +58,7 @@ pub fn record_rival_run(
         ineligibility_reason: reason,
     }
 }
+
+#[cfg(test)]
+#[path = "rival_receipt_tests.rs"]
+mod tests;

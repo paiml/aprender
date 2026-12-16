@@ -1,6 +1,6 @@
 //! Falsification tests for CRUX Magnitude U-3 (#8150) idle-unload keep-alive state machine.
 
-use realizar::idle_unload::{KeepAliveState, LifecycleAction};
+use crate::idle_unload::{KeepAliveState, LifecycleAction};
 
 #[test]
 fn u3_negative_control_in_flight_request_is_never_unloaded() {

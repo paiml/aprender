@@ -99,3 +99,7 @@ impl KeepAliveState {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "idle_unload_tests.rs"]
+mod tests;

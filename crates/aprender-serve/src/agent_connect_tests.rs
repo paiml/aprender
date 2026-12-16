@@ -1,6 +1,6 @@
 //! Falsification tests for CRUX Magnitude U-2 (#8150) `apr connect <agent>` planner.
 
-use realizar::agent_connect::{plan_agent_connect, AgentTarget, ConnectError};
+use crate::agent_connect::{plan_agent_connect, AgentTarget, ConnectError};
 use serde_json::json;
 
 #[test]
