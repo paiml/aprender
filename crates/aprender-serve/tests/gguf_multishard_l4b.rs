@@ -73,7 +73,7 @@ fn g4_handles_mixed_padding_case_insensitive_and_split_reader_caller() {
     let discovered = discover_gguf_shards(&s1).expect("mixed padding + uppercase must discover");
     assert_eq!(discovered, vec![s1, s2]);
 
-    // Production caller Qwen4SplitReader::open_from_shard fails closed on missing shard 2.
+    // Library helper Qwen4SplitReader::open_from_shard fails closed on missing shard 2.
     let solo = tmp.path().join("OnlyOne-00001-of-00002.gguf");
     fs::write(&solo, b"GGUF").expect("write solo shard 1");
     let err = realizar::gguf::qwen4_split_reader::Qwen4SplitReader::open_from_shard(&solo)
