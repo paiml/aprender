@@ -1,0 +1,10 @@
+//! Consolidated integration tests for `aprender-data`.
+
+#![allow(clippy::expect_used, clippy::unwrap_used, deprecated, non_snake_case)]
+
+mod contract_traits;
+#[cfg(feature = "doctest")]
+mod doctest_parsing_test;
+#[cfg(feature = "repl")]
+mod repl_mutation_targets;
+mod tui_snapshot_tests;

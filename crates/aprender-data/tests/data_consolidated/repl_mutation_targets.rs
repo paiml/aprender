@@ -1,5 +1,3 @@
-#![cfg(feature = "repl")]
-#![allow(clippy::unwrap_used)]
 //! Targeted mutation testing for REPL module
 //!
 //! These tests are designed to catch common mutations:
