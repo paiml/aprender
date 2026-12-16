@@ -194,4 +194,17 @@ fn uk2_2_gemma3_and_deepseek_v3_lower_deterministically_and_unknown_fails_closed
             .iter()
             .any(|n| n.op == OpKind::Custom("sliding_window_attn".to_string())));
     }
+
+    // Mistral with sliding_window > 0 and NO use_sliding_window key MUST keep sliding_window_attn.
+    let mistral = scaffold_from_hf(
+        r#"{"model_type":"mistral","hidden_size":4096,"num_hidden_layers":32,"num_attention_heads":32,"num_key_value_heads":8,"sliding_window":4096}"#,
+        &[],
+        &reg,
+    )
+    .expect("mistral scaffold");
+    assert!(mistral
+        .spec
+        .nodes
+        .iter()
+        .any(|n| n.op == OpKind::Custom("sliding_window_attn".to_string())));
 }

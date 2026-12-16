@@ -149,10 +149,11 @@ fn detect_attention_nodes(norm: &str, cfg: &Value, names: &[&str], nodes: &mut V
     if norm == "deepseek_v3" || has_tensor(names, "kv_a_proj") || has_tensor(names, "q_a_proj") {
         push_node(nodes, "mla", OpKind::Custom("mla".to_string()), None);
     }
+    let default_sw = !matches!(norm, "qwen2" | "qwen2_moe" | "qwen2_5");
     let use_sliding_window = cfg
         .get("use_sliding_window")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(default_sw);
     if is_gemma3 || (use_sliding_window && pick_usize(cfg, "sliding_window", 0) > 0) {
         push_node(
             nodes,
