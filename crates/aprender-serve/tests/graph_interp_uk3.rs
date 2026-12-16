@@ -78,6 +78,44 @@ fn uk3_executes_real_two_branch_swiglu_and_distinct_layernorm_vs_rmsnorm() {
         .expect("swiglu forward");
     assert!((got[0] - 0.0).abs() < 1e-6);
     assert!((got[1] - 5.284_782_4).abs() < 1e-4, "got {}", got[1]);
+
+    // 3. Prove 2-input residual_add sums inputs[0] + inputs[1] (NOT inputs[0] + hidden_in).
+    let par_res_spec = ModelGraphSpec {
+        architecture: "par_res".to_string(),
+        model_types: vec!["par_res".to_string()],
+        hidden_size: 2,
+        num_layers: 1,
+        num_heads: 1,
+        num_kv_heads: 1,
+        nodes: vec![
+            GraphNode {
+                id: "a".to_string(),
+                op: OpKind::Linear,
+                inputs: vec!["hidden_in".to_string()],
+                weight: Some("w_gate".to_string()),
+            },
+            GraphNode {
+                id: "b".to_string(),
+                op: OpKind::Linear,
+                inputs: vec!["hidden_in".to_string()],
+                weight: Some("w_up".to_string()),
+            },
+            GraphNode {
+                id: "sum".to_string(),
+                op: OpKind::ResidualAdd,
+                inputs: vec!["a".to_string(), "b".to_string()],
+                weight: None,
+            },
+        ],
+    };
+    let par_interp =
+        GraphInterpreter::from_json(&serde_json::to_string(&par_res_spec).expect("json"))
+            .expect("par");
+    let par_out = par_interp
+        .forward_hidden(&[1.0, 0.0], &weights)
+        .expect("par residual_add");
+    // a = [0.0, 2.0], b = [5.0, 3.0] -> a + b = [5.0, 5.0] (hidden_in was [1.0, 0.0])
+    assert_eq!(par_out, vec![5.0, 5.0]);
 }
 
 #[test]

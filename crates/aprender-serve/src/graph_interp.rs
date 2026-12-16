@@ -152,6 +152,39 @@ fn resolve_norm_weight<'a>(
     Ok(Some(w.as_slice()))
 }
 
+fn eval_residual_add(
+    node: &InterpNode,
+    x: &[f32],
+    acts: &BTreeMap<String, Vec<f32>>,
+    residual: &mut Vec<f32>,
+) -> Result<Vec<f32>, String> {
+    if node.inputs.is_empty() || node.inputs.len() > 2 {
+        return Err(format!(
+            "residual_add `{}` expects 1 or 2 inputs, got {}",
+            node.id,
+            node.inputs.len()
+        ));
+    }
+    let rhs: &[f32] = if let Some(rhs_key) = node.inputs.get(1) {
+        acts.get(rhs_key)
+            .ok_or_else(|| format!("missing residual_add rhs `{rhs_key}` for `{}`", node.id))?
+            .as_slice()
+    } else {
+        residual.as_slice()
+    };
+    if x.len() != rhs.len() {
+        return Err(format!(
+            "residual_add length mismatch for `{}`: {} vs {}",
+            node.id,
+            x.len(),
+            rhs.len()
+        ));
+    }
+    let added: Vec<f32> = x.iter().zip(rhs.iter()).map(|(a, b)| a + b).collect();
+    residual.clone_from(&added);
+    Ok(added)
+}
+
 fn eval_node(
     node: &InterpNode,
     acts: &BTreeMap<String, Vec<f32>>,
@@ -188,19 +221,7 @@ fn eval_node(
             }
             Ok(matvec_f32(x, mat, mat.len() / x.len()))
         },
-        "residual_add" => {
-            if x.len() != residual.len() {
-                return Err(format!(
-                    "residual_add length mismatch for `{}`: {} vs {}",
-                    node.id,
-                    x.len(),
-                    residual.len()
-                ));
-            }
-            let added: Vec<f32> = x.iter().zip(residual.iter()).map(|(a, b)| a + b).collect();
-            residual.clone_from(&added);
-            Ok(added)
-        },
+        "residual_add" => eval_residual_add(node, x, acts, residual),
         other => Err(format!("unimplemented op `{other}`")),
     }
 }
