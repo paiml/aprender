@@ -82,6 +82,7 @@ pub mod dirty_layout;
 pub mod dnd;
 pub mod draw;
 mod event;
+pub mod frame_budget;
 mod geometry;
 pub mod gesture;
 pub mod history;
