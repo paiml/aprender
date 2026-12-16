@@ -4,12 +4,14 @@ fn refuse_qwen4_exp(model_path: &Path) -> Result<()> {
     let Some(cfg) = find_config_json(model_path) else {
         return Ok(());
     };
-    let Ok(text) = fs::read_to_string(cfg) else {
-        return Ok(());
-    };
-    let Ok(raw) = serde_json::from_str::<serde_json::Value>(&sanitize_hf_json(&text)) else {
-        return Ok(());
-    };
+    let text = fs::read_to_string(&cfg).map_err(|e| AprenderError::FormatError {
+        message: format!("Cannot read {}: {e}", cfg.display()),
+    })?;
+    let raw = serde_json::from_str::<serde_json::Value>(&sanitize_hf_json(&text)).map_err(|e| {
+        AprenderError::FormatError {
+            message: format!("Cannot parse {}: {e}", cfg.display()),
+        }
+    })?;
     match apr_format::qwen4_exp::refusal_for_json(&raw) {
         Some(message) => Err(AprenderError::FormatError { message }),
         None => Ok(()),

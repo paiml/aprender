@@ -324,5 +324,21 @@ mod tests {
         assert!(refuse_qwen4_arch(None).is_ok());
     }
 
+    #[test]
+    fn test_refuse_qwen4_arch_fails_closed_on_invalid_utf8_config_json_8079() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let model = dir.path().join("model.safetensors");
+        std::fs::write(&model, b"").expect("seed model path");
+        let cfg = dir.path().join("config.json");
+
+        std::fs::write(&cfg, b"{\"model_type\":\"qwen4mo\xBFe\"}").expect("write invalid utf8");
+        let err = refuse_qwen4_exp(&model).expect_err("invalid UTF-8 config.json must fail closed");
+        assert!(err.to_string().contains("Cannot read"));
+
+        std::fs::write(&cfg, b"{not-json").expect("write invalid json");
+        let err2 = refuse_qwen4_exp(&model).expect_err("malformed config.json must fail closed");
+        assert!(err2.to_string().contains("Cannot parse"));
+    }
+
     include!("import_tests_infer_arch.rs");
 }
