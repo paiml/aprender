@@ -14,6 +14,7 @@
 
 pub mod cli;
 pub mod error;
+pub mod jetson_uma;
 pub mod output;
 pub mod plan_budget;
 pub mod progress;
