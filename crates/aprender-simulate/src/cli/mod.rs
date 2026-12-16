@@ -5,6 +5,7 @@
 //! with parsed arguments.
 
 mod args;
+mod bake;
 mod commands;
 mod output;
 mod schema;
