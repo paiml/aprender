@@ -13,6 +13,22 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 die() { printf 'check_msrv: error: %s\n' "$*" >&2; exit 2; }
 
+check_pkg_manifest() {
+    local f="$1"
+    awk '
+        /^\[package\]/ { in_pkg = 1; has_pkg = 1; next }
+        /^\[/ { in_pkg = 0 }
+        in_pkg && /^rust-version\.workspace[[:space:]]*=[[:space:]]*true([[:space:]]|$)/ { ws = 1 }
+        in_pkg && /^rust-version[[:space:]]*=/ { lit = 1 }
+        END {
+            if (!has_pkg) exit 3
+            if (!ws) exit 1
+            if (lit) exit 2
+            exit 0
+        }
+    ' "$f"
+}
+
 check_pins() {
     local root="${1:-$REPO_ROOT}"
     local root_toml="$root/Cargo.toml"
@@ -26,19 +42,34 @@ check_pins() {
         printf 'check_msrv: %s lacks [workspace.package] rust-version = "X.Y"\n' "$root_toml" >&2
         return 1
     fi
-    local count=0 bad=0 f
+    local count=0 bad=0 rc f
+    # Check root Cargo.toml [package] when root is also a workspace package member.
+    rc=0
+    check_pkg_manifest "$root_toml" || rc=$?
+    if [ "$rc" -ne 3 ]; then
+        count=$((count + 1))
+        if [ "$rc" -eq 1 ]; then
+            printf 'check_msrv: %s [package] lacks `rust-version.workspace = true`\n' "$root_toml" >&2
+            bad=$((bad + 1))
+        elif [ "$rc" -eq 2 ]; then
+            printf 'check_msrv: %s [package] carries a literal `rust-version = ...` beside the workspace pin\n' "$root_toml" >&2
+            bad=$((bad + 1))
+        fi
+    fi
     for f in "$root"/crates/*/Cargo.toml; do
         [ -f "$f" ] || continue
         count=$((count + 1))
-        if ! grep -Eq '^rust-version\.workspace[[:space:]]*=[[:space:]]*true([[:space:]]|$)' "$f"; then
-            printf 'check_msrv: %s lacks `rust-version.workspace = true`\n' "$f" >&2
+        rc=0
+        check_pkg_manifest "$f" || rc=$?
+        if [ "$rc" -eq 1 ] || [ "$rc" -eq 3 ]; then
+            printf 'check_msrv: %s [package] lacks `rust-version.workspace = true`\n' "$f" >&2
             bad=$((bad + 1))
-        elif grep -Eq '^rust-version[[:space:]]*=' "$f"; then
-            printf 'check_msrv: %s carries a literal `rust-version = ...` beside the workspace pin\n' "$f" >&2
+        elif [ "$rc" -eq 2 ]; then
+            printf 'check_msrv: %s [package] carries a literal `rust-version = ...` beside the workspace pin\n' "$f" >&2
             bad=$((bad + 1))
         fi
     done
-    [ "$count" -gt 0 ] || die "anti-vacuity: 0 crates/*/Cargo.toml found under $root"
+    [ "$count" -gt 0 ] || die "anti-vacuity: 0 member Cargo.toml manifests found under $root"
     [ "$bad" -eq 0 ] || return 1
     printf 'check_msrv --check-pins: PASS (%s member manifests pinned to rust-version.workspace = true)\n' "$count"
 }
@@ -95,7 +126,23 @@ self_test() {
         die "self-test: missing root workspace rust-version was not refused"
     fi
 
-    printf 'check_msrv --self-test: PASS (6/6)\n'
+    # 7. Decoy pin under [dependencies] without [package] pin must fail closed.
+    mkdir -p "$td/decoy/crates/a"
+    printf '[workspace.package]\nrust-version = "1.91"\n' > "$td/decoy/Cargo.toml"
+    printf '[package]\nname = "a"\n[dependencies.x]\nrust-version.workspace = true\n' > "$td/decoy/crates/a/Cargo.toml"
+    if check_pins "$td/decoy" >/dev/null 2>&1; then
+        die "self-test: decoy pin under [dependencies] was not refused"
+    fi
+
+    # 8. Root Cargo.toml [package] with literal rust-version = "1.10" must fail closed.
+    mkdir -p "$td/rootlit/crates/a"
+    printf '[workspace.package]\nrust-version = "1.91"\n[package]\nname = "root"\nrust-version = "1.10"\n' > "$td/rootlit/Cargo.toml"
+    printf '[package]\nname = "a"\nrust-version.workspace = true\n' > "$td/rootlit/crates/a/Cargo.toml"
+    if check_pins "$td/rootlit" >/dev/null 2>&1; then
+        die "self-test: root [package] literal rust-version was not refused"
+    fi
+
+    printf 'check_msrv --self-test: PASS (8/8)\n'
     exit 0
 }
 
@@ -114,6 +161,7 @@ case "${1:-}" in
 esac
 
 cd "$REPO_ROOT"
+check_pins "$REPO_ROOT"
 MSRV="$(grep -m1 '^rust-version' Cargo.toml | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?')"
 [ -n "$MSRV" ] || die "could not read rust-version from Cargo.toml"
 echo "Declared MSRV (Cargo.toml rust-version): $MSRV"
