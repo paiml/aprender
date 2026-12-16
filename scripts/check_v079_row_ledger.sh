@@ -12,7 +12,11 @@ die() { printf 'check_v079_row_ledger: error: %s\n' "$*" >&2; exit 2; }
 has_code_symbol() {
     local file="$1" sym="$2"
     [[ "$sym" =~ ^[A-Za-z_][A-Za-z0-9_:-]{2,}$ ]] || return 1
-    awk -v s="$sym" '!/^[[:space:]]*(\/\/|#|\/\*|\*)/ { if ($0 ~ ("(^|[^A-Za-z0-9_])" s "([^A-Za-z0-9_]|$)")) { f=1; exit 0 } } END { exit (f ? 0 : 1) }' "$file"
+    awk -v s="$sym" '{ l=$0; gsub(/\/\*[^*]*\*\//, "", l); sub(/\/\/.*$/, "", l); sub(/#.*$/, "", l); if (l ~ /^[[:space:]]*\*/) next; if (l ~ ("(^|[^A-Za-z0-9_])" s "([^A-Za-z0-9_]|$)")) { f=1; exit 0 } } END { exit (f ? 0 : 1) }' "$file"
+}
+
+valid_text_receipt() {
+    awk '{ l=tolower($0); if (l ~ /(^|[^[:alnum:]_])(fail|failed|failure|error|err)([^[:alnum:]_]|$)/) exit 1; if ($0 ~ /^[[:space:]]*(MEASURED|PASS)([^[:alnum:]_]|$)/ || $0 ~ /:[[:space:]]*(MEASURED|PASS)[[:space:]]*$/) ok=1 } END { exit (ok ? 0 : 1) }' "$1"
 }
 
 check_ledger() {
@@ -85,10 +89,10 @@ check_ledger() {
                 esac
                 if [ ! -f "$root/$pointer" ] || [ ! -s "$root/$pointer" ]; then
                     printf 'FAIL line %d (%s): missing/dir/empty receipt %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1))
-                elif [[ "$pointer" == *.json ]] && ! jq -e 'type == "object" and length > 0' "$root/$pointer" >/dev/null 2>&1; then
-                    printf 'FAIL line %d (%s): invalid/empty JSON receipt %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1))
-                elif [[ "$pointer" != *.json ]] && ! grep -qE '(PASS|MEASURED|^[A-Za-z0-9_.-]+[[:space:]]*[:=])' "$root/$pointer"; then
-                    printf 'FAIL line %d (%s): receipt lacks PASS/MEASURED/kv content %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1))
+                elif [[ "$pointer" == *.json ]] && ! jq -e 'type == "object" and length > 0 and (.state == "MEASURED" or .verdict == "PASS" or .status == "PASS") and (.verdict != "FAIL") and (.status != "FAIL") and (.state != "NOT_MEASURED")' "$root/$pointer" >/dev/null 2>&1; then
+                    printf 'FAIL line %d (%s): invalid/failed JSON receipt %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1))
+                elif [[ "$pointer" != *.json ]] && ! valid_text_receipt "$root/$pointer"; then
+                    printf 'FAIL line %d (%s): invalid/failed text receipt %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1))
                 fi
                 ;;
         esac
@@ -129,11 +133,19 @@ self_test() {
     mkdir -p "$td/root/evidence" "$td/root/crates"
     : > "$td/root/crates/empty.rs"
     printf '"bogus"\n' > "$td/root/evidence/bogus.json"
+    printf '{"verdict":"FAIL"}\n' > "$td/root/evidence/fail.json"
+    printf 'BYPASS: 0 of 12 FAILED\n' > "$td/root/evidence/bypass.txt"
+    printf 'FAILED 2 checks; PASS not reached\n' > "$td/root/evidence/notreached.txt"
     printf '// plan_envelope\nfn other() {}\n' > "$td/root/crates/comment_only.rs"
+    printf 'fn other() {}  // plan_envelope\n' > "$td/root/crates/inline_comment.rs"
     must_fail bad_dir         'J-1\t#8637\tMEASURED\tevidence/\tbad\n' "$td/root"
     must_fail bogus_json      'J-1\t#8637\tMEASURED\tevidence/bogus.json\tbad\n' "$td/root"
+    must_fail fail_json       'J-1\t#8637\tMEASURED\tevidence/fail.json\tbad\n' "$td/root"
+    must_fail bypass_txt      'J-1\t#8637\tMEASURED\tevidence/bypass.txt\tbad\n' "$td/root"
+    must_fail notreached_txt  'J-1\t#8637\tMEASURED\tevidence/notreached.txt\tbad\n' "$td/root"
     must_fail empty_coded     'J-1\t#8637\tCODED\tcrates/empty.rs\tbad\n' "$td/root"
     must_fail comment_sym     'J-1\t#8637\tCODED\tcrates/comment_only.rs:plan_envelope\tbad\n' "$td/root"
+    must_fail inline_sym      'J-1\t#8637\tCODED\tcrates/inline_comment.rs:plan_envelope\tbad\n' "$td/root"
     must_fail coded_docs      'J-1\t#8637\tCODED\tdocs/specifications/v0.79.0-speed-parity-spec.md\tbad\n'
     must_fail bad_wired_sub   'J-1\t#8637\tWIRED\tREADME.md:e\tbad\n'
     must_fail nbsp_rowid      'J-1\302\240\t#8637\tSPECIFIED\tdocs/specifications/v0.79.0-speed-parity-spec.md\tbad\n'
@@ -141,7 +153,7 @@ self_test() {
     must_fail dup_trail_space 'X-1\t#8637\tCODED\tcrates/aprender-train-common/src/jetson_uma.rs\ta\nX-1 \t#8637\tCODED\tcrates/aprender-train-common/src/jetson_uma.rs\tb\n'
     notes="$(render_notes "$DEFAULT_LEDGER")"
     grep -qF 'Not Yet Measured (NOT_MEASURED)' <<<"$notes" || die "self-test failed: render_notes missing NOT_MEASURED"
-    printf 'check_v079_row_ledger --self-test: PASS (17/17 + real ledger)\n'
+    printf 'check_v079_row_ledger --self-test: PASS (21/21 + real ledger)\n'
     exit 0
 }
 
