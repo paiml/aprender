@@ -22,6 +22,7 @@
 #![allow(clippy::cloned_instead_of_copied)]
 //! YAML manifest parser for Presentar applications.
 
+pub mod app_lower;
 mod error;
 mod executor;
 mod expression;
