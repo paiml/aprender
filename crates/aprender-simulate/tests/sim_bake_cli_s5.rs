@@ -1,5 +1,7 @@
 //! Integration tests for `apr sim bake` (`SIMBAKE S5`, `#8444`, F-3 & F-4).
 
+#![cfg(feature = "bake")]
+
 use clap::Parser;
 use simular::cli::{run_cli, Cli};
 use std::process::ExitCode;
