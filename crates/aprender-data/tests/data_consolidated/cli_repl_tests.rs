@@ -1,6 +1,3 @@
-#![allow(clippy::unwrap_used)] // Tests can use unwrap() for simplicity
-#![allow(clippy::expect_used)] // Tests can use expect() for simplicity
-#![allow(deprecated)] // assert_cmd::Command::cargo_bin deprecation
 //! CLI REPL Integration Tests (ALIM-REPL-001 through ALIM-REPL-007)
 //!
 //! Test Approach: CLI integration tests with `assert_cmd`
@@ -10,8 +7,6 @@
 //! - Integration tests: 10+ scenarios
 //! - CLI interaction validated
 //! - User experience verified
-
-#![allow(non_snake_case)] // Test naming convention: test_ALIM_REPL_<req>_<scenario>
 
 use assert_cmd::Command;
 use predicates::prelude::*;

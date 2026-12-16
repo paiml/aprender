@@ -1,5 +1,3 @@
-#![cfg(feature = "repl")]
-#![allow(clippy::unwrap_used)]
 //! Property-based tests for REPL module (ALIM-REPL-001 through ALIM-REPL-007)
 //!
 //! Uses proptest to verify invariants hold across random inputs.
