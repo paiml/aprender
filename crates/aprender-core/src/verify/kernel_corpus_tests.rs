@@ -1,6 +1,6 @@
 //! Falsification tests for CRUX Magnitude K-2 (#8150) fixed numerical corpus.
 
-use aprender::verify::kernel_corpus::{
+use crate::verify::kernel_corpus::{
     classify_corpus_outcome, generate_corpus_case, CorpusCase, CorpusVerdict, SideOutcome,
 };
 

@@ -1,6 +1,6 @@
 //! Falsification tests for CRUX Magnitude L-2 (#8150) logits KL quality verdict.
 
-use aprender::verify::logits_kl::{evaluate_logits_quality, LogitsVerdict};
+use crate::verify::logits_kl::{evaluate_logits_quality, LogitsVerdict};
 
 #[test]
 fn l2_negative_control_self_comparison_gives_kl_zero_and_within_noise() {
