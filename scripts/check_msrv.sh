@@ -58,10 +58,14 @@ check_pins() {
     fi
     for f in "$root"/crates/*/Cargo.toml; do
         [ -f "$f" ] || continue
-        count=$((count + 1))
         rc=0
         check_pkg_manifest "$f" || rc=$?
-        if [ "$rc" -eq 1 ] || [ "$rc" -eq 3 ]; then
+        # Virtual sub-workspaces (no [package] table, e.g. facades/aprender-present/aprender-test)
+        if [ "$rc" -eq 3 ]; then
+            continue
+        fi
+        count=$((count + 1))
+        if [ "$rc" -eq 1 ]; then
             printf 'check_msrv: %s [package] lacks `rust-version.workspace = true`\n' "$f" >&2
             bad=$((bad + 1))
         elif [ "$rc" -eq 2 ]; then
