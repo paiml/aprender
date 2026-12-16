@@ -451,7 +451,7 @@ spec:
 The API has comprehensive test coverage:
 
 - **26 unit tests** in `src/api.rs` covering all endpoints and error cases
-- **10 integration tests** in `tests/integration_multi_model_api.rs` for multi-model functionality
+- **10 integration tests** in `tests/integration_domain_harness/integration_multi_model_api.rs` for multi-model functionality
 - **100% mutation score** on mutation testing (18/18 mutants caught)
 
 Run tests:
@@ -479,4 +479,4 @@ Benchmarks on AMD64 with SIMD acceleration:
 ## Related Examples
 
 - See [`examples/api_server.rs`](https://github.com/paiml/realizar/blob/main/examples/api_server.rs) for complete working example
-- See [`tests/integration_multi_model_api.rs`](https://github.com/paiml/realizar/blob/main/tests/integration_multi_model_api.rs) for usage patterns
+- See [`tests/integration_domain_harness/integration_multi_model_api.rs`](https://github.com/paiml/realizar/blob/main/tests/integration_domain_harness/integration_multi_model_api.rs) for usage patterns

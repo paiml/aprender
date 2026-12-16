@@ -137,7 +137,7 @@ fn test_falsification_coverage() {
 
 ## Example: Integration Test Suite
 
-See `/tests/cuda_edge_cases.rs` for a complete integration test suite demonstrating all frameworks:
+See `/tests/cuda_harness/cuda_edge_cases.rs` for a complete integration test suite demonstrating all frameworks:
 
 ```bash
 cargo test cuda_edge_cases --features cuda-testing
