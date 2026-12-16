@@ -60,11 +60,17 @@ build_scorecard() {
     [ -d "$receipt_dir" ] || die "receipt directory not found: $receipt_dir"
 
     local req_cells=() c
+    local -A seen_cells=()
     while IFS= read -r c; do
-        [ -n "$c" ] && req_cells+=("$c")
+        [ -n "$c" ] || continue
+        if [ -n "${seen_cells[$c]:-}" ]; then
+            die "duplicate required cell '$c' in $contract_path"
+        fi
+        seen_cells["$c"]=1
+        req_cells+=("$c")
     done < <(read_contract_cells "$contract_path")
     local min_cells=9
-    [ "${#req_cells[@]}" -ge "$min_cells" ] || die "anti-vacuity: expected at least $min_cells required cells in $contract_path, got ${#req_cells[@]}"
+    [ "${#req_cells[@]}" -ge "$min_cells" ] || die "anti-vacuity: expected at least $min_cells distinct required cells in $contract_path, got ${#req_cells[@]}"
 
     local files=() f
     while IFS= read -r -d '' f; do
@@ -229,7 +235,13 @@ EOF
         die "verify: expected failure on narrowed 1-cell contract (< 9 required cells)"
     fi
 
-    printf 'parity_scorecard verify-scorecard: PASS (12/12, 9 contract cells + 10-cell I-07 fixture)\n'
+    # 13. Negative control: 9 duplicate cells must fail closed (must have >= 9 distinct cells)
+    sed 's/required_cells in {[^}]*}/required_cells in {cuda_x64, cuda_x64, cuda_x64, cuda_x64, cuda_x64, cuda_x64, cuda_x64, cuda_x64, cuda_x64}/' "$CONTRACT" > "$td/dup9.yaml"
+    if bash "$0" --contract "$td/dup9.yaml" --dir "$td/ok" --format json >/dev/null 2>&1; then
+        die "verify: expected failure on 9 duplicate required_cells"
+    fi
+
+    printf 'parity_scorecard verify-scorecard: PASS (13/13, 9 distinct contract cells + 10-cell I-07 fixture)\n'
     exit 0
 }
 
