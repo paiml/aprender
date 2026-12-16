@@ -156,12 +156,12 @@ impl GraphInterpreter {
                 "residual_add" => {
                     let added: Vec<f32> =
                         x.iter().zip(residual.iter()).map(|(a, b)| a + b).collect();
-                    residual = added.clone();
+                    residual.clone_from(&added);
                     added
                 },
                 _ => x.clone(),
             };
-            last = y.clone();
+            last.clone_from(&y);
             acts.insert(node.id.clone(), y);
         }
         Ok(last)
