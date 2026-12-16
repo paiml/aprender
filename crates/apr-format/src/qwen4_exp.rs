@@ -50,28 +50,27 @@ fn fold_confusable(c: char) -> char {
     }
 }
 
+fn normalize_id(s: &str) -> String {
+    s.chars()
+        .map(fold_confusable)
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
 /// Is this `model_type` / `architectures` pair a Qwen4 (`qwen4_exp` or `qwen4_moe` / `qwen4exp`) checkpoint?
 #[must_use]
 pub fn is_qwen4_exp(model_type: Option<&str>, architectures: &[String]) -> bool {
     let type_match = model_type.is_some_and(|mt| {
-        let norm: String = mt
-            .chars()
-            .map(fold_confusable)
-            .filter(char::is_ascii_alphanumeric)
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
         matches!(
-            norm.as_str(),
+            normalize_id(mt).as_str(),
             "qwen4" | "qwen4exp" | "qwen4exptext" | "qwen4moe" | "qwen4moetext"
         )
     });
     type_match
-        || architectures.iter().any(|a| {
-            matches!(
-                a.trim(),
-                ARCHITECTURE | MOE_ARCHITECTURE | MOE_COND_ARCHITECTURE
-            )
-        })
+        || architectures
+            .iter()
+            .any(|a| normalize_id(a).starts_with("qwen4"))
 }
 
 /// The named refusal text for the given op names.
@@ -138,6 +137,8 @@ mod tests {
             r#"{"architectures":["Qwen4ExpForConditionalGeneration"]}"#,
             r#"{"architectures":["Qwen4MoeForCausalLM"]}"#,
             r#"{"architectures":["Qwen4MoeForConditionalGeneration"]}"#,
+            r#"{"architectures":["qwen4moeforcausallm"]}"#,
+            r#"{"architectures":["qwen4expforconditionalgeneration"]}"#,
             r#"{"model_type":"x","text_config":{"model_type":"qwen4_exp_text"}}"#,
             r#"{"model_type":"x","text_config":{"model_type":"qwen4_moe_text"}}"#,
         ] {
