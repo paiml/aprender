@@ -1,23 +1,25 @@
 //! #8150 CT-1: Verification tests for `contracts/crux-magnitude-measurement-v1.yaml`.
 
-use std::path::PathBuf;
-
 use crate::error::Severity;
-use crate::schema::{parse_contract, validate_contract};
+use crate::schema::{parse_contract, validate_contract, ContractKind};
 
 const CONTRACT_REL: &str = "contracts/crux-magnitude-measurement-v1.yaml";
 
-fn contract_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(CONTRACT_REL)
-}
-
 #[test]
 fn crux_ct1_contract_parses_and_validates_cleanly() {
-    let path = contract_path();
+    let Some(path) = crate::workspace_path_or_skip!(
+        "crux_ct1_contract_parses_and_validates_cleanly",
+        CONTRACT_REL
+    ) else {
+        return;
+    };
     let contract =
         parse_contract(&path).unwrap_or_else(|e| panic!("failed to parse {}: {e}", path.display()));
+    assert_eq!(
+        contract.kind(),
+        ContractKind::Kernel,
+        "CRUX measurement contract must be kind: kernel so equation validation executes"
+    );
     let violations = validate_contract(&contract);
     let errors: Vec<_> = violations
         .iter()
@@ -33,44 +35,71 @@ fn crux_ct1_contract_parses_and_validates_cleanly() {
         .references
         .iter()
         .any(|r| r == "aprender#8150"));
+    assert!(contract.proof_obligations.len() >= 3);
+    assert!(contract.kani_harnesses.len() >= 2);
+    assert!(contract.qa_gate.is_some());
 }
 
 #[test]
 fn crux_ct1_contract_declares_all_required_measurement_invariants() {
-    let path = contract_path();
-    let raw = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let Some(path) = crate::workspace_path_or_skip!(
+        "crux_ct1_contract_declares_all_required_measurement_invariants",
+        CONTRACT_REL
+    ) else {
+        return;
+    };
     let contract = parse_contract(&path).expect("parse CRUX contract");
 
-    for eq_name in [
-        "measured_competitor_baseline",
-        "immutable_commit_pinning",
-        "explicit_measurement_state",
-        "hardware_tuple_and_quiet_host",
-        "positive_finite_metrics_with_units",
-    ] {
-        assert!(
-            contract.equations.contains_key(eq_name),
-            "missing required CRUX equation `{eq_name}`"
-        );
-    }
+    let baseline = contract
+        .equations
+        .get("measured_competitor_baseline")
+        .expect("missing equation `measured_competitor_baseline`");
+    assert!(
+        baseline.formula.contains("trial_count >= 10"),
+        "formula must require trial_count >= 10: {}",
+        baseline.formula
+    );
+    assert!(
+        baseline
+            .preconditions
+            .iter()
+            .any(|p| p.contains("trial_count >= 10")),
+        "preconditions must require trial_count >= 10: {:?}",
+        baseline.preconditions
+    );
+    assert!(baseline.formula.contains("synthetic == false"));
+    assert!(baseline.formula.contains("derived == false"));
 
-    for required_token in [
-        "synthetic == false",
-        "derived == false",
-        "[0-9a-f]{40}",
-        "MEASURED",
-        "NOT_MEASURED",
-        "hardware_tuple",
-        "throughput_tok_s.is_finite()",
-        "latency_ms.is_finite()",
-        "tok/s",
-    ] {
-        assert!(
-            raw.contains(required_token),
-            "CRUX contract missing required invariant token `{required_token}`"
-        );
-    }
+    let pin = contract
+        .equations
+        .get("immutable_commit_pinning")
+        .expect("missing equation `immutable_commit_pinning`");
+    assert!(pin.formula.contains("len(apr_commit) == 40"));
+    assert!(pin.formula.contains("len(baseline_commit) == 40"));
+    assert!(pin.domain.as_deref().unwrap_or("").contains("[0-9a-f]{40}"));
+
+    let state = contract
+        .equations
+        .get("explicit_measurement_state")
+        .expect("missing equation `explicit_measurement_state`");
+    assert!(state.formula.contains("MEASURED"));
+    assert!(state.formula.contains("NOT_MEASURED"));
+
+    let host = contract
+        .equations
+        .get("hardware_tuple_and_quiet_host")
+        .expect("missing equation `hardware_tuple_and_quiet_host`");
+    assert!(host.formula.contains("hardware_tuple"));
+    assert!(host.formula.contains("host_quiet == true"));
+
+    let metrics = contract
+        .equations
+        .get("positive_finite_metrics_with_units")
+        .expect("missing equation `positive_finite_metrics_with_units`");
+    assert!(metrics.formula.contains("throughput_tok_s.is_finite()"));
+    assert!(metrics.formula.contains("latency_ms.is_finite()"));
+    assert!(metrics.formula.contains("tok/s"));
+    assert!(metrics.formula.contains("output_equivalent == true"));
 
     assert_eq!(contract.falsification_tests.len(), 5);
     for id in [
