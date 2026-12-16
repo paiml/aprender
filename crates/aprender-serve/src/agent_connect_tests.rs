@@ -272,4 +272,16 @@ fn d16_idempotent_reconnect_then_disconnect_preserves_original_state() {
         disconnect_agent_config(AgentTarget::ClaudeCode, unconnected.clone(), None),
         Ok(unconnected)
     );
+
+    // Case 6: malformed backup metadata fails closed and never deletes the live endpoint.
+    for bad_backup in [json!("junk"), json!({"present": true})] {
+        let cfg = json!({
+            "anthropicBaseUrl": "https://api.anthropic.com",
+            "_aprBackupAnthropicBaseUrl": bad_backup
+        });
+        assert_eq!(
+            disconnect_agent_config(AgentTarget::ClaudeCode, cfg, None),
+            Err(ConnectError::MalformedBackup)
+        );
+    }
 }

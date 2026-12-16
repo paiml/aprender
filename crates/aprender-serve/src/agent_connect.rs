@@ -87,6 +87,8 @@ pub enum ConnectError {
     GlobalBackupRequired,
     /// Existing config JSON is not a JSON object.
     ConfigNotObject,
+    /// Embedded `_aprBackup*` metadata is malformed; refusing to mutate endpoint.
+    MalformedBackup,
 }
 
 impl fmt::Display for ConnectError {
@@ -104,6 +106,12 @@ impl fmt::Display for ConnectError {
                 "global agent config write requires a non-empty backup_path; nothing written"
             ),
             Self::ConfigNotObject => write!(f, "existing agent config root must be a JSON object"),
+            Self::MalformedBackup => {
+                write!(
+                    f,
+                    "malformed _aprBackup metadata; refusing to mutate endpoint"
+                )
+            },
         }
     }
 }
@@ -170,11 +178,17 @@ pub fn plan_agent_connect(
     )
 }
 
-fn decode_backup(val: &Value) -> Option<Value> {
-    let obj = val.as_object()?;
-    (obj.get("present").and_then(Value::as_bool) == Some(true))
-        .then(|| obj.get("value").cloned())
-        .flatten()
+fn decode_backup(val: &Value) -> Result<Option<Value>, ConnectError> {
+    let obj = val.as_object().ok_or(ConnectError::MalformedBackup)?;
+    match obj.get("present").and_then(Value::as_bool) {
+        Some(false) => Ok(None),
+        Some(true) => obj
+            .get("value")
+            .cloned()
+            .map(Some)
+            .ok_or(ConnectError::MalformedBackup),
+        None => Err(ConnectError::MalformedBackup),
+    }
 }
 
 /// Plan an `apr connect` update with an explicit [`ConnectScope`].
@@ -224,7 +238,10 @@ pub fn plan_agent_connect_with_scope(
             obj.insert(backup_key.to_string(), entry);
         }
         obj.insert(endpoint_key.to_string(), target_val);
-        obj.get(backup_key).and_then(decode_backup)
+        obj.get(backup_key)
+            .map(decode_backup)
+            .transpose()?
+            .flatten()
     };
     let run_command = match agent {
         AgentTarget::ClaudeCode => format!("ANTHROPIC_BASE_URL={base_url} claude"),
@@ -255,13 +272,15 @@ pub fn disconnect_agent_config(
     let Value::Object(mut obj) = existing_config else {
         return Err(ConnectError::ConfigNotObject);
     };
-    let Some(backup) = obj.remove(agent.backup_key()) else {
+    let Some(backup) = obj.get(agent.backup_key()) else {
         if let Some(prev) = previous_value {
             obj.insert(agent.endpoint_key().to_string(), prev);
         }
         return Ok(Value::Object(obj));
     };
-    match decode_backup(&backup) {
+    let restored = decode_backup(backup)?;
+    obj.remove(agent.backup_key());
+    match restored {
         Some(prev) => {
             obj.insert(agent.endpoint_key().to_string(), prev);
         },
