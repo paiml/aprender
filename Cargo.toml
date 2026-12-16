@@ -982,4 +982,10 @@ opt-level = 3
 [profile.dev.package.serde_norway]
 opt-level = 3
 
+# Explicit panic = "unwind" preserves catch_unwind safety across serve, mcp, and qualify.
+[profile.release]
+lto = "thin"
+strip = true
+panic = "unwind"
+
 
