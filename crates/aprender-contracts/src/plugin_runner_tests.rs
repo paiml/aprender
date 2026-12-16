@@ -115,3 +115,36 @@ fn pv2_run_wrong_digest_refuses_before_executing_binary() {
         "unverified binary MUST NOT be executed before SHA-256 digest check"
     );
 }
+
+#[test]
+fn pv2_run_hanging_self_test_times_out_promptly() {
+    use crate::plugin_protocol::PV_PLUGIN_PROTOCOL_V1;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let stub = write_stub(tmp.path(), "pv-plugin-hang-st", "sleep 600");
+    let sha = "a".repeat(64);
+    let manifest = PluginManifest {
+        protocol: PV_PLUGIN_PROTOCOL_V1.to_string(),
+        name: "pv-plugin-hang-st".to_string(),
+        version: "0.1.0".to_string(),
+        binary: stub.display().to_string(),
+        sha256: sha.clone(),
+        supported_styles: vec!["api".to_string()],
+        self_test_arg: "--self-test".to_string(),
+    };
+    let req = PluginVerifyRequest {
+        protocol: PV_PLUGIN_PROTOCOL_V1.to_string(),
+        style: "api".to_string(),
+        contract_path: "api.yaml".to_string(),
+        contract_yaml: "metadata: {}\n".to_string(),
+    };
+    let started = Instant::now();
+    let err = run_verified_plugin_with_timeout(&manifest, &sha, &req, Duration::from_millis(100))
+        .expect_err("hanging --self-test must time out");
+    assert_eq!(err, PluginRunnerError::Timeout { timeout_ms: 100 });
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "hanging --self-test blocked return: {:?}",
+        started.elapsed()
+    );
+}
