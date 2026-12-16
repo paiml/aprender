@@ -1,22 +1,22 @@
-# Declarative manifest for the 12-model paiml/* Hugging Face viral showcase (v0.79.0).
+# Declarative manifest for the 12-model Qwen4-first paiml/* HF viral showcase (v0.79.0).
 # Spec: docs/specifications/v0.79.0-speed-parity-spec.md (§5, H-1..H-12)
 # Verified offline in <5s via: bash scripts/publish_hf_showcase.sh --verify-showcase
 schema: apr-hf-showcase-v1
 org: paiml
 models:
   - id: H-1
-    repo: paiml/apr-qwen3-0.6b-rust-qlora
-    alias: apr-rust-qlora
-    base: Qwen/Qwen3-0.6B
+    repo: paiml/apr-qwen4-0.6b-rust-qlora
+    alias: apr-qwen4-qlora
+    base: Qwen/Qwen4-0.6B-Instruct
     license: apache-2.0
     max_mb: 450
     verb: finetune
     formats: [apr, gguf]
     target: cpu,cuda,jetson,wasm
   - id: H-2
-    repo: paiml/apr-qwen2.5-coder-1.5b-qlora
-    alias: apr-coder-1.5b
-    base: Qwen/Qwen2.5-Coder-1.5B-Instruct
+    repo: paiml/apr-qwen4-coder-1.5b-qlora
+    alias: apr-qwen4-coder-1.5b
+    base: Qwen/Qwen4-Coder-1.5B-Instruct
     license: apache-2.0
     max_mb: 1050
     verb: serve
@@ -41,45 +41,45 @@ models:
     formats: [apr, gguf]
     target: wasm_webgpu,wasm_simd128
   - id: H-5
-    repo: paiml/apr-qwen3-1.7b-distilled-0.6b
-    alias: apr-distilled-0.6b
-    base: Qwen/Qwen3-0.6B
+    repo: paiml/apr-qwen4-1.7b-distilled-0.6b
+    alias: apr-qwen4-distilled-0.6b
+    base: Qwen/Qwen4-0.6B-Instruct
     license: apache-2.0
     max_mb: 450
     verb: distill
     formats: [apr, gguf]
     target: cpu,cuda,jetson
   - id: H-6
-    repo: paiml/apr-coder-math-1.5b-ties-merge
-    alias: apr-coder-math-merge
-    base: Qwen/Qwen2.5-Coder-1.5B-Instruct
+    repo: paiml/apr-qwen4-coder-math-1.5b-ties-merge
+    alias: apr-qwen4-coder-math-merge
+    base: Qwen/Qwen4-Coder-1.5B-Instruct
     license: apache-2.0
     max_mb: 1050
     verb: merge
     formats: [apr, gguf]
     target: cuda,metal,jetson
   - id: H-7
-    repo: paiml/apr-qwen3-0.6b-pruned-30pct
-    alias: apr-pruned-0.6b
-    base: Qwen/Qwen3-0.6B
+    repo: paiml/apr-qwen4-0.6b-pruned-30pct
+    alias: apr-qwen4-pruned-0.6b
+    base: Qwen/Qwen4-0.6B-Instruct
     license: apache-2.0
     max_mb: 320
     verb: prune
     formats: [apr, gguf]
     target: jetson,cpu,wasm
   - id: H-8
-    repo: paiml/apr-qwen3-1.7b-imatrix-q3k
-    alias: apr-imatrix-q3k
-    base: Qwen/Qwen3-1.7B
+    repo: paiml/apr-qwen4-1.7b-imatrix-q3k
+    alias: apr-qwen4-imatrix-q3k
+    base: Qwen/Qwen4-1.7B-Instruct
     license: apache-2.0
     max_mb: 900
     verb: quantize
     formats: [apr, gguf]
     target: jetson,cpu,cuda
   - id: H-9
-    repo: paiml/apr-jetson-qwen3.5-2b-edge
-    alias: apr-jetson-edge
-    base: Qwen/Qwen3.5-2B-Instruct
+    repo: paiml/apr-jetson-qwen4-2b-edge
+    alias: apr-jetson-qwen4-edge
+    base: Qwen/Qwen4-2B-Instruct
     license: apache-2.0
     max_mb: 1400
     verb: edge-qlora
@@ -104,20 +104,11 @@ models:
     formats: [apr, gguf]
     target: cpu,wasm,jetson
   - id: H-12
-    repo: paiml/apr-tiny-moe-4x150m-route
-    alias: apr-tiny-moe
-    base: paiml/apr-tiny-moe-4x150m-base
+    repo: paiml/apr-qwen4-tiny-moe-4x150m-route
+    alias: apr-qwen4-tiny-moe
+    base: paiml/apr-qwen4-tiny-moe-4x150m-base
     license: apache-2.0
     max_mb: 420
     verb: moe-route
     formats: [apr, gguf]
     target: cpu,cuda,jetson
-  - id: H-13
-    repo: paiml/apr-qwen4-1b-qsa-ple
-    alias: apr-qwen4-1b
-    base: Qwen/Qwen4-1B-Instruct
-    license: apache-2.0
-    max_mb: 950
-    verb: qwen4-qsa-ple
-    formats: [apr, gguf]
-    target: cuda,cpu,jetson_uma
