@@ -9,17 +9,23 @@ die() { printf 'check_msrv: error: %s\n' "$*" >&2; exit 2; }
 
 check_pkg_manifest() {
     awk '
-        /^[[:space:]]*\[[[:space:]]*["'\'']?workspace(\.[^]]*)?["'\'']?[[:space:]]*\][[:space:]]*(#.*)?$/ { has_ws = 1; in_pkg = 0; next }
-        /^[[:space:]]*\[[[:space:]]*["'\'']?package["'\'']?[[:space:]]*\][[:space:]]*(#.*)?$/ { in_pkg = 1; has_pkg = 1; next }
-        /^[[:space:]]*\[/ { in_pkg = 0 }
-        /^[[:space:]]*["'\'']?package["'\'']?[[:space:]]*=/ { bad_inline = 1 }
-        in_pkg && /^[[:space:]]*rust-version\.workspace[[:space:]]*=[[:space:]]*true([[:space:]]|#|$)/ { ws = 1; next }
-        in_pkg && /^[[:space:]]*["'\'']?rust-version["'\'']?[[:space:]]*=/ { lit = 1 }
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*\[/ {
+            if ($0 ~ /\\/) { bad = 1 }
+            if ($0 ~ /^\[workspace(\.package)?\]([[:space:]]|#|$)/) { has_ws = 1; in_wp = ($0 ~ /^\[workspace\.package\]/); in_pkg = 0; next }
+            if ($0 ~ /^\[package\]([[:space:]]|#|$)/) { has_pkg = 1; in_pkg = 1; in_wp = 0; next }
+            in_pkg = 0; in_wp = 0; next
+        }
+        /^[[:space:]]*["'\'']?package["'\'']?[[:space:]]*(=|\.)/ { bad = 1 }
+        /rust-version/ {
+            if (in_wp && $0 ~ /^rust-version(\.workspace[[:space:]]*=[[:space:]]*true|[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+(\.[0-9]+)?")([[:space:]]|#|$)/) { next }
+            if (in_pkg && $0 ~ /^rust-version\.workspace[[:space:]]*=[[:space:]]*true([[:space:]]|#|$)/) { ws = 1; next }
+            bad = 1
+        }
         END {
-            if (bad_inline) exit 2
+            if (bad) exit 2
             if (!has_pkg) { if (has_ws) exit 3; exit 1 }
             if (!ws) exit 1
-            if (lit) exit 2
             exit 0
         }
     ' "$1"
@@ -73,7 +79,9 @@ self_test() {
     t indquot 1 "$wp" '[package]\nname = "a"\nrust-version.workspace = true\n  "rust-version" = "1.70"\n'
     t spcpkg  1 "$wp" '[ package ]\nname = "a"\nrust-version = "1.10"\n'
     t inlpkg  1 "$wp" 'package = { name = "a", rust-version = "1.10" }\n'
-    printf 'check_msrv --self-test: PASS (11/11)\n'
+    t dotws   1 "$wp" '[workspace.metadata]\nx = 1\npackage.rust-version = "1.10"\n'
+    t uesc    1 "$wp" '["\\u0070ackage"]\nname = "a"\nrust-version = "1.10"\n'
+    printf 'check_msrv --self-test: PASS (13/13)\n'
     exit 0
 }
 
