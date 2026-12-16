@@ -159,3 +159,27 @@ fn opening_from_shard_2_resolves_full_ordered_shard_set() {
         1
     );
 }
+
+#[test]
+fn duplicate_case_variant_shard_index_fails_closed_naming_both_paths() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let upper = dir.path().join("Qwen-00001-of-00002.gguf");
+    let lower = dir.path().join("qwen-00001-of-00002.gguf");
+    let shard2 = dir.path().join("Qwen-00002-of-00002.gguf");
+    write_minimal_gguf(&upper, Some(2), &[("a.weight", 4)]);
+    write_minimal_gguf(&lower, Some(2), &[("b.weight", 4)]);
+    write_minimal_gguf(&shard2, Some(2), &[("c.weight", 4)]);
+
+    let err =
+        discover_gguf_shards(&upper).expect_err("colliding shard 1 filenames must fail closed");
+    assert!(
+        matches!(
+            err,
+            ShardDiscoveryError::DuplicateShard { shard_index: 1, .. }
+        ),
+        "unexpected error: {err:?}"
+    );
+    let msg = err.to_string();
+    assert!(msg.contains("Qwen-00001-of-00002.gguf"), "{msg}");
+    assert!(msg.contains("qwen-00001-of-00002.gguf"), "{msg}");
+}

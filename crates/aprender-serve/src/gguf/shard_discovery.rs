@@ -80,6 +80,15 @@ pub enum ShardDiscoveryError {
         /// Underlying loader error description.
         detail: String,
     },
+    /// Two sibling shard files in the same directory collide on the same shard index.
+    DuplicateShard {
+        /// 1-based colliding shard index.
+        shard_index: usize,
+        /// First colliding sibling path.
+        first_path: PathBuf,
+        /// Second colliding sibling path.
+        second_path: PathBuf,
+    },
 }
 
 impl fmt::Display for ShardDiscoveryError {
@@ -126,6 +135,16 @@ impl fmt::Display for ShardDiscoveryError {
             Self::ShardLoadFailed { path, detail } => {
                 write!(f, "failed to load GGUF shard {}: {detail}", path.display())
             }
+            Self::DuplicateShard {
+                shard_index,
+                first_path,
+                second_path,
+            } => write!(
+                f,
+                "duplicate GGUF shard index {shard_index}: {} conflicts with {}",
+                first_path.display(),
+                second_path.display()
+            ),
         }
     }
 }
@@ -177,19 +196,34 @@ pub fn parse_gguf_shard_name(path: &Path) -> Option<GgufShardSpec> {
     Some(spec)
 }
 
-fn scan_sibling_shards(parent: &Path, spec: &GgufShardSpec) -> BTreeMap<usize, PathBuf> {
-    let mut by_index = BTreeMap::new();
+fn scan_sibling_shards(
+    parent: &Path,
+    spec: &GgufShardSpec,
+) -> Result<BTreeMap<usize, PathBuf>, ShardDiscoveryError> {
+    let mut by_index: BTreeMap<usize, PathBuf> = BTreeMap::new();
     let Ok(entries) = std::fs::read_dir(parent) else {
-        return by_index;
+        return Ok(by_index);
     };
-    for p in entries.flatten().map(|e| e.path()).filter(|p| p.is_file()) {
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    paths.sort();
+    for p in paths {
         if let Some(other) = parse_gguf_shard_name(&p) {
             if other.stem.eq_ignore_ascii_case(&spec.stem) && other.total == spec.total {
-                by_index.entry(other.index).or_insert(p);
+                if let Some(first_path) = by_index.insert(other.index, p.clone()) {
+                    return Err(ShardDiscoveryError::DuplicateShard {
+                        shard_index: other.index,
+                        first_path,
+                        second_path: p,
+                    });
+                }
             }
         }
     }
-    by_index
+    Ok(by_index)
 }
 
 /// Discover all sibling GGUF shards in order `1..=M`.
@@ -197,7 +231,8 @@ fn scan_sibling_shards(parent: &Path, spec: &GgufShardSpec) -> BTreeMap<usize, P
 /// For a non-sharded `.gguf` path, returns `Ok(vec![path.to_path_buf()])`.
 /// For a sharded path, matches siblings by `(stem, index, total)` across both
 /// canonical zero-padded names and mixed-padding / case-variant filenames,
-/// failing closed naming the expected missing shard if any is absent.
+/// failing closed naming the expected missing shard if any is absent or
+/// colliding sibling paths if duplicate indices exist.
 pub fn discover_gguf_shards(path: &Path) -> Result<Vec<PathBuf>, ShardDiscoveryError> {
     let Some(raw) = parse_raw_shard_suffix(path) else {
         return Ok(vec![path.to_path_buf()]);
@@ -214,7 +249,7 @@ pub fn discover_gguf_shards(path: &Path) -> Result<Vec<PathBuf>, ShardDiscoveryE
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let mut by_index = scan_sibling_shards(parent, &spec);
+    let mut by_index = scan_sibling_shards(parent, &spec)?;
     let mut shards = Vec::with_capacity(spec.total);
     for i in 1..=spec.total {
         if let Some(found) = by_index.remove(&i) {
