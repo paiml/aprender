@@ -20,7 +20,7 @@ verify_receipt() {
         printf 'FAIL: invalid JSON object in %s\n' "$file" >&2; return 1
     fi
     err_msg="$(jq -r '
-        def bad_sha: (type != "string") or (test("^[0-9a-f]{40}$") | not) or (test("^0{40}$"));
+        def bad_sha: (type != "string") or (length != 40) or (test("\\A[0-9a-f]{40}\\z") | not) or test("\\A0{40}\\z");
         def bad_pos: (type != "number") or (isnan) or (isinfinite) or (. <= 0);
         def bad_int2: (type != "number") or ((. | floor) != .) or (. < 2);
         if (.commit_sha | bad_sha) then "invalid or all-zero commit_sha"
@@ -93,6 +93,8 @@ self_test() {
         "{\"commit_sha\":\"$zero_sha\",\"shard_count\":2,\"archive_build_s\":30.0,\"shard_run_s\":[10.0,9.0],\"naive_build_s\":100.0,\"total_archive_s\":40.0,\"speedup_ratio\":2.5}"
     t short_sha 1 'commit_sha' \
         "{\"commit_sha\":\"deadbeef\",\"shard_count\":2,\"archive_build_s\":30.0,\"shard_run_s\":[10.0,9.0],\"naive_build_s\":100.0,\"total_archive_s\":40.0,\"speedup_ratio\":2.5}"
+    t newline_sha 1 'commit_sha' \
+        "{\"commit_sha\":\"${sha}\\n\",\"shard_count\":2,\"archive_build_s\":30.0,\"shard_run_s\":[10.0,9.0],\"naive_build_s\":100.0,\"total_archive_s\":40.0,\"speedup_ratio\":2.5}"
     t zero_dur 1 'archive_build_s' \
         "{\"commit_sha\":\"$sha\",\"shard_count\":2,\"archive_build_s\":0,\"shard_run_s\":[10.0,9.0],\"naive_build_s\":100.0,\"total_archive_s\":10.0,\"speedup_ratio\":10.0}"
     t neg_shard 1 'shard_run_s element' \
@@ -108,7 +110,7 @@ self_test() {
     [ "$miss_rc" -eq 1 ] || die "self-test missing_file: rc=$miss_rc want 1"
     grep -qE 'missing or empty' <<<"$miss_out" || die "self-test missing_file: unexpected output $miss_out"
 
-    printf 'bench_nextest_archive --self-test: PASS (10/10)\n'
+    printf 'bench_nextest_archive --self-test: PASS (11/11)\n'
     exit 0
 }
 
