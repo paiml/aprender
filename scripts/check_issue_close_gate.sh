@@ -18,7 +18,7 @@ check_template() {
 check_issue_file() {
     local md="$1" rel="${2:-}" qa="${3:-}"
     [ -f "$md" ] || die "issue file not found: $md"
-    local stats unchecked rest close_req
+    local stats unchecked rest unclosed close_req
     stats=$(awk '
         {
             raw = $0
@@ -47,13 +47,20 @@ check_issue_file() {
                 r = line; sub(/^close-requires:[[:space:]]*/, "", r); req = r
             }
         }
-        END { printf "%d\t%d\t%s\n", u + 0, c + 0, req }
+        END { printf "%d\t%d\t%s\n", u + 0, in_fence + 0, req }
     ' "$md")
     unchecked="${stats%%	*}"
     rest="${stats#*	}"
+    unclosed="${rest%%	*}"
     close_req="${rest#*	}"
 
     emit_label() { [ -n "$rel" ] && printf 'LABEL: released-in-%s\n' "$rel" || true; }
+
+    if [ "$unclosed" -ne 0 ]; then
+        printf 'SKIP: unclosed code fence\n'
+        emit_label
+        return 1
+    fi
 
     if [ "$unchecked" -gt 0 ]; then
         printf 'SKIP: unchecked rows (%s)\n' "$unchecked"
@@ -112,7 +119,9 @@ self_test() {
     t apr_dash_qa     1 '^SKIP: capability qa gate' 'close-requires: apr-qa model.gguf\n- [x] done\n' '' 'FAIL Capability Match\n'
     t backtick_info   1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n```x`y\n- [ ] real open after invalid fence\n'
     t indent4_fence   1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n    ```\n- [ ] real open after 4-space indent\n'
-    printf 'check_issue_close_gate --self-test: PASS (15/15 + epic.md template)\n'
+    t unclosed_fence  1 '^SKIP: unclosed code fence' 'close-requires: receipt.md\n```\n- [ ] hidden behind unclosed fence\n'
+    t close_info_str  1 '^SKIP: unclosed code fence' 'close-requires: receipt.md\n```md\n```txt\n- [ ] hidden after invalid closing fence\n'
+    printf 'check_issue_close_gate --self-test: PASS (17/17 + epic.md template)\n'
     exit 0
 }
 
