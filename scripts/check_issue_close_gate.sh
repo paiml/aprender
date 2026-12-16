@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
 # check_issue_close_gate.sh — fail-closed issue-close gate (#8969 D-03.1..D-03.3, I-02).
-# Discovered and executed by `scripts/guard_tree.sh --no-cargo` inside `pr-light`.
-# Fail-closed design: refuses ANY unchecked or non-literal-[x]/[X] task box (ASCII space,
-# tab, NBSP, HTML entities like `[&#32;]` / `&#91; &#93;`) anywhere in the body, requires
-# `close-requires:`, and refuses any FAIL/WARN/SKIP/ERROR/mismatch anywhere in `apr qa` output.
 # Usage: check_issue_close_gate.sh [--self-test | --check-file <md> [--release vX.Y.Z] [--qa-file <txt>]]
 set -euo pipefail
 
@@ -14,33 +10,20 @@ die() { printf 'check_issue_close_gate: error: %s\n' "$*" >&2; exit 2; }
 check_template() {
     local tpl="$REPO_ROOT/.github/ISSUE_TEMPLATE/epic.md"
     [ -f "$tpl" ] || die "missing epic template: $tpl"
-    grep -Eq '^close-requires:[[:space:]]*[^[:space:]]' "$tpl" \
-        || die "epic template $tpl lacks required 'close-requires:' line"
+    grep -Eq '^close-requires:[[:space:]]*[^[:space:]]' "$tpl" || die "epic template $tpl lacks 'close-requires:'"
 }
 
 check_issue_file() {
-    local md="$1" rel="${2:-}" qa="${3:-}"
-    local stats unchecked need_qa bad_req close_req
+    local md="$1" rel="${2:-}" qa="${3:-}" stats unchecked need_qa bad_req close_req
     [ -f "$md" ] || die "issue file not found: $md"
-    # Fail-closed: refuse any blank/whitespace/NBSP/entity bracket-box anywhere in the body,
-    # refuse any list-item bracket task that is not literal `[x]` or `[X]`, and scan ALL
-    # `close-requires:` lines so a decoy/fenced line cannot mask a later `apr qa` requirement.
     stats=$(LC_ALL=C awk '
         BEGIN { nbsp = "\302\240" }
         {
-            raw = $0
-            norm = raw
-            gsub(nbsp, " ", norm)
-            line = norm
+            raw = $0; norm = raw; gsub(nbsp, " ", norm); line = norm
             while (match(line, /^ {0,3}>[[:space:]]?/)) { line = substr(line, RLENGTH + 1) }
             sub(/^[[:space:]]+/, "", line)
-            is_open = 0
-            if (norm ~ /\[[ \t\r\f\v]+\]/ || norm ~ /\[(&#[xX]?[0-9a-fA-F]+;|&[A-Za-z][A-Za-z0-9]*;)\]/ || line ~ /^([-*+]|[0-9]+[.)])[[:space:]]+&[A-Za-z0-9#]+;/) {
-                is_open = 1
-            } else if (line ~ /^([-*+]|[0-9]+[.)])[[:space:]]+\[/ && line !~ /^([-*+]|[0-9]+[.)])[[:space:]]+\[[xX]\]([[:space:]]|$)/) {
-                is_open = 1
-            }
-            if (is_open) { u++ }
+            if (norm ~ /\[[ \t\r\f\v]+\]/ || norm ~ /\[(&#[xX]?[0-9a-fA-F]+;|&[A-Za-z][A-Za-z0-9]*;)\]/ || line ~ /^([-*+]|[0-9]+[.)])[[:space:]]+&[A-Za-z0-9#]+;/ \
+                || (line ~ /^([-*+]|[0-9]+[.)])[[:space:]]+\[/ && line !~ /^([-*+]|[0-9]+[.)])[[:space:]]+\[[xX]\]([[:space:]]|$)/)) { u++ }
             if (line ~ /^close-requires:[[:space:]]*[^[:space:]]/) {
                 r = line; sub(/^close-requires:[[:space:]]*/, "", r)
                 if (!req) req = r
@@ -54,55 +37,26 @@ check_issue_file() {
     need_qa="${stats%%	*}"; stats="${stats#*	}"
     bad_req="${stats%%	*}"; close_req="${stats#*	}"
 
-    emit_label() { [ -n "$rel" ] && printf 'LABEL: released-in-%s\n' "$rel" || true; }
-
-    if [ "$unchecked" -gt 0 ]; then
-        printf 'SKIP: unchecked rows (%s)\n' "$unchecked"
-        emit_label
-        return 1
-    fi
-    if [ "$bad_req" -gt 0 ]; then
-        printf 'SKIP: non-ASCII or control character in close-requires:\n'
-        emit_label
-        return 1
-    fi
-    if [ -z "$close_req" ] || grep -Eq '^<.*>$' <<<"$close_req"; then
-        printf 'SKIP: missing close-requires:\n'
-        emit_label
-        return 1
-    fi
+    skip_with() { printf 'SKIP: %s\n' "$1"; [ -n "$rel" ] && printf 'LABEL: released-in-%s\n' "$rel" || true; return 1; }
+    [ "$unchecked" -eq 0 ] || { skip_with "unchecked rows ($unchecked)"; return 1; }
+    [ "$bad_req" -eq 0 ] || { skip_with "non-ASCII or control character in close-requires:"; return 1; }
+    if [ -z "$close_req" ] || [[ "$close_req" =~ ^\<.*\>$ ]]; then skip_with "missing close-requires:"; return 1; fi
     if [ "$need_qa" -eq 1 ]; then
-        if [ -z "$qa" ] || [ ! -f "$qa" ]; then
-            printf 'SKIP: capability qa gate missing receipt (--qa-file)\n'
-            emit_label
-            return 1
-        fi
-        # Require clean exact verdict lines for Capability Match & Golden Output (no trailing
-        # qualifiers/ratios/warnings) and refuse ANY FAIL/WARN/SKIP/ERROR/mismatch anywhere.
+        [ -n "$qa" ] && [ -f "$qa" ] || { skip_with "capability qa gate missing receipt (--qa-file)"; return 1; }
         if ! awk '
             BEGIN { nbsp = "\302\240"; cap = 0; gold = 0 }
             {
-                s = $0; gsub(nbsp, " ", s); sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s)
-                low = tolower(s)
+                s = $0; gsub(nbsp, " ", s); sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); low = tolower(s)
                 if (low ~ /(^|[^[:alnum:]_])(fail|warn|skip|error|mismatch)/) exit 1
-                if (low ~ /capability[[:space:]]+match/) {
-                    if (s !~ /^(PASS[[:space:]]+Capability Match|Capability Match[[:space:]]*:[[:space:]]*PASS)$/) exit 1
-                    cap++
-                }
-                if (low ~ /golden[[:space:]]+output/) {
-                    if (s !~ /^(PASS[[:space:]]+Golden Output|Golden Output[[:space:]]*:[[:space:]]*PASS)$/) exit 1
-                    gold++
-                }
+                if (low ~ /capability[[:space:]]+match/) { if (s !~ /^(PASS[[:space:]]+Capability Match|Capability Match[[:space:]]*:[[:space:]]*PASS)$/) exit 1; cap++ }
+                if (low ~ /golden[[:space:]]+output/) { if (s !~ /^(PASS[[:space:]]+Golden Output|Golden Output[[:space:]]*:[[:space:]]*PASS)$/) exit 1; gold++ }
             }
             END { if (cap < 1 || gold < 1) exit 1 }
         ' "$qa"; then
-            printf 'SKIP: capability qa gate failed (need clean Capability Match PASS and Golden Output PASS)\n'
-            emit_label
-            return 1
+            skip_with "capability qa gate failed (need clean Capability Match PASS and Golden Output PASS)"; return 1
         fi
     fi
     printf 'ALLOW-CLOSE (close-requires: %s)\n' "$close_req"
-    return 0
 }
 
 self_test() {
@@ -163,17 +117,10 @@ self_test() {
 }
 
 case "${1:-}" in
-    -h|--help)
-        printf 'Usage: %s [--self-test | --check-file <md> [--release vX.Y.Z] [--qa-file <txt>]]\n' "$0"
-        exit 2
-        ;;
-    --self-test|"")
-        self_test
-        ;;
+    -h|--help) printf 'Usage: %s [--self-test | --check-file <md> [--release vX.Y.Z] [--qa-file <txt>]]\n' "$0"; exit 2 ;;
+    --self-test|"") self_test ;;
     --check-file)
-        shift
-        FILE="${1:?--check-file requires path}"; shift
-        REL=""; QA=""
+        shift; FILE="${1:?--check-file requires path}"; shift; REL=""; QA=""
         while [ $# -gt 0 ]; do
             case "$1" in
                 --release) REL="${2:?}"; shift 2 ;;
@@ -183,7 +130,5 @@ case "${1:-}" in
         done
         check_issue_file "$FILE" "$REL" "$QA"
         ;;
-    *)
-        die "unknown argument: $1"
-        ;;
+    *) die "unknown argument: $1" ;;
 esac
