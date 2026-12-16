@@ -75,7 +75,9 @@ fn crux_ct1_contract_declares_all_required_measurement_invariants() {
         .get("immutable_commit_pinning")
         .expect("missing equation `immutable_commit_pinning`");
     assert!(pin.formula.contains("len(apr_commit) == 40"));
+    assert!(pin.formula.contains("is_lowercase_hex(apr_commit)"));
     assert!(pin.formula.contains("len(baseline_commit) == 40"));
+    assert!(pin.formula.contains("is_lowercase_hex(baseline_commit)"));
     assert!(pin.domain.as_deref().unwrap_or("").contains("[0-9a-f]{40}"));
 
     let state = contract
