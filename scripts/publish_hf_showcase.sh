@@ -97,59 +97,33 @@ verify_showcase() {
     rendered=$(find "$tmp/cards" -maxdepth 1 -type f -name '*.README.md' | wc -l)
     [ "$rendered" -eq "$cnt" ] || die "verify: rendered $rendered cards != $cnt models"
 
-    # 2. Negative control: gated/non-permissive license MUST fail closed.
-    cat > "$tmp/bad_lic.yaml" <<'EOF'
-schema: apr-hf-showcase-v1
-org: paiml
-models:
-  - id: H-1
-    repo: paiml/bad
-    base: meta/llama
-    license: llama3-community
-    max_mb: 500
-    verb: serve
-    formats: [apr, gguf]
-    target: cuda
-EOF
-    if (validate_manifest "$tmp/bad_lic.yaml") >/dev/null 2>&1; then
-        die "verify: gated license was not refused"
-    fi
+    # 2. Negative control: gated/non-permissive license on a 12-model manifest MUST fail on license check.
+    sed '0,/license: apache-2.0/s//license: llama3-community/' "$MANIFEST" > "$tmp/bad_lic.yaml"
+    local err_msg=""
+    err_msg=$( (validate_manifest "$tmp/bad_lic.yaml") 2>&1 ) && die "verify: gated license was not refused"
+    grep -Fq "non-permissive license" <<< "$err_msg" || die "verify: wrong refusal for gated license: $err_msg"
 
-    # 3. Negative control: oversized >2500 MB model MUST fail closed.
-    cat > "$tmp/bad_size.yaml" <<'EOF'
-schema: apr-hf-showcase-v1
-org: paiml
-models:
-  - id: H-1
-    repo: paiml/huge
-    base: Qwen/Qwen3-32B
-    license: apache-2.0
-    max_mb: 18000
-    verb: serve
-    formats: [apr, gguf]
-    target: cuda
-EOF
-    if (validate_manifest "$tmp/bad_size.yaml") >/dev/null 2>&1; then
-        die "verify: oversized >2500 MB model was not refused"
-    fi
+    # 3. Negative control: oversized >2500 MB model on a 12-model manifest MUST fail on size check.
+    sed '0,/max_mb: 450/s//max_mb: 18000/' "$MANIFEST" > "$tmp/bad_size.yaml"
+    err_msg=$( (validate_manifest "$tmp/bad_size.yaml") 2>&1 ) && die "verify: oversized >2500 MB model was not refused"
+    grep -Fq "max_mb out of bounds" <<< "$err_msg" || die "verify: wrong refusal for oversized model: $err_msg"
 
-    # 4. Negative control: vacuous (<10 models) MUST fail closed.
+    # 4. Negative control: vacuous (<10 models) MUST fail on anti-vacuity check.
     cat > "$tmp/vacuous.yaml" <<'EOF'
 schema: apr-hf-showcase-v1
 org: paiml
 models:
   - id: H-1
     repo: paiml/only-one
-    base: Qwen/Qwen3-0.6B
+    base: Qwen/Qwen4-0.6B-Instruct
     license: apache-2.0
     max_mb: 420
     verb: finetune
     formats: [apr, gguf]
     target: cpu
 EOF
-    if (validate_manifest "$tmp/vacuous.yaml") >/dev/null 2>&1; then
-        die "verify: vacuous 1-model manifest was not refused"
-    fi
+    err_msg=$( (validate_manifest "$tmp/vacuous.yaml") 2>&1 ) && die "verify: vacuous 1-model manifest was not refused"
+    grep -Fq "anti-vacuity" <<< "$err_msg" || die "verify: wrong refusal for vacuous manifest: $err_msg"
 
     printf 'publish_hf_showcase --verify-showcase: PASS (%s models, 4/4 checks)\n' "$cnt"
 }
