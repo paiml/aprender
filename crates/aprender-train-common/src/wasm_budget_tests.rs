@@ -55,6 +55,29 @@ fn w2_negative_control_512mib_buffer_exceeding_128mib_binding_downgrades_or_refu
 }
 
 #[test]
+fn p10_forced_webgpu_unavailable_names_unavailable() {
+    for (max_binding, tensor_bytes) in [(128 * MIB, 32 * MIB), (0, 512 * MIB)] {
+        let caps = WasmCapabilities {
+            webgpu_available: false,
+            max_storage_buffer_binding_size: max_binding,
+            simd128_available: true,
+        };
+        let err = select_wasm_backend(caps, tensor_bytes, true)
+            .expect_err("forced WebGPU when unavailable must refuse");
+        assert_eq!(err, WasmBudgetError::ForcedWebGpuUnavailable);
+        assert!(!matches!(
+            err,
+            WasmBudgetError::ForcedWebGpuBindingExceeded { .. }
+        ));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("WebGPU unavailable") && msg.contains("unavailable"),
+            "expected unavailable message, got: {msg}"
+        );
+    }
+}
+
+#[test]
 fn w3_negative_control_main_thread_over_16ms_refused_worker_allowed() {
     let main_slow = WasmYieldConfig {
         runs_in_worker: false,
