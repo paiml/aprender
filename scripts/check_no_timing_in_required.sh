@@ -27,6 +27,8 @@
 # entry must be classified, and an unclassified bench/timing guard is caught by
 # PART 2 below.
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s
+" "$0"; exit 0 ;; esac
 cd "$(dirname "$0")/.." || exit 2
 
 # Guards that assert something about DURATION or THROUGHPUT. Each runs at

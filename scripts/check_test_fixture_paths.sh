@@ -32,6 +32,8 @@
 #   bash scripts/check_test_fixture_paths.sh --update     # re-baseline (shrink only)
 
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]
+" "$0"; exit 0 ;; esac
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASELINE="${REPO_ROOT}/scripts/test_fixture_path_baseline.txt"

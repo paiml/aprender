@@ -70,6 +70,8 @@
 #   PATHONLY_GUARD_PYTHON=<interpreter>   test seam: a missing one is fleet state, a dead one is ENV
 #   PATHONLY_GUARD_FORCE_NO_TOML=1        test seam: both readers fail to import, for real (the intel shape)
 set -euo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s
+" "$0"; exit 0 ;; esac
 
 REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 BASELINE="$REPO/scripts/pathonly_devdeps_baseline.txt"
