@@ -1,12 +1,9 @@
-#![allow(clippy::disallowed_methods)]
 //! Spec Checklist Tests - Section V: Sovereign Enforcement (10 points)
 //!
 //! These tests verify claims from the spec's falsification checklist.
 //! Each test is designed to FAIL if the claim is false.
 //!
 //! Reference: docs/specifications/archive/qwen2-0.5b-instruct-interactive-chat-demo.md
-
-#![allow(unused_imports)]
 
 use aprender::autograd::Tensor;
 use aprender::demo::Qwen2Config;
