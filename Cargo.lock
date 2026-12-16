@@ -1399,6 +1399,7 @@ name = "aprender-registry"
 version = "0.78.0"
 dependencies = [
  "anyhow",
+ "aprender-common",
  "aprender-core",
  "aprender-data",
  "aprender-graph",
@@ -1846,6 +1847,7 @@ dependencies = [
 name = "aprender-train-common"
 version = "0.78.0"
 dependencies = [
+ "aprender-common",
  "aprender-viz",
  "clap",
  "proptest",

@@ -13,6 +13,7 @@ rust-version = "1.75"
 readme = "README.md"
 
 [dependencies]
+batuta-common = { workspace = true }
 # Error handling
 thiserror = "2"
 anyhow = "1"
