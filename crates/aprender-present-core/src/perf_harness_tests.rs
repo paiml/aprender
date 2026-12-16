@@ -1,6 +1,6 @@
 //! Falsification tests for #8970 PT-1 (command ring, state_hash skip, p99 budget).
 
-use presentar_core::perf_harness::{
+use crate::perf_harness::{
     summarize_frame_times, FrameCommandRing, PackedDrawOp, StateHashFrameSkipper, BUDGET_120HZ_MS,
 };
 

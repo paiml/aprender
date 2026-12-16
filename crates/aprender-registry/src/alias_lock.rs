@@ -111,7 +111,7 @@ impl fmt::Display for AliasLockError {
 impl std::error::Error for AliasLockError {}
 
 fn is_hex_commit(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    batuta_common::CommitSha::parse(s).is_ok()
 }
 
 impl AliasLockFile {

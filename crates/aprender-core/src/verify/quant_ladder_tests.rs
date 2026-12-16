@@ -1,6 +1,6 @@
 //! Falsification tests for CRUX Magnitude U-1 (#8150) quant ladder fit evaluator.
 
-use aprender::verify::quant_ladder::{
+use crate::verify::quant_ladder::{
     evaluate_quant_ladder, FitVerdict, HostMemoryBudget, QuantEntry,
 };
 

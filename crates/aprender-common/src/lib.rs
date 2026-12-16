@@ -16,7 +16,9 @@
 
 #[cfg(feature = "cli-roles")]
 pub mod cli_roles;
+pub mod commit_sha;
 pub mod compression;
+pub use commit_sha::{CommitSha, InvalidCommitSha};
 pub mod display;
 pub mod fmt;
 pub mod math;

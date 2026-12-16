@@ -1,6 +1,6 @@
 //! Falsification tests for #8971 PV-1 (extensible natural-entity contract styles).
 
-use provable_contracts::entity_style::{validate_entity_yaml, EntityStyle};
+use crate::entity_style::{validate_entity_yaml, EntityStyle};
 
 #[test]
 fn pv1_every_built_in_style_scaffold_passes_its_own_validator() {

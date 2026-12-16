@@ -169,3 +169,7 @@ pub fn validate_entity_yaml(style: EntityStyle, yaml: &str) -> EntityStyleValida
         errors,
     }
 }
+
+#[cfg(test)]
+#[path = "entity_style_tests.rs"]
+mod tests;

@@ -6,6 +6,8 @@ use std::fmt;
 
 /// Default browser WASM32 linear-memory ceiling (2 GiB).
 pub const BROWSER_WASM_MAX_LINEAR_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Architectural WASM32 linear-memory hard ceiling (4 GiB).
+pub const MAX_WASM32_LINEAR_MEM_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Maximum streaming shard chunk size for zero-OOM WASM loading (64 MiB).
 pub const WASM_MAX_SHARD_CHUNK_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum synchronous main-thread compute slice before UI freeze (16 ms).
@@ -23,6 +25,10 @@ pub enum WasmBackend {
 /// Refusal reasons for WASM resource planning.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WasmBudgetError {
+    InvalidLinearMemoryLimit {
+        requested_bytes: u64,
+        max_bytes: u64,
+    },
     ExceedsLinearMemory {
         requested_bytes: u64,
         limit_bytes: u64,
@@ -32,6 +38,7 @@ pub enum WasmBudgetError {
         chunk_bytes: u64,
         max_chunk_bytes: u64,
     },
+    ForcedWebGpuUnavailable,
     ForcedWebGpuBindingExceeded {
         tensor_bytes: u64,
         max_binding_bytes: u64,
@@ -50,6 +57,13 @@ pub enum WasmBudgetError {
 impl fmt::Display for WasmBudgetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidLinearMemoryLimit {
+                requested_bytes,
+                max_bytes,
+            } => write!(
+                f,
+                "WASM32 linear memory limit {requested_bytes} B exceeds architectural ceiling {max_bytes} B"
+            ),
             Self::ExceedsLinearMemory {
                 requested_bytes,
                 limit_bytes,
@@ -65,6 +79,9 @@ impl fmt::Display for WasmBudgetError {
                 f,
                 "WASM shard chunk {chunk_bytes} B exceeds max {max_chunk_bytes} B"
             ),
+            Self::ForcedWebGpuUnavailable => {
+                write!(f, "forced WebGPU requested, but WebGPU unavailable")
+            }
             Self::ForcedWebGpuBindingExceeded {
                 tensor_bytes,
                 max_binding_bytes,
@@ -98,6 +115,12 @@ pub fn validate_wasm_memory(
     limit_linear_bytes: u64,
     shard_chunk_bytes: u64,
 ) -> Result<(), WasmBudgetError> {
+    if limit_linear_bytes > MAX_WASM32_LINEAR_MEM_BYTES {
+        return Err(WasmBudgetError::InvalidLinearMemoryLimit {
+            requested_bytes: limit_linear_bytes,
+            max_bytes: MAX_WASM32_LINEAR_MEM_BYTES,
+        });
+    }
     if requested_linear_bytes > limit_linear_bytes {
         return Err(WasmBudgetError::ExceedsLinearMemory {
             requested_bytes: requested_linear_bytes,
@@ -109,6 +132,32 @@ pub fn validate_wasm_memory(
         return Err(WasmBudgetError::ShardChunkTooLarge {
             chunk_bytes: shard_chunk_bytes,
             max_chunk_bytes: WASM_MAX_SHARD_CHUNK_BYTES,
+        });
+    }
+    Ok(())
+}
+
+/// P-10.2: Enforce combined weights + KV-cache + runtime reserve against a WASM32 limit (`<= 4 GiB`).
+pub fn validate_wasm_runtime_budget(
+    weights_bytes: u64,
+    kv_cache_bytes: u64,
+    runtime_reserve_bytes: u64,
+    limit_bytes: u64,
+) -> Result<(), WasmBudgetError> {
+    if limit_bytes > MAX_WASM32_LINEAR_MEM_BYTES {
+        return Err(WasmBudgetError::InvalidLinearMemoryLimit {
+            requested_bytes: limit_bytes,
+            max_bytes: MAX_WASM32_LINEAR_MEM_BYTES,
+        });
+    }
+    let total_bytes = weights_bytes
+        .saturating_add(kv_cache_bytes)
+        .saturating_add(runtime_reserve_bytes);
+    if total_bytes > limit_bytes {
+        return Err(WasmBudgetError::ExceedsLinearMemory {
+            requested_bytes: total_bytes,
+            limit_bytes,
+            deficit_bytes: total_bytes - limit_bytes,
         });
     }
     Ok(())
@@ -142,6 +191,9 @@ pub fn select_wasm_backend(
         });
     }
     if force_webgpu {
+        if !caps.webgpu_available {
+            return Err(WasmBudgetError::ForcedWebGpuUnavailable);
+        }
         return Err(WasmBudgetError::ForcedWebGpuBindingExceeded {
             tensor_bytes: largest_tensor_bytes,
             max_binding_bytes: caps.max_storage_buffer_binding_size,

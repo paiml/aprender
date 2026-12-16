@@ -1,8 +1,6 @@
 //! Falsification tests for #8970 PT-3 (WASM brick size, rodata, memory.grow & string interning).
 
-use presentar_core::wasm_perf_budget::{
-    evaluate_wasm_brick_budget, UiStringInterner, WasmBrickMetrics,
-};
+use crate::wasm_perf_budget::{evaluate_wasm_brick_budget, UiStringInterner, WasmBrickMetrics};
 
 #[test]
 fn pt3_budget_accepts_lean_brick_and_refuses_size_rodata_and_memory_grow() {
