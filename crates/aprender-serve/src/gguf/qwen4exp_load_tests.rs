@@ -361,7 +361,14 @@ fn gguf_qwen4exp_arch_is_detected_from_general_architecture() {
 
 #[test]
 fn gguf_qwen4_moe_and_qwen4moe_refuse_fail_closed_in_dense_loaders() {
-    for arch in ["qwen4_moe", "qwen4moe", "QWEN4MOE", "qwen4_exp"] {
+    for arch in [
+        "qwen4_moe",
+        "qwen4moe",
+        "QWEN4MOE",
+        "qwen4_exp",
+        "qwen4-moe",
+        "qwen4moe ",
+    ] {
         let mut f = fixture();
         f.kv("general.architecture", Kv::Str(arch));
         let model = f.model();

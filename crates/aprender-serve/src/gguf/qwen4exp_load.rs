@@ -495,8 +495,8 @@ impl Qwen4ExpGgufMeta {
 /// (`qwen4exp`, `qwen4moe`, `qwen4_exp`, `qwen4_moe`, and `_text` variants).
 #[must_use]
 pub fn is_qwen4_gguf_arch(arch: &str) -> bool {
-    let lower = arch.to_ascii_lowercase();
-    apr_format::qwen4_exp::is_qwen4_exp(Some(lower.as_str()), &[])
+    let normalized = arch.trim().to_ascii_lowercase().replace('-', "_");
+    apr_format::qwen4_exp::is_qwen4_exp(Some(normalized.as_str()), &[])
 }
 
 /// The file's `general.architecture` is a Qwen4 architecture (`qwen4exp`, `qwen4moe`, `qwen4_moe`).
