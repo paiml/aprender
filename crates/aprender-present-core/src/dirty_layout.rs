@@ -96,3 +96,7 @@ pub fn compute_virtual_window(
         total_rows,
     }
 }
+
+#[cfg(test)]
+#[path = "dirty_layout_tests.rs"]
+mod tests;

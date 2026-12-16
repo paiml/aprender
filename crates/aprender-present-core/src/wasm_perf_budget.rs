@@ -97,3 +97,7 @@ impl UiStringInterner {
         self.to_str.is_empty()
     }
 }
+
+#[cfg(test)]
+#[path = "wasm_perf_budget_tests.rs"]
+mod tests;
