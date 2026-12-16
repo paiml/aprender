@@ -41,7 +41,14 @@ falsification_tests:
 
 #[test]
 fn pv1_scaffold_escapes_yaml_special_chars_in_contract_id() {
-    for special in ["a: b", "foo\nbar", "\"quoted\"", "hash # comment"] {
+    for special in [
+        "a: b",
+        "foo\nbar",
+        "\"quoted\"",
+        "hash # comment",
+        "a\u{7f}b",
+        "c1\u{0085}ctrl",
+    ] {
         let yaml = EntityStyle::Kernel.scaffold_yaml(special);
         let res = validate_entity_yaml(EntityStyle::Kernel, &yaml);
         assert!(

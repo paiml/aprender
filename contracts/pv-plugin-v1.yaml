@@ -51,7 +51,7 @@ equations:
     codomain: EntityStyleValidation
     invariants:
     - "FALSIFY-PV-PLUG-003: Every built-in EntityStyle in EntityStyle::ALL round-trips parse(as_str()) and produces a scaffold_yaml(id) that passes validate_entity_yaml, including YAML-special characters in contract_id."
-    - "FALSIFY-PV-PLUG-004: validate_entity_yaml fails closed on missing required_sections, mismatched metadata.kind, or non-mapping YAML roots, populating missing_sections and errors."
+    - "FALSIFY-PV-PLUG-004: validate_entity_yaml fails closed on missing required_sections (populating missing_sections), mismatched metadata.kind (populating errors), or non-mapping YAML roots (returning passed == false with non-empty errors)."
     preconditions:
     - "EntityStyle::ALL.len() == 7"
     postconditions:
