@@ -124,7 +124,7 @@ pub fn validate_value_against_spec(
         }
     }
     match value {
-        ParamValue::Int(v) => check_bounds(&spec.key, *v as f64, spec.min, spec.max)?,
+        ParamValue::Int(v) => check_int_bounds(&spec.key, *v, spec.min, spec.max)?,
         ParamValue::Float(v) => check_bounds(&spec.key, *v, spec.min, spec.max)?,
         ParamValue::Enum(s) if !spec.choices.iter().any(|c| c == s) => {
             return Err(AppControllerError::OutOfRange {
@@ -133,6 +133,35 @@ pub fn validate_value_against_spec(
             });
         }
         ParamValue::Bool(_) | ParamValue::Text(_) | ParamValue::Enum(_) => {}
+    }
+    Ok(())
+}
+
+fn check_int_bounds(
+    key: &str,
+    v: i64,
+    min: Option<f64>,
+    max: Option<f64>,
+) -> Result<(), AppControllerError> {
+    const I64_MIN_F64: f64 = -9_223_372_036_854_775_808.0; // -2^63 (exact)
+    const I64_MAX_PLUS1_F64: f64 = 9_223_372_036_854_775_808.0; // +2^63 (exact)
+    if let Some(lo) = min {
+        if !lo.is_finite() || lo >= I64_MAX_PLUS1_F64 || (lo > I64_MIN_F64 && v < lo.ceil() as i64)
+        {
+            return Err(AppControllerError::OutOfRange {
+                key: key.into(),
+                detail: format!("{v} < min"),
+            });
+        }
+    }
+    if let Some(hi) = max {
+        if !hi.is_finite() || hi < I64_MIN_F64 || (hi < I64_MAX_PLUS1_F64 && v > hi.floor() as i64)
+        {
+            return Err(AppControllerError::OutOfRange {
+                key: key.into(),
+                detail: format!("{v} > max"),
+            });
+        }
     }
     Ok(())
 }

@@ -105,8 +105,14 @@ impl BundleManifest {
     ) -> Result<Self> {
         let name = name.into();
         let version = version.into();
-        if name.trim().is_empty() || version.trim().is_empty() {
-            return Err(PachaError::Validation("bundle name and version must be non-empty".into()));
+        if name.trim().is_empty()
+            || version.trim().is_empty()
+            || name.contains('\0')
+            || version.contains('\0')
+        {
+            return Err(PachaError::Validation(
+                "bundle name and version must be non-empty without NUL bytes".into(),
+            ));
         }
         entries.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
         let mut seen = BTreeSet::new();
@@ -131,8 +137,14 @@ impl BundleManifest {
         Ok(Self { schema_version: 1, kind, name, version, entries, merkle_root })
     }
 
-    /// Recomputes and verifies `merkle_root` and every entry invariant.
+    /// Recomputes and verifies `schema_version`, `merkle_root`, and every entry invariant.
     pub fn verify_integrity(&self) -> Result<()> {
+        if self.schema_version != 1 {
+            return Err(PachaError::Validation(format!(
+                "unsupported bundle schema_version: {}",
+                self.schema_version
+            )));
+        }
         let rebuilt =
             Self::build(self.kind, self.name.clone(), self.version.clone(), self.entries.clone())?;
         if rebuilt.merkle_root != self.merkle_root {
@@ -145,6 +157,11 @@ impl BundleManifest {
     }
 }
 
+fn hash_len_str(h: &mut blake3::Hasher, s: &str) {
+    h.update(&(s.len() as u64).to_le_bytes());
+    h.update(s.as_bytes());
+}
+
 /// Computes the canonical BLAKE3 Merkle root over sorted `(rel_path, size_bytes, blake3)` leaves.
 #[must_use]
 pub fn compute_merkle_root(
@@ -155,18 +172,16 @@ pub fn compute_merkle_root(
 ) -> String {
     let mut h = blake3::Hasher::new();
     h.update(b"pacha-bundle-v1\0");
-    h.update(kind.as_str().as_bytes());
-    h.update(b"\0");
-    h.update(name.as_bytes());
-    h.update(b"\0");
-    h.update(version.as_bytes());
+    h.update(&1u32.to_le_bytes());
+    hash_len_str(&mut h, kind.as_str());
+    hash_len_str(&mut h, name);
+    hash_len_str(&mut h, version);
+    h.update(&(sorted_entries.len() as u64).to_le_bytes());
     for e in sorted_entries {
         h.update(b"\x1e");
-        h.update(e.rel_path.as_bytes());
-        h.update(b"\0");
+        hash_len_str(&mut h, &e.rel_path);
         h.update(&e.size_bytes.to_le_bytes());
-        h.update(b"\0");
-        h.update(e.blake3.as_bytes());
+        hash_len_str(&mut h, &e.blake3);
     }
     h.finalize().to_hex().to_string()
 }

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 /// Declarative YAML app definition lowered into an [`AppSchema`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppYamlSpec {
     pub name: String,
     pub version: String,
