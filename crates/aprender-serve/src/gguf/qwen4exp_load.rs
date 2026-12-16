@@ -492,11 +492,19 @@ impl Qwen4ExpGgufMeta {
 }
 
 /// Returns `true` for any Qwen4 GGUF or HF architecture identifier
-/// (`qwen4exp`, `qwen4moe`, `qwen4_exp`, `qwen4_moe`, and `_text` variants).
+/// (`qwen4exp`, `qwen4moe`, `qwen4_exp`, `qwen4_moe`, and `_text` variants),
+/// stripping whitespace, separators, and invisible Unicode characters.
 #[must_use]
 pub fn is_qwen4_gguf_arch(arch: &str) -> bool {
-    let normalized = arch.trim().to_ascii_lowercase().replace('-', "_");
-    apr_format::qwen4_exp::is_qwen4_exp(Some(normalized.as_str()), &[])
+    let alnum: String = arch
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    matches!(
+        alnum.as_str(),
+        "qwen4exp" | "qwen4exptext" | "qwen4moe" | "qwen4moetext" | "qwen4"
+    ) || apr_format::qwen4_exp::is_qwen4_exp(Some(alnum.as_str()), &[])
 }
 
 /// The file's `general.architecture` is a Qwen4 architecture (`qwen4exp`, `qwen4moe`, `qwen4_moe`).
