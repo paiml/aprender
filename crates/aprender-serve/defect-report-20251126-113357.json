@@ -1234,7 +1234,7 @@
       "id": "PERF-0068",
       "severity": "medium",
       "category": "performance",
-      "file_path": "./tests/property_safetensors.rs",
+      "file_path": "./tests/property_domain_harness/property_safetensors.rs",
       "line_start": 18,
       "line_end": null,
       "column_start": null,
@@ -1252,7 +1252,7 @@
       "id": "PERF-0069",
       "severity": "medium",
       "category": "performance",
-      "file_path": "./tests/property_safetensors.rs",
+      "file_path": "./tests/property_domain_harness/property_safetensors.rs",
       "line_start": 23,
       "line_end": null,
       "column_start": null,
@@ -1270,7 +1270,7 @@
       "id": "PERF-0070",
       "severity": "medium",
       "category": "performance",
-      "file_path": "./tests/property_safetensors.rs",
+      "file_path": "./tests/property_domain_harness/property_safetensors.rs",
       "line_start": 28,
       "line_end": null,
       "column_start": null,
@@ -1810,7 +1810,7 @@
         "severity_score": 13.0
       },
       {
-        "path": "./tests/property_safetensors.rs",
+        "path": "./tests/property_domain_harness/property_safetensors.rs",
         "defect_count": 3,
         "severity_score": 9.0
       }
@@ -1935,7 +1935,7 @@
       "PERF-0066",
       "PERF-0067"
     ],
-    "./tests/property_safetensors.rs": [
+    "./tests/property_domain_harness/property_safetensors.rs": [
       "PERF-0068",
       "PERF-0069",
       "PERF-0070"
