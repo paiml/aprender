@@ -77,6 +77,8 @@ pub enum AliasLockError {
     MissingFileDigest { alias: String, file: String },
     /// Observed per-file digest did not match the pinned lockfile digest.
     FileDigestMismatch { alias: String, file: String, expected: String, actual: String },
+    /// Observed file is not present in the lockfile's pinned `file_digests`.
+    UnexpectedFileDigest { alias: String, file: String },
 }
 
 impl fmt::Display for AliasLockError {
@@ -99,6 +101,9 @@ impl fmt::Display for AliasLockError {
             Self::FileDigestMismatch { alias, file, expected, actual } => {
                 write!(f, "alias `{alias}` digest mismatch for `{file}`: {expected} != {actual}")
             }
+            Self::UnexpectedFileDigest { alias, file } => {
+                write!(f, "alias `{alias}` observed unpinned file `{file}` not in lockfile")
+            }
         }
     }
 }
@@ -106,7 +111,7 @@ impl fmt::Display for AliasLockError {
 impl std::error::Error for AliasLockError {}
 
 fn is_hex_commit(s: &str) -> bool {
-    (7..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
+    s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 impl AliasLockFile {
@@ -213,6 +218,14 @@ impl AliasLockFile {
                     file: file.clone(),
                     expected: expected.clone(),
                     actual: actual.clone(),
+                });
+            }
+        }
+        for file in observed.keys() {
+            if !entry.file_digests.contains_key(file) {
+                return Err(AliasLockError::UnexpectedFileDigest {
+                    alias: alias.to_string(),
+                    file: file.clone(),
                 });
             }
         }
@@ -340,12 +353,26 @@ mod tests {
         );
         assert!(err.to_string().contains("tokenizer.json"));
 
-        let mut missing = digests;
+        let mut missing = digests.clone();
         missing.remove("model-00001-of-00002.safetensors");
         let err = lock.verify_file_digests("qwen35-2b", &missing).expect_err("missing");
         assert!(
             matches!(err, AliasLockError::MissingFileDigest { ref file, .. } if file == "model-00001-of-00002.safetensors")
         );
         assert!(err.to_string().contains("model-00001-of-00002.safetensors"));
+
+        let mut extra = digests;
+        extra.insert("pytorch_model.bin".to_string(), "d".repeat(64));
+        let err = lock.verify_file_digests("qwen35-2b", &extra).expect_err("extra file");
+        assert!(
+            matches!(err, AliasLockError::UnexpectedFileDigest { ref file, .. } if file == "pytorch_model.bin")
+        );
+
+        let hex_branch = lock
+            .resolve_with_policy("qwen35-2b", Some("cafebabe"), None, false)
+            .expect_err("short hex is branch");
+        assert!(
+            matches!(hex_branch, AliasLockError::BranchRevisionNotAllowed { ref revision, .. } if revision == "cafebabe")
+        );
     }
 }
