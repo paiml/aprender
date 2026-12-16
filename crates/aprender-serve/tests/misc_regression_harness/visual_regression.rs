@@ -5,7 +5,7 @@
 //!
 //! # Running
 //! ```bash
-//! cargo test --test visual_regression -- --nocapture
+//! cargo test --test misc_regression_harness visual_regression -- --nocapture
 //! ```
 //!
 //! # Golden Baseline Approach

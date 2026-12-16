@@ -11,7 +11,7 @@
 //! # Usage
 //!
 //! ```bash
-//! SKIP_CUDA_GRAPH=1 cargo test --test q4_matmul_debug --features cuda -- --nocapture
+//! SKIP_CUDA_GRAPH=1 cargo test --test quant_parity_harness q4_matmul_debug --features cuda -- --nocapture
 //! ```
 
 #[cfg(all(test, feature = "cuda"))]

@@ -9,7 +9,7 @@
 //!
 //! ```bash
 //! # Run with trace feature enabled and full output
-//! cargo test --test phase21_trace_divergence --features "cuda trace" -- --nocapture
+//! cargo test --test misc_regression_harness phase21_trace_divergence --features "cuda trace" -- --nocapture
 //! ```
 
 #![allow(unused_variables)]

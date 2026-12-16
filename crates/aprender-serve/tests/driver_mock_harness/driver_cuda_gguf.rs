@@ -6,7 +6,7 @@
 //! - `gguf/cuda/generation.rs` - generate_cuda
 //! - `gguf/cuda/backend.rs` - CudaBackend
 //!
-//! Run with: cargo test --test driver_cuda_gguf --features cuda -- --test-threads=1
+//! Run with: cargo test --test driver_mock_harness driver_cuda_gguf --features cuda -- --test-threads=1
 
 #![cfg(feature = "cuda")]
 

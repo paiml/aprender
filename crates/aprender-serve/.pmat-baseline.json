@@ -714,7 +714,7 @@
       },
       "git_context": null
     },
-    "./tests/inference_coverage.rs": {
+    "./tests/driver_mock_harness/inference_coverage.rs": {
       "content_hash": [
         13,
         170,
@@ -761,7 +761,7 @@
         "grade": "BMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/inference_coverage.rs",
+        "file_path": "./tests/driver_mock_harness/inference_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -1180,7 +1180,7 @@
       },
       "git_context": null
     },
-    "./tests/test_qkv_parity.rs": {
+    "./tests/quant_parity_harness/test_qkv_parity.rs": {
       "content_hash": [
         224,
         112,
@@ -1227,7 +1227,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/test_qkv_parity.rs",
+        "file_path": "./tests/quant_parity_harness/test_qkv_parity.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -4214,7 +4214,7 @@
       },
       "git_context": null
     },
-    "./tests/e2e_batch_inference.rs": {
+    "./tests/e2e_loader_harness/e2e_batch_inference.rs": {
       "content_hash": [
         83,
         73,
@@ -4261,7 +4261,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/e2e_batch_inference.rs",
+        "file_path": "./tests/e2e_loader_harness/e2e_batch_inference.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -10564,7 +10564,7 @@
       },
       "git_context": null
     },
-    "./tests/contract_traits.rs": {
+    "./tests/misc_regression_harness/contract_traits.rs": {
       "content_hash": [
         134,
         76,
@@ -10611,7 +10611,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/contract_traits.rs",
+        "file_path": "./tests/misc_regression_harness/contract_traits.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -17437,7 +17437,7 @@
       },
       "git_context": null
     },
-    "./tests/layer_boundary_tests.rs": {
+    "./tests/attention_rope_harness/layer_boundary_tests.rs": {
       "content_hash": [
         21,
         131,
@@ -17484,7 +17484,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/layer_boundary_tests.rs",
+        "file_path": "./tests/attention_rope_harness/layer_boundary_tests.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -18077,7 +18077,7 @@
       },
       "git_context": null
     },
-    "./tests/driver_cuda_gguf.rs": {
+    "./tests/driver_mock_harness/driver_cuda_gguf.rs": {
       "content_hash": [
         185,
         30,
@@ -18124,7 +18124,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/driver_cuda_gguf.rs",
+        "file_path": "./tests/driver_mock_harness/driver_cuda_gguf.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -22090,7 +22090,7 @@
       },
       "git_context": null
     },
-    "./tests/q4_matmul_debug.rs": {
+    "./tests/quant_parity_harness/q4_matmul_debug.rs": {
       "content_hash": [
         167,
         146,
@@ -22137,7 +22137,7 @@
         "grade": "B",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/q4_matmul_debug.rs",
+        "file_path": "./tests/quant_parity_harness/q4_matmul_debug.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -25527,7 +25527,7 @@
       },
       "git_context": null
     },
-    "./tests/zerocopy_safetensors_tests.rs": {
+    "./tests/e2e_loader_harness/zerocopy_safetensors_tests.rs": {
       "content_hash": [
         40,
         54,
@@ -25574,7 +25574,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/zerocopy_safetensors_tests.rs",
+        "file_path": "./tests/e2e_loader_harness/zerocopy_safetensors_tests.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -26712,7 +26712,7 @@
       },
       "git_context": null
     },
-    "./tests/q4k_gemv_probador_tui.rs": {
+    "./tests/quant_parity_harness/q4k_gemv_probador_tui.rs": {
       "content_hash": [
         213,
         166,
@@ -26759,7 +26759,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/q4k_gemv_probador_tui.rs",
+        "file_path": "./tests/quant_parity_harness/q4k_gemv_probador_tui.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -29778,7 +29778,7 @@
       },
       "git_context": null
     },
-    "./tests/batch_mock_logic.rs": {
+    "./tests/scheduler_serve_harness/batch_mock_logic.rs": {
       "content_hash": [
         236,
         17,
@@ -29825,7 +29825,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/batch_mock_logic.rs",
+        "file_path": "./tests/scheduler_serve_harness/batch_mock_logic.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -31501,7 +31501,7 @@
       },
       "git_context": null
     },
-    "./tests/y6_y10_performance_parity.rs": {
+    "./tests/y_series_harness/y6_y10_performance_parity.rs": {
       "content_hash": [
         175,
         92,
@@ -31548,7 +31548,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/y6_y10_performance_parity.rs",
+        "file_path": "./tests/y_series_harness/y6_y10_performance_parity.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -34112,7 +34112,7 @@
       },
       "git_context": null
     },
-    "./tests/gqa_attention_parity.rs": {
+    "./tests/attention_rope_harness/gqa_attention_parity.rs": {
       "content_hash": [
         52,
         7,
@@ -34159,7 +34159,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gqa_attention_parity.rs",
+        "file_path": "./tests/attention_rope_harness/gqa_attention_parity.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -36244,7 +36244,7 @@
       },
       "git_context": null
     },
-    "./tests/debug_q4_ptx.rs": {
+    "./tests/quant_parity_harness/debug_q4_ptx.rs": {
       "content_hash": [
         252,
         58,
@@ -36291,7 +36291,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/debug_q4_ptx.rs",
+        "file_path": "./tests/quant_parity_harness/debug_q4_ptx.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -37279,7 +37279,7 @@
       },
       "git_context": null
     },
-    "./tests/smoke_e2e.rs": {
+    "./tests/misc_regression_harness/smoke_e2e.rs": {
       "content_hash": [
         99,
         108,
@@ -37326,7 +37326,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/smoke_e2e.rs",
+        "file_path": "./tests/misc_regression_harness/smoke_e2e.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -47503,7 +47503,7 @@
       },
       "git_context": null
     },
-    "./tests/transformer_correctness.rs": {
+    "./tests/driver_mock_harness/transformer_correctness.rs": {
       "content_hash": [
         143,
         77,
@@ -47550,7 +47550,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/transformer_correctness.rs",
+        "file_path": "./tests/driver_mock_harness/transformer_correctness.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -47590,7 +47590,7 @@
       },
       "git_context": null
     },
-    "./tests/coverage_assault_01.rs": {
+    "./tests/misc_regression_harness/coverage_assault_01.rs": {
       "content_hash": [
         232,
         98,
@@ -47637,7 +47637,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/coverage_assault_01.rs",
+        "file_path": "./tests/misc_regression_harness/coverage_assault_01.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -48450,7 +48450,7 @@
       },
       "git_context": null
     },
-    "./tests/par001_dequant_parity.rs": {
+    "./tests/quant_parity_harness/par001_dequant_parity.rs": {
       "content_hash": [
         227,
         156,
@@ -48497,7 +48497,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/par001_dequant_parity.rs",
+        "file_path": "./tests/quant_parity_harness/par001_dequant_parity.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -51723,7 +51723,7 @@
       },
       "git_context": null
     },
-    "./tests/layers_deep_coverage.rs": {
+    "./tests/attention_rope_harness/layers_deep_coverage.rs": {
       "content_hash": [
         180,
         117,
@@ -51770,7 +51770,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/layers_deep_coverage.rs",
+        "file_path": "./tests/attention_rope_harness/layers_deep_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -53388,7 +53388,7 @@
       },
       "git_context": null
     },
-    "./tests/tokenizer_stress.rs": {
+    "./tests/misc_regression_harness/tokenizer_stress.rs": {
       "content_hash": [
         13,
         62,
@@ -53435,7 +53435,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/tokenizer_stress.rs",
+        "file_path": "./tests/misc_regression_harness/tokenizer_stress.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -59981,7 +59981,7 @@
       },
       "git_context": null
     },
-    "./tests/y6_apr_decode_bench_tests.rs": {
+    "./tests/y_series_harness/y6_apr_decode_bench_tests.rs": {
       "content_hash": [
         70,
         36,
@@ -60028,7 +60028,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/y6_apr_decode_bench_tests.rs",
+        "file_path": "./tests/y_series_harness/y6_apr_decode_bench_tests.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -60800,7 +60800,7 @@
       },
       "git_context": null
     },
-    "./tests/proptest_quantize.rs": {
+    "./tests/quant_parity_harness/proptest_quantize.rs": {
       "content_hash": [
         38,
         13,
@@ -60847,7 +60847,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/proptest_quantize.rs",
+        "file_path": "./tests/quant_parity_harness/proptest_quantize.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -61377,7 +61377,7 @@
       },
       "git_context": null
     },
-    "./tests/generate_coverage.rs": {
+    "./tests/scheduler_serve_harness/generate_coverage.rs": {
       "content_hash": [
         208,
         21,
@@ -61424,7 +61424,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/generate_coverage.rs",
+        "file_path": "./tests/scheduler_serve_harness/generate_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -64380,7 +64380,7 @@
       },
       "git_context": null
     },
-    "./tests/gh202_gguf_apr_parity.rs": {
+    "./tests/e2e_loader_harness/gh202_gguf_apr_parity.rs": {
       "content_hash": [
         235,
         177,
@@ -64427,7 +64427,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gh202_gguf_apr_parity.rs",
+        "file_path": "./tests/e2e_loader_harness/gh202_gguf_apr_parity.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -67236,7 +67236,7 @@
       },
       "git_context": null
     },
-    "./tests/y4_kv_cache_tests.rs": {
+    "./tests/y_series_harness/y4_kv_cache_tests.rs": {
       "content_hash": [
         205,
         185,
@@ -67283,7 +67283,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/y4_kv_cache_tests.rs",
+        "file_path": "./tests/y_series_harness/y4_kv_cache_tests.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -72483,7 +72483,7 @@
       },
       "git_context": null
     },
-    "./tests/q4k_gemv_parity.rs": {
+    "./tests/quant_parity_harness/q4k_gemv_parity.rs": {
       "content_hash": [
         119,
         209,
@@ -72530,7 +72530,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/q4k_gemv_parity.rs",
+        "file_path": "./tests/quant_parity_harness/q4k_gemv_parity.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -73800,7 +73800,7 @@
       },
       "git_context": null
     },
-    "./tests/proptest_q4_simd.rs": {
+    "./tests/quant_parity_harness/proptest_q4_simd.rs": {
       "content_hash": [
         182,
         245,
@@ -73847,7 +73847,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/proptest_q4_simd.rs",
+        "file_path": "./tests/quant_parity_harness/proptest_q4_simd.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -74928,7 +74928,7 @@
       },
       "git_context": null
     },
-    "./tests/serve_http_tests.rs": {
+    "./tests/scheduler_serve_harness/serve_http_tests.rs": {
       "content_hash": [
         229,
         136,
@@ -74975,7 +74975,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/serve_http_tests.rs",
+        "file_path": "./tests/scheduler_serve_harness/serve_http_tests.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -75323,7 +75323,7 @@
       },
       "git_context": null
     },
-    "./tests/y5_quantized_apr_tests.rs": {
+    "./tests/y_series_harness/y5_quantized_apr_tests.rs": {
       "content_hash": [
         236,
         190,
@@ -75370,7 +75370,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/y5_quantized_apr_tests.rs",
+        "file_path": "./tests/y_series_harness/y5_quantized_apr_tests.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -77485,7 +77485,7 @@
       },
       "git_context": null
     },
-    "./tests/cli_deep_coverage.rs": {
+    "./tests/scheduler_serve_harness/cli_deep_coverage.rs": {
       "content_hash": [
         164,
         8,
@@ -77532,7 +77532,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/cli_deep_coverage.rs",
+        "file_path": "./tests/scheduler_serve_harness/cli_deep_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -80942,7 +80942,7 @@
       },
       "git_context": null
     },
-    "./tests/phase21_trace_divergence.rs": {
+    "./tests/misc_regression_harness/phase21_trace_divergence.rs": {
       "content_hash": [
         166,
         140,
@@ -80989,7 +80989,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/phase21_trace_divergence.rs",
+        "file_path": "./tests/misc_regression_harness/phase21_trace_divergence.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -85079,7 +85079,7 @@
       },
       "git_context": null
     },
-    "./tests/loading_efficiency_audit.rs": {
+    "./tests/e2e_loader_harness/loading_efficiency_audit.rs": {
       "content_hash": [
         249,
         59,
@@ -85126,7 +85126,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/loading_efficiency_audit.rs",
+        "file_path": "./tests/e2e_loader_harness/loading_efficiency_audit.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -86367,7 +86367,7 @@
       },
       "git_context": null
     },
-    "./tests/regression_suite.rs": {
+    "./tests/misc_regression_harness/regression_suite.rs": {
       "content_hash": [
         225,
         170,
@@ -86414,7 +86414,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/regression_suite.rs",
+        "file_path": "./tests/misc_regression_harness/regression_suite.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -89777,7 +89777,7 @@
       },
       "git_context": null
     },
-    "./tests/par023_async_pipeline_bench.rs": {
+    "./tests/misc_regression_harness/par023_async_pipeline_bench.rs": {
       "content_hash": [
         37,
         185,
@@ -89824,7 +89824,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/par023_async_pipeline_bench.rs",
+        "file_path": "./tests/misc_regression_harness/par023_async_pipeline_bench.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -98761,7 +98761,7 @@
       },
       "git_context": null
     },
-    "./tests/cli_coverage.rs": {
+    "./tests/scheduler_serve_harness/cli_coverage.rs": {
       "content_hash": [
         49,
         14,
@@ -98808,7 +98808,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/cli_coverage.rs",
+        "file_path": "./tests/scheduler_serve_harness/cli_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -99937,7 +99937,7 @@
       },
       "git_context": null
     },
-    "./tests/gh278_gpt2_numerical.rs": {
+    "./tests/e2e_loader_harness/gh278_gpt2_numerical.rs": {
       "content_hash": [
         43,
         155,
@@ -99984,7 +99984,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/gh278_gpt2_numerical.rs",
+        "file_path": "./tests/e2e_loader_harness/gh278_gpt2_numerical.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -111570,7 +111570,7 @@
       },
       "git_context": null
     },
-    "./tests/pipeline_fuzz.rs": {
+    "./tests/misc_regression_harness/pipeline_fuzz.rs": {
       "content_hash": [
         91,
         110,
@@ -111617,7 +111617,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/pipeline_fuzz.rs",
+        "file_path": "./tests/misc_regression_harness/pipeline_fuzz.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -123809,7 +123809,7 @@
       },
       "git_context": null
     },
-    "./tests/scheduler_logic.rs": {
+    "./tests/scheduler_serve_harness/scheduler_logic.rs": {
       "content_hash": [
         40,
         138,
@@ -123856,7 +123856,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/scheduler_logic.rs",
+        "file_path": "./tests/scheduler_serve_harness/scheduler_logic.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -124258,7 +124258,7 @@
       },
       "git_context": null
     },
-    "./tests/rope_parity.rs": {
+    "./tests/attention_rope_harness/rope_parity.rs": {
       "content_hash": [
         53,
         120,
@@ -124305,7 +124305,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/rope_parity.rs",
+        "file_path": "./tests/attention_rope_harness/rope_parity.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -127386,7 +127386,7 @@
       },
       "git_context": null
     },
-    "./tests/mock_gpu_flow.rs": {
+    "./tests/driver_mock_harness/mock_gpu_flow.rs": {
       "content_hash": [
         123,
         37,
@@ -127433,7 +127433,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/mock_gpu_flow.rs",
+        "file_path": "./tests/driver_mock_harness/mock_gpu_flow.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -128807,7 +128807,7 @@
       },
       "git_context": null
     },
-    "./tests/fuzz_loader.rs": {
+    "./tests/e2e_loader_harness/fuzz_loader.rs": {
       "content_hash": [
         62,
         74,
@@ -128854,7 +128854,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/fuzz_loader.rs",
+        "file_path": "./tests/e2e_loader_harness/fuzz_loader.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -138753,7 +138753,7 @@
       },
       "git_context": null
     },
-    "./tests/layers_coverage.rs": {
+    "./tests/attention_rope_harness/layers_coverage.rs": {
       "content_hash": [
         177,
         148,
@@ -138800,7 +138800,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/layers_coverage.rs",
+        "file_path": "./tests/attention_rope_harness/layers_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -139235,7 +139235,7 @@
       },
       "git_context": null
     },
-    "./tests/swiglu_ffn_tests.rs": {
+    "./tests/attention_rope_harness/swiglu_ffn_tests.rs": {
       "content_hash": [
         92,
         221,
@@ -139282,7 +139282,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/swiglu_ffn_tests.rs",
+        "file_path": "./tests/attention_rope_harness/swiglu_ffn_tests.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -145141,7 +145141,7 @@
       },
       "git_context": null
     },
-    "./tests/mock_gpu.rs": {
+    "./tests/driver_mock_harness/mock_gpu.rs": {
       "content_hash": [
         83,
         188,
@@ -145188,7 +145188,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/mock_gpu.rs",
+        "file_path": "./tests/driver_mock_harness/mock_gpu.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -146633,7 +146633,7 @@
       },
       "git_context": null
     },
-    "./tests/y11_apr_inference_integration.rs": {
+    "./tests/y_series_harness/y11_apr_inference_integration.rs": {
       "content_hash": [
         15,
         7,
@@ -146680,7 +146680,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/y11_apr_inference_integration.rs",
+        "file_path": "./tests/y_series_harness/y11_apr_inference_integration.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -148124,7 +148124,7 @@
       },
       "git_context": null
     },
-    "./tests/residual_add_parity.rs": {
+    "./tests/attention_rope_harness/residual_add_parity.rs": {
       "content_hash": [
         225,
         29,
@@ -148171,7 +148171,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/residual_add_parity.rs",
+        "file_path": "./tests/attention_rope_harness/residual_add_parity.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -149630,7 +149630,7 @@
       },
       "git_context": null
     },
-    "./tests/scheduler_coverage.rs": {
+    "./tests/scheduler_serve_harness/scheduler_coverage.rs": {
       "content_hash": [
         23,
         110,
@@ -149677,7 +149677,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/scheduler_coverage.rs",
+        "file_path": "./tests/scheduler_serve_harness/scheduler_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -152344,7 +152344,7 @@
       },
       "git_context": null
     },
-    "./tests/visual_regression.rs": {
+    "./tests/misc_regression_harness/visual_regression.rs": {
       "content_hash": [
         195,
         187,
@@ -152391,7 +152391,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/visual_regression.rs",
+        "file_path": "./tests/misc_regression_harness/visual_regression.rs",
         "penalties_applied": [
           {
             "source_metric": "StructuralComplexity",
@@ -153347,7 +153347,7 @@
       },
       "git_context": null
     },
-    "./tests/validated_config_contract_falsify.rs": {
+    "./tests/misc_regression_harness/validated_config_contract_falsify.rs": {
       "content_hash": [
         96,
         21,
@@ -153394,7 +153394,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/validated_config_contract_falsify.rs",
+        "file_path": "./tests/misc_regression_harness/validated_config_contract_falsify.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -154569,7 +154569,7 @@
       },
       "git_context": null
     },
-    "./tests/probar_tui_simulation.rs": {
+    "./tests/misc_regression_harness/probar_tui_simulation.rs": {
       "content_hash": [
         131,
         165,
@@ -154616,7 +154616,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/probar_tui_simulation.rs",
+        "file_path": "./tests/misc_regression_harness/probar_tui_simulation.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -159037,7 +159037,7 @@
       },
       "git_context": null
     },
-    "./tests/paged_kv_coverage.rs": {
+    "./tests/attention_rope_harness/paged_kv_coverage.rs": {
       "content_hash": [
         134,
         169,
@@ -159084,7 +159084,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/paged_kv_coverage.rs",
+        "file_path": "./tests/attention_rope_harness/paged_kv_coverage.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",
@@ -160348,7 +160348,7 @@
       },
       "git_context": null
     },
-    "./tests/driver_cpu.rs": {
+    "./tests/driver_mock_harness/driver_cpu.rs": {
       "content_hash": [
         29,
         106,
@@ -160395,7 +160395,7 @@
         "grade": "AMinus",
         "confidence": 1.0,
         "language": "Rust",
-        "file_path": "./tests/driver_cpu.rs",
+        "file_path": "./tests/driver_mock_harness/driver_cpu.rs",
         "penalties_applied": [
           {
             "source_metric": "Duplication",

@@ -6,10 +6,10 @@
 //! # Running
 //! ```bash
 //! # Run with server available
-//! cargo test --test e2e_batch_inference -- --nocapture
+//! cargo test --test e2e_loader_harness e2e_batch_inference -- --nocapture
 //!
 //! # Run with CUDA backend
-//! cargo test --test e2e_batch_inference --features cuda -- --nocapture
+//! cargo test --test e2e_loader_harness e2e_batch_inference --features cuda -- --nocapture
 //! ```
 //!
 //! # M4 Parity Target
@@ -793,5 +793,5 @@ fn test_parity_101_summary() {
     println!("       serve --model phi-2.Q4_K_M.gguf --batch");
     println!();
     println!("Run:");
-    println!("  cargo test --test e2e_batch_inference parity_101 -- --ignored --nocapture");
+    println!("  cargo test --test e2e_loader_harness e2e_batch_inference parity_101 -- --ignored --nocapture");
 }

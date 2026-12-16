@@ -6,10 +6,10 @@
 //! # Running
 //! ```bash
 //! # All smoke tests
-//! cargo test --test smoke_e2e
+//! cargo test --test misc_regression_harness smoke_e2e
 //!
 //! # With CUDA backend
-//! cargo test --test smoke_e2e --features cuda -- --nocapture
+//! cargo test --test misc_regression_harness smoke_e2e --features cuda -- --nocapture
 //! ```
 //!
 //! # Toyota Way Alignment

@@ -213,10 +213,10 @@ async fn test_predict_latency_is_submillisecond() {
 
 ```bash
 # Run all HTTP tests
-cargo test --features aprender-serve --test serve_http_tests
+cargo test --features aprender-serve --test scheduler_serve_harness serve_http_tests
 
 # Run with output
-cargo test --features aprender-serve --test serve_http_tests -- --nocapture
+cargo test --features aprender-serve --test scheduler_serve_harness serve_http_tests -- --nocapture
 
 # Run specific test
 cargo test --features aprender-serve test_predict_endpoint
