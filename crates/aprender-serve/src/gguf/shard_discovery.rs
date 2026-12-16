@@ -53,6 +53,15 @@ pub enum ShardDiscoveryError {
         /// Number of shards searched.
         shards_searched: usize,
     },
+    /// Filename carries `-NNNNN-of-MMMMM.gguf` with out-of-range shard numbering.
+    InvalidShardNumbering {
+        /// Offending shard path.
+        path: PathBuf,
+        /// Parsed 1-based shard index.
+        index: usize,
+        /// Parsed total shard count.
+        total: usize,
+    },
 }
 
 impl fmt::Display for ShardDiscoveryError {
@@ -82,16 +91,18 @@ impl fmt::Display for ShardDiscoveryError {
                 f,
                 "tensor `{name}` not found across {shards_searched} GGUF shard(s)"
             ),
+            Self::InvalidShardNumbering { path, index, total } => write!(
+                f,
+                "invalid GGUF shard numbering ({index} of {total}): {}",
+                path.display()
+            ),
         }
     }
 }
 
 impl std::error::Error for ShardDiscoveryError {}
 
-/// Parse `<stem>-NNNNN-of-MMMMM.gguf` (case-insensitive `-of-` / `.gguf`) from a file path,
-/// returning `None` for single-file GGUFs.
-#[must_use]
-pub fn parse_gguf_shard_name(path: &Path) -> Option<GgufShardSpec> {
+fn parse_raw_shard_suffix(path: &Path) -> Option<GgufShardSpec> {
     if !path
         .extension()
         .and_then(|e| e.to_str())
@@ -117,15 +128,23 @@ pub fn parse_gguf_shard_name(path: &Path) -> Option<GgufShardSpec> {
     }
     let index: usize = idx_str.parse().ok()?;
     let total: usize = total_str.parse().ok()?;
-    if total < 2 || index == 0 || index > total {
-        return None;
-    }
     Some(GgufShardSpec {
         stem: stem.to_string(),
         index,
         total,
         width: idx_str.len().max(total_str.len()),
     })
+}
+
+/// Parse `<stem>-NNNNN-of-MMMMM.gguf` (case-insensitive `-of-` / `.gguf`) from a file path,
+/// returning `None` for single-file GGUFs or invalid shard bounds.
+#[must_use]
+pub fn parse_gguf_shard_name(path: &Path) -> Option<GgufShardSpec> {
+    let spec = parse_raw_shard_suffix(path)?;
+    if spec.total < 2 || spec.index == 0 || spec.index > spec.total {
+        return None;
+    }
+    Some(spec)
 }
 
 fn scan_sibling_shards(parent: &Path, spec: &GgufShardSpec) -> BTreeMap<usize, PathBuf> {
@@ -150,9 +169,17 @@ fn scan_sibling_shards(parent: &Path, spec: &GgufShardSpec) -> BTreeMap<usize, P
 /// canonical zero-padded names and mixed-padding / case-variant filenames,
 /// failing closed naming the expected missing shard if any is absent.
 pub fn discover_gguf_shards(path: &Path) -> Result<Vec<PathBuf>, ShardDiscoveryError> {
-    let Some(spec) = parse_gguf_shard_name(path) else {
+    let Some(raw) = parse_raw_shard_suffix(path) else {
         return Ok(vec![path.to_path_buf()]);
     };
+    if raw.total < 2 || raw.index == 0 || raw.index > raw.total {
+        return Err(ShardDiscoveryError::InvalidShardNumbering {
+            path: path.to_path_buf(),
+            index: raw.index,
+            total: raw.total,
+        });
+    }
+    let spec = raw;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
