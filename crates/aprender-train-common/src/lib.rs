@@ -20,6 +20,7 @@ pub mod plan_budget;
 pub mod progress;
 pub mod recipe_override;
 pub mod tape_runner;
+pub mod wasm_budget;
 pub mod wasm_bundle;
 
 pub use cli::{Cli, OutputFormat};

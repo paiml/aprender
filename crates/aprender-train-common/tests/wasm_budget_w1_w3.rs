@@ -1,0 +1,76 @@
+//! Falsification tests for v0.79.0 Spec W-1..W-3 (WASM linear memory, WebGPU probe & yield).
+
+use entrenar_common::wasm_budget::{
+    select_wasm_backend, validate_wasm_memory, validate_wasm_yield, WasmBackend, WasmBudgetError,
+    WasmCapabilities, WasmYieldConfig, BROWSER_WASM_MAX_LINEAR_BYTES,
+};
+
+const MIB: u64 = 1024 * 1024;
+const GIB: u64 = 1024 * MIB;
+
+#[test]
+fn w1_negative_control_2_5gib_monolithic_and_128mib_shard_refused() {
+    let err = validate_wasm_memory(2560 * MIB, BROWSER_WASM_MAX_LINEAR_BYTES, 32 * MIB)
+        .expect_err("2.5 GiB must exceed 2 GiB browser cap");
+    assert_eq!(
+        err,
+        WasmBudgetError::ExceedsLinearMemory {
+            requested_bytes: 2560 * MIB,
+            limit_bytes: 2 * GIB,
+            deficit_bytes: 512 * MIB,
+        }
+    );
+
+    let shard_err = validate_wasm_memory(512 * MIB, BROWSER_WASM_MAX_LINEAR_BYTES, 128 * MIB)
+        .expect_err("128 MiB chunk must exceed 64 MiB shard cap");
+    assert!(matches!(
+        shard_err,
+        WasmBudgetError::ShardChunkTooLarge { .. }
+    ));
+
+    assert!(validate_wasm_memory(512 * MIB, BROWSER_WASM_MAX_LINEAR_BYTES, 32 * MIB).is_ok());
+}
+
+#[test]
+fn w2_negative_control_512mib_buffer_exceeding_128mib_binding_downgrades_or_refuses() {
+    let caps = WasmCapabilities {
+        webgpu_available: true,
+        max_storage_buffer_binding_size: 128 * MIB,
+        simd128_available: true,
+    };
+    let sel = select_wasm_backend(caps, 512 * MIB, false).expect("graceful downgrade");
+    assert_eq!(sel.backend, WasmBackend::WasmSimd128);
+    assert!(sel
+        .downgrade_reason
+        .as_deref()
+        .unwrap_or("")
+        .contains("maxStorageBufferBindingSize"));
+
+    let forced_err = select_wasm_backend(caps, 512 * MIB, true)
+        .expect_err("forced WebGPU over binding limit must refuse");
+    assert!(matches!(
+        forced_err,
+        WasmBudgetError::ForcedWebGpuBindingExceeded { .. }
+    ));
+}
+
+#[test]
+fn w3_negative_control_main_thread_over_16ms_refused_worker_allowed() {
+    let main_slow = WasmYieldConfig {
+        runs_in_worker: false,
+        slice_ms: 40.0,
+        kv_cache_bytes: 64 * MIB,
+        kv_ring_cap_bytes: 128 * MIB,
+        opfs_checkpoint_every_steps: 10,
+    };
+    assert!(matches!(
+        validate_wasm_yield(main_slow),
+        Err(WasmBudgetError::MainThreadSliceTooLong { .. })
+    ));
+
+    let worker_ok = WasmYieldConfig {
+        runs_in_worker: true,
+        ..main_slow
+    };
+    assert!(validate_wasm_yield(worker_ok).is_ok());
+}
