@@ -5,19 +5,12 @@
 set -euo pipefail
 
 SCRATCH=()
-cleanup() {
-    local d
-    for d in "${SCRATCH[@]}"; do [ -n "$d" ] && rm -rf -- "$d"; done
-}
+cleanup() { local d; for d in "${SCRATCH[@]}"; do [ -n "$d" ] && rm -rf -- "$d"; done; }
 trap cleanup EXIT
 die() { printf 'bench_finetune_parity: error: %s\n' "$*" >&2; exit 1; }
 
 is_pos_num() {
-    awk -v v="$1" 'BEGIN {
-        if (v !~ /^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$/) exit 1
-        if ((v + 0) <= 0) exit 1
-        exit 0
-    }'
+    awk -v v="$1" 'BEGIN { if (v !~ /^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$/ || (v + 0) <= 0) exit 1 }'
 }
 
 compute_ratio() {
@@ -33,12 +26,18 @@ emit_receipt() {
     local apr_sha="${8:-$(git rev-parse HEAD 2>/dev/null || printf '')}"
     local ref_sha="${9:-$apr_sha}"
     local mods="${10:-[\"q_proj\",\"v_proj\"]}"
-    local rank="${11:-16}" seq="${12:-512}" apr_loss="${13:-1.42}" ref_loss="${14:-1.40}"
-    local ratio
+    local rank="${11:-16}" seq="${12:-512}" apr_loss="${13:-null}" ref_loss="${14:-null}"
+    local ratio state="NOT_MEASURED"
     ratio=$(compute_ratio "$apr_tps" "$ref_tps")
+    if is_pos_num "$apr_loss" && is_pos_num "$ref_loss"; then
+        state="MEASURED"
+    else
+        is_pos_num "$apr_loss" || apr_loss="null"
+        is_pos_num "$ref_loss" || ref_loss="null"
+    fi
     jq -n \
         --arg schema "parity-ft-v1" --arg cell "$host_cell" --arg comparator "$comparator" \
-        --arg state "MEASURED" --arg apr_sha "$apr_sha" --arg ref_sha "$ref_sha" \
+        --arg state "$state" --arg apr_sha "$apr_sha" --arg ref_sha "$ref_sha" \
         --argjson mods "$mods" --argjson rank "$rank" --argjson seq "$seq" \
         --argjson apr_loss "$apr_loss" --argjson ref_loss "$ref_loss" \
         --argjson apr_tok_s "$apr_tps" --argjson ref_tok_s "$ref_tps" \
@@ -71,6 +70,7 @@ verify_receipt() {
         def bad_pos_num: (type != "number") or (isnan) or (isinfinite) or (. <= 0);
         def bad_mods: (type != "array") or (length == 0) or (any(.[]; (type != "string") or (length == 0)));
         if .schema != "parity-ft-v1" then "invalid schema: expected parity-ft-v1"
+        elif .state != "MEASURED" then "receipt state must be MEASURED (got \(.state))"
         elif (.apr_commit_sha | bad_sha) or (.ref_commit_sha | bad_sha) then "invalid commit_sha: must be non-zero 40-char lowercase hex"
         elif (.apr_target_modules | bad_mods) or (.ref_target_modules | bad_mods) then "invalid target_modules: must be non-empty array of strings"
         elif (.apr_lora_rank | bad_pos_int) or (.ref_lora_rank | bad_pos_int) then "invalid lora_rank: must be positive integer"
@@ -98,17 +98,19 @@ run_self_test() {
     td=$(mktemp -d "${TMPDIR:-/mnt/nvme-raid0/tmp}/ft-parity-verify.XXXXXX")
     SCRATCH+=("$td")
 
-    # Round-trip: emit_receipt -> verify_receipt must pass cleanly.
-    emit_receipt "cuda_x64" "unsloth" "1250.0" "1000.0" "4200" "5100" "$td/ok.json" "$sha" "$sha"
+    # Round-trip: emit_receipt with measured losses -> verify_receipt passes; without losses -> NOT_MEASURED & refused.
+    emit_receipt "cuda_x64" "unsloth" "1250.0" "1000.0" "4200" "5100" "$td/ok.json" "$sha" "$sha" '["q_proj","v_proj"]' 16 512 "1.42" "1.40"
     jq -e '.schema == "parity-ft-v1" and .speed_ratio == 1.25 and .state == "MEASURED"' "$td/ok.json" >/dev/null \
         || die "verify: valid receipt check failed"
     verify_receipt "$td/ok.json" 1.0 >/dev/null || die "verify: emit_receipt -> verify_receipt round-trip failed"
-    if emit_receipt "cuda_x64" "unsloth" "0" "1000.0" "4200" "5100" "$td/zero.json" "$sha" "$sha" 2>/dev/null; then
-        die "verify: expected failure on zero apr_tok_s"
+    emit_receipt "cuda_x64" "unsloth" "1250.0" "1000.0" "4200" "5100" "$td/noloss.json" "$sha" "$sha"
+    jq -e '.state == "NOT_MEASURED" and .apr_final_loss == null' "$td/noloss.json" >/dev/null \
+        || die "verify: missing losses must emit NOT_MEASURED with null loss"
+    if verify_receipt "$td/noloss.json" 1.0 >/dev/null 2>&1; then
+        die "verify: NOT_MEASURED receipt without losses must be refused"
     fi
-    if emit_receipt "cuda_x64" "unsloth" "NaN" "1000.0" "4200" "5100" "$td/nan.json" "$sha" "$sha" 2>/dev/null; then
-        die "verify: expected failure on NaN apr_tok_s"
-    fi
+    if emit_receipt "cuda_x64" "unsloth" "0" "1000.0" "4200" "5100" "$td/zero.json" "$sha" "$sha" 2>/dev/null; then die "verify: zero apr_tok_s passed"; fi
+    if emit_receipt "cuda_x64" "unsloth" "NaN" "1000.0" "4200" "5100" "$td/nan.json" "$sha" "$sha" 2>/dev/null; then die "verify: NaN apr_tok_s passed"; fi
 
     t() {
         local name="$1" want="$2" expect="$3" jq_expr="$4" rc=0 out
@@ -126,12 +128,13 @@ run_self_test() {
     t zero_sha       1 'invalid commit_sha' ".apr_commit_sha = \"$zsha\""
     t slow_apr       1 'throughput ratio below threshold' '.apr_tok_s = 800.0'
     t bad_schema     1 'invalid schema' '.schema = "other"'
+    t not_measured   1 'state must be MEASURED' '.state = "NOT_MEASURED"'
     local missing_rc=0 missing_out
     missing_out="$(verify_receipt "$td/does_not_exist.json" 1.0 2>&1)" || missing_rc=$?
     [ "$missing_rc" -eq 1 ] || die "self-test missing_file: rc=$missing_rc want 1"
     grep -qE 'missing or empty' <<<"$missing_out" || die "self-test missing_file: unexpected output $missing_out"
 
-    printf 'bench_finetune_parity --self-test: PASS (14/14)\n'
+    printf 'bench_finetune_parity --self-test: PASS (16/16)\n'
     exit 0
 }
 
@@ -175,5 +178,7 @@ APR_TPS=$(jq -er '.tok_s' "$WORK/a.json")
 REF_TPS=$(jq -er '.tok_s' "$WORK/b.json")
 APR_VRAM=$(jq -er '.peak_vram_mb // 0' "$WORK/a.json")
 REF_VRAM=$(jq -er '.peak_vram_mb // 0' "$WORK/b.json")
-emit_receipt "$HOST_CELL" "$COMPARATOR" "$APR_TPS" "$REF_TPS" "$APR_VRAM" "$REF_VRAM" "$OUT_FILE"
-printf 'PARITY_FT_STATUS=MEASURED cell=%s comparator=%s out=%s\n' "$HOST_CELL" "$COMPARATOR" "$OUT_FILE"
+APR_LOSS=$(jq -r '.final_loss // "null"' "$WORK/a.json")
+REF_LOSS=$(jq -r '.final_loss // "null"' "$WORK/b.json")
+emit_receipt "$HOST_CELL" "$COMPARATOR" "$APR_TPS" "$REF_TPS" "$APR_VRAM" "$REF_VRAM" "$OUT_FILE" "" "" '["q_proj","v_proj"]' 16 512 "$APR_LOSS" "$REF_LOSS"
+printf 'PARITY_FT_STATUS=%s cell=%s comparator=%s out=%s\n' "$(jq -r '.state' "$OUT_FILE")" "$HOST_CELL" "$COMPARATOR" "$OUT_FILE"
