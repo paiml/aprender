@@ -13,8 +13,8 @@ is_pos_num() { awk -v v="$1" 'BEGIN { if (v !~ /^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9
 is_pos_int() { [[ "$1" =~ ^[1-9][0-9]*$ ]]; }
 reconcile_hp() {
     local name="$1" cli="$2" run="$3" is_json="${4:-0}"
+    if [ "$run" = "null" ] || [ -z "$run" ]; then printf 'null\n'; return 0; fi
     [ "$cli" = "null" ] && { printf '%s\n' "$run"; return 0; }
-    [ "$run" = "null" ] && { printf '%s\n' "$cli"; return 0; }
     if [ "$is_json" -eq 1 ]; then
         jq -ne --argjson a "$cli" --argjson b "$run" '($a | unique) == ($b | unique)' >/dev/null 2>&1 || die "$name disagreement: CLI=$cli vs run=$run"
     elif [ "$cli" != "$run" ]; then
@@ -131,14 +131,16 @@ run_self_test() {
     [ "$missing_rc" -eq 1 ] || die "self-test missing_file: rc=$missing_rc want 1"
     grep -qE 'missing or empty' <<<"$missing_out" || die "self-test missing_file: unexpected output $missing_out"
 
-    local dis_rc=0 dis_out run_a run_b
+    local dis_rc=0 dis_out run_a run_a_nr run_b
     run_a='printf "{\"tok_s\":1250,\"peak_vram_mb\":4200,\"final_loss\":1.42,\"lora_rank\":16,\"seq_len\":512,\"target_modules\":[\"q_proj\",\"v_proj\"]}\n"'
+    run_a_nr='printf "{\"tok_s\":1250,\"peak_vram_mb\":4200,\"final_loss\":1.42,\"seq_len\":512,\"target_modules\":[\"q_proj\",\"v_proj\"]}\n"'
     run_b="printf '{\"tok_s\":1000,\"peak_vram_mb\":5100,\"final_loss\":1.40,\"lora_rank\":16,\"seq_len\":512,\"target_modules\":[\"q_proj\",\"v_proj\"],\"commit_sha\":\"%s\"}\n' \"$sha\""
     dis_out="$(bash "$0" --lora-rank 4 --out "$td/dis.json" --apr-cmd "$run_a" --ref-cmd "$run_b" 2>&1)" || dis_rc=$?
     [ "$dis_rc" -eq 1 ] && grep -qE 'lora_rank disagreement' <<<"$dis_out" || die "self-test cli_disagree: rc=$dis_rc out=$dis_out"
-
-    printf 'bench_finetune_parity --self-test: PASS (20/20)\n'
-    exit 0
+    bash "$0" --lora-rank 4 --out "$td/nr.json" --apr-cmd "$run_a_nr" --ref-cmd "$run_b" >/dev/null
+    jq -e '.state == "NOT_MEASURED" and .apr_lora_rank == null' "$td/nr.json" >/dev/null || die "self-test cli_omitted_run_hp: must emit NOT_MEASURED"
+    if verify_receipt "$td/nr.json" 1.0 >/dev/null 2>&1; then die "self-test cli_omitted_run_hp: NOT_MEASURED passed"; fi
+    printf 'bench_finetune_parity --self-test: PASS (21/21)\n'; exit 0
 }
 
 HOST_CELL="cuda_x64"; COMPARATOR="unsloth"; APR_CMD=""; REF_CMD=""
