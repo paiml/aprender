@@ -23,14 +23,25 @@ verify_receipt() {
     err_msg="$(jq -r '
         def bad_model_id:
             (type != "string")
-            or (test("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$") | not)
+            or contains("\n")
+            or (test("\\A[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\\z") | not)
             or (split("/") | any(. == "." or . == ".."));
         def bad_semver:
-            (type != "string") or (test("^[0-9]+\\.[0-9]+\\.[0-9]+([+-][A-Za-z0-9._-]+)?$") | not);
+            (type != "string")
+            or contains("\n")
+            or (test("\\A[0-9]+\\.[0-9]+\\.[0-9]+([+-][A-Za-z0-9._-]+)?\\z") | not);
         def bad_sha40:
-            (type != "string") or (test("^[0-9a-f]{40}$") | not) or test("^0{40}$");
+            (type != "string")
+            or (length != 40)
+            or contains("\n")
+            or (test("\\A[0-9a-f]{40}\\z") | not)
+            or test("\\A0{40}\\z");
         def bad_sha64:
-            (type != "string") or (test("^[0-9a-f]{64}$") | not) or test("^0{64}$");
+            (type != "string")
+            or (length != 64)
+            or contains("\n")
+            or (test("\\A[0-9a-f]{64}\\z") | not)
+            or test("\\A0{64}\\z");
         if (.model_id | bad_model_id) then "invalid model_id: must be ASCII org/repo"
         elif (.apr_version | bad_semver) then "invalid apr_version: must be semver (e.g. 0.79.0)"
         elif (.commit_sha | bad_sha40) then "invalid commit_sha: must be non-zero 40-char lowercase hex"
@@ -100,6 +111,9 @@ run_self_test() {
     t_mut blank_id       1 'invalid model_id' '.model_id = ""'
     t_mut dotdot_id      1 'invalid model_id' '.model_id = "paiml/.."'
     t_mut bad_semver     1 'invalid apr_version' '.apr_version = "dev"'
+    t_mut nl_model_id    1 'invalid model_id' '.model_id = "paiml/qwen\n"'
+    t_mut nl_commit      1 'invalid commit_sha' ".commit_sha = \"${sha40}\\n\""
+    t_mut nl_artifact    1 'invalid artifact_sha256' ".artifact_sha256 = \"${sha64}\\n\""
     t_raw invalid_json   1 'invalid JSON object' '{not-json'
     t_raw empty_json     1 'invalid model_id' '{}'
 
@@ -108,7 +122,7 @@ run_self_test() {
     [ "$mrc" -eq 1 ] || die "self-test missing: rc=$mrc want 1"
     grep -qE 'missing or empty' <<<"$mout" || die "self-test missing: unexpected '$mout'"
 
-    printf 'verify_hf_showcase_model --self-test: PASS (13/13)\n'
+    printf 'verify_hf_showcase_model --self-test: PASS (16/16)\n'
     exit 0
 }
 
