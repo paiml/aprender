@@ -52,6 +52,8 @@ use crate::{
 pub mod admin_auth;
 pub mod anthropic_stream;
 pub mod files_store;
+pub mod fine_tuning_router;
+pub mod fine_tuning_router_types;
 pub mod fine_tuning_store;
 pub mod fine_tuning_types;
 // aprender#2376(3): request-scoped cancellation for the generate handlers.

@@ -103,3 +103,92 @@ fn f_http_003_fine_tuning_store_lifecycle_cancel_pagination_and_checkpoints() {
         FineTuningStatus::Cancelled
     );
 }
+
+#[tokio::test]
+async fn fine_tuning_axum_router_enforces_bearer_auth_and_serves_files_and_jobs() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use realizar::api::fine_tuning_router::{fine_tuning_router, FineTuningRouterState};
+    use tower::ServiceExt;
+
+    let token = "tvu-router-secret-078";
+    let auth = AdminAuthPolicy::with_bearer_token(token).expect("valid token");
+    let app = fine_tuning_router(FineTuningRouterState::new(auth, 1024));
+
+    // Unauthenticated request refused with 401.
+    let unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/files")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // Authenticated POST /v1/files -> 201 CREATED.
+    let upload = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/files")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"filename":"train.jsonl","purpose":"fine-tune","content":"{\"x\":1}\n"}"#,
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(upload.status(), StatusCode::CREATED);
+
+    // Authenticated POST /v1/fine_tuning/jobs -> 201 CREATED, then cancel -> 200 OK.
+    let create = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/fine_tuning/jobs")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"model":"qwen2.5-0.5b","training_file":"file-1"}"#,
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(create.status(), StatusCode::CREATED);
+
+    let cancel = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/fine_tuning/jobs/ftjob-1/cancel")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(cancel.status(), StatusCode::OK);
+
+    let events = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/fine_tuning/jobs/ftjob-1/events?limit=10")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(events.status(), StatusCode::OK);
+}
