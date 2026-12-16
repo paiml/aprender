@@ -1,6 +1,6 @@
 //! Falsification tests for #8976 UK-1 (`pv` Model Graph IR & `OpRegistry`).
 
-use provable_contracts::model_graph::{GraphNode, ModelGraphSpec, OpKind, OpRegistry, OpStatus};
+use crate::model_graph::{GraphNode, ModelGraphSpec, OpKind, OpRegistry, OpStatus};
 
 fn sample_spec(arch: &str, ops: &[OpKind]) -> ModelGraphSpec {
     let nodes = ops
@@ -83,7 +83,8 @@ fn uk1_negative_control_qwen4_unimplemented_ops_refused_and_plugin_unlocks() {
     // Empty graph must fail closed (anti-vacuity).
     let empty = sample_spec("empty", &[]);
     assert_eq!(
-        reg.check_executable(&empty).unwrap_err(),
+        reg.check_executable(&empty)
+            .expect_err("empty graph must fail closed"),
         vec!["empty_model_graph".to_string()]
     );
 }

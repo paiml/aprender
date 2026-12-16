@@ -1,7 +1,7 @@
 //! Falsification tests for #8976 UK-2 (pure-Rust `pv scaffold-hf`).
 
-use provable_contracts::hf_scaffold::scaffold_from_hf;
-use provable_contracts::model_graph::{OpKind, OpRegistry};
+use crate::hf_scaffold::scaffold_from_hf;
+use crate::model_graph::{OpKind, OpRegistry};
 
 #[test]
 fn uk2_scaffolds_llama3_qwen3_qwen35_and_gemma2_as_day0_runnable() {
