@@ -32,6 +32,7 @@ pub enum WasmBudgetError {
         chunk_bytes: u64,
         max_chunk_bytes: u64,
     },
+    ForcedWebGpuUnavailable,
     ForcedWebGpuBindingExceeded {
         tensor_bytes: u64,
         max_binding_bytes: u64,
@@ -65,6 +66,9 @@ impl fmt::Display for WasmBudgetError {
                 f,
                 "WASM shard chunk {chunk_bytes} B exceeds max {max_chunk_bytes} B"
             ),
+            Self::ForcedWebGpuUnavailable => {
+                write!(f, "forced WebGPU requested, but WebGPU unavailable")
+            }
             Self::ForcedWebGpuBindingExceeded {
                 tensor_bytes,
                 max_binding_bytes,
@@ -142,6 +146,9 @@ pub fn select_wasm_backend(
         });
     }
     if force_webgpu {
+        if !caps.webgpu_available {
+            return Err(WasmBudgetError::ForcedWebGpuUnavailable);
+        }
         return Err(WasmBudgetError::ForcedWebGpuBindingExceeded {
             tensor_bytes: largest_tensor_bytes,
             max_binding_bytes: caps.max_storage_buffer_binding_size,
