@@ -102,6 +102,7 @@ pub use simd::{
     percentile_sorted_f64, weighted_sum_f64,
 };
 mod state;
+pub mod state_hash;
 pub mod streaming;
 pub mod theme;
 pub mod validation;
