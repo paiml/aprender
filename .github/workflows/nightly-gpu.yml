@@ -1323,9 +1323,10 @@ jobs:
       - name: Generate hardware parity scorecard
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/parity-scorecard"
-          bash scripts/parity_scorecard.sh --dir evidence --format json > "$RUNNER_TEMP/parity-scorecard/scorecard.json"
-          bash scripts/parity_scorecard.sh --dir evidence --format markdown > "$RUNNER_TEMP/parity-scorecard/scorecard.md"
+          mkdir -p "$RUNNER_TEMP/parity-receipts" "$RUNNER_TEMP/parity-scorecard"
+          printf '{"cell":"cuda_x64","state":"NOT_MEASURED","reason":"awaiting live ft-parity model run","speed_ratio":null,"cosine":null}\n' > "$RUNNER_TEMP/parity-receipts/cuda_x64.json"
+          bash scripts/parity_scorecard.sh --dir "$RUNNER_TEMP/parity-receipts" --format json > "$RUNNER_TEMP/parity-scorecard/scorecard.json"
+          bash scripts/parity_scorecard.sh --dir "$RUNNER_TEMP/parity-receipts" --format markdown > "$RUNNER_TEMP/parity-scorecard/scorecard.md"
           cat "$RUNNER_TEMP/parity-scorecard/scorecard.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload hardware parity scorecard
         if: always()
@@ -1336,7 +1337,7 @@ jobs:
           retention-days: 30
   metal:
     name: metal (macOS Apple Silicon parity lane)
-    if: github.event_name == 'workflow_dispatch' && inputs.lane == 'metal' && vars.METAL_RUNNER_READY == 'true'
+    if: github.event_name == 'workflow_dispatch' && inputs.lane == 'metal'
     runs-on: [self-hosted, macOS, ARM64, mini-builder]
     timeout-minutes: 60
     permissions:
@@ -1347,11 +1348,14 @@ jobs:
           fetch-depth: 1
       - name: Put the runner's Rust toolchain on PATH
         run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - name: Metal parity unit checks
+      - name: Metal Apple Silicon parity checks
         run: |
           set -euo pipefail
           bash scripts/parity_scorecard.sh --verify-scorecard
-          cargo test -p aprender-serve --lib
+          out=$(cargo test -p apr-cli --test ab_verdict_m1 --test quiet_host_gate_m2 --test parity_yardstick_m3 --test decode_floor_m4)
+          printf '%s\n' "$out"
+          passed=$(printf '%s\n' "$out" | awk '/test result: ok\./ { s += $4 } END { print s + 0 }')
+          [ "$passed" -ge 16 ] || { echo "::error::vacuous metal run: $passed passed (expected >= 16)"; exit 1; }
   hybrid:
     name: hybrid (GPU+CPU layer-split parity lane)
     if: (github.event_name == 'schedule' && github.event.schedule == '0 23 * * 0') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'hybrid')
