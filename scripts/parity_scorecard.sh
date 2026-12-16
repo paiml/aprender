@@ -160,14 +160,13 @@ EOF
 {"schema":"parity-inf-v1","cell":"metal_arm64","kind":"inference","comparator":"llama.cpp","state":"MEASURED","apr_tok_s":48,"ref_tok_s":50,"speed_ratio":0.96}
 EOF
 
+    local out_json out_md out_10
     # 1. Valid aggregation renders all 9 contract cells with explicit NOT_MEASURED for offline cells
-    local out_json
     out_json=$(build_scorecard "$td/ok" "json" "$CONTRACT")
     printf '%s\n' "$out_json" | jq -e '.measured_count == 2 and .not_measured_count == 7 and (.cells | length) == 9' >/dev/null \
         || die "verify: JSON scorecard counts mismatch (expected 2 measured, 7 not_measured, 9 total)"
 
     # 2. Markdown table names jetson_uma, wasm_webgpu, wasm_simd128, amd_gpu_wgpu, hybrid_gpu_cpu
-    local out_md
     out_md=$(build_scorecard "$td/ok" "markdown" "$CONTRACT")
     for cell in jetson_uma wasm_webgpu wasm_simd128 amd_gpu_wgpu hybrid_gpu_cpu; do
         grep -Fq "\`${cell}\`" <<< "$out_md" || die "verify: missing ${cell} row"
@@ -175,7 +174,6 @@ EOF
 
     # 3. I-07 SSOT proof: adding a 10th cell to a fixture copy of the contract prints 10 rows with zero script edits
     sed 's/wasm_simd128}/wasm_simd128, npu_hexagon}/' "$CONTRACT" > "$td/contract_10.yaml"
-    local out_10
     out_10=$(build_scorecard "$td/ok" "json" "$td/contract_10.yaml")
     printf '%s\n' "$out_10" | jq -e '(.cells | length) == 10 and (.cells | map(select(.cell == "npu_hexagon" and .state == "NOT_MEASURED")) | length) == 1' >/dev/null \
         || die "verify: I-07 10-cell fixture failed"
