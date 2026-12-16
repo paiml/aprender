@@ -19,6 +19,8 @@ check_spec() {
             paren_re = "[(\\[][[:space:]*_`]*((#[0-9]+)[[:space:],:-]*)?(open|merged|next|done|pass|fail|shipped)[[:space:]*_`]*([,:;][^)\\]]*)?[)\\]]"
             pr_status_re = "#[0-9]+[[:space:]\\)\\],:\\-\\*`]{1,8}(open|merged|next|done|pass|fail|shipped)([^[:alnum:]_-]|$)"
             batch_pr_re = "(^|[^[:alnum:]_])batch[[:space:]]+[0-9]+.*\\(#?[0-9]+.*(open|merged|next|done|pass|fail|shipped)([^[:alnum:]_-]|$)"
+            batch_paren_re = "(^|[^[:alnum:]_])batch[[:space:]]+[0-9]+[[:space:]]*\\([[:space:]]*(next[[:space:]]+step|open|merged|wip|todo|done)([^[:alnum:]_-]|$)"
+            batch_state_re = "(^|[^[:alnum:]_])batch[[:space:]]+[0-9]+[[:space:]]+(is[[:space:]]+)?(merged|open|closed|pending|done|complete)([^[:alnum:]_-]|$)"
             pr_paren_re = "\\(#[0-9]+[[:space:]]+(is[[:space:]]+)?(merged|open|closed|done|shipped)([^[:alnum:]_-]|$)"
             cell_re = "\\|[[:space:]*_`]*(open([[:space:]]+pr)?|merged|next|done|pass|fail|shipped)([[:space:]*_`,:;!]|\\||$)"
         }
@@ -29,7 +31,7 @@ check_spec() {
             is_table = (low ~ /^[[:space:]]*\|.*\|/)
             if (low ~ /^[[:space:]]*#{1,6}[[:space:]].*((batch|status).*map|batch[[:space:]]+status|status[[:space:]]*:)/) {
                 bad = 1
-            } else if (low ~ batch_pr_re || low ~ pr_paren_re) {
+            } else if (low ~ batch_pr_re || low ~ batch_paren_re || low ~ batch_state_re || low ~ pr_paren_re) {
                 bad = 1
             } else if (is_table && low ~ cell_re) {
                 bad = 1
@@ -93,6 +95,10 @@ self_test() {
     expect_reject "$td/row_merged.md" "bullet Row I-01 (#8956, MERGED)"
     printf '# Spec\n- Batch 17 (#8956): shipped\n' > "$td/batch_shipped.md"
     expect_reject "$td/batch_shipped.md" "bullet Batch 17 (#8956): shipped"
+    printf '# Spec\n- Batch 1 (Next step)\n' > "$td/batch_next_step.md"
+    expect_reject "$td/batch_next_step.md" "bullet Batch 1 (Next step)"
+    printf '# Spec\nBatch 17 is merged.\n' > "$td/batch_is_merged.md"
+    expect_reject "$td/batch_is_merged.md" "prose Batch 17 is merged."
     printf '# Spec\nThe OPEN(2) call must fail closed.\n' > "$td/open_syscall.md"
     expect_pass "$td/open_syscall.md" "legitimate OPEN(2) syscall prose"
     printf '# Spec\n- Baseline comparator (open-source llama.cpp)\n' > "$td/open_source.md"
@@ -101,7 +107,7 @@ self_test() {
     expect_pass "$td/next_batch_prose.md" "legitimate next batch prose"
     : > "$td/empty.md"
     expect_reject "$td/empty.md" "empty spec"
-    printf 'check_v079_spec_no_status --self-test: PASS (21/21 + real spec)\n'
+    printf 'check_v079_spec_no_status --self-test: PASS (23/23 + real spec)\n'
     exit 0
 }
 
