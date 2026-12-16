@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.78.0] - 2026-12-16
+
+Minor release of the 0.78 line (`TRAIN-VISUALIZE-UNIFY-001` Phase 1, `SIMBAKE S5` `apr sim bake` CLI, automated `apr-cookbook` post-publish sync, and 3-tier hardware parity & Unsloth/PyTorch A/B scorecard).
+Full list: https://github.com/paiml/aprender/compare/v0.77.0...v0.78.0
+
+### Added
+
+- **`TRAIN-VISUALIZE-UNIFY-001` Phase 1 (`#8948`, `#8949`, `#8950`, `#8951`, `#8954`, Refs `#8662`)**:
+  - Canonical `AppController` IR with exact `i64` bounds, length-prefixed BLAKE3 `state_hash` (`aprender-present-core`), and `app.yaml` lowering parity (`aprender-present-yaml`).
+  - Deterministic `TrainingMonitorState` WAL reducer preserving `<= 3` runtime deps (`aprender-train-protocol`).
+  - Sovereign Local Hub 5 artifact kinds (`Model`/`Dataset`/`Recipe`/`Space`/`Visualization`) and BLAKE3 Merkle `BundleManifest` (`aprender-registry`).
+  - In-process MCP `TrainToolSet` over `Arc<dyn JobController>` (`aprender-mcp`), plus `AdminAuthPolicy`, SHA-256 `FilesStore`, `FineTuningStore`, and Axum `fine_tuning_router` (`aprender-serve`).
+  - Dotted `--set` recipe overrides with exact `u64` parsing & `SecretValue` redaction, checked fail-closed VRAM budget estimator, CSP-enforced static WASM Space bundle builder, and `TVU-04` headless tape runner (`aprender-train-common`).
+  - Provable contract `contracts/train-visualize-unify-v1.yaml` and specification `docs/specifications/TRAIN-VISUALIZE-UNIFY-001.md`.
+- **`SIMBAKE S5` `apr sim bake` + `--repro` CLI (`#8949`, `#8953`, Closes `#8444`)**: `SeededOrbitSim` + `run_bake_cli_request` F-3/F-4 runner wired into `aprender-simulate` (`apr sim bake`) with FCPXML + `bake-receipt.json` output and `docs/specifications/simbake-shading-comparison.md`.
+- **Automated `apr-cookbook` Post-Publish Sync (`#8955`)**: `scripts/sync_apr_cookbook.sh` (pure bash/awk, `--verify-sync`) wired into `scripts/cascade-publish.sh` after `SMOKE_RESULT PASS`.
+- **3-Tier Hardware Parity & Unsloth/PyTorch A/B Scorecard (`#8956`, Refs `#6570`, `#8016`, `#8150`)**: `contracts/hardware-parity-matrix-v1.yaml`, interleaved A/B `scripts/bench_finetune_parity.sh` (ephemeral `uv run`), and release-time `scripts/parity_scorecard.sh` aggregator with explicit `NOT_MEASURED` cells across CUDA X64/ARM64/Jetson, CPU, Metal, AMD `wgpu`, and Hybrid GPU+CPU.
+
+### Fixed
+
+- Synced in-crate `crates/aprender-mcp/contracts/apr-mcp-tool-schemas-v1.yaml` with workspace root (`#8950`).
+- Verified `scripts/release/rehearse.sh` `--selftest` (344/344) and `--mutants` (221/221) green on `main` (Closed `#8388`).
+
+### Carry-Forward Notes
+
+- `#8025` (`gx10` Qwen CUDA hardware receipts) carried to `v0.79.0 — Speed Parity`; `#8439` (live DaVinci Resolve Studio GUI import) carried to `v0.82.0`.
+
 ## [0.77.0] - 2026-12-16
 
 Minor release of the 0.77 line (Qwen4-35B-A3B CUDA + G9 real one-block backward, QLoRA parity, `pv-grade`, and `sim-bake-v1` contract hardening).
