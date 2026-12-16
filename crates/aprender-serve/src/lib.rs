@@ -270,6 +270,8 @@ pub mod host_capacity;
 /// **NO MOCK DATA** - measures real network latency and inference timing.
 #[cfg(feature = "bench-http")]
 pub mod http_client;
+/// CRUX Magnitude U-3 (#8150): idle-unload keep-alive & memory-pressure state machine.
+pub mod idle_unload;
 /// High-level inference API for CLI tools
 ///
 /// Per spec APR-CLI-DELEGATE-001: All inference in `apr run` and `apr chat`
