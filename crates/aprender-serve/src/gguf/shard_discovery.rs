@@ -91,14 +91,17 @@ impl std::error::Error for ShardDiscoveryError {}
 /// returning `None` for single-file GGUFs.
 #[must_use]
 pub fn parse_gguf_shard_name(path: &Path) -> Option<GgufShardSpec> {
-    let fname = path.file_name()?.to_str()?;
-    let lower = fname.to_ascii_lowercase();
-    if !lower.ends_with(".gguf") {
+    if !path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
+    {
         return None;
     }
+    let fname = path.file_name()?.to_str()?;
     let base_len = fname.len() - ".gguf".len();
     let base = &fname[..base_len];
-    let lower_base = &lower[..base_len];
+    let lower_base = base.to_ascii_lowercase();
     let of_pos = lower_base.rfind("-of-")?;
     let left = &base[..of_pos];
     let total_str = &base[of_pos + 4..];
