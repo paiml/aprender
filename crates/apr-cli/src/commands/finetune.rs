@@ -1450,15 +1450,9 @@ fn dispatch_finetune_mode(
     }
 
     if let Some("classify") = task {
-        if let Err(e) = guard_classify_jetson_envelope(
-            model_size,
-            model_path,
-            rank,
-            vram_gb,
-            max_seq_len,
-            quantize_nf4,
-            method,
-        ) {
+        if let Err(e) =
+            guard_classify_jetson_envelope(model_size, model_path, rank, vram_gb, max_seq_len)
+        {
             return Some(Err(e));
         }
         return Some(run_classify(
@@ -1664,17 +1658,23 @@ fn guard_classify_jetson_envelope(
     rank: Option<u32>,
     vram_gb: f64,
     max_seq_len: Option<usize>,
-    quantize_nf4: bool,
-    method: &str,
 ) -> Result<()> {
-    if vram_gb > JETSON_UMA_MAX_VRAM_GB || (!quantize_nf4 && !method.eq_ignore_ascii_case("qlora"))
-    {
+    if vram_gb > JETSON_UMA_MAX_VRAM_GB {
         return Ok(());
     }
     // ClassifyConfig runs unquantized LoRA with default batch_size=32 and no gradient
-    // checkpointing; validate against those real runtime parameters rather than NF4/mb=1.
+    // checkpointing; inspect model_path before trusting --model-size (matches run_classify).
     let defaults = entrenar::finetune::classify_pipeline::ClassifyConfig::default();
-    let model_params = resolve_model_params(model_size, model_path)?;
+    let model_params = match (model_path, model_size) {
+        (Some(path), Some(size)) => estimate_params_from_file(path)?.max(parse_model_size(size)?),
+        (Some(path), None) => estimate_params_from_file(path)?,
+        (None, Some(size)) => parse_model_size(size)?,
+        (None, None) => {
+            return Err(CliError::ValidationFailed(
+                "Either model path or --model-size required".to_string(),
+            ));
+        }
+    };
     let req = MemoryPlanner::new(model_params).estimate(Method::LoRA, rank.unwrap_or(16));
     let seq_len = max_seq_len.unwrap_or(defaults.max_seq_len);
     validate_jetson_qlora_plan(req.total_bytes, seq_len, defaults.batch_size, false)

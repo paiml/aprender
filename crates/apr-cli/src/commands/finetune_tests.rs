@@ -2850,6 +2850,63 @@ fn plan_jetson_seq_len_2048_refused() {
         "{classify_256_err}"
     );
 
+    // Default --task classify (without --quantize-nf4) on 8 GiB Jetson must also be refused.
+    let classify_default_err = run(
+        None,
+        "auto",
+        Some(16),
+        8.0,
+        true,
+        None,
+        None,
+        None,
+        false,
+        1,
+        None,
+        Some("0.5B"),
+        Some("classify"),
+        2,
+        "auto",
+        false,
+        Some(256),
+        false,
+        None,
+        "auto",
+        None,
+        None,
+        None,
+        None,
+        0,
+        &[],
+        None,
+        true,
+        false,
+        100,
+        None,
+        None,
+        None,
+    )
+    .expect_err("default --task classify --model-size 0.5B --vram 8.0 must be refused")
+    .to_string();
+    assert!(
+        classify_default_err.contains("micro_batch") || classify_default_err.contains("32"),
+        "{classify_default_err}"
+    );
+
+    // Large --model-path must be sized from disk rather than overridden by --model-size 0.5B.
+    let big_dir = tempfile::tempdir().expect("create tempdir");
+    let big_model = big_dir.path().join("big-7b.apr");
+    let file = std::fs::File::create(&big_model).expect("create sparse model file");
+    file.set_len(3_500_000_000).expect("set sparse 3.5GB len");
+    let big_path_err =
+        guard_classify_jetson_envelope(Some("0.5B"), Some(&big_model), Some(16), 8.0, Some(256))
+            .expect_err("7B model_path with --model-size 0.5B must be refused by RSS cap")
+            .to_string();
+    assert!(
+        big_path_err.contains("peak RSS") && big_path_err.contains("exceeds envelope"),
+        "expected RSS refusal from disk size, got: {big_path_err}"
+    );
+
     // Finding (c): micro_batch and grad_checkpoint are wired through enforce_jetson_qlora_envelope.
     let mb_err =
         enforce_jetson_qlora_envelope(Method::QLoRA, 16, 500_000_000, 8.0, Some(256), 2, true)
