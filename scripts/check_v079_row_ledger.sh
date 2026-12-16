@@ -29,8 +29,8 @@ check_ledger() {
         state="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
         pointer="${rest%%$'\t'*}"; summary="${rest#*$'\t'}"
         [ "$lineno" -eq 1 ] && [ "$row_id" = "row_id" ] && continue
-        if [ -z "$row_id" ]; then
-            printf 'FAIL line %d: empty row_id\n' "$lineno" >&2; errs=$((errs + 1)); continue
+        if [ -z "$row_id" ] || [[ "$row_id" =~ ^[[:space:]]|[[:space:]]$ ]]; then
+            printf 'FAIL line %d: empty or whitespace-padded row_id %q\n' "$lineno" "$row_id" >&2; errs=$((errs + 1)); continue
         fi
         rows=$((rows + 1))
         row_key="${row_id^^}"
@@ -49,12 +49,27 @@ check_ledger() {
             *..*|/*) printf 'FAIL line %d (%s): forbidden pointer %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1)); continue ;;
         esac
         case "$state" in
-            SPECIFIED|CODED)
-                [ -f "$root/$pointer" ] || { printf 'FAIL line %d (%s): missing file %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1)); }
+            SPECIFIED)
+                [ -f "$root/$pointer" ] && [ -s "$root/$pointer" ] || { printf 'FAIL line %d (%s): missing/empty file %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1)); }
+                ;;
+            CODED)
+                fpath="${pointer%%:*}"; sym=""
+                [ "$fpath" != "$pointer" ] && sym="${pointer#*:}"
+                case "$fpath" in
+                    crates/*|scripts/*|contracts/*|.github/*|docs/*|Makefile|Cargo.toml) ;;
+                    *) printf 'FAIL line %d (%s): CODED path not a code/contract/script artifact: %s\n' "$lineno" "$row_id" "$fpath" >&2; errs=$((errs + 1)); continue ;;
+                esac
+                if [ ! -f "$root/$fpath" ] || [ ! -s "$root/$fpath" ]; then
+                    printf 'FAIL line %d (%s): missing/empty file %s\n' "$lineno" "$row_id" "$fpath" >&2; errs=$((errs + 1))
+                elif [ -n "$sym" ] && { [[ ! "$sym" =~ ^[A-Za-z_][A-Za-z0-9_:-]{2,}$ ]] || ! grep -qE "(^|[^A-Za-z0-9_])${sym}([^A-Za-z0-9_]|$)" "$root/$fpath"; }; then
+                    printf 'FAIL line %d (%s): invalid CODED symbol %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1))
+                fi
                 ;;
             WIRED|IN-CI)
                 fpath="${pointer%%:*}"; sym="${pointer#*:}"
-                if [ "$fpath" = "$pointer" ] || [ -z "$sym" ] || [ ! -f "$root/$fpath" ] || ! grep -qF "$sym" "$root/$fpath"; then
+                if [ "$fpath" = "$pointer" ] || [[ ! "$sym" =~ ^[A-Za-z_][A-Za-z0-9_:-]{2,}$ ]] \
+                    || [ ! -f "$root/$fpath" ] || [ ! -s "$root/$fpath" ] \
+                    || ! grep -qE "(^|[^A-Za-z0-9_])${sym}([^A-Za-z0-9_]|$)" "$root/$fpath"; then
                     printf 'FAIL line %d (%s): invalid %s pointer %s\n' "$lineno" "$row_id" "$state" "$pointer" >&2; errs=$((errs + 1))
                 fi
                 ;;
@@ -102,12 +117,16 @@ self_test() {
     must_fail empty         ''
     must_fail empty_ptr_tab 'J-1\t#8637\tCODED\t\tREADME.md\n'
     must_fail bad_traversal 'J-1\t#8637\tMEASURED\tevidence/../README.md\tbad\n'
-    mkdir -p "$td/root/evidence"
-    must_fail bad_dir       'J-1\t#8637\tMEASURED\tevidence/\tbad\n' "$td/root"
-    must_fail dup_case      'X-1\t#8637\tCODED\tREADME.md\ta\nx-1\t#8637\tCODED\tREADME.md\tb\n'
+    mkdir -p "$td/root/evidence" "$td/root/crates"
+    : > "$td/root/crates/empty.rs"
+    must_fail bad_dir         'J-1\t#8637\tMEASURED\tevidence/\tbad\n' "$td/root"
+    must_fail empty_coded     'J-1\t#8637\tCODED\tcrates/empty.rs\tbad\n' "$td/root"
+    must_fail bad_wired_sub   'J-1\t#8637\tWIRED\tREADME.md:e\tbad\n'
+    must_fail dup_case        'X-1\t#8637\tCODED\tcrates/aprender-train-common/src/jetson_uma.rs\ta\nx-1\t#8637\tCODED\tcrates/aprender-train-common/src/jetson_uma.rs\tb\n'
+    must_fail dup_trail_space 'X-1\t#8637\tCODED\tcrates/aprender-train-common/src/jetson_uma.rs\ta\nX-1 \t#8637\tCODED\tcrates/aprender-train-common/src/jetson_uma.rs\tb\n'
     notes="$(render_notes "$DEFAULT_LEDGER")"
     grep -qF 'Not Yet Measured (NOT_MEASURED)' <<<"$notes" || die "self-test failed: render_notes missing NOT_MEASURED"
-    printf 'check_v079_row_ledger --self-test: PASS (10/10 + real ledger)\n'
+    printf 'check_v079_row_ledger --self-test: PASS (13/13 + real ledger)\n'
     exit 0
 }
 
