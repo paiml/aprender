@@ -9,6 +9,12 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DEFAULT_LEDGER="$REPO_ROOT/docs/release/v0.79.0-row-ledger.tsv"
 die() { printf 'check_v079_row_ledger: error: %s\n' "$*" >&2; exit 2; }
 
+has_code_symbol() {
+    local file="$1" sym="$2"
+    [[ "$sym" =~ ^[A-Za-z_][A-Za-z0-9_:-]{2,}$ ]] || return 1
+    awk -v s="$sym" '!/^[[:space:]]*(\/\/|#|\/\*|\*)/ { if ($0 ~ ("(^|[^A-Za-z0-9_])" s "([^A-Za-z0-9_]|$)")) { f=1; exit 0 } } END { exit (f ? 0 : 1) }' "$file"
+}
+
 check_ledger() {
     local tsv="$1" root="${2:-$REPO_ROOT}"
     local lineno=0 rows=0 errs=0 line rest tab_only row_id row_key epic state pointer summary fpath sym
@@ -29,8 +35,8 @@ check_ledger() {
         state="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
         pointer="${rest%%$'\t'*}"; summary="${rest#*$'\t'}"
         [ "$lineno" -eq 1 ] && [ "$row_id" = "row_id" ] && continue
-        if [ -z "$row_id" ] || [[ "$row_id" =~ ^[[:space:]]|[[:space:]]$ ]]; then
-            printf 'FAIL line %d: empty or whitespace-padded row_id %q\n' "$lineno" "$row_id" >&2; errs=$((errs + 1)); continue
+        if ! LC_ALL=C grep -qE '^[A-Za-z0-9._-]+$' <<<"$row_id"; then
+            printf 'FAIL line %d: invalid non-ASCII/whitespace row_id %q\n' "$lineno" "$row_id" >&2; errs=$((errs + 1)); continue
         fi
         rows=$((rows + 1))
         row_key="${row_id^^}"
@@ -56,20 +62,19 @@ check_ledger() {
                 fpath="${pointer%%:*}"; sym=""
                 [ "$fpath" != "$pointer" ] && sym="${pointer#*:}"
                 case "$fpath" in
-                    crates/*|scripts/*|contracts/*|.github/*|docs/*|Makefile|Cargo.toml) ;;
+                    crates/*|scripts/*|contracts/*|.github/*|Makefile|Cargo.toml) ;;
                     *) printf 'FAIL line %d (%s): CODED path not a code/contract/script artifact: %s\n' "$lineno" "$row_id" "$fpath" >&2; errs=$((errs + 1)); continue ;;
                 esac
                 if [ ! -f "$root/$fpath" ] || [ ! -s "$root/$fpath" ]; then
                     printf 'FAIL line %d (%s): missing/empty file %s\n' "$lineno" "$row_id" "$fpath" >&2; errs=$((errs + 1))
-                elif [ -n "$sym" ] && { [[ ! "$sym" =~ ^[A-Za-z_][A-Za-z0-9_:-]{2,}$ ]] || ! grep -qE "(^|[^A-Za-z0-9_])${sym}([^A-Za-z0-9_]|$)" "$root/$fpath"; }; then
-                    printf 'FAIL line %d (%s): invalid CODED symbol %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1))
+                elif [ -n "$sym" ] && ! has_code_symbol "$root/$fpath" "$sym"; then
+                    printf 'FAIL line %d (%s): invalid/comment-only CODED symbol %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1))
                 fi
                 ;;
             WIRED|IN-CI)
                 fpath="${pointer%%:*}"; sym="${pointer#*:}"
-                if [ "$fpath" = "$pointer" ] || [[ ! "$sym" =~ ^[A-Za-z_][A-Za-z0-9_:-]{2,}$ ]] \
-                    || [ ! -f "$root/$fpath" ] || [ ! -s "$root/$fpath" ] \
-                    || ! grep -qE "(^|[^A-Za-z0-9_])${sym}([^A-Za-z0-9_]|$)" "$root/$fpath"; then
+                if [ "$fpath" = "$pointer" ] || [ ! -f "$root/$fpath" ] || [ ! -s "$root/$fpath" ] \
+                    || ! has_code_symbol "$root/$fpath" "$sym"; then
                     printf 'FAIL line %d (%s): invalid %s pointer %s\n' "$lineno" "$row_id" "$state" "$pointer" >&2; errs=$((errs + 1))
                 fi
                 ;;
@@ -80,6 +85,10 @@ check_ledger() {
                 esac
                 if [ ! -f "$root/$pointer" ] || [ ! -s "$root/$pointer" ]; then
                     printf 'FAIL line %d (%s): missing/dir/empty receipt %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1))
+                elif [[ "$pointer" == *.json ]] && ! jq -e 'type == "object" and length > 0' "$root/$pointer" >/dev/null 2>&1; then
+                    printf 'FAIL line %d (%s): invalid/empty JSON receipt %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1))
+                elif [[ "$pointer" != *.json ]] && ! grep -qE '(PASS|MEASURED|^[A-Za-z0-9_.-]+[[:space:]]*[:=])' "$root/$pointer"; then
+                    printf 'FAIL line %d (%s): receipt lacks PASS/MEASURED/kv content %s\n' "$lineno" "$row_id" "$pointer" >&2; errs=$((errs + 1))
                 fi
                 ;;
         esac
@@ -119,14 +128,20 @@ self_test() {
     must_fail bad_traversal 'J-1\t#8637\tMEASURED\tevidence/../README.md\tbad\n'
     mkdir -p "$td/root/evidence" "$td/root/crates"
     : > "$td/root/crates/empty.rs"
+    printf '"bogus"\n' > "$td/root/evidence/bogus.json"
+    printf '// plan_envelope\nfn other() {}\n' > "$td/root/crates/comment_only.rs"
     must_fail bad_dir         'J-1\t#8637\tMEASURED\tevidence/\tbad\n' "$td/root"
+    must_fail bogus_json      'J-1\t#8637\tMEASURED\tevidence/bogus.json\tbad\n' "$td/root"
     must_fail empty_coded     'J-1\t#8637\tCODED\tcrates/empty.rs\tbad\n' "$td/root"
+    must_fail comment_sym     'J-1\t#8637\tCODED\tcrates/comment_only.rs:plan_envelope\tbad\n' "$td/root"
+    must_fail coded_docs      'J-1\t#8637\tCODED\tdocs/specifications/v0.79.0-speed-parity-spec.md\tbad\n'
     must_fail bad_wired_sub   'J-1\t#8637\tWIRED\tREADME.md:e\tbad\n'
+    must_fail nbsp_rowid      'J-1\302\240\t#8637\tSPECIFIED\tdocs/specifications/v0.79.0-speed-parity-spec.md\tbad\n'
     must_fail dup_case        'X-1\t#8637\tCODED\tcrates/aprender-train-common/src/jetson_uma.rs\ta\nx-1\t#8637\tCODED\tcrates/aprender-train-common/src/jetson_uma.rs\tb\n'
     must_fail dup_trail_space 'X-1\t#8637\tCODED\tcrates/aprender-train-common/src/jetson_uma.rs\ta\nX-1 \t#8637\tCODED\tcrates/aprender-train-common/src/jetson_uma.rs\tb\n'
     notes="$(render_notes "$DEFAULT_LEDGER")"
     grep -qF 'Not Yet Measured (NOT_MEASURED)' <<<"$notes" || die "self-test failed: render_notes missing NOT_MEASURED"
-    printf 'check_v079_row_ledger --self-test: PASS (13/13 + real ledger)\n'
+    printf 'check_v079_row_ledger --self-test: PASS (17/17 + real ledger)\n'
     exit 0
 }
 
