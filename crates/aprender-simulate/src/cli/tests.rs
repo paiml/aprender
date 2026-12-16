@@ -434,6 +434,9 @@ fn test_every_subcommand_is_reachable() {
         (vec!["aprender-simulate", "list-emc"], |c| {
             matches!(c, Commands::ListEmc)
         }),
+        (vec!["aprender-simulate", "bake"], |c| {
+            matches!(c, Commands::Bake { .. })
+        }),
         (vec!["aprender-simulate", "help"], |c| {
             matches!(c, Commands::Help)
         }),
@@ -445,7 +448,7 @@ fn test_every_subcommand_is_reachable() {
     // Non-vacuity: the table must cover every variant of `Commands`.
     assert_eq!(
         cases.len(),
-        12,
+        13,
         "add the new subcommand to this table when Commands grows"
     );
     assert_eq!(
