@@ -84,6 +84,12 @@ pub mod quiet_host_gate {
         evaluate_quiet_host, HostSample, QuietHostPolicy, QuietHostTrace,
     };
 }
+pub mod parity_yardstick {
+    pub use crate::commands::parity_yardstick::{
+        evaluate_yardstick, FixedBarRelation, StoragePrecision, YardstickReport, DEFAULT_ALPHA,
+        LEGACY_COSINE_BAR,
+    };
+}
 
 // Public re-exports for integration tests
 pub mod qa_types {
