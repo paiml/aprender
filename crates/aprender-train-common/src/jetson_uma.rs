@@ -183,3 +183,7 @@ pub fn validate_jetson_qlora(env: JetsonQloraEnvelope) -> Result<(), JetsonPlanE
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "jetson_uma_tests.rs"]
+mod tests;

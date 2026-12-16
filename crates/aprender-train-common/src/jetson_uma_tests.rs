@@ -1,6 +1,6 @@
 //! Falsification tests for v0.79.0 Spec J-1..J-3 (Jetson UMA & QLoRA envelope).
 
-use entrenar_common::jetson_uma::{
+use crate::jetson_uma::{
     check_uma_headroom, classify_jetson_receipt, validate_jetson_qlora, JetsonPlanError,
     JetsonQloraEnvelope, UmaBudget, MIN_UMA_OS_RESERVE_BYTES,
 };
