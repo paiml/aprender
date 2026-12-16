@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # check_v079_spec_no_status.sh — fail-closed doc guard (#8978 I-04):
 # Ensures docs/specifications/v0.79.0-speed-parity-spec.md carries requirements
-# only and no batch status words (OPEN, MERGED, NEXT, DONE) or Batch/Status Map headings.
+# only and no batch/PR status headings, status tables, or PR-tracked status bullets.
 # Discovered and executed by `scripts/guard_tree.sh --no-cargo` inside `pr-light`.
 # Usage: bash scripts/check_v079_spec_no_status.sh [--self-test | --check <md>]
 set -euo pipefail
@@ -15,16 +15,21 @@ check_spec() {
     local md="$1" hits
     [ -s "$md" ] || { printf 'FAIL: spec missing or empty (anti-vacuity): %s\n' "$md" >&2; return 1; }
     hits="$(awk '
+        BEGIN {
+            paren_re = "[(\\[][[:space:]*_`]*((#[0-9]+)[[:space:],:-]*)?(open|merged|next|done|pass|shipped)[[:space:]*_`]*([,#:-][^)\\]]*)?[)\\]]"
+            pr_status_re = "#[0-9]+[[:space:]\\)\\],:\\-\\*`]{1,8}(open|merged|next|done|pass|shipped)([^[:alnum:]_-]|$)"
+            cell_re = "\\|[[:space:]*_`]*(open|merged|next|done|pass|shipped)[[:space:]*_`]*([,#:-][^|]*)?(\\|$|$|\\|)"
+        }
         {
             low = tolower($0)
             bad = 0
-            if (low ~ /^[[:space:]]*#+[[:space:]].*(batch.*map|status.*map)/ || low ~ /shipped[[:space:]]*&[[:space:]]*planned[[:space:]]+batch[[:space:]]+map/) {
+            is_bullet = (low ~ /^[[:space:]]*([-*+]|[0-9]+\.)[[:space:]]/)
+            is_table = (low ~ /^[[:space:]]*\|.*\|/)
+            if (low ~ /^[[:space:]]*#{1,6}[[:space:]].*(batch|status).*map/) {
                 bad = 1
-            } else if (low ~ /(^|[^[:alnum:]_])batch([^[:alnum:]_]|$)/ && low ~ /(^|[^[:alnum:]_])(open|merged|next|done)([^[:alnum:]_(]|$)/) {
+            } else if (is_table && low ~ cell_re) {
                 bad = 1
-            } else if (low ~ /[(\[][[:space:]\*_`]*(open|merged|next|done)[[:space:]\*_`]*([,#:-][^)\]]*)?[)\]]/) {
-                bad = 1
-            } else if (low ~ /\|[[:space:]\*_`]*(open|merged|next|done)[[:space:]\*_`]*([,#:-][^|]*)?(\||$)/) {
+            } else if (is_bullet && (low ~ paren_re || low ~ pr_status_re)) {
                 bad = 1
             }
             if (bad) printf "%d:%s\n", NR, $0
@@ -38,33 +43,47 @@ check_spec() {
     return 0
 }
 
+expect_reject() {
+    local file="$1" label="$2" rc=0
+    check_spec "$file" 2>/dev/null || rc=$?
+    [ "$rc" -ne 0 ] || die "self-test failed: $label was not rejected"
+}
+
+expect_pass() {
+    local file="$1" label="$2" rc=0
+    check_spec "$file" >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 0 ] || die "self-test failed: $label was falsely rejected"
+}
+
 self_test() {
-    local work_base="${TMPDIR:-/mnt/nvme-raid0/tmp}" td rc=0
+    local work_base="${TMPDIR:-/mnt/nvme-raid0/tmp}" td
     check_spec "$DEFAULT_SPEC"
     mkdir -p "$work_base"
     td="$(mktemp -d "${work_base}/spec-status-selftest.XXXXXX")"
     trap 'rm -rf -- "${td:-}"' RETURN
     for word in OPEN MERGED NEXT Merged Open; do
         printf '# Spec\n- Batch 1 (%s)\n' "$word" > "$td/$word.md"
-        rc=0; check_spec "$td/$word.md" 2>/dev/null || rc=$?
-        [ "$rc" -ne 0 ] || die "self-test failed: $word was not rejected"
+        expect_reject "$td/$word.md" "bullet ($word)"
     done
     printf '# Spec\n## 4. Shipped & Planned Batch Map\n' > "$td/heading.md"
-    rc=0; check_spec "$td/heading.md" 2>/dev/null || rc=$?
-    [ "$rc" -ne 0 ] || die "self-test failed: Shipped & Planned Batch Map heading was not rejected"
+    expect_reject "$td/heading.md" "Shipped & Planned Batch Map heading"
     printf '# Spec\n## 4. Batch Status Map\n' > "$td/batch_status_map.md"
-    rc=0; check_spec "$td/batch_status_map.md" 2>/dev/null || rc=$?
-    [ "$rc" -ne 0 ] || die "self-test failed: Batch Status Map heading was not rejected"
+    expect_reject "$td/batch_status_map.md" "Batch Status Map heading"
     printf '# Spec\n| Batch | Status |\n| --- | --- |\n| 1 | done |\n' > "$td/table_done.md"
-    rc=0; check_spec "$td/table_done.md" 2>/dev/null || rc=$?
-    [ "$rc" -ne 0 ] || die "self-test failed: table row | 1 | done | was not rejected"
+    expect_reject "$td/table_done.md" "table row | 1 | done |"
+    printf '# Spec\n| 17 | PASS |\n' > "$td/table_pass.md"
+    expect_reject "$td/table_pass.md" "table row | 17 | PASS |"
+    printf '# Spec\n- Row I-01 (#8956, MERGED)\n' > "$td/row_merged.md"
+    expect_reject "$td/row_merged.md" "bullet Row I-01 (#8956, MERGED)"
+    printf '# Spec\n- Batch 17 (#8956): shipped\n' > "$td/batch_shipped.md"
+    expect_reject "$td/batch_shipped.md" "bullet Batch 17 (#8956): shipped"
     printf '# Spec\nThe OPEN(2) call must fail closed.\n' > "$td/open_syscall.md"
-    rc=0; check_spec "$td/open_syscall.md" >/dev/null 2>&1 || rc=$?
-    [ "$rc" -eq 0 ] || die "self-test failed: legitimate OPEN(2) syscall prose was rejected"
+    expect_pass "$td/open_syscall.md" "legitimate OPEN(2) syscall prose"
+    printf '# Spec\nThe next batch of parity runs is scheduled after review.\n' > "$td/next_batch_prose.md"
+    expect_pass "$td/next_batch_prose.md" "legitimate next batch prose"
     : > "$td/empty.md"
-    rc=0; check_spec "$td/empty.md" 2>/dev/null || rc=$?
-    [ "$rc" -ne 0 ] || die "self-test failed: empty spec was not rejected"
-    printf 'check_v079_spec_no_status --self-test: PASS (10/10 + real spec)\n'
+    expect_reject "$td/empty.md" "empty spec"
+    printf 'check_v079_spec_no_status --self-test: PASS (14/14 + real spec)\n'
     exit 0
 }
 
