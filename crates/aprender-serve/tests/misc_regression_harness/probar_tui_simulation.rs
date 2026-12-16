@@ -3,7 +3,7 @@
 //! These tests visualize data flow through the CudaScheduler to catch
 //! state accumulation bugs that unit tests miss.
 //!
-//! Run with: cargo test --test probar_tui_simulation --features cuda -- --nocapture
+//! Run with: cargo test --test misc_regression_harness probar_tui_simulation --features cuda -- --nocapture
 
 #[cfg(feature = "cuda")]
 use realizar::gpu::CudaScheduler;

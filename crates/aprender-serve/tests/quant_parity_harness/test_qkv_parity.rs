@@ -1,6 +1,6 @@
 //! Minimal test comparing QKV projection between CPU and GPU
 //!
-//! Run with: cargo test --test test_qkv_parity --features cuda -- --nocapture
+//! Run with: cargo test --test quant_parity_harness test_qkv_parity --features cuda -- --nocapture
 
 #[cfg(all(test, feature = "cuda"))]
 mod tests {

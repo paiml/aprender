@@ -7,7 +7,7 @@
 //!
 //! ```bash
 //! # Run with debug output
-//! GPU_DEBUG=1 SKIP_CUDA_GRAPH=1 cargo test --test rope_parity --features cuda -- --nocapture
+//! GPU_DEBUG=1 SKIP_CUDA_GRAPH=1 cargo test --test attention_rope_harness rope_parity --features cuda -- --nocapture
 //! ```
 
 #[cfg(all(test, feature = "cuda"))]

@@ -2,7 +2,7 @@
 //!
 //! EXTREME TDD: Pixel-level validation of Q4K GEMV GPU kernel against CPU baseline
 //!
-//! Run with: cargo test --test q4k_gemv_probador_tui --features cuda -- --nocapture
+//! Run with: cargo test --test quant_parity_harness q4k_gemv_probador_tui --features cuda -- --nocapture
 
 #![cfg(feature = "cuda")]
 // Allow explicit indexing in tests for clarity
