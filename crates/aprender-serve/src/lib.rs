@@ -259,6 +259,8 @@ pub mod gpu;
 /// - Token masking for efficient constrained generation
 /// - State machine for tracking grammar state
 pub mod grammar;
+/// #8976 UK-3: Composable Day-0 interpreter for `pv` Model Graph IR.
+pub mod graph_interp;
 /// Canonical harness IR — the pivot both agentic-coding wire formats (Anthropic
 /// Messages / Gemini generateContent) encode. Provable data-layer core of
 /// Pillar-5 "prompt parity on either harness"
