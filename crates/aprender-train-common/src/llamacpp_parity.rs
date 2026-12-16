@@ -4,13 +4,17 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+/// Minimum context length required for a `ttft_4k_ms` long-context receipt (L-6).
+pub const MIN_TTFT_4K_CTX_LEN: usize = 4096;
+
 /// L-5 & L-6: Symmetric `llama.cpp` inference parity receipt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LlamaCppParityReceipt {
     pub llama_cpp_commit: String,
     pub apr_kv_dtype: String,
     pub llama_kv_dtype: String,
-    pub ctx_len: usize,
+    pub apr_ctx_len: usize,
+    pub llama_ctx_len: usize,
     pub cold_cache: bool,
     pub ttft_4k_ms: f64,
     pub c4_aggregate_tok_s: f64,
@@ -20,11 +24,13 @@ pub struct LlamaCppParityReceipt {
 
 /// L-5 & L-6: Validate and classify a `llama.cpp` parity receipt.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn classify_llamacpp_receipt(
     llama_cpp_commit: impl Into<String>,
     apr_kv_dtype: impl Into<String>,
     llama_kv_dtype: impl Into<String>,
-    ctx_len: usize,
+    apr_ctx_len: usize,
+    llama_ctx_len: usize,
     cold_cache: bool,
     ttft_4k_ms: f64,
     c4_aggregate_tok_s: f64,
@@ -39,8 +45,14 @@ pub fn classify_llamacpp_receipt(
         Some(format!(
             "KV dtype mismatch: apr={apr_kv_dtype} vs llama.cpp={llama_kv_dtype}"
         ))
-    } else if ctx_len == 0 {
-        Some("ctx_len must be > 0".to_string())
+    } else if apr_ctx_len != llama_ctx_len {
+        Some(format!(
+            "ctx_len mismatch: apr={apr_ctx_len} vs llama.cpp={llama_ctx_len}"
+        ))
+    } else if apr_ctx_len < MIN_TTFT_4K_CTX_LEN {
+        Some(format!(
+            "ctx_len {apr_ctx_len} < {MIN_TTFT_4K_CTX_LEN} required for ttft_4k_ms"
+        ))
     } else if !cold_cache {
         Some("warm prompt cache: cold_cache required for parity".to_string())
     } else if !ttft_4k_ms.is_finite() || ttft_4k_ms <= 0.0 {
@@ -55,7 +67,8 @@ pub fn classify_llamacpp_receipt(
         llama_cpp_commit,
         apr_kv_dtype,
         llama_kv_dtype,
-        ctx_len,
+        apr_ctx_len,
+        llama_ctx_len,
         cold_cache,
         ttft_4k_ms,
         c4_aggregate_tok_s,
