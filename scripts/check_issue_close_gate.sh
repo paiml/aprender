@@ -22,20 +22,28 @@ check_issue_file() {
     stats=$(awk '
         {
             raw = $0
-            sub(/^( {0,3}>[[:space:]]*)*/, "", raw)
+            bq = 0
+            while (match(raw, /^ {0,3}>[[:space:]]?/)) {
+                bq++
+                raw = substr(raw, RLENGTH + 1)
+            }
+            # CommonMark §5.1: leaving a blockquote closes any fence opened inside it.
+            if (in_fence && bq < fence_bq) {
+                in_fence = 0; fc = ""; fl = 0; fence_bq = 0
+            }
             if (!in_fence) {
                 # CommonMark §4.5: fenced code block opens with 0-3 leading spaces;
                 # backtick info strings cannot contain backticks.
                 if (raw ~ /^ {0,3}`{3,}[^`]*$/ || raw ~ /^ {0,3}~{3,}.*$/) {
                     s = raw; sub(/^ {0,3}/, "", s)
                     match(s, /^(`{3,}|~{3,})/)
-                    fc = substr(s, 1, 1); fl = RLENGTH; in_fence = 1; next
+                    fc = substr(s, 1, 1); fl = RLENGTH; fence_bq = bq; in_fence = 1; next
                 }
             } else {
                 if (raw ~ /^ {0,3}(`{3,}|~{3,})[[:space:]]*$/) {
                     s = raw; sub(/^ {0,3}/, "", s)
                     if (substr(s, 1, 1) == fc && match(s, "^" fc "{" fl ",}[[:space:]]*$")) {
-                        in_fence = 0; fc = ""; fl = 0; next
+                        in_fence = 0; fc = ""; fl = 0; fence_bq = 0; next
                     }
                 }
                 next
@@ -72,13 +80,13 @@ check_issue_file() {
         emit_label
         return 1
     fi
-    if grep -qiE 'apr[[:space:]-]+qa' <<<"$close_req"; then
+    if grep -qiE 'apr[[:space:]_-]*qa' <<<"$close_req"; then
         if [ -z "$qa" ] || [ ! -f "$qa" ]; then
             printf 'SKIP: capability qa gate missing receipt (--qa-file)\n'
             emit_label
             return 1
         fi
-        if grep -Eq '^[[:space:]]*(FAIL[[:space:]]+(Capability Match|Golden Output)|(Capability Match|Golden Output)[[:space:]:|-]+FAIL)' "$qa" \
+        if grep -Eq '(FAIL.*(Capability Match|Golden Output)|(Capability Match|Golden Output).*FAIL)' "$qa" \
             || ! grep -Eq '^[[:space:]]*(PASS[[:space:]]+Capability Match|Capability Match[[:space:]:|-]+PASS)([[:space:]]|$)' "$qa" \
             || ! grep -Eq '^[[:space:]]*(PASS[[:space:]]+Golden Output|Golden Output[[:space:]:|-]+PASS)([[:space:]]|$)' "$qa"; then
             printf 'SKIP: capability qa gate failed (need Capability Match PASS and Golden Output PASS)\n'
@@ -121,7 +129,11 @@ self_test() {
     t indent4_fence   1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n    ```\n- [ ] real open after 4-space indent\n'
     t unclosed_fence  1 '^SKIP: unclosed code fence' 'close-requires: receipt.md\n```\n- [ ] hidden behind unclosed fence\n'
     t close_info_str  1 '^SKIP: unclosed code fence' 'close-requires: receipt.md\n```md\n```txt\n- [ ] hidden after invalid closing fence\n'
-    printf 'check_issue_close_gate --self-test: PASS (17/17 + epic.md template)\n'
+    t bq_fence_open   1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n> ```\n- [ ] real open outside blockquote\n'
+    t apr_under_qa    1 '^SKIP: capability qa gate' 'close-requires: apr_qa model.gguf\n- [x] done\n' '' 'FAIL Capability Match\n'
+    t apr_no_sep_qa   1 '^SKIP: capability qa gate' 'close-requires: aprqa model.gguf\n- [x] done\n' '' 'FAIL Capability Match\n'
+    t qa_pass_fail    1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match 2 of 5 FAIL\nPASS Golden Output\n'
+    printf 'check_issue_close_gate --self-test: PASS (21/21 + epic.md template)\n'
     exit 0
 }
 
