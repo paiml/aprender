@@ -28,7 +28,7 @@ check_issue_file() {
                 r = line; sub(/^close-requires:[[:space:]]*/, "", r)
                 if (!req) req = r
                 if (raw ~ /[^\x20-\x7e\t\r]/) bad_req = 1
-                if (tolower(r) ~ /((apr|aprender)[[:space:]_-]*qa|apr-cli([[:space:]]+[^[:space:]]+)*[[:space:]]+--[[:space:]]+qa([^[:alnum:]_]|$))/) need_qa = 1
+                if (tolower(r) ~ /((apr|aprender)[[:space:]_-]*qa|apr-cli([[:space:]]+[^[:space:]]+)*[[:space:]]+qa([^[:alnum:]_]|$))/) need_qa = 1
             }
         }
         END { printf "%d\t%d\t%d\t%s\n", u + 0, need_qa + 0, bad_req + 0, req }
@@ -49,6 +49,12 @@ check_issue_file() {
                 s = $0; gsub(nbsp, " ", s); sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); low = tolower(s)
                 if (s == "" || s ~ /^(#|-+|=+)$/) next
                 if (low ~ /(^|[^[:alnum:]_])(err|error|fail|failed|failure|warn|skip|skipped|panic|abort|mismatch|differs)([^[:alnum:]_]|$)/) exit 1
+                tmp = low
+                while (match(tmp, /[0-9]+[[:space:]]+(out[[:space:]]+of|of)[[:space:]]+[0-9]+/)) {
+                    m = substr(tmp, RSTART, RLENGTH); split(m, a, /[[:space:]]+(out[[:space:]]+of|of)[[:space:]]+/)
+                    if (a[1] + 0 != a[2] + 0) exit 1
+                    tmp = substr(tmp, RSTART + RLENGTH)
+                }
                 if (low ~ /capability[[:space:]]+match/) { if (s !~ /^(PASS[[:space:]]+Capability Match|Capability Match[[:space:]]*:[[:space:]]*PASS)$/) exit 1; cap++; next }
                 if (low ~ /golden[[:space:]]+output/) { if (s !~ /^(PASS[[:space:]]+Golden Output|Golden Output[[:space:]]*:[[:space:]]*PASS)$/) exit 1; gold++; next }
                 if (s ~ /^PASS[[:space:]]+[A-Za-z0-9 _.-]+$/ || s ~ /^[A-Za-z0-9 _.-]+:[[:space:]]*PASS$/ || s ~ /^(Date|Model|Host|Commit|SHA|Version|Binary):[[:space:]]*[^[:space:]].*$/) next
@@ -116,7 +122,10 @@ self_test() {
     t cyrillic_apr    1 '^SKIP: non-ASCII' 'close-requires: \320\260pr qa model.gguf\n- [x] done\n'
     t zwsp_before_qa  1 '^SKIP: non-ASCII' 'close-requires: apr \342\200\213qa model.gguf\n- [x] done\n'
     t qa_err_differs  1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match\nERR tensor_3 differs from reference\nPASS Golden Output\n'
-    printf 'check_issue_close_gate --self-test: PASS (39/39 + epic.md template)\n'
+    t apr_cli_direct  1 '^SKIP: capability qa gate missing receipt' 'close-requires: apr-cli qa model.gguf\n- [x] done\n'
+    t qa_model_ratio  1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'Model: 0 of 5 tensors matched\nPASS Capability Match\nPASS Golden Output\n'
+    t qa_pass_ratio   1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Tensors 4 of 5 ok\nPASS Capability Match\nPASS Golden Output\n'
+    printf 'check_issue_close_gate --self-test: PASS (42/42 + epic.md template)\n'
     exit 0
 }
 
