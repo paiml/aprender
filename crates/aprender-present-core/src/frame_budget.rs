@@ -41,13 +41,14 @@ impl FrameSample {
         dirty_nodes: usize,
         buffer_bytes: usize,
     ) -> Result<Self, FrameBudgetError> {
-        if !ms.is_finite() || ms < 0.0 || (ms * 1000.0).round() > u64::MAX as f64 {
+        let us = (ms * 1000.0).round();
+        if !us.is_finite() || us < 0.0 || us >= u64::MAX as f64 {
             return Err(FrameBudgetError::InvalidBudget {
                 reason: format!("invalid frame_ms: {ms}"),
             });
         }
         Ok(Self {
-            frame_us: (ms * 1000.0).round() as u64,
+            frame_us: us as u64,
             dirty_nodes,
             buffer_bytes,
         })

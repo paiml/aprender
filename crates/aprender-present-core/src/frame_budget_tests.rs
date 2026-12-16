@@ -110,7 +110,7 @@ fn pt6_zero_budget_and_non_finite_ms_refused() {
         FrameBudgetTracker::new(FrameBudget::default(), 0),
         Err(FrameBudgetError::InvalidBudget { .. })
     ));
-    for bad_ms in [f64::NAN, f64::INFINITY, -1.0] {
+    for bad_ms in [f64::NAN, f64::INFINITY, -1.0, 18_446_744_073_709_552.0] {
         assert!(matches!(
             FrameSample::from_millis(bad_ms, 1, 1),
             Err(FrameBudgetError::InvalidBudget { .. })
