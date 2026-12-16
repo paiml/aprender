@@ -151,45 +151,56 @@ impl fmt::Display for ShardDiscoveryError {
 
 impl std::error::Error for ShardDiscoveryError {}
 
-fn parse_raw_shard_suffix(path: &Path) -> Option<GgufShardSpec> {
+fn parse_raw_shard_suffix(path: &Path) -> Result<Option<GgufShardSpec>, ShardDiscoveryError> {
     if !path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
     {
-        return None;
+        return Ok(None);
     }
-    let fname = path.file_name()?.to_str()?;
+    let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+        return Ok(None);
+    };
     let base_len = fname.len() - ".gguf".len();
     let base = &fname[..base_len];
     let lower_base = base.to_ascii_lowercase();
-    let of_pos = lower_base.rfind("-of-")?;
+    let Some(of_pos) = lower_base.rfind("-of-") else {
+        return Ok(None);
+    };
     let left = &base[..of_pos];
     let total_str = &base[of_pos + 4..];
-    let (stem, idx_str) = left.rsplit_once('-')?;
+    let Some((stem, idx_str)) = left.rsplit_once('-') else {
+        return Ok(None);
+    };
     if stem.is_empty() || idx_str.is_empty() || total_str.is_empty() {
-        return None;
+        return Ok(None);
     }
     if !idx_str.bytes().all(|b| b.is_ascii_digit())
         || !total_str.bytes().all(|b| b.is_ascii_digit())
     {
-        return None;
+        return Ok(None);
     }
-    let index: usize = idx_str.parse().ok()?;
-    let total: usize = total_str.parse().ok()?;
-    Some(GgufShardSpec {
+    let (Ok(index_u32), Ok(total_u32)) = (idx_str.parse::<u32>(), total_str.parse::<u32>()) else {
+        return Err(ShardDiscoveryError::InvalidShardNumbering {
+            path: path.to_path_buf(),
+            index: idx_str.parse::<u32>().map_or(usize::MAX, |v| v as usize),
+            total: total_str.parse::<u32>().map_or(usize::MAX, |v| v as usize),
+        });
+    };
+    Ok(Some(GgufShardSpec {
         stem: stem.to_string(),
-        index,
-        total,
+        index: index_u32 as usize,
+        total: total_u32 as usize,
         width: idx_str.len().max(total_str.len()),
-    })
+    }))
 }
 
 /// Parse `<stem>-NNNNN-of-MMMMM.gguf` (case-insensitive `-of-` / `.gguf`) from a file path,
 /// returning `None` for single-file GGUFs or invalid shard bounds.
 #[must_use]
 pub fn parse_gguf_shard_name(path: &Path) -> Option<GgufShardSpec> {
-    let spec = parse_raw_shard_suffix(path)?;
+    let spec = parse_raw_shard_suffix(path).ok()??;
     if spec.total < 2 || spec.index == 0 || spec.index > spec.total {
         return None;
     }
@@ -234,7 +245,7 @@ fn scan_sibling_shards(
 /// failing closed naming the expected missing shard if any is absent or
 /// colliding sibling paths if duplicate indices exist.
 pub fn discover_gguf_shards(path: &Path) -> Result<Vec<PathBuf>, ShardDiscoveryError> {
-    let Some(raw) = parse_raw_shard_suffix(path) else {
+    let Some(raw) = parse_raw_shard_suffix(path)? else {
         return Ok(vec![path.to_path_buf()]);
     };
     if raw.total < 2 || raw.index == 0 || raw.index > raw.total {

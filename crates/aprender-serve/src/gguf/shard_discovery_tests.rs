@@ -183,3 +183,21 @@ fn duplicate_case_variant_shard_index_fails_closed_naming_both_paths() {
     assert!(msg.contains("Qwen-00001-of-00002.gguf"), "{msg}");
     assert!(msg.contains("qwen-00001-of-00002.gguf"), "{msg}");
 }
+
+#[test]
+fn overflowing_shard_number_fails_closed_instead_of_single_file_fallback() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for name in [
+        "m-00001-of-99999999999999999999.gguf",
+        "m-99999999999999999999-of-00002.gguf",
+    ] {
+        let p = dir.path().join(name);
+        let err = discover_gguf_shards(&p).expect_err(
+            "overflowing shard numbering must fail closed, not fall through to single-file",
+        );
+        assert!(
+            matches!(err, ShardDiscoveryError::InvalidShardNumbering { .. }),
+            "{name}: unexpected error: {err:?}"
+        );
+    }
+}
