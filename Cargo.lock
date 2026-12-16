@@ -1035,6 +1035,7 @@ version = "0.77.0"
 dependencies = [
  "aprender-contracts",
  "aprender-contracts-macros",
+ "blake3",
  "criterion 0.7.0",
  "proptest",
  "serde",
