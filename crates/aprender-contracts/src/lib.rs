@@ -55,4 +55,6 @@ pub mod traits;
 pub mod tree;
 
 #[cfg(test)]
+mod crux_contract_tests;
+#[cfg(test)]
 mod release_train_tests;
