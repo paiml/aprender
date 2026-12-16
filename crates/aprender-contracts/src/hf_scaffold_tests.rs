@@ -181,17 +181,17 @@ fn uk2_2_gemma3_and_deepseek_v3_lower_deterministically_and_unknown_fails_closed
     .expect_err("unknown model_type must fail closed");
     assert!(err.contains("unknown_alien_arch_99"), "{err}");
 
-    // Qwen2 with sliding_window > 0 and use_sliding_window: false must NOT emit sliding_window_attn.
-    let qwen2 = scaffold_from_hf(
+    // Qwen2 with sliding_window > 0 and use_sliding_window: false OR absent must NOT emit sliding_window_attn.
+    for qwen2_cfg in [
         r#"{"model_type":"qwen2","hidden_size":1536,"num_hidden_layers":28,"num_attention_heads":12,"num_key_value_heads":2,"sliding_window":131072,"use_sliding_window":false}"#,
-        &[],
-        &reg,
-    )
-    .expect("qwen2 scaffold");
-    assert!(qwen2.day0_runnable, "missing: {:?}", qwen2.missing_ops);
-    assert!(!qwen2
-        .spec
-        .nodes
-        .iter()
-        .any(|n| n.op == OpKind::Custom("sliding_window_attn".to_string())));
+        r#"{"model_type":"qwen2","hidden_size":1536,"num_hidden_layers":28,"num_attention_heads":12,"num_key_value_heads":2,"sliding_window":131072}"#,
+    ] {
+        let qwen2 = scaffold_from_hf(qwen2_cfg, &[], &reg).expect("qwen2 scaffold");
+        assert!(qwen2.day0_runnable, "missing: {:?}", qwen2.missing_ops);
+        assert!(!qwen2
+            .spec
+            .nodes
+            .iter()
+            .any(|n| n.op == OpKind::Custom("sliding_window_attn".to_string())));
+    }
 }

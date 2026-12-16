@@ -152,7 +152,7 @@ fn detect_attention_nodes(norm: &str, cfg: &Value, names: &[&str], nodes: &mut V
     let use_sliding_window = cfg
         .get("use_sliding_window")
         .and_then(Value::as_bool)
-        .unwrap_or(true);
+        .unwrap_or(false);
     if is_gemma3 || (use_sliding_window && pick_usize(cfg, "sliding_window", 0) > 0) {
         push_node(
             nodes,
