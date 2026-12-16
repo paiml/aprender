@@ -259,6 +259,16 @@ impl GraphInterpreter {
         hidden_in: &[f32],
         weights: &BTreeMap<String, Vec<f32>>,
     ) -> Result<Vec<f32>, String> {
+        if hidden_in.is_empty() || !hidden_in.iter().all(|v| v.is_finite()) {
+            return Err("refusal: hidden_in must be non-empty and finite".to_string());
+        }
+        if self.graph.hidden_size > 0 && hidden_in.len() != self.graph.hidden_size {
+            return Err(format!(
+                "refusal: hidden_in length {} != graph hidden_size {}",
+                hidden_in.len(),
+                self.graph.hidden_size
+            ));
+        }
         let mut acts: BTreeMap<String, Vec<f32>> = BTreeMap::new();
         acts.insert("hidden_in".to_string(), hidden_in.to_vec());
         let mut residual = hidden_in.to_vec();
@@ -266,8 +276,21 @@ impl GraphInterpreter {
 
         for node in &self.graph.nodes {
             let y = eval_node(node, &acts, weights, &mut residual)?;
+            if !y.iter().all(|v| v.is_finite()) {
+                return Err(format!(
+                    "refusal: non-finite output from node `{}`",
+                    node.id
+                ));
+            }
             last.clone_from(&y);
             acts.insert(node.id.clone(), y);
+        }
+        if last.len() != hidden_in.len() {
+            return Err(format!(
+                "refusal: output length {} != hidden_in length {}",
+                last.len(),
+                hidden_in.len()
+            ));
         }
         Ok(last)
     }
