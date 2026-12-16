@@ -4,14 +4,19 @@
 //! exit status and JSON schema, and enforces `plugin_protocol` anti-vacuity.
 
 use std::fmt;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::plugin_protocol::{
     check_plugin_response, validate_plugin_manifest, PluginManifest, PluginVerifyRequest,
     PluginVerifyResponse,
 };
+
+/// Default timeout for a `pv-plugin-v1` subprocess invocation.
+pub const DEFAULT_PLUGIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Refusal reasons when executing an external `pv-plugin-v1` plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +24,7 @@ pub enum PluginRunnerError {
     SpawnFailed(String),
     NonZeroExit { code: Option<i32>, stderr: String },
     ProtocolViolation(String),
+    Timeout { timeout_ms: u64 },
 }
 
 impl fmt::Display for PluginRunnerError {
@@ -29,17 +35,38 @@ impl fmt::Display for PluginRunnerError {
                 write!(f, "plugin exited non-zero (code={code:?}): {stderr}")
             }
             Self::ProtocolViolation(msg) => write!(f, "plugin protocol violation: {msg}"),
+            Self::Timeout { timeout_ms } => write!(f, "plugin timed out after {timeout_ms}ms"),
         }
     }
 }
 
 impl std::error::Error for PluginRunnerError {}
 
-/// Execute a `pv-plugin-v1` binary with `request_json` on stdin and validate stdout JSON.
+fn drain_pipe<R: Read + Send + 'static>(pipe: Option<R>) -> Option<thread::JoinHandle<Vec<u8>>> {
+    pipe.map(|mut r| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = r.read_to_end(&mut buf);
+            buf
+        })
+    })
+}
+
+/// Execute a `pv-plugin-v1` binary with [`DEFAULT_PLUGIN_TIMEOUT`].
 pub fn run_plugin_command(
     program: &Path,
     args: &[&str],
     request_json: &str,
+) -> Result<PluginVerifyResponse, PluginRunnerError> {
+    run_plugin_command_with_timeout(program, args, request_json, DEFAULT_PLUGIN_TIMEOUT)
+}
+
+/// Execute a `pv-plugin-v1` binary with concurrent pipe I/O and an explicit timeout.
+pub fn run_plugin_command_with_timeout(
+    program: &Path,
+    args: &[&str],
+    request_json: &str,
+    timeout: Duration,
 ) -> Result<PluginVerifyResponse, PluginRunnerError> {
     let mut child = Command::new(program)
         .args(args)
@@ -49,24 +76,48 @@ pub fn run_plugin_command(
         .spawn()
         .map_err(|e| PluginRunnerError::SpawnFailed(format!("{}: {e}", program.display())))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(request_json.as_bytes())
-            .map_err(|e| PluginRunnerError::SpawnFailed(format!("stdin write: {e}")))?;
-    }
+    let req = request_json.as_bytes().to_vec();
+    let stdin_t = child
+        .stdin
+        .take()
+        .map(|mut s| thread::spawn(move || s.write_all(&req)));
+    let stdout_t = drain_pipe(child.stdout.take());
+    let stderr_t = drain_pipe(child.stderr.take());
 
-    let output = child
-        .wait_with_output()
-        .map_err(|e| PluginRunnerError::SpawnFailed(format!("wait output: {e}")))?;
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(st) = child
+            .try_wait()
+            .map_err(|e| PluginRunnerError::SpawnFailed(format!("wait: {e}")))?
+        {
+            break st;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = (
+                stdin_t.map(thread::JoinHandle::join),
+                stdout_t.map(thread::JoinHandle::join),
+                stderr_t.map(thread::JoinHandle::join),
+            );
+            return Err(PluginRunnerError::Timeout {
+                timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            });
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
 
-    if !output.status.success() {
+    let _ = stdin_t.map(thread::JoinHandle::join);
+    let stdout = stdout_t.and_then(|t| t.join().ok()).unwrap_or_default();
+    let stderr = stderr_t.and_then(|t| t.join().ok()).unwrap_or_default();
+
+    if !status.success() {
         return Err(PluginRunnerError::NonZeroExit {
-            code: output.status.code(),
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            code: status.code(),
+            stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
         });
     }
-
-    let resp: PluginVerifyResponse = serde_json::from_slice(&output.stdout)
+    let resp: PluginVerifyResponse = serde_json::from_slice(&stdout)
         .map_err(|e| PluginRunnerError::ProtocolViolation(format!("invalid stdout JSON: {e}")))?;
     check_plugin_response(&resp)
         .map_err(|e| PluginRunnerError::ProtocolViolation(e.to_string()))?;
@@ -102,64 +153,61 @@ mod tests {
 
     fn write_stub(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
         let path = dir.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write stub script");
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write stub");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod stub");
         path
     }
 
     #[test]
-    fn pv2_run_valid_stub_returns_verified_response() {
-        let tmp = tempfile::tempdir().expect("create tempdir");
-        let stub = write_stub(
+    fn pv2_run_valid_stub_and_nonzero_exit() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ok = write_stub(
             tmp.path(),
-            "pv-plugin-ok",
+            "ok",
             r#"printf '{"ok":true,"checked_rules":3,"diagnostics":[]}'"#,
         );
-        let resp = run_plugin_command(&stub, &[], "{}").expect("valid plugin response");
-        assert!(resp.ok);
-        assert_eq!(resp.checked_rules, 3);
-        assert!(resp.diagnostics.is_empty());
+        let resp = run_plugin_command(&ok, &[], "{}").expect("valid response");
+        assert!(resp.ok && resp.checked_rules == 3 && resp.diagnostics.is_empty());
+
+        let fail = write_stub(tmp.path(), "fail", "echo boom >&2; exit 1");
+        let err = run_plugin_command(&fail, &[], "{}").expect_err("exit 1 must refuse");
+        assert!(
+            matches!(err, PluginRunnerError::NonZeroExit { code: Some(1), ref stderr } if stderr.contains("boom"))
+        );
     }
 
     #[test]
-    fn pv2_run_nonzero_exit_refused() {
-        let tmp = tempfile::tempdir().expect("create tempdir");
-        let stub = write_stub(tmp.path(), "pv-plugin-fail", "echo boom >&2; exit 1");
-        let err = run_plugin_command(&stub, &[], "{}").expect_err("exit 1 must refuse");
+    fn pv2_run_malformed_vacuous_and_missing_refused() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bad = write_stub(tmp.path(), "bad", "printf 'not-json'");
         assert!(matches!(
-            err,
-            PluginRunnerError::NonZeroExit {
-                code: Some(1),
-                ref stderr,
-            } if stderr.contains("boom")
+            run_plugin_command(&bad, &[], "{}"),
+            Err(PluginRunnerError::ProtocolViolation(_))
         ));
-    }
 
-    #[test]
-    fn pv2_run_malformed_and_vacuous_json_refused() {
-        let tmp = tempfile::tempdir().expect("create tempdir");
-        let bad = write_stub(tmp.path(), "pv-plugin-bad", "printf 'not-json'");
-        let err = run_plugin_command(&bad, &[], "{}").expect_err("malformed JSON must refuse");
-        assert!(matches!(err, PluginRunnerError::ProtocolViolation(_)));
-
-        let vacuous = write_stub(
+        let vac = write_stub(
             tmp.path(),
-            "pv-plugin-vacuous",
+            "vac",
             r#"printf '{"ok":true,"checked_rules":0,"diagnostics":[]}'"#,
         );
-        let err2 =
-            run_plugin_command(&vacuous, &[], "{}").expect_err("vacuous response must refuse");
+        let err = run_plugin_command(&vac, &[], "{}").expect_err("vacuous must refuse");
+        assert!(
+            matches!(err, PluginRunnerError::ProtocolViolation(ref m) if m.contains("vacuous"))
+        );
+
+        let missing = tmp.path().join("nonexistent");
         assert!(matches!(
-            err2,
-            PluginRunnerError::ProtocolViolation(ref m) if m.contains("vacuous")
+            run_plugin_command(&missing, &[], "{}"),
+            Err(PluginRunnerError::SpawnFailed(_))
         ));
     }
 
     #[test]
-    fn pv2_run_missing_binary_refused() {
-        let tmp = tempfile::tempdir().expect("create tempdir");
-        let missing = tmp.path().join("pv-plugin-nonexistent");
-        let err = run_plugin_command(&missing, &[], "{}").expect_err("missing binary must refuse");
-        assert!(matches!(err, PluginRunnerError::SpawnFailed(_)));
+    fn pv2_run_timeout_kills_hanging_plugin() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let slow = write_stub(tmp.path(), "hang", "exec sleep 2");
+        let err = run_plugin_command_with_timeout(&slow, &[], "{}", Duration::from_millis(100))
+            .expect_err("hanging plugin must time out");
+        assert_eq!(err, PluginRunnerError::Timeout { timeout_ms: 100 });
     }
 }
