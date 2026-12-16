@@ -9,10 +9,19 @@ cleanup() { local d; for d in "${SCRATCH[@]}"; do [ -n "$d" ] && rm -rf -- "$d";
 trap cleanup EXIT
 die() { printf 'bench_finetune_parity: error: %s\n' "$*" >&2; exit 1; }
 
-is_pos_num() {
-    awk -v v="$1" 'BEGIN { if (v !~ /^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$/ || (v + 0) <= 0) exit 1 }'
-}
+is_pos_num() { awk -v v="$1" 'BEGIN { if (v !~ /^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$/ || (v + 0) <= 0) exit 1 }'; }
 is_pos_int() { [[ "$1" =~ ^[1-9][0-9]*$ ]]; }
+reconcile_hp() {
+    local name="$1" cli="$2" run="$3" is_json="${4:-0}"
+    [ "$cli" = "null" ] && { printf '%s\n' "$run"; return 0; }
+    [ "$run" = "null" ] && { printf '%s\n' "$cli"; return 0; }
+    if [ "$is_json" -eq 1 ]; then
+        jq -ne --argjson a "$cli" --argjson b "$run" '($a | unique) == ($b | unique)' >/dev/null 2>&1 || die "$name disagreement: CLI=$cli vs run=$run"
+    elif [ "$cli" != "$run" ]; then
+        die "$name disagreement: CLI=$cli vs run=$run"
+    fi
+    printf '%s\n' "$run"
+}
 
 compute_ratio() {
     local apr="$1" ref="$2"
@@ -50,14 +59,10 @@ emit_receipt() {
 # Validates a flat parity-ft-v1 receipt JSON fail-closed (#8016 FT-B1).
 verify_receipt() {
     local file="$1" min_ratio="${2:-1.0}" err_msg ratio
-    if [ ! -f "$file" ] || [ ! -s "$file" ]; then
-        printf 'FAIL: receipt missing or empty: %s\n' "$file" >&2; return 1
-    fi
-    if ! jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
-        printf 'FAIL: invalid JSON object in %s\n' "$file" >&2; return 1
-    fi
+    [ -f "$file" ] && [ -s "$file" ] || { printf 'FAIL: receipt missing or empty: %s\n' "$file" >&2; return 1; }
+    jq -e 'type == "object"' "$file" >/dev/null 2>&1 || { printf 'FAIL: invalid JSON object in %s\n' "$file" >&2; return 1; }
     err_msg="$(jq -r --arg min_r "$min_ratio" '
-        def bad_sha: (type != "string") or (test("^[0-9a-f]{40}$") | not) or test("^0{40}$");
+        def bad_sha: (type != "string") or (length != 40) or (test("^[0-9a-f]{40}\\z") | not) or test("^0{40}\\z");
         def bad_pos_int: (type != "number") or (. <= 0) or ((. | floor) != .);
         def bad_pos_num: (type != "number") or (isnan) or (isinfinite) or (. <= 0);
         def bad_mods: (type != "array") or (length == 0) or (any(.[]; (type != "string") or (length == 0)));
@@ -76,9 +81,7 @@ verify_receipt() {
         elif (.apr_tok_s < (.ref_tok_s * ($min_r | tonumber))) then "throughput ratio below threshold"
         else "OK" end
     ' "$file")"
-    if [ "$err_msg" != "OK" ]; then
-        printf 'FAIL: %s (%s)\n' "$err_msg" "$file" >&2; return 1
-    fi
+    [ "$err_msg" = "OK" ] || { printf 'FAIL: %s (%s)\n' "$err_msg" "$file" >&2; return 1; }
     ratio="$(jq -r '(.apr_tok_s / .ref_tok_s)' "$file" | awk '{ printf "%.3f", $1 }')"
     printf 'PASS: %s (eligible=true, speed_ratio=%sx)\n' "$file" "$ratio"
     return 0
@@ -128,7 +131,13 @@ run_self_test() {
     [ "$missing_rc" -eq 1 ] || die "self-test missing_file: rc=$missing_rc want 1"
     grep -qE 'missing or empty' <<<"$missing_out" || die "self-test missing_file: unexpected output $missing_out"
 
-    printf 'bench_finetune_parity --self-test: PASS (19/19)\n'
+    local dis_rc=0 dis_out run_a run_b
+    run_a='printf "{\"tok_s\":1250,\"peak_vram_mb\":4200,\"final_loss\":1.42,\"lora_rank\":16,\"seq_len\":512,\"target_modules\":[\"q_proj\",\"v_proj\"]}\n"'
+    run_b="printf '{\"tok_s\":1000,\"peak_vram_mb\":5100,\"final_loss\":1.40,\"lora_rank\":16,\"seq_len\":512,\"target_modules\":[\"q_proj\",\"v_proj\"],\"commit_sha\":\"%s\"}\n' \"$sha\""
+    dis_out="$(bash "$0" --lora-rank 4 --out "$td/dis.json" --apr-cmd "$run_a" --ref-cmd "$run_b" 2>&1)" || dis_rc=$?
+    [ "$dis_rc" -eq 1 ] && grep -qE 'lora_rank disagreement' <<<"$dis_out" || die "self-test cli_disagree: rc=$dis_rc out=$dis_out"
+
+    printf 'bench_finetune_parity --self-test: PASS (20/20)\n'
     exit 0
 }
 
@@ -152,18 +161,12 @@ while [ $# -gt 0 ]; do
         --apr-cmd) APR_CMD="${2:-}"; shift 2 ;;
         --ref-cmd) REF_CMD="${2:-}"; shift 2 ;;
         --out) OUT_FILE="${2:-}"; shift 2 ;;
-        -h|--help)
-            printf 'Usage: %s --cell <hw_cell> --out <receipt.json> [--comparator unsloth|pytorch] [--apr-cmd ...] [--ref-cmd ...] | --verify-receipt <json> [--min-ratio <f64>] | --self-test | --verify-harness\n' "$0"
-            exit 0
-            ;;
+        -h|--help) printf 'Usage: %s --cell <hw_cell> --out <receipt.json> [--comparator unsloth|pytorch] [--apr-cmd ...] [--ref-cmd ...] | --verify-receipt <json> [--min-ratio <f64>] | --self-test | --verify-harness\n' "$0"; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
 
-if [ -n "$VERIFY_FILE" ]; then
-    verify_receipt "$VERIFY_FILE" "$MIN_RATIO"
-    exit $?
-fi
+[ -z "$VERIFY_FILE" ] || { verify_receipt "$VERIFY_FILE" "$MIN_RATIO"; exit $?; }
 
 [ -n "$OUT_FILE" ] || die "--out is required"
 [ -n "$APR_CMD" ] || die "--apr-cmd is required (e.g. apr finetune --recipe ... --json)"
@@ -182,12 +185,12 @@ APR_VRAM=$(jq -er '.peak_vram_mb // 0' "$WORK/a.json")
 REF_VRAM=$(jq -er '.peak_vram_mb // 0' "$WORK/b.json")
 APR_LOSS=$(jq -r '.final_loss // "null"' "$WORK/a.json")
 REF_LOSS=$(jq -r '.final_loss // "null"' "$WORK/b.json")
-[ "$TARGET_MODS" = "null" ] && TARGET_MODS=$(jq -c '.target_modules // null' "$WORK/a.json")
-[ "$LORA_RANK" = "null" ] && LORA_RANK=$(jq -r '.lora_rank // "null"' "$WORK/a.json")
-[ "$SEQ_LEN" = "null" ] && SEQ_LEN=$(jq -r '.seq_len // "null"' "$WORK/a.json")
-[ "$REF_TARGET_MODS" = "null" ] && REF_TARGET_MODS=$(jq -c '.target_modules // null' "$WORK/b.json")
-[ "$REF_LORA_RANK" = "null" ] && REF_LORA_RANK=$(jq -r '.lora_rank // "null"' "$WORK/b.json")
-[ "$REF_SEQ_LEN" = "null" ] && REF_SEQ_LEN=$(jq -r '.seq_len // "null"' "$WORK/b.json")
+TARGET_MODS=$(reconcile_hp "target_modules" "$TARGET_MODS" "$(jq -c '.target_modules // null' "$WORK/a.json")" 1)
+LORA_RANK=$(reconcile_hp "lora_rank" "$LORA_RANK" "$(jq -r '.lora_rank // "null"' "$WORK/a.json")")
+SEQ_LEN=$(reconcile_hp "seq_len" "$SEQ_LEN" "$(jq -r '.seq_len // "null"' "$WORK/a.json")")
+REF_TARGET_MODS=$(reconcile_hp "ref_target_modules" "$REF_TARGET_MODS" "$(jq -c '.target_modules // null' "$WORK/b.json")" 1)
+REF_LORA_RANK=$(reconcile_hp "ref_lora_rank" "$REF_LORA_RANK" "$(jq -r '.lora_rank // "null"' "$WORK/b.json")")
+REF_SEQ_LEN=$(reconcile_hp "ref_seq_len" "$REF_SEQ_LEN" "$(jq -r '.seq_len // "null"' "$WORK/b.json")")
 REF_SHA=$(jq -r '.commit_sha // ""' "$WORK/b.json")
 emit_receipt "$HOST_CELL" "$COMPARATOR" "$APR_TPS" "$REF_TPS" "$APR_VRAM" "$REF_VRAM" "$OUT_FILE" "" "$REF_SHA" "$TARGET_MODS" "$LORA_RANK" "$SEQ_LEN" "$APR_LOSS" "$REF_LOSS" "$REF_TARGET_MODS" "$REF_LORA_RANK" "$REF_SEQ_LEN"
 printf 'PARITY_FT_STATUS=%s cell=%s comparator=%s out=%s\n' "$(jq -r '.state' "$OUT_FILE")" "$HOST_CELL" "$COMPARATOR" "$OUT_FILE"
