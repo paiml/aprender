@@ -102,14 +102,21 @@ impl KeepAliveState {
         (reloads as f64) * 100.0 / (self.request_count as f64)
     }
 
-    /// Begin serving a request at `now_ms`, transitioning `Unloaded`/`Unloading` -> `Loading`.
+    /// Begin serving a request at `now_ms`.
+    ///
+    /// Transitions `Unloaded` -> `Loading` (`Reload`), cancels `Unloading` -> `Loaded`
+    /// (`KeepLoaded`, avoiding double load), and keeps `Loaded`/`Loading` active.
     pub fn on_request_start(&mut self, now_ms: u64) -> LifecycleAction {
         self.in_flight = self.in_flight.saturating_add(1);
         self.request_count = self.request_count.saturating_add(1);
         self.last_activity_ms = now_ms;
         match self.residency {
             ModelResidency::Loaded | ModelResidency::Loading => LifecycleAction::KeepLoaded,
-            ModelResidency::Unloaded | ModelResidency::Unloading => {
+            ModelResidency::Unloading => {
+                self.residency = ModelResidency::Loaded;
+                LifecycleAction::KeepLoaded
+            },
+            ModelResidency::Unloaded => {
                 self.residency = ModelResidency::Loading;
                 self.load_count = self.load_count.saturating_add(1);
                 LifecycleAction::Reload
@@ -126,6 +133,14 @@ impl KeepAliveState {
         }
     }
 
+    /// Roll back a failed `Loading` transition to `Unloaded` so the state machine never wedges.
+    pub fn fail_load(&mut self) {
+        if self.residency == ModelResidency::Loading {
+            self.residency = ModelResidency::Unloaded;
+            self.in_flight = self.in_flight.saturating_sub(1);
+        }
+    }
+
     /// Mark an in-progress `Unloading` transition complete.
     pub fn finish_unload(&mut self) {
         if self.residency == ModelResidency::Unloading {
@@ -136,14 +151,15 @@ impl KeepAliveState {
 
     /// Complete one in-flight request at `now_ms`.
     ///
-    /// When `policy == KeepAlivePolicy::Immediate` and no other requests remain in flight,
-    /// transitions `Loaded` -> `Unloading`.
+    /// When `policy == KeepAlivePolicy::Immediate`, no other requests remain in flight,
+    /// and `min_residency_ms` has elapsed since `loaded_at_ms`, transitions `Loaded` -> `Unloading`.
     pub fn on_request_end(&mut self, now_ms: u64) -> LifecycleAction {
         self.in_flight = self.in_flight.saturating_sub(1);
         self.last_activity_ms = now_ms;
         if self.in_flight == 0
             && self.residency == ModelResidency::Loaded
             && self.policy == KeepAlivePolicy::Immediate
+            && now_ms.saturating_sub(self.loaded_at_ms) >= self.min_residency_ms
         {
             self.residency = ModelResidency::Unloading;
             return LifecycleAction::Unload;

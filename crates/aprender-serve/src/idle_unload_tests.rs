@@ -58,3 +58,55 @@ fn p07_forever_policy_never_idle_unloads_and_tracks_reloads_per_100() {
     assert_eq!(state.poll(999_999_999, false), LifecycleAction::KeepLoaded);
     assert_eq!(state.reloads_per_100_requests(), 0.0);
 }
+
+#[test]
+fn p07_immediate_policy_respects_min_residency_ms() {
+    let mut state = KeepAliveState::new_loaded(0, KeepAlivePolicy::Immediate, 10_000);
+    assert_eq!(state.on_request_start(100), LifecycleAction::KeepLoaded);
+    assert_eq!(state.on_request_end(200), LifecycleAction::KeepLoaded);
+    assert_eq!(state.residency, ModelResidency::Loaded);
+
+    // Once min_residency_ms elapses, Immediate unloads cleanly.
+    assert_eq!(state.on_request_start(9_900), LifecycleAction::KeepLoaded);
+    assert_eq!(state.on_request_end(10_000), LifecycleAction::Unload);
+    assert_eq!(state.residency, ModelResidency::Unloading);
+}
+
+#[test]
+fn p07_fail_load_recovers_from_loading_without_wedging() {
+    let mut state = KeepAliveState::new_loaded(0, KeepAlivePolicy::Immediate, 0);
+    assert_eq!(state.on_request_start(10), LifecycleAction::KeepLoaded);
+    assert_eq!(state.on_request_end(20), LifecycleAction::Unload);
+    state.finish_unload();
+    assert_eq!(state.residency, ModelResidency::Unloaded);
+
+    assert_eq!(state.on_request_start(30), LifecycleAction::Reload);
+    assert_eq!(state.residency, ModelResidency::Loading);
+    state.fail_load();
+    assert_eq!(state.residency, ModelResidency::Unloaded);
+    assert_eq!(state.in_flight, 0);
+
+    // Subsequent request can reload cleanly.
+    assert_eq!(state.on_request_start(40), LifecycleAction::Reload);
+    assert_eq!(state.residency, ModelResidency::Loading);
+    state.finish_load(50);
+    assert_eq!(state.residency, ModelResidency::Loaded);
+}
+
+#[test]
+fn p07_request_start_during_unloading_cancels_unload_back_to_loaded() {
+    let mut state = KeepAliveState::new_loaded(0, KeepAlivePolicy::Immediate, 0);
+    assert_eq!(state.on_request_start(10), LifecycleAction::KeepLoaded);
+    assert_eq!(state.on_request_end(20), LifecycleAction::Unload);
+    assert_eq!(state.residency, ModelResidency::Unloading);
+    let loads_before = state.load_count;
+
+    // Request arrives before finish_unload: cancels unload back to Loaded without double load.
+    assert_eq!(state.on_request_start(25), LifecycleAction::KeepLoaded);
+    assert_eq!(state.residency, ModelResidency::Loaded);
+    assert_eq!(state.load_count, loads_before);
+    // Stale finish_unload must be a no-op once cancelled.
+    state.finish_unload();
+    assert_eq!(state.residency, ModelResidency::Loaded);
+    assert_eq!(state.unload_count, 0);
+}
