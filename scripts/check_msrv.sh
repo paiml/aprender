@@ -15,12 +15,26 @@ die() { printf 'check_msrv: error: %s\n' "$*" >&2; exit 2; }
 
 check_pins() {
     local root="${1:-$REPO_ROOT}"
+    local root_toml="$root/Cargo.toml"
+    [ -f "$root_toml" ] || die "root Cargo.toml not found under $root"
+    if ! awk '
+        /^\[workspace\.package\]/ { in_wp = 1; next }
+        /^\[/ { in_wp = 0 }
+        in_wp && /^rust-version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+(\.[0-9]+)?"/ { found = 1; exit 0 }
+        END { exit(found ? 0 : 1) }
+    ' "$root_toml"; then
+        printf 'check_msrv: %s lacks [workspace.package] rust-version = "X.Y"\n' "$root_toml" >&2
+        return 1
+    fi
     local count=0 bad=0 f
     for f in "$root"/crates/*/Cargo.toml; do
         [ -f "$f" ] || continue
         count=$((count + 1))
         if ! grep -Eq '^rust-version\.workspace[[:space:]]*=[[:space:]]*true([[:space:]]|$)' "$f"; then
             printf 'check_msrv: %s lacks `rust-version.workspace = true`\n' "$f" >&2
+            bad=$((bad + 1))
+        elif grep -Eq '^rust-version[[:space:]]*=' "$f"; then
+            printf 'check_msrv: %s carries a literal `rust-version = ...` beside the workspace pin\n' "$f" >&2
             bad=$((bad + 1))
         fi
     done
@@ -38,11 +52,13 @@ self_test() {
 
     # 1. Valid workspace pin passes.
     mkdir -p "$td/ok/crates/a"
+    printf '[workspace.package]\nrust-version = "1.91"\n' > "$td/ok/Cargo.toml"
     printf '[package]\nname = "a"\nrust-version.workspace = true\n' > "$td/ok/crates/a/Cargo.toml"
     check_pins "$td/ok" >/dev/null || die "self-test: valid pin refused"
 
     # 2. Literal rust-version = "1.75" must fail closed.
     mkdir -p "$td/lit/crates/a"
+    printf '[workspace.package]\nrust-version = "1.91"\n' > "$td/lit/Cargo.toml"
     printf '[package]\nname = "a"\nrust-version = "1.75"\n' > "$td/lit/crates/a/Cargo.toml"
     if check_pins "$td/lit" >/dev/null 2>&1; then
         die "self-test: literal rust-version was not refused"
@@ -50,6 +66,7 @@ self_test() {
 
     # 3. Missing rust-version must fail closed.
     mkdir -p "$td/miss/crates/a"
+    printf '[workspace.package]\nrust-version = "1.91"\n' > "$td/miss/Cargo.toml"
     printf '[package]\nname = "a"\n' > "$td/miss/crates/a/Cargo.toml"
     if check_pins "$td/miss" >/dev/null 2>&1; then
         die "self-test: missing rust-version was not refused"
@@ -57,11 +74,28 @@ self_test() {
 
     # 4. Anti-vacuity: 0 manifests must fail closed.
     mkdir -p "$td/empty/crates"
+    printf '[workspace.package]\nrust-version = "1.91"\n' > "$td/empty/Cargo.toml"
     if (check_pins "$td/empty") >/dev/null 2>&1; then
         die "self-test: empty crates dir was not refused"
     fi
 
-    printf 'check_msrv --self-test: PASS (4/4)\n'
+    # 5. Literal rust-version beside rust-version.workspace = true must fail closed.
+    mkdir -p "$td/both/crates/a"
+    printf '[workspace.package]\nrust-version = "1.91"\n' > "$td/both/Cargo.toml"
+    printf '[package]\nname = "a"\nrust-version.workspace = true\nrust-version = "1.70"\n' > "$td/both/crates/a/Cargo.toml"
+    if check_pins "$td/both" >/dev/null 2>&1; then
+        die "self-test: literal rust-version beside workspace pin was not refused"
+    fi
+
+    # 6. Missing root [workspace.package] rust-version must fail closed.
+    mkdir -p "$td/noroot/crates/a"
+    printf '[workspace.package]\nedition = "2021"\n' > "$td/noroot/Cargo.toml"
+    printf '[package]\nname = "a"\nrust-version.workspace = true\n' > "$td/noroot/crates/a/Cargo.toml"
+    if check_pins "$td/noroot" >/dev/null 2>&1; then
+        die "self-test: missing root workspace rust-version was not refused"
+    fi
+
+    printf 'check_msrv --self-test: PASS (6/6)\n'
     exit 0
 }
 
