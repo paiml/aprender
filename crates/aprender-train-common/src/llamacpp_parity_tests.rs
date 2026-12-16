@@ -17,8 +17,8 @@ fn valid_input() -> LlamaCppParityInput {
         ],
         apr_kv_dtype: "q8_0".to_string(),
         llama_kv_dtype: "q8_0".to_string(),
-        apr_ctx_len: 4096,
-        llama_ctx_len: 4096,
+        apr_ctx_len: 8192,
+        llama_ctx_len: 8192,
         cold_cache: true,
         ttft_4k_ms: 180.0,
         c4_aggregate_tok_s: 240.0,
@@ -48,7 +48,7 @@ fn l5_l6_negative_controls_unpinned_mismatch_short_ctx_warm_or_zero_metrics_inel
                 .contains("KV dtype")
     );
 
-    let ctx_mismatch = classify_with(|i| i.llama_ctx_len = 8192);
+    let ctx_mismatch = classify_with(|i| i.llama_ctx_len = 16384);
     assert!(!ctx_mismatch.eligible);
     assert!(ctx_mismatch
         .reason
@@ -69,7 +69,7 @@ fn l5_l6_negative_controls_unpinned_mismatch_short_ctx_warm_or_zero_metrics_inel
 #[test]
 fn d08_case_table_distinct_refusal_reasons() {
     type Mutator = fn(&mut LlamaCppParityInput);
-    let cases: [(&str, &str, Mutator); 7] = [
+    let cases: [(&str, &str, Mutator); 8] = [
         ("empty_commit", "empty", |i| i.llama_cpp_commit.clear()),
         ("unknown_commit", "non-hex", |i| {
             i.llama_cpp_commit = "unknown".to_string()
@@ -82,6 +82,10 @@ fn d08_case_table_distinct_refusal_reasons() {
         }),
         ("missing_flash_attn", REQUIRED_FLASH_ATTN_FLAG, |i| {
             i.build_flags = vec!["GGML_CUDA".to_string()];
+        }),
+        ("ctx_4k_below_8k_floor", "8192", |i| {
+            i.apr_ctx_len = 4096;
+            i.llama_ctx_len = 4096;
         }),
         ("non_positive_ttft_8k", "ttft_8k_ms", |i| i.ttft_8k_ms = 0.0),
         ("non_positive_c8_tok_s", "c8_aggregate_tok_s", |i| {
@@ -115,4 +119,14 @@ fn u5_maps_known_llamacpp_flags_and_refuses_unknown_flag_by_name() {
 
     let err = map_llamacpp_flag("--magic-unknown").expect_err("unknown flag must refuse");
     assert!(err.to_string().contains("--magic-unknown"));
+}
+
+#[test]
+fn d08_legacy_receipt_json_deserializes_with_defaults() {
+    let legacy = r#"{"llama_cpp_commit":"b51234a","apr_kv_dtype":"q8_0","llama_kv_dtype":"q8_0","apr_ctx_len":4096,"llama_ctx_len":4096,"cold_cache":true,"ttft_4k_ms":180.0,"c4_aggregate_tok_s":240.0,"eligible":true,"reason":null}"#;
+    let parsed: LlamaCppParityReceipt =
+        serde_json::from_str(legacy).expect("legacy receipt must still deserialize");
+    assert!(parsed.build_flags.is_empty());
+    assert_eq!(parsed.ttft_8k_ms, 0.0);
+    assert_eq!(parsed.c8_aggregate_tok_s, 0.0);
 }

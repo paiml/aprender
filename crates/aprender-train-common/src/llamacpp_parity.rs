@@ -7,6 +7,9 @@ use std::fmt;
 /// Minimum context length required for a `ttft_4k_ms` long-context receipt (L-6).
 pub const MIN_TTFT_4K_CTX_LEN: usize = 4096;
 
+/// Minimum context length required for a `ttft_8k_ms` long-context receipt (D-08).
+pub const MIN_TTFT_8K_CTX_LEN: usize = 8192;
+
 /// Required `llama.cpp` build flag for symmetric parity receipts (L-5 / D-08).
 pub const REQUIRED_FLASH_ATTN_FLAG: &str = "GGML_FLASH_ATTN";
 
@@ -33,6 +36,7 @@ pub struct LlamaCppParityInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LlamaCppParityReceipt {
     pub llama_cpp_commit: String,
+    #[serde(default)]
     pub build_flags: Vec<String>,
     pub apr_kv_dtype: String,
     pub llama_kv_dtype: String,
@@ -41,7 +45,9 @@ pub struct LlamaCppParityReceipt {
     pub cold_cache: bool,
     pub ttft_4k_ms: f64,
     pub c4_aggregate_tok_s: f64,
+    #[serde(default)]
     pub ttft_8k_ms: f64,
+    #[serde(default)]
     pub c8_aggregate_tok_s: f64,
     pub eligible: bool,
     pub reason: Option<String>,
@@ -94,6 +100,11 @@ pub fn classify_llamacpp_receipt(input: LlamaCppParityInput) -> LlamaCppParityRe
     } else if input.apr_ctx_len < MIN_TTFT_4K_CTX_LEN {
         Some(format!(
             "ctx_len {} < {MIN_TTFT_4K_CTX_LEN} required for ttft_4k_ms",
+            input.apr_ctx_len
+        ))
+    } else if input.apr_ctx_len < MIN_TTFT_8K_CTX_LEN {
+        Some(format!(
+            "ctx_len {} < {MIN_TTFT_8K_CTX_LEN} required for ttft_8k_ms",
             input.apr_ctx_len
         ))
     } else if !input.cold_cache {
