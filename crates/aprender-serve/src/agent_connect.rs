@@ -111,7 +111,10 @@ pub struct ConnectPlan {
     /// Updated JSON document with all unrelated keys preserved.
     pub updated_config: Value,
     /// Previous value of `agent.endpoint_key()` before connecting, if any (for reversible disconnect).
+    /// `None` when the key was unset or already pointed at `base_url` (idempotent re-connect).
     pub previous_endpoint_value: Option<Value>,
+    /// True when `agent.endpoint_key()` already equaled `base_url` before this call.
+    pub already_connected: bool,
     /// Recommended CLI run command printed for the user.
     pub run_command: String,
 }
@@ -121,6 +124,17 @@ impl ConnectPlan {
     #[must_use]
     pub fn writes_file(&self) -> bool {
         !matches!(self.scope, ConnectScope::EnvOnly)
+    }
+
+    /// Preserve an earlier backup when re-connecting an already-connected config so
+    /// repeated `connect` calls never overwrite a pre-existing third-party endpoint.
+    #[must_use]
+    pub fn preserved_backup(&self, prior_backup: Option<Value>) -> Option<Value> {
+        if self.already_connected {
+            prior_backup
+        } else {
+            self.previous_endpoint_value.clone()
+        }
     }
 }
 
@@ -177,14 +191,14 @@ pub fn plan_agent_connect_with_scope(
         Some(Value::Object(m)) => m,
         Some(_) => return Err(ConnectError::ConfigNotObject),
     };
-    let previous_endpoint_value = if matches!(scope, ConnectScope::EnvOnly) {
+    let target_val = Value::String(base_url.to_string());
+    let raw_prev = if matches!(scope, ConnectScope::EnvOnly) {
         obj.get(agent.endpoint_key()).cloned()
     } else {
-        obj.insert(
-            agent.endpoint_key().to_string(),
-            Value::String(base_url.to_string()),
-        )
+        obj.insert(agent.endpoint_key().to_string(), target_val.clone())
     };
+    let already_connected = raw_prev.as_ref() == Some(&target_val);
+    let previous_endpoint_value = if already_connected { None } else { raw_prev };
     let run_command = match agent {
         AgentTarget::ClaudeCode => format!("ANTHROPIC_BASE_URL={base_url} claude"),
         AgentTarget::Codex => format!("OPENAI_BASE_URL={base_url} codex"),
@@ -197,6 +211,7 @@ pub fn plan_agent_connect_with_scope(
         scope,
         updated_config: Value::Object(obj),
         previous_endpoint_value,
+        already_connected,
         run_command,
     })
 }
