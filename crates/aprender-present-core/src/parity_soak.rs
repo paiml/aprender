@@ -86,3 +86,7 @@ pub fn evaluate_leak_soak(
         leak_free,
     })
 }
+
+#[cfg(test)]
+#[path = "parity_soak_tests.rs"]
+mod tests;

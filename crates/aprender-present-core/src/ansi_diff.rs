@@ -142,3 +142,7 @@ fn render_full_grid(grid: &TuiCellGrid) -> String {
     out.push_str(DEC_2026_ESU);
     out
 }
+
+#[cfg(test)]
+#[path = "ansi_diff_tests.rs"]
+mod tests;

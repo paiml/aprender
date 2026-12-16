@@ -1,6 +1,6 @@
 //! Falsification tests for #8970 PT-5 (WASM<->TUI parity & 1,000-frame zero-leak soak).
 
-use presentar_core::parity_soak::{
+use crate::parity_soak::{
     evaluate_leak_soak, verify_cross_target_parity, ParityLayoutBox, TargetRenderSnapshot,
     MIN_SOAK_FRAMES,
 };
