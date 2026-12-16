@@ -1,4 +1,3 @@
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,10 +87,7 @@ mod tests {
     fn test_count_transformer_layers_gguf_gh219() {
         let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
         for i in 0..8 {
-            tensors.insert(
-                format!("blk.{i}.attn_q.weight"),
-                (vec![1.0], vec![1]),
-            );
+            tensors.insert(format!("blk.{i}.attn_q.weight"), (vec![1.0], vec![1]));
         }
 
         assert_eq!(count_transformer_layers(&tensors), 8);
@@ -101,10 +97,7 @@ mod tests {
     fn test_count_transformer_layers_gpt2_gh219() {
         let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
         for i in 0..12 {
-            tensors.insert(
-                format!("h.{i}.attn.c_attn.weight"),
-                (vec![1.0], vec![1]),
-            );
+            tensors.insert(format!("h.{i}.attn.c_attn.weight"), (vec![1.0], vec![1]));
         }
 
         assert_eq!(count_transformer_layers(&tensors), 12);
@@ -119,7 +112,10 @@ mod tests {
     #[test]
     fn test_count_transformer_layers_no_layer_tensors_gh219() {
         let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
-        tensors.insert("model.embed_tokens.weight".to_string(), (vec![1.0], vec![1]));
+        tensors.insert(
+            "model.embed_tokens.weight".to_string(),
+            (vec![1.0], vec![1]),
+        );
         tensors.insert("model.norm.weight".to_string(), (vec![1.0], vec![1]));
 
         assert_eq!(count_transformer_layers(&tensors), 0);
@@ -283,6 +279,33 @@ mod tests {
         tensors.insert("model.norm.weight".to_string(), (vec![1.0], vec![1]));
 
         assert_eq!(infer_intermediate_size_from_tensors(&tensors), None);
+    }
+
+    #[test]
+    fn test_refuse_qwen4_arch_before_qwen3_override_8079() {
+        for arch in [
+            "qwen4exp",
+            "qwen4_exp",
+            "qwen4_exp_text",
+            "qwen4moe",
+            "qwen4_moe",
+            "qwen4_moe_text",
+        ] {
+            let err = refuse_qwen4_arch(Some(arch))
+                .expect_err(&format!("expected named refusal for {arch}"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains("refusal, not a fallback"),
+                "expected named refusal for {arch}, got: {msg}"
+            );
+            assert!(
+                !msg.contains("malformed"),
+                "must not report Qwen4 GGUF as malformed for {arch}, got: {msg}"
+            );
+        }
+        assert!(refuse_qwen4_arch(Some("qwen3")).is_ok());
+        assert!(refuse_qwen4_arch(Some("qwen2")).is_ok());
+        assert!(refuse_qwen4_arch(None).is_ok());
     }
 
     include!("import_tests_infer_arch.rs");

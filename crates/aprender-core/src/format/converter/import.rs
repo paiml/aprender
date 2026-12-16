@@ -82,6 +82,15 @@ pub fn apr_import<P: AsRef<Path>>(
         config.warn_out_of_bounds();
     }
 
+    // #8079: Refuse Qwen4 GGUF/metadata architectures by name before tensor-evidence
+    // detection can misclassify them as Qwen3 and emit "may be malformed".
+    refuse_qwen4_arch(
+        load_result
+            .model_config
+            .as_ref()
+            .and_then(|c| c.architecture.as_deref()),
+    )?;
+
     // PMAT-224: Warn about unverified architectures before proceeding
     let metadata_arch = infer_architecture(
         &options.architecture,
@@ -268,6 +277,10 @@ pub(crate) fn apr_import_gguf_raw(
         gguf_path,
         options.tokenizer_path.as_deref(),
     )?;
+
+    // #8079: Refuse Qwen4 GGUF architectures by name before tensor-evidence
+    // detection can misclassify them as Qwen3 and emit "may be malformed".
+    refuse_qwen4_arch(raw_result.model_config.architecture.as_deref())?;
 
     let metadata_arch = resolve_and_log_architecture(
         &options.architecture,
@@ -797,9 +810,9 @@ fn streaming_sharded_import(
     );
     if metadata_arch.is_llm() || metadata_arch == Architecture::Auto {
         let shapes = collect_sharded_vocab_shapes(base_dir, &index, &metadata_arch)?;
-        let (mv, mh) = model_config
-            .as_ref()
-            .map_or((0, 0), |c| (c.vocab_size.unwrap_or(0), c.hidden_size.unwrap_or(0)));
+        let (mv, mh) = model_config.as_ref().map_or((0, 0), |c| {
+            (c.vocab_size.unwrap_or(0), c.hidden_size.unwrap_or(0))
+        });
         validate_import_vocab_lm_head(&shapes, mv, mh, tokenizer.as_ref())?;
     }
 
@@ -913,7 +926,10 @@ fn collect_sharded_vocab_shapes(
             let mapped_name = arch.map_name(name);
             if matches!(
                 mapped_name.as_str(),
-                "model.embed_tokens.weight" | "token_embd.weight" | "lm_head.weight" | "output.weight"
+                "model.embed_tokens.weight"
+                    | "token_embd.weight"
+                    | "lm_head.weight"
+                    | "output.weight"
             ) {
                 if let Some(meta) = mapped.get_metadata(name) {
                     shapes.insert(mapped_name, meta.shape.clone());
