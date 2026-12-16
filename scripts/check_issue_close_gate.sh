@@ -67,10 +67,10 @@ check_issue_file() {
             emit_label
             return 1
         fi
-        # Refuse ANY FAIL/WARN/SKIP/ERROR/mismatch OR partial ratio ("N of M" where N != M)
+        # Refuse ANY FAIL/WARN/SKIP/ERROR/mismatch OR partial ratio ("N of M", "N out of M", "N/M")
         # anywhere in the QA receipt, and require anchored PASS for Capability Match & Golden Output.
         if grep -iEq '(^|[^[:alnum:]_])(FAIL|WARN|SKIP|ERROR|mismatch)' "$qa" \
-            || ! awk '{ while (match($0, /[0-9]+[[:space:]]+of[[:space:]]+[0-9]+/)) { s=substr($0, RSTART, RLENGTH); split(s, a, /[[:space:]]+of[[:space:]]+/); if (a[1]+0 != a[2]+0) exit 1; $0=substr($0, RSTART+RLENGTH) } }' "$qa" \
+            || ! awk '{ t=tolower($0); while (match(t, /[0-9]+[[:space:]]+(out[[:space:]]+of|of)[[:space:]]+[0-9]+/)) { s=substr(t, RSTART, RLENGTH); split(s, a, /[[:space:]]+(out[[:space:]]+of|of)[[:space:]]+/); if (a[1]+0 != a[2]+0) exit 1; t=substr(t, RSTART+RLENGTH) } t=tolower($0); while (match(t, /[0-9]+\/[0-9]+/)) { s=substr(t, RSTART, RLENGTH); split(s, a, /\//); if (a[2]+0 > 0 && a[1]+0 != a[2]+0) exit 1; t=substr(t, RSTART+RLENGTH) } }' "$qa" \
             || ! grep -Eq '^[[:space:]]*(PASS[[:space:]]+Capability Match|Capability Match[[:space:]:|-]+PASS)([[:space:]]|$)' "$qa" \
             || ! grep -Eq '^[[:space:]]*(PASS[[:space:]]+Golden Output|Golden Output[[:space:]:|-]+PASS)([[:space:]]|$)' "$qa"; then
             printf 'SKIP: capability qa gate failed (need clean Capability Match PASS and Golden Output PASS)\n'
@@ -126,7 +126,9 @@ self_test() {
     t apr_under_qa    1 '^SKIP: capability qa gate' 'close-requires: apr_qa model.gguf\n- [x] done\n' '' 'FAIL Capability Match\n'
     t apr_no_sep_qa   1 '^SKIP: capability qa gate' 'close-requires: aprqa model.gguf\n- [x] done\n' '' 'FAIL Capability Match\n'
     t qa_pass_fail    1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match 2 of 5 FAIL\nPASS Golden Output\n'
-    printf 'check_issue_close_gate --self-test: PASS (29/29 + epic.md template)\n'
+    t qa_slash_ratio  1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match\nTensors: 4/5 ok\nPASS Golden Output\n'
+    t qa_out_of_ratio 1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match\nCoverage 4 out of 5 tensors\nPASS Golden Output\n'
+    printf 'check_issue_close_gate --self-test: PASS (31/31 + epic.md template)\n'
     exit 0
 }
 
