@@ -57,7 +57,8 @@ check_issue_file() {
                 }
                 if (low ~ /capability[[:space:]]+match/) { if (s !~ /^(PASS[[:space:]]+Capability Match|Capability Match[[:space:]]*:[[:space:]]*PASS)$/) exit 1; cap++; next }
                 if (low ~ /golden[[:space:]]+output/) { if (s !~ /^(PASS[[:space:]]+Golden Output|Golden Output[[:space:]]*:[[:space:]]*PASS)$/) exit 1; gold++; next }
-                if (s ~ /^PASS[[:space:]]+[A-Za-z0-9 _.-]+$/ || s ~ /^[A-Za-z0-9 _.-]+:[[:space:]]*PASS$/ || s ~ /^Model:[[:space:]]+[a-z0-9][A-Za-z0-9._\/-]*(\.(gguf|apr|safetensors)|\/[A-Za-z0-9._-]+)$/ || s ~ /^(Date|Host|Commit|SHA|Version|Binary):[[:space:]]+[a-z0-9][A-Za-z0-9._\/:@-]*$/) next
+                if (s ~ /^PASS[[:space:]]+[A-Za-z0-9 _.-]+$/ || s ~ /^[A-Za-z0-9 _.-]+:[[:space:]]*PASS$/ || s ~ /^Model:[[:space:]]+[a-z0-9][A-Za-z0-9._\/-]*(\.(gguf|apr|safetensors)|\/[A-Za-z0-9._-]+)$/) next
+                if (s ~ /^Date:[[:space:]]+[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?$/ || s ~ /^Version:[[:space:]]+v?[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9]+)*$/ || s ~ /^(Commit|SHA):[[:space:]]+[0-9a-f]{7,40}$/ || s ~ /^Host:[[:space:]]+[a-z0-9][a-z0-9.-]*([.-][a-z0-9]+)+$/ || s ~ /^Binary:[[:space:]]+(\/[A-Za-z0-9._\/-]+|apr)$/) next
                 exit 1
             }
             END { if (cap < 1 || gold < 1) exit 1 }
@@ -104,7 +105,7 @@ self_test() {
     t cap_qa_mismatch 1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match 1 mismatch\nPASS Golden Output\n'
     t cap_qa_partial  1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match 4 of 5 ok\nPASS Golden Output\n'
     t cap_qa_subfail  1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match\n  FAIL tensor_0\nPASS Golden Output\n'
-    t cap_qa_pass     0 '^ALLOW-CLOSE' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'Date: 2026/12/16\nModel: models/2/3.gguf\nPASS Capability Match\nPASS Golden Output\n'
+    t cap_qa_pass     0 '^ALLOW-CLOSE' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'Date: 2026-12-16\nModel: models/2/3.gguf\nPASS Capability Match\nPASS Golden Output\n'
     t cap_qa_colon    0 '^ALLOW-CLOSE' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'Capability Match: PASS\nGolden Output: PASS\n'
     t plus_uncheck    1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n+ [ ] open plus\n'
     t ordered_uncheck 1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n1. [ ] open ordered\n'
@@ -131,7 +132,9 @@ self_test() {
     t apr_under_cli   1 '^SKIP: capability qa gate missing receipt' 'close-requires: apr_cli qa model.gguf\n- [x] done\n'
     t apr_dot_cli     1 '^SKIP: capability qa gate missing receipt' 'close-requires: apr.cli qa model.gguf\n- [x] done\n'
     t qa_model_nomat  1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'Model: NO-MATCH\nPASS Capability Match\nPASS Golden Output\n'
-    printf 'check_issue_close_gate --self-test: PASS (48/48 + epic.md template)\n'
+    t qa_host_div     1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'Host: diverged\nPASS Capability Match\nPASS Golden Output\n'
+    t qa_ver_mismat   1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'Version: mismatched\nPASS Capability Match\nPASS Golden Output\n'
+    printf 'check_issue_close_gate --self-test: PASS (50/50 + epic.md template)\n'
     exit 0
 }
 
