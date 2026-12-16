@@ -84,6 +84,8 @@ fn p07_fail_load_recovers_from_loading_without_wedging() {
     assert_eq!(state.residency, ModelResidency::Loading);
     state.fail_load();
     assert_eq!(state.residency, ModelResidency::Unloaded);
+    assert_eq!(state.in_flight, 1);
+    assert_eq!(state.on_request_end(35), LifecycleAction::KeepLoaded);
     assert_eq!(state.in_flight, 0);
 
     // Subsequent request can reload cleanly.
@@ -110,4 +112,36 @@ fn p07_request_start_during_unloading_requests_reload() {
     assert_eq!(state.residency, ModelResidency::Loading);
     state.finish_load(35);
     assert_eq!(state.residency, ModelResidency::Loaded);
+}
+
+#[test]
+fn p07_fail_load_does_not_double_decrement_concurrent_in_flight() {
+    let mut state = KeepAliveState::new_loaded(0, KeepAlivePolicy::DurationMs(1_000), 0);
+    assert_eq!(state.poll(2_000, false), LifecycleAction::Unload);
+    state.finish_unload();
+    assert_eq!(state.residency, ModelResidency::Unloaded);
+
+    // Request A triggers reload; Request B arrives while Loading.
+    assert_eq!(state.on_request_start(3_000), LifecycleAction::Reload);
+    assert_eq!(state.on_request_start(3_001), LifecycleAction::KeepLoaded);
+    assert_eq!(state.in_flight, 2);
+
+    // Load fails and Request A finishes: B is still in flight (in_flight == 1, NOT 0).
+    state.fail_load();
+    assert_eq!(state.residency, ModelResidency::Unloaded);
+    assert_eq!(state.in_flight, 2);
+    assert_eq!(state.on_request_end(3_002), LifecycleAction::KeepLoaded);
+    assert_eq!(state.in_flight, 1);
+
+    // Request C reloads & completes; while B is still active, memory pressure must NOT unload.
+    assert_eq!(state.on_request_start(3_010), LifecycleAction::Reload);
+    state.finish_load(3_020);
+    assert_eq!(state.on_request_end(3_030), LifecycleAction::KeepLoaded);
+    assert_eq!(state.in_flight, 1);
+    assert_eq!(state.poll(999_999, true), LifecycleAction::KeepLoaded);
+
+    // Once B finally ends (in_flight == 0), pressure unloads cleanly.
+    assert_eq!(state.on_request_end(3_040), LifecycleAction::KeepLoaded);
+    assert_eq!(state.in_flight, 0);
+    assert_eq!(state.poll(999_999, true), LifecycleAction::Unload);
 }

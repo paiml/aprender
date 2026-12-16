@@ -130,10 +130,12 @@ impl KeepAliveState {
     }
 
     /// Roll back a failed `Loading` transition to `Unloaded` so the state machine never wedges.
+    ///
+    /// Does not modify `in_flight`: [`Self::on_request_end`] is the sole decrementer for every
+    /// [`Self::on_request_start`], preventing double-decrement when concurrent requests overlap.
     pub fn fail_load(&mut self) {
         if self.residency == ModelResidency::Loading {
             self.residency = ModelResidency::Unloaded;
-            self.in_flight = self.in_flight.saturating_sub(1);
         }
     }
 
