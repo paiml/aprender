@@ -10,7 +10,10 @@
 use serde::Deserialize;
 
 // One source for ids and the refusal text: `apr-format` (shared with `apr import`).
-pub use apr_format::qwen4_exp::{is_qwen4_exp, ARCHITECTURE, MODEL_TYPE, TEXT_MODEL_TYPE};
+pub use apr_format::qwen4_exp::{
+    is_qwen4_exp, ARCHITECTURE, GGUF_ARCH_EXP, GGUF_ARCH_MOE, MODEL_TYPE, MOE_ARCHITECTURE,
+    MOE_COND_ARCHITECTURE, MOE_MODEL_TYPE, MOE_TEXT_MODEL_TYPE, TEXT_MODEL_TYPE,
+};
 
 /// `mtp` sub-object (multi-token-prediction head).
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -739,6 +742,36 @@ mod tests {
     fn refusal_for_only_fires_on_qwen4_exp() {
         assert!(refusal_for(Some("qwen4_exp_text"), &[]).is_some());
         assert!(refusal_for(Some("qwen3_5"), &[]).is_none());
+    }
+
+    #[test]
+    fn qwen4_moe_returns_explicit_named_refusal_never_qwen3_fallback() {
+        let expected =
+            apr_format::qwen4_exp::refusal_reason(&apr_format::qwen4_exp::UNSUPPORTED_OP_NAMES);
+        for mt in [
+            MOE_MODEL_TYPE,
+            MOE_TEXT_MODEL_TYPE,
+            GGUF_ARCH_MOE,
+            GGUF_ARCH_EXP,
+        ] {
+            assert_eq!(refusal_for(Some(mt), &[]), Some(expected.clone()), "{mt}");
+            let cfg = crate::SafetensorsConfig {
+                model_type: Some(mt.to_string()),
+                ..Default::default()
+            };
+            let err = check_config(&cfg).expect_err("qwen4_moe must fail closed");
+            let msg = err.to_string();
+            assert!(msg.contains("refusal, not a fallback"), "{mt}: {msg}");
+            assert!(!msg.contains("qwen3"), "{mt}: {msg}");
+        }
+        for arch in [MOE_ARCHITECTURE, MOE_COND_ARCHITECTURE] {
+            assert_eq!(
+                refusal_for(None, &[arch.to_string()]),
+                Some(expected.clone())
+            );
+        }
+        assert!(refusal_for(Some("qwen3"), &[]).is_none());
+        assert!(refusal_for(Some("qwen3_moe"), &[]).is_none());
     }
 
     #[test]
