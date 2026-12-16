@@ -65,15 +65,12 @@ evaluate_issue_json() {
                   | $a == "OWNER" or $a == "MEMBER" or $a == "COLLABORATOR")
                  or ((.author.login // "") | test("\\[bot\\]$|^paiml-fleet$"))
                )
-             | .body // ""
-             | select(
-                 (test("apr qa"; "i"))
-                 and (test("Capability Match[^\\n]*\\bPASS\\b"; "i"))
-                 and (test("\\bFAIL\\b"; "i") | not)
-               )] | length
+             | (.body // "") | split("\n")[]
+             | select(test("^APR_QA_RECEIPT: capability_match=PASS golden_output=PASS binary=v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+            ] | length
         ' "$json_path")
         if [ "$has_qa_receipt" -eq 0 ] && [ "$has_waiver" -eq 0 ]; then
-            printf 'REFUSE: model-support issue lacks maintainer/bot non-failing `apr qa` Capability Match PASS receipt\n' >&2
+            printf 'REFUSE: model-support issue lacks maintainer/bot exact line `APR_QA_RECEIPT: capability_match=PASS golden_output=PASS binary=vX.Y.Z`\n' >&2
             return 1
         fi
     fi
@@ -131,35 +128,35 @@ EOF
 {"title":"Qwen4-35B-A3B Inference EPIC","body":"- [x] P1","comments":[{"authorAssociation":"OWNER","body":"Released in v0.79.0"}]}
 EOF
     err_msg=$(evaluate_issue_json "$tmp/epic_after.json" 2>&1) && die "verify: model-before-EPIC title was not refused"
-    grep -Fq "apr qa" <<< "$err_msg" || die "verify: wrong refusal for model-before-EPIC: $err_msg"
+    grep -Fq "APR_QA_RECEIPT" <<< "$err_msg" || die "verify: wrong refusal for model-before-EPIC: $err_msg"
 
     # 7. Bypass: model-support title without word EPIC -> MUST REFUSE.
     cat > "$tmp/no_epic_word.json" <<'EOF'
 {"title":"Qwen4-35B-A3B GGUF inference support","body":"- [x] P1","comments":[{"authorAssociation":"OWNER","body":"Shipped"}]}
 EOF
     err_msg=$(evaluate_issue_json "$tmp/no_epic_word.json" 2>&1) && die "verify: model-support title without EPIC was not refused"
-    grep -Fq "apr qa" <<< "$err_msg" || die "verify: wrong refusal for no-EPIC title: $err_msg"
+    grep -Fq "APR_QA_RECEIPT" <<< "$err_msg" || die "verify: wrong refusal for no-EPIC title: $err_msg"
 
     # 8. Bypass: model-support label without model name in title -> MUST REFUSE.
     cat > "$tmp/label_model_support.json" <<'EOF'
 {"title":"Add new architecture","labels":[{"name":"model-support"}],"body":"- [x] P1","comments":[]}
 EOF
     err_msg=$(evaluate_issue_json "$tmp/label_model_support.json" 2>&1) && die "verify: model-support label was not refused"
-    grep -Fq "apr qa" <<< "$err_msg" || die "verify: wrong refusal for model-support label: $err_msg"
+    grep -Fq "APR_QA_RECEIPT" <<< "$err_msg" || die "verify: wrong refusal for model-support label: $err_msg"
 
-    # 9. Bypass: Golden Output FAIL alongside Capability Match PASS -> MUST REFUSE.
-    cat > "$tmp/golden_fail.json" <<'EOF'
-{"title":"EPIC: 0.79.0 QWEN4-CUDA","body":"- [x] P1","comments":[{"authorAssociation":"OWNER","body":"apr qa Qwen4.gguf: Capability Match PASS, Golden Output FAIL"}]}
+    # 9. Bypass: Golden Output FAILED or Capability Match NOT PASS prose -> MUST REFUSE.
+    cat > "$tmp/golden_failed.json" <<'EOF'
+{"title":"EPIC: 0.79.0 QWEN4-CUDA","body":"- [x] P1","comments":[{"authorAssociation":"OWNER","body":"apr qa Qwen4.gguf: Capability Match: NOT PASS, Golden Output: FAILED"}]}
 EOF
-    err_msg=$(evaluate_issue_json "$tmp/golden_fail.json" 2>&1) && die "verify: Golden Output FAIL receipt was not refused"
-    grep -Fq "apr qa" <<< "$err_msg" || die "verify: wrong refusal for Golden Output FAIL: $err_msg"
+    err_msg=$(evaluate_issue_json "$tmp/golden_failed.json" 2>&1) && die "verify: FAILED / NOT PASS receipt was not refused"
+    grep -Fq "APR_QA_RECEIPT" <<< "$err_msg" || die "verify: wrong refusal for FAILED receipt: $err_msg"
 
-    # 10. Bypass: non-maintainer commenter forging apr qa PASS -> MUST REFUSE.
+    # 10. Bypass: non-maintainer commenter forging exact APR_QA_RECEIPT line -> MUST REFUSE.
     cat > "$tmp/non_maint_receipt.json" <<'EOF'
-{"title":"EPIC: 0.79.0 QWEN4-CUDA","body":"- [x] P1","comments":[{"authorAssociation":"NONE","author":{"login":"driveby"},"body":"apr qa Qwen4.gguf: Capability Match PASS, Golden Output PASS"}]}
+{"title":"EPIC: 0.79.0 QWEN4-CUDA","body":"- [x] P1","comments":[{"authorAssociation":"NONE","author":{"login":"driveby"},"body":"APR_QA_RECEIPT: capability_match=PASS golden_output=PASS binary=v0.79.0"}]}
 EOF
     err_msg=$(evaluate_issue_json "$tmp/non_maint_receipt.json" 2>&1) && die "verify: non-maintainer receipt was not refused"
-    grep -Fq "apr qa" <<< "$err_msg" || die "verify: wrong refusal for non-maintainer receipt: $err_msg"
+    grep -Fq "APR_QA_RECEIPT" <<< "$err_msg" || die "verify: wrong refusal for non-maintainer receipt: $err_msg"
 
     # 11. Positive control: maintainer WAIVER (OWNER) allows closing with unchecked item.
     cat > "$tmp/maint_waiver.json" <<'EOF'
@@ -167,9 +164,9 @@ EOF
 EOF
     evaluate_issue_json "$tmp/maint_waiver.json" >/dev/null || die "verify: valid OWNER WAIVER was refused"
 
-    # 12. Positive control: clean model-support epic with non-failing maintainer apr qa receipt -> MUST ALLOW.
+    # 12. Positive control: clean model-support epic with exact maintainer APR_QA_RECEIPT line -> MUST ALLOW.
     cat > "$tmp/clean.json" <<'EOF'
-{"title":"EPIC: 0.79.0 QWEN4-CUDA","body":"- [x] P1\n- [x] P2","comments":[{"authorAssociation":"MEMBER","body":"Receipt: apr qa Qwen4-35B-A3B.gguf -> Capability Match PASS, Golden Output PASS"}]}
+{"title":"EPIC: 0.79.0 QWEN4-CUDA","body":"- [x] P1\n- [x] P2","comments":[{"authorAssociation":"MEMBER","body":"Verified on release binary:\nAPR_QA_RECEIPT: capability_match=PASS golden_output=PASS binary=v0.79.0"}]}
 EOF
     evaluate_issue_json "$tmp/clean.json" >/dev/null || die "verify: valid receipted close was refused"
 
