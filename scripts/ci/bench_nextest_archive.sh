@@ -2,9 +2,9 @@
 # bench_nextest_archive.sh — Build-once `cargo nextest archive` fan-out timing receipt
 # generator and fail-closed verifier (#8467 P-12). Pure bash + jq + awk (zero Python).
 # Usage:
-#   bash scripts/bench_nextest_archive.sh --verify-receipt <json>
-#   bash scripts/bench_nextest_archive.sh --emit-receipt <out.json> --commit <40-hex> --archive-build-s <f> --shard-run-s <csv> --naive-build-s <f>
-#   bash scripts/bench_nextest_archive.sh --self-test
+#   bash scripts/ci/bench_nextest_archive.sh --verify-receipt <json>
+#   bash scripts/ci/bench_nextest_archive.sh --emit-receipt <out.json> --commit <40-hex> --archive-build-s <f> --shard-run-s <csv> --naive-build-s <f>
+#   bash scripts/ci/bench_nextest_archive.sh --self-test
 set -euo pipefail
 
 die() { printf 'bench_nextest_archive: error: %s\n' "$*" >&2; exit 2; }
