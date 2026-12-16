@@ -1,17 +1,21 @@
 metadata:
-  version: 1.0.0
+  version: 1.1.0
   kind: pattern
   created: '2026-12-16'
   author: PAIML Engineering
   description: >-
     Declarative 3-tier performance parity and multi-hardware matrix for
-    aprender inference (vs llama.cpp/ollama) and training (vs unsloth/pytorch)
-    across CUDA X64, CUDA ARM64/Jetson, x86_64 CPU, Apple Metal, AMD GPU
-    (wgpu/Vulkan), Hybrid GPU+CPU offload, and SIMD (AVX2/AVX-512/NEON).
+    aprender inference (vs llama.cpp/ollama, including 4k TTFT & c=4 slots)
+    and training (vs unsloth/pytorch, with matched effective_batch, G3 <= 5%,
+    and peak_vram_mb) across CUDA X64, CUDA ARM64, Jetson UMA, x86_64 CPU,
+    Apple Metal, AMD GPU (wgpu/Vulkan), Hybrid GPU+CPU, WASM WebGPU, and
+    WASM SIMD128.
   references:
   - aprender#6570
   - aprender#8016
   - aprender#8150
+  - aprender#8025
+  - aprender#8637
 
 equations:
   interleaved_ab_parity_ratio:
@@ -56,6 +60,34 @@ equations:
     postconditions:
     - "exit_code == 0"
 
+  jetson_uma_and_thermal_pinning:
+    formula: >-
+      (is_uma => (model_bytes + kv_bytes + act_bytes <= total_uma - os_reserve_bytes)) AND
+      (os_reserve_bytes >= 1610612736) AND
+      (thermal_zone_c < 80.0 AND nvpmodel_mode != "")
+    domain: "host_cell == jetson_uma"
+    codomain: Result<JetsonReceipt, Refusal>
+    invariants:
+    - "F-HPM-004: Jetson UMA planner reserves >= 1.5 GiB OS headroom and refuses over-budget allocations before tensor creation; throttled or unpinned power runs are marked ineligible."
+    preconditions:
+    - "total_uma > 0 && os_reserve_bytes >= 1610612736"
+    postconditions:
+    - "result.is_ok() || refusal.deficit_bytes > 0"
+
+  wasm_linear_memory_and_yield_budget:
+    formula: >-
+      linear_mem_bytes <= 2147483648 AND
+      shard_chunk_bytes <= 67108864 AND
+      (main_thread => slice_ms <= 16.0)
+    domain: "host_cell in {wasm_webgpu, wasm_simd128}"
+    codomain: Result<WasmPlan, Refusal>
+    invariants:
+    - "F-HPM-005: WASM planner enforces <= 2 GiB browser linear memory, <= 64 MiB streaming shard chunks, WebGPU maxStorageBufferBindingSize fallback, and <= 16 ms main-thread cooperative yield."
+    preconditions:
+    - "linear_mem_bytes > 0 && shard_chunk_bytes > 0"
+    postconditions:
+    - "result.is_ok() || refusal.reason != ''"
+
 falsification_tests:
   - id: F-HPM-001
     rule: scripts/bench_finetune_parity.sh computes exact interleaved A/B speed_ratio and refuses zero/non-finite tok/s.
@@ -72,3 +104,13 @@ falsification_tests:
     prediction: Running --verify-harness and --verify-scorecard offline exits 0 without network or GPU.
     test: scripts/parity_scorecard.sh
     if_fails: Remove any network or hardware dependency from verification modes.
+  - id: F-HPM-004
+    rule: Jetson UMA headroom planner reserves >= 1.5 GiB OS memory and refuses over-budget loads; thermal >= 80C or missing nvpmodel marks receipt ineligible.
+    prediction: Over-budget UMA load returns exact deficit_bytes; thermal >= 80C returns eligible=false.
+    test: docs/specifications/v0.79.0-speed-parity-spec.md
+    if_fails: Enforce OS reserve check and thermal/nvpmodel eligibility classifier.
+  - id: F-HPM-005
+    rule: WASM resource planner enforces <= 2 GiB linear memory, <= 64 MiB shard chunks, WebGPU binding limit fallback, and <= 16 ms main-thread slices.
+    prediction: Over-budget WASM load, oversized storage buffer, or >16 ms main-thread slice fails closed or downgrades explicitly.
+    test: docs/specifications/v0.79.0-speed-parity-spec.md
+    if_fails: Enforce WASM linear memory, shard size, WebGPU binding limit, and cooperative yield guards.
