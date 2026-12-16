@@ -62,7 +62,6 @@ bump_cargo_toml() {
         { print }
         END { printf "%d\n", n > cf }
     ' "$cargo_toml" > "$tmp_out"
-    local bumped
     bumped=$(cat "$count_file")
     rm -f -- "$count_file"
     if [ "${bumped:-0}" -eq 0 ]; then
