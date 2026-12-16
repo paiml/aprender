@@ -31,6 +31,8 @@ mod ground_truth;
 pub mod kernel_corpus;
 /// CRUX Magnitude K-1 (#8150): declared write-region sentinel guard.
 pub mod kernel_sentinel;
+/// CRUX Magnitude L-2 (#8150): logits KL divergence & quant quality verdict.
+pub mod logits_kl;
 mod pipeline;
 mod report;
 mod stage;
