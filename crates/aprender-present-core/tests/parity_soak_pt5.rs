@@ -41,4 +41,11 @@ fn pt5_leak_soak_detects_steady_growth_and_refuses_short_soak() {
     let bad = evaluate_leak_soak(&leaky, 1024).expect("valid soak");
     assert!(!bad.leak_free);
     assert!(bad.net_growth_bytes > 60_000);
+
+    // Plant a mid-soak spike (+63,936 B) that returns to start_bytes at the end -> MUST fail!
+    let mut spiked = vec![65_536_u64; MIN_SOAK_FRAMES];
+    spiked[500] = 65_536 + 63_936;
+    let spike_bad = evaluate_leak_soak(&spiked, 1024).expect("valid soak");
+    assert!(!spike_bad.leak_free);
+    assert_eq!(spike_bad.peak_bytes, 65_536 + 63_936);
 }

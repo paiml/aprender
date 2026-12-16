@@ -125,10 +125,18 @@ pub fn diff_grids_to_ansi(prev: &TuiCellGrid, next: &TuiCellGrid) -> String {
 
 fn render_full_grid(grid: &TuiCellGrid) -> String {
     let mut out = String::from(DEC_2026_BSU);
+    let mut last_fg: Option<u8> = None;
+    let mut last_bg: Option<u8> = None;
     for y in 0..grid.height {
         let _ = write!(out, "\x1b[{};1H", y + 1);
         for x in 0..grid.width {
-            out.push(grid.cells[y * grid.width + x].ch);
+            let c = grid.cells[y * grid.width + x];
+            if last_fg != Some(c.fg) || last_bg != Some(c.bg) {
+                let _ = write!(out, "\x1b[38;5;{};48;5;{}m", c.fg, c.bg);
+                last_fg = Some(c.fg);
+                last_bg = Some(c.bg);
+            }
+            out.push(c.ch);
         }
     }
     out.push_str(DEC_2026_ESU);
