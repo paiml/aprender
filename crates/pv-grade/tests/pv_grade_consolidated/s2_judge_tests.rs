@@ -4,12 +4,12 @@ use pv_grade::{
     contract_sha256, judge_contract, judge_facts, parse_grading_contract, ClauseStatus, GradeError,
 };
 
-const GC: &str = include_str!("../fixtures/grading_contract.yaml");
-const EV_PASS: &str = include_str!("../fixtures/evidence_pass.nt");
-const EV_FAIL: &str = include_str!("../fixtures/evidence_fail.nt");
-const EV_EMPTY: &str = include_str!("../fixtures/evidence_empty.nt");
-const EV_HOSTILE: &str = include_str!("../fixtures/evidence_hostile.nt");
-const EV_SHA_MISMATCH: &str = include_str!("../fixtures/evidence_sha_mismatch.nt");
+const GC: &str = include_str!("../../fixtures/grading_contract.yaml");
+const EV_PASS: &str = include_str!("../../fixtures/evidence_pass.nt");
+const EV_FAIL: &str = include_str!("../../fixtures/evidence_fail.nt");
+const EV_EMPTY: &str = include_str!("../../fixtures/evidence_empty.nt");
+const EV_HOSTILE: &str = include_str!("../../fixtures/evidence_hostile.nt");
+const EV_SHA_MISMATCH: &str = include_str!("../../fixtures/evidence_sha_mismatch.nt");
 
 #[test]
 fn p1_empty_evidence_exits_3_nothing_judged() {

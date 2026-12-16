@@ -7,9 +7,9 @@ use pv_grade::{
 };
 use serde_json::Value;
 
-const GC: &str = include_str!("../fixtures/grading_contract.yaml");
-const EV_PASS: &str = include_str!("../fixtures/evidence_pass.nt");
-const EV_FAIL: &str = include_str!("../fixtures/evidence_fail.nt");
+const GC: &str = include_str!("../../fixtures/grading_contract.yaml");
+const EV_PASS: &str = include_str!("../../fixtures/evidence_pass.nt");
+const EV_FAIL: &str = include_str!("../../fixtures/evidence_fail.nt");
 
 #[test]
 fn p6_public_only_excludes_private_clauses_and_marks_practice_in_all_formats() {
