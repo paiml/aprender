@@ -35,6 +35,17 @@ impl AgentTarget {
         }
     }
 
+    /// Config key storing the pre-connect endpoint value for reversible disconnect.
+    #[must_use]
+    pub const fn backup_key(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "_aprBackupAnthropicBaseUrl",
+            Self::Codex => "_aprBackupOpenaiBaseUrl",
+            Self::OpenCode => "_aprBackupProviderBaseUrl",
+            Self::Cline => "_aprBackupOpenAiBaseUrl",
+        }
+    }
+
     /// HTTP route that `apr serve` must advertise before configuring this agent.
     #[must_use]
     pub const fn required_route(self) -> &'static str {
@@ -192,13 +203,22 @@ pub fn plan_agent_connect_with_scope(
         Some(_) => return Err(ConnectError::ConfigNotObject),
     };
     let target_val = Value::String(base_url.to_string());
-    let raw_prev = if matches!(scope, ConnectScope::EnvOnly) {
-        obj.get(agent.endpoint_key()).cloned()
+    let endpoint_key = agent.endpoint_key();
+    let backup_key = agent.backup_key();
+    let already_connected = obj.get(endpoint_key) == Some(&target_val);
+    let previous_endpoint_value = if matches!(scope, ConnectScope::EnvOnly) {
+        obj.get(endpoint_key).cloned()
     } else {
-        obj.insert(agent.endpoint_key().to_string(), target_val.clone())
+        if !obj.contains_key(backup_key) {
+            let orig = obj.get(endpoint_key).cloned().unwrap_or(Value::Null);
+            obj.insert(backup_key.to_string(), orig);
+        }
+        obj.insert(endpoint_key.to_string(), target_val);
+        match obj.get(backup_key) {
+            Some(Value::Null) | None => None,
+            Some(v) => Some(v.clone()),
+        }
     };
-    let already_connected = raw_prev.as_ref() == Some(&target_val);
-    let previous_endpoint_value = if already_connected { None } else { raw_prev };
     let run_command = match agent {
         AgentTarget::ClaudeCode => format!("ANTHROPIC_BASE_URL={base_url} claude"),
         AgentTarget::Codex => format!("OPENAI_BASE_URL={base_url} codex"),
@@ -216,8 +236,9 @@ pub fn plan_agent_connect_with_scope(
     })
 }
 
-/// Reverse an `apr connect` write on `existing_config`: restores `previous_value`
-/// when `Some`, or removes `agent`'s endpoint key when `None`, preserving all unrelated keys.
+/// Reverse an `apr connect` write on `existing_config`: restores the embedded
+/// backup key when present (or `previous_value` as fallback), removing the
+/// endpoint key only when originally unset, and always strips the backup key.
 pub fn disconnect_agent_config(
     agent: AgentTarget,
     existing_config: Value,
@@ -226,7 +247,12 @@ pub fn disconnect_agent_config(
     let Value::Object(mut obj) = existing_config else {
         return Err(ConnectError::ConfigNotObject);
     };
-    match previous_value {
+    let restore = match obj.remove(agent.backup_key()) {
+        Some(Value::Null) => None,
+        Some(prev) => Some(prev),
+        None => previous_value,
+    };
+    match restore {
         Some(prev) => {
             obj.insert(agent.endpoint_key().to_string(), prev);
         },

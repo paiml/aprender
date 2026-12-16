@@ -180,31 +180,28 @@ fn d16_defaults_to_project_local_and_reversible_disconnect_round_trips() {
 
 #[test]
 fn d16_idempotent_reconnect_then_disconnect_preserves_original_state() {
-    // Case 1: originally unset -> connect -> connect again -> disconnect removes key.
+    let url_b = "http://127.0.0.1:9090";
+
+    // Case 1: unset -> connect(A) -> connect(B) -> disconnect removes endpoint & backup key.
     let empty = json!({"theme": "nord"});
     let first = plan_agent_connect(AgentTarget::ClaudeCode, URL, true, ALL, Some(empty.clone()))
         .expect("first connect");
-    assert!(!first.already_connected);
     assert_eq!(first.previous_endpoint_value, None);
-
     let second = plan_agent_connect(
         AgentTarget::ClaudeCode,
-        URL,
+        url_b,
         true,
         ALL,
-        Some(first.updated_config.clone()),
+        Some(first.updated_config),
     )
-    .expect("second idempotent connect");
-    assert!(second.already_connected);
+    .expect("second connect to B");
     assert_eq!(second.previous_endpoint_value, None);
-    let backup = second.preserved_backup(first.previous_endpoint_value.clone());
-    assert_eq!(backup, None);
     assert_eq!(
-        disconnect_agent_config(AgentTarget::ClaudeCode, second.updated_config, backup),
+        disconnect_agent_config(AgentTarget::ClaudeCode, second.updated_config, None),
         Ok(empty)
     );
 
-    // Case 2: originally set to custom third-party URL -> connect -> connect again -> disconnect restores it.
+    // Case 2: pre-existing custom -> connect(A) -> connect(B) -> disconnect restores custom.
     let custom = json!({
         "theme": "nord",
         "anthropicBaseUrl": "https://custom.example.com"
@@ -217,26 +214,39 @@ fn d16_idempotent_reconnect_then_disconnect_preserves_original_state() {
         Some(custom.clone()),
     )
     .expect("first connect with custom URL");
-    assert!(!first_c.already_connected);
+    let second_c = plan_agent_connect(
+        AgentTarget::ClaudeCode,
+        url_b,
+        true,
+        ALL,
+        Some(first_c.updated_config),
+    )
+    .expect("second connect to B preserves original custom backup");
     assert_eq!(
-        first_c.previous_endpoint_value,
+        second_c.previous_endpoint_value,
         Some(json!("https://custom.example.com"))
     );
+    assert_eq!(
+        disconnect_agent_config(AgentTarget::ClaudeCode, second_c.updated_config, None),
+        Ok(custom)
+    );
 
-    let second_c = plan_agent_connect(
+    // Case 3: pre-existing A (already equal to base_url) -> connect(A) -> disconnect preserves A!
+    let preset_same = json!({
+        "theme": "nord",
+        "anthropicBaseUrl": URL
+    });
+    let same_plan = plan_agent_connect(
         AgentTarget::ClaudeCode,
         URL,
         true,
         ALL,
-        Some(first_c.updated_config.clone()),
+        Some(preset_same.clone()),
     )
-    .expect("second idempotent connect with custom URL");
-    assert!(second_c.already_connected);
-    assert_eq!(second_c.previous_endpoint_value, None);
-    let backup_c = second_c.preserved_backup(first_c.previous_endpoint_value.clone());
-    assert_eq!(backup_c, Some(json!("https://custom.example.com")));
+    .expect("connect when already set to A");
+    assert_eq!(same_plan.previous_endpoint_value, Some(json!(URL)));
     assert_eq!(
-        disconnect_agent_config(AgentTarget::ClaudeCode, second_c.updated_config, backup_c),
-        Ok(custom)
+        disconnect_agent_config(AgentTarget::ClaudeCode, same_plan.updated_config, None),
+        Ok(preset_same)
     );
 }
