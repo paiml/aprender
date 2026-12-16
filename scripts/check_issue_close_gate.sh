@@ -21,18 +21,26 @@ check_issue_file() {
     local stats unchecked rest close_req
     stats=$(awk '
         {
-            line = $0
-            sub(/^[[:space:]]*(>[[:space:]]*)*/, "", line)
+            raw = $0
+            sub(/^( {0,3}>[[:space:]]*)*/, "", raw)
             if (!in_fence) {
-                if (match(line, /^(`{3,}|~{3,})/)) {
-                    fc = substr(line, 1, 1); fl = RLENGTH; in_fence = 1; next
+                # CommonMark §4.5: fenced code block opens with 0-3 leading spaces;
+                # backtick info strings cannot contain backticks.
+                if (raw ~ /^ {0,3}`{3,}[^`]*$/ || raw ~ /^ {0,3}~{3,}.*$/) {
+                    s = raw; sub(/^ {0,3}/, "", s)
+                    match(s, /^(`{3,}|~{3,})/)
+                    fc = substr(s, 1, 1); fl = RLENGTH; in_fence = 1; next
                 }
             } else {
-                if (substr(line, 1, 1) == fc && match(line, "^" fc "{" fl ",}[[:space:]]*$")) {
-                    in_fence = 0; fc = ""; fl = 0; next
+                if (raw ~ /^ {0,3}(`{3,}|~{3,})[[:space:]]*$/) {
+                    s = raw; sub(/^ {0,3}/, "", s)
+                    if (substr(s, 1, 1) == fc && match(s, "^" fc "{" fl ",}[[:space:]]*$")) {
+                        in_fence = 0; fc = ""; fl = 0; next
+                    }
                 }
                 next
             }
+            line = raw; sub(/^[[:space:]]+/, "", line)
             if (line ~ /^([-*+]|[0-9]+[.)])[[:space:]]+\[[[:space:]]\]/) { u++ }
             else if (line ~ /^([-*+]|[0-9]+[.)])[[:space:]]+\[[xX]\]/) { c++ }
             if (!req && line ~ /^close-requires:[[:space:]]*[^[:space:]]/) {
@@ -102,7 +110,9 @@ self_test() {
     t quoted_uncheck  1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n> - [ ] open quoted\n'
     t mismatch_fence  1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n```md\n~~~\n```\n- [ ] real open after fence\n'
     t apr_dash_qa     1 '^SKIP: capability qa gate' 'close-requires: apr-qa model.gguf\n- [x] done\n' '' 'FAIL Capability Match\n'
-    printf 'check_issue_close_gate --self-test: PASS (13/13 + epic.md template)\n'
+    t backtick_info   1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n```x`y\n- [ ] real open after invalid fence\n'
+    t indent4_fence   1 '^SKIP: unchecked rows \(1\)' 'close-requires: receipt.md\n    ```\n- [ ] real open after 4-space indent\n'
+    printf 'check_issue_close_gate --self-test: PASS (15/15 + epic.md template)\n'
     exit 0
 }
 
