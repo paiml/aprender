@@ -95,4 +95,22 @@ fn g4_handles_mixed_padding_case_insensitive_and_split_reader_caller() {
         bare_err.to_string(),
         "missing GGUF shard 1/2: ./NonExistentBare-00001-of-00002.gguf"
     );
+
+    // Misnumbered shard (e.g. 00003-of-00002 or 00000-of-00002) must fail closed, never treat as single file.
+    for (bad, exp_i, exp_t) in [
+        ("Qwen4-00003-of-00002.gguf", 3, 2),
+        ("Qwen4-00000-of-00002.gguf", 0, 2),
+        ("Qwen4-00001-of-00001.gguf", 1, 1),
+    ] {
+        let p = Path::new(bad);
+        let err = discover_gguf_shards(p).expect_err("misnumbered shard must return error");
+        assert!(matches!(
+            err,
+            ShardDiscoveryError::InvalidShardNumbering {
+                index,
+                total,
+                ..
+            } if index == exp_i && total == exp_t
+        ));
+    }
 }
