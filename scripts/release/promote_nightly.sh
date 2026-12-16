@@ -202,11 +202,13 @@ check_coverage() {
 }
 check_coverage # CHK:coverage
 
-# D-02 (#8467): refuse to promote/tag a commit without a green push-run CI:workspace-test
+# D-02 (#8467): refuse to promote/tag a commit without a green push-run CI:workspace-test.
+# Always run this HEAD checkout's sha_checks.sh (never the candidate worktree's copy, which may predate event=push).
 check_workspace_test() {
-    local sc="$wt/scripts/release/sha_checks.sh" o
-    [ -f "$sc" ] || die "D-02: $sc is missing at $sha"
-    o=$(cd "$wt" && SHA_CHECKS_EVENT=push bash scripts/release/sha_checks.sh "$sha" "CI:workspace-test" 2>&1) \
+    local sc o
+    sc="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sha_checks.sh"
+    [ -f "$sc" ] || die "D-02: $sc is missing"
+    o=$(SHA_CHECKS_EVENT=push bash "$sc" "$sha" "CI:workspace-test" 2>&1) \
         || die "D-02: commit $sha has no green CI:workspace-test push run: $(printf '%s' "$o" | tail -n 2 | tr '\n' ' ')"
 }
 check_workspace_test # CHK:workspace_test

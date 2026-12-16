@@ -60,13 +60,6 @@ TOML
 exit "$(cat "$(dirname "$0")/../../fx-coverage-rc")"
 SH
     printf '0\n' > "$w/fx-coverage-rc"
-    cat > "$w/scripts/release/sha_checks.sh" <<'SH'
-#!/usr/bin/env bash
-[ "${SHA_CHECKS_EVENT:-}" = "push" ] || exit 2
-[ "${2:-}" = "CI:workspace-test" ] || exit 2
-exit "$(cat "$(dirname "$0")/../../fx-shachecks-rc")"
-SH
-    printf '0\n' > "$w/fx-shachecks-rc"
     cat > "$w/scripts/hooks/pre-push-tags.sh" <<'SH'
 #!/usr/bin/env bash
 printf 'ARM %s\n' "$*" >> "${FX_CALLS:?}"
@@ -112,9 +105,13 @@ fx() {
 
 # row NAME WANT_RC WANT_TEXT [args...] -- run the subject; judge rc and that WANT_TEXT is in the output ('' = any)
 row() {
-    local name=$1 want=$2 text=$3 out rc
+    local name=$1 want=$2 text=$3 out rc tsv
     shift 3
-    out=$(cd "$W" && bash "$SUBJECT" "$@" 2>&1); rc=$?
+    tsv="${SHA_CHECKS_TSV:-$TMP/sha_checks.tsv}"
+    if [ -z "${SHA_CHECKS_TSV:-}" ]; then
+        printf '%s\tCI\tworkspace-test\tCOMPLETED\tSUCCESS\t2026-10-06T10:00:00Z\tpush\n' "${S:-}" > "$tsv"
+    fi
+    out=$(cd "$W" && SHA_CHECKS_TSV="$tsv" bash "$SUBJECT" "$@" 2>&1); rc=$?
     if [ "$rc" = "$want" ] && { [ -z "$text" ] || [[ $out == *"$text"* ]]; }; then
         pass=$((pass + 1))
     else
@@ -288,6 +285,10 @@ grp_gates_policy() {
     printf '1\n' > "$W/fx-coverage-rc"
     bump "coverage gate red"
     row "coverage gate (tag_coverage_gate.sh --resolve) refusing refuses" 1 "coverage" --sha "$S" --receipts "$R"
+    # D-02 (#8467): pull_request-only CI:workspace-test on candidate SHA is refused by HEAD sha_checks.sh
+    fx d02_pr_only
+    printf '%s\tCI\tworkspace-test\tCOMPLETED\tSUCCESS\t2026-10-06T10:00:00Z\tpull_request\n' "$S" > "$TMP/pr_only.tsv"
+    SHA_CHECKS_TSV="$TMP/pr_only.tsv" row "D-02 pull_request-only workspace-test refused" 1 "D-02" --sha "$S" --receipts "$R"
 
     fx nocert
     git_q -C "$W" rm -q evidence/crux/0.72.2/prompt-certification.json
