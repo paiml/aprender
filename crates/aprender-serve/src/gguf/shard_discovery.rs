@@ -123,25 +123,17 @@ impl fmt::Display for ShardDiscoveryError {
                 "invalid GGUF shard numbering ({index} of {total}): {}",
                 path.display()
             ),
-            Self::SplitCountMismatch {
-                path,
-                metadata_split_count,
-                discovered_shards,
-            } => write!(
+            Self::SplitCountMismatch { path, metadata_split_count, discovered_shards } => write!(
                 f,
-                "GGUF split.count metadata ({metadata_split_count}) mismatches discovered shard count ({discovered_shards}) for {}",
+                "split.count ({metadata_split_count}) != discovered shards ({discovered_shards}) for {}",
                 path.display()
             ),
             Self::ShardLoadFailed { path, detail } => {
                 write!(f, "failed to load GGUF shard {}: {detail}", path.display())
             }
-            Self::DuplicateShard {
-                shard_index,
-                first_path,
-                second_path,
-            } => write!(
+            Self::DuplicateShard { shard_index, first_path, second_path } => write!(
                 f,
-                "duplicate GGUF shard index {shard_index}: {} conflicts with {}",
+                "duplicate GGUF shard index {shard_index}: {} vs {}",
                 first_path.display(),
                 second_path.display()
             ),
@@ -151,56 +143,47 @@ impl fmt::Display for ShardDiscoveryError {
 
 impl std::error::Error for ShardDiscoveryError {}
 
-fn parse_raw_shard_suffix(path: &Path) -> Result<Option<GgufShardSpec>, ShardDiscoveryError> {
+fn parse_raw_shard_suffix(path: &Path) -> Option<GgufShardSpec> {
     if !path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
     {
-        return Ok(None);
+        return None;
     }
-    let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
-        return Ok(None);
-    };
+    let fname = path.file_name()?.to_str()?;
     let base_len = fname.len() - ".gguf".len();
     let base = &fname[..base_len];
     let lower_base = base.to_ascii_lowercase();
-    let Some(of_pos) = lower_base.rfind("-of-") else {
-        return Ok(None);
-    };
+    let of_pos = lower_base.rfind("-of-")?;
     let left = &base[..of_pos];
     let total_str = &base[of_pos + 4..];
-    let Some((stem, idx_str)) = left.rsplit_once('-') else {
-        return Ok(None);
-    };
+    let (stem, idx_str) = left.rsplit_once('-')?;
     if stem.is_empty() || idx_str.is_empty() || total_str.is_empty() {
-        return Ok(None);
+        return None;
     }
     if !idx_str.bytes().all(|b| b.is_ascii_digit())
         || !total_str.bytes().all(|b| b.is_ascii_digit())
     {
-        return Ok(None);
+        return None;
     }
-    let (Ok(index_u32), Ok(total_u32)) = (idx_str.parse::<u32>(), total_str.parse::<u32>()) else {
-        return Err(ShardDiscoveryError::InvalidShardNumbering {
-            path: path.to_path_buf(),
-            index: idx_str.parse::<u32>().map_or(usize::MAX, |v| v as usize),
-            total: total_str.parse::<u32>().map_or(usize::MAX, |v| v as usize),
-        });
+    let (index, total) = match (idx_str.parse::<u32>(), total_str.parse::<u32>()) {
+        (Ok(i), Ok(t)) => (i as usize, t as usize),
+        _ => (0, 0),
     };
-    Ok(Some(GgufShardSpec {
+    Some(GgufShardSpec {
         stem: stem.to_string(),
-        index: index_u32 as usize,
-        total: total_u32 as usize,
+        index,
+        total,
         width: idx_str.len().max(total_str.len()),
-    }))
+    })
 }
 
 /// Parse `<stem>-NNNNN-of-MMMMM.gguf` (case-insensitive `-of-` / `.gguf`) from a file path,
 /// returning `None` for single-file GGUFs or invalid shard bounds.
 #[must_use]
 pub fn parse_gguf_shard_name(path: &Path) -> Option<GgufShardSpec> {
-    let spec = parse_raw_shard_suffix(path).ok()??;
+    let spec = parse_raw_shard_suffix(path)?;
     if spec.total < 2 || spec.index == 0 || spec.index > spec.total {
         return None;
     }
@@ -211,7 +194,7 @@ fn scan_sibling_shards(
     parent: &Path,
     spec: &GgufShardSpec,
 ) -> Result<BTreeMap<usize, PathBuf>, ShardDiscoveryError> {
-    let mut by_index: BTreeMap<usize, PathBuf> = BTreeMap::new();
+    let mut by_index = BTreeMap::new();
     let Ok(entries) = std::fs::read_dir(parent) else {
         return Ok(by_index);
     };
@@ -222,15 +205,16 @@ fn scan_sibling_shards(
         .collect();
     paths.sort();
     for p in paths {
-        if let Some(other) = parse_gguf_shard_name(&p) {
-            if other.stem.eq_ignore_ascii_case(&spec.stem) && other.total == spec.total {
-                if let Some(first_path) = by_index.insert(other.index, p.clone()) {
-                    return Err(ShardDiscoveryError::DuplicateShard {
-                        shard_index: other.index,
-                        first_path,
-                        second_path: p,
-                    });
-                }
+        let Some(o) = parse_gguf_shard_name(&p) else {
+            continue;
+        };
+        if o.stem.eq_ignore_ascii_case(&spec.stem) && o.total == spec.total {
+            if let Some(first_path) = by_index.insert(o.index, p.clone()) {
+                return Err(ShardDiscoveryError::DuplicateShard {
+                    shard_index: o.index,
+                    first_path,
+                    second_path: p,
+                });
             }
         }
     }
@@ -245,7 +229,7 @@ fn scan_sibling_shards(
 /// failing closed naming the expected missing shard if any is absent or
 /// colliding sibling paths if duplicate indices exist.
 pub fn discover_gguf_shards(path: &Path) -> Result<Vec<PathBuf>, ShardDiscoveryError> {
-    let Some(raw) = parse_raw_shard_suffix(path)? else {
+    let Some(raw) = parse_raw_shard_suffix(path) else {
         return Ok(vec![path.to_path_buf()]);
     };
     if raw.total < 2 || raw.index == 0 || raw.index > raw.total {
@@ -340,21 +324,35 @@ pub fn extract_split_count(model: &GGUFModel) -> Option<usize> {
     }
 }
 
+fn map_shard(path: &Path) -> Result<MappedGGUFModel, ShardDiscoveryError> {
+    MappedGGUFModel::from_path(path).map_err(|e| ShardDiscoveryError::ShardLoadFailed {
+        path: path.to_path_buf(),
+        detail: e.to_string(),
+    })
+}
+
+fn check_split_count(
+    path: &Path,
+    meta: Option<usize>,
+    discovered: usize,
+) -> Result<(), ShardDiscoveryError> {
+    if let Some(metadata_split_count) = meta.filter(|&c| c != discovered) {
+        return Err(ShardDiscoveryError::SplitCountMismatch {
+            path: path.to_path_buf(),
+            metadata_split_count,
+            discovered_shards: discovered,
+        });
+    }
+    Ok(())
+}
+
 /// Discover sibling GGUF shards and validate against optional `split.count` metadata.
 pub fn discover_gguf_shards_checked(
     path: &Path,
     metadata_split_count: Option<usize>,
 ) -> Result<Vec<PathBuf>, ShardDiscoveryError> {
     let shards = discover_gguf_shards(path)?;
-    if let Some(meta_count) = metadata_split_count {
-        if meta_count != shards.len() {
-            return Err(ShardDiscoveryError::SplitCountMismatch {
-                path: path.to_path_buf(),
-                metadata_split_count: meta_count,
-                discovered_shards: shards.len(),
-            });
-        }
-    }
+    check_split_count(path, metadata_split_count, shards.len())?;
     Ok(shards)
 }
 
@@ -379,52 +377,29 @@ pub struct ShardedGgufSet {
 }
 
 impl ShardedGgufSet {
-    /// Open `entry_path` (shard 1, any sibling shard, or a single-file GGUF),
-    /// validate `split.count` metadata against discovered sibling shards, and
-    /// index all tensors across the complete shard set.
+    /// Open `entry_path`, validate `split.count` across sibling shards, and index all tensors.
     pub fn open(entry_path: &Path) -> Result<Self, ShardDiscoveryError> {
-        let entry = MappedGGUFModel::from_path(entry_path).map_err(|e| {
-            ShardDiscoveryError::ShardLoadFailed {
-                path: entry_path.to_path_buf(),
-                detail: e.to_string(),
-            }
-        })?;
+        let entry = map_shard(entry_path)?;
         let shards = discover_gguf_shards_checked(entry_path, extract_split_count(&entry.model))?;
-        let mut locations = BTreeMap::new();
+        let mut locations: BTreeMap<String, ShardTensorLocation> = BTreeMap::new();
         for (shard_idx, shard_path) in shards.iter().enumerate() {
-            let mapped = MappedGGUFModel::from_path(shard_path).map_err(|e| {
-                ShardDiscoveryError::ShardLoadFailed {
-                    path: shard_path.clone(),
-                    detail: e.to_string(),
-                }
-            })?;
-            if let Some(meta_count) = extract_split_count(&mapped.model) {
-                if meta_count != shards.len() {
-                    return Err(ShardDiscoveryError::SplitCountMismatch {
-                        path: shard_path.clone(),
-                        metadata_split_count: meta_count,
-                        discovered_shards: shards.len(),
-                    });
-                }
-            }
+            let mapped = map_shard(shard_path)?;
+            check_split_count(shard_path, extract_split_count(&mapped.model), shards.len())?;
             let base = mapped.model.tensor_data_start as u64;
-            for tensor in &mapped.model.tensors {
-                if let Some(existing) = locations.get(&tensor.name) {
-                    let prev: &ShardTensorLocation = existing;
+            for t in &mapped.model.tensors {
+                if let Some(prev) = locations.get(&t.name) {
                     return Err(ShardDiscoveryError::DuplicateTensor {
-                        name: tensor.name.clone(),
+                        name: t.name.clone(),
                         first_shard: prev.shard_index,
                         second_shard: shard_idx,
                     });
                 }
-                locations.insert(
-                    tensor.name.clone(),
-                    ShardTensorLocation {
-                        shard_index: shard_idx,
-                        shard_path: shard_path.clone(),
-                        file_offset: base.saturating_add(tensor.offset),
-                    },
-                );
+                let loc = ShardTensorLocation {
+                    shard_index: shard_idx,
+                    shard_path: shard_path.clone(),
+                    file_offset: base.saturating_add(t.offset),
+                };
+                locations.insert(t.name.clone(), loc);
             }
         }
         Ok(Self { shards, locations })
