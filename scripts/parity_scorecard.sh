@@ -63,7 +63,8 @@ build_scorecard() {
     while IFS= read -r c; do
         [ -n "$c" ] && req_cells+=("$c")
     done < <(read_contract_cells "$contract_path")
-    [ "${#req_cells[@]}" -ge 1 ] || die "anti-vacuity: 0 required cells in $contract_path"
+    local min_cells=9
+    [ "${#req_cells[@]}" -ge "$min_cells" ] || die "anti-vacuity: expected at least $min_cells required cells in $contract_path, got ${#req_cells[@]}"
 
     local files=() f
     while IFS= read -r -d '' f; do
@@ -222,7 +223,13 @@ EOF
         die "verify: expected failure on multi-line wrapped required_cells domain"
     fi
 
-    printf 'parity_scorecard verify-scorecard: PASS (11/11, 9 contract cells + 10-cell I-07 fixture)\n'
+    # 12. Negative control: narrowed contract domain (< 9 required cells) must fail closed on render path
+    sed 's/required_cells in {[^}]*}/required_cells in {cuda_x64}/' "$CONTRACT" > "$td/narrow.yaml"
+    if bash "$0" --contract "$td/narrow.yaml" --dir "$td/ok" --format json >/dev/null 2>&1; then
+        die "verify: expected failure on narrowed 1-cell contract (< 9 required cells)"
+    fi
+
+    printf 'parity_scorecard verify-scorecard: PASS (12/12, 9 contract cells + 10-cell I-07 fixture)\n'
     exit 0
 }
 
