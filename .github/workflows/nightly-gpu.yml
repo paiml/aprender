@@ -24,6 +24,8 @@ on:
     - cron: "30 22 * * *"
     # edge-fast-verbs-nightly
     - cron: "30 0 * * *"
+    # ft-parity & hybrid weekly hardware parity scorecard
+    - cron: "0 23 * * 0"
   workflow_run:
     workflows: ["Nightly Quality"]
     types: [completed]
@@ -41,6 +43,9 @@ on:
           - silicon
           - edge
           - qwen-story
+          - ft-parity
+          - metal
+          - hybrid
       ref:
         description: "b2-gpu: Commit under test (tag or 40-hex sha)"
         required: false
@@ -1296,3 +1301,77 @@ jobs:
       contents: read
       issues: write
       actions: read
+  ft-parity:
+    name: ft-parity (Unsloth/PyTorch A/B & hardware scorecard)
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 23 * * 0') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'ft-parity')
+    runs-on: [self-hosted, Linux, X64, cuda, yoga]
+    timeout-minutes: 60
+    concurrency:
+      group: perf-yoga
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+      - name: Verify parity harness & scorecard scripts
+        run: |
+          set -euo pipefail
+          bash scripts/bench_finetune_parity.sh --verify-harness
+          bash scripts/parity_scorecard.sh --verify-scorecard
+      - name: Generate hardware parity scorecard
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/parity-scorecard"
+          bash scripts/parity_scorecard.sh \
+            --evidence-dir evidence \
+            --out-json "$RUNNER_TEMP/parity-scorecard/scorecard.json" \
+            --out-md "$RUNNER_TEMP/parity-scorecard/scorecard.md"
+          cat "$RUNNER_TEMP/parity-scorecard/scorecard.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload hardware parity scorecard
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hardware-parity-scorecard
+          path: ${{ runner.temp }}/parity-scorecard/
+          retention-days: 30
+  metal:
+    name: metal (macOS Apple Silicon parity lane)
+    if: github.event_name == 'workflow_dispatch' && inputs.lane == 'metal' && vars.METAL_RUNNER_READY == 'true'
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+      - name: Put the runner's Rust toolchain on PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Metal parity unit checks
+        run: |
+          set -euo pipefail
+          bash scripts/parity_scorecard.sh --verify-scorecard
+          cargo test -p aprender-serve --lib
+  hybrid:
+    name: hybrid (GPU+CPU layer-split parity lane)
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 23 * * 0') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'hybrid')
+    runs-on: [self-hosted, Linux, X64, cuda, yoga]
+    timeout-minutes: 45
+    concurrency:
+      group: perf-yoga
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+      - name: Put the runner's Rust toolchain on PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Hybrid GPU+CPU parity checks
+        run: |
+          set -euo pipefail
+          bash scripts/parity_scorecard.sh --verify-scorecard
+          cargo test -p apr-cli --lib parity_hybrid
