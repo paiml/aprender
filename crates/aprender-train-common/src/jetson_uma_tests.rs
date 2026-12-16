@@ -127,3 +127,17 @@ fn j1_mem_available_caps_usable_headroom_under_pressure() {
         }
     );
 }
+
+#[test]
+fn j1_from_meminfo_refuses_os_reserve_below_floor() {
+    let meminfo_8g = "MemTotal:        8388608 kB\nMemAvailable:    7864320 kB\n";
+    let err = check_uma_headroom_from_meminfo(meminfo_8g, 7 * GIB, 0, 0, 0)
+        .expect_err("zero os_reserve_bytes must be refused by MIN_UMA_OS_RESERVE_BYTES floor");
+    assert_eq!(
+        err,
+        JetsonPlanError::OsReserveTooSmall {
+            provided: 0,
+            min_required: MIN_UMA_OS_RESERVE_BYTES,
+        }
+    );
+}

@@ -183,6 +183,12 @@ pub fn check_uma_headroom_from_meminfo(
     activations_bytes: u64,
     os_reserve_bytes: u64,
 ) -> Result<UmaBudgetReport, UmaError> {
+    if os_reserve_bytes < MIN_UMA_OS_RESERVE_BYTES {
+        return Err(UmaError::OsReserveTooSmall {
+            provided: os_reserve_bytes,
+            min_required: MIN_UMA_OS_RESERVE_BYTES,
+        });
+    }
     let total_uma_bytes = parse_proc_meminfo_total_bytes(meminfo)?;
     let static_usable = total_uma_bytes.saturating_sub(os_reserve_bytes);
     let usable_bytes = match parse_meminfo_kib_field(meminfo, "MemAvailable:")? {
