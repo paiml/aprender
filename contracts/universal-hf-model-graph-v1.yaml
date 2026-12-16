@@ -1,0 +1,79 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-16'
+  author: PAIML Engineering
+  description: >-
+    Formal contract for the Universal Hugging Face Model Graph IR (ModelGraphSpec
+    and OpRegistry), deterministic HF config.json lowering (scaffold_from_hf), and
+    fail-closed graph execution (GraphInterpreter).
+  references:
+  - aprender#8976
+
+equations:
+  model_graph_op_registry_coverage:
+    formula: >-
+      spec.nodes.len() >= 1 AND
+      (forall n in spec.nodes: registry.status(n.op) in {Implemented, Plugin(_)}) <=>
+        registry.check_executable(spec) == Ok(())
+    domain: "ModelGraphSpec x OpRegistry"
+    codomain: Result<(), Vec<String>>
+    invariants:
+    - "FALSIFY-UK-GRAPH-001: OpRegistry::check_executable fails closed on empty graphs (empty_model_graph) and on any Unimplemented or unknown OpKind, returning sorted deduplicated missing op IDs (never silently skipping ops)."
+    - "OpRegistry::register_plugin unlocks a missing op without code changes, turning refusal_message(spec) into None."
+    preconditions:
+    - "registry == OpRegistry::default_builtin() or plugin-extended"
+    postconditions:
+    - "check_executable(spec).is_err() => refusal_message(spec).is_some()"
+
+  hf_scaffold_deterministic_lowering:
+    formula: >-
+      report = scaffold_from_hf(config_json, tensor_names, registry) AND
+      report.day0_runnable == report.missing_ops.is_empty() AND
+      report.missing_ops == registry.check_executable(report.spec).err().unwrap_or_default()
+    domain: "HF config.json string x tensor name slice x OpRegistry"
+    codomain: Result<ScaffoldReport, String>
+    invariants:
+    - "FALSIFY-UK-GRAPH-002: scaffold_from_hf deterministically lowers HF config.json and tensor names into a ModelGraphSpec YAML and exact missing_ops delta; malformed JSON or missing model_type fails closed."
+    preconditions:
+    - "config_json is valid JSON object with non-empty model_type"
+    postconditions:
+    - "report.day0_runnable => registry.check_executable(&report.spec).is_ok()"
+
+  graph_interpreter_execution_invariants:
+    formula: >-
+      interp = GraphInterpreter::from_json(json) =>
+        (interp.graph.nodes.len() >= 1 AND
+         forall n in interp.graph.nodes: op_supported(n.op)) AND
+      forward_hidden(hidden, weights) validates exact tensor shapes before compute
+    domain: "InterpGraph JSON x hidden f32 slice x weight map"
+    codomain: Result<Vec<f32>, String>
+    invariants:
+    - "FALSIFY-UK-GRAPH-003: GraphInterpreter::from_json refuses empty graphs and unimplemented ops before any weight tensor is read."
+    - "FALSIFY-UK-GRAPH-004: GraphInterpreter::forward_hidden fails closed on missing norm/projection weights or mismatched residual tensor lengths."
+    preconditions:
+    - "json parses as InterpGraph"
+    postconditions:
+    - "Ok(out) => out.len() == expected_out_len && out.iter().all(|v| v.is_finite()) (vocab_size for lm_head, hidden.len() otherwise)"
+
+falsification_tests:
+  - id: FALSIFY-UK-GRAPH-001
+    rule: OpRegistry::check_executable refuses empty graphs and unimplemented ops (e.g. ple, hc_residual) by exact op ID, and register_plugin unlocks them.
+    prediction: Unimplemented Qwen4 ops return Err naming the exact missing ops; empty graph returns Err([empty_model_graph]).
+    test: crates/aprender-contracts/src/model_graph.rs
+    if_fails: Check OpRegistry::default_builtin, status, and check_executable in model_graph.rs.
+  - id: FALSIFY-UK-GRAPH-002
+    rule: scaffold_from_hf produces deterministic ModelGraphSpec YAML with day0_runnable matching missing_ops.is_empty() and refuses missing model_type.
+    prediction: Qwen4 config yields day0_runnable == false with exact missing_ops; missing model_type returns Err.
+    test: crates/aprender-contracts/src/hf_scaffold.rs
+    if_fails: Check scaffold_from_hf and ScaffoldReport construction in hf_scaffold.rs.
+  - id: FALSIFY-UK-GRAPH-003
+    rule: GraphInterpreter::from_json refuses empty graphs and unimplemented ops before touching any weight map.
+    prediction: Graph containing an unsupported op returns Err naming that op during from_json.
+    test: crates/aprender-serve/src/graph_interp.rs
+    if_fails: Check GraphInterpreter::from_json op allowlist in graph_interp.rs.
+  - id: FALSIFY-UK-GRAPH-004
+    rule: GraphInterpreter::forward_hidden fails closed on missing norm weights or mismatched residual lengths.
+    prediction: Missing weight or shape mismatch returns Err without panicking or silently broadcasting.
+    test: crates/aprender-serve/src/graph_interp.rs
+    if_fails: Check weight lookup and shape validation in GraphInterpreter::forward_hidden.

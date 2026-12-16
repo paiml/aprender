@@ -235,6 +235,72 @@ fn uk3_negative_control_refuses_unimplemented_rope_moe_and_qwen4_before_reading_
     }
 }
 
+#[test]
+fn uk4_forward_hidden_fails_closed_on_nan_input_and_lm_head_shape_mismatch() {
+    // 1. 1-node rmsnorm fed [NaN, 1.0] must fail closed instead of returning Ok([NaN, NaN]).
+    let rms_spec = ModelGraphSpec {
+        architecture: "rms_nan".to_string(),
+        model_types: vec!["rms_nan".to_string()],
+        hidden_size: 2,
+        num_layers: 1,
+        num_heads: 1,
+        num_kv_heads: 1,
+        nodes: vec![GraphNode {
+            id: "n0".to_string(),
+            op: OpKind::RmsNorm,
+            inputs: vec!["hidden_in".to_string()],
+            weight: None,
+        }],
+    };
+    let rms_interp =
+        GraphInterpreter::from_json(&serde_json::to_string(&rms_spec).expect("json")).expect("rms");
+    let err = rms_interp
+        .forward_hidden(&[f32::NAN, 1.0], &BTreeMap::new())
+        .expect_err("NaN hidden_in must fail closed");
+    assert!(err.contains("finite"), "got: {err}");
+
+    // 2. lm_head projects hidden=3 -> vocab=5 (15-element weight -> Ok len 5);
+    //    indivisible weight (7 elements, 7 % 3 != 0) must fail closed.
+    let lm_spec = ModelGraphSpec {
+        architecture: "lm_proj".to_string(),
+        model_types: vec!["lm_proj".to_string()],
+        hidden_size: 3,
+        num_layers: 1,
+        num_heads: 1,
+        num_kv_heads: 1,
+        nodes: vec![GraphNode {
+            id: "head".to_string(),
+            op: OpKind::LmHead,
+            inputs: vec!["hidden_in".to_string()],
+            weight: Some("lm_head.weight".to_string()),
+        }],
+    };
+    let lm_interp =
+        GraphInterpreter::from_json(&serde_json::to_string(&lm_spec).expect("json")).expect("lm");
+    let mut w_ok = BTreeMap::new();
+    w_ok.insert("lm_head.weight".to_string(), vec![1.0; 15]);
+    let logits = lm_interp
+        .forward_hidden(&[1.0, 2.0, 3.0], &w_ok)
+        .expect("lm_head hidden=3 -> vocab=5 must succeed");
+    assert_eq!(logits.len(), 5);
+
+    let mut w_bad = BTreeMap::new();
+    w_bad.insert("lm_head.weight".to_string(), vec![1.0; 7]);
+    let lm_err = lm_interp
+        .forward_hidden(&[1.0, 2.0, 3.0], &w_bad)
+        .expect_err("lm_head with 7-element weight for hidden=3 must fail closed");
+    assert!(lm_err.contains("weight shape mismatch"), "got: {lm_err}");
+
+    // 3. rmsnorm on [1e20, 1e20] must not overflow f32 square to inf/0.0; must return ~[1.0, 1.0].
+    let big = rms_interp
+        .forward_hidden(&[1e20_f32, 1e20_f32], &BTreeMap::new())
+        .expect("large finite rmsnorm must succeed");
+    assert_eq!(big.len(), 2);
+    for v in big {
+        assert!(v.is_finite() && (v - 1.0).abs() < 1e-4, "got {v}");
+    }
+}
+
 fn ref_rmsnorm(x: &[f32], w: &[f32]) -> Vec<f32> {
     let mean_sq = x.iter().map(|v| v * v).sum::<f32>() / (x.len() as f32);
     let inv = 1.0 / (mean_sq + 1e-5_f32).sqrt();
