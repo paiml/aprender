@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
-# bench_finetune_parity.sh — Interleaved A/B finetune speed & VRAM parity harness
-# comparing `apr finetune` vs `unsloth` (fallback `pytorch+peft`) via ephemeral `uv run`.
-# Pure bash/awk/jq. Zero global Python installs. Supports --verify-harness, --verify-receipt, --self-test.
+# bench_finetune_parity.sh — Interleaved A/B finetune speed & VRAM parity harness (pure bash/awk/jq).
 set -euo pipefail
-
 SCRATCH=()
 cleanup() { local d; for d in "${SCRATCH[@]}"; do [ -n "$d" ] && rm -rf -- "$d"; done; }
 trap cleanup EXIT
 die() { printf 'bench_finetune_parity: error: %s\n' "$*" >&2; exit 1; }
-
 is_pos_num() { awk -v v="$1" 'BEGIN { if (v !~ /^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$/ || (v + 0) <= 0) exit 1 }'; }
 is_pos_int() { [[ "$1" =~ ^[1-9][0-9]*$ ]]; }
 reconcile_hp() {
@@ -24,13 +20,10 @@ reconcile_hp() {
 }
 
 compute_ratio() {
-    local apr="$1" ref="$2"
-    is_pos_num "$apr" || die "invalid apr_tok_s: '$apr'"
-    is_pos_num "$ref" || die "invalid ref_tok_s: '$ref'"
-    awk -v a="$apr" -v r="$ref" 'BEGIN { printf "%.4f\n", (a + 0) / (r + 0) }'
+    is_pos_num "$1" || die "invalid apr_tok_s: '$1'"
+    is_pos_num "$2" || die "invalid ref_tok_s: '$2'"
+    awk -v a="$1" -v r="$2" 'BEGIN { printf "%.4f\n", (a + 0) / (r + 0) }'
 }
-
-# Emits canonical flat parity-ft-v1 JSON receipt from measured A/B values (never copies A onto ref).
 emit_receipt() {
     local host_cell="$1" comparator="$2" apr_tps="$3" ref_tps="$4" apr_vram="$5" ref_vram="$6" out_path="$7"
     local apr_sha="${8:-$(git rev-parse HEAD 2>/dev/null || printf '')}" ref_sha="${9:-}"
@@ -43,10 +36,8 @@ emit_receipt() {
     is_pos_int "$apr_rank" || apr_rank="null"; is_pos_int "$ref_rank" || ref_rank="null"
     is_pos_int "$apr_seq" || apr_seq="null"; is_pos_int "$ref_seq" || ref_seq="null"
     is_pos_num "$apr_loss" || apr_loss="null"; is_pos_num "$ref_loss" || ref_loss="null"
-    if [ "$am_ok" -eq 1 ] && [ "$rm_ok" -eq 1 ] && [ "$apr_rank" != "null" ] && [ "$ref_rank" != "null" ] \
-        && [ "$apr_seq" != "null" ] && [ "$ref_seq" != "null" ] && [ "$apr_loss" != "null" ] && [ "$ref_loss" != "null" ]; then
-        state="MEASURED"
-    fi
+    is_pos_num "$apr_vram" || apr_vram="null"; is_pos_num "$ref_vram" || ref_vram="null"
+    if [ "$am_ok" -eq 1 ] && [ "$rm_ok" -eq 1 ] && [ "$apr_rank" != "null" ] && [ "$ref_rank" != "null" ] && [ "$apr_seq" != "null" ] && [ "$ref_seq" != "null" ] && [ "$apr_loss" != "null" ] && [ "$ref_loss" != "null" ] && [ "$apr_vram" != "null" ] && [ "$ref_vram" != "null" ]; then state="MEASURED"; fi
     jq -n \
         --arg schema "parity-ft-v1" --arg cell "$host_cell" --arg comparator "$comparator" \
         --arg state "$state" --arg apr_sha "$apr_sha" --arg ref_sha "$ref_sha" \
@@ -74,6 +65,7 @@ verify_receipt() {
         elif (.apr_seq_len | bad_pos_int) or (.ref_seq_len | bad_pos_int) then "invalid seq_len: must be positive integer"
         elif (.apr_final_loss | bad_pos_num) or (.ref_final_loss | bad_pos_num) then "measurement_error: invalid_loss (final_loss must be finite > 0)"
         elif (.apr_tok_s | bad_pos_num) or (.ref_tok_s | bad_pos_num) then "measurement_error: invalid tok_s (must be finite > 0)"
+        elif (.apr_peak_vram_mb | bad_pos_num) or (.ref_peak_vram_mb | bad_pos_num) then "measurement_error: invalid peak_vram_mb (must be finite > 0)"
         elif ((.apr_target_modules | unique) != (.ref_target_modules | unique)) then "target_modules mismatch"
         elif (.apr_lora_rank != .ref_lora_rank) then "lora_rank mismatch"
         elif (.apr_seq_len != .ref_seq_len) then "seq_len mismatch"
@@ -126,21 +118,29 @@ run_self_test() {
     t slow_apr       1 'throughput ratio below threshold' '.apr_tok_s = 800.0'
     t bad_schema     1 'invalid schema' '.schema = "other"'
     t not_measured   1 'state must be MEASURED' '.state = "NOT_MEASURED"'
+    t zero_vram      1 'invalid peak_vram_mb' '.apr_peak_vram_mb = 0'
+    emit_receipt "cuda_x64" "unsloth" "1250.0" "1000.0" "null" "5100" "$td/novram.json" "$sha" "$sha" '["q_proj","v_proj"]' 16 512 "1.42" "1.40" '["q_proj","v_proj"]' 16 512
+    jq -e '.state == "NOT_MEASURED" and .apr_peak_vram_mb == null' "$td/novram.json" >/dev/null || die "verify: missing peak_vram_mb must emit NOT_MEASURED"
+    if verify_receipt "$td/novram.json" 1.0 >/dev/null 2>&1; then die "verify: NOT_MEASURED without peak_vram_mb passed"; fi
     local missing_rc=0 missing_out
     missing_out="$(verify_receipt "$td/does_not_exist.json" 1.0 2>&1)" || missing_rc=$?
     [ "$missing_rc" -eq 1 ] || die "self-test missing_file: rc=$missing_rc want 1"
     grep -qE 'missing or empty' <<<"$missing_out" || die "self-test missing_file: unexpected output $missing_out"
 
-    local dis_rc=0 dis_out run_a run_a_nr run_b
+    local dis_rc=0 dis_out run_a run_a_nr run_a_nv run_b
     run_a='printf "{\"tok_s\":1250,\"peak_vram_mb\":4200,\"final_loss\":1.42,\"lora_rank\":16,\"seq_len\":512,\"target_modules\":[\"q_proj\",\"v_proj\"]}\n"'
     run_a_nr='printf "{\"tok_s\":1250,\"peak_vram_mb\":4200,\"final_loss\":1.42,\"seq_len\":512,\"target_modules\":[\"q_proj\",\"v_proj\"]}\n"'
+    run_a_nv='printf "{\"tok_s\":1250,\"final_loss\":1.42,\"lora_rank\":16,\"seq_len\":512,\"target_modules\":[\"q_proj\",\"v_proj\"]}\n"'
     run_b="printf '{\"tok_s\":1000,\"peak_vram_mb\":5100,\"final_loss\":1.40,\"lora_rank\":16,\"seq_len\":512,\"target_modules\":[\"q_proj\",\"v_proj\"],\"commit_sha\":\"%s\"}\n' \"$sha\""
     dis_out="$(bash "$0" --lora-rank 4 --out "$td/dis.json" --apr-cmd "$run_a" --ref-cmd "$run_b" 2>&1)" || dis_rc=$?
     [ "$dis_rc" -eq 1 ] && grep -qE 'lora_rank disagreement' <<<"$dis_out" || die "self-test cli_disagree: rc=$dis_rc out=$dis_out"
     bash "$0" --lora-rank 4 --out "$td/nr.json" --apr-cmd "$run_a_nr" --ref-cmd "$run_b" >/dev/null
     jq -e '.state == "NOT_MEASURED" and .apr_lora_rank == null' "$td/nr.json" >/dev/null || die "self-test cli_omitted_run_hp: must emit NOT_MEASURED"
     if verify_receipt "$td/nr.json" 1.0 >/dev/null 2>&1; then die "self-test cli_omitted_run_hp: NOT_MEASURED passed"; fi
-    printf 'bench_finetune_parity --self-test: PASS (21/21)\n'; exit 0
+    bash "$0" --out "$td/nv.json" --apr-cmd "$run_a_nv" --ref-cmd "$run_b" >/dev/null
+    jq -e '.state == "NOT_MEASURED" and .apr_peak_vram_mb == null' "$td/nv.json" >/dev/null || die "self-test cli_omitted_vram: must emit NOT_MEASURED"
+    if verify_receipt "$td/nv.json" 1.0 >/dev/null 2>&1; then die "self-test cli_omitted_vram: NOT_MEASURED passed"; fi
+    printf 'bench_finetune_parity --self-test: PASS (24/24)\n'; exit 0
 }
 
 HOST_CELL="cuda_x64"; COMPARATOR="unsloth"; APR_CMD=""; REF_CMD=""
@@ -183,8 +183,8 @@ bash -c "$APR_CMD" > "$WORK/a.json"
 bash -c "$REF_CMD" > "$WORK/b.json"
 APR_TPS=$(jq -er '.tok_s' "$WORK/a.json")
 REF_TPS=$(jq -er '.tok_s' "$WORK/b.json")
-APR_VRAM=$(jq -er '.peak_vram_mb // 0' "$WORK/a.json")
-REF_VRAM=$(jq -er '.peak_vram_mb // 0' "$WORK/b.json")
+APR_VRAM=$(jq -r '.peak_vram_mb // "null"' "$WORK/a.json")
+REF_VRAM=$(jq -r '.peak_vram_mb // "null"' "$WORK/b.json")
 APR_LOSS=$(jq -r '.final_loss // "null"' "$WORK/a.json")
 REF_LOSS=$(jq -r '.final_loss // "null"' "$WORK/b.json")
 TARGET_MODS=$(reconcile_hp "target_modules" "$TARGET_MODS" "$(jq -c '.target_modules // null' "$WORK/a.json")" 1)
