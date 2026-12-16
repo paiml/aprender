@@ -1,8 +1,9 @@
 //! Falsification tests for v0.79.0 Spec W-1..W-3 (WASM linear memory, WebGPU probe & yield).
 
 use crate::wasm_budget::{
-    select_wasm_backend, validate_wasm_memory, validate_wasm_yield, WasmBackend, WasmBudgetError,
-    WasmCapabilities, WasmYieldConfig, BROWSER_WASM_MAX_LINEAR_BYTES,
+    select_wasm_backend, validate_wasm_memory, validate_wasm_runtime_budget, validate_wasm_yield,
+    WasmBackend, WasmBudgetError, WasmCapabilities, WasmYieldConfig, BROWSER_WASM_MAX_LINEAR_BYTES,
+    MAX_WASM32_LINEAR_MEM_BYTES,
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -29,6 +30,42 @@ fn w1_negative_control_2_5gib_monolithic_and_128mib_shard_refused() {
     ));
 
     assert!(validate_wasm_memory(512 * MIB, BROWSER_WASM_MAX_LINEAR_BYTES, 32 * MIB).is_ok());
+}
+
+#[test]
+fn p10_8gib_caller_limit_refused() {
+    let expected = WasmBudgetError::InvalidLinearMemoryLimit {
+        requested_bytes: 8 * GIB,
+        max_bytes: MAX_WASM32_LINEAR_MEM_BYTES,
+    };
+    let mem_err = validate_wasm_memory(512 * MIB, 8 * GIB, 32 * MIB)
+        .expect_err("8 GiB caller limit must be refused");
+    assert_eq!(mem_err, expected);
+    assert!(mem_err.to_string().contains("ceiling"));
+
+    let rt_err = validate_wasm_runtime_budget(512 * MIB, 128 * MIB, 64 * MIB, 8 * GIB)
+        .expect_err("8 GiB runtime limit must be refused");
+    assert_eq!(rt_err, expected);
+}
+
+#[test]
+fn p10_weights_kv_reserve_over_limit_refused() {
+    let weights = 1229 * MIB; // ~1.2 GiB
+    let kv_cache = 410 * MIB; // ~0.4 GiB
+    let reserve = 256 * MIB; // 0.25 GiB
+    let limit = 1536 * MIB; // 1.5 GiB
+    let total = weights + kv_cache + reserve;
+    let err = validate_wasm_runtime_budget(weights, kv_cache, reserve, limit)
+        .expect_err("combined weights + KV + reserve over 1.5 GiB must refuse");
+    assert_eq!(
+        err,
+        WasmBudgetError::ExceedsLinearMemory {
+            requested_bytes: total,
+            limit_bytes: limit,
+            deficit_bytes: total - limit,
+        }
+    );
+    assert!(validate_wasm_runtime_budget(1024 * MIB, 256 * MIB, 128 * MIB, limit).is_ok());
 }
 
 #[test]
