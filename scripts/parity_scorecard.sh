@@ -109,8 +109,8 @@ EOF
     # 2. Markdown table names amd_gpu_wgpu and hybrid_gpu_cpu explicitly as NOT_MEASURED
     local out_md
     out_md=$(build_scorecard "$td/ok" "markdown")
-    printf '%s\n' "$out_md" | grep -Fq '`amd_gpu_wgpu`' || die "verify: missing amd_gpu_wgpu row"
-    printf '%s\n' "$out_md" | grep -Fq '`hybrid_gpu_cpu`' || die "verify: missing hybrid_gpu_cpu row"
+    grep -Fq '`amd_gpu_wgpu`' <<< "$out_md" || die "verify: missing amd_gpu_wgpu row"
+    grep -Fq '`hybrid_gpu_cpu`' <<< "$out_md" || die "verify: missing hybrid_gpu_cpu row"
 
     # 3. Anti-vacuity: empty directory must fail closed
     if bash "$0" --dir "$td/empty" --format json >/dev/null 2>&1; then
