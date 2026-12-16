@@ -60,6 +60,13 @@ TOML
 exit "$(cat "$(dirname "$0")/../../fx-coverage-rc")"
 SH
     printf '0\n' > "$w/fx-coverage-rc"
+    cat > "$w/scripts/release/sha_checks.sh" <<'SH'
+#!/usr/bin/env bash
+[ "${SHA_CHECKS_EVENT:-}" = "push" ] || exit 2
+[ "${2:-}" = "CI:workspace-test" ] || exit 2
+exit "$(cat "$(dirname "$0")/../../fx-shachecks-rc")"
+SH
+    printf '0\n' > "$w/fx-shachecks-rc"
     cat > "$w/scripts/hooks/pre-push-tags.sh" <<'SH'
 #!/usr/bin/env bash
 printf 'ARM %s\n' "$*" >> "${FX_CALLS:?}"

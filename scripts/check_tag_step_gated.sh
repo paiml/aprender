@@ -69,8 +69,8 @@ run_cut_tag() {
     printf '#!/usr/bin/env bash\necho CALL-COVJOB >> %q\nexit %s\n' "$d/calls" "$jrc" > "$d/scripts/release/tag_coverage_gate.sh"
     # #4950 G1: the pre-push tag guard's --arm-release, for exactly the tag being cut
     printf '#!/usr/bin/env bash\n[ "$1 $2" = "--arm-release v0.0.0" ] && [ "$3" -le 300 ] 2>/dev/null && echo CALL-ARM >> %q\nexit %s\n' "$d/calls" "$arc" > "$d/scripts/hooks/pre-push-tags.sh"
-    # D-02 (#8467): sha_checks.sh for CI:workspace-test on the commit being tagged
-    printf '#!/usr/bin/env bash\n[ "$1 $2" = "deadbeef CI:workspace-test" ] && echo CALL-SHA-CHECKS >> %q\nexit %s\n' "$d/calls" "$sharc" > "$d/scripts/release/sha_checks.sh"
+    # D-02 (#8467): sha_checks.sh for CI:workspace-test push run on the commit being tagged
+    printf '#!/usr/bin/env bash\n[ "${SHA_CHECKS_EVENT:-}" = "push" ] && [ "$1 $2" = "deadbeef CI:workspace-test" ] && echo CALL-SHA-CHECKS >> %q\nexit %s\n' "$d/calls" "$sharc" > "$d/scripts/release/sha_checks.sh"
     {
         printf 'set -uo pipefail\n'
         printf 'REPO_ROOT=%q\nLOG=%q\nAP=%q\n' "$d" "$d/log" "$d/ap"

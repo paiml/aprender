@@ -388,9 +388,9 @@ cut_tag() {
         || die "no '#3715 ENFORCE PASS' for $v at $mc in ${AP:-<unset AP>}/readiness-t1.log -- release-readiness-v1 missing, skipped or not enforced; no tag"
     say "READINESS-GATE $(grep -F "$need" "$AP/readiness-t1.log" | tail -n 1)"
     fi
-    # D-02 (#8467): refuse a tag whose commit has no green CI:workspace-test push run
-    # (cancelled, failed, or absent all exit non-zero in sha_checks.sh).
-    bash "$REPO_ROOT/scripts/release/sha_checks.sh" "$gc" "CI:workspace-test" >> "$LOG" 2>&1 \
+    # D-02 (#8467): refuse a tag whose commit has no green push-run CI:workspace-test
+    # (cancelled, failed, pull_request-only, or absent all exit non-zero in sha_checks.sh).
+    SHA_CHECKS_EVENT=push bash "$REPO_ROOT/scripts/release/sha_checks.sh" "$gc" "CI:workspace-test" >> "$LOG" 2>&1 \
         || die "D-02: commit $gc has no green CI:workspace-test push run -- no tag"
     if rehearsal; then cut_tag_rehearsal "$t" "$mc"; return; fi
     git tag -a "$t" -m "aprender $t" "$mc" >> "$LOG" 2>&1 || die "tag failed"

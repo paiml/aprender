@@ -11,6 +11,7 @@ V="${1:?usage: one_command.sh <X.Y.Z> [dry_run 0|1]}"; DRY="${2:-0}"
 INFRA="${ONE_CMD_INFRA:-paiml/infra}"; POLL="${ONE_CMD_POLL:-300}"; T="v$V"; BR="release/$V"
 BUMP="${ONE_CMD_BUMP:-bash scripts/bump-version.sh}"; PUBLISH="${ONE_CMD_PUBLISH:-bash scripts/cascade-publish.sh}"
 CRUX="${ONE_CMD_CRUX:-bash $HERE/crux_bundle_wait.sh}"
+SHACHECKS="${ONE_CMD_SHACHECKS:-bash $HERE/sha_checks.sh}"
 ARM="${ONE_CMD_ARM:-bash scripts/hooks/pre-push-tags.sh --arm-release}"
 say() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }  # bashrs disable-line=DET002
 die() { say "STOP $*"; exit 1; }
@@ -50,6 +51,7 @@ TMP=$(mktemp -d -p "${ONE_CMD_TMP:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}}" onecmd.XXXX
 trap 'rm -rf -- "${TMP:?}"' EXIT
 CRUX_DIR="$TMP/models-crux/$SHA"
 $CRUX --version "$V" --sha "$SHA" --out "$CRUX_DIR" --require-cert || die "CRUX bundle gate refused $T at $SHA; no tag"
+SHA_CHECKS_EVENT=push $SHACHECKS "$SHA" "CI:workspace-test" || die "D-02: commit $SHA has no green CI:workspace-test push run; no tag"
 git tag -a "$T" -m "aprender $T" "$SHA" || die "tag failed"
 $ARM "$T" 120 || die "arming $T failed"
 git push origin "$T" || die "tag push failed"
