@@ -4,7 +4,6 @@
 # nobody; the autopilot close gate refuses without crates.io. The mutants (one dropped check each) stay on demand:
 #   bash scripts/release/falsify_tag_publish_andon.sh --mutants
 set -uo pipefail
-case "${1:-}" in -h|--help) printf "Usage: %s
-" "$0"; exit 0 ;; esac
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)" || exit 2
 exec bash "$ROOT/scripts/release/falsify_tag_publish_andon.sh"

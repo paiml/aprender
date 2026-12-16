@@ -4,8 +4,7 @@
 # reason, so a row cannot pass for the wrong cause. Needs bash and awk only: no yq, no cargo.
 # RELEASE_POLICY_LIB points the table at a mutated copy of the library (mutation runs only).
 set -euo pipefail
-case "${1:-}" in -h|--help) printf "Usage: %s
-" "$0"; exit 0 ;; esac
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/.." && pwd)
 . "${RELEASE_POLICY_LIB:-$here/lib/release_policy.sh}" || exit 1

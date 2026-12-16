@@ -66,8 +66,7 @@
 #     explicit `[ "$n" -eq 0 ] || exit 1`.
 
 set -euo pipefail
-case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]
-" "$0"; exit 0 ;; esac
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 
 SELF_PATH="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 

@@ -100,8 +100,7 @@
 #   bash scripts/check_hardcoded_paths.sh --full-if-capable  # the same entry point (ci.yml); it no longer skips
 #
 set -uo pipefail
-case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]
-" "$0"; exit 0 ;; esac
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SELF_ROOT="$REPO_ROOT"                      # the checkout that carries the libs

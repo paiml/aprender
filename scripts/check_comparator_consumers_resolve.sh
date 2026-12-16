@@ -38,8 +38,7 @@
 #   bash scripts/check_comparator_consumers_resolve.sh --self-test  # the case table
 # exit 0 green; 1 RED; 2 ENV (a subject or an anchor is missing -- nothing was judged).
 set -uo pipefail
-case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]
-" "$0"; exit 0 ;; esac
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)" || exit 2
 ONE_CLIENT="$ROOT/scripts/check_comparator_one_client.sh"
 GATE="$ROOT/scripts/dogfood_comparator_env_tests.sh"
