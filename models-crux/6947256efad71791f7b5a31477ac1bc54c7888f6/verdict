@@ -1,0 +1,8 @@
+commit=6947256efad71791f7b5a31477ac1bc54c7888f6
+sha9=6947256ef
+version=0.78.0
+entry=scripts/release/models_t1.sh@7fa95c4601c8b6bfcb545670d78a70ada085c8cf scripts/release/models_t1_hosts.conf@a0f0bedee6bbed0d73e475876dcf8a3db8c07ffe
+measure=crux
+t1_rc=2
+state=not_measured
+reason=MODELS NO-GO: no prompt certification for 0.78.0 at evidence/crux/0.78.0/prompt-certification.json -- CRUX smoke cannot be planned
