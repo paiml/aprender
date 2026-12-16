@@ -117,7 +117,7 @@
 //!
 //! ```bash
 //! cargo test --release --features cuda \
-//!   -p aprender-serve --test falsify_q4k_bisect_dequant_007 \
+//!   -p aprender-serve --test falsify_domain_harness falsify_q4k_bisect_dequant_007 \
 //!   -- --ignored --nocapture
 //! ```
 //!

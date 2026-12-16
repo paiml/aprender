@@ -80,7 +80,7 @@
 //!
 //! ```bash
 //! cargo test --release --features cuda \
-//!   -p aprender-serve --test falsify_q6k_real_weight_004 \
+//!   -p aprender-serve --test falsify_domain_harness falsify_q6k_real_weight_004 \
 //!   -- --ignored --nocapture
 //! ```
 //!

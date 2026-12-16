@@ -1,7 +1,7 @@
 //! Falsification Tests: Token Budget Compliance (F021-F040)
 //!
 //! Per spec: docs/specifications/qwen2.5-coder-showcase-demo.md §9.2
-//! Run with: cargo test --test fkr_budget
+//! Run with: cargo test --test fkr_harness fkr_budget
 //!
 //! These tests verify that brick budgets are met under normal operation.
 //! Budget targets are defined in the spec:

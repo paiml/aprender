@@ -1,7 +1,7 @@
 //! Integration tests for loading real GGUF model files (Refs GGUF-INFERENCE-001)
 //!
 //! These tests require actual GGUF model files and are marked #[ignore] for CI.
-//! Run with: cargo test --test integration_gguf_real -- --ignored
+//! Run with: cargo test --test integration_domain_harness integration_gguf_real -- --ignored
 //!
 //! ## Test Models
 //!

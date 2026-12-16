@@ -6,7 +6,7 @@
 //! Spec: Live Layer Protocol - Batched Kernel Coverage
 //! Target: cuda.rs coverage for quantization kernels
 //!
-//! Run: cargo test --test cuda_proptest_batched --features cuda -- --nocapture
+//! Run: cargo test --test cuda_harness cuda_proptest_batched --features cuda -- --nocapture
 
 #![cfg(feature = "cuda")]
 

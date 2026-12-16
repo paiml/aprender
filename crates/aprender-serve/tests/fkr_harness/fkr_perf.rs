@@ -1,7 +1,7 @@
 //! Falsification Tests: Performance Regression (F081-F100)
 //!
 //! Per spec: docs/specifications/qwen2.5-coder-showcase-demo.md §9.2
-//! Run with: cargo test --test fkr_perf
+//! Run with: cargo test --test fkr_harness fkr_perf
 //!
 //! These tests verify performance targets are met and no regressions occur.
 //! Tests requiring models or specific hardware skip gracefully.

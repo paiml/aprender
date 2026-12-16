@@ -1,7 +1,7 @@
 //! Falsification Tests: CUDA Kernel Validation (F061-F080)
 //!
 //! Per spec: docs/specifications/qwen2.5-coder-showcase-demo.md §9.2
-//! Run with: cargo test --test fkr_cuda --features cuda
+//! Run with: cargo test --test fkr_harness fkr_cuda --features cuda
 //!
 //! These tests verify CUDA kernel correctness and performance.
 //! Tests that require CUDA hardware skip gracefully when unavailable.

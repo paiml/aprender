@@ -7,10 +7,10 @@
 //! # Running
 //! ```bash
 //! # Run all parity tests
-//! cargo test --test gpu_parity_workflow --features cuda -- --nocapture
+//! cargo test --test gpu_harness gpu_parity_workflow --features cuda -- --nocapture
 //!
 //! # Run specific test
-//! cargo test --test gpu_parity_workflow test_parity_114a --features cuda -- --nocapture
+//! cargo test --test gpu_harness gpu_parity_workflow test_parity_114a --features cuda -- --nocapture
 //! ```
 //!
 //! # Bug History
@@ -737,7 +737,7 @@ fn test_parity_114_summary() {
     println!("  114-tui-sim: TUI simulation (probar-style watch flow)");
     println!();
     println!("Run with:");
-    println!("  cargo test --test gpu_parity_workflow --features cuda -- --nocapture");
+    println!("  cargo test --test gpu_harness gpu_parity_workflow --features cuda -- --nocapture");
     println!();
     println!("This test suite catches bugs like:");
     println!("  - Tile loop accumulation errors");

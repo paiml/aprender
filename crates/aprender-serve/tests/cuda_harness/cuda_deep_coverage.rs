@@ -1,7 +1,7 @@
 //! Deep coverage tests for realizar/src/cuda.rs
 //!
 //! Tests CUDA functionality on RTX 4090 with fallback for non-CUDA systems.
-//! Requires: cargo test --features cuda --test cuda_deep_coverage
+//! Requires: cargo test --features cuda --test cuda_harness cuda_deep_coverage
 
 #![cfg(feature = "cuda")]
 
