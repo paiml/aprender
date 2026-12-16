@@ -95,8 +95,9 @@ impl EntityStyle {
     /// Render a minimal, valid YAML scaffold for `pv init --style <style> <id>`.
     #[must_use]
     pub fn scaffold_yaml(self, contract_id: &str) -> String {
+        let quoted_id = serde_json::to_string(contract_id).unwrap_or_else(|_| "\"\"".to_string());
         let mut out = format!(
-            "metadata:\n  id: {contract_id}\n  version: \"1.0.0\"\n  kind: {}\n",
+            "metadata:\n  id: {quoted_id}\n  version: \"1.0.0\"\n  kind: {}\n",
             self.as_str()
         );
         for &sec in self.required_sections() {

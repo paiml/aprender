@@ -38,3 +38,16 @@ falsification_tests:
     assert!(res2.errors.iter().any(|e| e.contains("metadata.kind")));
     assert_eq!(EntityStyle::parse("unknown-style"), None);
 }
+
+#[test]
+fn pv1_scaffold_escapes_yaml_special_chars_in_contract_id() {
+    for special in ["a: b", "foo\nbar", "\"quoted\"", "hash # comment"] {
+        let yaml = EntityStyle::Kernel.scaffold_yaml(special);
+        let res = validate_entity_yaml(EntityStyle::Kernel, &yaml);
+        assert!(
+            res.passed,
+            "special contract_id {special:?} produced invalid YAML:\n{yaml}\nerrors={:?}",
+            res.errors
+        );
+    }
+}
