@@ -20,9 +20,23 @@ pub struct UmaBudget {
     pub os_reserve_bytes: u64,
 }
 
+/// Alias for [`JetsonPlanError`] used by UMA headroom helpers.
+pub type UmaError = JetsonPlanError;
+
+/// Verified UMA headroom report returned before tensor allocation (J-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UmaBudgetReport {
+    pub total_uma_bytes: u64,
+    pub os_reserve_bytes: u64,
+    pub usable_bytes: u64,
+    pub requested_bytes: u64,
+    pub remaining_bytes: u64,
+}
+
 /// Refusal reasons for Jetson UMA & QLoRA planning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JetsonPlanError {
+    HostUmaUnavailable(String),
     OsReserveTooSmall {
         provided: u64,
         min_required: u64,
@@ -47,6 +61,9 @@ pub enum JetsonPlanError {
 impl fmt::Display for JetsonPlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::HostUmaUnavailable(reason) => {
+                write!(f, "host UMA memory unavailable: {reason}")
+            }
             Self::OsReserveTooSmall {
                 provided,
                 min_required,
@@ -112,6 +129,98 @@ pub fn check_uma_headroom(
         });
     }
     Ok(usable - requested)
+}
+
+/// J-1: Parse `MemTotal: <kB> kB` from `/proc/meminfo` into bytes; fails closed if missing, zero, or malformed.
+pub fn parse_proc_meminfo_total_bytes(content: &str) -> Result<u64, UmaError> {
+    let err = |msg: String| UmaError::HostUmaUnavailable(msg);
+    for line in content.lines() {
+        let Some(rest) = line.strip_prefix("MemTotal:") else {
+            continue;
+        };
+        let mut parts = rest.split_ascii_whitespace();
+        let val_str = parts
+            .next()
+            .ok_or_else(|| err("MemTotal missing value".into()))?;
+        if parts.next() != Some("kB") || parts.next().is_some() {
+            return Err(err(format!("MemTotal unexpected unit/tokens: {rest:?}")));
+        }
+        let kib: u64 = val_str
+            .parse()
+            .map_err(|_| err(format!("MemTotal invalid u64: {val_str:?}")))?;
+        if kib == 0 {
+            return Err(err("MemTotal reported 0 kB".into()));
+        }
+        return kib
+            .checked_mul(1024)
+            .ok_or_else(|| err("MemTotal byte overflow".into()));
+    }
+    Err(err("MemTotal entry missing from /proc/meminfo".into()))
+}
+
+/// J-1: Read host total unified memory in bytes from `/proc/meminfo`.
+pub fn read_host_total_uma_bytes() -> Result<u64, UmaError> {
+    let content = std::fs::read_to_string("/proc/meminfo")
+        .map_err(|e| UmaError::HostUmaUnavailable(format!("failed to read /proc/meminfo: {e}")))?;
+    parse_proc_meminfo_total_bytes(&content)
+}
+
+fn check_uma_report(
+    total_uma_bytes: u64,
+    model_bytes: u64,
+    kv_bytes: u64,
+    activations_bytes: u64,
+    os_reserve_bytes: u64,
+) -> Result<UmaBudgetReport, UmaError> {
+    let budget = UmaBudget {
+        total_uma_bytes,
+        os_reserve_bytes,
+    };
+    let remaining_bytes = check_uma_headroom(budget, model_bytes, kv_bytes, activations_bytes)?;
+    Ok(UmaBudgetReport {
+        total_uma_bytes,
+        os_reserve_bytes,
+        usable_bytes: total_uma_bytes.saturating_sub(os_reserve_bytes),
+        requested_bytes: model_bytes
+            .saturating_add(kv_bytes)
+            .saturating_add(activations_bytes),
+        remaining_bytes,
+    })
+}
+
+/// J-1: Deterministic UMA headroom check parsing total memory from a `/proc/meminfo` snapshot.
+pub fn check_uma_headroom_from_meminfo(
+    meminfo: &str,
+    model_bytes: u64,
+    kv_bytes: u64,
+    activations_bytes: u64,
+    os_reserve_bytes: u64,
+) -> Result<UmaBudgetReport, UmaError> {
+    let total = parse_proc_meminfo_total_bytes(meminfo)?;
+    check_uma_report(
+        total,
+        model_bytes,
+        kv_bytes,
+        activations_bytes,
+        os_reserve_bytes,
+    )
+}
+
+/// J-1: Check UMA headroom against live host `/proc/meminfo` before allocating tensors.
+pub fn check_host_uma_headroom(
+    model_bytes: u64,
+    kv_bytes: u64,
+    activations_bytes: u64,
+    os_reserve_bytes: u64,
+) -> Result<UmaBudgetReport, UmaError> {
+    let total = read_host_total_uma_bytes()?;
+    check_uma_report(
+        total,
+        model_bytes,
+        kv_bytes,
+        activations_bytes,
+        os_reserve_bytes,
+    )
 }
 
 /// J-2: Jetson power-mode and thermal telemetry receipt.
