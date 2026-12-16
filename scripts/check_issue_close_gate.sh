@@ -20,12 +20,12 @@ check_template() {
 
 check_issue_file() {
     local md="$1" rel="${2:-}" qa="${3:-}"
-    local stats unchecked need_qa close_req
+    local stats unchecked need_qa bad_req close_req
     [ -f "$md" ] || die "issue file not found: $md"
     # Fail-closed: refuse any blank/whitespace/NBSP/entity bracket-box anywhere in the body,
     # refuse any list-item bracket task that is not literal `[x]` or `[X]`, and scan ALL
     # `close-requires:` lines so a decoy/fenced line cannot mask a later `apr qa` requirement.
-    stats=$(awk '
+    stats=$(LC_ALL=C awk '
         BEGIN { nbsp = "\302\240" }
         {
             raw = $0
@@ -44,20 +44,25 @@ check_issue_file() {
             if (line ~ /^close-requires:[[:space:]]*[^[:space:]]/) {
                 r = line; sub(/^close-requires:[[:space:]]*/, "", r)
                 if (!req) req = r
-                if (tolower(r) ~ /(apr|aprender)[[:space:]_-]*qa/) need_qa = 1
+                if (raw ~ /[^\x20-\x7e\t\r]/) bad_req = 1
+                if (tolower(r) ~ /((apr|aprender)[[:space:]_-]*qa|apr-cli([[:space:]]+[^[:space:]]+)*[[:space:]]+--[[:space:]]+qa([^[:alnum:]_]|$))/) need_qa = 1
             }
         }
-        END { printf "%d\t%d\t%s\n", u + 0, need_qa + 0, req }
+        END { printf "%d\t%d\t%d\t%s\n", u + 0, need_qa + 0, bad_req + 0, req }
     ' "$md")
-    unchecked="${stats%%	*}"
-    stats="${stats#*	}"
-    need_qa="${stats%%	*}"
-    close_req="${stats#*	}"
+    unchecked="${stats%%	*}"; stats="${stats#*	}"
+    need_qa="${stats%%	*}"; stats="${stats#*	}"
+    bad_req="${stats%%	*}"; close_req="${stats#*	}"
 
     emit_label() { [ -n "$rel" ] && printf 'LABEL: released-in-%s\n' "$rel" || true; }
 
     if [ "$unchecked" -gt 0 ]; then
         printf 'SKIP: unchecked rows (%s)\n' "$unchecked"
+        emit_label
+        return 1
+    fi
+    if [ "$bad_req" -gt 0 ]; then
+        printf 'SKIP: non-ASCII or control character in close-requires:\n'
         emit_label
         return 1
     fi
@@ -149,7 +154,11 @@ self_test() {
     t qa_pass_fail    1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match 2 of 5 FAIL\nPASS Golden Output\n'
     t qa_spaced_ratio 1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match 4 / 5 ok\nPASS Golden Output\n'
     t qa_nbsp_ratio   1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match 4\302\240of\302\2405 ok\nPASS Golden Output\n'
-    printf 'check_issue_close_gate --self-test: PASS (34/34 + epic.md template)\n'
+    t cargo_cli_miss  1 '^SKIP: capability qa gate missing receipt' 'close-requires: cargo run -p apr-cli -- qa model.gguf\n- [x] done\n'
+    t cargo_cli_pass  0 '^ALLOW-CLOSE' 'close-requires: cargo run -p apr-cli -- qa model.gguf\n- [x] done\n' '' 'PASS Capability Match\nPASS Golden Output\n'
+    t cyrillic_apr    1 '^SKIP: non-ASCII' 'close-requires: \320\260pr qa model.gguf\n- [x] done\n'
+    t zwsp_before_qa  1 '^SKIP: non-ASCII' 'close-requires: apr \342\200\213qa model.gguf\n- [x] done\n'
+    printf 'check_issue_close_gate --self-test: PASS (38/38 + epic.md template)\n'
     exit 0
 }
 
