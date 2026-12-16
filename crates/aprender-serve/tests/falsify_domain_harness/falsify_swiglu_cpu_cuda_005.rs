@@ -100,7 +100,7 @@
 //!
 //! ```bash
 //! cargo test --release --features cuda \
-//!   -p aprender-serve --test falsify_swiglu_cpu_cuda_005 \
+//!   -p aprender-serve --test falsify_domain_harness falsify_swiglu_cpu_cuda_005 \
 //!   -- --ignored --nocapture
 //! ```
 //!

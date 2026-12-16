@@ -26,7 +26,7 @@
 //! make test-heavy
 //!
 //! # Or run directly with --ignored flag
-//! cargo test --test cuda_heavy_integration_gguf --features cuda -- --ignored --nocapture
+//! cargo test --test cuda_harness cuda_heavy_integration_gguf --features cuda -- --ignored --nocapture
 //! ```
 
 #![cfg(feature = "cuda")]

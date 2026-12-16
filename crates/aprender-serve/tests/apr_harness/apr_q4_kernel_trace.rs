@@ -10,7 +10,7 @@
 //! # Usage
 //!
 //! ```bash
-//! cargo test --test apr_q4_kernel_trace --features cuda -- --nocapture
+//! cargo test --test apr_harness apr_q4_kernel_trace --features cuda -- --nocapture
 //! ```
 
 #[cfg(all(test, feature = "cuda"))]

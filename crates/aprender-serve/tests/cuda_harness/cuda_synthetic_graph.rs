@@ -6,7 +6,7 @@
 //! Spec: CUDA Graph Protocol
 //! Target: cuda.rs graph-related coverage
 //!
-//! Run: cargo test --test cuda_synthetic_graph --features cuda -- --nocapture
+//! Run: cargo test --test cuda_harness cuda_synthetic_graph --features cuda -- --nocapture
 
 #![cfg(feature = "cuda")]
 

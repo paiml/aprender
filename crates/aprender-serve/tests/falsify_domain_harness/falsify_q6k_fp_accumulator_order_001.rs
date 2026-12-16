@@ -86,7 +86,7 @@
 //!
 //! ```bash
 //! cargo test --release --features cuda \
-//!   -p aprender-serve --test falsify_q6k_fp_accumulator_order_001 \
+//!   -p aprender-serve --test falsify_domain_harness falsify_q6k_fp_accumulator_order_001 \
 //!   -- --ignored --nocapture
 //! ```
 //!

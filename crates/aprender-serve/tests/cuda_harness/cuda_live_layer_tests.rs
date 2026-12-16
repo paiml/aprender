@@ -6,7 +6,7 @@
 //! Spec: Live Layer Protocol (1.5.4)
 //! Target: cuda.rs coverage from 39.62% to 80%+
 //!
-//! Run: cargo test --test cuda_live_layer_tests --features cuda -- --nocapture
+//! Run: cargo test --test cuda_harness cuda_live_layer_tests --features cuda -- --nocapture
 
 #![cfg(feature = "cuda")]
 

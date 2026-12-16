@@ -73,7 +73,7 @@
 //!
 //! ```bash
 //! cargo test --release --features cuda \
-//!   -p aprender-serve --test falsify_q6k_activation_amplification_002 \
+//!   -p aprender-serve --test falsify_domain_harness falsify_q6k_activation_amplification_002 \
 //!   -- --ignored --nocapture
 //! ```
 //!

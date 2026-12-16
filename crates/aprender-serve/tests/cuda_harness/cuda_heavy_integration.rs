@@ -18,10 +18,10 @@
 //!
 //! ```bash
 //! # Run with real model (requires GPU + model file)
-//! cargo test --test cuda_heavy_integration --features cuda -- --ignored --nocapture
+//! cargo test --test cuda_harness cuda_heavy_integration --features cuda -- --ignored --nocapture
 //!
 //! # Run mock tests (no model required)
-//! cargo test --test cuda_heavy_integration --features cuda -- --nocapture
+//! cargo test --test cuda_harness cuda_heavy_integration --features cuda -- --nocapture
 //! ```
 
 #![cfg(feature = "cuda")]

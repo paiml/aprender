@@ -46,7 +46,7 @@
 //! required inequality before any GPU output is compared.
 //!
 //! Run on a CUDA host:
-//!   cargo test -p aprender-serve --features cuda --test falsify_q6k_dequant_parity_2770
+//!   cargo test -p aprender-serve --features cuda --test falsify_domain_harness falsify_q6k_dequant_parity_2770
 
 #![cfg(feature = "cuda")]
 

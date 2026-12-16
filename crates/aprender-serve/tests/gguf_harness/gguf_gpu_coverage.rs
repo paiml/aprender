@@ -8,9 +8,9 @@
 //!
 //! Run with:
 //! ```bash
-//! cargo test --test gguf_gpu_coverage 2>&1 | tail -20
+//! cargo test --test gguf_harness gguf_gpu_coverage 2>&1 | tail -20
 //! # With gpu feature:
-//! cargo test --test gguf_gpu_coverage --features gpu 2>&1 | tail -20
+//! cargo test --test gguf_harness gguf_gpu_coverage --features gpu 2>&1 | tail -20
 //! ```
 
 use std::time::Duration;

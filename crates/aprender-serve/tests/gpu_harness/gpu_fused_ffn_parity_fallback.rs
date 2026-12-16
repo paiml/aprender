@@ -10,7 +10,7 @@
 //! the fusion (force_high_precision_ffn) recovers cosine to ~0.99 while
 //! keeping HW DP4A for the separate GEMVs.
 //!
-//! Run: cargo test --test gpu_fused_ffn_parity_fallback --features cuda -- --nocapture
+//! Run: cargo test --test gpu_harness gpu_fused_ffn_parity_fallback --features cuda -- --nocapture
 
 #![cfg(feature = "cuda")]
 

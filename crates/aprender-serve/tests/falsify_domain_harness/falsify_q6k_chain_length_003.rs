@@ -93,7 +93,7 @@
 //!
 //! ```bash
 //! cargo test --release --features cuda \
-//!   -p aprender-serve --test falsify_q6k_chain_length_003 \
+//!   -p aprender-serve --test falsify_domain_harness falsify_q6k_chain_length_003 \
 //!   -- --ignored --nocapture
 //! ```
 //!

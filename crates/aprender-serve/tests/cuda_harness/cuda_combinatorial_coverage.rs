@@ -7,7 +7,7 @@
 //!
 //! **IMPORTANT**: Run with `--test-threads=1` to avoid CUDA driver init race:
 //! ```bash
-//! cargo test --test cuda_combinatorial_coverage --features cuda -- --test-threads=1
+//! cargo test --test cuda_harness cuda_combinatorial_coverage --features cuda -- --test-threads=1
 //! ```
 //! Parallel test execution causes CUDA_ERROR_NOT_INITIALIZED (error 3) due to
 //! concurrent cuInit() calls.
