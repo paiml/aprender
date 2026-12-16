@@ -60,6 +60,8 @@ pub mod qwen4_ple_dequant;
 pub mod qwen4_split_reader;
 pub mod qwen4exp_load;
 mod runtime;
+/// Multi-shard GGUF sibling discovery (`*-00001-of-00002.gguf`, `#8079`).
+pub mod shard_discovery;
 mod transformer;
 mod types;
 pub(crate) mod utils;
