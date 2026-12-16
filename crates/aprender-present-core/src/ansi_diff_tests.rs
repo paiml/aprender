@@ -1,8 +1,6 @@
 //! Falsification tests for #8970 PT-4 (double-buffered ANSI diff & DEC 2026 single flush).
 
-use presentar_core::ansi_diff::{
-    diff_grids_to_ansi, TuiCell, TuiCellGrid, DEC_2026_BSU, DEC_2026_ESU,
-};
+use crate::ansi_diff::{diff_grids_to_ansi, TuiCell, TuiCellGrid, DEC_2026_BSU, DEC_2026_ESU};
 
 #[test]
 fn pt4_identical_grids_emit_zero_bytes_and_single_change_emits_minimal_dec2026_run() {
