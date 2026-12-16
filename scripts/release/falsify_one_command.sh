@@ -19,6 +19,7 @@ if [ "${1:-}" = --mutants ]; then
   mut shachecks-dropped 's/^SHA_CHECKS_EVENT=push \$SHACHECKS .*$/:/'
   mut parent-check-dropped 's/^\[ "\$(git rev-parse "\${SHA}\^")" = "\$BASE" \] .*$/:/'
   mut nonver-check-dropped 's/^\[ -z "\$NON_VER" \] .*$/:/'
+  mut norenames-dropped 's/git diff --no-renames --name-only/git diff --name-only/'
   mut tag-before-crux 's/^\$CRUX --version.*$/git tag -a "$T" -m x "$SHA"/'
   mut crux-dir-not-handed 's/^export MODEL_LADDER_CRUX_DIR="\$CRUX_DIR" /export /'
   mut cert-not-handed 's/ CRUX_CERT="\$PWD\/evidence\/crux\/\$V\/prompt-certification\.json"$//'
@@ -41,7 +42,7 @@ fails=0
 row() { # name want_rc want_calls_regex forbid_calls_regex dry cr_conclusion cr_sha
   local name=$1 wrc=$2 want=$3 forbid=$4 dry=$5 concl=$6 crsha=$7
   export CALLS=$T/calls; : > "$CALLS"
-  mkstub git 'case "$1" in rev-parse) case "$2" in *^) echo "${PARENT_SHA:-'"$BASE"'}" ;; *) echo '"$SHA"' ;; esac ;; diff) printf "%s\n" "${BUMP_FILES:-Cargo.toml}" ;; merge-base) [ -z "${NOTMAIN:-}" ] || exit 1 ;; esac; exit 0'
+  mkstub git 'case "$1" in rev-parse) case "$2" in *^) echo "${PARENT_SHA:-'"$BASE"'}" ;; *) echo '"$SHA"' ;; esac ;; diff) [ "$2" = "--no-renames" ] || exit 2; printf "%b\n" "${BUMP_FILES:-Cargo.toml}" ;; merge-base) [ -z "${NOTMAIN:-}" ] || exit 1 ;; esac; exit 0'
   mkstub nextdev '[ -z "${NEXTDEV_FAIL:-}" ] || exit 1; exit 0'
   mkstub bump 'exit 0'
   mkstub crux '[ -z "${CRUX_FAIL:-}" ] || exit 1; exit 0'
@@ -79,6 +80,7 @@ CRUX_FAIL=1 row red-crux-no-tag 1 '^crux --version 0\.73\.0 --sha '$SHA' ' '^(gi
 SHACHECKS_FAIL=1 row red-workspace-test-no-tag 1 '^shachecks '$BASE' CI:workspace-test$' '^(git tag|publish|nextdev)' 0 success $SHA
 PARENT_SHA=3333333333333333333333333333333333333333 row wrong-parent-no-tag 1 '' '^(git tag|publish|nextdev)' 0 success $SHA
 BUMP_FILES="crates/aprender-core/src/lib.rs" row non-version-file-no-tag 1 '' '^(git tag|publish|nextdev)' 0 success $SHA
+BUMP_FILES="Cargo.toml\ncrates/aprender-data/README.md\ncrates/facades/provable-contracts/Cargo.toml" row readme-bump-allowed 0 '^git tag .*v0\.73\.0 '$SHA 'ZZZ' 0 success $SHA
 # D-02 real sha_checks.sh (non-stubbed): push SUCCESS on BASE tags; pull_request-only on BASE refuses.
 printf '%s\tCI\tworkspace-test\tCOMPLETED\tSUCCESS\t2026-10-06T10:00:00Z\tpush\n' "$BASE" > "$T/push.tsv"
 ONE_CMD_SHACHECKS="bash $HERE/sha_checks.sh" SHA_CHECKS_TSV="$T/push.tsv" row real-shachecks-base-push-tags 0 '^git tag .*v0\.73\.0 '$SHA 'ZZZ' 0 success $SHA
