@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# sync_pv_cookbook.sh - Auto-sync paiml/pv-cookbook Cargo.toml pins to a new
-# aprender/provable-contracts release after crates.io SMOKE_RESULT PASS (#8971 PV-3).
-# Pure bash/awk (zero Python). Supports --verify-sync offline self-test.
+# sync_pv_cookbook.sh - Standalone post-release sync for paiml/pv-cookbook
+# Cargo.toml pins after aprender/provable-contracts crates.io SMOKE_RESULT PASS
+# (#8971 PV-3). Pure bash/awk (zero Python). Fails closed on any check error;
+# never runs unscoped `cargo update`. Run `--verify-sync` for offline self-test.
 set -euo pipefail
 
 REPO="paiml/pv-cookbook"
 DRY_RUN=0
-NON_BLOCKING=0
 VERSION=""
 SCRATCH=()
 
@@ -20,15 +20,29 @@ trap cleanup EXIT
 
 die() {
     printf 'sync_pv_cookbook: %s\n' "$*" >&2
-    if [ "$NON_BLOCKING" -eq 1 ]; then
-        printf 'PV_COOKBOOK_SYNC_STATUS=SKIPPED reason=%s\n' "$*" >&2
-        exit 0
-    fi
     exit 2
 }
 
 valid_semver() {
     grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' <<< "$1"
+}
+
+extract_contract_crates() {
+    local file=$1
+    awk '
+        /^\[(dev-|build-)?dependencies\.(provable-contracts|aprender-contracts)[a-z0-9_-]*\]/ {
+            s = $0
+            sub(/^\[(dev-|build-)?dependencies\./, "", s)
+            sub(/\].*$/, "", s)
+            if (!seen[s]++) print s
+            next
+        }
+        /^[[:space:]]*(provable-contracts|aprender-contracts)[a-z0-9_-]*[[:space:]]*=/ {
+            s = $1
+            sub(/=.*/, "", s)
+            if (!seen[s]++) print s
+        }
+    ' "$file"
 }
 
 bump_cargo_toml() {
@@ -83,19 +97,23 @@ aprender-contracts = { version = "0.78.0", features = ["cli"] }
 [dependencies.aprender-contracts-macros]
 version = "0.78.0"
 EOF
-    local cnt
+    local cnt crates
     cnt=$(bump_cargo_toml "0.79.0" "$tmp/Cargo.toml")
     [ "$cnt" -eq 3 ] || die "verify: expected 3 bumps, got $cnt"
     grep -Fq 'provable-contracts = "0.79.0"' "$tmp/Cargo.toml" || die "verify: direct pin not bumped"
     grep -Fq 'aprender-contracts = { version = "0.79.0"' "$tmp/Cargo.toml" || die "verify: inline pin not bumped"
     grep -Fq 'version = "0.79.0"' "$tmp/Cargo.toml" || die "verify: table pin not bumped"
 
-    # 2. Negative control: invalid semver refused.
+    # 2. Scoped crate extraction returns all 3 contract crates (no unscoped update).
+    crates=$(extract_contract_crates "$tmp/Cargo.toml" | wc -l)
+    [ "$crates" -eq 3 ] || die "verify: expected 3 extracted contract crates, got $crates"
+
+    # 3. Negative control: invalid semver refused.
     if valid_semver "not-a-semver"; then
         die "verify: invalid semver accepted"
     fi
 
-    # 3. Negative control: zero-pin manifest reports 0 bumps (anti-vacuity).
+    # 4. Negative control: zero-pin manifest reports 0 bumps (anti-vacuity).
     cat > "$tmp/empty.toml" <<'EOF'
 [package]
 name = "unrelated"
@@ -104,7 +122,7 @@ EOF
     cnt=$(bump_cargo_toml "0.79.0" "$tmp/empty.toml")
     [ "$cnt" -eq 0 ] || die "verify: expected 0 bumps on unrelated Cargo.toml, got $cnt"
 
-    printf 'sync_pv_cookbook --verify-sync: PASS (3/3)\n'
+    printf 'sync_pv_cookbook --verify-sync: PASS (4/4)\n'
     exit 0
 }
 
@@ -112,10 +130,9 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --verify-sync) verify_sync ;;
         --dry-run) DRY_RUN=1; shift ;;
-        --non-blocking) NON_BLOCKING=1; shift ;;
         --repo) [ $# -ge 2 ] || die "--repo needs value"; REPO="$2"; shift 2 ;;
         -h|--help)
-            printf 'Usage: %s <version> [--dry-run] [--non-blocking] [--repo owner/name] | --verify-sync\n' "$0"
+            printf 'Usage: %s <version> [--dry-run] [--repo owner/name] | --verify-sync\n' "$0"
             exit 0
             ;;
         -*) die "unknown flag: $1" ;;
@@ -150,38 +167,35 @@ fi
 BRANCH="chore/sync-pv-${VERSION}"
 git checkout -b "$BRANCH" --quiet
 
+UPDATE_ARGS=()
+while IFS= read -r crate; do
+    [ -n "$crate" ] && UPDATE_ARGS+=(-p "$crate")
+done < <(extract_contract_crates "$WORK/repo/Cargo.toml")
+[ "${#UPDATE_ARGS[@]}" -ge 2 ] || die "anti-vacuity: no scoped contract crates to update"
+
 check_rc=0
-CARGO_TARGET_DIR="$TARGET_DIR" cargo update --quiet 2>"$WORK/check.log" || check_rc=$?
+CARGO_TARGET_DIR="$TARGET_DIR" cargo update "${UPDATE_ARGS[@]}" --quiet 2>"$WORK/check.log" || check_rc=$?
 if [ "$check_rc" -eq 0 ]; then
     CARGO_TARGET_DIR="$TARGET_DIR" cargo check --examples --tests --quiet >>"$WORK/check.log" 2>&1 || check_rc=$?
 fi
 
+if [ "$check_rc" -ne 0 ]; then
+    tail -n 25 "$WORK/check.log" >&2
+    die "cargo check failed (rc=${check_rc}); refusing to push unverified pv-cookbook sync"
+fi
+
 if [ "$DRY_RUN" -eq 1 ]; then
-    printf 'PV_COOKBOOK_SYNC_STATUS=DRY_RUN version=%s bumped=%s check_rc=%s\n' "$VERSION" "$BUMPED" "$check_rc"
-    [ "$check_rc" -eq 0 ] || tail -n 20 "$WORK/check.log" >&2
-    exit "$check_rc"
+    printf 'PV_COOKBOOK_SYNC_STATUS=DRY_RUN version=%s bumped=%s check_rc=0\n' "$VERSION" "$BUMPED"
+    exit 0
 fi
 
 git add Cargo.toml Cargo.lock 2>/dev/null || git add Cargo.toml
 TITLE="chore(deps): sync provable-contracts/aprender-contracts to ${VERSION}"
-STATUS_TAG="PASS"
 BODY="Automated post-publish sync after aprender v${VERSION} crates.io SMOKE_RESULT PASS.
-- Bumped ${BUMPED} contract crate pin(s) in \`Cargo.toml\` and regenerated \`Cargo.lock\`.
+- Bumped ${BUMPED} contract crate pin(s) in \`Cargo.toml\` and scoped \`cargo update\` on contract crates only.
 - \`cargo check --examples --tests\`: PASS."
-
-if [ "$check_rc" -ne 0 ]; then
-    TITLE="[needs-fix] ${TITLE}"
-    STATUS_TAG="NEEDS_FIX"
-    ERR_TAIL=$(tail -n 25 "$WORK/check.log")
-    BODY="Automated post-publish sync after aprender v${VERSION} crates.io SMOKE_RESULT PASS.
-- Bumped ${BUMPED} contract crate pin(s) in \`Cargo.toml\` and regenerated \`Cargo.lock\`.
-- \`cargo check --examples --tests\`: FAILED (rc=${check_rc}):
-\`\`\`
-${ERR_TAIL}
-\`\`\`"
-fi
 
 git commit -m "$TITLE" --quiet
 git push -u origin "$BRANCH" --quiet
 PR_URL=$("$GH_BIN" pr create --repo "$REPO" --head "$BRANCH" --base main --title "$TITLE" --body "$BODY")
-printf 'PV_COOKBOOK_SYNC_STATUS=%s version=%s bumped=%s pr=%s\n' "$STATUS_TAG" "$VERSION" "$BUMPED" "$PR_URL"
+printf 'PV_COOKBOOK_SYNC_STATUS=PASS version=%s bumped=%s pr=%s\n' "$VERSION" "$BUMPED" "$PR_URL"
