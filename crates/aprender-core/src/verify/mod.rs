@@ -34,6 +34,8 @@ pub mod kernel_sentinel;
 /// CRUX Magnitude L-2 (#8150): logits KL divergence & quant quality verdict.
 pub mod logits_kl;
 mod pipeline;
+/// CRUX Magnitude U-1 (#8150): serve-plan quant ladder fit evaluator.
+pub mod quant_ladder;
 mod report;
 mod stage;
 mod tolerance;
