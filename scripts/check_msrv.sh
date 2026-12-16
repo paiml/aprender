@@ -9,7 +9,7 @@ die() { printf 'check_msrv: error: %s\n' "$*" >&2; exit 2; }
 
 check_pkg_manifest() {
     awk '
-        /^[[:space:]]*\[[[:space:]]*["'\'']?workspace["'\'']?[[:space:]]*\][[:space:]]*(#.*)?$/ { has_ws = 1; in_pkg = 0; next }
+        /^[[:space:]]*\[[[:space:]]*["'\'']?workspace(\.[^]]*)?["'\'']?[[:space:]]*\][[:space:]]*(#.*)?$/ { has_ws = 1; in_pkg = 0; next }
         /^[[:space:]]*\[[[:space:]]*["'\'']?package["'\'']?[[:space:]]*\][[:space:]]*(#.*)?$/ { in_pkg = 1; has_pkg = 1; next }
         /^[[:space:]]*\[/ { in_pkg = 0 }
         /^[[:space:]]*["'\'']?package["'\'']?[[:space:]]*=/ { bad_inline = 1 }
