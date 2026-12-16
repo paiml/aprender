@@ -1,7 +1,7 @@
 use aprender_simbake::{bake_digest, parse_sim_fcpxml, SimProject};
 
-const FIX: &str = include_str!("fixtures/sim-skeleton/project.fcpxml");
-const EXPECTED: &str = include_str!("fixtures/sim-skeleton/expected-bake-digest.txt");
+const FIX: &str = include_str!("../fixtures/sim-skeleton/project.fcpxml");
+const EXPECTED: &str = include_str!("../fixtures/sim-skeleton/expected-bake-digest.txt");
 
 #[test]
 fn opsd1_matches_independent_known_answer() {

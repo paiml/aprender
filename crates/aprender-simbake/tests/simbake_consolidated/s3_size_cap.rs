@@ -8,12 +8,12 @@ use aprender_simbake::sim::{
 };
 use aprender_simbake::{bake_digest, parse_sim_fcpxml, sim::write};
 
-const PERSP_XML: &str = include_str!("fixtures/sim-synthetic/perspective.fcpxml");
-const ORTHO_XML: &str = include_str!("fixtures/sim-synthetic/orthographic.fcpxml");
+const PERSP_XML: &str = include_str!("../fixtures/sim-synthetic/perspective.fcpxml");
+const ORTHO_XML: &str = include_str!("../fixtures/sim-synthetic/orthographic.fcpxml");
 const PERSP_DIGEST: &str =
-    include_str!("fixtures/sim-synthetic/expected-bake-digest-perspective.txt");
+    include_str!("../fixtures/sim-synthetic/expected-bake-digest-perspective.txt");
 const ORTHO_DIGEST: &str =
-    include_str!("fixtures/sim-synthetic/expected-bake-digest-orthographic.txt");
+    include_str!("../fixtures/sim-synthetic/expected-bake-digest-orthographic.txt");
 
 #[test]
 fn s3_measures_s2_fixture_sizes_with_and_without_const_f64() {
