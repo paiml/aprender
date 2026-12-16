@@ -131,6 +131,27 @@ fn gated_glu(
         .collect())
 }
 
+fn resolve_norm_weight<'a>(
+    node: &InterpNode,
+    weights: &'a BTreeMap<String, Vec<f32>>,
+    expected_len: usize,
+) -> Result<Option<&'a [f32]>, String> {
+    let Some(key) = node.weight.as_deref() else {
+        return Ok(None);
+    };
+    let w = weights
+        .get(key)
+        .ok_or_else(|| format!("missing norm weight `{key}` for node `{}`", node.id))?;
+    if w.len() != expected_len {
+        return Err(format!(
+            "norm weight `{key}` length mismatch for `{}`: {} vs {expected_len}",
+            node.id,
+            w.len()
+        ));
+    }
+    Ok(Some(w.as_slice()))
+}
+
 fn eval_node(
     node: &InterpNode,
     acts: &BTreeMap<String, Vec<f32>>,
@@ -148,11 +169,19 @@ fn eval_node(
     let x = acts
         .get(input_key)
         .ok_or_else(|| format!("missing activation `{input_key}` for node `{}`", node.id))?;
-    let w = node.weight.as_deref().and_then(|k| weights.get(k));
     match id.as_str() {
-        "rmsnorm" => Ok(rmsnorm_f32(x, w.map(Vec::as_slice), 1e-5)),
-        "layernorm" => Ok(layernorm_f32(x, w.map(Vec::as_slice), 1e-5)),
+        "rmsnorm" => Ok(rmsnorm_f32(
+            x,
+            resolve_norm_weight(node, weights, x.len())?,
+            1e-5,
+        )),
+        "layernorm" => Ok(layernorm_f32(
+            x,
+            resolve_norm_weight(node, weights, x.len())?,
+            1e-5,
+        )),
         "linear" | "lm_head" => {
+            let w = node.weight.as_deref().and_then(|k| weights.get(k));
             let mat = w.ok_or_else(|| format!("missing weight for `{}`", node.id))?;
             if x.is_empty() || mat.len() % x.len() != 0 {
                 return Err(format!("weight shape mismatch for `{}`", node.id));
@@ -160,6 +189,14 @@ fn eval_node(
             Ok(matvec_f32(x, mat, mat.len() / x.len()))
         },
         "residual_add" => {
+            if x.len() != residual.len() {
+                return Err(format!(
+                    "residual_add length mismatch for `{}`: {} vs {}",
+                    node.id,
+                    x.len(),
+                    residual.len()
+                ));
+            }
             let added: Vec<f32> = x.iter().zip(residual.iter()).map(|(a, b)| a + b).collect();
             residual.clone_from(&added);
             Ok(added)

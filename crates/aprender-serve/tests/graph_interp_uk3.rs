@@ -107,4 +107,61 @@ fn uk3_negative_control_refuses_unimplemented_rope_moe_and_qwen4_before_reading_
     let err2 = GraphInterpreter::from_json(&serde_json::to_string(&llama.spec).expect("json"))
         .expect_err("rope/gqa must be refused rather than silently falling through to identity");
     assert!(err2.contains("rope") && err2.contains("gqa"), "got: {err2}");
+
+    // 3. Missing declared norm weight must fail closed instead of substituting unit gain.
+    let bad_norm = ModelGraphSpec {
+        architecture: "bad_norm".to_string(),
+        model_types: vec!["bad_norm".to_string()],
+        hidden_size: 2,
+        num_layers: 1,
+        num_heads: 1,
+        num_kv_heads: 1,
+        nodes: vec![GraphNode {
+            id: "n0".to_string(),
+            op: OpKind::RmsNorm,
+            inputs: vec!["hidden_in".to_string()],
+            weight: Some("missing.weight".to_string()),
+        }],
+    };
+    let ni = GraphInterpreter::from_json(&serde_json::to_string(&bad_norm).expect("json"))
+        .expect("parse");
+    let nerr = ni
+        .forward_hidden(&[1.0, 2.0], &BTreeMap::new())
+        .expect_err("missing norm weight must fail closed");
+    assert!(
+        nerr.contains("missing norm weight `missing.weight`"),
+        "got: {nerr}"
+    );
+
+    // 4. residual_add with mismatched lengths must fail closed instead of truncating.
+    let bad_res = ModelGraphSpec {
+        architecture: "bad_res".to_string(),
+        model_types: vec!["bad_res".to_string()],
+        hidden_size: 2,
+        num_layers: 1,
+        num_heads: 1,
+        num_kv_heads: 1,
+        nodes: vec![
+            GraphNode {
+                id: "proj".to_string(),
+                op: OpKind::Linear,
+                inputs: vec!["hidden_in".to_string()],
+                weight: Some("w".to_string()),
+            },
+            GraphNode {
+                id: "res".to_string(),
+                op: OpKind::ResidualAdd,
+                inputs: vec!["proj".to_string()],
+                weight: None,
+            },
+        ],
+    };
+    let mut w = BTreeMap::new();
+    w.insert("w".to_string(), vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0]); // 3x2 -> len 3 != len 2
+    let ri =
+        GraphInterpreter::from_json(&serde_json::to_string(&bad_res).expect("json")).expect("res");
+    let rerr = ri
+        .forward_hidden(&[1.0, 2.0], &w)
+        .expect_err("mismatched residual_add must fail closed");
+    assert!(rerr.contains("residual_add length mismatch"), "got: {rerr}");
 }
