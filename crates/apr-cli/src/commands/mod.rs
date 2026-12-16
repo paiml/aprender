@@ -7,6 +7,7 @@
 
 pub mod ab_verdict;
 pub(crate) mod aliases;
+pub mod decode_floor;
 pub mod parity_yardstick;
 pub mod quiet_host_gate;
 pub(crate) mod threshold_arg;

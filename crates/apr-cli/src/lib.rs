@@ -90,6 +90,11 @@ pub mod parity_yardstick {
         LEGACY_COSINE_BAR,
     };
 }
+pub mod decode_floor {
+    pub use crate::commands::decode_floor::{
+        evaluate_decode_floor, rank_decode_floor_rows, DecodeFloorRow,
+    };
+}
 
 // Public re-exports for integration tests
 pub mod qa_types {
