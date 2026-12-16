@@ -63,7 +63,7 @@ r3() {
     # case <name> <want fmt+test> <want coverage> <dirty 0|1> <gh> <cov rc> <cov sha> <rows...>
     case_() {
         local name=$1 want=$2 wcov=$3 dirty=$4 gh=$5 crc=$6 csha=$7 got; shift 7
-        printf '%s\n' "$@" | awk -F'|' 'NF { print $1 "\t" $2 "\t" $3 "\t" $4 "\t" $5 "\t2026-10-06T10:00:00Z" }' > "$d/rows.tsv"
+        printf '%s\n' "$@" | awk -F'|' 'NF { print $1 "\t" $2 "\t" $3 "\t" $4 "\t" $5 "\t2026-10-06T10:00:00Z\tpush" }' > "$d/rows.tsv"
         if [ "$dirty" = 1 ]; then printf 'y\n' > "$d/repo/f"; else git -C "$d/repo" checkout -q -- f; fi
         local tsv=""; [ "$gh" = gh ] && tsv="$d/rows.tsv"
         got=$(cd "$d/repo" && GH="$gh" SHA_CHECKS_TSV="$tsv" DOGFOOD_PHASE=pre-publish REPO_ROOT="$d/repo" \

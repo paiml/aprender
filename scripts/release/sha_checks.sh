@@ -27,27 +27,29 @@ set -uo pipefail
 GH=${GH:-gh}
 REPO=${SHA_CHECKS_REPO:-paiml/aprender}
 
-# fetch SHA -> TSV rows "<sha>\t<workflow>\t<check>\t<status>\t<conclusion>\t<startedAt>".
+# fetch SHA -> TSV rows "<sha>\t<workflow>\t<check>\t<status>\t<conclusion>\t<startedAt>\t<event>".
 fetch() {
-    local q='query($o:String!,$n:String!,$s:GitObjectID!){repository(owner:$o,name:$n){object(oid:$s){... on Commit{oid checkSuites(first:100){nodes{workflowRun{workflow{name}} checkRuns(first:100){nodes{name status conclusion startedAt}}}}}}}}'
+    local q='query($o:String!,$n:String!,$s:GitObjectID!){repository(owner:$o,name:$n){object(oid:$s){... on Commit{oid checkSuites(first:100){nodes{workflowRun{event workflow{name}} checkRuns(first:100){nodes{name status conclusion startedAt}}}}}}}}'
     "$GH" api graphql -f query="$q" -f o="${REPO%%/*}" -f n="${REPO#*/}" -f s="$1" \
         --jq '.data.repository.object as $c | $c.checkSuites.nodes[] | select(.workflowRun)
-              | .workflowRun.workflow.name as $w | .checkRuns.nodes[]
-              | [$c.oid, $w, .name, .status, (.conclusion // ""), (.startedAt // "")] | @tsv'
+              | .workflowRun.workflow.name as $w | (.workflowRun.event // "") as $e | .checkRuns.nodes[]
+              | [$c.oid, $w, .name, .status, (.conclusion // ""), (.startedAt // ""), $e] | @tsv'
 }
 
 # decide SHA ALT < TSV -> "ok <detail>" or "bad <why>" for ONE alternative "<wf>:<check>".
 # The newest start time decides. A run with no start time yet (queued) counts as newest, and
 # runs that disagree at that same newest time are red: a tie is not a green.
+# When SHA_CHECKS_EVENT is unset, it defaults to "push" (D-02 #8467: pull_request runs never satisfy
+# release/tag gates); callers may set SHA_CHECKS_EVENT="" explicitly only if event-agnostic.
 decide() {
-    local sha=$1 wf=${2%%:*} name=${2#*:} row
-    row=$(awk -F'\t' -v s="$sha" -v w="$wf" -v n="$name" '
-        $1 == s && $2 == w && $3 == n {
+    local sha=$1 wf=${2%%:*} name=${2#*:} ev=${SHA_CHECKS_EVENT-push} row
+    row=$(awk -F'\t' -v s="$sha" -v w="$wf" -v n="$name" -v ev="$ev" '
+        $1 == s && $2 == w && $3 == n && (ev == "" || $7 == ev) {
             ts = ($6 == "") ? "~" : $6; v = $4 "\t" $5
             if (!seen || ts "" > m "") { m = ts; best = v; tie = 0; seen = 1 }
             else if (ts "" == m "" && v != best) tie = 1 }
         END { if (seen) print (tie ? "TIE\tdisagreeing runs at one start time" : best) }')
-    [ -n "$row" ] || { echo "bad no '$name' run of workflow '$wf' on ${sha:0:10}"; return; }
+    [ -n "$row" ] || { echo "bad no '$name' run of workflow '$wf'${ev:+ (event=$ev)} on ${sha:0:10}"; return; }
     local st cc; st=$(cut -f1 <<<"$row"); cc=$(cut -f2 <<<"$row")
     if [ "$st" = COMPLETED ] && [ "$cc" = SUCCESS ]; then echo "ok $wf / $name SUCCESS on ${sha:0:10}"
     else echo "bad newest '$name' ($wf) on ${sha:0:10} is ${st}${cc:+ $cc}"; fi
@@ -88,7 +90,7 @@ self_test() {
     A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40})
     t() { # t <name> <want rc> <spec> <rows...>
         local name=$1 w=$2 spec=$3; shift 3
-        printf '%s\n' "$@" | sed 's/ | /\t/g' > "$d/rows.tsv"
+        printf '%s\n' "$@" | sed 's/ | /\t/g; s/$/\tpush/' > "$d/rows.tsv"
         SHA_CHECKS_TSV="$d/rows.tsv" main "$A" "$spec" > "$d/out" 2>&1; got=$?
         n=$((n + 1))
         if [ "$got" = "$w" ]; then printf 'ok    %-34s rc=%s %s\n' "$name" "$got" "$(head -c 90 "$d/out")"
@@ -119,7 +121,7 @@ self_test() {
     t coverage_other_sha_green   1 "$C" "$B | Coverage Nightly | coverage | COMPLETED | SUCCESS | 2026-10-06T10:00:00Z"
     t coverage_missing           1 "$C" "$A | CI | ci / gate | COMPLETED | SUCCESS | 2026-10-06T10:00:00Z"
     # Two SPECs: one red makes the whole call red.
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$A" CI "ci / gate" COMPLETED SUCCESS 2026-10-06T10:00:00Z > "$d/two.tsv"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\tpush\n' "$A" CI "ci / gate" COMPLETED SUCCESS 2026-10-06T10:00:00Z > "$d/two.tsv"
     SHA_CHECKS_TSV="$d/two.tsv" main "$A" "$G" "CI:workspace-test" > "$d/out" 2>&1; got=$?; n=$((n + 1))
     if [ "$got" = 1 ] && grep -q '^bad CI:workspace-test' "$d/out"; then echo "ok    one_of_two_red                     rc=1"
     else echo "FAIL  one_of_two_red rc=$got: $(cat "$d/out")"; fail=1; fi
@@ -129,6 +131,15 @@ self_test() {
     else echo "FAIL  github_read_failed rc=$got: $(cat "$d/out")"; fail=1; fi
     main "abc" "$G" > /dev/null 2>&1; got=$?; n=$((n + 1))
     if [ "$got" = 2 ]; then echo "ok    short_sha_is_usage                 rc=2"; else echo "FAIL  short_sha_is_usage rc=$got"; fail=1; fi
+    # D-02 (#8467): unset SHA_CHECKS_EVENT defaults to push, refusing green pull_request runs.
+    printf '%s\tCI\tworkspace-test\tCOMPLETED\tSUCCESS\t2026-10-06T10:00:00Z\tpull_request\n' "$A" > "$d/ev_pr.tsv"
+    (unset SHA_CHECKS_EVENT; SHA_CHECKS_TSV="$d/ev_pr.tsv" main "$A" "CI:workspace-test") > "$d/out" 2>&1; got=$?; n=$((n + 1))
+    if [ "$got" = 1 ] && grep -q 'event=push' "$d/out"; then echo "ok    unset_event_rejects_pull_request   rc=1"
+    else echo "FAIL  unset_event_rejects_pull_request rc=$got: $(cat "$d/out")"; fail=1; fi
+    printf '%s\tCI\tworkspace-test\tCOMPLETED\tSUCCESS\t2026-10-06T10:00:00Z\tpush\n' "$A" > "$d/ev_push.tsv"
+    (unset SHA_CHECKS_EVENT; SHA_CHECKS_TSV="$d/ev_push.tsv" main "$A" "CI:workspace-test") > "$d/out" 2>&1; got=$?; n=$((n + 1))
+    if [ "$got" = 0 ]; then echo "ok    unset_event_accepts_push           rc=0"
+    else echo "FAIL  unset_event_accepts_push rc=$got: $(cat "$d/out")"; fail=1; fi
     rm -rf "${d:?}"
     if [ "$fail" -eq 0 ]; then echo "sha_checks self-test: $n/$n"; return 0; fi
     echo "sha_checks self-test: FAILED"; return 1

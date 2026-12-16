@@ -32,7 +32,7 @@ SUBJECT="$ROOT/scripts/release/autopilot.sh"
 # it with stubs, print a transcript (SAY/DIE/GIT-TAG/GIT-PUSH lines, then the CALL order).
 # Returns 2 if the function is missing.
 run_cut_tag() {
-    local ap=$1 grc=$2 mrc=${3:-0} crc=${4:-0} rdy=${5:-pass} jrc=${6:-0} pol=${7:-none} mdl=${8:-crux} arc=${9:-0} d fn pfn
+    local ap=$1 grc=$2 mrc=${3:-0} crc=${4:-0} rdy=${5:-pass} jrc=${6:-0} pol=${7:-none} mdl=${8:-crux} arc=${9:-0} sharc=${10:-0} d fn pfn
     d=$(mktemp -d) || return 2
     fn=$(awk '/^cut_tag\(\) \{/,/^\}/' "$ap")
     [ -n "$fn" ] || { rmtree "$d"; return 2; }
@@ -69,6 +69,8 @@ run_cut_tag() {
     printf '#!/usr/bin/env bash\necho CALL-COVJOB >> %q\nexit %s\n' "$d/calls" "$jrc" > "$d/scripts/release/tag_coverage_gate.sh"
     # #4950 G1: the pre-push tag guard's --arm-release, for exactly the tag being cut
     printf '#!/usr/bin/env bash\n[ "$1 $2" = "--arm-release v0.0.0" ] && [ "$3" -le 300 ] 2>/dev/null && echo CALL-ARM >> %q\nexit %s\n' "$d/calls" "$arc" > "$d/scripts/hooks/pre-push-tags.sh"
+    # D-02 (#8467): sha_checks.sh for CI:workspace-test push run on the commit being tagged
+    printf '#!/usr/bin/env bash\n[ "${SHA_CHECKS_EVENT:-}" = "push" ] && [ "$1 $2" = "deadbeef CI:workspace-test" ] && echo CALL-SHA-CHECKS >> %q\nexit %s\n' "$d/calls" "$sharc" > "$d/scripts/release/sha_checks.sh"
     {
         printf 'set -uo pipefail\n'
         printf 'REPO_ROOT=%q\nLOG=%q\nAP=%q\n' "$d" "$d/log" "$d/ap"
@@ -177,9 +179,9 @@ judge() {
     out=$(run_cut_tag "$ap" 0) || true
     if grep -q 'GIT-TAG' <<< "$out"; then printf 'ok    gate rc=0 -> the tag is cut\n'
     else printf 'FAIL  gate rc=0 -> NO tag was cut\n%s\n' "$out" >&2; bad=1; fi
-    # #4950 G1: the tag, then its one-shot arm for the pre-push guard (for 300 s at most), then the push
-    if grep -q '^ORDER CALL-GIT-tag CALL-ARM CALL-GIT-push $' <<< "$out"; then printf 'ok    all clean -> the tag, arm it, push it\n'
-    else printf 'FAIL  all clean did not run tag -> arm -> push\n%s\n' "$out" >&2; bad=1; fi
+    # #4950 G1 + D-02 (#8467): sha_checks CI:workspace-test, then tag, arm, push
+    if grep -q '^ORDER CALL-SHA-CHECKS CALL-GIT-tag CALL-ARM CALL-GIT-push $' <<< "$out"; then printf 'ok    all clean -> sha_checks, tag, arm, push\n'
+    else printf 'FAIL  all clean did not run sha_checks -> tag -> arm -> push\n%s\n' "$out" >&2; bad=1; fi
 
     # #3715 B1: no ENFORCED readiness Pass for exactly this version+commit -> no tag, nothing carried
     for r in absent report stale; do
@@ -209,6 +211,11 @@ judge() {
     if grep -q 'GIT-PUSH' <<< "$out" || ! grep -q '^DIE arming v0.0.0 .*pre-push tag guard failed' <<< "$out"; then
         printf 'FAIL  arm rc=2 -> the tag was pushed unarmed, or the refusal named another cause\n%s\n' "$out" >&2; bad=1
     else printf 'ok    arm rc=2 -> tag not pushed\n'; fi
+    # D-02 (#8467): commit has no green CI:workspace-test push run (red/cancelled/absent) -> no tag
+    out=$(run_cut_tag "$ap" 0 0 0 pass 0 none crux 0 1) || true
+    if grep -q 'GIT-TAG' <<< "$out" || ! grep -q '^DIE D-02: commit deadbeef has no green CI:workspace-test' <<< "$out"; then
+        printf 'FAIL  D-02 sha_checks rc=1 -> a tag was cut or the refusal named another cause\n%s\n' "$out" >&2; bad=1
+    else printf 'ok    D-02 sha_checks rc=1 -> no tag (red/cancelled workspace-test refused)\n'; fi
     # #4950 G2, over the WHOLE autopilot: GitHub polls share one hourly budget, so every wait is
     # AP_POLL (at least 300 s) or the one AP_SETTLE after a dispatch; the crates.io index settle is not a poll
     out=$(awk '/^[[:space:]]*#/ { next }
@@ -294,6 +301,18 @@ if [ "${1:-}" = "--self-test" ]; then
     else
         ok "mutant 13: arm call deleted -> RED"
     fi
+    # M16/M17 (D-02 #8467): sha_checks call deleted or its die verdict discarded -> RED.
+    grep -v 'sha_checks.sh" "\$gc" "CI:workspace-test"' "$SUBJECT" > "$d/m16.sh"
+    sed 's/|| die "D-02: commit \$gc has no green CI:workspace-test/|| true; : "/' "$SUBJECT" > "$d/m17.sh"
+    for mu in 16 17; do
+        if cmp -s "$SUBJECT" "$d/m$mu.sh"; then
+            nok "MUTANT $mu could not be built -- the D-02 sha_checks line did not match; vacuous"
+        elif judge "$d/m$mu.sh" > "$d/m$mu.out" 2>&1; then
+            nok "MUTANT $mu (D-02 CI:workspace-test tag gate weakened) PASSED"
+        else
+            ok "mutant $mu: D-02 CI:workspace-test tag gate weakened -> RED"
+        fi
+    done
     # M14/M15: the poll interval lowered, once globally and once at a single wait.
     sed 's/^AP_POLL=300;/AP_POLL=60;/' "$SUBJECT" > "$d/m14.sh"
     awk '!d && /sleep "\$AP_POLL"/ { sub(/sleep "\$AP_POLL"/, "sleep 60"); d = 1 } { print }' "$SUBJECT" > "$d/m15.sh"
