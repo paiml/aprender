@@ -249,4 +249,20 @@ fn d16_idempotent_reconnect_then_disconnect_preserves_original_state() {
         disconnect_agent_config(AgentTarget::ClaudeCode, same_plan.updated_config, None),
         Ok(preset_same)
     );
+
+    // Case 4: pre-existing explicit null -> connect -> disconnect restores explicit null key.
+    let explicit_null = json!({"anthropicBaseUrl": null, "theme": "dark"});
+    let null_plan = plan_agent_connect(
+        AgentTarget::ClaudeCode,
+        URL,
+        true,
+        ALL,
+        Some(explicit_null.clone()),
+    )
+    .expect("connect with explicit null");
+    assert_eq!(null_plan.previous_endpoint_value, Some(json!(null)));
+    assert_eq!(
+        disconnect_agent_config(AgentTarget::ClaudeCode, null_plan.updated_config, None),
+        Ok(explicit_null)
+    );
 }

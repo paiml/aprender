@@ -170,6 +170,13 @@ pub fn plan_agent_connect(
     )
 }
 
+fn decode_backup(val: &Value) -> Option<Value> {
+    let obj = val.as_object()?;
+    (obj.get("present").and_then(Value::as_bool) == Some(true))
+        .then(|| obj.get("value").cloned())
+        .flatten()
+}
+
 /// Plan an `apr connect` update with an explicit [`ConnectScope`].
 pub fn plan_agent_connect_with_scope(
     agent: AgentTarget,
@@ -210,14 +217,14 @@ pub fn plan_agent_connect_with_scope(
         obj.get(endpoint_key).cloned()
     } else {
         if !obj.contains_key(backup_key) {
-            let orig = obj.get(endpoint_key).cloned().unwrap_or(Value::Null);
-            obj.insert(backup_key.to_string(), orig);
+            let entry = match obj.get(endpoint_key) {
+                Some(v) => serde_json::json!({"present": true, "value": v}),
+                None => serde_json::json!({"present": false}),
+            };
+            obj.insert(backup_key.to_string(), entry);
         }
         obj.insert(endpoint_key.to_string(), target_val);
-        match obj.get(backup_key) {
-            Some(Value::Null) | None => None,
-            Some(v) => Some(v.clone()),
-        }
+        obj.get(backup_key).and_then(decode_backup)
     };
     let run_command = match agent {
         AgentTarget::ClaudeCode => format!("ANTHROPIC_BASE_URL={base_url} claude"),
@@ -248,8 +255,7 @@ pub fn disconnect_agent_config(
         return Err(ConnectError::ConfigNotObject);
     };
     let restore = match obj.remove(agent.backup_key()) {
-        Some(Value::Null) => None,
-        Some(prev) => Some(prev),
+        Some(ref b) => decode_backup(b),
         None => previous_value,
     };
     match restore {
