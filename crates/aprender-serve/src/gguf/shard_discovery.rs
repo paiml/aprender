@@ -1,11 +1,12 @@
 //! #8079 / G-4: Multi-shard GGUF sibling discovery (`*-00001-of-00002.gguf`)
-//! and cross-shard tensor index resolution.
+//! and cross-shard tensor index resolution (library surface).
 //!
 //! Frontier models (e.g. `Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf`) split
 //! tensors across numbered shards (`per_layer_token_embd.weight` in shard 2).
-//! Opening shard 1 alone fails with misleading missing-tensor errors; this
-//! module discovers all sibling shards `00001..=MMMMM`, fails closed naming any
-//! missing shard file, and resolves tensors across the full shard set.
+//! This module provides the reusable discovery + index surface and
+//! [`super::qwen4_split_reader::Qwen4SplitReader::open_from_shard`]; wiring
+//! into the production `apr run` dense GGUF loader follows with Qwen4 forward
+//! pass support in `#8079`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -134,7 +135,7 @@ fn scan_sibling_shards(parent: &Path, spec: &GgufShardSpec) -> BTreeMap<usize, P
     };
     for p in entries.flatten().map(|e| e.path()).filter(|p| p.is_file()) {
         if let Some(other) = parse_gguf_shard_name(&p) {
-            if other.stem == spec.stem && other.total == spec.total {
+            if other.stem.eq_ignore_ascii_case(&spec.stem) && other.total == spec.total {
                 by_index.entry(other.index).or_insert(p);
             }
         }
