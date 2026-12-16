@@ -7,10 +7,17 @@ use std::fmt;
 /// Minimum context length required for a `ttft_4k_ms` long-context receipt (L-6).
 pub const MIN_TTFT_4K_CTX_LEN: usize = 4096;
 
-/// L-5 & L-6: Symmetric `llama.cpp` inference parity receipt.
+/// Required `llama.cpp` build flag for symmetric parity receipts (L-5 / D-08).
+pub const REQUIRED_FLASH_ATTN_FLAG: &str = "GGML_FLASH_ATTN";
+
+/// Required length of a pinned `llama.cpp` full Git commit SHA (D-08).
+pub const COMMIT_SHA_LEN: usize = 40;
+
+/// L-5 & L-6: Input parameters for validating a `llama.cpp` parity receipt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LlamaCppParityReceipt {
+pub struct LlamaCppParityInput {
     pub llama_cpp_commit: String,
+    pub build_flags: Vec<String>,
     pub apr_kv_dtype: String,
     pub llama_kv_dtype: String,
     pub apr_ctx_len: usize,
@@ -18,60 +25,98 @@ pub struct LlamaCppParityReceipt {
     pub cold_cache: bool,
     pub ttft_4k_ms: f64,
     pub c4_aggregate_tok_s: f64,
+    pub ttft_8k_ms: f64,
+    pub c8_aggregate_tok_s: f64,
+}
+
+/// L-5 & L-6: Symmetric `llama.cpp` inference parity receipt.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LlamaCppParityReceipt {
+    pub llama_cpp_commit: String,
+    pub build_flags: Vec<String>,
+    pub apr_kv_dtype: String,
+    pub llama_kv_dtype: String,
+    pub apr_ctx_len: usize,
+    pub llama_ctx_len: usize,
+    pub cold_cache: bool,
+    pub ttft_4k_ms: f64,
+    pub c4_aggregate_tok_s: f64,
+    pub ttft_8k_ms: f64,
+    pub c8_aggregate_tok_s: f64,
     pub eligible: bool,
     pub reason: Option<String>,
 }
 
-/// L-5 & L-6: Validate and classify a `llama.cpp` parity receipt.
-#[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn classify_llamacpp_receipt(
-    llama_cpp_commit: impl Into<String>,
-    apr_kv_dtype: impl Into<String>,
-    llama_kv_dtype: impl Into<String>,
-    apr_ctx_len: usize,
-    llama_ctx_len: usize,
-    cold_cache: bool,
-    ttft_4k_ms: f64,
-    c4_aggregate_tok_s: f64,
-) -> LlamaCppParityReceipt {
-    let llama_cpp_commit = llama_cpp_commit.into();
-    let apr_kv_dtype = apr_kv_dtype.into();
-    let llama_kv_dtype = llama_kv_dtype.into();
-
-    let reason = if llama_cpp_commit.trim().len() < 7 {
-        Some("unpinned llama_cpp_commit".to_string())
-    } else if apr_kv_dtype != llama_kv_dtype {
+fn validate_commit_sha(commit: &str) -> Option<String> {
+    if commit.trim().is_empty() {
+        Some("llama_cpp_commit is empty".to_string())
+    } else if commit.bytes().any(|b| !b.is_ascii_hexdigit()) {
+        Some(format!("llama_cpp_commit has non-hex chars: `{commit}`"))
+    } else if commit.bytes().any(|b| b.is_ascii_uppercase()) {
+        Some("llama_cpp_commit must be lowercase hex".to_string())
+    } else if commit.len() != COMMIT_SHA_LEN {
         Some(format!(
-            "KV dtype mismatch: apr={apr_kv_dtype} vs llama.cpp={llama_kv_dtype}"
+            "llama_cpp_commit must be {COMMIT_SHA_LEN} lowercase hex chars, got {}",
+            commit.len()
         ))
-    } else if apr_ctx_len != llama_ctx_len {
-        Some(format!(
-            "ctx_len mismatch: apr={apr_ctx_len} vs llama.cpp={llama_ctx_len}"
-        ))
-    } else if apr_ctx_len < MIN_TTFT_4K_CTX_LEN {
-        Some(format!(
-            "ctx_len {apr_ctx_len} < {MIN_TTFT_4K_CTX_LEN} required for ttft_4k_ms"
-        ))
-    } else if !cold_cache {
-        Some("warm prompt cache: cold_cache required for parity".to_string())
-    } else if !ttft_4k_ms.is_finite() || ttft_4k_ms <= 0.0 {
-        Some("ttft_4k_ms must be finite and > 0".to_string())
-    } else if !c4_aggregate_tok_s.is_finite() || c4_aggregate_tok_s <= 0.0 {
-        Some("c4_aggregate_tok_s must be finite and > 0".to_string())
     } else {
         None
+    }
+}
+
+fn validate_positive(name: &str, value: f64) -> Option<String> {
+    (!value.is_finite() || value <= 0.0).then(|| format!("{name} must be finite and > 0"))
+}
+
+/// L-5 & L-6: Validate and classify a `llama.cpp` parity receipt.
+#[must_use]
+pub fn classify_llamacpp_receipt(input: LlamaCppParityInput) -> LlamaCppParityReceipt {
+    let has_fa = input
+        .build_flags
+        .iter()
+        .any(|f| f.trim() == REQUIRED_FLASH_ATTN_FLAG);
+    let reason = if let Some(err) = validate_commit_sha(&input.llama_cpp_commit) {
+        Some(err)
+    } else if !has_fa {
+        Some(format!(
+            "missing required build flag `{REQUIRED_FLASH_ATTN_FLAG}`"
+        ))
+    } else if input.apr_kv_dtype != input.llama_kv_dtype {
+        Some(format!(
+            "KV dtype mismatch: apr={} vs llama.cpp={}",
+            input.apr_kv_dtype, input.llama_kv_dtype
+        ))
+    } else if input.apr_ctx_len != input.llama_ctx_len {
+        Some(format!(
+            "ctx_len mismatch: apr={} vs llama.cpp={}",
+            input.apr_ctx_len, input.llama_ctx_len
+        ))
+    } else if input.apr_ctx_len < MIN_TTFT_4K_CTX_LEN {
+        Some(format!(
+            "ctx_len {} < {MIN_TTFT_4K_CTX_LEN} required for ttft_4k_ms",
+            input.apr_ctx_len
+        ))
+    } else if !input.cold_cache {
+        Some("warm prompt cache: cold_cache required for parity".to_string())
+    } else {
+        validate_positive("ttft_4k_ms", input.ttft_4k_ms)
+            .or_else(|| validate_positive("c4_aggregate_tok_s", input.c4_aggregate_tok_s))
+            .or_else(|| validate_positive("ttft_8k_ms", input.ttft_8k_ms))
+            .or_else(|| validate_positive("c8_aggregate_tok_s", input.c8_aggregate_tok_s))
     };
 
     LlamaCppParityReceipt {
-        llama_cpp_commit,
-        apr_kv_dtype,
-        llama_kv_dtype,
-        apr_ctx_len,
-        llama_ctx_len,
-        cold_cache,
-        ttft_4k_ms,
-        c4_aggregate_tok_s,
+        llama_cpp_commit: input.llama_cpp_commit,
+        build_flags: input.build_flags,
+        apr_kv_dtype: input.apr_kv_dtype,
+        llama_kv_dtype: input.llama_kv_dtype,
+        apr_ctx_len: input.apr_ctx_len,
+        llama_ctx_len: input.llama_ctx_len,
+        cold_cache: input.cold_cache,
+        ttft_4k_ms: input.ttft_4k_ms,
+        c4_aggregate_tok_s: input.c4_aggregate_tok_s,
+        ttft_8k_ms: input.ttft_8k_ms,
+        c8_aggregate_tok_s: input.c8_aggregate_tok_s,
         eligible: reason.is_none(),
         reason,
     }
