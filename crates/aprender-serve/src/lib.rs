@@ -393,6 +393,8 @@ pub mod qwen4_qsa_ref;
 pub mod registry;
 #[cfg(all(test, feature = "server"))]
 mod registry_tests;
+/// CRUX Magnitude L-3 (#8150): rival cache-state & runner eligibility receipt.
+pub mod rival_receipt;
 pub mod safetensors;
 /// SafeTensors CUDA inference (PMAT-116)
 ///
