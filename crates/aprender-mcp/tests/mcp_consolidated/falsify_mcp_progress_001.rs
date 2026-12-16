@@ -1,4 +1,3 @@
-#![cfg(feature = "apr-tools")] // apr's own tools (PMAT-3954: they exist only under this feature)
 //! FALSIFY-MCP-PROGRESS-001 — MCP `notifications/progress` for `apr.finetune`.
 //!
 //! Spec: `docs/specifications/apr-mcp-server-spec.md` M3 milestone line 156
@@ -22,8 +21,6 @@
 //! `apr finetune` subprocess (which would require a GPU and a dataset) by
 //! driving `tools::finetune::stream_with_sink` against a mock script that
 //! prints three JSON lines and exits 0.
-
-#![allow(clippy::disallowed_methods)] // serde_json::json! expands to code that hits unwrap()
 
 use aprender_mcp::tools::finetune;
 use aprender_mcp::{AprMcpServer, JsonRpcNotification, JsonRpcRequest, NotificationSink};

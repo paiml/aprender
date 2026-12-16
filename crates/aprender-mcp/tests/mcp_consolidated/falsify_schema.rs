@@ -1,4 +1,3 @@
-#![cfg(feature = "apr-tools")] // apr's own tools (PMAT-3954: they exist only under this feature)
 //! FALSIFY-MCP-002 (strict slice) — every registered tool's `inputSchema` must
 //! compile as a valid JSON Schema Draft 7 document.
 //!
@@ -7,8 +6,6 @@
 //! that the schema validates against JSONSchema Draft 7. Compiling with
 //! `jsonschema::validator_for` performs meta-schema validation as a side
 //! effect, so a successful compile proves the schema is well-formed.
-
-#![allow(clippy::disallowed_methods)] // serde_json::json! / to_value expand to unwrap()
 
 use aprender_mcp::AprMcpServer;
 

@@ -1,10 +1,7 @@
-#![cfg(feature = "apr-tools")] // apr's own tools (PMAT-3954: they exist only under this feature)
 //! FALSIFY-MCP-001 + FALSIFY-MCP-002 (M1 subset) — protocol-level gates.
 //!
 //! These mirror the spec in `docs/specifications/apr-mcp-server-spec.md` and
 //! exercise `AprMcpServer` through its public JSON-RPC surface only.
-
-#![allow(clippy::disallowed_methods)] // serde_json::json! expands to code that hits unwrap()
 
 use aprender_mcp::{AprMcpServer, JsonRpcRequest, PROTOCOL_VERSION};
 use std::time::Instant;

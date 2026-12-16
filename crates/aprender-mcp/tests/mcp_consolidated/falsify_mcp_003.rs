@@ -1,4 +1,3 @@
-#![cfg(feature = "apr-tools")] // apr's own tools (PMAT-3954: they exist only under this feature)
 //! FALSIFY-MCP-003 — `apr.run` returns a JSON body whose shape matches
 //! `apr run --json` (model+text+tokens+tok_per_sec+...).
 //!
@@ -37,8 +36,6 @@
 //! The mock-subprocess + PATH-override pattern mirrors
 //! `tests/falsify_mcp_progress_001.rs` and `tests/falsify_mcp_006.rs`. It is
 //! deterministic, fast, and does not require a trained model.
-
-#![allow(clippy::disallowed_methods)] // serde_json::json! expands to code that hits unwrap()
 
 use aprender_mcp::tools::run;
 use std::io::Write;

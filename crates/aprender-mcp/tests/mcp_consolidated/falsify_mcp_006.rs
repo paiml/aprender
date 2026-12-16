@@ -1,4 +1,3 @@
-#![cfg(feature = "apr-tools")] // apr's own tools (PMAT-3954: they exist only under this feature)
 //! FALSIFY-MCP-006 — `notifications/cancelled` during `apr.run` stops the
 //! spawned subprocess within the grace window and returns a partial result.
 //!
@@ -13,8 +12,6 @@
 //!    `AprMcpServer::cancel_in_flight` signals the right worker's cancel
 //!    channel keyed by JSON-RPC id, is idempotent, and is a no-op for ids
 //!    that never existed.
-
-#![allow(clippy::disallowed_methods)] // serde_json::json! expands to code that hits unwrap()
 
 use aprender_mcp::AprMcpServer;
 use std::sync::mpsc;
