@@ -48,6 +48,10 @@ fn pv1_scaffold_escapes_yaml_special_chars_in_contract_id() {
         "hash # comment",
         "a\u{7f}b",
         "c1\u{0085}ctrl",
+        "a\u{fffe}b",
+        "a\u{ffff}b",
+        "a\u{fdd0}b",
+        "a\u{1fffe}b",
     ] {
         let yaml = EntityStyle::Kernel.scaffold_yaml(special);
         let res = validate_entity_yaml(EntityStyle::Kernel, &yaml);
