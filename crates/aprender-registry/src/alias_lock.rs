@@ -361,4 +361,30 @@ mod tests {
             matches!(hex_branch, AliasLockError::BranchRevisionNotAllowed { ref revision, .. } if revision == "cafebabe")
         );
     }
+
+    #[test]
+    fn d10_invalid_pinned_commit_refuses_with_invalid_commit() {
+        let upper = "A".repeat(40);
+        for bad in ["not-a-sha", "cafebabe", upper.as_str()] {
+            let mut lock = AliasLockFile::new();
+            lock.entries.insert(
+                "bad-alias".to_string(),
+                PinnedAlias {
+                    repo: "Qwen/Qwen3.5-2B-GGUF".to_string(),
+                    commit: bad.to_string(),
+                    sha256: None,
+                    file_digests: BTreeMap::new(),
+                },
+            );
+            let err = lock.resolve("bad-alias", None, None).expect_err("invalid commit refused");
+            assert_eq!(
+                err,
+                AliasLockError::InvalidCommit {
+                    alias: "bad-alias".to_string(),
+                    commit: bad.to_string(),
+                }
+            );
+            assert!(err.to_string().contains("bad-alias"));
+        }
+    }
 }
