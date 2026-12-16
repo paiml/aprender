@@ -87,12 +87,21 @@ impl fmt::Display for ShardDiscoveryError {
 
 impl std::error::Error for ShardDiscoveryError {}
 
-/// Parse `<stem>-NNNNN-of-MMMMM.gguf` from a file path, returning `None` for single-file GGUFs.
+/// Parse `<stem>-NNNNN-of-MMMMM.gguf` (case-insensitive `-of-` / `.gguf`) from a file path,
+/// returning `None` for single-file GGUFs.
 #[must_use]
 pub fn parse_gguf_shard_name(path: &Path) -> Option<GgufShardSpec> {
     let fname = path.file_name()?.to_str()?;
-    let base = fname.strip_suffix(".gguf")?;
-    let (left, total_str) = base.rsplit_once("-of-")?;
+    let lower = fname.to_ascii_lowercase();
+    if !lower.ends_with(".gguf") {
+        return None;
+    }
+    let base_len = fname.len() - ".gguf".len();
+    let base = &fname[..base_len];
+    let lower_base = &lower[..base_len];
+    let of_pos = lower_base.rfind("-of-")?;
+    let left = &base[..of_pos];
+    let total_str = &base[of_pos + 4..];
     let (stem, idx_str) = left.rsplit_once('-')?;
     if stem.is_empty() || idx_str.is_empty() || total_str.is_empty() {
         return None;
@@ -115,34 +124,51 @@ pub fn parse_gguf_shard_name(path: &Path) -> Option<GgufShardSpec> {
     })
 }
 
+fn scan_sibling_shards(parent: &Path, spec: &GgufShardSpec) -> BTreeMap<usize, PathBuf> {
+    let mut by_index = BTreeMap::new();
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return by_index;
+    };
+    for p in entries.flatten().map(|e| e.path()).filter(|p| p.is_file()) {
+        if let Some(other) = parse_gguf_shard_name(&p) {
+            if other.stem == spec.stem && other.total == spec.total {
+                by_index.entry(other.index).or_insert(p);
+            }
+        }
+    }
+    by_index
+}
+
 /// Discover all sibling GGUF shards in order `1..=M`.
 ///
 /// For a non-sharded `.gguf` path, returns `Ok(vec![path.to_path_buf()])`.
-/// For a sharded path, verifies every sibling shard exists on disk and fails
-/// closed naming the exact missing shard file if any is absent.
+/// For a sharded path, matches siblings by `(stem, index, total)` across both
+/// canonical zero-padded names and mixed-padding / case-variant filenames,
+/// failing closed naming the expected missing shard if any is absent.
 pub fn discover_gguf_shards(path: &Path) -> Result<Vec<PathBuf>, ShardDiscoveryError> {
     let Some(spec) = parse_gguf_shard_name(path) else {
         return Ok(vec![path.to_path_buf()]);
     };
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut by_index = scan_sibling_shards(parent, &spec);
     let mut shards = Vec::with_capacity(spec.total);
     for i in 1..=spec.total {
-        let name = format!(
+        if let Some(found) = by_index.remove(&i) {
+            shards.push(found);
+            continue;
+        }
+        let expected_path = parent.join(format!(
             "{}-{:0width$}-of-{:0width$}.gguf",
             spec.stem,
             i,
             spec.total,
             width = spec.width
-        );
-        let candidate = parent.join(name);
-        if !candidate.is_file() {
-            return Err(ShardDiscoveryError::MissingShard {
-                expected_path: candidate,
-                shard_index: i,
-                total_shards: spec.total,
-            });
-        }
-        shards.push(candidate);
+        ));
+        return Err(ShardDiscoveryError::MissingShard {
+            expected_path,
+            shard_index: i,
+            total_shards: spec.total,
+        });
     }
     Ok(shards)
 }

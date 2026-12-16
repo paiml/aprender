@@ -61,3 +61,22 @@ fn g4_negative_control_missing_shard2_fails_closed_naming_exact_file() {
         vec![single.to_path_buf()]
     );
 }
+
+#[test]
+fn g4_handles_mixed_padding_case_insensitive_and_split_reader_caller() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let s1 = tmp.path().join("Model-00001-of-00002.gguf");
+    let s2 = tmp.path().join("Model-2-OF-2.GGUF");
+    fs::write(&s1, b"GGUF").expect("write shard 1");
+    fs::write(&s2, b"GGUF").expect("write shard 2");
+
+    let discovered = discover_gguf_shards(&s1).expect("mixed padding + uppercase must discover");
+    assert_eq!(discovered, vec![s1, s2]);
+
+    // Production caller Qwen4SplitReader::open_from_shard fails closed on missing shard 2.
+    let solo = tmp.path().join("OnlyOne-00001-of-00002.gguf");
+    fs::write(&solo, b"GGUF").expect("write solo shard 1");
+    let err = realizar::gguf::qwen4_split_reader::Qwen4SplitReader::open_from_shard(&solo)
+        .expect_err("open_from_shard must fail closed on missing sibling shard");
+    assert!(err.to_string().contains("missing GGUF shard 2/2"));
+}
