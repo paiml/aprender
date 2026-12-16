@@ -1,8 +1,9 @@
 //! Falsification tests for v0.79.0 Spec W-1..W-3 (WASM linear memory, WebGPU probe & yield).
 
 use crate::wasm_budget::{
-    select_wasm_backend, validate_wasm_memory, validate_wasm_runtime_budget, validate_wasm_yield,
-    WasmBackend, WasmBudgetError, WasmCapabilities, WasmYieldConfig, BROWSER_WASM_MAX_LINEAR_BYTES,
+    plan_webgpu_tensor_bindings, select_wasm_backend, select_wasm_backend_with_split,
+    validate_wasm_memory, validate_wasm_runtime_budget, validate_wasm_yield, WasmBackend,
+    WasmBudgetError, WasmCapabilities, WasmYieldConfig, BROWSER_WASM_MAX_LINEAR_BYTES,
     MAX_WASM32_LINEAR_MEM_BYTES,
 };
 
@@ -85,6 +86,44 @@ fn w2_negative_control_512mib_buffer_exceeding_128mib_binding_downgrades_or_refu
 
     let forced_err = select_wasm_backend(caps, 512 * MIB, true)
         .expect_err("forced WebGPU over binding limit must refuse");
+    assert!(matches!(
+        forced_err,
+        WasmBudgetError::ForcedWebGpuBindingExceeded { .. }
+    ));
+}
+
+#[test]
+fn p10_over_binding_tensor_split_keeps_webgpu() {
+    assert_eq!(
+        plan_webgpu_tensor_bindings(256 * MIB, 128 * MIB, 2),
+        Some(2)
+    );
+    assert_eq!(plan_webgpu_tensor_bindings(512 * MIB, 128 * MIB, 2), None);
+    assert_eq!(plan_webgpu_tensor_bindings(64 * MIB, 0, 2), None);
+
+    let caps = WasmCapabilities {
+        webgpu_available: true,
+        max_storage_buffer_binding_size: 128 * MIB,
+        simd128_available: true,
+    };
+    let split = select_wasm_backend_with_split(caps, 256 * MIB, 2, false)
+        .expect("256 MiB across 2x128 MiB bindings stays on WebGPU");
+    assert_eq!(split.backend, WasmBackend::WebGpu);
+    assert_eq!(split.binding_count, 2);
+    assert!(split.downgrade_reason.is_none());
+
+    let downgraded = select_wasm_backend_with_split(caps, 512 * MIB, 2, false)
+        .expect("512 MiB exceeding 2x128 MiB bindings downgrades");
+    assert_eq!(downgraded.backend, WasmBackend::WasmSimd128);
+    assert_eq!(downgraded.binding_count, 0);
+    assert!(downgraded
+        .downgrade_reason
+        .as_deref()
+        .unwrap_or("")
+        .contains("maxStorageBufferBindingSize"));
+
+    let forced_err = select_wasm_backend_with_split(caps, 512 * MIB, 2, true)
+        .expect_err("forced WebGPU over multi-binding cap must refuse");
     assert!(matches!(
         forced_err,
         WasmBudgetError::ForcedWebGpuBindingExceeded { .. }

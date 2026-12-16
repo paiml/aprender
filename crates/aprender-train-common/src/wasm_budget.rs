@@ -176,6 +176,30 @@ pub struct WasmCapabilities {
 pub struct WasmBackendSelection {
     pub backend: WasmBackend,
     pub downgrade_reason: Option<String>,
+    #[serde(default)]
+    pub binding_count: usize,
+}
+
+/// P-10.3: Plan how many WebGPU storage bindings a tensor needs (`ceil(tensor / max_binding)`).
+///
+/// Returns `None` when `max_binding_bytes == 0`, `max_bindings_per_dispatch == 0`, or the
+/// required binding count exceeds `max_bindings_per_dispatch`.
+#[must_use]
+pub fn plan_webgpu_tensor_bindings(
+    tensor_bytes: u64,
+    max_binding_bytes: u64,
+    max_bindings_per_dispatch: usize,
+) -> Option<usize> {
+    if max_binding_bytes == 0 || max_bindings_per_dispatch == 0 {
+        return None;
+    }
+    let required = if tensor_bytes == 0 {
+        1
+    } else {
+        tensor_bytes.div_ceil(max_binding_bytes)
+    };
+    let count = usize::try_from(required).ok()?;
+    (count <= max_bindings_per_dispatch).then_some(count)
 }
 
 /// W-2: Select `WebGPU -> WasmSimd128 -> Scalar`, refusing forced WebGPU over binding limit.
@@ -184,11 +208,29 @@ pub fn select_wasm_backend(
     largest_tensor_bytes: u64,
     force_webgpu: bool,
 ) -> Result<WasmBackendSelection, WasmBudgetError> {
-    if caps.webgpu_available && largest_tensor_bytes <= caps.max_storage_buffer_binding_size {
-        return Ok(WasmBackendSelection {
-            backend: WasmBackend::WebGpu,
-            downgrade_reason: None,
-        });
+    select_wasm_backend_with_split(caps, largest_tensor_bytes, 1, force_webgpu)
+}
+
+/// P-10.3: Select `WebGPU -> WasmSimd128 -> Scalar`, splitting tensors across up to
+/// `max_bindings_per_dispatch` WebGPU storage bindings before downgrading or refusing.
+pub fn select_wasm_backend_with_split(
+    caps: WasmCapabilities,
+    largest_tensor_bytes: u64,
+    max_bindings_per_dispatch: usize,
+    force_webgpu: bool,
+) -> Result<WasmBackendSelection, WasmBudgetError> {
+    if caps.webgpu_available {
+        if let Some(binding_count) = plan_webgpu_tensor_bindings(
+            largest_tensor_bytes,
+            caps.max_storage_buffer_binding_size,
+            max_bindings_per_dispatch,
+        ) {
+            return Ok(WasmBackendSelection {
+                backend: WasmBackend::WebGpu,
+                downgrade_reason: None,
+                binding_count,
+            });
+        }
     }
     if force_webgpu {
         if !caps.webgpu_available {
@@ -201,7 +243,7 @@ pub fn select_wasm_backend(
     }
     let reason = if caps.webgpu_available {
         format!(
-            "tensor {largest_tensor_bytes} B > maxStorageBufferBindingSize {}",
+            "tensor {largest_tensor_bytes} B > maxStorageBufferBindingSize {} (max_bindings={max_bindings_per_dispatch})",
             caps.max_storage_buffer_binding_size
         )
     } else {
@@ -215,6 +257,7 @@ pub fn select_wasm_backend(
     Ok(WasmBackendSelection {
         backend,
         downgrade_reason: Some(reason),
+        binding_count: 0,
     })
 }
 
