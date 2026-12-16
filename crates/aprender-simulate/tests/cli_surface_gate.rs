@@ -26,6 +26,7 @@ const SUBCOMMANDS: &[&str] = &[
     "emc-check",
     "emc-validate",
     "list-emc",
+    "bake",
     "version",
 ];
 
