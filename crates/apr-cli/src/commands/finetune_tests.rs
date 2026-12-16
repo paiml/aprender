@@ -2782,7 +2782,7 @@ fn plan_jetson_seq_len_2048_refused() {
         Some("0.5B"),
         Some("classify"),
         2,
-        "safetensors",
+        "auto",
         false,
         Some(2048),
         true,
