@@ -2,6 +2,7 @@
 name = "ccpa-sft-export"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.91"
 description = "Convert CCPA Claude Code teacher.stream.ndjson captures into apr-code <tool_call> SFT JSONL for entrenar InstructSample fine-tuning."
 publish = false
 
