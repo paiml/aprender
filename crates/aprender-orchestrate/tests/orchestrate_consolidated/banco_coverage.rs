@@ -3,8 +3,6 @@
 //! Fixes: #54 (experiment compare, audio), #55 (file ops, RAG index, prompts),
 //! #56 (Ollama show/pull/delete, tool config, batch by ID).
 
-#![cfg(feature = "banco")]
-
 use std::time::Duration;
 
 async fn start_server() -> (String, tokio::task::JoinHandle<()>) {

@@ -5,8 +5,6 @@
 //!
 //! Fixes #58.
 
-#![cfg(feature = "banco")]
-
 use std::time::Duration;
 
 async fn start_server() -> (String, tokio::task::JoinHandle<()>) {
