@@ -111,3 +111,19 @@ fn j3_negative_control_oversized_seq_or_no_grad_checkpoint_refused() {
         Err(JetsonPlanError::GradCheckpointingRequired)
     );
 }
+
+#[test]
+fn j1_mem_available_caps_usable_headroom_under_pressure() {
+    let meminfo = "MemTotal:        8388608 kB\nMemAvailable:    1048576 kB\n";
+    let request = 4 * GIB + 512 * 1024 * 1024;
+    let err = check_uma_headroom_from_meminfo(meminfo, request, 0, 0, MIN_UMA_OS_RESERVE_BYTES)
+        .expect_err("4.5 GiB request must be refused when MemAvailable is only 1 GiB");
+    assert_eq!(
+        err,
+        JetsonPlanError::ExceedsUmaHeadroom {
+            requested_bytes: request,
+            usable_bytes: GIB,
+            deficit_bytes: request - GIB,
+        }
+    );
+}

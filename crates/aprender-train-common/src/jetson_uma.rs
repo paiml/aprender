@@ -131,31 +131,41 @@ pub fn check_uma_headroom(
     Ok(usable - requested)
 }
 
-/// J-1: Parse `MemTotal: <kB> kB` from `/proc/meminfo` into bytes; fails closed if missing, zero, or malformed.
-pub fn parse_proc_meminfo_total_bytes(content: &str) -> Result<u64, UmaError> {
+fn parse_meminfo_kib_field(content: &str, prefix: &str) -> Result<Option<u64>, UmaError> {
     let err = |msg: String| UmaError::HostUmaUnavailable(msg);
     for line in content.lines() {
-        let Some(rest) = line.strip_prefix("MemTotal:") else {
+        let Some(rest) = line.strip_prefix(prefix) else {
             continue;
         };
         let mut parts = rest.split_ascii_whitespace();
         let val_str = parts
             .next()
-            .ok_or_else(|| err("MemTotal missing value".into()))?;
+            .ok_or_else(|| err(format!("{prefix} missing value")))?;
         if parts.next() != Some("kB") || parts.next().is_some() {
-            return Err(err(format!("MemTotal unexpected unit/tokens: {rest:?}")));
+            return Err(err(format!("{prefix} unexpected unit/tokens: {rest:?}")));
         }
         let kib: u64 = val_str
             .parse()
-            .map_err(|_| err(format!("MemTotal invalid u64: {val_str:?}")))?;
-        if kib == 0 {
-            return Err(err("MemTotal reported 0 kB".into()));
-        }
-        return kib
+            .map_err(|_| err(format!("{prefix} invalid u64: {val_str:?}")))?;
+        let bytes = kib
             .checked_mul(1024)
-            .ok_or_else(|| err("MemTotal byte overflow".into()));
+            .ok_or_else(|| err(format!("{prefix} byte overflow")))?;
+        return Ok(Some(bytes));
     }
-    Err(err("MemTotal entry missing from /proc/meminfo".into()))
+    Ok(None)
+}
+
+/// J-1: Parse `MemTotal: <kB> kB` from `/proc/meminfo` into bytes; fails closed if missing, zero, or malformed.
+pub fn parse_proc_meminfo_total_bytes(content: &str) -> Result<u64, UmaError> {
+    let bytes = parse_meminfo_kib_field(content, "MemTotal:")?.ok_or_else(|| {
+        UmaError::HostUmaUnavailable("MemTotal entry missing from /proc/meminfo".into())
+    })?;
+    if bytes == 0 {
+        return Err(UmaError::HostUmaUnavailable(
+            "MemTotal reported 0 kB".into(),
+        ));
+    }
+    Ok(bytes)
 }
 
 /// J-1: Read host total unified memory in bytes from `/proc/meminfo`.
@@ -165,30 +175,7 @@ pub fn read_host_total_uma_bytes() -> Result<u64, UmaError> {
     parse_proc_meminfo_total_bytes(&content)
 }
 
-fn check_uma_report(
-    total_uma_bytes: u64,
-    model_bytes: u64,
-    kv_bytes: u64,
-    activations_bytes: u64,
-    os_reserve_bytes: u64,
-) -> Result<UmaBudgetReport, UmaError> {
-    let budget = UmaBudget {
-        total_uma_bytes,
-        os_reserve_bytes,
-    };
-    let remaining_bytes = check_uma_headroom(budget, model_bytes, kv_bytes, activations_bytes)?;
-    Ok(UmaBudgetReport {
-        total_uma_bytes,
-        os_reserve_bytes,
-        usable_bytes: total_uma_bytes.saturating_sub(os_reserve_bytes),
-        requested_bytes: model_bytes
-            .saturating_add(kv_bytes)
-            .saturating_add(activations_bytes),
-        remaining_bytes,
-    })
-}
-
-/// J-1: Deterministic UMA headroom check parsing total memory from a `/proc/meminfo` snapshot.
+/// J-1: Deterministic UMA headroom check parsing `MemTotal` (and capping by `MemAvailable` when present).
 pub fn check_uma_headroom_from_meminfo(
     meminfo: &str,
     model_bytes: u64,
@@ -196,26 +183,42 @@ pub fn check_uma_headroom_from_meminfo(
     activations_bytes: u64,
     os_reserve_bytes: u64,
 ) -> Result<UmaBudgetReport, UmaError> {
-    let total = parse_proc_meminfo_total_bytes(meminfo)?;
-    check_uma_report(
-        total,
-        model_bytes,
-        kv_bytes,
-        activations_bytes,
+    let total_uma_bytes = parse_proc_meminfo_total_bytes(meminfo)?;
+    let static_usable = total_uma_bytes.saturating_sub(os_reserve_bytes);
+    let usable_bytes = match parse_meminfo_kib_field(meminfo, "MemAvailable:")? {
+        Some(avail) => static_usable.min(avail),
+        None => static_usable,
+    };
+    let requested_bytes = model_bytes
+        .saturating_add(kv_bytes)
+        .saturating_add(activations_bytes);
+    if requested_bytes > usable_bytes {
+        return Err(UmaError::ExceedsUmaHeadroom {
+            requested_bytes,
+            usable_bytes,
+            deficit_bytes: requested_bytes - usable_bytes,
+        });
+    }
+    Ok(UmaBudgetReport {
+        total_uma_bytes,
         os_reserve_bytes,
-    )
+        usable_bytes,
+        requested_bytes,
+        remaining_bytes: usable_bytes - requested_bytes,
+    })
 }
 
-/// J-1: Check UMA headroom against live host `/proc/meminfo` before allocating tensors.
+/// J-1: Check UMA headroom against live host `/proc/meminfo` (respecting `MemAvailable`) before allocating tensors.
 pub fn check_host_uma_headroom(
     model_bytes: u64,
     kv_bytes: u64,
     activations_bytes: u64,
     os_reserve_bytes: u64,
 ) -> Result<UmaBudgetReport, UmaError> {
-    let total = read_host_total_uma_bytes()?;
-    check_uma_report(
-        total,
+    let content = std::fs::read_to_string("/proc/meminfo")
+        .map_err(|e| UmaError::HostUmaUnavailable(format!("failed to read /proc/meminfo: {e}")))?;
+    check_uma_headroom_from_meminfo(
+        &content,
         model_bytes,
         kv_bytes,
         activations_bytes,
