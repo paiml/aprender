@@ -26,7 +26,7 @@ check_pr_meta() {
         printf 'FAIL: empty PR body (anti-vacuity)\n'
         return 1
     fi
-    if printf '%s\n' "$body" | grep -qiE '(^|[^[:alnum:]_-])(close[sd]?|fix(e[sd])?|resolve[sd]?|refs?)[[:space:]:]+#[0-9]+'; then
+    if grep -qiE '(^|[^[:alnum:]_-])(close[sd]?|fix(e[sd])?|resolve[sd]?|refs?)[[:space:]:]+#[0-9]+' <<<"$body"; then
         printf 'PASS: milestone=%s and body carries issue reference\n' "$milestone"
         return 0
     fi
