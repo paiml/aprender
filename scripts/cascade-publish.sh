@@ -893,6 +893,10 @@ if [ $ALL_OK -eq 1 ]; then
   smoke_rc=0
   bash "$REPO_ROOT/scripts/post_publish_smoke.sh" --version "$TARGET_VERSION" \
     --train-published "$TARGET_VERSION" $SMOKE_FLAGS || smoke_rc=$?
+  if [ "$smoke_rc" -eq 0 ] && [ -z "$SMOKE_FLAGS" ] && [ -x "$REPO_ROOT/scripts/sync_apr_cookbook.sh" ]; then
+    echo "=== Post-Smoke: syncing paiml/apr-cookbook to $TARGET_VERSION ==="
+    bash "$REPO_ROOT/scripts/sync_apr_cookbook.sh" "$TARGET_VERSION" --non-blocking || true
+  fi
   exit "$smoke_rc"
 else
   exit 1
