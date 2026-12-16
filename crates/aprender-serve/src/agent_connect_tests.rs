@@ -265,4 +265,11 @@ fn d16_idempotent_reconnect_then_disconnect_preserves_original_state() {
         disconnect_agent_config(AgentTarget::ClaudeCode, null_plan.updated_config, None),
         Ok(explicit_null)
     );
+
+    // Case 5: unconnected config (no backup key) -> disconnect leaves user endpoint untouched!
+    let unconnected = json!({"anthropicBaseUrl": "https://api.anthropic.com"});
+    assert_eq!(
+        disconnect_agent_config(AgentTarget::ClaudeCode, unconnected.clone(), None),
+        Ok(unconnected)
+    );
 }

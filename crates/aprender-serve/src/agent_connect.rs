@@ -244,8 +244,9 @@ pub fn plan_agent_connect_with_scope(
 }
 
 /// Reverse an `apr connect` write on `existing_config`: restores the embedded
-/// backup key when present (or `previous_value` as fallback), removing the
-/// endpoint key only when originally unset, and always strips the backup key.
+/// backup key when present (removing the endpoint key only when originally
+/// unset) and strips the backup key. When no backup key is present, returns
+/// `existing_config` unchanged so unconnected user endpoints are never deleted.
 pub fn disconnect_agent_config(
     agent: AgentTarget,
     existing_config: Value,
@@ -254,11 +255,13 @@ pub fn disconnect_agent_config(
     let Value::Object(mut obj) = existing_config else {
         return Err(ConnectError::ConfigNotObject);
     };
-    let restore = match obj.remove(agent.backup_key()) {
-        Some(ref b) => decode_backup(b),
-        None => previous_value,
+    let Some(backup) = obj.remove(agent.backup_key()) else {
+        if let Some(prev) = previous_value {
+            obj.insert(agent.endpoint_key().to_string(), prev);
+        }
+        return Ok(Value::Object(obj));
     };
-    match restore {
+    match decode_backup(&backup) {
         Some(prev) => {
             obj.insert(agent.endpoint_key().to_string(), prev);
         },
