@@ -178,6 +178,13 @@ filter = "test(/test_gpu_allocation_under_pressure/)"
 test-group = "gpu-exclusive"
 threads-required = "num-test-threads"
 
+# P-02 (#8467): deterministic contract & registry tests never flake; retrying
+# them 2 extra times only delays time-to-first-red on main (e.g. FALSIFY-CLI-006
+# and the_tracked_repo_graph_is_fresh ran 3x identically).
+[[profile.ci.overrides]]
+filter = "binary(cli_commands) | binary(repo_tree_pv) | package(aprender-contracts) | package(aprender-contracts-cli) | package(aprender-registry)"
+retries = 0
+
 # List-phase timeout (#5294). nextest has a per-test timeout (slow-timeout above)
 # but none for the phase that runs each test binary with `--list` before any test
 # starts. Merge-group run 38534258555: `realizar-<hash> --list --format terse` sat
