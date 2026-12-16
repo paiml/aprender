@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.77.0] - 2026-12-16
+
+Minor release of the 0.77 line (Qwen4-35B-A3B CUDA + G9 real one-block backward, QLoRA parity, `pv-grade`, and `sim-bake-v1` contract hardening).
+Full list: https://github.com/paiml/aprender/compare/v0.76.2...v0.77.0
+
+### Added
+
+- **Qwen4-35B-A3B G9 real one-block backward on CUDA (`#8929`, `#8933`, Closes `#8892`, `#8638`)**: `Qwen4RealGdnBlock`, `Qwen4RealQsaBlock` (with per-head interleaved Q/gate split, sigmoid output gate, and per-head Q/K RMSNorm), `Q8_0`/`BF16`/`Q4_K` dequant loaders, `CudaExecutor` matmul honesty counters, and verified live GB10 `sm_121` CUDA receipts for Layer 0 (GDN) and Layer 3 (Gated QSA).
+- **Qwen4 MTP & `sim-bake-v1` contract (`#8927`, Closes `#8306`)**: multi-token prediction support, `contracts/sim-bake-v1.yaml`, and KZN-MSRV `rust-version.workspace = true` inheritance across 32 crates.
+- **Standing Jetson F1 QLoRA gate (`#8928`)**: wired `scripts/edge_finetune_f1.sh` into `.github/workflows/nightly-gpu.yml`.
+- **`pv-grade` & `pv extract --gate-graph` (`#8930`, `#8932`, `#8934`, `#8935`, Closes `#8841`, `#8380`, `#8381`)**: facts-only judge, dead-clause detection, starter compile check, unified `gate_graph` extractor, and `ci-step-shape-v1.yaml` shape enforcement.
+
+### Fixed
+
+- Gated `aprender-gpu` `gdn_*.rs` integration tests behind `#![cfg(feature = "cuda")]` and refreshed `contracts/contracts.nt` (`#8931`).
+- Hardened `pv-grade` TOML key deduplication, fail-closed `eval_g5` error propagation, and `--gate-graph` incompatible flag refusal (`#8934`, `#8935`).
+
+### Known limits
+
+- `SIMBAKE S1` (`#8439`) and `SIMBAKE S5` CLI (`#8444`) are deferred to `v0.78.0`.
+- `evidence/crux/0.77.0/prompt-certification.json` is not carried in this bump commit (same as `0.76.2`); release publication uses `scripts/cascade-publish.sh` on `kfocus` and `binary-release.yml` for GitHub Release assets.
+
 ## [0.76.2] - 2026-12-14
 
 Patch release of the 0.76 line: 436 pull requests merged since 0.76.1 (190 added, 144 fixed, 102 changed).
