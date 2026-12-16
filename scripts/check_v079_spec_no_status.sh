@@ -17,20 +17,25 @@ check_spec() {
     hits="$(awk '
         BEGIN {
             paren_re = "[(\\[][[:space:]*_`]*((#[0-9]+)[[:space:],:-]*)?(open|merged|next|done|pass|fail|shipped)[[:space:]*_`]*([,:;][^)\\]]*)?[)\\]]"
-            pr_status_re = "#[0-9]+[[:space:]\\)\\],:\\-\\*`]{1,8}(open|merged|next|done|pass|fail|shipped)([^[:alnum:]_-]|$)"
             pr_paren_re = "\\(#[0-9]+[[:space:]]+(is[[:space:]]+)?(merged|open|closed|done|shipped|in[[:space:]]+progress)([^[:alnum:]_-]|$)"
-            cell_re = "\\|[[:space:]*_`]*(open([[:space:]]+pr)?|merged|next|done|pass|fail|shipped|in[[:space:]]+progress)([[:space:]*_`,:;!]|\\||$)"
+            cell_re = "\\|[[:space:]*_`]*(open([[:space:]]+pr)?|merged|next|done|pass|fail|shipped|landed|finished|in[[:space:]]+(progress|review))([[:space:]*_`,:;!]|\\||$)"
+            pr_cell_re = "\\|[[:space:]`]*#[0-9]+[`[:space:]]*\\|"
             batch_prov_re = "\\(batch[[:space:]]+[0-9]+,[[:space:]]*`?#[0-9]+`?\\):?[[:space:]]*$"
+            req_bullet_re = "^[[:space:]]*-[[:space:]]+\\*\\*[a-z]+-[0-9]+"
         }
         {
             low = tolower($0); bad = 0
             is_bullet = (low ~ /^[[:space:]]*([-*+]|[0-9]+\.)[[:space:]]/)
             is_table = (low ~ /^[[:space:]]*\|.*\|/)
-            if (low ~ /^[[:space:]]*#{1,6}[[:space:]].*((batch|status).*map|batch[[:space:]]+(status|milestones|progress)|status[[:space:]]*:)/) {
+            if (low ~ /^[[:space:]]*#{1,6}[[:space:]].*(batch|batches|landed|status)/ && low !~ /^[[:space:]]*##[[:space:]]+4\.[[:space:]]+row status & release tracking[[:space:]]*$/) {
                 bad = 1
             } else if (low ~ /(^|[^[:alnum:]_])batch[[:space:]]+[0-9]+/ && (is_bullet || is_table || low !~ batch_prov_re)) {
                 bad = 1
-            } else if (low ~ pr_paren_re || (is_table && low ~ cell_re) || (is_bullet && (low ~ paren_re || low ~ pr_status_re))) {
+            } else if (is_table && (low ~ cell_re || low ~ pr_cell_re)) {
+                bad = 1
+            } else if (is_bullet && (low ~ paren_re || (low ~ /#[0-9]+/ && low !~ req_bullet_re))) {
+                bad = 1
+            } else if (low ~ pr_paren_re) {
                 bad = 1
             }
             if (bad) printf "%d:%s\n", NR, $0
@@ -108,6 +113,9 @@ self_test() {
     printf '# Spec\n| Batch 18 | Jetson fix | in review |\n' > "$td/table_in_review.md"; expect_reject "$td/table_in_review.md" "| Batch 18 | in review |"
     printf '# Spec\nBatch 20 has landed on main.\n' > "$td/batch_landed.md"; expect_reject "$td/batch_landed.md" "Batch 20 has landed on main."
     printf '# Spec\n- Batch 18 (#8964) finished\n' > "$td/batch_finished.md"; expect_reject "$td/batch_finished.md" "- Batch 18 (#8964) finished"
+    printf '# Spec\n- Sync TMPDIR fix (#8964) finished\n' > "$td/sync_finished.md"; expect_reject "$td/sync_finished.md" "- Sync TMPDIR fix (#8964) finished"
+    printf '# Spec\n| Jetson fix | #8964 | landed |\n' > "$td/table_pr_landed.md"; expect_reject "$td/table_pr_landed.md" "| Jetson fix | #8964 | landed |"
+    printf '# Spec\n## Landed batches\n' > "$td/heading_landed.md"; expect_reject "$td/heading_landed.md" "## Landed batches"
     printf '# Spec\nThe OPEN(2) call must fail closed.\n' > "$td/open_syscall.md"
     expect_pass "$td/open_syscall.md" "legitimate OPEN(2) syscall prose"
     printf '# Spec\n- Baseline comparator (open-source llama.cpp)\n' > "$td/open_source.md"
@@ -116,7 +124,7 @@ self_test() {
     expect_pass "$td/next_batch_prose.md" "legitimate next batch prose"
     : > "$td/empty.md"
     expect_reject "$td/empty.md" "empty spec"
-    printf 'check_v079_spec_no_status --self-test: PASS (32/32 + real spec)\n'
+    printf 'check_v079_spec_no_status --self-test: PASS (35/35 + real spec)\n'
     exit 0
 }
 
