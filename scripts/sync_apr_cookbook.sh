@@ -16,7 +16,7 @@ trap cleanup EXIT
 die() { printf 'sync_apr_cookbook: error: %s\n' "$*" >&2; exit 1; }
 
 valid_semver() {
-    printf '%s' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$'
+    grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$' <<< "$1"
 }
 
 # Bumps all active aprender-* dependency pins in Cargo.toml to $1.
