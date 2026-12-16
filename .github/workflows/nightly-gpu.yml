@@ -1339,7 +1339,7 @@ jobs:
   metal:
     name: metal (macOS Apple Silicon parity lane)
     if: github.event_name == 'workflow_dispatch' && inputs.lane == 'metal' && vars.METAL_RUNNER_READY == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, macOS, ARM64, metal]
     timeout-minutes: 60
     permissions:
       contents: read
