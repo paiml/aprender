@@ -106,12 +106,7 @@ impl fmt::Display for ConnectError {
                 "global agent config write requires a non-empty backup_path; nothing written"
             ),
             Self::ConfigNotObject => write!(f, "existing agent config root must be a JSON object"),
-            Self::MalformedBackup => {
-                write!(
-                    f,
-                    "malformed _aprBackup metadata; refusing to mutate endpoint"
-                )
-            },
+            Self::MalformedBackup => write!(f, "malformed _aprBackup metadata; refusing to mutate"),
         }
     }
 }
@@ -129,8 +124,7 @@ pub struct ConnectPlan {
     pub scope: ConnectScope,
     /// Updated JSON document with all unrelated keys preserved.
     pub updated_config: Value,
-    /// Previous value of `agent.endpoint_key()` before connecting, if any (for reversible disconnect).
-    /// `None` when the key was unset or already pointed at `base_url` (idempotent re-connect).
+    /// Previous value of `agent.endpoint_key()` before connecting, if any.
     pub previous_endpoint_value: Option<Value>,
     /// True when `agent.endpoint_key()` already equaled `base_url` before this call.
     pub already_connected: bool,
@@ -157,10 +151,7 @@ impl ConnectPlan {
     }
 }
 
-/// Plan a non-destructive project-local JSON config update for `agent` pointing at `base_url`.
-///
-/// Refuses with [`ConnectError::ServerNotRunning`] if `server_reachable` is `false`, or
-/// [`ConnectError::MissingRoute`] if `agent.required_route()` is absent from `advertised_routes`.
+/// Plan a project-local JSON config update for `agent` pointing at `base_url`.
 pub fn plan_agent_connect(
     agent: AgentTarget,
     base_url: &str,
@@ -200,20 +191,20 @@ fn apply_connect_write(
     if matches!(scope, ConnectScope::EnvOnly) {
         return Ok(obj.get(endpoint_key).cloned());
     }
+    if obj.get(endpoint_key).is_some_and(|v| !v.is_string()) {
+        return Err(ConnectError::MalformedBackup);
+    }
     let backup_key = agent.backup_key();
     if !obj.contains_key(backup_key) {
         let entry = match obj.get(endpoint_key) {
             None => serde_json::json!({"present": false}),
-            Some(v @ Value::String(_)) => serde_json::json!({"present": true, "value": v}),
-            Some(_) => return Err(ConnectError::MalformedBackup),
+            Some(v) => serde_json::json!({"present": true, "value": v}),
         };
         obj.insert(backup_key.to_string(), entry);
     }
+    let prev = decode_backup(&obj[backup_key])?;
     obj.insert(endpoint_key.to_string(), target_val);
-    obj.get(backup_key)
-        .map(decode_backup)
-        .transpose()
-        .map(Option::flatten)
+    Ok(prev)
 }
 
 /// Plan an `apr connect` update with an explicit [`ConnectScope`].
@@ -268,33 +259,30 @@ pub fn plan_agent_connect_with_scope(
     })
 }
 
-/// Reverse an `apr connect` write on `existing_config`: restores the embedded
-/// backup key when present (removing the endpoint key only when originally
-/// unset) and strips the backup key. When no backup key is present, returns
-/// `existing_config` unchanged so unconnected user endpoints are never deleted.
+/// Reverse an `apr connect` write using the embedded backup key (no-op if absent).
 pub fn disconnect_agent_config(
     agent: AgentTarget,
     existing_config: Value,
-    previous_value: Option<Value>,
+    _previous_value: Option<Value>,
 ) -> Result<Value, ConnectError> {
     let Value::Object(mut obj) = existing_config else {
         return Err(ConnectError::ConfigNotObject);
     };
     let Some(backup) = obj.get(agent.backup_key()) else {
-        if let Some(prev) = previous_value {
-            obj.insert(agent.endpoint_key().to_string(), prev);
-        }
         return Ok(Value::Object(obj));
     };
+    if obj
+        .get(agent.endpoint_key())
+        .is_some_and(|v| !v.is_string())
+    {
+        return Err(ConnectError::MalformedBackup);
+    }
     let restored = decode_backup(backup)?;
     obj.remove(agent.backup_key());
-    match restored {
-        Some(prev) => {
-            obj.insert(agent.endpoint_key().to_string(), prev);
-        },
-        None => {
-            obj.remove(agent.endpoint_key());
-        },
+    if let Some(prev) = restored {
+        obj.insert(agent.endpoint_key().to_string(), prev);
+    } else {
+        obj.remove(agent.endpoint_key());
     }
     Ok(Value::Object(obj))
 }

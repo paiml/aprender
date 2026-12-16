@@ -261,14 +261,40 @@ fn d16_idempotent_reconnect_then_disconnect_preserves_original_state() {
         );
     }
 
-    // Case 5: unconnected config (no backup key) -> disconnect leaves user endpoint untouched!
+    // Case 5: unconnected config (no backup key) -> disconnect leaves user endpoint untouched
+    // even if a caller passes Some(null) as previous_value.
     let unconnected = json!({"anthropicBaseUrl": "https://api.anthropic.com"});
     assert_eq!(
-        disconnect_agent_config(AgentTarget::ClaudeCode, unconnected.clone(), None),
+        disconnect_agent_config(
+            AgentTarget::ClaudeCode,
+            unconnected.clone(),
+            Some(json!(null)),
+        ),
         Ok(unconnected)
     );
 
-    // Case 6: malformed or non-string backup metadata fails closed and never mutates the live endpoint.
+    // Case 6: non-string live endpoint fails closed on BOTH connect and disconnect even when
+    // a valid backup key is already present.
+    let non_string_live = json!({
+        "anthropicBaseUrl": 5,
+        "_aprBackupAnthropicBaseUrl": {"present": false}
+    });
+    assert_eq!(
+        plan_agent_connect(
+            AgentTarget::ClaudeCode,
+            URL,
+            true,
+            ALL,
+            Some(non_string_live.clone()),
+        ),
+        Err(ConnectError::MalformedBackup)
+    );
+    assert_eq!(
+        disconnect_agent_config(AgentTarget::ClaudeCode, non_string_live, None),
+        Err(ConnectError::MalformedBackup)
+    );
+
+    // Case 7: malformed or non-string backup metadata fails closed and never mutates the live endpoint.
     for bad_backup in [
         json!("junk"),
         json!({"present": true}),
