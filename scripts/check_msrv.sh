@@ -1,34 +1,98 @@
 #!/usr/bin/env bash
-# check_msrv.sh — verify the workspace actually builds on its DECLARED MSRV.
+# check_msrv.sh — verify workspace member `rust-version.workspace = true` pins
+# and that the workspace builds on its DECLARED MSRV (PMAT-MSRV-GATE-001, #8467 KZN-MSRV).
 #
-# PMAT-MSRV-GATE-001 (Fable rank-14). The declared `rust-version` had silently
-# drifted: Cargo.toml claimed 1.89 while `pmcp` and `wasmtime` transitively require
-# rustc 1.91, and rust-toolchain.toml pins 1.93 — so NOTHING ever verified the claim.
-# This script is the gate: it reads the declared MSRV and compiles the whole
-# workspace on exactly that toolchain, failing loudly on any drift.
-#
-# RED-turning mutation: set rust-version back to "1.89" and re-run — this fails with
-#   `error: rustc 1.89.0 is not supported by pmcp@2.9.0 (requires 1.91)`.
-#
-# Usage:  bash scripts/check_msrv.sh
+# Usage:
+#   bash scripts/check_msrv.sh                # full toolchain build check
+#   bash scripts/check_msrv.sh --check-pins [dir]  # verify every crates/*/Cargo.toml pins rust-version.workspace = true
+#   bash scripts/check_msrv.sh --self-test    # offline self-test (valid, missing, literal, vacuous)
 set -euo pipefail
-cd "$(dirname "$0")/.."
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+die() { printf 'check_msrv: error: %s\n' "$*" >&2; exit 2; }
+
+check_pins() {
+    local root="${1:-$REPO_ROOT}"
+    local count=0 bad=0 f
+    for f in "$root"/crates/*/Cargo.toml; do
+        [ -f "$f" ] || continue
+        count=$((count + 1))
+        if ! grep -Eq '^rust-version\.workspace[[:space:]]*=[[:space:]]*true([[:space:]]|$)' "$f"; then
+            printf 'check_msrv: %s lacks `rust-version.workspace = true`\n' "$f" >&2
+            bad=$((bad + 1))
+        fi
+    done
+    [ "$count" -gt 0 ] || die "anti-vacuity: 0 crates/*/Cargo.toml found under $root"
+    [ "$bad" -eq 0 ] || return 1
+    printf 'check_msrv --check-pins: PASS (%s member manifests pinned to rust-version.workspace = true)\n' "$count"
+}
+
+self_test() {
+    local work_base="${TMPDIR:-/mnt/nvme-raid0/tmp}"
+    mkdir -p "$work_base"
+    local td
+    td=$(mktemp -d "${work_base}/msrv-selftest.XXXXXX")
+    trap 'rm -rf -- "${td:-}"' RETURN
+
+    # 1. Valid workspace pin passes.
+    mkdir -p "$td/ok/crates/a"
+    printf '[package]\nname = "a"\nrust-version.workspace = true\n' > "$td/ok/crates/a/Cargo.toml"
+    check_pins "$td/ok" >/dev/null || die "self-test: valid pin refused"
+
+    # 2. Literal rust-version = "1.75" must fail closed.
+    mkdir -p "$td/lit/crates/a"
+    printf '[package]\nname = "a"\nrust-version = "1.75"\n' > "$td/lit/crates/a/Cargo.toml"
+    if check_pins "$td/lit" >/dev/null 2>&1; then
+        die "self-test: literal rust-version was not refused"
+    fi
+
+    # 3. Missing rust-version must fail closed.
+    mkdir -p "$td/miss/crates/a"
+    printf '[package]\nname = "a"\n' > "$td/miss/crates/a/Cargo.toml"
+    if check_pins "$td/miss" >/dev/null 2>&1; then
+        die "self-test: missing rust-version was not refused"
+    fi
+
+    # 4. Anti-vacuity: 0 manifests must fail closed.
+    mkdir -p "$td/empty/crates"
+    if (check_pins "$td/empty") >/dev/null 2>&1; then
+        die "self-test: empty crates dir was not refused"
+    fi
+
+    printf 'check_msrv --self-test: PASS (4/4)\n'
+    exit 0
+}
+
+case "${1:-}" in
+    -h|--help)
+        printf 'Usage: %s [--check-pins [root] | --self-test | --help]\n' "$0"
+        exit 0
+        ;;
+    --self-test)
+        self_test
+        ;;
+    --check-pins)
+        check_pins "${2:-$REPO_ROOT}"
+        exit $?
+        ;;
+esac
+
+cd "$REPO_ROOT"
 MSRV="$(grep -m1 '^rust-version' Cargo.toml | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?')"
-[ -n "$MSRV" ] || { echo "check_msrv: could not read rust-version from Cargo.toml" >&2; exit 2; }
+[ -n "$MSRV" ] || die "could not read rust-version from Cargo.toml"
 echo "Declared MSRV (Cargo.toml rust-version): $MSRV"
 
 if ! grep -q "^${MSRV}" <<< "$(rustup toolchain list 2>/dev/null)" ; then
-  echo "Installing rust ${MSRV} toolchain ..."
-  rustup toolchain install "${MSRV}" --profile minimal --no-self-update
+    echo "Installing rust ${MSRV} toolchain ..."
+    rustup toolchain install "${MSRV}" --profile minimal --no-self-update
 fi
 
 echo "→ cargo +${MSRV} check --workspace"
 if cargo "+${MSRV}" check --workspace; then
-  echo "✓ workspace builds on its declared MSRV ${MSRV}"
+    echo "✓ workspace builds on its declared MSRV ${MSRV}"
 else
-  echo "✗ MSRV DRIFT: workspace does NOT build on declared rust-version ${MSRV}." >&2
-  echo "  Fix: bump rust-version in Cargo.toml to the true minimum, or pin the" >&2
-  echo "  offending dependency to a version that supports ${MSRV}." >&2
-  exit 1
+    echo "✗ MSRV DRIFT: workspace does NOT build on declared rust-version ${MSRV}." >&2
+    exit 1
 fi

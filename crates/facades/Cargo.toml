@@ -43,7 +43,7 @@ resolver = "2"
 # history these crate names do not have.
 version = "0.4.0"
 edition = "2021"
-rust-version = "1.91"
+rust-version.workspace = true
 license = "MIT"
 repository = "https://github.com/paiml/aprender"
 authors = ["Noah Gift <noah@paiml.com>"]

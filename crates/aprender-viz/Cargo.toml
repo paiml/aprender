@@ -2,7 +2,7 @@
 name = "aprender-viz"
 version.workspace = true
 edition = "2021"
-rust-version = "1.75"
+rust-version.workspace = true
 authors = ["PAIML Team"]
 description = "SIMD/GPU/WASM-accelerated visualization library for data science and ML"
 license = "MIT OR Apache-2.0"
