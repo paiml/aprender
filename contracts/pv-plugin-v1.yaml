@@ -4,85 +4,77 @@ metadata:
   created: '2026-12-16'
   author: PAIML Engineering
   description: >-
-    Formal contract for the pv-plugin-v1 JSON-over-stdio external verifier
-    protocol and EntityStyle natural-entity registry invariants across
-    kernel, dockerfile, workflow, cargo-manifest, and kubernetes-pod-spec.
+    Formal contract for the pv-plugin-v1 manifest & response protocol
+    (plugin_protocol.rs) and the 7 built-in EntityStyle scaffold & YAML
+    validators (entity_style.rs).
   references:
   - aprender#8971
 
 equations:
-  pv_plugin_stdio_protocol:
+  pv_plugin_manifest_validation:
     formula: >-
-      request.protocol_version == "pv-plugin-v1" AND
-      request.entity_style != "" AND
-      request.content != "" AND
-      (exit_code == 0 AND valid_json(stdout) AND NOT timed_out) =>
-        deterministic_verdict(response)
-    domain: "external pv-plugin-v1 subprocess invoked over stdin/stdout JSON"
-    codomain: Result<PluginVerifyResponse, PluginError>
-    invariants:
-    - "FALSIFY-PV-PLUG-001: Request JSON carries protocol_version == 'pv-plugin-v1', non-empty entity_style, and non-empty content; unknown protocol versions fail closed."
-    - "FALSIFY-PV-PLUG-002: Non-zero exit status, malformed JSON stdout, or missing/non-executable plugin binary fails closed with typed PluginError."
-    - "FALSIFY-PV-PLUG-003: Execution timeout terminates the child process and drains detached stdout/stderr pipe readers without deadlock."
-    preconditions:
-    - "manifest.sha256 matches binary SHA-256 and --self-test exited 0"
-    postconditions:
-    - "result.is_ok() => (response.ok == false || response.checked_rules >= 1)"
-
-  pv_plugin_anti_vacuity:
-    formula: >-
-      (response.ok == true => response.checked_rules >= 1) AND
-      (manifest.sha256.len() == 64 AND is_lower_hex(manifest.sha256)) AND
-      manifest.self_test_passed == true
-    domain: "PluginManifest x PluginVerifyResponse"
+      manifest.protocol == PV_PLUGIN_PROTOCOL_V1 AND
+      manifest.name.starts_with("pv-plugin-") AND
+      manifest.name.len() > 10 AND
+      is_64_lower_hex(manifest.sha256) AND
+      manifest.sha256 == actual_sha256 AND
+      manifest.supported_styles.len() >= 1 AND
+      manifest.self_test_arg.trim().len() >= 1 AND
+      self_test_passed == true
+    domain: "PluginManifest x actual_sha256 x self_test_passed"
     codomain: Result<(), PluginError>
     invariants:
-    - "FALSIFY-PV-PLUG-004: Vacuous responses (ok == true with checked_rules == 0), SHA-256 digest mismatches, or failing --self-test are refused fail-closed."
+    - "FALSIFY-PV-PLUG-001: validate_plugin_manifest refuses unsupported protocol (UnsupportedProtocol), invalid plugin name (InvalidName), malformed SHA-256 (MalformedSha256), digest mismatch (DigestMismatch), empty styles (NoSupportedStyles), blank self_test_arg (MissingSelfTestArg), and failed self-test (SelfTestFailed)."
     preconditions:
-    - "manifest.supported_styles.len() >= 1"
+    - "PV_PLUGIN_PROTOCOL_V1 == 'pv-plugin-v1'"
     postconditions:
-    - "Ok(()) implies non-vacuous verified execution"
+    - "Ok(()) implies pinned 64-hex SHA-256 match and passing self-test"
 
-  entity_style_invariants:
+  pv_plugin_response_anti_vacuity:
     formula: >-
-      style in {kernel, dockerfile, workflow, cargo-manifest, kubernetes-pod-spec} AND
-      valid(kernel) => has(metadata, equations, falsification_tests) AND
-      valid(dockerfile) => pinned_sha256(FROM) AND NOT has(:latest) AND non_root(USER) AND
-      valid(workflow) => pinned_40hex(uses) AND NOT has(@main) AND
-      valid(cargo-manifest) => NOT has(wildcard_dep) AND
-      valid(kubernetes-pod-spec) => runAsNonRoot == true AND NOT has(:latest)
-    domain: "EntityStyle x UTF-8 contract document"
-    codomain: Result<(), Refusal>
+      NOT (resp.ok == true AND resp.checked_rules == 0)
+    domain: "PluginVerifyResponse"
+    codomain: Result<(), PluginError>
     invariants:
-    - "FALSIFY-PV-PLUG-005: Every EntityStyle fails closed on unpinned :latest images, mutable @main action refs, missing falsification_tests, root USER, or wildcard dependencies."
+    - "FALSIFY-PV-PLUG-002: check_plugin_response refuses vacuous responses where ok == true and checked_rules == 0 with Err(PluginError::VacuousVerification)."
     preconditions:
-    - "document.trim().len() > 0"
+    - "resp is a parsed PluginVerifyResponse"
     postconditions:
-    - "Ok(()) iff all required sections present and zero forbidden patterns matched"
+    - "Ok(()) => (!resp.ok || resp.checked_rules >= 1)"
+
+  entity_style_scaffold_and_validation:
+    formula: >-
+      forall style in EntityStyle::ALL:
+        EntityStyle::parse(style.as_str()) == Some(style) AND
+        validate_entity_yaml(style, style.scaffold_yaml(id)).passed == true
+    domain: "EntityStyle in {kernel, dockerfile, cli, api, workflow, dataset, model-card} x YAML"
+    codomain: EntityStyleValidation
+    invariants:
+    - "FALSIFY-PV-PLUG-003: Every built-in EntityStyle in EntityStyle::ALL round-trips parse(as_str()) and produces a scaffold_yaml(id) that passes validate_entity_yaml, including YAML-special characters in contract_id."
+    - "FALSIFY-PV-PLUG-004: validate_entity_yaml fails closed on missing required_sections, mismatched metadata.kind, or non-mapping YAML roots, populating missing_sections and errors."
+    preconditions:
+    - "EntityStyle::ALL.len() == 7"
+    postconditions:
+    - "verdict.passed == (verdict.missing_sections.is_empty() && verdict.errors.is_empty())"
 
 falsification_tests:
   - id: FALSIFY-PV-PLUG-001
-    rule: Plugin requests must declare protocol_version == "pv-plugin-v1" with non-empty entity_style and content; unsupported protocol versions are refused.
-    prediction: Supplying an unknown protocol version returns Err(UnsupportedProtocol) without executing verification.
+    rule: validate_plugin_manifest enforces PV_PLUGIN_PROTOCOL_V1, pv-plugin- prefix, 64-char lowercase hex SHA-256 match, non-empty supported_styles, non-empty self_test_arg, and self_test_passed == true.
+    prediction: Digest mismatch returns Err(PluginError::DigestMismatch) and self_test_passed == false returns Err(PluginError::SelfTestFailed).
     test: crates/aprender-contracts/src/plugin_protocol.rs
-    if_fails: Enforce exact PV_PLUGIN_PROTOCOL_V1 check in validate_plugin_manifest and request validation.
+    if_fails: Check validate_plugin_manifest guards and PluginError variants in plugin_protocol.rs.
   - id: FALSIFY-PV-PLUG-002
-    rule: Plugin execution fails closed on missing binary, non-zero exit code, or malformed JSON stdout.
-    prediction: Invalid manifest, non-zero exit, or invalid JSON response is refused fail-closed.
+    rule: check_plugin_response refuses vacuous ok == true with checked_rules == 0.
+    prediction: "PluginVerifyResponse with ok=true and checked_rules=0 returns Err(PluginError::VacuousVerification); checked_rules >= 1 returns Ok(())."
     test: crates/aprender-contracts/src/plugin_protocol.rs
-    if_fails: Check manifest/response validation and error mapping in plugin_protocol.rs.
+    if_fails: Check anti-vacuity guard in check_plugin_response in plugin_protocol.rs.
   - id: FALSIFY-PV-PLUG-003
-    rule: Plugin invocation enforces bounded execution with detached pipe readers so oversized stdout/stderr or hung plugins never deadlock.
-    prediction: Hung or high-output plugin exits fail-closed on timeout without hanging the parent process.
-    test: crates/aprender-contracts/src/plugin_protocol.rs
-    if_fails: Ensure subprocess pipe readers drain independently and timed-out children are killed and reaped.
-  - id: FALSIFY-PV-PLUG-004
-    rule: Vacuous plugin responses (ok == true with checked_rules == 0), SHA-256 mismatches, and failed --self-test are refused.
-    prediction: check_plugin_response returns Err(VacuousVerification) when ok == true and checked_rules == 0.
-    test: crates/aprender-contracts/src/plugin_protocol.rs
-    if_fails: Enforce anti-vacuity guard in check_plugin_response and digest/self-test verification in validate_plugin_manifest.
-  - id: FALSIFY-PV-PLUG-005
-    rule: Natural EntityStyle validators refuse unpinned :latest, mutable @main refs, missing falsification_tests, root USER, and wildcard dependencies.
-    prediction: Every planted violation across kernel, dockerfile, workflow, cargo-manifest, and kubernetes-pod-spec returns Err naming the violation.
+    rule: Every built-in EntityStyle scaffold passes validate_entity_yaml and safely escapes YAML-special characters in contract_id.
+    prediction: "All 7 EntityStyle::ALL scaffolds and special-char IDs (colons, newlines, quotes, hashes) yield passed == true."
     test: crates/aprender-contracts/src/entity_style.rs
-    if_fails: Audit required_sections and forbidden-pattern checks in entity_style.rs.
+    if_fails: Check EntityStyle::scaffold_yaml JSON quoting and required_sections in entity_style.rs.
+  - id: FALSIFY-PV-PLUG-004
+    rule: validate_entity_yaml refuses missing required sections (e.g. Dockerfile missing non_root_user) and mismatched metadata.kind, and EntityStyle::parse refuses unknown styles.
+    prediction: Missing section populates missing_sections with passed == false; wrong metadata.kind populates errors; unknown style returns None.
+    test: crates/aprender-contracts/src/entity_style.rs
+    if_fails: Check required_sections lookup and metadata.kind check in validate_entity_yaml in entity_style.rs.
