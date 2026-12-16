@@ -1,0 +1,21 @@
+{
+  "schema": "parity-inf-v1",
+  "cell": "cuda_x64",
+  "kind": "inference",
+  "comparator": "llama.cpp",
+  "state": "MEASURED",
+  "apr_tok_s": 337.5,
+  "ref_tok_s": 529.63,
+  "speed_ratio": 0.637237,
+  "apr_ttft_ms": 2.976391,
+  "apr_p50_ms": 189.566,
+  "model": "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+  "model_sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+  "gpu": "NVIDIA GeForce RTX 4090 (24564 MiB, driver 580.119.02)",
+  "host_os": "Linux 6.8.0-90-generic x86_64",
+  "apr_version": "apr 0.77.0 (6c77ae340)",
+  "apr_binary_sha256": "78bd65c47f5432cda353a3f1896b0178ce3d69b2839ad2a1fa4d0c8b5c1c81f7",
+  "llama_bench_path": "/home/noah/.local/bin/llama-bench",
+  "llama_bench_build": "12895 (dee778bd0)",
+  "measured_at_utc": "2026-12-16T19:32:37Z"
+}
