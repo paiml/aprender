@@ -1,0 +1,74 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-16'
+  author: PAIML Engineering
+  description: >-
+    Declarative 3-tier performance parity and multi-hardware matrix for
+    aprender inference (vs llama.cpp/ollama) and training (vs unsloth/pytorch)
+    across CUDA X64, CUDA ARM64/Jetson, x86_64 CPU, Apple Metal, AMD GPU
+    (wgpu/Vulkan), Hybrid GPU+CPU offload, and SIMD (AVX2/AVX-512/NEON).
+  references:
+  - aprender#6570
+  - aprender#8016
+  - aprender#8150
+
+equations:
+  interleaved_ab_parity_ratio:
+    formula: >-
+      apr_tok_s > 0 AND ref_tok_s > 0 AND
+      speed_ratio == apr_tok_s / ref_tok_s AND
+      cosine_similarity >= 0.99
+    domain: "host_cell in {cuda_x64, cuda_arm64, jetson, cpu_x86_64, metal_arm64, amd_gpu_wgpu, hybrid_gpu_cpu}"
+    codomain: Result<ParityReceipt, Refusal>
+    invariants:
+    - "F-HPM-001: Interleaved A/B finetune parity harness computes exact speed_ratio and refuses zero or non-finite throughput."
+    - "Training comparator runs strictly via ephemeral uv run (zero global Python installation)."
+    preconditions:
+    - "apr_tok_s.is_finite() && ref_tok_s.is_finite()"
+    postconditions:
+    - "receipt.schema == 'parity-ft-v1'"
+
+  explicit_not_measured_hardware_matrix:
+    formula: >-
+      for all cell in REQUIRED_HW_CELLS:
+        cell in scorecard_rows AND
+        (row.state == MEASURED OR row.state == NOT_MEASURED)
+    domain: "receipt_dir: Path, required_cells: Set<HwCell>"
+    codomain: Result<ParityScorecard, Refusal>
+    invariants:
+    - "F-HPM-002: Release parity scorecard renders every hardware cell explicitly and marks missing hosts NOT_MEASURED rather than omitting them."
+    - "Empty receipt directories and malformed JSON receipts fail closed."
+    preconditions:
+    - "receipt_dir contains >= 1 valid JSON receipt"
+    postconditions:
+    - "scorecard.cells.len() >= REQUIRED_HW_CELLS.len()"
+
+  zero_pr_slowdown_tiering:
+    formula: >-
+      pr_tier_wall_s <= 5 AND release_scorecard_is_read_only == true
+    domain: "tier in {pr, nightly, release}"
+    codomain: bool
+    invariants:
+    - "F-HPM-003: Verification harnesses execute locally in <5s with zero GPU or external model downloads."
+    preconditions:
+    - "offline execution without GPU"
+    postconditions:
+    - "exit_code == 0"
+
+falsification_tests:
+  - id: F-HPM-001
+    rule: scripts/bench_finetune_parity.sh computes exact interleaved A/B speed_ratio and refuses zero/non-finite tok/s.
+    prediction: Zero throughput or invalid engine output exits non-zero under --verify-harness.
+    test: scripts/bench_finetune_parity.sh
+    if_fails: Check ratio math and refusal guards in scripts/bench_finetune_parity.sh.
+  - id: F-HPM-002
+    rule: scripts/parity_scorecard.sh emits every required hardware cell (CUDA/ARM/CPU/Metal/AMD-wgpu/Hybrid) with explicit NOT_MEASURED fallback.
+    prediction: Empty directory or malformed JSON fails closed; missing hardware cells appear as NOT_MEASURED.
+    test: scripts/parity_scorecard.sh
+    if_fails: Check REQUIRED_CELLS and JSON validation in scripts/parity_scorecard.sh.
+  - id: F-HPM-003
+    rule: Both parity verification harnesses run offline in under 5 seconds with zero GPU or model downloads.
+    prediction: Running --verify-harness and --verify-scorecard offline exits 0 without network or GPU.
+    test: scripts/parity_scorecard.sh
+    if_fails: Remove any network or hardware dependency from verification modes.
