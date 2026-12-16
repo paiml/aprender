@@ -72,6 +72,7 @@ jobs:
           set -euo pipefail
           bash scripts/lint-dp1-dp5-release.sh --self-test
           bash scripts/lint-dp1-dp5-release.sh
+          bash scripts/check_issue_close_gate.sh --verify-close-gate
           case "$VERSION" in
             nightly*|build-*|vnightly*|vbuild-*)
               echo "::error::Version '$VERSION' is forbidden (DP-5: no nightly* or build-* releases)"
