@@ -51,8 +51,13 @@ TMP=$(mktemp -d -p "${ONE_CMD_TMP:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}}" onecmd.XXXX
 trap 'rm -rf -- "${TMP:?}"' EXIT
 CRUX_DIR="$TMP/models-crux/$SHA"
 $CRUX --version "$V" --sha "$SHA" --out "$CRUX_DIR" --require-cert || die "CRUX bundle gate refused $T at $SHA; no tag"
-# D-02 (#8467): verify the main-branch BASE commit (arg 3) has a green push-run CI:workspace-test
-# (release/X.Y.Z bump commits only run clean-room; ci.yml runs push workspace-test on main).
+# D-02 (#8467): enforce the 2-commit release chain:
+#   (1) SHA^ == BASE (bump commit is a direct single-commit child of main-branch BASE)
+#   (2) diff(BASE..SHA) touches version-bump manifests only (Cargo.toml / Cargo.lock)
+#   (3) BASE has a green push-run CI:workspace-test (while SHA passed clean-room + CRUX above).
+[ "$(git rev-parse "${SHA}^")" = "$BASE" ] || die "D-02: bump commit $SHA parent is not $BASE; no tag"
+NON_VER=$(git diff --name-only "$BASE" "$SHA" | grep -Ev '(^|/)Cargo\.(toml|lock)$' || true)
+[ -z "$NON_VER" ] || die "D-02: bump commit $SHA touched non-version file(s): $NON_VER; no tag"
 SHA_CHECKS_EVENT=push $SHACHECKS "$BASE" "CI:workspace-test" || die "D-02: base commit $BASE has no green CI:workspace-test push run; no tag"
 git tag -a "$T" -m "aprender $T" "$SHA" || die "tag failed"
 $ARM "$T" 120 || die "arming $T failed"
