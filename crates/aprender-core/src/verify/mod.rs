@@ -27,6 +27,8 @@
 
 mod delta;
 mod ground_truth;
+/// CRUX Magnitude K-1 (#8150): declared write-region sentinel guard.
+pub mod kernel_sentinel;
 mod pipeline;
 mod report;
 mod stage;
