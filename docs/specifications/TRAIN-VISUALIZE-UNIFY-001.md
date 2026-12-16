@@ -17,7 +17,7 @@ Unify training telemetry, interactive visualizations, simulations, and a soverei
 
 ### 2.2 Live Training WAL Reduction (`TVU-03`)
 - **`aprender-train-protocol::monitor`**:
-  - `TrainingMonitorState` deterministically reduces CRC32-verified `SequencedTrainEvent` records (`StateChanged`, `StepMetrics`, `EvalMetrics`, `GpuTelemetry`, `AndonAlert`, `CheckpointSaved`) while enforcing strictly monotonic `seq_id` and preserving the 3-dependency runtime budget (`F-PROTO-001`).
+  - `TrainingMonitorState` deterministically reduces CRC32-verified `SequencedTrainEvent` records (`StateChanged`, `StepMetrics`, `EvalMetrics`, `GpuTelemetry`, `AndonAlert`, `CheckpointSaved`) while enforcing strictly monotonic `seq_id` and preserving the 3-dependency runtime budget (`F-TVU-004`).
 
 ### 2.3 Sovereign Local Hub Bundles (`HUB-01`)
 - **`aprender-registry::bundle`**:
@@ -30,4 +30,5 @@ Unify training telemetry, interactive visualizations, simulations, and a soverei
 |---|---|---|
 | `F-TVU-001` | YAML-lowered and Rust-built `AppController` produce identical BLAKE3 `state_hash` | `app_controller_tvu01.rs`, `app_lower_tvu02.rs` |
 | `F-TVU-002` | `TrainingMonitorState` enforces monotonic `seq_id` and exact WAL reduction | `monitor_tvu03.rs` |
-| `F-HUB-001` | `BundleManifest` refuses path traversal & detects any entry/kind tamper | `bundle_hub01.rs` |
+| `F-TVU-003` | `BundleManifest` refuses path traversal & detects any entry/kind tamper | `bundle_hub01.rs` |
+| `F-TVU-004` | `aprender-train-protocol` retains `<= 3` runtime dependencies | `aprender-train-protocol/src/lib.rs` (`f_proto_001_runtime_deps_only`) |

@@ -36,7 +36,7 @@ equations:
     codomain: Result<TrainingMonitorState, WalError>
     invariants:
     - "F-TVU-002: Non-monotonic seq_id is refused with WalError::NonMonotonicSeq."
-    - "aprender-train-protocol retains <= 3 runtime dependencies (F-PROTO-001)."
+    - "F-TVU-004: aprender-train-protocol retains <= 3 runtime dependencies."
     preconditions:
     - "seq_id strictly increasing"
     postconditions:
@@ -72,3 +72,8 @@ falsification_tests:
     prediction: Path traversal or modified entry fails validate_rel_path or verify_integrity.
     test: crates/aprender-registry/tests/bundle_hub01.rs
     if_fails: Check validate_rel_path and compute_merkle_root in aprender-registry/src/bundle.rs.
+  - id: F-TVU-004
+    rule: aprender-train-protocol retains at most 3 runtime dependencies (serde, serde_json, serde-saphyr).
+    prediction: Adding a fourth runtime dependency fails f_proto_001_runtime_deps_only.
+    test: crates/aprender-train-protocol/src/lib.rs
+    if_fails: Remove extra runtime dependency from crates/aprender-train-protocol/Cargo.toml.
