@@ -12,6 +12,7 @@ models:
     max_mb: 450
     verb: finetune
     formats: [apr, gguf]
+    status: planned
     target: cpu,cuda,jetson,wasm
   - id: H-2
     repo: paiml/apr-qwen4-coder-1.5b-qlora
@@ -21,6 +22,7 @@ models:
     max_mb: 1050
     verb: serve
     formats: [apr, gguf]
+    status: planned
     target: cuda,metal,jetson
   - id: H-3
     repo: paiml/apr-smollm2-135m-wasm-browser
@@ -30,6 +32,7 @@ models:
     max_mb: 120
     verb: wasm-infer
     formats: [apr, gguf]
+    status: planned
     target: wasm_webgpu,wasm_simd128
   - id: H-4
     repo: paiml/apr-smollm2-360m-wasm-lora
@@ -39,6 +42,7 @@ models:
     max_mb: 280
     verb: wasm-finetune
     formats: [apr, gguf]
+    status: planned
     target: wasm_webgpu,wasm_simd128
   - id: H-5
     repo: paiml/apr-qwen4-1.7b-distilled-0.6b
@@ -48,6 +52,7 @@ models:
     max_mb: 450
     verb: distill
     formats: [apr, gguf]
+    status: planned
     target: cpu,cuda,jetson
   - id: H-6
     repo: paiml/apr-qwen4-coder-math-1.5b-ties-merge
@@ -57,6 +62,7 @@ models:
     max_mb: 1050
     verb: merge
     formats: [apr, gguf]
+    status: planned
     target: cuda,metal,jetson
   - id: H-7
     repo: paiml/apr-qwen4-0.6b-pruned-30pct
@@ -66,6 +72,7 @@ models:
     max_mb: 320
     verb: prune
     formats: [apr, gguf]
+    status: planned
     target: jetson,cpu,wasm
   - id: H-8
     repo: paiml/apr-qwen4-1.7b-imatrix-q3k
@@ -75,6 +82,7 @@ models:
     max_mb: 900
     verb: quantize
     formats: [apr, gguf]
+    status: planned
     target: jetson,cpu,cuda
   - id: H-9
     repo: paiml/apr-jetson-qwen4-2b-edge
@@ -84,6 +92,7 @@ models:
     max_mb: 1400
     verb: edge-qlora
     formats: [apr, gguf]
+    status: planned
     target: jetson_uma
   - id: H-10
     repo: paiml/apr-bge-small-en-v1.5-apr
@@ -93,6 +102,7 @@ models:
     max_mb: 80
     verb: rag-embed
     formats: [apr, gguf]
+    status: planned
     target: cpu,wasm,jetson
   - id: H-11
     repo: paiml/apr-whisper-tiny-en-apr
@@ -102,6 +112,7 @@ models:
     max_mb: 60
     verb: audio-asr
     formats: [apr, gguf]
+    status: planned
     target: cpu,wasm,jetson
   - id: H-12
     repo: paiml/apr-qwen4-tiny-moe-4x150m-route
@@ -111,4 +122,5 @@ models:
     max_mb: 420
     verb: moe-route
     formats: [apr, gguf]
+    status: planned
     target: cpu,cuda,jetson
