@@ -1,0 +1,46 @@
+row_id	epic	state	pointer	summary
+J-1	#8637	CODED	crates/aprender-train-common/src/jetson_uma.rs	Jetson UMA headroom and OOM-killer pre-allocation guard
+J-2	#8637	CODED	crates/aprender-train-common/src/jetson_uma.rs	Jetson nvpmodel and thermal-throttle receipt pinning
+J-3	#8637	CODED	crates/aprender-train-common/src/jetson_uma.rs	Jetson low-resource QLoRA envelope planner
+W-1	#8970	CODED	crates/aprender-train-common/src/wasm_budget.rs	WASM32 linear-memory and streaming shard budget planner
+W-2	#8970	CODED	crates/aprender-train-common/src/wasm_budget.rs	WebGPU to SIMD128 to Scalar capability probe
+W-3	#8970	CODED	crates/aprender-train-common/src/wasm_budget.rs	Cooperative yielding, bounded KV ring, OPFS checkpoints
+L-2	#8150	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	KL-divergence fidelity receipt gate
+L-3	#8150	CODED	crates/aprender-serve/src/rival_receipt.rs	Cold-cache rival receipt parity validator
+L-5	#6570	CODED	crates/aprender-train-common/src/llamacpp_parity.rs	Pinned llama.cpp reference and symmetric KV/cache contract
+L-6	#6570	CODED	crates/aprender-train-common/src/llamacpp_parity.rs	Long-context TTFT and multi-slot continuous batching
+U-1	#8150	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Unified parity report UX
+U-2	#6570	CODED	crates/aprender-serve/src/agent_connect.rs	Agent-connect planner for coding agents
+U-3	#6570	CODED	crates/aprender-serve/src/idle_unload.rs	Keep-alive and idle-unload state machine
+U-4	#6570	CODED	crates/aprender-registry/src/alias_lock.rs	Pinned alias lockfile resolver
+U-5	#6570	CODED	crates/aprender-train-common/src/llamacpp_parity.rs	llama.cpp flag-migration preflight mapper
+F-1	#8016	CODED	crates/aprender-train-common/src/unsloth_parity.rs	Matched-hyperparameter and G3 convergence lock
+F-2	#8016	CODED	crates/aprender-train-common/src/unsloth_parity.rs	Peak VRAM ratio and phase breakdown validator
+M-1	#8150	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Statistical measurement discipline (median, p95, CI)
+M-2	#8150	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Thermal and clock stabilization preflight
+M-3	#8150	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Deterministic prompt and seed corpus
+M-4	#8150	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Zero-drift regression alert thresholds
+K-1	#8150	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Kernel microbenchmark roofline parity
+K-2	#8150	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Quantized matvec and MoE routing kernel parity
+PT-1	#8970	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	WASM/TUI presentation frame budget telemetry
+PT-2	#8970	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	WASM/TUI zero-copy canvas and diff renderer
+PT-3	#8970	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	WASM/TUI layout thrash and reflow guard
+PT-4	#8970	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	WASM/TUI streaming token throughput harness
+PT-5	#8970	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	WASM/TUI accessibility and contrast verification
+PV-1	#8971	CODED	crates/aprender-contracts/src/entity_style.rs	pv entity styles scaffold and YAML validator
+PV-2	#8971	CODED	crates/aprender-contracts/src/plugin_protocol.rs	pv plugin manifest and response validator
+PV-3	#8971	IN-CI	scripts/sync_pv_cookbook.sh:verify_sync	pv-cookbook release sync checker
+PV-4	#8971	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	paiml/pv-cookbook entity and plugin recipes
+PV-5	#8971	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	pv styles and plugin spec documentation
+H-1	#8079	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Showcase paiml/apr-qwen4-0.6b-rust-qlora
+H-2	#8079	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Showcase paiml/apr-qwen4-coder-1.5b-qlora
+H-3	#8079	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Showcase paiml/apr-smollm2-135m-wasm-browser
+H-4	#8079	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Showcase paiml/apr-smollm2-360m-wasm-lora
+H-5	#8079	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Showcase paiml/apr-qwen4-1.7b-distilled-0.6b
+H-6	#8079	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Showcase paiml/apr-qwen4-coder-math-1.5b-ties-merge
+H-7	#8079	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Showcase paiml/apr-qwen4-0.6b-pruned-30pct
+H-8	#8079	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Showcase paiml/apr-qwen4-1.7b-imatrix-q3k
+H-9	#8079	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Showcase paiml/apr-jetson-qwen4-2b-edge
+H-10	#8079	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Showcase paiml/apr-bge-small-en-v1.5-apr
+H-11	#8079	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Showcase paiml/apr-whisper-tiny-en-apr
+H-12	#8079	SPECIFIED	docs/specifications/v0.79.0-speed-parity-spec.md	Showcase paiml/apr-qwen4-tiny-moe-4x150m-route
