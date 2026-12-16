@@ -192,3 +192,5 @@ impl fmt::Display for AppControllerError {
 }
 
 impl std::error::Error for AppControllerError {}
+
+pub use crate::app_controller_hash::{compute_state_hash, AppController, AppFrame};
