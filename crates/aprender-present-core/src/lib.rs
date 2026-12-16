@@ -77,6 +77,7 @@ pub mod clipboard;
 mod color;
 mod constraints;
 pub mod diff;
+pub mod dirty_layout;
 pub mod dnd;
 pub mod draw;
 mod event;
