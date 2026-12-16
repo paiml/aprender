@@ -48,7 +48,7 @@ row() { # name want_rc want_calls_regex forbid_calls_regex dry cr_conclusion cr_
   mkstub gh 'case "$*" in *"run list"*) echo 42;; *"--log"*) [ -z "${DECOY:-}" ] || echo "2026-11-05T00:00:00Z   claim step summary carries \"tested-sha: <40hex>\""; echo "2026-11-05T00:00:01Z     tested-sha: '"$crsha"'";; *"run view"*) echo "'"$concl"'";; esac; exit 0'
   mkdir -p "$T/tmp"
   local a=(0.73.0 "$dry"); [ -n "${NOBASE:-}" ] || a+=("${BASEARG:-$BASE}")
-  PATH=$BIN:$PATH ONE_CMD_BUMP=bump ONE_CMD_PUBLISH=publish ONE_CMD_NEXTDEV=nextdev ONE_CMD_CRUX=crux ONE_CMD_SHACHECKS=shachecks ONE_CMD_TMP="$T/tmp" ONE_CMD_POLL=0 ONE_CMD_ARM=true bash "$SRC" "${a[@]}" > "$T/out" 2>&1
+  PATH=$BIN:$PATH ONE_CMD_BUMP=bump ONE_CMD_PUBLISH=publish ONE_CMD_NEXTDEV=nextdev ONE_CMD_CRUX=crux ONE_CMD_SHACHECKS="${ONE_CMD_SHACHECKS:-shachecks}" ONE_CMD_TMP="$T/tmp" ONE_CMD_POLL=0 ONE_CMD_ARM=true bash "$SRC" "${a[@]}" > "$T/out" 2>&1
   local rc=$?; [ -n "${DBG:-}" ] && cat "$T/out"
   [ -z "$(ls -A "$T/tmp")" ] || { echo "FAIL $name: scratch dir left behind"; fails=$((fails+1)); return; }
   [ "$rc" = "$wrc" ] || { echo "FAIL $name: rc=$rc want $wrc"; fails=$((fails+1)); return; }
@@ -74,7 +74,12 @@ DECOY=1 row decoy-line-first-still-tags 0 '^git tag .*v0\.73\.0 '$SHA 'ZZZ' 0 su
 row wrong-sha-no-tag           1 ''                           '^(git tag|publish)' 0 success deadbeef
 row absent-verdict-no-tag      1 ''                           '^(git tag|publish)' 0 "" ""
 CRUX_FAIL=1 row red-crux-no-tag 1 '^crux --version 0\.73\.0 --sha '$SHA' ' '^(git tag|publish|nextdev)' 0 success $SHA
-SHACHECKS_FAIL=1 row red-workspace-test-no-tag 1 '^shachecks '$SHA' CI:workspace-test$' '^(git tag|publish|nextdev)' 0 success $SHA
+SHACHECKS_FAIL=1 row red-workspace-test-no-tag 1 '^shachecks '$BASE' CI:workspace-test$' '^(git tag|publish|nextdev)' 0 success $SHA
+# D-02 real sha_checks.sh (non-stubbed): push SUCCESS on BASE tags; pull_request-only on BASE refuses.
+printf '%s\tCI\tworkspace-test\tCOMPLETED\tSUCCESS\t2026-10-06T10:00:00Z\tpush\n' "$BASE" > "$T/push.tsv"
+ONE_CMD_SHACHECKS="bash $HERE/sha_checks.sh" SHA_CHECKS_TSV="$T/push.tsv" row real-shachecks-base-push-tags 0 '^git tag .*v0\.73\.0 '$SHA 'ZZZ' 0 success $SHA
+printf '%s\tCI\tworkspace-test\tCOMPLETED\tSUCCESS\t2026-10-06T10:00:00Z\tpull_request\n' "$BASE" > "$T/pr.tsv"
+ONE_CMD_SHACHECKS="bash $HERE/sha_checks.sh" SHA_CHECKS_TSV="$T/pr.tsv" row real-shachecks-base-pr-refuses 1 '' '^(git tag|publish|nextdev)' 0 success $SHA
 row crux-env-handed-to-publish 0 '^publish_env crux=.*/models-crux/'$SHA' cert=.*/evidence/crux/0\.73\.0/prompt-certification\.json$' 'ZZZ' 0 success $SHA
 crux_at=$(grep -nE '^crux ' "$CALLS" | cut -d: -f1); tag_at2=$(grep -nE '^git tag ' "$CALLS" | cut -d: -f1)
 if [ -n "$crux_at" ] && [ -n "$tag_at2" ] && [ "$crux_at" -lt "$tag_at2" ]; then echo "ok   crux-before-tag"

@@ -51,7 +51,9 @@ TMP=$(mktemp -d -p "${ONE_CMD_TMP:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}}" onecmd.XXXX
 trap 'rm -rf -- "${TMP:?}"' EXIT
 CRUX_DIR="$TMP/models-crux/$SHA"
 $CRUX --version "$V" --sha "$SHA" --out "$CRUX_DIR" --require-cert || die "CRUX bundle gate refused $T at $SHA; no tag"
-SHA_CHECKS_EVENT=push $SHACHECKS "$SHA" "CI:workspace-test" || die "D-02: commit $SHA has no green CI:workspace-test push run; no tag"
+# D-02 (#8467): verify the main-branch BASE commit (arg 3) has a green push-run CI:workspace-test
+# (release/X.Y.Z bump commits only run clean-room; ci.yml runs push workspace-test on main).
+SHA_CHECKS_EVENT=push $SHACHECKS "$BASE" "CI:workspace-test" || die "D-02: base commit $BASE has no green CI:workspace-test push run; no tag"
 git tag -a "$T" -m "aprender $T" "$SHA" || die "tag failed"
 $ARM "$T" 120 || die "arming $T failed"
 git push origin "$T" || die "tag push failed"
