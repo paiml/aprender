@@ -34,12 +34,20 @@ read_contract_cells() {
             n = split(line, arr, ",")
             for (i = 1; i <= n; i++) {
                 gsub(/^[[:space:]]+|[[:space:]]+$/, "", arr[i])
-                if (arr[i] != "") print arr[i]
+                if (arr[i] == "") continue
+                if (arr[i] !~ /^[a-z0-9_]+$/) {
+                    print "BAD_CELL:" arr[i]
+                    exit 0
+                }
+                print arr[i]
             }
             exit 0
         }
     ' "$contract_path")
     [ -n "$cells_raw" ] || die "anti-vacuity: 0 required_cells parsed from $contract_path"
+    if grep -q '^BAD_CELL:' <<< "$cells_raw"; then
+        die "malformed cell token in $contract_path (missing comma?): $(grep -m1 '^BAD_CELL:' <<< "$cells_raw")"
+    fi
     printf '%s\n' "$cells_raw"
 }
 
@@ -68,8 +76,20 @@ build_scorecard() {
     merged=$(mktemp "${work_base}/scorecard-merged.XXXXXX")
     SCRATCH+=("$merged")
     for f in "${files[@]}"; do
-        jq -e 'type == "object" and (.cell | type == "string") and (.state | type == "string")' "$f" >/dev/null \
-            || die "malformed receipt JSON: $f"
+        jq -e '
+            type == "object"
+            and (.cell | type == "string")
+            and (.state | type == "string")
+            and (
+                .state != "MEASURED"
+                or (
+                    (.apr_tok_s | type == "number") and .apr_tok_s > 0
+                    and (.ref_tok_s | type == "number") and .ref_tok_s > 0
+                    and (.speed_ratio | type == "number") and .speed_ratio > 0
+                )
+            )
+        ' "$f" >/dev/null \
+            || die "malformed receipt JSON (MEASURED requires positive apr_tok_s, ref_tok_s, speed_ratio): $f"
     done
     jq -s '.' "${files[@]}" > "$merged"
 
@@ -158,7 +178,20 @@ EOF
         die "verify: expected failure on malformed JSON receipt"
     fi
 
-    printf 'parity_scorecard verify-scorecard: PASS (5/5, 9 contract cells + 10-cell I-07 fixture)\n'
+    # 6. Negative control: missing comma in contract domain (e.g. "cuda_arm64 jetson_uma") must fail closed
+    sed 's/cuda_arm64, jetson_uma/cuda_arm64 jetson_uma/' "$CONTRACT" > "$td/bad_comma.yaml"
+    if bash "$0" --contract "$td/bad_comma.yaml" --dir "$td/ok" --format json >/dev/null 2>&1; then
+        die "verify: expected failure on missing comma in contract domain"
+    fi
+
+    # 7. Negative control: MEASURED receipt without numeric throughput/ratio must fail closed
+    mkdir -p "$td/no_nums"
+    printf '{"cell":"cuda_x64","state":"MEASURED"}\n' > "$td/no_nums/cuda_x64.json"
+    if bash "$0" --dir "$td/no_nums" --format json >/dev/null 2>&1; then
+        die "verify: expected failure on MEASURED receipt lacking numeric fields"
+    fi
+
+    printf 'parity_scorecard verify-scorecard: PASS (7/7, 9 contract cells + 10-cell I-07 fixture)\n'
     exit 0
 }
 
