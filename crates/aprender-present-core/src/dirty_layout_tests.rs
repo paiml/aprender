@@ -1,6 +1,6 @@
 //! Falsification tests for #8970 PT-2 (dirty-subtree skipping & O(1) virtualized window).
 
-use presentar_core::dirty_layout::{compute_virtual_window, DirtySubtreeTracker};
+use crate::dirty_layout::{compute_virtual_window, DirtySubtreeTracker};
 
 #[test]
 fn pt2_dirty_subtree_tracks_only_modified_nodes_and_clears() {

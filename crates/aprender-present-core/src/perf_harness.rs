@@ -139,3 +139,7 @@ pub fn summarize_frame_times(samples_ms: &[f64], budget_ms: f64) -> Option<Frame
         within_budget: p99_ms <= budget_ms,
     })
 }
+
+#[cfg(test)]
+#[path = "perf_harness_tests.rs"]
+mod tests;
