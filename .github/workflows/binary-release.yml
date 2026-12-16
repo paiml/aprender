@@ -25,6 +25,11 @@ on:
       - Nightly
     types:
       - completed
+    # #8467 P-04: restrict workflow_run to main (Nightly triage) and release/* (rc-cut);
+    # PR and merge-queue CI completions never need Binary Release.
+    branches:
+      - main
+      - "release/*"
 permissions:
   contents: write
   actions: write
