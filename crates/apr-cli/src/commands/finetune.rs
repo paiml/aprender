@@ -372,7 +372,7 @@ fn build_instruct_config(
         lora_alpha: config.alpha,
         learning_rate: learning_rate as f32,
         epochs: epochs as usize,
-        max_seq_len: max_seq_len.unwrap_or(InstructConfig::default().max_seq_len),
+        max_seq_len: max_seq_len.unwrap_or(DEFAULT_INSTRUCT_MAX_SEQ_LEN),
         gradient_clip_norm: Some(1.0),
         quantize_nf4: matches!(config.method, Method::QLoRA),
         lora_target_modules,
@@ -1617,6 +1617,8 @@ const JETSON_UMA_MAX_VRAM_GB: f64 = 8.5;
 const FINETUNE_MICRO_BATCH: usize = 1;
 /// Effective gradient-checkpointing setting for `apr finetune` QLoRA plans.
 const FINETUNE_GRAD_CHECKPOINT: bool = true;
+/// Shared default `max_seq_len` used by both `build_instruct_config` and the Jetson QLoRA guard.
+pub(crate) const DEFAULT_INSTRUCT_MAX_SEQ_LEN: usize = 512;
 
 /// #8637 D-06.J-3: Validate a Jetson 8 GiB UMA QLoRA plan before launching training.
 /// Refuses `peak_rss > 5.5 GiB`, `seq_len > 256`, `micro_batch != 1`, or `grad_checkpoint == false`.
@@ -1652,7 +1654,7 @@ pub(crate) fn enforce_jetson_qlora_envelope(
         return Ok(());
     }
     let req = MemoryPlanner::new(model_params).estimate(method, rank);
-    let seq_len = max_seq_len.unwrap_or(entrenar_common::jetson_uma::MAX_JETSON_QLORA_SEQ_LEN);
+    let seq_len = max_seq_len.unwrap_or(DEFAULT_INSTRUCT_MAX_SEQ_LEN);
     validate_jetson_qlora_plan(req.total_bytes, seq_len, micro_batch, grad_checkpoint)
 }
 
@@ -3095,7 +3097,7 @@ fn run_multi_adapter(
         lora_alpha: rank as f32 * 2.0,
         learning_rate: learning_rate as f32,
         epochs: epochs as usize,
-        max_seq_len: max_seq_len.unwrap_or(InstructConfig::default().max_seq_len),
+        max_seq_len: max_seq_len.unwrap_or(DEFAULT_INSTRUCT_MAX_SEQ_LEN),
         quantize_nf4,
         ..InstructConfig::default()
     };

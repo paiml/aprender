@@ -2817,4 +2817,15 @@ fn plan_jetson_seq_len_2048_refused() {
             .expect_err("grad_checkpoint=false must be refused")
             .to_string();
     assert!(gc_err.contains("grad_checkpoint"), "{gc_err}");
+
+    // Unset --max-seq-len (None) must validate against the real training default (512), not 256.
+    let unset_err =
+        enforce_jetson_qlora_envelope(Method::QLoRA, 16, 500_000_000, 8.0, None, 1, true)
+            .expect_err("unset --max-seq-len defaults to 512 and must be refused on 8 GiB Jetson")
+            .to_string();
+    assert!(
+        unset_err.contains(&DEFAULT_INSTRUCT_MAX_SEQ_LEN.to_string()),
+        "expected default seq_len {} in error: {unset_err}",
+        DEFAULT_INSTRUCT_MAX_SEQ_LEN
+    );
 }
