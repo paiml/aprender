@@ -181,14 +181,39 @@ pub fn plan_agent_connect(
 fn decode_backup(val: &Value) -> Result<Option<Value>, ConnectError> {
     let obj = val.as_object().ok_or(ConnectError::MalformedBackup)?;
     match obj.get("present").and_then(Value::as_bool) {
-        Some(false) => Ok(None),
-        Some(true) => obj
-            .get("value")
-            .cloned()
-            .map(Some)
-            .ok_or(ConnectError::MalformedBackup),
-        None => Err(ConnectError::MalformedBackup),
+        Some(false) if obj.len() == 1 => Ok(None),
+        Some(true) if obj.len() == 2 => match obj.get("value") {
+            Some(v @ Value::String(_)) => Ok(Some(v.clone())),
+            _ => Err(ConnectError::MalformedBackup),
+        },
+        _ => Err(ConnectError::MalformedBackup),
     }
+}
+
+fn apply_connect_write(
+    obj: &mut Map<String, Value>,
+    agent: AgentTarget,
+    scope: &ConnectScope,
+    target_val: Value,
+) -> Result<Option<Value>, ConnectError> {
+    let endpoint_key = agent.endpoint_key();
+    if matches!(scope, ConnectScope::EnvOnly) {
+        return Ok(obj.get(endpoint_key).cloned());
+    }
+    let backup_key = agent.backup_key();
+    if !obj.contains_key(backup_key) {
+        let entry = match obj.get(endpoint_key) {
+            None => serde_json::json!({"present": false}),
+            Some(v @ Value::String(_)) => serde_json::json!({"present": true, "value": v}),
+            Some(_) => return Err(ConnectError::MalformedBackup),
+        };
+        obj.insert(backup_key.to_string(), entry);
+    }
+    obj.insert(endpoint_key.to_string(), target_val);
+    obj.get(backup_key)
+        .map(decode_backup)
+        .transpose()
+        .map(Option::flatten)
 }
 
 /// Plan an `apr connect` update with an explicit [`ConnectScope`].
@@ -224,25 +249,8 @@ pub fn plan_agent_connect_with_scope(
         Some(_) => return Err(ConnectError::ConfigNotObject),
     };
     let target_val = Value::String(base_url.to_string());
-    let endpoint_key = agent.endpoint_key();
-    let backup_key = agent.backup_key();
-    let already_connected = obj.get(endpoint_key) == Some(&target_val);
-    let previous_endpoint_value = if matches!(scope, ConnectScope::EnvOnly) {
-        obj.get(endpoint_key).cloned()
-    } else {
-        if !obj.contains_key(backup_key) {
-            let entry = match obj.get(endpoint_key) {
-                Some(v) => serde_json::json!({"present": true, "value": v}),
-                None => serde_json::json!({"present": false}),
-            };
-            obj.insert(backup_key.to_string(), entry);
-        }
-        obj.insert(endpoint_key.to_string(), target_val);
-        obj.get(backup_key)
-            .map(decode_backup)
-            .transpose()?
-            .flatten()
-    };
+    let already_connected = obj.get(agent.endpoint_key()) == Some(&target_val);
+    let previous_endpoint_value = apply_connect_write(&mut obj, agent, &scope, target_val)?;
     let run_command = match agent {
         AgentTarget::ClaudeCode => format!("ANTHROPIC_BASE_URL={base_url} claude"),
         AgentTarget::Codex => format!("OPENAI_BASE_URL={base_url} codex"),

@@ -250,21 +250,16 @@ fn d16_idempotent_reconnect_then_disconnect_preserves_original_state() {
         Ok(preset_same)
     );
 
-    // Case 4: pre-existing explicit null -> connect -> disconnect restores explicit null key.
-    let explicit_null = json!({"anthropicBaseUrl": null, "theme": "dark"});
-    let null_plan = plan_agent_connect(
-        AgentTarget::ClaudeCode,
-        URL,
-        true,
-        ALL,
-        Some(explicit_null.clone()),
-    )
-    .expect("connect with explicit null");
-    assert_eq!(null_plan.previous_endpoint_value, Some(json!(null)));
-    assert_eq!(
-        disconnect_agent_config(AgentTarget::ClaudeCode, null_plan.updated_config, None),
-        Ok(explicit_null)
-    );
+    // Case 4: non-string pre-existing endpoint (null/number) fails closed on connect (nothing written).
+    for bad_existing in [
+        json!({"anthropicBaseUrl": null, "theme": "dark"}),
+        json!({"anthropicBaseUrl": 123, "theme": "dark"}),
+    ] {
+        assert_eq!(
+            plan_agent_connect(AgentTarget::ClaudeCode, URL, true, ALL, Some(bad_existing)),
+            Err(ConnectError::MalformedBackup)
+        );
+    }
 
     // Case 5: unconnected config (no backup key) -> disconnect leaves user endpoint untouched!
     let unconnected = json!({"anthropicBaseUrl": "https://api.anthropic.com"});
@@ -273,8 +268,14 @@ fn d16_idempotent_reconnect_then_disconnect_preserves_original_state() {
         Ok(unconnected)
     );
 
-    // Case 6: malformed backup metadata fails closed and never deletes the live endpoint.
-    for bad_backup in [json!("junk"), json!({"present": true})] {
+    // Case 6: malformed or non-string backup metadata fails closed and never mutates the live endpoint.
+    for bad_backup in [
+        json!("junk"),
+        json!({"present": true}),
+        json!({"present": true, "value": null}),
+        json!({"present": true, "value": 123}),
+        json!({"present": true, "value": {"nested": true}}),
+    ] {
         let cfg = json!({
             "anthropicBaseUrl": "https://api.anthropic.com",
             "_aprBackupAnthropicBaseUrl": bad_backup
