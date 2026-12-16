@@ -155,3 +155,7 @@ pub fn evaluate_yardstick(
         fixed_bar_relation: classify_fixed_bar(alpha, eps),
     })
 }
+
+#[cfg(test)]
+#[path = "parity_yardstick_tests.rs"]
+mod tests;

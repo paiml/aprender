@@ -1,6 +1,6 @@
 //! Falsification tests for CRUX Magnitude M-1 (#8150) interleaved A/B resolution verdicts.
 
-use apr_cli::ab_verdict::{
+use crate::ab_verdict::{
     evaluate_ab, interleaved_round_order, validate_distinct_refs, AbError, AbSample, AbVerdict,
 };
 
