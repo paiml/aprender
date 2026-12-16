@@ -18,20 +18,18 @@ check_spec() {
         BEGIN {
             paren_re = "[(\\[][[:space:]*_`]*((#[0-9]+)[[:space:],:-]*)?(open|merged|next|done|pass|fail|shipped)[[:space:]*_`]*([,:;][^)\\]]*)?[)\\]]"
             pr_status_re = "#[0-9]+[[:space:]\\)\\],:\\-\\*`]{1,8}(open|merged|next|done|pass|fail|shipped)([^[:alnum:]_-]|$)"
-            batch_pr_re = "(^|[^[:alnum:]_])batch[[:space:]]+[0-9]+.*\\(#?[0-9]+.*(open|merged|next|done|pass|fail|shipped)([^[:alnum:]_-]|$)"
-            batch_paren_re = "(^|[^[:alnum:]_])batch[[:space:]]+[0-9]+[[:space:]]*\\([[:space:]]*(next[[:space:]]+step|open|merged|wip|todo|done)([^[:alnum:]_-]|$)"
-            batch_state_re = "(^|[^[:alnum:]_])batch[[:space:]]+[0-9]+[[:space:]]+(is[[:space:]]+)?(merged|open|closed|pending|done|complete)([^[:alnum:]_-]|$)"
-            pr_paren_re = "\\(#[0-9]+[[:space:]]+(is[[:space:]]+)?(merged|open|closed|done|shipped)([^[:alnum:]_-]|$)"
-            cell_re = "\\|[[:space:]*_`]*(open([[:space:]]+pr)?|merged|next|done|pass|fail|shipped)([[:space:]*_`,:;!]|\\||$)"
+            batch_any_re = "(^|[^[:alnum:]_])batch[[:space:]]+[0-9]+.*[^[:alnum:]_](next[[:space:]]+step|in[[:space:]]+progress|open|merged|closed|pending|done|complete|wip|todo|shipped|pass|fail)([^[:alnum:]_-]|$)"
+            pr_paren_re = "\\(#[0-9]+[[:space:]]+(is[[:space:]]+)?(merged|open|closed|done|shipped|in[[:space:]]+progress)([^[:alnum:]_-]|$)"
+            cell_re = "\\|[[:space:]*_`]*(open([[:space:]]+pr)?|merged|next|done|pass|fail|shipped|in[[:space:]]+progress)([[:space:]*_`,:;!]|\\||$)"
         }
         {
             low = tolower($0)
             bad = 0
             is_bullet = (low ~ /^[[:space:]]*([-*+]|[0-9]+\.)[[:space:]]/)
             is_table = (low ~ /^[[:space:]]*\|.*\|/)
-            if (low ~ /^[[:space:]]*#{1,6}[[:space:]].*((batch|status).*map|batch[[:space:]]+status|status[[:space:]]*:)/) {
+            if (low ~ /^[[:space:]]*#{1,6}[[:space:]].*((batch|status).*map|batch[[:space:]]+(status|milestones|progress)|status[[:space:]]*:)/) {
                 bad = 1
-            } else if (low ~ batch_pr_re || low ~ batch_paren_re || low ~ batch_state_re || low ~ pr_paren_re) {
+            } else if (low ~ batch_any_re || low ~ pr_paren_re) {
                 bad = 1
             } else if (is_table && low ~ cell_re) {
                 bad = 1
@@ -99,6 +97,16 @@ self_test() {
     expect_reject "$td/batch_next_step.md" "bullet Batch 1 (Next step)"
     printf '# Spec\nBatch 17 is merged.\n' > "$td/batch_is_merged.md"
     expect_reject "$td/batch_is_merged.md" "prose Batch 17 is merged."
+    printf '# Spec\n- Batch 1 — NEXT STEP\n' > "$td/batch_emdash_next.md"
+    expect_reject "$td/batch_emdash_next.md" "bullet Batch 1 — NEXT STEP"
+    printf '# Spec\n- Batch 1: merged\n' > "$td/batch_colon_merged.md"
+    expect_reject "$td/batch_colon_merged.md" "bullet Batch 1: merged"
+    printf '# Spec\n- Batch 22 (#8970, in progress)\n' > "$td/batch_in_progress.md"
+    expect_reject "$td/batch_in_progress.md" "bullet Batch 22 (#8970, in progress)"
+    printf '# Spec\n## 4. Batch Milestones\n' > "$td/heading_milestones.md"
+    expect_reject "$td/heading_milestones.md" "heading ## 4. Batch Milestones"
+    printf '# Spec\n## 4. Batch Progress\n' > "$td/heading_progress.md"
+    expect_reject "$td/heading_progress.md" "heading ## 4. Batch Progress"
     printf '# Spec\nThe OPEN(2) call must fail closed.\n' > "$td/open_syscall.md"
     expect_pass "$td/open_syscall.md" "legitimate OPEN(2) syscall prose"
     printf '# Spec\n- Baseline comparator (open-source llama.cpp)\n' > "$td/open_source.md"
@@ -107,7 +115,7 @@ self_test() {
     expect_pass "$td/next_batch_prose.md" "legitimate next batch prose"
     : > "$td/empty.md"
     expect_reject "$td/empty.md" "empty spec"
-    printf 'check_v079_spec_no_status --self-test: PASS (23/23 + real spec)\n'
+    printf 'check_v079_spec_no_status --self-test: PASS (28/28 + real spec)\n'
     exit 0
 }
 
