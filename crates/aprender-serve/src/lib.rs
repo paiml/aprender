@@ -107,6 +107,8 @@ mod test_cuda_macros;
 #[cfg(all(test, feature = "cuda"))]
 pub(crate) mod test_ptxas;
 // PMAT-779: process-global, cross-backend GPU-test concurrency cap (test-only).
+/// CRUX Magnitude U-2 (#8150): `apr connect <agent>` config patcher & dry-run planner.
+pub mod agent_connect;
 #[cfg(feature = "server")]
 pub mod api;
 /// Aprender .apr format support (PRIMARY inference format)
