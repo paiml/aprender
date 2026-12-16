@@ -171,6 +171,14 @@ impl Qwen4SplitReader {
         })
     }
 
+    /// Discover all sibling shards from any single shard path (e.g. `*-00001-of-00002.gguf`)
+    /// via [`super::shard_discovery::discover_gguf_shards`] and open the complete split set.
+    pub fn open_from_shard(path: &Path) -> Result<Self> {
+        let shards = super::shard_discovery::discover_gguf_shards(path)
+            .map_err(|e| refuse(e.to_string()))?;
+        Self::open(&shards)
+    }
+
     /// Shard 0's parsed GGUF header metadata.
     #[must_use]
     pub fn metadata(&self) -> &HashMap<String, GGUFValue> {
