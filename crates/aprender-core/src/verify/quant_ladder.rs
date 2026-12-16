@@ -80,3 +80,7 @@ pub fn evaluate_quant_ladder(entries: &[QuantEntry], budget: HostMemoryBudget) -
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "quant_ladder_tests.rs"]
+mod tests;

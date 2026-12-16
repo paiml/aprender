@@ -120,3 +120,7 @@ fn compare_slices(r: &[f32], c: &[f32], abs_tol: f32) -> CorpusVerdict {
     }
     CorpusVerdict::Agree
 }
+
+#[cfg(test)]
+#[path = "kernel_corpus_tests.rs"]
+mod tests;

@@ -110,3 +110,7 @@ pub fn evaluate_logits_quality(
         verdict,
     })
 }
+
+#[cfg(test)]
+#[path = "logits_kl_tests.rs"]
+mod tests;

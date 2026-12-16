@@ -1,6 +1,6 @@
 //! Falsification tests for CRUX Magnitude K-1 (#8150) write-region sentinel guard.
 
-use aprender::verify::kernel_sentinel::{OutOfBoundsWrite, SentinelBuffer, WriteRegion};
+use crate::verify::kernel_sentinel::{OutOfBoundsWrite, SentinelBuffer, WriteRegion};
 
 #[test]
 fn k1_negative_control_write_one_byte_past_range_names_kernel_and_offset() {

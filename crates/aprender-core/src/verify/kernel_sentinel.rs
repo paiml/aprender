@@ -104,3 +104,7 @@ impl SentinelBuffer {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "kernel_sentinel_tests.rs"]
+mod tests;
