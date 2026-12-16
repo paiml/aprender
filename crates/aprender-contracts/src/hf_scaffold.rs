@@ -195,3 +195,7 @@ pub fn scaffold_from_hf(
         day0_runnable,
     })
 }
+
+#[cfg(test)]
+#[path = "hf_scaffold_tests.rs"]
+mod tests;

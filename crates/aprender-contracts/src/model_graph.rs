@@ -192,3 +192,7 @@ impl OpRegistry {
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "model_graph_tests.rs"]
+mod tests;
