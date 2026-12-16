@@ -1,0 +1,170 @@
+//! #8971 PV-1: Extensible natural-entity contract styles and typed templates
+//! (`kernel`, `dockerfile`, `cli`, `api`, `workflow`, `dataset`, `model-card`).
+//!
+//! Every built-in style defines a non-empty set of required sections and a
+//! deterministic YAML scaffold so new contract domains are strictly validated
+//! rather than falling back to inert free-form YAML.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// Built-in natural-entity contract styles supported by `pv`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EntityStyle {
+    Kernel,
+    Dockerfile,
+    Cli,
+    Api,
+    Workflow,
+    Dataset,
+    ModelCard,
+}
+
+impl EntityStyle {
+    /// All 7 built-in entity styles in canonical order.
+    pub const ALL: [Self; 7] = [
+        Self::Kernel,
+        Self::Dockerfile,
+        Self::Cli,
+        Self::Api,
+        Self::Workflow,
+        Self::Dataset,
+        Self::ModelCard,
+    ];
+
+    /// Canonical kebab-case identifier used in `metadata.kind` and `pv init --style`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Kernel => "kernel",
+            Self::Dockerfile => "dockerfile",
+            Self::Cli => "cli",
+            Self::Api => "api",
+            Self::Workflow => "workflow",
+            Self::Dataset => "dataset",
+            Self::ModelCard => "model-card",
+        }
+    }
+
+    /// Required top-level YAML keys enforced for this entity style.
+    #[must_use]
+    pub const fn required_sections(self) -> &'static [&'static str] {
+        match self {
+            Self::Kernel => &["metadata", "equations", "falsification_tests"],
+            Self::Dockerfile => &[
+                "metadata",
+                "base_pin",
+                "non_root_user",
+                "falsification_tests",
+            ],
+            Self::Cli => &["metadata", "flags", "exit_codes", "falsification_tests"],
+            Self::Api => &[
+                "metadata",
+                "endpoints",
+                "auth_policy",
+                "falsification_tests",
+            ],
+            Self::Workflow => &["metadata", "triggers", "permissions", "falsification_tests"],
+            Self::Dataset => &["metadata", "schema_hash", "license", "falsification_tests"],
+            Self::ModelCard => &[
+                "metadata",
+                "base_model",
+                "license",
+                "receipt_sha256",
+                "falsification_tests",
+            ],
+        }
+    }
+
+    /// Parse a kebab-case style string.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "kernel" => Some(Self::Kernel),
+            "dockerfile" => Some(Self::Dockerfile),
+            "cli" => Some(Self::Cli),
+            "api" => Some(Self::Api),
+            "workflow" => Some(Self::Workflow),
+            "dataset" => Some(Self::Dataset),
+            "model-card" => Some(Self::ModelCard),
+            _ => None,
+        }
+    }
+
+    /// Render a minimal, valid YAML scaffold for `pv init --style <style> <id>`.
+    #[must_use]
+    pub fn scaffold_yaml(self, contract_id: &str) -> String {
+        let mut out = format!(
+            "metadata:\n  id: {contract_id}\n  version: \"1.0.0\"\n  kind: {}\n",
+            self.as_str()
+        );
+        for &sec in self.required_sections() {
+            if sec == "metadata" {
+                continue;
+            }
+            if sec == "falsification_tests" {
+                out.push_str(
+                    "falsification_tests:\n  - id: F-001\n    rule: \"replace with falsifiable invariant\"\n    prediction: \"planted violation exits non-zero\"\n",
+                );
+            } else {
+                out.push_str(&format!("{sec}: {{}}\n"));
+            }
+        }
+        out
+    }
+}
+
+/// Validation verdict for an entity-styled contract YAML document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityStyleValidation {
+    pub style: EntityStyle,
+    pub passed: bool,
+    pub missing_sections: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// Validate a YAML string against its declared [`EntityStyle`].
+#[must_use]
+pub fn validate_entity_yaml(style: EntityStyle, yaml: &str) -> EntityStyleValidation {
+    let parsed: Result<serde_yaml::Value, _> = serde_yaml::from_str(yaml);
+    let Ok(serde_yaml::Value::Mapping(map)) = parsed else {
+        return EntityStyleValidation {
+            style,
+            passed: false,
+            missing_sections: Vec::new(),
+            errors: vec!["contract root must be a valid YAML mapping".to_string()],
+        };
+    };
+
+    let present: BTreeSet<String> = map
+        .keys()
+        .filter_map(|k| k.as_str().map(ToString::to_string))
+        .collect();
+    let missing_sections: Vec<String> = style
+        .required_sections()
+        .iter()
+        .filter(|&&req| !present.contains(req))
+        .map(|&s| s.to_string())
+        .collect();
+
+    let mut errors = Vec::new();
+    let kind_val = map
+        .get(serde_yaml::Value::String("metadata".to_string()))
+        .and_then(|m| m.get("kind"))
+        .and_then(serde_yaml::Value::as_str);
+    if kind_val != Some(style.as_str()) {
+        errors.push(format!(
+            "metadata.kind must be `{}`, got `{}`",
+            style.as_str(),
+            kind_val.unwrap_or("<missing>")
+        ));
+    }
+
+    EntityStyleValidation {
+        style,
+        passed: missing_sections.is_empty() && errors.is_empty(),
+        missing_sections,
+        errors,
+    }
+}
