@@ -24,6 +24,7 @@
 # scripts/cargo_classify.sh decides ENVIRONMENT vs CODE from cargo's own
 # framing; ENV still exits 1, only the claim changes.
 set -euo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"

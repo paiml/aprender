@@ -15,6 +15,7 @@
 #
 #   bash scripts/check_guard_lane.sh
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIB="${REPO_ROOT}/scripts/lib/ci_guard_steps.sh"
 [ -r "$LIB" ] || { echo "check_guard_lane: $LIB unreadable" >&2; exit 2; }

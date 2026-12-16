@@ -2,6 +2,7 @@
 # FLOW-010 E5 RED rows for scripts/affected_set.sh. Oracle for the closure is
 # `cargo tree -i` (a different code path from the tool's cargo-metadata jq).
 set -euo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 export LC_ALL=C   # sort order must match jq's codepoint order (apr-format vs aprender-*)
 # the CI container runs as root over a host-owned checkout: git would refuse it (dubious ownership)
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'

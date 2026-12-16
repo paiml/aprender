@@ -13,6 +13,7 @@
 # as one: 04 is the honest way to write it, and 05/06/07 are the three ways to
 # write it dishonestly.
 set -euo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 
 VALIDATOR="scripts/lib/bench_receipt.py"
 CASES="scripts/lib/parity_receipt_cases"

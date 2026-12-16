@@ -40,6 +40,7 @@
 # Exit 0 = every row green and every mutant killed. 1 = a row RED or a mutant survived.
 # 2 = ENV: the subject or a mutation anchor is missing -- the table judged nothing.
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)" || exit 2
 SUBJECT="$ROOT/scripts/dogfood.sh"
 SEC_START='# ── 2 + 10. version + publish dry-run'

@@ -21,6 +21,7 @@
 # A guard that merely asserted "we use bootstrap" would be a comment. This one
 # re-derives both numbers on every run.
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 cd "$(dirname "$0")/.." || exit 2
 
 DERIVER="scripts/lib/bench_threshold.py"

@@ -27,6 +27,7 @@
 # everywhere else, CI included, where no stale pv exists.
 
 set -euo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 
 cd "$(dirname "$0")/.." || exit 1
 

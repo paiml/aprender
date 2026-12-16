@@ -91,6 +91,7 @@
 #   bash scripts/check_verifier_pinning.sh --scan FILE… # the raw scanner
 #
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 
 # Rows that measured NOTHING because the pv build died for environment reasons
 # (verifier_pin_pv rc=3). Counted, never netted against real failures — see the

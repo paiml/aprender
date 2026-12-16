@@ -12,6 +12,7 @@
 #
 # Exit: 0 green · 1 red · 2 could not check (cargo absent).
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2
 cd "$ROOT" || exit 2

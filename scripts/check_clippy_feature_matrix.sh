@@ -31,6 +31,7 @@
 #
 # Exit: 0 every axis clean · 1 an axis has findings · 2 could not check.
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2
 cd "$ROOT" || exit 2

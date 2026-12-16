@@ -44,6 +44,7 @@
 #   bash scripts/check_clippy_current_stable.sh              # self-test, then lint
 #   bash scripts/check_clippy_current_stable.sh --self-test  # comparator table only
 set -euo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 cd "$(dirname "$0")/.." || exit 2
 
 # ── version comparator ──────────────────────────────────────────────
