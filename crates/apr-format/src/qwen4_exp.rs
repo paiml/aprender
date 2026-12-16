@@ -32,12 +32,31 @@ pub const UNSUPPORTED_OP_NAMES: [&str; 6] = [
     "mtp",
 ];
 
+fn fold_confusable(c: char) -> char {
+    match c {
+        'а' | 'А' => 'a',
+        'е' | 'Е' => 'e',
+        'о' | 'О' => 'o',
+        'р' | 'Р' => 'p',
+        'с' | 'С' => 'c',
+        'х' | 'Х' => 'x',
+        'м' | 'М' => 'm',
+        'т' | 'Т' => 't',
+        'н' | 'Н' => 'h',
+        'к' | 'К' => 'k',
+        'в' | 'В' => 'b',
+        'у' | 'У' => 'y',
+        other => other,
+    }
+}
+
 /// Is this `model_type` / `architectures` pair a Qwen4 (`qwen4_exp` or `qwen4_moe` / `qwen4exp`) checkpoint?
 #[must_use]
 pub fn is_qwen4_exp(model_type: Option<&str>, architectures: &[String]) -> bool {
     let type_match = model_type.is_some_and(|mt| {
         let norm: String = mt
             .chars()
+            .map(fold_confusable)
             .filter(char::is_ascii_alphanumeric)
             .map(|c| c.to_ascii_lowercase())
             .collect();
@@ -114,6 +133,7 @@ mod tests {
             r#"{"model_type":" QWEN4-MOE "}"#,
             r#"{"model_type":"qwen4 moe"}"#,
             "{\"model_type\":\"qwen4\u{200b}moe\"}",
+            "{\"model_type\":\"qwen4mo\u{0435}\"}",
             r#"{"model_type":"qwen4"}"#,
             r#"{"architectures":["Qwen4ExpForConditionalGeneration"]}"#,
             r#"{"architectures":["Qwen4MoeForCausalLM"]}"#,

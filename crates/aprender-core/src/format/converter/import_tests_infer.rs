@@ -295,6 +295,7 @@ mod tests {
             " QWEN4-MOE ",
             "qwen4 moe",
             "qwen4\u{200b}moe",
+            "qwen4mo\u{0435}",
             "qwen4",
             "qwen4_moe_text",
         ] {
