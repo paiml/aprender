@@ -547,6 +547,8 @@ pub enum Commands {
     },
     /// Judge an N-Triples evidence graph against a grading contract or run G1-G6 selftest (#8690)
     Grade(crate::commands::grade::GradeArgs),
+    /// Scaffold and validate natural-entity contract styles (#8971 PV-1)
+    Style(crate::commands::style::StyleArgs),
 }
 
 /// `pv discharge` actions (PVL-001 EV-6a, #4139).
