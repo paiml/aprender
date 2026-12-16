@@ -30,12 +30,12 @@ fn verify_s2_shapes(xml: &str) -> Result<(), S2Shape> {
     })
 }
 
-const PERSP_XML: &str = include_str!("fixtures/sim-synthetic/perspective.fcpxml");
-const ORTHO_XML: &str = include_str!("fixtures/sim-synthetic/orthographic.fcpxml");
+const PERSP_XML: &str = include_str!("../fixtures/sim-synthetic/perspective.fcpxml");
+const ORTHO_XML: &str = include_str!("../fixtures/sim-synthetic/orthographic.fcpxml");
 const PERSP_DIGEST: &str =
-    include_str!("fixtures/sim-synthetic/expected-bake-digest-perspective.txt");
+    include_str!("../fixtures/sim-synthetic/expected-bake-digest-perspective.txt");
 const ORTHO_DIGEST: &str =
-    include_str!("fixtures/sim-synthetic/expected-bake-digest-orthographic.txt");
+    include_str!("../fixtures/sim-synthetic/expected-bake-digest-orthographic.txt");
 
 fn const_ch(len: usize, val: f64) -> Vec<Vec<f64>> {
     let mut ch = vec![vec![0.0; len]; 17];
