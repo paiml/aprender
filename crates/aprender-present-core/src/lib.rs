@@ -86,6 +86,7 @@ pub mod history;
 pub mod html;
 pub mod lifecycle;
 pub mod map;
+pub mod perf_harness;
 mod runtime;
 pub mod shortcut;
 pub mod simd;
