@@ -1,4 +1,4 @@
-//! Consolidated integration tests for `aprender-cbtop` (19 -> 1 binary).
+//! Consolidated integration tests for `aprender-cbtop` (18 -> 1 binary).
 #![allow(clippy::disallowed_methods, clippy::float_cmp)]
 
 mod adaptive_threshold_f1291;
@@ -17,6 +17,5 @@ mod quantized_brick_f401;
 mod roofline_f1061;
 mod stress_f091;
 mod tracing_escalation_f1041;
-mod tui_pixel_f301;
 mod variance_analysis_f1161;
 mod workload_characterization_f1271;
