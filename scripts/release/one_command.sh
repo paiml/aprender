@@ -53,11 +53,17 @@ CRUX_DIR="$TMP/models-crux/$SHA"
 $CRUX --version "$V" --sha "$SHA" --out "$CRUX_DIR" --require-cert || die "CRUX bundle gate refused $T at $SHA; no tag"
 # D-02 (#8467): enforce the 2-commit release chain:
 #   (1) SHA^ == BASE (bump commit is a direct single-commit child of main-branch BASE)
-#   (2) --no-renames diff(BASE..SHA) touches only bump-version.sh target paths
-#       (Cargo.toml, Cargo.lock, crates/*/Cargo.toml, crates/*/README.md, crates/facades/*/Cargo.toml, crates/facades/Cargo.lock)
+#   (2) --no-renames diff(BASE..SHA) touches only bump-version.sh target paths:
+#       Cargo.toml, Cargo.lock, crates/*/Cargo.toml (excl. crates/facades/Cargo.toml),
+#       crates/*/README.md, crates/facades/*/Cargo.toml, crates/facades/Cargo.lock,
+#       and docs/roadmaps/roadmap.yaml (#6270 must-ride list)
 #   (3) BASE has a green push-run CI:workspace-test (while SHA passed clean-room + CRUX above).
 [ "$(git rev-parse "${SHA}^")" = "$BASE" ] || die "D-02: bump commit $SHA parent is not $BASE; no tag"
-NON_VER=$(git diff --no-renames --name-only "$BASE" "$SHA" | grep -Ev '^(Cargo\.(toml|lock)|crates/[^/]+/(Cargo\.toml|README\.md)|crates/facades/([^/]+/Cargo\.toml|Cargo\.lock))$' || true)
+NON_VER=$(git diff --no-renames --name-only "$BASE" "$SHA" | awk '
+  /^crates\/facades\/Cargo\.toml$/ { print; next }
+  /^(Cargo\.(toml|lock)|docs\/roadmaps\/roadmap\.yaml|crates\/[^/]+\/(Cargo\.toml|README\.md)|crates\/facades\/([^/]+\/Cargo\.toml|Cargo\.lock))$/ { next }
+  { print }
+')
 [ -z "$NON_VER" ] || die "D-02: bump commit $SHA touched non-bump file(s): $NON_VER; no tag"
 SHA_CHECKS_EVENT=push $SHACHECKS "$BASE" "CI:workspace-test" || die "D-02: base commit $BASE has no green CI:workspace-test push run; no tag"
 git tag -a "$T" -m "aprender $T" "$SHA" || die "tag failed"

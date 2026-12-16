@@ -80,7 +80,8 @@ CRUX_FAIL=1 row red-crux-no-tag 1 '^crux --version 0\.73\.0 --sha '$SHA' ' '^(gi
 SHACHECKS_FAIL=1 row red-workspace-test-no-tag 1 '^shachecks '$BASE' CI:workspace-test$' '^(git tag|publish|nextdev)' 0 success $SHA
 PARENT_SHA=3333333333333333333333333333333333333333 row wrong-parent-no-tag 1 '' '^(git tag|publish|nextdev)' 0 success $SHA
 BUMP_FILES="crates/aprender-core/src/lib.rs" row non-version-file-no-tag 1 '' '^(git tag|publish|nextdev)' 0 success $SHA
-BUMP_FILES="Cargo.toml\ncrates/aprender-data/README.md\ncrates/facades/provable-contracts/Cargo.toml" row readme-bump-allowed 0 '^git tag .*v0\.73\.0 '$SHA 'ZZZ' 0 success $SHA
+BUMP_FILES="Cargo.toml\ncrates/aprender-data/README.md\ncrates/facades/provable-contracts/Cargo.toml\ndocs/roadmaps/roadmap.yaml" row readme-roadmap-bump-allowed 0 '^git tag .*v0\.73\.0 '$SHA 'ZZZ' 0 success $SHA
+BUMP_FILES="crates/facades/Cargo.toml" row facades-root-cargo-refused 1 '' '^(git tag|publish|nextdev)' 0 success $SHA
 # D-02 real sha_checks.sh (non-stubbed): push SUCCESS on BASE tags; pull_request-only on BASE refuses.
 printf '%s\tCI\tworkspace-test\tCOMPLETED\tSUCCESS\t2026-10-06T10:00:00Z\tpush\n' "$BASE" > "$T/push.tsv"
 ONE_CMD_SHACHECKS="bash $HERE/sha_checks.sh" SHA_CHECKS_TSV="$T/push.tsv" row real-shachecks-base-push-tags 0 '^git tag .*v0\.73\.0 '$SHA 'ZZZ' 0 success $SHA
