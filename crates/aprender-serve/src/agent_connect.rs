@@ -110,6 +110,8 @@ pub struct ConnectPlan {
     pub scope: ConnectScope,
     /// Updated JSON document with all unrelated keys preserved.
     pub updated_config: Value,
+    /// Previous value of `agent.endpoint_key()` before connecting, if any (for reversible disconnect).
+    pub previous_endpoint_value: Option<Value>,
     /// Recommended CLI run command printed for the user.
     pub run_command: String,
 }
@@ -175,12 +177,14 @@ pub fn plan_agent_connect_with_scope(
         Some(Value::Object(m)) => m,
         Some(_) => return Err(ConnectError::ConfigNotObject),
     };
-    if !matches!(scope, ConnectScope::EnvOnly) {
+    let previous_endpoint_value = if matches!(scope, ConnectScope::EnvOnly) {
+        obj.get(agent.endpoint_key()).cloned()
+    } else {
         obj.insert(
             agent.endpoint_key().to_string(),
             Value::String(base_url.to_string()),
-        );
-    }
+        )
+    };
     let run_command = match agent {
         AgentTarget::ClaudeCode => format!("ANTHROPIC_BASE_URL={base_url} claude"),
         AgentTarget::Codex => format!("OPENAI_BASE_URL={base_url} codex"),
@@ -192,20 +196,29 @@ pub fn plan_agent_connect_with_scope(
         base_url: base_url.to_string(),
         scope,
         updated_config: Value::Object(obj),
+        previous_endpoint_value,
         run_command,
     })
 }
 
-/// Reverse an `apr connect` write by removing `agent`'s endpoint key from
-/// `existing_config` while preserving all unrelated keys identically.
+/// Reverse an `apr connect` write on `existing_config`: restores `previous_value`
+/// when `Some`, or removes `agent`'s endpoint key when `None`, preserving all unrelated keys.
 pub fn disconnect_agent_config(
     agent: AgentTarget,
     existing_config: Value,
+    previous_value: Option<Value>,
 ) -> Result<Value, ConnectError> {
     let Value::Object(mut obj) = existing_config else {
         return Err(ConnectError::ConfigNotObject);
     };
-    obj.remove(agent.endpoint_key());
+    match previous_value {
+        Some(prev) => {
+            obj.insert(agent.endpoint_key().to_string(), prev);
+        },
+        None => {
+            obj.remove(agent.endpoint_key());
+        },
+    }
     Ok(Value::Object(obj))
 }
 

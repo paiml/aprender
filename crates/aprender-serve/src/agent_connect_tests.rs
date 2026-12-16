@@ -112,9 +112,41 @@ fn d16_defaults_to_project_local_and_reversible_disconnect_round_trips() {
     .expect("project-local connect plan");
     assert_eq!(plan.scope, ConnectScope::ProjectLocal);
     assert!(plan.writes_file());
+    assert_eq!(plan.previous_endpoint_value, None);
     assert_eq!(
-        disconnect_agent_config(AgentTarget::ClaudeCode, plan.updated_config),
+        disconnect_agent_config(
+            AgentTarget::ClaudeCode,
+            plan.updated_config,
+            plan.previous_endpoint_value,
+        ),
         Ok(existing.clone())
+    );
+
+    // Pre-set anthropicBaseUrl must be recorded and restored on disconnect (never deleted).
+    let preset = json!({
+        "theme": "nord",
+        "anthropicBaseUrl": "https://api.anthropic.com"
+    });
+    let preset_plan = plan_agent_connect(
+        AgentTarget::ClaudeCode,
+        URL,
+        true,
+        ALL,
+        Some(preset.clone()),
+    )
+    .expect("preset connect plan");
+    assert_eq!(
+        preset_plan.previous_endpoint_value,
+        Some(json!("https://api.anthropic.com"))
+    );
+    assert_eq!(preset_plan.updated_config["anthropicBaseUrl"], json!(URL));
+    assert_eq!(
+        disconnect_agent_config(
+            AgentTarget::ClaudeCode,
+            preset_plan.updated_config,
+            preset_plan.previous_endpoint_value,
+        ),
+        Ok(preset)
     );
 
     let env_plan = plan_agent_connect_with_scope(
@@ -141,7 +173,7 @@ fn d16_defaults_to_project_local_and_reversible_disconnect_round_trips() {
     );
     assert!(plan_agent_connect_with_scope(AgentTarget::Codex, URL, true, ALL, ok, None).is_ok());
     assert_eq!(
-        disconnect_agent_config(AgentTarget::Codex, json!(["bad"])),
+        disconnect_agent_config(AgentTarget::Codex, json!(["bad"]), None),
         Err(ConnectError::ConfigNotObject)
     );
 }
