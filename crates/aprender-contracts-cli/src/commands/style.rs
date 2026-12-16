@@ -1,5 +1,7 @@
 //! #8971 PV-1.wire: `pv style` — scaffold and validate natural-entity contract styles.
 
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
@@ -59,7 +61,14 @@ pub fn run(args: &StyleArgs) -> Result<(), Box<dyn std::error::Error>> {
             let yaml = parse_style(style)?.scaffold_yaml(id);
             match output {
                 Some(p) => {
-                    std::fs::write(p, &yaml)?;
+                    let mut file = OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(p)
+                        .map_err(|e| {
+                            format!("refusing to write scaffold to {}: {e}", p.display())
+                        })?;
+                    file.write_all(yaml.as_bytes())?;
                     println!("Scaffolded `{style}` contract: {}", p.display());
                 }
                 None => print!("{yaml}"),
@@ -145,5 +154,29 @@ mod tests {
         })
         .expect_err("non-mapping must fail");
         assert!(err.to_string().contains("mapping"));
+    }
+
+    #[test]
+    fn pv1_wire_scaffold_refuses_to_overwrite_existing_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let existing = dir.path().join("ex.yaml");
+        let sentinel = "# sentinel-original-content\n";
+        std::fs::write(&existing, sentinel).expect("seed existing file");
+
+        let err = run(&StyleArgs {
+            action: StyleAction::Scaffold {
+                style: "cli".into(),
+                id: "demo-v1".into(),
+                output: Some(existing.clone()),
+            },
+        })
+        .expect_err("existing output path must fail closed");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("ex.yaml"),
+            "error must name existing file, got: {msg}"
+        );
+        let after = std::fs::read_to_string(&existing).expect("read existing file");
+        assert_eq!(after, sentinel, "existing file must remain untouched");
     }
 }
