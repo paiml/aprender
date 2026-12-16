@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # check_parity_scorecard.sh — PR-path cargo-free guard verifying:
 #   1. I-07 (#8978): contracts/hardware-parity-matrix-v1.yaml and scripts/parity_scorecard.sh
-#   2. D-12 (#8978): spec §3 cell table, contract required_cells, and empty-receipt scorecard
+#   2. D-12 (#8978): spec §3 cell table, contract required_cells, and empty-but-valid scorecard
 #      agree on the exact 9 hardware cells (incl. jetson_uma, wasm_webgpu, wasm_simd128).
 # Discovered and executed by `scripts/guard_tree.sh --no-cargo` on every PR inside `pr-light`.
 #
@@ -16,16 +16,20 @@ die() { printf 'check_parity_scorecard: error: %s\n' "$*" >&2; exit 1; }
 
 extract_contract_cells() {
     awk '
-        /^[[:space:]]*required_cells:/ { in_rc=1; next }
-        in_rc && /^[[:space:]]*-[[:space:]]+/ {
-            v = $0
-            sub(/^[[:space:]]*-[[:space:]]+/, "", v)
-            sub(/[[:space:]]*#.*$/, "", v)
-            gsub(/["'\''[:space:]]/, "", v)
-            if (v != "") print v
-            next
+        /^[[:space:]]*explicit_not_measured_hardware_matrix:/ { in_eq = 1; next }
+        in_eq && /^[[:space:]]{2}[a-z0-9_]+:/ { in_eq = 0 }
+        in_eq && /^[[:space:]]*domain:[[:space:]]*"required_cells in \{/ {
+            if (index($0, "}") == 0) { exit 2 }
+            line = $0
+            sub(/^.*\{/, "", line)
+            sub(/\}.*$/, "", line)
+            n = split(line, arr, ",")
+            for (i = 1; i <= n; i++) {
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", arr[i])
+                if (arr[i] != "") print arr[i]
+            }
+            exit 0
         }
-        in_rc && /^[[:space:]]*[^-[:space:]#]/ { in_rc=0 }
     ' "$1" | sort
 }
 
@@ -44,14 +48,14 @@ extract_spec_cells() {
 
 check_spec_contract_sync() {
     local spec="$1" contract="$2" c_cells s_cells c_cnt
-    [ -f "$spec" ] || die "spec not found: $spec"
-    [ -f "$contract" ] || die "contract not found: $contract"
+    [ -f "$spec" ] || { printf 'check_parity_scorecard: error: spec not found: %s\n' "$spec" >&2; return 1; }
+    [ -f "$contract" ] || { printf 'check_parity_scorecard: error: contract not found: %s\n' "$contract" >&2; return 1; }
     c_cells="$(extract_contract_cells "$contract")"
     s_cells="$(extract_spec_cells "$spec")"
-    [ -n "$c_cells" ] || die "anti-vacuity: 0 cells parsed from $contract"
-    [ -n "$s_cells" ] || die "anti-vacuity: 0 cells parsed from §3 of $spec"
+    [ -n "$c_cells" ] || { printf 'check_parity_scorecard: error: anti-vacuity: 0 cells parsed from %s\n' "$contract" >&2; return 1; }
+    [ -n "$s_cells" ] || { printf 'check_parity_scorecard: error: anti-vacuity: 0 cells parsed from §3 of %s\n' "$spec" >&2; return 1; }
     c_cnt="$(printf '%s\n' "$c_cells" | wc -l | tr -d '[:space:]')"
-    [ "$c_cnt" -eq 9 ] || die "expected 9 cells in $contract, got $c_cnt"
+    [ "$c_cnt" -eq 9 ] || { printf 'check_parity_scorecard: error: expected 9 cells in %s, got %s\n' "$contract" "$c_cnt" >&2; return 1; }
     if [ "$c_cells" != "$s_cells" ]; then
         printf 'check_parity_scorecard: spec §3 and contract cells differ:\n--- contract ---\n%s\n--- spec §3 ---\n%s\n' "$c_cells" "$s_cells" >&2
         return 1
@@ -65,15 +69,14 @@ check_empty_scorecard() {
     td="$(mktemp -d "${work_base}/d12-empty.XXXXXX")"
     trap 'rm -rf -- "${td:-}"' RETURN
     mkdir -p "$td/receipts"
-    PARITY_CONTRACT="$contract" bash "$SCRIPT_DIR/parity_scorecard.sh" \
-        --receipts-dir "$td/receipts" --out-json "$td/out.json" --out-md "$td/out.md" >/dev/null
-    out_md="$td/out.md"
-    rows="$(grep -cE '^\| `[a-z0-9_]+` \|' "$out_md" || true)"
-    wasm_rows="$(grep -cE '^\| `wasm_[a-z0-9_]+` \|' "$out_md" || true)"
-    nm_rows="$(grep -cE '^\| `[a-z0-9_]+` \|.*NOT_MEASURED' "$out_md" || true)"
-    [ "$rows" -eq 9 ] || die "empty-receipt scorecard printed $rows rows, want 9"
-    [ "$wasm_rows" -eq 2 ] || die "empty-receipt scorecard printed $wasm_rows wasm rows, want 2"
-    [ "$nm_rows" -eq 9 ] || die "empty-receipt scorecard printed $nm_rows NOT_MEASURED rows, want 9"
+    printf '{"cell":"cuda_x64","state":"NOT_MEASURED"}\n' > "$td/receipts/placeholder.json"
+    out_md="$(bash "$SCRIPT_DIR/parity_scorecard.sh" --contract "$contract" --dir "$td/receipts" --format markdown)"
+    rows="$(printf '%s\n' "$out_md" | grep -cE '^\| `[a-z0-9_]+` \|' || true)"
+    wasm_rows="$(printf '%s\n' "$out_md" | grep -cE '^\| `wasm_[a-z0-9_]+` \|' || true)"
+    nm_rows="$(printf '%s\n' "$out_md" | grep -cE '^\| `[a-z0-9_]+` \|.*NOT_MEASURED' || true)"
+    [ "$rows" -eq 9 ] || die "empty-but-valid scorecard printed $rows rows, want 9"
+    [ "$wasm_rows" -eq 2 ] || die "empty-but-valid scorecard printed $wasm_rows wasm rows, want 2"
+    [ "$nm_rows" -eq 9 ] || die "empty-but-valid scorecard printed $nm_rows NOT_MEASURED rows, want 9"
 }
 
 self_test_d12() {
