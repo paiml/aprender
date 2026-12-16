@@ -1301,7 +1301,7 @@ jobs:
       issues: write
       actions: read
   metal:
-    name: metal (macOS Apple Silicon parity lane)
+    name: metal (macOS ARM64 runner — CPU apr-cli parity unit tests M-1..M-4)
     if: github.event_name == 'workflow_dispatch' && inputs.lane == 'metal'
     runs-on: [self-hosted, macOS, ARM64, mini-builder]
     timeout-minutes: 60
@@ -1313,7 +1313,7 @@ jobs:
           fetch-depth: 1
       - name: Put the runner's Rust toolchain on PATH
         run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - name: Metal Apple Silicon parity checks
+      - name: CPU apr-cli parity unit tests (M-1..M-4) on macOS ARM64 runner
         run: |
           set -euo pipefail
           bash scripts/parity_scorecard.sh --verify-scorecard
@@ -1322,7 +1322,7 @@ jobs:
           passed=$(printf '%s\n' "$out" | awk '/test result: ok\./ { s += $4 } END { print s + 0 }')
           [ "$passed" -ge 16 ] || { echo "::error::vacuous metal run: $passed passed (expected >= 16)"; exit 1; }
   hybrid:
-    name: hybrid (GPU+CPU layer-split parity lane)
+    name: hybrid (yoga runner — CPU apr-cli parity unit tests M-1..M-4)
     if: (github.event_name == 'schedule' && github.event.schedule == '0 23 * * 0') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'hybrid')
     runs-on: [self-hosted, Linux, X64, cuda, yoga]
     timeout-minutes: 45
@@ -1337,7 +1337,7 @@ jobs:
           fetch-depth: 1
       - name: Put the runner's Rust toolchain on PATH
         run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - name: Hybrid GPU+CPU parity checks
+      - name: CPU apr-cli parity unit tests (M-1..M-4) on yoga runner
         run: |
           set -euo pipefail
           bash scripts/parity_scorecard.sh --verify-scorecard
