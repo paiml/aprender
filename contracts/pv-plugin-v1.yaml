@@ -1,0 +1,88 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-16'
+  author: PAIML Engineering
+  description: >-
+    Formal contract for the pv-plugin-v1 JSON-over-stdio external verifier
+    protocol and EntityStyle natural-entity registry invariants across
+    kernel, dockerfile, workflow, cargo-manifest, and kubernetes-pod-spec.
+  references:
+  - aprender#8971
+
+equations:
+  pv_plugin_stdio_protocol:
+    formula: >-
+      request.protocol_version == "pv-plugin-v1" AND
+      request.entity_style != "" AND
+      request.content != "" AND
+      (exit_code == 0 AND valid_json(stdout) AND NOT timed_out) =>
+        deterministic_verdict(response)
+    domain: "external pv-plugin-v1 subprocess invoked over stdin/stdout JSON"
+    codomain: Result<PluginVerifyResponse, PluginRunnerError>
+    invariants:
+    - "FALSIFY-PV-PLUG-001: Request JSON carries protocol_version == 'pv-plugin-v1', non-empty entity_style, and non-empty content; unknown protocol versions fail closed."
+    - "FALSIFY-PV-PLUG-002: Non-zero exit status, malformed JSON stdout, or missing/non-executable plugin binary fails closed with typed PluginRunnerError."
+    - "FALSIFY-PV-PLUG-003: Execution timeout terminates the child process and drains detached stdout/stderr pipe readers without deadlock."
+    preconditions:
+    - "manifest.sha256 matches binary SHA-256 and --self-test exited 0"
+    postconditions:
+    - "result.is_ok() => (response.ok == false || response.checked_rules >= 1)"
+
+  pv_plugin_anti_vacuity:
+    formula: >-
+      (response.ok == true => response.checked_rules >= 1) AND
+      (manifest.sha256.len() == 64 AND is_lower_hex(manifest.sha256)) AND
+      manifest.self_test_passed == true
+    domain: "PluginManifest x PluginVerifyResponse"
+    codomain: Result<(), PluginError>
+    invariants:
+    - "FALSIFY-PV-PLUG-004: Vacuous responses (ok == true with checked_rules == 0), SHA-256 digest mismatches, or failing --self-test are refused fail-closed."
+    preconditions:
+    - "manifest.supported_styles.len() >= 1"
+    postconditions:
+    - "Ok(()) implies non-vacuous verified execution"
+
+  entity_style_invariants:
+    formula: >-
+      style in {kernel, dockerfile, workflow, cargo-manifest, kubernetes-pod-spec} AND
+      valid(kernel) => has(metadata, equations, falsification_tests) AND
+      valid(dockerfile) => pinned_sha256(FROM) AND NOT has(:latest) AND non_root(USER) AND
+      valid(workflow) => pinned_40hex(uses) AND NOT has(@main) AND
+      valid(cargo-manifest) => NOT has(wildcard_dep) AND
+      valid(kubernetes-pod-spec) => runAsNonRoot == true AND NOT has(:latest)
+    domain: "EntityStyle x UTF-8 contract document"
+    codomain: Result<(), Refusal>
+    invariants:
+    - "FALSIFY-PV-PLUG-005: Every EntityStyle fails closed on unpinned :latest images, mutable @main action refs, missing falsification_tests, root USER, or wildcard dependencies."
+    preconditions:
+    - "document.trim().len() > 0"
+    postconditions:
+    - "Ok(()) iff all required sections present and zero forbidden patterns matched"
+
+falsification_tests:
+  - id: FALSIFY-PV-PLUG-001
+    rule: Plugin requests must declare protocol_version == "pv-plugin-v1" with non-empty entity_style and content; unsupported protocol versions are refused.
+    prediction: Supplying an unknown protocol version returns Err(UnsupportedProtocol) without executing verification.
+    test: crates/aprender-contracts/src/plugin_protocol.rs
+    if_fails: Enforce exact PV_PLUGIN_PROTOCOL_V1 check in validate_plugin_manifest and request validation.
+  - id: FALSIFY-PV-PLUG-002
+    rule: Plugin subprocess runner fails closed on missing binary, non-zero exit code, or malformed JSON stdout.
+    prediction: Missing binary returns SpawnFailed, exit 1 returns NonZeroExit, and invalid JSON returns ProtocolViolation.
+    test: crates/aprender-contracts/src/plugin_runner.rs
+    if_fails: Check subprocess exit status and serde_json::from_slice error mapping in run_plugin_command.
+  - id: FALSIFY-PV-PLUG-003
+    rule: Plugin invocation enforces bounded execution with detached pipe readers so oversized stdout/stderr or hung plugins never deadlock.
+    prediction: Hung or high-output plugin exits fail-closed on timeout without hanging the parent process.
+    test: crates/aprender-contracts/src/plugin_runner.rs
+    if_fails: Ensure stdout/stderr pipes are drained independently and timed-out children are killed and reaped.
+  - id: FALSIFY-PV-PLUG-004
+    rule: Vacuous plugin responses (ok == true with checked_rules == 0), SHA-256 mismatches, and failed --self-test are refused.
+    prediction: check_plugin_response returns Err(VacuousVerification) when ok == true and checked_rules == 0.
+    test: crates/aprender-contracts/src/plugin_protocol.rs
+    if_fails: Enforce anti-vacuity guard in check_plugin_response and digest/self-test verification in validate_plugin_manifest.
+  - id: FALSIFY-PV-PLUG-005
+    rule: Natural EntityStyle validators refuse unpinned :latest, mutable @main refs, missing falsification_tests, root USER, and wildcard dependencies.
+    prediction: Every planted violation across kernel, dockerfile, workflow, cargo-manifest, and kubernetes-pod-spec returns Err naming the violation.
+    test: crates/aprender-contracts/src/entity_style.rs
+    if_fails: Audit required_sections and forbidden-pattern checks in entity_style and pv-cookbook style_bench.
