@@ -28,6 +28,10 @@ read_contract_cells() {
         /^[[:space:]]*explicit_not_measured_hardware_matrix:/ { in_eq = 1; next }
         in_eq && /^[[:space:]]{2}[a-z0-9_]+:/ { in_eq = 0 }
         in_eq && /^[[:space:]]*domain:[[:space:]]*"required_cells in \{/ {
+            if (index($0, "}") == 0) {
+                print "BAD_CELL:unclosed_brace_multiline_domain"
+                exit 0
+            }
             line = $0
             sub(/^.*\{/, "", line)
             sub(/\}.*$/, "", line)
@@ -212,7 +216,13 @@ EOF
         die "verify: expected failure on unsupported --format yaml"
     fi
 
-    printf 'parity_scorecard verify-scorecard: PASS (10/10, 9 contract cells + 10-cell I-07 fixture)\n'
+    # 11. Negative control: multi-line wrapped required_cells domain must fail closed (never drop cells)
+    sed 's/cuda_arm64, jetson_uma/cuda_arm64,\n      jetson_uma/' "$CONTRACT" > "$td/wrapped.yaml"
+    if bash "$0" --contract "$td/wrapped.yaml" --dir "$td/ok" --format json >/dev/null 2>&1; then
+        die "verify: expected failure on multi-line wrapped required_cells domain"
+    fi
+
+    printf 'parity_scorecard verify-scorecard: PASS (11/11, 9 contract cells + 10-cell I-07 fixture)\n'
     exit 0
 }
 
