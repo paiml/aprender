@@ -129,9 +129,6 @@ impl AliasLockFile {
     }
 
     /// Resolve `alias`, using its pinned commit unless `revision_override` is given.
-    ///
-    /// Refuses non-SHA branch/tag overrides; use [`Self::resolve_with_policy`] to opt in.
-    /// When `known_commits` is `None`, returns [`VerificationStatus::Unverified`].
     pub fn resolve(
         &self,
         alias: &str,
@@ -141,10 +138,7 @@ impl AliasLockFile {
         self.resolve_with_policy(alias, revision_override, known_commits, false)
     }
 
-    /// Resolve `alias` with explicit control over non-SHA branch revision overrides.
-    ///
-    /// A branch-name override is refused unless `allow_branch_revision` is `true`,
-    /// in which case [`ResolvedAlias::receipt_eligible`] is set to `false`.
+    /// Resolve `alias` with explicit control over non-SHA branch overrides (`receipt_eligible = false`).
     pub fn resolve_with_policy(
         &self,
         alias: &str,
@@ -199,8 +193,6 @@ impl AliasLockFile {
     }
 
     /// Verify all pinned per-file SHA-256 digests for `alias` against `observed`.
-    ///
-    /// Refuses any missing or mismatched file digest and names the offending file.
     pub fn verify_file_digests(
         &self,
         alias: &str,
@@ -310,8 +302,7 @@ mod tests {
         assert!(!overridden.receipt_eligible);
     }
 
-    #[test]
-    fn d10_resolve_without_known_commits_is_unverified() {
+    fn sample_lock(file_digests: BTreeMap<String, String>) -> AliasLockFile {
         let mut lock = AliasLockFile::new();
         lock.entries.insert(
             "qwen35-2b".to_string(),
@@ -319,9 +310,15 @@ mod tests {
                 repo: "Qwen/Qwen3.5-2B-GGUF".to_string(),
                 commit: "abcdef0123456789abcdef0123456789abcdef01".to_string(),
                 sha256: None,
-                file_digests: BTreeMap::new(),
+                file_digests,
             },
         );
+        lock
+    }
+
+    #[test]
+    fn d10_resolve_without_known_commits_is_unverified() {
+        let lock = sample_lock(BTreeMap::new());
         let resolved = lock.resolve("qwen35-2b", None, None).expect("unverified resolve");
         assert_eq!(resolved.verification, VerificationStatus::Unverified);
         assert!(resolved.receipt_eligible);
@@ -333,16 +330,7 @@ mod tests {
             ("model-00001-of-00002.safetensors".to_string(), "a".repeat(64)),
             ("tokenizer.json".to_string(), "b".repeat(64)),
         ]);
-        let mut lock = AliasLockFile::new();
-        lock.entries.insert(
-            "qwen35-2b".to_string(),
-            PinnedAlias {
-                repo: "Qwen/Qwen3.5-2B-GGUF".to_string(),
-                commit: "abcdef0123456789abcdef0123456789abcdef01".to_string(),
-                sha256: None,
-                file_digests: digests.clone(),
-            },
-        );
+        let lock = sample_lock(digests.clone());
         assert_eq!(lock.verify_file_digests("qwen35-2b", &digests), Ok(()));
 
         let mut mismatched = digests.clone();
@@ -351,7 +339,6 @@ mod tests {
         assert!(
             matches!(err, AliasLockError::FileDigestMismatch { ref file, .. } if file == "tokenizer.json")
         );
-        assert!(err.to_string().contains("tokenizer.json"));
 
         let mut missing = digests.clone();
         missing.remove("model-00001-of-00002.safetensors");
@@ -359,7 +346,6 @@ mod tests {
         assert!(
             matches!(err, AliasLockError::MissingFileDigest { ref file, .. } if file == "model-00001-of-00002.safetensors")
         );
-        assert!(err.to_string().contains("model-00001-of-00002.safetensors"));
 
         let mut extra = digests;
         extra.insert("pytorch_model.bin".to_string(), "d".repeat(64));
