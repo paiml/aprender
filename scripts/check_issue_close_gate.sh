@@ -47,9 +47,12 @@ check_issue_file() {
             BEGIN { nbsp = "\302\240"; cap = 0; gold = 0 }
             {
                 s = $0; gsub(nbsp, " ", s); sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); low = tolower(s)
-                if (low ~ /(^|[^[:alnum:]_])(fail|warn|skip|error|mismatch)/) exit 1
-                if (low ~ /capability[[:space:]]+match/) { if (s !~ /^(PASS[[:space:]]+Capability Match|Capability Match[[:space:]]*:[[:space:]]*PASS)$/) exit 1; cap++ }
-                if (low ~ /golden[[:space:]]+output/) { if (s !~ /^(PASS[[:space:]]+Golden Output|Golden Output[[:space:]]*:[[:space:]]*PASS)$/) exit 1; gold++ }
+                if (s == "" || s ~ /^(#|-+|=+)$/) next
+                if (low ~ /(^|[^[:alnum:]_])(err|error|fail|failed|failure|warn|skip|skipped|panic|abort|mismatch|differs)([^[:alnum:]_]|$)/) exit 1
+                if (low ~ /capability[[:space:]]+match/) { if (s !~ /^(PASS[[:space:]]+Capability Match|Capability Match[[:space:]]*:[[:space:]]*PASS)$/) exit 1; cap++; next }
+                if (low ~ /golden[[:space:]]+output/) { if (s !~ /^(PASS[[:space:]]+Golden Output|Golden Output[[:space:]]*:[[:space:]]*PASS)$/) exit 1; gold++; next }
+                if (s ~ /^PASS[[:space:]]+[A-Za-z0-9 _.-]+$/ || s ~ /^[A-Za-z0-9 _.-]+:[[:space:]]*PASS$/ || s ~ /^(Date|Model|Host|Commit|SHA|Version|Binary):[[:space:]]*[^[:space:]].*$/) next
+                exit 1
             }
             END { if (cap < 1 || gold < 1) exit 1 }
         ' "$qa"; then
@@ -112,7 +115,8 @@ self_test() {
     t cargo_cli_pass  0 '^ALLOW-CLOSE' 'close-requires: cargo run -p apr-cli -- qa model.gguf\n- [x] done\n' '' 'PASS Capability Match\nPASS Golden Output\n'
     t cyrillic_apr    1 '^SKIP: non-ASCII' 'close-requires: \320\260pr qa model.gguf\n- [x] done\n'
     t zwsp_before_qa  1 '^SKIP: non-ASCII' 'close-requires: apr \342\200\213qa model.gguf\n- [x] done\n'
-    printf 'check_issue_close_gate --self-test: PASS (38/38 + epic.md template)\n'
+    t qa_err_differs  1 '^SKIP: capability qa gate' 'close-requires: apr qa model.gguf\n- [x] done\n' '' 'PASS Capability Match\nERR tensor_3 differs from reference\nPASS Golden Output\n'
+    printf 'check_issue_close_gate --self-test: PASS (39/39 + epic.md template)\n'
     exit 0
 }
 
