@@ -491,33 +491,17 @@ impl Qwen4ExpGgufMeta {
     }
 }
 
-fn fold_homoglyph(c: char) -> char {
-    match c {
-        '\u{0430}' | '\u{0410}' | '\u{03B1}' | '\u{0391}' => 'a',
-        '\u{0435}' | '\u{0415}' | '\u{03B5}' | '\u{0395}' => 'e',
-        '\u{043E}' | '\u{041E}' | '\u{03BF}' | '\u{039F}' => 'o',
-        '\u{0440}' | '\u{0420}' | '\u{03C1}' | '\u{03A1}' => 'p',
-        '\u{0441}' | '\u{0421}' => 'c',
-        '\u{0445}' | '\u{0425}' | '\u{03C7}' | '\u{03A7}' => 'x',
-        '\u{043C}' | '\u{041C}' | '\u{039C}' => 'm',
-        '\u{0442}' | '\u{0422}' | '\u{03C4}' | '\u{03A4}' => 't',
-        '\u{043D}' | '\u{041D}' | '\u{0397}' => 'h',
-        '\u{043A}' | '\u{041A}' | '\u{03BA}' | '\u{039A}' => 'k',
-        '\u{0432}' | '\u{0412}' | '\u{0392}' => 'b',
-        '\u{0443}' | '\u{0423}' => 'y',
-        other => other,
-    }
-}
-
 /// Returns `true` for any Qwen4 GGUF or HF architecture identifier
-/// (`qwen4exp`, `qwen4moe`, `qwen4_exp`, `qwen4_moe`, and `_text` variants),
-/// folding Cyrillic/Greek homoglyphs and stripping whitespace, separators, and
-/// invisible Unicode characters.
+/// (`qwen4exp`, `qwen4moe`, `qwen4_exp`, `qwen4_moe`, and `_text` variants)
+/// or any non-ASCII `general.architecture` string (all valid GGUF architectures
+/// are pure ASCII, so non-ASCII IDs fail closed).
 #[must_use]
 pub fn is_qwen4_gguf_arch(arch: &str) -> bool {
+    if !arch.is_ascii() {
+        return true;
+    }
     let alnum: String = arch
         .chars()
-        .map(fold_homoglyph)
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
         .collect();

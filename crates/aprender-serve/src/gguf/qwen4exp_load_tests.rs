@@ -372,6 +372,8 @@ fn gguf_qwen4_moe_and_qwen4moe_refuse_fail_closed_in_dense_loaders() {
         "qwen4\u{200b}moe",
         "qwen4mo\u{0435}",
         "qwen4\u{043c}oe",
+        "qwe\u{03b7}4moe",
+        "qwen4m\u{03bf}e",
     ] {
         let mut f = fixture();
         f.kv("general.architecture", Kv::Str(arch));
