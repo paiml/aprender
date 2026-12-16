@@ -1,13 +1,5 @@
-{
-  "triples": 35282,
-  "sha256": "6f73147c9883fade608969542b0adce79b3f460330cb5e77b64b1e8b8366766f",
-  "shapes_n": 76,
-  "written": [
-    "contracts.nt"
-  ],
-  "check": null
-}
-apr-cli/apr> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
+<https://ont.paiml.dev/v1alpha1/KernelSymbol> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <https://ont.paiml.dev/v1alpha1/Symbol> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/apr-cli/apr> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "DELETE /api/delete"^^<http://www.w3.org/2001/XMLSchema#string> .
