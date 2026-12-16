@@ -5,7 +5,7 @@
 //!
 //! These are pure Rust PTX string generators — no GPU hardware required.
 //!
-//! Requires `cuda` feature: `cargo test -p trueno-gpu --test coverage_ptx_generators --features cuda`
+//! Requires `cuda` feature: `cargo test -p trueno-gpu --test gpu_cuda_consolidated coverage_ptx_generators:: --features cuda`
 
 #![cfg(feature = "cuda")]
 

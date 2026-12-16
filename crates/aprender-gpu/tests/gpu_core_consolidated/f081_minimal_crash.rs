@@ -12,7 +12,7 @@
 //! This test now serves as **empirical evidence** that F081 is NOT a real bug.
 //! The Popperian falsification methodology successfully identified a false hypothesis.
 //!
-//! Run: cargo test -p trueno-gpu --test f081_minimal_crash --features cuda -- --test-threads=1 --nocapture
+//! Run: cargo test -p trueno-gpu --test gpu_core_consolidated f081_minimal_crash:: --features cuda -- --test-threads=1 --nocapture
 
 #[cfg(feature = "cuda")]
 mod f081_tests {

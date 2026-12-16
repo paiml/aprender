@@ -3,7 +3,7 @@
 //! These tests isolate specific hypotheses about hash table crashes.
 //! Each test is designed to FAIL if the hypothesis is correct.
 //!
-//! Requires `cuda` feature: `cargo test -p trueno-gpu --test lz4_hash_table_fkr --features cuda`
+//! Requires `cuda` feature: `cargo test -p trueno-gpu --test gpu_cuda_consolidated lz4_hash_table_fkr:: --features cuda`
 
 #![cfg(feature = "cuda")]
 
