@@ -3,8 +3,6 @@
 //! Tests multi-step workflows (start training, list runs, merge models, etc.)
 //! against a real Banco TCP server.
 
-#![cfg(feature = "banco")]
-
 use std::time::Duration;
 
 /// Start a Banco server on a random port. Returns (base_url, abort_handle).

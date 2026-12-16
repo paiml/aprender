@@ -5,8 +5,6 @@
 //!
 //! Refs: PMAT-107, apr-code-feasibility-falsification.md §7 F-1
 
-#![cfg(feature = "agents")]
-
 use std::path::PathBuf;
 
 use batuta::agent::capability::Capability;

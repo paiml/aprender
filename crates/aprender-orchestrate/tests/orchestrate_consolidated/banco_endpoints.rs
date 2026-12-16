@@ -4,8 +4,6 @@
 //! against a real Banco TCP server. Complements banco_llm.rs which focuses
 //! on chat completions via probar::llm.
 
-#![cfg(feature = "banco")]
-
 use std::time::Duration;
 
 /// Start a Banco server on a random port. Returns (base_url, abort_handle).
