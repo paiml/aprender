@@ -59,13 +59,10 @@ fn crux_ct1_contract_declares_all_required_measurement_invariants() {
         "formula must require trial_count >= 10: {}",
         baseline.formula
     );
-    assert!(
-        baseline
-            .preconditions
-            .iter()
-            .any(|p| p.contains("trial_count >= 10")),
-        "preconditions must require trial_count >= 10: {:?}",
-        baseline.preconditions
+    assert_eq!(
+        baseline.preconditions,
+        vec!["trial_count >= 10 && !synthetic && !derived".to_string()],
+        "preconditions must match exact trial_count >= 10 && !synthetic && !derived guard"
     );
     assert!(baseline.formula.contains("synthetic == false"));
     assert!(baseline.formula.contains("derived == false"));
