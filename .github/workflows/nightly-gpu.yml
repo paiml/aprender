@@ -1324,10 +1324,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/parity-scorecard"
-          bash scripts/parity_scorecard.sh \
-            --evidence-dir evidence \
-            --out-json "$RUNNER_TEMP/parity-scorecard/scorecard.json" \
-            --out-md "$RUNNER_TEMP/parity-scorecard/scorecard.md"
+          bash scripts/parity_scorecard.sh --dir evidence --format json > "$RUNNER_TEMP/parity-scorecard/scorecard.json"
+          bash scripts/parity_scorecard.sh --dir evidence --format markdown > "$RUNNER_TEMP/parity-scorecard/scorecard.md"
           cat "$RUNNER_TEMP/parity-scorecard/scorecard.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload hardware parity scorecard
         if: always()
@@ -1374,4 +1372,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/parity_scorecard.sh --verify-scorecard
-          cargo test -p apr-cli --lib parity_hybrid
+          out=$(cargo test -p apr-cli --test ab_verdict_m1 --test quiet_host_gate_m2 --test parity_yardstick_m3 --test decode_floor_m4)
+          printf '%s\n' "$out"
+          passed=$(printf '%s\n' "$out" | awk '/test result: ok\./ { s += $4 } END { print s + 0 }')
+          [ "$passed" -ge 16 ] || { echo "::error::vacuous hybrid run: $passed passed (expected >= 16)"; exit 1; }
