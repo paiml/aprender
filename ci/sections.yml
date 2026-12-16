@@ -1432,9 +1432,12 @@ jobs:
         run: |
           set -euo pipefail
           setsid --wait bash scripts/check_pr_closes_issue.sh --self-test
+          setsid --wait bash scripts/check_pr_milestone_and_ref.sh --self-test
           gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" \
             --jq '.body // ""' > "$RUNNER_TEMP/pr-body.txt"
+          PR_MILESTONE="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.milestone.title // ""')"
           setsid --wait bash scripts/check_pr_closes_issue.sh --body "$RUNNER_TEMP/pr-body.txt"
+          setsid --wait bash scripts/check_pr_milestone_and_ref.sh --milestone "$PR_MILESTONE" --body "$RUNNER_TEMP/pr-body.txt"
       # APR-RELEASE-001 §11.1, WIRED. The section shipped as prose in #3268 and
       # nothing read it: `grep -rl ont-delta scripts/ .github/ Makefile` returned
       # NOTHING, while §11.1's own text says "Absent is a PR-body lint failure,
