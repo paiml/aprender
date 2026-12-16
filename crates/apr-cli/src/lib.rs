@@ -72,11 +72,16 @@ mod hand_list_guard;
 
 pub use error::CliError;
 
-// CRUX Magnitude M-1 (#8150) interleaved A/B resolution verdict re-export.
+// CRUX Magnitude M-1..M-4 (#8150) measurement discipline re-exports.
 pub mod ab_verdict {
     pub use crate::commands::ab_verdict::{
         evaluate_ab, interleaved_round_order, summarize_side, validate_distinct_refs, AbComparison,
         AbError, AbSample, AbSideStats, AbVerdict,
+    };
+}
+pub mod quiet_host_gate {
+    pub use crate::commands::quiet_host_gate::{
+        evaluate_quiet_host, HostSample, QuietHostPolicy, QuietHostTrace,
     };
 }
 
