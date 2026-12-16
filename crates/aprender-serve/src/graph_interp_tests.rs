@@ -259,10 +259,11 @@ fn uk4_forward_hidden_fails_closed_on_nan_input_and_lm_head_shape_mismatch() {
         .expect_err("NaN hidden_in must fail closed");
     assert!(err.contains("finite"), "got: {err}");
 
-    // 2. lm_head with 3-element input and 6-element weight (out_dim=2 != hidden=3) must fail closed.
+    // 2. lm_head projects hidden=3 -> vocab=5 (15-element weight -> Ok len 5);
+    //    indivisible weight (7 elements, 7 % 3 != 0) must fail closed.
     let lm_spec = ModelGraphSpec {
-        architecture: "lm_mismatch".to_string(),
-        model_types: vec!["lm_mismatch".to_string()],
+        architecture: "lm_proj".to_string(),
+        model_types: vec!["lm_proj".to_string()],
         hidden_size: 3,
         num_layers: 1,
         num_heads: 1,
@@ -274,14 +275,21 @@ fn uk4_forward_hidden_fails_closed_on_nan_input_and_lm_head_shape_mismatch() {
             weight: Some("lm_head.weight".to_string()),
         }],
     };
-    let mut w = BTreeMap::new();
-    w.insert("lm_head.weight".to_string(), vec![1.0; 6]);
     let lm_interp =
         GraphInterpreter::from_json(&serde_json::to_string(&lm_spec).expect("json")).expect("lm");
+    let mut w_ok = BTreeMap::new();
+    w_ok.insert("lm_head.weight".to_string(), vec![1.0; 15]);
+    let logits = lm_interp
+        .forward_hidden(&[1.0, 2.0, 3.0], &w_ok)
+        .expect("lm_head hidden=3 -> vocab=5 must succeed");
+    assert_eq!(logits.len(), 5);
+
+    let mut w_bad = BTreeMap::new();
+    w_bad.insert("lm_head.weight".to_string(), vec![1.0; 7]);
     let lm_err = lm_interp
-        .forward_hidden(&[1.0, 2.0, 3.0], &w)
-        .expect_err("lm_head output length != hidden_in length must fail closed");
-    assert!(lm_err.contains("output length"), "got: {lm_err}");
+        .forward_hidden(&[1.0, 2.0, 3.0], &w_bad)
+        .expect_err("lm_head with 7-element weight for hidden=3 must fail closed");
+    assert!(lm_err.contains("weight shape mismatch"), "got: {lm_err}");
 
     // 3. rmsnorm on [1e20, 1e20] must not overflow f32 square to inf/0.0; must return ~[1.0, 1.0].
     let big = rms_interp

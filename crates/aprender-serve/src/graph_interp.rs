@@ -230,7 +230,7 @@ fn eval_node(
         "linear" | "lm_head" => {
             let w = node.weight.as_deref().and_then(|k| weights.get(k));
             let mat = w.ok_or_else(|| format!("missing weight for `{}`", node.id))?;
-            if x.is_empty() || mat.len() % x.len() != 0 {
+            if x.is_empty() || mat.is_empty() || mat.len() % x.len() != 0 {
                 return Err(format!("weight shape mismatch for `{}`", node.id));
             }
             Ok(matvec_f32(x, mat, mat.len() / x.len()))
@@ -299,7 +299,12 @@ impl GraphInterpreter {
             last.clone_from(&y);
             acts.insert(node.id.clone(), y);
         }
-        if last.len() != hidden_in.len() {
+        let last_is_lm_head = self
+            .graph
+            .nodes
+            .last()
+            .is_some_and(|n| op_id(&n.op) == "lm_head");
+        if !last_is_lm_head && last.len() != hidden_in.len() {
             return Err(format!(
                 "refusal: output length {} != hidden_in length {}",
                 last.len(),

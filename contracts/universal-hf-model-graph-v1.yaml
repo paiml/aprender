@@ -54,7 +54,7 @@ equations:
     preconditions:
     - "json parses as InterpGraph"
     postconditions:
-    - "Ok(out) => out.len() == hidden.len() && out.iter().all(|v| v.is_finite())"
+    - "Ok(out) => out.len() == expected_out_len && out.iter().all(|v| v.is_finite()) (vocab_size for lm_head, hidden.len() otherwise)"
 
 falsification_tests:
   - id: FALSIFY-UK-GRAPH-001
