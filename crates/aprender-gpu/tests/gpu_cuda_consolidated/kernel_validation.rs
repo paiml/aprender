@@ -4,7 +4,7 @@
 //! requiring CUDA hardware. Run with:
 //!
 //! ```bash
-//! cargo test -p trueno-gpu --test kernel_validation --features cuda
+//! cargo test -p trueno-gpu --test gpu_cuda_consolidated kernel_validation:: --features cuda
 //! ```
 
 #![cfg(feature = "cuda")]

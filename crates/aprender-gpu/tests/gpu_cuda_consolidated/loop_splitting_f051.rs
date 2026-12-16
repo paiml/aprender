@@ -8,7 +8,7 @@
 //! - [Ryoo et al. 2008] "Optimization Principles for GPUs Using CUDA" DOI:10.1145/1345206.1345220
 //! - [Yang et al. 2010] "GPGPU Compiler for Memory Optimization" DOI:10.1145/1806596.1806606
 //!
-//! Requires `cuda` feature: `cargo test -p trueno-gpu --test loop_splitting_f051 --features cuda`
+//! Requires `cuda` feature: `cargo test -p trueno-gpu --test gpu_cuda_consolidated loop_splitting_f051:: --features cuda`
 
 #![cfg(feature = "cuda")]
 

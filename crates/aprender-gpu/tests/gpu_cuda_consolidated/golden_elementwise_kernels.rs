@@ -7,7 +7,7 @@
 //!
 //! Verifies that each elementwise kernel emits valid PTX with expected structure.
 //!
-//! Requires `cuda` feature: `cargo test -p trueno-gpu --test golden_elementwise_kernels --features cuda`
+//! Requires `cuda` feature: `cargo test -p trueno-gpu --test gpu_cuda_consolidated golden_elementwise_kernels:: --features cuda`
 
 #![cfg(feature = "cuda")]
 

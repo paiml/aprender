@@ -8,7 +8,7 @@
 //! - [Ruetsch & Micikevicius 2009] "Optimizing Matrix Transpose in CUDA" NVIDIA TR
 //! - [Mei & Chu 2017] "GPU Memory Hierarchy" DOI:10.1109/TPDS.2016.2549523
 //!
-//! Requires `cuda` feature: `cargo test -p trueno-gpu --test memory_coalescing_f034 --features cuda`
+//! Requires `cuda` feature: `cargo test -p trueno-gpu --test gpu_cuda_consolidated memory_coalescing_f034:: --features cuda`
 
 #![cfg(feature = "cuda")]
 

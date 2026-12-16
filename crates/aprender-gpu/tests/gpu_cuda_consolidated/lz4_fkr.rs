@@ -5,7 +5,7 @@
 //!
 //! # Running
 //! ```bash
-//! cargo test -p trueno-gpu --test lz4_fkr --features "cuda"
+//! cargo test -p trueno-gpu --test gpu_cuda_consolidated lz4_fkr:: --features "cuda"
 //! ```
 //!
 //! # Phases
