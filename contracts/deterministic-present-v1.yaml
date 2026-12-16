@@ -1,0 +1,94 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-16'
+  author: PAIML Engineering
+  description: >-
+    Cross-target deterministic presentation-layer invariants for
+    aprender-present-core: endian- and pointer-width-independent BLAKE3
+    state_hash over widget/layout trees (wasm32 == x86_64 == aarch64),
+    dirty-subtree and virtual-window layout determinism, minimal ANSI
+    grid diffing, and WASM brick budget enforcement.
+  references:
+  - aprender#8662
+  - aprender#8970
+
+equations:
+  cross_target_state_hash:
+    formula: >-
+      hash_state_node(tree_wasm32) == hash_state_node(tree_native64) AND
+      hash_state_node(-0.0) == hash_state_node(+0.0) AND
+      (exists non-finite f in tree => hash_state_node(tree) == Err(NonFiniteFloat))
+    domain: "StateNode tree in crates/aprender-present-core/src/state_hash.rs"
+    codomain: Result<StateDigest, StateHashError>
+    invariants:
+    - "All float coordinates/dimensions normalize -0.0_f32 to +0.0_f32 and encode via to_bits().to_le_bytes()."
+    - "All label lengths and child counts encode as u64::to_le_bytes() (never usize::to_ne_bytes())."
+    preconditions:
+    - "all node floats (x, y, width, height) are finite"
+    postconditions:
+    - "digest.to_hex().len() == 64"
+
+  dirty_subtree_and_virtual_window:
+    formula: >-
+      dirty_count <= node_count AND
+      virtual_window.start <= virtual_window.end <= total_items
+    domain: "DirtySubtreeTracker, compute_virtual_window in crates/aprender-present-core/src/dirty_layout.rs"
+    codomain: VirtualWindow
+    invariants:
+    - "Out-of-bounds mark_dirty returns false without mutating dirty_count."
+    - "compute_virtual_window bounds visible slice deterministically for any scroll offset."
+    preconditions:
+    - "node_count >= 0"
+    postconditions:
+    - "window.end <= total_items"
+
+  tui_ansi_diff_minimal_emit:
+    formula: >-
+      (prev == next => diff_grids_to_ansi(prev, next).is_empty()) AND
+      (prev != next => !diff_grids_to_ansi(prev, next).is_empty())
+    domain: "TuiCellGrid, diff_grids_to_ansi in crates/aprender-present-core/src/ansi_diff.rs"
+    codomain: String
+    invariants:
+    - "Identical TuiCellGrid frames emit zero ANSI escape bytes."
+    - "Mutated cells emit deterministic cursor-addressed ANSI updates."
+    preconditions:
+    - "prev.width == next.width && prev.height == next.height"
+    postconditions:
+    - "output is valid UTF-8 ANSI sequence"
+
+  wasm_brick_budget_and_interning:
+    formula: >-
+      evaluate_wasm_brick_budget(m).passed == (m satisfies gz, rodata, and memory.grow caps) AND
+      interner.intern(s) == interner.intern(s)
+    domain: "WasmBrickMetrics, evaluate_wasm_brick_budget, UiStringInterner in crates/aprender-present-core/src/wasm_perf_budget.rs"
+    codomain: WasmBrickBudgetVerdict
+    invariants:
+    - "UiStringInterner returns identical stable u32 IDs for repeated strings."
+    - "Over-budget WASM brick metrics fail closed with named violations."
+    preconditions:
+    - "metrics fields are finite"
+    postconditions:
+    - "verdict.passed || !verdict.violations.is_empty()"
+
+falsification_tests:
+  - id: FALSIFY-PRESENT-DET-001
+    rule: hash_state_node canonicalizes -0.0 to +0.0, uses u64 little-endian lengths, and matches the pinned golden BLAKE3 digest across 32-bit wasm32 and 64-bit native targets.
+    prediction: Any float encoding drift, endian dependence, or single-field mutation breaks d3_golden_digest_vector_for_canonical_tree or d3_negative_zero_canonicalizes_to_positive_zero.
+    test: crates/aprender-present-core/src/state_hash.rs
+    if_fails: Check hash_f32 and u64::to_le_bytes() length encoding in crates/aprender-present-core/src/state_hash.rs.
+  - id: FALSIFY-PRESENT-DET-002
+    rule: hash_state_node fails closed on NaN, +Infinity, and -Infinity anywhere in the StateNode tree.
+    prediction: Passing NaN or Infinity returns Err(StateHashError::NonFiniteFloat) naming field and node path.
+    test: crates/aprender-present-core/src/state_hash.rs
+    if_fails: Check value.is_finite() guard in hash_f32 inside crates/aprender-present-core/src/state_hash.rs.
+  - id: FALSIFY-PRESENT-DET-003
+    rule: DirtySubtreeTracker and compute_virtual_window bound dirty nodes and virtualized slices deterministically without out-of-bounds panics.
+    prediction: Out-of-bounds indices return false and virtual windows clamp end <= total_items.
+    test: crates/aprender-present-core/src/dirty_layout.rs
+    if_fails: Check bounds clamping in crates/aprender-present-core/src/dirty_layout.rs.
+  - id: FALSIFY-PRESENT-DET-004
+    rule: diff_grids_to_ansi emits zero bytes for identical grids and evaluate_wasm_brick_budget rejects over-budget WASM metrics.
+    prediction: Identical TuiCellGrid frames yield empty diff string; over-budget WasmBrickMetrics yield passed == false.
+    test: crates/aprender-present-core/src/ansi_diff.rs
+    if_fails: Check diff_grids_to_ansi in ansi_diff.rs and evaluate_wasm_brick_budget in wasm_perf_budget.rs.
