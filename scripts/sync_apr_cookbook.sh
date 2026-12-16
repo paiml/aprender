@@ -26,8 +26,19 @@ bump_cargo_toml() {
     [ -f "$cargo_toml" ] || die "missing Cargo.toml: $cargo_toml"
     local tmp_out="${cargo_toml}.sync.tmp" count_file="${cargo_toml}.sync.cnt"
     awk -v ver="$target_ver" -v cf="$count_file" '
-        BEGIN { n = 0 }
+        BEGIN { n = 0; in_apr_tbl = 0 }
         /^[[:space:]]*#/ { print; next }
+        /^[[:space:]]*\[/ {
+            in_apr_tbl = ($0 ~ /^[[:space:]]*\[[^]]*dependencies\.aprender-[A-Za-z0-9_-]+[[:space:]]*\]/) ? 1 : 0
+            print
+            next
+        }
+        in_apr_tbl && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]+"/ {
+            sub(/"[^"]+"/, "\"" ver "\"")
+            n++
+            print
+            next
+        }
         /^[[:space:]]*aprender-[A-Za-z0-9_-]+[[:space:]]*=[[:space:]]*"[^"]+"/ {
             sub(/"[^"]+"/, "\"" ver "\"")
             n++
@@ -80,16 +91,20 @@ aprender-compute = "0.76.1"
 aprender-train = { version = "0.76.1", features = ["cuda"] }
 alimentar = { version = "0.76.1", package = "aprender-data", features = ["doctest"] }
 ndarray = "0.16"
+
+[dependencies.aprender-shell]
+version = "0.76.1"
 EOF
     local cnt
     cnt=$(bump_cargo_toml "0.77.0" "$td/Cargo.toml")
-    [ "$cnt" = "4" ] || die "selftest: expected 4 bumped pins, got $cnt"
+    [ "$cnt" = "5" ] || die "selftest: expected 5 bumped pins, got $cnt"
     grep -Fq 'version = "0.1.0"' "$td/Cargo.toml" || die "selftest: package version mutated"
     grep -Fq 'ndarray = "0.16"' "$td/Cargo.toml" || die "selftest: unrelated dep mutated"
     grep -Fq '# aprender-core = "0.76.1"' "$td/Cargo.toml" || die "selftest: comment mutated"
     grep -Fq 'aprender-compute = "0.77.0"' "$td/Cargo.toml" || die "selftest: direct pin not bumped"
     grep -Fq 'aprender-train = { version = "0.77.0", features = ["cuda"] }' "$td/Cargo.toml" || die "selftest: inline aprender-* pin not bumped"
     grep -Fq 'version = "0.77.0", package = "aprender-core"' "$td/Cargo.toml" || die "selftest: package pin not bumped"
+    awk '/^\[dependencies\.aprender-shell\]/{f=1;next} f && /version = "0\.77\.0"/{ok=1} END{exit !ok}' "$td/Cargo.toml" || die "selftest: table aprender-* pin not bumped"
 
     # 2. Anti-vacuity: 0 aprender-* pins must fail loudly
     printf '[package]\nname = "empty"\nversion = "0.1.0"\n[dependencies]\nserde = "1"\n' > "$td/empty.toml"
