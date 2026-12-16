@@ -257,6 +257,32 @@ done
 if cargo_run BOGUS @never@; then no "unknown mode must fail"; else ok; fi
 if cargo_run SOME @never@; then no "SOME with no crates must fail"; else ok; fi
 
+# P-01 (#8467): path-scoped contracts_gate regen diff (contracts/**) + cli_declared (crates/apr-cli/**, contracts/**)
+cat > "$t/stub_cg.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "cg:$*" >> "$CARGO_LOG"
+case "$*" in *"${CG_FAIL:-@never@}"*) exit 9 ;; esac
+STUB
+chmod +x "$t/stub_cg.sh"
+p01_run() {
+  local ch="$1" cfail="${2:-@never@}" cgfail="${3:-@never@}"
+  rm -rf -- "${t:?}/p"; mkdir -p "$t/p"; echo ALL > "$t/p/mode.txt"; : > "$t/p/crates.txt"; : > "$t/p/tests.txt"
+  printf '%b' "$ch" > "$t/p/changed.txt"; : > "$t/cargo.log"
+  env -u CI PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" CARGO_FAIL="$cfail" CG_FAIL="$cgfail" \
+    PR_FAST_CONTRACTS_GATE="$t/stub_cg.sh" bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1
+}
+if p01_run 'crates/aprender-core/src/lib.rs\n'; then ok; else no "P-01 unrelated path"; fi
+hasnot "P-01 unrelated skips cli_declared" "every_subcommand_in_the_binary_is_declared"
+hasnot "P-01 unrelated skips contracts_gate" "^cg:"
+if p01_run 'crates/apr-cli/src/main.rs\n'; then ok; else no "P-01 apr-cli path"; fi
+has "P-01 apr-cli runs cli_declared" "^test -p apr-cli --test cli_commands every_subcommand_in_the_binary_is_declared --locked$"
+hasnot "P-01 apr-cli skips contracts_gate" "^cg:"
+if p01_run 'contracts/apr-cli-commands-v1.yaml\n'; then ok; else no "P-01 contracts path"; fi
+has "P-01 contracts runs regen diff" "^cg:regen diff$"
+has "P-01 contracts runs cli_declared" "^test -p apr-cli --test cli_commands every_subcommand_in_the_binary_is_declared --locked$"
+if p01_run 'crates/apr-cli/src/main.rs\n' 'every_subcommand_in_the_binary_is_declared'; then no "P-01 swallowed cli_declared failure"; else ok; fi
+if p01_run 'contracts/apr-cli-commands-v1.yaml\n' '@never@' 'regen diff'; then no "P-01 swallowed contracts_gate failure"; else ok; fi
+
 # the plan writes the list the container script reads (jq is not in the sovereign-ci image): non-gated targets only
 mkdir -p "$R/crates/leafg/tests"; echo x > "$R/crates/leafg/tests/x.rs"; G add -A -f; G commit -qm leafg
 if plan "$BASE" HEAD && grep -qx 'leafg plain' "$t/out/tests.txt"; then ok; else no "plan tests.txt holds the non-gated target: $(cat "$t/out/tests.txt" 2>/dev/null) $(tail -n 2 "$t/plan.log")"; fi

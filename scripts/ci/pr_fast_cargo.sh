@@ -165,4 +165,24 @@ case "$mode" in
     ;;
   *) echo "::error::unknown plan mode '$mode'" >&2; exit 1 ;;
 esac
+# P-01 (#8467): path-scoped pre-merge promotion of the two cheap main-only checks that broke main:
+#   (1) contracts/** -> contracts_gate.sh regen diff (extract-and-diff only; full 415s gate stays off PRs)
+#   (2) crates/apr-cli/** or contracts/** -> apr-cli cli_commands::every_subcommand_in_the_binary_is_declared
+run_p01_guards() {
+  local cf="$plan/changed.txt" cg="${PR_FAST_CONTRACTS_GATE:-$here/../contracts_gate.sh}" t0 t1
+  [ -f "$cf" ] || return 0
+  if grep -qE '^contracts/' "$cf"; then
+    t0=$(date +%s)
+    bash "$cg" regen diff
+    t1=$(date +%s)
+    printf 'P-01 contracts_gate(regen+diff) elapsed_s=%d\n' "$((t1 - t0))"
+  fi
+  if grep -qE '^(crates/apr-cli/|contracts/)' "$cf"; then
+    t0=$(date +%s)
+    run test -p apr-cli --test cli_commands every_subcommand_in_the_binary_is_declared --locked
+    t1=$(date +%s)
+    printf 'P-01 cli_declared elapsed_s=%d\n' "$((t1 - t0))"
+  fi
+}
+run_p01_guards
 echo "pr-fast cargo: $mode done"
