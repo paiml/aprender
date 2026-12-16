@@ -112,3 +112,12 @@ models:
     verb: moe-route
     formats: [apr, gguf]
     target: cpu,cuda,jetson
+  - id: H-13
+    repo: paiml/apr-qwen4-1b-qsa-ple
+    alias: apr-qwen4-1b
+    base: Qwen/Qwen4-1B-Instruct
+    license: apache-2.0
+    max_mb: 950
+    verb: qwen4-qsa-ple
+    formats: [apr, gguf]
+    target: cuda,cpu,jetson_uma
