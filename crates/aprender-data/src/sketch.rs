@@ -186,8 +186,8 @@ impl TDigest {
                 };
 
                 // Linear interpolation
-                let low = (prev_mean + centroid.mean) / 2.0;
-                let high = (centroid.mean + next_mean) / 2.0;
+                let low = f64::midpoint(prev_mean, centroid.mean);
+                let high = f64::midpoint(centroid.mean, next_mean);
 
                 return low + ratio * (high - low);
             }

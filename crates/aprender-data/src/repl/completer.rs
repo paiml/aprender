@@ -107,7 +107,7 @@ impl SchemaAwareCompleter {
                 // Suggest formats
                 vec!["csv".to_string(), "parquet".to_string(), "json".to_string()]
                     .into_iter()
-                    .filter(|f| args.first().map_or(true, |prefix| f.starts_with(*prefix)))
+                    .filter(|f| args.first().is_none_or(|prefix| f.starts_with(*prefix)))
                     .collect()
             }
             "select" | "drop" => {
@@ -131,7 +131,7 @@ impl SchemaAwareCompleter {
                     "export".to_string(),
                 ]
                 .into_iter()
-                .filter(|t| args.first().map_or(true, |prefix| t.starts_with(*prefix)))
+                .filter(|t| args.first().is_none_or(|prefix| t.starts_with(*prefix)))
                 .collect()
             }
             _ => vec![],

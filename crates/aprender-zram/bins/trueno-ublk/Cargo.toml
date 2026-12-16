@@ -2,7 +2,7 @@
 name = "trueno-ublk"
 version = "0.63.0"
 edition = "2021"
-rust-version = "0.63.0"
+rust-version = "1.91"
 license = "MIT"
 authors = ["PAIML"]
 repository = "https://github.com/paiml/aprender"
