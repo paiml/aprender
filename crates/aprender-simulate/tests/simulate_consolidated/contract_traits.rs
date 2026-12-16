@@ -6,7 +6,7 @@
 //! check proves the trait signatures are satisfiable. If the contract traits
 //! ever change shape, this file fails to compile.
 //!
-//! Run with: `cargo test --test contract_traits`
+//! Run with: `cargo test --test simulate_consolidated contract_traits::`
 
 use provable_contracts::traits::{
     ActivationKernelV1, AdamwKernelV1, AttentionKernelV1, CrossEntropyKernelV1, FlashAttentionV1,

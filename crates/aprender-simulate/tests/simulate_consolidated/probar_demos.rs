@@ -113,7 +113,7 @@ fn create_engine_from_yaml(yaml: &str) -> Result<Box<dyn DemoEngineObject>, Demo
 /// Orbit YAML MUST load successfully.
 #[test]
 fn test_orbit_yaml_loading() {
-    let yaml = include_str!("../examples/experiments/orbit_earth_sun.yaml");
+    let yaml = include_str!("../../examples/experiments/orbit_earth_sun.yaml");
     let result = create_engine_from_yaml(yaml);
     assert!(
         result.is_ok(),
@@ -125,7 +125,7 @@ fn test_orbit_yaml_loading() {
 /// TSP YAML MUST load successfully.
 #[test]
 fn test_tsp_yaml_loading() {
-    let yaml = include_str!("../examples/experiments/bay_area_tsp.yaml");
+    let yaml = include_str!("../../examples/experiments/bay_area_tsp.yaml");
     let result = create_engine_from_yaml(yaml);
     assert!(
         result.is_ok(),
@@ -137,7 +137,7 @@ fn test_tsp_yaml_loading() {
 /// TSP deterministic replay test.
 #[test]
 fn test_tsp_deterministic_replay() {
-    let yaml = include_str!("../examples/experiments/bay_area_tsp.yaml");
+    let yaml = include_str!("../../examples/experiments/bay_area_tsp.yaml");
 
     let mut engine1 = TspEngine::from_yaml(yaml).expect("Engine 1 creation failed");
     let mut engine2 = TspEngine::from_yaml(yaml).expect("Engine 2 creation failed");
@@ -159,7 +159,7 @@ fn test_tsp_deterministic_replay() {
 /// TSP TUI/WASM parity test.
 #[test]
 fn test_tsp_tui_wasm_parity() {
-    let yaml = include_str!("../examples/experiments/bay_area_tsp.yaml");
+    let yaml = include_str!("../../examples/experiments/bay_area_tsp.yaml");
 
     let mut tui_engine = TspEngine::from_yaml(yaml).expect("TUI engine creation failed");
     let mut wasm_engine = TspEngine::from_yaml(yaml).expect("WASM engine creation failed");
@@ -180,7 +180,7 @@ fn test_tsp_tui_wasm_parity() {
 /// TSP reset replay test.
 #[test]
 fn test_tsp_reset_replay_identical() {
-    let yaml = include_str!("../examples/experiments/bay_area_tsp.yaml");
+    let yaml = include_str!("../../examples/experiments/bay_area_tsp.yaml");
 
     let mut engine = TspEngine::from_yaml(yaml).expect("Engine creation failed");
 
@@ -208,7 +208,7 @@ fn test_tsp_reset_replay_identical() {
 /// TSP falsification criteria test.
 #[test]
 fn test_tsp_falsification_criteria_pass() {
-    let yaml = include_str!("../examples/experiments/bay_area_tsp.yaml");
+    let yaml = include_str!("../../examples/experiments/bay_area_tsp.yaml");
 
     let mut engine = TspEngine::from_yaml(yaml).expect("Engine creation failed");
 
@@ -240,7 +240,7 @@ fn test_tsp_falsification_criteria_pass() {
 /// If engine1.state() != engine2.state() at any step, this test FAILS.
 #[test]
 fn test_orbit_deterministic_replay() {
-    let yaml = include_str!("../examples/experiments/orbit_earth_sun.yaml");
+    let yaml = include_str!("../../examples/experiments/orbit_earth_sun.yaml");
 
     // Create two independent engines
     let mut engine1 = OrbitalEngine::from_yaml(yaml).expect("Engine 1 creation failed");
@@ -271,7 +271,7 @@ fn test_orbit_deterministic_replay() {
 /// We verify by running two independent instances from same YAML.
 #[test]
 fn test_orbit_tui_wasm_parity() {
-    let yaml = include_str!("../examples/experiments/orbit_earth_sun.yaml");
+    let yaml = include_str!("../../examples/experiments/orbit_earth_sun.yaml");
 
     // Simulate TUI instance
     let mut tui_engine = OrbitalEngine::from_yaml(yaml).expect("TUI engine creation failed");
@@ -298,8 +298,8 @@ fn test_orbit_tui_wasm_parity() {
 #[test]
 fn test_all_demos_tui_wasm_state_parity() {
     let yamls = [
-        include_str!("../examples/experiments/orbit_earth_sun.yaml"),
-        include_str!("../examples/experiments/bay_area_tsp.yaml"),
+        include_str!("../../examples/experiments/orbit_earth_sun.yaml"),
+        include_str!("../../examples/experiments/bay_area_tsp.yaml"),
     ];
 
     for (i, yaml) in yamls.iter().enumerate() {
@@ -339,7 +339,7 @@ fn test_all_demos_tui_wasm_state_parity() {
 /// After reset_with_seed(), engine MUST reproduce exact same sequence.
 #[test]
 fn test_orbit_reset_replay_identical() {
-    let yaml = include_str!("../examples/experiments/orbit_earth_sun.yaml");
+    let yaml = include_str!("../../examples/experiments/orbit_earth_sun.yaml");
 
     let mut engine = OrbitalEngine::from_yaml(yaml).expect("Engine creation failed");
 
@@ -391,7 +391,7 @@ fn test_no_hardcoded_configs_documented() {
 /// Orbit demo MUST pass all falsification criteria.
 #[test]
 fn test_orbit_falsification_criteria_pass() {
-    let yaml = include_str!("../examples/experiments/orbit_earth_sun.yaml");
+    let yaml = include_str!("../../examples/experiments/orbit_earth_sun.yaml");
 
     let mut engine = OrbitalEngine::from_yaml(yaml).expect("Engine creation failed");
 
@@ -476,7 +476,7 @@ fn test_tsp_engine_implements_demo_engine() {
 /// Orbit MUST conserve energy over long simulations.
 #[test]
 fn test_orbit_energy_conservation_long_term() {
-    let yaml = include_str!("../examples/experiments/orbit_earth_sun.yaml");
+    let yaml = include_str!("../../examples/experiments/orbit_earth_sun.yaml");
 
     let mut engine = OrbitalEngine::from_yaml(yaml).expect("Engine creation failed");
 

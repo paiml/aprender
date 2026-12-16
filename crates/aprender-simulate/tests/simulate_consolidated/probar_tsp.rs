@@ -18,7 +18,7 @@ use simular::demos::{TspGraspDemo, TspInstanceError, TspInstanceYaml};
 use simular::tui::tsp_app::TspApp;
 
 // Full 20-city California instance from file
-const CALIFORNIA_20_YAML: &str = include_str!("../examples/experiments/bay_area_tsp.yaml");
+const CALIFORNIA_20_YAML: &str = include_str!("../../examples/experiments/bay_area_tsp.yaml");
 
 // Small 6-city instance for precise verification tests
 const SMALL_6_CITY_YAML: &str = r#"
