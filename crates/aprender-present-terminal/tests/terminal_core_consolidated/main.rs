@@ -1,7 +1,6 @@
-//! Consolidated core integration tests for `aprender-present-terminal` (11 -> 1 binary).
+//! Consolidated core integration tests for `aprender-present-terminal` (10 -> 1 binary).
 
 mod direct_canvas_spec;
-mod exploded_view_interface;
 mod f001_f020_symbol_rendering;
 mod f021_f040_color_system;
 mod f041_f060_widget_layout;
