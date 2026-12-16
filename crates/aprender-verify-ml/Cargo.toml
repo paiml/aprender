@@ -2,7 +2,7 @@
 name = "aprender-verify-ml"
 version.workspace = true
 edition = "2021"
-rust-version = "1.70"
+rust-version.workspace = true
 authors = ["Pragmatic AI Labs"]
 license = "MIT"
 description = "Synthetic Data Factory for Domain-Specific Code Intelligence"

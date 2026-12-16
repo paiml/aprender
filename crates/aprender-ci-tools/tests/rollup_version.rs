@@ -41,3 +41,26 @@ fn help_prints_usage_to_stdout_rc_0() {
         );
     }
 }
+
+#[test]
+fn root_cargo_toml_has_release_profile() {
+    let root_manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let content = std::fs::read_to_string(&root_manifest).expect("read root Cargo.toml");
+    let rest = content
+        .split("[profile.release]")
+        .nth(1)
+        .expect("root Cargo.toml must define [profile.release]");
+    let section = rest.split("\n[").next().unwrap_or(rest);
+    assert!(
+        section.contains("lto = \"thin\""),
+        "[profile.release] must set lto = \"thin\""
+    );
+    assert!(
+        section.contains("strip = true"),
+        "[profile.release] must set strip = true"
+    );
+    assert!(
+        section.contains("panic = \"unwind\""),
+        "[profile.release] must set panic = \"unwind\""
+    );
+}

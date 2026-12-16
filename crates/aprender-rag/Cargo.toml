@@ -9,7 +9,7 @@ repository = "https://github.com/paiml/aprender"
 keywords = ["rag", "retrieval", "embeddings", "nlp", "vector-search"]
 categories = ["text-processing", "science"]
 readme = "README.md"
-rust-version = "1.75"
+rust-version.workspace = true
 exclude = [
     "target/",
     "book/",

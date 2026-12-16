@@ -8,7 +8,7 @@ description = "GPU-first embedded graph database for code analysis (call graphs,
 repository = "https://github.com/paiml/aprender"
 keywords = ["graph", "gpu", "database", "csr", "pagerank"]
 categories = ["database", "algorithms", "data-structures"]
-rust-version = "1.75"
+rust-version.workspace = true
 readme = "README.md"
 
 [lib]

@@ -12,6 +12,7 @@ pub mod ladder_cells_judge;
 pub mod ladder_cells_produce;
 pub mod llama_fit_verdict;
 pub mod lockfile_registry_packages;
+pub mod msrv_pins;
 pub mod nextest_fail_fast;
 pub mod package_include_diff;
 pub mod publishable_crates;

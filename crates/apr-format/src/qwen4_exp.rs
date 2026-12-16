@@ -32,25 +32,28 @@ pub const UNSUPPORTED_OP_NAMES: [&str; 6] = [
     "mtp",
 ];
 
-/// Is this `model_type` / `architectures` pair a Qwen4 (`qwen4_exp` or `qwen4_moe` / `qwen4exp`) checkpoint?
+fn normalize_id(s: &str) -> String {
+    s.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Is this `model_type` / `architectures` pair a Qwen4 (`qwen4_exp` or `qwen4_moe` / `qwen4exp`)
+/// or non-ASCII checkpoint that must be refused fail-closed?
 #[must_use]
 pub fn is_qwen4_exp(model_type: Option<&str>, architectures: &[String]) -> bool {
-    matches!(
-        model_type,
-        Some(
-            MODEL_TYPE
-                | TEXT_MODEL_TYPE
-                | MOE_MODEL_TYPE
-                | MOE_TEXT_MODEL_TYPE
-                | GGUF_ARCH_EXP
-                | GGUF_ARCH_MOE
-        )
-    ) || architectures.iter().any(|a| {
-        matches!(
-            a.as_str(),
-            ARCHITECTURE | MOE_ARCHITECTURE | MOE_COND_ARCHITECTURE
-        )
-    })
+    let type_match = model_type.is_some_and(|mt| {
+        !mt.is_ascii()
+            || matches!(
+                normalize_id(mt).as_str(),
+                "qwen4" | "qwen4exp" | "qwen4exptext" | "qwen4moe" | "qwen4moetext"
+            )
+    });
+    type_match
+        || architectures
+            .iter()
+            .any(|a| !a.is_ascii() || normalize_id(a).starts_with("qwen4"))
 }
 
 /// The named refusal text for the given op names.
@@ -102,12 +105,25 @@ mod tests {
         for j in [
             r#"{"model_type":"qwen4_exp"}"#,
             r#"{"model_type":"qwen4_exp_text"}"#,
+            r#"{"model_type":"qwen4-exp"}"#,
             r#"{"model_type":"qwen4_moe"}"#,
             r#"{"model_type":"qwen4_moe_text"}"#,
+            r#"{"model_type":"qwen4-moe"}"#,
             r#"{"model_type":"qwen4exp"}"#,
+            r#"{"model_type":"qwen4moe"}"#,
+            r#"{"model_type":"qwen4moe "}"#,
+            r#"{"model_type":" QWEN4-MOE "}"#,
+            r#"{"model_type":"qwen4 moe"}"#,
+            "{\"model_type\":\"qwen4\u{200b}moe\"}",
+            "{\"model_type\":\"qwen4mo\u{0435}\"}",
+            "{\"model_type\":\"qwen4m\u{03bf}e\"}",
+            "{\"model_type\":\"qwe\u{03b7}4moe\"}",
+            r#"{"model_type":"qwen4"}"#,
             r#"{"architectures":["Qwen4ExpForConditionalGeneration"]}"#,
             r#"{"architectures":["Qwen4MoeForCausalLM"]}"#,
             r#"{"architectures":["Qwen4MoeForConditionalGeneration"]}"#,
+            r#"{"architectures":["qwen4moeforcausallm"]}"#,
+            r#"{"architectures":["qwen4expforconditionalgeneration"]}"#,
             r#"{"model_type":"x","text_config":{"model_type":"qwen4_exp_text"}}"#,
             r#"{"model_type":"x","text_config":{"model_type":"qwen4_moe_text"}}"#,
         ] {
@@ -115,7 +131,13 @@ mod tests {
             let r = refusal_for_json(&v).unwrap_or_else(|| panic!("no refusal: {j}"));
             assert!(r.contains("refusal, not a fallback") && r.contains("mtp"));
         }
-        let v: serde_json::Value = serde_json::from_str(r#"{"model_type":"qwen3"}"#).expect("json");
-        assert!(refusal_for_json(&v).is_none());
+        for other in [
+            r#"{"model_type":"qwen3"}"#,
+            r#"{"model_type":"qwen3_5"}"#,
+            r#"{"model_type":"qwen35"}"#,
+        ] {
+            let v: serde_json::Value = serde_json::from_str(other).expect("json");
+            assert!(refusal_for_json(&v).is_none(), "{other}");
+        }
     }
 }

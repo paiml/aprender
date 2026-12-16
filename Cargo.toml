@@ -628,7 +628,7 @@ semicolon_if_nothing_returned = "allow"  # Style preference
 name = "aprender"
 version = "0.78.0"
 edition = "2021"
-rust-version = "1.91"
+rust-version.workspace = true
 authors = ["Noah Gift <noah@paiml.com>"]
 license = "MIT"
 description = "Next-generation ML framework in pure Rust — `cargo install aprender` for the `apr` CLI"
@@ -981,5 +981,11 @@ opt-level = 3
 
 [profile.dev.package.serde_norway]
 opt-level = 3
+
+# Explicit panic = "unwind" preserves catch_unwind safety across serve, mcp, and qualify.
+[profile.release]
+lto = "thin"
+strip = true
+panic = "unwind"
 
 

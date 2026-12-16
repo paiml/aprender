@@ -372,7 +372,7 @@ fn build_instruct_config(
         lora_alpha: config.alpha,
         learning_rate: learning_rate as f32,
         epochs: epochs as usize,
-        max_seq_len: max_seq_len.unwrap_or(InstructConfig::default().max_seq_len),
+        max_seq_len: max_seq_len.unwrap_or(DEFAULT_INSTRUCT_MAX_SEQ_LEN),
         gradient_clip_norm: Some(1.0),
         quantize_nf4: matches!(config.method, Method::QLoRA),
         lora_target_modules,
@@ -1450,6 +1450,11 @@ fn dispatch_finetune_mode(
     }
 
     if let Some("classify") = task {
+        if let Err(e) =
+            guard_classify_jetson_envelope(model_size, model_path, rank, vram_gb, max_seq_len)
+        {
+            return Some(Err(e));
+        }
         return Some(run_classify(
             model_path,
             model_size,
@@ -1599,6 +1604,82 @@ pub(crate) fn cli_target_modules_or(
     LoraModule::check_supported(&modules).map_err(|e| CliError::ValidationFailed(e.to_string()))?;
     Ok(modules)
 }
+/// Upper VRAM bound (GiB) for Jetson Orin Nano 8 GiB UMA QLoRA envelope enforcement (#8637 J-3).
+/// Uses 8.5 GiB so float jitter around 8 GiB (e.g. `--vram 8.01`) is never skipped.
+const JETSON_UMA_MAX_VRAM_GB: f64 = 8.5;
+/// Effective micro-batch size used by `apr finetune` single-sample training loops.
+const FINETUNE_MICRO_BATCH: usize = 1;
+/// Effective gradient-checkpointing setting for `apr finetune` QLoRA plans.
+const FINETUNE_GRAD_CHECKPOINT: bool = true;
+/// Shared default `max_seq_len` used by both `build_instruct_config` and the Jetson QLoRA guard.
+pub(crate) const DEFAULT_INSTRUCT_MAX_SEQ_LEN: usize = 512;
+
+/// #8637 D-06.J-3: Validate a Jetson 8 GiB UMA QLoRA plan before launching training.
+/// Refuses `peak_rss > 5.5 GiB`, `seq_len > 256`, `micro_batch != 1`, or `grad_checkpoint == false`.
+pub(crate) fn validate_jetson_qlora_plan(
+    peak_rss_bytes: u64,
+    seq_len: usize,
+    micro_batch: usize,
+    grad_checkpoint: bool,
+) -> Result<()> {
+    let envelope = entrenar_common::jetson_uma::JetsonQloraEnvelope {
+        peak_rss_bytes,
+        seq_len,
+        micro_batch,
+        grad_checkpoint,
+    };
+    entrenar_common::jetson_uma::validate_jetson_qlora(envelope).map_err(|err| {
+        CliError::ValidationFailed(format!(
+            "Jetson 8 GiB UMA QLoRA plan refused before training (#8637 J-3): {err}"
+        ))
+    })
+}
+
+pub(crate) fn enforce_jetson_qlora_envelope(
+    method: Method,
+    rank: u32,
+    model_params: u64,
+    vram_gb: f64,
+    max_seq_len: Option<usize>,
+    micro_batch: usize,
+    grad_checkpoint: bool,
+) -> Result<()> {
+    if vram_gb > JETSON_UMA_MAX_VRAM_GB || !matches!(method, Method::QLoRA) {
+        return Ok(());
+    }
+    let req = MemoryPlanner::new(model_params).estimate(method, rank);
+    let seq_len = max_seq_len.unwrap_or(DEFAULT_INSTRUCT_MAX_SEQ_LEN);
+    validate_jetson_qlora_plan(req.total_bytes, seq_len, micro_batch, grad_checkpoint)
+}
+
+fn guard_classify_jetson_envelope(
+    model_size: Option<&str>,
+    model_path: Option<&Path>,
+    rank: Option<u32>,
+    vram_gb: f64,
+    max_seq_len: Option<usize>,
+) -> Result<()> {
+    if vram_gb > JETSON_UMA_MAX_VRAM_GB {
+        return Ok(());
+    }
+    // ClassifyConfig runs unquantized LoRA with default batch_size=32 and no gradient
+    // checkpointing; inspect model_path before trusting --model-size (matches run_classify).
+    let defaults = entrenar::finetune::classify_pipeline::ClassifyConfig::default();
+    let model_params = match (model_path, model_size) {
+        (Some(path), Some(size)) => estimate_params_from_file(path)?.max(parse_model_size(size)?),
+        (Some(path), None) => estimate_params_from_file(path)?,
+        (None, Some(size)) => parse_model_size(size)?,
+        (None, None) => {
+            return Err(CliError::ValidationFailed(
+                "Either model path or --model-size required".to_string(),
+            ));
+        }
+    };
+    let req = MemoryPlanner::new(model_params).estimate(Method::LoRA, rank.unwrap_or(16));
+    let seq_len = max_seq_len.unwrap_or(defaults.max_seq_len);
+    validate_jetson_qlora_plan(req.total_bytes, seq_len, defaults.batch_size, false)
+}
+
 /// Run the finetune command
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::disallowed_methods)]
@@ -1737,6 +1818,16 @@ pub(crate) fn run(
         plan_only,
         json_output,
     );
+
+    enforce_jetson_qlora_envelope(
+        config.method,
+        config.rank,
+        model_params,
+        vram_gb,
+        max_seq_len,
+        FINETUNE_MICRO_BATCH,
+        FINETUNE_GRAD_CHECKPOINT,
+    )?;
 
     if plan_only {
         return Ok(());
@@ -3004,7 +3095,7 @@ fn run_multi_adapter(
         lora_alpha: rank as f32 * 2.0,
         learning_rate: learning_rate as f32,
         epochs: epochs as usize,
-        max_seq_len: max_seq_len.unwrap_or(InstructConfig::default().max_seq_len),
+        max_seq_len: max_seq_len.unwrap_or(DEFAULT_INSTRUCT_MAX_SEQ_LEN),
         quantize_nf4,
         ..InstructConfig::default()
     };

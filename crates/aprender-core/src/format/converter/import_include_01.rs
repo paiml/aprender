@@ -4,12 +4,14 @@ fn refuse_qwen4_exp(model_path: &Path) -> Result<()> {
     let Some(cfg) = find_config_json(model_path) else {
         return Ok(());
     };
-    let Ok(text) = fs::read_to_string(cfg) else {
-        return Ok(());
-    };
-    let Ok(raw) = serde_json::from_str::<serde_json::Value>(&sanitize_hf_json(&text)) else {
-        return Ok(());
-    };
+    let text = fs::read_to_string(&cfg).map_err(|e| AprenderError::FormatError {
+        message: format!("Cannot read {}: {e}", cfg.display()),
+    })?;
+    let raw = serde_json::from_str::<serde_json::Value>(&sanitize_hf_json(&text)).map_err(|e| {
+        AprenderError::FormatError {
+            message: format!("Cannot parse {}: {e}", cfg.display()),
+        }
+    })?;
     match apr_format::qwen4_exp::refusal_for_json(&raw) {
         Some(message) => Err(AprenderError::FormatError { message }),
         None => Ok(()),
@@ -17,25 +19,11 @@ fn refuse_qwen4_exp(model_path: &Path) -> Result<()> {
 }
 
 /// Refuse Qwen4 GGUF / metadata architecture names (`qwen4exp`, `qwen4_moe`,
-/// `qwen4_exp`, etc.) before tensor-evidence inference can misclassify them as
-/// Qwen3 and emit a misleading `"may be malformed"` error (paiml/aprender#8079).
+/// `qwen4-moe`, `qwen4_exp`, etc.) before tensor-evidence inference can misclassify
+/// them as Qwen3/Qwen3.5 and emit a misleading `"may be malformed"` error (#8079).
 fn refuse_qwen4_arch(arch: Option<&str>) -> Result<()> {
-    let Some(raw) = arch else {
-        return Ok(());
-    };
-    if let Some(message) = apr_format::qwen4_exp::refusal_for(Some(raw), &[]) {
+    if let Some(message) = apr_format::qwen4_exp::refusal_for(arch, &[]) {
         return Err(AprenderError::FormatError { message });
-    }
-    let lower = raw.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "qwen4exp" | "qwen4moe" | "qwen4_moe" | "qwen4_moe_text"
-    ) {
-        return Err(AprenderError::FormatError {
-            message: apr_format::qwen4_exp::refusal_reason(
-                &apr_format::qwen4_exp::UNSUPPORTED_OP_NAMES,
-            ),
-        });
     }
     Ok(())
 }

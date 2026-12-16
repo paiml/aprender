@@ -286,11 +286,26 @@ mod tests {
         for arch in [
             "qwen4exp",
             "qwen4_exp",
+            "qwen4-exp",
             "qwen4_exp_text",
             "qwen4moe",
+            "qwen4moe ",
             "qwen4_moe",
+            "qwen4-moe",
+            " QWEN4-MOE ",
+            "qwen4 moe",
+            "qwen4\u{200b}moe",
+            "qwen4mo\u{0435}",
+            "qwen4m\u{03bf}e",
+            "qwe\u{03b7}4moe",
+            "qwen4",
             "qwen4_moe_text",
         ] {
+            assert_eq!(
+                Architecture::from_model_type(arch),
+                None,
+                "{arch} must never be misclassified as Qwen3/Qwen3.5"
+            );
             let err = refuse_qwen4_arch(Some(arch))
                 .expect_err(&format!("expected named refusal for {arch}"));
             let msg = err.to_string();
@@ -304,8 +319,25 @@ mod tests {
             );
         }
         assert!(refuse_qwen4_arch(Some("qwen3")).is_ok());
+        assert!(refuse_qwen4_arch(Some("qwen3_5")).is_ok());
         assert!(refuse_qwen4_arch(Some("qwen2")).is_ok());
         assert!(refuse_qwen4_arch(None).is_ok());
+    }
+
+    #[test]
+    fn test_refuse_qwen4_arch_fails_closed_on_invalid_utf8_config_json_8079() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let model = dir.path().join("model.safetensors");
+        std::fs::write(&model, b"").expect("seed model path");
+        let cfg = dir.path().join("config.json");
+
+        std::fs::write(&cfg, b"{\"model_type\":\"qwen4mo\xBFe\"}").expect("write invalid utf8");
+        let err = refuse_qwen4_exp(&model).expect_err("invalid UTF-8 config.json must fail closed");
+        assert!(err.to_string().contains("Cannot read"));
+
+        std::fs::write(&cfg, b"{not-json").expect("write invalid json");
+        let err2 = refuse_qwen4_exp(&model).expect_err("malformed config.json must fail closed");
+        assert!(err2.to_string().contains("Cannot parse"));
     }
 
     include!("import_tests_infer_arch.rs");

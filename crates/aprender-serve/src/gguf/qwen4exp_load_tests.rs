@@ -360,6 +360,49 @@ fn gguf_qwen4exp_arch_is_detected_from_general_architecture() {
 }
 
 #[test]
+fn gguf_qwen4_moe_and_qwen4moe_refuse_fail_closed_in_dense_loaders() {
+    for arch in [
+        "qwen4_moe",
+        "qwen4moe",
+        "QWEN4MOE",
+        "qwen4_exp",
+        "qwen4-moe",
+        "qwen4moe ",
+        "qwen4 moe",
+        "qwen4\u{200b}moe",
+        "qwen4mo\u{0435}",
+        "qwen4\u{043c}oe",
+        "qwe\u{03b7}4moe",
+        "qwen4m\u{03bf}e",
+    ] {
+        let mut f = fixture();
+        f.kv("general.architecture", Kv::Str(arch));
+        let model = f.model();
+        assert!(is_qwen4exp_gguf(&model), "{arch} must be detected as Qwen4");
+        assert!(
+            dense_loader_must_refuse(&model),
+            "{arch} must be refused by dense GGUF loaders"
+        );
+        let msg = dense_loader_refusal(&model).to_string();
+        assert!(msg.contains("refusal, not a fallback"), "{arch}: {msg}");
+        assert!(msg.contains("sparse-attention indexer"), "{arch}: {msg}");
+        let err = crate::gguf::QuantizedGGUFTransformer::from_gguf(&model, &[])
+            .err()
+            .expect("QuantizedGGUFTransformer must refuse qwen4_moe");
+        assert!(err.to_string().contains("refusal, not a fallback"));
+        let err_f32 = crate::gguf::GGUFTransformer::from_gguf(&model, &[])
+            .err()
+            .expect("GGUFTransformer must refuse qwen4_moe");
+        assert!(err_f32.to_string().contains("refusal, not a fallback"));
+    }
+    for non_qwen4 in ["qwen3", "qwen3_moe", "qwen35"] {
+        let mut f = fixture_without_mtp();
+        f.kv("general.architecture", Kv::Str(non_qwen4));
+        assert!(!dense_loader_must_refuse(&f.model()), "{non_qwen4}");
+    }
+}
+
+#[test]
 fn gguf_qwen4exp_metadata_reads_arch_prefixed_keys() {
     let m = meta_of(&fixture());
     assert_eq!(m.block_count, 5);

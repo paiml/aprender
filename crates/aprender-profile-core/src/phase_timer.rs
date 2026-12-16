@@ -94,9 +94,9 @@ impl PhaseTimer {
         }
         // Default: first 5, then every 100
         let should_emit = if self.emit_interval == 0 {
-            iteration <= 5 || iteration % 100 == 0
+            iteration <= 5 || iteration.is_multiple_of(100)
         } else {
-            iteration % self.emit_interval == 0
+            iteration.is_multiple_of(self.emit_interval)
         };
         if !should_emit {
             return;

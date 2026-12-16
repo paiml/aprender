@@ -691,7 +691,7 @@ impl BuiltGGPlot {
     /// partitioned in its own right and matched to the panel by level — a layer is not replicated
     /// whole into every panel.
     fn panel_rows(&self, data: &DataFrame, p: &Panel) -> Result<Vec<usize>> {
-        if std::ptr::eq(data, &self.data) {
+        if std::ptr::eq(data, std::ptr::from_ref(&self.data)) {
             return Ok(p.rows.clone());
         }
         let own = panels(&self.facet, data)?;

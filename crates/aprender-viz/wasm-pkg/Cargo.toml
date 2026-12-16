@@ -2,7 +2,7 @@
 name = "trueno-viz-wasm"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.91"
 authors = ["PAIML Team"]
 description = "WebGPU/WASM visualization demo for trueno-viz"
 license = "MIT OR Apache-2.0"
