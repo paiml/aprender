@@ -146,7 +146,9 @@ valid_semver "$VERSION" || die "invalid semver: '$VERSION'"
 GH_BIN="${GH:-$(command -v gh || true)}"
 [ -n "$GH_BIN" ] || die "gh CLI not found in PATH"
 
-WORK=$(mktemp -d "${TMPDIR:-/mnt/nvme-raid0/tmp}/sync-cookbook-${VERSION}.XXXXXX")
+WORK_BASE="${TMPDIR:-/mnt/nvme-raid0/tmp}"
+mkdir -p "$WORK_BASE"
+WORK=$(mktemp -d "${WORK_BASE}/sync-cookbook-${VERSION}.XXXXXX")
 SCRATCH+=("$WORK")
 TARGET_DIR="${CARGO_TARGET_DIR:-$WORK/target}"
 
