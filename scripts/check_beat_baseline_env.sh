@@ -47,6 +47,7 @@
 # Same shape as the EACCES self-heal added to guard-runner-labels in #2311:
 # detect a known-recurring runner-state fault, repair it, prove the repair.
 set -euo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 
 # EVERY incumbent the lane times against, one probe per uv environment.
 #
