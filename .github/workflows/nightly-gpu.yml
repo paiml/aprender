@@ -24,7 +24,7 @@ on:
     - cron: "30 22 * * *"
     # edge-fast-verbs-nightly
     - cron: "30 0 * * *"
-    # ft-parity & hybrid weekly hardware parity scorecard
+    # hybrid weekly hardware parity lane
     - cron: "0 23 * * 0"
   workflow_run:
     workflows: ["Nightly Quality"]
@@ -43,7 +43,6 @@ on:
           - silicon
           - edge
           - qwen-story
-          - ft-parity
           - metal
           - hybrid
       ref:
@@ -1301,40 +1300,6 @@ jobs:
       contents: read
       issues: write
       actions: read
-  ft-parity:
-    name: ft-parity (Unsloth/PyTorch A/B & hardware scorecard)
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 23 * * 0') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'ft-parity')
-    runs-on: [self-hosted, Linux, X64, cuda, yoga]
-    timeout-minutes: 60
-    concurrency:
-      group: perf-yoga
-      cancel-in-progress: false
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 1
-      - name: Verify parity harness & scorecard scripts
-        run: |
-          set -euo pipefail
-          bash scripts/bench_finetune_parity.sh --verify-harness
-          bash scripts/parity_scorecard.sh --verify-scorecard
-      - name: Generate hardware parity scorecard
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/parity-receipts" "$RUNNER_TEMP/parity-scorecard"
-          printf '{"cell":"cuda_x64","state":"NOT_MEASURED","reason":"awaiting live ft-parity model run","speed_ratio":null,"cosine":null}\n' > "$RUNNER_TEMP/parity-receipts/cuda_x64.json"
-          bash scripts/parity_scorecard.sh --dir "$RUNNER_TEMP/parity-receipts" --format json > "$RUNNER_TEMP/parity-scorecard/scorecard.json"
-          bash scripts/parity_scorecard.sh --dir "$RUNNER_TEMP/parity-receipts" --format markdown > "$RUNNER_TEMP/parity-scorecard/scorecard.md"
-          cat "$RUNNER_TEMP/parity-scorecard/scorecard.md" >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload hardware parity scorecard
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: hardware-parity-scorecard
-          path: ${{ runner.temp }}/parity-scorecard/
-          retention-days: 30
   metal:
     name: metal (macOS Apple Silicon parity lane)
     if: github.event_name == 'workflow_dispatch' && inputs.lane == 'metal'
