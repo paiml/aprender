@@ -26,7 +26,7 @@
 //! - `uv` for the HF reference Python script
 //!
 //! ```
-//! cargo test --test falsification_bert_326_hf_parity \
+//! cargo test -p apr-cli --test cli_consolidated_01 falsification_bert_326_hf_parity:: \
 //!     -- --ignored --nocapture
 //! ```
 //!

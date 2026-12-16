@@ -43,7 +43,7 @@
 //!   to Python)
 //!
 //! ```
-//! cargo test --test falsification_bert_326_embed_parity \
+//! cargo test -p apr-cli --test cli_consolidated_01 falsification_bert_326_embed_parity:: \
 //!     -- --ignored --nocapture
 //! ```
 

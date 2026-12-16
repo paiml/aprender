@@ -497,7 +497,7 @@ validation_rules_semantic:
 #
 # STATUS (2026-02-24): FULL SPEC FALSIFICATION COMPLETE + KAIZEN FIXES
 #   FALSIFY-001..005: crates/aprender-core/src/format/validated_tensors.rs (36 tests)
-#   FALSIFY-006:      crates/apr-cli/tests/falsification_cross_crate_parity.rs (13 tests)
+#   FALSIFY-006:      crates/apr-cli/tests/cli_consolidated_01/falsification_cross_crate_parity.rs (13 tests)
 #   FALSIFY-007:      realizar/src/quantize/contract_tests.rs (1 test, PMAT-334: 4/6 dispatch sites unscanned)
 #   FALSIFY-008:      realizar/src/quantize/contract_tests.rs (2 tests)
 #   FALSIFY-E6:       §2.1.1 Embedding gap analysis (8+8+5 = 21 tests across 3 repos)
@@ -609,8 +609,8 @@ falsification_tests:
   - id: FALSIFY-006
     rule: "Cross-crate enforcement"
     prediction: "Both aprender AND realizar enforce identical validation"
-    status: "IMPLEMENTED"  # 13 tests in apr-cli/tests/falsification_cross_crate_parity.rs
-    implementation: "crates/apr-cli/tests/falsification_cross_crate_parity.rs"
+    status: "IMPLEMENTED"  # 13 tests in apr-cli/tests/cli_consolidated_01/falsification_cross_crate_parity.rs
+    implementation: "crates/apr-cli/tests/cli_consolidated_01/falsification_cross_crate_parity.rs"
     test_count: 13
     falsification_test: |
       // 13 tests verifying aprender and realizar produce identical accept/reject
