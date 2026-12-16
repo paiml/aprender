@@ -1,6 +1,6 @@
 //! Falsification tests for CRUX Magnitude M-4 (#8150) decode-floor ledger.
 
-use apr_cli::decode_floor::{evaluate_decode_floor, rank_decode_floor_rows};
+use crate::decode_floor::{evaluate_decode_floor, rank_decode_floor_rows};
 
 #[test]
 fn m4_negative_control_fraction_above_100pct_is_measurement_error() {
@@ -26,9 +26,12 @@ fn m4_valid_decode_cell_computes_floor_fraction_and_gap() {
 
 #[test]
 fn m4_ranks_errors_first_then_largest_gap_descending() {
-    let small_gap = evaluate_decode_floor("fast", 1_000_000_000, 1000.0, 1.5).unwrap();
-    let big_gap = evaluate_decode_floor("slow", 1_000_000_000, 1000.0, 8.0).unwrap();
-    let bogus = evaluate_decode_floor("bogus", 1_000_000_000, 1000.0, 0.5).unwrap();
+    let small_gap =
+        evaluate_decode_floor("fast", 1_000_000_000, 1000.0, 1.5).expect("valid fast row");
+    let big_gap =
+        evaluate_decode_floor("slow", 1_000_000_000, 1000.0, 8.0).expect("valid slow row");
+    let bogus =
+        evaluate_decode_floor("bogus", 1_000_000_000, 1000.0, 0.5).expect("valid bogus row");
     let ranked = rank_decode_floor_rows(vec![small_gap, big_gap, bogus]);
     assert_eq!(ranked[0].cell, "bogus");
     assert_eq!(ranked[1].cell, "slow");

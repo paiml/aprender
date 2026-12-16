@@ -1,6 +1,6 @@
 //! Falsification tests for CRUX Magnitude M-2 (#8150) quiet-host gate.
 
-use apr_cli::quiet_host_gate::{evaluate_quiet_host, HostSample, QuietHostPolicy};
+use crate::quiet_host_gate::{evaluate_quiet_host, HostSample, QuietHostPolicy};
 
 #[test]
 fn m2_negative_control_busy_gpu_refused_with_reason() {
