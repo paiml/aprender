@@ -33,6 +33,10 @@ pub use output::{Table, TableBuilder};
 pub use trueno_viz;
 
 #[cfg(test)]
+#[path = "tvu_tests.rs"]
+mod tvu_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
