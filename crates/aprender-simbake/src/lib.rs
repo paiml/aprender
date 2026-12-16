@@ -14,6 +14,7 @@ pub mod fcpxml;
 pub mod freeze;
 pub mod model;
 pub mod repro;
+pub mod runner;
 pub mod sim;
 
 pub use bake::{bake_sim, Bakeable, Body};
