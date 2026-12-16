@@ -22,6 +22,7 @@
 #                 (§7.4) — the remedy is a RE-PIN, not a rebuild, which is why
 #                 it is a status of its own and not folded into 1
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 cd "$(dirname "$0")/.." || exit 2
 
 rc=0

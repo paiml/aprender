@@ -15,6 +15,7 @@
 # Exit 0 if all OK, exit 1 if any checks fail.
 
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 

@@ -2,6 +2,7 @@
 # FALSIFY-BOOK-CLI-PARITY-001 — every `apr <cmd>` has a chapter at book/src/cli/<cmd>.md.
 # Per BOOK-CLOSEOUT-001 § Phase 4.
 set -euo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"

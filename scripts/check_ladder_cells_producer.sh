@@ -12,6 +12,7 @@
 #
 #   bash scripts/check_ladder_cells_producer.sh     # 0 all cases + all mutants as expected · 1 otherwise
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 2
 WORK=$(mktemp -d) || exit 2

@@ -6,6 +6,7 @@
 # feeder end to end to prove it refuses to act (exit 2 + inbox line) when the required check cannot exist on a PR head.
 #   bash scripts/check_mq_feeder_required_set.sh [--self-test]
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FEEDER="${MQ_FEEDER_UNDER_TEST:-$ROOT/scripts/mq_feeder.sh}"
 if [ "${1:-}" = --self-test ]; then

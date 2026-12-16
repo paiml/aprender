@@ -18,6 +18,7 @@
 #
 # Usage: bash scripts/check_format_sovereignty.sh
 set -euo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"

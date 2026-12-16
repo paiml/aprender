@@ -996,12 +996,18 @@ cp "$GUARD_TREE" "$pfix/scripts/guard_tree.sh"
 # one leaves two. No clock is read (DET002).
 printf '#!/usr/bin/env bash\n# ignores every argument, --help included\nsleep 4\necho ran >> "%s/body-runs"\nexit 0\n' "$pfix" >"$pfix/scripts/check_p_deaf.sh"
 git -C "$pfix" add -A && git -C "$pfix" commit -q -m fixture
-p_out="$(cd "$pfix" && GUARD_TREE_HELP_TIMEOUT=1 bash scripts/guard_tree.sh 2>&1)"
+p_rc=0
+p_out="$(cd "$pfix" && GUARD_TREE_HELP_TIMEOUT=1 bash scripts/guard_tree.sh 2>&1)" || p_rc=$?
 p_runs="$(grep -c . "$pfix/body-runs" 2>/dev/null)"
 if grep -q '^PROBE-TIMEOUT scripts/check_p_deaf.sh' <<<"$p_out"; then
     pass_row "50: a guard that ignores --help is named as PROBE-TIMEOUT"
 else
     fail_row "50: a guard that ignores --help is named as PROBE-TIMEOUT" "$(tail -n 5 <<<"$p_out" | tr '\n' '|')"
+fi
+if [ "$p_rc" -ne 0 ] && grep -q '^FAIL  scripts/check_p_deaf.sh \[help-probe\]' <<<"$p_out"; then
+    pass_row "50b: P-05 PROBE-TIMEOUT fails guard_tree.sh (rc=$p_rc)"
+else
+    fail_row "50b: P-05 PROBE-TIMEOUT fails guard_tree.sh" "rc=$p_rc"
 fi
 if [ "${p_runs:-0}" = 1 ]; then
     pass_row "51: the body completed exactly once (the probe was cut before it; unbounded would be 2)"

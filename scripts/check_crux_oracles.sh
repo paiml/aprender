@@ -20,6 +20,7 @@
 #
 # Exit: 0 every row behaved · 1 a row broke or the prompt set is invalid · 2 ENV.
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2
 PROG=check_crux_oracles

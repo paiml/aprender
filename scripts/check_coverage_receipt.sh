@@ -16,6 +16,7 @@
 # Then each mutant (of the producer, or of a copy of the workflow) must turn at least one row WRONG.
 # Exit 0 = every row as expected and every mutant killed · 1 = a row or a mutant landed wrong · 2 = env.
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd -- "$HERE/.." && pwd)"
 PROD="$HERE/coverage_receipt.sh"

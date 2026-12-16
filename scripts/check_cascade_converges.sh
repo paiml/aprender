@@ -29,6 +29,7 @@
 #   bash scripts/check_cascade_converges.sh              # enforce
 #   bash scripts/check_cascade_converges.sh --self-test  # the case table
 set -euo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 analyse() { # analyse <repo-root> -> verdict lines; 0 converges, 1 cannot

@@ -9,6 +9,7 @@
 # WRONG; a table that only ever saw the shipped lib is indistinguishable from one that reads nothing.
 # Exit 0 = every row as expected and every mutant killed · 1 = a row or a mutant landed wrong.
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 LIB="$HERE/release/lib_release_params.sh"
 T=$(mktemp -d) || exit 1

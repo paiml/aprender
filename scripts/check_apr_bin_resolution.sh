@@ -77,6 +77,7 @@
 #  11. ~/.cargo/bin/apr installed from THIS path     -> resolves it
 
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APR_BIN_SH="${REPO_ROOT}/scripts/apr_bin.sh"

@@ -13,6 +13,7 @@
 #                    and assert exit 0; if rewrite fails, SKIP
 #   interactive      SKIP unconditionally
 set -euo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"

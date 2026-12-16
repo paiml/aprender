@@ -15,6 +15,7 @@
 # per check. Every mutant must turn at least one row RED; a mutant the table
 # cannot see is a check nothing tests (CLAUDE.md, verification discipline 4/7).
 set -euo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 
 ROOT=$(git rev-parse --show-toplevel)
 LIB_REAL="$ROOT/scripts/nightly_pin.sh"

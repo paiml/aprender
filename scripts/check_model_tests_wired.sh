@@ -33,6 +33,7 @@
 # so `set` here affects only its own shell.
 
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FEATURE="model-tests"

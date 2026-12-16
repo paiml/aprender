@@ -37,6 +37,7 @@
 #   bash scripts/check_guards_are_wired.sh --update     # re-baseline
 
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASELINE="${REPO_ROOT}/scripts/unwired_guards_baseline.txt"

@@ -26,6 +26,7 @@
 #       1 = a case behaved wrongly, or a real receipt is invalid
 #       2 = setup error
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 cd "$(dirname "$0")/.." || exit 2
 
 VALIDATOR="scripts/lib/bench_receipt.py"

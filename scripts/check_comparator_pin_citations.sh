@@ -39,6 +39,7 @@
 #   bash scripts/check_comparator_pin_citations.sh --pin PATH   # the n:sha12 for a ledger line
 # exit 0 green; 1 RED; 2 ENV (nothing was judged).
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 [ "${1:-}" = "--source-only" ] || { ROOT="$(cd "$(dirname "$0")/.." && pwd)" || exit 2; }
 PIN_REL="scripts/llama_pin.toml"
 LEDGER_REL="scripts/comparator_pin_citations.txt"

@@ -33,6 +33,7 @@
 #   bash scripts/check_dogfood_shim.sh --self-test  # case table
 #
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 

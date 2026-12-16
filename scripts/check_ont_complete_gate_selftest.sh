@@ -17,6 +17,7 @@
 #
 # exit 0 all rows hold . 1 a row failed
 set -uo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s\n" "$0"; exit 2 ;; esac
 cd "$(dirname "$0")/.." || exit 1
 GATE=scripts/release/ont_complete_gate.sh
 bad=0

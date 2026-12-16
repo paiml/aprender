@@ -241,9 +241,9 @@ advertises_self_test() {
     g="$1"
     help_out="$(timeout "${GUARD_TREE_HELP_TIMEOUT:-10}" bash "$g" --help 2>&1)"
     if [ "$?" = 124 ]; then
-        printf 'PROBE-TIMEOUT %s: --help ran past %ss (the guard ignores --help and ran its body); treated as no --self-test\n' \
+        printf 'PROBE-TIMEOUT %s: --help ran past %ss (the guard ignores --help and ran its body)\n' \
             "$g" "${GUARD_TREE_HELP_TIMEOUT:-10}" >> "${w_rows:-/dev/stderr}"
-        return 1
+        return 124
     fi
     n="$(grep -c -- 'self-test' <<<"$help_out")"
     [ "${n:-0}" -gt 0 ]
@@ -331,8 +331,17 @@ worker_run_one() {
         fi
     }
 
-    if advertises_self_test "$w_guard"; then
+    advertises_self_test "$w_guard"
+    probe_rc=$?
+    if [ "$probe_rc" -eq 0 ]; then
         worker_row "$w_guard [self-test]" bash "$w_guard" --self-test
+        worker_row "$w_guard [run]" bash "$w_guard"
+    elif [ "$probe_rc" -eq 124 ]; then
+        # P-05 (#8467): a --help probe timeout is a failure, not a silent fallback
+        w_total=$((w_total + 1))
+        w_failed=$((w_failed + 1))
+        printf 'FAIL  %s [help-probe]\n' "$w_guard" >> "$w_rows"
+        printf '%s [help-probe]\n' "$w_guard" >> "$w_labels"
         worker_row "$w_guard [run]" bash "$w_guard"
     else
         worker_row "$w_guard [run]" bash "$w_guard"

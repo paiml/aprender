@@ -24,6 +24,7 @@
 #   bash scripts/check_ci_wait_cancel.sh --self-test
 # Exit 0 ok, 1 a rule broke, 2 the file cannot be modelled.
 set -euo pipefail
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 # steps_of <file> <substring>: "<line>|<if or NONE>|<flags>" per step whose non-comment text holds it.
