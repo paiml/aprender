@@ -153,7 +153,10 @@ pub fn discover_gguf_shards(path: &Path) -> Result<Vec<PathBuf>, ShardDiscoveryE
     let Some(spec) = parse_gguf_shard_name(path) else {
         return Ok(vec![path.to_path_buf()]);
     };
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let mut by_index = scan_sibling_shards(parent, &spec);
     let mut shards = Vec::with_capacity(spec.total);
     for i in 1..=spec.total {
