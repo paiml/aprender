@@ -79,4 +79,20 @@ fn g4_handles_mixed_padding_case_insensitive_and_split_reader_caller() {
     let err = realizar::gguf::qwen4_split_reader::Qwen4SplitReader::open_from_shard(&solo)
         .expect_err("open_from_shard must fail closed on missing sibling shard");
     assert!(err.to_string().contains("missing GGUF shard 2/2"));
+
+    // Bare relative path has parent() == Some("") -> must resolve via "." instead of read_dir("").
+    let bare = Path::new("NonExistentBare-00001-of-00002.gguf");
+    let bare_err = discover_gguf_shards(bare).expect_err("bare missing shard must fail closed");
+    assert!(matches!(
+        bare_err,
+        ShardDiscoveryError::MissingShard {
+            shard_index: 1,
+            total_shards: 2,
+            ..
+        }
+    ));
+    assert_eq!(
+        bare_err.to_string(),
+        "missing GGUF shard 1/2: ./NonExistentBare-00001-of-00002.gguf"
+    );
 }
