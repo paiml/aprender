@@ -17,12 +17,14 @@ fn set_overrides_apply_typed_values_and_refuse_invalid_paths_or_non_finite() {
         &[
             "train.lr=0.0002".into(),
             "train.epochs=3".into(),
+            "train.seed=18446744073709551615".into(),
             "train.fp16=true".into(),
             "model.name=qwen2.5-coder".into(),
         ],
     )
     .expect("apply overrides");
     assert_eq!(doc["train"]["epochs"], Value::from(3));
+    assert_eq!(doc["train"]["seed"], Value::from(u64::MAX));
     assert_eq!(doc["train"]["fp16"], Value::from(true));
     assert_eq!(doc["model"]["name"], Value::from("qwen2.5-coder"));
 
@@ -33,6 +35,7 @@ fn set_overrides_apply_typed_values_and_refuse_invalid_paths_or_non_finite() {
         "__proto__.x=1",
         "train.lr=NaN",
         "train.lr=inf",
+        "train.seed=99999999999999999999999999",
     ] {
         assert!(parse_set_override(bad).is_err(), "expected error for {bad}");
     }
