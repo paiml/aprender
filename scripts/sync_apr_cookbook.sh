@@ -34,6 +34,13 @@ bump_cargo_toml() {
             print
             next
         }
+        /^[[:space:]]*aprender-[A-Za-z0-9_-]+[[:space:]]*=[[:space:]]*\{/ {
+            if (sub(/version[[:space:]]*=[[:space:]]*"[^"]+"/, "version = \"" ver "\"")) {
+                n++
+            }
+            print
+            next
+        }
         /^[[:space:]]*[A-Za-z0-9_-]+[[:space:]]*=[[:space:]]*\{.*package[[:space:]]*=[[:space:]]*"aprender-[A-Za-z0-9_-]+"/ {
             if (sub(/version[[:space:]]*=[[:space:]]*"[^"]+"/, "version = \"" ver "\"")) {
                 n++
@@ -70,16 +77,18 @@ version = "0.1.0"
 # aprender-core = "0.76.1"
 aprender = { version = "0.76.1", package = "aprender-core", features = ["format-compression"] }
 aprender-compute = "0.76.1"
+aprender-train = { version = "0.76.1", features = ["cuda"] }
 alimentar = { version = "0.76.1", package = "aprender-data", features = ["doctest"] }
 ndarray = "0.16"
 EOF
     local cnt
     cnt=$(bump_cargo_toml "0.77.0" "$td/Cargo.toml")
-    [ "$cnt" = "3" ] || die "selftest: expected 3 bumped pins, got $cnt"
+    [ "$cnt" = "4" ] || die "selftest: expected 4 bumped pins, got $cnt"
     grep -Fq 'version = "0.1.0"' "$td/Cargo.toml" || die "selftest: package version mutated"
     grep -Fq 'ndarray = "0.16"' "$td/Cargo.toml" || die "selftest: unrelated dep mutated"
     grep -Fq '# aprender-core = "0.76.1"' "$td/Cargo.toml" || die "selftest: comment mutated"
     grep -Fq 'aprender-compute = "0.77.0"' "$td/Cargo.toml" || die "selftest: direct pin not bumped"
+    grep -Fq 'aprender-train = { version = "0.77.0", features = ["cuda"] }' "$td/Cargo.toml" || die "selftest: inline aprender-* pin not bumped"
     grep -Fq 'version = "0.77.0", package = "aprender-core"' "$td/Cargo.toml" || die "selftest: package pin not bumped"
 
     # 2. Anti-vacuity: 0 aprender-* pins must fail loudly
