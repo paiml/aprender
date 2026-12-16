@@ -137,3 +137,23 @@ fn d11_distinct_reason_per_mismatching_field() {
     }
     assert_eq!(seen.len(), 5);
 }
+
+#[test]
+fn d11_effective_batch_size_overflow_is_refused() {
+    let mut a = base_hp();
+    let mut b = base_hp();
+    a.micro_batch = usize::MAX;
+    a.grad_accum = 2;
+    b.micro_batch = usize::MAX;
+    b.grad_accum = 3;
+    assert_eq!(a.checked_effective_batch_size(), None);
+    assert_eq!(b.checked_effective_batch_size(), None);
+
+    let report = evaluate_unsloth_parity(&a, &b, 1.0, 1.0, 4000.0, 4000.0, None);
+    assert!(!report.eligible);
+    assert!(report
+        .reason
+        .as_deref()
+        .unwrap_or("")
+        .contains("effective_batch_size overflow"));
+}

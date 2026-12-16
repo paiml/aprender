@@ -40,6 +40,7 @@ pub mod obligation_matrix;
 pub mod ontology;
 pub mod pipeline;
 pub mod plugin_protocol;
+pub mod plugin_runner;
 pub mod pr_runner_labels;
 pub mod probar_gen;
 pub mod proof_status;

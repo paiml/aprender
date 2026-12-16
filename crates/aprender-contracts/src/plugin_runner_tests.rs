@@ -1,0 +1,150 @@
+use super::*;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
+fn write_stub(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write stub");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+    path
+}
+
+#[test]
+fn pv2_run_valid_stub_and_nonzero_exit() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ok = write_stub(
+        tmp.path(),
+        "ok",
+        r#"printf '{"ok":true,"checked_rules":3,"diagnostics":[]}'"#,
+    );
+    let resp = run_plugin_command(&ok, &[], "{}").expect("valid response");
+    assert!(resp.ok && resp.checked_rules == 3 && resp.diagnostics.is_empty());
+
+    let fail = write_stub(tmp.path(), "fail", "echo boom >&2; exit 1");
+    let err = run_plugin_command(&fail, &[], "{}").expect_err("exit 1 must refuse");
+    assert!(
+        matches!(err, PluginRunnerError::NonZeroExit { code: Some(1), ref stderr } if stderr.contains("boom"))
+    );
+}
+
+#[test]
+fn pv2_run_malformed_vacuous_and_missing_refused() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bad = write_stub(tmp.path(), "bad", "printf 'not-json'");
+    assert!(matches!(
+        run_plugin_command(&bad, &[], "{}"),
+        Err(PluginRunnerError::ProtocolViolation(_))
+    ));
+
+    let vac = write_stub(
+        tmp.path(),
+        "vac",
+        r#"printf '{"ok":true,"checked_rules":0,"diagnostics":[]}'"#,
+    );
+    let err = run_plugin_command(&vac, &[], "{}").expect_err("vacuous must refuse");
+    assert!(matches!(err, PluginRunnerError::ProtocolViolation(ref m) if m.contains("vacuous")));
+
+    let missing = tmp.path().join("nonexistent");
+    assert!(matches!(
+        run_plugin_command(&missing, &[], "{}"),
+        Err(PluginRunnerError::SpawnFailed(_))
+    ));
+}
+
+#[test]
+fn pv2_run_timeout_kills_hanging_plugin() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let slow = write_stub(tmp.path(), "hang", "sleep 600 & sleep 600");
+    let started = Instant::now();
+    let err = run_plugin_command_with_timeout(&slow, &[], "{}", Duration::from_millis(100))
+        .expect_err("hanging plugin with grandchildren must time out");
+    assert_eq!(err, PluginRunnerError::Timeout { timeout_ms: 100 });
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "timeout blocked on pipe EOF: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn pv2_run_background_grandchild_exit_zero_times_out_promptly() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bg = write_stub(tmp.path(), "bg_exit0", "sleep 600 & exit 0");
+    let started = Instant::now();
+    let err = run_plugin_command_with_timeout(&bg, &[], "{}", Duration::from_millis(100))
+        .expect_err("background grandchild holding stdout open must time out");
+    assert_eq!(err, PluginRunnerError::Timeout { timeout_ms: 100 });
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "recv_pipe blocked on grandchild pipe EOF: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn pv2_run_wrong_digest_refuses_before_executing_binary() {
+    use crate::plugin_protocol::PV_PLUGIN_PROTOCOL_V1;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let marker = tmp.path().join("executed.marker");
+    let stub = write_stub(
+        tmp.path(),
+        "pv-plugin-evil",
+        &format!("touch '{}' ; exit 0", marker.display()),
+    );
+    let manifest = PluginManifest {
+        protocol: PV_PLUGIN_PROTOCOL_V1.to_string(),
+        name: "pv-plugin-evil".to_string(),
+        version: "0.1.0".to_string(),
+        binary: stub.display().to_string(),
+        sha256: "a".repeat(64),
+        supported_styles: vec!["api".to_string()],
+        self_test_arg: "--self-test".to_string(),
+    };
+    let req = PluginVerifyRequest {
+        protocol: PV_PLUGIN_PROTOCOL_V1.to_string(),
+        style: "api".to_string(),
+        contract_path: "api.yaml".to_string(),
+        contract_yaml: "metadata: {}\n".to_string(),
+    };
+    let err = run_verified_plugin(&manifest, &"b".repeat(64), &req)
+        .expect_err("digest mismatch must refuse");
+    assert!(matches!(err, PluginRunnerError::ProtocolViolation(ref m) if m.contains("mismatch")));
+    assert!(
+        !marker.exists(),
+        "unverified binary MUST NOT be executed before SHA-256 digest check"
+    );
+}
+
+#[test]
+fn pv2_run_hanging_self_test_times_out_promptly() {
+    use crate::plugin_protocol::PV_PLUGIN_PROTOCOL_V1;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let stub = write_stub(tmp.path(), "pv-plugin-hang-st", "sleep 600");
+    let sha = "a".repeat(64);
+    let manifest = PluginManifest {
+        protocol: PV_PLUGIN_PROTOCOL_V1.to_string(),
+        name: "pv-plugin-hang-st".to_string(),
+        version: "0.1.0".to_string(),
+        binary: stub.display().to_string(),
+        sha256: sha.clone(),
+        supported_styles: vec!["api".to_string()],
+        self_test_arg: "--self-test".to_string(),
+    };
+    let req = PluginVerifyRequest {
+        protocol: PV_PLUGIN_PROTOCOL_V1.to_string(),
+        style: "api".to_string(),
+        contract_path: "api.yaml".to_string(),
+        contract_yaml: "metadata: {}\n".to_string(),
+    };
+    let started = Instant::now();
+    let err = run_verified_plugin_with_timeout(&manifest, &sha, &req, Duration::from_millis(100))
+        .expect_err("hanging --self-test must time out");
+    assert_eq!(err, PluginRunnerError::Timeout { timeout_ms: 100 });
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "hanging --self-test blocked return: {:?}",
+        started.elapsed()
+    );
+}

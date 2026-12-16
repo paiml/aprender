@@ -7,6 +7,7 @@
 //! weights are read — zero silent identity fallthrough.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::Deserialize;
 
@@ -313,6 +314,88 @@ impl GraphInterpreter {
         }
         Ok(last)
     }
+
+    /// Execute the validated graph sequentially across `layer_weights` (one map per layer).
+    pub fn forward_layers(
+        &self,
+        hidden_in: &[f32],
+        layer_weights: &[BTreeMap<String, Vec<f32>>],
+    ) -> Result<Vec<f32>, String> {
+        if layer_weights.is_empty() {
+            return Err("refusal: empty layer_weights".to_string());
+        }
+        let mut cur = hidden_in.to_vec();
+        for weights in layer_weights {
+            cur = self.forward_hidden(&cur, weights)?;
+        }
+        Ok(cur)
+    }
+}
+
+/// Fail-closed validation errors for [`cosine_similarity`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraphInterpError {
+    /// Input vector is empty.
+    EmptyVector,
+    /// Input vectors have mismatched lengths.
+    LengthMismatch {
+        /// Length of the left-hand vector.
+        lhs: usize,
+        /// Length of the right-hand vector.
+        rhs: usize,
+    },
+    /// Input vector contains `NaN` or infinity.
+    NonFiniteValue,
+    /// Input vector has zero L2 norm (cosine similarity is undefined).
+    ZeroNorm,
+}
+
+impl fmt::Display for GraphInterpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyVector => write!(f, "cosine_similarity: empty vector"),
+            Self::LengthMismatch { lhs, rhs } => {
+                write!(f, "cosine_similarity: length mismatch ({lhs} vs {rhs})")
+            },
+            Self::NonFiniteValue => write!(f, "cosine_similarity: non-finite value"),
+            Self::ZeroNorm => write!(f, "cosine_similarity: zero-norm vector"),
+        }
+    }
+}
+
+impl std::error::Error for GraphInterpError {}
+
+/// Compute fail-closed cosine similarity between `a` and `b`.
+///
+/// Refuses empty slices, length mismatches, non-finite values (`NaN`/`Inf`), and zero-norm vectors.
+pub fn cosine_similarity(a: &[f32], b: &[f32]) -> Result<f32, GraphInterpError> {
+    if a.is_empty() || b.is_empty() {
+        return Err(GraphInterpError::EmptyVector);
+    }
+    if a.len() != b.len() {
+        return Err(GraphInterpError::LengthMismatch {
+            lhs: a.len(),
+            rhs: b.len(),
+        });
+    }
+    let (mut dot, mut na, mut nb) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(GraphInterpError::NonFiniteValue);
+        }
+        let (xf, yf) = (f64::from(x), f64::from(y));
+        dot += xf * yf;
+        na += xf * xf;
+        nb += yf * yf;
+    }
+    if na == 0.0 || nb == 0.0 {
+        return Err(GraphInterpError::ZeroNorm);
+    }
+    let cos = dot / (na.sqrt() * nb.sqrt());
+    if !cos.is_finite() {
+        return Err(GraphInterpError::NonFiniteValue);
+    }
+    Ok(cos as f32)
 }
 
 #[cfg(test)]

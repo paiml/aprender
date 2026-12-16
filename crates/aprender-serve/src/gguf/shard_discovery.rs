@@ -8,6 +8,8 @@
 //! into the production `apr run` dense GGUF loader follows with Qwen4 forward
 //! pass support in `#8079`.
 
+use super::model::MappedGGUFModel;
+use super::types::{GGUFModel, GGUFValue};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -62,6 +64,31 @@ pub enum ShardDiscoveryError {
         /// Parsed total shard count.
         total: usize,
     },
+    /// GGUF `split.count` metadata disagrees with the discovered shard count.
+    SplitCountMismatch {
+        /// Shard path whose metadata disagreed.
+        path: PathBuf,
+        /// Value declared by GGUF `split.count` metadata.
+        metadata_split_count: usize,
+        /// Number of shards resolved from the filename pattern.
+        discovered_shards: usize,
+    },
+    /// Failed to open or parse a GGUF shard file.
+    ShardLoadFailed {
+        /// Path to the shard that failed to load.
+        path: PathBuf,
+        /// Underlying loader error description.
+        detail: String,
+    },
+    /// Two sibling shard files in the same directory collide on the same shard index.
+    DuplicateShard {
+        /// 1-based colliding shard index.
+        shard_index: usize,
+        /// First colliding sibling path.
+        first_path: PathBuf,
+        /// Second colliding sibling path.
+        second_path: PathBuf,
+    },
 }
 
 impl fmt::Display for ShardDiscoveryError {
@@ -96,6 +123,20 @@ impl fmt::Display for ShardDiscoveryError {
                 "invalid GGUF shard numbering ({index} of {total}): {}",
                 path.display()
             ),
+            Self::SplitCountMismatch { path, metadata_split_count, discovered_shards } => write!(
+                f,
+                "split.count ({metadata_split_count}) != discovered shards ({discovered_shards}) for {}",
+                path.display()
+            ),
+            Self::ShardLoadFailed { path, detail } => {
+                write!(f, "failed to load GGUF shard {}: {detail}", path.display())
+            }
+            Self::DuplicateShard { shard_index, first_path, second_path } => write!(
+                f,
+                "duplicate GGUF shard index {shard_index}: {} vs {}",
+                first_path.display(),
+                second_path.display()
+            ),
         }
     }
 }
@@ -126,8 +167,10 @@ fn parse_raw_shard_suffix(path: &Path) -> Option<GgufShardSpec> {
     {
         return None;
     }
-    let index: usize = idx_str.parse().ok()?;
-    let total: usize = total_str.parse().ok()?;
+    let (index, total) = match (idx_str.parse::<u32>(), total_str.parse::<u32>()) {
+        (Ok(i), Ok(t)) => (i as usize, t as usize),
+        _ => (0, 0),
+    };
     Some(GgufShardSpec {
         stem: stem.to_string(),
         index,
@@ -147,19 +190,35 @@ pub fn parse_gguf_shard_name(path: &Path) -> Option<GgufShardSpec> {
     Some(spec)
 }
 
-fn scan_sibling_shards(parent: &Path, spec: &GgufShardSpec) -> BTreeMap<usize, PathBuf> {
+fn scan_sibling_shards(
+    parent: &Path,
+    spec: &GgufShardSpec,
+) -> Result<BTreeMap<usize, PathBuf>, ShardDiscoveryError> {
     let mut by_index = BTreeMap::new();
     let Ok(entries) = std::fs::read_dir(parent) else {
-        return by_index;
+        return Ok(by_index);
     };
-    for p in entries.flatten().map(|e| e.path()).filter(|p| p.is_file()) {
-        if let Some(other) = parse_gguf_shard_name(&p) {
-            if other.stem.eq_ignore_ascii_case(&spec.stem) && other.total == spec.total {
-                by_index.entry(other.index).or_insert(p);
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    paths.sort();
+    for p in paths {
+        let Some(o) = parse_gguf_shard_name(&p) else {
+            continue;
+        };
+        if o.stem.eq_ignore_ascii_case(&spec.stem) && o.total == spec.total {
+            if let Some(first_path) = by_index.insert(o.index, p.clone()) {
+                return Err(ShardDiscoveryError::DuplicateShard {
+                    shard_index: o.index,
+                    first_path,
+                    second_path: p,
+                });
             }
         }
     }
-    by_index
+    Ok(by_index)
 }
 
 /// Discover all sibling GGUF shards in order `1..=M`.
@@ -167,7 +226,8 @@ fn scan_sibling_shards(parent: &Path, spec: &GgufShardSpec) -> BTreeMap<usize, P
 /// For a non-sharded `.gguf` path, returns `Ok(vec![path.to_path_buf()])`.
 /// For a sharded path, matches siblings by `(stem, index, total)` across both
 /// canonical zero-padded names and mixed-padding / case-variant filenames,
-/// failing closed naming the expected missing shard if any is absent.
+/// failing closed naming the expected missing shard if any is absent or
+/// colliding sibling paths if duplicate indices exist.
 pub fn discover_gguf_shards(path: &Path) -> Result<Vec<PathBuf>, ShardDiscoveryError> {
     let Some(raw) = parse_raw_shard_suffix(path) else {
         return Ok(vec![path.to_path_buf()]);
@@ -184,7 +244,7 @@ pub fn discover_gguf_shards(path: &Path) -> Result<Vec<PathBuf>, ShardDiscoveryE
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let mut by_index = scan_sibling_shards(parent, &spec);
+    let mut by_index = scan_sibling_shards(parent, &spec)?;
     let mut shards = Vec::with_capacity(spec.total);
     for i in 1..=spec.total {
         if let Some(found) = by_index.remove(&i) {
@@ -249,3 +309,113 @@ impl ShardedTensorIndex {
             })
     }
 }
+
+/// Extract `split.count` metadata from a parsed [`GGUFModel`], if present.
+#[must_use]
+pub fn extract_split_count(model: &GGUFModel) -> Option<usize> {
+    match model.metadata.get("split.count")? {
+        GGUFValue::UInt8(v) => Some(usize::from(*v)),
+        GGUFValue::UInt16(v) => Some(usize::from(*v)),
+        GGUFValue::UInt32(v) => usize::try_from(*v).ok(),
+        GGUFValue::UInt64(v) => usize::try_from(*v).ok(),
+        GGUFValue::Int32(v) => usize::try_from(*v).ok().or(Some(0)),
+        GGUFValue::Int64(v) => usize::try_from(*v).ok().or(Some(0)),
+        _ => Some(0),
+    }
+}
+
+fn map_shard(path: &Path) -> Result<MappedGGUFModel, ShardDiscoveryError> {
+    MappedGGUFModel::from_path(path).map_err(|e| ShardDiscoveryError::ShardLoadFailed {
+        path: path.to_path_buf(),
+        detail: e.to_string(),
+    })
+}
+
+fn check_split_count(
+    path: &Path,
+    meta: Option<usize>,
+    discovered: usize,
+) -> Result<(), ShardDiscoveryError> {
+    if let Some(metadata_split_count) = meta.filter(|&c| c != discovered) {
+        return Err(ShardDiscoveryError::SplitCountMismatch {
+            path: path.to_path_buf(),
+            metadata_split_count,
+            discovered_shards: discovered,
+        });
+    }
+    Ok(())
+}
+
+/// Discover sibling GGUF shards and validate against optional `split.count` metadata.
+pub fn discover_gguf_shards_checked(
+    path: &Path,
+    metadata_split_count: Option<usize>,
+) -> Result<Vec<PathBuf>, ShardDiscoveryError> {
+    let shards = discover_gguf_shards(path)?;
+    check_split_count(path, metadata_split_count, shards.len())?;
+    Ok(shards)
+}
+
+/// Resolved location of a tensor inside a multi-shard GGUF set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShardTensorLocation {
+    /// 0-based index into [`ShardedGgufSet::shards`].
+    pub shard_index: usize,
+    /// Path to the owning shard file.
+    pub shard_path: PathBuf,
+    /// Absolute byte offset in the owning shard (`tensor_data_start + tensor.offset`).
+    pub file_offset: u64,
+}
+
+/// Validated multi-shard GGUF set with cross-shard tensor offset index (#8079).
+#[derive(Debug, Clone)]
+pub struct ShardedGgufSet {
+    /// Ordered shard paths (`1..=N`).
+    pub shards: Vec<PathBuf>,
+    /// Map of tensor name -> owning shard path and byte offset.
+    pub locations: BTreeMap<String, ShardTensorLocation>,
+}
+
+impl ShardedGgufSet {
+    /// Open `entry_path`, validate `split.count` across sibling shards, and index all tensors.
+    pub fn open(entry_path: &Path) -> Result<Self, ShardDiscoveryError> {
+        let entry = map_shard(entry_path)?;
+        let shards = discover_gguf_shards_checked(entry_path, extract_split_count(&entry.model))?;
+        let mut locations: BTreeMap<String, ShardTensorLocation> = BTreeMap::new();
+        for (shard_idx, shard_path) in shards.iter().enumerate() {
+            let mapped = map_shard(shard_path)?;
+            check_split_count(shard_path, extract_split_count(&mapped.model), shards.len())?;
+            let base = mapped.model.tensor_data_start as u64;
+            for t in &mapped.model.tensors {
+                if let Some(prev) = locations.get(&t.name) {
+                    return Err(ShardDiscoveryError::DuplicateTensor {
+                        name: t.name.clone(),
+                        first_shard: prev.shard_index,
+                        second_shard: shard_idx,
+                    });
+                }
+                let loc = ShardTensorLocation {
+                    shard_index: shard_idx,
+                    shard_path: shard_path.clone(),
+                    file_offset: base.saturating_add(t.offset),
+                };
+                locations.insert(t.name.clone(), loc);
+            }
+        }
+        Ok(Self { shards, locations })
+    }
+
+    /// Locate a tensor across all discovered shards.
+    pub fn locate_tensor(&self, name: &str) -> Result<&ShardTensorLocation, ShardDiscoveryError> {
+        self.locations
+            .get(name)
+            .ok_or_else(|| ShardDiscoveryError::MissingTensor {
+                name: name.to_string(),
+                shards_searched: self.shards.len(),
+            })
+    }
+}
+
+#[cfg(test)]
+#[path = "shard_discovery_tests.rs"]
+mod tests;

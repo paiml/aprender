@@ -19,10 +19,16 @@ pub struct FinetuneHyperparams {
 }
 
 impl FinetuneHyperparams {
-    /// Effective batch size (`micro_batch * grad_accum`).
+    /// Effective batch size (`micro_batch * grad_accum`), saturating on overflow.
     #[must_use]
     pub const fn effective_batch_size(&self) -> usize {
         self.micro_batch.saturating_mul(self.grad_accum)
+    }
+
+    /// Checked effective batch size (`micro_batch * grad_accum`), returning `None` on overflow.
+    #[must_use]
+    pub const fn checked_effective_batch_size(&self) -> Option<usize> {
+        self.micro_batch.checked_mul(self.grad_accum)
     }
 }
 
@@ -50,12 +56,22 @@ fn check_hyperparam_match(
     apr: &FinetuneHyperparams,
     unsloth: &FinetuneHyperparams,
 ) -> Option<String> {
-    if apr.effective_batch_size() != unsloth.effective_batch_size() {
-        return Some(format!(
-            "effective_batch_size mismatch: apr={} vs unsloth={}",
-            apr.effective_batch_size(),
-            unsloth.effective_batch_size()
-        ));
+    match (
+        apr.checked_effective_batch_size(),
+        unsloth.checked_effective_batch_size(),
+    ) {
+        (Some(a), Some(u)) if a == u => {}
+        (Some(a), Some(u)) => {
+            return Some(format!(
+                "effective_batch_size mismatch: apr={a} vs unsloth={u}"
+            ));
+        }
+        _ => {
+            return Some(format!(
+                "effective_batch_size overflow: apr={}*{} vs unsloth={}*{}",
+                apr.micro_batch, apr.grad_accum, unsloth.micro_batch, unsloth.grad_accum
+            ));
+        }
     }
     if apr.lora_rank != unsloth.lora_rank {
         return Some(format!(

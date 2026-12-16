@@ -1,0 +1,93 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-16'
+  author: PAIML Engineering
+  description: >-
+    Formal parity contract covering llama.cpp inference receipts, Unsloth/PyTorch
+    fine-tuning convergence & hyperparameter locks, shared 40-hex CommitSha pins,
+    and registry alias lock verification.
+  references:
+  - aprender#8016
+  - aprender#8150
+  - aprender#6570
+
+equations:
+  llamacpp_inference_parity:
+    formula: >-
+      CommitSha::parse(llama_cpp_commit).is_ok() AND
+      REQUIRED_FLASH_ATTN_FLAG in build_flags AND
+      apr_kv_dtype == llama_kv_dtype AND
+      apr_ctx_len == llama_ctx_len AND
+      apr_ctx_len >= MIN_TTFT_8K_CTX_LEN AND
+      cold_cache == true AND
+      all_finite_positive(ttft_4k_ms, c4_aggregate_tok_s, ttft_8k_ms, c8_aggregate_tok_s)
+    domain: "LlamaCppParityInput"
+    codomain: LlamaCppParityReceipt
+    invariants:
+    - "FALSIFY-PARITY-001: CommitSha enforces exact 40 lowercase ASCII hex digits (COMMIT_SHA_LEN == 40) and refuses empty, short, uppercase, or non-hex SHAs with InvalidCommitSha."
+    - "FALSIFY-PARITY-002: classify_llamacpp_receipt enforces REQUIRED_FLASH_ATTN_FLAG (GGML_FLASH_ATTN), MIN_TTFT_8K_CTX_LEN (8192), cold_cache, and finite positive 4k/8k/c4/c8 metrics with distinct refusal reasons."
+    preconditions:
+    - "llama_cpp_commit is valid UTF-8"
+    postconditions:
+    - "receipt.eligible == receipt.reason.is_none()"
+
+  unsloth_finetune_parity:
+    formula: >-
+      apr.effective_batch_size() == unsloth.effective_batch_size() AND
+      apr.lora_rank == unsloth.lora_rank AND
+      set(apr.target_modules) == set(unsloth.target_modules) AND
+      apr.max_seq_len == unsloth.max_seq_len AND
+      apr.packing == unsloth.packing AND
+      all_finite_positive(apr_eval_loss, unsloth_eval_loss, apr_peak_vram_mb, unsloth_peak_vram_mb) AND
+      g3_loss_delta_pct <= MAX_G3_LOSS_DELTA_PCT
+    domain: "FinetuneHyperparams x FinetuneHyperparams x EvalLoss x PeakVram"
+    codomain: UnslothParityReport
+    invariants:
+    - "FALSIFY-PARITY-003: evaluate_unsloth_parity compares target_modules as sets, enforces finite positive eval losses (marking invalid_loss as measurement_error == true), and enforces MAX_G3_LOSS_DELTA_PCT (5.0%)."
+    - "FALSIFY-PARITY-004: Hyperparameter mismatches (effective_batch_size, lora_rank, target_modules, max_seq_len, packing) produce distinct refusal reasons."
+    preconditions:
+    - "apr_hp and unsloth_hp are constructed FinetuneHyperparams"
+    postconditions:
+    - "report.measurement_error => !report.eligible"
+
+  registry_alias_lock_determinism:
+    formula: >-
+      lock.schema == ALIAS_LOCK_SCHEMA AND
+      CommitSha::parse(alias.commit).is_ok() AND
+      all_file_digests_verified(alias)
+    domain: "AliasLockFile x PinnedAlias"
+    codomain: Result<ResolvedAlias, AliasLockError>
+    invariants:
+    - "FALSIFY-PARITY-005: AliasLockFile enforces pinned 40-hex CommitSha and per-file SHA-256 digest verification via VerificationStatus before download, failing closed with AliasLockError on unpinned or mismatched entries."
+    preconditions:
+    - "alias lock YAML parses against ALIAS_LOCK_SCHEMA (1)"
+    postconditions:
+    - "Ok(resolved) => resolved.status records explicit VerificationStatus"
+
+falsification_tests:
+  - id: FALSIFY-PARITY-001
+    rule: CommitSha accepts only exact 40 lowercase ASCII hex characters and refuses empty, 7-char, uppercase, and non-hex strings.
+    prediction: Invalid commit strings return Err(InvalidCommitSha) without constructing CommitSha.
+    test: crates/aprender-common/src/commit_sha.rs
+    if_fails: Check 40-char lowercase ASCII hex validation in CommitSha.
+  - id: FALSIFY-PARITY-002
+    rule: classify_llamacpp_receipt enforces GGML_FLASH_ATTN, MIN_TTFT_8K_CTX_LEN (8192), cold_cache, and finite positive 4k/8k/c4/c8 metrics with distinct refusal reasons.
+    prediction: Missing GGML_FLASH_ATTN, ctx_len < 8192, warm cache, or non-positive metrics yield eligible == false with distinct reason strings.
+    test: crates/aprender-train-common/src/llamacpp_parity.rs
+    if_fails: Check REQUIRED_FLASH_ATTN_FLAG, MIN_TTFT_8K_CTX_LEN, and metric guards in classify_llamacpp_receipt.
+  - id: FALSIFY-PARITY-003
+    rule: evaluate_unsloth_parity treats target_modules as order-independent sets and marks non-positive or non-finite eval loss as measurement_error.
+    prediction: Reordered identical target_modules pass; zero/NaN/negative loss sets measurement_error == true and eligible == false.
+    test: crates/aprender-train-common/src/unsloth_parity.rs
+    if_fails: Check set comparison and finite positive loss validation in evaluate_unsloth_parity.
+  - id: FALSIFY-PARITY-004
+    rule: evaluate_unsloth_parity reports distinct refusal reasons for effective_batch_size, lora_rank, target_modules, max_seq_len, and packing mismatches.
+    prediction: Each hyperparameter mismatch yields eligible == false with a reason naming the mismatched parameter.
+    test: crates/aprender-train-common/src/unsloth_parity.rs
+    if_fails: Check check_hyperparam_match in unsloth_parity.rs.
+  - id: FALSIFY-PARITY-005
+    rule: AliasLockFile refuses unpinned revisions and per-file SHA-256 digest mismatches with AliasLockError.
+    prediction: Unpinned commit or tampered file digest returns Err(AliasLockError) before download/load.
+    test: crates/aprender-registry/src/alias_lock.rs
+    if_fails: Check AliasLockFile resolution and digest verification in alias_lock.rs.

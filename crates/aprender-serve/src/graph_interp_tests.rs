@@ -300,3 +300,181 @@ fn uk4_forward_hidden_fails_closed_on_nan_input_and_lm_head_shape_mismatch() {
         assert!(v.is_finite() && (v - 1.0).abs() < 1e-4, "got {v}");
     }
 }
+
+fn ref_rmsnorm(x: &[f32], w: &[f32]) -> Vec<f32> {
+    let mean_sq = x.iter().map(|v| v * v).sum::<f32>() / (x.len() as f32);
+    let inv = 1.0 / (mean_sq + 1e-5_f32).sqrt();
+    x.iter().zip(w.iter()).map(|(v, g)| v * inv * g).collect()
+}
+
+fn ref_matvec(x: &[f32], mat: &[f32], rows: usize) -> Vec<f32> {
+    let cols = x.len();
+    (0..rows)
+        .map(|r| (0..cols).map(|c| mat[r * cols + c] * x[c]).sum::<f32>())
+        .collect()
+}
+
+fn ref_layer_forward(x: &[f32], w: &BTreeMap<String, Vec<f32>>) -> Vec<f32> {
+    let n1 = ref_rmsnorm(x, &w["attn_norm"]);
+    let q = ref_matvec(&n1, &w["attn_q"], x.len());
+    let o = ref_matvec(&q, &w["attn_o"], x.len());
+    let h1: Vec<f32> = x.iter().zip(o.iter()).map(|(a, b)| a + b).collect();
+    let n2 = ref_rmsnorm(&h1, &w["ffn_norm"]);
+    let gate = ref_matvec(&n2, &w["ffn_gate"], 16);
+    let up = ref_matvec(&n2, &w["ffn_up"], 16);
+    let glu: Vec<f32> = gate
+        .iter()
+        .zip(up.iter())
+        .map(|(&g, &u)| (g / (1.0 + (-g).exp())) * u)
+        .collect();
+    let down = ref_matvec(&glu, &w["ffn_down"], x.len());
+    h1.iter().zip(down.iter()).map(|(a, b)| a + b).collect()
+}
+
+fn det_matrix(rows: usize, cols: usize, seed: usize) -> Vec<f32> {
+    (0..rows * cols)
+        .map(|i| (((i * 37 + seed * 17) % 19) as f32 - 9.0) * 0.05)
+        .collect()
+}
+
+fn det_layer_weights(seed: usize) -> BTreeMap<String, Vec<f32>> {
+    BTreeMap::from([
+        ("attn_norm".to_string(), vec![1.0 + 0.05 * seed as f32; 8]),
+        ("attn_q".to_string(), det_matrix(8, 8, seed + 1)),
+        ("attn_o".to_string(), det_matrix(8, 8, seed + 2)),
+        ("ffn_norm".to_string(), vec![0.95 + 0.05 * seed as f32; 8]),
+        ("ffn_gate".to_string(), det_matrix(16, 8, seed + 3)),
+        ("ffn_up".to_string(), det_matrix(16, 8, seed + 4)),
+        ("ffn_down".to_string(), det_matrix(8, 16, seed + 5)),
+    ])
+}
+
+#[test]
+fn uk3_2_two_layer_transformer_forward_matches_direct_reference_and_detects_layer2_mutation() {
+    use crate::graph_interp::cosine_similarity;
+
+    let spec = ModelGraphSpec {
+        architecture: "tiny_2layer_block".to_string(),
+        model_types: vec!["tiny_2layer_block".to_string()],
+        hidden_size: 8,
+        num_layers: 2,
+        num_heads: 2,
+        num_kv_heads: 2,
+        nodes: vec![
+            GraphNode {
+                id: "n1".into(),
+                op: OpKind::RmsNorm,
+                inputs: vec!["hidden_in".into()],
+                weight: Some("attn_norm".into()),
+            },
+            GraphNode {
+                id: "q".into(),
+                op: OpKind::Linear,
+                inputs: vec!["n1".into()],
+                weight: Some("attn_q".into()),
+            },
+            GraphNode {
+                id: "o".into(),
+                op: OpKind::Linear,
+                inputs: vec!["q".into()],
+                weight: Some("attn_o".into()),
+            },
+            GraphNode {
+                id: "r1".into(),
+                op: OpKind::ResidualAdd,
+                inputs: vec!["o".into(), "hidden_in".into()],
+                weight: None,
+            },
+            GraphNode {
+                id: "n2".into(),
+                op: OpKind::RmsNorm,
+                inputs: vec!["r1".into()],
+                weight: Some("ffn_norm".into()),
+            },
+            GraphNode {
+                id: "gate".into(),
+                op: OpKind::Linear,
+                inputs: vec!["n2".into()],
+                weight: Some("ffn_gate".into()),
+            },
+            GraphNode {
+                id: "up".into(),
+                op: OpKind::Linear,
+                inputs: vec!["n2".into()],
+                weight: Some("ffn_up".into()),
+            },
+            GraphNode {
+                id: "glu".into(),
+                op: OpKind::SwiGlu,
+                inputs: vec!["gate".into(), "up".into()],
+                weight: None,
+            },
+            GraphNode {
+                id: "down".into(),
+                op: OpKind::Linear,
+                inputs: vec!["glu".into()],
+                weight: Some("ffn_down".into()),
+            },
+            GraphNode {
+                id: "r2".into(),
+                op: OpKind::ResidualAdd,
+                inputs: vec!["down".into(), "r1".into()],
+                weight: None,
+            },
+        ],
+    };
+    let interp =
+        GraphInterpreter::from_json(&serde_json::to_string(&spec).expect("json")).expect("parse");
+    let x = vec![0.4_f32, -0.2, 0.7, -0.5, 0.3, 0.1, -0.6, 0.8];
+    let w0 = det_layer_weights(1);
+    let w1 = det_layer_weights(2);
+
+    let got = interp
+        .forward_layers(&x, &[w0.clone(), w1.clone()])
+        .expect("2-layer forward");
+    let expected = ref_layer_forward(&ref_layer_forward(&x, &w0), &w1);
+    let cos = cosine_similarity(&got, &expected).expect("cosine");
+    let max_diff = got
+        .iter()
+        .zip(expected.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(cos >= 0.9999, "cosine={cos} < 0.9999");
+    assert!(max_diff < 1e-5, "max_diff={max_diff} >= 1e-5");
+
+    // Mutate a single layer-2 weight and verify cosine drops below 0.99 (non-vacuity).
+    let mut w1_mut = w1;
+    let first_down = w1_mut.get_mut("ffn_down").expect("ffn_down");
+    first_down[0] += 8.0;
+    let mutated = interp
+        .forward_layers(&x, &[w0, w1_mut])
+        .expect("mutated forward");
+    let mut_cos = cosine_similarity(&mutated, &expected).expect("mutated cosine");
+    assert!(mut_cos < 0.99, "mutated cosine={mut_cos} must drop < 0.99");
+}
+
+#[test]
+fn uk3_2_cosine_similarity_fails_closed_on_empty_mismatch_nan_inf_and_zero_norm() {
+    use crate::graph_interp::{cosine_similarity, GraphInterpError};
+
+    assert_eq!(
+        cosine_similarity(&[], &[1.0]),
+        Err(GraphInterpError::EmptyVector)
+    );
+    assert_eq!(
+        cosine_similarity(&[1.0, 2.0], &[1.0]),
+        Err(GraphInterpError::LengthMismatch { lhs: 2, rhs: 1 })
+    );
+    assert_eq!(
+        cosine_similarity(&[f32::NAN, 1.0], &[1.0, 1.0]),
+        Err(GraphInterpError::NonFiniteValue)
+    );
+    assert_eq!(
+        cosine_similarity(&[1.0, f32::INFINITY], &[1.0, 1.0]),
+        Err(GraphInterpError::NonFiniteValue)
+    );
+    assert_eq!(
+        cosine_similarity(&[0.0, 0.0], &[1.0, 2.0]),
+        Err(GraphInterpError::ZeroNorm)
+    );
+}
