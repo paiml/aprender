@@ -189,6 +189,8 @@ pub mod ring;
 pub use ring::{spsc_ring, spsc_ring_typed, RingFull, SpscConsumer, SpscProducer, RING_CAPACITY};
 pub mod wal;
 pub use wal::*;
+pub mod monitor;
+pub use monitor::*;
 pub mod receipt;
 pub use receipt::*;
 #[cfg(test)]
