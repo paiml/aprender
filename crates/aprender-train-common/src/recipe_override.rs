@@ -78,6 +78,40 @@ pub fn parse_set_override(raw: &str) -> Result<(Vec<String>, Value), String> {
     Ok((path?, parse_typed_value(rhs)?))
 }
 
+fn is_integer_literal(s: &str) -> bool {
+    let digits = s
+        .strip_prefix('-')
+        .or_else(|| s.strip_prefix('+'))
+        .unwrap_or(s);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn parse_int_literal(trimmed: &str, raw: &str) -> Result<Value, String> {
+    if let Ok(i) = trimmed.parse::<i64>() {
+        return Ok(Value::Number(Number::from(i)));
+    }
+    if let Ok(u) = trimmed.parse::<u64>() {
+        return Ok(Value::Number(Number::from(u)));
+    }
+    Err(format!(
+        "integer overflow refused in --set override: '{raw}'"
+    ))
+}
+
+fn parse_float_literal(trimmed: &str, raw: &str) -> Option<Result<Value, String>> {
+    let f = trimmed.parse::<f64>().ok()?;
+    if !f.is_finite() {
+        return Some(Err(format!(
+            "non-finite float refused in --set override: '{raw}'"
+        )));
+    }
+    Some(
+        Number::from_f64(f)
+            .map(Value::Number)
+            .ok_or_else(|| format!("unrepresentable float in --set override: '{raw}'")),
+    )
+}
+
 fn parse_numeric_or_literal(trimmed: &str, raw: &str) -> Option<Result<Value, String>> {
     match trimmed {
         "true" => return Some(Ok(Value::Bool(true))),
@@ -85,22 +119,10 @@ fn parse_numeric_or_literal(trimmed: &str, raw: &str) -> Option<Result<Value, St
         "null" => return Some(Ok(Value::Null)),
         _ => {}
     }
-    if let Ok(i) = trimmed.parse::<i64>() {
-        return Some(Ok(Value::Number(Number::from(i))));
+    if is_integer_literal(trimmed) {
+        return Some(parse_int_literal(trimmed, raw));
     }
-    if let Ok(f) = trimmed.parse::<f64>() {
-        if !f.is_finite() {
-            return Some(Err(format!(
-                "non-finite float refused in --set override: '{raw}'"
-            )));
-        }
-        return Some(
-            Number::from_f64(f)
-                .map(Value::Number)
-                .ok_or_else(|| format!("unrepresentable float in --set override: '{raw}'")),
-        );
-    }
-    None
+    parse_float_literal(trimmed, raw)
 }
 
 fn looks_like_json_container(s: &str) -> bool {
