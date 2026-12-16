@@ -36,15 +36,14 @@ pub const UNSUPPORTED_OP_NAMES: [&str; 6] = [
 #[must_use]
 pub fn is_qwen4_exp(model_type: Option<&str>, architectures: &[String]) -> bool {
     let type_match = model_type.is_some_and(|mt| {
-        let norm = mt.trim().to_ascii_lowercase().replace('-', "_");
+        let norm: String = mt
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
         matches!(
             norm.as_str(),
-            MODEL_TYPE
-                | TEXT_MODEL_TYPE
-                | MOE_MODEL_TYPE
-                | MOE_TEXT_MODEL_TYPE
-                | GGUF_ARCH_EXP
-                | GGUF_ARCH_MOE
+            "qwen4" | "qwen4exp" | "qwen4exptext" | "qwen4moe" | "qwen4moetext"
         )
     });
     type_match
@@ -113,6 +112,9 @@ mod tests {
             r#"{"model_type":"qwen4moe"}"#,
             r#"{"model_type":"qwen4moe "}"#,
             r#"{"model_type":" QWEN4-MOE "}"#,
+            r#"{"model_type":"qwen4 moe"}"#,
+            "{\"model_type\":\"qwen4\u{200b}moe\"}",
+            r#"{"model_type":"qwen4"}"#,
             r#"{"architectures":["Qwen4ExpForConditionalGeneration"]}"#,
             r#"{"architectures":["Qwen4MoeForCausalLM"]}"#,
             r#"{"architectures":["Qwen4MoeForConditionalGeneration"]}"#,

@@ -293,6 +293,9 @@ mod tests {
             "qwen4_moe",
             "qwen4-moe",
             " QWEN4-MOE ",
+            "qwen4 moe",
+            "qwen4\u{200b}moe",
+            "qwen4",
             "qwen4_moe_text",
         ] {
             assert_eq!(
