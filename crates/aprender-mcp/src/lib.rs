@@ -38,6 +38,7 @@
 //! extends cancellation to `apr.serve`.
 
 pub mod apr_bin;
+pub mod job_toolset;
 pub mod server;
 pub mod tools;
 pub mod types;
