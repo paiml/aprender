@@ -369,7 +369,7 @@ impl SwarmGenerator {
     /// Generate multiple batches worth of programs
     pub fn generate(&mut self, total_count: usize, batch_size: usize) -> Vec<GeneratedCode> {
         let mut all_programs = Vec::with_capacity(total_count);
-        let num_batches = (total_count + batch_size - 1) / batch_size;
+        let num_batches = total_count.div_ceil(batch_size);
 
         for _ in 0..num_batches {
             let remaining = total_count - all_programs.len();

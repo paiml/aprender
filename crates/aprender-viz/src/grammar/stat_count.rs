@@ -443,7 +443,7 @@ pub fn bar_layout_in(
     let mut rows = Vec::new();
     let mut panel = Vec::new();
     for (p, panel_rows) in per_panel.into_iter().enumerate() {
-        panel.extend(std::iter::repeat(p).take(panel_rows.len()));
+        panel.extend(std::iter::repeat_n(p, panel_rows.len()));
         rows.extend(panel_rows);
     }
     let axis = discrete_axis(x_levels, x_extent(&rows));
