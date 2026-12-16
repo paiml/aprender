@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 fn is_yaml_printable(c: char) -> bool {
     let cp = u32::from(c);
     matches!(cp, 0x20..=0x7E | 0xA0..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF)
-        && !matches!(cp, 0xFDD0..=0xFDEF)
+        && !matches!(cp, 0x0085 | 0x2028 | 0x2029 | 0xFDD0..=0xFDEF)
         && (cp & 0xFFFF) < 0xFFFE
 }
 

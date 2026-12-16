@@ -52,6 +52,8 @@ fn pv1_scaffold_escapes_yaml_special_chars_in_contract_id() {
         "a\u{ffff}b",
         "a\u{fdd0}b",
         "a\u{1fffe}b",
+        "a\u{2028}--- b",
+        "a\u{2029}b",
     ] {
         let yaml = EntityStyle::Kernel.scaffold_yaml(special);
         let res = validate_entity_yaml(EntityStyle::Kernel, &yaml);
