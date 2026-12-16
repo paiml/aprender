@@ -4,9 +4,9 @@ metadata:
   created: '2026-12-16'
   author: PAIML Engineering
   description: >-
-    Formal memory, headroom, WebGPU binding, and frame-time budget contract
-    for Jetson Orin Nano 8 GiB UMA QLoRA (#8637) and WASM32/WebGPU runtime
-    and 60fps presentation budgets (#8970).
+    Formal memory, headroom, WebGPU binding, and WASM presentation budget
+    contract for Jetson Orin Nano 8 GiB UMA QLoRA (#8637) and WASM32/WebGPU
+    runtime and brick budgets (#8970).
   references:
   - aprender#8637
   - aprender#8970
@@ -15,73 +15,73 @@ equations:
   jetson_uma_qlora_headroom:
     formula: >-
       os_reserve_bytes >= MIN_UMA_OS_RESERVE_BYTES AND
-      (model_bytes + kv_bytes + act_bytes) <= (mem_available_bytes - os_reserve_bytes) AND
-      peak_vram_gb <= 8.5 AND
-      max_seq_len <= 1024 AND
-      micro_batch == 1 AND
-      grad_checkpoint == true
+      (model_bytes + kv_bytes + act_bytes) <= (total_uma_bytes - os_reserve_bytes) AND
+      rss_bytes <= MAX_JETSON_QLORA_RSS_BYTES AND
+      seq_len <= MAX_JETSON_QLORA_SEQ_LEN AND
+      thermal_c < MAX_JETSON_THERMAL_C
     domain: "Jetson Orin Nano 8 GiB unified-memory QLoRA & inference planner"
-    codomain: Result<UmaPlan, UmaRefusal>
+    codomain: Result<UmaBudgetReport, JetsonPlanError>
     invariants:
-    - "FALSIFY-UMA-WASM-001: UMA planner enforces MIN_UMA_OS_RESERVE_BYTES floor and MemAvailable pre-allocation check, refusing over-budget plans before allocation so the host is never OOM-killed."
-    - "FALSIFY-UMA-WASM-002: Jetson QLoRA profile enforces JETSON_UMA_MAX_VRAM_GB == 8.5, max_seq_len <= 1024, micro_batch == 1, and grad_checkpoint == true."
+    - "FALSIFY-UMA-WASM-001: check_uma_headroom and check_uma_headroom_from_meminfo enforce MIN_UMA_OS_RESERVE_BYTES (1_610_612_736 B) and refuse over-budget plans before allocation so the host is never OOM-killed."
+    - "FALSIFY-UMA-WASM-002: validate_jetson_qlora enforces MAX_JETSON_QLORA_RSS_BYTES (5_905_580_032 B) and MAX_JETSON_QLORA_SEQ_LEN (256); classify_jetson_receipt enforces MAX_JETSON_THERMAL_C (80.0 C)."
     preconditions:
-    - "mem_available_bytes > 0"
+    - "total_uma_bytes > 0"
     postconditions:
     - "result.is_ok() || refusal.deficit_bytes > 0"
 
   wasm32_webgpu_runtime_budget:
     formula: >-
-      limit_bytes <= 4294967296 AND
+      limit_bytes <= MAX_WASM32_LINEAR_MEM_BYTES AND
       (weights_bytes + kv_cache_bytes + runtime_reserve_bytes) <= limit_bytes AND
       (force_webgpu AND NOT webgpu_available => Err(ForcedWebGpuUnavailable)) AND
       (tensor_bytes > max_binding => ceil(tensor_bytes / max_binding) <= max_bindings_per_dispatch)
     domain: "WASM32 linear memory and WebGPU storage-buffer dispatch planner"
     codomain: Result<WasmBackendSelection, WasmBudgetError>
     invariants:
-    - "FALSIFY-UMA-WASM-003: Caller linear-memory limits > 4 GiB fail closed with InvalidLinearMemoryLimit; combined weights + kv_cache + reserve > limit fails closed with exact deficit_bytes."
-    - "FALSIFY-UMA-WASM-004: Forced WebGPU when unavailable fails closed with ForcedWebGpuUnavailable (never silent CPU fallback); over-binding tensors split across multiple bindings when within max_bindings_per_dispatch."
+    - "FALSIFY-UMA-WASM-003: validate_wasm_memory and validate_wasm_runtime_budget enforce MAX_WASM32_LINEAR_MEM_BYTES (4 GiB) and combined weights + kv_cache + reserve <= limit_bytes with exact deficit_bytes."
+    - "FALSIFY-UMA-WASM-004: select_wasm_backend_with_split refuses forced unavailable WebGPU with ForcedWebGpuUnavailable (never silent CPU fallback) and splits over-binding tensors via plan_webgpu_tensor_bindings."
     preconditions:
     - "limit_bytes > 0"
     postconditions:
     - "result.is_ok() => binding_count <= max_bindings_per_dispatch"
 
-  wasm_presentation_frame_budget:
+  wasm_presentation_and_yield_budget:
     formula: >-
-      frame_time_us <= 16667 AND
-      (main_thread => slice_ms <= 16.0)
-    domain: "60fps WASM/TUI presentation FrameBudget"
-    codomain: Result<(), BudgetViolation>
+      (main_thread => slice_ms <= WASM_MAX_MAIN_THREAD_SLICE_MS) AND
+      wasm_gz_bytes <= MAX_BRICK_WASM_GZ_BYTES AND
+      rodata_ratio <= MAX_RODATA_RATIO
+    domain: "WASM cooperative main-thread yield and presentation brick budget"
+    codomain: Result<(), WasmBudgetError>
     invariants:
-    - "FALSIFY-UMA-WASM-005: Presentation frame budget enforces <= 16_667 us (60fps) and <= 16.0 ms synchronous main-thread compute slice."
+    - "FALSIFY-UMA-WASM-005: validate_wasm_yield enforces WASM_MAX_MAIN_THREAD_SLICE_MS (16.0 ms); evaluate_wasm_brick_budget enforces MAX_BRICK_WASM_GZ_BYTES (65_536 B) and MAX_RODATA_RATIO (0.05)."
     preconditions:
-    - "frame_time_us.is_finite()"
+    - "slice_ms.is_finite()"
     postconditions:
-    - "over_budget => Err(BudgetViolation)"
+    - "over_budget => refusal or verdict.passed == false"
 
 falsification_tests:
   - id: FALSIFY-UMA-WASM-001
-    rule: Jetson UMA planner refuses allocations exceeding MemAvailable minus MIN_UMA_OS_RESERVE_BYTES before allocating tensors.
+    rule: check_uma_headroom refuses allocations exceeding total UMA minus MIN_UMA_OS_RESERVE_BYTES before allocating tensors.
     prediction: Over-budget UMA allocation returns Err with exact deficit_bytes and allocates zero tensors.
     test: crates/aprender-train-common/src/jetson_uma.rs
-    if_fails: Check MIN_UMA_OS_RESERVE_BYTES floor and MemAvailable pre-allocation guard in jetson_uma.rs.
+    if_fails: Check MIN_UMA_OS_RESERVE_BYTES floor and check_uma_headroom_from_meminfo in jetson_uma.rs.
   - id: FALSIFY-UMA-WASM-002
-    rule: Jetson Orin Nano QLoRA profile enforces JETSON_UMA_MAX_VRAM_GB = 8.5, max_seq_len <= 1024, micro_batch == 1, and grad_checkpoint == true.
-    prediction: Any profile violating sequence length, micro_batch, or grad_checkpoint fails closed.
+    rule: validate_jetson_qlora enforces MAX_JETSON_QLORA_RSS_BYTES and MAX_JETSON_QLORA_SEQ_LEN; classify_jetson_receipt enforces MAX_JETSON_THERMAL_C.
+    prediction: Any JetsonQloraEnvelope exceeding RSS or sequence length fails closed; thermal >= 80.0 C marks receipt ineligible.
     test: crates/aprender-train-common/src/jetson_uma.rs
-    if_fails: Enforce Jetson QLoRA invariants in jetson_uma.rs.
+    if_fails: Check validate_jetson_qlora and classify_jetson_receipt in jetson_uma.rs.
   - id: FALSIFY-UMA-WASM-003
-    rule: WASM32 runtime budget enforces <= 4 GiB architectural ceiling and combined weights + kv_cache + reserve <= limit_bytes.
+    rule: validate_wasm_memory and validate_wasm_runtime_budget enforce MAX_WASM32_LINEAR_MEM_BYTES (4 GiB) and combined weights + kv_cache + reserve <= limit_bytes.
     prediction: An 8 GiB caller limit returns InvalidLinearMemoryLimit and combined budget overrun returns exact deficit_bytes.
     test: crates/aprender-train-common/src/wasm_budget.rs
     if_fails: Check MAX_WASM32_LINEAR_MEM_BYTES and validate_wasm_runtime_budget in wasm_budget.rs.
   - id: FALSIFY-UMA-WASM-004
     rule: Forced WebGPU when unavailable returns ForcedWebGpuUnavailable; 256 MiB tensor on 128 MiB binding splits across 2 bindings and stays WebGPU.
-    prediction: Forced unavailable WebGPU never silently falls back to CPU; multi-binding split keeps WebGpu with binding_count == 2.
+    prediction: Forced unavailable WebGPU never silently falls back to CPU; select_wasm_backend_with_split keeps WebGpu with binding_count == 2.
     test: crates/aprender-train-common/src/wasm_budget.rs
     if_fails: Check select_wasm_backend_with_split and plan_webgpu_tensor_bindings in wasm_budget.rs.
   - id: FALSIFY-UMA-WASM-005
-    rule: Presentation-layer 60fps FrameBudget enforces <= 16_667 us frame time and <= 16.0 ms main-thread slice.
-    prediction: Frame times > 16_667 us or main-thread slices > 16.0 ms fail closed.
+    rule: validate_wasm_yield enforces <= 16.0 ms main-thread slice and evaluate_wasm_brick_budget enforces MAX_BRICK_WASM_GZ_BYTES and MAX_RODATA_RATIO.
+    prediction: Main-thread slice > 16.0 ms or oversized WASM brick fails closed.
     test: crates/aprender-present-core/src/wasm_perf_budget.rs
-    if_fails: Check FrameBudget and validate_wasm_yield thresholds.
+    if_fails: Check evaluate_wasm_brick_budget in wasm_perf_budget.rs and validate_wasm_yield in wasm_budget.rs.
