@@ -69,7 +69,8 @@ description: |
 
   Each gate is enforceable locally via:
       cargo test -p aprender-mcp --lib --no-fail-fast
-      cargo test -p aprender-mcp --test <test_file_stem> --no-fail-fast
+      cargo test -p aprender-mcp --test mcp_consolidated --no-fail-fast
+      cargo test -p aprender-mcp --test <standalone_test_file_stem> --no-fail-fast
 
   The integration test
   `crates/aprender-contracts/tests/apr_mcp_server_contract.rs` reads this
