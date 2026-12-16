@@ -1,0 +1,74 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-16'
+  author: PAIML Engineering
+  description: >-
+    Provable contract for TRAIN-VISUALIZE-UNIFY-001 (v0.78.0): canonical
+    AppController BLAKE3 state_hash parity across YAML and Rust authoring,
+    monotonic events.jsonl WAL monitor reduction, and sovereign Hub BLAKE3
+    Merkle bundle integrity.
+  references:
+  - docs/specifications/TRAIN-VISUALIZE-UNIFY-001.md
+  - aprender#8662
+
+equations:
+  canonical_state_hash_parity:
+    formula: >-
+      lower_yaml(spec).step() == from_rust(spec).step() AND
+      state_hash(-0.0) == state_hash(+0.0) AND
+      len(state_hash) == 64
+    domain: "spec: AppSchema, params: BTreeMap<String, ParamValue>, tick: u64"
+    codomain: Result<AppFrame, AppControllerError>
+    invariants:
+    - "F-TVU-001: Identical param sequences yield identical 64-hex BLAKE3 state_hash across YAML and Rust."
+    - "Non-finite floats (NaN, +/-Inf), out-of-range values, and duplicate schema keys are refused."
+    preconditions:
+    - "!schema.name.is_empty() && !schema.version.is_empty()"
+    postconditions:
+    - "frame_yaml.state_hash == frame_rust.state_hash"
+
+  monotonic_wal_monitor_reduction:
+    formula: >-
+      apply(seq_i) requires seq_i > last_seq_id;
+      events_applied == count(valid_events)
+    domain: "events: &[SequencedTrainEvent]"
+    codomain: Result<TrainingMonitorState, WalError>
+    invariants:
+    - "F-TVU-002: Non-monotonic seq_id is refused with WalError::NonMonotonicSeq."
+    - "aprender-train-protocol retains <= 3 runtime dependencies (F-PROTO-001)."
+    preconditions:
+    - "seq_id strictly increasing"
+    postconditions:
+    - "state.last_seq_id == Some(last_event.seq_id)"
+
+  hub_merkle_bundle_integrity:
+    formula: >-
+      merkle_root(sort(entries)) == merkle_root(entries) AND
+      verify_integrity(tampered) == Err(_)
+    domain: "kind: HubArtifactKind, entries: Vec<BundleEntry>"
+    codomain: Result<BundleManifest, PachaError>
+    invariants:
+    - "F-HUB-001: Relative path validation refuses absolute, backslash, NUL, empty, '.', and '..' segments."
+    - "Tampering with any entry byte count, digest, or artifact kind fails verify_integrity."
+    preconditions:
+    - "!name.is_empty() && !version.is_empty()"
+    postconditions:
+    - "manifest.verify_integrity().is_ok()"
+
+falsification_tests:
+  - id: F-TVU-001
+    rule: Identical param sequences across YAML-lowered and Rust AppController yield identical BLAKE3 state_hash.
+    prediction: Any drift in param ordering, signed zero handling, or YAML lowering diverges state_hash.
+    test: crates/aprender-present-core/tests/app_controller_tvu01.rs
+    if_fails: Check compute_state_hash canonical encoding in app_controller_hash.rs and app_lower.rs.
+  - id: F-TVU-002
+    rule: TrainingMonitorState refuses non-monotonic seq_id and deterministically reduces WAL payloads.
+    prediction: Duplicate or out-of-order seq_id returns Err(WalError::NonMonotonicSeq).
+    test: crates/aprender-train-protocol/tests/monitor_tvu03.rs
+    if_fails: Check TrainingMonitorState::apply seq_id guard in aprender-train-protocol/src/monitor.rs.
+  - id: F-HUB-001
+    rule: BundleManifest computes order-independent BLAKE3 Merkle roots and refuses traversal or tampering.
+    prediction: Path traversal or modified entry fails validate_rel_path or verify_integrity.
+    test: crates/aprender-registry/tests/bundle_hub01.rs
+    if_fails: Check validate_rel_path and compute_merkle_root in aprender-registry/src/bundle.rs.
