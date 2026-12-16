@@ -48,7 +48,7 @@ fn main() -> Result<()> {
 **3. Property-Based Test Examples**
 
 ```rust
-// From tests/property_tensor.rs (demonstrates TDD principles)
+// From tests/property_domain_harness/property_tensor.rs (demonstrates TDD principles)
 use proptest::prelude::*;
 
 proptest! {
@@ -121,7 +121,7 @@ When showing production code, link to the tests:
 
 > This implementation is validated by:
 > - Unit tests: `tests/unit_quantize.rs:123-145`
-> - Property tests: `tests/property_quantize.rs:89-112`
+> - Property tests: `tests/property_domain_harness/property_quantize.rs:89-112`
 > - Mutation score: 100% (18/18 mutants killed)
 
 ## Adding New Chapters

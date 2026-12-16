@@ -151,11 +151,11 @@ batch_scheduler (uses owned for batch processing)
 - `src/cli/mod.rs` - Uses `GGUFModel`
 
 ### Tests
-- `tests/gguf_model_coverage.rs` - Comprehensive model tests
-- `tests/gguf_batch_coverage.rs` - Batch processing tests
-- `tests/gguf_scheduler_coverage.rs` - Scheduler tests
-- `tests/gguf_error_fuzzing.rs` - Error handling tests
-- `tests/gguf_extended_coverage.rs` - Extended coverage tests
+- `tests/gguf_harness/gguf_model_coverage.rs` - Comprehensive model tests
+- `tests/gguf_harness/gguf_batch_coverage.rs` - Batch processing tests
+- `tests/gguf_harness/gguf_scheduler_coverage.rs` - Scheduler tests
+- `tests/gguf_harness/gguf_error_fuzzing.rs` - Error handling tests
+- `tests/gguf_harness/gguf_extended_coverage.rs` - Extended coverage tests
 
 ### Internal Tests
 - `src/gguf/tests/part_01.rs` through `part_14.rs` - Modular test suites
