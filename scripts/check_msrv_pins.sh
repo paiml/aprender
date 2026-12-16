@@ -14,7 +14,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 case "${1:-}" in
     -h|--help)
         printf 'Usage: %s [--self-test]\n' "$0"
-        exit 0
+        exit 2
         ;;
     --self-test)
         exec bash "$SCRIPT_DIR/check_msrv.sh" --self-test
