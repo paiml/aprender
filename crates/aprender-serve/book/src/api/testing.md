@@ -274,7 +274,7 @@ assert!(body.contains("prediction"));
 
 ## Complete Test File Example
 
-See `tests/serve_http_tests.rs` for a complete example with 18 tests covering:
+See `tests/scheduler_serve_harness/serve_http_tests.rs` for a complete example with 18 tests covering:
 - Health endpoint
 - Ready endpoint
 - Predict endpoint (success, errors, probabilities)
