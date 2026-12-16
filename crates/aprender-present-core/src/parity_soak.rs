@@ -53,6 +53,7 @@ pub const MIN_SOAK_FRAMES: usize = 1_000;
 pub struct LeakSoakVerdict {
     pub frames: usize,
     pub start_bytes: u64,
+    pub peak_bytes: u64,
     pub end_bytes: u64,
     pub net_growth_bytes: i64,
     pub leak_free: bool,
@@ -60,7 +61,8 @@ pub struct LeakSoakVerdict {
 
 /// Evaluate steady-state heap samples (`live_bytes_per_frame`) after warmup.
 ///
-/// Requires at least `MIN_SOAK_FRAMES` samples and `end_bytes <= start_bytes + max_allowed_jitter_bytes`.
+/// Requires at least `MIN_SOAK_FRAMES` samples and every sample (peak) within
+/// `start_bytes + max_allowed_jitter_bytes` so mid-soak spikes cannot hide.
 #[must_use]
 pub fn evaluate_leak_soak(
     live_bytes_per_frame: &[u64],
@@ -70,12 +72,15 @@ pub fn evaluate_leak_soak(
         return None;
     }
     let start_bytes = live_bytes_per_frame[0];
+    let peak_bytes = live_bytes_per_frame.iter().copied().max()?;
     let end_bytes = *live_bytes_per_frame.last()?;
     let net_growth_bytes = (end_bytes as i128 - start_bytes as i128) as i64;
-    let leak_free = end_bytes <= start_bytes.saturating_add(max_allowed_jitter_bytes);
+    let ceiling = start_bytes.saturating_add(max_allowed_jitter_bytes);
+    let leak_free = peak_bytes <= ceiling && end_bytes <= ceiling;
     Some(LeakSoakVerdict {
         frames: live_bytes_per_frame.len(),
         start_bytes,
+        peak_bytes,
         end_bytes,
         net_growth_bytes,
         leak_free,
