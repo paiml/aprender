@@ -1599,6 +1599,44 @@ pub(crate) fn cli_target_modules_or(
     LoraModule::check_supported(&modules).map_err(|e| CliError::ValidationFailed(e.to_string()))?;
     Ok(modules)
 }
+/// Upper VRAM bound (GiB) for Jetson Orin Nano 8 GiB UMA QLoRA envelope enforcement (#8637 J-3).
+const JETSON_UMA_MAX_VRAM_GB: f64 = 8.0;
+
+/// #8637 D-06.J-3: Validate a Jetson 8 GiB UMA QLoRA plan before launching training.
+/// Refuses `peak_rss > 5.5 GiB`, `seq_len > 256`, `micro_batch != 1`, or `grad_checkpoint == false`.
+pub(crate) fn validate_jetson_qlora_plan(
+    peak_rss_bytes: u64,
+    seq_len: usize,
+    micro_batch: usize,
+    grad_checkpoint: bool,
+) -> Result<()> {
+    let envelope = entrenar_common::jetson_uma::JetsonQloraEnvelope {
+        peak_rss_bytes,
+        seq_len,
+        micro_batch,
+        grad_checkpoint,
+    };
+    entrenar_common::jetson_uma::validate_jetson_qlora(envelope).map_err(|err| {
+        CliError::ValidationFailed(format!(
+            "Jetson 8 GiB UMA QLoRA plan refused before training (#8637 J-3): {err}"
+        ))
+    })
+}
+
+fn enforce_jetson_plan_envelope(
+    config: &OptimalConfig,
+    model_params: u64,
+    vram_gb: f64,
+    max_seq_len: Option<usize>,
+) -> Result<()> {
+    if vram_gb > JETSON_UMA_MAX_VRAM_GB || !matches!(config.method, Method::QLoRA) {
+        return Ok(());
+    }
+    let req = MemoryPlanner::new(model_params).estimate(config.method, config.rank);
+    let seq_len = max_seq_len.unwrap_or(entrenar_common::jetson_uma::MAX_JETSON_QLORA_SEQ_LEN);
+    validate_jetson_qlora_plan(req.total_bytes, seq_len, 1, true)
+}
+
 /// Run the finetune command
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::disallowed_methods)]
@@ -1737,6 +1775,8 @@ pub(crate) fn run(
         plan_only,
         json_output,
     );
+
+    enforce_jetson_plan_envelope(&config, model_params, vram_gb, max_seq_len)?;
 
     if plan_only {
         return Ok(());

@@ -2624,3 +2624,105 @@ fn wgpu_sft_turn_wraps_only_qwen4_exp_8638() {
     let (p, r) = wgpu_sft_turn(&s, &mc).expect("q4");
     assert!(p.ends_with("<|im_start|>assistant\n") && r == format!("{}<|im_end|>", s.response));
 }
+
+#[test]
+fn plan_jetson_seq_len_2048_refused() {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    // Valid Jetson 8 GiB UMA QLoRA envelope passes.
+    validate_jetson_qlora_plan(4 * GIB, 256, 1, true).expect("valid Jetson QLoRA plan passes");
+
+    // Oversized seq_len = 2048 is refused loudly.
+    let err = validate_jetson_qlora_plan(4 * GIB, 2048, 1, true)
+        .expect_err("seq_len 2048 must be refused on Jetson UMA")
+        .to_string();
+    assert!(err.contains("2048") && err.contains("256"), "{err}");
+
+    // grad_checkpoint = false is refused loudly.
+    let err = validate_jetson_qlora_plan(4 * GIB, 256, 1, false)
+        .expect_err("grad_checkpoint=false must be refused on Jetson UMA")
+        .to_string();
+    assert!(err.contains("grad_checkpoint"), "{err}");
+
+    // peak_rss > 5.5 GiB is refused loudly.
+    let err = validate_jetson_qlora_plan(6 * GIB, 256, 1, true)
+        .expect_err("peak_rss 6 GiB must be refused on Jetson UMA")
+        .to_string();
+    assert!(err.contains("peak RSS"), "{err}");
+
+    // End-to-end `apr finetune --plan` on 8 GiB VRAM with seq_len=2048 refuses, seq_len=256 passes.
+    let plan_err = run(
+        None,
+        "qlora",
+        Some(16),
+        8.0,
+        true,
+        None,
+        None,
+        None,
+        false,
+        1,
+        None,
+        Some("0.5B"),
+        None,
+        2,
+        "safetensors",
+        false,
+        Some(2048),
+        false,
+        None,
+        "auto",
+        None,
+        None,
+        None,
+        None,
+        0,
+        &[],
+        None,
+        true,
+        false,
+        100,
+        None,
+        None,
+        None,
+    )
+    .expect_err("apr finetune --plan --vram 8.0 --method qlora --max-seq-len 2048 must fail")
+    .to_string();
+    assert!(plan_err.contains("2048"), "{plan_err}");
+
+    run(
+        None,
+        "qlora",
+        Some(16),
+        8.0,
+        true,
+        None,
+        None,
+        None,
+        false,
+        1,
+        None,
+        Some("0.5B"),
+        None,
+        2,
+        "safetensors",
+        false,
+        Some(256),
+        false,
+        None,
+        "auto",
+        None,
+        None,
+        None,
+        None,
+        0,
+        &[],
+        None,
+        true,
+        false,
+        100,
+        None,
+        None,
+        None,
+    )
+    .expect("apr finetune --plan --vram 8.0 --method qlora --max-seq-len 256 must pass");
+}
