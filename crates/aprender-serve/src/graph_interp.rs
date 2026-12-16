@@ -1,10 +1,10 @@
 //! #8976 UK-3: Composable `GraphInterpreter` for Day-0 Hugging Face models.
 //!
-//! Executes a declarative `pv` `ModelGraphSpec` (serialized as JSON from
-//! `provable_contracts::model_graph::ModelGraphSpec`) over primitive f32 ops
-//! (`rmsnorm`, `linear`, `rope`, `swiglu`, `geglu`, `residual_add`, `lm_head`),
-//! failing closed by exact op name before reading any weights if the graph
-//! references an unimplemented op (e.g. Qwen4 `ple` / `hc_residual`).
+//! Executes a declarative `pv` `ModelGraphSpec` JSON over the implemented
+//! primitive f32 ops (`rmsnorm`, `layernorm`, `linear`, `swiglu`, `geglu`,
+//! `residual_add`, `lm_head`). Any op not implemented here (`rope`, `gqa`,
+//! `moe_topk`, `ple`, `hc_residual`, etc.) is refused by exact name before any
+//! weights are read — zero silent identity fallthrough.
 
 use std::collections::BTreeMap;
 
@@ -51,22 +51,11 @@ fn op_id(v: &serde_json::Value) -> String {
     "unknown".to_string()
 }
 
+/// Exact set of ops with real numerical kernels in this interpreter.
 fn is_supported_op(id: &str) -> bool {
     matches!(
         id,
-        "rmsnorm"
-            | "layernorm"
-            | "linear"
-            | "qk_norm"
-            | "rope"
-            | "gqa"
-            | "gated_deltanet"
-            | "ssm"
-            | "swiglu"
-            | "geglu"
-            | "moe_topk"
-            | "residual_add"
-            | "lm_head"
+        "rmsnorm" | "layernorm" | "linear" | "swiglu" | "geglu" | "residual_add" | "lm_head"
     )
 }
 
@@ -76,6 +65,17 @@ fn rmsnorm_f32(x: &[f32], weight: Option<&[f32]>, eps: f32) -> Vec<f32> {
     x.iter()
         .enumerate()
         .map(|(i, &v)| v * inv * weight.and_then(|w| w.get(i).copied()).unwrap_or(1.0))
+        .collect()
+}
+
+fn layernorm_f32(x: &[f32], weight: Option<&[f32]>, eps: f32) -> Vec<f32> {
+    let n = x.len().max(1) as f32;
+    let mean = x.iter().sum::<f32>() / n;
+    let var = x.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / n;
+    let inv = 1.0 / (var + eps).sqrt();
+    x.iter()
+        .enumerate()
+        .map(|(i, &v)| (v - mean) * inv * weight.and_then(|w| w.get(i).copied()).unwrap_or(1.0))
         .collect()
 }
 
@@ -96,6 +96,76 @@ fn silu(v: f32) -> f32 {
 fn gelu_tanh(v: f32) -> f32 {
     let c = (2.0_f32 / std::f32::consts::PI).sqrt();
     0.5 * v * (1.0 + (c * (v + 0.044_715 * v * v * v)).tanh())
+}
+
+fn gated_glu(
+    acts: &BTreeMap<String, Vec<f32>>,
+    node: &InterpNode,
+    act_fn: fn(f32) -> f32,
+) -> Result<Vec<f32>, String> {
+    if node.inputs.len() != 2 {
+        return Err(format!(
+            "node `{}` requires 2 inputs [gate, up], got {}",
+            node.id,
+            node.inputs.len()
+        ));
+    }
+    let gate = acts
+        .get(&node.inputs[0])
+        .ok_or_else(|| format!("missing gate input `{}`", node.inputs[0]))?;
+    let up = acts
+        .get(&node.inputs[1])
+        .ok_or_else(|| format!("missing up input `{}`", node.inputs[1]))?;
+    if gate.len() != up.len() {
+        return Err(format!(
+            "node `{}` gate/up length mismatch: {} vs {}",
+            node.id,
+            gate.len(),
+            up.len()
+        ));
+    }
+    Ok(gate
+        .iter()
+        .zip(up.iter())
+        .map(|(&g, &u)| act_fn(g) * u)
+        .collect())
+}
+
+fn eval_node(
+    node: &InterpNode,
+    acts: &BTreeMap<String, Vec<f32>>,
+    weights: &BTreeMap<String, Vec<f32>>,
+    residual: &mut Vec<f32>,
+) -> Result<Vec<f32>, String> {
+    let id = op_id(&node.op);
+    if id == "swiglu" {
+        return gated_glu(acts, node, silu);
+    }
+    if id == "geglu" {
+        return gated_glu(acts, node, gelu_tanh);
+    }
+    let input_key = node.inputs.first().map_or("hidden_in", String::as_str);
+    let x = acts
+        .get(input_key)
+        .ok_or_else(|| format!("missing activation `{input_key}` for node `{}`", node.id))?;
+    let w = node.weight.as_deref().and_then(|k| weights.get(k));
+    match id.as_str() {
+        "rmsnorm" => Ok(rmsnorm_f32(x, w.map(Vec::as_slice), 1e-5)),
+        "layernorm" => Ok(layernorm_f32(x, w.map(Vec::as_slice), 1e-5)),
+        "linear" | "lm_head" => {
+            let mat = w.ok_or_else(|| format!("missing weight for `{}`", node.id))?;
+            if x.is_empty() || mat.len() % x.len() != 0 {
+                return Err(format!("weight shape mismatch for `{}`", node.id));
+            }
+            Ok(matvec_f32(x, mat, mat.len() / x.len()))
+        },
+        "residual_add" => {
+            let added: Vec<f32> = x.iter().zip(residual.iter()).map(|(a, b)| a + b).collect();
+            residual.clone_from(&added);
+            Ok(added)
+        },
+        other => Err(format!("unimplemented op `{other}`")),
+    }
 }
 
 impl GraphInterpreter {
@@ -137,30 +207,7 @@ impl GraphInterpreter {
         let mut last = hidden_in.to_vec();
 
         for node in &self.graph.nodes {
-            let input_key = node.inputs.first().map_or("hidden_in", String::as_str);
-            let x = acts.get(input_key).ok_or_else(|| {
-                format!("missing activation `{input_key}` for node `{}`", node.id)
-            })?;
-            let w = node.weight.as_deref().and_then(|k| weights.get(k));
-            let id = op_id(&node.op);
-            let y = match id.as_str() {
-                "rmsnorm" | "layernorm" | "qk_norm" => rmsnorm_f32(x, w.map(Vec::as_slice), 1e-5),
-                "linear" | "lm_head" => match w {
-                    Some(mat) if !x.is_empty() && mat.len() % x.len() == 0 => {
-                        matvec_f32(x, mat, mat.len() / x.len())
-                    },
-                    _ => x.clone(),
-                },
-                "swiglu" => x.iter().map(|&v| silu(v) * v).collect(),
-                "geglu" => x.iter().map(|&v| gelu_tanh(v) * v).collect(),
-                "residual_add" => {
-                    let added: Vec<f32> =
-                        x.iter().zip(residual.iter()).map(|(a, b)| a + b).collect();
-                    residual.clone_from(&added);
-                    added
-                },
-                _ => x.clone(),
-            };
+            let y = eval_node(node, &acts, weights, &mut residual)?;
             last.clone_from(&y);
             acts.insert(node.id.clone(), y);
         }

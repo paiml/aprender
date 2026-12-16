@@ -1,96 +1,110 @@
-//! Falsification tests for #8976 UK-3 (`GraphInterpreter` end-to-end from `pv scaffold-hf`).
+//! Falsification tests for #8976 UK-3 (`GraphInterpreter` real math & fail-closed refusals).
 
 use std::collections::BTreeMap;
 
 use provable_contracts::hf_scaffold::scaffold_from_hf;
-use provable_contracts::model_graph::OpRegistry;
+use provable_contracts::model_graph::{GraphNode, ModelGraphSpec, OpKind, OpRegistry};
 use realizar::graph_interp::GraphInterpreter;
 
-fn cosine(a: &[f32], b: &[f32]) -> f32 {
-    let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
-    let na: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
-    let nb: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
-    dot / (na * nb).max(1e-12)
-}
-
-fn ref_rmsnorm(x: &[f32], w: &[f32]) -> Vec<f32> {
-    let ms = x.iter().map(|v| v * v).sum::<f32>() / (x.len() as f32);
-    let inv = 1.0 / (ms + 1e-5_f32).sqrt();
-    x.iter().zip(w).map(|(v, g)| v * inv * g).collect()
-}
-
-fn ref_matvec(x: &[f32], w: &[f32], out_dim: usize) -> Vec<f32> {
-    let d = x.len();
-    (0..out_dim)
-        .map(|r| (0..d).map(|c| w[r * d + c] * x[c]).sum())
-        .collect()
-}
-
 #[test]
-fn uk3_scaffolded_llama_executes_matching_f32_reference_cosine_ge_099999() {
-    let reg = OpRegistry::default_builtin();
-    let report = scaffold_from_hf(
-        r#"{"model_type":"llama","hidden_size":4,"num_hidden_layers":1,"num_attention_heads":2,"num_key_value_heads":1,"hidden_act":"silu"}"#,
-        &["model.layers.0.self_attn.q_proj.weight"],
-        &reg,
-    )
-    .expect("scaffold llama");
-    assert!(report.day0_runnable);
-
-    let json = serde_json::to_string(&report.spec).expect("spec to json");
-    let interp = GraphInterpreter::from_json(&json).expect("valid graph");
-
-    let x = vec![0.5_f32, -1.0, 0.25, 0.75];
-    let w_in = vec![1.1, 0.9, 1.0, 1.2];
-    let w_q = vec![
-        1.0, 0.1, 0.0, 0.0, 0.0, 1.0, 0.1, 0.0, 0.0, 0.0, 1.0, 0.1, 0.1, 0.0, 0.0, 1.0,
-    ];
-    let w_o = vec![
-        0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5,
-    ];
-    let w_post = vec![1.0, 1.0, 1.0, 1.0];
-    let w_lm = vec![
-        0.3, -0.2, 0.5, 0.1, -0.4, 0.6, 0.2, -0.1, 0.1, 0.2, -0.3, 0.8,
-    ];
-
-    let mut weights = BTreeMap::new();
-    weights.insert("input_layernorm.weight".to_string(), w_in.clone());
-    weights.insert("self_attn.q_proj.weight".to_string(), w_q.clone());
-    weights.insert("self_attn.o_proj.weight".to_string(), w_o.clone());
-    weights.insert(
-        "post_attention_layernorm.weight".to_string(),
-        w_post.clone(),
+fn uk3_executes_real_two_branch_swiglu_and_distinct_layernorm_vs_rmsnorm() {
+    // 1. Prove LayerNorm centers mean (mean == 0 on [2, 4, 6, 8] -> [-1.3416, -0.4472, 0.4472, 1.3416]),
+    //    distinct from RMSNorm (which keeps all outputs positive on positive inputs).
+    let ln_spec = ModelGraphSpec {
+        architecture: "ln_probe".to_string(),
+        model_types: vec!["ln_probe".to_string()],
+        hidden_size: 4,
+        num_layers: 1,
+        num_heads: 1,
+        num_kv_heads: 1,
+        nodes: vec![GraphNode {
+            id: "ln".to_string(),
+            op: OpKind::LayerNorm,
+            inputs: vec!["hidden_in".to_string()],
+            weight: None,
+        }],
+    };
+    let ln_interp =
+        GraphInterpreter::from_json(&serde_json::to_string(&ln_spec).expect("json")).expect("ln");
+    let ln_out = ln_interp
+        .forward_hidden(&[2.0, 4.0, 6.0, 8.0], &BTreeMap::new())
+        .expect("ln forward");
+    let ln_mean: f32 = ln_out.iter().sum::<f32>() / 4.0;
+    assert!(
+        ln_mean.abs() < 1e-5,
+        "LayerNorm output must be zero-mean, got {ln_out:?}"
     );
-    weights.insert("lm_head.weight".to_string(), w_lm.clone());
+    assert!(ln_out[0] < -1.3 && ln_out[3] > 1.3);
 
-    let got = interp.forward_hidden(&x, &weights).expect("forward");
-
-    // Explicit independent reference forward.
-    let h1 = ref_rmsnorm(&x, &w_in);
-    let h2 = ref_matvec(&h1, &w_q, 4);
-    let h3 = ref_matvec(&h2, &w_o, 4);
-    let r1: Vec<f32> = h3.iter().zip(&x).map(|(a, b)| a + b).collect();
-    let h4 = ref_rmsnorm(&r1, &w_post);
-    let h5: Vec<f32> = h4.iter().map(|&v| (v / (1.0 + (-v).exp())) * v).collect();
-    let r2: Vec<f32> = h5.iter().zip(&r1).map(|(a, b)| a + b).collect();
-    let expected = ref_matvec(&r2, &w_lm, 3);
-
-    assert_eq!(got.len(), 3);
-    let cos = cosine(&got, &expected);
-    assert!(cos >= 0.99999, "expected cosine >= 0.99999, got {cos}");
+    // 2. Prove 2-branch SwiGLU computes silu(W_gate * x) * (W_up * x) with distinct W_gate != W_up.
+    //    For x = [1.0, 0.0], W_gate = [[0.0, 0.0], [2.0, 0.0]] -> gate = [0.0, 2.0],
+    //    W_up = [[5.0, 0.0], [3.0, 0.0]] -> up = [5.0, 3.0].
+    //    silu(0.0)*5.0 = 0.0; silu(2.0)*3.0 = (2 / (1 + e^-2)) * 3 ≈ 5.2847824.
+    let glu_spec = ModelGraphSpec {
+        architecture: "swiglu_block".to_string(),
+        model_types: vec!["swiglu_block".to_string()],
+        hidden_size: 2,
+        num_layers: 1,
+        num_heads: 1,
+        num_kv_heads: 1,
+        nodes: vec![
+            GraphNode {
+                id: "gate".to_string(),
+                op: OpKind::Linear,
+                inputs: vec!["hidden_in".to_string()],
+                weight: Some("w_gate".to_string()),
+            },
+            GraphNode {
+                id: "up".to_string(),
+                op: OpKind::Linear,
+                inputs: vec!["hidden_in".to_string()],
+                weight: Some("w_up".to_string()),
+            },
+            GraphNode {
+                id: "glu".to_string(),
+                op: OpKind::SwiGlu,
+                inputs: vec!["gate".to_string(), "up".to_string()],
+                weight: None,
+            },
+        ],
+    };
+    let mut weights = BTreeMap::new();
+    weights.insert("w_gate".to_string(), vec![0.0, 0.0, 2.0, 0.0]);
+    weights.insert("w_up".to_string(), vec![5.0, 0.0, 3.0, 0.0]);
+    let glu_interp =
+        GraphInterpreter::from_json(&serde_json::to_string(&glu_spec).expect("json")).expect("glu");
+    let got = glu_interp
+        .forward_hidden(&[1.0, 0.0], &weights)
+        .expect("swiglu forward");
+    assert!((got[0] - 0.0).abs() < 1e-6);
+    assert!((got[1] - 5.284_782_4).abs() < 1e-4, "got {}", got[1]);
 }
 
 #[test]
-fn uk3_negative_control_qwen4_graph_refused_before_reading_weights() {
+fn uk3_negative_control_refuses_unimplemented_rope_moe_and_qwen4_before_reading_weights() {
     let reg = OpRegistry::default_builtin();
-    let report = scaffold_from_hf(
+    // 1. Qwen4 scaffold includes rope, gqa, moe_topk, ple, hc_residual -> all refused before weight load.
+    let qwen4 = scaffold_from_hf(
         r#"{"model_type":"qwen4_moe","hidden_size":2048,"num_hidden_layers":40,"num_attention_heads":16,"num_key_value_heads":4,"num_experts":256}"#,
         &["per_layer_token_embd.weight"],
         &reg,
     )
     .expect("scaffold qwen4");
-    let json = serde_json::to_string(&report.spec).expect("spec to json");
-    let err = GraphInterpreter::from_json(&json)
-        .expect_err("Qwen4 graph must fail closed before reading weights");
-    assert!(err.contains("qwen4_moe") && err.contains("ple") && err.contains("hc_residual"));
+    let err = GraphInterpreter::from_json(&serde_json::to_string(&qwen4.spec).expect("json"))
+        .expect_err("Qwen4 graph must fail closed");
+    assert!(
+        err.contains("ple") && err.contains("rope") && err.contains("moe_topk"),
+        "expected refusal naming ple, rope, and moe_topk; got: {err}"
+    );
+
+    // 2. Llama scaffold includes rope & gqa -> refused cleanly (zero silent identity fallthrough).
+    let llama = scaffold_from_hf(
+        r#"{"model_type":"llama","hidden_size":4,"num_hidden_layers":1,"num_attention_heads":2,"num_key_value_heads":1}"#,
+        &["model.layers.0.self_attn.q_proj.weight"],
+        &reg,
+    )
+    .expect("scaffold llama");
+    let err2 = GraphInterpreter::from_json(&serde_json::to_string(&llama.spec).expect("json"))
+        .expect_err("rope/gqa must be refused rather than silently falling through to identity");
+    assert!(err2.contains("rope") && err2.contains("gqa"), "got: {err2}");
 }
