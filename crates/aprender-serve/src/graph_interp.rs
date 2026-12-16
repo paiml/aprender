@@ -272,3 +272,7 @@ impl GraphInterpreter {
         Ok(last)
     }
 }
+
+#[cfg(test)]
+#[path = "graph_interp_tests.rs"]
+mod tests;

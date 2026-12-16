@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::graph_interp::GraphInterpreter;
 use provable_contracts::hf_scaffold::scaffold_from_hf;
 use provable_contracts::model_graph::{GraphNode, ModelGraphSpec, OpKind, OpRegistry};
-use realizar::graph_interp::GraphInterpreter;
 
 #[test]
 fn uk3_executes_real_two_branch_swiglu_and_distinct_layernorm_vs_rmsnorm() {
