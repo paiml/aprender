@@ -2725,4 +2725,96 @@ fn plan_jetson_seq_len_2048_refused() {
         None,
     )
     .expect("apr finetune --plan --vram 8.0 --method qlora --max-seq-len 256 must pass");
+
+    // Finding (a): --vram 8.01 must NOT bypass the Jetson 8 GiB UMA guard.
+    let jitter_err = run(
+        None,
+        "qlora",
+        Some(16),
+        8.01,
+        true,
+        None,
+        None,
+        None,
+        false,
+        1,
+        None,
+        Some("0.5B"),
+        None,
+        2,
+        "safetensors",
+        false,
+        Some(2048),
+        false,
+        None,
+        "auto",
+        None,
+        None,
+        None,
+        None,
+        0,
+        &[],
+        None,
+        true,
+        false,
+        100,
+        None,
+        None,
+        None,
+    )
+    .expect_err("--vram 8.01 with seq_len 2048 must still be refused")
+    .to_string();
+    assert!(jitter_err.contains("2048"), "{jitter_err}");
+
+    // Finding (b): --task classify --quantize-nf4 --max-seq-len 2048 --vram 8.0 must be refused.
+    let classify_err = run(
+        None,
+        "auto",
+        Some(16),
+        8.0,
+        true,
+        None,
+        None,
+        None,
+        false,
+        1,
+        None,
+        Some("0.5B"),
+        Some("classify"),
+        2,
+        "safetensors",
+        false,
+        Some(2048),
+        true,
+        None,
+        "auto",
+        None,
+        None,
+        None,
+        None,
+        0,
+        &[],
+        None,
+        true,
+        false,
+        100,
+        None,
+        None,
+        None,
+    )
+    .expect_err("--task classify --quantize-nf4 --max-seq-len 2048 --vram 8.0 must be refused")
+    .to_string();
+    assert!(classify_err.contains("2048"), "{classify_err}");
+
+    // Finding (c): micro_batch and grad_checkpoint are wired through enforce_jetson_qlora_envelope.
+    let mb_err =
+        enforce_jetson_qlora_envelope(Method::QLoRA, 16, 500_000_000, 8.0, Some(256), 2, true)
+            .expect_err("micro_batch=2 must be refused")
+            .to_string();
+    assert!(mb_err.contains("micro_batch"), "{mb_err}");
+    let gc_err =
+        enforce_jetson_qlora_envelope(Method::QLoRA, 16, 500_000_000, 8.0, Some(256), 1, false)
+            .expect_err("grad_checkpoint=false must be refused")
+            .to_string();
+    assert!(gc_err.contains("grad_checkpoint"), "{gc_err}");
 }

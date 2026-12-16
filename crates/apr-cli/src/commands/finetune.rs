@@ -1450,6 +1450,17 @@ fn dispatch_finetune_mode(
     }
 
     if let Some("classify") = task {
+        if let Err(e) = guard_classify_jetson_envelope(
+            model_size,
+            model_path,
+            rank,
+            vram_gb,
+            max_seq_len,
+            quantize_nf4,
+            method,
+        ) {
+            return Some(Err(e));
+        }
         return Some(run_classify(
             model_path,
             model_size,
@@ -1600,7 +1611,12 @@ pub(crate) fn cli_target_modules_or(
     Ok(modules)
 }
 /// Upper VRAM bound (GiB) for Jetson Orin Nano 8 GiB UMA QLoRA envelope enforcement (#8637 J-3).
-const JETSON_UMA_MAX_VRAM_GB: f64 = 8.0;
+/// Uses 8.5 GiB so float jitter around 8 GiB (e.g. `--vram 8.01`) is never skipped.
+const JETSON_UMA_MAX_VRAM_GB: f64 = 8.5;
+/// Effective micro-batch size used by `apr finetune` single-sample training loops.
+const FINETUNE_MICRO_BATCH: usize = 1;
+/// Effective gradient-checkpointing setting for `apr finetune` QLoRA plans.
+const FINETUNE_GRAD_CHECKPOINT: bool = true;
 
 /// #8637 D-06.J-3: Validate a Jetson 8 GiB UMA QLoRA plan before launching training.
 /// Refuses `peak_rss > 5.5 GiB`, `seq_len > 256`, `micro_batch != 1`, or `grad_checkpoint == false`.
@@ -1623,18 +1639,45 @@ pub(crate) fn validate_jetson_qlora_plan(
     })
 }
 
-fn enforce_jetson_plan_envelope(
-    config: &OptimalConfig,
+pub(crate) fn enforce_jetson_qlora_envelope(
+    method: Method,
+    rank: u32,
     model_params: u64,
     vram_gb: f64,
     max_seq_len: Option<usize>,
+    micro_batch: usize,
+    grad_checkpoint: bool,
 ) -> Result<()> {
-    if vram_gb > JETSON_UMA_MAX_VRAM_GB || !matches!(config.method, Method::QLoRA) {
+    if vram_gb > JETSON_UMA_MAX_VRAM_GB || !matches!(method, Method::QLoRA) {
         return Ok(());
     }
-    let req = MemoryPlanner::new(model_params).estimate(config.method, config.rank);
+    let req = MemoryPlanner::new(model_params).estimate(method, rank);
     let seq_len = max_seq_len.unwrap_or(entrenar_common::jetson_uma::MAX_JETSON_QLORA_SEQ_LEN);
-    validate_jetson_qlora_plan(req.total_bytes, seq_len, 1, true)
+    validate_jetson_qlora_plan(req.total_bytes, seq_len, micro_batch, grad_checkpoint)
+}
+
+fn guard_classify_jetson_envelope(
+    model_size: Option<&str>,
+    model_path: Option<&Path>,
+    rank: Option<u32>,
+    vram_gb: f64,
+    max_seq_len: Option<usize>,
+    quantize_nf4: bool,
+    method: &str,
+) -> Result<()> {
+    if !quantize_nf4 && !method.eq_ignore_ascii_case("qlora") {
+        return Ok(());
+    }
+    let model_params = resolve_model_params(model_size, model_path)?;
+    enforce_jetson_qlora_envelope(
+        Method::QLoRA,
+        rank.unwrap_or(16),
+        model_params,
+        vram_gb,
+        max_seq_len,
+        FINETUNE_MICRO_BATCH,
+        FINETUNE_GRAD_CHECKPOINT,
+    )
 }
 
 /// Run the finetune command
@@ -1776,7 +1819,15 @@ pub(crate) fn run(
         json_output,
     );
 
-    enforce_jetson_plan_envelope(&config, model_params, vram_gb, max_seq_len)?;
+    enforce_jetson_qlora_envelope(
+        config.method,
+        config.rank,
+        model_params,
+        vram_gb,
+        max_seq_len,
+        FINETUNE_MICRO_BATCH,
+        FINETUNE_GRAD_CHECKPOINT,
+    )?;
 
     if plan_only {
         return Ok(());
