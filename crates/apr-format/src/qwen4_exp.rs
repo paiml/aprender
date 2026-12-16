@@ -35,9 +35,10 @@ pub const UNSUPPORTED_OP_NAMES: [&str; 6] = [
 /// Is this `model_type` / `architectures` pair a Qwen4 (`qwen4_exp` or `qwen4_moe` / `qwen4exp`) checkpoint?
 #[must_use]
 pub fn is_qwen4_exp(model_type: Option<&str>, architectures: &[String]) -> bool {
-    matches!(
-        model_type,
-        Some(
+    let type_match = model_type.is_some_and(|mt| {
+        let norm = mt.trim().to_ascii_lowercase().replace('-', "_");
+        matches!(
+            norm.as_str(),
             MODEL_TYPE
                 | TEXT_MODEL_TYPE
                 | MOE_MODEL_TYPE
@@ -45,12 +46,14 @@ pub fn is_qwen4_exp(model_type: Option<&str>, architectures: &[String]) -> bool 
                 | GGUF_ARCH_EXP
                 | GGUF_ARCH_MOE
         )
-    ) || architectures.iter().any(|a| {
-        matches!(
-            a.as_str(),
-            ARCHITECTURE | MOE_ARCHITECTURE | MOE_COND_ARCHITECTURE
-        )
-    })
+    });
+    type_match
+        || architectures.iter().any(|a| {
+            matches!(
+                a.trim(),
+                ARCHITECTURE | MOE_ARCHITECTURE | MOE_COND_ARCHITECTURE
+            )
+        })
 }
 
 /// The named refusal text for the given op names.
@@ -102,9 +105,14 @@ mod tests {
         for j in [
             r#"{"model_type":"qwen4_exp"}"#,
             r#"{"model_type":"qwen4_exp_text"}"#,
+            r#"{"model_type":"qwen4-exp"}"#,
             r#"{"model_type":"qwen4_moe"}"#,
             r#"{"model_type":"qwen4_moe_text"}"#,
+            r#"{"model_type":"qwen4-moe"}"#,
             r#"{"model_type":"qwen4exp"}"#,
+            r#"{"model_type":"qwen4moe"}"#,
+            r#"{"model_type":"qwen4moe "}"#,
+            r#"{"model_type":" QWEN4-MOE "}"#,
             r#"{"architectures":["Qwen4ExpForConditionalGeneration"]}"#,
             r#"{"architectures":["Qwen4MoeForCausalLM"]}"#,
             r#"{"architectures":["Qwen4MoeForConditionalGeneration"]}"#,
@@ -115,7 +123,13 @@ mod tests {
             let r = refusal_for_json(&v).unwrap_or_else(|| panic!("no refusal: {j}"));
             assert!(r.contains("refusal, not a fallback") && r.contains("mtp"));
         }
-        let v: serde_json::Value = serde_json::from_str(r#"{"model_type":"qwen3"}"#).expect("json");
-        assert!(refusal_for_json(&v).is_none());
+        for other in [
+            r#"{"model_type":"qwen3"}"#,
+            r#"{"model_type":"qwen3_5"}"#,
+            r#"{"model_type":"qwen35"}"#,
+        ] {
+            let v: serde_json::Value = serde_json::from_str(other).expect("json");
+            assert!(refusal_for_json(&v).is_none(), "{other}");
+        }
     }
 }

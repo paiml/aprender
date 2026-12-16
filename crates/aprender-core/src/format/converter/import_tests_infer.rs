@@ -286,11 +286,20 @@ mod tests {
         for arch in [
             "qwen4exp",
             "qwen4_exp",
+            "qwen4-exp",
             "qwen4_exp_text",
             "qwen4moe",
+            "qwen4moe ",
             "qwen4_moe",
+            "qwen4-moe",
+            " QWEN4-MOE ",
             "qwen4_moe_text",
         ] {
+            assert_eq!(
+                Architecture::from_model_type(arch),
+                None,
+                "{arch} must never be misclassified as Qwen3/Qwen3.5"
+            );
             let err = refuse_qwen4_arch(Some(arch))
                 .expect_err(&format!("expected named refusal for {arch}"));
             let msg = err.to_string();
@@ -304,6 +313,7 @@ mod tests {
             );
         }
         assert!(refuse_qwen4_arch(Some("qwen3")).is_ok());
+        assert!(refuse_qwen4_arch(Some("qwen3_5")).is_ok());
         assert!(refuse_qwen4_arch(Some("qwen2")).is_ok());
         assert!(refuse_qwen4_arch(None).is_ok());
     }
