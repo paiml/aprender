@@ -16,6 +16,30 @@ fn refuse_qwen4_exp(model_path: &Path) -> Result<()> {
     }
 }
 
+/// Refuse Qwen4 GGUF / metadata architecture names (`qwen4exp`, `qwen4_moe`,
+/// `qwen4_exp`, etc.) before tensor-evidence inference can misclassify them as
+/// Qwen3 and emit a misleading `"may be malformed"` error (paiml/aprender#8079).
+fn refuse_qwen4_arch(arch: Option<&str>) -> Result<()> {
+    let Some(raw) = arch else {
+        return Ok(());
+    };
+    if let Some(message) = apr_format::qwen4_exp::refusal_for(Some(raw), &[]) {
+        return Err(AprenderError::FormatError { message });
+    }
+    let lower = raw.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "qwen4exp" | "qwen4moe" | "qwen4_moe" | "qwen4_moe_text"
+    ) {
+        return Err(AprenderError::FormatError {
+            message: apr_format::qwen4_exp::refusal_reason(
+                &apr_format::qwen4_exp::UNSUPPORTED_OP_NAMES,
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Infer architecture from user option or model config string.
 fn infer_architecture(user_arch: &Architecture, config_arch: Option<&str>) -> Architecture {
     if *user_arch != Architecture::Auto {
