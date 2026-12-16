@@ -81,3 +81,130 @@ fn uk2_negative_control_qwen4_reports_exact_missing_ops_and_bad_json_fails_close
     // Missing model_type must fail closed.
     assert!(scaffold_from_hf(r#"{"hidden_size":64}"#, &[], &reg).is_err());
 }
+
+#[test]
+fn uk2_2_qwen4_moe_normalization_shared_experts_and_fail_closed_moe_fields() {
+    let reg = OpRegistry::default_builtin();
+    let canonical = scaffold_from_hf(
+        r#"{"model_type":"qwen4_moe","hidden_size":2048,"num_hidden_layers":40,"num_attention_heads":16,"num_key_value_heads":4,"num_experts":256,"num_experts_per_tok":8,"shared_expert_intermediate_size":512}"#,
+        &[],
+        &reg,
+    )
+    .expect("qwen4_moe scaffold");
+    assert_eq!(canonical.spec.architecture, "qwen4_moe");
+    assert!(canonical.spec.nodes.iter().any(|n| n.op == OpKind::MoeTopK));
+    assert!(canonical
+        .spec
+        .nodes
+        .iter()
+        .any(|n| n.op == OpKind::Custom("sparse_attn_indexer".to_string())));
+    assert!(canonical
+        .spec
+        .nodes
+        .iter()
+        .any(|n| n.id == "ffn_shared_expert" && n.op == OpKind::SwiGlu));
+
+    // "qwen4-moe" and "qwen4 moe" normalize identically to "qwen4_moe".
+    for alias in ["qwen4-moe", "qwen4 moe", " QWEN4-MOE "] {
+        let cfg = format!(
+            r#"{{"model_type":"{alias}","hidden_size":2048,"num_hidden_layers":40,"num_attention_heads":16,"num_key_value_heads":4,"num_experts":256,"num_experts_per_tok":8,"shared_expert_intermediate_size":512}}"#
+        );
+        let rep = scaffold_from_hf(&cfg, &[], &reg).expect("normalized qwen4 alias");
+        assert_eq!(rep.spec, canonical.spec, "alias={alias}");
+        assert_eq!(rep.missing_ops, canonical.missing_ops, "alias={alias}");
+    }
+
+    // Missing or zero num_experts / zero num_experts_per_tok must fail closed.
+    for bad in [
+        r#"{"model_type":"qwen4_moe","hidden_size":2048}"#,
+        r#"{"model_type":"qwen4_moe","hidden_size":2048,"num_experts":0}"#,
+        r#"{"model_type":"qwen4_moe","hidden_size":2048,"num_experts":256,"num_experts_per_tok":0}"#,
+        r#"{"model_type":"qwen4_moe","hidden_size":2048,"num_experts":8,"num_experts_per_tok":16}"#,
+    ] {
+        assert!(
+            scaffold_from_hf(bad, &[], &reg).is_err(),
+            "must fail: {bad}"
+        );
+    }
+}
+
+#[test]
+fn uk2_2_gemma3_and_deepseek_v3_lower_deterministically_and_unknown_fails_closed() {
+    let reg = OpRegistry::default_builtin();
+
+    let gemma3 = scaffold_from_hf(
+        r#"{"model_type":"gemma3","hidden_size":2560,"num_hidden_layers":34,"num_attention_heads":8,"num_key_value_heads":4,"sliding_window":1024}"#,
+        &[],
+        &reg,
+    )
+    .expect("gemma3 scaffold");
+    let gemma3_repeat = scaffold_from_hf(
+        r#"{"model_type":"gemma3","hidden_size":2560,"num_hidden_layers":34,"num_attention_heads":8,"num_key_value_heads":4,"sliding_window":1024}"#,
+        &[],
+        &reg,
+    )
+    .expect("gemma3 repeat");
+    assert_eq!(gemma3.spec, gemma3_repeat.spec);
+    assert!(gemma3.spec.nodes.iter().any(|n| n.op == OpKind::GeGlu));
+    assert!(gemma3.spec.nodes.iter().any(|n| n.op == OpKind::QkNorm));
+    assert!(gemma3.spec.nodes.iter().any(|n| n.op == OpKind::RmsNorm));
+    assert_eq!(gemma3.missing_ops, vec!["sliding_window_attn".to_string()]);
+    assert!(!gemma3.day0_runnable);
+
+    let ds3 = scaffold_from_hf(
+        r#"{"model_type":"deepseek_v3","hidden_size":7168,"num_hidden_layers":61,"num_attention_heads":128,"num_key_value_heads":128,"n_routed_experts":256,"num_experts_per_tok":8,"n_shared_experts":1}"#,
+        &[],
+        &reg,
+    )
+    .expect("deepseek_v3 scaffold");
+    assert!(ds3.spec.nodes.iter().any(|n| n.op == OpKind::MoeTopK));
+    assert!(ds3
+        .spec
+        .nodes
+        .iter()
+        .any(|n| n.op == OpKind::Custom("mla".to_string())));
+    assert!(ds3
+        .spec
+        .nodes
+        .iter()
+        .any(|n| n.id == "ffn_shared_expert" && n.op == OpKind::SwiGlu));
+    assert_eq!(ds3.missing_ops, vec!["mla".to_string()]);
+    assert!(!ds3.day0_runnable);
+    assert_ne!(gemma3.spec.nodes, ds3.spec.nodes);
+
+    // Unknown model_type must fail closed.
+    let err = scaffold_from_hf(
+        r#"{"model_type":"unknown_alien_arch_99","hidden_size":64}"#,
+        &[],
+        &reg,
+    )
+    .expect_err("unknown model_type must fail closed");
+    assert!(err.contains("unknown_alien_arch_99"), "{err}");
+
+    // Qwen2 with sliding_window > 0 and use_sliding_window: false OR absent must NOT emit sliding_window_attn.
+    for qwen2_cfg in [
+        r#"{"model_type":"qwen2","hidden_size":1536,"num_hidden_layers":28,"num_attention_heads":12,"num_key_value_heads":2,"sliding_window":131072,"use_sliding_window":false}"#,
+        r#"{"model_type":"qwen2","hidden_size":1536,"num_hidden_layers":28,"num_attention_heads":12,"num_key_value_heads":2,"sliding_window":131072}"#,
+    ] {
+        let qwen2 = scaffold_from_hf(qwen2_cfg, &[], &reg).expect("qwen2 scaffold");
+        assert!(qwen2.day0_runnable, "missing: {:?}", qwen2.missing_ops);
+        assert!(!qwen2
+            .spec
+            .nodes
+            .iter()
+            .any(|n| n.op == OpKind::Custom("sliding_window_attn".to_string())));
+    }
+
+    // Mistral with sliding_window > 0 and NO use_sliding_window key MUST keep sliding_window_attn.
+    let mistral = scaffold_from_hf(
+        r#"{"model_type":"mistral","hidden_size":4096,"num_hidden_layers":32,"num_attention_heads":32,"num_key_value_heads":8,"sliding_window":4096}"#,
+        &[],
+        &reg,
+    )
+    .expect("mistral scaffold");
+    assert!(mistral
+        .spec
+        .nodes
+        .iter()
+        .any(|n| n.op == OpKind::Custom("sliding_window_attn".to_string())));
+}
