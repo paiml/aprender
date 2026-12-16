@@ -75,7 +75,7 @@ impl fmt::Display for AliasLockError {
 impl std::error::Error for AliasLockError {}
 
 fn is_hex_commit(s: &str) -> bool {
-    (7..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
+    batuta_common::CommitSha::parse(s).is_ok()
 }
 
 impl AliasLockFile {
@@ -193,5 +193,30 @@ mod tests {
             lock.resolve("qwen35-2b", Some("main"), Some(&known)).expect("override resolve");
         assert_eq!(overridden.commit, "main");
         assert!(overridden.overridden);
+    }
+
+    #[test]
+    fn i06_rejects_short_and_uppercase_commit_shas() {
+        for bad in ["deadbeef", "ABCDEF0123456789ABCDEF0123456789ABCDEF01"] {
+            let mut lock = AliasLockFile::new();
+            lock.entries.insert(
+                "qwen3-0.6b".to_string(),
+                PinnedAlias {
+                    repo: "Qwen/Qwen3-0.6B-GGUF".to_string(),
+                    commit: bad.to_string(),
+                    sha256: None,
+                },
+            );
+            let err = lock
+                .resolve("qwen3-0.6b", None, None)
+                .expect_err("short or uppercase SHA must be rejected");
+            assert_eq!(
+                err,
+                AliasLockError::InvalidCommit {
+                    alias: "qwen3-0.6b".to_string(),
+                    commit: bad.to_string(),
+                }
+            );
+        }
     }
 }

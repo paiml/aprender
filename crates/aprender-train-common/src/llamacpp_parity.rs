@@ -1,11 +1,25 @@
 //! v0.79.0 Spec L-5, L-6, U-5: pinned `llama.cpp` symmetric parity receipt,
 //! 4k TTFT & `c=4` multi-slot validator, and `llama.cpp` flag-migration mapper.
 
+use batuta_common::CommitSha;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Minimum context length required for a `ttft_4k_ms` long-context receipt (L-6).
 pub const MIN_TTFT_4K_CTX_LEN: usize = 4096;
+
+/// L-5 & L-6: Input parameters for [`classify_llamacpp_receipt`] (#6570 I-06).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LlamaCppParityInput {
+    pub llama_cpp_commit: String,
+    pub apr_kv_dtype: String,
+    pub llama_kv_dtype: String,
+    pub apr_ctx_len: usize,
+    pub llama_ctx_len: usize,
+    pub cold_cache: bool,
+    pub ttft_4k_ms: f64,
+    pub c4_aggregate_tok_s: f64,
+}
 
 /// L-5 & L-6: Symmetric `llama.cpp` inference parity receipt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,23 +38,20 @@ pub struct LlamaCppParityReceipt {
 
 /// L-5 & L-6: Validate and classify a `llama.cpp` parity receipt.
 #[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn classify_llamacpp_receipt(
-    llama_cpp_commit: impl Into<String>,
-    apr_kv_dtype: impl Into<String>,
-    llama_kv_dtype: impl Into<String>,
-    apr_ctx_len: usize,
-    llama_ctx_len: usize,
-    cold_cache: bool,
-    ttft_4k_ms: f64,
-    c4_aggregate_tok_s: f64,
-) -> LlamaCppParityReceipt {
-    let llama_cpp_commit = llama_cpp_commit.into();
-    let apr_kv_dtype = apr_kv_dtype.into();
-    let llama_kv_dtype = llama_kv_dtype.into();
+pub fn classify_llamacpp_receipt(input: LlamaCppParityInput) -> LlamaCppParityReceipt {
+    let LlamaCppParityInput {
+        llama_cpp_commit,
+        apr_kv_dtype,
+        llama_kv_dtype,
+        apr_ctx_len,
+        llama_ctx_len,
+        cold_cache,
+        ttft_4k_ms,
+        c4_aggregate_tok_s,
+    } = input;
 
-    let reason = if llama_cpp_commit.trim().len() < 7 {
-        Some("unpinned llama_cpp_commit".to_string())
+    let reason = if let Err(err) = CommitSha::parse(llama_cpp_commit.trim()) {
+        Some(format!("unpinned llama_cpp_commit ({err})"))
     } else if apr_kv_dtype != llama_kv_dtype {
         Some(format!(
             "KV dtype mismatch: apr={apr_kv_dtype} vs llama.cpp={llama_kv_dtype}"
