@@ -2806,6 +2806,50 @@ fn plan_jetson_seq_len_2048_refused() {
     .to_string();
     assert!(classify_err.contains("2048"), "{classify_err}");
 
+    // Classify trainer runs unquantized at batch_size=32, so even --max-seq-len 256 on 8 GiB
+    // Jetson must be refused fail-closed instead of validated as an NF4 micro_batch=1 plan.
+    let classify_256_err = run(
+        None,
+        "auto",
+        Some(16),
+        8.0,
+        true,
+        None,
+        None,
+        None,
+        false,
+        1,
+        None,
+        Some("0.5B"),
+        Some("classify"),
+        2,
+        "auto",
+        false,
+        Some(256),
+        true,
+        None,
+        "auto",
+        None,
+        None,
+        None,
+        None,
+        0,
+        &[],
+        None,
+        true,
+        false,
+        100,
+        None,
+        None,
+        None,
+    )
+    .expect_err("--task classify --quantize-nf4 --vram 8.0 --model-size 0.5B --max-seq-len 256 must be refused")
+    .to_string();
+    assert!(
+        classify_256_err.contains("micro_batch") || classify_256_err.contains("32"),
+        "{classify_256_err}"
+    );
+
     // Finding (c): micro_batch and grad_checkpoint are wired through enforce_jetson_qlora_envelope.
     let mb_err =
         enforce_jetson_qlora_envelope(Method::QLoRA, 16, 500_000_000, 8.0, Some(256), 2, true)

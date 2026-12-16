@@ -1667,19 +1667,17 @@ fn guard_classify_jetson_envelope(
     quantize_nf4: bool,
     method: &str,
 ) -> Result<()> {
-    if !quantize_nf4 && !method.eq_ignore_ascii_case("qlora") {
+    if vram_gb > JETSON_UMA_MAX_VRAM_GB || (!quantize_nf4 && !method.eq_ignore_ascii_case("qlora"))
+    {
         return Ok(());
     }
+    // ClassifyConfig runs unquantized LoRA with default batch_size=32 and no gradient
+    // checkpointing; validate against those real runtime parameters rather than NF4/mb=1.
+    let defaults = entrenar::finetune::classify_pipeline::ClassifyConfig::default();
     let model_params = resolve_model_params(model_size, model_path)?;
-    enforce_jetson_qlora_envelope(
-        Method::QLoRA,
-        rank.unwrap_or(16),
-        model_params,
-        vram_gb,
-        max_seq_len,
-        FINETUNE_MICRO_BATCH,
-        FINETUNE_GRAD_CHECKPOINT,
-    )
+    let req = MemoryPlanner::new(model_params).estimate(Method::LoRA, rank.unwrap_or(16));
+    let seq_len = max_seq_len.unwrap_or(defaults.max_seq_len);
+    validate_jetson_qlora_plan(req.total_bytes, seq_len, defaults.batch_size, false)
 }
 
 /// Run the finetune command
