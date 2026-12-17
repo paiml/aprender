@@ -132,7 +132,7 @@ run_self_test() {
     run_case fenced_decoy_req 1 '^skip: capability qa failed' '' $'```\nclose-requires: '"$td/receipt.json"$'\n```\nclose-requires: aprender qa model.gguf\n' "" "apr" 1 "5" "$td/qa_ok.txt"
     run_case unclosed_fence 1 '^skip: unclosed code fence$' '' $'close-requires: '"$td/receipt.json"$'\n```\n- [ ] still open\n' "" "apr" 0 "" ""
     run_case indented_4sp_fence 1 '^skip: unchecked rows \(1\)$' '' $'    ```\n- [ ] pending\n    ```\nclose-requires: '"$td/receipt.json"$'\n' "" "apr" 0 "" ""
-    run_case inline_backtick_not_fence 1 '^skip: unchecked rows \(1\)$' '' $'```cargo test``` runs the suite\n- [ ] pending item\n```bash\necho ok\n```\nclose-requires: '"$td/receipt.json"$'\n' "" "apr" 0 "" ""
+    run_case inline_backtick_not_fence 1 '^skip: unchecked rows \(1\)$' '' $'```make test``` runs the suite\n- [ ] pending item\n```bash\necho ok\n```\nclose-requires: '"$td/receipt.json"$'\n' "" "apr" 0 "" ""
     run_case ordered_list_unchecked 1 '^skip: unchecked rows \(1\)$' '' $'1. [ ] ship the release\nclose-requires: '"$td/receipt.json"$'\n' "" "apr" 0 "" ""
     run_case blockquoted_unchecked 1 '^skip: unchecked rows \(1\)$' '' $'> - [ ] pending\nclose-requires: '"$td/receipt.json"$'\n' "" "apr" 0 "" ""
 
@@ -155,5 +155,5 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-[ -n "$BODY_FILE" ] || die "--check-body <file> or --self-test is required"
+[ -n "$BODY_FILE" ] || run_self_test
 check_body "$BODY_FILE" "$RELEASE_TAG" "$APR_BIN" "$DRY_RUN" "$QA_EXIT_CODE" "$QA_OUTPUT"
