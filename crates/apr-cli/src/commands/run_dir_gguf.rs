@@ -130,7 +130,15 @@ fn resolve_split_set(
 
 /// Resolve a directory containing a single `.gguf` or complete split GGUF set (`*-00001-of-*.gguf`).
 pub(crate) fn resolve_model_dir_gguf(dir: &Path) -> std::result::Result<PathBuf, String> {
-    if !dir.is_dir() {
+    let meta = std::fs::symlink_metadata(dir)
+        .map_err(|e| format!("cannot inspect model directory {}: {e}", dir.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing symlink model directory: {}",
+            dir.display()
+        ));
+    }
+    if !meta.is_dir() {
         return Err(format!("not a directory: {}", dir.display()));
     }
     if is_hf_safetensors_dir(dir) {
@@ -156,9 +164,22 @@ pub(crate) fn resolve_model_dir_gguf(dir: &Path) -> std::result::Result<PathBuf,
     }
 }
 
-/// Resolve a local model path for `apr run`, preserving files and HF safetensors dirs untouched.
+/// Resolve a local model path for `apr run`, preserving files (including HF cache symlinks)
+/// and HF safetensors dirs untouched while refusing symlinked model directories.
 pub(crate) fn resolve_local_path(path: &Path) -> Result<PathBuf> {
-    if !path.is_dir() || is_hf_safetensors_dir(path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok(path.to_path_buf());
+    };
+    if meta.file_type().is_symlink() {
+        if path.is_dir() {
+            return Err(CliError::ValidationFailed(format!(
+                "refusing symlink model directory: {}",
+                path.display()
+            )));
+        }
+        return Ok(path.to_path_buf());
+    }
+    if !meta.is_dir() || is_hf_safetensors_dir(path) {
         return Ok(path.to_path_buf());
     }
     match resolve_model_dir_gguf(path) {

@@ -190,32 +190,48 @@ pub fn parse_gguf_shard_name(path: &Path) -> Option<GgufShardSpec> {
     Some(spec)
 }
 
+fn check_non_symlink(
+    path: &Path,
+    detail: &str,
+) -> Result<Option<std::fs::FileType>, ShardDiscoveryError> {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok(None);
+    };
+    if meta.file_type().is_symlink() {
+        return Err(ShardDiscoveryError::ShardLoadFailed {
+            path: path.to_path_buf(),
+            detail: detail.into(),
+        });
+    }
+    Ok(Some(meta.file_type()))
+}
+
 fn scan_sibling_shards(
     parent: &Path,
     spec: &GgufShardSpec,
 ) -> Result<BTreeMap<usize, PathBuf>, ShardDiscoveryError> {
     let mut by_index = BTreeMap::new();
+    check_non_symlink(parent, "refusing symlink GGUF shard directory")?;
     let Ok(entries) = std::fs::read_dir(parent) else {
         return Ok(by_index);
     };
-    let mut paths: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .collect();
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     paths.sort();
     for p in paths {
-        let Some(o) = parse_gguf_shard_name(&p) else {
+        let Some(o) = parse_gguf_shard_name(&p)
+            .filter(|o| o.stem.eq_ignore_ascii_case(&spec.stem) && o.total == spec.total)
+        else {
             continue;
         };
-        if o.stem.eq_ignore_ascii_case(&spec.stem) && o.total == spec.total {
-            if let Some(first_path) = by_index.insert(o.index, p.clone()) {
-                return Err(ShardDiscoveryError::DuplicateShard {
-                    shard_index: o.index,
-                    first_path,
-                    second_path: p,
-                });
-            }
+        if !check_non_symlink(&p, "refusing symlink GGUF shard")?.is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        if let Some(first_path) = by_index.insert(o.index, p.clone()) {
+            return Err(ShardDiscoveryError::DuplicateShard {
+                shard_index: o.index,
+                first_path,
+                second_path: p,
+            });
         }
     }
     Ok(by_index)
@@ -232,6 +248,7 @@ pub fn discover_gguf_shards(path: &Path) -> Result<Vec<PathBuf>, ShardDiscoveryE
     let Some(raw) = parse_raw_shard_suffix(path) else {
         return Ok(vec![path.to_path_buf()]);
     };
+    check_non_symlink(path, "refusing symlink GGUF shard")?;
     if raw.total < 2 || raw.index == 0 || raw.index > raw.total {
         return Err(ShardDiscoveryError::InvalidShardNumbering {
             path: path.to_path_buf(),

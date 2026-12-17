@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(feature = "inference")]
 #[test]
 fn qwen4_arch_normalization_matches_only_qwen4() {
     for ok in [
@@ -308,6 +309,17 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
     ];
     let kv_count = 1 + 3 + 2 + 1 + u32_kvs.len();
 
+    fn push_kv_str_arr(buf: &mut Vec<u8>, k: &str, vals: &[&str]) {
+        push_str(buf, k);
+        buf.extend(9u32.to_le_bytes()); // ARRAY
+        buf.extend(8u32.to_le_bytes()); // STRING
+        buf.extend((vals.len() as u64).to_le_bytes());
+        for s in vals {
+            push_str(buf, s);
+        }
+    }
+    let kv_count = 1 + 2 + 1 + 3 + 1 + u32_kvs.len();
+
     let mut b = Vec::new();
     b.extend(b"GGUF");
     b.extend(3u32.to_le_bytes());
@@ -320,6 +332,13 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
     push_kv_f32(&mut b, "qwen4exp.rope.freq_base", 1_000_000.0);
     push_kv_f32(&mut b, "qwen4exp.attention.layer_norm_rms_epsilon", 1e-6);
     push_kv_u32_arr(&mut b, "qwen4exp.attention.compress_ratios", &[0, 2]);
+    push_kv_str_arr(
+        &mut b,
+        "tokenizer.ggml.tokens",
+        &[
+            "<unk>", "2", "+", "=", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l",
+        ],
+    );
     for &(k, v) in u32_kvs {
         push_kv_u32(&mut b, k, v);
     }
@@ -348,11 +367,22 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
     std::fs::write(&path, b).expect("write tiny qwen4 gguf");
 
     assert!(is_qwen4_gguf_path(&path));
+    let mut session = Qwen4CpuSession::open(&path).expect("open session once");
     let (tokens, _text, prompt_n, elapsed_ms) =
-        run_qwen4_gguf_cpu(&path, "2+2", 2).expect("qwen4 cpu run succeeds");
+        session.generate("2+2", 2).expect("qwen4 cpu run succeeds");
     assert_eq!(tokens.len(), 2);
     assert!(prompt_n >= 1);
     assert!(elapsed_ms >= 0.0);
+    let (tokens2, _, _, _) = session.generate("2+2", 2).expect("reused session succeeds");
+    assert_eq!(
+        tokens, tokens2,
+        "reused session must reset state deterministically"
+    );
+    let empty_err = session
+        .generate("", 2)
+        .expect_err("empty prompt must fail closed")
+        .to_string();
+    assert!(empty_err.contains("empty"), "{empty_err}");
 
     // End-to-end `run_capability_gate` entry point: default passes on CPU, `force_gpu=true` fails closed.
     let cpu_cfg = crate::commands::qa::QaConfig {

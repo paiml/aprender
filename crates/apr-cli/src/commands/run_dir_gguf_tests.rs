@@ -109,6 +109,40 @@ fn symlink_gguf_entry_is_refused() {
     assert!(err.contains("symlink"), "{err}");
 }
 
+#[cfg(unix)]
+#[test]
+fn symlink_model_dir_is_refused() {
+    let outside = tempfile::tempdir().expect("outside");
+    let real_dir = tempfile::tempdir().expect("real dir");
+    touch(&real_dir.path().join("model.gguf"));
+    let link_dir = outside.path().join("link_model_dir");
+    std::os::unix::fs::symlink(real_dir.path(), &link_dir).expect("symlink dir");
+
+    let err_dir = resolve_model_dir_gguf(&link_dir).expect_err("symlink dir must fail");
+    assert!(err_dir.contains("symlink"), "{err_dir}");
+    let err_local = resolve_local_path(&link_dir)
+        .expect_err("resolve_local_path must refuse symlink dir")
+        .to_string();
+    assert!(err_local.contains("symlink"), "{err_local}");
+}
+
+#[cfg(unix)]
+#[test]
+fn single_file_symlink_gguf_is_allowed_for_hf_cache_snapshots() {
+    let base = tempfile::tempdir().expect("tempdir");
+    let blobs = base.path().join("blobs");
+    let snapshot = base.path().join("snapshot");
+    std::fs::create_dir_all(&blobs).expect("mkdir blobs");
+    std::fs::create_dir_all(&snapshot).expect("mkdir snapshot");
+    let blob = blobs.join("sha256-model.gguf");
+    touch(&blob);
+    let link = snapshot.join("model.gguf");
+    std::os::unix::fs::symlink(&blob, &link).expect("symlink snapshot file");
+
+    let resolved = resolve_local_path(&link).expect("single-file symlink .gguf must be allowed");
+    assert_eq!(resolved, link);
+}
+
 #[test]
 fn lone_non_first_shard_is_refused_as_incomplete_split_set() {
     let dir = tempfile::tempdir().expect("tempdir");

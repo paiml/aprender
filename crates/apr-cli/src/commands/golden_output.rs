@@ -945,9 +945,10 @@ fn validate_golden_test_case(
 #[cfg(feature = "inference")]
 fn golden_output_qwen4_cpu(path: &Path, config: &QaConfig, start: Instant) -> Result<GateResult> {
     let (max_tok, cases) = (config.max_tokens.max(512), golden_questions());
+    let mut session = super::qwen4_run::Qwen4CpuSession::open(path)?;
     for (q, patterns) in &cases {
         let prompt = golden_prompt_for(Some("qwen4exp"), q);
-        let (_, text, _, _) = super::qwen4_run::run_qwen4_gguf_cpu(path, &prompt, max_tok)?;
+        let (_, text, _, _) = session.generate(&prompt, max_tok)?;
         match CpuGoldenVerdict::judge(&text, &prompt, patterns, max_tok) {
             CpuGoldenVerdict::Passed => {}
             CpuGoldenVerdict::Unclosed { budget, generated_chars } => {
