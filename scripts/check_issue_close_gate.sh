@@ -142,12 +142,21 @@ run_self_test() {
     cli_rc=0
     bash "$0" --release-tag v0.79.0 >/dev/null 2>&1 || cli_rc=$?
     [ "$cli_rc" -eq 2 ] || die "self-test missing_check_body_flag: rc=$cli_rc want 2"
+    if [ "${CHECK_ISSUE_CLOSE_GATE_BARE_CHECK:-0}" -eq 0 ]; then
+        local bare_out=""
+        bare_out="$(CHECK_ISSUE_CLOSE_GATE_BARE_CHECK=1 bash "$0" 2>&1)" || die "self-test bare_zero_arg failed: $bare_out"
+        grep -Fq 'SELF-TEST ONLY: no issue body checked, this is not an allow' <<<"$bare_out" \
+            || die "self-test bare_zero_arg missing SELF-TEST ONLY banner: $bare_out"
+    fi
 
-    printf 'check_issue_close_gate --self-test: PASS (19/19)\n'
+    printf 'check_issue_close_gate --self-test: PASS (20/20)\n'
     exit 0
 }
 
-[ $# -eq 0 ] && run_self_test
+if [ $# -eq 0 ]; then
+    printf 'SELF-TEST ONLY: no issue body checked, this is not an allow\n'
+    run_self_test
+fi
 BODY_FILE=""; RELEASE_TAG=""; APR_BIN="apr"; DRY_RUN=0; QA_EXIT_CODE=""; QA_OUTPUT=""
 while [ $# -gt 0 ]; do
     case "$1" in
