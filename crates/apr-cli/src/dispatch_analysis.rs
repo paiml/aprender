@@ -50,6 +50,66 @@ fn dispatch_kernel_command(command: &KernelCommands, cli: &Cli) -> Result<(), Cl
     }
 }
 
+/// Deprecation warning emitted when invoked via the legacy `apr probar` alias (`TT-1`).
+pub const PROBAR_ALIAS_DEPRECATION_WARNING: &str =
+    "warning: 'apr probar' is deprecated; use 'apr test' instead (will be removed in v0.80.0)";
+
+/// Detect whether `args` invoked the legacy `apr probar` alias (skipping global
+/// flags before the subcommand) and return the deprecation notice when neither
+/// `--quiet` nor `--json` is active.
+#[must_use]
+pub fn maybe_warn_probar_alias(args: &[String], quiet: bool, json: bool) -> Option<&'static str> {
+    if quiet || json {
+        return None;
+    }
+    for arg in args.iter().skip(1) {
+        if arg == "--" {
+            return None;
+        }
+        if arg.starts_with('-') {
+            continue;
+        }
+        return (arg == "probar").then_some(PROBAR_ALIAS_DEPRECATION_WARNING);
+    }
+    None
+}
+
+/// Dispatch `apr test` (and legacy `apr probar` alias with deprecation warning).
+fn dispatch_test_command(command: &TestSubcommand, cli: &Cli) -> Result<(), CliError> {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(msg) = maybe_warn_probar_alias(&args, cli.quiet, cli.json) {
+        eprintln!("{msg}");
+    }
+    match command {
+        // GH-876 Milestone 2 — `apr test llm bench`.
+        TestSubcommand::Llm { command } => commands::test_llm::dispatch(command),
+        TestSubcommand::Tensor {
+            file,
+            output,
+            format,
+            golden,
+            layer,
+            assert,
+            tolerance,
+        } => format
+            .parse::<probar::ExportFormat>()
+            .map_err(crate::error::CliError::ValidationFailed)
+            .and_then(|export_format| {
+                crate::error::resolve_model_path(file).and_then(|r| {
+                    probar::run(
+                        &r,
+                        output,
+                        export_format,
+                        golden.as_deref(),
+                        layer.as_deref(),
+                        *assert,
+                        *tolerance,
+                    )
+                })
+            }),
+    }
+}
+
 /// Dispatch analysis commands (cbtop, probar, compare-hf, hex, tree, flow, oracle).
 ///
 /// Returns `None` if the command is not an analysis command, allowing the caller
@@ -119,46 +179,8 @@ fn dispatch_analysis_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             *simulated,
         ),
 
-        // GH-876 Milestone 1: Probar is now a subcommand container.
-        // The existing flat-args behavior moved under `apr probar tensor <FILE>`.
-        ExtendedCommands::Test { command } => match command {
-            // GH-876 Milestone 2 — `apr test llm bench`.
-            // PERF-025: the arm moved into commands::test_llm::dispatch. This
-            // router was at cognitive 24 against a threshold of 25; the band
-            // branch tipped it, and the destructure belongs next to the
-            // functions it feeds anyway.
-            TestSubcommand::Llm { command } => commands::test_llm::dispatch(command),
-            TestSubcommand::Tensor {
-                file,
-                output,
-                format,
-                golden,
-                layer,
-                assert,
-                tolerance,
-            } => {
-                // An unparseable --format used to be swallowed by
-                // `.unwrap_or(Both)`, so `--format bogus` silently exported
-                // something the user never asked for. FromStr already produces
-                // the right message; surface it.
-                format
-                    .parse::<probar::ExportFormat>()
-                    .map_err(crate::error::CliError::ValidationFailed)
-                    .and_then(|export_format| {
-                        crate::error::resolve_model_path(file).and_then(|r| {
-                            probar::run(
-                                &r,
-                                output,
-                                export_format,
-                                golden.as_deref(),
-                                layer.as_deref(),
-                                *assert,
-                                *tolerance,
-                            )
-                        })
-                    })
-            }
-        },
+        // GH-876 Milestone 1: Probar is now a subcommand container (`apr test` / deprecated `apr probar`).
+        ExtendedCommands::Test { command } => dispatch_test_command(command, cli),
 
         ExtendedCommands::CompareHf {
             file,

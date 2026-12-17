@@ -221,6 +221,9 @@ include!("validate.rs");
 include!("dispatch_run.rs");
 include!("dispatch.rs");
 include!("dispatch_analysis.rs");
+#[cfg(test)]
+#[path = "probar_alias_tests.rs"]
+mod probar_alias_tests;
 include!("lib_07.rs");
 
 /// G0.5 (#2582): the heap profiler's allocator lives HERE, next to `cli_main`,
