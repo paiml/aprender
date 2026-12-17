@@ -114,7 +114,7 @@ bump_cargo_toml() {
 }
 
 verify_sync() {
-    local work_base="${TMPDIR:-/mnt/nvme-raid0/tmp}"
+    local work_base="${TMPDIR:-/tmp}"
     mkdir -p "$work_base"
     local tmp fver cnt crates
     tmp=$(mktemp -d "${work_base}/pv-cookbook-verify.XXXXXX")
@@ -180,7 +180,7 @@ EOF
 }
 
 sync_one_repo() {
-    local repo=$1 work_base="${TMPDIR:-/mnt/nvme-raid0/tmp}" work target_dir bumped branch check_rc=0 title body pr_url
+    local repo=$1 work_base="${TMPDIR:-/tmp}" work target_dir bumped branch check_rc=0 title body pr_url
     mkdir -p "$work_base"
     work=$(mktemp -d "${work_base}/sync-cookbook-${VERSION}.XXXXXX")
     SCRATCH+=("$work")
