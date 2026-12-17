@@ -9,12 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.79.1] - 2026-12-17
 
-Patch release of the 0.79 line unblocking clean-room GATE B2 and crates.io cascade publish.
+Patch release of the 0.79 line completing Qwen4-35B-A3B CPU inference & `apr run`/`apr qa` wiring, clean-room GATE B2 / crates.io cascade publish unblocking, `apr contract` / `apr test` CLI unification, 5-surface deterministic E2E, and 4-cookbook sync.
 Full list: https://github.com/paiml/aprender/compare/v0.79.0...v0.79.1
+
+### Added
+
+- **Qwen4-35B-A3B Full-Trunk CPU Inference & Hardware Receipts (`#9050`, `#9051`, `#9052`, `#9054`, `#9056`, `#9062`, `#9063`)**:
+  - `Qwen4CpuRunner` full-trunk quantized CPU forward engine (`aprender-serve`) with 912/912 `UD-Q4_K_M` dtype support (`F16`/`Q5_K`/`Q6_K`/`IQ4_NL`/`IQ4_XS` + `row_f32`), 32K context support (P4a), and streaming CUDA upload for Qwen4 GDN & QSA mixer weights (P2-1).
+  - Wired `Qwen4CpuRunner` into `apr run` and `apr qa` (Capability Match + Golden Output + Throughput) with split/single GGUF directory resolution, and recorded live `gx10` 40-layer `QWEN4-001` P1-F CPU parity receipt (`evidence/v0.79.0/parity/`).
+- **CLI Unification, 5-Surface E2E & Release Gates (`#9048`, `#9049`, `#9055`, `#9057`, `#9058`, `#9060`, `#9064`)**:
+  - `apr contract` alias wired to `pv` with exact exit-code and stderr parity (`apr-cli`).
+  - `apr test` / deprecated `apr probar` alias notice + `aprender-test` workspace key (`apr-cli`, `Cargo.toml`).
+  - 5-surface deterministic hermetic E2E suite (`crates/apr-cli/tests/e2e_surfaces.rs`) wired into CI (`ci/explicit-test-commands.d/950-apr-cli-e2e-surfaces.cmd`).
+  - Fail-closed `scripts/check_issue_close_gate.sh` (D-03.1..D-03.3) and `scripts/publish_hf_showcase.sh --verify-showcase` receipt verification (`I-05`).
 
 ### Fixed
 
 - Fixed `aprender-ci-tools` `msrv_pins` to support non-git clean-room trees and fail closed on symlinks (`#9046`), unblocking clean-room GATE B2 and crates.io cascade publish.
+- Normalized HuggingFace `{% generation %}` / `{% endgeneration %}` Jinja extension blocks in shared `apr-format::chat_template_norm` so Qwen4's chat template compiles cleanly in `minijinja` (`#9053`).
+- Fixed `scripts/sync_pv_cookbook.sh` to keep `provable-contracts*` facades pinned to `crates/facades/Cargo.toml` (`0.4.0`) while bumping `aprender*`/`apr-cli` to `0.79.x`, with `--cookbooks all` 4-cookbook sync support (`#9059`).
 
 ## [0.79.0] - 2026-12-17
 
