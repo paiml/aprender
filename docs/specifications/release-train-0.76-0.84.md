@@ -21,14 +21,14 @@ The exit gate column of each row states exactly the three gates. Non-speed bars 
 | 0.76.3 | heavy tier, runners (shipped) | #7001 #7442 #7850 #7882 #7887 #7990 #8002 | main CI, downstream CI, clean-room-p1 | heavy tier as a GATE before merge: proposed GATE, pending operator ruling (C324 item 7) | #7990 #8002 |
 | 0.76.4 | nightly, hygiene (shipped) | #7995 #8000 #8010 #8011 #7496 #7559 #7912 #7789 | main CI, downstream CI, clean-room-p1 | build-streak promotion | #7789 #7912 #7496 #7559 |
 | 0.77.0 | serve parity, first run (shipped) | #7285 #7478 #7484 #7569 #7667 | main CI, downstream CI, clean-room-p1 | #7285 cosine at or above 0.99 | #7667 |
-| 0.78.0 | ANY-MODEL Qwen CUDA receipts (shipped) | #8025 #8026 #8027 #8028 | main CI, downstream CI, clean-room-p1 | a receipt per post-3.5 Qwen model, 0 refused, cosine at or above 0.99 | none |
-| 0.79.0 | fine-tuning baseline (shipped) | #8016 #8017 #8018 | main CI, downstream CI, clean-room-p1 | baseline receipt before any optimisation; G3 green | G1 G2 C3 as baseline |
+| 0.78.0 | First Run + /v1/messages & /v1/responses wire-compat (shipped) | #8025 #8026 #8027 #8028 | main CI, downstream CI, clean-room-p1 | a receipt per post-3.5 Qwen model, 0 refused, cosine at or above 0.99 | none |
+| 0.79.0 | Speed Parity (shipped; see v0.79.0-speed-parity-spec.md) | #8016 #8017 #8018 | main CI, downstream CI, clean-room-p1 | baseline receipt before any optimisation; G3 green | G1 G2 C3 as baseline |
 | 0.79.1 | shipped (`a36e42231b`, 83/83 crates on crates.io) | — | main CI, downstream CI, clean-room-p1 | — | — |
-| 0.80.0 | speed optimisation 1 / MAIN-TRUST and WIRED-OR-GONE | #8989 #8019 #8020 #8021 | main CI, downstream CI, clean-room-p1 | budget 18 kept rows (cap <=30 rows/release) | G1 at 0.75x to 0.99x, open on its issue with receipt; G2 and C3 bars with receipt under evidence/ |
-| 0.81.0 | speed parity / AGENT-GATEWAY | #8991 #8022 #8023 | main CI, downstream CI, clean-room-p1 | cap <=30 rows/release | G1 speed bar at or above 1.0x in every cell; if not reached, ships red with interleaved receipt (R123) |
-| 0.82.0 | presentar, probar accessibility / QUANT-AND-EVAL | #8990 #7888 #7889 #7556 #7558 | main CI, downstream CI, clean-room-p1 | cap <=30 rows/release | #7558 |
-| 0.83.0 | maps runtime, lenses / SPEED-CLOSE | #8992 #7513 #7514 #7515 | main CI, downstream CI, clean-room-p1 | cap <=30 rows/release | #7515 |
-| 0.84.0 | maps realtime, bio seed / MODEL-LIFECYCLE | #8993 #7516 #7917 #7988 | main CI, downstream CI, clean-room-p1 | cap <=30 rows/release | #7917 rows, #7516, #7988 |
+| 0.80.0 | speed optimisation 1 / MAIN-TRUST and WIRED-OR-GONE | #8989 #8019 #8020 #8021 | main CI, downstream CI, clean-room-p1 | none | G1 at 0.75x to 0.99x, open on its issue with receipt; G2 and C3 bars with receipt under evidence/ |
+| 0.81.0 | speed parity / AGENT-GATEWAY | #8991 #8022 #8023 | main CI, downstream CI, clean-room-p1 | none | G1 speed bar at or above 1.0x in every cell; if not reached, ships red with interleaved receipt (R123) |
+| 0.82.0 | presentar, probar accessibility / QUANT-AND-EVAL | #8990 #7888 #7889 #7556 #7558 | main CI, downstream CI, clean-room-p1 | none | #7558 |
+| 0.83.0 | maps runtime, lenses / SPEED-CLOSE | #8992 #7513 #7514 #7515 | main CI, downstream CI, clean-room-p1 | none | #7515 |
+| 0.84.0 | maps realtime, bio seed / MODEL-LIFECYCLE | #8993 #7516 #7917 #7988 | main CI, downstream CI, clean-room-p1 | none | #7917 rows, #7516, #7988 |
 
 Epic #6532 stays open until the 0.81.0 receipt lands.
 

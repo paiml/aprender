@@ -31,8 +31,10 @@ verify_doc() {
       }
       /^\|/ {
         col1 = $2
+        col3 = $4
         gsub(/^[[:space:]]+|[[:space:]]+$/, "", col1)
-        if (col1 == v && $0 ~ ("(^|[[:space:]|,])" e "([[:space:]|,]|$)")) {
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", col3)
+        if (col1 == v && col3 ~ ("(^|[[:space:],])" e "([[:space:],]|$)")) {
           found = 1
         }
       }
@@ -148,6 +150,18 @@ EOF
     echo "FAIL: self-test (f) cross-column 0.82.0/#8990 in 0.81.0 row returned rc=$rc, expected 1" >&2
     return 1
   fi
+
+  local wrong_epic_doc="$tmpdir/wrong_epic_082.md"
+  cat > "$wrong_epic_doc" <<'EOF'
+| 0.80.0 | MAIN-TRUST | #8989 |
+| 0.81.0 | AGENT-GATEWAY | #8991 |
+| 0.82.0 | QUANT-AND-EVAL | #8999 | depends on #8990 |
+| 0.83.0 | SPEED-CLOSE | #8992 |
+| 0.84.0 | MODEL-LIFECYCLE | #8993 |
+EOF
+  rc=0
+  verify_doc "$wrong_epic_doc" 2>/dev/null || rc=$?
+  [ "$rc" -eq 1 ] || { echo "FAIL: self-test (g) wrong epic in col3 returned rc=$rc, expected 1" >&2; return 1; }
 
   echo "PASS: verify_release_train_doc.sh --self-test"
   return 0
