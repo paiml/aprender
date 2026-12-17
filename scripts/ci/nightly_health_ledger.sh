@@ -35,6 +35,12 @@ summarize_tsv() {
         printf("error: line %d has invalid date: %s\n", NR, d) > "/dev/stderr"
         err = 1; exit 2
       }
+      split(d, dp, "-"); yr = dp[1] + 0; mo = dp[2] + 0; dy = dp[3] + 0
+      maxd = (mo == 2) ? ((yr % 4 == 0 && (yr % 100 != 0 || yr % 400 == 0)) ? 29 : 28) : ((mo == 4 || mo == 6 || mo == 9 || mo == 11) ? 30 : 31)
+      if (mo < 1 || mo > 12 || dy < 1 || dy > maxd) {
+        printf("error: line %d has invalid calendar date: %s\n", NR, d) > "/dev/stderr"
+        err = 1; exit 2
+      }
       if (job == "") {
         printf("error: line %d has empty job name\n", NR) > "/dev/stderr"
         err = 1; exit 2
@@ -51,27 +57,13 @@ summarize_tsv() {
       counts[job, conc]++
     }
     END {
-      if (err) {
-        exit 2
-      }
+      if (err) exit 2
       n = 0
-      for (j in seen) {
-        n++
-        jobs[n] = j
-      }
-      if (n == 0) {
-        print "error: no valid rows in TSV file" > "/dev/stderr"
-        exit 2
-      }
-      for (i = 1; i <= n; i++) {
-        for (k = i + 1; k <= n; k++) {
-          if (jobs[i] > jobs[k]) {
-            tmp = jobs[i]
-            jobs[i] = jobs[k]
-            jobs[k] = tmp
-          }
-        }
-      }
+      for (j in seen) jobs[++n] = j
+      if (n == 0) { print "error: no valid rows in TSV file" > "/dev/stderr"; exit 2 }
+      for (i = 1; i <= n; i++)
+        for (k = i + 1; k <= n; k++)
+          if (jobs[i] > jobs[k]) { tmp = jobs[i]; jobs[i] = jobs[k]; jobs[k] = tmp }
       for (i = 1; i <= n; i++) {
         j = jobs[i]
         s = counts[j, "success"] + 0
@@ -105,12 +97,7 @@ run_self_test() {
 {"job":"lint-check","window_days":7,"runs":3,"success":1,"failure":2,"cancelled":0,"skipped":0,"pass_rate_pct":33}'
 
   if [[ "${actual}" != "${expected}" ]]; then
-    echo "FAIL (a): JSONL output mismatch" >&2
-    echo "expected:" >&2
-    echo "${expected}" >&2
-    echo "actual:" >&2
-    echo "${actual}" >&2
-    return 1
+    echo "FAIL (a): JSONL output mismatch" >&2; return 1
   fi
 
   local empty_file="${tmpdir}/empty.tsv"
@@ -118,7 +105,7 @@ run_self_test() {
   if (summarize_tsv 7 2026-12-17 "${empty_file}") >/dev/null 2>&1; then
     echo "FAIL (b): empty file should fail with rc=2" >&2; return 1
   else
-    rc=$?; [[ "${rc}" -eq 2 ]] || { echo "FAIL (b): empty file returned rc=${rc}, expected 2" >&2; return 1; }
+    rc=$?; [[ "${rc}" -eq 2 ]] || { echo "FAIL (b): empty file returned rc=${rc}" >&2; return 1; }
   fi
 
   local bad_file="${tmpdir}/bad.tsv"
@@ -126,7 +113,7 @@ run_self_test() {
   if (summarize_tsv 7 2026-12-17 "${bad_file}") >/dev/null 2>&1; then
     echo "FAIL (c): unknown conclusion should fail with rc=2" >&2; return 1
   else
-    rc=$?; [[ "${rc}" -eq 2 ]] || { echo "FAIL (c): unknown conclusion returned rc=${rc}, expected 2" >&2; return 1; }
+    rc=$?; [[ "${rc}" -eq 2 ]] || { echo "FAIL (c): unknown conclusion returned rc=${rc}" >&2; return 1; }
   fi
 
   local stale_file="${tmpdir}/stale.tsv"
@@ -134,23 +121,39 @@ run_self_test() {
   local stale_actual stale_expected
   stale_actual="$(main --window-days 7 --as-of 2026-12-17 "${stale_file}")"
   stale_expected='{"job":"build-linux","window_days":7,"runs":1,"success":1,"failure":0,"cancelled":0,"skipped":0,"pass_rate_pct":100}'
-  if [[ "${stale_actual}" != "${stale_expected}" ]]; then
-    echo "FAIL (d): stale row was not excluded by --as-of/--window-days" >&2; return 1
-  fi
+  [[ "${stale_actual}" == "${stale_expected}" ]] || { echo "FAIL (d): stale row not excluded" >&2; return 1; }
 
-  local mid_bad="${tmpdir}/mid_bad.tsv"
+  local mid_bad="${tmpdir}/mid_bad.tsv" mid_out
   printf '2026-12-15\tbuild-linux\tsuccess\nnot-a-date\tbuild-linux\tsuccess\n2026-12-16\tlint-check\tsuccess\n' > "${mid_bad}"
-  local mid_out
   if mid_out="$(summarize_tsv 7 2026-12-17 "${mid_bad}" 2>/dev/null)"; then
     echo "FAIL (e): malformed middle row should fail with rc=2" >&2; return 1
   else
-    rc=$?
-    if [[ "${rc}" -ne 2 ]] || [[ -n "${mid_out}" ]]; then
-      echo "FAIL (e): expected rc=2 and empty stdout, got rc=${rc} out=${mid_out}" >&2; return 1
-    fi
+    rc=$?; [[ "${rc}" -eq 2 && -z "${mid_out}" ]] || { echo "FAIL (e): expected rc=2 and empty stdout, got rc=${rc}" >&2; return 1; }
   fi
 
-  echo "PASS: nightly_health_ledger.sh --self-test (5/5 assertions)"
+  local cal_bad="${tmpdir}/cal_bad.tsv" cal_out
+  printf '2026-13-01\tbuild-linux\tsuccess\n' > "${cal_bad}"
+  if cal_out="$(summarize_tsv 7 2026-12-17 "${cal_bad}" 2>/dev/null)"; then
+    echo "FAIL (f): calendar-invalid date should fail with rc=2" >&2; return 1
+  else
+    rc=$?; [[ "${rc}" -eq 2 && -z "${cal_out}" ]] || { echo "FAIL (f): expected rc=2 and empty stdout, got rc=${rc}" >&2; return 1; }
+  fi
+
+  local all_stale="${tmpdir}/all_stale.tsv"
+  printf '2019-01-01\tbuild-linux\tsuccess\n' > "${all_stale}"
+  if (summarize_tsv 7 2026-12-17 "${all_stale}") >/dev/null 2>&1; then
+    echo "FAIL (g): all-stale file should fail with rc=2" >&2; return 1
+  else
+    rc=$?; [[ "${rc}" -eq 2 ]] || { echo "FAIL (g): all-stale file returned rc=${rc}, expected 2" >&2; return 1; }
+  fi
+
+  local zdenom="${tmpdir}/zdenom.tsv" zout zexp
+  printf '2026-12-16\tskip-job\tskipped\n2026-12-17\tskip-job\tcancelled\n' > "${zdenom}"
+  zout="$(summarize_tsv 7 2026-12-17 "${zdenom}")"
+  zexp='{"job":"skip-job","window_days":7,"runs":2,"success":0,"failure":0,"cancelled":1,"skipped":1,"pass_rate_pct":0}'
+  [[ "${zout}" == "${zexp}" ]] || { echo "FAIL (h): zero-denom mismatch: ${zout}" >&2; return 1; }
+
+  echo "PASS: nightly_health_ledger.sh --self-test (8/8 assertions)"
 }
 
 main() {
@@ -163,24 +166,10 @@ main() {
   as_of="$(date -u +%Y-%m-%d)"
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --window-days)
-        [[ $# -ge 2 ]] || die_input "missing value for --window-days"
-        window_days="$2"
-        shift 2
-        ;;
-      --as-of)
-        [[ $# -ge 2 ]] || die_input "missing value for --as-of"
-        as_of="$2"
-        shift 2
-        ;;
-      -*)
-        die_input "unknown option: $1"
-        ;;
-      *)
-        [[ -z "${tsv_file}" ]] || die_input "unexpected extra argument: $1"
-        tsv_file="$1"
-        shift
-        ;;
+      --window-days) [[ $# -ge 2 ]] || die_input "missing value for --window-days"; window_days="$2"; shift 2 ;;
+      --as-of) [[ $# -ge 2 ]] || die_input "missing value for --as-of"; as_of="$2"; shift 2 ;;
+      -*) die_input "unknown option: $1" ;;
+      *) [[ -z "${tsv_file}" ]] || die_input "unexpected extra argument: $1"; tsv_file="$1"; shift ;;
     esac
   done
 
