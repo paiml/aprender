@@ -12,12 +12,12 @@ json_field() {
 }
 
 write_receipt() {
-  local file="$1" tree="$2" heads_csv="$3" result="$4" culprit="$5" wall_s="$6"
+  local file="$1" tree="$2" cmd_hash="$3" heads_csv="$4" result="$5" culprit="$6" wall_s="$7"
   local host_name
   host_name=$(hostname 2>/dev/null || echo "unknown")
   mkdir -p "$(dirname "$file")"
-  printf '{"tree":"%s","heads":"%s","result":"%s","culprit":"%s","wall_s":%s,"host":"%s"}\n' \
-    "$tree" "$heads_csv" "$result" "$culprit" "$wall_s" "$host_name" > "$file"
+  printf '{"tree":"%s","cmd_hash":"%s","heads":"%s","result":"%s","culprit":"%s","wall_s":%s,"host":"%s"}\n' \
+    "$tree" "$cmd_hash" "$heads_csv" "$result" "$culprit" "$wall_s" "$host_name" > "$file"
 }
 
 merge_and_tree() {
@@ -26,7 +26,10 @@ merge_and_tree() {
   git clone --quiet --shared "$repo" "$scratch"
   git -C "$scratch" config user.email "ci@local"
   git -C "$scratch" config user.name "CI"
-  git -C "$scratch" checkout --quiet "$base"
+  local base_ref="$base"
+  git -C "$scratch" rev-parse --verify --quiet "${base_ref}^{commit}" >/dev/null || base_ref="origin/$base"
+  git -C "$scratch" rev-parse --verify --quiet "${base_ref}^{commit}" >/dev/null || { echo "INVALID_BASE $base" >&2; return 2; }
+  git -C "$scratch" checkout --quiet "$base_ref" || return 2
   local h ref
   for h in "$@"; do
     ref="$h"
@@ -88,14 +91,16 @@ run_batch() {
   fi
   local scratch; scratch=$(mktemp -d)
   trap 'rm -rf "${scratch:-}"' RETURN
-  local tree_sha; tree_sha=$(merge_and_tree "$repo" "$base" "$scratch" "${heads[@]}")
-  local receipt="$receipt_dir/$tree_sha.json"
+  local tree_sha; tree_sha=$(merge_and_tree "$repo" "$base" "$scratch" "${heads[@]}") || return $?
+  local cmd_hash; cmd_hash=$(printf '%s' "$cmd" | sha256sum | awk '{print $1}')
+  local receipt="$receipt_dir/$tree_sha-$cmd_hash.json"
   if [[ -f "$receipt" ]]; then
-    local r_tree r_res
+    local r_tree r_cmd r_res
     r_tree=$(json_field "$receipt" "tree")
+    r_cmd=$(json_field "$receipt" "cmd_hash")
     r_res=$(json_field "$receipt" "result")
-    if [[ "$r_tree" != "$tree_sha" ]]; then
-      echo "ERROR: receipt tree mismatch ($r_tree != $tree_sha)" >&2
+    if [[ "$r_tree" != "$tree_sha" || "$r_cmd" != "$cmd_hash" ]]; then
+      echo "ERROR: receipt mismatch (tree=$r_tree cmd=$r_cmd)" >&2
       return 2
     fi
     if [[ "$r_res" == "PASS" ]]; then
@@ -108,7 +113,7 @@ run_batch() {
   (cd "$scratch" && bash -c "$cmd") || rc=$?
   local wall_s=$(( SECONDS - t0 ))
   if (( rc == 0 )); then
-    write_receipt "$receipt" "$tree_sha" "$heads_csv" "PASS" "none" "$wall_s"
+    write_receipt "$receipt" "$tree_sha" "$cmd_hash" "$heads_csv" "PASS" "none" "$wall_s"
     echo "PASS $tree_sha"
     return 0
   fi
@@ -118,7 +123,7 @@ run_batch() {
   else
     culprit=$(find_culprit "$repo" "$base" "$cmd" "${heads[@]}")
   fi
-  write_receipt "$receipt" "$tree_sha" "$heads_csv" "FAIL" "$culprit" "$wall_s"
+  write_receipt "$receipt" "$tree_sha" "$cmd_hash" "$heads_csv" "FAIL" "$culprit" "$wall_s"
   echo "FAIL $tree_sha culprit=$culprit"
   return 1
 }
@@ -160,9 +165,16 @@ run_self_test() {
   sed -i 's/"tree":"[^"]*"/"tree":"0000000000000000000000000000000000000000"/' "$rfile"
   rc=0; run_batch "$repo" main "$cmd" "$rdir" g1 g2 >/dev/null 2>&1 || rc=$?
   (( rc == 2 )) || { echo "FAIL (d): rc=$rc" >&2; return 1; }
-
   rc=0; run_batch "$repo" main "$cmd" "$rdir" >/dev/null 2>&1 || rc=$?
   (( rc == 2 )) || { echo "FAIL (e): rc=$rc" >&2; return 1; }
+
+  rm -rf "${rdir:?}"
+  run_batch "$repo" main "true" "$rdir" g1 g2 >/dev/null
+  rc=0; out=$(run_batch "$repo" main "false" "$rdir" g1 g2) || rc=$?
+  (( rc == 1 )) && [[ "$out" != REUSE* ]] || { echo "FAIL (f): rc=$rc out=$out" >&2; return 1; }
+  rm -rf "${rdir:?}"
+  rc=0; run_batch "$repo" no-such-ref-xyz "true" "$rdir" g1 g2 >/dev/null 2>&1 || rc=$?
+  (( rc == 2 )) && [[ -z "$(find "$rdir" -name '*.json' 2>/dev/null)" ]] || { echo "FAIL (g): rc=$rc" >&2; return 1; }
   echo "SELF-TEST PASS"
 }
 
