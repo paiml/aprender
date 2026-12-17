@@ -236,6 +236,51 @@ pub fn render_official(
     )
 }
 
+/// Rewrite HuggingFace `{% generation %}` / `{% endgeneration %}` Jinja extension
+/// tags (and whitespace-control variants `{%- ... -%}`, `{%+ ... +%}`) into Jinja
+/// comments (`{# ... #}`) before `minijinja` compilation (#8079).
+///
+/// The `generation` extension marks assistant-response spans for training loss
+/// masking and is a no-op during inference rendering. Preserving the delimiter
+/// modifiers (`-`/`+`) inside `{# ... #}` keeps identical whitespace-trimming
+/// semantics and line numbers while preventing `unknown statement generation`.
+pub(crate) fn normalize_generation_blocks(template: &str) -> std::borrow::Cow<'_, str> {
+    if !template.contains("generation") {
+        return std::borrow::Cow::Borrowed(template);
+    }
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    let mut changed = false;
+    while let Some(open) = rest.find("{%") {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 2..];
+        let Some(close) = after_open.find("%}") else {
+            out.push_str(&rest[open..]);
+            rest = "";
+            break;
+        };
+        let inner = &after_open[..close];
+        let no_prefix = inner.strip_prefix(['-', '+']).unwrap_or(inner);
+        let kw = no_prefix.strip_suffix(['-', '+']).unwrap_or(no_prefix).trim();
+        if kw == "generation" || kw == "endgeneration" {
+            out.push_str("{#");
+            out.push_str(inner);
+            out.push_str("#}");
+            changed = true;
+        } else {
+            out.push_str("{%");
+            out.push_str(inner);
+            out.push_str("%}");
+        }
+        rest = &after_open[close + 2..];
+    }
+    if !changed {
+        return std::borrow::Cow::Borrowed(template);
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
 /// [`render_official`] with the request's OpenAI `tools` array (#4650).
 ///
 /// Qwen2.5, Qwen3 and Qwen3.5 templates gate their whole `# Tools` system block on
@@ -271,7 +316,8 @@ pub fn render_official_with_tools(
             ))
         },
     );
-    env.add_template("chat", chat_template)
+    let normalized = normalize_generation_blocks(chat_template);
+    env.add_template("chat", &normalized)
         .map_err(|e| RealizarError::FormatError {
             reason: format!("model chat_template does not parse: {e}"),
         })?;
