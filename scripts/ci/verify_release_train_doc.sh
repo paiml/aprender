@@ -78,90 +78,38 @@ EOF
 
   local rc=0
   verify_doc "$good_doc" || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    echo "FAIL: self-test (a) complete fixture returned rc=$rc, expected 0" >&2
-    return 1
-  fi
-
-  rc=0
-  verify_doc "$bad_doc" 2>/dev/null || rc=$?
-  if [ "$rc" -ne 1 ]; then
-    echo "FAIL: self-test (b) missing 0.82.0 returned rc=$rc, expected 1" >&2
-    return 1
-  fi
-
-  rc=0
-  verify_doc "$empty_doc" 2>/dev/null || rc=$?
-  if [ "$rc" -ne 2 ]; then
-    echo "FAIL: self-test (c) empty file returned rc=$rc, expected 2" >&2
-    return 1
-  fi
-
-  rc=0
-  verify_doc "$tmpdir/nonexistent.md" 2>/dev/null || rc=$?
-  if [ "$rc" -ne 2 ]; then
-    echo "FAIL: self-test (c) missing file returned rc=$rc, expected 2" >&2
-    return 1
-  fi
+  [ "$rc" -eq 0 ] || { echo "FAIL: self-test (a) rc=$rc" >&2; return 1; }
+  rc=0; verify_doc "$bad_doc" 2>/dev/null || rc=$?
+  [ "$rc" -eq 1 ] || { echo "FAIL: self-test (b) rc=$rc" >&2; return 1; }
+  rc=0; verify_doc "$empty_doc" 2>/dev/null || rc=$?
+  [ "$rc" -eq 2 ] || { echo "FAIL: self-test (c) empty rc=$rc" >&2; return 1; }
+  rc=0; verify_doc "$tmpdir/nonexistent.md" 2>/dev/null || rc=$?
+  [ "$rc" -eq 2 ] || { echo "FAIL: self-test (c) missing rc=$rc" >&2; return 1; }
 
   local substr_doc="$tmpdir/substr_082.md"
-  cat > "$substr_doc" <<'EOF'
-| 0.80.0 | MAIN-TRUST | #8989 |
-| 0.81.0 | AGENT-GATEWAY | #8991 |
-| 10.82.0 | QUANT-AND-EVAL | #89900 |
-| 0.83.0 | SPEED-CLOSE | #8992 |
-| 0.84.0 | MODEL-LIFECYCLE | #8993 |
-EOF
-
-  rc=0
-  verify_doc "$substr_doc" 2>/dev/null || rc=$?
-  if [ "$rc" -ne 1 ]; then
-    echo "FAIL: self-test (d) substring 10.82.0/#89900 returned rc=$rc, expected 1" >&2
-    return 1
-  fi
+  printf '| 0.80.0 | MAIN-TRUST | #8989 |\n| 0.81.0 | AGENT-GATEWAY | #8991 |\n| 10.82.0 | QUANT-AND-EVAL | #89900 |\n| 0.83.0 | SPEED-CLOSE | #8992 |\n| 0.84.0 | MODEL-LIFECYCLE | #8993 |\n' > "$substr_doc"
+  rc=0; verify_doc "$substr_doc" 2>/dev/null || rc=$?
+  [ "$rc" -eq 1 ] || { echo "FAIL: self-test (d) rc=$rc" >&2; return 1; }
 
   local prose_doc="$tmpdir/prose_082.md"
-  cat > "$prose_doc" <<'EOF'
-| 0.80.0 | MAIN-TRUST | #8989 |
-| 0.81.0 | AGENT-GATEWAY | #8991 |
-Release 0.82.0 is tracked in #8990 in prose only.
-| 0.83.0 | SPEED-CLOSE | #8992 |
-| 0.84.0 | MODEL-LIFECYCLE | #8993 |
-EOF
-
-  rc=0
-  verify_doc "$prose_doc" 2>/dev/null || rc=$?
-  if [ "$rc" -ne 1 ]; then
-    echo "FAIL: self-test (e) prose-only 0.82.0/#8990 returned rc=$rc, expected 1" >&2
-    return 1
-  fi
+  printf '| 0.80.0 | MAIN-TRUST | #8989 |\n| 0.81.0 | AGENT-GATEWAY | #8991 |\nRelease 0.82.0 is tracked in #8990 in prose only.\n| 0.83.0 | SPEED-CLOSE | #8992 |\n| 0.84.0 | MODEL-LIFECYCLE | #8993 |\n' > "$prose_doc"
+  rc=0; verify_doc "$prose_doc" 2>/dev/null || rc=$?
+  [ "$rc" -eq 1 ] || { echo "FAIL: self-test (e) rc=$rc" >&2; return 1; }
 
   local cross_col_doc="$tmpdir/cross_col_082.md"
-  cat > "$cross_col_doc" <<'EOF'
-| 0.80.0 | MAIN-TRUST | #8989 |
-| 0.81.0 | AGENT-GATEWAY (see 0.82.0 #8990) | #8991 |
-| 0.83.0 | SPEED-CLOSE | #8992 |
-| 0.84.0 | MODEL-LIFECYCLE | #8993 |
-EOF
-
-  rc=0
-  verify_doc "$cross_col_doc" 2>/dev/null || rc=$?
-  if [ "$rc" -ne 1 ]; then
-    echo "FAIL: self-test (f) cross-column 0.82.0/#8990 in 0.81.0 row returned rc=$rc, expected 1" >&2
-    return 1
-  fi
+  printf '| 0.80.0 | MAIN-TRUST | #8989 |\n| 0.81.0 | AGENT-GATEWAY (see 0.82.0 #8990) | #8991 |\n| 0.83.0 | SPEED-CLOSE | #8992 |\n| 0.84.0 | MODEL-LIFECYCLE | #8993 |\n' > "$cross_col_doc"
+  rc=0; verify_doc "$cross_col_doc" 2>/dev/null || rc=$?
+  [ "$rc" -eq 1 ] || { echo "FAIL: self-test (f) rc=$rc" >&2; return 1; }
 
   local wrong_epic_doc="$tmpdir/wrong_epic_082.md"
-  cat > "$wrong_epic_doc" <<'EOF'
-| 0.80.0 | MAIN-TRUST | #8989 |
-| 0.81.0 | AGENT-GATEWAY | #8991 |
-| 0.82.0 | QUANT-AND-EVAL | #8999 | depends on #8990 |
-| 0.83.0 | SPEED-CLOSE | #8992 |
-| 0.84.0 | MODEL-LIFECYCLE | #8993 |
-EOF
-  rc=0
-  verify_doc "$wrong_epic_doc" 2>/dev/null || rc=$?
-  [ "$rc" -eq 1 ] || { echo "FAIL: self-test (g) wrong epic in col3 returned rc=$rc, expected 1" >&2; return 1; }
+  printf '| 0.80.0 | MAIN-TRUST | #8989 |\n| 0.81.0 | AGENT-GATEWAY | #8991 |\n| 0.82.0 | QUANT-AND-EVAL | #8999 | depends on #8990 |\n| 0.83.0 | SPEED-CLOSE | #8992 |\n| 0.84.0 | MODEL-LIFECYCLE | #8993 |\n' > "$wrong_epic_doc"
+  rc=0; verify_doc "$wrong_epic_doc" 2>/dev/null || rc=$?
+  [ "$rc" -eq 1 ] || { echo "FAIL: self-test (g) rc=$rc" >&2; return 1; }
+
+  local wrong_row_doc="$tmpdir/wrong_row_082.md"
+  printf '| 0.80.0 | MAIN-TRUST | #8989 |\n| 0.81.0 | AGENT-GATEWAY | #8991 |\n| 0.83.0 | SPEED-CLOSE | #8992 #8990 |\n| 0.84.0 | MODEL-LIFECYCLE | #8993 |\n' > "$wrong_row_doc"
+  rc=0; verify_doc "$wrong_row_doc" 2>/dev/null || rc=$?
+  [ "$rc" -eq 1 ] || { echo "FAIL: self-test (h) rc=$rc" >&2; return 1; }
 
   echo "PASS: verify_release_train_doc.sh --self-test"
   return 0
