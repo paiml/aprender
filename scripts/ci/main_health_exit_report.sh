@@ -31,12 +31,11 @@ run_report() {
       }
       return ""
     }
-    function valid_date(d,    m, day) {
-      m = substr(d, 6, 2) + 0; day = substr(d, 9, 2) + 0
-      if (m < 1 || m > 12 || day < 1 || day > 31) return 0
-      if (m == 2 && day > 29) return 0
-      if ((m == 4 || m == 6 || m == 9 || m == 11) && day > 30) return 0
-      return 1
+    function valid_date(d,    y, m, day, maxd) {
+      y = substr(d, 1, 4) + 0; m = substr(d, 6, 2) + 0; day = substr(d, 9, 2) + 0
+      if (m < 1 || m > 12 || day < 1) return 0
+      maxd = (m == 2) ? ((y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) ? 29 : 28) : ((m == 4 || m == 6 || m == 9 || m == 11) ? 30 : 31)
+      return (day <= maxd)
     }
     BEGIN { err = 0; rows = 0; distinct_days = 0; commits = 0; judged = 0; green = 0; never = 0 }
     /^[[:space:]]*$/ { next }
@@ -99,71 +98,65 @@ run_self_test() {
   done
   local out_a rc_a=0
   out_a=$(run_report 7 1 "2026-12-17" "$tmpdir/healthy.jsonl") || rc_a=$?
-  if [ "$rc_a" -ne 0 ]; then
-    printf 'FAIL (a) expected rc=0 under --strict, got %d\n' "$rc_a" >&2
-    exit 1
-  fi
-  case "$out_a" in
-    *'STATUS: PASS'*) ;;
-    *) printf 'FAIL (a) expected STATUS: PASS, got: %s\n' "$out_a" >&2; exit 1 ;;
-  esac
+  [ "$rc_a" -eq 0 ] || { printf 'FAIL (a) rc=%d\n' "$rc_a" >&2; exit 1; }
+  case "$out_a" in *'STATUS: PASS'*) ;; *) printf 'FAIL (a) out=%s\n' "$out_a" >&2; exit 1 ;; esac
 
-  # (b) Degraded fixture (green_share < 85%, never_judged > 5%) -> STATUS: WARN, rc=1 strict, rc=0 LAB
+  # (b) Degraded fixture -> STATUS: WARN, rc=1 strict, rc=0 LAB
   : > "$tmpdir/degraded.jsonl"
   for i in 1 2 3 4 5 6 7; do
     printf '{"date":"2026-12-1%d","commits":10,"judged":9,"green_judged":7,"never_judged":1,"longest_red_stretch":2,"median_time_to_green_s":1200}\n' "$i" >> "$tmpdir/degraded.jsonl"
   done
   local out_b rc_b_strict=0 rc_b_lab=0
   out_b=$(run_report 7 1 "2026-12-17" "$tmpdir/degraded.jsonl") || rc_b_strict=$?
-  if [ "$rc_b_strict" -ne 1 ]; then
-    printf 'FAIL (b) expected rc=1 under --strict, got %d\n' "$rc_b_strict" >&2
-    exit 1
-  fi
-  case "$out_b" in
-    *'STATUS: WARN'*) ;;
-    *) printf 'FAIL (b) expected STATUS: WARN, got: %s\n' "$out_b" >&2; exit 1 ;;
-  esac
+  [ "$rc_b_strict" -eq 1 ] || { printf 'FAIL (b) strict rc=%d\n' "$rc_b_strict" >&2; exit 1; }
+  case "$out_b" in *'STATUS: WARN'*) ;; *) printf 'FAIL (b) out=%s\n' "$out_b" >&2; exit 1 ;; esac
   run_report 7 0 "2026-12-17" "$tmpdir/degraded.jsonl" >/dev/null || rc_b_lab=$?
-  if [ "$rc_b_lab" -ne 0 ]; then
-    printf 'FAIL (b) expected rc=0 in LAB mode, got %d\n' "$rc_b_lab" >&2
-    exit 1
-  fi
+  [ "$rc_b_lab" -eq 0 ] || { printf 'FAIL (b) lab rc=%d\n' "$rc_b_lab" >&2; exit 1; }
 
   # (c) Empty file -> rc=2 (anti-vacuity)
   : > "$tmpdir/empty.jsonl"
   local rc_c=0
   run_report 7 0 "2026-12-17" "$tmpdir/empty.jsonl" 2>/dev/null || rc_c=$?
-  if [ "$rc_c" -ne 2 ]; then printf 'FAIL (c) expected rc=2 for empty file, got %d\n' "$rc_c" >&2; exit 1; fi
+  [ "$rc_c" -eq 2 ] || { printf 'FAIL (c) rc=%d\n' "$rc_c" >&2; exit 1; }
 
-  # (d) 7 stale rows (2025-01-01..2025-01-07) with --as-of 2026-12-17 --days 7 --strict -> rc=1
+  # (d) 7 stale rows (2025-01-01..07) with --as-of 2026-12-17 --days 7 --strict -> rc=1
   : > "$tmpdir/stale.jsonl"
   for i in 1 2 3 4 5 6 7; do
     printf '{"date":"2025-01-0%d","commits":10,"judged":10,"green_judged":9,"never_judged":0,"longest_red_stretch":1,"median_time_to_green_s":900}\n' "$i" >> "$tmpdir/stale.jsonl"
   done
   local rc_d=0
   run_report 7 1 "2026-12-17" "$tmpdir/stale.jsonl" >/dev/null || rc_d=$?
-  if [ "$rc_d" -ne 1 ]; then
-    printf 'FAIL (d) expected rc=1 for stale 2025 rows under --strict, got %d\n' "$rc_d" >&2
-    exit 1
-  fi
+  [ "$rc_d" -eq 1 ] || { printf 'FAIL (d) rc=%d\n' "$rc_d" >&2; exit 1; }
 
-  # (e) Single healthy row on 2026-12-17 with --as-of 2026-12-17 --days 7 --strict -> rc=1
+  # (e) Single healthy row under 7d --strict -> rc=1
   printf '{"date":"2026-12-17","commits":10,"judged":10,"green_judged":9,"never_judged":0,"longest_red_stretch":1,"median_time_to_green_s":900}\n' > "$tmpdir/single.jsonl"
   local rc_e=0
   run_report 7 1 "2026-12-17" "$tmpdir/single.jsonl" >/dev/null || rc_e=$?
-  if [ "$rc_e" -ne 1 ]; then
-    printf 'FAIL (e) expected rc=1 for single row under 7d --strict, got %d\n' "$rc_e" >&2
-    exit 1
-  fi
+  [ "$rc_e" -eq 1 ] || { printf 'FAIL (e) rc=%d\n' "$rc_e" >&2; exit 1; }
 
   # (f) 7 healthy rows + 1 trailing garbage line -> rc=2 and empty stdout
   cp "$tmpdir/healthy.jsonl" "$tmpdir/garbage.jsonl"
   printf 'not-json-garbage\n' >> "$tmpdir/garbage.jsonl"
   local out_f rc_f=0
   out_f=$(run_report 7 1 "2026-12-17" "$tmpdir/garbage.jsonl" 2>/dev/null) || rc_f=$?
-  if [ "$rc_f" -ne 2 ] || [ -n "$out_f" ]; then
-    printf 'FAIL (f) expected rc=2 and empty stdout, got rc=%d out=%s\n' "$rc_f" "$out_f" >&2; exit 1
-  fi
+  [ "$rc_f" -eq 2 ] && [ -z "$out_f" ] || { printf 'FAIL (f) rc=%d out=%s\n' "$rc_f" "$out_f" >&2; exit 1; }
+
+  # (g) Mixed file: 6 valid rows + 2026-13-01 -> rc=2 and empty stdout
+  head -n 6 "$tmpdir/healthy.jsonl" > "$tmpdir/bad_month.jsonl"
+  printf '{"date":"2026-13-01","commits":10,"judged":10,"green_judged":0,"never_judged":0,"longest_red_stretch":1,"median_time_to_green_s":900}\n' >> "$tmpdir/bad_month.jsonl"
+  local out_g rc_g=0
+  out_g=$(run_report 7 1 "2026-12-17" "$tmpdir/bad_month.jsonl" 2>/dev/null) || rc_g=$?
+  [ "$rc_g" -eq 2 ] && [ -z "$out_g" ] || { printf 'FAIL (g) rc=%d out=%s\n' "$rc_g" "$out_g" >&2; exit 1; }
+
+  # (h) Mixed file: 6 valid Feb rows + non-leap 2026-02-29 -> rc=2 and empty stdout
+  : > "$tmpdir/bad_leap.jsonl"
+  for i in 3 4 5 6 7 8; do
+    printf '{"date":"2026-02-2%d","commits":10,"judged":10,"green_judged":9,"never_judged":0,"longest_red_stretch":1,"median_time_to_green_s":900}\n' "$i" >> "$tmpdir/bad_leap.jsonl"
+  done
+  printf '{"date":"2026-02-29","commits":10,"judged":10,"green_judged":9,"never_judged":0,"longest_red_stretch":1,"median_time_to_green_s":900}\n' >> "$tmpdir/bad_leap.jsonl"
+  local out_h rc_h=0
+  out_h=$(run_report 7 1 "2026-02-28" "$tmpdir/bad_leap.jsonl" 2>/dev/null) || rc_h=$?
+  [ "$rc_h" -eq 2 ] && [ -z "$out_h" ] || { printf 'FAIL (h) rc=%d out=%s\n' "$rc_h" "$out_h" >&2; exit 1; }
 
   printf 'PASS: main_health_exit_report.sh self-test\n'
 }
