@@ -116,7 +116,9 @@
 #[macro_use]
 #[allow(unused_macros, unused_variables)]
 mod generated_contracts;
-pub mod alias_lock;
+/// Unwired 0.79 prototype — kept test-only until ML-07 (WG-05, Refs #8989).
+#[cfg(test)]
+mod alias_lock;
 pub mod aliases;
 pub mod bundle;
 pub mod cache;
