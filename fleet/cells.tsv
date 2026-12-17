@@ -1,4 +1,4 @@
-# measured 2026-12-17T16:34:32Z
+# measured 2026-12-17T16:49:32Z
 lambda-labs	apr	RED	behind (installed v0.76.1@1ef3151, target v0.79.0@4f8d09f)
 lambda-labs	pv	RED	behind (installed v0.76.1@1ef3151, target v0.79.0@4f8d09f)
 lambda-labs	forjar	RED	behind (installed nightly@2eae097, target v1.35.0@fd77f44)
@@ -15,7 +15,7 @@ gx10	apr	GREEN	ok (installed v0.79.0@4f8d09f, target v0.79.0@4f8d09f)
 gx10	pv	GREEN	ok (installed v0.79.0@4f8d09f, target v0.79.0@4f8d09f)
 gx10	forjar	RED	behind (installed nightly@8515b5e, target v1.35.0@fd77f44)
 gx10	bashrs	GREEN	ok (installed v7.6.0@f696aa6, target v7.6.0@f696aa6)
-gx10	pmat	RED	behind (installed v3.48.3@87376fe, target v3.48.4@80809d7)
+gx10	pmat	GREEN	ok (installed v3.48.4@80809d7, target v3.48.4@80809d7)
 gx10	pzsh	GREEN	no-sha (installed nightly@b42cbbc, target nightly@b42cbbc)
 gx10	copia	GREEN	no-sha (installed nightly@d44c12a, target nightly@d44c12a)
 gx10	rmedia	RED	behind (installed v-rmedia-cli-0.9.8@9305f25, target v-rmedia-cli-0.9.12@2975b5d)
