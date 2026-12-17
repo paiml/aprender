@@ -71,7 +71,7 @@ summarize_tsv() {
         c = counts[j, "cancelled"] + 0
         sk = counts[j, "skipped"] + 0
         r = runs[j] + 0
-        denom = s + f
+        denom = s + f + c
         pct = (denom == 0) ? 0 : int((100 * s) / denom)
         ej = j
         gsub(/\\/, "\\\\", ej)
@@ -102,19 +102,13 @@ run_self_test() {
 
   local empty_file="${tmpdir}/empty.tsv"
   : > "${empty_file}"
-  if (summarize_tsv 7 2026-12-17 "${empty_file}") >/dev/null 2>&1; then
-    echo "FAIL (b): empty file should fail with rc=2" >&2; return 1
-  else
-    rc=$?; [[ "${rc}" -eq 2 ]] || { echo "FAIL (b): empty file returned rc=${rc}" >&2; return 1; }
-  fi
+  rc=0; (summarize_tsv 7 2026-12-17 "${empty_file}") >/dev/null 2>&1 || rc=$?
+  [[ "${rc}" -eq 2 ]] || { echo "FAIL (b): empty file rc=${rc}" >&2; return 1; }
 
   local bad_file="${tmpdir}/bad.tsv"
   printf '2026-12-15\tbuild-linux\tbogus\n' > "${bad_file}"
-  if (summarize_tsv 7 2026-12-17 "${bad_file}") >/dev/null 2>&1; then
-    echo "FAIL (c): unknown conclusion should fail with rc=2" >&2; return 1
-  else
-    rc=$?; [[ "${rc}" -eq 2 ]] || { echo "FAIL (c): unknown conclusion returned rc=${rc}" >&2; return 1; }
-  fi
+  rc=0; (summarize_tsv 7 2026-12-17 "${bad_file}") >/dev/null 2>&1 || rc=$?
+  [[ "${rc}" -eq 2 ]] || { echo "FAIL (c): unknown conclusion rc=${rc}" >&2; return 1; }
 
   local stale_file="${tmpdir}/stale.tsv"
   printf '2019-01-01\tbuild-linux\tfailure\n2026-12-15\tbuild-linux\tsuccess\n' > "${stale_file}"
@@ -125,18 +119,23 @@ run_self_test() {
 
   local mid_bad="${tmpdir}/mid_bad.tsv" mid_out
   printf '2026-12-15\tbuild-linux\tsuccess\nnot-a-date\tbuild-linux\tsuccess\n2026-12-16\tlint-check\tsuccess\n' > "${mid_bad}"
-  if mid_out="$(summarize_tsv 7 2026-12-17 "${mid_bad}" 2>/dev/null)"; then
-    echo "FAIL (e): malformed middle row should fail with rc=2" >&2; return 1
-  else
-    rc=$?; [[ "${rc}" -eq 2 && -z "${mid_out}" ]] || { echo "FAIL (e): expected rc=2 and empty stdout, got rc=${rc}" >&2; return 1; }
-  fi
+  rc=0; mid_out="$(summarize_tsv 7 2026-12-17 "${mid_bad}" 2>/dev/null)" || rc=$?
+  [[ "${rc}" -eq 2 && -z "${mid_out}" ]] || { echo "FAIL (e): malformed middle row rc=${rc}" >&2; return 1; }
 
   local cal_bad="${tmpdir}/cal_bad.tsv" cal_out
-  printf '2026-13-01\tbuild-linux\tsuccess\n' > "${cal_bad}"
+  printf '2026-12-16\tbuild-linux\tsuccess\n2026-13-01\tbuild-linux\tfailure\n' > "${cal_bad}"
   if cal_out="$(summarize_tsv 7 2026-12-17 "${cal_bad}" 2>/dev/null)"; then
     echo "FAIL (f): calendar-invalid date should fail with rc=2" >&2; return 1
   else
     rc=$?; [[ "${rc}" -eq 2 && -z "${cal_out}" ]] || { echo "FAIL (f): expected rc=2 and empty stdout, got rc=${rc}" >&2; return 1; }
+  fi
+
+  local leap_bad="${tmpdir}/leap_bad.tsv" leap_out
+  printf '2026-02-28\tbuild-linux\tsuccess\n2026-02-29\tbuild-linux\tfailure\n' > "${leap_bad}"
+  if leap_out="$(summarize_tsv 7 2026-02-28 "${leap_bad}" 2>/dev/null)"; then
+    echo "FAIL (f2): non-leap 2026-02-29 should fail with rc=2" >&2; return 1
+  else
+    rc=$?; [[ "${rc}" -eq 2 && -z "${leap_out}" ]] || { echo "FAIL (f2): expected rc=2 and empty stdout, got rc=${rc}" >&2; return 1; }
   fi
 
   local all_stale="${tmpdir}/all_stale.tsv"
@@ -153,7 +152,13 @@ run_self_test() {
   zexp='{"job":"skip-job","window_days":7,"runs":2,"success":0,"failure":0,"cancelled":1,"skipped":1,"pass_rate_pct":0}'
   [[ "${zout}" == "${zexp}" ]] || { echo "FAIL (h): zero-denom mismatch: ${zout}" >&2; return 1; }
 
-  echo "PASS: nightly_health_ledger.sh --self-test (8/8 assertions)"
+  local cdenom="${tmpdir}/cdenom.tsv" cout cexp
+  printf '2026-12-17\tflaky-job\tsuccess\n2026-12-17\tflaky-job\tcancelled\n2026-12-17\tflaky-job\tcancelled\n2026-12-17\tflaky-job\tcancelled\n2026-12-17\tflaky-job\tcancelled\n2026-12-17\tflaky-job\tcancelled\n2026-12-17\tflaky-job\tcancelled\n' > "${cdenom}"
+  cout="$(summarize_tsv 7 2026-12-17 "${cdenom}")"
+  cexp='{"job":"flaky-job","window_days":7,"runs":7,"success":1,"failure":0,"cancelled":6,"skipped":0,"pass_rate_pct":14}'
+  [[ "${cout}" == "${cexp}" ]] || { echo "FAIL (i): cancelled-in-denom mismatch: ${cout}" >&2; return 1; }
+
+  echo "PASS: nightly_health_ledger.sh --self-test (10/10 assertions)"
 }
 
 main() {
