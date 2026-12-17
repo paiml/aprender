@@ -63,7 +63,7 @@ fn surface_1_cli_verbs_help_version_and_fail_closed() {
     assert!(!String::from_utf8_lossy(&ver.stdout).trim().is_empty());
 
     for verb in [
-        "inspect", "validate", "lint", "run", "qa", "test", "trace", "pv",
+        "inspect", "validate", "lint", "run", "qa", "test", "trace", "pv", "contract",
     ] {
         let out = apr_cmd(&[verb, "--help"]);
         assert!(

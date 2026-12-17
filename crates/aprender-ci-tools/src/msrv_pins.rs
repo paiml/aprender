@@ -71,6 +71,12 @@ fn visit_manifest_entry(
 ) -> Result<(), String> {
     let path = entry.path();
     let name = entry.file_name();
+    if matches!(
+        name.to_str(),
+        Some(".git" | "target" | "node_modules" | ".cargo")
+    ) {
+        return Ok(());
+    }
     let ft = entry.file_type().map_err(|e| e.to_string())?;
     if ft.is_symlink() {
         let rel = rel_path(root, &path)?;
@@ -83,12 +89,7 @@ fn visit_manifest_entry(
         ));
     }
     if ft.is_dir() {
-        if !matches!(
-            name.to_str(),
-            Some(".git" | "target" | "node_modules" | ".cargo")
-        ) {
-            walk_manifests(root, &path, out)?;
-        }
+        walk_manifests(root, &path, out)?;
         return Ok(());
     }
     if ft.is_file() && name == "Cargo.toml" {
