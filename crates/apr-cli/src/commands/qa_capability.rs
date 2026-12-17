@@ -321,14 +321,25 @@ pub(crate) fn ssm_gate_result<'n>(
     backend: Backend,
     duration: Duration,
 ) -> Option<GateResult> {
+    ssm_gate_result_with_gpu(arch, tensor_names, backend, false, duration)
+}
+
+/// Same as [`ssm_gate_result`], failing closed for `qwen4exp` when `force_gpu` (`--gpu`) is set.
+#[cfg(feature = "inference")]
+pub(crate) fn ssm_gate_result_with_gpu<'n>(
+    arch: &str,
+    tensor_names: impl IntoIterator<Item = &'n str>,
+    backend: Backend,
+    force_gpu: bool,
+    duration: Duration,
+) -> Option<GateResult> {
     let CapabilityVerdict::Declined(reason) = hybrid_ssm_verdict(arch, tensor_names, backend)
     else {
         return None;
     };
-    if backend == Backend::Gpu
-        && (cpu_forward_handles(arch) || super::qwen4_run::is_qwen4_gguf_arch(arch))
-    {
-        let msg = if super::qwen4_run::is_qwen4_gguf_arch(arch) {
+    let is_qwen4 = super::qwen4_run::is_qwen4_gguf_arch(arch);
+    if backend == Backend::Gpu && (cpu_forward_handles(arch) || (is_qwen4 && !force_gpu)) {
+        let msg = if is_qwen4 {
             reason
         } else {
             cpu_only_pass_message(arch)
@@ -341,9 +352,14 @@ pub(crate) fn ssm_gate_result<'n>(
             duration,
         ));
     }
+    let fail_msg = if is_qwen4 && force_gpu {
+        format!("Architecture '{arch}' has no GPU forward yet (--gpu refused); omit --gpu to run CPU Qwen4CpuRunner (#8079)")
+    } else {
+        reason
+    };
     Some(GateResult::failed(
         "capability_match",
-        &reason,
+        &fail_msg,
         Some(1.0),
         Some(0.0),
         duration,

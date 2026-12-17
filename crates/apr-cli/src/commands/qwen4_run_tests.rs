@@ -29,7 +29,8 @@ fn qwen4_arch_normalization_matches_only_qwen4() {
 #[test]
 fn qa_capability_admits_qwen4exp_cpu_and_skips_gpu_honestly() {
     use crate::commands::qa_capability::{
-        hybrid_ssm_verdict, is_cpu_only_architecture, ssm_gate_result, Backend, CapabilityVerdict,
+        hybrid_ssm_verdict, is_cpu_only_architecture, ssm_gate_result, ssm_gate_result_with_gpu,
+        Backend, CapabilityVerdict,
     };
     use std::time::Duration;
 
@@ -54,8 +55,21 @@ fn qa_capability_admits_qwen4exp_cpu_and_skips_gpu_honestly() {
         .expect("GPU ssm_gate_result must return CPU-only PASS");
     assert!(
         gate.passed,
-        "Capability Match must PASS on CPU for qwen4exp: {}",
+        "Capability Match must PASS on CPU for qwen4exp when force_gpu=false: {}",
         gate.message
+    );
+    let forced_gpu_gate = ssm_gate_result_with_gpu(
+        "qwen4exp",
+        tensors,
+        Backend::Gpu,
+        true,
+        Duration::from_millis(1),
+    )
+    .expect("forced --gpu on qwen4exp must return explicit FAIL");
+    assert!(
+        !forced_gpu_gate.passed && forced_gpu_gate.message.contains("--gpu refused"),
+        "Capability Match must FAIL when force_gpu=true on qwen4exp: {}",
+        forced_gpu_gate.message
     );
 }
 
