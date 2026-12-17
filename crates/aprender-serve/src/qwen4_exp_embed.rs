@@ -1191,7 +1191,16 @@ mod tests {
         };
         let t = std::time::Instant::now();
         assert_eq!(head_tables(&c).map(|t| t.len()), Ok(256));
-        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        let budget = if cfg!(debug_assertions) {
+            std::time::Duration::from_secs(5)
+        } else {
+            std::time::Duration::from_secs(1)
+        };
+        let elapsed = t.elapsed();
+        assert!(
+            elapsed < budget,
+            "head_tables took {elapsed:?} (budget {budget:?})"
+        );
     }
 
     #[test]

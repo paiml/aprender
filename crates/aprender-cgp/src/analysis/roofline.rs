@@ -725,11 +725,13 @@ mod tests {
     fn test_empirical_flops_positive() {
         let flops = measure_peak_flops_single_core();
         assert!(flops > 0.0, "Measured FLOPS must be positive, got {flops}");
-        // Single-core should be at least 1 GFLOP/s on any modern CPU
+        // Single-core should be at least 1 GFLOP/s in release (0.1 GFLOP/s in unoptimized debug builds under CI contention)
+        let min_flops = if cfg!(debug_assertions) { 0.1e9 } else { 1.0e9 };
         assert!(
-            flops > 1.0e9,
-            "Single-core FLOPS {:.1} GFLOP/s suspiciously low",
-            flops / 1e9
+            flops > min_flops,
+            "Single-core FLOPS {:.1} GFLOP/s suspiciously low (min {:.1})",
+            flops / 1e9,
+            min_flops / 1e9
         );
     }
 
