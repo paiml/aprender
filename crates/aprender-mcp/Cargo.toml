@@ -57,7 +57,7 @@ inventory = { version = "0.3", optional = true }
 # dep so PR 1 is a zero-behaviour-change patch — the dispatcher still runs on
 # the hand-rolled JSON-RPC loop in server.rs until PR 2 wires pmcp::Server
 # behind the `pmcp-dispatcher` feature flag.
-pmcp = { version = "2.3", optional = true }
+pmcp = { version = "2.27", optional = true }
 # FALSIFY-MCP-006: SIGTERM/SIGKILL for cancelling in-flight `apr.run` subprocesses.
 # nix 0.29 is already in the workspace lockfile (pulled in by other crates).
 [target.'cfg(unix)'.dependencies]
