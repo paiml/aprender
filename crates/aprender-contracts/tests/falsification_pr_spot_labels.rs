@@ -2948,3 +2948,36 @@ fn agy18_two_file_workflow_call_cycle_is_red_in_all_three_judges() {
     let b = "on: workflow_call\njobs:\n  call:\n    uses: ./.github/workflows/a.yml\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
     agy18_all_judges_refuse(&[("a.yml", a), ("b.yml", b)]);
 }
+
+#[test]
+fn r845_binary_release_control_jobs_carry_x64_and_release() {
+    let path = repo().join(".github/workflows/binary-release.yml");
+    let text = fs::read_to_string(&path).expect("read binary-release.yml");
+    let doc: Value = serde_yaml::from_str(&text).expect("parse binary-release.yml");
+    let jobs = doc["jobs"].as_mapping().expect("jobs mapping");
+    let mut expected = ["self-hosted", "linux", "x64", "clean-room", "release"];
+    expected.sort_unstable();
+    let mut failures = Vec::new();
+    for job in ["assets", "verify-apr-assets", "summary", "cut", "ticket"] {
+        let seq = jobs[Value::String(job.into())]["runs-on"]
+            .as_sequence()
+            .unwrap_or_else(|| panic!("jobs.{job}.runs-on is not a sequence"));
+        let mut actual: Vec<String> = seq
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .unwrap_or_else(|| panic!("jobs.{job}.runs-on element {v:?} is not a string"))
+                    .to_ascii_lowercase()
+            })
+            .collect();
+        actual.sort_unstable();
+        if actual != expected {
+            failures.push(format!("{job}: got {actual:?}, expected {expected:?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "R845 runs-on mismatch:\n{}",
+        failures.join("\n")
+    );
+}

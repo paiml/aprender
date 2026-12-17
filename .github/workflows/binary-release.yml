@@ -41,7 +41,7 @@ concurrency:
 jobs:
   assets:
     name: Does the release already carry every asset?
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: [self-hosted, Linux, X64, clean-room, release]
     timeout-minutes: 5
     outputs:
       present: ${{ steps.check.outputs.present }}
@@ -725,7 +725,7 @@ jobs:
       - build-apr-cuda
       - build-apr-cpu
       - build-apr-darwin
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: [self-hosted, Linux, X64, clean-room, release]
     if: always() && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'deploy-apr-install'))
     steps:
       - uses: actions/checkout@v7
@@ -890,7 +890,7 @@ jobs:
       - verify-apr-assets
       - smoke-cuda
       - smoke-cpu
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: [self-hosted, Linux, X64, clean-room, release]
     if: always() && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'deploy-apr-install'))
     steps:
       - uses: actions/checkout@v7
@@ -984,7 +984,7 @@ jobs:
       group: deploy-apr-install-paiml-com
       cancel-in-progress: false
   cut:
-    runs-on: [self-hosted, Linux, clean-room, release]
+    runs-on: [self-hosted, Linux, X64, clean-room, release]
     timeout-minutes: 30
     if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'CI' && startsWith(github.event.workflow_run.head_branch, 'release/') && github.event.workflow_run.conclusion != 'cancelled'
     steps:
@@ -1036,7 +1036,7 @@ jobs:
   ticket:
     name: Open or update the rehearsal's ticket
     if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'Nightly' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'neutral'
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: [self-hosted, Linux, X64, clean-room, release]
     timeout-minutes: 10
     permissions:
       contents: read
