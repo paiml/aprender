@@ -912,6 +912,7 @@ commands:
     subcommands: [baseline, bench, compete, contract, diff, doctor, explain, profile, roofline, trace, tui]
 
   - name: pv
+    aliases: [contract]
     category: tools
     description: "Provable-contracts CLI (also ships as the standalone pv binary)"
     requires_model: false

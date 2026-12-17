@@ -1022,8 +1022,8 @@ pub enum Commands {
 
     /// Provable-contracts: validate, lint, score, kani, proof-status
     /// (the `pv` binary keeps shipping under its own name; this is the
-    /// in-apr route to the same commands)
-    #[command(subcommand)]
+    /// in-apr route to the same commands, also reachable as `apr contract`)
+    #[command(subcommand, visible_alias = "contract")]
     Pv(aprender_contracts_cli::cli::Commands),
 
     /// Draw a plot from CSV data (terminal or SVG),

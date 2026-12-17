@@ -527,3 +527,53 @@ fn the_validated_tree_is_the_whole_tree() {
         "`data` has no children, so nesting was never walked"
     );
 }
+
+#[test]
+fn apr_contract_matches_apr_pv_and_preserves_pv_exit_codes_and_stderr() {
+    let Some(contract) = provable_contracts::workspace_path_or_skip!(
+        "apr_contract_matches_apr_pv_and_preserves_pv_exit_codes_and_stderr",
+        "contracts/apr-cli-commands-v1.yaml",
+    ) else {
+        return;
+    };
+    let valid_path = contract.to_str().expect("utf-8 contract path");
+
+    for sub in ["validate", "status", "audit"] {
+        let out_contract = apr()
+            .args(["contract", sub, valid_path])
+            .output()
+            .expect("apr contract");
+        let out_pv = apr()
+            .args(["pv", sub, valid_path])
+            .output()
+            .expect("apr pv");
+        assert_eq!(out_contract.status.code(), Some(0));
+        assert_eq!(out_contract.status.code(), out_pv.status.code());
+        assert_eq!(out_contract.stdout, out_pv.stdout);
+        assert_eq!(out_contract.stderr, out_pv.stderr);
+    }
+
+    let invalid_path = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    let fail_contract = apr()
+        .args(["contract", "validate", invalid_path])
+        .output()
+        .expect("apr contract validate invalid");
+    let fail_pv = apr()
+        .args(["pv", "validate", invalid_path])
+        .output()
+        .expect("apr pv validate invalid");
+    assert_eq!(fail_contract.status.code(), fail_pv.status.code());
+    assert_eq!(fail_contract.stdout, fail_pv.stdout);
+    assert_eq!(fail_contract.stderr, fail_pv.stderr);
+
+    let code = fail_contract.status.code().expect("exit code");
+    assert!(
+        code == 1 || code == 2,
+        "expected pv exit 1 or 2, got {code}"
+    );
+    let stderr = String::from_utf8_lossy(&fail_contract.stderr);
+    assert!(
+        !stderr.contains("Validation failed: pv:"),
+        "must not wrap pv errors in CliError::ValidationFailed: {stderr}"
+    );
+}

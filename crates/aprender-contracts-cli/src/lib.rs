@@ -451,13 +451,14 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-/// Parse `argv` and run one command, exiting non-zero on failure. This is the
-/// whole of the standalone `pv` binary.
-pub fn run() {
-    let cli = Cli::parse();
-    let _ = (cli.quiet, cli.verbose); // Flags accepted; used by subcommands via Cli struct
-
-    if let Err(e) = dispatch(cli.command) {
+/// Dispatch a parsed CLI subcommand and return its exact numeric process exit
+/// code (`0` pass, `1` reject/error, `2` decline), printing `{verdict}: {e}`
+/// to stderr identically to standalone `pv`.
+///
+/// Used by both standalone `pv` ([`run`] / [`run_cli_code`]) and `apr pv` /
+/// `apr contract` so stdout, stderr, and exit codes (0 / 1 / 2) never drift.
+pub fn dispatch_exit_code(command: Commands) -> i32 {
+    if let Err(e) = dispatch(command) {
         // PVL-1 (PMAT-1099): a refused EMPTY corpus is a DECLINE — exit 2 and the
         // `decline:` (exit 2, nothing was measured), `reject:` (exit 1, measured and
         // failed) or `error:` — PVL-001 §0's vocabulary, one definition in
@@ -465,6 +466,46 @@ pub fn run() {
         let code = contract_walk::exit_code_for(e.as_ref());
         let verdict = contract_walk::verdict_for(e.as_ref());
         eprintln!("{verdict}: {e}");
+        return code;
+    }
+    0
+}
+
+/// Parse an explicit argument iterator and run one command, returning its
+/// numeric process exit code (`0` pass, `1` reject/error, `2` decline/usage).
+pub fn run_cli_code<I, T>(args: I) -> i32
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(err) => {
+            let code = err.exit_code();
+            let _ = err.print();
+            return code;
+        }
+    };
+    let _ = (cli.quiet, cli.verbose);
+    dispatch_exit_code(cli.command)
+}
+
+/// Parse an explicit argument iterator and run one command, returning a
+/// [`std::process::ExitCode`].
+pub fn run_cli_from<I, T>(args: I) -> std::process::ExitCode
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    let code = run_cli_code(args);
+    std::process::ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
+
+/// Parse `argv` and run one command, exiting non-zero on failure. This is the
+/// whole of the standalone `pv` binary.
+pub fn run() {
+    let code = run_cli_code(std::env::args_os());
+    if code != 0 {
         std::process::exit(code);
     }
 }
