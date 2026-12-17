@@ -7,10 +7,7 @@ usage() {
 }
 
 run_report() {
-  local days="$1"
-  local strict="$2"
-  local as_of="$3"
-  local jsonl_file="$4"
+  local days="$1" strict="$2" as_of="$3" jsonl_file="$4"
 
   if [ ! -f "$jsonl_file" ] || [ ! -s "$jsonl_file" ]; then
     printf 'ERROR: missing or empty jsonl file: %s\n' "$jsonl_file" >&2
@@ -34,7 +31,14 @@ run_report() {
       }
       return ""
     }
-    BEGIN { rows = 0; distinct_days = 0; commits = 0; judged = 0; green = 0; never = 0 }
+    function valid_date(d,    m, day) {
+      m = substr(d, 6, 2) + 0; day = substr(d, 9, 2) + 0
+      if (m < 1 || m > 12 || day < 1 || day > 31) return 0
+      if (m == 2 && day > 29) return 0
+      if ((m == 4 || m == 6 || m == 9 || m == 11) && day > 30) return 0
+      return 1
+    }
+    BEGIN { err = 0; rows = 0; distinct_days = 0; commits = 0; judged = 0; green = 0; never = 0 }
     /^[[:space:]]*$/ { next }
     {
       d = match($0, /"date":"[0-9]{4}-[0-9]{2}-[0-9]{2}"/) ? substr($0, RSTART + 8, 10) : ""
@@ -43,9 +47,9 @@ run_report() {
       g = get_num($0, "green_judged")
       n = get_num($0, "never_judged")
       t = get_num($0, "median_time_to_green_s")
-      if (d == "" || c == "" || j == "" || g == "" || n == "" || t == "") {
+      if (d == "" || !valid_date(d) || c == "" || j == "" || g == "" || n == "" || t == "") {
         printf "ERROR: malformed jsonl row at line %d\n", NR > "/dev/stderr"
-        exit 2
+        err = 1; exit 2
       }
       if (d < cutoff || d > as_of) next
       rows++
@@ -54,6 +58,7 @@ run_report() {
       ttg[rows] = t
     }
     END {
+      if (err) exit 2
       if (rows > 0 && commits == 0) { printf "ERROR: zero commits in input\n" > "/dev/stderr"; exit 2 }
       med_s = 0
       if (rows > 0) {
@@ -128,10 +133,7 @@ run_self_test() {
   : > "$tmpdir/empty.jsonl"
   local rc_c=0
   run_report 7 0 "2026-12-17" "$tmpdir/empty.jsonl" 2>/dev/null || rc_c=$?
-  if [ "$rc_c" -ne 2 ]; then
-    printf 'FAIL (c) expected rc=2 for empty file, got %d\n' "$rc_c" >&2
-    exit 1
-  fi
+  if [ "$rc_c" -ne 2 ]; then printf 'FAIL (c) expected rc=2 for empty file, got %d\n' "$rc_c" >&2; exit 1; fi
 
   # (d) 7 stale rows (2025-01-01..2025-01-07) with --as-of 2026-12-17 --days 7 --strict -> rc=1
   : > "$tmpdir/stale.jsonl"
@@ -154,14 +156,20 @@ run_self_test() {
     exit 1
   fi
 
+  # (f) 7 healthy rows + 1 trailing garbage line -> rc=2 and empty stdout
+  cp "$tmpdir/healthy.jsonl" "$tmpdir/garbage.jsonl"
+  printf 'not-json-garbage\n' >> "$tmpdir/garbage.jsonl"
+  local out_f rc_f=0
+  out_f=$(run_report 7 1 "2026-12-17" "$tmpdir/garbage.jsonl" 2>/dev/null) || rc_f=$?
+  if [ "$rc_f" -ne 2 ] || [ -n "$out_f" ]; then
+    printf 'FAIL (f) expected rc=2 and empty stdout, got rc=%d out=%s\n' "$rc_f" "$out_f" >&2; exit 1
+  fi
+
   printf 'PASS: main_health_exit_report.sh self-test\n'
 }
 
 main() {
-  local days=7
-  local strict=0
-  local as_of=""
-  local jsonl_file=""
+  local days=7 strict=0 as_of="" jsonl_file=""
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
