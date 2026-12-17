@@ -399,4 +399,27 @@ mod tools_reach_the_template_4650 {
         .expect("render");
         assert_eq!(out, "hi there");
     }
+
+    #[test]
+    fn normalize_generation_blocks_skips_comments_strings_and_raw_blocks() {
+        let msgs = vec![ChatMessage::user("hi")];
+        // 1. Inside Jinja comment -> renders empty
+        let c = "{# uses {% generation %} blocks #}{{ messages[0].content }}";
+        assert_eq!(
+            render_official(c, None, None, &msgs, false, None).expect("comment"),
+            "hi"
+        );
+        // 2. Inside quoted string literal in {{ ... }} and {% ... %} -> preserved literally
+        let s = "{{ \"{% generation %}\" }}|{% set x = '{% endgeneration %}' %}{{ x }}";
+        assert_eq!(
+            render_official(s, None, None, &msgs, false, None).expect("string"),
+            "{% generation %}|{% endgeneration %}"
+        );
+        // 3. Inside {% raw %}...{% endraw %} and {%- raw -%}...{%- endraw -%} -> preserved literally
+        let r = "{% raw %}{% generation %}{% endraw %}|{%- raw -%}{% endgeneration %}{%- endraw -%}";
+        assert_eq!(
+            render_official(r, None, None, &msgs, false, None).expect("raw"),
+            "{% generation %}|{% endgeneration %}"
+        );
+    }
 }

@@ -556,4 +556,21 @@ fn test_hf_template_compiles_qwen4_generation_blocks() {
         .format_conversation(&[ChatMessage::user("hi "), ChatMessage::assistant("there")])
         .expect("render");
     assert_eq!(out, "hi there");
+
+    // Comments, quoted strings, and raw blocks must not be rewritten.
+    let edge = concat!(
+        "{# uses {% generation %} blocks #}",
+        "{{ \"{% generation %}\" }}|",
+        "{% raw %}{% generation %}{% endraw %}"
+    );
+    let hf_edge = HuggingFaceTemplate::new(
+        edge.to_string(),
+        SpecialTokens::default(),
+        TemplateFormat::Custom,
+    )
+    .expect("edge template must compile");
+    let edge_out = hf_edge
+        .format_conversation(&[ChatMessage::user("x")])
+        .expect("edge render");
+    assert_eq!(edge_out, "{% generation %}|{% generation %}");
 }
