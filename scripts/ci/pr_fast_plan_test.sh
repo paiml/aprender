@@ -209,7 +209,7 @@ STUB
 chmod +x "$t/bin/cargo"
 cargo_run() { # mode failpattern rows...
   rm -rf -- "${t:?}/p"; mkdir -p "$t/p"; echo "$1" > "$t/p/mode.txt"; local f="$2"; shift 2
-  : > "$t/p/crates.txt"; [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$t/p/crates.txt"
+  : > "$t/p/crates.txt"; : > "$t/p/changed.txt"; [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$t/p/crates.txt"
   : > "$t/cargo.log"; : > "$t/cargo.log.ci"
   printf '%s\n' "${TESTS-leaf plain}" > "$t/p/tests.txt" # the plan's list: non-gated test targets per crate
   env -u CI PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" CARGO_FAIL="$f" bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1
@@ -282,6 +282,34 @@ has "P-01 contracts runs regen diff" "^cg:regen diff$"
 has "P-01 contracts runs cli_declared" "^test -p apr-cli --test cli_commands every_subcommand_in_the_binary_is_declared --locked$"
 if p01_run 'crates/apr-cli/src/main.rs\n' 'every_subcommand_in_the_binary_is_declared'; then no "P-01 swallowed cli_declared failure"; else ok; fi
 if p01_run 'contracts/apr-cli-commands-v1.yaml\n' '@never@' 'regen diff'; then no "P-01 swallowed contracts_gate failure"; else ok; fi
+# (a) missing changed.txt must fail closed (non-zero)
+rm -f "$t/p/changed.txt"
+if env -u CI PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" PR_FAST_CONTRACTS_GATE="$t/stub_cg.sh" \
+    bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1; then
+  no "P-01 missing changed.txt must fail closed"
+else
+  ok
+fi
+# (b) jq-absent PATH must still allow P-01 contracts/** regen+diff to succeed
+mkdir -p "$t/nojq_bin"
+for cmd in bash git date grep sed awk cat dirname basename env tr sort head tail wc mktemp rm; do
+  p="$(command -v "$cmd" 2>/dev/null || true)"
+  [ -n "$p" ] && ln -sf "$p" "$t/nojq_bin/$cmd"
+done
+cat > "$t/nojq_bin/pv" <<'PV'
+#!/usr/bin/env bash
+exit 0
+PV
+chmod +x "$t/nojq_bin/pv"
+cp "$t/nojq_bin/pv" "$t/nojq_bin/pv-sat"
+echo 'contracts/apr-cli-commands-v1.yaml' > "$t/p/changed.txt"
+: > "$t/cargo.log"
+if env -u CI PATH="$t/bin:$t/nojq_bin" CARGO_LOG="$t/cargo.log" CONTRACTS_GATE_PV="$t/nojq_bin/pv" \
+    bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1; then
+  ok
+else
+  no "P-01 contracts path must succeed without jq: $(tail -n 5 "$t/cargo.out")"
+fi
 
 # the plan writes the list the container script reads (jq is not in the sovereign-ci image): non-gated targets only
 mkdir -p "$R/crates/leafg/tests"; echo x > "$R/crates/leafg/tests/x.rs"; G add -A -f; G commit -qm leafg

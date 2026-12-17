@@ -275,7 +275,6 @@ if [ "${1:-}" = --self-test ]; then
     self_test
     exit $?
 fi
-command -v jq >/dev/null || { echo "contracts gate: jq is required to read pv's verdict"; exit 3; }
 if [ -n "${CONTRACTS_GATE_PV:-}" ]; then
     PV=$CONTRACTS_GATE_PV
     PV_SAT=${CONTRACTS_GATE_PV_SAT:-$(dirname "$PV")/pv-sat}
@@ -287,7 +286,14 @@ if [ $# -gt 0 ]; then
     for s in "$@"; do
         declare -F "step_$s" >/dev/null || { echo "contracts gate: no step '$s' (steps: ${STEPS[*]})"; exit 3; }
     done
-    run_gate "$@"
+    steps_to_run=("$@")
 else
-    run_gate "${STEPS[@]}"
+    steps_to_run=("${STEPS[@]}")
 fi
+for s in "${steps_to_run[@]}"; do
+    if [ "$s" = shapes ]; then
+        command -v jq >/dev/null || { echo "contracts gate: jq is required to read pv's verdict"; exit 3; }
+        break
+    fi
+done
+run_gate "${steps_to_run[@]}"

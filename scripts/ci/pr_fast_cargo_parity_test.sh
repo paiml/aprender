@@ -57,7 +57,7 @@ check_calls() {
 
 # plan: SOME over four packages; aprender-compute is a dependency-only crate, as in the real workspace
 P="$t/plan"; mkdir -p "$P" "$t/bin"
-echo SOME > "$P/mode.txt"
+echo SOME > "$P/mode.txt"; : > "$P/changed.txt"
 cat > "$P/crates.txt" <<'EOF'
 aprender-serve direct lib,test
 apr-cli direct bin,lib
@@ -143,7 +143,7 @@ if out="$(check_calls "$t/fx/no-eol.txt")"; then no "unterminated wrong-set last
 # Each plan runs the real script under the stub; the call that row owes must be recorded.
 run_plan() { # $1 name, $2 crates.txt, $3 tests.txt (printf %b escapes)
   local d="$t/plan-$1"
-  mkdir -p "$d"; echo SOME > "$d/mode.txt"
+  mkdir -p "$d"; echo SOME > "$d/mode.txt"; : > "$d/changed.txt"
   printf '%b' "$2" > "$d/crates.txt"; printf '%b' "$3" > "$d/tests.txt"
   : > "$t/calls-$1.txt"
   CALLS="$t/calls-$1.txt" PATH="$t/bin:$PATH" bash "$here/pr_fast_cargo.sh" "$d" > "$t/run-$1.log" 2>&1
