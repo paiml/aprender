@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Offline verifier for docs/ci/legacy-ci-dispositions-0.80.tsv (pinned snapshot as of 2026-12-17).
+# Intentionally makes no live gh calls: LAB titles are pinned in the table and checked against
+# expected_lab_title(); --self-test asserts rc=1 on any table/title mismatch.
 set -euo pipefail
 
 DEFAULT_TSV="docs/ci/legacy-ci-dispositions-0.80.tsv"
