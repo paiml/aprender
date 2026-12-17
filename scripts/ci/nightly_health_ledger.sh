@@ -71,7 +71,7 @@ summarize_tsv() {
         c = counts[j, "cancelled"] + 0
         sk = counts[j, "skipped"] + 0
         r = runs[j] + 0
-        denom = s + f + c
+        denom = s + f + c + sk
         pct = (denom == 0) ? 0 : int((100 * s) / denom)
         ej = j
         gsub(/\\/, "\\\\", ej)
@@ -158,7 +158,13 @@ run_self_test() {
   cexp='{"job":"flaky-job","window_days":7,"runs":7,"success":1,"failure":0,"cancelled":6,"skipped":0,"pass_rate_pct":14}'
   [[ "${cout}" == "${cexp}" ]] || { echo "FAIL (i): cancelled-in-denom mismatch: ${cout}" >&2; return 1; }
 
-  echo "PASS: nightly_health_ledger.sh --self-test (10/10 assertions)"
+  local sdenom="${tmpdir}/sdenom.tsv" sout sexp
+  printf '2026-12-17\tskip-heavy\tsuccess\n2026-12-17\tskip-heavy\tskipped\n2026-12-17\tskip-heavy\tskipped\n2026-12-17\tskip-heavy\tskipped\n2026-12-17\tskip-heavy\tskipped\n2026-12-17\tskip-heavy\tskipped\n2026-12-17\tskip-heavy\tskipped\n' > "${sdenom}"
+  sout="$(summarize_tsv 7 2026-12-17 "${sdenom}")"
+  sexp='{"job":"skip-heavy","window_days":7,"runs":7,"success":1,"failure":0,"cancelled":0,"skipped":6,"pass_rate_pct":14}'
+  [[ "${sout}" == "${sexp}" ]] || { echo "FAIL (j): skipped-in-denom mismatch: ${sout}" >&2; return 1; }
+
+  echo "PASS: nightly_health_ledger.sh --self-test (11/11 assertions)"
 }
 
 main() {
