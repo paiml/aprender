@@ -413,5 +413,13 @@ fn shard_discovery_refuses_symlink_shard_and_dir() {
     let err_dir = discover_gguf_shards(&link_dir.join("m-00001-of-00002.gguf"))
         .expect_err("symlink shard directory must be refused");
     assert!(err_dir.to_string().contains("symlink"), "{err_dir}");
+
+    // Single-file `.gguf` symlinks (e.g. HF cache snapshots) remain supported.
+    let single_link = base.join("snapshot-model.gguf");
+    std::os::unix::fs::symlink(&target, &single_link).expect("symlink single gguf");
+    assert_eq!(
+        discover_gguf_shards(&single_link).expect("single-file symlink must pass"),
+        vec![single_link]
+    );
     let _ = std::fs::remove_dir_all(&base);
 }

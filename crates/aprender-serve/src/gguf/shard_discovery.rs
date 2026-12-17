@@ -245,10 +245,10 @@ fn scan_sibling_shards(
 /// failing closed naming the expected missing shard if any is absent or
 /// colliding sibling paths if duplicate indices exist.
 pub fn discover_gguf_shards(path: &Path) -> Result<Vec<PathBuf>, ShardDiscoveryError> {
-    check_non_symlink(path, "refusing symlink GGUF shard")?;
     let Some(raw) = parse_raw_shard_suffix(path) else {
         return Ok(vec![path.to_path_buf()]);
     };
+    check_non_symlink(path, "refusing symlink GGUF shard")?;
     if raw.total < 2 || raw.index == 0 || raw.index > raw.total {
         return Err(ShardDiscoveryError::InvalidShardNumbering {
             path: path.to_path_buf(),

@@ -126,6 +126,23 @@ fn symlink_model_dir_is_refused() {
     assert!(err_local.contains("symlink"), "{err_local}");
 }
 
+#[cfg(unix)]
+#[test]
+fn single_file_symlink_gguf_is_allowed_for_hf_cache_snapshots() {
+    let base = tempfile::tempdir().expect("tempdir");
+    let blobs = base.path().join("blobs");
+    let snapshot = base.path().join("snapshot");
+    std::fs::create_dir_all(&blobs).expect("mkdir blobs");
+    std::fs::create_dir_all(&snapshot).expect("mkdir snapshot");
+    let blob = blobs.join("sha256-model.gguf");
+    touch(&blob);
+    let link = snapshot.join("model.gguf");
+    std::os::unix::fs::symlink(&blob, &link).expect("symlink snapshot file");
+
+    let resolved = resolve_local_path(&link).expect("single-file symlink .gguf must be allowed");
+    assert_eq!(resolved, link);
+}
+
 #[test]
 fn lone_non_first_shard_is_refused_as_incomplete_split_set() {
     let dir = tempfile::tempdir().expect("tempdir");

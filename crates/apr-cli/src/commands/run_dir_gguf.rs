@@ -164,16 +164,20 @@ pub(crate) fn resolve_model_dir_gguf(dir: &Path) -> std::result::Result<PathBuf,
     }
 }
 
-/// Resolve a local model path for `apr run`, preserving files and HF safetensors dirs untouched.
+/// Resolve a local model path for `apr run`, preserving files (including HF cache symlinks)
+/// and HF safetensors dirs untouched while refusing symlinked model directories.
 pub(crate) fn resolve_local_path(path: &Path) -> Result<PathBuf> {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return Ok(path.to_path_buf());
     };
     if meta.file_type().is_symlink() {
-        return Err(CliError::ValidationFailed(format!(
-            "refusing symlink model path: {}",
-            path.display()
-        )));
+        if path.is_dir() {
+            return Err(CliError::ValidationFailed(format!(
+                "refusing symlink model directory: {}",
+                path.display()
+            )));
+        }
+        return Ok(path.to_path_buf());
     }
     if !meta.is_dir() || is_hf_safetensors_dir(path) {
         return Ok(path.to_path_buf());
