@@ -50,9 +50,13 @@ run_report() {
         printf "ERROR: malformed jsonl row at line %d\n", NR > "/dev/stderr"
         err = 1; exit 2
       }
+      if (seen[d]++) {
+        printf "ERROR: duplicate date %s at line %d\n", d, NR > "/dev/stderr"
+        err = 1; exit 2
+      }
       if (d < cutoff || d > as_of) next
       rows++
-      distinct_days += !seen[d]++
+      distinct_days++
       commits += c; judged += j; green += g; never += n
       ttg[rows] = t
     }
@@ -144,20 +148,20 @@ run_self_test() {
   # (g) Mixed file: 6 valid rows + 2026-13-01 -> rc=2 and empty stdout
   head -n 6 "$tmpdir/healthy.jsonl" > "$tmpdir/bad_month.jsonl"
   printf '{"date":"2026-13-01","commits":10,"judged":10,"green_judged":0,"never_judged":0,"longest_red_stretch":1,"median_time_to_green_s":900}\n' >> "$tmpdir/bad_month.jsonl"
-  local out_g rc_g=0
-  out_g=$(run_report 7 1 "2026-12-17" "$tmpdir/bad_month.jsonl" 2>/dev/null) || rc_g=$?
+  local out_g rc_g=0; out_g=$(run_report 7 1 "2026-12-17" "$tmpdir/bad_month.jsonl" 2>/dev/null) || rc_g=$?
   [ "$rc_g" -eq 2 ] && [ -z "$out_g" ] || { printf 'FAIL (g) rc=%d out=%s\n' "$rc_g" "$out_g" >&2; exit 1; }
-
   # (h) Mixed file: 6 valid Feb rows + non-leap 2026-02-29 -> rc=2 and empty stdout
   : > "$tmpdir/bad_leap.jsonl"
   for i in 3 4 5 6 7 8; do
     printf '{"date":"2026-02-2%d","commits":10,"judged":10,"green_judged":9,"never_judged":0,"longest_red_stretch":1,"median_time_to_green_s":900}\n' "$i" >> "$tmpdir/bad_leap.jsonl"
   done
   printf '{"date":"2026-02-29","commits":10,"judged":10,"green_judged":9,"never_judged":0,"longest_red_stretch":1,"median_time_to_green_s":900}\n' >> "$tmpdir/bad_leap.jsonl"
-  local out_h rc_h=0
-  out_h=$(run_report 7 1 "2026-02-28" "$tmpdir/bad_leap.jsonl" 2>/dev/null) || rc_h=$?
+  local out_h rc_h=0; out_h=$(run_report 7 1 "2026-02-28" "$tmpdir/bad_leap.jsonl" 2>/dev/null) || rc_h=$?
   [ "$rc_h" -eq 2 ] && [ -z "$out_h" ] || { printf 'FAIL (h) rc=%d out=%s\n' "$rc_h" "$out_h" >&2; exit 1; }
-
+  # (i) Duplicate date row -> rc=2 and empty stdout
+  cp "$tmpdir/healthy.jsonl" "$tmpdir/dup_date.jsonl"; head -n 1 "$tmpdir/healthy.jsonl" >> "$tmpdir/dup_date.jsonl"
+  local out_i rc_i=0; out_i=$(run_report 7 1 "2026-12-17" "$tmpdir/dup_date.jsonl" 2>/dev/null) || rc_i=$?
+  [ "$rc_i" -eq 2 ] && [ -z "$out_i" ] || { printf 'FAIL (i) rc=%d out=%s\n' "$rc_i" "$out_i" >&2; exit 1; }
   printf 'PASS: main_health_exit_report.sh self-test\n'
 }
 
