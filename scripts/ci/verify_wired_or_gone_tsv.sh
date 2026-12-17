@@ -34,7 +34,7 @@ verify_tsv() {
 
   local rc=0
   local line_no=1
-  while IFS=$'\t' read -r path ticket state target_verb extra; do
+  while IFS=$'\t' read -r path ticket state target_verb extra || [ -n "${path}${ticket}${state}${target_verb}${extra}" ]; do
     line_no=$((line_no + 1))
     [ -z "${path}" ] && continue
     if [ -n "${extra:-}" ] || [ -z "${ticket:-}" ] || [ -z "${state:-}" ] || [ -z "${target_verb:-}" ]; then
@@ -54,7 +54,10 @@ verify_tsv() {
       echo "ERROR: line ${line_no}: close-check failed for '${path}' (state=${state})" >&2
       rc=1
     fi
-    if [ "${state}" != "removed" ] && [ "${path}" != "REMOVED" ]; then
+    if [ "${path}" = "REMOVED" ] && [ "${state}" != "removed" ]; then
+      echo "ERROR: line ${line_no}: REMOVED path requires state=removed (got state=${state})" >&2
+      rc=1
+    elif [ "${state}" != "removed" ]; then
       if [ ! -f "${root_dir}/${path}" ]; then
         echo "ERROR: line ${line_no}: missing file '${path}' (state=${state})" >&2
         rc=1
@@ -91,12 +94,16 @@ run_self_test() {
   printf 'path\tticket\tstate\ttarget_verb\nsrc/ok.rs\tWG-01\tbogus\tapr:ok\n' > "${tmp_dir}/bad_state.tsv"
   printf 'path\tticket\tstate\ttarget_verb\nsrc/ok.rs\tWG-01\tto_wire\tapr:ok\n' > "${tmp_dir}/to_wire.tsv"
   printf 'path\tticket\tstate\ttarget_verb\n' > "${tmp_dir}/empty.tsv"
+  printf 'path\tticket\tstate\ttarget_verb\nsrc/missing.rs\tWG-01\twired\tapr:missing' > "${tmp_dir}/no_newline.tsv"
+  printf 'path\tticket\tstate\ttarget_verb\nREMOVED\tWG-01\twired\tapr:removed\n' > "${tmp_dir}/removed_wired.tsv"
 
   assert_rc "valid fixture" 0 verify_tsv "${tmp_dir}/valid.tsv" "${tmp_dir}" 0
   assert_rc "missing file as wired" 1 verify_tsv "${tmp_dir}/missing.tsv" "${tmp_dir}" 0
   assert_rc "unknown state" 1 verify_tsv "${tmp_dir}/bad_state.tsv" "${tmp_dir}" 0
   assert_rc "close-check on to_wire" 1 verify_tsv "${tmp_dir}/to_wire.tsv" "${tmp_dir}" 1
   assert_rc "empty TSV anti-vacuity" 2 verify_tsv "${tmp_dir}/empty.tsv" "${tmp_dir}" 0
+  assert_rc "missing file without trailing newline" 1 verify_tsv "${tmp_dir}/no_newline.tsv" "${tmp_dir}" 0
+  assert_rc "REMOVED path with state=wired" 1 verify_tsv "${tmp_dir}/removed_wired.tsv" "${tmp_dir}" 0
 }
 
 main() {
