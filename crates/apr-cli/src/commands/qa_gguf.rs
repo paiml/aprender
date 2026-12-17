@@ -114,6 +114,10 @@ fn golden_gate_for(
     path: &Path,
     config: &QaConfig,
 ) -> Result<GateResult> {
+    #[cfg(feature = "inference")]
+    if super::qwen4_run::is_qwen4_gguf_path(path) {
+        return golden_output_qwen4_cpu(path, config, Instant::now());
+    }
     if cpu_only || hybrid {
         run_golden_output_gate_runtime(path, config, cpu_only)
     } else {

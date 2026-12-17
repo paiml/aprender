@@ -193,6 +193,8 @@ pub struct QaConfig {
     pub assert_classifier_head: bool,
     /// Ollama parity runs ollama on this GGUF, not a size-matched tag (#5254)
     pub ollama_from_file: bool,
+    /// Explicitly require GPU execution (fail closed when architecture has no GPU forward)
+    pub force_gpu: bool,
 }
 
 impl Default for QaConfig {
@@ -222,6 +224,7 @@ impl Default for QaConfig {
             skip_capability: false,
             assert_classifier_head: false,
             ollama_from_file: false,
+            force_gpu: false,
         }
     }
 }
@@ -526,6 +529,7 @@ pub fn run(
         skip_capability,
         assert_classifier_head,
         ollama_from_file,
+        force_gpu: min_gpu_speedup.is_some(),
     };
 
     // `run_qa(...)?` used to propagate straight past the `if json` block below, so
