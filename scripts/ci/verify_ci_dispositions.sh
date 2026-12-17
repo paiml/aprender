@@ -32,6 +32,15 @@ verify_file() {
       if ($2 != "legacy_ci" && $2 != "lab") {
         print "FAIL: line " NR " invalid group: " $2 > "/dev/stderr"; bad = 1
       }
+      if ($3 != "folded_080" && $3 != "tracked_080" && $3 != "lab_tracked" && $3 != "dropped") {
+        print "FAIL: line " NR " invalid state: " $3 > "/dev/stderr"; bad = 1
+      }
+      if (($1 == "#5510" || $1 == "#7073" || $1 == "#7001" || $1 == "#7983" || $1 == "#8853") && $2 != "legacy_ci") {
+        print "FAIL: line " NR " legacy ticket " $1 " must have group=legacy_ci, got " $2 > "/dev/stderr"; bad = 1
+      }
+      if ($1 in seen) {
+        print "FAIL: line " NR " duplicate ticket: " $1 > "/dev/stderr"; bad = 1
+      }
       seen[$1] = 1
     }
     END {
@@ -55,7 +64,7 @@ run_self_test() {
     local grp="lab"
     local st="lab_tracked"
     case "${t}" in
-      #5510|#7073|#7001|#7983|#8853) grp="legacy_ci"; st="folded_080" ;;
+      "#5510"|"#7073"|"#7001"|"#7983"|"#8853") grp="legacy_ci"; st="folded_080" ;;
     esac
     printf '%s\t%s\t%s\taprender-cop\tconcrete action\n' "${t}" "${grp}" "${st}" >> "${valid}"
   done
@@ -89,7 +98,44 @@ run_self_test() {
     return 1
   fi
 
-  echo "SELF-TEST PASS: all 4 assertions passed"
+  local bad_group="${tmpdir}/bad_group.tsv"
+  sed 's/\tlab\t/\tother\t/' "${valid}" > "${bad_group}"
+  rc=0
+  verify_file "${bad_group}" 2>/dev/null || rc=$?
+  if [[ "${rc}" -ne 1 ]]; then
+    echo "SELF-TEST FAIL: invalid group expected rc=1, got ${rc}" >&2
+    return 1
+  fi
+
+  local dup_ticket="${tmpdir}/dup_ticket.tsv"
+  cp "${valid}" "${dup_ticket}"
+  printf '#8225\tlab\tlab_tracked\taprender-cop\tduplicate row\n' >> "${dup_ticket}"
+  rc=0
+  verify_file "${dup_ticket}" 2>/dev/null || rc=$?
+  if [[ "${rc}" -ne 1 ]]; then
+    echo "SELF-TEST FAIL: duplicate ticket expected rc=1, got ${rc}" >&2
+    return 1
+  fi
+
+  local bad_state="${tmpdir}/bad_state.tsv"
+  sed 's/\tlab_tracked\t/\tinvalid_state\t/' "${valid}" > "${bad_state}"
+  rc=0
+  verify_file "${bad_state}" 2>/dev/null || rc=$?
+  if [[ "${rc}" -ne 1 ]]; then
+    echo "SELF-TEST FAIL: invalid state expected rc=1, got ${rc}" >&2
+    return 1
+  fi
+
+  local misclassified="${tmpdir}/misclassified.tsv"
+  sed 's/^#5510\tlegacy_ci\t/#5510\tlab\t/' "${valid}" > "${misclassified}"
+  rc=0
+  verify_file "${misclassified}" 2>/dev/null || rc=$?
+  if [[ "${rc}" -ne 1 ]]; then
+    echo "SELF-TEST FAIL: misclassified legacy ticket expected rc=1, got ${rc}" >&2
+    return 1
+  fi
+
+  echo "SELF-TEST PASS: all 8 assertions passed"
 }
 
 main() {

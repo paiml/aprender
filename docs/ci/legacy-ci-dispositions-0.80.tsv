@@ -4,11 +4,11 @@ ticket	group	state	owner	disposition
 #7001	legacy_ci	folded_080	aprender-cop	Folded into 0.80 deterministic CI runner checks (MT-08..MT-10)
 #7983	legacy_ci	tracked_080	aprender-cop	Tracked in 0.80 release gate audit (MT-11)
 #8853	legacy_ci	tracked_080	aprender-cop	Tracked in 0.80 CI artifact and cache policy (MT-12)
-#8155	lab	lab_tracked	aprender-cop	Lab validation: schedule hardware runner smoke check
-#8219	lab	lab_tracked	aprender-cop	Lab validation: verify CUDA driver matrix on lab nodes
-#8220	lab	lab_tracked	aprender-cop	Lab validation: benchmark multi-GPU throughput baseline
-#8222	lab	lab_tracked	aprender-cop	Lab validation: audit lab storage I/O and scratch cleanup
-#8223	lab	lab_tracked	aprender-cop	Lab validation: verify container image reproducibility
-#8224	lab	lab_tracked	aprender-cop	Lab validation: test automated node health recovery
-#8225	lab	lab_tracked	aprender-cop	Lab validation: execute post-MT-12 integration suite
-#8227	lab	lab_tracked	aprender-cop	Lab validation: archive 0.80 lab sign-off telemetry
+#8155	lab	lab_tracked	aprender-cop	LAB: pr-review-quorum present - nightly receipt check of merged PRs
+#8219	lab	lab_tracked	aprender-cop	LAB: a release surface hand-lists apr verbs or flags (#3745)
+#8220	lab	lab_tracked	aprender-cop	LAB: the model ladder owes cells to model-cell commands (ladder-gap, #3745)
+#8222	lab	lab_tracked	aprender-cop	LAB: nightly affected-set guards red (#5809)
+#8223	lab	lab_tracked	aprender-cop	LAB: mutation runs outside the nightly (infra#3828)
+#8224	lab	lab_tracked	aprender-cop	LAB: nightly pv census ratchet red (#4709)
+#8225	lab	lab_tracked	aprender-cop	LAB: MQ feeder required-set check red (#6175) — follows MT-12
+#8227	lab	lab_tracked	aprender-cop	LAB: viz/present/db wasm32 build or .wasm size is red (#7510)
