@@ -9,6 +9,7 @@ pub mod auth;
 pub mod handlers;
 #[cfg(feature = "inference")]
 pub mod ollama;
+pub mod request_trace;
 #[cfg(feature = "inference")]
 pub(crate) mod response_format;
 #[cfg(feature = "inference")]
