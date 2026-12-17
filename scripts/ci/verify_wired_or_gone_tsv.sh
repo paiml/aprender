@@ -57,6 +57,9 @@ verify_tsv() {
     if [ "${path}" = "REMOVED" ] && [ "${state}" != "removed" ]; then
       echo "ERROR: line ${line_no}: REMOVED path requires state=removed (got state=${state})" >&2
       rc=1
+    elif [ "${state}" = "removed" ] && [ "${path}" != "REMOVED" ] && [ -e "${root_dir}/${path}" ]; then
+      echo "ERROR: line ${line_no}: removed row '${path}' still exists on disk" >&2
+      rc=1
     elif [ "${state}" != "removed" ]; then
       if [ ! -f "${root_dir}/${path}" ]; then
         echo "ERROR: line ${line_no}: missing file '${path}' (state=${state})" >&2
@@ -96,6 +99,7 @@ run_self_test() {
   printf 'path\tticket\tstate\ttarget_verb\n' > "${tmp_dir}/empty.tsv"
   printf 'path\tticket\tstate\ttarget_verb\nsrc/missing.rs\tWG-01\twired\tapr:missing' > "${tmp_dir}/no_newline.tsv"
   printf 'path\tticket\tstate\ttarget_verb\nREMOVED\tWG-01\twired\tapr:removed\n' > "${tmp_dir}/removed_wired.tsv"
+  printf 'path\tticket\tstate\ttarget_verb\nsrc/ok.rs\tWG-01\tremoved\tapr:removed\n' > "${tmp_dir}/removed_exists.tsv"
 
   assert_rc "valid fixture" 0 verify_tsv "${tmp_dir}/valid.tsv" "${tmp_dir}" 0
   assert_rc "missing file as wired" 1 verify_tsv "${tmp_dir}/missing.tsv" "${tmp_dir}" 0
@@ -104,6 +108,7 @@ run_self_test() {
   assert_rc "empty TSV anti-vacuity" 2 verify_tsv "${tmp_dir}/empty.tsv" "${tmp_dir}" 0
   assert_rc "missing file without trailing newline" 1 verify_tsv "${tmp_dir}/no_newline.tsv" "${tmp_dir}" 0
   assert_rc "REMOVED path with state=wired" 1 verify_tsv "${tmp_dir}/removed_wired.tsv" "${tmp_dir}" 0
+  assert_rc "removed row pointing to existing file" 1 verify_tsv "${tmp_dir}/removed_exists.tsv" "${tmp_dir}" 0
 }
 
 main() {
