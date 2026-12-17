@@ -33,12 +33,7 @@ audit_workflows() {
   local wf_base
   local rc
   local doc_rc
-  local escaped
   for f in "${yml_files[@]}"; do
-    if [ ! -r "$f" ]; then
-      echo "ERROR: unreadable workflow file: $f" >&2
-      return 2
-    fi
     rc=0
     grep -qE 'merge_group|mg-' "$f" || rc=$?
     if [ "$rc" -ge 2 ]; then
@@ -47,11 +42,26 @@ audit_workflows() {
     fi
     if [ "$rc" -eq 0 ]; then
       wf_base=$(basename "$f")
-      escaped="${wf_base//./\\.}"
       doc_rc=0
-      grep -qE "(^|[^A-Za-z0-9._-])${escaped}([^A-Za-z0-9._-]|$)" "$doc_file" || doc_rc=$?
+      awk -v target="$wf_base" '
+        BEGIN { found = 0; tlen = length(target) }
+        {
+          line = $0
+          while ((pos = index(line, target)) > 0) {
+            before = (pos == 1) ? "" : substr(line, pos - 1, 1)
+            after_pos = pos + tlen
+            after = (after_pos > length(line)) ? "" : substr(line, after_pos, 1)
+            if (before !~ /[A-Za-z0-9._+-]/ && after !~ /[A-Za-z0-9._+-]/) {
+              found = 1
+              exit 0
+            }
+            line = substr(line, pos + 1)
+          }
+        }
+        END { exit (found ? 0 : 1) }
+      ' "$doc_file" || doc_rc=$?
       if [ "$doc_rc" -ge 2 ]; then
-        echo "ERROR: grep failed (rc=$doc_rc) on documentation file: $doc_file" >&2
+        echo "ERROR: awk failed (rc=$doc_rc) on documentation file: $doc_file" >&2
         return 2
       fi
       if [ "$doc_rc" -ne 0 ]; then
@@ -116,6 +126,16 @@ run_self_test() {
   audit_workflows "$tmpdir/wf_substr" "$tmpdir/doc_substr.md" 2>/dev/null || rc=$?
   if [ "$rc" -ne 1 ]; then
     echo "SELF-TEST FAIL: expected rc=1 for substring-only doc match, got rc=$rc" >&2
+    return 1
+  fi
+
+  # (f) Undocumented ci+.yml fails even when doc mentions ci.yml (rc=1)
+  mkdir -p "$tmpdir/wf_plus"
+  printf 'on:\n  merge_group:\n' > "$tmpdir/wf_plus/ci+.yml"
+  rc=0
+  audit_workflows "$tmpdir/wf_plus" "$tmpdir/doc.md" 2>/dev/null || rc=$?
+  if [ "$rc" -ne 1 ]; then
+    echo "SELF-TEST FAIL: expected rc=1 for regex-metachar workflow ci+.yml, got rc=$rc" >&2
     return 1
   fi
 
