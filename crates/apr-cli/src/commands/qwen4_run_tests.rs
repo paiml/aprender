@@ -380,5 +380,49 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
         fail_gate.message
     );
 
+    // `apr qa` rejects `--gpu` at clap parse time, and `--assert-gpu-speedup` routes to `force_gpu=true`.
+    let gpu_flag_err = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            use clap::Parser;
+            crate::Cli::try_parse_from(["apr", "qa", "model.gguf", "--gpu"]).is_err()
+        })
+        .expect("spawn clap thread")
+        .join()
+        .expect("join clap thread");
+    assert!(gpu_flag_err, "apr qa must reject unknown --gpu flag");
+
+    let qa_assert_gpu = crate::commands::qa::run(
+        &path,
+        None,
+        None,
+        Some(2.0),
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        None,
+        1,
+        0,
+        2,
+        true,
+        false,
+        None,
+        None,
+        None,
+        true,
+        true,
+        false,
+        false,
+        false,
+    );
+    assert!(
+        qa_assert_gpu.is_err(),
+        "apr qa --assert-gpu-speedup on qwen4exp must fail closed via force_gpu=true"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

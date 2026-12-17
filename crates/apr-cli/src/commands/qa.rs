@@ -529,7 +529,7 @@ pub fn run(
         skip_capability,
         assert_classifier_head,
         ollama_from_file,
-        force_gpu: false,
+        force_gpu: min_gpu_speedup.is_some(),
     };
 
     // `run_qa(...)?` used to propagate straight past the `if json` block below, so
