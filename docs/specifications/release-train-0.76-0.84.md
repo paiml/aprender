@@ -23,10 +23,21 @@ The exit gate column of each row states exactly the three gates. Non-speed bars 
 | 0.77.0 | serve parity, first run | #7285 #7478 #7484 #7569 #7667 | main CI, downstream CI, clean-room-p1 | #7285 cosine at or above 0.99 | #7667 |
 | 0.78.0 | ANY-MODEL Qwen CUDA receipts | #8025 #8026 #8027 #8028 | main CI, downstream CI, clean-room-p1 | a receipt per post-3.5 Qwen model, 0 refused, cosine at or above 0.99 | none |
 | 0.79.0 | fine-tuning baseline | #8016 #8017 #8018 | main CI, downstream CI, clean-room-p1 | baseline receipt before any optimisation; G3 green | G1 G2 C3 as baseline |
-| 0.80.0 | speed optimisation 1 | #8019 #8020 #8021 | main CI, downstream CI, clean-room-p1 | none | G1 at 0.75x to 0.99x, open on its issue with receipt; G2 and C3 bars with receipt under evidence/ |
-| 0.81.0 | speed parity | #8022 #8023 | main CI, downstream CI, clean-room-p1 | none | G1 speed bar at or above 1.0x in every cell; if not reached, ships red with interleaved receipt (R123) |
-| 0.82.0 | presentar, probar accessibility | #7888 #7889 #7556 #7558 | main CI, downstream CI, clean-room-p1 | none | #7558 |
-| 0.83.0 | maps runtime, lenses | #7513 #7514 #7515 | main CI, downstream CI, clean-room-p1 | none | #7515 |
-| 0.84.0 | maps realtime, bio seed | #7516 #7917 #7988 | main CI, downstream CI, clean-room-p1 | none | #7917 rows, #7516, #7988 |
+| 0.79.1 | shipped (`a36e42231b`, 83/83 crates on crates.io) | — | — | — | — |
+| 0.80.0 | MAIN-TRUST and WIRED-OR-GONE | #8989 | green main CI, clean-room PASS, check_reconcile.sh PASS, 83/83 cascade-publish.sh, crates.io read-back | budget 18 kept rows (cap <=30 rows/release) | — |
+| 0.81.0 | AGENT-GATEWAY | #8991 | green main CI, clean-room PASS, check_reconcile.sh PASS, 83/83 cascade-publish.sh, crates.io read-back | cap <=30 rows/release | — |
+| 0.82.0 | QUANT-AND-EVAL | #8990 | green main CI, clean-room PASS, check_reconcile.sh PASS, 83/83 cascade-publish.sh, crates.io read-back | cap <=30 rows/release | — |
+| 0.83.0 | SPEED-CLOSE | #8992 | green main CI, clean-room PASS, check_reconcile.sh PASS, 83/83 cascade-publish.sh, crates.io read-back | cap <=30 rows/release | — |
+| 0.84.0 | MODEL-LIFECYCLE | #8993 | green main CI, clean-room PASS, check_reconcile.sh PASS, 83/83 cascade-publish.sh, crates.io read-back | cap <=30 rows/release | — |
 
-Epic #6532 stays open until the 0.81.0 receipt lands.
+## Shipped Baseline
+
+- `0.76.x`, `0.77.0`, `0.78.0`, `0.79.0`, `0.79.1` (`a36e42231b`, 83/83 crates on crates.io).
+
+## Standing Release Gates
+
+- Green main CI
+- Clean-room PASS
+- `check_reconcile.sh` PASS
+- 83/83 `cascade-publish.sh`
+- crates.io read-back
