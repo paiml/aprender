@@ -112,3 +112,43 @@ fn extract_model_paths_only_extracts_bare_and_model_subcommand() {
     let att = parse_cli(argv(&["apr", "trace", "attach", "42"]));
     assert!(crate::extract_model_paths(&att.command).is_empty());
 }
+
+#[test]
+fn trace_existing_file_named_like_subcommand_routes_to_model() {
+    let dir = std::env::temp_dir().join(format!("apr-trace-subcmd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let exec_file = dir.join("exec");
+    std::fs::write(&exec_file, b"stub").expect("write stub file");
+    let exec_str = exec_file.to_string_lossy().into_owned();
+
+    // Direct file path with basename `exec` is not a bare subcommand keyword; parses as bare file.
+    let direct = parse_cli(rewrite_trace_dashdash(argv(&["apr", "trace", &exec_str])));
+    assert_eq!(
+        crate::extract_model_paths(&direct.command),
+        vec![exec_file.clone()]
+    );
+
+    // Bare `apr trace exec` when a file named `exec` exists in cwd rewrites to `apr trace model exec`.
+    let rewritten = crate::rewrite_trace_dashdash_with(argv(&["apr", "trace", "exec"]), |p| {
+        p == "exec" && exec_file.is_file()
+    });
+    assert_eq!(rewritten, vec!["apr", "trace", "model", "exec"]);
+    let cli = parse_cli(rewritten);
+    match &*cli.command {
+        Commands::Trace { subcommand, .. } => match subcommand.as_deref() {
+            Some(TraceSubcommand::Model { file, .. }) => {
+                assert_eq!(file.to_path_buf(), PathBuf::from("exec"));
+            }
+            other => panic!("expected Model subcommand, got: {other:?}"),
+        },
+        other => panic!("expected Trace command, got: {other:?}"),
+    }
+
+    // `apr trace exec -- echo hi` is NOT rewritten to model even if a file named `exec` exists.
+    let kept = crate::rewrite_trace_dashdash_with(
+        argv(&["apr", "trace", "exec", "--", "echo", "hi"]),
+        |_| true,
+    );
+    assert_eq!(kept, vec!["apr", "trace", "exec", "--", "echo", "hi"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

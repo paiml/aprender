@@ -899,9 +899,11 @@ fn dispatch_trace_command(cli: &Cli) -> Result<(), CliError> {
         unreachable!()
     };
     let (f, l, rf, j, v, p, d, i, st, sd, sl) = match subcommand.as_deref() {
-        Some(TraceSubcommand::Exec { cmd }) => return trace::run_exec_or_syscall(cmd, false),
-        Some(TraceSubcommand::Syscall { cmd }) => return trace::run_exec_or_syscall(cmd, true),
-        Some(TraceSubcommand::Attach { pid }) => return trace::run_attach(*pid),
+        Some(
+            sub @ (TraceSubcommand::Exec { .. }
+            | TraceSubcommand::Syscall { .. }
+            | TraceSubcommand::Attach { .. }),
+        ) => return trace::run_renacer(sub),
         Some(TraceSubcommand::Model {
             file: f, layer: l, reference: r, json: j, verbose: v, payload: p,
             diff: d, interactive: i, save_tensor: st, save_tensor_dir: sd, save_tensor_layers: sl,

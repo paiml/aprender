@@ -295,12 +295,28 @@ pub fn cli_main() -> std::process::ExitCode {
     }
 }
 
-/// Rewrite `apr trace -- <cmd>...` into `apr trace exec -- <cmd>...` before clap parsing.
-pub fn rewrite_trace_dashdash(mut args: Vec<String>) -> Vec<String> {
-    if args.get(1).map(String::as_str) == Some("trace")
-        && args.get(2).map(String::as_str) == Some("--")
-    {
-        args.insert(2, "exec".to_string());
+/// Rewrite `apr trace -- <cmd>...` into `apr trace exec -- <cmd>...` and disambiguate
+/// existing files named `exec`/`model`/`syscall`/`attach` into `apr trace model <file>`.
+pub fn rewrite_trace_dashdash(args: Vec<String>) -> Vec<String> {
+    rewrite_trace_dashdash_with(args, |p| std::path::Path::new(p).is_file())
+}
+
+/// Testable core of [`rewrite_trace_dashdash`] with injectable file-existence check.
+pub fn rewrite_trace_dashdash_with<F: Fn(&str) -> bool>(
+    mut args: Vec<String>,
+    is_file: F,
+) -> Vec<String> {
+    if args.get(1).map(String::as_str) != Some("trace") {
+        return args;
+    }
+    match args.get(2).map(String::as_str) {
+        Some("--") => args.insert(2, "exec".to_string()),
+        Some(arg @ ("exec" | "model" | "syscall" | "attach"))
+            if !args[3..].iter().any(|a| a == "--") && is_file(arg) =>
+        {
+            args.insert(2, "model".to_string());
+        }
+        _ => {}
     }
     args
 }
