@@ -439,7 +439,7 @@ pub(crate) fn resolve_model(source: &ModelSource, force: bool, offline: bool) ->
     // forgets to forward the flag cannot re-enable the network.
     let offline = offline || crate::commands::offline::network_forbidden();
     match source {
-        ModelSource::Local(path) => Ok(path.clone()),
+        ModelSource::Local(path) => run_dir_gguf::resolve_local_path(path),
         ModelSource::HuggingFace { org, repo, file } => {
             resolve_hf_source(org, repo, file.as_deref(), force, offline)
         }
@@ -815,6 +815,9 @@ fn download_companion(
     std::fs::rename(&part, &path)?;
     Ok(Some(path))
 }
+
+#[path = "run_dir_gguf.rs"]
+mod run_dir_gguf;
 
 include!("inference_output.rs");
 include!("run_trace_print.rs");
