@@ -8,25 +8,26 @@ cleanup() { local d; for d in "${SCRATCH[@]}"; do [ -n "$d" ] && rm -rf -- "$d";
 trap cleanup EXIT
 die() { printf 'check_issue_close_gate: error: %s\n' "$*" >&2; exit 2; }
 
-# Strip fenced code blocks (``` or ~~~) so fenced examples do not trigger checks or mask directives.
+# Strip fenced code blocks (0..3 leading spaces, ``` or ~~~); exit 3 on unclosed fence at EOF.
 strip_fences() {
     awk '
         BEGIN { in_fence = 0; fc = ""; flen = 0 }
         {
             line = $0; sub(/\r$/, "", line)
             if (in_fence == 0) {
-                if (match(line, /^[ \t]*(`{3,}|~{3,})/)) {
-                    tok = substr(line, RSTART, RLENGTH); gsub(/^[ \t]+/, "", tok)
+                if (match(line, /^ {0,3}(`{3,}|~{3,})/)) {
+                    tok = substr(line, RSTART, RLENGTH); gsub(/^ +/, "", tok)
                     in_fence = 1; fc = substr(tok, 1, 1); flen = length(tok); next
                 }
                 print line
             } else {
-                if (match(line, /^[ \t]*(`{3,}|~{3,})[ \t]*$/)) {
+                if (match(line, /^ {0,3}(`{3,}|~{3,})[ \t]*$/)) {
                     tok = line; gsub(/[ \t]/, "", tok)
                     if (substr(tok, 1, 1) == fc && length(tok) >= flen) { in_fence = 0; next }
                 }
             }
         }
+        END { if (in_fence != 0) exit 3 }
     ' "$1"
 }
 
@@ -41,8 +42,12 @@ verify_qa_output() {
 check_body() {
     local body_file="$1" release_tag="$2" apr_bin="$3" dry_run="$4" qa_rc_in="$5" qa_out_file="$6"
     [ -f "$body_file" ] && [ -s "$body_file" ] || { printf 'skip: empty body\n'; return 2; }
-    local stripped unchecked
-    stripped="$(strip_fences "$body_file")"
+    local stripped="" strip_rc=0 unchecked
+    stripped="$(strip_fences "$body_file")" || strip_rc=$?
+    if [ "$strip_rc" -ne 0 ]; then
+        printf 'skip: unclosed code fence\n'
+        return 1
+    fi
     [ -n "$(printf '%s' "$stripped" | tr -d '[:space:]')" ] || { printf 'skip: empty body\n'; return 2; }
 
     unchecked="$(awk '/^[ \t]*[-*+][ \t]+\[[ \t]\]/ { n++ } END { print n + 0 }' <<<"$stripped")"
@@ -122,8 +127,10 @@ run_self_test() {
     run_case qa_pass_clean 0 '^allow: close$' '' $'- [x] done\nclose-requires: apr qa model.gguf\n' "" "apr" 1 "0" "$td/qa_ok.txt"
     run_case qa_bad_ratio 1 '^skip: capability qa failed' '' $'- [x] done\nclose-requires: apr qa model.gguf\n' "" "apr" 1 "0" "$td/qa_bad_ratio.txt"
     run_case fenced_decoy_req 1 '^skip: capability qa failed' '' $'```\nclose-requires: '"$td/receipt.json"$'\n```\nclose-requires: aprender qa model.gguf\n' "" "apr" 1 "5" "$td/qa_ok.txt"
+    run_case unclosed_fence 1 '^skip: unclosed code fence$' '' $'close-requires: '"$td/receipt.json"$'\n```\n- [ ] still open\n' "" "apr" 0 "" ""
+    run_case indented_4sp_fence 1 '^skip: unchecked rows \(1\)$' '' $'    ```\n- [ ] pending\n    ```\nclose-requires: '"$td/receipt.json"$'\n' "" "apr" 0 "" ""
 
-    printf 'check_issue_close_gate --self-test: PASS (12/12)\n'
+    printf 'check_issue_close_gate --self-test: PASS (14/14)\n'
     exit 0
 }
 
