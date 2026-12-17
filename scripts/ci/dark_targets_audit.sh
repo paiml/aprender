@@ -125,7 +125,7 @@ run_self_test() {
   tmp=$(mktemp -d)
   trap 'rm -rf "${tmp:-}"' RETURN
 
-  mkdir -p "${tmp}/crates/alpha/tests/submod" "${tmp}/crates/beta/tests" "${tmp}/ci/explicit-test-commands.d"
+  mkdir -p "${tmp}/crates/alpha/tests/submod" "${tmp}/crates/alpha/tests/nested_custom" "${tmp}/crates/beta/tests" "${tmp}/ci/explicit-test-commands.d"
   cat >"${tmp}/crates/alpha/Cargo.toml" <<'EOF'
 [package]
 name = "alpha"
@@ -134,9 +134,13 @@ version = "0.1.0"
 [[test]]
 name = "custom_t"
 path = "tests/custom_t_impl.rs"
+
+[[test]]
+path = "tests/nested_custom/nameless_case.rs"
 EOF
   : >"${tmp}/crates/alpha/tests/covered_one.rs"
   : >"${tmp}/crates/alpha/tests/submod/main.rs"
+  : >"${tmp}/crates/alpha/tests/nested_custom/nameless_case.rs"
   : >"${tmp}/crates/alpha/tests/zz_planted.rs"
   : >"${tmp}/crates/alpha/tests/zz_commented.rs"
   : >"${tmp}/crates/alpha/tests/zz_bare.rs"
@@ -150,12 +154,13 @@ EOF
   rc=$?
   set -e
   [[ "$rc" -eq 1 ]] || { echo "SELF-TEST FAIL: expected rc=1, got $rc" >&2; exit 1; }
+  printf '%s\n' "$out" | grep -Fxq "DARK alpha nameless_case" || { echo "SELF-TEST FAIL: missing DARK alpha nameless_case" >&2; exit 1; }
   printf '%s\n' "$out" | grep -Fxq "DARK alpha zz_planted" || { echo "SELF-TEST FAIL: missing DARK alpha zz_planted" >&2; exit 1; }
   printf '%s\n' "$out" | grep -Fxq "DARK alpha zz_commented" || { echo "SELF-TEST FAIL: missing DARK alpha zz_commented" >&2; exit 1; }
   printf '%s\n' "$out" | grep -Fxq "DARK alpha zz_bare" || { echo "SELF-TEST FAIL: missing DARK alpha zz_bare" >&2; exit 1; }
   printf '%s\n' "$out" | grep -Fxq "DARK alpha zz_chain" || { echo "SELF-TEST FAIL: missing DARK alpha zz_chain" >&2; exit 1; }
   printf '%s\n' "$out" | grep -Fxq "DARK beta zz_other" || { echo "SELF-TEST FAIL: missing DARK beta zz_other" >&2; exit 1; }
-  printf '%s\n' "$out" | grep -Fxq "SUMMARY: total=8 dark=5 new_dark=5" || { echo "SELF-TEST FAIL: bad summary: $out" >&2; exit 1; }
+  printf '%s\n' "$out" | grep -Fxq "SUMMARY: total=9 dark=6 new_dark=6" || { echo "SELF-TEST FAIL: bad summary: $out" >&2; exit 1; }
 
   empty_dir="${tmp}/empty"
   mkdir -p "$empty_dir"
