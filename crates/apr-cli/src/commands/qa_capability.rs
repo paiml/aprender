@@ -125,14 +125,10 @@ pub fn run_capability_gate(path: &Path, config: &QaConfig) -> Result<GateResult>
         if let Some(result) = hybrid_quant_gate_result(&arch, &tensors, backend, start.elapsed()) {
             return Ok(result);
         }
-        if let Some(result) = ssm_gate_result_with_gpu(
-            &arch,
-            tensor_refs,
-            backend,
-            config.force_gpu,
-            start.elapsed(),
-        ) {
-            return Ok(result);
+        let d = start.elapsed();
+        if let Some(r) = ssm_gate_result_with_gpu(&arch, tensor_refs, backend, config.force_gpu, d)
+        {
+            return Ok(r);
         }
     }
 
@@ -142,15 +138,8 @@ pub fn run_capability_gate(path: &Path, config: &QaConfig) -> Result<GateResult>
     // gpu_state_isolation gates in the same report.
     #[cfg(all(feature = "inference", not(feature = "cuda")))]
     {
-        if super::qwen4_run::is_qwen4_gguf_arch(&arch) {
-            let msg = format!("Architecture '{arch}': CPU forward supported via Qwen4CpuRunner (#8079); CPU-only build, GPU gates skipped");
-            return Ok(GateResult::passed(
-                "capability_match",
-                &msg,
-                None,
-                None,
-                start.elapsed(),
-            ));
+        if let Some(r) = qwen4_non_cuda_gate(&arch, config.force_gpu, start.elapsed()) {
+            return Ok(r);
         }
         return Ok(GateResult::skipped(
             "capability_match",
@@ -319,6 +308,24 @@ pub(crate) fn cpu_only_pass_message(arch: &str) -> String {
 /// still a FAIL: `cpu_forward_handles` is the discriminator, and it mirrors the
 /// runtime's own dispatch.
 #[cfg(feature = "inference")]
+fn qwen4_gpu_refused(arch: &str, d: Duration) -> GateResult {
+    let m = format!("Architecture '{arch}' has no GPU forward yet (--gpu refused / --assert-gpu-speedup refused; omit GPU assertion to run CPU Qwen4CpuRunner (#8079))");
+    GateResult::failed("capability_match", &m, Some(1.0), Some(0.0), d)
+}
+
+#[cfg(all(feature = "inference", not(feature = "cuda")))]
+fn qwen4_non_cuda_gate(arch: &str, force_gpu: bool, d: Duration) -> Option<GateResult> {
+    if !super::qwen4_run::is_qwen4_gguf_arch(arch) {
+        return None;
+    }
+    if force_gpu {
+        return Some(qwen4_gpu_refused(arch, d));
+    }
+    let m = format!("Architecture '{arch}': CPU forward supported via Qwen4CpuRunner (#8079); CPU-only build, GPU gates skipped");
+    Some(GateResult::passed("capability_match", &m, None, None, d))
+}
+
+#[cfg(feature = "inference")]
 pub(crate) fn ssm_gate_result<'n>(
     arch: &str,
     tensor_names: impl IntoIterator<Item = &'n str>,
@@ -339,16 +346,7 @@ pub(crate) fn ssm_gate_result_with_gpu<'n>(
 ) -> Option<GateResult> {
     let is_qwen4 = super::qwen4_run::is_qwen4_gguf_arch(arch);
     if is_qwen4 && force_gpu {
-        let msg = format!(
-            "Architecture '{arch}' has no GPU forward yet (--gpu refused); omit --gpu to run CPU Qwen4CpuRunner (#8079)"
-        );
-        return Some(GateResult::failed(
-            "capability_match",
-            &msg,
-            Some(1.0),
-            Some(0.0),
-            duration,
-        ));
+        return Some(qwen4_gpu_refused(arch, duration));
     }
     let CapabilityVerdict::Declined(reason) = hybrid_ssm_verdict(arch, tensor_names, backend)
     else {
