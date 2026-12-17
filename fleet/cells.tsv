@@ -1,9 +1,9 @@
-# measured 2026-12-17T17:14:17Z
+# measured 2026-12-17T17:44:17Z
 lambda-labs	apr	RED	behind (installed v0.76.1@1ef3151, target v0.79.0@4f8d09f)
 lambda-labs	pv	RED	behind (installed v0.76.1@1ef3151, target v0.79.0@4f8d09f)
 lambda-labs	forjar	RED	behind (installed nightly@2eae097, target v1.35.0@fd77f44)
 lambda-labs	bashrs	GREEN	ok (installed v7.6.0@f696aa6, target v7.6.0@f696aa6)
-lambda-labs	pmat	RED	behind (installed v3.48.3@87376fe, target v3.48.4@80809d7)
+lambda-labs	pmat	GREEN	no-sha (installed v3.48.4@80809d7, target v3.48.4@80809d7)
 lambda-labs	pzsh	GREEN	no-sha (installed nightly@b42cbbc, target nightly@b42cbbc)
 lambda-labs	copia	GREEN	no-sha (installed nightly@f4e6d84, target nightly@f4e6d84)
 lambda-labs	rmedia	RED	bytes-not-recorded (installed v-rmedia-cli-0.9.12@2975b5d, target v-rmedia-cli-0.9.12@2975b5d)
