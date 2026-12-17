@@ -54,7 +54,7 @@ fn dispatch_kernel_command(command: &KernelCommands, cli: &Cli) -> Result<(), Cl
 pub const PROBAR_ALIAS_DEPRECATION_WARNING: &str =
     "warning: 'apr probar' is deprecated; use 'apr test' instead (will be removed in v0.80.0)";
 
-fn is_known_bool_global_flag(arg: &str) -> bool {
+pub(crate) fn is_known_bool_global_flag(arg: &str) -> bool {
     matches!(
         arg,
         "-v" | "--verbose" | "-q" | "--quiet" | "--json" | "--offline" | "--skip-contract"
@@ -78,15 +78,18 @@ pub fn maybe_warn_probar_alias(
         if std::mem::take(&mut skip_value) {
             continue;
         }
-        let arg = raw.to_str()?;
-        if arg == "--" {
+        let bytes = raw.as_encoded_bytes();
+        if bytes == b"--" {
             return None;
         }
-        if arg.starts_with('-') {
-            skip_value = !is_known_bool_global_flag(arg) && !arg.contains('=');
+        if bytes.starts_with(b"-") {
+            skip_value = raw.to_str().map_or_else(
+                || !bytes.contains(&b'='),
+                |arg| !is_known_bool_global_flag(arg) && !arg.contains('='),
+            );
             continue;
         }
-        return (arg == "probar").then_some(PROBAR_ALIAS_DEPRECATION_WARNING);
+        return (bytes == b"probar").then_some(PROBAR_ALIAS_DEPRECATION_WARNING);
     }
     None
 }
