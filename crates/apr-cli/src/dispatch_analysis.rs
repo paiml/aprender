@@ -54,19 +54,36 @@ fn dispatch_kernel_command(command: &KernelCommands, cli: &Cli) -> Result<(), Cl
 pub const PROBAR_ALIAS_DEPRECATION_WARNING: &str =
     "warning: 'apr probar' is deprecated; use 'apr test' instead (will be removed in v0.80.0)";
 
+fn is_known_bool_global_flag(arg: &str) -> bool {
+    matches!(
+        arg,
+        "-v" | "--verbose" | "-q" | "--quiet" | "--json" | "--offline" | "--skip-contract"
+    )
+}
+
 /// Detect whether `args` invoked the legacy `apr probar` alias (skipping global
-/// flags before the subcommand) and return the deprecation notice when neither
-/// `--quiet` nor `--json` is active.
+/// flags before the subcommand, and handling non-UTF-8 argv without panicking)
+/// and return the deprecation notice when neither `--quiet` nor `--json` is active.
 #[must_use]
-pub fn maybe_warn_probar_alias(args: &[String], quiet: bool, json: bool) -> Option<&'static str> {
+pub fn maybe_warn_probar_alias(
+    args: &[std::ffi::OsString],
+    quiet: bool,
+    json: bool,
+) -> Option<&'static str> {
     if quiet || json {
         return None;
     }
-    for arg in args.iter().skip(1) {
+    let mut skip_value = false;
+    for raw in args.iter().skip(1) {
+        if std::mem::take(&mut skip_value) {
+            continue;
+        }
+        let arg = raw.to_str()?;
         if arg == "--" {
             return None;
         }
         if arg.starts_with('-') {
+            skip_value = !is_known_bool_global_flag(arg) && !arg.contains('=');
             continue;
         }
         return (arg == "probar").then_some(PROBAR_ALIAS_DEPRECATION_WARNING);
@@ -76,7 +93,7 @@ pub fn maybe_warn_probar_alias(args: &[String], quiet: bool, json: bool) -> Opti
 
 /// Dispatch `apr test` (and legacy `apr probar` alias with deprecation warning).
 fn dispatch_test_command(command: &TestSubcommand, cli: &Cli) -> Result<(), CliError> {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if let Some(msg) = maybe_warn_probar_alias(&args, cli.quiet, cli.json) {
         eprintln!("{msg}");
     }

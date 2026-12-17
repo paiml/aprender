@@ -1,7 +1,9 @@
+use std::ffi::OsString;
+
 use crate::{maybe_warn_probar_alias, PROBAR_ALIAS_DEPRECATION_WARNING};
 
-fn argv(items: &[&str]) -> Vec<String> {
-    items.iter().map(|s| (*s).to_string()).collect()
+fn argv(items: &[&str]) -> Vec<OsString> {
+    items.iter().map(OsString::from).collect()
 }
 
 #[test]
@@ -38,5 +40,25 @@ fn quiet_and_json_suppress_deprecation_warning() {
 #[test]
 fn double_dash_stops_subcommand_scan() {
     let args = argv(&["apr", "--", "probar"]);
+    assert_eq!(maybe_warn_probar_alias(&args, false, false), None);
+}
+
+#[test]
+fn value_taking_flag_named_probar_does_not_trigger_warning() {
+    let args = argv(&["apr", "--format", "probar", "test", "tensor"]);
+    assert_eq!(maybe_warn_probar_alias(&args, false, false), None);
+    let short_args = argv(&["apr", "-f", "probar", "test", "tensor"]);
+    assert_eq!(maybe_warn_probar_alias(&short_args, false, false), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_argv_does_not_panic() {
+    use std::os::unix::ffi::OsStringExt;
+    let args = vec![
+        OsString::from("apr"),
+        OsString::from_vec(vec![0xff]),
+        OsString::from("probar"),
+    ];
     assert_eq!(maybe_warn_probar_alias(&args, false, false), None);
 }
