@@ -150,5 +150,43 @@ fn trace_existing_file_named_like_subcommand_routes_to_model() {
         |_| true,
     );
     assert_eq!(kept, vec!["apr", "trace", "exec", "--", "echo", "hi"]);
+
+    // Leading global flags (`--verbose`, `--quiet`) still disambiguate `trace exec` -> `model`.
+    let verbose_rewritten =
+        crate::rewrite_trace_dashdash_with(argv(&["apr", "--verbose", "trace", "exec"]), |p| {
+            p == "exec"
+        });
+    assert_eq!(
+        verbose_rewritten,
+        vec!["apr", "--verbose", "trace", "model", "exec"]
+    );
+    let verbose_cli = parse_cli(verbose_rewritten);
+    match &*verbose_cli.command {
+        Commands::Trace { subcommand, .. } => {
+            assert!(matches!(
+                subcommand.as_deref(),
+                Some(TraceSubcommand::Model { file, .. }) if file.to_path_buf() == PathBuf::from("exec")
+            ));
+        }
+        other => panic!("expected Trace Model after --verbose, got: {other:?}"),
+    }
+
+    // `apr trace attach 1234` stays `Attach { pid: 1234 }` even when a file named `attach` exists.
+    let attach_kept =
+        crate::rewrite_trace_dashdash_with(argv(&["apr", "trace", "attach", "1234"]), |p| {
+            p == "attach"
+        });
+    assert_eq!(attach_kept, vec!["apr", "trace", "attach", "1234"]);
+    let attach_cli = parse_cli(attach_kept);
+    match &*attach_cli.command {
+        Commands::Trace { subcommand, .. } => {
+            assert!(matches!(
+                subcommand.as_deref(),
+                Some(TraceSubcommand::Attach { pid: 1234 })
+            ));
+        }
+        other => panic!("expected Trace Attach, got: {other:?}"),
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }

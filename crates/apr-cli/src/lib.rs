@@ -295,26 +295,29 @@ pub fn cli_main() -> std::process::ExitCode {
     }
 }
 
-/// Rewrite `apr trace -- <cmd>...` into `apr trace exec -- <cmd>...` and disambiguate
-/// existing files named `exec`/`model`/`syscall`/`attach` into `apr trace model <file>`.
+/// Rewrite `apr [flags] trace -- <cmd>...` into `exec` and disambiguate files named like subcommands.
 pub fn rewrite_trace_dashdash(args: Vec<String>) -> Vec<String> {
     rewrite_trace_dashdash_with(args, |p| std::path::Path::new(p).is_file())
 }
 
-/// Testable core of [`rewrite_trace_dashdash`] with injectable file-existence check.
-pub fn rewrite_trace_dashdash_with<F: Fn(&str) -> bool>(
+/// Testable core of [`rewrite_trace_dashdash`].
+pub fn rewrite_trace_dashdash_with(
     mut args: Vec<String>,
-    is_file: F,
+    is_file: impl Fn(&str) -> bool,
 ) -> Vec<String> {
-    if args.get(1).map(String::as_str) != Some("trace") {
-        return args;
-    }
-    match args.get(2).map(String::as_str) {
-        Some("--") => args.insert(2, "exec".to_string()),
-        Some(arg @ ("exec" | "model" | "syscall" | "attach"))
-            if !args[3..].iter().any(|a| a == "--") && is_file(arg) =>
+    let i = match args.iter().skip(1).position(|a| !a.starts_with('-')) {
+        Some(k) if args[k + 1] == "trace" => k + 1,
+        _ => return args,
+    };
+    let rest = args.get(i + 2..).unwrap_or(&[]);
+    let has_pos = rest.iter().any(|a| !a.starts_with('-'));
+    let has_dd = rest.iter().any(|a| a == "--");
+    match args.get(i + 1).map(String::as_str) {
+        Some("--") => args.insert(i + 1, "exec".into()),
+        Some(a @ ("exec" | "model" | "syscall" | "attach"))
+            if !has_dd && !(matches!(a, "attach" | "model") && has_pos) && is_file(a) =>
         {
-            args.insert(2, "model".to_string());
+            args.insert(i + 1, "model".into());
         }
         _ => {}
     }
