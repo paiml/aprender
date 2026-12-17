@@ -1,16 +1,5 @@
-# measured 2026-12-17T14:19:30Z
-lambda-labs	apr	RED	behind (installed v0.76.1@1ef3151, target v0.79.0@4f8d09f)
-lambda-labs	pv	RED	behind (installed v0.76.1@1ef3151, target v0.79.0@4f8d09f)
-lambda-labs	forjar	RED	behind (installed nightly@2eae097, target v1.35.0@fd77f44)
-lambda-labs	bashrs	GREEN	ok (installed v7.6.0@f696aa6, target v7.6.0@f696aa6)
-lambda-labs	pmat	GREEN	ok (installed v3.48.3@87376fe, target v3.48.3@87376fe)
-lambda-labs	pzsh	GREEN	no-sha (installed nightly@b42cbbc, target nightly@b42cbbc)
-lambda-labs	copia	GREEN	no-sha (installed nightly@f4e6d84, target nightly@f4e6d84)
-lambda-labs	rmedia	RED	bytes-not-recorded (installed v-rmedia-cli-0.9.12@2975b5d, target v-rmedia-cli-0.9.12@2975b5d)
-lambda-labs	apex	GREEN	ok (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.4@7f503e9)
-lambda-labs	rmedia-courier	RED	bytes-not-recorded (installed v-rmedia-cli-0.9.12@2975b5d, target v-rmedia-cli-0.9.12@2975b5d)
-lambda-labs	ollama	RED	behind-upstream (installed 0.40.19, target v0.40.23)
-lambda-labs	llama.cpp	RED	behind-upstream (installed b12895, target b13432)
+# measured 2026-12-17T15:04:31Z
+lambda-labs	*	RED	unreachable (installed -, target -)
 gx10	apr	GREEN	ok (installed v0.79.0@4f8d09f, target v0.79.0@4f8d09f)
 gx10	pv	GREEN	ok (installed v0.79.0@4f8d09f, target v0.79.0@4f8d09f)
 gx10	forjar	RED	behind (installed nightly@8515b5e, target v1.35.0@fd77f44)
