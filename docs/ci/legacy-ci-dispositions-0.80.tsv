@@ -1,0 +1,14 @@
+ticket	group	state	owner	disposition
+#5510	legacy_ci	folded_080	aprender-cop	Folded into 0.80 CI gate hardening (MT-01..MT-04)
+#7073	legacy_ci	folded_080	aprender-cop	Folded into 0.80 workflow deduplication and lint gates (MT-05..MT-07)
+#7001	legacy_ci	folded_080	aprender-cop	Folded into 0.80 deterministic CI runner checks (MT-08..MT-10)
+#7983	legacy_ci	tracked_080	aprender-cop	Tracked in 0.80 release gate audit (MT-11)
+#8853	legacy_ci	tracked_080	aprender-cop	Tracked in 0.80 CI artifact and cache policy (MT-12)
+#8155	lab	lab_tracked	aprender-cop	Lab validation: schedule hardware runner smoke check
+#8219	lab	lab_tracked	aprender-cop	Lab validation: verify CUDA driver matrix on lab nodes
+#8220	lab	lab_tracked	aprender-cop	Lab validation: benchmark multi-GPU throughput baseline
+#8222	lab	lab_tracked	aprender-cop	Lab validation: audit lab storage I/O and scratch cleanup
+#8223	lab	lab_tracked	aprender-cop	Lab validation: verify container image reproducibility
+#8224	lab	lab_tracked	aprender-cop	Lab validation: test automated node health recovery
+#8225	lab	lab_tracked	aprender-cop	Lab validation: execute post-MT-12 integration suite
+#8227	lab	lab_tracked	aprender-cop	Lab validation: archive 0.80 lab sign-off telemetry
