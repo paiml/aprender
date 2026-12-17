@@ -53,14 +53,19 @@ run_audit() {
   if [[ "${#ref_inputs[@]}" -gt 0 ]]; then
     awk '
       {
-        crate="*"
-        for (i=1; i<NF; i++) {
-          if ($i == "-p" || $i == "--package") { crate=$(i+1); gsub(/["'\'',]/, "", crate) }
+        sub(/#.*/, "")
+        crate=""
+        for (i=1; i<=NF; i++) {
+          if (($i == "-p" || $i == "--package") && i < NF) { crate=$(i+1); gsub(/["'\'',]/, "", crate) }
+          else if ($i ~ /^-p=/) { crate=$i; sub(/^-p=/, "", crate); gsub(/["'\'',]/, "", crate) }
+          else if ($i ~ /^--package=/) { crate=$i; sub(/^--package=/, "", crate); gsub(/["'\'',]/, "", crate) }
         }
-        for (i=1; i<NF; i++) {
-          if ($i == "--test") {
-            t=$(i+1); gsub(/["'\'',]/, "", t)
-            if (t != "" && t !~ /^-/) printf "%s\t%s\n", crate, t
+        if (crate != "") {
+          for (i=1; i<NF; i++) {
+            if ($i == "--test") {
+              t=$(i+1); gsub(/["'\'',]/, "", t)
+              if (t != "" && t !~ /^-/) printf "%s\t%s\n", crate, t
+            }
           }
         }
       }
@@ -73,7 +78,7 @@ run_audit() {
     while IFS=$'\t' read -r c t; do
       [[ -n "$c" && -n "$t" ]] || continue
       is_ref=0
-      if grep -Fqx "${c}"$'\t'"${t}" "$refs_file" 2>/dev/null || grep -Fqx "*"$'\t'"${t}" "$refs_file" 2>/dev/null; then
+      if grep -Fqx "${c}"$'\t'"${t}" "$refs_file" 2>/dev/null; then
         is_ref=1
       fi
       if [[ "$is_ref" -eq 0 ]]; then
@@ -120,8 +125,10 @@ EOF
   : >"${tmp}/crates/alpha/tests/covered_one.rs"
   : >"${tmp}/crates/alpha/tests/submod/main.rs"
   : >"${tmp}/crates/alpha/tests/zz_planted.rs"
-  printf '%s\n' "cargo test -p alpha --test covered_one" >"${tmp}/ci/explicit-test-commands.d/01.cmd"
-  printf '%s\n' "  - cargo test --test submod" "  - cargo test --test custom_t" >"${tmp}/ci/sections.yml"
+  : >"${tmp}/crates/alpha/tests/zz_commented.rs"
+  : >"${tmp}/crates/alpha/tests/zz_bare.rs"
+  printf '%s\n' "cargo test -p alpha --test covered_one" "# cargo test -p alpha --test zz_commented" "cargo test --test zz_bare" >"${tmp}/ci/explicit-test-commands.d/01.cmd"
+  printf '%s\n' "  - cargo test -p alpha --test submod" "  - cargo test --package=alpha --test custom_t" >"${tmp}/ci/sections.yml"
 
   set +e
   out=$(run_audit "$tmp" "" 1)
@@ -129,7 +136,9 @@ EOF
   set -e
   [[ "$rc" -eq 1 ]] || { echo "SELF-TEST FAIL: expected rc=1, got $rc" >&2; exit 1; }
   printf '%s\n' "$out" | grep -Fxq "DARK alpha zz_planted" || { echo "SELF-TEST FAIL: missing DARK alpha zz_planted" >&2; exit 1; }
-  printf '%s\n' "$out" | grep -Fxq "SUMMARY: total=4 dark=1 new_dark=1" || { echo "SELF-TEST FAIL: bad summary: $out" >&2; exit 1; }
+  printf '%s\n' "$out" | grep -Fxq "DARK alpha zz_commented" || { echo "SELF-TEST FAIL: missing DARK alpha zz_commented" >&2; exit 1; }
+  printf '%s\n' "$out" | grep -Fxq "DARK alpha zz_bare" || { echo "SELF-TEST FAIL: missing DARK alpha zz_bare" >&2; exit 1; }
+  printf '%s\n' "$out" | grep -Fxq "SUMMARY: total=6 dark=3 new_dark=3" || { echo "SELF-TEST FAIL: bad summary: $out" >&2; exit 1; }
 
   empty_dir="${tmp}/empty"
   mkdir -p "$empty_dir"
