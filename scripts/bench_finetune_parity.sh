@@ -69,7 +69,7 @@ verify_receipt() {
         elif ((.apr_target_modules | unique) != (.ref_target_modules | unique)) then "target_modules mismatch"
         elif (.apr_lora_rank != .ref_lora_rank) then "lora_rank mismatch"
         elif (.apr_seq_len != .ref_seq_len) then "seq_len mismatch"
-        elif (((.apr_final_loss - .ref_final_loss) | fabs) / .ref_final_loss * 100.0) > 5.0 then "G3 convergence mismatch: eval loss delta exceeds 5.0%"
+        elif (((.apr_final_loss - .ref_final_loss) | fabs) / .ref_final_loss * 100.0) > 5.0 then "G3 convergence mismatch: loss delta exceeds 5.0%"
         elif (.apr_tok_s < (.ref_tok_s * ($min_r | tonumber))) then "throughput ratio below threshold"
         else "OK" end
     ' "$file")"
