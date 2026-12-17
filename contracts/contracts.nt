@@ -9995,6 +9995,7 @@
 <https://ont.paiml.dev/v1alpha1/contract/crux-magnitude-measurement-v1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/contract/crux-magnitude-measurement-v1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Contract> .
 <https://ont.paiml.dev/v1alpha1/contract/crux-magnitude-measurement-v1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Kernel> .
+<https://ont.paiml.dev/v1alpha1/contract/crux-magnitude-measurement-v1> <https://ont.paiml.dev/v1alpha1/depends_on> <https://ont.paiml.dev/v1alpha1/contract/parity-inference-and-finetune-v1> .
 <https://ont.paiml.dev/v1alpha1/contract/crux-magnitude-measurement-v1> <https://ont.paiml.dev/v1alpha1/file> "contracts/crux-magnitude-measurement-v1.yaml"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/contract/crux-magnitude-measurement-v1> <https://ont.paiml.dev/v1alpha1/id> "crux-magnitude-measurement-v1"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/contract/crux-magnitude-measurement-v1> <https://ont.paiml.dev/v1alpha1/kind> "kernel"^^<http://www.w3.org/2001/XMLSchema#string> .

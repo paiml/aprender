@@ -57,5 +57,7 @@ pub mod tree;
 
 #[cfg(test)]
 mod crux_contract_tests;
+#[cfg(kani)]
+mod crux_kani;
 #[cfg(test)]
 mod release_train_tests;

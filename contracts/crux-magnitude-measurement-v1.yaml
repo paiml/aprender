@@ -3,8 +3,7 @@ metadata:
   kind: kernel
   valid_under:
     world: committed
-  depends_on:
-  - parity-inference-and-finetune-v1
+  depends_on: [parity-inference-and-finetune-v1]
   created: '2026-12-16'
   author: PAIML Engineering
   description: >-
@@ -12,10 +11,10 @@ metadata:
     and parity receipts: measured competitor baselines (>= 10 trials, no
     synthetic/derived values), 40-hex commit SHAs, non-empty hardware tuple,
     positive finite unit-tagged metrics, and explicit MEASURED vs NOT_MEASURED.
-  references:
-  - aprender#8150
-  - aprender#6570
-  - aprender#8016
+  references: [aprender#8150, aprender#6570, aprender#8016]
+
+relations:
+  depends_on: [parity-inference-and-finetune-v1]
 
 equations:
   measured_competitor_baseline:
@@ -143,11 +142,6 @@ qa_gate:
   id: F-CRUX-001
   name: CRUX Magnitude Measurement Contract
   description: Enforces measured interleaved A/B baselines, 40-hex commit SHAs, hardware tuples, and finite unit-tagged metrics
-  checks:
-  - measured_competitor_baseline
-  - immutable_commit_pinning
-  - explicit_measurement_state
-  - hardware_tuple_and_quiet_host
-  - positive_finite_metrics_with_units
+  checks: [measured_competitor_baseline, immutable_commit_pinning, explicit_measurement_state, hardware_tuple_and_quiet_host, positive_finite_metrics_with_units]
   pass_criteria: pv validate exits 0 with 0 errors and 0 warnings; crux_contract_tests PASS
   falsification: Lowering trial_count >= 10 to >= 1 or dropping synthetic == false fails crux_ct1_contract_declares_all_required_measurement_invariants
