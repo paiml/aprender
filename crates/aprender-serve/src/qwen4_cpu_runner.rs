@@ -174,6 +174,7 @@ impl Qwen4CpuRunner {
     #[rustfmt::skip]
     pub fn generate_greedy(&mut self, prompt_tokens: &[u32], max_new_tokens: usize, eos_id: Option<u32>) -> OpResult<Vec<u32>> {
         if prompt_tokens.is_empty() { return Err("prompt_tokens must not be empty".into()); }
+        self.reset();
         let mut logits = Vec::new();
         for &t in prompt_tokens { logits = self.forward_token(t)?; }
         let mut out = Vec::with_capacity(max_new_tokens);

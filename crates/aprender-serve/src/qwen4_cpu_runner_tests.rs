@@ -360,3 +360,20 @@ fn refuses_missing_file_invalid_token_empty_prompt_and_ctx_overflow() {
 
     let _ = std::fs::remove_dir_all(p.parent().expect("fixture dir"));
 }
+
+#[test]
+fn generate_greedy_resets_between_back_to_back_calls() {
+    let p = fixture_path("back-to-back");
+    let mut runner = Qwen4CpuRunner::open(&p, 16).expect("open tiny qwen4 gguf");
+    let first = runner
+        .generate_greedy(&[0, 1], 3, None)
+        .expect("first generate_greedy");
+    let second = runner
+        .generate_greedy(&[0, 1], 3, None)
+        .expect("second generate_greedy without manual reset");
+    assert_eq!(
+        first, second,
+        "back-to-back generate_greedy calls must reset KV/recurrent state"
+    );
+    let _ = std::fs::remove_dir_all(p.parent().expect("fixture dir"));
+}
