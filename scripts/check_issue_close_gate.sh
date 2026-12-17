@@ -42,7 +42,7 @@ verify_qa_output() {
             low = tolower($0)
             if ($0 ~ /^[ \t]*(✓[ \t]*)?(PASS[ \t]+Capability Match([ \t].*)?|Capability Match:[ \t]*PASS)[ \t]*$/ && $0 !~ /[0-9]+[ \t]*\/[ \t]*[0-9]+/) cap = 1
             if ($0 ~ /^[ \t]*(✓[ \t]*)?(PASS[ \t]+Golden Output([ \t].*)?|Golden Output:[ \t]*PASS)[ \t]*$/ && $0 !~ /[0-9]+[ \t]*\/[ \t]*[0-9]+/) gold = 1
-            if (low ~ /(^|[^a-z0-9_])(fail|error|mismatch)([^a-z0-9_]|$)/) bad = 1
+            if (low ~ /(^|[^a-z0-9_])(fail|warn|error|mismatch)([^a-z0-9_]|$)/) bad = 1
             if (low ~ /(^|[^a-z0-9_])skip([^a-z0-9_]|$)/) {
                 if ($0 ~ /Capability Match|Golden Output/) bad = 1
                 else if ($0 !~ /GPU Speedup|PTX Parity|GPU State Isolation|Ollama Parity|Format Parity|Classifier Head|Golden Embedding|gates SKIPPED|GPU gates skipped/) bad = 1
@@ -143,6 +143,7 @@ run_self_test() {
     printf 'PASS Capability Match 4 / 5 ok\nPASS Golden Output\n' > "$td/qa_bad_ratio.txt"
     printf '\033[32m  ✓ PASS Capability Match Architecture qwen4exp; GPU gates skipped\033[0m\n  ✓ PASS Golden Output 3 golden test cases passed\n  ○ SKIP GPU Speedup Skipped: CPU-only\n' > "$td/qa_real_ok.txt"
     printf '  ✓ PASS Capability Match ok\n  ○ SKIP Golden Output Skipped\n' > "$td/qa_skip_golden.txt"
+    printf '  ✓ PASS Capability Match ok\n  ✓ PASS Golden Output ok\n  WARN latency over budget\n' > "$td/qa_warn.txt"
 
     run_case() {
         local name="$1" want_rc="$2" want_re="$3" forbid_re="$4" body="$5"
@@ -175,6 +176,7 @@ run_self_test() {
     run_case qa_pass_clean 0 '^allow: close$' '' $'- [x] done\nclose-requires: apr qa model.gguf\n' "" "apr" 1 "0" "$td/qa_ok.txt"
     run_case qa_real_apr_output 0 '^allow: close$' '' $'- [x] done\nclose-requires: apr qa model.gguf\n' "" "apr" 1 "0" "$td/qa_real_ok.txt"
     run_case qa_skip_golden 1 '^skip: capability qa failed' '' $'- [x] done\nclose-requires: apr qa model.gguf\n' "" "apr" 1 "0" "$td/qa_skip_golden.txt"
+    run_case qa_warn_refused 1 '^skip: capability qa failed' '' $'- [x] done\nclose-requires: apr qa model.gguf\n' "" "apr" 1 "0" "$td/qa_warn.txt"
     run_case qa_bad_ratio 1 '^skip: capability qa failed' '' $'- [x] done\nclose-requires: apr qa model.gguf\n' "" "apr" 1 "0" "$td/qa_bad_ratio.txt"
     run_case fenced_decoy_req 1 '^skip: capability qa failed' '' $'```\nclose-requires: receipt.json\n```\nclose-requires: aprender qa model.gguf\n' "" "apr" 1 "5" "$td/qa_ok.txt"
     run_case unclosed_fence 1 '^skip: unclosed code fence$' '' $'close-requires: receipt.json\n```\n- [ ] still open\n' "" "apr" 0 "" ""
@@ -202,7 +204,7 @@ run_self_test() {
             || die "self-test bare_zero_arg missing SELF-TEST ONLY banner: $bare_out"
     fi
 
-    printf 'check_issue_close_gate --self-test: PASS (30/30)\n'
+    printf 'check_issue_close_gate --self-test: PASS (31/31)\n'
     exit 0
 }
 
