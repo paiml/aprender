@@ -13,42 +13,43 @@ run_audit() {
   refs_file=$(mktemp)
   trap 'rm -f "${targets_file:-}" "${refs_file:-}"' RETURN
 
+  local -a cdirs=()
+  [[ -f "${repo_root}/Cargo.toml" ]] && cdirs+=("$repo_root")
   if [[ -d "${repo_root}/crates" ]]; then
-    local cdir crate f d
-    for cdir in "${repo_root}"/crates/*; do
-      [[ -d "$cdir" ]] || continue
-      crate=$(basename "$cdir")
-      if [[ -d "${cdir}/tests" ]]; then
-        for f in "${cdir}"/tests/*.rs; do
-          [[ -f "$f" ]] && printf '%s\t%s\n' "$crate" "$(basename "$f" .rs)" >>"$targets_file"
-        done
-        for f in "${cdir}"/tests/*/main.rs; do
-          [[ -f "$f" ]] || continue
-          d=$(dirname "$f")
-          printf '%s\t%s\n' "$crate" "$(basename "$d")" >>"$targets_file"
-        done
-      fi
-      if [[ -f "${cdir}/Cargo.toml" ]]; then
-        awk -v c="$crate" '
-          function flush() {
-            res = (tn != "" ? tn : tp)
-            if (in_t && res != "") printf "%s\t%s\n", c, res
-            in_t=0; tn=""; tp=""
-          }
-          /^\[\[test\]\]/ { flush(); in_t=1; next }
-          /^\[/ { flush(); next }
-          in_t && /^[[:space:]]*name[[:space:]]*=/ {
-            tn=$0; sub(/.*name[[:space:]]*=[[:space:]]*"/, "", tn); sub(/".*/, "", tn)
-          }
-          in_t && /^[[:space:]]*path[[:space:]]*=/ {
-            tp=$0; sub(/.*path[[:space:]]*=[[:space:]]*"/, "", tp); sub(/".*/, "", tp)
-            sub(/.*\//, "", tp); sub(/\.rs$/, "", tp)
-          }
-          END { flush() }
-        ' "${cdir}/Cargo.toml" >>"$targets_file"
-      fi
+    local cd_i
+    for cd_i in "${repo_root}"/crates/*; do
+      [[ -d "$cd_i" ]] && cdirs+=("$cd_i")
     done
   fi
+  local cdir crate f d
+  for cdir in "${cdirs[@]}"; do
+    if [[ "$cdir" == "$repo_root" ]]; then
+      crate=$(awk '/^\[package\]/{p=1;next}/^\[/{p=0}p&&/^[[:space:]]*name[[:space:]]*=/{s=$0;sub(/.*name[[:space:]]*=[[:space:]]*"/,"",s);sub(/".*/,"",s);print s;exit}' "${cdir}/Cargo.toml")
+      [[ -n "$crate" ]] || crate=$(basename "$cdir")
+    else
+      crate=$(basename "$cdir")
+    fi
+    if [[ -d "${cdir}/tests" ]]; then
+      for f in "${cdir}"/tests/*.rs; do
+        [[ -f "$f" ]] && printf '%s\t%s\n' "$crate" "$(basename "$f" .rs)" >>"$targets_file"
+      done
+      for f in "${cdir}"/tests/*/main.rs; do
+        [[ -f "$f" ]] || continue
+        d=$(dirname "$f")
+        printf '%s\t%s\n' "$crate" "$(basename "$d")" >>"$targets_file"
+      done
+    fi
+    if [[ -f "${cdir}/Cargo.toml" ]]; then
+      awk -v c="$crate" '
+        function flush() { res = (tn != "" ? tn : tp); if (in_t && res != "") printf "%s\t%s\n", c, res; in_t=0; tn=""; tp="" }
+        /^\[\[test\]\]/ { flush(); in_t=1; next }
+        /^\[/ { flush(); next }
+        in_t && /^[[:space:]]*name[[:space:]]*=/ { tn=$0; sub(/.*name[[:space:]]*=[[:space:]]*"/, "", tn); sub(/".*/, "", tn) }
+        in_t && /^[[:space:]]*path[[:space:]]*=/ { tp=$0; sub(/.*path[[:space:]]*=[[:space:]]*"/, "", tp); sub(/".*/, "", tp); sub(/.*\//, "", tp); sub(/\.rs$/, "", tp) }
+        END { flush() }
+      ' "${cdir}/Cargo.toml" >>"$targets_file"
+    fi
+  done
 
   local -a ref_inputs=()
   if [[ -d "${repo_root}/ci/explicit-test-commands.d" ]]; then
@@ -125,7 +126,9 @@ run_self_test() {
   tmp=$(mktemp -d)
   trap 'rm -rf "${tmp:-}"' RETURN
 
-  mkdir -p "${tmp}/crates/alpha/tests/submod" "${tmp}/crates/alpha/tests/nested_custom" "${tmp}/crates/beta/tests" "${tmp}/ci/explicit-test-commands.d"
+  mkdir -p "${tmp}/tests" "${tmp}/crates/alpha/tests/submod" "${tmp}/crates/alpha/tests/nested_custom" "${tmp}/crates/beta/tests" "${tmp}/ci/explicit-test-commands.d"
+  printf '[package]\nname = "rootpkg"\nversion = "0.1.0"\n' >"${tmp}/Cargo.toml"
+  : >"${tmp}/tests/zz_root_dark.rs"
   cat >"${tmp}/crates/alpha/Cargo.toml" <<'EOF'
 [package]
 name = "alpha"
@@ -154,22 +157,13 @@ EOF
   rc=$?
   set -e
   [[ "$rc" -eq 1 ]] || { echo "SELF-TEST FAIL: expected rc=1, got $rc" >&2; exit 1; }
-  printf '%s\n' "$out" | grep -Fxq "DARK alpha nameless_case" || { echo "SELF-TEST FAIL: missing DARK alpha nameless_case" >&2; exit 1; }
-  printf '%s\n' "$out" | grep -Fxq "DARK alpha zz_planted" || { echo "SELF-TEST FAIL: missing DARK alpha zz_planted" >&2; exit 1; }
-  printf '%s\n' "$out" | grep -Fxq "DARK alpha zz_commented" || { echo "SELF-TEST FAIL: missing DARK alpha zz_commented" >&2; exit 1; }
-  printf '%s\n' "$out" | grep -Fxq "DARK alpha zz_bare" || { echo "SELF-TEST FAIL: missing DARK alpha zz_bare" >&2; exit 1; }
-  printf '%s\n' "$out" | grep -Fxq "DARK alpha zz_chain" || { echo "SELF-TEST FAIL: missing DARK alpha zz_chain" >&2; exit 1; }
-  printf '%s\n' "$out" | grep -Fxq "DARK beta zz_other" || { echo "SELF-TEST FAIL: missing DARK beta zz_other" >&2; exit 1; }
-  printf '%s\n' "$out" | grep -Fxq "SUMMARY: total=9 dark=6 new_dark=6" || { echo "SELF-TEST FAIL: bad summary: $out" >&2; exit 1; }
-
-  empty_dir="${tmp}/empty"
-  mkdir -p "$empty_dir"
-  set +e
-  run_audit "$empty_dir" "" 0 >/dev/null
-  rc=$?
-  set -e
-  [[ "$rc" -eq 2 ]] || { echo "SELF-TEST FAIL: empty dir expected rc=2, got $rc" >&2; exit 1; }
-
+  printf '%s\n' "$out" | grep -Fxq "DARK rootpkg zz_root_dark" && printf '%s\n' "$out" | grep -Fxq "DARK alpha nameless_case" || { echo "SELF-TEST FAIL: missing root/nameless dark" >&2; exit 1; }
+  for exp in "DARK alpha zz_planted" "DARK alpha zz_commented" "DARK alpha zz_bare" "DARK alpha zz_chain" "DARK beta zz_other" "SUMMARY: total=10 dark=7 new_dark=7"; do
+    printf '%s\n' "$out" | grep -Fxq "$exp" || { echo "SELF-TEST FAIL: missing $exp" >&2; exit 1; }
+  done
+  empty_dir="${tmp}/empty"; mkdir -p "$empty_dir"
+  set +e; run_audit "$empty_dir" "" 0 >/dev/null; rc=$?; set -e
+  [[ "$rc" -eq 2 ]] || { echo "SELF-TEST FAIL: empty dir rc=$rc" >&2; exit 1; }
   echo "SELF-TEST PASS"
 }
 
@@ -180,15 +174,11 @@ main() {
       --self-test) self_test=1; shift ;;
       --baseline) [[ $# -ge 2 ]] || usage; baseline="$2"; shift 2 ;;
       --strict) strict=1; shift ;;
-      -h|--help) usage ;;
-      -*) usage ;;
+      -h|--help|-*) usage ;;
       *) repo_root="$1"; shift ;;
     esac
   done
-  if [[ "$self_test" -eq 1 ]]; then
-    run_self_test
-    exit 0
-  fi
+  if [[ "$self_test" -eq 1 ]]; then run_self_test; exit 0; fi
   [[ -n "$repo_root" ]] || usage
   run_audit "$repo_root" "$baseline" "$strict"
 }
