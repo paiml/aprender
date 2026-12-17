@@ -108,3 +108,27 @@ fn symlink_gguf_entry_is_refused() {
     let err = resolve_model_dir_gguf(dir.path()).expect_err("symlink gguf must be refused");
     assert!(err.contains("symlink"), "{err}");
 }
+
+#[test]
+fn lone_non_first_shard_is_refused_as_incomplete_split_set() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    touch(&dir.path().join("model-00002-of-00002.gguf"));
+
+    let err = resolve_model_dir_gguf(dir.path()).expect_err("lone shard 2 must fail");
+    assert!(err.contains("incomplete split GGUF set"), "{err}");
+
+    let cli_err = resolve_model(&ModelSource::Local(dir.path().to_path_buf()), false, true)
+        .expect_err("resolve_model must refuse lone shard 2")
+        .to_string();
+    assert!(cli_err.contains("incomplete split GGUF set"), "{cli_err}");
+}
+
+#[test]
+fn lone_first_shard_missing_sibling_is_refused_as_incomplete_split_set() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    touch(&dir.path().join("model-00001-of-00002.gguf"));
+
+    let err = resolve_model_dir_gguf(dir.path()).expect_err("missing shard 2 must fail");
+    assert!(err.contains("incomplete split GGUF set"), "{err}");
+    assert!(err.contains("missing shard 2 of 2"), "{err}");
+}
