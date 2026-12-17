@@ -29,6 +29,10 @@ fn qe(t: &Raw) -> OpResult<QExperts<'_>> { QExperts::new(&t.0, t.1, &t.2, &t.3) 
 #[rustfmt::skip]
 fn es<T, E: ToString>(r: Result<T, E>) -> OpResult<T> { r.map_err(|e| e.to_string()) }
 #[rustfmt::skip]
+fn tu(k: &str, v: u64) -> OpResult<usize> { usize::try_from(v).map_err(|_| format!("{k} overflows usize")) }
+#[rustfmt::skip]
+fn ti(k: &str, v: u64) -> OpResult<i64> { i64::try_from(v).map_err(|_| format!("{k} overflows i64")) }
+#[rustfmt::skip]
 fn init_ple(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfig, hc: HcShape) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
     let (m, md) = (&c.meta, r.metadata());
     if m.ple_layers.is_empty() { return Ok(None); }
@@ -37,15 +41,18 @@ fn init_ple(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfig, hc: HcShape) -> OpRes
         Some(GGUFValue::Array(xs)) if !xs.is_empty() => es(metadata_u64("ple.head_vocab_sizes", &xs[0])),
         _ => Err("missing ple vocab size base".into()),
     })?;
-    let ng = NgramConfig { vocab_size: m.n_vocab, ngram_size: m.ple_ngram_size as usize, heads_per_ngram: u("qwen4exp.ple.heads_per_ngram")? as usize, ngram_vocab_size_base: base, seed: u("qwen4exp.ple.seed").unwrap_or(1234), eos_token_id: u("qwen4exp.ple.eos_token_id")? as i64, embed_dim: (m.ple_n_heads * m.ple_head_dim) as usize, ple_layer_index: 0 };
-    Ok(Some((ng.clone(), PleGgufState::new(&ng, hc.count, hc.hidden, m.ple_conv_kernel as usize, hc.eps)?)))
+    let ed = tu("ple_embed_dim", m.ple_n_heads.checked_mul(m.ple_head_dim).ok_or("ple embed_dim overflow")?)?;
+    let ng = NgramConfig { vocab_size: m.n_vocab, ngram_size: tu("ple_ngram_size", m.ple_ngram_size)?, heads_per_ngram: tu("ple.heads_per_ngram", u("qwen4exp.ple.heads_per_ngram")?)?, ngram_vocab_size_base: base, seed: u("qwen4exp.ple.seed")?, eos_token_id: ti("ple.eos_token_id", u("qwen4exp.ple.eos_token_id")?)?, embed_dim: ed, ple_layer_index: 0 };
+    Ok(Some((ng.clone(), PleGgufState::new(&ng, hc.count, hc.hidden, tu("ple_conv_kernel", m.ple_conv_kernel)?, hc.eps)?)))
 }
 
 #[rustfmt::skip]
-fn make_shape(c: &Qwen4CpuModelConfig, hc: HcShape, max_ctx: usize) -> Qwen4StateShape {
+fn make_shape(c: &Qwen4CpuModelConfig, hc: HcShape, max_ctx: usize) -> OpResult<Qwen4StateShape> {
     let (l, g, m) = (&c.layer, &c.layer.gdn, &c.meta);
-    let layer_kinds = (0..m.n_layer as usize).map(|i| if m.recurrent.get(i) == Some(&true) { LayerStateKind::Gdn } else { LayerStateKind::Qsa }).collect();
-    Qwen4StateShape { layer_kinds, max_ctx, gdn_num_v_heads: g.num_v_heads, gdn_key_dim: g.head_k_dim, gdn_val_dim: g.head_v_dim, gdn_conv_dim: 2 * g.num_k_heads * g.head_k_dim + g.num_v_heads * g.head_v_dim, gdn_conv_kernel: g.conv_kernel, qsa_num_kv_heads: l.attn.n_kv, qsa_head_dim: l.attn.head_dim, hc_streams: hc.count, hidden_dim: hc.hidden, ngram_config: None, ple_conv_kernel: m.ple_conv_kernel as usize, ple_conv_dilation: m.ple_ngram_size as usize, ple_dim: (m.ple_n_heads * m.ple_head_dim) as usize }
+    let nl = tu("n_layer", m.n_layer)?;
+    let layer_kinds = (0..nl).map(|i| if m.recurrent.get(i) == Some(&true) { LayerStateKind::Gdn } else { LayerStateKind::Qsa }).collect();
+    let ple_dim = tu("ple_dim", m.ple_n_heads.checked_mul(m.ple_head_dim).ok_or("ple_dim overflow")?)?;
+    Ok(Qwen4StateShape { layer_kinds, max_ctx, gdn_num_v_heads: g.num_v_heads, gdn_key_dim: g.head_k_dim, gdn_val_dim: g.head_v_dim, gdn_conv_dim: 2 * g.num_k_heads * g.head_k_dim + g.num_v_heads * g.head_v_dim, gdn_conv_kernel: g.conv_kernel, qsa_num_kv_heads: l.attn.n_kv, qsa_head_dim: l.attn.head_dim, hc_streams: hc.count, hidden_dim: hc.hidden, ngram_config: None, ple_conv_kernel: tu("ple_conv_kernel", m.ple_conv_kernel)?, ple_conv_dilation: tu("ple_ngram_size", m.ple_ngram_size)?, ple_dim })
 }
 
 impl Qwen4CpuRunner {
@@ -56,7 +63,7 @@ impl Qwen4CpuRunner {
         let cfg = Qwen4CpuModelConfig::from_reader(&reader, max_ctx)?;
         let l = &cfg.layer;
         let hc = HcShape { hidden: l.attn.indexer.hidden, count: l.hc_count, lowrank: l.hc_lowrank, eps: l.attn.indexer.eps };
-        let state = es(Qwen4RequestState::new(make_shape(&cfg, hc, max_ctx)))?;
+        let state = es(Qwen4RequestState::new(make_shape(&cfg, hc, max_ctx)?))?;
         let ple = init_ple(&reader, &cfg, hc)?;
         Ok(Self { reader, cfg, hc, state, ple })
     }
@@ -128,21 +135,28 @@ impl Qwen4CpuRunner {
     #[rustfmt::skip]
     fn logits(&self, x: &[f32]) -> OpResult<Vec<f32>> {
         let (h, c, ch, mut hid) = (self.hc.hidden, self.hc.count, self.hc.count * self.hc.hidden, vec![0.0f32; self.hc.hidden]);
+        if x.len() != ch { return Err(format!("logits input len {} != {ch}", x.len())); }
         if self.reader.locate("output_hc_norm.weight").is_some() {
             let (nm, d, u) = (self.f32s("output_hc_norm.weight")?, self.raw("output_hc_down.weight")?, self.raw("output_hc_up.weight")?);
+            if nm.len() != ch { return Err(format!("output_hc_norm.weight len {} != {ch}", nm.len())); }
             let xn: Vec<f32> = x.chunks_exact(h).zip(nm.chunks_exact(h)).flat_map(|(a, b)| rms_norm(a, b, self.hc.eps)).collect();
             let low: Vec<f32> = qm(&d)?.matvec(&xn)?.into_iter().map(|v| silu(v / c as f32)).collect();
             let mix = qm(&u)?.matvec(&low)?;
+            if mix.len() != ch { return Err(format!("output_hc_up.weight output len {} != {ch}", mix.len())); }
             (0..ch).for_each(|i| hid[i % h] += sigmoid(mix[i]) * xn[i] / c as f32);
         } else { (0..ch).for_each(|i| hid[i % h] += x[i] / c as f32); }
-        if self.reader.locate("output_norm.weight").is_some() { hid = rms_norm(&hid, &self.f32s("output_norm.weight")?, self.hc.eps); }
+        if self.reader.locate("output_norm.weight").is_some() {
+            let on = self.f32s("output_norm.weight")?;
+            if on.len() != h { return Err(format!("output_norm.weight len {} != {h}", on.len())); }
+            hid = rms_norm(&hid, &on, self.hc.eps);
+        }
         let out = qm(&self.raw("output.weight")?)?.matvec(&hid)?;
         ensure_finite("logits", &out).map(|()| out)
     }
     #[rustfmt::skip]
     fn step_layers(&mut self, tok: u32, mut x: Vec<f32>) -> OpResult<Vec<f32>> {
-        let hc = self.hc;
-        for il in 0..self.cfg.meta.n_layer as usize {
+        let (hc, nl) = (self.hc, tu("n_layer", self.cfg.meta.n_layer)?);
+        for il in 0..nl {
             if self.cfg.meta.ple_layers.contains(&(il as u64)) { x = self.run_ple(il, tok, &x)?; }
             let ah = self.hc_mix(il, "hc_attn", &x)?;
             let ao = self.run_attn(il, &ah.mixed)?;
@@ -162,7 +176,8 @@ impl Qwen4CpuRunner {
         let [rows, cols] = *loc.dims.as_slice() else { return Err("token_embd.weight non-2D".into()); };
         if u64::from(token_id) >= rows { return Err(format!("token_id {token_id} out of range 0..{rows}")); }
         let rb = es(tensor_byte_len(loc.qtype, &[1, cols]))?;
-        let b = es(self.reader.read_tensor_range("token_embd.weight", u64::from(token_id) * rb, rb as usize))?;
+        let off = u64::from(token_id).checked_mul(rb).ok_or("token_embd offset overflow")?;
+        let b = es(self.reader.read_tensor_range("token_embd.weight", off, tu("token_embd row bytes", rb)?))?;
         let x = hc_stream_init(&self.hc, &QMat::new("token_embd.weight", loc.qtype, &[1, cols], &b)?.row(0)?);
         let (st_snap, ple_snap) = (self.state.snapshot(), self.ple.clone());
         match self.step_layers(token_id, x).and_then(|out| es(self.state.advance_token(i64::from(token_id))).map(|_| out)) {
@@ -181,9 +196,10 @@ impl Qwen4CpuRunner {
         for _ in 0..max_new_tokens {
             let (mut bi, mut bv) = (0usize, f32::NEG_INFINITY);
             for (i, &v) in logits.iter().enumerate() { if v > bv { (bi, bv) = (i, v); } }
-            out.push(bi as u32);
-            if eos_id == Some(bi as u32) || out.len() == max_new_tokens { break; }
-            logits = self.forward_token(bi as u32)?;
+            let tok = u32::try_from(bi).map_err(|_| format!("argmax token {bi} overflows u32"))?;
+            out.push(tok);
+            if eos_id == Some(tok) || out.len() == max_new_tokens { break; }
+            logits = self.forward_token(tok)?;
         }
         Ok(out)
     }

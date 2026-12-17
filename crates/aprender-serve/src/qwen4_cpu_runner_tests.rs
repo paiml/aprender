@@ -377,3 +377,41 @@ fn generate_greedy_resets_between_back_to_back_calls() {
     );
     let _ = std::fs::remove_dir_all(p.parent().expect("fixture dir"));
 }
+
+#[test]
+fn qexperts_overflow_fails_closed() {
+    let err = QExperts::new(
+        "blk.0.ffn_gate_exps.weight",
+        GGUF_TYPE_F32,
+        &[u64::MAX, 2, 4],
+        &[],
+    )
+    .expect_err("u64::MAX * 2 must fail closed on overflow");
+    assert!(err.contains("overflow"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn shard_discovery_refuses_symlink_shard_and_dir() {
+    use crate::gguf::shard_discovery::discover_gguf_shards;
+    let base = std::env::temp_dir().join(format!("qwen4-shard-sym-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let real_dir = base.join("real");
+    std::fs::create_dir_all(&real_dir).expect("mkdir real");
+    let s1 = real_dir.join("m-00001-of-00002.gguf");
+    let target = base.join("outside.gguf");
+    std::fs::write(&s1, b"GGUF").expect("write s1");
+    std::fs::write(&target, b"GGUF").expect("write target");
+    std::os::unix::fs::symlink(&target, real_dir.join("m-00002-of-00002.gguf"))
+        .expect("symlink shard 2");
+
+    let err_shard = discover_gguf_shards(&s1).expect_err("symlink sibling shard must be refused");
+    assert!(err_shard.to_string().contains("symlink"), "{err_shard}");
+
+    let link_dir = base.join("link_dir");
+    std::os::unix::fs::symlink(&real_dir, &link_dir).expect("symlink dir");
+    let err_dir = discover_gguf_shards(&link_dir.join("m-00001-of-00002.gguf"))
+        .expect_err("symlink shard directory must be refused");
+    assert!(err_dir.to_string().contains("symlink"), "{err_dir}");
+    let _ = std::fs::remove_dir_all(&base);
+}

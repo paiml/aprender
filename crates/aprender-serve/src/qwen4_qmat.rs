@@ -277,7 +277,10 @@ impl<'a> QExperts<'a> {
                 "{name}: dims {dims:?} are not [experts, rows, cols]"
             ));
         };
-        let all = QMat::new(name, qtype, &[experts.saturating_mul(rows), cols], bytes)?;
+        let total_rows = experts
+            .checked_mul(rows)
+            .ok_or_else(|| format!("{name}: QExperts row count overflow ({experts} * {rows})"))?;
+        let all = QMat::new(name, qtype, &[total_rows, cols], bytes)?;
         Ok(Self {
             all,
             experts: to_usize(name, experts)?,
