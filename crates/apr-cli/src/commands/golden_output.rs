@@ -942,6 +942,52 @@ fn validate_golden_test_case(
     Ok(GoldenCaseOutcome::Passed(gpu_leg))
 }
 
+/// #8079: run Golden Output cases for a Qwen4 split/single GGUF via `Qwen4CpuRunner`.
+#[cfg(feature = "inference")]
+fn golden_output_qwen4_cpu(path: &Path, config: &QaConfig, start: Instant) -> Result<GateResult> {
+    let max_tok = config.max_tokens.max(512);
+    let cases = golden_questions();
+    for (question, patterns) in &cases {
+        let prompt = golden_prompt_for(Some("qwen4exp"), question);
+        let (_, output_text, _, _) =
+            super::qwen4_run::run_qwen4_gguf_cpu(path, &prompt, max_tok)?;
+        match CpuGoldenVerdict::judge(&output_text, &prompt, patterns, max_tok) {
+            CpuGoldenVerdict::Passed => {}
+            CpuGoldenVerdict::Unclosed {
+                budget,
+                generated_chars,
+            } => {
+                return Ok(GateResult::failed(
+                    "golden_output",
+                    &unclosed_think_reason("golden_output", budget, generated_chars),
+                    None,
+                    None,
+                    start.elapsed(),
+                ));
+            }
+            CpuGoldenVerdict::WrongAnswer(reason) => {
+                return Ok(GateResult::failed(
+                    "golden_output",
+                    &reason,
+                    None,
+                    None,
+                    start.elapsed(),
+                ));
+            }
+        }
+    }
+    Ok(GateResult::passed(
+        "golden_output",
+        &format!(
+            "{} golden test cases passed (CPU Qwen4CpuRunner; no CUDA forward yet)",
+            cases.len()
+        ),
+        Some(cases.len() as f64),
+        Some(cases.len() as f64),
+        start.elapsed(),
+    ))
+}
+
 fn run_golden_output_gate(path: &Path, config: &QaConfig) -> Result<GateResult> {
     let start = Instant::now();
 
@@ -963,46 +1009,8 @@ fn run_golden_output_gate(path: &Path, config: &QaConfig) -> Result<GateResult> 
         let format = detect_format(&magic)
             .map_err(|e| CliError::ValidationFailed(format!("Failed to detect format: {e}")))?;
 
-        // #8079: route Qwen4 split/single GGUFs through Qwen4CpuRunner without MAP_POPULATE mmap.
         if format == ModelFormat::Gguf && super::qwen4_run::is_qwen4_gguf_path(path) {
-            let max_tok = config.max_tokens.max(512);
-            let cases = golden_questions();
-            for (question, patterns) in &cases {
-                let prompt = golden_prompt_for(Some("qwen4exp"), question);
-                let (_, output_text, _, _) =
-                    super::qwen4_run::run_qwen4_gguf_cpu(path, &prompt, max_tok)?;
-                match CpuGoldenVerdict::judge(&output_text, &prompt, patterns, max_tok) {
-                    CpuGoldenVerdict::Passed => {}
-                    CpuGoldenVerdict::Unclosed { budget, generated_chars } => {
-                        return Ok(GateResult::failed(
-                            "golden_output",
-                            &unclosed_think_reason("golden_output", budget, generated_chars),
-                            None,
-                            None,
-                            start.elapsed(),
-                        ));
-                    }
-                    CpuGoldenVerdict::WrongAnswer(reason) => {
-                        return Ok(GateResult::failed(
-                            "golden_output",
-                            &reason,
-                            None,
-                            None,
-                            start.elapsed(),
-                        ));
-                    }
-                }
-            }
-            return Ok(GateResult::passed(
-                "golden_output",
-                &format!(
-                    "{} golden test cases passed (CPU Qwen4CpuRunner; no CUDA forward yet)",
-                    cases.len()
-                ),
-                Some(cases.len() as f64),
-                Some(cases.len() as f64),
-                start.elapsed(),
-            ));
+            return golden_output_qwen4_cpu(path, config, start);
         }
 
         // GH-239: Only create GGUF objects when format is actually GGUF
