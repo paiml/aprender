@@ -1,6 +1,10 @@
 metadata:
   version: 1.0.0
   kind: kernel
+  valid_under:
+    world: committed
+  depends_on:
+  - parity-inference-and-finetune-v1
   created: '2026-12-16'
   author: PAIML Engineering
   description: >-
@@ -84,13 +88,13 @@ equations:
 proof_obligations:
   - type: invariant
     property: "Measured baselines enforce trial_count >= 10 and refuse synthetic or derived numbers"
-    formal: "baseline_source == MEASURED && !synthetic && !derived && trial_count >= 10"
+    formal: "∀ r: baseline_source == MEASURED ∧ !synthetic ∧ !derived ∧ trial_count ≥ 10"
   - type: invariant
     property: "Commit SHAs are exact 40-char lowercase hexadecimal strings"
-    formal: "apr_commit in [0-9a-f]{40} && baseline_commit in [0-9a-f]{40}"
+    formal: "∀ r: apr_commit ∈ [0-9a-f]{40} ∧ baseline_commit ∈ [0-9a-f]{40}"
   - type: invariant
     property: "Cells report explicit MEASURED or NOT_MEASURED state with positive finite unit-tagged metrics"
-    formal: "state in {MEASURED, NOT_MEASURED} && (state == MEASURED => value.is_finite() && value > 0.0)"
+    formal: "∀ r: state ∈ {MEASURED, NOT_MEASURED} ∧ (state == MEASURED ⇒ value.is_finite() ∧ value > 0.0)"
 
 falsification_tests:
   - id: F-CRUX-001
