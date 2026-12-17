@@ -316,6 +316,7 @@ renacer-core = { path = "crates/aprender-profile-core", version = "0.79.1", pack
 repartir = { path = "crates/aprender-distribute", version = "0.79.1", package = "aprender-distribute" }
 simular = { path = "crates/aprender-simulate", version = "0.79.1", package = "aprender-simulate" }
 probar = { path = "crates/aprender-test-lib", version = "0.79.1", package = "aprender-test-lib" }
+aprender-test = { path = "crates/aprender-test-lib", version = "0.79.1", package = "aprender-test-lib" }
 # English key for the same crate, named after the command it serves (`apr test`).
 # The dep KEY, not the package name, is what becomes the extern crate name when
 # the two differ — the lib target is still `jugar_probar`, so keying it by its
