@@ -340,4 +340,88 @@ mod tools_reach_the_template_4650 {
         assert!(got.contains("\n    \"type\": \"function\"\n}"), "{got}");
         assert!(got.contains("What is the weather in Paris?"), "{got}");
     }
+
+    #[test]
+    fn normalize_generation_blocks_rewrites_variants_and_preserves_neighbors() {
+        let tpl = concat!(
+            "{%- if add_generation_prompt %}",
+            "{% generation %}A{% endgeneration %}",
+            "{%- generation -%}B{%- endgeneration -%}",
+            "{%- endif %}"
+        );
+        let got = apr_format::chat_template_norm::normalize_generation_blocks(tpl);
+        assert_eq!(
+            got,
+            concat!(
+                "{%- if add_generation_prompt %}",
+                "{# generation #}A{# endgeneration #}",
+                "{#- generation -#}B{#- endgeneration -#}",
+                "{%- endif %}"
+            )
+        );
+        // Non-generation templates borrow without allocation.
+        assert!(matches!(
+            apr_format::chat_template_norm::normalize_generation_blocks(
+                "{%- if add_generation_prompt %}hi{%- endif %}"
+            ),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn render_official_compiles_qwen4_template_with_generation_blocks() {
+        const QWEN4_JINJA: &str =
+            include_str!("../../aprender-core/src/text/chat_template/golden/qwen4_exp/chat_template.jinja");
+        let msgs = vec![
+            ChatMessage::user("What is 2+2?"),
+            ChatMessage::assistant("4"),
+            ChatMessage::user("And 3+3?"),
+        ];
+        let got = render_official(QWEN4_JINJA, None, None, &msgs, true, Some(false))
+            .expect("Qwen4 chat_template.jinja with {% generation %} must compile and render");
+        assert!(got.contains("<|im_start|>user\nWhat is 2+2?<|im_end|>"), "{got}");
+        assert!(got.contains("<|im_start|>assistant\n"), "{got}");
+        assert!(got.contains("4<|im_end|>"), "{got}");
+        assert!(got.contains("And 3+3?"), "{got}");
+    }
+
+    #[test]
+    fn hf_template_new_compiles_generation_blocks() {
+        let tpl = "{% for m in messages %}{% if m.role == 'assistant' %}{%- generation -%}{{ m.content }}{%- endgeneration -%}{% else %}{{ m.content }}{% endif %}{% endfor %}";
+        let hf = crate::chat_template::HuggingFaceTemplate::new(
+            tpl.to_string(),
+            crate::chat_template::SpecialTokens::default(),
+            crate::chat_template::TemplateFormat::Custom,
+        )
+        .expect("HuggingFaceTemplate::new must accept {% generation %} blocks");
+        let out = crate::chat_template::ChatTemplateEngine::format_conversation(
+            &hf,
+            &[ChatMessage::user("hi "), ChatMessage::assistant("there")],
+        )
+        .expect("render");
+        assert_eq!(out, "hi there");
+    }
+
+    #[test]
+    fn normalize_generation_blocks_skips_comments_strings_and_raw_blocks() {
+        let msgs = vec![ChatMessage::user("hi")];
+        // 1. Inside Jinja comment -> renders empty
+        let c = "{# uses {% generation %} blocks #}{{ messages[0].content }}";
+        assert_eq!(
+            render_official(c, None, None, &msgs, false, None).expect("comment"),
+            "hi"
+        );
+        // 2. Inside quoted string literal in {{ ... }} and {% ... %} -> preserved literally
+        let s = "{{ \"{% generation %}\" }}|{% set x = '{% endgeneration %}' %}{{ x }}";
+        assert_eq!(
+            render_official(s, None, None, &msgs, false, None).expect("string"),
+            "{% generation %}|{% endgeneration %}"
+        );
+        // 3. Inside {% raw %}...{% endraw %} and {%- raw -%}...{%- endraw -%} -> preserved literally
+        let r = "{% raw %}{% generation %}{% endraw %}|{%- raw -%}{% endgeneration %}{%- endraw -%}";
+        assert_eq!(
+            render_official(r, None, None, &msgs, false, None).expect("raw"),
+            "{% generation %}|{% endgeneration %}"
+        );
+    }
 }

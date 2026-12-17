@@ -1,0 +1,379 @@
+use super::*;
+use std::path::PathBuf;
+
+fn push_str(buf: &mut Vec<u8>, s: &str) {
+    buf.extend((s.len() as u64).to_le_bytes());
+    buf.extend(s.as_bytes());
+}
+
+fn push_kv_str(buf: &mut Vec<u8>, k: &str, v: &str) {
+    push_str(buf, k);
+    buf.extend(8u32.to_le_bytes()); // GGUF_TYPE_STRING
+    push_str(buf, v);
+}
+
+fn push_kv_u32(buf: &mut Vec<u8>, k: &str, v: u32) {
+    push_str(buf, k);
+    buf.extend(4u32.to_le_bytes()); // GGUF_TYPE_UINT32
+    buf.extend(v.to_le_bytes());
+}
+
+fn push_kv_f32(buf: &mut Vec<u8>, k: &str, v: f32) {
+    push_str(buf, k);
+    buf.extend(6u32.to_le_bytes()); // GGUF_TYPE_FLOAT32
+    buf.extend(v.to_le_bytes());
+}
+
+fn push_kv_u32_arr(buf: &mut Vec<u8>, k: &str, vals: &[u32]) {
+    push_str(buf, k);
+    buf.extend(9u32.to_le_bytes()); // GGUF_TYPE_ARRAY
+    buf.extend(4u32.to_le_bytes()); // elem = UINT32
+    buf.extend((vals.len() as u64).to_le_bytes());
+    for &v in vals {
+        buf.extend(v.to_le_bytes());
+    }
+}
+
+fn f32_bytes(len: usize, seed: usize, scale: f32, bias: f32) -> Vec<u8> {
+    (0..len)
+        .flat_map(|i| {
+            let v = (((i * 13 + seed * 7 + 3) % 17) as f32 - 8.0) * scale + bias;
+            v.to_le_bytes()
+        })
+        .collect()
+}
+
+/// Writes a minimal valid 2-layer hybrid (layer 0 GDN + layer 1 QSA) `qwen4exp` GGUF file.
+fn write_tiny_qwen4_gguf(path: &Path) {
+    let (vocab, h, hc, lr) = (16usize, 8usize, 2usize, 4usize);
+    let (nh, nkv, hd, idh, inh) = (2usize, 1usize, 4usize, 4usize, 2usize);
+    let (nk, nv, dk, dv, ck) = (1usize, 2usize, 4usize, 4usize, 3usize);
+    let (n_exp, ff) = (2usize, 4usize);
+    let ch = hc * h;
+    let gdn_qkv = 2 * nk * dk + nv * dv;
+    let gdn_qkvz = gdn_qkv + nv * dv;
+
+    let mut tensors: Vec<(String, Vec<u64>, Vec<u8>)> = Vec::new();
+    let mut add = |name: &str, row_major: &[usize], seed: usize, scale: f32, bias: f32| {
+        let count: usize = row_major.iter().product();
+        // GGUF stores dims in ggml order (innermost first), reversed by parser to row-major.
+        let ggml_dims: Vec<u64> = row_major.iter().rev().map(|&d| d as u64).collect();
+        tensors.push((
+            name.to_string(),
+            ggml_dims,
+            f32_bytes(count, seed, scale, bias),
+        ));
+    };
+
+    // Global tensors
+    add("token_embd.weight", &[vocab, h], 1, 0.05, 0.0);
+    add("output_hc_norm.weight", &[ch], 2, 0.01, 1.0);
+    add("output_hc_down.weight", &[lr, ch], 3, 0.05, 0.0);
+    add("output_hc_up.weight", &[ch, lr], 4, 0.05, 0.0);
+    add("output.weight", &[vocab, h], 5, 0.05, 0.0);
+
+    for il in 0..2usize {
+        let base = (il + 1) * 100;
+        for kind in ["hc_attn", "hc_ffn"] {
+            add(
+                &format!("blk.{il}.{kind}_norm.weight"),
+                &[ch],
+                base + 1,
+                0.01,
+                1.0,
+            );
+            add(
+                &format!("blk.{il}.{kind}_down_inject.weight"),
+                &[lr + hc, ch],
+                base + 2,
+                0.04,
+                0.0,
+            );
+            add(
+                &format!("blk.{il}.{kind}_up.weight"),
+                &[ch, lr],
+                base + 3,
+                0.04,
+                0.0,
+            );
+        }
+        if il == 0 {
+            // GDN layer
+            add(
+                "blk.0.attn_qkv_gate.weight",
+                &[gdn_qkvz, h],
+                base + 10,
+                0.04,
+                0.0,
+            );
+            add(
+                "blk.0.ssm_beta_alpha.weight",
+                &[2 * nv, h],
+                base + 11,
+                0.04,
+                0.0,
+            );
+            add("blk.0.ssm_dt.bias", &[nv], base + 12, 0.01, 0.1);
+            add("blk.0.ssm_a", &[nv], base + 13, 0.01, -0.5);
+            add(
+                "blk.0.ssm_conv1d.weight",
+                &[gdn_qkv, ck],
+                base + 14,
+                0.04,
+                0.0,
+            );
+            add("blk.0.ssm_norm.weight", &[dv], base + 15, 0.01, 1.0);
+            add("blk.0.ssm_out.weight", &[h, nv * dv], base + 16, 0.04, 0.0);
+        } else {
+            // QSA layer
+            add(
+                "blk.1.attn_q.weight",
+                &[2 * nh * hd, h],
+                base + 20,
+                0.04,
+                0.0,
+            );
+            add("blk.1.attn_k.weight", &[nkv * hd, h], base + 21, 0.04, 0.0);
+            add("blk.1.attn_v.weight", &[nkv * hd, h], base + 22, 0.04, 0.0);
+            add(
+                "blk.1.attn_output.weight",
+                &[h, nh * hd],
+                base + 23,
+                0.04,
+                0.0,
+            );
+            add(
+                "blk.1.indexer.q_proj.weight",
+                &[inh * idh, h],
+                base + 24,
+                0.04,
+                0.0,
+            );
+            add(
+                "blk.1.indexer.k_proj.weight",
+                &[idh, h],
+                base + 25,
+                0.04,
+                0.0,
+            );
+            add("blk.1.attn_q_norm.weight", &[hd], base + 26, 0.01, 1.0);
+            add("blk.1.attn_k_norm.weight", &[hd], base + 27, 0.01, 1.0);
+            add("blk.1.indexer.q_norm.weight", &[idh], base + 28, 0.01, 1.0);
+            add("blk.1.indexer.k_norm.weight", &[idh], base + 29, 0.01, 1.0);
+        }
+        // MoE
+        add(
+            &format!("blk.{il}.ffn_gate_inp.weight"),
+            &[n_exp, h],
+            base + 30,
+            0.04,
+            0.0,
+        );
+        add(
+            &format!("blk.{il}.ffn_gate_exps.weight"),
+            &[n_exp, ff, h],
+            base + 31,
+            0.04,
+            0.0,
+        );
+        add(
+            &format!("blk.{il}.ffn_up_exps.weight"),
+            &[n_exp, ff, h],
+            base + 32,
+            0.04,
+            0.0,
+        );
+        add(
+            &format!("blk.{il}.ffn_down_exps.weight"),
+            &[n_exp, h, ff],
+            base + 33,
+            0.04,
+            0.0,
+        );
+        add(
+            &format!("blk.{il}.ffn_gate_shexp.weight"),
+            &[ff, h],
+            base + 34,
+            0.04,
+            0.0,
+        );
+        add(
+            &format!("blk.{il}.ffn_up_shexp.weight"),
+            &[ff, h],
+            base + 35,
+            0.04,
+            0.0,
+        );
+        add(
+            &format!("blk.{il}.ffn_down_shexp.weight"),
+            &[h, ff],
+            base + 36,
+            0.04,
+            0.0,
+        );
+        add(
+            &format!("blk.{il}.ffn_gate_inp_shexp.weight"),
+            &[1, h],
+            base + 37,
+            0.04,
+            0.0,
+        );
+    }
+
+    let u32_kvs: &[(&str, u32)] = &[
+        ("qwen4exp.block_count", 2),
+        ("qwen4exp.embedding_length", h as u32),
+        ("qwen4exp.attention.head_count", nh as u32),
+        ("qwen4exp.attention.head_count_kv", nkv as u32),
+        ("qwen4exp.attention.key_length", hd as u32),
+        ("qwen4exp.attention.value_length", hd as u32),
+        ("qwen4exp.rope.dimension_count", 4),
+        ("qwen4exp.expert_count", n_exp as u32),
+        ("qwen4exp.expert_used_count", 1),
+        ("qwen4exp.expert_feed_forward_length", ff as u32),
+        ("qwen4exp.expert_shared_feed_forward_length", ff as u32),
+        ("qwen4exp.ssm.conv_kernel", ck as u32),
+        ("qwen4exp.ssm.inner_size", (nv * dv) as u32),
+        ("qwen4exp.ssm.state_size", dk as u32),
+        ("qwen4exp.ssm.time_step_rank", nv as u32),
+        ("qwen4exp.ssm.group_count", nk as u32),
+        ("qwen4exp.hyper_connection.count", hc as u32),
+        ("qwen4exp.hyper_connection.low_rank", lr as u32),
+        ("qwen4exp.attention.indexer.head_count", inh as u32),
+        ("qwen4exp.attention.indexer.key_length", idh as u32),
+        ("qwen4exp.attention.indexer.top_k", 4),
+        ("qwen4exp.full_attention_interval", 2),
+    ];
+    let kv_count = 1 + 2 + 1 + 3 + u32_kvs.len(); // arch + 2 f32 + compress_ratios + 3 split + u32_kvs
+
+    let mut b = Vec::new();
+    b.extend(b"GGUF");
+    b.extend(3u32.to_le_bytes());
+    b.extend((tensors.len() as u64).to_le_bytes());
+    b.extend((kv_count as u64).to_le_bytes());
+    push_kv_str(&mut b, "general.architecture", "qwen4exp");
+    push_kv_u32(&mut b, "split.no", 0);
+    push_kv_u32(&mut b, "split.count", 1);
+    push_kv_u32(&mut b, "split.tensors.count", tensors.len() as u32);
+    push_kv_f32(&mut b, "qwen4exp.rope.freq_base", 1_000_000.0);
+    push_kv_f32(&mut b, "qwen4exp.attention.layer_norm_rms_epsilon", 1e-6);
+    push_kv_u32_arr(&mut b, "qwen4exp.attention.compress_ratios", &[0, 2]);
+    for &(k, v) in u32_kvs {
+        push_kv_u32(&mut b, k, v);
+    }
+
+    let (mut off, mut offs) = (0usize, Vec::with_capacity(tensors.len()));
+    for (name, dims, data) in &tensors {
+        off = off.div_ceil(32) * 32;
+        offs.push(off);
+        push_str(&mut b, name);
+        b.extend((dims.len() as u32).to_le_bytes());
+        for &d in dims {
+            b.extend(d.to_le_bytes());
+        }
+        b.extend(GGUF_TYPE_F32.to_le_bytes());
+        b.extend((off as u64).to_le_bytes());
+        off += data.len();
+    }
+    let data_start = b.len().div_ceil(32) * 32;
+    for ((_, _, data), o) in tensors.iter().zip(offs) {
+        b.resize(data_start + o, 0);
+        b.extend(data);
+    }
+    std::fs::write(path, b).expect("write tiny qwen4 gguf");
+}
+
+fn fixture_path(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("qwen4-cpu-runner-{}-{tag}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let p = dir.join("tiny-qwen4.gguf");
+    write_tiny_qwen4_gguf(&p);
+    p
+}
+
+#[test]
+fn open_forward_reset_and_greedy_generate() {
+    let p = fixture_path("e2e");
+    let mut runner = Qwen4CpuRunner::open(&p, 16).expect("open tiny qwen4 gguf");
+    assert_eq!(runner.config().meta.n_layer, 2);
+    assert_eq!(runner.config().meta.n_vocab, 16);
+    assert!(runner.reader().tensor_count() > 20);
+
+    let l0 = runner.forward_token(0).expect("forward token 0");
+    assert_eq!(l0.len(), 16);
+    assert!(l0.iter().all(|v| v.is_finite()));
+
+    let l1 = runner.forward_token(3).expect("forward token 3");
+    assert_eq!(l1.len(), 16);
+    assert_ne!(l0, l1, "second token must produce distinct logits");
+
+    // Reset must restore bit-identical cold-state output.
+    runner.reset();
+    let l0_after = runner
+        .forward_token(0)
+        .expect("forward token 0 after reset");
+    assert_eq!(l0, l0_after, "reset must reproduce exact cold logits");
+
+    // Greedy generation.
+    runner.reset();
+    let gen = runner
+        .generate_greedy(&[0, 1], 3, None)
+        .expect("greedy generate 3 tokens");
+    assert_eq!(gen.len(), 3);
+    assert!(gen.iter().all(|&t| t < 16));
+
+    // EOS stops early on first generated token.
+    runner.reset();
+    let eos = gen[0];
+    let gen_eos = runner
+        .generate_greedy(&[0, 1], 4, Some(eos))
+        .expect("greedy generate with eos");
+    assert_eq!(gen_eos, vec![eos]);
+
+    let _ = std::fs::remove_dir_all(p.parent().expect("fixture dir"));
+}
+
+#[test]
+fn refuses_missing_file_invalid_token_empty_prompt_and_ctx_overflow() {
+    let missing = std::env::temp_dir().join("does-not-exist-qwen4-runner.gguf");
+    assert!(Qwen4CpuRunner::open(&missing, 8).is_err());
+
+    let p = fixture_path("err");
+    let mut runner = Qwen4CpuRunner::open(&p, 1).expect("open with max_ctx=1");
+
+    // Empty prompt refused.
+    let e_empty = runner
+        .generate_greedy(&[], 2, None)
+        .expect_err("empty prompt must fail");
+    assert!(e_empty.contains("empty"));
+
+    // Out-of-range token_id refused before advancing position.
+    let e_tok = runner.forward_token(16).expect_err("oob token must fail");
+    assert!(e_tok.contains("out of range"));
+
+    // First valid token succeeds; second hits max_ctx=1 limit.
+    let _ = runner.forward_token(0).expect("token at pos 0");
+    let e_ctx = runner
+        .forward_token(1)
+        .expect_err("pos 1 must exceed max_ctx=1");
+    assert!(e_ctx.contains("context limit"));
+
+    let _ = std::fs::remove_dir_all(p.parent().expect("fixture dir"));
+}
+
+#[test]
+fn generate_greedy_resets_between_back_to_back_calls() {
+    let p = fixture_path("back-to-back");
+    let mut runner = Qwen4CpuRunner::open(&p, 16).expect("open tiny qwen4 gguf");
+    let first = runner
+        .generate_greedy(&[0, 1], 3, None)
+        .expect("first generate_greedy");
+    let second = runner
+        .generate_greedy(&[0, 1], 3, None)
+        .expect("second generate_greedy without manual reset");
+    assert_eq!(
+        first, second,
+        "back-to-back generate_greedy calls must reset KV/recurrent state"
+    );
+    let _ = std::fs::remove_dir_all(p.parent().expect("fixture dir"));
+}

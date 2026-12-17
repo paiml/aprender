@@ -99,10 +99,7 @@ fn dispatch_sibling_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
         Commands::PtxDebug(command) => Some(ptx_debug_result(trueno_ptx_debug::run::run(
             command.clone(),
         ))),
-        Commands::Pv(command) => Some(
-            aprender_contracts_cli::dispatch(command.clone())
-                .map_err(|e| CliError::ValidationFailed(format!("pv: {e}"))),
-        ),
+        Commands::Pv(command) => Some(pv_result(command)),
         #[cfg(feature = "visualization")]
         Commands::Plot(args) => Some(plot_result(args, cli.json, cli.quiet)),
         Commands::Readme(action) => Some(readme_result(action)),
@@ -114,6 +111,16 @@ fn dispatch_sibling_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
         Commands::Project(command) => Some(crate::commands::project::run(command, cli.json)),
         _ => None,
     }
+}
+
+/// `apr pv` / `apr contract` dispatches through `aprender_contracts_cli::dispatch_exit_code`,
+/// preserving standalone `pv`'s exact `{verdict}: {e}` stderr and exit codes (0 / 1 / 2).
+fn pv_result(command: &aprender_contracts_cli::cli::Commands) -> Result<(), CliError> {
+    let code = aprender_contracts_cli::dispatch_exit_code(command.clone());
+    if code == 0 {
+        return Ok(());
+    }
+    std::process::exit(code)
 }
 
 /// `apr readme` exits 0 · 1 violations · 2 usage or unmeasured, run in the current directory.
@@ -1549,3 +1556,7 @@ mod bio_dispatch_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "dispatch_contract_tests.rs"]
+mod contract_tests;

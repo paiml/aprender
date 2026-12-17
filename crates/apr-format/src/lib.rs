@@ -43,6 +43,7 @@
 //! 3. **Wrapper error seam**: the leaf owns `AprFormatError`; core From-wraps it.
 //! 4. **mmap is feature-gated** (`mmap` feature, off by default).
 
+pub mod chat_template_norm;
 pub mod core_io;
 pub mod crc32;
 pub mod csr_layout;

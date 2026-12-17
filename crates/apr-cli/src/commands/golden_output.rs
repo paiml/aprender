@@ -942,6 +942,28 @@ fn validate_golden_test_case(
     Ok(GoldenCaseOutcome::Passed(gpu_leg))
 }
 
+#[cfg(feature = "inference")]
+fn golden_output_qwen4_cpu(path: &Path, config: &QaConfig, start: Instant) -> Result<GateResult> {
+    let (max_tok, cases) = (config.max_tokens.max(512), golden_questions());
+    for (q, patterns) in &cases {
+        let prompt = golden_prompt_for(Some("qwen4exp"), q);
+        let (_, text, _, _) = super::qwen4_run::run_qwen4_gguf_cpu(path, &prompt, max_tok)?;
+        match CpuGoldenVerdict::judge(&text, &prompt, patterns, max_tok) {
+            CpuGoldenVerdict::Passed => {}
+            CpuGoldenVerdict::Unclosed { budget, generated_chars } => {
+                let m = unclosed_think_reason("golden_output", budget, generated_chars);
+                return Ok(GateResult::failed("golden_output", &m, None, None, start.elapsed()));
+            }
+            CpuGoldenVerdict::WrongAnswer(m) => {
+                return Ok(GateResult::failed("golden_output", &m, None, None, start.elapsed()));
+            }
+        }
+    }
+    let n = cases.len();
+    let msg = format!("{n} golden test cases passed (CPU Qwen4CpuRunner)");
+    Ok(GateResult::passed("golden_output", &msg, Some(n as f64), Some(n as f64), start.elapsed()))
+}
+
 fn run_golden_output_gate(path: &Path, config: &QaConfig) -> Result<GateResult> {
     let start = Instant::now();
 

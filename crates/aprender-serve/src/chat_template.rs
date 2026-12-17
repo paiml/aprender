@@ -271,9 +271,11 @@ impl HuggingFaceTemplate {
             supports_system: true,
         };
 
+        let normalized =
+            apr_format::chat_template_norm::normalize_generation_blocks(&template_str).into_owned();
         template
             .env
-            .add_template_owned("chat", template_str)
+            .add_template_owned("chat", normalized)
             .map_err(|e| RealizarError::FormatError {
                 reason: format!("Invalid template syntax: {e}"),
             })?;

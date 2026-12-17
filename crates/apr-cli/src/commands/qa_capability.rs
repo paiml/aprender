@@ -125,8 +125,10 @@ pub fn run_capability_gate(path: &Path, config: &QaConfig) -> Result<GateResult>
         if let Some(result) = hybrid_quant_gate_result(&arch, &tensors, backend, start.elapsed()) {
             return Ok(result);
         }
-        if let Some(result) = ssm_gate_result(&arch, tensor_refs, backend, start.elapsed()) {
-            return Ok(result);
+        let d = start.elapsed();
+        if let Some(r) = ssm_gate_result_with_gpu(&arch, tensor_refs, backend, config.force_gpu, d)
+        {
+            return Ok(r);
         }
     }
 
@@ -136,7 +138,9 @@ pub fn run_capability_gate(path: &Path, config: &QaConfig) -> Result<GateResult>
     // gpu_state_isolation gates in the same report.
     #[cfg(all(feature = "inference", not(feature = "cuda")))]
     {
-        let _ = arch;
+        if let Some(r) = qwen4_non_cuda_gate(&arch, config.force_gpu, start.elapsed()) {
+            return Ok(r);
+        }
         return Ok(GateResult::skipped(
             "capability_match",
             "Requires 'inference' and 'cuda' features",
@@ -254,6 +258,15 @@ pub(crate) fn hybrid_ssm_verdict<'n>(
     // #3477: the hybrid is judged FIRST, because the shared predicate no longer
     // refuses it — falling through would admit it on a non-cuda build's GPU
     // backend, which does not exist.
+    if super::qwen4_run::is_qwen4_gguf_arch(arch) {
+        return match backend {
+            Backend::Cpu => CapabilityVerdict::Admitted,
+            Backend::Gpu => CapabilityVerdict::Declined(format!(
+                "Architecture '{arch}': CPU forward is available via Qwen4CpuRunner (#8079); \
+                 no CUDA forward yet, GPU gates skipped."
+            )),
+        };
+    }
     if cpu_forward_handles(arch) {
         return match backend {
             Backend::Cpu => CapabilityVerdict::Admitted,
@@ -295,20 +308,59 @@ pub(crate) fn cpu_only_pass_message(arch: &str) -> String {
 /// still a FAIL: `cpu_forward_handles` is the discriminator, and it mirrors the
 /// runtime's own dispatch.
 #[cfg(feature = "inference")]
+fn qwen4_gpu_refused(arch: &str, d: Duration) -> GateResult {
+    let m = format!("Architecture '{arch}' has no GPU forward yet (--gpu refused / --assert-gpu-speedup refused; omit GPU assertion to run CPU Qwen4CpuRunner (#8079))");
+    GateResult::failed("capability_match", &m, Some(1.0), Some(0.0), d)
+}
+
+#[cfg(all(feature = "inference", not(feature = "cuda")))]
+fn qwen4_non_cuda_gate(arch: &str, force_gpu: bool, d: Duration) -> Option<GateResult> {
+    if !super::qwen4_run::is_qwen4_gguf_arch(arch) {
+        return None;
+    }
+    if force_gpu {
+        return Some(qwen4_gpu_refused(arch, d));
+    }
+    let m = format!("Architecture '{arch}': CPU forward supported via Qwen4CpuRunner (#8079); CPU-only build, GPU gates skipped");
+    Some(GateResult::passed("capability_match", &m, None, None, d))
+}
+
+#[cfg(feature = "inference")]
 pub(crate) fn ssm_gate_result<'n>(
     arch: &str,
     tensor_names: impl IntoIterator<Item = &'n str>,
     backend: Backend,
     duration: Duration,
 ) -> Option<GateResult> {
+    ssm_gate_result_with_gpu(arch, tensor_names, backend, false, duration)
+}
+
+/// Same as [`ssm_gate_result`], failing closed for `qwen4exp` when `force_gpu` (`--gpu`) is set.
+#[cfg(feature = "inference")]
+pub(crate) fn ssm_gate_result_with_gpu<'n>(
+    arch: &str,
+    tensor_names: impl IntoIterator<Item = &'n str>,
+    backend: Backend,
+    force_gpu: bool,
+    duration: Duration,
+) -> Option<GateResult> {
+    let is_qwen4 = super::qwen4_run::is_qwen4_gguf_arch(arch);
+    if is_qwen4 && force_gpu {
+        return Some(qwen4_gpu_refused(arch, duration));
+    }
     let CapabilityVerdict::Declined(reason) = hybrid_ssm_verdict(arch, tensor_names, backend)
     else {
         return None;
     };
-    if backend == Backend::Gpu && cpu_forward_handles(arch) {
+    if backend == Backend::Gpu && (cpu_forward_handles(arch) || is_qwen4) {
+        let msg = if is_qwen4 {
+            reason
+        } else {
+            cpu_only_pass_message(arch)
+        };
         return Some(GateResult::passed(
             "capability_match",
-            &cpu_only_pass_message(arch),
+            &msg,
             None,
             None,
             duration,
@@ -374,7 +426,9 @@ pub(crate) fn is_cpu_only_architecture<'n>(
     // measured 2026-09-22), while the dense loader aborts the whole `apr qa` run
     // with an empty-buffer matmul on a MoE parent FFN tensor. Routing it here is
     // what turns that abort into gates with reasons.
-    if realizar::capability::no_cuda_forward_reason(arch).is_some() {
+    if super::qwen4_run::is_qwen4_gguf_arch(arch)
+        || realizar::capability::no_cuda_forward_reason(arch).is_some()
+    {
         return true;
     }
     cpu_forward_handles(arch)
@@ -422,7 +476,7 @@ pub(crate) fn hybrid_loader_architecture(path: &Path) -> bool {
     let Some((arch, _)) = super::model_header::gguf_arch_and_tensors(path) else {
         return false;
     };
-    cpu_forward_handles(&arch)
+    cpu_forward_handles(&arch) || super::qwen4_run::is_qwen4_gguf_arch(&arch)
 }
 
 /// Without `inference` there is no loader to speak for.

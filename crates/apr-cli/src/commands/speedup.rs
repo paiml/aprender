@@ -120,6 +120,15 @@ fn run_throughput_gate(path: &Path, config: &QaConfig) -> Result<GateResult> {
 /// that the number the gate compares is decode throughput.
 #[cfg(feature = "inference")]
 fn throughput_runtime(path: &Path, config: &QaConfig) -> Result<(f64, &'static str)> {
+    if super::qwen4_run::is_qwen4_gguf_path(path) {
+        let (mut gen, mut secs, mt) = (0usize, 0.0_f64, config.max_tokens.max(1));
+        for _ in 0..config.iterations.max(1) {
+            let (t, _, _, ms) = super::qwen4_run::run_qwen4_gguf_cpu(path, "What is 2+2?", mt)?;
+            gen += t.len();
+            secs += ms / 1000.0;
+        }
+        return Ok((if secs > 0.0 { gen as f64 / secs } else { 0.0 }, "Qwen4CpuRunner, CPU on every timed run"));
+    }
     use realizar::{run_inference, InferenceConfig};
 
     let infer_config = InferenceConfig::new(path)

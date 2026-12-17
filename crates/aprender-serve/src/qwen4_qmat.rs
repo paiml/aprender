@@ -8,7 +8,8 @@
 //!
 //! Layout is row-major (LAYOUT-001): dims are outermost first, so a matrix is
 //! `[rows, cols]` and merged experts are `[experts, rows, cols]`. Storage is
-//! `F32`, `BF16`, `Q8_0` or `Q4_K`; every other ggml type is refused by name.
+//! `F32`, `F16`, `BF16`, `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K`, `IQ4_NL` or `IQ4_XS`;
+//! every other ggml type is refused by name.
 //! The decoding and the `Q4_K` product are the existing kernels of
 //! [`crate::quantize`] and [`crate::inference`]. Activations stay `f32`.
 
@@ -16,7 +17,11 @@ use crate::gguf::ggml_type_table;
 use crate::gguf::qwen4_split_reader::tensor_byte_len;
 use crate::inference::simd_bf16_to_f32;
 use crate::quantize::dequant::{dequantize_q4_k_into, dequantize_q8_0_into};
-use crate::quantize::fused_q4k_parallel_matvec_f32_into;
+use crate::quantize::iq4_nl::dequantize_iq4_nl;
+use crate::quantize::{
+    dequantize_f16, dequantize_iq4_xs, dequantize_q5_k, dequantize_q6_k,
+    fused_q4k_parallel_matvec_f32_into,
+};
 use crate::qwen4_exp_attn::OpResult;
 use rayon::prelude::*;
 use std::ops::Range;
@@ -26,9 +31,14 @@ use trueno::Vector;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dtype {
     F32,
+    F16,
     Bf16,
     Q8_0,
     Q4K,
+    Q5K,
+    Q6K,
+    Iq4Nl,
+    Iq4Xs,
 }
 
 impl Dtype {
@@ -38,26 +48,66 @@ impl Dtype {
         };
         match traits.name {
             "F32" => Ok(Self::F32),
+            "F16" => Ok(Self::F16),
             "BF16" => Ok(Self::Bf16),
             "Q8_0" => Ok(Self::Q8_0),
             "Q4_K" => Ok(Self::Q4K),
+            "Q5_K" => Ok(Self::Q5K),
+            "Q6_K" => Ok(Self::Q6K),
+            "IQ4_NL" => Ok(Self::Iq4Nl),
+            "IQ4_XS" => Ok(Self::Iq4Xs),
             other => Err(format!(
-                "{name}: dtype {other} is not one of F32, BF16, Q8_0, Q4_K"
+                "{name}: dtype {other} is not one of F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL, IQ4_XS"
             )),
         }
     }
 
     /// Decode one stored row into `out`, whose length is the row's columns.
     fn decode(self, name: &str, row: &[u8], out: &mut [f32]) -> OpResult<()> {
+        let copy_vec = |vals: Vec<f32>, dst: &mut [f32]| -> OpResult<()> {
+            if vals.len() != dst.len() {
+                return Err(format!(
+                    "{name}: decoded {} values, expected {}",
+                    vals.len(),
+                    dst.len()
+                ));
+            }
+            dst.copy_from_slice(&vals);
+            Ok(())
+        };
         match self {
             Self::F32 => {
                 for (o, b) in out.iter_mut().zip(row.as_chunks::<4>().0) {
                     *o = f32::from_le_bytes(*b);
                 }
             },
-            Self::Bf16 => out.copy_from_slice(&simd_bf16_to_f32(row)),
+            Self::F16 => copy_vec(
+                dequantize_f16(row).map_err(|e| format!("{name}: {e}"))?,
+                out,
+            )?,
+            Self::Bf16 => copy_vec(simd_bf16_to_f32(row), out)?,
             Self::Q8_0 => dequantize_q8_0_into(row, out).map_err(|e| format!("{name}: {e}"))?,
             Self::Q4K => dequantize_q4_k_into(row, out).map_err(|e| format!("{name}: {e}"))?,
+            Self::Q5K => copy_vec(
+                dequantize_q5_k(row).map_err(|e| format!("{name}: {e}"))?,
+                out,
+            )?,
+            Self::Q6K => copy_vec(
+                dequantize_q6_k(row).map_err(|e| format!("{name}: {e}"))?,
+                out,
+            )?,
+            Self::Iq4Nl => {
+                copy_vec(
+                    dequantize_iq4_nl(row).map_err(|e| format!("{name}: {e}"))?,
+                    out,
+                )?;
+            },
+            Self::Iq4Xs => {
+                copy_vec(
+                    dequantize_iq4_xs(row).map_err(|e| format!("{name}: {e}"))?,
+                    out,
+                )?;
+            },
         }
         Ok(())
     }
@@ -155,6 +205,14 @@ impl<'a> QMat<'a> {
         }
         let mut out = vec![0.0; self.cols];
         self.decode_row(index, &mut out).map(|()| out)
+    }
+
+    /// Alias for [`Self::row`]: dequantizes a single row `row < self.rows()` to `Vec<f32>`.
+    ///
+    /// # Errors
+    /// Refuses a `row` past the last row.
+    pub fn row_f32(&self, row: usize) -> OpResult<Vec<f32>> {
+        self.row(row)
     }
 
     /// `self * x`, one value per row, rows in parallel.
@@ -453,8 +511,8 @@ mod tests {
             |qtype, dims: &[u64], n: usize| QMat::new("blk.0.w", qtype, dims, &b[..n]).unwrap_err();
         assert_eq!(err(99, &[2, 32], 68), "blk.0.w: unknown ggml type id 99");
         assert_eq!(
-            err(F16, &[2, 32], 128),
-            "blk.0.w: dtype F16 is not one of F32, BF16, Q8_0, Q4_K"
+            err(10, &[2, 256], 168),
+            "blk.0.w: dtype Q2_K is not one of F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL, IQ4_XS"
         );
         for n in [67, 69] {
             assert_eq!(
@@ -547,3 +605,7 @@ mod tests {
         assert_eq!(m.matvec(&x).unwrap(), want);
     }
 }
+
+#[cfg(test)]
+#[path = "qwen4_qmat_dtypes_tests.rs"]
+mod dtypes_tests;
