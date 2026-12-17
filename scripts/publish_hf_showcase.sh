@@ -70,13 +70,15 @@ verify_receipt_file() {
         printf 'FAIL: %s: receipt missing or empty (%s)\n' "$id" "$rpath" >&2
         return 1
     fi
+    local in_git=0 shas sha valid_sha=0
     if [ -n "$repo_dir" ] && [ -n "$rel_path" ] && git -C "$repo_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        in_git=1
         if ! git -C "$repo_dir" ls-files --error-unmatch -- "$rel_path" >/dev/null 2>&1; then
             printf 'FAIL: %s: receipt is not git-tracked: %s\n' "$id" "$rpath" >&2
             return 1
         fi
     fi
-    awk '
+    shas=$(awk '
         /apr[[:space:]]+[0-9]+\.[0-9]+/ || /apr_version[[:space:]]*[:=][[:space:]]*"?[0-9]+\.[0-9]+/ { has_apr = 1 }
         {
             low = tolower($0)
@@ -84,23 +86,32 @@ verify_receipt_file() {
             gsub(/[^a-z0-9]+/, " ", tmp)
             n = split(tmp, tok, /[[:space:]]+/)
             for (i = 1; i <= n; i++) {
-                if (tok[i] ~ /^[0-9a-f]{40}$/ && tok[i] !~ /^0+$/) { has_sha = 1 }
+                if (tok[i] ~ /^[0-9a-f]{40}$/ && tok[i] !~ /^0+$/) print tok[i]
             }
             if (match(low, /(^|[^a-z0-9_])(commit_sha|git_sha|commit|sha|rev)[^a-f0-9]*[0-9a-f]{7,40}([^a-f0-9]|$)/)) {
                 seg = substr(low, RSTART, RLENGTH)
                 sub(/^.*(commit_sha|git_sha|commit|sha|rev)[^a-f0-9]*/, "", seg)
                 sub(/[^a-f0-9].*$/, "", seg)
-                if (seg ~ /^[0-9a-f]{7,40}$/ && seg !~ /^0+$/ && seg !~ /^202[0-9]{5}$/) { has_sha = 1 }
+                if (seg ~ /^[0-9a-f]{7,40}$/ && seg !~ /^0+$/) print seg
             }
         }
-        END {
-            if (!has_apr) { print "MISSING_APR"; exit 1 }
-            if (!has_sha) { print "MISSING_SHA"; exit 1 }
-        }
-    ' "$rpath" >/dev/null || {
+        END { if (!has_apr) exit 1 }
+    ' "$rpath") || {
         printf 'FAIL: %s: receipt must name both apr version and commit SHA (%s)\n' "$id" "$rpath" >&2
         return 1
     }
+    while IFS= read -r sha; do
+        [ -n "$sha" ] || continue
+        if [ "$in_git" -eq 1 ]; then
+            if git -C "$repo_dir" cat-file -e "${sha}^{commit}" 2>/dev/null; then valid_sha=1; break; fi
+        elif [[ "$sha" =~ [a-f] ]]; then
+            valid_sha=1; break
+        fi
+    done <<<"$shas"
+    if [ "$valid_sha" -ne 1 ]; then
+        printf 'FAIL: %s: receipt must name both apr version and valid commit SHA (%s)\n' "$id" "$rpath" >&2
+        return 1
+    fi
     return 0
 }
 
@@ -211,9 +222,12 @@ run_self_test() {
     err_msg=$( (verify_showcase "$tmp/empty.yaml") 2>&1 ) && die "self-test: empty manifest was not refused"
     grep -Fq "anti-vacuity" <<< "$err_msg" || die "self-test: wrong refusal for empty manifest: $err_msg"
 
-    # 5..9 run inside a tiny temp git repo so git-tracked enforcement is verified directly.
+    # 5..11 run inside a tiny temp git repo so git-tracked & commit-object enforcement is verified.
     mkdir -p "$tmp/repo"
     git -C "$tmp/repo" init -q
+    git -C "$tmp/repo" -c user.name=test -c user.email=test@example.com commit --allow-empty -qm init
+    local real_sha
+    real_sha=$(git -C "$tmp/repo" rev-parse HEAD)
 
     # 5. Negative control: status: published with NO receipt MUST fail naming row ID.
     cat > "$tmp/repo/pub_no_rcpt.yaml" <<'EOF'
@@ -246,8 +260,19 @@ EOF
     err_msg=$( (verify_showcase "$tmp/repo/pub_date_only.yaml") 2>&1 ) && die "self-test: date-only receipt (20261217) passed"
     grep -Fq "FAIL: H-1:" <<< "$err_msg" || die "self-test: missing FAIL: H-1 for date-only receipt: $err_msg"
 
-    # 8. Positive control: git-tracked valid receipt (apr version + commit SHA) MUST pass.
-    printf 'apr 0.79.0\ncommit_sha: 0123456789abcdef0123456789abcdef01234567\n' > "$tmp/repo/good_rcpt.txt"
+    # 7b. Negative controls: pure-digit bogus SHAs (12345678, 20261217120000) MUST fail.
+    printf 'apr 0.79.0\ncommit: 12345678\n' > "$tmp/repo/digits8.txt"
+    printf 'apr 0.79.0\ncommit_sha: 20261217120000\n' > "$tmp/repo/digits14.txt"
+    git -C "$tmp/repo" add digits8.txt digits14.txt
+    printf '    receipt: digits8.txt\n' | cat "$tmp/repo/pub_no_rcpt.yaml" - > "$tmp/repo/pub_d8.yaml"
+    err_msg=$( (verify_showcase "$tmp/repo/pub_d8.yaml") 2>&1 ) && die "self-test: commit: 12345678 passed"
+    grep -Fq "FAIL: H-1:" <<< "$err_msg" || die "self-test: missing FAIL: H-1 for 12345678: $err_msg"
+    printf '    receipt: digits14.txt\n' | cat "$tmp/repo/pub_no_rcpt.yaml" - > "$tmp/repo/pub_d14.yaml"
+    err_msg=$( (verify_showcase "$tmp/repo/pub_d14.yaml") 2>&1 ) && die "self-test: commit_sha: 20261217120000 passed"
+    grep -Fq "FAIL: H-1:" <<< "$err_msg" || die "self-test: missing FAIL: H-1 for 20261217120000: $err_msg"
+
+    # 8. Positive control: git-tracked valid receipt with real git rev-parse HEAD SHA MUST pass.
+    printf 'apr 0.79.0\ncommit_sha: %s\n' "$real_sha" > "$tmp/repo/good_rcpt.txt"
     git -C "$tmp/repo" add good_rcpt.txt
     printf '    receipt: good_rcpt.txt\n' | cat "$tmp/repo/pub_no_rcpt.yaml" - > "$tmp/repo/pub_ok.yaml"
     verify_showcase "$tmp/repo/pub_ok.yaml" >/dev/null || die "self-test: valid tracked receipt failed"
@@ -259,7 +284,7 @@ EOF
     # 10. Relative path to shipped manifest still canonicalizes and passes with >=10 models.
     (cd "$ROOT" && verify_showcase "configs/hf-showcase-models.yaml" >/dev/null) || die "self-test: relative shipped manifest path failed"
 
-    printf 'publish_hf_showcase --self-test: PASS (%s models, 10/10 checks)\n' "$cnt"
+    printf 'publish_hf_showcase --self-test: PASS (%s models, 12/12 checks)\n' "$cnt"
 }
 
 while [ $# -gt 0 ]; do
