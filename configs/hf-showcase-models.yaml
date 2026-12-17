@@ -108,7 +108,7 @@ models:
     repo: paiml/apr-whisper-tiny-en-apr
     alias: apr-whisper-tiny
     base: openai/whisper-tiny.en
-    license: mit
+    license: apache-2.0
     max_mb: 60
     verb: audio-asr
     formats: [apr, gguf]

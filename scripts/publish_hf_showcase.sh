@@ -19,39 +19,36 @@ validate_manifest() {
     grep -Fxq 'schema: apr-hf-showcase-v1' "$mf" || die "bad or missing schema in $mf"
     local count
     count=$(awk '
-        /^  - id: / {
-            if (cur != "") {
-                if (repo == "" || lic == "" || verb == "" || max_mb == "" || fmts == "") { bad = 1 }
-                if (lic != "apache-2.0" && lic != "mit") { bad = 2 }
-                if (max_mb + 0 <= 0 || max_mb + 0 > 2500) { bad = 3 }
-                if (index(fmts, "apr") == 0 || index(fmts, "gguf") == 0) { bad = 4 }
-                n++
-            }
-            cur = $3; repo = ""; lic = ""; verb = ""; max_mb = ""; fmts = ""
-            next
+        function check_entry() {
+            if (cur == "") return
+            if (repo == "" || lic == "" || verb == "" || max_mb == "" || fmts == "" || st == "") { bad = 1 }
+            else if (lic != "apache-2.0" && lic != "mit") { bad = 2 }
+            else if (max_mb !~ /^[0-9]+$/ || max_mb + 0 <= 0 || max_mb + 0 > 2500) { bad = 3 }
+            else if (index(fmts, "apr") == 0 || index(fmts, "gguf") == 0) { bad = 4 }
+            else if (st != "planned" && st != "pending" && st != "published") { bad = 5 }
+            else if (index(repo, "..") > 0 || repo ~ /^\//) { bad = 6 }
+            n++
         }
+        /^  - id: /      { check_entry(); cur = $3; repo = ""; lic = ""; verb = ""; max_mb = ""; fmts = ""; st = ""; next }
         /^    repo: /    { repo = $2; next }
         /^    license: / { lic = $2; next }
         /^    verb: /    { verb = $2; next }
         /^    max_mb: /  { max_mb = $2; next }
         /^    formats: / { fmts = $0; next }
+        /^    status: /  { st = $2; gsub(/^["'\'']|["'\'']$/, "", st); next }
         END {
-            if (cur != "") {
-                if (repo == "" || lic == "" || verb == "" || max_mb == "" || fmts == "") { bad = 1 }
-                if (lic != "apache-2.0" && lic != "mit") { bad = 2 }
-                if (max_mb + 0 <= 0 || max_mb + 0 > 2500) { bad = 3 }
-                if (index(fmts, "apr") == 0 || index(fmts, "gguf") == 0) { bad = 4 }
-                n++
-            }
+            check_entry()
             if (bad != 0) { print "ERR:" bad; exit 0 }
             print n + 0
         }
     ' "$mf")
     case "$count" in
-        ERR:1) die "manifest entry missing required field (repo/license/verb/max_mb/formats)" ;;
+        ERR:1) die "manifest entry missing required field (repo/license/verb/max_mb/formats/status)" ;;
         ERR:2) die "manifest entry uses non-permissive license (must be apache-2.0 or mit)" ;;
-        ERR:3) die "manifest entry max_mb out of bounds (must be 1..=2500 MB)" ;;
+        ERR:3) die "manifest entry max_mb out of bounds (must be integer 1..=2500 MB)" ;;
         ERR:4) die "manifest entry must declare dual [apr, gguf] formats" ;;
+        ERR:5) die "manifest entry has invalid status (must be planned, pending, or published)" ;;
+        ERR:6) die "manifest entry has invalid repo path (must not contain .. or leading /)" ;;
     esac
     [ "$count" -ge "$min_count" ] || die "anti-vacuity: expected >= $min_count showcase models, found $count"
     printf '%s\n' "$count"
@@ -172,6 +169,7 @@ render_cards() {
     awk -v out="$out" '
         function flush_entry() {
             if (id == "") return
+            if (index(repo, "..") > 0 || repo ~ /^\//) { print "render_cards: invalid repo: " repo > "/dev/stderr"; exit 2 }
             slug = repo
             gsub("/", "__", slug)
             card = out "/" slug ".README.md"
@@ -192,7 +190,7 @@ render_cards() {
 }
 
 run_self_test() {
-    local work_base="${TMPDIR:-/mnt/nvme-raid0/tmp}"
+    local work_base="${TMPDIR:-/tmp}"
     mkdir -p "$work_base"
     local tmp
     tmp=$(mktemp -d "${work_base}/hf-showcase-verify.XXXXXX")
@@ -216,6 +214,17 @@ run_self_test() {
     sed '0,/max_mb: 450/s//max_mb: 18000/' "$MANIFEST" > "$tmp/bad_size.yaml"
     err_msg=$( (validate_manifest "$tmp/bad_size.yaml" 10) 2>&1 ) && die "self-test: oversized >2500 MB model was not refused"
     grep -Fq "max_mb out of bounds" <<< "$err_msg" || die "self-test: wrong refusal for oversized model: $err_msg"
+
+    # 3b. Negative controls: typo status (pubilshed), non-int max_mb, and '..' in repo MUST fail.
+    sed '0,/status: planned/s//status: pubilshed/' "$MANIFEST" > "$tmp/bad_st.yaml"
+    err_msg=$( (validate_manifest "$tmp/bad_st.yaml" 10) 2>&1 ) && die "self-test: typo status pubilshed passed"
+    grep -Fq "invalid status" <<< "$err_msg" || die "self-test: wrong refusal for bad status: $err_msg"
+    sed '0,/max_mb: 450/s//max_mb: 450mb/' "$MANIFEST" > "$tmp/bad_mb_str.yaml"
+    err_msg=$( (validate_manifest "$tmp/bad_mb_str.yaml" 10) 2>&1 ) && die "self-test: non-int max_mb passed"
+    grep -Fq "max_mb out of bounds" <<< "$err_msg" || die "self-test: wrong refusal for non-int max_mb: $err_msg"
+    sed '0,/repo: paiml\/apr-qwen4-0.6b-rust-qlora/s//repo: paiml\/..\/escape/' "$MANIFEST" > "$tmp/bad_repo.yaml"
+    err_msg=$( (validate_manifest "$tmp/bad_repo.yaml" 10) 2>&1 ) && die "self-test: '..' repo passed"
+    grep -Fq "invalid repo path" <<< "$err_msg" || die "self-test: wrong refusal for '..' repo: $err_msg"
 
     # 4. Negative control: empty manifest MUST fail anti-vacuity.
     : > "$tmp/empty.yaml"
