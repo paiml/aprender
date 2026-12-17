@@ -1,14 +1,25 @@
 #!/usr/bin/env bash
-# sync_pv_cookbook.sh - Standalone post-release sync for paiml/pv-cookbook
-# Cargo.toml pins after aprender/provable-contracts crates.io SMOKE_RESULT PASS
-# (#8971 PV-3). Pure bash/awk (zero Python). Fails closed on any check error;
-# never runs unscoped `cargo update`. Run `--verify-sync` for offline self-test.
+# sync_pv_cookbook.sh - Standalone post-release sync for the 4 aprender cookbooks
+# (apr-cookbook, pv-cookbook, apr-test-cookbook, apr-trace-cookbook) after crates.io
+# SMOKE_RESULT PASS (#8971 PV-3, #8467 TT-5). Pins provable-contracts* to the facade
+# version (crates/facades/Cargo.toml, e.g. 0.4.0) and aprender*/apr-cli to TARGET_VERSION.
+# Pure bash/awk (zero Python). Run `--self-test` or `--verify-sync` for offline self-test.
 set -euo pipefail
 
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 REPO="paiml/pv-cookbook"
+COOKBOOKS_MODE=""
 DRY_RUN=0
 VERSION=""
+FACADE_VERSION=""
 SCRATCH=()
+ALL_COOKBOOKS=(
+    "paiml/apr-cookbook"
+    "paiml/pv-cookbook"
+    "paiml/apr-test-cookbook"
+    "paiml/apr-trace-cookbook"
+)
 
 cleanup() {
     local d
@@ -27,17 +38,32 @@ valid_semver() {
     grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' <<< "$1"
 }
 
-extract_contract_crates() {
+read_facade_version() {
+    local manifest="${1:-$ROOT/crates/facades/Cargo.toml}" ver=""
+    [ -f "$manifest" ] && [ -s "$manifest" ] || die "facade manifest missing or empty: $manifest"
+    ver=$(awk '
+        /^\[workspace\.package\]/ { in_wp = 1; next }
+        /^\[/ { in_wp = 0; next }
+        in_wp && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]*"/ {
+            sub(/^[^"]*"/, ""); sub(/".*$/, ""); print; exit
+        }
+    ' "$manifest")
+    valid_semver "$ver" || die "invalid or missing facade version in $manifest: '$ver'"
+    printf '%s\n' "$ver"
+}
+
+extract_managed_crates() {
     local file=$1
+    [ -f "$file" ] && [ -s "$file" ] || die "anti-vacuity: manifest missing or empty: $file"
     awk '
-        /^\[(dev-|build-)?dependencies\.(provable-contracts|aprender-contracts)[a-z0-9_-]*\]/ {
+        /^\[(dev-|build-)?dependencies\.(provable-contracts|aprender|apr-cli|apr-format)[a-z0-9_-]*\]/ {
             s = $0
             sub(/^\[(dev-|build-)?dependencies\./, "", s)
             sub(/\].*$/, "", s)
             if (!seen[s]++) print s
             next
         }
-        /^[[:space:]]*(provable-contracts|aprender-contracts)[a-z0-9_-]*[[:space:]]*=/ {
+        /^[[:space:]]*(provable-contracts|aprender|apr-cli|apr-format)[a-z0-9_-]*[[:space:]]*=/ {
             s = $1
             sub(/=.*/, "", s)
             if (!seen[s]++) print s
@@ -46,25 +72,35 @@ extract_contract_crates() {
 }
 
 bump_cargo_toml() {
-    local ver=$1 file=$2 tmp="${2}.sync.tmp" cnt=""
-    awk -v ver="$ver" '
+    local ver=$1 fver=$2 file=$3 tmp="${3}.sync.tmp" cnt=""
+    [ -f "$file" ] && [ -s "$file" ] || die "anti-vacuity: manifest missing or empty: $file"
+    awk -v ver="$ver" -v fver="$fver" '
         BEGIN { bumped = 0; in_tbl = 0 }
         /^\[/ {
-            in_tbl = ($0 ~ /^\[(dev-|build-)?dependencies\.(provable-contracts|aprender-contracts)/) ? 1 : 0
+            if ($0 ~ /^\[(dev-|build-)?dependencies\.provable-contracts[a-z0-9_-]*\]/) { in_tbl = 1 }
+            else if ($0 ~ /^\[(dev-|build-)?dependencies\.(aprender[a-z0-9_-]*|apr-cli|apr-format)\]/) { in_tbl = 2 }
+            else { in_tbl = 0 }
             print; next
         }
-        in_tbl == 1 && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]*"/ {
-            sub(/"[^"]*"/, "\"" ver "\"")
+        in_tbl > 0 && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]*"/ {
+            tv = (in_tbl == 1) ? fver : ver
+            sub(/"[^"]*"/, "\"" tv "\"")
             bumped++
             print; next
         }
-        /^[[:space:]]*(provable-contracts|aprender-contracts)[a-z0-9_-]*[[:space:]]*=/ {
+        /^[[:space:]]*provable-contracts[a-z0-9_-]*[[:space:]]*=/ {
             if ($0 ~ /version[[:space:]]*=[[:space:]]*"[^"]*"/) {
-                sub(/version[[:space:]]*=[[:space:]]*"[^"]*"/, "version = \"" ver "\"")
-                bumped++
+                sub(/version[[:space:]]*=[[:space:]]*"[^"]*"/, "version = \"" fver "\""); bumped++
             } else if ($0 ~ /=[[:space:]]*"[^"]*"/) {
-                sub(/=[[:space:]]*"[^"]*"/, "= \"" ver "\"")
-                bumped++
+                sub(/=[[:space:]]*"[^"]*"/, "= \"" fver "\""); bumped++
+            }
+            print; next
+        }
+        /^[[:space:]]*(aprender[a-z0-9_-]*|apr-cli|apr-format)[[:space:]]*=/ {
+            if ($0 ~ /version[[:space:]]*=[[:space:]]*"[^"]*"/) {
+                sub(/version[[:space:]]*=[[:space:]]*"[^"]*"/, "version = \"" ver "\""); bumped++
+            } else if ($0 ~ /=[[:space:]]*"[^"]*"/) {
+                sub(/=[[:space:]]*"[^"]*"/, "= \"" ver "\""); bumped++
             }
             print; next
         }
@@ -80,59 +116,132 @@ bump_cargo_toml() {
 verify_sync() {
     local work_base="${TMPDIR:-/mnt/nvme-raid0/tmp}"
     mkdir -p "$work_base"
-    local tmp
+    local tmp fver cnt crates
     tmp=$(mktemp -d "${work_base}/pv-cookbook-verify.XXXXXX")
     SCRATCH+=("$tmp")
 
-    # 1. Happy path: direct, inline-table, and [dependencies.*] table forms all bump.
+    # 1. Dynamic facade version lookup from crates/facades/Cargo.toml.
+    fver=$(read_facade_version)
+    [ "$fver" = "0.4.0" ] || die "verify: expected facade version 0.4.0, got '$fver'"
+
+    # 2. Facade crates stay at 0.4.0 while aprender* / apr-cli bump to 0.79.1.
     cat > "$tmp/Cargo.toml" <<'EOF'
 [package]
-name = "pv-cookbook"
+name = "cookbook-fixture"
 version = "0.1.0"
 
 [dependencies]
-provable-contracts = "0.4.0"
+provable-contracts = "0.3.1"
 aprender-contracts = { version = "0.78.0", features = ["cli"] }
+aprender-test-lib = "0.78.0"
+aprender-profile = "0.78.0"
+apr-cli = "0.78.0"
 
-[dependencies.aprender-contracts-macros]
-version = "0.78.0"
+[dependencies.provable-contracts-macros]
+version = "0.3.1"
 EOF
-    local cnt crates
-    cnt=$(bump_cargo_toml "0.79.0" "$tmp/Cargo.toml")
-    [ "$cnt" -eq 3 ] || die "verify: expected 3 bumps, got $cnt"
-    grep -Fq 'provable-contracts = "0.79.0"' "$tmp/Cargo.toml" || die "verify: direct pin not bumped"
-    grep -Fq 'aprender-contracts = { version = "0.79.0"' "$tmp/Cargo.toml" || die "verify: inline pin not bumped"
-    grep -Fq 'version = "0.79.0"' "$tmp/Cargo.toml" || die "verify: table pin not bumped"
+    cnt=$(bump_cargo_toml "0.79.1" "$fver" "$tmp/Cargo.toml")
+    [ "$cnt" -eq 6 ] || die "verify: expected 6 bumps, got $cnt"
+    grep -Fq 'provable-contracts = "0.4.0"' "$tmp/Cargo.toml" || die "verify: provable-contracts must stay at facade 0.4.0"
+    grep -Fq 'aprender-contracts = { version = "0.79.1"' "$tmp/Cargo.toml" || die "verify: aprender-contracts not bumped to 0.79.1"
+    grep -Fq 'aprender-test-lib = "0.79.1"' "$tmp/Cargo.toml" || die "verify: aprender-test-lib not bumped to 0.79.1"
+    grep -Fq 'aprender-profile = "0.79.1"' "$tmp/Cargo.toml" || die "verify: aprender-profile not bumped to 0.79.1"
+    grep -Fq 'apr-cli = "0.79.1"' "$tmp/Cargo.toml" || die "verify: apr-cli not bumped to 0.79.1"
+    awk '/^\[dependencies\.provable-contracts-macros\]/{f=1;next} f && /version = "0\.4\.0"/{ok=1} END{exit ok?0:1}' "$tmp/Cargo.toml" \
+        || die "verify: provable-contracts-macros must stay at facade 0.4.0"
 
-    # 2. Scoped crate extraction returns all 3 contract crates (no unscoped update).
-    crates=$(extract_contract_crates "$tmp/Cargo.toml" | wc -l)
-    [ "$crates" -eq 3 ] || die "verify: expected 3 extracted contract crates, got $crates"
+    # 3. Scoped crate extraction returns all 6 managed crates (no unscoped update).
+    crates=$(extract_managed_crates "$tmp/Cargo.toml" | wc -l)
+    [ "$crates" -eq 6 ] || die "verify: expected 6 extracted crates, got $crates"
 
-    # 3. Negative control: invalid semver refused.
-    if valid_semver "not-a-semver"; then
-        die "verify: invalid semver accepted"
+    # 4. Negative control: invalid semver refused.
+    if valid_semver "not-a-semver"; then die "verify: invalid semver accepted"; fi
+
+    # 5. Negative control: empty/missing manifest refused (anti-vacuity).
+    : > "$tmp/zero.toml"
+    if (bump_cargo_toml "0.79.1" "$fver" "$tmp/zero.toml") >/dev/null 2>&1; then
+        die "verify: empty manifest was not refused"
+    fi
+    if (bump_cargo_toml "0.79.1" "$fver" "$tmp/missing.toml") >/dev/null 2>&1; then
+        die "verify: missing manifest was not refused"
     fi
 
-    # 4. Negative control: zero-pin manifest reports 0 bumps (anti-vacuity).
-    cat > "$tmp/empty.toml" <<'EOF'
+    # 6. Negative control: zero-pin manifest reports 0 bumps (anti-vacuity).
+    cat > "$tmp/unrelated.toml" <<'EOF'
 [package]
 name = "unrelated"
 version = "0.1.0"
 EOF
-    cnt=$(bump_cargo_toml "0.79.0" "$tmp/empty.toml")
+    cnt=$(bump_cargo_toml "0.79.1" "$fver" "$tmp/unrelated.toml")
     [ "$cnt" -eq 0 ] || die "verify: expected 0 bumps on unrelated Cargo.toml, got $cnt"
 
-    printf 'sync_pv_cookbook --verify-sync: PASS (4/4)\n'
+    printf 'sync_pv_cookbook --self-test: PASS (6/6, facade=%s)\n' "$fver"
     exit 0
+}
+
+sync_one_repo() {
+    local repo=$1 work_base="${TMPDIR:-/mnt/nvme-raid0/tmp}" work target_dir bumped branch check_rc=0 title body pr_url
+    mkdir -p "$work_base"
+    work=$(mktemp -d "${work_base}/sync-cookbook-${VERSION}.XXXXXX")
+    SCRATCH+=("$work")
+    target_dir="${CARGO_TARGET_DIR:-$work/target}"
+
+    git clone --depth=50 "https://github.com/${repo}.git" "$work/repo" --quiet
+    (
+        cd "$work/repo"
+        bumped=$(bump_cargo_toml "$VERSION" "$FACADE_VERSION" "$work/repo/Cargo.toml")
+        [ "$bumped" -ge 1 ] || die "anti-vacuity: bumped 0 managed pins in $repo"
+        printf 'sync_pv_cookbook: %s bumped %s pin(s) (workspace=%s facade=%s)\n' "$repo" "$bumped" "$VERSION" "$FACADE_VERSION"
+
+        if git diff --quiet -- Cargo.toml; then
+            printf 'COOKBOOK_SYNC_STATUS=UP_TO_DATE version=%s facade=%s repo=%s\n' "$VERSION" "$FACADE_VERSION" "$repo"
+            exit 0
+        fi
+
+        branch="chore/sync-aprender-${VERSION}"
+        git checkout -b "$branch" --quiet
+
+        local -a update_args=()
+        local crate
+        while IFS= read -r crate; do
+            [ -n "$crate" ] && update_args+=(-p "$crate")
+        done < <(extract_managed_crates "$work/repo/Cargo.toml")
+        [ "${#update_args[@]}" -ge 2 ] || die "anti-vacuity: no scoped crates to update in $repo"
+
+        CARGO_TARGET_DIR="$target_dir" cargo update "${update_args[@]}" --quiet 2>"$work/check.log" || check_rc=$?
+        if [ "$check_rc" -eq 0 ]; then
+            CARGO_TARGET_DIR="$target_dir" cargo check --examples --tests --quiet >>"$work/check.log" 2>&1 || check_rc=$?
+        fi
+        if [ "$check_rc" -ne 0 ]; then
+            tail -n 25 "$work/check.log" >&2
+            die "cargo check failed for $repo (rc=${check_rc}); refusing to push unverified sync"
+        fi
+        if [ "$DRY_RUN" -eq 1 ]; then
+            printf 'COOKBOOK_SYNC_STATUS=DRY_RUN repo=%s version=%s facade=%s bumped=%s check_rc=0\n' "$repo" "$VERSION" "$FACADE_VERSION" "$bumped"
+            exit 0
+        fi
+
+        git add Cargo.toml Cargo.lock 2>/dev/null || git add Cargo.toml
+        title="chore(deps): sync aprender crates to ${VERSION} (facades ${FACADE_VERSION})"
+        body="Automated post-publish sync after aprender v${VERSION} crates.io SMOKE_RESULT PASS.
+- Bumped ${bumped} pin(s) in \`Cargo.toml\` (workspace=${VERSION}, provable-contracts facades=${FACADE_VERSION}) and ran scoped \`cargo update\`.
+- \`cargo check --examples --tests\`: PASS."
+        git commit -m "$title" --quiet
+        git push -u origin "$branch" --quiet
+        pr_url=$("$GH_BIN" pr create --repo "$repo" --head "$branch" --base main --title "$title" --body "$body")
+        printf 'COOKBOOK_SYNC_STATUS=PASS repo=%s version=%s facade=%s bumped=%s pr=%s\n' "$repo" "$VERSION" "$FACADE_VERSION" "$bumped" "$pr_url"
+    )
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --verify-sync) verify_sync ;;
+        --verify-sync|--self-test) verify_sync ;;
         --dry-run) DRY_RUN=1; shift ;;
         --repo) [ $# -ge 2 ] || die "--repo needs value"; REPO="$2"; shift 2 ;;
+        --cookbooks) [ $# -ge 2 ] || die "--cookbooks needs value"; COOKBOOKS_MODE="$2"; shift 2 ;;
+        --facade-version) [ $# -ge 2 ] || die "--facade-version needs value"; FACADE_VERSION="$2"; shift 2 ;;
         -h|--help)
-            printf 'Usage: %s <version> [--dry-run] [--repo owner/name] | --verify-sync\n' "$0"
+            printf 'Usage: %s <version> [--facade-version <ver>] [--dry-run] [--repo owner/name | --cookbooks all] | --self-test | --verify-sync\n' "$0"
             exit 0
             ;;
         -*) die "unknown flag: $1" ;;
@@ -140,62 +249,23 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-[ -n "$VERSION" ] || die "missing target version (e.g. 0.79.0)"
+[ -n "$VERSION" ] || die "missing target version (e.g. 0.79.1)"
 valid_semver "$VERSION" || die "invalid semver: '$VERSION'"
+if [ -z "$FACADE_VERSION" ]; then
+    FACADE_VERSION=$(read_facade_version)
+else
+    valid_semver "$FACADE_VERSION" || die "invalid facade semver: '$FACADE_VERSION'"
+fi
 
 GH_BIN="${GH:-$(command -v gh || true)}"
 [ -n "$GH_BIN" ] || die "gh CLI not found in PATH"
 
-WORK_BASE="${TMPDIR:-/mnt/nvme-raid0/tmp}"
-mkdir -p "$WORK_BASE"
-WORK=$(mktemp -d "${WORK_BASE}/sync-pv-cookbook-${VERSION}.XXXXXX")
-SCRATCH+=("$WORK")
-TARGET_DIR="${CARGO_TARGET_DIR:-$WORK/target}"
-
-git clone --depth=50 "https://github.com/${REPO}.git" "$WORK/repo" --quiet
-cd "$WORK/repo"
-
-BUMPED=$(bump_cargo_toml "$VERSION" "$WORK/repo/Cargo.toml")
-[ "$BUMPED" -ge 1 ] || die "anti-vacuity: bumped 0 provable/aprender-contracts pins in $REPO"
-printf 'sync_pv_cookbook: bumped %s pin(s) to %s\n' "$BUMPED" "$VERSION"
-
-if git diff --quiet -- Cargo.toml; then
-    printf 'PV_COOKBOOK_SYNC_STATUS=UP_TO_DATE version=%s repo=%s\n' "$VERSION" "$REPO"
-    exit 0
+if [ "$COOKBOOKS_MODE" = "all" ]; then
+    for cb in "${ALL_COOKBOOKS[@]}"; do
+        sync_one_repo "$cb"
+    done
+elif [ -n "$COOKBOOKS_MODE" ]; then
+    die "unsupported --cookbooks value: '$COOKBOOKS_MODE' (expected 'all')"
+else
+    sync_one_repo "$REPO"
 fi
-
-BRANCH="chore/sync-pv-${VERSION}"
-git checkout -b "$BRANCH" --quiet
-
-UPDATE_ARGS=()
-while IFS= read -r crate; do
-    [ -n "$crate" ] && UPDATE_ARGS+=(-p "$crate")
-done < <(extract_contract_crates "$WORK/repo/Cargo.toml")
-[ "${#UPDATE_ARGS[@]}" -ge 2 ] || die "anti-vacuity: no scoped contract crates to update"
-
-check_rc=0
-CARGO_TARGET_DIR="$TARGET_DIR" cargo update "${UPDATE_ARGS[@]}" --quiet 2>"$WORK/check.log" || check_rc=$?
-if [ "$check_rc" -eq 0 ]; then
-    CARGO_TARGET_DIR="$TARGET_DIR" cargo check --examples --tests --quiet >>"$WORK/check.log" 2>&1 || check_rc=$?
-fi
-
-if [ "$check_rc" -ne 0 ]; then
-    tail -n 25 "$WORK/check.log" >&2
-    die "cargo check failed (rc=${check_rc}); refusing to push unverified pv-cookbook sync"
-fi
-
-if [ "$DRY_RUN" -eq 1 ]; then
-    printf 'PV_COOKBOOK_SYNC_STATUS=DRY_RUN version=%s bumped=%s check_rc=0\n' "$VERSION" "$BUMPED"
-    exit 0
-fi
-
-git add Cargo.toml Cargo.lock 2>/dev/null || git add Cargo.toml
-TITLE="chore(deps): sync provable-contracts/aprender-contracts to ${VERSION}"
-BODY="Automated post-publish sync after aprender v${VERSION} crates.io SMOKE_RESULT PASS.
-- Bumped ${BUMPED} contract crate pin(s) in \`Cargo.toml\` and scoped \`cargo update\` on contract crates only.
-- \`cargo check --examples --tests\`: PASS."
-
-git commit -m "$TITLE" --quiet
-git push -u origin "$BRANCH" --quiet
-PR_URL=$("$GH_BIN" pr create --repo "$REPO" --head "$BRANCH" --base main --title "$TITLE" --body "$BODY")
-printf 'PV_COOKBOOK_SYNC_STATUS=PASS version=%s bumped=%s pr=%s\n' "$VERSION" "$BUMPED" "$PR_URL"
