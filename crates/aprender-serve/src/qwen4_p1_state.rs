@@ -16,6 +16,9 @@ use thiserror::Error;
 /// Largest context a request state may hold in the MVP-1 scope.
 pub const MVP1_STATE_MAX_CTX: usize = 2048;
 
+/// Largest context a Qwen4 request state may hold in P4a 32K mode (#8079).
+pub const QWEN4_MAX_CTX_32K: usize = 32_768;
+
 /// Refusals raised by the per-request state manager.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum StateError {
@@ -220,6 +223,16 @@ impl QsaLayerKvCache {
         Ok(idx)
     }
 
+    /// Total heap-allocated `f32` capacity across KV, indexer, and rotary buffers.
+    /// Zero immediately after construction because buffers grow lazily on append.
+    pub fn allocated_floats(&self) -> usize {
+        self.cache.k.capacity()
+            + self.cache.v.capacity()
+            + self.cache.index_k.capacity()
+            + self.cache.cos.capacity()
+            + self.cache.sin.capacity()
+    }
+
     /// Zeroes and drops every cached row.
     pub fn reset(&mut self) {
         self.cache.reset();
@@ -265,9 +278,22 @@ fn fresh_ple(shape: &Qwen4StateShape) -> Option<PleState> {
 }
 
 impl Qwen4RequestState {
-    /// Cold state for `shape`. Refuses shapes outside the MVP-1 scope.
+    /// Cold state for `shape`. Refuses shapes outside the MVP-1 scope (`1..=MVP1_STATE_MAX_CTX`).
     pub fn new(shape: Qwen4StateShape) -> Result<Self, StateError> {
-        validate_shape(&shape)?;
+        Self::new_with_ctx_limit(shape, MVP1_STATE_MAX_CTX)
+    }
+
+    /// Cold state for `shape` allowing up to [`QWEN4_MAX_CTX_32K`] (32,768) tokens (#8079 P4a).
+    pub fn new_32k(shape: Qwen4StateShape) -> Result<Self, StateError> {
+        Self::new_with_ctx_limit(shape, QWEN4_MAX_CTX_32K)
+    }
+
+    /// Cold state for `shape` bounded by `max_allowed_ctx` (`1..=QWEN4_MAX_CTX_32K`).
+    pub fn new_with_ctx_limit(
+        shape: Qwen4StateShape,
+        max_allowed_ctx: usize,
+    ) -> Result<Self, StateError> {
+        validate_shape_with_ctx_limit(&shape, max_allowed_ctx)?;
         let layers: Vec<LayerState> = shape
             .layer_kinds
             .iter()
@@ -422,12 +448,26 @@ pub struct Qwen4StatePool {
 }
 
 impl Qwen4StatePool {
-    /// Pool of `num_slots` cold states built from `shape`.
+    /// Pool of `num_slots` cold states built from `shape` (MVP-1 context bound).
     pub fn new(shape: Qwen4StateShape, num_slots: usize) -> Result<Self, StateError> {
+        Self::new_with_ctx_limit(shape, num_slots, MVP1_STATE_MAX_CTX)
+    }
+
+    /// Pool of `num_slots` cold states allowing up to [`QWEN4_MAX_CTX_32K`] tokens (#8079 P4a).
+    pub fn new_32k(shape: Qwen4StateShape, num_slots: usize) -> Result<Self, StateError> {
+        Self::new_with_ctx_limit(shape, num_slots, QWEN4_MAX_CTX_32K)
+    }
+
+    /// Pool of `num_slots` cold states bounded by `max_allowed_ctx` (`1..=QWEN4_MAX_CTX_32K`).
+    pub fn new_with_ctx_limit(
+        shape: Qwen4StateShape,
+        num_slots: usize,
+        max_allowed_ctx: usize,
+    ) -> Result<Self, StateError> {
         if num_slots == 0 {
             return Err(StateError::InvalidConfig("num_slots must be >= 1"));
         }
-        let proto = Qwen4RequestState::new(shape)?;
+        let proto = Qwen4RequestState::new_with_ctx_limit(shape, max_allowed_ctx)?;
         Ok(Self {
             slots: vec![proto; num_slots],
         })
@@ -576,12 +616,22 @@ fn check_compatible(a: &Qwen4RequestState, b: &Qwen4RequestState) -> Result<(), 
     Ok(())
 }
 
-fn validate_shape(s: &Qwen4StateShape) -> Result<(), StateError> {
+fn validate_shape_with_ctx_limit(
+    s: &Qwen4StateShape,
+    max_allowed_ctx: usize,
+) -> Result<(), StateError> {
+    if max_allowed_ctx == 0 || max_allowed_ctx > QWEN4_MAX_CTX_32K {
+        return Err(StateError::InvalidConfig(
+            "max_allowed_ctx must be in 1..=32768",
+        ));
+    }
     if s.layer_kinds.is_empty() {
         return Err(StateError::InvalidConfig("layer_kinds is empty"));
     }
-    if s.max_ctx == 0 || s.max_ctx > MVP1_STATE_MAX_CTX {
-        return Err(StateError::InvalidConfig("max_ctx must be in 1..=2048"));
+    if s.max_ctx == 0 || s.max_ctx > max_allowed_ctx {
+        return Err(StateError::InvalidConfig(
+            "max_ctx must be in 1..=max_allowed_ctx",
+        ));
     }
     if s.hc_streams == 0 || s.hidden_dim == 0 {
         return Err(StateError::InvalidConfig(
@@ -631,6 +681,10 @@ fn validate_ngram(s: &Qwen4StateShape, cfg: &NgramConfig) -> Result<(), StateErr
     cfg.validate()?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "qwen4_p1_state_32k_tests.rs"]
+mod ctx_32k_tests;
 
 #[cfg(test)]
 mod tests {
