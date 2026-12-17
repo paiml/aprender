@@ -25,14 +25,14 @@ verify_doc() {
   do
     ver="${pair%%:*}"
     epic="${pair##*:}"
-    if ! awk -v v="$ver" -v e="$epic" '
+    if ! awk -F'|' -v v="$ver" -v e="$epic" '
       BEGIN {
         found = 0
-        vre = v
-        gsub(/\./, "\\.", vre)
       }
       /^\|/ {
-        if ($0 ~ ("(^|[[:space:]|])" vre "([[:space:]|]|$)") && $0 ~ ("(^|[[:space:]|,])" e "([[:space:]|,]|$)")) {
+        col1 = $2
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", col1)
+        if (col1 == v && $0 ~ ("(^|[[:space:]|,])" e "([[:space:]|,]|$)")) {
           found = 1
         }
       }
@@ -131,6 +131,21 @@ EOF
   verify_doc "$prose_doc" 2>/dev/null || rc=$?
   if [ "$rc" -ne 1 ]; then
     echo "FAIL: self-test (e) prose-only 0.82.0/#8990 returned rc=$rc, expected 1" >&2
+    return 1
+  fi
+
+  local cross_col_doc="$tmpdir/cross_col_082.md"
+  cat > "$cross_col_doc" <<'EOF'
+| 0.80.0 | MAIN-TRUST | #8989 |
+| 0.81.0 | AGENT-GATEWAY (see 0.82.0 #8990) | #8991 |
+| 0.83.0 | SPEED-CLOSE | #8992 |
+| 0.84.0 | MODEL-LIFECYCLE | #8993 |
+EOF
+
+  rc=0
+  verify_doc "$cross_col_doc" 2>/dev/null || rc=$?
+  if [ "$rc" -ne 1 ]; then
+    echo "FAIL: self-test (f) cross-column 0.82.0/#8990 in 0.81.0 row returned rc=$rc, expected 1" >&2
     return 1
   fi
 

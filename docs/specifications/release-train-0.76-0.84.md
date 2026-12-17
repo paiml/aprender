@@ -38,8 +38,6 @@ Epic #6532 stays open until the 0.81.0 receipt lands.
 
 ## Standing Release Gates
 
-- Green main CI
-- Clean-room PASS
-- `check_reconcile.sh` PASS
-- 83/83 `cascade-publish.sh`
-- crates.io read-back
+- `main CI`
+- `downstream CI`
+- `clean-room-p1`
