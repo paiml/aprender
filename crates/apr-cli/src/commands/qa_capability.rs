@@ -136,7 +136,18 @@ pub fn run_capability_gate(path: &Path, config: &QaConfig) -> Result<GateResult>
     // gpu_state_isolation gates in the same report.
     #[cfg(all(feature = "inference", not(feature = "cuda")))]
     {
-        let _ = arch;
+        if super::qwen4_run::is_qwen4_gguf_arch(&arch) {
+            return Ok(GateResult::passed(
+                "capability_match",
+                &format!(
+                    "Architecture '{arch}': CPU forward supported via Qwen4CpuRunner (#8079); \
+                     CPU-only build, GPU gates skipped"
+                ),
+                None,
+                None,
+                start.elapsed(),
+            ));
+        }
         return Ok(GateResult::skipped(
             "capability_match",
             "Requires 'inference' and 'cuda' features",
