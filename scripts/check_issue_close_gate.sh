@@ -136,24 +136,32 @@ run_self_test() {
     run_case ordered_list_unchecked 1 '^skip: unchecked rows \(1\)$' '' $'1. [ ] ship the release\nclose-requires: '"$td/receipt.json"$'\n' "" "apr" 0 "" ""
     run_case blockquoted_unchecked 1 '^skip: unchecked rows \(1\)$' '' $'> - [ ] pending\nclose-requires: '"$td/receipt.json"$'\n' "" "apr" 0 "" ""
 
-    printf 'check_issue_close_gate --self-test: PASS (17/17)\n'
+    local cli_rc=0
+    bash "$0" --check-body "" >/dev/null 2>&1 || cli_rc=$?
+    [ "$cli_rc" -eq 2 ] || die "self-test empty_check_body_arg: rc=$cli_rc want 2"
+    cli_rc=0
+    bash "$0" --release-tag v0.79.0 >/dev/null 2>&1 || cli_rc=$?
+    [ "$cli_rc" -eq 2 ] || die "self-test missing_check_body_flag: rc=$cli_rc want 2"
+
+    printf 'check_issue_close_gate --self-test: PASS (19/19)\n'
     exit 0
 }
 
+[ $# -eq 0 ] && run_self_test
 BODY_FILE=""; RELEASE_TAG=""; APR_BIN="apr"; DRY_RUN=0; QA_EXIT_CODE=""; QA_OUTPUT=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --self-test) run_self_test ;;
-        --check-body) BODY_FILE="${2:-}"; shift 2 ;;
-        --release-tag) RELEASE_TAG="${2:-}"; shift 2 ;;
-        --apr-bin) APR_BIN="${2:-}"; shift 2 ;;
+        --check-body) [ $# -ge 2 ] && [ -n "$2" ] || die "missing value for $1"; BODY_FILE="$2"; shift 2 ;;
+        --release-tag) [ $# -ge 2 ] && [ -n "$2" ] || die "missing value for $1"; RELEASE_TAG="$2"; shift 2 ;;
+        --apr-bin) [ $# -ge 2 ] && [ -n "$2" ] || die "missing value for $1"; APR_BIN="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
-        --qa-exit-code) QA_EXIT_CODE="${2:-}"; shift 2 ;;
-        --qa-output) QA_OUTPUT="${2:-}"; shift 2 ;;
+        --qa-exit-code) [ $# -ge 2 ] && [ -n "$2" ] || die "missing value for $1"; QA_EXIT_CODE="$2"; shift 2 ;;
+        --qa-output) [ $# -ge 2 ] && [ -n "$2" ] || die "missing value for $1"; QA_OUTPUT="$2"; shift 2 ;;
         -h|--help) printf 'Usage: %s --check-body <file> [--release-tag vX.Y.Z] [--apr-bin PATH] [--dry-run] [--qa-exit-code N] [--qa-output FILE] | --self-test\n' "$0"; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
 
-[ -n "$BODY_FILE" ] || run_self_test
+[ -n "$BODY_FILE" ] || die "missing --check-body <file>"
 check_body "$BODY_FILE" "$RELEASE_TAG" "$APR_BIN" "$DRY_RUN" "$QA_EXIT_CODE" "$QA_OUTPUT"
