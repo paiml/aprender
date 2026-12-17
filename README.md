@@ -181,7 +181,7 @@ The `apr` commands:
 | `apr sim` | Discrete-event simulation: run, render, validate, verify, emc-check (was the `simular` binary) |
 | `apr cgp` | Compute-graph profiling: profile, bench, roofline, doctor (was the `aprender-cgp` binary) |
 | `apr ptx-debug` | PTX falsification analysis and FKR test generation: analyze, gen-fkr (was the `aprender-ptx-debug` binary; pure Rust, so unlike `apr ptx` it needs no build feature) |
-| `apr pv` | Provable-contracts: validate, lint, score, kani, proof-status (the `pv` binary keeps shipping under its own name; this is the in-apr route to the same commands) |
+| `apr pv` | Provable-contracts: validate, lint, score, kani, proof-status (the `pv` binary keeps shipping under its own name; this is the in-apr route to the same commands, also reachable as `apr contract`) [aliases: contract] |
 | `apr plot` | Draw a plot from CSV data (terminal or SVG), limited to the grammar the ggplot2 conformance rows prove. Proven-only: refuses by name whatever no ggplot2 row proves |
 | `apr readme` | README.md rendered from docs/readme/: render, comply, score |
 | `apr map` | Map artefacts (APR-MAP-001 MAP-4): `bundle` writes a parquet bundle from shapes and a CSV |
