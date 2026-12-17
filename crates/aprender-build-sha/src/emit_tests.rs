@@ -115,6 +115,7 @@ fn stdout_of(bin: &Path, pkg: &Path, ceiling: Option<&Path>, env: &[(&str, &str)
         .env("CARGO_PKG_VERSION", "9.9.9")
         .env_remove("APR_GIT_SHA_OVERRIDE")
         .env_remove("PROFILE")
+        .env_remove("CARGO_PKG_NAME")
         .env(
             "GIT_CEILING_DIRECTORIES",
             ceiling.unwrap_or_else(|| Path::new("/nonexistent")),
@@ -469,9 +470,10 @@ fn rerun_every_watched_path_exists() {
     }
 }
 
-/// Dev builds (`PROFILE=debug`) stamp `APR_GIT_SHA` and keep `rerun-if-env-changed`,
-/// but do not register `.git` rerun triggers so commits do not rebuild every crate.
-/// Release builds (`PROFILE=release`) keep watching `.git/HEAD`.
+/// Dev builds (`PROFILE=debug`) of non-`apr-cli` crates stamp `APR_GIT_SHA` and keep
+/// `rerun-if-env-changed`, but skip `.git` rerun triggers so commits do not invalidate
+/// library build scripts. `apr-cli` keeps `.git/HEAD` triggers in debug (for
+/// `scripts/apr_bin.sh`), and `PROFILE=release` keeps them for every crate.
 #[test]
 fn dev_profile_skips_git_rerun_triggers() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -480,34 +482,58 @@ fn dev_profile_skips_git_rerun_triggers() {
     let main = repo(root, "main");
     let expected_sha = git(&main, &["rev-parse", "--short=9", "HEAD"]);
 
-    let debug_out = stdout_of(&bin, &main, Some(root), &[("PROFILE", "debug")]);
-    assert!(
-        debug_out.contains(&format!("cargo:rustc-env=APR_GIT_SHA={expected_sha}")),
-        "debug build must still stamp APR_GIT_SHA: {debug_out}"
+    let debug_lib = stdout_of(
+        &bin,
+        &main,
+        Some(root),
+        &[("PROFILE", "debug"), ("CARGO_PKG_NAME", "aprender-core")],
     );
     assert!(
-        debug_out.contains("cargo:rerun-if-env-changed=APR_GIT_SHA_OVERRIDE"),
-        "debug build must keep rerun-if-env-changed so Cargo does not watch the whole package: {debug_out}"
+        debug_lib.contains(&format!("cargo:rustc-env=APR_GIT_SHA={expected_sha}")),
+        "debug lib build must still stamp APR_GIT_SHA: {debug_lib}"
     );
-    let debug_watched: Vec<&str> = debug_out
+    assert!(
+        debug_lib.contains("cargo:rerun-if-env-changed=APR_GIT_SHA_OVERRIDE"),
+        "debug lib build must keep rerun-if-env-changed: {debug_lib}"
+    );
+    let debug_lib_watched: Vec<&str> = debug_lib
         .lines()
         .filter_map(|l| l.strip_prefix("cargo:rerun-if-changed="))
         .collect();
     assert!(
-        debug_watched.is_empty(),
-        "debug build must not register .git rerun triggers: {debug_watched:#?}"
+        debug_lib_watched.is_empty(),
+        "debug lib build must not register .git rerun triggers: {debug_lib_watched:#?}"
     );
 
-    let release_out = stdout_of(&bin, &main, Some(root), &[("PROFILE", "release")]);
-    assert!(
-        release_out.contains(&format!("cargo:rustc-env=APR_GIT_SHA={expected_sha}")),
-        "release build must stamp APR_GIT_SHA: {release_out}"
+    let debug_apr = stdout_of(
+        &bin,
+        &main,
+        Some(root),
+        &[("PROFILE", "debug"), ("CARGO_PKG_NAME", "apr-cli")],
     );
     assert!(
-        release_out
+        debug_apr
             .lines()
             .filter_map(|l| l.strip_prefix("cargo:rerun-if-changed="))
             .any(|p| p.ends_with(".git/HEAD")),
-        "release build must watch .git/HEAD: {release_out}"
+        "debug apr-cli build must still watch .git/HEAD for apr_bin.sh: {debug_apr}"
+    );
+
+    let release_lib = stdout_of(
+        &bin,
+        &main,
+        Some(root),
+        &[("PROFILE", "release"), ("CARGO_PKG_NAME", "aprender-core")],
+    );
+    assert!(
+        release_lib.contains(&format!("cargo:rustc-env=APR_GIT_SHA={expected_sha}")),
+        "release build must stamp APR_GIT_SHA: {release_lib}"
+    );
+    assert!(
+        release_lib
+            .lines()
+            .filter_map(|l| l.strip_prefix("cargo:rerun-if-changed="))
+            .any(|p| p.ends_with(".git/HEAD")),
+        "release build must watch .git/HEAD: {release_lib}"
     );
 }

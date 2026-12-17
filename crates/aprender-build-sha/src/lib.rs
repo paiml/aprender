@@ -39,14 +39,16 @@ pub fn emit() {
     let sha = resolve_git_sha();
     println!("cargo:rustc-env=APR_GIT_SHA={sha}");
 
-    // Intentional tradeoff in dev (`PROFILE=debug`) builds: skip registering `.git`
-    // rerun triggers so `git add` and commits do not invalidate all 28 crates' build
-    // scripts. Consequently, a debug binary keeps the `APR_GIT_SHA` stamped when its
-    // build script last ran (until `APR_GIT_SHA_OVERRIDE` changes or the crate is
-    // rebuilt); no debug code or test compares `APR_GIT_SHA` against live `HEAD`.
-    // Release builds (`PROFILE=release`) keep full `.git` rerun triggers so shipped
-    // binaries always carry the exact commit SHA.
-    if std::env::var("PROFILE").as_deref() != Ok("debug") {
+    // In dev (`PROFILE=debug`) builds, skip `.git` rerun triggers for non-`apr-cli`
+    // crates (all library crates and secondary binaries) so commits do not invalidate
+    // their build scripts. `apr-cli` keeps `.git` triggers in debug because
+    // `scripts/apr_bin.sh` checks `target/debug/apr --version` against live `HEAD`.
+    // For skipped crates in debug, `APR_GIT_SHA` refreshes only on `build.rs` edits,
+    // `APR_GIT_SHA_OVERRIDE` changes, or `cargo clean`. Release builds (`PROFILE=release`)
+    // keep full `.git` rerun triggers for all crates.
+    let is_debug = std::env::var("PROFILE").as_deref() == Ok("debug");
+    let is_apr_cli = std::env::var("CARGO_PKG_NAME").as_deref() == Ok("apr-cli");
+    if !is_debug || is_apr_cli {
         register_git_rerun_triggers();
     }
 
