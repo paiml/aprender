@@ -758,7 +758,8 @@
     #[test]
     fn test_dispatch_diagnostic_routes_trace() {
         let cli = make_cli(Commands::Trace {
-            file: PathBuf::from("/tmp/nonexistent_pmat540.apr").into(),
+            subcommand: None,
+            file: Some(PathBuf::from("/tmp/nonexistent_pmat540.apr").into()),
             layer: None,
             reference: None,
             json: false,

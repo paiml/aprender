@@ -185,7 +185,8 @@
     #[test]
     fn test_extract_paths_trace() {
         let cmd = Commands::Trace {
-            file: PathBuf::from("model.apr").into(),
+            subcommand: None,
+            file: Some(PathBuf::from("model.apr").into()),
             layer: None,
             reference: None,
             json: false,

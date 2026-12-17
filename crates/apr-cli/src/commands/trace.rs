@@ -835,6 +835,53 @@ include!("trace_likely_has_repeated.rs");
 include!("layer.rs");
 include!("trace_05.rs");
 
+/// Run `apr trace exec|syscall|attach` via `renacer` (Linux + `visualization` feature).
+#[cfg(all(target_os = "linux", feature = "visualization"))]
+pub(crate) fn run_renacer(sub: &crate::TraceSubcommand) -> Result<(), CliError> {
+    use crate::TraceSubcommand;
+    match sub {
+        TraceSubcommand::Exec { cmd } | TraceSubcommand::Syscall { cmd } => {
+            let argv: Vec<String> = cmd.iter().map(ToString::to_string).collect();
+            if argv.is_empty() {
+                return Err(CliError::ValidationFailed(
+                    "apr trace requires a command after `--`".into(),
+                ));
+            }
+            let mut cfg = renacer::tracer::TracerConfig::default();
+            cfg.timing_mode = true;
+            cfg.statistics_mode = matches!(sub, TraceSubcommand::Syscall { .. });
+            match renacer::tracer::trace_command(&argv, cfg) {
+                Ok(0) => Ok(()),
+                Ok(c) => Err(CliError::ValidationFailed(format!(
+                    "traced command exited with status {c}"
+                ))),
+                Err(e) => Err(CliError::ValidationFailed(format!(
+                    "renacer trace failed: {e}"
+                ))),
+            }
+        }
+        TraceSubcommand::Attach { pid } => {
+            let pid_i32 = i32::try_from(*pid)
+                .map_err(|_| CliError::ValidationFailed(format!("invalid PID: {pid}")))?;
+            renacer::tracer::attach_to_pid(pid_i32, renacer::tracer::TracerConfig::default())
+                .map(|_| ())
+                .map_err(|e| CliError::ValidationFailed(format!("renacer attach failed: {e}")))
+        }
+        TraceSubcommand::Model { .. } => unreachable!(),
+    }
+}
+
+#[cfg(not(all(target_os = "linux", feature = "visualization")))]
+pub(crate) fn run_renacer(_sub: &crate::TraceSubcommand) -> Result<(), CliError> {
+    Err(CliError::FeatureDisabled(
+        "apr trace exec/syscall/attach requires Linux with the 'visualization' (aprender-profile/renacer) feature enabled".into(),
+    ))
+}
+
 #[cfg(all(test, feature = "inference"))]
 #[path = "trace_qwen35_tests.rs"]
 mod trace_qwen35_tests;
+
+#[cfg(test)]
+#[path = "trace_subcommands_tests.rs"]
+mod trace_subcommands_tests;

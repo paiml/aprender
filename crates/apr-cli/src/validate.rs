@@ -80,9 +80,14 @@ fn extract_model_paths(command: &Commands) -> Vec<PathBuf> {
         // Contract gate was loading 17 GB+ models just to check tensor counts —
         // O(file_size) compute before serve even starts.
         Commands::Serve { .. } => vec![],
-        Commands::Trace { file, .. }
-        | Commands::Convert { file, .. }
-        | Commands::Check { file, .. } => vec![file.to_path_buf()],
+        Commands::Trace {
+            subcommand, file, ..
+        } => match subcommand.as_deref() {
+            Some(TraceSubcommand::Model { file, .. }) => vec![file.to_path_buf()],
+            None => file.iter().map(|p| p.to_path_buf()).collect(),
+            Some(_) => vec![],
+        },
+        Commands::Convert { file, .. } | Commands::Check { file, .. } => vec![file.to_path_buf()],
 
         Commands::Merge { plan: true, .. } => vec![],
         Commands::Merge { files, .. } => files.iter().map(|p| p.to_path_buf()).collect(),

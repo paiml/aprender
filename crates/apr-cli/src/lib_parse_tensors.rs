@@ -99,6 +99,7 @@
         let cli = parse_cli(args).expect("Failed to parse");
         match *cli.command {
             Commands::Trace {
+                subcommand: None,
                 file,
                 layer,
                 reference,
@@ -111,7 +112,7 @@
                 save_tensor_dir: _,
                 save_tensor_layers: _,
             } => {
-                assert_eq!(file, PathBuf::from("model.apr"));
+                assert_eq!(file, Some(PathBuf::from("model.apr").into()));
                 assert_eq!(layer, Some("layer.0".to_string()).map(Into::into));
                 assert_eq!(reference, Some(PathBuf::from("ref.apr")).map(Into::into));
                 assert!(json);

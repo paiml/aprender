@@ -455,10 +455,14 @@ pub enum Commands {
         json: bool,
     },
     /// Layer-by-layer trace analysis
+    #[command(args_conflicts_with_subcommands = true)]
     Trace {
+        /// Optional trace subcommand (`model`, `exec`, `syscall`, `attach`)
+        #[command(subcommand)]
+        subcommand: Option<Box<TraceSubcommand>>,
         /// Path to .apr model file
         #[arg(value_name = "FILE")]
-        file: ModelPath,
+        file: Option<ModelPath>,
         /// Filter layers by name pattern
         #[arg(long)]
         layer: Option<FreeText>,
@@ -1256,6 +1260,51 @@ pub enum DebugCommands {
         /// Overwrite an existing --output file (refused without it)
         #[arg(short, long)]
         force: bool,
+    },
+}
+
+/// Subcommands for `apr trace`: model layer tracing and Linux syscall/exec tracing.
+#[derive(Subcommand, Debug)]
+pub enum TraceSubcommand {
+    /// Layer-by-layer trace analysis of an .apr / GGUF model
+    Model {
+        #[arg(value_name = "FILE")]
+        file: ModelPath,
+        #[arg(long)]
+        layer: Option<FreeText>,
+        #[arg(long)]
+        reference: Option<ModelPath>,
+        #[arg(long)]
+        json: bool,
+        #[arg(short, long)]
+        verbose: bool,
+        #[arg(long)]
+        payload: bool,
+        #[arg(long)]
+        diff: bool,
+        #[arg(long)]
+        interactive: bool,
+        #[arg(long, value_name = "STAGES")]
+        save_tensor: Option<FreeText>,
+        #[arg(long, value_name = "DIR")]
+        save_tensor_dir: Option<OutputPath>,
+        #[arg(long, value_name = "RANGE", default_value = "0..1")]
+        save_tensor_layers: FreeText,
+    },
+    /// Trace command execution via renacer (Linux + `visualization` feature)
+    Exec {
+        #[arg(last = true, required = true, value_name = "CMD")]
+        cmd: Vec<FreeText>,
+    },
+    /// Trace system calls of a command via renacer (Linux + `visualization` feature)
+    Syscall {
+        #[arg(last = true, required = true, value_name = "CMD")]
+        cmd: Vec<FreeText>,
+    },
+    /// Attach renacer syscall tracer to a running PID (Linux + `visualization` feature)
+    Attach {
+        #[arg(value_name = "PID")]
+        pid: u32,
     },
 }
 
