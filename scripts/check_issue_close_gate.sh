@@ -17,7 +17,10 @@ strip_fences() {
             if (in_fence == 0) {
                 if (match(line, /^ {0,3}(`{3,}|~{3,})/)) {
                     tok = substr(line, RSTART, RLENGTH); gsub(/^ +/, "", tok)
-                    in_fence = 1; fc = substr(tok, 1, 1); flen = length(tok); next
+                    rest = substr(line, RSTART + RLENGTH)
+                    if (substr(tok, 1, 1) != "`" || index(rest, "`") == 0) {
+                        in_fence = 1; fc = substr(tok, 1, 1); flen = length(tok); next
+                    }
                 }
                 print line
             } else {
@@ -129,8 +132,9 @@ run_self_test() {
     run_case fenced_decoy_req 1 '^skip: capability qa failed' '' $'```\nclose-requires: '"$td/receipt.json"$'\n```\nclose-requires: aprender qa model.gguf\n' "" "apr" 1 "5" "$td/qa_ok.txt"
     run_case unclosed_fence 1 '^skip: unclosed code fence$' '' $'close-requires: '"$td/receipt.json"$'\n```\n- [ ] still open\n' "" "apr" 0 "" ""
     run_case indented_4sp_fence 1 '^skip: unchecked rows \(1\)$' '' $'    ```\n- [ ] pending\n    ```\nclose-requires: '"$td/receipt.json"$'\n' "" "apr" 0 "" ""
+    run_case inline_backtick_not_fence 1 '^skip: unchecked rows \(1\)$' '' $'```cargo test``` runs the suite\n- [ ] pending item\n```bash\necho ok\n```\nclose-requires: '"$td/receipt.json"$'\n' "" "apr" 0 "" ""
 
-    printf 'check_issue_close_gate --self-test: PASS (14/14)\n'
+    printf 'check_issue_close_gate --self-test: PASS (15/15)\n'
     exit 0
 }
 
