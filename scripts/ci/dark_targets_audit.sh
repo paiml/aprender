@@ -30,12 +30,21 @@ run_audit() {
       fi
       if [[ -f "${cdir}/Cargo.toml" ]]; then
         awk -v c="$crate" '
-          /^\[\[test\]\]/ { in_t=1; next }
-          /^\[/ { in_t=0 }
-          in_t && /^[[:space:]]*name[[:space:]]*=/ {
-            s=$0; sub(/.*name[[:space:]]*=[[:space:]]*"/, "", s); sub(/".*/, "", s)
-            if (s != "") printf "%s\t%s\n", c, s
+          function flush() {
+            res = (tn != "" ? tn : tp)
+            if (in_t && res != "") printf "%s\t%s\n", c, res
+            in_t=0; tn=""; tp=""
           }
+          /^\[\[test\]\]/ { flush(); in_t=1; next }
+          /^\[/ { flush(); next }
+          in_t && /^[[:space:]]*name[[:space:]]*=/ {
+            tn=$0; sub(/.*name[[:space:]]*=[[:space:]]*"/, "", tn); sub(/".*/, "", tn)
+          }
+          in_t && /^[[:space:]]*path[[:space:]]*=/ {
+            tp=$0; sub(/.*path[[:space:]]*=[[:space:]]*"/, "", tp); sub(/".*/, "", tp)
+            sub(/.*\//, "", tp); sub(/\.rs$/, "", tp)
+          }
+          END { flush() }
         ' "${cdir}/Cargo.toml" >>"$targets_file"
       fi
     done
@@ -54,17 +63,21 @@ run_audit() {
     awk '
       {
         sub(/#.*/, "")
-        crate=""
-        for (i=1; i<=NF; i++) {
-          if (($i == "-p" || $i == "--package") && i < NF) { crate=$(i+1); gsub(/["'\'',]/, "", crate) }
-          else if ($i ~ /^-p=/) { crate=$i; sub(/^-p=/, "", crate); gsub(/["'\'',]/, "", crate) }
-          else if ($i ~ /^--package=/) { crate=$i; sub(/^--package=/, "", crate); gsub(/["'\'',]/, "", crate) }
-        }
-        if (crate != "") {
-          for (i=1; i<NF; i++) {
-            if ($i == "--test") {
-              t=$(i+1); gsub(/["'\'',]/, "", t)
-              if (t != "" && t !~ /^-/) printf "%s\t%s\n", crate, t
+        nc = split($0, cmds, /(&&|\|\||;|\|)/)
+        for (k=1; k<=nc; k++) {
+          nt = split(cmds[k], tok, /[[:space:]]+/)
+          crate=""
+          for (i=1; i<=nt; i++) {
+            if ((tok[i] == "-p" || tok[i] == "--package") && i < nt) { crate=tok[i+1]; gsub(/["'\'',]/, "", crate) }
+            else if (tok[i] ~ /^-p=/) { crate=tok[i]; sub(/^-p=/, "", crate); gsub(/["'\'',]/, "", crate) }
+            else if (tok[i] ~ /^--package=/) { crate=tok[i]; sub(/^--package=/, "", crate); gsub(/["'\'',]/, "", crate) }
+          }
+          if (crate != "") {
+            for (i=1; i<nt; i++) {
+              if (tok[i] == "--test") {
+                t=tok[i+1]; gsub(/["'\'',]/, "", t)
+                if (t != "" && t !~ /^-/) printf "%s\t%s\n", crate, t
+              }
             }
           }
         }
@@ -112,7 +125,7 @@ run_self_test() {
   tmp=$(mktemp -d)
   trap 'rm -rf "${tmp:-}"' RETURN
 
-  mkdir -p "${tmp}/crates/alpha/tests/submod" "${tmp}/ci/explicit-test-commands.d"
+  mkdir -p "${tmp}/crates/alpha/tests/submod" "${tmp}/crates/beta/tests" "${tmp}/ci/explicit-test-commands.d"
   cat >"${tmp}/crates/alpha/Cargo.toml" <<'EOF'
 [package]
 name = "alpha"
@@ -127,7 +140,9 @@ EOF
   : >"${tmp}/crates/alpha/tests/zz_planted.rs"
   : >"${tmp}/crates/alpha/tests/zz_commented.rs"
   : >"${tmp}/crates/alpha/tests/zz_bare.rs"
-  printf '%s\n' "cargo test -p alpha --test covered_one" "# cargo test -p alpha --test zz_commented" "cargo test --test zz_bare" >"${tmp}/ci/explicit-test-commands.d/01.cmd"
+  : >"${tmp}/crates/alpha/tests/zz_chain.rs"
+  : >"${tmp}/crates/beta/tests/zz_other.rs"
+  printf '%s\n' "cargo test -p alpha --test covered_one" "# cargo test -p alpha --test zz_commented" "cargo test --test zz_bare" "cargo test -p alpha && cargo test --test zz_chain" "cargo test -p alpha --test zz_other && cargo test -p beta" >"${tmp}/ci/explicit-test-commands.d/01.cmd"
   printf '%s\n' "  - cargo test -p alpha --test submod" "  - cargo test --package=alpha --test custom_t" >"${tmp}/ci/sections.yml"
 
   set +e
@@ -138,7 +153,9 @@ EOF
   printf '%s\n' "$out" | grep -Fxq "DARK alpha zz_planted" || { echo "SELF-TEST FAIL: missing DARK alpha zz_planted" >&2; exit 1; }
   printf '%s\n' "$out" | grep -Fxq "DARK alpha zz_commented" || { echo "SELF-TEST FAIL: missing DARK alpha zz_commented" >&2; exit 1; }
   printf '%s\n' "$out" | grep -Fxq "DARK alpha zz_bare" || { echo "SELF-TEST FAIL: missing DARK alpha zz_bare" >&2; exit 1; }
-  printf '%s\n' "$out" | grep -Fxq "SUMMARY: total=6 dark=3 new_dark=3" || { echo "SELF-TEST FAIL: bad summary: $out" >&2; exit 1; }
+  printf '%s\n' "$out" | grep -Fxq "DARK alpha zz_chain" || { echo "SELF-TEST FAIL: missing DARK alpha zz_chain" >&2; exit 1; }
+  printf '%s\n' "$out" | grep -Fxq "DARK beta zz_other" || { echo "SELF-TEST FAIL: missing DARK beta zz_other" >&2; exit 1; }
+  printf '%s\n' "$out" | grep -Fxq "SUMMARY: total=8 dark=5 new_dark=5" || { echo "SELF-TEST FAIL: bad summary: $out" >&2; exit 1; }
 
   empty_dir="${tmp}/empty"
   mkdir -p "$empty_dir"
