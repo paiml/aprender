@@ -57,22 +57,40 @@ validate_manifest() {
     printf '%s\n' "$count"
 }
 
+canon_path() {
+    local p=$1 d b
+    d=$(cd "$(dirname "$p")" 2>/dev/null && pwd -P) || { printf '%s\n' "$p"; return 0; }
+    b=$(basename "$p")
+    printf '%s/%s\n' "$d" "$b"
+}
+
 verify_receipt_file() {
-    local id=$1 rpath=$2
+    local id=$1 rpath=$2 repo_dir=${3:-} rel_path=${4:-}
     if [ ! -f "$rpath" ] || [ ! -s "$rpath" ]; then
         printf 'FAIL: %s: receipt missing or empty (%s)\n' "$id" "$rpath" >&2
         return 1
     fi
+    if [ -n "$repo_dir" ] && [ -n "$rel_path" ] && git -C "$repo_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        if ! git -C "$repo_dir" ls-files --error-unmatch -- "$rel_path" >/dev/null 2>&1; then
+            printf 'FAIL: %s: receipt is not git-tracked: %s\n' "$id" "$rpath" >&2
+            return 1
+        fi
+    fi
     awk '
         /apr[[:space:]]+[0-9]+\.[0-9]+/ || /apr_version[[:space:]]*[:=][[:space:]]*"?[0-9]+\.[0-9]+/ { has_apr = 1 }
         {
-            line = $0
-            gsub(/[^A-Za-z0-9_.:=-]+/, " ", line)
-            n = split(line, tok, /[[:space:]]+/)
+            low = tolower($0)
+            tmp = low
+            gsub(/[^a-z0-9]+/, " ", tmp)
+            n = split(tmp, tok, /[[:space:]]+/)
             for (i = 1; i <= n; i++) {
-                t = tok[i]
-                sub(/^(commit_sha|git_sha|commit|sha|rev)[:=]/, "", t)
-                if (t ~ /^[0-9a-f]{7,40}$/ && t !~ /^0+$/) { has_sha = 1 }
+                if (tok[i] ~ /^[0-9a-f]{40}$/ && tok[i] !~ /^0+$/) { has_sha = 1 }
+            }
+            if (match(low, /(^|[^a-z0-9_])(commit_sha|git_sha|commit|sha|rev)[^a-f0-9]*[0-9a-f]{7,40}([^a-f0-9]|$)/)) {
+                seg = substr(low, RSTART, RLENGTH)
+                sub(/^.*(commit_sha|git_sha|commit|sha|rev)[^a-f0-9]*/, "", seg)
+                sub(/[^a-f0-9].*$/, "", seg)
+                if (seg ~ /^[0-9a-f]{7,40}$/ && seg !~ /^0+$/ && seg !~ /^202[0-9]{5}$/) { has_sha = 1 }
             }
         }
         END {
@@ -88,11 +106,14 @@ verify_receipt_file() {
 
 verify_showcase() {
     local mf=${1:-$MANIFEST}
+    local mf_canon shipped_canon
+    mf_canon=$(canon_path "$mf")
+    shipped_canon=$(canon_path "$ROOT/configs/hf-showcase-models.yaml")
     local min_count=1 base_dir="$ROOT"
-    if [ "$mf" = "$ROOT/configs/hf-showcase-models.yaml" ]; then
+    if [ "$mf_canon" = "$shipped_canon" ]; then
         min_count=10
     else
-        base_dir=$(cd "$(dirname "$mf")" && pwd)
+        base_dir=$(cd "$(dirname "$mf")" && pwd -P)
     fi
     local cnt
     cnt=$(validate_manifest "$mf" "$min_count") || return 1
@@ -124,7 +145,7 @@ verify_showcase() {
                     continue
                     ;;
             esac
-            if ! verify_receipt_file "$row_id" "$base_dir/$row_receipt"; then
+            if ! verify_receipt_file "$row_id" "$base_dir/$row_receipt" "$base_dir" "$row_receipt"; then
                 fail_count=$((fail_count + 1))
             fi
         fi
@@ -190,8 +211,12 @@ run_self_test() {
     err_msg=$( (verify_showcase "$tmp/empty.yaml") 2>&1 ) && die "self-test: empty manifest was not refused"
     grep -Fq "anti-vacuity" <<< "$err_msg" || die "self-test: wrong refusal for empty manifest: $err_msg"
 
+    # 5..9 run inside a tiny temp git repo so git-tracked enforcement is verified directly.
+    mkdir -p "$tmp/repo"
+    git -C "$tmp/repo" init -q
+
     # 5. Negative control: status: published with NO receipt MUST fail naming row ID.
-    cat > "$tmp/pub_no_rcpt.yaml" <<'EOF'
+    cat > "$tmp/repo/pub_no_rcpt.yaml" <<'EOF'
 schema: apr-hf-showcase-v1
 org: paiml
 models:
@@ -205,25 +230,36 @@ models:
     status: published
     target: cpu
 EOF
-    err_msg=$( (verify_showcase "$tmp/pub_no_rcpt.yaml") 2>&1 ) && die "self-test: published without receipt passed"
+    err_msg=$( (verify_showcase "$tmp/repo/pub_no_rcpt.yaml") 2>&1 ) && die "self-test: published without receipt passed"
     grep -Fq "FAIL: H-1:" <<< "$err_msg" || die "self-test: missing FAIL: H-1 diagnostic: $err_msg"
 
-    # 6. Negative control: status: published with receipt missing SHA MUST fail.
-    printf 'apr 0.79.0\nstatus: ok\n' > "$tmp/no_sha.txt"
-    printf '    receipt: no_sha.txt\n' | cat "$tmp/pub_no_rcpt.yaml" - > "$tmp/pub_no_sha.yaml"
-    err_msg=$( (verify_showcase "$tmp/pub_no_sha.yaml") 2>&1 ) && die "self-test: receipt missing SHA passed"
-    grep -Fq "FAIL: H-1:" <<< "$err_msg" || die "self-test: missing FAIL: H-1 for missing SHA: $err_msg"
+    # 6. Negative control: untracked valid receipt inside git repo MUST fail.
+    printf 'apr 0.79.0\ncommit_sha: 0123456789abcdef0123456789abcdef01234567\n' > "$tmp/repo/untracked_rcpt.txt"
+    printf '    receipt: untracked_rcpt.txt\n' | cat "$tmp/repo/pub_no_rcpt.yaml" - > "$tmp/repo/pub_untracked.yaml"
+    err_msg=$( (verify_showcase "$tmp/repo/pub_untracked.yaml") 2>&1 ) && die "self-test: untracked receipt passed"
+    grep -Fq "receipt is not git-tracked" <<< "$err_msg" || die "self-test: wrong refusal for untracked receipt: $err_msg"
 
-    # 7. Positive control: status: published with valid receipt (apr version + commit SHA) MUST pass.
-    printf 'apr 0.79.0\ncommit_sha: 0123456789abcdef0123456789abcdef01234567\n' > "$tmp/good_rcpt.txt"
-    printf '    receipt: good_rcpt.txt\n' | cat "$tmp/pub_no_rcpt.yaml" - > "$tmp/pub_ok.yaml"
-    verify_showcase "$tmp/pub_ok.yaml" >/dev/null || die "self-test: valid published receipt failed"
+    # 7. Negative control: tracked receipt with only a decimal date (20261217) and no commit SHA MUST fail.
+    printf 'apr 0.79.0\ndate: 20261217\nstatus: ok\n' > "$tmp/repo/date_only.txt"
+    git -C "$tmp/repo" add date_only.txt
+    printf '    receipt: date_only.txt\n' | cat "$tmp/repo/pub_no_rcpt.yaml" - > "$tmp/repo/pub_date_only.yaml"
+    err_msg=$( (verify_showcase "$tmp/repo/pub_date_only.yaml") 2>&1 ) && die "self-test: date-only receipt (20261217) passed"
+    grep -Fq "FAIL: H-1:" <<< "$err_msg" || die "self-test: missing FAIL: H-1 for date-only receipt: $err_msg"
 
-    # 8. Positive control: status: pending / at_risk / unpublished without receipt MUST pass.
-    sed 's/status: published/status: pending/' "$tmp/pub_no_rcpt.yaml" > "$tmp/pending_ok.yaml"
-    verify_showcase "$tmp/pending_ok.yaml" >/dev/null || die "self-test: pending row without receipt failed"
+    # 8. Positive control: git-tracked valid receipt (apr version + commit SHA) MUST pass.
+    printf 'apr 0.79.0\ncommit_sha: 0123456789abcdef0123456789abcdef01234567\n' > "$tmp/repo/good_rcpt.txt"
+    git -C "$tmp/repo" add good_rcpt.txt
+    printf '    receipt: good_rcpt.txt\n' | cat "$tmp/repo/pub_no_rcpt.yaml" - > "$tmp/repo/pub_ok.yaml"
+    verify_showcase "$tmp/repo/pub_ok.yaml" >/dev/null || die "self-test: valid tracked receipt failed"
 
-    printf 'publish_hf_showcase --self-test: PASS (%s models, 8/8 checks)\n' "$cnt"
+    # 9. Positive control: status: pending without receipt MUST pass.
+    sed 's/status: published/status: pending/' "$tmp/repo/pub_no_rcpt.yaml" > "$tmp/repo/pending_ok.yaml"
+    verify_showcase "$tmp/repo/pending_ok.yaml" >/dev/null || die "self-test: pending row without receipt failed"
+
+    # 10. Relative path to shipped manifest still canonicalizes and passes with >=10 models.
+    (cd "$ROOT" && verify_showcase "configs/hf-showcase-models.yaml" >/dev/null) || die "self-test: relative shipped manifest path failed"
+
+    printf 'publish_hf_showcase --self-test: PASS (%s models, 10/10 checks)\n' "$cnt"
 }
 
 while [ $# -gt 0 ]; do
