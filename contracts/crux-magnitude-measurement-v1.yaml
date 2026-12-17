@@ -1,16 +1,11 @@
 metadata:
   version: 1.0.0
   kind: kernel
-  valid_under:
-    world: committed
+  valid_under: { world: committed }
   depends_on: [parity-inference-and-finetune-v1]
   created: '2026-12-16'
   author: PAIML Engineering
-  description: >-
-    Falsifiable CRUX Magnitude measurement contract for interleaved A/B speed
-    and parity receipts: measured competitor baselines (>= 10 trials, no
-    synthetic/derived values), 40-hex commit SHAs, non-empty hardware tuple,
-    positive finite unit-tagged metrics, and explicit MEASURED vs NOT_MEASURED.
+  description: "Falsifiable CRUX Magnitude measurement contract for interleaved A/B speed and parity receipts: measured competitor baselines (>= 10 trials, no synthetic/derived values), 40-hex commit SHAs, non-empty hardware tuple, positive finite unit-tagged metrics, and explicit MEASURED vs NOT_MEASURED."
   references: [aprender#8150, aprender#6570, aprender#8016]
 
 relations:
@@ -18,71 +13,40 @@ relations:
 
 equations:
   measured_competitor_baseline:
-    formula: >-
-      baseline_source == MEASURED AND synthetic == false AND derived == false
-      AND trial_count >= 10 AND spread_pct.is_finite() AND spread_pct >= 0.0
+    formula: "baseline_source == MEASURED AND synthetic == false AND derived == false AND trial_count >= 10 AND spread_pct.is_finite() AND spread_pct >= 0.0"
     domain: "receipt in {parity-inf-v1, parity-ft-v1, crux-ab-v1}"
     codomain: Result<MeasuredBaseline, Refusal>
-    invariants:
-    - "F-CRUX-001: Competitor baselines are directly measured in >= 10 interleaved A/B trials; synthetic or derived baselines are refused."
-    preconditions:
-    - "trial_count >= 10 && !synthetic && !derived"
-    postconditions:
-    - "receipt.verdict in {better, worse, below-resolution}"
-
+    invariants: ["F-CRUX-001: Competitor baselines are directly measured in >= 10 interleaved A/B trials; synthetic or derived baselines are refused."]
+    preconditions: ["trial_count >= 10 && !synthetic && !derived"]
+    postconditions: ["receipt.verdict in {better, worse, below-resolution}"]
   immutable_commit_pinning:
-    formula: >-
-      len(apr_commit) == 40 AND is_lowercase_hex(apr_commit) AND
-      len(baseline_commit) == 40 AND is_lowercase_hex(baseline_commit)
+    formula: "len(apr_commit) == 40 AND is_lowercase_hex(apr_commit) AND len(baseline_commit) == 40 AND is_lowercase_hex(baseline_commit)"
     domain: "commit_sha in [0-9a-f]{40}"
     codomain: Result<PinnedPair, Refusal>
-    invariants:
-    - "F-CRUX-002: Both apr and competitor commits are pinned to exact 40-char lowercase hex SHAs; branch names or short hashes are refused."
-    preconditions:
-    - "apr_commit.len() == 40 && baseline_commit.len() == 40"
-    postconditions:
-    - "apr_commit != baseline_commit || verdict == below-resolution"
-
+    invariants: ["F-CRUX-002: Both apr and competitor commits are pinned to exact 40-char lowercase hex SHAs; branch names or short hashes are refused."]
+    preconditions: ["apr_commit.len() == 40 && baseline_commit.len() == 40"]
+    postconditions: ["apr_commit != baseline_commit || verdict == below-resolution"]
   explicit_measurement_state:
-    formula: >-
-      state in {MEASURED, NOT_MEASURED} AND
-      (state == NOT_MEASURED => value == None) AND
-      (state == MEASURED => value.is_some() && !synthetic)
+    formula: "state in {MEASURED, NOT_MEASURED} AND (state == NOT_MEASURED => value == None) AND (state == MEASURED => value.is_some() && !synthetic)"
     domain: "state in {MEASURED, NOT_MEASURED}"
     codomain: Result<CellMeasurement, Refusal>
-    invariants:
-    - "F-CRUX-003: Every cell reports explicit MEASURED or NOT_MEASURED state; unmeasured cells never fabricate synthetic numbers."
-    preconditions:
-    - "state == MEASURED || state == NOT_MEASURED"
-    postconditions:
-    - "!(state == NOT_MEASURED && value.is_some())"
-
+    invariants: ["F-CRUX-003: Every cell reports explicit MEASURED or NOT_MEASURED state; unmeasured cells never fabricate synthetic numbers."]
+    preconditions: ["state == MEASURED || state == NOT_MEASURED"]
+    postconditions: ["!(state == NOT_MEASURED && value.is_some())"]
   hardware_tuple_and_quiet_host:
-    formula: >-
-      hardware_tuple.arch != "" AND hardware_tuple.accelerator != "" AND
-      hardware_tuple.os != "" AND hardware_tuple.memory_gib > 0.0 AND host_quiet == true
+    formula: "hardware_tuple.arch != \"\" AND hardware_tuple.accelerator != \"\" AND hardware_tuple.os != \"\" AND hardware_tuple.memory_gib > 0.0 AND host_quiet == true"
     domain: "hardware_tuple = (arch, accelerator, os, memory_gib, runtime)"
     codomain: Result<HostContext, Refusal>
-    invariants:
-    - "F-CRUX-004: Every timed receipt records a non-empty hardware tuple and quiet-host trace; busy hosts refuse timed runs."
-    preconditions:
-    - "!hardware_tuple.is_empty() && host_quiet"
-    postconditions:
-    - "receipt.hardware_tuple.is_complete()"
-
+    invariants: ["F-CRUX-004: Every timed receipt records a non-empty hardware tuple and quiet-host trace; busy hosts refuse timed runs."]
+    preconditions: ["!hardware_tuple.is_empty() && host_quiet"]
+    postconditions: ["receipt.hardware_tuple.is_complete()"]
   positive_finite_metrics_with_units:
-    formula: >-
-      throughput_tok_s.is_finite() AND throughput_tok_s > 0.0 AND
-      latency_ms.is_finite() AND latency_ms > 0.0 AND
-      unit in {tok/s, ms, MiB} AND output_equivalent == true
+    formula: "throughput_tok_s.is_finite() AND throughput_tok_s > 0.0 AND latency_ms.is_finite() AND latency_ms > 0.0 AND unit in {tok/s, ms, MiB} AND output_equivalent == true"
     domain: "metric_value in (0.0, +inf), unit in {tok/s, ms, MiB}"
     codomain: Result<VerifiedMetric, Refusal>
-    invariants:
-    - "F-CRUX-005: Throughput and latency are strictly positive finite unit-tagged values with verified output equivalence."
-    preconditions:
-    - "value.is_finite() && value > 0.0 && !unit.is_empty()"
-    postconditions:
-    - "receipt.eligible == (output_equivalent && !measurement_error)"
+    invariants: ["F-CRUX-005: Throughput and latency are strictly positive finite unit-tagged values with verified output equivalence."]
+    preconditions: ["value.is_finite() && value > 0.0 && !unit.is_empty()"]
+    postconditions: ["receipt.eligible == (output_equivalent && !measurement_error)"]
 
 proof_obligations:
   - type: invariant

@@ -114,3 +114,26 @@ fn crux_ct1_contract_declares_all_required_measurement_invariants() {
         );
     }
 }
+
+#[test]
+fn crux_ct1_validators_enforce_baseline_bounds_and_commit_sha_pin() {
+    use crate::crux_kani::{validate_commit_sha, validate_crux_baseline};
+
+    assert!(validate_crux_baseline(10, false, false, 120.5));
+    assert!(!validate_crux_baseline(9, false, false, 120.5));
+    assert!(!validate_crux_baseline(10, true, false, 120.5));
+    assert!(!validate_crux_baseline(10, false, true, 120.5));
+    assert!(!validate_crux_baseline(10, false, false, 0.0));
+    assert!(!validate_crux_baseline(10, false, false, f64::NAN));
+
+    assert!(validate_commit_sha(
+        b"0123456789abcdef0123456789abcdef01234567"
+    ));
+    assert!(!validate_commit_sha(
+        b"0000000000000000000000000000000000000000"
+    ));
+    assert!(!validate_commit_sha(
+        b"0123456789ABCDEF0123456789abcdef01234567"
+    ));
+    assert!(!validate_commit_sha(b"deadbeef"));
+}
