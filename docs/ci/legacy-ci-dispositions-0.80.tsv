@@ -10,5 +10,5 @@ ticket	group	state	owner	disposition
 #8222	lab	lab_tracked	aprender-cop	LAB: nightly affected-set guards red (#5809)
 #8223	lab	lab_tracked	aprender-cop	LAB: mutation runs outside the nightly (infra#3828)
 #8224	lab	lab_tracked	aprender-cop	LAB: nightly pv census ratchet red (#4709)
-#8225	lab	lab_tracked	aprender-cop	LAB: MQ feeder required-set check red (#6175) — follows MT-12
+#8225	lab	lab_tracked	aprender-cop	LAB: MQ feeder required-set check red (#6175)
 #8227	lab	lab_tracked	aprender-cop	LAB: viz/present/db wasm32 build or .wasm size is red (#7510)

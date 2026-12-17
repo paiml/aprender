@@ -12,6 +12,17 @@ verify_file() {
   fi
 
   awk -F'\t' -v req="${REQUIRED_TICKETS}" '
+    function expected_lab_title(t) {
+      if (t == "#8155") return "LAB: pr-review-quorum present - nightly receipt check of merged PRs"
+      if (t == "#8219") return "LAB: a release surface hand-lists apr verbs or flags (#3745)"
+      if (t == "#8220") return "LAB: the model ladder owes cells to model-cell commands (ladder-gap, #3745)"
+      if (t == "#8222") return "LAB: nightly affected-set guards red (#5809)"
+      if (t == "#8223") return "LAB: mutation runs outside the nightly (infra#3828)"
+      if (t == "#8224") return "LAB: nightly pv census ratchet red (#4709)"
+      if (t == "#8225") return "LAB: MQ feeder required-set check red (#6175)"
+      if (t == "#8227") return "LAB: viz/present/db wasm32 build or .wasm size is red (#7510)"
+      return ""
+    }
     BEGIN {
       n = split(req, arr, " ")
       for (i = 1; i <= n; i++) need[arr[i]] = 1
@@ -38,6 +49,11 @@ verify_file() {
       if (($1 == "#5510" || $1 == "#7073" || $1 == "#7001" || $1 == "#7983" || $1 == "#8853") && $2 != "legacy_ci") {
         print "FAIL: line " NR " legacy ticket " $1 " must have group=legacy_ci, got " $2 > "/dev/stderr"; bad = 1
       }
+      exp_title = expected_lab_title($1)
+      if (exp_title != "" && $5 != exp_title) {
+        print "FAIL: line " NR " LAB ticket " $1 " disposition mismatch: expected \"" exp_title "\", got \"" $5 "\"" > "/dev/stderr"
+        bad = 1
+      }
       if ($1 in seen) {
         print "FAIL: line " NR " duplicate ticket: " $1 > "/dev/stderr"; bad = 1
       }
@@ -63,10 +79,19 @@ run_self_test() {
   for t in ${REQUIRED_TICKETS}; do
     local grp="lab"
     local st="lab_tracked"
+    local disp="concrete action"
     case "${t}" in
       "#5510"|"#7073"|"#7001"|"#7983"|"#8853") grp="legacy_ci"; st="folded_080" ;;
+      "#8155") disp="LAB: pr-review-quorum present - nightly receipt check of merged PRs" ;;
+      "#8219") disp="LAB: a release surface hand-lists apr verbs or flags (#3745)" ;;
+      "#8220") disp="LAB: the model ladder owes cells to model-cell commands (ladder-gap, #3745)" ;;
+      "#8222") disp="LAB: nightly affected-set guards red (#5809)" ;;
+      "#8223") disp="LAB: mutation runs outside the nightly (infra#3828)" ;;
+      "#8224") disp="LAB: nightly pv census ratchet red (#4709)" ;;
+      "#8225") disp="LAB: MQ feeder required-set check red (#6175)" ;;
+      "#8227") disp="LAB: viz/present/db wasm32 build or .wasm size is red (#7510)" ;;
     esac
-    printf '%s\t%s\t%s\taprender-cop\tconcrete action\n' "${t}" "${grp}" "${st}" >> "${valid}"
+    printf '%s\t%s\t%s\taprender-cop\t%s\n' "${t}" "${grp}" "${st}" "${disp}" >> "${valid}"
   done
 
   verify_file "${valid}"
@@ -135,7 +160,16 @@ run_self_test() {
     return 1
   fi
 
-  echo "SELF-TEST PASS: all 8 assertions passed"
+  local bad_lab_title="${tmpdir}/bad_lab_title.tsv"
+  sed 's/LAB: MQ feeder required-set check red (#6175)/LAB: MQ feeder required-set check red (#6175) — follows MT-12/' "${valid}" > "${bad_lab_title}"
+  rc=0
+  verify_file "${bad_lab_title}" 2>/dev/null || rc=$?
+  if [[ "${rc}" -ne 1 ]]; then
+    echo "SELF-TEST FAIL: mismatched LAB title expected rc=1, got ${rc}" >&2
+    return 1
+  fi
+
+  echo "SELF-TEST PASS: all 9 assertions passed"
 }
 
 main() {
