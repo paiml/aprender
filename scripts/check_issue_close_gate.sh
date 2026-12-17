@@ -53,7 +53,7 @@ check_body() {
     fi
     [ -n "$(printf '%s' "$stripped" | tr -d '[:space:]')" ] || { printf 'skip: empty body\n'; return 2; }
 
-    unchecked="$(awk '/^[ \t]*[-*+][ \t]+\[[ \t]\]/ { n++ } END { print n + 0 }' <<<"$stripped")"
+    unchecked="$(awk '/^[ \t]*(>[ \t]*)*([-*+]|[0-9]+[.)])[ \t]+\[[ \t]\]/ { n++ } END { print n + 0 }' <<<"$stripped")"
     if [ "$unchecked" -gt 0 ]; then
         printf 'skip: unchecked rows (%s)\n' "$unchecked"
         [ -z "$release_tag" ] || printf 'label: released-in-%s\n' "$release_tag"
@@ -133,8 +133,10 @@ run_self_test() {
     run_case unclosed_fence 1 '^skip: unclosed code fence$' '' $'close-requires: '"$td/receipt.json"$'\n```\n- [ ] still open\n' "" "apr" 0 "" ""
     run_case indented_4sp_fence 1 '^skip: unchecked rows \(1\)$' '' $'    ```\n- [ ] pending\n    ```\nclose-requires: '"$td/receipt.json"$'\n' "" "apr" 0 "" ""
     run_case inline_backtick_not_fence 1 '^skip: unchecked rows \(1\)$' '' $'```cargo test``` runs the suite\n- [ ] pending item\n```bash\necho ok\n```\nclose-requires: '"$td/receipt.json"$'\n' "" "apr" 0 "" ""
+    run_case ordered_list_unchecked 1 '^skip: unchecked rows \(1\)$' '' $'1. [ ] ship the release\nclose-requires: '"$td/receipt.json"$'\n' "" "apr" 0 "" ""
+    run_case blockquoted_unchecked 1 '^skip: unchecked rows \(1\)$' '' $'> - [ ] pending\nclose-requires: '"$td/receipt.json"$'\n' "" "apr" 0 "" ""
 
-    printf 'check_issue_close_gate --self-test: PASS (15/15)\n'
+    printf 'check_issue_close_gate --self-test: PASS (17/17)\n'
     exit 0
 }
 
