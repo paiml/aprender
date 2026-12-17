@@ -271,7 +271,8 @@ impl HuggingFaceTemplate {
             supports_system: true,
         };
 
-        let normalized = normalize_generation_blocks(&template_str).into_owned();
+        let normalized =
+            apr_format::chat_template_norm::normalize_generation_blocks(&template_str).into_owned();
         template
             .env
             .add_template_owned("chat", normalized)

@@ -349,7 +349,7 @@ mod tools_reach_the_template_4650 {
             "{%- generation -%}B{%- endgeneration -%}",
             "{%- endif %}"
         );
-        let got = normalize_generation_blocks(tpl);
+        let got = apr_format::chat_template_norm::normalize_generation_blocks(tpl);
         assert_eq!(
             got,
             concat!(
@@ -361,7 +361,9 @@ mod tools_reach_the_template_4650 {
         );
         // Non-generation templates borrow without allocation.
         assert!(matches!(
-            normalize_generation_blocks("{%- if add_generation_prompt %}hi{%- endif %}"),
+            apr_format::chat_template_norm::normalize_generation_blocks(
+                "{%- if add_generation_prompt %}hi{%- endif %}"
+            ),
             std::borrow::Cow::Borrowed(_)
         ));
     }
