@@ -125,7 +125,13 @@ pub fn run_capability_gate(path: &Path, config: &QaConfig) -> Result<GateResult>
         if let Some(result) = hybrid_quant_gate_result(&arch, &tensors, backend, start.elapsed()) {
             return Ok(result);
         }
-        if let Some(result) = ssm_gate_result(&arch, tensor_refs, backend, start.elapsed()) {
+        if let Some(result) = ssm_gate_result_with_gpu(
+            &arch,
+            tensor_refs,
+            backend,
+            config.force_gpu,
+            start.elapsed(),
+        ) {
             return Ok(result);
         }
     }
@@ -137,12 +143,10 @@ pub fn run_capability_gate(path: &Path, config: &QaConfig) -> Result<GateResult>
     #[cfg(all(feature = "inference", not(feature = "cuda")))]
     {
         if super::qwen4_run::is_qwen4_gguf_arch(&arch) {
+            let msg = format!("Architecture '{arch}': CPU forward supported via Qwen4CpuRunner (#8079); CPU-only build, GPU gates skipped");
             return Ok(GateResult::passed(
                 "capability_match",
-                &format!(
-                    "Architecture '{arch}': CPU forward supported via Qwen4CpuRunner (#8079); \
-                     CPU-only build, GPU gates skipped"
-                ),
+                &msg,
                 None,
                 None,
                 start.elapsed(),
@@ -333,12 +337,24 @@ pub(crate) fn ssm_gate_result_with_gpu<'n>(
     force_gpu: bool,
     duration: Duration,
 ) -> Option<GateResult> {
+    let is_qwen4 = super::qwen4_run::is_qwen4_gguf_arch(arch);
+    if is_qwen4 && force_gpu {
+        let msg = format!(
+            "Architecture '{arch}' has no GPU forward yet (--gpu refused); omit --gpu to run CPU Qwen4CpuRunner (#8079)"
+        );
+        return Some(GateResult::failed(
+            "capability_match",
+            &msg,
+            Some(1.0),
+            Some(0.0),
+            duration,
+        ));
+    }
     let CapabilityVerdict::Declined(reason) = hybrid_ssm_verdict(arch, tensor_names, backend)
     else {
         return None;
     };
-    let is_qwen4 = super::qwen4_run::is_qwen4_gguf_arch(arch);
-    if backend == Backend::Gpu && (cpu_forward_handles(arch) || (is_qwen4 && !force_gpu)) {
+    if backend == Backend::Gpu && (cpu_forward_handles(arch) || is_qwen4) {
         let msg = if is_qwen4 {
             reason
         } else {
@@ -352,14 +368,9 @@ pub(crate) fn ssm_gate_result_with_gpu<'n>(
             duration,
         ));
     }
-    let fail_msg = if is_qwen4 && force_gpu {
-        format!("Architecture '{arch}' has no GPU forward yet (--gpu refused); omit --gpu to run CPU Qwen4CpuRunner (#8079)")
-    } else {
-        reason
-    };
     Some(GateResult::failed(
         "capability_match",
-        &fail_msg,
+        &reason,
         Some(1.0),
         Some(0.0),
         duration,

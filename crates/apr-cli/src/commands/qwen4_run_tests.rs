@@ -354,5 +354,31 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
     assert!(prompt_n >= 1);
     assert!(elapsed_ms >= 0.0);
 
+    // End-to-end `run_capability_gate` entry point: default passes on CPU, `force_gpu=true` fails closed.
+    let cpu_cfg = crate::commands::qa::QaConfig {
+        json: true,
+        force_gpu: false,
+        ..Default::default()
+    };
+    let pass_gate = crate::commands::qa_capability::run_capability_gate(&path, &cpu_cfg)
+        .expect("run_capability_gate cpu");
+    assert!(
+        pass_gate.passed,
+        "run_capability_gate with force_gpu=false must PASS for qwen4exp: {}",
+        pass_gate.message
+    );
+    let gpu_cfg = crate::commands::qa::QaConfig {
+        json: true,
+        force_gpu: true,
+        ..Default::default()
+    };
+    let fail_gate = crate::commands::qa_capability::run_capability_gate(&path, &gpu_cfg)
+        .expect("run_capability_gate force_gpu");
+    assert!(
+        !fail_gate.passed && fail_gate.message.contains("--gpu refused"),
+        "run_capability_gate with force_gpu=true must FAIL closed for qwen4exp: {}",
+        fail_gate.message
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }
