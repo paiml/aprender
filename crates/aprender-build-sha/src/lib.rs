@@ -39,9 +39,13 @@ pub fn emit() {
     let sha = resolve_git_sha();
     println!("cargo:rustc-env=APR_GIT_SHA={sha}");
 
-    // Skip watching .git in dev (`PROFILE=debug`) builds so `git add` and commits do not
-    // invalidate all 28 crates' build scripts; release builds still watch HEAD so every
-    // shipped binary carries the exact commit SHA.
+    // Intentional tradeoff in dev (`PROFILE=debug`) builds: skip registering `.git`
+    // rerun triggers so `git add` and commits do not invalidate all 28 crates' build
+    // scripts. Consequently, a debug binary keeps the `APR_GIT_SHA` stamped when its
+    // build script last ran (until `APR_GIT_SHA_OVERRIDE` changes or the crate is
+    // rebuilt); no debug code or test compares `APR_GIT_SHA` against live `HEAD`.
+    // Release builds (`PROFILE=release`) keep full `.git` rerun triggers so shipped
+    // binaries always carry the exact commit SHA.
     if std::env::var("PROFILE").as_deref() != Ok("debug") {
         register_git_rerun_triggers();
     }
