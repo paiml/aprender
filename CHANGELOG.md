@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.79.1] - 2026-12-17
+
+Patch release of the 0.79 line unblocking clean-room GATE B2 and crates.io cascade publish.
+Full list: https://github.com/paiml/aprender/compare/v0.79.0...v0.79.1
+
+### Fixed
+
+- Fixed `aprender-ci-tools` `msrv_pins` to support non-git clean-room trees and fail closed on symlinks (`#9046`), unblocking clean-room GATE B2 and crates.io cascade publish.
+
 ## [0.79.0] - 2026-12-17
 
 Minor release of the 0.79 line (`v0.79.0 — Speed Parity`: Universal HF Model Graph IR & interpreter, Provable Contracts multi-style CLI & plugin runner, Qwen4 fail-closed detection, Jetson 8 GiB UMA & WASM32 resource planners, `llama.cpp`/Unsloth parity contracts & real measured hardware receipts, and deterministic `aprender-present` frame budgeting).
