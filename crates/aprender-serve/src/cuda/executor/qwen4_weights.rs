@@ -4,7 +4,7 @@ use super::*;
 use crate::gguf::qwen4_split_reader::Qwen4SplitReader;
 use std::collections::BTreeMap;
 
-const STREAM_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const STREAM_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
 /// Supported GGUF tensor dtypes preserved natively on CUDA device buffers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +76,7 @@ pub fn validate_tensor_spec(
     Ok((dtype, n))
 }
 
-fn upload_chunked(
+pub(crate) fn upload_chunked(
     exec: &CudaExecutor,
     r: &Qwen4SplitReader,
     name: &str,
