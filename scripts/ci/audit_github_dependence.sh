@@ -31,10 +31,30 @@ audit_workflows() {
 
   local missing=0
   local wf_base
+  local rc
+  local doc_rc
+  local escaped
   for f in "${yml_files[@]}"; do
-    if grep -qE 'merge_group|mg-' "$f"; then
+    if [ ! -r "$f" ]; then
+      echo "ERROR: unreadable workflow file: $f" >&2
+      return 2
+    fi
+    rc=0
+    grep -qE 'merge_group|mg-' "$f" || rc=$?
+    if [ "$rc" -ge 2 ]; then
+      echo "ERROR: grep failed (rc=$rc) on workflow file: $f" >&2
+      return 2
+    fi
+    if [ "$rc" -eq 0 ]; then
       wf_base=$(basename "$f")
-      if ! awk -v target="$wf_base" 'index($0, target) > 0 { found=1; exit } END { exit !found }' "$doc_file"; then
+      escaped="${wf_base//./\\.}"
+      doc_rc=0
+      grep -qE "(^|[^A-Za-z0-9._-])${escaped}([^A-Za-z0-9._-]|$)" "$doc_file" || doc_rc=$?
+      if [ "$doc_rc" -ge 2 ]; then
+        echo "ERROR: grep failed (rc=$doc_rc) on documentation file: $doc_file" >&2
+        return 2
+      fi
+      if [ "$doc_rc" -ne 0 ]; then
         echo "ERROR: undocumented merge_group/mg- workflow: $wf_base" >&2
         missing=1
       fi
@@ -73,6 +93,29 @@ run_self_test() {
   audit_workflows "$tmpdir/wf_empty" "$tmpdir/doc.md" 2>/dev/null || rc=$?
   if [ "$rc" -ne 2 ]; then
     echo "SELF-TEST FAIL: expected rc=2 for empty workflows dir, got rc=$rc" >&2
+    return 1
+  fi
+
+  # (d) Unreadable workflow file fails closed (rc=2)
+  mkdir -p "$tmpdir/wf_unreadable"
+  printf 'on:\n  merge_group:\n' > "$tmpdir/wf_unreadable/secret.yml"
+  chmod 000 "$tmpdir/wf_unreadable/secret.yml"
+  rc=0
+  audit_workflows "$tmpdir/wf_unreadable" "$tmpdir/doc.md" 2>/dev/null || rc=$?
+  chmod 600 "$tmpdir/wf_unreadable/secret.yml"
+  if [ "$rc" -ne 2 ]; then
+    echo "SELF-TEST FAIL: expected rc=2 for unreadable workflow file, got rc=$rc" >&2
+    return 1
+  fi
+
+  # (e) Undocumented quality.yml fails even when doc mentions nightly-quality.yml (rc=1)
+  mkdir -p "$tmpdir/wf_substr"
+  printf 'on:\n  merge_group:\n' > "$tmpdir/wf_substr/quality.yml"
+  printf 'Documented: nightly-quality.yml\n' > "$tmpdir/doc_substr.md"
+  rc=0
+  audit_workflows "$tmpdir/wf_substr" "$tmpdir/doc_substr.md" 2>/dev/null || rc=$?
+  if [ "$rc" -ne 1 ]; then
+    echo "SELF-TEST FAIL: expected rc=1 for substring-only doc match, got rc=$rc" >&2
     return 1
   fi
 
