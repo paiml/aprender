@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.79.0] - 2026-12-17
+
+Minor release of the 0.79 line (`v0.79.0 — Speed Parity`: Universal HF Model Graph IR & interpreter, Provable Contracts multi-style CLI & plugin runner, Qwen4 fail-closed detection, Jetson 8 GiB UMA & WASM32 resource planners, `llama.cpp`/Unsloth parity contracts & real measured hardware receipts, and deterministic `aprender-present` frame budgeting).
+Full list: https://github.com/paiml/aprender/compare/v0.78.0...v0.79.0
+
+### Added
+
+- **Universal HF Model Graph IR & Interpreter (`#8976`, `#9022`, `#9031`, `#9039`, `#9041`)**:
+  - `hf_scaffold` lowering (`config.json -> ModelGraph`) for `qwen4_moe`, `gemma3`, and `deepseek_v3` with fail-closed MoE/op validation (`aprender-contracts`).
+  - `graph_interp` 2-layer transformer forward execution, fail-closed `cosine_similarity`, f64 RMSNorm variance accumulation, and `contracts/universal-hf-model-graph-v1.yaml` (`aprender-serve`).
+- **Serve Parity, Agent Connect & Residency (`#6570`, `#9003`, `#9005`, `#9009`)**:
+  - `AgentTarget::required_route` pre-write route probing and reversible project-local config in `agent_connect` (`aprender-serve`).
+  - 4-state `ModelResidency`, `min_residency_ms` guard, and `KeepAlivePolicy::Forever` (`aprender-serve`).
+  - Alias lock SHA-256 digest & 40-hex commit pinning (`aprender-registry`).
+- **Provable Contracts Universal Entity Styles & Plugin Runner (`#8971`, `#9018`, `#9043`)**:
+  - `pv style` CLI subcommand and bounded-timeout, digest-before-exec `plugin_runner` (`aprender-contracts`, `aprender-contracts-cli`).
+- **Multi-Hardware Speed Parity, Jetson & WASM Planners (`#8016`, `#8150`, `#8637`, `#8978`, `#9024`, `#9034`, `#9042`)**:
+  - Shared `HardwareCell`/`MeasurementState`/`HardwareReceipt` fail-closed validator (`aprender-common`) and real measured `cuda_x64`/`cpu_x86_64` `parity-inf-v1` receipts with L-5 provenance (`evidence/v0.79.0/parity/`, `docs/benchmarks/hardware-parity-scorecard-v0.79.0.json`).
+  - Jetson Orin Nano 8 GiB UMA QLoRA envelope guard in `apr finetune --plan` (`apr-cli`) and `contracts/deterministic-present-v1.yaml` + `FrameSample` frame-budgeting (`aprender-present-core`).
+
+### Fixed
+
+- **Qwen4 Fail-Closed Architecture Detection (`#8079`, `#9019`, `#9025`)**: Normalized `qwen4_moe`/`qwen4exp` detection in `apr-format`, `aprender-core`, and `aprender-serve` so Qwen4 models return an explicit named refusal instead of misclassifying as Qwen3/Qwen3.5.
+- **Release & Issue-Close Gates (`#8969`, `#8995`, `#9043`)**: Hardened `scripts/check_issue_close_gate.sh`, declared `pv style` in `contracts/apr-cli-commands-v1.yaml`, and refreshed `contracts/contracts.nt`.
+
 ## [0.78.0] - 2026-12-16
 
 Minor release of the 0.78 line (`TRAIN-VISUALIZE-UNIFY-001` Phase 1, `SIMBAKE S5` `apr sim bake` CLI, automated `apr-cookbook` post-publish sync, and 3-tier hardware parity & Unsloth/PyTorch A/B scorecard).
