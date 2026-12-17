@@ -39,11 +39,12 @@ pub fn emit() {
     let sha = resolve_git_sha();
     println!("cargo:rustc-env=APR_GIT_SHA={sha}");
 
-    // Rerun build when HEAD moves. In a primary checkout `.git` is a directory;
-    // in a worktree `.git` is a file pointer to `<common-dir>/worktrees/<name>/`.
-    // Resolve the actual git directory(ies) via `git rev-parse` so both layouts
-    // are watched correctly (#1862).
-    register_git_rerun_triggers();
+    // Skip watching .git in dev (`PROFILE=debug`) builds so `git add` and commits do not
+    // invalidate all 28 crates' build scripts; release builds still watch HEAD so every
+    // shipped binary carries the exact commit SHA.
+    if std::env::var("PROFILE").as_deref() != Ok("debug") {
+        register_git_rerun_triggers();
+    }
 
     println!("cargo:rerun-if-env-changed=APR_GIT_SHA_OVERRIDE");
     // #4614: watch each file only when it exists; a missing watched path makes Cargo
