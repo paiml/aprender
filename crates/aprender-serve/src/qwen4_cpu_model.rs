@@ -6,7 +6,7 @@ use crate::gguf::qwen4exp_load::Qwen4ExpGgufMeta;
 use crate::gguf::GGUFValue;
 use crate::qwen4_exp_attn::{AttentionShape, IndexerShape, OpResult};
 use crate::qwen4_layer_cpu::{GdnDims, LayerConfig};
-use crate::qwen4_p1_state::MVP1_STATE_MAX_CTX;
+use crate::qwen4_p1_state::{MVP1_STATE_MAX_CTX, QWEN4_MAX_CTX_32K};
 use std::collections::HashMap;
 
 const EPS_KEY: &str = "qwen4exp.attention.layer_norm_rms_epsilon";
@@ -65,20 +65,52 @@ pub struct Qwen4CpuModelConfig {
 }
 
 impl Qwen4CpuModelConfig {
-    /// Extracts runtime configuration from an opened [`Qwen4SplitReader`].
+    /// Extracts runtime configuration from an opened [`Qwen4SplitReader`] (MVP-1 bound).
     pub fn from_reader(r: &Qwen4SplitReader, max_ctx: usize) -> OpResult<Self> {
-        let dims = r.locate("token_embd.weight").map(|l| l.dims.as_slice());
-        Self::from_metadata(r.metadata(), dims, max_ctx)
+        Self::from_reader_with_ctx_limit(r, max_ctx, MVP1_STATE_MAX_CTX)
     }
 
-    /// Extracts runtime configuration from GGUF metadata and `token_embd.weight` dims.
+    /// Extracts runtime configuration from an opened [`Qwen4SplitReader`] allowing up to
+    /// [`QWEN4_MAX_CTX_32K`] (32,768) tokens (#8079 P4a).
+    pub fn from_reader_32k(r: &Qwen4SplitReader, max_ctx: usize) -> OpResult<Self> {
+        Self::from_reader_with_ctx_limit(r, max_ctx, QWEN4_MAX_CTX_32K)
+    }
+
+    /// Extracts runtime configuration from an opened [`Qwen4SplitReader`] bounded by
+    /// `max_allowed_ctx` (`1..=QWEN4_MAX_CTX_32K`).
+    pub fn from_reader_with_ctx_limit(
+        r: &Qwen4SplitReader,
+        max_ctx: usize,
+        max_allowed_ctx: usize,
+    ) -> OpResult<Self> {
+        let dims = r.locate("token_embd.weight").map(|l| l.dims.as_slice());
+        Self::from_metadata_with_ctx_limit(r.metadata(), dims, max_ctx, max_allowed_ctx)
+    }
+
+    /// Extracts runtime configuration from GGUF metadata and `token_embd.weight` dims (MVP-1 bound).
     pub fn from_metadata(
         md: &HashMap<String, GGUFValue>,
         dims: Option<&[u64]>,
         max_ctx: usize,
     ) -> OpResult<Self> {
-        if !(1..=MVP1_STATE_MAX_CTX).contains(&max_ctx) {
-            return Err(format!("max_ctx {max_ctx} not in 1..={MVP1_STATE_MAX_CTX}"));
+        Self::from_metadata_with_ctx_limit(md, dims, max_ctx, MVP1_STATE_MAX_CTX)
+    }
+
+    /// Extracts runtime configuration from GGUF metadata bounded by `max_allowed_ctx`
+    /// (`1..=QWEN4_MAX_CTX_32K`).
+    pub fn from_metadata_with_ctx_limit(
+        md: &HashMap<String, GGUFValue>,
+        dims: Option<&[u64]>,
+        max_ctx: usize,
+        max_allowed_ctx: usize,
+    ) -> OpResult<Self> {
+        if !(1..=QWEN4_MAX_CTX_32K).contains(&max_allowed_ctx) {
+            return Err(format!(
+                "max_allowed_ctx {max_allowed_ctx} not in 1..={QWEN4_MAX_CTX_32K}"
+            ));
+        }
+        if !(1..=max_allowed_ctx).contains(&max_ctx) {
+            return Err(format!("max_ctx {max_ctx} not in 1..={max_allowed_ctx}"));
         }
         let m = Qwen4ExpGgufMeta::from_metadata(md, dims).map_err(|e| e.to_string())?;
         if m.n_ff_exp != m.n_ff_shexp || m.head_dim != m.value_dim {
