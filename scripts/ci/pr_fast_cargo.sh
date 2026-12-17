@@ -170,7 +170,7 @@ esac
 #   (2) crates/apr-cli/** or contracts/** -> apr-cli cli_commands::every_subcommand_in_the_binary_is_declared
 run_p01_guards() {
   local cf="$plan/changed.txt" cg="${PR_FAST_CONTRACTS_GATE:-$here/../contracts_gate.sh}" t0 t1
-  [ -f "$cf" ] || { echo "::error::pr_fast_cargo: missing $cf" >&2; return 1; }
+  [ -f "$cf" ] && [ -r "$cf" ] || { echo "::error::P-01: missing or unreadable $cf" >&2; return 1; }
   if grep -qE '^contracts/' "$cf"; then
     t0=$(date +%s)
     bash "$cg" regen diff

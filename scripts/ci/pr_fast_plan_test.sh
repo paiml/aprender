@@ -282,7 +282,7 @@ has "P-01 contracts runs regen diff" "^cg:regen diff$"
 has "P-01 contracts runs cli_declared" "^test -p apr-cli --test cli_commands every_subcommand_in_the_binary_is_declared --locked$"
 if p01_run 'crates/apr-cli/src/main.rs\n' 'every_subcommand_in_the_binary_is_declared'; then no "P-01 swallowed cli_declared failure"; else ok; fi
 if p01_run 'contracts/apr-cli-commands-v1.yaml\n' '@never@' 'regen diff'; then no "P-01 swallowed contracts_gate failure"; else ok; fi
-# (a) missing changed.txt must fail closed (non-zero)
+# (a) missing or unreadable changed.txt must fail closed (non-zero)
 rm -f "$t/p/changed.txt"
 if env -u CI PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" PR_FAST_CONTRACTS_GATE="$t/stub_cg.sh" \
     bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1; then
@@ -290,25 +290,47 @@ if env -u CI PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" PR_FAST_CONTRACTS_GATE
 else
   ok
 fi
-# (b) jq-absent PATH must still allow P-01 contracts/** regen+diff to succeed
-mkdir -p "$t/nojq_bin"
-for cmd in bash git date grep sed awk cat dirname basename env tr sort head tail wc mktemp rm; do
+echo 'contracts/apr-cli-commands-v1.yaml' > "$t/p/changed.txt"
+chmod 000 "$t/p/changed.txt"
+if env -u CI PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" PR_FAST_CONTRACTS_GATE="$t/stub_cg.sh" \
+    bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1; then
+  no "P-01 unreadable changed.txt must fail closed"
+else
+  ok
+fi
+chmod 600 "$t/p/changed.txt"
+# (b) jq-absent PATH must still allow P-01 contracts/** regen+diff to succeed via real contracts_gate.sh + pv_bin.sh
+mkdir -p "$t/nojq_bin" "$t/nojq_target/debug"
+for cmd in bash git date grep sed awk cat dirname basename env tr sort head tail wc mktemp rm ls mkdir cp touch ln chmod; do
   p="$(command -v "$cmd" 2>/dev/null || true)"
   [ -n "$p" ] && ln -sf "$p" "$t/nojq_bin/$cmd"
 done
-cat > "$t/nojq_bin/pv" <<'PV'
+pv_ver="$(awk '/^version *=/{gsub(/"/,"",$3); print $3; exit}' "$repo/crates/aprender-contracts-cli/Cargo.toml" 2>/dev/null || true)"
+[ -n "$pv_ver" ] || pv_ver="$(awk '/^version *=/{gsub(/"/,"",$3); print $3; exit}' "$repo/Cargo.toml")"
+cat > "$t/nojq_bin/cargo" <<CARGO
 #!/usr/bin/env bash
+if [ "\$1" = "metadata" ]; then
+  printf '{"target_directory":"%s","workspace_root":"%s","packages":[{"name":"aprender-contracts-cli","manifest_path":"%s/crates/aprender-contracts-cli/Cargo.toml","targets":[{"kind":["bin"],"crate_types":["bin"],"name":"pv","src_path":"%s/crates/aprender-contracts-cli/src/main.rs"}]}]}\n' "$t/nojq_target" "$repo" "$repo" "$repo"
+  exit 0
+fi
+if [ "\$1" = "build" ]; then
+  printf '#!/usr/bin/env bash\nif [ "\$1" = "--version" ]; then echo "pv %s (aprender provable-contracts verifier)"; fi\nexit 0\n' "$pv_ver" > "$t/nojq_target/debug/pv"
+  chmod +x "$t/nojq_target/debug/pv"
+  cp "$t/nojq_target/debug/pv" "$t/nojq_target/debug/pv-sat"
+  printf '%s/debug/pv: %s/crates/aprender-contracts-cli/src/main.rs\n' "$t/nojq_target" "$repo" > "$t/nojq_target/debug/pv.d"
+  exit 0
+fi
+echo "\$*" >> "\$CARGO_LOG"
 exit 0
-PV
-chmod +x "$t/nojq_bin/pv"
-cp "$t/nojq_bin/pv" "$t/nojq_bin/pv-sat"
+CARGO
+chmod +x "$t/nojq_bin/cargo"
 echo 'contracts/apr-cli-commands-v1.yaml' > "$t/p/changed.txt"
 : > "$t/cargo.log"
-if env -u CI PATH="$t/bin:$t/nojq_bin" CARGO_LOG="$t/cargo.log" CONTRACTS_GATE_PV="$t/nojq_bin/pv" \
-    bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1; then
+if (cd "$repo" && env -u CI -u CONTRACTS_GATE_PV PATH="$t/nojq_bin" CARGO_LOG="$t/cargo.log" \
+    bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1); then
   ok
 else
-  no "P-01 contracts path must succeed without jq: $(tail -n 5 "$t/cargo.out")"
+  no "P-01 contracts path must succeed without jq: $(grep -E 'pv_bin|contracts gate' "$t/cargo.out" | head -n 5)"
 fi
 
 # the plan writes the list the container script reads (jq is not in the sovereign-ci image): non-gated targets only

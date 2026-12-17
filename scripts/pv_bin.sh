@@ -172,21 +172,19 @@ pv_bin_load_meta() {
         return 1
     fi
 
-    PV_BIN_TARGET_DIR=$(printf '%s\n' "$pv_bin_meta_json" | jq -r '.target_directory // empty' 2>/dev/null) || PV_BIN_TARGET_DIR=""
-    PV_BIN_WS_ROOT=$(printf '%s\n' "$pv_bin_meta_json" | jq -r '.workspace_root // empty' 2>/dev/null) || PV_BIN_WS_ROOT=""
-    # Every bin target named `pv` in this workspace, by absolute source path.
-    # There is exactly one today (crates/aprender-contracts-cli/src/main.rs);
-    # the facade crate that also declared `[[bin]] pv` is workspace-EXCLUDED
-    # and ships no binary since #2553. Written as a set anyway so a second one
-    # does not silently become unattributable.
-    PV_BIN_ANCHORS=$(printf '%s\n' "$pv_bin_meta_json" \
-        | jq -r '.packages[].targets[] | select(.name == "pv") | select(.kind | index("bin")) | .src_path' 2>/dev/null) || PV_BIN_ANCHORS=""
-    # The directory `cargo install --path DIR` would be given to install `pv`
-    # from this tree — the manifest dir of the package owning that bin target.
-    # This is what .crates2.json records, and the ONLY thing that attributes an
-    # installed binary to a tree.
-    PV_BIN_INSTALL_DIRS=$(printf '%s\n' "$pv_bin_meta_json" \
-        | jq -r '.packages[] | select(any(.targets[]; .name == "pv" and (.kind | index("bin")))) | .manifest_path | sub("/Cargo\\.toml$"; "")' 2>/dev/null) || PV_BIN_INSTALL_DIRS=""
+    if command -v jq >/dev/null 2>&1; then
+        PV_BIN_TARGET_DIR=$(printf '%s\n' "$pv_bin_meta_json" | jq -r '.target_directory // empty' 2>/dev/null) || PV_BIN_TARGET_DIR=""
+        PV_BIN_WS_ROOT=$(printf '%s\n' "$pv_bin_meta_json" | jq -r '.workspace_root // empty' 2>/dev/null) || PV_BIN_WS_ROOT=""
+        PV_BIN_ANCHORS=$(printf '%s\n' "$pv_bin_meta_json" \
+            | jq -r '.packages[].targets[] | select(.name == "pv") | select(.kind | index("bin")) | .src_path' 2>/dev/null) || PV_BIN_ANCHORS=""
+        PV_BIN_INSTALL_DIRS=$(printf '%s\n' "$pv_bin_meta_json" \
+            | jq -r '.packages[] | select(any(.targets[]; .name == "pv" and (.kind | index("bin")))) | .manifest_path | sub("/Cargo\\.toml$"; "")' 2>/dev/null) || PV_BIN_INSTALL_DIRS=""
+    else
+        PV_BIN_TARGET_DIR=$(printf '%s\n' "$pv_bin_meta_json" | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p') || PV_BIN_TARGET_DIR=""
+        PV_BIN_WS_ROOT=$(printf '%s\n' "$pv_bin_meta_json" | sed -n 's/.*"workspace_root":"\([^"]*\)".*/\1/p') || PV_BIN_WS_ROOT=""
+        PV_BIN_ANCHORS=$(printf '%s\n' "$pv_bin_meta_json" | grep -oE '"kind":\["bin"[^]]*\][^}]*"name":"pv"[^}]*"src_path":"[^"]*"' | sed 's/.*"src_path":"\([^"]*\)".*/\1/') || PV_BIN_ANCHORS=""
+        PV_BIN_INSTALL_DIRS="${PV_BIN_ANCHORS%/src/main.rs}"
+    fi
     return 0
 }
 
