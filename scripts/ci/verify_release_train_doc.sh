@@ -26,8 +26,16 @@ verify_doc() {
     ver="${pair%%:*}"
     epic="${pair##*:}"
     if ! awk -v v="$ver" -v e="$epic" '
-      BEGIN { found = 0 }
-      index($0, v) > 0 && index($0, e) > 0 { found = 1 }
+      BEGIN {
+        found = 0
+        vre = v
+        gsub(/\./, "\\.", vre)
+      }
+      /^\|/ {
+        if ($0 ~ ("(^|[[:space:]|])" vre "([[:space:]|]|$)") && $0 ~ ("(^|[[:space:]|,])" e "([[:space:]|,]|$)")) {
+          found = 1
+        }
+      }
       END { exit(found ? 0 : 1) }
     ' "$doc_path"; then
       echo "ERROR: missing release $ver ($epic) in $doc_path" >&2
@@ -91,6 +99,38 @@ EOF
   verify_doc "$tmpdir/nonexistent.md" 2>/dev/null || rc=$?
   if [ "$rc" -ne 2 ]; then
     echo "FAIL: self-test (c) missing file returned rc=$rc, expected 2" >&2
+    return 1
+  fi
+
+  local substr_doc="$tmpdir/substr_082.md"
+  cat > "$substr_doc" <<'EOF'
+| 0.80.0 | MAIN-TRUST | #8989 |
+| 0.81.0 | AGENT-GATEWAY | #8991 |
+| 10.82.0 | QUANT-AND-EVAL | #89900 |
+| 0.83.0 | SPEED-CLOSE | #8992 |
+| 0.84.0 | MODEL-LIFECYCLE | #8993 |
+EOF
+
+  rc=0
+  verify_doc "$substr_doc" 2>/dev/null || rc=$?
+  if [ "$rc" -ne 1 ]; then
+    echo "FAIL: self-test (d) substring 10.82.0/#89900 returned rc=$rc, expected 1" >&2
+    return 1
+  fi
+
+  local prose_doc="$tmpdir/prose_082.md"
+  cat > "$prose_doc" <<'EOF'
+| 0.80.0 | MAIN-TRUST | #8989 |
+| 0.81.0 | AGENT-GATEWAY | #8991 |
+Release 0.82.0 is tracked in #8990 in prose only.
+| 0.83.0 | SPEED-CLOSE | #8992 |
+| 0.84.0 | MODEL-LIFECYCLE | #8993 |
+EOF
+
+  rc=0
+  verify_doc "$prose_doc" 2>/dev/null || rc=$?
+  if [ "$rc" -ne 1 ]; then
+    echo "FAIL: self-test (e) prose-only 0.82.0/#8990 returned rc=$rc, expected 1" >&2
     return 1
   fi
 
