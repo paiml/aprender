@@ -1,0 +1,111 @@
+metadata:
+  version: 1.0.0
+  kind: kernel
+  valid_under: { world: committed }
+  depends_on: [parity-inference-and-finetune-v1]
+  created: '2026-12-16'
+  author: PAIML Engineering
+  description: "Falsifiable CRUX Magnitude measurement contract for interleaved A/B speed and parity receipts: measured competitor baselines (>= 10 trials, no synthetic/derived values), 40-hex commit SHAs, non-empty hardware tuple, positive finite unit-tagged metrics, and explicit MEASURED vs NOT_MEASURED."
+  references: [aprender#8150, aprender#6570, aprender#8016]
+
+relations:
+  depends_on: [parity-inference-and-finetune-v1]
+
+equations:
+  measured_competitor_baseline:
+    formula: "baseline_source == MEASURED AND synthetic == false AND derived == false AND trial_count >= 10 AND spread_pct.is_finite() AND spread_pct >= 0.0"
+    domain: "receipt in {parity-inf-v1, parity-ft-v1, crux-ab-v1}"
+    codomain: Result<MeasuredBaseline, Refusal>
+    invariants: ["F-CRUX-001: Competitor baselines are directly measured in >= 10 interleaved A/B trials; synthetic or derived baselines are refused."]
+    preconditions: ["trial_count >= 10 && !synthetic && !derived"]
+    postconditions: ["receipt.verdict in {better, worse, below-resolution}"]
+  immutable_commit_pinning:
+    formula: "len(apr_commit) == 40 AND is_lowercase_hex(apr_commit) AND len(baseline_commit) == 40 AND is_lowercase_hex(baseline_commit)"
+    domain: "commit_sha in [0-9a-f]{40}"
+    codomain: Result<PinnedPair, Refusal>
+    invariants: ["F-CRUX-002: Both apr and competitor commits are pinned to exact 40-char lowercase hex SHAs; branch names or short hashes are refused."]
+    preconditions: ["apr_commit.len() == 40 && baseline_commit.len() == 40"]
+    postconditions: ["apr_commit != baseline_commit || verdict == below-resolution"]
+  explicit_measurement_state:
+    formula: "state in {MEASURED, NOT_MEASURED} AND (state == NOT_MEASURED => value == None) AND (state == MEASURED => value.is_some() && !synthetic)"
+    domain: "state in {MEASURED, NOT_MEASURED}"
+    codomain: Result<CellMeasurement, Refusal>
+    invariants: ["F-CRUX-003: Every cell reports explicit MEASURED or NOT_MEASURED state; unmeasured cells never fabricate synthetic numbers."]
+    preconditions: ["state == MEASURED || state == NOT_MEASURED"]
+    postconditions: ["!(state == NOT_MEASURED && value.is_some())"]
+  hardware_tuple_and_quiet_host:
+    formula: "hardware_tuple.arch != \"\" AND hardware_tuple.accelerator != \"\" AND hardware_tuple.os != \"\" AND hardware_tuple.memory_gib > 0.0 AND host_quiet == true"
+    domain: "hardware_tuple = (arch, accelerator, os, memory_gib, runtime)"
+    codomain: Result<HostContext, Refusal>
+    invariants: ["F-CRUX-004: Every timed receipt records a non-empty hardware tuple and quiet-host trace; busy hosts refuse timed runs."]
+    preconditions: ["!hardware_tuple.is_empty() && host_quiet"]
+    postconditions: ["receipt.hardware_tuple.is_complete()"]
+  positive_finite_metrics_with_units:
+    formula: "throughput_tok_s.is_finite() AND throughput_tok_s > 0.0 AND latency_ms.is_finite() AND latency_ms > 0.0 AND unit in {tok/s, ms, MiB} AND output_equivalent == true"
+    domain: "metric_value in (0.0, +inf), unit in {tok/s, ms, MiB}"
+    codomain: Result<VerifiedMetric, Refusal>
+    invariants: ["F-CRUX-005: Throughput and latency are strictly positive finite unit-tagged values with verified output equivalence."]
+    preconditions: ["value.is_finite() && value > 0.0 && !unit.is_empty()"]
+    postconditions: ["receipt.eligible == (output_equivalent && !measurement_error)"]
+
+proof_obligations:
+  - type: invariant
+    property: "Measured baselines enforce trial_count >= 10 and refuse synthetic or derived numbers"
+    formal: "∀ r: baseline_source == MEASURED ∧ !synthetic ∧ !derived ∧ trial_count ≥ 10"
+  - type: invariant
+    property: "Commit SHAs are exact 40-char lowercase hexadecimal strings"
+    formal: "∀ r: apr_commit ∈ [0-9a-f]{40} ∧ baseline_commit ∈ [0-9a-f]{40}"
+  - type: invariant
+    property: "Cells report explicit MEASURED or NOT_MEASURED state with positive finite unit-tagged metrics"
+    formal: "∀ r: state ∈ {MEASURED, NOT_MEASURED} ∧ (state == MEASURED ⇒ value.is_finite() ∧ value > 0.0)"
+
+falsification_tests:
+  - id: F-CRUX-001
+    rule: Measured competitor baselines require >= 10 interleaved A/B trials and refuse synthetic/derived numbers.
+    prediction: Any receipt flagged synthetic, derived, or with trial_count < 10 is rejected fail-closed.
+    test: crates/aprender-contracts/src/crux_contract_tests.rs
+    if_fails: Enforce measured_competitor_baseline in contracts/crux-magnitude-measurement-v1.yaml.
+  - id: F-CRUX-002
+    rule: Commit SHAs for apr and competitor baselines must be exact 40-char lowercase hex strings.
+    prediction: Branch names, tags, or short SHAs fail validation before any receipt is accepted.
+    test: crates/aprender-contracts/src/crux_contract_tests.rs
+    if_fails: Enforce 40-hex commit SHA rule in immutable_commit_pinning.
+  - id: F-CRUX-003
+    rule: Measurement cells carry explicit MEASURED or NOT_MEASURED state and refuse unmeasured synthetic values.
+    prediction: A NOT_MEASURED cell with a fabricated value or missing state enum is refused.
+    test: crates/aprender-contracts/src/crux_contract_tests.rs
+    if_fails: Enforce MEASURED/NOT_MEASURED separation in explicit_measurement_state.
+  - id: F-CRUX-004
+    rule: Timed receipts require a non-empty hardware tuple and quiet-host verification.
+    prediction: Missing hardware tuple fields or a busy host causes non-zero refusal with no timing emitted.
+    test: crates/aprender-contracts/src/crux_contract_tests.rs
+    if_fails: Enforce hardware_tuple_and_quiet_host fields and quiet-host gate.
+  - id: F-CRUX-005
+    rule: Throughput and latency metrics must be positive, finite, unit-tagged, and output-equivalent.
+    prediction: Zero, negative, NaN, Inf, unitless, or non-equivalent metrics fail closed.
+    test: crates/aprender-contracts/src/crux_contract_tests.rs
+    if_fails: Enforce positive finite unit-tagged metric checks in positive_finite_metrics_with_units.
+
+kani_harnesses:
+  - id: KANI-CRUX-001
+    obligation: Measured baselines enforce trial_count >= 10 and refuse synthetic or derived numbers
+    property: trial_count >= 10 && !synthetic && !derived
+    bound: 16
+    strategy: bounded_int
+    solver: cadical
+    harness: verify_crux_measured_baseline_bounds
+  - id: KANI-CRUX-002
+    obligation: Commit SHAs are exact 40-char lowercase hexadecimal strings
+    property: sha.len() == 40 && is_lowercase_hex(sha)
+    bound: 40
+    strategy: exhaustive
+    solver: cadical
+    harness: verify_crux_commit_sha_pin
+
+qa_gate:
+  id: F-CRUX-001
+  name: CRUX Magnitude Measurement Contract
+  description: Enforces measured interleaved A/B baselines, 40-hex commit SHAs, hardware tuples, and finite unit-tagged metrics
+  checks: [measured_competitor_baseline, immutable_commit_pinning, explicit_measurement_state, hardware_tuple_and_quiet_host, positive_finite_metrics_with_units]
+  pass_criteria: pv validate exits 0 with 0 errors and 0 warnings; crux_contract_tests PASS
+  falsification: Lowering trial_count >= 10 to >= 1 or dropping synthetic == false fails crux_ct1_contract_declares_all_required_measurement_invariants
