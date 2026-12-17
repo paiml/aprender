@@ -404,6 +404,42 @@ fn execute_with_realizar(
 ) -> Result<InferenceOutput> {
     use realizar::infer::run_inference_report;
 
+    if super::qwen4_run::is_qwen4_gguf_path(model_path) {
+        if options.accel_forced {
+            return Err(CliError::InferenceFailed(
+                "No CUDA forward for architecture 'qwen4exp' yet (#8079); re-run without --gpu \
+                 to use Qwen4CpuRunner on CPU."
+                    .to_string(),
+            ));
+        }
+        let prompt = options.prompt.as_deref().unwrap_or("");
+        let (tokens, text, prompt_n, ms) =
+            super::qwen4_run::run_qwen4_gguf_cpu(model_path, prompt, options.max_tokens)?;
+        let tok_len = tokens.len();
+        let tok_s = if ms > 0.0 {
+            tok_len as f64 / (ms / 1000.0)
+        } else {
+            0.0
+        };
+        return Ok(InferenceOutput {
+            text,
+            tokens_generated: Some(tok_len),
+            inference_ms: Some(ms),
+            tok_per_sec: Some(tok_s),
+            used_gpu: Some(false),
+            gpu_attempted: Some(false),
+            generated_tokens: Some(tokens),
+            token_texts: None,
+            usage: RunUsage {
+                prompt_tokens: Some(prompt_n),
+                completion_tokens: Some(tok_len),
+                ..Default::default()
+            },
+            logprobs: None,
+            constraint_refusal: None,
+        });
+    }
+
     let config = realizar_config(model_path, input_path, options)?;
 
     // Run inference via realizar

@@ -254,6 +254,15 @@ pub(crate) fn hybrid_ssm_verdict<'n>(
     // #3477: the hybrid is judged FIRST, because the shared predicate no longer
     // refuses it — falling through would admit it on a non-cuda build's GPU
     // backend, which does not exist.
+    if super::qwen4_run::is_qwen4_gguf_arch(arch) {
+        return match backend {
+            Backend::Cpu => CapabilityVerdict::Admitted,
+            Backend::Gpu => CapabilityVerdict::Declined(format!(
+                "Architecture '{arch}': CPU forward is available via Qwen4CpuRunner (#8079); \
+                 no CUDA forward yet, GPU gates skipped."
+            )),
+        };
+    }
     if cpu_forward_handles(arch) {
         return match backend {
             Backend::Cpu => CapabilityVerdict::Admitted,
@@ -305,10 +314,17 @@ pub(crate) fn ssm_gate_result<'n>(
     else {
         return None;
     };
-    if backend == Backend::Gpu && cpu_forward_handles(arch) {
+    if backend == Backend::Gpu
+        && (cpu_forward_handles(arch) || super::qwen4_run::is_qwen4_gguf_arch(arch))
+    {
+        let msg = if super::qwen4_run::is_qwen4_gguf_arch(arch) {
+            reason
+        } else {
+            cpu_only_pass_message(arch)
+        };
         return Some(GateResult::passed(
             "capability_match",
-            &cpu_only_pass_message(arch),
+            &msg,
             None,
             None,
             duration,
@@ -374,7 +390,9 @@ pub(crate) fn is_cpu_only_architecture<'n>(
     // measured 2026-09-22), while the dense loader aborts the whole `apr qa` run
     // with an empty-buffer matmul on a MoE parent FFN tensor. Routing it here is
     // what turns that abort into gates with reasons.
-    if realizar::capability::no_cuda_forward_reason(arch).is_some() {
+    if super::qwen4_run::is_qwen4_gguf_arch(arch)
+        || realizar::capability::no_cuda_forward_reason(arch).is_some()
+    {
         return true;
     }
     cpu_forward_handles(arch)
@@ -422,7 +440,7 @@ pub(crate) fn hybrid_loader_architecture(path: &Path) -> bool {
     let Some((arch, _)) = super::model_header::gguf_arch_and_tensors(path) else {
         return false;
     };
-    cpu_forward_handles(&arch)
+    cpu_forward_handles(&arch) || super::qwen4_run::is_qwen4_gguf_arch(&arch)
 }
 
 /// Without `inference` there is no loader to speak for.
