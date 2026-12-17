@@ -294,7 +294,7 @@ Workspace crates:
 | `aprender-solve` | Dense linear algebra solvers — LU, QR, SVD, Cholesky with provable contracts |
 | `aprender-sparse` | Sparse matrix formats and operations — CSR, COO, BSR with SIMD-accelerated SpMV/SpMM |
 | `aprender-tensor` | N-dimensional tensor contractions — Einstein summation via TTGT (cuTENSOR parity) |
-| `aprender-test-cli` | CLI for Probar: Rust-native testing framework for WASM games |
+| `aprender-test-cli` | CLI for aprender-test (formerly Probar): Rust-native testing framework for WASM games |
 | `aprender-test-derive` | Proc-macro crate for Probar type-safe ECS selectors (Poka-Yoke) |
 | `aprender-test-js-gen` | NASA/DO-178B-grade Rust DSL for type-safe JavaScript generation |
 | `aprender-test-lib` | Probar: Rust-native testing framework with pixel coverage, TUI snapshots, and visual regression |

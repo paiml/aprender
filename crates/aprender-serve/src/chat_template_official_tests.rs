@@ -370,8 +370,9 @@ mod tools_reach_the_template_4650 {
 
     #[test]
     fn render_official_compiles_qwen4_template_with_generation_blocks() {
-        const QWEN4_JINJA: &str =
-            include_str!("../../aprender-core/src/text/chat_template/golden/qwen4_exp/chat_template.jinja");
+        const QWEN4_JINJA: &str = include_str!(
+            "../../aprender-core/src/text/chat_template/golden/qwen4_exp/chat_template.jinja"
+        );
         let msgs = vec![
             ChatMessage::user("What is 2+2?"),
             ChatMessage::assistant("4"),
@@ -379,7 +380,10 @@ mod tools_reach_the_template_4650 {
         ];
         let got = render_official(QWEN4_JINJA, None, None, &msgs, true, Some(false))
             .expect("Qwen4 chat_template.jinja with {% generation %} must compile and render");
-        assert!(got.contains("<|im_start|>user\nWhat is 2+2?<|im_end|>"), "{got}");
+        assert!(
+            got.contains("<|im_start|>user\nWhat is 2+2?<|im_end|>"),
+            "{got}"
+        );
         assert!(got.contains("<|im_start|>assistant\n"), "{got}");
         assert!(got.contains("4<|im_end|>"), "{got}");
         assert!(got.contains("And 3+3?"), "{got}");
@@ -418,7 +422,8 @@ mod tools_reach_the_template_4650 {
             "{% generation %}|{% endgeneration %}"
         );
         // 3. Inside {% raw %}...{% endraw %} and {%- raw -%}...{%- endraw -%} -> preserved literally
-        let r = "{% raw %}{% generation %}{% endraw %}|{%- raw -%}{% endgeneration %}{%- endraw -%}";
+        let r =
+            "{% raw %}{% generation %}{% endraw %}|{%- raw -%}{% endgeneration %}{%- endraw -%}";
         assert_eq!(
             render_official(r, None, None, &msgs, false, None).expect("raw"),
             "{% generation %}|{% endgeneration %}"
