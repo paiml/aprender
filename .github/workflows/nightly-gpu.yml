@@ -1317,7 +1317,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/parity_scorecard.sh --verify-scorecard
-          out=$(cargo test -p apr-cli --test ab_verdict_m1 --test quiet_host_gate_m2 --test parity_yardstick_m3 --test decode_floor_m4)
+          out=$(cargo test -p apr-cli --lib -- ab_verdict::tests quiet_host_gate::tests parity_yardstick::tests decode_floor::tests)
           printf '%s\n' "$out"
           passed=$(printf '%s\n' "$out" | awk '/test result: ok\./ { s += $4 } END { print s + 0 }')
           [ "$passed" -ge 16 ] || { echo "::error::vacuous metal run: $passed passed (expected >= 16)"; exit 1; }
@@ -1341,7 +1341,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/parity_scorecard.sh --verify-scorecard
-          out=$(cargo test -p apr-cli --test ab_verdict_m1 --test quiet_host_gate_m2 --test parity_yardstick_m3 --test decode_floor_m4)
+          out=$(cargo test -p apr-cli --lib -- ab_verdict::tests quiet_host_gate::tests parity_yardstick::tests decode_floor::tests)
           printf '%s\n' "$out"
           passed=$(printf '%s\n' "$out" | awk '/test result: ok\./ { s += $4 } END { print s + 0 }')
           [ "$passed" -ge 16 ] || { echo "::error::vacuous hybrid run: $passed passed (expected >= 16)"; exit 1; }

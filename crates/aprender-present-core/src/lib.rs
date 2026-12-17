@@ -82,6 +82,7 @@ pub mod dirty_layout;
 pub mod dnd;
 pub mod draw;
 mod event;
+pub mod frame_budget;
 mod geometry;
 pub mod gesture;
 pub mod history;
@@ -102,6 +103,7 @@ pub use simd::{
     percentile_sorted_f64, weighted_sum_f64,
 };
 mod state;
+pub mod state_hash;
 pub mod streaming;
 pub mod theme;
 pub mod validation;

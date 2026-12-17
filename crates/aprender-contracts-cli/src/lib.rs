@@ -88,6 +88,36 @@ pub struct Cli {
 ///
 /// # Errors
 /// Propagates whatever the selected subcommand returns.
+fn dispatch_extract(
+    contract_dir: &std::path::Path,
+    check: bool,
+    gate_graph: bool,
+    out: Option<&std::path::Path>,
+    cells_out: Option<&std::path::Path>,
+    release: &cli::ReleaseArgs,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if gate_graph {
+        if check
+            || cells_out.is_some()
+            || release
+                .subject()
+                .map_err(crate::contract_walk::ReleaseArgsRefused)?
+                .is_some()
+        {
+            return Err(crate::contract_walk::ReleaseArgsRefused(
+                "--gate-graph cannot be combined with --check, --cells-out, or --release-* flags"
+                    .into(),
+            )
+            .into());
+        }
+        return commands::extract_rdf::run_gate_graph(contract_dir, out);
+    }
+    let subject = release
+        .subject()
+        .map_err(crate::contract_walk::ReleaseArgsRefused)?;
+    commands::extract_rdf::run(contract_dir, check, subject.as_ref(), out, cells_out)
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
     match command {
@@ -139,34 +169,14 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             out,
             cells_out,
             release,
-        } => {
-            if gate_graph {
-                if check
-                    || cells_out.is_some()
-                    || release
-                        .subject()
-                        .map_err(crate::contract_walk::ReleaseArgsRefused)?
-                        .is_some()
-                {
-                    return Err(crate::contract_walk::ReleaseArgsRefused(
-                        "--gate-graph cannot be combined with --check, --cells-out, or --release-* flags"
-                            .into(),
-                    )
-                    .into());
-                }
-                return commands::extract_rdf::run_gate_graph(&contract_dir, out.as_deref());
-            }
-            let subject = release
-                .subject()
-                .map_err(crate::contract_walk::ReleaseArgsRefused)?;
-            commands::extract_rdf::run(
-                &contract_dir,
-                check,
-                subject.as_ref(),
-                out.as_deref(),
-                cells_out.as_deref(),
-            )
-        }
+        } => dispatch_extract(
+            &contract_dir,
+            check,
+            gate_graph,
+            out.as_deref(),
+            cells_out.as_deref(),
+            &release,
+        ),
         Commands::Ontology { command } => commands::ontology::run(&command),
         Commands::ShapeValidate { data, shapes } => commands::shape_validate::run(&data, &shapes),
         Commands::Coverage {
@@ -437,6 +447,7 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             dry_run,
         } => commands::migrate::run(&contract_dir, dry_run),
         Commands::Grade(args) => commands::grade::run(&args),
+        Commands::Style(args) => commands::style::run(&args),
     }
 }
 

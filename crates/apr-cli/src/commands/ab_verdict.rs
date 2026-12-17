@@ -181,3 +181,7 @@ pub fn evaluate_ab(
         verdict,
     })
 }
+
+#[cfg(test)]
+#[path = "ab_verdict_tests.rs"]
+mod tests;

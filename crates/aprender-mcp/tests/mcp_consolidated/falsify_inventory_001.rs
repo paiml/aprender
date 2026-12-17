@@ -1,4 +1,3 @@
-#![cfg(feature = "apr-tools")] // apr's own tools (PMAT-3954: they exist only under this feature)
 //! FALSIFY-INVENTORY-001 — the inventory-built tool set is exactly the
 //! pre-migration Phase-1 9-tool set, in deterministic alphabetical
 //! order. No tool dropped, no duplicate, no name drift.
@@ -10,8 +9,6 @@
 //! golden array. Two-way drift detection: a name typo or missing tool
 //! breaks the equality; a stray new tool also breaks it (forcing the
 //! contract's golden set to be updated in lockstep).
-
-#![allow(clippy::unwrap_used, clippy::disallowed_methods)]
 
 use aprender_mcp::{AprMcpServer, JsonRpcRequest};
 

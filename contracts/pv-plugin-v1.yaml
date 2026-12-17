@@ -1,0 +1,80 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-16'
+  author: PAIML Engineering
+  description: >-
+    Formal contract for the pv-plugin-v1 manifest & response protocol
+    (plugin_protocol.rs) and the 7 built-in EntityStyle scaffold & YAML
+    validators (entity_style.rs).
+  references:
+  - aprender#8971
+
+equations:
+  pv_plugin_manifest_validation:
+    formula: >-
+      manifest.protocol == PV_PLUGIN_PROTOCOL_V1 AND
+      manifest.name.starts_with("pv-plugin-") AND
+      manifest.name.len() > 10 AND
+      is_64_lower_hex(manifest.sha256) AND
+      manifest.sha256 == actual_sha256 AND
+      manifest.supported_styles.len() >= 1 AND
+      manifest.self_test_arg.trim().len() >= 1 AND
+      self_test_passed == true
+    domain: "PluginManifest x actual_sha256 x self_test_passed"
+    codomain: Result<(), PluginError>
+    invariants:
+    - "FALSIFY-PV-PLUG-001: validate_plugin_manifest refuses unsupported protocol (UnsupportedProtocol), invalid plugin name (InvalidName), malformed SHA-256 (MalformedSha256), digest mismatch (DigestMismatch), empty styles (NoSupportedStyles), blank self_test_arg (MissingSelfTestArg), and failed self-test (SelfTestFailed)."
+    preconditions:
+    - "PV_PLUGIN_PROTOCOL_V1 == 'pv-plugin-v1'"
+    postconditions:
+    - "Ok(()) implies pinned 64-hex SHA-256 match and passing self-test"
+
+  pv_plugin_response_anti_vacuity:
+    formula: >-
+      NOT (resp.ok == true AND resp.checked_rules == 0)
+    domain: "PluginVerifyResponse"
+    codomain: Result<(), PluginError>
+    invariants:
+    - "FALSIFY-PV-PLUG-002: check_plugin_response refuses vacuous responses where ok == true and checked_rules == 0 with Err(PluginError::VacuousVerification)."
+    preconditions:
+    - "resp is a parsed PluginVerifyResponse"
+    postconditions:
+    - "Ok(()) => (!resp.ok || resp.checked_rules >= 1)"
+
+  entity_style_scaffold_and_validation:
+    formula: >-
+      forall style in EntityStyle::ALL:
+        EntityStyle::parse(style.as_str()) == Some(style) AND
+        validate_entity_yaml(style, style.scaffold_yaml(id)).passed == true
+    domain: "EntityStyle in {kernel, dockerfile, cli, api, workflow, dataset, model-card} x YAML"
+    codomain: EntityStyleValidation
+    invariants:
+    - "FALSIFY-PV-PLUG-003: Every built-in EntityStyle in EntityStyle::ALL round-trips parse(as_str()) and produces a scaffold_yaml(id) that passes validate_entity_yaml, including YAML-special characters in contract_id."
+    - "FALSIFY-PV-PLUG-004: validate_entity_yaml fails closed on missing required_sections (populating missing_sections), mismatched metadata.kind (populating errors), or non-mapping YAML roots (returning passed == false with non-empty errors)."
+    preconditions:
+    - "EntityStyle::ALL.len() == 7"
+    postconditions:
+    - "verdict.passed == (verdict.missing_sections.is_empty() && verdict.errors.is_empty())"
+
+falsification_tests:
+  - id: FALSIFY-PV-PLUG-001
+    rule: validate_plugin_manifest enforces PV_PLUGIN_PROTOCOL_V1, pv-plugin- prefix, 64-char lowercase hex SHA-256 match, non-empty supported_styles, non-empty self_test_arg, and self_test_passed == true.
+    prediction: Digest mismatch returns Err(PluginError::DigestMismatch) and self_test_passed == false returns Err(PluginError::SelfTestFailed).
+    test: crates/aprender-contracts/src/plugin_protocol.rs
+    if_fails: Check validate_plugin_manifest guards and PluginError variants in plugin_protocol.rs.
+  - id: FALSIFY-PV-PLUG-002
+    rule: check_plugin_response refuses vacuous ok == true with checked_rules == 0.
+    prediction: "PluginVerifyResponse with ok=true and checked_rules=0 returns Err(PluginError::VacuousVerification); checked_rules >= 1 returns Ok(())."
+    test: crates/aprender-contracts/src/plugin_protocol.rs
+    if_fails: Check anti-vacuity guard in check_plugin_response in plugin_protocol.rs.
+  - id: FALSIFY-PV-PLUG-003
+    rule: Every built-in EntityStyle scaffold passes validate_entity_yaml and safely escapes YAML-special characters in contract_id.
+    prediction: "All 7 EntityStyle::ALL scaffolds and special-char IDs (colons, newlines, quotes, hashes) yield passed == true."
+    test: crates/aprender-contracts/src/entity_style.rs
+    if_fails: Check EntityStyle::scaffold_yaml JSON quoting and required_sections in entity_style.rs.
+  - id: FALSIFY-PV-PLUG-004
+    rule: validate_entity_yaml refuses missing required sections (e.g. Dockerfile missing non_root_user) and mismatched metadata.kind, and EntityStyle::parse refuses unknown styles.
+    prediction: Missing section populates missing_sections with passed == false; wrong metadata.kind populates errors; unknown style returns None.
+    test: crates/aprender-contracts/src/entity_style.rs
+    if_fails: Check required_sections lookup and metadata.kind check in validate_entity_yaml in entity_style.rs.

@@ -2624,3 +2624,309 @@ fn wgpu_sft_turn_wraps_only_qwen4_exp_8638() {
     let (p, r) = wgpu_sft_turn(&s, &mc).expect("q4");
     assert!(p.ends_with("<|im_start|>assistant\n") && r == format!("{}<|im_end|>", s.response));
 }
+
+#[test]
+fn plan_jetson_seq_len_2048_refused() {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    // Valid Jetson 8 GiB UMA QLoRA envelope passes.
+    validate_jetson_qlora_plan(4 * GIB, 256, 1, true).expect("valid Jetson QLoRA plan passes");
+
+    // Oversized seq_len = 2048 is refused loudly.
+    let err = validate_jetson_qlora_plan(4 * GIB, 2048, 1, true)
+        .expect_err("seq_len 2048 must be refused on Jetson UMA")
+        .to_string();
+    assert!(err.contains("2048") && err.contains("256"), "{err}");
+
+    // grad_checkpoint = false is refused loudly.
+    let err = validate_jetson_qlora_plan(4 * GIB, 256, 1, false)
+        .expect_err("grad_checkpoint=false must be refused on Jetson UMA")
+        .to_string();
+    assert!(err.contains("grad_checkpoint"), "{err}");
+
+    // peak_rss > 5.5 GiB is refused loudly.
+    let err = validate_jetson_qlora_plan(6 * GIB, 256, 1, true)
+        .expect_err("peak_rss 6 GiB must be refused on Jetson UMA")
+        .to_string();
+    assert!(err.contains("peak RSS"), "{err}");
+
+    // End-to-end `apr finetune --plan` on 8 GiB VRAM with seq_len=2048 refuses, seq_len=256 passes.
+    let plan_err = run(
+        None,
+        "qlora",
+        Some(16),
+        8.0,
+        true,
+        None,
+        None,
+        None,
+        false,
+        1,
+        None,
+        Some("0.5B"),
+        None,
+        2,
+        "safetensors",
+        false,
+        Some(2048),
+        false,
+        None,
+        "auto",
+        None,
+        None,
+        None,
+        None,
+        0,
+        &[],
+        None,
+        true,
+        false,
+        100,
+        None,
+        None,
+        None,
+    )
+    .expect_err("apr finetune --plan --vram 8.0 --method qlora --max-seq-len 2048 must fail")
+    .to_string();
+    assert!(plan_err.contains("2048"), "{plan_err}");
+
+    run(
+        None,
+        "qlora",
+        Some(16),
+        8.0,
+        true,
+        None,
+        None,
+        None,
+        false,
+        1,
+        None,
+        Some("0.5B"),
+        None,
+        2,
+        "safetensors",
+        false,
+        Some(256),
+        false,
+        None,
+        "auto",
+        None,
+        None,
+        None,
+        None,
+        0,
+        &[],
+        None,
+        true,
+        false,
+        100,
+        None,
+        None,
+        None,
+    )
+    .expect("apr finetune --plan --vram 8.0 --method qlora --max-seq-len 256 must pass");
+
+    // Finding (a): --vram 8.01 must NOT bypass the Jetson 8 GiB UMA guard.
+    let jitter_err = run(
+        None,
+        "qlora",
+        Some(16),
+        8.01,
+        true,
+        None,
+        None,
+        None,
+        false,
+        1,
+        None,
+        Some("0.5B"),
+        None,
+        2,
+        "safetensors",
+        false,
+        Some(2048),
+        false,
+        None,
+        "auto",
+        None,
+        None,
+        None,
+        None,
+        0,
+        &[],
+        None,
+        true,
+        false,
+        100,
+        None,
+        None,
+        None,
+    )
+    .expect_err("--vram 8.01 with seq_len 2048 must still be refused")
+    .to_string();
+    assert!(jitter_err.contains("2048"), "{jitter_err}");
+
+    // Finding (b): --task classify --quantize-nf4 --max-seq-len 2048 --vram 8.0 must be refused.
+    let classify_err = run(
+        None,
+        "auto",
+        Some(16),
+        8.0,
+        true,
+        None,
+        None,
+        None,
+        false,
+        1,
+        None,
+        Some("0.5B"),
+        Some("classify"),
+        2,
+        "auto",
+        false,
+        Some(2048),
+        true,
+        None,
+        "auto",
+        None,
+        None,
+        None,
+        None,
+        0,
+        &[],
+        None,
+        true,
+        false,
+        100,
+        None,
+        None,
+        None,
+    )
+    .expect_err("--task classify --quantize-nf4 --max-seq-len 2048 --vram 8.0 must be refused")
+    .to_string();
+    assert!(classify_err.contains("2048"), "{classify_err}");
+
+    // Classify trainer runs unquantized at batch_size=32, so even --max-seq-len 256 on 8 GiB
+    // Jetson must be refused fail-closed instead of validated as an NF4 micro_batch=1 plan.
+    let classify_256_err = run(
+        None,
+        "auto",
+        Some(16),
+        8.0,
+        true,
+        None,
+        None,
+        None,
+        false,
+        1,
+        None,
+        Some("0.5B"),
+        Some("classify"),
+        2,
+        "auto",
+        false,
+        Some(256),
+        true,
+        None,
+        "auto",
+        None,
+        None,
+        None,
+        None,
+        0,
+        &[],
+        None,
+        true,
+        false,
+        100,
+        None,
+        None,
+        None,
+    )
+    .expect_err("--task classify --quantize-nf4 --vram 8.0 --model-size 0.5B --max-seq-len 256 must be refused")
+    .to_string();
+    assert!(
+        classify_256_err.contains("micro_batch") || classify_256_err.contains("32"),
+        "{classify_256_err}"
+    );
+
+    // Default --task classify (without --quantize-nf4) on 8 GiB Jetson must also be refused.
+    let classify_default_err = run(
+        None,
+        "auto",
+        Some(16),
+        8.0,
+        true,
+        None,
+        None,
+        None,
+        false,
+        1,
+        None,
+        Some("0.5B"),
+        Some("classify"),
+        2,
+        "auto",
+        false,
+        Some(256),
+        false,
+        None,
+        "auto",
+        None,
+        None,
+        None,
+        None,
+        0,
+        &[],
+        None,
+        true,
+        false,
+        100,
+        None,
+        None,
+        None,
+    )
+    .expect_err("default --task classify --model-size 0.5B --vram 8.0 must be refused")
+    .to_string();
+    assert!(
+        classify_default_err.contains("micro_batch") || classify_default_err.contains("32"),
+        "{classify_default_err}"
+    );
+
+    // Large --model-path must be sized from disk rather than overridden by --model-size 0.5B.
+    let big_dir = tempfile::tempdir().expect("create tempdir");
+    let big_model = big_dir.path().join("big-7b.apr");
+    let file = std::fs::File::create(&big_model).expect("create sparse model file");
+    file.set_len(3_500_000_000).expect("set sparse 3.5GB len");
+    let big_path_err =
+        guard_classify_jetson_envelope(Some("0.5B"), Some(&big_model), Some(16), 8.0, Some(256))
+            .expect_err("7B model_path with --model-size 0.5B must be refused by RSS cap")
+            .to_string();
+    assert!(
+        big_path_err.contains("peak RSS") && big_path_err.contains("exceeds envelope"),
+        "expected RSS refusal from disk size, got: {big_path_err}"
+    );
+
+    // Finding (c): micro_batch and grad_checkpoint are wired through enforce_jetson_qlora_envelope.
+    let mb_err =
+        enforce_jetson_qlora_envelope(Method::QLoRA, 16, 500_000_000, 8.0, Some(256), 2, true)
+            .expect_err("micro_batch=2 must be refused")
+            .to_string();
+    assert!(mb_err.contains("micro_batch"), "{mb_err}");
+    let gc_err =
+        enforce_jetson_qlora_envelope(Method::QLoRA, 16, 500_000_000, 8.0, Some(256), 1, false)
+            .expect_err("grad_checkpoint=false must be refused")
+            .to_string();
+    assert!(gc_err.contains("grad_checkpoint"), "{gc_err}");
+
+    // Unset --max-seq-len (None) must validate against the real training default (512), not 256.
+    let unset_err =
+        enforce_jetson_qlora_envelope(Method::QLoRA, 16, 500_000_000, 8.0, None, 1, true)
+            .expect_err("unset --max-seq-len defaults to 512 and must be refused on 8 GiB Jetson")
+            .to_string();
+    assert!(
+        unset_err.contains(&DEFAULT_INSTRUCT_MAX_SEQ_LEN.to_string()),
+        "expected default seq_len {} in error: {unset_err}",
+        DEFAULT_INSTRUCT_MAX_SEQ_LEN
+    );
+}

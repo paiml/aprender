@@ -9,7 +9,7 @@ license = "MIT"
 repository = "https://github.com/paiml/aprender"
 keywords = ["data", "ml", "arrow", "parquet", "dataset"]
 categories = ["data-structures", "science"]
-rust-version = "1.75"
+rust-version.workspace = true
 
 [features]
 default = ["local", "tokio-runtime", "cli", "repl", "mmap", "shuffle", "provenance"]

@@ -123,22 +123,28 @@ fn write_mock_apr_bin(dir: &std::path::Path) -> PathBuf {
     dir.to_path_buf()
 }
 
+static PATH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// RAII guard that prepends a directory to `$PATH` and restores on drop.
 struct PathGuard {
     prior: Option<String>,
+    _lock: std::sync::MutexGuard<'static, ()>,
 }
 
 impl PathGuard {
     fn prepend(dir: &std::path::Path) -> Self {
+        let lock = PATH_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prior = std::env::var("PATH").ok();
         let new_path = match &prior {
             Some(existing) => format!("{}:{}", dir.display(), existing),
             None => dir.display().to_string(),
         };
-        // Edition 2021 — std::env::set_var is safe here (workspace
-        // forbids `unsafe_code`). Tests are single-threaded wrt PATH.
+        // Serialized across threads in this test binary by PATH_LOCK; Drop
+        // restores PATH before _lock is released.
         std::env::set_var("PATH", new_path);
-        Self { prior }
+        Self { prior, _lock: lock }
     }
 }
 

@@ -20,6 +20,9 @@ pub struct PinnedAlias {
     pub commit: String,
     /// Optional content digest for verification.
     pub sha256: Option<String>,
+    /// Per-file expected SHA-256 digests (e.g. weight shards and tokenizer files).
+    #[serde(default)]
+    pub file_digests: BTreeMap<String, String>,
 }
 
 /// Immutable alias lockfile mapping alias names to pinned commits.
@@ -29,6 +32,15 @@ pub struct AliasLockFile {
     pub schema_version: u32,
     /// Map of alias name -> pinned commit metadata.
     pub entries: BTreeMap<String, PinnedAlias>,
+}
+
+/// Whether a resolved commit was verified against an upstream commit set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VerificationStatus {
+    /// Commit was checked against `known_commits` and confirmed present.
+    Verified,
+    /// No `known_commits` set was supplied; commit existence was not verified.
+    Unverified,
 }
 
 /// Resolution result for a pull request.
@@ -42,6 +54,10 @@ pub struct ResolvedAlias {
     pub commit: String,
     /// Whether an explicit `--revision` override bypassed the lockfile pin.
     pub overridden: bool,
+    /// Whether the target commit was verified against upstream `known_commits`.
+    pub verification: VerificationStatus,
+    /// Whether this resolution is eligible for reproducible receipt issuance.
+    pub receipt_eligible: bool,
 }
 
 /// Refusal reasons when resolving or verifying an alias lockfile entry.
@@ -55,6 +71,14 @@ pub enum AliasLockError {
     InvalidCommit { alias: String, commit: String },
     /// Lock entry names a commit that does not exist upstream.
     MissingCommit { alias: String, repo: String, commit: String },
+    /// Non-SHA branch/tag revision override was attempted without explicit opt-in.
+    BranchRevisionNotAllowed { alias: String, revision: String },
+    /// Expected per-file digest was absent from the observed file map.
+    MissingFileDigest { alias: String, file: String },
+    /// Observed per-file digest did not match the pinned lockfile digest.
+    FileDigestMismatch { alias: String, file: String, expected: String, actual: String },
+    /// Observed file is not present in the lockfile's pinned `file_digests`.
+    UnexpectedFileDigest { alias: String, file: String },
 }
 
 impl fmt::Display for AliasLockError {
@@ -67,6 +91,18 @@ impl fmt::Display for AliasLockError {
             }
             Self::MissingCommit { alias, repo, commit } => {
                 write!(f, "alias `{alias}` pins commit `{commit}` which does not exist in `{repo}`")
+            }
+            Self::BranchRevisionNotAllowed { alias, revision } => {
+                write!(f, "alias `{alias}` branch revision `{revision}` is not allowed")
+            }
+            Self::MissingFileDigest { alias, file } => {
+                write!(f, "alias `{alias}` missing observed digest for `{file}`")
+            }
+            Self::FileDigestMismatch { alias, file, expected, actual } => {
+                write!(f, "alias `{alias}` digest mismatch for `{file}`: {expected} != {actual}")
+            }
+            Self::UnexpectedFileDigest { alias, file } => {
+                write!(f, "alias `{alias}` observed unpinned file `{file}` not in lockfile")
             }
         }
     }
@@ -85,49 +121,107 @@ impl AliasLockFile {
         Self { schema_version: ALIAS_LOCK_SCHEMA, entries: BTreeMap::new() }
     }
 
+    fn lookup(&self, alias: &str) -> Result<&PinnedAlias, AliasLockError> {
+        if self.schema_version != ALIAS_LOCK_SCHEMA {
+            return Err(AliasLockError::UnsupportedSchema(self.schema_version));
+        }
+        self.entries.get(alias).ok_or_else(|| AliasLockError::UnknownAlias(alias.to_string()))
+    }
+
     /// Resolve `alias`, using its pinned commit unless `revision_override` is given.
-    ///
-    /// When `known_commits` is provided, verifies the target commit exists before
-    /// any download begins and returns [`AliasLockError::MissingCommit`] naming the alias.
     pub fn resolve(
         &self,
         alias: &str,
         revision_override: Option<&str>,
         known_commits: Option<&BTreeSet<String>>,
     ) -> Result<ResolvedAlias, AliasLockError> {
-        if self.schema_version != ALIAS_LOCK_SCHEMA {
-            return Err(AliasLockError::UnsupportedSchema(self.schema_version));
-        }
-        let entry = self
-            .entries
-            .get(alias)
-            .ok_or_else(|| AliasLockError::UnknownAlias(alias.to_string()))?;
+        self.resolve_with_policy(alias, revision_override, known_commits, false)
+    }
 
-        let (commit, overridden) = match revision_override.map(str::trim).filter(|s| !s.is_empty())
-        {
-            Some(rev) => (rev.to_string(), true),
-            None => {
-                if !is_hex_commit(&entry.commit) {
-                    return Err(AliasLockError::InvalidCommit {
+    /// Resolve `alias` with explicit control over non-SHA branch overrides (`receipt_eligible = false`).
+    pub fn resolve_with_policy(
+        &self,
+        alias: &str,
+        revision_override: Option<&str>,
+        known_commits: Option<&BTreeSet<String>>,
+        allow_branch_revision: bool,
+    ) -> Result<ResolvedAlias, AliasLockError> {
+        let entry = self.lookup(alias)?;
+        let (commit, overridden, receipt_eligible) =
+            match revision_override.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(rev) if is_hex_commit(rev) => (rev.to_string(), true, true),
+                Some(rev) if allow_branch_revision => (rev.to_string(), true, false),
+                Some(rev) => {
+                    return Err(AliasLockError::BranchRevisionNotAllowed {
                         alias: alias.to_string(),
-                        commit: entry.commit.clone(),
+                        revision: rev.to_string(),
                     });
                 }
-                (entry.commit.clone(), false)
+                None => {
+                    if !is_hex_commit(&entry.commit) {
+                        return Err(AliasLockError::InvalidCommit {
+                            alias: alias.to_string(),
+                            commit: entry.commit.clone(),
+                        });
+                    }
+                    (entry.commit.clone(), false, true)
+                }
+            };
+
+        let verification = match known_commits {
+            Some(known) => {
+                if !known.contains(&commit) {
+                    return Err(AliasLockError::MissingCommit {
+                        alias: alias.to_string(),
+                        repo: entry.repo.clone(),
+                        commit,
+                    });
+                }
+                VerificationStatus::Verified
             }
+            None => VerificationStatus::Unverified,
         };
 
-        if let Some(known) = known_commits {
-            if !known.contains(&commit) {
-                return Err(AliasLockError::MissingCommit {
+        Ok(ResolvedAlias {
+            alias: alias.to_string(),
+            repo: entry.repo.clone(),
+            commit,
+            overridden,
+            verification,
+            receipt_eligible,
+        })
+    }
+
+    /// Verify all pinned per-file SHA-256 digests for `alias` against `observed`.
+    pub fn verify_file_digests(
+        &self,
+        alias: &str,
+        observed: &BTreeMap<String, String>,
+    ) -> Result<(), AliasLockError> {
+        let entry = self.lookup(alias)?;
+        for (file, expected) in &entry.file_digests {
+            let actual = observed.get(file).ok_or_else(|| AliasLockError::MissingFileDigest {
+                alias: alias.to_string(),
+                file: file.clone(),
+            })?;
+            if !actual.eq_ignore_ascii_case(expected) {
+                return Err(AliasLockError::FileDigestMismatch {
                     alias: alias.to_string(),
-                    repo: entry.repo.clone(),
-                    commit,
+                    file: file.clone(),
+                    expected: expected.clone(),
+                    actual: actual.clone(),
                 });
             }
         }
-
-        Ok(ResolvedAlias { alias: alias.to_string(), repo: entry.repo.clone(), commit, overridden })
+        for file in observed.keys() {
+            if !entry.file_digests.contains_key(file) {
+                return Err(AliasLockError::UnexpectedFileDigest {
+                    alias: alias.to_string(),
+                    file: file.clone(),
+                });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -138,85 +232,5 @@ impl Default for AliasLockFile {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn u4_negative_control_missing_commit_fails_before_download_and_names_alias() {
-        let mut lock = AliasLockFile::new();
-        lock.entries.insert(
-            "qwen3-0.6b".to_string(),
-            PinnedAlias {
-                repo: "Qwen/Qwen3-0.6B-GGUF".to_string(),
-                commit: "deadbeef1234567890abcdef1234567890abcdef".to_string(),
-                sha256: None,
-            },
-        );
-        let known: BTreeSet<String> =
-            ["1111111111111111111111111111111111111111".to_string()].into_iter().collect();
-
-        let err = lock
-            .resolve("qwen3-0.6b", None, Some(&known))
-            .expect_err("non-existent pinned commit must be refused");
-        assert_eq!(
-            err,
-            AliasLockError::MissingCommit {
-                alias: "qwen3-0.6b".to_string(),
-                repo: "Qwen/Qwen3-0.6B-GGUF".to_string(),
-                commit: "deadbeef1234567890abcdef1234567890abcdef".to_string(),
-            }
-        );
-        assert!(err.to_string().contains("qwen3-0.6b"));
-    }
-
-    #[test]
-    fn u4_pinned_alias_is_deterministic_and_revision_override_replaces_it() {
-        let mut lock = AliasLockFile::new();
-        let pin = "abcdef0123456789abcdef0123456789abcdef01".to_string();
-        lock.entries.insert(
-            "qwen35-2b".to_string(),
-            PinnedAlias {
-                repo: "Qwen/Qwen3.5-2B-GGUF".to_string(),
-                commit: pin.clone(),
-                sha256: Some("0".repeat(64)),
-            },
-        );
-        let known: BTreeSet<String> = [pin.clone(), "main".to_string()].into_iter().collect();
-
-        let first = lock.resolve("qwen35-2b", None, Some(&known)).expect("pinned resolve");
-        let second = lock.resolve("qwen35-2b", None, Some(&known)).expect("second pinned resolve");
-        assert_eq!(first, second);
-        assert_eq!(first.commit, pin);
-        assert!(!first.overridden);
-
-        let overridden =
-            lock.resolve("qwen35-2b", Some("main"), Some(&known)).expect("override resolve");
-        assert_eq!(overridden.commit, "main");
-        assert!(overridden.overridden);
-    }
-
-    #[test]
-    fn i06_rejects_short_and_uppercase_commit_shas() {
-        for bad in ["deadbeef", "ABCDEF0123456789ABCDEF0123456789ABCDEF01"] {
-            let mut lock = AliasLockFile::new();
-            lock.entries.insert(
-                "qwen3-0.6b".to_string(),
-                PinnedAlias {
-                    repo: "Qwen/Qwen3-0.6B-GGUF".to_string(),
-                    commit: bad.to_string(),
-                    sha256: None,
-                },
-            );
-            let err = lock
-                .resolve("qwen3-0.6b", None, None)
-                .expect_err("short or uppercase SHA must be rejected");
-            assert_eq!(
-                err,
-                AliasLockError::InvalidCommit {
-                    alias: "qwen3-0.6b".to_string(),
-                    commit: bad.to_string(),
-                }
-            );
-        }
-    }
-}
+#[path = "alias_lock_tests.rs"]
+mod tests;

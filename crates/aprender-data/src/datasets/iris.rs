@@ -268,10 +268,9 @@ fn iris_data() -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<&'static str>) {
     petal_width.extend(versicolor_pw);
     petal_width.extend(virginica_pw);
 
-    let species: Vec<&'static str> = std::iter::repeat("setosa")
-        .take(50)
-        .chain(std::iter::repeat("versicolor").take(50))
-        .chain(std::iter::repeat("virginica").take(50))
+    let species: Vec<&'static str> = std::iter::repeat_n("setosa", 50)
+        .chain(std::iter::repeat_n("versicolor", 50))
+        .chain(std::iter::repeat_n("virginica", 50))
         .collect();
 
     (

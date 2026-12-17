@@ -112,3 +112,7 @@ pub fn evaluate_quiet_host(sample: &HostSample, policy: QuietHostPolicy) -> Quie
         sample: sample.clone(),
     }
 }
+
+#[cfg(test)]
+#[path = "quiet_host_gate_tests.rs"]
+mod tests;

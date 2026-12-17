@@ -21,5 +21,7 @@ pub mod compression;
 pub use commit_sha::{CommitSha, InvalidCommitSha};
 pub mod display;
 pub mod fmt;
+pub mod hardware_tuple;
+pub use hardware_tuple::{HardwareCell, HardwareReceipt, HardwareReceiptError, MeasurementState};
 pub mod math;
 pub mod sys;

@@ -67,3 +67,7 @@ pub fn rank_decode_floor_rows(mut rows: Vec<DecodeFloorRow>) -> Vec<DecodeFloorR
     });
     rows
 }
+
+#[cfg(test)]
+#[path = "decode_floor_tests.rs"]
+mod tests;

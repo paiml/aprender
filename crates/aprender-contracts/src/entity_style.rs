@@ -7,6 +7,39 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+fn is_yaml_printable(c: char) -> bool {
+    let cp = u32::from(c);
+    matches!(cp, 0x20..=0x7E | 0xA0..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF)
+        && !matches!(cp, 0x0085 | 0x2028 | 0x2029 | 0xFDD0..=0xFDEF)
+        && (cp & 0xFFFF) < 0xFFFE
+}
+
+fn escape_yaml_double_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if !is_yaml_printable(c) => {
+                let cp = u32::from(c);
+                if cp <= 0xFFFF {
+                    let _ = write!(out, "\\u{cp:04x}");
+                } else {
+                    let _ = write!(out, "\\U{cp:08x}");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
 
 /// Built-in natural-entity contract styles supported by `pv`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -95,7 +128,7 @@ impl EntityStyle {
     /// Render a minimal, valid YAML scaffold for `pv init --style <style> <id>`.
     #[must_use]
     pub fn scaffold_yaml(self, contract_id: &str) -> String {
-        let quoted_id = serde_json::to_string(contract_id).unwrap_or_else(|_| "\"\"".to_string());
+        let quoted_id = escape_yaml_double_quoted(contract_id);
         let mut out = format!(
             "metadata:\n  id: {quoted_id}\n  version: \"1.0.0\"\n  kind: {}\n",
             self.as_str()

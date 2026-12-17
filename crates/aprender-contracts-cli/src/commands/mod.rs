@@ -39,6 +39,7 @@ pub mod scaffold;
 pub mod score;
 pub mod shape_validate;
 pub mod status;
+pub mod style;
 pub mod tla;
 pub mod unlock;
 pub mod validate;

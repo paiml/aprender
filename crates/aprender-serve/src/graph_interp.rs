@@ -7,6 +7,7 @@
 //! weights are read — zero silent identity fallthrough.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::Deserialize;
 
@@ -60,22 +61,36 @@ fn is_supported_op(id: &str) -> bool {
 }
 
 fn rmsnorm_f32(x: &[f32], weight: Option<&[f32]>, eps: f32) -> Vec<f32> {
-    let mean_sq = x.iter().map(|v| v * v).sum::<f32>() / (x.len().max(1) as f32);
-    let inv = 1.0 / (mean_sq + eps).sqrt();
+    let n = x.len().max(1) as f64;
+    let mean_sq = x.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / n;
+    let inv = 1.0 / (mean_sq + f64::from(eps)).sqrt();
     x.iter()
         .enumerate()
-        .map(|(i, &v)| v * inv * weight.and_then(|w| w.get(i).copied()).unwrap_or(1.0))
+        .map(|(i, &v)| {
+            let g = f64::from(weight.and_then(|w| w.get(i).copied()).unwrap_or(1.0));
+            (f64::from(v) * inv * g) as f32
+        })
         .collect()
 }
 
 fn layernorm_f32(x: &[f32], weight: Option<&[f32]>, eps: f32) -> Vec<f32> {
-    let n = x.len().max(1) as f32;
-    let mean = x.iter().sum::<f32>() / n;
-    let var = x.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / n;
-    let inv = 1.0 / (var + eps).sqrt();
+    let n = x.len().max(1) as f64;
+    let mean = x.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
+    let var = x
+        .iter()
+        .map(|&v| {
+            let d = f64::from(v) - mean;
+            d * d
+        })
+        .sum::<f64>()
+        / n;
+    let inv = 1.0 / (var + f64::from(eps)).sqrt();
     x.iter()
         .enumerate()
-        .map(|(i, &v)| (v - mean) * inv * weight.and_then(|w| w.get(i).copied()).unwrap_or(1.0))
+        .map(|(i, &v)| {
+            let g = f64::from(weight.and_then(|w| w.get(i).copied()).unwrap_or(1.0));
+            ((f64::from(v) - mean) * inv * g) as f32
+        })
         .collect()
 }
 
@@ -216,7 +231,7 @@ fn eval_node(
         "linear" | "lm_head" => {
             let w = node.weight.as_deref().and_then(|k| weights.get(k));
             let mat = w.ok_or_else(|| format!("missing weight for `{}`", node.id))?;
-            if x.is_empty() || mat.len() % x.len() != 0 {
+            if x.is_empty() || mat.is_empty() || mat.len() % x.len() != 0 {
                 return Err(format!("weight shape mismatch for `{}`", node.id));
             }
             Ok(matvec_f32(x, mat, mat.len() / x.len()))
@@ -259,6 +274,16 @@ impl GraphInterpreter {
         hidden_in: &[f32],
         weights: &BTreeMap<String, Vec<f32>>,
     ) -> Result<Vec<f32>, String> {
+        if hidden_in.is_empty() || !hidden_in.iter().all(|v| v.is_finite()) {
+            return Err("refusal: hidden_in must be non-empty and finite".to_string());
+        }
+        if self.graph.hidden_size > 0 && hidden_in.len() != self.graph.hidden_size {
+            return Err(format!(
+                "refusal: hidden_in length {} != graph hidden_size {}",
+                hidden_in.len(),
+                self.graph.hidden_size
+            ));
+        }
         let mut acts: BTreeMap<String, Vec<f32>> = BTreeMap::new();
         acts.insert("hidden_in".to_string(), hidden_in.to_vec());
         let mut residual = hidden_in.to_vec();
@@ -266,9 +291,113 @@ impl GraphInterpreter {
 
         for node in &self.graph.nodes {
             let y = eval_node(node, &acts, weights, &mut residual)?;
+            if !y.iter().all(|v| v.is_finite()) {
+                return Err(format!(
+                    "refusal: non-finite output from node `{}`",
+                    node.id
+                ));
+            }
             last.clone_from(&y);
             acts.insert(node.id.clone(), y);
         }
+        let last_is_lm_head = self
+            .graph
+            .nodes
+            .last()
+            .is_some_and(|n| op_id(&n.op) == "lm_head");
+        if !last_is_lm_head && last.len() != hidden_in.len() {
+            return Err(format!(
+                "refusal: output length {} != hidden_in length {}",
+                last.len(),
+                hidden_in.len()
+            ));
+        }
         Ok(last)
     }
+
+    /// Execute the validated graph sequentially across `layer_weights` (one map per layer).
+    pub fn forward_layers(
+        &self,
+        hidden_in: &[f32],
+        layer_weights: &[BTreeMap<String, Vec<f32>>],
+    ) -> Result<Vec<f32>, String> {
+        if layer_weights.is_empty() {
+            return Err("refusal: empty layer_weights".to_string());
+        }
+        let mut cur = hidden_in.to_vec();
+        for weights in layer_weights {
+            cur = self.forward_hidden(&cur, weights)?;
+        }
+        Ok(cur)
+    }
 }
+
+/// Fail-closed validation errors for [`cosine_similarity`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraphInterpError {
+    /// Input vector is empty.
+    EmptyVector,
+    /// Input vectors have mismatched lengths.
+    LengthMismatch {
+        /// Length of the left-hand vector.
+        lhs: usize,
+        /// Length of the right-hand vector.
+        rhs: usize,
+    },
+    /// Input vector contains `NaN` or infinity.
+    NonFiniteValue,
+    /// Input vector has zero L2 norm (cosine similarity is undefined).
+    ZeroNorm,
+}
+
+impl fmt::Display for GraphInterpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyVector => write!(f, "cosine_similarity: empty vector"),
+            Self::LengthMismatch { lhs, rhs } => {
+                write!(f, "cosine_similarity: length mismatch ({lhs} vs {rhs})")
+            },
+            Self::NonFiniteValue => write!(f, "cosine_similarity: non-finite value"),
+            Self::ZeroNorm => write!(f, "cosine_similarity: zero-norm vector"),
+        }
+    }
+}
+
+impl std::error::Error for GraphInterpError {}
+
+/// Compute fail-closed cosine similarity between `a` and `b`.
+///
+/// Refuses empty slices, length mismatches, non-finite values (`NaN`/`Inf`), and zero-norm vectors.
+pub fn cosine_similarity(a: &[f32], b: &[f32]) -> Result<f32, GraphInterpError> {
+    if a.is_empty() || b.is_empty() {
+        return Err(GraphInterpError::EmptyVector);
+    }
+    if a.len() != b.len() {
+        return Err(GraphInterpError::LengthMismatch {
+            lhs: a.len(),
+            rhs: b.len(),
+        });
+    }
+    let (mut dot, mut na, mut nb) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(GraphInterpError::NonFiniteValue);
+        }
+        let (xf, yf) = (f64::from(x), f64::from(y));
+        dot += xf * yf;
+        na += xf * xf;
+        nb += yf * yf;
+    }
+    if na == 0.0 || nb == 0.0 {
+        return Err(GraphInterpError::ZeroNorm);
+    }
+    let cos = dot / (na.sqrt() * nb.sqrt());
+    if !cos.is_finite() {
+        return Err(GraphInterpError::NonFiniteValue);
+    }
+    Ok(cos as f32)
+}
+
+#[cfg(test)]
+#[path = "graph_interp_tests.rs"]
+mod tests;

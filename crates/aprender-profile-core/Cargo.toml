@@ -6,7 +6,7 @@ authors = ["Pragmatic AI Labs <info@paiml.com>"]
 license = "MIT"
 repository = "https://github.com/paiml/aprender"
 description = "Core tracing primitives for renacer — zero-dep span/event types for CPU-GPU pipelining instrumentation"
-rust-version = "1.75"
+rust-version.workspace = true
 
 [features]
 otlp = []

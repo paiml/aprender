@@ -1,6 +1,6 @@
 //! Falsification tests for CRUX Magnitude M-3 (#8150) storage-resolution parity yardstick.
 
-use apr_cli::parity_yardstick::{
+use crate::parity_yardstick::{
     evaluate_yardstick, FixedBarRelation, StoragePrecision, DEFAULT_ALPHA,
 };
 

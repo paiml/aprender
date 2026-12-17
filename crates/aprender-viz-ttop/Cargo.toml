@@ -2,7 +2,7 @@
 name = "aprender-viz-ttop"
 version.workspace = true
 edition = "2021"
-rust-version = "1.75"
+rust-version.workspace = true
 authors = ["PAIML Team"]
 publish = false  # Internal system-monitor binary; ships via apr binary, not as a library dep
 description = "Terminal Top: 10X better than btop - Pure Rust system monitor with GPU support (NVIDIA/AMD/Apple), sovereign stack, zero-allocation rendering"
