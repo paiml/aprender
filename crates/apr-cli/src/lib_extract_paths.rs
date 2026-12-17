@@ -451,7 +451,8 @@
     #[test]
     fn test_execute_trace_file_not_found() {
         let cli = make_cli(Commands::Trace {
-            file: PathBuf::from("/tmp/nonexistent_model_trace_test.apr").into(),
+            subcommand: None,
+            file: Some(PathBuf::from("/tmp/nonexistent_model_trace_test.apr").into()),
             layer: None,
             reference: None,
             json: false,

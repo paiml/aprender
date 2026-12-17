@@ -879,44 +879,58 @@ fn dispatch_trace_save_tensor(
     }
 }
 
+/// Dispatch `apr trace` (bare model path or `model`/`exec`/`syscall`/`attach`).
+fn dispatch_trace_command(cli: &Cli) -> Result<(), CliError> {
+    let Commands::Trace {
+        subcommand,
+        file,
+        layer,
+        reference,
+        json,
+        verbose,
+        payload,
+        diff,
+        interactive,
+        save_tensor,
+        save_tensor_dir,
+        save_tensor_layers,
+    } = cli.command.as_ref()
+    else {
+        unreachable!()
+    };
+    let (f, l, rf, j, v, p, d, i, st, sd, sl) = match subcommand.as_deref() {
+        Some(TraceSubcommand::Exec { cmd }) => return trace::run_exec_or_syscall(cmd, false),
+        Some(TraceSubcommand::Syscall { cmd }) => return trace::run_exec_or_syscall(cmd, true),
+        Some(TraceSubcommand::Attach { pid }) => return trace::run_attach(*pid),
+        Some(TraceSubcommand::Model {
+            file: f, layer: l, reference: r, json: j, verbose: v, payload: p,
+            diff: d, interactive: i, save_tensor: st, save_tensor_dir: sd, save_tensor_layers: sl,
+        }) => (f, l, r, *j, *v, *p, *d, *i, st, sd, sl),
+        None => {
+            let f = file.as_ref().ok_or_else(|| {
+                CliError::ValidationFailed(
+                    "apr trace requires a model <FILE> or subcommand (model, exec, syscall, attach)".into(),
+                )
+            })?;
+            (f, layer, reference, *json, *verbose, *payload, *diff, *interactive, save_tensor, save_tensor_dir, save_tensor_layers)
+        }
+    };
+    let r = crate::error::resolve_model_path(f)?;
+    #[cfg(feature = "inference")]
+    if let Some(stages) = st.as_deref() {
+        if let Some(done) = dispatch_trace_save_tensor(&r, stages, sd.as_deref(), sl) {
+            return done;
+        }
+    }
+    #[cfg(not(feature = "inference"))]
+    let _ = (st, sd, sl);
+    trace::run(&r, l.as_deref(), rf.as_deref(), j || cli.json, v || cli.verbose, p, d, i)
+}
+
 /// Dispatch diagnostic commands: trace, tensors, diff.
 fn dispatch_diagnostic_commands(cli: &Cli) -> Option<Result<(), CliError>> {
     Some(match cli.command.as_ref() {
-        Commands::Trace {
-            file,
-            layer,
-            reference,
-            json,
-            verbose,
-            payload,
-            diff,
-            interactive,
-            save_tensor,
-            save_tensor_dir,
-            save_tensor_layers,
-        } => crate::error::resolve_model_path(file).and_then(|r| {
-            #[cfg(feature = "inference")]
-            if let Some(stages) = save_tensor.as_deref() {
-                if let Some(done) = dispatch_trace_save_tensor(
-                    &r,
-                    stages,
-                    save_tensor_dir.as_deref(),
-                    save_tensor_layers,
-                ) {
-                    return done;
-                }
-            }
-            trace::run(
-                &r,
-                layer.as_deref(),
-                reference.as_deref(),
-                *json || cli.json,
-                *verbose || cli.verbose,
-                *payload,
-                *diff,
-                *interactive,
-            )
-        }),
+        Commands::Trace { .. } => dispatch_trace_command(cli),
 
         Commands::Tensors {
             file,

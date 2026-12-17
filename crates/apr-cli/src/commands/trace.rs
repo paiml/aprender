@@ -835,6 +835,57 @@ include!("trace_likely_has_repeated.rs");
 include!("layer.rs");
 include!("trace_05.rs");
 
+#[cfg(not(all(target_os = "linux", feature = "visualization")))]
+const TRACE_EXEC_DISABLED_MSG: &str = "apr trace exec/syscall/attach requires Linux with the \
+    'visualization' (aprender-profile/renacer) feature enabled";
+
+/// Run `apr trace exec -- <cmd>` or `apr trace syscall -- <cmd>` via `renacer`.
+#[cfg(all(target_os = "linux", feature = "visualization"))]
+pub(crate) fn run_exec_or_syscall(
+    cmd: &[batuta_common::cli_roles::FreeText],
+    syscalls_only: bool,
+) -> Result<(), CliError> {
+    let argv: Vec<String> = cmd.iter().map(ToString::to_string).collect();
+    if argv.is_empty() {
+        return Err(CliError::ValidationFailed(
+            "apr trace exec/syscall requires a command after `--`".into(),
+        ));
+    }
+    let mut cfg = renacer::tracer::TracerConfig::default();
+    cfg.timing_mode = true;
+    cfg.statistics_mode = syscalls_only;
+    renacer::tracer::trace_command(&argv, cfg)
+        .map(|_| ())
+        .map_err(|e| CliError::ValidationFailed(format!("renacer trace failed: {e}")))
+}
+
+#[cfg(not(all(target_os = "linux", feature = "visualization")))]
+pub(crate) fn run_exec_or_syscall(
+    _cmd: &[batuta_common::cli_roles::FreeText],
+    _syscalls_only: bool,
+) -> Result<(), CliError> {
+    Err(CliError::FeatureDisabled(TRACE_EXEC_DISABLED_MSG.into()))
+}
+
+/// Run `apr trace attach <pid>` via `renacer`.
+#[cfg(all(target_os = "linux", feature = "visualization"))]
+pub(crate) fn run_attach(pid: u32) -> Result<(), CliError> {
+    let pid_i32 = i32::try_from(pid)
+        .map_err(|_| CliError::ValidationFailed(format!("invalid PID: {pid}")))?;
+    renacer::tracer::attach_to_pid(pid_i32, renacer::tracer::TracerConfig::default())
+        .map(|_| ())
+        .map_err(|e| CliError::ValidationFailed(format!("renacer attach failed: {e}")))
+}
+
+#[cfg(not(all(target_os = "linux", feature = "visualization")))]
+pub(crate) fn run_attach(_pid: u32) -> Result<(), CliError> {
+    Err(CliError::FeatureDisabled(TRACE_EXEC_DISABLED_MSG.into()))
+}
+
 #[cfg(all(test, feature = "inference"))]
 #[path = "trace_qwen35_tests.rs"]
 mod trace_qwen35_tests;
+
+#[cfg(test)]
+#[path = "trace_subcommands_tests.rs"]
+mod trace_subcommands_tests;

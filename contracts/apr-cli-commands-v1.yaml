@@ -170,10 +170,11 @@ commands:
 
   - name: trace
     category: inspection
-    description: "Layer-by-layer trace analysis"
-    requires_model: true
+    description: "Layer-by-layer model trace analysis and Linux syscall/exec tracing"
+    requires_model: false
     kinds: {generative: receipt, embedding: receipt}
     side_effects: []
+    subcommands: [attach, exec, model, syscall]
 
   - name: diff
     category: inspection

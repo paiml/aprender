@@ -285,7 +285,7 @@ pub fn cli_main() -> std::process::ExitCode {
         return rc;
     }
 
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(rewrite_trace_dashdash(raw));
     match execute_command(&cli) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
@@ -293,6 +293,16 @@ pub fn cli_main() -> std::process::ExitCode {
             e.exit_code()
         }
     }
+}
+
+/// Rewrite `apr trace -- <cmd>...` into `apr trace exec -- <cmd>...` before clap parsing.
+pub fn rewrite_trace_dashdash(mut args: Vec<String>) -> Vec<String> {
+    if args.get(1).map(String::as_str) == Some("trace")
+        && args.get(2).map(String::as_str) == Some("--")
+    {
+        args.insert(2, "exec".to_string());
+    }
+    args
 }
 
 /// FALSIFY-GPUTRAIN-007 — emit `apr --version --json` output with the
