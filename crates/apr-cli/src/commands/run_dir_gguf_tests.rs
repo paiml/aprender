@@ -1,0 +1,110 @@
+use super::*;
+use crate::commands::run::{resolve_model, ModelSource};
+use std::fs;
+
+fn touch(path: &Path) {
+    fs::write(path, b"GGUF").expect("create test file");
+}
+
+#[test]
+fn single_gguf_in_dir_resolves_to_that_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let model = dir.path().join("qwen4-q4km.gguf");
+    touch(&model);
+    touch(&dir.path().join("README.md"));
+
+    assert_eq!(resolve_model_dir_gguf(dir.path()), Ok(model.clone()));
+    assert_eq!(
+        resolve_model(&ModelSource::Local(dir.path().to_path_buf()), false, true)
+            .expect("resolve_model single gguf dir"),
+        model
+    );
+}
+
+#[test]
+fn split_two_shard_gguf_dir_resolves_to_shard_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let shard1 = dir.path().join("Qwen4-35B-A3B-Q4_K_M-00001-of-00002.gguf");
+    let shard2 = dir.path().join("Qwen4-35B-A3B-Q4_K_M-00002-of-00002.gguf");
+    touch(&shard1);
+    touch(&shard2);
+
+    assert_eq!(resolve_model_dir_gguf(dir.path()), Ok(shard1.clone()));
+    assert_eq!(
+        resolve_model(&ModelSource::Local(dir.path().to_path_buf()), false, true)
+            .expect("resolve_model split gguf dir"),
+        shard1
+    );
+}
+
+#[test]
+fn ambiguous_multiple_non_shard_ggufs_fails_closed_listing_candidates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    touch(&dir.path().join("a.gguf"));
+    touch(&dir.path().join("b.gguf"));
+
+    let err = resolve_model_dir_gguf(dir.path()).expect_err("ambiguous dir must fail");
+    assert!(err.contains("ambiguous GGUF directory"), "{err}");
+    assert!(err.contains("a.gguf") && err.contains("b.gguf"), "{err}");
+
+    let cli_err = resolve_model(&ModelSource::Local(dir.path().to_path_buf()), false, true)
+        .expect_err("resolve_model must fail closed on ambiguous GGUF dir")
+        .to_string();
+    assert!(cli_err.contains("ambiguous GGUF directory"), "{cli_err}");
+}
+
+#[test]
+fn ambiguous_multiple_shard_ones_fails_closed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    touch(&dir.path().join("modelA-00001-of-00002.gguf"));
+    touch(&dir.path().join("modelB-00001-of-00002.gguf"));
+
+    let err = resolve_model_dir_gguf(dir.path()).expect_err("two shard-1 files must fail");
+    assert!(err.contains("ambiguous GGUF directory"), "{err}");
+    assert!(
+        err.contains("modelA-00001-of-00002.gguf") && err.contains("modelB-00001-of-00002.gguf"),
+        "{err}"
+    );
+}
+
+#[test]
+fn empty_dir_returns_error_and_falls_through_in_resolve_local_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let err = resolve_model_dir_gguf(dir.path()).expect_err("empty dir must error");
+    assert!(err.contains("no .gguf files found"), "{err}");
+
+    // resolve_local_path lets empty dirs fall through to the existing downstream error.
+    assert_eq!(
+        resolve_local_path(dir.path()).expect("fall through on empty dir"),
+        dir.path().to_path_buf()
+    );
+}
+
+#[test]
+fn safetensors_hf_dir_is_preserved_untouched() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    touch(&dir.path().join("config.json"));
+    touch(&dir.path().join("model.safetensors"));
+    touch(&dir.path().join("extra.gguf"));
+
+    assert!(resolve_model_dir_gguf(dir.path()).is_err());
+    assert_eq!(
+        resolve_model(&ModelSource::Local(dir.path().to_path_buf()), false, true)
+            .expect("safetensors dir must remain untouched"),
+        dir.path().to_path_buf()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_gguf_entry_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let outside = tempfile::tempdir().expect("outside tempdir");
+    let target = outside.path().join("real.gguf");
+    touch(&target);
+    std::os::unix::fs::symlink(&target, dir.path().join("link.gguf")).expect("create symlink");
+
+    let err = resolve_model_dir_gguf(dir.path()).expect_err("symlink gguf must be refused");
+    assert!(err.contains("symlink"), "{err}");
+}
