@@ -56,28 +56,51 @@ pub fn check_manifest_toml(
     }
 }
 
+fn rel_path(root: &Path, path: &Path) -> Result<String, String> {
+    Ok(path
+        .strip_prefix(root)
+        .map_err(|e| e.to_string())?
+        .to_string_lossy()
+        .replace('\\', "/"))
+}
+
+fn visit_manifest_entry(
+    root: &Path,
+    entry: &fs::DirEntry,
+    out: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let path = entry.path();
+    let name = entry.file_name();
+    let ft = entry.file_type().map_err(|e| e.to_string())?;
+    if ft.is_symlink() {
+        let rel = rel_path(root, &path)?;
+        if name == "Cargo.toml" {
+            out.insert(rel);
+            return Ok(());
+        }
+        return Err(format!(
+            "symlink not allowed in fallback manifest walk: {rel}"
+        ));
+    }
+    if ft.is_dir() {
+        if !matches!(
+            name.to_str(),
+            Some(".git" | "target" | "node_modules" | ".cargo")
+        ) {
+            walk_manifests(root, &path, out)?;
+        }
+        return Ok(());
+    }
+    if ft.is_file() && name == "Cargo.toml" {
+        out.insert(rel_path(root, &path)?);
+    }
+    Ok(())
+}
+
 fn walk_manifests(root: &Path, dir: &Path, out: &mut BTreeSet<String>) -> Result<(), String> {
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
-        let path = entry.path();
-        let name = entry.file_name();
-        let ft = entry.file_type().map_err(|e| e.to_string())?;
-        if ft.is_dir() {
-            if matches!(
-                name.to_str(),
-                Some(".git" | "target" | "node_modules" | ".cargo")
-            ) {
-                continue;
-            }
-            walk_manifests(root, &path, out)?;
-        } else if ft.is_file() && name == "Cargo.toml" {
-            let rel = path
-                .strip_prefix(root)
-                .map_err(|e| e.to_string())?
-                .to_string_lossy()
-                .replace('\\', "/");
-            out.insert(rel);
-        }
+        visit_manifest_entry(root, &entry, out)?;
     }
     Ok(())
 }
@@ -216,6 +239,26 @@ mod tests {
             err.contains("crates/bad/Cargo.toml") && err.contains("missing rust-version"),
             "unexpected error: {err}"
         );
+        let _ = fs::remove_dir_all(tmp.join("crates/bad"));
+
+        #[cfg(unix)]
+        {
+            let target = std::env::temp_dir()
+                .join(format!("msrv-pins-sym-target-{}.toml", std::process::id()));
+            fs::write(&target, "[package]\nname = \"sym\"\n").expect("write symlink target");
+            fs::create_dir_all(tmp.join("crates/sym")).expect("mkdir sym");
+            std::os::unix::fs::symlink(&target, tmp.join("crates/sym/Cargo.toml"))
+                .expect("symlink Cargo.toml");
+            let sym_err = check_workspace_root_with_allow(&tmp, &[])
+                .expect_err("symlinked bad manifest must fail");
+            assert!(
+                sym_err.contains("crates/sym/Cargo.toml")
+                    && sym_err.contains("missing rust-version"),
+                "unexpected symlink error: {sym_err}"
+            );
+            let _ = fs::remove_file(&target);
+        }
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }
