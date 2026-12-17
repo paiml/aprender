@@ -528,3 +528,49 @@ fn test_llama2_second_turn_bos() {
     let second_s_pos = output[1..].find("<s>");
     assert!(second_s_pos.is_some(), "Second user turn should have <s>");
 }
+
+/// #8079: HuggingFaceTemplate::new must accept {% generation %} / {% endgeneration %}
+/// blocks (and whitespace-trimming variants) without `unknown statement generation`.
+#[test]
+fn test_hf_template_compiles_qwen4_generation_blocks() {
+    let qwen4_jinja = include_str!("golden/qwen4_exp/chat_template.jinja");
+    let tpl = HuggingFaceTemplate::new(
+        qwen4_jinja.to_string(),
+        SpecialTokens::default(),
+        TemplateFormat::Custom,
+    );
+    assert!(
+        tpl.is_ok(),
+        "Qwen4 chat_template.jinja failed to compile: {:?}",
+        tpl.err()
+    );
+
+    let simple = "{% for m in messages %}{% if m.role == 'assistant' %}{%- generation -%}{{ m.content }}{%- endgeneration -%}{% else %}{{ m.content }}{% endif %}{% endfor %}";
+    let hf = HuggingFaceTemplate::new(
+        simple.to_string(),
+        SpecialTokens::default(),
+        TemplateFormat::Custom,
+    )
+    .expect("simple generation block template must compile");
+    let out = hf
+        .format_conversation(&[ChatMessage::user("hi "), ChatMessage::assistant("there")])
+        .expect("render");
+    assert_eq!(out, "hi there");
+
+    // Comments, quoted strings, and raw blocks must not be rewritten.
+    let edge = concat!(
+        "{# uses {% generation %} blocks #}",
+        "{{ \"{% generation %}\" }}|",
+        "{% raw %}{% generation %}{% endraw %}"
+    );
+    let hf_edge = HuggingFaceTemplate::new(
+        edge.to_string(),
+        SpecialTokens::default(),
+        TemplateFormat::Custom,
+    )
+    .expect("edge template must compile");
+    let edge_out = hf_edge
+        .format_conversation(&[ChatMessage::user("x")])
+        .expect("edge render");
+    assert_eq!(edge_out, "{% generation %}|{% generation %}");
+}

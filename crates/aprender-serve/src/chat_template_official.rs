@@ -271,7 +271,8 @@ pub fn render_official_with_tools(
             ))
         },
     );
-    env.add_template("chat", chat_template)
+    let normalized = apr_format::chat_template_norm::normalize_generation_blocks(chat_template);
+    env.add_template("chat", &normalized)
         .map_err(|e| RealizarError::FormatError {
             reason: format!("model chat_template does not parse: {e}"),
         })?;
