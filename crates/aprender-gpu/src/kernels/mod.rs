@@ -84,9 +84,10 @@ pub use elementwise::{
     TransposeKernel, // WAPR-PERF-004
 };
 pub use fused::{
-    FusedGateUpKernel, FusedGemmBiasGeluKernel, FusedQKVKernel, Qwen4MoeIndirectDownSharedKernel,
-    Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel,
-    Qwen4MoeIndirectGateUpSwigluQ4kKernel, Qwen4MoeRouterKernel,
+    FusedGateUpKernel, FusedGemmBiasGeluKernel, FusedQKVKernel, Qwen4Bf16GemvKernel,
+    Qwen4DeviceArgmaxKernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel,
+    Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel,
+    Qwen4MoeRouterKernel, QWEN4_ARGMAX_NAN_SENTINEL,
 };
 pub use gdn::{
     CausalConv1dSiluKernel, DecodeAttention256Kernel, DeltaRuleRecurrenceKernel,
