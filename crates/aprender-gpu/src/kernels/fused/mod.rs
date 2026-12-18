@@ -36,6 +36,7 @@ mod qwen4_hc_ple;
 mod qwen4_moe_indirect_gemv;
 mod qwen4_moe_indirect_q4k;
 mod qwen4_moe_router;
+mod qwen4_qlora_trainer;
 
 pub use gemm_bias_gelu::FusedGemmBiasGeluKernel;
 pub use qwen4_fused_adamw_step::Qwen4FusedAdamwStepKernel;
@@ -49,6 +50,9 @@ pub use qwen4_moe_indirect_q4k::{
     Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel,
 };
 pub use qwen4_moe_router::Qwen4MoeRouterKernel;
+#[cfg(feature = "cuda")]
+pub use qwen4_qlora_trainer::Qwen4QloraLayer;
+pub use qwen4_qlora_trainer::{mse_loss_and_grad, QloraHyperparams, QloraStepMetrics};
 
 use crate::ptx::builder::{PtxArithmetic, PtxComparison, PtxControl};
 use crate::ptx::{PtxKernel, PtxReg, PtxType};
