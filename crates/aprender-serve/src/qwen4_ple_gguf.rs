@@ -11,7 +11,7 @@ use crate::gguf::{forward_qwen35::silu, ops::rms_norm, qwen4exp_load::ENGRAM_TEN
 use crate::gguf::{GGUF_TYPE_F16, GGUF_TYPE_F32};
 use crate::quantize::dequant::dequantize_f16;
 use crate::qwen4_exp_attn::{ensure, ensure_finite, sigmoid, OpResult};
-use crate::qwen4_exp_embed::{NgramConfig, NgramState};
+use crate::qwen4_exp_embed::{NgramConfig, NgramState, PleHashTables};
 use crate::qwen4_qmat::QMat;
 
 /// Layer-1 PLE GGUF weights: `[key, value]` `QMat` projections, folded `1+w` norms, decoded conv1d.
@@ -37,6 +37,7 @@ pub struct PleGgufState {
     conv: Vec<f32>,
     layout: (usize, usize, usize, usize),
     cfg: NgramConfig,
+    tables: Option<PleHashTables>,
     eps: f32,
 }
 
@@ -75,8 +76,31 @@ impl PleGgufState {
             conv,
             layout: (c, h, k, ng.ngram_size),
             cfg: ng.clone(),
+            tables: None,
             eps,
         })
+    }
+
+    /// Fresh zero-initialized PLE state using explicit GGUF hash tables (`qwen4exp.ple.*`).
+    pub fn new_with_tables(
+        ng: &NgramConfig,
+        tables: PleHashTables,
+        c: usize,
+        h: usize,
+        k: usize,
+        eps: f32,
+    ) -> OpResult<Self> {
+        tables.validate(ng).map_err(|e| e.to_string())?;
+        Ok(Self {
+            tables: Some(tables),
+            ..Self::new(ng, c, h, k, eps)?
+        })
+    }
+
+    /// Resets carried n-gram context and conv history to cold zeros while preserving config and tables.
+    pub fn reset(&mut self) {
+        self.ngram = NgramState::new(&self.cfg);
+        self.conv.fill(0.0);
     }
 
     /// Runs GGUF layer-1 PLE (`ple_out-1` with folded `1+w` norms and `+ hidden` residual).
@@ -113,7 +137,11 @@ impl PleGgufState {
             ensure_finite("ple", s)?;
         }
         let mut ng = self.ngram.clone();
-        let hashed = ng.ids(w.ngram, ids).map_err(|err| err.to_string())?;
+        let hashed = match &self.tables {
+            Some(t) => ng.ids_with_tables(w.ngram, ids, t),
+            None => ng.ids(w.ngram, ids),
+        }
+        .map_err(|err| err.to_string())?;
         let rw = e / w.ngram.head_count().map_err(|err| err.to_string())?;
         let (mut emb, mut key, mut val) = (Vec::new(), Vec::new(), Vec::new());
         for &row in &hashed {

@@ -5,7 +5,7 @@ use crate::{
     gguf::{forward_qwen35::silu, ops::rms_norm, qwen4_split_reader::*, GGUFValue, GGUF_TYPE_BF16, GGUF_TYPE_F16, GGUF_TYPE_F32},
     inference::simd_bf16_to_f32, quantize::dequant::dequantize_f16, qwen4_cpu_model::Qwen4CpuModelConfig,
     qwen4_exp_attn::{ensure_finite, hc_combine, hc_stream_init, sigmoid, HcOut, HcShape, OpResult},
-    qwen4_exp_embed::NgramConfig, qwen4_layer_qmat::*, qwen4_p1_state::{LayerStateKind, Qwen4RequestState, Qwen4StateShape},
+    qwen4_exp_embed::{NgramConfig, PleHashTables}, qwen4_layer_qmat::*, qwen4_p1_state::{LayerStateKind, Qwen4RequestState, Qwen4StateShape},
     qwen4_ple_gguf::{decode_ple_conv1d, PleGgufState, PleGgufWeights}, qwen4_qmat::{QExperts, QMat},
     qwen4_qsa_qmat::{qmat_qsa_step, QsaQWeights},
 };
@@ -33,17 +33,28 @@ fn tu(k: &str, v: u64) -> OpResult<usize> { usize::try_from(v).map_err(|_| forma
 #[rustfmt::skip]
 fn ti(k: &str, v: u64) -> OpResult<i64> { i64::try_from(v).map_err(|_| format!("{k} overflows i64")) }
 #[rustfmt::skip]
+fn u64_arr(md: &std::collections::HashMap<String, GGUFValue>, k: &str) -> OpResult<Vec<u64>> {
+    match md.get(k) {
+        Some(GGUFValue::Array(xs)) => xs.iter().map(|v| es(metadata_u64(k, v))).collect(),
+        _ => Err(format!("missing or non-array {k}")),
+    }
+}
+#[rustfmt::skip]
 fn init_ple(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfig, hc: HcShape) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
     let (m, md) = (&c.meta, r.metadata());
     if m.ple_layers.is_empty() { return Ok(None); }
     let u = |k| es(metadata_u64(k, md.get(k).ok_or_else(|| format!("missing {k}"))?));
-    let base = u("qwen4exp.ple.ngram_vocab_size_base").or_else(|_| match md.get("qwen4exp.ple.head_vocab_sizes") {
-        Some(GGUFValue::Array(xs)) if !xs.is_empty() => es(metadata_u64("ple.head_vocab_sizes", &xs[0])),
-        _ => Err("missing ple vocab size base".into()),
-    })?;
+    let (sizes, offsets) = (u64_arr(md, "qwen4exp.ple.head_vocab_sizes")?, u64_arr(md, "qwen4exp.ple.head_offsets")?);
+    let mut multipliers = u64_arr(md, "qwen4exp.ple.layer_multipliers")?;
+    let ngram_size = tu("ple_ngram_size", m.ple_ngram_size)?;
+    if multipliers.len() < ngram_size { return Err(format!("qwen4exp.ple.layer_multipliers len {} < {ngram_size}", multipliers.len())); }
+    multipliers.truncate(ngram_size);
+    let base = u("qwen4exp.ple.ngram_vocab_size_base").or_else(|_| sizes.first().copied().ok_or_else(|| "missing ple vocab size base".to_string()))?;
+    let seed = md.get("qwen4exp.ple.seed").map(|v| es(metadata_u64("qwen4exp.ple.seed", v))).transpose()?.unwrap_or(0);
     let ed = tu("ple_embed_dim", m.ple_n_heads.checked_mul(m.ple_head_dim).ok_or("ple embed_dim overflow")?)?;
-    let ng = NgramConfig { vocab_size: m.n_vocab, ngram_size: tu("ple_ngram_size", m.ple_ngram_size)?, heads_per_ngram: tu("ple.heads_per_ngram", u("qwen4exp.ple.heads_per_ngram")?)?, ngram_vocab_size_base: base, seed: u("qwen4exp.ple.seed")?, eos_token_id: ti("ple.eos_token_id", u("qwen4exp.ple.eos_token_id")?)?, embed_dim: ed, ple_layer_index: 0 };
-    Ok(Some((ng.clone(), PleGgufState::new(&ng, hc.count, hc.hidden, tu("ple_conv_kernel", m.ple_conv_kernel)?, hc.eps)?)))
+    let ng = NgramConfig { vocab_size: m.n_vocab, ngram_size, heads_per_ngram: tu("ple.heads_per_ngram", u("qwen4exp.ple.heads_per_ngram")?)?, ngram_vocab_size_base: base, seed, eos_token_id: ti("ple.eos_token_id", u("qwen4exp.ple.eos_token_id")?)?, embed_dim: ed, ple_layer_index: 0 };
+    let tables = PleHashTables { multipliers, heads: sizes.into_iter().zip(offsets).collect() };
+    Ok(Some((ng.clone(), PleGgufState::new_with_tables(&ng, tables, hc.count, hc.hidden, tu("ple_conv_kernel", m.ple_conv_kernel)?, hc.eps)?)))
 }
 
 #[rustfmt::skip]
@@ -77,10 +88,7 @@ impl Qwen4CpuRunner {
     #[rustfmt::skip]
     pub fn reset(&mut self) {
         self.state.reset();
-        if let Some((ng, st)) = &mut self.ple {
-            let (h, k) = (self.hc, self.cfg.meta.ple_conv_kernel as usize);
-            if let Ok(f) = PleGgufState::new(ng, h.count, h.hidden, k, h.eps) { *st = f; }
-        }
+        if let Some((_, st)) = &mut self.ple { st.reset(); }
     }
     #[rustfmt::skip]
     fn raw(&self, n: &str) -> OpResult<Raw> {
