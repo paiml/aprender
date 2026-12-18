@@ -12,18 +12,32 @@ pub(crate) fn check_routing_ids(top_ids: &[u32], num_experts: u32) -> Result<(),
 #[rustfmt::skip]
 pub(crate) fn validate_routing_update(top_ids: &[u32], top_wts_len: usize, buf_ids_len: usize, buf_wts_len: usize, num_experts: u32) -> Result<(), String> { if top_ids.len() != buf_ids_len || top_wts_len != buf_wts_len { Err("routing slice length mismatch".into()) } else { check_routing_ids(top_ids, num_experts) } }
 #[rustfmt::skip]
-pub(crate) fn check_buffer_lens(ne: usize, nf: usize, nx: usize, tk: usize, lens: [usize; 11]) -> Result<(), String> {
+pub(crate) fn buffer_len_table(ne: usize, nf: usize, nx: usize, tk: usize) -> Result<[(&'static str, usize); 11], String> {
     if ne == 0 || nf == 0 || ne % 32 != 0 || nf % 32 != 0 { return Err("MoE dims must be positive multiples of 32".into()); }
     let mul = |xs: &[usize]| xs.iter().try_fold(1usize, |a, &v| a.checked_mul(v));
     let sh_b = mul(&[ne, nf / 32, 34]).ok_or_else(|| "Qwen4MoeGraphBuffers size overflow".to_string())?;
     let (Some(gu_b), Some(dn_b), Some(mid_n)) = (mul(&[nx, nf, ne / 32, 34]), nx.checked_mul(sh_b), mul(&[tk, nf])) else { return Err("Qwen4MoeGraphBuffers size overflow".into()); };
-    let req = [ne, ne, gu_b, gu_b, dn_b, tk, tk, mid_n, nf, sh_b, 1];
-    if lens.iter().zip(req).any(|(&g, w)| g < w) { Err("Qwen4MoeGraphBuffers length too small".into()) } else { Ok(()) }
+    Ok([("x", ne), ("out", ne), ("gate_exps", gu_b), ("up_exps", gu_b), ("down_exps", dn_b), ("top_ids", tk), ("top_weights", tk), ("hidden_mid", mid_n), ("shexp_hidden", nf), ("down_shexp", sh_b), ("shexp_gate", 1)])
+}
+#[rustfmt::skip]
+pub(crate) fn check_buffer_lens(ne: usize, nf: usize, nx: usize, tk: usize, lens: [usize; 11]) -> Result<(), String> {
+    let req = buffer_len_table(ne, nf, nx, tk)?;
+    if lens.iter().zip(req).any(|(&g, (_, w))| g < w) { Err("Qwen4MoeGraphBuffers length too small".into()) } else { Ok(()) }
 }
 #[rustfmt::skip]
 pub(crate) fn validate_max_seq(max_seq: u32) -> Result<u32, String> { if max_seq == 0 { Err("max_seq must be > 0".into()) } else { Ok(max_seq) } }
 #[rustfmt::skip]
 pub(crate) fn checked_slot_next(base: u32, delta: u32, max_seq: u32) -> Result<u32, String> { base.checked_add(delta).filter(|&n| n <= max_seq).ok_or_else(|| "slot cursor exceeds max_seq".into()) }
+#[rustfmt::skip]
+pub(crate) fn new_checked(ne: u32, nf: u32, nx: u32, tk: u32, max_seq: u32) -> Result<(u32, u32, u32, u32, u32), String> {
+    let (ne, nf, nx, tk) = validate_runner_dims(ne, nf, nx, tk)?;
+    Ok((ne, nf, nx, tk, validate_max_seq(max_seq)?))
+}
+#[rustfmt::skip]
+pub(crate) fn commit_checkpoint(checkpoint: &mut Option<u32>, delta: u32, max_seq: u32) -> Result<u32, String> {
+    let base = checkpoint.take().ok_or_else(|| "no active MTP checkpoint".to_string())?;
+    checked_slot_next(base, delta, max_seq)
+}
 #[rustfmt::skip]
 pub(crate) fn combine_errors<T>(first: Result<(), String>, second: Result<T, String>) -> Result<T, String> {
     match (first, second) {
@@ -31,6 +45,8 @@ pub(crate) fn combine_errors<T>(first: Result<(), String>, second: Result<T, Str
         (Err(e), Ok(_)) => Err(e), (Ok(()), Err(se)) => Err(se), (Ok(()), Ok(v)) => Ok(v),
     }
 }
+#[rustfmt::skip]
+pub(crate) fn finish_capture<T>(res: Result<(), String>, end: Result<T, String>) -> Result<T, String> { combine_errors(res, end) }
 #[cfg(test)]
 #[path = "qwen4_decode_graph_plan_tests.rs"]
 mod tests;

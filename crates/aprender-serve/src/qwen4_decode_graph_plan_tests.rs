@@ -1,6 +1,7 @@
 use super::{
-    check_buffer_lens, check_routing_ids, checked_slot_next, combine_errors, validate_max_seq,
-    validate_routing_update, validate_runner_dims,
+    buffer_len_table, check_buffer_lens, check_routing_ids, checked_slot_next, combine_errors,
+    commit_checkpoint, finish_capture, new_checked, validate_max_seq, validate_routing_update,
+    validate_runner_dims,
 };
 
 #[test]
@@ -139,4 +140,73 @@ fn slot_cursor_and_combine_errors_preserve_boundaries_and_both_errs() {
         .contains("e2"));
     let both = combine_errors::<()>(Err("e1".into()), Err("e2".into())).unwrap_err();
     assert_eq!(both, "e1; secondary error: e2");
+}
+
+#[test]
+fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
+    // new_checked: validates both runner dims and max_seq
+    assert_eq!(
+        new_checked(64, 96, 5, 3, 128).expect("valid"),
+        (64, 96, 5, 3, 128)
+    );
+    assert_eq!(
+        new_checked(0, 96, 5, 3, 128).unwrap_err(),
+        "MoE dims must be positive multiples of 32"
+    );
+    assert_eq!(
+        new_checked(64, 96, 0, 3, 128).unwrap_err(),
+        "num_experts must be > 0 and top_k in 1..=65535"
+    );
+    assert_eq!(
+        new_checked(64, 96, 5, 3, 0).unwrap_err(),
+        "max_seq must be > 0"
+    );
+
+    // commit_checkpoint: missing checkpoint, overflow, and valid commit clearing checkpoint
+    let mut none_cp: Option<u32> = None;
+    assert_eq!(
+        commit_checkpoint(&mut none_cp, 1, 16).unwrap_err(),
+        "no active MTP checkpoint"
+    );
+    let mut ov_cp: Option<u32> = Some(15);
+    assert_eq!(
+        commit_checkpoint(&mut ov_cp, 2, 16).unwrap_err(),
+        "slot cursor exceeds max_seq"
+    );
+    assert_eq!(ov_cp, None, "take() clears checkpoint even on overflow");
+    let mut ok_cp: Option<u32> = Some(10);
+    assert_eq!(commit_checkpoint(&mut ok_cp, 3, 16).expect("ok"), 13);
+    assert_eq!(ok_cp, None, "commit clears checkpoint");
+
+    // buffer_len_table: distinct dims (ne=64, nf=96, nx=5, tk=3) so any field swap fails
+    let tbl = buffer_len_table(64, 96, 5, 3).expect("valid table");
+    let expected = [
+        ("x", 64usize),
+        ("out", 64),
+        ("gate_exps", 5 * 96 * 2 * 34),
+        ("up_exps", 5 * 96 * 2 * 34),
+        ("down_exps", 5 * 64 * 3 * 34),
+        ("top_ids", 3),
+        ("top_weights", 3),
+        ("hidden_mid", 3 * 96),
+        ("shexp_hidden", 96),
+        ("down_shexp", 64 * 3 * 34),
+        ("shexp_gate", 1),
+    ];
+    assert_eq!(tbl, expected);
+
+    // finish_capture: exact message and order for all 4 combinations
+    assert_eq!(finish_capture(Ok(()), Ok(42u32)).expect("ok"), 42);
+    assert_eq!(
+        finish_capture::<u32>(Ok(()), Err("sync_fail".into())).unwrap_err(),
+        "sync_fail"
+    );
+    assert_eq!(
+        finish_capture::<u32>(Err("launch_fail".into()), Ok(1)).unwrap_err(),
+        "launch_fail"
+    );
+    assert_eq!(
+        finish_capture::<u32>(Err("launch_fail".into()), Err("sync_fail".into())).unwrap_err(),
+        "launch_fail; secondary error: sync_fail"
+    );
 }
