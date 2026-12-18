@@ -947,7 +947,8 @@ fn validate_gguf_checksum_passes_and_rejects_corrupt_and_non_gguf() {
     .expect("checksum json write");
     let json_written = String::from_utf8(json_buf).expect("utf8");
     assert!(
-        json_written.contains("\"tensor_digest_fold\":\"baf64a65eb34ddda\""),
+        json_written.contains("\"tensor_digest_fold\":\"baf64a65eb34ddda\"")
+            && json_written.contains("\"tensor_count\":2"),
         "{json_written}"
     );
     let write_err = run_with_checksum_to(

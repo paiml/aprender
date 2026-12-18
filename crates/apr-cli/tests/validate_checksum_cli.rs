@@ -48,4 +48,27 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
         stdout.contains("fold=0fcbfca189851678"),
         "expected literal XXH64 fold digest on stdout, got: {stdout}"
     );
+
+    // JSON mode on the same leading-zero fold fixture kills `{fold:016x} -> {fold:x}`
+    // and `tensor_count` off-by-one mutations.
+    let json_out = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args([
+            "validate",
+            gguf.path().to_str().expect("utf8"),
+            "--checksum",
+            "--json",
+        ])
+        .output()
+        .expect("spawn apr validate --checksum --json");
+    assert!(
+        json_out.status.success(),
+        "apr validate --checksum --json failed: stderr={}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let json_stdout = String::from_utf8(json_out.stdout).expect("utf8 json stdout");
+    assert!(
+        json_stdout.contains("\"tensor_digest_fold\":\"0fcbfca189851678\"")
+            && json_stdout.contains("\"tensor_count\":2"),
+        "expected zero-padded 16-char fold and tensor_count=2 in JSON, got: {json_stdout}"
+    );
 }
