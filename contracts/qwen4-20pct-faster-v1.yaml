@@ -33,7 +33,7 @@ equations:
 
   statistical_dominance_and_idle_host:
     formula: |
-      n_warmup >= 1 AND (n_runs_min >= 15 OR (n_measured >= 5 AND bootstrap_95_lb_ratio >= 1.20 AND sample_cv_pct <= 5.0))
+      n_warmup >= 1 AND sample_cv_pct <= 5.0 AND (n_runs_min >= 15 OR (n_measured >= 5 AND bootstrap_95_lb_ratio >= 1.20))
       AND competitor_pin_max_age_days <= 14
       AND interleaved_abab == true AND idle_host_check == true
       AND (min(apr_tps) >= 1.20 * max(comp_tps) OR bootstrap_95_lb_ratio >= 1.20)

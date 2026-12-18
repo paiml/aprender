@@ -49,7 +49,7 @@ fn f_q4f_002_statistical_dominance_and_pin_age() {
     assert_eq!(
         doc["equations"]["statistical_dominance_and_idle_host"]["formula"].as_str(),
         Some(
-            "n_warmup >= 1 AND (n_runs_min >= 15 OR (n_measured >= 5 AND bootstrap_95_lb_ratio >= 1.20 AND sample_cv_pct <= 5.0))\n\
+            "n_warmup >= 1 AND sample_cv_pct <= 5.0 AND (n_runs_min >= 15 OR (n_measured >= 5 AND bootstrap_95_lb_ratio >= 1.20))\n\
              AND competitor_pin_max_age_days <= 14\n\
              AND interleaved_abab == true AND idle_host_check == true\n\
              AND (min(apr_tps) >= 1.20 * max(comp_tps) OR bootstrap_95_lb_ratio >= 1.20)\n\
