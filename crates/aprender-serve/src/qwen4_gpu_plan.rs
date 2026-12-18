@@ -1,0 +1,46 @@
+//! Pure-CPU (always compiled, no CUDA feature required) validators for `qwen4_gpu_runner` (#8079).
+#[rustfmt::skip]
+pub(crate) fn combine_errors<T>(first: Result<(), String>, second: Result<T, String>) -> Result<T, String> {
+    match (first, second) {
+        (Err(e), Err(se)) => Err(format!("{e}; stream sync also failed: {se}")),
+        (Err(e), Ok(_)) => Err(e), (Ok(()), Err(se)) => Err(se), (Ok(()), Ok(v)) => Ok(v),
+    }
+}
+#[rustfmt::skip]
+pub(crate) fn checked_gdn_state_elems(nv: usize, dv: usize, dk: usize) -> Result<usize, String> {
+    nv.checked_mul(dv).and_then(|v| v.checked_mul(dk)).ok_or_else(|| "state_elems overflow".into())
+}
+#[rustfmt::skip]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_gdn_step(nk: usize, dk: usize, nv: usize, dv: usize, lens: [usize; 5], dt_f32: bool, a_f32: bool, dt_b: usize, a_b: usize) -> Result<(usize, usize), String> {
+    let qk_n = nk.checked_mul(dk).ok_or_else(|| "GDN qk size overflow".to_string())?;
+    let v_n = nv.checked_mul(dv).ok_or_else(|| "GDN v size overflow".to_string())?;
+    if lens != [qk_n, qk_n, v_n, nv, nv] { return Err("GDN input slice length mismatch".into()); }
+    let nv_bytes = nv.checked_mul(4).ok_or_else(|| "nv byte size overflow".to_string())?;
+    if !dt_f32 || !a_f32 || dt_b < nv_bytes || a_b < nv_bytes { return Err("ssm_dt.bias / ssm_a must be F32 with >= num_v_heads elements".into()); }
+    Ok((qk_n, v_n))
+}
+#[rustfmt::skip]
+fn check_moe_dims(is_q8: bool, valid_dtype: bool, ne: usize, nf: usize, nx: usize, tk: usize) -> Result<(u32, u32, u32, u32, usize, usize), String> {
+    if !valid_dtype { return Err("MoE GPU kernel requires uniform Q8_0 or Q4_K expert weights".into()); }
+    if nx == 0 || tk == 0 || tk > nx || tk > 65_535 { return Err("MoE top_k must be in 1..=min(num_experts, 65535)".into()); }
+    let u = |v: usize, m: &str| u32::try_from(v).map_err(|_| m.to_string());
+    let (ne_u, nf_u, nx_u, tk_u) = (u(ne, "MoE dim overflows u32")?, u(nf, "MoE dim overflows u32")?, u(nx, "num_experts overflows u32")?, u(tk, "MoE dim overflows u32")?);
+    let (blk_sz, blk_b) = if is_q8 { (32usize, 34usize) } else { (256usize, 144usize) };
+    if ne == 0 || nf == 0 || ne % blk_sz != 0 || nf % blk_sz != 0 { return Err("MoE dims not aligned to quant block".into()); }
+    Ok((ne_u, nf_u, nx_u, tk_u, blk_sz, blk_b))
+}
+#[rustfmt::skip]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_moe_step(is_q8: bool, valid_dtype: bool, ne: usize, nf: usize, nx: usize, tk: usize, lens: [usize; 3], top_ids: &[u32], w_lens: [usize; 4]) -> Result<(u32, u32, u32, u32, usize), String> {
+    let (ne_u, nf_u, nx_u, tk_u, blk_sz, blk_b) = check_moe_dims(is_q8, valid_dtype, ne, nf, nx, tk)?;
+    if lens[0] != ne || top_ids.len() != tk || lens[1] != tk || lens[2] != nf { return Err("MoE input slice length mismatch".into()); }
+    if top_ids.iter().any(|&id| id >= nx_u) { return Err("top_ids entry out of range (>= num_experts)".into()); }
+    let mul = |xs: &[usize]| xs.iter().try_fold(1usize, |a, &v| a.checked_mul(v)).ok_or_else(|| "MoE size overflow".to_string());
+    let (gu_b, dn_b, sh_b, mid_n) = (mul(&[nx, nf, ne / blk_sz, blk_b])?, mul(&[nx, ne, nf / blk_sz, blk_b])?, mul(&[ne, nf / blk_sz, blk_b])?, mul(&[tk, nf])?);
+    if w_lens[0] < gu_b || w_lens[1] < gu_b || w_lens[2] < dn_b || w_lens[3] < sh_b { return Err("resident MoE weight buffer shorter than expected".into()); }
+    Ok((ne_u, nf_u, nx_u, tk_u, mid_n))
+}
+#[cfg(test)]
+#[path = "qwen4_gpu_plan_tests.rs"]
+mod tests;
