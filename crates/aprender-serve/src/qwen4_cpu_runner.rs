@@ -57,7 +57,9 @@ fn init_ple_from_md(md: &std::collections::HashMap<String, GGUFValue>, c: &Qwen4
         let tables = PleHashTables { multipliers, heads: sizes.into_iter().zip(offsets).collect() };
         Ok(Some((ng.clone(), PleGgufState::new_with_tables(&ng, tables, hc.count, hc.hidden, k, hc.eps)?)))
     } else {
-        ng.ngram_vocab_size_base = u("qwen4exp.ple.ngram_vocab_size_base")?;
+        ng.ngram_vocab_size_base = u("qwen4exp.ple.ngram_vocab_size_base").or_else(|_| {
+            u64_arr(md, "qwen4exp.ple.head_vocab_sizes")?.first().copied().ok_or_else(|| "missing ple vocab size base".to_string())
+        })?;
         ng.seed = u("qwen4exp.ple.seed")?;
         Ok(Some((ng.clone(), PleGgufState::new(&ng, hc.count, hc.hidden, k, hc.eps)?)))
     }

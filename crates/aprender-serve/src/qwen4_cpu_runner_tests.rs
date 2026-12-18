@@ -490,6 +490,10 @@ fn ple_loads_without_seed_using_gguf_hash_tables() {
     seeded_md.insert("qwen4exp.ple.seed".into(), GGUFValue::UInt64(42));
     seeded_md.insert("qwen4exp.ple.ngram_vocab_size_base".into(), GGUFValue::UInt64(5));
     assert_eq!(init_ple_from_md(&seeded_md, runner.config(), runner.hc).expect("seeded PLE loads").unwrap().0.seed, 42);
+    let mut seeded_hv = runner.reader().metadata().clone();
+    for k in ["qwen4exp.ple.layer_multipliers", "qwen4exp.ple.head_offsets"] { seeded_hv.remove(k); }
+    seeded_hv.insert("qwen4exp.ple.seed".into(), GGUFValue::UInt64(42));
+    assert_eq!(init_ple_from_md(&seeded_hv, runner.config(), runner.hc).expect("seeded via head_vocab_sizes[0]").unwrap().0.ngram_vocab_size_base, 5);
     let mut bad_off = runner.reader().metadata().clone();
     bad_off.insert("qwen4exp.ple.head_offsets".into(), GGUFValue::Array(vec![GGUFValue::UInt64(0); 5]));
     assert!(init_ple_from_md(&bad_off, runner.config(), runner.hc).unwrap_err().contains("head_offsets len"));
