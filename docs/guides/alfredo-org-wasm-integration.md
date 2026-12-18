@@ -11,9 +11,9 @@ This guide explains how to host the exact same `aprender-web.wasm` binary shippe
 
 Implement against these three provable contracts (validated via `pv validate`):
 
-1. **[contracts/org-storage-api-v1.yaml](../../contracts/org-storage-api-v1.yaml)** — `/v1/meta`, BFF auth & CSRF, orgs/projects, `OrgCapabilities` (`ETag`, typed `402`/`403` errors), org panels, append-only audit log, and objects/revisions (`If-Match`, cross-org `404`).
-2. **[contracts/org-storage-uploads-sse-v1.yaml](../../contracts/org-storage-uploads-sse-v1.yaml)** — object lifecycle state machine (`pending -> committed -> tombstoned -> purged`), quota reservation/release, resumable multi-GB multipart uploads, `size_bytes_str` JSON safety, scoped `Idempotency-Key`, presigned downloads, bucket CORS, and `fetch`+`ReadableStream` SSE telemetry.
-3. **[contracts/unified-wasm-workbench-v1.yaml](../../contracts/unified-wasm-workbench-v1.yaml)** — browser security model, Dedicated Worker OPFS+IndexedDB tenant isolation `(issuer, org_id, actor_id)`, declarative v1 Notebooks (zero raw HTML), `boot.js` shim gate, and conformance criteria.
+1. `contracts/org-storage-api-v1.yaml` (`UW-01`) — `/v1/meta`, BFF auth & CSRF, orgs/projects, `OrgCapabilities` (`ETag`, typed `402`/`403` errors), org panels, append-only audit log, and objects/revisions (`If-Match`, cross-org `404`).
+2. `contracts/org-storage-uploads-sse-v1.yaml` (`UW-02`) — object lifecycle state machine (`pending -> committed -> tombstoned -> purged`), quota reservation/release, resumable multi-GB multipart uploads, `size_bytes_str` JSON safety, scoped `Idempotency-Key`, presigned downloads, bucket CORS, and `fetch`+`ReadableStream` SSE telemetry.
+3. `contracts/unified-wasm-workbench-v1.yaml` (`UW-03`) — browser security model, CSP/CORS headers, Dedicated Worker OPFS+IndexedDB tenant isolation `(issuer, org_id, actor_id)`, declarative v1 Notebooks (zero raw HTML), `boot.js` shim gate, and conformance criteria.
 
 ---
 
@@ -95,6 +95,7 @@ Because the workbench enforces a zero-JS CSP, custom org panels use two explicit
 
 `aprender-web` consumes SSE via **`fetch` + `ReadableStream`** (never `EventSource`) so `X-Apr-Org-Id` and auth headers/cookies work uniformly:
 
+- Emit typed SSE event names: `event: metric_step` (step telemetry JSON), `event: run_status` (lifecycle transitions), and `event: run_error` (typed terminal error).
 - Support `Last-Event-ID` resume header and `?max_hz=10` server-side step downsampling.
 - Emit periodic `: keepalive\n\n` comments so the client detects dead connections.
 - On `401`, the client refreshes the session and resumes from the last received `id:`.
@@ -103,14 +104,10 @@ Because the workbench enforces a zero-JS CSP, custom org panels use two explicit
 
 ## 6. Verifying Compliance with `apr board conformance`
 
-Run the black-box conformance suite against your staging deployment (the same suite CI runs against local `apr board`):
+Run the black-box conformance suite (`UW-13`) against your staging deployment (the same suite CI runs against local `apr board`):
 
 ```bash
-apr board conformance \
-  --url https://staging-api.example-org.com \
-  --org-a org_alpha \
-  --org-b org_beta \
-  --cookie-jar /path/to/staging-cookies.txt
+apr board conformance --url https://staging-api.example-org.com
 ```
 
 ### Mandatory Checks Verified by the Runner
@@ -119,7 +116,7 @@ apr board conformance \
 |---|---|
 | Cross-org object read/write | `404 Not Found` (never `403` or `200`) |
 | Viewer mutation attempt | `403 Forbidden` with `{code, required_action, quota}` |
-| Over-quota upload init | `402` or `413` with `{code, required_action, quota}` |
+| Over-quota upload init | `402` with `{code, required_action, quota}` or `413 Payload Too Large` |
 | `Idempotency-Key` body mismatch | `409 Conflict` |
 | Path `{org}` vs `X-Apr-Org-Id` mismatch | `400 Bad Request` |
 | Mutating cookie request missing `X-Apr-Requested-With: 1` | `403 Forbidden` |
