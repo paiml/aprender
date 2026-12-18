@@ -454,16 +454,14 @@ pub fn list_tensors(
         }
     }
 
-    // For GGUF without --stats, parse header prefix only (Q4-VERB-01 — zero tensor-data reads)
+    // For GGUF without --stats, parse header only (Q4-VERB-01 — zero tensor-data reads)
     if !options.compute_stats && matches!(FormatType::from_magic(path), Ok(FormatType::Gguf)) {
         let file_len = std::fs::metadata(path)?.len();
-        let reader = GgufReader::from_file_header(path).map_err(|e| AprenderError::FormatError {
-            message: match e {
-                AprenderError::FormatError { message } => {
-                    format!("Failed to parse GGUF: {message}")
-                }
-                other => format!("Failed to parse GGUF: {other}"),
-            },
+        let reader = GgufReader::from_file_header(path).map_err(|e| match e {
+            AprenderError::FormatError { message } => {
+                AprenderError::FormatError { message: format!("Failed to parse GGUF: {message}") }
+            }
+            other => AprenderError::FormatError { message: format!("Failed to parse GGUF: {other}") },
         })?;
         let mut result = list_tensors_gguf_reader(&reader, file_len, options)?;
         result.file = path.display().to_string();
@@ -548,94 +546,5 @@ mod f16_tests {
 }
 
 #[cfg(test)]
-mod gguf_header_only_tests {
-    use super::*;
-    use crate::format::rosetta::RosettaStone;
-    use std::io::Write;
-
-    fn write_sparse_gguf(path: &Path, payload_elems: u64, file_payload_bytes: u64) {
-        let mut f = File::create(path).expect("create sparse gguf");
-        let mut hdr = Vec::new();
-        hdr.extend_from_slice(b"GGUF");
-        hdr.extend_from_slice(&3u32.to_le_bytes());
-        hdr.extend_from_slice(&1u64.to_le_bytes());
-        hdr.extend_from_slice(&1u64.to_le_bytes());
-        let (k, v) = (b"general.architecture", b"qwen4exp");
-        hdr.extend_from_slice(&(k.len() as u64).to_le_bytes());
-        hdr.extend_from_slice(k);
-        hdr.extend_from_slice(&8u32.to_le_bytes());
-        hdr.extend_from_slice(&(v.len() as u64).to_le_bytes());
-        hdr.extend_from_slice(v);
-        let tn = b"blk.0.attn_q.weight";
-        hdr.extend_from_slice(&(tn.len() as u64).to_le_bytes());
-        hdr.extend_from_slice(tn);
-        hdr.extend_from_slice(&1u32.to_le_bytes());
-        hdr.extend_from_slice(&payload_elems.to_le_bytes());
-        hdr.extend_from_slice(&0u32.to_le_bytes());
-        hdr.extend_from_slice(&0u64.to_le_bytes());
-        let aligned = (hdr.len() + 31) & !31;
-        hdr.resize(aligned, 0);
-        f.write_all(&hdr).expect("write header");
-        f.set_len(aligned as u64 + file_payload_bytes)
-            .expect("set sparse len");
-    }
-
-    struct CountingReader<R> {
-        inner: R,
-        bytes_read: std::rc::Rc<std::cell::Cell<u64>>,
-    }
-
-    impl<R: std::io::Read> std::io::Read for CountingReader<R> {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            let n = self.inner.read(buf)?;
-            self.bytes_read.set(self.bytes_read.get() + n as u64);
-            Ok(n)
-        }
-    }
-
-    #[test]
-    fn gguf_header_only_reads_zero_tensor_payload_bytes() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("sparse_64m.gguf");
-        let elems = 16 * 1024 * 1024u64;
-        let bytes = elems * 4;
-        write_sparse_gguf(&path, elems, bytes);
-
-        let counter = std::rc::Rc::new(std::cell::Cell::new(0u64));
-        let cr = CountingReader {
-            inner: File::open(&path).expect("open sparse gguf"),
-            bytes_read: std::rc::Rc::clone(&counter),
-        };
-        let reader = GgufReader::from_reader_header(cr).expect("header-only parse");
-        assert!(
-            counter.get() <= reader.data_offset as u64,
-            "read {} bytes > data_offset {} (touched tensor payload)",
-            counter.get(),
-            reader.data_offset
-        );
-
-        let report = RosettaStone::new()
-            .inspect(&path)
-            .expect("header-only inspect");
-        assert_eq!(report.architecture.as_deref(), Some("qwen4exp"));
-        assert_eq!(report.tensors.len(), 1);
-        assert_eq!(report.tensors[0].size_bytes, bytes as usize);
-
-        let listed = list_tensors(&path, TensorListOptions::new()).expect("header-only tensors");
-        assert_eq!(listed.tensor_count, 1);
-        assert_eq!(listed.tensors[0].size_bytes, bytes as usize);
-    }
-
-    #[test]
-    fn gguf_header_only_still_refuses_truncated_and_oversized_elements() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let trunc = dir.path().join("truncated.gguf");
-        write_sparse_gguf(&trunc, 16 * 1024 * 1024, 4096);
-        assert!(RosettaStone::new().inspect(&trunc).is_err());
-        assert!(list_tensors(&trunc, TensorListOptions::new()).is_err());
-
-        let huge = dir.path().join("huge_elems.gguf");
-        write_sparse_gguf(&huge, 4_000_000_001, 4_000_000_001 * 4);
-        assert!(RosettaStone::new().inspect(&huge).is_err());
-    }
-}
+#[path = "gguf_header_only_tests.rs"]
+mod gguf_header_only_tests;

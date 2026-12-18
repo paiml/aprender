@@ -24,7 +24,7 @@ impl GgufReader {
             read_gguf_str_bytes(&mut reader, &mut buf)?;
             let off = read_exact_append(&mut reader, &mut buf, 4)?;
             let vt = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4]));
-            read_gguf_val_bytes(&mut reader, &mut buf, vt)?;
+            read_gguf_val_bytes(&mut reader, &mut buf, vt, 0)?;
         }
         for _ in 0..tensor_count {
             read_gguf_str_bytes(&mut reader, &mut buf)?;
@@ -500,63 +500,62 @@ impl GgufReader {
 }
 
 const MAX_GGUF_HEADER_BYTES: usize = 256 << 20;
+const MAX_GGUF_ARRAY_DEPTH: usize = 32;
 
 fn gguf_scalar_size(vtype: u32) -> Option<usize> {
     match vtype {
         0 | 1 | 7 => Some(1),
         2 | 3 => Some(2),
-        4 | 5 | 6 => Some(4),
-        10 | 11 | 12 => Some(8),
+        4..=6 => Some(4),
+        10..=12 => Some(8),
         _ => None,
     }
 }
 
 fn read_exact_append<R: Read>(r: &mut R, buf: &mut Vec<u8>, n: usize) -> Result<usize> {
     let start = buf.len();
-    let end = start.checked_add(n).filter(|&e| e <= MAX_GGUF_HEADER_BYTES).ok_or_else(|| {
-        AprenderError::FormatError {
+    let end = start
+        .checked_add(n)
+        .filter(|&e| e <= MAX_GGUF_HEADER_BYTES)
+        .ok_or_else(|| AprenderError::FormatError {
             message: format!("GGUF header exceeds {MAX_GGUF_HEADER_BYTES} bytes"),
-        }
-    })?;
+        })?;
     buf.resize(end, 0);
-    r.read_exact(&mut buf[start..end]).map_err(|e| AprenderError::FormatError {
-        message: format!("Truncated GGUF header: {e}"),
-    })?;
+    r.read_exact(&mut buf[start..end])
+        .map_err(|e| AprenderError::FormatError { message: format!("Truncated GGUF header: {e}") })?;
     Ok(start)
 }
 
 fn read_gguf_str_bytes<R: Read>(r: &mut R, buf: &mut Vec<u8>) -> Result<()> {
     let off = read_exact_append(r, buf, 8)?;
     let len = u64::from_le_bytes(buf[off..off + 8].try_into().unwrap_or([0; 8])) as usize;
-    read_exact_append(r, buf, len)?;
-    Ok(())
+    read_exact_append(r, buf, len).map(|_| ())
 }
 
-fn read_gguf_val_bytes<R: Read>(r: &mut R, buf: &mut Vec<u8>, vtype: u32) -> Result<()> {
-    if let Some(sz) = gguf_scalar_size(vtype) {
-        read_exact_append(r, buf, sz)?;
-        return Ok(());
+fn read_gguf_val_bytes<R: Read>(r: &mut R, buf: &mut Vec<u8>, vt: u32, depth: usize) -> Result<()> {
+    if depth > MAX_GGUF_ARRAY_DEPTH {
+        return Err(AprenderError::FormatError {
+            message: format!("GGUF array nesting depth exceeds {MAX_GGUF_ARRAY_DEPTH}"),
+        });
     }
-    match vtype {
+    if let Some(sz) = gguf_scalar_size(vt) {
+        return read_exact_append(r, buf, sz).map(|_| ());
+    }
+    match vt {
         8 => read_gguf_str_bytes(r, buf),
         9 => {
             let off = read_exact_append(r, buf, 12)?;
             let et = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4]));
             let cnt = u64::from_le_bytes(buf[off + 4..off + 12].try_into().unwrap_or([0; 8])) as usize;
             if let Some(sz) = gguf_scalar_size(et) {
-                let total = cnt.checked_mul(sz).ok_or_else(|| AprenderError::FormatError {
-                    message: "GGUF array size overflow".to_string(),
+                let total = cnt.checked_mul(sz).ok_or_else(|| {
+                    AprenderError::FormatError { message: "GGUF array size overflow".to_string() }
                 })?;
-                read_exact_append(r, buf, total)?;
+                read_exact_append(r, buf, total).map(|_| ())
             } else {
-                for _ in 0..cnt {
-                    read_gguf_val_bytes(r, buf, et)?;
-                }
+                (0..cnt).try_for_each(|_| read_gguf_val_bytes(r, buf, et, depth + 1))
             }
-            Ok(())
         }
-        _ => Err(AprenderError::FormatError {
-            message: format!("Unknown GGUF value type {vtype}"),
-        }),
+        _ => Err(AprenderError::FormatError { message: format!("Unknown GGUF value type {vt}") }),
     }
 }
