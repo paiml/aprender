@@ -59,7 +59,7 @@ equations:
     codomain: Result<SizeGateReceipt, GateFailure>
     invariants:
     - "F-UW03-003: boot.js raw size MUST be <= 6 KB, max line length <= 120 chars, with zero eval, new Function, or dynamic import()."
-    - "Wave 1 measures a hello-world aprender-present + aprender-viz .wasm.gz baseline before locking the numeric cap (target <= 1.5 MB); size gate verifies exact SHA-256 of the .wasm.gz embedded in apr board and enforces a cargo tree deny-list (forbidding serde_yaml-class parsers in wasm)."
+    - "Wave 1 (UW-08) measures a hello-world aprender-present + aprender-viz .wasm.gz baseline before locking the final bundle cap (target <= 1.5 MB for the full workbench .wasm.gz); UW-23 verifies exact SHA-256 of the embedded .wasm.gz and enforces a cargo tree deny-list (forbidding serde_yaml-class parsers in wasm)."
     preconditions:
     - "release wasm32-unknown-unknown build"
     postconditions:
@@ -94,6 +94,19 @@ equations:
     postconditions:
     - "conformance suite exits 0 only when all negative and positive gates pass"
 
+  csp_and_bucket_cors_headers:
+    formula: >-
+      csp_contains("default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", "frame-ancestors 'none'", "base-uri 'none'", "require-trusted-types-for 'script'") AND
+      'ETag' in bucket_cors_expose_headers
+    domain: "workbench HTML response CSP and S3/GCS bucket CORS"
+    codomain: Result<HeaderAudit, HeaderViolation>
+    invariants:
+    - "F-UW03-006: Workbench HTML responses enforce strict zero-JS CSP with Trusted Types, frame-ancestors 'none', base-uri 'none', and explicit connect-src/frame-src allowlists; object storage CORS exposes ETag for multipart uploads."
+    preconditions:
+    - "HTTP response headers from apr board or hosted org platform"
+    postconditions:
+    - "missing CSP directives or missing CORS ETag exposure fail conformance"
+
 falsification_tests:
   - id: F-UW03-001
     rule: Hybrid UI uses DOM <textarea> for Notebook/YAML, Canvas for charts, WCAG 2.2 AA keyboard nav, and zero raw HTML in v1 Notebook outputs.
@@ -107,16 +120,21 @@ falsification_tests:
     if_fails: Prefix all OPFS/IndexedDB handles with (issuer, org_id, actor_id) and enforce tenant_epoch guard.
   - id: F-UW03-003
     rule: boot.js is <= 6 KB raw, <= 120 chars/line, zero eval/dynamic import; embedded .wasm.gz matches SHA-256 and cargo tree deny-list.
-    prediction: Injecting eval('1'), a 150-char line, or serde_yaml into wasm fails the shim or size/tree gate.
-    test: scripts/verify_wasm_workbench_gates.sh --self-test
+    prediction: Injecting eval('1'), a 150-char line, or serde_yaml into wasm fails the UW-15/UW-23 shim or size/tree gate.
+    test: "UW-15/UW-23 gate: bash scripts/ci/check_wasm_workbench_gates.sh --self-test"
     if_fails: Trim boot.js, remove forbidden JS/crate dependencies, and rebuild embedded .wasm.gz.
   - id: F-UW03-004
-    rule: Native deterministic GATE passes evaluate_wasm_brick_budget(WasmBrickMetrics) for TEA reducer + layout.
+    rule: Native deterministic GATE passes aprender_present_core::wasm_perf_budget::evaluate_wasm_brick_budget(WasmBrickMetrics) for TEA reducer + layout.
     prediction: Inserting a 20 ms busy-loop in the reducer causes WasmBrickBudgetVerdict GATE to fail.
-    test: cargo test -p aprender-web-core --test wasm_brick_budget_gate
+    test: "UW-07 gate: cargo test -p aprender-web-core --test wasm_brick_budget_gate (invokes aprender-present-core::wasm_perf_budget)"
     if_fails: Profile and reduce reducer/layout allocation or per-frame CPU time within brick budget.
   - id: F-UW03-005
     rule: Local apr board enforces 127.0.0.1-only bind, Host/Origin checks, #token cookie exchange, --demo SYNTHETIC banner, and black-box conformance.
     prediction: Sending a DNS-rebinding Host header returns 403; flipping cross-org handler to 200/403 fails apr board conformance.
     test: apr board conformance --url http://127.0.0.1:8080
     if_fails: Enforce loopback bind, Host/Origin middleware, #token exchange, and SYNTHETIC demo watermark.
+  - id: F-UW03-006
+    rule: Workbench HTML emits strict CSP (Trusted Types, frame-ancestors none, base-uri none) and bucket CORS exposes ETag.
+    prediction: Omitting require-trusted-types-for or frame-ancestors from CSP fails conformance header audit.
+    test: apr board conformance --url http://127.0.0.1:8080 --filter csp_and_cors_headers
+    if_fails: Add required CSP directives to workbench HTML response and ExposeHeaders ETag to bucket CORS.
