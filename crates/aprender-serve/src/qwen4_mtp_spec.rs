@@ -5,7 +5,6 @@ use crate::qwen4_cpu_runner::Qwen4CpuRunner;
 use crate::qwen4_exp_attn::{AttnCache, OpResult};
 use crate::qwen4_mtp_cpu::verify_mtp_draft;
 use crate::qwen4_qmat::QMat;
-
 const MTP_REQUIRED: &str = "\
     nextn.enorm.weight nextn.hnorm.weight nextn.eh_proj.weight \
     nextn.hc_head_norm.weight nextn.hc_head_down.weight nextn.hc_head_up.weight \
@@ -24,7 +23,7 @@ pub struct MtpHeadSpec {
 }
 #[rustfmt::skip]
 impl MtpHeadSpec {
-    /// Verifies all 30 required `blk.{n_layer}` MTP tensors exist in `runner`'s GGUF header.
+    /// Verifies all 30 required `blk.{n_layer}` MTP tensors exist with valid `enorm`/`hnorm`/`eh_proj` shapes.
     pub fn from_runner(runner: &Qwen4CpuRunner) -> OpResult<Option<Self>> {
         let meta = &runner.config().meta;
         if meta.nextn_predict_layers == 0 { return Ok(None); }
@@ -32,6 +31,12 @@ impl MtpHeadSpec {
         for s in MTP_REQUIRED.split_whitespace() {
             let n = format!("blk.{il}.{s}");
             if runner.reader().locate(&n).is_none() { return Err(format!("missing required MTP tensor {n}")); }
+        }
+        let (h, ch) = (runner.hc_shape().hidden as u64, (runner.hc_shape().count * runner.hc_shape().hidden) as u64);
+        for (suf, want) in [("nextn.enorm.weight", &[h][..]), ("nextn.hnorm.weight", &[ch][..]), ("nextn.eh_proj.weight", &[h, 2 * h][..])] {
+            let n = format!("blk.{il}.{suf}");
+            let dims = &runner.reader().locate(&n).ok_or_else(|| format!("missing {n}"))?.dims;
+            if dims.as_slice() != want { return Err(format!("{n}: dims {dims:?} != {want:?}")); }
         }
         Ok(Some(Self { mtp_layer: il }))
     }
@@ -55,9 +60,7 @@ pub struct MtpDecodeTelemetry {
 #[rustfmt::skip]
 impl MtpDecodeTelemetry {
     /// Fraction of drafted tokens accepted (`0.0` when no drafts were proposed).
-    #[must_use] pub fn acceptance_rate(&self) -> f64 {
-        if self.speculative_tokens_drafted == 0 { 0.0 } else { self.speculative_tokens_accepted as f64 / self.speculative_tokens_drafted as f64 }
-    }
+    #[must_use] pub fn acceptance_rate(&self) -> f64 { if self.speculative_tokens_drafted == 0 { 0.0 } else { self.speculative_tokens_accepted as f64 / self.speculative_tokens_drafted as f64 } }
 }
 #[rustfmt::skip]
 fn argmax_token(logits: &[f32]) -> OpResult<u32> {
@@ -108,21 +111,17 @@ impl Qwen4MtpDecoder {
     }
     fn speculate_step<F>(&mut self, runner: &mut Qwen4CpuRunner, t0: u32, streams: &[f32], vocab: usize, max_new: usize, eos_id: Option<u32>, out: &mut Vec<u32>, tel: &mut MtpDecodeTelemetry, drafter: &mut F) -> OpResult<Option<(Vec<f32>, Vec<f32>)>>
     where F: FnMut(&mut Self, &Qwen4CpuRunner, u32, &[f32]) -> OpResult<u32> {
-        let mtp_snap = self.mtp_cache.clone();
-        let draft = drafter(self, runner, t0, streams)?;
+        let (mtp_snap, draft) = (self.mtp_cache.clone(), drafter(self, runner, t0, streams)?);
         tel.speculative_tokens_drafted += 1;
         let (l1, s1) = runner.forward_token_with_streams(t0)?;
         let state_snap = runner.snapshot_state();
         let (l2, s2) = runner.forward_token_with_streams(draft)?;
-        let ver = verify_mtp_draft(&[draft as usize], &[&l1, &l2], vocab).map_err(|e| e.to_string())?;
-        if ver.accepted_draft_count == 1 {
-            tel.speculative_tokens_accepted += 1;
-            out.push(draft);
+        if verify_mtp_draft(&[draft as usize], &[&l1, &l2], vocab).map_err(|e| e.to_string())?.accepted_draft_count == 1 {
+            tel.speculative_tokens_accepted += 1; out.push(draft);
             if eos_id == Some(draft) || out.len() == max_new { runner.restore_state(state_snap)?; return Ok(None); }
             return Ok(Some((l2, s2)));
         }
-        runner.restore_state(state_snap)?; self.mtp_cache = mtp_snap;
-        tel.speculative_rollbacks += 1;
+        runner.restore_state(state_snap)?; self.mtp_cache = mtp_snap; tel.speculative_rollbacks += 1;
         Ok(Some((l1, s1)))
     }
     /// Speculative greedy decode using a custom drafter closure (for deterministic accept/reject tests).

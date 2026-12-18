@@ -47,8 +47,46 @@ fn f32_bytes(len: usize, seed: usize, scale: f32, bias: f32) -> Vec<u8> {
         .collect()
 }
 
+fn push_tensor(
+    tensors: &mut Vec<(String, Vec<u64>, Vec<u8>)>,
+    omit: Option<&str>,
+    ov: Option<(&str, &[usize])>,
+    eh_off: usize,
+    name: &str,
+    row_major: &[usize],
+    seed: usize,
+    scale: f32,
+    bias: f32,
+) {
+    if omit == Some(name) {
+        return;
+    }
+    let shape = match ov {
+        Some((t, d)) if t == name => d,
+        _ => row_major,
+    };
+    let s = if name == "blk.2.nextn.eh_proj.weight" {
+        seed + eh_off
+    } else {
+        seed
+    };
+    let count: usize = shape.iter().product();
+    let ggml_dims: Vec<u64> = shape.iter().rev().map(|&d| d as u64).collect();
+    tensors.push((
+        name.to_string(),
+        ggml_dims,
+        f32_bytes(count, s, scale, bias),
+    ));
+}
+
 /// Writes a synthetic 2-trunk-layer (GDN+PLE, QSA) + optional 1-MTP-layer (`blk.2`) `qwen4exp` GGUF.
-fn write_mtp_qwen4_gguf(path: &Path, with_mtp: bool, omit_tensor: Option<&str>) {
+fn write_mtp_qwen4_gguf_custom(
+    path: &Path,
+    with_mtp: bool,
+    omit_tensor: Option<&str>,
+    override_shape: Option<(&str, &[usize])>,
+    eh_seed_offset: usize,
+) {
     let (vocab, h, hc, lr) = (16usize, 8usize, 2usize, 4usize);
     let (nh, nkv, hd, idh, inh) = (2usize, 1usize, 4usize, 4usize, 2usize);
     let (nk, nv, dk, dv, ck) = (1usize, 2usize, 4usize, 4usize, 3usize);
@@ -59,16 +97,17 @@ fn write_mtp_qwen4_gguf(path: &Path, with_mtp: bool, omit_tensor: Option<&str>) 
 
     let mut tensors: Vec<(String, Vec<u64>, Vec<u8>)> = Vec::new();
     let mut add = |name: &str, row_major: &[usize], seed: usize, scale: f32, bias: f32| {
-        if omit_tensor == Some(name) {
-            return;
-        }
-        let count: usize = row_major.iter().product();
-        let ggml_dims: Vec<u64> = row_major.iter().rev().map(|&d| d as u64).collect();
-        tensors.push((
-            name.to_string(),
-            ggml_dims,
-            f32_bytes(count, seed, scale, bias),
-        ));
+        push_tensor(
+            &mut tensors,
+            omit_tensor,
+            override_shape,
+            eh_seed_offset,
+            name,
+            row_major,
+            seed,
+            scale,
+            bias,
+        );
     };
 
     add("token_embd.weight", &[vocab, h], 1, 0.05, 0.0);
@@ -363,8 +402,17 @@ fn write_mtp_qwen4_gguf(path: &Path, with_mtp: bool, omit_tensor: Option<&str>) 
 struct TempGguf(PathBuf);
 impl TempGguf {
     fn new(tag: &str, with_mtp: bool, omit: Option<&str>) -> Self {
+        Self::custom(tag, with_mtp, omit, None, 0)
+    }
+    fn custom(
+        tag: &str,
+        with_mtp: bool,
+        omit: Option<&str>,
+        override_shape: Option<(&str, &[usize])>,
+        eh_seed_offset: usize,
+    ) -> Self {
         let p = std::env::temp_dir().join(format!("q4_mtp_spec_{tag}_{}.gguf", std::process::id()));
-        write_mtp_qwen4_gguf(&p, with_mtp, omit);
+        write_mtp_qwen4_gguf_custom(&p, with_mtp, omit, override_shape, eh_seed_offset);
         Self(p)
     }
 }
@@ -408,6 +456,23 @@ fn mtp_refuses_missing_nextn_tensor_fail_closed() {
 }
 
 #[test]
+fn mtp_refuses_wrong_enorm_hnorm_and_eh_proj_shapes_at_load() {
+    for (tag, tensor, bad_dims) in [
+        ("short_enorm", "blk.2.nextn.enorm.weight", &[4usize][..]),
+        ("long_enorm", "blk.2.nextn.enorm.weight", &[12usize][..]),
+        ("short_hnorm", "blk.2.nextn.hnorm.weight", &[8usize][..]),
+        ("bad_eh", "blk.2.nextn.eh_proj.weight", &[4usize, 16][..]),
+    ] {
+        let f = TempGguf::custom(tag, true, None, Some((tensor, bad_dims)), 0);
+        let runner = Qwen4CpuRunner::open(&f.0, 32).expect("open");
+        let err = Qwen4MtpDecoder::from_runner(&runner)
+            .err()
+            .expect("crafted shape must fail closed at load");
+        assert!(err.contains(tensor), "{tag}: got {err}");
+    }
+}
+
+#[test]
 fn mtp_native_blk_nextn_matches_autoregressive_token_for_token() {
     let f = TempGguf::new("native_blk2", true, None);
     let mut runner = Qwen4CpuRunner::open(&f.0, 32).expect("open");
@@ -415,6 +480,19 @@ fn mtp_native_blk_nextn_matches_autoregressive_token_for_token() {
     assert!(mtp.is_enabled());
     assert_eq!(mtp.mtp_layer(), Some(2));
     assert!(mtp.draft_token(&runner, 1, &[0.0; 4]).is_err());
+
+    // Pin direct blk.2 draft output so mutating mtp_layer index goes red.
+    let (_, streams) = runner.forward_token_with_streams(1).expect("fwd");
+    let d_base = mtp.draft_token(&runner, 1, &streams).expect("draft base");
+    let f_alt = TempGguf::custom("native_blk2_alt", true, None, None, 11);
+    let r_alt = Qwen4CpuRunner::open(&f_alt.0, 32).expect("open alt");
+    let mut mtp_alt = Qwen4MtpDecoder::from_runner(&r_alt).expect("mtp alt");
+    let d_alt = mtp_alt.draft_token(&r_alt, 1, &streams).expect("draft alt");
+    assert!(d_base < 16 && d_alt < 16);
+    assert_ne!(
+        d_base, d_alt,
+        "draft_token must read blk.2.nextn.eh_proj.weight"
+    );
 
     let greedy = runner.generate_greedy(&[1, 3], 6, None).expect("greedy");
     let (out, tel) = mtp
