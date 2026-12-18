@@ -559,8 +559,13 @@ fn assert_mtp_telemetry_and_equivalence(
     assert!(tel.mtp_enabled);
     assert_eq!(tel.mtp_layer, Some(2));
     assert!(tel.mtp_drafted_tokens > 0, "expected >=1 drafted token: {tel:?}");
+    assert_eq!(tel.mtp_accepted_tokens + tel.mtp_rollbacks, tel.mtp_drafted_tokens);
     assert!(!tel.cuda_graph_captured);
     assert_eq!(tel.completion_tokens, mtp_toks.len());
+    let expected_e2e = tel.completion_tokens as f64 / (tel.elapsed_ms / 1000.0);
+    assert!((tel.e2e_tok_s - expected_e2e).abs() < 1e-6, "e2e_tok_s mismatch: {tel:?}");
+    let (z_toks, _, z_tel) = sess.generate_with_telemetry("2+2", 0).expect("max_tokens=0");
+    assert!(z_toks.is_empty() && z_tel.completion_tokens == 0 && z_tel.e2e_tok_s == 0.0);
 
     // Exact token-for-token equivalence against standard greedy autoregressive decode
     let mut ref_runner = realizar::qwen4_cpu_runner::Qwen4CpuRunner::open(&m1, 64).expect("open ref runner");

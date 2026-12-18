@@ -28,7 +28,8 @@ pub(crate) struct Qwen4RunTelemetry {
     pub(crate) prompt_tokens: usize,
     pub(crate) completion_tokens: usize,
     pub(crate) elapsed_ms: f64,
-    pub(crate) decode_tok_s: f64,
+    /// End-to-end throughput (`completion_tokens / total_elapsed_secs`, including prefill).
+    pub(crate) e2e_tok_s: f64,
 }
 
 #[cfg(feature = "inference")]
@@ -170,7 +171,7 @@ impl Qwen4CpuSession {
             (toks, tel)
         };
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        let decode_tok_s = if elapsed_ms > 0.0 {
+        let e2e_tok_s = if elapsed_ms > 0.0 {
             generated.len() as f64 / (elapsed_ms / 1000.0)
         } else {
             0.0
@@ -188,7 +189,7 @@ impl Qwen4CpuSession {
             prompt_tokens: prompt_tokens.len(),
             completion_tokens: generated.len(),
             elapsed_ms,
-            decode_tok_s,
+            e2e_tok_s,
         };
         Ok((generated, text, tel))
     }
