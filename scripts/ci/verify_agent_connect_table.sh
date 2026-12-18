@@ -14,14 +14,14 @@ verify_file() {
 
   awk -F'\t' -v req="${REQUIRED_AGENTS}" '
     function valid_date(d,    y, m, day, maxd) {
-      if (d !~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/) return 0
+      if (d !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) return 0
       y = substr(d, 1, 4) + 0; m = substr(d, 6, 2) + 0; day = substr(d, 9, 2) + 0
       if (m < 1 || m > 12 || day < 1) return 0
       maxd = (m == 2) ? ((y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) ? 29 : 28) : ((m == 4 || m == 6 || m == 9 || m == 11) ? 30 : 31)
       return (day <= maxd)
     }
     BEGIN {
-      n = split(req, arr, " "); for (i = 1; i <= n; i++) need[arr[i]] = 1
+      req_n = split(req, arr, " "); for (i = 1; i <= req_n; i++) need[arr[i]] = 1
       rows = 0; bad = 0; hdr_ok = 0
     }
     NR == 1 {
@@ -36,7 +36,11 @@ verify_file() {
     {
       rows++
       if (NF != 8) { print "FAIL: line " NR " expected 8 cols, got " NF > "/dev/stderr"; bad = 1; next }
-      for (i = 1; i <= 8; i++) if ($i == "") { print "FAIL: line " NR " empty col " i > "/dev/stderr"; bad = 1 }
+      for (i = 1; i <= 8; i++) {
+        if ($i == "") { print "FAIL: line " NR " empty col " i > "/dev/stderr"; bad = 1 }
+        if ($i ~ /^[[:space:]]/ || $i ~ /[[:space:]]$/) { print "FAIL: line " NR " untrimmed col " i > "/dev/stderr"; bad = 1 }
+      }
+      if (!($1 in need)) { print "FAIL: line " NR " unsupported agent: " $1 > "/dev/stderr"; bad = 1 }
       if ($2 != "anthropic_messages" && $2 != "openai_chat" && $2 != "openai_responses" && $2 != "ollama_chat") {
         print "FAIL: line " NR " invalid protocol: " $2 > "/dev/stderr"; bad = 1
       }
@@ -59,20 +63,24 @@ verify_file() {
       if (rows == 0) { print "FAIL: no data rows" > "/dev/stderr"; exit 2 }
       for (a in need) if (!(a in seen)) { print "FAIL: missing required agent " a > "/dev/stderr"; bad = 1 }
       if (!hdr_ok || bad) exit 1
+      printf "%d/%d\n", rows, req_n
     }
   ' "${target}"
 }
 
+SELF_TEST_PASSED=0
 assert_rc() {
   local want="$1" label="$2"; shift 2
   local rc=0
-  "$@" 2>/dev/null || rc=$?
+  "$@" >/dev/null 2>&1 || rc=$?
   [[ "${rc}" -eq "${want}" ]] || { echo "SELF-TEST FAIL (${label}): expected rc=${want}, got ${rc}" >&2; return 1; }
+  SELF_TEST_PASSED=$((SELF_TEST_PASSED + 1))
 }
 
 run_self_test() {
   local tmpdir; tmpdir="$(mktemp -d)"
-  trap 'rm -rf "${tmpdir:-}"' RETURN
+  trap 'rm -rf "${tmpdir:-}"' EXIT RETURN
+  SELF_TEST_PASSED=0
 
   local valid="${tmpdir}/valid.tsv"
   cat > "${valid}" <<'EOF'
@@ -83,13 +91,16 @@ opencode	openai_chat	opencode.json	json	provider.apr.options.baseURL	write	2026-
 cline	openai_chat	VSCode globalStorage	json	openAiBaseUrl	print_steps	2026-12-18	https://docs.cline.bot/provider-config/openai-compatible
 EOF
 
-  verify_file "${valid}"
+  assert_rc 0 "valid fixture" verify_file "${valid}"
   : > "${tmpdir}/empty.tsv"
   assert_rc 2 "empty file" verify_file "${tmpdir}/empty.tsv"
   printf 'agent\tprotocol\tconfig_path\tformat\tkey_path\tmode\tverified_date\tsource_url\n   \n' > "${tmpdir}/blank.tsv"
   assert_rc 2 "blank-only rows" verify_file "${tmpdir}/blank.tsv"
   grep -v '^cline' "${valid}" > "${tmpdir}/missing.tsv"
   assert_rc 1 "missing cline" verify_file "${tmpdir}/missing.tsv"
+  cp "${valid}" "${tmpdir}/extra_agent.tsv"
+  printf 'foo\topenai_chat\tfoo.json\tjson\tk\twrite\t2026-12-18\thttps://example.com\n' >> "${tmpdir}/extra_agent.tsv"
+  assert_rc 1 "unsupported 5th agent" verify_file "${tmpdir}/extra_agent.tsv"
   cp "${valid}" "${tmpdir}/dup.tsv"
   printf 'cline\topenai_chat\tp\tjson\tk\tprint_steps\t2026-12-18\thttps://example.com\n' >> "${tmpdir}/dup.tsv"
   assert_rc 1 "duplicate agent" verify_file "${tmpdir}/dup.tsv"
@@ -103,12 +114,20 @@ EOF
   assert_rc 1 "non-leap 2026-02-29" verify_file "${tmpdir}/bad_leap.tsv"
   sed 's/2026-12-18/2100-02-29/' "${valid}" > "${tmpdir}/bad_century.tsv"
   assert_rc 1 "century non-leap 2100-02-29" verify_file "${tmpdir}/bad_century.tsv"
+  sed 's/2026-12-18/2026-1-8/' "${valid}" > "${tmpdir}/bad_date_fmt.tsv"
+  assert_rc 1 "bad date format" verify_file "${tmpdir}/bad_date_fmt.tsv"
   sed 's|https://|http://|' "${valid}" > "${tmpdir}/bad_url.tsv"
   assert_rc 1 "non-https url" verify_file "${tmpdir}/bad_url.tsv"
   sed '1s/source_url/bad_col/' "${valid}" > "${tmpdir}/bad_hdr.tsv"
   assert_rc 1 "bad header" verify_file "${tmpdir}/bad_hdr.tsv"
+  sed '2s/\thttps:.*//' "${valid}" > "${tmpdir}/bad_nf.tsv"
+  assert_rc 1 "wrong column count" verify_file "${tmpdir}/bad_nf.tsv"
+  sed '2s/\.claude\/settings\.local\.json//' "${valid}" > "${tmpdir}/empty_col.tsv"
+  assert_rc 1 "empty field" verify_file "${tmpdir}/empty_col.tsv"
+  sed '2s/\.claude\/settings\.local\.json/.claude\/settings.local.json /' "${valid}" > "${tmpdir}/trailing_ws.tsv"
+  assert_rc 1 "trailing whitespace" verify_file "${tmpdir}/trailing_ws.tsv"
 
-  echo "SELF-TEST PASS: 12/12 assertions passed"
+  echo "SELF-TEST PASS: ${SELF_TEST_PASSED}/${SELF_TEST_PASSED} assertions passed"
 }
 
 main() {
@@ -116,8 +135,9 @@ main() {
     run_self_test
   else
     local target="${1:-${DEFAULT_TSV}}"
-    verify_file "${target}"
-    echo "PASS: ${target} verified (4/4 agents)"
+    local counts
+    counts="$(verify_file "${target}")"
+    echo "PASS: ${target} verified (${counts} agents)"
   fi
 }
 
