@@ -103,6 +103,24 @@ equations:
     - file_size(result) < file_size(model)
     lean_theorem: Theorems.QuantizePrecisionBound
 
+  quantize_plan_estimate_honesty:
+    formula: |
+      plan(file, scheme): (Path, QuantScheme) -> Result<PlanEstimate, ValidationFailed>
+        split_shard_complete(file) AND tensor_index_readable(file) AND
+        dominant_input_bpw(file) > target_bpw(scheme) AND
+        silent_f32_fallback == FALSE
+    domain: Complete model file with readable tensor index and target QuantScheme
+    codomain: Result<PlanEstimate, ValidationFailed>
+    invariants:
+    - "--plan NEVER silently falls back to flat F32 file_size * bpw / 32.0 when tensor index is unreadable (#9098)"
+    - "--plan refuses incomplete split GGUF shards (*-NNNNN-of-MMMMM.gguf missing sibling shards)"
+    - "--plan refuses inputs whose dominant tensor bits-per-weight is already <= target_bpw(scheme)"
+    preconditions:
+    - file.exists() AND split_shard_complete(file)
+    - tensor_index_readable(file) AND dominant_input_bpw(file) > target_bpw(scheme)
+    postconditions:
+    - estimated_output_bytes derived from actual tensor inventory, never flat F32 ratio
+
   merge_weight_conservation:
     formula: |
       merge(models, strategy): (Vec<AprModel>, MergeStrategy) -> Result<AprModel, MergeError>
@@ -214,6 +232,11 @@ falsification_tests:
   prediction: Interrupting pull mid-download leaves no partial file in final cache path
   test: Start pull, kill after 50%, verify cache path does not exist
   if_fails: Partial file left at final path (next load reads truncated model)
+- id: FALSIFY-MLC-007
+  rule: Quantize --plan refuses unparseable, incomplete split, or already-quantized inputs instead of falling back to F32 7.11x
+  prediction: Running apr quantize --plan --scheme q4k on an already-quantized 4-bit or incomplete split GGUF exits non-zero ValidationFailed
+  test: cargo test -p apr-cli quantize_plan_estimate_honesty
+  if_fails: Remove silent estimate_memory F32 fallback and enforce split-shard and dominant_input_bpw checks in quantize.rs
 
 kani_harnesses:
 - id: KANI-MLC-001
@@ -260,5 +283,5 @@ qa_gate:
   checks:
   - validation
   - falsification
-  pass_criteria: All 6 falsification tests pass
-  falsification: FALSIFY-MLC-001 through FALSIFY-MLC-006
+  pass_criteria: All 7 falsification tests pass
+  falsification: FALSIFY-MLC-001 through FALSIFY-MLC-007
