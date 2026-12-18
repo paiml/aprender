@@ -1,0 +1,105 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  references: ['Golub & Van Loan (2013). Matrix Computations, 4th ed., §1.3 (level-3 operations), §3.1 (triangular systems), §5.2 (Householder QR)']
+  created: '2026-12-18'
+  author: PAIML Engineering
+  description: f32 level-3 updates (syrk, syr2k, trmm, symm), Householder QR (factor, R, Q, solve) and the triangular solve trsm in aprender-solve
+equations:
+  blas3_f32:
+    formula: 'syrk(alpha, s, beta, c) = alpha * s + beta * c; one entry of C = alpha A A^T + beta C, where s is the dot product of two rows of A'
+    domain: A ∈ R^{n×k}, C ∈ R^{n×n}, f32, row-major; lengths n*k and n*n
+    codomain: Result<(), SolverError>, with the result written over C (over B for trmm)
+    note: the invariants hold in exact arithmetic; in f32 they hold to rounding, and exactly on the cases the obligations name
+    invariants:
+    - 'syrk(1, s, 0, c) = s'
+    - 'syrk(0, s, 1, c) = c'
+    - 'syrk(alpha, s, beta, 0) = alpha * s'
+  qr_householder_f32:
+    formula: 'beta(x, y) = -sqrt(x^2 + y^2); tau(x, y) = (beta(x, y) - x) / beta(x, y); the Householder reflector of the column [x, y] with x >= 0, which maps it to [beta(x, y), 0]'
+    domain: A ∈ R^{m×n} with m >= n, f32, row-major, length m*n
+    codomain: Result<QrFactorization, SolverError>
+    note: the invariants hold in exact arithmetic; in f32 they hold to rounding, and exactly on the cases the obligations name
+    invariants:
+    - 'beta(x, y)^2 = x^2 + y^2'
+    - 'tau(x, y) * beta(x, y) = beta(x, y) - x'
+  trsm_f32:
+    formula: 'x1(a, b1) = b1 / a; x2(a, c, d, b1, b2) = (b2 - c * x1(a, b1)) / d; forward substitution written out for the lower triangular [[a, 0], [c, d]]'
+    domain: A ∈ R^{n×n} triangular, B ∈ R^{n×nrhs}, f32, row-major; lengths n*n and n*nrhs
+    codomain: Result<TrsmResult, SolverError>
+    note: the invariants hold in exact arithmetic; in f32 they hold to rounding, and exactly on the cases the obligations name
+    invariants:
+    - 'a * x1(a, b1) = b1'
+    - 'c * x1(a, b1) + d * x2(a, c, d, b1, b2) = b2'
+proof_obligations:
+- id: DB3F32-INV-001
+  type: invariant
+  property: syrk and syr2k give the exact update on whole-number cases, and write both halves of C
+  formal: 'A = [[1,2],[3,4]], C = [[1,1],[1,1]] ⇒ syrk(alpha=2, beta=3) leaves C = [[13,25],[25,53]]; B = I, C = 0 ⇒ syr2k(alpha=1, beta=0) leaves C = A + A^T = [[2,5],[5,8]]'
+  applies_to: blas3_f32
+- id: DB3F32-INV-002
+  type: invariant
+  property: trmm reads only the lower triangle of A, diagonal included, and symm reads all of A as stored
+  formal: 'a = [2,9,3,4], B = [[1,2],[3,4]] ⇒ trmm(alpha=2) leaves B = [[4,8],[30,44]]; A = [[1,2],[2,3]], B = [[1],[2]], C = [[1],[1]] ⇒ symm(alpha=2, beta=1) leaves C = [[11],[17]]'
+  applies_to: blas3_f32
+- id: DB3F32-INV-003
+  type: invariant
+  property: A buffer whose length is not the product of its two sizes is BufferLengthMismatch, and nothing is written
+  formal: 'len(a) != n*k or len(c) != n*n ⇒ syrk = Err(BufferLengthMismatch) and C is unchanged; the same for each buffer of syr2k, trmm and symm'
+  applies_to: blas3_f32
+- id: DB3F32-INV-004
+  type: invariant
+  property: Exact QR factor, extracted R and Q, and solve on exactly representable cases, square and tall
+  formal: 'A = [[0,1],[2,3]] ⇒ R = [[-2,-3],[0,1]], Q = [[0,1],[-1,0]], Q R = A and solve(A·[1,2]) = [1,2]; A = [[0],[2]] ⇒ R = [[-2]], Q = [[0,-1],[-1,0]] and solve([0,6]) = [3]'
+  applies_to: qr_householder_f32
+- id: DB3F32-INV-005
+  type: invariant
+  property: A wide matrix or a wrong length is a typed error. A column whose norm below the diagonal row is under f32::EPSILON is left as it is, and the factorization still succeeds; solve then refuses at the largest row i whose |R_ii| is under f32::EPSILON, because it substitutes from the last row up. extract_q allocates m*m entries for any n, n = 0 included
+  formal: 'm < n ⇒ Err(QrNotTallSkinny); len(a) != m*n ⇒ Err(NotSquare); len(b) != m ⇒ solve(b) = Err(DimensionMismatch); A = 0 (2×2) ⇒ qr_factorize(A) is Ok and solve = Err(SingularMatrix(1))'
+  applies_to: qr_householder_f32
+- id: DB3F32-INV-006
+  type: invariant
+  property: trsm inverts a lower or an upper triangular product exactly on whole-number cases. Only the named triangle is read, and with a unit diagonal the stored diagonal is not read
+  formal: 'a = [2,9,3,4], B = [[2,4],[15,22]] ⇒ trsm(Lower, NonUnit) = [[1,2],[3,4]]; a = [2,3,9,4], b = [8,8] ⇒ trsm(Upper, NonUnit) = [1,2]; a = [7,9,3,7], b = [1,5] ⇒ trsm(Lower, Unit) = [1,2]'
+  applies_to: trsm_f32
+- id: DB3F32-INV-007
+  type: invariant
+  property: A wrong length is DimensionMismatch. With a non-unit diagonal, the first diagonal entry met whose magnitude is under f32::EPSILON gives SingularMatrix with its row; rows are met from 0 up for Lower and from n-1 down for Upper. With no right-hand side column nothing is solved, so nothing is refused. A NaN diagonal entry is not refused
+  formal: 'len(a) != n*n or len(b) != n*nrhs ⇒ Err(DimensionMismatch); nrhs > 0 and NonUnit and |a_ii| < eps at the first row i met ⇒ Err(SingularMatrix(i)); nrhs = 0 ⇒ Ok'
+  applies_to: trsm_f32
+falsification_tests:
+- id: FALSIFY-DB3F32-001
+  description: 'DB3F32-INV-001: exact syrk and syr2k'
+  test: cargo test -p aprender-solve --lib falsify_blas3_f32_syrk_and_syr2k_exact
+  prediction: 'C equals the whole-number values exactly, both halves'
+  if_fails: 'the update, the scaling by beta or the mirrored write changed'
+- id: FALSIFY-DB3F32-002
+  description: 'DB3F32-INV-002: exact trmm and symm, and which entries of A they read'
+  test: cargo test -p aprender-solve --lib falsify_blas3_f32_trmm_and_symm_exact
+  prediction: 'B and C equal the whole-number values exactly; the upper entry of a is ignored by trmm'
+  if_fails: 'a loop bound changed'
+- id: FALSIFY-DB3F32-003
+  description: 'DB3F32-INV-003: bad lengths give BufferLengthMismatch and leave the output alone'
+  test: cargo test -p aprender-solve --lib falsify_blas3_f32_bad_lengths_are_typed_errors
+  prediction: 'Err(BufferLengthMismatch) for each buffer, output unchanged'
+  if_fails: 'a length check was removed or moved after a write'
+- id: FALSIFY-DB3F32-004
+  description: 'DB3F32-INV-004: exact QR, extracted parts and solve'
+  test: cargo test -p aprender-solve --lib falsify_qr_f32_exact_factor_and_solve
+  prediction: 'R, Q and x equal the expected values exactly'
+  if_fails: 'the reflector, its sign choice, an extract function or the substitution changed'
+- id: FALSIFY-DB3F32-005
+  description: 'DB3F32-INV-005: QR errors and the rank-deficient case'
+  test: cargo test -p aprender-solve --lib falsify_qr_f32_errors_and_rank_deficiency
+  prediction: 'QrNotTallSkinny, NotSquare, DimensionMismatch, and SingularMatrix at the last small diagonal entry'
+  if_fails: 'a check was removed, or the substitution order changed'
+- id: FALSIFY-DB3F32-006
+  description: 'DB3F32-INV-006: exact trsm, lower, upper and unit'
+  test: cargo test -p aprender-solve --lib falsify_trsm_f32_exact_lower_upper_and_unit
+  prediction: 'X equals the whole-number values exactly'
+  if_fails: 'a substitution, or which triangle it reads, changed'
+- id: FALSIFY-DB3F32-007
+  description: 'DB3F32-INV-007: trsm errors, and what is not refused'
+  test: cargo test -p aprender-solve --lib falsify_trsm_f32_errors_and_what_is_not_refused
+  prediction: 'DimensionMismatch; SingularMatrix at the first row met; Ok with no column; NaN out for a NaN diagonal'
+  if_fails: 'a check was removed or added: update the contract with it'
