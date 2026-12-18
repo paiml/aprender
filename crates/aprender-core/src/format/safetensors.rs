@@ -26,7 +26,15 @@ fn list_tensors_gguf(data: &[u8], options: TensorListOptions) -> Result<TensorLi
             other => format!("Failed to parse GGUF: {other}"),
         },
     })?;
+    list_tensors_gguf_reader(&reader, data.len() as u64, options)
+}
 
+/// List tensors from a parsed GGUF header without requiring tensor payload bytes (Q4-VERB-01).
+fn list_tensors_gguf_reader(
+    reader: &GgufReader,
+    file_len: u64,
+    options: TensorListOptions,
+) -> Result<TensorListResult> {
     // #2569: every row below asserts that `size_bytes` of tensor data exist at a
     // declared offset. Prove that before printing it. Run over ALL tensors, ahead
     // of the `--filter` loop, so a filtered listing cannot hide a truncation.
@@ -39,7 +47,7 @@ fn list_tensors_gguf(data: &[u8], options: TensorListOptions) -> Result<TensorLi
             (meta.name.as_str(), meta.offset, size_bytes)
         })
         .collect();
-    check_tensor_table_fits("GGUF", data.len() as u64, reader.data_offset as u64, extents)?;
+    check_tensor_table_fits("GGUF", file_len, reader.data_offset as u64, extents)?;
 
     let mut tensors = Vec::new();
     let mut total_size = 0usize;
@@ -446,7 +454,21 @@ pub fn list_tensors(
         }
     }
 
-    // For GGUF and APR v1, read into memory and dispatch
+    // For GGUF without --stats, parse header only (Q4-VERB-01 — zero tensor-data reads)
+    if !options.compute_stats && matches!(FormatType::from_magic(path), Ok(FormatType::Gguf)) {
+        let file_len = std::fs::metadata(path)?.len();
+        let reader = GgufReader::from_file_header(path).map_err(|e| match e {
+            AprenderError::FormatError { message } => {
+                AprenderError::FormatError { message: format!("Failed to parse GGUF: {message}") }
+            }
+            other => AprenderError::FormatError { message: format!("Failed to parse GGUF: {other}") },
+        })?;
+        let mut result = list_tensors_gguf_reader(&reader, file_len, options)?;
+        result.file = path.display().to_string();
+        return Ok(result);
+    }
+
+    // For GGUF (--stats) and APR v1, read into memory and dispatch
     let file = File::open(path)?;
     let mut reader = BufReader::new(file);
     let mut data = Vec::new();
@@ -522,3 +544,7 @@ mod f16_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "gguf_header_only_tests.rs"]
+mod gguf_header_only_tests;
