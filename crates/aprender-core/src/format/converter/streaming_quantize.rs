@@ -232,14 +232,11 @@ pub(crate) fn streaming_quantize_gguf_to_q4k(input: &Path, output: &Path) -> Res
     let meta = build_gguf_streaming_q4k_metadata(&reader, param_count);
     let mut writer = AprV2StreamingWriter::new(meta)
         .map_err(|e| AprenderError::FormatError { message: format!("streaming writer init: {e:?}") })?;
-    let lm_head_src = reader.tensors.iter().find(|t| {
-        matches!(Architecture::Qwen2.map_name(&t.name).as_str(), "lm_head.weight" | "output.weight")
-    });
-    let synth_lm_head = match lm_head_src {
+    let has_embed = reader.tensors.iter().any(|t| matches!(Architecture::Qwen2.map_name(&t.name).as_str(), "model.embed_tokens.weight" | "embed_tokens.weight" | "token_embd.weight"));
+    let lm_head_src = reader.tensors.iter().find(|t| matches!(Architecture::Qwen2.map_name(&t.name).as_str(), "lm_head.weight" | "output.weight"));
+    let synth_lm_head = has_embed && match lm_head_src {
         None => true,
-        Some(t) => reader.get_tensor_f32_from_slice(&t.name, mapped.as_slice()).map(|(d, _)| {
-            d.is_empty() || d.iter().filter(|&&x| x == 0.0).count() * 1000 >= d.len() * 999
-        })?,
+        Some(t) => reader.get_tensor_f32_from_slice(&t.name, mapped.as_slice()).map(|(d, _)| d.is_empty() || d.iter().filter(|&&x| x == 0.0).count() * 1000 >= d.len() * 999)?,
     };
     let mut written = 0usize;
     for t in &reader.tensors {

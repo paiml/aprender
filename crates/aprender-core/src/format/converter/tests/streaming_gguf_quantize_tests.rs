@@ -138,12 +138,33 @@ fn streaming_quantize_gguf_replaces_all_zero_lm_head_with_tied_embed() {
 }
 
 #[test]
+fn streaming_quantize_gguf_keeps_all_zero_lm_head_when_no_embed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let in_gguf = dir.path().join("no_emb.gguf");
+    let out_apr = dir.path().join("no_emb.apr");
+    let zeros = vec![0.0f32; 16 * 32];
+    write_f32_gguf(&in_gguf, "qwen3", &[("output.weight", &[16, 32], &zeros)]);
+    assert_eq!(streaming_quantize_gguf_to_q4k(&in_gguf, &out_apr).expect("q4k"), 1);
+    let apr_bytes = std::fs::read(&out_apr).expect("read");
+    let reader = AprV2Reader::from_bytes(&apr_bytes).expect("parse");
+    let lm = reader.get_tensor_as_f32("lm_head.weight").expect("lm_head preserved");
+    assert_eq!(lm, zeros);
+}
+
+#[test]
 fn apr_convert_routes_large_gguf_to_streaming_and_skips_already_q4k() {
     use crate::format::converter::{
         apr_convert, qualifies_for_streaming_gguf_q4k, ConvertOptions, QuantizationType,
         STREAMING_THRESHOLD_TEST_MUTEX, STREAMING_THRESHOLD_TEST_OVERRIDE,
     };
+    struct ThresholdReset;
+    impl Drop for ThresholdReset {
+        fn drop(&mut self) {
+            STREAMING_THRESHOLD_TEST_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     let _guard = STREAMING_THRESHOLD_TEST_MUTEX.lock().expect("lock");
+    let _reset = ThresholdReset;
     STREAMING_THRESHOLD_TEST_OVERRIDE.store(1, std::sync::atomic::Ordering::Relaxed);
     let dir = tempfile::tempdir().expect("tempdir");
     let in_f32 = dir.path().join("f32.gguf");
@@ -158,23 +179,54 @@ fn apr_convert_routes_large_gguf_to_streaming_and_skips_already_q4k() {
     let report = apr_convert(&in_f32, &out_apr, opts).expect("apr_convert streaming");
     assert_eq!(report.tensor_count, 1);
 
-    // Already-Q4K GGUF (dtype=12) must return false so GH-181 passthrough handles it.
+    // Already-Q4K GGUF (dtype=12, 1x256 = 144B super-block) must skip streaming & take GH-181 passthrough.
     let in_q4k = dir.path().join("q4k.gguf");
-    let mut hdr = Vec::new();
-    hdr.extend_from_slice(b"GGUF");
-    hdr.extend_from_slice(&3u32.to_le_bytes());
-    hdr.extend_from_slice(&1u64.to_le_bytes());
-    hdr.extend_from_slice(&0u64.to_le_bytes());
-    let name = b"blk.0.attn_q.weight";
-    hdr.extend_from_slice(&(name.len() as u64).to_le_bytes());
-    hdr.extend_from_slice(name);
-    hdr.extend_from_slice(&2u32.to_le_bytes());
-    hdr.extend_from_slice(&256u64.to_le_bytes());
-    hdr.extend_from_slice(&256u64.to_le_bytes());
-    hdr.extend_from_slice(&12u32.to_le_bytes()); // Q4_K
-    hdr.extend_from_slice(&0u64.to_le_bytes());
-    hdr.resize((hdr.len() + 31) & !31, 0);
-    std::fs::write(&in_q4k, &hdr).expect("write q4k hdr");
+    let out_q4k = dir.path().join("q4k_out.apr");
+    let mut buf = Vec::new();
+    let push_str = |b: &mut Vec<u8>, s: &[u8]| {
+        b.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        b.extend_from_slice(s);
+    };
+    buf.extend_from_slice(b"GGUF");
+    buf.extend_from_slice(&3u32.to_le_bytes());
+    buf.extend_from_slice(&1u64.to_le_bytes());
+    buf.extend_from_slice(&5u64.to_le_bytes()); // 5 KVs for write_apr_file_raw contract
+    push_str(&mut buf, b"general.architecture");
+    buf.extend_from_slice(&8u32.to_le_bytes());
+    push_str(&mut buf, b"qwen2");
+    for (k, v) in [
+        (&b"qwen2.embedding_length"[..], 256u32),
+        (&b"qwen2.block_count"[..], 1u32),
+        (&b"qwen2.attention.head_count"[..], 4u32),
+    ] {
+        push_str(&mut buf, k);
+        buf.extend_from_slice(&4u32.to_le_bytes()); // UINT32
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    push_str(&mut buf, b"tokenizer.ggml.tokens");
+    buf.extend_from_slice(&9u32.to_le_bytes()); // ARRAY
+    buf.extend_from_slice(&8u32.to_le_bytes()); // STRING
+    buf.extend_from_slice(&2u64.to_le_bytes()); // 2 tokens
+    push_str(&mut buf, b"a");
+    push_str(&mut buf, b"b");
+    push_str(&mut buf, b"blk.0.attn_q.weight");
+    buf.extend_from_slice(&2u32.to_le_bytes());
+    buf.extend_from_slice(&256u64.to_le_bytes());
+    buf.extend_from_slice(&1u64.to_le_bytes());
+    buf.extend_from_slice(&12u32.to_le_bytes()); // Q4_K
+    buf.extend_from_slice(&0u64.to_le_bytes());
+    buf.resize((buf.len() + 31) & !31, 0);
+    buf.extend_from_slice(&[0u8; 144]); // 1 Q4_K super-block (256 elems)
+    std::fs::write(&in_q4k, &buf).expect("write q4k");
     assert!(!qualifies_for_streaming_gguf_q4k(&in_q4k));
-    STREAMING_THRESHOLD_TEST_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+    let pass_report = apr_convert(
+        &in_q4k,
+        &out_q4k,
+        ConvertOptions {
+            quantize: Some(QuantizationType::Q4K),
+            ..Default::default()
+        },
+    )
+    .expect("apr_convert GH-181 passthrough");
+    assert_eq!(pass_report.tensor_count, 1);
 }
