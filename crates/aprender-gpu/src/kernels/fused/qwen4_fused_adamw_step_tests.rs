@@ -4,6 +4,7 @@ use crate::kernels::Kernel;
 #[test]
 fn qwen4_fused_adamw_emits_valid_ptx_and_grid() {
     let k = Qwen4FusedAdamwStepKernel::new(1000);
+    assert_eq!(k.n(), 1000);
     assert_eq!(k.name(), "qwen4_fused_adamw_step");
     assert_eq!(k.grid(), (4, 1, 1));
     assert_eq!(k.block(), (256, 1, 1));
@@ -25,24 +26,46 @@ fn qwen4_fused_adamw_refuses_zero_n() {
 }
 
 #[test]
-#[should_panic(expected = "step must be >= 1")]
-fn qwen4_fused_adamw_refuses_step_zero() {
-    let _ = Qwen4FusedAdamwStepKernel::bias_correction_inverses(0.9, 0.999, 0);
-}
+fn qwen4_fused_adamw_bias_correction_and_formula_hand_computed() {
+    assert!(Qwen4FusedAdamwStepKernel::bias_correction_inverses(0.9, 0.999, 0).is_err());
+    assert!(Qwen4FusedAdamwStepKernel::bias_correction_inverses(0.9, 0.999, u32::MAX).is_err());
+    assert!(Qwen4FusedAdamwStepKernel::bias_correction_inverses(1.0, 0.999, 1).is_err());
+    assert!(Qwen4FusedAdamwStepKernel::bias_correction_inverses(-0.1, 0.999, 1).is_err());
 
-#[test]
-#[should_panic(expected = "betas must lie in [0, 1)")]
-fn qwen4_fused_adamw_refuses_invalid_beta() {
-    let _ = Qwen4FusedAdamwStepKernel::bias_correction_inverses(1.0, 0.999, 1);
+    // Hand-computed: t=1 => 1/(1-0.9)=10.0, 1/(1-0.999)=1000.0
+    let (bc1_1, bc2_1) =
+        Qwen4FusedAdamwStepKernel::bias_correction_inverses(0.9, 0.999, 1).expect("t=1");
+    assert!((bc1_1 - 10.0).abs() < 1e-4, "bc1_1={bc1_1}");
+    assert!((bc2_1 - 1000.0).abs() < 1e-2, "bc2_1={bc2_1}");
+
+    // Hand-computed: t=2 => 1/(1-0.81)=5.263158, 1/(1-0.998001)=500.2501
+    let (bc1_2, bc2_2) =
+        Qwen4FusedAdamwStepKernel::bias_correction_inverses(0.9, 0.999, 2).expect("t=2");
+    assert!((bc1_2 - 5.263_158).abs() < 1e-4, "bc1_2={bc1_2}");
+    assert!((bc2_2 - 500.250_1).abs() < 1e-2, "bc2_2={bc2_2}");
+
+    // Hand-computed: t=10 => 1/(1-0.9^10)=1.5353407, 1/(1-0.999^10)=100.45136
+    let (bc1_10, bc2_10) =
+        Qwen4FusedAdamwStepKernel::bias_correction_inverses(0.9, 0.999, 10).expect("t=10");
+    assert!((bc1_10 - 1.535_340_7).abs() < 1e-4, "bc1_10={bc1_10}");
+    assert!((bc2_10 - 100.451_36).abs() < 1e-2, "bc2_10={bc2_10}");
+
+    // Verify decoupled AdamW step at t=1 from p=1.0, g=0.5, m=0, v=0, lr=2e-4, wd=0.01, eps=1e-8:
+    // m_hat = g = 0.5, v_hat = g^2 = 0.25, sqrt(v_hat) = 0.5, step ~= 2e-4 * (0.5 / 0.5) = 2e-4,
+    // decay = 1 - 2e-6 => p_new = 0.999998 - 0.0002 = 0.999798
+    let (lr, b1, b2, eps, wd) = (2e-4f32, 0.9f32, 0.999f32, 1e-8f32, 0.01f32);
+    let m1 = (1.0 - b1) * 0.5;
+    let v1 = (1.0 - b2) * 0.25;
+    let p1 = 1.0 * (1.0 - lr * wd) - lr * ((m1 * bc1_1) / ((v1 * bc2_1).sqrt() + eps));
+    assert!((p1 - 0.999_798).abs() < 1e-6, "p1={p1}");
 }
 
 #[cfg(feature = "cuda")]
+#[ignore = "requires CUDA GPU"]
 #[test]
 fn qwen4_fused_adamw_matches_cpu_reference_over_5_steps_on_cuda() {
     use crate::driver::{CudaContext, CudaModule, CudaStream, GpuBuffer, LaunchConfig};
-    let Ok(ctx) = CudaContext::new(0) else {
-        return;
-    };
+    let ctx = CudaContext::new(0).expect("CUDA device 0 required");
     let stream = CudaStream::new(&ctx).expect("stream");
     let n = 1000usize; // non-multiple of 256 to exercise tail guard
     let (lr, beta1, beta2, eps, wd) = (2e-4f32, 0.9f32, 0.999f32, 1e-8f32, 0.01f32);
@@ -71,7 +94,8 @@ fn qwen4_fused_adamw_matches_cpu_reference_over_5_steps_on_cuda() {
             .map(|i| (((i * 11 + step as usize * 5) % 23) as f32 - 11.0) * 0.02)
             .collect();
         let (inv_bc1, inv_bc2) =
-            Qwen4FusedAdamwStepKernel::bias_correction_inverses(beta1, beta2, step);
+            Qwen4FusedAdamwStepKernel::bias_correction_inverses(beta1, beta2, step)
+                .expect("valid bias correction");
 
         for i in 0..n {
             cpu_m[i] = beta1 * cpu_m[i] + (1.0 - beta1) * grad[i];

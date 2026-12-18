@@ -14,8 +14,7 @@ const BLOCK_THREADS: u32 = 256;
 /// - `param = param * (1 - lr * weight_decay) - lr * (m * inv_bc1) / (sqrt(v * inv_bc2) + eps)`
 #[derive(Debug, Clone, Copy)]
 pub struct Qwen4FusedAdamwStepKernel {
-    /// Total number of scalar adapter parameters to update.
-    pub n: u32,
+    n: u32,
 }
 
 impl Qwen4FusedAdamwStepKernel {
@@ -24,6 +23,12 @@ impl Qwen4FusedAdamwStepKernel {
     pub const fn new(n: u32) -> Self {
         assert!(n > 0, "n must be positive");
         Self { n }
+    }
+
+    /// Number of scalar parameters updated by this kernel.
+    #[must_use]
+    pub const fn n(&self) -> u32 {
+        self.n
     }
 
     /// Launch grid `(ceil(n / 256), 1, 1)`.
@@ -39,17 +44,24 @@ impl Qwen4FusedAdamwStepKernel {
     }
 
     /// Precompute bias-correction inverses `(1 / (1 - beta1^step), 1 / (1 - beta2^step))`.
-    #[must_use]
-    pub fn bias_correction_inverses(beta1: f32, beta2: f32, step: u32) -> (f32, f32) {
-        assert!(step >= 1, "AdamW step must be >= 1");
-        assert!(
-            (0.0..1.0).contains(&beta1) && (0.0..1.0).contains(&beta2),
-            "betas must lie in [0, 1)"
-        );
-        let t = i32::try_from(step).expect("step fits in i32");
+    ///
+    /// # Errors
+    /// Returns `Err` if `step == 0`, `step > i32::MAX as u32`, or either beta is outside `[0, 1)`.
+    pub fn bias_correction_inverses(
+        beta1: f32,
+        beta2: f32,
+        step: u32,
+    ) -> Result<(f32, f32), &'static str> {
+        if step == 0 || step > i32::MAX as u32 {
+            return Err("AdamW step must be in 1..=i32::MAX");
+        }
+        if !(0.0..1.0).contains(&beta1) || !(0.0..1.0).contains(&beta2) {
+            return Err("betas must lie in [0, 1)");
+        }
+        let t = step as i32;
         let bc1 = 1.0 - f64::from(beta1).powi(t);
         let bc2 = 1.0 - f64::from(beta2).powi(t);
-        ((1.0 / bc1) as f32, (1.0 / bc2) as f32)
+        Ok(((1.0 / bc1) as f32, (1.0 / bc2) as f32))
     }
 }
 
