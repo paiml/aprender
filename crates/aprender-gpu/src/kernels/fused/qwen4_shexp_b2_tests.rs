@@ -1,20 +1,90 @@
 use super::*;
+use crate::kernels::{
+    Qwen4InitStreamsKernel as ReExportInit, Qwen4SharedExpGateUpSwiglu2Kernel as ReExportShexp2,
+};
 
 #[test]
 fn qwen4_shexp_b2_and_init_streams_ptx_contract() {
-    let s = Qwen4SharedExpGateUpSwiglu2Kernel::new(2048, 512);
+    let s = ReExportShexp2::new(2048, 512);
     assert_eq!(s.name(), "qwen4_shexp_gate_up_swiglu2_q8_0");
     assert_eq!(s.grid(), (512, 1, 1));
     assert_eq!(s.block(), (32, 1, 1));
-    assert!(s
-        .emit_ptx()
-        .contains(".entry qwen4_shexp_gate_up_swiglu2_q8_0"));
+    let ps = s.emit_ptx();
+    assert!(ps.contains(".entry qwen4_shexp_gate_up_swiglu2_q8_0"));
+    assert!(
+        ps.contains("setp.ge.u32") && ps.contains("bra exit;"),
+        "row OOB guard missing"
+    );
+    assert!(
+        ps.contains("and.b32") && ps.contains("255;"),
+        "0xFF byte mask missing"
+    );
+    assert!(
+        ps.contains("add.u32") && ps.contains(", 2;"),
+        "qs_off +2 missing"
+    );
+    assert!(
+        ps.contains("add.u32") && ps.contains(", 4;"),
+        "block stride +4 missing"
+    );
+    for off in [16, 8, 4, 2, 1] {
+        assert!(
+            ps.contains(&format!(", {off},")),
+            "shuffle offset {off} missing"
+        );
+    }
+    assert_eq!(
+        ps.matches("shfl.sync.down.b32").count(),
+        20,
+        "20 warp shuffles (5 x 4 accs) required"
+    );
+    assert!(
+        ps.contains("mov.u32") && ps.contains(", 1;") && ps.contains("setp.lt.u32"),
+        "lane < 1 guard missing"
+    );
+    assert_eq!(
+        ps.matches("st.global.f32").count(),
+        2,
+        "must store o0 and o1"
+    );
+    assert!(
+        ps.contains("ex2.approx.f32") && ps.contains("div.rn.f32"),
+        "sigmoid missing"
+    );
 
-    let i = Qwen4InitStreamsKernel::new(4, 2048);
+    // Kills k%32 -> k%64 and (k/32) removal on row_bytes guard
+    let _ = Qwen4SharedExpGateUpSwiglu2Kernel::new(32, 1);
+    let _ = Qwen4SharedExpGateUpSwiglu2Kernel::new(96, 1);
+    let max_k = (u32::MAX / Q8_0_BLOCK_BYTES) * Q8_0_BLOCK_SIZE;
+    let _ = Qwen4SharedExpGateUpSwiglu2Kernel::new(max_k, 1);
+
+    // Non-multiple-of-256 (c=4, h=73 -> 292 -> grid.x == 2) kills div_ceil(256) -> /256
+    let i = ReExportInit::new(4, 73);
     assert_eq!(i.name(), "qwen4_init_streams");
-    assert_eq!(i.grid(), (32, 1, 1));
+    assert_eq!(i.grid(), (2, 1, 1));
     assert_eq!(i.block(), (256, 1, 1));
-    assert!(i.emit_ptx().contains(".entry qwen4_init_streams"));
+    let pi = i.emit_ptx();
+    assert!(pi.contains(".entry qwen4_init_streams"));
+    assert!(
+        pi.contains("mul.lo.u32") && pi.contains(", 256;"),
+        "cta * 256 stride missing"
+    );
+    assert!(
+        pi.contains("setp.ge.u32") && pi.contains("bra exit;"),
+        "idx OOB guard missing"
+    );
+    assert!(pi.contains("rem.u32"), "mod h stream index missing");
+    assert_eq!(
+        pi.matches("st.global.f32").count(),
+        1,
+        "must store 1 stream element"
+    );
+}
+
+#[test]
+#[should_panic(expected = "k must be positive multiple of 32")]
+fn shexp2_refuses_zero_k() {
+    let _ = Qwen4SharedExpGateUpSwiglu2Kernel::new(0, 16);
 }
 
 #[test]
@@ -42,6 +112,12 @@ fn init_streams_refuses_zero_c() {
 }
 
 #[test]
+#[should_panic(expected = "c and h must be positive")]
+fn init_streams_refuses_zero_h() {
+    let _ = Qwen4InitStreamsKernel::new(4, 0);
+}
+
+#[test]
 #[should_panic(expected = "c * h overflow")]
 fn init_streams_refuses_overflow() {
     let _ = Qwen4InitStreamsKernel::new(1 << 17, 1 << 16);
@@ -57,7 +133,6 @@ fn qwen4_shexp_b2_and_init_streams_match_cpu_reference() {
     let ctx = CudaContext::new(0).expect("CUDA GPU required");
     let stream = CudaStream::new(&ctx).expect("stream");
 
-    // 1. Qwen4SharedExpGateUpSwiglu2Kernel parity (k=160 non-multiple-of-128, n=17 odd)
     let (k, n) = (160usize, 17usize);
     let mk_q8 = |seed: usize| -> (Vec<u8>, Vec<f32>) {
         let n_blk = (n * k) / 32;
@@ -148,7 +223,6 @@ fn qwen4_shexp_b2_and_init_streams_match_cpu_reference() {
         .fold(0.0f32, f32::max);
     assert!(e0 < 1e-4 && e1 < 1e-4, "shexp2 err: e0={e0} e1={e1}");
 
-    // 2. Qwen4InitStreamsKernel parity (c=4, h=73 -> non-multiple of 256)
     let (c, h) = (4usize, 73usize);
     let emb: Vec<f32> = (0..h).map(|i| (i as f32) * 0.25 - 5.0).collect();
     let demb = GpuBuffer::from_host_device(&ctx, &emb).unwrap();
