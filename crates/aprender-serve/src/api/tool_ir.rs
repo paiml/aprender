@@ -48,11 +48,11 @@ impl ToolDef {
             },
             AnthropicMessages => (v, "input_schema"),
         };
-        let description = obj
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .into();
+        let description = match obj.get("description") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(s)) => s.clone(),
+            Some(_) => return Err("description must be a string".into()),
+        };
         let parameters = obj.get(pkey).cloned().ok_or("missing tool schema")?;
         Ok(Self {
             name: req_str(obj, "name")?,
@@ -121,5 +121,8 @@ mod tests {
         assert!(
             ToolDef::from_wire(OpenAiChat, &j(r#"{"type":"function","function":{}}"#)).is_err()
         );
+        let bad_desc =
+            r#"{"type":"function","function":{"name":"x","description":5,"parameters":{}}}"#;
+        assert!(ToolDef::from_wire(OpenAiChat, &j(bad_desc)).is_err());
     }
 }
