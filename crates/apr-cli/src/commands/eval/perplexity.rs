@@ -141,6 +141,15 @@ pub(crate) const fn eval_session_force_cpu() -> bool {
     eval_session_force_cpu_for(cfg!(feature = "cuda"))
 }
 
+/// Q4-VERB-04: Invoke a session loader with the build's `eval_session_force_cpu()` policy.
+#[cfg_attr(not(feature = "inference"), allow(dead_code))]
+pub(crate) fn load_qwen35_session_with<F, T>(load_fn: F) -> T
+where
+    F: FnOnce(bool) -> T,
+{
+    load_fn(eval_session_force_cpu())
+}
+
 /// #4270 / Q4-VERB-04: perplexity of a Qwen3.5 hybrid GGUF through `Qwen35Session::score`.
 /// Uses CUDA when compiled with `--features cuda` (matching `llama-perplexity -ngl 999 -fa`),
 /// falling back cleanly to CPU when CUDA is absent or unavailable.
@@ -160,7 +169,7 @@ fn run_qwen35_session_evaluation(
             println!("{m}")
         }
     };
-    let mut session = Qwen35Session::load(mapped, eval_session_force_cpu())
+    let mut session = load_qwen35_session_with(|force_cpu| Qwen35Session::load(mapped, force_cpu))
         .map_err(|e| CliError::ValidationFailed(format!("Qwen3.5 hybrid: {e}")))?;
     for notice in session.notices() {
         say(notice);
