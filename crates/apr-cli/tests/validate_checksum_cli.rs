@@ -86,4 +86,87 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
     let dj_val: serde_json::Value =
         serde_json::from_str(dj_out.trim()).expect("apr --json validate must emit valid JSON");
     assert_eq!(dj_val["total_tensors"], 2, "{dj_out}");
+
+    // `--quality` vs default through dispatch (kills `quality` swaps with `strict`/`skip_contract`).
+    let plain = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args(["validate", gguf.path().to_str().expect("utf8")])
+        .output()
+        .expect("spawn apr validate");
+    assert!(plain.status.success(), "plain validate failed");
+    let plain_out = String::from_utf8(plain.stdout).expect("utf8");
+    assert!(
+        !plain_out.contains("Physics Constraints"),
+        "plain validate must not print quality section: {plain_out}"
+    );
+    let qual = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args(["validate", gguf.path().to_str().expect("utf8"), "--quality"])
+        .output()
+        .expect("spawn apr validate --quality");
+    assert!(qual.status.success(), "validate --quality failed");
+    let qual_out = String::from_utf8(qual.stdout).expect("utf8");
+    assert!(
+        qual_out.contains("Physics Constraints"),
+        "validate --quality must print quality section: {qual_out}"
+    );
+
+    // `--strict` on all-zero tensor GGUF (kills `strict <-> skip_contract` swap).
+    let mut zero_gguf = NamedTempFile::with_suffix(".gguf").expect("zero gguf");
+    let zt = GgufTensor {
+        name: "z.weight".to_string(),
+        shape: vec![4],
+        dtype: GgmlType::F32,
+        data: vec![0u8; 16],
+    };
+    export_tensors_to_gguf(&mut zero_gguf, &[zt], &meta).expect("export zero gguf");
+    let strict_out = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args([
+            "validate",
+            zero_gguf.path().to_str().expect("utf8"),
+            "--strict",
+        ])
+        .output()
+        .expect("spawn apr validate --strict");
+    assert!(
+        !strict_out.status.success(),
+        "validate --strict must fail on all-zero tensor"
+    );
+    let strict_err = String::from_utf8_lossy(&strict_out.stderr);
+    assert!(
+        strict_err.contains("Strict mode"),
+        "expected Strict mode error on stderr, got: {strict_err}"
+    );
+
+    // Global `--skip-contract` on NaN tensor GGUF (kills `skip_contract <-> strict` swap).
+    let mut nan_gguf = NamedTempFile::with_suffix(".gguf").expect("nan gguf");
+    let nt = GgufTensor {
+        name: "n.weight".to_string(),
+        shape: vec![4],
+        dtype: GgmlType::F32,
+        data: [f32::NAN, 1.0, 2.0, 3.0]
+            .iter()
+            .flat_map(|f| f.to_le_bytes())
+            .collect(),
+    };
+    export_tensors_to_gguf(&mut nan_gguf, &[nt], &meta).expect("export nan gguf");
+    let nan_fail = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args(["validate", nan_gguf.path().to_str().expect("utf8")])
+        .output()
+        .expect("spawn apr validate nan");
+    assert!(
+        !nan_fail.status.success(),
+        "validate without --skip-contract must fail on NaN tensor"
+    );
+    let skip_ok = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args([
+            "--skip-contract",
+            "validate",
+            nan_gguf.path().to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("spawn apr --skip-contract validate nan");
+    assert!(
+        skip_ok.status.success(),
+        "apr --skip-contract validate must pass on NaN tensor: stderr={}",
+        String::from_utf8_lossy(&skip_ok.stderr)
+    );
 }
