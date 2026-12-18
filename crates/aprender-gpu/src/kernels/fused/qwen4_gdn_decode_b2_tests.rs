@@ -1,26 +1,92 @@
 use super::*;
+use crate::kernels::{
+    Qwen4F32GemvV4Kernel as ReExportF32V4, Qwen4FusedGdnDecode2Kernel as ReExportGdn2,
+};
 
 #[test]
 fn qwen4_gdn_b2_and_f32_v4_ptx_contract() {
-    let f = Qwen4F32GemvV4Kernel::new(2048, 256);
+    let f = ReExportF32V4::new(2048, 256);
     assert_eq!(f.name(), "qwen4_f32_gemv_v4");
     assert_eq!(f.grid(), (256, 1, 1));
     assert_eq!(f.block(), (32, 1, 1));
-    assert!(f.emit_ptx().contains(".entry qwen4_f32_gemv_v4"));
+    let pf = f.emit_ptx();
+    assert!(pf.contains(".entry qwen4_f32_gemv_v4"));
+    assert!(
+        pf.contains("setp.ge.u32") && pf.contains("bra exit;"),
+        "row OOB guard missing"
+    );
+    assert!(pf.contains("ld.global.v4.f32"), "v4.f32 load missing");
+    assert!(
+        pf.contains("add.u32") && pf.contains(", 128;"),
+        "k_loop stride 128 missing"
+    );
+    assert_eq!(
+        pf.matches("shfl.sync.down.b32").count(),
+        5,
+        "5 warp shuffles required"
+    );
+    assert!(
+        pf.contains("setp.lt.u32") && pf.contains("st.global.f32"),
+        "lane-0 store missing"
+    );
 
-    let g = Qwen4FusedGdnDecode2Kernel::new(16, 128, 32, 128);
+    let g = ReExportGdn2::new(16, 128, 32, 128);
     assert_eq!(g.name(), "qwen4_fused_gdn_decode2_tiled");
     assert_eq!(g.grid(), (32, 4, 1));
     assert_eq!(g.block(), (32, 1, 1));
-    assert!(g
-        .emit_ptx()
-        .contains(".entry qwen4_fused_gdn_decode2_tiled"));
+    let pg = g.emit_ptx();
+    assert!(pg.contains(".entry qwen4_fused_gdn_decode2_tiled"));
+    // Pin tile shift 5, branchless stable softplus (2x abs.f32 + max.f32 + lg2.approx.f32), beta negation, 2-pass loops, v2.f32 stores +8B offset, output scale
+    assert!(
+        pg.contains("shl.b32") && pg.contains(", 5;"),
+        "tile shift 5 missing"
+    );
+    assert_eq!(
+        pg.matches("abs.f32").count(),
+        2,
+        "2 stable softplus abs.f32 ops required"
+    );
+    assert_eq!(
+        pg.matches("max.f32").count(),
+        2,
+        "2 stable softplus max.f32 ops required"
+    );
+    assert_eq!(
+        pg.matches("lg2.approx.f32").count(),
+        2,
+        "2 softplus lg2 ops required"
+    );
+    assert_eq!(
+        pg.matches("st.global.v2.f32").count(),
+        2,
+        "2 v2.f32 state stores required"
+    );
+    assert!(
+        pg.contains("mov.u64") && pg.contains(", 8;"),
+        "second v2.f32 store +8B offset missing"
+    );
+    assert_eq!(
+        pg.matches("st.global.f32").count(),
+        2,
+        "2 output stores (o0, o1) required"
+    );
+    assert!(pg.contains("p1_loop:") && pg.contains("p2_loop:"));
+
+    // Exact boundary acceptance (dv/32 == 65535 ok!)
+    let g_max = Qwen4FusedGdnDecode2Kernel::new(1, 4, 1, 65535 * 32);
+    assert_eq!(g_max.grid(), (1, 65535, 1));
 }
 
 #[test]
 #[should_panic(expected = "k must be positive multiple of 4")]
 fn f32_gemv_v4_refuses_bad_k() {
     let _ = Qwen4F32GemvV4Kernel::new(6, 16);
+}
+
+#[test]
+#[should_panic(expected = "k must be positive multiple of 4")]
+fn f32_gemv_v4_refuses_zero_k() {
+    let _ = Qwen4F32GemvV4Kernel::new(0, 16);
 }
 
 #[test]
@@ -36,9 +102,21 @@ fn gdn_b2_refuses_bad_dk() {
 }
 
 #[test]
+#[should_panic(expected = "nk > 0 and dk positive multiple of 4 required")]
+fn gdn_b2_refuses_zero_nk() {
+    let _ = Qwen4FusedGdnDecode2Kernel::new(0, 16, 8, 32);
+}
+
+#[test]
 #[should_panic(expected = "nv > 0 and dv positive multiple of 32 required")]
 fn gdn_b2_refuses_bad_dv() {
     let _ = Qwen4FusedGdnDecode2Kernel::new(4, 16, 8, 16);
+}
+
+#[test]
+#[should_panic(expected = "nv > 0 and dv positive multiple of 32 required")]
+fn gdn_b2_refuses_zero_nv() {
+    let _ = Qwen4FusedGdnDecode2Kernel::new(4, 16, 0, 32);
 }
 
 #[test]
@@ -53,6 +131,12 @@ fn gdn_b2_refuses_nv_dv_overflow() {
     let _ = Qwen4FusedGdnDecode2Kernel::new(4, 16, 1 << 28, 32);
 }
 
+#[test]
+#[should_panic(expected = "dv/32 exceeds gridDim.y")]
+fn gdn_b2_refuses_dv_over_grid_y() {
+    let _ = Qwen4FusedGdnDecode2Kernel::new(1, 4, 1, 65536 * 32);
+}
+
 #[cfg(feature = "cuda")]
 #[test]
 #[ignore = "requires CUDA GPU"]
@@ -63,8 +147,7 @@ fn qwen4_gdn_b2_and_f32_v4_match_cpu_reference() {
     let ctx = CudaContext::new(0).expect("CUDA GPU required");
     let stream = CudaStream::new(&ctx).expect("stream");
 
-    // 1. Qwen4F32GemvV4Kernel parity
-    let (k, n) = (132usize, 17usize); // non-multiple-of-128 k + odd n
+    let (k, n) = (132usize, 17usize);
     let a: Vec<f32> = (0..n * k).map(|i| ((i % 19) as f32 - 9.0) * 0.05).collect();
     let x: Vec<f32> = (0..k).map(|i| ((i % 11) as f32 - 5.0) * 0.1).collect();
     let y_ref: Vec<f32> = (0..n)
@@ -110,7 +193,6 @@ fn qwen4_gdn_b2_and_f32_v4_match_cpu_reference() {
         .fold(0.0f32, f32::max);
     assert!(err_f < 1e-4, "f32 gemv v4 err={err_f}");
 
-    // 2. Qwen4FusedGdnDecode2Kernel parity including large al+dt = +120.0 (proves stable softplus never overflows!)
     let (nk, dk, nv, dv) = (2usize, 16usize, 4usize, 64usize);
     let q0: Vec<f32> = (0..nk * dk).map(|i| ((i % 7) as f32 - 3.0) * 0.1).collect();
     let k0: Vec<f32> = (0..nk * dk)
@@ -128,7 +210,7 @@ fn qwen4_gdn_b2_and_f32_v4_match_cpu_reference() {
     let v1: Vec<f32> = (0..nv * dv)
         .map(|i| ((i % 7) as f32 - 3.0) * 0.09)
         .collect();
-    let al0 = vec![0.2f32, -0.3, 120.0, -50.0]; // +120.0 would overflow naive exp(x)!
+    let al0 = vec![0.2f32, -0.3, 120.0, -50.0];
     let br0 = vec![0.5f32, -0.4, 0.2, 0.1];
     let al1 = vec![-0.1f32, 0.4, 0.3, 100.0];
     let br1 = vec![-0.2f32, 0.6, -0.1, 0.3];
