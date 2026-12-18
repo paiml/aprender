@@ -122,32 +122,32 @@ falsification_tests:
 - id: F-Q4F-001
   rule: Reject Option B decode receipt counting unverified draft tokens or missing blk.40 MTP telemetry
   prediction: 'Any Pillar 1 receipt with throughput_metric != accepted_tokens_per_sec or mtp_enabled != true is REJECTED.'
-  test: 'apr bench --json <qwen4-shard> --mtp'
+  test: 'f_q4f_001_option_b_mtp_speculative_decode'
   if_fails: 'Draft tokens inflate decode tok/s without lossless verification parity.'
 - id: F-Q4F-002
   rule: Reject noisy, stale-pin, or non-dominant speedup receipts
   prediction: 'A receipt where BOTH min(apr) < 1.20*max(comp) AND bootstrap_95_lb_ratio < 1.20, OR n_measured < 5, non-interleaved, sample_cv_pct > 5.0, or competitor_pin_max_age_days > 14 is REJECTED.'
-  test: 'apr bench --json <qwen4-shard> --runs 15'
+  test: 'f_q4f_002_statistical_dominance_and_pin_age'
   if_fails: 'Thermal drift, stale competitor baselines, or variance masquerade as >= 1.20x.'
 - id: F-Q4F-003
   rule: Reject Phase C UMA strategy != cudaMalloc or missing Q4-BANDWIDTH-01 / nsys receipt
   prediction: 'Selecting cudaHostRegister/pageable_mmap or omitting nsys_profile_receipt is REJECTED.'
-  test: 'apr bench --json <qwen4-shard> --profile-bw'
+  test: 'f_q4f_003_roofline_and_uma_strategy'
   if_fails: 'Suboptimal UMA allocator loses 7.5-32% GB10 bandwidth or faults on pageable_mmap.'
 - id: F-Q4F-004
   rule: Reject receipts missing full 248320-logit cosine or PLE kernel launch telemetry
   prediction: 'A receipt with top-1 only, ple_layer_ran=false, or zero PLE launches is REJECTED.'
-  test: 'apr eval --json <qwen4-shard> --verify-logits'
+  test: 'f_q4f_004_full_logit_parity_and_ple'
   if_fails: 'Silent PLE skip or logit drift passes parity while degrading output quality.'
 - id: F-Q4F-005
   rule: Reject header-only CLI verbs that read tensor payload bytes or exceed 100 ms / 100 MiB RSS
   prediction: 'apr inspect or apr tensors reading > data_offset bytes or taking >= 100 ms is REJECTED.'
-  test: 'apr inspect --json <qwen4-shard> && apr tensors --json <qwen4-shard>'
+  test: 'f_q4f_005_six_verb_cli_suite'
   if_fails: 'Multi-shard Qwen4 inspect/tensors reads multi-GiB tensor payloads into RAM.'
 - id: F-Q4F-006
   rule: Reject QLoRA receipts with slow Python fallback, mismatched hparams, or diverging loss
   prediction: 'Missing sm_121a CUDA fast-path kernels or max(loss[10:50]) >= 1.1*min(loss[0:10]) is REJECTED.'
-  test: 'apr finetune --json <qwen4-config> --steps 50'
+  test: 'f_q4f_006_qlora_fairness_and_convergence'
   if_fails: 'Benchmarks compare Rust CUDA against an unoptimized Python fallback or unstable training.'
 
 kani_harnesses:
