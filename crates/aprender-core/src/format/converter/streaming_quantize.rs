@@ -173,7 +173,7 @@ pub(crate) fn qualifies_for_streaming_gguf_q4k(path: &Path) -> bool {
         return false;
     }
     crate::format::gguf::GgufReader::from_file_header(path)
-        .map(|r| !r.tensors.iter().any(|t| matches!(t.dtype, 12 | 13 | 14)))
+        .map(|r| !r.tensors.iter().any(|t| matches!(t.dtype, 12..=14)))
         .unwrap_or(false)
 }
 
