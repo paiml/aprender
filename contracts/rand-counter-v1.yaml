@@ -37,7 +37,7 @@ proof_obligations:
 - id: RANDCTR-INV-003
   type: invariant
   property: generate_at is a function of its key and counter alone. A generator with state gives generate_at of its key and its counter, and then adds one to the counter, carrying from word 0 upward
-  formal: 'with_key_counter(k, c).next() = generate_at(k, c); the next call gives generate_at(k, c + 1), with c read as one number whose lowest word is c[0]'
+  formal: 'g = with_key_counter(k, c) ⇒ the first output of g = generate_at(k, c) and the second = generate_at(k, c + 1), with c read as one number whose lowest word is c[0]'
   applies_to: philox_round
 - id: RANDCTR-INV-004
   type: invariant
