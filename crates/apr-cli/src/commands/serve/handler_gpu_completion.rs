@@ -373,8 +373,60 @@ fn print_gpu_server_banner(bind_addr: &str) {
 /// Uses realizar's full inference API for text generation, streaming, and batch inference.
 /// Measured throughput against Ollama lives in `docs/BEATS.md`, not here.
 #[cfg(feature = "inference")]
+async fn qwen4_complete_handler(
+    axum::extract::State(s): axum::extract::State<
+        std::sync::Arc<std::sync::Mutex<crate::commands::qwen4_run::Qwen4CpuSession>>,
+    >,
+    axum::Json(req): axum::Json<serde_json::Value>,
+) -> axum::response::Response {
+    use axum::{http::StatusCode, response::IntoResponse, Json};
+    let prompt = req
+        .get("prompt")
+        .and_then(|v| v.as_str())
+        .or_else(|| req.get("messages")?.as_array()?.last()?.get("content")?.as_str())
+        .unwrap_or("");
+    let max_tokens = req.get("max_tokens").and_then(|v| v.as_u64()).unwrap_or(32) as usize;
+    let Ok(mut g) = s.lock() else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": "lock poisoned"}))).into_response();
+    };
+    match g.generate(prompt, max_tokens) {
+        Ok((toks, text, p_n, _)) => Json(serde_json::json!({
+            "choices": [{"index": 0, "text": text, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": p_n, "completion_tokens": toks.len(), "total_tokens": p_n + toks.len()}
+        })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+/// #9100: serve a `qwen4exp` split/single GGUF via `Qwen4SplitReader` + `Qwen4CpuRunner`.
+#[cfg(feature = "inference")]
+pub(crate) fn build_qwen4_router(model_path: &Path, config: &ServerConfig) -> Result<axum::Router> {
+    use axum::{routing::{get, post}, Json, Router};
+    use std::sync::{Arc, Mutex};
+    if config.wants_accelerator() {
+        config.refuse_unengaged_accelerator(
+            "No CUDA forward for architecture 'qwen4exp' yet (#8079); re-run with --no-gpu",
+        )?;
+    }
+    let session = crate::commands::qwen4_run::Qwen4CpuSession::open(model_path)
+        .map_err(|e| CliError::ModelLoadFailed(e.to_string()))?;
+    let shared = Arc::new(Mutex::new(session));
+    Ok(Router::new()
+        .route("/health", get(|| async { Json(serde_json::json!({"status": "ok", "backend": "cpu", "architecture": "qwen4exp"})) }))
+        .route("/v1/completions", post(qwen4_complete_handler))
+        .route("/v1/chat/completions", post(qwen4_complete_handler))
+        .with_state(shared))
+}
+
+#[cfg(feature = "inference")]
 fn start_gguf_server(model_path: &Path, config: &ServerConfig) -> Result<()> {
     use realizar::gguf::{MappedGGUFModel, OwnedQuantizedModel};
+
+    // #9100: route qwen4exp split/single GGUFs through Qwen4SplitReader before single-shard mmap.
+    if crate::commands::qwen4_run::is_qwen4_gguf_path(model_path) {
+        let app = build_qwen4_router(model_path, config)?;
+        return run_server_async(app, &config.bind_addr(), "Qwen4 CPU split-GGUF");
+    }
 
     println!("{}", "Loading GGUF model (mmap)...".dimmed());
     // aprender#1789 Option B: retain MappedGGUFModel in an Arc so it can be
@@ -1012,5 +1064,49 @@ mod zero_layer_refusal_tests {
             Err(other) => panic!("refused for the wrong reason: {other}"),
             Ok(model) => panic!("a {}-layer stack reached the serve routes", model.layers().len()),
         }
+    }
+
+    #[test]
+    fn serve_routes_two_shard_qwen4exp_and_refuses_missing_shard() {
+        use aprender::format::gguf::{export_tensors_to_gguf, GgmlType, GgufTensor, GgufValue};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let s1 = dir.path().join("q4-00001-of-00002.gguf");
+        let s2 = dir.path().join("q4-00002-of-00002.gguf");
+        let mut meta = vec![
+            ("general.architecture".into(), GgufValue::String("qwen4exp".into())),
+            ("split.no".into(), GgufValue::Uint32(0)),
+            ("split.count".into(), GgufValue::Uint32(2)),
+            ("split.tensors.count".into(), GgufValue::Uint32(2)),
+            ("qwen4exp.rope.freq_base".into(), GgufValue::Float32(1_000_000.0)),
+            ("qwen4exp.attention.layer_norm_rms_epsilon".into(), GgufValue::Float32(1e-6)),
+            ("qwen4exp.attention.compress_ratios".into(), GgufValue::ArrayUint32(vec![0, 2])),
+        ];
+        for (k, v) in [
+            ("block_count", 2u32), ("embedding_length", 8), ("attention.head_count", 2),
+            ("attention.head_count_kv", 1), ("attention.key_length", 4), ("attention.value_length", 4),
+            ("rope.dimension_count", 4), ("expert_count", 2), ("expert_used_count", 1),
+            ("expert_feed_forward_length", 4), ("expert_shared_feed_forward_length", 4),
+            ("ssm.conv_kernel", 3), ("ssm.inner_size", 8), ("ssm.state_size", 4),
+            ("ssm.time_step_rank", 2), ("ssm.group_count", 1), ("hyper_connection.count", 2),
+            ("hyper_connection.low_rank", 4), ("attention.indexer.head_count", 2),
+            ("attention.indexer.key_length", 4), ("attention.indexer.top_k", 4),
+            ("full_attention_interval", 2),
+        ] {
+            meta.push((format!("qwen4exp.{k}"), GgufValue::Uint32(v)));
+        }
+        let t1 = GgufTensor { name: "token_embd.weight".into(), shape: vec![16, 8], dtype: GgmlType::F32, data: vec![0u8; 16 * 8 * 4] };
+        let t2 = GgufTensor { name: "per_layer_token_embd.weight".into(), shape: vec![4, 4], dtype: GgmlType::F32, data: vec![0u8; 4 * 4 * 4] };
+        export_tensors_to_gguf(&mut std::fs::File::create(&s1).unwrap(), &[t1], &meta).unwrap();
+        let meta2 = vec![
+            ("split.no".into(), GgufValue::Uint32(1)),
+            ("split.count".into(), GgufValue::Uint32(2)),
+            ("split.tensors.count".into(), GgufValue::Uint32(2)),
+        ];
+        export_tensors_to_gguf(&mut std::fs::File::create(&s2).unwrap(), &[t2], &meta2).unwrap();
+        let cfg = ServerConfig { no_gpu: true, ..Default::default() };
+        assert!(build_qwen4_router(&s1, &cfg).is_ok(), "2-shard qwen4exp serve must resolve shard 2");
+        std::fs::remove_file(&s2).expect("remove shard 2");
+        let err = build_qwen4_router(&s1, &cfg).unwrap_err().to_string();
+        assert!(err.contains("00002-of-00002"), "missing shard 2 must fail closed: {err}");
     }
 }
