@@ -105,6 +105,7 @@ pub mod parallel_dequant;
 pub mod parallel_k;
 pub mod simd;
 pub mod types;
+pub(crate) mod wasm_simd_q40_q5k;
 
 // Re-export types from submodules (PMAT-802)
 pub use types::{
