@@ -159,92 +159,61 @@ mod tests {
     use super::*;
     use crate::api::{ChatCompletionRequest, ChatCompletionResponse};
 
+    fn j(s: &str) -> Value {
+        serde_json::from_str(s).expect("json")
+    }
+
     #[test]
     fn ag02_literal_wire_json_and_crate_types_roundtrip() {
-        let p = json!({"type": "object", "properties": {"city": {"type": "string"}}});
-        for (k, w) in [
-            (
-                ProtocolKind::OpenAiChat,
-                json!({"type": "function", "function": {"name": "w", "description": "d", "parameters": p}}),
-            ),
-            (
-                ProtocolKind::OpenAiResponses,
-                json!({"type": "function", "name": "w", "description": "d", "parameters": p}),
-            ),
-            (
-                ProtocolKind::AnthropicMessages,
-                json!({"name": "w", "description": "d", "input_schema": p}),
-            ),
-            (
-                ProtocolKind::OllamaChat,
-                json!({"type": "function", "function": {"name": "w", "description": "d", "parameters": p}}),
-            ),
-        ] {
+        use ProtocolKind::{
+            AnthropicMessages as A, OllamaChat as O, OpenAiChat as C, OpenAiResponses as R,
+        };
+        let d_o = r#"{"type":"function","function":{"name":"w","description":"d","parameters":{"type":"object"}}}"#;
+        let d_r =
+            r#"{"type":"function","name":"w","description":"d","parameters":{"type":"object"}}"#;
+        let d_a = r#"{"name":"w","description":"d","input_schema":{"type":"object"}}"#;
+        for (k, s) in [(C, d_o), (R, d_r), (A, d_a), (O, d_o)] {
+            let w = j(s);
             assert_eq!(ToolDef::from_wire(k, &w).unwrap().to_wire(k), w);
         }
-        for (k, w) in [
-            (
-                ProtocolKind::OpenAiChat,
-                json!({"id": "c1", "type": "function", "function": {"name": "w", "arguments": "{\"city\":\"NYC\"}"}}),
-            ),
-            (
-                ProtocolKind::OpenAiResponses,
-                json!({"type": "function_call", "call_id": "c1", "name": "w", "arguments": "{\"city\":\"NYC\"}"}),
-            ),
-            (
-                ProtocolKind::AnthropicMessages,
-                json!({"type": "tool_use", "id": "t1", "name": "w", "input": {"city": "NYC"}}),
-            ),
-            (
-                ProtocolKind::OllamaChat,
-                json!({"function": {"name": "w", "arguments": {"city": "NYC"}}}),
-            ),
-        ] {
+        let c_c = r#"{"id":"c1","type":"function","function":{"name":"w","arguments":"{\"city\":\"NYC\"}"}}"#;
+        let c_r = r#"{"type":"function_call","call_id":"c1","name":"w","arguments":"{\"city\":\"NYC\"}"}"#;
+        let c_a = r#"{"type":"tool_use","id":"t1","name":"w","input":{"city":"NYC"}}"#;
+        let c_o = r#"{"function":{"name":"w","arguments":{"city":"NYC"}}}"#;
+        for (k, s) in [(C, c_c), (R, c_r), (A, c_a), (O, c_o)] {
+            let w = j(s);
             let ir = ToolCall::from_wire(k, &w).unwrap();
-            assert_eq!(ir.id.is_some(), k != ProtocolKind::OllamaChat);
+            assert_eq!(ir.id.is_some(), k != O);
             assert_eq!(ir.to_wire(k).unwrap(), w);
         }
-        let req: ChatCompletionRequest = serde_json::from_value(json!({"model": "q", "messages": [{"role": "user", "content": "hi"}], "tools": [{"type": "function", "function": {"name": "w", "description": "d", "parameters": p}}]})).unwrap();
+        let req: ChatCompletionRequest = serde_json::from_str(r#"{"model":"q","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"w","description":"d","parameters":{"type":"object"}}}]}"#).unwrap();
         let tv = serde_json::to_value(&req.tools.unwrap()[0]).unwrap();
-        assert_eq!(
-            ToolDef::from_wire(ProtocolKind::OpenAiChat, &tv)
-                .unwrap()
-                .to_wire(ProtocolKind::OpenAiChat),
-            tv
-        );
-        let resp: ChatCompletionResponse = serde_json::from_value(json!({"id": "1", "object": "chat.completion", "created": 1, "model": "q", "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "w", "arguments": "{}"}}]}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})).unwrap();
+        assert_eq!(ToolDef::from_wire(C, &tv).unwrap().to_wire(C), tv);
+        let resp: ChatCompletionResponse = serde_json::from_str(r#"{"id":"1","object":"chat.completion","created":1,"model":"q","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"w","arguments":"{}"}}]}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#).unwrap();
         let cv =
             serde_json::to_value(&resp.choices[0].message.tool_calls.as_ref().unwrap()[0]).unwrap();
-        assert_eq!(
-            ToolCall::from_wire(ProtocolKind::OpenAiChat, &cv)
-                .unwrap()
-                .to_wire(ProtocolKind::OpenAiChat)
-                .unwrap(),
-            cv
-        );
+        assert_eq!(ToolCall::from_wire(C, &cv).unwrap().to_wire(C).unwrap(), cv);
     }
 
     #[test]
     fn ag02_refuses_malformed_and_missing_id() {
-        assert!(ToolDef::from_wire(ProtocolKind::OpenAiChat, &json!({"type": "bad"})).is_err());
-        assert!(
-            ToolDef::from_wire(ProtocolKind::AnthropicMessages, &json!({"name": "x"})).is_err()
-        );
-        assert!(ToolCall::from_wire(
-            ProtocolKind::OpenAiChat,
-            &json!({"id": "1", "type": "bad", "function": {"name": "x", "arguments": "{}"}})
-        )
-        .is_err());
-        assert!(ToolCall::from_wire(
-            ProtocolKind::OpenAiChat,
-            &json!({"id": "1", "type": "function", "function": {"name": "x", "arguments": ""}})
-        )
-        .is_err());
-        let no_id = ToolCall {
+        use ProtocolKind::{AnthropicMessages as A, OpenAiChat as C};
+        for s in [r#"{"type":"bad"}"#] {
+            assert!(ToolDef::from_wire(C, &j(s)).is_err());
+        }
+        assert!(ToolDef::from_wire(A, &j(r#"{"name":"x"}"#)).is_err());
+        for s in [
+            r#"{"id":"1","type":"bad","function":{"name":"x","arguments":"{}"}}"#,
+            r#"{"id":"1","type":"function","function":{"name":"x","arguments":""}}"#,
+        ] {
+            assert!(ToolCall::from_wire(C, &j(s)).is_err());
+        }
+        assert!(ToolCall {
             id: None,
             name: "w".into(),
-            arguments: json!({}),
-        };
-        assert!(no_id.to_wire(ProtocolKind::OpenAiChat).is_err());
+            arguments: j("{}")
+        }
+        .to_wire(C)
+        .is_err());
     }
 }
