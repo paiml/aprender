@@ -129,10 +129,16 @@ fn run_gguf_evaluation(path: &Path, config: &EvalConfig, json: bool) -> Result<E
     })
 }
 
-/// Q4-VERB-04: Decide whether hybrid perplexity evaluation forces CPU.
-/// Uses GPU when compiled with `cuda` unless `force_cpu` is explicitly requested.
-pub(crate) const fn eval_session_force_cpu(cuda_compiled: bool, force_cpu: bool) -> bool {
-    force_cpu || !cuda_compiled
+/// Q4-VERB-04: Pure device policy for hybrid perplexity evaluation (`!cuda_compiled`).
+#[cfg_attr(not(feature = "inference"), allow(dead_code))]
+pub(crate) const fn eval_session_force_cpu_for(cuda_compiled: bool) -> bool {
+    !cuda_compiled
+}
+
+/// Q4-VERB-04: Default hybrid perplexity `force_cpu` flag for the current build features.
+#[cfg_attr(not(feature = "inference"), allow(dead_code))]
+pub(crate) const fn eval_session_force_cpu() -> bool {
+    eval_session_force_cpu_for(cfg!(feature = "cuda"))
 }
 
 /// #4270 / Q4-VERB-04: perplexity of a Qwen3.5 hybrid GGUF through `Qwen35Session::score`.
@@ -154,8 +160,7 @@ fn run_qwen35_session_evaluation(
             println!("{m}")
         }
     };
-    let force_cpu = eval_session_force_cpu(cfg!(feature = "cuda"), false);
-    let mut session = Qwen35Session::load(mapped, force_cpu)
+    let mut session = Qwen35Session::load(mapped, eval_session_force_cpu())
         .map_err(|e| CliError::ValidationFailed(format!("Qwen3.5 hybrid: {e}")))?;
     for notice in session.notices() {
         say(notice);

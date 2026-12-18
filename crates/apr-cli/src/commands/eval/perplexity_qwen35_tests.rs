@@ -41,8 +41,8 @@ fn eval_perplexity_on_qwen35_enters_session_score() {
     assert!(
         entries.iter().any(|e| e.arch == "qwen35"
             && e.kind == realizar::session::EntryKind::Score
-            && !e.on_gpu),
-        "no qwen35 CPU Score entry for the scored sequence: {entries:?}"
+            && (!e.on_gpu || cfg!(feature = "cuda"))),
+        "no qwen35 Score entry for the scored sequence: {entries:?}"
     );
     assert_eq!(result.tokens_evaluated, tokens.len());
     assert!(

@@ -1,12 +1,11 @@
-use super::eval_session_force_cpu;
+use super::{eval_session_force_cpu, eval_session_force_cpu_for};
 
 #[test]
-fn eval_session_force_cpu_truth_table() {
-    // CUDA compiled & user did not force CPU -> use GPU (force_cpu = false).
-    assert!(!eval_session_force_cpu(true, false));
-    // CUDA compiled & user forced CPU -> honor force_cpu = true.
-    assert!(eval_session_force_cpu(true, true));
-    // Built without CUDA -> must force CPU regardless of flag.
-    assert!(eval_session_force_cpu(false, false));
-    assert!(eval_session_force_cpu(false, true));
+fn eval_session_force_cpu_matches_build_features_and_truth_table() {
+    // Pure boolean policy: GPU when compiled with cuda, CPU otherwise.
+    assert!(!eval_session_force_cpu_for(true));
+    assert!(eval_session_force_cpu_for(false));
+    // Build-feature call site: kills `cfg!(feature = "cuda") -> true` in default builds
+    // and kills hardcoding `true` in CUDA builds.
+    assert_eq!(eval_session_force_cpu(), !cfg!(feature = "cuda"));
 }
