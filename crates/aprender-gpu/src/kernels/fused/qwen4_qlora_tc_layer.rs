@@ -7,8 +7,9 @@ use crate::{
     driver::{CublasHandle, CudaContext, CudaModule, CudaStream, GemmOp, GpuBuffer, LaunchConfig},
     error::GpuError,
     kernels::fused::{
-        mse_loss_and_grad, validate_qlora_layer_dims, QloraHyperparams, Qwen4F32ToF16Kernel,
-        Qwen4FusedAdamwStepKernel, Qwen4MseGradF16Kernel, Qwen4Nf4DequantF16Kernel,
+        mse_loss_and_grad, qwen4_qlora_trainer::validate_qlora_layer_dims, QloraHyperparams,
+        Qwen4F32ToF16Kernel, Qwen4FusedAdamwStepKernel, Qwen4MseGradF16Kernel,
+        Qwen4Nf4DequantF16Kernel,
     },
     kernels::Kernel,
 };
