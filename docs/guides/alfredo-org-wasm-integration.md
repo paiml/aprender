@@ -122,5 +122,7 @@ apr board conformance --url https://staging-api.example-org.com
 | Mutating cookie request missing `X-Apr-Requested-With: 1` | `403 Forbidden` |
 | Stale `If-Match` on `PATCH`/`DELETE` | `412 Precondition Failed` |
 | Soft-delete quota accounting | Quota stays reserved in `tombstoned`; released only on `purged` / upload abort |
+| Delete during active upload | Aborts in-flight upload and releases reserved quota immediately |
+| Expired presigned download URL | Fails closed (non-200) once TTL (`<= 300s`) elapses |
 | Presigned download hardening | `TTL <= 300s`, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` |
 | SSE resume & downsampling | Honors `Last-Event-ID`, `?max_hz=10`, and `: keepalive` |
