@@ -1,0 +1,246 @@
+use super::*;
+use crate::kernels::{
+    Qwen4HcPostDownKernel as ReExportPostDown, Qwen4HcStreamMixSumKernel as ReExportMixSum,
+    Qwen4PerStreamRmsNormKernel as ReExportRms, Qwen4SwigluVecKernel as ReExportSwiglu,
+};
+
+#[test]
+fn qwen4_hc_aux_ptx_and_grid_contract() {
+    let r = ReExportRms::new(4, 2048, 1e-6);
+    assert_eq!(r.name(), "qwen4_per_stream_rms_norm");
+    assert_eq!(r.grid(), (4, 1, 1));
+    assert_eq!(r.block(), (256, 1, 1));
+    assert_eq!(r.shared_mem_bytes(), 32);
+    let pr = r.emit_ptx();
+    assert!(pr.contains(".entry qwen4_per_stream_rms_norm"));
+    assert_eq!(
+        pr.matches("bar.sync").count(),
+        2,
+        "2 block barriers required"
+    );
+    assert!(pr.contains("rsqrt.approx.f32") && pr.contains("st.global.f32"));
+
+    let p = ReExportPostDown::new(256, 4);
+    assert_eq!(p.name(), "qwen4_hc_post_down");
+    assert_eq!(p.grid(), (2, 1, 1));
+    let pp = p.emit_ptx();
+    assert!(pp.contains(".entry qwen4_hc_post_down"));
+    assert!(pp.contains("is_inj:") && pp.matches("st.global.f32").count() == 2);
+
+    let m = ReExportMixSum::new(4, 2048);
+    assert_eq!(m.name(), "qwen4_hc_stream_mix_sum");
+    assert_eq!(m.grid(), (8, 1, 1));
+    let pm = m.emit_ptx();
+    assert!(pm.contains(".entry qwen4_hc_stream_mix_sum"));
+    assert!(pm.contains("s_loop:") && pm.contains("fma.rn.f32") && pm.contains("st.global.f32"));
+
+    let s = ReExportSwiglu::new(513);
+    assert_eq!(s.name(), "qwen4_swiglu_vec");
+    assert_eq!(s.grid(), (3, 1, 1));
+    let ps = s.emit_ptx();
+    assert!(ps.contains(".entry qwen4_swiglu_vec"));
+    assert!(ps.contains("ex2.approx.f32") && ps.contains("st.global.f32"));
+}
+
+#[test]
+#[should_panic(expected = "c and h must be positive")]
+fn rms_refuses_zero_c() {
+    let _ = Qwen4PerStreamRmsNormKernel::new(0, 64, 1e-6);
+}
+
+#[test]
+#[should_panic(expected = "eps must be non-negative")]
+fn rms_refuses_negative_eps() {
+    let _ = Qwen4PerStreamRmsNormKernel::new(4, 64, -1e-6);
+}
+
+#[test]
+#[should_panic(expected = "c * h overflow")]
+fn rms_refuses_overflow() {
+    let _ = Qwen4PerStreamRmsNormKernel::new(1 << 17, 1 << 16, 1e-6);
+}
+
+#[test]
+#[should_panic(expected = "lr + c overflow")]
+fn post_down_refuses_overflow() {
+    let _ = Qwen4HcPostDownKernel::new(u32::MAX, 1);
+}
+
+#[test]
+#[should_panic(expected = "c * h overflow")]
+fn stream_mix_refuses_overflow() {
+    let _ = Qwen4HcStreamMixSumKernel::new(1 << 17, 1 << 16);
+}
+
+#[test]
+#[should_panic(expected = "n must be positive")]
+fn swiglu_refuses_zero_n() {
+    let _ = Qwen4SwigluVecKernel::new(0);
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "requires CUDA GPU"]
+fn qwen4_hc_aux_kernels_match_cpu_reference() {
+    use crate::driver::{CudaContext, CudaModule, CudaStream, GpuBuffer, LaunchConfig};
+    use std::ffi::c_void;
+
+    let ctx = CudaContext::new(0).expect("CUDA GPU required");
+    let stream = CudaStream::new(&ctx).expect("stream");
+    let sig = |v: f32| 1.0f32 / (1.0 + (-v).exp());
+
+    // 1. PerStreamRmsNorm (c=4, h=300 non-multiple of 256)
+    let (c, h, eps) = (4usize, 300usize, 1e-6f32);
+    let x: Vec<f32> = (0..c * h).map(|i| ((i % 19) as f32 - 9.0) * 0.1).collect();
+    let w: Vec<f32> = (0..c * h).map(|i| 0.5 + (i % 7) as f32 * 0.1).collect();
+    let mut r_ref = vec![0.0f32; c * h];
+    for s in 0..c {
+        let sl = &x[s * h..(s + 1) * h];
+        let inv = 1.0 / (sl.iter().map(|v| v * v).sum::<f32>() / h as f32 + eps).sqrt();
+        for j in 0..h {
+            r_ref[s * h + j] = sl[j] * inv * w[s * h + j];
+        }
+    }
+    let (dx, dw, do_r) = (
+        GpuBuffer::from_host_device(&ctx, &x).unwrap(),
+        GpuBuffer::from_host_device(&ctx, &w).unwrap(),
+        GpuBuffer::<f32>::new_device(&ctx, c * h).unwrap(),
+    );
+    let rk = Qwen4PerStreamRmsNormKernel::new(c as u32, h as u32, eps);
+    let mut rm = CudaModule::from_ptx(&ctx, &rk.emit_ptx()).unwrap();
+    let (mut px, mut pw, mut po) = (dx.as_ptr(), dw.as_ptr(), do_r.as_ptr());
+    let mut ra: [*mut c_void; 3] = [
+        (&mut px as *mut u64).cast(),
+        (&mut pw as *mut u64).cast(),
+        (&mut po as *mut u64).cast(),
+    ];
+    unsafe {
+        stream
+            .launch_kernel(
+                &mut rm,
+                rk.name(),
+                &LaunchConfig {
+                    grid: rk.grid(),
+                    block: rk.block(),
+                    shared_mem: rk.shared_mem_bytes(),
+                },
+                &mut ra,
+            )
+            .unwrap();
+    }
+    stream.synchronize().unwrap();
+    let mut r_gpu = vec![0.0f32; c * h];
+    do_r.copy_to_host(&mut r_gpu).unwrap();
+    let err_r = r_gpu
+        .iter()
+        .zip(&r_ref)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(err_r < 1e-4, "per_stream_rms err={err_r}");
+
+    // 2. HcPostDown (lr=12, c=4)
+    let lr = 12usize;
+    let di: Vec<f32> = (0..lr + c).map(|i| (i as f32 - 8.0) * 0.5).collect();
+    let (ddi, dlow, dinj) = (
+        GpuBuffer::from_host_device(&ctx, &di).unwrap(),
+        GpuBuffer::<f32>::new_device(&ctx, lr).unwrap(),
+        GpuBuffer::<f32>::new_device(&ctx, c).unwrap(),
+    );
+    let pk = Qwen4HcPostDownKernel::new(lr as u32, c as u32);
+    let mut pm = CudaModule::from_ptx(&ctx, &pk.emit_ptx()).unwrap();
+    let (mut pdi, mut plow, mut pinj) = (ddi.as_ptr(), dlow.as_ptr(), dinj.as_ptr());
+    let mut pa: [*mut c_void; 3] = [
+        (&mut pdi as *mut u64).cast(),
+        (&mut plow as *mut u64).cast(),
+        (&mut pinj as *mut u64).cast(),
+    ];
+    unsafe {
+        stream
+            .launch_kernel(
+                &mut pm,
+                pk.name(),
+                &LaunchConfig {
+                    grid: pk.grid(),
+                    block: pk.block(),
+                    shared_mem: 0,
+                },
+                &mut pa,
+            )
+            .unwrap();
+    }
+    stream.synchronize().unwrap();
+    let (mut low_g, mut inj_g) = (vec![0.0f32; lr], vec![0.0f32; c]);
+    dlow.copy_to_host(&mut low_g).unwrap();
+    dinj.copy_to_host(&mut inj_g).unwrap();
+    for i in 0..lr {
+        let sc = di[i] / c as f32;
+        assert!((low_g[i] - sc * sig(sc)).abs() < 1e-5);
+    }
+    for s in 0..c {
+        let sc = di[lr + s] / c as f32;
+        assert!((inj_g[s] - 2.0 * sig(sc)).abs() < 1e-5);
+    }
+
+    // 3. HcStreamMixSum + SwigluVec
+    let mix: Vec<f32> = (0..c * h).map(|i| ((i % 13) as f32 - 6.0) * 0.2).collect();
+    let (dmix, dmo, dso) = (
+        GpuBuffer::from_host_device(&ctx, &mix).unwrap(),
+        GpuBuffer::<f32>::new_device(&ctx, h).unwrap(),
+        GpuBuffer::<f32>::new_device(&ctx, h).unwrap(),
+    );
+    let mk = Qwen4HcStreamMixSumKernel::new(c as u32, h as u32);
+    let mut mm = CudaModule::from_ptx(&ctx, &mk.emit_ptx()).unwrap();
+    let (mut pmix, mut pxn, mut pmo) = (dmix.as_ptr(), do_r.as_ptr(), dmo.as_ptr());
+    let mut ma: [*mut c_void; 3] = [
+        (&mut pmix as *mut u64).cast(),
+        (&mut pxn as *mut u64).cast(),
+        (&mut pmo as *mut u64).cast(),
+    ];
+    let sk = Qwen4SwigluVecKernel::new(h as u32);
+    let mut sm = CudaModule::from_ptx(&ctx, &sk.emit_ptx()).unwrap();
+    let (mut pg, mut pu, mut pso) = (dmo.as_ptr(), dx.as_ptr(), dso.as_ptr());
+    let mut sa: [*mut c_void; 3] = [
+        (&mut pg as *mut u64).cast(),
+        (&mut pu as *mut u64).cast(),
+        (&mut pso as *mut u64).cast(),
+    ];
+    unsafe {
+        stream
+            .launch_kernel(
+                &mut mm,
+                mk.name(),
+                &LaunchConfig {
+                    grid: mk.grid(),
+                    block: mk.block(),
+                    shared_mem: 0,
+                },
+                &mut ma,
+            )
+            .unwrap();
+        stream
+            .launch_kernel(
+                &mut sm,
+                sk.name(),
+                &LaunchConfig {
+                    grid: sk.grid(),
+                    block: sk.block(),
+                    shared_mem: 0,
+                },
+                &mut sa,
+            )
+            .unwrap();
+    }
+    stream.synchronize().unwrap();
+    let (mut m_gpu, mut s_gpu) = (vec![0.0f32; h], vec![0.0f32; h]);
+    dmo.copy_to_host(&mut m_gpu).unwrap();
+    dso.copy_to_host(&mut s_gpu).unwrap();
+    for j in 0..h {
+        let mref = (0..c)
+            .map(|s| sig(mix[s * h + j]) * r_ref[s * h + j])
+            .sum::<f32>()
+            / c as f32;
+        assert!((m_gpu[j] - mref).abs() < 1e-4, "mix[{j}] mismatch");
+        let sref = mref * sig(mref) * x[j];
+        assert!((s_gpu[j] - sref).abs() < 1e-4, "swiglu[{j}] mismatch");
+    }
+}
