@@ -1,4 +1,4 @@
-//! AG-02 (#8991): Unified internal tool-call IR and 4-protocol wire adapters.
+//! AG-02a (#8991): Unified internal `ToolDef` IR and 4-protocol wire adapters.
 
 use serde_json::{json, Value};
 
@@ -17,203 +17,109 @@ pub(crate) struct ToolDef {
     pub parameters: Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ToolCall {
-    pub id: Option<String>,
-    pub name: String,
-    pub arguments: Value,
-}
-
-fn req_str(v: &Value, key: &str) -> Result<String, String> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| format!("missing or non-string field '{key}'"))
-}
-
-fn require_fn_type(v: &Value) -> Result<(), String> {
-    if v.get("type").and_then(Value::as_str) == Some("function") {
-        Ok(())
-    } else {
-        Err("expected type == 'function'".into())
+fn req_str(v: &Value, k: &str) -> Result<String, String> {
+    match v.get(k).and_then(Value::as_str) {
+        Some(s) if !s.is_empty() => Ok(s.into()),
+        _ => Err(format!("missing or non-string field '{k}'")),
     }
 }
 
-/// Zero-arg calls encode `"{}"`; empty string `""` is invalid JSON and rejected.
-fn parse_args(v: &Value) -> Result<Value, String> {
-    serde_json::from_str(&req_str(v, "arguments")?).map_err(|e| format!("bad arguments JSON: {e}"))
+fn require_fn(v: &Value) -> Result<(), String> {
+    if v.get("type").and_then(Value::as_str) == Some("function") {
+        return Ok(());
+    }
+    Err("expected type == 'function'".into())
 }
 
 impl ToolDef {
     pub(crate) fn from_wire(kind: ProtocolKind, v: &Value) -> Result<Self, String> {
+        use ProtocolKind::{AnthropicMessages, OllamaChat, OpenAiChat, OpenAiResponses};
         let (obj, pkey) = match kind {
-            ProtocolKind::OpenAiChat | ProtocolKind::OllamaChat => {
-                require_fn_type(v)?;
+            OpenAiChat | OllamaChat => {
+                require_fn(v)?;
                 (
                     v.get("function").ok_or("missing tool.function")?,
                     "parameters",
                 )
             },
-            ProtocolKind::OpenAiResponses => {
-                require_fn_type(v)?;
+            OpenAiResponses => {
+                require_fn(v)?;
                 (v, "parameters")
             },
-            ProtocolKind::AnthropicMessages => (v, "input_schema"),
+            AnthropicMessages => (v, "input_schema"),
         };
         let description = obj
             .get("description")
             .and_then(Value::as_str)
             .unwrap_or("")
-            .to_string();
+            .into();
+        let parameters = obj.get(pkey).cloned().ok_or("missing tool schema")?;
         Ok(Self {
             name: req_str(obj, "name")?,
             description,
-            parameters: obj.get(pkey).cloned().ok_or("missing tool schema")?,
+            parameters,
         })
     }
 
     pub(crate) fn to_wire(&self, kind: ProtocolKind) -> Value {
+        use ProtocolKind::{AnthropicMessages, OllamaChat, OpenAiChat, OpenAiResponses};
         let (n, d, p) = (&self.name, &self.description, &self.parameters);
         match kind {
-            ProtocolKind::OpenAiChat | ProtocolKind::OllamaChat => {
+            OpenAiChat | OllamaChat => {
                 json!({"type": "function", "function": {"name": n, "description": d, "parameters": p}})
             },
-            ProtocolKind::OpenAiResponses => {
+            OpenAiResponses => {
                 json!({"type": "function", "name": n, "description": d, "parameters": p})
             },
-            ProtocolKind::AnthropicMessages => {
-                json!({"name": n, "description": d, "input_schema": p})
-            },
+            AnthropicMessages => json!({"name": n, "description": d, "input_schema": p}),
         }
-    }
-}
-
-impl ToolCall {
-    pub(crate) fn from_wire(kind: ProtocolKind, v: &Value) -> Result<Self, String> {
-        match kind {
-            ProtocolKind::OpenAiChat => {
-                require_fn_type(v)?;
-                let f = v.get("function").ok_or("missing tool_call.function")?;
-                Ok(Self {
-                    id: Some(req_str(v, "id")?),
-                    name: req_str(f, "name")?,
-                    arguments: parse_args(f)?,
-                })
-            },
-            ProtocolKind::OpenAiResponses => Ok(Self {
-                id: Some(req_str(v, "call_id")?),
-                name: req_str(v, "name")?,
-                arguments: parse_args(v)?,
-            }),
-            ProtocolKind::AnthropicMessages => Ok(Self {
-                id: Some(req_str(v, "id")?),
-                name: req_str(v, "name")?,
-                arguments: v.get("input").cloned().ok_or("missing tool_use.input")?,
-            }),
-            ProtocolKind::OllamaChat => {
-                let f = v
-                    .get("function")
-                    .ok_or("missing ollama tool_call.function")?;
-                let arguments = f
-                    .get("arguments")
-                    .cloned()
-                    .ok_or("missing function.arguments")?;
-                Ok(Self {
-                    id: None,
-                    name: req_str(f, "name")?,
-                    arguments,
-                })
-            },
-        }
-    }
-
-    pub(crate) fn to_wire(&self, kind: ProtocolKind) -> Result<Value, String> {
-        if kind == ProtocolKind::OllamaChat {
-            return Ok(json!({"function": {"name": self.name, "arguments": self.arguments}}));
-        }
-        let id = self
-            .id
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .ok_or("missing tool_call id")?;
-        let args =
-            serde_json::to_string(&self.arguments).map_err(|e| format!("encode args: {e}"))?;
-        Ok(match kind {
-            ProtocolKind::OpenAiChat => {
-                json!({"id": id, "type": "function", "function": {"name": self.name, "arguments": args}})
-            },
-            ProtocolKind::OpenAiResponses => {
-                json!({"type": "function_call", "call_id": id, "name": self.name, "arguments": args})
-            },
-            ProtocolKind::AnthropicMessages => {
-                json!({"type": "tool_use", "id": id, "name": self.name, "input": self.arguments})
-            },
-            ProtocolKind::OllamaChat => unreachable!(),
-        })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::ProtocolKind::{AnthropicMessages, OllamaChat, OpenAiChat, OpenAiResponses};
     use super::*;
-    use crate::api::{ChatCompletionRequest, ChatCompletionResponse};
+    use crate::api::ChatCompletionRequest;
 
     fn j(s: &str) -> Value {
-        serde_json::from_str(s).expect("json")
+        serde_json::from_str(s).expect("valid fixture json")
     }
 
     #[test]
-    fn ag02_literal_wire_json_and_crate_types_roundtrip() {
-        use ProtocolKind::{
-            AnthropicMessages as A, OllamaChat as O, OpenAiChat as C, OpenAiResponses as R,
-        };
-        let d_o = r#"{"type":"function","function":{"name":"w","description":"d","parameters":{"type":"object"}}}"#;
-        let d_r =
-            r#"{"type":"function","name":"w","description":"d","parameters":{"type":"object"}}"#;
-        let d_a = r#"{"name":"w","description":"d","input_schema":{"type":"object"}}"#;
-        for (k, s) in [(C, d_o), (R, d_r), (A, d_a), (O, d_o)] {
-            let w = j(s);
-            assert_eq!(ToolDef::from_wire(k, &w).unwrap().to_wire(k), w);
-        }
-        let c_c = r#"{"id":"c1","type":"function","function":{"name":"w","arguments":"{\"city\":\"NYC\"}"}}"#;
-        let c_r = r#"{"type":"function_call","call_id":"c1","name":"w","arguments":"{\"city\":\"NYC\"}"}"#;
-        let c_a = r#"{"type":"tool_use","id":"t1","name":"w","input":{"city":"NYC"}}"#;
-        let c_o = r#"{"function":{"name":"w","arguments":{"city":"NYC"}}}"#;
-        for (k, s) in [(C, c_c), (R, c_r), (A, c_a), (O, c_o)] {
-            let w = j(s);
-            let ir = ToolCall::from_wire(k, &w).unwrap();
-            assert_eq!(ir.id.is_some(), k != O);
-            assert_eq!(ir.to_wire(k).unwrap(), w);
-        }
-        let req: ChatCompletionRequest = serde_json::from_str(r#"{"model":"q","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"w","description":"d","parameters":{"type":"object"}}}]}"#).unwrap();
-        let tv = serde_json::to_value(&req.tools.unwrap()[0]).unwrap();
-        assert_eq!(ToolDef::from_wire(C, &tv).unwrap().to_wire(C), tv);
-        let resp: ChatCompletionResponse = serde_json::from_str(r#"{"id":"1","object":"chat.completion","created":1,"model":"q","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"w","arguments":"{}"}}]}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#).unwrap();
-        let cv =
-            serde_json::to_value(&resp.choices[0].message.tool_calls.as_ref().unwrap()[0]).unwrap();
-        assert_eq!(ToolCall::from_wire(C, &cv).unwrap().to_wire(C).unwrap(), cv);
-    }
-
-    #[test]
-    fn ag02_refuses_malformed_and_missing_id() {
-        use ProtocolKind::{AnthropicMessages as A, OpenAiChat as C};
-        for s in [r#"{"type":"bad"}"#] {
-            assert!(ToolDef::from_wire(C, &j(s)).is_err());
-        }
-        assert!(ToolDef::from_wire(A, &j(r#"{"name":"x"}"#)).is_err());
-        for s in [
-            r#"{"id":"1","type":"bad","function":{"name":"x","arguments":"{}"}}"#,
-            r#"{"id":"1","type":"function","function":{"name":"x","arguments":""}}"#,
+    fn ag02_tool_def_literal_wire_and_crate_roundtrip() {
+        let openai_wire = r#"{"type":"function","function":{"name":"get_weather","description":"Get weather","parameters":{"type":"object","required":["city"]}}}"#;
+        let responses_wire = r#"{"type":"function","name":"get_weather","description":"Get weather","parameters":{"type":"object","required":["city"]}}"#;
+        let anthropic_wire = r#"{"name":"get_weather","description":"Get weather","input_schema":{"type":"object","required":["city"]}}"#;
+        for (kind, raw) in [
+            (OpenAiChat, openai_wire),
+            (OpenAiResponses, responses_wire),
+            (AnthropicMessages, anthropic_wire),
+            (OllamaChat, openai_wire),
         ] {
-            assert!(ToolCall::from_wire(C, &j(s)).is_err());
+            let wire = j(raw);
+            let ir = ToolDef::from_wire(kind, &wire).unwrap();
+            assert_eq!(ir.name, "get_weather");
+            assert_eq!(ir.to_wire(kind), wire);
         }
-        assert!(ToolCall {
-            id: None,
-            name: "w".into(),
-            arguments: j("{}")
-        }
-        .to_wire(C)
-        .is_err());
+        let req_raw = r#"{"model":"qwen2.5-coder","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"get_weather","description":"Get weather","parameters":{"type":"object","required":["city"]}}}]}"#;
+        let req: ChatCompletionRequest = serde_json::from_str(req_raw).unwrap();
+        let tool_val = serde_json::to_value(&req.tools.unwrap()[0]).unwrap();
+        assert_eq!(
+            ToolDef::from_wire(OpenAiChat, &tool_val)
+                .unwrap()
+                .to_wire(OpenAiChat),
+            tool_val
+        );
+    }
+
+    #[test]
+    fn ag02_tool_def_refuses_malformed_wire_objects() {
+        assert!(ToolDef::from_wire(OpenAiChat, &j(r#"{"type":"bad"}"#)).is_err());
+        assert!(ToolDef::from_wire(OpenAiResponses, &j(r#"{"type":"bad","name":"x"}"#)).is_err());
+        assert!(ToolDef::from_wire(AnthropicMessages, &j(r#"{"name":"x"}"#)).is_err());
+        assert!(
+            ToolDef::from_wire(OpenAiChat, &j(r#"{"type":"function","function":{}}"#)).is_err()
+        );
     }
 }
