@@ -52,13 +52,23 @@ fn qwen4_shexp_b2_and_init_streams_ptx_contract() {
         "sigmoid missing"
     );
 
-    // Kills k%32 -> k%64 and (k/32) removal on row_bytes guard
+    // Kills k%32 -> k%64, n.min(65535), and (k/32) removal on row_bytes guard
     let _ = Qwen4SharedExpGateUpSwiglu2Kernel::new(32, 1);
     let _ = Qwen4SharedExpGateUpSwiglu2Kernel::new(96, 1);
+    assert_eq!(
+        Qwen4SharedExpGateUpSwiglu2Kernel::new(64, 65536).grid(),
+        (65536, 1, 1)
+    );
     let max_k = (u32::MAX / Q8_0_BLOCK_BYTES) * Q8_0_BLOCK_SIZE;
+    assert_eq!(max_k, 4_042_322_144);
     let _ = Qwen4SharedExpGateUpSwiglu2Kernel::new(max_k, 1);
 
-    // Non-multiple-of-256 (c=4, h=73 -> 292 -> grid.x == 2) kills div_ceil(256) -> /256
+    // Non-multiple-of-256 (c=4, h=73 -> 292 -> grid.x == 2) + exact 256/257/513 + u32::MAX product boundary
+    assert_eq!(ReExportInit::new(1, 1).grid(), (1, 1, 1));
+    assert_eq!(ReExportInit::new(1, 256).grid(), (1, 1, 1));
+    assert_eq!(ReExportInit::new(1, 257).grid(), (2, 1, 1));
+    assert_eq!(ReExportInit::new(1, 513).grid(), (3, 1, 1));
+    let _ = ReExportInit::new(65535, 65537); // 65535 * 65537 == u32::MAX
     let i = ReExportInit::new(4, 73);
     assert_eq!(i.name(), "qwen4_init_streams");
     assert_eq!(i.grid(), (2, 1, 1));
@@ -110,7 +120,7 @@ fn shexp2_refuses_zero_n() {
 #[test]
 #[should_panic(expected = "row_bytes overflow")]
 fn shexp2_refuses_row_bytes_overflow() {
-    let _ = Qwen4SharedExpGateUpSwiglu2Kernel::new(4_042_322_208, 1);
+    let _ = Qwen4SharedExpGateUpSwiglu2Kernel::new(4_042_322_176, 1);
 }
 
 #[test]
@@ -128,7 +138,7 @@ fn init_streams_refuses_zero_h() {
 #[test]
 #[should_panic(expected = "c * h overflow")]
 fn init_streams_refuses_overflow() {
-    let _ = Qwen4InitStreamsKernel::new(1 << 17, 1 << 16);
+    let _ = Qwen4InitStreamsKernel::new(65536, 65536);
 }
 
 #[cfg(feature = "cuda")]
