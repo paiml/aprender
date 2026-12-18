@@ -1,6 +1,6 @@
 //! Q4-CUDA-06b (#8079): Single `cudaGraphExec_t` Qwen4 GPU decode+MTP runner with indirect MoE & rollback cursor.
 #[rustfmt::skip]
-use {crate::qwen4_decode_graph_plan::{check_buffer_lens, check_routing_ids, checked_slot_next, combine_errors, validate_routing_update, validate_runner_dims}, std::{collections::BTreeMap, ffi::c_void}, trueno_gpu::{driver::{CaptureMode, CudaContext, CudaGraphExec, CudaModule, CudaStream, GpuBuffer, LaunchConfig}, kernels::{Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectGateUpSwigluKernel}, GpuError}};
+use {crate::qwen4_decode_graph_plan::{check_buffer_lens, check_routing_ids, checked_slot_next, combine_errors, validate_max_seq, validate_routing_update, validate_runner_dims}, std::{collections::BTreeMap, ffi::c_void}, trueno_gpu::{driver::{CaptureMode, CudaContext, CudaGraphExec, CudaModule, CudaStream, GpuBuffer, LaunchConfig}, kernels::{Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectGateUpSwigluKernel}, GpuError}};
 /// Execution telemetry for captured Qwen4 GPU decode+MTP graphs.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[rustfmt::skip]
@@ -23,7 +23,7 @@ pub struct Qwen4SlotCursor { d_pos: GpuBuffer<u32>, pos: u32, max_seq: u32, chec
 #[rustfmt::skip]
 impl Qwen4SlotCursor {
     #[doc = "Allocate a 1-element device cursor initialized to pos = 0."] pub fn new(ctx: &CudaContext, max_seq: u32) -> Result<Self, GpuError> {
-        if max_seq == 0 { return Err(GpuError::InvalidLaunchConfig("max_seq must be > 0".into())); }
+        let max_seq = validate_max_seq(max_seq).map_err(GpuError::InvalidLaunchConfig)?;
         Ok(Self { d_pos: GpuBuffer::from_host(ctx, &[0u32])?, pos: 0, max_seq, checkpoint: None })
     }
     #[doc = "Current host-mirrored sequence position."] #[must_use] pub fn pos(&self) -> u32 { self.pos }

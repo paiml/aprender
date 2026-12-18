@@ -1,5 +1,5 @@
 use super::{
-    check_buffer_lens, check_routing_ids, checked_slot_next, combine_errors,
+    check_buffer_lens, check_routing_ids, checked_slot_next, combine_errors, validate_max_seq,
     validate_routing_update, validate_runner_dims,
 };
 
@@ -9,6 +9,7 @@ fn runner_dims_refuses_zero_unaligned_and_grid_overflow() {
     validate_runner_dims(64, 32, 4, 2).expect("valid dims");
     validate_runner_dims(64, 32, 256, 65_535).expect("max top_k");
     validate_runner_dims(126_322_560, 32, 4, 2).expect("exact u32 expert_bytes boundary");
+    validate_runner_dims(32, 1_048_576, 4, 4096).expect("exact 2^32 top_k*n_ff boundary");
     for (ne, nf, nx, tk, needle) in [
         (0, 32, 4, 2, "multiples of 32"),
         (48, 32, 4, 2, "multiples of 32"),
@@ -20,7 +21,14 @@ fn runner_dims_refuses_zero_unaligned_and_grid_overflow() {
         (64, 32, 4, 0, "top_k"),
         (64, 32, 70_000, 65_536, "65535"),
         (126_322_592, 32, 4, 2, "expert_bytes overflows u32"),
-        (32, 1_048_576, 4, 4097, "top_k * n_ff overflows u32"),
+        (
+            4_042_383_904,
+            4_294_901_696,
+            4,
+            1,
+            "expert_bytes overflows u32",
+        ),
+        (32, 1_048_576, 4, 4097, "top_k * n_ff exceeds 2^32"),
     ] {
         let e = validate_runner_dims(ne, nf, nx, tk).expect_err("must refuse");
         assert!(e.contains(needle), "expected {needle} in {e}");
@@ -102,6 +110,8 @@ fn buffer_lens_checks_all_11_slots_alignment_and_overflow() {
 
 #[test]
 fn slot_cursor_and_combine_errors_preserve_boundaries_and_both_errs() {
+    assert_eq!(validate_max_seq(1).expect("max_seq=1 valid"), 1);
+    assert_eq!(validate_max_seq(0).unwrap_err(), "max_seq must be > 0");
     assert_eq!(checked_slot_next(14, 2, 16).expect("exact boundary"), 16);
     assert!(checked_slot_next(15, 2, 16)
         .unwrap_err()
