@@ -23,6 +23,7 @@ impl Qwen4QsaPrepKvAppendKernel {
     #[doc = "Create the fused QSA QK-norm + partial RoPE + KV append kernel."]
     #[must_use] pub const fn new(n_heads: u32, n_kv: u32, head_dim: u32, rotary_dim: u32, max_seq: u32, eps: f32) -> Self {
         assert!(n_heads > 0 && n_kv > 0 && n_heads % n_kv == 0, "invalid GQA head counts");
+        assert!(n_heads.checked_add(n_kv).is_some() && n_heads.checked_mul(head_dim).is_some(), "head dims overflow");
         assert!(head_dim >= 32 && head_dim <= 512 && head_dim.is_power_of_two(), "head_dim must be pow2 in 32..=512");
         assert!(rotary_dim % 2 == 0 && rotary_dim <= head_dim && max_seq > 0, "invalid rotary_dim or max_seq");
         assert!(matches!(max_seq.checked_mul(n_kv), Some(v) if v.checked_mul(head_dim).is_some()), "kv cache overflow");
@@ -46,7 +47,7 @@ pub struct Qwen4QsaGqaDecodeGateKernel {
 impl Qwen4QsaGqaDecodeGateKernel {
     #[doc = "Create the fused QSA GQA decode + sigmoid gate kernel."]
     #[must_use] pub const fn new(n_heads: u32, n_kv: u32, head_dim: u32, max_seq: u32) -> Self {
-        assert!(n_heads > 0 && n_kv > 0 && n_heads % n_kv == 0, "invalid GQA head counts");
+        assert!(n_heads > 0 && n_kv > 0 && n_heads % n_kv == 0 && n_heads.checked_mul(head_dim).is_some(), "invalid GQA head counts");
         assert!(head_dim >= 32 && head_dim <= 512 && head_dim.is_power_of_two(), "head_dim must be pow2 in 32..=512");
         assert!(max_seq > 0 && matches!(max_seq.checked_mul(n_kv), Some(v) if v.checked_mul(head_dim).is_some()), "kv cache overflow");
         Self { n_heads, n_kv, head_dim, max_seq }
@@ -68,7 +69,7 @@ fn emit_smem_reduce_sum(ctx: &mut KernelBuilder<'_>, d: VirtualReg, d_saddr: Vir
         let b = ctx.ld_shared_f32(p_a); let s = ctx.add_f32(a, b); ctx.st_shared_f32(d_saddr, s);
         ctx.label(&lbl); ctx.bar_sync(0); stride /= 2;
     }
-    let z0 = ctx.mov_u64_imm(0); ctx.ld_shared_f32(z0)
+    let z0 = ctx.mov_u64_imm(0); let sum = ctx.ld_shared_f32(z0); ctx.bar_sync(0); sum
 }
 #[rustfmt::skip]
 impl Kernel for Qwen4QsaPrepKvAppendKernel {
