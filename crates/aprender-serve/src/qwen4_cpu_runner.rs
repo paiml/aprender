@@ -4,7 +4,7 @@
 use crate::{
     gguf::{forward_qwen35::silu, ops::rms_norm, qwen4_split_reader::*, GGUFValue, GGUF_TYPE_BF16, GGUF_TYPE_F16, GGUF_TYPE_F32},
     inference::simd_bf16_to_f32, quantize::dequant::dequantize_f16, qwen4_cpu_model::Qwen4CpuModelConfig,
-    qwen4_exp_attn::{ensure_finite, hc_combine, hc_stream_init, sigmoid, HcOut, HcShape, OpResult},
+    qwen4_exp_attn::{ensure_finite, hc_combine, hc_stream_init, sigmoid, AttnCache, HcOut, HcShape, OpResult},
     qwen4_exp_embed::{NgramConfig, PleHashTables}, qwen4_layer_qmat::*, qwen4_p1_state::{LayerStateKind, Qwen4RequestState, Qwen4StateShape},
     qwen4_ple_gguf::{decode_ple_conv1d, PleGgufState, PleGgufWeights}, qwen4_qmat::{QExperts, QMat},
     qwen4_qsa_qmat::{qmat_qsa_step, QsaQWeights},
@@ -103,12 +103,20 @@ impl Qwen4CpuRunner {
         if let Some((_, st)) = &mut self.ple { st.reset(); }
     }
     #[rustfmt::skip]
-    fn raw(&self, n: &str) -> OpResult<Raw> {
+    pub(crate) fn hc_shape(&self) -> HcShape { self.hc }
+    #[rustfmt::skip]
+    pub(crate) fn position(&self) -> usize { self.state.position() }
+    #[rustfmt::skip]
+    pub(crate) fn snapshot_state(&self) -> (Qwen4RequestState, Option<(NgramConfig, PleGgufState)>) { (self.state.snapshot(), self.ple.clone()) }
+    #[rustfmt::skip]
+    pub(crate) fn restore_state(&mut self, s: (Qwen4RequestState, Option<(NgramConfig, PleGgufState)>)) -> OpResult<()> { es(self.state.restore(&s.0))?; self.ple = s.1; Ok(()) }
+    #[rustfmt::skip]
+    pub(crate) fn raw(&self, n: &str) -> OpResult<Raw> {
         let loc = self.reader.locate(n).ok_or_else(|| format!("missing tensor {n}"))?;
         Ok((n.into(), loc.qtype, loc.dims.clone(), es(self.reader.read_tensor_bytes(n))?))
     }
     #[rustfmt::skip]
-    fn f32s(&self, n: &str) -> OpResult<Vec<f32>> {
+    pub(crate) fn f32s(&self, n: &str) -> OpResult<Vec<f32>> {
         let (_, qt, _, b) = self.raw(n)?;
         let v = match qt {
             GGUF_TYPE_F32 => b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect(),
@@ -153,16 +161,28 @@ impl Qwen4CpuRunner {
         }
     }
     #[rustfmt::skip]
-    fn logits(&self, x: &[f32]) -> OpResult<Vec<f32>> {
+    pub(crate) fn run_qsa_moe_layer(&self, il: usize, cache: &mut AttnCache, mut x: Vec<f32>) -> OpResult<Vec<f32>> {
+        let ah = self.hc_mix(il, "hc_attn", &x)?;
+        let (r, f) = (self.rl(il, "attn_q.weight attn_k.weight attn_v.weight attn_output.weight indexer.q_proj.weight indexer.k_proj.weight")?, self.fl(il, "attn_q_norm.weight attn_k_norm.weight indexer.q_norm.weight indexer.k_norm.weight")?);
+        let w = QsaQWeights { qkvo: [qm(&r[0])?, qm(&r[1])?, qm(&r[2])?, qm(&r[3])?], idx_qk: [qm(&r[4])?, qm(&r[5])?], norms: [&f[0], &f[1], &f[2], &f[3]] };
+        x = hc_combine(&self.hc, &x, &qmat_qsa_step(&self.cfg.layer, &w, cache, &ah.mixed, self.cfg.max_ctx)?, &ah.inject)?;
+        let fh = self.hc_mix(il, "hc_ffn", &x)?;
+        let m = self.rl(il, "ffn_gate_inp.weight ffn_gate_exps.weight ffn_up_exps.weight ffn_down_exps.weight ffn_gate_shexp.weight ffn_up_shexp.weight ffn_down_shexp.weight ffn_gate_inp_shexp.weight")?;
+        let mw = MoeQWeights { router: qm(&m[0])?, experts: [qe(&m[1])?, qe(&m[2])?, qe(&m[3])?], shared: [qm(&m[4])?, qm(&m[5])?, qm(&m[6])?], shared_gate: qm(&m[7])? };
+        hc_combine(&self.hc, &x, &qmat_moe(&self.cfg.layer, &mw, &fh.mixed)?, &fh.inject)
+    }
+    #[rustfmt::skip]
+    pub(crate) fn logits_with_hc(&self, x: &[f32], pfx: &str) -> OpResult<Vec<f32>> {
         let (h, c, ch, mut hid) = (self.hc.hidden, self.hc.count, self.hc.count * self.hc.hidden, vec![0.0f32; self.hc.hidden]);
         if x.len() != ch { return Err(format!("logits input len {} != {ch}", x.len())); }
-        if self.reader.locate("output_hc_norm.weight").is_some() {
-            let (nm, d, u) = (self.f32s("output_hc_norm.weight")?, self.raw("output_hc_down.weight")?, self.raw("output_hc_up.weight")?);
-            if nm.len() != ch { return Err(format!("output_hc_norm.weight len {} != {ch}", nm.len())); }
+        let (nk, dk, uk) = (format!("{pfx}_norm.weight"), format!("{pfx}_down.weight"), format!("{pfx}_up.weight"));
+        if self.reader.locate(&nk).is_some() {
+            let (nm, d, u) = (self.f32s(&nk)?, self.raw(&dk)?, self.raw(&uk)?);
+            if nm.len() != ch { return Err(format!("{nk} len {} != {ch}", nm.len())); }
             let xn: Vec<f32> = x.chunks_exact(h).zip(nm.chunks_exact(h)).flat_map(|(a, b)| rms_norm(a, b, self.hc.eps)).collect();
             let low: Vec<f32> = qm(&d)?.matvec(&xn)?.into_iter().map(|v| silu(v / c as f32)).collect();
             let mix = qm(&u)?.matvec(&low)?;
-            if mix.len() != ch { return Err(format!("output_hc_up.weight output len {} != {ch}", mix.len())); }
+            if mix.len() != ch { return Err(format!("{uk} output len {} != {ch}", mix.len())); }
             (0..ch).for_each(|i| hid[i % h] += sigmoid(mix[i]) * xn[i] / c as f32);
         } else { (0..ch).for_each(|i| hid[i % h] += x[i] / c as f32); }
         if self.reader.locate("output_norm.weight").is_some() {
@@ -174,7 +194,7 @@ impl Qwen4CpuRunner {
         ensure_finite("logits", &out).map(|()| out)
     }
     #[rustfmt::skip]
-    fn step_layers(&mut self, tok: u32, mut x: Vec<f32>) -> OpResult<Vec<f32>> {
+    fn step_trunk(&mut self, tok: u32, mut x: Vec<f32>) -> OpResult<Vec<f32>> {
         let (hc, nl) = (self.hc, tu("n_layer", self.cfg.meta.n_layer)?);
         for il in 0..nl {
             if self.cfg.meta.ple_layers.contains(&(il as u64)) { x = self.run_ple(il, tok, &x)?; }
@@ -186,25 +206,31 @@ impl Qwen4CpuRunner {
             let mw = MoeQWeights { router: qm(&m[0])?, experts: [qe(&m[1])?, qe(&m[2])?, qe(&m[3])?], shared: [qm(&m[4])?, qm(&m[5])?, qm(&m[6])?], shared_gate: qm(&m[7])? };
             x = hc_combine(&hc, &x, &qmat_moe(&self.cfg.layer, &mw, &fh.mixed)?, &fh.inject)?;
         }
-        self.logits(&x)
+        Ok(x)
     }
-    /// Runs one token through all trunk layers and returns vocabulary logits.
     #[rustfmt::skip]
-    pub fn forward_token(&mut self, token_id: u32) -> OpResult<Vec<f32>> {
-        if self.state.position() >= self.cfg.max_ctx { return Err(format!("context limit {} reached", self.cfg.max_ctx)); }
+    pub(crate) fn embed_row(&self, token_id: u32) -> OpResult<Vec<f32>> {
         let loc = self.reader.locate("token_embd.weight").ok_or("missing token_embd.weight")?;
         let [rows, cols] = *loc.dims.as_slice() else { return Err("token_embd.weight non-2D".into()); };
         if u64::from(token_id) >= rows { return Err(format!("token_id {token_id} out of range 0..{rows}")); }
         let rb = es(tensor_byte_len(loc.qtype, &[1, cols]))?;
         let off = u64::from(token_id).checked_mul(rb).ok_or("token_embd offset overflow")?;
         let b = es(self.reader.read_tensor_range("token_embd.weight", off, tu("token_embd row bytes", rb)?))?;
-        let x = hc_stream_init(&self.hc, &QMat::new("token_embd.weight", loc.qtype, &[1, cols], &b)?.row(0)?);
-        let (st_snap, ple_snap) = (self.state.snapshot(), self.ple.clone());
-        match self.step_layers(token_id, x).and_then(|out| es(self.state.advance_token(i64::from(token_id))).map(|_| out)) {
-            Ok(out) => Ok(out),
-            Err(e) => { let _ = self.state.restore(&st_snap); self.ple = ple_snap; Err(e) }
-        }
+        QMat::new("token_embd.weight", loc.qtype, &[1, cols], &b)?.row(0)
     }
+    /// Runs one token through all trunk layers and returns `(logits, trunk_streams)`.
+    #[rustfmt::skip]
+    pub fn forward_token_with_streams(&mut self, token_id: u32) -> OpResult<(Vec<f32>, Vec<f32>)> {
+        if self.state.position() >= self.cfg.max_ctx { return Err(format!("context limit {} reached", self.cfg.max_ctx)); }
+        let x = hc_stream_init(&self.hc, &self.embed_row(token_id)?);
+        let snap = self.snapshot_state();
+        let res = self.step_trunk(token_id, x).and_then(|s| Ok((self.logits_with_hc(&s, "output_hc")?, s)).and_then(|o| es(self.state.advance_token(i64::from(token_id))).map(|_| o)));
+        if res.is_err() { let _ = self.restore_state(snap); }
+        res
+    }
+    /// Runs one token through all trunk layers and returns vocabulary logits.
+    #[rustfmt::skip]
+    pub fn forward_token(&mut self, token_id: u32) -> OpResult<Vec<f32>> { self.forward_token_with_streams(token_id).map(|(l, _)| l) }
     /// Prefills `prompt_tokens` and greedily generates up to `max_new_tokens` tokens.
     #[rustfmt::skip]
     pub fn generate_greedy(&mut self, prompt_tokens: &[u32], max_new_tokens: usize, eos_id: Option<u32>) -> OpResult<Vec<u32>> {
