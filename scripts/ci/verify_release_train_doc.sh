@@ -111,6 +111,16 @@ EOF
   rc=0; verify_doc "$wrong_row_doc" 2>/dev/null || rc=$?
   [ "$rc" -eq 1 ] || { echo "FAIL: self-test (h) rc=$rc" >&2; return 1; }
 
+  local exact_ver_doc="$tmpdir/exact_ver_082.md"
+  printf '| 0.80.0 | MAIN-TRUST | #8989 |\n| 0.81.0 | AGENT-GATEWAY | #8991 |\n| 10.82.0 | QUANT-AND-EVAL | #8990 |\n| 0.83.0 | SPEED-CLOSE | #8992 |\n| 0.84.0 | MODEL-LIFECYCLE | #8993 |\n' > "$exact_ver_doc"
+  rc=0; verify_doc "$exact_ver_doc" 2>/dev/null || rc=$?
+  [ "$rc" -eq 1 ] || { echo "FAIL: self-test (i) version superstring 10.82.0 with exact #8990 rc=$rc" >&2; return 1; }
+
+  local exact_epic_doc="$tmpdir/exact_epic_082.md"
+  printf '| 0.80.0 | MAIN-TRUST | #8989 |\n| 0.81.0 | AGENT-GATEWAY | #8991 |\n| 0.82.0 | QUANT-AND-EVAL | #89900 |\n| 0.83.0 | SPEED-CLOSE | #8992 |\n| 0.84.0 | MODEL-LIFECYCLE | #8993 |\n' > "$exact_epic_doc"
+  rc=0; verify_doc "$exact_epic_doc" 2>/dev/null || rc=$?
+  [ "$rc" -eq 1 ] || { echo "FAIL: self-test (j) epic superstring #89900 with exact 0.82.0 rc=$rc" >&2; return 1; }
+
   echo "PASS: verify_release_train_doc.sh --self-test"
   return 0
 }
