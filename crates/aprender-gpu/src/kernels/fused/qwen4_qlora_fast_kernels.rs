@@ -9,8 +9,10 @@ const BLOCK_THREADS: u32 = 256;
 
 #[rustfmt::skip]
 fn emit_1d_idx(ctx: &mut crate::ptx::builder::KernelBuilder<'_>, limit: u32) -> crate::ptx::VirtualReg {
-    let base = ctx.mul_u32(ctx.special_reg(PtxReg::CtaIdX), BLOCK_THREADS);
-    let idx = ctx.add_u32_reg(base, ctx.special_reg(PtxReg::TidX));
+    let cta = ctx.special_reg(PtxReg::CtaIdX);
+    let tid = ctx.special_reg(PtxReg::TidX);
+    let base = ctx.mul_u32(cta, BLOCK_THREADS);
+    let idx = ctx.add_u32_reg(base, tid);
     let lim = ctx.mov_u32_imm(limit);
     let oob = ctx.setp_ge_u32(idx, lim);
     ctx.branch_if(oob, "done");
@@ -130,10 +132,10 @@ impl Kernel for Qwen4MseGradF16Kernel {
                 let idx = emit_1d_idx(ctx, len);
                 let off4 = ctx.mul_wide_u32(idx, 4);
                 let off2 = ctx.mul_wide_u32(idx, 2);
-                let y_addr = ctx.add_u64(ctx.load_param_u64("y_ptr"), off4);
-                let t_addr = ctx.add_u64(ctx.load_param_u64("target_ptr"), off4);
-                let dy32_addr = ctx.add_u64(ctx.load_param_u64("dy_f32_ptr"), off4);
-                let dy16_addr = ctx.add_u64(ctx.load_param_u64("dy_f16_ptr"), off2);
+                let yp = ctx.load_param_u64("y_ptr"); let tp = ctx.load_param_u64("target_ptr");
+                let dy32p = ctx.load_param_u64("dy_f32_ptr"); let dy16p = ctx.load_param_u64("dy_f16_ptr");
+                let y_addr = ctx.add_u64(yp, off4); let t_addr = ctx.add_u64(tp, off4);
+                let dy32_addr = ctx.add_u64(dy32p, off4); let dy16_addr = ctx.add_u64(dy16p, off2);
                 let y = ctx.ld_global_f32(y_addr);
                 let t = ctx.ld_global_f32(t_addr);
                 let scale = ctx.load_param_f32("scale");
@@ -178,8 +180,8 @@ impl Kernel for Qwen4F32ToF16Kernel {
                 let idx = emit_1d_idx(ctx, len);
                 let off4 = ctx.mul_wide_u32(idx, 4);
                 let off2 = ctx.mul_wide_u32(idx, 2);
-                let s_addr = ctx.add_u64(ctx.load_param_u64("src_f32_ptr"), off4);
-                let d_addr = ctx.add_u64(ctx.load_param_u64("dst_f16_ptr"), off2);
+                let sp = ctx.load_param_u64("src_f32_ptr"); let dp = ctx.load_param_u64("dst_f16_ptr");
+                let s_addr = ctx.add_u64(sp, off4); let d_addr = ctx.add_u64(dp, off2);
                 let v = ctx.ld_global_f32(s_addr);
                 let h = ctx.cvt_f16_f32(v);
                 ctx.st_global_f16(d_addr, h);
