@@ -97,14 +97,21 @@ fn ensure_finite(xs: &[f32]) -> Result<(), HcError> {
 
 /// `sum_r w[r] * rows[r, :]` over `d`-wide rows, accumulated in `f64`.
 fn weighted_sum_rows(w: &[f32], rows: &[f32], d: usize) -> Vec<f32> {
-    let mut acc = vec![0f64; d];
-    for (wi, row) in w.iter().zip(rows.chunks_exact(d)) {
-        let wi = f64::from(*wi);
-        for (a, x) in acc.iter_mut().zip(row) {
-            *a += wi * f64::from(*x);
-        }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        return crate::qwen4_hc_attn_wasm::weighted_sum_rows_fast(w, rows, d);
     }
-    acc.into_iter().map(|v| v as f32).collect()
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        let mut acc = vec![0f64; d];
+        for (wi, row) in w.iter().zip(rows.chunks_exact(d)) {
+            let wi = f64::from(*wi);
+            for (a, x) in acc.iter_mut().zip(row) {
+                *a += wi * f64::from(*x);
+            }
+        }
+        acc.into_iter().map(|v| v as f32).collect()
+    }
 }
 
 /// RMSNorm of one row: `x * w / sqrt(mean(x^2) + eps)`, with `f64` accumulation.
@@ -186,9 +193,16 @@ pub fn hc_post_inject(
     for (t, block) in mixed.chunks_exact_mut(s * d).enumerate() {
         let br = &branch_out[t * d..(t + 1) * d];
         for (so, row) in block.chunks_exact_mut(d).enumerate() {
-            let a = f64::from(alpha_post[t * s + so]);
-            for (m, b) in row.iter_mut().zip(br) {
-                *m = (f64::from(*m) + a * f64::from(*b)) as f32;
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            {
+                crate::qwen4_hc_attn_wasm::axpy_f32_fast(row, br, alpha_post[t * s + so]);
+            }
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            {
+                let a = f64::from(alpha_post[t * s + so]);
+                for (m, b) in row.iter_mut().zip(br) {
+                    *m = (f64::from(*m) + a * f64::from(*b)) as f32;
+                }
             }
         }
     }

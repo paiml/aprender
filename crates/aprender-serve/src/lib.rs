@@ -384,6 +384,7 @@ pub mod qwen4_exp;
 pub mod qwen4_exp_attn;
 /// `qwen4_exp` gated norm, n-gram embedding and PLE (#7175)
 pub mod qwen4_exp_embed;
+mod qwen4_hc_attn_wasm;
 pub mod qwen4_hc_cpu;
 /// QWEN4-001 P1 one decoder layer (GDN or QSA) wired from the reference ops (#8079)
 pub mod qwen4_layer_cpu;
