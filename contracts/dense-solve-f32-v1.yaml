@@ -10,6 +10,7 @@ equations:
     formula: 'l11(a) = sqrt(a); l21(a, b) = b / l11(a); l22(a, b, c) = sqrt(c - l21(a, b)^2); A = L L^T written out for A = [[a, b], [b, c]]'
     domain: A ∈ R^{n×n} symmetric positive definite, f32, row-major, length n*n
     codomain: Result<CholeskyFactorization, SolverError>
+    note: the invariants hold in exact arithmetic; in f32 they hold to rounding, and exactly on the cases the obligations name
     invariants:
     - 'l11(a) * l11(a) = a'
     - 'l11(a) * l21(a, b) = b'
@@ -29,8 +30,8 @@ proof_obligations:
   applies_to: cholesky_f32
 - id: DSF32-INV-002
   type: invariant
-  property: A non-positive pivot at column j returns NotPositiveDefinite(j), never a factor
-  formal: 'pivot_j <= 0 ⇒ cholesky(A) = Err(NotPositiveDefinite(j))'
+  property: The first column j whose pivot, as accumulated in f64 before it is rounded to f32, is zero or negative returns NotPositiveDefinite(j). A NaN pivot is not refused (cholesky_f64 refuses it) and gives NaN in the factor
+  formal: 'j = min { k : pivot_k <= 0 } ⇒ cholesky(A) = Err(NotPositiveDefinite(j))'
   applies_to: cholesky_f32
 - id: DSF32-INV-003
   type: invariant
@@ -39,8 +40,8 @@ proof_obligations:
   applies_to: lu_partial_pivot_f32
 - id: DSF32-INV-004
   type: invariant
-  property: A largest pivot candidate below 1e3 * f32::EPSILON in column k returns SingularMatrix(k)
-  formal: 'max_i |a_ik| < 1e3 * eps ⇒ lu_factorize(A) = Err(SingularMatrix(k))'
+  property: The first column k whose largest candidate on or below the diagonal, after the earlier eliminations, is below 1e3 * f32::EPSILON returns SingularMatrix(k). A NaN candidate is not refused
+  formal: 'k = min { c : max_{i >= c} |a_ic| < 1e3 * eps } ⇒ lu_factorize(A) = Err(SingularMatrix(k))'
   applies_to: lu_partial_pivot_f32
 - id: DSF32-INV-005
   type: invariant
