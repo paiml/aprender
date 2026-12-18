@@ -110,15 +110,17 @@ impl Qwen4DecodeGraphRunner {
 
     fn validate_buffers(&self, b: &Qwen4MoeGraphBuffers) -> Result<(), GpuError> {
         let (ne, nf, nx, tk) = (self.k_gate_up.n_embd as usize, self.k_gate_up.n_ff as usize, self.k_gate_up.num_experts as usize, self.k_gate_up.top_k as usize);
-        let (gu_b, dn_b, sh_b) = (nx * nf * (ne / 32) * 34, nx * ne * (nf / 32) * 34, ne * (nf / 32) * 34);
+        let mul = |xs: &[usize]| xs.iter().try_fold(1usize, |a, &v| a.checked_mul(v));
+        let (Some(gu_b), Some(dn_b), Some(sh_b), Some(mid_n)) = (mul(&[nx, nf, ne / 32, 34]), mul(&[nx, ne, nf / 32, 34]), mul(&[ne, nf / 32, 34]), mul(&[tk, nf])) else {
+            return Err(GpuError::InvalidLaunchConfig("Qwen4MoeGraphBuffers size overflow".into()));
+        };
         let ok = b.x.len() >= ne && b.out.len() >= ne && b.gate_exps.len() >= gu_b && b.up_exps.len() >= gu_b
             && b.down_exps.len() >= dn_b && b.top_ids.len() >= tk && b.top_weights.len() >= tk
-            && b.hidden_mid.len() >= tk * nf && b.shexp_hidden.len() >= nf && b.down_shexp.len() >= sh_b && b.shexp_gate.len() >= 1;
+            && b.hidden_mid.len() >= mid_n && b.shexp_hidden.len() >= nf && b.down_shexp.len() >= sh_b && b.shexp_gate.len() >= 1;
         if !ok { return Err(GpuError::InvalidLaunchConfig("Qwen4MoeGraphBuffers length too small".into())); }
         Ok(())
     }
-    /// Enqueue the fixed-grid indirect-dispatch MoE kernels on `stream` (eager or capture).
-    pub fn launch_eager(&mut self, stream: &CudaStream, b: &Qwen4MoeGraphBuffers, ple_active: bool) -> Result<(), GpuError> {
+    fn enqueue_kernels(&mut self, stream: &CudaStream, b: &Qwen4MoeGraphBuffers, ple_active: bool) -> Result<(), GpuError> {
         self.validate_buffers(b)?;
         let (mut px, mut pg, mut pu, mut pids, mut pmid) =
             (b.x.as_ptr(), b.gate_exps.as_ptr(), b.up_exps.as_ptr(), b.top_ids.as_ptr(), b.hidden_mid.as_ptr());
@@ -148,40 +150,31 @@ impl Qwen4DecodeGraphRunner {
         Ok(())
     }
 
+    /// Launch the fixed-grid indirect-dispatch MoE kernels eagerly and synchronize before returning.
+    pub fn launch_eager(&mut self, stream: &CudaStream, b: &Qwen4MoeGraphBuffers, ple_active: bool) -> Result<(), GpuError> {
+        self.enqueue_kernels(stream, b, ple_active)?; stream.synchronize()
+    }
     /// Take ownership of `b` and capture the fixed-grid sequence into a single `CudaGraphExec`.
     pub fn capture(&mut self, stream: &CudaStream, b: Qwen4MoeGraphBuffers, ple_active: bool) -> Result<(), GpuError> {
-        self.validate_buffers(&b)?;
-        self.graph_exec = None;
+        self.validate_buffers(&b)?; self.graph_exec = None; self.telemetry.graph_captured = false;
         stream.begin_capture(CaptureMode::ThreadLocal)?;
-        let res = self.launch_eager(stream, &b, ple_active);
-        let graph = stream.end_capture()?;
-        res?;
-        self.buffers = Some(b);
-        self.graph_exec = Some(graph.instantiate()?);
-        self.telemetry.graph_captured = true;
-        Ok(())
+        let res = self.enqueue_kernels(stream, &b, ple_active);
+        let graph = stream.end_capture()?; res?;
+        self.buffers = Some(b); self.graph_exec = Some(graph.instantiate()?);
+        self.telemetry.graph_captured = true; Ok(())
     }
-
     /// Replay the captured `CudaGraphExec` (zero host readback, fails closed if uncaptured).
     pub fn replay(&mut self, stream: &CudaStream) -> Result<(), GpuError> {
-        let exec = self.graph_exec.as_ref()
-            .ok_or_else(|| GpuError::InvalidLaunchConfig("graph not captured".into()))?;
-        stream.launch_graph(exec)?;
-        self.telemetry.replay_count += 1;
-        Ok(())
+        let exec = self.graph_exec.as_ref().ok_or_else(|| GpuError::InvalidLaunchConfig("graph not captured".into()))?;
+        stream.launch_graph(exec)?; self.telemetry.replay_count += 1; Ok(())
     }
-
     /// Verify a 1-step MTP draft token against the greedy target token, advancing or rolling back `cursor`.
     pub fn verify_mtp_step(&mut self, draft_token: u32, target_token: u32) -> Result<bool, GpuError> {
         self.telemetry.mtp_drafts_proposed += 1;
         if draft_token == target_token {
-            self.cursor.commit_mtp_accept(2)?;
-            self.telemetry.mtp_drafts_accepted += 1;
-            Ok(true)
+            self.cursor.commit_mtp_accept(2)?; self.telemetry.mtp_drafts_accepted += 1; Ok(true)
         } else {
-            self.cursor.rollback_mtp_reject()?;
-            self.telemetry.mtp_rollbacks += 1;
-            Ok(false)
+            self.cursor.rollback_mtp_reject()?; self.telemetry.mtp_rollbacks += 1; Ok(false)
         }
     }
 }
