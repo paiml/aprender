@@ -391,6 +391,8 @@ pub mod qwen4_layer_qmat;
 /// QWEN4-001 (#8306): one Qwen4 MTP head block (`enorm`/`hnorm`/`eh_proj`/layer/HC/`lm_head`).
 pub mod qwen4_mtp_block_cpu;
 pub mod qwen4_mtp_cpu;
+/// QWEN4-001 Q4-MTP-01 (#8079): native `blk.{n_layer}` (`nextn`) MTP speculative decode + rollback.
+pub mod qwen4_mtp_spec;
 /// QWEN4-001 P1 per-request decode state: GDN/QSA state, n-gram/PLE, slot pool (#8265)
 pub mod qwen4_p1_state;
 /// `qwen4` scale-sensitive parity metrics and the CPU reference MoE router (QWEN4-001 §4, §7.2, §7.4).
