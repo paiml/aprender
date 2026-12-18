@@ -6,6 +6,7 @@ use crate::format::converter::{
     quantize_q4_k_matrix, quantize_q4_k_matrix_parallel, streaming_quantize_gguf_to_q4k,
 };
 use crate::format::v2::AprV2Reader;
+use crate::format::AprV2DequantExt;
 
 fn write_f32_gguf(path: &Path, arch: &str, tensors: &[(&str, &[u64], &[f32])]) {
     let mut hdr = Vec::new();
@@ -115,4 +116,65 @@ fn streaming_quantize_gguf_keeps_token_embd_and_synthesizes_tied_lm_head_f32() {
             "{name} must stay F32"
         );
     }
+}
+
+#[test]
+fn streaming_quantize_gguf_replaces_all_zero_lm_head_with_tied_embed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let in_gguf = dir.path().join("gh88.gguf");
+    let out_apr = dir.path().join("gh88.apr");
+    let emb: Vec<f32> = (0..16 * 32).map(|i| 0.25 + (i as f32) * 0.001).collect();
+    let zeros = vec![0.0f32; 16 * 32];
+    write_f32_gguf(
+        &in_gguf,
+        "qwen3",
+        &[("token_embd.weight", &[16, 32], &emb), ("output.weight", &[16, 32], &zeros)],
+    );
+    assert_eq!(streaming_quantize_gguf_to_q4k(&in_gguf, &out_apr).expect("q4k"), 2);
+    let apr_bytes = std::fs::read(&out_apr).expect("read");
+    let reader = AprV2Reader::from_bytes(&apr_bytes).expect("parse");
+    let lm = reader.get_tensor_as_f32("lm_head.weight").expect("lm_head");
+    assert_eq!(lm, emb, "GH-88 all-zero output.weight must be replaced with tied embed");
+}
+
+#[test]
+fn apr_convert_routes_large_gguf_to_streaming_and_skips_already_q4k() {
+    use crate::format::converter::{
+        apr_convert, qualifies_for_streaming_gguf_q4k, ConvertOptions, QuantizationType,
+        STREAMING_THRESHOLD_TEST_MUTEX, STREAMING_THRESHOLD_TEST_OVERRIDE,
+    };
+    let _guard = STREAMING_THRESHOLD_TEST_MUTEX.lock().expect("lock");
+    STREAMING_THRESHOLD_TEST_OVERRIDE.store(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let in_f32 = dir.path().join("f32.gguf");
+    let out_apr = dir.path().join("out.apr");
+    let w: Vec<f32> = (0..256 * 256).map(|i| ((i as f32) * 0.002).sin()).collect();
+    write_f32_gguf(&in_f32, "qwen3", &[("blk.0.attn_q.weight", &[256, 256], &w)]);
+    assert!(qualifies_for_streaming_gguf_q4k(&in_f32));
+    let opts = ConvertOptions {
+        quantize: Some(QuantizationType::Q4K),
+        ..Default::default()
+    };
+    let report = apr_convert(&in_f32, &out_apr, opts).expect("apr_convert streaming");
+    assert_eq!(report.tensor_count, 1);
+
+    // Already-Q4K GGUF (dtype=12) must return false so GH-181 passthrough handles it.
+    let in_q4k = dir.path().join("q4k.gguf");
+    let mut hdr = Vec::new();
+    hdr.extend_from_slice(b"GGUF");
+    hdr.extend_from_slice(&3u32.to_le_bytes());
+    hdr.extend_from_slice(&1u64.to_le_bytes());
+    hdr.extend_from_slice(&0u64.to_le_bytes());
+    let name = b"blk.0.attn_q.weight";
+    hdr.extend_from_slice(&(name.len() as u64).to_le_bytes());
+    hdr.extend_from_slice(name);
+    hdr.extend_from_slice(&2u32.to_le_bytes());
+    hdr.extend_from_slice(&256u64.to_le_bytes());
+    hdr.extend_from_slice(&256u64.to_le_bytes());
+    hdr.extend_from_slice(&12u32.to_le_bytes()); // Q4_K
+    hdr.extend_from_slice(&0u64.to_le_bytes());
+    hdr.resize((hdr.len() + 31) & !31, 0);
+    std::fs::write(&in_q4k, &hdr).expect("write q4k hdr");
+    assert!(!qualifies_for_streaming_gguf_q4k(&in_q4k));
+    STREAMING_THRESHOLD_TEST_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
 }

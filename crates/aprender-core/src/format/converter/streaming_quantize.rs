@@ -164,13 +164,17 @@ pub(crate) fn quantize_q4_k_matrix_parallel(f32_data: &[f32], shape: &[usize]) -
 }
 
 /// Check whether a GGUF file qualifies for streaming Q4_K quantization (Q4-VERB-02b).
+/// Returns `false` if the GGUF already contains Q4_K/Q5_K/Q6_K tensors so GH-181 passthrough wins.
 pub(crate) fn qualifies_for_streaming_gguf_q4k(path: &Path) -> bool {
     let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    size >= effective_streaming_threshold()
-        && matches!(
-            crate::format::rosetta::FormatType::from_magic(path),
-            Ok(crate::format::rosetta::FormatType::Gguf)
-        )
+    if size < effective_streaming_threshold()
+        || !matches!(crate::format::rosetta::FormatType::from_magic(path), Ok(crate::format::rosetta::FormatType::Gguf))
+    {
+        return false;
+    }
+    crate::format::gguf::GgufReader::from_file_header(path)
+        .map(|r| !r.tensors.iter().any(|t| matches!(t.dtype, 12 | 13 | 14)))
+        .unwrap_or(false)
 }
 
 /// Build APR v2 metadata from a header-only `GgufReader` (PMAT-113: preserves tokenizer + config).
@@ -228,12 +232,19 @@ pub(crate) fn streaming_quantize_gguf_to_q4k(input: &Path, output: &Path) -> Res
     let meta = build_gguf_streaming_q4k_metadata(&reader, param_count);
     let mut writer = AprV2StreamingWriter::new(meta)
         .map_err(|e| AprenderError::FormatError { message: format!("streaming writer init: {e:?}") })?;
-    let has_lm_head = reader.tensors.iter().any(|t| {
+    let lm_head_src = reader.tensors.iter().find(|t| {
         matches!(Architecture::Qwen2.map_name(&t.name).as_str(), "lm_head.weight" | "output.weight")
     });
+    let synth_lm_head = match lm_head_src {
+        None => true,
+        Some(t) => reader.get_tensor_f32_from_slice(&t.name, mapped.as_slice()).map(|(d, _)| {
+            d.is_empty() || d.iter().filter(|&&x| x == 0.0).count() * 1000 >= d.len() * 999
+        })?,
+    };
     let mut written = 0usize;
     for t in &reader.tensors {
         let canonical = Architecture::Qwen2.map_name(&t.name);
+        if synth_lm_head && matches!(canonical.as_str(), "lm_head.weight" | "output.weight") { continue; }
         let (f32_data, shape) = reader.get_tensor_f32_from_slice(&t.name, mapped.as_slice())?;
         validate_tensor_values(&canonical, &f32_data)?;
         if should_quantize_tensor(&canonical, &shape, f32_data.len()) {
@@ -242,7 +253,7 @@ pub(crate) fn streaming_quantize_gguf_to_q4k(input: &Path, output: &Path) -> Res
             writer.add_q4k_raw_tensor(canonical, shape, &q4k)
                 .map_err(|e| AprenderError::FormatError { message: format!("write q4k '{}': {e:?}", t.name) })?;
         } else {
-            let synth = !has_lm_head
+            let synth = synth_lm_head
                 && matches!(canonical.as_str(), "model.embed_tokens.weight" | "embed_tokens.weight" | "token_embd.weight");
             writer.add_f32_tensor(canonical, shape.clone(), &f32_data)
                 .map_err(|e| AprenderError::FormatError { message: format!("write f32 '{}': {e:?}", t.name) })?;
