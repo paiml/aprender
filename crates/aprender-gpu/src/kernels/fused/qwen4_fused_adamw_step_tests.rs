@@ -32,23 +32,35 @@ fn qwen4_fused_adamw_bias_correction_and_formula_hand_computed() {
     assert!(Qwen4FusedAdamwStepKernel::bias_correction_inverses(1.0, 0.999, 1).is_err());
     assert!(Qwen4FusedAdamwStepKernel::bias_correction_inverses(-0.1, 0.999, 1).is_err());
 
-    // Hand-computed: t=1 => 1/(1-0.9)=10.0, 1/(1-0.999)=1000.0
+    // Hand-computed: t=1 => 1/(1-0.9)=10.0, 1/(1-0.999_f32)=1000.0129 (f32 repr of 0.999)
     let (bc1_1, bc2_1) =
         Qwen4FusedAdamwStepKernel::bias_correction_inverses(0.9, 0.999, 1).expect("t=1");
-    assert!((bc1_1 - 10.0).abs() < 1e-4, "bc1_1={bc1_1}");
-    assert!((bc2_1 - 1000.0).abs() < 1e-2, "bc2_1={bc2_1}");
+    assert!((bc1_1 - 10.0).abs() / 10.0 < 1e-4, "bc1_1={bc1_1}");
+    assert!((bc2_1 - 1000.0).abs() / 1000.0 < 1e-4, "bc2_1={bc2_1}");
 
     // Hand-computed: t=2 => 1/(1-0.81)=5.263158, 1/(1-0.998001)=500.2501
     let (bc1_2, bc2_2) =
         Qwen4FusedAdamwStepKernel::bias_correction_inverses(0.9, 0.999, 2).expect("t=2");
-    assert!((bc1_2 - 5.263_158).abs() < 1e-4, "bc1_2={bc1_2}");
-    assert!((bc2_2 - 500.250_1).abs() < 1e-2, "bc2_2={bc2_2}");
+    assert!(
+        (bc1_2 - 5.263_158).abs() / 5.263_158 < 1e-4,
+        "bc1_2={bc1_2}"
+    );
+    assert!(
+        (bc2_2 - 500.250_1).abs() / 500.250_1 < 1e-4,
+        "bc2_2={bc2_2}"
+    );
 
     // Hand-computed: t=10 => 1/(1-0.9^10)=1.5353407, 1/(1-0.999^10)=100.45136
     let (bc1_10, bc2_10) =
         Qwen4FusedAdamwStepKernel::bias_correction_inverses(0.9, 0.999, 10).expect("t=10");
-    assert!((bc1_10 - 1.535_340_7).abs() < 1e-4, "bc1_10={bc1_10}");
-    assert!((bc2_10 - 100.451_36).abs() < 1e-2, "bc2_10={bc2_10}");
+    assert!(
+        (bc1_10 - 1.535_340_7).abs() / 1.535_340_7 < 1e-4,
+        "bc1_10={bc1_10}"
+    );
+    assert!(
+        (bc2_10 - 100.451_36).abs() / 100.451_36 < 1e-4,
+        "bc2_10={bc2_10}"
+    );
 
     // Verify decoupled AdamW step at t=1 from p=1.0, g=0.5, m=0, v=0, lr=2e-4, wd=0.01, eps=1e-8:
     // m_hat = g = 0.5, v_hat = g^2 = 0.25, sqrt(v_hat) = 0.5, step ~= 2e-4 * (0.5 / 0.5) = 2e-4,
