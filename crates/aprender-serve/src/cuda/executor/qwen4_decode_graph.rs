@@ -102,10 +102,9 @@ impl Qwen4DecodeGraphRunner {
     #[must_use] pub fn buffers(&self) -> Option<&Qwen4MoeGraphBuffers> { self.buffers.as_ref() }
     /// Update device-side indirect routing buffers in place without re-capturing or reallocating.
     pub fn update_routing(&mut self, top_ids: &[u32], top_weights: &[f32]) -> Result<(), GpuError> {
-        let b = self.buffers.as_mut()
-            .ok_or_else(|| GpuError::InvalidLaunchConfig("graph not captured".into()))?;
-        b.top_ids.copy_from_host(top_ids)?;
-        b.top_weights.copy_from_host(top_weights)
+        if top_ids.iter().any(|&id| id >= self.k_gate_up.num_experts && id != u32::MAX) { return Err(GpuError::InvalidLaunchConfig("top_ids entry out of range".into())); }
+        let b = self.buffers.as_mut().ok_or_else(|| GpuError::InvalidLaunchConfig("graph not captured".into()))?;
+        b.top_ids.copy_from_host(top_ids)?; b.top_weights.copy_from_host(top_weights)
     }
 
     pub(crate) fn check_buffer_lens(ne: usize, nf: usize, nx: usize, tk: usize, lens: [usize; 11]) -> Result<(), GpuError> {

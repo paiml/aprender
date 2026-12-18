@@ -45,10 +45,9 @@ fn build_buffers(
 }
 
 #[test]
+#[ignore = "requires CUDA GPU"]
 fn qwen4_decode_graph_capture_replay_matches_eager_and_supports_inplace_routing() {
-    let Ok(ctx) = CudaContext::new(0) else {
-        return;
-    };
+    let ctx = CudaContext::new(0).expect("CUDA GPU required");
     let stream = CudaStream::new(&ctx).expect("stream");
     let (n_embd, n_ff, n_exp, top_k) = (64usize, 32usize, 4usize, 3usize);
     let mut bufs = build_buffers(&ctx, n_embd, n_ff, n_exp, top_k);
@@ -97,7 +96,10 @@ fn qwen4_decode_graph_capture_replay_matches_eager_and_supports_inplace_routing(
     assert_eq!(runner.telemetry.replay_count, 1);
     assert_eq!(runner.telemetry.total_launches(), 4);
 
-    // 3. Mutate owned device-side indirect routing [1, 3, 0] in place and replay WITHOUT re-capture.
+    // 3. Reject out-of-range routing id, then mutate valid [1, 3, 0] in place and replay WITHOUT re-capture.
+    assert!(runner
+        .update_routing(&[4u32, 0u32, 0u32], &[0.5f32, 0.3, 0.2])
+        .is_err());
     runner
         .update_routing(&[1u32, 3u32, 0u32], &[0.5f32, 0.3, 0.2])
         .expect("update_routing");
@@ -132,10 +134,9 @@ fn qwen4_decode_graph_capture_replay_matches_eager_and_supports_inplace_routing(
 }
 
 #[test]
+#[ignore = "requires CUDA GPU"]
 fn qwen4_slot_cursor_and_mtp_verify_accept_and_rollback_on_device() {
-    let Ok(ctx) = CudaContext::new(0) else {
-        return;
-    };
+    let ctx = CudaContext::new(0).expect("CUDA GPU required");
     assert!(Qwen4SlotCursor::new(&ctx, 0).is_err());
 
     let mut runner = Qwen4DecodeGraphRunner::new(&ctx, 64, 32, 4, 2, 16).expect("runner");
@@ -182,6 +183,12 @@ fn check_buffer_lens_refuses_overflow_unaligned_and_undersized() {
     assert!(
         err_align.to_string().contains("multiples of 32"),
         "{err_align}"
+    );
+    assert!(Qwen4DecodeGraphRunner::check_buffer_lens(65, 32, 4, 2, [usize::MAX; 11]).is_err());
+    assert!(Qwen4DecodeGraphRunner::check_buffer_lens(0, 32, 4, 2, [usize::MAX; 11]).is_err());
+    assert!(Qwen4DecodeGraphRunner::check_buffer_lens(64, 0, 4, 2, [usize::MAX; 11]).is_err());
+    assert!(
+        Qwen4DecodeGraphRunner::check_buffer_lens(64, 32, 1, usize::MAX, [usize::MAX; 11]).is_err()
     );
 
     let mut ok = [
