@@ -1,5 +1,26 @@
 impl RosettaStone {
 
+    fn log_apr_embedding_shapes(reader: &crate::format::v2::AprV2Reader) {
+        let (hidden, vocab) = (
+            reader.metadata().hidden_size.unwrap_or(0),
+            reader.metadata().vocab_size.unwrap_or(0),
+        );
+        for name in reader.tensor_names() {
+            let nl = name.to_lowercase();
+            let is_emb = ["embed", "wte", "wpe", "lm_head"]
+                .iter()
+                .any(|k| nl.contains(k))
+                || nl == "output.weight";
+            let Some(entry) = is_emb.then(|| reader.get_tensor(name)).flatten() else {
+                continue;
+            };
+            eprintln!("[GH-187] Embedding '{name}': shape={:?}, dtype={:?}", entry.shape, entry.dtype);
+            if hidden > 0 && vocab > 0 && entry.shape == [hidden, vocab] {
+                eprintln!("[GH-187] WARNING: '{name}' may be transposed — shape [{hidden}, {vocab}] looks like [hidden, vocab] instead of [vocab, hidden]");
+            }
+        }
+    }
+
     fn validate_apr(&self, path: &Path) -> Result<ValidationReport> {
         use crate::format::v2::AprV2Reader;
         use crate::format::AprV2DequantExt; // issue #2231 re-attached accessor
@@ -13,38 +34,7 @@ impl RosettaStone {
         })?;
 
         // GH-187: Log embedding tensor shapes for transposition detection
-        let meta = reader.metadata();
-        let hidden_size = meta.hidden_size.unwrap_or(0);
-        let vocab_size = meta.vocab_size.unwrap_or(0);
-        for name in reader.tensor_names() {
-            let name_lower = name.to_lowercase();
-            let is_embedding = name_lower.contains("embed")
-                || name_lower.contains("wte")
-                || name_lower.contains("wpe")
-                || name_lower.contains("lm_head")
-                || name_lower == "output.weight";
-            if is_embedding {
-                if let Some(entry) = reader.get_tensor(name) {
-                    eprintln!(
-                        "[GH-187] Embedding '{}': shape={:?}, dtype={:?}",
-                        name, entry.shape, entry.dtype
-                    );
-                    // Detect transposition: if shape is [hidden, vocab] instead of [vocab, hidden]
-                    if entry.shape.len() == 2
-                        && hidden_size > 0
-                        && vocab_size > 0
-                        && entry.shape[0] == hidden_size
-                        && entry.shape[1] == vocab_size
-                    {
-                        eprintln!(
-                            "[GH-187] WARNING: '{}' may be transposed — shape [{}, {}] \
-                             looks like [hidden, vocab] instead of [vocab, hidden]",
-                            name, entry.shape[0], entry.shape[1]
-                        );
-                    }
-                }
-            }
-        }
+        Self::log_apr_embedding_shapes(&reader);
 
         let mut tensors = Vec::new();
         let mut total_nan = 0;
@@ -416,39 +406,67 @@ impl RosettaStone {
     // Inspection Methods
     // ------------------------------------------------------------------------
 
-    fn inspect_gguf(&self, path: &Path, file_size: usize) -> Result<InspectionReport> {
-        use crate::format::gguf::{load_gguf_raw, GgufRawTensor};
+    fn gguf_header_tensor_info(
+        meta: &crate::format::gguf::reader::GgufTensorMeta,
+        data_offset: usize,
+        file_size: usize,
+    ) -> Result<TensorInfo> {
+        let err = |msg: String| AprenderError::FormatError { message: msg };
+        let shape: Vec<usize> = meta.dims.iter().map(|&d| d as usize).collect();
+        let n = shape
+            .iter()
+            .try_fold(1usize, |a, &d| a.checked_mul(d))
+            .ok_or_else(|| err(format!("Tensor '{}' shape {:?} overflows", meta.name, shape)))?;
+        let gt = trueno_quant::GgmlType::try_from_id(meta.dtype)
+            .map_err(|e| err(format!("Tensor '{}' unsupported dtype {}: {e}", meta.name, meta.dtype)))?;
+        let size_bytes = (n / gt.block_size())
+            .checked_mul(gt.block_bytes())
+            .ok_or_else(|| err(format!("Tensor '{}' byte size overflow", meta.name)))?;
+        let end = (data_offset as u64)
+            .checked_add(meta.offset)
+            .and_then(|s| s.checked_add(size_bytes as u64))
+            .ok_or_else(|| err(format!("Tensor '{}' offset overflow", meta.name)))?;
+        if end > file_size as u64 {
+            return Err(err(format!("Tensor '{}' data exceeds file size", meta.name)));
+        }
+        Ok(TensorInfo {
+            name: meta.name.clone(),
+            dtype: crate::format::tensors::ggml_dtype_name(meta.dtype).to_string(),
+            shape,
+            size_bytes,
+            stats: None,
+        })
+    }
 
-        let result = load_gguf_raw(path)?;
+    fn inspect_gguf(&self, path: &Path, file_size: usize) -> Result<InspectionReport> {
+        use crate::format::gguf::{api::gguf_value_display, GgufReader};
+
+        let reader = GgufReader::from_file_header(path)?;
 
         // Contract: apr-inspect-metadata-propagation-v1 F-INSPECT-META-001 (paiml/aprender#622).
-        // Surface ALL on-disk GGUF KV pairs using their authentic keys (e.g., qwen2.embedding_length,
-        // general.architecture, tokenizer.ggml.model). Previously this was a 4-key hand-written stub
-        // that fabricated ML-shorthand names (n_embd, n_heads, n_layers) — see Five Whys in the
-        // contract YAML for full root-cause analysis.
-        let meta_map: BTreeMap<String, String> = result.raw_metadata.clone();
+        // Surface ALL on-disk GGUF KV pairs using their authentic keys (#3733).
+        let meta_map: BTreeMap<String, String> = reader
+            .metadata
+            .iter()
+            .chain(&reader.display_only_metadata)
+            .map(|(k, v)| (k.clone(), gguf_value_display(v)))
+            .collect();
 
         // Contract: apr-inspect-dtype-naming-v1 F-INSPECT-DTYPE-001 (paiml/aprender#619).
-        // Render GGML dtype as a human-readable name (F32, Q4_K, Q6_K, …), not the raw u32
-        // discriminant. Delegates to the same lookup used by `apr tensors` for cross-cmd parity.
-        let tensors: Vec<TensorInfo> = result
+        // Header-only tensor sizing (Q4-VERB-01): never reads tensor payloads.
+        let mut tensors: Vec<TensorInfo> = reader
             .tensors
             .iter()
-            .map(|(name, t): (&String, &GgufRawTensor)| TensorInfo {
-                name: name.clone(),
-                dtype: crate::format::tensors::ggml_dtype_name(t.dtype).to_string(),
-                shape: t.shape.clone(),
-                size_bytes: t.data.len(),
-                stats: None,
-            })
-            .collect();
+            .map(|m| Self::gguf_header_tensor_info(m, reader.data_offset, file_size))
+            .collect::<Result<_>>()?;
+        tensors.sort_by(|a, b| a.name.cmp(&b.name));
 
         let total_params: usize = tensors
             .iter()
             .map(|t| t.shape.iter().product::<usize>())
             .sum();
 
-        let architecture = result.model_config.architecture.clone();
+        let architecture = reader.architecture();
 
         // Contract: apr-inspect-quantization-v1 F-INSPECT-QUANT-001 (paiml/aprender#603).
         // The model's "quantization" is the dominant dtype by parameter count among its WEIGHT

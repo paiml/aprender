@@ -7,6 +7,35 @@ impl GgufReader {
         Self::from_bytes(data)
     }
 
+    /// Parse ONLY the GGUF header, metadata KV table, and tensor index without
+    /// reading tensor payload bytes (Q4-VERB-01).
+    ///
+    /// Reads a growing prefix (`16 MiB` first, doubling up to `256 MiB` cap) so
+    /// multi-gigabyte shards (e.g. 42 GiB Qwen4-35B-A3B) parse in milliseconds
+    /// and < 100 MiB RSS. Tensor payload methods must NOT be called on the
+    /// returned reader.
+    pub fn from_file_header<P: AsRef<Path>>(path: P) -> Result<Self> {
+        const FIRST_PREFIX: usize = 16 << 20;
+        const MAX_PREFIX: usize = 256 << 20;
+        let path = path.as_ref();
+        let file_len = std::fs::metadata(path).map_err(AprenderError::Io)?.len();
+        let mut n = (file_len as usize).min(FIRST_PREFIX);
+        loop {
+            let mut prefix = Vec::with_capacity(n.min(1 << 20));
+            File::open(path)
+                .map_err(AprenderError::Io)?
+                .take(n as u64)
+                .read_to_end(&mut prefix)
+                .map_err(AprenderError::Io)?;
+            let whole_file = prefix.len() as u64 >= file_len;
+            match Self::from_bytes_keep(prefix, false) {
+                Ok(reader) => return Ok(reader),
+                Err(e) if whole_file || n >= MAX_PREFIX => return Err(e),
+                Err(_) => n = (n * 2).min(MAX_PREFIX).min(file_len as usize),
+            }
+        }
+    }
+
     /// Load a GGUF file preserving ALL metadata keys (no architecture
     /// whitelist).
     ///
