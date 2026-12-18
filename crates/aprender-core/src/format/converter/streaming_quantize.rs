@@ -157,11 +157,11 @@ pub(crate) fn quantize_q4_k_matrix_parallel(f32_data: &[f32], shape: &[usize]) -
         if cols > 0 && cols % 256 == 0 && f32_data.len() % 256 == 0 {
             return f32_data
                 .par_chunks_exact(256 * 16)
-                .flat_map(|chunk| crate::format::quantize::quantize_q4_k(chunk))
+                .flat_map(|chunk| quantize_q4_k(chunk))
                 .chain(
                     f32_data[f32_data.len() - (f32_data.len() % (256 * 16))..]
                         .par_chunks_exact(256)
-                        .flat_map(|sb| crate::format::quantize::quantize_q4_k(sb)),
+                        .flat_map(|sb| quantize_q4_k(sb)),
                 )
                 .collect();
         }
@@ -224,7 +224,7 @@ fn quantize_gguf_superblock_direct(name: &str, dtype: u32, sb: &[u8]) -> Result<
             buf[i] = v;
         }
     }
-    let q = crate::format::quantize::quantize_q4_k(&buf);
+    let q = quantize_q4_k(&buf);
     let mut out = [0u8; 144];
     out.copy_from_slice(&q[..144]);
     Ok(out)
