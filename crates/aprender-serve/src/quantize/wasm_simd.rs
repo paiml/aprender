@@ -18,7 +18,7 @@ pub(crate) fn validate_q4k_q8k_inputs(
         });
     }
     let num_sb = q4k_len / Q4K_SB_BYTES;
-    if scales_len < num_sb || quants_len < num_sb * QK_K {
+    if scales_len < num_sb || quants_len / QK_K < num_sb {
         return Err(RealizarError::InvalidShape {
             reason: "Q8_K buffer too small".to_string(),
         });
@@ -215,5 +215,8 @@ mod tests {
         assert!(validate_q4k_q8k_inputs(144 * 3, 2, 768, Some(3)).is_err());
         // Exact boundary: bsums short by 1 superblock
         assert!(validate_q4k_q8k_inputs(144 * 3, 3, 768, Some(2)).is_err());
+        // Overflow safety: huge aligned q4k_len must not panic on num_sb * QK_K
+        let huge = usize::MAX - (usize::MAX % Q4K_SB_BYTES);
+        assert!(validate_q4k_q8k_inputs(huge, usize::MAX, usize::MAX, None).is_err());
     }
 }
