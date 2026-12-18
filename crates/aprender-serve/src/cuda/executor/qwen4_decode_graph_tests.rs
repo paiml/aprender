@@ -62,11 +62,23 @@ fn qwen4_decode_graph_capture_replay_matches_eager_and_supports_inplace_routing(
     .expect("runner");
 
     // Fail-closed before capture and on undersized buffers (soundness check).
-    assert!(runner.replay(&stream).is_err());
+    assert!(runner
+        .replay(&stream)
+        .unwrap_err()
+        .to_string()
+        .contains("graph not captured"));
     let mut bad_bufs = build_buffers(&ctx, n_embd, n_ff, n_exp, top_k);
     bad_bufs.top_ids = GpuBuffer::from_host(&ctx, &[0u32]).expect("short ids");
-    assert!(runner.launch_eager(&stream, &bad_bufs, false).is_err());
-    assert!(runner.capture(&stream, bad_bufs, false).is_err());
+    assert!(runner
+        .launch_eager(&stream, &bad_bufs, false)
+        .unwrap_err()
+        .to_string()
+        .contains("too small"));
+    assert!(runner
+        .capture(&stream, bad_bufs, false)
+        .unwrap_err()
+        .to_string()
+        .contains("too small"));
 
     // 1. Eager reference output for routing [0, 2, sentinel] (launch_eager syncs internally).
     runner.launch_eager(&stream, &bufs, true).expect("eager1");
@@ -99,7 +111,9 @@ fn qwen4_decode_graph_capture_replay_matches_eager_and_supports_inplace_routing(
     // 3. Reject out-of-range routing id, then mutate valid [1, 3, 0] in place and replay WITHOUT re-capture.
     assert!(runner
         .update_routing(&[4u32, 0u32, 0u32], &[0.5f32, 0.3, 0.2])
-        .is_err());
+        .unwrap_err()
+        .to_string()
+        .contains("out of range"));
     runner
         .update_routing(&[1u32, 3u32, 0u32], &[0.5f32, 0.3, 0.2])
         .expect("update_routing");
@@ -137,7 +151,11 @@ fn qwen4_decode_graph_capture_replay_matches_eager_and_supports_inplace_routing(
 #[ignore = "requires CUDA GPU"]
 fn qwen4_slot_cursor_and_mtp_verify_accept_and_rollback_on_device() {
     let ctx = CudaContext::new(0).expect("CUDA GPU required");
-    assert!(Qwen4SlotCursor::new(&ctx, 0).is_err());
+    assert!(Qwen4SlotCursor::new(&ctx, 0)
+        .err()
+        .expect("max_seq=0")
+        .to_string()
+        .contains("max_seq must be > 0"));
 
     let mut runner = Qwen4DecodeGraphRunner::new(&ctx, 64, 32, 4, 2, 16).expect("runner");
     assert_eq!(runner.cursor.pos(), 0);
@@ -165,8 +183,23 @@ fn qwen4_slot_cursor_and_mtp_verify_accept_and_rollback_on_device() {
     assert_eq!(runner.telemetry.mtp_rollbacks, 1);
 
     // Reject/commit without checkpoint fail closed; exact max_seq boundary accepted, +1 refused.
-    assert!(runner.cursor.rollback_mtp_reject().is_err());
-    assert!(runner.cursor.commit_mtp_accept(2).is_err());
+    assert!(runner
+        .cursor
+        .rollback_mtp_reject()
+        .unwrap_err()
+        .to_string()
+        .contains("no active MTP checkpoint"));
+    assert!(runner
+        .cursor
+        .commit_mtp_accept(2)
+        .unwrap_err()
+        .to_string()
+        .contains("no active MTP checkpoint"));
     assert_eq!(runner.cursor.advance(13).expect("at max_seq=16"), 16);
-    assert!(runner.cursor.advance(1).is_err());
+    assert!(runner
+        .cursor
+        .advance(1)
+        .unwrap_err()
+        .to_string()
+        .contains("exceeds max_seq"));
 }

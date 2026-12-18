@@ -5,16 +5,20 @@ use super::{
 
 #[test]
 fn runner_dims_refuses_zero_unaligned_and_grid_overflow() {
+    validate_runner_dims(32, 32, 4, 2).expect("ne=32 valid");
     validate_runner_dims(64, 32, 4, 2).expect("valid dims");
     validate_runner_dims(64, 32, 256, 65_535).expect("max top_k");
     for (ne, nf, nx, tk, needle) in [
         (0, 32, 4, 2, "multiples of 32"),
+        (48, 32, 4, 2, "multiples of 32"),
         (65, 32, 4, 2, "multiples of 32"),
         (64, 0, 4, 2, "multiples of 32"),
+        (64, 48, 4, 2, "multiples of 32"),
         (64, 33, 4, 2, "multiples of 32"),
         (64, 32, 0, 2, "num_experts"),
         (64, 32, 4, 0, "top_k"),
         (64, 32, 70_000, 65_536, "65535"),
+        (65_536, 65_536, 4, 2, "expert_bytes overflows u32"),
     ] {
         let e = validate_runner_dims(ne, nf, nx, tk).expect_err("must refuse");
         assert!(e.contains(needle), "expected {needle} in {e}");
@@ -27,10 +31,10 @@ fn routing_update_is_atomic_and_respects_sentinel() {
     let e_oob = check_routing_ids(&[4, 0], 4).expect_err("== num_experts refused");
     assert!(e_oob.contains("out of range"), "{e_oob}");
 
-    validate_routing_update(&[0, 3], 2, 2, 2, 4).expect("valid update");
-    let e_id_len = validate_routing_update(&[0], 2, 2, 2, 4).expect_err("short top_ids");
+    validate_routing_update(&[0, 3], 3, 2, 3, 4).expect("distinct buf lens valid");
+    let e_id_len = validate_routing_update(&[0], 3, 2, 3, 4).expect_err("short top_ids");
     assert!(e_id_len.contains("length mismatch"), "{e_id_len}");
-    let e_wt_len = validate_routing_update(&[0, 1], 1, 2, 2, 4).expect_err("short top_weights");
+    let e_wt_len = validate_routing_update(&[0, 1], 2, 2, 3, 4).expect_err("short top_weights");
     assert!(e_wt_len.contains("length mismatch"), "{e_wt_len}");
     let e_bad_id = validate_routing_update(&[0, 4], 2, 2, 2, 4).expect_err("bad id");
     assert!(e_bad_id.contains("out of range"), "{e_bad_id}");

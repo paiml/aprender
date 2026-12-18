@@ -3,6 +3,8 @@
 pub(crate) fn validate_runner_dims(ne: u32, nf: u32, nx: u32, tk: u32) -> Result<(), String> {
     if ne == 0 || ne % 32 != 0 || nf == 0 || nf % 32 != 0 { return Err("MoE dims must be positive multiples of 32".into()); }
     if nx == 0 || tk == 0 || tk > 65_535 { return Err("num_experts must be > 0 and top_k in 1..=65535".into()); }
+    let gu_ok = 2u64.saturating_mul(nf as u64).saturating_mul((ne / 32) as u64).saturating_mul(34) <= u32::MAX as u64;
+    if !gu_ok { return Err("expert_bytes overflows u32".into()); }
     Ok(())
 }
 #[rustfmt::skip]
