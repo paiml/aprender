@@ -1,0 +1,86 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  references: ['Einstein (1916). The foundation of the general theory of relativity. Annalen der Physik 49', 'IEEE 754-2019, binary32 addition and multiplication']
+  created: '2026-12-18'
+  author: PAIML Engineering
+  description: The f32 tensor of aprender-tensor (Tensor::new, Tensor::reshape) and its two-input Einstein summation (einsum, einsum_shape, matmul, batch_matmul, outer) and trace give a stated shape and a stated order of f32 operations, and refuse a bad subscript or size with a typed error
+equations:
+  element_count:
+    formula: 'count(shape) = 0 if a dimension is 0, else the product of the dimensions; count([]) = 1. Element [i0, .., ik] is at offset i0 * s0 + .. + ik * sk with sk = 1 and s(j) = s(j + 1) * shape[j + 1] (row-major)'
+    domain: shape a list of whole numbers, each >= 0
+    codomain: a whole number, or none when the product does not fit in usize
+    note: a product that does not fit matches no data length; it is never wrapped
+    invariants:
+    - 'count(shape) >= 0'
+    - 'count(shape) <= usize::MAX'
+  contraction:
+    formula: 'out[o] = sum over c of a[labels of a] * b[labels of b], where o runs over the output labels and c over the labels that are in an input and not in the output, in the order they first appear in a then b. The sum starts at +0.0 and adds one f32 product at a time, the last label of c changing fastest'
+    domain: subscripts "x,y->z" of lowercase ASCII letters; a label has one size wherever it appears; a summed label is in both inputs; an output label is in an input
+    codomain: a tensor whose shape is the sizes of the output labels
+    note: f32 multiply and add only, no fused multiply-add and no library call, so the result has the same bits on every host. Memory for the output is the one thing asked of the host
+    invariants:
+    - 'count(out) >= 0'
+    - 'rank(out) <= 26 + rank(out)'
+proof_obligations:
+- id: TENSOR-INV-001
+  type: invariant
+  property: Tensor::new and Tensor::reshape accept a shape exactly when its element count equals the data length, and keep the data in order
+  formal: 'count(shape) = len(data) ⇒ Ok with the same data; count(shape) != len(data) or count does not fit ⇒ DataLengthMismatch (new) or ShapeMismatch (reshape)'
+  applies_to: element_count
+- id: TENSOR-INV-002
+  type: invariant
+  property: matmul, outer and batch_matmul are einsum of "ij,jk->ik", "i,j->ij" and "bij,bjk->bik" and give exact results on small whole numbers
+  formal: 'a = [[1, 2, 3], [4, 5, 6]], b = [[7, 8], [9, 10], [11, 12]] ⇒ matmul(a, b) = [[58, 64], [139, 154]]'
+  applies_to: contraction
+- id: TENSOR-INV-003
+  type: invariant
+  property: The summed labels run upward and each product is added to the sum so far in f32
+  formal: 'a = [1e8, 1, -1e8], b = [1, 1, 1] ⇒ "ij,jk->ik" gives 0; a = [1e8, -1e8, 1] ⇒ 1'
+  applies_to: contraction
+- id: TENSOR-INV-004
+  type: invariant
+  property: A subscript that breaks the domain gives InvalidSubscript, and a label with two sizes gives ContractionDimensionMismatch; no such input panics
+  formal: 'an output label in no input ⇒ InvalidSubscript; a summed label in one input only ⇒ InvalidSubscript; size_a != size_b for one label ⇒ ContractionDimensionMismatch'
+  applies_to: contraction
+- id: TENSOR-INV-005
+  type: invariant
+  property: trace of a square matrix is the f32 sum of its diagonal from the first entry on; any other shape gives InvalidSubscript
+  formal: 'shape = [n, n] ⇒ trace = ((0 + a[0][0]) + a[1][1]) + ..; shape != [n, n] ⇒ InvalidSubscript'
+  applies_to: contraction
+- id: TENSOR-INV-006
+  type: invariant
+  property: einsum_shape gives the shape or the error of einsum from the shapes alone, and a result whose element count does not fit in usize is refused before memory is asked for
+  formal: 'einsum(s, a, b) = Ok(t) ⇒ einsum_shape(s, shape(a), shape(b)) = Ok(shape(t)); count(out) does not fit ⇒ InvalidSubscript'
+  applies_to: element_count
+falsification_tests:
+- id: FALSIFY-TENSOR-001
+  description: 'TENSOR-INV-001: new and reshape check the length'
+  test: cargo test -p aprender-tensor --lib falsify_tensor_einsum_new_and_reshape_check_the_length
+  prediction: 'a wrong length is refused with the typed error and a right one keeps the data'
+  if_fails: 'the length check or the row-major order changed'
+- id: FALSIFY-TENSOR-002
+  description: 'TENSOR-INV-002: exact small products'
+  test: cargo test -p aprender-tensor --lib falsify_tensor_einsum_matmul_outer_and_batch_are_exact
+  prediction: 'the three results equal the stated numbers'
+  if_fails: 'a wrapper names another subscript, or the contraction reads the wrong element'
+- id: FALSIFY-TENSOR-003
+  description: 'TENSOR-INV-003: order of the sum'
+  test: cargo test -p aprender-tensor --lib falsify_tensor_einsum_sums_in_the_stated_order
+  prediction: 'the two orders give 0 and 1'
+  if_fails: 'the sum was reordered, blocked, or done in another precision'
+- id: FALSIFY-TENSOR-004
+  description: 'TENSOR-INV-004: bad subscripts and sizes'
+  test: cargo test -p aprender-tensor --lib falsify_tensor_einsum_bad_subscripts_and_sizes_are_typed
+  prediction: 'every bad input gives its typed error'
+  if_fails: 'a check was removed and the input reaches a map lookup that panics'
+- id: FALSIFY-TENSOR-005
+  description: 'TENSOR-INV-005: trace'
+  test: cargo test -p aprender-tensor --lib falsify_tensor_einsum_trace_is_the_diagonal_sum
+  prediction: 'the diagonal sum in order, and an error for a shape that is not square'
+  if_fails: 'the shape check or the order of the sum changed'
+- id: FALSIFY-TENSOR-006
+  description: 'TENSOR-INV-006: sizes past the machine'
+  test: cargo test -p aprender-tensor --lib falsify_tensor_einsum_sizes_past_the_machine_are_refused
+  prediction: 'a product past usize is refused, a zero dimension gives count 0, and einsum_shape agrees with einsum'
+  if_fails: 'a product wraps or panics, or einsum_shape and einsum check different things'
