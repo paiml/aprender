@@ -5,10 +5,10 @@ metadata:
   author: PAIML Engineering
   description: >-
     Provable contract for UNIFIED-WASM-WORKBENCH (v0.85.0, UW-02):
-    object lifecycle state machine, quota reservation and release,
-    resumable multi-GB multipart uploads with size_bytes_str JSON safety,
-    scoped Idempotency-Key semantics, hardened presigned downloads,
-    object-storage CORS requirements, and fetch+ReadableStream SSE telemetry.
+    object lifecycle state machine (companion to UW-01 object list/get/revision routes),
+    quota reservation and release, resumable multi-GB multipart uploads with
+    size_bytes_str JSON safety, scoped Idempotency-Key semantics, hardened presigned
+    downloads, object-storage CORS, and fetch+ReadableStream SSE telemetry.
   references:
   - paiml/aprender#9093
   - contracts/org-storage-api-v1.yaml
@@ -93,13 +93,14 @@ equations:
   fetch_readablestream_sse_telemetry:
     formula: >-
       uses_event_source == FALSE AND
+      event_name in {'metric_step', 'run_status', 'run_error'} AND
       query_max_hz <= 10 AND
       client_ring_buffer_points <= 10000
     domain: "GET /v1/orgs/{org}/runs/{run_id}/events?max_hz=10"
     codomain: Stream<TelemetryEvent>
     invariants:
-    - "F-UW02-006: Browser SSE MUST use fetch + ReadableStream with a pure-Rust SSE parser (EventSource is forbidden because it cannot send Authorization or X-Apr-Org-Id)."
-    - "Stream supports Last-Event-ID resume, server-side ?max_hz=10 downsampling, periodic ': keepalive' heartbeats, 401 refresh-and-resume, and a fixed client ring-buffer cap (10_000 points)."
+    - "F-UW02-006 (server): Stream emits typed SSE events (metric_step, run_status, run_error), honors Last-Event-ID resume, ?max_hz=10 downsampling, and periodic ': keepalive' heartbeats."
+    - "F-UW02-007 (client): Browser SSE MUST use fetch + ReadableStream with pure-Rust parser (EventSource forbidden), 401 refresh-and-resume, and a fixed 10_000-point ring-buffer cap."
     preconditions:
     - "authenticated session cookie or in-memory bearer + X-Apr-Org-Id"
     postconditions:
@@ -132,7 +133,12 @@ falsification_tests:
     test: apr board conformance --url <base> --filter presigned_download_hardening
     if_fails: Cap presigned URL expiry at 300s and enforce attachment + nosniff response headers.
   - id: F-UW02-006
-    rule: SSE telemetry runs over fetch + ReadableStream (no EventSource), honors Last-Event-ID, ?max_hz=10, keepalive, 401 refresh, and 10_000-point cap.
-    prediction: Client using EventSource or exceeding 10_000 buffered points or ignoring Last-Event-ID fails test.
-    test: apr board conformance --url <base> --filter sse_fetch_stream_resume
-    if_fails: Use pure-Rust fetch+ReadableStream SSE client and server Last-Event-ID + max_hz downsampling.
+    rule: "Server SSE emits typed events (metric_step, run_status, run_error) and honors Last-Event-ID, ?max_hz=10, and ': keepalive'."
+    prediction: Ignoring Last-Event-ID, omitting keepalive, or exceeding max_hz fails server conformance.
+    test: apr board conformance --url <base> --filter sse_server_resume_downsample
+    if_fails: Implement Last-Event-ID replay, max_hz downsampling, typed event names, and periodic keepalive comments.
+  - id: F-UW02-007
+    rule: Client SSE uses fetch + ReadableStream (zero EventSource references) and caps ring buffer at 10_000 points.
+    prediction: Referencing EventSource in aprender-web or buffering >10_000 points fails client unit/static tests.
+    test: cargo test -p aprender-web-core sse_parser_and_ring_buffer
+    if_fails: Remove EventSource usage and enforce fixed 10_000-point ring buffer in MetricsCollector.
