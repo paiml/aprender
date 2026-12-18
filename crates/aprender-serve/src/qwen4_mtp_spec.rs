@@ -33,11 +33,13 @@ impl MtpHeadSpec {
             if runner.reader().locate(&n).is_none() { return Err(format!("missing required MTP tensor {n}")); }
         }
         let (h, ch) = (runner.hc_shape().hidden as u64, (runner.hc_shape().count * runner.hc_shape().hidden) as u64);
-        for (suf, want) in [("nextn.enorm.weight", &[h][..]), ("nextn.hnorm.weight", &[ch][..]), ("nextn.eh_proj.weight", &[h, 2 * h][..])] {
+        for (suf, want) in [("nextn.enorm.weight", &[h][..]), ("nextn.eh_proj.weight", &[h, 2 * h][..])] {
             let n = format!("blk.{il}.{suf}");
-            let dims = &runner.reader().locate(&n).ok_or_else(|| format!("missing {n}"))?.dims;
-            if dims.as_slice() != want { return Err(format!("{n}: dims {dims:?} != {want:?}")); }
+            if runner.reader().locate(&n).ok_or_else(|| format!("missing {n}"))?.dims.as_slice() != want { return Err(format!("{n}: dims != {want:?}")); }
         }
+        let hn = format!("blk.{il}.nextn.hnorm.weight");
+        let hdims = &runner.reader().locate(&hn).ok_or_else(|| format!("missing {hn}"))?.dims;
+        if hdims.contains(&0) || hdims.iter().try_fold(1u64, |a, &d| a.checked_mul(d)) != Some(ch) { return Err(format!("{hn}: dims {hdims:?} product != {ch}")); }
         Ok(Some(Self { mtp_layer: il }))
     }
 }
@@ -102,8 +104,7 @@ impl Qwen4MtpDecoder {
         let mut staged = self.mtp_cache.clone();
         let out_streams = runner.run_qsa_moe_layer(il, &mut staged, x)?;
         let logits = runner.logits_with_hc(&out_streams, &format!("blk.{il}.nextn.hc_head"))?;
-        self.mtp_cache = staged;
-        argmax_token(&logits)
+        self.mtp_cache = staged; argmax_token(&logits)
     }
     /// Prefills `prompt_tokens` and greedily generates using native `blk.{n_layer}` MTP speculation.
     pub fn generate_greedy_mtp(&mut self, runner: &mut Qwen4CpuRunner, prompt_tokens: &[u32], max_new_tokens: usize, eos_id: Option<u32>) -> OpResult<(Vec<u32>, MtpDecodeTelemetry)> {
@@ -134,8 +135,7 @@ impl Qwen4MtpDecoder {
         for &t in prompt_tokens { (logits, streams) = runner.forward_token_with_streams(t)?; }
         let (vocab, mut out) = (logits.len(), Vec::with_capacity(max_new_tokens));
         while out.len() < max_new_tokens {
-            let t0 = argmax_token(&logits)?;
-            out.push(t0);
+            let t0 = argmax_token(&logits)?; out.push(t0);
             if eos_id == Some(t0) || out.len() == max_new_tokens { break; }
             if tel.mtp_enabled && runner.position() + 1 < runner.config().max_ctx {
                 let Some(next) = self.speculate_step(runner, t0, &streams, vocab, max_new_tokens, eos_id, &mut out, &mut tel, &mut drafter)? else { break; };

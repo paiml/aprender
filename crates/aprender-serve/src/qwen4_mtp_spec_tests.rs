@@ -470,6 +470,23 @@ fn mtp_refuses_wrong_enorm_hnorm_and_eh_proj_shapes_at_load() {
             .expect("crafted shape must fail closed at load");
         assert!(err.contains(tensor), "{tag}: got {err}");
     }
+    // Reshaped 2D hnorm [hc, h] == [2, 8] (product 16 == ch) matches qwen4exp_load Need::Reshape.
+    let f2d = TempGguf::custom(
+        "hnorm_2d",
+        true,
+        None,
+        Some(("blk.2.nextn.hnorm.weight", &[2, 8])),
+        0,
+    );
+    let mut r2d = Qwen4CpuRunner::open(&f2d.0, 32).expect("open 2d hnorm");
+    let mut mtp2d = Qwen4MtpDecoder::from_runner(&r2d).expect("2d hnorm [hc, h] must be accepted");
+    let (_, streams) = r2d.forward_token_with_streams(1).expect("fwd");
+    assert!(
+        mtp2d
+            .draft_token(&r2d, 1, &streams)
+            .expect("draft 2d hnorm")
+            < 16
+    );
 }
 
 #[test]
