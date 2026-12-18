@@ -55,6 +55,17 @@ fn quantize_q4_k_matrix_parallel_is_byte_identical_to_serial() {
 }
 
 #[test]
+fn quantize_q4_k_matrix_parallel_3d_matches_serial() {
+    let shape = [4usize, 256, 70]; // 71680 elems > 65536, 3D falls back to flat Q4_K
+    let data: Vec<f32> = (0..shape.iter().product::<usize>())
+        .map(|i| ((i as f32) * 0.0017).cos() * 0.5)
+        .collect();
+    let serial = quantize_q4_k_matrix(&data, &shape);
+    let parallel = quantize_q4_k_matrix_parallel(&data, &shape);
+    assert_eq!(parallel, serial, "3D tensor Q4_K must be byte-identical to serial");
+}
+
+#[test]
 fn streaming_quantize_gguf_to_q4k_writes_valid_apr_v2() {
     let dir = tempfile::tempdir().expect("tempdir");
     let in_gguf = dir.path().join("in.gguf");
@@ -78,5 +89,36 @@ fn streaming_quantize_gguf_to_q4k_writes_valid_apr_v2() {
     let apr_bytes = std::fs::read(&out_apr).expect("read out apr");
     let reader = AprV2Reader::from_bytes(&apr_bytes).expect("parse out apr");
     assert_eq!(reader.metadata().architecture.as_deref(), Some("qwen4exp"));
+    assert_eq!(reader.metadata().rope_type, Some(2));
+    assert_eq!(
+        reader.metadata().custom.get("model.architecture").and_then(|v| v.as_str()),
+        Some("qwen4exp")
+    );
     assert_eq!(reader.tensor_names().len(), 2);
+}
+
+#[test]
+fn streaming_quantize_gguf_keeps_token_embd_and_output_f32() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let in_gguf = dir.path().join("embd.gguf");
+    let out_apr = dir.path().join("embd.apr");
+    let vals: Vec<f32> = (0..16 * 32).map(|i| (i as f32) * 0.01).collect();
+    write_f32_gguf(
+        &in_gguf,
+        "qwen4exp",
+        &[
+            ("token_embd.weight", &[16, 32], &vals),
+            ("output.weight", &[16, 32], &vals),
+        ],
+    );
+    assert_eq!(streaming_quantize_gguf_to_q4k(&in_gguf, &out_apr).expect("q4k"), 2);
+    let apr_bytes = std::fs::read(&out_apr).expect("read");
+    let reader = AprV2Reader::from_bytes(&apr_bytes).expect("parse");
+    for name in ["token_embd.weight", "output.weight"] {
+        assert_eq!(
+            reader.get_tensor(name).expect("tensor").dtype,
+            crate::format::v2::TensorDType::F32,
+            "{name} must stay F32"
+        );
+    }
 }

@@ -46,8 +46,15 @@ impl GgufReader {
             });
         }
 
-        let tensor_start = self.data_offset + meta.offset as usize;
-
+        let off = usize::try_from(meta.offset).map_err(|_| AprenderError::FormatError {
+            message: format!("Tensor '{name}' offset {} overflows usize", meta.offset),
+        })?;
+        let tensor_start =
+            self.data_offset
+                .checked_add(off)
+                .ok_or_else(|| AprenderError::FormatError {
+                    message: format!("Tensor '{name}' start offset overflow"),
+                })?;
 
         let data = match meta.dtype {
             0 => {
@@ -59,12 +66,17 @@ impl GgufReader {
                         .ok_or_else(|| AprenderError::FormatError {
                             message: format!("Tensor '{}' byte size calculation overflow", name),
                         })?;
-                if tensor_start + byte_size > raw.len() {
+                let end = tensor_start.checked_add(byte_size).ok_or_else(|| {
+                    AprenderError::FormatError {
+                        message: format!("Tensor '{name}' end offset overflow"),
+                    }
+                })?;
+                if end > raw.len() {
                     return Err(AprenderError::FormatError {
                         message: format!("Tensor '{name}' data exceeds file size"),
                     });
                 }
-                let bytes = &raw[tensor_start..tensor_start + byte_size];
+                let bytes = &raw[tensor_start..end];
                 bytes
                     .as_chunks::<4>()
                     .0

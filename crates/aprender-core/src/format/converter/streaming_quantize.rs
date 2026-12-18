@@ -150,9 +150,9 @@ fn build_streaming_q4k_metadata(
 /// Row-parallel Q4_K matrix quantization via Rayon (byte-identical to `quantize_q4_k_matrix`).
 pub(crate) fn quantize_q4_k_matrix_parallel(f32_data: &[f32], shape: &[usize]) -> Vec<u8> {
     #[cfg(feature = "parallel")]
-    if shape.len() >= 2 && f32_data.len() >= 65_536 {
+    if shape.len() == 2 && f32_data.len() >= 65_536 {
         use rayon::prelude::*;
-        let cols = *shape.last().unwrap_or(&0);
+        let cols = shape[1];
         if cols > 0 && f32_data.len() % cols == 0 {
             return f32_data
                 .par_chunks(cols)
@@ -173,6 +173,55 @@ pub(crate) fn qualifies_for_streaming_gguf_q4k(path: &Path) -> bool {
         )
 }
 
+/// Build APR v2 metadata from a header-only `GgufReader` (PMAT-113: preserves tokenizer + config).
+fn build_gguf_streaming_q4k_metadata(
+    reader: &crate::format::gguf::GgufReader,
+    param_count: u64,
+) -> crate::format::v2::AprV2Metadata {
+    let arch = reader.architecture();
+    let rope_type = Some(match arch.as_deref() {
+        Some("qwen2" | "qwen2.5" | "qwen" | "qwen3" | "qwen4exp") => 2,
+        _ => 0,
+    });
+    let tok = GgufTokenizer {
+        vocabulary: reader.vocabulary().unwrap_or_default(),
+        merges: reader.merges().unwrap_or_default(),
+        model_type: reader.tokenizer_model(),
+        bos_token_id: reader.bos_token_id(),
+        eos_token_id: reader.eos_token_id(),
+        architecture: arch.clone(),
+        model_name: reader.model_name(),
+        pre_type: reader.pre_tokenizer_type(),
+        ..Default::default()
+    };
+    let cfg = GgufModelConfig {
+        architecture: arch.clone(),
+        hidden_size: reader.hidden_size(),
+        num_layers: reader.num_layers(),
+        num_heads: reader.num_heads(),
+        num_kv_heads: reader.num_kv_heads(),
+        vocab_size: reader.vocab_size(),
+        intermediate_size: reader.intermediate_size(),
+        max_position_embeddings: reader.context_length(),
+        rope_theta: reader.rope_theta(),
+        rms_norm_eps: reader.rms_norm_eps(),
+        rope_type,
+        ..Default::default()
+    };
+    let mut custom = std::collections::HashMap::new();
+    write::insert_tokenizer_metadata(&tok, &mut custom);
+    write::insert_model_config_metadata(&cfg, &mut custom);
+    let q = QuantizationMetadata { quant_type: "q4_k".into(), bits: 4, block_size: Some(256), symmetric: false };
+    crate::format::v2::AprV2Metadata {
+        architecture: arch, original_format: Some("gguf".into()), param_count,
+        hidden_size: cfg.hidden_size, num_layers: cfg.num_layers, num_heads: cfg.num_heads,
+        num_kv_heads: cfg.num_kv_heads, vocab_size: cfg.vocab_size,
+        intermediate_size: cfg.intermediate_size, max_position_embeddings: cfg.max_position_embeddings,
+        rope_theta: cfg.rope_theta, rms_norm_eps: cfg.rms_norm_eps, rope_type: cfg.rope_type,
+        quantization: Some(q), custom, ..Default::default()
+    }
+}
+
 /// Stream-quantize a GGUF input directly to a Q4_K APR v2 file one tensor at a time
 /// via `GgufReader::from_file_header` + mmap + Rayon row-parallel Q4_K (Q4-VERB-02b).
 pub(crate) fn streaming_quantize_gguf_to_q4k(input: &Path, output: &Path) -> Result<usize> {
@@ -186,21 +235,19 @@ pub(crate) fn streaming_quantize_gguf_to_q4k(input: &Path, output: &Path) -> Res
     #[cfg(unix)]
     let _ = mapped.advise_sequential();
 
-    let param_count: u64 = reader
-        .tensors
-        .iter()
-        .map(|m| m.dims.iter().product::<u64>())
-        .sum();
-    let mut meta = crate::format::v2::AprV2Metadata::default();
-    meta.architecture = reader.architecture();
-    meta.original_format = Some("gguf".to_string());
-    meta.param_count = param_count;
-    meta.quantization = Some(QuantizationMetadata {
-        quant_type: "q4_k".to_string(),
-        bits: 4,
-        block_size: Some(256),
-        symmetric: false,
-    });
+    let param_count = reader.tensors.iter().try_fold(0u64, |acc, m| {
+        let n = m
+            .dims
+            .iter()
+            .try_fold(1u64, |a, &d| a.checked_mul(d))
+            .ok_or_else(|| AprenderError::FormatError {
+                message: format!("tensor '{}' shape overflows u64", m.name),
+            })?;
+        acc.checked_add(n).ok_or_else(|| AprenderError::FormatError {
+            message: "total GGUF param_count overflows u64".to_string(),
+        })
+    })?;
+    let meta = build_gguf_streaming_q4k_metadata(&reader, param_count);
 
     let mut writer = AprV2StreamingWriter::new(meta).map_err(|e| AprenderError::FormatError {
         message: format!("streaming writer init failed: {e:?}"),
