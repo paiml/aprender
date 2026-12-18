@@ -153,8 +153,6 @@ pub(crate) fn load_qwen35_session_with<M, S, E: std::fmt::Display>(
 }
 
 /// #4270 / Q4-VERB-04: perplexity of a Qwen3.5 hybrid GGUF through `Qwen35Session::score`.
-/// Uses CUDA when compiled with `--features cuda` (matching `llama-perplexity -ngl 999 -fa`),
-/// falling back cleanly to CPU when CUDA is absent or unavailable.
 #[cfg(feature = "inference")]
 fn run_qwen35_session_evaluation(
     mapped: &realizar::gguf::MappedGGUFModel,
@@ -162,8 +160,26 @@ fn run_qwen35_session_evaluation(
     json: bool,
     start: Instant,
 ) -> Result<EvalResult> {
-    use realizar::gguf::qwen35_session::Qwen35Session;
+    run_qwen35_session_evaluation_with(
+        mapped,
+        config,
+        json,
+        start,
+        realizar::gguf::qwen35_session::Qwen35Session::load,
+    )
+}
 
+#[cfg(feature = "inference")]
+pub(crate) fn run_qwen35_session_evaluation_with<E: std::fmt::Display>(
+    mapped: &realizar::gguf::MappedGGUFModel,
+    config: &EvalConfig,
+    json: bool,
+    start: Instant,
+    load: impl FnOnce(
+        &realizar::gguf::MappedGGUFModel,
+        bool,
+    ) -> std::result::Result<realizar::gguf::qwen35_session::Qwen35Session, E>,
+) -> Result<EvalResult> {
     let say = |m: &str| {
         if json {
             eprintln!("{m}")
@@ -171,7 +187,7 @@ fn run_qwen35_session_evaluation(
             println!("{m}")
         }
     };
-    let mut session = load_qwen35_session_with(mapped, Qwen35Session::load)?;
+    let mut session = load_qwen35_session_with(mapped, load)?;
     for notice in session.notices() {
         say(notice);
     }

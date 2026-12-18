@@ -142,6 +142,14 @@ fn run_realizar_benchmark(path: &Path, config: &BenchConfig) -> Result<BenchResu
 }
 
 /// GGUF format benchmark (supports GPU acceleration)
+pub(crate) const fn qwen4_cuda_notice(use_cuda: bool, quiet: bool) -> Option<&'static str> {
+    if use_cuda && !quiet {
+        Some("Note: qwen4exp CUDA session pending Pillar 1; running Qwen4CpuSession on CPU.")
+    } else {
+        None
+    }
+}
+
 /// #9100 / Q4-VERB-04: bench a `qwen4exp` split/single GGUF via `Qwen4SplitReader` + `Qwen4CpuRunner`.
 #[cfg(feature = "inference")]
 fn run_qwen4_benchmark(
@@ -151,12 +159,8 @@ fn run_qwen4_benchmark(
     start: Instant,
     tracer: &TracerImpl,
 ) -> Result<BenchResult> {
-    if use_cuda && !config.quiet {
-        eprintln!(
-            "{}",
-            "Note: qwen4exp CUDA session pending Pillar 1; running Qwen4CpuSession on CPU."
-                .yellow()
-        );
+    if let Some(msg) = qwen4_cuda_notice(use_cuda, config.quiet) {
+        eprintln!("{}", msg.yellow());
     }
     let mut session = crate::commands::qwen4_run::Qwen4CpuSession::open(path)?;
     bench_log_ready(config, start.elapsed(), " (qwen4exp CPU split-GGUF)");
@@ -190,6 +194,12 @@ fn run_qwen4_benchmark(
 }
 
 #[cfg(feature = "inference")]
+pub(crate) fn mmap_gguf_for_bench(path: &Path) -> Result<realizar::gguf::MappedGGUFModel> {
+    realizar::gguf::MappedGGUFModel::from_path(path)
+        .map_err(|e| CliError::ValidationFailed(format!("Failed to mmap model: {e}")))
+}
+
+#[cfg(feature = "inference")]
 fn run_gguf_benchmark(
     path: &Path,
     config: &BenchConfig,
@@ -209,8 +219,7 @@ fn run_gguf_benchmark(
     }
 
     // Q4-VERB-04: zero-copy mmap instead of std::fs::read (avoids 24-57 GiB RAM copy & double-mmap).
-    let mapped = MappedGGUFModel::from_path(path)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to mmap model: {e}")))?;
+    let mapped = mmap_gguf_for_bench(path)?;
     let gguf = &mapped.model;
 
     // Tokenize prompt
