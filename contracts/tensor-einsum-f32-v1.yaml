@@ -21,7 +21,7 @@ equations:
     note: f32 multiply and add only, no fused multiply-add and no library call, so the result has the same bits on every host. Memory for the output is the one thing asked of the host
     invariants:
     - 'count(out) >= 0'
-    - 'rank(out) <= 26 + rank(out)'
+    - 'count(out) * count(c) <= usize::MAX'
 proof_obligations:
 - id: TENSOR-INV-001
   type: invariant
