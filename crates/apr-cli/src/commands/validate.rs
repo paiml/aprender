@@ -624,17 +624,15 @@ fn print_apr_validation_json(
     gate_apr_content(content, strict, skip_contract)
 }
 
-/// Print Rosetta validation report as JSON (GH-240/GH-251: machine-parseable output).
-// serde_json::json!() macro uses infallible unwrap internally
+/// Build the Rosetta validation JSON document (honest metadata-only vs full schema).
 #[allow(clippy::disallowed_methods)]
-fn print_rosetta_validation_json(
+pub(crate) fn build_rosetta_validation_json(
     path: &Path,
     report: &RosettaValidationReport,
     format: FormatType,
     quality: bool,
     metadata_only: bool,
-) -> Result<(), CliError> {
-    // GH-251: Include individual tensor checks as a list (same schema as APR path)
+) -> serde_json::Value {
     let checks_json: Vec<serde_json::Value> = report
         .tensors
         .iter()
@@ -645,14 +643,9 @@ fn print_rosetta_validation_json(
             } else {
                 tv.failures.join("; ")
             };
-            serde_json::json!({
-                "name": tv.name,
-                "status": status,
-                "detail": detail,
-            })
+            serde_json::json!({ "name": tv.name, "status": status, "detail": detail })
         })
         .collect();
-
     let format_str = match format {
         FormatType::SafeTensors => "safetensors",
         FormatType::Gguf => "gguf",
@@ -663,21 +656,21 @@ fn print_rosetta_validation_json(
         "format": format_str,
         "total_tensors": report.tensor_count,
         "failed_tensors": report.failed_tensor_count,
-        "total_nan": report.total_nan_count,
-        "total_inf": report.total_inf_count,
         "duration_ms": report.duration_ms,
         "checks": checks_json,
         "total_checks": report.tensor_count,
         "failed": report.failed_tensor_count,
-        "passed": report.is_valid,
+        "passed": if metadata_only { serde_json::Value::Null } else { serde_json::json!(report.is_valid) },
         "validation_mode": if metadata_only { "metadata_only" } else { "full" },
         "payload_scanned": !metadata_only,
     });
-
-    // GH-508: Include quality details when --quality flag is set
+    if !metadata_only {
+        output["total_nan"] = serde_json::json!(report.total_nan_count);
+        output["total_inf"] = serde_json::json!(report.total_inf_count);
+    }
     if quality {
         let all_zero_names: Vec<&str> =
-            report.all_zero_tensors.iter().map(|s| s.as_str()).collect();
+            report.all_zero_tensors.iter().map(String::as_str).collect();
         output["quality"] = serde_json::json!({
             "total_nan": report.total_nan_count,
             "total_inf": report.total_inf_count,
@@ -688,6 +681,18 @@ fn print_rosetta_validation_json(
                 && report.all_zero_tensors.is_empty(),
         });
     }
+    output
+}
+
+/// Print Rosetta validation report as JSON (GH-240/GH-251: machine-parseable output).
+fn print_rosetta_validation_json(
+    path: &Path,
+    report: &RosettaValidationReport,
+    format: FormatType,
+    quality: bool,
+    metadata_only: bool,
+) -> Result<(), CliError> {
+    let output = build_rosetta_validation_json(path, report, format, quality, metadata_only);
     println!(
         "{}",
         serde_json::to_string_pretty(&output).unwrap_or_default()

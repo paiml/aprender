@@ -852,41 +852,49 @@ fn min_score_is_refused_when_no_check_ran() {
 
 #[test]
 fn validate_gguf_checksum_passes_and_rejects_corrupt_and_non_gguf() {
-    use aprender::format::gguf::{
-        export_tensors_to_gguf, hash_gguf_tensors_xxh64, GgmlType, GgufTensor, GgufValue,
-    };
+    use aprender::format::gguf::{export_tensors_to_gguf, GgmlType, GgufTensor, GgufValue};
     use tempfile::NamedTempFile;
 
     let mut gguf_file = NamedTempFile::with_suffix(".gguf").expect("temp gguf");
-    let data: Vec<u8> = [1.0f32, 2.0, 3.0, 4.0]
+    let d0: Vec<u8> = [1.0f32, 2.0, 3.0, 4.0]
         .iter()
         .flat_map(|v| v.to_le_bytes())
         .collect();
-    let tensor = GgufTensor {
-        name: "blk.0.attn_norm.weight".to_string(),
-        shape: vec![4],
-        dtype: GgmlType::F32,
-        data,
-    };
+    let d1: Vec<u8> = [5.0f32, 6.0, 7.0, 8.0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let tensors = [
+        GgufTensor {
+            name: "blk.0.attn_norm.weight".to_string(),
+            shape: vec![4],
+            dtype: GgmlType::F32,
+            data: d0.clone(),
+        },
+        GgufTensor {
+            name: "blk.0.ffn_norm.weight".to_string(),
+            shape: vec![4],
+            dtype: GgmlType::F32,
+            data: d1.clone(),
+        },
+    ];
     let meta = vec![(
         "general.architecture".to_string(),
         GgufValue::String("qwen35".to_string()),
     )];
-    export_tensors_to_gguf(&mut gguf_file, &[tensor], &meta).expect("export gguf");
+    export_tensors_to_gguf(&mut gguf_file, &tensors, &meta).expect("export gguf");
 
-    // Verify exact literal per-tensor XXH64 digest fold (kills no-op run_gguf_xxh64_checksum).
-    let expected_hash = hash_gguf_tensors_xxh64(gguf_file.path()).expect("hash");
-    assert_eq!(expected_hash.len(), 1);
-    let expected_hex = format!("{:016x}", expected_hash[0].xxh64);
+    // 2-tensor hardcoded known-answer fold: kills rotate_left(1)^ -> ^/+ and no-op checksum mutations.
+    const EXPECTED_FOLD: &str = "baf64a65eb34ddda";
     let text_out = format_gguf_xxh64_checksum(gguf_file.path(), false).expect("text");
     assert!(
-        text_out.contains(&format!("fold={expected_hex}")),
+        text_out.contains(&format!("fold={EXPECTED_FOLD}")),
         "{text_out}"
     );
-    assert!(text_out.contains("1 tensors, 16 bytes"), "{text_out}");
+    assert!(text_out.contains("2 tensors, 32 bytes"), "{text_out}");
     let json_out = format_gguf_xxh64_checksum(gguf_file.path(), true).expect("json");
     assert!(
-        json_out.contains(&format!("\"tensor_digest_fold\":\"{expected_hex}\"")),
+        json_out.contains(&format!("\"tensor_digest_fold\":\"{EXPECTED_FOLD}\"")),
         "{json_out}"
     );
     assert!(json_out.contains("\"checksum_ok\":true"), "{json_out}");
@@ -968,6 +976,89 @@ fn should_use_metadata_only_checks_exact_100mib_boundary_and_flags() {
         false
     ));
     assert!(!should_use_metadata_only(FormatType::Apr, t, false, false));
+}
+
+#[test]
+fn large_sparse_gguf_takes_metadata_only_branch_with_null_passed_and_no_nan_inf_keys() {
+    use aprender::format::gguf::{export_tensors_to_gguf, GgmlType, GgufTensor, GgufValue};
+    use tempfile::NamedTempFile;
+
+    let mut sparse_gguf = NamedTempFile::with_suffix(".gguf").expect("sparse gguf");
+    let data: Vec<u8> = [1.0f32, 2.0, 3.0, 4.0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let tensor = GgufTensor {
+        name: "blk.0.attn_norm.weight".to_string(),
+        shape: vec![4],
+        dtype: GgmlType::F32,
+        data,
+    };
+    let meta = vec![(
+        "general.architecture".to_string(),
+        GgufValue::String("qwen35".to_string()),
+    )];
+    export_tensors_to_gguf(&mut sparse_gguf, &[tensor], &meta).expect("export");
+
+    // Before extending past 100 MiB: full scan mode.
+    let rosetta = RosettaStone::new();
+    let (small_rep, small_meta_only) =
+        validate_rosetta_report(&rosetta, sparse_gguf.path(), FormatType::Gguf, false, false)
+            .expect("small validate");
+    assert!(!small_meta_only);
+    let small_json = build_rosetta_validation_json(
+        sparse_gguf.path(),
+        &small_rep,
+        FormatType::Gguf,
+        false,
+        false,
+    );
+    assert_eq!(small_json["validation_mode"], "full");
+    assert_eq!(small_json["payload_scanned"], true);
+    assert_eq!(small_json["passed"], true);
+    assert_eq!(small_json["total_nan"], 0);
+    assert_eq!(small_json["total_inf"], 0);
+
+    // Sparse-extend to 100 MiB + 1 (~4 KiB on disk, ~1 ms): metadata-only mode!
+    sparse_gguf
+        .as_file()
+        .set_len(LARGE_GGUF_METADATA_ONLY_BYTES + 1)
+        .expect("sparse set_len");
+    let (large_rep, large_meta_only) =
+        validate_rosetta_report(&rosetta, sparse_gguf.path(), FormatType::Gguf, false, false)
+            .expect("large validate");
+    assert!(
+        large_meta_only,
+        ">= 100 MiB GGUF must take metadata-only branch"
+    );
+    assert_eq!(large_rep.tensor_count, 1);
+    let large_json = build_rosetta_validation_json(
+        sparse_gguf.path(),
+        &large_rep,
+        FormatType::Gguf,
+        false,
+        large_meta_only,
+    );
+    assert_eq!(large_json["validation_mode"], "metadata_only");
+    assert_eq!(large_json["payload_scanned"], false);
+    assert!(
+        large_json["passed"].is_null(),
+        "metadata_only must emit passed: null"
+    );
+    assert!(
+        large_json.get("total_nan").is_none(),
+        "must omit unmeasured total_nan"
+    );
+    assert!(
+        large_json.get("total_inf").is_none(),
+        "must omit unmeasured total_inf"
+    );
+
+    // End-to-end run_with_checksum succeeds in both text and JSON modes on large GGUF.
+    run_with_checksum(sparse_gguf.path(), false, false, None, false, false, false)
+        .expect("large gguf text validate");
+    run_with_checksum(sparse_gguf.path(), false, false, None, true, false, false)
+        .expect("large gguf json validate");
 }
 
 // Issue #2612: truncated `.apr` must not validate clean.
