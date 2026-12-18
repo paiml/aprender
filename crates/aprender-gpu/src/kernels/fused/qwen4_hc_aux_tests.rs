@@ -54,6 +54,13 @@ fn qwen4_hc_aux_ptx_and_grid_contract() {
     assert_eq!(r_zero_eps.shared_mem_bytes(), 32);
     let _ = Qwen4PerStreamRmsNormKernel::new(65535, 65537, 0.0);
     assert_eq!(Qwen4HcPostDownKernel::new(1, 1).grid(), (1, 1, 1));
+    assert_eq!(Qwen4HcPostDownKernel::new(256, 1).grid(), (2, 1, 1));
+    assert_eq!(Qwen4HcPostDownKernel::new(1, 256).grid(), (2, 1, 1));
+    assert_eq!(Qwen4HcStreamMixSumKernel::new(2, 256).grid(), (1, 1, 1));
+    assert_eq!(
+        Qwen4PerStreamRmsNormKernel::new(3, 5, 1e-6).grid(),
+        (3, 1, 1)
+    );
     assert_eq!(
         Qwen4HcPostDownKernel::new(u32::MAX - 1, 1).grid(),
         (16_777_216, 1, 1)
