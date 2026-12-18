@@ -120,35 +120,35 @@ proof_obligations:
 
 falsification_tests:
 - id: F-Q4F-001
-  rule: Reject Option B decode receipt counting unverified draft tokens or missing blk.40 MTP telemetry
-  prediction: 'Any Pillar 1 receipt with throughput_metric != accepted_tokens_per_sec or mtp_enabled != true is REJECTED.'
+  rule: Reject Option B decode receipt violating any mtp_speculative_decode_gate conjunct
+  prediction: 'A receipt is REJECTED iff mtp_enabled != true OR mtp_layer != "blk.40" OR throughput_metric != "accepted_tokens_per_sec" OR n_predict < 128 OR ignore_eos != true OR competitor_mode != "llama.cpp_best_available".'
   test: 'f_q4f_001_option_b_mtp_speculative_decode'
-  if_fails: 'Draft tokens inflate decode tok/s without lossless verification parity.'
+  if_fails: 'Draft tokens or mismatched decode settings invalidate Option B parity.'
 - id: F-Q4F-002
   rule: Reject noisy, stale-pin, or non-dominant speedup receipts
   prediction: 'A receipt is REJECTED iff n_warmup < 1 OR n_measured < 5 OR sample_cv_pct > 5.0 OR (n_runs_min < 15 AND bootstrap_95_lb_ratio < 1.20) OR competitor_pin_max_age_days > 14 OR interleaved_abab != true OR idle_host_check != true OR (min(apr_tps) < 1.20 * max(comp_tps) AND bootstrap_95_lb_ratio < 1.20) OR ttft_ratio_ub > 1.0 / 1.20.'
   test: 'f_q4f_002_statistical_dominance_and_pin_age'
   if_fails: 'Thermal drift, stale competitor baselines, or variance masquerade as >= 1.20x.'
 - id: F-Q4F-003
-  rule: Reject Phase C UMA strategy != cudaMalloc or missing Q4-BANDWIDTH-01 / nsys receipt
-  prediction: 'Selecting cudaHostRegister/pageable_mmap or omitting nsys_profile_receipt is REJECTED.'
+  rule: Reject Phase C precondition violating any roofline_and_uma_strategy_precondition conjunct
+  prediction: 'A receipt is REJECTED iff measured_gb10_stream_gb_s != 241.24 OR uma_alloc_strategy != "cudaMalloc" OR ceiling_tps(q) != measured_gb10_stream_gb_s / bytes_read_per_token(q) OR nsys_profile_receipt_present != true.'
   test: 'f_q4f_003_roofline_and_uma_strategy'
-  if_fails: 'Suboptimal UMA allocator loses 7.5-32% GB10 bandwidth or faults on pageable_mmap.'
+  if_fails: 'Suboptimal UMA allocator loses 7.5-32% GB10 bandwidth or lacks nsys baseline.'
 - id: F-Q4F-004
-  rule: Reject receipts missing full 248320-logit cosine or PLE kernel launch telemetry
-  prediction: 'A receipt with top-1 only, ple_layer_ran=false, or zero PLE launches is REJECTED.'
+  rule: Reject parity receipt violating any full_logit_parity_and_ple_honesty conjunct
+  prediction: 'A receipt is REJECTED iff |logits| != 248320 OR top1_match != true OR (quant == Q8_0 AND cosine(logits_apr, logits_ref) < 0.999) OR (quant == UD_Q4_K_M AND cosine(logits_apr, logits_ref) < 0.990) OR ple_layer_ran != true OR ple_kernel_launches <= 0 OR chunked_gdn_state_parity != true.'
   test: 'f_q4f_004_full_logit_parity_and_ple'
-  if_fails: 'Silent PLE skip or logit drift passes parity while degrading output quality.'
+  if_fails: 'Silent PLE skip or logit/GDN drift passes parity while degrading output quality.'
 - id: F-Q4F-005
-  rule: Reject header-only CLI verbs that read tensor payload bytes or exceed 100 ms / 100 MiB RSS
-  prediction: 'apr inspect or apr tensors reading > data_offset bytes or taking >= 100 ms is REJECTED.'
+  rule: Reject CLI suite receipt violating any six_verb_cli_suite_gate conjunct
+  prediction: 'A receipt is REJECTED iff inspect_ms >= 100 OR inspect_rss_mib >= 100 OR inspect_speedup < 1.20 OR tensors_ms >= 100 OR tensors_rss_mib >= 100 OR tensors_speedup < 1.20 OR validate_hdr_ms >= 100 OR validate_xxh64_speedup < 1.20 OR eval_speedup < 1.20 OR |delta_ppl| > 0.05 OR bench_pp512_speedup < 1.20 OR bench_tg128_speedup < 1.20 OR quantize_mb_s_speedup < 1.20 OR quantize_plan_exact != true.'
   test: 'f_q4f_005_six_verb_cli_suite'
-  if_fails: 'Multi-shard Qwen4 inspect/tensors reads multi-GiB tensor payloads into RAM.'
+  if_fails: 'Any CLI verb regresses latency, RSS, PPL accuracy, plan honesty, or < 1.20x speedup.'
 - id: F-Q4F-006
-  rule: Reject QLoRA receipts with slow Python fallback, mismatched hparams, or diverging loss
-  prediction: 'Missing sm_121a CUDA fast-path kernels or max(loss[10:50]) >= 1.1*min(loss[0:10]) is REJECTED.'
+  rule: Reject QLoRA receipt violating any qlora_fairness_and_convergence_gate conjunct
+  prediction: 'A receipt is REJECTED iff base_quant != "NF4" OR lora_rank != 16 OR lora_alpha != 32 OR lr != 2e-4 OR optimizer != "adamw_8bit" OR seq_len != 512 OR batch_size != 1 OR non_pad_tps_ratio < 1.20 OR competitor_fast_path_cuda != true OR |loss_apr[0] - loss_comp[0]| > 0.02 OR loss_apr[50] >= loss_apr[0] OR max(loss_apr[10..50]) >= 1.1 * min(loss_apr[0..10]).'
   test: 'f_q4f_006_qlora_fairness_and_convergence'
-  if_fails: 'Benchmarks compare Rust CUDA against an unoptimized Python fallback or unstable training.'
+  if_fails: 'Mismatched QLoRA hparams, slow Python fallback, or diverging loss invalidates training.'
 
 kani_harnesses:
 - id: KH-Q4F-001
