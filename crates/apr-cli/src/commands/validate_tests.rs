@@ -903,6 +903,23 @@ fn validate_gguf_checksum_passes_and_rejects_corrupt_and_non_gguf() {
         "must not hardcode is_valid: {json_out}"
     );
 
+    // Capture actual output written by run_gguf_xxh64_checksum_to (kills silent println removal).
+    let mut text_buf = Vec::new();
+    run_gguf_xxh64_checksum_to(gguf_file.path(), false, &mut text_buf)
+        .expect("checksum text write");
+    let text_written = String::from_utf8(text_buf).expect("utf8");
+    assert!(
+        text_written.contains("fold=baf64a65eb34ddda"),
+        "{text_written}"
+    );
+    let mut json_buf = Vec::new();
+    run_gguf_xxh64_checksum_to(gguf_file.path(), true, &mut json_buf).expect("checksum json write");
+    let json_written = String::from_utf8(json_buf).expect("utf8");
+    assert!(
+        json_written.contains("\"tensor_digest_fold\":\"baf64a65eb34ddda\""),
+        "{json_written}"
+    );
+
     run_with_checksum(gguf_file.path(), false, false, None, false, false, true)
         .expect("gguf --checksum text");
     run_with_checksum(gguf_file.path(), false, false, None, true, false, true)
@@ -1041,6 +1058,15 @@ fn large_sparse_gguf_takes_metadata_only_branch_with_null_passed_and_no_nan_inf_
     );
     assert_eq!(large_json["validation_mode"], "metadata_only");
     assert_eq!(large_json["payload_scanned"], false);
+    assert_eq!(large_json["total_checks"], 0);
+    assert!(
+        large_json["failed_tensors"].is_null(),
+        "metadata_only must emit failed_tensors: null"
+    );
+    assert!(
+        large_json["failed"].is_null(),
+        "metadata_only must emit failed: null"
+    );
     assert!(
         large_json["passed"].is_null(),
         "metadata_only must emit passed: null"
@@ -1053,6 +1079,16 @@ fn large_sparse_gguf_takes_metadata_only_branch_with_null_passed_and_no_nan_inf_
         large_json.get("total_inf").is_none(),
         "must omit unmeasured total_inf"
     );
+
+    // Text branch must state payload not read and NOT print VALID (kills `if metadata_only -> if false`).
+    let large_text = format_rosetta_summary_line(&large_rep, large_meta_only);
+    assert!(large_text.contains("payload not read"), "{large_text}");
+    assert!(
+        !large_text.contains("VALID"),
+        "must not print VALID on metadata-only: {large_text}"
+    );
+    let small_text = format_rosetta_summary_line(&small_rep, small_meta_only);
+    assert!(!small_text.contains("payload not read"), "{small_text}");
 
     // End-to-end run_with_checksum succeeds in both text and JSON modes on large GGUF.
     run_with_checksum(sparse_gguf.path(), false, false, None, false, false, false)

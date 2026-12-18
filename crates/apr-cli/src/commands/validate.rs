@@ -327,9 +327,17 @@ pub(crate) fn format_gguf_xxh64_checksum(path: &Path, json: bool) -> Result<Stri
     }
 }
 
+fn run_gguf_xxh64_checksum_to(
+    path: &Path,
+    json: bool,
+    out: &mut impl std::io::Write,
+) -> Result<(), CliError> {
+    let line = format_gguf_xxh64_checksum(path, json)?;
+    writeln!(out, "{line}").map_err(|e| CliError::ValidationFailed(format!("write failed: {e}")))
+}
+
 fn run_gguf_xxh64_checksum(path: &Path, json: bool) -> Result<(), CliError> {
-    println!("{}", format_gguf_xxh64_checksum(path, json)?);
-    Ok(())
+    run_gguf_xxh64_checksum_to(path, json, &mut std::io::stdout())
 }
 
 fn validate_rosetta_report(
@@ -376,6 +384,20 @@ fn print_rosetta_tensor_table(report: &RosettaValidationReport) {
     }
 }
 
+pub(crate) fn format_rosetta_summary_line(
+    report: &RosettaValidationReport,
+    metadata_only: bool,
+) -> String {
+    if metadata_only {
+        format!(
+            "Metadata-only validation (GGUF >= 100 MiB): {} tensors indexed; payload not read (use --strict or --quality for full NaN/Inf scan)",
+            report.tensor_count
+        )
+    } else {
+        report.summary()
+    }
+}
+
 /// GGUF/SafeTensors validation via RosettaStone (physics constraints).
 fn run_rosetta_validation(
     path: &Path,
@@ -404,14 +426,7 @@ fn run_rosetta_validation(
     print_rosetta_tensor_table(&report);
 
     println!();
-    if metadata_only {
-        println!(
-            "Metadata-only validation (GGUF >= 100 MiB): {} tensors indexed; payload not read (use --strict or --quality for full NaN/Inf scan)",
-            report.tensor_count
-        );
-    } else {
-        println!("{}", report.summary());
-    }
+    println!("{}", format_rosetta_summary_line(&report, metadata_only));
 
     if quality {
         print_quality_constraints(&report);
@@ -655,11 +670,11 @@ pub(crate) fn build_rosetta_validation_json(
         "model": path.display().to_string(),
         "format": format_str,
         "total_tensors": report.tensor_count,
-        "failed_tensors": report.failed_tensor_count,
+        "failed_tensors": if metadata_only { serde_json::Value::Null } else { serde_json::json!(report.failed_tensor_count) },
         "duration_ms": report.duration_ms,
         "checks": checks_json,
-        "total_checks": report.tensor_count,
-        "failed": report.failed_tensor_count,
+        "total_checks": if metadata_only { 0 } else { report.tensor_count },
+        "failed": if metadata_only { serde_json::Value::Null } else { serde_json::json!(report.failed_tensor_count) },
         "passed": if metadata_only { serde_json::Value::Null } else { serde_json::json!(report.is_valid) },
         "validation_mode": if metadata_only { "metadata_only" } else { "full" },
         "payload_scanned": !metadata_only,
