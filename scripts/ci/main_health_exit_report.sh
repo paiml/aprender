@@ -7,20 +7,9 @@ usage() {
 }
 
 run_report() {
-  local days="$1" strict="$2" as_of="$3" jsonl_file="$4"
-
-  if [ ! -f "$jsonl_file" ] || [ ! -s "$jsonl_file" ]; then
-    printf 'ERROR: missing or empty jsonl file: %s\n' "$jsonl_file" >&2
-    return 2
-  fi
-
-  local cutoff
-  cutoff=$(date -u -d "${as_of} - $((days - 1)) days" +%Y-%m-%d 2>/dev/null) || {
-    printf 'ERROR: invalid --as-of date: %s\n' "$as_of" >&2
-    return 2
-  }
-
-  local rc=0
+  local days="$1" strict="$2" as_of="$3" jsonl_file="$4" cutoff rc=0
+  [ -f "$jsonl_file" ] && [ -s "$jsonl_file" ] || { printf 'ERROR: missing or empty: %s\n' "$jsonl_file" >&2; return 2; }
+  cutoff=$(date -u -d "${as_of} - $((days - 1)) days" +%Y-%m-%d 2>/dev/null) || { printf 'ERROR: invalid --as-of: %s\n' "$as_of" >&2; return 2; }
   awk -v strict="$strict" -v days="$days" -v cutoff="$cutoff" -v as_of="$as_of" '
     function get_num(line, key,    pat, s) {
       pat = "\"" key "\":[0-9]+"
@@ -37,16 +26,18 @@ run_report() {
       maxd = (m == 2) ? ((y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) ? 29 : 28) : ((m == 4 || m == 6 || m == 9 || m == 11) ? 30 : 31)
       return (day <= maxd)
     }
-    BEGIN { err = 0; rows = 0; distinct_days = 0; commits = 0; judged = 0; green = 0; never = 0 }
+    BEGIN { err = 0; total_rows = 0; rows = 0; distinct_days = 0; commits = 0; judged = 0; green = 0; never = 0 }
     /^[[:space:]]*$/ { next }
     {
+      total_rows++
+      if ($0 !~ /^[[:space:]]*\{[^{}]*\}[[:space:]]*$/) {
+        printf "ERROR: malformed jsonl object at line %d\n", NR > "/dev/stderr"
+        err = 1; exit 2
+      }
       d = match($0, /"date":"[0-9]{4}-[0-9]{2}-[0-9]{2}"/) ? substr($0, RSTART + 8, 10) : ""
-      c = get_num($0, "commits")
-      j = get_num($0, "judged")
-      g = get_num($0, "green_judged")
-      n = get_num($0, "never_judged")
-      t = get_num($0, "median_time_to_green_s")
-      if (d == "" || !valid_date(d) || c == "" || j == "" || g == "" || n == "" || t == "") {
+      c = get_num($0, "commits"); j = get_num($0, "judged"); g = get_num($0, "green_judged")
+      n = get_num($0, "never_judged"); t = get_num($0, "median_time_to_green_s")
+      if (d == "" || !valid_date(d) || c == "" || j == "" || g == "" || n == "" || t == "" || g > j || j > c || n > c) {
         printf "ERROR: malformed jsonl row at line %d\n", NR > "/dev/stderr"
         err = 1; exit 2
       }
@@ -55,13 +46,12 @@ run_report() {
         err = 1; exit 2
       }
       if (d < cutoff || d > as_of) next
-      rows++
-      distinct_days++
-      commits += c; judged += j; green += g; never += n
-      ttg[rows] = t
+      rows++; distinct_days++
+      commits += c; judged += j; green += g; never += n; ttg[rows] = t
     }
     END {
       if (err) exit 2
+      if (total_rows == 0) { printf "ERROR: no data rows in input\n" > "/dev/stderr"; exit 2 }
       if (rows > 0 && commits == 0) { printf "ERROR: zero commits in input\n" > "/dev/stderr"; exit 2 }
       med_s = 0
       if (rows > 0) {
@@ -162,16 +152,22 @@ run_self_test() {
   out_h=$(run_report 7 1 "2026-02-28" "$tmpdir/bad_leap.jsonl" 2>/dev/null) || rc_h=$?
   out_c=$(run_report 7 1 "2026-02-28" "$tmpdir/bad_century.jsonl" 2>/dev/null) || rc_c2=$?
   [ "$rc_h" -eq 2 ] && [ -z "$out_h" ] && [ "$rc_c2" -eq 2 ] && [ -z "$out_c" ] || { printf 'FAIL (h) rc=%d/%d\n' "$rc_h" "$rc_c2" >&2; exit 1; }
-  # (i) Duplicate date row -> rc=2 and empty stdout
+  # (i) Duplicate date, (j) green>judged & never>commits, (k) trailing text after }, (l) blank-only -> all rc=2, empty stdout
   cp "$tmpdir/healthy.jsonl" "$tmpdir/dup_date.jsonl"; head -n 1 "$tmpdir/healthy.jsonl" >> "$tmpdir/dup_date.jsonl"
-  local out_i rc_i=0; out_i=$(run_report 7 1 "2026-12-17" "$tmpdir/dup_date.jsonl" 2>/dev/null) || rc_i=$?
-  [ "$rc_i" -eq 2 ] && [ -z "$out_i" ] || { printf 'FAIL (i) rc=%d out=%s\n' "$rc_i" "$out_i" >&2; exit 1; }
+  printf '{"date":"2026-12-17","commits":10,"judged":10,"green_judged":30,"never_judged":0,"longest_red_stretch":1,"median_time_to_green_s":900}\n' > "$tmpdir/bad_green.jsonl"
+  printf '{"date":"2026-12-17","commits":10,"judged":10,"green_judged":9,"never_judged":11,"longest_red_stretch":1,"median_time_to_green_s":900}\n' > "$tmpdir/bad_never.jsonl"
+  printf '{"date":"2026-12-17","commits":10,"judged":10,"green_judged":9,"never_judged":0,"longest_red_stretch":1,"median_time_to_green_s":900} trailing\n' > "$tmpdir/bad_trail.jsonl"
+  printf '   \n\t\n' > "$tmpdir/blank_only.jsonl"
+  local f out_x rc_x
+  for f in dup_date bad_green bad_never bad_trail blank_only; do
+    rc_x=0; out_x=$(run_report 7 1 "2026-12-17" "$tmpdir/${f}.jsonl" 2>/dev/null) || rc_x=$?
+    [ "$rc_x" -eq 2 ] && [ -z "$out_x" ] || { printf 'FAIL (%s) rc=%d out=%s\n' "$f" "$rc_x" "$out_x" >&2; exit 1; }
+  done
   printf 'PASS: main_health_exit_report.sh self-test\n'
 }
 
 main() {
   local days=7 strict=0 as_of="" jsonl_file=""
-
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --self-test) run_self_test; return 0 ;;
@@ -182,17 +178,9 @@ main() {
       *) jsonl_file="$1"; shift ;;
     esac
   done
-
-  if ! [[ "$days" =~ ^[1-9][0-9]*$ ]]; then
-    printf 'ERROR: --days must be a positive integer: %s\n' "$days" >&2
-    exit 2
-  fi
-  if [ -z "$as_of" ]; then
-    as_of=$(date -u +%Y-%m-%d)
-  elif ! [[ "$as_of" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
-    printf 'ERROR: --as-of must be YYYY-MM-DD: %s\n' "$as_of" >&2
-    exit 2
-  fi
+  [[ "$days" =~ ^[1-9][0-9]*$ ]] || { printf 'ERROR: invalid --days: %s\n' "$days" >&2; exit 2; }
+  if [ -z "$as_of" ]; then as_of=$(date -u +%Y-%m-%d)
+  elif ! [[ "$as_of" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then printf 'ERROR: invalid --as-of: %s\n' "$as_of" >&2; exit 2; fi
   [ -n "$jsonl_file" ] || usage
   run_report "$days" "$strict" "$as_of" "$jsonl_file"
 }
