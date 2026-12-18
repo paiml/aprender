@@ -103,8 +103,12 @@ fn qwen4_q8_gemv_vec_ptx_and_grid_contract() {
 
 #[test]
 fn q8_gemv_accepts_exact_max_k_boundary() {
-    let k = Qwen4Q8_0Gemv1Kernel::new(MAX_K_FOR_U32_ROW_BYTES, 1);
+    let k = Qwen4Q8_0Gemv1Kernel::new(4_042_322_144, 1);
     assert_eq!(k.grid(), (1, 1, 1));
+    assert_eq!(k.block(), (128, 1, 1));
+    assert_eq!(Qwen4Q8_0Gemv1Kernel::new(32, 1).grid(), (1, 1, 1));
+    assert_eq!(Qwen4Q8_0Gemv2Kernel::new(32, 1).grid(), (1, 1, 1));
+    assert_eq!(Qwen4Q8_0Gemv2SmallNKernel::new(32, 1).grid(), (1, 1, 1));
 }
 
 #[test]
@@ -128,7 +132,7 @@ fn q8_gemv2_refuses_zero_n() {
 #[test]
 #[should_panic(expected = "k row_bytes overflows u32")]
 fn q8_gemv_small_n_refuses_row_bytes_overflow() {
-    let _ = Qwen4Q8_0Gemv2SmallNKernel::new(MAX_K_FOR_U32_ROW_BYTES + 32, 1);
+    let _ = Qwen4Q8_0Gemv2SmallNKernel::new(4_042_322_176, 1);
 }
 
 #[cfg(feature = "cuda")]
