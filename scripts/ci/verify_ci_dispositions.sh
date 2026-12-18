@@ -9,7 +9,7 @@ REQUIRED_TICKETS="#5510 #7073 #7001 #7983 #8853 #8155 #8219 #8220 #8222 #8223 #8
 
 verify_file() {
   local target="$1" live_repo="${2:-}"
-  local gh_bin="${GH_BIN:-gh}" line_no=0 tk grp st own disp live_title num
+  local gh_bin="${GH_BIN:-gh}" line_no=0 tk grp st own disp live_row live_state live_title num
   if [[ ! -s "${target}" ]]; then
     echo "FAIL: missing or empty dispositions file: ${target}" >&2
     return 2
@@ -64,9 +64,15 @@ verify_file() {
       line_no=$((line_no + 1))
       [[ "${line_no}" -eq 1 || "${grp}" != "lab" ]] && continue
       num="${tk#\#}"
-      live_title="$("${gh_bin}" issue view "${num}" --repo "${live_repo}" --json title --jq .title)" || {
+      live_row="$("${gh_bin}" issue view "${num}" --repo "${live_repo}" --json state,title --jq '[.state,.title]|@tsv')" || {
         echo "FAIL: live gh lookup failed for ${tk}" >&2; return 2
       }
+      live_state="${live_row%%$'\t'*}"
+      live_title="${live_row#*$'\t'}"
+      if [[ "${st}" == "lab_tracked" && "${live_state}" != "OPEN" ]]; then
+        echo "FAIL: live state mismatch for ${tk}: live='${live_state}' expected='OPEN'" >&2
+        return 1
+      fi
       if [[ "${live_title}" != "${disp}" ]]; then
         echo "FAIL: live title mismatch for ${tk}: live='${live_title}' tsv='${disp}'" >&2
         return 1
@@ -127,14 +133,17 @@ run_self_test() {
   local mock_gh="${tmpdir}/mock_gh.sh"
   cat > "${mock_gh}" <<EOF
 #!/usr/bin/env bash
-if [[ "\${RENAME_8225:-0}" == "1" && "\${3:-}" == "8225" ]]; then echo "LAB: renamed live title"; exit 0; fi
-awk -F'\t' -v id="#\${3:-}" '\$1 == id { print \$5; exit }' "${valid}"
+st="OPEN"
+if [[ "\${CLOSE_8225:-0}" == "1" && "\${3:-}" == "8225" ]]; then st="CLOSED"; fi
+if [[ "\${RENAME_8225:-0}" == "1" && "\${3:-}" == "8225" ]]; then printf '%s\t%s\n' "\$st" "LAB: renamed live title"; exit 0; fi
+awk -F'\t' -v id="#\${3:-}" -v s="\$st" '\$1 == id { printf "%s\t%s\n", s, \$5; exit }' "${valid}"
 EOF
   chmod +x "${mock_gh}"
   GH_BIN="${mock_gh}" verify_file "${valid}" "paiml/aprender"
   GH_BIN="${mock_gh}" RENAME_8225=1 assert_rc 1 "live title rename" verify_file "${valid}" "paiml/aprender"
+  GH_BIN="${mock_gh}" CLOSE_8225=1 assert_rc 1 "live closed LAB issue" verify_file "${valid}" "paiml/aprender"
 
-  echo "SELF-TEST PASS: all 11 assertions passed"
+  echo "SELF-TEST PASS: all 12 assertions passed"
 }
 
 main() {
