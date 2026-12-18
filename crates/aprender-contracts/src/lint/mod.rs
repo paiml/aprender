@@ -36,6 +36,7 @@ mod strict_test_binding;
 pub mod subsumption;
 pub mod tbox_gate;
 pub mod trend;
+pub mod vacuous_macros_gate;
 pub mod valid_under_gate;
 
 use std::collections::{HashMap, HashSet};
@@ -337,6 +338,15 @@ pub enum GateExtra {
         /// `stem: path`, in byte order.
         dead: Vec<String>,
         /// Findings.
+        violations: usize,
+    },
+    /// aprender#9098: vacuous `contract_pre_*!()` / `contract_post_*!(&())` sites — shrink-only ratchet.
+    #[serde(rename = "vacuous_macros")]
+    VacuousMacros {
+        files_scanned: usize,
+        vacuous_macros: usize,
+        baseline: Option<usize>,
+        vacuous: Vec<String>,
         violations: usize,
     },
     /// PVL-001 EV-8a (#4202): `status: proved` claims no green `discharge-summary.json` derives — the ratchet.
