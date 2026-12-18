@@ -5,6 +5,16 @@ impl GgufReader {
     /// Postcondition: data.len() == shape.iter().product()
     #[ensures(ret.as_ref().map_or(true, |(data, shape)| data.len() == shape.iter().product::<usize>()))]
     pub fn get_tensor_f32(&self, name: &str) -> Result<(Vec<f32>, Vec<usize>)> {
+        self.get_tensor_f32_from_slice(name, &self.data)
+    }
+
+    /// Extract a tensor as F32 data from an external byte slice (e.g. mmap) using a
+    /// header-only `GgufReader` (Q4-VERB-02b: zero full-file heap allocation).
+    pub fn get_tensor_f32_from_slice(
+        &self,
+        name: &str,
+        raw: &[u8],
+    ) -> Result<(Vec<f32>, Vec<usize>)> {
         let meta = self
             .tensors
             .iter()
@@ -49,12 +59,12 @@ impl GgufReader {
                         .ok_or_else(|| AprenderError::FormatError {
                             message: format!("Tensor '{}' byte size calculation overflow", name),
                         })?;
-                if tensor_start + byte_size > self.data.len() {
+                if tensor_start + byte_size > raw.len() {
                     return Err(AprenderError::FormatError {
                         message: format!("Tensor '{name}' data exceeds file size"),
                     });
                 }
-                let bytes = &self.data[tensor_start..tensor_start + byte_size];
+                let bytes = &raw[tensor_start..tensor_start + byte_size];
                 bytes
                     .as_chunks::<4>()
                     .0
@@ -63,50 +73,50 @@ impl GgufReader {
                     .collect()
             }
             // F16 (1) and BF16 (30): two bytes per element, each widened exactly.
-            1 | 30 => widen_half(&self.data, tensor_start, num_elements, name, meta.dtype)?,
+            1 | 30 => widen_half(raw, tensor_start, num_elements, name, meta.dtype)?,
             // GGML dtype values (from ggml.h):
             // 0=F32, 1=F16, 2=Q4_0, 3=Q4_1, 6=Q5_0, 7=Q5_1, 8=Q8_0, 9=Q8_1
             // 10=Q2_K, 11=Q3_K, 12=Q4_K, 13=Q5_K, 14=Q6_K
             // 16+=IQ variants
             2 => {
                 // Q4_0 - dequantize
-                super::dequantize_q4_0(&self.data, tensor_start, num_elements)?
+                super::dequantize_q4_0(raw, tensor_start, num_elements)?
             }
             3 => {
                 // Q4_1 - dequantize (blocks of 32 with scale and min)
-                super::dequantize_q4_1(&self.data, tensor_start, num_elements)?
+                super::dequantize_q4_1(raw, tensor_start, num_elements)?
             }
             6 => {
                 // Q5_0 - dequantize (blocks of 32 with 5-bit quants)
-                super::dequantize_q5_0(&self.data, tensor_start, num_elements)?
+                super::dequantize_q5_0(raw, tensor_start, num_elements)?
             }
             7 => {
                 // Q5_1 - dequantize (blocks of 32 with 5-bit quants + min)
-                dequantize_q5_1(&self.data, tensor_start, num_elements)?
+                dequantize_q5_1(raw, tensor_start, num_elements)?
             }
             8 => {
                 // Q8_0 - dequantize
-                super::dequantize_q8_0(&self.data, tensor_start, num_elements)?
+                super::dequantize_q8_0(raw, tensor_start, num_elements)?
             }
             10 => {
                 // Q2_K - dequantize (super blocks of 256)
-                dequantize_q2_k(&self.data, tensor_start, num_elements)?
+                dequantize_q2_k(raw, tensor_start, num_elements)?
             }
             11 => {
                 // Q3_K - dequantize (super blocks of 256)
-                dequantize_q3_k(&self.data, tensor_start, num_elements)?
+                dequantize_q3_k(raw, tensor_start, num_elements)?
             }
             12 => {
                 // Q4_K - dequantize (super blocks of 256 elements, 144 bytes/block)
-                dequantize_q4_k(&self.data, tensor_start, num_elements)?
+                dequantize_q4_k(raw, tensor_start, num_elements)?
             }
             13 => {
                 // Q5_K - dequantize (super blocks of 256 elements, 176 bytes/block)
-                dequantize_q5_k(&self.data, tensor_start, num_elements)?
+                dequantize_q5_k(raw, tensor_start, num_elements)?
             }
             14 => {
                 // Q6_K - dequantize (super blocks of 256 elements, 210 bytes/block)
-                dequantize_q6_k(&self.data, tensor_start, num_elements)?
+                dequantize_q6_k(raw, tensor_start, num_elements)?
             }
             // #3947: IQ4_NL (20), IQ3_S (21) and IQ4_XS (23) have real decoders in
             // trueno_quant, bit-exact against gguf-py on every IQ tensor of the three
@@ -114,7 +124,7 @@ impl GgufReader {
             20 | 21 | 23 => {
                 trueno_quant::dequantize_iq_to_f32(
                     meta.dtype,
-                    self.data.get(tensor_start..).unwrap_or(&[]),
+                    raw.get(tensor_start..).unwrap_or(&[]),
                     num_elements,
                 )
                 .map_err(|e| AprenderError::FormatError {

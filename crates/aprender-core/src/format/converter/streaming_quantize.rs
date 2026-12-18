@@ -97,7 +97,7 @@ pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Resu
         validate_tensor_values(name, &f32_data)?;
 
         if should_quantize_tensor(name, &shape, f32_data.len()) {
-            let q4k_bytes = quantize_q4_k_matrix(&f32_data, &shape);
+            let q4k_bytes = quantize_q4_k_matrix_parallel(&f32_data, &shape);
             drop(f32_data);
             writer
                 .add_q4k_raw_tensor(name.clone(), shape, &q4k_bytes)
@@ -145,6 +145,90 @@ fn build_streaming_q4k_metadata(
         meta.original_format = Some("apr".to_string());
     }
     meta
+}
+
+/// Row-parallel Q4_K matrix quantization via Rayon (byte-identical to `quantize_q4_k_matrix`).
+pub(crate) fn quantize_q4_k_matrix_parallel(f32_data: &[f32], shape: &[usize]) -> Vec<u8> {
+    #[cfg(feature = "parallel")]
+    if shape.len() >= 2 && f32_data.len() >= 65_536 {
+        use rayon::prelude::*;
+        let cols = *shape.last().unwrap_or(&0);
+        if cols > 0 && f32_data.len() % cols == 0 {
+            return f32_data
+                .par_chunks(cols)
+                .flat_map(|row| quantize_q4_k_matrix(row, &[1, cols]))
+                .collect();
+        }
+    }
+    quantize_q4_k_matrix(f32_data, shape)
+}
+
+/// Check whether a GGUF file qualifies for streaming Q4_K quantization (Q4-VERB-02b).
+pub(crate) fn qualifies_for_streaming_gguf_q4k(path: &Path) -> bool {
+    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    size >= effective_streaming_threshold()
+        && matches!(
+            crate::format::rosetta::FormatType::from_magic(path),
+            Ok(crate::format::rosetta::FormatType::Gguf)
+        )
+}
+
+/// Stream-quantize a GGUF input directly to a Q4_K APR v2 file one tensor at a time
+/// via `GgufReader::from_file_header` + mmap + Rayon row-parallel Q4_K (Q4-VERB-02b).
+pub(crate) fn streaming_quantize_gguf_to_q4k(input: &Path, output: &Path) -> Result<usize> {
+    use crate::bundle::MappedFile;
+    use crate::format::gguf::GgufReader;
+
+    let reader = GgufReader::from_file_header(input)?;
+    let mapped = MappedFile::open(input).map_err(|e| AprenderError::FormatError {
+        message: format!("mmap '{}' failed: {e}", input.display()),
+    })?;
+    #[cfg(unix)]
+    let _ = mapped.advise_sequential();
+
+    let param_count: u64 = reader
+        .tensors
+        .iter()
+        .map(|m| m.dims.iter().product::<u64>())
+        .sum();
+    let mut meta = crate::format::v2::AprV2Metadata::default();
+    meta.architecture = reader.architecture();
+    meta.original_format = Some("gguf".to_string());
+    meta.param_count = param_count;
+    meta.quantization = Some(QuantizationMetadata {
+        quant_type: "q4_k".to_string(),
+        bits: 4,
+        block_size: Some(256),
+        symmetric: false,
+    });
+
+    let mut writer = AprV2StreamingWriter::new(meta).map_err(|e| AprenderError::FormatError {
+        message: format!("streaming writer init failed: {e:?}"),
+    })?;
+    let raw = mapped.as_slice();
+    for t in &reader.tensors {
+        let (f32_data, shape) = reader.get_tensor_f32_from_slice(&t.name, raw)?;
+        validate_tensor_values(&t.name, &f32_data)?;
+        if should_quantize_tensor(&t.name, &shape, f32_data.len()) {
+            let q4k = quantize_q4_k_matrix_parallel(&f32_data, &shape);
+            drop(f32_data);
+            writer
+                .add_q4k_raw_tensor(t.name.clone(), shape, &q4k)
+                .map_err(|e| AprenderError::FormatError {
+                    message: format!("write q4k '{}' failed: {e:?}", t.name),
+                })?;
+        } else {
+            writer
+                .add_f32_tensor(t.name.clone(), shape, &f32_data)
+                .map_err(|e| AprenderError::FormatError {
+                    message: format!("write f32 '{}' failed: {e:?}", t.name),
+                })?;
+        }
+    }
+    writer.finalize(output).map_err(|e| AprenderError::FormatError {
+        message: format!("finalize '{}' failed: {e:?}", output.display()),
+    })?;
+    Ok(reader.tensors.len())
 }
 
 /// Check whether the input file qualifies for the streaming Q4K path.

@@ -356,6 +356,24 @@ pub fn apr_convert<P: AsRef<Path>>(
         (cfg, tok)
     };
 
+    // Q4-VERB-02b: Streaming Q4K path for large GGUF inputs (≥4 GiB) avoids 225 GiB f32 OOM.
+    if is_gguf
+        && options.quantize == Some(QuantizationType::Q4K)
+        && qualifies_for_streaming_gguf_q4k(input_path)
+    {
+        let tensor_count = streaming_quantize_gguf_to_q4k(input_path, output_path)?;
+        let original_size = fs::metadata(input_path)
+            .map(|m| m.len() as usize)
+            .unwrap_or(0);
+        return Ok(ConvertReport::build(
+            original_size,
+            output_path,
+            tensor_count,
+            options.quantize,
+            options.compress,
+        ));
+    }
+
     // GH-434 / ALB-093: Streaming Q4K path for large APR inputs (≥4 GiB).
     // Avoids the ~3x file-size RAM requirement of the full-load path.
     if !is_gguf
