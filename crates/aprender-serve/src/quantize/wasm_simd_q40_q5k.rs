@@ -15,8 +15,8 @@ pub(crate) fn validate_q5k_f32_inputs(q5k_len: usize, act_len: usize) -> Result<
         });
     }
     let num_sb = q5k_len / Q5K_SB_BYTES;
-    let expected = num_sb * QK_K;
-    if act_len != expected {
+    let expected = num_sb.saturating_mul(QK_K);
+    if !act_len.is_multiple_of(QK_K) || act_len / QK_K != num_sb {
         return Err(RealizarError::InvalidShape {
             reason: format!(
                 "Activation length {act_len} doesn't match Q5_K values count {expected}"
@@ -194,5 +194,7 @@ mod tests {
         assert!(validate_q5k_f32_inputs(176, 255).is_err());
         assert!(validate_q5k_f32_inputs(176, 257).is_err());
         assert!(validate_q5k_f32_inputs(176 * 2, 256).is_err());
+        let huge = usize::MAX - (usize::MAX % Q5K_SB_BYTES);
+        assert!(validate_q5k_f32_inputs(huge, usize::MAX).is_err());
     }
 }
