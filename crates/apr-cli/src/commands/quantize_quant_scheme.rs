@@ -303,6 +303,18 @@ mod tests {
         let err = estimate_sizes(&bogus, 23, QuantScheme::Q4K).unwrap_err();
         assert!(err.to_string().contains("refusing silent F32 fallback"));
 
+        let q5 = dir.join("model-Q5_0.gguf");
+        std::fs::write(&q5, b"GGUF").expect("write q5");
+        assert!(estimate_sizes(&q5, 4, QuantScheme::Fp16).is_err());
+
+        let zero_shard = dir.join("model-00000-of-00002.gguf");
+        std::fs::write(&zero_shard, b"GGUF").expect("write zero_shard");
+        assert!(estimate_sizes(&zero_shard, 4, QuantScheme::Int8).is_err());
+
+        let oob_shard = dir.join("model-00003-of-00002.gguf");
+        std::fs::write(&oob_shard, b"GGUF").expect("write oob_shard");
+        assert!(estimate_sizes(&oob_shard, 4, QuantScheme::Int8).is_err());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -104,8 +104,17 @@ fn check_split_shard_complete(file: &Path) -> Result<()> {
     let Some((base, idx_str)) = prefix.rsplit_once('-') else {
         return Ok(());
     };
-    if total < 2 || idx_str.parse::<u32>().is_err() {
+    let Ok(idx) = idx_str.parse::<u32>() else {
         return Ok(());
+    };
+    if total < 2 {
+        return Ok(());
+    }
+    if idx == 0 || idx > total || total > 1024 {
+        return Err(CliError::ValidationFailed(format!(
+            "Malformed split GGUF shard index {idx}-of-{total} in '{}' (#9098)",
+            file.display()
+        )));
     }
     let width = of_part.len();
     let parent = file.parent().unwrap_or_else(|| Path::new("."));
@@ -125,13 +134,17 @@ fn check_split_shard_complete(file: &Path) -> Result<()> {
 fn inferred_input_bpw(file: &Path) -> Option<f64> {
     let upper = file.file_name()?.to_str()?.to_ascii_uppercase();
     for (tag, bpw) in [
+        ("IQ1_", 1.75),
         ("IQ2_", 2.5),
         ("Q2_K", 2.5),
         ("IQ3_", 3.5),
         ("Q3_K", 3.5),
         ("IQ4_", 4.25),
         ("Q4_0", 4.5),
+        ("Q4_1", 5.0),
         ("Q4_K", 4.5),
+        ("Q5_0", 5.5),
+        ("Q5_1", 6.0),
         ("Q5_K", 5.5),
         ("Q6_K", 6.5),
         ("Q8_0", 8.0),
@@ -460,14 +473,18 @@ fn run_batch_plan(
             serde_json::to_string_pretty(&json).unwrap_or_default()
         );
     } else {
+        let mut rows = Vec::with_capacity(scheme_list.len());
+        for (name, scheme) in scheme_list.iter().zip(parsed.iter()) {
+            let (_input_size, output_size, reduction) = estimate_sizes(file, file_size, *scheme)?;
+            rows.push((name, output_size, reduction));
+        }
         output::header("APR Quantize — Batch Plan");
         println!("  Input: {}", file.display());
         println!("  Input size: {}", format_size(file_size, BINARY));
         println!("  Output format: {output_format}");
         println!();
 
-        for (name, scheme) in scheme_list.iter().zip(parsed.iter()) {
-            let (_input_size, output_size, reduction) = estimate_sizes(file, file_size, *scheme)?;
+        for (name, output_size, reduction) in rows {
             println!(
                 "  {name:<8} → {}  ({reduction:.2}x reduction, peak memory: {})",
                 format_size(output_size, BINARY),
