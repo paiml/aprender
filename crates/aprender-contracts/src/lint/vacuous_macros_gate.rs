@@ -32,7 +32,7 @@ fn collect_src_rs(dir: &Path, in_src: bool, out: &mut Vec<PathBuf>, errs: &mut V
         let (p, n) = (e.path(), e.file_name());
         if ft.is_symlink() {
             errs.push(format!("symlink under crates refused: {}", p.display()));
-        } else if ft.is_dir() && n != ".git" && n != "target" {
+        } else if ft.is_dir() && n != ".git" && (in_src || n != "target") {
             collect_src_rs(&p, in_src || n == "src", out, errs);
         } else if in_src && p.extension().is_some_and(|x| x == "rs") {
             out.push(p);

@@ -68,6 +68,15 @@ fn vacuous_macros_gate_filters_aliases_and_red_mutations() {
     assert_eq!(run(r).0, Verdict::Fail);
     put(r, lib, b"pub fn f(x: u8) { contract_pre_ok!(x); }\n");
     assert_eq!(run(r).0, Verdict::Pass);
+    // A `target/` module directory inside `src/` MUST be scanned, not skipped.
+    put(
+        r,
+        "crates/x/src/target/lib.rs",
+        b"pub fn h() { contract_pre_hidden!(); }\n",
+    );
+    assert_eq!(run(r).0, Verdict::Fail);
+    std::fs::remove_file(r.join("crates/x/src/target/lib.rs")).unwrap();
+    assert_eq!(run(r).0, Verdict::Pass);
 }
 
 #[cfg(unix)]
