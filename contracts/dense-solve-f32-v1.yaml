@@ -19,6 +19,7 @@ equations:
     formula: 'm(a, c) = c / a; u22(a, b, c, d) = d - m(a, c) * b; P A = L U written out for A = [[a, b], [c, d]] with |a| >= |c|'
     domain: A ∈ R^{n×n}, f32, row-major, length n*n
     codomain: Result<LuFactorization, SolverError>
+    note: the invariants hold in exact arithmetic; in f32 they hold to rounding, and exactly on the cases the obligations name
     invariants:
     - 'm(a, c) * a = c'
     - 'm(a, c) * b + u22(a, b, c, d) = d'
@@ -41,7 +42,7 @@ proof_obligations:
 - id: DSF32-INV-004
   type: invariant
   property: The first column k whose largest candidate on or below the diagonal, after the earlier eliminations, is below 1e3 * f32::EPSILON returns SingularMatrix(k). The scan starts at the diagonal and moves to a lower row only when that row is strictly larger, so a NaN on the diagonal is kept as the pivot and is not refused, and a NaN below the diagonal is never chosen
-  formal: 'k = min { c : max_{i >= c} |a_ic| < 1e3 * eps, no NaN in the column } ⇒ lu_factorize(A) = Err(SingularMatrix(k))'
+  formal: 'k = min { c : scan(c) < 1e3 * eps } ⇒ lu_factorize(A) = Err(SingularMatrix(k)), where scan(c) starts as |a_cc| and is replaced by |a_ic|, for i = c+1 .. n-1 in order, only when |a_ic| > scan(c)'
   applies_to: lu_partial_pivot_f32
 - id: DSF32-INV-005
   type: invariant
