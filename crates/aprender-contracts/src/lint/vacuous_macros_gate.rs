@@ -12,6 +12,11 @@ pub const COUNT_KEY: &str = "vacuous_contract_macros";
 pub const SET_KEY: &str = "vacuous_contract_macro_set";
 const BASE: &str = "contracts/lint-baseline.json";
 
+fn unwrap_entry<T>(r: std::io::Result<T>, dir: &Path, errs: &mut Vec<String>) -> Option<T> {
+    r.map_err(|e| errs.push(format!("dir error {}: {e}", dir.display())))
+        .ok()
+}
+
 fn collect_src_rs(dir: &Path, in_src: bool, out: &mut Vec<PathBuf>, errs: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         if in_src || dir.exists() {
@@ -20,16 +25,15 @@ fn collect_src_rs(dir: &Path, in_src: bool, out: &mut Vec<PathBuf>, errs: &mut V
         return;
     };
     for entry in entries {
-        let Ok((e, ft)) = entry.and_then(|e| e.file_type().map(|ft| (e, ft))) else {
-            errs.push(format!("dir entry/stat error in {}", dir.display()));
+        let res = entry.and_then(|e| e.file_type().map(|ft| (e, ft)));
+        let Some((e, ft)) = unwrap_entry(res, dir, errs) else {
             continue;
         };
         let (p, n) = (e.path(), e.file_name());
-        let src_scope = in_src || n == "src";
         if ft.is_symlink() {
-            src_scope.then(|| errs.push(format!("symlink under src refused: {}", p.display())));
+            errs.push(format!("symlink under crates refused: {}", p.display()));
         } else if ft.is_dir() && n != ".git" && n != "target" {
-            collect_src_rs(&p, src_scope, out, errs);
+            collect_src_rs(&p, in_src || n == "src", out, errs);
         } else if in_src && p.extension().is_some_and(|x| x == "rs") {
             out.push(p);
         }
@@ -40,17 +44,16 @@ fn skip_cfg_test(t: &[Tt], i: usize) -> Option<usize> {
     let is_cfg = matches!(t.get(i..i + 2), Some([Tt::Punct(p), Tt::Group(g)])
         if p.as_char() == '#' && g.delimiter() == Del::Bracket
             && g.stream().to_string().replace(' ', "") == "cfg(test)");
-    let end = |x: &Tt| {
+    let is_end = |x: &Tt| {
         matches!(x, Tt::Group(b) if b.delimiter() == Del::Brace)
             || matches!(x, Tt::Punct(s) if s.as_char() == ';')
     };
     let rest = t.get(i + 2..).unwrap_or(&[]);
-    is_cfg.then(|| rest.iter().position(end).map_or(t.len(), |k| i + k + 3))
+    is_cfg.then(|| rest.iter().position(is_end).map_or(t.len(), |k| i + k + 3))
 }
 
 fn ident_str(id: &proc_macro2::Ident) -> String {
-    let s = id.to_string();
-    s.strip_prefix("r#").unwrap_or(&s).to_string()
+    id.to_string().trim_start_matches("r#").to_string()
 }
 
 fn collect_aliases(s: Ts, raw: &mut Vec<(String, String)>) {
@@ -61,9 +64,7 @@ fn collect_aliases(s: Ts, raw: &mut Vec<(String, String)>) {
             continue;
         }
         if let Some([Tt::Ident(o), Tt::Ident(kw), Tt::Ident(a)]) = toks.get(i..i + 3) {
-            if kw == "as" {
-                raw.push((ident_str(a), ident_str(o)));
-            }
+            (kw == "as").then(|| raw.push((ident_str(a), ident_str(o))));
         }
         if let Tt::Group(g) = &toks[i] {
             collect_aliases(g.stream(), raw);
@@ -73,16 +74,15 @@ fn collect_aliases(s: Ts, raw: &mut Vec<(String, String)>) {
 }
 
 fn resolve_aliases(s: Ts) -> BTreeMap<String, String> {
-    let mut raw = Vec::new();
+    let (mut raw, mut map, mut changed) = (Vec::new(), BTreeMap::new(), true);
     collect_aliases(s, &mut raw);
-    let (mut map, mut changed) = (BTreeMap::new(), true);
     while changed {
         changed = false;
         for (a, o) in &raw {
-            let tgt = map.get(o).unwrap_or(o);
-            let is_c = tgt.starts_with("contract_pre_") || tgt.starts_with("contract_post_");
+            let t = map.get(o).unwrap_or(o).clone();
+            let is_c = t.starts_with("contract_pre_") || t.starts_with("contract_post_");
             if is_c && !map.contains_key(a) {
-                map.insert(a.clone(), tgt.clone());
+                map.insert(a.clone(), t);
                 changed = true;
             }
         }
@@ -94,15 +94,13 @@ fn vacuous_at(t: &[Tt], i: usize, map: &BTreeMap<String, String>) -> Option<Stri
     let [Tt::Ident(id), Tt::Punct(b), Tt::Group(g)] = t.get(i..i + 3)? else {
         return None;
     };
-    if b.as_char() != '!' || g.delimiter() == Del::None {
-        return None;
-    }
     let (name, raw) = (ident_str(id), g.stream().to_string().replace(' ', ""));
     let orig = map.get(&name).map_or(name.as_str(), String::as_str);
     let a = raw.strip_suffix(',').unwrap_or(&raw);
+    let ok = b.as_char() == '!' && g.delimiter() != Del::None;
     let hit = (orig.starts_with("contract_pre_") && a.is_empty())
         || (orig.starts_with("contract_post_") && matches!(a, "()" | "&()"));
-    hit.then(|| orig.to_string())
+    (ok && hit).then(|| orig.to_string())
 }
 
 fn walk(rel: &str, s: Ts, hits: &mut Vec<String>, map: &BTreeMap<String, String>) {
@@ -157,22 +155,22 @@ pub fn run_vacuous_macros_gate(contract_dir: &Path) -> RatchetOutcome {
         let text = std::fs::read_to_string(f).map_err(|e| e.to_string());
         match text.and_then(|t| t.parse::<Ts>().map_err(|e| e.to_string())) {
             Ok(ts) => {
-                let aliases = resolve_aliases(ts.clone());
-                walk(&rel.replace('\\', "/"), ts, &mut hits, &aliases);
+                let a = resolve_aliases(ts.clone());
+                walk(&rel.replace('\\', "/"), ts, &mut hits, &a);
             }
             Err(e) => errs.push(format!("{rel}: read/lex error: {e}")),
         }
     }
-    let baseline = baseline_of(contract_dir, COUNT_KEY);
-    let findings = findings_of(contract_dir, baseline, &hits, &errs);
+    let base = baseline_of(contract_dir, COUNT_KEY);
+    let findings = findings_of(contract_dir, base, &hits, &errs);
     let extra = super::GateExtra::VacuousMacros {
         files_scanned: files.len(),
         vacuous_macros: hits.len(),
-        baseline,
+        baseline: base,
         vacuous: hits,
         violations: findings.len(),
     };
-    let result = result_of(GATE, files.len(), &findings, baseline, start, extra);
+    let result = result_of(GATE, files.len(), &findings, base, start, extra);
     RatchetOutcome::Ran { result, findings }
 }
 

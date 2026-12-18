@@ -86,7 +86,7 @@ fn vacuous_macros_gate_f4_symlink_unreadable_and_non_utf8_filename() {
     put(r, lib, b"pub fn ok() {}\n");
     assert_eq!(run(r).0, Verdict::Pass);
 
-    // 1. Symlink .rs under crates/x/src/ AND symlinked crates/y/src dir -> fail-closed.
+    // 1. Symlink .rs, symlinked crates/y/src dir, AND symlinked crates/evil dir -> fail-closed.
     let link = r.join("crates/x/src/evil.rs");
     symlink(r.join(lib), &link).unwrap();
     assert_eq!(run(r).0, Verdict::Fail);
@@ -98,6 +98,17 @@ fn vacuous_macros_gate_f4_symlink_unreadable_and_non_utf8_filename() {
     assert_eq!(run(r).0, Verdict::Fail);
     std::fs::remove_file(&sym_src).unwrap();
     assert_eq!(run(r).0, Verdict::Pass);
+    let sym_crate = r.join("crates/evil");
+    symlink(r.join("crates/x"), &sym_crate).unwrap();
+    assert_eq!(run(r).0, Verdict::Fail);
+    std::fs::remove_file(&sym_crate).unwrap();
+    assert_eq!(run(r).0, Verdict::Pass);
+
+    // 1b. Direct DirEntry/stat io::Error propagation test (goes RED if errs.push is removed).
+    let mut errs = Vec::new();
+    assert!(unwrap_entry::<()>(Err(std::io::Error::other("injected")), r, &mut errs).is_none());
+    assert_eq!(errs.len(), 1);
+    assert!(errs[0].contains("injected"));
 
     // 2. Non-UTF8 .rs filename with vacuous macro -> scanned and caught (Verdict::Fail).
     let non_utf8 = r.join("crates/x/src").join(OsStr::from_bytes(b"\xff.rs"));
