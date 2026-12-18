@@ -312,10 +312,33 @@ fn qwen4_gpu_runner_uploads_2layer_model_and_matches_cpu_gdn_and_moe_on_cuda() {
     assert!(moe_err < 1e-4, "moe_err={moe_err}");
     assert_eq!(runner.telemetry.moe_gpu_steps, 1);
 
-    // 3. Two-step GDN state carry vs reset(): step 2 without reset MUST differ from step 2 after reset.
+    // 3. Two-step GDN state carry vs CPU reference (with decay) AND reset().
     let gpu_gdn_step2_carried = runner
         .step_gdn_state_gpu(0, &q, &k, &v, &alpha, &beta_raw)
         .expect("gdn gpu step2 carried");
+    let mut cpu_gdn_step2 = vec![0.0f32; nv * dv];
+    for h in 0..nv {
+        let kh = h % nk;
+        let decay = (((alpha[h] + dt_bias[h]).exp() + 1.0).ln() * ssm_a[h]).exp();
+        let beta = 1.0 / (1.0 + (-beta_raw[h]).exp());
+        let kq: f32 = (0..dk).map(|i| k[kh * dk + i] * q[kh * dk + i]).sum();
+        let kk: f32 = (0..dk).map(|i| k[kh * dk + i] * k[kh * dk + i]).sum();
+        // After step 1: S1 = beta * v * k^T. Step 2: S_dec = decay * S1;
+        // kv_mem = S_dec @ k = decay * beta * kk * v; delta = v - kv_mem;
+        // S2 = S_dec + beta * delta * k^T; out2 = (S2 @ q) * scale.
+        for j in 0..dv {
+            let s1_q = beta * v[h * dv + j] * kq;
+            let kv_mem = decay * beta * kk * v[h * dv + j];
+            let delta = v[h * dv + j] - kv_mem;
+            cpu_gdn_step2[h * dv + j] = (decay * s1_q + beta * delta * kq) * scale;
+        }
+    }
+    let step2_err = gpu_gdn_step2_carried
+        .iter()
+        .zip(&cpu_gdn_step2)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(step2_err < 1e-4, "step2_err={step2_err}");
     let carry_diff = gpu_gdn_step2_carried
         .iter()
         .zip(&gpu_gdn)
@@ -339,12 +362,80 @@ fn qwen4_gpu_runner_uploads_2layer_model_and_matches_cpu_gdn_and_moe_on_cuda() {
         "step after reset must match cold step 1: {reset_diff}"
     );
 
-    // 4. Fail-closed refusals: short input slice and out-of-range top_ids (>= num_experts = 4).
+    // 4. Fail-closed refusals: short x, wrong top_ids/top_weights/shexp_hidden lens, and top_ids >= nx.
     assert!(runner
         .step_moe_gpu(0, &x[..10], &ids, &wts, &sh_h, sg)
+        .is_err());
+    assert!(runner
+        .step_moe_gpu(0, &x, &[0u32], &wts, &sh_h, sg)
+        .is_err());
+    assert!(runner
+        .step_moe_gpu(0, &x, &ids, &[0.5f32], &sh_h, sg)
+        .is_err());
+    assert!(runner
+        .step_moe_gpu(0, &x, &ids, &wts, &sh_h[..8], sg)
         .is_err());
     let err_oob = runner
         .step_moe_gpu(0, &x, &[4u32, 1u32], &wts, &sh_h, sg)
         .expect_err("top_ids >= num_experts must be refused");
     assert!(err_oob.to_string().contains("out of range"), "{err_oob}");
+}
+
+#[test]
+fn pure_cpu_validators_refuse_oob_top_ids_overflow_unaligned_and_preserve_sync_error() {
+    use super::{
+        bad, build_moe_specs, checked_moe_sizes, combine_launch_sync, validate_top_ids,
+        Qwen4WeightDtype,
+    };
+    // 0. build_moe_specs covers both Q8_0 and Q4_K kernel dispatch branches.
+    let ((g8, ptx8a, _, _), (d8, ptx8b, _, _)) =
+        build_moe_specs(Qwen4WeightDtype::Q8_0, 64, 32, 4, 2);
+    assert!(g8.contains("qwen4_moe_indirect_gate_up") && !ptx8a.is_empty());
+    assert!(d8.contains("qwen4_moe_indirect_down_shared") && !ptx8b.is_empty());
+    let ((g4, ptx4a, _, _), (d4, ptx4b, _, _)) =
+        build_moe_specs(Qwen4WeightDtype::Q4K, 256, 256, 4, 2);
+    assert!(g4.contains("q4k") && !ptx4a.is_empty(), "{g4}");
+    assert!(d4.contains("q4k") && !ptx4b.is_empty(), "{d4}");
+
+    // 1. validate_top_ids: in-range Ok, >= nx Err, nx > u32::MAX Err.
+    assert_eq!(validate_top_ids(&[0, 3], 4).expect("in range"), 4);
+    let e_oob = validate_top_ids(&[4, 1], 4).expect_err("oob");
+    assert!(e_oob.to_string().contains("out of range"), "{e_oob}");
+    let e_u32 = validate_top_ids(&[0], (u32::MAX as usize) + 1).expect_err("u32 overflow");
+    assert!(e_u32.to_string().contains("overflows u32"), "{e_u32}");
+
+    // 2. checked_moe_sizes: alignment, zero dim, and usize overflow refusals.
+    assert!(checked_moe_sizes(Qwen4WeightDtype::Q8_0, 64, 32, 4).is_ok());
+    assert!(checked_moe_sizes(Qwen4WeightDtype::Q4K, 256, 256, 4).is_ok());
+    for (dt, ne, nf, nx, needle) in [
+        (Qwen4WeightDtype::Q8_0, 0, 32, 4, "not aligned"),
+        (Qwen4WeightDtype::Q8_0, 65, 32, 4, "not aligned"),
+        (Qwen4WeightDtype::Q4K, 128, 256, 4, "not aligned"),
+        (
+            Qwen4WeightDtype::Q8_0,
+            1usize << 32,
+            1usize << 32,
+            4,
+            "overflow",
+        ),
+    ] {
+        let e = checked_moe_sizes(dt, ne, nf, nx).expect_err("must refuse");
+        assert!(e.to_string().contains(needle), "expected {needle} in {e}");
+    }
+
+    // 3. combine_launch_sync preserves both launch and sync errors when both fail.
+    assert!(combine_launch_sync(Ok(()), Ok(())).is_ok());
+    let e_l = combine_launch_sync(Err(bad("launch failed")), Ok(())).expect_err("launch err");
+    assert!(e_l.to_string().contains("launch failed"), "{e_l}");
+    let e_s = combine_launch_sync(Ok(()), Err(bad("sync failed"))).expect_err("sync err");
+    assert!(e_s.to_string().contains("sync failed"), "{e_s}");
+    let e_both = combine_launch_sync(Err(bad("launch failed")), Err(bad("sync failed")))
+        .expect_err("both err");
+    let msg = e_both.to_string();
+    assert!(
+        msg.contains("launch failed")
+            && msg.contains("stream sync also failed")
+            && msg.contains("sync failed"),
+        "{msg}"
+    );
 }

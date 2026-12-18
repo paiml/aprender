@@ -33,35 +33,46 @@ pub struct Qwen4GpuTelemetry {
 fn bad(msg: impl Into<String>) -> GpuError {
     GpuError::InvalidLaunchConfig(msg.into())
 }
-
+#[rustfmt::skip]
+pub(crate) fn combine_launch_sync(launch: Result<(), GpuError>, sync: Result<(), GpuError>) -> Result<(), GpuError> {
+    match (launch, sync) {
+        (Err(e), Err(se)) => Err(bad(format!("{e}; stream sync also failed: {se}"))),
+        (Err(e), Ok(())) => Err(e), (Ok(()), Err(se)) => Err(se), (Ok(()), Ok(())) => Ok(()),
+    }
+}
+#[rustfmt::skip]
+pub(crate) fn validate_top_ids(top_ids: &[u32], nx: usize) -> Result<u32, GpuError> {
+    let nx_u32 = u32::try_from(nx).map_err(|_| bad("num_experts overflows u32"))?;
+    if top_ids.iter().any(|&id| id >= nx_u32) { return Err(bad("top_ids entry out of range (>= num_experts)")); }
+    Ok(nx_u32)
+}
+#[rustfmt::skip]
+pub(crate) fn checked_moe_sizes(dt: Qwen4WeightDtype, ne: usize, nf: usize, nx: usize) -> Result<(usize, usize, usize), GpuError> {
+    let (blk_sz, blk_b) = if dt == Qwen4WeightDtype::Q8_0 { (32usize, 34usize) } else { (256usize, 144usize) };
+    if ne == 0 || nf == 0 || ne % blk_sz != 0 || nf % blk_sz != 0 { return Err(bad("MoE dims not aligned to quant block")); }
+    let mul = |xs: &[usize]| xs.iter().try_fold(1usize, |a, &v| a.checked_mul(v)).ok_or_else(|| bad("MoE size overflow"));
+    Ok((mul(&[nx, nf, ne / blk_sz, blk_b])?, mul(&[nx, ne, nf / blk_sz, blk_b])?, mul(&[ne, nf / blk_sz, blk_b])?))
+}
 type MoeKernelSpec = (String, String, (u32, u32, u32), (u32, u32, u32));
 #[rustfmt::skip]
 fn build_moe_specs(dt: Qwen4WeightDtype, ne: u32, nf: u32, nx: u32, tk: u32) -> (MoeKernelSpec, MoeKernelSpec) {
     if dt == Qwen4WeightDtype::Q8_0 {
-        let k1 = Qwen4MoeIndirectGateUpSwigluKernel::new(ne, nf, nx, tk);
-        let k2 = Qwen4MoeIndirectDownSharedKernel::new(ne, nf, nx, tk);
+        let (k1, k2) = (Qwen4MoeIndirectGateUpSwigluKernel::new(ne, nf, nx, tk), Qwen4MoeIndirectDownSharedKernel::new(ne, nf, nx, tk));
         ((k1.name().into(), k1.emit_ptx(), k1.grid(), k1.block()), (k2.name().into(), k2.emit_ptx(), k2.grid(), k2.block()))
     } else {
-        let k1 = Qwen4MoeIndirectGateUpSwigluQ4kKernel::new(ne, nf, nx, tk);
-        let k2 = Qwen4MoeIndirectDownSharedQ4kKernel::new(ne, nf, nx, tk);
+        let (k1, k2) = (Qwen4MoeIndirectGateUpSwigluQ4kKernel::new(ne, nf, nx, tk), Qwen4MoeIndirectDownSharedQ4kKernel::new(ne, nf, nx, tk));
         ((k1.name().into(), k1.emit_ptx(), k1.grid(), k1.block()), (k2.name().into(), k2.emit_ptx(), k2.grid(), k2.block()))
     }
 }
-
 #[rustfmt::skip]
-fn validate_moe_weights(
-    blk: &super::qwen4_weights::Qwen4BlockDeviceWeights, ne: usize, nf: usize, nx: usize,
-) -> Result<(Qwen4WeightDtype, [u64; 4]), GpuError> {
+fn validate_moe_weights(blk: &super::qwen4_weights::Qwen4BlockDeviceWeights, ne: usize, nf: usize, nx: usize) -> Result<(Qwen4WeightDtype, [u64; 4]), GpuError> {
     let get = |k: &str| blk.tensors.get(k).ok_or_else(|| bad(format!("missing {k}")));
     let (wg, wu, wd, wsd) = (get("ffn_gate_exps.weight")?, get("ffn_up_exps.weight")?, get("ffn_down_exps.weight")?, get("ffn_down_shexp.weight")?);
     let dt = wg.dtype;
     if wu.dtype != dt || wd.dtype != dt || wsd.dtype != dt || !matches!(dt, Qwen4WeightDtype::Q8_0 | Qwen4WeightDtype::Q4K) {
         return Err(bad("MoE GPU kernel requires uniform Q8_0 or Q4_K expert weights"));
     }
-    let (blk_sz, blk_b) = if dt == Qwen4WeightDtype::Q8_0 { (32usize, 34usize) } else { (256usize, 144usize) };
-    if ne == 0 || nf == 0 || ne % blk_sz != 0 || nf % blk_sz != 0 { return Err(bad("MoE dims not aligned to quant block")); }
-    let mul = |xs: &[usize]| xs.iter().try_fold(1usize, |a, &v| a.checked_mul(v)).ok_or_else(|| bad("MoE size overflow"));
-    let (gu_b, dn_b, sh_b) = (mul(&[nx, nf, ne / blk_sz, blk_b])?, mul(&[nx, ne, nf / blk_sz, blk_b])?, mul(&[ne, nf / blk_sz, blk_b])?);
+    let (gu_b, dn_b, sh_b) = checked_moe_sizes(dt, ne, nf, nx)?;
     if wg.buf.len() < gu_b || wu.buf.len() < gu_b || wd.buf.len() < dn_b || wsd.buf.len() < sh_b {
         return Err(bad("resident MoE weight buffer shorter than expected"));
     }
@@ -144,8 +155,7 @@ impl Qwen4GpuRunner {
         let cfg = LaunchConfig { grid: self.k_gdn.grid(), block: self.k_gdn.block(), shared_mem: self.k_gdn.shared_mem_bytes() };
         // SAFETY: All input/output/weight/state buffer sizes were validated above; stream syncs unconditionally.
         let r = unsafe { self.exec.stream.launch_kernel(&mut self.m_gdn, self.k_gdn.name(), &cfg, &mut args) };
-        let s = self.exec.stream.synchronize();
-        r?; s?;
+        combine_launch_sync(r, self.exec.stream.synchronize())?;
         let mut out = vec![0.0f32; v_n]; dout.copy_to_host(&mut out)?;
         self.telemetry.gdn_gpu_steps += 1;
         Ok(out)
@@ -157,10 +167,7 @@ impl Qwen4GpuRunner {
         if x.len() != ne || top_ids.len() != tk || top_weights.len() != tk || shexp_hidden.len() != nf {
             return Err(bad("MoE input slice length mismatch"));
         }
-        let nx_u32 = u32::try_from(nx).map_err(|_| bad("num_experts overflows u32"))?;
-        if top_ids.iter().any(|&id| id >= nx_u32) {
-            return Err(bad("top_ids entry out of range (>= num_experts)"));
-        }
+        let nx_u32 = validate_top_ids(top_ids, nx)?;
         let blk = self.weights.blocks.get(il).ok_or_else(|| bad("invalid layer index"))?;
         let (dt, [mut pg, mut pu, mut pd, mut psd]) = validate_moe_weights(blk, ne, nf, nx)?;
         let mid_n = tk.checked_mul(nf).ok_or_else(|| bad("MoE mid size overflow"))?;
@@ -175,10 +182,9 @@ impl Qwen4GpuRunner {
         let (mut m1, mut m2) = (CudaModule::from_ptx(&self.exec.context, &ptx1)?, CudaModule::from_ptx(&self.exec.context, &ptx2)?);
         let (c1, c2) = (LaunchConfig { grid: g1, block: b1, shared_mem: 0 }, LaunchConfig { grid: g2, block: b2, shared_mem: 0 });
         // SAFETY: All resident weight and scratch buffer sizes were validated above; stream syncs unconditionally.
-        let r1 = unsafe { self.exec.stream.launch_kernel(&mut m1, &n1, &c1, &mut a1) };
-        let r2 = if r1.is_ok() { unsafe { self.exec.stream.launch_kernel(&mut m2, &n2, &c2, &mut a2) } } else { Ok(()) };
-        let s = self.exec.stream.synchronize();
-        r1?; r2?; s?;
+        let r = unsafe { self.exec.stream.launch_kernel(&mut m1, &n1, &c1, &mut a1) }
+            .and_then(|()| unsafe { self.exec.stream.launch_kernel(&mut m2, &n2, &c2, &mut a2) });
+        combine_launch_sync(r, self.exec.stream.synchronize())?;
         let mut out = vec![0.0f32; ne]; dout.copy_to_host(&mut out)?;
         self.telemetry.moe_gpu_steps += 1;
         Ok(out)
