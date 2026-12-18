@@ -383,10 +383,7 @@ fn qwen4_gpu_runner_uploads_2layer_model_and_matches_cpu_gdn_and_moe_on_cuda() {
 
 #[test]
 fn pure_cpu_validators_refuse_oob_top_ids_overflow_unaligned_and_preserve_sync_error() {
-    use super::{
-        bad, build_moe_specs, checked_moe_sizes, combine_launch_sync, validate_top_ids,
-        Qwen4WeightDtype,
-    };
+    use super::{bad, build_moe_specs, combine_launch_sync, plan_moe_step, Qwen4WeightDtype};
     // 0. build_moe_specs covers both Q8_0 and Q4_K kernel dispatch branches.
     let ((g8, ptx8a, _, _), (d8, ptx8b, _, _)) =
         build_moe_specs(Qwen4WeightDtype::Q8_0, 64, 32, 4, 2);
@@ -397,29 +394,182 @@ fn pure_cpu_validators_refuse_oob_top_ids_overflow_unaligned_and_preserve_sync_e
     assert!(g4.contains("q4k") && !ptx4a.is_empty(), "{g4}");
     assert!(d4.contains("q4k") && !ptx4b.is_empty(), "{d4}");
 
-    // 1. validate_top_ids: in-range Ok, >= nx Err, nx > u32::MAX Err.
-    assert_eq!(validate_top_ids(&[0, 3], 4).expect("in range"), 4);
-    let e_oob = validate_top_ids(&[4, 1], 4).expect_err("oob");
-    assert!(e_oob.to_string().contains("out of range"), "{e_oob}");
-    let e_u32 = validate_top_ids(&[0], (u32::MAX as usize) + 1).expect_err("u32 overflow");
-    assert!(e_u32.to_string().contains("overflows u32"), "{e_u32}");
+    // 1. plan_moe_step exact byte-size boundaries for Q8_0 (34B/32) and Q4_K (144B/256).
+    let q8_w = [4 * 32 * 2 * 34, 4 * 32 * 2 * 34, 4 * 64 * 34, 64 * 34];
+    assert_eq!(
+        plan_moe_step(
+            Qwen4WeightDtype::Q8_0,
+            64,
+            32,
+            4,
+            2,
+            [64, 2, 32],
+            &[0, 3],
+            q8_w
+        )
+        .expect("exact Q8_0"),
+        (64, 32, 4, 2, 64)
+    );
+    let q4_w = [4 * 256 * 144, 4 * 256 * 144, 4 * 256 * 144, 256 * 144];
+    assert_eq!(
+        plan_moe_step(
+            Qwen4WeightDtype::Q4K,
+            256,
+            256,
+            4,
+            2,
+            [256, 2, 256],
+            &[0, 3],
+            q4_w
+        )
+        .expect("exact Q4K"),
+        (256, 256, 4, 2, 512)
+    );
+    for idx in 0..4 {
+        let mut short = q8_w;
+        short[idx] -= 1;
+        let e = plan_moe_step(
+            Qwen4WeightDtype::Q8_0,
+            64,
+            32,
+            4,
+            2,
+            [64, 2, 32],
+            &[0, 3],
+            short,
+        )
+        .expect_err("short Q8_0 weight");
+        assert!(e.to_string().contains("shorter than expected"), "{e}");
+    }
+    let mut short4 = q4_w;
+    short4[0] -= 1;
+    let e4 = plan_moe_step(
+        Qwen4WeightDtype::Q4K,
+        256,
+        256,
+        4,
+        2,
+        [256, 2, 256],
+        &[0, 3],
+        short4,
+    )
+    .expect_err("short Q4K weight");
+    assert!(e4.to_string().contains("shorter than expected"), "{e4}");
 
-    // 2. checked_moe_sizes: alignment, zero dim, and usize overflow refusals.
-    assert!(checked_moe_sizes(Qwen4WeightDtype::Q8_0, 64, 32, 4).is_ok());
-    assert!(checked_moe_sizes(Qwen4WeightDtype::Q4K, 256, 256, 4).is_ok());
-    for (dt, ne, nf, nx, needle) in [
-        (Qwen4WeightDtype::Q8_0, 0, 32, 4, "not aligned"),
-        (Qwen4WeightDtype::Q8_0, 65, 32, 4, "not aligned"),
-        (Qwen4WeightDtype::Q4K, 128, 256, 4, "not aligned"),
+    // 2. plan_moe_step refusals: unsupported dtype, slice mismatch, OOB top_ids, u32/usize overflow, unaligned.
+    for (dt, ne, nf, nx, tk, lens, ids, needle) in [
+        (
+            Qwen4WeightDtype::F32,
+            64,
+            32,
+            4,
+            2,
+            [64, 2, 32],
+            &[0u32, 1][..],
+            "uniform Q8_0 or Q4_K",
+        ),
         (
             Qwen4WeightDtype::Q8_0,
-            1usize << 32,
-            1usize << 32,
+            64,
+            32,
             4,
+            2,
+            [63, 2, 32],
+            &[0, 1],
+            "slice length mismatch",
+        ),
+        (
+            Qwen4WeightDtype::Q8_0,
+            64,
+            32,
+            4,
+            2,
+            [64, 1, 32],
+            &[0, 1],
+            "slice length mismatch",
+        ),
+        (
+            Qwen4WeightDtype::Q8_0,
+            64,
+            32,
+            4,
+            2,
+            [64, 2, 31],
+            &[0, 1],
+            "slice length mismatch",
+        ),
+        (
+            Qwen4WeightDtype::Q8_0,
+            64,
+            32,
+            4,
+            2,
+            [64, 2, 32],
+            &[0],
+            "slice length mismatch",
+        ),
+        (
+            Qwen4WeightDtype::Q8_0,
+            64,
+            32,
+            4,
+            2,
+            [64, 2, 32],
+            &[4, 1],
+            "out of range",
+        ),
+        (
+            Qwen4WeightDtype::Q8_0,
+            64,
+            32,
+            (u32::MAX as usize) + 1,
+            1,
+            [64, 1, 32],
+            &[0],
+            "overflows u32",
+        ),
+        (
+            Qwen4WeightDtype::Q8_0,
+            0,
+            32,
+            4,
+            1,
+            [0, 1, 32],
+            &[0],
+            "not aligned",
+        ),
+        (
+            Qwen4WeightDtype::Q8_0,
+            65,
+            32,
+            4,
+            1,
+            [65, 1, 32],
+            &[0],
+            "not aligned",
+        ),
+        (
+            Qwen4WeightDtype::Q4K,
+            128,
+            256,
+            4,
+            1,
+            [128, 1, 256],
+            &[0],
+            "not aligned",
+        ),
+        (
+            Qwen4WeightDtype::Q8_0,
+            1usize << 31,
+            1usize << 31,
+            4,
+            1,
+            [1usize << 31, 1, 1usize << 31],
+            &[0],
             "overflow",
         ),
     ] {
-        let e = checked_moe_sizes(dt, ne, nf, nx).expect_err("must refuse");
+        let e = plan_moe_step(dt, ne, nf, nx, tk, lens, ids, [usize::MAX; 4]).expect_err("refuse");
         assert!(e.to_string().contains(needle), "expected {needle} in {e}");
     }
 
