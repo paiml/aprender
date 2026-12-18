@@ -289,3 +289,62 @@ fn streaming_quantize_gguf_preserves_nonzero_output_weight_with_embed() {
     let reader = AprV2Reader::from_bytes(&apr_bytes).expect("parse");
     assert_eq!(reader.get_tensor_as_f32("lm_head.weight").expect("lm"), lm);
 }
+
+#[test]
+fn qualifies_for_streaming_gguf_q4k_mixed_kquant_and_threshold_boundaries() {
+    use crate::format::converter::{
+        qualifies_for_streaming_gguf_q4k, STREAMING_THRESHOLD_TEST_MUTEX,
+        STREAMING_THRESHOLD_TEST_OVERRIDE,
+    };
+    struct ThresholdReset;
+    impl Drop for ThresholdReset {
+        fn drop(&mut self) {
+            STREAMING_THRESHOLD_TEST_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let _guard = STREAMING_THRESHOLD_TEST_MUTEX.lock().expect("lock");
+    let _reset = ThresholdReset;
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // 1. Small valid F32 GGUF with default (no override) threshold -> false.
+    let f32_gguf = dir.path().join("small_f32.gguf");
+    let w = vec![0.25f32; 256];
+    write_f32_gguf(&f32_gguf, "qwen3", &[("blk.0.attn_q.weight", &[1, 256], &w)]);
+    let file_len = std::fs::metadata(&f32_gguf).expect("meta").len();
+    STREAMING_THRESHOLD_TEST_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+    assert!(!qualifies_for_streaming_gguf_q4k(&f32_gguf), "below 4 GiB default must not stream");
+
+    // 2. Exact size boundary: size == threshold -> true; size == threshold - 1 -> false.
+    STREAMING_THRESHOLD_TEST_OVERRIDE.store(file_len, std::sync::atomic::Ordering::Relaxed);
+    assert!(qualifies_for_streaming_gguf_q4k(&f32_gguf), "size == threshold must qualify");
+    STREAMING_THRESHOLD_TEST_OVERRIDE.store(file_len + 1, std::sync::atomic::Ordering::Relaxed);
+    assert!(!qualifies_for_streaming_gguf_q4k(&f32_gguf), "size < threshold must not qualify");
+
+    // 3. Mixed 2-tensor GGUF (one F32 + one Q4_K) -> false (kills `.any` -> `.all` mutant).
+    STREAMING_THRESHOLD_TEST_OVERRIDE.store(1, std::sync::atomic::Ordering::Relaxed);
+    let push_str = |buf: &mut Vec<u8>, s: &[u8]| {
+        buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        buf.extend_from_slice(s);
+    };
+    let mut h = Vec::new();
+    h.extend_from_slice(b"GGUF");
+    h.extend_from_slice(&3u32.to_le_bytes());
+    h.extend_from_slice(&2u64.to_le_bytes()); // 2 tensors
+    h.extend_from_slice(&0u64.to_le_bytes()); // 0 metadata
+    // Tensor 0: F32 (dtype 0)
+    push_str(&mut h, b"blk.0.attn_norm.weight");
+    h.extend_from_slice(&1u32.to_le_bytes());
+    h.extend_from_slice(&4u64.to_le_bytes());
+    h.extend_from_slice(&0u32.to_le_bytes());
+    h.extend_from_slice(&0u64.to_le_bytes());
+    // Tensor 1: Q4_K (dtype 12)
+    push_str(&mut h, b"blk.0.attn_q.weight");
+    h.extend_from_slice(&2u32.to_le_bytes());
+    h.extend_from_slice(&256u64.to_le_bytes());
+    h.extend_from_slice(&1u64.to_le_bytes());
+    h.extend_from_slice(&12u32.to_le_bytes());
+    h.extend_from_slice(&32u64.to_le_bytes());
+    let mixed = dir.path().join("mixed_f32_q4k.gguf");
+    std::fs::write(&mixed, &h).expect("write mixed");
+    assert!(!qualifies_for_streaming_gguf_q4k(&mixed), "mixed F32+Q4_K GGUF must skip streaming");
+}
