@@ -25,10 +25,11 @@ fn collect_src_rs(dir: &Path, in_src: bool, out: &mut Vec<PathBuf>, errs: &mut V
             continue;
         };
         let (p, n) = (e.path(), e.file_name());
+        let src_scope = in_src || n == "src";
         if ft.is_symlink() {
-            in_src.then(|| errs.push(format!("symlink under src refused: {}", p.display())));
+            src_scope.then(|| errs.push(format!("symlink under src refused: {}", p.display())));
         } else if ft.is_dir() && n != ".git" && n != "target" {
-            collect_src_rs(&p, in_src || n == "src", out, errs);
+            collect_src_rs(&p, src_scope, out, errs);
         } else if in_src && p.extension().is_some_and(|x| x == "rs") {
             out.push(p);
         }
@@ -47,6 +48,11 @@ fn skip_cfg_test(t: &[Tt], i: usize) -> Option<usize> {
     is_cfg.then(|| rest.iter().position(end).map_or(t.len(), |k| i + k + 3))
 }
 
+fn ident_str(id: &proc_macro2::Ident) -> String {
+    let s = id.to_string();
+    s.strip_prefix("r#").unwrap_or(&s).to_string()
+}
+
 fn collect_aliases(s: Ts, raw: &mut Vec<(String, String)>) {
     let (toks, mut i) = (s.into_iter().collect::<Vec<_>>(), 0);
     while i < toks.len() {
@@ -56,7 +62,7 @@ fn collect_aliases(s: Ts, raw: &mut Vec<(String, String)>) {
         }
         if let Some([Tt::Ident(o), Tt::Ident(kw), Tt::Ident(a)]) = toks.get(i..i + 3) {
             if kw == "as" {
-                raw.push((a.to_string(), o.to_string()));
+                raw.push((ident_str(a), ident_str(o)));
             }
         }
         if let Tt::Group(g) = &toks[i] {
@@ -88,10 +94,10 @@ fn vacuous_at(t: &[Tt], i: usize, map: &BTreeMap<String, String>) -> Option<Stri
     let [Tt::Ident(id), Tt::Punct(b), Tt::Group(g)] = t.get(i..i + 3)? else {
         return None;
     };
-    if b.as_char() != '!' || g.delimiter() != Del::Parenthesis {
+    if b.as_char() != '!' || g.delimiter() == Del::None {
         return None;
     }
-    let (name, raw) = (id.to_string(), g.stream().to_string().replace(' ', ""));
+    let (name, raw) = (ident_str(id), g.stream().to_string().replace(' ', ""));
     let orig = map.get(&name).map_or(name.as_str(), String::as_str);
     let a = raw.strip_suffix(',').unwrap_or(&raw);
     let hit = (orig.starts_with("contract_pre_") && a.is_empty())

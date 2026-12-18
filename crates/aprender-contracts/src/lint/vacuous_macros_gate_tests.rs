@@ -28,8 +28,8 @@ fn vacuous_macros_gate_filters_aliases_and_red_mutations() {
     put(r, lib, ok);
     assert_eq!(run(r).0, Verdict::Pass);
     // F1 (unmatched '{' in cfg(test)), F2 ('"' / r"\" / "//"), F3 (multi-line, trailing comma,
-    // out-of-order alias, transitive alias chain), F4 (invalid UTF-8 file).
-    let reds: [&[u8]; 9] = [
+    // out-of-order, forward & reversed 2/3-link transitive alias chains), F4 (invalid UTF-8 file).
+    let reds: [&[u8]; 15] = [
         b"#[cfg(test)]\nmod t { const S: &str = \"{\"; }\npub fn g() { contract_pre_after_cfg!(); }\n",
         b"pub fn g() { let _ = ('\"', r\"\\\", \"//\"); contract_pre_after_str!(); }\n",
         b"pub fn g() { contract_pre_ml!(\n); }\n",
@@ -38,6 +38,12 @@ fn vacuous_macros_gate_filters_aliases_and_red_mutations() {
         b"use crate::contract_pre_aliased as p;\npub fn g() { p!(); }\n",
         b"pub fn g() { p!(); }\nuse crate::contract_pre_late as p;\n",
         b"use crate::contract_pre_x as b;\nuse crate::b as c;\npub fn g() { c!(); }\n",
+        b"use crate::b as c;\nuse crate::contract_pre_x as b;\npub fn g() { c!(); }\n",
+        b"use crate::c as d;\nuse crate::b as c;\nuse crate::contract_pre_x as b;\npub fn g() { d!(); }\n",
+        b"pub fn g() { r#contract_pre_raw!(); }\n",
+        b"use crate::r#contract_pre_raw as p;\npub fn g() { p!(); }\n",
+        b"pub fn g() { contract_pre_brack![]; }\n",
+        b"pub fn g() { contract_post_brace!{&()}; }\n",
         &[0xff, 0xfe],
     ];
     for src in reds {
@@ -47,6 +53,13 @@ fn vacuous_macros_gate_filters_aliases_and_red_mutations() {
             v == Verdict::Fail && !fs.is_empty() && fs.iter().all(|f| f.rule_id == "PV-RAT-005")
         );
     }
+    // Alias cycle terminates cleanly without panic or infinite loop.
+    put(
+        r,
+        lib,
+        b"use crate::b as a;\nuse crate::a as b;\npub fn g() { a!(); }\n",
+    );
+    assert_eq!(run(r).0, Verdict::Pass);
     let b1 = br#"{"vacuous_contract_macros":1,"vacuous_contract_macro_set":["crates/x/src/lib.rs:contract_pre_ok"]}"#;
     put(r, BASE, b1);
     put(r, lib, b"pub fn f() { contract_pre_ok!(); }\n");
@@ -73,11 +86,17 @@ fn vacuous_macros_gate_f4_symlink_unreadable_and_non_utf8_filename() {
     put(r, lib, b"pub fn ok() {}\n");
     assert_eq!(run(r).0, Verdict::Pass);
 
-    // 1. Symlink .rs under crates/x/src/ -> fail-closed (Verdict::Fail).
+    // 1. Symlink .rs under crates/x/src/ AND symlinked crates/y/src dir -> fail-closed.
     let link = r.join("crates/x/src/evil.rs");
     symlink(r.join(lib), &link).unwrap();
     assert_eq!(run(r).0, Verdict::Fail);
     std::fs::remove_file(&link).unwrap();
+    assert_eq!(run(r).0, Verdict::Pass);
+    let sym_src = r.join("crates/y/src");
+    std::fs::create_dir_all(sym_src.parent().unwrap()).unwrap();
+    symlink(r.join("crates/x/src"), &sym_src).unwrap();
+    assert_eq!(run(r).0, Verdict::Fail);
+    std::fs::remove_file(&sym_src).unwrap();
     assert_eq!(run(r).0, Verdict::Pass);
 
     // 2. Non-UTF8 .rs filename with vacuous macro -> scanned and caught (Verdict::Fail).
@@ -87,11 +106,27 @@ fn vacuous_macros_gate_f4_symlink_unreadable_and_non_utf8_filename() {
     std::fs::remove_file(&non_utf8).unwrap();
     assert_eq!(run(r).0, Verdict::Pass);
 
-    // 3. Unreadable subdirectory under crates/x/src/ -> fail-closed (Verdict::Fail).
+    // 3. Unreadable subdir & unreadable .rs file under crates/x/src/ -> fail-closed (root-guarded).
     let locked = r.join("crates/x/src/locked");
     std::fs::create_dir_all(&locked).unwrap();
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let res = run(r).0;
+    let dir_denied = std::fs::read_dir(&locked).is_err();
+    let dir_res = if dir_denied { Some(run(r).0) } else { None };
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(res, Verdict::Fail);
+    std::fs::remove_dir(&locked).unwrap();
+    if let Some(res) = dir_res {
+        assert_eq!(res, Verdict::Fail);
+    }
+    let locked_rs = r.join("crates/x/src/unreadable.rs");
+    std::fs::write(&locked_rs, b"pub fn hidden() {}\n").unwrap();
+    std::fs::set_permissions(&locked_rs, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let file_res = if std::fs::read_to_string(&locked_rs).is_err() {
+        Some(run(r).0)
+    } else {
+        None
+    };
+    std::fs::set_permissions(&locked_rs, std::fs::Permissions::from_mode(0o644)).unwrap();
+    if let Some(res) = file_res {
+        assert_eq!(res, Verdict::Fail);
+    }
 }
