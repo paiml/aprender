@@ -11,6 +11,14 @@ verify_file() {
     echo "FAIL: missing or empty table: ${target}" >&2
     return 2
   fi
+  if [[ -n "$(tail -c 1 "${target}")" ]]; then
+    echo "FAIL: missing trailing newline: ${target}" >&2
+    return 1
+  fi
+  if LC_ALL=C grep -q $'\r' "${target}"; then
+    echo "FAIL: CRLF line ending in ${target}" >&2
+    return 1
+  fi
 
   awk -F'\t' -v req="${REQUIRED_AGENTS}" '
     function valid_date(d,    y, m, day, maxd) {
@@ -25,7 +33,7 @@ verify_file() {
       rows = 0; bad = 0; hdr_ok = 0
     }
     NR == 1 {
-      if (NF == 8 && $1 == "agent" && $2 == "protocol" && $3 == "config_path" && $4 == "format" && $5 == "key_path" && $6 == "mode" && $7 == "verified_date" && $8 == "source_url") {
+      if (NF == 9 && $1 == "agent" && $2 == "protocol" && $3 == "config_path" && $4 == "format" && $5 == "key_path" && $6 == "mode" && $7 == "verified_date" && $8 == "source_url" && $9 == "reviewer") {
         hdr_ok = 1
       } else {
         print "FAIL: invalid header" > "/dev/stderr"; bad = 1
@@ -35,8 +43,8 @@ verify_file() {
     /^[[:space:]]*$/ { next }
     {
       rows++
-      if (NF != 8) { print "FAIL: line " NR " expected 8 cols, got " NF > "/dev/stderr"; bad = 1; next }
-      for (i = 1; i <= 8; i++) {
+      if (NF != 9) { print "FAIL: line " NR " expected 9 cols, got " NF > "/dev/stderr"; bad = 1; next }
+      for (i = 1; i <= 9; i++) {
         if ($i == "") { print "FAIL: line " NR " empty col " i > "/dev/stderr"; bad = 1 }
         if ($i ~ /^[[:space:]]/ || $i ~ /[[:space:]]$/) { print "FAIL: line " NR " untrimmed col " i > "/dev/stderr"; bad = 1 }
       }
@@ -84,25 +92,25 @@ run_self_test() {
 
   local valid="${tmpdir}/valid.tsv"
   cat > "${valid}" <<'EOF'
-agent	protocol	config_path	format	key_path	mode	verified_date	source_url
-claude-code	anthropic_messages	.claude/settings.local.json	json	env.ANTHROPIC_BASE_URL	write	2026-12-18	https://docs.anthropic.com/en/docs/claude-code/settings
-codex	openai_responses	.codex/config.toml	toml	model_providers.apr.base_url	write	2026-12-18	https://github.com/openai/codex/blob/main/docs/config.md
-opencode	openai_chat	opencode.json	json	provider.apr.options.baseURL	write	2026-12-18	https://opencode.ai/docs/providers/
-cline	openai_chat	VSCode globalStorage	json	openAiBaseUrl	print_steps	2026-12-18	https://docs.cline.bot/provider-config/openai-compatible
+agent	protocol	config_path	format	key_path	mode	verified_date	source_url	reviewer
+claude-code	anthropic_messages	.claude/settings.local.json	json	env.ANTHROPIC_BASE_URL	write	2026-12-18	https://docs.anthropic.com/en/docs/claude-code/settings	rev
+codex	openai_responses	.codex/config.toml	toml	model_providers.apr.base_url	write	2026-12-18	https://github.com/openai/codex/blob/main/docs/config.md	rev
+opencode	openai_chat	opencode.json	json	provider.apr.options.baseURL	write	2026-12-18	https://opencode.ai/docs/providers/	rev
+cline	openai_chat	VSCode globalStorage	json	openAiBaseUrl	print_steps	2026-12-18	https://docs.cline.bot/provider-config/openai-compatible	rev
 EOF
 
   assert_rc 0 "valid fixture" verify_file "${valid}"
   : > "${tmpdir}/empty.tsv"
   assert_rc 2 "empty file" verify_file "${tmpdir}/empty.tsv"
-  printf 'agent\tprotocol\tconfig_path\tformat\tkey_path\tmode\tverified_date\tsource_url\n   \n' > "${tmpdir}/blank.tsv"
+  printf 'agent\tprotocol\tconfig_path\tformat\tkey_path\tmode\tverified_date\tsource_url\treviewer\n   \n' > "${tmpdir}/blank.tsv"
   assert_rc 2 "blank-only rows" verify_file "${tmpdir}/blank.tsv"
   grep -v '^cline' "${valid}" > "${tmpdir}/missing.tsv"
   assert_rc 1 "missing cline" verify_file "${tmpdir}/missing.tsv"
   cp "${valid}" "${tmpdir}/extra_agent.tsv"
-  printf 'foo\topenai_chat\tfoo.json\tjson\tk\twrite\t2026-12-18\thttps://example.com\n' >> "${tmpdir}/extra_agent.tsv"
+  printf 'foo\topenai_chat\tfoo.json\tjson\tk\twrite\t2026-12-18\thttps://example.com\trev\n' >> "${tmpdir}/extra_agent.tsv"
   assert_rc 1 "unsupported 5th agent" verify_file "${tmpdir}/extra_agent.tsv"
   cp "${valid}" "${tmpdir}/dup.tsv"
-  printf 'cline\topenai_chat\tp\tjson\tk\tprint_steps\t2026-12-18\thttps://example.com\n' >> "${tmpdir}/dup.tsv"
+  printf 'cline\topenai_chat\tp\tjson\tk\tprint_steps\t2026-12-18\thttps://example.com\trev\n' >> "${tmpdir}/dup.tsv"
   assert_rc 1 "duplicate agent" verify_file "${tmpdir}/dup.tsv"
   sed 's/openai_responses/bogus_proto/' "${valid}" > "${tmpdir}/bad_proto.tsv"
   assert_rc 1 "bad protocol" verify_file "${tmpdir}/bad_proto.tsv"
@@ -118,14 +126,18 @@ EOF
   assert_rc 1 "bad date format" verify_file "${tmpdir}/bad_date_fmt.tsv"
   sed 's|https://|http://|' "${valid}" > "${tmpdir}/bad_url.tsv"
   assert_rc 1 "non-https url" verify_file "${tmpdir}/bad_url.tsv"
-  sed '1s/source_url/bad_col/' "${valid}" > "${tmpdir}/bad_hdr.tsv"
+  sed '1s/reviewer/bad_col/' "${valid}" > "${tmpdir}/bad_hdr.tsv"
   assert_rc 1 "bad header" verify_file "${tmpdir}/bad_hdr.tsv"
-  sed '2s/\thttps:.*//' "${valid}" > "${tmpdir}/bad_nf.tsv"
-  assert_rc 1 "wrong column count" verify_file "${tmpdir}/bad_nf.tsv"
+  sed '2s/\trev$/\trev\textra/' "${valid}" > "${tmpdir}/too_many_cols.tsv"
+  assert_rc 1 "10 cols rejected" verify_file "${tmpdir}/too_many_cols.tsv"
   sed '2s/\.claude\/settings\.local\.json//' "${valid}" > "${tmpdir}/empty_col.tsv"
   assert_rc 1 "empty field" verify_file "${tmpdir}/empty_col.tsv"
   sed '2s/\.claude\/settings\.local\.json/.claude\/settings.local.json /' "${valid}" > "${tmpdir}/trailing_ws.tsv"
   assert_rc 1 "trailing whitespace" verify_file "${tmpdir}/trailing_ws.tsv"
+  head -c -1 "${valid}" > "${tmpdir}/no_nl.tsv"
+  assert_rc 1 "missing trailing newline" verify_file "${tmpdir}/no_nl.tsv"
+  sed 's/$/\r/' "${valid}" > "${tmpdir}/crlf.tsv"
+  assert_rc 1 "CRLF rejected" verify_file "${tmpdir}/crlf.tsv"
 
   echo "SELF-TEST PASS: ${SELF_TEST_PASSED}/${SELF_TEST_PASSED} assertions passed"
 }
