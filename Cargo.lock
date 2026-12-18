@@ -830,7 +830,6 @@ version = "0.80.0"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1391,7 +1390,6 @@ version = "0.80.0"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1617,7 +1615,6 @@ dependencies = [
  "criterion 0.7.0",
  "half",
  "proptest",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1626,7 +1623,6 @@ version = "0.80.0"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1635,7 +1631,6 @@ version = "0.80.0"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
- "thiserror 2.0.18",
 ]
 
 [[package]]

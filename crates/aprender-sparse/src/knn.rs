@@ -8,19 +8,15 @@ use crate::csr::CsrMatrix;
 use crate::error::SparseError;
 
 /// Errors from [`knn_graph`].
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum KnnError {
     /// `n_rows` is zero.
-    #[error("n_rows must be >= 1")]
     NoRows,
     /// `dim` is zero.
-    #[error("dim must be >= 1")]
     ZeroDim,
     /// `k` is zero.
-    #[error("k must be >= 1")]
     ZeroK,
     /// `k` is not smaller than `n_rows`.
-    #[error("k ({k}) must be < n_rows ({n_rows})")]
     KTooLarge {
         /// Requested neighbour count.
         k: usize,
@@ -28,7 +24,6 @@ pub enum KnnError {
         n_rows: usize,
     },
     /// The embedding length is not `n_rows * dim`.
-    #[error("embedding length {len} != n_rows * dim ({expected})")]
     LengthMismatch {
         /// Actual embedding length.
         len: usize,
@@ -36,26 +31,62 @@ pub enum KnnError {
         expected: usize,
     },
     /// An element is NaN or infinite.
-    #[error("non-finite embedding element at index {index}")]
     NonFinite {
         /// Index of the first non-finite element.
         index: usize,
     },
     /// `n_rows * dim` overflows `usize`, so no embedding can match it.
-    #[error("n_rows * dim overflows usize")]
     ShapeOverflow,
     /// `n_rows * k` does not fit the u32 CSR index space.
-    #[error("graph too large for u32 CSR indices")]
     TooLarge,
     /// A squared distance overflowed to infinity for finite inputs.
-    #[error("squared distance overflowed to a non-finite value at row {row}")]
     DistanceOverflow {
         /// Row whose distances overflowed.
         row: usize,
     },
     /// CSR construction failed.
-    #[error(transparent)]
-    Sparse(#[from] SparseError),
+    Sparse(SparseError),
+}
+
+impl std::fmt::Display for KnnError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoRows => write!(f, "n_rows must be >= 1"),
+            Self::ZeroDim => write!(f, "dim must be >= 1"),
+            Self::ZeroK => write!(f, "k must be >= 1"),
+            Self::KTooLarge { k, n_rows } => write!(f, "k ({k}) must be < n_rows ({n_rows})"),
+            Self::LengthMismatch { len, expected } => {
+                write!(f, "embedding length {len} != n_rows * dim ({expected})")
+            }
+            Self::NonFinite { index } => {
+                write!(f, "non-finite embedding element at index {index}")
+            }
+            Self::ShapeOverflow => write!(f, "n_rows * dim overflows usize"),
+            Self::TooLarge => write!(f, "graph too large for u32 CSR indices"),
+            Self::DistanceOverflow { row } => write!(
+                f,
+                "squared distance overflowed to a non-finite value at row {row}"
+            ),
+            // `#[error(transparent)]`: forward Display to the inner error.
+            Self::Sparse(e) => std::fmt::Display::fmt(e, f),
+        }
+    }
+}
+
+impl std::error::Error for KnnError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            // `#[error(transparent)]`: forward `source()` to the inner error.
+            Self::Sparse(e) => std::error::Error::source(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<SparseError> for KnnError {
+    fn from(e: SparseError) -> Self {
+        Self::Sparse(e)
+    }
 }
 
 fn sq_dist(a: &[f32], b: &[f32]) -> f32 {
@@ -153,6 +184,51 @@ fn nearest_row(rows: &[&[f32]], i: usize, k: usize) -> Result<Vec<(f32, usize)>,
 mod tests {
     use super::*;
     use crate::validate::validate_csr_invariants;
+
+    /// Pins the exact Display text of every `KnnError` variant so it cannot drift.
+    #[test]
+    fn knn_error_display_text_of_every_variant_is_stable() {
+        let inner = SparseError::ColumnAllMissing { col: 3 };
+        let cases: Vec<(KnnError, &str)> = vec![
+            (KnnError::NoRows, "n_rows must be >= 1"),
+            (KnnError::ZeroDim, "dim must be >= 1"),
+            (KnnError::ZeroK, "k must be >= 1"),
+            (
+                KnnError::KTooLarge { k: 5, n_rows: 4 },
+                "k (5) must be < n_rows (4)",
+            ),
+            (
+                KnnError::LengthMismatch {
+                    len: 7,
+                    expected: 8,
+                },
+                "embedding length 7 != n_rows * dim (8)",
+            ),
+            (
+                KnnError::NonFinite { index: 2 },
+                "non-finite embedding element at index 2",
+            ),
+            (KnnError::ShapeOverflow, "n_rows * dim overflows usize"),
+            (KnnError::TooLarge, "graph too large for u32 CSR indices"),
+            (
+                KnnError::DistanceOverflow { row: 6 },
+                "squared distance overflowed to a non-finite value at row 6",
+            ),
+            (
+                KnnError::from(inner.clone()),
+                "column 3 has no observed cells",
+            ),
+        ];
+        for (err, expected) in cases {
+            assert_eq!(err.to_string(), expected);
+            let as_dyn: &dyn std::error::Error = &err;
+            assert!(as_dyn.source().is_none());
+        }
+        assert!(matches!(
+            KnnError::from(inner),
+            KnnError::Sparse(SparseError::ColumnAllMissing { col: 3 })
+        ));
+    }
 
     #[test]
     fn knn_collinear_points_hand_computed() {

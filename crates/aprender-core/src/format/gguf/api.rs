@@ -375,7 +375,7 @@ pub fn load_gguf_raw<P: AsRef<Path>>(path: P) -> Result<GgufRawLoadResult> {
 /// Format a `GgufValue` as a human-readable display string.
 /// Arrays are summarized as `[len=N]` to keep display output bounded.
 /// Contract: apr-inspect-metadata-propagation-v1 F-INSPECT-META-001 (paiml/aprender#622).
-fn gguf_value_display(v: &crate::format::gguf::types::GgufValue) -> String {
+pub(crate) fn gguf_value_display(v: &crate::format::gguf::types::GgufValue) -> String {
     use crate::format::gguf::types::GgufValue;
     match v {
         GgufValue::Uint8(n) => n.to_string(),
