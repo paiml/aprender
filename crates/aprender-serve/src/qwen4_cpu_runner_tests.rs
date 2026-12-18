@@ -34,6 +34,13 @@ fn push_kv_u32_arr(buf: &mut Vec<u8>, k: &str, vals: &[u32]) {
     }
 }
 
+fn push_kv_u64_arr(buf: &mut Vec<u8>, k: &str, vals: &[u64]) {
+    push_str(buf, k);
+    buf.extend([9u32, 10].into_iter().flat_map(u32::to_le_bytes)); // ARRAY of UINT64
+    buf.extend((vals.len() as u64).to_le_bytes());
+    buf.extend(vals.iter().flat_map(|v| v.to_le_bytes()));
+}
+
 fn f32_bytes(len: usize, seed: usize, scale: f32, bias: f32) -> Vec<u8> {
     (0..len)
         .flat_map(|i| {
@@ -44,7 +51,7 @@ fn f32_bytes(len: usize, seed: usize, scale: f32, bias: f32) -> Vec<u8> {
 }
 
 /// Writes a minimal valid 2-layer hybrid (layer 0 GDN + layer 1 QSA) `qwen4exp` GGUF file.
-fn write_tiny_qwen4_gguf(path: &Path) {
+fn write_tiny_qwen4_gguf(path: &Path, with_ple: bool) {
     let (vocab, h, hc, lr) = (16usize, 8usize, 2usize, 4usize);
     let (nh, nkv, hd, idh, inh) = (2usize, 1usize, 4usize, 4usize, 2usize);
     let (nk, nv, dk, dv, ck) = (1usize, 2usize, 4usize, 4usize, 3usize);
@@ -220,6 +227,16 @@ fn write_tiny_qwen4_gguf(path: &Path) {
         );
     }
 
+    if with_ple {
+        add("per_layer_token_embd.weight", &[36, 4], 901, 0.05, 0.0);
+        add("blk.0.ple_key.weight", &[ch, 16], 902, 0.04, 0.0);
+        add("blk.0.ple_value.weight", &[h, 16], 903, 0.04, 0.0);
+        add("blk.0.ple_norm_key.weight", &[ch], 904, 0.01, 1.0);
+        add("blk.0.ple_norm_query.weight", &[ch], 905, 0.01, 1.0);
+        add("blk.0.ple_norm_conv.weight", &[ch], 906, 0.01, 1.0);
+        add("blk.0.ple_conv1d.weight", &[ch, 2], 907, 0.04, 0.0);
+    }
+
     let u32_kvs: &[(&str, u32)] = &[
         ("qwen4exp.block_count", 2),
         ("qwen4exp.embedding_length", h as u32),
@@ -244,7 +261,7 @@ fn write_tiny_qwen4_gguf(path: &Path) {
         ("qwen4exp.attention.indexer.top_k", 4),
         ("qwen4exp.full_attention_interval", 2),
     ];
-    let kv_count = 1 + 2 + 1 + 3 + u32_kvs.len(); // arch + 2 f32 + compress_ratios + 3 split + u32_kvs
+    let kv_count = 1 + 2 + 1 + 3 + u32_kvs.len() + if with_ple { 9 } else { 0 };
 
     let mut b = Vec::new();
     b.extend(b"GGUF");
@@ -260,6 +277,26 @@ fn write_tiny_qwen4_gguf(path: &Path) {
     push_kv_u32_arr(&mut b, "qwen4exp.attention.compress_ratios", &[0, 2]);
     for &(k, v) in u32_kvs {
         push_kv_u32(&mut b, k, v);
+    }
+    if with_ple {
+        // Real Qwen4-35B-A3B GGUFs omit `qwen4exp.ple.seed` and supply explicit hash arrays.
+        for (k, v) in [
+            ("ngram_size", 3),
+            ("heads_per_ngram", 2),
+            ("conv_kernel", 2),
+            ("eos_token_id", 0),
+        ] {
+            push_kv_u32(&mut b, &format!("qwen4exp.ple.{k}"), v);
+        }
+        push_kv_u32(&mut b, "qwen4exp.embedding_length_per_layer_input", 4);
+        push_kv_u32_arr(&mut b, "qwen4exp.ple.layers", &[0]);
+        push_kv_u64_arr(
+            &mut b,
+            "qwen4exp.ple.layer_multipliers",
+            &[10007, 20011, 30013],
+        );
+        push_kv_u64_arr(&mut b, "qwen4exp.ple.head_vocab_sizes", &[5, 7, 11, 13]);
+        push_kv_u64_arr(&mut b, "qwen4exp.ple.head_offsets", &[0, 5, 12, 23]);
     }
 
     let (mut off, mut offs) = (0usize, Vec::with_capacity(tensors.len()));
@@ -287,7 +324,7 @@ fn fixture_path(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("qwen4-cpu-runner-{}-{tag}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let p = dir.join("tiny-qwen4.gguf");
-    write_tiny_qwen4_gguf(&p);
+    write_tiny_qwen4_gguf(&p, false);
     p
 }
 
@@ -422,4 +459,46 @@ fn shard_discovery_refuses_symlink_shard_and_dir() {
         vec![single_link]
     );
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+#[rustfmt::skip]
+fn ple_loads_without_seed_using_gguf_hash_tables() {
+    use crate::qwen4_exp_embed::{ngram_ids_with_tables, PleHashTables};
+    let dir = std::env::temp_dir().join(format!("qwen4-cpu-runner-{}-ple", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let p = dir.join("tiny-qwen4-ple.gguf");
+    write_tiny_qwen4_gguf(&p, true);
+    let mut runner = Qwen4CpuRunner::open(&p, 16).expect("PLE GGUF without ple.seed must load");
+    let l0 = runner.forward_token(3).expect("forward token 3");
+    let l1 = runner.forward_token(5).expect("forward token 5");
+    assert!(l0.iter().all(|v| v.is_finite()) && l0 != l1);
+    runner.reset();
+    assert_eq!(runner.forward_token(3).expect("after reset"), l0);
+    // Exact llama.cpp@0a59041a37 formula: mixed = xor_{j<n} (ctx[j] * mult[j]); mixed % size + off
+    let t = PleHashTables { multipliers: vec![10007, 20011, 30013], heads: vec![(5, 0), (7, 5), (11, 12), (13, 23)] };
+    let cfg = &runner.ple.as_ref().unwrap().0;
+    let got = ngram_ids_with_tables(cfg, &[3, 5, 7], None, &t).unwrap();
+    let (m0, m1) = (3u64 * 10007, (5 * 10007) ^ (3 * 20011));
+    let (m2a, m2b) = ((7u64 * 10007) ^ (5 * 20011), (7 * 10007) ^ (5 * 20011) ^ (3 * 30013));
+    let h = |a: u64, b: u64| [(a % 5), (a % 7 + 5), (b % 11 + 12), (b % 13 + 23)].map(|v| v as i64);
+    assert_eq!(got, [h(m0, m0), h(m1, m1), h(m2a, m2b)].concat());
+    // Loader-level checks: (1) seeded-only GGUF metadata (no hash arrays) succeeds,
+    // (2) longer head_offsets or layer_multipliers fails closed with length mismatch.
+    let mut seeded_md = runner.reader().metadata().clone();
+    for k in ["qwen4exp.ple.layer_multipliers", "qwen4exp.ple.head_vocab_sizes", "qwen4exp.ple.head_offsets"] { seeded_md.remove(k); }
+    seeded_md.insert("qwen4exp.ple.seed".into(), GGUFValue::UInt64(42));
+    seeded_md.insert("qwen4exp.ple.ngram_vocab_size_base".into(), GGUFValue::UInt64(5));
+    assert_eq!(init_ple_from_md(&seeded_md, runner.config(), runner.hc).expect("seeded PLE loads").unwrap().0.seed, 42);
+    let mut seeded_hv = runner.reader().metadata().clone();
+    for k in ["qwen4exp.ple.layer_multipliers", "qwen4exp.ple.head_offsets"] { seeded_hv.remove(k); }
+    seeded_hv.insert("qwen4exp.ple.seed".into(), GGUFValue::UInt64(42));
+    assert_eq!(init_ple_from_md(&seeded_hv, runner.config(), runner.hc).expect("seeded via head_vocab_sizes[0]").unwrap().0.ngram_vocab_size_base, 5);
+    let mut bad_off = runner.reader().metadata().clone();
+    bad_off.insert("qwen4exp.ple.head_offsets".into(), GGUFValue::Array(vec![GGUFValue::UInt64(0); 5]));
+    assert!(init_ple_from_md(&bad_off, runner.config(), runner.hc).unwrap_err().contains("head_offsets len"));
+    let mut bad_mul = runner.reader().metadata().clone();
+    bad_mul.insert("qwen4exp.ple.layer_multipliers".into(), GGUFValue::Array(vec![GGUFValue::UInt64(1); 4]));
+    assert!(init_ple_from_md(&bad_mul, runner.config(), runner.hc).unwrap_err().contains("!= 3"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
