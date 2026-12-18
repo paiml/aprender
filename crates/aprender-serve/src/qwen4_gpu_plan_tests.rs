@@ -443,3 +443,80 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
         assert!(e.contains(needle), "expected {needle} in {e}");
     }
 }
+
+#[test]
+fn moe_uses_q8_0_and_launch_then_sync_ordering_and_full_error_string() {
+    use super::{
+        combine_launch_sync_generic, moe_uses_q8_0, run_launch_then_sync,
+        run_two_launches_then_sync, Qwen4WeightDtype,
+    };
+    assert_eq!(moe_uses_q8_0(Qwen4WeightDtype::Q8_0), Ok(true));
+    assert_eq!(moe_uses_q8_0(Qwen4WeightDtype::Q4K), Ok(false));
+    assert!(moe_uses_q8_0(Qwen4WeightDtype::F32).is_err());
+
+    // Exact full-string assertion kills `{e}` <-> `{se}` swap.
+    let err = combine_launch_sync_generic::<String>(
+        Err("launch_boom".into()),
+        Err("sync_boom".into()),
+        |s| s,
+    )
+    .expect_err("both fail");
+    assert_eq!(err, "launch_boom; stream sync also failed: sync_boom");
+
+    // Single launch-then-sync ordering: sync ALWAYS runs after launch even on launch Err.
+    let order = std::cell::RefCell::new(Vec::<&str>::new());
+    let r = run_launch_then_sync::<String>(
+        || {
+            order.borrow_mut().push("launch");
+            Err("launch_fail".into())
+        },
+        || {
+            order.borrow_mut().push("sync");
+            Err("sync_fail".into())
+        },
+        |s| s,
+    )
+    .expect_err("both");
+    assert_eq!(*order.borrow(), vec!["launch", "sync"]);
+    assert_eq!(r, "launch_fail; stream sync also failed: sync_fail");
+
+    // Two launches-then-sync: when l1 fails, l2 is skipped and sync STILL runs!
+    let order2 = std::cell::RefCell::new(Vec::<&str>::new());
+    let r2 = run_two_launches_then_sync::<String>(
+        || {
+            order2.borrow_mut().push("l1");
+            Err("l1_fail".into())
+        },
+        || {
+            order2.borrow_mut().push("l2");
+            Ok(())
+        },
+        || {
+            order2.borrow_mut().push("sync");
+            Ok(())
+        },
+        |s| s,
+    )
+    .expect_err("l1 fails");
+    assert_eq!(*order2.borrow(), vec!["l1", "sync"]);
+    assert_eq!(r2, "l1_fail");
+
+    let order3 = std::cell::RefCell::new(Vec::<&str>::new());
+    run_two_launches_then_sync::<String>(
+        || {
+            order3.borrow_mut().push("l1");
+            Ok(())
+        },
+        || {
+            order3.borrow_mut().push("l2");
+            Ok(())
+        },
+        || {
+            order3.borrow_mut().push("sync");
+            Ok(())
+        },
+        |s| s,
+    )
+    .expect("all ok");
+    assert_eq!(*order3.borrow(), vec!["l1", "l2", "sync"]);
+}

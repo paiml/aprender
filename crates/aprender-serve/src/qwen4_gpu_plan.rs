@@ -18,6 +18,18 @@ pub(crate) fn combine_launch_sync_generic<E: std::fmt::Display>(launch: Result<(
     match (launch, sync) { (Err(e), Err(se)) => Err(wrap(format!("{e}; stream sync also failed: {se}"))), (Err(e), Ok(())) => Err(e), (Ok(()), Err(se)) => Err(se), (Ok(()), Ok(())) => Ok(()) }
 }
 #[rustfmt::skip]
+pub(crate) fn run_launch_then_sync<E: std::fmt::Display>(l: impl FnOnce() -> Result<(), E>, s: impl FnOnce() -> Result<(), E>, wrap: impl FnOnce(String) -> E) -> Result<(), E> {
+    combine_launch_sync_generic(l(), s(), wrap)
+}
+#[rustfmt::skip]
+pub(crate) fn run_two_launches_then_sync<E: std::fmt::Display>(l1: impl FnOnce() -> Result<(), E>, l2: impl FnOnce() -> Result<(), E>, s: impl FnOnce() -> Result<(), E>, wrap: impl FnOnce(String) -> E) -> Result<(), E> {
+    combine_launch_sync_generic(l1().and_then(|()| l2()), s(), wrap)
+}
+#[rustfmt::skip]
+pub(crate) fn moe_uses_q8_0(dt: Qwen4WeightDtype) -> Result<bool, String> {
+    match dt { Qwen4WeightDtype::Q8_0 => Ok(true), Qwen4WeightDtype::Q4K => Ok(false), _ => Err("MoE GPU kernel requires Q8_0 or Q4K".into()) }
+}
+#[rustfmt::skip]
 pub(crate) fn to_u32_dim(v: usize, label: &str) -> Result<u32, String> { u32::try_from(v).map_err(|_| format!("{label} overflows u32")) }
 #[rustfmt::skip]
 pub(crate) fn dtype_tag_for(dt: Qwen4WeightDtype) -> u8 { match dt { Qwen4WeightDtype::Q8_0 => 1, Qwen4WeightDtype::Q4K => 2, _ => 0 } }

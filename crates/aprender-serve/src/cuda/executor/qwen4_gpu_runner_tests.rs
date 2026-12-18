@@ -401,7 +401,7 @@ fn qwen4_gpu_runner_uploads_2layer_model_and_matches_cpu_gdn_and_moe_on_cuda() {
 fn build_moe_specs_emits_expected_grids_blocks_and_ptx() {
     use super::{build_moe_specs, Qwen4WeightDtype};
     let ((g8, ptx8a, g8_grid, g8_blk), (d8, ptx8b, d8_grid, d8_blk)) =
-        build_moe_specs(Qwen4WeightDtype::Q8_0, 64, 32, 4, 2);
+        build_moe_specs(Qwen4WeightDtype::Q8_0, 64, 32, 4, 2).expect("Q8_0 specs");
     assert!(g8.contains("qwen4_moe_indirect_gate_up") && !ptx8a.is_empty());
     assert!(d8.contains("qwen4_moe_indirect_down_shared") && !ptx8b.is_empty());
     assert_eq!(g8_grid, (32, 2, 1));
@@ -410,7 +410,7 @@ fn build_moe_specs_emits_expected_grids_blocks_and_ptx() {
     assert_eq!(d8_blk, (32, 1, 1));
 
     let ((g4, ptx4a, g4_grid, g4_blk), (d4, ptx4b, d4_grid, d4_blk)) =
-        build_moe_specs(Qwen4WeightDtype::Q4K, 256, 256, 4, 2);
+        build_moe_specs(Qwen4WeightDtype::Q4K, 256, 256, 4, 2).expect("Q4K specs");
     assert!(g4.contains("q4k") && !ptx4a.is_empty(), "{g4}");
     assert!(d4.contains("q4k") && !ptx4b.is_empty(), "{d4}");
     assert_eq!(g4_grid, (256, 2, 1));
