@@ -61,6 +61,19 @@ fn load_raw() -> String {
     std::fs::read_to_string(&p).expect("read protocol_roundtrip.json")
 }
 
+fn check_stream_events(evs: &[String]) {
+    assert!(!evs.is_empty());
+    for ev in evs {
+        if let Some(payload) = ev.strip_prefix("data: ") {
+            assert!(payload == "[DONE]" || serde_json::from_str::<Value>(payload).is_ok());
+        } else if ev.starts_with('{') {
+            assert!(serde_json::from_str::<Value>(ev).is_ok());
+        } else {
+            assert!(ev.starts_with("event: "));
+        }
+    }
+}
+
 #[test]
 fn ag01_all_four_tool_fixtures_parse_into_strict_and_real_crate_types() {
     let raw = load_raw();
@@ -98,16 +111,8 @@ fn ag01_all_four_tool_fixtures_parse_into_strict_and_real_crate_types() {
         ),
     ] {
         assert_eq!(route, want);
-        assert!(url.starts_with("https://") && date.len() == 10 && !evs.is_empty());
-        for ev in evs {
-            if let Some(payload) = ev.strip_prefix("data: ") {
-                assert!(payload == "[DONE]" || serde_json::from_str::<Value>(payload).is_ok());
-            } else if ev.starts_with('{') {
-                assert!(serde_json::from_str::<Value>(ev).is_ok());
-            } else {
-                assert!(ev.starts_with("event: "));
-            }
-        }
+        assert!(url.starts_with("https://") && date.len() == 10);
+        check_stream_events(evs);
     }
 
     let eps = &serde_json::from_str::<Value>(&raw).unwrap()["endpoints"];
