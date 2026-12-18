@@ -109,13 +109,13 @@ pub fn validate_gguf_header_bounds(
             .try_fold(1usize, |a, &d| {
                 usize::try_from(d).ok().and_then(|x| a.checked_mul(x))
             })
-            .ok_or_else(|| err(format!("Tensor '{}' shape overflow", m.name)))?;
-        if n > MAX_TENSOR_ELEMENTS {
-            return Err(err(format!(
-                "Tensor '{}' has {n} elements > {MAX_TENSOR_ELEMENTS}",
-                m.name
-            )));
-        }
+            .filter(|&n| n <= MAX_TENSOR_ELEMENTS)
+            .ok_or_else(|| {
+                err(format!(
+                    "Tensor '{}' shape invalid or > {MAX_TENSOR_ELEMENTS}",
+                    m.name
+                ))
+            })?;
         let gt = trueno_quant::GgmlType::try_from_id(m.dtype).map_err(|e| {
             err(format!(
                 "Tensor '{}' unsupported dtype {}: {e}",
@@ -130,13 +130,14 @@ pub fn validate_gguf_header_bounds(
             .ok_or_else(|| err(format!("Tensor '{}' offset overflow", m.name)))?;
         let end = start
             .checked_add(size)
-            .ok_or_else(|| err(format!("Tensor '{}' end overflow", m.name)))?;
-        if end > file_size {
-            return Err(err(format!(
-                "Truncated GGUF: tensor '{}' bytes {start}..{end} > {file_size}",
-                m.name
-            )));
-        }
+            .filter(|&e| e <= file_size)
+            .ok_or_else(|| {
+                err(format!(
+                    "Truncated GGUF: tensor '{}' exceeds {file_size}",
+                    m.name
+                ))
+            })?;
+        let _ = end;
         out.push((m.name.clone(), start, size));
     }
     Ok(out)
