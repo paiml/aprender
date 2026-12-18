@@ -12,7 +12,6 @@ metadata:
   references:
   - paiml/aprender#9093
   - contracts/org-storage-api-v1.yaml
-  - contracts/unified-wasm-workbench-v1.yaml
   - docs/guides/alfredo-org-wasm-integration.md
 
 equations:
@@ -140,5 +139,5 @@ falsification_tests:
   - id: F-UW02-007
     rule: Client SSE uses fetch + ReadableStream (zero EventSource references) and caps ring buffer at 10_000 points.
     prediction: Referencing EventSource in aprender-web or buffering >10_000 points fails client unit/static tests.
-    test: cargo test -p aprender-web-core sse_parser_and_ring_buffer
+    test: "pv validate contracts/org-storage-uploads-sse-v1.yaml (client unit test ships in UW-06)"
     if_fails: Remove EventSource usage and enforce fixed 10_000-point ring buffer in MetricsCollector.
