@@ -1,4 +1,4 @@
-use super::{checked_gdn_state_elems, plan_gdn_step, plan_moe_step};
+use super::{checked_gdn_state_elems, combine_launch_sync_generic, plan_gdn_step, plan_moe_step};
 
 #[test]
 fn plan_gdn_and_state_elems_refuse_every_mismatch_and_overflow() {
@@ -6,10 +6,42 @@ fn plan_gdn_and_state_elems_refuse_every_mismatch_and_overflow() {
     assert!(checked_gdn_state_elems(usize::MAX, 2, 2)
         .unwrap_err()
         .contains("state_elems overflow"));
+    assert!(checked_gdn_state_elems(1usize << 32, 1usize << 32, 1)
+        .unwrap_err()
+        .contains("state_elems overflow"));
     assert!(
         checked_gdn_state_elems(1usize << 32, 1usize << 16, 1usize << 17)
             .unwrap_err()
             .contains("state_elems overflow")
+    );
+
+    // combine_launch_sync_generic preserves original error variant on single-side error.
+    #[derive(Debug, PartialEq, Eq)]
+    enum E {
+        A,
+        B,
+        Wrapped(String),
+    }
+    impl std::fmt::Display for E {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{self:?}")
+        }
+    }
+    assert_eq!(
+        combine_launch_sync_generic(Ok(()), Ok(()), E::Wrapped),
+        Ok(())
+    );
+    assert_eq!(
+        combine_launch_sync_generic(Err(E::A), Ok(()), E::Wrapped),
+        Err(E::A)
+    );
+    assert_eq!(
+        combine_launch_sync_generic(Ok(()), Err(E::B), E::Wrapped),
+        Err(E::B)
+    );
+    let both = combine_launch_sync_generic(Err(E::A), Err(E::B), E::Wrapped).unwrap_err();
+    assert!(
+        matches!(both, E::Wrapped(ref s) if s.contains("A") && s.contains("stream sync also failed") && s.contains("B"))
     );
 
     assert_eq!(

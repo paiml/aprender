@@ -1,5 +1,14 @@
 //! Pure-CPU (always compiled, no CUDA feature required) validators for `qwen4_gpu_runner` (#8079).
 #[rustfmt::skip]
+pub(crate) fn combine_launch_sync_generic<E: std::fmt::Display>(
+    launch: Result<(), E>, sync: Result<(), E>, wrap: impl FnOnce(String) -> E,
+) -> Result<(), E> {
+    match (launch, sync) {
+        (Err(e), Err(se)) => Err(wrap(format!("{e}; stream sync also failed: {se}"))),
+        (Err(e), Ok(())) => Err(e), (Ok(()), Err(se)) => Err(se), (Ok(()), Ok(())) => Ok(()),
+    }
+}
+#[rustfmt::skip]
 pub(crate) fn checked_gdn_state_elems(nv: usize, dv: usize, dk: usize) -> Result<usize, String> {
     nv.checked_mul(dv).and_then(|v| v.checked_mul(dk)).ok_or_else(|| "state_elems overflow".into())
 }

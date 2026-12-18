@@ -4,7 +4,7 @@ use std::{ffi::c_void, path::Path};
 #[rustfmt::skip]
 use super::{qwen4_weights::{upload_qwen4_model, Qwen4ModelDeviceWeights, Qwen4WeightDtype}, CudaExecutor};
 #[rustfmt::skip]
-use crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig, qwen4_gpu_plan::{checked_gdn_state_elems, plan_gdn_step, plan_moe_step}};
+use crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig, qwen4_gpu_plan::{checked_gdn_state_elems, combine_launch_sync_generic, plan_gdn_step, plan_moe_step}};
 #[rustfmt::skip]
 use trueno_gpu::{driver::{CudaModule, GpuBuffer, LaunchConfig}, kernels::{gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel}, GpuError};
 /// Telemetry for device-resident `Qwen4GpuRunner` execution.
@@ -21,10 +21,7 @@ pub struct Qwen4GpuTelemetry {
 fn bad(msg: impl Into<String>) -> GpuError { GpuError::InvalidLaunchConfig(msg.into()) }
 #[rustfmt::skip]
 pub(crate) fn combine_launch_sync(launch: Result<(), GpuError>, sync: Result<(), GpuError>) -> Result<(), GpuError> {
-    match (launch, sync) {
-        (Err(e), Err(se)) => Err(bad(format!("{e}; stream sync also failed: {se}"))),
-        (Err(e), Ok(())) => Err(e), (Ok(()), Err(se)) => Err(se), (Ok(()), Ok(())) => Ok(()),
-    }
+    combine_launch_sync_generic(launch, sync, bad)
 }
 #[rustfmt::skip]
 fn dtype_tag(dt: Qwen4WeightDtype) -> u8 { match dt { Qwen4WeightDtype::Q8_0 => 1, Qwen4WeightDtype::Q4K => 2, _ => 0 } }
