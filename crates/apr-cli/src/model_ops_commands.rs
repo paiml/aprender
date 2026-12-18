@@ -321,15 +321,9 @@ mod target_modules_parse_tests {
 
     #[test]
     fn target_modules_cli_parses_defaults_and_conflicts_with_recipe() {
-        assert_eq!(
-            parse_tm(&["--target-modules", "q_proj,v_proj"])
-                .unwrap()
-                .as_deref(),
-            Some("q_proj,v_proj")
-        );
+        assert_eq!(parse_tm(&["--target-modules", "q_proj,v_proj"]).unwrap().as_deref(), Some("q_proj,v_proj"));
         assert_eq!(parse_tm(&[]).unwrap(), None);
-        let err =
-            parse_tm(&["--recipe", "r.yaml", "--target-modules", "q_proj,v_proj"]).unwrap_err();
+        let err = parse_tm(&["--recipe", "r.yaml", "--target-modules", "q_proj,v_proj"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
         assert!(FINETUNE_RECIPE_CARRIES.contains(&"target_modules"));
     }
