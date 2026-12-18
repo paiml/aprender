@@ -95,8 +95,14 @@ fn rms_refuses_nan_eps() {
 
 #[test]
 #[should_panic(expected = "c * h overflow")]
-fn rms_refuses_overflow() {
-    let _ = Qwen4PerStreamRmsNormKernel::new(1 << 17, 1 << 16, 1e-6);
+fn rms_refuses_overflow_small_c() {
+    let _ = Qwen4PerStreamRmsNormKernel::new(2, 1 << 31, 1e-6);
+}
+
+#[test]
+#[should_panic(expected = "c * h overflow")]
+fn rms_refuses_overflow_large_c() {
+    let _ = Qwen4PerStreamRmsNormKernel::new(1 << 31, 2, 1e-6);
 }
 
 #[test]
@@ -114,7 +120,13 @@ fn post_down_refuses_zero_c() {
 #[test]
 #[should_panic(expected = "lr + c overflow")]
 fn post_down_refuses_overflow() {
-    let _ = Qwen4HcPostDownKernel::new(u32::MAX, 1);
+    let _ = Qwen4HcPostDownKernel::new(u32::MAX - 1, 2);
+}
+
+#[test]
+#[should_panic(expected = "lr + c overflow")]
+fn post_down_refuses_overflow_swapped() {
+    let _ = Qwen4HcPostDownKernel::new(2, u32::MAX - 1);
 }
 
 #[test]
@@ -131,8 +143,14 @@ fn stream_mix_refuses_zero_h() {
 
 #[test]
 #[should_panic(expected = "c * h overflow")]
-fn stream_mix_refuses_overflow() {
-    let _ = Qwen4HcStreamMixSumKernel::new(1 << 17, 1 << 16);
+fn stream_mix_refuses_overflow_small_c() {
+    let _ = Qwen4HcStreamMixSumKernel::new(2, 1 << 31);
+}
+
+#[test]
+#[should_panic(expected = "c * h overflow")]
+fn stream_mix_refuses_overflow_large_c() {
+    let _ = Qwen4HcStreamMixSumKernel::new(1 << 31, 2);
 }
 
 #[test]
