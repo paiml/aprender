@@ -1,0 +1,5 @@
+agent	protocol	config_path	format	key_path	mode	verified_date	source_url
+claude-code	anthropic_messages	.claude/settings.local.json	json	env.ANTHROPIC_BASE_URL	write	2026-12-18	https://docs.anthropic.com/en/docs/claude-code/settings
+codex	openai_responses	.codex/config.toml	toml	model_providers.apr.base_url	write	2026-12-18	https://github.com/openai/codex/blob/main/docs/config.md
+opencode	openai_chat	opencode.json	json	provider.apr.options.baseURL	write	2026-12-18	https://opencode.ai/docs/providers/
+cline	openai_chat	VSCode globalStorage (settings UI)	json	openAiBaseUrl	print_steps	2026-12-18	https://docs.cline.bot/provider-config/openai-compatible
