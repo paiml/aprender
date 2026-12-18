@@ -1,12 +1,6 @@
 //! Q4-CUDA-07b1 (#8079): Device-resident `Qwen4GpuRunner` (resident weights + GDN state + indirect MoE).
 #[rustfmt::skip]
-use std::{ffi::c_void, path::Path};
-#[rustfmt::skip]
-use super::{qwen4_weights::{upload_qwen4_model, Qwen4ModelDeviceWeights, Qwen4WeightDtype}, CudaExecutor};
-#[rustfmt::skip]
-use crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig, qwen4_gpu_plan::{checked_gdn_state_elems, combine_launch_sync_generic, plan_gdn_step, plan_moe_step}};
-#[rustfmt::skip]
-use trueno_gpu::{driver::{CudaModule, GpuBuffer, LaunchConfig}, kernels::{gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel}, GpuError};
+use {super::{qwen4_weights::{upload_qwen4_model, Qwen4ModelDeviceWeights, Qwen4WeightDtype}, CudaExecutor}, crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig, qwen4_gpu_plan::{check_layer_access, checked_gdn_state_elems, combine_launch_sync_generic, dtype_tag_id, plan_gdn_step, plan_moe_step, to_u32_dim}}, std::{ffi::c_void, path::Path}, trueno_gpu::{driver::{CudaModule, GpuBuffer, LaunchConfig}, kernels::{gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel}, GpuError}};
 /// Telemetry for device-resident `Qwen4GpuRunner` execution.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[rustfmt::skip]
@@ -24,7 +18,7 @@ pub(crate) fn combine_launch_sync(launch: Result<(), GpuError>, sync: Result<(),
     combine_launch_sync_generic(launch, sync, bad)
 }
 #[rustfmt::skip]
-fn dtype_tag(dt: Qwen4WeightDtype) -> u8 { match dt { Qwen4WeightDtype::Q8_0 => 1, Qwen4WeightDtype::Q4K => 2, _ => 0 } }
+fn dtype_tag(dt: Qwen4WeightDtype) -> u8 { dtype_tag_id(match dt { Qwen4WeightDtype::Q8_0 => 8, Qwen4WeightDtype::Q4K => 12, _ => 0 }) }
 type MoeKernelSpec = (String, String, (u32, u32, u32), (u32, u32, u32));
 #[rustfmt::skip]
 fn build_moe_specs(dt: Qwen4WeightDtype, ne: u32, nf: u32, nx: u32, tk: u32) -> (MoeKernelSpec, MoeKernelSpec) {
@@ -65,8 +59,7 @@ impl Qwen4GpuRunner {
         let mut exec = CudaExecutor::new(device_ordinal)?;
         let weights = upload_qwen4_model(&mut exec, &reader, enable_mtp)?;
         let g = &cfg.layer.gdn;
-        let to_u32 = |v: usize| u32::try_from(v).map_err(|_| bad("dim overflows u32"));
-        let k_gdn = Qwen4FusedGdnDecodeKernel::new(to_u32(g.num_k_heads)?, to_u32(g.head_k_dim)?, to_u32(g.num_v_heads)?, to_u32(g.head_v_dim)?);
+        let k_gdn = Qwen4FusedGdnDecodeKernel::new(to_u32_dim(g.num_k_heads, "dim").map_err(bad)?, to_u32_dim(g.head_k_dim, "dim").map_err(bad)?, to_u32_dim(g.num_v_heads, "dim").map_err(bad)?, to_u32_dim(g.head_v_dim, "dim").map_err(bad)?);
         let m_gdn = CudaModule::from_ptx(&exec.context, &k_gdn.emit_ptx())?;
         let state_elems = checked_gdn_state_elems(g.num_v_heads, g.head_v_dim, g.head_k_dim).map_err(bad)?;
         let zeros = vec![0.0f32; state_elems];
@@ -97,11 +90,12 @@ impl Qwen4GpuRunner {
     /// Execute one fused GDN recurrent decode step on GPU against layer `il`'s resident state and weights.
     pub fn step_gdn_state_gpu(&mut self, il: usize, q: &[f32], k: &[f32], v: &[f32], alpha: &[f32], beta_raw: &[f32]) -> Result<Vec<f32>, GpuError> {
         let g = &self.cfg.layer.gdn;
-        let blk = self.weights.blocks.get(il).ok_or_else(|| bad("invalid layer index"))?;
+        check_layer_access(il, self.weights.blocks.len(), Some(self.gdn_states.get(il).is_some_and(Option::is_some))).map_err(bad)?;
+        let blk = &self.weights.blocks[il];
         let dt_b = blk.tensors.get("ssm_dt.bias").ok_or_else(|| bad("missing ssm_dt.bias"))?;
         let ssm_a = blk.tensors.get("ssm_a").ok_or_else(|| bad("missing ssm_a"))?;
         let (_, v_n) = plan_gdn_step(g.num_k_heads, g.head_k_dim, g.num_v_heads, g.head_v_dim, [q.len(), k.len(), v.len(), alpha.len(), beta_raw.len()], dt_b.dtype == Qwen4WeightDtype::F32, ssm_a.dtype == Qwen4WeightDtype::F32, dt_b.buf.len(), ssm_a.buf.len()).map_err(bad)?;
-        let st = self.gdn_states.get(il).and_then(|o| o.as_ref()).ok_or_else(|| bad("layer is not GDN"))?;
+        let st = self.gdn_states[il].as_ref().ok_or_else(|| bad("layer is not GDN"))?;
         let (dq, dk, dv) = (GpuBuffer::from_host_device(&self.exec.context, q)?, GpuBuffer::from_host_device(&self.exec.context, k)?, GpuBuffer::from_host_device(&self.exec.context, v)?);
         let (dal, dbr, dout) = (GpuBuffer::from_host_device(&self.exec.context, alpha)?, GpuBuffer::from_host_device(&self.exec.context, beta_raw)?, GpuBuffer::<f32>::new_device(&self.exec.context, v_n)?);
         let (mut pq, mut pk, mut pv, mut pal, mut pdt, mut pa, mut pbr, mut pst, mut po) = (dq.as_ptr(), dk.as_ptr(), dv.as_ptr(), dal.as_ptr(), dt_b.buf.as_ptr(), ssm_a.buf.as_ptr(), dbr.as_ptr(), st.as_ptr(), dout.as_ptr());
@@ -118,7 +112,8 @@ impl Qwen4GpuRunner {
     /// Execute fused indirect-dispatch MoE (Q8_0 or Q4_K) on GPU against layer `il`'s resident weights.
     pub fn step_moe_gpu(&mut self, il: usize, x: &[f32], top_ids: &[u32], top_weights: &[f32], shexp_hidden: &[f32], shexp_gate: f32) -> Result<Vec<f32>, GpuError> {
         let (ne, nf, nx, tk) = (self.cfg.layer.attn.indexer.hidden, self.cfg.layer.expert_ffn, self.cfg.layer.num_experts, self.cfg.layer.top_k);
-        let blk = self.weights.blocks.get(il).ok_or_else(|| bad("invalid layer index"))?;
+        check_layer_access(il, self.weights.blocks.len(), None).map_err(bad)?;
+        let blk = &self.weights.blocks[il];
         let (dt, tags, [mut pg, mut pu, mut pd, mut psd], w_lens) = moe_weight_ptrs(blk)?;
         let (ne_u, nf_u, nx_u32, tk_u, mid_n) = plan_moe_step(tags, ne, nf, nx, tk, [x.len(), top_weights.len(), shexp_hidden.len()], top_ids, w_lens).map_err(bad)?;
         let (dx, dids, dwts) = (GpuBuffer::from_host_device(&self.exec.context, x)?, GpuBuffer::from_host_device(&self.exec.context, top_ids)?, GpuBuffer::from_host_device(&self.exec.context, top_weights)?);

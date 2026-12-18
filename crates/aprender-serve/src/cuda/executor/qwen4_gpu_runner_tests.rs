@@ -274,9 +274,13 @@ fn qwen4_gpu_runner_uploads_2layer_model_and_matches_cpu_gdn_and_moe_on_cuda() {
         .fold(0.0f32, f32::max);
     assert!(gdn_err < 1e-4, "gdn_err={gdn_err}");
     assert_eq!(runner.telemetry.gdn_gpu_steps, 1);
-    assert!(runner
+    let err_not_gdn = runner
         .step_gdn_state_gpu(1, &q, &k, &v, &alpha, &beta_raw)
-        .is_err());
+        .expect_err("layer 1 is QSA, not GDN");
+    assert!(
+        err_not_gdn.to_string().contains("layer is not GDN"),
+        "{err_not_gdn}"
+    );
 
     // 2. Real GPU indirect-dispatch Q8_0 MoE step on layer 0 vs CPU reference.
     let (h, nf) = (64usize, 32usize);
@@ -363,18 +367,30 @@ fn qwen4_gpu_runner_uploads_2layer_model_and_matches_cpu_gdn_and_moe_on_cuda() {
     );
 
     // 4. Fail-closed refusals: short x, wrong top_ids/top_weights/shexp_hidden lens, and top_ids >= nx.
-    assert!(runner
-        .step_moe_gpu(0, &x[..10], &ids, &wts, &sh_h, sg)
-        .is_err());
-    assert!(runner
-        .step_moe_gpu(0, &x, &[0u32], &wts, &sh_h, sg)
-        .is_err());
-    assert!(runner
-        .step_moe_gpu(0, &x, &ids, &[0.5f32], &sh_h, sg)
-        .is_err());
-    assert!(runner
-        .step_moe_gpu(0, &x, &ids, &wts, &sh_h[..8], sg)
-        .is_err());
+    for (label, res) in [
+        (
+            "short x",
+            runner.step_moe_gpu(0, &x[..10], &ids, &wts, &sh_h, sg),
+        ),
+        (
+            "short top_ids",
+            runner.step_moe_gpu(0, &x, &[0u32], &wts, &sh_h, sg),
+        ),
+        (
+            "short top_weights",
+            runner.step_moe_gpu(0, &x, &ids, &[0.5f32], &sh_h, sg),
+        ),
+        (
+            "short shexp_hidden",
+            runner.step_moe_gpu(0, &x, &ids, &wts, &sh_h[..8], sg),
+        ),
+    ] {
+        let e = res.expect_err(label);
+        assert!(
+            e.to_string().contains("slice length mismatch"),
+            "{label}: {e}"
+        );
+    }
     let err_oob = runner
         .step_moe_gpu(0, &x, &[4u32, 1u32], &wts, &sh_h, sg)
         .expect_err("top_ids >= num_experts must be refused");

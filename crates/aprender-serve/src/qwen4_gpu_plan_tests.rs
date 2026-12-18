@@ -1,8 +1,29 @@
-use super::{checked_gdn_state_elems, combine_launch_sync_generic, plan_gdn_step, plan_moe_step};
+use super::{
+    check_layer_access, checked_gdn_state_elems, combine_launch_sync_generic, dtype_tag_id,
+    plan_gdn_step, plan_moe_step, to_u32_dim,
+};
 
 #[test]
 fn plan_gdn_and_state_elems_refuse_every_mismatch_and_overflow() {
     assert_eq!(checked_gdn_state_elems(8, 32, 32).expect("valid"), 8192);
+    assert_eq!(to_u32_dim(42, "dim").expect("u32 ok"), 42);
+    assert_eq!(
+        to_u32_dim(u32::MAX as usize + 1, "dim").unwrap_err(),
+        "dim overflows u32"
+    );
+    assert_eq!(dtype_tag_id(8), 1);
+    assert_eq!(dtype_tag_id(12), 2);
+    assert_eq!(dtype_tag_id(0), 0);
+    assert_eq!(check_layer_access(0, 2, Some(true)), Ok(()));
+    assert_eq!(check_layer_access(1, 2, None), Ok(()));
+    assert_eq!(
+        check_layer_access(2, 2, None).unwrap_err(),
+        "invalid layer index"
+    );
+    assert_eq!(
+        check_layer_access(1, 2, Some(false)).unwrap_err(),
+        "layer is not GDN"
+    );
     assert!(checked_gdn_state_elems(usize::MAX, 2, 2)
         .unwrap_err()
         .contains("state_elems overflow"));
