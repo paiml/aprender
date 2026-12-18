@@ -71,4 +71,20 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
             && json_stdout.contains("\"tensor_count\":2"),
         "expected zero-padded 16-char fold and tensor_count=2 in JSON, got: {json_stdout}"
     );
+
+    // Top-level `--json` flag through dispatch (kills `json <-> skip_contract` swap in dispatch.rs:790).
+    let dispatch_json = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args(["--json", "validate", gguf.path().to_str().expect("utf8")])
+        .output()
+        .expect("spawn apr --json validate");
+    assert!(
+        dispatch_json.status.success(),
+        "apr --json validate failed: stderr={}",
+        String::from_utf8_lossy(&dispatch_json.stderr)
+    );
+    let dj_out = String::from_utf8(dispatch_json.stdout).expect("utf8");
+    assert!(
+        dj_out.trim_start().starts_with('{') && dj_out.contains("\"tensor_count\""),
+        "expected JSON object from apr --json validate, got: {dj_out}"
+    );
 }

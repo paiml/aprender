@@ -981,13 +981,19 @@ fn validate_gguf_checksum_passes_and_rejects_corrupt_and_non_gguf() {
 
     // Non-GGUF files (both SafeTensors AND .apr) reject --checksum explicitly.
     let mut st_file = NamedTempFile::with_suffix(".safetensors").expect("st");
-    std::io::Write::write_all(&mut st_file, b"\x02\x00\x00\x00\x00\x00\x00\x00{}").expect("write");
+    let st_header = br#"{"w":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#;
+    std::io::Write::write_all(&mut st_file, &(st_header.len() as u64).to_le_bytes()).expect("len");
+    std::io::Write::write_all(&mut st_file, st_header).expect("hdr");
+    std::io::Write::write_all(&mut st_file, &1.0f32.to_le_bytes()).expect("data");
     let err = run_with_checksum(st_file.path(), false, false, None, false, false, true)
         .expect_err("safetensors must reject --checksum");
     assert!(
         format!("{err}").contains("only supported for GGUF"),
         "{err}"
     );
+    // Calling `run()` (checksum=false) on valid non-GGUF must succeed (kills `false -> true` in validate.rs:27).
+    run(st_file.path(), false, false, None, true, false)
+        .expect("run() on valid safetensors must pass with checksum=false");
 
     let mut apr_file = NamedTempFile::with_suffix(".apr").expect("apr");
     std::io::Write::write_all(&mut apr_file, b"APR2\x00\x00\x00\x00").expect("write");
