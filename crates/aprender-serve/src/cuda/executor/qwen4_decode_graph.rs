@@ -171,10 +171,11 @@ impl Qwen4DecodeGraphRunner {
         self.buffers = Some(b); self.graph_exec = Some(graph.instantiate()?);
         self.telemetry.graph_captured = true; Ok(())
     }
-    /// Replay the captured `CudaGraphExec` (zero host readback, fails closed if uncaptured).
+    /// Replay the captured `CudaGraphExec` and synchronize (safe before subsequent `update_routing()`).
     pub fn replay(&mut self, stream: &CudaStream) -> Result<(), GpuError> {
         let exec = self.graph_exec.as_ref().ok_or_else(|| GpuError::InvalidLaunchConfig("graph not captured".into()))?;
-        stream.launch_graph(exec)?; self.telemetry.replay_count += 1; Ok(())
+        let r = stream.launch_graph(exec); let s = stream.synchronize(); r?; s?;
+        self.telemetry.replay_count += 1; Ok(())
     }
     /// Verify a 1-step MTP draft token against the greedy target token, advancing or rolling back `cursor`.
     pub fn verify_mtp_step(&mut self, draft_token: u32, target_token: u32) -> Result<bool, GpuError> {
