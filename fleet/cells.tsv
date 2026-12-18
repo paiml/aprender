@@ -1,4 +1,4 @@
-# measured 2026-12-18T02:14:32Z
+# measured 2026-12-18T02:29:32Z
 lambda-labs	apr	RED	behind (installed v0.76.1@1ef3151, target v0.79.1@a36e422)
 lambda-labs	pv	RED	behind (installed v0.76.1@1ef3151, target v0.79.1@a36e422)
 lambda-labs	forjar	RED	behind (installed nightly@2eae097, target v1.35.1@2d1881a)
@@ -13,7 +13,7 @@ lambda-labs	ollama	RED	behind-upstream (installed 0.40.19, target v0.40.23)
 lambda-labs	llama.cpp	RED	behind-upstream (installed b12895, target b13449)
 gx10	apr	GREEN	ok (installed v0.79.1@a36e422, target v0.79.1@a36e422)
 gx10	pv	GREEN	ok (installed v0.79.1@a36e422, target v0.79.1@a36e422)
-gx10	forjar	RED	behind (installed nightly@8515b5e, target v1.35.1@2d1881a)
+gx10	forjar	GREEN	ok (installed v1.35.1@2d1881a, target v1.35.1@2d1881a)
 gx10	bashrs	GREEN	ok (installed v7.6.0@f696aa6, target v7.6.0@f696aa6)
 gx10	pmat	GREEN	ok (installed v3.50.0@decbfe3, target v3.50.0@decbfe3)
 gx10	pzsh	GREEN	no-sha (installed nightly@b42cbbc, target nightly@b42cbbc)
