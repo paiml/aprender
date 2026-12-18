@@ -129,9 +129,15 @@ fn run_gguf_evaluation(path: &Path, config: &EvalConfig, json: bool) -> Result<E
     })
 }
 
-/// #4270: perplexity of a Qwen3.5 hybrid GGUF through `Qwen35Session::score`.
-/// CPU, like every perplexity path (`perplexity_device`); the session's own route
-/// notices are still printed so the report names the backend that produced it.
+/// Q4-VERB-04: Decide whether hybrid perplexity evaluation forces CPU.
+/// Uses GPU when compiled with `cuda` unless `force_cpu` is explicitly requested.
+pub(crate) const fn eval_session_force_cpu(cuda_compiled: bool, force_cpu: bool) -> bool {
+    force_cpu || !cuda_compiled
+}
+
+/// #4270 / Q4-VERB-04: perplexity of a Qwen3.5 hybrid GGUF through `Qwen35Session::score`.
+/// Uses CUDA when compiled with `--features cuda` (matching `llama-perplexity -ngl 999 -fa`),
+/// falling back cleanly to CPU when CUDA is absent or unavailable.
 #[cfg(feature = "inference")]
 fn run_qwen35_session_evaluation(
     mapped: &realizar::gguf::MappedGGUFModel,
@@ -148,7 +154,8 @@ fn run_qwen35_session_evaluation(
             println!("{m}")
         }
     };
-    let mut session = Qwen35Session::load(mapped, true)
+    let force_cpu = eval_session_force_cpu(cfg!(feature = "cuda"), false);
+    let mut session = Qwen35Session::load(mapped, force_cpu)
         .map_err(|e| CliError::ValidationFailed(format!("Qwen3.5 hybrid: {e}")))?;
     for notice in session.notices() {
         say(notice);
@@ -392,3 +399,7 @@ fn run_safetensors_evaluation(
 #[cfg(all(test, feature = "inference"))]
 #[path = "perplexity_qwen35_tests.rs"]
 mod qwen35_tests;
+
+#[cfg(test)]
+#[path = "perplexity_device_tests.rs"]
+mod device_tests;

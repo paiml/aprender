@@ -142,14 +142,22 @@ fn run_realizar_benchmark(path: &Path, config: &BenchConfig) -> Result<BenchResu
 }
 
 /// GGUF format benchmark (supports GPU acceleration)
-/// #9100: bench a `qwen4exp` split/single GGUF via `Qwen4SplitReader` + `Qwen4CpuRunner`.
+/// #9100 / Q4-VERB-04: bench a `qwen4exp` split/single GGUF via `Qwen4SplitReader` + `Qwen4CpuRunner`.
 #[cfg(feature = "inference")]
 fn run_qwen4_benchmark(
     path: &Path,
     config: &BenchConfig,
+    use_cuda: bool,
     start: Instant,
     tracer: &TracerImpl,
 ) -> Result<BenchResult> {
+    if use_cuda && !config.quiet {
+        eprintln!(
+            "{}",
+            "Note: qwen4exp CUDA session pending Pillar 1; running Qwen4CpuSession on CPU."
+                .yellow()
+        );
+    }
     let mut session = crate::commands::qwen4_run::Qwen4CpuSession::open(path)?;
     bench_log_ready(config, start.elapsed(), " (qwen4exp CPU split-GGUF)");
     let max_toks = config.max_tokens.min(128);
@@ -188,23 +196,22 @@ fn run_gguf_benchmark(
     use_cuda: bool,
     tracer: &TracerImpl,
 ) -> Result<BenchResult> {
-    use realizar::gguf::{GGUFModel, QuantizedGenerateConfig};
+    use realizar::gguf::{MappedGGUFModel, QuantizedGenerateConfig};
 
     if !config.quiet {
         eprintln!("{}", "Loading GGUF model...".yellow());
     }
     let start = Instant::now();
 
-    // #9100: route qwen4exp split/single GGUFs through Qwen4SplitReader before std::fs::read.
+    // #9100: route qwen4exp split/single GGUFs through Qwen4SplitReader before mmap.
     if crate::commands::qwen4_run::is_qwen4_gguf_path(path) {
-        return run_qwen4_benchmark(path, config, start, tracer);
+        return run_qwen4_benchmark(path, config, use_cuda, start, tracer);
     }
 
-    // Load model for tokenization
-    let model_bytes = std::fs::read(path)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to read model: {e}")))?;
-    let gguf = GGUFModel::from_bytes(&model_bytes)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to parse GGUF: {e}")))?;
+    // Q4-VERB-04: zero-copy mmap instead of std::fs::read (avoids 24-57 GiB RAM copy & double-mmap).
+    let mapped = MappedGGUFModel::from_path(path)
+        .map_err(|e| CliError::ValidationFailed(format!("Failed to mmap model: {e}")))?;
+    let gguf = &mapped.model;
 
     // Tokenize prompt
     let bos = aprender::demo::SpecialTokens::qwen2().bos_id;
@@ -215,8 +222,6 @@ fn run_gguf_benchmark(
     // #4270: a Qwen3.5 hybrid is timed through the one engine. The dense and MoE
     // paths below build their own models, which have no Gated DeltaNet layers.
     if realizar::gguf::hybrid_forward_handles(gguf.architecture().unwrap_or_default()) {
-        let mapped = realizar::gguf::MappedGGUFModel::from_path(path)
-            .map_err(|e| CliError::ValidationFailed(format!("Failed to mmap model: {e}")))?;
         let gen_config = QuantizedGenerateConfig {
             max_tokens: config.max_tokens.min(128),
             temperature: 0.0,
@@ -240,7 +245,7 @@ fn run_gguf_benchmark(
     // panics in `matmul_fused.rs:211` on these. Route MoE models to the
     // MoE-aware bench helpers in `bench_moe.rs` which call
     // `forward_qwen3_moe[_cuda]` autoregressively.
-    if is_moe_gguf(&gguf) {
+    if is_moe_gguf(gguf) {
         if !config.quiet {
             eprintln!(
                 "{} MoE detected (expert_count={}, top-k={}) — routing through forward_qwen3_moe",
@@ -262,8 +267,8 @@ fn run_gguf_benchmark(
     #[cfg(feature = "cuda")]
     if use_cuda {
         match run_cuda_benchmark(
-            &gguf,
-            &model_bytes,
+            gguf,
+            mapped.data(),
             &prompt_tokens,
             &gen_config,
             config,
