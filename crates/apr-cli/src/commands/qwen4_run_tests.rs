@@ -569,6 +569,10 @@ fn assert_mtp_telemetry_and_equivalence(
     assert_eq!(compute_e2e_tok_s(4, f64::NAN), 0.0);
     assert!((compute_e2e_tok_s(4, 2000.0) - 2.0).abs() < 1e-12);
     assert!((compute_e2e_tok_s(10, 2000.0) - 5.0).abs() < 1e-9);
+    assert!(
+        QWEN4_CPU_E2E_LABEL.contains("CPU e2e (incl. prefill)"),
+        "{QWEN4_CPU_E2E_LABEL}"
+    );
     assert!(tel.mtp_rollbacks > 0, "random synthetic blk.2 draft must trigger >=1 rollback: {tel:?}");
     let (z_toks, _, z_tel) = sess.generate_with_telemetry("2+2", 0).expect("max_tokens=0");
     assert!(z_toks.is_empty() && z_tel.completion_tokens == 0 && z_tel.e2e_tok_s == 0.0);

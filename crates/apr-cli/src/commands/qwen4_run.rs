@@ -15,6 +15,9 @@ pub(crate) fn is_qwen4_gguf_path(path: &Path) -> bool {
 }
 
 #[cfg(feature = "inference")]
+pub(crate) const QWEN4_CPU_E2E_LABEL: &str = "Qwen4CpuRunner, CPU e2e (incl. prefill)";
+
+#[cfg(feature = "inference")]
 pub(crate) fn compute_e2e_tok_s(tokens: usize, elapsed_ms: f64) -> f64 {
     if elapsed_ms > 0.0 {
         tokens as f64 / (elapsed_ms / 1000.0)
