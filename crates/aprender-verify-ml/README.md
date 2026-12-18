@@ -34,14 +34,14 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-aprender-verify-ml = "0.79.1"
+aprender-verify-ml = "0.80.0"
 ```
 
 Or with optional features:
 
 ```toml
 [dependencies]
-aprender-verify-ml = { version = "0.79.1", features = ["parquet", "ml"] }
+aprender-verify-ml = { version = "0.80.0", features = ["parquet", "ml"] }
 ```
 
 ## Quick Start
