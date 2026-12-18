@@ -231,6 +231,7 @@ fn falsify_sparse_csr_masked_counts_filter_and_means() -> Checked {
 
 #[test]
 fn falsify_sparse_csr_knn_graph_is_exact_and_typed() -> Checked {
+    use KnnError as E;
     let g = knn_graph(&[0.0, 1.0, 3.0, 7.0], 4, 1, 1)?;
     assert_eq!((g.rows(), g.cols()), (4, 4));
     assert_eq!(g.offsets(), [0, 1, 2, 3, 4]);
@@ -245,7 +246,6 @@ fn falsify_sparse_csr_knn_graph_is_exact_and_typed() -> Checked {
     assert_eq!(two.col_indices(), [1, 2, 0, 2, 0, 1]);
     assert_eq!(two.values(), [25.0, 100.0, 25.0, 25.0, 100.0, 25.0]);
 
-    use KnnError as E;
     let x = [0.0_f32, 1.0];
     assert!(matches!(knn_graph(&x, 0, 1, 1), Err(E::NoRows)));
     assert!(matches!(knn_graph(&x, 2, 0, 1), Err(E::ZeroDim)));
