@@ -142,6 +142,45 @@ fn run_realizar_benchmark(path: &Path, config: &BenchConfig) -> Result<BenchResu
 }
 
 /// GGUF format benchmark (supports GPU acceleration)
+/// #9100: bench a `qwen4exp` split/single GGUF via `Qwen4SplitReader` + `Qwen4CpuRunner`.
+#[cfg(feature = "inference")]
+fn run_qwen4_benchmark(
+    path: &Path,
+    config: &BenchConfig,
+    start: Instant,
+    tracer: &TracerImpl,
+) -> Result<BenchResult> {
+    let mut session = crate::commands::qwen4_run::Qwen4CpuSession::open(path)?;
+    bench_log_ready(config, start.elapsed(), " (qwen4exp CPU split-GGUF)");
+    let max_toks = config.max_tokens.min(128);
+    bench_log(config, &"Running warmup...".yellow().to_string());
+    for i in 0..config.warmup {
+        let _ = session.generate(&config.prompt, max_toks)?;
+        bench_log_iter(config, i, Duration::ZERO, None);
+    }
+    bench_log_done(config);
+    bench_log(config, &"Running benchmark...".yellow().to_string());
+    let mut iteration_times = Vec::with_capacity(config.iterations);
+    let (mut total_tokens, mut first_token_time) = (0usize, Duration::ZERO);
+    let budget_us = config.max_tokens as u64 * 100_000;
+    for i in 0..config.iterations {
+        let t0 = Instant::now();
+        let traced = tracer.trace("bench_qwen4_iter", budget_us, || {
+            session.generate(&config.prompt, max_toks)
+        });
+        let (tokens, _, _, _) = traced.result?;
+        let elapsed = t0.elapsed();
+        iteration_times.push(elapsed);
+        total_tokens += tokens.len();
+        if i == 0 {
+            first_token_time = elapsed;
+        }
+        bench_log_iter(config, i, elapsed, Some(tokens.len()));
+    }
+    bench_log_done(config);
+    calculate_benchmark_stats(iteration_times, total_tokens, first_token_time, config)
+}
+
 #[cfg(feature = "inference")]
 fn run_gguf_benchmark(
     path: &Path,
@@ -155,6 +194,11 @@ fn run_gguf_benchmark(
         eprintln!("{}", "Loading GGUF model...".yellow());
     }
     let start = Instant::now();
+
+    // #9100: route qwen4exp split/single GGUFs through Qwen4SplitReader before std::fs::read.
+    if crate::commands::qwen4_run::is_qwen4_gguf_path(path) {
+        return run_qwen4_benchmark(path, config, start, tracer);
+    }
 
     // Load model for tokenization
     let model_bytes = std::fs::read(path)

@@ -51,6 +51,11 @@ fn run_gguf_evaluation(path: &Path, config: &EvalConfig, json: bool) -> Result<E
     progress!("{}", "Loading GGUF model (realizar)...".yellow());
     let start = Instant::now();
 
+    // #9100: route qwen4exp split/single GGUFs through Qwen4SplitReader + Qwen4CpuRunner.
+    if crate::commands::qwen4_run::is_qwen4_gguf_path(path) {
+        return run_qwen4_evaluation(path, config, json, start);
+    }
+
     // Load GGUF via mmap
     let mapped = MappedGGUFModel::from_path(path)
         .map_err(|e| CliError::ValidationFailed(format!("Failed to load GGUF: {e}")))?;
@@ -180,6 +185,54 @@ fn run_qwen35_session_evaluation(
         cross_entropy,
         tokens_evaluated: tokens.len(),
         eval_time_secs: eval_time.as_secs_f32(),
+        passed: perplexity <= config.threshold,
+        threshold: config.threshold,
+    })
+}
+
+/// #9100: perplexity of a `qwen4exp` split/single GGUF via `Qwen4SplitReader` + `Qwen4CpuRunner`.
+#[cfg(feature = "inference")]
+fn run_qwen4_evaluation(
+    path: &Path,
+    config: &EvalConfig,
+    json: bool,
+    start: Instant,
+) -> Result<EvalResult> {
+    use realizar::qwen4_p1_state::MVP1_STATE_MAX_CTX;
+    let say = |m: &str| {
+        if json {
+            eprintln!("{m}")
+        } else {
+            println!("{m}")
+        }
+    };
+    let mut session = crate::commands::qwen4_run::Qwen4CpuSession::open(path)?;
+    say(&format!(
+        "{} in {:.2}s (qwen4exp CPU split-GGUF, {} layers, vocab_size={})",
+        "Model ready".green(),
+        start.elapsed().as_secs_f32(),
+        session.num_layers(),
+        session.vocab_size()
+    ));
+    let eval_text = get_eval_text(config)?;
+    let max_n = config.max_tokens.min(MVP1_STATE_MAX_CTX);
+    let tokens: Vec<u32> = session
+        .encode(&eval_text)?
+        .into_iter()
+        .take(max_n)
+        .collect();
+    say(
+        &format!("Calculating perplexity on {} tokens...", tokens.len())
+            .yellow()
+            .to_string(),
+    );
+    let eval_start = Instant::now();
+    let (perplexity, cross_entropy) = session.score_perplexity(&tokens)?;
+    Ok(EvalResult {
+        perplexity,
+        cross_entropy,
+        tokens_evaluated: tokens.len(),
+        eval_time_secs: eval_start.elapsed().as_secs_f32(),
         passed: perplexity <= config.threshold,
         threshold: config.threshold,
     })
