@@ -141,7 +141,7 @@ EOF
   set +e; out=$(run_audit "$tmp" "" 1); rc=$?; set -e
   [[ "$rc" -eq 1 ]] || { echo "SELF-TEST FAIL: expected rc=1, got $rc" >&2; exit 1; }
   for exp in "DARK rootpkg zz_root_dark" "DARK helper zz_tool_dark" "DARK alpha nameless_case" "DARK alpha zz_planted" "DARK alpha zz_commented" "DARK alpha zz_bare" "DARK alpha zz_chain" "DARK beta zz_other" "SUMMARY: total=13 dark=8 new_dark=8"; do
-    printf '%s\n' "$out" | grep -Fxq "$exp" || { echo "SELF-TEST FAIL: missing $exp" >&2; exit 1; }
+    grep -Fxq "$exp" <<<"$out" || { echo "SELF-TEST FAIL: missing $exp" >&2; exit 1; }
   done
   empty_dir="${tmp}/empty"; mkdir -p "$empty_dir"
   set +e; run_audit "$empty_dir" "" 0 >/dev/null; rc=$?; set -e
