@@ -313,39 +313,38 @@ mod tests {
             "model-00001-of-00000.gguf",
             "model-00005-of-00001.gguf",
             "model-00001-of-01025.gguf",
-            "model-00001-of-4294967296.gguf",
-            "model-00001-of-04294967297.gguf",
-            "model-00001-of-abc.gguf",
-            "model-00001-of-.gguf",
-            "model-0000a-of-00002.gguf",
         ] {
             let p = dir.join(bad);
             std::fs::write(&p, b"GGUF").expect("write bad shard");
             let err = estimate_sizes(&p, 4, QuantScheme::Int8).unwrap_err();
             assert!(
                 err.to_string().contains("Malformed split GGUF shard index"),
-                "{bad}: {err}"
+                "{bad}"
             );
         }
-
-        for (tag, exp) in [
-            ("IQ1_S", 1.5625),
-            ("Q2_K", 2.625),
-            ("Q3_K", 3.4375),
-            ("IQ4_XS", 4.25),
-            ("Q4_K_M", 4.5),
-            ("Q6_K", 6.5625),
-            ("Q8_0", 8.5),
+        for ok in [
+            "model-00001-of-00001.gguf",
+            "Mistral-7B-of-Instruct.gguf",
+            "llama-2-7b-of-4bit.gguf",
         ] {
+            let p = dir.join(ok);
+            std::fs::write(&p, b"GGUF").expect("write single");
+            assert!(estimate_sizes(&p, 4, QuantScheme::Int8).is_ok(), "{ok}");
+        }
+        #[rustfmt::skip]
+        const BPW: &[(&str, f64)] = &[
+            ("IQ1_S", 1.5625), ("IQ1_M", 1.75), ("IQ2_XXS", 2.0625), ("IQ2_XS", 2.3125),
+            ("IQ2_S", 2.5625), ("Q2_K", 2.625), ("IQ3_XXS", 3.0625), ("IQ3_S", 3.4375),
+            ("Q3_K", 3.4375), ("IQ4_NL", 4.5), ("IQ4_XS", 4.25), ("Q4_0", 4.5), ("Q4_1", 5.0),
+            ("Q4_K", 4.5), ("Q5_0", 5.5), ("Q5_1", 6.0), ("Q5_K", 5.5), ("Q6_K", 6.5625), ("Q8_0", 8.5),
+        ];
+        for &(tag, exp) in BPW {
             assert_eq!(
                 inferred_input_bpw(Path::new(&format!("m-{tag}.gguf"))),
-                Some(exp)
+                Some(exp),
+                "{tag}"
             );
         }
-
-        let single = dir.join("model-00001-of-00001.gguf");
-        std::fs::write(&single, b"GGUF").expect("write single");
-        assert!(estimate_sizes(&single, 4, QuantScheme::Int8).is_ok());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -101,12 +101,11 @@ fn check_split_shard_complete(file: &Path) -> Result<()> {
     let Some((base, idx_str)) = prefix.rsplit_once('-') else {
         return Ok(());
     };
-    let (Ok(total), Ok(idx)) = (of_part.parse::<u32>(), idx_str.parse::<u32>()) else {
-        return Err(CliError::ValidationFailed(format!(
-            "Malformed split GGUF shard index {idx_str}-of-{of_part} in '{}' (#9098)",
-            file.display()
-        )));
-    };
+    let is_5d = |s: &str| s.len() == 5 && s.bytes().all(|b| b.is_ascii_digit());
+    if !is_5d(idx_str) || !is_5d(of_part) {
+        return Ok(());
+    }
+    let (total, idx): (u32, u32) = (of_part.parse().unwrap_or(0), idx_str.parse().unwrap_or(0));
     if idx == 0 || total == 0 || idx > total || total > 1024 {
         return Err(CliError::ValidationFailed(format!(
             "Malformed split GGUF shard index {idx}-of-{total} in '{}' (#9098)",
@@ -138,7 +137,7 @@ fn inferred_input_bpw(file: &Path) -> Option<f64> {
         ("IQ1_", 1.75),
         ("IQ2_XXS", 2.0625),
         ("IQ2_XS", 2.3125),
-        ("IQ2_", 2.5),
+        ("IQ2_", 2.5625),
         ("Q2_K", 2.625),
         ("IQ3_XXS", 3.0625),
         ("IQ3_", 3.4375),
