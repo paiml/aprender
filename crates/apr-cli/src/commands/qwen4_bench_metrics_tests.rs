@@ -1,0 +1,67 @@
+use super::Qwen4BenchMetrics;
+
+#[test]
+fn from_phases_computes_exact_pp_and_tg_rates() {
+    let m = Qwen4BenchMetrics::from_phases(512, 1000.0, 128, 2000.0).expect("valid");
+    assert_eq!(m.prefill_tokens, 512);
+    assert!((m.prefill_ms - 1000.0).abs() < 1e-12);
+    assert!((m.prefill_tok_s - 512.0).abs() < 1e-9);
+    assert_eq!(m.decode_tokens, 128);
+    assert!((m.decode_ms - 2000.0).abs() < 1e-12);
+    assert!((m.decode_tok_s - 64.0).abs() < 1e-9);
+}
+
+#[test]
+fn from_phases_handles_zero_tokens_and_zero_ms_cleanly() {
+    let z_ms = Qwen4BenchMetrics::from_phases(512, 0.0, 128, 0.0).expect("zero ms");
+    assert_eq!(z_ms.prefill_tok_s, 0.0);
+    assert_eq!(z_ms.decode_tok_s, 0.0);
+
+    let z_tok = Qwen4BenchMetrics::from_phases(0, 25.0, 0, 50.0).expect("zero tok");
+    assert_eq!(z_tok.prefill_tok_s, 0.0);
+    assert_eq!(z_tok.decode_tok_s, 0.0);
+}
+
+#[test]
+fn from_phases_rejects_negative_and_non_finite_durations() {
+    assert!(Qwen4BenchMetrics::from_phases(10, -0.1, 10, 1.0).is_err());
+    assert!(Qwen4BenchMetrics::from_phases(10, 1.0, 10, -0.1).is_err());
+    assert!(Qwen4BenchMetrics::from_phases(10, f64::NAN, 10, 1.0).is_err());
+    assert!(Qwen4BenchMetrics::from_phases(10, 1.0, 10, f64::NAN).is_err());
+    assert!(Qwen4BenchMetrics::from_phases(10, f64::INFINITY, 10, 1.0).is_err());
+    assert!(Qwen4BenchMetrics::from_phases(10, 1.0, 10, f64::NEG_INFINITY).is_err());
+}
+
+#[test]
+fn aggregate_pools_across_iterations_and_rejects_empty_or_invalid() {
+    assert!(Qwen4BenchMetrics::aggregate(&[]).is_err());
+    let s1 = Qwen4BenchMetrics::from_phases(512, 500.0, 128, 1000.0).expect("s1");
+    let s2 = Qwen4BenchMetrics::from_phases(512, 1500.0, 128, 3000.0).expect("s2");
+    let agg = Qwen4BenchMetrics::aggregate(&[s1, s2]).expect("agg");
+    assert_eq!(agg.prefill_tokens, 1024);
+    assert!((agg.prefill_ms - 2000.0).abs() < 1e-12);
+    assert!((agg.prefill_tok_s - 512.0).abs() < 1e-9);
+    assert_eq!(agg.decode_tokens, 256);
+    assert!((agg.decode_ms - 4000.0).abs() < 1e-12);
+    assert!((agg.decode_tok_s - 64.0).abs() < 1e-9);
+
+    let mut bad_p = s1;
+    bad_p.prefill_ms = -1.0;
+    assert!(Qwen4BenchMetrics::aggregate(&[bad_p]).is_err());
+    let mut bad_d = s1;
+    bad_d.decode_ms = f64::NAN;
+    assert!(Qwen4BenchMetrics::aggregate(&[bad_d]).is_err());
+}
+
+#[test]
+fn insert_into_json_emits_exact_llama_bench_keys() {
+    let m = Qwen4BenchMetrics::from_phases(512, 1000.0, 128, 1600.0).expect("m");
+    let mut obj = serde_json::Map::new();
+    m.insert_into_json(&mut obj);
+    assert_eq!(obj["prefill_tokens"], 512);
+    assert_eq!(obj["prefill_ms"], 1000.0);
+    assert_eq!(obj["prefill_tok_s"], 512.0);
+    assert_eq!(obj["decode_tokens"], 128);
+    assert_eq!(obj["decode_ms"], 1600.0);
+    assert_eq!(obj["decode_tok_s"], 80.0);
+}

@@ -94,41 +94,53 @@ impl Qwen4CpuSession {
         prompt: &str,
         max_tokens: usize,
     ) -> Result<(Vec<u32>, String, usize, f64)> {
-        use realizar::qwen4_p1_state::MVP1_STATE_MAX_CTX;
-        if prompt.is_empty() {
-            return Err(CliError::ValidationFailed(
-                "Qwen4 prompt must not be empty".into(),
-            ));
-        }
-        let prompt_tokens = self
-            .gguf
-            .encode(prompt)
-            .filter(|ts| !ts.is_empty() && ts.iter().all(|&t| t < self.n_vocab))
-            .ok_or_else(|| {
-                CliError::ValidationFailed(
-                    "Qwen4 tokenizer failed to encode prompt (missing tokenizer or token out of vocab)".into(),
-                )
-            })?;
-        if prompt_tokens.len() >= MVP1_STATE_MAX_CTX {
-            return Err(CliError::ValidationFailed(format!(
-                "Qwen4 prompt length {} >= max context {MVP1_STATE_MAX_CTX}",
-                prompt_tokens.len()
-            )));
-        }
-        let start = std::time::Instant::now();
-        let eos = self.gguf.eos_token_id().filter(|&e| e < self.n_vocab);
-        let budget = max_tokens.min(MVP1_STATE_MAX_CTX - prompt_tokens.len());
-        let generated = self
-            .runner
-            .generate_greedy(&prompt_tokens, budget, eos)
-            .map_err(|e| CliError::ValidationFailed(format!("Qwen4 CPU generate failed: {e}")))?;
+        let (generated, m) = self.generate_timed(prompt, max_tokens)?;
         let text = self.gguf.decode(&generated);
         Ok((
             generated,
             text,
-            prompt_tokens.len(),
-            start.elapsed().as_secs_f64() * 1000.0,
+            m.prefill_tokens,
+            m.prefill_ms + m.decode_ms,
         ))
+    }
+
+    /// Q4-VERB-05: Generate greedily while timing prefill (`pp`) and decode (`tg`) separately.
+    #[rustfmt::skip]
+    pub(crate) fn generate_timed(
+        &mut self, prompt: &str, max_tokens: usize,
+    ) -> Result<(Vec<u32>, crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics)> {
+        use crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics;
+        use realizar::qwen4_p1_state::MVP1_STATE_MAX_CTX;
+        if prompt.is_empty() { return Err(CliError::ValidationFailed("Qwen4 prompt must not be empty".into())); }
+        let prompt_tokens = self.gguf.encode(prompt).filter(|ts| !ts.is_empty() && ts.iter().all(|&t| t < self.n_vocab))
+            .ok_or_else(|| CliError::ValidationFailed("Qwen4 tokenizer failed to encode prompt (missing tokenizer or token out of vocab)".into()))?;
+        if prompt_tokens.len() >= MVP1_STATE_MAX_CTX {
+            return Err(CliError::ValidationFailed(format!("Qwen4 prompt length {} >= max context {MVP1_STATE_MAX_CTX}", prompt_tokens.len())));
+        }
+        let (eos, budget) = (self.gguf.eos_token_id().filter(|&e| e < self.n_vocab), max_tokens.min(MVP1_STATE_MAX_CTX - prompt_tokens.len()));
+        self.runner.reset();
+        let t_prefill = std::time::Instant::now();
+        let mut last_logits = Vec::new();
+        for &tok in &prompt_tokens {
+            last_logits = self.runner.forward_token(tok).map_err(|e| CliError::ValidationFailed(format!("Qwen4 prefill failed: {e}")))?;
+        }
+        let prefill_ms = t_prefill.elapsed().as_secs_f64() * 1000.0;
+        let t_decode = std::time::Instant::now();
+        let mut generated = Vec::with_capacity(budget);
+        let argmax = |ls: &[f32]| ls.iter().enumerate().max_by(|(_, a), (_, b)| a.total_cmp(b)).map_or(0, |(i, _)| i as u32);
+        if budget > 0 {
+            let mut next = argmax(&last_logits);
+            generated.push(next);
+            while generated.len() < budget && eos != Some(next) {
+                let logits = self.runner.forward_token(next).map_err(|e| CliError::ValidationFailed(format!("Qwen4 decode failed: {e}")))?;
+                next = argmax(&logits);
+                generated.push(next);
+            }
+        }
+        let decode_ms = t_decode.elapsed().as_secs_f64() * 1000.0;
+        let metrics = Qwen4BenchMetrics::from_phases(prompt_tokens.len(), prefill_ms, generated.len(), decode_ms)
+            .map_err(|e| CliError::ValidationFailed(e.to_string()))?;
+        Ok((generated, metrics))
     }
 }
 

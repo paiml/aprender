@@ -253,16 +253,19 @@ pub(crate) fn run_with_no_gpu(
 
     // Always use realizar for production-quality benchmarks
     #[cfg(feature = "inference")]
-    let result = {
+    let (result, split) = {
         if !json {
             println!("{}", "Using realizar inference engine".cyan());
             println!();
         }
-        run_realizar_benchmark(path, &config)?
+        run_realizar_benchmark_with_split(path, &config)?
     };
 
     #[cfg(not(feature = "inference"))]
-    let result = {
+    let (result, split): (
+        BenchResult,
+        Option<crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics>,
+    ) = {
         return Err(CliError::ValidationFailed(
             "Benchmark requires the 'inference' feature. Build with: cargo build --features inference".to_string()
         ));
@@ -270,7 +273,7 @@ pub(crate) fn run_with_no_gpu(
 
     // GH-254: JSON output mode — always exit 0 with results in JSON body
     if json {
-        return print_bench_json(path, &result, percentiles, no_gpu);
+        return print_bench_json_with_split(path, &result, percentiles, no_gpu, split);
     }
 
     // Print results
@@ -446,6 +449,18 @@ fn build_bench_json(
     percentiles: &[f64],
     no_gpu: bool,
 ) -> serde_json::Value {
+    build_bench_json_with_split(path, result, percentiles, no_gpu, None)
+}
+
+/// Q4-VERB-05: build `apr bench --json` payload with optional split prefill/decode metrics.
+#[allow(clippy::disallowed_methods)]
+fn build_bench_json_with_split(
+    path: &Path,
+    result: &BenchResult,
+    percentiles: &[f64],
+    no_gpu: bool,
+    split: Option<crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics>,
+) -> serde_json::Value {
     let class = compute_class(no_gpu);
     let mut output = serde_json::json!({
         "model": path.display().to_string(),
@@ -503,17 +518,31 @@ fn build_bench_json(
             };
             obj.insert(key, v);
         }
+        if let Some(m) = split {
+            m.insert_into_json(obj);
+        }
     }
     output
 }
 
+#[allow(dead_code)]
 fn print_bench_json(
     path: &Path,
     result: &BenchResult,
     percentiles: &[f64],
     no_gpu: bool,
 ) -> Result<()> {
-    let output = build_bench_json(path, result, percentiles, no_gpu);
+    print_bench_json_with_split(path, result, percentiles, no_gpu, None)
+}
+
+fn print_bench_json_with_split(
+    path: &Path,
+    result: &BenchResult,
+    percentiles: &[f64],
+    no_gpu: bool,
+    split: Option<crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics>,
+) -> Result<()> {
+    let output = build_bench_json_with_split(path, result, percentiles, no_gpu, split);
     println!(
         "{}",
         serde_json::to_string_pretty(&output).unwrap_or_default()
@@ -1143,3 +1172,7 @@ mod peak_rss_tests {
         assert!(super::peak_rss_mb().is_some_and(|mb| mb > 0.0));
     }
 }
+
+#[cfg(test)]
+#[path = "bench_split_tests.rs"]
+mod bench_split_tests;
