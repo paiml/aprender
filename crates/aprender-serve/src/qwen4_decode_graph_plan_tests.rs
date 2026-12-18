@@ -8,6 +8,7 @@ fn runner_dims_refuses_zero_unaligned_and_grid_overflow() {
     validate_runner_dims(32, 32, 4, 2).expect("ne=32 valid");
     validate_runner_dims(64, 32, 4, 2).expect("valid dims");
     validate_runner_dims(64, 32, 256, 65_535).expect("max top_k");
+    validate_runner_dims(126_322_560, 32, 4, 2).expect("exact u32 expert_bytes boundary");
     for (ne, nf, nx, tk, needle) in [
         (0, 32, 4, 2, "multiples of 32"),
         (48, 32, 4, 2, "multiples of 32"),
@@ -18,7 +19,8 @@ fn runner_dims_refuses_zero_unaligned_and_grid_overflow() {
         (64, 32, 0, 2, "num_experts"),
         (64, 32, 4, 0, "top_k"),
         (64, 32, 70_000, 65_536, "65535"),
-        (65_536, 65_536, 4, 2, "expert_bytes overflows u32"),
+        (126_322_592, 32, 4, 2, "expert_bytes overflows u32"),
+        (32, 1_048_576, 4, 4097, "top_k * n_ff overflows u32"),
     ] {
         let e = validate_runner_dims(ne, nf, nx, tk).expect_err("must refuse");
         assert!(e.contains(needle), "expected {needle} in {e}");
@@ -55,6 +57,26 @@ fn buffer_lens_checks_all_11_slots_alignment_and_overflow() {
         64 * 34,
         1,
     ];
+    check_buffer_lens(
+        32,
+        32,
+        4,
+        2,
+        [
+            32,
+            32,
+            4 * 32 * 34,
+            4 * 32 * 34,
+            4 * 32 * 34,
+            2,
+            2,
+            64,
+            32,
+            32 * 34,
+            1,
+        ],
+    )
+    .expect("ne=32 valid");
     check_buffer_lens(64, 32, 4, 2, ok).expect("exact 11 lens pass");
     for idx in 0..11 {
         let mut short = ok;
@@ -66,7 +88,9 @@ fn buffer_lens_checks_all_11_slots_alignment_and_overflow() {
     for (ne, nf, nx, tk, needle) in [
         (huge, huge, huge, 1, "size overflow"),
         (64, 32, 1, usize::MAX, "size overflow"),
+        (48, 32, 4, 2, "multiples of 32"),
         (65, 32, 4, 2, "multiples of 32"),
+        (64, 48, 4, 2, "multiples of 32"),
         (64, 33, 4, 2, "multiples of 32"),
         (0, 32, 4, 2, "multiples of 32"),
         (64, 0, 4, 2, "multiples of 32"),

@@ -1,10 +1,6 @@
 //! Q4-CUDA-06b (#8079): Single `cudaGraphExec_t` Qwen4 GPU decode+MTP runner with indirect MoE & rollback cursor.
 #[rustfmt::skip]
-use crate::qwen4_decode_graph_plan::{check_buffer_lens, check_routing_ids, checked_slot_next, combine_errors, validate_routing_update, validate_runner_dims};
-#[rustfmt::skip]
-use std::{collections::BTreeMap, ffi::c_void};
-#[rustfmt::skip]
-use trueno_gpu::{driver::{CaptureMode, CudaContext, CudaGraphExec, CudaModule, CudaStream, GpuBuffer, LaunchConfig}, kernels::{Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectGateUpSwigluKernel}, GpuError};
+use {crate::qwen4_decode_graph_plan::{check_buffer_lens, check_routing_ids, checked_slot_next, combine_errors, validate_routing_update, validate_runner_dims}, std::{collections::BTreeMap, ffi::c_void}, trueno_gpu::{driver::{CaptureMode, CudaContext, CudaGraphExec, CudaModule, CudaStream, GpuBuffer, LaunchConfig}, kernels::{Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectGateUpSwigluKernel}, GpuError}};
 /// Execution telemetry for captured Qwen4 GPU decode+MTP graphs.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[rustfmt::skip]
