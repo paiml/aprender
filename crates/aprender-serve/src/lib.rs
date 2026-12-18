@@ -108,7 +108,9 @@ mod test_cuda_macros;
 pub(crate) mod test_ptxas;
 // PMAT-779: process-global, cross-backend GPU-test concurrency cap (test-only).
 /// CRUX Magnitude U-2 (#8150): `apr connect <agent>` config patcher & dry-run planner.
-pub mod agent_connect;
+/// Unwired 0.79 prototype — kept test-only until EPIC #8991 (WG-05, Refs #8989).
+#[cfg(test)]
+mod agent_connect;
 #[cfg(feature = "server")]
 pub mod api;
 /// Aprender .apr format support (PRIMARY inference format)
@@ -275,7 +277,9 @@ pub mod host_capacity;
 #[cfg(feature = "bench-http")]
 pub mod http_client;
 /// CRUX Magnitude U-3 (#8150): idle-unload keep-alive & memory-pressure state machine.
-pub mod idle_unload;
+/// Unwired 0.79 prototype — kept test-only until EPIC #8991 (WG-05, Refs #8989).
+#[cfg(test)]
+mod idle_unload;
 /// High-level inference API for CLI tools
 ///
 /// Per spec APR-CLI-DELEGATE-001: All inference in `apr run` and `apr chat`
@@ -400,7 +404,9 @@ pub mod registry;
 #[cfg(all(test, feature = "server"))]
 mod registry_tests;
 /// CRUX Magnitude L-3 (#8150): rival cache-state & runner eligibility receipt.
-pub mod rival_receipt;
+/// Unwired 0.79 prototype — kept test-only until wired (WG-05, Refs #8989).
+#[cfg(test)]
+mod rival_receipt;
 pub mod safetensors;
 /// SafeTensors CUDA inference (PMAT-116)
 ///
