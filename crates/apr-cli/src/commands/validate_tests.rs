@@ -903,21 +903,67 @@ fn validate_gguf_checksum_passes_and_rejects_corrupt_and_non_gguf() {
         "must not hardcode is_valid: {json_out}"
     );
 
-    // Capture actual output written by run_gguf_xxh64_checksum_to (kills silent println removal).
+    // Drive real run_with_checksum_to seam (text, JSON, AND failing-writer error propagation).
+    struct FailingWriter;
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "pipe closed",
+            ))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
     let mut text_buf = Vec::new();
-    run_gguf_xxh64_checksum_to(gguf_file.path(), false, &mut text_buf)
-        .expect("checksum text write");
+    run_with_checksum_to(
+        gguf_file.path(),
+        false,
+        false,
+        None,
+        false,
+        false,
+        true,
+        &mut text_buf,
+    )
+    .expect("checksum text write");
     let text_written = String::from_utf8(text_buf).expect("utf8");
     assert!(
         text_written.contains("fold=baf64a65eb34ddda"),
         "{text_written}"
     );
     let mut json_buf = Vec::new();
-    run_gguf_xxh64_checksum_to(gguf_file.path(), true, &mut json_buf).expect("checksum json write");
+    run_with_checksum_to(
+        gguf_file.path(),
+        false,
+        false,
+        None,
+        true,
+        false,
+        true,
+        &mut json_buf,
+    )
+    .expect("checksum json write");
     let json_written = String::from_utf8(json_buf).expect("utf8");
     assert!(
         json_written.contains("\"tensor_digest_fold\":\"baf64a65eb34ddda\""),
         "{json_written}"
+    );
+    let write_err = run_with_checksum_to(
+        gguf_file.path(),
+        false,
+        false,
+        None,
+        false,
+        false,
+        true,
+        &mut FailingWriter,
+    )
+    .expect_err("failing writer must propagate Err");
+    assert!(
+        format!("{write_err}").contains("write failed"),
+        "{write_err}"
     );
 
     run_with_checksum(gguf_file.path(), false, false, None, false, false, true)
@@ -1090,11 +1136,45 @@ fn large_sparse_gguf_takes_metadata_only_branch_with_null_passed_and_no_nan_inf_
     let small_text = format_rosetta_summary_line(&small_rep, small_meta_only);
     assert!(!small_text.contains("payload not read"), "{small_text}");
 
-    // End-to-end run_with_checksum succeeds in both text and JSON modes on large GGUF.
-    run_with_checksum(sparse_gguf.path(), false, false, None, false, false, false)
-        .expect("large gguf text validate");
+    // Drive the REAL text branch via run_with_checksum_to on the sparse 100MiB+1 file
+    // (kills replacing format_rosetta_summary_line(&report, metadata_only) with report.summary() or false).
+    let mut large_out = Vec::new();
+    run_with_checksum_to(
+        sparse_gguf.path(),
+        false,
+        false,
+        None,
+        false,
+        false,
+        false,
+        &mut large_out,
+    )
+    .expect("large gguf text validate");
+    let large_printed = String::from_utf8(large_out).expect("utf8");
+    assert!(
+        large_printed.contains("payload not read"),
+        "{large_printed}"
+    );
+    assert!(
+        !large_printed.contains("VALID"),
+        "must not print VALID on metadata-only: {large_printed}"
+    );
     run_with_checksum(sparse_gguf.path(), false, false, None, true, false, false)
         .expect("large gguf json validate");
+
+    // 0-tensor metadata-only JSON error must match text ("Model contains 0 tensors", not "0 tensors failed").
+    let mut empty_gguf = NamedTempFile::with_suffix(".gguf").expect("empty gguf");
+    export_tensors_to_gguf(&mut empty_gguf, &[], &meta).expect("export empty");
+    empty_gguf
+        .as_file()
+        .set_len(LARGE_GGUF_METADATA_ONLY_BYTES + 1)
+        .expect("sparse set_len empty");
+    let empty_err = run_with_checksum(empty_gguf.path(), false, false, None, true, false, false)
+        .expect_err("0-tensor large gguf json must fail");
+    assert!(
+        format!("{empty_err}").contains("Model contains 0 tensors"),
+        "{empty_err}"
+    );
 }
 
 // Issue #2612: truncated `.apr` must not validate clean.

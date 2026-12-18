@@ -28,14 +28,20 @@ pub(crate) fn run(
 }
 
 /// Run the validate command with optional GGUF XXH64 tensor checksum (`--checksum`).
+#[rustfmt::skip]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_with_checksum(
-    path: &Path,
-    quality: bool,
-    strict: bool,
-    min_score: Option<u8>,
-    json: bool,
-    skip_contract: bool,
-    checksum: bool,
+    path: &Path, quality: bool, strict: bool, min_score: Option<u8>,
+    json: bool, skip_contract: bool, checksum: bool,
+) -> Result<(), CliError> {
+    run_with_checksum_to(path, quality, strict, min_score, json, skip_contract, checksum, &mut std::io::stdout())
+}
+
+#[rustfmt::skip]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_with_checksum_to(
+    path: &Path, quality: bool, strict: bool, min_score: Option<u8>,
+    json: bool, skip_contract: bool, checksum: bool, out: &mut impl std::io::Write,
 ) -> Result<(), CliError> {
     contract_pre_validate_exit_code_consistency!();
     // BUG-VALIDATE-001 FIX: Validate min_score is in valid range [0, 100]
@@ -81,9 +87,9 @@ pub(crate) fn run_with_checksum(
         FormatType::Apr => {
             run_apr_validation(path, quality, strict, min_score, json, skip_contract)
         }
-        FormatType::Gguf if checksum => run_gguf_xxh64_checksum(path, json),
+        FormatType::Gguf if checksum => run_gguf_xxh64_checksum_to(path, json, out),
         FormatType::Gguf | FormatType::SafeTensors => {
-            run_rosetta_validation(path, format, quality, strict, json, skip_contract)
+            run_rosetta_validation_to(path, format, quality, strict, json, skip_contract, out)
         }
     };
     if let Ok(ref r) = result {
@@ -336,10 +342,6 @@ fn run_gguf_xxh64_checksum_to(
     writeln!(out, "{line}").map_err(|e| CliError::ValidationFailed(format!("write failed: {e}")))
 }
 
-fn run_gguf_xxh64_checksum(path: &Path, json: bool) -> Result<(), CliError> {
-    run_gguf_xxh64_checksum_to(path, json, &mut std::io::stdout())
-}
-
 fn validate_rosetta_report(
     rosetta: &RosettaStone,
     path: &Path,
@@ -399,13 +401,15 @@ pub(crate) fn format_rosetta_summary_line(
 }
 
 /// GGUF/SafeTensors validation via RosettaStone (physics constraints).
-fn run_rosetta_validation(
+#[allow(clippy::too_many_arguments)]
+fn run_rosetta_validation_to(
     path: &Path,
     format: FormatType,
     quality: bool,
     strict: bool,
     json: bool,
     skip_contract: bool,
+    out: &mut impl std::io::Write,
 ) -> Result<(), CliError> {
     let rosetta = RosettaStone::new();
     let (report, metadata_only) = validate_rosetta_report(&rosetta, path, format, strict, quality)?;
@@ -426,7 +430,11 @@ fn run_rosetta_validation(
     print_rosetta_tensor_table(&report);
 
     println!();
-    println!("{}", format_rosetta_summary_line(&report, metadata_only));
+    let _ = writeln!(
+        out,
+        "{}",
+        format_rosetta_summary_line(&report, metadata_only)
+    );
 
     if quality {
         print_quality_constraints(&report);
@@ -712,6 +720,11 @@ fn print_rosetta_validation_json(
         "{}",
         serde_json::to_string_pretty(&output).unwrap_or_default()
     );
+    if report.tensor_count == 0 {
+        return Err(CliError::ValidationFailed(
+            "Model contains 0 tensors (truncated or corrupt file)".to_string(),
+        ));
+    }
     if !report.is_valid {
         return Err(CliError::ValidationFailed(format!(
             "{} tensors failed validation",
