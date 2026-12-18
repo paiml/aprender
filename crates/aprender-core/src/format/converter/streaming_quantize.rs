@@ -199,39 +199,34 @@ fn f16_bits_to_f32_fast(bits: u16) -> f32 {
 }
 
 #[rustfmt::skip]
-fn quantize_gguf_superblock_direct(name: &str, dtype: u32, sb: &[u8]) -> Result<[u8; 144]> {
-    let mut buf = [0.0f32; 256];
+fn dequant_gguf_chunk_to_f32(name: &str, dtype: u32, src: &[u8], dst: &mut [f32]) -> Result<()> {
     if dtype == 8 {
-        for b in 0..8 {
-            let blk = &sb[b * 34..(b + 1) * 34];
+        for (b, blk) in src.chunks_exact(34).enumerate() {
             let d = f16_bits_to_f32_fast(u16::from_le_bytes([blk[0], blk[1]]));
             if !d.is_finite() {
                 return Err(AprenderError::FormatError {
                     message: format!("Tensor '{name}' contains non-finite Q8_0 scale"),
                 });
             }
-            for j in 0..32 { buf[b * 32 + j] = d * f32::from(blk[2 + j] as i8); }
+            for j in 0..32 { dst[b * 32 + j] = d * f32::from(blk[2 + j] as i8); }
         }
     } else {
-        for i in 0..256 {
-            let bits = u16::from_le_bytes([sb[2 * i], sb[2 * i + 1]]);
+        for (i, pair) in src.chunks_exact(2).enumerate() {
+            let bits = u16::from_le_bytes([pair[0], pair[1]]);
             let v = if dtype == 1 { f16_bits_to_f32_fast(bits) } else { f32::from_bits(u32::from(bits) << 16) };
             if !v.is_finite() {
                 return Err(AprenderError::FormatError {
                     message: format!("Tensor '{name}' contains non-finite half value"),
                 });
             }
-            buf[i] = v;
+            dst[i] = v;
         }
     }
-    let q = quantize_q4_k(&buf);
-    let mut out = [0u8; 144];
-    out.copy_from_slice(&q[..144]);
-    Ok(out)
+    Ok(())
 }
 
-/// Q4-VERB-03: Zero-F32-allocation L1-cache Rayon direct Q8_0/F16/BF16 -> Q4_K quantizer.
-/// Processes 256-element superblocks in parallel across all CPU cores (both 2D & 3D MoE tensors).
+/// Q4-VERB-03: Zero-F32-allocation L1/L2-cache Rayon direct Q8_0/F16/BF16 -> Q4_K quantizer.
+/// Processes 64-superblock chunks (16,384 elems) in parallel directly into the output buffer.
 #[rustfmt::skip]
 pub(crate) fn direct_stream_gguf_tensor_to_q4k(
     name: &str, dtype: u32, raw: &[u8], tensor_start: usize, shape: &[usize], num_elems: usize,
@@ -248,18 +243,76 @@ pub(crate) fn direct_stream_gguf_tensor_to_q4k(
         }));
     }
     let slice = &raw[tensor_start..end];
+    let mut out = vec![0u8; sb_count * 144];
+    const BATCH_SB: usize = 64;
+    let run_chunk = |(in_c, out_c): (&[u8], &mut [u8])| -> Result<()> {
+        let mut buf = vec![0.0f32; (in_c.len() / sb_in_bytes) * 256];
+        dequant_gguf_chunk_to_f32(name, dtype, in_c, &mut buf)?;
+        let q = quantize_q4_k(&buf);
+        out_c.copy_from_slice(&q[..out_c.len()]);
+        Ok(())
+    };
     #[cfg(feature = "parallel")]
-    let blocks: Result<Vec<[u8; 144]>> = {
+    let res: Result<()> = {
         use rayon::prelude::*;
-        slice.par_chunks_exact(sb_in_bytes).map(|sb| quantize_gguf_superblock_direct(name, dtype, sb)).collect()
+        slice.par_chunks(BATCH_SB * sb_in_bytes).zip(out.par_chunks_mut(BATCH_SB * 144)).try_for_each(run_chunk)
     };
     #[cfg(not(feature = "parallel"))]
-    let blocks: Result<Vec<[u8; 144]>> = slice.chunks_exact(sb_in_bytes).map(|sb| quantize_gguf_superblock_direct(name, dtype, sb)).collect();
-    Some(blocks.map(|bs| {
-        let mut out = Vec::with_capacity(bs.len() * 144);
-        for b in bs { out.extend_from_slice(&b); }
-        out
-    }))
+    let res: Result<()> = slice.chunks(BATCH_SB * sb_in_bytes).zip(out.chunks_mut(BATCH_SB * 144)).try_for_each(run_chunk);
+    Some(res.map(|()| out))
+}
+
+/// Q4-VERB-03: Rayon-parallel direct Q8_0/F16/BF16 -> little-endian F32 bytes (with finite check).
+#[rustfmt::skip]
+fn direct_stream_gguf_to_f32_bytes(
+    name: &str, dtype: u32, raw: &[u8], tensor_start: usize, num_elems: usize,
+) -> Option<Result<Vec<u8>>> {
+    if !matches!(dtype, 1 | 8 | 30) || num_elems == 0 || (dtype == 8 && num_elems % 32 != 0) { return None; }
+    let (blk_in, blk_elems) = if dtype == 8 { (34usize, 32usize) } else { (2usize, 1usize) };
+    let end = tensor_start.checked_add((num_elems / blk_elems).checked_mul(blk_in)?)?;
+    if end > raw.len() { return None; }
+    let slice = &raw[tensor_start..end];
+    let mut out = vec![0u8; num_elems * 4];
+    let chunk_blks = if dtype == 8 { 512usize } else { 16384usize };
+    let run_chunk = |(in_c, out_c): (&[u8], &mut [u8])| -> Result<()> {
+        let mut buf = vec![0.0f32; out_c.len() / 4];
+        dequant_gguf_chunk_to_f32(name, dtype, in_c, &mut buf)?;
+        for (dst, &v) in out_c.chunks_exact_mut(4).zip(&buf) { dst.copy_from_slice(&v.to_le_bytes()); }
+        Ok(())
+    };
+    #[cfg(feature = "parallel")]
+    let res: Result<()> = {
+        use rayon::prelude::*;
+        slice.par_chunks(chunk_blks * blk_in).zip(out.par_chunks_mut(chunk_blks * blk_elems * 4)).try_for_each(run_chunk)
+    };
+    #[cfg(not(feature = "parallel"))]
+    let res: Result<()> = slice.chunks(chunk_blks * blk_in).zip(out.chunks_mut(chunk_blks * blk_elems * 4)).try_for_each(run_chunk);
+    Some(res.map(|()| out))
+}
+
+#[rustfmt::skip]
+fn is_gguf_tensor_nearly_all_zero(
+    reader: &crate::format::gguf::GgufReader, t: &crate::format::gguf::GgufTensorMeta, raw: &[u8],
+) -> Result<bool> {
+    let num_elems: usize = t.dims.iter().try_fold(1usize, |a, &d| a.checked_mul(d as usize)).unwrap_or(0);
+    if num_elems == 0 { return Ok(true); }
+    if t.dtype == 8 && num_elems % 32 == 0 {
+        if let Some(start) = reader.data_offset.checked_add(t.offset as usize) {
+            if let Some(end) = start.checked_add((num_elems / 32) * 34).filter(|&e| e <= raw.len()) {
+                let slice = &raw[start..end];
+                let count_blk = |blk: &[u8]| -> usize {
+                    let d = f16_bits_to_f32_fast(u16::from_le_bytes([blk[0], blk[1]]));
+                    if d == 0.0 { 32 } else { blk[2..34].iter().filter(|&&b| b == 0).count() }
+                };
+                #[cfg(feature = "parallel")]
+                let zeros: usize = { use rayon::prelude::*; slice.par_chunks_exact(34).map(count_blk).sum() };
+                #[cfg(not(feature = "parallel"))]
+                let zeros: usize = slice.chunks_exact(34).map(count_blk).sum();
+                return Ok(zeros * 1000 >= num_elems * 999);
+            }
+        }
+    }
+    reader.get_tensor_f32_from_slice(&t.name, raw).map(|(d, _)| d.is_empty() || d.iter().filter(|&&x| x == 0.0).count() * 1000 >= d.len() * 999)
 }
 
 /// Check whether a GGUF file qualifies for streaming Q4_K quantization (Q4-VERB-02b).
@@ -310,28 +363,90 @@ fn build_gguf_streaming_q4k_metadata(
     }
 }
 
-#[rustfmt::skip]
-fn try_write_direct_q4k_tensor(
-    reader: &crate::format::gguf::GgufReader, t: &crate::format::gguf::GgufTensorMeta,
-    canonical: &str, raw: &[u8], writer: &mut AprV2StreamingWriter,
-) -> Result<bool> {
-    let shape: Vec<usize> = t.dims.iter().rev().map(|&d| d as usize).collect();
-    let num_elems: usize = shape.iter().copied().product();
-    let start = reader.data_offset.checked_add(t.offset as usize).unwrap_or(usize::MAX);
-    if !should_quantize_tensor(canonical, &shape, num_elems) { return Ok(false); }
-    let Some(res) = direct_stream_gguf_tensor_to_q4k(canonical, t.dtype, raw, start, &shape, num_elems) else {
-        return Ok(false);
-    };
-    let q4k = res?;
-    writer.add_q4k_raw_tensor(canonical, shape, &q4k)
-        .map_err(|e| AprenderError::FormatError { message: format!("write q4k '{}': {e:?}", t.name) })?;
-    Ok(true)
+#[inline]
+fn align_64_u64(n: u64) -> u64 { (n + 63) & !63 }
+
+fn expected_q4k_bytes(shape: &[usize], num_elems: usize) -> usize {
+    if shape.len() == 2 { shape[0] * shape[1].div_ceil(256) * 144 } else { num_elems.div_ceil(256) * 144 }
 }
 
-/// Stream-quantize a GGUF input directly to a Q4_K APR v2 file one tensor at a time
-/// via `GgufReader::from_file_header` + mmap + Rayon row-parallel Q4_K (Q4-VERB-02b).
+#[rustfmt::skip]
+fn write_apr_v2_prefix(
+    output: &Path, meta: &crate::format::v2::AprV2Metadata, mut entries: Vec<crate::format::v2::TensorIndexEntry>,
+) -> Result<std::io::BufWriter<std::fs::File>> {
+    use crate::format::v2::{AprV2Flags, AprV2Header, HEADER_SIZE_V2};
+    use std::io::Write;
+    let meta_bytes = meta.to_json().map_err(|e| AprenderError::FormatError { message: format!("meta json: {e:?}") })?;
+    let meta_padded = align_64_u64(meta_bytes.len() as u64) as usize;
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut idx_bytes = Vec::new();
+    for e in &entries { idx_bytes.extend_from_slice(&e.to_bytes()); }
+    let idx_padded = align_64_u64(idx_bytes.len() as u64) as usize;
+    let mut header = AprV2Header::new();
+    header.flags = header.flags.with(AprV2Flags::LAYOUT_ROW_MAJOR);
+    header.tensor_count = entries.len() as u32;
+    header.metadata_offset = HEADER_SIZE_V2 as u64;
+    header.metadata_size = meta_bytes.len() as u32;
+    header.tensor_index_offset = (HEADER_SIZE_V2 + meta_padded) as u64;
+    header.data_offset = (HEADER_SIZE_V2 + meta_padded + idx_padded) as u64;
+    header.update_checksum();
+    let f = std::fs::File::create(output).map_err(|e| AprenderError::FormatError { message: format!("create '{}': {e}", output.display()) })?;
+    let mut out = std::io::BufWriter::with_capacity(4 * 1024 * 1024, f);
+    let zeros = [0u8; 64];
+    let io_err = |e: std::io::Error| AprenderError::FormatError { message: format!("write '{}': {e}", output.display()) };
+    out.write_all(&header.to_bytes()).map_err(io_err)?;
+    out.write_all(&meta_bytes).map_err(io_err)?;
+    if meta_padded > meta_bytes.len() { out.write_all(&zeros[..meta_padded - meta_bytes.len()]).map_err(io_err)?; }
+    out.write_all(&idx_bytes).map_err(io_err)?;
+    if idx_padded > idx_bytes.len() { out.write_all(&zeros[..idx_padded - idx_bytes.len()]).map_err(io_err)?; }
+    Ok(out)
+}
+
+#[rustfmt::skip]
+fn write_aligned_tensor(out: &mut std::io::BufWriter<std::fs::File>, name: &str, bytes: &[u8], expected: usize) -> Result<()> {
+    use std::io::Write;
+    if bytes.len() != expected {
+        return Err(AprenderError::FormatError {
+            message: format!("tensor '{name}' size mismatch: got {}, planned {expected}", bytes.len()),
+        });
+    }
+    let zeros = [0u8; 64];
+    let pad = (align_64_u64(bytes.len() as u64) as usize) - bytes.len();
+    out.write_all(bytes).map_err(|e| AprenderError::FormatError { message: format!("write '{name}': {e}") })?;
+    if pad > 0 { out.write_all(&zeros[..pad]).map_err(|e| AprenderError::FormatError { message: format!("pad '{name}': {e}") })?; }
+    Ok(())
+}
+
+#[rustfmt::skip]
+fn encode_gguf_tensor_bytes(
+    reader: &crate::format::gguf::GgufReader, t: &crate::format::gguf::GgufTensorMeta,
+    canonical: &str, raw: &[u8], quantize: bool, shape: &[usize], num_elems: usize,
+) -> Result<Vec<u8>> {
+    let start = reader.data_offset.checked_add(t.offset as usize).unwrap_or(usize::MAX);
+    if quantize {
+        if let Some(res) = direct_stream_gguf_tensor_to_q4k(canonical, t.dtype, raw, start, shape, num_elems) {
+            return res;
+        }
+        let (f32_data, sh) = reader.get_tensor_f32_from_slice(&t.name, raw)?;
+        validate_tensor_values(canonical, &f32_data)?;
+        return Ok(quantize_q4_k_matrix_parallel(&f32_data, &sh));
+    }
+    if let Some(res) = direct_stream_gguf_to_f32_bytes(canonical, t.dtype, raw, start, num_elems) {
+        return res;
+    }
+    let (f32_data, _) = reader.get_tensor_f32_from_slice(&t.name, raw)?;
+    validate_tensor_values(canonical, &f32_data)?;
+    let mut bytes = Vec::with_capacity(f32_data.len() * 4);
+    for &v in &f32_data { bytes.extend_from_slice(&v.to_le_bytes()); }
+    Ok(bytes)
+}
+
+/// Stream-quantize a GGUF input directly to a Q4_K APR v2 file in ONE pass (zero tempfile!)
+/// via `GgufReader::from_file_header` + mmap + Rayon direct Q8_0/F16/BF16 -> Q4_K/F32 (Q4-VERB-03).
 #[rustfmt::skip]
 pub(crate) fn streaming_quantize_gguf_to_q4k(input: &Path, output: &Path) -> Result<usize> {
+    use crate::format::v2::{TensorDType, TensorIndexEntry};
+    use std::io::Write;
     let reader = crate::format::gguf::GgufReader::from_file_header(input)?;
     let mapped = crate::bundle::MappedFile::open(input).map_err(|e| AprenderError::FormatError {
         message: format!("mmap '{}' failed: {e}", input.display()),
@@ -342,49 +457,40 @@ pub(crate) fn streaming_quantize_gguf_to_q4k(input: &Path, output: &Path) -> Res
         let n = m.dims.iter().try_fold(1u64, |a, &d| a.checked_mul(d)).ok_or_else(|| {
             AprenderError::FormatError { message: format!("tensor '{}' shape overflows u64", m.name) }
         })?;
-        acc.checked_add(n).ok_or_else(|| {
-            AprenderError::FormatError { message: "total GGUF param_count overflows u64".into() }
-        })
+        acc.checked_add(n).ok_or_else(|| AprenderError::FormatError { message: "total GGUF param_count overflows u64".into() })
     })?;
     let meta = build_gguf_streaming_q4k_metadata(&reader, param_count);
-    let mut writer = AprV2StreamingWriter::new(meta)
-        .map_err(|e| AprenderError::FormatError { message: format!("streaming writer init: {e:?}") })?;
     let has_embed = reader.tensors.iter().any(|t| matches!(Architecture::Qwen2.map_name(&t.name).as_str(), "model.embed_tokens.weight" | "embed_tokens.weight" | "token_embd.weight"));
     let lm_head_src = reader.tensors.iter().find(|t| matches!(Architecture::Qwen2.map_name(&t.name).as_str(), "lm_head.weight" | "output.weight"));
-    let synth_lm_head = has_embed && match lm_head_src {
-        None => true,
-        Some(t) => reader.get_tensor_f32_from_slice(&t.name, mapped.as_slice()).map(|(d, _)| d.is_empty() || d.iter().filter(|&&x| x == 0.0).count() * 1000 >= d.len() * 999)?,
-    };
-    let mut written = 0usize;
+    let synth_lm_head = has_embed && match lm_head_src { None => true, Some(t) => is_gguf_tensor_nearly_all_zero(&reader, t, mapped.as_slice())? };
+    let mut plan: Vec<(&crate::format::gguf::GgufTensorMeta, String, Vec<usize>, usize, bool, usize, bool)> = Vec::new();
+    let mut entries: Vec<TensorIndexEntry> = Vec::new();
+    let mut offset = 0u64;
     for t in &reader.tensors {
         let canonical = Architecture::Qwen2.map_name(&t.name);
         if synth_lm_head && matches!(canonical.as_str(), "lm_head.weight" | "output.weight") { continue; }
-        if try_write_direct_q4k_tensor(&reader, t, &canonical, mapped.as_slice(), &mut writer)? {
-            written += 1;
-            continue;
+        let shape: Vec<usize> = t.dims.iter().rev().map(|&d| d as usize).collect();
+        let num_elems: usize = shape.iter().copied().product();
+        let quant = should_quantize_tensor(&canonical, &shape, num_elems);
+        let size = if quant { expected_q4k_bytes(&shape, num_elems) } else { num_elems * 4 };
+        let dtype = if quant { TensorDType::Q4K } else { TensorDType::F32 };
+        entries.push(TensorIndexEntry::new(canonical.clone(), dtype, shape.clone(), offset, size as u64));
+        offset += align_64_u64(size as u64);
+        let synth = !quant && synth_lm_head && matches!(canonical.as_str(), "model.embed_tokens.weight" | "embed_tokens.weight" | "token_embd.weight");
+        if synth {
+            entries.push(TensorIndexEntry::new("lm_head.weight", TensorDType::F32, shape.clone(), offset, size as u64));
+            offset += align_64_u64(size as u64);
         }
-        let (f32_data, shape) = reader.get_tensor_f32_from_slice(&t.name, mapped.as_slice())?;
-        validate_tensor_values(&canonical, &f32_data)?;
-        if should_quantize_tensor(&canonical, &shape, f32_data.len()) {
-            let q4k = quantize_q4_k_matrix_parallel(&f32_data, &shape);
-            drop(f32_data);
-            writer.add_q4k_raw_tensor(canonical, shape, &q4k)
-                .map_err(|e| AprenderError::FormatError { message: format!("write q4k '{}': {e:?}", t.name) })?;
-        } else {
-            let synth = synth_lm_head
-                && matches!(canonical.as_str(), "model.embed_tokens.weight" | "embed_tokens.weight" | "token_embd.weight");
-            writer.add_f32_tensor(canonical, shape.clone(), &f32_data)
-                .map_err(|e| AprenderError::FormatError { message: format!("write f32 '{}': {e:?}", t.name) })?;
-            if synth {
-                writer.add_f32_tensor("lm_head.weight", shape, &f32_data)
-                    .map_err(|e| AprenderError::FormatError { message: format!("write tied lm_head: {e:?}") })?;
-                written += 1;
-            }
-        }
-        written += 1;
+        plan.push((t, canonical, shape, num_elems, quant, size, synth));
     }
-    writer.finalize(output)
-        .map_err(|e| AprenderError::FormatError { message: format!("finalize '{}': {e:?}", output.display()) })?;
+    let written = entries.len();
+    let mut out = write_apr_v2_prefix(output, &meta, entries)?;
+    for (t, canonical, shape, num_elems, quant, size, synth) in &plan {
+        let bytes = encode_gguf_tensor_bytes(&reader, t, canonical, mapped.as_slice(), *quant, shape, *num_elems)?;
+        write_aligned_tensor(&mut out, canonical, &bytes, *size)?;
+        if *synth { write_aligned_tensor(&mut out, "lm_head.weight", &bytes, *size)?; }
+    }
+    out.flush().map_err(|e| AprenderError::FormatError { message: format!("flush '{}': {e}", output.display()) })?;
     Ok(written)
 }
 
