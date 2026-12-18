@@ -633,10 +633,13 @@ fn falsify_tensor_einsum_sizes_past_the_machine_are_refused() {
     ));
     assert!(wide.reshape(vec![0, huge, huge]).is_ok());
     // An output of huge * huge elements is refused before any memory is asked for.
-    assert!(subscript_refused("ia,ja->ij", &wide, &wide));
+    assert!(matches!(
+        einsum("ia,ja->ij", &wide, &wide),
+        Err(TensorError::TooLarge)
+    ));
     assert!(matches!(
         einsum_shape("ia,ja->ij", &[huge, 0], &[huge, 0]),
-        Err(TensorError::InvalidSubscript(_))
+        Err(TensorError::TooLarge)
     ));
     // einsum_shape is the shape einsum gives, and the error einsum gives.
     assert_eq!(

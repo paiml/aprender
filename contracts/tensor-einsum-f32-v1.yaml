@@ -51,7 +51,7 @@ proof_obligations:
 - id: TENSOR-INV-006
   type: invariant
   property: einsum_shape gives the shape or the error of einsum from the shapes alone, and a result whose element count does not fit in usize is refused before memory is asked for
-  formal: 'einsum(s, a, b) = Ok(t) ⇒ einsum_shape(s, shape(a), shape(b)) = Ok(shape(t)); count(out) does not fit ⇒ InvalidSubscript'
+  formal: 'einsum(s, a, b) = Ok(t) ⇒ einsum_shape(s, shape(a), shape(b)) = Ok(shape(t)); count(out) * count(c) does not fit ⇒ TooLarge'
   applies_to: element_count
 falsification_tests:
 - id: FALSIFY-TENSOR-001

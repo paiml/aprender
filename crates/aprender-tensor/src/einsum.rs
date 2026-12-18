@@ -332,9 +332,7 @@ fn plan_binary(
         .map(|l| index_sizes[l])
         .collect();
     if element_count(&out_shape).is_none() || element_count(&terms).is_none() {
-        return Err(TensorError::InvalidSubscript(
-            "the result has more elements than this machine can count".into(),
-        ));
+        return Err(TensorError::TooLarge);
     }
     Ok(BinaryPlan {
         plan,

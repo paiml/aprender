@@ -35,6 +35,9 @@ pub enum TensorError {
         /// Size in tensor B.
         size_b: usize,
     },
+
+    /// The result has more elements than `usize` can count.
+    TooLarge,
 }
 
 impl fmt::Display for TensorError {
@@ -52,6 +55,7 @@ impl fmt::Display for TensorError {
                 "data length {len} does not match shape {shape:?} (product = {product})"
             ),
             Self::InvalidSubscript(s) => write!(f, "invalid einsum subscript: {s}"),
+            Self::TooLarge => f.write_str("the result has more elements than usize can count"),
             Self::ContractionDimensionMismatch {
                 index,
                 size_a,
@@ -100,6 +104,10 @@ mod tests {
                     size_b: 5,
                 },
                 "contracted dimension mismatch: index 'k' has size 4 in A but 5 in B",
+            ),
+            (
+                TensorError::TooLarge,
+                "the result has more elements than usize can count",
             ),
         ];
         for (err, expected) in cases {
