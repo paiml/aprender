@@ -1125,6 +1125,7 @@ pub fn run_named_gate_with(
         references_gate::GATE => {
             NamedGateOutcome::Ratchet(references_gate::run_references_gate(contract_dir))
         }
+        VM_GATE => NamedGateOutcome::Ratchet(run_vm(contract_dir)),
         "proved-is-derived" => {
             NamedGateOutcome::Ratchet(ratchet_gates::run_proved_is_derived_gate(contract_dir))
         }
@@ -1141,8 +1142,9 @@ pub fn run_named_gate_with(
 }
 
 /// The gate names `--gate` computes alone, for the refusal message.
-pub const NAMED_GATES: [&str; 15] = [
+pub const NAMED_GATES: [&str; 16] = [
     references_gate::GATE,
+    vacuous_macros_gate::GATE,
     bindings_gate::GATE,
     refinement_gate::GATE,
     "depends-on-present",
@@ -1160,8 +1162,9 @@ pub const NAMED_GATES: [&str; 15] = [
 ];
 
 /// The EV-11 ratchet gates, by name, in the order the full run computes them.
+use vacuous_macros_gate::{run_vacuous_macros_gate as run_vm, GATE as VM_GATE};
 type RatchetRun = fn(&Path) -> ratchet_gates::RatchetOutcome;
-const RATCHET_GATES: [(&str, RatchetRun); 4] = [
+const RATCHET_GATES: [(&str, RatchetRun); 5] = [
     ("theorem-pairing", ratchet_gates::run_theorem_pairing_gate),
     (
         "depends-on-present",
@@ -1172,6 +1175,7 @@ const RATCHET_GATES: [(&str, RatchetRun); 4] = [
         ratchet_gates::run_proved_is_derived_gate,
     ),
     (references_gate::GATE, references_gate::run_references_gate),
+    (VM_GATE, run_vm),
 ];
 
 /// An EV-11 ratchet as `run_lint` reports it. Its decline becomes a SKIPPED gate here, as sigma's non-verdict
