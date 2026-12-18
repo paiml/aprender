@@ -21,6 +21,7 @@
 pub(crate) mod code_eval;
 pub(crate) mod inference;
 mod perplexity;
+pub(crate) mod qwen4_eval_metrics;
 
 use crate::error::{CliError, Result};
 use crate::output;
@@ -170,16 +171,17 @@ pub(crate) fn run(
     Ok(())
 }
 
-/// GH-248: JSON output mode for eval results
+/// GH-248 / Q4-VERB-06: Build structured JSON telemetry for `apr eval --json`
+/// including `llama-perplexity`-comparable `elapsed_ms` and `tok_s`.
 // serde_json::json!() macro uses infallible unwrap internally
 #[allow(clippy::disallowed_methods)]
-fn print_json_results(
+fn build_eval_json(
     path: &Path,
     config: &EvalConfig,
     result: &EvalResult,
     device: &str,
-) -> Result<()> {
-    let output = serde_json::json!({
+) -> serde_json::Value {
+    let mut output = serde_json::json!({
         "model": path.display().to_string(),
         "dataset": format!("{:?}", config.dataset),
         "device": perplexity_device(device),
@@ -190,6 +192,27 @@ fn print_json_results(
         "threshold": result.threshold,
         "passed": result.passed,
     });
+    if let Some(obj) = output.as_object_mut() {
+        if let Ok(m) = qwen4_eval_metrics::Qwen4EvalMetrics::from_eval(
+            result.tokens_evaluated,
+            f64::from(result.cross_entropy),
+            f64::from(result.perplexity),
+            f64::from(result.eval_time_secs) * 1000.0,
+        ) {
+            m.insert_into_json(obj);
+        }
+    }
+    output
+}
+
+/// GH-248: JSON output mode for eval results
+fn print_json_results(
+    path: &Path,
+    config: &EvalConfig,
+    result: &EvalResult,
+    device: &str,
+) -> Result<()> {
+    let output = build_eval_json(path, config, result, device);
     println!(
         "{}",
         serde_json::to_string_pretty(&output).unwrap_or_default()
