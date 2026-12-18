@@ -86,8 +86,9 @@ pub use elementwise::{
 pub use fused::{
     FusedGateUpKernel, FusedGemmBiasGeluKernel, FusedQKVKernel, Qwen4FusedLoraGradAbKernel,
     Qwen4FusedNf4LoraBackwardKernel, Qwen4FusedNf4LoraKernel, Qwen4HcCombinePleKernel,
-    Qwen4HcDownInjectKernel, Qwen4HcUpMixKernel, Qwen4MoeIndirectDownSharedKernel,
-    Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel,
+    Qwen4HcDownInjectKernel, Qwen4HcUpMixKernel, Qwen4MoeIndirectDownShared2Kernel,
+    Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel,
+    Qwen4MoeIndirectGateUpSwiglu2Kernel, Qwen4MoeIndirectGateUpSwigluKernel,
     Qwen4MoeIndirectGateUpSwigluQ4kKernel, Qwen4MoeRouterKernel,
 };
 pub use gdn::{
