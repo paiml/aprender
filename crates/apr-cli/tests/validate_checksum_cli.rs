@@ -83,8 +83,7 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
         String::from_utf8_lossy(&dispatch_json.stderr)
     );
     let dj_out = String::from_utf8(dispatch_json.stdout).expect("utf8");
-    assert!(
-        dj_out.trim_start().starts_with('{') && dj_out.contains("\"tensor_count\""),
-        "expected JSON object from apr --json validate, got: {dj_out}"
-    );
+    let dj_val: serde_json::Value =
+        serde_json::from_str(dj_out.trim()).expect("apr --json validate must emit valid JSON");
+    assert_eq!(dj_val["total_tensors"], 2, "{dj_out}");
 }
