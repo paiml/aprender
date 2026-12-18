@@ -78,6 +78,11 @@ fn qwen4_moe_b2_ptx_and_grid_contract() {
         Qwen4MoeIndirectDownShared2Kernel::new(1, 32, 4, 2).grid(),
         (1, 1, 1)
     );
+    // Largest valid multiple-of-32 down slot product (134_217_727 * 32 = 4_294_967_264 <= u32::MAX)
+    assert_eq!(
+        Qwen4MoeIndirectDownShared2Kernel::new(1, 32, 1, 134_217_727).grid(),
+        (1, 1, 1)
+    );
     assert_eq!(pg, EXPECTED_GATE_UP2_PTX, "GateUp2 exact PTX mismatch");
     assert_eq!(
         pd, EXPECTED_DOWN_SHARED2_PTX,
@@ -161,6 +166,13 @@ fn gate_up2_refuses_slot_overflow() {
 #[should_panic(expected = "top_k * n_ff overflow")]
 fn down_shared2_refuses_slot_overflow() {
     let _ = Qwen4MoeIndirectDownShared2Kernel::new(32, 1 << 31, 4, 2);
+}
+
+#[test]
+#[should_panic(expected = "top_k * n_ff overflow")]
+fn down_shared2_refuses_first_slot_overflow() {
+    // 134_217_728 * 32 == 2^32 (exact first overflow; both (top_k-1)*n_ff and top_k*(n_ff-1) fit in u32)
+    let _ = Qwen4MoeIndirectDownShared2Kernel::new(1, 32, 1, 134_217_728);
 }
 
 #[test]
