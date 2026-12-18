@@ -2,6 +2,7 @@
 
 use crate::bluestein::bluestein_fft;
 use crate::complex::Complex;
+use crate::error::FftError;
 use crate::stockham::{fft_2d, fft_c2r, fft_r2c, FftPlan};
 
 // ============================================================================
@@ -912,4 +913,356 @@ fn test_falsify_r2c_c2r_roundtrip_large() -> Result<(), Box<dyn std::error::Erro
         "R2C/C2R large roundtrip max error: {max_err}"
     );
     Ok(())
+}
+
+// ---------------------------------------------------------------------
+// Contract fft-f32-v1.yaml
+// ---------------------------------------------------------------------
+
+fn cs(parts: &[(f32, f32)]) -> Vec<Complex> {
+    parts.iter().map(|&(re, im)| Complex::new(re, im)).collect()
+}
+
+fn reals(xs: &[f32]) -> Vec<Complex> {
+    xs.iter().map(|&x| Complex::new(x, 0.0)).collect()
+}
+
+/// The bits of every part, so that `0.0` and `-0.0` differ.
+fn bits(xs: &[Complex]) -> Vec<(u32, u32)> {
+    xs.iter()
+        .map(|x| (x.re.to_bits(), x.im.to_bits()))
+        .collect()
+}
+
+/// FALSIFY-FFTF32-001: the twiddles of sizes up to 8 are exact on the
+/// axes and equal in size on the diagonals, and a table has pinned bits.
+#[test]
+fn falsify_fft_f32_twiddles_are_exact_and_pinned() {
+    // An impulse at index 1 gives X_k = w^k, built from the table alone.
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    let mut input = vec![Complex::ZERO; 8];
+    input[1] = Complex::new(1.0, 0.0);
+    let mut out = vec![Complex::ZERO; 8];
+    FftPlan::new(8).unwrap().forward(&input, &mut out).unwrap();
+    let want = cs(&[
+        (1.0, 0.0),
+        (h, -h),
+        (0.0, -1.0),
+        (-h, -h),
+        (-1.0, 0.0),
+        (-h, h),
+        (0.0, 1.0),
+        (h, h),
+    ]);
+    assert_eq!(bits(&out), bits(&want));
+
+    // The same for a table of 4096, hashed.
+    let mut input = vec![Complex::ZERO; 4096];
+    input[1] = Complex::new(1.0, 0.0);
+    let mut out = vec![Complex::ZERO; 4096];
+    FftPlan::new(4096)
+        .unwrap()
+        .forward(&input, &mut out)
+        .unwrap();
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for (re, im) in bits(&out) {
+        for byte in re.to_le_bytes().into_iter().chain(im.to_le_bytes()) {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    assert_eq!(hash, 0x44de_cc25_b940_99d5, "hash is {hash:#x}");
+}
+
+/// FALSIFY-FFTF32-002: exact forward and inverse transforms of size 4.
+#[test]
+fn falsify_fft_f32_size_4_exact_forward_and_inverse() {
+    let plan = FftPlan::new(4).unwrap();
+    let x = reals(&[1.0, 2.0, 3.0, 4.0]);
+    let mut spectrum = vec![Complex::ZERO; 4];
+    plan.forward(&x, &mut spectrum).unwrap();
+    assert_eq!(
+        spectrum,
+        cs(&[(10.0, 0.0), (-2.0, 2.0), (-2.0, 0.0), (-2.0, -2.0)])
+    );
+    let mut back = vec![Complex::ZERO; 4];
+    plan.inverse(&spectrum, &mut back).unwrap();
+    assert_eq!(back, x);
+
+    // A complex input: x = [i, 0, 0, 0] gives i everywhere.
+    let mut out = vec![Complex::ZERO; 4];
+    plan.forward(
+        &cs(&[(0.0, 1.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]),
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(out, cs(&[(0.0, 1.0); 4]));
+
+    // Size 1 is the identity both ways.
+    let one = FftPlan::new(1).unwrap();
+    let mut out = [Complex::ZERO];
+    one.forward(&cs(&[(3.0, -5.0)]), &mut out).unwrap();
+    assert_eq!(out.to_vec(), cs(&[(3.0, -5.0)]));
+    one.inverse(&cs(&[(3.0, -5.0)]), &mut out).unwrap();
+    assert_eq!(out.to_vec(), cs(&[(3.0, -5.0)]));
+}
+
+/// FALSIFY-FFTF32-003: a size that is zero or not a power of two, or a
+/// buffer of another length, is a typed error, and nothing is written.
+#[test]
+fn falsify_fft_f32_plan_errors_are_typed() {
+    assert!(matches!(FftPlan::new(0), Err(FftError::ZeroLength)));
+    for n in [3, 6, 12, 1000, usize::MAX] {
+        assert!(matches!(FftPlan::new(n), Err(FftError::NotPowerOfTwo(m)) if m == n));
+    }
+    let plan = FftPlan::new(4).unwrap();
+    let marker = Complex::new(7.0, 7.0);
+    let mut out = vec![marker; 4];
+    assert!(matches!(
+        plan.forward(&reals(&[1.0, 2.0, 3.0]), &mut out),
+        Err(FftError::OutputLengthMismatch {
+            expected: 4,
+            got: 3
+        })
+    ));
+    assert_eq!(out, vec![marker; 4]);
+    let mut short = vec![marker; 5];
+    for inverse in [false, true] {
+        let x = reals(&[1.0, 2.0, 3.0, 4.0]);
+        let got = if inverse {
+            plan.inverse(&x, &mut short)
+        } else {
+            plan.forward(&x, &mut short)
+        };
+        assert!(matches!(
+            got,
+            Err(FftError::OutputLengthMismatch {
+                expected: 4,
+                got: 5
+            })
+        ));
+        assert_eq!(short, vec![marker; 5]);
+    }
+}
+
+/// FALSIFY-FFTF32-004: exact real-to-complex and complex-to-real
+/// transforms, by the plan and by the free functions, and their errors.
+#[test]
+fn falsify_fft_f32_r2c_and_c2r_exact_and_errors() {
+    let plan = FftPlan::new(4).unwrap();
+    let x = [1.0_f32, 2.0, 3.0, 4.0];
+    let half = cs(&[(10.0, 0.0), (-2.0, 2.0), (-2.0, 0.0)]);
+    let mut spectrum = vec![Complex::ZERO; 3];
+    plan.forward_r2c(&x, &mut spectrum).unwrap();
+    assert_eq!(spectrum, half);
+    let mut free = vec![Complex::ZERO; 3];
+    fft_r2c(&x, &mut free).unwrap();
+    assert_eq!(free, half);
+
+    let mut back = [0.0_f32; 4];
+    plan.inverse_c2r(&half, &mut back).unwrap();
+    assert_eq!(back, x);
+    let mut free = [0.0_f32; 4];
+    fft_c2r(&half, &mut free, 4).unwrap();
+    assert_eq!(free, x);
+
+    // The imaginary part of the two ends of the half spectrum is read as
+    // given: it is not forced to zero, and only the real part is kept.
+    let mut out = [0.0_f32; 2];
+    fft_c2r(&cs(&[(2.0, 9.0), (0.0, 9.0)]), &mut out, 2).unwrap();
+    assert_eq!(out, [1.0, 1.0]);
+
+    let mut three = vec![Complex::ZERO; 3];
+    assert!(matches!(
+        plan.forward_r2c(&[1.0, 2.0], &mut three),
+        Err(FftError::OutputLengthMismatch {
+            expected: 4,
+            got: 2
+        })
+    ));
+    let mut two = vec![Complex::ZERO; 2];
+    assert!(matches!(
+        plan.forward_r2c(&x, &mut two),
+        Err(FftError::R2cOutputLengthMismatch {
+            expected: 3,
+            got: 2
+        })
+    ));
+    assert!(matches!(
+        plan.inverse_c2r(&half[..2], &mut back),
+        Err(FftError::R2cOutputLengthMismatch {
+            expected: 3,
+            got: 2
+        })
+    ));
+    let mut long = [0.0_f32; 5];
+    assert!(matches!(
+        plan.inverse_c2r(&half, &mut long),
+        Err(FftError::OutputLengthMismatch {
+            expected: 4,
+            got: 5
+        })
+    ));
+    assert!(matches!(fft_r2c(&[], &mut two), Err(FftError::ZeroLength)));
+    assert!(matches!(
+        fft_r2c(&[1.0, 2.0, 3.0], &mut two),
+        Err(FftError::NotPowerOfTwo(3))
+    ));
+    assert!(matches!(
+        fft_c2r(&half, &mut long, 0),
+        Err(FftError::ZeroLength)
+    ));
+    assert!(matches!(
+        fft_c2r(&half, &mut long, 6),
+        Err(FftError::NotPowerOfTwo(6))
+    ));
+}
+
+/// FALSIFY-FFTF32-005: exact 2D, 3D and batched transforms, and their
+/// errors.
+#[test]
+fn falsify_fft_f32_2d_3d_and_batched_exact_and_errors() {
+    let x = reals(&[1.0, 2.0, 3.0, 4.0]);
+    let mut out = vec![Complex::ZERO; 4];
+    fft_2d(&x, &mut out, 2, 2).unwrap();
+    assert_eq!(out, reals(&[10.0, -2.0, -4.0, 0.0]));
+    // nx is the length of a row: 4 by 1 is one row of four.
+    fft_2d(&x, &mut out, 4, 1).unwrap();
+    assert_eq!(
+        out,
+        cs(&[(10.0, 0.0), (-2.0, 2.0), (-2.0, 0.0), (-2.0, -2.0)])
+    );
+    assert!(matches!(
+        fft_2d(&x, &mut out, 2, 4),
+        Err(FftError::DimensionMismatch2d {
+            len: 4,
+            nx: 2,
+            ny: 4
+        })
+    ));
+    let mut nine = vec![Complex::ZERO; 9];
+    assert!(matches!(
+        fft_2d(&[Complex::ZERO; 9], &mut nine, 3, 3),
+        Err(FftError::NotPowerOfTwo(3))
+    ));
+    let mut none: Vec<Complex> = Vec::new();
+    assert!(matches!(
+        fft_2d(&[], &mut none, 0, 4),
+        Err(FftError::ZeroLength)
+    ));
+
+    let cube = reals(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+    let mut spectrum = vec![Complex::ZERO; 8];
+    fft_3d(&cube, &mut spectrum, 2, 2, 2).unwrap();
+    assert_eq!(
+        spectrum,
+        reals(&[36.0, -4.0, -8.0, 0.0, -16.0, 0.0, 0.0, 0.0])
+    );
+    let mut back = vec![Complex::ZERO; 8];
+    ifft_3d(&spectrum, &mut back, 2, 2, 2).unwrap();
+    assert_eq!(back, cube);
+    assert!(matches!(
+        fft_3d(&cube, &mut back, 2, 0, 2),
+        Err(FftError::ZeroLength)
+    ));
+    assert!(matches!(
+        fft_3d(&cube, &mut back, 2, 2, 4),
+        Err(FftError::DimensionMismatch3d { len: 8, .. })
+    ));
+    assert_eq!(back, cube);
+
+    let mut out = vec![Complex::ZERO; 4];
+    fft_batched(&x, &mut out, 2, 2, false).unwrap();
+    assert_eq!(out, reals(&[3.0, -1.0, 7.0, -1.0]));
+    let mut back = vec![Complex::ZERO; 4];
+    fft_batched(&out, &mut back, 2, 2, true).unwrap();
+    assert_eq!(back, x);
+    assert!(matches!(
+        fft_batched(&x, &mut back, 2, 3, false),
+        Err(FftError::OutputLengthMismatch {
+            expected: 6,
+            got: 4
+        })
+    ));
+    assert!(matches!(
+        fft_batched(&[], &mut none, 0, 5, false),
+        Err(FftError::ZeroLength)
+    ));
+    // No signal at all is still refused for a size that is no power of two.
+    assert!(matches!(
+        fft_batched(&[], &mut none, 3, 0, false),
+        Err(FftError::NotPowerOfTwo(3))
+    ));
+    assert!(fft_batched(&[], &mut none, 4, 0, false).is_ok());
+}
+
+/// FALSIFY-FFTF32-006: Bluestein gives the plan's bits for a power of
+/// two, is close to the DFT for other sizes, and its errors are typed.
+#[test]
+fn falsify_fft_f32_bluestein_delegates_and_is_close() {
+    let x = reals(&[1.0, 2.0, 3.0, 4.0]);
+    let mut out = vec![Complex::ZERO; 4];
+    bluestein_fft(&x, &mut out, false).unwrap();
+    assert_eq!(
+        out,
+        cs(&[(10.0, 0.0), (-2.0, 2.0), (-2.0, 0.0), (-2.0, -2.0)])
+    );
+    let mut back = vec![Complex::ZERO; 4];
+    bluestein_fft(&out, &mut back, true).unwrap();
+    assert_eq!(back, x);
+
+    // Sizes 3, 5, 6 and 7 against the sum that defines the transform,
+    // taken in f64 with the host cosine and sine.
+    for n in [3_usize, 5, 6, 7] {
+        let x: Vec<Complex> = (0..n)
+            .map(|i| Complex::new(i as f32 + 1.0, (i * i) as f32 - 2.0))
+            .collect();
+        let mut got = vec![Complex::ZERO; n];
+        bluestein_fft(&x, &mut got, false).unwrap();
+        for k in 0..n {
+            let (mut re, mut im) = (0.0_f64, 0.0_f64);
+            for (j, v) in x.iter().enumerate() {
+                let angle = -2.0 * std::f64::consts::PI * (k * j) as f64 / n as f64;
+                re += f64::from(v.re) * angle.cos() - f64::from(v.im) * angle.sin();
+                im += f64::from(v.re) * angle.sin() + f64::from(v.im) * angle.cos();
+            }
+            assert!((f64::from(got[k].re) - re).abs() < 1e-3, "n {n} k {k} re");
+            assert!((f64::from(got[k].im) - im).abs() < 1e-3, "n {n} k {k} im");
+        }
+        let mut back = vec![Complex::ZERO; n];
+        bluestein_fft(&got, &mut back, true).unwrap();
+        for (a, b) in back.iter().zip(&x) {
+            assert!((a.re - b.re).abs() < 1e-3 && (a.im - b.im).abs() < 1e-3);
+        }
+    }
+
+    let mut none: Vec<Complex> = Vec::new();
+    assert!(matches!(
+        bluestein_fft(&[], &mut none, false),
+        Err(FftError::ZeroLength)
+    ));
+    let marker = Complex::new(7.0, 7.0);
+    let mut two = vec![marker; 2];
+    assert!(matches!(
+        bluestein_fft(&x[..3], &mut two, false),
+        Err(FftError::OutputLengthMismatch {
+            expected: 3,
+            got: 2
+        })
+    ));
+    assert_eq!(two, vec![marker; 2]);
+
+    // A transform of 1000 points has pinned bits: the chirp table and the
+    // convolution use no function of the host math library.
+    let x: Vec<Complex> = (0..1000)
+        .map(|i| Complex::new(i as f32, 1.0 / (i as f32 + 1.0)))
+        .collect();
+    let mut out = vec![Complex::ZERO; 1000];
+    bluestein_fft(&x, &mut out, false).unwrap();
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for (re, im) in bits(&out) {
+        for byte in re.to_le_bytes().into_iter().chain(im.to_le_bytes()) {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    assert_eq!(hash, 0xc758_9478_9900_c214, "hash is {hash:#x}");
 }
