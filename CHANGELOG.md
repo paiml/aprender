@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.80.0] - 2026-12-18
+
+Minor release of the 0.80 line (`v0.80.0 — MAIN-TRUST and WIRED-OR-GONE`: daily main & nightly CI health ledgers, dark integration-target audit, own-host pre-merge batch runner with bisect & tree receipts, GitHub-only merge-path dependence audit, legacy CI & LAB ticket dispositions, unwired `0.79` module baseline & public-surface cleanup, and debug-profile `build-sha` rerun optimization).
+Full list: https://github.com/paiml/aprender/compare/v0.79.1...v0.80.0
+
+### Added
+
+- **Main & Nightly Health Ledgers (`#9075`, `#9083`)**:
+  - `scripts/ci/main_health_ledger.sh` (MT-01): daily UTC JSONL calculator for `ci.yml` main push runs with planted red-day and cancelled-only self-tests.
+  - `scripts/ci/nightly_health_ledger.sh` (MT-03): per-job nightly health JSONL summarizer with fail-closed date validation and unified `pass_rate_pct` denominator.
+- **Dark Targets, Pre-Merge Batch Runner & CI Dependence Audits (`#9078`, `#9079`, `#9080`, `#9081`)**:
+  - `scripts/ci/dark_targets_audit.sh` (MT-04): workspace-wide integration-target coverage audit across `Cargo.toml`, `ci/explicit-test-commands.d/`, and `ci/sections.yml`.
+  - `scripts/ci/premerge_batch.sh` (MT-10): own-host pre-merge batch runner with halving bisect and exact-tree receipt verification.
+  - `docs/ci/github-dependence.md` + `scripts/ci/audit_github_dependence.sh` (MT-09) and `docs/ci/legacy-ci-dispositions-0.80.tsv` + `scripts/ci/verify_ci_dispositions.sh` (MT-13/MT-14).
+- **Wired-or-Gone Baseline & Unwired Public Function Scanner (`#9076`, `#9077`)**:
+  - `scripts/ci/unwired_pub_report.sh` (WG-01): LAB scanner reporting unwired `pub fn` items in product crates.
+  - `docs/roadmaps/wired-or-gone-0.79.tsv` + `scripts/ci/verify_wired_or_gone_tsv.sh` (WG-00): baseline inventory and verifier for `0.79` unwired modules.
+
+### Changed
+
+- **Public API Cleanup (`#9086`, WG-05)**: Restricted four unwired `0.79` prototype modules (`agent_connect`, `idle_unload`, `rival_receipt` in `aprender-serve`; `alias_lock` in `aprender-registry`) to `#[cfg(test)] mod`.
+- **Debug Build Speed (`#9085`)**: Skipped `.git` `rerun-if-changed` triggers in `aprender-build-sha` for non-`apr-cli` crates under `PROFILE=debug` while preserving release and `apr-cli` triggers.
+
+### Fixed
+
+- **Release Workflow & Spec Hygiene (`#9073`, `#9074`)**: Pinned `binary-release.yml` control jobs to `X64+release` (R845) and removed the obsolete Section 4 batch status map from `docs/specifications/v0.79.0-speed-parity-spec.md` (I-04).
+
 ## [0.79.1] - 2026-12-17
 
 Patch release of the 0.79 line completing Qwen4-35B-A3B CPU inference & `apr run`/`apr qa` wiring, clean-room GATE B2 / crates.io cascade publish unblocking, `apr contract` / `apr test` CLI unification, 5-surface deterministic E2E, and 4-cookbook sync.
