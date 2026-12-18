@@ -315,6 +315,20 @@ mod tests {
         std::fs::write(&oob_shard, b"GGUF").expect("write oob_shard");
         assert!(estimate_sizes(&oob_shard, 4, QuantScheme::Int8).is_err());
 
+        for bad in [
+            "model-00001-of-00000.gguf",
+            "model-00005-of-00001.gguf",
+            "model-00001-of-01025.gguf",
+        ] {
+            let p = dir.join(bad);
+            std::fs::write(&p, b"GGUF").expect("write bad shard");
+            assert!(estimate_sizes(&p, 4, QuantScheme::Int8).is_err(), "{bad}");
+        }
+
+        let single = dir.join("model-00001-of-00001.gguf");
+        std::fs::write(&single, b"GGUF").expect("write single");
+        assert!(estimate_sizes(&single, 4, QuantScheme::Int8).is_ok());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
