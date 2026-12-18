@@ -12,9 +12,6 @@ metadata:
     append-only audit logs, and optimistic-concurrency object revisions.
   references:
   - paiml/aprender#9093
-  - contracts/org-storage-uploads-sse-v1.yaml
-  - contracts/unified-wasm-workbench-v1.yaml
-  - docs/guides/alfredo-org-wasm-integration.md
 
 equations:
   meta_version_negotiation:
