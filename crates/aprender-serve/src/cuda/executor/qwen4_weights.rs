@@ -1,12 +1,19 @@
-//! QWEN4-001 C1-1 (#8079): streaming shard-0 HC and MoE CUDA weight upload.
+//! QWEN4-001 C1-1 / Q4-CUDA-01 (#8079): `cudaMalloc` full-dtype streaming CUDA weight uploader
+//! across all trunk (`0..n_layer`) and trailing MTP (`blk.{n_layer}` `nextn`) blocks.
 
 use super::*;
 use crate::gguf::qwen4_split_reader::Qwen4SplitReader;
+use crate::gguf::qwen4exp_load::Qwen4ExpGgufMeta;
 use std::collections::BTreeMap;
 
-pub(crate) const STREAM_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+pub(super) const STREAM_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
-/// Supported GGUF tensor dtypes preserved natively on CUDA device buffers.
+const GDN_SUFFIXES: &str = "attn_qkv_gate.weight ssm_beta_alpha.weight ssm_dt.bias ssm_a ssm_conv1d.weight ssm_norm.weight ssm_out.weight";
+const QSA_SUFFIXES: &str = "attn_q.weight attn_k.weight attn_v.weight attn_output.weight attn_q_norm.weight attn_k_norm.weight indexer.q_proj.weight indexer.k_proj.weight indexer.q_norm.weight indexer.k_norm.weight";
+const PLE_SUFFIXES: &str = "ple_key.weight ple_value.weight ple_norm_key.weight ple_norm_query.weight ple_norm_conv.weight ple_conv1d.weight";
+const NEXTN_SUFFIXES: &str = "nextn.enorm.weight nextn.hnorm.weight nextn.eh_proj.weight nextn.hc_head_norm.weight nextn.hc_head_down.weight nextn.hc_head_up.weight";
+
+/// Supported GGUF tensor dtypes preserved natively on `cudaMalloc` device buffers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Qwen4WeightDtype {
     /// 32-bit float (ggml type 0).
@@ -17,13 +24,21 @@ pub enum Qwen4WeightDtype {
     Q8_0,
     /// 4-bit K-quant super-block, 144 B / 256 elems (ggml type 12).
     Q4K,
+    /// 5-bit K-quant super-block, 176 B / 256 elems (ggml type 13).
+    Q5K,
+    /// 6-bit K-quant super-block, 210 B / 256 elems (ggml type 14).
+    Q6K,
+    /// 4-bit non-linear IQ quantization, 18 B / 32 elems (ggml type 20).
+    IQ4NL,
+    /// 4-bit extra-small IQ quantization, 136 B / 256 elems (ggml type 23).
+    IQ4XS,
     /// 16-bit brain float (ggml type 30).
     BF16,
 }
 
-/// Native device-resident tensor buffer with preserved GGUF dtype and dims.
+/// Native `cudaMalloc` device-resident tensor buffer with preserved GGUF dtype and dims.
 pub struct Qwen4DeviceTensor {
-    /// Device buffer holding raw GGUF bytes.
+    /// Device buffer holding raw GGUF bytes (`cuMemAlloc` / `cudaMalloc`, 241.24 GB/s GB10 winner).
     pub buf: GpuBuffer<u8>,
     /// Native storage dtype.
     pub dtype: Qwen4WeightDtype,
@@ -37,11 +52,44 @@ pub struct Qwen4LayerHcMoeDeviceWeights {
     pub tensors: BTreeMap<String, Qwen4DeviceTensor>,
 }
 
+/// Architectural role of an uploaded Qwen4 block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Qwen4BlockKind {
+    /// Gated DeltaNet recurrent trunk layer.
+    Gdn,
+    /// Full sparse-attention (QSA) trunk layer.
+    Qsa,
+    /// Trailing `blk.{n_layer}` (`nextn`) MTP speculative head block.
+    Mtp,
+}
+
+/// Device-resident weights for one complete Qwen4 block (HC + MoE + attn/GDN + optional PLE/MTP).
+pub struct Qwen4BlockDeviceWeights {
+    /// Block index in the GGUF (`0..block_count`).
+    pub layer: usize,
+    /// Block kind (`Gdn`, `Qsa`, or `Mtp`).
+    pub kind: Qwen4BlockKind,
+    /// Native `cudaMalloc` device buffers keyed by `blk.{layer}.<suffix>` suffix.
+    pub tensors: BTreeMap<String, Qwen4DeviceTensor>,
+}
+
+/// Full `cudaMalloc`-resident Qwen4 model weights (globals + all trunk blocks + optional MTP block).
+pub struct Qwen4ModelDeviceWeights {
+    /// Global tensors (`token_embd.weight`, `output.weight`, `output_hc_*`, `output_norm.weight`).
+    pub globals: BTreeMap<String, Qwen4DeviceTensor>,
+    /// Trunk decoder blocks `0..n_layer`.
+    pub blocks: Vec<Qwen4BlockDeviceWeights>,
+    /// Optional trailing `blk.{n_layer}` (`nextn`) MTP block.
+    pub mtp_block: Option<Qwen4BlockDeviceWeights>,
+    /// Exact total `cudaMalloc` device bytes uploaded across all tensors.
+    pub total_device_bytes: usize,
+}
+
 fn bad(name: &str, msg: impl std::fmt::Display) -> GpuError {
     GpuError::InvalidParameter(format!("{name}: {msg}"))
 }
 
-/// Validate dtype, row-major dims (`checked_mul`), and byte length before CUDA allocation.
+/// Validate dtype, row-major dims (`checked_mul`), and byte length before `cudaMalloc` allocation.
 pub fn validate_tensor_spec(
     name: &str,
     qt: u32,
@@ -54,6 +102,10 @@ pub fn validate_tensor_spec(
         1 => (F16, 1, 2),
         8 => (Q8_0, 32, 34),
         12 => (Q4K, 256, 144),
+        13 => (Q5K, 256, 176),
+        14 => (Q6K, 256, 210),
+        20 => (IQ4NL, 32, 18),
+        23 => (IQ4XS, 256, 136),
         30 => (BF16, 1, 2),
         _ => return Err(bad(name, format_args!("unsupported qtype {qt}"))),
     };
@@ -76,7 +128,7 @@ pub fn validate_tensor_spec(
     Ok((dtype, n))
 }
 
-pub(crate) fn upload_chunked(
+pub(super) fn upload_chunked(
     exec: &CudaExecutor,
     r: &Qwen4SplitReader,
     name: &str,
@@ -100,7 +152,7 @@ pub(crate) fn upload_chunked(
     })
 }
 
-/// Stream one Qwen4 layer's HC and MoE weights from `reader` onto CUDA device buffers.
+/// Stream one Qwen4 layer's HC and MoE weights from `reader` onto `cudaMalloc` device buffers.
 pub fn upload_qwen4_hc_moe_layer(
     exec: &mut CudaExecutor,
     reader: &Qwen4SplitReader,
@@ -109,8 +161,10 @@ pub fn upload_qwen4_hc_moe_layer(
     let mut tensors = BTreeMap::new();
     let mut push = |s: &str| -> Result<(), GpuError> {
         let n = format!("blk.{layer}.{s}.weight");
-        let t = upload_chunked(exec, reader, &n, STREAM_CHUNK_BYTES)?;
-        tensors.insert(format!("{s}.weight"), t);
+        tensors.insert(
+            format!("{s}.weight"),
+            upload_chunked(exec, reader, &n, STREAM_CHUNK_BYTES)?,
+        );
         Ok(())
     };
     for s in "hc_attn_norm hc_attn_up hc_ffn_norm hc_ffn_up ffn_gate_inp ffn_down_exps ffn_gate_inp_shexp ffn_gate_shexp ffn_up_shexp ffn_down_shexp".split_whitespace() {
@@ -124,73 +178,116 @@ pub fn upload_qwen4_hc_moe_layer(
     Ok(Qwen4LayerHcMoeDeviceWeights { tensors })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::gguf::test_factory::GGUFBuilder;
-    use std::fs;
-
-    #[test]
-    fn refuses_unsupported_dtype_overflow_and_size_mismatch() {
-        use Qwen4WeightDtype::*;
-        let c = |q, d: &[u64], l, w| assert_eq!(validate_tensor_spec("t", q, d, l).ok(), w);
-        c(10, &[256], 84, None);
-        c(0, &[u64::MAX, 4], 16, None);
-        c(0, &[0, 4], 0, None);
-        c(8, &[33], 34, None);
-        c(8, &[64], 67, None);
-        c(0, &[4], 16, Some((F32, 16)));
-        c(1, &[4, 8], 64, Some((F16, 64)));
-        c(8, &[2, 32], 68, Some((Q8_0, 68)));
-        c(12, &[2, 256], 288, Some((Q4K, 288)));
-        c(30, &[4, 8], 64, Some((BF16, 64)));
+fn push_block_suffixes(
+    exec: &CudaExecutor,
+    reader: &Qwen4SplitReader,
+    layer: usize,
+    suffixes: &str,
+    out: &mut BTreeMap<String, Qwen4DeviceTensor>,
+) -> Result<(), GpuError> {
+    for s in suffixes.split_whitespace() {
+        let full = format!("blk.{layer}.{s}");
+        out.insert(
+            s.to_string(),
+            upload_chunked(exec, reader, &full, STREAM_CHUNK_BYTES)?,
+        );
     }
-
-    #[test]
-    fn uploads_hc_moe_layer_from_two_shard_synthetic_gguf_and_roundtrips() {
-        let mut exec = crate::cuda_executor_or_skip!(0);
-        struct Rm(std::path::PathBuf);
-        impl Drop for Rm {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let dir = Rm(std::env::temp_dir().join(format!("q4w_{}", std::process::id())));
-        fs::create_dir_all(&dir.0).expect("mkdir");
-        let (f32s, h16) = (vec![1.5f32; 8], vec![0x3Cu8; 32]);
-        let q8: Vec<u8> = (0..544).map(|i| (i ^ 0x5A) as u8).collect();
-        let q4k: Vec<u8> = (0..288).map(|i| i as u8).collect();
-        let wr = |n: u32, b: GGUFBuilder| {
-            let p = dir.0.join(format!("s{n}.gguf"));
-            let g = b.add_u32("split.no", n).add_u32("split.count", 2);
-            fs::write(&p, g.add_u32("split.tensors.count", 15).build()).unwrap();
-            p
-        };
-        let mut b0 = GGUFBuilder::new();
-        for spec in "hc_attn_norm:0 hc_ffn_norm:0 ffn_gate_inp:0 ffn_gate_inp_shexp:0 hc_attn_up:30 hc_ffn_up:30 ffn_down_shexp:30 hc_attn_down_inject:1 hc_ffn_down_inject:1 ffn_gate_exps:8 ffn_down_exps:8 ffn_up_shexp:8 ffn_up_exps:12 ffn_gate_shexp:12".split_whitespace() {
-            let (s, q) = spec.split_once(':').unwrap();
-            let n = format!("blk.0.{s}.weight");
-            b0 = match q {
-                "0" => b0.add_f32_tensor(&n, &[8], &f32s),
-                "30" => b0.add_bf16_tensor(&n, &[2, 8], &h16),
-                "1" => b0.add_f16_tensor(&n, &[4, 4], &h16),
-                "8" => b0.add_q8_0_tensor(&n, &[16, 32], &q8),
-                _ => b0.add_q4_k_tensor(&n, &[2, 256], &q4k),
-            };
-        }
-        let b1 = GGUFBuilder::new().add_q8_0_tensor("per_layer_token_embd.weight", &[16, 32], &q8);
-        let r = Qwen4SplitReader::open(&[wr(0, b0), wr(1, b1)]).expect("open");
-        assert!(upload_qwen4_hc_moe_layer(&mut exec, &r, 99).is_err());
-        let w = upload_qwen4_hc_moe_layer(&mut exec, &r, 0).expect("upload");
-        let c = upload_chunked(&exec, &r, "blk.0.ffn_gate_shexp.weight", 64).expect("chunked");
-        let t8 = &w.tensors["ffn_down_exps.weight"];
-        use Qwen4WeightDtype::*;
-        assert_eq!((w.tensors.len(), t8.dtype, c.dtype), (14, Q8_0, Q4K));
-        assert_eq!(t8.dims, [16, 32]);
-        for (buf, want) in [(&t8.buf, &q8), (&c.buf, &q4k)] {
-            let mut got = vec![0u8; want.len()];
-            buf.copy_to_host(&mut got).expect("d2h");
-            assert_eq!(&got, want);
-        }
-    }
+    Ok(())
 }
+
+/// Upload one complete Qwen4 block (`Gdn`, `Qsa`, or `Mtp`) onto `cudaMalloc` device buffers.
+pub fn upload_qwen4_block(
+    exec: &mut CudaExecutor,
+    reader: &Qwen4SplitReader,
+    layer: usize,
+    kind: Qwen4BlockKind,
+    has_ple: bool,
+) -> Result<Qwen4BlockDeviceWeights, GpuError> {
+    let mut tensors = upload_qwen4_hc_moe_layer(exec, reader, layer)?.tensors;
+    let attn = match kind {
+        Qwen4BlockKind::Gdn => GDN_SUFFIXES,
+        Qwen4BlockKind::Qsa | Qwen4BlockKind::Mtp => QSA_SUFFIXES,
+    };
+    push_block_suffixes(exec, reader, layer, attn, &mut tensors)?;
+    if has_ple {
+        push_block_suffixes(exec, reader, layer, PLE_SUFFIXES, &mut tensors)?;
+    }
+    if kind == Qwen4BlockKind::Mtp {
+        push_block_suffixes(exec, reader, layer, NEXTN_SUFFIXES, &mut tensors)?;
+    }
+    Ok(Qwen4BlockDeviceWeights {
+        layer,
+        kind,
+        tensors,
+    })
+}
+
+/// Upload globals + all trunk blocks (`0..n_layer`) + optional `blk.{n_layer}` MTP block via `cudaMalloc`.
+pub fn upload_qwen4_model(
+    exec: &mut CudaExecutor,
+    reader: &Qwen4SplitReader,
+    include_mtp: bool,
+) -> Result<Qwen4ModelDeviceWeights, GpuError> {
+    let dims = reader
+        .locate("token_embd.weight")
+        .map(|l| l.dims.as_slice());
+    let meta =
+        Qwen4ExpGgufMeta::from_metadata(reader.metadata(), dims).map_err(|e| bad("qwen4exp", e))?;
+    let n_layer = usize::try_from(meta.n_layer).map_err(|_| bad("n_layer", "usize"))?;
+    let mut globals = BTreeMap::new();
+    for req in ["token_embd.weight", "output.weight"] {
+        globals.insert(
+            req.to_string(),
+            upload_chunked(exec, reader, req, STREAM_CHUNK_BYTES)?,
+        );
+    }
+    for opt in [
+        "output_hc_norm.weight",
+        "output_hc_down.weight",
+        "output_hc_up.weight",
+        "output_norm.weight",
+    ] {
+        if reader.locate(opt).is_some() {
+            globals.insert(
+                opt.to_string(),
+                upload_chunked(exec, reader, opt, STREAM_CHUNK_BYTES)?,
+            );
+        }
+    }
+    let mut blocks = Vec::with_capacity(n_layer);
+    for il in 0..n_layer {
+        let kind = if meta.recurrent.get(il) == Some(&true) {
+            Qwen4BlockKind::Gdn
+        } else {
+            Qwen4BlockKind::Qsa
+        };
+        let has_ple = meta.ple_layers.contains(&(il as u64));
+        blocks.push(upload_qwen4_block(exec, reader, il, kind, has_ple)?);
+    }
+    let mtp_block = if include_mtp && meta.nextn_predict_layers > 0 {
+        Some(upload_qwen4_block(
+            exec,
+            reader,
+            n_layer,
+            Qwen4BlockKind::Mtp,
+            false,
+        )?)
+    } else {
+        None
+    };
+    let sum_map =
+        |m: &BTreeMap<String, Qwen4DeviceTensor>| m.values().map(|t| t.buf.len()).sum::<usize>();
+    let total_device_bytes = sum_map(&globals)
+        + blocks.iter().map(|b| sum_map(&b.tensors)).sum::<usize>()
+        + mtp_block.as_ref().map_or(0, |b| sum_map(&b.tensors));
+    Ok(Qwen4ModelDeviceWeights {
+        globals,
+        blocks,
+        mtp_block,
+        total_device_bytes,
+    })
+}
+
+#[cfg(test)]
+#[path = "qwen4_weights_tests.rs"]
+mod tests;
