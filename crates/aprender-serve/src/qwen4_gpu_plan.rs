@@ -1,4 +1,18 @@
 //! Pure-CPU (always compiled, no CUDA feature required) validators for `qwen4_gpu_runner` (#8079).
+/// Supported GGUF tensor dtypes preserved natively on `cudaMalloc` device buffers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[rustfmt::skip]
+pub enum Qwen4WeightDtype {
+    #[doc = "32-bit float (ggml type 0)."] F32,
+    #[doc = "16-bit IEEE float (ggml type 1)."] F16,
+    #[doc = "8-bit block quantization, 34 B / 32 elems (ggml type 8)."] Q8_0,
+    #[doc = "4-bit K-quant super-block, 144 B / 256 elems (ggml type 12)."] Q4K,
+    #[doc = "5-bit K-quant super-block, 176 B / 256 elems (ggml type 13)."] Q5K,
+    #[doc = "6-bit K-quant super-block, 210 B / 256 elems (ggml type 14)."] Q6K,
+    #[doc = "4-bit non-linear IQ quantization, 18 B / 32 elems (ggml type 20)."] IQ4NL,
+    #[doc = "4-bit extra-small IQ quantization, 136 B / 256 elems (ggml type 23)."] IQ4XS,
+    #[doc = "16-bit brain float (ggml type 30)."] BF16,
+}
 #[rustfmt::skip]
 pub(crate) fn combine_launch_sync_generic<E: std::fmt::Display>(launch: Result<(), E>, sync: Result<(), E>, wrap: impl FnOnce(String) -> E) -> Result<(), E> {
     match (launch, sync) { (Err(e), Err(se)) => Err(wrap(format!("{e}; stream sync also failed: {se}"))), (Err(e), Ok(())) => Err(e), (Ok(()), Err(se)) => Err(se), (Ok(()), Ok(())) => Ok(()) }
@@ -6,10 +20,13 @@ pub(crate) fn combine_launch_sync_generic<E: std::fmt::Display>(launch: Result<(
 #[rustfmt::skip]
 pub(crate) fn to_u32_dim(v: usize, label: &str) -> Result<u32, String> { u32::try_from(v).map_err(|_| format!("{label} overflows u32")) }
 #[rustfmt::skip]
-pub(crate) fn dtype_tag_id(ggml_type: u32) -> u8 { match ggml_type { 8 => 1, 12 => 2, _ => 0 } }
+pub(crate) fn dtype_tag_for(dt: Qwen4WeightDtype) -> u8 { match dt { Qwen4WeightDtype::Q8_0 => 1, Qwen4WeightDtype::Q4K => 2, _ => 0 } }
 #[rustfmt::skip]
-pub(crate) fn check_layer_access(il: usize, n_blocks: usize, require_gdn: Option<bool>) -> Result<(), String> {
-    if il >= n_blocks { Err("invalid layer index".into()) } else if require_gdn == Some(false) { Err("layer is not GDN".into()) } else { Ok(()) }
+pub(crate) fn gdn_f32_flags(dt_b: Qwen4WeightDtype, ssm_a: Qwen4WeightDtype) -> (bool, bool) { (dt_b == Qwen4WeightDtype::F32, ssm_a == Qwen4WeightDtype::F32) }
+#[rustfmt::skip]
+pub(crate) fn select_layer<T>(blocks: &[T], il: usize, require_gdn: Option<bool>) -> Result<&T, String> {
+    let blk = blocks.get(il).ok_or_else(|| "invalid layer index".to_string())?;
+    if require_gdn == Some(false) { Err("layer is not GDN".into()) } else { Ok(blk) }
 }
 #[rustfmt::skip]
 pub(crate) fn checked_gdn_state_elems(nv: usize, dv: usize, dk: usize) -> Result<usize, String> { nv.checked_mul(dv).and_then(|v| v.checked_mul(dk)).ok_or_else(|| "state_elems overflow".into()) }

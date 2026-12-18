@@ -1,6 +1,6 @@
 use super::{
-    check_layer_access, checked_gdn_state_elems, combine_launch_sync_generic, dtype_tag_id,
-    plan_gdn_step, plan_moe_step, to_u32_dim,
+    checked_gdn_state_elems, combine_launch_sync_generic, dtype_tag_for, gdn_f32_flags,
+    plan_gdn_step, plan_moe_step, select_layer, to_u32_dim, Qwen4WeightDtype,
 };
 
 #[test]
@@ -8,20 +8,51 @@ fn plan_gdn_and_state_elems_refuse_every_mismatch_and_overflow() {
     assert_eq!(checked_gdn_state_elems(8, 32, 32).expect("valid"), 8192);
     assert_eq!(to_u32_dim(42, "dim").expect("u32 ok"), 42);
     assert_eq!(
+        to_u32_dim(u32::MAX as usize, "dim").expect("u32::MAX boundary ok"),
+        u32::MAX
+    );
+    assert_eq!(
         to_u32_dim(u32::MAX as usize + 1, "dim").unwrap_err(),
         "dim overflows u32"
     );
-    assert_eq!(dtype_tag_id(8), 1);
-    assert_eq!(dtype_tag_id(12), 2);
-    assert_eq!(dtype_tag_id(0), 0);
-    assert_eq!(check_layer_access(0, 2, Some(true)), Ok(()));
-    assert_eq!(check_layer_access(1, 2, None), Ok(()));
+    assert_eq!(dtype_tag_for(Qwen4WeightDtype::Q8_0), 1);
+    assert_eq!(dtype_tag_for(Qwen4WeightDtype::Q4K), 2);
+    for other in [
+        Qwen4WeightDtype::F32,
+        Qwen4WeightDtype::F16,
+        Qwen4WeightDtype::Q5K,
+        Qwen4WeightDtype::Q6K,
+        Qwen4WeightDtype::IQ4NL,
+        Qwen4WeightDtype::IQ4XS,
+        Qwen4WeightDtype::BF16,
+    ] {
+        assert_eq!(dtype_tag_for(other), 0);
+    }
     assert_eq!(
-        check_layer_access(2, 2, None).unwrap_err(),
+        gdn_f32_flags(Qwen4WeightDtype::F32, Qwen4WeightDtype::F32),
+        (true, true)
+    );
+    assert_eq!(
+        gdn_f32_flags(Qwen4WeightDtype::F16, Qwen4WeightDtype::F32),
+        (false, true)
+    );
+    assert_eq!(
+        gdn_f32_flags(Qwen4WeightDtype::F32, Qwen4WeightDtype::Q8_0),
+        (true, false)
+    );
+    assert_eq!(
+        gdn_f32_flags(Qwen4WeightDtype::BF16, Qwen4WeightDtype::Q4K),
+        (false, false)
+    );
+    let blocks = [10u32, 20u32];
+    assert_eq!(select_layer(&blocks, 0, Some(true)), Ok(&10));
+    assert_eq!(select_layer(&blocks, 1, None), Ok(&20));
+    assert_eq!(
+        select_layer(&blocks, 2, None).unwrap_err(),
         "invalid layer index"
     );
     assert_eq!(
-        check_layer_access(1, 2, Some(false)).unwrap_err(),
+        select_layer(&blocks, 1, Some(false)).unwrap_err(),
         "layer is not GDN"
     );
     assert!(checked_gdn_state_elems(usize::MAX, 2, 2)

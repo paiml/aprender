@@ -418,21 +418,22 @@ fn build_moe_specs_emits_expected_grids_blocks_and_ptx() {
     assert_eq!(d4_grid, (256, 1, 1));
     assert_eq!(d4_blk, (32, 1, 1));
 
-    // combine_launch_sync preserves original GpuError variant on single-side error and combines on both-Err.
-    use super::combine_launch_sync;
+    // combine_launch_sync_generic preserves original GpuError variant on single-side error and combines on both-Err.
+    use crate::qwen4_gpu_plan::combine_launch_sync_generic;
     use trueno_gpu::GpuError;
-    assert!(combine_launch_sync(Ok(()), Ok(())).is_ok());
+    assert!(combine_launch_sync_generic(Ok(()), Ok(()), super::bad).is_ok());
     assert!(matches!(
-        combine_launch_sync(Err(GpuError::DeviceNotFound(9, 1)), Ok(())),
+        combine_launch_sync_generic(Err(GpuError::DeviceNotFound(9, 1)), Ok(()), super::bad),
         Err(GpuError::DeviceNotFound(9, 1))
     ));
     assert!(matches!(
-        combine_launch_sync(Ok(()), Err(GpuError::DeviceNotFound(8, 1))),
+        combine_launch_sync_generic(Ok(()), Err(GpuError::DeviceNotFound(8, 1)), super::bad),
         Err(GpuError::DeviceNotFound(8, 1))
     ));
-    let both = combine_launch_sync(
+    let both = combine_launch_sync_generic(
         Err(GpuError::DeviceNotFound(9, 1)),
         Err(GpuError::DeviceNotFound(8, 1)),
+        super::bad,
     )
     .expect_err("both err");
     let msg = both.to_string();

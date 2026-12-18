@@ -13,28 +13,7 @@ const QSA_SUFFIXES: &str = "attn_q.weight attn_k.weight attn_v.weight attn_outpu
 const PLE_SUFFIXES: &str = "ple_key.weight ple_value.weight ple_norm_key.weight ple_norm_query.weight ple_norm_conv.weight ple_conv1d.weight";
 const NEXTN_SUFFIXES: &str = "nextn.enorm.weight nextn.hnorm.weight nextn.eh_proj.weight nextn.hc_head_norm.weight nextn.hc_head_down.weight nextn.hc_head_up.weight";
 
-/// Supported GGUF tensor dtypes preserved natively on `cudaMalloc` device buffers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Qwen4WeightDtype {
-    /// 32-bit float (ggml type 0).
-    F32,
-    /// 16-bit IEEE float (ggml type 1).
-    F16,
-    /// 8-bit block quantization, 34 B / 32 elems (ggml type 8).
-    Q8_0,
-    /// 4-bit K-quant super-block, 144 B / 256 elems (ggml type 12).
-    Q4K,
-    /// 5-bit K-quant super-block, 176 B / 256 elems (ggml type 13).
-    Q5K,
-    /// 6-bit K-quant super-block, 210 B / 256 elems (ggml type 14).
-    Q6K,
-    /// 4-bit non-linear IQ quantization, 18 B / 32 elems (ggml type 20).
-    IQ4NL,
-    /// 4-bit extra-small IQ quantization, 136 B / 256 elems (ggml type 23).
-    IQ4XS,
-    /// 16-bit brain float (ggml type 30).
-    BF16,
-}
+pub use crate::qwen4_gpu_plan::Qwen4WeightDtype;
 
 /// Native `cudaMalloc` device-resident tensor buffer with preserved GGUF dtype and dims.
 pub struct Qwen4DeviceTensor {
