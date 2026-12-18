@@ -102,22 +102,23 @@ fn run_throughput_gate(path: &Path, config: &QaConfig) -> Result<GateResult> {
     }
 }
 
-/// #3477: measure decode throughput for an architecture the dense loader
-/// refuses but the runtime serves (Qwen3.5 Gated DeltaNet — GPU #3090, CPU #3091).
+/// #3477: measure end-to-end throughput (prefill + decode) for an architecture the dense
+/// loader refuses but the runtime serves (Qwen3.5 Gated DeltaNet — GPU #3090, CPU #3091;
+/// Qwen4 `qwen4exp` — #8079).
 ///
 /// `throughput_gguf` builds the model with `OwnedQuantizedModel::from_mapped`,
-/// which refuses `qwen35`. This measures the path `apr run` actually takes —
+/// which refuses `qwen35`/`qwen4exp`. This measures the path `apr run` actually takes —
 /// including its BACKEND: the GPU is not disabled here, so on a cuda build with
-/// a device this is the hybrid's GPU decode rate, the number a user sees.
+/// a device this is the hybrid's GPU end-to-end rate, the number a user sees.
 /// `inference_ms` excludes model load, matching what `measure_generate_throughput`
 /// times on the dense path (the model is built outside the timed closure there).
 ///
-/// 128-token minimum, for the reason `measure_our_gguf_tps` already gives: each
-/// run re-prefills the prompt, so a short generation reports prefill cost as if
-/// it were decode — at the 32-token default the prompt's prefill is spread over
-/// too few tokens and the gate compares a rate that is mostly prefill (#3477).
-/// The threshold is untouched (10 tok/s for unasserted GGUF); what changes is
-/// that the number the gate compares is decode throughput.
+/// 128-token minimum on `qwen35`, for the reason `measure_our_gguf_tps` already gives:
+/// each run re-prefills the prompt, so a short generation amortizes prefill over fewer
+/// tokens (#3477). For `qwen4exp`, each timed run spans `reset + prefill + decode` and
+/// reports end-to-end throughput via `compute_e2e_tok_s`.
+/// The threshold is untouched (10 tok/s for unasserted GGUF); the gate compares this
+/// end-to-end (prefill + decode) throughput rate.
 #[cfg(feature = "inference")]
 fn throughput_runtime(path: &Path, config: &QaConfig) -> Result<(f64, &'static str)> {
     if super::qwen4_run::is_qwen4_gguf_path(path) {
