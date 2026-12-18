@@ -23,6 +23,7 @@ fn qwen4_hc_aux_ptx_and_grid_contract() {
     let p = ReExportPostDown::new(256, 4);
     assert_eq!(p.name(), "qwen4_hc_post_down");
     assert_eq!(p.grid(), (2, 1, 1));
+    assert_eq!(p.block(), (256, 1, 1));
     let pp = p.emit_ptx();
     assert!(pp.contains(".entry qwen4_hc_post_down"));
     assert!(pp.contains("is_inj:") && pp.matches("st.global.f32").count() == 2);
@@ -30,6 +31,10 @@ fn qwen4_hc_aux_ptx_and_grid_contract() {
     let m = ReExportMixSum::new(4, 2048);
     assert_eq!(m.name(), "qwen4_hc_stream_mix_sum");
     assert_eq!(m.grid(), (8, 1, 1));
+    assert_eq!(m.block(), (256, 1, 1));
+    assert_eq!(ReExportMixSum::new(4, 256).grid(), (1, 1, 1));
+    assert_eq!(ReExportMixSum::new(4, 257).grid(), (2, 1, 1));
+    assert_eq!(ReExportMixSum::new(4, 300).grid(), (2, 1, 1));
     let pm = m.emit_ptx();
     assert!(pm.contains(".entry qwen4_hc_stream_mix_sum"));
     assert!(pm.contains("s_loop:") && pm.contains("fma.rn.f32") && pm.contains("st.global.f32"));
@@ -37,9 +42,24 @@ fn qwen4_hc_aux_ptx_and_grid_contract() {
     let s = ReExportSwiglu::new(513);
     assert_eq!(s.name(), "qwen4_swiglu_vec");
     assert_eq!(s.grid(), (3, 1, 1));
+    assert_eq!(s.block(), (256, 1, 1));
     let ps = s.emit_ptx();
     assert!(ps.contains(".entry qwen4_swiglu_vec"));
     assert!(ps.contains("ex2.approx.f32") && ps.contains("st.global.f32"));
+
+    // Exact eps == 0.0 & accept-at-1 & u32::MAX boundary pairs
+    let r_zero_eps = Qwen4PerStreamRmsNormKernel::new(1, 1, 0.0);
+    assert_eq!(r_zero_eps.grid(), (1, 1, 1));
+    assert_eq!(r_zero_eps.block(), (256, 1, 1));
+    assert_eq!(r_zero_eps.shared_mem_bytes(), 32);
+    let _ = Qwen4PerStreamRmsNormKernel::new(65535, 65537, 0.0);
+    assert_eq!(Qwen4HcPostDownKernel::new(1, 1).grid(), (1, 1, 1));
+    assert_eq!(
+        Qwen4HcPostDownKernel::new(u32::MAX - 1, 1).block(),
+        (256, 1, 1)
+    );
+    assert_eq!(Qwen4HcStreamMixSumKernel::new(1, 1).grid(), (1, 1, 1));
+    assert_eq!(Qwen4SwigluVecKernel::new(1).grid(), (1, 1, 1));
     assert_eq!(pr, EXPECTED_RMS_PTX, "PerStreamRmsNorm exact PTX mismatch");
     assert_eq!(pp, EXPECTED_POST_DOWN_PTX, "HcPostDown exact PTX mismatch");
     assert_eq!(
@@ -65,6 +85,12 @@ fn rms_refuses_zero_h() {
 #[should_panic(expected = "eps must be non-negative")]
 fn rms_refuses_negative_eps() {
     let _ = Qwen4PerStreamRmsNormKernel::new(4, 64, -1e-6);
+}
+
+#[test]
+#[should_panic(expected = "eps must be non-negative")]
+fn rms_refuses_nan_eps() {
+    let _ = Qwen4PerStreamRmsNormKernel::new(4, 64, f32::NAN);
 }
 
 #[test]
