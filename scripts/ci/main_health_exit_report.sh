@@ -182,7 +182,7 @@ main() {
     esac
   done
   [[ "$days" =~ ^[1-9][0-9]*$ ]] || { printf 'ERROR: invalid --days: %s\n' "$days" >&2; exit 2; }
-  if [ -z "$as_of" ]; then as_of=$(date -u +%Y-%m-%d)
+  if [ -z "$as_of" ]; then as_of=$(date -u +%Y-%m-%d) # bashrs disable-line=DET002
   elif ! [[ "$as_of" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then printf 'ERROR: invalid --as-of: %s\n' "$as_of" >&2; exit 2; fi
   [ -n "$jsonl_file" ] || usage
   run_report "$days" "$strict" "$as_of" "$jsonl_file"

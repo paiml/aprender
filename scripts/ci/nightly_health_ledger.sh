@@ -174,7 +174,7 @@ main() {
   fi
 
   local window_days="" as_of="" tsv_file=""
-  as_of="$(date -u +%Y-%m-%d)"
+  as_of="$(date -u +%Y-%m-%d)" # bashrs disable-line=DET002
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --window-days) [[ $# -ge 2 ]] || die_input "missing value for --window-days"; window_days="$2"; shift 2 ;;
