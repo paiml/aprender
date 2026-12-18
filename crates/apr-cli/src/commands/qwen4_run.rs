@@ -15,6 +15,15 @@ pub(crate) fn is_qwen4_gguf_path(path: &Path) -> bool {
 }
 
 #[cfg(feature = "inference")]
+pub(crate) fn compute_e2e_tok_s(tokens: usize, elapsed_ms: f64) -> f64 {
+    if elapsed_ms > 0.0 {
+        tokens as f64 / (elapsed_ms / 1000.0)
+    } else {
+        0.0
+    }
+}
+
+#[cfg(feature = "inference")]
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub(crate) struct Qwen4RunTelemetry {
     pub(crate) backend: &'static str,
@@ -171,11 +180,7 @@ impl Qwen4CpuSession {
             (toks, tel)
         };
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        let e2e_tok_s = if elapsed_ms > 0.0 {
-            generated.len() as f64 / (elapsed_ms / 1000.0)
-        } else {
-            0.0
-        };
+        let e2e_tok_s = compute_e2e_tok_s(generated.len(), elapsed_ms);
         let text = self.gguf.decode(&generated);
         let tel = Qwen4RunTelemetry {
             backend: "cpu",
