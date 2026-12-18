@@ -62,8 +62,12 @@ fn qwen4_decode_graph_capture_replay_matches_eager_and_supports_inplace_routing(
     )
     .expect("runner");
 
-    // Fail-closed before capture.
+    // Fail-closed before capture and on undersized buffers (soundness check).
     assert!(runner.replay(&stream).is_err());
+    let mut bad_bufs = build_buffers(&ctx, n_embd, n_ff, n_exp, top_k);
+    bad_bufs.top_ids = GpuBuffer::from_host(&ctx, &[0u32]).expect("short ids");
+    assert!(runner.launch_eager(&stream, &bad_bufs, false).is_err());
+    assert!(runner.capture(&stream, bad_bufs, false).is_err());
 
     // 1. Eager reference output for routing [0, 2, sentinel].
     runner.launch_eager(&stream, &bufs, true).expect("eager1");
@@ -71,15 +75,20 @@ fn qwen4_decode_graph_capture_replay_matches_eager_and_supports_inplace_routing(
     let mut eager1 = vec![0.0f32; n_embd];
     bufs.out.copy_to_host(&mut eager1).expect("d2h eager1");
 
-    // 2. Capture graph + replay without re-capturing -> exact bit parity.
+    // 2. Transfer ownership of buffers into capture + replay -> exact bit parity.
     bufs.out
         .copy_from_host(&vec![0.0f32; n_embd])
         .expect("zero");
-    runner.capture(&stream, &bufs, true).expect("capture");
+    runner.capture(&stream, bufs, true).expect("capture");
     runner.replay(&stream).expect("replay1");
     stream.synchronize().expect("sync2");
     let mut graph1 = vec![0.0f32; n_embd];
-    bufs.out.copy_to_host(&mut graph1).expect("d2h graph1");
+    runner
+        .buffers()
+        .expect("owned bufs")
+        .out
+        .copy_to_host(&mut graph1)
+        .expect("d2h graph1");
     assert_eq!(
         graph1, eager1,
         "captured graph replay must match eager bit-for-bit"
@@ -89,25 +98,33 @@ fn qwen4_decode_graph_capture_replay_matches_eager_and_supports_inplace_routing(
     assert_eq!(runner.telemetry.replay_count, 1);
     assert_eq!(runner.telemetry.total_launches(), 4);
 
-    // 3. Mutate device-side indirect routing [1, 3, 0] and replay WITHOUT re-capture.
-    bufs.top_ids
-        .copy_from_host(&[1u32, 3u32, 0u32])
-        .expect("ids2");
-    bufs.top_weights
-        .copy_from_host(&[0.5f32, 0.3, 0.2])
-        .expect("wts2");
+    // 3. Mutate owned device-side indirect routing [1, 3, 0] in place and replay WITHOUT re-capture.
+    runner
+        .update_routing(&[1u32, 3u32, 0u32], &[0.5f32, 0.3, 0.2])
+        .expect("update_routing");
     runner.replay(&stream).expect("replay2");
     stream.synchronize().expect("sync3");
     let mut graph2 = vec![0.0f32; n_embd];
-    bufs.out.copy_to_host(&mut graph2).expect("d2h graph2");
+    runner
+        .buffers()
+        .expect("owned bufs")
+        .out
+        .copy_to_host(&mut graph2)
+        .expect("d2h graph2");
 
-    bufs.out
-        .copy_from_host(&vec![0.0f32; n_embd])
-        .expect("zero2");
-    runner.launch_eager(&stream, &bufs, true).expect("eager2");
+    let mut bufs2 = build_buffers(&ctx, n_embd, n_ff, n_exp, top_k);
+    bufs2
+        .top_ids
+        .copy_from_host(&[1u32, 3u32, 0u32])
+        .expect("ids2b");
+    bufs2
+        .top_weights
+        .copy_from_host(&[0.5f32, 0.3, 0.2])
+        .expect("wts2b");
+    runner.launch_eager(&stream, &bufs2, true).expect("eager2");
     stream.synchronize().expect("sync4");
     let mut eager2 = vec![0.0f32; n_embd];
-    bufs.out.copy_to_host(&mut eager2).expect("d2h eager2");
+    bufs2.out.copy_to_host(&mut eager2).expect("d2h eager2");
     assert_eq!(
         graph2, eager2,
         "in-place indirect routing replay must match eager"
@@ -147,7 +164,9 @@ fn qwen4_slot_cursor_and_mtp_verify_accept_and_rollback_on_device() {
     assert_eq!(runner.telemetry.mtp_drafts_accepted, 1);
     assert_eq!(runner.telemetry.mtp_rollbacks, 1);
 
-    // Reject without checkpoint fails closed; overflow max_seq fails closed.
+    // Reject/commit without checkpoint fail closed; exact max_seq boundary accepted, +1 refused.
     assert!(runner.cursor.rollback_mtp_reject().is_err());
-    assert!(runner.cursor.advance(100).is_err());
+    assert!(runner.cursor.commit_mtp_accept(2).is_err());
+    assert_eq!(runner.cursor.advance(13).expect("at max_seq=16"), 16);
+    assert!(runner.cursor.advance(1).is_err());
 }
