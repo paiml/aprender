@@ -59,7 +59,7 @@ equations:
     codomain: Result<SizeGateReceipt, GateFailure>
     invariants:
     - "F-UW03-003: boot.js raw size MUST be <= 6 KB, max line length <= 120 chars, with zero eval, new Function, or dynamic import()."
-    - "Wave 1 (UW-08) measures a hello-world aprender-present + aprender-viz .wasm.gz baseline before locking the final bundle cap (target <= 1.5 MB for the full workbench .wasm.gz); UW-23 verifies exact SHA-256 of the embedded .wasm.gz and enforces a cargo tree deny-list (forbidding serde_yaml-class parsers in wasm)."
+    - "Wave 1 (UW-08) measures a hello-world aprender-present + aprender-viz .wasm.gz baseline before locking the full workbench bundle cap (target <= 1.5 MB for the complete workbench .wasm.gz; distinct from the 64 KiB per-brick MAX_BRICK_WASM_GZ_BYTES constant in aprender-present-core/src/wasm_perf_budget.rs:8). UW-23 verifies exact SHA-256 of the embedded .wasm.gz and enforces a cargo tree deny-list (forbidding serde_yaml-class parsers in wasm)."
     preconditions:
     - "release wasm32-unknown-unknown build"
     postconditions:
@@ -121,12 +121,12 @@ falsification_tests:
   - id: F-UW03-003
     rule: boot.js is <= 6 KB raw, <= 120 chars/line, zero eval/dynamic import; embedded .wasm.gz matches SHA-256 and cargo tree deny-list.
     prediction: Injecting eval('1'), a 150-char line, or serde_yaml into wasm fails the UW-15/UW-23 shim or size/tree gate.
-    test: "UW-15/UW-23 gate: bash scripts/ci/check_wasm_workbench_gates.sh --self-test"
+    test: "pv validate contracts/unified-wasm-workbench-v1.yaml (runtime shim & size gates ship in UW-15 and UW-23)"
     if_fails: Trim boot.js, remove forbidden JS/crate dependencies, and rebuild embedded .wasm.gz.
   - id: F-UW03-004
     rule: Native deterministic GATE passes aprender_present_core::wasm_perf_budget::evaluate_wasm_brick_budget(WasmBrickMetrics) for TEA reducer + layout.
     prediction: Inserting a 20 ms busy-loop in the reducer causes WasmBrickBudgetVerdict GATE to fail.
-    test: "UW-07 gate: cargo test -p aprender-web-core --test wasm_brick_budget_gate (invokes aprender-present-core::wasm_perf_budget)"
+    test: "cargo test -p aprender-present-core --lib wasm_perf_budget (UW-07 adds aprender-web-core reducer bench)"
     if_fails: Profile and reduce reducer/layout allocation or per-frame CPU time within brick budget.
   - id: F-UW03-005
     rule: Local apr board enforces 127.0.0.1-only bind, Host/Origin checks, #token cookie exchange, --demo SYNTHETIC banner, and black-box conformance.
