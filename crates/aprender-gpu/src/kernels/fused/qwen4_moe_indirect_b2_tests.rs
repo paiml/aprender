@@ -154,13 +154,13 @@ fn down_shared2_refuses_zero_top_k() {
 #[test]
 #[should_panic(expected = "top_k * n_ff overflow")]
 fn gate_up2_refuses_slot_overflow() {
-    let _ = Qwen4MoeIndirectGateUpSwiglu2Kernel::new(32, 1 << 20, 4, 4097);
+    let _ = Qwen4MoeIndirectGateUpSwiglu2Kernel::new(32, 1 << 31, 4, 2);
 }
 
 #[test]
 #[should_panic(expected = "top_k * n_ff overflow")]
 fn down_shared2_refuses_slot_overflow() {
-    let _ = Qwen4MoeIndirectDownShared2Kernel::new(32, 1 << 20, 4, 4097);
+    let _ = Qwen4MoeIndirectDownShared2Kernel::new(32, 1 << 31, 4, 2);
 }
 
 #[test]
