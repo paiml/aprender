@@ -23,7 +23,6 @@ The exit gate column of each row states exactly the three gates. Non-speed bars 
 | 0.77.0 | serve parity, first run (shipped) | #7285 #7478 #7484 #7569 #7667 | main CI, downstream CI, clean-room-p1 | #7285 cosine at or above 0.99 | #7667 |
 | 0.78.0 | First Run + /v1/messages & /v1/responses wire-compat (shipped) | #8025 #8026 #8027 #8028 | main CI, downstream CI, clean-room-p1 | a receipt per post-3.5 Qwen model, 0 refused, cosine at or above 0.99 | none |
 | 0.79.0 | Speed Parity (shipped; see v0.79.0-speed-parity-spec.md) | #8016 #8017 #8018 | main CI, downstream CI, clean-room-p1 | baseline receipt before any optimisation; G3 green | G1 G2 C3 as baseline |
-| 0.79.1 | shipped (`a36e42231b`, 83/83 crates on crates.io) | — | main CI, downstream CI, clean-room-p1 | — | — |
 | 0.80.0 | speed optimisation 1 / MAIN-TRUST and WIRED-OR-GONE | #8989 #8019 #8020 #8021 | main CI, downstream CI, clean-room-p1 | none | G1 at 0.75x to 0.99x, open on its issue with receipt; G2 and C3 bars with receipt under evidence/ |
 | 0.81.0 | speed parity / AGENT-GATEWAY | #8991 #8022 #8023 | main CI, downstream CI, clean-room-p1 | none | G1 speed bar at or above 1.0x in every cell; if not reached, ships red with interleaved receipt (R123) |
 | 0.82.0 | presentar, probar accessibility / QUANT-AND-EVAL | #8990 #7888 #7889 #7556 #7558 | main CI, downstream CI, clean-room-p1 | none | #7558 |
