@@ -68,7 +68,7 @@ fn qwen4_shexp_b2_and_init_streams_ptx_contract() {
     assert_eq!(ReExportInit::new(1, 256).grid(), (1, 1, 1));
     assert_eq!(ReExportInit::new(1, 257).grid(), (2, 1, 1));
     assert_eq!(ReExportInit::new(1, 513).grid(), (3, 1, 1));
-    let _ = ReExportInit::new(65535, 65537); // 65535 * 65537 == u32::MAX
+    assert_eq!(ReExportInit::new(65535, 65537).grid(), (16_777_216, 1, 1)); // u32::MAX.div_ceil(256)
     let i = ReExportInit::new(4, 73);
     assert_eq!(i.name(), "qwen4_init_streams");
     assert_eq!(i.grid(), (2, 1, 1));
@@ -138,7 +138,19 @@ fn init_streams_refuses_zero_h() {
 #[test]
 #[should_panic(expected = "c * h overflow")]
 fn init_streams_refuses_overflow() {
-    let _ = Qwen4InitStreamsKernel::new(65536, 65536);
+    let _ = Qwen4InitStreamsKernel::new(65537, 65537); // wraps to 131073 != 0
+}
+
+#[test]
+#[should_panic(expected = "c * h overflow")]
+fn init_streams_refuses_overflow_small_c() {
+    let _ = Qwen4InitStreamsKernel::new(2, 1 << 31);
+}
+
+#[test]
+#[should_panic(expected = "c * h overflow")]
+fn init_streams_refuses_overflow_large_c() {
+    let _ = Qwen4InitStreamsKernel::new(1 << 31, 2);
 }
 
 #[cfg(feature = "cuda")]
