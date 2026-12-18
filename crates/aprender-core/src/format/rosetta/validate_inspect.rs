@@ -417,6 +417,13 @@ impl RosettaStone {
             .iter()
             .try_fold(1usize, |a, &d| a.checked_mul(d))
             .ok_or_else(|| err(format!("Tensor '{}' shape {:?} overflows", meta.name, shape)))?;
+        if n > crate::format::gguf::reader::MAX_TENSOR_ELEMENTS {
+            return Err(err(format!(
+                "Tensor '{}' has {n} elements, exceeds max {}",
+                meta.name,
+                crate::format::gguf::reader::MAX_TENSOR_ELEMENTS
+            )));
+        }
         let gt = trueno_quant::GgmlType::try_from_id(meta.dtype)
             .map_err(|e| err(format!("Tensor '{}' unsupported dtype {}: {e}", meta.name, meta.dtype)))?;
         let size_bytes = (n / gt.block_size())

@@ -580,6 +580,19 @@ mod gguf_header_only_tests {
             .expect("set sparse len");
     }
 
+    struct CountingReader<R> {
+        inner: R,
+        bytes_read: std::rc::Rc<std::cell::Cell<u64>>,
+    }
+
+    impl<R: std::io::Read> std::io::Read for CountingReader<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.bytes_read.set(self.bytes_read.get() + n as u64);
+            Ok(n)
+        }
+    }
+
     #[test]
     fn gguf_header_only_reads_zero_tensor_payload_bytes() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -588,8 +601,18 @@ mod gguf_header_only_tests {
         let bytes = elems * 4;
         write_sparse_gguf(&path, elems, bytes);
 
-        let reader = GgufReader::from_file_header(&path).expect("header-only parse");
-        assert!(reader.data.len() <= (16 << 20));
+        let counter = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let cr = CountingReader {
+            inner: File::open(&path).expect("open sparse gguf"),
+            bytes_read: std::rc::Rc::clone(&counter),
+        };
+        let reader = GgufReader::from_reader_header(cr).expect("header-only parse");
+        assert!(
+            counter.get() <= reader.data_offset as u64,
+            "read {} bytes > data_offset {} (touched tensor payload)",
+            counter.get(),
+            reader.data_offset
+        );
 
         let report = RosettaStone::new()
             .inspect(&path)
@@ -604,12 +627,15 @@ mod gguf_header_only_tests {
     }
 
     #[test]
-    fn gguf_header_only_still_refuses_truncated_file() {
+    fn gguf_header_only_still_refuses_truncated_and_oversized_elements() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("truncated.gguf");
-        write_sparse_gguf(&path, 16 * 1024 * 1024, 4096);
+        let trunc = dir.path().join("truncated.gguf");
+        write_sparse_gguf(&trunc, 16 * 1024 * 1024, 4096);
+        assert!(RosettaStone::new().inspect(&trunc).is_err());
+        assert!(list_tensors(&trunc, TensorListOptions::new()).is_err());
 
-        assert!(RosettaStone::new().inspect(&path).is_err());
-        assert!(list_tensors(&path, TensorListOptions::new()).is_err());
+        let huge = dir.path().join("huge_elems.gguf");
+        write_sparse_gguf(&huge, 4_000_000_001, 4_000_000_001 * 4);
+        assert!(RosettaStone::new().inspect(&huge).is_err());
     }
 }
