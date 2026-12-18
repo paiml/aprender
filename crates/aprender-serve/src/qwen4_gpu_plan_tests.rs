@@ -1,4 +1,4 @@
-use super::{checked_gdn_state_elems, combine_errors, plan_gdn_step, plan_moe_step};
+use super::{checked_gdn_state_elems, plan_gdn_step, plan_moe_step};
 
 #[test]
 fn plan_gdn_and_state_elems_refuse_every_mismatch_and_overflow() {
@@ -6,11 +6,30 @@ fn plan_gdn_and_state_elems_refuse_every_mismatch_and_overflow() {
     assert!(checked_gdn_state_elems(usize::MAX, 2, 2)
         .unwrap_err()
         .contains("state_elems overflow"));
+    assert!(
+        checked_gdn_state_elems(1usize << 32, 1usize << 16, 1usize << 17)
+            .unwrap_err()
+            .contains("state_elems overflow")
+    );
 
     assert_eq!(
         plan_gdn_step(2, 32, 8, 32, [64, 64, 256, 8, 8], true, true, 32, 32).expect("valid gdn"),
         (64, 256)
     );
+    let nv_ovf = 1usize << 62;
+    assert!(plan_gdn_step(
+        1,
+        1,
+        nv_ovf,
+        1,
+        [1, 1, nv_ovf, nv_ovf, nv_ovf],
+        true,
+        true,
+        0,
+        0
+    )
+    .unwrap_err()
+    .contains("nv byte size overflow"));
     for (nk, dk, nv, dv, lens, dt_f32, a_f32, dt_b, a_b, needle) in [
         (
             usize::MAX,
@@ -152,23 +171,22 @@ fn plan_gdn_and_state_elems_refuse_every_mismatch_and_overflow() {
 
 #[test]
 fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
+    let q8 = [1u8; 4];
+    let q4 = [2u8; 4];
     let q8_w = [4 * 32 * 2 * 34, 4 * 32 * 2 * 34, 4 * 64 * 34, 64 * 34];
     assert_eq!(
-        plan_moe_step(true, true, 64, 32, 4, 2, [64, 2, 32], &[0, 3], q8_w).expect("exact Q8_0"),
+        plan_moe_step(q8, 64, 32, 4, 2, [64, 2, 32], &[0, 3], q8_w).expect("exact Q8_0"),
         (64, 32, 4, 2, 64)
     );
     let q4_w = [4 * 256 * 144, 4 * 256 * 144, 4 * 256 * 144, 256 * 144];
     assert_eq!(
-        plan_moe_step(false, true, 256, 256, 4, 2, [256, 2, 256], &[0, 3], q4_w)
-            .expect("exact Q4K"),
+        plan_moe_step(q4, 256, 256, 4, 2, [256, 2, 256], &[0, 3], q4_w).expect("exact Q4K"),
         (256, 256, 4, 2, 512)
     );
-    // Exact gridDim.y = 65535 boundary accepted; 65536 refused.
     let ids_max = vec![0u32; 65_535];
     assert_eq!(
         plan_moe_step(
-            true,
-            true,
+            q8,
             32,
             32,
             65_535,
@@ -184,23 +202,20 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
     for idx in 0..4 {
         let mut s8 = q8_w;
         s8[idx] -= 1;
-        assert!(
-            plan_moe_step(true, true, 64, 32, 4, 2, [64, 2, 32], &[0, 3], s8)
-                .unwrap_err()
-                .contains("shorter than expected")
-        );
+        assert!(plan_moe_step(q8, 64, 32, 4, 2, [64, 2, 32], &[0, 3], s8)
+            .unwrap_err()
+            .contains("shorter than expected"));
         let mut s4 = q4_w;
         s4[idx] -= 1;
         assert!(
-            plan_moe_step(false, true, 256, 256, 4, 2, [256, 2, 256], &[0, 3], s4)
+            plan_moe_step(q4, 256, 256, 4, 2, [256, 2, 256], &[0, 3], s4)
                 .unwrap_err()
                 .contains("shorter than expected")
         );
     }
-    for (is_q8, valid_dt, ne, nf, nx, tk, lens, ids, needle) in [
+    for (dts, ne, nf, nx, tk, lens, ids, needle) in [
         (
-            true,
-            false,
+            [0, 0, 0, 0],
             64,
             32,
             4,
@@ -210,30 +225,39 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
             "uniform Q8_0 or Q4_K",
         ),
         (
-            true,
-            true,
-            64,
-            32,
-            0,
-            1,
-            [64, 1, 32],
-            &[0],
-            "top_k must be in 1..=",
-        ),
-        (
-            true,
-            true,
+            [1, 2, 1, 1],
             64,
             32,
             4,
-            0,
-            [64, 0, 32],
-            &[],
-            "top_k must be in 1..=",
+            2,
+            [64, 2, 32],
+            &[0, 1],
+            "uniform Q8_0 or Q4_K",
         ),
         (
-            true,
-            true,
+            [1, 1, 2, 1],
+            64,
+            32,
+            4,
+            2,
+            [64, 2, 32],
+            &[0, 1],
+            "uniform Q8_0 or Q4_K",
+        ),
+        (
+            [1, 1, 1, 2],
+            64,
+            32,
+            4,
+            2,
+            [64, 2, 32],
+            &[0, 1],
+            "uniform Q8_0 or Q4_K",
+        ),
+        (q8, 64, 32, 0, 1, [64, 1, 32], &[0], "top_k must be in 1..="),
+        (q8, 64, 32, 4, 0, [64, 0, 32], &[], "top_k must be in 1..="),
+        (
+            q8,
             64,
             32,
             4,
@@ -243,8 +267,7 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
             "top_k must be in 1..=",
         ),
         (
-            true,
-            true,
+            q8,
             64,
             32,
             70_000,
@@ -254,8 +277,7 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
             "top_k must be in 1..=",
         ),
         (
-            true,
-            true,
+            q8,
             64,
             32,
             4,
@@ -265,8 +287,7 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
             "slice length mismatch",
         ),
         (
-            true,
-            true,
+            q8,
             64,
             32,
             4,
@@ -276,8 +297,7 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
             "slice length mismatch",
         ),
         (
-            true,
-            true,
+            q8,
             64,
             32,
             4,
@@ -286,31 +306,10 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
             &[0, 1],
             "slice length mismatch",
         ),
+        (q8, 64, 32, 4, 2, [64, 2, 32], &[0], "slice length mismatch"),
+        (q8, 64, 32, 4, 2, [64, 2, 32], &[4, 1], "out of range"),
         (
-            true,
-            true,
-            64,
-            32,
-            4,
-            2,
-            [64, 2, 32],
-            &[0],
-            "slice length mismatch",
-        ),
-        (
-            true,
-            true,
-            64,
-            32,
-            4,
-            2,
-            [64, 2, 32],
-            &[4, 1],
-            "out of range",
-        ),
-        (
-            true,
-            true,
+            q8,
             (u32::MAX as usize) + 1,
             32,
             4,
@@ -320,8 +319,7 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
             "overflows u32",
         ),
         (
-            true,
-            true,
+            q8,
             64,
             (u32::MAX as usize) + 1,
             4,
@@ -331,8 +329,7 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
             "overflows u32",
         ),
         (
-            true,
-            true,
+            q8,
             64,
             32,
             (u32::MAX as usize) + 1,
@@ -341,35 +338,14 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
             &[0],
             "overflows u32",
         ),
-        (true, true, 0, 32, 4, 1, [0, 1, 32], &[0], "not aligned"),
-        (true, true, 64, 0, 4, 1, [64, 1, 0], &[0], "not aligned"),
-        (true, true, 65, 32, 4, 1, [65, 1, 32], &[0], "not aligned"),
-        (true, true, 64, 33, 4, 1, [64, 1, 33], &[0], "not aligned"),
+        (q8, 0, 32, 4, 1, [0, 1, 32], &[0], "not aligned"),
+        (q8, 64, 0, 4, 1, [64, 1, 0], &[0], "not aligned"),
+        (q8, 65, 32, 4, 1, [65, 1, 32], &[0], "not aligned"),
+        (q8, 64, 33, 4, 1, [64, 1, 33], &[0], "not aligned"),
+        (q4, 128, 256, 4, 1, [128, 1, 256], &[0], "not aligned"),
+        (q4, 256, 128, 4, 1, [256, 1, 128], &[0], "not aligned"),
         (
-            false,
-            true,
-            128,
-            256,
-            4,
-            1,
-            [128, 1, 256],
-            &[0],
-            "not aligned",
-        ),
-        (
-            false,
-            true,
-            256,
-            128,
-            4,
-            1,
-            [256, 1, 128],
-            &[0],
-            "not aligned",
-        ),
-        (
-            true,
-            true,
+            q8,
             1usize << 31,
             1usize << 31,
             4,
@@ -379,18 +355,7 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
             "overflow",
         ),
     ] {
-        let e = plan_moe_step(is_q8, valid_dt, ne, nf, nx, tk, lens, ids, [usize::MAX; 4])
-            .expect_err("refuse");
+        let e = plan_moe_step(dts, ne, nf, nx, tk, lens, ids, [usize::MAX; 4]).expect_err("refuse");
         assert!(e.contains(needle), "expected {needle} in {e}");
     }
-
-    assert_eq!(combine_errors(Ok(()), Ok(9u32)).expect("ok"), 9);
-    assert!(combine_errors::<()>(Err("l".into()), Ok(()))
-        .unwrap_err()
-        .contains("l"));
-    assert!(combine_errors::<()>(Ok(()), Err("s".into()))
-        .unwrap_err()
-        .contains("s"));
-    let both = combine_errors::<()>(Err("l".into()), Err("s".into())).unwrap_err();
-    assert!(both.contains("l") && both.contains("stream sync also failed") && both.contains("s"));
 }
