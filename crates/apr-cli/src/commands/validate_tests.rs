@@ -850,6 +850,52 @@ fn min_score_is_refused_when_no_check_ran() {
     );
 }
 
+#[test]
+fn validate_gguf_checksum_passes_and_rejects_corrupt_and_non_gguf() {
+    use aprender::format::gguf::{export_tensors_to_gguf, GgmlType, GgufTensor, GgufValue};
+    use tempfile::NamedTempFile;
+
+    let mut gguf_file = NamedTempFile::with_suffix(".gguf").expect("temp gguf");
+    let data: Vec<u8> = [1.0f32, 2.0, 3.0, 4.0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let tensor = GgufTensor {
+        name: "blk.0.attn_norm.weight".to_string(),
+        shape: vec![4],
+        dtype: GgmlType::F32,
+        data,
+    };
+    let meta = vec![(
+        "general.architecture".to_string(),
+        GgufValue::String("qwen35".to_string()),
+    )];
+    export_tensors_to_gguf(&mut gguf_file, &[tensor], &meta).expect("export gguf");
+
+    // Both human and JSON --checksum paths succeed on valid GGUF.
+    run_with_checksum(gguf_file.path(), false, false, None, false, false, true)
+        .expect("gguf --checksum text");
+    run_with_checksum(gguf_file.path(), false, false, None, true, false, true)
+        .expect("gguf --checksum json");
+
+    // Truncated GGUF fails --checksum cleanly.
+    let mut bad_gguf = NamedTempFile::with_suffix(".gguf").expect("bad gguf");
+    std::io::Write::write_all(&mut bad_gguf, b"GGUF\x03\x00\x00\x00").expect("write");
+    let err = run_with_checksum(bad_gguf.path(), false, false, None, false, false, true)
+        .expect_err("truncated gguf must fail --checksum");
+    assert!(format!("{err}").contains("XXH64 checksum failed"), "{err}");
+
+    // Non-GGUF file rejects --checksum explicitly.
+    let mut st_file = NamedTempFile::with_suffix(".safetensors").expect("st");
+    std::io::Write::write_all(&mut st_file, b"\x02\x00\x00\x00\x00\x00\x00\x00{}").expect("write");
+    let err = run_with_checksum(st_file.path(), false, false, None, false, false, true)
+        .expect_err("safetensors must reject --checksum");
+    assert!(
+        format!("{err}").contains("only supported for GGUF"),
+        "{err}"
+    );
+}
+
 // Issue #2612: truncated `.apr` must not validate clean.
 #[path = "validate_tests_truncation_2612.rs"]
 mod validate_tests_truncation_2612;

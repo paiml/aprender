@@ -24,6 +24,19 @@ pub(crate) fn run(
     json: bool,
     skip_contract: bool,
 ) -> Result<(), CliError> {
+    run_with_checksum(path, quality, strict, min_score, json, skip_contract, false)
+}
+
+/// Run the validate command with optional GGUF XXH64 tensor checksum (`--checksum`).
+pub(crate) fn run_with_checksum(
+    path: &Path,
+    quality: bool,
+    strict: bool,
+    min_score: Option<u8>,
+    json: bool,
+    skip_contract: bool,
+    checksum: bool,
+) -> Result<(), CliError> {
     contract_pre_validate_exit_code_consistency!();
     // BUG-VALIDATE-001 FIX: Validate min_score is in valid range [0, 100]
     if let Some(score) = min_score {
@@ -62,6 +75,10 @@ pub(crate) fn run(
         FormatType::Apr => {
             run_apr_validation(path, quality, strict, min_score, json, skip_contract)
         }
+        FormatType::Gguf if checksum => run_gguf_xxh64_checksum(path, json),
+        _ if checksum => Err(CliError::ValidationFailed(
+            "--checksum is only supported for GGUF files".to_string(),
+        )),
         FormatType::Gguf | FormatType::SafeTensors => {
             run_rosetta_validation(path, format, quality, strict, json, skip_contract)
         }
@@ -272,6 +289,73 @@ fn strict_blocking_issues(report: &RosettaValidationReport) -> Option<String> {
 }
 
 /// GGUF/SafeTensors validation via RosettaStone (physics constraints)
+/// Q4-VERB-02c: Rayon-parallel mmap XXH64 tensor checksums for GGUF (`apr validate --checksum`).
+fn run_gguf_xxh64_checksum(path: &Path, json: bool) -> Result<(), CliError> {
+    let t0 = std::time::Instant::now();
+    let hashes = aprender::format::gguf::hash_gguf_tensors_xxh64(path)
+        .map_err(|e| CliError::ValidationFailed(format!("GGUF XXH64 checksum failed: {e}")))?;
+    let dt = t0.elapsed().as_secs_f64().max(1e-9);
+    let bytes: u64 = hashes.iter().map(|h| h.size_bytes).sum();
+    let mb_s = (bytes as f64 / 1e6) / dt;
+    let digest = hashes.iter().fold(0u64, |a, h| a.rotate_left(1) ^ h.xxh64);
+    if json {
+        let f = serde_json::to_string(&path.display().to_string()).unwrap_or_default();
+        println!(
+            "{{\"file\":{f},\"format\":\"gguf\",\"is_valid\":true,\"tensor_count\":{},\"total_bytes\":{bytes},\"xxh64\":\"{digest:016x}\",\"elapsed_s\":{dt:.4},\"throughput_mb_s\":{mb_s:.2}}}",
+            hashes.len()
+        );
+    } else {
+        println!(
+            "GGUF XXH64: {} tensors, {bytes} bytes, digest={digest:016x} ({dt:.3}s, {mb_s:.2} MB/s)",
+            hashes.len()
+        );
+    }
+    Ok(())
+}
+
+fn validate_rosetta_report(
+    rosetta: &RosettaStone,
+    path: &Path,
+    format: FormatType,
+    strict: bool,
+    quality: bool,
+) -> Result<RosettaValidationReport, CliError> {
+    let large_gguf = format == FormatType::Gguf
+        && fs::metadata(path).is_ok_and(|m| m.len() >= 100 * 1024 * 1024);
+    let res = if large_gguf && !strict && !quality {
+        rosetta.validate_metadata_only(path)
+    } else {
+        rosetta.validate(path)
+    };
+    res.map_err(|e| CliError::ValidationFailed(format!("Validation failed: {e}")))
+}
+
+fn print_rosetta_tensor_table(report: &RosettaValidationReport) {
+    let rows: Vec<Vec<String>> = report
+        .tensors
+        .iter()
+        .map(|tv| {
+            let badge = if tv.is_valid {
+                output::badge_pass("PASS")
+            } else {
+                output::badge_fail("FAIL")
+            };
+            let failures = if tv.failures.is_empty() {
+                String::new()
+            } else {
+                tv.failures.join("; ")
+            };
+            vec![tv.name.clone(), badge, failures]
+        })
+        .collect();
+    if !rows.is_empty() {
+        println!(
+            "{}",
+            output::table(&["Tensor", "Status", "Failures"], &rows)
+        );
+    }
+}
+
 fn run_rosetta_validation(
     path: &Path,
     format: FormatType,
@@ -281,45 +365,22 @@ fn run_rosetta_validation(
     skip_contract: bool,
 ) -> Result<(), CliError> {
     let rosetta = RosettaStone::new();
-    let report = rosetta
-        .validate(path)
-        .map_err(|e| CliError::ValidationFailed(format!("Validation failed: {e}")))?;
+    let report = validate_rosetta_report(&rosetta, path, format, strict, quality)?;
 
     if json {
         // GH-610: Apply strict checks before JSON output (was previously skipped)
-        if strict && !skip_contract {
-            if let Some(issues) = strict_blocking_issues(&report) {
-                // Still print the JSON report before returning error
-                let _ = print_rosetta_validation_json(path, &report, format, quality);
-                return Err(CliError::ValidationFailed(format!("Strict mode: {issues}")));
-            }
+        if let Some(issues) = (strict && !skip_contract)
+            .then(|| strict_blocking_issues(&report))
+            .flatten()
+        {
+            let _ = print_rosetta_validation_json(path, &report, format, quality);
+            return Err(CliError::ValidationFailed(format!("Strict mode: {issues}")));
         }
         return print_rosetta_validation_json(path, &report, format, quality);
     }
 
     output::header(&format!("Validate: {} (Rosetta Stone)", format));
-
-    // Print per-tensor results as table
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    for tv in &report.tensors {
-        let badge = if tv.is_valid {
-            output::badge_pass("PASS")
-        } else {
-            output::badge_fail("FAIL")
-        };
-        let failures_str = if tv.failures.is_empty() {
-            String::new()
-        } else {
-            tv.failures.join("; ")
-        };
-        rows.push(vec![tv.name.clone(), badge, failures_str]);
-    }
-    if !rows.is_empty() {
-        println!(
-            "{}",
-            output::table(&["Tensor", "Status", "Failures"], &rows)
-        );
-    }
+    print_rosetta_tensor_table(&report);
 
     println!();
     println!("{}", report.summary());
@@ -330,14 +391,15 @@ fn run_rosetta_validation(
 
     // GH-507: --strict fails on warnings (NaN, Inf, all-zero tensors)
     // GH-642: --skip-contract bypasses strict contract checks
-    if strict && !skip_contract {
-        if let Some(issues) = strict_blocking_issues(&report) {
-            return Err(CliError::ValidationFailed(format!("Strict mode: {issues}")));
-        }
+    if let Some(issues) = (strict && !skip_contract)
+        .then(|| strict_blocking_issues(&report))
+        .flatten()
+    {
+        return Err(CliError::ValidationFailed(format!("Strict mode: {issues}")));
     }
 
     // GH-658: A model with 0 tensors is invalid (truncated/corrupt).
-    if report.tensors.is_empty() {
+    if report.tensor_count == 0 {
         return Err(CliError::ValidationFailed(
             "Model contains 0 tensors (truncated or corrupt file)".to_string(),
         ));
