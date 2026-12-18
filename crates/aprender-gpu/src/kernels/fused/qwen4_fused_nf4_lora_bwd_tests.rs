@@ -36,9 +36,38 @@ fn qwen4_fused_nf4_lora_bwd_refuses_unaligned_k() {
 }
 
 #[test]
-#[should_panic(expected = "dims and rank must be positive")]
+#[should_panic(expected = "dims must be positive and rank <= 65535")]
 fn qwen4_fused_lora_grad_ab_refuses_rank_zero() {
     let _ = Qwen4FusedLoraGradAbKernel::new(4, 32, 128, 0);
+}
+
+#[test]
+#[should_panic(expected = "m must be in 1..=65535")]
+fn qwen4_fused_nf4_lora_bwd_refuses_m_over_grid_y_limit() {
+    let _ = Qwen4FusedNf4LoraBackwardKernel::new(65_536, 32, 64, 16);
+}
+
+#[test]
+#[should_panic(expected = "rank <= 65535")]
+fn qwen4_fused_lora_grad_ab_refuses_rank_over_grid_y_limit() {
+    let _ = Qwen4FusedLoraGradAbKernel::new(4, 32, 64, 65_536);
+}
+
+#[test]
+#[should_panic(expected = "byte stride overflows u32")]
+fn qwen4_fused_nf4_lora_bwd_refuses_stride_overflow() {
+    let _ = Qwen4FusedNf4LoraBackwardKernel::new(1, u32::MAX, 64, 16);
+}
+
+#[test]
+fn qwen4_fused_nf4_lora_bwd_handles_n_gt_k_and_non_warp_n_and_minimal() {
+    let k_ab = Qwen4FusedLoraGradAbKernel::new(4, 256, 128, 16);
+    assert_eq!(k_ab.grid(), (256, 16, 1));
+    assert!(k_ab.emit_ptx().contains("qwen4_fused_lora_grad_ab"));
+
+    let k_odd = Qwen4FusedNf4LoraBackwardKernel::new(1, 37, 64, 1);
+    assert_eq!(k_odd.grid(), (64, 1, 1));
+    assert!(k_odd.emit_ptx().contains("bwd_r_loop:"));
 }
 
 #[cfg(feature = "cuda")]

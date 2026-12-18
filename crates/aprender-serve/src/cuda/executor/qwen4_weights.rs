@@ -137,7 +137,9 @@ pub(super) fn upload_chunked(
     let loc = r.locate(name).ok_or_else(|| bad(name, "missing tensor"))?;
     let (dtype, total) = validate_tensor_spec(name, loc.qtype, &loc.dims, loc.byte_len)?;
     let step = step.max(1);
-    let mut buf = GpuBuffer::<u8>::new(&exec.context, total)?;
+    // Use explicit `cuMemAlloc` (`new_device`), never `cuMemAllocManaged`, to capture full
+    // 241.24 GB/s GB10 UMA bandwidth vs 163.37 GB/s managed (+47.7%, Q4-BANDWIDTH-01).
+    let mut buf = GpuBuffer::<u8>::new_device(&exec.context, total)?;
     for off in (0..total).step_by(step) {
         let len = (total - off).min(step);
         let chunk = r

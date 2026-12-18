@@ -20,7 +20,7 @@ pub struct Qwen4FusedNf4LoraBackwardKernel {
 impl Qwen4FusedNf4LoraBackwardKernel {
     /// Create a fused NF4 + LoRA `dX` backward kernel.
     #[must_use] pub const fn new(m: u32, n: u32, k: u32, rank: u32) -> Self {
-        assert!(m > 0 && n > 0, "m and n must be positive");
+        assert!(m > 0 && m <= 65_535 && n > 0, "m must be in 1..=65535 and n positive");
         assert!(k > 0 && k % NF4_BLOCK_U32 == 0, "k must be a positive multiple of 64");
         assert!(k <= u32::MAX / 4 && n <= u32::MAX / 4 && rank <= u32::MAX / 4, "byte stride overflows u32");
         Self { m, n, k, rank }
@@ -42,7 +42,7 @@ pub struct Qwen4FusedLoraGradAbKernel {
 impl Qwen4FusedLoraGradAbKernel {
     /// Create a fused LoRA `dA`/`dB` gradient kernel (`rank > 0`).
     #[must_use] pub const fn new(m: u32, n: u32, k: u32, rank: u32) -> Self {
-        assert!(m > 0 && n > 0 && k > 0 && rank > 0, "dims and rank must be positive");
+        assert!(m > 0 && n > 0 && k > 0 && rank > 0 && rank <= 65_535, "dims must be positive and rank <= 65535");
         assert!(k <= u32::MAX / 4 && n <= u32::MAX / 4 && rank <= u32::MAX / 4, "byte stride overflows u32");
         Self { m, n, k, rank }
     }
