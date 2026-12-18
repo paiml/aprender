@@ -98,15 +98,9 @@ fn check_split_shard_complete(file: &Path) -> Result<()> {
     let Some((prefix, of_part)) = stem.rsplit_once("-of-") else {
         return Ok(());
     };
-    if of_part.is_empty() || !of_part.bytes().all(|b| b.is_ascii_digit()) {
-        return Ok(());
-    }
     let Some((base, idx_str)) = prefix.rsplit_once('-') else {
         return Ok(());
     };
-    if idx_str.is_empty() || !idx_str.bytes().all(|b| b.is_ascii_digit()) {
-        return Ok(());
-    }
     let (Ok(total), Ok(idx)) = (of_part.parse::<u32>(), idx_str.parse::<u32>()) else {
         return Err(CliError::ValidationFailed(format!(
             "Malformed split GGUF shard index {idx_str}-of-{of_part} in '{}' (#9098)",
@@ -142,10 +136,14 @@ fn inferred_input_bpw(file: &Path) -> Option<f64> {
     for (tag, bpw) in [
         ("IQ1_S", 1.5625),
         ("IQ1_", 1.75),
+        ("IQ2_XXS", 2.0625),
+        ("IQ2_XS", 2.3125),
         ("IQ2_", 2.5),
-        ("Q2_K", 2.5),
-        ("IQ3_", 3.5),
-        ("Q3_K", 3.5),
+        ("Q2_K", 2.625),
+        ("IQ3_XXS", 3.0625),
+        ("IQ3_", 3.4375),
+        ("Q3_K", 3.4375),
+        ("IQ4_NL", 4.5),
         ("IQ4_", 4.25),
         ("Q4_0", 4.5),
         ("Q4_1", 5.0),

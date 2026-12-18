@@ -314,6 +314,10 @@ mod tests {
             "model-00005-of-00001.gguf",
             "model-00001-of-01025.gguf",
             "model-00001-of-4294967296.gguf",
+            "model-00001-of-04294967297.gguf",
+            "model-00001-of-abc.gguf",
+            "model-00001-of-.gguf",
+            "model-0000a-of-00002.gguf",
         ] {
             let p = dir.join(bad);
             std::fs::write(&p, b"GGUF").expect("write bad shard");
@@ -321,6 +325,21 @@ mod tests {
             assert!(
                 err.to_string().contains("Malformed split GGUF shard index"),
                 "{bad}: {err}"
+            );
+        }
+
+        for (tag, exp) in [
+            ("IQ1_S", 1.5625),
+            ("Q2_K", 2.625),
+            ("Q3_K", 3.4375),
+            ("IQ4_XS", 4.25),
+            ("Q4_K_M", 4.5),
+            ("Q6_K", 6.5625),
+            ("Q8_0", 8.5),
+        ] {
+            assert_eq!(
+                inferred_input_bpw(Path::new(&format!("m-{tag}.gguf"))),
+                Some(exp)
             );
         }
 
