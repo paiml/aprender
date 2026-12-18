@@ -29,10 +29,12 @@
 #![allow(clippy::similar_names, unused_assignments, unused_mut)]
 
 mod gemm_bias_gelu;
+mod qwen4_fused_nf4_lora;
 mod qwen4_moe_indirect_gemv;
 mod qwen4_moe_router;
 
 pub use gemm_bias_gelu::FusedGemmBiasGeluKernel;
+pub use qwen4_fused_nf4_lora::Qwen4FusedNf4LoraKernel;
 pub use qwen4_moe_indirect_gemv::{
     Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectGateUpSwigluKernel,
 };
