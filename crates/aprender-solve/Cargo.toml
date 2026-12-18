@@ -14,7 +14,6 @@ authors = ["Trueno Engineering"]
 name = "trueno_solve"
 
 [dependencies]
-thiserror = "2"
 
 [dev-dependencies]
 proptest = "1"

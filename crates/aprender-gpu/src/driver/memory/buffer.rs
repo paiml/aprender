@@ -344,13 +344,44 @@ impl<T> GpuBuffer<T> {
             return Self::new_managed(ctx, len);
         }
 
+        Self::new_device(ctx, len)
+    }
+
+    /// Q4-CUDA-01b (#8079): Allocate GPU device memory via `cuMemAlloc` directly,
+    /// NEVER routing to `cuMemAllocManaged` even on unified-memory hosts (e.g. GB10).
+    ///
+    /// On NVIDIA GB10 (`sm_121a`), `cuMemAlloc` achieves 241.24 GB/s sustained STREAM
+    /// read bandwidth vs 163.37 GB/s for `cuMemAllocManaged` (+47.7%).
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(GpuError::MemoryAllocation)` on byte-size overflow or `cuMemAlloc` failure.
+    pub fn new_device(ctx: &CudaContext, len: usize) -> Result<Self, GpuError> {
+        let ctx_handle = Some(ctx.raw());
+
+        if len == 0 {
+            return Ok(Self {
+                ptr: 0,
+                len: 0,
+                host_ptr: None,
+                ctx: ctx_handle,
+                _marker: PhantomData,
+            });
+        }
+
+        let size = len
+            .checked_mul(mem::size_of::<T>())
+            .ok_or_else(|| GpuError::MemoryAllocation("cuMemAlloc size overflow".to_string()))?;
+
+        // #4956: acquired before cuMemAlloc (returns None if caller already holds the claim).
+        let _claim = allocation_claim();
         let driver = get_driver()?;
-        let size = len * mem::size_of::<T>();
 
         let mut ptr: CUdeviceptr = 0;
-        // SAFETY: ptr is valid, size is computed correctly
+        // SAFETY: ptr is valid, size is checked against overflow above.
         let result = unsafe { (driver.cuMemAlloc)(&mut ptr, size) };
-        CudaDriver::check(result).map_err(|e| GpuError::MemoryAllocation(e.to_string()))?;
+        CudaDriver::check(result)
+            .map_err(|e| GpuError::MemoryAllocation(format!("cuMemAlloc({size} bytes): {e}")))?;
         record_device_alloc(size);
 
         Ok(Self {
@@ -360,6 +391,22 @@ impl<T> GpuBuffer<T> {
             ctx: ctx_handle,
             _marker: PhantomData,
         })
+    }
+
+    /// Q4-CUDA-01b (#8079): Allocate via [`Self::new_device`] (`cuMemAlloc`) and copy `data` H2D.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(GpuError::MemoryAllocation)` on allocation failure or `Err(GpuError::Transfer)` on H2D failure.
+    pub fn from_host_device(ctx: &CudaContext, data: &[T]) -> Result<Self, GpuError>
+    where
+        T: Copy,
+    {
+        let mut buf = Self::new_device(ctx, data.len())?;
+        if !data.is_empty() {
+            buf.copy_from_host(data)?;
+        }
+        Ok(buf)
     }
 
     /// PMAT-394: Allocate managed (unified) memory for Grace Blackwell.

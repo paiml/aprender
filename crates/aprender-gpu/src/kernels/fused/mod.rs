@@ -29,9 +29,17 @@
 #![allow(clippy::similar_names, unused_assignments, unused_mut)]
 
 mod gemm_bias_gelu;
+mod qwen4_moe_indirect_gemv;
+mod qwen4_moe_indirect_q4k;
 mod qwen4_moe_router;
 
 pub use gemm_bias_gelu::FusedGemmBiasGeluKernel;
+pub use qwen4_moe_indirect_gemv::{
+    Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectGateUpSwigluKernel,
+};
+pub use qwen4_moe_indirect_q4k::{
+    Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel,
+};
 pub use qwen4_moe_router::Qwen4MoeRouterKernel;
 
 use crate::ptx::builder::{PtxArithmetic, PtxComparison, PtxControl};

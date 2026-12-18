@@ -27,6 +27,7 @@ echo "Generating JS bindings..."
 wasm-bindgen target/$TARGET/release/${CRATE_NAME}.wasm \
     --out-dir $OUT_DIR \
     --target web \
+    --remove-name-section \
     --out-name aprender_noise
 
 # Optimize WASM (optional, requires wasm-opt)
