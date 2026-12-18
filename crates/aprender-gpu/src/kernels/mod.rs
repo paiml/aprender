@@ -87,12 +87,12 @@ pub use elementwise::{
 pub use fused::Qwen4QloraLayer;
 pub use fused::{mse_loss_and_grad, QloraHyperparams, QloraStepMetrics};
 pub use fused::{
-    FusedGateUpKernel, FusedGemmBiasGeluKernel, FusedQKVKernel, Qwen4FusedAdamwStepKernel,
-    Qwen4FusedLoraGradAbKernel, Qwen4FusedNf4LoraBackwardKernel, Qwen4FusedNf4LoraKernel,
-    Qwen4HcCombinePleKernel, Qwen4HcDownInjectKernel, Qwen4HcUpMixKernel,
+    FusedGateUpKernel, FusedGemmBiasGeluKernel, FusedQKVKernel, Qwen4F32ToF16Kernel,
+    Qwen4FusedAdamwStepKernel, Qwen4FusedLoraGradAbKernel, Qwen4FusedNf4LoraBackwardKernel,
+    Qwen4FusedNf4LoraKernel, Qwen4HcCombinePleKernel, Qwen4HcDownInjectKernel, Qwen4HcUpMixKernel,
     Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel,
     Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel,
-    Qwen4MoeRouterKernel,
+    Qwen4MoeRouterKernel, Qwen4MseGradF16Kernel, Qwen4Nf4DequantF16Kernel,
 };
 pub use gdn::{
     CausalConv1dSiluKernel, DecodeAttention256Kernel, DeltaRuleRecurrenceKernel,
