@@ -830,7 +830,6 @@ version = "0.80.0"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1391,7 +1390,6 @@ version = "0.80.0"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1617,7 +1615,6 @@ dependencies = [
  "criterion 0.7.0",
  "half",
  "proptest",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1626,7 +1623,6 @@ version = "0.80.0"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1635,7 +1631,6 @@ version = "0.80.0"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -2088,14 +2083,11 @@ name = "aprender-zram-cli"
 version = "0.80.0"
 dependencies = [
  "aprender-build-sha",
- "aprender-zram-adaptive",
  "aprender-zram-core",
  "clap",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
- "tokio",
- "toml 0.8.23",
 ]
 
 [[package]]
@@ -2115,10 +2107,8 @@ name = "aprender-zram-generator"
 version = "0.80.0"
 dependencies = [
  "aprender-build-sha",
- "aprender-zram-core",
  "clap",
  "serde",
- "thiserror 2.0.18",
  "toml 0.8.23",
 ]
 

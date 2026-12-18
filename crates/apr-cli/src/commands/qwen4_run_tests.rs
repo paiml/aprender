@@ -453,6 +453,56 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
         qa_assert_gpu.is_err(),
         "apr qa --assert-gpu-speedup on qwen4exp must fail closed via force_gpu=true"
     );
-
+    assert_split_eval_bench(&dir, &tensors, u32_kvs, kv_count);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "inference")]
+#[rustfmt::skip]
+fn write_split_shard(p: &Path, no: u32, tot: u32, sl: &[(String, Vec<u64>, Vec<u8>)], u32_kvs: &[(&str, u32)], kv_count: usize, meta: bool) {
+    let ps = |s: &mut Vec<u8>, v: &str| { s.extend((v.len() as u64).to_le_bytes()); s.extend(v.as_bytes()); };
+    let ku = |s: &mut Vec<u8>, k: &str, v: u32| { ps(s, k); s.extend(4u32.to_le_bytes()); s.extend(v.to_le_bytes()); };
+    let mut s = b"GGUF".to_vec();
+    s.extend(3u32.to_le_bytes()); s.extend((sl.len() as u64).to_le_bytes());
+    s.extend((if meta { kv_count } else { 3 } as u64).to_le_bytes());
+    for (k, v) in [("split.no", no), ("split.count", 2), ("split.tensors.count", tot)] { ku(&mut s, k, v); }
+    if meta {
+        ps(&mut s, "general.architecture"); s.extend(8u32.to_le_bytes()); ps(&mut s, "qwen4exp");
+        for (k, v) in [("qwen4exp.rope.freq_base", 1_000_000.0f32), ("qwen4exp.attention.layer_norm_rms_epsilon", 1e-6)] {
+            ps(&mut s, k); s.extend(6u32.to_le_bytes()); s.extend(v.to_le_bytes());
+        }
+        ps(&mut s, "qwen4exp.attention.compress_ratios"); s.extend([9u32, 4].into_iter().flat_map(u32::to_le_bytes));
+        s.extend(2u64.to_le_bytes()); s.extend([0u32, 2].into_iter().flat_map(u32::to_le_bytes));
+        let toks = ["<unk>", "2", "+", "=", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
+        ps(&mut s, "tokenizer.ggml.tokens"); s.extend([9u32, 8].into_iter().flat_map(u32::to_le_bytes));
+        s.extend((toks.len() as u64).to_le_bytes()); for t in toks { ps(&mut s, t); }
+        for &(k, v) in u32_kvs { ku(&mut s, k, v); }
+    }
+    let (mut o, mut os) = (0usize, Vec::with_capacity(sl.len()));
+    for (n, ds, d) in sl {
+        o = o.div_ceil(32) * 32; os.push(o);
+        ps(&mut s, n); s.extend((ds.len() as u32).to_le_bytes());
+        for &x in ds { s.extend(x.to_le_bytes()); }
+        s.extend(0u32.to_le_bytes()); s.extend((o as u64).to_le_bytes()); o += d.len();
+    }
+    let base = s.len().div_ceil(32) * 32;
+    for ((_, _, d), off) in sl.iter().zip(os) { s.resize(base + off, 0); s.extend(d); }
+    std::fs::write(p, s).expect("write split shard");
+}
+
+#[cfg(feature = "inference")]
+#[rustfmt::skip]
+fn assert_split_eval_bench(dir: &Path, tensors: &[(String, Vec<u64>, Vec<u8>)], u32_kvs: &[(&str, u32)], kv_count: usize) {
+    let (s1, s2) = (dir.join("m-00001-of-00002.gguf"), dir.join("m-00002-of-00002.gguf"));
+    let cut = tensors.len() - 1;
+    write_split_shard(&s1, 0, tensors.len() as u32, &tensors[..cut], u32_kvs, kv_count, true);
+    write_split_shard(&s2, 1, tensors.len() as u32, &tensors[cut..], u32_kvs, kv_count, false);
+    let run_eval = || crate::commands::eval::run(&s1, "custom", Some("2+2="), Some(4), Some(1e6), "cpu", true);
+    let run_bench = || crate::commands::bench::run_with_no_gpu(&s1, 0, 1, 2, Some("2+2"), false, None, true, &[], true);
+    run_eval().expect("2-shard qwen4 eval must succeed");
+    run_bench().expect("2-shard qwen4 bench must succeed");
+    std::fs::remove_file(&s2).expect("remove shard 2");
+    for e in [run_eval().unwrap_err(), run_bench().unwrap_err()] {
+        assert!(e.to_string().contains("00002-of-00002"), "missing shard must be named: {e}");
+    }
 }

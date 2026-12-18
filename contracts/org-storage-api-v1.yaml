@@ -1,0 +1,131 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-18'
+  author: PAIML Engineering
+  description: >-
+    Provable contract for UNIFIED-WASM-WORKBENCH (v0.85.0, UW-01):
+    org-scoped HTTP API surface covering /v1/meta version negotiation,
+    BFF cookie auth and CSRF checks, orgs and projects listing,
+    OrgCapabilities ETag caching and server-authoritative typed errors,
+    closed declarative org panels with sandboxed iframe escape hatch,
+    append-only audit logs, and optimistic-concurrency object revisions.
+  references:
+  - paiml/aprender#9093
+
+equations:
+  meta_version_negotiation:
+    formula: >-
+      GET /v1/meta -> {contract_semver, feature_flags, max_upload_bytes_str, max_page_size} AND
+      unknown_json_fields == IGNORED AND unknown_enum_variant == Unknown
+    domain: "request: GET /v1/meta"
+    codomain: Result<MetaResponse, ApiError>
+    invariants:
+    - "F-UW01-001: /v1/meta returns contract_semver, feature_flags, max_upload_bytes_str, and max_page_size <= 100."
+    - "Forward-compatible clients ignore unknown JSON fields and map unknown enum variants to Unknown."
+    preconditions:
+    - "server exposes /v1/meta without requiring org context"
+    postconditions:
+    - "response.contract_semver.starts_with('1.')"
+
+  bff_auth_and_csrf_guard:
+    formula: >-
+      set_cookie == 'HttpOnly; Secure; SameSite=Lax' AND
+      (cookie_mutating_route => (header('X-Apr-Requested-With') == '1' AND origin_in_allowlist))
+    domain: "route in {GET /v1/auth/session, POST /v1/auth/login, POST /v1/auth/logout, mutating /v1/orgs/*}"
+    codomain: Result<SessionResponse, HttpStatus>
+    invariants:
+    - "F-UW01-002: Default BFF mode keeps OIDC tokens server-side in HttpOnly; Secure; SameSite=Lax cookies; WASM never stores raw OIDC tokens."
+    - "Optional in-memory bearer token is permitted for CLI/API tools; missing X-Apr-Requested-With: 1 or disallowed Origin on mutating cookie routes returns 403."
+    preconditions:
+    - "POST /v1/auth/login exchanges OIDC callback or local #token fragment"
+    postconditions:
+    - "POST /v1/auth/logout clears session cookie and invalidates server session"
+
+  org_capabilities_and_typed_errors:
+    formula: >-
+      GET /v1/orgs/{org}/capabilities -> {ETag, issued_at_ms, expires_at_ms, permissions, quotas} AND
+      (denied_status in {402, 403} => body == {code, required_action, quota})
+    domain: "routes in {GET /v1/orgs, GET /v1/orgs/{org}/projects, GET /v1/orgs/{org}/capabilities}"
+    codomain: Result<OrgCapabilities, TypedOrgError>
+    invariants:
+    - "F-UW01-003: OrgCapabilities is UI-gating only; server enforces RBAC and quotas authoritatively and returns typed {code, required_action, quota} on 402/403."
+    - "Client refetches capabilities on 402/403, org switch, or expires_at_ms expiry using If-None-Match ETag."
+    preconditions:
+    - "actor authenticated and member of org"
+    postconditions:
+    - "issued_at_ms <= expires_at_ms && !etag.is_empty()"
+
+  org_panels_declarative_and_iframe:
+    formula: >-
+      panel.kind in {DeclarativeWidget, SandboxedIframe} AND
+      (panel.kind == SandboxedIframe => sandbox == 'allow-scripts' AND origin in csp_frame_src)
+    domain: "route: GET /v1/orgs/{org}/panels"
+    codomain: Result<Vec<OrgPanelDescriptor>, ApiError>
+    invariants:
+    - "F-UW01-004: Org panels use a closed, versioned declarative widget descriptor schema rendered natively by aprender-web."
+    - "The sole custom escape hatch is a cross-origin iframe with sandbox='allow-scripts', typed postMessage protocol, and explicit CSP frame-src allowlisting."
+    preconditions:
+    - "panel schema version matches /v1/meta supported range"
+    postconditions:
+    - "zero arbitrary JS execution in main workbench origin"
+
+  audit_log_and_org_header_parity:
+    formula: >-
+      (has_header('X-Apr-Org-Id') AND header('X-Apr-Org-Id') != path_org) => status == 400 AND
+      audit_event.created_at_ms == SERVER_ASSIGNED
+    domain: "route: GET /v1/orgs/{org}/audit?cursor=&limit="
+    codomain: Result<Page<AuditEvent>, HttpStatus>
+    invariants:
+    - "F-UW01-005: Any route receiving both path {org} and X-Apr-Org-Id header MUST return 400 Bad Request on mismatch."
+    - "Audit logs are append-only with server-assigned created_at_ms (client clocks untrusted)."
+    preconditions:
+    - "limit <= 100 && cursor is opaque base64 or absent"
+    postconditions:
+    - "events ordered deterministically by (created_at_ms DESC, event_id DESC)"
+
+  objects_revisions_and_tenant_isolation:
+    formula: >-
+      (actor_org != object_org => status == 404) AND
+      (method in {PATCH, DELETE} => requires('If-Match') AND stale_revision => status == 412)
+    domain: "routes: /v1/orgs/{org}/objects[/{id}[/restore|/revisions]], kind in {Notebook, Model, Artifact, TrainConfig, Unknown}"
+    codomain: Result<ObjectMeta, HttpStatus>
+    invariants:
+    - "F-UW01-006: Cross-org object access MUST return 404 Not Found (never 403) to prevent tenant existence oracle leaks."
+    - "Objects separate stable object_id from monotonic revision; PATCH and DELETE require If-Match: <revision> (412 on mismatch); POST .../restore recovers tombstoned objects; GET .../revisions lists history; list uses opaque base64 cursors, limit <= 100, and (created_at_ms DESC, object_id DESC) order."
+    preconditions:
+    - "valid TenantContext and If-Match header on PATCH/DELETE"
+    postconditions:
+    - "successful mutation increments revision and records server-assigned updated_at_ms"
+
+falsification_tests:
+  - id: F-UW01-001
+    rule: GET /v1/meta returns contract_semver, feature_flags, max_upload_bytes_str, and max_page_size <= 100; clients ignore unknown fields.
+    prediction: Missing contract_semver or max_page_size > 100 fails apr board conformance --url <base>.
+    test: apr board conformance --url <base> --filter meta_version_negotiation
+    if_fails: Implement /v1/meta payload schema and forward-compatible serde defaults.
+  - id: F-UW01-002
+    rule: "Mutating cookie-authenticated routes enforce X-Apr-Requested-With: 1 and Origin allowlist; login sets HttpOnly; Secure; SameSite=Lax."
+    prediction: "Sending a mutating request with session cookie but missing X-Apr-Requested-With: 1 returns 403."
+    test: apr board conformance --url <base> --filter bff_csrf_guard
+    if_fails: Enforce CSRF header and Origin middleware on all mutating /v1/orgs/* and /v1/auth/logout routes.
+  - id: F-UW01-003
+    rule: Capabilities endpoint emits ETag, issued_at_ms, and expires_at_ms; denied 402/403 responses carry {code, required_action, quota}.
+    prediction: Viewer attempting a write returns 403 with typed JSON body rather than plain text or 200.
+    test: apr board conformance --url <base> --filter org_capabilities_typed_errors
+    if_fails: Enforce server-side RBAC/quota checks and emit structured TypedOrgError payloads.
+  - id: F-UW01-004
+    rule: GET /v1/orgs/{org}/panels returns only closed declarative widget descriptors or allowlisted sandboxed iframe descriptors.
+    prediction: Unlisted widget kind or iframe origin outside CSP frame-src is rejected fail-closed.
+    test: apr board conformance --url <base> --filter org_panels_schema
+    if_fails: Validate panel descriptors against the closed widget enum and frame-src allowlist.
+  - id: F-UW01-005
+    rule: "Path {org} vs X-Apr-Org-Id header mismatch returns 400 Bad Request; audit events carry server-assigned created_at_ms."
+    prediction: "Sending /v1/orgs/org-a/audit with X-Apr-Org-Id: org-b returns 400."
+    test: apr board conformance --url <base> --filter audit_org_mismatch
+    if_fails: Reject mismatched path org and X-Apr-Org-Id header before handler dispatch.
+  - id: F-UW01-006
+    rule: Cross-org object reads/mutations return 404 (never 403); PATCH/DELETE without matching If-Match return 412; list pagination enforces limit <= 100.
+    prediction: Accessing org-b object from org-a returns 404; stale If-Match revision returns 412.
+    test: apr board conformance --url <base> --filter objects_revisions_isolation
+    if_fails: Scope all object queries by authenticated org_id and enforce optimistic If-Match checks.

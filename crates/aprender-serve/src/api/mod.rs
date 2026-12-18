@@ -454,4 +454,8 @@ mod tests_engine_identity;
 mod tests_streaming_sink_sse;
 
 #[cfg(test)]
+#[path = "tests_tool_protocol_fixtures.rs"]
+mod tests_tool_protocol_fixtures;
+
+#[cfg(test)]
 pub(crate) mod tool_ir;
