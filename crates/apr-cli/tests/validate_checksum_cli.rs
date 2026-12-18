@@ -118,6 +118,21 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
         data: vec![0u8; 16],
     };
     export_tensors_to_gguf(&mut zero_gguf, &[zt], &meta).expect("export zero gguf");
+    // Plain validate (no --strict) on all-zero tensor hits the non-strict gate
+    // ("1 tensors failed validation"), NOT "Strict mode" (kills `*strict -> true` in dispatch.rs:790).
+    let zero_plain = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args(["validate", zero_gguf.path().to_str().expect("utf8")])
+        .output()
+        .expect("spawn apr validate zero plain");
+    assert!(
+        !zero_plain.status.success(),
+        "plain validate must fail on all-zero tensor"
+    );
+    let zp_err = String::from_utf8_lossy(&zero_plain.stderr);
+    assert!(
+        zp_err.contains("1 tensors failed validation") && !zp_err.contains("Strict mode"),
+        "plain validate must emit non-strict failure without Strict mode, got: {zp_err}"
+    );
     let strict_out = Command::new(env!("CARGO_BIN_EXE_apr"))
         .args([
             "validate",
