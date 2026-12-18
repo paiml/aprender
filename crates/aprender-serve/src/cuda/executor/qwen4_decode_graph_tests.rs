@@ -184,11 +184,40 @@ fn check_buffer_lens_refuses_overflow_unaligned_and_undersized() {
         err_align.to_string().contains("multiples of 32"),
         "{err_align}"
     );
-    assert!(Qwen4DecodeGraphRunner::check_buffer_lens(65, 32, 4, 2, [usize::MAX; 11]).is_err());
-    assert!(Qwen4DecodeGraphRunner::check_buffer_lens(0, 32, 4, 2, [usize::MAX; 11]).is_err());
-    assert!(Qwen4DecodeGraphRunner::check_buffer_lens(64, 0, 4, 2, [usize::MAX; 11]).is_err());
+    for (ne, nf, nx, tk, needle) in [
+        (65, 32, 4, 2, "multiples of 32"),
+        (0, 32, 4, 2, "multiples of 32"),
+        (64, 0, 4, 2, "multiples of 32"),
+        (64, 32, 1, usize::MAX, "size overflow"),
+    ] {
+        let e = Qwen4DecodeGraphRunner::check_buffer_lens(ne, nf, nx, tk, [usize::MAX; 11])
+            .expect_err("must refuse");
+        assert!(e.to_string().contains(needle), "expected {needle} in {e}");
+    }
+
+    // Routing ID guard (pure CPU): num_experts-1 and u32::MAX allowed, == num_experts refused.
+    Qwen4DecodeGraphRunner::check_routing_ids(&[0, 3, u32::MAX], 4).expect("valid routing ids");
+    let e_oob = Qwen4DecodeGraphRunner::check_routing_ids(&[4, 0], 4).expect_err("oob");
+    assert!(e_oob.to_string().contains("out of range"), "{e_oob}");
+
+    // combine_launch_sync preserves both launch and sync errors when both fail.
+    let mk = |s: &str| trueno_gpu::GpuError::InvalidLaunchConfig(s.into());
+    assert!(Qwen4DecodeGraphRunner::combine_launch_sync(Ok(()), Ok(())).is_ok());
+    let e_l = Qwen4DecodeGraphRunner::combine_launch_sync(Err(mk("launch err")), Ok(()))
+        .expect_err("launch");
+    assert!(e_l.to_string().contains("launch err"), "{e_l}");
+    let e_s =
+        Qwen4DecodeGraphRunner::combine_launch_sync(Ok(()), Err(mk("sync err"))).expect_err("sync");
+    assert!(e_s.to_string().contains("sync err"), "{e_s}");
+    let e_both =
+        Qwen4DecodeGraphRunner::combine_launch_sync(Err(mk("launch err")), Err(mk("sync err")))
+            .expect_err("both");
+    let msg = e_both.to_string();
     assert!(
-        Qwen4DecodeGraphRunner::check_buffer_lens(64, 32, 1, usize::MAX, [usize::MAX; 11]).is_err()
+        msg.contains("launch err")
+            && msg.contains("stream sync also failed")
+            && msg.contains("sync err"),
+        "{msg}"
     );
 
     let mut ok = [
@@ -209,4 +238,13 @@ fn check_buffer_lens_refuses_overflow_unaligned_and_undersized() {
     let err_short = Qwen4DecodeGraphRunner::check_buffer_lens(64, 32, 4, 2, ok)
         .expect_err("must refuse short top_ids");
     assert!(err_short.to_string().contains("too small"), "{err_short}");
+
+    assert_eq!(
+        Qwen4SlotCursor::checked_next(14, 2, 16).expect("exact boundary"),
+        16
+    );
+    let e_seq = Qwen4SlotCursor::checked_next(15, 2, 16).expect_err("exceeds max_seq");
+    assert!(e_seq.to_string().contains("exceeds max_seq"), "{e_seq}");
+    let e_u32 = Qwen4SlotCursor::checked_next(u32::MAX, 1, u32::MAX).expect_err("u32 overflow");
+    assert!(e_u32.to_string().contains("exceeds max_seq"), "{e_u32}");
 }
