@@ -1356,3 +1356,22 @@ fn falsify_dense_f32_bad_shapes_are_typed_errors() {
     assert!(empty.solve(&[]).expect("empty").is_empty());
     assert!(empty.extract_p().is_empty());
 }
+
+#[test]
+fn falsify_dense_f32_nan_is_kept_or_skipped_as_stated() {
+    use crate::SolverError::SingularMatrix;
+    // Cholesky: a NaN pivot is not refused.
+    let chol = cholesky(&[f32::NAN], 1).expect("NaN is not <= 0");
+    assert!(chol.l[0].is_nan());
+    // LU: a NaN on the diagonal stays the pivot, and no row is swapped.
+    let kept = lu_factorize(&[f32::NAN, 1.0, 1.0, 1.0], 2).expect("NaN is not below the threshold");
+    assert_eq!(kept.pivot, [0, 1]);
+    assert!(kept.lu[0].is_nan());
+    // LU: a NaN below the diagonal is never chosen, so the tiny diagonal decides.
+    assert!(matches!(
+        lu_factorize(&[1e-10, 1.0, f32::NAN, 1.0], 2),
+        Err(SingularMatrix(0))
+    ));
+    let skipped = lu_factorize(&[2.0, 1.0, f32::NAN, 1.0], 2).expect("2.0 is the pivot");
+    assert_eq!(skipped.pivot, [0, 1]);
+}

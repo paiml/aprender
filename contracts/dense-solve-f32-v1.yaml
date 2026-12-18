@@ -40,8 +40,8 @@ proof_obligations:
   applies_to: lu_partial_pivot_f32
 - id: DSF32-INV-004
   type: invariant
-  property: The first column k whose largest candidate on or below the diagonal, after the earlier eliminations, is below 1e3 * f32::EPSILON returns SingularMatrix(k). A NaN candidate is not refused
-  formal: 'k = min { c : max_{i >= c} |a_ic| < 1e3 * eps } ⇒ lu_factorize(A) = Err(SingularMatrix(k))'
+  property: The first column k whose largest candidate on or below the diagonal, after the earlier eliminations, is below 1e3 * f32::EPSILON returns SingularMatrix(k). The scan starts at the diagonal and moves to a lower row only when that row is strictly larger, so a NaN on the diagonal is kept as the pivot and is not refused, and a NaN below the diagonal is never chosen
+  formal: 'k = min { c : max_{i >= c} |a_ic| < 1e3 * eps, no NaN in the column } ⇒ lu_factorize(A) = Err(SingularMatrix(k))'
   applies_to: lu_partial_pivot_f32
 - id: DSF32-INV-005
   type: invariant
@@ -74,3 +74,8 @@ falsification_tests:
   test: cargo test -p aprender-solve --lib falsify_dense_f32_bad_shapes_are_typed_errors
   prediction: 'NotSquare and DimensionMismatch, and the empty matrix factors'
   if_fails: 'a length check was removed'
+- id: FALSIFY-DSF32-006
+  description: 'DSF32-INV-002, DSF32-INV-004: what a NaN does, with no panic'
+  test: cargo test -p aprender-solve --lib falsify_dense_f32_nan_is_kept_or_skipped_as_stated
+  prediction: 'a NaN pivot gives a NaN factor; a NaN below the diagonal is skipped by the pivot scan'
+  if_fails: 'a comparison was reordered or a NaN guard was added: update the contract with it'
