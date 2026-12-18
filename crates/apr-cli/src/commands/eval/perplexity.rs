@@ -141,10 +141,15 @@ pub(crate) const fn eval_session_force_cpu() -> bool {
     eval_session_force_cpu_for(cfg!(feature = "cuda"))
 }
 
-/// Q4-VERB-04: Invoke a session loader with the build's `eval_session_force_cpu()` policy.
+/// Q4-VERB-04: Invoke a session loader with the build's `eval_session_force_cpu()` policy
+/// and map loader errors into `CliError::ValidationFailed`.
 #[cfg_attr(not(feature = "inference"), allow(dead_code))]
-pub(crate) fn load_qwen35_session_with<M, R>(mapped: M, load: impl FnOnce(M, bool) -> R) -> R {
+pub(crate) fn load_qwen35_session_with<M, S, E: std::fmt::Display>(
+    mapped: M,
+    load: impl FnOnce(M, bool) -> std::result::Result<S, E>,
+) -> Result<S> {
     load(mapped, eval_session_force_cpu())
+        .map_err(|e| CliError::ValidationFailed(format!("Qwen3.5 hybrid: {e}")))
 }
 
 /// #4270 / Q4-VERB-04: perplexity of a Qwen3.5 hybrid GGUF through `Qwen35Session::score`.
@@ -166,8 +171,7 @@ fn run_qwen35_session_evaluation(
             println!("{m}")
         }
     };
-    let mut session = load_qwen35_session_with(mapped, Qwen35Session::load)
-        .map_err(|e| CliError::ValidationFailed(format!("Qwen3.5 hybrid: {e}")))?;
+    let mut session = load_qwen35_session_with(mapped, Qwen35Session::load)?;
     for notice in session.notices() {
         say(notice);
     }
