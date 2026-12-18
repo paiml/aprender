@@ -24,15 +24,21 @@ fn bf16_gemv_refuses_byte_overflow() {
 }
 
 #[test]
-#[should_panic(expected = "vocab_size must be in 1..u32::MAX")]
+#[should_panic(expected = "vocab_size must be in 1..=u32::MAX-256")]
 fn argmax_refuses_zero_vocab() {
     let _ = Qwen4DeviceArgmaxKernel::new(0);
 }
 
 #[test]
-#[should_panic(expected = "vocab_size must be in 1..u32::MAX")]
+#[should_panic(expected = "vocab_size must be in 1..=u32::MAX-256")]
 fn argmax_refuses_sentinel_vocab() {
     let _ = Qwen4DeviceArgmaxKernel::new(QWEN4_ARGMAX_NAN_SENTINEL);
+}
+
+#[test]
+#[should_panic(expected = "vocab_size must be in 1..=u32::MAX-256")]
+fn argmax_refuses_u32_wrap_boundary_vocab() {
+    let _ = Qwen4DeviceArgmaxKernel::new(u32::MAX - 255);
 }
 
 fn f32_to_bf16(v: f32) -> u16 {
@@ -44,14 +50,13 @@ fn bf16_to_f32(b: u16) -> f32 {
 }
 
 #[test]
+#[ignore = "requires CUDA GPU"]
 fn bf16_gemv_and_device_argmax_match_cpu_including_ties_and_nan_on_cuda() {
-    let Ok(ctx) = CudaContext::new(0) else {
-        return;
-    };
+    let ctx = CudaContext::new(0).expect("CUDA GPU required");
     let stream = CudaStream::new(&ctx).expect("stream");
 
-    // 1. BF16 GEMV parity (rows=128, cols=512).
-    let (rows, cols) = (128usize, 512usize);
+    // 1. BF16 GEMV parity with non-multiple-of-32 cols tail (rows=128, cols=523).
+    let (rows, cols) = (128usize, 523usize);
     let w_bf16: Vec<u16> = (0..rows * cols)
         .map(|i| f32_to_bf16((((i * 11) % 23) as f32 - 11.0) * 0.05))
         .collect();
@@ -94,8 +99,9 @@ fn bf16_gemv_and_device_argmax_match_cpu_including_ties_and_nan_on_cuda() {
         .fold(0.0f32, f32::max);
     assert!(max_err < 1e-4, "bf16 gemv max_err={max_err}");
 
-    // 2. Device Argmax: exact lowest-index tie-breaking + NaN fail-closed over 4096 logits.
-    let vocab = 4096usize;
+    // 2. Device Argmax: same-thread tie (777 vs 1033 = 777+256), cross-thread tie (3111),
+    // non-multiple-of-256 tail (vocab=4109), +inf, and negative NaN fail-closed.
+    let vocab = 4109usize;
     let k2 = Qwen4DeviceArgmaxKernel::new(vocab as u32);
     let mut m2 = CudaModule::from_ptx(&ctx, &k2.emit_ptx()).expect("m2");
     let c2 = LaunchConfig {
@@ -105,11 +111,12 @@ fn bf16_gemv_and_device_argmax_match_cpu_including_ties_and_nan_on_cuda() {
     };
     let d_tok = GpuBuffer::<u32>::new_device(&ctx, 1).expect("tok");
 
-    // Case A: tie at indices 777 and 3111 (both 9.5) -> must pick lowest index 777.
+    // Case A: same-thread tie (777 & 1033) + cross-thread tie (3111) -> must pick 777.
     let mut logits = vec![-2.0f32; vocab];
     logits[777] = 9.5;
+    logits[1033] = 9.5;
     logits[3111] = 9.5;
-    logits[123] = 4.0;
+    logits[4108] = 4.0;
     let d_log = GpuBuffer::from_host_device(&ctx, &logits).expect("log");
     let mut a2: [*mut std::ffi::c_void; 2] = [
         &mut d_log.as_ptr() as *mut _ as *mut _,
@@ -125,8 +132,24 @@ fn bf16_gemv_and_device_argmax_match_cpu_including_ties_and_nan_on_cuda() {
     d_tok.copy_to_host(&mut tok).expect("d2h tok a");
     assert_eq!(tok[0], 777, "lowest-index tie-breaking failed");
 
-    // Case B: single NaN at index 2049 -> must fail closed with u32::MAX sentinel.
-    logits[2049] = f32::NAN;
+    // Case B: +inf at tail index 4108 wins over finite 9.5.
+    logits[4108] = f32::INFINITY;
+    let d_log_inf = GpuBuffer::from_host_device(&ctx, &logits).expect("log inf");
+    let mut a2_inf: [*mut std::ffi::c_void; 2] = [
+        &mut d_log_inf.as_ptr() as *mut _ as *mut _,
+        &mut d_tok.as_ptr() as *mut _ as *mut _,
+    ];
+    unsafe {
+        stream
+            .launch_kernel(&mut m2, k2.name(), &c2, &mut a2_inf)
+            .expect("k2inf");
+    }
+    stream.synchronize().expect("sync2inf");
+    d_tok.copy_to_host(&mut tok).expect("d2h tok inf");
+    assert_eq!(tok[0], 4108, "+inf tail index must win");
+
+    // Case C: negative NaN at index 2049 -> must fail closed with u32::MAX sentinel.
+    logits[2049] = -f32::NAN;
     let d_log_nan = GpuBuffer::from_host_device(&ctx, &logits).expect("log nan");
     let mut a2b: [*mut std::ffi::c_void; 2] = [
         &mut d_log_nan.as_ptr() as *mut _ as *mut _,

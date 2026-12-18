@@ -9,6 +9,8 @@ use crate::ptx::{PtxKernel, PtxReg, PtxType};
 /// Sentinel returned by [`Qwen4DeviceArgmaxKernel`] when any logit is NaN (fail-closed).
 pub const QWEN4_ARGMAX_NAN_SENTINEL: u32 = u32::MAX;
 const ARGMAX_THREADS: u32 = 256;
+/// Maximum vocab size (`u32::MAX - 256`) so `i += 256` in the scan loop can never wrap `u32`.
+pub const QWEN4_ARGMAX_MAX_VOCAB: u32 = u32::MAX - ARGMAX_THREADS;
 
 /// BF16 matrix-vector multiply (`out[r] = dot(W_bf16[r, 0..cols], x[0..cols])`, fixed-grid).
 #[derive(Debug, Clone, Copy)]
@@ -33,9 +35,9 @@ impl Qwen4Bf16GemvKernel {
 pub struct Qwen4DeviceArgmaxKernel { vocab_size: u32 }
 #[rustfmt::skip]
 impl Qwen4DeviceArgmaxKernel {
-    /// Create a device-side Argmax kernel (`1 <= vocab_size < u32::MAX`).
+    /// Create a device-side Argmax kernel (`1 <= vocab_size <= u32::MAX - 256`).
     #[must_use] pub const fn new(vocab_size: u32) -> Self {
-        assert!(vocab_size > 0 && vocab_size < QWEN4_ARGMAX_NAN_SENTINEL, "vocab_size must be in 1..u32::MAX");
+        assert!(vocab_size > 0 && vocab_size <= QWEN4_ARGMAX_MAX_VOCAB, "vocab_size must be in 1..=u32::MAX-256");
         Self { vocab_size }
     }
     #[doc = "Fixed launch grid (1, 1, 1)."] #[must_use] pub const fn grid(&self) -> (u32, u32, u32) { (1, 1, 1) }
