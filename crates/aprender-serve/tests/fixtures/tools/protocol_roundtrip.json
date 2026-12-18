@@ -1,0 +1,29 @@
+{
+  "schema_version": "1",
+  "endpoints": {
+    "openai_chat": {
+      "route": "/v1/chat/completions", "source_url": "https://platform.openai.com/docs/api-reference/chat/create", "verified_date": "2026-12-18",
+      "request": {"model": "qwen2.5-coder", "messages": [{"role": "user", "content": "Weather in NYC?"}], "tools": [{"type": "function", "function": {"name": "get_weather", "description": "Get weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}], "tool_choice": "auto", "stream": false},
+      "response": {"id": "chatcmpl-1", "object": "chat.completion", "created": 1734500000, "model": "qwen2.5-coder", "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "content": "", "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"NYC\"}"}}]}}], "usage": {"prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20}},
+      "stream_events": ["data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"NYC\\\"}\"}}]}}]}", "data: [DONE]"]
+    },
+    "openai_responses": {
+      "route": "/v1/responses", "source_url": "https://platform.openai.com/docs/api-reference/responses/create", "verified_date": "2026-12-18",
+      "request": {"model": "qwen2.5-coder", "input": "Weather in NYC?", "tools": [{"type": "function", "name": "get_weather", "description": "Get weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}], "tool_choice": "auto", "stream": false},
+      "response": {"id": "resp_1", "status": "completed", "output": [{"type": "function_call", "call_id": "call_1", "name": "get_weather", "arguments": "{\"city\":\"NYC\"}"}]},
+      "stream_events": ["event: response.function_call_arguments.delta", "event: response.completed"]
+    },
+    "anthropic_messages": {
+      "route": "/v1/messages", "source_url": "https://docs.anthropic.com/en/api/messages", "verified_date": "2026-12-18",
+      "request": {"model": "qwen2.5-coder", "max_tokens": 256, "messages": [{"role": "user", "content": "Weather in NYC?"}], "tools": [{"name": "get_weather", "description": "Get weather", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}], "tool_choice": {"type": "auto"}, "stream": false},
+      "response": {"id": "msg_1", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {"city": "NYC"}}]},
+      "stream_events": ["event: content_block_start", "event: content_block_delta", "event: message_stop"]
+    },
+    "ollama_chat": {
+      "route": "/api/chat", "source_url": "https://github.com/ollama/ollama/blob/main/docs/api.md#generate-a-chat-completion", "verified_date": "2026-12-18",
+      "request": {"model": "qwen2.5-coder", "messages": [{"role": "user", "content": "Weather in NYC?"}], "tools": [{"type": "function", "function": {"name": "get_weather", "description": "Get weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}], "stream": false},
+      "response": {"model": "qwen2.5-coder", "done": true, "message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "get_weather", "arguments": {"city": "NYC"}}}]}},
+      "stream_events": ["{\"message\":{\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"name\":\"get_weather\",\"arguments\":{\"city\":\"NYC\"}}}]},\"done\":false}", "{\"done\":true}"]
+    }
+  }
+}
