@@ -1,0 +1,51 @@
+//! Integration test proving `apr validate <file> --checksum` writes the real
+//! XXH64 tensor fold digest to process stdout (kills swapping `&mut std::io::stdout()`
+//! to `std::io::sink()` in `validate::run_with_checksum`).
+
+use aprender::format::gguf::{export_tensors_to_gguf, GgmlType, GgufTensor, GgufValue};
+use std::process::Command;
+use tempfile::NamedTempFile;
+
+#[test]
+fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
+    let mut gguf = NamedTempFile::with_suffix(".gguf").expect("temp gguf");
+    let t1 = GgufTensor {
+        name: "a.weight".to_string(),
+        shape: vec![4],
+        dtype: GgmlType::F32,
+        data: [1.0f32, 2.0, 3.0, 4.0]
+            .iter()
+            .flat_map(|f| f.to_le_bytes())
+            .collect(),
+    };
+    let t2 = GgufTensor {
+        name: "b.weight".to_string(),
+        shape: vec![2],
+        dtype: GgmlType::F32,
+        data: [5.0f32, 6.0].iter().flat_map(|f| f.to_le_bytes()).collect(),
+    };
+    let meta = vec![(
+        "general.architecture".to_string(),
+        GgufValue::String("qwen2".to_string()),
+    )];
+    export_tensors_to_gguf(&mut gguf, &[t1, t2], &meta).expect("export gguf");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args([
+            "validate",
+            gguf.path().to_str().expect("utf8"),
+            "--checksum",
+        ])
+        .output()
+        .expect("spawn apr validate --checksum");
+    assert!(
+        output.status.success(),
+        "apr validate --checksum failed: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
+    assert!(
+        stdout.contains("fold=0fcbfca189851678"),
+        "expected literal XXH64 fold digest on stdout, got: {stdout}"
+    );
+}

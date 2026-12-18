@@ -430,11 +430,12 @@ fn run_rosetta_validation_to(
     print_rosetta_tensor_table(&report);
 
     println!();
-    let _ = writeln!(
+    writeln!(
         out,
         "{}",
         format_rosetta_summary_line(&report, metadata_only)
-    );
+    )
+    .map_err(|e| CliError::ValidationFailed(format!("Validation output write failed: {e}")))?;
 
     if quality {
         print_quality_constraints(&report);

@@ -1082,6 +1082,53 @@ fn large_sparse_gguf_takes_metadata_only_branch_with_null_passed_and_no_nan_inf_
     assert_eq!(small_json["total_nan"], 0);
     assert_eq!(small_json["total_inf"], 0);
 
+    // Drive the REAL text branch on a small normal GGUF (kills `metadata_only -> true` at call site)
+    // and verify a failing writer propagates Err (kills `let _ = writeln!(out, ...)`).
+    struct FailOut;
+    impl std::io::Write for FailOut {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "broken pipe",
+            ))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut small_out = Vec::new();
+    run_with_checksum_to(
+        sparse_gguf.path(),
+        false,
+        false,
+        None,
+        false,
+        false,
+        false,
+        &mut small_out,
+    )
+    .expect("small gguf text validate");
+    let small_printed = String::from_utf8(small_out).expect("utf8");
+    assert!(
+        small_printed.contains("VALID") && !small_printed.contains("payload not read"),
+        "small gguf must print normal summary without payload-not-read: {small_printed}"
+    );
+    let rosetta_write_err = run_with_checksum_to(
+        sparse_gguf.path(),
+        false,
+        false,
+        None,
+        false,
+        false,
+        false,
+        &mut FailOut,
+    )
+    .expect_err("failing writer on rosetta text branch must propagate Err");
+    assert!(
+        format!("{rosetta_write_err}").contains("write failed"),
+        "{rosetta_write_err}"
+    );
+
     // Sparse-extend to 100 MiB + 1 (~4 KiB on disk, ~1 ms): metadata-only mode!
     sparse_gguf
         .as_file()
@@ -1162,7 +1209,7 @@ fn large_sparse_gguf_takes_metadata_only_branch_with_null_passed_and_no_nan_inf_
     run_with_checksum(sparse_gguf.path(), false, false, None, true, false, false)
         .expect("large gguf json validate");
 
-    // 0-tensor metadata-only JSON error must match text ("Model contains 0 tensors", not "0 tensors failed").
+    // 0-tensor metadata-only JSON AND text errors must both say "Model contains 0 tensors".
     let mut empty_gguf = NamedTempFile::with_suffix(".gguf").expect("empty gguf");
     export_tensors_to_gguf(&mut empty_gguf, &[], &meta).expect("export empty");
     empty_gguf
@@ -1174,6 +1221,22 @@ fn large_sparse_gguf_takes_metadata_only_branch_with_null_passed_and_no_nan_inf_
     assert!(
         format!("{empty_err}").contains("Model contains 0 tensors"),
         "{empty_err}"
+    );
+    let mut empty_text_out = Vec::new();
+    let empty_text_err = run_with_checksum_to(
+        empty_gguf.path(),
+        false,
+        false,
+        None,
+        false,
+        false,
+        false,
+        &mut empty_text_out,
+    )
+    .expect_err("0-tensor large gguf text must fail");
+    assert!(
+        format!("{empty_text_err}").contains("Model contains 0 tensors"),
+        "{empty_text_err}"
     );
 }
 
