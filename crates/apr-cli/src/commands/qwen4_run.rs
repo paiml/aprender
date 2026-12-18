@@ -15,8 +15,26 @@ pub(crate) fn is_qwen4_gguf_path(path: &Path) -> bool {
 }
 
 #[cfg(feature = "inference")]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub(crate) struct Qwen4RunTelemetry {
+    pub(crate) backend: &'static str,
+    pub(crate) mtp_enabled: bool,
+    pub(crate) mtp_layer: Option<usize>,
+    pub(crate) mtp_drafted_tokens: usize,
+    pub(crate) mtp_accepted_tokens: usize,
+    pub(crate) mtp_rollbacks: usize,
+    pub(crate) ple_layer_ran: bool,
+    pub(crate) cuda_graph_captured: bool,
+    pub(crate) prompt_tokens: usize,
+    pub(crate) completion_tokens: usize,
+    pub(crate) elapsed_ms: f64,
+    pub(crate) decode_tok_s: f64,
+}
+
+#[cfg(feature = "inference")]
 pub(crate) struct Qwen4CpuSession {
     runner: realizar::qwen4_cpu_runner::Qwen4CpuRunner,
+    mtp: realizar::qwen4_mtp_spec::Qwen4MtpDecoder,
     gguf: realizar::gguf::GGUFModel,
     n_vocab: u32,
 }
@@ -25,9 +43,14 @@ pub(crate) struct Qwen4CpuSession {
 impl Qwen4CpuSession {
     pub(crate) fn open(path: &Path) -> Result<Self> {
         use realizar::gguf::{GGUFHeader, GGUFModel, GGUF_MAGIC};
-        use realizar::{qwen4_cpu_runner::Qwen4CpuRunner, qwen4_p1_state::MVP1_STATE_MAX_CTX};
+        use realizar::{
+            qwen4_cpu_runner::Qwen4CpuRunner, qwen4_mtp_spec::Qwen4MtpDecoder,
+            qwen4_p1_state::MVP1_STATE_MAX_CTX,
+        };
         let runner = Qwen4CpuRunner::open(path, MVP1_STATE_MAX_CTX)
             .map_err(|e| CliError::ValidationFailed(format!("Qwen4 CPU load failed: {e}")))?;
+        let mtp = Qwen4MtpDecoder::from_runner(&runner)
+            .map_err(|e| CliError::ValidationFailed(format!("Qwen4 MTP init failed: {e}")))?;
         let n_vocab = u32::try_from(runner.config().meta.n_vocab)
             .map_err(|_| CliError::ValidationFailed("Qwen4 n_vocab overflows u32".into()))?;
         let gguf = GGUFModel {
@@ -43,9 +66,20 @@ impl Qwen4CpuSession {
         };
         Ok(Self {
             runner,
+            mtp,
             gguf,
             n_vocab,
         })
+    }
+
+    pub(crate) fn mtp_enabled(&self) -> bool {
+        self.mtp.is_enabled()
+    }
+    pub(crate) fn mtp_layer(&self) -> Option<usize> {
+        self.mtp.mtp_layer()
+    }
+    pub(crate) fn ple_enabled(&self) -> bool {
+        !self.runner.config().meta.ple_layers.is_empty()
     }
 
     pub(crate) fn encode(&self, text: &str) -> Result<Vec<u32>> {
@@ -89,11 +123,11 @@ impl Qwen4CpuSession {
         Ok((ce.exp(), ce))
     }
 
-    pub(crate) fn generate(
+    pub(crate) fn generate_with_telemetry(
         &mut self,
         prompt: &str,
         max_tokens: usize,
-    ) -> Result<(Vec<u32>, String, usize, f64)> {
+    ) -> Result<(Vec<u32>, String, Qwen4RunTelemetry)> {
         use realizar::qwen4_p1_state::MVP1_STATE_MAX_CTX;
         if prompt.is_empty() {
             return Err(CliError::ValidationFailed(
@@ -118,17 +152,54 @@ impl Qwen4CpuSession {
         let start = std::time::Instant::now();
         let eos = self.gguf.eos_token_id().filter(|&e| e < self.n_vocab);
         let budget = max_tokens.min(MVP1_STATE_MAX_CTX - prompt_tokens.len());
-        let generated = self
-            .runner
-            .generate_greedy(&prompt_tokens, budget, eos)
-            .map_err(|e| CliError::ValidationFailed(format!("Qwen4 CPU generate failed: {e}")))?;
+        let (generated, mtp_tel) = if self.mtp.is_enabled() {
+            self.mtp
+                .generate_greedy_mtp(&mut self.runner, &prompt_tokens, budget, eos)
+                .map_err(|e| {
+                    CliError::ValidationFailed(format!("Qwen4 MTP generate failed: {e}"))
+                })?
+        } else {
+            let toks = self
+                .runner
+                .generate_greedy(&prompt_tokens, budget, eos)
+                .map_err(|e| {
+                    CliError::ValidationFailed(format!("Qwen4 CPU generate failed: {e}"))
+                })?;
+            let mut tel = realizar::qwen4_mtp_spec::MtpDecodeTelemetry::default();
+            tel.total_tokens_emitted = toks.len();
+            (toks, tel)
+        };
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let decode_tok_s = if elapsed_ms > 0.0 {
+            generated.len() as f64 / (elapsed_ms / 1000.0)
+        } else {
+            0.0
+        };
         let text = self.gguf.decode(&generated);
-        Ok((
-            generated,
-            text,
-            prompt_tokens.len(),
-            start.elapsed().as_secs_f64() * 1000.0,
-        ))
+        let tel = Qwen4RunTelemetry {
+            backend: "cpu",
+            mtp_enabled: mtp_tel.mtp_enabled,
+            mtp_layer: mtp_tel.mtp_layer,
+            mtp_drafted_tokens: mtp_tel.speculative_tokens_drafted,
+            mtp_accepted_tokens: mtp_tel.speculative_tokens_accepted,
+            mtp_rollbacks: mtp_tel.speculative_rollbacks,
+            ple_layer_ran: self.ple_enabled(),
+            cuda_graph_captured: false,
+            prompt_tokens: prompt_tokens.len(),
+            completion_tokens: generated.len(),
+            elapsed_ms,
+            decode_tok_s,
+        };
+        Ok((generated, text, tel))
+    }
+
+    pub(crate) fn generate(
+        &mut self,
+        prompt: &str,
+        max_tokens: usize,
+    ) -> Result<(Vec<u32>, String, usize, f64)> {
+        let (generated, text, tel) = self.generate_with_telemetry(prompt, max_tokens)?;
+        Ok((generated, text, tel.prompt_tokens, tel.elapsed_ms))
     }
 }
 

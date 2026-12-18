@@ -151,7 +151,12 @@ fn run_qwen4_benchmark(
     tracer: &TracerImpl,
 ) -> Result<BenchResult> {
     let mut session = crate::commands::qwen4_run::Qwen4CpuSession::open(path)?;
-    bench_log_ready(config, start.elapsed(), " (qwen4exp CPU split-GGUF)");
+    let tag = format!(
+        " (qwen4exp CPU split-GGUF, mtp={}, ple={})",
+        session.mtp_enabled(),
+        session.ple_enabled()
+    );
+    bench_log_ready(config, start.elapsed(), &tag);
     let max_toks = config.max_tokens.min(128);
     bench_log(config, &"Running warmup...".yellow().to_string());
     for i in 0..config.warmup {

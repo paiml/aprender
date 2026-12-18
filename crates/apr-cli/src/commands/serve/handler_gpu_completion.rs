@@ -389,10 +389,11 @@ async fn qwen4_complete_handler(
     let Ok(mut g) = s.lock() else {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": "lock poisoned"}))).into_response();
     };
-    match g.generate(prompt, max_tokens) {
-        Ok((toks, text, p_n, _)) => Json(serde_json::json!({
+    match g.generate_with_telemetry(prompt, max_tokens) {
+        Ok((toks, text, tel)) => Json(serde_json::json!({
             "choices": [{"index": 0, "text": text, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": p_n, "completion_tokens": toks.len(), "total_tokens": p_n + toks.len()}
+            "usage": {"prompt_tokens": tel.prompt_tokens, "completion_tokens": toks.len(), "total_tokens": tel.prompt_tokens + toks.len()},
+            "telemetry": tel
         })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
     }
@@ -410,9 +411,10 @@ pub(crate) fn build_qwen4_router(model_path: &Path, config: &ServerConfig) -> Re
     }
     let session = crate::commands::qwen4_run::Qwen4CpuSession::open(model_path)
         .map_err(|e| CliError::ModelLoadFailed(e.to_string()))?;
+    let (mtp_enabled, mtp_layer, ple_enabled) = (session.mtp_enabled(), session.mtp_layer(), session.ple_enabled());
     let shared = Arc::new(Mutex::new(session));
     Ok(Router::new()
-        .route("/health", get(|| async { Json(serde_json::json!({"status": "ok", "backend": "cpu", "architecture": "qwen4exp"})) }))
+        .route("/health", get(move || async move { Json(serde_json::json!({"status": "ok", "backend": "cpu", "architecture": "qwen4exp", "mtp_enabled": mtp_enabled, "mtp_layer": mtp_layer, "ple_layer_ran": ple_enabled})) }))
         .route("/v1/completions", post(qwen4_complete_handler))
         .route("/v1/chat/completions", post(qwen4_complete_handler))
         .with_state(shared))

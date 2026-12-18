@@ -454,6 +454,7 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
         "apr qa --assert-gpu-speedup on qwen4exp must fail closed via force_gpu=true"
     );
     assert_split_eval_bench(&dir, &tensors, u32_kvs, kv_count);
+    assert_mtp_telemetry_and_equivalence(&dir, &tensors, u32_kvs, kv_count, h, hc, lr);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -505,4 +506,76 @@ fn assert_split_eval_bench(dir: &Path, tensors: &[(String, Vec<u64>, Vec<u8>)], 
     for e in [run_eval().unwrap_err(), run_bench().unwrap_err()] {
         assert!(e.to_string().contains("00002-of-00002"), "missing shard must be named: {e}");
     }
+}
+
+#[cfg(feature = "inference")]
+#[rustfmt::skip]
+fn assert_mtp_telemetry_and_equivalence(
+    dir: &Path,
+    base_tensors: &[(String, Vec<u64>, Vec<u8>)],
+    base_kvs: &[(&str, u32)],
+    base_kv_count: usize,
+    h: usize,
+    hc: usize,
+    lr: usize,
+) {
+    let ch = hc * h;
+    let f32_b = |n: usize, seed: usize| -> Vec<u8> {
+        (0..n).flat_map(|i| ((((i * 7 + seed * 3 + 1) % 11) as f32 - 5.0) * 0.03).to_le_bytes()).collect()
+    };
+    let mut mtp_tensors = base_tensors.to_vec();
+    for (n, ds, d) in base_tensors {
+        if let Some(suf) = n.strip_prefix("blk.1.") {
+            mtp_tensors.push((format!("blk.2.{suf}"), ds.clone(), d.clone()));
+        }
+    }
+    let extra: [(&str, Vec<u64>, Vec<u8>); 6] = [
+        ("blk.2.nextn.enorm.weight", vec![h as u64], f32_b(h, 1)),
+        ("blk.2.nextn.hnorm.weight", vec![hc as u64, h as u64], f32_b(ch, 2)),
+        ("blk.2.nextn.eh_proj.weight", vec![(2 * h) as u64, h as u64], f32_b(2 * h * h, 3)),
+        ("blk.2.nextn.hc_head_norm.weight", vec![hc as u64, h as u64], f32_b(ch, 4)),
+        ("blk.2.nextn.hc_head_down.weight", vec![ch as u64, lr as u64], f32_b(lr * ch, 5)),
+        ("blk.2.nextn.hc_head_up.weight", vec![lr as u64, ch as u64], f32_b(ch * lr, 6)),
+    ];
+    for (n, ds, d) in extra {
+        mtp_tensors.push((n.into(), ds, d));
+    }
+    let mut kvs: Vec<(&str, u32)> = base_kvs
+        .iter()
+        .map(|&(k, v)| if k == "qwen4exp.block_count" { (k, 3) } else { (k, v) })
+        .collect();
+    kvs.push(("qwen4exp.nextn_predict_layers", 1));
+    let (m1, m2) = (dir.join("mtp-00001-of-00002.gguf"), dir.join("mtp-00002-of-00002.gguf"));
+    let cut = mtp_tensors.len() - 6;
+    write_split_shard(&m1, 0, mtp_tensors.len() as u32, &mtp_tensors[..cut], &kvs, base_kv_count + 1, true);
+    write_split_shard(&m2, 1, mtp_tensors.len() as u32, &mtp_tensors[cut..], &kvs, base_kv_count + 1, false);
+
+    let mut sess = Qwen4CpuSession::open(&m1).expect("open MTP Qwen4CpuSession");
+    assert!(sess.mtp_enabled(), "MTP must auto-enable when blk.2 nextn tensors exist");
+    assert_eq!(sess.mtp_layer(), Some(2));
+    assert!(!sess.ple_enabled());
+    let (mtp_toks, _, tel) = sess.generate_with_telemetry("2+2", 4).expect("MTP generate");
+    assert_eq!(tel.backend, "cpu");
+    assert!(tel.mtp_enabled);
+    assert_eq!(tel.mtp_layer, Some(2));
+    assert!(tel.mtp_drafted_tokens > 0, "expected >=1 drafted token: {tel:?}");
+    assert!(!tel.cuda_graph_captured);
+    assert_eq!(tel.completion_tokens, mtp_toks.len());
+
+    // Exact token-for-token equivalence against standard greedy autoregressive decode
+    let mut ref_runner = realizar::qwen4_cpu_runner::Qwen4CpuRunner::open(&m1, 64).expect("open ref runner");
+    let prompt_ids = sess.encode("2+2").expect("encode prompt");
+    let ref_toks = ref_runner.generate_greedy(&prompt_ids, 4, None).expect("ref greedy");
+    assert_eq!(mtp_toks, ref_toks, "MTP speculative decode must match greedy decode token-for-token");
+
+    // Non-MTP model telemetry reports mtp_enabled=false honestly
+    let no_mtp_s1 = dir.join("nomtp-00001-of-00002.gguf");
+    let no_mtp_s2 = dir.join("nomtp-00002-of-00002.gguf");
+    let ncut = base_tensors.len() - 1;
+    write_split_shard(&no_mtp_s1, 0, base_tensors.len() as u32, &base_tensors[..ncut], base_kvs, base_kv_count, true);
+    write_split_shard(&no_mtp_s2, 1, base_tensors.len() as u32, &base_tensors[ncut..], base_kvs, base_kv_count, false);
+    let mut plain = Qwen4CpuSession::open(&no_mtp_s1).expect("open plain Qwen4CpuSession");
+    assert!(!plain.mtp_enabled());
+    let (_, _, ptel) = plain.generate_with_telemetry("2+2", 3).expect("plain generate");
+    assert!(!ptel.mtp_enabled && ptel.mtp_layer.is_none() && ptel.mtp_drafted_tokens == 0);
 }
