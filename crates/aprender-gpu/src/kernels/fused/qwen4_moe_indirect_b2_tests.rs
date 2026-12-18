@@ -55,9 +55,29 @@ fn qwen4_moe_b2_ptx_and_grid_contract() {
         "routing weight & shared gate FMAs missing"
     );
 
-    // Exact boundary acceptance (top_k == 65535 ok!)
+    // Exact boundary & accept-at-1 pairs (top_k==65535, top_k*n_ff==u32::MAX, top_k=1, experts=1, n_embd=1)
     let g_max = Qwen4MoeIndirectGateUpSwiglu2Kernel::new(32, 1, 1, 65535);
     assert_eq!(g_max.grid(), (1, 65535, 1));
+    assert_eq!(
+        Qwen4MoeIndirectGateUpSwiglu2Kernel::new(32, 65537, 1, 65535).grid(),
+        (16385, 65535, 1)
+    );
+    assert_eq!(
+        Qwen4MoeIndirectGateUpSwiglu2Kernel::new(64, 32, 4, 1).grid(),
+        (8, 1, 1)
+    );
+    assert_eq!(
+        Qwen4MoeIndirectDownShared2Kernel::new(64, 32, 4, 1).grid(),
+        (16, 1, 1)
+    );
+    assert_eq!(
+        Qwen4MoeIndirectDownShared2Kernel::new(64, 32, 1, 2).grid(),
+        (16, 1, 1)
+    );
+    assert_eq!(
+        Qwen4MoeIndirectDownShared2Kernel::new(1, 32, 4, 2).grid(),
+        (1, 1, 1)
+    );
     assert_eq!(pg, EXPECTED_GATE_UP2_PTX, "GateUp2 exact PTX mismatch");
     assert_eq!(
         pd, EXPECTED_DOWN_SHARED2_PTX,
@@ -153,6 +173,18 @@ fn gate_up2_refuses_expert_bytes_overflow() {
 #[should_panic(expected = "expert_bytes overflow")]
 fn down_shared2_refuses_expert_bytes_overflow() {
     let _ = Qwen4MoeIndirectDownShared2Kernel::new(32, 126_322_592, 4, 2);
+}
+
+#[test]
+#[should_panic(expected = "row_bytes overflow")]
+fn gate_up2_refuses_row_bytes_overflow() {
+    let _ = Qwen4MoeIndirectGateUpSwiglu2Kernel::new(4_160_749_568, 32, 4, 2);
+}
+
+#[test]
+#[should_panic(expected = "row_bytes overflow")]
+fn down_shared2_refuses_row_bytes_overflow() {
+    let _ = Qwen4MoeIndirectDownShared2Kernel::new(32, 4_160_749_568, 4, 1);
 }
 
 #[cfg(feature = "cuda")]
