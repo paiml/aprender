@@ -42,25 +42,36 @@ pub fn precompute_q8k_bsums(q8k_quants: &[i8], num_superblocks: usize) -> Result
         });
     }
 
-    let mut bsums = Vec::with_capacity(num_superblocks);
-
-    for sb in 0..num_superblocks {
-        let sb_start = sb * QK_K;
-        let mut block_sums = [0i32; 8];
-
-        for block in 0..8 {
-            let block_start = sb_start + block * 32;
-            let mut sum = 0i32;
-            for i in 0..32 {
-                sum += q8k_quants[block_start + i] as i32;
-            }
-            block_sums[block] = sum;
-        }
-        bsums.push(block_sums);
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        let bsums =
+            super::wasm_simd_act::precompute_q8k_bsums_wasm_simd128(q8k_quants, num_superblocks);
+        contract_post_bsum!(&bsums);
+        return Ok(bsums);
     }
 
-    contract_post_bsum!(&bsums);
-    Ok(bsums)
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        let mut bsums = Vec::with_capacity(num_superblocks);
+
+        for sb in 0..num_superblocks {
+            let sb_start = sb * QK_K;
+            let mut block_sums = [0i32; 8];
+
+            for block in 0..8 {
+                let block_start = sb_start + block * 32;
+                let mut sum = 0i32;
+                for i in 0..32 {
+                    sum += q8k_quants[block_start + i] as i32;
+                }
+                block_sums[block] = sum;
+            }
+            bsums.push(block_sums);
+        }
+
+        contract_post_bsum!(&bsums);
+        Ok(bsums)
+    }
 }
 
 /// AVX2-optimized Q4_K × Q8_K dot product with precomputed bsums.

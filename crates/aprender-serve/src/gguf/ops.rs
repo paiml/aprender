@@ -87,31 +87,39 @@ pub fn rms_norm(input: &[f32], weight: &[f32], eps: f32) -> Vec<f32> {
 /// * `eps` - Small constant for numerical stability
 /// * `output` - Pre-allocated output buffer [hidden_dim]
 pub fn rms_norm_into(input: &[f32], weight: &[f32], eps: f32, output: &mut [f32]) {
-    let hidden_dim = weight.len();
-    let x = &input[..hidden_dim];
-
-    let x_vec = TruenoVector::from_slice(x);
-    let weight_vec = TruenoVector::from_slice(weight);
-
-    let sum_sq = x_vec
-        .sum_of_squares()
-        .unwrap_or_else(|_| x.iter().map(|v| v * v).sum::<f32>());
-
-    let mean_sq = sum_sq / hidden_dim as f32;
-    let inv_rms = 1.0 / (mean_sq + eps).sqrt();
-
-    match x_vec
-        .scale(inv_rms)
-        .and_then(|scaled| scaled.mul(&weight_vec))
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     {
-        Ok(result) => {
-            output[..hidden_dim].copy_from_slice(result.as_slice());
-        },
-        Err(_) => {
-            for j in 0..hidden_dim {
-                output[j] = x[j] * inv_rms * weight[j];
-            }
-        },
+        crate::quantize::wasm_simd_act::rms_norm_into_wasm_simd128(input, weight, eps, output);
+        return;
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        let hidden_dim = weight.len();
+        let x = &input[..hidden_dim];
+
+        let x_vec = TruenoVector::from_slice(x);
+        let weight_vec = TruenoVector::from_slice(weight);
+
+        let sum_sq = x_vec
+            .sum_of_squares()
+            .unwrap_or_else(|_| x.iter().map(|v| v * v).sum::<f32>());
+
+        let mean_sq = sum_sq / hidden_dim as f32;
+        let inv_rms = 1.0 / (mean_sq + eps).sqrt();
+
+        match x_vec
+            .scale(inv_rms)
+            .and_then(|scaled| scaled.mul(&weight_vec))
+        {
+            Ok(result) => {
+                output[..hidden_dim].copy_from_slice(result.as_slice());
+            },
+            Err(_) => {
+                for j in 0..hidden_dim {
+                    output[j] = x[j] * inv_rms * weight[j];
+                }
+            },
+        }
     }
 }
 

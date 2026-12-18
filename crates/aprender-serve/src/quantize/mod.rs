@@ -105,6 +105,7 @@ pub mod parallel_dequant;
 pub mod parallel_k;
 pub mod simd;
 pub mod types;
+pub(crate) mod wasm_simd_act;
 
 // Re-export types from submodules (PMAT-802)
 pub use types::{
@@ -277,6 +278,13 @@ pub fn quantize_activations_q8k_into(
     }
 
     for (sb_idx, chunk) in activations.as_chunks::<256>().0.iter().enumerate() {
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        wasm_simd_act::quantize_q8k_superblock_wasm_simd128(
+            chunk,
+            &mut scales[sb_idx],
+            &mut quants[sb_idx * 256..(sb_idx + 1) * 256],
+        );
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
         Q8KSuperBlock::quantize_into(
             chunk,
             &mut scales[sb_idx],
