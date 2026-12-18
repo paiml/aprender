@@ -1,0 +1,140 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-18'
+  author: PAIML Engineering
+  description: >-
+    Provable contract for UNIFIED-WASM-WORKBENCH (v0.85.0, UW-03):
+    hybrid zero-JS Canvas+DOM UI with WCAG 2.2 AA accessibility,
+    declarative XSS-free v1 Notebooks, Dedicated Worker OPFS+IndexedDB
+    tenant isolation with 8 MB fixed hash buffer, boot.js shim gate,
+    measured .wasm.gz size baseline and cargo tree deny-list, C324 GATE/LAB
+    perf budget, local apr board 127.0.0.1 threat model, --demo SYNTHETIC
+    watermark, and black-box apr board conformance verification.
+  references:
+  - paiml/aprender#9093
+  - contracts/org-storage-api-v1.yaml
+  - contracts/org-storage-uploads-sse-v1.yaml
+  - crates/aprender-present-core/src/wasm_perf_budget.rs
+
+equations:
+  hybrid_zero_js_ui_and_wcag:
+    formula: >-
+      charts_via == (aprender_present + aprender_viz) AND
+      editors_via == web_sys_dom_textarea AND
+      wcag_level == '2.2-AA' AND keyboard_traps == 0 AND
+      notebook_v1_raw_html == FALSE
+    domain: "browser workbench UI (Notebook, TrainConfig YAML, Canvas charts)"
+    codomain: Result<UiAuditReport, A11yViolation>
+    invariants:
+    - "F-UW03-001: Charts render on Canvas via aprender-present + aprender-viz; Notebook and YAML TrainConfig editors mount real DOM <textarea>/contenteditable via web-sys with a mirrored ARIA tree and WCAG 2.2 AA keyboard-only navigation."
+    - "v1 Notebooks are strictly declarative: cell outputs render as plain text or typed aprender-viz chart specs ONLY (zero raw HTML, eliminating XSS by construction)."
+    preconditions:
+    - "zero React/npm runtime dependencies in browser bundle"
+    postconditions:
+    - "Chromium and Firefox probar UAT pass keyboard traversal with zero traps"
+
+  worker_opfs_tenant_isolation:
+    formula: >-
+      cache_key == (issuer, org_id, actor_id) AND
+      hash_scratch_bytes == 8388608 AND
+      on_tenant_switch => (abort_in_flight == TRUE AND tenant_epoch' == tenant_epoch + 1)
+    domain: "Dedicated Web Worker running aprender-web.wasm (Chromium >= 108, Firefox >= 111, Safari >= 16.4)"
+    codomain: Result<StoreHandle, StorageError>
+    invariants:
+    - "F-UW03-002: OPFS directories and IndexedDB databases are keyed strictly by (issuer, org_id, actor_id); dedup is scoped to (issuer, org_id); logout or org switch aborts AbortControllers, increments tenant_epoch: u64, drops stale WorkbenchEffects, and purges prior handles."
+    - "OPFS SyncAccessHandles and SHA-256 hashing run inside one Dedicated Worker using a fixed reusable 8 MB scratch buffer; navigator.storage.persist() and estimate() surface typed StorageError::QuotaExceeded (or InMemoryStore fallback with StorageError::PersistenceUnavailable)."
+    preconditions:
+    - "Dedicated Worker instantiated from same .wasm binary"
+    postconditions:
+    - "zero cross-tenant cache reads after org switch or logout"
+
+  boot_shim_and_wasm_size_gates:
+    formula: >-
+      boot_js_raw_bytes <= 6144 AND boot_js_max_line_len <= 120 AND
+      forbidden_js_tokens == 0 AND
+      embedded_wasm_sha256 == built_wasm_sha256 AND
+      denied_wasm_crates == 0
+    domain: "boot.js shim and embedded aprender-web.wasm.gz artifact"
+    codomain: Result<SizeGateReceipt, GateFailure>
+    invariants:
+    - "F-UW03-003: boot.js raw size MUST be <= 6 KB, max line length <= 120 chars, with zero eval, new Function, or dynamic import()."
+    - "Wave 1 (UW-08) measures a hello-world aprender-present + aprender-viz .wasm.gz baseline before locking the full workbench bundle cap (target <= 1.5 MB for the complete workbench .wasm.gz; distinct from the 64 KiB per-brick MAX_BRICK_WASM_GZ_BYTES constant in aprender-present-core/src/wasm_perf_budget.rs:8). UW-23 verifies exact SHA-256 of the embedded .wasm.gz and enforces a cargo tree deny-list (forbidding serde_yaml-class parsers in wasm)."
+    preconditions:
+    - "release wasm32-unknown-unknown build"
+    postconditions:
+    - "gate fails on eval injection, >120-char line, denied crate, or unhashed bloat"
+
+  c324_perf_budget_gate_and_lab:
+    formula: >-
+      GATE: evaluate_wasm_brick_budget(WasmBrickMetrics) == Pass
+      (wasm_gz_bytes in 1..=65536 AND rodata_bytes / total_wasm_bytes <= 0.05 AND steady_state_memory_grows == 0)
+    domain: "aprender-present-core WasmBrickMetrics deterministic GATE"
+    codomain: WasmBrickBudgetVerdict
+    invariants:
+    - "F-UW03-004: C324 deterministic GATE enforces WasmBrickMetrics via crates/aprender-present-core/src/wasm_perf_budget.rs (wasm_gz_bytes <= 65536, rodata_bytes / total_wasm_bytes <= 0.05, steady_state_memory_grows == 0)."
+    preconditions:
+    - "headless CI runs native deterministic GATE without software-rasterizer flake"
+    postconditions:
+    - "exceeding MAX_BRICK_WASM_GZ_BYTES, MAX_RODATA_RATIO (rodata_bytes / total_wasm_bytes), or steady_state_memory_grows > 0 returns passed == false"
+
+  local_apr_board_threat_model_and_demo:
+    formula: >-
+      (allow_remote == FALSE => bind_addr == '127.0.0.1') AND
+      (invalid_host_or_origin => status == 403) AND
+      (demo_mode == TRUE => synthetic_watermark_undismissible == TRUE)
+    domain: "planned local apr board HTTP/SSE server and planned apr board conformance --url <base>"
+    codomain: Result<ConformanceReport, ConformanceFailure>
+    invariants:
+    - "F-UW03-005: Planned local apr board binds 127.0.0.1 only (refuses non-loopback without --allow-remote + auth), validates Host and Origin on every request, and exchanges a per-launch cryptographic #token URL fragment for an HttpOnly cookie."
+    - "Planned apr board --demo renders an un-dismissible SYNTHETIC watermark banner."
+    - "Planned black-box apr board conformance --url <base> executes all negative security, idempotency, quota, and concurrency checks against both local apr board and Alfredo's hosted backend."
+    preconditions:
+    - "live target URL passed to planned apr board conformance --url <base>"
+    postconditions:
+    - "planned conformance suite exits 0 only when all negative and positive gates pass"
+
+  csp_and_bucket_cors_headers:
+    formula: >-
+      csp_contains("default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", "frame-ancestors 'none'", "base-uri 'none'", "require-trusted-types-for 'script'") AND
+      'ETag' in bucket_cors_expose_headers
+    domain: "workbench HTML response CSP and S3/GCS bucket CORS"
+    codomain: Result<HeaderAudit, HeaderViolation>
+    invariants:
+    - "F-UW03-006: Workbench HTML responses enforce strict zero-JS CSP with Trusted Types, frame-ancestors 'none', base-uri 'none', and explicit connect-src/frame-src allowlists; object storage CORS exposes ETag for multipart uploads."
+    preconditions:
+    - "HTTP response headers from apr board or hosted org platform"
+    postconditions:
+    - "missing CSP directives or missing CORS ETag exposure fail conformance"
+
+falsification_tests:
+  - id: F-UW03-001
+    rule: Hybrid UI uses DOM <textarea> for Notebook/YAML, Canvas for charts, WCAG 2.2 AA keyboard nav, and zero raw HTML in v1 Notebook outputs.
+    prediction: Mutating hybrid_zero_js_ui_and_wcag formula or removing any clause fails f_uw03_001_hybrid_ui_wcag (runtime probar UAT ships in Wave 2).
+    test: f_uw03_001_hybrid_ui_wcag
+    if_fails: Restore web-sys DOM editor focus/ARIA bindings and strict declarative output renderer.
+  - id: F-UW03-002
+    rule: Dedicated Worker OPFS+IndexedDB keys all data by (issuer, org_id, actor_id), uses 8 MB fixed hash buffer, and cancels stale tenant_epoch effects.
+    prediction: Mutating worker_opfs_tenant_isolation formula or 8388608 scratch buffer bound fails f_uw03_002_worker_opfs_isolation.
+    test: f_uw03_002_worker_opfs_isolation
+    if_fails: Prefix all OPFS/IndexedDB handles with (issuer, org_id, actor_id) and enforce tenant_epoch guard.
+  - id: F-UW03-003
+    rule: boot.js is <= 6 KB raw, <= 120 chars/line, zero eval/dynamic import; embedded .wasm.gz matches SHA-256 and cargo tree deny-list.
+    prediction: Mutating boot_shim_and_wasm_size_gates formula or relaxing 6144/120/0 bounds fails f_uw03_003_boot_shim_and_size.
+    test: f_uw03_003_boot_shim_and_size
+    if_fails: Trim boot.js, remove forbidden JS/crate dependencies, and rebuild embedded .wasm.gz.
+  - id: F-UW03-004
+    rule: Native deterministic GATE passes aprender_present_core::wasm_perf_budget::evaluate_wasm_brick_budget(WasmBrickMetrics) for wasm_gz_bytes, rodata_bytes / total_wasm_bytes, and zero steady_state_memory_grows.
+    prediction: Setting wasm_gz_bytes == 65537, rodata_bytes / total_wasm_bytes > 0.05, or steady_state_memory_grows == 1 causes evaluate_wasm_brick_budget to fail in f_uw03_004_wasm_perf_budget_boundaries.
+    test: f_uw03_004_wasm_perf_budget_boundaries
+    if_fails: Reduce wasm_gz_bytes, rodata_bytes / total_wasm_bytes, or steady-state memory.grow calls within brick budget.
+  - id: F-UW03-005
+    rule: Local apr board enforces 127.0.0.1-only bind, Host/Origin 403 checks, #token cookie exchange, and --demo undismissible SYNTHETIC banner.
+    prediction: Mutating loopback 127.0.0.1 bind, 403 invalid-host/origin, or synthetic_watermark_undismissible clauses fails f_uw03_005_local_board_threat_model.
+    test: f_uw03_005_local_board_threat_model
+    if_fails: Enforce loopback bind, Host/Origin middleware, #token exchange, and SYNTHETIC demo watermark.
+  - id: F-UW03-006
+    rule: Workbench HTML emits strict CSP (default-src 'self', script-src 'self' 'wasm-unsafe-eval', frame-ancestors 'none', base-uri 'none', require-trusted-types-for 'script') and bucket CORS exposes ETag.
+    prediction: Removing any of the 5 CSP directives (default-src, script-src, frame-ancestors, base-uri, require-trusted-types-for) or ETag from csp_and_bucket_cors_headers fails f_uw03_006_csp_and_cors.
+    test: f_uw03_006_csp_and_cors
+    if_fails: Add all five required CSP directives to workbench HTML response and ExposeHeaders ETag to bucket CORS.
