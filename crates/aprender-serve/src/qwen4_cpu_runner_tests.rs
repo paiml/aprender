@@ -462,6 +462,7 @@ fn shard_discovery_refuses_symlink_shard_and_dir() {
 }
 
 #[test]
+#[rustfmt::skip]
 fn ple_loads_without_seed_using_gguf_hash_tables() {
     use crate::qwen4_exp_embed::{ngram_ids_with_tables, PleHashTables};
     let dir = std::env::temp_dir().join(format!("qwen4-cpu-runner-{}-ple", std::process::id()));
@@ -475,17 +476,16 @@ fn ple_loads_without_seed_using_gguf_hash_tables() {
     runner.reset();
     assert_eq!(runner.forward_token(3).expect("after reset"), l0);
     // Exact llama.cpp@0a59041a37 formula: mixed = xor_{j<n} (ctx[j] * mult[j]); mixed % size + off
-    let t = PleHashTables {
-        multipliers: vec![10007, 20011, 30013],
-        heads: vec![(5, 0), (7, 5), (11, 12), (13, 23)],
-    };
-    let got = ngram_ids_with_tables(&runner.ple.as_ref().unwrap().0, &[3, 5, 7], None, &t).unwrap();
+    let t = PleHashTables { multipliers: vec![10007, 20011, 30013], heads: vec![(5, 0), (7, 5), (11, 12), (13, 23)] };
+    let cfg = &runner.ple.as_ref().unwrap().0;
+    let got = ngram_ids_with_tables(cfg, &[3, 5, 7], None, &t).unwrap();
     let (m0, m1) = (3u64 * 10007, (5 * 10007) ^ (3 * 20011));
-    let (m2a, m2b) = (
-        (7u64 * 10007) ^ (5 * 20011),
-        (7 * 10007) ^ (5 * 20011) ^ (3 * 30013),
-    );
+    let (m2a, m2b) = ((7u64 * 10007) ^ (5 * 20011), (7 * 10007) ^ (5 * 20011) ^ (3 * 30013));
     let h = |a: u64, b: u64| [(a % 5), (a % 7 + 5), (b % 11 + 12), (b % 13 + 23)].map(|v| v as i64);
     assert_eq!(got, [h(m0, m0), h(m1, m1), h(m2a, m2b)].concat());
+    // Refusals: extra multiplier & mismatched head length; seeded PleGgufState::new path works.
+    assert!(PleHashTables { multipliers: vec![1, 2, 3, 4], heads: t.heads.clone() }.validate(cfg).is_err());
+    assert!(PleHashTables { multipliers: t.multipliers, heads: vec![(5, 0)] }.validate(cfg).is_err());
+    assert!(PleGgufState::new(&NgramConfig { seed: 42, ..cfg.clone() }, 2, 8, 2, 1e-6).is_ok());
     let _ = std::fs::remove_dir_all(&dir);
 }
