@@ -3,7 +3,7 @@ use serde_yaml::Value;
 use sha2::{Digest, Sha256};
 
 const EXPECTED_YAML_SHA256: &str =
-    "fc4b8564df5841f67a659d1ab0ca0bdf2be6691b22cec06aa27cf82bad7d5941";
+    "95760d8a16fc80c6a67628dda90d7d28ef6259de6ed9a4744515cc03c5c0f97c";
 
 fn doc() -> Value {
     let p = concat!(
@@ -85,13 +85,13 @@ fn f_uw03_004_wasm_perf_budget() {
     let d = doc();
     assert_eq!(
         eq_formula(&d, "c324_perf_budget_gate_and_lab"),
-        "GATE: evaluate_wasm_brick_budget(WasmBrickMetrics) == Pass (wasm_gz_bytes in 1..=65536 AND rodata_ratio <= 0.05 AND steady_state_memory_grows == 0)"
+        "GATE: evaluate_wasm_brick_budget(WasmBrickMetrics) == Pass (wasm_gz_bytes in 1..=65536 AND rodata_bytes / total_wasm_bytes <= 0.05 AND steady_state_memory_grows == 0)"
     );
     check_falsifier(
         &d,
         "F-UW03-004",
-        "f_uw03_004_wasm_perf_budget",
-        "Setting wasm_gz_bytes > 65536, rodata_ratio > 0.05, or steady_state_memory_grows > 0 causes evaluate_wasm_brick_budget to fail in f_uw03_004_wasm_perf_budget.",
+        "f_uw03_004_wasm_perf_budget_boundaries",
+        "Setting wasm_gz_bytes == 65537, rodata_bytes / total_wasm_bytes > 0.05, or steady_state_memory_grows == 1 causes evaluate_wasm_brick_budget to fail in f_uw03_004_wasm_perf_budget_boundaries.",
     );
 }
 

@@ -68,31 +68,31 @@ equations:
   c324_perf_budget_gate_and_lab:
     formula: >-
       GATE: evaluate_wasm_brick_budget(WasmBrickMetrics) == Pass
-      (wasm_gz_bytes in 1..=65536 AND rodata_ratio <= 0.05 AND steady_state_memory_grows == 0)
+      (wasm_gz_bytes in 1..=65536 AND rodata_bytes / total_wasm_bytes <= 0.05 AND steady_state_memory_grows == 0)
     domain: "aprender-present-core WasmBrickMetrics deterministic GATE"
     codomain: WasmBrickBudgetVerdict
     invariants:
-    - "F-UW03-004: C324 deterministic GATE enforces WasmBrickMetrics via crates/aprender-present-core/src/wasm_perf_budget.rs (wasm_gz_bytes <= 65536, rodata_ratio <= 0.05, steady_state_memory_grows == 0)."
+    - "F-UW03-004: C324 deterministic GATE enforces WasmBrickMetrics via crates/aprender-present-core/src/wasm_perf_budget.rs (wasm_gz_bytes <= 65536, rodata_bytes / total_wasm_bytes <= 0.05, steady_state_memory_grows == 0)."
     preconditions:
     - "headless CI runs native deterministic GATE without software-rasterizer flake"
     postconditions:
-    - "exceeding MAX_BRICK_WASM_GZ_BYTES, MAX_RODATA_RATIO, or steady_state_memory_grows > 0 returns passed == false"
+    - "exceeding MAX_BRICK_WASM_GZ_BYTES, MAX_RODATA_RATIO (rodata_bytes / total_wasm_bytes), or steady_state_memory_grows > 0 returns passed == false"
 
   local_apr_board_threat_model_and_demo:
     formula: >-
       (allow_remote == FALSE => bind_addr == '127.0.0.1') AND
       (invalid_host_or_origin => status == 403) AND
       (demo_mode == TRUE => synthetic_watermark_undismissible == TRUE)
-    domain: "local apr board HTTP/SSE server and apr board conformance --url <base>"
+    domain: "planned local apr board HTTP/SSE server and planned apr board conformance --url <base>"
     codomain: Result<ConformanceReport, ConformanceFailure>
     invariants:
-    - "F-UW03-005: Local apr board binds 127.0.0.1 only (refuses non-loopback without --allow-remote + auth), validates Host and Origin on every request, and exchanges a per-launch cryptographic #token URL fragment for an HttpOnly cookie."
-    - "apr board --demo renders an un-dismissible SYNTHETIC watermark banner."
-    - "Black-box apr board conformance --url <base> executes all negative security, idempotency, quota, and concurrency checks against both local apr board and Alfredo's hosted backend."
+    - "F-UW03-005: Planned local apr board binds 127.0.0.1 only (refuses non-loopback without --allow-remote + auth), validates Host and Origin on every request, and exchanges a per-launch cryptographic #token URL fragment for an HttpOnly cookie."
+    - "Planned apr board --demo renders an un-dismissible SYNTHETIC watermark banner."
+    - "Planned black-box apr board conformance --url <base> executes all negative security, idempotency, quota, and concurrency checks against both local apr board and Alfredo's hosted backend."
     preconditions:
-    - "live target URL passed to apr board conformance --url <base>"
+    - "live target URL passed to planned apr board conformance --url <base>"
     postconditions:
-    - "conformance suite exits 0 only when all negative and positive gates pass"
+    - "planned conformance suite exits 0 only when all negative and positive gates pass"
 
   csp_and_bucket_cors_headers:
     formula: >-
@@ -124,10 +124,10 @@ falsification_tests:
     test: f_uw03_003_boot_shim_and_size
     if_fails: Trim boot.js, remove forbidden JS/crate dependencies, and rebuild embedded .wasm.gz.
   - id: F-UW03-004
-    rule: Native deterministic GATE passes aprender_present_core::wasm_perf_budget::evaluate_wasm_brick_budget(WasmBrickMetrics) for gz size, rodata ratio, and zero memory.grow.
-    prediction: Setting wasm_gz_bytes > 65536, rodata_ratio > 0.05, or steady_state_memory_grows > 0 causes evaluate_wasm_brick_budget to fail in f_uw03_004_wasm_perf_budget.
-    test: f_uw03_004_wasm_perf_budget
-    if_fails: Reduce wasm_gz_bytes, rodata_ratio, or steady-state memory.grow calls within brick budget.
+    rule: Native deterministic GATE passes aprender_present_core::wasm_perf_budget::evaluate_wasm_brick_budget(WasmBrickMetrics) for wasm_gz_bytes, rodata_bytes / total_wasm_bytes, and zero steady_state_memory_grows.
+    prediction: Setting wasm_gz_bytes == 65537, rodata_bytes / total_wasm_bytes > 0.05, or steady_state_memory_grows == 1 causes evaluate_wasm_brick_budget to fail in f_uw03_004_wasm_perf_budget_boundaries.
+    test: f_uw03_004_wasm_perf_budget_boundaries
+    if_fails: Reduce wasm_gz_bytes, rodata_bytes / total_wasm_bytes, or steady-state memory.grow calls within brick budget.
   - id: F-UW03-005
     rule: Local apr board enforces 127.0.0.1-only bind, Host/Origin 403 checks, #token cookie exchange, and --demo undismissible SYNTHETIC banner.
     prediction: Mutating loopback 127.0.0.1 bind, 403 invalid-host/origin, or synthetic_watermark_undismissible clauses fails f_uw03_005_local_board_threat_model.
