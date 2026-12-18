@@ -13,6 +13,15 @@ impl SafetensorsToAprConverter {
     /// # Errors
     ///
     /// Returns error if SafeTensors file, config.json, or required tensors are missing
+    #[cfg(target_arch = "wasm32")]
+    pub fn convert(_model_path: &Path) -> Result<ValidatedAprTransformer> {
+        Err(RealizarError::UnsupportedOperation {
+            operation: "safetensors_convert".to_string(),
+            reason: "mmap SafeTensors conversion unavailable on wasm32".to_string(),
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn convert(model_path: &Path) -> Result<ValidatedAprTransformer> {
         // Load SafeTensors model using mmap for zero-copy access (T-QA-020)
         // This is critical for fast model loading - mmap is O(1) regardless of file size
@@ -302,6 +311,7 @@ impl SafetensorsToAprConverter {
     }
 
     /// Extract a single transformer layer from SafeTensors (MappedSafeTensorsModel)
+    #[cfg(not(target_arch = "wasm32"))]
     #[allow(dead_code)]
     fn extract_layer(
         st_model: &MappedSafeTensorsModel,
@@ -1003,6 +1013,7 @@ impl SafetensorsToAprConverter {
     }
 
     /// Try to concatenate Q, K, V biases if they exist
+    #[cfg(not(target_arch = "wasm32"))]
     #[allow(dead_code)]
     fn try_concat_qkv_bias(
         st_model: &MappedSafeTensorsModel,
@@ -1029,6 +1040,7 @@ impl SafetensorsToAprConverter {
     }
 
     /// Try to concatenate Q, K, V biases with dual naming support
+    #[cfg(not(target_arch = "wasm32"))]
     #[allow(dead_code)]
     fn try_concat_qkv_bias_dual(
         st_model: &MappedSafeTensorsModel,
@@ -1088,6 +1100,7 @@ impl SafetensorsToAprConverter {
     ///
     /// GH-196: Also tries stripping `model.` prefix for APR canonical names,
     /// and adds diagnostic tensor name listing on failure.
+    #[cfg(not(target_arch = "wasm32"))]
     #[allow(dead_code)]
     fn get_tensor_with_fallback(
         st_model: &MappedSafeTensorsModel,
@@ -1138,6 +1151,7 @@ impl SafetensorsToAprConverter {
     }
 
     /// Check if tensor exists with either naming convention
+    #[cfg(not(target_arch = "wasm32"))]
     #[allow(dead_code)]
     fn has_tensor_with_fallback(
         st_model: &MappedSafeTensorsModel,
@@ -1162,6 +1176,7 @@ impl SafetensorsToAprConverter {
     }
 
     /// Get optional tensor with fallback naming
+    #[cfg(not(target_arch = "wasm32"))]
     #[allow(dead_code)]
     fn get_optional_tensor_with_fallback(
         st_model: &MappedSafeTensorsModel,
