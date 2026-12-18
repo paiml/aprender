@@ -183,7 +183,9 @@ fn build_gguf_streaming_q4k_metadata(
     let tok = GgufTokenizer {
         vocabulary: reader.vocabulary().unwrap_or_default(), merges: reader.merges().unwrap_or_default(),
         model_type: reader.tokenizer_model(), bos_token_id: reader.bos_token_id(), eos_token_id: reader.eos_token_id(),
-        architecture: arch.clone(), model_name: reader.model_name(), pre_type: reader.pre_tokenizer_type(), ..Default::default()
+        architecture: arch.clone(), model_name: reader.model_name(), pre_type: reader.pre_tokenizer_type(),
+        token_type: reader.token_type().unwrap_or_default(), padding_token_id: reader.padding_token_id(),
+        add_bos_token: reader.add_bos_token(), chat_template: reader.chat_template(), scores: Vec::new(),
     };
     let cfg = GgufModelConfig {
         architecture: arch.clone(), hidden_size: reader.hidden_size(), num_layers: reader.num_layers(),
@@ -197,8 +199,8 @@ fn build_gguf_streaming_q4k_metadata(
     let q = QuantizationMetadata { quant_type: "q4_k".into(), bits: 4, block_size: Some(256), symmetric: false };
     crate::format::v2::AprV2Metadata {
         architecture: arch, original_format: Some("gguf".into()), param_count,
-        hidden_size: cfg.hidden_size, num_layers: cfg.num_layers, num_heads: cfg.num_heads,
-        num_kv_heads: cfg.num_kv_heads, vocab_size: cfg.vocab_size,
+        chat_template: tok.chat_template, hidden_size: cfg.hidden_size, num_layers: cfg.num_layers,
+        num_heads: cfg.num_heads, num_kv_heads: cfg.num_kv_heads, vocab_size: cfg.vocab_size,
         intermediate_size: cfg.intermediate_size, max_position_embeddings: cfg.max_position_embeddings,
         rope_theta: cfg.rope_theta, rms_norm_eps: cfg.rms_norm_eps, rope_type: cfg.rope_type,
         quantization: Some(q), custom, ..Default::default()

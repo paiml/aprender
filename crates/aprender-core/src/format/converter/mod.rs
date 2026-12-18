@@ -334,15 +334,8 @@ pub fn apr_convert<P: AsRef<Path>>(
         .map(|f| matches!(f, crate::format::rosetta::FormatType::Gguf))
         .unwrap_or_else(|_| input_path.extension().and_then(|e| e.to_str()) == Some("gguf"));
 
-    // GH-181: Q4K GGUF pass-through (skip dequant->requant for already-quantized sources)
-    if is_gguf && options.quantize == Some(QuantizationType::Q4K) {
-        if let Some(report) = try_gguf_q4k_passthrough(input_path, output_path, &options)? {
-            return Ok(report);
-        }
-    }
-
     // Q4-VERB-02b: Streaming Q4K path for large GGUF inputs (≥4 GiB) MUST run BEFORE
-    // `extract_gguf_config` (which calls `load_gguf_with_tokenizer` and dequants all tensors).
+    // `try_gguf_q4k_passthrough` (`load_gguf_raw`) and `extract_gguf_config` (full-file OOM).
     if is_gguf
         && options.quantize == Some(QuantizationType::Q4K)
         && qualifies_for_streaming_gguf_q4k(input_path)
@@ -358,6 +351,13 @@ pub fn apr_convert<P: AsRef<Path>>(
             options.quantize,
             options.compress,
         ));
+    }
+
+    // GH-181: Q4K GGUF pass-through (skip dequant->requant for already-quantized sources)
+    if is_gguf && options.quantize == Some(QuantizationType::Q4K) {
+        if let Some(report) = try_gguf_q4k_passthrough(input_path, output_path, &options)? {
+            return Ok(report);
+        }
     }
 
     // F-REGR-231 / PMAT-113: Extract GGUF config and tokenizer for metadata fidelity.
