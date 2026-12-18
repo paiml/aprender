@@ -307,22 +307,21 @@ mod tests {
         std::fs::write(&q5, b"GGUF").expect("write q5");
         assert!(estimate_sizes(&q5, 4, QuantScheme::Fp16).is_err());
 
-        let zero_shard = dir.join("model-00000-of-00002.gguf");
-        std::fs::write(&zero_shard, b"GGUF").expect("write zero_shard");
-        assert!(estimate_sizes(&zero_shard, 4, QuantScheme::Int8).is_err());
-
-        let oob_shard = dir.join("model-00003-of-00002.gguf");
-        std::fs::write(&oob_shard, b"GGUF").expect("write oob_shard");
-        assert!(estimate_sizes(&oob_shard, 4, QuantScheme::Int8).is_err());
-
         for bad in [
+            "model-00000-of-00002.gguf",
+            "model-00003-of-00002.gguf",
             "model-00001-of-00000.gguf",
             "model-00005-of-00001.gguf",
             "model-00001-of-01025.gguf",
+            "model-00001-of-4294967296.gguf",
         ] {
             let p = dir.join(bad);
             std::fs::write(&p, b"GGUF").expect("write bad shard");
-            assert!(estimate_sizes(&p, 4, QuantScheme::Int8).is_err(), "{bad}");
+            let err = estimate_sizes(&p, 4, QuantScheme::Int8).unwrap_err();
+            assert!(
+                err.to_string().contains("Malformed split GGUF shard index"),
+                "{bad}: {err}"
+            );
         }
 
         let single = dir.join("model-00001-of-00001.gguf");

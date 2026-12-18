@@ -98,14 +98,20 @@ fn check_split_shard_complete(file: &Path) -> Result<()> {
     let Some((prefix, of_part)) = stem.rsplit_once("-of-") else {
         return Ok(());
     };
-    let Ok(total) = of_part.parse::<u32>() else {
+    if of_part.is_empty() || !of_part.bytes().all(|b| b.is_ascii_digit()) {
         return Ok(());
-    };
+    }
     let Some((base, idx_str)) = prefix.rsplit_once('-') else {
         return Ok(());
     };
-    let Ok(idx) = idx_str.parse::<u32>() else {
+    if idx_str.is_empty() || !idx_str.bytes().all(|b| b.is_ascii_digit()) {
         return Ok(());
+    }
+    let (Ok(total), Ok(idx)) = (of_part.parse::<u32>(), idx_str.parse::<u32>()) else {
+        return Err(CliError::ValidationFailed(format!(
+            "Malformed split GGUF shard index {idx_str}-of-{of_part} in '{}' (#9098)",
+            file.display()
+        )));
     };
     if idx == 0 || total == 0 || idx > total || total > 1024 {
         return Err(CliError::ValidationFailed(format!(
@@ -147,7 +153,7 @@ fn inferred_input_bpw(file: &Path) -> Option<f64> {
         ("Q5_0", 5.5),
         ("Q5_1", 6.0),
         ("Q5_K", 5.5),
-        ("Q6_K", 6.5),
+        ("Q6_K", 6.5625),
         ("Q8_0", 8.5),
     ] {
         if upper.contains(tag) {
