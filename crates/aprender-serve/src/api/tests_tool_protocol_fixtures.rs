@@ -99,6 +99,15 @@ fn ag01_all_four_tool_fixtures_parse_into_strict_and_real_crate_types() {
     ] {
         assert_eq!(route, want);
         assert!(url.starts_with("https://") && date.len() == 10 && !evs.is_empty());
+        for ev in evs {
+            if let Some(payload) = ev.strip_prefix("data: ") {
+                assert!(payload == "[DONE]" || serde_json::from_str::<Value>(payload).is_ok());
+            } else if ev.starts_with('{') {
+                assert!(serde_json::from_str::<Value>(ev).is_ok());
+            } else {
+                assert!(ev.starts_with("event: "));
+            }
+        }
     }
 
     let eps = &serde_json::from_str::<Value>(&raw).unwrap()["endpoints"];
@@ -137,7 +146,7 @@ fn ag01_all_four_tool_fixtures_parse_into_strict_and_real_crate_types() {
 }
 
 #[test]
-fn ag01_rogue_fields_are_refused_by_strict_and_crate_parsers() {
+fn ag01_rogue_fields_refused_by_strict_fixture_and_anthropic_parser() {
     let mut v: Value = serde_json::from_str(&load_raw()).unwrap();
     v["endpoints"]["ollama_chat"]["request"]["rogue_field"] = Value::from(1);
     assert!(serde_json::from_value::<FixtureRoot>(v).is_err());
@@ -145,5 +154,6 @@ fn ag01_rogue_fields_are_refused_by_strict_and_crate_parsers() {
         "model": "qwen2.5-coder", "max_tokens": 16,
         "messages": [{"role": "user", "content": "hi"}], "rogue_field": 1
     });
-    assert!(parse_messages_request(&rogue).is_err());
+    let err = parse_messages_request(&rogue).unwrap_err();
+    assert!(err.message.contains("rogue_field"));
 }
