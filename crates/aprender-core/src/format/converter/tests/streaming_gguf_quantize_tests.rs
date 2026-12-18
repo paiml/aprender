@@ -52,7 +52,10 @@ fn quantize_q4_k_matrix_parallel_is_byte_identical_to_serial() {
         .collect();
     let serial = quantize_q4_k_matrix(&data, &[rows, cols]);
     let parallel = quantize_q4_k_matrix_parallel(&data, &[rows, cols]);
-    assert_eq!(parallel, serial, "parallel Q4_K must be byte-identical to serial");
+    assert_eq!(
+        parallel, serial,
+        "parallel Q4_K must be byte-identical to serial"
+    );
 }
 
 #[test]
@@ -63,7 +66,10 @@ fn quantize_q4_k_matrix_parallel_3d_matches_serial() {
         .collect();
     let serial = quantize_q4_k_matrix(&data, &shape);
     let parallel = quantize_q4_k_matrix_parallel(&data, &shape);
-    assert_eq!(parallel, serial, "3D tensor Q4_K must be byte-identical to serial");
+    assert_eq!(
+        parallel, serial,
+        "3D tensor Q4_K must be byte-identical to serial"
+    );
 }
 
 #[test]
@@ -92,7 +98,11 @@ fn streaming_quantize_gguf_to_q4k_writes_valid_apr_v2() {
     assert_eq!(reader.metadata().architecture.as_deref(), Some("qwen4exp"));
     assert_eq!(reader.metadata().rope_type, Some(2));
     assert_eq!(
-        reader.metadata().custom.get("model.architecture").and_then(|v| v.as_str()),
+        reader
+            .metadata()
+            .custom
+            .get("model.architecture")
+            .and_then(|v| v.as_str()),
         Some("qwen4exp")
     );
     assert_eq!(reader.tensor_names().len(), 2);
@@ -104,8 +114,15 @@ fn streaming_quantize_gguf_keeps_token_embd_and_synthesizes_tied_lm_head_f32() {
     let in_gguf = dir.path().join("embd.gguf");
     let out_apr = dir.path().join("embd.apr");
     let vals: Vec<f32> = (0..16 * 32).map(|i| (i as f32) * 0.01).collect();
-    write_f32_gguf(&in_gguf, "qwen3", &[("token_embd.weight", &[16, 32], &vals)]);
-    assert_eq!(streaming_quantize_gguf_to_q4k(&in_gguf, &out_apr).expect("q4k"), 2);
+    write_f32_gguf(
+        &in_gguf,
+        "qwen3",
+        &[("token_embd.weight", &[16, 32], &vals)],
+    );
+    assert_eq!(
+        streaming_quantize_gguf_to_q4k(&in_gguf, &out_apr).expect("q4k"),
+        2
+    );
     let apr_bytes = std::fs::read(&out_apr).expect("read");
     let reader = AprV2Reader::from_bytes(&apr_bytes).expect("parse");
     assert_eq!(reader.metadata().rope_type, Some(2));
@@ -128,13 +145,22 @@ fn streaming_quantize_gguf_replaces_all_zero_lm_head_with_tied_embed() {
     write_f32_gguf(
         &in_gguf,
         "qwen3",
-        &[("token_embd.weight", &[16, 32], &emb), ("output.weight", &[16, 32], &zeros)],
+        &[
+            ("token_embd.weight", &[16, 32], &emb),
+            ("output.weight", &[16, 32], &zeros),
+        ],
     );
-    assert_eq!(streaming_quantize_gguf_to_q4k(&in_gguf, &out_apr).expect("q4k"), 2);
+    assert_eq!(
+        streaming_quantize_gguf_to_q4k(&in_gguf, &out_apr).expect("q4k"),
+        2
+    );
     let apr_bytes = std::fs::read(&out_apr).expect("read");
     let reader = AprV2Reader::from_bytes(&apr_bytes).expect("parse");
     let lm = reader.get_tensor_as_f32("lm_head.weight").expect("lm_head");
-    assert_eq!(lm, emb, "GH-88 all-zero output.weight must be replaced with tied embed");
+    assert_eq!(
+        lm, emb,
+        "GH-88 all-zero output.weight must be replaced with tied embed"
+    );
 }
 
 #[test]
@@ -144,10 +170,15 @@ fn streaming_quantize_gguf_keeps_all_zero_lm_head_when_no_embed() {
     let out_apr = dir.path().join("no_emb.apr");
     let zeros = vec![0.0f32; 16 * 32];
     write_f32_gguf(&in_gguf, "qwen3", &[("output.weight", &[16, 32], &zeros)]);
-    assert_eq!(streaming_quantize_gguf_to_q4k(&in_gguf, &out_apr).expect("q4k"), 1);
+    assert_eq!(
+        streaming_quantize_gguf_to_q4k(&in_gguf, &out_apr).expect("q4k"),
+        1
+    );
     let apr_bytes = std::fs::read(&out_apr).expect("read");
     let reader = AprV2Reader::from_bytes(&apr_bytes).expect("parse");
-    let lm = reader.get_tensor_as_f32("lm_head.weight").expect("lm_head preserved");
+    let lm = reader
+        .get_tensor_as_f32("lm_head.weight")
+        .expect("lm_head preserved");
     assert_eq!(lm, zeros);
 }
 
@@ -170,7 +201,11 @@ fn apr_convert_routes_large_gguf_to_streaming_and_skips_already_q4k() {
     let in_f32 = dir.path().join("f32.gguf");
     let out_apr = dir.path().join("out.apr");
     let w: Vec<f32> = (0..256 * 256).map(|i| ((i as f32) * 0.002).sin()).collect();
-    write_f32_gguf(&in_f32, "qwen3", &[("blk.0.attn_q.weight", &[256, 256], &w)]);
+    write_f32_gguf(
+        &in_f32,
+        "qwen3",
+        &[("blk.0.attn_q.weight", &[256, 256], &w)],
+    );
     assert!(qualifies_for_streaming_gguf_q4k(&in_f32));
     let opts = ConvertOptions {
         quantize: Some(QuantizationType::Q4K),
@@ -265,7 +300,10 @@ fn apr_convert_routes_large_gguf_to_streaming_and_skips_already_q4k() {
         h.extend_from_slice(&0u64.to_le_bytes());
         let p = dir.path().join(format!("dtype_{dtype}.gguf"));
         std::fs::write(&p, &h).expect("write kquant hdr");
-        assert!(!qualifies_for_streaming_gguf_q4k(&p), "dtype {dtype} must skip streaming");
+        assert!(
+            !qualifies_for_streaming_gguf_q4k(&p),
+            "dtype {dtype} must skip streaming"
+        );
     }
     let trunc = dir.path().join("trunc.gguf");
     std::fs::write(&trunc, b"GGUF\x03\x00\x00\x00").expect("write trunc");
@@ -282,9 +320,15 @@ fn streaming_quantize_gguf_preserves_nonzero_output_weight_with_embed() {
     write_f32_gguf(
         &in_gguf,
         "qwen3",
-        &[("token_embd.weight", &[16, 32], &emb), ("output.weight", &[16, 32], &lm)],
+        &[
+            ("token_embd.weight", &[16, 32], &emb),
+            ("output.weight", &[16, 32], &lm),
+        ],
     );
-    assert_eq!(streaming_quantize_gguf_to_q4k(&in_gguf, &out_apr).expect("q4k"), 2);
+    assert_eq!(
+        streaming_quantize_gguf_to_q4k(&in_gguf, &out_apr).expect("q4k"),
+        2
+    );
     let apr_bytes = std::fs::read(&out_apr).expect("read");
     let reader = AprV2Reader::from_bytes(&apr_bytes).expect("parse");
     assert_eq!(reader.get_tensor_as_f32("lm_head.weight").expect("lm"), lm);
@@ -309,16 +353,29 @@ fn qualifies_for_streaming_gguf_q4k_mixed_kquant_and_threshold_boundaries() {
     // 1. Small valid F32 GGUF with default (no override) threshold -> false.
     let f32_gguf = dir.path().join("small_f32.gguf");
     let w = vec![0.25f32; 256];
-    write_f32_gguf(&f32_gguf, "qwen3", &[("blk.0.attn_q.weight", &[1, 256], &w)]);
+    write_f32_gguf(
+        &f32_gguf,
+        "qwen3",
+        &[("blk.0.attn_q.weight", &[1, 256], &w)],
+    );
     let file_len = std::fs::metadata(&f32_gguf).expect("meta").len();
     STREAMING_THRESHOLD_TEST_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
-    assert!(!qualifies_for_streaming_gguf_q4k(&f32_gguf), "below 4 GiB default must not stream");
+    assert!(
+        !qualifies_for_streaming_gguf_q4k(&f32_gguf),
+        "below 4 GiB default must not stream"
+    );
 
     // 2. Exact size boundary: size == threshold -> true; size == threshold - 1 -> false.
     STREAMING_THRESHOLD_TEST_OVERRIDE.store(file_len, std::sync::atomic::Ordering::Relaxed);
-    assert!(qualifies_for_streaming_gguf_q4k(&f32_gguf), "size == threshold must qualify");
+    assert!(
+        qualifies_for_streaming_gguf_q4k(&f32_gguf),
+        "size == threshold must qualify"
+    );
     STREAMING_THRESHOLD_TEST_OVERRIDE.store(file_len + 1, std::sync::atomic::Ordering::Relaxed);
-    assert!(!qualifies_for_streaming_gguf_q4k(&f32_gguf), "size < threshold must not qualify");
+    assert!(
+        !qualifies_for_streaming_gguf_q4k(&f32_gguf),
+        "size < threshold must not qualify"
+    );
 
     // 3. Mixed 2-tensor GGUF (one F32 + one Q4_K) -> false (kills `.any` -> `.all` mutant).
     STREAMING_THRESHOLD_TEST_OVERRIDE.store(1, std::sync::atomic::Ordering::Relaxed);
@@ -331,7 +388,7 @@ fn qualifies_for_streaming_gguf_q4k_mixed_kquant_and_threshold_boundaries() {
     h.extend_from_slice(&3u32.to_le_bytes());
     h.extend_from_slice(&2u64.to_le_bytes()); // 2 tensors
     h.extend_from_slice(&0u64.to_le_bytes()); // 0 metadata
-    // Tensor 0: F32 (dtype 0)
+                                              // Tensor 0: F32 (dtype 0)
     push_str(&mut h, b"blk.0.attn_norm.weight");
     h.extend_from_slice(&1u32.to_le_bytes());
     h.extend_from_slice(&4u64.to_le_bytes());
@@ -346,5 +403,80 @@ fn qualifies_for_streaming_gguf_q4k_mixed_kquant_and_threshold_boundaries() {
     h.extend_from_slice(&32u64.to_le_bytes());
     let mixed = dir.path().join("mixed_f32_q4k.gguf");
     std::fs::write(&mixed, &h).expect("write mixed");
-    assert!(!qualifies_for_streaming_gguf_q4k(&mixed), "mixed F32+Q4_K GGUF must skip streaming");
+    assert!(
+        !qualifies_for_streaming_gguf_q4k(&mixed),
+        "mixed F32+Q4_K GGUF must skip streaming"
+    );
+}
+
+#[test]
+fn direct_stream_q8_0_and_bf16_3d_moe_matches_dequant_then_quantize_byte_for_byte() {
+    use crate::format::converter::{direct_stream_gguf_tensor_to_q4k, quantize_q4_k_matrix};
+
+    // 3D MoE tensor [4 experts, 2 rows, 256 cols] = 2048 elements = 8 Q4_K superblocks = 64 Q8_0 blocks.
+    let shape = [4usize, 2, 256];
+    let num_elems = 2048usize;
+    let mut raw_q8 = Vec::with_capacity(64 * 34);
+    let mut ref_f32 = Vec::with_capacity(num_elems);
+    for b in 0..64usize {
+        // f16 0.125 = 0x3000 (exact in binary!)
+        let d_bits: u16 = 0x3000;
+        let d = 0.125f32;
+        raw_q8.extend_from_slice(&d_bits.to_le_bytes());
+        for j in 0..32usize {
+            let q = (((b * 7 + j * 3) % 25) as i8) - 12;
+            raw_q8.push(q as u8);
+            ref_f32.push(d * f32::from(q));
+        }
+    }
+    let expected = quantize_q4_k_matrix(&ref_f32, &shape);
+    let got = direct_stream_gguf_tensor_to_q4k(
+        "blk.0.ffn_gate_exps.weight",
+        8,
+        &raw_q8,
+        0,
+        &shape,
+        num_elems,
+    )
+    .expect("must take direct Q8_0 path")
+    .expect("direct Q8_0 ok");
+    assert_eq!(
+        got, expected,
+        "direct Q8_0 -> Q4_K must be byte-identical to dequant+quantize"
+    );
+
+    // NaN Q8_0 scale must return Err cleanly.
+    let mut bad_q8 = raw_q8.clone();
+    bad_q8[0] = 0x00;
+    bad_q8[1] = 0x7E; // f16 NaN
+    assert!(
+        direct_stream_gguf_tensor_to_q4k("blk.0.bad", 8, &bad_q8, 0, &shape, num_elems)
+            .expect("some")
+            .is_err()
+    );
+
+    // BF16 3D MoE parity.
+    let mut raw_bf16 = Vec::with_capacity(num_elems * 2);
+    let mut bf16_f32 = Vec::with_capacity(num_elems);
+    for i in 0..num_elems {
+        let v = (((i * 11 + 3) % 19) as f32 - 9.0) * 0.25;
+        let hi = (v.to_bits() >> 16) as u16;
+        raw_bf16.extend_from_slice(&hi.to_le_bytes());
+        bf16_f32.push(f32::from_bits(u32::from(hi) << 16));
+    }
+    let exp_bf16 = quantize_q4_k_matrix(&bf16_f32, &shape);
+    let got_bf16 = direct_stream_gguf_tensor_to_q4k(
+        "blk.0.ffn_up_exps.weight",
+        30,
+        &raw_bf16,
+        0,
+        &shape,
+        num_elems,
+    )
+    .expect("must take direct BF16 path")
+    .expect("direct BF16 ok");
+    assert_eq!(
+        got_bf16, exp_bf16,
+        "direct BF16 -> Q4_K must be byte-identical"
+    );
 }

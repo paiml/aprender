@@ -147,13 +147,25 @@ fn build_streaming_q4k_metadata(
     meta
 }
 
-/// Row-parallel Q4_K matrix quantization via Rayon (byte-identical to `quantize_q4_k_matrix`).
+/// Row/superblock-parallel Q4_K quantization via Rayon (byte-identical to `quantize_q4_k_matrix`
+/// for both 2D projections and 3D MoE expert tensors `[experts, out, in]`).
 pub(crate) fn quantize_q4_k_matrix_parallel(f32_data: &[f32], shape: &[usize]) -> Vec<u8> {
     #[cfg(feature = "parallel")]
-    if shape.len() == 2 && f32_data.len() >= 65_536 {
+    if shape.len() >= 2 && f32_data.len() >= 65_536 {
         use rayon::prelude::*;
-        let cols = shape[1];
-        if cols > 0 && f32_data.len() % cols == 0 {
+        let cols = shape[shape.len() - 1];
+        if cols > 0 && cols % 256 == 0 && f32_data.len() % 256 == 0 {
+            return f32_data
+                .par_chunks_exact(256 * 16)
+                .flat_map(|chunk| crate::format::quantize::quantize_q4_k(chunk))
+                .chain(
+                    f32_data[f32_data.len() - (f32_data.len() % (256 * 16))..]
+                        .par_chunks_exact(256)
+                        .flat_map(|sb| crate::format::quantize::quantize_q4_k(sb)),
+                )
+                .collect();
+        }
+        if shape.len() == 2 && cols > 0 && f32_data.len() % cols == 0 {
             return f32_data
                 .par_chunks(cols)
                 .flat_map(|row| quantize_q4_k_matrix(row, &[1, cols]))
@@ -161,6 +173,93 @@ pub(crate) fn quantize_q4_k_matrix_parallel(f32_data: &[f32], shape: &[usize]) -
         }
     }
     quantize_q4_k_matrix(f32_data, shape)
+}
+
+#[inline]
+fn f16_bits_to_f32_fast(bits: u16) -> f32 {
+    let sign = u32::from((bits >> 15) & 1) << 31;
+    let exp = u32::from((bits >> 10) & 0x1F);
+    let mant = u32::from(bits & 0x3FF);
+    if exp == 0 {
+        if mant == 0 {
+            return f32::from_bits(sign);
+        }
+        let mut m = mant;
+        let mut e = 113u32;
+        while (m & 0x400) == 0 {
+            m <<= 1;
+            e -= 1;
+        }
+        f32::from_bits(sign | (e << 23) | ((m & 0x3FF) << 13))
+    } else if exp == 31 {
+        f32::from_bits(sign | (0xFF << 23) | (mant << 13))
+    } else {
+        f32::from_bits(sign | ((exp + 112) << 23) | (mant << 13))
+    }
+}
+
+#[rustfmt::skip]
+fn quantize_gguf_superblock_direct(name: &str, dtype: u32, sb: &[u8]) -> Result<[u8; 144]> {
+    let mut buf = [0.0f32; 256];
+    if dtype == 8 {
+        for b in 0..8 {
+            let blk = &sb[b * 34..(b + 1) * 34];
+            let d = f16_bits_to_f32_fast(u16::from_le_bytes([blk[0], blk[1]]));
+            if !d.is_finite() {
+                return Err(AprenderError::FormatError {
+                    message: format!("Tensor '{name}' contains non-finite Q8_0 scale"),
+                });
+            }
+            for j in 0..32 { buf[b * 32 + j] = d * f32::from(blk[2 + j] as i8); }
+        }
+    } else {
+        for i in 0..256 {
+            let bits = u16::from_le_bytes([sb[2 * i], sb[2 * i + 1]]);
+            let v = if dtype == 1 { f16_bits_to_f32_fast(bits) } else { f32::from_bits(u32::from(bits) << 16) };
+            if !v.is_finite() {
+                return Err(AprenderError::FormatError {
+                    message: format!("Tensor '{name}' contains non-finite half value"),
+                });
+            }
+            buf[i] = v;
+        }
+    }
+    let q = crate::format::quantize::quantize_q4_k(&buf);
+    let mut out = [0u8; 144];
+    out.copy_from_slice(&q[..144]);
+    Ok(out)
+}
+
+/// Q4-VERB-03: Zero-F32-allocation L1-cache Rayon direct Q8_0/F16/BF16 -> Q4_K quantizer.
+/// Processes 256-element superblocks in parallel across all CPU cores (both 2D & 3D MoE tensors).
+#[rustfmt::skip]
+pub(crate) fn direct_stream_gguf_tensor_to_q4k(
+    name: &str, dtype: u32, raw: &[u8], tensor_start: usize, shape: &[usize], num_elems: usize,
+) -> Option<Result<Vec<u8>>> {
+    let last_dim = *shape.last().unwrap_or(&0);
+    if !matches!(dtype, 1 | 8 | 30) || shape.len() < 2 || num_elems == 0 || num_elems % 256 != 0 || last_dim == 0 || last_dim % 256 != 0 {
+        return None;
+    }
+    let (sb_in_bytes, sb_count) = (if dtype == 8 { 272usize } else { 512usize }, num_elems / 256);
+    let end = tensor_start.checked_add(sb_count.checked_mul(sb_in_bytes)?)?;
+    if end > raw.len() {
+        return Some(Err(AprenderError::FormatError {
+            message: format!("Tensor '{name}' data exceeds file size"),
+        }));
+    }
+    let slice = &raw[tensor_start..end];
+    #[cfg(feature = "parallel")]
+    let blocks: Result<Vec<[u8; 144]>> = {
+        use rayon::prelude::*;
+        slice.par_chunks_exact(sb_in_bytes).map(|sb| quantize_gguf_superblock_direct(name, dtype, sb)).collect()
+    };
+    #[cfg(not(feature = "parallel"))]
+    let blocks: Result<Vec<[u8; 144]>> = slice.chunks_exact(sb_in_bytes).map(|sb| quantize_gguf_superblock_direct(name, dtype, sb)).collect();
+    Some(blocks.map(|bs| {
+        let mut out = Vec::with_capacity(bs.len() * 144);
+        for b in bs { out.extend_from_slice(&b); }
+        out
+    }))
 }
 
 /// Check whether a GGUF file qualifies for streaming Q4_K quantization (Q4-VERB-02b).
@@ -211,6 +310,24 @@ fn build_gguf_streaming_q4k_metadata(
     }
 }
 
+#[rustfmt::skip]
+fn try_write_direct_q4k_tensor(
+    reader: &crate::format::gguf::GgufReader, t: &crate::format::gguf::GgufTensorMeta,
+    canonical: &str, raw: &[u8], writer: &mut AprV2StreamingWriter,
+) -> Result<bool> {
+    let shape: Vec<usize> = t.dims.iter().rev().map(|&d| d as usize).collect();
+    let num_elems: usize = shape.iter().copied().product();
+    let start = reader.data_offset.checked_add(t.offset as usize).unwrap_or(usize::MAX);
+    if !should_quantize_tensor(canonical, &shape, num_elems) { return Ok(false); }
+    let Some(res) = direct_stream_gguf_tensor_to_q4k(canonical, t.dtype, raw, start, &shape, num_elems) else {
+        return Ok(false);
+    };
+    let q4k = res?;
+    writer.add_q4k_raw_tensor(canonical, shape, &q4k)
+        .map_err(|e| AprenderError::FormatError { message: format!("write q4k '{}': {e:?}", t.name) })?;
+    Ok(true)
+}
+
 /// Stream-quantize a GGUF input directly to a Q4_K APR v2 file one tensor at a time
 /// via `GgufReader::from_file_header` + mmap + Rayon row-parallel Q4_K (Q4-VERB-02b).
 #[rustfmt::skip]
@@ -242,6 +359,10 @@ pub(crate) fn streaming_quantize_gguf_to_q4k(input: &Path, output: &Path) -> Res
     for t in &reader.tensors {
         let canonical = Architecture::Qwen2.map_name(&t.name);
         if synth_lm_head && matches!(canonical.as_str(), "lm_head.weight" | "output.weight") { continue; }
+        if try_write_direct_q4k_tensor(&reader, t, &canonical, mapped.as_slice(), &mut writer)? {
+            written += 1;
+            continue;
+        }
         let (f32_data, shape) = reader.get_tensor_f32_from_slice(&t.name, mapped.as_slice())?;
         validate_tensor_values(&canonical, &f32_data)?;
         if should_quantize_tensor(&canonical, &shape, f32_data.len()) {
