@@ -852,7 +852,9 @@ fn min_score_is_refused_when_no_check_ran() {
 
 #[test]
 fn validate_gguf_checksum_passes_and_rejects_corrupt_and_non_gguf() {
-    use aprender::format::gguf::{export_tensors_to_gguf, GgmlType, GgufTensor, GgufValue};
+    use aprender::format::gguf::{
+        export_tensors_to_gguf, hash_gguf_tensors_xxh64, GgmlType, GgufTensor, GgufValue,
+    };
     use tempfile::NamedTempFile;
 
     let mut gguf_file = NamedTempFile::with_suffix(".gguf").expect("temp gguf");
@@ -872,7 +874,27 @@ fn validate_gguf_checksum_passes_and_rejects_corrupt_and_non_gguf() {
     )];
     export_tensors_to_gguf(&mut gguf_file, &[tensor], &meta).expect("export gguf");
 
-    // Both human and JSON --checksum paths succeed on valid GGUF.
+    // Verify exact literal per-tensor XXH64 digest fold (kills no-op run_gguf_xxh64_checksum).
+    let expected_hash = hash_gguf_tensors_xxh64(gguf_file.path()).expect("hash");
+    assert_eq!(expected_hash.len(), 1);
+    let expected_hex = format!("{:016x}", expected_hash[0].xxh64);
+    let text_out = format_gguf_xxh64_checksum(gguf_file.path(), false).expect("text");
+    assert!(
+        text_out.contains(&format!("fold={expected_hex}")),
+        "{text_out}"
+    );
+    assert!(text_out.contains("1 tensors, 16 bytes"), "{text_out}");
+    let json_out = format_gguf_xxh64_checksum(gguf_file.path(), true).expect("json");
+    assert!(
+        json_out.contains(&format!("\"tensor_digest_fold\":\"{expected_hex}\"")),
+        "{json_out}"
+    );
+    assert!(json_out.contains("\"checksum_ok\":true"), "{json_out}");
+    assert!(
+        !json_out.contains("\"is_valid\""),
+        "must not hardcode is_valid: {json_out}"
+    );
+
     run_with_checksum(gguf_file.path(), false, false, None, false, false, true)
         .expect("gguf --checksum text");
     run_with_checksum(gguf_file.path(), false, false, None, true, false, true)
@@ -885,7 +907,7 @@ fn validate_gguf_checksum_passes_and_rejects_corrupt_and_non_gguf() {
         .expect_err("truncated gguf must fail --checksum");
     assert!(format!("{err}").contains("XXH64 checksum failed"), "{err}");
 
-    // Non-GGUF file rejects --checksum explicitly.
+    // Non-GGUF files (both SafeTensors AND .apr) reject --checksum explicitly.
     let mut st_file = NamedTempFile::with_suffix(".safetensors").expect("st");
     std::io::Write::write_all(&mut st_file, b"\x02\x00\x00\x00\x00\x00\x00\x00{}").expect("write");
     let err = run_with_checksum(st_file.path(), false, false, None, false, false, true)
@@ -894,6 +916,58 @@ fn validate_gguf_checksum_passes_and_rejects_corrupt_and_non_gguf() {
         format!("{err}").contains("only supported for GGUF"),
         "{err}"
     );
+
+    let mut apr_file = NamedTempFile::with_suffix(".apr").expect("apr");
+    std::io::Write::write_all(&mut apr_file, b"APR2\x00\x00\x00\x00").expect("write");
+    let err = run_with_checksum(apr_file.path(), false, false, None, false, false, true)
+        .expect_err(".apr must reject --checksum");
+    assert!(
+        format!("{err}").contains("only supported for GGUF"),
+        "{err}"
+    );
+
+    // Dispatch wiring: checksum: true must propagate through dispatch_inspection_commands.
+    let cli = crate::Cli {
+        command: Box::new(crate::Commands::Validate {
+            file: apr_file.path().to_path_buf().into(),
+            quality: false,
+            strict: false,
+            min_score: None,
+            checksum: true,
+        }),
+        json: false,
+        verbose: false,
+        quiet: false,
+        offline: false,
+        skip_contract: false,
+    };
+    let dispatch_err = crate::execute_command(&cli).expect_err("dispatch must forward checksum");
+    assert!(
+        format!("{dispatch_err}").contains("only supported for GGUF"),
+        "{dispatch_err}"
+    );
+}
+
+#[test]
+fn should_use_metadata_only_checks_exact_100mib_boundary_and_flags() {
+    let t = LARGE_GGUF_METADATA_ONLY_BYTES;
+    assert_eq!(t, 100 * 1024 * 1024);
+    assert!(should_use_metadata_only(FormatType::Gguf, t, false, false));
+    assert!(!should_use_metadata_only(
+        FormatType::Gguf,
+        t - 1,
+        false,
+        false
+    ));
+    assert!(!should_use_metadata_only(FormatType::Gguf, t, true, false));
+    assert!(!should_use_metadata_only(FormatType::Gguf, t, false, true));
+    assert!(!should_use_metadata_only(
+        FormatType::SafeTensors,
+        t,
+        false,
+        false
+    ));
+    assert!(!should_use_metadata_only(FormatType::Apr, t, false, false));
 }
 
 // Issue #2612: truncated `.apr` must not validate clean.
