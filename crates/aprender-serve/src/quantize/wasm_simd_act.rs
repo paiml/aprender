@@ -18,18 +18,12 @@ mod imp {
     use core::arch::wasm32 as w;
 
     #[inline]
-    unsafe fn max_abs_f32_n8(sp: *const f32, n: usize) -> f32 {
-        let (mut m0, mut m1) = (w::f32x4_splat(0.0), w::f32x4_splat(0.0));
-        let mut i = 0;
-        while i < n {
-            // SAFETY: Caller guarantees `sp` has `n` readable `f32`s (`n % 8 == 0`).
-            unsafe {
-                m0 = w::f32x4_max(m0, w::f32x4_abs(w::v128_load(sp.add(i).cast())));
-                m1 = w::f32x4_max(m1, w::f32x4_abs(w::v128_load(sp.add(i + 4).cast())));
-            }
-            i += 8;
+    unsafe fn max_abs_f32(sp: *const f32, n: usize) -> f32 {
+        let mut m = w::f32x4_splat(0.0);
+        for i in (0..n).step_by(4) {
+            // SAFETY: Caller guarantees `sp` has `n` readable `f32`s (`n % 4 == 0`).
+            m = w::f32x4_max(m, w::f32x4_abs(unsafe { w::v128_load(sp.add(i).cast()) }));
         }
-        let m = w::f32x4_max(m0, m1);
         w::f32x4_extract_lane::<0>(m)
             .max(w::f32x4_extract_lane::<1>(m))
             .max(w::f32x4_extract_lane::<2>(m))
@@ -37,21 +31,14 @@ mod imp {
     }
 
     #[inline]
-    unsafe fn quant16_store(
-        src: *const f32,
-        dst: *mut i8,
-        v_inv: w::v128,
-        v_lo: w::v128,
-        v_hi: w::v128,
-    ) {
-        let q4 = |off: usize| {
-            // SAFETY: Caller guarantees `src.add(off)` has 4 readable `f32`s.
-            let v = unsafe { w::v128_load(src.add(off).cast()) };
-            let r = w::f32x4_min(
-                w::f32x4_max(w::f32x4_nearest(w::f32x4_mul(v, v_inv)), v_lo),
-                v_hi,
-            );
-            w::i32x4_trunc_sat_f32x4(r)
+    unsafe fn quant16_store(src: *const f32, dst: *mut i8, vi: w::v128, vl: w::v128, vh: w::v128) {
+        let q4 = |o: usize| {
+            // SAFETY: Caller guarantees `src.add(o)` has 4 readable `f32`s.
+            let v = unsafe { w::v128_load(src.add(o).cast()) };
+            w::i32x4_trunc_sat_f32x4(w::f32x4_min(
+                w::f32x4_max(w::f32x4_nearest(w::f32x4_mul(v, vi)), vl),
+                vh,
+            ))
         };
         let p = w::i8x16_narrow_i16x8(
             w::i16x8_narrow_i32x4(q4(0), q4(4)),
@@ -61,16 +48,12 @@ mod imp {
         unsafe { w::v128_store(dst.cast(), p) };
     }
 
-    pub(crate) fn quantize_q8k_superblock_wasm_simd128(
-        chunk: &[f32; 256],
-        scale_out: &mut f32,
-        quants_out: &mut [i8],
-    ) {
-        let (sp, dp) = (chunk.as_ptr(), quants_out.as_mut_ptr());
-        // SAFETY: `chunk.len() == 256` and caller validated `quants_out.len() >= 256`.
+    pub(crate) fn quantize_q8k_superblock_wasm_simd128(c: &[f32; 256], sc: &mut f32, q: &mut [i8]) {
+        let (sp, dp) = (c.as_ptr(), q.as_mut_ptr());
+        // SAFETY: `c.len() == 256` and caller validated `q.len() >= 256`.
         unsafe {
-            let (scale, inv) = compute_symmetric_q8_scale(max_abs_f32_n8(sp, 256));
-            *scale_out = scale;
+            let (scale, inv) = compute_symmetric_q8_scale(max_abs_f32(sp, 256));
+            *sc = scale;
             let (vi, vl, vh) = (
                 w::f32x4_splat(inv),
                 w::f32x4_splat(-127.0),
@@ -82,29 +65,24 @@ mod imp {
         }
     }
 
-    pub(crate) fn quantize_activations_q8_0_wasm_simd128(
-        activations: &[f32],
-    ) -> (Vec<f32>, Vec<i8>) {
-        let num_blocks = activations.len().div_ceil(32);
-        let full = activations.len() / 32;
-        let mut scales = vec![0.0f32; num_blocks];
-        let mut quants = vec![0i8; num_blocks * 32];
+    pub(crate) fn quantize_activations_q8_0_wasm_simd128(acts: &[f32]) -> (Vec<f32>, Vec<i8>) {
+        let (nb, full) = (acts.len().div_ceil(32), acts.len() / 32);
+        let (mut scales, mut quants) = (vec![0.0f32; nb], vec![0i8; nb * 32]);
         let (vl, vh) = (w::f32x4_splat(-128.0), w::f32x4_splat(127.0));
-        // SAFETY: `full * 32 <= activations.len() <= quants.len()`.
+        // SAFETY: `full * 32 <= acts.len() <= quants.len()`.
         unsafe {
-            let (sp, dp) = (activations.as_ptr(), quants.as_mut_ptr());
+            let (sp, dp) = (acts.as_ptr(), quants.as_mut_ptr());
             for b in 0..full {
                 let off = b * 32;
-                let (scale, inv) = compute_symmetric_q8_scale(max_abs_f32_n8(sp.add(off), 32));
+                let (scale, inv) = compute_symmetric_q8_scale(max_abs_f32(sp.add(off), 32));
                 scales[b] = scale;
                 let vi = w::f32x4_splat(inv);
                 quant16_store(sp.add(off), dp.add(off), vi, vl, vh);
                 quant16_store(sp.add(off + 16), dp.add(off + 16), vi, vl, vh);
             }
         }
-        if full < num_blocks {
-            let start = full * 32;
-            let tail = &activations[start..];
+        if full < nb {
+            let (start, tail) = (full * 32, &acts[full * 32..]);
             let (scale, inv) =
                 compute_symmetric_q8_scale(tail.iter().fold(0.0f32, |m, &v| m.max(v.abs())));
             scales[full] = scale;
@@ -115,71 +93,57 @@ mod imp {
         (scales, quants)
     }
 
-    pub(crate) fn precompute_q8k_bsums_wasm_simd128(
-        q8k_quants: &[i8],
-        num_sb: usize,
-    ) -> Vec<[i32; 8]> {
-        let mut bsums = Vec::with_capacity(num_sb);
-        let qp = q8k_quants.as_ptr();
-        // SAFETY: Caller validated `q8k_quants.len() >= num_sb * 256`.
+    pub(crate) fn precompute_q8k_bsums_wasm_simd128(q: &[i8], num_sb: usize) -> Vec<[i32; 8]> {
+        let (mut bsums, qp) = (Vec::with_capacity(num_sb), q.as_ptr());
+        // SAFETY: Caller validated `q.len() >= num_sb * 256`.
         unsafe {
             for sb in 0..num_sb {
-                let mut block_sums = [0i32; 8];
-                let base = qp.add(sb * 256);
-                for (b, slot) in block_sums.iter_mut().enumerate() {
-                    let a = w::v128_load(base.add(b * 32).cast());
-                    let c = w::v128_load(base.add(b * 32 + 16).cast());
-                    let p = w::i16x8_add(
-                        w::i16x8_extadd_pairwise_i8x16(a),
-                        w::i16x8_extadd_pairwise_i8x16(c),
-                    );
-                    let s = w::i32x4_extadd_pairwise_i16x8(p);
+                let (mut bs, base) = ([0i32; 8], qp.add(sb * 256));
+                for (b, slot) in bs.iter_mut().enumerate() {
+                    let a = w::i16x8_extadd_pairwise_i8x16(w::v128_load(base.add(b * 32).cast()));
+                    let c =
+                        w::i16x8_extadd_pairwise_i8x16(w::v128_load(base.add(b * 32 + 16).cast()));
+                    let s = w::i32x4_extadd_pairwise_i16x8(w::i16x8_add(a, c));
                     *slot = w::i32x4_extract_lane::<0>(s)
                         + w::i32x4_extract_lane::<1>(s)
                         + w::i32x4_extract_lane::<2>(s)
                         + w::i32x4_extract_lane::<3>(s);
                 }
-                bsums.push(block_sums);
+                bsums.push(bs);
             }
         }
         bsums
     }
 
-    pub(crate) fn rms_norm_into_wasm_simd128(
-        input: &[f32],
-        weight: &[f32],
-        eps: f32,
-        output: &mut [f32],
-    ) {
-        let n = weight.len().min(input.len()).min(output.len());
-        let simd4 = n & !3;
-        let (ip, wp, op) = (input.as_ptr(), weight.as_ptr(), output.as_mut_ptr());
-        // SAFETY: `simd4 <= n <= min(input.len(), weight.len(), output.len())`.
+    pub(crate) fn rms_norm_into_wasm_simd128(inp: &[f32], wt: &[f32], eps: f32, out: &mut [f32]) {
+        let n = wt.len().min(inp.len()).min(out.len());
+        let (s4, ip, wp, op) = (n & !3, inp.as_ptr(), wt.as_ptr(), out.as_mut_ptr());
+        // SAFETY: `s4 <= n <= min(inp.len(), wt.len(), out.len())`.
         unsafe {
             let mut s = w::f32x4_splat(0.0);
-            for i in (0..simd4).step_by(4) {
+            for i in (0..s4).step_by(4) {
                 let v = w::v128_load(ip.add(i).cast());
                 s = w::f32x4_add(s, w::f32x4_mul(v, v));
             }
-            let mut sum_sq = w::f32x4_extract_lane::<0>(s)
+            let mut ss = w::f32x4_extract_lane::<0>(s)
                 + w::f32x4_extract_lane::<1>(s)
                 + w::f32x4_extract_lane::<2>(s)
                 + w::f32x4_extract_lane::<3>(s);
-            for i in simd4..n {
+            for i in s4..n {
                 let v = *ip.add(i);
-                sum_sq += v * v;
+                ss += v * v;
             }
-            let inv_rms = 1.0 / (sum_sq / n as f32 + eps).sqrt();
-            let v_inv = w::f32x4_splat(inv_rms);
-            for j in (0..simd4).step_by(4) {
+            let inv = 1.0 / (ss / n as f32 + eps).sqrt();
+            let vi = w::f32x4_splat(inv);
+            for j in (0..s4).step_by(4) {
                 let o = w::f32x4_mul(
-                    w::f32x4_mul(w::v128_load(ip.add(j).cast()), v_inv),
+                    w::f32x4_mul(w::v128_load(ip.add(j).cast()), vi),
                     w::v128_load(wp.add(j).cast()),
                 );
                 w::v128_store(op.add(j).cast(), o);
             }
-            for j in simd4..n {
-                *op.add(j) = *ip.add(j) * inv_rms * *wp.add(j);
+            for j in s4..n {
+                *op.add(j) = *ip.add(j) * inv * *wp.add(j);
             }
         }
     }
