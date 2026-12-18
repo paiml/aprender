@@ -45,7 +45,7 @@ pub use attention::{
     AttentionKernel, BatchedIncrementalAttentionKernel, FlashDecodingChunkKernel,
     FlashDecodingChunkKernel2Warp, FlashDecodingReduceKernel, IncrementalAttentionKernel,
     MultiWarpIncrementalAttentionKernel, PrefillAttentionKernel, QsaBlockScoreKernel,
-    FLASH_DECODE_CHUNK_SIZE,
+    Qwen4QsaGqaDecodeGateKernel, Qwen4QsaPrepKvAppendKernel, FLASH_DECODE_CHUNK_SIZE,
 };
 pub use bias_activation::{Activation, BiasActivationKernel};
 pub use conv1d::{Conv1dKernel, TiledConv1dKernel};
