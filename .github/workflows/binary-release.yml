@@ -73,11 +73,11 @@ jobs:
           - target: x86_64-unknown-linux-musl
             image: rust:1.93.0-bookworm
             host: intel
-            labels: '["self-hosted", "Linux", "X64", "clean-room", "intel", "release"]'
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: x86_64-unknown-linux-gnu
             image: rust:1.93.0-bullseye
             host: intel
-            labels: '["self-hosted", "Linux", "X64", "clean-room", "intel", "release"]'
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: aarch64-unknown-linux-musl
             image: rust:1.93.0-bookworm
             host: gx10
@@ -220,7 +220,7 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             host: intel
-            labels: '["self-hosted", "Linux", "X64", "clean-room", "intel", "release"]'
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10"]'
@@ -370,7 +370,7 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             host: intel
-            labels: '["self-hosted", "Linux", "X64", "clean-room", "intel", "release"]'
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10", "ephemeral", "docker"]'
@@ -504,7 +504,7 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             host: intel
-            labels: '["self-hosted", "Linux", "X64", "clean-room", "intel", "release"]'
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10"]'
@@ -826,7 +826,7 @@ jobs:
             preflight: ""
           - target: x86_64-unknown-linux-gnu
             host: intel
-            labels: '["self-hosted", "Linux", "X64", "clean-room", "intel", "release"]'
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
             preflight: --need docker objdump
           - target: aarch64-unknown-linux-gnu
             host: gx10
