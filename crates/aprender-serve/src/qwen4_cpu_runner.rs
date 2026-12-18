@@ -40,26 +40,31 @@ fn u64_arr(md: &std::collections::HashMap<String, GGUFValue>, k: &str) -> OpResu
     }
 }
 #[rustfmt::skip]
-fn init_ple(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfig, hc: HcShape) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
-    let (m, md) = (&c.meta, r.metadata());
+fn init_ple_from_md(md: &std::collections::HashMap<String, GGUFValue>, c: &Qwen4CpuModelConfig, hc: HcShape) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
+    let m = &c.meta;
     if m.ple_layers.is_empty() { return Ok(None); }
     let u = |k| es(metadata_u64(k, md.get(k).ok_or_else(|| format!("missing {k}"))?));
-    let (sizes, offsets) = (u64_arr(md, "qwen4exp.ple.head_vocab_sizes")?, u64_arr(md, "qwen4exp.ple.head_offsets")?);
-    if sizes.len() != offsets.len() { return Err(format!("qwen4exp.ple.head_vocab_sizes len {} != head_offsets len {}", sizes.len(), offsets.len())); }
     let ngram_size = tu("ple_ngram_size", m.ple_ngram_size)?;
     let ed = tu("ple_embed_dim", m.ple_n_heads.checked_mul(m.ple_head_dim).ok_or("ple embed_dim overflow")?)?;
-    let base = u("qwen4exp.ple.ngram_vocab_size_base").or_else(|_| sizes.first().copied().ok_or_else(|| "missing ple vocab size base".to_string()))?;
     let k = tu("ple_conv_kernel", m.ple_conv_kernel)?;
-    let mut ng = NgramConfig { vocab_size: m.n_vocab, ngram_size, heads_per_ngram: tu("ple.heads_per_ngram", u("qwen4exp.ple.heads_per_ngram")?)?, ngram_vocab_size_base: base, seed: 0, eos_token_id: ti("ple.eos_token_id", u("qwen4exp.ple.eos_token_id")?)?, embed_dim: ed, ple_layer_index: 0 };
+    let mut ng = NgramConfig { vocab_size: m.n_vocab, ngram_size, heads_per_ngram: tu("ple.heads_per_ngram", u("qwen4exp.ple.heads_per_ngram")?)?, ngram_vocab_size_base: 1, seed: 0, eos_token_id: ti("ple.eos_token_id", u("qwen4exp.ple.eos_token_id")?)?, embed_dim: ed, ple_layer_index: 0 };
     if md.contains_key("qwen4exp.ple.layer_multipliers") {
+        let (sizes, offsets) = (u64_arr(md, "qwen4exp.ple.head_vocab_sizes")?, u64_arr(md, "qwen4exp.ple.head_offsets")?);
+        if sizes.len() != offsets.len() { return Err(format!("qwen4exp.ple.head_vocab_sizes len {} != head_offsets len {}", sizes.len(), offsets.len())); }
         let multipliers = u64_arr(md, "qwen4exp.ple.layer_multipliers")?;
         if multipliers.len() != ngram_size { return Err(format!("qwen4exp.ple.layer_multipliers len {} != {ngram_size}", multipliers.len())); }
+        ng.ngram_vocab_size_base = u("qwen4exp.ple.ngram_vocab_size_base").or_else(|_| sizes.first().copied().ok_or_else(|| "missing ple vocab size base".to_string()))?;
         let tables = PleHashTables { multipliers, heads: sizes.into_iter().zip(offsets).collect() };
         Ok(Some((ng.clone(), PleGgufState::new_with_tables(&ng, tables, hc.count, hc.hidden, k, hc.eps)?)))
     } else {
+        ng.ngram_vocab_size_base = u("qwen4exp.ple.ngram_vocab_size_base")?;
         ng.seed = u("qwen4exp.ple.seed")?;
         Ok(Some((ng.clone(), PleGgufState::new(&ng, hc.count, hc.hidden, k, hc.eps)?)))
     }
+}
+#[rustfmt::skip]
+fn init_ple(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfig, hc: HcShape) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
+    init_ple_from_md(r.metadata(), c, hc)
 }
 
 #[rustfmt::skip]

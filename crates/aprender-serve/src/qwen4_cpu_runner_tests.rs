@@ -483,9 +483,18 @@ fn ple_loads_without_seed_using_gguf_hash_tables() {
     let (m2a, m2b) = ((7u64 * 10007) ^ (5 * 20011), (7 * 10007) ^ (5 * 20011) ^ (3 * 30013));
     let h = |a: u64, b: u64| [(a % 5), (a % 7 + 5), (b % 11 + 12), (b % 13 + 23)].map(|v| v as i64);
     assert_eq!(got, [h(m0, m0), h(m1, m1), h(m2a, m2b)].concat());
-    // Refusals: extra multiplier & mismatched head length; seeded PleGgufState::new path works.
-    assert!(PleHashTables { multipliers: vec![1, 2, 3, 4], heads: t.heads.clone() }.validate(cfg).is_err());
-    assert!(PleHashTables { multipliers: t.multipliers, heads: vec![(5, 0)] }.validate(cfg).is_err());
-    assert!(PleGgufState::new(&NgramConfig { seed: 42, ..cfg.clone() }, 2, 8, 2, 1e-6).is_ok());
+    // Loader-level checks: (1) seeded-only GGUF metadata (no hash arrays) succeeds,
+    // (2) longer head_offsets or layer_multipliers fails closed with length mismatch.
+    let mut seeded_md = runner.reader().metadata().clone();
+    for k in ["qwen4exp.ple.layer_multipliers", "qwen4exp.ple.head_vocab_sizes", "qwen4exp.ple.head_offsets"] { seeded_md.remove(k); }
+    seeded_md.insert("qwen4exp.ple.seed".into(), GGUFValue::UInt64(42));
+    seeded_md.insert("qwen4exp.ple.ngram_vocab_size_base".into(), GGUFValue::UInt64(5));
+    assert_eq!(init_ple_from_md(&seeded_md, runner.config(), runner.hc).expect("seeded PLE loads").unwrap().0.seed, 42);
+    let mut bad_off = runner.reader().metadata().clone();
+    bad_off.insert("qwen4exp.ple.head_offsets".into(), GGUFValue::Array(vec![GGUFValue::UInt64(0); 5]));
+    assert!(init_ple_from_md(&bad_off, runner.config(), runner.hc).unwrap_err().contains("head_offsets len"));
+    let mut bad_mul = runner.reader().metadata().clone();
+    bad_mul.insert("qwen4exp.ple.layer_multipliers".into(), GGUFValue::Array(vec![GGUFValue::UInt64(1); 4]));
+    assert!(init_ple_from_md(&bad_mul, runner.config(), runner.hc).unwrap_err().contains("!= 3"));
     let _ = std::fs::remove_dir_all(&dir);
 }

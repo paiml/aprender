@@ -58,24 +58,15 @@ pub struct PleHashTables {
 
 impl PleHashTables {
     /// Validates table lengths and `i32` row-index bounds against `cfg` (`llama.cpp` `qwen4exp.cpp`).
+    #[rustfmt::skip]
     pub fn validate(&self, cfg: &NgramConfig) -> Result<(), NgramError> {
         cfg.validate()?;
         let max = i32::MAX as u64;
         if self.multipliers.len() != cfg.ngram_size || self.multipliers.contains(&0) {
-            return Err(NgramError::Config {
-                field: "ple.layer_multipliers",
-                reason: "invalid",
-            });
+            return Err(NgramError::Config { field: "ple.layer_multipliers", reason: "invalid" });
         }
-        if self.heads.len() != cfg.head_count()?
-            || !self.heads.iter().all(|&(s, o)| {
-                s > 0 && s <= max && o <= max && o.checked_add(s).is_some_and(|e| e <= max)
-            })
-        {
-            return Err(NgramError::Config {
-                field: "ple.head_offsets",
-                reason: "invalid head table",
-            });
+        if self.heads.len() != cfg.head_count()? || !self.heads.iter().all(|&(s, o)| s > 0 && s <= max && o <= max && o.checked_add(s).is_some_and(|e| e <= max)) {
+            return Err(NgramError::Config { field: "ple.head_offsets", reason: "invalid head table" });
         }
         Ok(())
     }
@@ -466,16 +457,10 @@ impl NgramState {
     }
 
     /// Hashed ids for `ids` using explicit GGUF hash tables, then carries tail forward.
-    pub fn ids_with_tables(
-        &mut self,
-        cfg: &NgramConfig,
-        ids: &[i64],
-        tables: &PleHashTables,
-    ) -> Result<Vec<i64>, NgramError> {
+    #[rustfmt::skip]
+    pub fn ids_with_tables(&mut self, cfg: &NgramConfig, ids: &[i64], tables: &PleHashTables) -> Result<Vec<i64>, NgramError> {
         let out = ngram_ids_with_tables(cfg, ids, Some(&self.ctx), tables)?;
-        let keep = self.ctx.len();
-        self.ctx.extend_from_slice(ids);
-        self.ctx.drain(..self.ctx.len() - keep);
+        let keep = self.ctx.len(); self.ctx.extend_from_slice(ids); self.ctx.drain(..self.ctx.len() - keep);
         Ok(out)
     }
 

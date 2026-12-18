@@ -82,19 +82,10 @@ impl PleGgufState {
     }
 
     /// Fresh zero-initialized PLE state using explicit GGUF hash tables (`qwen4exp.ple.*`).
-    pub fn new_with_tables(
-        ng: &NgramConfig,
-        tables: PleHashTables,
-        c: usize,
-        h: usize,
-        k: usize,
-        eps: f32,
-    ) -> OpResult<Self> {
+    #[rustfmt::skip]
+    pub fn new_with_tables(ng: &NgramConfig, tables: PleHashTables, c: usize, h: usize, k: usize, eps: f32) -> OpResult<Self> {
         tables.validate(ng).map_err(|e| e.to_string())?;
-        Ok(Self {
-            tables: Some(tables),
-            ..Self::new(ng, c, h, k, eps)?
-        })
+        Ok(Self { tables: Some(tables), ..Self::new(ng, c, h, k, eps)? })
     }
 
     /// Resets carried n-gram context and conv history to cold zeros while preserving config and tables.
