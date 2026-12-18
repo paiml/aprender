@@ -1,21 +1,13 @@
-//! Q4-QLORA-03 (#8079): Fused NF4 + LoRA backward PTX kernels (`dX`, `dA`, `dB`) for GB10
-//! (`sm_121a`). Recomputes NF4 base weights in registers via `NF4_LUT` — never materializes
-//! BF16/F32 base weights in global memory.
-
+//! Q4-QLORA-03 (#8079): Fused NF4 + LoRA backward PTX kernels (`dX`, `dA`, `dB`) for GB10.
 use crate::kernels::quantize::{nf4_register_lut_lookup, NF4_BLOCK_SIZE, NF4_LUT};
 use crate::kernels::Kernel;
 use crate::ptx::builder::{KernelBuilder, PtxArithmetic, PtxComparison, PtxControl};
 use crate::ptx::{PtxKernel, PtxReg, PtxType, VirtualReg};
-
 const NF4_BLOCK_U32: u32 = NF4_BLOCK_SIZE as u32;
-
 /// Fused NF4 + LoRA input-gradient (`dX`) backward kernel (`grid=(k, m, 1)`, `block=(32, 1, 1)`).
 #[rustfmt::skip]
 #[derive(Debug, Clone, Copy)]
-pub struct Qwen4FusedNf4LoraBackwardKernel {
-    m: u32, n: u32, k: u32, rank: u32,
-}
-
+pub struct Qwen4FusedNf4LoraBackwardKernel { m: u32, n: u32, k: u32, rank: u32 }
 #[rustfmt::skip]
 impl Qwen4FusedNf4LoraBackwardKernel {
     /// Create a fused NF4 + LoRA `dX` backward kernel.
@@ -30,14 +22,10 @@ impl Qwen4FusedNf4LoraBackwardKernel {
     /// Launch block `(32, 1, 1)`.
     #[must_use] pub const fn block(&self) -> (u32, u32, u32) { (32, 1, 1) }
 }
-
 /// Fused LoRA adapter gradient (`dA`, `dB`) kernel (`grid=(max(n, k), rank, 1)`, `block=(32, 1, 1)`).
 #[rustfmt::skip]
 #[derive(Debug, Clone, Copy)]
-pub struct Qwen4FusedLoraGradAbKernel {
-    m: u32, n: u32, k: u32, rank: u32,
-}
-
+pub struct Qwen4FusedLoraGradAbKernel { m: u32, n: u32, k: u32, rank: u32 }
 #[rustfmt::skip]
 impl Qwen4FusedLoraGradAbKernel {
     /// Create a fused LoRA `dA`/`dB` gradient kernel (`rank > 0`).
