@@ -29,6 +29,36 @@ fn qsa_gqa_refuses_non_pow2_head_dim() {
     let _ = Qwen4QsaGqaDecodeGateKernel::new(16, 2, 192, 128);
 }
 
+#[test]
+#[should_panic(expected = "head dims overflow")]
+fn qsa_prep_refuses_n_heads_plus_n_kv_overflow() {
+    let _ = Qwen4QsaPrepKvAppendKernel::new(u32::MAX, 1, 32, 0, 1, 1e-6);
+}
+
+#[test]
+#[should_panic(expected = "head dims overflow")]
+fn qsa_prep_refuses_n_heads_mul_head_dim_overflow() {
+    let _ = Qwen4QsaPrepKvAppendKernel::new(1 << 25, 1, 256, 0, 1, 1e-6);
+}
+
+#[test]
+#[should_panic(expected = "kv cache overflow")]
+fn qsa_prep_refuses_kv_cache_overflow() {
+    let _ = Qwen4QsaPrepKvAppendKernel::new(16, 2, 256, 64, u32::MAX, 1e-6);
+}
+
+#[test]
+#[should_panic(expected = "invalid GQA head counts")]
+fn qsa_gqa_refuses_n_heads_mul_head_dim_overflow() {
+    let _ = Qwen4QsaGqaDecodeGateKernel::new(1 << 25, 1, 256, 1);
+}
+
+#[test]
+#[should_panic(expected = "kv cache overflow")]
+fn qsa_gqa_refuses_kv_cache_overflow() {
+    let _ = Qwen4QsaGqaDecodeGateKernel::new(16, 2, 256, u32::MAX);
+}
+
 fn cpu_rms_norm_rope(
     raw: &[f32],
     w: &[f32],

@@ -11,12 +11,12 @@ use crate::ptx::{PtxKernel, PtxReg, PtxType, VirtualReg};
 #[derive(Debug, Clone, Copy)]
 #[rustfmt::skip]
 pub struct Qwen4QsaPrepKvAppendKernel {
-    #[doc = "Number of query heads (16 for Qwen4-35B-A3B)."] pub n_heads: u32,
-    #[doc = "Number of KV heads (2 for Qwen4-35B-A3B)."] pub n_kv: u32,
-    #[doc = "Head width (power of 2 in 32..=512; 256 for Qwen4-35B-A3B)."] pub head_dim: u32,
-    #[doc = "Partial NeoX RoPE width (even, <= head_dim)."] pub rotary_dim: u32,
-    #[doc = "Maximum sequence slots in KV cache."] pub max_seq: u32,
-    #[doc = "RMSNorm epsilon (1e-6)."] pub eps: f32,
+    n_heads: u32,
+    n_kv: u32,
+    head_dim: u32,
+    rotary_dim: u32,
+    max_seq: u32,
+    eps: f32,
 }
 #[rustfmt::skip]
 impl Qwen4QsaPrepKvAppendKernel {
@@ -38,10 +38,10 @@ impl Qwen4QsaPrepKvAppendKernel {
 #[derive(Debug, Clone, Copy)]
 #[rustfmt::skip]
 pub struct Qwen4QsaGqaDecodeGateKernel {
-    #[doc = "Number of query heads (16 for Qwen4-35B-A3B)."] pub n_heads: u32,
-    #[doc = "Number of KV heads (2 for Qwen4-35B-A3B)."] pub n_kv: u32,
-    #[doc = "Head width (power of 2 in 32..=512; 256 for Qwen4-35B-A3B)."] pub head_dim: u32,
-    #[doc = "Maximum sequence slots in KV cache."] pub max_seq: u32,
+    n_heads: u32,
+    n_kv: u32,
+    head_dim: u32,
+    max_seq: u32,
 }
 #[rustfmt::skip]
 impl Qwen4QsaGqaDecodeGateKernel {
