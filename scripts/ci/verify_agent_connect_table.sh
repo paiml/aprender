@@ -85,6 +85,15 @@ assert_rc() {
   SELF_TEST_PASSED=$((SELF_TEST_PASSED + 1))
 }
 
+assert_rc_err() {
+  local want="$1" substr="$2" label="$3"; shift 3
+  local out="" rc=0
+  out="$("$@" 2>&1 >/dev/null)" || rc=$?
+  [[ "${rc}" -eq "${want}" ]] || { echo "SELF-TEST FAIL (${label}): expected rc=${want}, got ${rc}" >&2; return 1; }
+  [[ "${out}" == *"${substr}"* ]] || { echo "SELF-TEST FAIL (${label}): stderr missing '${substr}': ${out}" >&2; return 1; }
+  SELF_TEST_PASSED=$((SELF_TEST_PASSED + 1))
+}
+
 run_self_test() {
   local tmpdir; tmpdir="$(mktemp -d)"
   trap 'rm -rf "${tmpdir:-}"' EXIT RETURN
@@ -137,9 +146,11 @@ EOF
   head -c -1 "${valid}" > "${tmpdir}/no_nl.tsv"
   assert_rc 1 "missing trailing newline" verify_file "${tmpdir}/no_nl.tsv"
   sed 's/$/\r/' "${valid}" > "${tmpdir}/crlf.tsv"
-  assert_rc 1 "CRLF rejected" verify_file "${tmpdir}/crlf.tsv"
+  assert_rc_err 1 "CRLF" "CRLF rejected" verify_file "${tmpdir}/crlf.tsv"
 
-  echo "SELF-TEST PASS: ${SELF_TEST_PASSED}/${SELF_TEST_PASSED} assertions passed"
+  local want_tests=19
+  [[ "${SELF_TEST_PASSED}" -eq "${want_tests}" ]] || { echo "SELF-TEST FAIL: ran ${SELF_TEST_PASSED}, expected ${want_tests}" >&2; return 1; }
+  echo "SELF-TEST PASS: ${SELF_TEST_PASSED}/${want_tests} assertions passed"
 }
 
 main() {
