@@ -1,4 +1,3 @@
-
 // ============================================================================
 // FUSED Q8_0 × Q8_0 MATMUL (For Q8_0 quantized weights like Qwen2.5 LM head)
 // ============================================================================
@@ -219,6 +218,16 @@ fn fused_q8_0_q8_0_dot_simd(
             }
         }
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        return wasm_simd::fused_q8_0_q8_0_dot_wasm_simd128(
+            q8_weight_data,
+            q8_act_scales,
+            q8_act_quants,
+            in_dim,
+        );
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     fused_q8_0_q8_0_dot_scalar(q8_weight_data, q8_act_scales, q8_act_quants, in_dim)
 }
 
