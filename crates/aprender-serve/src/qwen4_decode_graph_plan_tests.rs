@@ -1,0 +1,97 @@
+use super::{
+    check_buffer_lens, check_routing_ids, checked_slot_next, combine_errors,
+    validate_routing_update, validate_runner_dims,
+};
+
+#[test]
+fn runner_dims_refuses_zero_unaligned_and_grid_overflow() {
+    validate_runner_dims(64, 32, 4, 2).expect("valid dims");
+    validate_runner_dims(64, 32, 256, 65_535).expect("max top_k");
+    for (ne, nf, nx, tk, needle) in [
+        (0, 32, 4, 2, "multiples of 32"),
+        (65, 32, 4, 2, "multiples of 32"),
+        (64, 0, 4, 2, "multiples of 32"),
+        (64, 33, 4, 2, "multiples of 32"),
+        (64, 32, 0, 2, "num_experts"),
+        (64, 32, 4, 0, "top_k"),
+        (64, 32, 70_000, 65_536, "65535"),
+    ] {
+        let e = validate_runner_dims(ne, nf, nx, tk).expect_err("must refuse");
+        assert!(e.contains(needle), "expected {needle} in {e}");
+    }
+}
+
+#[test]
+fn routing_update_is_atomic_and_respects_sentinel() {
+    check_routing_ids(&[0, 3, u32::MAX], 4).expect("num_experts-1 and u32::MAX valid");
+    let e_oob = check_routing_ids(&[4, 0], 4).expect_err("== num_experts refused");
+    assert!(e_oob.contains("out of range"), "{e_oob}");
+
+    validate_routing_update(&[0, 3], 2, 2, 2, 4).expect("valid update");
+    let e_id_len = validate_routing_update(&[0], 2, 2, 2, 4).expect_err("short top_ids");
+    assert!(e_id_len.contains("length mismatch"), "{e_id_len}");
+    let e_wt_len = validate_routing_update(&[0, 1], 1, 2, 2, 4).expect_err("short top_weights");
+    assert!(e_wt_len.contains("length mismatch"), "{e_wt_len}");
+    let e_bad_id = validate_routing_update(&[0, 4], 2, 2, 2, 4).expect_err("bad id");
+    assert!(e_bad_id.contains("out of range"), "{e_bad_id}");
+}
+
+#[test]
+fn buffer_lens_checks_all_11_slots_alignment_and_overflow() {
+    let ok = [
+        64,
+        64,
+        4 * 32 * 2 * 34,
+        4 * 32 * 2 * 34,
+        4 * 64 * 34,
+        2,
+        2,
+        64,
+        32,
+        64 * 34,
+        1,
+    ];
+    check_buffer_lens(64, 32, 4, 2, ok).expect("exact 11 lens pass");
+    for idx in 0..11 {
+        let mut short = ok;
+        short[idx] -= 1;
+        let e = check_buffer_lens(64, 32, 4, 2, short).expect_err("slot too small");
+        assert!(e.contains("too small"), "slot {idx}: {e}");
+    }
+    let huge = 1usize << 31;
+    for (ne, nf, nx, tk, needle) in [
+        (huge, huge, huge, 1, "size overflow"),
+        (64, 32, 1, usize::MAX, "size overflow"),
+        (65, 32, 4, 2, "multiples of 32"),
+        (64, 33, 4, 2, "multiples of 32"),
+        (0, 32, 4, 2, "multiples of 32"),
+        (64, 0, 4, 2, "multiples of 32"),
+    ] {
+        let e = check_buffer_lens(ne, nf, nx, tk, [usize::MAX; 11]).expect_err("must refuse");
+        assert!(e.contains(needle), "expected {needle} in {e}");
+    }
+}
+
+#[test]
+fn slot_cursor_and_combine_errors_preserve_boundaries_and_both_errs() {
+    assert_eq!(checked_slot_next(14, 2, 16).expect("exact boundary"), 16);
+    assert!(checked_slot_next(15, 2, 16)
+        .unwrap_err()
+        .contains("exceeds max_seq"));
+    assert!(checked_slot_next(u32::MAX, 1, u32::MAX)
+        .unwrap_err()
+        .contains("exceeds max_seq"));
+
+    assert_eq!(combine_errors(Ok(()), Ok(7u32)).expect("ok"), 7);
+    assert!(combine_errors::<()>(Err("e1".into()), Ok(()))
+        .unwrap_err()
+        .contains("e1"));
+    assert!(combine_errors::<()>(Ok(()), Err("e2".into()))
+        .unwrap_err()
+        .contains("e2"));
+    let both = combine_errors::<()>(Err("e1".into()), Err("e2".into())).unwrap_err();
+    assert!(
+        both.contains("e1") && both.contains("secondary error") && both.contains("e2"),
+        "{both}"
+    );
+}
