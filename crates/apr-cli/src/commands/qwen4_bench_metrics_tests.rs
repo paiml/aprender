@@ -1,4 +1,57 @@
-use super::Qwen4BenchMetrics;
+use super::{greedy_argmax, run_timed_phases, Qwen4BenchMetrics};
+
+#[test]
+fn greedy_argmax_matches_generate_greedy_tie_and_nan_rules() {
+    // First max wins on ties (strict `>`).
+    assert_eq!(greedy_argmax(&[2.0, 2.0, 1.0]), 0);
+    // NaN values are ignored (not selected over finite values).
+    assert_eq!(greedy_argmax(&[f32::NAN, 1.0, 3.0, f32::NAN]), 2);
+    assert_eq!(greedy_argmax(&[f32::NEG_INFINITY, -10.0]), 1);
+}
+
+#[test]
+fn run_timed_phases_credits_n_minus_1_decode_forwards_and_honors_eos() {
+    let mut seen = Vec::new();
+    let (gen, m) = run_timed_phases(
+        &[10, 20],
+        3,
+        Some(99),
+        |tok| -> Result<Vec<f32>, &'static str> {
+            seen.push(tok);
+            let next = match seen.len() {
+                1 => 0,
+                2 => 1, // first generated token from prefill logits
+                3 => 2, // decode forward #1
+                _ => 3, // decode forward #2
+            };
+            let mut logits = vec![0.0f32; 5];
+            logits[next] = 5.0;
+            Ok(logits)
+        },
+    )
+    .expect("timed phases");
+    assert_eq!(gen, vec![1, 2, 3]);
+    assert_eq!(seen, vec![10, 20, 1, 2]);
+    assert_eq!(m.prefill_tokens, 2);
+    // 3 generated tokens = 1 from prefill logits + 2 decode forwards.
+    assert_eq!(m.decode_tokens, 2);
+
+    // Budget == 1 or immediate EOS performs 0 decode forwards.
+    let (gen1, m1) = run_timed_phases(&[10], 1, Some(1), |_| -> Result<Vec<f32>, &'static str> {
+        Ok(vec![0.0, 5.0])
+    })
+    .expect("budget 1");
+    assert_eq!(gen1, vec![1]);
+    assert_eq!(m1.decode_tokens, 0);
+
+    let (gen_eos, m_eos) =
+        run_timed_phases(&[10], 5, Some(1), |_| -> Result<Vec<f32>, &'static str> {
+            Ok(vec![0.0, 5.0])
+        })
+        .expect("eos first");
+    assert_eq!(gen_eos, vec![1]);
+    assert_eq!(m_eos.decode_tokens, 0);
+}
 
 #[test]
 fn from_phases_computes_exact_pp_and_tg_rates() {

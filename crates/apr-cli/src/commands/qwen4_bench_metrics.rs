@@ -1,5 +1,5 @@
 //! Q4-VERB-05 (#8079): Pure-CPU prefill (`pp`) vs decode (`tg`) split metrics
-//! and `llama-bench`-comparable JSON schema for `apr bench` on `qwen4exp`.
+//! and JSON telemetry for `apr bench` on `qwen4exp`.
 use serde::Serialize;
 
 /// Split prefill (`pp`) vs decode (`tg`) throughput receipt for `apr bench`.
@@ -11,6 +11,47 @@ pub(crate) struct Qwen4BenchMetrics {
     pub decode_tokens: usize,
     pub decode_ms: f64,
     pub decode_tok_s: f64,
+}
+
+/// Greedy argmax matching `qwen4_cpu_runner::generate_greedy` (strict `>`, first max wins, NaN ignored).
+pub(crate) fn greedy_argmax(logits: &[f32]) -> u32 {
+    let (mut best_i, mut best_v) = (0usize, f32::NEG_INFINITY);
+    for (i, &v) in logits.iter().enumerate() {
+        if v > best_v {
+            best_v = v;
+            best_i = i;
+        }
+    }
+    best_i as u32
+}
+
+/// Time prefill (`prompt_tokens` + first greedy token) and autoregressive decode (`N-1` forwards) separately.
+#[rustfmt::skip]
+#[cfg_attr(not(feature = "inference"), allow(dead_code))]
+pub(crate) fn run_timed_phases<F, E>(
+    prompt_tokens: &[u32], budget: usize, eos: Option<u32>, mut forward_token: F,
+) -> Result<(Vec<u32>, Qwen4BenchMetrics), E>
+where
+    F: FnMut(u32) -> Result<Vec<f32>, E>,
+{
+    let t_prefill = std::time::Instant::now();
+    let mut last_logits = Vec::new();
+    for &tok in prompt_tokens { last_logits = forward_token(tok)?; }
+    let mut generated = Vec::with_capacity(budget);
+    let mut next = if budget > 0 { let t = greedy_argmax(&last_logits); generated.push(t); Some(t) } else { None };
+    let prefill_ms = t_prefill.elapsed().as_secs_f64() * 1000.0;
+    let t_decode = std::time::Instant::now();
+    if let Some(mut cur) = next.take() {
+        while generated.len() < budget && eos != Some(cur) {
+            cur = greedy_argmax(&forward_token(cur)?);
+            generated.push(cur);
+        }
+    }
+    let decode_ms = t_decode.elapsed().as_secs_f64() * 1000.0;
+    let decode_forwards = generated.len().saturating_sub(1);
+    let metrics = Qwen4BenchMetrics::from_phases(prompt_tokens.len(), prefill_ms, decode_forwards, decode_ms)
+        .unwrap_or(Qwen4BenchMetrics { prefill_tokens: prompt_tokens.len(), prefill_ms, prefill_tok_s: 0.0, decode_tokens: decode_forwards, decode_ms, decode_tok_s: 0.0 });
+    Ok((generated, metrics))
 }
 
 fn rate_tok_s(tokens: usize, ms: f64) -> f64 {
@@ -35,7 +76,7 @@ impl Qwen4BenchMetrics {
         })
     }
 
-    /// Pool prefill and decode totals across benchmark iterations (matching `llama-bench`).
+    /// Pool prefill and decode totals across benchmark iterations.
     pub(crate) fn aggregate(samples: &[Self]) -> Result<Self, &'static str> {
         if samples.is_empty() { return Err("cannot aggregate zero benchmark samples"); }
         let (mut p_tok, mut p_ms, mut d_tok, mut d_ms) = (0usize, 0.0f64, 0usize, 0.0f64);
@@ -50,7 +91,7 @@ impl Qwen4BenchMetrics {
         Self::from_phases(p_tok, p_ms, d_tok, d_ms)
     }
 
-    /// Insert `llama-bench`-comparable prefill/decode keys into an `apr bench --json` object.
+    /// Insert split prefill/decode keys into an `apr bench --json` object.
     #[allow(clippy::disallowed_methods)]
     pub(crate) fn insert_into_json(&self, obj: &mut serde_json::Map<String, serde_json::Value>) {
         obj.insert("prefill_tokens".to_string(), serde_json::json!(self.prefill_tokens));

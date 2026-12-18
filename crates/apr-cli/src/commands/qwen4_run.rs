@@ -119,28 +119,9 @@ impl Qwen4CpuSession {
         }
         let (eos, budget) = (self.gguf.eos_token_id().filter(|&e| e < self.n_vocab), max_tokens.min(MVP1_STATE_MAX_CTX - prompt_tokens.len()));
         self.runner.reset();
-        let t_prefill = std::time::Instant::now();
-        let mut last_logits = Vec::new();
-        for &tok in &prompt_tokens {
-            last_logits = self.runner.forward_token(tok).map_err(|e| CliError::ValidationFailed(format!("Qwen4 prefill failed: {e}")))?;
-        }
-        let prefill_ms = t_prefill.elapsed().as_secs_f64() * 1000.0;
-        let t_decode = std::time::Instant::now();
-        let mut generated = Vec::with_capacity(budget);
-        let argmax = |ls: &[f32]| ls.iter().enumerate().max_by(|(_, a), (_, b)| a.total_cmp(b)).map_or(0, |(i, _)| i as u32);
-        if budget > 0 {
-            let mut next = argmax(&last_logits);
-            generated.push(next);
-            while generated.len() < budget && eos != Some(next) {
-                let logits = self.runner.forward_token(next).map_err(|e| CliError::ValidationFailed(format!("Qwen4 decode failed: {e}")))?;
-                next = argmax(&logits);
-                generated.push(next);
-            }
-        }
-        let decode_ms = t_decode.elapsed().as_secs_f64() * 1000.0;
-        let metrics = Qwen4BenchMetrics::from_phases(prompt_tokens.len(), prefill_ms, generated.len(), decode_ms)
-            .map_err(|e| CliError::ValidationFailed(e.to_string()))?;
-        Ok((generated, metrics))
+        crate::commands::qwen4_bench_metrics::run_timed_phases(&prompt_tokens, budget, eos, |tok| {
+            self.runner.forward_token(tok).map_err(|e| CliError::ValidationFailed(format!("Qwen4 forward failed: {e}")))
+        })
     }
 }
 
