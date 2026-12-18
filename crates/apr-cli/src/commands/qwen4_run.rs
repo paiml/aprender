@@ -48,6 +48,47 @@ impl Qwen4CpuSession {
         })
     }
 
+    pub(crate) fn encode(&self, text: &str) -> Result<Vec<u32>> {
+        self.gguf
+            .encode(text)
+            .filter(|ts| !ts.is_empty() && ts.iter().all(|&t| t < self.n_vocab))
+            .ok_or_else(|| CliError::ValidationFailed("Qwen4 tokenizer encode failed".into()))
+    }
+
+    pub(crate) fn num_layers(&self) -> u64 {
+        self.runner.config().meta.n_layer
+    }
+    pub(crate) fn vocab_size(&self) -> u32 {
+        self.n_vocab
+    }
+
+    pub(crate) fn score_perplexity(&mut self, tokens: &[u32]) -> Result<(f32, f32)> {
+        if tokens.len() < 2 {
+            return Err(CliError::ValidationFailed("Need at least 2 tokens".into()));
+        }
+        self.runner.reset();
+        let mut total_lp = 0.0f64;
+        for w in tokens.windows(2) {
+            let logits = self
+                .runner
+                .forward_token(w[0])
+                .map_err(|e| CliError::ValidationFailed(format!("Qwen4 forward failed: {e}")))?;
+            let target = *logits
+                .get(w[1] as usize)
+                .ok_or_else(|| CliError::ValidationFailed("target token out of vocab".into()))?;
+            let max = logits.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+            let lse = logits
+                .iter()
+                .map(|&l| f64::from(l - max).exp())
+                .sum::<f64>()
+                .ln()
+                + f64::from(max);
+            total_lp += f64::from(target) - lse;
+        }
+        let ce = (-total_lp / (tokens.len() - 1) as f64) as f32;
+        Ok((ce.exp(), ce))
+    }
+
     pub(crate) fn generate(
         &mut self,
         prompt: &str,

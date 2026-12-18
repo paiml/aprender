@@ -47,6 +47,31 @@ pub struct NgramConfig {
     pub ple_layer_index: usize,
 }
 
+/// Explicit GGUF PLE n-gram hash tables (`qwen4exp.ple.{layer_multipliers,head_vocab_sizes,head_offsets}`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PleHashTables {
+    /// Per-order positive hash multipliers (`len == ngram_size`).
+    pub multipliers: Vec<u64>,
+    /// Per-head `(vocab_size, offset)` pairs (`len == (ngram_size - 1) * heads_per_ngram`).
+    pub heads: Vec<(u64, u64)>,
+}
+
+impl PleHashTables {
+    /// Validates table lengths and `i32` row-index bounds against `cfg` (`llama.cpp` `qwen4exp.cpp`).
+    #[rustfmt::skip]
+    pub fn validate(&self, cfg: &NgramConfig) -> Result<(), NgramError> {
+        cfg.validate()?;
+        let max = i32::MAX as u64;
+        if self.multipliers.len() != cfg.ngram_size || self.multipliers.contains(&0) {
+            return Err(NgramError::Config { field: "ple.layer_multipliers", reason: "invalid" });
+        }
+        if self.heads.len() != cfg.head_count()? || !self.heads.iter().all(|&(s, o)| s > 0 && s <= max && o <= max && o.checked_add(s).is_some_and(|e| e <= max)) {
+            return Err(NgramError::Config { field: "ple.head_offsets", reason: "invalid head table" });
+        }
+        Ok(())
+    }
+}
+
 /// PLE parameters (borrowed row-major slices in torch layouts).
 pub struct PleParams<'a> {
     /// N-gram embedding config; the conv dilation equals `ngram.ngram_size`.
@@ -328,6 +353,34 @@ pub fn ngram_ids(
     Ok(out)
 }
 
+/// Hashed n-gram table ids using explicit GGUF hash tables (`llama.cpp@0a59041a37`).
+pub fn ngram_ids_with_tables(
+    cfg: &NgramConfig,
+    ids: &[i64],
+    ctx: Option<&[i64]>,
+    tables: &PleHashTables,
+) -> Result<Vec<i64>, NgramError> {
+    tables.validate(cfg)?;
+    let mut hist = ctx.map_or_else(|| vec![cfg.eos_token_id; cfg.ngram_size - 1], Vec::from);
+    hist.extend_from_slice(ids);
+    let sh: Vec<_> = (0..cfg.ngram_size)
+        .map(|k| shift_ignore_eos(&hist, k, cfg.eos_token_id))
+        .collect();
+    let mut out = Vec::with_capacity(ids.len() * tables.heads.len());
+    for p in (hist.len() - ids.len())..hist.len() {
+        for n in 2..=cfg.ngram_size {
+            let mixed = (0..n).fold(0u64, |acc, j| {
+                acc ^ (sh[j][p] as u64).wrapping_mul(tables.multipliers[j])
+            });
+            let lo = (n - 2) * cfg.heads_per_ngram;
+            for &(size, off) in &tables.heads[lo..lo + cfg.heads_per_ngram] {
+                out.push((mixed % size + off) as i64);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Table lookup of hashed ids `[tokens, ngram_heads]` -> `[tokens, embed_dim]`.
 /// A row outside the table is refused by name, never dropped (#8458).
 fn lookup(cfg: &NgramConfig, table: &[f32], hashed: &[i64]) -> Result<Vec<f32>, NgramError> {
@@ -400,6 +453,14 @@ impl NgramState {
     pub fn ids(&mut self, cfg: &NgramConfig, ids: &[i64]) -> Result<Vec<i64>, NgramError> {
         let (out, next) = self.plan(cfg, ids)?;
         self.ctx = next;
+        Ok(out)
+    }
+
+    /// Hashed ids for `ids` using explicit GGUF hash tables, then carries tail forward.
+    #[rustfmt::skip]
+    pub fn ids_with_tables(&mut self, cfg: &NgramConfig, ids: &[i64], tables: &PleHashTables) -> Result<Vec<i64>, NgramError> {
+        let out = ngram_ids_with_tables(cfg, ids, Some(&self.ctx), tables)?;
+        let keep = self.ctx.len(); self.ctx.extend_from_slice(ids); self.ctx.drain(..self.ctx.len() - keep);
         Ok(out)
     }
 

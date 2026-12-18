@@ -18,7 +18,7 @@ const MAX_DIMS: u32 = 16;
 /// BUG-GGUF-002 FIX: Maximum total elements per tensor (~16GB F32 tensor)
 /// This prevents integer overflow in shape.iter().product() and subsequent
 /// byte size calculations. 4B elements * 4 bytes = 16GB, reasonable for largest models.
-const MAX_TENSOR_ELEMENTS: usize = 4_000_000_000;
+pub(crate) const MAX_TENSOR_ELEMENTS: usize = 4_000_000_000;
 
 use super::dequant::{
     dequantize_q2_k, dequantize_q3_k, dequantize_q4_k, dequantize_q5_1, dequantize_q5_k,
