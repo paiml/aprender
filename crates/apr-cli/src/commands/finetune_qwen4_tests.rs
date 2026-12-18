@@ -1,0 +1,105 @@
+use super::*;
+use crate::{Cli, Commands, ModelOpsCommands};
+use clap::Parser;
+
+#[test]
+fn build_qwen4_qlora_config_defaults_and_rejects_invalid() {
+    let cfg = build_qwen4_qlora_config(None, None, None, None, 50).expect("default cfg");
+    assert_eq!(cfg.lora_rank(), 16);
+    assert!((cfg.lora_alpha() - 32.0).abs() < 1e-6);
+    assert!((cfg.lr() - 2e-4).abs() < 1e-9);
+    assert_eq!(cfg.batch_tokens(), 64);
+    assert_eq!(cfg.steps(), 50);
+
+    assert!(build_qwen4_qlora_config(Some(0), None, None, None, 50).is_err());
+    assert!(build_qwen4_qlora_config(None, None, Some(-1e-4), None, 50).is_err());
+    assert!(build_qwen4_qlora_config(None, None, None, None, 0).is_err());
+    assert!(build_qwen4_qlora_config(None, None, None, Some(70_000), 10).is_err());
+}
+
+#[test]
+fn format_qwen4_qlora_plan_emits_exact_vram_fields() {
+    let cfg = build_qwen4_qlora_config(Some(16), Some(32.0), Some(2e-4), Some(64), 50).expect("c");
+    let json_str = format_qwen4_qlora_plan(&cfg, true);
+    let v: serde_json::Value = serde_json::from_str(&json_str).expect("valid json");
+    assert_eq!(v["mode"], "qwen4_qlora_plan");
+    assert_eq!(v["lora_rank"], 16);
+    assert_eq!(v["steps"], 50);
+    assert_eq!(v["frozen_base_bytes"], 64 * 32 + 64 * 4);
+    assert_eq!(v["adapter_bytes"], (16 * 64 + 64 * 16) * 4);
+    assert!(v["peak_vram_bytes"].as_u64().unwrap_or(0) > 0);
+
+    let text = format_qwen4_qlora_plan(&cfg, false);
+    assert!(text.contains("Qwen4 QLoRA plan: r=16"), "{text}");
+    assert!(text.contains("steps=50"), "{text}");
+}
+
+#[test]
+fn format_qwen4_qlora_telemetry_serializes_contract_fields() {
+    let t = Qwen4QloraTelemetry {
+        backend: "cuda",
+        steps_completed: 50,
+        elapsed_s: 0.25,
+        steps_per_sec: 200.0,
+        non_pad_tok_per_sec: 12_800.0,
+        loss_initial: 0.9,
+        loss_final: 0.1,
+        loss_curve: vec![0.9, 0.1],
+        peak_vram_bytes: 65_536,
+        adapter_bytes: 8_192,
+        frozen_base_bit_exact: true,
+    };
+    let json = format_qwen4_qlora_telemetry(&t, true);
+    for key in [
+        "\"backend\":\"cuda\"",
+        "\"steps_completed\":50",
+        "\"steps_per_sec\":200.0",
+        "\"non_pad_tok_per_sec\":12800.0",
+        "\"loss_initial\":0.9",
+        "\"loss_final\":0.1",
+        "\"peak_vram_bytes\":65536",
+        "\"frozen_base_bit_exact\":true",
+    ] {
+        assert!(json.contains(key), "missing {key} in {json}");
+    }
+    let text = format_qwen4_qlora_telemetry(&t, false);
+    assert!(text.contains("Qwen4 QLoRA [cuda]: 50 steps"), "{text}");
+    assert!(text.contains("frozen_base_bit_exact=true"), "{text}");
+}
+
+#[test]
+fn cli_parses_finetune_qlora_steps_and_dispatches_plan_and_refusal() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let cli = Cli::try_parse_from([
+                "apr", "finetune", "--qlora", "--steps", "50", "--plan", "--json",
+            ])
+            .expect("parse --qlora --steps 50 --plan --json");
+            match &*cli.command {
+                Commands::ModelOps(ModelOpsCommands::Finetune {
+                    qlora, steps, plan, ..
+                }) => {
+                    assert!(*qlora);
+                    assert_eq!(*steps, Some(50));
+                    assert!(*plan);
+                }
+                other => panic!("unexpected command: {other:?}"),
+            }
+            // End-to-end dispatch of --qlora --steps 50 --plan --json succeeds on CPU-only builds!
+            crate::execute_command(&cli).expect("--qlora --steps 50 --plan --json must succeed");
+
+            // Without --plan on non-CUDA builds, dispatch fails closed with --features cuda error.
+            #[cfg(not(feature = "cuda"))]
+            {
+                let run_cli =
+                    Cli::try_parse_from(["apr", "finetune", "--qlora", "--steps", "5", "--json"])
+                        .expect("parse run");
+                let err = crate::execute_command(&run_cli).expect_err("must refuse without cuda");
+                assert!(format!("{err}").contains("--features cuda"), "{err}");
+            }
+        })
+        .expect("spawn")
+        .join()
+        .expect("join");
+}

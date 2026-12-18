@@ -99,6 +99,12 @@ pub enum ModelOpsCommands {
         /// Quantize frozen weights to NF4 (4-bit) for QLoRA training (~8x VRAM savings)
         #[arg(long)]
         quantize_nf4: bool,
+        /// Run Qwen4 fused CUDA NF4+LoRA training path (Q4-QLORA-06)
+        #[arg(long)]
+        qlora: bool,
+        /// Number of fused QLoRA optimizer steps (used with --qlora)
+        #[arg(long, value_name = "N")]
+        steps: Option<u32>,
         /// GPU indices for data-parallel training (e.g., "0,1" for dual GPU)
         #[arg(long, value_name = "INDICES")]
         gpus: Option<FreeText>,
@@ -315,9 +321,15 @@ mod target_modules_parse_tests {
 
     #[test]
     fn target_modules_cli_parses_defaults_and_conflicts_with_recipe() {
-        assert_eq!(parse_tm(&["--target-modules", "q_proj,v_proj"]).unwrap().as_deref(), Some("q_proj,v_proj"));
+        assert_eq!(
+            parse_tm(&["--target-modules", "q_proj,v_proj"])
+                .unwrap()
+                .as_deref(),
+            Some("q_proj,v_proj")
+        );
         assert_eq!(parse_tm(&[]).unwrap(), None);
-        let err = parse_tm(&["--recipe", "r.yaml", "--target-modules", "q_proj,v_proj"]).unwrap_err();
+        let err =
+            parse_tm(&["--recipe", "r.yaml", "--target-modules", "q_proj,v_proj"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
         assert!(FINETUNE_RECIPE_CARRIES.contains(&"target_modules"));
     }
