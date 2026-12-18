@@ -106,19 +106,20 @@ fn run_throughput_gate(path: &Path, config: &QaConfig) -> Result<GateResult> {
 /// loader refuses but the runtime serves (Qwen3.5 Gated DeltaNet — GPU #3090, CPU #3091;
 /// Qwen4 `qwen4exp` — #8079).
 ///
-/// `throughput_gguf` builds the model with `OwnedQuantizedModel::from_mapped`,
-/// which refuses `qwen35`/`qwen4exp`.
+/// The dense GGUF loader (`OwnedQuantizedModel::from_mapped`) refuses `qwen35`/`qwen4exp`.
 /// - For `qwen4exp`, this branch runs `Qwen4CpuRunner` on CPU; each timed run spans
-///   `reset + prefill + decode` and reports end-to-end throughput via `compute_e2e_tok_s`.
-/// - For `qwen35`, this calls `realizar::run_inference` (`inference_ms` excludes model load),
-///   using GPU on a cuda build with a device (128-token minimum to amortize prompt prefill).
+///   prefill + decode and reports end-to-end throughput via `compute_e2e_tok_s` with
+///   `QWEN4_CPU_E2E_LABEL`.
+/// - For `qwen35`, this calls `realizar::run_inference` (`inference_ms` excludes model load,
+///   128-token minimum to amortize prompt prefill) and derives its backend label from
+///   `used_gpu` via `runtime_backend_label`.
 ///
 /// The threshold is untouched (10 tok/s for unasserted GGUF); the gate compares this
 /// end-to-end (prefill + decode) throughput rate.
 #[cfg(feature = "inference")]
-fn throughput_runtime(path: &Path, config: &QaConfig) -> Result<(f64, &'static str)> {
+pub(crate) fn throughput_runtime(path: &Path, config: &QaConfig) -> Result<(f64, &'static str)> {
     if super::qwen4_run::is_qwen4_gguf_path(path) {
-        // qwen4exp timing spans reset + prefill + decode (end-to-end throughput).
+        // qwen4exp timing spans prefill + decode (end-to-end throughput).
         let (mut gen, mut total_ms, mt) = (0usize, 0.0_f64, config.max_tokens.max(1));
         for _ in 0..config.iterations.max(1) {
             let (t, _, _, ms) = super::qwen4_run::run_qwen4_gguf_cpu(path, "What is 2+2?", mt)?;

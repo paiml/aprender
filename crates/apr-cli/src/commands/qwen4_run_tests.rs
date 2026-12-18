@@ -569,10 +569,14 @@ fn assert_mtp_telemetry_and_equivalence(
     assert_eq!(compute_e2e_tok_s(4, f64::NAN), 0.0);
     assert!((compute_e2e_tok_s(4, 2000.0) - 2.0).abs() < 1e-12);
     assert!((compute_e2e_tok_s(10, 2000.0) - 5.0).abs() < 1e-9);
-    assert!(
-        QWEN4_CPU_E2E_LABEL.contains("CPU e2e (incl. prefill)"),
-        "{QWEN4_CPU_E2E_LABEL}"
-    );
+    assert_eq!(QWEN4_CPU_E2E_LABEL, "CPU e2e (incl. prefill)");
+    let mut qa_cfg = crate::commands::qa::QaConfig::default();
+    qa_cfg.max_tokens = 2;
+    qa_cfg.iterations = 1;
+    let (rt_tps, rt_label) =
+        crate::commands::qa::throughput_runtime(&m1, &qa_cfg).expect("throughput_runtime");
+    assert_eq!(rt_label, "CPU e2e (incl. prefill)");
+    assert!(rt_tps > 0.0, "expected positive e2e tok/s: {rt_tps}");
     assert!(tel.mtp_rollbacks > 0, "random synthetic blk.2 draft must trigger >=1 rollback: {tel:?}");
     let (z_toks, _, z_tel) = sess.generate_with_telemetry("2+2", 0).expect("max_tokens=0");
     assert!(z_toks.is_empty() && z_tel.completion_tokens == 0 && z_tel.e2e_tok_s == 0.0);
