@@ -1,22 +1,63 @@
 use super::*;
+use crate::kernels::{
+    Qwen4MoeIndirectDownShared2Kernel as ReExportDown2,
+    Qwen4MoeIndirectGateUpSwiglu2Kernel as ReExportGateUp2,
+};
 
 #[test]
 fn qwen4_moe_b2_ptx_and_grid_contract() {
-    let g = Qwen4MoeIndirectGateUpSwiglu2Kernel::new(2048, 513, 256, 8);
+    let g = ReExportGateUp2::new(2048, 513, 256, 8);
     assert_eq!(g.name(), "qwen4_moe_indirect_gate_up_swiglu2_q8_0");
     assert_eq!(g.grid(), (129, 8, 1));
     assert_eq!(g.block(), (128, 1, 1));
-    assert!(g
-        .emit_ptx()
-        .contains(".entry qwen4_moe_indirect_gate_up_swiglu2_q8_0"));
+    let pg = g.emit_ptx();
+    assert!(pg.contains(".entry qwen4_moe_indirect_gate_up_swiglu2_q8_0"));
+    assert!(
+        pg.contains("setp.ge.u32") && pg.contains("bra store_zero;"),
+        "expert-id guard missing"
+    );
+    assert!(
+        pg.contains("store_zero:") && pg.matches("st.global.f32").count() == 4,
+        "must store 2 outputs + 2 zeros"
+    );
+    assert!(
+        pg.contains("add.u32") && pg.contains(", 4;"),
+        "block stride +4 missing"
+    );
+    assert!(
+        pg.contains("and.b32") && pg.contains("255;"),
+        "0xFF byte mask missing"
+    );
+    assert!(
+        pg.matches("bra exit;").count() >= 4,
+        "row/slot/lane OOB guards missing"
+    );
 
-    let d = Qwen4MoeIndirectDownShared2Kernel::new(2049, 512, 256, 8);
+    let d = ReExportDown2::new(2049, 512, 256, 8);
     assert_eq!(d.name(), "qwen4_moe_indirect_down_shared2_q8_0");
     assert_eq!(d.grid(), (513, 1, 1));
     assert_eq!(d.block(), (128, 1, 1));
-    assert!(d
-        .emit_ptx()
-        .contains(".entry qwen4_moe_indirect_down_shared2_q8_0"));
+    let pd = d.emit_ptx();
+    assert!(pd.contains(".entry qwen4_moe_indirect_down_shared2_q8_0"));
+    assert!(
+        pd.contains("bra slot_next;"),
+        "sentinel slot_next skip missing"
+    );
+    assert!(pd.contains("slot_next:") && pd.contains("shexp_start:"));
+    assert!(pd.contains("top_weights_ptr") && pd.contains("shexp_gate_ptr"));
+    assert_eq!(
+        pd.matches("st.global.f32").count(),
+        2,
+        "must store out0 and out1"
+    );
+    assert!(
+        pd.matches("fma.rn.f32").count() >= 18,
+        "routing weight & shared gate FMAs missing"
+    );
+
+    // Exact boundary acceptance (top_k == 65535 ok!)
+    let g_max = Qwen4MoeIndirectGateUpSwiglu2Kernel::new(32, 1, 1, 65535);
+    assert_eq!(g_max.grid(), (1, 65535, 1));
 }
 
 #[test]
@@ -26,9 +67,33 @@ fn gate_up2_refuses_bad_n_embd() {
 }
 
 #[test]
+#[should_panic(expected = "n_embd must be positive multiple of 32")]
+fn gate_up2_refuses_zero_n_embd() {
+    let _ = Qwen4MoeIndirectGateUpSwiglu2Kernel::new(0, 32, 4, 2);
+}
+
+#[test]
 #[should_panic(expected = "invalid MoE dims")]
 fn gate_up2_refuses_top_k_over_grid_y() {
     let _ = Qwen4MoeIndirectGateUpSwiglu2Kernel::new(64, 32, 4, 65536);
+}
+
+#[test]
+#[should_panic(expected = "invalid MoE dims")]
+fn gate_up2_refuses_zero_n_ff() {
+    let _ = Qwen4MoeIndirectGateUpSwiglu2Kernel::new(64, 0, 4, 2);
+}
+
+#[test]
+#[should_panic(expected = "invalid MoE dims")]
+fn gate_up2_refuses_zero_experts() {
+    let _ = Qwen4MoeIndirectGateUpSwiglu2Kernel::new(64, 32, 0, 2);
+}
+
+#[test]
+#[should_panic(expected = "invalid MoE dims")]
+fn gate_up2_refuses_zero_top_k() {
+    let _ = Qwen4MoeIndirectGateUpSwiglu2Kernel::new(64, 32, 4, 0);
 }
 
 #[test]
@@ -38,9 +103,21 @@ fn down_shared2_refuses_bad_n_ff() {
 }
 
 #[test]
+#[should_panic(expected = "invalid MoE dims")]
+fn down_shared2_refuses_zero_n_embd() {
+    let _ = Qwen4MoeIndirectDownShared2Kernel::new(0, 32, 4, 2);
+}
+
+#[test]
 #[should_panic(expected = "top_k * n_ff overflow")]
 fn gate_up2_refuses_slot_overflow() {
     let _ = Qwen4MoeIndirectGateUpSwiglu2Kernel::new(32, 1 << 20, 4, 4097);
+}
+
+#[test]
+#[should_panic(expected = "top_k * n_ff overflow")]
+fn down_shared2_refuses_slot_overflow() {
+    let _ = Qwen4MoeIndirectDownShared2Kernel::new(32, 1 << 20, 4, 4097);
 }
 
 #[test]
