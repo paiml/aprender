@@ -1,10 +1,8 @@
 //! Zero-dependency XXH64 and Rayon-parallel mmap GGUF tensor hashing (Q4-VERB-02a).
-
-use std::path::Path;
-
 use crate::bundle::MappedFile;
 use crate::error::{AprenderError, Result};
 use crate::format::gguf::reader::{GgufReader, MAX_TENSOR_ELEMENTS};
+use std::path::Path;
 
 const P1: u64 = 0x9E37_79B1_85EB_CA87;
 const P2: u64 = 0xC2B2_AE3D_27D4_EB4F;
@@ -12,12 +10,9 @@ const P3: u64 = 0x1656_67B1_9E37_79F9;
 const P4: u64 = 0x85EB_CA77_C2B2_AE63;
 const P5: u64 = 0x27D4_EB2F_1656_67C5;
 
-#[inline]
 fn le64(b: &[u8]) -> u64 {
     u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
 }
-
-#[inline]
 fn round(acc: u64, input: u64) -> u64 {
     acc.wrapping_add(input.wrapping_mul(P2))
         .rotate_left(31)
@@ -153,15 +148,13 @@ pub fn hash_gguf_tensors_xxh64<P: AsRef<Path>>(path: P) -> Result<Vec<GgufTensor
     let _ = mapped.advise_sequential();
     let bytes = mapped.as_slice();
     let one = |(name, file_offset, size_bytes): (String, u64, u64)| -> Result<GgufTensorHash> {
-        let s = usize::try_from(file_offset).map_err(|_| AprenderError::FormatError {
-            message: format!("Tensor '{name}' offset exceeds usize"),
-        })?;
-        let e = s + size_bytes as usize;
+        let s = file_offset as usize;
+        let xxh64 = xxh64(&bytes[s..s + size_bytes as usize], 0);
         Ok(GgufTensorHash {
             name,
             file_offset,
             size_bytes,
-            xxh64: xxh64(&bytes[s..e], 0),
+            xxh64,
         })
     };
     #[cfg(feature = "parallel")]
