@@ -21,8 +21,8 @@ pub(crate) fn validate_kquant_f32_inputs(
         });
     }
     let num_sb = data_len / sb_bytes;
-    let expected = num_sb * QK_K;
-    if act_len != expected {
+    let expected = num_sb.saturating_mul(QK_K);
+    if !act_len.is_multiple_of(QK_K) || act_len / QK_K != num_sb {
         return Err(RealizarError::InvalidShape {
             reason: format!(
                 "Activation length {act_len} doesn't match {label} values count {expected}"
@@ -216,6 +216,8 @@ mod tests {
         assert!(validate_kquant_f32_inputs(144, 0, 256, "Q4_K").is_err());
         assert!(validate_kquant_f32_inputs(143, Q4K_SB_BYTES, 256, "Q4_K").is_err());
         assert!(validate_kquant_f32_inputs(144 * 2, Q4K_SB_BYTES, 256, "Q4_K").is_err());
+        let huge = usize::MAX - (usize::MAX % Q4K_SB_BYTES);
+        assert!(validate_kquant_f32_inputs(huge, Q4K_SB_BYTES, usize::MAX, "Q4_K").is_err());
     }
 
     #[test]
