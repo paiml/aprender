@@ -58,7 +58,7 @@ fn f_q4f_002_statistical_dominance_and_pin_age() {
     );
     assert_eq!(
         falsifier(&doc, "F-Q4F-002")["prediction"].as_str(),
-        Some("A receipt where BOTH min(apr) < 1.20*max(comp) AND bootstrap_95_lb_ratio < 1.20, OR n_measured < 5, non-interleaved, sample_cv_pct > 5.0, or competitor_pin_max_age_days > 14 is REJECTED.")
+        Some("A receipt is REJECTED iff n_warmup < 1 OR n_measured < 5 OR sample_cv_pct > 5.0 OR (n_runs_min < 15 AND bootstrap_95_lb_ratio < 1.20) OR competitor_pin_max_age_days > 14 OR interleaved_abab != true OR idle_host_check != true OR (min(apr_tps) < 1.20 * max(comp_tps) AND bootstrap_95_lb_ratio < 1.20) OR ttft_ratio_ub > 1.0 / 1.20.")
     );
 }
 
