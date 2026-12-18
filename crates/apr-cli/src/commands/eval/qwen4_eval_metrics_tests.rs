@@ -1,6 +1,6 @@
 use super::Qwen4EvalMetrics;
 use crate::commands::eval::{
-    build_eval_json, print_json_results_to, Dataset, EvalConfig, EvalResult,
+    build_eval_json, print_json_results, print_json_results_to, Dataset, EvalConfig, EvalResult,
 };
 use std::path::Path;
 
@@ -110,4 +110,35 @@ fn print_json_results_to_emits_scored_fields_and_surfaces_errors() {
         werr.to_string().contains("Eval output write failed"),
         "{werr}"
     );
+
+    // passed=false must still write JSON AND return ValidationFailed exceeding threshold.
+    let fail_res = EvalResult {
+        perplexity: 25.0,
+        cross_entropy: 3.2189,
+        passed: false,
+        threshold: 20.0,
+        ..res
+    };
+    let mut fail_buf = Vec::new();
+    let perr = print_json_results_to(
+        Path::new("qwen4.gguf"),
+        &cfg,
+        &fail_res,
+        "cuda",
+        &mut fail_buf,
+    )
+    .unwrap_err();
+    assert!(
+        perr.to_string().contains("exceeds threshold"),
+        "expected threshold error, got: {perr}"
+    );
+    let fail_json: serde_json::Value =
+        serde_json::from_slice(&fail_buf).expect("JSON still emitted on passed=false");
+    assert_eq!(fail_json["passed"], false);
+    assert_eq!(fail_json["perplexity"], 25.0);
+
+    // Real print_json_results wrapper executes cleanly on valid and failed results.
+    print_json_results(Path::new("qwen4.gguf"), &cfg, &res, "cuda").expect("wrapper ok");
+    let wperr = print_json_results(Path::new("qwen4.gguf"), &cfg, &fail_res, "cuda").unwrap_err();
+    assert!(wperr.to_string().contains("exceeds threshold"), "{wperr}");
 }
