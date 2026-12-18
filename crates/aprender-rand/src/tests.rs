@@ -513,3 +513,129 @@ fn test_falsify_normal_no_extreme_outliers() {
         "Got {outliers} values beyond 6σ in 100K samples"
     );
 }
+
+// ============================================================================
+// Contract rand-counter-v1: known answers of the published generators
+// ============================================================================
+
+/// The first 64-bit words of the fraction of pi: an input with no pattern.
+const PI: [u64; 8] = [
+    0x243f_6a88_85a3_08d3,
+    0x1319_8a2e_0370_7344,
+    0xa409_3822_299f_31d0,
+    0x082e_fa98_ec4e_6c89,
+    0x4528_21e6_38d0_1377,
+    0xbe54_66cf_34e9_0c6c,
+    0xc0ac_29b7_c97c_50dd,
+    0x3f84_d5b5_b547_0917,
+];
+
+#[test]
+fn falsify_rand_counter_philox_known_answers() {
+    assert_eq!(
+        Philox4x32::generate_at([0; 2], [0; 4]),
+        [0x6627_e8d5, 0xe169_c58d, 0xbc57_ac4c, 0x9b00_dbd8]
+    );
+    assert_eq!(
+        Philox4x32::generate_at([u32::MAX; 2], [u32::MAX; 4]),
+        [0x408f_276d, 0x41c8_3b0e, 0xa20b_c7c6, 0x6d54_51fd]
+    );
+    let counter = [0x243f_6a88, 0x85a3_08d3, 0x1319_8a2e, 0x0370_7344];
+    assert_eq!(
+        Philox4x32::generate_at([0xa409_3822, 0x299f_31d0], counter),
+        [0xd16c_fe09, 0x94fd_cceb, 0x5001_e420, 0x2412_6ea1]
+    );
+}
+
+#[test]
+fn falsify_rand_counter_threefry_known_answers() {
+    assert_eq!(
+        Threefry4x64::generate_at([0; 4], [0; 4]),
+        [
+            0x0921_8ebd_e6c8_5537,
+            0x5594_1f52_66d8_6105,
+            0x4bd2_5e16_2824_34dc,
+            0xee29_ec84_6bd2_e40b
+        ]
+    );
+    assert_eq!(
+        Threefry4x64::generate_at([u64::MAX; 4], [u64::MAX; 4]),
+        [
+            0x29c2_4097_942b_ba1b,
+            0x0371_bbfb_0f6f_4e11,
+            0x3c23_1ffa_33f8_3a1c,
+            0xcd29_113f_de32_d168
+        ]
+    );
+}
+
+#[test]
+fn falsify_rand_counter_is_a_function_of_key_and_counter() {
+    // No state: the same words in give the same words out, whatever was
+    // generated before, and a generator with state walks the counters.
+    let key = [7_u32, 9];
+    let mut walk = Philox4x32::with_key_counter(key, [u32::MAX, u32::MAX, 0, 0]);
+    let first = walk.next_4u32();
+    let second = walk.next_4u32();
+    assert_eq!(
+        first,
+        Philox4x32::generate_at(key, [u32::MAX, u32::MAX, 0, 0])
+    );
+    assert_eq!(second, Philox4x32::generate_at(key, [0, 0, 1, 0]));
+    assert_eq!(
+        first,
+        Philox4x32::generate_at(key, [u32::MAX, u32::MAX, 0, 0])
+    );
+
+    let key = [7_u64, 9, 11, 13];
+    let mut walk = Threefry4x64::with_key_counter(key, [u64::MAX, 0, 0, 0]);
+    let first = walk.next_4u64();
+    let second = walk.next_4u64();
+    assert_eq!(first, Threefry4x64::generate_at(key, [u64::MAX, 0, 0, 0]));
+    assert_eq!(second, Threefry4x64::generate_at(key, [0, 1, 0, 0]));
+}
+
+#[test]
+fn falsify_rand_counter_one_bit_changes_about_half_the_output() {
+    // Avalanche: over every bit of the counter and of the key, a flip
+    // changes between a third and two thirds of the output bits.
+    for bit in 0..192 {
+        let mut words = [0x0123_4567_u32, 0x89ab_cdef, 0xdead_beef, 0x0bad_f00d, 5, 6];
+        let base = Philox4x32::generate_at(
+            [words[4], words[5]],
+            [words[0], words[1], words[2], words[3]],
+        );
+        words[bit / 32] ^= 1 << (bit % 32);
+        let flipped = Philox4x32::generate_at(
+            [words[4], words[5]],
+            [words[0], words[1], words[2], words[3]],
+        );
+        let changed: u32 = base
+            .iter()
+            .zip(&flipped)
+            .map(|(a, b)| (a ^ b).count_ones())
+            .sum();
+        assert!((43..=85).contains(&changed), "philox bit {bit}: {changed}");
+    }
+    for bit in 0..512 {
+        let mut words = [PI[0], PI[1], PI[2], PI[3], PI[4], PI[5], PI[6], PI[7]];
+        let base = Threefry4x64::generate_at(
+            [words[4], words[5], words[6], words[7]],
+            [words[0], words[1], words[2], words[3]],
+        );
+        words[bit / 64] ^= 1 << (bit % 64);
+        let flipped = Threefry4x64::generate_at(
+            [words[4], words[5], words[6], words[7]],
+            [words[0], words[1], words[2], words[3]],
+        );
+        let changed: u32 = base
+            .iter()
+            .zip(&flipped)
+            .map(|(a, b)| (a ^ b).count_ones())
+            .sum();
+        assert!(
+            (85..=171).contains(&changed),
+            "threefry bit {bit}: {changed}"
+        );
+    }
+}

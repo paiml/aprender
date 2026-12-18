@@ -1,0 +1,67 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  references: ['Salmon, Moraes, Dror & Shaw (2011). Parallel random numbers: as easy as 1, 2, 3. SC11', 'Random123 reference implementation, known-answer vectors for philox4x32-10 and threefry4x64-20']
+  created: '2026-12-18'
+  author: PAIML Engineering
+  description: The counter-based generators of aprender-rand without state (Philox4x32::generate_at and Threefry4x64::generate_at) are the published Philox 4x32-10 and Threefry 4x64-20 functions of a key and a counter
+equations:
+  philox_round:
+    formula: 'lo(m, c) = (m * c) mod 2^32; hi(m, c) = floor(m * c / 2^32); one round maps the counter [c0, c1, c2, c3] under the key [k0, k1] to [hi(M1, c2) xor c1 xor k0, lo(M1, c2), hi(M0, c0) xor c3 xor k1, lo(M0, c0)], with M0 = 0xD2511F53 and M1 = 0xCD9E8D57. Ten rounds; before each round but the first the key grows by [0x9E3779B9, 0xBB67AE85] mod 2^32'
+    domain: m, c whole numbers, 0 <= m < 2^32, 0 <= c < 2^32
+    codomain: four words of 32 bits
+    note: only whole-number operations that wrap, so the result has the same bits on every host and no input panics
+    invariants:
+    - 'lo(m, c) + 4294967296 * hi(m, c) = m * c'
+    - '0 <= lo(m, c)'
+    - '0 <= hi(m, c)'
+  threefry_mix:
+    formula: 'sum(a, b) = (a + b) mod 2^64; one mix maps (a, b) to (sum(a, b), rotl(b, r) xor sum(a, b)). Twenty rounds of two mixes with the rotations of the paper; after every fourth round, s = round / 4, word j grows by ks[(s + j) mod 5] and word 3 also by s, where ks[4] = 0x1BD11BDAA9FC1A22 xor k0 xor k1 xor k2 xor k3. Before the first round word j grows by k_j'
+    domain: a, b whole numbers, 0 <= a < 2^64, 0 <= b < 2^64
+    codomain: four words of 64 bits
+    note: only word 3 takes the round number s. Only whole-number operations that wrap, so the result has the same bits on every host and no input panics
+    invariants:
+    - '0 <= sum(a, b)'
+    - 'sum(a, b) <= a + b'
+proof_obligations:
+- id: RANDCTR-INV-001
+  type: invariant
+  property: Philox4x32::generate_at gives the known answers of the reference implementation
+  formal: 'key = 0, counter = 0 ⇒ [6627e8d5, e169c58d, bc57ac4c, 9b00dbd8]; every bit set ⇒ [408f276d, 41c83b0e, a20bc7c6, 6d5451fd]; counter = [243f6a88, 85a308d3, 13198a2e, 03707344], key = [a4093822, 299f31d0] ⇒ [d16cfe09, 94fdcceb, 5001e420, 24126ea1]'
+  applies_to: philox_round
+- id: RANDCTR-INV-002
+  type: invariant
+  property: Threefry4x64::generate_at gives the known answers of the reference implementation
+  formal: 'key = 0, counter = 0 ⇒ [09218ebde6c85537, 55941f5266d86105, 4bd25e16282434dc, ee29ec846bd2e40b]; every bit set ⇒ [29c24097942bba1b, 0371bbfb0f6f4e11, 3c231ffa33f83a1c, cd29113fde32d168]'
+  applies_to: threefry_mix
+- id: RANDCTR-INV-003
+  type: invariant
+  property: generate_at is a function of its key and counter alone. A generator with state gives generate_at of its key and its counter, and then adds one to the counter, carrying from word 0 upward
+  formal: 'with_key_counter(k, c).next() = generate_at(k, c); the next call gives generate_at(k, c + 1), with c read as one number whose lowest word is c[0]'
+  applies_to: philox_round
+- id: RANDCTR-INV-004
+  type: invariant
+  property: A flip of any one bit of the counter or of the key changes between a third and two thirds of the output bits, on the tested input
+  formal: 'for each of the 192 input bits of Philox, 43 <= changed <= 85 of 128; for each of the 512 input bits of Threefry, 85 <= changed <= 171 of 256'
+  applies_to: threefry_mix
+falsification_tests:
+- id: FALSIFY-RANDCTR-001
+  description: 'RANDCTR-INV-001: Philox known answers'
+  test: cargo test -p aprender-rand --lib falsify_rand_counter_philox_known_answers
+  prediction: 'the three outputs equal the published words'
+  if_fails: 'a multiplier, a key constant, the round count or the order of the words changed'
+- id: FALSIFY-RANDCTR-002
+  description: 'RANDCTR-INV-002: Threefry known answers'
+  test: cargo test -p aprender-rand --lib falsify_rand_counter_threefry_known_answers
+  prediction: 'the two outputs equal the published words'
+  if_fails: 'a rotation, the parity constant, the key schedule or where the round number is added changed'
+- id: FALSIFY-RANDCTR-003
+  description: 'RANDCTR-INV-003: no state, and the generators with state walk the counters'
+  test: cargo test -p aprender-rand --lib falsify_rand_counter_is_a_function_of_key_and_counter
+  prediction: 'each output of a generator with state equals generate_at at the counter it had'
+  if_fails: 'the counter carry changed, or generate_at reads something besides its arguments'
+- id: FALSIFY-RANDCTR-004
+  description: 'RANDCTR-INV-004: avalanche'
+  test: cargo test -p aprender-rand --lib falsify_rand_counter_one_bit_changes_about_half_the_output
+  prediction: 'every flip changes a number of output bits inside the stated range'
+  if_fails: 'rounds were removed, or an input word no longer reaches the output'
