@@ -1,0 +1,183 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-18'
+  author: PAIML Engineering
+  valid_under:
+    world: committed
+  depends_on:
+  - apr-bench-receipt-v1
+  references:
+  - 'aprender#8079 — Qwen4-35B-A3B GB10 performance & parity tracking'
+  - 'Q4-BANDWIDTH-01 — GB10 sustained LPDDR5X STREAM roofline & GGUF active-byte receipt'
+  - 'Q4-QLORA-00 — gx10 aarch64+sm_121a QLoRA competitor stack probe'
+  description: >
+    Fable 5.2-hardened gate contract for Qwen4-35B-A3B >= 1.20x performance
+    across Inference, all 6 CLI Verbs, and QLoRA Fine-Tuning on gx10-a5b5
+    (NVIDIA GB10 sm_121a, 128 GB UMA). Enforces MTP-disabled primary decode,
+    statistical dominance, roofline physical honesty, full-logit + PLE kernel
+    parity, pinned gx10 competitor binaries, and QLoRA fairness hyperparameters.
+
+equations:
+  mtp_disabled_autoregressive_gate:
+    formula: |
+      mtp_enabled == false AND speculative_tokens_accepted == 0
+      AND batch == 1 AND concurrency == 1 AND n_predict >= 128
+      AND competitor == "llama-server@0a59041a37 -fa -ngl 999 -c 16384"
+    domain: 'Pillar 1 primary autoregressive inference receipt on gx10-a5b5'
+    codomain: bool
+    invariants:
+    - 'Exactly 1 token per forward pass in both apr and llama-server (Option A).'
+    - 'Ignore EOS (--ignore-eos) with exact context depth c512, c2048, or c8192.'
+
+  statistical_dominance_and_idle_host:
+    formula: |
+      n_warmup >= 1 AND (n_runs_min >= 15 OR (n_measured >= 5 AND bootstrap_95_lb_ratio >= 1.20 AND cv_pct <= 5.0))
+      AND competitor_pin_max_age_days <= 14
+      AND interleaved_abab == true AND idle_host_check == true
+      AND (min(apr_tps) >= 1.20 * max(comp_tps) OR bootstrap_95_lb_ratio >= 1.20)
+      AND (ttft_ratio_ub <= 0.833)
+    domain: 'Interleaved ABAB timing samples with thermal/power CSV and UMA accounting'
+    codomain: bool
+    invariants:
+    - 'Raw internal engine timings verified against stderr logs; thermal/power CSV recorded.'
+    - 'Re-baseline competitor pin if commit age exceeds competitor_pin_max_age_days (14).'
+    - 'UMA memory records both nvidia-smi compute-apps and /proc/meminfo MemAvailable delta.'
+
+  roofline_feasibility_precondition:
+    formula: |
+      ceiling_tps(q) = measured_gb10_stream_gb_s / bytes_read_per_token(q)
+      REQUIRE: bytes_read_per_token derived from GGUF per-tensor quant table (bytes_read_per_tensor)
+      REQUIRE: ceiling_tps(Q8_0) < 72.0 => infeasibility_receipt_filed == true
+      REQUIRE: nsys_profile_receipt_present == true before Phase C CUDA Graph work
+    domain: 'Q4-BANDWIDTH-01 GB10 sustained read bandwidth, staged GGUF headers & nsys profile'
+    codomain: bool
+    invariants:
+    - 'Never silently lower targets or enable MTP to mask a physical roofline limit.'
+    - 'UMA allocation strategy selects empirically fastest Q4-BANDWIDTH-01 mode (cudaMalloc).'
+    - 'Phase C CUDA Graph work requires a prior nsys_profile_receipt of llama-server decode.'
+
+  full_logit_parity_and_ple_honesty:
+    formula: |
+      |logits| == 248320 AND top1_match == true
+      AND ((quant == Q8_0 => cosine(logits_apr, logits_ref) >= 0.999)
+        AND (quant == UD_Q4_K_M => cosine(logits_apr, logits_ref) >= 0.990))
+      AND ple_layer_ran == true AND ple_kernel_launches > 0
+      AND chunked_gdn_state_parity == true
+    domain: 'Full-vocabulary logit comparison at c512, c2048, c8192 plus launches_by_kernel'
+    codomain: bool
+    invariants:
+    - 'PLE execution is proven by kernel launch telemetry (launches_by_kernel), not flags.'
+    - 'Chunked GDN prefill matches sequential step-by-step recurrence within tolerance.'
+
+  six_verb_cli_suite_gate:
+    formula: |
+      inspect_ms < 100 AND inspect_rss_mib < 100 AND inspect_speedup >= 1.20
+      AND tensors_ms < 100 AND tensors_rss_mib < 100 AND tensors_speedup >= 1.20
+      AND validate_hdr_ms < 100 AND validate_xxh64_speedup >= 1.20
+      AND eval_speedup >= 1.20 AND |delta_ppl| <= 0.05
+      AND bench_pp512_speedup >= 1.20 AND bench_tg128_speedup >= 1.20
+      AND quantize_mb_s_speedup >= 1.20 AND quantize_plan_exact == true
+    domain: 'Pinned gx10 binaries: llama-gguf, llama-gguf-hash, llama-perplexity, llama-bench, llama-quantize'
+    codomain: bool
+    invariants:
+    - 'inspect, tensors, and header validate read GGUF headers only (zero tensor-data reads).'
+    - 'quantize uses matched CPU thread count -t N against llama-quantize Q4_K_M.'
+
+  qlora_fairness_and_convergence_gate:
+    formula: |
+      base_quant == "NF4" AND lora_rank == 16 AND lora_alpha == 32
+      AND lr == 2e-4 AND optimizer == "adamw_8bit" AND seq_len == 512 AND batch_size == 1
+      AND non_pad_tps_ratio >= 1.20 AND competitor_fast_path_cuda == true
+      AND |loss_apr[0] - loss_comp[0]| <= 0.02
+      AND loss_apr[50] < loss_apr[0]
+      AND max(loss_apr[10..50]) < 1.1 * min(loss_apr[0..10])
+    domain: '50-step QLoRA receipt on gx10-a5b5 vs Q4-QLORA-00 verified competitor'
+    codomain: bool
+    invariants:
+    - 'LoRA targets match: GDN qkv_gate + out and QSA Q/K/V/O with identical token packing.'
+    - 'Competitor must run compiled sm_121a CUDA fast-path kernels (never Python fallback).'
+
+proof_obligations:
+- id: Q4F-INV-001
+  type: invariant
+  property: 'Primary decode enforces mtp_enabled=false and speculative_tokens_accepted=0'
+- id: Q4F-INV-002
+  type: invariant
+  property: 'Speedup claims require >= 15 runs (or >= 5 with bootstrap 95% LB >= 1.20x & CV <= 5%) and competitor_pin_max_age_days <= 14'
+- id: Q4F-INV-003
+  type: bound
+  property: 'Q4-BANDWIDTH-01 roofline ceiling is computed from GGUF headers, flags Q8_0 < 72 tok/s, and requires nsys_profile_receipt before Phase C'
+- id: Q4F-INV-004
+  type: invariant
+  property: 'Full 248320-logit parity, ple_layer_ran=true telemetry, and chunked GDN state parity hold'
+- id: Q4F-INV-005
+  type: bound
+  property: 'All 6 CLI verbs meet latency/RSS/speedup bounds against pinned gx10 llama.cpp binaries'
+- id: Q4F-INV-006
+  type: invariant
+  property: 'QLoRA uses pinned NF4/r16/a32/AdamW8b hyperparameters and passes convergence bounds'
+
+falsification_tests:
+- id: F-Q4F-001
+  rule: Reject primary decode receipt with MTP speculation enabled
+  prediction: 'Any Pillar 1 receipt with mtp_enabled=true or speculative_tokens_accepted>0 is REJECTED.'
+  test: 'pv validate contracts/qwen4-20pct-faster-v1.yaml'
+  if_fails: 'Speculative tokens inflate single-pass decode tok/s and invalidate apples-to-apples parity.'
+- id: F-Q4F-002
+  rule: Reject noisy or non-dominant speedup claims
+  prediction: 'A receipt with < 5 measured runs, non-interleaved runs, or bootstrap 95% LB < 1.20x is REJECTED.'
+  test: 'pv validate contracts/qwen4-20pct-faster-v1.yaml'
+  if_fails: 'Thermal drift or single-run variance masquerades as a >= 20% speedup.'
+- id: F-Q4F-003
+  rule: Trigger roofline infeasibility alert when Q8_0 physical ceiling < 72 tok/s
+  prediction: 'Given Q4-BANDWIDTH-01 measured 241.24 GB/s and 3.7813 GB/tok (63.80 tok/s < 72), infeasibility_receipt_filed must be true.'
+  test: 'pv validate contracts/qwen4-20pct-faster-v1.yaml'
+  if_fails: 'Engineering chases a physically impossible bandwidth target or fakes MTP.'
+- id: F-Q4F-004
+  rule: Reject receipts missing full-logit cosine or PLE kernel telemetry
+  prediction: 'A receipt with top-1 only or ple_layer_ran=false / zero PLE launches is REJECTED.'
+  test: 'pv validate contracts/qwen4-20pct-faster-v1.yaml'
+  if_fails: 'Silent PLE skip or logit drift passes parity while degrading output quality.'
+- id: F-Q4F-005
+  rule: Reject header-only CLI verbs that read tensor data or exceed 100 ms / 100 MiB RSS
+  prediction: 'apr inspect or apr tensors reading tensor payload bytes or taking >= 100 ms is REJECTED.'
+  test: 'cargo test -p apr-cli --lib gguf_header_only'
+  if_fails: 'Multi-shard Qwen4 inspect/tensors regresses to 83s / 44 GiB RSS.'
+- id: F-Q4F-006
+  rule: Reject QLoRA receipts with slow Python fallback or diverging loss
+  prediction: 'Missing sm_121a CUDA fast-path kernels or max(loss[10:50]) >= 1.1*min(loss[0:10]) is REJECTED.'
+  test: 'pv validate contracts/qwen4-20pct-faster-v1.yaml'
+  if_fails: 'Benchmarks compare Rust CUDA against an unoptimized Python fallback or unstable training.'
+
+kani_harnesses:
+- id: KH-Q4F-001
+  obligation: Q4F-INV-001
+  property: mtp_disabled_enforces_zero_speculative_tokens
+  bound: 4
+- id: KH-Q4F-002
+  obligation: Q4F-INV-002
+  property: dominance_requires_five_interleaved_runs
+  bound: 8
+- id: KH-Q4F-003
+  obligation: Q4F-INV-003
+  property: q8_0_ceiling_below_72_flags_infeasibility
+  bound: 4
+
+qa_gate:
+  id: F-Q4F-GATE-001
+  name: 'Qwen4-35B-A3B >= 20% faster Fable 5.2-hardened contract gate'
+  description: >
+    Enforces all P0/P1/P2 honesty, statistical, roofline, parity, 6-verb, and QLoRA
+    gates for Qwen4-35B-A3B on gx10-a5b5 before any pillar is marked PASS.
+  checks:
+  - mtp_disabled_autoregressive_gate
+  - statistical_dominance_and_idle_host
+  - roofline_feasibility_precondition
+  - full_logit_parity_and_ple_honesty
+  - six_verb_cli_suite_gate
+  - qlora_fairness_and_convergence_gate
+  pass_criteria: >
+    pv validate contracts/qwen4-20pct-faster-v1.yaml, pv extract contracts,
+    pv-sat contracts, and cargo test -p aprender-contracts --lib lint_passes_on_real_contracts
+    all exit 0.
