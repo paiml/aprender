@@ -162,43 +162,35 @@ impl Qwen4CpuSession {
                 prompt_tokens.len()
             )));
         }
-        let start = std::time::Instant::now();
         let eos = self.gguf.eos_token_id().filter(|&e| e < self.n_vocab);
         let budget = max_tokens.min(MVP1_STATE_MAX_CTX - prompt_tokens.len());
-        let (generated, mtp_tel) = if self.mtp.is_enabled() {
-            self.mtp
-                .generate_greedy_mtp(&mut self.runner, &prompt_tokens, budget, eos)
-                .map_err(|e| {
-                    CliError::ValidationFailed(format!("Qwen4 MTP generate failed: {e}"))
-                })?
-        } else {
-            let toks = self
-                .runner
-                .generate_greedy(&prompt_tokens, budget, eos)
-                .map_err(|e| {
-                    CliError::ValidationFailed(format!("Qwen4 CPU generate failed: {e}"))
-                })?;
-            let mut tel = realizar::qwen4_mtp_spec::MtpDecodeTelemetry::default();
-            tel.total_tokens_emitted = toks.len();
-            (toks, tel)
-        };
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        let e2e_tok_s = compute_e2e_tok_s(generated.len(), elapsed_ms);
+        let ((generated, mtp_tel), elapsed_ms) = timed_generate(|| {
+            if self.mtp.is_enabled() {
+                self.mtp
+                    .generate_greedy_mtp(&mut self.runner, &prompt_tokens, budget, eos)
+                    .map_err(|e| {
+                        CliError::ValidationFailed(format!("Qwen4 MTP generate failed: {e}"))
+                    })
+            } else {
+                let toks = self
+                    .runner
+                    .generate_greedy(&prompt_tokens, budget, eos)
+                    .map_err(|e| {
+                        CliError::ValidationFailed(format!("Qwen4 CPU generate failed: {e}"))
+                    })?;
+                let mut tel = realizar::qwen4_mtp_spec::MtpDecodeTelemetry::default();
+                tel.total_tokens_emitted = toks.len();
+                Ok((toks, tel))
+            }
+        })?;
         let text = self.gguf.decode(&generated);
-        let tel = Qwen4RunTelemetry {
-            backend: "cpu",
-            mtp_enabled: mtp_tel.mtp_enabled,
-            mtp_layer: mtp_tel.mtp_layer,
-            mtp_drafted_tokens: mtp_tel.speculative_tokens_drafted,
-            mtp_accepted_tokens: mtp_tel.speculative_tokens_accepted,
-            mtp_rollbacks: mtp_tel.speculative_rollbacks,
-            ple_layer_ran: self.ple_enabled(),
-            cuda_graph_captured: false,
-            prompt_tokens: prompt_tokens.len(),
-            completion_tokens: generated.len(),
+        let tel = build_run_telemetry(
+            &mtp_tel,
+            self.ple_enabled(),
+            prompt_tokens.len(),
+            generated.len(),
             elapsed_ms,
-            e2e_tok_s,
-        };
+        );
         Ok((generated, text, tel))
     }
 
@@ -209,6 +201,37 @@ impl Qwen4CpuSession {
     ) -> Result<(Vec<u32>, String, usize, f64)> {
         let (generated, text, tel) = self.generate_with_telemetry(prompt, max_tokens)?;
         Ok((generated, text, tel.prompt_tokens, tel.elapsed_ms))
+    }
+}
+
+#[cfg(feature = "inference")]
+pub(crate) fn timed_generate<T>(f: impl FnOnce() -> Result<T>) -> Result<(T, f64)> {
+    let start = std::time::Instant::now();
+    let out = f()?;
+    Ok((out, start.elapsed().as_secs_f64() * 1000.0))
+}
+
+#[cfg(feature = "inference")]
+pub(crate) fn build_run_telemetry(
+    mtp_tel: &realizar::qwen4_mtp_spec::MtpDecodeTelemetry,
+    ple_layer_ran: bool,
+    prompt_tokens: usize,
+    completion_tokens: usize,
+    elapsed_ms: f64,
+) -> Qwen4RunTelemetry {
+    Qwen4RunTelemetry {
+        backend: "cpu",
+        mtp_enabled: mtp_tel.mtp_enabled,
+        mtp_layer: mtp_tel.mtp_layer,
+        mtp_drafted_tokens: mtp_tel.speculative_tokens_drafted,
+        mtp_accepted_tokens: mtp_tel.speculative_tokens_accepted,
+        mtp_rollbacks: mtp_tel.speculative_rollbacks,
+        ple_layer_ran,
+        cuda_graph_captured: false,
+        prompt_tokens,
+        completion_tokens,
+        elapsed_ms,
+        e2e_tok_s: compute_e2e_tok_s(completion_tokens, elapsed_ms),
     }
 }
 

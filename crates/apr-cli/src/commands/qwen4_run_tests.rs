@@ -570,9 +570,55 @@ fn assert_mtp_telemetry_and_equivalence(
     assert!((compute_e2e_tok_s(4, 2000.0) - 2.0).abs() < 1e-12);
     assert!((compute_e2e_tok_s(10, 2000.0) - 5.0).abs() < 1e-9);
     assert_eq!(QWEN4_CPU_E2E_LABEL, "CPU e2e (incl. prefill)");
+    // (1) timed_generate must bracket the closure execution (kills moving start after f())
+    let (val, measured_ms) = timed_generate(|| {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        Ok(42usize)
+    })
+    .expect("timed_generate");
+    assert_eq!(val, 42);
+    assert!(measured_ms >= 10.0, "timed_generate must span closure: {measured_ms}");
+    assert!(tel.elapsed_ms > 0.0);
+
+    // (2) build_run_telemetry exact field mapping with non-trivial accepted + rollbacks = drafted
+    let sample_mtp = realizar::qwen4_mtp_spec::MtpDecodeTelemetry {
+        mtp_enabled: true,
+        mtp_layer: Some(40),
+        speculative_tokens_drafted: 7,
+        speculative_tokens_accepted: 5,
+        speculative_rollbacks: 2,
+        total_tokens_emitted: 8,
+    };
+    let built = build_run_telemetry(&sample_mtp, true, 12, 8, 500.0);
+    assert_eq!(built.backend, "cpu");
+    assert!(built.mtp_enabled);
+    assert_eq!(built.mtp_layer, Some(40));
+    assert_eq!(built.mtp_drafted_tokens, 7);
+    assert_eq!(built.mtp_accepted_tokens, 5);
+    assert_eq!(built.mtp_rollbacks, 2);
+    assert_eq!(built.mtp_accepted_tokens + built.mtp_rollbacks, built.mtp_drafted_tokens);
+    assert!(built.ple_layer_ran);
+    assert!(!built.cuda_graph_captured);
+    assert_eq!(built.prompt_tokens, 12);
+    assert_eq!(built.completion_tokens, 8);
+    assert!((built.e2e_tok_s - 16.0).abs() < 1e-12);
+
+    // (3) run_qwen4_e2e_iterations accumulates gen += n_tokens and total_ms += ms across 3 runs
+    let runs = [(4usize, 100.0_f64), (6, 200.0), (10, 200.0)];
+    let mut idx = 0usize;
+    let (acc_tps, acc_label) = crate::commands::qa::run_qwen4_e2e_iterations(3, || {
+        let pair = runs[idx];
+        idx += 1;
+        Ok(pair)
+    })
+    .expect("run_qwen4_e2e_iterations");
+    assert_eq!(idx, 3);
+    assert_eq!(acc_label, "CPU e2e (incl. prefill)");
+    assert!((acc_tps - 40.0).abs() < 1e-12, "expected 20 tok / 0.5s = 40.0, got {acc_tps}");
+
     let mut qa_cfg = crate::commands::qa::QaConfig::default();
     qa_cfg.max_tokens = 2;
-    qa_cfg.iterations = 1;
+    qa_cfg.iterations = 2;
     let (rt_tps, rt_label) =
         crate::commands::qa::throughput_runtime(&m1, &qa_cfg).expect("throughput_runtime");
     assert_eq!(rt_label, "CPU e2e (incl. prefill)");

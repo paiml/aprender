@@ -114,22 +114,36 @@ fn run_throughput_gate(path: &Path, config: &QaConfig) -> Result<GateResult> {
 ///   128-token minimum to amortize prompt prefill) and derives its backend label from
 ///   `used_gpu` via `runtime_backend_label`.
 ///
-/// The threshold is untouched (10 tok/s for unasserted GGUF); the gate compares this
-/// end-to-end (prefill + decode) throughput rate.
+/// The threshold is untouched (10 tok/s for unasserted GGUF); for `qwen4exp`, the gate
+/// compares the end-to-end (prefill + decode) throughput rate returned below.
+#[cfg(feature = "inference")]
+pub(crate) fn run_qwen4_e2e_iterations<F>(
+    iterations: usize,
+    mut run_once: F,
+) -> Result<(f64, &'static str)>
+where
+    F: FnMut() -> Result<(usize, f64)>,
+{
+    let (mut gen, mut total_ms) = (0usize, 0.0_f64);
+    for _ in 0..iterations.max(1) {
+        let (n_tokens, ms) = run_once()?;
+        gen += n_tokens;
+        total_ms += ms;
+    }
+    Ok((
+        super::qwen4_run::compute_e2e_tok_s(gen, total_ms),
+        super::qwen4_run::QWEN4_CPU_E2E_LABEL,
+    ))
+}
+
 #[cfg(feature = "inference")]
 pub(crate) fn throughput_runtime(path: &Path, config: &QaConfig) -> Result<(f64, &'static str)> {
     if super::qwen4_run::is_qwen4_gguf_path(path) {
-        // qwen4exp timing spans prefill + decode (end-to-end throughput).
-        let (mut gen, mut total_ms, mt) = (0usize, 0.0_f64, config.max_tokens.max(1));
-        for _ in 0..config.iterations.max(1) {
+        let mt = config.max_tokens.max(1);
+        return run_qwen4_e2e_iterations(config.iterations, || {
             let (t, _, _, ms) = super::qwen4_run::run_qwen4_gguf_cpu(path, "What is 2+2?", mt)?;
-            gen += t.len();
-            total_ms += ms;
-        }
-        return Ok((
-            super::qwen4_run::compute_e2e_tok_s(gen, total_ms),
-            super::qwen4_run::QWEN4_CPU_E2E_LABEL,
-        ));
+            Ok((t.len(), ms))
+        });
     }
     use realizar::{run_inference, InferenceConfig};
 
