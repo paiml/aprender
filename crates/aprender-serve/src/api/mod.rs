@@ -453,5 +453,5 @@ mod tests_engine_identity;
 #[path = "tests_streaming_sink_sse.rs"]
 mod tests_streaming_sink_sse;
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) mod tool_ir;

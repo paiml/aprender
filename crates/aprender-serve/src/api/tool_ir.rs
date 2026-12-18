@@ -49,7 +49,7 @@ impl ToolDef {
             AnthropicMessages => (v, "input_schema"),
         };
         let description = match obj.get("description") {
-            None | Some(Value::Null) => String::new(),
+            None => String::new(),
             Some(Value::String(s)) => s.clone(),
             Some(_) => return Err("description must be a string".into()),
         };
@@ -124,5 +124,8 @@ mod tests {
         let bad_desc =
             r#"{"type":"function","function":{"name":"x","description":5,"parameters":{}}}"#;
         assert!(ToolDef::from_wire(OpenAiChat, &j(bad_desc)).is_err());
+        let null_desc =
+            r#"{"type":"function","function":{"name":"x","description":null,"parameters":{}}}"#;
+        assert!(ToolDef::from_wire(OpenAiChat, &j(null_desc)).is_err());
     }
 }
