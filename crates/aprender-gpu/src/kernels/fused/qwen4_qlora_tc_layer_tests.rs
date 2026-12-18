@@ -1,0 +1,56 @@
+use super::*;
+
+#[test]
+fn estimate_tc_qlora_vram_bytes_matches_hand_computed_qwen4_layer() {
+    // M=512, N=2048, K=2048, R=16:
+    // nf4 = 2048*1024 + 2048*32*4 = 2,097,152 + 262,144 = 2,359,296
+    // w_f16_scratch = 2048*2048*2 = 8,388,608
+    // act = (2*(512*2048 + 512*2048) + 512*2048)*4 + (512*2048 + 512*2048)*2
+    //     = 5*1,048,576*4 + 2*1,048,576*2 = 20,971,520 + 4,194,304 = 25,165,824
+    // lora_opt = 4*(16*2048 + 2048*16)*4 + 2*512*16*4 = 1,048,576 + 65,536 = 1,114,112
+    // total = 37,027,840 (~35.3 MiB vs bitsandbytes 109.7 MB!)
+    let vram = estimate_tc_qlora_vram_bytes(512, 2048, 2048, 16);
+    assert_eq!(vram, 37_027_840);
+}
+
+#[cfg(feature = "cuda")]
+#[ignore = "requires CUDA GPU"]
+#[test]
+fn qwen4_qlora_tc_layer_converges_50_steps_on_cuda_with_frozen_nf4() {
+    use crate::driver::CudaContext;
+    use crate::kernels::fused::QloraHyperparams;
+    let ctx = CudaContext::new(0).expect("cuda");
+    let (m, n, k, r) = (64u32, 128u32, 128u32, 16u32);
+    let (mu, nu, ku, ru) = (m as usize, n as usize, k as usize, r as usize);
+    let w_nf4: Vec<u8> = (0..nu * (ku / 2))
+        .map(|i| ((i * 37 + 11) & 0xFF) as u8)
+        .collect();
+    let scales = vec![0.25f32; nu * (ku / 64)];
+    let init_a: Vec<f32> = (0..ru * ku)
+        .map(|i| (((i * 7 + 1) % 17) as f32 - 8.0) * 0.02)
+        .collect();
+    let init_b = vec![0.0f32; nu * ru];
+    let x: Vec<f32> = (0..mu * ku)
+        .map(|i| (((i * 5 + 3) % 19) as f32 - 9.0) * 0.1)
+        .collect();
+    let target: Vec<f32> = (0..mu * nu)
+        .map(|i| (((i * 11 + 2) % 13) as f32 - 6.0) * 0.15)
+        .collect();
+
+    let hp = QloraHyperparams::new(1e-2, 0.9, 0.999, 1e-8, 0.0, 32.0, r).expect("hp");
+    let mut layer =
+        Qwen4QloraTensorCoreLayer::new(&ctx, m, n, k, &w_nf4, &scales, &init_a, &init_b, hp)
+            .expect("tc layer");
+    layer.set_opt(1e-2, 0.0);
+    let summary = layer.run_steps_mse(&x, &target, 50).expect("run 50 steps");
+    assert_eq!(summary.steps, 50);
+    assert!(
+        summary.loss_final < summary.loss_initial * 0.5,
+        "Tensor Core QLoRA 50-step convergence failed: {summary:?}"
+    );
+    assert_eq!(
+        layer.base_nf4_host().expect("read base"),
+        w_nf4,
+        "frozen NF4 base weights must remain bit-exact"
+    );
+}
