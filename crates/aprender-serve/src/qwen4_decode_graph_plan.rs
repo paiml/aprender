@@ -1,11 +1,11 @@
 //! Pure-CPU (always compiled, no CUDA feature required) validators for `qwen4_decode_graph` (#8079).
 #[rustfmt::skip]
-pub(crate) fn validate_runner_dims(ne: u32, nf: u32, nx: u32, tk: u32) -> Result<(), String> {
+pub(crate) fn validate_runner_dims(ne: u32, nf: u32, nx: u32, tk: u32) -> Result<(u32, u32, u32, u32), String> {
     if ne == 0 || ne % 32 != 0 || nf == 0 || nf % 32 != 0 { return Err("MoE dims must be positive multiples of 32".into()); }
     if nx == 0 || tk == 0 || tk > 65_535 { return Err("num_experts must be > 0 and top_k in 1..=65535".into()); }
     if (nf as u64).saturating_mul((ne / 32) as u64).saturating_mul(34) > u32::MAX as u64 { return Err("expert_bytes overflows u32".into()); }
     if (tk as u64).saturating_mul(nf as u64) > (u32::MAX as u64) + 1 { return Err("top_k * n_ff exceeds 2^32".into()); }
-    Ok(())
+    Ok((ne, nf, nx, tk))
 }
 #[rustfmt::skip]
 pub(crate) fn check_routing_ids(top_ids: &[u32], num_experts: u32) -> Result<(), String> { if top_ids.iter().any(|&id| id >= num_experts && id != u32::MAX) { Err("top_ids entry out of range".into()) } else { Ok(()) } }

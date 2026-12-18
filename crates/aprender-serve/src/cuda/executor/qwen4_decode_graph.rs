@@ -76,9 +76,9 @@ pub struct Qwen4DecodeGraphRunner {
 impl Qwen4DecodeGraphRunner {
     /// Pre-load all indirect-dispatch PTX modules before stream capture.
     pub fn new(ctx: &CudaContext, n_embd: u32, n_ff: u32, num_experts: u32, top_k: u32, max_seq: u32) -> Result<Self, GpuError> {
-        validate_runner_dims(n_embd, n_ff, num_experts, top_k).map_err(GpuError::InvalidLaunchConfig)?;
-        let k_gate_up = Qwen4MoeIndirectGateUpSwigluKernel::new(n_embd, n_ff, num_experts, top_k);
-        let k_down_shared = Qwen4MoeIndirectDownSharedKernel::new(n_embd, n_ff, num_experts, top_k);
+        let (ne, nf, nx, tk) = validate_runner_dims(n_embd, n_ff, num_experts, top_k).map_err(GpuError::InvalidLaunchConfig)?;
+        let k_gate_up = Qwen4MoeIndirectGateUpSwigluKernel::new(ne, nf, nx, tk);
+        let k_down_shared = Qwen4MoeIndirectDownSharedKernel::new(ne, nf, nx, tk);
         let m_gate_up = CudaModule::from_ptx(ctx, &k_gate_up.emit_ptx())?;
         let m_down_shared = CudaModule::from_ptx(ctx, &k_down_shared.emit_ptx())?;
         Ok(Self {

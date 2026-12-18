@@ -5,8 +5,14 @@ use super::{
 
 #[test]
 fn runner_dims_refuses_zero_unaligned_and_grid_overflow() {
-    validate_runner_dims(32, 32, 4, 2).expect("ne=32 valid");
-    validate_runner_dims(64, 32, 4, 2).expect("valid dims");
+    assert_eq!(
+        validate_runner_dims(32, 32, 4, 2).expect("ne=32 valid"),
+        (32, 32, 4, 2)
+    );
+    assert_eq!(
+        validate_runner_dims(64, 32, 4, 2).expect("valid dims"),
+        (64, 32, 4, 2)
+    );
     validate_runner_dims(64, 32, 256, 65_535).expect("max top_k");
     validate_runner_dims(126_322_560, 32, 4, 2).expect("exact u32 expert_bytes boundary");
     validate_runner_dims(32, 1_048_576, 4, 4096).expect("exact 2^32 top_k*n_ff boundary");
@@ -29,6 +35,8 @@ fn runner_dims_refuses_zero_unaligned_and_grid_overflow() {
             "expert_bytes overflows u32",
         ),
         (32, 1_048_576, 4, 4097, "top_k * n_ff exceeds 2^32"),
+        // 513 * 8_372_256 = 2^32 + 32 (smallest aligned multiple of 32 above 2^32)
+        (32, 8_372_256, 4, 513, "top_k * n_ff exceeds 2^32"),
     ] {
         let e = validate_runner_dims(ne, nf, nx, tk).expect_err("must refuse");
         assert!(e.contains(needle), "expected {needle} in {e}");
@@ -95,6 +103,8 @@ fn buffer_lens_checks_all_11_slots_alignment_and_overflow() {
     let huge = 1usize << 31;
     for (ne, nf, nx, tk, needle) in [
         (huge, huge, huge, 1, "size overflow"),
+        // nx = 0 exercises sh_b overflow independently of gu_b
+        (1usize << 33, 1usize << 33, 0, 1, "size overflow"),
         (64, 32, 1, usize::MAX, "size overflow"),
         (48, 32, 4, 2, "multiples of 32"),
         (65, 32, 4, 2, "multiples of 32"),
@@ -128,8 +138,5 @@ fn slot_cursor_and_combine_errors_preserve_boundaries_and_both_errs() {
         .unwrap_err()
         .contains("e2"));
     let both = combine_errors::<()>(Err("e1".into()), Err("e2".into())).unwrap_err();
-    assert!(
-        both.contains("e1") && both.contains("secondary error") && both.contains("e2"),
-        "{both}"
-    );
+    assert_eq!(both, "e1; secondary error: e2");
 }
