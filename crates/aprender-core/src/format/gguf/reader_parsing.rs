@@ -8,10 +8,13 @@ impl GgufReader {
     }
 
     /// Parse ONLY the GGUF header, metadata KV table, and tensor index without
-    /// reading any tensor payload bytes (Q4-VERB-01).
+    /// reading any tensor payload bytes (Q4-VERB-01 / Q4-VERB-01b).
+    ///
+    /// Uses a 256 KiB `BufReader` to collapse ~500k vocab-string syscalls to ~42
+    /// sequential reads (< 30 ms even over SMB).
     pub fn from_file_header<P: AsRef<Path>>(path: P) -> Result<Self> {
         let file = File::open(path.as_ref()).map_err(AprenderError::Io)?;
-        Self::from_reader_header(file)
+        Self::from_reader_header(std::io::BufReader::with_capacity(256 * 1024, file))
     }
 
     /// Stream ONLY the exact GGUF header, KV metadata, and tensor table from `reader`,

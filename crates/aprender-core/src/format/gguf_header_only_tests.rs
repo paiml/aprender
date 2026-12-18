@@ -85,8 +85,16 @@ fn gguf_header_only_still_refuses_truncated_and_oversized_elements() {
     assert!(RosettaStone::new().inspect(&trunc).is_err());
     assert!(list_tensors(&trunc, TensorListOptions::new()).is_err());
 
+    // Q4-VERB-01b: 20.48B-element PLE table (Qwen4 shard 2) is accepted in header-only inspect.
+    let ple = dir.path().join("ple_20b.gguf");
+    let ple_elems = 128u64 * 160_003_584u64;
+    write_sparse_gguf(&ple, ple_elems, ple_elems * 4);
+    let rep = RosettaStone::new().inspect(&ple).expect("accept 20.48B PLE tensor");
+    assert_eq!(rep.tensors[0].size_bytes, (ple_elems * 4) as usize);
+
+    // > 32B elements is still refused.
     let huge = dir.path().join("huge_elems.gguf");
-    write_sparse_gguf(&huge, 4_000_000_001, 4_000_000_001 * 4);
+    write_sparse_gguf(&huge, 32_000_000_001, 32_000_000_001 * 4);
     assert!(RosettaStone::new().inspect(&huge).is_err());
 }
 

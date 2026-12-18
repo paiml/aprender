@@ -411,27 +411,31 @@ impl RosettaStone {
         data_offset: usize,
         file_size: usize,
     ) -> Result<TensorInfo> {
+        // Q4-VERB-01b: Qwen4-35B-A3B shard 2 has a quantized PLE table of 20.48B elements
+        // ([128, 160_003_584]); header-only inspect never dequantizes it, so allow up to 32B
+        // elements while still refusing corrupt/malicious shapes.
+        const MAX_INSPECT_TENSOR_ELEMENTS: u64 = 32_000_000_000;
         let err = |msg: String| AprenderError::FormatError { message: msg };
         let shape: Vec<usize> = meta.dims.iter().map(|&d| d as usize).collect();
-        let n = shape
+        let n = meta
+            .dims
             .iter()
-            .try_fold(1usize, |a, &d| a.checked_mul(d))
+            .try_fold(1u64, |a, &d| a.checked_mul(d))
             .ok_or_else(|| err(format!("Tensor '{}' shape {:?} overflows", meta.name, shape)))?;
-        if n > crate::format::gguf::reader::MAX_TENSOR_ELEMENTS {
+        if n > MAX_INSPECT_TENSOR_ELEMENTS {
             return Err(err(format!(
-                "Tensor '{}' has {n} elements, exceeds max {}",
-                meta.name,
-                crate::format::gguf::reader::MAX_TENSOR_ELEMENTS
+                "Tensor '{}' has {n} elements, exceeds max {MAX_INSPECT_TENSOR_ELEMENTS}",
+                meta.name
             )));
         }
         let gt = trueno_quant::GgmlType::try_from_id(meta.dtype)
             .map_err(|e| err(format!("Tensor '{}' unsupported dtype {}: {e}", meta.name, meta.dtype)))?;
-        let size_bytes = (n / gt.block_size())
-            .checked_mul(gt.block_bytes())
+        let size_bytes = (n / gt.block_size() as u64)
+            .checked_mul(gt.block_bytes() as u64)
             .ok_or_else(|| err(format!("Tensor '{}' byte size overflow", meta.name)))?;
         let end = (data_offset as u64)
             .checked_add(meta.offset)
-            .and_then(|s| s.checked_add(size_bytes as u64))
+            .and_then(|s| s.checked_add(size_bytes))
             .ok_or_else(|| err(format!("Tensor '{}' offset overflow", meta.name)))?;
         if end > file_size as u64 {
             return Err(err(format!("Tensor '{}' data exceeds file size", meta.name)));
@@ -440,7 +444,7 @@ impl RosettaStone {
             name: meta.name.clone(),
             dtype: crate::format::tensors::ggml_dtype_name(meta.dtype).to_string(),
             shape,
-            size_bytes,
+            size_bytes: size_bytes as usize,
             stats: None,
         })
     }

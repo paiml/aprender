@@ -28,6 +28,7 @@ pub mod dequant;
 pub mod merge;
 pub mod reader;
 pub mod types;
+pub mod xxh64;
 
 // Re-exports for backward compatibility
 pub use api::*;
@@ -35,6 +36,7 @@ pub use dequant::*;
 pub use merge::*;
 pub use reader::*;
 pub use types::*;
+pub use xxh64::*;
 
 // Module-level imports for test access via `use super::*;`
 #[allow(unused_imports)]
