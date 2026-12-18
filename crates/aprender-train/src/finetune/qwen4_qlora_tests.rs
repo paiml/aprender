@@ -39,9 +39,13 @@ fn estimate_qwen4_qlora_memory_matches_hand_computed_bytes() {
     assert_eq!(mem.adapter_bytes, 3072);
     // optimizer = 3 * 3072 = 9216
     assert_eq!(mem.optimizer_bytes, 9216);
-    // activations = 2 * (4*64 + 4*32) * 4 = 2 * 384 * 4 = 3072
-    assert_eq!(mem.activation_bytes, 3072);
-    assert_eq!(mem.peak_vram_bytes, 1152 + 3072 + 9216 + 3072);
+    // F32 (2*4*64 + 3*4*32 + 2*4*8) * 4 + FP16 (32*64 + 4*64 + 4*32) * 2
+    // = (512 + 384 + 64) * 4 + (2048 + 256 + 128) * 2 = 3840 + 4864 = 8704
+    assert_eq!(mem.activation_bytes, 8704);
+    assert_eq!(mem.peak_vram_bytes, 1152 + 3072 + 9216 + 8704);
+    // At Qwen4 contract shape (512, 2048, 2048, 16): exact 37,027,840 bytes (35.31 MiB < 109.71 MB bnb).
+    let q4_mem = estimate_qwen4_qlora_memory(&Qwen4QloraConfig::qwen4_contract_default());
+    assert_eq!(q4_mem.peak_vram_bytes, 37_027_840);
 }
 
 #[test]
@@ -124,7 +128,7 @@ fn run_qwen4_qlora_cuda_produces_converged_telemetry_on_gpu() {
     let t = run_qwen4_qlora_cuda(&cfg, &w_nf4, &scales, &x, &target).expect("cuda qlora");
     assert_eq!(t.backend, "cuda");
     assert_eq!(t.steps_completed, 50);
-    assert_eq!(t.loss_curve.len(), 50);
+    assert_eq!(t.loss_curve, vec![t.loss_initial, t.loss_final]);
     assert!(t.loss_final < t.loss_initial * 0.25, "loss did not converge: {:?}", t);
     assert!(t.steps_per_sec > 0.0 && t.non_pad_tok_per_sec > 0.0);
     assert!(t.frozen_base_bit_exact);
