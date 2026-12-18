@@ -69,9 +69,8 @@ fn qwen4_decode_graph_capture_replay_matches_eager_and_supports_inplace_routing(
     assert!(runner.launch_eager(&stream, &bad_bufs, false).is_err());
     assert!(runner.capture(&stream, bad_bufs, false).is_err());
 
-    // 1. Eager reference output for routing [0, 2, sentinel].
+    // 1. Eager reference output for routing [0, 2, sentinel] (launch_eager syncs internally).
     runner.launch_eager(&stream, &bufs, true).expect("eager1");
-    stream.synchronize().expect("sync1");
     let mut eager1 = vec![0.0f32; n_embd];
     bufs.out.copy_to_host(&mut eager1).expect("d2h eager1");
 
@@ -169,4 +168,38 @@ fn qwen4_slot_cursor_and_mtp_verify_accept_and_rollback_on_device() {
     assert!(runner.cursor.commit_mtp_accept(2).is_err());
     assert_eq!(runner.cursor.advance(13).expect("at max_seq=16"), 16);
     assert!(runner.cursor.advance(1).is_err());
+}
+
+#[test]
+fn check_buffer_lens_refuses_overflow_unaligned_and_undersized() {
+    let huge = 1usize << 31;
+    let err_ovf = Qwen4DecodeGraphRunner::check_buffer_lens(huge, huge, huge, 1, [0; 11])
+        .expect_err("must refuse usize product overflow");
+    assert!(err_ovf.to_string().contains("size overflow"), "{err_ovf}");
+
+    let err_align = Qwen4DecodeGraphRunner::check_buffer_lens(64, 33, 4, 2, [usize::MAX; 11])
+        .expect_err("must refuse non-multiple-of-32 n_ff");
+    assert!(
+        err_align.to_string().contains("multiples of 32"),
+        "{err_align}"
+    );
+
+    let mut ok = [
+        64,
+        64,
+        4 * 32 * 2 * 34,
+        4 * 32 * 2 * 34,
+        4 * 64 * 34,
+        2,
+        2,
+        64,
+        32,
+        64 * 34,
+        1,
+    ];
+    Qwen4DecodeGraphRunner::check_buffer_lens(64, 32, 4, 2, ok).expect("exact lens pass");
+    ok[5] = 1;
+    let err_short = Qwen4DecodeGraphRunner::check_buffer_lens(64, 32, 4, 2, ok)
+        .expect_err("must refuse short top_ids");
+    assert!(err_short.to_string().contains("too small"), "{err_short}");
 }

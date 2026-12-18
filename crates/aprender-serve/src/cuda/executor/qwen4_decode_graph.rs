@@ -108,17 +108,23 @@ impl Qwen4DecodeGraphRunner {
         b.top_weights.copy_from_host(top_weights)
     }
 
-    fn validate_buffers(&self, b: &Qwen4MoeGraphBuffers) -> Result<(), GpuError> {
-        let (ne, nf, nx, tk) = (self.k_gate_up.n_embd as usize, self.k_gate_up.n_ff as usize, self.k_gate_up.num_experts as usize, self.k_gate_up.top_k as usize);
+    pub(crate) fn check_buffer_lens(ne: usize, nf: usize, nx: usize, tk: usize, lens: [usize; 11]) -> Result<(), GpuError> {
+        if ne == 0 || nf == 0 || ne % 32 != 0 || nf % 32 != 0 {
+            return Err(GpuError::InvalidLaunchConfig("MoE dims must be positive multiples of 32".into()));
+        }
         let mul = |xs: &[usize]| xs.iter().try_fold(1usize, |a, &v| a.checked_mul(v));
         let (Some(gu_b), Some(dn_b), Some(sh_b), Some(mid_n)) = (mul(&[nx, nf, ne / 32, 34]), mul(&[nx, ne, nf / 32, 34]), mul(&[ne, nf / 32, 34]), mul(&[tk, nf])) else {
             return Err(GpuError::InvalidLaunchConfig("Qwen4MoeGraphBuffers size overflow".into()));
         };
-        let ok = b.x.len() >= ne && b.out.len() >= ne && b.gate_exps.len() >= gu_b && b.up_exps.len() >= gu_b
-            && b.down_exps.len() >= dn_b && b.top_ids.len() >= tk && b.top_weights.len() >= tk
-            && b.hidden_mid.len() >= mid_n && b.shexp_hidden.len() >= nf && b.down_shexp.len() >= sh_b && b.shexp_gate.len() >= 1;
-        if !ok { return Err(GpuError::InvalidLaunchConfig("Qwen4MoeGraphBuffers length too small".into())); }
+        let req = [ne, ne, gu_b, gu_b, dn_b, tk, tk, mid_n, nf, sh_b, 1];
+        if lens.iter().zip(req).any(|(&g, w)| g < w) { return Err(GpuError::InvalidLaunchConfig("Qwen4MoeGraphBuffers length too small".into())); }
         Ok(())
+    }
+    fn validate_buffers(&self, b: &Qwen4MoeGraphBuffers) -> Result<(), GpuError> {
+        Self::check_buffer_lens(
+            self.k_gate_up.n_embd as usize, self.k_gate_up.n_ff as usize, self.k_gate_up.num_experts as usize, self.k_gate_up.top_k as usize,
+            [b.x.len(), b.out.len(), b.gate_exps.len(), b.up_exps.len(), b.down_exps.len(), b.top_ids.len(), b.top_weights.len(), b.hidden_mid.len(), b.shexp_hidden.len(), b.down_shexp.len(), b.shexp_gate.len()],
+        )
     }
     fn enqueue_kernels(&mut self, stream: &CudaStream, b: &Qwen4MoeGraphBuffers, ple_active: bool) -> Result<(), GpuError> {
         self.validate_buffers(b)?;
@@ -150,13 +156,15 @@ impl Qwen4DecodeGraphRunner {
         Ok(())
     }
 
-    /// Launch the fixed-grid indirect-dispatch MoE kernels eagerly and synchronize before returning.
+    /// Launch the fixed-grid indirect-dispatch MoE kernels eagerly and synchronize unconditionally.
     pub fn launch_eager(&mut self, stream: &CudaStream, b: &Qwen4MoeGraphBuffers, ple_active: bool) -> Result<(), GpuError> {
-        self.enqueue_kernels(stream, b, ple_active)?; stream.synchronize()
+        let res = self.enqueue_kernels(stream, b, ple_active); let sync = stream.synchronize(); res.and(sync)
     }
     /// Take ownership of `b` and capture the fixed-grid sequence into a single `CudaGraphExec`.
     pub fn capture(&mut self, stream: &CudaStream, b: Qwen4MoeGraphBuffers, ple_active: bool) -> Result<(), GpuError> {
-        self.validate_buffers(&b)?; self.graph_exec = None; self.telemetry.graph_captured = false;
+        self.validate_buffers(&b)?;
+        stream.synchronize()?;
+        self.graph_exec = None; self.buffers = None; self.telemetry.graph_captured = false;
         stream.begin_capture(CaptureMode::ThreadLocal)?;
         let res = self.enqueue_kernels(stream, &b, ple_active);
         let graph = stream.end_capture()?; res?;
