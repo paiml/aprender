@@ -1,0 +1,14 @@
+ticket	group	state	owner	disposition
+#5510	legacy_ci	folded_080	aprender-cop	Folded into 0.80 CI gate hardening (MT-01..MT-04)
+#7073	legacy_ci	folded_080	aprender-cop	Folded into 0.80 workflow deduplication and lint gates (MT-05..MT-07)
+#7001	legacy_ci	folded_080	aprender-cop	Folded into 0.80 deterministic CI runner checks (MT-08..MT-10)
+#7983	legacy_ci	tracked_080	aprender-cop	Tracked in 0.80 release gate audit (MT-11)
+#8853	legacy_ci	tracked_080	aprender-cop	Tracked in 0.80 CI artifact and cache policy (MT-12)
+#8155	lab	lab_tracked	aprender-cop	LAB: pr-review-quorum present - nightly receipt check of merged PRs
+#8219	lab	lab_tracked	aprender-cop	LAB: a release surface hand-lists apr verbs or flags (#3745)
+#8220	lab	lab_tracked	aprender-cop	LAB: the model ladder owes cells to model-cell commands (ladder-gap, #3745)
+#8222	lab	lab_tracked	aprender-cop	LAB: nightly affected-set guards red (#5809)
+#8223	lab	lab_tracked	aprender-cop	LAB: mutation runs outside the nightly (infra#3828)
+#8224	lab	lab_tracked	aprender-cop	LAB: nightly pv census ratchet red (#4709)
+#8225	lab	lab_tracked	aprender-cop	LAB: MQ feeder required-set check red (#6175)
+#8227	lab	lab_tracked	aprender-cop	LAB: viz/present/db wasm32 build or .wasm size is red (#7510)
