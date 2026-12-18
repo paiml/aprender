@@ -1,4 +1,3 @@
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,7 +235,8 @@ mod tests {
         mixed_safetensors(&src);
         let file_size = std::fs::metadata(&src).expect("stat").len();
 
-        let (_, planned, planned_ratio) = estimate_sizes(&src, file_size, QuantScheme::Q4K);
+        let (_, planned, planned_ratio) =
+            estimate_sizes(&src, file_size, QuantScheme::Q4K).expect("valid shape-aware plan");
         let (_, flat, flat_ratio) = estimate_memory(file_size, QuantScheme::Q4K);
         let direct = aprender::format::q4k_output_size_estimate(&src);
         let _ = std::fs::remove_dir_all(&dir);
@@ -273,11 +273,36 @@ mod tests {
 
         for scheme in [QuantScheme::Int8, QuantScheme::Int4, QuantScheme::Fp16] {
             assert_eq!(
-                estimate_sizes(&src, file_size, scheme),
+                estimate_sizes(&src, file_size, scheme).expect("valid flat plan"),
                 estimate_memory(file_size, scheme),
                 "{scheme:?} must be unaffected by the Q4K estimator change"
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// FALSIFY-MLC-007 (#9098): --plan must fail closed on incomplete split shards,
+    /// already-quantized inputs, and unreadable Q4K tensor indexes (no 7.11x fallback).
+    #[test]
+    fn quantize_plan_estimate_honesty_refuses_split_corrupt_and_already_quantized() {
+        let dir = std::env::temp_dir().join(format!("apr-9098-honesty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let split = dir.join("Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf");
+        std::fs::write(&split, b"GGUF").expect("write split");
+        let err = estimate_sizes(&split, 4, QuantScheme::Q4K).unwrap_err();
+        assert!(err.to_string().contains("Incomplete split GGUF shard"));
+
+        let q4 = dir.join("model-UD-Q4_K_M.gguf");
+        std::fs::write(&q4, b"GGUF").expect("write q4");
+        let err = estimate_sizes(&q4, 4, QuantScheme::Q4K).unwrap_err();
+        assert!(err.to_string().contains("already quantized"));
+
+        let bogus = dir.join("corrupt.safetensors");
+        std::fs::write(&bogus, b"not-a-valid-tensor-file").expect("write bogus");
+        let err = estimate_sizes(&bogus, 23, QuantScheme::Q4K).unwrap_err();
+        assert!(err.to_string().contains("refusing silent F32 fallback"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
