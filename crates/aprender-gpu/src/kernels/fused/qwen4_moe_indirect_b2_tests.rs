@@ -83,6 +83,11 @@ fn qwen4_moe_b2_ptx_and_grid_contract() {
         Qwen4MoeIndirectDownShared2Kernel::new(1, 32, 1, 134_217_727).grid(),
         (1, 1, 1)
     );
+    // Paired accepted near-miss for checked_expert_bytes(n_embd, n_ff) operand-swap kill (30 * 142_606_336 <= u32::MAX)
+    assert_eq!(
+        Qwen4MoeIndirectDownShared2Kernel::new(30, 134_217_728, 1, 1).grid(),
+        (8, 1, 1)
+    );
     assert_eq!(pg, EXPECTED_GATE_UP2_PTX, "GateUp2 exact PTX mismatch");
     assert_eq!(
         pd, EXPECTED_DOWN_SHARED2_PTX,
@@ -185,6 +190,13 @@ fn gate_up2_refuses_expert_bytes_overflow() {
 #[should_panic(expected = "expert_bytes overflow")]
 fn down_shared2_refuses_expert_bytes_overflow() {
     let _ = Qwen4MoeIndirectDownShared2Kernel::new(32, 126_322_592, 4, 2);
+}
+
+#[test]
+#[should_panic(expected = "expert_bytes overflow")]
+fn down_shared2_refuses_expert_bytes_operand_swap() {
+    // 31 * (134_217_728 / 32 * 34) = 4_420_796_416 > u32::MAX; swapped (134_217_728, 31) gives 0 and accepts
+    let _ = Qwen4MoeIndirectDownShared2Kernel::new(31, 134_217_728, 1, 1);
 }
 
 #[test]
