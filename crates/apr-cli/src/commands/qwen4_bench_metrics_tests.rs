@@ -11,17 +11,18 @@ fn greedy_argmax_matches_generate_greedy_tie_and_nan_rules() {
 
 #[test]
 fn run_timed_phases_credits_n_minus_1_decode_forwards_and_honors_eos() {
+    // Distinct prompt=3 vs decode_forwards=2 kills n_prompt<->n_gen swap.
     let mut seen = Vec::new();
     let (gen, m) = run_timed_phases(
-        &[10, 20],
+        &[10, 20, 30],
         3,
         Some(99),
         |tok| -> Result<Vec<f32>, &'static str> {
             seen.push(tok);
             let next = match seen.len() {
-                1 => 0,
-                2 => 1, // first generated token from prefill logits
-                3 => 2, // decode forward #1
+                1 | 2 => 0,
+                3 => 1, // first generated token from prefill logits
+                4 => 2, // decode forward #1
                 _ => 3, // decode forward #2
             };
             let mut logits = vec![0.0f32; 5];
@@ -31,19 +32,32 @@ fn run_timed_phases_credits_n_minus_1_decode_forwards_and_honors_eos() {
     )
     .expect("timed phases");
     assert_eq!(gen, vec![1, 2, 3]);
-    assert_eq!(seen, vec![10, 20, 1, 2]);
-    assert_eq!(m.prefill_tokens, 2);
-    // 3 generated tokens = 1 from prefill logits + 2 decode forwards.
+    assert_eq!(seen, vec![10, 20, 30, 1, 2]);
+    assert_eq!(m.prefill_tokens, 3);
     assert_eq!(m.decode_tokens, 2);
+    assert!(m.prefill_ms >= 0.0 && m.decode_ms >= 0.0);
 
-    // Budget == 1 or immediate EOS performs 0 decode forwards.
-    let (gen1, m1) = run_timed_phases(&[10], 1, Some(1), |_| -> Result<Vec<f32>, &'static str> {
+    // Budget == 0 emits 0 tokens and 0 decode forwards (kills `if budget > 0` removal and `- 1` underflow).
+    let (gen0, m0) = run_timed_phases(
+        &[10, 20],
+        0,
+        Some(99),
+        |_| -> Result<Vec<f32>, &'static str> { Ok(vec![0.0, 5.0]) },
+    )
+    .expect("budget 0");
+    assert!(gen0.is_empty());
+    assert_eq!(m0.prefill_tokens, 2);
+    assert_eq!(m0.decode_tokens, 0);
+
+    // Budget == 1 with non-EOS token (eos=Some(99) != 1) isolates budget bound from EOS.
+    let (gen1, m1) = run_timed_phases(&[10], 1, Some(99), |_| -> Result<Vec<f32>, &'static str> {
         Ok(vec![0.0, 5.0])
     })
     .expect("budget 1");
     assert_eq!(gen1, vec![1]);
     assert_eq!(m1.decode_tokens, 0);
 
+    // Immediate EOS (token 1 == eos) stops before decode forwards even with budget 5.
     let (gen_eos, m_eos) =
         run_timed_phases(&[10], 5, Some(1), |_| -> Result<Vec<f32>, &'static str> {
             Ok(vec![0.0, 5.0])
@@ -82,6 +96,7 @@ fn from_phases_rejects_negative_and_non_finite_durations() {
     assert!(Qwen4BenchMetrics::from_phases(10, f64::NAN, 10, 1.0).is_err());
     assert!(Qwen4BenchMetrics::from_phases(10, 1.0, 10, f64::NAN).is_err());
     assert!(Qwen4BenchMetrics::from_phases(10, f64::INFINITY, 10, 1.0).is_err());
+    assert!(Qwen4BenchMetrics::from_phases(10, 1.0, 10, f64::INFINITY).is_err());
     assert!(Qwen4BenchMetrics::from_phases(10, 1.0, 10, f64::NEG_INFINITY).is_err());
 }
 
