@@ -72,7 +72,10 @@ fn qwen4_gdn_b2_and_f32_v4_ptx_contract() {
     );
     assert!(pg.contains("p1_loop:") && pg.contains("p2_loop:"));
 
-    // Exact boundary acceptance (dv/32 == 65535 ok!)
+    // Exact boundary & accept-at-1 pairs (n=70000, n=1, k=4, dk=2^29, dv/32==65535)
+    assert_eq!(Qwen4F32GemvV4Kernel::new(16, 70000).grid(), (70000, 1, 1));
+    assert_eq!(Qwen4F32GemvV4Kernel::new(4, 1).grid(), (1, 1, 1));
+    let _ = Qwen4FusedGdnDecode2Kernel::new(1, 1 << 29, 1, 32);
     let g_max = Qwen4FusedGdnDecode2Kernel::new(1, 4, 1, 65535 * 32);
     assert_eq!(g_max.grid(), (1, 65535, 1));
     assert_eq!(pf, EXPECTED_F32_V4_PTX, "F32GemvV4 exact PTX mismatch");
@@ -136,13 +139,13 @@ fn gdn_b2_refuses_zero_nv() {
 #[test]
 #[should_panic(expected = "dk * 4 overflow")]
 fn gdn_b2_refuses_dk_overflow() {
-    let _ = Qwen4FusedGdnDecode2Kernel::new(4, 1 << 30, 8, 32);
+    let _ = Qwen4FusedGdnDecode2Kernel::new(4, (1 << 30) + 4, 8, 32);
 }
 
 #[test]
 #[should_panic(expected = "nv * dv overflow")]
 fn gdn_b2_refuses_nv_dv_overflow() {
-    let _ = Qwen4FusedGdnDecode2Kernel::new(4, 16, 1 << 28, 32);
+    let _ = Qwen4FusedGdnDecode2Kernel::new(4, 16, (1 << 27) + 1, 32);
 }
 
 #[test]
