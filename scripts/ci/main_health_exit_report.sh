@@ -12,10 +12,10 @@ run_report() {
   cutoff=$(date -u -d "${as_of} - $((days - 1)) days" +%Y-%m-%d 2>/dev/null) || { printf 'ERROR: invalid --as-of: %s\n' "$as_of" >&2; return 2; }
   awk -v strict="$strict" -v days="$days" -v cutoff="$cutoff" -v as_of="$as_of" '
     function get_num(line, key,    pat, s) {
-      pat = "\"" key "\":[0-9]+"
+      pat = "\"" key "\":[0-9]+([,}[:space:]]|$)"
       if (match(line, pat)) {
         s = substr(line, RSTART, RLENGTH)
-        sub(/^[^:]+:/, "", s)
+        sub(/^[^:]+:/, "", s); sub(/[,}[:space:]]$/, "", s)
         return s + 0
       }
       return ""
@@ -158,8 +158,11 @@ run_self_test() {
   printf '{"date":"2026-12-17","commits":10,"judged":10,"green_judged":9,"never_judged":11,"longest_red_stretch":1,"median_time_to_green_s":900}\n' > "$tmpdir/bad_never.jsonl"
   printf '{"date":"2026-12-17","commits":10,"judged":10,"green_judged":9,"never_judged":0,"longest_red_stretch":1,"median_time_to_green_s":900} trailing\n' > "$tmpdir/bad_trail.jsonl"
   printf '   \n\t\n' > "$tmpdir/blank_only.jsonl"
+  printf '{"date":"2026-12-17","commits":10,"judged":10,"green_judged":9,"never_judged":0,"longest_red_stretch":1,"median_time_to_green_s":9e9}\n' > "$tmpdir/bad_exp.jsonl"
+  printf '{"date":"2026-12-17","commits":10.5,"judged":10,"green_judged":9,"never_judged":0,"longest_red_stretch":1,"median_time_to_green_s":900}\n' > "$tmpdir/bad_dec.jsonl"
+  printf '{"date":"2026-12-17","commits":10x,"judged":10,"green_judged":9,"never_judged":0,"longest_red_stretch":1,"median_time_to_green_s":900}\n' > "$tmpdir/bad_suf.jsonl"
   local f out_x rc_x
-  for f in dup_date bad_green bad_never bad_trail blank_only; do
+  for f in dup_date bad_green bad_never bad_trail blank_only bad_exp bad_dec bad_suf; do
     rc_x=0; out_x=$(run_report 7 1 "2026-12-17" "$tmpdir/${f}.jsonl" 2>/dev/null) || rc_x=$?
     [ "$rc_x" -eq 2 ] && [ -z "$out_x" ] || { printf 'FAIL (%s) rc=%d out=%s\n' "$f" "$rc_x" "$out_x" >&2; exit 1; }
   done
