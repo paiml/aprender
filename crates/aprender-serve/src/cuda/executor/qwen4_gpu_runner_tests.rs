@@ -225,10 +225,9 @@ fn build_synthetic_2layer_qwen4_gguf(
 }
 
 #[test]
+#[ignore = "requires CUDA GPU"]
 fn qwen4_gpu_runner_uploads_2layer_model_and_matches_cpu_gdn_and_moe_on_cuda() {
-    let Ok(_ctx) = trueno_gpu::driver::CudaContext::new(0) else {
-        return;
-    };
+    let _ctx = trueno_gpu::driver::CudaContext::new(0).expect("CUDA GPU required");
     let dir = Rm(std::env::temp_dir().join(format!("q4gpu_run_{}", std::process::id())));
     fs::create_dir_all(&dir.0).expect("mkdir");
     let (path, dt_bias, ssm_a, g_f, u_f, d_f, sd_f) = build_synthetic_2layer_qwen4_gguf(&dir.0);
@@ -313,9 +312,39 @@ fn qwen4_gpu_runner_uploads_2layer_model_and_matches_cpu_gdn_and_moe_on_cuda() {
     assert!(moe_err < 1e-4, "moe_err={moe_err}");
     assert_eq!(runner.telemetry.moe_gpu_steps, 1);
 
-    // 3. Reset zeroes device state and mismatched input lengths fail closed.
+    // 3. Two-step GDN state carry vs reset(): step 2 without reset MUST differ from step 2 after reset.
+    let gpu_gdn_step2_carried = runner
+        .step_gdn_state_gpu(0, &q, &k, &v, &alpha, &beta_raw)
+        .expect("gdn gpu step2 carried");
+    let carry_diff = gpu_gdn_step2_carried
+        .iter()
+        .zip(&gpu_gdn)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        carry_diff > 1e-4,
+        "step 2 with carried state must differ from step 1: {carry_diff}"
+    );
     runner.reset().expect("reset");
+    let gpu_gdn_after_reset = runner
+        .step_gdn_state_gpu(0, &q, &k, &v, &alpha, &beta_raw)
+        .expect("gdn gpu after reset");
+    let reset_diff = gpu_gdn_after_reset
+        .iter()
+        .zip(&gpu_gdn)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        reset_diff < 1e-6,
+        "step after reset must match cold step 1: {reset_diff}"
+    );
+
+    // 4. Fail-closed refusals: short input slice and out-of-range top_ids (>= num_experts = 4).
     assert!(runner
         .step_moe_gpu(0, &x[..10], &ids, &wts, &sh_h, sg)
         .is_err());
+    let err_oob = runner
+        .step_moe_gpu(0, &x, &[4u32, 1u32], &wts, &sh_h, sg)
+        .expect_err("top_ids >= num_experts must be refused");
+    assert!(err_oob.to_string().contains("out of range"), "{err_oob}");
 }
