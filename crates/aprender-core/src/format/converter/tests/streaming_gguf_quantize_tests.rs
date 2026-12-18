@@ -216,7 +216,16 @@ fn apr_convert_routes_large_gguf_to_streaming_and_skips_already_q4k() {
     buf.extend_from_slice(&12u32.to_le_bytes()); // Q4_K
     buf.extend_from_slice(&0u64.to_le_bytes());
     buf.resize((buf.len() + 31) & !31, 0);
-    buf.extend_from_slice(&[0u8; 144]); // 1 Q4_K super-block (256 elems)
+    // Non-zero valid Q4_K super-block (d=1.0 f16=0x3C00, dmin=0, non-zero scales & qs)
+    let mut q4k_block = [0u8; 144];
+    q4k_block[0..2].copy_from_slice(&0x3C00u16.to_le_bytes());
+    for (i, b) in q4k_block[4..16].iter_mut().enumerate() {
+        *b = (i as u8 + 1) & 0x3F;
+    }
+    for (i, b) in q4k_block[16..144].iter_mut().enumerate() {
+        *b = ((i * 7 + 3) & 0xFF) as u8;
+    }
+    buf.extend_from_slice(&q4k_block);
     std::fs::write(&in_q4k, &buf).expect("write q4k");
     assert!(!qualifies_for_streaming_gguf_q4k(&in_q4k));
     let pass_report = apr_convert(
@@ -229,4 +238,54 @@ fn apr_convert_routes_large_gguf_to_streaming_and_skips_already_q4k() {
     )
     .expect("apr_convert GH-181 passthrough");
     assert_eq!(pass_report.tensor_count, 1);
+    let pass_bytes = std::fs::read(&out_q4k).expect("read q4k apr");
+    let pass_reader = AprV2Reader::from_bytes(&pass_bytes).expect("parse q4k apr");
+    let pass_entry = pass_reader
+        .get_tensor("model.layers.0.self_attn.q_proj.weight")
+        .expect("q4k tensor");
+    assert_eq!(pass_entry.dtype, crate::format::v2::TensorDType::Q4K);
+    assert_eq!(
+        pass_reader.get_tensor_data("model.layers.0.self_attn.q_proj.weight"),
+        Some(&q4k_block[..]),
+        "GH-181 passthrough must copy raw Q4_K bytes verbatim"
+    );
+
+    // Also verify dtype 13 (Q5_K), dtype 14 (Q6_K), and truncated/garbage headers return false.
+    for dtype in [13u32, 14u32] {
+        let mut h = Vec::new();
+        h.extend_from_slice(b"GGUF");
+        h.extend_from_slice(&3u32.to_le_bytes());
+        h.extend_from_slice(&1u64.to_le_bytes());
+        h.extend_from_slice(&0u64.to_le_bytes());
+        push_str(&mut h, b"blk.0.attn_q.weight");
+        h.extend_from_slice(&2u32.to_le_bytes());
+        h.extend_from_slice(&256u64.to_le_bytes());
+        h.extend_from_slice(&1u64.to_le_bytes());
+        h.extend_from_slice(&dtype.to_le_bytes());
+        h.extend_from_slice(&0u64.to_le_bytes());
+        let p = dir.path().join(format!("dtype_{dtype}.gguf"));
+        std::fs::write(&p, &h).expect("write kquant hdr");
+        assert!(!qualifies_for_streaming_gguf_q4k(&p), "dtype {dtype} must skip streaming");
+    }
+    let trunc = dir.path().join("trunc.gguf");
+    std::fs::write(&trunc, b"GGUF\x03\x00\x00\x00").expect("write trunc");
+    assert!(!qualifies_for_streaming_gguf_q4k(&trunc));
+}
+
+#[test]
+fn streaming_quantize_gguf_preserves_nonzero_output_weight_with_embed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let in_gguf = dir.path().join("untied.gguf");
+    let out_apr = dir.path().join("untied.apr");
+    let emb: Vec<f32> = (0..16 * 32).map(|i| 0.1 + (i as f32) * 0.001).collect();
+    let lm: Vec<f32> = (0..16 * 32).map(|i| -0.2 - (i as f32) * 0.001).collect();
+    write_f32_gguf(
+        &in_gguf,
+        "qwen3",
+        &[("token_embd.weight", &[16, 32], &emb), ("output.weight", &[16, 32], &lm)],
+    );
+    assert_eq!(streaming_quantize_gguf_to_q4k(&in_gguf, &out_apr).expect("q4k"), 2);
+    let apr_bytes = std::fs::read(&out_apr).expect("read");
+    let reader = AprV2Reader::from_bytes(&apr_bytes).expect("parse");
+    assert_eq!(reader.get_tensor_as_f32("lm_head.weight").expect("lm"), lm);
 }
