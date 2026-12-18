@@ -441,22 +441,24 @@ fn pure_cpu_validators_refuse_oob_top_ids_overflow_unaligned_and_preserve_sync_e
         .expect_err("short Q8_0 weight");
         assert!(e.to_string().contains("shorter than expected"), "{e}");
     }
-    let mut short4 = q4_w;
-    short4[0] -= 1;
-    let e4 = plan_moe_step(
-        Qwen4WeightDtype::Q4K,
-        256,
-        256,
-        4,
-        2,
-        [256, 2, 256],
-        &[0, 3],
-        short4,
-    )
-    .expect_err("short Q4K weight");
-    assert!(e4.to_string().contains("shorter than expected"), "{e4}");
+    for idx in 0..4 {
+        let mut short4 = q4_w;
+        short4[idx] -= 1;
+        let e4 = plan_moe_step(
+            Qwen4WeightDtype::Q4K,
+            256,
+            256,
+            4,
+            2,
+            [256, 2, 256],
+            &[0, 3],
+            short4,
+        )
+        .expect_err("short Q4K weight");
+        assert!(e4.to_string().contains("shorter than expected"), "{e4}");
+    }
 
-    // 2. plan_moe_step refusals: unsupported dtype, slice mismatch, OOB top_ids, u32/usize overflow, unaligned.
+    // 2. plan_moe_step refusals: dtype, top_k/gridDim.y, slice len, OOB, u32/usize overflow, alignment.
     for (dt, ne, nf, nx, tk, lens, ids, needle) in [
         (
             Qwen4WeightDtype::F32,
@@ -467,6 +469,46 @@ fn pure_cpu_validators_refuse_oob_top_ids_overflow_unaligned_and_preserve_sync_e
             [64, 2, 32],
             &[0u32, 1][..],
             "uniform Q8_0 or Q4_K",
+        ),
+        (
+            Qwen4WeightDtype::Q8_0,
+            64,
+            32,
+            0,
+            1,
+            [64, 1, 32],
+            &[0],
+            "top_k must be in 1..=",
+        ),
+        (
+            Qwen4WeightDtype::Q8_0,
+            64,
+            32,
+            4,
+            0,
+            [64, 0, 32],
+            &[],
+            "top_k must be in 1..=",
+        ),
+        (
+            Qwen4WeightDtype::Q8_0,
+            64,
+            32,
+            4,
+            5,
+            [64, 5, 32],
+            &[0, 1, 2, 3, 0],
+            "top_k must be in 1..=",
+        ),
+        (
+            Qwen4WeightDtype::Q8_0,
+            64,
+            32,
+            70_000,
+            65_536,
+            [64, 65_536, 32],
+            &[0],
+            "top_k must be in 1..=",
         ),
         (
             Qwen4WeightDtype::Q8_0,
@@ -520,6 +562,26 @@ fn pure_cpu_validators_refuse_oob_top_ids_overflow_unaligned_and_preserve_sync_e
         ),
         (
             Qwen4WeightDtype::Q8_0,
+            (u32::MAX as usize) + 1,
+            32,
+            4,
+            1,
+            [0, 1, 32],
+            &[0],
+            "overflows u32",
+        ),
+        (
+            Qwen4WeightDtype::Q8_0,
+            64,
+            (u32::MAX as usize) + 1,
+            4,
+            1,
+            [64, 1, 0],
+            &[0],
+            "overflows u32",
+        ),
+        (
+            Qwen4WeightDtype::Q8_0,
             64,
             32,
             (u32::MAX as usize) + 1,
@@ -540,11 +602,31 @@ fn pure_cpu_validators_refuse_oob_top_ids_overflow_unaligned_and_preserve_sync_e
         ),
         (
             Qwen4WeightDtype::Q8_0,
+            64,
+            0,
+            4,
+            1,
+            [64, 1, 0],
+            &[0],
+            "not aligned",
+        ),
+        (
+            Qwen4WeightDtype::Q8_0,
             65,
             32,
             4,
             1,
             [65, 1, 32],
+            &[0],
+            "not aligned",
+        ),
+        (
+            Qwen4WeightDtype::Q8_0,
+            64,
+            33,
+            4,
+            1,
+            [64, 1, 33],
             &[0],
             "not aligned",
         ),
@@ -555,6 +637,16 @@ fn pure_cpu_validators_refuse_oob_top_ids_overflow_unaligned_and_preserve_sync_e
             4,
             1,
             [128, 1, 256],
+            &[0],
+            "not aligned",
+        ),
+        (
+            Qwen4WeightDtype::Q4K,
+            256,
+            128,
+            4,
+            1,
+            [256, 1, 128],
             &[0],
             "not aligned",
         ),

@@ -1,7 +1,4 @@
-//! Q4-CUDA-07b1 (#8079): Device-resident `Qwen4GpuRunner` combining full-model GPU weight
-//! residency (`upload_qwen4_model`), persistent per-layer GDN state (`GpuBuffer::new_device`),
-//! and real CUDA kernel dispatch (fused GDN decode + Q8_0/Q4_K indirect-dispatch MoE).
-
+//! Q4-CUDA-07b1 (#8079): Device-resident `Qwen4GpuRunner` (resident weights + GDN state + indirect MoE).
 #[rustfmt::skip]
 use std::{ffi::c_void, path::Path};
 #[rustfmt::skip]
@@ -9,16 +6,7 @@ use super::{qwen4_weights::{upload_qwen4_model, Qwen4ModelDeviceWeights, Qwen4We
 #[rustfmt::skip]
 use crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig};
 #[rustfmt::skip]
-use trueno_gpu::{
-    driver::{CudaModule, GpuBuffer, LaunchConfig},
-    kernels::{
-        gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4MoeIndirectDownSharedKernel,
-        Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel,
-        Qwen4MoeIndirectGateUpSwigluQ4kKernel,
-    },
-    GpuError,
-};
-
+use trueno_gpu::{driver::{CudaModule, GpuBuffer, LaunchConfig}, kernels::{gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel}, GpuError};
 /// Telemetry for device-resident `Qwen4GpuRunner` execution.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[rustfmt::skip]
@@ -29,10 +17,8 @@ pub struct Qwen4GpuTelemetry {
     #[doc = "Total GPU fused GDN recurrent decode kernel executions."] pub gdn_gpu_steps: u64,
     #[doc = "Total GPU fused indirect-dispatch MoE executions (Q8_0 + Q4_K)."] pub moe_gpu_steps: u64,
 }
-
-fn bad(msg: impl Into<String>) -> GpuError {
-    GpuError::InvalidLaunchConfig(msg.into())
-}
+#[rustfmt::skip]
+fn bad(msg: impl Into<String>) -> GpuError { GpuError::InvalidLaunchConfig(msg.into()) }
 #[rustfmt::skip]
 pub(crate) fn combine_launch_sync(launch: Result<(), GpuError>, sync: Result<(), GpuError>) -> Result<(), GpuError> {
     match (launch, sync) {
@@ -41,17 +27,23 @@ pub(crate) fn combine_launch_sync(launch: Result<(), GpuError>, sync: Result<(),
     }
 }
 #[rustfmt::skip]
+fn check_moe_dims(dt: Qwen4WeightDtype, ne: usize, nf: usize, nx: usize, tk: usize) -> Result<(u32, u32, u32, u32, usize, usize), GpuError> {
+    if !matches!(dt, Qwen4WeightDtype::Q8_0 | Qwen4WeightDtype::Q4K) { return Err(bad("MoE GPU kernel requires uniform Q8_0 or Q4_K expert weights")); }
+    if nx == 0 || tk == 0 || tk > nx || tk > 65_535 { return Err(bad("MoE top_k must be in 1..=min(num_experts, 65535)")); }
+    let to_u32 = |v: usize, m: &str| u32::try_from(v).map_err(|_| bad(m));
+    let (ne_u, nf_u, nx_u, tk_u) = (to_u32(ne, "MoE dim overflows u32")?, to_u32(nf, "MoE dim overflows u32")?, to_u32(nx, "num_experts overflows u32")?, to_u32(tk, "MoE dim overflows u32")?);
+    let (blk_sz, blk_b) = if dt == Qwen4WeightDtype::Q8_0 { (32usize, 34usize) } else { (256usize, 144usize) };
+    if ne == 0 || nf == 0 || ne % blk_sz != 0 || nf % blk_sz != 0 { return Err(bad("MoE dims not aligned to quant block")); }
+    Ok((ne_u, nf_u, nx_u, tk_u, blk_sz, blk_b))
+}
+#[rustfmt::skip]
 pub(crate) fn plan_moe_step(
     dt: Qwen4WeightDtype, ne: usize, nf: usize, nx: usize, tk: usize,
     lens: [usize; 3], top_ids: &[u32], w_lens: [usize; 4],
 ) -> Result<(u32, u32, u32, u32, usize), GpuError> {
-    if !matches!(dt, Qwen4WeightDtype::Q8_0 | Qwen4WeightDtype::Q4K) { return Err(bad("MoE GPU kernel requires uniform Q8_0 or Q4_K expert weights")); }
+    let (ne_u, nf_u, nx_u, tk_u, blk_sz, blk_b) = check_moe_dims(dt, ne, nf, nx, tk)?;
     if lens[0] != ne || top_ids.len() != tk || lens[1] != tk || lens[2] != nf { return Err(bad("MoE input slice length mismatch")); }
-    let to_u32 = |v: usize, m: &str| u32::try_from(v).map_err(|_| bad(m));
-    let (ne_u, nf_u, nx_u, tk_u) = (to_u32(ne, "MoE dim overflows u32")?, to_u32(nf, "MoE dim overflows u32")?, to_u32(nx, "num_experts overflows u32")?, to_u32(tk, "MoE dim overflows u32")?);
     if top_ids.iter().any(|&id| id >= nx_u) { return Err(bad("top_ids entry out of range (>= num_experts)")); }
-    let (blk_sz, blk_b) = if dt == Qwen4WeightDtype::Q8_0 { (32usize, 34usize) } else { (256usize, 144usize) };
-    if ne == 0 || nf == 0 || ne % blk_sz != 0 || nf % blk_sz != 0 { return Err(bad("MoE dims not aligned to quant block")); }
     let mul = |xs: &[usize]| xs.iter().try_fold(1usize, |a, &v| a.checked_mul(v)).ok_or_else(|| bad("MoE size overflow"));
     let (gu_b, dn_b, sh_b, mid_n) = (mul(&[nx, nf, ne / blk_sz, blk_b])?, mul(&[nx, ne, nf / blk_sz, blk_b])?, mul(&[ne, nf / blk_sz, blk_b])?, mul(&[tk, nf])?);
     if w_lens[0] < gu_b || w_lens[1] < gu_b || w_lens[2] < dn_b || w_lens[3] < sh_b { return Err(bad("resident MoE weight buffer shorter than expected")); }
@@ -122,7 +114,8 @@ impl Qwen4GpuRunner {
     /// Zero all persistent GPU GDN recurrent states.
     pub fn reset(&mut self) -> Result<(), GpuError> {
         let g = &self.cfg.layer.gdn;
-        let zeros = vec![0.0f32; g.num_v_heads * g.head_v_dim * g.head_k_dim];
+        let n = g.num_v_heads.checked_mul(g.head_v_dim).and_then(|v| v.checked_mul(g.head_k_dim)).ok_or_else(|| bad("state_elems overflow"))?;
+        let zeros = vec![0.0f32; n];
         for s in self.gdn_states.iter_mut().flatten() { s.copy_from_host(&zeros)?; }
         Ok(())
     }
@@ -130,7 +123,9 @@ impl Qwen4GpuRunner {
     /// Execute one fused GDN recurrent decode step on GPU against layer `il`'s resident state and weights.
     pub fn step_gdn_state_gpu(&mut self, il: usize, q: &[f32], k: &[f32], v: &[f32], alpha: &[f32], beta_raw: &[f32]) -> Result<Vec<f32>, GpuError> {
         let g = &self.cfg.layer.gdn;
-        let (qk_n, v_n, nv) = (g.num_k_heads * g.head_k_dim, g.num_v_heads * g.head_v_dim, g.num_v_heads);
+        let qk_n = g.num_k_heads.checked_mul(g.head_k_dim).ok_or_else(|| bad("GDN qk size overflow"))?;
+        let v_n = g.num_v_heads.checked_mul(g.head_v_dim).ok_or_else(|| bad("GDN v size overflow"))?;
+        let nv = g.num_v_heads;
         if q.len() != qk_n || k.len() != qk_n || v.len() != v_n || alpha.len() != nv || beta_raw.len() != nv {
             return Err(bad("GDN input slice length mismatch"));
         }
