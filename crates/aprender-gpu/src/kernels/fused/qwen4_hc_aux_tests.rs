@@ -55,8 +55,20 @@ fn qwen4_hc_aux_ptx_and_grid_contract() {
     let _ = Qwen4PerStreamRmsNormKernel::new(65535, 65537, 0.0);
     assert_eq!(Qwen4HcPostDownKernel::new(1, 1).grid(), (1, 1, 1));
     assert_eq!(
-        Qwen4HcPostDownKernel::new(u32::MAX - 1, 1).block(),
-        (256, 1, 1)
+        Qwen4HcPostDownKernel::new(u32::MAX - 1, 1).grid(),
+        (16_777_216, 1, 1)
+    );
+    assert_eq!(
+        Qwen4HcStreamMixSumKernel::new(1, u32::MAX).grid(),
+        (16_777_216, 1, 1)
+    );
+    assert_eq!(
+        Qwen4HcStreamMixSumKernel::new(1, 16_777_217).grid(),
+        (65537, 1, 1)
+    );
+    assert_eq!(
+        Qwen4SwigluVecKernel::new(u32::MAX).grid(),
+        (16_777_216, 1, 1)
     );
     assert_eq!(Qwen4HcStreamMixSumKernel::new(1, 1).grid(), (1, 1, 1));
     assert_eq!(Qwen4SwigluVecKernel::new(1).grid(), (1, 1, 1));
@@ -106,6 +118,18 @@ fn rms_refuses_overflow_large_c() {
 }
 
 #[test]
+#[should_panic(expected = "c * h overflow")]
+fn rms_refuses_nonzero_wrap_overflow() {
+    let _ = Qwen4PerStreamRmsNormKernel::new(65536, 65537, 1e-6);
+}
+
+#[test]
+#[should_panic(expected = "eps must be non-negative")]
+fn rms_negative_eps_precedes_overflow() {
+    let _ = Qwen4PerStreamRmsNormKernel::new(2, 1 << 31, -1.0);
+}
+
+#[test]
 #[should_panic(expected = "lr and c must be positive")]
 fn post_down_refuses_zero_lr() {
     let _ = Qwen4HcPostDownKernel::new(0, 4);
@@ -130,6 +154,12 @@ fn post_down_refuses_overflow_swapped() {
 }
 
 #[test]
+#[should_panic(expected = "lr + c overflow")]
+fn post_down_refuses_nonzero_wrap_overflow() {
+    let _ = Qwen4HcPostDownKernel::new(u32::MAX, 2);
+}
+
+#[test]
 #[should_panic(expected = "c and h must be positive")]
 fn stream_mix_refuses_zero_c() {
     let _ = Qwen4HcStreamMixSumKernel::new(0, 64);
@@ -151,6 +181,12 @@ fn stream_mix_refuses_overflow_small_c() {
 #[should_panic(expected = "c * h overflow")]
 fn stream_mix_refuses_overflow_large_c() {
     let _ = Qwen4HcStreamMixSumKernel::new(1 << 31, 2);
+}
+
+#[test]
+#[should_panic(expected = "c * h overflow")]
+fn stream_mix_refuses_nonzero_wrap_overflow() {
+    let _ = Qwen4HcStreamMixSumKernel::new(65536, 65537);
 }
 
 #[test]
