@@ -172,7 +172,7 @@ pub(crate) fn run(
 }
 
 /// GH-248 / Q4-VERB-06: Build structured JSON telemetry for `apr eval --json`
-/// including `llama-perplexity`-comparable `elapsed_ms` and `tok_s`.
+/// including `llama-perplexity`-comparable `tokens_scored`, `elapsed_ms`, and `tok_s`.
 // serde_json::json!() macro uses infallible unwrap internally
 #[allow(clippy::disallowed_methods)]
 fn build_eval_json(
@@ -180,7 +180,14 @@ fn build_eval_json(
     config: &EvalConfig,
     result: &EvalResult,
     device: &str,
-) -> serde_json::Value {
+) -> Result<serde_json::Value> {
+    let metrics = qwen4_eval_metrics::Qwen4EvalMetrics::from_eval(
+        result.tokens_evaluated,
+        f64::from(result.cross_entropy),
+        f64::from(result.perplexity),
+        f64::from(result.eval_time_secs) * 1000.0,
+    )
+    .map_err(|e| CliError::ValidationFailed(format!("Invalid eval metrics: {e}")))?;
     let mut output = serde_json::json!({
         "model": path.display().to_string(),
         "dataset": format!("{:?}", config.dataset),
@@ -193,16 +200,9 @@ fn build_eval_json(
         "passed": result.passed,
     });
     if let Some(obj) = output.as_object_mut() {
-        if let Ok(m) = qwen4_eval_metrics::Qwen4EvalMetrics::from_eval(
-            result.tokens_evaluated,
-            f64::from(result.cross_entropy),
-            f64::from(result.perplexity),
-            f64::from(result.eval_time_secs) * 1000.0,
-        ) {
-            m.insert_into_json(obj);
-        }
+        metrics.insert_into_json(obj);
     }
-    output
+    Ok(output)
 }
 
 /// GH-248: JSON output mode for eval results
@@ -212,11 +212,21 @@ fn print_json_results(
     result: &EvalResult,
     device: &str,
 ) -> Result<()> {
-    let output = build_eval_json(path, config, result, device);
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&output).unwrap_or_default()
-    );
+    print_json_results_to(path, config, result, device, &mut std::io::stdout())
+}
+
+fn print_json_results_to(
+    path: &Path,
+    config: &EvalConfig,
+    result: &EvalResult,
+    device: &str,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
+    let output = build_eval_json(path, config, result, device)?;
+    let rendered = serde_json::to_string_pretty(&output)
+        .map_err(|e| CliError::ValidationFailed(format!("JSON serialize failed: {e}")))?;
+    writeln!(out, "{rendered}")
+        .map_err(|e| CliError::ValidationFailed(format!("Eval output write failed: {e}")))?;
     if !result.passed {
         return Err(CliError::ValidationFailed(format!(
             "Perplexity {:.2} exceeds threshold {:.2} (spec H13)",

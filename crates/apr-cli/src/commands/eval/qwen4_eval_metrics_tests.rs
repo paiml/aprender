@@ -1,24 +1,43 @@
 use super::Qwen4EvalMetrics;
-use crate::commands::eval::{build_eval_json, Dataset, EvalConfig, EvalResult};
+use crate::commands::eval::{
+    build_eval_json, print_json_results_to, Dataset, EvalConfig, EvalResult,
+};
 use std::path::Path;
 
 #[test]
-fn from_eval_computes_exact_throughput_and_validates_fields() {
-    let m = Qwen4EvalMetrics::from_eval(512, 1.85, 6.36, 2000.0).expect("valid");
-    assert_eq!(m.tokens_evaluated, 512);
-    assert!((m.cross_entropy - 1.85).abs() < 1e-12);
-    assert!((m.perplexity - 6.36).abs() < 1e-12);
-    assert!((m.elapsed_ms - 2000.0).abs() < 1e-12);
-    assert!((m.tok_s - 256.0).abs() < 1e-9);
+fn from_eval_credits_n_minus_1_scored_positions_with_exact_literals() {
+    // 3 input tokens -> 2 next-token predictions scored; 1000 ms -> 2.0 tok/s exact.
+    let m = Qwen4EvalMetrics::from_eval(3, 1.0, std::f64::consts::E, 1000.0).expect("valid");
+    assert_eq!(m.tokens_evaluated, 3);
+    assert_eq!(m.tokens_scored, 2);
+    assert!((m.cross_entropy - 1.0).abs() < 1e-12);
+    assert!((m.perplexity - std::f64::consts::E).abs() < 1e-12);
+    assert!((m.elapsed_ms - 1000.0).abs() < 1e-12);
+    assert!((m.tok_s - 2.0).abs() < 1e-12);
+
+    // 513 input tokens -> 512 scored in 2000 ms -> 256.0 tok/s exact.
+    let m2 = Qwen4EvalMetrics::from_eval(513, 1.85, 6.36, 2000.0).expect("valid");
+    assert_eq!(m2.tokens_scored, 512);
+    assert!((m2.tok_s - 256.0).abs() < 1e-9);
 }
 
 #[test]
-fn from_eval_handles_zero_tokens_and_zero_elapsed_ms() {
-    let z_ms = Qwen4EvalMetrics::from_eval(512, 1.5, 4.48, 0.0).expect("zero ms");
-    assert_eq!(z_ms.tok_s, 0.0);
-
-    let z_tok = Qwen4EvalMetrics::from_eval(0, 1.5, 4.48, 500.0).expect("zero tok");
-    assert_eq!(z_tok.tok_s, 0.0);
+fn from_eval_handles_zero_and_single_token_and_zero_elapsed_ms() {
+    assert_eq!(
+        Qwen4EvalMetrics::from_eval(512, 1.5, 4.48, 0.0)
+            .expect("zero ms")
+            .tok_s,
+        0.0
+    );
+    assert_eq!(
+        Qwen4EvalMetrics::from_eval(0, 1.5, 4.48, 500.0)
+            .expect("zero tok")
+            .tok_s,
+        0.0
+    );
+    let one = Qwen4EvalMetrics::from_eval(1, 1.5, 4.48, 500.0).expect("single tok");
+    assert_eq!(one.tokens_scored, 0);
+    assert_eq!(one.tok_s, 0.0);
 }
 
 #[test]
@@ -35,30 +54,60 @@ fn from_eval_rejects_nan_inf_and_invalid_bounds() {
 }
 
 #[test]
-fn insert_into_json_and_build_eval_json_emit_llama_perplexity_fields() {
-    let m = Qwen4EvalMetrics::from_eval(256, 2.0, 7.389, 1000.0).expect("m");
-    let mut obj = serde_json::Map::new();
-    m.insert_into_json(&mut obj);
-    assert_eq!(obj["elapsed_ms"], 1000.0);
-    assert_eq!(obj["tok_s"], 256.0);
-
+fn print_json_results_to_emits_scored_fields_and_surfaces_errors() {
     let cfg = EvalConfig {
         dataset: Dataset::WikiText2,
         text: None,
         max_tokens: 512,
         threshold: 20.0,
     };
+    // ce=0.0, ppl=1.0 kills ce<->ppl swap (swapped ppl=0.0 fails validation).
     let res = EvalResult {
-        perplexity: 6.5,
-        cross_entropy: 1.8718,
-        tokens_evaluated: 512,
+        perplexity: 1.0,
+        cross_entropy: 0.0,
+        tokens_evaluated: 513,
         eval_time_secs: 4.0,
         passed: true,
         threshold: 20.0,
     };
-    let json = build_eval_json(Path::new("qwen4.gguf"), &cfg, &res, "cuda");
-    assert_eq!(json["tokens_evaluated"], 512);
-    assert_eq!(json["elapsed_ms"], 4000.0);
-    assert_eq!(json["tok_s"], 128.0);
-    assert_eq!(json["passed"], true);
+    let mut buf = Vec::new();
+    print_json_results_to(Path::new("qwen4.gguf"), &cfg, &res, "cuda", &mut buf)
+        .expect("print json ok");
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&buf).expect("valid JSON printed to writer");
+    assert_eq!(parsed["tokens_evaluated"], 513);
+    assert_eq!(parsed["tokens_scored"], 512);
+    assert_eq!(parsed["elapsed_ms"], 4000.0);
+    assert_eq!(parsed["tok_s"], 128.0);
+    assert_eq!(parsed["cross_entropy"], 0.0);
+    assert_eq!(parsed["perplexity"], 1.0);
+    assert_eq!(parsed["passed"], true);
+
+    // Invalid metrics (NaN perplexity) must return Err instead of silently omitting keys.
+    let bad = EvalResult {
+        perplexity: f32::NAN,
+        ..res
+    };
+    let err = build_eval_json(Path::new("qwen4.gguf"), &cfg, &bad, "cuda").unwrap_err();
+    assert!(
+        err.to_string().contains("Invalid eval metrics"),
+        "expected Invalid eval metrics error, got: {err}"
+    );
+
+    // Failing writer must propagate error.
+    struct FailOut;
+    impl std::io::Write for FailOut {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let werr = print_json_results_to(Path::new("qwen4.gguf"), &cfg, &res, "cuda", &mut FailOut)
+        .unwrap_err();
+    assert!(
+        werr.to_string().contains("Eval output write failed"),
+        "{werr}"
+    );
 }
