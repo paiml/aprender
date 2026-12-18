@@ -98,23 +98,17 @@ fn streaming_quantize_gguf_to_q4k_writes_valid_apr_v2() {
 }
 
 #[test]
-fn streaming_quantize_gguf_keeps_token_embd_and_output_f32() {
+fn streaming_quantize_gguf_keeps_token_embd_and_synthesizes_tied_lm_head_f32() {
     let dir = tempfile::tempdir().expect("tempdir");
     let in_gguf = dir.path().join("embd.gguf");
     let out_apr = dir.path().join("embd.apr");
     let vals: Vec<f32> = (0..16 * 32).map(|i| (i as f32) * 0.01).collect();
-    write_f32_gguf(
-        &in_gguf,
-        "qwen4exp",
-        &[
-            ("token_embd.weight", &[16, 32], &vals),
-            ("output.weight", &[16, 32], &vals),
-        ],
-    );
+    write_f32_gguf(&in_gguf, "qwen3", &[("token_embd.weight", &[16, 32], &vals)]);
     assert_eq!(streaming_quantize_gguf_to_q4k(&in_gguf, &out_apr).expect("q4k"), 2);
     let apr_bytes = std::fs::read(&out_apr).expect("read");
     let reader = AprV2Reader::from_bytes(&apr_bytes).expect("parse");
-    for name in ["token_embd.weight", "output.weight"] {
+    assert_eq!(reader.metadata().rope_type, Some(2));
+    for name in ["model.embed_tokens.weight", "lm_head.weight"] {
         assert_eq!(
             reader.get_tensor(name).expect("tensor").dtype,
             crate::format::v2::TensorDType::F32,

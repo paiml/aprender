@@ -174,39 +174,22 @@ pub(crate) fn qualifies_for_streaming_gguf_q4k(path: &Path) -> bool {
 }
 
 /// Build APR v2 metadata from a header-only `GgufReader` (PMAT-113: preserves tokenizer + config).
+#[rustfmt::skip]
 fn build_gguf_streaming_q4k_metadata(
-    reader: &crate::format::gguf::GgufReader,
-    param_count: u64,
+    reader: &crate::format::gguf::GgufReader, param_count: u64,
 ) -> crate::format::v2::AprV2Metadata {
     let arch = reader.architecture();
-    let rope_type = Some(match arch.as_deref() {
-        Some("qwen2" | "qwen2.5" | "qwen" | "qwen3" | "qwen4exp") => 2,
-        _ => 0,
-    });
+    let rope_type = crate::format::gguf::api::infer_rope_type_from_arch(arch.as_deref());
     let tok = GgufTokenizer {
-        vocabulary: reader.vocabulary().unwrap_or_default(),
-        merges: reader.merges().unwrap_or_default(),
-        model_type: reader.tokenizer_model(),
-        bos_token_id: reader.bos_token_id(),
-        eos_token_id: reader.eos_token_id(),
-        architecture: arch.clone(),
-        model_name: reader.model_name(),
-        pre_type: reader.pre_tokenizer_type(),
-        ..Default::default()
+        vocabulary: reader.vocabulary().unwrap_or_default(), merges: reader.merges().unwrap_or_default(),
+        model_type: reader.tokenizer_model(), bos_token_id: reader.bos_token_id(), eos_token_id: reader.eos_token_id(),
+        architecture: arch.clone(), model_name: reader.model_name(), pre_type: reader.pre_tokenizer_type(), ..Default::default()
     };
     let cfg = GgufModelConfig {
-        architecture: arch.clone(),
-        hidden_size: reader.hidden_size(),
-        num_layers: reader.num_layers(),
-        num_heads: reader.num_heads(),
-        num_kv_heads: reader.num_kv_heads(),
-        vocab_size: reader.vocab_size(),
-        intermediate_size: reader.intermediate_size(),
-        max_position_embeddings: reader.context_length(),
-        rope_theta: reader.rope_theta(),
-        rms_norm_eps: reader.rms_norm_eps(),
-        rope_type,
-        ..Default::default()
+        architecture: arch.clone(), hidden_size: reader.hidden_size(), num_layers: reader.num_layers(),
+        num_heads: reader.num_heads(), num_kv_heads: reader.num_kv_heads(), vocab_size: reader.vocab_size(),
+        intermediate_size: reader.intermediate_size(), max_position_embeddings: reader.context_length(),
+        rope_theta: reader.rope_theta(), rms_norm_eps: reader.rms_norm_eps(), rope_type, ..Default::default()
     };
     let mut custom = std::collections::HashMap::new();
     write::insert_tokenizer_metadata(&tok, &mut custom);
@@ -224,58 +207,54 @@ fn build_gguf_streaming_q4k_metadata(
 
 /// Stream-quantize a GGUF input directly to a Q4_K APR v2 file one tensor at a time
 /// via `GgufReader::from_file_header` + mmap + Rayon row-parallel Q4_K (Q4-VERB-02b).
+#[rustfmt::skip]
 pub(crate) fn streaming_quantize_gguf_to_q4k(input: &Path, output: &Path) -> Result<usize> {
-    use crate::bundle::MappedFile;
-    use crate::format::gguf::GgufReader;
-
-    let reader = GgufReader::from_file_header(input)?;
-    let mapped = MappedFile::open(input).map_err(|e| AprenderError::FormatError {
+    let reader = crate::format::gguf::GgufReader::from_file_header(input)?;
+    let mapped = crate::bundle::MappedFile::open(input).map_err(|e| AprenderError::FormatError {
         message: format!("mmap '{}' failed: {e}", input.display()),
     })?;
     #[cfg(unix)]
     let _ = mapped.advise_sequential();
-
     let param_count = reader.tensors.iter().try_fold(0u64, |acc, m| {
-        let n = m
-            .dims
-            .iter()
-            .try_fold(1u64, |a, &d| a.checked_mul(d))
-            .ok_or_else(|| AprenderError::FormatError {
-                message: format!("tensor '{}' shape overflows u64", m.name),
-            })?;
-        acc.checked_add(n).ok_or_else(|| AprenderError::FormatError {
-            message: "total GGUF param_count overflows u64".to_string(),
+        let n = m.dims.iter().try_fold(1u64, |a, &d| a.checked_mul(d)).ok_or_else(|| {
+            AprenderError::FormatError { message: format!("tensor '{}' shape overflows u64", m.name) }
+        })?;
+        acc.checked_add(n).ok_or_else(|| {
+            AprenderError::FormatError { message: "total GGUF param_count overflows u64".into() }
         })
     })?;
     let meta = build_gguf_streaming_q4k_metadata(&reader, param_count);
-
-    let mut writer = AprV2StreamingWriter::new(meta).map_err(|e| AprenderError::FormatError {
-        message: format!("streaming writer init failed: {e:?}"),
-    })?;
-    let raw = mapped.as_slice();
+    let mut writer = AprV2StreamingWriter::new(meta)
+        .map_err(|e| AprenderError::FormatError { message: format!("streaming writer init: {e:?}") })?;
+    let has_lm_head = reader.tensors.iter().any(|t| {
+        matches!(Architecture::Qwen2.map_name(&t.name).as_str(), "lm_head.weight" | "output.weight")
+    });
+    let mut written = 0usize;
     for t in &reader.tensors {
-        let (f32_data, shape) = reader.get_tensor_f32_from_slice(&t.name, raw)?;
-        validate_tensor_values(&t.name, &f32_data)?;
-        if should_quantize_tensor(&t.name, &shape, f32_data.len()) {
+        let canonical = Architecture::Qwen2.map_name(&t.name);
+        let (f32_data, shape) = reader.get_tensor_f32_from_slice(&t.name, mapped.as_slice())?;
+        validate_tensor_values(&canonical, &f32_data)?;
+        if should_quantize_tensor(&canonical, &shape, f32_data.len()) {
             let q4k = quantize_q4_k_matrix_parallel(&f32_data, &shape);
             drop(f32_data);
-            writer
-                .add_q4k_raw_tensor(t.name.clone(), shape, &q4k)
-                .map_err(|e| AprenderError::FormatError {
-                    message: format!("write q4k '{}' failed: {e:?}", t.name),
-                })?;
+            writer.add_q4k_raw_tensor(canonical, shape, &q4k)
+                .map_err(|e| AprenderError::FormatError { message: format!("write q4k '{}': {e:?}", t.name) })?;
         } else {
-            writer
-                .add_f32_tensor(t.name.clone(), shape, &f32_data)
-                .map_err(|e| AprenderError::FormatError {
-                    message: format!("write f32 '{}' failed: {e:?}", t.name),
-                })?;
+            let synth = !has_lm_head
+                && matches!(canonical.as_str(), "model.embed_tokens.weight" | "embed_tokens.weight" | "token_embd.weight");
+            writer.add_f32_tensor(canonical, shape.clone(), &f32_data)
+                .map_err(|e| AprenderError::FormatError { message: format!("write f32 '{}': {e:?}", t.name) })?;
+            if synth {
+                writer.add_f32_tensor("lm_head.weight", shape, &f32_data)
+                    .map_err(|e| AprenderError::FormatError { message: format!("write tied lm_head: {e:?}") })?;
+                written += 1;
+            }
         }
+        written += 1;
     }
-    writer.finalize(output).map_err(|e| AprenderError::FormatError {
-        message: format!("finalize '{}' failed: {e:?}", output.display()),
-    })?;
-    Ok(reader.tensors.len())
+    writer.finalize(output)
+        .map_err(|e| AprenderError::FormatError { message: format!("finalize '{}': {e:?}", output.display()) })?;
+    Ok(written)
 }
 
 /// Check whether the input file qualifies for the streaming Q4K path.
