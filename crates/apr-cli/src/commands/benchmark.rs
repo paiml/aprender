@@ -570,7 +570,7 @@ fn run_apr_cuda_benchmark(
     })?;
 
     let mut cuda_model = OwnedQuantizedModelCuda::new(model, 0)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to init CUDA: {e}")))?;
+        .map_err(|e| CliError::BackendUnavailable(format!("Failed to init CUDA: {e}")))?;
 
     let gen_config = QuantizedGenerateConfig {
         max_tokens: config.max_tokens.min(128),

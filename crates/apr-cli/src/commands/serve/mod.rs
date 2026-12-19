@@ -182,7 +182,11 @@ pub(crate) fn offload_report(
             .map_or_else(|| "none".to_string(), |r| r.to_string()),
         gpu_layers_resolved: resolved_layers,
         gpu_layers_total: total_layers,
-        offload_policy: "all_or_nothing",
+        offload_policy: if resolved_layers > 0 && resolved_layers < total_layers {
+            "hybrid_moe_spill"
+        } else {
+            "all_or_nothing"
+        },
         autofit_applied: Vec::new(),
         explicit_args,
         build_features: cli_build_features(),
@@ -213,7 +217,7 @@ pub(crate) fn resolve_gpu_layers(
             if fits >= total_layers {
                 Ok(total_layers)
             } else {
-                Err(CliError::InvalidInput(format!(
+                Err(CliError::BackendUnavailable(format!(
                     "--gpu-layers all asked for {total_layers} layers and only {fits} fit. \
                      Auto-fit will not silently lower an explicit request; pass \
                      --gpu-layers auto to offload what fits, or --gpu-layers {fits}."
@@ -224,7 +228,7 @@ pub(crate) fn resolve_gpu_layers(
             if n <= fits {
                 Ok(n.min(total_layers))
             } else {
-                Err(CliError::InvalidInput(format!(
+                Err(CliError::BackendUnavailable(format!(
                     "--gpu-layers {n} asked for more than the {fits} that fit. Auto-fit \
                      will not silently lower an explicit request; pass --gpu-layers auto \
                      to offload what fits."
