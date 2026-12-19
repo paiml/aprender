@@ -493,3 +493,102 @@ fn after_mod_c() {
     assert!(!msgs.iter().any(|m| m.contains("mod_restore_glob")));
     assert!(!msgs.iter().any(|m| m.contains("mod_restore_std")));
 }
+
+#[test]
+fn handles_use_super_glob_plain_block_use_and_mod_entry_glob_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("crates/demo/src")).unwrap();
+    std::fs::create_dir_all(root.join("crates/demo/tests")).unwrap();
+
+    std::fs::write(
+        root.join("crates/demo/src/lib.rs"),
+        r#"
+#[contract("demo-v1", equation = "s1")]
+pub fn super_std_item() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "s2")]
+pub fn super_std_glob() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "s3")]
+pub fn block_leak() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "s4")]
+pub fn mod_clears_glob() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "s5")]
+pub fn blk_ali_target() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "s6")]
+pub fn blk_std_after() -> i32 { 0 }
+"#,
+    )
+    .unwrap();
+
+    // (1) `use std::cmp::super_std_item;` + `mod t1 { use super::*; ... }` -> must NOT link!
+    // (2) `use std::cmp::*;` + `mod t2 { use super::*; ... }` -> must NOT link!
+    // (3) Plain block `{ use demo::block_leak; }` must NOT leak past block exit!
+    // (4) Outer `use std::cmp::*;` cleared on entry to `mod t4` (no `use super::*`) -> `mod_clears_glob()` MUST link!
+    // (5) Plain block `{ use demo::blk_ali_target as ba; use std::cmp::blk_std_after; }` restores both ali & std_m!
+    std::fs::write(
+        root.join("crates/demo/tests/blocks_and_super.rs"),
+        r#"
+use std::cmp::super_std_item;
+mod t1 {
+    use super::*;
+    #[test]
+    fn a() { let _ = super_std_item(1, 2); }
+}
+
+use std::cmp::*;
+mod t2 {
+    use super::*;
+    #[test]
+    fn b() { let _ = super_std_glob(1, 2); }
+}
+
+mod t4 {
+    #[test]
+    fn d() { let _ = mod_clears_glob(); }
+}
+
+#[test]
+fn plain_blocks() {
+    {
+        use demo::block_leak;
+        use demo::blk_ali_target as ba;
+        use std::cmp::blk_std_after;
+    }
+    use std::cmp::*;
+    let _ = block_leak(1, 2);
+    let _ = ba();
+}
+
+mod t5 {
+    #[test]
+    fn after_block_std_restore() {
+        {
+            use std::cmp::blk_std_after;
+        }
+        let _ = blk_std_after();
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let (gate, findings) = run_unlinked_contract_dir_gate(root);
+    assert!(!gate.passed);
+    let msgs: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+    assert_eq!(
+        findings.len(),
+        4,
+        "expected super_std_item, super_std_glob, block_leak, blk_ali_target unlinked; got: {msgs:?}"
+    );
+    assert!(msgs.iter().any(|m| m.contains("super_std_item")));
+    assert!(msgs.iter().any(|m| m.contains("super_std_glob")));
+    assert!(msgs.iter().any(|m| m.contains("block_leak")));
+    assert!(msgs.iter().any(|m| m.contains("blk_ali_target")));
+    assert!(!msgs.iter().any(|m| m.contains("mod_clears_glob")));
+    assert!(!msgs.iter().any(|m| m.contains("blk_std_after")));
+}

@@ -44,32 +44,26 @@ pub fn collect_contract_fns(src: &str, file: &str) -> Result<Vec<ContractFn>, St
     let parsed = syn::parse_file(src).map_err(|e| format!("parse {file}: {e}"))?;
     let mut v = ContractFnVisitor { file, scope: Vec::new(), out: Vec::new() }; v.visit_file(&parsed); Ok(v.out)
 }
+#[rustfmt::skip] #[derive(Default, Debug, Clone)] struct UseScope { imp: BTreeSet<String>, ali: BTreeMap<String, String>, std_m: BTreeSet<String>, std_g: bool }
 /// Collected caller references partitioned by bare, qualified (`Scope::fn`), and method calls.
-#[rustfmt::skip]
-#[derive(Default, Debug, Clone)]
-pub struct CallerRefs { pub bare: BTreeSet<String>, pub qualified: BTreeSet<String>, pub methods: BTreeSet<String>, aliases: BTreeMap<String, String>, imported: BTreeSet<String>, std_mods: BTreeSet<String>, std_glob: bool, locals: BTreeSet<String>, impl_ty: Option<String> }
-#[rustfmt::skip]
-fn is_prim_or_type(p: &str) -> bool { p.chars().next().is_some_and(char::is_uppercase) || matches!(p, "u8"|"u16"|"u32"|"u64"|"u128"|"usize"|"i8"|"i16"|"i32"|"i64"|"i128"|"isize"|"f32"|"f64"|"bool"|"char"|"str"|"std"|"core"|"alloc") }
-#[rustfmt::skip]
-fn collect_use_info(t: &syn::UseTree, in_std: bool, r: &mut CallerRefs) {
-    match t { syn::UseTree::Path(p) => collect_use_info(&p.tree, in_std || matches!(&*p.ident.to_string(), "std"|"core"|"alloc"), r), syn::UseTree::Name(n) => { if in_std { r.std_mods.insert(n.ident.to_string()); } else { r.imported.insert(n.ident.to_string()); } } syn::UseTree::Glob(_) if in_std => { r.std_glob = true; } syn::UseTree::Rename(rn) => { if in_std { r.std_mods.insert(rn.rename.to_string()); } else { r.imported.insert(rn.rename.to_string()); r.aliases.insert(rn.rename.to_string(), rn.ident.to_string()); } } syn::UseTree::Group(g) => g.items.iter().for_each(|i| collect_use_info(i, in_std, r)), _ => {} }
-}
-#[rustfmt::skip]
-fn is_single_colon_at(t: &[proc_macro2::TokenTree], i: usize) -> bool { matches!(t.get(i), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':') && !matches!(t.get(i + 1), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':') }
+#[rustfmt::skip] #[derive(Default, Debug, Clone)] pub struct CallerRefs { pub bare: BTreeSet<String>, pub qualified: BTreeSet<String>, pub methods: BTreeSet<String>, sc: UseScope, parents: Vec<UseScope>, locals: BTreeSet<String>, impl_ty: Option<String> }
+#[rustfmt::skip] fn is_prim_or_type(p: &str) -> bool { p.chars().next().is_some_and(char::is_uppercase) || matches!(p, "u8"|"u16"|"u32"|"u64"|"u128"|"usize"|"i8"|"i16"|"i32"|"i64"|"i128"|"isize"|"f32"|"f64"|"bool"|"char"|"str"|"std"|"core"|"alloc") }
+#[rustfmt::skip] fn collect_use_info(t: &syn::UseTree, in_std: bool, r: &mut CallerRefs) { match t { syn::UseTree::Path(p) if p.ident == "super" && matches!(*p.tree, syn::UseTree::Glob(_)) => if let Some(par) = r.parents.last().cloned() { r.sc.imp.extend(par.imp); r.sc.ali.extend(par.ali); r.sc.std_m.extend(par.std_m); r.sc.std_g |= par.std_g; }, syn::UseTree::Path(p) => collect_use_info(&p.tree, in_std || matches!(&*p.ident.to_string(), "std"|"core"|"alloc"), r), syn::UseTree::Name(n) => { if in_std { r.sc.std_m.insert(n.ident.to_string()); } else { r.sc.imp.insert(n.ident.to_string()); } } syn::UseTree::Glob(_) if in_std => { r.sc.std_g = true; } syn::UseTree::Rename(rn) => { if in_std { r.sc.std_m.insert(rn.rename.to_string()); } else { r.sc.imp.insert(rn.rename.to_string()); r.sc.ali.insert(rn.rename.to_string(), rn.ident.to_string()); } } syn::UseTree::Group(g) => g.items.iter().for_each(|i| collect_use_info(i, in_std, r)), _ => {} } }
+#[rustfmt::skip] fn is_single_colon_at(t: &[proc_macro2::TokenTree], i: usize) -> bool { matches!(t.get(i), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':') && !matches!(t.get(i + 1), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':') }
 #[rustfmt::skip]
 impl CallerRefs {
     fn extend(&mut self, o: Self) { self.bare.extend(o.bare); self.qualified.extend(o.qualified); self.methods.extend(o.methods); }
     fn links(&self, cf: &ContractFn) -> bool {
         if cf.symbol.contains("::") { return self.qualified.contains(&cf.symbol) || (cf.has_self && self.methods.contains(&cf.bare)); }
         let suf = format!("::{}", cf.bare);
-        self.bare.contains(&cf.bare) || self.qualified.iter().any(|q| q.strip_suffix(&suf).is_some_and(|p| !p.is_empty() && !is_prim_or_type(p) && !self.std_mods.contains(p)))
+        self.bare.contains(&cf.bare) || self.qualified.iter().any(|q| q.strip_suffix(&suf).is_some_and(|p| !p.is_empty() && !is_prim_or_type(p) && !self.sc.std_m.contains(p)))
     }
-    fn is_std(&self, s: &str) -> bool { matches!(s, "std"|"core"|"alloc") || self.std_mods.contains(s) }
-    fn record_bare(&mut self, s: String) { if (!self.std_glob || self.imported.contains(&s)) && !self.locals.contains(&s) && !self.std_mods.contains(&s) { let r = self.aliases.get(&s).cloned().unwrap_or(s); self.bare.insert(r); } }
+    fn is_std(&self, s: &str) -> bool { matches!(s, "std"|"core"|"alloc") || self.sc.std_m.contains(s) }
+    fn record_bare(&mut self, s: String) { if (!self.sc.std_g || self.sc.imp.contains(&s)) && !self.locals.contains(&s) && !self.sc.std_m.contains(&s) { let r = self.sc.ali.get(&s).cloned().unwrap_or(s); self.bare.insert(r); } }
     fn record_tok(&mut self, s: String, prev: Option<&str>, colons: u8, dot: bool, in_std: &mut bool, field: bool) {
         if colons == 0 && !dot { *in_std = self.is_std(&s); }
         if *in_std || field { return; }
-        if dot { self.methods.insert(s); } else if colons >= 2 { if let Some(p) = prev { if !self.std_mods.contains(p) { self.qualified.insert(format!("{p}::{s}")); } } } else { self.record_bare(s); }
+        if dot { self.methods.insert(s); } else if colons >= 2 { if let Some(p) = prev { if !self.sc.std_m.contains(p) { self.qualified.insert(format!("{p}::{s}")); } } } else { self.record_bare(s); }
     }
     fn scan_tokens(&mut self, ts: proc_macro2::TokenStream) {
         let toks: Vec<_> = ts.into_iter().collect();
@@ -87,15 +81,15 @@ impl CallerRefs {
             }
         }
     }
-    fn with_scope(&mut self, f: impl FnOnce(&mut Self)) { let s = (std::mem::take(&mut self.locals), self.imported.clone(), self.aliases.clone(), self.std_mods.clone(), self.std_glob); f(self); (self.locals, self.imported, self.aliases, self.std_mods, self.std_glob) = s; }
 }
 #[rustfmt::skip]
 impl<'ast> Visit<'ast> for CallerRefs {
-    fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) { let s = (std::mem::take(&mut self.imported), std::mem::take(&mut self.aliases), std::mem::take(&mut self.std_mods), std::mem::take(&mut self.std_glob)); visit::visit_item_mod(self, m); (self.imported, self.aliases, self.std_mods, self.std_glob) = s; }
+    fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) { self.parents.push(std::mem::take(&mut self.sc)); visit::visit_item_mod(self, m); self.sc = self.parents.pop().unwrap_or_default(); }
     fn visit_item_use(&mut self, u: &'ast syn::ItemUse) { collect_use_info(&u.tree, false, self); }
-    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) { self.with_scope(|s| visit::visit_item_fn(s, f)); }
-    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) { self.with_scope(|s| visit::visit_impl_item_fn(s, f)); }
-    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) { self.with_scope(|s| visit::visit_trait_item_fn(s, f)); }
+    fn visit_block(&mut self, b: &'ast syn::Block) { let s = (self.locals.clone(), self.sc.clone()); visit::visit_block(self, b); (self.locals, self.sc) = s; }
+    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) { let s = std::mem::take(&mut self.locals); visit::visit_item_fn(self, f); self.locals = s; }
+    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) { let s = std::mem::take(&mut self.locals); visit::visit_impl_item_fn(self, f); self.locals = s; }
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) { let s = std::mem::take(&mut self.locals); visit::visit_trait_item_fn(self, f); self.locals = s; }
     fn visit_pat_ident(&mut self, p: &'ast syn::PatIdent) { self.locals.insert(p.ident.to_string()); visit::visit_pat_ident(self, p); }
     fn visit_item_impl(&mut self, n: &'ast syn::ItemImpl) {
         let old = self.impl_ty.take();
@@ -104,7 +98,7 @@ impl<'ast> Visit<'ast> for CallerRefs {
     }
     fn visit_expr_path(&mut self, p: &'ast syn::ExprPath) {
         let segs: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
-        if segs.first().is_some_and(|s| matches!(&**s, "std"|"core"|"alloc") || self.std_mods.contains(s)) { return; }
+        if segs.first().is_some_and(|s| matches!(&**s, "std"|"core"|"alloc") || self.sc.std_m.contains(s)) { return; }
         if let (Some(q), Some(last)) = (&p.qself, segs.last()) {
             if let syn::Type::Path(tp) = q.ty.as_ref() { if let Some(qt) = tp.path.segments.last() { self.qualified.insert(format!("{}::{last}", qt.ident)); } }
         }
