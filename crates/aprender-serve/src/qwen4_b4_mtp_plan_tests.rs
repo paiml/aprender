@@ -108,18 +108,30 @@ fn test_verify_k3_greedy_refusals() {
         verify_k3_greedy_step(64, 64, 100, [0, 0, 0], [0, 0, 0, 0]),
         Err("cur_pos 64 >= max_seq 64".into())
     );
-    assert_eq!(
-        verify_k3_greedy_step(0, 64, 100, [0, 0, 0], [0, QWEN4_B4_NAN_SENTINEL, 0, 0]),
-        Err("target_argmax[1] is NaN sentinel".into())
-    );
-    assert_eq!(
-        verify_k3_greedy_step(0, 64, 100, [0, 0, 0], [0, 0, 100, 0]),
-        Err("target_argmax[2]=100 >= vocab 100".into())
-    );
-    assert_eq!(
-        verify_k3_greedy_step(0, 64, 100, [0, 100, 0], [0, 0, 0, 0]),
-        Err("draft_toks[1]=100 >= vocab 100".into())
-    );
+    // NaN sentinel and >= vocab refused at EVERY target_argmax[0..4] index
+    for i in 0..4usize {
+        let mut t_nan = [10, 20, 30, 40];
+        t_nan[i] = QWEN4_B4_NAN_SENTINEL;
+        assert_eq!(
+            verify_k3_greedy_step(0, 64, 100, [10, 20, 30], t_nan),
+            Err(format!("target_argmax[{i}] is NaN sentinel"))
+        );
+        let mut t_oob = [10, 20, 30, 40];
+        t_oob[i] = 100;
+        assert_eq!(
+            verify_k3_greedy_step(0, 64, 100, [10, 20, 30], t_oob),
+            Err(format!("target_argmax[{i}]=100 >= vocab 100"))
+        );
+    }
+    // >= vocab refused at EVERY draft_toks[0..3] index
+    for i in 0..3usize {
+        let mut d_oob = [10, 20, 30];
+        d_oob[i] = 100;
+        assert_eq!(
+            verify_k3_greedy_step(0, 64, 100, d_oob, [0, 0, 0, 0]),
+            Err(format!("draft_toks[{i}]=100 >= vocab 100"))
+        );
+    }
 }
 
 #[test]
