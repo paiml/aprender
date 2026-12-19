@@ -761,7 +761,9 @@ fn dispatch_inspection_commands(cli: &Cli) -> Option<Result<(), CliError>> {
                 // #7330: config + index only; never opens a shard.
                 crate::commands::inspect_families::run_no_weights(file.as_ref(), j)
             } else {
-                crate::pipe::with_stdin_support(file, |p| inspect::run(p, v, f, w, j, q))
+                crate::pipe::with_stdin_support(file, |p| {
+                    crate::commands::inspect_remote::run_or_local(p, v, f, w, j, q)
+                })
             }
         }
 
