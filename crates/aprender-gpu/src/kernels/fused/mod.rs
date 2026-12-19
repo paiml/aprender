@@ -29,14 +29,19 @@
 #![allow(clippy::similar_names, unused_assignments, unused_mut)]
 
 mod gemm_bias_gelu;
+mod qwen4_fused_adamw_step;
 mod qwen4_fused_nf4_lora;
+mod qwen4_fused_nf4_lora_bwd;
 mod qwen4_hc_ple;
 mod qwen4_moe_indirect_gemv;
 mod qwen4_moe_indirect_q4k;
 mod qwen4_moe_router;
+mod qwen4_shexp_b2;
 
 pub use gemm_bias_gelu::FusedGemmBiasGeluKernel;
+pub use qwen4_fused_adamw_step::Qwen4FusedAdamwStepKernel;
 pub use qwen4_fused_nf4_lora::Qwen4FusedNf4LoraKernel;
+pub use qwen4_fused_nf4_lora_bwd::{Qwen4FusedLoraGradAbKernel, Qwen4FusedNf4LoraBackwardKernel};
 pub use qwen4_hc_ple::{Qwen4HcCombinePleKernel, Qwen4HcDownInjectKernel, Qwen4HcUpMixKernel};
 pub use qwen4_moe_indirect_gemv::{
     Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectGateUpSwigluKernel,
@@ -45,6 +50,7 @@ pub use qwen4_moe_indirect_q4k::{
     Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel,
 };
 pub use qwen4_moe_router::Qwen4MoeRouterKernel;
+pub use qwen4_shexp_b2::{Qwen4InitStreamsKernel, Qwen4SharedExpGateUpSwiglu2Kernel};
 
 use crate::ptx::builder::{PtxArithmetic, PtxComparison, PtxControl};
 use crate::ptx::{PtxKernel, PtxReg, PtxType};
