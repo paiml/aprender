@@ -4,8 +4,20 @@ use super::{RocmQ4kLaunchPlan, ROCM_Q4K_GEMV_HIP};
 
 #[test]
 fn mhw_rocm_02a_hip_source_handles_wave32_and_wave64_with_u64_ballot() {
-    assert!(ROCM_Q4K_GEMV_HIP.contains("__AMDGCN_WAVEFRONT_SIZE == 64"));
-    assert!(ROCM_Q4K_GEMV_HIP.contains("uint64_t active_mask = __ballot"));
+    let expected_define = "\
+#if defined(__AMDGCN_WAVEFRONT_SIZE) && (__AMDGCN_WAVEFRONT_SIZE == 64)
+#define APR_WAVE_SIZE 64
+#else
+#define APR_WAVE_SIZE 32
+#endif";
+    assert!(
+        ROCM_Q4K_GEMV_HIP.contains(expected_define),
+        "wavefront define block must set APR_WAVE_SIZE 64 on Wave64 and 32 otherwise"
+    );
+    assert!(ROCM_Q4K_GEMV_HIP.contains("uint64_t active_mask = __ballot(row < n);"));
+    assert!(ROCM_Q4K_GEMV_HIP.contains("if ((active_mask & (1ULL << lane)) == 0ULL) { return; }"));
+    assert!(ROCM_Q4K_GEMV_HIP
+        .contains("for (uint32_t sb = lane; sb < num_superblocks; sb += APR_WAVE_SIZE)"));
     let expected_reduce = "\
 #if APR_WAVE_SIZE == 64
     v += __shfl_down(v, 32);
