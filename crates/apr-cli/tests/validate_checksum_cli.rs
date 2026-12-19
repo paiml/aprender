@@ -45,12 +45,12 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
     );
     let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
     assert!(
-        stdout.contains("fold=0fcbfca189851678"),
-        "expected literal XXH64 fold digest on stdout, got: {stdout}"
+        stdout.contains("fold=0fcbfca189851678") && stdout.contains("2 tensors"),
+        "expected literal XXH64 fold digest and 2 tensors on stdout, got: {stdout}"
     );
 
-    // JSON mode on the same leading-zero fold fixture kills `{fold:016x} -> {fold:x}`
-    // and `tensor_count` off-by-one mutations.
+    // JSON mode on the same leading-zero fold fixture kills `{fold:016x} -> {fold:x}`,
+    // `tensor_count` off-by-one, and `total_bytes` mutations (4+2 f32s = 24 bytes).
     let json_out = Command::new(env!("CARGO_BIN_EXE_apr"))
         .args([
             "validate",
@@ -68,8 +68,9 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
     let json_stdout = String::from_utf8(json_out.stdout).expect("utf8 json stdout");
     assert!(
         json_stdout.contains("\"tensor_digest_fold\":\"0fcbfca189851678\"")
-            && json_stdout.contains("\"tensor_count\":2"),
-        "expected zero-padded 16-char fold and tensor_count=2 in JSON, got: {json_stdout}"
+            && json_stdout.contains("\"tensor_count\":2")
+            && json_stdout.contains("\"total_bytes\":24"),
+        "expected zero-padded 16-char fold, tensor_count=2, total_bytes=24 in JSON, got: {json_stdout}"
     );
 
     // Top-level `--json` flag through dispatch (kills `json <-> skip_contract` swap in dispatch.rs:790).
@@ -148,8 +149,72 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
     assert_eq!(strict_out.status.code(), Some(5));
     let strict_err = String::from_utf8_lossy(&strict_out.stderr);
     assert!(
-        strict_err.contains("Strict mode") && strict_err.contains("2 all-zero"),
-        "expected Strict mode with 2 all-zero count on stderr, got: {strict_err}"
+        strict_err.contains("Strict mode: 2 all-zero")
+            && !strict_err.contains("NaN values")
+            && !strict_err.contains("Inf values"),
+        "expected Strict mode with 2 all-zero and no NaN/Inf on stderr, got: {strict_err}"
+    );
+    // `--strict --json` without `--skip-contract` hits the JSON strict gate at :419-425.
+    let strict_json = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args([
+            "validate",
+            zero_gguf.path().to_str().expect("utf8"),
+            "--strict",
+            "--json",
+        ])
+        .output()
+        .expect("spawn apr validate --strict --json");
+    assert_eq!(strict_json.status.code(), Some(5));
+    let sj_err = String::from_utf8_lossy(&strict_json.stderr);
+    assert!(
+        sj_err.contains("Strict mode: 2 all-zero")
+            && !sj_err.contains("NaN values")
+            && !sj_err.contains("Inf values"),
+        "expected JSON strict mode 2 all-zero error, got: {sj_err}"
+    );
+
+    // Mixed 2-tensor GGUF (1 healthy + 1 all-zero) kills `failed_tensor_count -> tensor_count`
+    // and `all_zero_tensors.len() -> tensor_count` at :294 and :465.
+    let mut mixed_gguf = NamedTempFile::with_suffix(".gguf").expect("mixed gguf");
+    let mh = GgufTensor {
+        name: "h.weight".to_string(),
+        shape: vec![4],
+        dtype: GgmlType::F32,
+        data: [1.0f32, 2.0, 3.0, 4.0]
+            .iter()
+            .flat_map(|f| f.to_le_bytes())
+            .collect(),
+    };
+    let mz = GgufTensor {
+        name: "z.weight".to_string(),
+        shape: vec![4],
+        dtype: GgmlType::F32,
+        data: vec![0u8; 16],
+    };
+    export_tensors_to_gguf(&mut mixed_gguf, &[mh, mz], &meta).expect("export mixed gguf");
+    let mix_plain = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args(["validate", mixed_gguf.path().to_str().expect("utf8")])
+        .output()
+        .expect("spawn apr validate mixed plain");
+    assert_eq!(mix_plain.status.code(), Some(5));
+    let mp_err = String::from_utf8_lossy(&mix_plain.stderr);
+    assert!(
+        mp_err.contains("1 tensors failed validation") && !mp_err.contains("Strict mode"),
+        "mixed plain validate must report 1 failed tensor (not 2), got: {mp_err}"
+    );
+    let mix_strict = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args([
+            "validate",
+            mixed_gguf.path().to_str().expect("utf8"),
+            "--strict",
+        ])
+        .output()
+        .expect("spawn apr validate mixed strict");
+    assert_eq!(mix_strict.status.code(), Some(5));
+    let ms_err = String::from_utf8_lossy(&mix_strict.stderr);
+    assert!(
+        ms_err.contains("Strict mode: 1 all-zero") && !ms_err.contains("NaN values"),
+        "mixed strict validate must report 1 all-zero tensor (not 2), got: {ms_err}"
     );
     // `--strict --skip-contract` in text mode exits 0 (kills dropping `!skip_contract` at :446).
     let bypass_txt = Command::new(env!("CARGO_BIN_EXE_apr"))
@@ -212,8 +277,34 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
     assert_eq!(nan_strict.status.code(), Some(5));
     let ns_err = String::from_utf8_lossy(&nan_strict.stderr);
     assert!(
-        ns_err.contains("Strict mode") && ns_err.contains("NaN"),
-        "expected Strict mode NaN error, got: {ns_err}"
+        ns_err.contains("Strict mode") && ns_err.contains("1 NaN values"),
+        "expected Strict mode 1 NaN values error, got: {ns_err}"
+    );
+    // Inf tensor `--strict` covers :288-290 Inf branch.
+    let mut inf_gguf = NamedTempFile::with_suffix(".gguf").expect("inf gguf");
+    let it = GgufTensor {
+        name: "i.weight".to_string(),
+        shape: vec![4],
+        dtype: GgmlType::F32,
+        data: [f32::INFINITY, 1.0, 2.0, 3.0]
+            .iter()
+            .flat_map(|f| f.to_le_bytes())
+            .collect(),
+    };
+    export_tensors_to_gguf(&mut inf_gguf, &[it], &meta).expect("export inf gguf");
+    let inf_strict = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args([
+            "validate",
+            inf_gguf.path().to_str().expect("utf8"),
+            "--strict",
+        ])
+        .output()
+        .expect("spawn apr validate inf --strict");
+    assert_eq!(inf_strict.status.code(), Some(5));
+    let is_err = String::from_utf8_lossy(&inf_strict.stderr);
+    assert!(
+        is_err.contains("Strict mode") && is_err.contains("1 Inf values"),
+        "expected Strict mode 1 Inf values error, got: {is_err}"
     );
     let skip_ok = Command::new(env!("CARGO_BIN_EXE_apr"))
         .args([
