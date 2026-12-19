@@ -2,7 +2,10 @@
 use crate::axioms::{compute_axiom_set_sha256, AxiomEntry, AxiomScanResult, AxiomScanner};
 use crate::ontology::rdf::{Graph, Term, ONT_BASE, RDF_TYPE};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 /// Vocabulary IRI under `https://ont.paiml.dev/v1alpha1/axiom/<name>`.
 #[must_use]
 pub fn axiom(name: &str) -> String {
@@ -60,7 +63,7 @@ pub fn scan_workspace_axioms(workspace_root: &Path) -> Result<(AxiomScanResult, 
         let res = AxiomScanner::scan_crate_dir(name, dir)?;
         files_scanned += res.files_scanned; all_entries.extend(res.entries);
     }
-    all_entries.sort(); all_entries.dedup();
+    all_entries.sort();
     let axiom_set_sha256 = compute_axiom_set_sha256(&all_entries);
     Ok((AxiomScanResult { entries: all_entries, axiom_set_sha256, files_scanned }, crate_dirs.len()))
 }
@@ -68,13 +71,18 @@ pub fn scan_workspace_axioms(workspace_root: &Path) -> Result<(AxiomScanResult, 
 #[must_use]
 #[rustfmt::skip]
 pub fn parse_axiom_baseline(raw: &str) -> BTreeSet<String> { raw.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect() }
-/// Return sorted canonical keys present in `scan` that are NOT in `baseline`.
+/// Expand `scan.entries` into occurrence-indexed keys (`base`, `base#2`, ...) so a 3rd unsafe in a fn fails `--check`.
 #[must_use]
 #[rustfmt::skip]
-pub fn diff_unledgered_axioms(scan: &AxiomScanResult, baseline: &BTreeSet<String>) -> Vec<String> {
-    let mut missing: Vec<String> = scan.entries.iter().map(canonical_axiom_key).filter(|k| !baseline.contains(k)).collect();
-    missing.sort(); missing.dedup(); missing
+pub fn canonical_axiom_keys(scan: &AxiomScanResult) -> Vec<String> {
+    let mut c: BTreeMap<String, usize> = BTreeMap::new();
+    let mut out: Vec<String> = scan.entries.iter().map(|e| { let b = canonical_axiom_key(e); let n = c.entry(b.clone()).and_modify(|x| *x += 1).or_insert(1); if *n == 1 { b } else { format!("{b}#{n}") } }).collect();
+    out.sort(); out
 }
+/// Return sorted occurrence-indexed keys present in `scan` that are NOT in `baseline`.
+#[must_use]
+#[rustfmt::skip]
+pub fn diff_unledgered_axioms(scan: &AxiomScanResult, baseline: &BTreeSet<String>) -> Vec<String> { canonical_axiom_keys(scan).into_iter().filter(|k| !baseline.contains(k)).collect() }
 #[cfg(test)]
 #[path = "axioms_tests.rs"]
 mod tests;

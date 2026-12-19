@@ -261,6 +261,7 @@ fn scans_multi_crate_workspace_skips_non_crates_and_dedups_sorted_diff() {
         missing,
         vec![
             "alpha\tsrc/lib.rs\tdup_fn\tunsafe_block".to_string(),
+            "alpha\tsrc/lib.rs\tdup_fn\tunsafe_block#2".to_string(),
             "zeta\tsrc/lib.rs\tz_fn\tcontract_allow".to_string(),
             "zeta\tsrc/lib.rs\tz_fn\tunsafe_block".to_string(),
         ]
@@ -437,4 +438,38 @@ fn pins_safety_comment_line1_semicolon_spoof_and_detail_in_set_sha() {
             "case {idx} safety_comment mismatch"
         );
     }
+}
+
+#[test]
+fn diff_unledgered_axioms_catches_third_unsafe_block_in_same_fn() {
+    let multi = tempfile::tempdir().unwrap();
+    let mc = multi.path().join("crates/m/src");
+    std::fs::create_dir_all(&mc).unwrap();
+    std::fs::write(
+        multi.path().join("crates/m/Cargo.toml"),
+        "[package]\nname=\"m\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mc.join("lib.rs"),
+        "pub fn f() { unsafe { let _ = 1; } unsafe { let _ = 2; } }\n",
+    )
+    .unwrap();
+    let (scan2, _) = scan_workspace_axioms(multi.path()).unwrap();
+    let base2: BTreeSet<String> = canonical_axiom_keys(&scan2).into_iter().collect();
+    assert_eq!(base2.len(), 2, "two unsafe blocks in f: {base2:?}");
+    assert!(diff_unledgered_axioms(&scan2, &base2).is_empty());
+
+    std::fs::write(
+        mc.join("lib.rs"),
+        "pub fn f() { unsafe { let _ = 1; } unsafe { let _ = 2; } unsafe { let _ = 3; } }\n",
+    )
+    .unwrap();
+    let (scan3, _) = scan_workspace_axioms(multi.path()).unwrap();
+    let added = diff_unledgered_axioms(&scan3, &base2);
+    assert_eq!(
+        added,
+        vec!["m\tsrc/lib.rs\tf\tunsafe_block#3".to_string()],
+        "3rd unsafe block in ledgered fn must be flagged"
+    );
 }
