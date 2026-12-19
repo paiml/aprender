@@ -355,7 +355,7 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
     std::fs::create_dir_all(&ec).unwrap();
     std::fs::write(
         ec.join("warn.yaml"),
-        "equations:\n  e1:\n    postconditions:\n      - \"x > 0\"\n",
+        "equations:\n  e1:\n    postconditions: []\n",
     )
     .unwrap();
     std::fs::write(enotdir_ws.path().join("src"), b"not a directory").unwrap();
