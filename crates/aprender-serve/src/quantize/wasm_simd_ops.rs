@@ -34,7 +34,7 @@ mod imp {
     use core::arch::wasm32::*;
 
     #[inline]
-    fn exp_f32x4(x: v128) -> v128 {
+    pub(crate) fn exp_f32x4(x: v128) -> v128 {
         let xc = f32x4_max(f32x4_min(x, f32x4_splat(EXP_MAX)), f32x4_splat(EXP_MIN));
         let k = f32x4_nearest(f32x4_mul(xc, f32x4_splat(LOG2_E)));
         let r = f32x4_sub(
@@ -159,7 +159,7 @@ mod imp {
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub(crate) use imp::{
-    apply_rope_rotation_wasm_simd128, fused_swiglu_wasm_simd128, softmax_wasm_simd128,
+    apply_rope_rotation_wasm_simd128, exp_f32x4, fused_swiglu_wasm_simd128, softmax_wasm_simd128,
 };
 
 #[cfg(test)]
