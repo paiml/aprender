@@ -344,4 +344,17 @@ fn pins_safety_comment_line1_semicolon_spoof_and_detail_in_set_sha() {
         ra.axiom_set_sha256, rb.axiom_set_sha256,
         "differing allow detail must change axiom_set_sha256"
     );
+
+    // 4) Stale `// SAFETY:` above code, then multi-line `/* note */` block, then `unsafe`:
+    //    must be Some(false) (kills deleting `*in_block = false;` at axioms.rs:49).
+    let c4 = dir.path().join("c4");
+    std::fs::create_dir_all(c4.join("src")).unwrap();
+    std::fs::write(
+        c4.join("src/lib.rs"),
+        "pub fn k() {\n    // SAFETY: stale\n    let _x = 1;\n    /* multi\n       line note */\n    unsafe { core::hint::black_box(1); }\n}\n",
+    )
+    .unwrap();
+    let r4 = AxiomScanner::scan_crate_dir("c4", &c4).unwrap();
+    assert_eq!(r4.entries.len(), 1);
+    assert_eq!(r4.entries[0].has_safety_comment, Some(false));
 }
