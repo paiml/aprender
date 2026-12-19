@@ -111,6 +111,30 @@ fn dn4_rejects_zero_n_ff() {
 }
 
 #[test]
+#[should_panic(expected = "n_ff must be positive multiple of 32")]
+fn dn4_rejects_unaligned_n_ff() {
+    let _ = Qwen4MoeIndirectDownShared4Kernel::new(32, 33, 4, 1);
+}
+
+#[test]
+#[should_panic(expected = "invalid MoE dims")]
+fn dn4_rejects_zero_experts() {
+    let _ = Qwen4MoeIndirectDownShared4Kernel::new(32, 32, 0, 2);
+}
+
+#[test]
+#[should_panic(expected = "invalid MoE dims")]
+fn dn4_rejects_zero_top_k() {
+    let _ = Qwen4MoeIndirectDownShared4Kernel::new(32, 32, 4, 0);
+}
+
+#[test]
+#[should_panic(expected = "qwen4 moe b4 row_bytes overflow")]
+fn dn4_rejects_row_bytes_overflow() {
+    let _ = Qwen4MoeIndirectDownShared4Kernel::new(1, 4_042_322_176, 4, 1);
+}
+
+#[test]
 #[should_panic(expected = "invalid MoE dims")]
 fn dn4_rejects_zero_n_embd() {
     let _ = Qwen4MoeIndirectDownShared4Kernel::new(0, 32, 4, 2);

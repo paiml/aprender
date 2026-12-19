@@ -114,7 +114,7 @@ impl Kernel for Qwen4MoeIndirectGateUpSwiglu4Kernel {
     }
 }
 
-/// B=4 Weight-Reusing Q8_0 Indirect-Dispatch Top-K MoE Down+Shared Expert Kernel.
+/// B=4 Weight-Reusing Q8_0 Indirect-Dispatch Top-K MoE Down+Shared Expert Kernel (broadcasts one scalar `shexp_gate_ptr` across all 4 tokens).
 #[derive(Debug, Clone, Copy)]
 #[rustfmt::skip]
 pub struct Qwen4MoeIndirectDownShared4Kernel { n_embd: u32, n_ff: u32, num_experts: u32, top_k: u32 }
