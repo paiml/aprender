@@ -382,6 +382,10 @@ fn pins_safety_comment_line1_semicolon_spoof_and_detail_in_set_sha() {
             "pub fn b5() {\n    /* SAFETY: ok */ let _x = 1;\n    unsafe { core::hint::black_box(1); }\n}\n",
             false,
         ),
+        (
+            "pub fn b6() {\n    /* SAFETY: a\n     * b\n     * c */\n    unsafe { core::hint::black_box(1); }\n}\n",
+            true,
+        ),
     ]
     .iter()
     .enumerate()
