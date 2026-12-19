@@ -127,14 +127,41 @@ fn mhw_metal_01_new_enforces_macos_guard() {
         "OwnedQuantizedModelMetal::new must succeed on macOS"
     );
 
-    // from_plan must preserve Some(plan) (kills mmap_plan: None mutant)
+    // Second slice OOB must fail closed (kills slices.iter().take(1) mutant)
+    let second_oob = vec![
+        MetalTensorSlice {
+            name: "ok".into(),
+            byte_offset: 0,
+            byte_len: APPLE_SILICON_PAGE_BYTES,
+        },
+        MetalTensorSlice {
+            name: "oob2".into(),
+            byte_offset: APPLE_SILICON_PAGE_BYTES,
+            byte_len: 2 * APPLE_SILICON_PAGE_BYTES,
+        },
+    ];
+    assert!(MetalMmapPlan::build(
+        0x4000,
+        2 * APPLE_SILICON_PAGE_BYTES,
+        2 * APPLE_SILICON_PAGE_BYTES,
+        second_oob,
+    )
+    .is_err());
+
+    // from_plan must preserve exact plan contents including slices (kills zeroed-plan mutant)
+    let kept_slices = vec![MetalTensorSlice {
+        name: "blk.0.attn_q.weight".into(),
+        byte_offset: 0,
+        byte_len: APPLE_SILICON_PAGE_BYTES,
+    }];
     let plan = MetalMmapPlan::build(
         0x4000,
         APPLE_SILICON_PAGE_BYTES,
         APPLE_SILICON_PAGE_BYTES,
-        vec![],
+        kept_slices,
     )
     .expect("valid plan");
+    let expected_plan = plan.clone();
     let model2 = OwnedQuantizedModel {
         config: GGUFConfig {
             architecture: "test".to_string(),
@@ -177,5 +204,5 @@ fn mhw_metal_01_new_enforces_macos_guard() {
         cached_weight_names: std::sync::Mutex::new(std::collections::HashSet::new()),
     };
     let wrapped = OwnedQuantizedModelMetal::from_plan(model2, plan);
-    assert!(wrapped.mmap_plan().is_some());
+    assert_eq!(wrapped.mmap_plan(), Some(&expected_plan));
 }
