@@ -233,12 +233,19 @@ fn swiglu_refuses_zero_n() {
 
 #[test]
 fn hc_aux_ptx_preserves_u32_dims_above_u16_max() {
-    // Kill u16-truncation mutants on every dimension embedded into PTX across all 4 kernels.
+    // Kill u16-truncation mutants on every u32 dimension and f32 reciprocal (1.0 / dim) in PTX.
+    let inv_65537 = format!("0F{:08X}", (1.0f32 / 65537.0f32).to_bits());
+    let inv_65536 = format!("0F{:08X}", (1.0f32 / 65536.0f32).to_bits());
+    let inv_65538 = format!("0F{:08X}", (1.0f32 / 65538.0f32).to_bits());
+    assert_eq!(inv_65537, "0F377FFF00");
+    assert_eq!(inv_65536, "0F37800000");
+
     let rms_65537 = Qwen4PerStreamRmsNormKernel::new(1, 65537, 1e-6).emit_ptx();
     assert!(rms_65537.contains("mov.u32 %r2, 65537;"));
-    assert!(Qwen4PerStreamRmsNormKernel::new(1, 65536, 1e-6)
-        .emit_ptx()
-        .contains("mov.u32 %r2, 65536;"));
+    assert!(rms_65537.contains(&inv_65537));
+    let rms_65536 = Qwen4PerStreamRmsNormKernel::new(1, 65536, 1e-6).emit_ptx();
+    assert!(rms_65536.contains("mov.u32 %r2, 65536;"));
+    assert!(rms_65536.contains(&inv_65536));
     assert!(Qwen4PerStreamRmsNormKernel::new(1, u32::MAX - 255, 1e-6)
         .emit_ptx()
         .contains("mov.u32 %r2, 4294967040;"));
@@ -246,9 +253,11 @@ fn hc_aux_ptx_preserves_u32_dims_above_u16_max() {
     let pd_both = Qwen4HcPostDownKernel::new(65537, 65538).emit_ptx();
     assert!(pd_both.contains("mov.u32 %r4, 131075;"));
     assert!(pd_both.contains("mov.u32 %r5, 65537;"));
+    assert!(pd_both.contains(&inv_65538));
     let pd_c = Qwen4HcPostDownKernel::new(1, 65537).emit_ptx();
     assert!(pd_c.contains("mov.u32 %r4, 65538;"));
     assert!(pd_c.contains("mov.u32 %r5, 1;"));
+    assert!(pd_c.contains(&inv_65537));
     let pd_max = Qwen4HcPostDownKernel::new(u32::MAX - 1, 1).emit_ptx();
     assert!(pd_max.contains("mov.u32 %r4, 4294967295;"));
     assert!(pd_max.contains("mov.u32 %r5, 4294967294;"));
@@ -256,9 +265,11 @@ fn hc_aux_ptx_preserves_u32_dims_above_u16_max() {
     let ms_c = Qwen4HcStreamMixSumKernel::new(65537, 1).emit_ptx();
     assert!(ms_c.contains("mov.u32 %r4, 1;"));
     assert!(ms_c.contains("mov.u32 %r6, 65537;"));
+    assert!(ms_c.contains(&inv_65537));
     let ms_both = Qwen4HcStreamMixSumKernel::new(65536, 65535).emit_ptx();
     assert!(ms_both.contains("mov.u32 %r4, 65535;"));
     assert!(ms_both.contains("mov.u32 %r6, 65536;"));
+    assert!(ms_both.contains(&inv_65536));
     let ms_max = Qwen4HcStreamMixSumKernel::new(1, u32::MAX).emit_ptx();
     assert!(ms_max.contains("mov.u32 %r4, 4294967295;"));
     assert!(ms_max.contains("mov.u32 %r6, 1;"));
