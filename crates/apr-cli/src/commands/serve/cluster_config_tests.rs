@@ -1,0 +1,226 @@
+//! FUJ-15 (#8079): Tests for `--tp auto|N` (dual W5700X) and `--cluster` (`lambda-labs` + `gx10`).
+
+use super::*;
+use crate::commands::serve::ServerConfig;
+
+#[test]
+fn tp_auto_and_explicit_resolve_dual_w5700x_and_fail_closed_on_shortage() {
+    // Default (no --tp, no --cluster) -> SingleDevice.
+    assert_eq!(
+        resolve_serve_topology(None, None, 2, 40).expect("default"),
+        ServeTopologyPlan::SingleDevice
+    );
+
+    // `intel` dual AMD W5700X (`available_gpus = 2`) with `--tp auto` -> world_size=2.
+    assert_eq!(
+        resolve_serve_topology(Some("auto"), None, 2, 40).expect("tp auto"),
+        ServeTopologyPlan::LocalTensorParallel { world_size: 2 }
+    );
+
+    // Single GPU host with `--tp auto` -> SingleDevice.
+    assert_eq!(
+        resolve_serve_topology(Some("auto"), None, 1, 40).expect("tp auto 1 gpu"),
+        ServeTopologyPlan::SingleDevice
+    );
+
+    // 4-GPU host with `--tp auto`, `"  AUTO  "`, `--tp 2`, `--tp 3`, and 0-GPU auto (kills hardcoded world_size=2 & trim).
+    assert_eq!(
+        resolve_serve_topology(Some("auto"), None, 4, 40).expect("tp auto 4"),
+        ServeTopologyPlan::LocalTensorParallel { world_size: 4 }
+    );
+    assert_eq!(
+        resolve_serve_topology(Some("  AUTO  "), None, 4, 40).expect("trimmed AUTO"),
+        ServeTopologyPlan::LocalTensorParallel { world_size: 4 }
+    );
+    assert_eq!(
+        resolve_serve_topology(Some("2"), None, 4, 40).expect("tp 2 of 4"),
+        ServeTopologyPlan::LocalTensorParallel { world_size: 2 }
+    );
+    assert_eq!(
+        resolve_serve_topology(Some("3"), None, 4, 40).expect("tp 3 of 4"),
+        ServeTopologyPlan::LocalTensorParallel { world_size: 3 }
+    );
+    assert_eq!(
+        resolve_serve_topology(Some("auto"), None, 0, 40).expect("tp auto 0 gpus"),
+        ServeTopologyPlan::SingleDevice
+    );
+
+    // Explicit `--tp 1` -> SingleDevice; `--tp 2` -> LocalTensorParallel(2).
+    assert_eq!(
+        resolve_serve_topology(Some("1"), None, 2, 40).expect("tp 1"),
+        ServeTopologyPlan::SingleDevice
+    );
+    assert_eq!(
+        resolve_serve_topology(Some("2"), None, 2, 40).expect("tp 2"),
+        ServeTopologyPlan::LocalTensorParallel { world_size: 2 }
+    );
+
+    // Explicit `--tp 4` on 2-GPU host -> BackendUnavailable (exit 14).
+    let err = resolve_serve_topology(Some("4"), None, 2, 40).expect_err("4 > 2");
+    assert!(
+        matches!(err, CliError::BackendUnavailable(_)),
+        "got {err:?}"
+    );
+    assert_eq!(err.exit_code_value(), 14);
+
+    // `--tp 0` and non-numeric `--tp foo` -> InvalidInput (exit 4).
+    assert_eq!(
+        resolve_serve_topology(Some("0"), None, 2, 40)
+            .expect_err("tp 0")
+            .exit_code_value(),
+        4
+    );
+    assert_eq!(
+        resolve_serve_topology(Some("foo"), None, 2, 40)
+            .expect_err("tp foo")
+            .exit_code_value(),
+        4
+    );
+}
+
+#[test]
+fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() {
+    // `lambda-labs` + `gx10` 10G LAN 2-node cluster across 41 layers -> [0..21), [21..41).
+    let plan = resolve_serve_topology(None, Some("lambda-labs:9000,gx10:9001"), 1, 41)
+        .expect("2-node cluster");
+    assert_eq!(
+        plan,
+        ServeTopologyPlan::DistributedCluster {
+            peers: vec![
+                ClusterPeer {
+                    host: "lambda-labs".into(),
+                    port: 9000
+                },
+                ClusterPeer {
+                    host: "gx10".into(),
+                    port: 9001
+                },
+            ],
+            stages: vec![(0, 21), (21, 41)],
+        }
+    );
+
+    // 3-node x 41-layer uneven split (rem=2 -> 14, 14, 13; kills `idx < rem -> idx < 1`) + whitespace trim.
+    let split3 = resolve_serve_topology(None, Some(" n0:9000 , n1:9001 , n2:9002 "), 1, 41)
+        .expect("3-node cluster");
+    assert_eq!(
+        split3,
+        ServeTopologyPlan::DistributedCluster {
+            peers: vec![
+                ClusterPeer {
+                    host: "n0".into(),
+                    port: 9000
+                },
+                ClusterPeer {
+                    host: "n1".into(),
+                    port: 9001
+                },
+                ClusterPeer {
+                    host: "n2".into(),
+                    port: 9002
+                },
+            ],
+            stages: vec![(0, 14), (14, 28), (28, 41)],
+        }
+    );
+
+    // Case-insensitive duplicate peer, trailing comma, empty cluster all fail closed with clear messages.
+    let dup_ci = resolve_serve_topology(None, Some("A:9000,a:9000"), 1, 40)
+        .expect_err("case-insensitive duplicate");
+    assert_eq!(dup_ci.exit_code_value(), 4);
+    assert!(
+        dup_ci.to_string().contains("duplicate peer"),
+        "got {dup_ci}"
+    );
+    let trail =
+        resolve_serve_topology(None, Some("a:9000,b:9001,"), 1, 40).expect_err("trailing comma");
+    assert_eq!(trail.exit_code_value(), 4);
+    assert!(
+        trail.to_string().contains("must be `host:port`"),
+        "got {trail}"
+    );
+    let empty_cl = resolve_serve_topology(None, Some(""), 1, 40).expect_err("empty cluster");
+    assert_eq!(empty_cl.exit_code_value(), 4);
+    assert!(
+        empty_cl.to_string().contains("must be `host:port`"),
+        "got {empty_cl}"
+    );
+
+    // Combining --tp and --cluster fails closed.
+    assert!(resolve_serve_topology(Some("auto"), Some("a:9000,b:9001"), 2, 40).is_err());
+
+    // Duplicate peers, < 2 peers, port 0, missing port, empty host, whitespace host, 0 layers all fail closed.
+    assert!(resolve_serve_topology(None, Some("a:9000,a:9000"), 1, 40).is_err());
+    assert!(resolve_serve_topology(None, Some("a:9000"), 1, 40).is_err());
+    assert!(resolve_serve_topology(None, Some("a:0,b:9001"), 1, 40).is_err());
+    assert!(resolve_serve_topology(None, Some("a,b:9001"), 1, 40).is_err());
+    assert_eq!(
+        resolve_serve_topology(None, Some(":9000,b:9001"), 1, 40)
+            .expect_err("empty host")
+            .exit_code_value(),
+        4
+    );
+    let colon_err = resolve_serve_topology(None, Some("a:9000:1,b:9001"), 1, 40)
+        .expect_err("extra colon in host");
+    assert_eq!(colon_err.exit_code_value(), 4);
+    assert!(
+        colon_err.to_string().contains("invalid host"),
+        "got {colon_err}"
+    );
+    let bad_port =
+        resolve_serve_topology(None, Some("a:bad,b:9001"), 1, 40).expect_err("non-numeric port");
+    assert_eq!(bad_port.exit_code_value(), 4);
+    assert!(
+        bad_port.to_string().contains("invalid port"),
+        "got {bad_port}"
+    );
+    assert!(resolve_serve_topology(None, Some("bad host:9000,b:9001"), 1, 40).is_err());
+    assert!(resolve_serve_topology(None, Some("a:9000,b:9001"), 1, 0).is_err());
+    assert_eq!(
+        resolve_serve_topology(Some("1"), None, 2, 0)
+            .expect_err("0 layers with --tp 1")
+            .exit_code_value(),
+        4
+    );
+
+    // Exact peers == total_layers accepted (kills `>=` mutant on `peers.len() > total_layers`).
+    let eq_layers =
+        resolve_serve_topology(None, Some("a:9000,b:9001"), 1, 2).expect("2 peers == 2 layers");
+    assert_eq!(
+        eq_layers,
+        ServeTopologyPlan::DistributedCluster {
+            peers: vec![
+                ClusterPeer {
+                    host: "a".into(),
+                    port: 9000
+                },
+                ClusterPeer {
+                    host: "b".into(),
+                    port: 9001
+                },
+            ],
+            stages: vec![(0, 1), (1, 2)],
+        }
+    );
+
+    // More peers than layers -> BackendUnavailable (exit 14).
+    let too_many = resolve_serve_topology(None, Some("a:9000,b:9001,c:9002"), 1, 2)
+        .expect_err("3 peers > 2 layers");
+    assert_eq!(too_many.exit_code_value(), 14);
+
+    // ServerConfig exposes tensor_parallel and cluster fields cleanly.
+    let mut cfg = ServerConfig::default();
+    assert_eq!(cfg.tensor_parallel, None);
+    assert_eq!(cfg.cluster, None);
+    cfg.tensor_parallel = Some("auto".into());
+    assert_eq!(
+        resolve_serve_topology(
+            cfg.tensor_parallel.as_deref(),
+            cfg.cluster.as_deref(),
+            2,
+            40
+        )
+        .expect("from ServerConfig"),
+        ServeTopologyPlan::LocalTensorParallel { world_size: 2 }
+    );
+}
