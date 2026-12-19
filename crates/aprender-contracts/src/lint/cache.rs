@@ -31,26 +31,21 @@ pub struct CacheKeyInput<'a> {
 
 /// Cache entry for one contract's lint results (integrity-checked via `payload_sha256`).
 #[derive(Debug, Serialize, Deserialize)]
-pub struct CacheEntry {
-    pub content_hash: String,
-    pub payload_sha256: String,
-    pub findings: Vec<LintFinding>,
-}
+#[rustfmt::skip]
+pub struct CacheEntry { pub content_hash: String, pub payload_sha256: String, pub findings: Vec<LintFinding> }
 
 /// Trust provenance derived from cache usage (`clean: false` on any cache hit).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CacheTrust {
-    pub clean: bool,
-    pub cache_hits: usize,
-}
+#[rustfmt::skip]
+pub struct CacheTrust { pub clean: bool, pub cache_hits: usize }
+
+#[rustfmt::skip]
+impl Default for CacheTrust { fn default() -> Self { Self { clean: true, cache_hits: 0 } } }
 
 /// Cache statistics.
 #[derive(Debug, Clone, Default)]
-pub struct CacheStats {
-    pub total: usize,
-    pub hits: usize,
-    pub misses: usize,
-}
+#[rustfmt::skip]
+pub struct CacheStats { pub total: usize, pub hits: usize, pub misses: usize }
 
 impl CacheStats {
     #[allow(clippy::cast_precision_loss)]
@@ -112,10 +107,16 @@ pub fn contract_cache_key(
         .and_then(|p| std::fs::read(p).ok())
         .map(|b| sha256_hex(&b))
         .unwrap_or_default();
-    let ontology_sha = std::fs::read(contract_dir.join("ontology.yaml"))
-        .ok()
-        .map(|b| sha256_hex(&b))
-        .unwrap_or_default();
+    let mut ont_hasher = Sha256::new();
+    for name in ["ontology.yaml", "ontology.ofn", "tbox-report.json"] {
+        if let Ok(b) = std::fs::read(contract_dir.join(name)) {
+            ont_hasher.update((name.len() as u64).to_le_bytes());
+            ont_hasher.update(name.as_bytes());
+            ont_hasher.update((b.len() as u64).to_le_bytes());
+            ont_hasher.update(&b);
+        }
+    }
+    let ontology_sha = format!("{:x}", ont_hasher.finalize());
     let artifact_sha = serde_yaml::from_str::<serde_yaml::Value>(yaml_content)
         .ok()
         .and_then(|v| {

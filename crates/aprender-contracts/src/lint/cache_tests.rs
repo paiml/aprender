@@ -285,3 +285,65 @@ fn contract_cache_key_invalidates_on_ontology_binding_and_artifact_changes() {
         "artifact byte mutation must invalidate cache key"
     );
 }
+
+#[test]
+fn run_lint_populates_cache_trust_clean_false_on_warm_hit_and_true_on_no_cache() {
+    let ws = tempfile::tempdir().unwrap();
+    let cdir = ws.path().join("contracts");
+    std::fs::create_dir_all(&cdir).unwrap();
+    std::fs::write(
+        cdir.join("demo-v1.yaml"),
+        "metadata:\n  version: \"1.0.0\"\n  kind: schema\n  description: demo\n  references:\n    - \"x\"\n",
+    )
+    .unwrap();
+
+    let cfg_warm = crate::lint::LintConfig::new(&cdir, None, 0.0);
+    let r1 = crate::lint::run_lint(&cfg_warm);
+    assert_eq!(
+        r1.cache_trust,
+        CacheTrust {
+            clean: true,
+            cache_hits: 0
+        }
+    );
+    let r2 = crate::lint::run_lint(&cfg_warm);
+    assert_eq!(
+        r2.cache_trust,
+        CacheTrust {
+            clean: false,
+            cache_hits: 1
+        }
+    );
+    let mut cfg_cold = crate::lint::LintConfig::new(&cdir, None, 0.0);
+    cfg_cold.no_cache = true;
+    let r3 = crate::lint::run_lint(&cfg_cold);
+    assert_eq!(
+        r3.cache_trust,
+        CacheTrust {
+            clean: true,
+            cache_hits: 0
+        }
+    );
+}
+
+#[test]
+fn contract_cache_key_invalidates_on_tbox_inputs_ofn_and_report() {
+    let ws = tempfile::tempdir().unwrap();
+    let cdir = ws.path().join("contracts");
+    std::fs::create_dir_all(&cdir).unwrap();
+    let ofn = cdir.join("ontology.ofn");
+    let tbox = cdir.join("tbox-report.json");
+    std::fs::write(&ofn, b"ofn: v1").unwrap();
+    std::fs::write(&tbox, b"{\"tbox\":1}").unwrap();
+    let yaml = "metadata:\n  id: d\n";
+    let k0 = contract_cache_key(yaml, "r", &cdir, None);
+    std::fs::write(&ofn, b"ofn: v2").unwrap();
+    let k1 = contract_cache_key(yaml, "r", &cdir, None);
+    assert_ne!(k0, k1, "ontology.ofn mutation must invalidate cache key");
+    std::fs::write(&tbox, b"{\"tbox\":2}").unwrap();
+    let k2 = contract_cache_key(yaml, "r", &cdir, None);
+    assert_ne!(
+        k1, k2,
+        "tbox-report.json mutation must invalidate cache key"
+    );
+}

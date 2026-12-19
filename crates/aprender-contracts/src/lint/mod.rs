@@ -541,6 +541,9 @@ pub struct LintReport {
     pub findings: Vec<LintFinding>,
     #[serde(skip)]
     pub cache_stats: cache::CacheStats,
+    /// Cache trust provenance (`clean: false` on any cache hit; `true` on `--no-cache` cold recheck).
+    #[serde(default)]
+    pub cache_trust: cache::CacheTrust,
     /// Per-contract processing times: `(contract_stem, duration_ms)`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contract_timings: Vec<(String, u64)>,
@@ -688,7 +691,18 @@ fn store_findings_in_cache(
 ) {
     let mut overrides: Vec<_> = config.severity_overrides.iter().collect();
     overrides.sort_by_key(|(k, _)| *k);
-    let rule_cfg = format!("{overrides:?}{:?}", config.strict);
+    let rule_cfg = format!(
+        "{overrides:?}|s={}|ms={}|sf={:?}|sup={:?}/{:?}/{:?}|ml={:?}|stb={}/{}",
+        config.strict,
+        config.min_score.to_bits(),
+        config.severity_filter,
+        config.suppressed_findings,
+        config.suppressed_rules,
+        config.suppressed_files,
+        config.min_level,
+        config.strict_test_binding,
+        config.strict_test_binding_only,
+    );
     for (stem, _) in contracts {
         stats.total += 1;
         let yaml_path = config.contract_dir.join(format!("{stem}.yaml"));
@@ -1035,12 +1049,14 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
 
     let passed = gates.iter().all(|g| g.passed || g.skipped);
 
+    let cache_trust = stats.trust(config.no_cache);
     let mut report = LintReport {
         passed,
         gates,
         total_duration_ms: u64::try_from(overall_start.elapsed().as_millis()).unwrap_or(u64::MAX),
         findings: all_findings,
         cache_stats: stats,
+        cache_trust,
         contract_timings,
         verdict: Verdict::Unknown(crate::ontology::verdict::Reason::NotArmed),
         armed_gates: Vec::new(),
