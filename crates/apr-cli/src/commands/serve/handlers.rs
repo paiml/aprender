@@ -36,7 +36,79 @@ struct WgpuInferenceState {
     num_layers: usize,
     vocab_size: usize,
     hidden_dim: usize,
+    model_id: String,
 }
+
+/// FUJ-11: Resolve an honest OpenAI response `model` ID (never hardcoded `"qwen-wgpu"`).
+pub(crate) fn resolve_serve_model_id(
+    requested: Option<&str>,
+    loaded_name: Option<&str>,
+    loaded_arch: Option<&str>,
+) -> String {
+    for cand in [requested, loaded_name, loaded_arch].into_iter().flatten() {
+        let trimmed = cand.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    "unknown".to_string()
+}
+
+/// FUJ-11: Format one OpenAI SSE `chat.completion.chunk` payload with an honest `model` ID.
+#[must_use]
+pub(crate) fn format_openai_sse_chunk(id: &str, model: &str, text: &str) -> String {
+    serde_json::json!({
+        "id": id, "object": "chat.completion.chunk", "model": model,
+        "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": serde_json::Value::Null}]
+    })
+    .to_string()
+}
+
+/// FUJ-11: Format the terminal OpenAI SSE `chat.completion.chunk` payload with `finish_reason` and usage.
+#[must_use]
+pub(crate) fn format_openai_sse_done_chunk(
+    id: &str,
+    model: &str,
+    prompt_len: usize,
+    completion_tokens: u32,
+    tok_s: f64,
+) -> String {
+    serde_json::json!({
+        "id": id, "object": "chat.completion.chunk", "model": model,
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": prompt_len, "completion_tokens": completion_tokens,
+            "total_tokens": prompt_len as u32 + completion_tokens},
+        "x_wgpu_tok_s": tok_s,
+    })
+    .to_string()
+}
+
+/// FUJ-11: Format a non-streaming OpenAI `chat.completion` JSON payload with an honest `model` ID.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn format_openai_chat_completion(
+    id: &str,
+    model: &str,
+    output_text: &str,
+    finish_reason: &str,
+    prompt_len: usize,
+    completion_tokens: usize,
+    latency_ms: f64,
+    tok_s: f64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": id, "object": "chat.completion", "model": model,
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": output_text},
+            "finish_reason": finish_reason}],
+        "usage": {"prompt_tokens": prompt_len, "completion_tokens": completion_tokens,
+            "total_tokens": prompt_len + completion_tokens},
+        "x_wgpu_latency_ms": latency_ms, "x_wgpu_tok_s": tok_s,
+    })
+}
+
+#[cfg(test)]
+#[path = "sse_format_tests.rs"]
+mod sse_format_tests;
 
 /// PMAT-355: How one character of a GPT-2 byte-level BPE token maps to bytes.
 #[cfg(feature = "wgpu")]
@@ -200,33 +272,23 @@ fn wgpu_completion_id() -> String {
     )
 }
 
-/// PMAT-355: One SSE `chat.completion.chunk` carrying a single token's text.
+/// PMAT-355 / FUJ-11: One SSE `chat.completion.chunk` carrying a single token's text.
 #[cfg(feature = "wgpu")]
-fn wgpu_stream_chunk(id: &str, text: &str) -> String {
-    serde_json::json!({
-        "id": id, "object": "chat.completion.chunk", "model": "qwen-wgpu",
-        "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": serde_json::Value::Null}]
-    })
-    .to_string()
+fn wgpu_stream_chunk(id: &str, model: &str, text: &str) -> String {
+    format_openai_sse_chunk(id, model, text)
 }
 
-/// PMAT-355: Terminal SSE chunk carrying `finish_reason` plus usage/throughput.
+/// PMAT-355 / FUJ-11: Terminal SSE chunk carrying `finish_reason` plus usage/throughput.
 #[cfg(feature = "wgpu")]
 fn wgpu_stream_done_chunk(
     id: &str,
+    model: &str,
     prompt_len: usize,
     completion_tokens: u32,
     elapsed: std::time::Duration,
 ) -> String {
     let tok_s = wgpu_tokens_per_second(completion_tokens as f64, elapsed);
-    serde_json::json!({
-        "id": id, "object": "chat.completion.chunk", "model": "qwen-wgpu",
-        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": prompt_len, "completion_tokens": completion_tokens,
-            "total_tokens": prompt_len as u32 + completion_tokens},
-        "x_wgpu_tok_s": tok_s,
-    })
-    .to_string()
+    format_openai_sse_done_chunk(id, model, prompt_len, completion_tokens, tok_s)
 }
 
 /// PMAT-355: Blocking greedy decode that emits one SSE payload per token.
@@ -257,7 +319,10 @@ fn wgpu_stream_generate(
         }
         let text = wgpu_detokenize_one(next_token, vocab);
         completion_tokens += 1;
-        if tx.blocking_send(wgpu_stream_chunk(id, &text)).is_err() {
+        if tx
+            .blocking_send(wgpu_stream_chunk(id, &state.model_id, &text))
+            .is_err()
+        {
             break;
         }
         let position = prompt_ids.len() + step;
@@ -267,7 +332,13 @@ fn wgpu_stream_generate(
         }
     }
 
-    let done = wgpu_stream_done_chunk(id, prompt_ids.len(), completion_tokens, gen_start.elapsed());
+    let done = wgpu_stream_done_chunk(
+        id,
+        &state.model_id,
+        prompt_ids.len(),
+        completion_tokens,
+        gen_start.elapsed(),
+    );
     let _ = tx.blocking_send(done);
     let _ = tx.blocking_send("[DONE]".to_string());
 }
@@ -339,14 +410,16 @@ fn wgpu_chat_completion_blocking(
         "stop"
     };
 
-    axum::Json(serde_json::json!({
-        "id": id, "object": "chat.completion", "model": "qwen-wgpu",
-        "choices": [{"index": 0, "message": {"role": "assistant", "content": output_text},
-            "finish_reason": finish_reason}],
-        "usage": {"prompt_tokens": prompt_ids.len(), "completion_tokens": output_ids.len(),
-            "total_tokens": prompt_ids.len() + output_ids.len()},
-        "x_wgpu_latency_ms": elapsed.as_secs_f64() * 1000.0, "x_wgpu_tok_s": tok_s,
-    }))
+    axum::Json(format_openai_chat_completion(
+        &id,
+        &state.model_id,
+        &output_text,
+        finish_reason,
+        prompt_ids.len(),
+        output_ids.len(),
+        elapsed.as_secs_f64() * 1000.0,
+        tok_s,
+    ))
     .into_response()
 }
 
@@ -851,6 +924,16 @@ fn serve_wgpu_backend(
         .map(|(i, t)| (t.clone(), i as u32))
         .collect();
 
+    let loaded_name = mapped
+        .model
+        .metadata
+        .get("general.name")
+        .and_then(|v| match v {
+            realizar::gguf::GGUFValue::String(s) => Some(s.as_str()),
+            _ => None,
+        });
+    let model_id = resolve_serve_model_id(None, loaded_name, mapped.model.architecture());
+
     // Wrap inference state in Arc for axum handler
     let wgpu_state = Arc::new(WgpuInferenceState {
         fwd: std::sync::Mutex::new(fwd),
@@ -863,6 +946,7 @@ fn serve_wgpu_backend(
         num_layers,
         vocab_size,
         hidden_dim: dims.hidden_dim,
+        model_id,
     });
 
     run_wgpu_server(gated_wgpu_router(wgpu_state, config)?, config)?;
