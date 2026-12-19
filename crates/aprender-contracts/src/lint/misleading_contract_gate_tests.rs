@@ -415,4 +415,19 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
         cg.passed && cf.is_empty(),
         "clean contracts-only repo must pass with 0 findings: {cf:?}"
     );
+
+    // Missing contracts dir even when clean src/ok.rs exists MUST fail closed (kills !contract_dir.is_dir() -> false).
+    let miss_ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(miss_ws.path().join("src")).unwrap();
+    std::fs::write(
+        miss_ws.path().join("src/ok.rs"),
+        "pub fn ok() -> i32 { 1 }\n",
+    )
+    .unwrap();
+    let (mg, mf) = run_misleading_contract_dir_gate(&miss_ws.path().join("contracts"));
+    assert!(!mg.passed, "missing contracts dir must fail closed");
+    assert!(
+        mf.iter().any(|f| f.message.contains("does not exist")),
+        "expected 'does not exist' finding, got: {mf:?}"
+    );
 }
