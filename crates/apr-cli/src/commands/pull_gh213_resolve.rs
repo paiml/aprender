@@ -87,6 +87,7 @@
                 org,
                 repo,
                 shard_files,
+                ..
             } => {
                 assert_eq!(org, "Qwen");
                 assert_eq!(repo, "Qwen2.5-Coder-3B-Instruct");
