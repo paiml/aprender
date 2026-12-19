@@ -269,7 +269,7 @@ unsafe fn avx512_quantize_dot(
 
 /// AVX-512 VNNI accelerated Q4_K dot product (PAR-126)
 ///
-/// Uses vpdpbusd for int8×int8 accumulation which is 4x faster than FP32 FMA.
+/// Uses vpdpbusd for int8×int8 accumulation instead of FP32 FMA.
 ///
 /// # Safety
 /// Requires AVX-512F, AVX-512BW, and AVX-512VNNI

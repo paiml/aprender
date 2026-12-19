@@ -50,6 +50,7 @@ impl Qwen4B2GpuSession {
         Ok(Self { kernels, k_gdn1, m_gdn1, state, gdn_states, gdn_snapshots, state_elems })
     }
     #[doc = "Mutable handle to compiled 12-kernel B=2 cache."] #[must_use] pub fn kernels_mut(&mut self) -> &mut Qwen4B2FastKernels { &mut self.kernels }
+    #[doc = "B=2 kernel configuration."] #[must_use] pub const fn config(&self) -> Qwen4B2Config { self.kernels.config() }
     #[doc = "Live cursor position."] #[must_use] pub const fn cur_pos(&self) -> u32 { self.state.cur_pos() }
     #[doc = "Live MTP and PLE telemetry."] #[must_use] pub const fn telemetry(&self) -> Qwen4MtpTelemetry { self.state.telemetry() }
     #[doc = "Per-layer resident GDN state buffers."] #[must_use] pub fn gdn_states(&self) -> &[GpuBuffer<f32>] { &self.gdn_states }
@@ -100,25 +101,26 @@ impl Qwen4B2GpuSession {
         stream.synchronize()?;
         run_moe_b2_fused(&mut self.kernels, stream, bufs)
     }
+    /// Verify `draft_tok` against `(tok0, tok1)`, replay slot-0 `tok0` on reject, and restore `S_t` on any error.
+    pub fn finalize_tokens_b2_step(&mut self, stream: &CudaStream, draft_tok: u32, tok0: u32, tok1: u32, slot0_replay: &mut [Qwen4B2GdnSlot0Buffers<'_>]) -> Result<Qwen4MtpVerifyOutcome, GpuError> {
+        let mut next_state = self.state;
+        let res = next_state.commit_or_rollback(draft_tok, tok0, tok1, self.kernels.config().vocab_size()).map_err(bad).and_then(|(out, rb)| {
+            if rb { self.rollback_and_replay_slot0(stream, slot0_replay)?; }
+            self.state = next_state; Ok(out)
+        });
+        match res {
+            Ok(out) => Ok(out),
+            Err(e) => match self.restore_gdn_snapshots(stream) { Ok(()) => Err(e), Err(re) => Err(bad(format!("{e}; snapshot restore failed: {re}"))) },
+        }
+    }
     /// Run B=2 BF16 LM-head + 4B argmax, verify `draft_tok`, replay slot-0 `tok0` on reject, and restore `S_t` on any error.
     #[allow(clippy::too_many_arguments)]
     pub fn verify_and_finalize_b2_step(&mut self, stream: &CudaStream, x0: &GpuBuffer<f32>, x1: &GpuBuffer<f32>, w_lm: &GpuBuffer<u16>, logits: &mut GpuBuffer<f32>, out_id: &mut GpuBuffer<u32>, draft_tok: u32, slot0_replay: &mut [Qwen4B2GdnSlot0Buffers<'_>]) -> Result<Qwen4MtpVerifyOutcome, GpuError> {
-        let res = (|| -> Result<Qwen4MtpVerifyOutcome, GpuError> {
-            let tok0 = self.kernels.run_lm_head_argmax(stream, x0, w_lm, logits, out_id)?;
-            let tok1 = self.kernels.run_lm_head_argmax(stream, x1, w_lm, logits, out_id)?;
-            let mut next_state = self.state;
-            let (outcome, rollback) = next_state.commit_or_rollback(draft_tok, tok0, tok1, self.kernels.config().vocab_size()).map_err(bad)?;
-            if rollback { self.rollback_and_replay_slot0(stream, slot0_replay)?; }
-            self.state = next_state;
-            Ok(outcome)
-        })();
-        if let Err(e) = res {
-            return match self.restore_gdn_snapshots(stream) {
-                Ok(()) => Err(e),
-                Err(re) => Err(bad(format!("{e}; snapshot restore failed: {re}"))),
-            };
+        let toks = self.kernels.run_lm_head_argmax(stream, x0, w_lm, logits, out_id).and_then(|t0| Ok((t0, self.kernels.run_lm_head_argmax(stream, x1, w_lm, logits, out_id)?)));
+        match toks {
+            Ok((t0, t1)) => self.finalize_tokens_b2_step(stream, draft_tok, t0, t1, slot0_replay),
+            Err(e) => match self.restore_gdn_snapshots(stream) { Ok(()) => Err(e), Err(re) => Err(bad(format!("{e}; snapshot restore failed: {re}"))) },
         }
-        res
     }
 }
 #[cfg(test)]
