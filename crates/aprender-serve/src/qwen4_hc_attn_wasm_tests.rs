@@ -56,3 +56,22 @@ fn test_dot_and_axpy_unequal_lengths_use_min() {
     axpy_f32_fast(&mut dst1, &[2.0, 5.0, 7.0], 3.0);
     assert_eq!(dst1, [16.0]);
 }
+
+#[test]
+fn test_hc_post_inject_preserves_f64_precision() {
+    use crate::qwen4_hc_cpu::{hc_post_inject, HcConfig};
+    let cfg = HcConfig {
+        num_streams: 1,
+        hidden_dim: 1,
+        eps: 1e-6,
+    };
+    // (-1.0) + (1 + 2^-13) * (1 - 2^-13) = -2^-26 in f64; in f32 the product rounds to 1.0 -> 0.0
+    let eps13 = 1.0f32 / 8192.0;
+    let mut mixed = [-1.0f32];
+    let branch_out = [1.0f32 - eps13];
+    let alpha_post = [1.0f32 + eps13];
+    hc_post_inject(&cfg, &mut mixed, &branch_out, &alpha_post).unwrap();
+    let expected = (-1.0f64 + f64::from(alpha_post[0]) * f64::from(branch_out[0])) as f32;
+    assert_eq!(mixed[0], expected);
+    assert_ne!(mixed[0], 0.0f32);
+}
