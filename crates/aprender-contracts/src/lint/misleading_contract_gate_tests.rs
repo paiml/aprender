@@ -484,7 +484,7 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
 
     // Bare `extern fn` (without "C") is C ABI -> must flag non-repr(C) param (pins is_c_abi at :80).
     let bare_ext = "pub struct NonRepr { a: i32 }\npub extern fn bad_bare(x: NonRepr) {}\n";
-    let bf = scan_rust_misleading(Path::new("src/ffi.rs"), bare_ext);
+    let bf = scan_rust_misleading(bare_ext, "src/ffi.rs");
     assert_eq!(
         bf.len(),
         1,
@@ -492,9 +492,9 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
     );
     assert!(bf[0].message.contains("bad_bare"));
 
-    // Non-string YAML equation key -> "<unnamed>" (kills :126 unwrap_or->""), sequence equations -> "equations[0]" (pins :127).
+    // Non-string YAML equation key -> "<unnamed>" (kills :126 unwrap_or->""), sequence equations -> "equations[1]" (pins :127).
     let num_key_yaml = "equations:\n  1:\n    postconditions:\n      - \"true\"\n";
-    let nf = scan_yaml_misleading(Path::new("c/num.yaml"), num_key_yaml);
+    let nf = scan_yaml_misleading(num_key_yaml, "c/num.yaml");
     assert_eq!(nf.len(), 1, "num key yaml: {nf:?}");
     assert!(
         nf[0].message.contains("<unnamed>"),
@@ -502,11 +502,11 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
         nf[0].message
     );
 
-    let seq_eq_yaml = "equations:\n  - postconditions:\n      - \"true\"\n";
-    let sqf = scan_yaml_misleading(Path::new("c/seq.yaml"), seq_eq_yaml);
+    let seq_eq_yaml = "equations:\n  - postconditions:\n      - \"output.len() == input.len()\"\n  - postconditions:\n      - \"true\"\n";
+    let sqf = scan_yaml_misleading(seq_eq_yaml, "c/seq.yaml");
     assert_eq!(sqf.len(), 1, "seq eq yaml: {sqf:?}");
     assert!(
-        sqf[0].message.contains("equations[0]"),
+        sqf[0].message.contains("equations[1]"),
         "got: {}",
         sqf[0].message
     );
