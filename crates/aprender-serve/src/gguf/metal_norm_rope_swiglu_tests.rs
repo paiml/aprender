@@ -58,6 +58,14 @@ fn mhw_metal_02c_rms_norm_and_rope_f64_oracles_match_closed_form() {
     assert!((norm0[6] - (2.0 * c1 - 7.0 * s1)).abs() < 1e-12);
     assert!((norm0[7] - (2.0 * s1 + 7.0 * c1)).abs() < 1e-12);
 
+    // pos=0 identity and pos=2 (angle = 2*freq) kill `pos as f64 * freq -> freq`
+    let id0 = rope_f64_oracle(&[1.0, 2.0, 3.0, 4.0], 4, 0, 10_000.0, 1).expect("pos=0");
+    assert_eq!(id0, vec![1.0, 2.0, 3.0, 4.0]);
+    let pos2 = rope_f64_oracle(&[1.0, 2.0, 3.0, 4.0], 4, 2, 10_000.0, 1).expect("pos=2");
+    let (s2, c2) = 2.0f64.sin_cos();
+    assert!((pos2[0] - (1.0 * c2 - 2.0 * s2)).abs() < 1e-12);
+    assert!((pos2[1] - (1.0 * s2 + 2.0 * c2)).abs() < 1e-12);
+
     // Validation clauses: head_dim==0, odd head_dim, empty x, ragged len, non-finite/<=0 theta
     assert!(rope_f64_oracle(&x, 0, 1, 10_000.0, 2).is_err());
     assert!(rope_f64_oracle(&x, 3, 1, 10_000.0, 2).is_err());
