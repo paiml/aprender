@@ -1,0 +1,404 @@
+//! F-FUJ-02 falsification suite: cross-verb `BackendRegistry::from_fixture_json`
+//! tests at 16 GiB (hybrid-only) and 2 GiB (GPU-unfit, discrete + UMA) + mutation kills.
+
+use super::*;
+use crate::commands::serve::GpuLayerRequest;
+use trueno::registry::BackendRegistry;
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+fn qwen4_35b_profile() -> ModelMemoryProfile {
+    ModelMemoryProfile {
+        total_layers: 40,
+        weights_bytes: 20 * GIB,
+        kv_bytes: GIB,
+        gdn_state_bytes: 512 * 1024 * 1024,
+        activation_bytes: 512 * 1024 * 1024,
+    }
+}
+
+fn fixture_json(
+    kind: &str,
+    name: &str,
+    mem_total: u64,
+    mem_free: u64,
+    mem_kind_json: &str,
+) -> String {
+    let api = if kind == "cuda" { "cuda-driver" } else { kind };
+    format!(
+        r#"{{
+  "schema": "apr.backend-registry.v1",
+  "discovered_at_unix": 1776000000,
+  "source": "fixture",
+  "reserve_bytes": 0,
+  "reserve_basis": "test",
+  "entries": [
+    {{
+      "kind": "{kind}",
+      "api": "{api}",
+      "device_index": 0,
+      "device_uid": "dev-0",
+      "device_name": "{name}",
+      "vendor": "TestVendor",
+      "vendor_id": 4318,
+      "device_type": "discrete-gpu",
+      "mem_total": {mem_total},
+      "mem_free": {mem_free},
+      "mem_kind": {mem_kind_json},
+      "compute_class": "sm_89",
+      "caps": [],
+      "source": {{ "kind": "compiled-in" }},
+      "status": {{ "state": "ready" }},
+      "transport": null
+    }},
+    {{
+      "kind": "cpu",
+      "api": "cpu",
+      "device_index": null,
+      "device_uid": null,
+      "device_name": "Test Host CPU",
+      "vendor": "host",
+      "vendor_id": null,
+      "device_type": "cpu",
+      "mem_total": null,
+      "mem_free": null,
+      "mem_kind": {{ "kind": "discrete" }},
+      "compute_class": "avx512",
+      "caps": [],
+      "source": {{ "kind": "compiled-in" }},
+      "status": {{ "state": "ready" }},
+      "transport": null
+    }}
+  ],
+  "selected": {{
+    "kind": "{kind}",
+    "device_index": 0,
+    "reason": "fixture"
+  }}
+}}"#
+    )
+}
+
+#[test]
+fn f_fuj_02_16gib_discrete_auto_picks_hybrid_and_explicit_all_exits_14() {
+    let json = fixture_json(
+        "cuda",
+        "RTX 4080 16GB",
+        16 * GIB,
+        16 * GIB,
+        r#"{"kind":"discrete"}"#,
+    );
+    let reg = BackendRegistry::from_fixture_json(&json, "16gib-cuda.json").expect("valid fixture");
+    let profile = qwen4_35b_profile();
+
+    // Auto-ladder at 16 GiB must pick CUDA+CPU Hybrid (0 < K < 40).
+    let auto = solve_placement(&reg, &PlacementRequest::default(), &profile).expect("auto hybrid");
+    assert_eq!(auto.backend, "cuda+cpu");
+    assert_eq!(auto.mode, PlacementMode::Hybrid);
+    assert!(auto.gpu_layers_resolved > 0 && auto.gpu_layers_resolved < 40);
+    assert_eq!(auto.gpu_layers_total, 40);
+    assert!(auto.reserve_bytes <= 16 * GIB);
+    let banner = auto.stderr_banner();
+    assert!(banner.starts_with("[apr] backend=cuda+cpu device=\"RTX 4080 16GB\""));
+    assert!(banner.contains("hybrid_moe_spill"));
+    assert_eq!(
+        auto.to_json_value()["gpu_layers_resolved"],
+        auto.gpu_layers_resolved
+    );
+
+    // Explicit --gpu-layers all must fail closed with BackendUnavailable (exit 14).
+    let err = solve_placement(
+        &reg,
+        &PlacementRequest {
+            gpu_layers: Some(GpuLayerRequest::All),
+            ..Default::default()
+        },
+        &profile,
+    )
+    .expect_err("all must fail closed at 16 GiB");
+    assert!(
+        matches!(err, CliError::BackendUnavailable(_)),
+        "got {err:?}"
+    );
+    assert_eq!(err.exit_code_value(), 14);
+
+    // Explicit --gpu must also fail closed with exit 14.
+    let err_gpu = solve_placement(
+        &reg,
+        &PlacementRequest {
+            gpu: true,
+            ..Default::default()
+        },
+        &profile,
+    )
+    .expect_err("--gpu must fail closed at 16 GiB");
+    assert_eq!(err_gpu.exit_code_value(), 14);
+
+    // Explicit --gpu-layers N that fits must succeed as Hybrid.
+    let exact = solve_placement(
+        &reg,
+        &PlacementRequest {
+            gpu_layers: Some(GpuLayerRequest::Exact(10)),
+            ..Default::default()
+        },
+        &profile,
+    )
+    .expect("10 layers fit in 16 GiB");
+    assert_eq!(exact.gpu_layers_resolved, 10);
+    assert_eq!(exact.mode, PlacementMode::Hybrid);
+}
+
+#[test]
+fn f_fuj_02_2gib_discrete_and_uma_auto_falls_to_cpu_and_explicit_exits_14() {
+    let profile = qwen4_35b_profile();
+
+    // 2 GiB discrete CUDA: cannot fit even 1 layer + KV + GDN + 15% headroom -> CPU fallback.
+    let d_json = fixture_json(
+        "cuda",
+        "Tiny GPU 2GB",
+        2 * GIB,
+        2 * GIB,
+        r#"{"kind":"discrete"}"#,
+    );
+    let d_reg = BackendRegistry::from_fixture_json(&d_json, "2gib-discrete.json").expect("fixture");
+    let d_auto = solve_placement(&d_reg, &PlacementRequest::default(), &profile).expect("cpu");
+    assert_eq!(d_auto.backend, "cpu");
+    assert_eq!(d_auto.mode, PlacementMode::CpuOnly);
+    assert_eq!(d_auto.gpu_layers_resolved, 0);
+
+    let d_err = solve_placement(
+        &d_reg,
+        &PlacementRequest {
+            backend: Some("cuda"),
+            ..Default::default()
+        },
+        &profile,
+    )
+    .expect_err("explicit cuda on 2 GiB must fail closed");
+    assert_eq!(d_err.exit_code_value(), 14);
+
+    // 2 GiB UMA Metal: 25% headroom enforced; explicit --backend metal exits 14.
+    let u_json = fixture_json(
+        "metal",
+        "Apple UMA 2GB",
+        2 * GIB,
+        2 * GIB,
+        r#"{"kind":"unified","working_set_limit":2147483648}"#,
+    );
+    let u_reg = BackendRegistry::from_fixture_json(&u_json, "2gib-uma.json").expect("fixture");
+    let u_auto = solve_placement(&u_reg, &PlacementRequest::default(), &profile).expect("cpu");
+    assert_eq!(u_auto.backend, "cpu");
+    assert_eq!(u_auto.gpu_layers_resolved, 0);
+
+    let u_err = solve_placement(
+        &u_reg,
+        &PlacementRequest {
+            backend: Some("metal"),
+            ..Default::default()
+        },
+        &profile,
+    )
+    .expect_err("explicit metal on 2 GiB UMA must fail closed");
+    assert_eq!(u_err.exit_code_value(), 14);
+}
+
+#[test]
+fn headroom_distinguishes_discrete_15pct_and_uma_25pct_and_working_set_limit() {
+    let profile = ModelMemoryProfile {
+        total_layers: 10,
+        weights_bytes: 10 * GIB,
+        kv_bytes: 0,
+        gdn_state_bytes: 0,
+        activation_bytes: 0,
+    };
+    let req_discrete = profile.required_bytes(10, false).expect("discrete");
+    let req_uma = profile.required_bytes(10, true).expect("uma");
+    assert_eq!(req_discrete, 10 * GIB + (10 * GIB * 15).div_ceil(100));
+    assert_eq!(req_uma, 10 * GIB + (10 * GIB * 25).div_ceil(100));
+    assert!(req_uma > req_discrete);
+
+    // 12 GiB free: fits discrete (11.5 GiB) but NOT UMA (12.5 GiB).
+    let d_json = fixture_json(
+        "cuda",
+        "Discrete 12G",
+        12 * GIB,
+        12 * GIB,
+        r#"{"kind":"discrete"}"#,
+    );
+    let d_reg = BackendRegistry::from_fixture_json(&d_json, "12g-d.json").expect("fixture");
+    let d_dec = solve_placement(&d_reg, &PlacementRequest::default(), &profile).expect("fits");
+    assert_eq!(d_dec.mode, PlacementMode::FullGpu);
+    assert_eq!(d_dec.gpu_layers_resolved, 10);
+
+    let u_json = fixture_json(
+        "metal",
+        "UMA 12G",
+        16 * GIB,
+        12 * GIB,
+        r#"{"kind":"unified","working_set_limit":null}"#,
+    );
+    let u_reg = BackendRegistry::from_fixture_json(&u_json, "12g-u.json").expect("fixture");
+    let u_err = solve_placement(
+        &u_reg,
+        &PlacementRequest {
+            backend: Some("metal"),
+            ..Default::default()
+        },
+        &profile,
+    )
+    .expect_err("12 GiB UMA cannot fit 12.5 GiB with 25% reserve");
+    assert_eq!(u_err.exit_code_value(), 14);
+}
+
+#[test]
+fn explicit_cpu_and_feature_disabled_and_invalid_inputs_behave_honestly() {
+    let json = fixture_json(
+        "cuda",
+        "RTX 4090",
+        24 * GIB,
+        24 * GIB,
+        r#"{"kind":"discrete"}"#,
+    );
+    let reg = BackendRegistry::from_fixture_json(&json, "24g.json").expect("fixture");
+    let profile = qwen4_35b_profile();
+
+    // --no-gpu wins over --gpu.
+    let cpu = solve_placement(
+        &reg,
+        &PlacementRequest {
+            gpu: true,
+            no_gpu: true,
+            ..Default::default()
+        },
+        &profile,
+    )
+    .expect("cpu");
+    assert_eq!(cpu.backend, "cpu");
+    assert_eq!(cpu.gpu_layers_resolved, 0);
+
+    // Uncompiled backend (metal not in fixture) -> FeatureDisabled (exit 9).
+    let feat = solve_placement(
+        &reg,
+        &PlacementRequest {
+            backend: Some("metal"),
+            ..Default::default()
+        },
+        &profile,
+    )
+    .expect_err("not compiled");
+    assert!(matches!(feat, CliError::FeatureDisabled(_)), "got {feat:?}");
+    assert_eq!(feat.exit_code_value(), 9);
+
+    // Zero total_layers rejected.
+    let zero = ModelMemoryProfile {
+        total_layers: 0,
+        ..profile
+    };
+    assert!(zero.required_bytes(0, false).is_err());
+    assert!(zero.max_fitting_layers(24 * GIB, false).is_err());
+    assert!(solve_placement(&reg, &PlacementRequest::default(), &zero).is_err());
+
+    // layers_on_gpu > total_layers rejected.
+    assert!(profile.required_bytes(41, false).is_err());
+    let over = solve_placement(
+        &reg,
+        &PlacementRequest {
+            gpu_layers: Some(GpuLayerRequest::Exact(41)),
+            ..Default::default()
+        },
+        &profile,
+    )
+    .expect_err("41 > 40");
+    assert_eq!(over.exit_code_value(), 14);
+
+    // Unknown backend name rejected.
+    assert!(solve_placement(
+        &reg,
+        &PlacementRequest {
+            backend: Some("tpu"),
+            ..Default::default()
+        },
+        &profile,
+    )
+    .is_err());
+}
+
+#[test]
+fn serve_refusal_and_resolve_gpu_layers_return_exit_14_and_hybrid_policy() {
+    use crate::commands::serve::{offload_report, resolve_gpu_layers, ServerConfig};
+
+    let mut cfg = ServerConfig::default();
+    cfg.backend = Some("cuda".to_string());
+    cfg.gpu_layers = Some(GpuLayerRequest::All);
+    let err = cfg
+        .refuse_unengaged_accelerator("VRAM exhausted")
+        .expect_err("explicit");
+    assert!(
+        matches!(err, CliError::BackendUnavailable(_)),
+        "got {err:?}"
+    );
+    assert_eq!(err.exit_code_value(), 14);
+
+    let err_all = resolve_gpu_layers(GpuLayerRequest::All, 40, 20).expect_err("all > fits");
+    assert_eq!(err_all.exit_code_value(), 14);
+    let err_n = resolve_gpu_layers(GpuLayerRequest::Exact(30), 40, 20).expect_err("N > fits");
+    assert_eq!(err_n.exit_code_value(), 14);
+
+    let partial = offload_report(&cfg, 20, 40);
+    assert_eq!(partial.offload_policy, "hybrid_moe_spill");
+    assert_eq!(partial.gpu_layers_resolved, 20);
+}
+
+#[test]
+fn working_set_limit_cap_and_auto_ladder_metal_and_overflow_guarded() {
+    let profile = ModelMemoryProfile {
+        total_layers: 10,
+        weights_bytes: 10 * GIB,
+        kv_bytes: 0,
+        gdn_state_bytes: 0,
+        activation_bytes: 0,
+    };
+    // UMA has 32 GiB mem_free but working_set_limit=8 GiB -> cannot fit 12.5 GiB!
+    let capped = fixture_json(
+        "metal",
+        "Apple UMA Capped",
+        32 * GIB,
+        32 * GIB,
+        r#"{"kind":"unified","working_set_limit":8589934592}"#,
+    );
+    let reg_cap = BackendRegistry::from_fixture_json(&capped, "uma-cap.json").expect("fixture");
+    let err = solve_placement(
+        &reg_cap,
+        &PlacementRequest {
+            backend: Some("metal"),
+            ..Default::default()
+        },
+        &profile,
+    )
+    .expect_err("working_set_limit must cap UMA fit");
+    assert_eq!(err.exit_code_value(), 14);
+
+    // Auto-ladder picks Metal when CUDA absent and 32 GiB UMA fits 12.5 GiB.
+    let ok_uma = fixture_json(
+        "metal",
+        "Apple M4 32GB",
+        32 * GIB,
+        32 * GIB,
+        r#"{"kind":"unified","working_set_limit":24696061952}"#,
+    );
+    let reg_ok = BackendRegistry::from_fixture_json(&ok_uma, "m4-32g.json").expect("fixture");
+    let dec = solve_placement(&reg_ok, &PlacementRequest::default(), &profile).expect("metal");
+    assert_eq!(dec.backend, "metal");
+    assert_eq!(dec.mode, PlacementMode::FullGpu);
+    assert_eq!(dec.gpu_layers_resolved, 10);
+
+    // Overflow in required_bytes returns Err instead of wrapping.
+    let huge = ModelMemoryProfile {
+        total_layers: 1,
+        weights_bytes: u64::MAX,
+        kv_bytes: u64::MAX,
+        gdn_state_bytes: 0,
+        activation_bytes: 0,
+    };
+    assert!(huge.required_bytes(1, false).is_err());
+}

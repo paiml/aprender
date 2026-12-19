@@ -252,7 +252,7 @@ impl ServerConfig {
         if !self.accelerator_is_explicit() {
             return Ok(());
         }
-        Err(CliError::InvalidInput(format!(
+        Err(CliError::BackendUnavailable(format!(
             "the GPU was requested explicitly (--gpu-layers {}{}) and could not be used:              {why}\n\nRefusing to serve on the CPU instead (#4089). Pass `--no-gpu` or              `--backend cpu` to serve on the CPU.",
             self.gpu_layers.map_or_else(|| "none".to_string(), |r| r.to_string()),
             self.backend

@@ -55,6 +55,8 @@ pub mod verbosity;
 
 /// PERF-021: the accelerator refusal, shared by serve, run and chat.
 mod accel;
+/// FUJ-02 (#8079): MoE-aware VRAM/UMA placement solver and fail-closed exit-14 gate.
+pub mod vram_solver;
 
 mod commands;
 pub mod error;
