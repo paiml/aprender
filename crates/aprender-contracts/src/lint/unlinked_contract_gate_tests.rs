@@ -906,6 +906,26 @@ fn t_glob_module_import() {
         "use demo::inner::*; hidden() MUST link inner::hidden: {f_glob:?}"
     );
 
+    // Explicit same-name import from another module shadows glob import (`use demo::inner::*; use demo::other::hidden; hidden()`).
+    std::fs::write(
+        root.join("crates/demo/tests/reg_three.rs"),
+        r#"
+use demo::inner::*;
+use demo::other::hidden;
+#[test]
+fn t_explicit_shadows_glob() {
+    let _ = hidden();
+}
+"#,
+    )
+    .unwrap();
+    let (g_shad, f_shad) = run_unlinked_contract_dir_gate(root);
+    assert!(!g_shad.passed);
+    assert!(
+        f_shad.iter().any(|f| f.message.contains("inner::hidden")),
+        "explicit use demo::other::hidden must shadow demo::inner::* glob: {f_shad:?}"
+    );
+
     // F3: documented syntactic receiver-name linking for `has_self` methods (without full type inference):
     // any receiver `.method()` links a `has_self` contract method, while NOT linking non-`has_self` `Foo::make`.
     let m_ws = tempfile::tempdir().unwrap();

@@ -66,7 +66,7 @@ impl CallerRefs {
         self.bare.contains(&cf.bare) || self.qualified.iter().any(|q| q.strip_suffix(&suf).is_some_and(|p| !p.is_empty() && !is_prim_or_type(p) && !self.sc.std_m.contains(p)))
     }
     fn is_std(&self, s: &str) -> bool { matches!(s, "std"|"core"|"alloc") || self.sc.std_m.contains(s) }
-    fn record_bare(&mut self, s: String) { if (!self.sc.std_g || self.sc.imp.contains(&s)) && !self.locals.contains(&s) && !self.sc.std_m.contains(&s) { let r = self.sc.ali.get(&s).cloned().unwrap_or_else(|| s.clone()); if let Some(ms) = self.sc.imp_m.get(&s) { for m in ms { self.qualified.insert(format!("{m}::{r}")); } } for m in &self.sc.glob_m { self.qualified.insert(format!("{m}::{r}")); } self.bare.insert(r); } }
+    fn record_bare(&mut self, s: String) { if (!self.sc.std_g || self.sc.imp.contains(&s)) && !self.locals.contains(&s) && !self.sc.std_m.contains(&s) { let r = self.sc.ali.get(&s).cloned().unwrap_or_else(|| s.clone()); if let Some(ms) = self.sc.imp_m.get(&s) { for m in ms { self.qualified.insert(format!("{m}::{r}")); } } else if !self.sc.imp.contains(&s) { for m in &self.sc.glob_m { self.qualified.insert(format!("{m}::{r}")); } } self.bare.insert(r); } }
     fn record_tok(&mut self, s: String, prev: Option<&str>, colons: u8, dot: bool, in_std: &mut bool, field: bool) {
         if colons == 0 && !dot { *in_std = self.is_std(&s); }
         if *in_std || field { return; }
