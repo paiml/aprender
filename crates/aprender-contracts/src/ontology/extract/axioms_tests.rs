@@ -357,4 +357,27 @@ fn pins_safety_comment_line1_semicolon_spoof_and_detail_in_set_sha() {
     let r4 = AxiomScanner::scan_crate_dir("c4", &c4).unwrap();
     assert_eq!(r4.entries.len(), 1);
     assert_eq!(r4.entries[0].has_safety_comment, Some(false));
+
+    // 5) `// SAFETY:` separated by a blank line above `unsafe` -> Some(true) (kills deleting `t.is_empty() ||`)
+    // 6) Single-line `/* SAFETY: a; b */` with semicolon above `unsafe` -> Some(true) (kills dropping starts_with("/*") && ends_with("*/"))
+    // 7) Multi-line block whose last line is ` * SAFETY: justified */` above `unsafe` -> Some(true) (kills then_some(true)->false)
+    for (idx, body) in [
+        "pub fn b1() {\n    // SAFETY: blank below\n\n    unsafe { core::hint::black_box(1); }\n}\n",
+        "pub fn b2() {\n    /* SAFETY: a; b */\n    unsafe { core::hint::black_box(1); }\n}\n",
+        "pub fn b3() {\n    /*\n     * SAFETY: justified */\n    unsafe { core::hint::black_box(1); }\n}\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let cd = dir.path().join(format!("cs{idx}"));
+        std::fs::create_dir_all(cd.join("src")).unwrap();
+        std::fs::write(cd.join("src/lib.rs"), body).unwrap();
+        let res = AxiomScanner::scan_crate_dir(&format!("cs{idx}"), &cd).unwrap();
+        assert_eq!(res.entries.len(), 1, "case {idx}");
+        assert_eq!(
+            res.entries[0].has_safety_comment,
+            Some(true),
+            "case {idx} must be justified"
+        );
+    }
 }
