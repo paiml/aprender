@@ -49,6 +49,7 @@ mod inference_types;
 mod io;
 pub(crate) mod keys;
 mod loader;
+pub mod metal_backend;
 pub mod metal_q4k_gemv;
 mod model;
 mod owned;
@@ -106,6 +107,7 @@ pub use cuda::{
 pub(crate) use cuda::select_batched_token;
 #[cfg(feature = "cuda")]
 pub use cuda_model::*;
+pub use metal_backend::{MetalMmapPlan, MetalTensorSlice, OwnedQuantizedModelMetal};
 pub use model::*;
 // PMAT-785: single-source-of-truth GPU quant whitelist predicate, shared between
 // the primary `apr run`/`apr serve` gate (infer::is_legacy_gguf_quant) and the
