@@ -1,7 +1,11 @@
 //! Misleading-contract soundness gate (`PV-AXM-04`).
 use super::{finding::LintFinding, rules::RuleSeverity, GateDetail, GateResult};
 use crate::ontology::verdict::Verdict;
-use std::{collections::BTreeMap, path::Path, time::Instant};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 use syn::{
     visit::{self, Visit},
     Attribute, Block, Expr, FnArg, Item, ReturnType, Signature, Type,
@@ -10,21 +14,16 @@ use syn::{
 pub const GATE: &str = "misleading-contract";
 /// Stable rule identifier (Rattle-Rigor Plan v2.0).
 pub const RULE_ID: &str = "PV-AXM-04";
+struct StructCollector(BTreeMap<String, bool>);
+#[rustfmt::skip]
+impl<'ast> Visit<'ast> for StructCollector {
+    fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) { self.0.insert(s.ident.to_string(), has_ffi_repr(&s.attrs)); visit::visit_item_struct(self, s); }
+}
 #[rustfmt::skip]
 struct Ctx<'a> { structs: BTreeMap<String, bool>, file: &'a str, out: Vec<LintFinding> }
 #[rustfmt::skip]
 impl<'a> Ctx<'a> {
     fn push(&mut self, msg: String) { self.out.push(LintFinding::new(RULE_ID, RuleSeverity::Error, msg, self.file)); }
-    fn check_item(&mut self, item: &Item) {
-        match item {
-            Item::Fn(f) => { self.check_early(&f.attrs, &f.sig.ident, &f.block); if is_c_abi(f.sig.abi.as_ref()) { self.check_ffi_sig(&f.sig); } }
-            Item::Impl(imp) => imp.items.iter().filter_map(|m| match m { syn::ImplItem::Fn(f) => Some(f), _ => None }).for_each(|f| self.check_early(&f.attrs, &f.sig.ident, &f.block)),
-            Item::Trait(tr) => tr.items.iter().filter_map(|m| match m { syn::TraitItem::Fn(f) => f.default.as_ref().map(|b| (f, b)), _ => None }).for_each(|(f, b)| self.check_early(&f.attrs, &f.sig.ident, b)),
-            Item::Mod(m) => if let Some((_, sub)) = &m.content { sub.iter().for_each(|i| self.check_item(i)); },
-            Item::ForeignMod(fm) if is_c_abi(Some(&fm.abi)) => fm.items.iter().filter_map(|i| match i { syn::ForeignItem::Fn(f) => Some(f), _ => None }).for_each(|f| self.check_ffi_sig(&f.sig)),
-            _ => {}
-        }
-    }
     fn check_early(&mut self, attrs: &[Attribute], id: &syn::Ident, blk: &Block) {
         if !attrs.iter().any(|a| a.path().segments.last().is_some_and(|s| s.ident == "ensures" || s.ident == "invariant")) { return; }
         let mut v = EarlyExit::default(); v.visit_block(blk);
@@ -40,18 +39,20 @@ impl<'a> Ctx<'a> {
         }
     }
 }
+#[rustfmt::skip]
+impl<'ast> Visit<'ast> for Ctx<'_> {
+    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) { self.check_early(&f.attrs, &f.sig.ident, &f.block); if is_c_abi(f.sig.abi.as_ref()) { self.check_ffi_sig(&f.sig); } visit::visit_item_fn(self, f); }
+    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) { self.check_early(&f.attrs, &f.sig.ident, &f.block); if is_c_abi(f.sig.abi.as_ref()) { self.check_ffi_sig(&f.sig); } visit::visit_impl_item_fn(self, f); }
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) { if let Some(b) = &f.default { self.check_early(&f.attrs, &f.sig.ident, b); } visit::visit_trait_item_fn(self, f); }
+    fn visit_item_foreign_mod(&mut self, fm: &'ast syn::ItemForeignMod) { if is_c_abi(Some(&fm.abi)) { for i in &fm.items { if let syn::ForeignItem::Fn(f) = i { self.check_ffi_sig(&f.sig); } } } visit::visit_item_foreign_mod(self, fm); }
+}
 /// Scan a Rust source string for misleading-contract soundness defects (fails closed on parse error).
 #[must_use]
 #[rustfmt::skip]
 pub fn scan_rust_misleading(src: &str, file: &str) -> Vec<LintFinding> {
-    let parsed = match syn::parse_file(src) {
-        Ok(f) => f,
-        Err(e) => return vec![LintFinding::new(RULE_ID, RuleSeverity::Error, format!("unparseable Rust source: {e}"), file)],
-    };
-    let mut structs = BTreeMap::new();
-    for item in &parsed.items { if let Item::Struct(s) = item { structs.insert(s.ident.to_string(), has_ffi_repr(&s.attrs)); } }
-    let mut ctx = Ctx { structs, file, out: Vec::new() };
-    for item in &parsed.items { ctx.check_item(item); }
+    let parsed = match syn::parse_file(src) { Ok(f) => f, Err(e) => return vec![LintFinding::new(RULE_ID, RuleSeverity::Error, format!("unparseable Rust source: {e}"), file)] };
+    let mut sc = StructCollector(BTreeMap::new()); sc.visit_file(&parsed);
+    let mut ctx = Ctx { structs: sc.0, file, out: Vec::new() }; ctx.visit_file(&parsed);
     ctx.out
 }
 #[rustfmt::skip]
@@ -69,16 +70,21 @@ impl<'ast> Visit<'ast> for EarlyExit {
 fn is_c_abi(abi: Option<&syn::Abi>) -> bool { abi.is_some_and(|a| a.name.as_ref().is_none_or(|s| matches!(&*s.value(), "C" | "C-unwind"))) }
 #[rustfmt::skip]
 fn has_ffi_repr(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|a| {
-        let mut ok = false;
-        if a.path().is_ident("repr") { let _ = a.parse_nested_meta(|m| { ok |= m.path.is_ident("C") || m.path.is_ident("transparent"); Ok(()) }); }
-        ok
-    })
+    attrs.iter().any(|a| { let mut ok = false; if a.path().is_ident("repr") { let _ = a.parse_nested_meta(|m| { ok |= m.path.is_ident("C") || m.path.is_ident("transparent"); Ok(()) }); } ok })
+}
+#[rustfmt::skip]
+fn collect_path_idents(tp: &syn::TypePath, out: &mut Vec<String>) {
+    for seg in &tp.path.segments {
+        out.push(seg.ident.to_string());
+        if let syn::PathArguments::AngleBracketed(ab) = &seg.arguments {
+            ab.args.iter().filter_map(|a| match a { syn::GenericArgument::Type(t) => Some(t), _ => None }).for_each(|t| collect_idents(t, out));
+        }
+    }
 }
 #[rustfmt::skip]
 fn collect_idents(ty: &Type, out: &mut Vec<String>) {
     match ty {
-        Type::Path(tp) => if let Some(seg) = tp.path.segments.last() { out.push(seg.ident.to_string()); },
+        Type::Path(tp) => collect_path_idents(tp, out),
         Type::Ptr(p) => collect_idents(&p.elem, out), Type::Reference(r) => collect_idents(&r.elem, out),
         Type::Array(a) => collect_idents(&a.elem, out), Type::Slice(s) => collect_idents(&s.elem, out),
         Type::Group(g) => collect_idents(&g.elem, out), Type::Paren(p) => collect_idents(&p.elem, out),
@@ -103,8 +109,9 @@ fn check_yaml_post_val(eq: &str, field: &str, v: &serde_yaml::Value, file: &str,
         serde_yaml::Value::String(s) if is_yaml_tautology(s) => out.push(LintFinding::new(RULE_ID, RuleSeverity::Error, format!("equation `{eq}` `{field}` tautology: `{s}`"), file)),
         serde_yaml::Value::Sequence(seq) => {
             if seq.is_empty() { out.push(LintFinding::new(RULE_ID, RuleSeverity::Warning, format!("equation `{eq}` has empty `{field}` list"), file)); }
-            for item in seq { check_yaml_post_val(eq, field, item, file, out); }
+            seq.iter().for_each(|i| check_yaml_post_val(eq, field, i, file, out));
         }
+        serde_yaml::Value::Mapping(map) => map.values().for_each(|i| check_yaml_post_val(eq, field, i, file, out)),
         _ => {}
     }
 }
@@ -135,17 +142,15 @@ pub fn run_misleading_contract_gate(rust_files: &[&Path], yaml_files: &[&Path]) 
     scan_files(yaml_files, "contract YAML", scan_yaml_misleading, &mut findings);
     let errors = findings.iter().filter(|f| f.severity == RuleSeverity::Error).count();
     let warnings = findings.iter().filter(|f| f.severity == RuleSeverity::Warning).count();
-    let passed = errors == 0;
     let error_messages = findings.iter().filter(|f| f.severity == RuleSeverity::Error).map(|f| f.message.clone()).collect();
-    let gate = GateResult { name: GATE.into(), passed, skipped: false, verdict: Verdict::from_gate(passed, false), duration_ms: start.elapsed().as_millis() as u64, detail: GateDetail::Validate { contracts: rust_files.len() + yaml_files.len(), errors, warnings, error_messages }, extra: None };
+    let gate = GateResult { name: GATE.into(), passed: errors == 0, skipped: false, verdict: Verdict::from_gate(errors == 0, false), duration_ms: start.elapsed().as_millis() as u64, detail: GateDetail::Validate { contracts: rust_files.len() + yaml_files.len(), errors, warnings, error_messages }, extra: None };
     (gate, findings)
 }
 #[rustfmt::skip]
-fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return; };
-    for ent in rd.flatten() {
-        let p = ent.path();
-        if p.is_dir() && !p.file_name().and_then(|n| n.to_str()).is_some_and(|n| matches!(n, "target" | ".git")) { collect_rs_files(&p, out); }
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>, errs: &mut Vec<LintFinding>) {
+    let rd = match std::fs::read_dir(dir) { Ok(r) => r, Err(e) => { errs.push(LintFinding::new(RULE_ID, RuleSeverity::Error, format!("unreadable directory {}: {e}", dir.display()), dir.display().to_string())); return; } };
+    for p in rd.flatten().map(|e| e.path()) {
+        if p.is_dir() && !p.file_name().and_then(|n| n.to_str()).is_some_and(|n| matches!(n, "target" | ".git")) { collect_rs_files(&p, out, errs); }
         else if p.extension().and_then(|e| e.to_str()) == Some("rs") { out.push(p); }
     }
 }
@@ -155,18 +160,19 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 pub fn run_misleading_contract_dir_gate(contract_dir: &Path) -> (GateResult, Vec<LintFinding>) {
     if !contract_dir.is_dir() {
         let msg = format!("contract directory does not exist: {}", contract_dir.display());
-        let f = LintFinding::new(RULE_ID, RuleSeverity::Error, msg.clone(), contract_dir.display().to_string());
-        let g = GateResult { name: GATE.into(), passed: false, skipped: false, verdict: Verdict::from_gate(false, false), duration_ms: 0, detail: GateDetail::Validate { contracts: 0, errors: 1, warnings: 0, error_messages: vec![msg] }, extra: None };
-        return (g, vec![f]);
+        let g = GateResult { name: GATE.into(), passed: false, skipped: false, verdict: Verdict::from_gate(false, false), duration_ms: 0, detail: GateDetail::Validate { contracts: 0, errors: 1, warnings: 0, error_messages: vec![msg.clone()] }, extra: None };
+        return (g, vec![LintFinding::new(RULE_ID, RuleSeverity::Error, msg, contract_dir.display().to_string())]);
     }
-    let mut yamls = Vec::new(); super::gates::collect_yaml_files(contract_dir, &mut yamls);
-    let mut rusts = Vec::new();
+    let (mut yamls, mut rusts, mut errs) = (Vec::new(), Vec::new(), Vec::new());
+    super::gates::collect_yaml_files(contract_dir, &mut yamls);
     let root = contract_dir.parent().unwrap_or(contract_dir);
-    for sub in ["src", "crates"] { let d = root.join(sub); if d.is_dir() { collect_rs_files(&d, &mut rusts); } }
-    if rusts.is_empty() { collect_rs_files(contract_dir, &mut rusts); }
-    let r_refs: Vec<&Path> = rusts.iter().map(std::path::PathBuf::as_path).collect();
-    let y_refs: Vec<&Path> = yamls.iter().map(std::path::PathBuf::as_path).collect();
-    run_misleading_contract_gate(&r_refs, &y_refs)
+    for sub in ["src", "crates"] { let d = root.join(sub); if d.is_dir() { collect_rs_files(&d, &mut rusts, &mut errs); } }
+    if rusts.is_empty() { collect_rs_files(contract_dir, &mut rusts, &mut errs); }
+    let (r_refs, y_refs): (Vec<&Path>, Vec<&Path>) = (rusts.iter().map(PathBuf::as_path).collect(), yamls.iter().map(PathBuf::as_path).collect());
+    let (mut gate, mut findings) = run_misleading_contract_gate(&r_refs, &y_refs);
+    findings.extend(errs);
+    if findings.iter().any(|f| f.severity == RuleSeverity::Error) { gate.passed = false; gate.verdict = Verdict::from_gate(false, false); }
+    (gate, findings)
 }
 #[cfg(test)]
 #[path = "misleading_contract_gate_tests.rs"]

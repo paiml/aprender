@@ -187,11 +187,17 @@ trait T {
     #[ensures(ret >= 0)]
     fn trait_bad(&self, x: i32) -> i32 { if x < 0 { return -1; } x }
 }
+fn outer() {
+    #[ensures(ret >= 0)]
+    fn nested_bad(x: i32) -> i32 { if x < 0 { return -1; } x }
+}
+struct BadGeneric { x: i32 }
+pub extern "C" fn take_opt(v: Option<BadGeneric>) {}
 "#;
     let rf = scan_rust_misleading(rs, "src/mod_trait.rs");
-    assert_eq!(rf.len(), 2, "rf: {rf:?}");
+    assert_eq!(rf.len(), 4, "rf: {rf:?}");
 
-    let ym = "equations:\n  - postconditions: true\n  - invariants: \"x == x\"\n";
+    let ym = "equations:\n  - postconditions: true\n  - invariants:\n      - expr: \"x == x\"\n";
     let yf = scan_yaml_misleading(ym, "contracts/bool_scalar.yaml");
     assert_eq!(yf.len(), 2, "yf: {yf:?}");
 
@@ -208,5 +214,5 @@ trait T {
     std::fs::write(sdir.join("bad.rs"), rs).unwrap();
     let (gate, findings) = run_misleading_contract_dir_gate(&cdir);
     assert!(!gate.passed);
-    assert_eq!(findings.len(), 2, "dir findings: {findings:?}");
+    assert_eq!(findings.len(), 4, "dir findings: {findings:?}");
 }
