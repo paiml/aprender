@@ -18,6 +18,25 @@ struct EinsumPlan {
     output_labels: Vec<char>,
 }
 
+/// Reject an output part with a label that is not a lowercase letter,
+/// or with one label on two axes: every term of the sum would then be
+/// added more than once.
+fn check_output_part(output_labels: &[char]) -> Result<(), TensorError> {
+    for (at, &c) in output_labels.iter().enumerate() {
+        if !c.is_ascii_lowercase() {
+            return Err(TensorError::InvalidSubscript(format!(
+                "output label must be lowercase ascii, got '{c}'"
+            )));
+        }
+        if output_labels[..at].contains(&c) {
+            return Err(TensorError::InvalidSubscript(format!(
+                "output index '{c}' appears more than once"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Parse an einsum subscript string like `"ijk,jkl->il"`.
 fn parse_subscripts(subscripts: &str) -> Result<EinsumPlan, TensorError> {
     let parts: Vec<&str> = subscripts.split("->").collect();
@@ -49,13 +68,7 @@ fn parse_subscripts(subscripts: &str) -> Result<EinsumPlan, TensorError> {
     }
 
     let output_labels: Vec<char> = output_part.chars().collect();
-    for &c in &output_labels {
-        if !c.is_ascii_lowercase() {
-            return Err(TensorError::InvalidSubscript(format!(
-                "output label must be lowercase ascii, got '{c}'"
-            )));
-        }
-    }
+    check_output_part(&output_labels)?;
 
     Ok(EinsumPlan {
         input_labels,

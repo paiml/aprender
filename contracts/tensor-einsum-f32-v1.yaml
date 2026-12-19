@@ -16,7 +16,7 @@ equations:
     - 'count(shape) <= usize::MAX'
   contraction:
     formula: 'out[o] = sum over c of a[labels of a] * b[labels of b], where o runs over the output labels and c over the labels that are in an input and not in the output, in the order they first appear in a then b. The sum starts at +0.0 and adds one f32 product at a time, the last label of c changing fastest'
-    domain: subscripts "x,y->z" of lowercase ASCII letters; a label has one size wherever it appears; a summed label is in both inputs; an output label is in an input
+    domain: subscripts "x,y->z" of lowercase ASCII letters; a label has one size wherever it appears; a summed label is in both inputs; an output label is in an input, and is in the output once
     codomain: a tensor whose shape is the sizes of the output labels
     note: f32 multiply and add only, no fused multiply-add and no library call, so the result has the same bits on every host. Memory for the output is the one thing asked of the host
     invariants:

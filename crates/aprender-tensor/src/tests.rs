@@ -581,6 +581,23 @@ fn falsify_tensor_einsum_bad_subscripts_and_sizes_are_typed() {
     assert!(subscript_refused("ij,kl->il", &a, &b));
     // An output index is in an input (this panicked before the contract).
     assert!(subscript_refused("ij,jk->iz", &a, &b));
+    // An output index is there once (a second one doubled every sum).
+    assert!(subscript_refused("ij,jk->ii", &a, &b));
+    assert!(subscript_refused("ij,jk->iki", &a, &b));
+    for repeated in ["ij->ii", "ij->jij"] {
+        assert!(matches!(
+            einsum_nary(repeated, &[&a]),
+            Err(TensorError::InvalidSubscript(_))
+        ));
+    }
+    assert!(matches!(
+        einsum_nary("ij,jk,kl->ill", &[&a, &b, &a]),
+        Err(TensorError::InvalidSubscript(_))
+    ));
+    assert!(matches!(
+        einsum_shape("ij,jk->kk", &[2, 3], &[3, 2]),
+        Err(TensorError::InvalidSubscript(_))
+    ));
     assert!(matches!(
         einsum("ij,jk->ik", &a, &a),
         Err(TensorError::ContractionDimensionMismatch {
