@@ -58,6 +58,8 @@ mod accel;
 
 mod commands;
 pub mod error;
+// UMD-01: unified model-invocation context and sealed InvocationToken.
+pub mod invocation_context;
 // Issue #8635 D4: merged LoRA logits vs unmerged adapter logits (CLI MergeEngine vs training LoRALayer).
 #[cfg(all(test, feature = "training"))]
 mod merge_logits_d4_tests;
