@@ -375,6 +375,7 @@ pub(crate) mod phase_timings;
 pub mod ptx_parity;
 pub mod quantize;
 pub mod qwen4_b2_plan;
+pub mod qwen4_b2_session_plan;
 pub mod qwen4_b2_step_plan;
 /// QWEN4-001 P1 CPU model assembly over `Qwen4SplitReader` and `QMat` (#8079)
 pub mod qwen4_cpu_model;

@@ -76,6 +76,7 @@ pub(crate) use executor::gdn_prefill_ops::QWEN35_PREFILL_GEMM_OVERRIDE;
 pub(crate) use executor::gdn_prefill_ops::{qwen35_prefill_gemm_mode, Qwen35PrefillGemm};
 pub mod gpu_profile;
 pub use executor::qwen4_b2_runner;
+pub use executor::qwen4_b2_session;
 pub use executor::qwen4_b2_step;
 pub use executor::qwen4_decode_graph;
 pub use executor::qwen4_gpu_runner;
