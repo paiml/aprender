@@ -1,11 +1,15 @@
 //! Unlinked library-only `#[contract]` gate (`PV-AXM-05`).
 use super::{finding::LintFinding, rules::RuleSeverity, GateDetail, GateResult};
 use crate::ontology::verdict::Verdict;
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
-use std::time::Instant;
-use syn::visit::{self, Visit};
-use syn::{Attribute, Expr, ExprCall, ExprMethodCall, FnArg, Item, Macro};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+use syn::{
+    visit::{self, Visit},
+    Attribute, Expr, ExprCall, ExprMethodCall, FnArg, Macro,
+};
 /// Gate name under `pv lint`.
 pub const GATE: &str = "unlinked-contracts";
 /// Stable rule identifier (Rattle-Rigor Plan v2.0).
@@ -15,18 +19,15 @@ pub const RULE_ID: &str = "PV-AXM-05";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContractFn { pub file: String, pub symbol: String, pub bare: String, pub has_self: bool }
 #[rustfmt::skip]
-fn has_contract_attr(attrs: &[Attribute]) -> bool { attrs.iter().any(|a| a.path().segments.last().is_some_and(|s| s.ident == "contract")) }
-#[rustfmt::skip]
-fn sig_has_self(sig: &syn::Signature) -> bool { sig.inputs.first().is_some_and(|a| matches!(a, FnArg::Receiver(_))) }
-#[rustfmt::skip]
 struct ContractFnVisitor<'a> { file: &'a str, scope: Vec<String>, out: Vec<ContractFn> }
 #[rustfmt::skip]
 impl ContractFnVisitor<'_> {
     fn record(&mut self, attrs: &[Attribute], sig: &syn::Signature) {
-        if !has_contract_attr(attrs) { return; }
+        if !attrs.iter().any(|a| a.path().segments.last().is_some_and(|s| s.ident == "contract")) { return; }
         let bare = sig.ident.to_string();
-        let symbol = if self.scope.is_empty() { bare.clone() } else { format!("{}::{bare}", self.scope.last().unwrap_or(&String::new())) };
-        self.out.push(ContractFn { file: self.file.into(), symbol, bare, has_self: sig_has_self(sig) });
+        let symbol = if let Some(s) = self.scope.last() { format!("{s}::{bare}") } else { bare.clone() };
+        let has_self = sig.inputs.first().is_some_and(|a| matches!(a, FnArg::Receiver(_)));
+        self.out.push(ContractFn { file: self.file.into(), symbol, bare, has_self });
     }
 }
 #[rustfmt::skip]
@@ -145,15 +146,7 @@ pub fn find_unlinked_contracts(lib_files: &[(String, PathBuf)], caller_files: &[
     let mut contracts = 0usize;
     for (rel, p) in lib_files {
         match std::fs::read_to_string(p).map_err(|e| format!("read {rel}: {e}")).and_then(|s| collect_contract_fns(&s, rel)) {
-            Ok(fns) => {
-                contracts += fns.len();
-                for cf in fns {
-                    let key = format!("{}::{}", cf.file, cf.symbol);
-                    if !called.links(&cf) && !baseline.contains(&key) {
-                        findings.push(LintFinding::new(RULE_ID, RuleSeverity::Error, format!("unlinked library #[contract] `{key}` has no caller in bin/ or tests/"), cf.file));
-                    }
-                }
-            }
+            Ok(fns) => { contracts += fns.len(); for cf in fns { let key = format!("{}::{}", cf.file, cf.symbol); if !called.links(&cf) && !baseline.contains(&key) { findings.push(LintFinding::new(RULE_ID, RuleSeverity::Error, format!("unlinked library #[contract] `{key}` has no caller in bin/ or tests/"), cf.file)); } } }
             Err(msg) => findings.push(LintFinding::new(RULE_ID, RuleSeverity::Error, msg, rel)),
         }
     }
@@ -173,10 +166,9 @@ pub fn run_unlinked_contract_dir_gate(root: &Path) -> (GateResult, Vec<LintFindi
         let g = GateResult { name: GATE.into(), passed: false, skipped: false, verdict: Verdict::from_gate(false, false), duration_ms: 0, detail: GateDetail::Validate { contracts: 0, errors: 1, warnings: 0, error_messages: vec![msg] }, extra: None };
         return (g, vec![f]);
     }
-    let mut libs = Vec::new(); let mut callers = Vec::new(); let mut errs = Vec::new();
+    let (mut libs, mut callers, mut errs) = (Vec::new(), Vec::new(), Vec::new());
     collect_rs(root, root, &mut libs, &mut callers, &mut errs);
-    let bpath = root.join("scripts/unlinked_contracts_baseline.txt");
-    let baseline = std::fs::read_to_string(&bpath).map(|s| parse_baseline_set(&s)).unwrap_or_default();
+    let baseline = std::fs::read_to_string(root.join("scripts/unlinked_contracts_baseline.txt")).map(|s| parse_baseline_set(&s)).unwrap_or_default();
     let (mut gate, mut findings) = find_unlinked_contracts(&libs, &callers, &baseline);
     findings.extend(errs);
     if !findings.is_empty() { gate.passed = false; gate.verdict = Verdict::from_gate(false, false); }
