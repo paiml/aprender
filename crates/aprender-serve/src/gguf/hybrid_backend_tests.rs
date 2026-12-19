@@ -153,4 +153,18 @@ fn mhw_hybrid_01_checked_overflow_and_pcie_ceiling_fail_closed() {
     let z = HybridPlacementPlan::build(zero_exp, 1024, 0, 0).expect("zero expert bytes");
     assert_eq!(z.gpu_hot_experts, 2);
     assert_eq!(z.pcie_bytes_per_token, 0);
+
+    // headroom > VRAM must fail closed (kills saturating_sub -> wrapping_sub)
+    assert!(HybridPlacementPlan::build(exact, 512, 1024, 1024).is_err());
+
+    // layers * hidden fits u64 (2^62), but * 4 overflows u64 (kills second checked_mul(4))
+    #[cfg(target_pointer_width = "64")]
+    {
+        let ov_pcie_mul4 = HybridModelFootprint {
+            num_layers: 1usize << 32,
+            hidden_dim: 1usize << 30,
+            ..exact
+        };
+        assert!(HybridPlacementPlan::build(ov_pcie_mul4, 1024, 0, 1024).is_err());
+    }
 }
