@@ -128,9 +128,23 @@ fn mhw_00b_eval_gpu_layers_zero_forces_cpu_device() {
         assert_eq!(r.wanted(), want, "wanted() mismatch for backend={b}");
     }
 
-    // Plain --backend cpu and --no-gpu WITHOUT --gpu-layers must succeed (kills `&& true`)
-    assert!(crate::run_accel_plan(false, false, Some("cpu"), None).is_ok());
-    assert!(crate::run_accel_plan(false, true, None, None).is_ok());
+    // Pin effective_no_gpu tuple (true, false) for cpu, no-gpu, --gpu-layers 0, and --gpu --gpu-layers 0
+    assert_eq!(
+        crate::run_accel_plan(false, false, Some("cpu"), None).expect("cpu"),
+        (true, false)
+    );
+    assert_eq!(
+        crate::run_accel_plan(false, true, None, None).expect("no-gpu"),
+        (true, false)
+    );
+    assert_eq!(
+        crate::run_accel_plan(false, false, None, Some("0")).expect("gl0"),
+        (true, false)
+    );
+    assert_eq!(
+        crate::run_accel_plan(true, false, None, Some("0")).expect("gpu+gl0"),
+        (false, false)
+    );
 
     // --backend cpu --gpu-layers all and --no-gpu --gpu-layers all must fail with ValidationFailed
     let err_cpu = crate::run_accel_plan(false, false, Some("cpu"), Some("all"))
