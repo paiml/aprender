@@ -73,7 +73,9 @@ fn mhw_rocm_02b_launch_plan_wave32_vs_wave64_and_boundaries() {
     assert_eq!(err_n, "rocm q8_0_gemv: n and k must be > 0");
     let err_k = RocmQ8_0LaunchPlan::plan(32, 0, 32).expect_err("k==0");
     assert_eq!(err_k, "rocm q8_0_gemv: n and k must be > 0");
-    // Double-fault (n==0 AND invalid wavefront): n/k guard runs first
-    let err_both = RocmQ8_0LaunchPlan::plan(0, 32, 16).expect_err("double fault");
+    // Double-fault (n==0 or k==0 AND invalid wavefront): n/k guard runs first
+    let err_both = RocmQ8_0LaunchPlan::plan(0, 32, 16).expect_err("n double fault");
     assert_eq!(err_both, "rocm q8_0_gemv: n and k must be > 0");
+    let err_both_k = RocmQ8_0LaunchPlan::plan(32, 0, 16).expect_err("k double fault");
+    assert_eq!(err_both_k, "rocm q8_0_gemv: n and k must be > 0");
 }
