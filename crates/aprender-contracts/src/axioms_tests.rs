@@ -1,0 +1,381 @@
+use super::*;
+
+#[test]
+fn detects_ffi_extern_and_dynamic_loads() {
+    let src = r#"
+        extern "C" {
+            fn cudaMalloc(ptr: *mut *mut u8, size: usize) -> i32;
+            static CUDA_VERSION: i32;
+        }
+        mod loader {
+            pub fn open_lib() {
+                let _ = libloading::Library::new("libcuda.so");
+                let _ = dlopen("libcublas.so");
+                let _ = std::fs::read_to_string("benign.txt");
+            }
+        }
+    "#;
+    let res = AxiomScanner::scan_source("demo", "src/ffi.rs", src).expect("scan");
+    assert_eq!(res.files_scanned, 1);
+    assert_eq!(res.entries.len(), 4);
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::FfiExtern
+            && e.key.symbol == "extern::C::cudaMalloc"
+            && e.detail == "C"
+            && e.has_safety_comment.is_none()
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::FfiExtern && e.key.symbol == "extern::C::CUDA_VERSION"
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad
+            && e.key.symbol == "loader::open_lib"
+            && e.detail == "libloading::Library::new"
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad
+            && e.key.symbol == "loader::open_lib"
+            && e.detail == "dlopen"
+    }));
+}
+
+#[test]
+fn detects_unsafe_blocks_fns_impls_and_preceding_safety_comments() {
+    let src = r#"
+        struct Buf;
+
+        // SAFETY: Buf is thread-safe by immutable invariant.
+        unsafe impl Send for Buf {}
+
+        unsafe impl Sync for Buf {}
+
+        // SAFETY: caller guarantees ptr is valid and aligned.
+        #[inline]
+        pub unsafe fn read_ok(ptr: *const u8) -> u8 {
+            // SAFETY: validated by caller contract above.
+            unsafe { *ptr }
+        }
+
+        pub unsafe fn read_missing_safety(ptr: *const u8) -> u8 {
+            let _ unrelated_comment_barrier = 1;
+            unsafe { *ptr }
+        }
+    "#;
+    // Fix typo in synthetic source (`_ unrelated` -> `_barrier`)
+    let src = src.replace("_ unrelated_comment_barrier", "_barrier");
+    let res = AxiomScanner::scan_source("core", "src/mem.rs", &src).expect("scan");
+
+    let find = |sym: &str, kind: AxiomKind| {
+        res.entries
+            .iter()
+            .find(|e| e.key.symbol == sym && e.key.kind == kind)
+            .expect("entry present")
+    };
+    assert_eq!(
+        find("read_ok", AxiomKind::UnsafeFn).has_safety_comment,
+        Some(true)
+    );
+    assert_eq!(
+        find("read_ok", AxiomKind::UnsafeBlock).has_safety_comment,
+        Some(true)
+    );
+    assert_eq!(
+        find("read_missing_safety", AxiomKind::UnsafeFn).has_safety_comment,
+        Some(false)
+    );
+    assert_eq!(
+        find("read_missing_safety", AxiomKind::UnsafeBlock).has_safety_comment,
+        Some(false)
+    );
+
+    // Both unsafe impls for Buf appear (one with SAFETY, one without).
+    let impls: Vec<Option<bool>> = res
+        .entries
+        .iter()
+        .filter(|e| e.key.kind == AxiomKind::UnsafeImpl && e.key.symbol == "Buf")
+        .map(|e| e.has_safety_comment)
+        .collect();
+    assert_eq!(impls, vec![Some(false), Some(true)]);
+}
+
+#[test]
+fn detects_allow_on_contract_items_only() {
+    let src = r#"
+        #[allow(dead_code)]
+        fn plain_fn() {}
+
+        #[contract("rms-norm-v1", equation = "rms_norm")]
+        #[allow(clippy::too_many_arguments)]
+        fn contracted_fn() {}
+
+        struct S;
+        impl S {
+            #[provable_contracts_macros::contract("softmax-v1", equation = "softmax")]
+            #[allow(unused_variables)]
+            fn contracted_method(&self) {}
+        }
+    "#;
+    let res = AxiomScanner::scan_source("serve", "src/ops.rs", src).expect("scan");
+    assert_eq!(res.entries.len(), 2);
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::ContractAllow
+            && e.key.symbol == "contracted_fn"
+            && e.detail == "clippy::too_many_arguments"
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::ContractAllow
+            && e.key.symbol == "S::contracted_method"
+            && e.detail == "unused_variables"
+    }));
+}
+
+#[test]
+fn canonical_keys_and_sha256_are_invariant_to_line_number_shifts() {
+    let base = r#"
+        pub fn f(p: *const u32) -> u32 {
+            // SAFETY: p is non-null.
+            unsafe { *p }
+        }
+    "#;
+    let shifted = format!("{}{}", "\n".repeat(35), base);
+    let r1 = AxiomScanner::scan_source("k", "src/a.rs", base).expect("base");
+    let r2 = AxiomScanner::scan_source("k", "src/a.rs", &shifted).expect("shifted");
+    assert_eq!(r1.entries, r2.entries);
+    assert_eq!(r1.axiom_set_sha256, r2.axiom_set_sha256);
+    assert_eq!(r1.axiom_set_sha256.len(), 64);
+
+    // Removing the SAFETY comment MUST change the canonical SHA-256.
+    let no_safety = base.replace("// SAFETY: p is non-null.", "// plain note");
+    let r3 = AxiomScanner::scan_source("k", "src/a.rs", &no_safety).expect("no safety");
+    assert_ne!(r1.axiom_set_sha256, r3.axiom_set_sha256);
+}
+
+#[test]
+fn scan_crate_dir_skips_target_and_rejects_missing_or_invalid_rust() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_dir = dir.path().join("src");
+    let target_dir = dir.path().join("target").join("debug");
+    std::fs::create_dir_all(&src_dir).expect("mkdir src");
+    std::fs::create_dir_all(&target_dir).expect("mkdir target");
+
+    std::fs::write(src_dir.join("lib.rs"), "pub fn ok() { unsafe { } }\n").expect("write lib");
+    // Must be skipped even though it contains extern "C".
+    std::fs::write(
+        target_dir.join("gen.rs"),
+        "extern \"C\" { fn ignored(); }\n",
+    )
+    .expect("write gen");
+
+    let res = AxiomScanner::scan_crate_dir("my_crate", dir.path()).expect("scan dir");
+    assert_eq!(res.files_scanned, 1);
+    assert_eq!(res.entries.len(), 1);
+    assert_eq!(res.entries[0].key.rel_path, "src/lib.rs");
+    assert_eq!(res.entries[0].key.kind, AxiomKind::UnsafeBlock);
+
+    // Missing directory returns Err.
+    assert!(AxiomScanner::scan_crate_dir("x", &dir.path().join("nope")).is_err());
+
+    // Invalid Rust syntax returns Err.
+    assert!(AxiomScanner::scan_source("x", "bad.rs", "fn broken( {").is_err());
+}
+
+#[test]
+fn detects_trait_unsafe_fn_custom_abi_dlsym_block_safety_and_hash_order_invariance() {
+    let src = r#"
+        extern "system" {
+            fn WinApiCall();
+        }
+        trait LowLevel {
+            /* SAFETY: caller upholds ABI invariant */
+            unsafe fn raw_call(&self);
+        }
+        #[contract("mod-v1", equation = "m")]
+        #[allow(dead_code)]
+        mod inner {
+            pub fn load_sym() {
+                let _ = dlsym("foo");
+                let _ = libloading::Library::open("bar.so");
+            }
+        }
+    "#;
+    let res = AxiomScanner::scan_source("c", "src\\sub\\m.rs", src).expect("scan");
+    // Path normalization: backslash -> forward slash.
+    assert!(res.entries.iter().all(|e| e.key.rel_path == "src/sub/m.rs"));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::FfiExtern
+            && e.key.symbol == "extern::system::WinApiCall"
+            && e.detail == "system"
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::UnsafeFn
+            && e.key.symbol == "raw_call"
+            && e.has_safety_comment == Some(true)
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::ContractAllow && e.key.symbol == "inner" && e.detail == "dead_code"
+    }));
+    assert!(res
+        .entries
+        .iter()
+        .any(|e| { e.key.kind == AxiomKind::DynamicLoad && e.detail == "dlsym" }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad && e.detail == "libloading::Library::open"
+    }));
+
+    // Order independence and deduplication of compute_axiom_set_sha256.
+    let mut rev = res.entries.clone();
+    rev.reverse();
+    assert_eq!(
+        compute_axiom_set_sha256(&res.entries),
+        compute_axiom_set_sha256(&rev)
+    );
+    let mut dup = res.entries.clone();
+    dup.push(res.entries[0].clone());
+    assert_eq!(
+        compute_axiom_set_sha256(&res.entries),
+        compute_axiom_set_sha256(&dup)
+    );
+}
+
+#[test]
+fn rejects_spoofed_safety_in_string_or_across_code_and_catches_macros_cfg_attr_aliases() {
+    let src = r#"
+use libloading::Library as DynLib;
+
+fn spoofed_safety_string() {
+    let _s = "// SAFETY: fake"; unsafe { core::hint::black_box(1); }
+}
+
+fn spoofed_safety_across_code() {
+    // SAFETY: stale comment
+    let _x = 1; /* block */
+    unsafe { core::hint::black_box(2); }
+}
+
+fn macro_hidden_axioms() {
+    my_mac!(unsafe { core::hint::black_box(3); });
+    other_mac!(dlopen("libfoo.so"));
+}
+
+#[contract("test-v1", equation = "eq1")]
+#[cfg_attr(not(test), allow(clippy::all))]
+fn cfg_attr_allowed() {}
+
+fn aliased_libloading() {
+    let _ = DynLib::new("libcuda.so");
+}
+"#;
+    let res = AxiomScanner::scan_source("c", "src/adv.rs", src).expect("scan");
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::UnsafeBlock
+            && e.key.symbol == "spoofed_safety_string"
+            && e.has_safety_comment == Some(false)
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::UnsafeBlock
+            && e.key.symbol == "spoofed_safety_across_code"
+            && e.has_safety_comment == Some(false)
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::UnsafeBlock
+            && e.key.symbol == "macro_hidden_axioms"
+            && e.detail == "macro"
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad
+            && e.key.symbol == "macro_hidden_axioms"
+            && e.detail == "dlopen"
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::ContractAllow
+            && e.key.symbol == "cfg_attr_allowed"
+            && e.detail.contains("allow(")
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad
+            && e.key.symbol == "aliased_libloading"
+            && e.detail == "DynLib::new"
+    }));
+}
+
+#[test]
+fn handles_star_code_multiline_block_comment_macro_lib_and_qself() {
+    let src = r#"
+fn star_prefixed_code(p: *mut i32) {
+    // SAFETY: stale
+    *p = 0;
+    unsafe { core::hint::black_box(p); }
+}
+
+fn multiline_block_safety() {
+    /*
+     * SAFETY: justified across multiline block comment
+     */
+    unsafe { core::hint::black_box(1); }
+}
+
+fn macro_library_new() {
+    my_mac!(Library::new("libfoo.so"));
+}
+
+fn qualified_library_new() {
+    let _ = <Library>::new("libbar.so");
+}
+"#;
+    let res = AxiomScanner::scan_source("c", "src/adv2.rs", src).expect("scan");
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::UnsafeBlock
+            && e.key.symbol == "star_prefixed_code"
+            && e.has_safety_comment == Some(false)
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::UnsafeBlock
+            && e.key.symbol == "multiline_block_safety"
+            && e.has_safety_comment == Some(true)
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad
+            && e.key.symbol == "macro_library_new"
+            && e.detail == "Library::new"
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad
+            && e.key.symbol == "qualified_library_new"
+            && e.detail == "<Library>::new"
+    }));
+}
+
+#[test]
+fn catches_late_use_alias_and_macro_qself_library() {
+    let src = r#"
+fn calls_before_use() {
+    let _ = LateLib::open("liblate.so");
+}
+use libloading::Library as LateLib;
+
+fn macro_qself() {
+    my_mac!(<Library>::new("libq.so"));
+}
+
+fn fn_local_alias() {
+    use libloading::Library as LocalLib;
+    let _ = LocalLib::new("liblocal.so");
+}
+"#;
+    let res = AxiomScanner::scan_source("c", "src/adv3.rs", src).expect("scan");
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad
+            && e.key.symbol == "calls_before_use"
+            && e.detail == "LateLib::open"
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad
+            && e.key.symbol == "macro_qself"
+            && e.detail == "Library::new"
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad
+            && e.key.symbol == "fn_local_alias"
+            && e.detail == "LocalLib::new"
+    }));
+}

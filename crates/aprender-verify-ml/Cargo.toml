@@ -54,7 +54,6 @@ indicatif = "0.17"
 uuid = { version = "1.11", features = ["v4", "serde"] }
 
 # Core compute primitives - SIMD-accelerated tensor operations
-trueno = { workspace = true }
 
 # Machine learning for bug prediction (optional)
 aprender = { path = "../aprender-core", version = "0.81.0", package = "aprender-core", optional = true }
