@@ -30,6 +30,8 @@ fn mhw_rocm_01_wavefront_classification_cdna_vs_rdna() {
     assert_eq!(RocmWavefront::Wave32.lanes(), 32);
 
     assert!(RocmWavefront::for_gcn_arch("sm_89").is_err());
+    assert!(RocmWavefront::for_gcn_arch("gfx1").is_err());
+    assert!(RocmWavefront::for_gcn_arch("gfx13").is_err());
     assert!(RocmWavefront::for_gcn_arch("").is_err());
     // Path traversal attempts must fail closed
     assert!(RocmWavefront::for_gcn_arch("gfx9/../../evil").is_err());
@@ -48,9 +50,14 @@ fn mhw_rocm_01_hsaco_cache_key_and_offload_arch() {
         key.cache_path(Path::new("/cache")),
         Path::new("/cache/gfx1100-hip60241133-0123456789abcdef.hsaco")
     );
+    assert!(RocmHsacoCacheKey::new("gfx1100", 1, sha).is_ok());
     assert!(RocmHsacoCacheKey::new("gfx1100", 0, sha).is_err());
     assert!(RocmHsacoCacheKey::new("gfx1100", -1, sha).is_err());
-    assert!(RocmHsacoCacheKey::new("gfx1100", 60_241_133, "short").is_err());
+    assert!(RocmHsacoCacheKey::new("gfx1100", 60_241_133, &sha[..63]).is_err());
+    let sha65 = format!("{sha}a");
+    assert!(RocmHsacoCacheKey::new("gfx1100", 60_241_133, &sha65).is_err());
+    let non_hex = format!("g{}", &sha[1..]);
+    assert!(RocmHsacoCacheKey::new("gfx1100", 60_241_133, &non_hex).is_err());
     let upper = "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef";
     assert!(RocmHsacoCacheKey::new("gfx1100", 60_241_133, upper).is_err());
     assert!(RocmHsacoCacheKey::new("gfx9/../../evil", 60_241_133, sha).is_err());
@@ -73,6 +80,15 @@ fn mhw_rocm_01_soname_probe_prefers_v6_over_v5_and_fails_closed_when_absent() {
     std::fs::write(tmp2.join("libhiprtc.so.5"), b"").expect("write hiprtc5");
 
     let probe = probe_rocm_sonames(&[tmp.as_path(), tmp2.as_path()]);
+    // Directory with soname must NOT count as a regular file (kills is_file() -> exists())
+    let dir_fake = std::env::temp_dir().join(format!("mhw-rocm-01-dirfake-{}", std::process::id()));
+    std::fs::create_dir_all(dir_fake.join("libamdhip64.so.6")).expect("mkdir fake hip");
+    std::fs::create_dir_all(dir_fake.join("libhiprtc.so.6")).expect("mkdir fake hiprtc");
+    assert!(matches!(
+        probe_rocm_sonames(&[dir_fake.as_path()]),
+        RocmRuntimeProbe::NotAvailable { .. }
+    ));
+    let _ = std::fs::remove_dir_all(&dir_fake);
     let _ = std::fs::remove_dir_all(&tmp);
     let _ = std::fs::remove_dir_all(&tmp2);
     match probe {

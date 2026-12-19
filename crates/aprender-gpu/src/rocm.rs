@@ -1,4 +1,4 @@
-//! MHW-ROCM-01: Pure-CPU AMD ROCm/HIP planner + zero-SDK `dlopen` soname probing.
+//! MHW-ROCM-01: Pure-CPU AMD ROCm/HIP planner + zero-SDK filesystem soname path probe.
 //!
 //! Avoids any build-time ROCm SDK dependency on `crates.io`:
 //! - Probes versioned sonames `libamdhip64.so.{6,5}` and `libhiprtc.so.{6,5}` at runtime.
@@ -7,10 +7,10 @@
 
 use std::path::{Path, PathBuf};
 
-/// Ordered HIP runtime shared library sonames probed via `dlopen` (newest first).
+/// Ordered HIP runtime shared library sonames checked on disk (newest first).
 pub const ROCM_HIP_SONAMES: [&str; 2] = ["libamdhip64.so.6", "libamdhip64.so.5"];
 
-/// Ordered HIPRTC runtime compiler sonames probed via `dlopen` (newest first).
+/// Ordered HIPRTC runtime compiler sonames checked on disk (newest first).
 pub const ROCM_HIPRTC_SONAMES: [&str; 2] = ["libhiprtc.so.6", "libhiprtc.so.5"];
 
 /// AMD GCN/CDNA/RDNA wavefront width (`__AMDGCN_WAVEFRONT_SIZE`).
@@ -138,7 +138,7 @@ impl RocmHsacoCacheKey {
 /// Result of probing versioned ROCm/HIP shared libraries on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RocmRuntimeProbe {
-    /// Both `libamdhip64` and `libhiprtc` were found and ready for `dlopen`.
+    /// Both `libamdhip64` and `libhiprtc` regular files were found on disk (does not call `dlopen`).
     Available {
         /// Resolved `libamdhip64.so.*` path.
         hip_lib: PathBuf,
