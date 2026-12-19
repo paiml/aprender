@@ -15,6 +15,8 @@ fn build_qwen4_qlora_config_defaults_and_rejects_invalid() {
     assert!(build_qwen4_qlora_config(None, None, Some(-1e-4), None, 50).is_err());
     assert!(build_qwen4_qlora_config(None, None, None, None, 0).is_err());
     assert!(build_qwen4_qlora_config(None, None, None, Some(70_000), 10).is_err());
+    // 2^32 + 64 wraps to 64 under `as u32` (kills u32::try_from -> as u32).
+    assert!(build_qwen4_qlora_config(None, None, None, Some(4_294_967_360), 10).is_err());
 }
 
 #[test]
