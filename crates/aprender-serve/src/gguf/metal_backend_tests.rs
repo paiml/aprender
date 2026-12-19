@@ -45,6 +45,16 @@ fn mhw_metal_01_valid_and_exact_fit_boundaries() {
     assert_eq!(plan.page_count(), 2);
     assert_eq!(plan.slices.len(), 2);
 
+    // file_bytes < aligned_buffer_bytes < working_set pins all 3 distinct fields
+    let partial = MetalMmapPlan::build(0x4000, 10_000, 2 * APPLE_SILICON_PAGE_BYTES, vec![])
+        .expect("partial page plan must succeed");
+    assert_eq!(partial.file_bytes, 10_000);
+    assert_eq!(partial.aligned_buffer_bytes, APPLE_SILICON_PAGE_BYTES);
+    assert_eq!(
+        partial.recommended_max_working_set_bytes,
+        2 * APPLE_SILICON_PAGE_BYTES
+    );
+
     // 1 byte over working set must fail closed
     assert!(MetalMmapPlan::build(0x1_0000_0000, exact_bytes + 1, exact_bytes, vec![]).is_err());
     // 1 byte over file_bytes on slice must fail closed
