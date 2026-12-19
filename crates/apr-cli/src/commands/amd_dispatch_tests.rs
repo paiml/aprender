@@ -1,4 +1,4 @@
-//! FUJ-14 (#8079): Tests for AMD RDNA1/RDNA3 ROCm + RADV Vulkan quantized dispatch.
+//! FUJ-14 (#8079): Tests for AMD RDNA1/RDNA3 ROCm vs RADV dispatch-policy route selection.
 
 use super::*;
 
@@ -132,10 +132,21 @@ fn explicit_rocm_without_hip_and_traversal_arch_fail_closed() {
         "Backend unavailable: no ROCm/HIP or RADV Vulkan runtime available for AMD AMD Radeon Pro W5700X (gfx1010)"
     );
 
-    // Path traversal / dot / space / empty / unsupported gcnArchName (incl. gfx1030 RDNA2) rejected.
-    assert!(AmdArch::from_gcn_arch("gfx1102/../../evil").is_err());
-    assert!(AmdArch::from_gcn_arch("gfx1102..").is_err());
-    assert!(AmdArch::from_gcn_arch("gfx1102 ").is_err());
+    // Path traversal / dot / space / punctuation / empty / unsupported gcnArchName rejected.
+    for bad in [
+        "gfx1102/../../evil",
+        "gfx1102..",
+        "gfx1102 ",
+        "gfx1102!",
+        "gfx1102%",
+        "gfx1102\\",
+        "gfx1102\n",
+    ] {
+        assert!(
+            AmdArch::from_gcn_arch(bad).is_err(),
+            "{bad:?} must be rejected"
+        );
+    }
     let empty_err = AmdArch::from_gcn_arch("").expect_err("empty arch");
     assert_eq!(empty_err.exit_code_value(), 4);
     assert_eq!(
@@ -144,6 +155,8 @@ fn explicit_rocm_without_hip_and_traversal_arch_fail_closed() {
     );
     let rdna2 = AmdArch::from_gcn_arch("gfx1030").expect_err("gfx1030 not gfx101*");
     assert_eq!(rdna2.exit_code_value(), 14);
+    let gfx950 = AmdArch::from_gcn_arch("gfx950").expect_err("gfx950 not gfx90*/gfx94*");
+    assert_eq!(gfx950.exit_code_value(), 14);
     let unk = AmdArch::from_gcn_arch("gfx803").expect_err("unsupported arch");
     assert_eq!(unk.exit_code_value(), 14);
     assert_eq!(
