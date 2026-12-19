@@ -49,12 +49,25 @@ fn mhw_rocm_02b_launch_plan_wave32_vs_wave64_and_boundaries() {
     assert_eq!(cdna.grid_x, 1024);
     assert_eq!(cdna.num_blocks, 64);
 
-    // Non-multiples pin div_ceil
+    // Non-multiples + unit boundaries (kills n==0->n<=1 and k==0->k<=1)
+    let unit_n = RocmQ8_0LaunchPlan::plan(1, 32, 32).expect("1x32 Wave32");
+    assert_eq!(unit_n.grid_x, 1);
+    assert_eq!(unit_n.num_blocks, 1);
+    let unit_k = RocmQ8_0LaunchPlan::plan(32, 1, 32).expect("32x1 Wave32");
+    assert_eq!(unit_k.grid_x, 4);
+    assert_eq!(unit_k.num_blocks, 1);
+
     let odd = RocmQ8_0LaunchPlan::plan(9, 33, 32).expect("9x33 Wave32");
     assert_eq!(odd.grid_x, 2);
     assert_eq!(odd.num_blocks, 2);
 
-    assert!(RocmQ8_0LaunchPlan::plan(4096, 2048, 16).is_err());
-    assert!(RocmQ8_0LaunchPlan::plan(0, 32, 32).is_err());
-    assert!(RocmQ8_0LaunchPlan::plan(32, 0, 32).is_err());
+    // Pin specific error messages + reject 0, 16, 128 wavefronts
+    for bad_wf in [0u32, 16, 128] {
+        let err = RocmQ8_0LaunchPlan::plan(4096, 2048, bad_wf).expect_err("bad wavefront");
+        assert!(err.contains("invalid wavefront_size"), "got: {err}");
+    }
+    let err_n = RocmQ8_0LaunchPlan::plan(0, 32, 32).expect_err("n==0");
+    assert!(err_n.contains("n and k must be > 0"), "got: {err_n}");
+    let err_k = RocmQ8_0LaunchPlan::plan(32, 0, 32).expect_err("k==0");
+    assert!(err_k.contains("n and k must be > 0"), "got: {err_k}");
 }
