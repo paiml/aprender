@@ -172,4 +172,17 @@ fn fused_rmsnorm_q8_k_kills_eps_ulp_threshold_and_ties_even_mutants() {
     assert_eq!(q3[2], 2);
     assert_eq!(q3[3], 2);
     assert_eq!(b3[0], 127 + 2 + 2);
+
+    // F4: negative largest-magnitude element kills dropping `.abs()` on `max_abs`
+    let mut x4 = vec![1.0f32; 256];
+    x4[0] = -3.0;
+    let (mut sc4, mut q4, mut b4) = (vec![0.0f32; 1], vec![0i8; 256], vec![0i16; 16]);
+    fused_rmsnorm_q8_k_into(&x4, &w1, 0.0, &mut sc4, &mut q4, &mut b4).expect("neg max ok");
+    let inv_rms4 = 1.0f32 / (264.0f32 / 256.0f32).sqrt();
+    let expected_sc4 = (3.0f32 * inv_rms4) / 127.0f32;
+    assert_eq!(sc4[0].to_bits(), expected_sc4.to_bits());
+    assert_eq!(q4[0], -127);
+    assert!(q4[1..].iter().all(|&q| q == 42));
+    assert_eq!(b4[0], -127 + 15 * 42);
+    assert!(b4[1..].iter().all(|&b| b == 16 * 42));
 }
