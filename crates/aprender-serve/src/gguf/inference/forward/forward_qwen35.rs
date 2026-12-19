@@ -292,6 +292,7 @@ pub fn delta_rule_recurrence_gqa(
     }
 }
 
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 #[path = "gdn_wasm_simd.rs"]
 mod gdn_wasm_simd;
 
