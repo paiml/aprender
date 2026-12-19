@@ -689,30 +689,17 @@ fn store_findings_in_cache(
     all_findings: &[LintFinding],
     stats: &mut cache::CacheStats,
 ) {
-    let mut overrides: Vec<_> = config.severity_overrides.iter().collect();
+    #[rustfmt::skip]
+    let LintConfig { contract_dir, binding_path, min_score, severity_filter, severity_overrides, suppressed_findings, suppressed_rules, suppressed_files, strict, no_cache: _, cache_stats: _, crate_dir, min_level, strict_test_binding, strict_test_binding_only } = config;
+    let mut overrides: Vec<_> = severity_overrides.iter().collect();
     overrides.sort_by_key(|(k, _)| *k);
-    let rule_cfg = format!(
-        "{overrides:?}|s={}|ms={}|sf={:?}|sup={:?}/{:?}/{:?}|ml={:?}|stb={}/{}",
-        config.strict,
-        config.min_score.to_bits(),
-        config.severity_filter,
-        config.suppressed_findings,
-        config.suppressed_rules,
-        config.suppressed_files,
-        config.min_level,
-        config.strict_test_binding,
-        config.strict_test_binding_only,
-    );
+    #[rustfmt::skip]
+    let rule_cfg = format!("{overrides:?}|s={strict}|ms={}|sf={severity_filter:?}|sup={suppressed_findings:?}/{suppressed_rules:?}/{suppressed_files:?}|cd={crate_dir:?}|ml={min_level:?}|stb={strict_test_binding}/{strict_test_binding_only}", min_score.to_bits());
     for (stem, _) in contracts {
         stats.total += 1;
-        let yaml_path = config.contract_dir.join(format!("{stem}.yaml"));
+        let yaml_path = contract_dir.join(format!("{stem}.yaml"));
         let yaml_content = std::fs::read_to_string(&yaml_path).unwrap_or_default();
-        let hash = cache::contract_cache_key(
-            &yaml_content,
-            &rule_cfg,
-            config.contract_dir,
-            config.binding_path,
-        );
+        let hash = cache::contract_cache_key(&yaml_content, &rule_cfg, contract_dir, *binding_path);
         if cache::cache_get(root, &hash).is_some() {
             stats.hits += 1;
         } else {

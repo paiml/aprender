@@ -347,3 +347,26 @@ fn contract_cache_key_invalidates_on_tbox_inputs_ofn_and_report() {
         "tbox-report.json mutation must invalidate cache key"
     );
 }
+
+#[test]
+fn run_lint_invalidates_cache_when_crate_dir_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cdir = dir.path().join("contracts");
+    let crate_a = dir.path().join("crate_a");
+    std::fs::create_dir_all(&cdir).unwrap();
+    std::fs::create_dir_all(&crate_a).unwrap();
+    std::fs::write(
+        cdir.join("k-v1.yaml"),
+        "metadata:\n  version: \"1.0.0\"\n  description: \"x\"\n",
+    )
+    .unwrap();
+    let r1 = crate::lint::run_lint(&crate::lint::LintConfig::new(&cdir, None, 0.0));
+    assert_eq!(r1.cache_stats.hits, 0);
+    let mut cfg_with_crate = crate::lint::LintConfig::new(&cdir, None, 0.0);
+    cfg_with_crate.crate_dir = Some(&crate_a);
+    let r2 = crate::lint::run_lint(&cfg_with_crate);
+    assert_eq!(
+        r2.cache_stats.hits, 0,
+        "flipping crate_dir must invalidate cache"
+    );
+}
