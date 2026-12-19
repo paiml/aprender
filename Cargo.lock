@@ -1277,11 +1277,9 @@ dependencies = [
 name = "aprender-qa-report"
 version = "0.81.0"
 dependencies = [
- "anyhow",
  "aprender-qa-gen",
  "aprender-qa-runner",
  "chrono",
- "colored",
  "csv",
  "proptest",
  "serde",
@@ -1647,8 +1645,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
- "tokio-tungstenite 0.24.0",
- "tower 0.5.3",
  "tower-http",
 ]
 
@@ -1872,10 +1868,8 @@ dependencies = [
  "clap",
  "predicates",
  "proptest",
- "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1978,7 +1972,6 @@ name = "aprender-verify-ml"
 version = "0.81.0"
 dependencies = [
  "aprender-build-sha",
- "aprender-compute",
  "aprender-core",
  "aprender-profile",
  "aprender-train",
