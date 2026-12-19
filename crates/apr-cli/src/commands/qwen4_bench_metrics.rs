@@ -1,6 +1,5 @@
 //! Q4-VERB-05 (#8079): Pure-CPU prefill (`pp`) vs decode (`tg`) split metrics for `apr bench`.
 use serde::Serialize;
-
 /// Split prefill (`pp`) vs decode (`tg`) throughput receipt for `apr bench`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[rustfmt::skip]
@@ -8,7 +7,6 @@ pub(crate) struct Qwen4BenchMetrics {
     pub prefill_tokens: usize, pub prefill_ms: f64, pub prefill_tok_s: f64,
     pub decode_tokens: usize, pub decode_ms: f64, pub decode_tok_s: f64,
 }
-
 /// Greedy argmax matching `qwen4_cpu_runner::generate_greedy` (strict `>`, first max wins, NaN ignored).
 #[rustfmt::skip]
 pub(crate) fn greedy_argmax(logits: &[f32]) -> u32 {
@@ -16,36 +14,27 @@ pub(crate) fn greedy_argmax(logits: &[f32]) -> u32 {
     for (i, &v) in logits.iter().enumerate() { if v > best_v { best_v = v; best_i = i; } }
     best_i as u32
 }
-
 /// Time prefill (`prompt_tokens` + first greedy token) and autoregressive decode (`N-1` forwards) separately.
 #[rustfmt::skip]
 pub(crate) fn run_timed_phases<F, E>(
     prompt_tokens: &[u32], budget: usize, eos: Option<u32>, mut forward_token: F,
 ) -> Result<(Vec<u32>, Qwen4BenchMetrics), E>
 where F: FnMut(u32) -> Result<Vec<f32>, E> {
-    let t_prefill = std::time::Instant::now();
-    let mut last_logits = Vec::new();
+    let (t_prefill, mut last_logits) = (std::time::Instant::now(), Vec::new());
     for &tok in prompt_tokens { last_logits = forward_token(tok)?; }
     let mut generated = Vec::with_capacity(budget);
     let mut next = if budget > 0 { let t = greedy_argmax(&last_logits); generated.push(t); Some(t) } else { None };
-    let prefill_ms = t_prefill.elapsed().as_secs_f64() * 1000.0;
-    let t_decode = std::time::Instant::now();
+    let (prefill_ms, t_decode) = (t_prefill.elapsed().as_secs_f64() * 1000.0, std::time::Instant::now());
     if let Some(mut cur) = next.take() {
-        while generated.len() < budget && eos != Some(cur) {
-            cur = greedy_argmax(&forward_token(cur)?);
-            generated.push(cur);
-        }
+        while generated.len() < budget && eos != Some(cur) { cur = greedy_argmax(&forward_token(cur)?); generated.push(cur); }
     }
-    let decode_ms = t_decode.elapsed().as_secs_f64() * 1000.0;
-    let decode_forwards = generated.len().saturating_sub(1);
+    let (decode_ms, decode_forwards) = (t_decode.elapsed().as_secs_f64() * 1000.0, generated.len().saturating_sub(1));
     let metrics = Qwen4BenchMetrics::from_phases(prompt_tokens.len(), prefill_ms, decode_forwards, decode_ms)
         .unwrap_or(Qwen4BenchMetrics { prefill_tokens: prompt_tokens.len(), prefill_ms, prefill_tok_s: 0.0, decode_tokens: decode_forwards, decode_ms, decode_tok_s: 0.0 });
     Ok((generated, metrics))
 }
-
 #[rustfmt::skip]
 fn rate_tok_s(tokens: usize, ms: f64) -> f64 { if tokens == 0 || ms <= 0.0 { 0.0 } else { (tokens as f64) / (ms / 1000.0) } }
-
 #[rustfmt::skip]
 impl Qwen4BenchMetrics {
     /// Construct validated split prefill/decode metrics from measured durations.
