@@ -1,6 +1,6 @@
 //! Sparse General Matrix-Matrix Multiply (SpGEMM).
 //!
-//! # Contract: sparse-spgemm-v1.yaml
+//! # Contract: sparse-csr-f32-v1.yaml
 //!
 //! Computes C = A * B where A and B are sparse CSR matrices.
 //! Uses Gustavson's algorithm (row-by-row with hash accumulator).
@@ -108,7 +108,9 @@ fn emit_row(
 
     for &j in col_list.iter() {
         let val = work[j];
-        if val.abs() > f32::EPSILON {
+        // Only an exact zero is left out. A small value and a NaN are kept:
+        // dropping them would hide an answer or an error.
+        if val != 0.0 {
             col_indices.push(j as u32);
             values.push(val);
         }

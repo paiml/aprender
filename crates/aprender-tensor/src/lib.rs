@@ -18,7 +18,7 @@ pub mod einsum;
 pub mod error;
 pub mod tensor;
 
-pub use einsum::{batch_matmul, einsum, einsum_nary, matmul, outer, trace};
+pub use einsum::{batch_matmul, einsum, einsum_nary, einsum_shape, matmul, outer, trace};
 pub use error::TensorError;
 pub use tensor::Tensor;
 

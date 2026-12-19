@@ -1,6 +1,8 @@
 //! Tests for trueno-tensor: tensor ops, einsum, and provable contracts.
 
-use crate::{batch_matmul, einsum, einsum_nary, matmul, outer, trace, Tensor};
+use crate::{
+    batch_matmul, einsum, einsum_nary, einsum_shape, matmul, outer, trace, Tensor, TensorError,
+};
 
 type R = Result<(), Box<dyn std::error::Error>>;
 
@@ -470,4 +472,261 @@ fn test_falsify_batch_matmul_single_batch() -> R {
     assert!((c.get(&[0, 0, 0]) - 58.0).abs() < 1e-3);
     assert!((c.get(&[0, 1, 1]) - 154.0).abs() < 1e-3);
     Ok(())
+}
+
+// ============================================================================
+// Contract tensor-einsum-f32-v1
+// ============================================================================
+
+fn tensor(shape: &[usize], data: &[f32]) -> Tensor {
+    Tensor::new(shape.to_vec(), data.to_vec()).unwrap()
+}
+
+fn subscript_refused(subscripts: &str, a: &Tensor, b: &Tensor) -> bool {
+    matches!(
+        einsum(subscripts, a, b),
+        Err(TensorError::InvalidSubscript(_))
+    )
+}
+
+#[test]
+fn falsify_tensor_einsum_new_and_reshape_check_the_length() {
+    assert!(matches!(
+        Tensor::new(vec![2, 3], vec![0.0; 5]),
+        Err(TensorError::DataLengthMismatch {
+            len: 5,
+            product: 6,
+            ..
+        })
+    ));
+    // No dimension: one number. A zero dimension: no data.
+    assert_eq!(tensor(&[], &[7.0]).ndim(), 0);
+    assert!(tensor(&[3, 0, 2], &[]).is_empty());
+    let t = tensor(&[2, 3], &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    let r = t.reshape(vec![3, 2]).unwrap();
+    assert_eq!((r.shape(), r.data()), (&[3_usize, 2][..], t.data()));
+    assert_eq!(r.get(&[2, 1]), 6.0);
+    assert!(matches!(
+        t.reshape(vec![4, 2]),
+        Err(TensorError::ShapeMismatch { .. })
+    ));
+}
+
+#[test]
+fn falsify_tensor_einsum_matmul_outer_and_batch_are_exact() {
+    let a = tensor(&[2, 3], &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    let b = tensor(&[3, 2], &[7.0, 8.0, 9.0, 10.0, 11.0, 12.0]);
+    let c = matmul(&a, &b).unwrap();
+    assert_eq!(
+        (c.shape(), c.data()),
+        (&[2_usize, 2][..], &[58.0, 64.0, 139.0, 154.0][..])
+    );
+
+    let o = outer(&tensor(&[2], &[1.0, 2.0]), &tensor(&[3], &[3.0, 4.0, 5.0])).unwrap();
+    assert_eq!(
+        (o.shape(), o.data()),
+        (&[2_usize, 3][..], &[3.0, 4.0, 5.0, 6.0, 8.0, 10.0][..])
+    );
+
+    // Two batches: the identity times m, and m times m.
+    let x = tensor(&[2, 2, 2], &[1.0, 0.0, 0.0, 1.0, 1.0, 2.0, 3.0, 4.0]);
+    let y = tensor(&[2, 2, 2], &[1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0]);
+    let z = batch_matmul(&x, &y).unwrap();
+    assert_eq!(z.shape(), &[2, 2, 2]);
+    assert_eq!(z.data(), &[1.0, 2.0, 3.0, 4.0, 7.0, 10.0, 15.0, 22.0]);
+}
+
+#[test]
+fn falsify_tensor_einsum_sums_in_the_stated_order() {
+    // The contracted index runs upward and each term is added to the
+    // sum so far, in f32: (1e8 + 1) - 1e8 is 0, not 1.
+    let a = tensor(&[1, 3], &[1e8, 1.0, -1e8]);
+    let b = tensor(&[3, 1], &[1.0, 1.0, 1.0]);
+    assert_eq!(matmul(&a, &b).unwrap().data(), &[0.0]);
+    let a = tensor(&[1, 3], &[1e8, -1e8, 1.0]);
+    assert_eq!(matmul(&a, &b).unwrap().data(), &[1.0]);
+    // An output of no dimension is one number; a zero size gives zeros.
+    let dot = einsum(
+        "i,i->",
+        &tensor(&[3], &[1.0, 2.0, 3.0]),
+        &tensor(&[3], &[4.0, 5.0, 6.0]),
+    )
+    .unwrap();
+    assert_eq!((dot.ndim(), dot.data()), (0, &[32.0][..]));
+    let none = matmul(&tensor(&[2, 0], &[]), &tensor(&[0, 2], &[])).unwrap();
+    assert_eq!(none.data(), &[0.0; 4]);
+    // A label twice in one input reads its diagonal.
+    let m = tensor(&[2, 2], &[1.0, 2.0, 3.0, 4.0]);
+    let d = einsum("ii,i->i", &m, &tensor(&[2], &[10.0, 100.0])).unwrap();
+    assert_eq!(d.data(), &[10.0, 400.0]);
+}
+
+#[test]
+fn falsify_tensor_einsum_bad_subscripts_and_sizes_are_typed() {
+    let a = tensor(&[2, 3], &[0.0; 6]);
+    let b = tensor(&[3, 2], &[0.0; 6]);
+    for bad in [
+        "ij,jk",
+        "ij,jk->ik->i",
+        "ij->ij",
+        "ij,jk,kl->il",
+        "iJ,jk->ik",
+        "ij,jk->i k",
+        "i,jk->ik",
+        "ijk,jk->ik",
+    ] {
+        assert!(subscript_refused(bad, &a, &b), "{bad}");
+    }
+    // An index that is summed away is in both inputs.
+    assert!(subscript_refused("ij,kl->il", &a, &b));
+    // An output index is in an input (this panicked before the contract).
+    assert!(subscript_refused("ij,jk->iz", &a, &b));
+    // An output index is there once (a second one doubled every sum).
+    assert!(subscript_refused("ij,jk->ii", &a, &b));
+    assert!(subscript_refused("ij,jk->iki", &a, &b));
+    for repeated in ["ij->ii", "ij->jij"] {
+        assert!(matches!(
+            einsum_nary(repeated, &[&a]),
+            Err(TensorError::InvalidSubscript(_))
+        ));
+    }
+    assert!(matches!(
+        einsum_nary("ij,jk,kl->ill", &[&a, &b, &a]),
+        Err(TensorError::InvalidSubscript(_))
+    ));
+    assert!(matches!(
+        einsum_shape("ij,jk->kk", &[2, 3], &[3, 2]),
+        Err(TensorError::InvalidSubscript(_))
+    ));
+    // With three inputs too an output index is in an input (it was
+    // dropped without a word), and a label has one size.
+    let c = tensor(&[3, 2], &[0.0; 6]);
+    assert!(matches!(
+        einsum_nary("ij,jk,jk->iz", &[&a, &b, &c]),
+        Err(TensorError::InvalidSubscript(_))
+    ));
+    assert!(matches!(
+        einsum_nary("ij,jk,kl->il", &[&a, &b, &b]),
+        Err(TensorError::ContractionDimensionMismatch { index: 'k', .. })
+    ));
+    assert!(matches!(
+        einsum("ij,jk->ik", &a, &a),
+        Err(TensorError::ContractionDimensionMismatch {
+            index: 'j',
+            size_a: 3,
+            size_b: 2
+        })
+    ));
+    assert!(matches!(
+        einsum("ii,jk->k", &a, &b),
+        Err(TensorError::ContractionDimensionMismatch { index: 'i', .. })
+    ));
+}
+
+#[test]
+fn falsify_tensor_einsum_one_input_sums_each_label_once() {
+    let m = tensor(&[2, 2], &[1.0, 2.0, 3.0, 4.0]);
+    // A label written twice and summed away is one index (this gave 10).
+    let t = einsum_nary("ii->", &[&m]).unwrap();
+    assert_eq!((t.shape(), t.data()), (&[][..], &[5.0][..]));
+    assert_eq!(t.data()[0], trace(&m).unwrap());
+    let d = einsum_nary("ii->i", &[&m]).unwrap();
+    assert_eq!((d.shape(), d.data()), (&[2][..], &[1.0, 4.0][..]));
+    let cube = tensor(
+        &[2, 2, 3],
+        &[1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 5.0, 6.0],
+    );
+    let j = einsum_nary("iij->j", &[&cube]).unwrap();
+    assert_eq!((j.shape(), j.data()), (&[3][..], &[5.0, 7.0, 9.0][..]));
+    let all = einsum_nary("ij->", &[&m]).unwrap();
+    assert_eq!(all.data(), &[10.0]);
+    let tr = einsum_nary("ij->ji", &[&m]).unwrap();
+    assert_eq!(tr.data(), &[1.0, 3.0, 2.0, 4.0]);
+}
+
+#[test]
+fn falsify_tensor_einsum_a_zero_size_beside_huge_ones_gives_nothing() {
+    // The count of terms is 0, and is not found by multiplying the
+    // other sizes first (that overflowed).
+    let huge = usize::MAX;
+    let e = Tensor::new(vec![huge, huge, 0], vec![]).unwrap();
+    let s = einsum("ijk,ijk->", &e, &e).unwrap();
+    assert_eq!((s.shape(), s.data()), (&[][..], &[0.0][..]));
+}
+
+#[test]
+fn falsify_tensor_einsum_trace_is_the_diagonal_sum() {
+    let m = tensor(&[2, 2], &[1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(trace(&m).unwrap(), 5.0);
+    assert_eq!(trace(&tensor(&[0, 0], &[])).unwrap(), 0.0);
+    // Added from the first entry on, in f32.
+    let big = tensor(&[3, 3], &[1e8, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1e8]);
+    assert_eq!(trace(&big).unwrap(), 0.0);
+    for not_square in [
+        tensor(&[2, 3], &[0.0; 6]),
+        tensor(&[4], &[0.0; 4]),
+        tensor(&[1, 1, 1], &[0.0]),
+    ] {
+        assert!(matches!(
+            trace(&not_square),
+            Err(TensorError::InvalidSubscript(_))
+        ));
+    }
+}
+
+#[test]
+fn falsify_tensor_einsum_sizes_past_the_machine_are_refused() {
+    let huge = usize::MAX;
+    // The product of a shape is 0 when a dimension is 0, whatever the rest.
+    let wide = Tensor::new(vec![huge, 0], vec![]).unwrap();
+    assert!(Tensor::new(vec![huge, huge, 0], vec![]).unwrap().is_empty());
+    assert!(Tensor::new(vec![0, huge, huge], vec![]).unwrap().is_empty());
+    // A product past usize matches no data, and is not wrapped.
+    assert!(matches!(
+        Tensor::new(vec![huge, 2], vec![0.0; 2]),
+        Err(TensorError::DataLengthMismatch { .. })
+    ));
+    assert!(matches!(
+        wide.reshape(vec![huge, huge]),
+        Err(TensorError::ShapeMismatch { .. })
+    ));
+    assert!(wide.reshape(vec![0, huge, huge]).is_ok());
+    // An output of huge * huge elements is refused before any memory is asked for.
+    assert!(matches!(
+        einsum("ia,ja->ij", &wide, &wide),
+        Err(TensorError::TooLarge)
+    ));
+    assert!(matches!(
+        einsum_shape("ia,ja->ij", &[huge, 0], &[huge, 0]),
+        Err(TensorError::TooLarge)
+    ));
+    // The same with one input: an empty tensor whose other sizes are huge.
+    let empty = Tensor::new(vec![0, huge, huge], vec![]).unwrap();
+    assert!(matches!(
+        einsum_nary("ijk->jk", &[&empty]),
+        Err(TensorError::TooLarge)
+    ));
+    assert!(einsum_nary("ijk->i", &[&empty]).unwrap().is_empty());
+    // einsum_shape is the shape einsum gives, and the error einsum gives.
+    assert_eq!(
+        einsum_shape("ij,jk->ik", &[2, 3], &[3, 5]).unwrap(),
+        vec![2, 5]
+    );
+    assert_eq!(
+        einsum_shape("i,i->", &[4], &[4]).unwrap(),
+        Vec::<usize>::new()
+    );
+    assert_eq!(
+        einsum_shape("ai,ai->i", &[huge, 0], &[huge, 0]).unwrap(),
+        vec![0]
+    );
+    assert!(matches!(
+        einsum_shape("ij,jk->ik", &[2, 3], &[2, 3]),
+        Err(TensorError::ContractionDimensionMismatch {
+            index: 'j',
+            size_a: 3,
+            size_b: 2
+        })
+    ));
+    assert!(einsum("ai,ai->i", &wide, &wide).unwrap().is_empty());
 }
