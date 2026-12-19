@@ -167,6 +167,8 @@ pub mod forward_embedding_gemma2;
 /// Qwen3.5 / Qwen3.8 hybrid (Gated `DeltaNet` + gated attention) CPU forward (#3091).
 #[path = "inference/forward/forward_qwen35.rs"]
 pub mod forward_qwen35;
+/// MHW-HYBRID-02: In-place CPU cold-expert SwiGLU executor & hot-expert frequency tracker.
+pub mod hybrid_executor;
 /// PMAT-4269 (M1): the Qwen3-MoE CPU forward behind the one engine.
 #[path = "inference/forward/moe_session.rs"]
 pub mod moe_session;
