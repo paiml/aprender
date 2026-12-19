@@ -243,7 +243,8 @@ fn is_gguf_tensor_nearly_all_zero(
     if t.dtype == 8 && num_elems % 32 == 0 {
         if let Some(end) = reader.data_offset.checked_add(t.offset as usize).and_then(|s| s.checked_add((num_elems / 32) * 34).map(|e| (s, e))).filter(|&(_, e)| e <= raw.len()) {
             let count_blk = |blk: &[u8]| -> usize {
-                if crate::format::gguf::dequant::f16_to_f32(u16::from_le_bytes([blk[0], blk[1]])) == 0.0 { 32 } else { blk[2..34].iter().fold(0usize, |acc, &b| acc + usize::from(b == 0)) }
+                let s = crate::format::gguf::dequant::f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                if !s.is_finite() || s == 0.0 { 32 } else { blk[2..34].iter().fold(0usize, |acc, &b| acc + usize::from(b == 0)) }
             };
             #[cfg(feature = "parallel")]
             let zeros: usize = { use rayon::prelude::*; raw[end.0..end.1].par_chunks_exact(34).map(count_blk).sum() };

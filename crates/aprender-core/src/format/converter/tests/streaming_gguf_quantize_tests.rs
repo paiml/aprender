@@ -735,4 +735,75 @@ fn streaming_quantize_gguf_all_zero_boundary_511_of_512_and_q8_0_lm_head() {
             "explosive mean error must leave no .apr or .apr.tmp"
         );
     }
+
+    // 8. PMAT-187 parity on Q8_0 & BF16 explosive mean + BF16 NaN + Q8_0 NaN-scale lm_head synthesis.
+    let mut q8_exp = Vec::with_capacity(8 * 34);
+    for _ in 0..8 {
+        q8_exp.extend_from_slice(&0x4900u16.to_le_bytes()); // f16 10.0
+        q8_exp.extend_from_slice(&[127u8; 32]); // 10.0 * 127 = 1270.0 > 100.0
+    }
+    let bf16_1000: Vec<u8> = (0..256).flat_map(|_| 0x447Au16.to_le_bytes()).collect(); // bf16 1000.0
+    let bf16_nan: Vec<u8> = (0..256).flat_map(|_| 0x7FC0u16.to_le_bytes()).collect(); // bf16 NaN
+    for (label, dtype, data, needle) in [
+        ("q8_exp_q4k", GgmlType::Q8_0, q8_exp, "explosive mean"),
+        ("bf16_exp_q4k", GgmlType::BF16, bf16_1000, "explosive mean"),
+        ("bf16_nan_q4k", GgmlType::BF16, bf16_nan, "non-finite"),
+    ] {
+        let t_case = GgufTensor {
+            name: "blk.0.attn_q.weight".to_string(),
+            shape: vec![256, 1],
+            dtype,
+            data,
+        };
+        let in_p = dir.path().join(format!("{label}.gguf"));
+        let out_p = dir.path().join(format!("{label}.apr"));
+        let mut fc = std::fs::File::create(&in_p).expect("create case");
+        export_tensors_to_gguf(&mut fc, &[t_case], &meta).expect("export case");
+        drop(fc);
+        let err = streaming_quantize_gguf_to_q4k(&in_p, &out_p).expect_err(label);
+        assert!(err.to_string().contains(needle), "{label}: got {err}");
+        assert!(!out_p.exists() && !out_p.with_extension("apr.tmp").exists());
+    }
+
+    // Q8_0 NaN-scale output.weight clamps to all-zero (GH-186) -> must synthesize lm_head from embed.
+    let mut q8_nan_lm = Vec::with_capacity(34);
+    q8_nan_lm.extend_from_slice(&0x7E00u16.to_le_bytes()); // NaN f16 scale
+    q8_nan_lm.extend_from_slice(&[7u8; 32]);
+    let embed_vals: Vec<u8> = (0..32)
+        .flat_map(|i| (0.25f32 + i as f32 * 0.01).to_le_bytes())
+        .collect();
+    let in_lm = dir.path().join("q8_nan_lm.gguf");
+    let out_lm = dir.path().join("q8_nan_lm.apr");
+    let mut flm = std::fs::File::create(&in_lm).expect("create q8 nan lm");
+    export_tensors_to_gguf(
+        &mut flm,
+        &[
+            GgufTensor {
+                name: "token_embd.weight".to_string(),
+                shape: vec![32],
+                dtype: GgmlType::F32,
+                data: embed_vals,
+            },
+            GgufTensor {
+                name: "output.weight".to_string(),
+                shape: vec![32],
+                dtype: GgmlType::Q8_0,
+                data: q8_nan_lm,
+            },
+        ],
+        &meta,
+    )
+    .expect("export q8 nan lm");
+    drop(flm);
+    assert_eq!(
+        streaming_quantize_gguf_to_q4k(&in_lm, &out_lm).expect("synth"),
+        2
+    );
+    let apr_lm = std::fs::read(&out_lm).expect("read lm apr");
+    let rlm = AprV2Reader::from_bytes(&apr_lm).expect("parse lm apr");
+    let lm_vals = rlm.get_tensor_as_f32("lm_head.weight").expect("lm_head");
+    assert!(
+        (lm_vals[0] - 0.25).abs() < 1e-6,
+        "lm_head must be synthesized from embed"
+    );
 }
