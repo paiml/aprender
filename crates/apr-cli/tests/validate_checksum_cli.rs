@@ -186,6 +186,20 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
             .any(|c| c["status"] == "FAIL"),
         "expected FAIL status in checks: {zj_val}"
     );
+    // S2: unhealthy `--quality --json` must emit physics_pass=false (kills `&& -> ||` at :703).
+    let zero_qual_json = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args([
+            "validate",
+            zero_gguf.path().to_str().expect("utf8"),
+            "--quality",
+            "--json",
+        ])
+        .output()
+        .expect("spawn apr validate zero --quality --json");
+    assert_eq!(zero_qual_json.status.code(), Some(5));
+    let zq_val: serde_json::Value =
+        serde_json::from_slice(&zero_qual_json.stdout).expect("zero quality JSON");
+    assert_eq!(zq_val["quality"]["physics_pass"], false, "{zq_val}");
     let strict_out = Command::new(env!("CARGO_BIN_EXE_apr"))
         .args([
             "validate",
@@ -255,12 +269,30 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
         mp_err.contains("1 tensors failed validation") && !mp_err.contains("Strict mode"),
         "mixed plain validate must report 1 failed tensor (not 2), got: {mp_err}"
     );
-    // F6: per-tensor failure table prints failing tensor name on stdout.
+    // F6 + S3: per-tensor failure table prints z.weight FAIL and h.weight PASS on stdout.
     let mp_out = String::from_utf8_lossy(&mix_plain.stdout);
     assert!(
-        mp_out.contains("z.weight"),
-        "mixed plain validate stdout must list failing tensor z.weight, got: {mp_out}"
+        mp_out
+            .lines()
+            .any(|l| l.contains("z.weight") && l.contains("FAIL"))
+            && mp_out
+                .lines()
+                .any(|l| l.contains("h.weight") && l.contains("PASS")),
+        "mixed plain validate stdout must show z.weight FAIL and h.weight PASS, got: {mp_out}"
     );
+    // S1: mixed 2-tensor `--json` reports failed=1 (kills `failed -> tensor_count` at :686).
+    let mix_json = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args([
+            "validate",
+            mixed_gguf.path().to_str().expect("utf8"),
+            "--json",
+        ])
+        .output()
+        .expect("spawn apr validate mixed --json");
+    assert_eq!(mix_json.status.code(), Some(5));
+    let mj_val: serde_json::Value = serde_json::from_slice(&mix_json.stdout).expect("mixed JSON");
+    assert_eq!(mj_val["failed"], 1, "{mj_val}");
+    assert_eq!(mj_val["passed"], false, "{mj_val}");
     let mix_strict = Command::new(env!("CARGO_BIN_EXE_apr"))
         .args([
             "validate",
@@ -403,11 +435,10 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
         .expect("spawn apr validate multi --strict");
     assert_eq!(multi_strict.status.code(), Some(5));
     let ms_all = String::from_utf8_lossy(&multi_strict.stderr);
+    // S4: exact multi-issue Strict mode stderr formatting.
     assert!(
-        ms_all.contains("1 NaN values")
-            && ms_all.contains("1 Inf values")
-            && ms_all.contains("1 all-zero tensors"),
-        "expected combined NaN+Inf+all-zero strict message, got: {ms_all}"
+        ms_all.contains("Strict mode: 1 NaN values, 1 Inf values, 1 all-zero tensors"),
+        "expected exact combined Strict mode message, got: {ms_all}"
     );
     let skip_ok = Command::new(env!("CARGO_BIN_EXE_apr"))
         .args([
