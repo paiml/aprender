@@ -61,23 +61,19 @@ equations:
 proof_obligations:
   - id: NVC-INV-001
     type: invariant
-    property: "Surface enumeration is total and non-vacuous"
-    formal: "forall run: verbs_run == |ModelExecute(apr surface --json)| AND verbs_run > 0 AND not_measured == 0"
+    property: "Surface enumeration is total and non-vacuous: verbs_run == |ModelExecute(apr surface --json)|, verbs_run > 0, and not_measured == 0"
     applies_to: provenance_and_anti_vacuity
   - id: NVC-INV-002
     type: invariant
-    property: "Provenance and resource hygiene hold on every host"
-    formal: "forall run: binary_build_sha == git_head_sha AND oom_kill == 0 AND pre_free_disk_pct >= 10 AND disk_delta_mb <= 50"
+    property: "Provenance and resource hygiene hold on every host: binary_build_sha == git_head_sha, oom_kill == 0, pre_free_disk_pct >= 10, disk_delta_mb <= 50"
     applies_to: provenance_and_anti_vacuity
   - id: NVC-INV-003
     type: invariant
-    property: "3-host hardware invariants hold (jetson 8G UMA, lambda-labs 24G 4090, gx10 128G GB10)"
-    formal: "jetson_ok(6G, <256MB, exit14<100ms) AND lambda_ok(dVRAM<=3%, dReq==3, dGraph>0) AND gx10_ok(>=1.20x, parity)"
+    property: "3-host hardware invariants hold (jetson 6G UMA <256MB exit-14 <100ms; lambda-labs dVRAM<=3% dReq==3 dGraph>0; gx10 >=1.20x parity)"
     applies_to: three_host_corpus
   - id: NVC-INV-004
     type: invariant
-    property: "Anti-vacuity traps flip the canary RED"
-    formal: "(inject_no_cuda_graph => serve_canary == RED) AND (forall trap in 1..6: selftest(trap) != 0)"
+    property: "Anti-vacuity traps flip the canary RED: --inject-no-cuda-graph fails serve canary and all 6 selftest traps exit non-zero"
     applies_to: provenance_and_anti_vacuity
 
 falsification_tests:
