@@ -156,6 +156,9 @@ fn catches_tests_mod_second_token_scalar_refs_seq_equations_list_paths_and_tab_i
     assert!(is_test_only_path("tests::foo::bar"));
     assert!(is_test_only_path("crate::tests::helper"));
     assert!(is_test_only_path("crate::tests"));
+    assert!(is_test_only_path("tests"));
+    assert!(is_test_only_path("crates/foo/tests"));
+    assert!(is_test_only_path("tests.rs"));
     assert!(is_test_only_path("see tests/foo.rs for details"));
 
     let yaml = r#"
