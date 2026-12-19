@@ -88,15 +88,32 @@ impl VerdictCertificate {
         let entity_id = entity_id.into();
         let artifact_sha256 = artifact_sha256.into();
         let verdict_str = effective.to_string();
+        let strength_str = format!("{strength:?}");
         let mut h = Sha256::new();
-        for s in [CERT_SCHEMA, &entity_id, &artifact_sha256, &verdict_str] {
+        for s in [
+            CERT_SCHEMA,
+            &entity_id,
+            &artifact_sha256,
+            &verdict_str,
+            &strength_str,
+        ] {
             h.update((s.len() as u64).to_le_bytes());
             h.update(s.as_bytes());
         }
         h.update([u8::from(clean)]);
-        for a in &axioms {
-            h.update((a.len() as u64).to_le_bytes());
-            h.update(a.as_bytes());
+        for list in [
+            &axioms,
+            &bundle.spec,
+            &bundle.impl_files,
+            &bundle.proof,
+            &bundle.trusted,
+            &bundle.foreign,
+        ] {
+            h.update((list.len() as u64).to_le_bytes());
+            for item in list {
+                h.update((item.len() as u64).to_le_bytes());
+                h.update(item.as_bytes());
+            }
         }
         let cert_sha256 = format!("{:x}", h.finalize());
         Self {

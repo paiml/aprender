@@ -243,4 +243,35 @@ fn cert_digest_sensitive_to_every_field_and_order_independent_for_axioms() {
     assert_ne!(base.cert_sha256, diff_verdict.cert_sha256);
     assert_ne!(base.cert_sha256, diff_clean.cert_sha256);
     assert_ne!(base.cert_sha256, diff_ax.cert_sha256);
+
+    // Mutating any ProofUnitBundle stratum or strength MUST change cert_sha256.
+    let mut b_spec = sample_bundle(false, false, false);
+    b_spec.spec.push("contracts/extra.yaml".into());
+    let mut b_impl = sample_bundle(false, false, false);
+    b_impl.impl_files.push("src/extra.rs".into());
+    let b_proof = sample_bundle(true, false, false);
+    let b_trusted = sample_bundle(false, true, false);
+    let b_foreign = sample_bundle(false, false, true);
+    for (label, b_mod) in [
+        ("spec", b_spec),
+        ("impl_files", b_impl),
+        ("proof", b_proof),
+        ("trusted", b_trusted),
+        ("foreign", b_foreign),
+    ] {
+        let c_mod = VerdictCertificate::build(
+            "x",
+            "a",
+            Verdict::Pass,
+            true,
+            vec!["ax1".into(), "ax2".into()],
+            &["ax1", "ax2"],
+            b_mod,
+            false,
+        );
+        assert_ne!(
+            base.cert_sha256, c_mod.cert_sha256,
+            "mutating bundle.{label} must change cert_sha256"
+        );
+    }
 }
