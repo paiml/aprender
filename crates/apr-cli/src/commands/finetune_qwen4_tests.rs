@@ -175,6 +175,113 @@ fn cli_parses_finetune_qlora_steps_and_dispatches_plan_and_refusal() {
                     vec!["apr", "finetune", "--qlora", "--quantize-nf4", "--plan"],
                     "--quantize-nf4",
                 ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--epochs", "5", "--plan"],
+                    "--epochs",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--role", "worker", "--plan"],
+                    "--role",
+                ),
+                (
+                    vec![
+                        "apr",
+                        "finetune",
+                        "--qlora",
+                        "--bind",
+                        "0.0.0.0:9000",
+                        "--plan",
+                    ],
+                    "--bind",
+                ),
+                (
+                    vec![
+                        "apr",
+                        "finetune",
+                        "--qlora",
+                        "--coordinator",
+                        "h:9000",
+                        "--plan",
+                    ],
+                    "--coordinator",
+                ),
+                (
+                    vec![
+                        "apr",
+                        "finetune",
+                        "--qlora",
+                        "--expect-workers",
+                        "2",
+                        "--plan",
+                    ],
+                    "--expect-workers",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--adapter", "a.bin", "--plan"],
+                    "--adapter",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--merge", "--plan"],
+                    "--merge",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--task", "classify", "--plan"],
+                    "--task",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--num-classes", "3", "--plan"],
+                    "--num-classes",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--oversample", "--plan"],
+                    "--oversample",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--adapters", "d:c", "--plan"],
+                    "--adapters",
+                ),
+                (
+                    vec![
+                        "apr",
+                        "finetune",
+                        "--qlora",
+                        "--adapters-config",
+                        "a.toml",
+                        "--plan",
+                    ],
+                    "--adapters-config",
+                ),
+                (
+                    vec![
+                        "apr",
+                        "finetune",
+                        "--qlora",
+                        "--lora-dropout",
+                        "0.1",
+                        "--plan",
+                    ],
+                    "--lora-dropout",
+                ),
+                (
+                    vec![
+                        "apr",
+                        "finetune",
+                        "--qlora",
+                        "--target-modules",
+                        "q_proj",
+                        "--plan",
+                    ],
+                    "--target-modules",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--method", "lora", "--plan"],
+                    "--method",
+                ),
+                // --steps without --qlora under --method auto must fail closed (never silently dropped).
+                (
+                    vec!["apr", "finetune", "--steps", "5", "--plan"],
+                    "--steps requires --qlora",
+                ),
             ] {
                 let bad = Cli::try_parse_from(args).expect("parse bad qlora");
                 let err = crate::execute_command(&bad).expect_err("must fail closed");

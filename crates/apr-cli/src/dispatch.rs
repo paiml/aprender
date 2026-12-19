@@ -1166,34 +1166,44 @@ fn dispatch_format_commands(cli: &Cli) -> Option<Result<(), CliError>> {
 
 #[cfg(feature = "training")]
 #[rustfmt::skip]
-#[allow(clippy::too_many_arguments)]
-fn dispatch_finetune_early(
-    file: Option<&std::path::Path>, data: Option<&std::path::Path>,
-    method: &str, rank: Option<u32>, lora_alpha: Option<f32>, learning_rate: Option<f64>,
-    max_seq_len: Option<usize>, quantize_nf4: bool, qlora: bool, steps: Option<u32>, vram: f64,
-    plan: bool, output: Option<&std::path::Path>, model_size: Option<&str>, checkpoint_format: &str,
-    gpus: Option<&str>, gpu_backend: &str, wait_gpu: u64, experimental_mps: bool,
-    gpu_share: u32, profile: bool, recipe: Option<&std::path::Path>, json: bool,
-) -> Option<Result<(), CliError>> {
-    if qlora || (steps.is_some() && method.eq_ignore_ascii_case("qlora")) {
+fn dispatch_finetune_early(cmd: &ModelOpsCommands, json: bool) -> Option<Result<(), CliError>> {
+    let ModelOpsCommands::Finetune {
+        file, method, rank, lora_alpha, lora_dropout, target_modules, vram, plan, data, output,
+        adapter, merge, epochs, learning_rate, model_size, task, num_classes, checkpoint_format,
+        oversample, max_seq_len, quantize_nf4, qlora, steps, gpus, gpu_backend, role, bind,
+        coordinator, expect_workers, wait_gpu, adapters, adapters_config, experimental_mps,
+        gpu_share, profile, recipe,
+    } = cmd else { return None; };
+    if *qlora || (steps.is_some() && method.eq_ignore_ascii_case("qlora")) {
         let bad = [
             (file.is_some(), "<model>"), (data.is_some(), "--data"), (output.is_some(), "--output"),
             (recipe.is_some(), "--recipe"), (gpus.is_some(), "--gpus"), (gpu_backend != "auto", "--gpu-backend"),
-            (profile, "--profile"), ((vram - 16.0).abs() > f64::EPSILON, "--vram"), (wait_gpu != 0, "--wait-gpu"),
-            (experimental_mps, "--experimental-mps"), (gpu_share != 50, "--gpu-share"),
+            (*profile, "--profile"), ((*vram - 16.0).abs() > f64::EPSILON, "--vram"), (*wait_gpu != 0, "--wait-gpu"),
+            (*experimental_mps, "--experimental-mps"), (*gpu_share != 50, "--gpu-share"),
             (model_size.is_some(), "--model-size"), (checkpoint_format != "auto", "--checkpoint-format"),
-            (quantize_nf4, "--quantize-nf4"),
+            (*quantize_nf4, "--quantize-nf4"), (*epochs != 3, "--epochs"), (role.is_some(), "--role"),
+            (bind.is_some(), "--bind"), (coordinator.is_some(), "--coordinator"),
+            (expect_workers.is_some(), "--expect-workers"), (adapter.is_some(), "--adapter"),
+            (*merge, "--merge"), (task.is_some(), "--task"), (*num_classes != 5, "--num-classes"),
+            (*oversample, "--oversample"), (!adapters.is_empty(), "--adapters"),
+            (adapters_config.is_some(), "--adapters-config"), (lora_dropout.is_some(), "--lora-dropout"),
+            (target_modules.is_some(), "--target-modules"),
+            (!method.eq_ignore_ascii_case("auto") && !method.eq_ignore_ascii_case("qlora"), "--method"),
         ];
         return Some(commands::finetune_qwen4::validate_qwen4_qlora_flags(&bad).and_then(|()| {
             commands::finetune_qwen4::run_qwen4_qlora_cli(
-                rank, lora_alpha, learning_rate, max_seq_len, steps.unwrap_or(50), plan, json,
+                *rank, *lora_alpha, *learning_rate, *max_seq_len, steps.unwrap_or(50), *plan, json,
             )
         }));
     }
-    if profile { eprintln!("StepProfiler enabled for finetune (PMAT-486)"); }
-    recipe.map(|r| finetune::run_from_recipe(r, &finetune::RecipeRunFlags {
-        vram_gb: vram, plan_only: plan, output_path: output, model_size, checkpoint_format,
-        gpus, gpu_backend, wait_gpu, json_output: json, experimental_mps, gpu_share,
+    if steps.is_some() {
+        return Some(Err(CliError::ValidationFailed("apr finetune --steps requires --qlora (or --method qlora)".into())));
+    }
+    if *profile { eprintln!("StepProfiler enabled for finetune (PMAT-486)"); }
+    recipe.as_deref().map(|r| finetune::run_from_recipe(r, &finetune::RecipeRunFlags {
+        vram_gb: *vram, plan_only: *plan, output_path: output.as_deref(), model_size: model_size.as_deref(),
+        checkpoint_format, gpus: gpus.as_deref(), gpu_backend, wait_gpu: *wait_gpu,
+        json_output: json, experimental_mps: *experimental_mps, gpu_share: *gpu_share,
     }))
 }
 
@@ -1242,69 +1252,47 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
         #[cfg(feature = "training")]
         Commands::Gpu { json } => gpu::run(*json || cli.json),
         #[cfg(feature = "training")]
-        Commands::ModelOps(ModelOpsCommands::Finetune {
-            file,
-            method,
-            rank,
-            lora_alpha,
-            lora_dropout,
-            target_modules,
-            vram,
-            plan,
-            data,
-            output,
-            adapter,
-            merge,
-            epochs,
-            learning_rate,
-            model_size,
-            task,
-            num_classes,
-            checkpoint_format,
-            oversample,
-            max_seq_len,
-            quantize_nf4,
-            qlora,
-            steps,
-            gpus,
-            gpu_backend,
-            role,
-            bind,
-            coordinator,
-            expect_workers,
-            wait_gpu,
-            adapters,
-            adapters_config,
-            experimental_mps,
-            gpu_share,
-            profile,
-            recipe,
-        }) => {
-            if let Some(early) = dispatch_finetune_early(
-                file.as_deref(),
-                data.as_deref(),
+        Commands::ModelOps(
+            mo @ ModelOpsCommands::Finetune {
+                file,
                 method,
-                *rank,
-                *lora_alpha,
-                *learning_rate,
-                *max_seq_len,
-                *quantize_nf4,
-                *qlora,
-                *steps,
-                *vram,
-                *plan,
-                output.as_deref(),
-                model_size.as_deref(),
+                rank,
+                lora_alpha,
+                lora_dropout,
+                target_modules,
+                vram,
+                plan,
+                data,
+                output,
+                adapter,
+                merge,
+                epochs,
+                learning_rate,
+                model_size,
+                task,
+                num_classes,
                 checkpoint_format,
-                gpus.as_deref(),
+                oversample,
+                max_seq_len,
+                quantize_nf4,
+                qlora: _,
+                steps: _,
+                gpus,
                 gpu_backend,
-                *wait_gpu,
-                *experimental_mps,
-                *gpu_share,
-                *profile,
-                recipe.as_deref(),
-                cli.json,
-            ) {
+                role,
+                bind,
+                coordinator,
+                expect_workers,
+                wait_gpu,
+                adapters,
+                adapters_config,
+                experimental_mps,
+                gpu_share,
+                profile: _,
+                recipe: _,
+            },
+        ) => {
+            if let Some(early) = dispatch_finetune_early(mo, cli.json) {
                 return Some(early);
             }
             finetune::run(
