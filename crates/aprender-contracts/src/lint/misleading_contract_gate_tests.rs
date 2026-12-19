@@ -246,3 +246,45 @@ trait FfiTrait {
         2
     );
 }
+
+#[test]
+fn kills_macro_try_cfg_attr_invariant_barefn_ret_impl_ffi_and_async_skip() {
+    let rs = r#"
+struct NonRepr { x: i32 }
+pub extern "C" fn ret_cb(f: extern "C" fn() -> NonRepr) {}
+
+struct Holder(i32);
+impl Holder {
+    pub extern "C" fn impl_ffi(x: NonRepr) {}
+
+    #[cfg_attr(debug_assertions, invariant(self.0 >= 0))]
+    fn cfg_inv(&mut self) {
+        if self.0 == 0 { return; }
+        self.0 -= 1;
+    }
+}
+
+#[ensures(ret.is_ok())]
+fn macro_try_fn(x: Option<i32>) -> Result<i32, ()> {
+    my_mac!(x.ok_or(())?);
+    Ok(1)
+}
+
+#[ensures(ret >= 0)]
+fn async_block_skipped() -> i32 {
+    let _fut = async { return -1; };
+    5
+}
+"#;
+    let findings = scan_rust_misleading(rs, "src/mutants.rs");
+    assert_eq!(findings.len(), 4, "findings: {findings:?}");
+    assert!(findings.iter().any(|f| f.message.contains("ret_cb")));
+    assert!(findings.iter().any(|f| f.message.contains("impl_ffi")));
+    assert!(findings.iter().any(|f| f.message.contains("cfg_inv")));
+    assert!(findings
+        .iter()
+        .any(|f| f.message.contains("macro_try_fn") && f.message.contains("`?` operator")));
+    assert!(!findings
+        .iter()
+        .any(|f| f.message.contains("async_block_skipped")));
+}
