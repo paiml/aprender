@@ -1,0 +1,153 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-19'
+  author: PAIML Engineering
+  description: >-
+    Unified model-invocation dispatch contract for apr-cli. Every model-invoking
+    verb routes through InvocationContext, minting a sealed InvocationToken after
+    specifier resolution, header-only shard probing, ModelKind gating, and
+    MoE-aware VRAM/UMA budgeting.
+  references:
+  - UMD-00..UMD-12 Unified Model-Invocation Dispatch & Complete Verb Coverage Plan
+  - contracts/accelerator-request-v1.yaml
+
+equations:
+  unified_invocation_token_gate:
+    formula: >-
+      (verb in ModelExecute => exists token: InvocationToken minted_by InvocationContext::open) AND
+      (direct_loader_calls(commands_dir \ {invocation_context.rs}) == 0) AND
+      (exhaustive_classify(Commands) == total)
+    domain: "apr-cli Commands enum and all model-executing verb handlers"
+    codomain: Result<(InvocationContext, InvocationToken), CliError>
+    invariants:
+    - >-
+      F-UMD-001: InvocationToken has a private field and is constructible exclusively
+      inside InvocationContext::open; classify_invocation(&Commands) has zero wildcard
+      arms; CI forbids MappedGGUFModel::from_path and OwnedQuantizedModel::from_mapped
+      outside invocation_context.rs.
+    preconditions:
+    - "cmd is a valid apr-cli Commands variant"
+    postconditions:
+    - "Ok((_, token)) implies header probe, ModelKind gate, and VRAM/UMA reserve all succeeded"
+
+  header_only_moe_vram_gate:
+    formula: >-
+      (reserve_ratio == 0.15 if discrete_gpu else 0.25) AND
+      (required_bytes > free_bytes * (1 - reserve_ratio) => exit_code == 14 AND weights_allocated == 0) AND
+      (missing_shard => Err(MissingShard(expected_shard_name)))
+    domain: "Multi-shard GGUF header probe and MoE VRAM/UMA budget solver"
+    codomain: Result<PlacementPlan, CliError>
+    invariants:
+    - >-
+      F-UMD-002: Every ModelExecute verb in apr surface --json probes headers without
+      MAP_POPULATE, refuses missing split shards naming the missing shard, and exits
+      14 with a 1-line [apr] stderr banner before allocating weights on over-budget fixtures.
+    preconditions:
+    - "free_bytes >= 0 AND reserve_ratio in {0.15, 0.25}"
+    postconditions:
+    - "Err(Exit14) implies weights_allocated == 0 and stderr contains '[apr] backend='"
+
+  cross_verb_specifier_parity:
+    formula: >-
+      forall spec in {local, split_shard, hf_uri_quant_rev, alias},
+      forall verb in ModelVerbs:
+      resolve_model_spec(spec) is verb_invariant
+    domain: "Model specifier forms across all model-accepting apr verbs"
+    codomain: Result<ResolvedModelSpec, CliError>
+    invariants:
+    - >-
+      F-UMD-003: Local paths, split shards (*-00001-of-00002.gguf), hf://org/repo:quant@rev,
+      and aliases (e.g. qwen4:35b-a3b) resolve identically across inspect, run, chat,
+      eval, qualify, compare-hf, embed, rerank, and finetune.
+    preconditions:
+    - "!spec.trim().is_empty()"
+    postconditions:
+    - "ResolvedModelSpec yields identical canonical path/digest or typed <100ms refusal"
+
+  resident_serve_single_vram:
+    formula: >-
+      (verb in {chat, code, mcp, run_with_endpoint} AND healthy_resident(endpoint, digest))
+      => attach_http(endpoint) AND vram_copies == 1
+    domain: "Resident apr serve run discovery and OpenAI-compatible attachment"
+    codomain: Result<ResidentEndpoint, CliError>
+    invariants:
+    - >-
+      F-UMD-004: Interactive/agentic verbs (chat, code, mcp, run --endpoint) discover
+      a running apr serve run via --endpoint, APR_ENDPOINT, or $XDG_RUNTIME_DIR/apr-serve.sock,
+      verify /health and model digest, and share 1 resident VRAM copy.
+    preconditions:
+    - "endpoint_url or unix_socket_path is configured or discoverable"
+    postconditions:
+    - "Attached client sends /v1/* requests without loading a second weight copy"
+
+  fail_closed_kind_and_surface_matrix:
+    formula: >-
+      (causal_model AND verb in {embed, rerank} AND !experimental_pool => Err(NotSupported) in <100ms) AND
+      (unimplemented_flag in {tune, distill, prune} => exit_code != 0) AND
+      (surface_json_model_verbs == handbook_verb_matrix_verbs)
+    domain: "ModelKind refusal gate, planner/stubbed verbs, and apr surface --json v1.2"
+    codomain: Result<(), CliError>
+    invariants:
+    - >-
+      F-UMD-005: Causal models on embed/rerank fail closed in <100ms with NOT_SUPPORTED;
+      tune/distill/prune refuse unimplemented flags instead of ignoring them; canary
+      reads headers/streaming slices instead of full-file Vec<u8>; qwen4-by-example
+      CI diffs apr surface --json against verb-capability-matrix.md.
+    preconditions:
+    - "surface schema == 'apr-cli-surface/v1.2'"
+    postconditions:
+    - "Zero undocumented model verbs and zero silent 'Flag ignored' warnings"
+
+proof_obligations:
+- id: UMD-INV-001
+  type: invariant
+  property: >-
+    Sealed InvocationToken cannot be constructed outside invocation_context.rs,
+    and classify_invocation covers every Commands variant exhaustively.
+- id: UMD-INV-002
+  type: invariant
+  property: >-
+    Over-budget GPU/UMA placements exit 14 with zero weight allocation and emit
+    the mandatory 1-line [apr] stderr banner.
+- id: UMD-INV-003
+  type: soundness
+  property: >-
+    Causal architectures are refused on embed/rerank in <100ms before tensor load,
+    unless embed explicitly opts into --experimental-causal-pool=last.
+
+falsification_tests:
+- id: F-UMD-001
+  rule: Compile-time &InvocationToken enforcement, exhaustive classify_invocation, and static ban on direct GGUF loaders outside invocation_context.rs.
+  prediction: >-
+    scripts/ci-check-unified-loader.sh --self-test and ci-check-unified-loader.sh pass;
+    adding an unclassified Commands variant or direct MappedGGUFModel::from_path fails build/CI.
+  test: crates/apr-cli/src/surface_tests.rs
+  if_fails: Check InvocationToken visibility, classify_invocation match arms, and ci-check-unified-loader.sh ratchet.
+- id: F-UMD-002
+  rule: Exhaustive cross-verb fail-closed exit 14 and missing-shard refusal across all ModelExecute verbs in apr surface --json.
+  prediction: >-
+    2-shard synthetic fixture with missing shard 2 names 00002-of-00002.gguf;
+    2 GiB VRAM fixture with --gpu exits 14 with [apr] stderr banner and zero weight allocation.
+  test: crates/apr-cli/src/registry.rs
+  if_fails: Check MoE vram_solver reserve thresholds (15% discrete / 25% UMA) and InvocationContext::open.
+- id: F-UMD-003
+  rule: Cross-verb model specifier parity across local, split-shard, hf://org/repo:quant@rev, and alias forms.
+  prediction: >-
+    All four specifier forms resolve identically across model verbs with zero false FileNotFound errors.
+  test: crates/apr-cli/src/commands/pull_format_bytes.rs
+  if_fails: Check resolve_model_spec in invocation_context.rs and remove raw Path::exists() gates.
+- id: F-UMD-004
+  rule: Resident apr serve run single-VRAM sharing across chat, code, mcp, and run --endpoint.
+  prediction: >-
+    Resident discovery via --endpoint, APR_ENDPOINT, or $XDG_RUNTIME_DIR/apr-serve.sock
+    verifies /health and model digest and shares 1 VRAM copy.
+  test: crates/apr-cli/src/commands/serve/tests_tags_health_sp13.rs
+  if_fails: Check resident_client.rs discovery precedence and /health digest validation.
+- id: F-UMD-005
+  rule: Fail-closed <100ms refusals on embed/rerank/tune/distill/prune/canary and qwen4-by-example Verb Capability Matrix CI gate.
+  prediction: >-
+    Causal models fail closed on embed/rerank in <100ms; tune/distill/prune refuse unimplemented
+    flags with non-zero exit; canary avoids full-file Vec<u8> read; verb matrix matches apr surface --json.
+  test: crates/apr-cli/src/commands/model_kind_gate_tests.rs
+  if_fails: Check ModelKind gate, unimplemented-flag refusal paths, canary header reader, and surface v1.2 schema.
