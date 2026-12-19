@@ -127,11 +127,28 @@ fn test_qwen4_b2_config_from_meta_real_35b_and_overflow() {
     assert_eq!(cfg.gdn_dv(), 128);
     assert_eq!(cfg.vocab_size(), 248_320);
 
-    let mut bad_meta = meta.clone();
-    bad_meta.n_embd = u64::from(u32::MAX) + 1;
-    assert!(qwen4_b2_config_from_meta(&bad_meta, 1e-6)
-        .unwrap_err()
-        .contains("n_embd overflows u32"));
+    let over = u64::from(u32::MAX) + 1;
+    let cases: [(&str, fn(&mut Qwen4ExpGgufMeta, u64)); 10] = [
+        ("n_embd", |m, v| m.n_embd = v),
+        ("n_ff_exp", |m, v| m.n_ff_exp = v),
+        ("n_expert", |m, v| m.n_expert = v),
+        ("n_expert_used", |m, v| m.n_expert_used = v),
+        ("hc_count", |m, v| m.hc_count = v),
+        ("hc_low_rank", |m, v| m.hc_low_rank = v),
+        ("ssm_n_group", |m, v| m.ssm_n_group = v),
+        ("ssm_d_state", |m, v| m.ssm_d_state = v),
+        ("ssm_dt_rank", |m, v| m.ssm_dt_rank = v),
+        ("n_vocab", |m, v| m.n_vocab = v),
+    ];
+    for (name, setter) in cases {
+        let mut bad_meta = meta.clone();
+        setter(&mut bad_meta, over);
+        let err = qwen4_b2_config_from_meta(&bad_meta, 1e-6).unwrap_err();
+        assert!(
+            err.contains(&format!("{name} overflows u32")),
+            "expected {name} overflow error, got: {err}"
+        );
+    }
 }
 
 #[cfg(all(feature = "inference", feature = "cuda"))]
