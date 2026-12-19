@@ -478,9 +478,9 @@ fn test_ensures_predicate_with_braces_escapes_and_prints_full_message() {
 }
 
 #[test]
-#[should_panic(expected = "Invariant violated (pre): val >= 0")]
+#[should_panic(expected = "Invariant violated (pre): { val >= 0 }")]
 fn test_invariant_pre_check_prints_pre_label_and_predicate() {
-    #[invariant(val >= 0)]
+    #[invariant({ val >= 0 })]
     fn touch(val: i32) -> i32 {
         val
     }
