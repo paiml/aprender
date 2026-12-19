@@ -61,9 +61,11 @@ pub fn mse_loss_and_grad(pred: &[f32], target: &[f32]) -> Result<(f32, Vec<f32>)
 #[rustfmt::skip]
 #[allow(clippy::too_many_arguments)]
 pub fn validate_qlora_layer_dims(m: u32, n: u32, k: u32, r: u32, w_len: usize, s_len: usize, a_len: usize, b_len: usize) -> Result<(), &'static str> {
-    let (nu, ku, ru) = (n as usize, k as usize, r as usize);
+    let (nu, ku) = (n as usize, k as usize);
     if m == 0 || m > 65_535 || n == 0 || k == 0 || !ku.is_multiple_of(64) || r == 0 || r > 65_535 { return Err("invalid QLoRA layer dimensions"); }
-    if w_len != nu * (ku / 2) || s_len != nu * (ku / 64) || a_len != ru * ku || b_len != nu * ru { return Err("QLoRA weight/adapter slice length mismatch"); }
+    let (a_u32, b_u32) = (r.checked_mul(k).ok_or("QLoRA adapter size overflows u32")?, n.checked_mul(r).ok_or("QLoRA adapter size overflows u32")?);
+    let (w_exp, s_exp) = (nu.checked_mul(ku / 2).ok_or("QLoRA weight size overflow")?, nu.checked_mul(ku / 64).ok_or("QLoRA scale size overflow")?);
+    if w_len != w_exp || s_len != s_exp || a_len != a_u32 as usize || b_len != b_u32 as usize { return Err("QLoRA weight/adapter slice length mismatch"); }
     Ok(())
 }
 

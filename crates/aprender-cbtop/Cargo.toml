@@ -38,9 +38,6 @@ trueno-gpu = { version = "0.80.0", path = "../aprender-gpu", package = "aprender
 # Terminal handling
 crossterm = "0.28"
 
-# Async runtime for wgpu
-pollster = "0.4"
-
 # CLI parsing
 clap = { version = "4", features = ["derive"] }
 
@@ -48,7 +45,6 @@ clap = { version = "4", features = ["derive"] }
 batuta-common = { workspace = true }
 
 # Error handling
-anyhow = "1"
 thiserror = "1"
 
 # Time handling

@@ -157,6 +157,7 @@
                 quality: false,
                 strict: false,
                 min_score: None,
+                checksum: false,
             },
             Commands::Tensors {
                 file: PathBuf::from("m.apr").into(),

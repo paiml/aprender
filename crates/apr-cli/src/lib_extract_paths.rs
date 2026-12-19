@@ -391,6 +391,7 @@
             quality: false,
             strict: false,
             min_score: None,
+            checksum: false,
         });
         let result = execute_command(&cli);
         assert!(

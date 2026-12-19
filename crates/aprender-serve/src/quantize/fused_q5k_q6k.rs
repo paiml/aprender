@@ -125,8 +125,13 @@ pub fn fused_q6k_dot_simd(q6k_data: &[u8], activations: &[f32]) -> Result<f32> {
             return unsafe { fused_q6k_dot_avx2(q6k_data, activations) };
         }
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        return super::wasm_simd_k::fused_q6k_dot_wasm_simd128(q6k_data, activations);
+    }
     // pmat-ignore: hardware-path (scalar fallback tested directly via fused_q6k_dot)
     // Fallback to scalar implementation
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     fused_q6k_dot(q6k_data, activations)
 }
 
