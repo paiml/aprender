@@ -13,6 +13,7 @@ fn mhw_dist_02_loopback_tcp_nodelay_frame_roundtrip() {
 
     let server = thread::spawn(move || {
         let (stream, _) = listener.accept().expect("accept");
+        stream.set_read_timeout(Some(Duration::from_secs(2))).expect("server read timeout");
         let mut rx = ActivationTransport::from_stream(stream).expect("server transport");
         assert!(rx.nodelay().expect("server nodelay"));
         rx.recv_frame().expect("recv valid frame")
@@ -35,6 +36,7 @@ fn mhw_dist_02_loopback_tcp_nodelay_frame_roundtrip() {
     let raw_a = raw_l.local_addr().expect("raw addr");
     let raw_srv = thread::spawn(move || {
         let (mut s, _) = raw_l.accept().expect("raw accept");
+        s.set_read_timeout(Some(Duration::from_secs(2))).expect("raw read timeout");
         let mut buf = [0u8; 22];
         s.read_exact(&mut buf).expect("read raw wire");
         buf
