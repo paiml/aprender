@@ -61,8 +61,8 @@ fn mhw_rocm_02b_launch_plan_wave32_vs_wave64_and_boundaries() {
     assert_eq!(odd.grid_x, 2);
     assert_eq!(odd.num_blocks, 2);
 
-    // Pin exact error messages + reject 0, 16, 128 wavefronts + double-fault ordering
-    for bad_wf in [0u32, 16, 128] {
+    // Pin exact error messages + reject 0, 16, 33, 48, 63, 128 wavefronts + double-fault ordering
+    for bad_wf in [0u32, 16, 33, 48, 63, 128] {
         let err = RocmQ8_0LaunchPlan::plan(4096, 2048, bad_wf).expect_err("bad wavefront");
         assert_eq!(
             err,
