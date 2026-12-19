@@ -246,9 +246,11 @@ fn hc_aux_ptx_preserves_u32_dims_above_u16_max() {
     let rms_65536 = Qwen4PerStreamRmsNormKernel::new(1, 65536, 1e-6).emit_ptx();
     assert!(rms_65536.contains("mov.u32 %r2, 65536;"));
     assert!(rms_65536.contains(&inv_65536));
-    assert!(Qwen4PerStreamRmsNormKernel::new(1, u32::MAX - 255, 1e-6)
-        .emit_ptx()
-        .contains("mov.u32 %r2, 4294967040;"));
+    let rms_max = Qwen4PerStreamRmsNormKernel::new(1, u32::MAX - 255, 1e-6).emit_ptx();
+    assert!(rms_max.contains("mov.u32 %r2, 4294967040;"));
+    assert!(rms_max.contains("0F2F800001"));
+    let rms_zero_eps = Qwen4PerStreamRmsNormKernel::new(1, 4, 0.0).emit_ptx();
+    assert!(!rms_zero_eps.contains("0F358637BD"));
 
     let pd_both = Qwen4HcPostDownKernel::new(65537, 65538).emit_ptx();
     assert!(pd_both.contains("mov.u32 %r4, 131075;"));
@@ -261,6 +263,8 @@ fn hc_aux_ptx_preserves_u32_dims_above_u16_max() {
     let pd_max = Qwen4HcPostDownKernel::new(u32::MAX - 1, 1).emit_ptx();
     assert!(pd_max.contains("mov.u32 %r4, 4294967295;"));
     assert!(pd_max.contains("mov.u32 %r5, 4294967294;"));
+    let pd_max_c = Qwen4HcPostDownKernel::new(1, u32::MAX - 1).emit_ptx();
+    assert!(pd_max_c.contains("0F2F800000"));
 
     let ms_c = Qwen4HcStreamMixSumKernel::new(65537, 1).emit_ptx();
     assert!(ms_c.contains("mov.u32 %r4, 1;"));
@@ -273,6 +277,8 @@ fn hc_aux_ptx_preserves_u32_dims_above_u16_max() {
     let ms_max = Qwen4HcStreamMixSumKernel::new(1, u32::MAX).emit_ptx();
     assert!(ms_max.contains("mov.u32 %r4, 4294967295;"));
     assert!(ms_max.contains("mov.u32 %r6, 1;"));
+    let ms_max_c = Qwen4HcStreamMixSumKernel::new(u32::MAX, 1).emit_ptx();
+    assert!(ms_max_c.contains("0F2F800000"));
 
     assert!(Qwen4SwigluVecKernel::new(65537)
         .emit_ptx()
