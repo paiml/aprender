@@ -197,6 +197,7 @@ pub(crate) mod ptx_explain;
 pub(crate) mod ptx_map;
 pub(crate) mod publish;
 pub(crate) mod pull;
+pub(crate) mod pull_progress;
 pub(crate) mod pull_scheme;
 pub(crate) mod pull_verify;
 pub(crate) mod qa;

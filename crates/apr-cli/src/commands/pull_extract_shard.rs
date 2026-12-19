@@ -1,4 +1,3 @@
-
 /// Extract a shard filename from a "key": "value" pair.
 ///
 /// GH-490: Validates that filenames contain no path separators or traversal
@@ -111,12 +110,8 @@ fn format_gated_model_error_inner(url: &str, has_token: bool) -> String {
 
 pub(crate) fn download_file(url: &str, path: &Path) -> Result<()> {
     let response = hf_get(url)?.call().map_err(|e| match &e {
-        ureq::Error::StatusCode(404) => {
-            CliError::HttpNotFound(format!("HTTP 404: {url}"))
-        }
-        ureq::Error::StatusCode(401) => {
-            CliError::NetworkError(format_gated_model_error(url))
-        }
+        ureq::Error::StatusCode(404) => CliError::HttpNotFound(format!("HTTP 404: {url}")),
+        ureq::Error::StatusCode(401) => CliError::NetworkError(format_gated_model_error(url)),
         _ => CliError::NetworkError(format!("Download failed: {e}")),
     })?;
 
@@ -127,69 +122,10 @@ pub(crate) fn download_file(url: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// GH-213: Download a file with progress, computing BLAKE3 hash incrementally.
-///
-/// Returns a `FileChecksum` with the downloaded size and BLAKE3 hash.
-/// Verifies that downloaded bytes match Content-Length when available.
-fn download_file_with_progress(url: &str, path: &Path) -> Result<FileChecksum> {
-    let response = hf_get(url)?.call().map_err(|e| match &e {
-        ureq::Error::StatusCode(401) => {
-            CliError::NetworkError(format_gated_model_error(url))
-        }
-        _ => CliError::NetworkError(format!("Download failed: {e}")),
-    })?;
-
-    let total = response
-        .headers()
-        .get("Content-Length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(0);
-
-    let mut file = std::fs::File::create(path)?;
-    let mut reader = response.into_body().into_reader();
-    let mut hasher = blake3::Hasher::new();
-    let mut downloaded: u64 = 0;
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut last_pct: u64 = 0;
-
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| CliError::NetworkError(format!("Read failed: {e}")))?;
-        if n == 0 {
-            break;
-        }
-        let chunk = &buf[..n];
-        io::Write::write_all(&mut file, chunk)?;
-        hasher.update(chunk);
-        downloaded += n as u64;
-
-        if total > 0 {
-            let pct = downloaded * 100 / total;
-            if pct / 10 > last_pct / 10 {
-                print!(" {}%", pct);
-                io::stdout().flush().ok();
-                last_pct = pct;
-            }
-        }
-    }
-
-    // GH-213: Verify Content-Length match (catches incomplete transfers)
-    if total > 0 && downloaded != total {
-        // Remove the partial file
-        let _ = std::fs::remove_file(path);
-        return Err(CliError::NetworkError(format!(
-            "Download incomplete for '{}': expected {} bytes, got {} bytes",
-            path.display(),
-            total,
-            downloaded
-        )));
-    }
-
-    Ok(FileChecksum {
-        size: downloaded,
-        blake3: hasher.finalize().to_hex().to_string(),
+/// GH-213 + FUJ-07: Resumable HTTP Range download with TTY progress & BLAKE3/SHA-256 verification.
+pub(crate) fn download_file_with_progress(url: &str, path: &Path) -> Result<FileChecksum> {
+    super::pull_progress::stream_resumable_download(hf_get(url)?, path, || {
+        format_gated_model_error(url)
     })
 }
 
