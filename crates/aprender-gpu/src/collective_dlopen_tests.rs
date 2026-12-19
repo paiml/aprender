@@ -15,7 +15,9 @@ fn mhw_dist_03_probes_nccl_and_rccl_in_preference_order() {
     let tmp = std::env::temp_dir().join(format!("mhw-dist-03-probe-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).expect("create probe dir");
     std::fs::write(tmp.join("libnccl.so.2"), b"").expect("write nccl");
+    std::fs::write(tmp.join("libnccl.so"), b"").expect("write unversioned nccl");
     std::fs::write(tmp.join("librccl.so.1"), b"").expect("write rccl");
+    std::fs::write(tmp.join("librccl.so"), b"").expect("write unversioned rccl");
 
     let nccl = probe_collective_library(&[absent.as_path(), tmp.as_path()], true);
     let nccl_first = probe_collective_library(&[tmp.as_path(), absent.as_path()], true);
