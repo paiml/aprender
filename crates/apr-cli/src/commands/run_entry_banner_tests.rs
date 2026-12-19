@@ -1,4 +1,5 @@
-use super::{write_run_banners, write_run_text_result};
+use super::{print_run_output_to, write_run_banners, write_run_text_result};
+use crate::commands::run::RunResult;
 
 #[test]
 fn run_banners_and_completion_go_to_stderr_while_stdout_is_pure_tokens() {
@@ -18,6 +19,10 @@ fn run_banners_and_completion_go_to_stderr_while_stdout_is_pure_tokens() {
     assert!(!out_str.contains("Output:"));
     assert!(!out_str.contains("Completed in"));
 
+    assert!(
+        !err_str.contains("fn fib() {}"),
+        "result text must not leak to stderr: {err_str}"
+    );
     assert!(err_str.contains("=== APR Run ==="), "{err_str}");
     assert!(err_str.contains("Source: model.gguf"), "{err_str}");
     assert!(err_str.contains("Completed in 1.25s"), "{err_str}");
@@ -32,4 +37,40 @@ fn run_banners_and_completion_go_to_stderr_while_stdout_is_pure_tokens() {
     );
     assert!(off_str.contains("Network access disabled"), "{off_str}");
     assert!(off_str.contains("Source: local.gguf"), "{off_str}");
+
+    // Exercise real print_run_output_to call site with distinct stdout/stderr writers
+    let mut p_out = Vec::new();
+    let mut p_err = Vec::new();
+    let res = RunResult {
+        text: "hello world".to_string(),
+        duration_secs: 0.5,
+        cached: false,
+        tokens_generated: Some(2),
+        tok_per_sec: Some(4.0),
+        used_gpu: Some(false),
+        gpu_attempted: Some(false),
+        generated_tokens: Some(vec![1, 2]),
+        token_texts: None,
+        usage: Default::default(),
+        logprobs: None,
+        constraint_refusal: None,
+    };
+    print_run_output_to(
+        &res,
+        "model.gguf",
+        "text",
+        16,
+        false,
+        false,
+        false,
+        &mut p_out,
+        &mut p_err,
+    )
+    .expect("print_run_output_to text");
+    let p_out_s = String::from_utf8(p_out).expect("utf8");
+    let p_err_s = String::from_utf8(p_err).expect("utf8");
+    assert_eq!(p_out_s, "hello world\n");
+    assert!(!p_err_s.contains("hello world"), "{p_err_s}");
+    assert!(p_err_s.contains("Completed in 0.50s"), "{p_err_s}");
+    assert!(p_err_s.contains("(downloaded)"), "{p_err_s}");
 }

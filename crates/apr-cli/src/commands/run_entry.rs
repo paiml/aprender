@@ -790,6 +790,31 @@ fn print_run_output(
     stream: bool,
     accel_forced: bool,
 ) -> Result<()> {
+    print_run_output_to(
+        result,
+        source,
+        output_format,
+        max_tokens,
+        benchmark,
+        stream,
+        accel_forced,
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn print_run_output_to(
+    result: &RunResult,
+    source: &str,
+    output_format: &str,
+    max_tokens: usize,
+    benchmark: bool,
+    stream: bool,
+    accel_forced: bool,
+    out: &mut impl std::io::Write,
+    err: &mut impl std::io::Write,
+) -> Result<()> {
     // --stream takes precedence — emit JSONL stream. This implies json-style
     // structured output regardless of --format. (--stream --json is the same
     // as --stream alone.)
@@ -804,7 +829,8 @@ fn print_run_output(
             build_final_json(result, source, max_tokens, accel_forced),
             source,
         );
-        println!(
+        let _ = writeln!(
+            out,
             "{}",
             serde_json::to_string_pretty(&json).unwrap_or_default()
         );
@@ -815,15 +841,9 @@ fn print_run_output(
         print_benchmark_results(result, source, output_format, max_tokens);
     } else {
         if let Some(note) = cpu_fallback_notice(result, accel_forced) {
-            eprintln!("{note}");
+            let _ = writeln!(err, "{note}");
         }
-        let _ = write_run_text_result(
-            &mut std::io::stdout(),
-            &mut std::io::stderr(),
-            &result.text,
-            result.duration_secs,
-            result.cached,
-        );
+        let _ = write_run_text_result(out, err, &result.text, result.duration_secs, result.cached);
         // #3720: an empty completion exits 8 on the text surface too, as it does on --json.
         return empty_completion_exit(result, accel_forced);
     }
