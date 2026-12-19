@@ -157,7 +157,6 @@ impl<'ast> Visit<'ast> for AstAxiomVisitor<'_> {
 
 /// Pure-Rust AST scanner for trusted verification axioms.
 pub struct AxiomScanner;
-
 #[rustfmt::skip]
 impl AxiomScanner {
     /// Scan a single Rust source string and return deterministic sorted entries + SHA-256.
@@ -166,15 +165,13 @@ impl AxiomScanner {
         let mut v = AstAxiomVisitor { crate_name, rel_path: rel_path.replace('\\', "/"), lines: source.lines().collect(), scope: Vec::new(), aliases: Vec::new(), entries: Vec::new() };
         v.visit_file(&ast);
         v.entries.sort(); v.entries.dedup();
-        let sha = compute_axiom_set_sha256(&v.entries);
-        Ok(AxiomScanResult { entries: v.entries, axiom_set_sha256: sha, files_scanned: 1 })
+        let axiom_set_sha256 = compute_axiom_set_sha256(&v.entries);
+        Ok(AxiomScanResult { entries: v.entries, axiom_set_sha256, files_scanned: 1 })
     }
     /// Recursively scan all `.rs` files under `root` (skipping `target/` and `.git/`).
     pub fn scan_crate_dir(crate_name: &str, root: &Path) -> Result<AxiomScanResult, String> {
         if !root.is_dir() { return Err(format!("crate root is not a directory: {}", root.display())); }
-        let mut files = Vec::new();
-        collect_rs_files(root, &mut files)?;
-        files.sort();
+        let mut files = Vec::new(); collect_rs_files(root, &mut files)?; files.sort();
         let mut entries = Vec::new();
         for path in &files {
             let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
@@ -182,22 +179,19 @@ impl AxiomScanner {
             entries.extend(Self::scan_source(crate_name, &rel, &src)?.entries);
         }
         entries.sort(); entries.dedup();
-        let sha = compute_axiom_set_sha256(&entries);
-        Ok(AxiomScanResult { entries, axiom_set_sha256: sha, files_scanned: files.len() })
+        let axiom_set_sha256 = compute_axiom_set_sha256(&entries);
+        Ok(AxiomScanResult { entries, axiom_set_sha256, files_scanned: files.len() })
     }
 }
-
 #[rustfmt::skip]
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     for entry in std::fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))? {
         let path = entry.map_err(|e| format!("dir entry: {e}"))?.path();
-        if path.is_dir() {
-            if !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| matches!(n, "target" | ".git")) { collect_rs_files(&path, out)?; }
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") { out.push(path); }
+        if path.is_dir() && !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| matches!(n, "target" | ".git")) { collect_rs_files(&path, out)?; }
+        else if path.extension().and_then(|e| e.to_str()) == Some("rs") { out.push(path); }
     }
     Ok(())
 }
-
 #[cfg(test)]
 #[path = "axioms_tests.rs"]
 mod tests;
