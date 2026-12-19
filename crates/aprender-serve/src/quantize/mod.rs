@@ -113,6 +113,8 @@ pub(crate) mod wasm_simd_act;
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(crate) mod wasm_simd_k;
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
+pub(crate) mod wasm_simd_ops;
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(crate) mod wasm_simd_q40_q5k;
 
 // Re-export types from submodules (PMAT-802)
