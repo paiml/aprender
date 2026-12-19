@@ -1324,7 +1324,6 @@ name = "aprender-rag"
 version = "0.81.0"
 dependencies = [
  "aprender-common",
- "aprender-compute",
  "aprender-contracts",
  "aprender-legacy-codec",
  "aprender-serve",
@@ -1910,7 +1909,6 @@ name = "aprender-train-wasm"
 version = "0.81.0"
 dependencies = [
  "proptest",
- "serde",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-test",
