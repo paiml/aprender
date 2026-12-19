@@ -75,8 +75,58 @@ impl S {
             assert!(!result.passed);
             assert_eq!(findings.len(), 1);
         }
-        other => panic!("expected NamedGateOutcome::Ran, got {other:?}"),
+        _ => panic!("expected NamedGateOutcome::Ran"),
     }
+}
+
+#[test]
+fn catches_inline_mod_trait_defaults_and_rejects_bare_name_collisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("crates/demo/src")).unwrap();
+    std::fs::create_dir_all(root.join("crates/demo/tests")).unwrap();
+
+    std::fs::write(
+        root.join("crates/demo/src/lib.rs"),
+        r#"
+pub mod inner {
+    #[contract("demo-v1", equation = "m")]
+    pub fn hidden() -> i32 { 1 }
+}
+
+pub trait Greeter {
+    #[contract("demo-v1", equation = "t")]
+    fn default_greet(&self) -> i32 { 2 }
+}
+
+pub struct MyParser;
+impl MyParser {
+    #[contract("demo-v1", equation = "p")]
+    pub fn parse() -> i32 { 3 }
+}
+"#,
+    )
+    .unwrap();
+    // Caller calls OtherParser::parse(), bare parse(), and other::hidden() — NONE of these
+    // should falsely satisfy MyParser::parse, inner::hidden, or Greeter::default_greet!
+    std::fs::write(
+        root.join("crates/demo/tests/smoke.rs"),
+        "#[test] fn t() { let _ = OtherParser::parse(); let _ = parse(); let _ = other::hidden(); }\n",
+    )
+    .unwrap();
+
+    let (gate, findings) = run_unlinked_contract_dir_gate(root);
+    assert!(!gate.passed);
+    assert_eq!(findings.len(), 3, "findings: {findings:?}");
+    assert!(findings
+        .iter()
+        .any(|f| f.message.contains("crates/demo/src/lib.rs::inner::hidden")));
+    assert!(findings.iter().any(|f| f
+        .message
+        .contains("crates/demo/src/lib.rs::Greeter::default_greet")));
+    assert!(findings.iter().any(|f| f
+        .message
+        .contains("crates/demo/src/lib.rs::MyParser::parse")));
 }
 
 #[test]
