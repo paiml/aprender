@@ -348,3 +348,55 @@ fn t() {
     assert!(!findings.iter().any(|f| f.message.contains("helper")));
     assert!(!findings.iter().any(|f| f.message.contains("trait_scoped")));
 }
+
+#[test]
+fn scopes_imports_per_mod_and_covers_aliased_with_std_glob_and_non_std_glob() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("crates/demo/src")).unwrap();
+    std::fs::create_dir_all(root.join("crates/demo/tests")).unwrap();
+
+    std::fs::write(
+        root.join("crates/demo/src/lib.rs"),
+        r#"
+#[contract("demo-v1", equation = "m")]
+pub fn max() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "a")]
+pub fn aliased_fn() -> i32 { 1 }
+
+#[contract("demo-v1", equation = "g")]
+pub fn glob_linked() -> i32 { 2 }
+"#,
+    )
+    .unwrap();
+    // (1) mod a imports demo::max, outer fn t() calls max(1, 2) under std::cmp::* -> must NOT link max()
+    // (2) std glob + aliased import `use demo::aliased_fn as af; af()` -> MUST link aliased_fn()
+    std::fs::write(
+        root.join("crates/demo/tests/scoped.rs"),
+        r#"
+use std::cmp::*;
+use demo::aliased_fn as af;
+mod a {
+    use demo::max;
+}
+#[test]
+fn t() {
+    let _ = max(1, 2);
+    let _ = af();
+}
+"#,
+    )
+    .unwrap();
+    // (3) non-std glob `use demo::*; glob_linked()` -> MUST link glob_linked()
+    std::fs::write(
+        root.join("crates/demo/tests/non_std_glob.rs"),
+        "use demo::*;\n#[test] fn t() { let _ = glob_linked(); }\n",
+    )
+    .unwrap();
+
+    let (gate, findings) = run_unlinked_contract_dir_gate(root);
+    assert!(!gate.passed);
+    assert_eq!(findings.len(), 1, "findings: {findings:?}");
+    assert!(findings[0].message.contains("crates/demo/src/lib.rs::max"));
+}
