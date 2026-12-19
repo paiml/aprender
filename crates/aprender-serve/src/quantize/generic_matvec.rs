@@ -120,16 +120,16 @@ pub fn generic_parallel_matvec_into<F: QuantBlockFormat>(
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     if F::SUPERBLOCK_BYTES == super::wasm_simd_q6k_matvec4::Q6K_SB_BYTES
         && F::ELEMENTS_PER_SUPERBLOCK == super::types::QK_K
-        && super::wasm_simd_q6k_matvec4::fused_q6k_matvec4_into(
+        && out_dim > 0
+        && padded_in_dim > 0
+    {
+        return super::wasm_simd_q6k_matvec4::fused_q6k_matvec4_into(
             &weight_data[..expected_weight_bytes],
             &acts,
             padded_in_dim,
             out_dim,
             &mut output[..out_dim],
-        )
-        .is_ok()
-    {
-        return Ok(());
+        );
     }
 
     if out_dim < PARALLEL_THRESHOLD {

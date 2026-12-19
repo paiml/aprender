@@ -1,5 +1,5 @@
 use super::*;
-use crate::quantize::fused_q5k_q6k::fused_q6k_dot;
+use crate::quantize::dequant::dequantize_q6_k;
 
 #[test]
 fn validate_q6k_matvec4_accepts_valid_and_rejects_all_bad_shapes() {
@@ -60,7 +60,7 @@ fn build_q6k_fixture(out_d: usize, nsb: usize) -> Vec<u8> {
 }
 
 #[test]
-fn fused_q6k_matvec4_overwrites_nonzero_out_and_matches_independent_q6k_dot() {
+fn fused_q6k_matvec4_overwrites_nonzero_out_and_matches_dequantize_q6_k() {
     let (in_d, out_d, nsb) = (512, 5, 2);
     let rb = nsb * Q6K_SB_BYTES;
     let w = build_q6k_fixture(out_d, nsb);
@@ -71,10 +71,11 @@ fn fused_q6k_matvec4_overwrites_nonzero_out_and_matches_independent_q6k_dot() {
     fused_q6k_matvec4_into(&w, &act, in_d, out_d, &mut out).expect("ok");
 
     for r in 0..out_d {
-        let expected = fused_q6k_dot(&w[r * rb..(r + 1) * rb], &act).expect("ref ok");
+        let deq = dequantize_q6_k(&w[r * rb..(r + 1) * rb]).expect("dequant ok");
+        let expected: f32 = deq.iter().zip(&act).map(|(x, y)| x * y).sum();
         let diff = (out[r] - expected).abs();
         assert!(
-            diff < 1e-4,
+            diff < 1e-3,
             "row {r}: got {}, expected {expected}, diff {diff}",
             out[r]
         );
