@@ -15,6 +15,8 @@ fn all_six_domains_round_trip_and_display() {
     for (d, lit) in expected_domains {
         assert_eq!(d.as_str(), lit);
         assert_eq!(EntityDomain::parse(lit), Some(d));
+        assert_eq!(serde_yaml::to_string(&d).unwrap().trim(), lit);
+        assert_eq!(serde_yaml::from_str::<EntityDomain>(lit).unwrap(), d);
     }
     let mut seen = BTreeSet::new();
     for d in EntityDomain::ALL {
@@ -38,19 +40,25 @@ fn verifier_tiers_and_ceilings_round_trip() {
     assert_eq!(VerifierTier::Tier0Core.as_str(), "tier0-core");
     assert_eq!(VerifierTier::Tier1Static.as_str(), "tier1-static");
     assert_eq!(VerifierTier::Tier2Foreign.as_str(), "tier2-foreign");
-    for t in VerifierTier::ALL {
-        assert_eq!(t.to_string(), t.as_str());
+    for (t, lit) in [
+        (VerifierTier::Tier0Core, "tier0-core"),
+        (VerifierTier::Tier1Static, "tier1-static"),
+        (VerifierTier::Tier2Foreign, "tier2-foreign"),
+    ] {
+        assert_eq!(t.to_string(), lit);
         let y = serde_yaml::to_string(&t).expect("serialize tier");
-        let back: VerifierTier = serde_yaml::from_str(&y).expect("deserialize tier");
+        assert_eq!(y.trim(), lit);
+        let back: VerifierTier = serde_yaml::from_str(lit).expect("deserialize tier");
         assert_eq!(back, t);
     }
-    for c in [
-        VerdictCeiling::Proven,
-        VerdictCeiling::VerifiedStatic,
-        VerdictCeiling::VerifiedForeign,
+    for (c, lit) in [
+        (VerdictCeiling::Proven, "proven"),
+        (VerdictCeiling::VerifiedStatic, "verified-static"),
+        (VerdictCeiling::VerifiedForeign, "verified-foreign"),
     ] {
         let y = serde_yaml::to_string(&c).expect("serialize ceiling");
-        let back: VerdictCeiling = serde_yaml::from_str(&y).expect("deserialize ceiling");
+        assert_eq!(y.trim(), lit);
+        let back: VerdictCeiling = serde_yaml::from_str(lit).expect("deserialize ceiling");
         assert_eq!(back, c);
     }
 }
@@ -93,6 +101,8 @@ fn all_entity_kinds_unique_round_trip_and_cover_every_domain() {
     for (k, lit) in expected_kinds {
         assert_eq!(k.as_str(), lit);
         assert_eq!(EntityKind::parse(lit), Some(k));
+        assert_eq!(serde_yaml::to_string(&k).unwrap().trim(), lit);
+        assert_eq!(serde_yaml::from_str::<EntityKind>(lit).unwrap(), k);
     }
     assert_eq!(EntityKind::default(), EntityKind::Kernel);
     let mut seen_names = BTreeSet::new();
