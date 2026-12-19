@@ -417,6 +417,10 @@ impl Kernel for FusedGateUpKernel {
     }
 }
 
+pub mod qwen4_moe_indirect_ud_dn4;
+pub use qwen4_moe_indirect_ud_dn4::{
+    Qwen4MoeIndirectDownSharedQ5k4Kernel, Qwen4MoeIndirectDownSharedQ6k4Kernel,
+};
 pub mod qwen4_moe_indirect_ud_gu4;
 pub use qwen4_moe_indirect_ud_gu4::{
     Qwen4MoeIndirectGateUpSwigluIq4xs4Kernel, Qwen4MoeIndirectGateUpSwigluQ4k4Kernel,
