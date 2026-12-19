@@ -89,7 +89,8 @@ pub use fused::{
     Qwen4HcCombinePleKernel, Qwen4HcDownInjectKernel, Qwen4HcUpMixKernel, Qwen4InitStreamsKernel,
     Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel,
     Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel,
-    Qwen4MoeRouterKernel, Qwen4SharedExpGateUpSwiglu2Kernel,
+    Qwen4MoeRouterKernel, Qwen4Q8_0Gemv1Kernel, Qwen4Q8_0Gemv2Kernel, Qwen4Q8_0Gemv2SmallNKernel,
+    Qwen4SharedExpGateUpSwiglu2Kernel,
 };
 pub use gdn::{
     CausalConv1dSiluKernel, DecodeAttention256Kernel, DeltaRuleRecurrenceKernel,

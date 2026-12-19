@@ -36,6 +36,7 @@ mod qwen4_hc_ple;
 mod qwen4_moe_indirect_gemv;
 mod qwen4_moe_indirect_q4k;
 mod qwen4_moe_router;
+mod qwen4_q8_gemv_vec;
 mod qwen4_shexp_b2;
 
 pub use gemm_bias_gelu::FusedGemmBiasGeluKernel;
@@ -50,6 +51,9 @@ pub use qwen4_moe_indirect_q4k::{
     Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel,
 };
 pub use qwen4_moe_router::Qwen4MoeRouterKernel;
+pub use qwen4_q8_gemv_vec::{
+    Qwen4Q8_0Gemv1Kernel, Qwen4Q8_0Gemv2Kernel, Qwen4Q8_0Gemv2SmallNKernel,
+};
 pub use qwen4_shexp_b2::{Qwen4InitStreamsKernel, Qwen4SharedExpGateUpSwiglu2Kernel};
 
 use crate::ptx::builder::{PtxArithmetic, PtxComparison, PtxControl};
