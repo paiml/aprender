@@ -49,6 +49,7 @@ mod inference_types;
 mod io;
 pub(crate) mod keys;
 mod loader;
+pub mod metal_q4k_gemv;
 mod model;
 mod owned;
 #[cfg(feature = "cuda")]
