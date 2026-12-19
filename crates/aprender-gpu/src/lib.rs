@@ -152,6 +152,9 @@ pub mod monitor;
 #[cfg(feature = "cuda")]
 pub mod ptx;
 
+/// MHW-DIST-03: Optional zero-SDK `dlopen("libnccl.so.2" / "librccl.so")` AllReduce fast-path
+/// probe for homogeneous NVLink/PCIe multi-GPU TP (keeps `aprender-distribute` `#![deny(unsafe_code)]`).
+pub mod collective_dlopen;
 pub mod error;
 /// Error types for trueno-gpu operations
 /// Launch budget validation — the executable form of
