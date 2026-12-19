@@ -38,6 +38,7 @@ mod strict_test_binding;
 pub mod subsumption;
 pub mod tbox_gate;
 pub mod trend;
+pub mod unlinked_contract_gate;
 pub mod vacuous_macros_gate;
 pub mod valid_under_gate;
 
@@ -1147,6 +1148,14 @@ pub fn run_named_gate_with(
                 findings,
             }
         }
+        unlinked_contract_gate::GATE => {
+            let root = contract_dir.parent().unwrap_or(contract_dir);
+            let (res, findings) = unlinked_contract_gate::run_unlinked_contract_dir_gate(root);
+            NamedGateOutcome::Ran {
+                result: Box::new(res),
+                findings,
+            }
+        }
         spec_isolation_gate::GATE => {
             let lean = spec_isolation_gate::resolve_lean_dir(contract_dir);
             let (res, findings) =
@@ -1161,9 +1170,10 @@ pub fn run_named_gate_with(
 }
 
 /// The gate names `--gate` computes alone, for the refusal message.
-pub const NAMED_GATES: [&str; 18] = [
+pub const NAMED_GATES: [&str; 19] = [
     references_gate::GATE,
     misleading_contract_gate::GATE,
+    unlinked_contract_gate::GATE,
     spec_isolation_gate::GATE,
     vacuous_macros_gate::GATE,
     bindings_gate::GATE,
