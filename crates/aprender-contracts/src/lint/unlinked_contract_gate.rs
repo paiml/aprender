@@ -57,7 +57,7 @@ pub fn collect_contract_fns(src: &str, file: &str) -> Result<Vec<ContractFn>, St
 #[rustfmt::skip] fn collect_use_info(t: &syn::UseTree, in_std: bool, r: &mut CallerRefs) { if !in_std { if let Some(par) = resolve_glob_ancestor(t, &r.parents) { r.sc.imp.extend(par.imp); r.sc.ali.extend(par.ali); r.sc.std_m.extend(par.std_m); r.sc.std_g |= par.std_g; return; } } match t { syn::UseTree::Path(p) => collect_use_info(&p.tree, in_std || matches!(&*p.ident.to_string(), "std"|"core"|"alloc"), r), syn::UseTree::Name(n) => { if in_std { r.sc.std_m.insert(n.ident.to_string()); } else { r.sc.imp.insert(n.ident.to_string()); } } syn::UseTree::Glob(_) if in_std => { r.sc.std_g = true; } syn::UseTree::Rename(rn) => { if in_std { r.sc.std_m.insert(rn.rename.to_string()); } else { r.sc.imp.insert(rn.rename.to_string()); r.sc.ali.insert(rn.rename.to_string(), rn.ident.to_string()); } } syn::UseTree::Group(g) => g.items.iter().for_each(|i| collect_use_info(i, in_std, r)), _ => {} } }
 #[rustfmt::skip]
 impl CallerRefs {
-    fn extend(&mut self, o: Self) { self.bare.extend(o.bare); self.qualified.extend(o.qualified); self.methods.extend(o.methods); }
+    fn extend(&mut self, o: Self) { self.bare.extend(o.bare); self.qualified.extend(o.qualified); self.methods.extend(o.methods); self.sc.std_m.extend(o.sc.std_m); }
     fn links(&self, cf: &ContractFn) -> bool {
         if cf.symbol.contains("::") { return self.qualified.contains(&cf.symbol) || (cf.has_self && self.methods.contains(&cf.bare)) || (cf.symbol.split("::").next().is_some_and(|p| !is_prim_or_type(p)) && self.bare.contains(&cf.bare)); }
         let suf = format!("::{}", cf.bare);

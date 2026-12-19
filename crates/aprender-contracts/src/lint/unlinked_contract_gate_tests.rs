@@ -872,4 +872,55 @@ fn t() {
     assert!(!msgs.iter().any(|m| m.contains("hidden")));
     assert!(!msgs.iter().any(|m| m.contains("bodyless")));
     assert!(!msgs.iter().any(|m| m.contains("Bar::init")));
+
+    // Pin all is_caller_rs_path operands (main.rs, tests/, bin/, _tests.rs, _test.rs, backslash norm).
+    for caller in [
+        "main.rs",
+        "src/main.rs",
+        "tests/a.rs",
+        "crates/x/tests/a.rs",
+        "bin/a.rs",
+        "crates/x/bin/a.rs",
+        "src/foo_tests.rs",
+        "src/foo_test.rs",
+        r"tests\win.rs",
+        r"crates\x\bin\cli.rs",
+    ] {
+        assert!(is_caller_rs_path(caller), "{caller} must be caller path");
+    }
+    for lib_path in [
+        "src/lib.rs",
+        "src/main_helper.rs",
+        "src/binary.rs",
+        "src/mytests/a.rs",
+    ] {
+        assert!(
+            !is_caller_rs_path(lib_path),
+            "{lib_path} must NOT be caller path"
+        );
+    }
+
+    // Aggregate CallerRefs::extend must merge sc.std_m so `use std::cmp; demo::cmp::min()` does NOT link top-level `min()`.
+    let dir2 = tempfile::tempdir().unwrap();
+    let r2 = dir2.path();
+    std::fs::create_dir_all(r2.join("crates/demo/src")).unwrap();
+    std::fs::create_dir_all(r2.join("crates/demo/tests")).unwrap();
+    std::fs::write(
+        r2.join("crates/demo/src/lib.rs"),
+        "#[contract(\"demo-v1\", equation = \"m\")]\npub fn min() -> i32 { 0 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        r2.join("crates/demo/tests/std_mod_agg.rs"),
+        "use std::cmp;\n#[test]\nfn t() { let _ = demo::cmp::min(); }\n",
+    )
+    .unwrap();
+    let (g2, f2) = run_unlinked_contract_dir_gate(r2);
+    assert!(!g2.passed);
+    assert_eq!(
+        f2.len(),
+        1,
+        "std::cmp prefix must not link top-level min(): {f2:?}"
+    );
+    assert!(f2[0].message.contains("min"));
 }
