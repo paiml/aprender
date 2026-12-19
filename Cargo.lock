@@ -1264,8 +1264,6 @@ dependencies = [
 name = "aprender-qa-gen"
 version = "0.81.0"
 dependencies = [
- "anyhow",
- "chrono",
  "hex",
  "proptest",
  "safetensors 0.4.5",
@@ -2080,7 +2078,6 @@ dependencies = [
  "clap",
  "serde",
  "serde_json",
- "thiserror 2.0.18",
 ]
 
 [[package]]
