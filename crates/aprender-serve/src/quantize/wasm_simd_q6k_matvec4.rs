@@ -25,11 +25,17 @@ pub fn validate_q6k_matvec4(lens: [usize; 3], in_d: usize, out_d: usize) -> Resu
     Ok(nsb)
 }
 
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-mod imp {
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
+pub(super) mod imp {
     use super::super::dequant::read_f16;
-    use super::super::wasm_simd_k::fused_q6k_dot_wasm_simd128;
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    use super::super::fused_q5k_q6k::fused_q6k_dot as tail_dot;
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    use super::super::wasm_simd_k::fused_q6k_dot_wasm_simd128 as tail_dot;
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    use super::tests::wasm_shim::*;
     use super::{Result, Q6K_SB_BYTES, QK_K};
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     use core::arch::wasm32::*;
 
     #[inline]
@@ -143,19 +149,10 @@ mod imp {
             }
         }
         for r in r4..od {
-            out[r] = fused_q6k_dot_wasm_simd128(&w[r * rb..(r + 1) * rb], act)?;
+            out[r] = tail_dot(&w[r * rb..(r + 1) * rb], act)?;
         }
         Ok(())
     }
-}
-
-#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-fn matvec4_scalar(w: &[u8], act: &[f32], out: &mut [f32], dims: (usize, usize)) -> Result<()> {
-    let rb = dims.0 * Q6K_SB_BYTES;
-    for (r, slot) in out.iter_mut().take(dims.1).enumerate() {
-        *slot = super::fused_q5k_q6k::fused_q6k_dot(&w[r * rb..(r + 1) * rb], act)?;
-    }
-    Ok(())
 }
 
 /// Fused 4-row `Q6_K × f32` decode GEMV into `out`.
@@ -168,12 +165,14 @@ pub fn fused_q6k_matvec4_into(
 ) -> Result<()> {
     let nsb = validate_q6k_matvec4([w.len(), act.len(), out.len()], in_d, out_d)?;
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    {
-        imp::matvec4(w, act, out, (nsb, out_d))
-    }
+    return imp::matvec4(w, act, out, (nsb, out_d));
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     {
-        matvec4_scalar(w, act, out, (nsb, out_d))
+        let rb = nsb * Q6K_SB_BYTES;
+        for (r, slot) in out.iter_mut().take(out_d).enumerate() {
+            *slot = super::fused_q5k_q6k::fused_q6k_dot(&w[r * rb..(r + 1) * rb], act)?;
+        }
+        Ok(())
     }
 }
 

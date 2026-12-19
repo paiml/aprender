@@ -1,6 +1,110 @@
 use super::*;
 use crate::quantize::dequant::dequantize_q6_k;
 
+/// Software `wasm32::simd128` intrinsic shim so `imp::matvec4`, `sb_step`, and `acc_scaled`
+/// execute line-for-line on native host CI tests (testing exact bit-unpacking, scale indexing,
+/// activation offsets, and lane accumulation against `dequantize_q6_k`).
+#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+pub(super) mod wasm_shim {
+    #[allow(non_camel_case_types)]
+    #[derive(Copy, Clone)]
+    pub(crate) struct v128(pub [u8; 16]);
+
+    pub(crate) fn u8x16_splat(v: u8) -> v128 {
+        v128([v; 16])
+    }
+    pub(crate) fn i8x16_splat(v: i8) -> v128 {
+        v128([v as u8; 16])
+    }
+    pub(crate) fn f32x4_splat(v: f32) -> v128 {
+        let mut b = [0u8; 16];
+        for i in 0..4 {
+            b[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        v128(b)
+    }
+    pub(crate) unsafe fn v128_load(p: *const v128) -> v128 {
+        let mut b = [0u8; 16];
+        // SAFETY: Caller guarantees 16 readable bytes at `p` (unaligned allowed in wasm32).
+        unsafe { core::ptr::copy_nonoverlapping(p.cast::<u8>(), b.as_mut_ptr(), 16) };
+        v128(b)
+    }
+    pub(crate) fn v128_and(a: v128, b: v128) -> v128 {
+        v128(core::array::from_fn(|i| a.0[i] & b.0[i]))
+    }
+    pub(crate) fn v128_or(a: v128, b: v128) -> v128 {
+        v128(core::array::from_fn(|i| a.0[i] | b.0[i]))
+    }
+    pub(crate) fn u8x16_shl(a: v128, s: u32) -> v128 {
+        v128(core::array::from_fn(|i| a.0[i].wrapping_shl(s & 7)))
+    }
+    pub(crate) fn u8x16_shr(a: v128, s: u32) -> v128 {
+        v128(core::array::from_fn(|i| a.0[i].wrapping_shr(s & 7)))
+    }
+    pub(crate) fn i8x16_sub(a: v128, b: v128) -> v128 {
+        v128(core::array::from_fn(|i| a.0[i].wrapping_sub(b.0[i])))
+    }
+    fn pack_i16x8(vals: [i16; 8]) -> v128 {
+        let mut b = [0u8; 16];
+        for i in 0..8 {
+            b[i * 2..i * 2 + 2].copy_from_slice(&vals[i].to_le_bytes());
+        }
+        v128(b)
+    }
+    fn unpack_i16x8(v: v128) -> [i16; 8] {
+        core::array::from_fn(|i| i16::from_le_bytes([v.0[i * 2], v.0[i * 2 + 1]]))
+    }
+    fn pack_i32x4(vals: [i32; 4]) -> v128 {
+        let mut b = [0u8; 16];
+        for i in 0..4 {
+            b[i * 4..i * 4 + 4].copy_from_slice(&vals[i].to_le_bytes());
+        }
+        v128(b)
+    }
+    fn unpack_i32x4(v: v128) -> [i32; 4] {
+        core::array::from_fn(|i| i32::from_le_bytes(v.0[i * 4..i * 4 + 4].try_into().unwrap()))
+    }
+    fn pack_f32x4(vals: [f32; 4]) -> v128 {
+        let mut b = [0u8; 16];
+        for i in 0..4 {
+            b[i * 4..i * 4 + 4].copy_from_slice(&vals[i].to_le_bytes());
+        }
+        v128(b)
+    }
+    fn unpack_f32x4(v: v128) -> [f32; 4] {
+        core::array::from_fn(|i| f32::from_le_bytes(v.0[i * 4..i * 4 + 4].try_into().unwrap()))
+    }
+    pub(crate) fn i16x8_extend_low_i8x16(a: v128) -> v128 {
+        pack_i16x8(core::array::from_fn(|i| i16::from(a.0[i] as i8)))
+    }
+    pub(crate) fn i16x8_extend_high_i8x16(a: v128) -> v128 {
+        pack_i16x8(core::array::from_fn(|i| i16::from(a.0[i + 8] as i8)))
+    }
+    pub(crate) fn i32x4_extend_low_i16x8(a: v128) -> v128 {
+        let u = unpack_i16x8(a);
+        pack_i32x4(core::array::from_fn(|i| i32::from(u[i])))
+    }
+    pub(crate) fn i32x4_extend_high_i16x8(a: v128) -> v128 {
+        let u = unpack_i16x8(a);
+        pack_i32x4(core::array::from_fn(|i| i32::from(u[i + 4])))
+    }
+    pub(crate) fn f32x4_convert_i32x4(a: v128) -> v128 {
+        let u = unpack_i32x4(a);
+        pack_f32x4(core::array::from_fn(|i| u[i] as f32))
+    }
+    pub(crate) fn f32x4_mul(a: v128, b: v128) -> v128 {
+        let (x, y) = (unpack_f32x4(a), unpack_f32x4(b));
+        pack_f32x4(core::array::from_fn(|i| x[i] * y[i]))
+    }
+    pub(crate) fn f32x4_add(a: v128, b: v128) -> v128 {
+        let (x, y) = (unpack_f32x4(a), unpack_f32x4(b));
+        pack_f32x4(core::array::from_fn(|i| x[i] + y[i]))
+    }
+    pub(crate) fn f32x4_extract_lane<const LANE: usize>(a: v128) -> f32 {
+        unpack_f32x4(a)[LANE]
+    }
+}
+
 #[test]
 fn validate_q6k_matvec4_accepts_valid_and_rejects_all_bad_shapes() {
     assert_eq!(validate_q6k_matvec4([210, 256, 1], 256, 1).expect("ok"), 1);
@@ -60,28 +164,36 @@ fn build_q6k_fixture(out_d: usize, nsb: usize) -> Vec<u8> {
 }
 
 #[test]
-fn fused_q6k_matvec4_overwrites_nonzero_out_and_matches_dequantize_q6_k() {
+fn imp_simd_matvec4_executes_natively_and_matches_dequantize_q6_k() {
     let (in_d, out_d, nsb) = (512, 5, 2);
     let rb = nsb * Q6K_SB_BYTES;
     let w = build_q6k_fixture(out_d, nsb);
     let act: Vec<f32> = (0..in_d)
         .map(|i| (((i * 23 + 7) % 101) as f32 - 50.0) * 0.03125)
         .collect();
-    let mut out = vec![1234.5f32; out_d];
-    fused_q6k_matvec4_into(&w, &act, in_d, out_d, &mut out).expect("ok");
+    // Execute the exact SIMD128 kernel (`imp::matvec4` -> `sb_step` -> `acc_scaled`) natively
+    let mut out_simd = vec![1234.5f32; out_d];
+    imp::matvec4(&w, &act, &mut out_simd, (nsb, out_d)).expect("simd ok");
+    // Also exercise the public entry point
+    let mut out_pub = vec![1234.5f32; out_d];
+    fused_q6k_matvec4_into(&w, &act, in_d, out_d, &mut out_pub).expect("pub ok");
 
     for r in 0..out_d {
         let deq = dequantize_q6_k(&w[r * rb..(r + 1) * rb]).expect("dequant ok");
         let expected: f32 = deq.iter().zip(&act).map(|(x, y)| x * y).sum();
-        let diff = (out[r] - expected).abs();
         assert!(
-            diff < 1e-3,
-            "row {r}: got {}, expected {expected}, diff {diff}",
-            out[r]
+            (out_simd[r] - expected).abs() < 1e-3,
+            "SIMD row {r}: got {}, expected {expected}",
+            out_simd[r]
+        );
+        assert!(
+            (out_pub[r] - expected).abs() < 1e-3,
+            "pub row {r}: got {}, expected {expected}",
+            out_pub[r]
         );
     }
     // Public entry point rejects mismatched out_d and short/long out with valid w/act
-    assert!(fused_q6k_matvec4_into(&w, &act, in_d, out_d + 1, &mut out).is_err());
+    assert!(fused_q6k_matvec4_into(&w, &act, in_d, out_d + 1, &mut out_pub).is_err());
     let mut short_out = vec![0.0f32; out_d - 1];
     assert!(fused_q6k_matvec4_into(&w, &act, in_d, out_d, &mut short_out).is_err());
     let mut long_out = vec![0.0f32; out_d + 1];
