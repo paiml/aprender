@@ -18,8 +18,10 @@ impl<'a> Ctx<'a> {
     fn check_item(&mut self, item: &Item) {
         match item {
             Item::Fn(f) => { self.check_early(&f.attrs, &f.sig.ident, &f.block); if is_c_abi(f.sig.abi.as_ref()) { self.check_ffi_sig(&f.sig); } }
-            Item::Impl(imp) => for m in &imp.items { if let syn::ImplItem::Fn(f) = m { self.check_early(&f.attrs, &f.sig.ident, &f.block); } },
-            Item::ForeignMod(fm) if is_c_abi(Some(&fm.abi)) => for i in &fm.items { if let syn::ForeignItem::Fn(f) = i { self.check_ffi_sig(&f.sig); } },
+            Item::Impl(imp) => imp.items.iter().filter_map(|m| match m { syn::ImplItem::Fn(f) => Some(f), _ => None }).for_each(|f| self.check_early(&f.attrs, &f.sig.ident, &f.block)),
+            Item::Trait(tr) => tr.items.iter().filter_map(|m| match m { syn::TraitItem::Fn(f) => f.default.as_ref().map(|b| (f, b)), _ => None }).for_each(|(f, b)| self.check_early(&f.attrs, &f.sig.ident, b)),
+            Item::Mod(m) => if let Some((_, sub)) = &m.content { sub.iter().for_each(|i| self.check_item(i)); },
+            Item::ForeignMod(fm) if is_c_abi(Some(&fm.abi)) => fm.items.iter().filter_map(|i| match i { syn::ForeignItem::Fn(f) => Some(f), _ => None }).for_each(|f| self.check_ffi_sig(&f.sig)),
             _ => {}
         }
     }
@@ -94,59 +96,60 @@ pub fn is_yaml_tautology(expr: &str) -> bool {
         matches!((it.next(), it.next(), it.next()), (Some(l), Some(r), None) if !l.trim().is_empty() && l.trim() == r.trim())
     })
 }
+#[rustfmt::skip]
+fn check_yaml_post_val(eq: &str, field: &str, v: &serde_yaml::Value, file: &str, out: &mut Vec<LintFinding>) {
+    match v {
+        serde_yaml::Value::Bool(true) => out.push(LintFinding::new(RULE_ID, RuleSeverity::Error, format!("equation `{eq}` `{field}` tautology: `true`"), file)),
+        serde_yaml::Value::String(s) if is_yaml_tautology(s) => out.push(LintFinding::new(RULE_ID, RuleSeverity::Error, format!("equation `{eq}` `{field}` tautology: `{s}`"), file)),
+        serde_yaml::Value::Sequence(seq) => {
+            if seq.is_empty() { out.push(LintFinding::new(RULE_ID, RuleSeverity::Warning, format!("equation `{eq}` has empty `{field}` list"), file)); }
+            for item in seq { check_yaml_post_val(eq, field, item, file, out); }
+        }
+        _ => {}
+    }
+}
 /// Scan a YAML contract string for tautological or empty postconditions/invariants (fails closed).
 #[must_use]
 #[rustfmt::skip]
 pub fn scan_yaml_misleading(src: &str, file: &str) -> Vec<LintFinding> {
-    let doc = match serde_yaml::from_str::<serde_yaml::Value>(src) {
-        Ok(d) => d,
-        Err(e) => return vec![LintFinding::new(RULE_ID, RuleSeverity::Error, format!("unparseable contract YAML: {e}"), file)],
-    };
-    let Some(eqs) = doc.get("equations").and_then(serde_yaml::Value::as_mapping) else { return Vec::new(); };
+    let doc = match serde_yaml::from_str::<serde_yaml::Value>(src) { Ok(d) => d, Err(e) => return vec![LintFinding::new(RULE_ID, RuleSeverity::Error, format!("unparseable contract YAML: {e}"), file)] };
     let mut out = Vec::new();
-    for (k, v) in eqs {
-        let eq = k.as_str().unwrap_or("<unnamed>");
-        for field in ["invariants", "postconditions"] {
-            let Some(seq) = v.get(field).and_then(serde_yaml::Value::as_sequence) else { continue; };
-            if seq.is_empty() { out.push(LintFinding::new(RULE_ID, RuleSeverity::Warning, format!("equation `{eq}` has empty `{field}` list"), file)); }
-            for s in seq.iter().filter_map(serde_yaml::Value::as_str).filter(|s| is_yaml_tautology(s)) {
-                out.push(LintFinding::new(RULE_ID, RuleSeverity::Error, format!("equation `{eq}` `{field}` tautology: `{s}`"), file));
-            }
-        }
+    let mut check_eq = |eq: &str, v: &serde_yaml::Value| for f in ["invariants", "postconditions"] { if let Some(val) = v.get(f) { check_yaml_post_val(eq, f, val, file, &mut out); } };
+    match doc.get("equations") {
+        Some(serde_yaml::Value::Mapping(eqs)) => for (k, v) in eqs { check_eq(k.as_str().unwrap_or("<unnamed>"), v); },
+        Some(serde_yaml::Value::Sequence(seq)) => for (i, v) in seq.iter().enumerate() { check_eq(&format!("equations[{i}]"), v); },
+        _ => {}
     }
     out
 }
 #[rustfmt::skip]
 fn scan_files(files: &[&Path], kind: &str, scan: fn(&str, &str) -> Vec<LintFinding>, out: &mut Vec<LintFinding>) {
-    for p in files {
-        let label = p.display().to_string();
-        match std::fs::read_to_string(p) {
-            Ok(s) => out.extend(scan(&s, &label)),
-            Err(e) => out.push(LintFinding::new(RULE_ID, RuleSeverity::Error, format!("unreadable/non-UTF-8 {kind}: {e}"), label)),
-        }
-    }
+    for p in files { let l = p.display().to_string(); match std::fs::read_to_string(p) { Ok(s) => out.extend(scan(&s, &l)), Err(e) => out.push(LintFinding::new(RULE_ID, RuleSeverity::Error, format!("unreadable/non-UTF-8 {kind}: {e}"), l)) } }
 }
 /// Run the `PV-AXM-04` misleading-contract gate across Rust and YAML files (fails closed).
 #[must_use]
 #[rustfmt::skip]
 pub fn run_misleading_contract_gate(rust_files: &[&Path], yaml_files: &[&Path]) -> (GateResult, Vec<LintFinding>) {
-    let start = Instant::now();
-    let mut findings = Vec::new();
+    let start = Instant::now(); let mut findings = Vec::new();
     scan_files(rust_files, "Rust source", scan_rust_misleading, &mut findings);
     scan_files(yaml_files, "contract YAML", scan_yaml_misleading, &mut findings);
     let errors = findings.iter().filter(|f| f.severity == RuleSeverity::Error).count();
     let warnings = findings.iter().filter(|f| f.severity == RuleSeverity::Warning).count();
     let passed = errors == 0;
     let error_messages = findings.iter().filter(|f| f.severity == RuleSeverity::Error).map(|f| f.message.clone()).collect();
-    let gate = GateResult {
-        name: GATE.into(), passed, skipped: false, verdict: Verdict::from_gate(passed, false),
-        duration_ms: start.elapsed().as_millis() as u64,
-        detail: GateDetail::Validate { contracts: rust_files.len() + yaml_files.len(), errors, warnings, error_messages },
-        extra: None,
-    };
+    let gate = GateResult { name: GATE.into(), passed, skipped: false, verdict: Verdict::from_gate(passed, false), duration_ms: start.elapsed().as_millis() as u64, detail: GateDetail::Validate { contracts: rust_files.len() + yaml_files.len(), errors, warnings, error_messages }, extra: None };
     (gate, findings)
 }
-/// Directory entrypoint for `pv lint --gate misleading-contract`.
+#[rustfmt::skip]
+fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return; };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if p.is_dir() && !p.file_name().and_then(|n| n.to_str()).is_some_and(|n| matches!(n, "target" | ".git")) { collect_rs_files(&p, out); }
+        else if p.extension().and_then(|e| e.to_str()) == Some("rs") { out.push(p); }
+    }
+}
+/// Directory entrypoint for `pv lint --gate misleading-contract` (scans both YAML contracts and Rust sources).
 #[must_use]
 #[rustfmt::skip]
 pub fn run_misleading_contract_dir_gate(contract_dir: &Path) -> (GateResult, Vec<LintFinding>) {
@@ -156,10 +159,14 @@ pub fn run_misleading_contract_dir_gate(contract_dir: &Path) -> (GateResult, Vec
         let g = GateResult { name: GATE.into(), passed: false, skipped: false, verdict: Verdict::from_gate(false, false), duration_ms: 0, detail: GateDetail::Validate { contracts: 0, errors: 1, warnings: 0, error_messages: vec![msg] }, extra: None };
         return (g, vec![f]);
     }
-    let mut yamls = Vec::new();
-    super::gates::collect_yaml_files(contract_dir, &mut yamls);
-    let refs: Vec<&Path> = yamls.iter().map(std::path::PathBuf::as_path).collect();
-    run_misleading_contract_gate(&[], &refs)
+    let mut yamls = Vec::new(); super::gates::collect_yaml_files(contract_dir, &mut yamls);
+    let mut rusts = Vec::new();
+    let root = contract_dir.parent().unwrap_or(contract_dir);
+    for sub in ["src", "crates"] { let d = root.join(sub); if d.is_dir() { collect_rs_files(&d, &mut rusts); } }
+    if rusts.is_empty() { collect_rs_files(contract_dir, &mut rusts); }
+    let r_refs: Vec<&Path> = rusts.iter().map(std::path::PathBuf::as_path).collect();
+    let y_refs: Vec<&Path> = yamls.iter().map(std::path::PathBuf::as_path).collect();
+    run_misleading_contract_gate(&r_refs, &y_refs)
 }
 #[cfg(test)]
 #[path = "misleading_contract_gate_tests.rs"]

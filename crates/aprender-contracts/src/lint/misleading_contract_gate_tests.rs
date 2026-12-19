@@ -169,9 +169,44 @@ fn run_gate_aggregates_rust_and_yaml_and_wires_named_gate() {
     match crate::lint::run_named_gate(dir.path(), GATE) {
         crate::lint::NamedGateOutcome::Ran { result, findings } => {
             assert_eq!(result.name, GATE);
-            assert!(result.passed);
-            assert_eq!(findings.len(), 1);
+            assert!(!result.passed);
+            assert!(findings.len() >= 3, "findings: {findings:?}");
         }
         _ => panic!("expected NamedGateOutcome::Ran"),
     }
+}
+
+#[test]
+fn scans_inline_mod_trait_defaults_yaml_bool_scalar_and_sibling_src() {
+    let rs = r#"
+mod inner {
+    #[ensures(ret >= 0)]
+    fn mod_bad(x: i32) -> i32 { if x < 0 { return -1; } x }
+}
+trait T {
+    #[ensures(ret >= 0)]
+    fn trait_bad(&self, x: i32) -> i32 { if x < 0 { return -1; } x }
+}
+"#;
+    let rf = scan_rust_misleading(rs, "src/mod_trait.rs");
+    assert_eq!(rf.len(), 2, "rf: {rf:?}");
+
+    let ym = "equations:\n  - postconditions: true\n  - invariants: \"x == x\"\n";
+    let yf = scan_yaml_misleading(ym, "contracts/bool_scalar.yaml");
+    assert_eq!(yf.len(), 2, "yf: {yf:?}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let cdir = dir.path().join("contracts");
+    let sdir = dir.path().join("src");
+    std::fs::create_dir_all(&cdir).unwrap();
+    std::fs::create_dir_all(&sdir).unwrap();
+    std::fs::write(
+        cdir.join("ok.yaml"),
+        "equations:\n  e:\n    postconditions:\n      - \"y > 0\"\n",
+    )
+    .unwrap();
+    std::fs::write(sdir.join("bad.rs"), rs).unwrap();
+    let (gate, findings) = run_misleading_contract_dir_gate(&cdir);
+    assert!(!gate.passed);
+    assert_eq!(findings.len(), 2, "dir findings: {findings:?}");
 }
