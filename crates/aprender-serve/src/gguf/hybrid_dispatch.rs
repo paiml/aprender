@@ -24,14 +24,22 @@ pub struct HybridLayerStats {
 #[derive(Debug, Clone)]
 pub struct HybridMoeDispatcher {
     gpu_hot_budget: usize,
+    hidden_dim: usize,
+    num_layers: usize,
     hot_set: HashSet<(usize, usize)>,
     tracker: HotExpertTracker,
 }
 
 impl HybridMoeDispatcher {
-    /// Construct a dispatcher from a validated [`HybridPlacementPlan`] and initial hot set.
+    /// Construct a dispatcher from a validated [`HybridPlacementPlan`], model `(hidden_dim, num_layers)`,
+    /// and initial hot set.
     #[must_use]
-    pub fn from_plan(plan: &HybridPlacementPlan, initial_hot: &[(usize, usize)]) -> Self {
+    pub fn from_plan(
+        plan: &HybridPlacementPlan,
+        hidden_dim: usize,
+        num_layers: usize,
+        initial_hot: &[(usize, usize)],
+    ) -> Self {
         let hot_set = initial_hot
             .iter()
             .copied()
@@ -39,6 +47,8 @@ impl HybridMoeDispatcher {
             .collect();
         Self {
             gpu_hot_budget: plan.gpu_hot_experts,
+            hidden_dim,
+            num_layers,
             hot_set,
             tracker: HotExpertTracker::new(),
         }
@@ -110,26 +120,36 @@ impl HybridMoeDispatcher {
         FGpu: FnMut(usize, &[f32]) -> Result<Vec<f32>, String>,
         FCpu: FnMut(usize, &[f32]) -> Result<Vec<f32>, String>,
     {
-        if x.is_empty() {
-            return Err("hybrid dispatch: activation vector x must be non-empty".into());
+        if x.is_empty() || x.len() != self.hidden_dim {
+            return Err(format!(
+                "hybrid dispatch: activation len {} does not match plan hidden_dim {}",
+                x.len(),
+                self.hidden_dim
+            ));
         }
         if routed.is_empty() {
             return Err("hybrid dispatch: routed experts must be non-empty".into());
         }
-        let (gpu_hot, cpu_cold) = self.partition_experts(layer, routed);
-        let pcie_bytes = if cpu_cold.is_empty() {
+        let has_cold = routed
+            .iter()
+            .any(|&(id, _)| self.residency(layer, id) == ExpertResidency::CpuInPlace);
+        let pcie_bytes = if !has_cold {
             0
         } else {
-            let bytes = (x.len() as u64)
+            let layer_bytes = (x.len() as u64)
                 .checked_mul(4)
                 .ok_or_else(|| "hybrid dispatch: pcie_bytes overflow".to_string())?;
-            if bytes > HybridPlacementPlan::MAX_PCIE_BYTES_PER_TOKEN {
+            let token_bytes = layer_bytes
+                .checked_mul(self.num_layers as u64)
+                .ok_or_else(|| "hybrid dispatch: per-token pcie_bytes overflow".to_string())?;
+            if token_bytes > HybridPlacementPlan::MAX_PCIE_BYTES_PER_TOKEN {
                 return Err(format!(
-                    "hybrid dispatch: layer PCIe transfer ({bytes} B) exceeds 1 MiB ceiling"
+                    "hybrid dispatch: per-token PCIe transfer ({token_bytes} B) exceeds 1 MiB ceiling"
                 ));
             }
-            bytes
+            layer_bytes
         };
+        let (gpu_hot, cpu_cold) = self.partition_experts(layer, routed);
 
         let mut accum = vec![0.0f32; x.len()];
         for &(expert_id, weight) in &gpu_hot {

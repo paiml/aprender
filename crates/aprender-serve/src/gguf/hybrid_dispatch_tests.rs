@@ -23,7 +23,7 @@ fn make_plan(gpu_hot_target: usize) -> HybridPlacementPlan {
 fn mhw_hybrid_03_routes_hot_vs_cold_and_matches_full_cpu_parity() {
     let plan = make_plan(2);
     // Initial hot set truncates to gpu_hot_experts (2) even if 3 supplied
-    let mut disp = HybridMoeDispatcher::from_plan(&plan, &[(0, 1), (0, 3), (0, 5)]);
+    let mut disp = HybridMoeDispatcher::from_plan(&plan, 4, 4, &[(0, 1), (0, 3), (0, 5)]);
     assert_eq!(disp.gpu_hot_budget(), 2);
     assert_eq!(disp.residency(0, 1), ExpertResidency::GpuHotCache);
     assert_eq!(disp.residency(0, 3), ExpertResidency::GpuHotCache);
@@ -108,14 +108,29 @@ fn mhw_hybrid_03_routes_hot_vs_cold_and_matches_full_cpu_parity() {
 #[test]
 fn mhw_hybrid_03_fails_closed_on_empty_inputs_executor_err_and_pcie_budget() {
     let plan = make_plan(1);
-    let mut disp = HybridMoeDispatcher::from_plan(&plan, &[(0, 0)]);
+    let mut disp = HybridMoeDispatcher::from_plan(&plan, 2, 4, &[(0, 0)]);
 
-    // Empty x and empty routed fail closed
+    // Empty x, mismatched hidden_dim, and empty routed all fail closed
     assert!(disp
         .dispatch_layer(0, &[], &[(0, 1.0)], |_, _| Ok(vec![]), |_, _| Ok(vec![]))
         .is_err());
     assert!(disp
-        .dispatch_layer(0, &[1.0], &[], |_, _| Ok(vec![1.0]), |_, _| Ok(vec![1.0]))
+        .dispatch_layer(
+            0,
+            &[1.0, 2.0, 3.0],
+            &[(0, 1.0)],
+            |_, a| Ok(a.to_vec()),
+            |_, a| Ok(a.to_vec())
+        )
+        .is_err());
+    assert!(disp
+        .dispatch_layer(
+            0,
+            &[1.0, 2.0],
+            &[],
+            |_, _| Ok(vec![1.0, 2.0]),
+            |_, _| Ok(vec![1.0, 2.0])
+        )
         .is_err());
 
     // Zero silent fallback: GPU error propagates immediately
@@ -142,10 +157,11 @@ fn mhw_hybrid_03_fails_closed_on_empty_inputs_executor_err_and_pcie_budget() {
         .expect_err("cpu error must fail closed");
     assert!(cpu_err.contains("cpu cold fault"));
 
-    // Exact PCIe ceiling (262144 floats * 4 = 1 MiB) passes; +1 float (1 MiB + 4 B) fails closed
-    let max_elems = (HybridPlacementPlan::MAX_PCIE_BYTES_PER_TOKEN / 4) as usize;
-    let exact = vec![0.0f32; max_elems];
-    let (_out, st) = disp
+    // Per-token PCIe ceiling across 64 layers: 64 * 4096 * 4 = 1 MiB passes;
+    // 64 * 4097 * 4 = 1,048,832 B (> 1 MiB) fails closed!
+    let mut disp_ok = HybridMoeDispatcher::from_plan(&plan, 4096, 64, &[(0, 0)]);
+    let exact = vec![0.0f32; 4096];
+    let (_out, st) = disp_ok
         .dispatch_layer(
             0,
             &exact,
@@ -153,11 +169,12 @@ fn mhw_hybrid_03_fails_closed_on_empty_inputs_executor_err_and_pcie_budget() {
             |_, a| Ok(a.to_vec()),
             |_, a| Ok(a.to_vec()),
         )
-        .expect("exact 1 MiB must pass");
-    assert_eq!(st.pcie_bytes, HybridPlacementPlan::MAX_PCIE_BYTES_PER_TOKEN);
+        .expect("64 * 4096 * 4 == exact 1 MiB must pass");
+    assert_eq!(st.pcie_bytes, 4096 * 4);
 
-    let over = vec![0.0f32; max_elems + 1];
-    let pcie_err = disp
+    let mut disp_over = HybridMoeDispatcher::from_plan(&plan, 4097, 64, &[(0, 0)]);
+    let over = vec![0.0f32; 4097];
+    let pcie_err = disp_over
         .dispatch_layer(
             0,
             &over,
@@ -165,6 +182,6 @@ fn mhw_hybrid_03_fails_closed_on_empty_inputs_executor_err_and_pcie_budget() {
             |_, a| Ok(a.to_vec()),
             |_, a| Ok(a.to_vec()),
         )
-        .expect_err("over 1 MiB must fail closed");
+        .expect_err("64 * 4097 * 4 > 1 MiB must fail closed");
     assert!(pcie_err.contains("1 MiB ceiling"));
 }
