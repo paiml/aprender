@@ -32,10 +32,14 @@ impl GgufReader {
         for _ in 0..tensor_count {
             read_gguf_str_bytes(&mut reader, &mut buf)?;
             let off = read_exact_append(&mut reader, &mut buf, 4)?;
-            let n_dims = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4])) as usize;
-            let tail = n_dims.checked_mul(8).and_then(|b| b.checked_add(12)).ok_or_else(|| {
-                AprenderError::FormatError { message: "GGUF tensor dims overflow".to_string() }
-            })?;
+            let n_dims =
+                u32::from_le_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4])) as usize;
+            let tail = n_dims
+                .checked_mul(8)
+                .and_then(|b| b.checked_add(12))
+                .ok_or_else(|| AprenderError::FormatError {
+                    message: "GGUF tensor dims overflow".to_string(),
+                })?;
             read_exact_append(&mut reader, &mut buf, tail)?;
         }
         Self::from_bytes_keep(buf, false)
@@ -525,7 +529,9 @@ fn read_exact_append<R: Read>(r: &mut R, buf: &mut Vec<u8>, n: usize) -> Result<
         })?;
     buf.resize(end, 0);
     r.read_exact(&mut buf[start..end])
-        .map_err(|e| AprenderError::FormatError { message: format!("Truncated GGUF header: {e}") })?;
+        .map_err(|e| AprenderError::FormatError {
+            message: format!("Truncated GGUF header: {e}"),
+        })?;
     Ok(start)
 }
 
@@ -549,16 +555,21 @@ fn read_gguf_val_bytes<R: Read>(r: &mut R, buf: &mut Vec<u8>, vt: u32, depth: us
         9 => {
             let off = read_exact_append(r, buf, 12)?;
             let et = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4]));
-            let cnt = u64::from_le_bytes(buf[off + 4..off + 12].try_into().unwrap_or([0; 8])) as usize;
+            let cnt =
+                u64::from_le_bytes(buf[off + 4..off + 12].try_into().unwrap_or([0; 8])) as usize;
             if let Some(sz) = gguf_scalar_size(et) {
-                let total = cnt.checked_mul(sz).ok_or_else(|| {
-                    AprenderError::FormatError { message: "GGUF array size overflow".to_string() }
-                })?;
+                let total = cnt
+                    .checked_mul(sz)
+                    .ok_or_else(|| AprenderError::FormatError {
+                        message: "GGUF array size overflow".to_string(),
+                    })?;
                 read_exact_append(r, buf, total).map(|_| ())
             } else {
                 (0..cnt).try_for_each(|_| read_gguf_val_bytes(r, buf, et, depth + 1))
             }
         }
-        _ => Err(AprenderError::FormatError { message: format!("Unknown GGUF value type {vt}") }),
+        _ => Err(AprenderError::FormatError {
+            message: format!("Unknown GGUF value type {vt}"),
+        }),
     }
 }
