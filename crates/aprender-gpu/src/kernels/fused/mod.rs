@@ -42,6 +42,7 @@ mod qwen4_moe_indirect_q4k;
 mod qwen4_moe_router;
 mod qwen4_q8_gemv_vec;
 mod qwen4_qlora_fast_kernels;
+mod qwen4_qlora_tc_layer;
 mod qwen4_qlora_trainer;
 mod qwen4_shexp_b2;
 
@@ -74,6 +75,9 @@ pub use qwen4_q8_gemv_vec::{
 pub use qwen4_qlora_fast_kernels::{
     Qwen4F32ToF16Kernel, Qwen4MseGradF16Kernel, Qwen4Nf4DequantF16Kernel,
 };
+#[cfg(feature = "cuda")]
+pub use qwen4_qlora_tc_layer::Qwen4QloraTensorCoreLayer;
+pub use qwen4_qlora_tc_layer::{estimate_tc_qlora_vram_bytes, QloraRunSummary};
 #[cfg(feature = "cuda")]
 pub use qwen4_qlora_trainer::Qwen4QloraLayer;
 pub use qwen4_qlora_trainer::{mse_loss_and_grad, QloraHyperparams, QloraStepMetrics};

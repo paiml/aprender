@@ -35,6 +35,7 @@ impl QloraHyperparams {
     #[must_use] pub fn lora_scale(&self) -> f32 { self.lora_alpha / self.lora_rank as f32 }
     /// LoRA adapter rank.
     #[must_use] pub const fn lora_rank(&self) -> u32 { self.lora_rank }
+    #[must_use] pub(crate) const fn opt_params(&self) -> (f32, f32, f32, f32, f32) { (self.lr, self.beta1, self.beta2, self.eps, self.weight_decay) }
 }
 
 /// Per-step scalar training metrics returned by [`Qwen4QloraLayer::step_mse`].

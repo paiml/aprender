@@ -83,9 +83,10 @@ pub use elementwise::{
     SiluKernel,
     TransposeKernel, // WAPR-PERF-004
 };
-#[cfg(feature = "cuda")]
-pub use fused::Qwen4QloraLayer;
-pub use fused::{mse_loss_and_grad, QloraHyperparams, QloraStepMetrics};
+pub use fused::{
+    estimate_tc_qlora_vram_bytes, mse_loss_and_grad, QloraHyperparams, QloraRunSummary,
+    QloraStepMetrics,
+};
 pub use fused::{
     FusedGateUpKernel, FusedGemmBiasGeluKernel, FusedQKVKernel, Qwen4Bf16GemvKernel,
     Qwen4DeviceArgmaxKernel, Qwen4F32GemvV4Kernel, Qwen4F32ToF16Kernel, Qwen4FusedAdamwStepKernel,
@@ -100,6 +101,8 @@ pub use fused::{
     Qwen4Q8_0Gemv2SmallNKernel, Qwen4SharedExpGateUpSwiglu2Kernel, Qwen4SwigluVecKernel,
     QWEN4_ARGMAX_MAX_VOCAB, QWEN4_ARGMAX_NAN_SENTINEL,
 };
+#[cfg(feature = "cuda")]
+pub use fused::{Qwen4QloraLayer, Qwen4QloraTensorCoreLayer};
 pub use gdn::{
     CausalConv1dSiluKernel, DecodeAttention256Kernel, DeltaRuleRecurrenceKernel,
     GatedRmsNormKernel, GdnGatesKernel, KvRowScatterIndirectKernel, PartialNeoxRopeKernel,
