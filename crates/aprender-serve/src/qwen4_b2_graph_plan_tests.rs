@@ -14,13 +14,14 @@ fn test_build_b2_graph_report_and_effective_tok_s() {
     assert_eq!(r.backend, "cuda_graph");
     assert!(r.graph_captured);
     assert_eq!(r.replay_count, 10);
+    assert_eq!(r.mtp, mtp);
     assert_eq!(r.tokens_emitted, 18);
     assert!((r.effective_tok_s() - 72.0).abs() < 1e-12);
 
-    assert_eq!(
-        build_b2_graph_report(false, 0, mtp, 0.0).effective_tok_s(),
-        0.0
-    );
+    let r_uncaptured = build_b2_graph_report(false, 0, mtp, 0.0);
+    assert!(!r_uncaptured.graph_captured);
+    assert_eq!(r_uncaptured.mtp, mtp);
+    assert_eq!(r_uncaptured.effective_tok_s(), 0.0);
     assert_eq!(
         build_b2_graph_report(false, 0, mtp, -5.0).effective_tok_s(),
         0.0
