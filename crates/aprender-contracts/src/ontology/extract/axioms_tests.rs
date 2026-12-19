@@ -40,96 +40,144 @@ pub fn raw_fn() {
     let parsed = ntriples::parse(&nt1).expect("ntriples round-trip");
     assert_eq!(parsed.to_ntriples(), nt1);
 
-    // Pin exact AxiomSet subject + every metadata triple & datatype.
-    let set_iri = format!("{ONT_BASE}axiom/set/{}", scan.axiom_set_sha256);
+    // Pin literal IRI prefix and canonical tab-separated keys (not computed via the fns under test).
+    assert_eq!(
+        axiom("AxiomSet"),
+        "https://ont.paiml.dev/v1alpha1/axiom/AxiomSet"
+    );
+    let literal_keys: Vec<String> = scan.entries.iter().map(canonical_axiom_key).collect();
+    assert!(
+        literal_keys.contains(&"demo\tsrc/lib.rs\tc_fn\tffi_extern".to_string()),
+        "literal_keys: {literal_keys:?}"
+    );
+    assert!(
+        literal_keys.contains(&"demo\tsrc/lib.rs\tf\tunsafe_block".to_string()),
+        "literal_keys: {literal_keys:?}"
+    );
+    assert!(
+        literal_keys.contains(&"demo\tsrc/lib.rs\tg\tunsafe_block".to_string()),
+        "literal_keys: {literal_keys:?}"
+    );
+
+    // Exact total triple count: 4 set + 3 hasEntry + 3 * 6 entry triples = 25.
+    assert_eq!(g1.iter().count(), 25, "unexpected triple count in graph");
+
+    // Pin exact AxiomSet subject + every metadata triple & datatype using literal IRIs.
+    let set_iri = format!(
+        "https://ont.paiml.dev/v1alpha1/axiom/set/{}",
+        scan.axiom_set_sha256
+    );
     assert!(has_triple(
         &g1,
         &set_iri,
         RDF_TYPE,
-        &Term::iri(axiom("AxiomSet"))
+        &Term::iri("https://ont.paiml.dev/v1alpha1/axiom/AxiomSet")
     ));
     assert!(has_triple(
         &g1,
         &set_iri,
-        &axiom("sha256"),
+        "https://ont.paiml.dev/v1alpha1/axiom/sha256",
         &Term::string(&scan.axiom_set_sha256)
     ));
     assert!(has_triple(
         &g1,
         &set_iri,
-        &axiom("filesScanned"),
+        "https://ont.paiml.dev/v1alpha1/axiom/filesScanned",
         &Term::integer(1)
     ));
     assert!(has_triple(
         &g1,
         &set_iri,
-        &axiom("entryCount"),
+        "https://ont.paiml.dev/v1alpha1/axiom/entryCount",
         &Term::integer(3)
     ));
 
-    // Pin each AxiomEntry IRI (with \t separator in SHA-256), hasEntry link, and every predicate.
+    // Pin each AxiomEntry IRI (with literal \t separators in SHA-256), hasEntry link, and every predicate.
     for e in &scan.entries {
         let mut h = Sha256::new();
-        h.update(format!("{}\t{}", canonical_axiom_key(e), e.detail).as_bytes());
-        let expected_node = format!("{ONT_BASE}axiom/entry/{:x}", h.finalize());
+        h.update(
+            format!(
+                "{}\t{}\t{}\t{}\t{}",
+                e.key.crate_name,
+                e.key.rel_path,
+                e.key.symbol,
+                e.key.kind.as_str(),
+                e.detail
+            )
+            .as_bytes(),
+        );
+        let expected_node = format!(
+            "https://ont.paiml.dev/v1alpha1/axiom/entry/{:x}",
+            h.finalize()
+        );
         assert!(has_triple(
             &g1,
             &set_iri,
-            &axiom("hasEntry"),
+            "https://ont.paiml.dev/v1alpha1/axiom/hasEntry",
             &Term::iri(&expected_node)
         ));
         assert!(has_triple(
             &g1,
             &expected_node,
             RDF_TYPE,
-            &Term::iri(axiom("AxiomEntry"))
+            &Term::iri("https://ont.paiml.dev/v1alpha1/axiom/AxiomEntry")
         ));
         assert!(has_triple(
             &g1,
             &expected_node,
-            &axiom("crate"),
+            "https://ont.paiml.dev/v1alpha1/axiom/crate",
             &Term::string("demo")
         ));
         assert!(has_triple(
             &g1,
             &expected_node,
-            &axiom("relPath"),
+            "https://ont.paiml.dev/v1alpha1/axiom/relPath",
             &Term::string("src/lib.rs")
         ));
         assert!(has_triple(
             &g1,
             &expected_node,
-            &axiom("symbol"),
+            "https://ont.paiml.dev/v1alpha1/axiom/symbol",
             &Term::string(&e.key.symbol)
         ));
         assert!(has_triple(
             &g1,
             &expected_node,
-            &axiom("kind"),
+            "https://ont.paiml.dev/v1alpha1/axiom/kind",
             &Term::string(e.key.kind.as_str())
         ));
+        let has_safety_triple = g1.iter().any(|t| {
+            t.subject == Term::iri(&expected_node)
+                && t.predicate == "https://ont.paiml.dev/v1alpha1/axiom/hasSafetyComment"
+        });
         if let Some(safe) = e.has_safety_comment {
             assert!(has_triple(
                 &g1,
                 &expected_node,
-                &axiom("hasSafetyComment"),
+                "https://ont.paiml.dev/v1alpha1/axiom/hasSafetyComment",
                 &Term::boolean(safe)
             ));
             assert!(!has_triple(
                 &g1,
                 &expected_node,
-                &axiom("hasSafetyComment"),
+                "https://ont.paiml.dev/v1alpha1/axiom/hasSafetyComment",
                 &Term::boolean(!safe)
             ));
+        } else {
+            assert!(
+                !has_safety_triple,
+                "entry with has_safety_comment=None must omit hasSafetyComment triple"
+            );
         }
-        let has_detail = g1
-            .iter()
-            .any(|t| t.subject == Term::iri(&expected_node) && t.predicate == axiom("detail"));
+        let has_detail = g1.iter().any(|t| {
+            t.subject == Term::iri(&expected_node)
+                && t.predicate == "https://ont.paiml.dev/v1alpha1/axiom/detail"
+        });
         if e.key.kind.as_str() == "ffi_extern" {
             assert!(has_triple(
                 &g1,
                 &expected_node,
-                &axiom("detail"),
+                "https://ont.paiml.dev/v1alpha1/axiom/detail",
                 &Term::string("C")
             ));
         } else {
@@ -145,12 +193,11 @@ pub fn raw_fn() {
 
     let empty = parse_axiom_baseline("# empty\n\n");
     assert_eq!(diff_unledgered_axioms(&scan, &empty).len(), 3);
-    let full_raw: String = scan
-        .entries
-        .iter()
-        .map(|e| format!("{}\n", canonical_axiom_key(e)))
-        .collect();
-    let full = parse_axiom_baseline(&full_raw);
+    let full = parse_axiom_baseline(
+        "demo\tsrc/lib.rs\tc_fn\tffi_extern\n\
+         demo\tsrc/lib.rs\tf\tunsafe_block\n\
+         demo\tsrc/lib.rs\tg\tunsafe_block\n",
+    );
     assert!(diff_unledgered_axioms(&scan, &full).is_empty());
 }
 
