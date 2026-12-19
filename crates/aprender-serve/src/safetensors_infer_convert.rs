@@ -21,6 +21,7 @@ impl SafetensorsToAprConverter {
         })
     }
 
+    /// Convert SafeTensors model to APR Transformer (native mmap path).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn convert(model_path: &Path) -> Result<ValidatedAprTransformer> {
         // Load SafeTensors model using mmap for zero-copy access (T-QA-020)
