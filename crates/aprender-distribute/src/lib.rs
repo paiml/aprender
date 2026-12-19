@@ -84,6 +84,7 @@ pub mod checkpoint;
 pub mod cluster_plan;
 pub mod error;
 pub mod executor;
+pub mod pp_executor;
 // TOKIO, NOT `cpu`. #3176 proposed `#[cfg(feature = "cpu")]` and the intent is
 // right — gate the modules, do NOT make tokio a hard dependency — but `cpu` is
 // only one of SIX features that pull tokio in: `cpu`, `remote`, `checkpoint`,
