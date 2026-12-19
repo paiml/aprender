@@ -682,6 +682,16 @@ if [ "${1:-}" = "--self-test" ] || [ "${1:-}" = "--selftest" ]; then
         printf '      arrives unratcheted and this guard says nothing.\n'
         bad=1
     fi
+    # PV-AXM-02a: axioms_baseline.txt MUST classify as `set` (4-col TAB rows, not key TAB int)
+    # and appending a new row for the same crate MUST fail _br_cmp_set.
+    rows=$((rows + 1))
+    if [ "$(classify 'axioms_baseline.txt')" != 'set' ]; then
+        printf 'FAIL  axioms_baseline.txt must classify as set, got %s\n' "$(classify 'axioms_baseline.txt')"
+        bad=1
+    fi
+    printf 'foo\tsrc/a.rs\tsym1\tunsafe\n' >"$TD/ax_base"
+    printf 'foo\tsrc/a.rs\tsym1\tunsafe\nfoo\tsrc/b.rs\tsym2\tunsafe\n' >"$TD/ax_append"
+    _br_cmp_set "$TD/ax_base" "$TD/ax_append"; say_row 'axioms set rejects same-crate append' 1 $?
 
     # -- the INSTRUMENT is CI's pinned bashrs, never the ambient one (tools.toml).
     # The fleet runs nightly bashrs (7.4.2) while CI pins 7.4.1; a probe that read
