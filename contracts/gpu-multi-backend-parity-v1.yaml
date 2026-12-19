@@ -128,7 +128,7 @@ falsification_tests:
   if_fails: NVRTC compiler also produces wrong sm_121 SASS — driver bug, not JIT-specific
 - id: FALSIFY-MBP-003
   rule: Pure-Rust f64 oracle contract and SHACL shape gate (zero Python)
-  prediction: bash scripts/contracts_gate.sh lint shapes regen exits 0 with lint PASS, shapes PASS, and clean regen
+  prediction: bash scripts/contracts_gate.sh lint shapes regen exits 0 with lint PASS and shapes PASS (regen refreshes contracts.nt and shapes.ttl)
   test: bash scripts/contracts_gate.sh lint shapes regen
   if_fails: Receipt schema or SHACL validator regression
 - id: FALSIFY-MBP-004
@@ -228,7 +228,7 @@ qa_gate:
   - no_silent_fallback
   - q4k_bandwidth_advantage
   pass_criteria: Pure-Rust f64 oracle parity >= 0.999 AND SHACL receipt gate passes (zero Python)
-  falsification: Request explicit --backend without hardware, verify fail-closed Err; run bash scripts/contracts_gate.sh lint shapes regen to verify SHACL shape compilation and gate integrity
+  falsification: Request explicit --backend without hardware, verify fail-closed Err; compare GPU logits vs pure-Rust f64 oracle (cosine < 0.999 fails closed); run bash scripts/contracts_gate.sh lint shapes regen
 enforcement:
   parity_gate:
     description: Cosine similarity >= 0.999 and top-1 match between GPU and pure-Rust f64 oracle

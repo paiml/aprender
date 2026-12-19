@@ -11,7 +11,7 @@ metadata:
 falsification_tests:
   - id: FALSIFY-MHW-SHAPE-001
     rule: mhw-parity-receipt shape compiles cleanly into contracts/shapes.ttl and passes pv lint + shapes gate
-    prediction: bash scripts/contracts_gate.sh lint shapes regen exits 0 with lint PASS, shapes PASS, and clean regen
+    prediction: bash scripts/contracts_gate.sh lint shapes regen exits 0 with lint PASS and shapes PASS (regen refreshes contracts.nt and shapes.ttl)
     test: bash scripts/contracts_gate.sh lint shapes regen
     if_fails: SHACL shape constraint regressed
 shapes:
