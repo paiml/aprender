@@ -199,7 +199,7 @@ metadata:
       note: >
         THE ARGUMENT FOR MAKING COVERAGE THE ORGANIZING GATE. Where gates look,
         they find defects: the 1-2 band is 72.5% covered. Where they do not look,
-        the surface scores 6 by DEFAULT -- 749 rows scored exactly 6, and 721 of
+        the surface scores 6 by DEFAULT -- 752 rows scored exactly 6, and 724 of
         those carry no gate. A 6 does not mean "fine", it means UNLOOKED-AT, and
         the 3.9% coverage of that band is why.
       q1_2: {total: 80, covered: 58}     # 72.5%
