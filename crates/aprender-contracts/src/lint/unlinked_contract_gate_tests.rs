@@ -183,3 +183,55 @@ pub fn from_str(s: &str) -> usize { s.len() }
         .message
         .contains("crates/demo/src/lib.rs::from_str"));
 }
+
+#[test]
+fn handles_std_mem_take_fn_value_qself_alias_and_macro_turbofish() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("crates/demo/src")).unwrap();
+    std::fs::create_dir_all(root.join("crates/demo/tests")).unwrap();
+
+    std::fs::write(
+        root.join("crates/demo/src/lib.rs"),
+        r#"
+#[contract("demo-v1", equation = "t")]
+pub fn take() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "v")]
+pub fn val_fn(x: i32) -> i32 { x }
+
+#[contract("demo-v1", equation = "o")]
+pub fn orig_fn() -> i32 { 1 }
+
+pub struct Foo;
+impl Foo {
+    #[contract("demo-v1", equation = "b")]
+    pub fn baz() -> i32 { 2 }
+    #[contract("demo-v1", equation = "tf")]
+    pub fn parse_tf<T>() -> i32 { 3 }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("crates/demo/tests/smoke.rs"),
+        r#"
+use demo::orig_fn as o;
+#[test]
+fn t() {
+    let mut v = 1;
+    let _ = std::mem::take(&mut v);
+    let _ = [1].map(val_fn);
+    let _ = <Foo as Bar>::baz();
+    let _ = o();
+    my_mac!(Foo::<i32>::parse_tf());
+}
+"#,
+    )
+    .unwrap();
+
+    let (gate, findings) = run_unlinked_contract_dir_gate(root);
+    assert!(!gate.passed);
+    assert_eq!(findings.len(), 1, "findings: {findings:?}");
+    assert!(findings[0].message.contains("crates/demo/src/lib.rs::take"));
+}
