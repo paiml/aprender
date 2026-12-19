@@ -153,20 +153,15 @@ impl EntityKind {
     }
 }
 
-impl fmt::Display for EntityKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+#[rustfmt::skip]
+impl fmt::Display for EntityKind { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(self.as_str()) } }
 
 #[rustfmt::skip]
 impl From<EntityStyle> for EntityKind {
     fn from(s: EntityStyle) -> Self {
         match s {
-            EntityStyle::Kernel => Self::Kernel, EntityStyle::Dockerfile => Self::Dockerfile,
-            EntityStyle::Cli => Self::Cli, EntityStyle::Api => Self::Api,
-            EntityStyle::Workflow => Self::CiWorkflow, EntityStyle::Dataset => Self::Dataset,
-            EntityStyle::ModelCard => Self::ModelCard,
+            EntityStyle::Kernel => Self::Kernel, EntityStyle::Dockerfile => Self::Dockerfile, EntityStyle::Cli => Self::Cli,
+            EntityStyle::Api => Self::Api, EntityStyle::Workflow => Self::CiWorkflow, EntityStyle::Dataset => Self::Dataset, EntityStyle::ModelCard => Self::ModelCard,
         }
     }
 }
@@ -175,13 +170,11 @@ impl From<EntityStyle> for EntityKind {
 impl From<ContractKind> for EntityKind {
     fn from(k: ContractKind) -> Self {
         match k {
-            ContractKind::Kernel => Self::Kernel, ContractKind::Registry => Self::Registry,
-            ContractKind::ModelFamily => Self::ModelFamily, ContractKind::ModelFamilyVariant => Self::ModelFamilyVariant,
-            ContractKind::Tokenizer => Self::Tokenizer, ContractKind::TrainingLoop => Self::TrainingLoop,
+            ContractKind::Kernel => Self::Kernel, ContractKind::Registry => Self::Registry, ContractKind::ModelFamily => Self::ModelFamily,
+            ContractKind::ModelFamilyVariant => Self::ModelFamilyVariant, ContractKind::Tokenizer => Self::Tokenizer, ContractKind::TrainingLoop => Self::TrainingLoop,
             ContractKind::PretrainingCorpus => Self::PretrainingCorpus, ContractKind::TrainingPreconditionGate => Self::TrainingPreconditionGate,
-            ContractKind::CorpusAssembly => Self::CorpusAssembly, ContractKind::Pattern => Self::Pattern,
-            ContractKind::Schema => Self::Schema, ContractKind::Kaizen => Self::Kaizen,
-            ContractKind::BeatBenchmark => Self::BeatBenchmark, ContractKind::Simulation => Self::WebgpuSim,
+            ContractKind::CorpusAssembly => Self::CorpusAssembly, ContractKind::Pattern => Self::Pattern, ContractKind::Schema => Self::Schema,
+            ContractKind::Kaizen => Self::Kaizen, ContractKind::BeatBenchmark => Self::BeatBenchmark, ContractKind::Simulation => Self::WebgpuSim,
         }
     }
 }
