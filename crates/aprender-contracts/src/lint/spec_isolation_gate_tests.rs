@@ -162,16 +162,32 @@ fn lean_isolation_forbids_spec_importing_proofs_but_allows_challenge_sorry() {
     assert_eq!(bf.len(), 1, "expected binding.source finding: {bf:?}");
     assert!(bf[0].message.contains("binding.source"));
 
-    // Unreadable Lean directory (ENOTDIR on regular file) must fail closed via collect_lean_files.
-    let not_a_lean_dir = pc.join("Spec/Clean.lean");
-    let (mut lf_out, mut lf_errs) = (Vec::new(), Vec::new());
-    collect_lean_files(&not_a_lean_dir, &mut lf_out, &mut lf_errs);
+    // Unreadable Lean directory AND per-entry I/O error must fail closed through check_lean_spec_isolation_with.
+    let err_findings = check_lean_spec_isolation_with(dir.path(), &|_| {
+        Ok(vec![Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "injected entry err",
+        ))])
+    });
     assert_eq!(
-        lf_errs.len(),
+        err_findings.len(),
         1,
-        "expected unreadable Lean dir error: {lf_errs:?}"
+        "expected entry error: {err_findings:?}"
     );
-    assert!(lf_errs[0].message.contains("unreadable Lean directory"));
+    assert!(err_findings[0].message.contains("unreadable Lean entry"));
+
+    let rd_findings = check_lean_spec_isolation_with(dir.path(), &|_| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "injected read_dir err",
+        ))
+    });
+    assert_eq!(
+        rd_findings.len(),
+        1,
+        "expected read_dir error: {rd_findings:?}"
+    );
+    assert!(rd_findings[0].message.contains("unreadable Lean directory"));
 }
 
 #[test]

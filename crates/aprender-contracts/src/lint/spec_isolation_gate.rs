@@ -91,34 +91,31 @@ fn forbidden_lean_import(line: &str) -> Option<&str> {
 }
 
 #[rustfmt::skip]
-fn collect_lean_files(dir: &Path, out: &mut Vec<PathBuf>, errs: &mut Vec<LintFinding>) {
-    let rd = match std::fs::read_dir(dir) {
-        Ok(r) => r,
-        Err(e) => { errs.push(mk_finding(dir, format!("unreadable Lean directory {}: {e}", dir.display()), "ensure Lean spec directory is readable")); return; }
-    };
-    for ent in rd {
-        match ent {
-            Err(e) => errs.push(mk_finding(dir, format!("unreadable Lean entry in {}: {e}", dir.display()), "ensure Lean directory entries are readable")),
-            Ok(entry) => {
-                let p = entry.path();
-                if p.is_dir() { collect_lean_files(&p, out, errs); }
-                else if p.extension().and_then(|e| e.to_str()) == Some("lean") { out.push(p); }
-            }
-        }
-    }
+fn collect_lean_files_with(dir: &Path, out: &mut Vec<PathBuf>, errs: &mut Vec<LintFinding>, rd_fn: &dyn Fn(&Path) -> std::io::Result<Vec<std::io::Result<PathBuf>>>) {
+    let entries = match rd_fn(dir) { Ok(v) => v, Err(e) => { errs.push(mk_finding(dir, format!("unreadable Lean directory {}: {e}", dir.display()), "ensure Lean spec directory is readable")); return; } };
+    for ent in entries { match ent {
+        Err(e) => errs.push(mk_finding(dir, format!("unreadable Lean entry in {}: {e}", dir.display()), "ensure Lean directory entries are readable")),
+        Ok(p) if p.is_dir() => collect_lean_files_with(&p, out, errs, rd_fn),
+        Ok(p) if p.extension().and_then(|e| e.to_str()) == Some("lean") => out.push(p),
+        Ok(_) => {}
+    } }
 }
+#[rustfmt::skip]
+fn fs_read_dir_paths(dir: &Path) -> std::io::Result<Vec<std::io::Result<PathBuf>>> { Ok(std::fs::read_dir(dir)?.map(|r| r.map(|e| e.path())).collect()) }
 
 /// Check `<lean_root>/ProvableContracts/**` spec modules for forbidden imports of `Proofs`/`Challenge`.
 /// Explicitly skips `Proofs/` and generated `Challenge/*.lean` (never bans `sorry` in `Challenge/`).
 #[must_use]
 #[rustfmt::skip]
-pub fn check_lean_spec_isolation(lean_root: &Path) -> Vec<LintFinding> {
+pub fn check_lean_spec_isolation(lean_root: &Path) -> Vec<LintFinding> { check_lean_spec_isolation_with(lean_root, &fs_read_dir_paths) }
+#[rustfmt::skip]
+fn check_lean_spec_isolation_with(lean_root: &Path, rd_fn: &dyn Fn(&Path) -> std::io::Result<Vec<std::io::Result<PathBuf>>>) -> Vec<LintFinding> {
     let pc_dir = lean_root.join("ProvableContracts");
     if !pc_dir.is_dir() {
         return vec![mk_finding(&pc_dir, format!("Lean spec directory missing: {}", pc_dir.display()), "ensure <lean-dir>/ProvableContracts exists when checking Lean spec isolation")];
     }
     let (mut files, mut out) = (Vec::new(), Vec::new());
-    collect_lean_files(&pc_dir, &mut files, &mut out);
+    collect_lean_files_with(&pc_dir, &mut files, &mut out, rd_fn);
     files.sort();
     for path in files {
         let rel = path.strip_prefix(&pc_dir).unwrap_or(&path).to_string_lossy().replace('\\', "/");
