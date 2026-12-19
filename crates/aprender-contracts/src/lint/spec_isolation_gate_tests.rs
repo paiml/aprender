@@ -226,6 +226,11 @@ equations:
         resolve_lean_dir(&rc),
         repo.path().join("crates/aprender-contracts-staging/lean")
     );
+    let rel_lean = resolve_lean_dir(Path::new("contracts"));
+    assert!(
+        rel_lean.is_relative() && rel_lean.starts_with("."),
+        "relative contracts must resolve under '.', got {rel_lean:?}"
+    );
     match crate::lint::run_named_gate(&rc, GATE) {
         crate::lint::NamedGateOutcome::Ran { result, findings } => {
             assert!(!result.passed);
