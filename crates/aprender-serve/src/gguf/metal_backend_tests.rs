@@ -1,6 +1,7 @@
 //! MHW-METAL-01 unit tests: 16 KiB page alignment, unified-memory budget, exact-fit boundaries, and overflow checks.
 
-use super::{MetalMmapPlan, MetalTensorSlice, APPLE_SILICON_PAGE_BYTES};
+use super::{MetalMmapPlan, MetalTensorSlice, OwnedQuantizedModelMetal, APPLE_SILICON_PAGE_BYTES};
+use crate::gguf::{ArchConstraints, GGUFConfig, OwnedQuantizedModel, OwnedQuantizedTensor};
 
 #[test]
 fn mhw_metal_01_align_up_16k_boundaries_and_overflow() {
@@ -68,4 +69,61 @@ fn mhw_metal_01_refuses_unaligned_overflow_and_oom() {
         byte_len: 2,
     }];
     assert!(MetalMmapPlan::build(0x4000, 65536, 1024 * 1024, ov_slice).is_err());
+}
+
+#[test]
+fn mhw_metal_01_new_enforces_macos_guard() {
+    let config = GGUFConfig {
+        architecture: "test".to_string(),
+        constraints: ArchConstraints::from_architecture("test"),
+        hidden_dim: 64,
+        intermediate_dim: 256,
+        num_layers: 1,
+        num_heads: 4,
+        num_kv_heads: 4,
+        vocab_size: 100,
+        context_length: 2048,
+        eps: 1e-5,
+        rope_type: 0,
+        rope_theta: 10000.0,
+        explicit_head_dim: None,
+        query_pre_attn_scalar: None,
+        bos_token_id: None,
+        eos_token_id: None,
+    };
+    let model = OwnedQuantizedModel {
+        config,
+        token_embedding: vec![],
+        position_embedding: None,
+        layers: vec![],
+        encoder_layers: vec![],
+        encoder_output_norm_weight: None,
+        encoder_output_norm_bias: None,
+        output_norm_weight: vec![],
+        output_norm_bias: None,
+        lm_head_weight: OwnedQuantizedTensor {
+            data: vec![],
+            in_dim: 64,
+            out_dim: 100,
+            qtype: 0,
+        },
+        lm_head_bias: None,
+        #[cfg(feature = "cuda")]
+        cuda_executor: None,
+        #[cfg(feature = "cuda")]
+        cuda_kernel_count: std::sync::atomic::AtomicU64::new(0),
+        #[cfg(feature = "cuda")]
+        cached_weight_names: std::sync::Mutex::new(std::collections::HashSet::new()),
+    };
+    let res = OwnedQuantizedModelMetal::new(model);
+    #[cfg(not(target_os = "macos"))]
+    assert!(
+        res.is_err(),
+        "OwnedQuantizedModelMetal::new must fail closed on non-macOS"
+    );
+    #[cfg(target_os = "macos")]
+    assert!(
+        res.is_ok(),
+        "OwnedQuantizedModelMetal::new must succeed on macOS"
+    );
 }
