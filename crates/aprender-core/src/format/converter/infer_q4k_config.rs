@@ -104,6 +104,10 @@ fn should_quantize_tensor(name: &str, shape: &[usize], data_len: usize) -> bool 
         && !name.contains("norm")
         && !name.contains("scale")
         && !name.contains("embed") // Keep embeddings as F32 for now
+        && !name.contains("embd") // GGUF token_embd / per_layer_token_embd
+        && !name.contains("wte") // GPT-style embeddings
+        && !name.contains("lm_head")
+        && name != "output.weight"
 }
 
 /// Serialize APR writer output and write the resulting bytes to a file.
