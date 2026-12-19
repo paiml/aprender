@@ -4,8 +4,11 @@
 //! per-layer kernel launch nodes against Wave32/Wave64 alignment before graph capture.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::rocm::{RocmHsacoCacheKey, RocmWavefront};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Atomic on-disk cache for compiled AMD HSACO kernel binaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,12 +36,13 @@ impl HsacoDiskCache {
         &self.cache_dir
     }
 
-    /// Return the atomic temporary write path for `key` (includes process ID).
+    /// Return a unique atomic temporary write path for `key` (includes PID and monotonic counter).
     #[must_use]
     pub fn temp_path(&self, key: &RocmHsacoCacheKey) -> PathBuf {
         let path = key.cache_path(&self.cache_dir);
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp_name = format!(
-            "{}.tmp.{}",
+            "{}.tmp.{}.{seq}",
             path.file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("kernel"),
@@ -78,8 +82,10 @@ impl HsacoDiskCache {
         let tmp_path = self.temp_path(key);
         std::fs::write(&tmp_path, &bytes)
             .map_err(|e| format!("rocm hsaco cache: write failed: {e}"))?;
-        std::fs::rename(&tmp_path, &path)
-            .map_err(|e| format!("rocm hsaco cache: atomic rename failed: {e}"))?;
+        if let Err(e) = std::fs::rename(&tmp_path, &path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("rocm hsaco cache: atomic rename failed: {e}"));
+        }
         Ok((bytes, false))
     }
 }
