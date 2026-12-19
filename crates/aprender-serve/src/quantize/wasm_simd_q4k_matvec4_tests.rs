@@ -32,7 +32,7 @@ fn validate_q4k_matvec4_accepts_valid_and_rejects_all_bad_shapes() {
 }
 
 #[test]
-fn fused_q4k_q8k_matvec4_with_bsums_matches_reference_bit_exact_including_tail_row() {
+fn fused_q4k_q8k_matvec4_with_bsums_overwrites_nonzero_out_bit_exact() {
     let (in_d, out_d, nsb) = (512, 5, 2);
     let mut w = vec![0u8; out_d * nsb * Q4K_SB_BYTES];
     let f16s: [[u8; 2]; 5] = [
@@ -65,7 +65,7 @@ fn fused_q4k_q8k_matvec4_with_bsums_matches_reference_bit_exact_including_tail_r
         .map(|i| (((i * 29 + 13) % 251) as i32 - 125) as i8)
         .collect();
     let bsums = precompute_q8k_bsums(&q, nsb).expect("bsums ok");
-    let mut out = vec![0.0f32; out_d];
+    let mut out = vec![1234.5f32; out_d];
     fused_q4k_q8k_matvec4_with_bsums_into(&w, &sc, &q, &bsums, in_d, out_d, &mut out).expect("ok");
 
     for r in 0..out_d {
