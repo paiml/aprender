@@ -34,11 +34,15 @@ mod imp {
     unsafe fn quant16_store(src: *const f32, dst: *mut i8, vi: w::v128, vl: w::v128, vh: w::v128) {
         let q4 = |o: usize| {
             // SAFETY: Caller guarantees `src.add(o)` has 4 readable `f32`s.
-            let v = unsafe { w::v128_load(src.add(o).cast()) };
-            w::i32x4_trunc_sat_f32x4(w::f32x4_min(
-                w::f32x4_max(w::f32x4_nearest(w::f32x4_mul(v, vi)), vl),
-                vh,
-            ))
+            let x = w::f32x4_mul(unsafe { w::v128_load(src.add(o).cast()) }, vi);
+            let t = w::f32x4_trunc(x);
+            let ge_half = w::f32x4_ge(w::f32x4_abs(w::f32x4_sub(x, t)), w::f32x4_splat(0.5));
+            let sone = w::v128_or(
+                w::f32x4_splat(1.0),
+                w::v128_and(x, w::u32x4_splat(0x8000_0000)),
+            );
+            let r = w::f32x4_add(t, w::v128_and(ge_half, sone));
+            w::i32x4_trunc_sat_f32x4(w::f32x4_min(w::f32x4_max(r, vl), vh))
         };
         let p = w::i8x16_narrow_i16x8(
             w::i16x8_narrow_i32x4(q4(0), q4(4)),
@@ -116,9 +120,13 @@ mod imp {
     }
 
     pub(crate) fn rms_norm_into_wasm_simd128(inp: &[f32], wt: &[f32], eps: f32, out: &mut [f32]) {
-        let n = wt.len().min(inp.len()).min(out.len());
+        let n = wt.len();
+        assert!(
+            inp.len() >= n && out.len() >= n,
+            "rms_norm_into buffer too short"
+        );
         let (s4, ip, wp, op) = (n & !3, inp.as_ptr(), wt.as_ptr(), out.as_mut_ptr());
-        // SAFETY: `s4 <= n <= min(inp.len(), wt.len(), out.len())`.
+        // SAFETY: `s4 <= n <= min(inp.len(), wt.len(), out.len())` (asserted above).
         unsafe {
             let mut s = w::f32x4_splat(0.0);
             for i in (0..s4).step_by(4) {
