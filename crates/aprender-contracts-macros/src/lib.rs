@@ -344,48 +344,91 @@ pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {
     TokenStream::from(expanded)
 }
 
-fn path_has_impl_trait(tp: &syn::TypePath) -> bool {
+fn path_type_contains(tp: &syn::TypePath, pred: &impl Fn(&syn::Type) -> bool) -> bool {
     tp.path.segments.iter().any(|seg| match &seg.arguments {
         syn::PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
-            syn::GenericArgument::Type(t) => contains_impl_trait(t),
-            syn::GenericArgument::AssocType(a) => contains_impl_trait(&a.ty),
+            syn::GenericArgument::Type(t) => type_contains(t, pred),
+            syn::GenericArgument::AssocType(a) => type_contains(&a.ty, pred),
             _ => false,
         }),
         syn::PathArguments::Parenthesized(p) => {
-            p.inputs.iter().any(contains_impl_trait)
-                || matches!(&p.output, syn::ReturnType::Type(_, t) if contains_impl_trait(t))
+            p.inputs.iter().any(|t| type_contains(t, pred))
+                || matches!(&p.output, syn::ReturnType::Type(_, t) if type_contains(t, pred))
         }
         syn::PathArguments::None => false,
     })
 }
 
-/// Returns true if `ty` contains `impl Trait` anywhere inside (including nested generics
-/// like `Option<impl Copy>`), which is rejected in closure return type annotations (E0562).
-fn contains_impl_trait(ty: &syn::Type) -> bool {
+fn type_contains(ty: &syn::Type, pred: &impl Fn(&syn::Type) -> bool) -> bool {
+    if pred(ty) {
+        return true;
+    }
     match ty {
-        syn::Type::ImplTrait(_) => true,
-        syn::Type::Path(tp) => path_has_impl_trait(tp),
-        syn::Type::Tuple(t) => t.elems.iter().any(contains_impl_trait),
-        syn::Type::Reference(r) => contains_impl_trait(&r.elem),
-        syn::Type::Ptr(p) => contains_impl_trait(&p.elem),
-        syn::Type::Array(a) => contains_impl_trait(&a.elem),
-        syn::Type::Slice(s) => contains_impl_trait(&s.elem),
-        syn::Type::Paren(p) => contains_impl_trait(&p.elem),
-        syn::Type::Group(g) => contains_impl_trait(&g.elem),
+        syn::Type::Path(tp) => path_type_contains(tp, pred),
+        syn::Type::Tuple(t) => t.elems.iter().any(|e| type_contains(e, pred)),
+        syn::Type::Reference(r) => type_contains(&r.elem, pred),
+        syn::Type::Ptr(p) => type_contains(&p.elem, pred),
+        syn::Type::Array(a) => type_contains(&a.elem, pred),
+        syn::Type::Slice(s) => type_contains(&s.elem, pred),
+        syn::Type::Paren(p) => type_contains(&p.elem, pred),
+        syn::Type::Group(g) => type_contains(&g.elem, pred),
         syn::Type::BareFn(f) => {
-            f.inputs.iter().any(|i| contains_impl_trait(&i.ty))
-                || matches!(&f.output, syn::ReturnType::Type(_, t) if contains_impl_trait(t))
+            f.inputs.iter().any(|i| type_contains(&i.ty, pred))
+                || matches!(&f.output, syn::ReturnType::Type(_, t) if type_contains(t, pred))
         }
         _ => false,
     }
 }
 
-struct ConstReturnRewriter;
+/// Returns true if `ty` contains `impl Trait` anywhere inside (including nested generics
+/// like `Option<impl Copy>`), which is rejected in closure return type annotations (E0562).
+fn contains_impl_trait(ty: &syn::Type) -> bool {
+    type_contains(ty, &|t| matches!(t, syn::Type::ImplTrait(_)))
+}
+
+/// Returns true if `ty` contains `&mut _` anywhere inside (including `Option<&mut T>`),
+/// requiring `async move` or `FnOnce` (`__pv_once`) so `&mut self` borrows can be returned.
+fn contains_mut_ref(ty: &syn::Type) -> bool {
+    type_contains(
+        ty,
+        &|t| matches!(t, syn::Type::Reference(r) if r.mutability.is_some()),
+    )
+}
+
+struct ConstReturnRewriter {
+    unsupported_macro: Option<proc_macro2::Span>,
+}
+
+fn is_safe_const_macro(mac: &syn::Macro) -> bool {
+    mac.path.segments.last().is_some_and(|s| {
+        matches!(
+            s.ident.to_string().as_str(),
+            "assert"
+                | "debug_assert"
+                | "assert_eq"
+                | "debug_assert_eq"
+                | "assert_ne"
+                | "debug_assert_ne"
+                | "panic"
+                | "unreachable"
+                | "todo"
+                | "unimplemented"
+                | "cfg"
+                | "compile_error"
+        )
+    })
+}
 
 impl syn::visit_mut::VisitMut for ConstReturnRewriter {
     fn visit_item_fn_mut(&mut self, _: &mut syn::ItemFn) {}
     fn visit_expr_closure_mut(&mut self, _: &mut syn::ExprClosure) {}
     fn visit_expr_async_mut(&mut self, _: &mut syn::ExprAsync) {}
+    fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+        if !is_safe_const_macro(mac) {
+            self.unsupported_macro
+                .get_or_insert_with(|| syn::spanned::Spanned::span(&mac.path));
+        }
+    }
     fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
         if let syn::Expr::Return(ret) = expr {
             syn::visit_mut::visit_expr_return_mut(self, ret);
@@ -401,28 +444,28 @@ impl syn::visit_mut::VisitMut for ConstReturnRewriter {
 
 /// Wrap a function body so early `return` and `?` evaluate into `ret` before
 /// postcondition / post-invariant `debug_assert!` runs (PV-AXM-06).
-///
-/// Wrapping strategy by function kind:
-/// - `const fn`: rewrites direct `return` expressions to `break '__pv_ret` inside a labeled
-///   block (closures are unavailable in `const fn`; macros that expand to `return` cannot be
-///   seen before macro expansion).
-/// - `async fn` returning `&mut T`: `(async move #block).await` so `&mut self` can be returned.
-/// - Other `async fn`: `(async #block).await` so `&mut self` remains readable in post-await
-///   `#[ensures]` / `#[invariant]` predicates.
-/// - Sync `fn` returning `&mut T`: `__pv_once(move || #out #block)` (`FnOnce` helper).
-/// - Other sync `fn`: `(|| #out #block)()` (omitting `#out` when `contains_impl_trait`).
 fn wrap_body_for_postcondition(
     sig: &syn::Signature,
     block: &syn::Block,
 ) -> proc_macro2::TokenStream {
     if sig.constness.is_some() {
         let mut rewritten = block.clone();
-        syn::visit_mut::VisitMut::visit_block_mut(&mut ConstReturnRewriter, &mut rewritten);
+        let mut rw = ConstReturnRewriter {
+            unsupported_macro: None,
+        };
+        syn::visit_mut::VisitMut::visit_block_mut(&mut rw, &mut rewritten);
+        if let Some(span) = rw.unsupported_macro {
+            return syn::Error::new(
+                span,
+                "#[ensures]/#[invariant] on `const fn` rejects custom macro invocations that could hide `return`",
+            )
+            .to_compile_error();
+        }
         return quote! { '__pv_ret: #rewritten };
     }
     let returns_mut_ref = matches!(
         &sig.output,
-        syn::ReturnType::Type(_, ty) if matches!(ty.as_ref(), syn::Type::Reference(r) if r.mutability.is_some())
+        syn::ReturnType::Type(_, ty) if contains_mut_ref(ty)
     );
     if sig.asyncness.is_some() {
         return if returns_mut_ref {

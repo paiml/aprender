@@ -87,4 +87,31 @@ fn wrap_body_rewrites_const_returns_and_uses_async_move() {
         aw_val.contains("async {") && !aw_val.contains("async move"),
         "non-&mut-return async fn must keep reborrowable non-move async block: {aw_val}"
     );
+
+    // Nested &mut T (Option<&mut i32>) must also use `async move`.
+    assert!(super::contains_mut_ref(&parse_ty("Option<&mut i32>")));
+    assert!(super::contains_mut_ref(&parse_ty("&mut i32")));
+    assert!(!super::contains_mut_ref(&parse_ty("Option<&i32>")));
+    assert!(!super::contains_mut_ref(&parse_ty("&i32")));
+    let af_opt: syn::ItemFn =
+        syn::parse_str("async fn opt(&mut self) -> Option<&mut i32> { Some(&mut self.0) }")
+            .unwrap();
+    let aw_opt = super::wrap_body_for_postcondition(&af_opt.sig, &af_opt.block).to_string();
+    assert!(aw_opt.contains("async move"), "got: {aw_opt}");
+
+    // Custom macro inside const fn must be rejected fail-closed with compile_error!; debug_assert! is allowed.
+    let bad_const: syn::ItemFn =
+        syn::parse_str("const fn bad(x: i32) -> i32 { early!(-1) }").unwrap();
+    let bad_out = super::wrap_body_for_postcondition(&bad_const.sig, &bad_const.block).to_string();
+    assert!(
+        bad_out.contains("compile_error"),
+        "custom macro in const fn must emit compile_error!: {bad_out}"
+    );
+    let ok_const: syn::ItemFn =
+        syn::parse_str("const fn ok(x: i32) -> i32 { debug_assert!(x >= 0); x }").unwrap();
+    let ok_out = super::wrap_body_for_postcondition(&ok_const.sig, &ok_const.block).to_string();
+    assert!(
+        !ok_out.contains("compile_error"),
+        "debug_assert! in const fn must be allowed: {ok_out}"
+    );
 }

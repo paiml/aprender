@@ -438,3 +438,30 @@ fn test_ensures_and_invariant_async_mut_self_reads_self_after_await() {
     assert_eq!(poll_ready(c.bump_inv(0)), 5);
     assert_eq!(poll_ready(c.bump_inv(4)), 9);
 }
+
+#[test]
+fn test_ensures_async_and_sync_option_mut_ref_return() {
+    struct Boxed(i32);
+    impl Boxed {
+        #[ensures(ret.as_ref().is_none_or(|v| **v >= 0))]
+        async fn get_opt_async(&mut self, take: bool) -> Option<&mut i32> {
+            if !take {
+                return None;
+            }
+            Some(&mut self.0)
+        }
+
+        #[ensures(ret.as_ref().is_none_or(|v| **v >= 0))]
+        fn get_opt_sync(&mut self, take: bool) -> Option<&mut i32> {
+            if !take {
+                return None;
+            }
+            Some(&mut self.0)
+        }
+    }
+    let mut b = Boxed(7);
+    assert!(poll_ready(b.get_opt_async(false)).is_none());
+    assert_eq!(*poll_ready(b.get_opt_async(true)).unwrap(), 7);
+    assert!(b.get_opt_sync(false).is_none());
+    assert_eq!(*b.get_opt_sync(true).unwrap(), 7);
+}
