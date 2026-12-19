@@ -318,6 +318,12 @@ fn wgpu_lm_head_weight(weights: &[(String, Vec<f32>, usize, usize)]) -> Vec<f32>
 /// its own cache, so a divergence at step k cannot hide by steering the probe away
 /// from the tokens that show it. Steps: APR_WGPU_PARITY_STEPS in [1, 16], else 3.
 /// `Err` carries the reason, after the WGPU_FALLBACK_LOG_PREFIX line on stderr.
+/// MHW-WGPU-01: parity predicate (`cosine >= 0.999` AND exact top-1 match).
+#[must_use]
+pub(crate) fn wgpu_parity_passes(cos: f32, cpu_top1: u32, wgpu_top1: u32) -> bool {
+    cos.is_finite() && cos >= 0.999 && cpu_top1 == wgpu_top1
+}
+
 #[cfg(feature = "gpu")]
 fn wgpu_parity_probe(
     model: &crate::gguf::OwnedQuantizedModel,
@@ -359,7 +365,7 @@ fn wgpu_parity_probe(
         let cos = cpu_vs_gpu_cosine_similarity(&cpu_logits, &wgpu_logits);
         let cpu_top1 = first_argmax(cpu_logits.iter().copied());
         let wgpu_top1 = first_argmax(wgpu_logits.iter().copied());
-        if !(cos.is_finite() && cos >= 0.999 && cpu_top1 == wgpu_top1) {
+        if !wgpu_parity_passes(cos, cpu_top1, wgpu_top1) {
             eprintln!(
                 "{}, attempting fallback: cosine vs CPU = {:.6} (< 0.999) or top1 mismatch ({} vs {}) at step {}/{}",
                 WGPU_FALLBACK_LOG_PREFIX,
@@ -2025,5 +2031,14 @@ mod forced_gpu_refusal_4969_tests {
         let criteria = c.qa_gate.and_then(|g| g.pass_criteria).expect("qa_gate.pass_criteria");
         let want = format!("All {} falsification tests pass", c.falsification_tests.len());
         assert_eq!(criteria, want, "{}", path.display());
+    }
+
+    #[test]
+    fn mhw_wgpu_01_parity_predicate_requires_0999_and_top1_match() {
+        assert!(!super::wgpu_parity_passes(0.99, 42, 42));
+        assert!(!super::wgpu_parity_passes(0.9989, 42, 42));
+        assert!(super::wgpu_parity_passes(0.999, 42, 42));
+        assert!(!super::wgpu_parity_passes(0.9999, 42, 43));
+        assert!(!super::wgpu_parity_passes(f32::NAN, 42, 42));
     }
 }

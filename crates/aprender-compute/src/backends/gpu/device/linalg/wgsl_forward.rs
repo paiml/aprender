@@ -146,17 +146,18 @@ pub fn partition_storage_buffer(
             "wgpu partition: single row ({row_bytes} B) exceeds max_storage_buffer_binding_size ({max_binding_bytes} B)"
         ));
     }
-    let rows_per_chunk = (max_binding_bytes / row_bytes) as usize;
+    let rows_per_chunk = usize::try_from(max_binding_bytes / row_bytes).unwrap_or(usize::MAX);
     let mut parts = Vec::with_capacity(num_rows.div_ceil(rows_per_chunk));
     let mut row_start = 0usize;
     while row_start < num_rows {
         let row_count = (num_rows - row_start).min(rows_per_chunk);
-        parts.push(WgpuBufferPartition {
-            byte_offset: row_start as u64 * row_bytes,
-            byte_len: row_count as u64 * row_bytes,
-            row_start,
-            row_count,
-        });
+        let byte_offset = (row_start as u64)
+            .checked_mul(row_bytes)
+            .ok_or_else(|| "wgpu partition: byte_offset overflow".to_string())?;
+        let byte_len = (row_count as u64)
+            .checked_mul(row_bytes)
+            .ok_or_else(|| "wgpu partition: byte_len overflow".to_string())?;
+        parts.push(WgpuBufferPartition { byte_offset, byte_len, row_start, row_count });
         row_start += row_count;
     }
     Ok(parts)
