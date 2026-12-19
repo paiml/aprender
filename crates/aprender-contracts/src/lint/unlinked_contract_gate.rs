@@ -46,9 +46,7 @@ impl<'ast> Visit<'ast> for ContractFnVisitor<'_> {
 #[rustfmt::skip]
 pub fn collect_contract_fns(src: &str, file: &str) -> Result<Vec<ContractFn>, String> {
     let parsed = syn::parse_file(src).map_err(|e| format!("parse {file}: {e}"))?;
-    let mut v = ContractFnVisitor { file, scope: Vec::new(), out: Vec::new() };
-    v.visit_file(&parsed);
-    Ok(v.out)
+    let mut v = ContractFnVisitor { file, scope: Vec::new(), out: Vec::new() }; v.visit_file(&parsed); Ok(v.out)
 }
 /// Collected caller references partitioned by bare, qualified (`Scope::fn`), and method calls.
 #[rustfmt::skip]
@@ -61,21 +59,24 @@ impl CallerRefs {
         if cf.symbol.contains("::") {
             self.qualified.contains(&cf.symbol) || (cf.has_self && self.methods.contains(&cf.bare))
         } else {
-            self.bare.contains(&cf.bare) || self.qualified.iter().any(|q| q.ends_with(&format!("::{}", cf.bare)))
+            let stem = Path::new(&cf.file).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            self.bare.contains(&cf.bare)
+                || ["crate", "self", "super", stem].iter().any(|p| !p.is_empty() && self.qualified.contains(&format!("{p}::{}", cf.bare)))
         }
     }
     fn scan_tokens(&mut self, ts: proc_macro2::TokenStream) {
-        let mut prev: Option<String> = None;
+        let (mut prev, mut colon) = (None::<String>, false);
         for tt in ts {
             match tt {
-                proc_macro2::TokenTree::Group(g) => { self.scan_tokens(g.stream()); prev = None; }
-                proc_macro2::TokenTree::Punct(p) if p.as_char() == ':' => {}
+                proc_macro2::TokenTree::Group(g) => { self.scan_tokens(g.stream()); prev = None; colon = false; }
+                proc_macro2::TokenTree::Punct(p) if p.as_char() == ':' => { colon = true; }
                 proc_macro2::TokenTree::Ident(id) => {
                     let s = id.to_string();
-                    if let Some(p) = prev.as_deref() { self.qualified.insert(format!("{p}::{s}")); } else { self.bare.insert(s.clone()); }
-                    prev = Some(s);
+                    if colon { if let Some(p) = prev.as_deref() { self.qualified.insert(format!("{p}::{s}")); } }
+                    else { self.bare.insert(s.clone()); }
+                    prev = Some(s); colon = false;
                 }
-                _ => { prev = None; }
+                _ => { prev = None; colon = false; }
             }
         }
     }
@@ -97,9 +98,7 @@ impl<'ast> Visit<'ast> for CallerRefs {
 #[rustfmt::skip]
 pub fn collect_called_idents(src: &str, file: &str) -> Result<CallerRefs, String> {
     let parsed = syn::parse_file(src).map_err(|e| format!("parse {file}: {e}"))?;
-    let mut refs = CallerRefs::default();
-    refs.visit_file(&parsed);
-    Ok(refs)
+    let mut refs = CallerRefs::default(); refs.visit_file(&parsed); Ok(refs)
 }
 /// Classify a repo-relative `.rs` path as a caller (`bin/`, `main.rs`, `tests/`, `*_test(s).rs`).
 #[must_use]
