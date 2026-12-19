@@ -145,6 +145,24 @@ pub enum Commands {
         #[command(subcommand)]
         command: OntologyCommand,
     },
+    /// Scan workspace crates for trusted verification axioms (PV-AXM-02a; exit 0/1/2 anti-vacuity)
+    Axioms {
+        /// Workspace root directory to scan
+        #[arg(long, default_value = ".")]
+        workspace: PathBuf,
+        /// Write deterministic N-Triples RDF ledger to --output
+        #[arg(long)]
+        write: bool,
+        /// Fail (exit 1) if any scanned axiom is absent from --baseline
+        #[arg(long)]
+        check: bool,
+        /// N-Triples output path for --write
+        #[arg(long, default_value = "evidence/axioms/axioms.nt")]
+        output: PathBuf,
+        /// Shrink-only keyed baseline path for --check
+        #[arg(long, default_value = "scripts/axioms_baseline.txt")]
+        baseline: PathBuf,
+    },
     /// Show cross-contract obligation coverage report
     Coverage {
         /// Directory containing contract YAML files
