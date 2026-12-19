@@ -32,6 +32,14 @@ pub fn is_greedy(temperature: f32, top_k: usize) -> bool {
 ///
 /// On an exact tie the LAST maximum wins (`Iterator::max_by`), the convention of
 /// every copy this replaced. A NaN compares equal to everything.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[must_use]
+pub fn argmax(logits: &[f32]) -> u32 {
+    crate::inference::wasm_simd_bookend::argmax_f32_wasm_simd128(logits)
+}
+
+/// The greedy token: the index of the largest logit, 0 when `logits` is empty.
+#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
 #[must_use]
 pub fn argmax(logits: &[f32]) -> u32 {
     logits

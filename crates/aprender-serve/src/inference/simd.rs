@@ -272,7 +272,15 @@ pub fn simd_bf16_to_f32(input: &[u8]) -> Vec<f32> {
         simd_bf16_to_f32_avx2(input, count)
     }
 
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        return super::wasm_simd_bookend::bf16_to_f32_wasm_simd128(input, count);
+    }
+
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
     {
         bf16_to_f32_fast(input, count)
     }
@@ -329,7 +337,10 @@ fn simd_bf16_to_f32_avx2(input: &[u8], count: usize) -> Vec<f32> {
 }
 
 /// Fast scalar BF16→F32 conversion using bit manipulation
-#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+#[cfg(not(any(
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+)))]
 fn bf16_to_f32_fast(input: &[u8], count: usize) -> Vec<f32> {
     let mut output = Vec::with_capacity(count);
     for chunk in input.as_chunks::<2>().0 {
@@ -364,6 +375,11 @@ fn bf16_to_f32_fast(input: &[u8], count: usize) -> Vec<f32> {
 /// F32 vector with converted values
 #[must_use]
 pub fn simd_f16_to_f32(input: &[u8]) -> Vec<f32> {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        super::wasm_simd_bookend::f16_to_f32_wasm_simd128(input)
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     input
         .as_chunks::<2>()
         .0
@@ -388,6 +404,14 @@ pub fn simd_f16_to_f32(input: &[u8]) -> Vec<f32> {
 /// # Returns
 ///
 /// Dot product as F32
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[must_use]
+pub fn simd_bf16_dot(a: &[u8], b: &[u8]) -> f32 {
+    super::wasm_simd_bookend::bf16_dot_wasm_simd128(a, b)
+}
+
+/// SIMD-accelerated BF16 dot product
+#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
 #[must_use]
 pub fn simd_bf16_dot(a: &[u8], b: &[u8]) -> f32 {
     const CHUNK_SIZE: usize = 64; // 64 BF16 values = 128 bytes, fits in L1
