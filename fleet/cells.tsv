@@ -1,4 +1,4 @@
-# measured 2026-12-19T10:15:26Z
+# measured 2026-12-19T10:45:27Z
 lambda-labs	apr	RED	behind (installed v0.76.1@1ef3151, target v0.81.0@ea2d3c0)
 lambda-labs	pv	RED	behind (installed v0.76.1@1ef3151, target v0.81.0@ea2d3c0)
 lambda-labs	forjar	RED	behind (installed nightly@2eae097, target v1.35.1@2d1881a)
@@ -12,7 +12,7 @@ lambda-labs	rmedia-courier	RED	behind (installed v-rmedia-cli-0.9.12@2975b5d, ta
 lambda-labs	ollama	RED	behind-upstream (installed 0.40.19, target v0.40.24)
 lambda-labs	llama.cpp	RED	behind-upstream (installed b12895, target b13505)
 gx10	apr	RED	behind (installed v0.80.0@0c936fc, target v0.81.0@ea2d3c0)
-gx10	pv	RED	behind (installed v0.80.0@0c936fc, target v0.81.0@ea2d3c0)
+gx10	pv	GREEN	ok (installed v0.81.0@ea2d3c0, target v0.81.0@ea2d3c0)
 gx10	forjar	GREEN	ok (installed v1.35.1@2d1881a, target v1.35.1@2d1881a)
 gx10	bashrs	GREEN	ok (installed v7.6.0@f696aa6, target v7.6.0@f696aa6)
 gx10	pmat	GREEN	ok (installed v3.56.0@a589b9b, target v3.56.0@a589b9b)
@@ -26,4 +26,4 @@ gx10	llama.cpp	GREEN	lag (installed b13501, target b13505)
 yoga	*	RED	unreachable (installed -, target -)
 intel	apex	GREEN	ok (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.4@7f503e9)
 intel	ollama	GREEN	ok (installed 0.40.24, target v0.40.24)
-mini	apr	RED	behind (installed v0.80.0@0c936fc, target v0.81.0@ea2d3c0)
+mini	apr	GREEN	ok (installed v0.81.0@ea2d3c0, target v0.81.0@ea2d3c0)
