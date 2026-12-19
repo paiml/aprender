@@ -14,19 +14,50 @@ pub(crate) fn is_qwen4_gguf_path(path: &Path) -> bool {
     super::model_header::gguf_arch_and_tensors(path).is_some_and(|(a, _)| is_qwen4_gguf_arch(&a))
 }
 
+/// Default CLI context length for `qwen4exp` sessions (lifts MVP-1 2048 cap to > 2048; FUJ-01).
+#[cfg(feature = "inference")]
+pub(crate) const QWEN4_DEFAULT_CLI_CTX: usize = 4096;
+
+/// Resolve and validate `qwen4exp` context length within `1..=QWEN4_MAX_CTX_32K`.
+#[cfg(feature = "inference")]
+pub(crate) fn resolve_qwen4_ctx(requested: Option<usize>, meta_ctx: Option<u64>) -> Result<usize> {
+    use realizar::qwen4_p1_state::QWEN4_MAX_CTX_32K;
+    let ctx = match requested {
+        Some(c) => c,
+        None => meta_ctx
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|&v| v > 0)
+            .map_or(QWEN4_DEFAULT_CLI_CTX, |v| v.min(QWEN4_DEFAULT_CLI_CTX)),
+    };
+    if ctx == 0 || ctx > QWEN4_MAX_CTX_32K {
+        return Err(CliError::ValidationFailed(format!(
+            "Qwen4 max_ctx {ctx} out of range 1..={QWEN4_MAX_CTX_32K}"
+        )));
+    }
+    Ok(ctx)
+}
+
 #[cfg(feature = "inference")]
 pub(crate) struct Qwen4CpuSession {
     runner: realizar::qwen4_cpu_runner::Qwen4CpuRunner,
     gguf: realizar::gguf::GGUFModel,
     n_vocab: u32,
+    max_ctx: usize,
 }
 
 #[cfg(feature = "inference")]
 impl Qwen4CpuSession {
     pub(crate) fn open(path: &Path) -> Result<Self> {
+        Self::open_with_ctx(path, QWEN4_DEFAULT_CLI_CTX)
+    }
+
+    /// Open a split or single-file `qwen4exp` GGUF via `Qwen4SplitReader::open_from_shard`
+    /// with validated `max_ctx` up to `QWEN4_MAX_CTX_32K` (32,768).
+    pub(crate) fn open_with_ctx(path: &Path, max_ctx: usize) -> Result<Self> {
         use realizar::gguf::{GGUFHeader, GGUFModel, GGUF_MAGIC};
-        use realizar::{qwen4_cpu_runner::Qwen4CpuRunner, qwen4_p1_state::MVP1_STATE_MAX_CTX};
-        let runner = Qwen4CpuRunner::open(path, MVP1_STATE_MAX_CTX)
+        use realizar::qwen4_cpu_runner::Qwen4CpuRunner;
+        let max_ctx = resolve_qwen4_ctx(Some(max_ctx), None)?;
+        let runner = Qwen4CpuRunner::open_32k(path, max_ctx)
             .map_err(|e| CliError::ValidationFailed(format!("Qwen4 CPU load failed: {e}")))?;
         let n_vocab = u32::try_from(runner.config().meta.n_vocab)
             .map_err(|_| CliError::ValidationFailed("Qwen4 n_vocab overflows u32".into()))?;
@@ -45,7 +76,12 @@ impl Qwen4CpuSession {
             runner,
             gguf,
             n_vocab,
+            max_ctx,
         })
+    }
+
+    pub(crate) fn max_ctx(&self) -> usize {
+        self.max_ctx
     }
 
     pub(crate) fn encode(&self, text: &str) -> Result<Vec<u32>> {
@@ -103,19 +139,18 @@ impl Qwen4CpuSession {
         )
     }
 
-    /// Q4-VERB-05 / FUJ-04: Generate greedily with real per-token callback streaming and split `pp`/`tg` timing.
+    /// Q4-VERB-05 / FUJ-01 / FUJ-04: Generate greedily with real per-token callback streaming and split `pp`/`tg` timing.
     #[rustfmt::skip]
     pub(crate) fn generate_timed_streaming<C: FnMut(u32)>(
         &mut self, prompt: &str, max_tokens: usize, on_token: C,
     ) -> Result<(Vec<u32>, crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics)> {
-        use realizar::qwen4_p1_state::MVP1_STATE_MAX_CTX;
         if prompt.is_empty() { return Err(CliError::ValidationFailed("Qwen4 prompt must not be empty".into())); }
         let prompt_tokens = self.gguf.encode(prompt).filter(|ts| !ts.is_empty() && ts.iter().all(|&t| t < self.n_vocab))
             .ok_or_else(|| CliError::ValidationFailed("Qwen4 tokenizer failed to encode prompt (missing tokenizer or token out of vocab)".into()))?;
-        if prompt_tokens.len() >= MVP1_STATE_MAX_CTX {
-            return Err(CliError::ValidationFailed(format!("Qwen4 prompt length {} >= max context {MVP1_STATE_MAX_CTX}", prompt_tokens.len())));
+        if prompt_tokens.len() >= self.max_ctx {
+            return Err(CliError::ValidationFailed(format!("Qwen4 prompt length {} >= max context {}", prompt_tokens.len(), self.max_ctx)));
         }
-        let (eos, budget) = (self.gguf.eos_token_id().filter(|&e| e < self.n_vocab), max_tokens.min(MVP1_STATE_MAX_CTX - prompt_tokens.len()));
+        let (eos, budget) = (self.gguf.eos_token_id().filter(|&e| e < self.n_vocab), max_tokens.min(self.max_ctx - prompt_tokens.len()));
         self.runner.reset();
         let (gen, m) = crate::commands::qwen4_bench_metrics::run_timed_phases_streaming(&prompt_tokens, budget, eos, |tok| {
             self.runner.forward_token(tok).map_err(|e| CliError::ValidationFailed(format!("Qwen4 forward failed: {e}")))

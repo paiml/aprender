@@ -384,6 +384,60 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
         .to_string();
     assert!(empty_err.contains("empty"), "{empty_err}");
 
+    // FUJ-01 R2/R3: exact self.max_ctx boundary tests (kills >= -> >, >= -> ==, and budget +1 mutants)
+    let p_len = session.encode("2+2").expect("encode prompt").len();
+    assert!(p_len >= 2, "test prompt must encode to >= 2 tokens");
+    // prompt_len == max_ctx + 1 -> Err (kills >= -> ==)
+    let mut s_over =
+        Qwen4CpuSession::open_with_ctx(&path, p_len - 1).expect("open max_ctx=p_len-1");
+    let over_ctx_err = s_over
+        .generate("2+2", 4)
+        .expect_err("prompt len == max_ctx + 1 must fail")
+        .to_string();
+    assert!(
+        over_ctx_err.contains(&format!(
+            "prompt length {p_len} >= max context {}",
+            p_len - 1
+        )),
+        "{over_ctx_err}"
+    );
+    // prompt_len == max_ctx -> Err (kills >= -> >)
+    let mut s_exact = Qwen4CpuSession::open_with_ctx(&path, p_len).expect("open max_ctx=p_len");
+    let ctx_err = s_exact
+        .generate("2+2", 4)
+        .expect_err("prompt len == max_ctx must fail")
+        .to_string();
+    assert!(
+        ctx_err.contains(&format!("prompt length {p_len} >= max context {p_len}")),
+        "{ctx_err}"
+    );
+    // Confirm 2nd greedy token is NOT EOS (so budget+1 mutant on s_one_room would emit 2 tokens!)
+    let mut s_two_room =
+        Qwen4CpuSession::open_with_ctx(&path, p_len + 2).expect("open max_ctx=p_len+2");
+    let (toks_2, _, _, _) = s_two_room
+        .generate("2+2", 10)
+        .expect("prompt len == max_ctx - 2 must emit 2 tokens");
+    assert_eq!(toks_2.len(), 2, "2nd greedy token must not be EOS");
+    let mut s_one_room =
+        Qwen4CpuSession::open_with_ctx(&path, p_len + 1).expect("open max_ctx=p_len+1");
+    let (toks_1, _, _, _) = s_one_room
+        .generate("2+2", 10)
+        .expect("prompt len == max_ctx - 1 must succeed with budget 1");
+    assert_eq!(
+        toks_1.len(),
+        1,
+        "generated count must be capped at max_ctx - prompt_len = 1"
+    );
+
+    // FUJ-01 R5: pin Qwen4CpuRunner::open MVP-1 2048 cap vs open_32k 32768 cap
+    let err_2049 = realizar::qwen4_cpu_runner::Qwen4CpuRunner::open(&path, 2049)
+        .err()
+        .expect("Qwen4CpuRunner::open must reject max_ctx=2049");
+    assert!(err_2049.contains("not in 1..=2048"), "{err_2049}");
+    let ok_32k = realizar::qwen4_cpu_runner::Qwen4CpuRunner::open_32k(&path, 2049)
+        .expect("Qwen4CpuRunner::open_32k must accept max_ctx=2049");
+    assert_eq!(ok_32k.config().max_ctx, 2049);
+
     // End-to-end `run_capability_gate` entry point: default passes on CPU, `force_gpu=true` fails closed.
     let cpu_cfg = crate::commands::qa::QaConfig {
         json: true,
@@ -511,8 +565,47 @@ fn assert_split_eval_bench(dir: &Path, tensors: &[(String, Vec<u64>, Vec<u8>)], 
     assert!(v["prefill_tok_s"].as_f64().unwrap_or(0.0) > 0.0, "prefill_tok_s missing: {v}");
     assert!(v["decode_tok_s"].as_f64().unwrap_or(0.0) > 0.0, "decode_tok_s missing: {v}");
     assert!(v["time_to_first_token_ms"].as_f64().unwrap_or(0.0) > 0.0, "ttft must be > 0: {v}");
+    // FUJ-01: Qwen4CpuSession lifts max_ctx > 2048 via Qwen4CpuRunner::open_32k + split-shard auto-discovery
+    let s_def = Qwen4CpuSession::open(&s1).expect("2-shard qwen4 session default ctx");
+    assert_eq!(s_def.max_ctx(), QWEN4_DEFAULT_CLI_CTX);
+    assert!(s_def.max_ctx() > 2048);
+    let s_8k = Qwen4CpuSession::open_with_ctx(&s1, 8192).expect("2-shard qwen4 session 8192 ctx");
+    assert_eq!(s_8k.max_ctx(), 8192);
+    let over_err = Qwen4CpuSession::open_with_ctx(&s1, 32769)
+        .err()
+        .expect("max_ctx 32769 must fail")
+        .to_string();
+    assert!(over_err.contains("out of range 1..=32768"), "{over_err}");
+
     std::fs::remove_file(&s2).expect("remove shard 2");
-    for e in [run_eval().unwrap_err(), run_bench().unwrap_err()] {
+    for e in [
+        run_eval().unwrap_err(),
+        run_bench().unwrap_err(),
+        Qwen4CpuSession::open(&s1).err().expect("missing shard 2 must fail"),
+    ] {
         assert!(e.to_string().contains("00002-of-00002"), "missing shard must be named: {e}");
     }
+}
+
+#[cfg(feature = "inference")]
+#[test]
+fn test_resolve_qwen4_ctx_boundaries() {
+    assert_eq!(resolve_qwen4_ctx(None, None).unwrap(), 4096);
+    assert_eq!(resolve_qwen4_ctx(None, Some(0)).unwrap(), 4096);
+    assert_eq!(resolve_qwen4_ctx(None, Some(1)).unwrap(), 1);
+    assert_eq!(resolve_qwen4_ctx(None, Some(1024)).unwrap(), 1024);
+    assert_eq!(resolve_qwen4_ctx(None, Some(131_072)).unwrap(), 4096);
+    assert_eq!(resolve_qwen4_ctx(Some(1), None).unwrap(), 1);
+    assert_eq!(resolve_qwen4_ctx(Some(4096), None).unwrap(), 4096);
+    assert_eq!(resolve_qwen4_ctx(Some(32_768), None).unwrap(), 32_768);
+    let e0 = resolve_qwen4_ctx(Some(0), None).unwrap_err().to_string();
+    assert!(e0.contains("out of range 1..=32768"), "{e0}");
+    let e_hi = resolve_qwen4_ctx(Some(32_769), None)
+        .unwrap_err()
+        .to_string();
+    assert!(e_hi.contains("out of range 1..=32768"), "{e_hi}");
+    let e_big = resolve_qwen4_ctx(Some(40_000), None)
+        .unwrap_err()
+        .to_string();
+    assert!(e_big.contains("out of range 1..=32768"), "{e_big}");
 }
