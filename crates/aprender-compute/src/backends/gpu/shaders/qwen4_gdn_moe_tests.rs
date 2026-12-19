@@ -64,5 +64,12 @@ fn mhw_wgpu_03_gdn_and_moe_f64_oracles_match_closed_form_values() {
         assert!((got - want).abs() < 1e-6, "moe mismatch: got={got} want={want}");
     }
     let expected_f32: Vec<f32> = expected.iter().map(|&v| v as f32).collect();
-    assert!(cosine_vs_f64_oracle(&expected_f32, &moe_oracle) >= 0.999_999);
+    assert!((cosine_vs_f64_oracle(&expected_f32, &moe_oracle) - 1.0).abs() < 1e-6);
+    // Scaled copy must still have cosine == 1.0 (kills missing na.sqrt() / nb.sqrt() normalization)
+    let scaled_f32: Vec<f32> = expected_f32.iter().map(|&v| v * 3.0).collect();
+    assert!((cosine_vs_f64_oracle(&scaled_f32, &moe_oracle) - 1.0).abs() < 1e-6);
+    // Orthogonal pair has cosine == 0.0; zero candidate or zero oracle returns 0.0 (not NaN; kills || -> &&)
+    assert!(cosine_vs_f64_oracle(&[1.0, 0.0], &[0.0, 1.0]).abs() < 1e-12);
+    assert_eq!(cosine_vs_f64_oracle(&[0.0, 0.0], &[1.0, 2.0]), 0.0);
+    assert_eq!(cosine_vs_f64_oracle(&[1.0, 2.0], &[0.0, 0.0]), 0.0);
 }
