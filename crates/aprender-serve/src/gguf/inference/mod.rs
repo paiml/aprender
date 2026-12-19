@@ -17,6 +17,7 @@ pub(crate) mod cached;
 mod forward;
 mod generation;
 mod matmul;
+pub mod wasm_simd_attn;
 
 #[cfg(test)]
 mod attention_flash_tests;

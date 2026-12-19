@@ -182,7 +182,14 @@ impl OwnedQuantizedModel {
                 Self::simd_dot_f32_scalar(a, b)
             }
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            crate::gguf::inference::wasm_simd_attn::kv_dot_f32(a, b)
+        }
+        #[cfg(not(any(
+            target_arch = "x86_64",
+            all(target_arch = "wasm32", target_feature = "simd128")
+        )))]
         {
             Self::simd_dot_f32_scalar(a, b)
         }
@@ -260,7 +267,14 @@ impl OwnedQuantizedModel {
                 Self::simd_axpy_f32_scalar(out, weight, val);
             }
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            crate::gguf::inference::wasm_simd_attn::kv_axpy_f32(out, weight, val);
+        }
+        #[cfg(not(any(
+            target_arch = "x86_64",
+            all(target_arch = "wasm32", target_feature = "simd128")
+        )))]
         {
             Self::simd_axpy_f32_scalar(out, weight, val);
         }
