@@ -41,6 +41,10 @@ pub struct HybridModelFootprint {
 /// Validated Hybrid GPU/CPU placement plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HybridPlacementPlan {
+    /// Number of transformer/GDN layers from the validated model footprint.
+    pub num_layers: usize,
+    /// Hidden dimension from the validated model footprint.
+    pub hidden_dim: usize,
     /// Total GPU VRAM budget after reserving driver/workspace headroom.
     pub usable_vram_bytes: u64,
     /// GPU VRAM consumed by always-pinned core weights + KV/GDN state.
@@ -73,6 +77,11 @@ impl HybridPlacementPlan {
         vram_headroom_bytes: u64,
         host_ram_bytes: u64,
     ) -> Result<Self> {
+        if fp.num_layers == 0 || fp.hidden_dim == 0 {
+            return Err(RealizarError::InvalidConfiguration(
+                "hybrid plan: num_layers and hidden_dim must be > 0".into(),
+            ));
+        }
         let usable_vram_bytes = vram_bytes.saturating_sub(vram_headroom_bytes);
         let pinned_vram_bytes = fp
             .pinned_core_bytes
@@ -138,6 +147,8 @@ impl HybridPlacementPlan {
         }
 
         Ok(Self {
+            num_layers: fp.num_layers,
+            hidden_dim: fp.hidden_dim,
             usable_vram_bytes,
             pinned_vram_bytes,
             gpu_hot_experts,

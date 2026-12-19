@@ -4,11 +4,15 @@ use super::{HybridLayerStats, HybridMoeDispatcher};
 use crate::gguf::hybrid_backend::{ExpertResidency, HybridModelFootprint, HybridPlacementPlan};
 use crate::gguf::hybrid_executor::execute_cold_expert_swiglu;
 
-fn make_plan(gpu_hot_target: usize) -> HybridPlacementPlan {
+fn make_plan_dims(
+    gpu_hot_target: usize,
+    num_layers: usize,
+    hidden_dim: usize,
+) -> HybridPlacementPlan {
     let bytes_per_expert = 1024u64;
     let fp = HybridModelFootprint {
-        num_layers: 4,
-        hidden_dim: 4,
+        num_layers,
+        hidden_dim,
         pinned_core_bytes: 1024,
         pinned_state_bytes: 1024,
         total_routed_experts: 8,
@@ -19,11 +23,15 @@ fn make_plan(gpu_hot_target: usize) -> HybridPlacementPlan {
     HybridPlacementPlan::build(fp, vram, 0, 1024 * 1024).expect("valid hybrid plan")
 }
 
+fn make_plan(gpu_hot_target: usize) -> HybridPlacementPlan {
+    make_plan_dims(gpu_hot_target, 4, 4)
+}
+
 #[test]
 fn mhw_hybrid_03_routes_hot_vs_cold_and_matches_full_cpu_parity() {
     let plan = make_plan(2);
     // Initial hot set truncates to gpu_hot_experts (2) even if 3 supplied
-    let mut disp = HybridMoeDispatcher::from_plan(&plan, 4, 4, &[(0, 1), (0, 3), (0, 5)]);
+    let mut disp = HybridMoeDispatcher::from_plan(&plan, &[(0, 1), (0, 3), (0, 5)]).expect("disp");
     assert_eq!(disp.gpu_hot_budget(), 2);
     assert_eq!(disp.residency(0, 1), ExpertResidency::GpuHotCache);
     assert_eq!(disp.residency(0, 3), ExpertResidency::GpuHotCache);
@@ -107,22 +115,61 @@ fn mhw_hybrid_03_routes_hot_vs_cold_and_matches_full_cpu_parity() {
 
 #[test]
 fn mhw_hybrid_03_fails_closed_on_empty_inputs_executor_err_and_pcie_budget() {
-    let plan = make_plan(1);
-    let mut disp = HybridMoeDispatcher::from_plan(&plan, 2, 4, &[(0, 0)]);
+    let plan = make_plan_dims(1, 4, 2);
+    let mut disp = HybridMoeDispatcher::from_plan(&plan, &[(0, 0)]).expect("disp");
 
-    // Empty x, mismatched hidden_dim, and empty routed all fail closed
+    // Zero num_layers or hidden_dim rejected by both HybridPlacementPlan::build and from_plan
+    let mut bad_plan = plan.clone();
+    bad_plan.num_layers = 0;
+    assert!(HybridMoeDispatcher::from_plan(&bad_plan, &[]).is_err());
+    let mut bad_dim = plan.clone();
+    bad_dim.hidden_dim = 0;
+    assert!(HybridMoeDispatcher::from_plan(&bad_dim, &[]).is_err());
+    assert!(HybridPlacementPlan::build(
+        HybridModelFootprint {
+            num_layers: 0,
+            hidden_dim: 4,
+            pinned_core_bytes: 1024,
+            pinned_state_bytes: 0,
+            total_routed_experts: 1,
+            bytes_per_expert: 1024,
+            ple_cpu_bytes: 0,
+        },
+        4096,
+        0,
+        4096,
+    )
+    .is_err());
+    assert!(HybridPlacementPlan::build(
+        HybridModelFootprint {
+            num_layers: 4,
+            hidden_dim: 0,
+            pinned_core_bytes: 1024,
+            pinned_state_bytes: 0,
+            total_routed_experts: 1,
+            bytes_per_expert: 1024,
+            ple_cpu_bytes: 0,
+        },
+        4096,
+        0,
+        4096,
+    )
+    .is_err());
+
+    // Empty x, mismatched hidden_dim, and empty routed all fail closed without mutating tracker
     assert!(disp
-        .dispatch_layer(0, &[], &[(0, 1.0)], |_, _| Ok(vec![]), |_, _| Ok(vec![]))
+        .dispatch_layer(0, &[], &[(5, 1.0)], |_, _| Ok(vec![]), |_, _| Ok(vec![]))
         .is_err());
     assert!(disp
         .dispatch_layer(
             0,
             &[1.0, 2.0, 3.0],
-            &[(0, 1.0)],
+            &[(5, 1.0)],
             |_, a| Ok(a.to_vec()),
             |_, a| Ok(a.to_vec())
         )
         .is_err());
+    assert_eq!(disp.tracker_count(0, 5), 0);
     assert!(disp
         .dispatch_layer(
             0,
@@ -158,8 +205,9 @@ fn mhw_hybrid_03_fails_closed_on_empty_inputs_executor_err_and_pcie_budget() {
     assert!(cpu_err.contains("cpu cold fault"));
 
     // Per-token PCIe ceiling across 64 layers: 64 * 4096 * 4 = 1 MiB passes;
-    // 64 * 4097 * 4 = 1,048,832 B (> 1 MiB) fails closed!
-    let mut disp_ok = HybridMoeDispatcher::from_plan(&plan, 4096, 64, &[(0, 0)]);
+    // 64 * 4097 * 4 = 1,048,832 B (> 1 MiB) fails closed without mutating tracker!
+    let plan_ok = make_plan_dims(1, 64, 4096);
+    let mut disp_ok = HybridMoeDispatcher::from_plan(&plan_ok, &[(0, 0)]).expect("disp_ok");
     let exact = vec![0.0f32; 4096];
     let (_out, st) = disp_ok
         .dispatch_layer(
@@ -172,7 +220,9 @@ fn mhw_hybrid_03_fails_closed_on_empty_inputs_executor_err_and_pcie_budget() {
         .expect("64 * 4096 * 4 == exact 1 MiB must pass");
     assert_eq!(st.pcie_bytes, 4096 * 4);
 
-    let mut disp_over = HybridMoeDispatcher::from_plan(&plan, 4097, 64, &[(0, 0)]);
+    let mut plan_over = plan_ok.clone();
+    plan_over.hidden_dim = 4097;
+    let mut disp_over = HybridMoeDispatcher::from_plan(&plan_over, &[(0, 0)]).expect("disp_over");
     let over = vec![0.0f32; 4097];
     let pcie_err = disp_over
         .dispatch_layer(
@@ -184,4 +234,5 @@ fn mhw_hybrid_03_fails_closed_on_empty_inputs_executor_err_and_pcie_budget() {
         )
         .expect_err("64 * 4097 * 4 > 1 MiB must fail closed");
     assert!(pcie_err.contains("1 MiB ceiling"));
+    assert_eq!(disp_over.tracker_count(0, 7), 0);
 }

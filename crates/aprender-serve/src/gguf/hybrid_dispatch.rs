@@ -31,27 +31,38 @@ pub struct HybridMoeDispatcher {
 }
 
 impl HybridMoeDispatcher {
-    /// Construct a dispatcher from a validated [`HybridPlacementPlan`], model `(hidden_dim, num_layers)`,
-    /// and initial hot set.
-    #[must_use]
+    /// Construct a dispatcher from a validated [`HybridPlacementPlan`] and initial hot set.
+    ///
+    /// Binds `hidden_dim` and `num_layers` directly from `plan` so callers cannot bypass
+    /// the per-token `1 MiB` PCIe activation ceiling.
+    ///
+    /// # Errors
+    /// Fails closed if `plan.hidden_dim == 0` or `plan.num_layers == 0`.
     pub fn from_plan(
         plan: &HybridPlacementPlan,
-        hidden_dim: usize,
-        num_layers: usize,
         initial_hot: &[(usize, usize)],
-    ) -> Self {
+    ) -> Result<Self, String> {
+        if plan.hidden_dim == 0 || plan.num_layers == 0 {
+            return Err("hybrid dispatch: plan hidden_dim and num_layers must be > 0".into());
+        }
         let hot_set = initial_hot
             .iter()
             .copied()
             .take(plan.gpu_hot_experts)
             .collect();
-        Self {
+        Ok(Self {
             gpu_hot_budget: plan.gpu_hot_experts,
-            hidden_dim,
-            num_layers,
+            hidden_dim: plan.hidden_dim,
+            num_layers: plan.num_layers,
             hot_set,
             tracker: HotExpertTracker::new(),
-        }
+        })
+    }
+
+    /// Return the recorded routing hit count for `(layer, expert_id)`.
+    #[must_use]
+    pub fn tracker_count(&self, layer: usize, expert_id: usize) -> u64 {
+        self.tracker.count(layer, expert_id)
     }
 
     /// Return the configured GPU hot-expert slot budget.
