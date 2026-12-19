@@ -1,5 +1,5 @@
-//! Q4-CUDA-09a (#8079): 4-warp K-split small-N B=2 Q8_0 GEMV (2.16x faster on GB10 `hc_down_inject`
-//! N=260, K=8192) + weight-reusing B=4 Q8_0 GEMV (`193.3 GB/s`, 2.05x tok/s per pass for K=3 MTP).
+//! Q4-CUDA-09a (#8079): 4-warp K-split small-N B=2 Q8_0 GEMV (for `hc_down_inject`
+//! N=260, K=8192) + weight-reusing B=4 Q8_0 GEMV for K=3 MTP.
 
 use crate::kernels::Kernel;
 use crate::ptx::builder::{KernelBuilder, PtxArithmetic, PtxComparison, PtxControl, PtxMemory};

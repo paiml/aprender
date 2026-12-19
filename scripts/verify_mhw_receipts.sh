@@ -5,7 +5,13 @@ set -u
 
 REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SHAPES="${MHW_SHAPES:-"$REPO_ROOT/contracts/shapes/multi-hardware-parity-v1.yaml"}"
-PV_BIN="${CONTRACTS_GATE_PV:-"$(command -v pv || echo "$HOME/.cargo/bin/pv")"}"
+if [ -n "${CONTRACTS_GATE_PV:-}" ]; then
+    PV_BIN="$CONTRACTS_GATE_PV"
+else
+    # shellcheck source=scripts/pv_bin.sh
+    . "$REPO_ROOT/scripts/pv_bin.sh" || { echo "FAIL: pv_bin.sh could not resolve pv" >&2; exit 2; }
+    PV_BIN="$PV"
+fi
 declare -a SCRATCH=()
 cleanup() { rm -rf -- "${SCRATCH[@]}" || true; }
 trap cleanup EXIT
