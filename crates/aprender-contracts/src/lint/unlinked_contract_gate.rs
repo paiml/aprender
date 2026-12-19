@@ -47,12 +47,12 @@ pub fn collect_contract_fns(src: &str, file: &str) -> Result<Vec<ContractFn>, St
 /// Collected caller references partitioned by bare, qualified (`Scope::fn`), and method calls.
 #[rustfmt::skip]
 #[derive(Default, Debug, Clone)]
-pub struct CallerRefs { pub bare: BTreeSet<String>, pub qualified: BTreeSet<String>, pub methods: BTreeSet<String>, aliases: BTreeMap<String, String>, std_mods: BTreeSet<String>, std_glob: bool, locals: BTreeSet<String>, impl_ty: Option<String> }
+pub struct CallerRefs { pub bare: BTreeSet<String>, pub qualified: BTreeSet<String>, pub methods: BTreeSet<String>, aliases: BTreeMap<String, String>, imported: BTreeSet<String>, std_mods: BTreeSet<String>, std_glob: bool, locals: BTreeSet<String>, impl_ty: Option<String> }
 #[rustfmt::skip]
 fn is_prim_or_type(p: &str) -> bool { p.chars().next().is_some_and(char::is_uppercase) || matches!(p, "u8"|"u16"|"u32"|"u64"|"u128"|"usize"|"i8"|"i16"|"i32"|"i64"|"i128"|"isize"|"f32"|"f64"|"bool"|"char"|"str"|"std"|"core"|"alloc") }
 #[rustfmt::skip]
 fn collect_use_info(t: &syn::UseTree, in_std: bool, r: &mut CallerRefs) {
-    match t { syn::UseTree::Path(p) => collect_use_info(&p.tree, in_std || matches!(&*p.ident.to_string(), "std"|"core"|"alloc"), r), syn::UseTree::Name(n) if in_std => { r.std_mods.insert(n.ident.to_string()); } syn::UseTree::Glob(_) if in_std => { r.std_glob = true; } syn::UseTree::Rename(rn) => { if in_std { r.std_mods.insert(rn.rename.to_string()); } else { r.aliases.insert(rn.rename.to_string(), rn.ident.to_string()); } } syn::UseTree::Group(g) => g.items.iter().for_each(|i| collect_use_info(i, in_std, r)), _ => {} }
+    match t { syn::UseTree::Path(p) => collect_use_info(&p.tree, in_std || matches!(&*p.ident.to_string(), "std"|"core"|"alloc"), r), syn::UseTree::Name(n) => { if in_std { r.std_mods.insert(n.ident.to_string()); } else { r.imported.insert(n.ident.to_string()); } } syn::UseTree::Glob(_) if in_std => { r.std_glob = true; } syn::UseTree::Rename(rn) => { if in_std { r.std_mods.insert(rn.rename.to_string()); } else { r.imported.insert(rn.rename.to_string()); r.aliases.insert(rn.rename.to_string(), rn.ident.to_string()); } } syn::UseTree::Group(g) => g.items.iter().for_each(|i| collect_use_info(i, in_std, r)), _ => {} }
 }
 #[rustfmt::skip]
 fn is_single_colon_at(t: &[proc_macro2::TokenTree], i: usize) -> bool { matches!(t.get(i), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':') && !matches!(t.get(i + 1), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':') }
@@ -65,7 +65,7 @@ impl CallerRefs {
         self.bare.contains(&cf.bare) || self.qualified.iter().any(|q| q.strip_suffix(&suf).is_some_and(|p| !p.is_empty() && !is_prim_or_type(p) && !self.std_mods.contains(p)))
     }
     fn is_std(&self, s: &str) -> bool { matches!(s, "std"|"core"|"alloc") || self.std_mods.contains(s) }
-    fn record_bare(&mut self, s: String) { if !self.std_glob && !self.locals.contains(&s) && !self.std_mods.contains(&s) { let r = self.aliases.get(&s).cloned().unwrap_or(s); self.bare.insert(r); } }
+    fn record_bare(&mut self, s: String) { if (!self.std_glob || self.imported.contains(&s)) && !self.locals.contains(&s) && !self.std_mods.contains(&s) { let r = self.aliases.get(&s).cloned().unwrap_or(s); self.bare.insert(r); } }
     fn record_tok(&mut self, s: String, prev: Option<&str>, colons: u8, dot: bool, in_std: &mut bool, field: bool) {
         if colons == 0 && !dot { *in_std = self.is_std(&s); }
         if *in_std || field { return; }
@@ -93,6 +93,7 @@ impl<'ast> Visit<'ast> for CallerRefs {
     fn visit_item_use(&mut self, u: &'ast syn::ItemUse) { collect_use_info(&u.tree, false, self); }
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) { let s = std::mem::take(&mut self.locals); visit::visit_item_fn(self, f); self.locals = s; }
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) { let s = std::mem::take(&mut self.locals); visit::visit_impl_item_fn(self, f); self.locals = s; }
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) { let s = std::mem::take(&mut self.locals); visit::visit_trait_item_fn(self, f); self.locals = s; }
     fn visit_pat_ident(&mut self, p: &'ast syn::PatIdent) { self.locals.insert(p.ident.to_string()); visit::visit_pat_ident(self, p); }
     fn visit_item_impl(&mut self, n: &'ast syn::ItemImpl) {
         let old = self.impl_ty.take();

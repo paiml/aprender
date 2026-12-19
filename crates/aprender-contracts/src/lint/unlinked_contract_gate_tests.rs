@@ -301,11 +301,17 @@ pub fn max() -> i32 { 0 }
 
 #[contract("demo-v1", equation = "f3")]
 pub fn scoped_call() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "f4")]
+pub fn helper(x: i32) -> i32 { x }
+
+#[contract("demo-v1", equation = "f5")]
+pub fn trait_scoped() -> i32 { 0 }
 "#,
     )
     .unwrap();
     // F1: Cfg { field_like: 3 }.field_like must NOT link field_like()
-    // F3: let scoped_call = 1 in impl method `a` must NOT hide real scoped_call() in method `b`
+    // F3: let scoped_call = 1 in impl method `a` / trait method `a` must NOT hide real calls in `b`
     std::fs::write(
         root.join("crates/demo/tests/f1_f3.rs"),
         r#"
@@ -314,6 +320,10 @@ impl H {
     fn a() { let scoped_call = 1; let _ = scoped_call; }
     fn b() { let _ = scoped_call(); }
 }
+trait Tr {
+    fn a(&self) { let trait_scoped = 1; let _ = trait_scoped; }
+    fn b(&self) { let _ = trait_scoped(); }
+}
 #[test]
 fn t() {
     assert_eq!(Cfg { field_like: 3 }.field_like, 3);
@@ -321,10 +331,11 @@ fn t() {
 "#,
     )
     .unwrap();
-    // F2: use std::cmp::*; max(1, 2) must NOT link lib max()
+    // F2: use std::cmp::*; max(1, 2) must NOT link lib max(),
+    //     while explicit `use demo::helper; helper(1)` alongside `use std::io::prelude::*;` MUST link!
     std::fs::write(
         root.join("crates/demo/tests/f2.rs"),
-        "use std::cmp::*;\n#[test] fn t() { let _ = max(1, 2); }\n",
+        "use std::cmp::*;\nuse std::io::prelude::*;\nuse demo::helper;\n#[test] fn t() { let _ = max(1, 2); let _ = helper(1); }\n",
     )
     .unwrap();
 
@@ -334,4 +345,6 @@ fn t() {
     assert!(findings.iter().any(|f| f.message.contains("field_like")));
     assert!(findings.iter().any(|f| f.message.contains("max")));
     assert!(!findings.iter().any(|f| f.message.contains("scoped_call")));
+    assert!(!findings.iter().any(|f| f.message.contains("helper")));
+    assert!(!findings.iter().any(|f| f.message.contains("trait_scoped")));
 }
