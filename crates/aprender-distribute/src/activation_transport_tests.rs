@@ -14,11 +14,13 @@ fn mhw_dist_02_loopback_tcp_nodelay_frame_roundtrip() {
     let server = thread::spawn(move || {
         let (stream, _) = listener.accept().expect("accept");
         let mut rx = ActivationTransport::from_stream(stream).expect("server transport");
+        assert!(rx.nodelay().expect("server nodelay"));
         rx.recv_frame().expect("recv valid frame")
     });
 
     let mut tx =
         ActivationTransport::connect(addr, Duration::from_secs(2)).expect("client connect");
+    assert!(tx.nodelay().expect("client nodelay"));
     let frame = TransportFrame {
         stage_id: 3,
         seq_pos: 128,
@@ -31,19 +33,25 @@ fn mhw_dist_02_loopback_tcp_nodelay_frame_roundtrip() {
 
 #[test]
 fn mhw_dist_02_rejects_bad_magic_bad_version_and_oversized_frame() {
-    // Exact-cap payload (MAX_FRAME_BYTES) must succeed on both send and recv (kills > -> >=)
+    // Exact-cap patterned payload (MAX_FRAME_BYTES) verifies full read_exact & kills > -> >=
+    let expected_cap: Vec<u8> = (0..MAX_FRAME_BYTES)
+        .map(|i| u8::try_from((i.wrapping_mul(31) ^ (i >> 8)) & 0xFF).expect("masked u8"))
+        .collect();
+    let cap_check = expected_cap.clone();
     let cap_listener = TcpListener::bind("127.0.0.1:0").expect("bind cap loopback");
     let cap_addr = cap_listener.local_addr().expect("cap local addr");
     let cap_srv = thread::spawn(move || {
         let (stream, _) = cap_listener.accept().expect("cap accept");
+        stream.set_read_timeout(Some(Duration::from_secs(5))).expect("read timeout");
         let mut rx = ActivationTransport::from_stream(stream).expect("cap rx");
+        assert!(rx.nodelay().expect("cap rx nodelay"));
         let got = rx.recv_frame().expect("exact MAX_FRAME_BYTES must succeed");
-        assert_eq!(got.payload.len(), MAX_FRAME_BYTES);
+        assert_eq!(got.payload, cap_check);
     });
     let mut cap_tx =
         ActivationTransport::connect(cap_addr, Duration::from_secs(2)).expect("cap connect");
-    let exact_cap =
-        TransportFrame { stage_id: 1, seq_pos: 7, payload: vec![0x5Au8; MAX_FRAME_BYTES] };
+    assert!(cap_tx.nodelay().expect("cap tx nodelay"));
+    let exact_cap = TransportFrame { stage_id: 1, seq_pos: 7, payload: expected_cap };
     cap_tx.send_frame(&exact_cap).expect("exact MAX_FRAME_BYTES send must succeed");
     cap_srv.join().expect("cap server join");
 

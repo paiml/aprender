@@ -68,6 +68,14 @@ impl ActivationTransport {
         Ok(Self { stream })
     }
 
+    /// Return whether `TCP_NODELAY` is enabled on the underlying socket.
+    ///
+    /// # Errors
+    /// Fails closed if the socket option cannot be queried.
+    pub fn nodelay(&self) -> Result<bool, String> {
+        self.stream.nodelay().map_err(|e| format!("transport nodelay query failed: {e}"))
+    }
+
     /// Send one activation frame (`16`-byte header + payload) and flush immediately.
     ///
     /// # Errors
