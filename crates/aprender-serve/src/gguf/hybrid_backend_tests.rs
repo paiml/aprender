@@ -174,5 +174,20 @@ fn mhw_hybrid_01_checked_overflow_and_pcie_ceiling_fail_closed() {
             ..exact
         };
         assert!(HybridPlacementPlan::build(ov_pcie_mul4, 1024, 0, 1024).is_err());
+
+        // Wrap-to-zero fixtures (kills checked_mul -> wrapping_mul at :103-104 and :126)
+        let wrap_cold = HybridModelFootprint {
+            total_routed_experts: 1usize << 32,
+            bytes_per_expert: 1u64 << 32,
+            ..exact
+        };
+        assert!(HybridPlacementPlan::build(wrap_cold, 1024, 0, 1024 * 1024).is_err());
+
+        let wrap_pcie = HybridModelFootprint {
+            num_layers: 1usize << 32,
+            hidden_dim: 1usize << 32,
+            ..exact
+        };
+        assert!(HybridPlacementPlan::build(wrap_pcie, 1024, 0, 1024 * 1024).is_err());
     }
 }
