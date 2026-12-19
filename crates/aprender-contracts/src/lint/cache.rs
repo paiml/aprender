@@ -99,6 +99,46 @@ pub fn compute_cache_key(input: &CacheKeyInput<'_>) -> String {
     format!("{:x}", h.finalize())
 }
 
+/// Compute a full provenance cache key hashing YAML, optional artifact, binding, and ontology files.
+#[must_use]
+pub fn contract_cache_key(
+    yaml_content: &str,
+    rule_config: &str,
+    contract_dir: &Path,
+    binding_path: Option<&Path>,
+) -> String {
+    let yaml_sha = sha256_hex(yaml_content.as_bytes());
+    let binding_sha = binding_path
+        .and_then(|p| std::fs::read(p).ok())
+        .map(|b| sha256_hex(&b))
+        .unwrap_or_default();
+    let ontology_sha = std::fs::read(contract_dir.join("ontology.yaml"))
+        .ok()
+        .map(|b| sha256_hex(&b))
+        .unwrap_or_default();
+    let artifact_sha = serde_yaml::from_str::<serde_yaml::Value>(yaml_content)
+        .ok()
+        .and_then(|v| {
+            v.get("artifact")
+                .and_then(serde_yaml::Value::as_str)
+                .map(String::from)
+        })
+        .and_then(|rel| {
+            let root = contract_dir.parent().unwrap_or(contract_dir);
+            std::fs::read(root.join(rel)).ok()
+        })
+        .map(|b| sha256_hex(&b))
+        .unwrap_or_default();
+    compute_cache_key(&CacheKeyInput {
+        pv_build_id: PV_BUILD_ID,
+        yaml_sha256: &yaml_sha,
+        artifact_sha256: &artifact_sha,
+        rule_config,
+        binding_sha256: &binding_sha,
+        ontology_sha256: &ontology_sha,
+    })
+}
+
 /// Compute a SHA-256 content hash for `(yaml_content, rule_config)` bound to `PV_BUILD_ID`.
 #[must_use]
 pub fn content_hash(yaml_content: &str, rule_config: &str) -> String {

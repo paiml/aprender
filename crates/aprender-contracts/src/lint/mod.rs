@@ -686,12 +686,19 @@ fn store_findings_in_cache(
     all_findings: &[LintFinding],
     stats: &mut cache::CacheStats,
 ) {
-    let rule_cfg = format!("{:?}{:?}", config.severity_overrides, config.strict);
+    let mut overrides: Vec<_> = config.severity_overrides.iter().collect();
+    overrides.sort_by_key(|(k, _)| *k);
+    let rule_cfg = format!("{overrides:?}{:?}", config.strict);
     for (stem, _) in contracts {
         stats.total += 1;
         let yaml_path = config.contract_dir.join(format!("{stem}.yaml"));
         let yaml_content = std::fs::read_to_string(&yaml_path).unwrap_or_default();
-        let hash = cache::content_hash(&yaml_content, &rule_cfg);
+        let hash = cache::contract_cache_key(
+            &yaml_content,
+            &rule_cfg,
+            config.contract_dir,
+            config.binding_path,
+        );
         if cache::cache_get(root, &hash).is_some() {
             stats.hits += 1;
         } else {

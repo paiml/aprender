@@ -249,3 +249,39 @@ fn cache_dir_path() {
     let base = Path::new("/repo");
     assert_eq!(cache_dir(base), PathBuf::from("/repo/.pv/cache/lint"));
 }
+
+#[test]
+fn contract_cache_key_invalidates_on_ontology_binding_and_artifact_changes() {
+    let ws = tempfile::tempdir().unwrap();
+    let cdir = ws.path().join("contracts");
+    std::fs::create_dir_all(&cdir).unwrap();
+    let ont = cdir.join("ontology.yaml");
+    let bind = cdir.join("binding.yaml");
+    let art = ws.path().join("Dockerfile");
+    std::fs::write(&ont, b"ont: v1").unwrap();
+    std::fs::write(&bind, b"bind: v1").unwrap();
+    std::fs::write(&art, b"FROM debian@sha256:aaa").unwrap();
+    let yaml = "metadata:\n  id: d\nartifact: Dockerfile\n";
+
+    let k0 = contract_cache_key(yaml, "r", &cdir, Some(&bind));
+    std::fs::write(&ont, b"ont: v2").unwrap();
+    let k_ont = contract_cache_key(yaml, "r", &cdir, Some(&bind));
+    assert_ne!(
+        k0, k_ont,
+        "ontology.yaml mutation must invalidate cache key"
+    );
+
+    std::fs::write(&bind, b"bind: v2").unwrap();
+    let k_bind = contract_cache_key(yaml, "r", &cdir, Some(&bind));
+    assert_ne!(
+        k_ont, k_bind,
+        "binding.yaml mutation must invalidate cache key"
+    );
+
+    std::fs::write(&art, b"FROM debian@sha256:bbb").unwrap();
+    let k_art = contract_cache_key(yaml, "r", &cdir, Some(&bind));
+    assert_ne!(
+        k_bind, k_art,
+        "artifact byte mutation must invalidate cache key"
+    );
+}
