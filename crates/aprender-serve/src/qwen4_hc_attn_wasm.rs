@@ -114,17 +114,43 @@ pub(crate) fn axpy_f32_fast(dst: &mut [f32], src: &[f32], alpha: f32) {
     }
 }
 
-/// Single-allocation `sum_r w[r] * rows[r, :]` over `d`-wide rows using [`axpy_f32_fast`].
+/// Exact-`f64`-accumulated `sum_r w[r] * rows[r, :]` over `d`-wide rows (`f64x2` SIMD128 on WASM).
 #[inline]
 pub(crate) fn weighted_sum_rows_fast(w: &[f32], rows: &[f32], d: usize) -> Vec<f32> {
     if d == 0 {
         return Vec::new();
     }
-    let mut out = vec![0.0f32; d];
+    let mut acc = vec![0.0f64; d];
     for (&wi, row) in w.iter().zip(rows.chunks_exact(d)) {
-        axpy_f32_fast(&mut out, row, wi);
+        let wf = f64::from(wi);
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            use core::arch::wasm32 as w32;
+            let vw = w32::f64x2_splat(wf);
+            let simd2 = d & !1;
+            let (ap, rp) = (acc.as_mut_ptr(), row.as_ptr());
+            // SAFETY: `simd2 <= d == acc.len() == row.len()`.
+            unsafe {
+                let mut i = 0;
+                while i < simd2 {
+                    let r = w32::f64x2(*rp.add(i) as f64, *rp.add(i + 1) as f64);
+                    let cur = w32::v128_load(ap.add(i).cast());
+                    w32::v128_store(ap.add(i).cast(), w32::f64x2_add(cur, w32::f64x2_mul(vw, r)));
+                    i += 2;
+                }
+            }
+            if simd2 < d {
+                acc[simd2] += wf * f64::from(row[simd2]);
+            }
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        {
+            for i in 0..d {
+                acc[i] += wf * f64::from(row[i]);
+            }
+        }
     }
-    out
+    acc.into_iter().map(|v| v as f32).collect()
 }
 
 #[cfg(test)]
