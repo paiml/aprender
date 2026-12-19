@@ -262,7 +262,7 @@ fn explicit_cpu_and_feature_disabled_and_invalid_inputs_behave_honestly() {
     let reg = BackendRegistry::from_fixture_json(&json, "24g.json").expect("fixture");
     let profile = qwen4_35b_profile();
 
-    // --no-gpu wins over --gpu.
+    // --no-gpu wins over --gpu; --gpu-layers 0 and --backend cpu also force CpuOnly on 24 GiB CUDA.
     let cpu = solve_placement(
         &reg,
         &PlacementRequest {
@@ -274,7 +274,55 @@ fn explicit_cpu_and_feature_disabled_and_invalid_inputs_behave_honestly() {
     )
     .expect("cpu");
     assert_eq!(cpu.backend, "cpu");
+    assert_eq!(cpu.mode, PlacementMode::CpuOnly);
     assert_eq!(cpu.gpu_layers_resolved, 0);
+
+    let ngl0 = solve_placement(
+        &reg,
+        &PlacementRequest {
+            gpu_layers: Some(GpuLayerRequest::None),
+            ..Default::default()
+        },
+        &profile,
+    )
+    .expect("--gpu-layers 0");
+    assert_eq!(ngl0.backend, "cpu");
+    assert_eq!(ngl0.mode, PlacementMode::CpuOnly);
+    assert_eq!(ngl0.gpu_layers_resolved, 0);
+
+    let bcpu = solve_placement(
+        &reg,
+        &PlacementRequest {
+            backend: Some("cpu"),
+            ..Default::default()
+        },
+        &profile,
+    )
+    .expect("--backend cpu");
+    assert_eq!(bcpu.backend, "cpu");
+    assert_eq!(bcpu.mode, PlacementMode::CpuOnly);
+
+    // Exact(total) when all layers fit -> FullGpu (kills n >= total and layers <= total mutants).
+    let big_json = fixture_json(
+        "cuda",
+        "RTX 4090 32G",
+        32 * GIB,
+        32 * GIB,
+        r#"{"kind":"discrete"}"#,
+    );
+    let big_reg = BackendRegistry::from_fixture_json(&big_json, "32g.json").expect("fixture");
+    let exact_all = solve_placement(
+        &big_reg,
+        &PlacementRequest {
+            gpu_layers: Some(GpuLayerRequest::Exact(40)),
+            ..Default::default()
+        },
+        &profile,
+    )
+    .expect("Exact(40) fits on 32 GiB");
+    assert_eq!(exact_all.backend, "cuda");
+    assert_eq!(exact_all.mode, PlacementMode::FullGpu);
+    assert_eq!(exact_all.gpu_layers_resolved, 40);
 
     // Uncompiled backend (metal not in fixture) -> FeatureDisabled (exit 9).
     let feat = solve_placement(
@@ -347,6 +395,113 @@ fn serve_refusal_and_resolve_gpu_layers_return_exit_14_and_hybrid_policy() {
     let partial = offload_report(&cfg, 20, 40);
     assert_eq!(partial.offload_policy, "hybrid_moe_spill");
     assert_eq!(partial.gpu_layers_resolved, 20);
+    assert_eq!(offload_report(&cfg, 0, 40).offload_policy, "all_or_nothing");
+    assert_eq!(
+        offload_report(&cfg, 40, 40).offload_policy,
+        "all_or_nothing"
+    );
+}
+
+#[test]
+fn non_multiple_of_100_div_ceil_and_exact_plus_minus_1_byte_thresholds() {
+    // 101 B weights: discrete 15% = 101 + ceil(1515/100) = 117 B; UMA 25% = 101 + ceil(2525/100) = 127 B.
+    let p = ModelMemoryProfile {
+        total_layers: 1,
+        weights_bytes: 101,
+        kv_bytes: 0,
+        gdn_state_bytes: 0,
+        activation_bytes: 0,
+    };
+    assert_eq!(p.required_bytes(1, false).expect("discrete"), 117);
+    assert_eq!(p.required_bytes(1, true).expect("uma"), 127);
+
+    // Exact 117 B discrete fits; 116 B fails with exit 14.
+    let d117 = BackendRegistry::from_fixture_json(
+        &fixture_json("cuda", "Exact117", 117, 117, r#"{"kind":"discrete"}"#),
+        "117.json",
+    )
+    .expect("fixture");
+    assert_eq!(
+        solve_placement(
+            &d117,
+            &PlacementRequest {
+                backend: Some("cuda"),
+                ..Default::default()
+            },
+            &p
+        )
+        .expect("117 fits")
+        .mode,
+        PlacementMode::FullGpu
+    );
+    let d116 = BackendRegistry::from_fixture_json(
+        &fixture_json("cuda", "Short116", 116, 116, r#"{"kind":"discrete"}"#),
+        "116.json",
+    )
+    .expect("fixture");
+    assert_eq!(
+        solve_placement(
+            &d116,
+            &PlacementRequest {
+                backend: Some("cuda"),
+                ..Default::default()
+            },
+            &p
+        )
+        .expect_err("116 fails")
+        .exit_code_value(),
+        14
+    );
+
+    // Exact 127 B UMA working_set_limit fits; 126 B fails with exit 14 (kills res >= cap).
+    let u127 = BackendRegistry::from_fixture_json(
+        &fixture_json(
+            "metal",
+            "Uma127",
+            512,
+            512,
+            r#"{"kind":"unified","working_set_limit":127}"#,
+        ),
+        "u127.json",
+    )
+    .expect("fixture");
+    assert_eq!(
+        solve_placement(
+            &u127,
+            &PlacementRequest {
+                backend: Some("metal"),
+                ..Default::default()
+            },
+            &p
+        )
+        .expect("127 fits")
+        .mode,
+        PlacementMode::FullGpu
+    );
+    let u126 = BackendRegistry::from_fixture_json(
+        &fixture_json(
+            "metal",
+            "Uma126",
+            512,
+            512,
+            r#"{"kind":"unified","working_set_limit":126}"#,
+        ),
+        "u126.json",
+    )
+    .expect("fixture");
+    assert_eq!(
+        solve_placement(
+            &u126,
+            &PlacementRequest {
+                backend: Some("metal"),
+                ..Default::default()
+            },
+            &p
+        )
+        .expect_err("126 fails")
+        .exit_code_value(),
+        14
+    );
 }
 
 #[test]
