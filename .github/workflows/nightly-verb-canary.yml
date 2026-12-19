@@ -1,0 +1,111 @@
+name: Nightly Verb Canary (F-UMD-06 LAB)
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      inject_no_cuda_graph:
+        description: 'Run anti-vacuity --inject-no-cuda-graph trap (must flip RED)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: nightly-verb-canary
+  cancel-in-progress: false
+
+jobs:
+  selftest:
+    name: Pre-Hardware Self-Test (6-Trap + Serve/Hub)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run C324 LAB workflow check
+        run: bash scripts/check_jetson_e2e_lab.sh workflow .github/workflows/nightly-verb-canary.yml
+      - name: Run 6-trap verb canary self-test
+        run: bash scripts/nightly_verb_canary.sh --self-test
+      - name: Run resident serve and Hub self-test
+        run: bash scripts/nightly_serve_and_hub_canary.sh --self-test
+
+  canary:
+    name: Rung (${{ matrix.host }})
+    needs: [selftest]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: jetson
+            runner: '[self-hosted, Linux, ARM64, gpu, cuda, jetson]'
+          - host: lambda-labs
+            runner: '[self-hosted, gpu, yoga, Linux, X64, cuda, ada]'
+          - host: gx10
+            runner: '[self-hosted, gpu, Linux, ARM64, cuda, blackwell, gx10]'
+    runs-on: ${{ fromJson(matrix.runner) }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Execute nightly verb canary (${{ matrix.host }})
+        id: run_canary
+        env:
+          CANARY_HOST: ${{ matrix.host }}
+          MODEL_PATH: ${{ vars.CANARY_MODEL_PATH }}
+          PROBE_35B_PATH: ${{ vars.CANARY_PROBE_35B_PATH }}
+        run: |
+          set -euo pipefail
+          OUT="receipts/${CANARY_HOST}"
+          mkdir -p "$OUT"
+          ARGS=(--host "$CANARY_HOST" --out "$OUT")
+          [ -n "${MODEL_PATH:-}" ] && ARGS+=(--model "$MODEL_PATH")
+          [ -n "${PROBE_35B_PATH:-}" ] && ARGS+=(--probe-35b "$PROBE_35B_PATH")
+          if ! bash scripts/nightly_verb_canary.sh "${ARGS[@]}" 2>"$OUT/stderr.log"; then
+            cat "$OUT/stderr.log" >&2
+            FAIL_CLASS="$(awk '/^FAIL /{print $3; exit}' "$OUT/stderr.log" | tr -d ':')"
+            VERB="$(awk 'match($0,/verb=[^ ]+/){print substr($0,RSTART+5,RLENGTH-5); exit}' "$OUT/stderr.log")"
+            printf 'failure_class=%s\nverb=%s\n' "${FAIL_CLASS:-UNKNOWN}" "${VERB:-all}" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+      - name: Execute resident serve and offline Hub canary (lambda-labs)
+        if: matrix.host == 'lambda-labs'
+        env:
+          MODEL_PATH: ${{ vars.CANARY_MODEL_PATH }}
+          INJECT_TRAP: ${{ inputs.inject_no_cuda_graph }}
+        run: |
+          set -euo pipefail
+          OUT="receipts/lambda-labs"
+          if [ "${INJECT_TRAP}" = "true" ] || [ "$(date -u +%u)" = "7" ]; then
+            if bash scripts/nightly_serve_and_hub_canary.sh --model "$MODEL_PATH" --out "$OUT/trap" --inject-no-cuda-graph; then
+              echo "ANTI_VACUITY_BREACH: --inject-no-cuda-graph passed!" >&2
+              exit 1
+            fi
+          fi
+          bash scripts/nightly_serve_and_hub_canary.sh --model "$MODEL_PATH" --out "$OUT"
+      - name: Upload SHA-256 receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: canary-receipt-${{ matrix.host }}
+          path: receipts/${{ matrix.host }}/*
+          if-no-files-found: warn
+      - name: File or update deduplicated P0 regression issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CANARY_HOST: ${{ matrix.host }}
+          FAIL_CLASS: ${{ steps.run_canary.outputs.failure_class || 'CANARY_RED' }}
+          FAIL_VERB: ${{ steps.run_canary.outputs.verb || 'all' }}
+        run: |
+          set -euo pipefail
+          KEY="(${CANARY_HOST}, ${FAIL_VERB}, ${FAIL_CLASS})"
+          TITLE="[P0][nightly-verb-canary] Regression ${KEY}"
+          BODY="Nightly verb canary (F-UMD-06) failed for ${KEY} on commit ${GITHUB_SHA}. Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          EXISTING="$(gh issue list --state open --search "\"${KEY}\" in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body "$BODY"
+          else
+            gh issue create --title "$TITLE" --label "P0" --body "$BODY"
+          fi
