@@ -31,7 +31,9 @@ fn test_fast_exp_f32_special_and_boundary_values() {
     // Just above EXP_MIN must be positive and finite (kills <= -> < or wrong EXP_MIN)
     let above_min = fast_exp_f32(-87.0);
     assert!(above_min > 0.0 && above_min.is_finite());
-    // Exact overflow boundary EXP_MAX and above
+    // Exact overflow boundary literal 88.0 (kills reverting EXP_MAX to 88.72) and above
+    assert_eq!(fast_exp_f32(88.0), f32::INFINITY);
+    assert_eq!(fast_exp_f32(88.2), f32::INFINITY);
     assert_eq!(fast_exp_f32(EXP_MAX), f32::INFINITY);
     assert_eq!(fast_exp_f32(100.0), f32::INFINITY);
     assert_eq!(fast_exp_f32(f32::INFINITY), f32::INFINITY);
