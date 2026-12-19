@@ -1,0 +1,45 @@
+use super::*;
+
+#[test]
+fn test_q8_0_block_counts_exact_and_partial() {
+    assert_eq!(q8_0_block_counts(0, 0, 0, 0), (0, 0));
+    assert_eq!(q8_0_block_counts(34, 1, 32, 32), (1, 0));
+    assert_eq!(q8_0_block_counts(68, 2, 64, 64), (2, 0));
+    // Unpadded trailing partial block: in_dim=33, 68 weight bytes, 33 quants
+    assert_eq!(q8_0_block_counts(68, 2, 33, 33), (1, 1));
+    // Unpadded partial block with in_dim=31
+    assert_eq!(q8_0_block_counts(34, 1, 31, 31), (0, 31));
+    // Short a_quants (in_dim=64, 68 weight bytes, 2 scales, 40 quants)
+    assert_eq!(q8_0_block_counts(68, 2, 40, 64), (1, 8));
+    // Short weight bytes caps blocks
+    assert_eq!(q8_0_block_counts(34, 2, 64, 64), (1, 0));
+    // Short scales caps blocks
+    assert_eq!(q8_0_block_counts(68, 1, 64, 64), (1, 0));
+    // Overflow safety at usize::MAX
+    assert_eq!(q8_0_block_counts(34, 1, 32, usize::MAX), (1, 0));
+}
+
+#[test]
+fn test_q8_0_tail_dot_includes_element_32() {
+    // 2 Q8_0 blocks (68 bytes): f16 scale = 1.0 (0x3C00)
+    let mut w = vec![0u8; 68];
+    w[0..2].copy_from_slice(&0x3C00u16.to_le_bytes());
+    w[34..36].copy_from_slice(&0x3C00u16.to_le_bytes());
+    w[36] = 7u8; // element 32 weight = +7
+    w[37] = (-5i8) as u8; // element 33 weight = -5 (must NOT be read for tail=1)
+    let a_scales = [1.0f32, 2.0f32];
+    let mut a_quants = vec![0i8; 33];
+    a_quants[32] = 3; // element 32 activation = +3
+
+    let (full, tail) = q8_0_block_counts(w.len(), a_scales.len(), a_quants.len(), 33);
+    assert_eq!((full, tail), (1, 1));
+    let tail_val = q8_0_tail_dot(&w, &a_scales, &a_quants, full, tail);
+    // scale = 1.0 * 2.0 = 2.0; dot = 7 * 3 = 21; result = 42.0
+    assert_eq!(tail_val, 42.0);
+    // Negative weight quant verifies signed i8 cast (kills u8 unsigned mutant)
+    let mut a_quants2 = vec![0i8; 34];
+    a_quants2[32] = 3;
+    a_quants2[33] = 2;
+    assert_eq!(q8_0_tail_dot(&w, &a_scales, &a_quants2, 1, 2), 22.0);
+    assert_eq!(q8_0_tail_dot(&w, &a_scales, &a_quants, 1, 0), 0.0);
+}
