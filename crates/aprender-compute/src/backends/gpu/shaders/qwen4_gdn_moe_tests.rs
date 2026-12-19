@@ -1,5 +1,5 @@
 //! MHW-WGPU-03 unit tests: Qwen4 GDN + MoE WGSL shader structure & pure-Rust f64 oracle math.
-//! (Live GPU WGSL execution parity runs in MHW-WGPU-04 on Vulkan/Metal silicon.)
+//! Note: WGSL shaders are NOT executed here; live GPU WGSL execution runs in MHW-WGPU-04.
 
 use super::{
     cosine_vs_f64_oracle, gdn_step_f64_oracle, moe_accum_f64_oracle, QWEN4_GDN_STEP_WGSL,
@@ -17,28 +17,27 @@ fn mhw_wgpu_03_shaders_carry_required_bindings_and_recurrence() {
 }
 
 #[test]
-fn mhw_wgpu_03_gdn_and_moe_f64_oracles_match_f32_math_above_0999() {
-    let (d_k, d_v) = (4usize, 4usize);
-    let q = [0.5f32, -0.25, 0.75, 0.1];
-    let k = [0.2f32, 0.4, -0.3, 0.6];
-    let v = [1.0f32, -0.5, 0.25, 0.8];
-    let (decay, beta) = (0.9f32, 0.5f32);
+fn mhw_wgpu_03_gdn_and_moe_f64_oracles_match_closed_form_values() {
+    // 2x2 GDN step with q != k (kills q[i] -> k[i] mutant and decay-drop mutant):
+    // S_0 = [[1, 0], [0, 2]], k = [1, 0], v = [3, 4], q = [0, 1], decay = 0.5, beta = 0.5
+    // pred = S_0^T k = [1, 0]; delta = 0.5 * (v - pred) = [1.0, 2.0]
+    // S_1 = 0.5 * S_0 + k outer delta = [[0.5 + 1.0, 0.0 + 2.0], [0.0, 1.0]] = [[1.5, 2.0], [0.0, 1.0]]
+    // y = S_1^T q = [0.0, 1.0] (whereas S_1^T k = [1.5, 2.0] != [0.0, 1.0])
+    let mut state = vec![1.0f64, 0.0, 0.0, 2.0];
+    let y = gdn_step_f64_oracle(&[0.0, 1.0], &[1.0, 0.0], &[3.0, 4.0], 0.5, 0.5, &mut state, 2, 2);
+    assert!((y[0] - 0.0).abs() < 1e-12, "y[0]={}", y[0]);
+    assert!((y[1] - 1.0).abs() < 1e-12, "y[1]={}", y[1]);
+    assert!((state[0] - 1.5).abs() < 1e-12);
+    assert!((state[1] - 2.0).abs() < 1e-12);
 
-    let mut state_f64 = vec![0.1f64; d_k * d_v];
-    let gdn_oracle = gdn_step_f64_oracle(&q, &k, &v, decay, beta, &mut state_f64, d_k, d_v);
-
-    // Changing decay must change the oracle output
-    let mut state_no_decay = vec![0.1f64; d_k * d_v];
-    let gdn_no_decay = gdn_step_f64_oracle(&q, &k, &v, 1.0, beta, &mut state_no_decay, d_k, d_v);
-    assert_ne!(gdn_oracle, gdn_no_decay);
-
-    let gdn_f32: Vec<f32> = gdn_oracle.iter().map(|&x| x as f32).collect();
-    assert!(cosine_vs_f64_oracle(&gdn_f32, &gdn_oracle) >= 0.999_999);
-
-    // MoE weighted accumulation oracle
+    // MoE weighted accumulation checked elementwise (not scale-blind cosine)
     let experts = [1.0f32, -2.0, 0.5, 4.0, -1.0, 3.0, 2.0, -0.5];
     let weights = [0.7f32, 0.3f32];
     let moe_oracle = moe_accum_f64_oracle(&experts, &weights, 4);
-    let expected = [0.4f32, -0.5, 0.95, 2.65];
-    assert!(cosine_vs_f64_oracle(&expected, &moe_oracle) >= 0.999_999);
+    let expected = [0.4f64, -0.5, 0.95, 2.65];
+    for (got, want) in moe_oracle.iter().zip(expected.iter()) {
+        assert!((got - want).abs() < 1e-6, "moe mismatch: got={got} want={want}");
+    }
+    let expected_f32: Vec<f32> = expected.iter().map(|&v| v as f32).collect();
+    assert!(cosine_vs_f64_oracle(&expected_f32, &moe_oracle) >= 0.999_999);
 }
