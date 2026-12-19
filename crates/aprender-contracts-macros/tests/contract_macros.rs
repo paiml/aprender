@@ -465,3 +465,40 @@ fn test_ensures_async_and_sync_option_mut_ref_return() {
     assert!(b.get_opt_sync(false).is_none());
     assert_eq!(*b.get_opt_sync(true).unwrap(), 7);
 }
+
+#[test]
+#[should_panic(expected = "Post-condition violated: { ret > 0 }")]
+fn test_ensures_predicate_with_braces_escapes_and_prints_full_message() {
+    #[ensures({ ret > 0 })]
+    fn check_pos(v: i32) -> i32 {
+        v
+    }
+    assert_eq!(check_pos(3), 3);
+    let _ = check_pos(-1);
+}
+
+#[test]
+#[should_panic(expected = "Invariant violated (pre): val >= 0")]
+fn test_invariant_pre_check_prints_pre_label_and_predicate() {
+    #[invariant(val >= 0)]
+    fn touch(val: i32) -> i32 {
+        val
+    }
+    assert_eq!(touch(1), 1);
+    let _ = touch(-1);
+}
+
+#[test]
+#[should_panic(expected = "Invariant violated (post): self . 0 >= 0")]
+fn test_invariant_post_check_prints_post_label_and_predicate() {
+    struct Hold(i32);
+    impl Hold {
+        #[invariant(self.0 >= 0)]
+        fn break_it(&mut self) -> i32 {
+            self.0 = -2;
+            self.0
+        }
+    }
+    let mut h = Hold(1);
+    let _ = h.break_it();
+}
