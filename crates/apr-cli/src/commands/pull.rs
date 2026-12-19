@@ -420,11 +420,9 @@ fn run_sharded(org: &str, repo: &str, shard_files: &[String], force: bool) -> Re
     Ok(())
 }
 
-/// #1893: Download a sharded GGUF model. Unlike sharded SafeTensors there is no
-/// `index.json` and no format conversion — fetch all `-of-` parts and point
-/// usage at the first part (GGUF split loaders open part 1 and discover the
-/// siblings via the `split.count` / `split.no` metadata keys).
-fn run_sharded_gguf(
+/// #1893 + FUJ-06: Download pure-GGUF shards into a quant-scoped content-addressed cache
+/// without SafeTensors companion gates (`config.json`/`tokenizer.json`) or 2x disk merges.
+pub(crate) fn run_sharded_gguf(
     org: &str,
     repo: &str,
     cache_dir: &Path,
@@ -432,72 +430,35 @@ fn run_sharded_gguf(
     shard_files: &[String],
     force: bool,
 ) -> Result<()> {
-    let manifest_path = cache_dir.join(".apr-manifest.json");
-    let existing_manifest = load_existing_manifest(&manifest_path, force);
-
-    let file_checksums = download_all_shards(
-        cache_dir,
+    let quant = shard_files
+        .first()
+        .and_then(|f| super::gguf_shard_cache::infer_quant_from_shard(f));
+    let quant_dir = cache_dir.join(super::gguf_shard_cache::quant_cache_key(
+        org,
+        repo,
+        quant.as_deref(),
+        "main",
+    ));
+    let first_shard = super::gguf_shard_cache::pull_pure_gguf_shards(
+        &quant_dir,
+        org,
+        repo,
         base_url,
         shard_files,
         force,
-        existing_manifest.as_ref(),
+        super::offline::network_forbidden(),
     )?;
-
-    download_companion_files(cache_dir, base_url, force)?;
-    write_shard_manifest(&manifest_path, org, repo, file_checksums)?;
-
     println!();
     println!(
-        "{} Downloaded {} GGUF shards",
+        "{} Ready {} GGUF shards",
         "✓".green(),
         shard_files.len().to_string().yellow()
     );
-
-    // #1893 criterion 2: merge the parts into one loadable GGUF so the existing
-    // single-file loader runs the model unchanged ("without manual
-    // pre-stitching").
-    let part_paths: Vec<std::path::PathBuf> =
-        shard_files.iter().map(|f| cache_dir.join(f)).collect();
-    let merged_path = cache_dir.join("model.gguf");
-    match aprender::format::gguf::merge_gguf_shards(&part_paths, &merged_path) {
-        Ok(()) => {
-            // The merged model supersedes the parts — delete them so the model
-            // doesn't occupy ~2× its size on disk indefinitely.
-            for part in &part_paths {
-                if let Err(e) = std::fs::remove_file(part) {
-                    eprintln!(
-                        "  {} could not remove shard {} ({e})",
-                        "!".yellow(),
-                        part.display()
-                    );
-                }
-            }
-            println!(
-                "  {} merged {} parts → model.gguf",
-                "✓".green(),
-                shard_files.len().to_string().yellow()
-            );
-            println!("  Path: {}", merged_path.display().to_string().green());
-            println!();
-            println!("{}", "Usage:".cyan().bold());
-            println!("  apr run {}", merged_path.display());
-            println!("  apr serve {}", merged_path.display());
-        }
-        Err(e) => {
-            // Honest failure: the individual parts are NOT independently
-            // runnable, so do not point `apr run` at one of them.
-            eprintln!("  {} could not assemble the sharded model: {e}", "✗".red());
-            eprintln!(
-                "  The {} parts were downloaded to {} but cannot be run \
-                 individually. Please file an issue (#1893) with the model name.",
-                shard_files.len(),
-                cache_dir.display()
-            );
-            return Err(CliError::ValidationFailed(format!(
-                "sharded GGUF merge failed: {e}"
-            )));
-        }
-    }
+    println!("  Path: {}", first_shard.display().to_string().green());
+    println!();
+    println!("{}", "Usage:".cyan().bold());
+    println!("  apr run {}", first_shard.display());
+    println!("  apr serve {}", first_shard.display());
     Ok(())
 }
 
@@ -555,7 +516,7 @@ fn download_index_if_needed(base_url: &str, index_path: &Path, force: bool) -> R
 }
 
 /// Load existing shard manifest for cache-hit verification (GH-213).
-fn load_existing_manifest(manifest_path: &Path, force: bool) -> Option<ShardManifest> {
+pub(crate) fn load_existing_manifest(manifest_path: &Path, force: bool) -> Option<ShardManifest> {
     if force || !manifest_path.exists() {
         return None;
     }
@@ -565,7 +526,7 @@ fn load_existing_manifest(manifest_path: &Path, force: bool) -> Option<ShardMani
 }
 
 /// Download all shards, collecting checksums for the manifest.
-fn download_all_shards(
+pub(crate) fn download_all_shards(
     cache_dir: &Path,
     base_url: &str,
     shard_files: &[String],
@@ -716,7 +677,7 @@ fn download_companion_files(cache_dir: &Path, base_url: &str, force: bool) -> Re
 }
 
 /// Write shard manifest with BLAKE3 checksums for integrity verification.
-fn write_shard_manifest(
+pub(crate) fn write_shard_manifest(
     manifest_path: &Path,
     org: &str,
     repo: &str,
