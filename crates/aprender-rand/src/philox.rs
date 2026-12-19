@@ -1,6 +1,6 @@
 //! Philox 4x32-10 counter-based RNG.
 //!
-//! # Contract: rand-philox-v1.yaml
+//! # Contract: rand-counter-v1.yaml
 //!
 //! Philox is a counter-based PRNG from Salmon et al. (SC 2011).
 //! It uses 10 rounds of multiplication and XOR to produce 4 u32s

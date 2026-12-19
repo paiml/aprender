@@ -1375,3 +1375,193 @@ fn falsify_dense_f32_nan_is_kept_or_skipped_as_stated() {
     let skipped = lu_factorize(&[2.0, 1.0, f32::NAN, 1.0], 2).expect("2.0 is the pivot");
     assert_eq!(skipped.pivot, [0, 1]);
 }
+
+// ============================================================================
+// dense-blas3-qr-trsm-f32-v1.yaml falsification tests
+// ============================================================================
+
+#[test]
+fn falsify_blas3_f32_syrk_and_syr2k_exact() {
+    use crate::blas3::{syr2k, syrk};
+    let a = [1.0, 2.0, 3.0, 4.0_f32];
+    let mut c = [1.0_f32; 4];
+    syrk(&a, &mut c, 2, 2, 2.0, 3.0).expect("lengths agree");
+    assert_eq!(c, [13.0, 25.0, 25.0, 53.0]);
+    let identity = [1.0, 0.0, 0.0, 1.0_f32];
+    let mut c = [0.0_f32; 4];
+    syr2k(&a, &identity, &mut c, 2, 2, 1.0, 0.0).expect("lengths agree");
+    assert_eq!(c, [2.0, 5.0, 5.0, 8.0]);
+    // alpha = 0 and beta = 1 leave C as it was.
+    let mut c = [7.0, 8.0, 9.0, 10.0_f32];
+    syrk(&a, &mut c, 2, 2, 0.0, 1.0).expect("lengths agree");
+    assert_eq!(c, [7.0, 8.0, 9.0, 10.0]);
+}
+
+#[test]
+fn falsify_blas3_f32_trmm_and_symm_exact() {
+    use crate::blas3::{symm, trmm};
+    // The 9 is above the diagonal, and trmm does not read it.
+    let a = [2.0, 9.0, 3.0, 4.0_f32];
+    let mut b = [1.0, 2.0, 3.0, 4.0_f32];
+    trmm(&a, &mut b, 2, 2, 2.0).expect("lengths agree");
+    assert_eq!(b, [4.0, 8.0, 30.0, 44.0]);
+    let a = [1.0, 2.0, 2.0, 3.0_f32];
+    let mut c = [1.0, 1.0_f32];
+    symm(&a, &[1.0, 2.0], &mut c, 2, 1, 2.0, 1.0).expect("lengths agree");
+    assert_eq!(c, [11.0, 17.0]);
+    // symm reads all of A as stored: this A is not symmetric.
+    let mut c = [0.0, 0.0_f32];
+    symm(&[1.0, 2.0, 5.0, 3.0], &[1.0, 2.0], &mut c, 2, 1, 1.0, 0.0).expect("lengths agree");
+    assert_eq!(c, [5.0, 11.0]);
+}
+
+#[test]
+fn falsify_blas3_f32_bad_lengths_are_typed_errors() {
+    use crate::blas3::{symm, syr2k, syrk, trmm};
+    use crate::SolverError::BufferLengthMismatch;
+    let (four, three) = ([1.0_f32; 4], [1.0_f32; 3]);
+    let mut c = [5.0_f32; 4];
+    let mut short = [5.0_f32; 3];
+    assert!(matches!(
+        syrk(&three, &mut c, 2, 2, 1.0, 0.0),
+        Err(BufferLengthMismatch { .. })
+    ));
+    assert!(matches!(
+        syrk(&four, &mut short, 2, 2, 1.0, 0.0),
+        Err(BufferLengthMismatch { .. })
+    ));
+    assert!(matches!(
+        syr2k(&four, &three, &mut c, 2, 2, 1.0, 0.0),
+        Err(BufferLengthMismatch { .. })
+    ));
+    assert!(matches!(
+        syr2k(&three, &four, &mut c, 2, 2, 1.0, 0.0),
+        Err(BufferLengthMismatch { .. })
+    ));
+    assert!(matches!(
+        syr2k(&four, &four, &mut short, 2, 2, 1.0, 0.0),
+        Err(BufferLengthMismatch { .. })
+    ));
+    assert!(matches!(
+        trmm(&three, &mut c, 2, 2, 1.0),
+        Err(BufferLengthMismatch { .. })
+    ));
+    assert!(matches!(
+        trmm(&four, &mut short, 2, 2, 1.0),
+        Err(BufferLengthMismatch { .. })
+    ));
+    assert!(matches!(
+        symm(&three, &four, &mut c, 2, 2, 1.0, 0.0),
+        Err(BufferLengthMismatch { .. })
+    ));
+    assert!(matches!(
+        symm(&four, &three, &mut c, 2, 2, 1.0, 0.0),
+        Err(BufferLengthMismatch { .. })
+    ));
+    assert!(matches!(
+        symm(&four, &four, &mut short, 2, 2, 1.0, 0.0),
+        Err(BufferLengthMismatch { .. })
+    ));
+    // Nothing was written.
+    assert_eq!(c, [5.0; 4]);
+    assert_eq!(short, [5.0; 3]);
+}
+
+#[test]
+fn falsify_qr_f32_exact_factor_and_solve() {
+    let qr = qr_factorize(&[0.0, 1.0, 2.0, 3.0_f32], 2, 2).expect("square");
+    assert_eq!(qr.extract_r(), [-2.0, -3.0, 0.0, 1.0]);
+    assert_eq!(qr.extract_q(), [0.0, 1.0, -1.0, 0.0]);
+    assert_eq!(qr.solve(&[2.0, 8.0]).expect("full rank"), [1.0, 2.0]);
+    // Two rows and one column: R is 1 by 1 and Q is 2 by 2.
+    let tall = qr_factorize(&[0.0, 2.0_f32], 2, 1).expect("tall");
+    assert_eq!(tall.extract_r(), [-2.0]);
+    assert_eq!(tall.extract_q(), [0.0, -1.0, -1.0, 0.0]);
+    assert_eq!(tall.solve(&[0.0, 6.0]).expect("full rank"), [3.0]);
+}
+
+#[test]
+fn falsify_qr_f32_errors_and_rank_deficiency() {
+    use crate::SolverError::{DimensionMismatch, NotSquare, QrNotTallSkinny, SingularMatrix};
+    assert!(matches!(
+        qr_factorize(&[1.0_f32; 2], 1, 2),
+        Err(QrNotTallSkinny { m: 1, n: 2 })
+    ));
+    assert!(matches!(
+        qr_factorize(&[1.0_f32; 3], 2, 2),
+        Err(NotSquare { rows: 2, cols: 2 })
+    ));
+    let qr = qr_factorize(&[0.0, 1.0, 2.0, 3.0_f32], 2, 2).expect("square");
+    assert!(matches!(qr.solve(&[1.0]), Err(DimensionMismatch { .. })));
+    // A zero matrix factors, and solve refuses at the last row.
+    let zero = qr_factorize(&[0.0_f32; 4], 2, 2).expect("factors");
+    assert!(matches!(zero.solve(&[1.0, 1.0]), Err(SingularMatrix(1))));
+    let rank_one = qr_factorize(&[1.0, 0.0, 0.0, 0.0_f32], 2, 2).expect("factors");
+    assert!(matches!(
+        rank_one.solve(&[1.0, 1.0]),
+        Err(SingularMatrix(1))
+    ));
+    // No column at all: Q is the identity and the solution is empty.
+    let none = qr_factorize(&[], 2, 0).expect("no columns");
+    assert!(none.extract_r().is_empty());
+    assert_eq!(none.extract_q(), [1.0, 0.0, 0.0, 1.0]);
+    assert!(none
+        .solve(&[1.0, 2.0])
+        .expect("nothing to solve")
+        .is_empty());
+}
+
+#[test]
+fn falsify_trsm_f32_exact_lower_upper_and_unit() {
+    use DiagonalType::{NonUnit, Unit};
+    use TriangularSide::{Lower, Upper};
+    // The 9 is outside the triangle named, and is not read.
+    let lower = trsm(
+        &[2.0, 9.0, 3.0, 4.0_f32],
+        &[2.0, 4.0, 15.0, 22.0],
+        2,
+        2,
+        Lower,
+        NonUnit,
+    )
+    .expect("not singular");
+    assert_eq!(lower.x, [1.0, 2.0, 3.0, 4.0]);
+    assert_eq!((lower.n, lower.nrhs), (2, 2));
+    let upper =
+        trsm(&[2.0, 3.0, 9.0, 4.0_f32], &[8.0, 8.0], 2, 1, Upper, NonUnit).expect("not singular");
+    assert_eq!(upper.x, [1.0, 2.0]);
+    // With a unit diagonal the stored diagonal, here 7 and 0, is not read.
+    let unit = trsm(&[7.0, 9.0, 3.0, 0.0_f32], &[1.0, 5.0], 2, 1, Lower, Unit).expect("unit");
+    assert_eq!(unit.x, [1.0, 2.0]);
+}
+
+#[test]
+fn falsify_trsm_f32_errors_and_what_is_not_refused() {
+    use crate::SolverError::{DimensionMismatch, SingularMatrix};
+    use DiagonalType::NonUnit;
+    use TriangularSide::{Lower, Upper};
+    assert!(matches!(
+        trsm(&[1.0_f32; 3], &[1.0; 2], 2, 1, Lower, NonUnit),
+        Err(DimensionMismatch { .. })
+    ));
+    assert!(matches!(
+        trsm(&[1.0_f32; 4], &[1.0; 3], 2, 1, Lower, NonUnit),
+        Err(DimensionMismatch { .. })
+    ));
+    // Both diagonal entries are zero: Lower meets row 0 first, Upper row 1.
+    let zero = [0.0_f32; 4];
+    assert!(matches!(
+        trsm(&zero, &[1.0; 2], 2, 1, Lower, NonUnit),
+        Err(SingularMatrix(0))
+    ));
+    assert!(matches!(
+        trsm(&zero, &[1.0; 2], 2, 1, Upper, NonUnit),
+        Err(SingularMatrix(1))
+    ));
+    // No column: nothing is solved and nothing is refused.
+    let none = trsm(&zero, &[], 2, 0, Lower, NonUnit).expect("no column");
+    assert!(none.x.is_empty());
+    // A NaN on the diagonal is not refused.
+    let nan = trsm(&[f32::NAN], &[1.0], 1, 1, Lower, NonUnit).expect("not refused");
+    assert!(nan.x[0].is_nan());
+}

@@ -43,6 +43,7 @@ mod complex;
 mod error;
 mod fft3d;
 mod stockham;
+mod trig;
 
 #[cfg(test)]
 mod tests;

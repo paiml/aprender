@@ -12,7 +12,7 @@
 use crate::complex::Complex;
 use crate::error::FftError;
 use crate::stockham::FftPlan;
-use std::f64::consts::PI;
+use crate::trig::turn;
 
 /// Arbitrary-length FFT using Bluestein's algorithm.
 ///
@@ -69,13 +69,17 @@ pub fn bluestein_fft(
 }
 
 /// Precompute chirp factors: chirp[n] = exp(sign · i·π·n²/N).
+///
+/// The angle is `n² mod 2N` parts in `2N` of a turn, reduced in whole
+/// numbers, so a large `n` loses no accuracy and the table has the same
+/// bits on every host.
 fn precompute_chirp(n: usize, sign: f64) -> Vec<Complex> {
-    let nf = n as f64;
+    let den = 2 * n as u128;
     (0..n)
         .map(|k| {
-            let kf = k as f64;
-            let angle = sign * PI * kf * kf / nf;
-            Complex::new(angle.cos() as f32, angle.sin() as f32)
+            let k = k as u128;
+            let (cos, sin) = turn(k * k, den);
+            Complex::new(cos as f32, (sign * sin + 0.0) as f32)
         })
         .collect()
 }
