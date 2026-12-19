@@ -69,7 +69,7 @@ const Q4K_SUBGROUP_BODY: &str = r#"
 @group(0) @binding(2) var<storage, read_write> y: array<f32>;
 struct Q4kParams { n: u32, k: u32, num_superblocks: u32, _pad: u32 }
 @group(0) @binding(3) var<uniform> params: Q4kParams;
-var<workgroup> sg_partials: array<f32, 32>;
+var<workgroup> sg_partials: array<f32, 64>;
 fn read_u8(base: u32, off: u32) -> u32 { return (w_q4k[base + off / 4u] >> ((off % 4u) * 8u)) & 0xFFu; }
 @compute @workgroup_size(256)
 fn main(
@@ -139,7 +139,7 @@ fn q8_row_acc(row: u32, tid: u32) -> f32 {
 "#;
 
 const Q8_0_SUBGROUP_MAIN: &str = r#"
-var<workgroup> sg_partials: array<f32, 32>;
+var<workgroup> sg_partials: array<f32, 64>;
 @compute @workgroup_size(256)
 fn main(
     @builtin(workgroup_id) wg_id: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,

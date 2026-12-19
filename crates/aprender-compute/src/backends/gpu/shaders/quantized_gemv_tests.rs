@@ -25,4 +25,9 @@ fn mhw_wgpu_02_q8_0_block_stride_matches_gguf_spec() {
     // Q8_0 block = 2 bytes f16 scale + 32 bytes i8 = 34 bytes
     assert!(sg.q8_0_gemv_wgsl().contains("34u"));
     assert!(wg.q8_0_gemv_wgsl().contains("34u"));
+    // WebGPU allows subgroup_size == 4 -> 256 / 4 = 64 partials; array<f32, 32> would overflow
+    assert!(sg.q4k_gemv_wgsl().contains("sg_partials: array<f32, 64>"));
+    assert!(!sg.q4k_gemv_wgsl().contains("sg_partials: array<f32, 32>"));
+    assert!(sg.q8_0_gemv_wgsl().contains("sg_partials: array<f32, 64>"));
+    assert!(!sg.q8_0_gemv_wgsl().contains("sg_partials: array<f32, 32>"));
 }
