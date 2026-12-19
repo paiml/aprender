@@ -733,7 +733,6 @@ dependencies = [
  "rand 0.9.4",
  "rayon",
  "rusqlite",
- "rustc-hash 2.1.2",
  "serde",
  "serde-saphyr",
  "serde-wasm-bindgen",
@@ -1526,7 +1525,6 @@ name = "aprender-shell"
 version = "0.81.0"
 dependencies = [
  "aprender-core",
- "clap",
  "criterion 0.7.0",
  "dirs",
  "proptest",
@@ -2071,7 +2069,6 @@ version = "0.81.0"
 dependencies = [
  "aprender-zram-core",
  "proptest",
- "thiserror 2.0.18",
 ]
 
 [[package]]

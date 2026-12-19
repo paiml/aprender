@@ -45,7 +45,6 @@ rayon = { version = "1.8", optional = true }  # CPU parallelism (for spawn_block
 
 # Key-value store (Phase 6)
 dashmap = "6.0"  # Lock-free concurrent hashmap for MemoryKvStore
-rustc-hash = "2.0"  # Fast FxHash for SIMD-friendly key hashing
 
 # Compression for KV cache (GH-5) - via batuta-common shared module
 batuta-common = { workspace = true }
