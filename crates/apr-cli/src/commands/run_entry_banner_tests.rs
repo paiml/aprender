@@ -73,4 +73,53 @@ fn run_banners_and_completion_go_to_stderr_while_stdout_is_pure_tokens() {
     assert!(!p_err_s.contains("hello world"), "{p_err_s}");
     assert!(p_err_s.contains("Completed in 0.50s"), "{p_err_s}");
     assert!(p_err_s.contains("(downloaded)"), "{p_err_s}");
+
+    // JSON mode through print_run_output_to: valid JSON on stdout, empty stderr
+    let mut j_out = Vec::new();
+    let mut j_err = Vec::new();
+    print_run_output_to(
+        &res,
+        "model.gguf",
+        "json",
+        16,
+        false,
+        false,
+        false,
+        &mut j_out,
+        &mut j_err,
+    )
+    .expect("print_run_output_to json");
+    let j_val: serde_json::Value = serde_json::from_slice(&j_out).expect("valid json on stdout");
+    assert_eq!(j_val["text"], "hello world");
+    assert!(
+        j_err.is_empty(),
+        "stderr must be empty in json mode: {}",
+        String::from_utf8_lossy(&j_err)
+    );
+
+    // CPU-fallback notice must go to stderr, never stdout
+    let mut fb_res = res;
+    fb_res.gpu_attempted = Some(true);
+    let mut fb_out = Vec::new();
+    let mut fb_err = Vec::new();
+    print_run_output_to(
+        &fb_res,
+        "model.gguf",
+        "text",
+        16,
+        false,
+        false,
+        true,
+        &mut fb_out,
+        &mut fb_err,
+    )
+    .expect("print_run_output_to fallback");
+    let fb_out_s = String::from_utf8(fb_out).expect("utf8");
+    let fb_err_s = String::from_utf8(fb_err).expect("utf8");
+    assert_eq!(fb_out_s, "hello world\n");
+    assert!(
+        fb_err_s.contains("CPU") || fb_err_s.contains("fallback"),
+        "expected fallback notice on stderr: {fb_err_s}"
+    );
+    assert!(!fb_err_s.contains("hello world"), "{fb_err_s}");
 }
