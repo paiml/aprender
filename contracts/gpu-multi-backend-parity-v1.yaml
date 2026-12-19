@@ -228,7 +228,7 @@ qa_gate:
   - no_silent_fallback
   - q4k_bandwidth_advantage
   pass_criteria: Pure-Rust f64 oracle parity >= 0.999 AND SHACL receipt gate passes (zero Python)
-  falsification: Request explicit --backend without hardware, verify fail-closed Err; compare GPU logits vs pure-Rust f64 oracle (cosine < 0.999 fails closed); run bash scripts/contracts_gate.sh lint shapes regen
+  falsification: bash scripts/verify_mhw_receipts.sh --self-test && bash scripts/contracts_gate.sh lint shapes regen
 enforcement:
   parity_gate:
     description: Cosine similarity >= 0.999 and top-1 match between GPU and pure-Rust f64 oracle
