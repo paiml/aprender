@@ -122,4 +122,44 @@ fn run_banners_and_completion_go_to_stderr_while_stdout_is_pure_tokens() {
         "expected fallback notice on stderr: {fb_err_s}"
     );
     assert!(!fb_err_s.contains("hello world"), "{fb_err_s}");
+
+    // FUJ-04 R5: live wiring of Qwen4 split pp/tg metrics into BOTH stderr banner and --json output
+    let m =
+        crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics::from_phases(64, 100.0, 32, 500.0)
+            .expect("valid metrics");
+    crate::commands::qwen4_bench_metrics::set_last_qwen4_metrics(Some(m));
+    let (mut t_out, mut t_err) = (Vec::new(), Vec::new());
+    print_run_output_to(
+        &fb_res, "q4.gguf", "text", 32, false, false, false, &mut t_out, &mut t_err,
+    )
+    .expect("text with metrics");
+    assert_eq!(String::from_utf8(t_out).expect("utf8"), "hello world\n");
+    let t_err_s = String::from_utf8(t_err).expect("utf8");
+    assert!(
+        t_err_s.contains(
+            "[apr] pp=640.00 tok/s (64 tok, 100.00 ms) tg=64.00 tok/s (32 tok, 500.00 ms)"
+        ),
+        "{t_err_s}"
+    );
+
+    crate::commands::qwen4_bench_metrics::set_last_qwen4_metrics(Some(m));
+    let (mut qj_out, mut qj_err) = (Vec::new(), Vec::new());
+    print_run_output_to(
+        &fb_res,
+        "q4.gguf",
+        "json",
+        32,
+        false,
+        false,
+        false,
+        &mut qj_out,
+        &mut qj_err,
+    )
+    .expect("json with metrics");
+    let qj: serde_json::Value = serde_json::from_slice(&qj_out).expect("valid q4 json");
+    assert_eq!(qj["pp_tok_s"], 640.0);
+    assert_eq!(qj["tg_tok_s"], 64.0);
+    assert_eq!(qj["prefill_ms"], 100.0);
+    assert_eq!(qj["decode_ms"], 500.0);
+    assert!(qj_err.is_empty());
 }

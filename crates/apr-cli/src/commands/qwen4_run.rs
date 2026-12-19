@@ -103,12 +103,11 @@ impl Qwen4CpuSession {
         )
     }
 
-    /// Q4-VERB-05: Generate greedily while timing prefill (`pp`) and decode (`tg`) separately.
+    /// Q4-VERB-05 / FUJ-04: Generate greedily with real per-token callback streaming and split `pp`/`tg` timing.
     #[rustfmt::skip]
-    pub(crate) fn generate_timed(
-        &mut self, prompt: &str, max_tokens: usize,
+    pub(crate) fn generate_timed_streaming<C: FnMut(u32)>(
+        &mut self, prompt: &str, max_tokens: usize, on_token: C,
     ) -> Result<(Vec<u32>, crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics)> {
-        use crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics;
         use realizar::qwen4_p1_state::MVP1_STATE_MAX_CTX;
         if prompt.is_empty() { return Err(CliError::ValidationFailed("Qwen4 prompt must not be empty".into())); }
         let prompt_tokens = self.gguf.encode(prompt).filter(|ts| !ts.is_empty() && ts.iter().all(|&t| t < self.n_vocab))
@@ -118,9 +117,19 @@ impl Qwen4CpuSession {
         }
         let (eos, budget) = (self.gguf.eos_token_id().filter(|&e| e < self.n_vocab), max_tokens.min(MVP1_STATE_MAX_CTX - prompt_tokens.len()));
         self.runner.reset();
-        crate::commands::qwen4_bench_metrics::run_timed_phases(&prompt_tokens, budget, eos, |tok| {
+        let (gen, m) = crate::commands::qwen4_bench_metrics::run_timed_phases_streaming(&prompt_tokens, budget, eos, |tok| {
             self.runner.forward_token(tok).map_err(|e| CliError::ValidationFailed(format!("Qwen4 forward failed: {e}")))
-        })
+        }, on_token)?;
+        crate::commands::qwen4_bench_metrics::set_last_qwen4_metrics(Some(m));
+        Ok((gen, m))
+    }
+
+    /// Q4-VERB-05: Generate greedily while timing prefill (`pp`) and decode (`tg`) separately.
+    #[rustfmt::skip]
+    pub(crate) fn generate_timed(
+        &mut self, prompt: &str, max_tokens: usize,
+    ) -> Result<(Vec<u32>, crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics)> {
+        self.generate_timed_streaming(prompt, max_tokens, |_| {})
     }
 }
 

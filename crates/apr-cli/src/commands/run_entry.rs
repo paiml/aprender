@@ -870,7 +870,7 @@ fn write_run_banners(
     writeln!(err, "Source: {source}")
 }
 
-/// FUJ-04: Write pure generated text to `out` (stdout) and completion timing to `err` (stderr).
+/// FUJ-04: Write pure generated text to `out` (stdout) and completion + split `pp`/`tg` timing to `err` (stderr).
 fn write_run_text_result(
     out: &mut impl std::io::Write,
     err: &mut impl std::io::Write,
@@ -879,6 +879,9 @@ fn write_run_text_result(
     cached: bool,
 ) -> std::io::Result<()> {
     writeln!(out, "{text}")?;
+    if let Some(m) = crate::commands::qwen4_bench_metrics::take_last_qwen4_metrics() {
+        writeln!(err, "{}", m.format_stderr_timing_banner(None))?;
+    }
     writeln!(
         err,
         "Completed in {:.2}s {}",
@@ -965,7 +968,7 @@ fn build_final_json(
     let tok_per_sec = effective_tok_per_sec(result, tokens_generated);
     // GH-250: Include generated token IDs for parity checking
     let tokens_json = result.generated_tokens.as_deref().unwrap_or(&[]);
-    serde_json::json!({
+    let mut json = serde_json::json!({
         "model": source,
         "text": result.text,
         "tokens": tokens_json,
@@ -1044,7 +1047,14 @@ fn build_final_json(
         "error": run_error_json(result, accel_forced),
         "apr_version": env!("CARGO_PKG_VERSION"),
         "apr_commit": option_env!("APR_GIT_SHA").unwrap_or("unknown"),
-    })
+    });
+    if let (Some(m), Some(obj)) = (
+        crate::commands::qwen4_bench_metrics::take_last_qwen4_metrics(),
+        json.as_object_mut(),
+    ) {
+        m.insert_run_telemetry_json(None, obj);
+    }
+    json
 }
 
 /// Emit one JSON line per generated token plus a terminal `final` blob.
