@@ -46,21 +46,51 @@ fn rdna1_w5700x_and_rdna3_rx7700s_route_radv_or_rocm_with_wave32() {
         }
     );
 
-    // CDNA MI300X (gfx942) uses Wave64.
+    // CDNA MI300X (gfx942) uses Wave64; `+` and `_` charset suffixes also accepted.
     let mi300 = select_amd_dispatch(
-        "gfx942",
+        "gfx942:sramecc+",
         "AMD Instinct MI300X",
         Some("libamdhip64.so.6"),
         false,
         true,
     )
-    .expect("CDNA Wave64");
+    .expect("CDNA Wave64 with + suffix");
     assert_eq!(
         mi300,
         AmdDispatchRoute::RocmHipNative {
             arch: AmdArch::CdnaWave64,
             wavefront_size: 64,
             hip_lib_path: "libamdhip64.so.6".into(),
+        }
+    );
+    assert_eq!(
+        AmdArch::from_gcn_arch("gfx1100_0").expect("_ suffix"),
+        AmdArch::Rdna3Gfx11
+    );
+
+    // Unforced request with HIP present still prefers native ROCm/HIP over RADV.
+    let unforced_hip = select_amd_dispatch(
+        "gfx1102",
+        "AMD Radeon RX 7700S",
+        Some("libamdhip64.so.6"),
+        true,
+        false,
+    )
+    .expect("unforced HIP wins over RADV");
+    assert!(matches!(
+        unforced_hip,
+        AmdDispatchRoute::RocmHipNative { .. }
+    ));
+
+    // CDNA with RADV ready and no HIP routes to RadvVulkanQuantized with Wave64.
+    let cdna_radv =
+        select_amd_dispatch("gfx90a", "AMD MI250", None, true, false).expect("CDNA RADV route");
+    assert_eq!(
+        cdna_radv,
+        AmdDispatchRoute::RadvVulkanQuantized {
+            arch: AmdArch::CdnaWave64,
+            device_name: "AMD MI250".into(),
+            wavefront_size: 64,
         }
     );
 }
@@ -75,20 +105,32 @@ fn explicit_rocm_without_hip_and_traversal_arch_fail_closed() {
         "got {err:?}"
     );
     assert_eq!(err.exit_code_value(), 14);
+    assert!(err.to_string().contains("libamdhip64.so"), "got {err}");
 
     // Blank hip_lib_path treated as absent -> fails closed when explicit_rocm=true.
     let blank = select_amd_dispatch("gfx1102", "AMD Radeon RX 7700S", Some("   "), true, true)
         .expect_err("blank hip path");
     assert_eq!(blank.exit_code_value(), 14);
 
-    // Neither HIP nor RADV ready -> exit 14.
+    // Neither HIP nor RADV ready -> exit 14 with clear message.
     let none = select_amd_dispatch("gfx1010", "AMD Radeon Pro W5700X", None, false, false)
         .expect_err("no runtime");
     assert_eq!(none.exit_code_value(), 14);
+    assert!(
+        none.to_string().contains("no ROCm/HIP or RADV Vulkan"),
+        "got {none}"
+    );
 
-    // Path traversal / invalid / unsupported gcnArchName rejected.
+    // Path traversal / empty / unsupported gcnArchName (incl. gfx1030 RDNA2) rejected.
     assert!(AmdArch::from_gcn_arch("gfx1102/../../evil").is_err());
-    assert!(AmdArch::from_gcn_arch("").is_err());
+    let empty_err = AmdArch::from_gcn_arch("").expect_err("empty arch");
+    assert_eq!(empty_err.exit_code_value(), 4);
+    assert!(
+        empty_err.to_string().contains("invalid AMD gcnArchName"),
+        "got {empty_err}"
+    );
+    let rdna2 = AmdArch::from_gcn_arch("gfx1030").expect_err("gfx1030 not gfx101*");
+    assert_eq!(rdna2.exit_code_value(), 14);
     let unk = AmdArch::from_gcn_arch("gfx803").expect_err("unsupported arch");
     assert_eq!(unk.exit_code_value(), 14);
 }
