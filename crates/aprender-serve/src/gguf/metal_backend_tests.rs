@@ -61,4 +61,11 @@ fn mhw_metal_01_refuses_unaligned_overflow_and_oom() {
     assert!(MetalMmapPlan::build(0x4000, 0, 1024 * 1024, vec![]).is_err());
     assert!(MetalMmapPlan::build(0x4000, usize::MAX - 1, 1024 * 1024, vec![]).is_err());
     assert!(MetalMmapPlan::build(0x4000, 20 * 1024 * 1024, 16 * 1024 * 1024, vec![]).is_err());
+    // Slice offset + len overflow must fail closed (never wrap to 0)
+    let ov_slice = vec![MetalTensorSlice {
+        name: "ov".into(),
+        byte_offset: usize::MAX - 1,
+        byte_len: 2,
+    }];
+    assert!(MetalMmapPlan::build(0x4000, 65536, 1024 * 1024, ov_slice).is_err());
 }
