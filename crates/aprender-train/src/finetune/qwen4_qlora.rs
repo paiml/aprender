@@ -1,5 +1,5 @@
-//! Q4-QLORA-05 (#8079): Qwen4 NF4 + LoRA CUDA training driver & honest telemetry
-//! wrapping `trueno_gpu::kernels::Qwen4QloraLayer` for `apr finetune --method qlora`.
+//! Q4-QLORA-08 (#8079): Qwen4 NF4 + LoRA Tensor Core CUDA training driver & honest telemetry
+//! wrapping `trueno_gpu::kernels::Qwen4QloraTensorCoreLayer` for `apr finetune --qlora`.
 use serde::Serialize;
 
 /// Validated Qwen4 QLoRA layer training configuration.
