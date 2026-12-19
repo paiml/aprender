@@ -27,6 +27,9 @@ impl SloMetrics {
 
     #[allow(clippy::cast_possible_truncation)]
     pub(crate) fn record_tpot(&self, decode_tokens: u64, decode_duration: Duration) {
+        if decode_tokens == 0 {
+            return;
+        }
         self.tpot_total_us
             .fetch_add(decode_duration.as_micros() as u64, Ordering::Relaxed);
         self.tpot_tokens.fetch_add(decode_tokens, Ordering::Relaxed);
