@@ -400,3 +400,96 @@ fn t() {
     assert_eq!(findings.len(), 1, "findings: {findings:?}");
     assert!(findings[0].message.contains("crates/demo/src/lib.rs::max"));
 }
+
+#[test]
+fn clears_outer_imports_on_mod_entry_and_restores_all_use_state_after_mod_and_fn() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("crates/demo/src")).unwrap();
+    std::fs::create_dir_all(root.join("crates/demo/tests")).unwrap();
+
+    std::fs::write(
+        root.join("crates/demo/src/lib.rs"),
+        r#"
+#[contract("demo-v1", equation = "e1")]
+pub fn leak_in_mod() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "e2")]
+pub fn mod_local_ok() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "e3")]
+pub fn fn_sibling_ok() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "e4")]
+pub fn mod_restore_glob() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "e5")]
+pub fn mod_restore_std() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "e6")]
+pub fn mod_alias_target() -> i32 { 0 }
+"#,
+    )
+    .unwrap();
+
+    // (1) Outer `use demo::leak_in_mod;` must be cleared on entry to `mod a { use std::cmp::*; ... }`
+    // (2) Outer `use std::cmp::mod_local_ok;` must be cleared on entry to `mod b { use demo::mod_local_ok; ... }`
+    // (3) Fn-local `use std::cmp::*;` in `fn a()` must not leak to sibling `fn b()`
+    // (4) Mod-local `use std::cmp::*;`, `use std::cmp::mod_restore_std;`, and `use demo::mod_alias_target as ghost;`
+    //     must all be restored on mod exit (killing dropping std_glob / std_mods / aliases from restore tuple).
+    std::fs::write(
+        root.join("crates/demo/tests/isolation.rs"),
+        r#"
+use demo::leak_in_mod;
+mod a {
+    use std::cmp::*;
+    #[test]
+    fn t() { let _ = leak_in_mod(1, 2); }
+}
+
+use std::cmp::mod_local_ok;
+mod b {
+    use demo::mod_local_ok;
+    #[test]
+    fn t() { let _ = mod_local_ok(); }
+}
+
+fn fn_with_std_glob() {
+    use std::cmp::*;
+    let _ = fn_sibling_ok(1, 2);
+}
+#[test]
+fn sibling_after_fn_glob() {
+    let _ = fn_sibling_ok();
+}
+
+mod c {
+    use std::cmp::*;
+    use std::cmp::mod_restore_std;
+    use demo::mod_alias_target as ghost;
+}
+#[test]
+fn after_mod_c() {
+    let _ = mod_restore_glob();
+    let _ = mod_restore_std();
+    let _ = ghost();
+}
+"#,
+    )
+    .unwrap();
+
+    let (gate, findings) = run_unlinked_contract_dir_gate(root);
+    assert!(!gate.passed);
+    let msgs: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+    assert_eq!(
+        findings.len(),
+        2,
+        "expected only leak_in_mod & mod_alias_target unlinked, got: {msgs:?}"
+    );
+    assert!(msgs.iter().any(|m| m.contains("leak_in_mod")));
+    assert!(msgs.iter().any(|m| m.contains("mod_alias_target")));
+    assert!(!msgs.iter().any(|m| m.contains("mod_local_ok")));
+    assert!(!msgs.iter().any(|m| m.contains("fn_sibling_ok")));
+    assert!(!msgs.iter().any(|m| m.contains("mod_restore_glob")));
+    assert!(!msgs.iter().any(|m| m.contains("mod_restore_std")));
+}

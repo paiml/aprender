@@ -87,14 +87,15 @@ impl CallerRefs {
             }
         }
     }
+    fn with_scope(&mut self, f: impl FnOnce(&mut Self)) { let s = (std::mem::take(&mut self.locals), self.imported.clone(), self.aliases.clone(), self.std_mods.clone(), self.std_glob); f(self); (self.locals, self.imported, self.aliases, self.std_mods, self.std_glob) = s; }
 }
 #[rustfmt::skip]
 impl<'ast> Visit<'ast> for CallerRefs {
-    fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) { let s = (self.imported.clone(), self.aliases.clone(), self.std_mods.clone(), self.std_glob); visit::visit_item_mod(self, m); (self.imported, self.aliases, self.std_mods, self.std_glob) = s; }
+    fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) { let s = (std::mem::take(&mut self.imported), std::mem::take(&mut self.aliases), std::mem::take(&mut self.std_mods), std::mem::take(&mut self.std_glob)); visit::visit_item_mod(self, m); (self.imported, self.aliases, self.std_mods, self.std_glob) = s; }
     fn visit_item_use(&mut self, u: &'ast syn::ItemUse) { collect_use_info(&u.tree, false, self); }
-    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) { let s = std::mem::take(&mut self.locals); visit::visit_item_fn(self, f); self.locals = s; }
-    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) { let s = std::mem::take(&mut self.locals); visit::visit_impl_item_fn(self, f); self.locals = s; }
-    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) { let s = std::mem::take(&mut self.locals); visit::visit_trait_item_fn(self, f); self.locals = s; }
+    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) { self.with_scope(|s| visit::visit_item_fn(s, f)); }
+    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) { self.with_scope(|s| visit::visit_impl_item_fn(s, f)); }
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) { self.with_scope(|s| visit::visit_trait_item_fn(s, f)); }
     fn visit_pat_ident(&mut self, p: &'ast syn::PatIdent) { self.locals.insert(p.ident.to_string()); visit::visit_pat_ident(self, p); }
     fn visit_item_impl(&mut self, n: &'ast syn::ItemImpl) {
         let old = self.impl_ty.take();
