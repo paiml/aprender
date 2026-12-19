@@ -154,6 +154,14 @@ fn mhw_hybrid_01_checked_overflow_and_pcie_ceiling_fail_closed() {
     assert_eq!(z.gpu_hot_experts, 2);
     assert_eq!(z.pcie_bytes_per_token, 0);
 
+    // cpu_cold_experts == 0 with ple_cpu_bytes > 0 still crosses PCIe (kills && -> || at :122)
+    let ple_only = HybridPlacementPlan::build(exact, 2048, 0, 250).expect("ple-only hybrid");
+    assert_eq!(ple_only.cpu_cold_experts, 0);
+    assert_eq!(
+        ple_only.pcie_bytes_per_token,
+        HybridPlacementPlan::MAX_PCIE_BYTES_PER_TOKEN
+    );
+
     // headroom > VRAM must fail closed (kills saturating_sub -> wrapping_sub)
     assert!(HybridPlacementPlan::build(exact, 512, 1024, 1024).is_err());
 
