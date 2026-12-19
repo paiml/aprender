@@ -2333,31 +2333,24 @@ impl<'a> Qwen35Model<'a> {
         let group_size = num_heads / num_kv_heads;
         let head_dim = self.head_dim;
 
+        let kv_stride = num_kv_heads * head_dim;
+        let scale = 1.0 / (head_dim as f32).sqrt();
+        let mut scores = vec![0.0; position + 1];
         for h in 0..num_heads {
             let kv_h = h / group_size;
             let q_h = &q[h * head_dim..(h + 1) * head_dim];
-
-            let mut scores = vec![0.0; position + 1];
-            for p in 0..=position {
-                let mut dot = 0.0;
-                let k_p = &k_cache[p * (num_kv_heads * head_dim) + kv_h * head_dim
-                    ..p * (num_kv_heads * head_dim) + (kv_h + 1) * head_dim];
-                for i in 0..head_dim {
-                    dot += q_h[i] * k_p[i];
-                }
-                scores[p] = dot / (head_dim as f32).sqrt();
-            }
-            crate::gguf::ops::softmax(&mut scores);
-
             let out_h = &mut attn_out_in[h * head_dim..(h + 1) * head_dim];
-            for p in 0..=position {
-                let w = scores[p];
-                let v_p = &v_cache[p * (num_kv_heads * head_dim) + kv_h * head_dim
-                    ..p * (num_kv_heads * head_dim) + (kv_h + 1) * head_dim];
-                for i in 0..head_dim {
-                    out_h[i] += w * v_p[i];
-                }
-            }
+            crate::gguf::inference::wasm_simd_attn::kv_attention_head_f32(
+                q_h,
+                k_cache,
+                v_cache,
+                kv_stride,
+                kv_h * head_dim,
+                position + 1,
+                scale,
+                &mut scores,
+                out_h,
+            );
         }
         // Output gate, as llama.cpp: attn_output * sigmoid(gate) before the output projection
         // (the attn_gated node). The gate split off the joint Q projection was never applied.

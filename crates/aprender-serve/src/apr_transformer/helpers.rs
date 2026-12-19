@@ -64,7 +64,13 @@ pub(crate) fn simd_dot_f32(a: &[f32], b: &[f32]) -> f32 {
         }
     }
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        return crate::gguf::kv_dot_f32(a, b);
+    }
+
     // Scalar fallback
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
 }
 
