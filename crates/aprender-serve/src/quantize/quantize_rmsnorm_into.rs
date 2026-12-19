@@ -346,7 +346,12 @@ unsafe fn horizontal_max_avx2(v: std::arch::x86_64::__m256) -> f32 {
 /// Returns (scales, quantized_values) where each block of 32 values
 /// has one f32 scale and 32 int8 quantized values.
 #[inline]
+#[allow(unreachable_code)]
 pub fn quantize_activations_q8_0(activations: &[f32]) -> (Vec<f32>, Vec<i8>) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        return super::wasm_simd_act::quantize_activations_q8_0_wasm_simd128(activations);
+    }
     let num_blocks = activations.len().div_ceil(32);
     let mut scales = Vec::with_capacity(num_blocks);
     let mut quants = Vec::with_capacity(num_blocks * 32);

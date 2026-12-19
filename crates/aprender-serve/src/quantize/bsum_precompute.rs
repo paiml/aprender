@@ -29,6 +29,7 @@ use crate::error::{RealizarError, Result};
 ///
 /// # Errors
 /// Returns error if buffer is too small.
+#[allow(unreachable_code)]
 pub fn precompute_q8k_bsums(q8k_quants: &[i8], num_superblocks: usize) -> Result<Vec<[i32; 8]>> {
     contract_pre_bsum!();
     let expected_len = num_superblocks * QK_K;
@@ -40,6 +41,14 @@ pub fn precompute_q8k_bsums(q8k_quants: &[i8], num_superblocks: usize) -> Result
                 q8k_quants.len()
             ),
         });
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        let bsums =
+            super::wasm_simd_act::precompute_q8k_bsums_wasm_simd128(q8k_quants, num_superblocks);
+        contract_post_bsum!(&bsums);
+        return Ok(bsums);
     }
 
     let mut bsums = Vec::with_capacity(num_superblocks);
