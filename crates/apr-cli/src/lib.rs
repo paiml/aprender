@@ -58,6 +58,8 @@ mod accel;
 
 mod commands;
 pub mod error;
+// UMD-02: exhaustive command classification for apr surface v1.2.
+pub mod invocation_classify;
 // Issue #8635 D4: merged LoRA logits vs unmerged adapter logits (CLI MergeEngine vs training LoRALayer).
 #[cfg(all(test, feature = "training"))]
 mod merge_logits_d4_tests;

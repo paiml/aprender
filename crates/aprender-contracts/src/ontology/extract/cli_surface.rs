@@ -23,7 +23,7 @@ use crate::ontology::rdf::{iri_path, Graph, Term, ONT_BASE, RDF_TYPE};
 
 pub const SCHEMA: &str = "apr-cli-surface/v1";
 /// Every schema this reader accepts: v1.1 adds `commands[].generates` (#3745 amendment 3, additive).
-pub const SCHEMAS: [&str; 2] = [SCHEMA, "apr-cli-surface/v1.1"];
+pub const SCHEMAS: [&str; 3] = [SCHEMA, "apr-cli-surface/v1.1", "apr-cli-surface/v1.2"];
 /// Every role v1 may carry (#3745 note + amendment 1).
 pub const ROLES: [&str; 8] = [
     "model",
