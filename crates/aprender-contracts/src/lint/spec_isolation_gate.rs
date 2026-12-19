@@ -10,48 +10,61 @@ pub const GATE: &str = "spec-isolation";
 /// Stable rule identifier (Rattle-Rigor Plan v2.0).
 pub const RULE_ID: &str = "PV-AXM-03";
 
-/// Return `true` when `raw` names a Rust test-only file path (`tests/`, `*_tests.rs`, `*_test.rs`).
-#[must_use]
 #[rustfmt::skip]
-pub fn is_test_only_path(raw: &str) -> bool {
-    let tok = raw.split_whitespace().next().unwrap_or("")
-        .trim_matches(|c| matches!(c, '"' | '\'' | '`'))
-        .trim_end_matches([',', ';', '.', ')']);
+fn is_test_only_token(raw_tok: &str) -> bool {
+    let tok = raw_tok.trim_matches(|c| matches!(c, '"' | '\'' | '`' | '(')).trim_end_matches([',', ';', '.', ')']);
+    if tok.contains("://") || tok.is_empty() { return false; }
+    if tok.starts_with("tests::") || tok.contains("::tests::") { return true; }
     let base = tok.split("::").next().unwrap_or(tok);
-    let base = match base.rfind(':') {
-        Some(i) if base[i + 1..].chars().next().is_some_and(|c| c.is_ascii_digit()) => &base[..i],
-        _ => base,
-    };
+    let base = match base.rfind(':') { Some(i) if base[i + 1..].chars().next().is_some_and(|c| c.is_ascii_digit()) => &base[..i], _ => base };
     let norm = base.replace('\\', "/");
-    if norm.contains("://") || norm.is_empty() { return false; }
-    norm.starts_with("tests/") || norm.contains("/tests/")
+    norm == "tests" || norm.ends_with("/tests") || norm.starts_with("tests/") || norm.contains("/tests/")
         || norm.ends_with("_tests.rs") || norm.ends_with("_test.rs") || norm.ends_with("/tests.rs") || norm == "tests.rs"
 }
-
+/// Return `true` when `raw` names a Rust test-only file/module path (`tests/`, `tests::`, `*_test(s).rs`).
+#[must_use]
+pub fn is_test_only_path(raw: &str) -> bool {
+    raw.split_whitespace().any(is_test_only_token)
+}
 #[rustfmt::skip]
 fn mk_finding(file: &Path, message: String, suggestion: &str) -> LintFinding {
     LintFinding::new(RULE_ID, RuleSeverity::Error, message, file.display().to_string()).with_suggestion(suggestion)
 }
-
+#[rustfmt::skip]
+fn each_yaml_str(val: &serde_yaml::Value, mut f: impl FnMut(&str)) {
+    if let Some(s) = val.as_str() { f(s); }
+    else if let Some(seq) = val.as_sequence() { for s in seq.iter().filter_map(serde_yaml::Value::as_str) { f(s); } }
+}
 #[rustfmt::skip]
 fn check_mapping_impl_fields(map: &serde_yaml::Mapping, ctx: &str, file: &Path, out: &mut Vec<LintFinding>) {
     for field in ["implementation", "primary_impl", "source", "module_path"] {
-        if let Some(val) = map.get(serde_yaml::Value::String(field.to_string())).and_then(serde_yaml::Value::as_str) {
-            if is_test_only_path(val) {
-                out.push(mk_finding(file, format!("{ctx}.{field} points to test-only path '{val}'"), "point primary implementation to production code, not tests/ or *_tests.rs"));
-            }
+        if let Some(val) = map.get(serde_yaml::Value::String(field.to_string())) {
+            each_yaml_str(val, |s| if is_test_only_path(s) {
+                out.push(mk_finding(file, format!("{ctx}.{field} points to test-only path '{s}'"), "point primary implementation to production code, not tests/ or *_tests.rs"));
+            });
         }
     }
 }
-
 #[rustfmt::skip]
 fn check_yaml_refs(doc: &serde_yaml::Value, file: &Path, out: &mut Vec<LintFinding>) {
-    let Some(refs) = doc.get("metadata").and_then(|m| m.get("references")).and_then(serde_yaml::Value::as_sequence) else { return; };
-    for r in refs.iter().filter_map(serde_yaml::Value::as_str).filter(|r| is_test_only_path(r)) {
+    let Some(refs) = doc.get("metadata").and_then(|m| m.get("references")) else { return; };
+    each_yaml_str(refs, |r| if is_test_only_path(r) {
         out.push(mk_finding(file, format!("metadata.references cites test-only path '{r}'"), "move test references to falsification_tests or cite production spec/source"));
+    });
+}
+#[rustfmt::skip]
+fn check_yaml_section(doc: &serde_yaml::Value, key: &str, file: &Path, out: &mut Vec<LintFinding>) {
+    match doc.get(key) {
+        Some(serde_yaml::Value::Sequence(seq)) => for (i, item) in seq.iter().enumerate() {
+            if let Some(m) = item.as_mapping() { check_mapping_impl_fields(m, &format!("{key}[{i}]"), file, out); }
+        },
+        Some(serde_yaml::Value::Mapping(map)) => {
+            check_mapping_impl_fields(map, key, file, out);
+            for (k, v) in map { if let (Some(n), Some(m)) = (k.as_str(), v.as_mapping()) { check_mapping_impl_fields(m, &format!("{key}.{n}"), file, out); } }
+        }
+        _ => {}
     }
 }
-
 /// Check one YAML contract string for spec-vs-proof isolation violations.
 #[must_use]
 #[rustfmt::skip]
@@ -62,35 +75,18 @@ pub fn check_yaml_spec_isolation(contract_path: &Path, yaml_str: &str) -> Vec<Li
     };
     let mut out = Vec::new();
     check_yaml_refs(&doc, contract_path, &mut out);
-    if let Some(eqs) = doc.get("equations").and_then(serde_yaml::Value::as_mapping) {
-        for (k, v) in eqs {
-            if let (Some(name), Some(m)) = (k.as_str(), v.as_mapping()) {
-                check_mapping_impl_fields(m, &format!("equations.{name}"), contract_path, &mut out);
-            }
-        }
-    }
-    for key in ["bindings", "binding"] {
-        if let Some(seq) = doc.get(key).and_then(serde_yaml::Value::as_sequence) {
-            for (i, item) in seq.iter().enumerate() {
-                if let Some(m) = item.as_mapping() { check_mapping_impl_fields(m, &format!("{key}[{i}]"), contract_path, &mut out); }
-            }
-        } else if let Some(m) = doc.get(key).and_then(serde_yaml::Value::as_mapping) {
-            check_mapping_impl_fields(m, key, contract_path, &mut out);
-        }
-    }
+    for key in ["equations", "bindings", "binding"] { check_yaml_section(&doc, key, contract_path, &mut out); }
     out
 }
-
 #[rustfmt::skip]
 fn is_lean_proof_or_challenge_rel(rel: &str) -> bool {
     rel.starts_with("Proofs/") || rel.contains("/Proofs/") || rel.starts_with("Challenge/") || rel.contains("/Challenge/")
 }
-
 #[rustfmt::skip]
 fn forbidden_lean_import(line: &str) -> Option<&str> {
-    let trimmed = line.split("--").next().unwrap_or("").trim();
-    let rest = trimmed.strip_prefix("import ")?.trim();
-    let module = rest.split_whitespace().next()?;
+    let mut it = line.split("--").next().unwrap_or("").split_whitespace();
+    if it.next()? != "import" { return None; }
+    let module = it.next()?;
     let bad = module.split('.').any(|seg| matches!(seg, "Proofs" | "Proof" | "Challenge"));
     bad.then_some(module)
 }
