@@ -265,11 +265,16 @@ fn test_qwen4_b2_graph_capture_replay_accept_reject_and_nan_restore() {
         "NaN error must restore S_3 bit-for-bit"
     );
 
-    // Verify honest report counters
-    let r = driver.report(500.0);
+    // Verify honest report counters with real Instant-measured wall-clock replay time
+    let r = driver.report();
     assert_eq!(r.backend, "cuda_graph");
     assert!(r.graph_captured);
     assert_eq!(r.replay_count, 3);
     assert_eq!(r.tokens_emitted, 3);
-    assert!((r.effective_tok_s() - 6.0).abs() < 1e-12);
+    assert!(
+        r.elapsed_ms > 0.0,
+        "expected measured elapsed_ms > 0, got {}",
+        r.elapsed_ms
+    );
+    assert!(r.effective_tok_s() > 0.0);
 }

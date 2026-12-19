@@ -7,6 +7,7 @@ use crate::qwen4_b2_plan::{validate_b2_moe_routing, Qwen4B2Config, Qwen4B2Kernel
 use crate::qwen4_b2_step_plan::{check_gdn_b2_lens, check_moe_b2_lens, Qwen4MtpVerifyOutcome};
 use crate::qwen4_decode_graph_plan::{finish_capture, run_capture_seq};
 use std::ffi::c_void;
+use std::time::Instant;
 use trueno_gpu::driver::{
     CaptureMode, CudaContext, CudaGraphExec, CudaStream, GpuBuffer, LaunchConfig,
 };
@@ -35,14 +36,14 @@ pub struct Qwen4B2GraphOwnedBuffers {
 #[rustfmt::skip]
 pub struct Qwen4B2GraphDriver {
     graph_exec: Option<CudaGraphExec>, buffers: Option<Qwen4B2GraphOwnedBuffers>,
-    session: Qwen4B2GpuSession, replay_count: u64,
+    session: Qwen4B2GpuSession, replay_count: u64, elapsed_ms: f64,
 }
 #[rustfmt::skip]
 impl Qwen4B2GraphDriver {
     /// Initialize a 1-GDN-layer B=2 CUDA Graph MTP driver on `cuMemAlloc` device memory.
     pub fn new(ctx: &CudaContext, cfg: Qwen4B2Config, max_seq: u32, mtp_enabled: bool) -> Result<Self, GpuError> {
         let session = Qwen4B2GpuSession::new(ctx, cfg, 1, 0, max_seq, mtp_enabled)?;
-        Ok(Self { graph_exec: None, buffers: None, session, replay_count: 0 })
+        Ok(Self { graph_exec: None, buffers: None, session, replay_count: 0, elapsed_ms: 0.0 })
     }
     #[doc = "Update B=2 MoE hidden inputs in-place without replacing device allocations or re-capturing."]
     pub fn update_moe_inputs(&mut self, stream: &CudaStream, x0: &[f32], x1: &[f32]) -> Result<(), GpuError> {
@@ -58,8 +59,8 @@ impl Qwen4B2GraphDriver {
         stream.synchronize()?; b.top_ids.copy_from_host(top_ids)?; b.top_weights.copy_from_host(top_weights)
     }
     #[doc = "Borrow underlying GPU session."] #[must_use] pub fn session(&self) -> &Qwen4B2GpuSession { &self.session }
-    #[doc = "Build an honest `Qwen4B2GraphBenchReport` for `apr bench` / `apr run --gpu`."] #[must_use] pub fn report(&self, elapsed_ms: f64) -> Qwen4B2GraphBenchReport {
-        build_b2_graph_report(self.graph_exec.is_some(), self.replay_count, self.session.telemetry(), elapsed_ms)
+    #[doc = "Build an honest `Qwen4B2GraphBenchReport` using wall-clock replay timing measured by `Instant`."] #[must_use] pub fn report(&self) -> Qwen4B2GraphBenchReport {
+        build_b2_graph_report(self.graph_exec.is_some(), self.replay_count, self.session.telemetry(), self.elapsed_ms)
     }
     fn validate_buffers(&self, b: &Qwen4B2GraphOwnedBuffers) -> Result<(), GpuError> {
         let cfg = self.session.config();
@@ -116,11 +117,12 @@ impl Qwen4B2GraphDriver {
         if self.graph_exec.is_none() || self.buffers.is_none() { return Err(bad("b2 graph not captured")); }
         self.session.begin_b2_step(stream)?;
         let exec = self.graph_exec.as_ref().ok_or_else(|| bad("b2 graph not captured"))?;
+        let t0 = Instant::now();
         let launch_res = finish_capture(stream.launch_graph(exec).map_err(|e| e.to_string()), stream.synchronize().map_err(|e| e.to_string())).map_err(bad);
         if let Err(e) = launch_res {
             return match self.session.restore_gdn_snapshots(stream) { Ok(()) => Err(e), Err(re) => Err(bad(format!("{e}; snapshot restore failed: {re}"))) };
         }
-        self.replay_count += 1;
+        self.replay_count += 1; self.elapsed_ms += t0.elapsed().as_secs_f64() * 1000.0;
         let b = self.buffers.as_mut().ok_or_else(|| bad("b2 graph not captured"))?;
         let (mut t0, mut t1) = ([0u32; 1], [0u32; 1]);
         if let Err(e) = b.out_id0.copy_to_host(&mut t0).and_then(|()| b.out_id1.copy_to_host(&mut t1)) {
