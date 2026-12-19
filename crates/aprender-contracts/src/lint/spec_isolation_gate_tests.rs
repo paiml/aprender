@@ -99,8 +99,32 @@ fn lean_isolation_forbids_spec_importing_proofs_but_allows_challenge_sorry() {
     )
     .expect("write proof");
 
+    // Boundary sibling files whose names resemble Proofs/ or Challenge/ MUST STILL BE FLAGGED!
+    let boundary_files = [
+        "ProofsHelper.lean",
+        "ChallengeNotes.lean",
+        "Spec/ProofsHelper.lean",
+        "Spec/MyProofs/X.lean",
+        "Spec/Proof/X.lean",
+        "Spec/ChallengeNotes.lean",
+        "Spec/MyChallenge/X.lean",
+        "Spec/Challenge1/X.lean",
+    ];
+    for rel in boundary_files {
+        let p = pc.join(rel);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).expect("mkdir boundary parent");
+        }
+        std::fs::write(&p, "import ProvableContracts.Proofs.X\ndef b := 1\n")
+            .expect("write boundary lean");
+    }
+
     let findings = check_lean_spec_isolation(dir.path());
-    assert_eq!(findings.len(), 3, "got: {findings:?}");
+    assert_eq!(
+        findings.len(),
+        3 + boundary_files.len(),
+        "got: {findings:?}"
+    );
     assert!(findings
         .iter()
         .any(|f| f.message.contains("ProvableContracts.Proofs.RmsNorm")));
@@ -110,6 +134,12 @@ fn lean_isolation_forbids_spec_importing_proofs_but_allows_challenge_sorry() {
     assert!(findings
         .iter()
         .any(|f| f.message.contains("ProvableContracts.Challenge.Softmax")));
+    for rel in boundary_files {
+        assert!(
+            findings.iter().any(|f| f.file.ends_with(rel)),
+            "boundary file {rel} must be flagged, got: {findings:?}"
+        );
+    }
 }
 
 #[test]
