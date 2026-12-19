@@ -419,12 +419,20 @@ fn is_safe_const_macro(mac: &syn::Macro) -> bool {
     })
 }
 
+fn tokens_contain_ident(ts: proc_macro2::TokenStream, needle: &str) -> bool {
+    ts.into_iter().any(|tt| match tt {
+        proc_macro2::TokenTree::Ident(id) => id == needle,
+        proc_macro2::TokenTree::Group(g) => tokens_contain_ident(g.stream(), needle),
+        _ => false,
+    })
+}
+
 impl syn::visit_mut::VisitMut for ConstReturnRewriter {
     fn visit_item_fn_mut(&mut self, _: &mut syn::ItemFn) {}
     fn visit_expr_closure_mut(&mut self, _: &mut syn::ExprClosure) {}
     fn visit_expr_async_mut(&mut self, _: &mut syn::ExprAsync) {}
     fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
-        if !is_safe_const_macro(mac) {
+        if !is_safe_const_macro(mac) || tokens_contain_ident(mac.tokens.clone(), "return") {
             self.unsupported_macro
                 .get_or_insert_with(|| syn::spanned::Spanned::span(&mac.path));
         }
@@ -447,6 +455,7 @@ impl syn::visit_mut::VisitMut for ConstReturnRewriter {
 fn wrap_body_for_postcondition(
     sig: &syn::Signature,
     block: &syn::Block,
+    predicate: &proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
     if sig.constness.is_some() {
         let mut rewritten = block.clone();
@@ -457,7 +466,7 @@ fn wrap_body_for_postcondition(
         if let Some(span) = rw.unsupported_macro {
             return syn::Error::new(
                 span,
-                "#[ensures]/#[invariant] on `const fn` rejects custom macro invocations that could hide `return`",
+                "#[ensures]/#[invariant] on `const fn` rejects macros that could hide or contain `return`",
             )
             .to_compile_error();
         }
@@ -468,6 +477,13 @@ fn wrap_body_for_postcondition(
         syn::ReturnType::Type(_, ty) if contains_mut_ref(ty)
     );
     if sig.asyncness.is_some() {
+        if returns_mut_ref && tokens_contain_ident(predicate.clone(), "self") {
+            return syn::Error::new_spanned(
+                &sig.output,
+                "#[ensures]/#[invariant] on an `async fn` returning `&mut T` cannot reference `self` in the post-await predicate (borrowed by `ret`)",
+            )
+            .to_compile_error();
+        }
         return if returns_mut_ref {
             quote! { (async move #block).await }
         } else {
@@ -512,7 +528,7 @@ pub fn ensures(attr: TokenStream, item: TokenStream) -> TokenStream {
     let fn_attrs = &input_fn.attrs;
     let fn_vis = &input_fn.vis;
     let fn_sig = &input_fn.sig;
-    let body_eval = wrap_body_for_postcondition(fn_sig, &input_fn.block);
+    let body_eval = wrap_body_for_postcondition(fn_sig, &input_fn.block, &predicate);
     let pred_str = predicate.to_string();
 
     let expanded = quote! {
@@ -540,7 +556,7 @@ pub fn invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     let fn_attrs = &input_fn.attrs;
     let fn_vis = &input_fn.vis;
     let fn_sig = &input_fn.sig;
-    let body_eval = wrap_body_for_postcondition(fn_sig, &input_fn.block);
+    let body_eval = wrap_body_for_postcondition(fn_sig, &input_fn.block, &predicate);
     let pred_str = predicate.to_string();
 
     let expanded = quote! {

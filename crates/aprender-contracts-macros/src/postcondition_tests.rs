@@ -63,11 +63,12 @@ fn contains_impl_trait_covers_every_type_arm() {
 
 #[test]
 fn wrap_body_rewrites_const_returns_and_uses_async_move() {
+    let empty_pred = quote::quote!(ret >= 0);
     let f: syn::ItemFn = syn::parse_str(
         "const fn f(x: i32) -> i32 { fn inner() -> i32 { return 0; } if x < 0 { return -1; } x }",
     )
     .unwrap();
-    let wrapped = super::wrap_body_for_postcondition(&f.sig, &f.block).to_string();
+    let wrapped = super::wrap_body_for_postcondition(&f.sig, &f.block, &empty_pred).to_string();
     assert!(wrapped.contains("'__pv_ret :"), "got: {wrapped}");
     assert!(wrapped.contains("break '__pv_ret - 1"), "got: {wrapped}");
     assert!(
@@ -77,12 +78,23 @@ fn wrap_body_rewrites_const_returns_and_uses_async_move() {
 
     let af_mut: syn::ItemFn =
         syn::parse_str("async fn g(&mut self) -> &mut i32 { &mut self.0 }").unwrap();
-    let aw_mut = super::wrap_body_for_postcondition(&af_mut.sig, &af_mut.block).to_string();
+    let aw_mut =
+        super::wrap_body_for_postcondition(&af_mut.sig, &af_mut.block, &empty_pred).to_string();
     assert!(aw_mut.contains("async move"), "got: {aw_mut}");
+
+    // async &mut self -> &mut T with predicate reading `self` must be rejected with compile_error!.
+    let self_pred = quote::quote!(self.0 >= 0);
+    let aw_self_err =
+        super::wrap_body_for_postcondition(&af_mut.sig, &af_mut.block, &self_pred).to_string();
+    assert!(
+        aw_self_err.contains("compile_error"),
+        "async &mut-returning fn reading self in predicate must emit compile_error!: {aw_self_err}"
+    );
 
     let af_val: syn::ItemFn =
         syn::parse_str("async fn h(&mut self) -> i32 { self.0 += 1; self.0 }").unwrap();
-    let aw_val = super::wrap_body_for_postcondition(&af_val.sig, &af_val.block).to_string();
+    let aw_val =
+        super::wrap_body_for_postcondition(&af_val.sig, &af_val.block, &self_pred).to_string();
     assert!(
         aw_val.contains("async {") && !aw_val.contains("async move"),
         "non-&mut-return async fn must keep reborrowable non-move async block: {aw_val}"
@@ -96,22 +108,37 @@ fn wrap_body_rewrites_const_returns_and_uses_async_move() {
     let af_opt: syn::ItemFn =
         syn::parse_str("async fn opt(&mut self) -> Option<&mut i32> { Some(&mut self.0) }")
             .unwrap();
-    let aw_opt = super::wrap_body_for_postcondition(&af_opt.sig, &af_opt.block).to_string();
+    let aw_opt =
+        super::wrap_body_for_postcondition(&af_opt.sig, &af_opt.block, &empty_pred).to_string();
     assert!(aw_opt.contains("async move"), "got: {aw_opt}");
 
-    // Custom macro inside const fn must be rejected fail-closed with compile_error!; debug_assert! is allowed.
+    // Custom macro AND safe macro containing `return` inside const fn must emit compile_error!;
+    // plain debug_assert! without `return` is allowed.
     let bad_const: syn::ItemFn =
         syn::parse_str("const fn bad(x: i32) -> i32 { early!(-1) }").unwrap();
-    let bad_out = super::wrap_body_for_postcondition(&bad_const.sig, &bad_const.block).to_string();
+    let bad_out = super::wrap_body_for_postcondition(&bad_const.sig, &bad_const.block, &empty_pred)
+        .to_string();
     assert!(
         bad_out.contains("compile_error"),
         "custom macro in const fn must emit compile_error!: {bad_out}"
     );
+    let sneaky_const: syn::ItemFn = syn::parse_str(
+        "const fn sneaky(x: i32) -> i32 { debug_assert!(x >= 0 || { return -1; }); x }",
+    )
+    .unwrap();
+    let sneaky_out =
+        super::wrap_body_for_postcondition(&sneaky_const.sig, &sneaky_const.block, &empty_pred)
+            .to_string();
+    assert!(
+        sneaky_out.contains("compile_error"),
+        "debug_assert! containing `return` in const fn must emit compile_error!: {sneaky_out}"
+    );
     let ok_const: syn::ItemFn =
         syn::parse_str("const fn ok(x: i32) -> i32 { debug_assert!(x >= 0); x }").unwrap();
-    let ok_out = super::wrap_body_for_postcondition(&ok_const.sig, &ok_const.block).to_string();
+    let ok_out =
+        super::wrap_body_for_postcondition(&ok_const.sig, &ok_const.block, &empty_pred).to_string();
     assert!(
         !ok_out.contains("compile_error"),
-        "debug_assert! in const fn must be allowed: {ok_out}"
+        "debug_assert! without return in const fn must be allowed: {ok_out}"
     );
 }
