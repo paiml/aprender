@@ -466,4 +466,27 @@ fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
         Err("rb_err")
     );
     assert_eq!((p2, a2, r2), (1, 0, 0));
+
+    // Kill `top_ids.len() != -> <`, `top_wts_len != -> <`, and `draft == target -> >=`.
+    assert!(super::validate_routing_update(&[0, 1, 2], 3, 2, 3, 4).is_err());
+    assert!(super::validate_routing_update(&[0, 1], 4, 2, 3, 4).is_err());
+    let mut rolled_gt = false;
+    let (mut p3, mut a3, mut r3) = (0u64, 0u64, 0u64);
+    assert_eq!(
+        super::step_mtp_verify::<&str>(
+            8,
+            7,
+            &mut p3,
+            &mut a3,
+            &mut r3,
+            || Err("must_not_commit"),
+            || {
+                rolled_gt = true;
+                Ok(())
+            }
+        ),
+        Ok(false)
+    );
+    assert!(rolled_gt, "draft > target must take rollback path");
+    assert_eq!((p3, a3, r3), (1, 0, 1));
 }
