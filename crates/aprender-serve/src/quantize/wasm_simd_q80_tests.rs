@@ -7,6 +7,8 @@ fn test_q8_0_block_counts_exact_and_partial() {
     assert_eq!(q8_0_block_counts(68, 2, 64, 64), (2, 0));
     // Unpadded trailing partial block: in_dim=33, 68 weight bytes, 33 quants
     assert_eq!(q8_0_block_counts(68, 2, 33, 33), (1, 1));
+    // Padded quants with in_dim=33 kills (in_dim - tail_start)->in_dim (S1) and in_dim/32->div_ceil (S2)
+    assert_eq!(q8_0_block_counts(68, 2, 64, 33), (1, 1));
     // Unpadded partial block with in_dim=31
     assert_eq!(q8_0_block_counts(34, 1, 31, 31), (0, 31));
     // Short a_quants (in_dim=64, 68 weight bytes, 2 scales, 40 quants)
@@ -42,4 +44,6 @@ fn test_q8_0_tail_dot_includes_element_32() {
     a_quants2[33] = 2;
     assert_eq!(q8_0_tail_dot(&w, &a_scales, &a_quants2, 1, 2), 22.0);
     assert_eq!(q8_0_tail_dot(&w, &a_scales, &a_quants, 1, 0), 0.0);
+    // Empty slices with tail_elems==0 kills deleting early-return guard (S3)
+    assert_eq!(q8_0_tail_dot(&[], &[], &[], 0, 0), 0.0);
 }
