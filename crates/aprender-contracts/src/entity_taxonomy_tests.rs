@@ -259,6 +259,9 @@ fn converts_every_entity_style_and_contract_kind_losslessly() {
     );
     assert_eq!(EntityStyle::Dockerfile.domain(), EntityDomain::BuildInfra);
     assert_eq!(EntityStyle::Dockerfile.tier(), VerifierTier::Tier1Static);
+    let scaffold = EntityStyle::Dockerfile.scaffold_yaml("prod-caller");
+    assert!(scaffold.contains("domain: build-infra"));
+    assert!(scaffold.contains("tier: tier1-static"));
     assert_eq!(EntityKind::from(EntityStyle::Cli), EntityKind::Cli);
     assert_eq!(EntityKind::from(EntityStyle::Api), EntityKind::Api);
     assert_eq!(
@@ -306,11 +309,15 @@ fn converts_every_entity_style_and_contract_kind_losslessly() {
 fn every_workspace_contract_metadata_kind_parses_into_entity_kind() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let contracts_dir = manifest_dir.join("../../contracts");
-    assert!(
-        contracts_dir.is_dir(),
-        "anti-vacuity: workspace contracts/ dir must exist at {}",
-        contracts_dir.display()
-    );
+    if !contracts_dir.is_dir() {
+        // Only skip inside packaged crates.io tarballs (no repo-root Cargo.toml).
+        assert!(
+            !manifest_dir.join("../../Cargo.toml").is_file(),
+            "anti-vacuity: workspace contracts/ dir missing at {}",
+            contracts_dir.display()
+        );
+        return;
+    }
     let mut checked = 0usize;
     for entry in std::fs::read_dir(&contracts_dir)
         .expect("read contracts/")

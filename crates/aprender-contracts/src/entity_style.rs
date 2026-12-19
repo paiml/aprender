@@ -138,8 +138,10 @@ impl EntityStyle {
     pub fn scaffold_yaml(self, contract_id: &str) -> String {
         let quoted_id = escape_yaml_double_quoted(contract_id);
         let mut out = format!(
-            "metadata:\n  id: {quoted_id}\n  version: \"1.0.0\"\n  kind: {}\n",
-            self.as_str()
+            "metadata:\n  id: {quoted_id}\n  version: \"1.0.0\"\n  kind: {}\n  domain: {}\n  tier: {}\n",
+            self.as_str(),
+            self.domain().as_str(),
+            self.tier().as_str(),
         );
         for &sec in self.required_sections() {
             if sec == "metadata" {
