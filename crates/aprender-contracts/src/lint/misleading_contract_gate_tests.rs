@@ -1,0 +1,172 @@
+use super::*;
+use crate::lint::rules::find_rule;
+
+#[test]
+fn rule_pv_axm_04_is_registered() {
+    let rule = find_rule("PV-AXM-04").expect("PV-AXM-04 must be in RULES");
+    assert_eq!(rule.default_severity, RuleSeverity::Error);
+}
+
+#[test]
+fn detects_ensures_early_return_and_try() {
+    let src = r#"
+#[ensures(ret >= 0)]
+fn bad_ret(x: i32) -> i32 {
+    if x < 0 { return -1; }
+    x
+}
+
+#[ensures(ret.is_ok())]
+fn bad_try(x: Option<i32>) -> Result<i32, ()> {
+    let v = x.ok_or(())?;
+    Ok(v)
+}
+
+#[ensures(ret.is_ok())]
+fn bad_both(x: Option<i32>) -> Result<i32, ()> {
+    if x.is_none() { return Err(()); }
+    Ok(x.ok_or(())?)
+}
+
+#[ensures(ret >= 0)]
+fn clean_with_nested_closure(x: i32) -> i32 {
+    let f = |v: i32| { if v < 0 { return 0; } v };
+    fn helper(v: i32) -> i32 { if v < 0 { return 0; } v }
+    f(helper(x))
+}
+
+fn plain_early_return(x: i32) -> i32 {
+    if x < 0 { return 0; }
+    x
+}
+"#;
+    let findings = scan_rust_misleading(src, "src/lib.rs");
+    assert_eq!(findings.len(), 3, "findings: {findings:?}");
+    assert!(findings[0].message.contains("bad_ret"));
+    assert!(findings[0].message.contains("early `return`"));
+    assert!(findings[1].message.contains("bad_try"));
+    assert!(findings[1].message.contains("`?` operator"));
+    assert!(findings[2].message.contains("bad_both"));
+    assert!(findings[2].message.contains("early `return` and `?`"));
+}
+
+#[test]
+fn detects_invariant_on_impl_method() {
+    let src = r#"
+struct Counter(i32);
+impl Counter {
+    #[invariant(self.0 >= 0)]
+    fn dec(&mut self, n: i32) {
+        if n == 0 { return; }
+        self.0 -= n;
+    }
+}
+"#;
+    let findings = scan_rust_misleading(src, "src/counter.rs");
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0].message.contains("dec"));
+}
+
+#[test]
+fn detects_non_repr_c_ffi_structs_and_allows_repr_c_or_transparent() {
+    let src = r#"
+struct BadBuf { len: usize }
+#[repr(C)]
+struct GoodC { len: usize }
+#[repr(transparent)]
+struct GoodTrans(usize);
+
+pub extern "C" fn take_bad(p: *const BadBuf) -> GoodC { GoodC { len: 0 } }
+pub extern "C-unwind" fn ret_bad() -> BadBuf { BadBuf { len: 0 } }
+pub extern "C" fn take_good(a: *const GoodC, b: GoodTrans) {}
+pub extern "Rust" fn rust_abi(x: BadBuf) -> BadBuf { x }
+
+extern "C" {
+    fn foreign_bad(p: *mut BadBuf);
+    fn foreign_good(p: *mut GoodC);
+}
+"#;
+    let findings = scan_rust_misleading(src, "src/ffi.rs");
+    assert_eq!(findings.len(), 3, "findings: {findings:?}");
+    assert!(findings[0].message.contains("take_bad") && findings[0].message.contains("BadBuf"));
+    assert!(findings[1].message.contains("ret_bad") && findings[1].message.contains("BadBuf"));
+    assert!(findings[2].message.contains("foreign_bad") && findings[2].message.contains("BadBuf"));
+}
+
+#[test]
+fn yaml_tautology_classifier_and_scanner() {
+    assert!(is_yaml_tautology("true"));
+    assert!(is_yaml_tautology(" TRUE "));
+    assert!(is_yaml_tautology("x == x"));
+    assert!(is_yaml_tautology("1 == 1"));
+    assert!(is_yaml_tautology("out >= out"));
+    assert!(is_yaml_tautology("len(y) <= len(y)"));
+    assert!(!is_yaml_tautology(" == "));
+    assert!(!is_yaml_tautology("x == y"));
+    assert!(!is_yaml_tautology("x == x == x"));
+    assert!(!is_yaml_tautology("sum(y) == 1.0"));
+
+    let yaml = "equations:\n  s:\n    invariants:\n      - \"x == x\"\n      - \"sum(y) == 1.0\"\n    postconditions: []\n";
+    let findings = scan_yaml_misleading(yaml, "contracts/t.yaml");
+    assert_eq!(findings.len(), 2, "findings: {findings:?}");
+    assert!(findings
+        .iter()
+        .any(|f| f.severity == RuleSeverity::Error && f.message.contains("x == x")));
+    assert!(findings.iter().any(
+        |f| f.severity == RuleSeverity::Warning && f.message.contains("empty `postconditions`")
+    ));
+
+    let bad = scan_yaml_misleading("equations: [unclosed", "contracts/bad.yaml");
+    assert_eq!(bad.len(), 1);
+    assert_eq!(bad[0].severity, RuleSeverity::Error);
+}
+
+#[test]
+fn run_gate_aggregates_rust_and_yaml_and_wires_named_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad = dir.path().join("bad.rs");
+    let ok = dir.path().join("ok.rs");
+    let ym = dir.path().join("c.yaml");
+    std::fs::write(
+        &bad,
+        "#[ensures(r > 0)]\nfn f(x: i32) -> i32 { if x < 0 { return 0; } x }\n",
+    )
+    .unwrap();
+    std::fs::write(&ok, "fn ok() -> i32 { 1 }\n").unwrap();
+    std::fs::write(&ym, "equations:\n  e:\n    postconditions: []\n").unwrap();
+
+    let (gate, findings) =
+        run_misleading_contract_gate(&[bad.as_path(), ok.as_path()], &[ym.as_path()]);
+    assert!(!gate.passed);
+    assert_eq!(findings.len(), 2);
+    assert_eq!(
+        gate.detail,
+        GateDetail::Validate {
+            contracts: 3,
+            errors: 1,
+            warnings: 1,
+            error_messages: vec![findings[0].message.clone()],
+        }
+    );
+
+    let (ok_gate, ok_findings) = run_misleading_contract_gate(&[ok.as_path()], &[ym.as_path()]);
+    assert!(ok_gate.passed);
+    assert_eq!(ok_findings.len(), 1);
+
+    let missing = dir.path().join("missing.rs");
+    let broken = dir.path().join("broken.rs");
+    std::fs::write(&broken, "fn unclosed( {").unwrap();
+    let (fail_gate, fail_findings) =
+        run_misleading_contract_gate(&[missing.as_path(), broken.as_path()], &[]);
+    assert!(!fail_gate.passed);
+    assert_eq!(fail_findings.len(), 2);
+
+    match crate::lint::run_named_gate(dir.path(), GATE) {
+        crate::lint::NamedGateOutcome::Ran { result, findings } => {
+            assert_eq!(result.name, GATE);
+            assert!(result.passed);
+            assert_eq!(findings.len(), 1);
+        }
+        other => panic!("expected NamedGateOutcome::Ran, got {other:?}"),
+    }
+}
