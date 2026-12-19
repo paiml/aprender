@@ -347,37 +347,21 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
     assert_eq!(rs_errs[0].rule_id, RULE_ID);
     assert!(rs_errs[0].message.contains("unreadable directory"));
 
-    // Unconditional propagation test (works regardless of euid / DAC_OVERRIDE).
-    let (mut ok_gate, mut ok_findings) = run_misleading_contract_gate(&[], &[]);
-    assert!(ok_gate.passed);
-    merge_dir_errs(&mut ok_gate, &mut ok_findings, Vec::new());
-    assert!(ok_gate.passed);
-    assert!(ok_findings.is_empty());
-    merge_dir_errs(&mut ok_gate, &mut ok_findings, rs_errs);
-    assert!(!ok_gate.passed);
-    assert_eq!(ok_gate.verdict, Verdict::from_gate(false, false));
-    assert_eq!(ok_findings.len(), 1);
-    assert_eq!(ok_findings[0].severity, RuleSeverity::Error);
-    assert!(ok_findings[0].message.contains("unreadable directory"));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let locked_ws = tempfile::tempdir().unwrap();
-        let lc = locked_ws.path().join("contracts");
-        let ls = locked_ws.path().join("src/locked");
-        std::fs::create_dir_all(&lc).unwrap();
-        std::fs::create_dir_all(&ls).unwrap();
-        std::fs::set_permissions(&ls, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let enforced = std::fs::read_dir(&ls).is_err();
-        let (lg, lf) = run_misleading_contract_dir_gate(&lc);
-        std::fs::set_permissions(&ls, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if enforced {
-            assert!(!lg.passed);
-            assert!(lf.iter().any(|f| {
-                f.severity == RuleSeverity::Error && f.message.contains("unreadable directory")
-            }));
-        } else {
-            eprintln!("skipping chmod 000 dir-gate assertion (running with DAC_OVERRIDE / euid 0)");
-        }
-    }
+    // Root-independent, deterministic ENOTDIR through the REAL public dir-gate entrypoint:
+    // placing a regular file at `root/src` causes `collect_rs_files` to fail with ENOTDIR at any euid.
+    let enotdir_ws = tempfile::tempdir().unwrap();
+    let ec = enotdir_ws.path().join("contracts");
+    std::fs::create_dir_all(&ec).unwrap();
+    std::fs::write(enotdir_ws.path().join("src"), b"not a directory").unwrap();
+    let (eg, ef) = run_misleading_contract_dir_gate(&ec);
+    assert!(!eg.passed);
+    assert_eq!(eg.verdict, Verdict::from_gate(false, false));
+    assert_eq!(
+        ef.len(),
+        1,
+        "expected ENOTDIR finding through dir gate: {ef:?}"
+    );
+    assert_eq!(ef[0].severity, RuleSeverity::Error);
+    assert_eq!(ef[0].rule_id, RULE_ID);
+    assert!(ef[0].message.contains("unreadable directory"));
 }
