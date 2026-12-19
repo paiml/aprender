@@ -638,6 +638,97 @@ fn kills_remaining_r2_solver_mutants_zero_k_bsearch_status_div_ceil_and_kinds() 
         .exit_code_value(),
         14
     );
+
+    // (F1) Single NotCompiled marker (source=not-compiled, status=ready) -> FeatureDisabled (9) (kills && -> ||).
+    let one_nc_json = status_json.replace(
+        r#""status": {"state": "unavailable", "kind": "not-compiled"}"#,
+        r#""status": {"state": "ready"}"#,
+    );
+    let one_nc_reg =
+        BackendRegistry::from_fixture_json(&one_nc_json, "one-nc.json").expect("fixture");
+    assert_eq!(
+        solve_placement(
+            &one_nc_reg,
+            &PlacementRequest {
+                backend: Some("hip"),
+                ..Default::default()
+            },
+            &p4
+        )
+        .expect_err("source=not-compiled must return exit 9 even if status=ready")
+        .exit_code_value(),
+        9
+    );
+
+    // (F2) One-layer hybrid fit (3 GiB discrete CUDA on 35B profile -> 1/40 hybrid; kills k > 0 -> k > 1).
+    let d3 = BackendRegistry::from_fixture_json(
+        &fixture_json(
+            "cuda",
+            "OneLayer3G",
+            3 * GIB,
+            3 * GIB,
+            r#"{"kind":"discrete"}"#,
+        ),
+        "3g.json",
+    )
+    .expect("fixture");
+    let hyb1 =
+        solve_placement(&d3, &PlacementRequest::default(), &profile).expect("1-layer hybrid");
+    assert_eq!(hyb1.backend, "cuda+cpu");
+    assert_eq!(hyb1.mode, PlacementMode::Hybrid);
+    assert_eq!(hyb1.gpu_layers_resolved, 1);
+
+    // (F3) Auto-ladder & explicit --gpu with ready wgpu and ready hip entries (kills deleting Wgpu/Hip).
+    let wgpu_reg = BackendRegistry::from_fixture_json(
+        &fixture_json(
+            "wgpu",
+            "RADV W5700X",
+            16 * GIB,
+            16 * GIB,
+            r#"{"kind":"discrete"}"#,
+        ),
+        "wgpu16.json",
+    )
+    .expect("fixture");
+    let auto_wgpu =
+        solve_placement(&wgpu_reg, &PlacementRequest::default(), &p4).expect("auto wgpu");
+    assert_eq!(auto_wgpu.backend, "wgpu");
+    assert_eq!(auto_wgpu.mode, PlacementMode::FullGpu);
+    let exp_wgpu = solve_placement(
+        &wgpu_reg,
+        &PlacementRequest {
+            gpu: true,
+            ..Default::default()
+        },
+        &p4,
+    )
+    .expect("--gpu wgpu");
+    assert_eq!(exp_wgpu.backend, "wgpu");
+
+    let hip_reg = BackendRegistry::from_fixture_json(
+        &fixture_json(
+            "hip",
+            "RX 7700S HIP",
+            16 * GIB,
+            16 * GIB,
+            r#"{"kind":"discrete"}"#,
+        ),
+        "hip16.json",
+    )
+    .expect("fixture");
+    let auto_hip = solve_placement(&hip_reg, &PlacementRequest::default(), &p4).expect("auto hip");
+    assert_eq!(auto_hip.backend, "hip");
+    assert_eq!(auto_hip.mode, PlacementMode::FullGpu);
+    let exp_hip = solve_placement(
+        &hip_reg,
+        &PlacementRequest {
+            gpu: true,
+            ..Default::default()
+        },
+        &p4,
+    )
+    .expect("--gpu hip");
+    assert_eq!(exp_hip.backend, "hip");
 }
 
 #[test]
