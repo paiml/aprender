@@ -86,7 +86,11 @@ pub fn fused_swiglu_simd(gate: &mut [f32], up: &[f32]) {
         }
     }
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    super::wasm_simd_ops::fused_swiglu_wasm_simd128(gate, up);
+
     // Scalar fallback
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     fused_swiglu_scalar(gate, up);
 }
 
@@ -231,7 +235,11 @@ pub fn softmax_simd(x: &mut [f32]) {
         }
     }
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    super::wasm_simd_ops::softmax_wasm_simd128(x);
+
     // Scalar fallback
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     softmax_scalar(x);
 }
 

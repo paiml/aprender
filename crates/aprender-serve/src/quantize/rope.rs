@@ -88,7 +88,11 @@ pub fn apply_rope_rotation_simd(
         }
     }
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    super::wasm_simd_ops::apply_rope_rotation_wasm_simd128(x1, x2, cos_vals, sin_vals);
+
     // Scalar fallback
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     apply_rope_rotation_scalar(x1, x2, cos_vals, sin_vals);
     contract_post_rotation_matrix!(&x1);
 }
