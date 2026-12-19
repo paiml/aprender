@@ -410,6 +410,18 @@ fn pins_safety_comment_line1_semicolon_spoof_and_detail_in_set_sha() {
             "pub fn b12() {\n    // SAFETY: x\n    if true {\n    }\n    unsafe { core::hint::black_box(1); }\n}\n",
             false,
         ),
+        (
+            "pub fn b13() {\n    /* note: x\n     * y */\n    unsafe { core::hint::black_box(1); }\n}\n",
+            false,
+        ),
+        (
+            "pub fn b14() {\n    // note: x\n    unsafe { core::hint::black_box(1); }\n}\n",
+            false,
+        ),
+        (
+            "pub fn b15() {\n    /* a\n     * note: b */\n    unsafe { core::hint::black_box(1); }\n}\n",
+            false,
+        ),
     ]
     .iter()
     .enumerate()
