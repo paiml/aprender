@@ -45,7 +45,11 @@ impl<'a> Ctx<'a> {
 impl<'ast> Visit<'ast> for Ctx<'_> {
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) { self.check_early(&f.attrs, &f.sig.ident, &f.block); if is_c_abi(f.sig.abi.as_ref()) { self.check_ffi_sig(&f.sig); } visit::visit_item_fn(self, f); }
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) { self.check_early(&f.attrs, &f.sig.ident, &f.block); if is_c_abi(f.sig.abi.as_ref()) { self.check_ffi_sig(&f.sig); } visit::visit_impl_item_fn(self, f); }
-    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) { if let Some(b) = &f.default { self.check_early(&f.attrs, &f.sig.ident, b); } if is_c_abi(f.sig.abi.as_ref()) { self.check_ffi_sig(&f.sig); } visit::visit_trait_item_fn(self, f); }
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+        if let Some(b) = &f.default { self.check_early(&f.attrs, &f.sig.ident, b); }
+        if is_c_abi(f.sig.abi.as_ref()) { self.check_ffi_sig(&f.sig); }
+        visit::visit_trait_item_fn(self, f);
+    }
     fn visit_item_foreign_mod(&mut self, fm: &'ast syn::ItemForeignMod) { if is_c_abi(Some(&fm.abi)) { for i in &fm.items { if let syn::ForeignItem::Fn(f) = i { self.check_ffi_sig(&f.sig); } } } visit::visit_item_foreign_mod(self, fm); }
 }
 /// Scan a Rust source string for misleading-contract soundness defects (fails closed on parse error).
@@ -60,7 +64,6 @@ pub fn scan_rust_misleading(src: &str, file: &str) -> Vec<LintFinding> {
 #[rustfmt::skip]
 #[derive(Default)]
 struct EarlyExit { ret: bool, try_op: bool }
-#[rustfmt::skip]
 #[rustfmt::skip]
 impl EarlyExit {
     fn scan_tokens(&mut self, ts: proc_macro2::TokenStream) {
