@@ -1,5 +1,5 @@
-//! FUJ-14 (#8079): AMD RDNA1/RDNA3 ROCm (`MHW-ROCM-03` `#9223`) and RADV Vulkan
-//! quantized dispatch routing for `intel` (2x W5700X `gfx1010`), `framework16`
+//! FUJ-14 (#8079): AMD RDNA1/RDNA3 ROCm (`MHW-ROCM-03` `#9223`) vs Mesa RADV Vulkan
+//! dispatch-policy router for `intel` (2x W5700X `gfx1010`), `framework16`
 //! (RX 7700S `gfx1102`), `t2fw13` (Phoenix1), and `t2yoga` (HawkPoint1).
 
 use crate::error::{CliError, Result};
@@ -51,7 +51,7 @@ impl AmdArch {
     }
 }
 
-/// Selected AMD execution route (`MHW-ROCM-03` native HIP or RADV Vulkan quantized WGSL).
+/// Selected AMD dispatch-policy route (policy selection only; shader execution lives in backend crates).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AmdDispatchRoute {
     /// Native ROCm/HIP runtime (`libamdhip64.so`) with `HsacoDiskCache` + `RocmDecodeGraphPlan`.
@@ -60,7 +60,7 @@ pub enum AmdDispatchRoute {
         wavefront_size: u32,
         hip_lib_path: String,
     },
-    /// Mesa RADV Vulkan quantized WGSL dispatch (zero ROCm SDK required).
+    /// Mesa RADV Vulkan route (zero ROCm SDK required; delegates execution to WGPU backend).
     RadvVulkanQuantized {
         arch: AmdArch,
         device_name: String,

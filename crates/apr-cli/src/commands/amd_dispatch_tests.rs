@@ -67,6 +67,14 @@ fn rdna1_w5700x_and_rdna3_rx7700s_route_radv_or_rocm_with_wave32() {
         AmdArch::from_gcn_arch("gfx1100_0").expect("_ suffix"),
         AmdArch::Rdna3Gfx11
     );
+    assert_eq!(
+        AmdArch::from_gcn_arch("gfx1012").expect("gfx1012 RDNA1"),
+        AmdArch::Rdna1Gfx1010
+    );
+    assert_eq!(
+        AmdArch::from_gcn_arch("gfx908").expect("gfx908 CDNA"),
+        AmdArch::CdnaWave64
+    );
 
     // Unforced request with HIP present still prefers native ROCm/HIP over RADV.
     let unforced_hip = select_amd_dispatch(
@@ -105,32 +113,41 @@ fn explicit_rocm_without_hip_and_traversal_arch_fail_closed() {
         "got {err:?}"
     );
     assert_eq!(err.exit_code_value(), 14);
-    assert!(err.to_string().contains("libamdhip64.so"), "got {err}");
+    assert_eq!(
+        err.to_string(),
+        "Backend unavailable: explicit ROCm/HIP requested for AMD Radeon RX 7700S (gfx1102), but libamdhip64.so is not installed"
+    );
 
     // Blank hip_lib_path treated as absent -> fails closed when explicit_rocm=true.
     let blank = select_amd_dispatch("gfx1102", "AMD Radeon RX 7700S", Some("   "), true, true)
         .expect_err("blank hip path");
     assert_eq!(blank.exit_code_value(), 14);
 
-    // Neither HIP nor RADV ready -> exit 14 with clear message.
+    // Neither HIP nor RADV ready -> exit 14 with exact message.
     let none = select_amd_dispatch("gfx1010", "AMD Radeon Pro W5700X", None, false, false)
         .expect_err("no runtime");
     assert_eq!(none.exit_code_value(), 14);
-    assert!(
-        none.to_string().contains("no ROCm/HIP or RADV Vulkan"),
-        "got {none}"
+    assert_eq!(
+        none.to_string(),
+        "Backend unavailable: no ROCm/HIP or RADV Vulkan runtime available for AMD AMD Radeon Pro W5700X (gfx1010)"
     );
 
-    // Path traversal / empty / unsupported gcnArchName (incl. gfx1030 RDNA2) rejected.
+    // Path traversal / dot / space / empty / unsupported gcnArchName (incl. gfx1030 RDNA2) rejected.
     assert!(AmdArch::from_gcn_arch("gfx1102/../../evil").is_err());
+    assert!(AmdArch::from_gcn_arch("gfx1102..").is_err());
+    assert!(AmdArch::from_gcn_arch("gfx1102 ").is_err());
     let empty_err = AmdArch::from_gcn_arch("").expect_err("empty arch");
     assert_eq!(empty_err.exit_code_value(), 4);
-    assert!(
-        empty_err.to_string().contains("invalid AMD gcnArchName"),
-        "got {empty_err}"
+    assert_eq!(
+        empty_err.to_string(),
+        "Invalid input: invalid AMD gcnArchName \"\""
     );
     let rdna2 = AmdArch::from_gcn_arch("gfx1030").expect_err("gfx1030 not gfx101*");
     assert_eq!(rdna2.exit_code_value(), 14);
     let unk = AmdArch::from_gcn_arch("gfx803").expect_err("unsupported arch");
     assert_eq!(unk.exit_code_value(), 14);
+    assert_eq!(
+        unk.to_string(),
+        "Backend unavailable: unsupported AMD gcnArchName \"gfx803\""
+    );
 }
