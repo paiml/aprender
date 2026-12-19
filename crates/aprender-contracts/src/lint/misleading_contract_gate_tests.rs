@@ -281,6 +281,23 @@ extern "Rust" {
 }
 
 fn plain_ok(_p: NonRepr) {}
+
+struct PlainHolder;
+impl PlainHolder {
+    fn normal_impl(_p: NonRepr) {}
+}
+
+trait PlainTrait {
+    fn normal_trait(_p: NonRepr) {}
+}
+
+#[cfg_attr(feature = "extra", allow(unused))]
+fn cfg_non_contract(x: i32) -> i32 {
+    if x < 0 {
+        return 0;
+    }
+    x
+}
 "#;
     let findings = scan_rust_misleading(rs, "src/mutants.rs");
     assert_eq!(findings.len(), 4, "findings: {findings:?}");
@@ -295,6 +312,11 @@ fn plain_ok(_p: NonRepr) {}
         .any(|f| f.message.contains("async_block_skipped")));
     assert!(!findings.iter().any(|f| f.message.contains("rust_abi_ok")));
     assert!(!findings.iter().any(|f| f.message.contains("plain_ok")));
+    assert!(!findings.iter().any(|f| f.message.contains("normal_impl")));
+    assert!(!findings.iter().any(|f| f.message.contains("normal_trait")));
+    assert!(!findings
+        .iter()
+        .any(|f| f.message.contains("cfg_non_contract")));
 }
 
 #[test]
@@ -429,6 +451,7 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
         sg2.passed && sf2.is_empty(),
         "contracts/*.rs must not be scanned when src/ has .rs files: {sf2:?}"
     );
+    assert_eq!(sg2.verdict, Verdict::Pass);
 
     // Clean contracts-only repo (no src/ or crates/) must PASS with 0 findings (kills symlink_metadata -> true).
     let clean_only_ws = tempfile::tempdir().unwrap();
