@@ -374,8 +374,8 @@ pub(crate) fn run_accel_decision(gpu: bool, no_gpu: bool, backend: Option<&str>,
     }
     check_run_backend(backend)?;
     let need_accel = (gpu || layers_want_accel) && !no_gpu && !layers_force_cpu;
-    let accel_forced = run_accelerator_forced(gpu, no_gpu || layers_force_cpu, backend, layers_want_accel);
-    let effective_no_gpu = !gpu && (no_gpu || backend_forces_cpu || layers_force_cpu);
+    let effective_no_gpu = no_gpu || (!gpu && (backend_forces_cpu || layers_force_cpu));
+    let accel_forced = run_accelerator_forced(gpu, effective_no_gpu, backend, layers_want_accel);
     Ok((need_accel, effective_no_gpu, accel_forced))
 }
 

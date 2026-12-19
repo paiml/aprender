@@ -144,11 +144,11 @@ fn mhw_00b_eval_gpu_layers_zero_forces_cpu_device() {
     );
     assert_eq!(
         crate::run_accel_plan(true, false, None, Some("0")).expect("gpu+gl0"),
-        (false, false)
+        (false, true)
     );
     assert_eq!(
         crate::run_accel_plan(true, true, None, None).expect("gpu+no-gpu"),
-        (false, false)
+        (true, false)
     );
     assert!(crate::run_accelerator_forced(false, false, None, true));
     assert!(!crate::run_accelerator_forced(false, false, None, false));
