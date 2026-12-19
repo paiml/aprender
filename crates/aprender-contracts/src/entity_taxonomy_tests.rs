@@ -257,6 +257,8 @@ fn converts_every_entity_style_and_contract_kind_losslessly() {
         EntityKind::from(EntityStyle::Dockerfile),
         EntityKind::Dockerfile
     );
+    assert_eq!(EntityStyle::Dockerfile.domain(), EntityDomain::BuildInfra);
+    assert_eq!(EntityStyle::Dockerfile.tier(), VerifierTier::Tier1Static);
     assert_eq!(EntityKind::from(EntityStyle::Cli), EntityKind::Cli);
     assert_eq!(EntityKind::from(EntityStyle::Api), EntityKind::Api);
     assert_eq!(
@@ -304,9 +306,11 @@ fn converts_every_entity_style_and_contract_kind_losslessly() {
 fn every_workspace_contract_metadata_kind_parses_into_entity_kind() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let contracts_dir = manifest_dir.join("../../contracts");
-    if !contracts_dir.is_dir() {
-        return;
-    }
+    assert!(
+        contracts_dir.is_dir(),
+        "anti-vacuity: workspace contracts/ dir must exist at {}",
+        contracts_dir.display()
+    );
     let mut checked = 0usize;
     for entry in std::fs::read_dir(&contracts_dir)
         .expect("read contracts/")

@@ -110,6 +110,18 @@ impl EntityStyle {
         }
     }
 
+    /// Canonical [`EntityDomain`](crate::entity_taxonomy::EntityDomain) for this style.
+    #[must_use]
+    pub fn domain(self) -> crate::entity_taxonomy::EntityDomain {
+        crate::entity_taxonomy::EntityKind::from(self).domain()
+    }
+
+    /// Canonical [`VerifierTier`](crate::entity_taxonomy::VerifierTier) for this style.
+    #[must_use]
+    pub fn tier(self) -> crate::entity_taxonomy::VerifierTier {
+        crate::entity_taxonomy::EntityKind::from(self).tier()
+    }
+
     /// Parse a kebab-case style string.
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {

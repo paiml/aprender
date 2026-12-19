@@ -48,11 +48,8 @@ impl VerifierTier {
     }
 }
 
-impl fmt::Display for VerifierTier {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+#[rustfmt::skip]
+impl fmt::Display for VerifierTier { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(self.as_str()) } }
 
 /// Honest maximum verdict strength achievable by a given [`EntityKind`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
