@@ -482,15 +482,34 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
     let (gg, gf) = run_misleading_contract_dir_gate(&gc);
     assert!(gg.passed && gf.is_empty(), ".git must be skipped: {gf:?}");
 
-    // Bare `extern fn` (without "C") is C ABI -> must flag non-repr(C) param (pins is_c_abi at :80).
-    let bare_ext = "pub struct NonRepr { a: i32 }\npub extern fn bad_bare(x: NonRepr) {}\n";
+    // Bare `extern fn` (without "C") + Reference/Array/Slice/Paren param arms in collect_idents (:80, :101-103).
+    let bare_ext = concat!(
+        "pub struct NonRepr { a: i32 }\n",
+        "pub extern fn bad_bare(x: NonRepr) {}\n",
+        "pub extern \"C\" fn bad_ref(p: &NonRepr) {}\n",
+        "pub extern \"C\" fn bad_arr(p: [NonRepr; 2]) {}\n",
+        "pub extern \"C\" fn bad_slice(p: &[NonRepr]) {}\n",
+        "pub extern \"C\" fn bad_paren(p: (NonRepr)) {}\n",
+    );
     let bf = scan_rust_misleading(bare_ext, "src/ffi.rs");
     assert_eq!(
         bf.len(),
-        1,
-        "bare extern fn must be flagged as C ABI: {bf:?}"
+        5,
+        "all 5 C-ABI non-repr(C) param forms must be flagged: {bf:?}"
     );
-    assert!(bf[0].message.contains("bad_bare"));
+    for name in ["bad_bare", "bad_ref", "bad_arr", "bad_slice", "bad_paren"] {
+        assert!(
+            bf.iter().any(|f| f.message.contains(name)),
+            "missing {name}: {bf:?}"
+        );
+    }
+
+    // YAML boolean `false` postcondition must NOT be flagged as tautology `true` (pins Value::Bool(true) at :117).
+    let bool_false_yaml = "equations:\n  e1:\n    postconditions:\n      - false\n";
+    assert!(
+        scan_yaml_misleading(bool_false_yaml, "c/bf.yaml").is_empty(),
+        "postconditions: [false] must not trigger bool-true tautology"
+    );
 
     // Non-string YAML equation key -> "<unnamed>" (kills :126 unwrap_or->""), sequence equations -> "equations[1]" (pins :127).
     let num_key_yaml = "equations:\n  1:\n    postconditions:\n      - \"true\"\n";
