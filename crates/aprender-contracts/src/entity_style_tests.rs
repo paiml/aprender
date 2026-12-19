@@ -153,16 +153,32 @@ fn pv_ent_02_verify_artifact_binding_hashes_real_bytes_and_fails_closed() {
     std::fs::write(ws.path().join("docker/abb.wgsl"), b"abc").unwrap();
 
     let abc_sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    // Single exact file + matching expected digest
-    let r1 = verify_artifact_binding(
-        &format!("artifact: docker/Dockerfile\nartifact_sha256: {abc_sha}\n"),
-        ws.path(),
-    );
-    assert!(r1.passed, "{r1:?}");
-    assert_eq!(
-        r1.matched,
-        vec![("docker/Dockerfile".to_string(), abc_sha.to_string())]
-    );
+    let abc_sha_upper = abc_sha.to_uppercase();
+    // Single exact file + matching expected digest (both lowercase and uppercase hex)
+    for digest in [abc_sha, abc_sha_upper.as_str()] {
+        let r1 = verify_artifact_binding(
+            &format!("artifact: docker/Dockerfile\nartifact_sha256: {digest}\n"),
+            ws.path(),
+        );
+        assert!(r1.passed, "{r1:?}");
+        assert_eq!(
+            r1.matched,
+            vec![("docker/Dockerfile".to_string(), abc_sha.to_string())]
+        );
+    }
+
+    // Missing or non-string or malformed artifact_sha256 MUST fail closed
+    for bad_digest_yaml in [
+        "artifact: docker/Dockerfile\n",
+        "artifact: docker/Dockerfile\nartifact_sha256: 42\n",
+        "artifact: docker/Dockerfile\nartifact_sha256: not-a-hex-digest\n",
+    ] {
+        let rep = verify_artifact_binding(bad_digest_yaml, ws.path());
+        assert!(
+            !rep.passed,
+            "expected digest failure for `{bad_digest_yaml}`: {rep:?}"
+        );
+    }
 
     // Mismatched expected digest MUST fail (tamper detection)
     let bad_sha = verify_artifact_binding(
@@ -179,10 +195,29 @@ fn pv_ent_02_verify_artifact_binding_hashes_real_bytes_and_fails_closed() {
 
     // Glob overlap guard: `ab*b.wgsl` matches `abb.wgsl` (len 8 >= 2+6) and NOT `ab.wgsl` (len 7 < 8)
     // and skips directory `sub.wgsl` (kills overlap guard + is_file() mutants).
-    let r_glob = verify_artifact_binding("artifact:\n  - docker/ab*b.wgsl\n", ws.path());
+    let r_glob = verify_artifact_binding(
+        &format!("artifact:\n  - docker/ab*b.wgsl\nartifact_sha256: {abc_sha}\n"),
+        ws.path(),
+    );
     assert!(r_glob.passed, "{r_glob:?}");
     assert_eq!(r_glob.matched.len(), 1);
     assert_eq!(r_glob.matched[0].0, "docker/abb.wgsl");
+
+    // End-to-end production caller: `pv lint` (`run_lint`) fails on entity YAML missing `artifact_sha256`
+    let cdir = ws.path().join("contracts");
+    std::fs::create_dir_all(&cdir).unwrap();
+    let bad_ent = format!(
+        "metadata:\n  version: \"1.0.0\"\n  description: \"Docker\"\n  kind: dockerfile\nartifact: docker/Dockerfile\nbase_image: debian:12\nbuild_stages: [builder]\nnon_root_user: app\nlayer_budget: 5\n"
+    );
+    std::fs::write(cdir.join("docker-bad.yaml"), bad_ent).unwrap();
+    let rep = crate::lint::run_lint(&crate::lint::LintConfig::new(&cdir, None, 0.0));
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.rule_id == "PV-ENT-002" && f.message.contains("artifact_sha256")),
+        "run_lint must invoke verify_artifact_binding: {:?}",
+        rep.findings
+    );
 
     // Symlink escape outside workspace MUST fail
     #[cfg(unix)]

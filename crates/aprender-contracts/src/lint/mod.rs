@@ -969,6 +969,33 @@ fn finalize_findings(
     contract_timings
 }
 
+fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<LintFinding>) {
+    let (ws, mut paths) = (dir.parent().unwrap_or(dir), Vec::new());
+    collect_yaml_files(dir, &mut paths);
+    for path in paths {
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Some(style) = crate::entity_style::detect_entity_style(&raw) else {
+            continue;
+        };
+        let f = path.display().to_string();
+        for msg in crate::entity_style::validate_entity_yaml(style, &raw)
+            .errors
+            .into_iter()
+            .chain(crate::entity_style::verify_artifact_binding(&raw, ws).errors)
+        {
+            gate.passed = false;
+            out.push(LintFinding::new(
+                "PV-ENT-002",
+                RuleSeverity::Error,
+                msg,
+                f.clone(),
+            ));
+        }
+    }
+}
+
 /// Run all lint gates across a contract directory.
 pub fn run_lint(config: &LintConfig) -> LintReport {
     let overall_start = Instant::now();
@@ -987,7 +1014,12 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
     let binding = load_binding(config.binding_path);
 
     // Gate 1: validate
-    let (validate_result, validate_findings) = run_validate_gate(&contracts, &parse_errors);
+    let (mut validate_result, mut validate_findings) = run_validate_gate(&contracts, &parse_errors);
+    lint_entity_style_contracts(
+        config.contract_dir,
+        &mut validate_result,
+        &mut validate_findings,
+    );
     let validation_passed = validate_result.passed;
     gates.push(validate_result);
 
