@@ -65,7 +65,7 @@ fn contains_impl_trait_covers_every_type_arm() {
 fn wrap_body_rewrites_const_returns_and_uses_async_move() {
     let empty_pred = quote::quote!(ret >= 0);
     let f: syn::ItemFn = syn::parse_str(
-        "const fn f(x: i32) -> i32 { fn inner() -> i32 { return 0; } if x < 0 { return -1; } x }",
+        "const fn f(x: i32) -> i32 { fn inner() -> i32 { return 0; } let _c = |y: i32| { return 1; }; let _a = async { return 2; }; if x < 0 { return -1; } x }",
     )
     .unwrap();
     let wrapped = super::wrap_body_for_postcondition(&f.sig, &f.block, &empty_pred).to_string();
@@ -74,6 +74,14 @@ fn wrap_body_rewrites_const_returns_and_uses_async_move() {
     assert!(
         wrapped.contains("return 0"),
         "inner fn return must remain intact: {wrapped}"
+    );
+    assert!(
+        wrapped.contains("return 1"),
+        "closure return must remain intact: {wrapped}"
+    );
+    assert!(
+        wrapped.contains("return 2"),
+        "async block return must remain intact: {wrapped}"
     );
 
     let af_mut: syn::ItemFn =
