@@ -511,8 +511,42 @@ fn assert_split_eval_bench(dir: &Path, tensors: &[(String, Vec<u64>, Vec<u8>)], 
     assert!(v["prefill_tok_s"].as_f64().unwrap_or(0.0) > 0.0, "prefill_tok_s missing: {v}");
     assert!(v["decode_tok_s"].as_f64().unwrap_or(0.0) > 0.0, "decode_tok_s missing: {v}");
     assert!(v["time_to_first_token_ms"].as_f64().unwrap_or(0.0) > 0.0, "ttft must be > 0: {v}");
+    // FUJ-01: Qwen4CpuSession lifts max_ctx > 2048 via Qwen4CpuRunner::open_32k + split-shard auto-discovery
+    let s_def = Qwen4CpuSession::open(&s1).expect("2-shard qwen4 session default ctx");
+    assert_eq!(s_def.max_ctx(), QWEN4_DEFAULT_CLI_CTX);
+    assert!(s_def.max_ctx() > 2048);
+    let s_8k = Qwen4CpuSession::open_with_ctx(&s1, 8192).expect("2-shard qwen4 session 8192 ctx");
+    assert_eq!(s_8k.max_ctx(), 8192);
+    let over_err = Qwen4CpuSession::open_with_ctx(&s1, 32769)
+        .err()
+        .expect("max_ctx 32769 must fail")
+        .to_string();
+    assert!(over_err.contains("out of range 1..=32768"), "{over_err}");
+
     std::fs::remove_file(&s2).expect("remove shard 2");
-    for e in [run_eval().unwrap_err(), run_bench().unwrap_err()] {
+    for e in [
+        run_eval().unwrap_err(),
+        run_bench().unwrap_err(),
+        Qwen4CpuSession::open(&s1).err().expect("missing shard 2 must fail"),
+    ] {
         assert!(e.to_string().contains("00002-of-00002"), "missing shard must be named: {e}");
     }
+}
+
+#[cfg(feature = "inference")]
+#[test]
+fn test_resolve_qwen4_ctx_boundaries() {
+    assert_eq!(resolve_qwen4_ctx(None, None).unwrap(), 4096);
+    assert_eq!(resolve_qwen4_ctx(None, Some(0)).unwrap(), 4096);
+    assert_eq!(resolve_qwen4_ctx(None, Some(1024)).unwrap(), 1024);
+    assert_eq!(resolve_qwen4_ctx(None, Some(131_072)).unwrap(), 4096);
+    assert_eq!(resolve_qwen4_ctx(Some(1), None).unwrap(), 1);
+    assert_eq!(resolve_qwen4_ctx(Some(4096), None).unwrap(), 4096);
+    assert_eq!(resolve_qwen4_ctx(Some(32_768), None).unwrap(), 32_768);
+    let e0 = resolve_qwen4_ctx(Some(0), None).unwrap_err().to_string();
+    assert!(e0.contains("out of range 1..=32768"), "{e0}");
+    let e_hi = resolve_qwen4_ctx(Some(32_769), None)
+        .unwrap_err()
+        .to_string();
+    assert!(e_hi.contains("out of range 1..=32768"), "{e_hi}");
 }

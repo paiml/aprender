@@ -79,14 +79,24 @@ fn make_shape(c: &Qwen4CpuModelConfig, hc: HcShape, max_ctx: usize) -> OpResult<
 }
 
 impl Qwen4CpuRunner {
-    /// Opens a split or single-file `qwen4exp` GGUF and initializes cold request state.
+    /// Opens a split or single-file `qwen4exp` GGUF and initializes cold request state (MVP-1 2048 cap).
     #[rustfmt::skip]
     pub fn open(path: &Path, max_ctx: usize) -> OpResult<Self> {
+        Self::open_with_ctx_limit(path, max_ctx, crate::qwen4_p1_state::MVP1_STATE_MAX_CTX)
+    }
+    /// Opens a split or single-file `qwen4exp` GGUF allowing up to 32,768 context tokens (FUJ-01 / #8079).
+    #[rustfmt::skip]
+    pub fn open_32k(path: &Path, max_ctx: usize) -> OpResult<Self> {
+        Self::open_with_ctx_limit(path, max_ctx, crate::qwen4_p1_state::QWEN4_MAX_CTX_32K)
+    }
+    /// Opens a split or single-file `qwen4exp` GGUF bounded by `max_allowed_ctx` (`1..=32768`).
+    #[rustfmt::skip]
+    pub fn open_with_ctx_limit(path: &Path, max_ctx: usize, max_allowed_ctx: usize) -> OpResult<Self> {
         let reader = es(Qwen4SplitReader::open_from_shard(path))?;
-        let cfg = Qwen4CpuModelConfig::from_reader(&reader, max_ctx)?;
+        let cfg = Qwen4CpuModelConfig::from_reader_with_ctx_limit(&reader, max_ctx, max_allowed_ctx)?;
         let l = &cfg.layer;
         let hc = HcShape { hidden: l.attn.indexer.hidden, count: l.hc_count, lowrank: l.hc_lowrank, eps: l.attn.indexer.eps };
-        let state = es(Qwen4RequestState::new(make_shape(&cfg, hc, max_ctx)?))?;
+        let state = es(Qwen4RequestState::new_with_ctx_limit(make_shape(&cfg, hc, max_ctx)?, max_allowed_ctx))?;
         let ple = init_ple(&reader, &cfg, hc)?;
         Ok(Self { reader, cfg, hc, state, ple })
     }
