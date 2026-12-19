@@ -367,7 +367,7 @@ batch path records no per-step logprobs. Run each prompt through \
 
 /// `apr run`'s accelerator checks, before anything loads: the backend, PERF-021's refusal,
 /// and the resulting `(effective_no_gpu, accel_forced)`.
-fn run_accel_plan(
+pub(crate) fn run_accel_plan(
     gpu: bool,
     no_gpu: bool,
     backend: Option<&str>,
@@ -375,6 +375,11 @@ fn run_accel_plan(
 ) -> Result<(bool, bool), CliError> {
     let backend_forces_cpu = backend == Some("cpu");
     let (layers_force_cpu, layers_want_accel) = parse_gpu_layers_flags(gpu_layers)?;
+    if (no_gpu || backend_forces_cpu) && layers_want_accel {
+        return Err(CliError::ValidationFailed(
+            "--gpu-layers all conflicts with --no-gpu / --backend cpu".into(),
+        ));
+    }
     check_run_backend(backend)?;
     crate::accel::ensure_available(
         (gpu || layers_want_accel) && !no_gpu && !layers_force_cpu,

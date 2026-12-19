@@ -111,6 +111,25 @@ fn mhw_00b_eval_gpu_layers_zero_forces_cpu_device() {
     };
     assert_eq!(req_gpu.wanted(), crate::registry::Wanted::AnyAccelerator);
 
+    // Pin registry::Request::wanted() for rocm, hybrid, and distributed backends
+    for (b, want) in [
+        ("rocm", crate::registry::Wanted::Kind("hip")),
+        ("hybrid", crate::registry::Wanted::Kind("hybrid")),
+        ("distributed", crate::registry::Wanted::Kind("distributed")),
+    ] {
+        let r = crate::registry::Request {
+            no_gpu: false,
+            gpu: false,
+            backend: Some(b),
+            layers_want_accelerator: false,
+        };
+        assert_eq!(r.wanted(), want, "wanted() mismatch for backend={b}");
+    }
+
+    // --backend cpu --gpu-layers all and --no-gpu --gpu-layers all must fail closed (never silent CPU)
+    assert!(crate::run_accel_plan(false, false, Some("cpu"), Some("all")).is_err());
+    assert!(crate::run_accel_plan(false, true, None, Some("all")).is_err());
+
     let tmp_dir = std::env::temp_dir().join(format!("mhw-00b-eval-{}", std::process::id()));
     std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
     let tmp_model = tmp_dir.join("dummy.bin");
