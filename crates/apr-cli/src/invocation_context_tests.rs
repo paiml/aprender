@@ -61,12 +61,43 @@ fn f_cross_verb_specifier_parity_hf_and_alias_and_errors() {
     assert_eq!(err.exit_code_value(), 10);
     assert!(err.to_string().contains("offline"));
 
-    assert!(resolve_model_spec("", false).is_err());
-    assert!(resolve_model_spec("hf://noslash", false).is_err());
-    assert!(resolve_model_spec("hf:///leading", false).is_err());
-    assert!(resolve_model_spec("hf://trailing/", false).is_err());
-    assert!(resolve_model_spec("hf://org/repo:", false).is_err());
-    assert!(resolve_model_spec("hf://org/repo:Q4@", false).is_err());
+    // Pin :78 is_empty guard -> InvalidInput (exit 4), NOT FileNotFound (exit 3)
+    for empty in ["", "   "] {
+        let e = resolve_model_spec(empty, false).unwrap_err();
+        assert_eq!(e.exit_code_value(), 4, "empty spec must be InvalidInput");
+        assert!(e.to_string().contains("empty"), "got: {e}");
+    }
+
+    assert_eq!(
+        resolve_model_spec("hf://noslash", false)
+            .unwrap_err()
+            .exit_code_value(),
+        4
+    );
+    assert_eq!(
+        resolve_model_spec("hf:///leading", false)
+            .unwrap_err()
+            .exit_code_value(),
+        4
+    );
+    assert_eq!(
+        resolve_model_spec("hf://trailing/", false)
+            .unwrap_err()
+            .exit_code_value(),
+        4
+    );
+    assert_eq!(
+        resolve_model_spec("hf://org/repo:", false)
+            .unwrap_err()
+            .exit_code_value(),
+        4
+    );
+    assert_eq!(
+        resolve_model_spec("hf://org/repo:Q4@", false)
+            .unwrap_err()
+            .exit_code_value(),
+        4
+    );
     assert_eq!(
         resolve_model_spec("/nonexistent/does-not-exist.gguf", false)
             .unwrap_err()
@@ -76,7 +107,23 @@ fn f_cross_verb_specifier_parity_hf_and_alias_and_errors() {
 }
 
 #[test]
-fn f_unified_dispatch_exhaustive_missing_shard_names_shard_2() {
+fn hf_uri_repo_name_does_not_false_trigger_embedding_kind_refusal() {
+    // Regression for R1 finding: hf://org/bge-chat-GGUF:Q4_K_M must NOT be refused on Causal
+    let p = make_params("hf://org/bge-chat-GGUF:Q4_K_M", None, None, false);
+    let (ctx, _tok) = InvocationContext::open(&p, VerbModelKind::Causal)
+        .expect("remote hf:// repo containing 'bge' must not fail Causal before header fetch");
+    assert_eq!(ctx.architecture, "remote");
+    assert_eq!(ctx.model_kind, DetectedModelKind::Causal);
+
+    // Remote hf:// on Embedding verb also succeeds prior to header fetch
+    let p_emb = make_params("hf://org/bge-m3-GGUF:Q4_K_M", None, None, false);
+    let (ctx_emb, _tok2) = InvocationContext::open(&p_emb, VerbModelKind::Embedding)
+        .expect("remote hf:// on Embedding ok");
+    assert_eq!(ctx_emb.model_kind, DetectedModelKind::Embedding);
+}
+
+#[test]
+fn f_unified_dispatch_exhaustive_missing_shard_and_non_split_edge_cases() {
     let dir = tempfile::tempdir().expect("tempdir");
     let shard1 = dir.path().join("qwen4exp-00001-of-00002.gguf");
     fs::write(&shard1, minimal_gguf_bytes("qwen4exp")).expect("write shard1");
@@ -85,7 +132,7 @@ fn f_unified_dispatch_exhaustive_missing_shard_names_shard_2() {
     assert_eq!(err.exit_code_value(), 3);
     assert!(
         err.to_string().contains("00002-of-00002.gguf"),
-        "expected missing shard name, got: {err}"
+        "got: {err}"
     );
 
     let shard2 = dir.path().join("qwen4exp-00002-of-00002.gguf");
@@ -95,23 +142,89 @@ fn f_unified_dispatch_exhaustive_missing_shard_names_shard_2() {
         ResolvedModelSpec::Local(_, shards) => assert_eq!(shards.len(), 2),
         other => panic!("expected Local, got {other:?}"),
     }
+
+    // Pin :105-110 early returns and :109 idx==0 / tot==0 / len!=5 guards
+    for non_split in [
+        "weights.bin",
+        "plain.gguf",
+        "00001-of-00002.gguf",
+        "m-00000-of-00002.gguf",
+        "m-00001-of-00000.gguf",
+        "m-0001-of-00002.gguf",
+        "m-00001-of-0002.gguf",
+        "m-abcde-of-00002.gguf",
+        "m-00001-of-abcde.gguf",
+    ] {
+        let p = dir.path().join(non_split);
+        let shards = discover_split_shards(&p).expect(non_split);
+        assert_eq!(
+            shards,
+            vec![p],
+            "expected single-file passthrough for {non_split}"
+        );
+    }
 }
 
 #[test]
-fn f_unified_dispatch_exhaustive_exit_14_on_2gib_vram_and_uma_reserves() {
-    let two_gib = 2u64 * 1024 * 1024 * 1024;
+fn check_model_kind_pins_all_embedding_keywords_case_and_inspect() {
+    // Pin :129 each of bert/embed/jina/bge + lowercase normalization
+    for emb_arch in ["BERT", "JINA-v2", "BGE-large", "text-EMBED-3"] {
+        assert_eq!(
+            check_model_kind(emb_arch, VerbModelKind::Embedding).expect(emb_arch),
+            DetectedModelKind::Embedding
+        );
+        assert_eq!(
+            check_model_kind(emb_arch, VerbModelKind::Rerank).expect(emb_arch),
+            DetectedModelKind::Embedding
+        );
+        assert!(check_model_kind(emb_arch, VerbModelKind::Causal).is_err());
+        // Pin :132 (Inspect, Embedding) arm
+        assert_eq!(
+            check_model_kind(emb_arch, VerbModelKind::Inspect).expect(emb_arch),
+            DetectedModelKind::Embedding
+        );
+    }
+
+    // Pin (Inspect, Causal) arm
+    assert_eq!(
+        check_model_kind("qwen4exp", VerbModelKind::Inspect).expect("inspect causal"),
+        DetectedModelKind::Causal
+    );
+}
+
+#[test]
+fn f_unified_dispatch_exhaustive_exit_14_banner_and_error_arg_order() {
+    let mib = 1024u64 * 1024;
+    let budget = MemoryBudget("cuda", 200 * mib, false);
+
+    // Pin :145-146 shift width (>> 20) and exact banner formatting
+    let (u, pct, banner) = compute_placement("qwen4exp", 100 * mib, budget, true).expect("fits");
+    assert_eq!(u, 170 * mib);
+    assert_eq!(pct, 15);
+    assert_eq!(
+        banner,
+        "[apr] backend=cuda arch=qwen4exp req_mib=100 usable_mib=170 res=15%"
+    );
+
+    // Pin :150 error arg order: req_mib > usable_mib (not swapped!)
+    let err = compute_placement("qwen4exp", 180 * mib, budget, true).unwrap_err();
+    assert_eq!(err.exit_code_value(), 14);
+    assert!(
+        err.to_string().contains("180 MiB > 170 MiB (15% reserve)"),
+        "error args swapped or malformed: {err}"
+    );
+
+    // Exact boundary + UMA 25% reserve
+    let two_gib = 2u64 * 1024 * mib;
     let discrete = MemoryBudget("cuda", two_gib, false);
     let usable_discrete = two_gib * 85 / 100;
-
-    let (u, pct, banner) =
-        compute_placement("qwen4exp", usable_discrete, discrete, true).expect("exact fit");
-    assert_eq!(u, usable_discrete);
-    assert_eq!(pct, 15);
-    assert!(banner.starts_with("[apr] backend=cuda arch=qwen4exp"));
-
-    let err = compute_placement("qwen4exp", usable_discrete + 1, discrete, true).unwrap_err();
-    assert_eq!(err.exit_code_value(), 14);
-    assert!(err.to_string().contains("15% reserve"));
+    assert!(compute_placement("qwen4exp", usable_discrete, discrete, true).is_ok());
+    assert_eq!(
+        compute_placement("qwen4exp", usable_discrete + 1, discrete, true)
+            .unwrap_err()
+            .exit_code_value(),
+        14
+    );
 
     let uma = MemoryBudget("cuda", two_gib, true);
     let usable_uma = two_gib * 75 / 100;
@@ -124,40 +237,60 @@ fn f_unified_dispatch_exhaustive_exit_14_on_2gib_vram_and_uma_reserves() {
 }
 
 #[test]
-fn open_with_budget_enforces_model_kind_under_100ms_and_mints_token() {
+fn open_with_budget_pins_unknown_fallback_gpu_layers_max_budget_and_seal() {
     let dir = tempfile::tempdir().expect("tempdir");
+
+    // Pin :165 "unknown" architecture fallback for non-GGUF local file
+    let raw_file = dir.path().join("raw.bin");
+    fs::write(&raw_file, b"not-a-gguf-header").expect("write raw");
+    let raw_params = make_params(raw_file.to_str().unwrap(), None, None, false);
+    let (raw_ctx, _tok) = InvocationContext::open(&raw_params, VerbModelKind::Causal).expect("ok");
+    assert_eq!(raw_ctx.architecture, "unknown");
+
+    // Pin :189 u64::MAX budget in InvocationContext::open (even with --backend cuda)
+    let cuda_raw = make_params(raw_file.to_str().unwrap(), Some("cuda"), None, false);
+    assert!(
+        InvocationContext::open(&cuda_raw, VerbModelKind::Causal).is_ok(),
+        "open() default u64::MAX budget must admit non-empty local file"
+    );
+
+    // Pin :176 gpu_layers: "0" is NOT explicit GPU, "all"/"4" IS explicit GPU, backend="cpu" is NOT
     let model = dir.path().join("qwen4exp.gguf");
     fs::write(&model, minimal_gguf_bytes("qwen4exp")).expect("write gguf");
+    let zero_budget = MemoryBudget("cuda", 0, false);
 
+    let p_ngl0 = make_params(model.to_str().unwrap(), None, Some("0"), false);
+    assert!(
+        InvocationContext::open_with_budget(&p_ngl0, VerbModelKind::Causal, zero_budget).is_ok()
+    );
+
+    let p_cpu = make_params(model.to_str().unwrap(), Some("cpu"), None, false);
+    assert!(
+        InvocationContext::open_with_budget(&p_cpu, VerbModelKind::Causal, zero_budget).is_ok()
+    );
+
+    for ngl in ["all", "4"] {
+        let p_ngl = make_params(model.to_str().unwrap(), None, Some(ngl), false);
+        let e = InvocationContext::open_with_budget(&p_ngl, VerbModelKind::Causal, zero_budget)
+            .unwrap_err();
+        assert_eq!(
+            e.exit_code_value(),
+            14,
+            "gpu_layers={ngl} must enforce VRAM budget"
+        );
+    }
+
+    // Pin <100ms refusal on Embedding/Rerank
     let params = make_params(model.to_str().unwrap(), None, None, false);
     let t0 = Instant::now();
-    let embed_err = InvocationContext::open(&params, VerbModelKind::Embedding).unwrap_err();
-    assert!(t0.elapsed().as_millis() < 100, "refusal must be <100ms");
-    assert!(embed_err.to_string().contains("NOT_SUPPORTED"));
-
-    let rerank_err = InvocationContext::open(&params, VerbModelKind::Rerank).unwrap_err();
-    assert!(rerank_err.to_string().contains("NOT_SUPPORTED"));
-
-    let (ctx, _token) = InvocationContext::open(&params, VerbModelKind::Causal).expect("causal ok");
-    assert_eq!(ctx.architecture, "qwen4exp");
-    assert_eq!(ctx.model_kind, DetectedModelKind::Causal);
-    assert!(InvocationContext::open(&params, VerbModelKind::Inspect).is_ok());
-
-    // GPU budget exhaustion via open_with_budget -> exit 14
-    let gpu_params = make_params(model.to_str().unwrap(), Some("cuda"), None, false);
-    let tiny = MemoryBudget("cuda", 0, false);
-    let err =
-        InvocationContext::open_with_budget(&gpu_params, VerbModelKind::Causal, tiny).unwrap_err();
-    assert_eq!(err.exit_code_value(), 14);
-
-    // Embedding model refused on Causal, accepted on Embedding & Rerank
-    let emb = dir.path().join("nomic-bert.gguf");
-    fs::write(&emb, minimal_gguf_bytes("nomic-bert")).expect("write bert");
-    let emb_params = make_params(emb.to_str().unwrap(), None, None, false);
-    assert!(InvocationContext::open(&emb_params, VerbModelKind::Causal)
+    assert!(InvocationContext::open(&params, VerbModelKind::Embedding)
         .unwrap_err()
         .to_string()
         .contains("NOT_SUPPORTED"));
-    assert!(InvocationContext::open(&emb_params, VerbModelKind::Embedding).is_ok());
-    assert!(InvocationContext::open(&emb_params, VerbModelKind::Rerank).is_ok());
+    assert!(t0.elapsed().as_millis() < 100);
+
+    // Pin :32 InvocationToken seal (private tuple field, no `pub` visibility inside parens)
+    let src = include_str!("invocation_context.rs");
+    assert!(src.contains("pub struct InvocationToken(());"));
+    assert!(!src.contains("pub struct InvocationToken(pub"));
 }

@@ -160,18 +160,21 @@ impl InvocationContext {
         b: MemoryBudget,
     ) -> Result<(Self, InvocationToken)> {
         let spec = resolve_model_spec(p.model.as_ref(), p.offline)?;
-        let (architecture, bytes) = match &spec {
+        let (architecture, bytes, model_kind) = match &spec {
             ResolvedModelSpec::Local(path, shards) => {
                 let a = model_header::gguf_arch_and_tensors(path).map_or("unknown".into(), |x| x.0);
-                let sz: u64 = shards
+                let sz = shards
                     .iter()
                     .map(|s| Ok(std::fs::metadata(s)?.len()))
                     .sum::<Result<_>>()?;
-                (a, sz)
+                (a.clone(), sz, check_model_kind(&a, v)?)
             }
-            ResolvedModelSpec::HfUri(repo, _, _) => (repo.clone(), 0),
+            ResolvedModelSpec::HfUri(_, _, _) => {
+                let emb = matches!(v, VerbModelKind::Embedding | VerbModelKind::Rerank);
+                let k = [DetectedModelKind::Causal, DetectedModelKind::Embedding][usize::from(emb)];
+                ("remote".into(), 0, k)
+            }
         };
-        let model_kind = check_model_kind(&architecture, v)?;
         let gpu = p.backend.as_deref().is_some_and(|x| x != "cpu")
             || p.gpu_layers.as_deref().is_some_and(|x| x != "0");
         let (_, _, banner) = compute_placement(&architecture, bytes, b, gpu)?;
