@@ -1,0 +1,27 @@
+//! MHW-ROCM-02a unit tests: Wave32/Wave64 HIP Q4_K GEMV kernel invariants & launch planner.
+
+use super::{RocmQ4kLaunchPlan, ROCM_Q4K_GEMV_HIP};
+
+#[test]
+fn mhw_rocm_02a_hip_source_handles_wave32_and_wave64_with_u64_ballot() {
+    assert!(ROCM_Q4K_GEMV_HIP.contains("__AMDGCN_WAVEFRONT_SIZE == 64"));
+    assert!(ROCM_Q4K_GEMV_HIP.contains("uint64_t active_mask = __ballot"));
+    assert!(ROCM_Q4K_GEMV_HIP.contains("__shfl_down(v, 32)"));
+    assert!(ROCM_Q4K_GEMV_HIP.contains("144ULL"));
+}
+
+#[test]
+fn mhw_rocm_02a_launch_plan_wave32_vs_wave64() {
+    let rdna = RocmQ4kLaunchPlan::plan(3584, 18944, 32).expect("RDNA Wave32 plan");
+    assert_eq!(rdna.rows_per_block, 8);
+    assert_eq!(rdna.grid_x, 448);
+    assert_eq!(rdna.num_superblocks, 74);
+
+    let cdna = RocmQ4kLaunchPlan::plan(3584, 18944, 64).expect("CDNA Wave64 plan");
+    assert_eq!(cdna.rows_per_block, 4);
+    assert_eq!(cdna.grid_x, 896);
+    assert_eq!(cdna.num_superblocks, 74);
+
+    assert!(RocmQ4kLaunchPlan::plan(3584, 18944, 16).is_err());
+    assert!(RocmQ4kLaunchPlan::plan(0, 256, 32).is_err());
+}
