@@ -53,6 +53,20 @@ fn mhw_metal_03_manifest_validates_all_7_msl_kernels_and_rejects_bad_entries() {
         threads_per_tg_x: 48,
     }])
     .is_err());
+    // Exact symbol token boundary: prefix match `foo_kernel_extra` must NOT match `foo_kernel`.
+    assert!(validate_metal_manifest(&[MetalKernelEntry {
+        symbol: "foo_kernel",
+        source: "kernel void foo_kernel_extra(device float* a [[buffer(0)]]) {}",
+        threads_per_tg_x: 32,
+    }])
+    .is_err());
+    // Second occurrence after a prefix match must still validate cleanly.
+    validate_metal_manifest(&[MetalKernelEntry {
+        symbol: "foo_kernel",
+        source: "kernel void foo_kernel_extra() {}\nkernel void foo_kernel(device float* a) {}",
+        threads_per_tg_x: 32,
+    }])
+    .expect("exact symbol after prefix match must validate");
 }
 
 #[test]

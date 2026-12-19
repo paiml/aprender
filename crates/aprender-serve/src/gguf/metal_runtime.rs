@@ -65,8 +65,32 @@ pub fn metal_kernel_manifest() -> [MetalKernelEntry; 7] {
     ]
 }
 
+fn has_exact_kernel_decl(source: &str, symbol: &str) -> bool {
+    if symbol.is_empty()
+        || !symbol
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return false;
+    }
+    let decl = format!("kernel void {symbol}");
+    let mut rest = source;
+    while let Some(pos) = rest.find(&decl) {
+        let after = &rest[pos + decl.len()..];
+        if after
+            .as_bytes()
+            .first()
+            .is_some_and(|&b| b == b'(' || b.is_ascii_whitespace())
+        {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
 /// Validate a [`MetalKernelEntry`] slice: every symbol must be non-empty, present as
-/// `kernel void <symbol>` in its MSL source, and have `threads_per_tg_x` > 0 aligned to 32.
+/// an exact `kernel void <symbol>` token in its MSL source, and have `threads_per_tg_x` > 0 aligned to 32.
 ///
 /// # Errors
 /// Fails closed on empty slice, missing symbol declaration, zero or unaligned threadgroup width.
@@ -78,10 +102,10 @@ pub fn validate_metal_manifest(entries: &[MetalKernelEntry]) -> Result<(), Strin
         if e.symbol.is_empty() {
             return Err("metal runtime: kernel symbol must be non-empty".into());
         }
-        let decl = format!("kernel void {}", e.symbol);
-        if !e.source.contains(&decl) {
+        if !has_exact_kernel_decl(e.source, e.symbol) {
             return Err(format!(
-                "metal runtime: MSL source missing declaration '{decl}'"
+                "metal runtime: MSL source missing declaration 'kernel void {}'",
+                e.symbol
             ));
         }
         if e.threads_per_tg_x == 0 || e.threads_per_tg_x % APPLE_SIMD_WIDTH != 0 {
