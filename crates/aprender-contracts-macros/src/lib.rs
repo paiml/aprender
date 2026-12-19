@@ -541,13 +541,14 @@ pub fn ensures(attr: TokenStream, item: TokenStream) -> TokenStream {
     let fn_vis = &input_fn.vis;
     let fn_sig = &input_fn.sig;
     let body_eval = wrap_body_for_postcondition(fn_sig, &input_fn.block, &predicate);
-    let pred_str = predicate.to_string();
+    let pred_esc = predicate.to_string().replace('{', "{{").replace('}', "}}");
+    let msg = format!("Post-condition violated: {pred_esc}");
 
     let expanded = quote! {
         #(#fn_attrs)*
         #fn_vis #fn_sig {
             let ret = #body_eval;
-            debug_assert!(#predicate, "Post-condition violated: {}", #pred_str);
+            debug_assert!(#predicate, #msg);
             ret
         }
     };
@@ -569,14 +570,16 @@ pub fn invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     let fn_vis = &input_fn.vis;
     let fn_sig = &input_fn.sig;
     let body_eval = wrap_body_for_postcondition(fn_sig, &input_fn.block, &predicate);
-    let pred_str = predicate.to_string();
+    let pred_esc = predicate.to_string().replace('{', "{{").replace('}', "}}");
+    let pre_msg = format!("Invariant violated (pre): {pred_esc}");
+    let post_msg = format!("Invariant violated (post): {pred_esc}");
 
     let expanded = quote! {
         #(#fn_attrs)*
         #fn_vis #fn_sig {
-            debug_assert!(#predicate, "Invariant violated (pre): {}", #pred_str);
+            debug_assert!(#predicate, #pre_msg);
             let ret = #body_eval;
-            debug_assert!(#predicate, "Invariant violated (post): {}", #pred_str);
+            debug_assert!(#predicate, #post_msg);
             ret
         }
     };
