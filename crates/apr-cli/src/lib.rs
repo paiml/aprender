@@ -58,6 +58,8 @@ mod accel;
 
 mod commands;
 pub mod error;
+// UMD-04: resident `apr serve run` discovery and /health + digest verification.
+pub mod resident_client;
 // Issue #8635 D4: merged LoRA logits vs unmerged adapter logits (CLI MergeEngine vs training LoRALayer).
 #[cfg(all(test, feature = "training"))]
 mod merge_logits_d4_tests;
