@@ -12,7 +12,6 @@ use syn::visit::{self, Visit};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AxiomKind { FfiExtern, DynamicLoad, UnsafeBlock, UnsafeFn, UnsafeImpl, ContractAllow }
-
 #[rustfmt::skip]
 impl AxiomKind {
     /// Stable lowercase identifier used in canonical hashes and N-Triples.
@@ -25,12 +24,10 @@ impl AxiomKind {
         }
     }
 }
-
 /// Line-number-free canonical key for an axiom ledger entry.
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct AxiomKey { pub crate_name: String, pub rel_path: String, pub symbol: String, pub kind: AxiomKind }
-
 /// Single detected axiom entry.
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -39,12 +36,10 @@ pub struct AxiomEntry {
     #[serde(skip_serializing_if = "Option::is_none")] pub has_safety_comment: Option<bool>,
     #[serde(default, skip_serializing_if = "String::is_empty")] pub detail: String,
 }
-
 /// Deterministic scan output over one source file or a crate directory tree.
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AxiomScanResult { pub entries: Vec<AxiomEntry>, pub axiom_set_sha256: String, pub files_scanned: usize }
-
 /// Compute a deterministic SHA-256 hex digest over sorted canonical axiom entries.
 #[must_use]
 #[rustfmt::skip]
@@ -58,7 +53,6 @@ pub fn compute_axiom_set_sha256(entries: &[AxiomEntry]) -> String {
     }
     format!("{:x}", hasher.finalize())
 }
-
 #[rustfmt::skip]
 fn is_comment_or_attr_line(t: &str) -> bool {
     t.is_empty() || t.starts_with("//") || t.starts_with("#[") || t.starts_with("/*") || t.starts_with('*') || t.ends_with("*/")
@@ -80,7 +74,6 @@ fn has_preceding_safety_comment(lines: &[&str], one_based_line: usize) -> bool {
     }
     false
 }
-
 #[rustfmt::skip]
 fn collect_allow_details(attrs: &[syn::Attribute]) -> Option<String> {
     if !attrs.iter().any(|a| a.path().segments.last().is_some_and(|s| s.ident == "contract")) { return None; }
@@ -89,7 +82,6 @@ fn collect_allow_details(attrs: &[syn::Attribute]) -> Option<String> {
         .collect();
     if allows.is_empty() { None } else { Some(allows.join(",")) }
 }
-
 #[rustfmt::skip]
 fn dynamic_load_callee(path: &syn::Path) -> Option<String> {
     let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
@@ -97,10 +89,8 @@ fn dynamic_load_callee(path: &syn::Path) -> Option<String> {
     let prev = segs.len().checked_sub(2).and_then(|i| segs.get(i)).map(String::as_str).unwrap_or("");
     if matches!(last, "dlopen" | "dlsym") || (prev == "Library" && matches!(last, "new" | "open")) { Some(segs.join("::")) } else { None }
 }
-
 #[rustfmt::skip]
 struct AstAxiomVisitor<'a> { crate_name: &'a str, rel_path: String, lines: Vec<&'a str>, scope: Vec<String>, entries: Vec<AxiomEntry> }
-
 #[rustfmt::skip]
 impl AstAxiomVisitor<'_> {
     fn symbol(&self) -> String { if self.scope.is_empty() { "file".to_string() } else { self.scope.join("::") } }
