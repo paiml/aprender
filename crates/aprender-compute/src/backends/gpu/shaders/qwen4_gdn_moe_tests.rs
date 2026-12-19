@@ -35,25 +35,25 @@ fn mhw_wgpu_03_gdn_and_moe_f64_oracles_match_closed_form_values() {
     assert!((state[2] - 4.5).abs() < 1e-12, "s10={}", state[2]);
     assert!((state[3] - 12.0).abs() < 1e-12, "s11={}", state[3]);
 
-    // Rectangular d_k=2, d_v=3 case (kills stride d_v -> d_k mutant):
-    // S_0 = [[1,2,3],[4,5,6]], k=[1,2], q=[2,-1], v=[10,20,30], decay=0.5, beta=0.5
+    // Rectangular d_k=2, d_v=3 with distinct decay=0.25 != beta=0.5 (kills stride AND decay/beta swap):
+    // S_0 = [[1,2,3],[4,5,6]], k=[1,2], q=[2,-1], v=[10,20,30], decay=0.25, beta=0.5
     // pred = [9, 12, 15], delta = [0.5, 4.0, 7.5]
-    // S_1 = [[1.0, 5.0, 9.0], [3.0, 10.5, 18.0]], y = S_1^T q = [-1.0, -0.5, 0.0]
+    // S_1 = [[0.75, 4.5, 8.25], [2.0, 9.25, 16.5]], y = S_1^T q = [-0.5, -0.25, 0.0]
     let mut rect_state = vec![1.0f64, 2.0, 3.0, 4.0, 5.0, 6.0];
     let rect_y = gdn_step_f64_oracle(
         &[2.0, -1.0],
         &[1.0, 2.0],
         &[10.0, 20.0, 30.0],
-        0.5,
+        0.25,
         0.5,
         &mut rect_state,
         2,
         3,
     );
-    assert!((rect_y[0] - (-1.0)).abs() < 1e-12, "rect_y[0]={}", rect_y[0]);
-    assert!((rect_y[1] - (-0.5)).abs() < 1e-12, "rect_y[1]={}", rect_y[1]);
+    assert!((rect_y[0] - (-0.5)).abs() < 1e-12, "rect_y[0]={}", rect_y[0]);
+    assert!((rect_y[1] - (-0.25)).abs() < 1e-12, "rect_y[1]={}", rect_y[1]);
     assert!((rect_y[2] - 0.0).abs() < 1e-12, "rect_y[2]={}", rect_y[2]);
-    assert!((rect_state[5] - 18.0).abs() < 1e-12, "s12={}", rect_state[5]);
+    assert!((rect_state[5] - 16.5).abs() < 1e-12, "s12={}", rect_state[5]);
 
     // MoE weighted accumulation checked elementwise (not scale-blind cosine)
     let experts = [1.0f32, -2.0, 0.5, 4.0, -1.0, 3.0, 2.0, -0.5];
