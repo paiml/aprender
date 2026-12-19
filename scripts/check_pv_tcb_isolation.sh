@@ -16,13 +16,13 @@ check_metadata_stream() {
   local report
   report="$(printf '%s\n' "$json_text" | jq -r --arg name "$TARGET_PKG" --arg pat "$FORBIDDEN_REGEX" '
     (.packages | map({key: .id, value: .name}) | from_entries) as $names |
-    (.packages | map(select(.name == $name)) | .[0].id // "") as $root |
-    if $root == "" then "EMPTY_ROOT"
+    (.packages | map(select(.name == $name) | .id)) as $roots |
+    if ($roots | length) == 0 then "EMPTY_ROOT"
     else
       (.resolve.nodes | map({key: .id, value: (.deps | map(.pkg))}) | from_entries) as $adj |
       def walk($s; $q): if ($q|length)==0 then $s else ($q[0]) as $c | ($q[1:]) as $r |
         if ($s|has($c)) then walk($s; $r) else walk($s+{($c):true}; $r+($adj[$c]//[])) end end;
-      (walk({}; [$root]) | keys) as $nodes |
+      (walk({}; $roots) | keys) as $nodes |
       ($nodes | map(($names[.] // "") | gsub("-"; "_")) | map(select(test($pat; "i")))) as $bad |
       if ($nodes | length) < 2 then "SMALL_CLOSURE"
       elif ($bad | length) > 0 then "BAD:" + ($bad | join(","))
@@ -47,6 +47,7 @@ run_self_test() {
   local hc_dash='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"h","name":"headless-chrome"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"h"}]},{"id":"h","deps":[]}]}}'
   local hc_upper='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"h","name":"HEADLESS-CHROME"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"h"}]},{"id":"h","deps":[]}]}}'
   local hc_sys='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"h","name":"headless-chrome-sys"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"h"}]},{"id":"h","deps":[]}]}}'
+  local dup_root='{"packages":[{"id":"a1","name":"aprender-contracts"},{"id":"a2","name":"aprender-contracts"},{"id":"b","name":"sha2"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a1","deps":[{"pkg":"b"}]},{"id":"a2","deps":[{"pkg":"w"}]},{"id":"b","deps":[]},{"id":"w","deps":[]}]}}'
   local empty='{"packages":[],"resolve":{"nodes":[]}}'
 
   printf '%s\n' "$clean" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: clean rejected" >&2; return 1; }
@@ -59,8 +60,9 @@ run_self_test() {
   ! printf '%s\n' "$hc_dash" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: headless-chrome missed" >&2; return 1; }
   ! printf '%s\n' "$hc_upper" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: HEADLESS-CHROME missed" >&2; return 1; }
   ! printf '%s\n' "$hc_sys" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: headless-chrome-sys missed" >&2; return 1; }
+  ! printf '%s\n' "$dup_root" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: dup_root missed" >&2; return 1; }
   ! printf '%s\n' "$empty" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: empty missed" >&2; return 1; }
-  echo "SELF-TEST PASS: all 11 TCB isolation cases verified"
+  echo "SELF-TEST PASS: all 12 TCB isolation cases verified"
 }
 
 main() {
