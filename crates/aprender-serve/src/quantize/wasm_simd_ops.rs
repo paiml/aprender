@@ -4,9 +4,10 @@ const LOG2_E: f32 = std::f32::consts::LOG2_E;
 const LN2_HI: f32 = 0.693_145_75;
 const LN2_LO: f32 = 1.428_606_8e-6;
 const EXP_MIN: f32 = -87.336_55;
-const EXP_MAX: f32 = 88.722_84;
+const EXP_MAX: f32 = 88.0;
 
-/// Range-reduced Cody-Waite degree-6 `exp(x)` (host scalar twin of `exp_f32x4`, `<5e-7` rel err).
+/// Range-reduced Cody-Waite degree-6 `exp(x)` on `(-87.33655, 88.0)` (`<5e-7` rel err;
+/// saturates to `0.0` at `<= EXP_MIN` and `+inf` at `>= EXP_MAX`, matching `exp_f32x4`).
 #[inline]
 pub(crate) fn fast_exp_f32(x: f32) -> f32 {
     if x.is_nan() {
@@ -34,7 +35,7 @@ mod imp {
 
     #[inline]
     fn exp_f32x4(x: v128) -> v128 {
-        let xc = f32x4_max(f32x4_min(x, f32x4_splat(88.0)), f32x4_splat(EXP_MIN));
+        let xc = f32x4_max(f32x4_min(x, f32x4_splat(EXP_MAX)), f32x4_splat(EXP_MIN));
         let k = f32x4_nearest(f32x4_mul(xc, f32x4_splat(LOG2_E)));
         let r = f32x4_sub(
             f32x4_sub(xc, f32x4_mul(k, f32x4_splat(LN2_HI))),

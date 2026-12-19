@@ -3,8 +3,8 @@ use super::*;
 #[test]
 fn test_fast_exp_f32_accuracy_over_full_normal_range() {
     let mut max_rel_err = 0.0f32;
-    // Sweep [-87.0, 88.0] in 0.25 increments (701 points)
-    for step in -348..=352 {
+    // Sweep [-87.0, 87.75] in 0.25 increments (700 points) + boundary 87.99
+    for step in -348..=351 {
         let x = step as f32 * 0.25;
         let got = fast_exp_f32(x);
         let want = x.exp();
@@ -35,9 +35,10 @@ fn test_fast_exp_f32_special_and_boundary_values() {
     assert_eq!(fast_exp_f32(EXP_MAX), f32::INFINITY);
     assert_eq!(fast_exp_f32(100.0), f32::INFINITY);
     assert_eq!(fast_exp_f32(f32::INFINITY), f32::INFINITY);
-    // Just below EXP_MAX must be finite and positive
-    let below_max = fast_exp_f32(88.0);
-    assert!(below_max.is_finite() && below_max > 1e38);
+    // Just below EXP_MAX (88.0) must be finite, positive, and within <1e-6 rel err (k=127, no pow2k overflow)
+    let below_max = fast_exp_f32(87.99);
+    let want_max = 87.99f32.exp();
+    assert!(below_max.is_finite() && (below_max - want_max).abs() / want_max < 1e-6);
 }
 
 #[test]
