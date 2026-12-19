@@ -282,3 +282,56 @@ fn t() {
     assert!(!gate.passed);
     assert_eq!(findings.len(), 4, "findings: {findings:?}");
 }
+
+#[test]
+fn handles_macro_struct_field_std_glob_and_impl_method_local_scoping() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("crates/demo/src")).unwrap();
+    std::fs::create_dir_all(root.join("crates/demo/tests")).unwrap();
+
+    std::fs::write(
+        root.join("crates/demo/src/lib.rs"),
+        r#"
+#[contract("demo-v1", equation = "f1")]
+pub fn field_like() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "f2")]
+pub fn max() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "f3")]
+pub fn scoped_call() -> i32 { 0 }
+"#,
+    )
+    .unwrap();
+    // F1: Cfg { field_like: 3 }.field_like must NOT link field_like()
+    // F3: let scoped_call = 1 in impl method `a` must NOT hide real scoped_call() in method `b`
+    std::fs::write(
+        root.join("crates/demo/tests/f1_f3.rs"),
+        r#"
+struct H;
+impl H {
+    fn a() { let scoped_call = 1; let _ = scoped_call; }
+    fn b() { let _ = scoped_call(); }
+}
+#[test]
+fn t() {
+    assert_eq!(Cfg { field_like: 3 }.field_like, 3);
+}
+"#,
+    )
+    .unwrap();
+    // F2: use std::cmp::*; max(1, 2) must NOT link lib max()
+    std::fs::write(
+        root.join("crates/demo/tests/f2.rs"),
+        "use std::cmp::*;\n#[test] fn t() { let _ = max(1, 2); }\n",
+    )
+    .unwrap();
+
+    let (gate, findings) = run_unlinked_contract_dir_gate(root);
+    assert!(!gate.passed);
+    assert_eq!(findings.len(), 2, "findings: {findings:?}");
+    assert!(findings.iter().any(|f| f.message.contains("field_like")));
+    assert!(findings.iter().any(|f| f.message.contains("max")));
+    assert!(!findings.iter().any(|f| f.message.contains("scoped_call")));
+}

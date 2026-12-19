@@ -47,13 +47,15 @@ pub fn collect_contract_fns(src: &str, file: &str) -> Result<Vec<ContractFn>, St
 /// Collected caller references partitioned by bare, qualified (`Scope::fn`), and method calls.
 #[rustfmt::skip]
 #[derive(Default, Debug, Clone)]
-pub struct CallerRefs { pub bare: BTreeSet<String>, pub qualified: BTreeSet<String>, pub methods: BTreeSet<String>, aliases: BTreeMap<String, String>, std_mods: BTreeSet<String>, locals: BTreeSet<String>, impl_ty: Option<String> }
+pub struct CallerRefs { pub bare: BTreeSet<String>, pub qualified: BTreeSet<String>, pub methods: BTreeSet<String>, aliases: BTreeMap<String, String>, std_mods: BTreeSet<String>, std_glob: bool, locals: BTreeSet<String>, impl_ty: Option<String> }
 #[rustfmt::skip]
 fn is_prim_or_type(p: &str) -> bool { p.chars().next().is_some_and(char::is_uppercase) || matches!(p, "u8"|"u16"|"u32"|"u64"|"u128"|"usize"|"i8"|"i16"|"i32"|"i64"|"i128"|"isize"|"f32"|"f64"|"bool"|"char"|"str"|"std"|"core"|"alloc") }
 #[rustfmt::skip]
-fn collect_use_info(t: &syn::UseTree, in_std: bool, aliases: &mut BTreeMap<String, String>, std_mods: &mut BTreeSet<String>) {
-    match t { syn::UseTree::Path(p) => collect_use_info(&p.tree, in_std || matches!(&*p.ident.to_string(), "std"|"core"|"alloc"), aliases, std_mods), syn::UseTree::Name(n) if in_std => { std_mods.insert(n.ident.to_string()); } syn::UseTree::Rename(r) => { if in_std { std_mods.insert(r.rename.to_string()); } else { aliases.insert(r.rename.to_string(), r.ident.to_string()); } } syn::UseTree::Group(g) => g.items.iter().for_each(|i| collect_use_info(i, in_std, aliases, std_mods)), _ => {} }
+fn collect_use_info(t: &syn::UseTree, in_std: bool, r: &mut CallerRefs) {
+    match t { syn::UseTree::Path(p) => collect_use_info(&p.tree, in_std || matches!(&*p.ident.to_string(), "std"|"core"|"alloc"), r), syn::UseTree::Name(n) if in_std => { r.std_mods.insert(n.ident.to_string()); } syn::UseTree::Glob(_) if in_std => { r.std_glob = true; } syn::UseTree::Rename(rn) => { if in_std { r.std_mods.insert(rn.rename.to_string()); } else { r.aliases.insert(rn.rename.to_string(), rn.ident.to_string()); } } syn::UseTree::Group(g) => g.items.iter().for_each(|i| collect_use_info(i, in_std, r)), _ => {} }
 }
+#[rustfmt::skip]
+fn is_single_colon_at(t: &[proc_macro2::TokenTree], i: usize) -> bool { matches!(t.get(i), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':') && !matches!(t.get(i + 1), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':') }
 #[rustfmt::skip]
 impl CallerRefs {
     fn extend(&mut self, o: Self) { self.bare.extend(o.bare); self.qualified.extend(o.qualified); self.methods.extend(o.methods); }
@@ -63,14 +65,16 @@ impl CallerRefs {
         self.bare.contains(&cf.bare) || self.qualified.iter().any(|q| q.strip_suffix(&suf).is_some_and(|p| !p.is_empty() && !is_prim_or_type(p) && !self.std_mods.contains(p)))
     }
     fn is_std(&self, s: &str) -> bool { matches!(s, "std"|"core"|"alloc") || self.std_mods.contains(s) }
-    fn record_bare(&mut self, s: String) { if !self.locals.contains(&s) && !self.std_mods.contains(&s) { let r = self.aliases.get(&s).cloned().unwrap_or(s); self.bare.insert(r); } }
-    fn record_tok(&mut self, s: String, prev: Option<&str>, colons: u8, dot: bool, in_std: bool) {
-        if in_std { return; }
+    fn record_bare(&mut self, s: String) { if !self.std_glob && !self.locals.contains(&s) && !self.std_mods.contains(&s) { let r = self.aliases.get(&s).cloned().unwrap_or(s); self.bare.insert(r); } }
+    fn record_tok(&mut self, s: String, prev: Option<&str>, colons: u8, dot: bool, in_std: &mut bool, field: bool) {
+        if colons == 0 && !dot { *in_std = self.is_std(&s); }
+        if *in_std || field { return; }
         if dot { self.methods.insert(s); } else if colons >= 2 { if let Some(p) = prev { if !self.std_mods.contains(p) { self.qualified.insert(format!("{p}::{s}")); } } } else { self.record_bare(s); }
     }
     fn scan_tokens(&mut self, ts: proc_macro2::TokenStream) {
+        let toks: Vec<_> = ts.into_iter().collect();
         let (mut prev, mut colons, mut depth, mut dot, mut in_std) = (None::<String>, 0u8, 0u32, false, false);
-        for tt in ts {
+        for (i, tt) in toks.iter().enumerate() {
             match tt {
                 proc_macro2::TokenTree::Punct(p) if p.as_char() == '<' && colons >= 2 => depth += 1,
                 proc_macro2::TokenTree::Punct(p) if p.as_char() == '>' && depth > 0 => depth -= 1,
@@ -78,7 +82,7 @@ impl CallerRefs {
                 proc_macro2::TokenTree::Group(g) => { self.scan_tokens(g.stream()); prev = None; colons = 0; dot = false; in_std = false; }
                 proc_macro2::TokenTree::Punct(p) if p.as_char() == ':' => colons = colons.saturating_add(1),
                 proc_macro2::TokenTree::Punct(p) if p.as_char() == '.' => { dot = true; colons = 0; in_std = false; }
-                proc_macro2::TokenTree::Ident(id) => { let s = id.to_string(); if colons == 0 && !dot { in_std = self.is_std(&s); } self.record_tok(s.clone(), prev.as_deref(), colons, dot, in_std); prev = Some(s); colons = 0; dot = false; }
+                proc_macro2::TokenTree::Ident(id) => { let s = id.to_string(); self.record_tok(s.clone(), prev.as_deref(), colons, dot, &mut in_std, is_single_colon_at(&toks, i + 1)); prev = Some(s); colons = 0; dot = false; }
                 _ => { prev = None; colons = 0; dot = false; in_std = false; }
             }
         }
@@ -86,8 +90,9 @@ impl CallerRefs {
 }
 #[rustfmt::skip]
 impl<'ast> Visit<'ast> for CallerRefs {
-    fn visit_item_use(&mut self, u: &'ast syn::ItemUse) { collect_use_info(&u.tree, false, &mut self.aliases, &mut self.std_mods); }
-    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) { let saved = std::mem::take(&mut self.locals); visit::visit_item_fn(self, f); self.locals = saved; }
+    fn visit_item_use(&mut self, u: &'ast syn::ItemUse) { collect_use_info(&u.tree, false, self); }
+    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) { let s = std::mem::take(&mut self.locals); visit::visit_item_fn(self, f); self.locals = s; }
+    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) { let s = std::mem::take(&mut self.locals); visit::visit_impl_item_fn(self, f); self.locals = s; }
     fn visit_pat_ident(&mut self, p: &'ast syn::PatIdent) { self.locals.insert(p.ident.to_string()); visit::visit_pat_ident(self, p); }
     fn visit_item_impl(&mut self, n: &'ast syn::ItemImpl) {
         let old = self.impl_ty.take();
@@ -110,24 +115,15 @@ impl<'ast> Visit<'ast> for CallerRefs {
 }
 /// Collect all caller references in `src` (fails closed on parse error).
 #[rustfmt::skip]
-pub fn collect_called_idents(src: &str, file: &str) -> Result<CallerRefs, String> {
-    let parsed = syn::parse_file(src).map_err(|e| format!("parse {file}: {e}"))?;
-    let mut refs = CallerRefs::default(); refs.visit_file(&parsed); Ok(refs)
-}
+pub fn collect_called_idents(src: &str, file: &str) -> Result<CallerRefs, String> { let p = syn::parse_file(src).map_err(|e| format!("parse {file}: {e}"))?; let mut r = CallerRefs::default(); r.visit_file(&p); Ok(r) }
 /// Classify a repo-relative `.rs` path as a caller (`bin/`, `main.rs`, `tests/`, `*_test(s).rs`).
 #[must_use]
 #[rustfmt::skip]
-pub fn is_caller_rs_path(rel: &str) -> bool {
-    let norm = rel.replace('\\', "/");
-    norm == "main.rs" || norm.ends_with("/main.rs") || norm.starts_with("tests/") || norm.contains("/tests/")
-        || norm.starts_with("bin/") || norm.contains("/bin/") || norm.ends_with("_tests.rs") || norm.ends_with("_test.rs")
-}
+pub fn is_caller_rs_path(rel: &str) -> bool { let n = rel.replace('\\', "/"); n == "main.rs" || n.ends_with("/main.rs") || n.starts_with("tests/") || n.contains("/tests/") || n.starts_with("bin/") || n.contains("/bin/") || n.ends_with("_tests.rs") || n.ends_with("_test.rs") }
 /// Parse a shrink-only `set` baseline file (ignoring blank lines and `#` comments).
 #[must_use]
 #[rustfmt::skip]
-pub fn parse_baseline_set(raw: &str) -> BTreeSet<String> {
-    raw.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect()
-}
+pub fn parse_baseline_set(raw: &str) -> BTreeSet<String> { raw.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect() }
 #[rustfmt::skip]
 fn collect_rs(root: &Path, dir: &Path, libs: &mut Vec<(String, PathBuf)>, callers: &mut Vec<(String, PathBuf)>, errs: &mut Vec<LintFinding>) {
     let entries = match std::fs::read_dir(dir) { Ok(rd) => rd, Err(e) => { errs.push(LintFinding::new(RULE_ID, RuleSeverity::Error, format!("read_dir {}: {e}", dir.display()), dir.display().to_string())); return; } };
