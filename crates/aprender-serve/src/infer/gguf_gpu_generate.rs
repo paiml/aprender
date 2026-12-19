@@ -343,6 +343,21 @@ pub(crate) fn wgpu_check_step_parity(
     }
 }
 
+/// Execute `steps` parity probe iterations, returning early on the first failing step.
+pub(crate) fn wgpu_run_parity_loop<F>(
+    steps: usize,
+    mut step_fn: F,
+) -> std::result::Result<(), String>
+where
+    F: FnMut(usize) -> std::result::Result<(f32, u32, u32), String>,
+{
+    for step in 0..steps {
+        let (cos, cpu_top1, wgpu_top1) = step_fn(step)?;
+        wgpu_check_step_parity(cos, cpu_top1, wgpu_top1, step, steps)?;
+    }
+    Ok(())
+}
+
 #[cfg(feature = "gpu")]
 fn wgpu_parity_probe(
     model: &crate::gguf::OwnedQuantizedModel,
@@ -362,7 +377,7 @@ fn wgpu_parity_probe(
         crate::gguf::OwnedQuantizedKVCache::from_config(model.config(), probe_max_seq);
     let mut probe_kv_caches = wgpu_kv_caches(model, probe_max_seq);
     let mut probe_token = first_token;
-    for step in 0..steps {
+    wgpu_run_parity_loop(steps, |step| {
         let cpu_logits = model
             .forward_single_with_cache(probe_token, &mut cpu_cache, step)
             .map_err(|e| {
@@ -384,13 +399,13 @@ fn wgpu_parity_probe(
         let cos = cpu_vs_gpu_cosine_similarity(&cpu_logits, &wgpu_logits);
         let cpu_top1 = first_argmax(cpu_logits.iter().copied());
         let wgpu_top1 = first_argmax(wgpu_logits.iter().copied());
-        if let Err(msg) = wgpu_check_step_parity(cos, cpu_top1, wgpu_top1, step, steps) {
-            eprintln!("{WGPU_FALLBACK_LOG_PREFIX}, attempting fallback: {msg}");
-            return Err(msg);
-        }
         probe_token = cpu_top1;
-    }
-    Ok(())
+        Ok((cos, cpu_top1, wgpu_top1))
+    })
+    .map_err(|msg| {
+        eprintln!("{WGPU_FALLBACK_LOG_PREFIX}, attempting fallback: {msg}");
+        msg
+    })
 }
 
 #[cfg(feature = "gpu")]
@@ -2049,6 +2064,19 @@ mod forced_gpu_refusal_4969_tests {
         assert!(!super::wgpu_parity_passes(f32::NAN, 42, 42));
         assert!(super::wgpu_check_step_parity(0.999, 7, 7, 0, 3).is_ok());
         assert!(super::wgpu_check_step_parity(0.99, 7, 7, 0, 3).is_err());
-        assert!(super::wgpu_check_step_parity(0.9999, 7, 8, 1, 3).is_err());
+        let step2_err = super::wgpu_check_step_parity(0.9999, 7, 8, 1, 3)
+            .expect_err("top1 mismatch at step 1/0-indexed must fail");
+        assert!(step2_err.contains("step 2/3"), "got: {step2_err}");
+
+        // Early-return loop must stop at step 2 (1-indexed) and never execute step 3
+        let mut ran = 0usize;
+        let loop_err = super::wgpu_run_parity_loop(3, |step| {
+            ran += 1;
+            Ok(if step == 1 { (0.9999, 7, 8) } else { (0.9999, 5, 5) })
+        })
+        .expect_err("step 2 mismatch must stop loop early");
+        assert_eq!(ran, 2);
+        assert!(loop_err.contains("step 2/3"), "got: {loop_err}");
+        assert!(super::wgpu_run_parity_loop(3, |_| Ok((0.9995, 5, 5))).is_ok());
     }
 }
