@@ -54,6 +54,7 @@ fn mhw_metal_02d_gdn_oracle_enforces_decay_before_pred_convention() {
     // Fail-closed validation (matching empty slices isolate d_k==0 and d_v==0 guards)
     assert!(gdn_step_f64_oracle(&[], &[], &[1.0], 0.5, 1.0, &mut [], 0, 1).is_err());
     assert!(gdn_step_f64_oracle(&[1.0], &[1.0], &[], 0.5, 1.0, &mut [], 1, 0).is_err());
+    assert!(gdn_step_f64_oracle(&[1.0], &[1.0], &[1.0], 0.5, 1.0, &mut [], 1, 1).is_err());
     assert!(gdn_step_f64_oracle(&[1.0], &[1.0], &[1.0], 0.5, 1.0, &mut [0.0, 0.0], 1, 1).is_err());
     assert!(gdn_step_f64_oracle(&[1.0, 2.0], &[1.0], &[1.0], 0.5, 1.0, &mut [0.0], 1, 1).is_err());
     assert!(gdn_step_f64_oracle(&[1.0], &[1.0, 2.0], &[1.0], 0.5, 1.0, &mut [0.0], 1, 1).is_err());
