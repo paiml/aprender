@@ -140,6 +140,21 @@ fn lean_isolation_forbids_spec_importing_proofs_but_allows_challenge_sorry() {
             "boundary file {rel} must be flagged, got: {findings:?}"
         );
     }
+
+    // Checkout path containing `Proofs/` or `Challenge/` MUST NOT exempt `Spec/Leaky.lean` (pins strip_prefix).
+    let parent_proofs = dir.path().join("Proofs/repo/lean/ProvableContracts/Spec");
+    std::fs::create_dir_all(&parent_proofs).expect("mkdir parent Proofs");
+    std::fs::write(
+        parent_proofs.join("Leaky.lean"),
+        "import ProvableContracts.Proofs.RmsNorm\ndef z := 3\n",
+    )
+    .expect("write parent Proofs leaky");
+    let nested_findings = check_lean_spec_isolation(&dir.path().join("Proofs/repo/lean"));
+    assert_eq!(
+        nested_findings.len(),
+        1,
+        "parent Proofs/ dir must not exempt Spec/Leaky.lean: {nested_findings:?}"
+    );
 }
 
 #[test]
