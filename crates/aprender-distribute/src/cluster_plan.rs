@@ -14,7 +14,7 @@ pub const FRAME_HEADER_BYTES: usize = 20;
 pub enum ParallelStrategy {
     /// Asymmetric Pipeline Parallelism (2 stage-boundary transfers per token).
     Pipeline,
-    /// Tensor Parallelism (requires high-bandwidth NVLink/PCIe AllReduce).
+    /// Tensor Parallelism (requires high-bandwidth `NVLink`/`PCIe` `AllReduce`).
     Tensor,
 }
 /// Interconnect fabric between cluster nodes.
@@ -22,9 +22,9 @@ pub enum ParallelStrategy {
 pub enum Interconnect {
     /// Standard Ethernet / TCP LAN.
     TcpLan,
-    /// Homogeneous NVLink / NVSwitch fabric.
+    /// Homogeneous `NVLink` / `NVSwitch` fabric.
     NvLink,
-    /// Single-host PCIe peer-to-peer fabric.
+    /// Single-host `PCIe` peer-to-peer fabric.
     Pcie,
 }
 /// A compute node participating in a distributed inference cluster.

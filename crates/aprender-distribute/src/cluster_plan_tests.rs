@@ -73,7 +73,7 @@ fn mhw_dist_01_wire_frame_roundtrip_and_crc32c_tamper_detection() {
         dtype: ActivationDtype::Bf16,
         stage_id: 1,
         seq_pos: 42,
-        payload_len: payload.len() as u32,
+        payload_len: u32::try_from(payload.len()).expect("payload len fits u32"),
         crc32c: crc32c_checksum(&payload),
     };
     let wire = hdr.encode();
