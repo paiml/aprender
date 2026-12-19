@@ -72,13 +72,12 @@ fn collect_allow_details(attrs: &[syn::Attribute]) -> Option<String> {
     if allows.is_empty() { None } else { Some(allows.join(",")) }
 }
 #[rustfmt::skip]
+fn collect_item_aliases(items: &[syn::Item], out: &mut Vec<String>) {
+    for item in items { match item { syn::Item::Use(u) => collect_lib_aliases(&u.tree, false, out), syn::Item::Mod(m) => if let Some((_, sub)) = &m.content { collect_item_aliases(sub, out); }, _ => {} } }
+}
+#[rustfmt::skip]
 fn collect_lib_aliases(tree: &syn::UseTree, in_lib: bool, out: &mut Vec<String>) {
-    match tree {
-        syn::UseTree::Path(p) => collect_lib_aliases(&p.tree, in_lib || p.ident == "libloading", out),
-        syn::UseTree::Rename(r) if in_lib || r.ident == "libloading" || r.ident == "Library" => out.push(r.rename.to_string()),
-        syn::UseTree::Group(g) => g.items.iter().for_each(|t| collect_lib_aliases(t, in_lib, out)),
-        _ => {}
-    }
+    match tree { syn::UseTree::Path(p) => collect_lib_aliases(&p.tree, in_lib || p.ident == "libloading", out), syn::UseTree::Rename(r) if in_lib || r.ident == "libloading" || r.ident == "Library" => out.push(r.rename.to_string()), syn::UseTree::Group(g) => g.items.iter().for_each(|t| collect_lib_aliases(t, in_lib, out)), _ => {} }
 }
 #[rustfmt::skip]
 fn dynamic_load_callee(ep: &syn::ExprPath, aliases: &[String]) -> Option<String> {
@@ -110,7 +109,7 @@ impl AstAxiomVisitor<'_> {
         for tt in ts {
             match tt {
                 proc_macro2::TokenTree::Group(g) => { self.scan_macro_tokens(g.stream()); prev = None; }
-                proc_macro2::TokenTree::Punct(p) if p.as_char() == ':' => {}
+                proc_macro2::TokenTree::Punct(p) if matches!(p.as_char(), ':' | '<' | '>') => {}
                 proc_macro2::TokenTree::Ident(id) => {
                     let s = id.to_string();
                     if s == "unsafe" { let ok = has_preceding_safety_comment(&self.lines, id.span().start().line); self.push(self.symbol(), AxiomKind::UnsafeBlock, Some(ok), "macro".into()); }
@@ -148,7 +147,6 @@ impl<'ast> Visit<'ast> for AstAxiomVisitor<'_> {
         visit::visit_item_foreign_mod(self, node);
     }
     fn visit_expr_unsafe(&mut self, node: &'ast syn::ExprUnsafe) { let safe = has_preceding_safety_comment(&self.lines, node.unsafe_token.span().start().line); self.push(self.symbol(), AxiomKind::UnsafeBlock, Some(safe), String::new()); visit::visit_expr_unsafe(self, node); }
-    fn visit_item_use(&mut self, node: &'ast syn::ItemUse) { collect_lib_aliases(&node.tree, false, &mut self.aliases); }
     fn visit_macro(&mut self, node: &'ast syn::Macro) { self.scan_macro_tokens(node.tokens.clone()); }
     fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) { if let syn::Expr::Path(p) = node.func.as_ref() { if let Some(c) = dynamic_load_callee(p, &self.aliases) { self.push(self.symbol(), AxiomKind::DynamicLoad, None, c); } } visit::visit_expr_call(self, node); }
 }
@@ -160,7 +158,8 @@ impl AxiomScanner {
     /// Scan a single Rust source string and return deterministic sorted entries + SHA-256.
     pub fn scan_source(crate_name: &str, rel_path: &str, source: &str) -> Result<AxiomScanResult, String> {
         let ast = syn::parse_file(source).map_err(|e| format!("parse {rel_path}: {e}"))?;
-        let mut v = AstAxiomVisitor { crate_name, rel_path: rel_path.replace('\\', "/"), lines: source.lines().collect(), scope: Vec::new(), aliases: Vec::new(), entries: Vec::new() };
+        let mut aliases = Vec::new(); collect_item_aliases(&ast.items, &mut aliases);
+        let mut v = AstAxiomVisitor { crate_name, rel_path: rel_path.replace('\\', "/"), lines: source.lines().collect(), scope: Vec::new(), aliases, entries: Vec::new() };
         v.visit_file(&ast); v.entries.sort(); v.entries.dedup();
         let axiom_set_sha256 = compute_axiom_set_sha256(&v.entries);
         Ok(AxiomScanResult { entries: v.entries, axiom_set_sha256, files_scanned: 1 })

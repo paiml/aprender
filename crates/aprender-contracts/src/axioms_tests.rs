@@ -344,3 +344,28 @@ fn qualified_library_new() {
             && e.detail == "<Library>::new"
     }));
 }
+
+#[test]
+fn catches_late_use_alias_and_macro_qself_library() {
+    let src = r#"
+fn calls_before_use() {
+    let _ = LateLib::open("liblate.so");
+}
+use libloading::Library as LateLib;
+
+fn macro_qself() {
+    my_mac!(<Library>::new("libq.so"));
+}
+"#;
+    let res = AxiomScanner::scan_source("c", "src/adv3.rs", src).expect("scan");
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad
+            && e.key.symbol == "calls_before_use"
+            && e.detail == "LateLib::open"
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad
+            && e.key.symbol == "macro_qself"
+            && e.detail == "Library::new"
+    }));
+}
