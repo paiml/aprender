@@ -80,6 +80,32 @@ fn mhw_rocm_03_hsaco_disk_cache_miss_hit_empty_and_traversal_guards() {
         .any(|e| e.file_name().to_string_lossy().contains(".tmp."));
     assert!(!has_tmp, "orphan tmp file left after rename failure");
 
+    // Blocking tmp path with a directory fails closed without creating final file (kills direct fs::write)
+    let key_tmp = RocmHsacoCacheKey::new("gfx1100", 60203, &sha).expect("key_tmp");
+    let blocking_tmp = dir.join("blocking-tmp-dir");
+    std::fs::create_dir_all(&blocking_tmp).expect("mkdir blocking tmp");
+    assert!(cache
+        .load_or_compile_with_tmp(&key_tmp, &blocking_tmp, || Ok(payload.clone()))
+        .is_err());
+    assert!(!key_tmp.cache_path(&dir).exists());
+
+    // Unreadable cache file fails closed on std::fs::read (kills unwrap_or_default)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let key_rd = RocmHsacoCacheKey::new("gfx1100", 60204, &sha).expect("key_rd");
+        let rd_path = key_rd.cache_path(&dir);
+        std::fs::write(&rd_path, &payload).expect("write rd file");
+        std::fs::set_permissions(&rd_path, std::fs::Permissions::from_mode(0o000))
+            .expect("chmod 000");
+        if std::fs::read(&rd_path).is_err() {
+            assert!(cache
+                .load_or_compile(&key_rd, || Ok(payload.clone()))
+                .is_err());
+        }
+        let _ = std::fs::set_permissions(&rd_path, std::fs::Permissions::from_mode(0o644));
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -65,6 +65,19 @@ impl HsacoDiskCache {
     where
         F: FnOnce() -> Result<Vec<u8>, String>,
     {
+        let tmp_path = self.temp_path(key);
+        self.load_or_compile_with_tmp(key, &tmp_path, compile)
+    }
+
+    pub(crate) fn load_or_compile_with_tmp<F>(
+        &self,
+        key: &RocmHsacoCacheKey,
+        tmp_path: &Path,
+        compile: F,
+    ) -> Result<(Vec<u8>, bool), String>
+    where
+        F: FnOnce() -> Result<Vec<u8>, String>,
+    {
         let path = key.cache_path(&self.cache_dir);
         if path.is_file() {
             let bytes =
@@ -79,11 +92,10 @@ impl HsacoDiskCache {
         }
         std::fs::create_dir_all(&self.cache_dir)
             .map_err(|e| format!("rocm hsaco cache: mkdir failed: {e}"))?;
-        let tmp_path = self.temp_path(key);
-        std::fs::write(&tmp_path, &bytes)
+        std::fs::write(tmp_path, &bytes)
             .map_err(|e| format!("rocm hsaco cache: write failed: {e}"))?;
-        if let Err(e) = std::fs::rename(&tmp_path, &path) {
-            let _ = std::fs::remove_file(&tmp_path);
+        if let Err(e) = std::fs::rename(tmp_path, &path) {
+            let _ = std::fs::remove_file(tmp_path);
             return Err(format!("rocm hsaco cache: atomic rename failed: {e}"));
         }
         Ok((bytes, false))
