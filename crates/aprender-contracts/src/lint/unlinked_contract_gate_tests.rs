@@ -671,3 +671,69 @@ fn block_local_restored() {
     assert!(msgs.iter().any(|m| m.contains("super_super_std")));
     assert!(!msgs.iter().any(|m| m.contains("block_let_ok")));
 }
+
+#[test]
+fn handles_trailing_use_in_mod_and_block_plus_grouped_super_glob() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("crates/demo/src")).unwrap();
+    std::fs::create_dir_all(root.join("crates/demo/tests")).unwrap();
+
+    std::fs::write(
+        root.join("crates/demo/src/lib.rs"),
+        r#"
+#[contract("demo-v1", equation = "m1")]
+pub fn mod_trailing_std() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "m2")]
+pub fn blk_trailing_std() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "m3")]
+pub fn grouped_glob_std() -> i32 { 0 }
+"#,
+    )
+    .unwrap();
+
+    // S-1: trailing `use` inside plain block `{ call(); use std::cmp::...; }`
+    // S-2: trailing `use` inside inline `mod { fn t() { call(); } use std::cmp::...; }`
+    // F-4: grouped glob `use super::{*};` inheriting parent `std::cmp::grouped_glob_std`
+    std::fs::write(
+        root.join("crates/demo/tests/s1_s2_f4.rs"),
+        r#"
+use std::cmp::grouped_glob_std;
+
+mod m_grouped {
+    use super::{*};
+    #[test]
+    fn t() { let _ = grouped_glob_std(1, 2); }
+}
+
+mod m_trailing {
+    #[test]
+    fn t() { let _ = mod_trailing_std(1, 2); }
+    use std::cmp::mod_trailing_std;
+}
+
+#[test]
+fn blk_trailing() {
+    {
+        let _ = blk_trailing_std(1, 2);
+        use std::cmp::blk_trailing_std;
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let (gate, findings) = run_unlinked_contract_dir_gate(root);
+    assert!(!gate.passed);
+    let msgs: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+    assert_eq!(
+        findings.len(),
+        3,
+        "all 3 must be unlinked (grouped super glob + mod/block trailing use); got: {msgs:?}"
+    );
+    assert!(msgs.iter().any(|m| m.contains("mod_trailing_std")));
+    assert!(msgs.iter().any(|m| m.contains("blk_trailing_std")));
+    assert!(msgs.iter().any(|m| m.contains("grouped_glob_std")));
+}

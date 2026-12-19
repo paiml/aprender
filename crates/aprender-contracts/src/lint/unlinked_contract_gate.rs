@@ -48,15 +48,13 @@ pub fn collect_contract_fns(src: &str, file: &str) -> Result<Vec<ContractFn>, St
 /// Collected caller references partitioned by bare, qualified (`Scope::fn`), and method calls.
 #[rustfmt::skip] #[derive(Default, Debug, Clone)] pub struct CallerRefs { pub bare: BTreeSet<String>, pub qualified: BTreeSet<String>, pub methods: BTreeSet<String>, sc: UseScope, parents: Vec<UseScope>, locals: BTreeSet<String>, impl_ty: Option<String> }
 #[rustfmt::skip] fn is_prim_or_type(p: &str) -> bool { p.chars().next().is_some_and(char::is_uppercase) || matches!(p, "u8"|"u16"|"u32"|"u64"|"u128"|"usize"|"i8"|"i16"|"i32"|"i64"|"i128"|"isize"|"f32"|"f64"|"bool"|"char"|"str"|"std"|"core"|"alloc") }
+#[rustfmt::skip] fn has_glob(t: &syn::UseTree) -> bool { match t { syn::UseTree::Glob(_) => true, syn::UseTree::Group(g) => g.items.iter().any(has_glob), _ => false } }
 #[rustfmt::skip] fn resolve_glob_ancestor(mut t: &syn::UseTree, parents: &[UseScope]) -> Option<UseScope> {
-    if let syn::UseTree::Path(p) = t { if p.ident == "crate" && matches!(*p.tree, syn::UseTree::Glob(_)) { return parents.first().cloned(); } }
+    if let syn::UseTree::Path(p) = t { if p.ident == "crate" && has_glob(&p.tree) { return parents.first().cloned(); } }
     let mut depth = 0usize; while let syn::UseTree::Path(p) = t { if p.ident == "super" { depth += 1; t = &p.tree; } else { break; } }
-    (depth > 0 && matches!(t, syn::UseTree::Glob(_)) && depth <= parents.len()).then(|| parents[parents.len() - depth].clone())
+    (depth > 0 && has_glob(t) && depth <= parents.len()).then(|| parents[parents.len() - depth].clone())
 }
-#[rustfmt::skip] fn collect_use_info(t: &syn::UseTree, in_std: bool, r: &mut CallerRefs) {
-    if !in_std { if let Some(par) = resolve_glob_ancestor(t, &r.parents) { r.sc.imp.extend(par.imp); r.sc.ali.extend(par.ali); r.sc.std_m.extend(par.std_m); r.sc.std_g |= par.std_g; return; } }
-    match t { syn::UseTree::Path(p) => collect_use_info(&p.tree, in_std || matches!(&*p.ident.to_string(), "std"|"core"|"alloc"), r), syn::UseTree::Name(n) => { if in_std { r.sc.std_m.insert(n.ident.to_string()); } else { r.sc.imp.insert(n.ident.to_string()); } } syn::UseTree::Glob(_) if in_std => { r.sc.std_g = true; } syn::UseTree::Rename(rn) => { if in_std { r.sc.std_m.insert(rn.rename.to_string()); } else { r.sc.imp.insert(rn.rename.to_string()); r.sc.ali.insert(rn.rename.to_string(), rn.ident.to_string()); } } syn::UseTree::Group(g) => g.items.iter().for_each(|i| collect_use_info(i, in_std, r)), _ => {} }
-}
+#[rustfmt::skip] fn collect_use_info(t: &syn::UseTree, in_std: bool, r: &mut CallerRefs) { if !in_std { if let Some(par) = resolve_glob_ancestor(t, &r.parents) { r.sc.imp.extend(par.imp); r.sc.ali.extend(par.ali); r.sc.std_m.extend(par.std_m); r.sc.std_g |= par.std_g; return; } } match t { syn::UseTree::Path(p) => collect_use_info(&p.tree, in_std || matches!(&*p.ident.to_string(), "std"|"core"|"alloc"), r), syn::UseTree::Name(n) => { if in_std { r.sc.std_m.insert(n.ident.to_string()); } else { r.sc.imp.insert(n.ident.to_string()); } } syn::UseTree::Glob(_) if in_std => { r.sc.std_g = true; } syn::UseTree::Rename(rn) => { if in_std { r.sc.std_m.insert(rn.rename.to_string()); } else { r.sc.imp.insert(rn.rename.to_string()); r.sc.ali.insert(rn.rename.to_string(), rn.ident.to_string()); } } syn::UseTree::Group(g) => g.items.iter().for_each(|i| collect_use_info(i, in_std, r)), _ => {} } }
 #[rustfmt::skip] fn is_single_colon_at(t: &[proc_macro2::TokenTree], i: usize) -> bool { matches!(t.get(i), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':') && !matches!(t.get(i + 1), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':') }
 #[rustfmt::skip]
 impl CallerRefs {
