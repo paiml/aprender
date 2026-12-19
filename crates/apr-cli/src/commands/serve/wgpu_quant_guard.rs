@@ -86,7 +86,8 @@ pub fn ensure_legacy_f32_dequant_allowed(quantized_bytes: u64, total_elements: u
 
 /// Sum per-layer `(attn_output, ffn_up, ffn_down)` quantized byte lengths and enforce the 4 GiB F32 cap.
 ///
-/// Uses a conservative `2` elements/byte lower bound for Q4 weights before `dequant_model_weights`.
+/// Uses `2` elements/byte as a conservative upper-bound estimate for Q4 weights (~1.78 elem/byte for Q4_K)
+/// before `dequant_model_weights`. Any legacy WGPU model > 512 MiB quantized is refused (exit 14) to prevent OOM.
 pub fn check_wgpu_layer_triples(triples: &[(usize, usize, usize)]) -> Result<u64> {
     let mut total_quant: u64 = 0;
     for &(attn_out, ffn_up, ffn_down) in triples {
