@@ -106,7 +106,7 @@ fn test_qwen4_b2_config_from_meta_real_35b_and_overflow() {
     assert_eq!(cfg.n_ff(), 1024);
     assert_eq!(cfg.num_experts(), 256);
     assert_eq!(cfg.top_k(), 8);
-    assert_eq!(cfg.hc_streams(), 4);
+    assert_eq!(cfg.n_streams(), 4);
     assert_eq!(cfg.hc_low_rank(), 192);
     assert_eq!(cfg.gdn_nk(), 16);
     assert_eq!(cfg.gdn_dk(), 128);
