@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.82.0] - 2026-12-19
+
+Minor release of the 0.82 line (`v0.82.0 — Qwen4 B=4 MTP CUDA + Multi-Hardware Metal/ROCm/WGPU + WASM Batched Prefill + PV AxiomScanner`): Qwen4 B=4 (`K=3` MTP) weight-reusing `Q8_0` & `UD-Q4_K_M` MoE PTX kernels (`#9176`, `#9177`, `#9195`, `#9197`) and single `cudaGraphExec_t` B=2 MTP decode driver (`#9172`), Multi-Hardware Parity Wave 0–2 (Apple Silicon Metal 16KiB mmap + native MSL `Q4_K`/`Q8_0` GEMV `#9184`/`#9190`/`#9204`, AMD ROCm soname probe + Wave32/64 HIP `Q4_K` GEMV `#9181`/`#9191`, Qwen4 GDN+MoE WGSL shaders `#9189`, and zero-Python SHACL receipt verifier `#9187`), `wasm32::simd128` 4-token batched prefill GEMM (`Q4_K`/`Q5_K`/`Q6_K`/`Q8_0`, `#9174`, `#9186`, `#9201`), pure-Rust `syn` `AxiomScanner` (`#9192`), and workspace dependency cleanup (`#9173`, `#9179`, `#9188`, `#9200`, `#9203`, `#9206`, `#9208`).
+Full list: https://github.com/paiml/aprender/compare/v0.81.0...v0.82.0
+
+### Added
+
+- **Qwen4-35B-A3B B=4 MTP CUDA & Graph Driver (`#9172`, `#9176`, `#9177`, `#9195`, `#9197`)**:
+  - Single `cudaGraphExec_t` 8-node B=2 Qwen4 MTP decode driver (`Q4-CUDA-08j`, `#9172`).
+  - 4-warp K-split small-N B=2 + weight-reusing B=4 `Q8_0` GEMV (`#9176`), B=4 weight-reusing `Q8_0` indirect Top-K MoE (`#9177`), and B=4 `UD-Q4_K_M` `IQ4_XS`/`Q4_K`/`Q5_K`/`Q6_K` MoE Gate+Up+Down+Shared PTX kernels (`#9195`, `#9197`).
+- **Multi-Hardware Support Parity (`#9181`, `#9184`, `#9187`, `#9189`, `#9190`, `#9191`, `#9204`)**:
+  - Apple Silicon Metal: 16KiB mmap `MTLBuffer` planner & `OwnedQuantizedModelMetal` wrapper (`#9184`), native MSL `Q4_K` & `Q8_0` `simd_sum` GEMV kernels (`#9190`, `#9204`).
+  - AMD ROCm: soname path probe, Wave32/64 classifier & HSACO cache key (`#9181`), and Wave32/Wave64 compile-time branching HIP `Q4_K` GEMV kernel (`#9191`).
+  - WebGPU & SHACL Verification: Qwen4 GDN + MoE WGSL compute shaders with `f64` oracles (`#9189`) and zero-Python JSON-receipt to N-Triples SHACL verifier (`#9187`).
+- **Embedded `wasm32::simd128` Batched Prefill (`#9174`, `#9186`, `#9201`)**:
+  - 4-token register-resident batched prefill `Q4_K`, `Q5_K`, `Q6_K`, and `Q8_0` GEMM kernels (`WASM-EMBED-13`–`15`).
+- **Provable Contracts Axiom Verification (`#9192`)**:
+  - Pure-Rust `syn` + `span-locations` `AxiomScanner` (`PV-AXM-01`) detecting `unsafe`, `#[allow]`, `dlopen`/`libloading`, and unverified assumptions across crate ASTs.
+
+### Changed
+
+- **Workspace Dependency Cleanup (`#9173`, `#9179`, `#9188`, `#9200`, `#9203`, `#9206`, `#9208`)**:
+  - Dropped 31 unused non-optional dependencies across workspace crates.
+
 ## [0.81.0] - 2026-12-19
 
 Minor release of the 0.81 line (`v0.81.0 — Qwen4-35B-A3B CUDA + Embedded WASM SIMD128 + Contracts`): Qwen4 B=2 CUDA fast-kernel suite and `Qwen4GpuRunner`/`Qwen4DecodeGraphRunner`, `wasm32::simd128` embedded Qwen quantization & recurrence kernels (`#9152`–`#9160`), fused CUDA QLoRA training kernels and driver, header-only/streaming GGUF CLI verb accelerations (including 1-pass direct APR v2 streaming `Q4_K` quantization `#9142`), unified WASM workbench & org-storage contracts, and `f32` BLAS-3/QR/trsm/FFT/RNG/einsum/CSR contracts (`#9156`).
