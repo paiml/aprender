@@ -9,12 +9,17 @@ fn mhw_wgpu_02_subgroup_shader_selection() {
 
     assert!(sg.q4k_gemv_wgsl().contains("enable subgroups;"));
     assert!(sg.q4k_gemv_wgsl().contains("subgroupAdd"));
+    assert!(sg.q4k_gemv_wgsl().contains("fn f16_to_f32("));
+    assert!(sg.q4k_gemv_wgsl().contains("if (sg_lid == 0u)"));
     assert!(!wg.q4k_gemv_wgsl().contains("enable subgroups;"));
     assert!(wg.q4k_gemv_wgsl().contains("var<workgroup> sdata"));
 
     assert!(sg.q8_0_gemv_wgsl().contains("enable subgroups;"));
     assert!(sg.q8_0_gemv_wgsl().contains("subgroupAdd"));
+    assert!(sg.q8_0_gemv_wgsl().contains("fn f16_to_f32("));
+    assert!(sg.q8_0_gemv_wgsl().contains("if (sg_lid == 0u)"));
     assert!(!wg.q8_0_gemv_wgsl().contains("enable subgroups;"));
+    assert!(wg.q8_0_gemv_wgsl().contains("fn f16_to_f32("));
     assert!(wg.q8_0_gemv_wgsl().contains("var<workgroup> sdata"));
 }
 
