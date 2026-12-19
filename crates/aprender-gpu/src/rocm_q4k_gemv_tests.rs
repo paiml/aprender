@@ -6,19 +6,27 @@ use super::{RocmQ4kLaunchPlan, ROCM_Q4K_GEMV_HIP};
 fn mhw_rocm_02a_hip_source_handles_wave32_and_wave64_with_u64_ballot() {
     assert!(ROCM_Q4K_GEMV_HIP.contains("__AMDGCN_WAVEFRONT_SIZE == 64"));
     assert!(ROCM_Q4K_GEMV_HIP.contains("uint64_t active_mask = __ballot"));
-    let lines: Vec<&str> = ROCM_Q4K_GEMV_HIP.lines().map(str::trim).collect();
-    let mut prev_idx = 0usize;
+    let expected_reduce = "\
+#if APR_WAVE_SIZE == 64
+    v += __shfl_down(v, 32);
+#endif
+    v += __shfl_down(v, 16);
+    v += __shfl_down(v, 8);
+    v += __shfl_down(v, 4);
+    v += __shfl_down(v, 2);
+    v += __shfl_down(v, 1);
+    return v;";
+    assert!(
+        ROCM_Q4K_GEMV_HIP.contains(expected_reduce),
+        "wave reduction block must guard step 32 inside #if APR_WAVE_SIZE == 64..#endif and run 16..1 in order"
+    );
     for delta in [32, 16, 8, 4, 2, 1] {
-        let stmt = format!("v += __shfl_down(v, {delta});");
-        let idx = lines
-            .iter()
-            .position(|l| *l == stmt)
-            .unwrap_or_else(|| panic!("missing exact reduction statement `{stmt}`"));
-        assert!(
-            idx > prev_idx,
-            "reduction statement `{stmt}` out of order (idx={idx}, prev={prev_idx})"
+        let needle = format!("__shfl_down(v, {delta})");
+        assert_eq!(
+            ROCM_Q4K_GEMV_HIP.matches(&needle).count(),
+            1,
+            "expected exactly one occurrence of {needle}"
         );
-        prev_idx = idx;
     }
     assert!(ROCM_Q4K_GEMV_HIP.contains("144ULL"));
 }
