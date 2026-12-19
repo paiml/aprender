@@ -361,6 +361,62 @@ fn test_qwen4_b2_gdn_and_moe_and_mtp_gpu_parity() {
         );
     }
 
+    // 2b. Fail-closed routing validation: top_ids >= num_experts and non-finite top_weights must return Err
+    let d_bad_ids = GpuBuffer::from_host(&ctx, &[nx as u32, 0u32]).expect("bad ids");
+    let mut bad_id_bufs = Qwen4B2MoeBuffers {
+        x0: &dx0,
+        x1: &dx1,
+        gate_exps: &dge,
+        up_exps: &due,
+        down_exps: &dde,
+        sh_gate: &dshg,
+        sh_up: &dshu,
+        sh_down: &dshd,
+        top_ids: &d_bad_ids,
+        top_weights: &dwts,
+        shexp_gate: &dsg,
+        hid0: &mut dhid0,
+        hid1: &mut dhid1,
+        sh_hid0: &mut dsh0,
+        sh_hid1: &mut dsh1,
+        out0: &mut dm0,
+        out1: &mut dm1,
+    };
+    let err_id = run_moe_b2_fused(&mut kernels, &stream, &mut bad_id_bufs)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err_id.contains("routing expert id out of range"),
+        "unexpected err: {err_id}"
+    );
+    let d_bad_wts = GpuBuffer::from_host(&ctx, &[f32::NAN, 0.5f32]).expect("bad wts");
+    let mut bad_wt_bufs = Qwen4B2MoeBuffers {
+        x0: &dx0,
+        x1: &dx1,
+        gate_exps: &dge,
+        up_exps: &due,
+        down_exps: &dde,
+        sh_gate: &dshg,
+        sh_up: &dshu,
+        sh_down: &dshd,
+        top_ids: &dids,
+        top_weights: &d_bad_wts,
+        shexp_gate: &dsg,
+        hid0: &mut dhid0,
+        hid1: &mut dhid1,
+        sh_hid0: &mut dsh0,
+        sh_hid1: &mut dsh1,
+        out0: &mut dm0,
+        out1: &mut dm1,
+    };
+    let err_wt = run_moe_b2_fused(&mut kernels, &stream, &mut bad_wt_bufs)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err_wt.contains("routing weights must be finite"),
+        "unexpected err: {err_wt}"
+    );
+
     // 3. End-to-end B=2 LM-head + 4B device argmax -> verify_mtp_b2_step (accept + rollback)
     let mut w_lm = vec![0u16; vocab * h];
     for c in 0..h {

@@ -1,6 +1,6 @@
 //! Q4-CUDA-08g (#8079): Fused B=2 GDN + MoE layer step executors over `Qwen4B2FastKernels`.
 use crate::cuda::executor::qwen4_b2_runner::Qwen4B2FastKernels;
-use crate::qwen4_b2_plan::Qwen4B2KernelSpec;
+use crate::qwen4_b2_plan::{validate_b2_moe_routing, Qwen4B2KernelSpec};
 use crate::qwen4_b2_step_plan::{check_gdn_b2_lens, check_moe_b2_lens};
 use crate::qwen4_gpu_plan::{combine_launch_sync_generic, run_launch_then_sync};
 use std::ffi::c_void;
@@ -49,6 +49,11 @@ pub fn run_gdn_decode2(k: &mut Qwen4B2FastKernels, stream: &CudaStream, b: &mut 
 pub fn run_moe_b2_fused(k: &mut Qwen4B2FastKernels, stream: &CudaStream, b: &mut Qwen4B2MoeBuffers<'_>) -> Result<(), GpuError> {
     let (cfg, plan) = (k.config(), k.plan());
     check_moe_b2_lens([b.x0.len(), b.x1.len()], [b.hid0.len(), b.hid1.len()], [b.sh_hid0.len(), b.sh_hid1.len()], [b.out0.len(), b.out1.len()], [b.gate_exps.len(), b.up_exps.len(), b.down_exps.len(), b.sh_gate.len(), b.sh_up.len(), b.sh_down.len()], [b.top_ids.len(), b.top_weights.len(), b.shexp_gate.len()], &cfg).map_err(GpuError::InvalidLaunchConfig)?;
+    let (mut host_ids, mut host_wts) = (vec![0u32; b.top_ids.len()], vec![0.0f32; b.top_weights.len()]);
+    b.top_ids.copy_to_host(&mut host_ids)?;
+    b.top_weights.copy_to_host(&mut host_wts)?;
+    let tk = cfg.top_k() as usize;
+    validate_b2_moe_routing(&host_ids[..tk], &host_wts[..tk], &cfg).map_err(GpuError::InvalidLaunchConfig)?;
     let (mut px0, mut px1, mut pge, mut pue, mut pde) = (b.x0.as_ptr(), b.x1.as_ptr(), b.gate_exps.as_ptr(), b.up_exps.as_ptr(), b.down_exps.as_ptr());
     let (mut psg, mut psu, mut psd, mut pids, mut pwts, mut psgate) = (b.sh_gate.as_ptr(), b.sh_up.as_ptr(), b.sh_down.as_ptr(), b.top_ids.as_ptr(), b.top_weights.as_ptr(), b.shexp_gate.as_ptr());
     let (mut ph0, mut ph1, mut psh0, mut psh1, mut po0, mut po1) = (b.hid0.as_ptr(), b.hid1.as_ptr(), b.sh_hid0.as_ptr(), b.sh_hid1.as_ptr(), b.out0.as_ptr(), b.out1.as_ptr());
