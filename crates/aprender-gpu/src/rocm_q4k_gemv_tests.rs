@@ -6,12 +6,17 @@ use super::{RocmQ4kLaunchPlan, ROCM_Q4K_GEMV_HIP};
 fn mhw_rocm_02a_hip_source_handles_wave32_and_wave64_with_u64_ballot() {
     assert!(ROCM_Q4K_GEMV_HIP.contains("__AMDGCN_WAVEFRONT_SIZE == 64"));
     assert!(ROCM_Q4K_GEMV_HIP.contains("uint64_t active_mask = __ballot"));
-    assert!(ROCM_Q4K_GEMV_HIP.contains("__shfl_down(v, 32)"));
+    for delta in [32, 16, 8, 4, 2, 1] {
+        assert!(
+            ROCM_Q4K_GEMV_HIP.contains(&format!("__shfl_down(v, {delta})")),
+            "missing wave reduction step __shfl_down(v, {delta})"
+        );
+    }
     assert!(ROCM_Q4K_GEMV_HIP.contains("144ULL"));
 }
 
 #[test]
-fn mhw_rocm_02a_launch_plan_wave32_vs_wave64() {
+fn mhw_rocm_02a_launch_plan_wave32_vs_wave64_and_boundaries() {
     let rdna = RocmQ4kLaunchPlan::plan(3584, 18944, 32).expect("RDNA Wave32 plan");
     assert_eq!(rdna.rows_per_block, 8);
     assert_eq!(rdna.grid_x, 448);
@@ -22,6 +27,13 @@ fn mhw_rocm_02a_launch_plan_wave32_vs_wave64() {
     assert_eq!(cdna.grid_x, 896);
     assert_eq!(cdna.num_superblocks, 74);
 
+    // Non-multiples pin div_ceil
+    let odd32 = RocmQ4kLaunchPlan::plan(9, 257, 32).expect("9x257 Wave32");
+    assert_eq!(odd32.grid_x, 2);
+    assert_eq!(odd32.num_superblocks, 2);
+
+    // Fail-closed guards for n==0, k==0, invalid wavefront
     assert!(RocmQ4kLaunchPlan::plan(3584, 18944, 16).is_err());
     assert!(RocmQ4kLaunchPlan::plan(0, 256, 32).is_err());
+    assert!(RocmQ4kLaunchPlan::plan(3584, 0, 32).is_err());
 }
