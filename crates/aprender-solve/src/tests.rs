@@ -1283,3 +1283,95 @@ fn falsify_f32_to_f16_edge_values_match_half() {
         );
     }
 }
+
+// ============================================================================
+// dense-solve-f32-v1: f32 Cholesky and LU
+// ============================================================================
+
+#[test]
+fn falsify_dense_f32_cholesky_exact_factor_and_solve() {
+    // A = L L^T with L = [[2, 0], [1, 2]]: every value is exact in f32.
+    let chol = cholesky(&[4.0, 2.0, 2.0, 5.0_f32], 2).expect("positive definite");
+    assert_eq!(chol.l, [2.0, 0.0, 1.0, 2.0]);
+    assert_eq!(chol.solve(&[8.0, 12.0]).expect("length 2"), [1.0, 2.0]);
+}
+
+#[test]
+fn falsify_dense_f32_cholesky_refuses_a_nonpositive_pivot() {
+    use crate::SolverError::NotPositiveDefinite;
+    assert!(matches!(
+        cholesky(&[1.0, 2.0, 2.0, 1.0_f32], 2),
+        Err(NotPositiveDefinite(1))
+    ));
+    assert!(matches!(
+        cholesky(&[-1.0_f32], 1),
+        Err(NotPositiveDefinite(0))
+    ));
+    assert!(matches!(
+        cholesky(&[0.0_f32], 1),
+        Err(NotPositiveDefinite(0))
+    ));
+}
+
+#[test]
+fn falsify_dense_f32_lu_exact_factor_and_solve() {
+    // Row 1 has the larger first entry, so the rows are swapped.
+    let lu = lu_factorize(&[2.0, 5.0, 4.0, 6.0_f32], 2).expect("not singular");
+    assert_eq!(lu.pivot, [1, 0]);
+    assert_eq!(lu.extract_l(), [1.0, 0.0, 0.5, 1.0]);
+    assert_eq!(lu.extract_u(), [4.0, 6.0, 0.0, 2.0]);
+    assert_eq!(lu.extract_p(), [0.0, 1.0, 1.0, 0.0]);
+    assert_eq!(lu.solve(&[12.0, 16.0]).expect("length 2"), [1.0, 2.0]);
+}
+
+#[test]
+fn falsify_dense_f32_lu_refuses_a_singular_matrix() {
+    use crate::SolverError::SingularMatrix;
+    assert!(matches!(
+        lu_factorize(&[1.0, 2.0, 2.0, 4.0_f32], 2),
+        Err(SingularMatrix(1))
+    ));
+    assert!(matches!(
+        lu_factorize(&[0.0_f32; 4], 2),
+        Err(SingularMatrix(0))
+    ));
+}
+
+#[test]
+fn falsify_dense_f32_bad_shapes_are_typed_errors() {
+    use crate::SolverError::{DimensionMismatch, NotSquare};
+    assert!(matches!(cholesky(&[1.0_f32; 3], 2), Err(NotSquare { .. })));
+    assert!(matches!(
+        lu_factorize(&[1.0_f32; 3], 2),
+        Err(NotSquare { .. })
+    ));
+    assert!(matches!(cholesky(&[1.0_f32], 0), Err(NotSquare { .. })));
+    let chol = cholesky(&[4.0, 2.0, 2.0, 5.0_f32], 2).expect("positive definite");
+    assert!(matches!(chol.solve(&[1.0]), Err(DimensionMismatch { .. })));
+    let lu = lu_factorize(&[2.0, 5.0, 4.0, 6.0_f32], 2).expect("not singular");
+    assert!(matches!(lu.solve(&[1.0; 3]), Err(DimensionMismatch { .. })));
+    // The empty matrix has empty factors.
+    assert!(cholesky(&[], 0).expect("empty").l.is_empty());
+    let empty = lu_factorize(&[], 0).expect("empty");
+    assert!(empty.solve(&[]).expect("empty").is_empty());
+    assert!(empty.extract_p().is_empty());
+}
+
+#[test]
+fn falsify_dense_f32_nan_is_kept_or_skipped_as_stated() {
+    use crate::SolverError::SingularMatrix;
+    // Cholesky: a NaN pivot is not refused.
+    let chol = cholesky(&[f32::NAN], 1).expect("NaN is not <= 0");
+    assert!(chol.l[0].is_nan());
+    // LU: a NaN on the diagonal stays the pivot, and no row is swapped.
+    let kept = lu_factorize(&[f32::NAN, 1.0, 1.0, 1.0], 2).expect("NaN is not below the threshold");
+    assert_eq!(kept.pivot, [0, 1]);
+    assert!(kept.lu[0].is_nan());
+    // LU: a NaN below the diagonal is never chosen, so the tiny diagonal decides.
+    assert!(matches!(
+        lu_factorize(&[1e-10, 1.0, f32::NAN, 1.0], 2),
+        Err(SingularMatrix(0))
+    ));
+    let skipped = lu_factorize(&[2.0, 1.0, f32::NAN, 1.0], 2).expect("2.0 is the pivot");
+    assert_eq!(skipped.pivot, [0, 1]);
+}

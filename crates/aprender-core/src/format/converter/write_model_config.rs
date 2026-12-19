@@ -86,7 +86,7 @@ fn insert_usize_meta(
 }
 
 /// Insert model config metadata into the custom metadata map.
-fn insert_model_config_metadata(
+pub(super) fn insert_model_config_metadata(
     cfg: &GgufModelConfig,
     custom: &mut std::collections::HashMap<String, serde_json::Value>,
 ) {
