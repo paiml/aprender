@@ -119,4 +119,38 @@ fn mhw_hybrid_01_checked_overflow_and_pcie_ceiling_fail_closed() {
         ple_cpu_bytes: 1024,
     };
     assert!(HybridPlacementPlan::build(over_1mb, 1024 * 1024, 0, 1024 * 1024).is_err());
+
+    // Exact-fit boundaries: pinned==usable_vram, ram==host_ram, pcie==MAX_PCIE_BYTES_PER_TOKEN, bytes_per_expert==0
+    let exact = HybridModelFootprint {
+        num_layers: 32,
+        hidden_dim: 8192, // 32 * 8192 * 4 = 1_048_576 == MAX_PCIE_BYTES_PER_TOKEN
+        pinned_core_bytes: 512,
+        pinned_state_bytes: 512,
+        total_routed_experts: 2,
+        bytes_per_expert: 100,
+        ple_cpu_bytes: 50,
+    };
+    let ok = HybridPlacementPlan::build(exact, 1024, 0, 250).expect("exact fit must succeed");
+    assert_eq!(
+        ok.pcie_bytes_per_token,
+        HybridPlacementPlan::MAX_PCIE_BYTES_PER_TOKEN
+    );
+    assert_eq!(ok.total_cpu_ram_bytes, 250);
+    // 1 byte less RAM fails (kills dropping ple_cpu_bytes)
+    assert!(HybridPlacementPlan::build(exact, 1024, 0, 249).is_err());
+    // cold_bytes + ple_cpu_bytes overflow fails (kills wrapping_add)
+    let ov_ple = HybridModelFootprint {
+        ple_cpu_bytes: u64::MAX,
+        ..exact
+    };
+    assert!(HybridPlacementPlan::build(ov_ple, 1024, 0, u64::MAX).is_err());
+    // bytes_per_expert == 0 and ple == 0 -> all experts GPU, pcie == 0
+    let zero_exp = HybridModelFootprint {
+        bytes_per_expert: 0,
+        ple_cpu_bytes: 0,
+        ..exact
+    };
+    let z = HybridPlacementPlan::build(zero_exp, 1024, 0, 0).expect("zero expert bytes");
+    assert_eq!(z.gpu_hot_experts, 2);
+    assert_eq!(z.pcie_bytes_per_token, 0);
 }
