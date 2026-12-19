@@ -75,10 +75,7 @@ fn apr_contract_dispatch_exit_code_matches_standalone_pv() {
             other => panic!("expected Commands::Pv, got {other:?}"),
         };
         assert_ne!(pv_err, 0);
-        assert_ne!(
-            apr_err, 5,
-            "must not wrap in CliError::ValidationFailed (5)"
-        );
+        assert_ne!(apr_err, 5, "must not wrap in CliError::ValidationFailed (5)");
         assert_eq!(apr_err, pv_err);
     });
 }
