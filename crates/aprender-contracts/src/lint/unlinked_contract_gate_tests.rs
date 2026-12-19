@@ -847,6 +847,7 @@ impl Bar {
 #[test]
 fn t() {
     let _ = other.make();
+    let _ = make();
     assert_eq!(encode::run(), 1);
     my_mac!(encode: Vec<u8>);
     assert_eq!(encode_gen::<u8>(), 3);
