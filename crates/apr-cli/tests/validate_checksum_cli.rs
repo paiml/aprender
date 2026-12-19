@@ -69,8 +69,10 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
     assert!(
         json_stdout.contains("\"tensor_digest_fold\":\"0fcbfca189851678\"")
             && json_stdout.contains("\"tensor_count\":2")
-            && json_stdout.contains("\"total_bytes\":24"),
-        "expected zero-padded 16-char fold, tensor_count=2, total_bytes=24 in JSON, got: {json_stdout}"
+            && json_stdout.contains("\"total_bytes\":24")
+            && json_stdout.contains("\"payload_scanned\":true")
+            && json_stdout.contains("\"format\":\"gguf\""),
+        "expected fold, tensor_count=2, total_bytes=24, payload_scanned=true, format=gguf in JSON, got: {json_stdout}"
     );
 
     // Top-level `--json` flag through dispatch (kills `json <-> skip_contract` swap in dispatch.rs:790).
@@ -109,6 +111,24 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
         qual_out.contains("Physics Constraints"),
         "validate --quality must print quality section: {qual_out}"
     );
+    // `--quality --json` emits quality.physics_pass=true on healthy GGUF (F5).
+    let qual_json = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args([
+            "validate",
+            gguf.path().to_str().expect("utf8"),
+            "--quality",
+            "--json",
+        ])
+        .output()
+        .expect("spawn apr validate --quality --json");
+    assert!(
+        qual_json.status.success(),
+        "validate --quality --json failed"
+    );
+    let qj_val: serde_json::Value =
+        serde_json::from_slice(&qual_json.stdout).expect("valid quality JSON");
+    assert_eq!(qj_val["quality"]["physics_pass"], true, "{qj_val}");
+    assert_eq!(qj_val["passed"], true, "{qj_val}");
 
     // `--strict` on 2-tensor all-zero GGUF (kills `strict <-> skip_contract`, `*strict -> true`,
     // all-zero count, and `--strict --skip-contract` bypass in both text and JSON modes).
@@ -137,6 +157,34 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
     assert!(
         zp_err.contains("2 tensors failed validation") && !zp_err.contains("Strict mode"),
         "plain validate must emit non-strict 2-tensor failure without Strict mode, got: {zp_err}"
+    );
+    // Non-strict `--json` on unhealthy GGUF must NOT emit Strict mode (F1) and must emit
+    // passed=false, failed=2, checks[].status=FAIL (F4).
+    let zero_json = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args([
+            "validate",
+            zero_gguf.path().to_str().expect("utf8"),
+            "--json",
+        ])
+        .output()
+        .expect("spawn apr validate zero --json");
+    assert_eq!(zero_json.status.code(), Some(5));
+    let zj_err = String::from_utf8_lossy(&zero_json.stderr);
+    assert!(
+        !zj_err.contains("Strict mode"),
+        "non-strict --json must not enter Strict mode, got: {zj_err}"
+    );
+    let zj_val: serde_json::Value =
+        serde_json::from_slice(&zero_json.stdout).expect("non-strict invalid JSON");
+    assert_eq!(zj_val["passed"], false, "{zj_val}");
+    assert_eq!(zj_val["failed"], 2, "{zj_val}");
+    assert!(
+        zj_val["checks"]
+            .as_array()
+            .expect("checks array")
+            .iter()
+            .any(|c| c["status"] == "FAIL"),
+        "expected FAIL status in checks: {zj_val}"
     );
     let strict_out = Command::new(env!("CARGO_BIN_EXE_apr"))
         .args([
@@ -172,6 +220,11 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
             && !sj_err.contains("Inf values"),
         "expected JSON strict mode 2 all-zero error, got: {sj_err}"
     );
+    // F2: strict --json must STILL write the validation JSON report to stdout.
+    let sj_val: serde_json::Value =
+        serde_json::from_slice(&strict_json.stdout).expect("strict --json must emit JSON stdout");
+    assert_eq!(sj_val["passed"], false, "{sj_val}");
+    assert_eq!(sj_val["failed"], 2, "{sj_val}");
 
     // Mixed 2-tensor GGUF (1 healthy + 1 all-zero) kills `failed_tensor_count -> tensor_count`
     // and `all_zero_tensors.len() -> tensor_count` at :294 and :465.
@@ -201,6 +254,12 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
     assert!(
         mp_err.contains("1 tensors failed validation") && !mp_err.contains("Strict mode"),
         "mixed plain validate must report 1 failed tensor (not 2), got: {mp_err}"
+    );
+    // F6: per-tensor failure table prints failing tensor name on stdout.
+    let mp_out = String::from_utf8_lossy(&mix_plain.stdout);
+    assert!(
+        mp_out.contains("z.weight"),
+        "mixed plain validate stdout must list failing tensor z.weight, got: {mp_out}"
     );
     let mix_strict = Command::new(env!("CARGO_BIN_EXE_apr"))
         .args([
@@ -305,6 +364,50 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
     assert!(
         is_err.contains("Strict mode") && is_err.contains("1 Inf values"),
         "expected Strict mode 1 Inf values error, got: {is_err}"
+    );
+    // F7: multi-issue strict message (NaN + Inf + all-zero in one file).
+    let mut multi_gguf = NamedTempFile::with_suffix(".gguf").expect("multi gguf");
+    let m_nan = GgufTensor {
+        name: "mn.weight".to_string(),
+        shape: vec![4],
+        dtype: GgmlType::F32,
+        data: [f32::NAN, 1.0, 2.0, 3.0]
+            .iter()
+            .flat_map(|f| f.to_le_bytes())
+            .collect(),
+    };
+    let m_inf = GgufTensor {
+        name: "mi.weight".to_string(),
+        shape: vec![4],
+        dtype: GgmlType::F32,
+        data: [f32::INFINITY, 1.0, 2.0, 3.0]
+            .iter()
+            .flat_map(|f| f.to_le_bytes())
+            .collect(),
+    };
+    let m_zero = GgufTensor {
+        name: "mz.weight".to_string(),
+        shape: vec![4],
+        dtype: GgmlType::F32,
+        data: vec![0u8; 16],
+    };
+    export_tensors_to_gguf(&mut multi_gguf, &[m_nan, m_inf, m_zero], &meta)
+        .expect("export multi gguf");
+    let multi_strict = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args([
+            "validate",
+            multi_gguf.path().to_str().expect("utf8"),
+            "--strict",
+        ])
+        .output()
+        .expect("spawn apr validate multi --strict");
+    assert_eq!(multi_strict.status.code(), Some(5));
+    let ms_all = String::from_utf8_lossy(&multi_strict.stderr);
+    assert!(
+        ms_all.contains("1 NaN values")
+            && ms_all.contains("1 Inf values")
+            && ms_all.contains("1 all-zero tensors"),
+        "expected combined NaN+Inf+all-zero strict message, got: {ms_all}"
     );
     let skip_ok = Command::new(env!("CARGO_BIN_EXE_apr"))
         .args([
