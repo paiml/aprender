@@ -20,11 +20,16 @@ fn mhw_hybrid_01_rtx4090_35b_a3b_q4km_places_hot_cache_under_1mb_pcie() {
         .expect("35B-A3B Q4_K_M must fit 24GB RTX 4090 + 192GB RAM");
 
     assert_eq!(plan.pinned_vram_bytes, 5 * GIB);
+    assert_eq!(plan.usable_vram_bytes, 22 * GIB);
     assert!(
         plan.gpu_hot_experts > 1500,
         "17 GiB hot cache holds >1500 experts"
     );
     assert!(plan.cpu_cold_experts > 0);
+    assert_eq!(
+        plan.total_gpu_vram_bytes,
+        plan.pinned_vram_bytes + (plan.gpu_hot_experts as u64) * fp.bytes_per_expert
+    );
     assert!(plan.total_gpu_vram_bytes <= 22 * GIB);
     // 40 layers * 2048 * 4 B = 327_680 B (~320 KiB/tok << 1 MiB/tok)
     assert_eq!(plan.pcie_bytes_per_token, 40 * 2048 * 4);
