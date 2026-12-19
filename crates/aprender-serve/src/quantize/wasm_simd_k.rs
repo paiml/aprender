@@ -13,21 +13,18 @@ pub(crate) fn validate_kquant_f32_inputs(
     act_len: usize,
     label: &str,
 ) -> Result<usize> {
+    let err = |reason| Err(RealizarError::InvalidShape { reason });
     if sb_bytes == 0 || !data_len.is_multiple_of(sb_bytes) {
-        return Err(RealizarError::InvalidShape {
-            reason: format!(
-                "{label} data length {data_len} is not a multiple of super-block size {sb_bytes}"
-            ),
-        });
+        return err(format!(
+            "{label} data length {data_len} is not a multiple of super-block size {sb_bytes}"
+        ));
     }
     let num_sb = data_len / sb_bytes;
     let expected = num_sb.saturating_mul(QK_K);
     if !act_len.is_multiple_of(QK_K) || act_len / QK_K != num_sb {
-        return Err(RealizarError::InvalidShape {
-            reason: format!(
-                "Activation length {act_len} doesn't match {label} values count {expected}"
-            ),
-        });
+        return err(format!(
+            "Activation length {act_len} doesn't match {label} values count {expected}"
+        ));
     }
     Ok(num_sb)
 }

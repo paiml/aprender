@@ -105,6 +105,7 @@ pub mod parallel_dequant;
 pub mod parallel_k;
 pub mod simd;
 pub mod types;
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(crate) mod wasm_simd_k;
 
 // Re-export types from submodules (PMAT-802)
