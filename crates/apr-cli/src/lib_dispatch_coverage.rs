@@ -505,6 +505,7 @@
             brick: None,
             percentiles: vec![50.0, 95.0, 99.0],
             no_gpu: false,
+            gpu_layers: None,
         }));
         let result = dispatch_profiling_commands(&cli);
         assert!(result.is_some(), "Bench should be handled by profiling dispatcher");
@@ -523,6 +524,7 @@
             brick: None,
             percentiles: vec![50.0],
             no_gpu: true,
+            gpu_layers: None,
         }));
         let result = dispatch_profiling_commands(&cli);
         assert!(
@@ -582,6 +584,7 @@
             device: "cpu".to_string(),
             samples: 1,
             temperature: 0.0,
+            gpu_layers: None,
         }));
         let result = dispatch_profiling_commands(&cli);
         assert!(result.is_some(), "Eval should be handled by profiling dispatcher");

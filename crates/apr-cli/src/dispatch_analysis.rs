@@ -1377,6 +1377,67 @@ fn ptx_unavailable_message() -> String {
         .to_string()
 }
 
+/// Validate `--gpu-layers` (refusing `--gpu-layers all` when no accelerator is compiled in)
+/// and resolve model path for `bench` / `eval` (MHW-00b).
+pub(crate) fn resolve_with_gpu_layers(
+    file: &Path,
+    gpu_layers: Option<&str>,
+) -> Result<(std::path::PathBuf, bool, bool), CliError> {
+    let (layers_cpu, layers_accel) = parse_gpu_layers_flags(gpu_layers)?;
+    crate::accel::ensure_available(layers_accel, "--gpu-layers")?;
+    let resolved = crate::error::resolve_model_path(file)?;
+    Ok((resolved, layers_cpu, layers_accel))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_eval_task(
+    r: &Path,
+    dataset: &str,
+    text: Option<&str>,
+    max_tokens: usize,
+    threshold: f32,
+    task: Option<&str>,
+    data: Option<&Path>,
+    model_size: Option<&str>,
+    num_classes: usize,
+    generate_card: bool,
+    device: &str,
+    samples: usize,
+    temperature: f32,
+    json: bool,
+) -> Result<(), CliError> {
+    match task {
+        #[cfg(feature = "training")]
+        Some("classify") => {
+            eval::run_classify_eval(r, data, model_size, num_classes, generate_card, json)
+        }
+        #[cfg(not(feature = "training"))]
+        Some("classify") => Err(crate::error::CliError::FeatureDisabled(
+            "--task classify needs apr built with the `training` feature".to_string(),
+        )),
+        Some("code") => eval::run_code_eval(r, data, max_tokens, threshold, json),
+        Some("humaneval") => {
+            eval::run_humaneval(r, data, &[1, 10, 100], json, device, samples, temperature)
+        }
+        Some("mbpp") => eval::run_mbpp(r, data, &[1, 10, 100], json, device, samples, temperature),
+        Some("contamination") => eval::run_contamination(r, data, None, threshold / 100.0, json),
+        Some("compare") => eval::run_compare(r, data, None, json),
+        Some("verify") => eval::run_verify(r, json),
+        Some("correlation") => eval::run_correlation(r, data, json),
+        Some("human") => eval::run_human_eval(r, data, json),
+        Some("plan") => eval::run_eval_plan(r, dataset, data, max_tokens, threshold, json),
+        _ => eval::run(
+            r,
+            dataset,
+            text,
+            Some(max_tokens),
+            Some(threshold),
+            device,
+            json,
+        ),
+    }
+}
+
 /// Dispatch profiling and QA commands (profile, bench, eval, qa, parity, ptx, ptx-map, tune).
 ///
 /// Returns `None` if the command is not a profiling command, allowing the caller
@@ -1451,7 +1512,9 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             brick,
             percentiles,
             no_gpu,
-        } => crate::error::resolve_model_path(file).and_then(|r| {
+            gpu_layers,
+        } => resolve_with_gpu_layers(file, gpu_layers.as_deref()).and_then(
+            |(r, layers_cpu, _layers_accel)| {
             bench::run_with_no_gpu(
                 &r,
                 *warmup,
@@ -1462,7 +1525,7 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
                 brick.as_deref(),
                 cli.json,
                 percentiles,
-                *no_gpu,
+                *no_gpu || layers_cpu,
             )
         }),
 
@@ -1480,68 +1543,27 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             device,
             samples,
             temperature,
-        } => crate::error::resolve_model_path(file).and_then(|r| match task.as_deref() {
-            #[cfg(feature = "training")]
-            Some("classify") => eval::run_classify_eval(
-                &r,
-                data.as_deref(),
-                model_size.as_deref(),
-                *num_classes,
-                *generate_card,
-                cli.json,
-            ),
-            // #4476: the parser admits `classify` in every build; without the
-            // feature it used to fall to the `_` arm and run perplexity instead.
-            #[cfg(not(feature = "training"))]
-            Some("classify") => Err(crate::error::CliError::FeatureDisabled(
-                "--task classify needs apr built with the `training` feature".to_string(),
-            )),
-            Some("code") => {
-                eval::run_code_eval(&r, data.as_deref(), *max_tokens, *threshold, cli.json)
-            }
-            Some("humaneval") => eval::run_humaneval(
-                &r,
-                data.as_deref(),
-                &[1, 10, 100],
-                cli.json,
-                device,
-                *samples,
-                *temperature,
-            ),
-            Some("mbpp") => eval::run_mbpp(
-                &r,
-                data.as_deref(),
-                &[1, 10, 100],
-                cli.json,
-                device,
-                *samples,
-                *temperature,
-            ),
-            Some("contamination") => {
-                eval::run_contamination(&r, data.as_deref(), None, *threshold / 100.0, cli.json)
-            }
-            Some("compare") => eval::run_compare(&r, data.as_deref(), None, cli.json),
-            Some("verify") => eval::run_verify(&r, cli.json),
-            Some("correlation") => eval::run_correlation(&r, data.as_deref(), cli.json),
-            Some("human") => eval::run_human_eval(&r, data.as_deref(), cli.json),
-            Some("plan") => eval::run_eval_plan(
-                &r,
-                dataset,
-                data.as_deref(),
-                *max_tokens,
-                *threshold,
-                cli.json,
-            ),
-            _ => eval::run(
-                &r,
-                dataset,
-                text.as_deref(),
-                Some(*max_tokens),
-                Some(*threshold),
-                device,
-                cli.json,
-            ),
-        }),
+            gpu_layers,
+        } => resolve_with_gpu_layers(file, gpu_layers.as_deref()).and_then(
+            |(r, layers_cpu, layers_accel)| {
+                dispatch_eval_task(
+                    &r,
+                    dataset,
+                    text.as_deref(),
+                    *max_tokens,
+                    *threshold,
+                    task.as_deref(),
+                    data.as_deref(),
+                    model_size.as_deref(),
+                    *num_classes,
+                    *generate_card,
+                    resolve_eval_device(device, layers_cpu, layers_accel),
+                    *samples,
+                    *temperature,
+                    cli.json,
+                )
+            },
+        ),
 
         ExtendedCommands::Qa {
             file,
@@ -1779,7 +1801,7 @@ fn dispatch_extended_command(cli: &Cli) -> Result<(), CliError> {
                 system.as_deref(),
                 *inspect,
                 effective_no_gpu,
-                run_accelerator_forced(*gpu, *no_gpu, backend.as_deref()),
+                run_accelerator_forced(*gpu, *no_gpu, backend.as_deref(), false),
                 *trace,
                 trace_steps
                     .as_deref()

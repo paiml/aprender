@@ -288,6 +288,7 @@
             brick: None,
             percentiles: vec![50.0, 95.0, 99.0],
             no_gpu: false,
+            gpu_layers: None,
         });
         let paths = extract_model_paths(&bench_cmd);
         assert_eq!(paths, vec![PathBuf::from("model.apr")]);
@@ -308,6 +309,7 @@
             format: "text".to_string(),
             no_gpu: false,
             gpu: false,
+            gpu_layers: None,
             revalidate: false,
             offline: false,
             benchmark: false,

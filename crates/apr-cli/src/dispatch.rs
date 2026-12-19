@@ -267,73 +267,57 @@ fn request_f2_revalidate(revalidate: bool) {
 /// `after_generation` refuses to report a forced accelerator that fell to CPU as success; before
 /// this it had no production caller at all, so `apr run --gpu` on a model the GPU gate rejects
 /// printed a result and exited 0. (Extracted from `dispatch_runtime_commands` unchanged.)
-fn run_accelerator_forced(gpu: bool, no_gpu: bool, backend: Option<&str>) -> bool {
+fn run_accelerator_forced(
+    gpu: bool,
+    no_gpu: bool,
+    backend: Option<&str>,
+    layers_want_accelerator: bool,
+) -> bool {
     matches!(
         crate::registry::Request {
             gpu,
             no_gpu,
             backend,
-            // `apr run` exposes no `--gpu-layers` (see `Commands::Run`
-            // in commands_enum.rs — it carries `gpu` and `no_gpu` and
-            // nothing else); that flag belongs to `apr serve`. So this
-            // is ABSENT for this surface, not a placeholder to fill in.
-            layers_want_accelerator: false,
+            layers_want_accelerator,
         }
         .wanted(),
         crate::registry::Wanted::Kind(_) | crate::registry::Wanted::AnyAccelerator
     )
 }
 
-/// GH-614: announce a `--backend` override, and refuse `--backend cuda` on a build
-/// without the `cuda` feature (FALSIFY-BACKEND-CUDA-HONESTY-001). Extracted from
-/// `dispatch_runtime_commands` unchanged, to keep that function under the complexity
-/// ratchet.
-fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
-    if let Some(b) = backend {
-        if b != "cpu" {
-            eprintln!("Backend override: {b}");
-        }
+pub(crate) fn parse_gpu_layers_flags(gpu_layers: Option<&str>) -> Result<(bool, bool), CliError> {
+    use commands::serve::GpuLayerRequest as G;
+    let Some(raw) = gpu_layers else { return Ok((false, false)); };
+    match G::parse(raw).map_err(CliError::InvalidInput)? {
+        G::None | G::Exact(0) => Ok((true, false)),
+        G::All => Ok((false, true)),
+        G::Auto => Ok((false, false)),
+        G::Exact(n) => Err(CliError::ValidationFailed(format!(
+            "partial --gpu-layers {n} is unsupported (fail-closed); use all, 0, or auto."
+        ))),
     }
-    // FALSIFY-BACKEND-CUDA-HONESTY-001: refuse `--backend cuda` on a build
-    // that has no CUDA compiled in, instead of silently serving wgpu/CPU.
-    //
-    // The CUDA generate path is behind `#[cfg(feature = "cuda")]`
-    // (aprender-serve/src/infer/gguf_gpu_generate.rs:356). On a build without
-    // that feature the whole block VANISHES, control falls through to the
-    // GH-559 wgpu fallback, and the run prints:
-    //     Backend override: cuda
-    //     Backend: wgpu (Vulkan)
-    // wgpu then fails its own cpu-parity gate (cosine 0.884 < 0.99) and
-    // degrades again — ~20 tok/s where CUDA gives ~400. Measured 2026-07-27
-    // on an RTX 4090 with nvcc 12.8 present, so this is NOT a
-    // missing-hardware case; it is a build that cannot honour the flag
-    // reporting success anyway.
-    //
-    // This silently invalidates any measurement taken through it. The
-    // Pillar-4 decode beat run against such a binary reports
-    // `ratio_median=0.070x` and a BEAT-REGRESSION panic — a fabricated 14x
-    // regression with nothing wrong in apr's decode path.
-    //
-    // A 20x silent downgrade is never what the caller asked for. Fail.
-    //
-    // NOTE: this checks build capability only. When CUDA *is* compiled in
-    // but fails at runtime (e.g. the Blackwell sm_121 JIT), the GH-559
-    // wgpu fallback is deliberate and stays.
-    if backend == Some("cuda") && !cfg!(feature = "cuda") {
-        return Err(CliError::ValidationFailed(
-            "--backend cuda requested, but this `apr` was built WITHOUT the \
-`cuda` feature, so the CUDA backend does not exist in this binary. \
-Refusing to silently fall back to wgpu/CPU: that path is ~20x slower \
-(~20 tok/s vs ~400) and makes any throughput measurement taken through it \
-meaningless. Rebuild with CUDA: `cargo build --release --features cuda` \
-(the root facade) or `cargo build --release -p apr-cli --features cuda` \
-(what the nightly CUDA asset builds). Both `apr` binaries run the same \
-`apr_cli::cli_main`. To run on this build anyway, pass `--backend cpu` \
-or drop `--backend`."
-                .to_string(),
-        ));
+}
+
+pub(crate) fn resolve_eval_device(device: &str, cpu: bool, accel: bool) -> &str {
+    if cpu { "cpu" } else if accel && device == "cpu" { "cuda" } else { device }
+}
+
+pub(crate) fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
+    if let Some(b) = backend.filter(|b| !matches!(*b, "cpu" | "auto")) {
+        eprintln!("Backend override: {b}");
     }
-    Ok(())
+    let fail = |n: &str| CliError::FeatureDisabled(format!("--backend {n} not compiled (fail-closed)"));
+    let any_gpu = cfg!(any(feature = "cuda", feature = "wgpu", feature = "metal", feature = "rocm"));
+    match backend {
+        Some("cuda") if !cfg!(feature = "cuda") => Err(CliError::ValidationFailed(
+            "--backend cuda requested, but built WITHOUT `cuda`; refusing silent CPU fallback.".into(),
+        )),
+        Some("metal") if !cfg!(feature = "metal") => Err(fail("metal")),
+        Some("rocm") if !cfg!(feature = "rocm") => Err(fail("rocm")),
+        Some("wgpu") if !cfg!(feature = "wgpu") => Err(fail("wgpu")),
+        Some(b @ ("hybrid" | "distributed")) if !any_gpu => Err(fail(b)),
+        _ => Ok(()),
+    }
 }
 
 /// Batch JSONL mode: load the model once and process every prompt. #3723: the batch path
@@ -381,34 +365,25 @@ batch path records no per-step logprobs. Run each prompt through \
     )
 }
 
-/// `apr run`'s accelerator checks, before anything loads: the backend, PERF-021's refusal,
-/// and the resulting `(effective_no_gpu, accel_forced)`.
-fn run_accel_plan(
-    gpu: bool,
-    no_gpu: bool,
-    backend: Option<&str>,
-) -> Result<(bool, bool), CliError> {
-    // GH-614: --backend cpu forces CPU-only inference
+/// Pure accelerator decision `(need_accel, effective_no_gpu, accel_forced)` before feature gating.
+pub(crate) fn run_accel_decision(gpu: bool, no_gpu: bool, backend: Option<&str>, gpu_layers: Option<&str>) -> Result<(bool, bool, bool), CliError> {
     let backend_forces_cpu = backend == Some("cpu");
+    let (layers_force_cpu, layers_want_accel) = parse_gpu_layers_flags(gpu_layers)?;
+    if (no_gpu || backend_forces_cpu) && layers_want_accel {
+        return Err(CliError::ValidationFailed("--gpu-layers all conflicts with --no-gpu / --backend cpu".into()));
+    }
     check_run_backend(backend)?;
-    // PERF-021: `apr run` is the surface #2696 was MEASURED through —
-    // 15.7 tok/s decode, 0.099x llama.cpp — and it was the surface with
-    // no guard. The jidoka refusal landed only on `apr serve`, one
-    // command over from where the defect was recorded.
-    //
-    // Placed ABOVE `effective_no_gpu` and above the `batch_jsonl` early
-    // return in the caller: that return bypasses `dispatch_run` entirely, so a
-    // check any lower is skipped by `apr run --gpu --batch-jsonl f.jsonl`.
-    crate::accel::ensure_available(gpu && !no_gpu, &crate::accel::asked_flag(gpu, backend))?;
+    let need_accel = (gpu || layers_want_accel) && !no_gpu && !layers_force_cpu;
+    let effective_no_gpu = no_gpu || (!gpu && (backend_forces_cpu || layers_force_cpu));
+    let accel_forced = run_accelerator_forced(gpu, effective_no_gpu, backend, layers_want_accel);
+    Ok((need_accel, effective_no_gpu, accel_forced))
+}
 
-    let accel_forced = run_accelerator_forced(gpu, no_gpu, backend);
-
-    // GH-326: --gpu overrides --no-gpu when both specified
-    let effective_no_gpu = if gpu {
-        false
-    } else {
-        no_gpu || backend_forces_cpu
-    };
+/// `apr run`'s accelerator checks returning `(effective_no_gpu, accel_forced)`.
+pub(crate) fn run_accel_plan(gpu: bool, no_gpu: bool, backend: Option<&str>, gpu_layers: Option<&str>) -> Result<(bool, bool), CliError> {
+    let (need_accel, effective_no_gpu, accel_forced) = run_accel_decision(gpu, no_gpu, backend, gpu_layers)?;
+    let (_, layers_want_accel) = parse_gpu_layers_flags(gpu_layers)?;
+    crate::accel::ensure_available(need_accel, &crate::accel::asked_flag(gpu || layers_want_accel, backend))?;
     Ok((effective_no_gpu, accel_forced))
 }
 
@@ -475,6 +450,7 @@ fn dispatch_run_command(cli: &Cli) -> Option<Result<(), CliError>> {
             format,
             no_gpu,
             gpu,
+            gpu_layers,
             revalidate,
             offline,
             benchmark,
@@ -517,7 +493,7 @@ fn dispatch_run_command(cli: &Cli) -> Option<Result<(), CliError>> {
     request_f2_revalidate(*revalidate);
     // Above the `batch_jsonl` early return below (see `run_accel_plan`).
     let (effective_no_gpu, accel_forced) =
-        match run_accel_plan(*gpu, *no_gpu, backend.as_deref()) {
+        match run_accel_plan(*gpu, *no_gpu, backend.as_deref(), gpu_layers.as_deref()) {
             Ok(plan) => plan,
             Err(e) => return Some(Err(e)),
         };

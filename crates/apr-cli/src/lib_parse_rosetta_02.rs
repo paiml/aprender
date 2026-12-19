@@ -277,6 +277,7 @@
             device: "cpu".to_string(),
             samples: 1,
             temperature: 0.0,
+            gpu_layers: None,
         });
         let paths = extract_model_paths(&cmd);
         assert_eq!(paths, vec![PathBuf::from("model.gguf")]);

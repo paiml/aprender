@@ -273,6 +273,7 @@
             brick: None,
             percentiles: vec![50.0, 95.0, 99.0],
             no_gpu: false,
+            gpu_layers: None,
         }));
         let result = execute_command(&cli);
         assert!(result.is_err(), "Bench should fail with non-existent file");
@@ -295,6 +296,7 @@
             device: "cpu".to_string(),
             samples: 1,
             temperature: 0.0,
+            gpu_layers: None,
         }));
         let result = execute_command(&cli);
         assert!(result.is_err(), "Eval should fail with non-existent file");
