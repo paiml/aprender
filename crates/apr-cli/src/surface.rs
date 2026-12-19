@@ -43,7 +43,7 @@ use crate::{BackendArg, Cli};
 ///
 /// v1.1 (cop ruling on #3745, after S2 found `serve run`'s prompts arrive over
 /// HTTP) adds `commands[].generates`.
-pub const SCHEMA: &str = "apr-cli-surface/v1.1";
+pub const SCHEMA: &str = "apr-cli-surface/v1.2";
 
 /// Stack for the recursive walk. Building and walking the full `apr` clap tree
 /// overflows a default test-thread stack (see the note at
@@ -95,6 +95,12 @@ pub struct CommandEntry {
     /// prompts arrive another way (`serve run` over HTTP, `chat` on stdin,
     /// `mcp` as JSON-RPC). Read from how the command is built, never its name.
     pub generates: bool,
+    /// UMD-02 (v1.2): `NoModel`, `ModelInspect`, or `ModelExecute`.
+    pub invocation_class: &'static str,
+    /// UMD-02 (v1.2): `SUPPORTED`, `REFUSED_BY_KIND`, `PLANNER_ONLY`, or `NON_MODEL`.
+    pub capability: &'static str,
+    /// UMD-02 (v1.2): true when the verb can attach to a resident `apr serve run`.
+    pub supports_resident_endpoint: bool,
     /// Names of the direct subcommands, in declaration order.
     pub subcommands: Vec<String>,
     /// Arguments declared on this command (not the propagated globals).
@@ -264,6 +270,8 @@ fn walk(
         .filter(|a| !a.is_global_set())
         .map(|a| arg_entry(a, built, cmd))
         .collect();
+    let (inv_class, supports_resident_endpoint) =
+        crate::invocation_classify::classify_surface_command(&path, is_foreign);
     out.push(CommandEntry {
         key: path.join(" "),
         path: path.clone(),
@@ -272,6 +280,9 @@ fn walk(
         foreign: is_foreign,
         leaf: subcommands.is_empty(),
         generates: generates(cmd, &args),
+        invocation_class: inv_class.as_str(),
+        capability: inv_class.capability().as_str(),
+        supports_resident_endpoint,
         subcommands,
         args,
     });

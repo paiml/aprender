@@ -57,7 +57,7 @@ fn the_surface_is_versioned_and_deterministic() {
     assert_eq!(a, b, "two emissions from one binary must be byte-identical");
     let v: serde_json::Value = serde_json::from_str(&a).expect("the surface is JSON");
     assert_eq!(v["schema"], SCHEMA);
-    assert_eq!(v["schema"], "apr-cli-surface/v1.1");
+    assert_eq!(v["schema"], "apr-cli-surface/v1.2");
     assert_eq!(v["binary"]["name"], "apr");
     let roles: Vec<&str> = v["roles"]
         .as_array()
