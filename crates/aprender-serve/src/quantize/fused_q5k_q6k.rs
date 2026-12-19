@@ -391,7 +391,12 @@ pub fn fused_q5k_dot(q5k_data: &[u8], activations: &[f32]) -> Result<f32> {
 /// Returns error if data sizes don't match or are malformed.
 /// See [`fused_q5k_dot`] for details.
 pub fn fused_q5k_dot_simd(q5k_data: &[u8], activations: &[f32]) -> Result<f32> {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        return super::wasm_simd_q40_q5k::fused_q5k_dot_wasm_simd128(q5k_data, activations);
+    }
     // Q5_K SIMD optimization deferred to Phase 2
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     fused_q5k_dot(q5k_data, activations)
 }
 

@@ -3,7 +3,8 @@
 //! # Contract: fft-stockham-v1.yaml
 //!
 //! Uses iterative decimation-in-time with bit-reversal permutation.
-//! Twiddle factors precomputed in f64 for VkFFT-class accuracy.
+//! Twiddle factors precomputed in f64 for VkFFT-class accuracy, by
+//! `trig::turn`, which gives the same bits on every host.
 //!
 //! ## Proof obligations
 //! - Parseval energy conservation: Σ|x_n|² = (1/N)·Σ|X_k|²
@@ -12,11 +13,11 @@
 
 use crate::complex::Complex;
 use crate::error::FftError;
-use std::f64::consts::PI;
+use crate::trig::turn;
 
 /// Precomputed FFT plan for a specific size.
 ///
-/// Twiddle factors are computed in f64 precision and stored as f32
+/// Twiddle factors are computed in f64 precision by `trig::turn` and stored as f32
 /// (VkFFT approach for superior accuracy vs cuFFT).
 #[derive(Debug, Clone)]
 pub struct FftPlan {
@@ -41,13 +42,13 @@ impl FftPlan {
         }
         let log2_n = n.trailing_zeros();
 
-        // Precompute twiddle factors in f64
+        // Precompute twiddle factors in f64, without the host math library
         let half = n / 2;
         let mut twiddles = Vec::with_capacity(half.max(1));
         if half > 0 {
             for k in 0..half {
-                let angle = -2.0 * PI * (k as f64) / (n as f64);
-                twiddles.push(Complex::new(angle.cos() as f32, angle.sin() as f32));
+                let (cos, sin) = turn(k as u128, n as u128);
+                twiddles.push(Complex::new(cos as f32, (0.0 - sin) as f32));
             }
         }
 

@@ -1,0 +1,670 @@
+use super::{
+    checked_gdn_state_elems, combine_launch_sync_generic, dtype_tag_for, gdn_f32_flags,
+    plan_gdn_step, plan_moe_step, select_layer, to_u32_dim, Qwen4WeightDtype,
+};
+
+#[test]
+fn plan_gdn_and_state_elems_refuse_every_mismatch_and_overflow() {
+    assert_eq!(checked_gdn_state_elems(8, 32, 32).expect("valid"), 8192);
+    // Distinct dk != dv kills `v.checked_mul(dk)` -> `v.checked_mul(dv)`.
+    assert_eq!(checked_gdn_state_elems(2, 4, 8).expect("dk!=dv"), 64);
+    assert_eq!(to_u32_dim(42, "dim").expect("u32 ok"), 42);
+    assert_eq!(
+        to_u32_dim(u32::MAX as usize, "dim").expect("u32::MAX boundary ok"),
+        u32::MAX
+    );
+    assert_eq!(
+        to_u32_dim(u32::MAX as usize + 1, "dim").unwrap_err(),
+        "dim overflows u32"
+    );
+    assert_eq!(dtype_tag_for(Qwen4WeightDtype::Q8_0), 1);
+    assert_eq!(dtype_tag_for(Qwen4WeightDtype::Q4K), 2);
+    for other in [
+        Qwen4WeightDtype::F32,
+        Qwen4WeightDtype::F16,
+        Qwen4WeightDtype::Q5K,
+        Qwen4WeightDtype::Q6K,
+        Qwen4WeightDtype::IQ4NL,
+        Qwen4WeightDtype::IQ4XS,
+        Qwen4WeightDtype::BF16,
+    ] {
+        assert_eq!(dtype_tag_for(other), 0);
+    }
+    assert_eq!(
+        gdn_f32_flags(Qwen4WeightDtype::F32, Qwen4WeightDtype::F32),
+        (true, true)
+    );
+    assert_eq!(
+        gdn_f32_flags(Qwen4WeightDtype::F16, Qwen4WeightDtype::F32),
+        (false, true)
+    );
+    assert_eq!(
+        gdn_f32_flags(Qwen4WeightDtype::F32, Qwen4WeightDtype::Q8_0),
+        (true, false)
+    );
+    assert_eq!(
+        gdn_f32_flags(Qwen4WeightDtype::BF16, Qwen4WeightDtype::Q4K),
+        (false, false)
+    );
+    let blocks = [10u32, 20u32];
+    assert_eq!(select_layer(&blocks, 0, Some(true)), Ok(&10));
+    assert_eq!(select_layer(&blocks, 1, None), Ok(&20));
+    assert_eq!(
+        select_layer(&blocks, 2, None).unwrap_err(),
+        "invalid layer index"
+    );
+    assert_eq!(
+        select_layer(&blocks, 1, Some(false)).unwrap_err(),
+        "layer is not GDN"
+    );
+    assert!(checked_gdn_state_elems(usize::MAX, 2, 2)
+        .unwrap_err()
+        .contains("state_elems overflow"));
+    assert!(checked_gdn_state_elems(1usize << 32, 1usize << 32, 1)
+        .unwrap_err()
+        .contains("state_elems overflow"));
+    assert!(
+        checked_gdn_state_elems(1usize << 32, 1usize << 16, 1usize << 17)
+            .unwrap_err()
+            .contains("state_elems overflow")
+    );
+
+    // combine_launch_sync_generic preserves original error variant on single-side error.
+    #[derive(Debug, PartialEq, Eq)]
+    enum E {
+        A,
+        B,
+        Wrapped(String),
+    }
+    impl std::fmt::Display for E {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{self:?}")
+        }
+    }
+    assert_eq!(
+        combine_launch_sync_generic(Ok(()), Ok(()), E::Wrapped),
+        Ok(())
+    );
+    assert_eq!(
+        combine_launch_sync_generic(Err(E::A), Ok(()), E::Wrapped),
+        Err(E::A)
+    );
+    assert_eq!(
+        combine_launch_sync_generic(Ok(()), Err(E::B), E::Wrapped),
+        Err(E::B)
+    );
+    let both = combine_launch_sync_generic(Err(E::A), Err(E::B), E::Wrapped).unwrap_err();
+    assert!(
+        matches!(both, E::Wrapped(ref s) if s.contains("A") && s.contains("stream sync also failed") && s.contains("B"))
+    );
+
+    assert_eq!(
+        plan_gdn_step(2, 32, 8, 32, [64, 64, 256, 8, 8], true, true, 32, 32).expect("valid gdn"),
+        (64, 256)
+    );
+    // Distinct dk != dv kills `nk*dk` <-> `nk*dv` and `nv*dv` <-> `nv*dk` swaps.
+    assert_eq!(
+        plan_gdn_step(2, 16, 8, 32, [32, 32, 256, 8, 8], true, true, 32, 32).expect("dk<dv"),
+        (32, 256)
+    );
+    assert_eq!(
+        plan_gdn_step(2, 32, 8, 16, [64, 64, 128, 8, 8], true, true, 32, 32).expect("dk>dv"),
+        (64, 128)
+    );
+    let nv_ovf = 1usize << 62;
+    assert!(plan_gdn_step(
+        1,
+        1,
+        nv_ovf,
+        1,
+        [1, 1, nv_ovf, nv_ovf, nv_ovf],
+        true,
+        true,
+        0,
+        0
+    )
+    .unwrap_err()
+    .contains("nv byte size overflow"));
+    for (nk, dk, nv, dv, lens, dt_f32, a_f32, dt_b, a_b, needle) in [
+        (
+            usize::MAX,
+            2,
+            8,
+            32,
+            [0; 5],
+            true,
+            true,
+            32,
+            32,
+            "qk size overflow",
+        ),
+        (
+            2,
+            32,
+            usize::MAX,
+            2,
+            [0; 5],
+            true,
+            true,
+            32,
+            32,
+            "v size overflow",
+        ),
+        (
+            2,
+            32,
+            8,
+            32,
+            [63, 64, 256, 8, 8],
+            true,
+            true,
+            32,
+            32,
+            "slice length mismatch",
+        ),
+        (
+            2,
+            32,
+            8,
+            32,
+            [64, 63, 256, 8, 8],
+            true,
+            true,
+            32,
+            32,
+            "slice length mismatch",
+        ),
+        (
+            2,
+            32,
+            8,
+            32,
+            [64, 64, 255, 8, 8],
+            true,
+            true,
+            32,
+            32,
+            "slice length mismatch",
+        ),
+        (
+            2,
+            32,
+            8,
+            32,
+            [64, 64, 256, 7, 8],
+            true,
+            true,
+            32,
+            32,
+            "slice length mismatch",
+        ),
+        (
+            2,
+            32,
+            8,
+            32,
+            [64, 64, 256, 8, 7],
+            true,
+            true,
+            32,
+            32,
+            "slice length mismatch",
+        ),
+        (
+            2,
+            32,
+            8,
+            32,
+            [64, 64, 256, 8, 8],
+            false,
+            true,
+            32,
+            32,
+            "must be F32",
+        ),
+        (
+            2,
+            32,
+            8,
+            32,
+            [64, 64, 256, 8, 8],
+            true,
+            false,
+            32,
+            32,
+            "must be F32",
+        ),
+        (
+            2,
+            32,
+            8,
+            32,
+            [64, 64, 256, 8, 8],
+            true,
+            true,
+            31,
+            32,
+            "must be F32",
+        ),
+        (
+            2,
+            32,
+            8,
+            32,
+            [64, 64, 256, 8, 8],
+            true,
+            true,
+            32,
+            31,
+            "must be F32",
+        ),
+    ] {
+        let e = plan_gdn_step(nk, dk, nv, dv, lens, dt_f32, a_f32, dt_b, a_b).expect_err("refuse");
+        assert!(e.contains(needle), "expected {needle} in {e}");
+    }
+}
+
+#[test]
+fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
+    let q8 = [1u8; 4];
+    let q4 = [2u8; 4];
+    let q8_w = [4 * 32 * 2 * 34, 4 * 32 * 2 * 34, 4 * 64 * 34, 64 * 34];
+    assert_eq!(
+        plan_moe_step(q8, 64, 32, 4, 2, [64, 2, 32], &[0, 3], q8_w).expect("exact Q8_0"),
+        (64, 32, 4, 2, 64)
+    );
+    let q4_w = [4 * 256 * 144, 4 * 256 * 144, 4 * 256 * 144, 256 * 144];
+    assert_eq!(
+        plan_moe_step(q4, 256, 256, 4, 2, [256, 2, 256], &[0, 3], q4_w).expect("exact Q4K"),
+        (256, 256, 4, 2, 512)
+    );
+    let ids_max = vec![0u32; 65_535];
+    assert_eq!(
+        plan_moe_step(
+            q8,
+            32,
+            32,
+            65_535,
+            65_535,
+            [32, 65_535, 32],
+            &ids_max,
+            [usize::MAX; 4]
+        )
+        .expect("tk=65535 valid")
+        .3,
+        65_535
+    );
+    for idx in 0..4 {
+        let mut s8 = q8_w;
+        s8[idx] -= 1;
+        assert!(plan_moe_step(q8, 64, 32, 4, 2, [64, 2, 32], &[0, 3], s8)
+            .unwrap_err()
+            .contains("shorter than expected"));
+        let mut s4 = q4_w;
+        s4[idx] -= 1;
+        assert!(
+            plan_moe_step(q4, 256, 256, 4, 2, [256, 2, 256], &[0, 3], s4)
+                .unwrap_err()
+                .contains("shorter than expected")
+        );
+    }
+    for (dts, ne, nf, nx, tk, lens, ids, needle) in [
+        (
+            [0, 0, 0, 0],
+            64,
+            32,
+            4,
+            2,
+            [64, 2, 32],
+            &[0u32, 1][..],
+            "uniform Q8_0 or Q4_K",
+        ),
+        (
+            [1, 2, 1, 1],
+            64,
+            32,
+            4,
+            2,
+            [64, 2, 32],
+            &[0, 1],
+            "uniform Q8_0 or Q4_K",
+        ),
+        (
+            [1, 1, 2, 1],
+            64,
+            32,
+            4,
+            2,
+            [64, 2, 32],
+            &[0, 1],
+            "uniform Q8_0 or Q4_K",
+        ),
+        (
+            [1, 1, 1, 2],
+            64,
+            32,
+            4,
+            2,
+            [64, 2, 32],
+            &[0, 1],
+            "uniform Q8_0 or Q4_K",
+        ),
+        (q8, 64, 32, 0, 1, [64, 1, 32], &[0], "top_k must be in 1..="),
+        (q8, 64, 32, 4, 0, [64, 0, 32], &[], "top_k must be in 1..="),
+        (
+            q8,
+            64,
+            32,
+            4,
+            5,
+            [64, 5, 32],
+            &[0, 1, 2, 3, 0],
+            "top_k must be in 1..=",
+        ),
+        (
+            q8,
+            64,
+            32,
+            70_000,
+            65_536,
+            [64, 65_536, 32],
+            &[0],
+            "top_k must be in 1..=",
+        ),
+        (
+            q8,
+            64,
+            32,
+            4,
+            2,
+            [63, 2, 32],
+            &[0, 1],
+            "slice length mismatch",
+        ),
+        (
+            q8,
+            64,
+            32,
+            4,
+            2,
+            [64, 1, 32],
+            &[0, 1],
+            "slice length mismatch",
+        ),
+        (
+            q8,
+            64,
+            32,
+            4,
+            2,
+            [64, 2, 31],
+            &[0, 1],
+            "slice length mismatch",
+        ),
+        (q8, 64, 32, 4, 2, [64, 2, 32], &[0], "slice length mismatch"),
+        (q8, 64, 32, 4, 2, [64, 2, 32], &[4, 1], "out of range"),
+        (
+            q8,
+            (u32::MAX as usize) + 1,
+            32,
+            4,
+            1,
+            [0, 1, 32],
+            &[0],
+            "overflows u32",
+        ),
+        (
+            q8,
+            64,
+            (u32::MAX as usize) + 1,
+            4,
+            1,
+            [64, 1, 0],
+            &[0],
+            "overflows u32",
+        ),
+        (
+            q8,
+            64,
+            32,
+            (u32::MAX as usize) + 1,
+            1,
+            [64, 1, 32],
+            &[0],
+            "overflows u32",
+        ),
+        (q8, 0, 32, 4, 1, [0, 1, 32], &[0], "not aligned"),
+        (q8, 64, 0, 4, 1, [64, 1, 0], &[0], "not aligned"),
+        (q8, 65, 32, 4, 1, [65, 1, 32], &[0], "not aligned"),
+        (q8, 64, 33, 4, 1, [64, 1, 33], &[0], "not aligned"),
+        (q4, 128, 256, 4, 1, [128, 1, 256], &[0], "not aligned"),
+        (q4, 256, 128, 4, 1, [256, 1, 128], &[0], "not aligned"),
+        (
+            q8,
+            1usize << 31,
+            1usize << 31,
+            4,
+            1,
+            [1usize << 31, 1, 1usize << 31],
+            &[0],
+            "overflow",
+        ),
+    ] {
+        let e = plan_moe_step(dts, ne, nf, nx, tk, lens, ids, [usize::MAX; 4]).expect_err("refuse");
+        assert!(e.contains(needle), "expected {needle} in {e}");
+    }
+}
+
+#[test]
+fn moe_family_gdn_select_exec_step_and_launch_then_sync_ordering() {
+    use super::{
+        combine_launch_sync_generic, exec_step_and_read, run_launch_then_sync,
+        run_two_launches_then_sync, select_gdn_layer, select_moe_family, Qwen4WeightDtype,
+    };
+    assert_eq!(
+        select_moe_family(Qwen4WeightDtype::Q8_0, || "q8", || "q4k"),
+        Ok("q8")
+    );
+    assert_eq!(
+        select_moe_family(Qwen4WeightDtype::Q4K, || "q8", || "q4k"),
+        Ok("q4k")
+    );
+    for other in [
+        Qwen4WeightDtype::F32,
+        Qwen4WeightDtype::F16,
+        Qwen4WeightDtype::Q5K,
+        Qwen4WeightDtype::Q6K,
+        Qwen4WeightDtype::IQ4NL,
+        Qwen4WeightDtype::IQ4XS,
+        Qwen4WeightDtype::BF16,
+    ] {
+        assert!(
+            select_moe_family(other, || "q8", || "q4k").is_err(),
+            "{other:?} must be refused"
+        );
+    }
+
+    // select_gdn_layer checks both layer bounds and GDN state presence.
+    let blks = ["b0", "b1"];
+    let states = [Some(100u32), None];
+    assert_eq!(select_gdn_layer(&blks, &states, 0), Ok((&"b0", &100u32)));
+    assert_eq!(
+        select_gdn_layer(&blks, &states, 1).unwrap_err(),
+        "layer is not GDN"
+    );
+    assert_eq!(
+        select_gdn_layer(&blks, &states, 2).unwrap_err(),
+        "invalid layer index"
+    );
+
+    // exec_step_and_read: failing launch_sync skips readback and leaves steps unchanged.
+    let mut steps = 0u64;
+    let mut read_called = false;
+    let e1 = exec_step_and_read::<u32, &str>(
+        Err("launch_err"),
+        || {
+            read_called = true;
+            Ok(99)
+        },
+        &mut steps,
+    )
+    .unwrap_err();
+    assert_eq!(e1, "launch_err");
+    assert!(!read_called);
+    assert_eq!(steps, 0);
+
+    // Failing read leaves steps unchanged; Ok increments steps and returns output.
+    let e2 = exec_step_and_read::<u32, &str>(Ok(()), || Err("read_err"), &mut steps).unwrap_err();
+    assert_eq!(e2, "read_err");
+    assert_eq!(steps, 0);
+    assert_eq!(
+        exec_step_and_read::<u32, &str>(Ok(()), || Ok(42), &mut steps),
+        Ok(42)
+    );
+    assert_eq!(steps, 1);
+
+    // Exact full-string assertion kills `{e}` <-> `{se}` swap.
+    let err = combine_launch_sync_generic::<String>(
+        Err("launch_boom".into()),
+        Err("sync_boom".into()),
+        |s| s,
+    )
+    .expect_err("both fail");
+    assert_eq!(err, "launch_boom; stream sync also failed: sync_boom");
+
+    // Single launch-then-sync ordering: sync ALWAYS runs after launch even on launch Err.
+    let order = std::cell::RefCell::new(Vec::<&str>::new());
+    let r = run_launch_then_sync::<String>(
+        || {
+            order.borrow_mut().push("launch");
+            Err("launch_fail".into())
+        },
+        || {
+            order.borrow_mut().push("sync");
+            Err("sync_fail".into())
+        },
+        |s| s,
+    )
+    .expect_err("both");
+    assert_eq!(*order.borrow(), vec!["launch", "sync"]);
+    assert_eq!(r, "launch_fail; stream sync also failed: sync_fail");
+
+    // Two launches-then-sync: when l1 fails, l2 is skipped and sync STILL runs!
+    let order2 = std::cell::RefCell::new(Vec::<&str>::new());
+    let r2 = run_two_launches_then_sync::<String>(
+        || {
+            order2.borrow_mut().push("l1");
+            Err("l1_fail".into())
+        },
+        || {
+            order2.borrow_mut().push("l2");
+            Ok(())
+        },
+        || {
+            order2.borrow_mut().push("sync");
+            Ok(())
+        },
+        |s| s,
+    )
+    .expect_err("l1 fails");
+    assert_eq!(*order2.borrow(), vec!["l1", "sync"]);
+    assert_eq!(r2, "l1_fail");
+
+    let order3 = std::cell::RefCell::new(Vec::<&str>::new());
+    run_two_launches_then_sync::<String>(
+        || {
+            order3.borrow_mut().push("l1");
+            Ok(())
+        },
+        || {
+            order3.borrow_mut().push("l2");
+            Ok(())
+        },
+        || {
+            order3.borrow_mut().push("sync");
+            Ok(())
+        },
+        |s| s,
+    )
+    .expect("all ok");
+    assert_eq!(*order3.borrow(), vec!["l1", "l2", "sync"]);
+
+    // Exact MoE kernel-pair names (Q8_0 vs Q4_K distinct) & gate/up arg order.
+    assert_eq!(
+        super::moe_kernel_names(Qwen4WeightDtype::Q8_0),
+        Ok((
+            "qwen4_moe_indirect_gate_up_swiglu_q8_0",
+            "qwen4_moe_indirect_down_shared_q8_0",
+        ))
+    );
+    assert_eq!(
+        super::moe_kernel_names(Qwen4WeightDtype::Q4K),
+        Ok((
+            "qwen4_moe_indirect_gate_up_swiglu_q4k",
+            "qwen4_moe_indirect_down_shared_q4k",
+        ))
+    );
+    assert_eq!(
+        super::moe_kernel_names(Qwen4WeightDtype::F32),
+        Err("MoE GPU kernel requires Q8_0 or Q4K".to_string())
+    );
+    assert_eq!(
+        super::moe_gate_up_args("x", "gate", "up", "ids", "mid"),
+        ["x", "gate", "up", "ids", "mid"]
+    );
+
+    // Per-expert bytes or mid_n (= tk * nf) > u32::MAX must be refused before kernel u32 wrap/panic.
+    // Q8_0: 65536 * (65536/32) * 34 = 4_563_402_752 > u32::MAX.
+    assert_eq!(
+        plan_moe_step(
+            [1, 1, 1, 1],
+            65_536,
+            65_536,
+            2,
+            1,
+            [65_536, 1, 65_536],
+            &[0],
+            [usize::MAX; 4],
+        ),
+        Err("MoE per-expert or mid size overflows u32".to_string())
+    );
+    // Q4_K: 131072 * (131072/256) * 144 = 9_663_676_416 > u32::MAX.
+    assert_eq!(
+        plan_moe_step(
+            [2, 2, 2, 2],
+            131_072,
+            131_072,
+            2,
+            1,
+            [131_072, 1, 131_072],
+            &[0],
+            [usize::MAX; 4],
+        ),
+        Err("MoE per-expert or mid size overflows u32".to_string())
+    );
+    // mid_n = tk * nf = 44 * 100_000_000 = 4_400_000_000 > u32::MAX refused; tk = 42 accepted.
+    assert_eq!(
+        plan_moe_step(
+            [1, 1, 1, 1],
+            32,
+            100_000_000,
+            256,
+            44,
+            [32, 44, 100_000_000],
+            &(0u32..44).collect::<Vec<_>>(),
+            [usize::MAX; 4],
+        ),
+        Err("MoE per-expert or mid size overflows u32".to_string())
+    );
+    assert!(plan_moe_step(
+        [1, 1, 1, 1],
+        32,
+        100_000_000,
+        256,
+        42,
+        [32, 42, 100_000_000],
+        &(0u32..42).collect::<Vec<_>>(),
+        [usize::MAX; 4],
+    )
+    .is_ok());
+}

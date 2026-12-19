@@ -377,7 +377,14 @@ pub(crate) fn fused_q4_0_q8_0_dot_simd(
             return unsafe { fused_q4_0_q8_0_dot_avx2(q4_data, q8_scales, q8_quants, in_dim) };
         }
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        return wasm_simd_q40_q5k::fused_q4_0_q8_0_dot_wasm_simd128(
+            q4_data, q8_scales, q8_quants, in_dim,
+        );
+    }
     // Scalar fallback
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     fused_q4_0_q8_0_dot_scalar(q4_data, q8_scales, q8_quants, in_dim)
 }
 
