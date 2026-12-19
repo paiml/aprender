@@ -868,6 +868,24 @@ fn t() {
     );
     assert!(msgs.iter().any(|m| m.contains("Foo::make")));
     assert!(msgs.iter().any(|m| m.contains("encode")));
+
+    // Removing `use demo::inner::hidden;` MUST leave `inner::hidden` unlinked even when bare `hidden()` is called!
+    std::fs::write(
+        root.join("crates/demo/tests/reg_three.rs"),
+        r#"
+#[test]
+fn t_unimported() {
+    let _ = hidden();
+}
+"#,
+    )
+    .unwrap();
+    let (g_unimp, f_unimp) = run_unlinked_contract_dir_gate(root);
+    assert!(!g_unimp.passed);
+    assert!(
+        f_unimp.iter().any(|f| f.message.contains("inner::hidden")),
+        "unimported bare hidden() must NOT link inner::hidden: {f_unimp:?}"
+    );
     assert!(!msgs.iter().any(|m| m.contains("encode_gen")));
     assert!(!msgs.iter().any(|m| m.contains("hidden")));
     assert!(!msgs.iter().any(|m| m.contains("bodyless")));

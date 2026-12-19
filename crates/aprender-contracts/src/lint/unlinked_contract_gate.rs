@@ -46,7 +46,7 @@ pub fn collect_contract_fns(src: &str, file: &str) -> Result<Vec<ContractFn>, St
 }
 #[rustfmt::skip] #[derive(Default, Debug, Clone)] struct UseScope { imp: BTreeSet<String>, ali: BTreeMap<String, String>, std_m: BTreeSet<String>, std_g: bool }
 /// Collected caller references partitioned by bare, qualified (`Scope::fn`), and method calls.
-#[rustfmt::skip] #[derive(Default, Debug, Clone)] pub struct CallerRefs { pub bare: BTreeSet<String>, pub qualified: BTreeSet<String>, pub methods: BTreeSet<String>, sc: UseScope, parents: Vec<UseScope>, locals: BTreeSet<String>, impl_ty: Option<String> }
+#[rustfmt::skip] #[derive(Default, Debug, Clone)] pub struct CallerRefs { pub bare: BTreeSet<String>, pub qualified: BTreeSet<String>, pub methods: BTreeSet<String>, imp_bare: BTreeSet<String>, sc: UseScope, parents: Vec<UseScope>, locals: BTreeSet<String>, impl_ty: Option<String> }
 #[rustfmt::skip] fn is_prim_or_type(p: &str) -> bool { p.chars().next().is_some_and(char::is_uppercase) || matches!(p, "u8"|"u16"|"u32"|"u64"|"u128"|"usize"|"i8"|"i16"|"i32"|"i64"|"i128"|"isize"|"f32"|"f64"|"bool"|"char"|"str"|"std"|"core"|"alloc") }
 #[rustfmt::skip] fn has_glob(t: &syn::UseTree) -> bool { match t { syn::UseTree::Glob(_) => true, syn::UseTree::Group(g) => g.items.iter().any(has_glob), _ => false } }
 #[rustfmt::skip] fn resolve_glob_ancestor(mut t: &syn::UseTree, parents: &[UseScope]) -> Option<UseScope> {
@@ -57,14 +57,14 @@ pub fn collect_contract_fns(src: &str, file: &str) -> Result<Vec<ContractFn>, St
 #[rustfmt::skip] fn collect_use_info(t: &syn::UseTree, in_std: bool, r: &mut CallerRefs) { if !in_std { if let Some(par) = resolve_glob_ancestor(t, &r.parents) { r.sc.imp.extend(par.imp); r.sc.ali.extend(par.ali); r.sc.std_m.extend(par.std_m); r.sc.std_g |= par.std_g; return; } } match t { syn::UseTree::Path(p) => collect_use_info(&p.tree, in_std || matches!(&*p.ident.to_string(), "std"|"core"|"alloc"), r), syn::UseTree::Name(n) => { if in_std { r.sc.std_m.insert(n.ident.to_string()); } else { r.sc.imp.insert(n.ident.to_string()); } } syn::UseTree::Glob(_) if in_std => { r.sc.std_g = true; } syn::UseTree::Rename(rn) => { if in_std { r.sc.std_m.insert(rn.rename.to_string()); } else { r.sc.imp.insert(rn.rename.to_string()); r.sc.ali.insert(rn.rename.to_string(), rn.ident.to_string()); } } syn::UseTree::Group(g) => g.items.iter().for_each(|i| collect_use_info(i, in_std, r)), _ => {} } }
 #[rustfmt::skip]
 impl CallerRefs {
-    fn extend(&mut self, o: Self) { self.bare.extend(o.bare); self.qualified.extend(o.qualified); self.methods.extend(o.methods); self.sc.std_m.extend(o.sc.std_m); }
+    fn extend(&mut self, o: Self) { self.bare.extend(o.bare); self.qualified.extend(o.qualified); self.methods.extend(o.methods); self.imp_bare.extend(o.imp_bare); self.sc.std_m.extend(o.sc.std_m); }
     fn links(&self, cf: &ContractFn) -> bool {
-        if cf.symbol.contains("::") { return self.qualified.contains(&cf.symbol) || (cf.has_self && self.methods.contains(&cf.bare)) || (cf.symbol.split("::").next().is_some_and(|p| !is_prim_or_type(p)) && self.bare.contains(&cf.bare)); }
+        if cf.symbol.contains("::") { return self.qualified.contains(&cf.symbol) || (cf.has_self && self.methods.contains(&cf.bare)) || (cf.symbol.split("::").next().is_some_and(|p| !is_prim_or_type(p)) && self.imp_bare.contains(&cf.bare)); }
         let suf = format!("::{}", cf.bare);
         self.bare.contains(&cf.bare) || self.qualified.iter().any(|q| q.strip_suffix(&suf).is_some_and(|p| !p.is_empty() && !is_prim_or_type(p) && !self.sc.std_m.contains(p)))
     }
     fn is_std(&self, s: &str) -> bool { matches!(s, "std"|"core"|"alloc") || self.sc.std_m.contains(s) }
-    fn record_bare(&mut self, s: String) { if (!self.sc.std_g || self.sc.imp.contains(&s)) && !self.locals.contains(&s) && !self.sc.std_m.contains(&s) { let r = self.sc.ali.get(&s).cloned().unwrap_or(s); self.bare.insert(r); } }
+    fn record_bare(&mut self, s: String) { if (!self.sc.std_g || self.sc.imp.contains(&s)) && !self.locals.contains(&s) && !self.sc.std_m.contains(&s) { let imported = self.sc.imp.contains(&s); let r = self.sc.ali.get(&s).cloned().unwrap_or(s); if imported { self.imp_bare.insert(r.clone()); } self.bare.insert(r); } }
     fn record_tok(&mut self, s: String, prev: Option<&str>, colons: u8, dot: bool, in_std: &mut bool, field: bool) {
         if colons == 0 && !dot { *in_std = self.is_std(&s); }
         if *in_std || field { return; }
