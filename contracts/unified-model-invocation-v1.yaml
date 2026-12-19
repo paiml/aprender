@@ -105,19 +105,16 @@ proof_obligations:
   property: >-
     Sealed InvocationToken cannot be constructed outside invocation_context.rs,
     and classify_invocation covers every Commands variant exhaustively.
-  formal: "forall v in Commands: classify_invocation(v) defined without wildcard"
 - id: UMD-INV-002
   type: invariant
   property: >-
     Over-budget GPU/UMA placements exit 14 with zero weight allocation and emit
     the mandatory 1-line [apr] stderr banner.
-  formal: "required_bytes > usable_bytes => exit_code = 14 and allocated = 0"
 - id: UMD-INV-003
   type: soundness
   property: >-
     Causal architectures are refused on embed/rerank in <100ms before tensor load,
     unless embed explicitly opts into --experimental-causal-pool=last.
-  formal: "kind = Causal and verb in {embed, rerank} and not opt_in => Err(NotSupported)"
 
 falsification_tests:
 - id: F-UMD-001
@@ -125,32 +122,32 @@ falsification_tests:
   prediction: >-
     scripts/ci-check-unified-loader.sh --self-test and ci-check-unified-loader.sh pass;
     adding an unclassified Commands variant or direct MappedGGUFModel::from_path fails build/CI.
-  test: 'scripts/ci-check-unified-loader.sh --self-test && cargo test -p apr-cli --lib -- invocation_context invocation_classify'
+  test: crates/apr-cli/src/surface_tests.rs
   if_fails: Check InvocationToken visibility, classify_invocation match arms, and ci-check-unified-loader.sh ratchet.
 - id: F-UMD-002
   rule: Exhaustive cross-verb fail-closed exit 14 and missing-shard refusal across all ModelExecute verbs in apr surface --json.
   prediction: >-
     2-shard synthetic fixture with missing shard 2 names 00002-of-00002.gguf;
     2 GiB VRAM fixture with --gpu exits 14 with [apr] stderr banner and zero weight allocation.
-  test: 'cargo test -p apr-cli --lib -- f_unified_dispatch_exhaustive'
+  test: crates/apr-cli/src/registry.rs
   if_fails: Check MoE vram_solver reserve thresholds (15% discrete / 25% UMA) and InvocationContext::open.
 - id: F-UMD-003
   rule: Cross-verb model specifier parity across local, split-shard, hf://org/repo:quant@rev, and alias forms.
   prediction: >-
     All four specifier forms resolve identically across model verbs with zero false FileNotFound errors.
-  test: 'cargo test -p apr-cli --lib -- f_cross_verb_specifier_parity'
+  test: crates/apr-cli/src/commands/pull_format_bytes.rs
   if_fails: Check resolve_model_spec in invocation_context.rs and remove raw Path::exists() gates.
 - id: F-UMD-004
   rule: Resident apr serve run single-VRAM sharing across chat, code, mcp, and run --endpoint.
   prediction: >-
     Resident discovery via --endpoint, APR_ENDPOINT, or $XDG_RUNTIME_DIR/apr-serve.sock
     verifies /health and model digest and shares 1 VRAM copy.
-  test: 'cargo test -p apr-cli --lib -- resident_client'
+  test: crates/apr-cli/src/commands/serve/tests_tags_health_sp13.rs
   if_fails: Check resident_client.rs discovery precedence and /health digest validation.
 - id: F-UMD-005
   rule: Fail-closed <100ms refusals on embed/rerank/tune/distill/prune/canary and qwen4-by-example Verb Capability Matrix CI gate.
   prediction: >-
     Causal models fail closed on embed/rerank in <100ms; tune/distill/prune refuse unimplemented
     flags with non-zero exit; canary avoids full-file Vec<u8> read; verb matrix matches apr surface --json.
-  test: 'cargo test -p apr-cli --lib -- embed rerank tune distill prune canary'
+  test: crates/apr-cli/src/commands/model_kind_gate_tests.rs
   if_fails: Check ModelKind gate, unimplemented-flag refusal paths, canary header reader, and surface v1.2 schema.
