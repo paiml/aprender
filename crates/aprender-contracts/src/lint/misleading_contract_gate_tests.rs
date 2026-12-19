@@ -462,4 +462,52 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
     assert_eq!(ff[0].file, expected_path);
     assert!(ff[0].message.contains("does not exist"));
     assert!(ff[0].message.contains(&expected_path));
+
+    // .git/ subdirectory inside src/ MUST be skipped (kills dropping ".git" from skip list at :153).
+    let git_ws = tempfile::tempdir().unwrap();
+    let gc = git_ws.path().join("contracts");
+    let gs = git_ws.path().join("src/.git");
+    std::fs::create_dir_all(&gc).unwrap();
+    std::fs::create_dir_all(&gs).unwrap();
+    std::fs::write(
+        git_ws.path().join("src/ok.rs"),
+        "pub fn ok() -> i32 { 1 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        gs.join("bad.rs"),
+        "#[ensures(ret > 0)]\npub fn ignored(x: i32) -> i32 { if x < 0 { return -1; } x }\n",
+    )
+    .unwrap();
+    let (gg, gf) = run_misleading_contract_dir_gate(&gc);
+    assert!(gg.passed && gf.is_empty(), ".git must be skipped: {gf:?}");
+
+    // Bare `extern fn` (without "C") is C ABI -> must flag non-repr(C) param (pins is_c_abi at :80).
+    let bare_ext = "pub struct NonRepr { a: i32 }\npub extern fn bad_bare(x: NonRepr) {}\n";
+    let bf = scan_rust_misleading(Path::new("src/ffi.rs"), bare_ext);
+    assert_eq!(
+        bf.len(),
+        1,
+        "bare extern fn must be flagged as C ABI: {bf:?}"
+    );
+    assert!(bf[0].message.contains("bad_bare"));
+
+    // Non-string YAML equation key -> "<unnamed>" (kills :126 unwrap_or->""), sequence equations -> "equations[0]" (pins :127).
+    let num_key_yaml = "equations:\n  1:\n    postconditions:\n      - \"true\"\n";
+    let nf = scan_yaml_misleading(Path::new("c/num.yaml"), num_key_yaml);
+    assert_eq!(nf.len(), 1, "num key yaml: {nf:?}");
+    assert!(
+        nf[0].message.contains("<unnamed>"),
+        "got: {}",
+        nf[0].message
+    );
+
+    let seq_eq_yaml = "equations:\n  - postconditions:\n      - \"true\"\n";
+    let sqf = scan_yaml_misleading(Path::new("c/seq.yaml"), seq_eq_yaml);
+    assert_eq!(sqf.len(), 1, "seq eq yaml: {sqf:?}");
+    assert!(
+        sqf[0].message.contains("equations[0]"),
+        "got: {}",
+        sqf[0].message
+    );
 }
