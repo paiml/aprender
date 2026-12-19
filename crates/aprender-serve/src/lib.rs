@@ -374,6 +374,7 @@ pub(crate) mod phase_timings;
 /// single-vector reference implementations. Exposed as `apr qa` Gate 6.
 pub mod ptx_parity;
 pub mod quantize;
+pub mod qwen4_b2_plan;
 /// QWEN4-001 P1 CPU model assembly over `Qwen4SplitReader` and `QMat` (#8079)
 pub mod qwen4_cpu_model;
 /// Full trunk quantized CPU forward engine for `qwen4exp` split-GGUF models (#8079 Q4-1)
