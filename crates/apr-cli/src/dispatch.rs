@@ -1170,22 +1170,25 @@ fn dispatch_format_commands(cli: &Cli) -> Option<Result<(), CliError>> {
 fn dispatch_finetune_early(
     file: Option<&std::path::Path>, data: Option<&std::path::Path>,
     method: &str, rank: Option<u32>, lora_alpha: Option<f32>, learning_rate: Option<f64>,
-    max_seq_len: Option<usize>, qlora: bool, steps: Option<u32>, vram: f64, plan: bool,
-    output: Option<&std::path::Path>, model_size: Option<&str>, checkpoint_format: &str,
+    max_seq_len: Option<usize>, quantize_nf4: bool, qlora: bool, steps: Option<u32>, vram: f64,
+    plan: bool, output: Option<&std::path::Path>, model_size: Option<&str>, checkpoint_format: &str,
     gpus: Option<&str>, gpu_backend: &str, wait_gpu: u64, experimental_mps: bool,
     gpu_share: u32, profile: bool, recipe: Option<&std::path::Path>, json: bool,
 ) -> Option<Result<(), CliError>> {
     if qlora || (steps.is_some() && method.eq_ignore_ascii_case("qlora")) {
-        return Some(
-            commands::finetune_qwen4::validate_qwen4_qlora_flags(
-                file.is_some(), data.is_some(), output.is_some(), recipe.is_some(),
+        let bad = [
+            (file.is_some(), "<model>"), (data.is_some(), "--data"), (output.is_some(), "--output"),
+            (recipe.is_some(), "--recipe"), (gpus.is_some(), "--gpus"), (gpu_backend != "auto", "--gpu-backend"),
+            (profile, "--profile"), ((vram - 16.0).abs() > f64::EPSILON, "--vram"), (wait_gpu != 0, "--wait-gpu"),
+            (experimental_mps, "--experimental-mps"), (gpu_share != 50, "--gpu-share"),
+            (model_size.is_some(), "--model-size"), (checkpoint_format != "auto", "--checkpoint-format"),
+            (quantize_nf4, "--quantize-nf4"),
+        ];
+        return Some(commands::finetune_qwen4::validate_qwen4_qlora_flags(&bad).and_then(|()| {
+            commands::finetune_qwen4::run_qwen4_qlora_cli(
+                rank, lora_alpha, learning_rate, max_seq_len, steps.unwrap_or(50), plan, json,
             )
-            .and_then(|()| {
-                commands::finetune_qwen4::run_qwen4_qlora_cli(
-                    rank, lora_alpha, learning_rate, max_seq_len, steps.unwrap_or(50), plan, json,
-                )
-            }),
-        );
+        }));
     }
     if profile { eprintln!("StepProfiler enabled for finetune (PMAT-486)"); }
     recipe.map(|r| finetune::run_from_recipe(r, &finetune::RecipeRunFlags {
@@ -1285,6 +1288,7 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
                 *lora_alpha,
                 *learning_rate,
                 *max_seq_len,
+                *quantize_nf4,
                 *qlora,
                 *steps,
                 *vram,

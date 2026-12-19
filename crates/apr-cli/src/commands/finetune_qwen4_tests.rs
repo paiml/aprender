@@ -22,7 +22,8 @@ fn format_qwen4_qlora_plan_emits_exact_vram_fields() {
     let cfg = build_qwen4_qlora_config(Some(16), Some(32.0), Some(2e-4), Some(64), 50).expect("c");
     let json_str = format_qwen4_qlora_plan(&cfg, true);
     let v: serde_json::Value = serde_json::from_str(&json_str).expect("valid json");
-    assert_eq!(v["mode"], "qwen4_qlora_plan");
+    assert_eq!(v["mode"], "qwen4_qlora_synthetic_plan");
+    assert_eq!(v["synthetic_microbenchmark"], true);
     assert_eq!(v["lora_rank"], 16);
     assert_eq!(v["steps"], 50);
     assert_eq!(v["frozen_base_bytes"], 64 * 32 + 64 * 4);
@@ -30,7 +31,10 @@ fn format_qwen4_qlora_plan_emits_exact_vram_fields() {
     assert!(v["peak_vram_bytes"].as_u64().unwrap_or(0) > 0);
 
     let text = format_qwen4_qlora_plan(&cfg, false);
-    assert!(text.contains("Qwen4 QLoRA plan: r=16"), "{text}");
+    assert!(
+        text.contains("Qwen4 QLoRA synthetic microbenchmark plan: r=16"),
+        "{text}"
+    );
     assert!(text.contains("steps=50"), "{text}");
 }
 
@@ -50,20 +54,21 @@ fn format_qwen4_qlora_telemetry_serializes_contract_fields() {
         frozen_base_bit_exact: true,
     };
     let json = format_qwen4_qlora_telemetry(&t, true);
-    for key in [
-        "\"backend\":\"cuda\"",
-        "\"steps_completed\":50",
-        "\"steps_per_sec\":200.0",
-        "\"non_pad_tok_per_sec\":12800.0",
-        "\"loss_initial\":0.9",
-        "\"loss_final\":0.1",
-        "\"peak_vram_bytes\":65536",
-        "\"frozen_base_bit_exact\":true",
-    ] {
-        assert!(json.contains(key), "missing {key} in {json}");
-    }
+    let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid telemetry json");
+    assert_eq!(parsed["mode"], "qwen4_qlora_synthetic_bench");
+    assert_eq!(parsed["backend"], "cuda");
+    assert_eq!(parsed["steps_completed"], 50);
+    assert!((parsed["steps_per_sec"].as_f64().unwrap() - 200.0).abs() < 1e-6);
+    assert!((parsed["non_pad_tok_per_sec"].as_f64().unwrap() - 12_800.0).abs() < 1e-6);
+    assert!((parsed["loss_initial"].as_f64().unwrap() - 0.9).abs() < 1e-6);
+    assert!((parsed["loss_final"].as_f64().unwrap() - 0.1).abs() < 1e-6);
+    assert_eq!(parsed["peak_vram_bytes"], 65_536);
+    assert_eq!(parsed["frozen_base_bit_exact"], true);
     let text = format_qwen4_qlora_telemetry(&t, false);
-    assert!(text.contains("Qwen4 QLoRA [cuda]: 50 steps"), "{text}");
+    assert!(
+        text.contains("Qwen4 QLoRA synthetic microbenchmark [cuda]: 50 steps"),
+        "{text}"
+    );
     assert!(text.contains("frozen_base_bit_exact=true"), "{text}");
 }
 
@@ -89,8 +94,16 @@ fn cli_parses_finetune_qlora_steps_and_dispatches_plan_and_refusal() {
             // End-to-end dispatch of --qlora --steps 50 --plan --json succeeds on CPU-only builds!
             crate::execute_command(&cli).expect("--qlora --steps 50 --plan --json must succeed");
 
-            // Passing <model>, --data, --output, or --recipe with --qlora fails closed (never silently ignored).
-            assert!(validate_qwen4_qlora_flags(false, false, false, false).is_ok());
+            // --method qlora --steps 5 disjunct also routes to synthetic microbenchmark cleanly!
+            let by_method = Cli::try_parse_from([
+                "apr", "finetune", "--method", "qlora", "--steps", "5", "--plan", "--json",
+            ])
+            .expect("parse --method qlora --steps 5");
+            crate::execute_command(&by_method)
+                .expect("--method qlora --steps 5 --plan --json must succeed");
+
+            // Passing ANY unsupported flag with --qlora fails closed (never silently ignored).
+            assert!(validate_qwen4_qlora_flags(&[(false, "--data")]).is_ok());
             for (args, needle) in [
                 (
                     vec!["apr", "finetune", "model.gguf", "--qlora", "--plan"],
@@ -107,6 +120,60 @@ fn cli_parses_finetune_qlora_steps_and_dispatches_plan_and_refusal() {
                 (
                     vec!["apr", "finetune", "--qlora", "--recipe", "r.yaml", "--plan"],
                     "--recipe",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--gpus", "0", "--plan"],
+                    "--gpus",
+                ),
+                (
+                    vec![
+                        "apr",
+                        "finetune",
+                        "--qlora",
+                        "--gpu-backend",
+                        "wgpu",
+                        "--plan",
+                    ],
+                    "--gpu-backend",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--profile", "--plan"],
+                    "--profile",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--vram", "24", "--plan"],
+                    "--vram",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--wait-gpu", "10", "--plan"],
+                    "--wait-gpu",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--experimental-mps", "--plan"],
+                    "--experimental-mps",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--gpu-share", "80", "--plan"],
+                    "--gpu-share",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--model-size", "7B", "--plan"],
+                    "--model-size",
+                ),
+                (
+                    vec![
+                        "apr",
+                        "finetune",
+                        "--qlora",
+                        "--checkpoint-format",
+                        "apr",
+                        "--plan",
+                    ],
+                    "--checkpoint-format",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--quantize-nf4", "--plan"],
+                    "--quantize-nf4",
                 ),
             ] {
                 let bad = Cli::try_parse_from(args).expect("parse bad qlora");
