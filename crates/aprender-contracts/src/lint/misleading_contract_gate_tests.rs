@@ -288,3 +288,34 @@ fn async_block_skipped() -> i32 {
         .iter()
         .any(|f| f.message.contains("async_block_skipped")));
 }
+
+#[test]
+fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let cdir = dir.path().join("contracts");
+    let crate_src = dir.path().join("crates/demo/src");
+    let target_dir = dir.path().join("crates/demo/target");
+    std::fs::create_dir_all(&cdir).unwrap();
+    std::fs::create_dir_all(&crate_src).unwrap();
+    std::fs::create_dir_all(&target_dir).unwrap();
+    std::fs::write(
+        cdir.join("ok.yaml"),
+        "equations:\n  e:\n    postconditions:\n      - \"y > 0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        crate_src.join("lib.rs"),
+        "#[ensures(ret >= 0)]\nfn bad_in_crate(x: i32) -> i32 { if x < 0 { return -1; } x }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        target_dir.join("ignored.rs"),
+        "#[ensures(ret >= 0)]\nfn bad_in_target(x: i32) -> i32 { if x < 0 { return -1; } x }\n",
+    )
+    .unwrap();
+
+    let (gate, findings) = run_misleading_contract_dir_gate(&cdir);
+    assert!(!gate.passed);
+    assert_eq!(findings.len(), 1, "findings: {findings:?}");
+    assert!(findings[0].message.contains("bad_in_crate"));
+}
