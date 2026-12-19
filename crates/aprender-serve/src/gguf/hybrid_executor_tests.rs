@@ -16,6 +16,17 @@ fn mhw_hybrid_02_hot_expert_tracker_ranks_deterministically() {
     assert_eq!(tr.top_hot_experts(0), Vec::<(usize, usize)>::new());
     // (0,2) and (1,0) tie at count=2 -> (0,2) precedes (1,0); (0,5) precedes (0,9) at count=1
     assert_eq!(tr.top_hot_experts(3), vec![(0, 2), (1, 0), (0, 5)]);
+
+    // 32 fresh HashMap seeds with 6 tied entries kill dropping tie-break then_with
+    let tied = [(2, 3), (0, 9), (1, 1), (0, 2), (2, 0), (1, 4)];
+    let expected = vec![(0, 2), (0, 9), (1, 1), (1, 4), (2, 0), (2, 3)];
+    for _ in 0..32 {
+        let mut t = HotExpertTracker::new();
+        for &(l, e) in &tied {
+            t.record(l, e);
+        }
+        assert_eq!(t.top_hot_experts(6), expected);
+    }
 }
 
 #[test]
