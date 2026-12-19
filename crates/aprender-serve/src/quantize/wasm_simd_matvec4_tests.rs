@@ -16,6 +16,9 @@ fn validate_matvec4_accepts_valid_and_rejects_all_bad_shapes() {
     assert!(validate_matvec4([0, 0, 0, 1], 0, 1, Q8_0_BYTES).is_err());
     assert!(validate_matvec4([34, 1, 31, 1], 31, 1, Q8_0_BYTES).is_err());
     assert!(validate_matvec4([34, 1, 33, 1], 33, 1, Q8_0_BYTES).is_err());
+    // 16 mod 32 kills mutating Q8_0_ELEMS (32) -> 16/8/4/2
+    assert!(validate_matvec4([0, 0, 16, 1], 16, 1, Q8_0_BYTES).is_err());
+    assert!(validate_matvec4([34, 1, 48, 1], 48, 1, Q8_0_BYTES).is_err());
     assert!(validate_matvec4([0, 1, 32, 0], 32, 0, Q8_0_BYTES).is_err());
     // Shorter and longer w, sc, q, out (kills != -> < and != -> >)
     assert!(validate_matvec4([67, 2, 64, 1], 64, 1, Q8_0_BYTES).is_err());
