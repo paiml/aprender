@@ -251,6 +251,7 @@ mod tests {
             not_armed: vec![],
             armed_monotone: None,
             armed_shapes_monotone: None,
+            verdict_certificate: None,
         };
         let path = record_snapshot(&trend, &report, 107).unwrap();
         assert!(path.exists());
@@ -374,6 +375,7 @@ mod tests {
             not_armed: vec![],
             armed_monotone: None,
             armed_shapes_monotone: None,
+            verdict_certificate: None,
         };
         assert!((extract_mean_score(&report) - 0.0).abs() < f64::EPSILON);
     }

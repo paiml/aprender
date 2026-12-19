@@ -557,6 +557,9 @@ pub struct LintReport {
     /// ONT-4c1: the `armed_shapes` monotone check, as the CLI measured it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub armed_shapes_monotone: Option<String>,
+    /// PV-ENT-04: digest-pinned verdict certificate for this lint run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict_certificate: Option<crate::ontology::certificate::VerdictCertificate>,
 }
 
 /// One armed gate's contribution to [`LintReport::verdict`].
@@ -1040,10 +1043,26 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
         not_armed: Vec::new(),
         armed_monotone: None,
         armed_shapes_monotone: None,
+        verdict_certificate: None,
     };
     // The default set. `pv lint` re-arms from the corpus's `lint-baseline.json` (ONT-001 §3.9): a gate a flag
     // ran but the declaration does not arm is printed and excluded, like every other unarmed gate.
     report.arm(&ArmedGates::default_set());
+    let bundle = crate::ontology::certificate::ProofUnitBundle {
+        spec: contracts.iter().map(|(s, _)| s.clone()).collect(),
+        ..Default::default()
+    };
+    let clean = config.no_cache || report.cache_stats.hits == 0;
+    report.verdict_certificate = Some(crate::ontology::certificate::VerdictCertificate::build(
+        config.contract_dir.display().to_string(),
+        format!("contracts:{}", contracts.len()),
+        report.verdict,
+        clean,
+        Vec::new(),
+        &[],
+        bundle,
+        config.no_cache,
+    ));
     report
 }
 

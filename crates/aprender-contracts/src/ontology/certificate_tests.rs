@@ -275,3 +275,19 @@ fn cert_digest_sensitive_to_every_field_and_order_independent_for_axioms() {
         );
     }
 }
+
+#[test]
+fn run_lint_populates_verdict_certificate() {
+    let dir = tempfile::tempdir().unwrap();
+    let cdir = dir.path().join("contracts");
+    std::fs::create_dir_all(&cdir).unwrap();
+    let cfg = crate::lint::LintConfig::new(&cdir, None, 0.0);
+    let rep = crate::lint::run_lint(&cfg);
+    let cert = rep
+        .verdict_certificate
+        .as_ref()
+        .expect("run_lint must populate verdict_certificate");
+    assert_eq!(cert.schema, CERT_SCHEMA);
+    assert_eq!(cert.cert_sha256.len(), 64);
+    assert_eq!(cert.entity_id, cdir.display().to_string());
+}

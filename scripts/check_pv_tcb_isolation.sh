@@ -3,7 +3,7 @@
 # Asserts `aprender-contracts` never depends on Tier-2 runtimes (ffmpeg/wgpu/bollard/chromium/pyo3).
 set -euo pipefail
 
-FORBIDDEN_REGEX='^(ffmpeg|ffmpeg-next|ffmpeg-sys|wgpu|wgpu-core|wgpu-hal|bollard|chromiumoxide|headless_chrome|pyo3|pyo3-ffi|rustpython)$'
+FORBIDDEN_REGEX='^(ffmpeg|wgpu|naga|bollard|chromiumoxide|headless_chrome|pyo3|rustpython|gstreamer|cudarc|vulkano|ash|tch|candle)([-_].*)?$'
 TARGET_PKG='aprender-contracts'
 
 check_metadata_stream() {
@@ -40,13 +40,17 @@ run_self_test() {
   local clean='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}'
   local wgpu='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"m","name":"mid"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"m"}]},{"id":"m","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}'
   local ffmpeg='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg-next"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}'
+  local wgpu_types='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu-types"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}'
+  local ffmpeg_sys_next='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg-sys-next"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}'
   local empty='{"packages":[],"resolve":{"nodes":[]}}'
 
   printf '%s\n' "$clean" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: clean rejected" >&2; return 1; }
   ! printf '%s\n' "$wgpu" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: wgpu missed" >&2; return 1; }
+  ! printf '%s\n' "$wgpu_types" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: wgpu-types missed" >&2; return 1; }
   ! printf '%s\n' "$ffmpeg" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: ffmpeg missed" >&2; return 1; }
+  ! printf '%s\n' "$ffmpeg_sys_next" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: ffmpeg-sys-next missed" >&2; return 1; }
   ! printf '%s\n' "$empty" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: empty missed" >&2; return 1; }
-  echo "SELF-TEST PASS: all 4 TCB isolation cases verified"
+  echo "SELF-TEST PASS: all 6 TCB isolation cases verified"
 }
 
 main() {
