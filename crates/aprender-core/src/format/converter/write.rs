@@ -593,7 +593,7 @@ fn insert_string_array(
 }
 
 /// Insert tokenizer metadata into the custom metadata map (PMAT-171).
-fn insert_tokenizer_metadata(
+pub(super) fn insert_tokenizer_metadata(
     tok: &GgufTokenizer,
     custom: &mut std::collections::HashMap<String, serde_json::Value>,
 ) {
