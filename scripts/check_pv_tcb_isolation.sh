@@ -15,18 +15,25 @@ check_metadata_stream() {
   fi
   local report
   report="$(printf '%s\n' "$json_text" | jq -r --arg name "$TARGET_PKG" --arg pat "$FORBIDDEN_REGEX" '
+    def norm: ascii_downcase | gsub("-"; "_");
     (.packages | map({key: .id, value: .name}) | from_entries) as $names |
-    (.packages | map(select(.name == $name) | .id)) as $roots |
+    (.packages | map(select((.name | type == "string") and (.name | norm) == ($name | norm)) | .id)) as $roots |
     if ($roots | length) == 0 then "EMPTY_ROOT"
     else
       (.resolve.nodes | map({key: .id, value: (.deps | map(.pkg))}) | from_entries) as $adj |
       def walk($s; $q): if ($q|length)==0 then $s else ($q[0]) as $c | ($q[1:]) as $r |
         if ($s|has($c)) then walk($s; $r) else walk($s+{($c):true}; $r+($adj[$c]//[])) end end;
       (walk({}; $roots) | keys) as $nodes |
-      ($nodes | map(($names[.] // "") | gsub("-"; "_")) | map(select(test($pat; "i")))) as $bad |
-      if ($nodes | length) < 2 then "SMALL_CLOSURE"
-      elif ($bad | length) > 0 then "BAD:" + ($bad | join(","))
-      else "OK:" + (($nodes | length) | tostring)
+      ($nodes | map(select(($names[.] | type) != "string"))) as $missing |
+      ($roots | map(select(($adj[.] | type) != "array"))) as $unres |
+      if ($missing | length) > 0 then "MISSING_PKG:" + ($missing | join(","))
+      elif ($unres | length) > 0 then "MISSING_RESOLVE:" + ($unres | join(","))
+      elif ($nodes | length) < 2 then "SMALL_CLOSURE"
+      else
+        ($nodes | map($names[.] | norm) | map(select(test($pat)))) as $bad |
+        if ($bad | length) > 0 then "BAD:" + ($bad | join(","))
+        else "OK:" + (($nodes | length) | tostring)
+        end
       end
     end')"
   case "$report" in
@@ -38,31 +45,25 @@ check_metadata_stream() {
 
 run_self_test() {
   local clean='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}'
-  local wgpu='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"m","name":"mid"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"m"}]},{"id":"m","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}'
-  local ffmpeg='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg-next"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}'
-  local wgpu_types='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu-types"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}'
-  local ffmpeg_sys_next='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg-sys-next"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}'
-  local wgpu_upper='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"WGPU"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}'
-  local ffmpeg7='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg7-sys"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}'
-  local hc_dash='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"h","name":"headless-chrome"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"h"}]},{"id":"h","deps":[]}]}}'
-  local hc_upper='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"h","name":"HEADLESS-CHROME"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"h"}]},{"id":"h","deps":[]}]}}'
-  local hc_sys='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"h","name":"headless-chrome-sys"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"h"}]},{"id":"h","deps":[]}]}}'
-  local dup_root='{"packages":[{"id":"a1","name":"aprender-contracts"},{"id":"a2","name":"aprender-contracts"},{"id":"b","name":"sha2"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a1","deps":[{"pkg":"b"}]},{"id":"a2","deps":[{"pkg":"w"}]},{"id":"b","deps":[]},{"id":"w","deps":[]}]}}'
-  local empty='{"packages":[],"resolve":{"nodes":[]}}'
-
   printf '%s\n' "$clean" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: clean rejected" >&2; return 1; }
-  ! printf '%s\n' "$wgpu" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: wgpu missed" >&2; return 1; }
-  ! printf '%s\n' "$wgpu_types" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: wgpu-types missed" >&2; return 1; }
-  ! printf '%s\n' "$wgpu_upper" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: WGPU missed" >&2; return 1; }
-  ! printf '%s\n' "$ffmpeg" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: ffmpeg missed" >&2; return 1; }
-  ! printf '%s\n' "$ffmpeg_sys_next" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: ffmpeg-sys-next missed" >&2; return 1; }
-  ! printf '%s\n' "$ffmpeg7" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: ffmpeg7-sys missed" >&2; return 1; }
-  ! printf '%s\n' "$hc_dash" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: headless-chrome missed" >&2; return 1; }
-  ! printf '%s\n' "$hc_upper" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: HEADLESS-CHROME missed" >&2; return 1; }
-  ! printf '%s\n' "$hc_sys" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: headless-chrome-sys missed" >&2; return 1; }
-  ! printf '%s\n' "$dup_root" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: dup_root missed" >&2; return 1; }
-  ! printf '%s\n' "$empty" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: empty missed" >&2; return 1; }
-  echo "SELF-TEST PASS: all 12 TCB isolation cases verified"
+  local bad_case
+  for bad_case in \
+    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"m","name":"mid"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"m"}]},{"id":"m","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
+    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu-types"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
+    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"WGPU"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
+    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg-next"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}' \
+    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg-sys-next"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}' \
+    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg7-sys"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}' \
+    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"h","name":"headless-chrome"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"h"}]},{"id":"h","deps":[]}]}}' \
+    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"h","name":"HEADLESS-CHROME"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"h"}]},{"id":"h","deps":[]}]}}' \
+    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"h","name":"headless-chrome-sys"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"h"}]},{"id":"h","deps":[]}]}}' \
+    '{"packages":[{"id":"a1","name":"aprender-contracts"},{"id":"a2","name":"aprender-contracts"},{"id":"b","name":"sha2"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a1","deps":[{"pkg":"b"}]},{"id":"a2","deps":[{"pkg":"w"}]},{"id":"b","deps":[]},{"id":"w","deps":[]}]}}' \
+    '{"packages":[{"id":"a1","name":"aprender-contracts"},{"id":"a2","name":"aprender_contracts"},{"id":"b","name":"sha2"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a1","deps":[{"pkg":"b"}]},{"id":"a2","deps":[{"pkg":"w"}]},{"id":"b","deps":[]},{"id":"w","deps":[]}]}}' \
+    '{"packages":[{"id":"a","name":"aprender-contracts"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"ghost"}]},{"id":"ghost","deps":[]}]}}' \
+    '{"packages":[],"resolve":{"nodes":[]}}'; do
+    ! printf '%s\n' "$bad_case" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: bad case passed: $bad_case" >&2; return 1; }
+  done
+  echo "SELF-TEST PASS: all 14 TCB isolation cases verified"
 }
 
 main() {
