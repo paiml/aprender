@@ -80,6 +80,7 @@ pub use executor::qwen4_b2_hc;
 pub use executor::qwen4_b2_runner;
 pub use executor::qwen4_b2_session;
 pub use executor::qwen4_b2_step;
+pub use executor::qwen4_b4_graph;
 pub use executor::qwen4_decode_graph;
 pub use executor::qwen4_gpu_runner;
 pub use executor::qwen4_mixer_weights;
