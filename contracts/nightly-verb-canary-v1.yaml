@@ -11,10 +11,12 @@ metadata:
     merges or emergency hotfixes.
   kind: pattern
   references:
-    - "scripts/nightly_verb_canary.sh — zero-Python bash/awk 3-host verb sweep (CAN-02)"
-    - "scripts/nightly_verb_canary_selftest.sh — mandatory 6-trap --self-test (CAN-03)"
-    - "scripts/nightly_serve_and_hub_canary.sh — resident serve + zero-bandwidth Hub canary (CAN-04)"
-    - ".github/workflows/nightly-verb-canary.yml — C324 LAB nightly schedule/dispatch workflow (CAN-05)"
+    - "contracts/nightly-lab-receipt-v1.yaml — nightly LAB receipt contract"
+    - "scripts/check_jetson_e2e_lab.sh — C324 LAB workflow compliance gate"
+    - "CAN-02: zero-Python bash/awk 3-host verb sweep (scripts/nightly_verb_canary.sh)"
+    - "CAN-03: mandatory 6-trap --self-test (scripts/nightly_verb_canary_selftest.sh)"
+    - "CAN-04: resident serve + zero-bandwidth Hub canary (scripts/nightly_serve_and_hub_canary.sh)"
+    - "CAN-05: C324 LAB nightly schedule/dispatch workflow (.github/workflows/nightly-verb-canary.yml)"
 
 five_whys:
   symptom: "CLI regressions (OOM leaks, MAP_POPULATE stalls, broken exit-14 refusals, fake streaming, resident VRAM double-loads) escaped into releases."
