@@ -400,4 +400,19 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
         sg2.passed && sf2.is_empty(),
         "contracts/*.rs must not be scanned when src/ has .rs files: {sf2:?}"
     );
+
+    // Clean contracts-only repo (no src/ or crates/) must PASS with 0 findings (kills symlink_metadata -> true).
+    let clean_only_ws = tempfile::tempdir().unwrap();
+    let cc = clean_only_ws.path().join("contracts");
+    std::fs::create_dir_all(&cc).unwrap();
+    std::fs::write(
+        cc.join("ok.yaml"),
+        "equations:\n  e1:\n    postconditions:\n      - \"output.len() == input.len()\"\n",
+    )
+    .unwrap();
+    let (cg, cf) = run_misleading_contract_dir_gate(&cc);
+    assert!(
+        cg.passed && cf.is_empty(),
+        "clean contracts-only repo must pass with 0 findings: {cf:?}"
+    );
 }
