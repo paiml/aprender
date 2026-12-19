@@ -167,6 +167,14 @@ fn mhw_hybrid_01_checked_overflow_and_pcie_ceiling_fail_closed() {
         HybridPlacementPlan::MAX_PCIE_BYTES_PER_TOKEN
     );
 
+    // Exact-multiple boundary: (usable - pinned) == bpe - 1 -> 0 hot experts; == bpe -> 1 hot expert
+    let bpe_minus_1 = HybridPlacementPlan::build(exact, 1123, 0, 250).expect("bpe-1 boundary");
+    assert_eq!(bpe_minus_1.gpu_hot_experts, 0);
+    assert_eq!(bpe_minus_1.total_gpu_vram_bytes, 1024);
+    let bpe_exact = HybridPlacementPlan::build(exact, 1124, 0, 250).expect("bpe exact boundary");
+    assert_eq!(bpe_exact.gpu_hot_experts, 1);
+    assert_eq!(bpe_exact.total_gpu_vram_bytes, 1124);
+
     // headroom > VRAM must fail closed (kills saturating_sub -> wrapping_sub)
     assert!(HybridPlacementPlan::build(exact, 512, 1024, 1024).is_err());
 
