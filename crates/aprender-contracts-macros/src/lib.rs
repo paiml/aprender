@@ -344,18 +344,54 @@ pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {
     TokenStream::from(expanded)
 }
 
-/// Wrap a function body in an immediately-invoked closure so early `return` and `?`
-/// evaluate into `ret` before postcondition / post-invariant `debug_assert!` runs (PV-AXM-06).
+fn path_has_impl_trait(tp: &syn::TypePath) -> bool {
+    tp.path.segments.iter().any(|seg| match &seg.arguments {
+        syn::PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
+            syn::GenericArgument::Type(t) => contains_impl_trait(t),
+            syn::GenericArgument::AssocType(a) => contains_impl_trait(&a.ty),
+            _ => false,
+        }),
+        syn::PathArguments::Parenthesized(p) => {
+            p.inputs.iter().any(contains_impl_trait)
+                || matches!(&p.output, syn::ReturnType::Type(_, t) if contains_impl_trait(t))
+        }
+        syn::PathArguments::None => false,
+    })
+}
+
+/// Returns true if `ty` contains `impl Trait` anywhere inside (including nested generics
+/// like `Option<impl Copy>`), which is rejected in closure return type annotations (E0562).
+fn contains_impl_trait(ty: &syn::Type) -> bool {
+    match ty {
+        syn::Type::ImplTrait(_) => true,
+        syn::Type::Path(tp) => path_has_impl_trait(tp),
+        syn::Type::Tuple(t) => t.elems.iter().any(contains_impl_trait),
+        syn::Type::Reference(r) => contains_impl_trait(&r.elem),
+        syn::Type::Ptr(p) => contains_impl_trait(&p.elem),
+        syn::Type::Array(a) => contains_impl_trait(&a.elem),
+        syn::Type::Slice(s) => contains_impl_trait(&s.elem),
+        syn::Type::Paren(p) => contains_impl_trait(&p.elem),
+        syn::Type::Group(g) => contains_impl_trait(&g.elem),
+        syn::Type::BareFn(f) => {
+            f.inputs.iter().any(|i| contains_impl_trait(&i.ty))
+                || matches!(&f.output, syn::ReturnType::Type(_, t) if contains_impl_trait(t))
+        }
+        _ => false,
+    }
+}
+
+/// Wrap a function body so early `return` and `?` evaluate into `ret` before
+/// postcondition / post-invariant `debug_assert!` runs (PV-AXM-06).
 fn wrap_body_for_postcondition(
     sig: &syn::Signature,
     block: &syn::Block,
 ) -> proc_macro2::TokenStream {
     if sig.asyncness.is_some() {
-        return quote! { #block };
+        return quote! { (async #block).await };
     }
     let has_impl_trait = matches!(
         &sig.output,
-        syn::ReturnType::Type(_, ty) if matches!(ty.as_ref(), syn::Type::ImplTrait(_))
+        syn::ReturnType::Type(_, ty) if contains_impl_trait(ty)
     );
     if has_impl_trait {
         quote! { (|| #block)() }

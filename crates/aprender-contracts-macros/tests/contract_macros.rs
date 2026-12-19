@@ -260,3 +260,49 @@ fn test_ensures_supports_impl_trait_return() {
     }
     assert_eq!(pair_impl(true).into_iter().sum::<i32>(), 30);
 }
+
+#[test]
+fn test_ensures_supports_nested_impl_trait_return() {
+    #[ensures(ret.is_some())]
+    fn opt_impl(flag: bool) -> Option<impl Copy + Into<i32>> {
+        if flag {
+            return Some(7i32);
+        }
+        Some(1i32)
+    }
+    assert_eq!(opt_impl(true).map(Into::into), Some(7));
+}
+
+fn poll_ready<F: std::future::Future>(fut: F) -> F::Output {
+    let mut fut = std::pin::pin!(fut);
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    match fut.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(v) => v,
+        std::task::Poll::Pending => panic!("future was not immediately ready"),
+    }
+}
+
+#[test]
+#[should_panic(expected = "Post-condition violated")]
+fn test_ensures_async_catches_early_return_violation() {
+    #[ensures(ret >= 0)]
+    async fn async_bad_early(x: i32) -> i32 {
+        if x < 0 {
+            return -5;
+        }
+        x
+    }
+    let _ = poll_ready(async_bad_early(-1));
+}
+
+#[test]
+#[should_panic(expected = "Post-condition violated")]
+fn test_ensures_async_catches_try_operator_violation() {
+    #[ensures(ret.is_ok())]
+    async fn async_bad_try(input: Result<i32, &'static str>) -> Result<i32, &'static str> {
+        let v = input?;
+        Ok(v + 1)
+    }
+    let _ = poll_ready(async_bad_try(Err("boom")));
+}
