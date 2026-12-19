@@ -150,11 +150,16 @@ fn lean_isolation_forbids_spec_importing_proofs_but_allows_challenge_sorry() {
     )
     .expect("write parent Proofs leaky");
     let nested_findings = check_lean_spec_isolation(&dir.path().join("Proofs/repo/lean"));
-    assert_eq!(
-        nested_findings.len(),
-        1,
+    assert!(
+        nested_findings.len() == 1,
         "parent Proofs/ dir must not exempt Spec/Leaky.lean: {nested_findings:?}"
     );
+
+    // Top-level `binding:` mapping with `source:` field (kills removing "binding", "source", and mapping-level check_mapping_impl_fields).
+    let binding_yaml = "binding:\n  source: \"crates/a/foo_tests.rs\"\n";
+    let bf = check_yaml_spec_isolation(Path::new("contracts/bind.yaml"), binding_yaml);
+    assert_eq!(bf.len(), 1, "expected binding.source finding: {bf:?}");
+    assert!(bf[0].message.contains("binding.source"));
 }
 
 #[test]
@@ -223,6 +228,7 @@ fn catches_tests_mod_second_token_scalar_refs_seq_equations_list_paths_and_tab_i
     assert!(is_test_only_path("tests"));
     assert!(is_test_only_path("crates/foo/tests"));
     assert!(is_test_only_path("tests.rs"));
+    assert!(is_test_only_path("crates/foo/ops_tests.rs:42"));
     assert!(is_test_only_path("see tests/foo.rs for details"));
     for non_test in [
         "contests",
