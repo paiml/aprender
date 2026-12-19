@@ -9,22 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.81.0] - 2026-12-19
 
-Minor release of the 0.81 line (`v0.81.0 — Qwen4-35B-A3B GB10 CUDA + Embedded WASM SIMD128 + Ruchy Contracts`): complete Phase C Qwen4 B=2 CUDA fast-kernel suite and `Qwen4GpuRunner`/`Qwen4DecodeGraphRunner`, 8/8 `wasm32::simd128` embedded Qwen quantization & recurrence kernels, fused CUDA QLoRA training kernels and driver, header-only/streaming GGUF CLI verb accelerations, unified WASM workbench & org-storage contracts, and `f32` BLAS-3/QR/trsm/FFT/RNG/einsum/CSR contracts (unblocking `ruchy 5.0.0`).
+Minor release of the 0.81 line (`v0.81.0 — Qwen4-35B-A3B CUDA + Embedded WASM SIMD128 + Contracts`): Qwen4 B=2 CUDA fast-kernel suite and `Qwen4GpuRunner`/`Qwen4DecodeGraphRunner`, `wasm32::simd128` embedded Qwen quantization & recurrence kernels (`#9152`–`#9160`), fused CUDA QLoRA training kernels and driver, header-only/streaming GGUF CLI verb accelerations (including 1-pass direct APR v2 streaming `Q4_K` quantization `#9142`), unified WASM workbench & org-storage contracts, and `f32` BLAS-3/QR/trsm/FFT/RNG/einsum/CSR contracts (`#9156`).
 Full list: https://github.com/paiml/aprender/compare/v0.80.0...v0.81.0
 
 ### Added
 
 - **Qwen4-35B-A3B CUDA Inference & MTP Suite (`#9110`, `#9113`–`#9117`, `#9120`–`#9122`, `#9125`–`#9127`, `#9130`–`#9131`, `#9144`–`#9147`, `#9149`, `#9162`)**:
   - Full-dtype 41-block + `blk.{n_layer}` MTP weight uploader (`cuMemAlloc`) and native `nextn` MTP speculative decode with rollback.
-  - Fused Qwen4 CUDA PTX kernels: Q8_0/Q4_K indirect-dispatch Top-K MoE SwiGLU & Down+Shared, GDN decode & `C=64` chunked prefill, HC down/inject/up-mix/combine+PLE, QSA QK-norm/RoPE/KV-append & GQA decode, BF16 GEMV + NaN-safe device argmax, and complete B=2 fast-kernel set (`Q4-CUDA-08a`–`08f`) wired into `Qwen4GpuRunner` and `Qwen4DecodeGraphRunner`.
+  - Fused Qwen4 CUDA PTX kernels: Q8_0/Q4_K indirect-dispatch Top-K MoE SwiGLU & Down+Shared, GDN decode & `C=64` chunked prefill, HC down/inject/up-mix/combine+PLE, QSA QK-norm/RoPE/KV-append & GQA decode, BF16 GEMV + NaN-safe device argmax, and B=2 fast-kernel set (`Q4-CUDA-08a`–`08f`) wired into `Qwen4GpuRunner` and `Qwen4DecodeGraphRunner`.
 - **Embedded `wasm32::simd128` Qwen Kernel Suite (`#9152`–`#9155`, `#9157`–`#9160`)**:
-  - Minimal `wasm32-unknown-unknown` `aprender-serve` build and full `simd128` kernel suite: `Q4_K×Q8_K`, `Q8_0×Q8_0`, `Q6_K×f32`, `Q4_K×f32`, `Q4_0×Q8_0`, `Q5_K×f32`, 2-pass row-fused zero-alloc GDN `delta_rule_head`, HC + QSA vector primitives, and `Q8_K`/`Q8_0` activation quant + `bsums` + zero-alloc `RMSNorm`.
+  - Minimal `wasm32-unknown-unknown` `aprender-serve` build and `simd128` kernel suite: `Q4_K×Q8_K`, `Q8_0×Q8_0`, `Q6_K×f32`, `Q4_K×f32`, `Q4_0×Q8_0`, `Q5_K×f32`, 2-pass row-fused zero-alloc GDN `delta_rule_head`, HC + QSA vector primitives, and `Q8_K`/`Q8_0` activation quant + `bsums` + zero-alloc `RMSNorm`.
 - **Fused CUDA QLoRA Training (`#9128`–`#9129`, `#9132`, `#9136`–`#9137`, `#9139`)**:
   - Fused NF4 dequant + GEMM + LoRA forward, backward (`dX`/`dA`/`dB`), bias-corrected AdamW step, streaming NF4->FP16 + F32->FP16 + MSE grad PTX kernels, and `Qwen4` fused CUDA QLoRA driver with honest telemetry.
 - **Contracts, Tool-Call IR & Unified WASM (`#9090`–`#9092`, `#9094`–`#9097`, `#9101`, `#9103`, `#9134`, `#9156`)**:
-  - Provable contracts for `f32` BLAS-3/QR/trsm, FFT, counter RNGs, einsum, CSR, dense-solve Cholesky/LU, `qwen4-20pct-faster-v1`, `quantize_plan_estimate_honesty`, vacuous-macros LAB gate, and Alfredo org-storage / unified-wasm-workbench (`UW-01`–`UW-04`); 4-protocol `ToolDef` IR and wire adapters.
-- **CLI Verb Performance & Telemetry (`#9111`, `#9118`–`#9119`, `#9123`, `#9135`, `#9151`)**:
-  - Header-only GGUF `apr inspect` / `apr tensors` / `apr validate` (256 KiB buffered reads, 20.48B PLE support, Rayon-parallel mmap `xxh64` `--checksum`), streaming Rayon row-parallel `GGUF->Q4_K` quantization, and structured `apr eval --json` perplexity/throughput telemetry.
+  - Provable contracts for `f32` BLAS-3/QR/trsm, FFT, counter RNGs, einsum, CSR, dense-solve Cholesky/LU, `qwen4-20pct-faster-v1`, `quantize_plan_estimate_honesty`, vacuous-macros LAB gate, and org-storage / unified-wasm-workbench (`UW-01`–`UW-04`); 4-protocol `ToolDef` IR and wire adapters.
+- **CLI Verb Performance & Telemetry (`#9111`, `#9118`–`#9119`, `#9123`, `#9135`, `#9142`, `#9151`)**:
+  - Header-only GGUF `apr inspect` / `apr tensors` / `apr validate` (256 KiB buffered reads, 20.48B PLE support, Rayon-parallel mmap `xxh64` `--checksum`), streaming Rayon row-parallel `GGUF->Q4_K` quantization with 1-pass direct APR v2 writer + 64-SB direct `Q8_0`/`F16`/`BF16 -> Q4_K` + 64 MiB F32 slab (`#9142`), and structured `apr eval --json` perplexity/throughput telemetry.
 
 ### Changed
 
