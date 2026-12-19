@@ -26,8 +26,13 @@ pub(crate) fn run_two_launches_then_sync<E: std::fmt::Display>(l1: impl FnOnce()
     combine_launch_sync_generic(l1().and_then(|()| l2()), s(), wrap)
 }
 #[rustfmt::skip]
-pub(crate) fn moe_uses_q8_0(dt: Qwen4WeightDtype) -> Result<bool, String> {
-    match dt { Qwen4WeightDtype::Q8_0 => Ok(true), Qwen4WeightDtype::Q4K => Ok(false), _ => Err("MoE GPU kernel requires Q8_0 or Q4K".into()) }
+pub(crate) fn select_moe_family<T>(dt: Qwen4WeightDtype, q8: impl FnOnce() -> T, q4k: impl FnOnce() -> T) -> Result<T, String> { match dt { Qwen4WeightDtype::Q8_0 => Ok(q8()), Qwen4WeightDtype::Q4K => Ok(q4k()), _ => Err("MoE GPU kernel requires Q8_0 or Q4K".into()) } }
+#[rustfmt::skip]
+pub(crate) fn exec_step_and_read<T, E>(launch_sync: Result<(), E>, read: impl FnOnce() -> Result<T, E>, steps: &mut u64) -> Result<T, E> { launch_sync?; let out = read()?; *steps += 1; Ok(out) }
+#[rustfmt::skip]
+pub(crate) fn select_gdn_layer<'a, B, S>(blocks: &'a [B], states: &'a [Option<S>], il: usize) -> Result<(&'a B, &'a S), String> {
+    let blk = blocks.get(il).ok_or_else(|| "invalid layer index".to_string())?;
+    Ok((blk, states.get(il).and_then(Option::as_ref).ok_or_else(|| "layer is not GDN".to_string())?))
 }
 #[rustfmt::skip]
 pub(crate) fn to_u32_dim(v: usize, label: &str) -> Result<u32, String> { u32::try_from(v).map_err(|_| format!("{label} overflows u32")) }

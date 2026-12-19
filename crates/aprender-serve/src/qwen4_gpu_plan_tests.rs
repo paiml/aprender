@@ -6,6 +6,8 @@ use super::{
 #[test]
 fn plan_gdn_and_state_elems_refuse_every_mismatch_and_overflow() {
     assert_eq!(checked_gdn_state_elems(8, 32, 32).expect("valid"), 8192);
+    // Distinct dk != dv kills `v.checked_mul(dk)` -> `v.checked_mul(dv)`.
+    assert_eq!(checked_gdn_state_elems(2, 4, 8).expect("dk!=dv"), 64);
     assert_eq!(to_u32_dim(42, "dim").expect("u32 ok"), 42);
     assert_eq!(
         to_u32_dim(u32::MAX as usize, "dim").expect("u32::MAX boundary ok"),
@@ -99,6 +101,15 @@ fn plan_gdn_and_state_elems_refuse_every_mismatch_and_overflow() {
     assert_eq!(
         plan_gdn_step(2, 32, 8, 32, [64, 64, 256, 8, 8], true, true, 32, 32).expect("valid gdn"),
         (64, 256)
+    );
+    // Distinct dk != dv kills `nk*dk` <-> `nk*dv` and `nv*dv` <-> `nv*dk` swaps.
+    assert_eq!(
+        plan_gdn_step(2, 16, 8, 32, [32, 32, 256, 8, 8], true, true, 32, 32).expect("dk<dv"),
+        (32, 256)
+    );
+    assert_eq!(
+        plan_gdn_step(2, 32, 8, 16, [64, 64, 128, 8, 8], true, true, 32, 32).expect("dk>dv"),
+        (64, 128)
     );
     let nv_ovf = 1usize << 62;
     assert!(plan_gdn_step(
@@ -445,14 +456,72 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
 }
 
 #[test]
-fn moe_uses_q8_0_and_launch_then_sync_ordering_and_full_error_string() {
+fn moe_family_gdn_select_exec_step_and_launch_then_sync_ordering() {
     use super::{
-        combine_launch_sync_generic, moe_uses_q8_0, run_launch_then_sync,
-        run_two_launches_then_sync, Qwen4WeightDtype,
+        combine_launch_sync_generic, exec_step_and_read, run_launch_then_sync,
+        run_two_launches_then_sync, select_gdn_layer, select_moe_family, Qwen4WeightDtype,
     };
-    assert_eq!(moe_uses_q8_0(Qwen4WeightDtype::Q8_0), Ok(true));
-    assert_eq!(moe_uses_q8_0(Qwen4WeightDtype::Q4K), Ok(false));
-    assert!(moe_uses_q8_0(Qwen4WeightDtype::F32).is_err());
+    assert_eq!(
+        select_moe_family(Qwen4WeightDtype::Q8_0, || "q8", || "q4k"),
+        Ok("q8")
+    );
+    assert_eq!(
+        select_moe_family(Qwen4WeightDtype::Q4K, || "q8", || "q4k"),
+        Ok("q4k")
+    );
+    for other in [
+        Qwen4WeightDtype::F32,
+        Qwen4WeightDtype::F16,
+        Qwen4WeightDtype::Q5K,
+        Qwen4WeightDtype::Q6K,
+        Qwen4WeightDtype::IQ4NL,
+        Qwen4WeightDtype::IQ4XS,
+        Qwen4WeightDtype::BF16,
+    ] {
+        assert!(
+            select_moe_family(other, || "q8", || "q4k").is_err(),
+            "{other:?} must be refused"
+        );
+    }
+
+    // select_gdn_layer checks both layer bounds and GDN state presence.
+    let blks = ["b0", "b1"];
+    let states = [Some(100u32), None];
+    assert_eq!(select_gdn_layer(&blks, &states, 0), Ok((&"b0", &100u32)));
+    assert_eq!(
+        select_gdn_layer(&blks, &states, 1).unwrap_err(),
+        "layer is not GDN"
+    );
+    assert_eq!(
+        select_gdn_layer(&blks, &states, 2).unwrap_err(),
+        "invalid layer index"
+    );
+
+    // exec_step_and_read: failing launch_sync skips readback and leaves steps unchanged.
+    let mut steps = 0u64;
+    let mut read_called = false;
+    let e1 = exec_step_and_read::<u32, &str>(
+        Err("launch_err"),
+        || {
+            read_called = true;
+            Ok(99)
+        },
+        &mut steps,
+    )
+    .unwrap_err();
+    assert_eq!(e1, "launch_err");
+    assert!(!read_called);
+    assert_eq!(steps, 0);
+
+    // Failing read leaves steps unchanged; Ok increments steps and returns output.
+    let e2 = exec_step_and_read::<u32, &str>(Ok(()), || Err("read_err"), &mut steps).unwrap_err();
+    assert_eq!(e2, "read_err");
+    assert_eq!(steps, 0);
+    assert_eq!(
+        exec_step_and_read::<u32, &str>(Ok(()), || Ok(42), &mut steps),
+        Ok(42)
+    );
+    assert_eq!(steps, 1);
 
     // Exact full-string assertion kills `{e}` <-> `{se}` swap.
     let err = combine_launch_sync_generic::<String>(
