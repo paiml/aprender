@@ -133,16 +133,26 @@ fn fused_rmsnorm_q8_0_kills_eps_threshold_and_ties_even_mutants() {
     fused_rmsnorm_q8_0_into(&x1, &w1, 3.0, &mut sc1, &mut q1).expect("eps ok");
     assert!((sc1[0] - 0.5 / 127.0).abs() < 1e-7, "scale={}", sc1[0]);
 
-    // F2: small non-zero block (max_abs = 1e-5 > 1e-10) must NOT trigger fallback 1/127 scale
-    let w_small = vec![1e-5f32; 32];
+    // F2: pin the 1e-10 zero-block threshold from both sides (2e-10 above, 5e-11 below)
+    let w_above = vec![2e-10f32; 32];
     let (mut sc2, mut q2) = (vec![0.0f32; 1], vec![0i8; 32]);
-    fused_rmsnorm_q8_0_into(&x1, &w_small, 0.0, &mut sc2, &mut q2).expect("small ok");
+    fused_rmsnorm_q8_0_into(&x1, &w_above, 0.0, &mut sc2, &mut q2).expect("above ok");
     assert!(
-        (sc2[0] - 1e-5 / 127.0).abs() < 1e-11,
-        "small scale={}",
+        (sc2[0] - 2e-10 / 127.0).abs() < 1e-16,
+        "above scale={}",
         sc2[0]
     );
     assert_eq!(q2[0], 127);
+
+    let w_below = vec![5e-11f32; 32];
+    let (mut sc2b, mut q2b) = (vec![0.0f32; 1], vec![0i8; 32]);
+    fused_rmsnorm_q8_0_into(&x1, &w_below, 0.0, &mut sc2b, &mut q2b).expect("below ok");
+    assert!(
+        (sc2b[0] - 1.0 / 127.0).abs() < 1e-7,
+        "below scale={}",
+        sc2b[0]
+    );
+    assert_eq!(q2b[0], 0);
 
     // F3: exact half-way ties (0.5, 1.5, 2.5) with power-of-two inv_rms = 1/32 (ss/32 + eps = 1024)
     // round_ties_even -> (0, 2, 2); .round() would give (1, 2, 3)
