@@ -13,9 +13,9 @@
 use crate::apr_transformer::{AprTransformer, AprTransformerConfig, AprTransformerLayer};
 use crate::error::{RealizarError, Result};
 use crate::safetensors::validation::ValidatedAprTransformer;
+use crate::safetensors::SafetensorsConfig;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::safetensors::ShardedSafeTensorsModel;
-use crate::safetensors::{MappedSafeTensorsModel, SafetensorsConfig};
+use crate::safetensors::{MappedSafeTensorsModel, ShardedSafeTensorsModel};
 use std::path::Path;
 
 /// Trait abstracting tensor access for both single-file and sharded SafeTensors models.

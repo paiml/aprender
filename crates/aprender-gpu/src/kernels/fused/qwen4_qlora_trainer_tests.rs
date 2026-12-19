@@ -51,13 +51,16 @@ fn mse_loss_and_grad_matches_hand_computed_values() {
     assert!((grad1[0] - 4.0).abs() < 1e-6, "grad1={grad1:?}");
     assert!(mse_loss_and_grad(&[], &[]).is_err());
     assert!(mse_loss_and_grad(&[1.0], &[1.0, 2.0]).is_err());
+    // pred.len() > target.len() kills `!= -> <` at :50.
+    assert!(mse_loss_and_grad(&[1.0, 2.0], &[1.0]).is_err());
 }
 
 #[test]
 fn validate_qlora_layer_dims_checks_every_boundary() {
     // Valid: m=4, n=32, k=64, r=8 -> w=1024, s=32, a=512, b=256
     assert!(validate_qlora_layer_dims(4, 32, 64, 8, 1024, 32, 512, 256).is_ok());
-    // Exact inclusive upper bounds m=65_535 and r=65_535 accepted.
+    // Exact inclusive bounds: r=1, m=65_535, r=65_535 accepted.
+    assert!(validate_qlora_layer_dims(1, 1, 64, 1, 32, 1, 64, 1).is_ok());
     assert!(validate_qlora_layer_dims(65_535, 32, 64, 8, 1024, 32, 512, 256).is_ok());
     assert!(validate_qlora_layer_dims(1, 1, 64, 65_535, 32, 1, 65_535 * 64, 65_535).is_ok());
     assert!(validate_qlora_layer_dims(0, 32, 64, 8, 1024, 32, 512, 256).is_err());
