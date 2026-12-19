@@ -904,7 +904,7 @@ fn dequantize_wgpu_weights(
         })
         .sum();
     // Conservative lower-bound element estimate (~2 elements per Q4 byte) to block 35B F32 OOM.
-    super::wgpu_quant_guard::guard_legacy_f32_dequant(
+    super::wgpu_quant_guard::ensure_legacy_f32_dequant_allowed(
         total_quant_bytes,
         total_quant_bytes.saturating_mul(2),
     )?;

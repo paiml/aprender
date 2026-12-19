@@ -1,35 +1,34 @@
-//! FUJ-13 (#8079): Kill WGPU F32 dequant OOM by gating legacy F32 expansion and
-//! selecting quantized `Q4_K`/`Q8_0` WGSL/Metal dispatch for models whose F32
-//! expansion exceeds device VRAM/UMA or the 4 GiB legacy dequant cap.
+//! FUJ-13 (#8079): Pre-allocation legacy WGPU F32 dequant OOM guard and weight-budget selector.
+//!
+//! Refuses legacy F32 weight expansion above `WGPU_F32_EXPANSION_CAP_BYTES` (4 GiB) before any
+//! host/GPU allocation, preventing 7B–35B models from OOMing 8–16 GiB GPUs.
 
 use crate::error::{CliError, Result};
 
-/// Hard ceiling (4 GiB) above which legacy F32 weight dequantization is forbidden.
+/// Hard ceiling (4 GiB) above which legacy F32 weight dequantization is refused.
 pub const WGPU_F32_EXPANSION_CAP_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-/// Weight residency strategy selected for WGPU/Metal serving.
+/// Weight residency strategy selected by budget analysis (policy only; does not execute shaders).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WgpuWeightStrategy {
-    /// Keep weights quantized (`Q4_K`/`Q8_0`) on GPU using quantized WGSL/Metal kernels.
-    QuantizedKernelDispatch {
+    /// Model exceeds F32 dequant budget; requires quantized weight execution instead of F32 expansion.
+    QuantizedRequired {
         /// Compact quantized weight footprint in bytes.
         quantized_bytes: u64,
-        /// F32 expansion bytes avoided by staying quantized.
+        /// F32 expansion bytes avoided by refusing legacy F32 dequant.
         f32_avoided_bytes: u64,
     },
-    /// Legacy F32 dequantization (only for small models safely under the 4 GiB cap).
+    /// Legacy F32 dequantization is within the 4 GiB cap and device budget.
     LegacyF32Dequant {
         /// Total F32 buffer bytes to allocate.
         f32_bytes: u64,
     },
 }
 
-/// Select WGPU weight loading strategy BEFORE any F32 allocation (`FUJ-13`).
+/// Select WGPU weight loading policy BEFORE any F32 allocation (`FUJ-13`).
 ///
 /// Fails closed with [`CliError::BackendUnavailable`] (exit 14) if `device_budget_bytes == 0`,
-/// `quantized_bytes == 0`, arithmetic overflows, or even the quantized weights exceed
-/// `device_budget_bytes`. Never permits F32 expansion above
-/// `min(device_budget_bytes, WGPU_F32_EXPANSION_CAP_BYTES)`.
+/// arithmetic overflows, or `quantized_bytes > device_budget_bytes`.
 pub fn select_wgpu_weight_strategy(
     quantized_bytes: u64,
     total_elements: u64,
@@ -55,7 +54,7 @@ pub fn select_wgpu_weight_strategy(
     }
     let f32_limit = device_budget_bytes.min(WGPU_F32_EXPANSION_CAP_BYTES);
     if f32_bytes > f32_limit {
-        Ok(WgpuWeightStrategy::QuantizedKernelDispatch {
+        Ok(WgpuWeightStrategy::QuantizedRequired {
             quantized_bytes,
             f32_avoided_bytes: f32_bytes,
         })
@@ -64,21 +63,25 @@ pub fn select_wgpu_weight_strategy(
     }
 }
 
-/// Guard called before `dequant_model_weights` so large models never OOM host/GPU RAM.
-pub fn guard_legacy_f32_dequant(quantized_bytes: u64, total_elements: u64) -> Result<()> {
-    let f32_bytes = total_elements.checked_mul(4).ok_or_else(|| {
-        CliError::BackendUnavailable("WGPU F32 dequant size overflows u64".into())
-    })?;
-    if f32_bytes > WGPU_F32_EXPANSION_CAP_BYTES {
-        return Err(CliError::BackendUnavailable(format!(
+/// Gate called directly by `serve/handlers.rs::dequantize_wgpu_weights` before `dequant_model_weights`.
+pub fn ensure_legacy_f32_dequant_allowed(quantized_bytes: u64, total_elements: u64) -> Result<u64> {
+    match select_wgpu_weight_strategy(
+        quantized_bytes,
+        total_elements,
+        WGPU_F32_EXPANSION_CAP_BYTES,
+    )? {
+        WgpuWeightStrategy::LegacyF32Dequant { f32_bytes } => Ok(f32_bytes),
+        WgpuWeightStrategy::QuantizedRequired {
+            quantized_bytes,
+            f32_avoided_bytes,
+        } => Err(CliError::BackendUnavailable(format!(
             "refusing legacy WGPU F32 dequant ({} MiB > {} MiB cap for {} MiB quantized weights); \
-             use quantized Q4_K/Q8_0 WGSL/Metal dispatch instead (FUJ-13)",
-            f32_bytes / (1024 * 1024),
+             quantized weight execution required to avoid OOM (FUJ-13)",
+            f32_avoided_bytes / (1024 * 1024),
             WGPU_F32_EXPANSION_CAP_BYTES / (1024 * 1024),
             quantized_bytes / (1024 * 1024),
-        )));
+        ))),
     }
-    Ok(())
 }
 
 #[cfg(test)]
