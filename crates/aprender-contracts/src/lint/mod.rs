@@ -693,8 +693,9 @@ fn store_findings_in_cache(
     let LintConfig { contract_dir, binding_path, min_score, severity_filter, severity_overrides, suppressed_findings, suppressed_rules, suppressed_files, strict, no_cache: _, cache_stats: _, crate_dir, min_level, strict_test_binding, strict_test_binding_only } = config;
     let mut overrides: Vec<_> = severity_overrides.iter().collect();
     overrides.sort_by_key(|(k, _)| *k);
+    let crate_src_sha = cache::hash_crate_sources(*crate_dir);
     #[rustfmt::skip]
-    let rule_cfg = format!("{overrides:?}|s={strict}|ms={}|sf={severity_filter:?}|sup={suppressed_findings:?}/{suppressed_rules:?}/{suppressed_files:?}|cd={crate_dir:?}|ml={min_level:?}|stb={strict_test_binding}/{strict_test_binding_only}", min_score.to_bits());
+    let rule_cfg = format!("{overrides:?}|s={strict}|ms={}|sf={severity_filter:?}|sup={suppressed_findings:?}/{suppressed_rules:?}/{suppressed_files:?}|cd={crate_dir:?}:{crate_src_sha}|ml={min_level:?}|stb={strict_test_binding}/{strict_test_binding_only}", min_score.to_bits());
     for (stem, _) in contracts {
         stats.total += 1;
         let yaml_path = contract_dir.join(format!("{stem}.yaml"));

@@ -370,3 +370,38 @@ fn run_lint_invalidates_cache_when_crate_dir_changes() {
         "flipping crate_dir must invalidate cache"
     );
 }
+
+#[test]
+fn cache_key_distinguishes_missing_binding_from_none_and_hashes_crate_dir_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let cdir = dir.path().join("contracts");
+    let crate_a = dir.path().join("crate_a");
+    std::fs::create_dir_all(&cdir).unwrap();
+    std::fs::create_dir_all(&crate_a).unwrap();
+    let missing_binding = dir.path().join("does-not-exist.yaml");
+    let k_none = contract_cache_key("k: 1\n", "cfg", &cdir, None);
+    let k_missing = contract_cache_key("k: 1\n", "cfg", &cdir, Some(&missing_binding));
+    assert_ne!(
+        k_none, k_missing,
+        "binding None must not collide with Some(missing)"
+    );
+
+    std::fs::write(
+        cdir.join("k-v1.yaml"),
+        "metadata:\n  version: \"1.0.0\"\n  description: \"x\"\n",
+    )
+    .unwrap();
+    std::fs::write(crate_a.join("lib.rs"), "pub fn a() {}\n").unwrap();
+    let mut cfg = crate::lint::LintConfig::new(&cdir, None, 0.0);
+    cfg.crate_dir = Some(&crate_a);
+    let r1 = crate::lint::run_lint(&cfg);
+    assert_eq!(r1.cache_stats.hits, 0);
+    let r2 = crate::lint::run_lint(&cfg);
+    assert_eq!(r2.cache_stats.hits, 1);
+    std::fs::write(crate_a.join("lib.rs"), "pub fn a() { let _ = 1; }\n").unwrap();
+    let r3 = crate::lint::run_lint(&cfg);
+    assert_eq!(
+        r3.cache_stats.hits, 0,
+        "editing crate_dir .rs source must invalidate cache"
+    );
+}
