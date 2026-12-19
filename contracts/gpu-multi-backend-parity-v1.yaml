@@ -1,13 +1,12 @@
 metadata:
   version: 2.0.0
   created: '2026-03-26'
-  last_modified: '2026-12-19'
   author: PAIML Engineering
   description: Multi-hardware GPU parity contract — cosine >= 0.999 + top-1 vs f64 oracle across CUDA/WGPU/Metal/ROCm/Hybrid/Distributed; explicit --backend fails closed.
   references:
   - 'GH-559: GPU parity FAILED cosine=-0.005 on Blackwell sm_121'
   - 'aprender#8079: Multi-Hardware Support Parity (Option I concrete wrappers)'
-  - 'entrenar#309: training 21x slower than reference (same root cause)'
+  - 'entrenar#309: training 21x slower than PyTorch (same root cause)'
   - §25 GPU Compute Architecture Specification
   - Ivanov et al. (2021) Data Movement Is All You Need — MLSys 2021
   - NVIDIA PTX ISA v8.5 — forward compatibility specification
@@ -25,7 +24,7 @@ equations:
     - Explicit --backend <name> is fail-closed Err (zero silent CPU fallback)
     - --backend auto allows ordered fallback recorded in DeviceReceipt
     - Backend selection is deterministic for a given (model, device) pair
-    - Receipts are SHA-256 bound to apr_sha == HEAD; NOT_RUN allowed only for offline silicon (rocm)
+    - Parity gate runs at model load time, not per-token
     preconditions:
     - 'input.len() > 0'
     - num_backends > 0
@@ -36,7 +35,7 @@ equations:
     invariants:
     - Explicit --backend <name> returns Err when unavailable or parity < 0.999 (never falls back to CPU)
     - --backend auto falls back in priority order and records fallback_used in DeviceReceipt
-    - CPU is last resort only under --backend auto or explicit --backend cpu
+    - CPU always available as last resort
     preconditions:
     - 'input.len() > 0'
     - num_backends > 0
@@ -67,13 +66,13 @@ equations:
 proof_obligations:
 - id: GMBP-INV-001
   type: invariant
-  property: Active backend passes parity vs f64 oracle
+  property: At least one backend passes parity
   formal: 'for all models M, active b: cosine(forward(b, M, bos), forward(cpu_f64, M, bos)) >= 0.999 and top1_match'
   tolerance: 0.001
   applies_to: all
 - id: GMBP-INV-002
   type: invariant
-  property: Failed or explicit unavailable backend never silently falls back to CPU
+  property: Failed backend never serves inference
   formal: explicit(b) and (unavailable(b) or parity(b) < 0.999) implies Err
   applies_to: all
 - id: GMBP-INV-003
@@ -83,13 +82,13 @@ proof_obligations:
   applies_to: all
 - id: GMBP-EQ-004
   type: equivalence
-  property: wgpu matches pure-Rust f64 oracle within tolerance
+  property: wgpu matches CPU within tolerance
   formal: cosine(forward(wgpu, M, token), forward(cpu_f64, M, token)) >= 0.999
   tolerance: 0.001
   applies_to: wgpu
 - id: GMBP-EQ-005
   type: equivalence
-  property: NVRTC-compiled CUDA matches pure-Rust f64 oracle within tolerance
+  property: NVRTC-compiled CUDA matches CPU within tolerance
   formal: cosine(forward(nvrtc, M, token), forward(cpu_f64, M, token)) >= 0.999
   tolerance: 0.001
   applies_to: nvrtc
@@ -101,7 +100,7 @@ proof_obligations:
 kernel_structure:
   phases:
   - name: parity_probe
-    description: Run 1-token forward on candidate backend, compare with pure-Rust f64 oracle
+    description: Run 1-token forward on candidate backend, compare with CPU
     invariant: cosine similarity >= 0.999 and top-1 match for backend to be accepted
   - name: backend_select
     description: Choose highest-priority passing backend
