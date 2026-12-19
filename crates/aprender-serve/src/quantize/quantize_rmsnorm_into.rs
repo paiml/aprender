@@ -1,3 +1,4 @@
+
 /// Zero-allocation variant of quantize_rmsnorm_q8_0
 ///
 /// Writes results directly into pre-allocated output buffers.
@@ -181,7 +182,7 @@ unsafe fn fused_swiglu_avx2(gate: &mut [f32], up: &[f32]) {
             // Use fast reciprocal approximation with Newton-Raphson refinement
             let denom = _mm256_add_ps(one, exp_neg_g);
             let rcp = _mm256_rcp_ps(denom); // ~12-bit precision
-                                            // One Newton-Raphson iteration: x' = x * (2 - d*x)
+            // One Newton-Raphson iteration: x' = x * (2 - d*x)
             let sigmoid = _mm256_mul_ps(rcp, _mm256_fnmadd_ps(denom, rcp, two));
 
             // silu(g) = g * sigmoid(g)
@@ -345,50 +346,48 @@ unsafe fn horizontal_max_avx2(v: std::arch::x86_64::__m256) -> f32 {
 /// Returns (scales, quantized_values) where each block of 32 values
 /// has one f32 scale and 32 int8 quantized values.
 #[inline]
+#[allow(unreachable_code)]
 pub fn quantize_activations_q8_0(activations: &[f32]) -> (Vec<f32>, Vec<i8>) {
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     {
         return super::wasm_simd_act::quantize_activations_q8_0_wasm_simd128(activations);
     }
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-    {
-        let num_blocks = activations.len().div_ceil(32);
-        let mut scales = Vec::with_capacity(num_blocks);
-        let mut quants = Vec::with_capacity(num_blocks * 32);
+    let num_blocks = activations.len().div_ceil(32);
+    let mut scales = Vec::with_capacity(num_blocks);
+    let mut quants = Vec::with_capacity(num_blocks * 32);
 
-        for block_idx in 0..num_blocks {
-            let start = block_idx * 32;
-            let end = (start + 32).min(activations.len());
+    for block_idx in 0..num_blocks {
+        let start = block_idx * 32;
+        let end = (start + 32).min(activations.len());
 
-            // Find max absolute value for symmetric quantization
-            let mut max_abs = 0.0f32;
-            for i in start..end {
-                let abs = activations[i].abs();
-                if abs > max_abs {
-                    max_abs = abs;
-                }
-            }
-
-            // Compute scale (avoid division by zero)
-            let scale = if max_abs > 1e-10 {
-                max_abs / 127.0
-            } else {
-                1.0 / 127.0
-            };
-            let inv_scale = 1.0 / scale;
-            scales.push(scale);
-
-            // Quantize values
-            for i in start..end {
-                let q = (activations[i] * inv_scale).round();
-                quants.push(q.clamp(-128.0, 127.0) as i8);
-            }
-            // Pad to 32 if partial block
-            for _ in end..(start + 32) {
-                quants.push(0i8);
+        // Find max absolute value for symmetric quantization
+        let mut max_abs = 0.0f32;
+        for i in start..end {
+            let abs = activations[i].abs();
+            if abs > max_abs {
+                max_abs = abs;
             }
         }
 
-        (scales, quants)
+        // Compute scale (avoid division by zero)
+        let scale = if max_abs > 1e-10 {
+            max_abs / 127.0
+        } else {
+            1.0 / 127.0
+        };
+        let inv_scale = 1.0 / scale;
+        scales.push(scale);
+
+        // Quantize values
+        for i in start..end {
+            let q = (activations[i] * inv_scale).round();
+            quants.push(q.clamp(-128.0, 127.0) as i8);
+        }
+        // Pad to 32 if partial block
+        for _ in end..(start + 32) {
+            quants.push(0i8);
+        }
     }
+
+    (scales, quants)
 }

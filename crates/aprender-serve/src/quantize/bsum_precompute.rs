@@ -29,6 +29,7 @@ use crate::error::{RealizarError, Result};
 ///
 /// # Errors
 /// Returns error if buffer is too small.
+#[allow(unreachable_code)]
 pub fn precompute_q8k_bsums(q8k_quants: &[i8], num_superblocks: usize) -> Result<Vec<[i32; 8]>> {
     contract_pre_bsum!();
     let expected_len = num_superblocks * QK_K;
@@ -50,28 +51,25 @@ pub fn precompute_q8k_bsums(q8k_quants: &[i8], num_superblocks: usize) -> Result
         return Ok(bsums);
     }
 
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-    {
-        let mut bsums = Vec::with_capacity(num_superblocks);
+    let mut bsums = Vec::with_capacity(num_superblocks);
 
-        for sb in 0..num_superblocks {
-            let sb_start = sb * QK_K;
-            let mut block_sums = [0i32; 8];
+    for sb in 0..num_superblocks {
+        let sb_start = sb * QK_K;
+        let mut block_sums = [0i32; 8];
 
-            for block in 0..8 {
-                let block_start = sb_start + block * 32;
-                let mut sum = 0i32;
-                for i in 0..32 {
-                    sum += q8k_quants[block_start + i] as i32;
-                }
-                block_sums[block] = sum;
+        for block in 0..8 {
+            let block_start = sb_start + block * 32;
+            let mut sum = 0i32;
+            for i in 0..32 {
+                sum += q8k_quants[block_start + i] as i32;
             }
-            bsums.push(block_sums);
+            block_sums[block] = sum;
         }
-
-        contract_post_bsum!(&bsums);
-        Ok(bsums)
+        bsums.push(block_sums);
     }
+
+    contract_post_bsum!(&bsums);
+    Ok(bsums)
 }
 
 /// AVX2-optimized Q4_K × Q8_K dot product with precomputed bsums.
