@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.81.0] - 2026-12-19
+
+Minor release of the 0.81 line (`v0.81.0 — Qwen4-35B-A3B CUDA + Embedded WASM SIMD128 + Contracts`): Qwen4 B=2 CUDA fast-kernel suite and `Qwen4GpuRunner`/`Qwen4DecodeGraphRunner`, `wasm32::simd128` embedded Qwen quantization & recurrence kernels (`#9152`–`#9160`), fused CUDA QLoRA training kernels and driver, header-only/streaming GGUF CLI verb accelerations (including 1-pass direct APR v2 streaming `Q4_K` quantization `#9142`), unified WASM workbench & org-storage contracts, and `f32` BLAS-3/QR/trsm/FFT/RNG/einsum/CSR contracts (`#9156`).
+Full list: https://github.com/paiml/aprender/compare/v0.80.0...v0.81.0
+
+### Added
+
+- **Qwen4-35B-A3B CUDA Inference & MTP Suite (`#9110`, `#9113`–`#9117`, `#9120`–`#9122`, `#9125`–`#9127`, `#9130`–`#9131`, `#9144`–`#9147`, `#9149`, `#9162`)**:
+  - Full-dtype 41-block + `blk.{n_layer}` MTP weight uploader (`cuMemAlloc`) and native `nextn` MTP speculative decode with rollback.
+  - Fused Qwen4 CUDA PTX kernels: Q8_0/Q4_K indirect-dispatch Top-K MoE SwiGLU & Down+Shared, GDN decode & `C=64` chunked prefill, HC down/inject/up-mix/combine+PLE, QSA QK-norm/RoPE/KV-append & GQA decode, BF16 GEMV + NaN-safe device argmax, and B=2 fast-kernel set (`Q4-CUDA-08a`–`08f`) wired into `Qwen4GpuRunner` and `Qwen4DecodeGraphRunner`.
+- **Embedded `wasm32::simd128` Qwen Kernel Suite (`#9152`–`#9155`, `#9157`–`#9160`)**:
+  - Minimal `wasm32-unknown-unknown` `aprender-serve` build and `simd128` kernel suite: `Q4_K×Q8_K`, `Q8_0×Q8_0`, `Q6_K×f32`, `Q4_K×f32`, `Q4_0×Q8_0`, `Q5_K×f32`, 2-pass row-fused zero-alloc GDN `delta_rule_head`, HC + QSA vector primitives, and `Q8_K`/`Q8_0` activation quant + `bsums` + zero-alloc `RMSNorm`.
+- **Fused CUDA QLoRA Training (`#9128`–`#9129`, `#9132`, `#9136`–`#9137`, `#9139`)**:
+  - Fused NF4 dequant + GEMM + LoRA forward, backward (`dX`/`dA`/`dB`), bias-corrected AdamW step, streaming NF4->FP16 + F32->FP16 + MSE grad PTX kernels, and `Qwen4` fused CUDA QLoRA driver with honest telemetry.
+- **Contracts, Tool-Call IR & Unified WASM (`#9090`–`#9092`, `#9094`–`#9097`, `#9101`, `#9103`, `#9134`, `#9156`)**:
+  - Provable contracts for `f32` BLAS-3/QR/trsm, FFT, counter RNGs, einsum, CSR, dense-solve Cholesky/LU, `qwen4-20pct-faster-v1`, `quantize_plan_estimate_honesty`, vacuous-macros LAB gate, and org-storage / unified-wasm-workbench (`UW-01`–`UW-04`); 4-protocol `ToolDef` IR and wire adapters.
+- **CLI Verb Performance & Telemetry (`#9111`, `#9118`–`#9119`, `#9123`, `#9135`, `#9142`, `#9151`)**:
+  - Header-only GGUF `apr inspect` / `apr tensors` / `apr validate` (256 KiB buffered reads, 20.48B PLE support, Rayon-parallel mmap `xxh64` `--checksum`), streaming Rayon row-parallel `GGUF->Q4_K` quantization with 1-pass direct APR v2 writer + 64-SB direct `Q8_0`/`F16`/`BF16 -> Q4_K` + 64 MiB F32 slab (`#9142`), and structured `apr eval --json` perplexity/throughput telemetry.
+
+### Changed
+
+- **Dependency & CI Hygiene (`#9089`, `#9109`, `#9112`, `#9124`, `#9143`, `#9161`)**:
+  - Dropped unused dependencies across `aprender-zram-*`, `aprender-cgp`, `aprender-cbtop`, and leaf numeric crates; enabled `--remove-name-section` in WASM noise builds; moved `x86_64` binary-release jobs off `yoga` to `intel` (`FS-1687`); wired `validate_checksum_cli` and `eval_json_cli` into `ci/explicit-test-commands.d/`.
+
+### Fixed
+
+- **Qwen4 Split-GGUF, PLE & Quantize Plan Honesty (`#9102`, `#9104`–`#9105`, `#9107`)**:
+  - Fail-closed `apr quantize --plan` estimator (`#9098`), PLE hash table loading without `ple.seed`, and `Qwen4SplitReader` routing across `apr serve`, `apr eval`, and `apr bench`.
+
 ## [0.80.0] - 2026-12-18
 
 Minor release of the 0.80 line (`v0.80.0 — MAIN-TRUST and WIRED-OR-GONE`: daily main & nightly CI health ledgers, dark integration-target audit, own-host pre-merge batch runner with bisect & tree receipts, GitHub-only merge-path dependence audit, legacy CI & LAB ticket dispositions, unwired `0.79` module baseline & public-surface cleanup, and debug-profile `build-sha` rerun optimization).
