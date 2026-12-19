@@ -81,13 +81,45 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
     // Combining --tp and --cluster fails closed.
     assert!(resolve_serve_topology(Some("auto"), Some("a:9000,b:9001"), 2, 40).is_err());
 
-    // Duplicate peers, < 2 peers, port 0, missing port, whitespace host, 0 layers all fail closed.
+    // Duplicate peers, < 2 peers, port 0, missing port, empty host, whitespace host, 0 layers all fail closed.
     assert!(resolve_serve_topology(None, Some("a:9000,a:9000"), 1, 40).is_err());
     assert!(resolve_serve_topology(None, Some("a:9000"), 1, 40).is_err());
     assert!(resolve_serve_topology(None, Some("a:0,b:9001"), 1, 40).is_err());
     assert!(resolve_serve_topology(None, Some("a,b:9001"), 1, 40).is_err());
+    assert_eq!(
+        resolve_serve_topology(None, Some(":9000,b:9001"), 1, 40)
+            .expect_err("empty host")
+            .exit_code_value(),
+        4
+    );
     assert!(resolve_serve_topology(None, Some("bad host:9000,b:9001"), 1, 40).is_err());
     assert!(resolve_serve_topology(None, Some("a:9000,b:9001"), 1, 0).is_err());
+    assert_eq!(
+        resolve_serve_topology(Some("1"), None, 2, 0)
+            .expect_err("0 layers with --tp 1")
+            .exit_code_value(),
+        4
+    );
+
+    // Exact peers == total_layers accepted (kills `>=` mutant on `peers.len() > total_layers`).
+    let eq_layers =
+        resolve_serve_topology(None, Some("a:9000,b:9001"), 1, 2).expect("2 peers == 2 layers");
+    assert_eq!(
+        eq_layers,
+        ServeTopologyPlan::DistributedCluster {
+            peers: vec![
+                ClusterPeer {
+                    host: "a".into(),
+                    port: 9000
+                },
+                ClusterPeer {
+                    host: "b".into(),
+                    port: 9001
+                },
+            ],
+            stages: vec![(0, 1), (1, 2)],
+        }
+    );
 
     // More peers than layers -> BackendUnavailable (exit 14).
     let too_many = resolve_serve_topology(None, Some("a:9000,b:9001,c:9002"), 1, 2)
