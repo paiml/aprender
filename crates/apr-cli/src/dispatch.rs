@@ -365,37 +365,25 @@ batch path records no per-step logprobs. Run each prompt through \
     )
 }
 
-/// `apr run`'s accelerator checks, before anything loads: the backend, PERF-021's refusal,
-/// and the resulting `(effective_no_gpu, accel_forced)`.
-pub(crate) fn run_accel_plan(
-    gpu: bool,
-    no_gpu: bool,
-    backend: Option<&str>,
-    gpu_layers: Option<&str>,
-) -> Result<(bool, bool), CliError> {
+/// Pure accelerator decision `(need_accel, effective_no_gpu, accel_forced)` before feature gating.
+pub(crate) fn run_accel_decision(gpu: bool, no_gpu: bool, backend: Option<&str>, gpu_layers: Option<&str>) -> Result<(bool, bool, bool), CliError> {
     let backend_forces_cpu = backend == Some("cpu");
     let (layers_force_cpu, layers_want_accel) = parse_gpu_layers_flags(gpu_layers)?;
     if (no_gpu || backend_forces_cpu) && layers_want_accel {
-        return Err(CliError::ValidationFailed(
-            "--gpu-layers all conflicts with --no-gpu / --backend cpu".into(),
-        ));
+        return Err(CliError::ValidationFailed("--gpu-layers all conflicts with --no-gpu / --backend cpu".into()));
     }
     check_run_backend(backend)?;
-    crate::accel::ensure_available(
-        (gpu || layers_want_accel) && !no_gpu && !layers_force_cpu,
-        &crate::accel::asked_flag(gpu || layers_want_accel, backend),
-    )?;
-    let accel_forced = run_accelerator_forced(
-        gpu,
-        no_gpu || layers_force_cpu,
-        backend,
-        layers_want_accel,
-    );
-    let effective_no_gpu = if gpu {
-        false
-    } else {
-        no_gpu || backend_forces_cpu || layers_force_cpu
-    };
+    let need_accel = (gpu || layers_want_accel) && !no_gpu && !layers_force_cpu;
+    let accel_forced = run_accelerator_forced(gpu, no_gpu || layers_force_cpu, backend, layers_want_accel);
+    let effective_no_gpu = !gpu && (no_gpu || backend_forces_cpu || layers_force_cpu);
+    Ok((need_accel, effective_no_gpu, accel_forced))
+}
+
+/// `apr run`'s accelerator checks returning `(effective_no_gpu, accel_forced)`.
+pub(crate) fn run_accel_plan(gpu: bool, no_gpu: bool, backend: Option<&str>, gpu_layers: Option<&str>) -> Result<(bool, bool), CliError> {
+    let (need_accel, effective_no_gpu, accel_forced) = run_accel_decision(gpu, no_gpu, backend, gpu_layers)?;
+    let (_, layers_want_accel) = parse_gpu_layers_flags(gpu_layers)?;
+    crate::accel::ensure_available(need_accel, &crate::accel::asked_flag(gpu || layers_want_accel, backend))?;
     Ok((effective_no_gpu, accel_forced))
 }
 

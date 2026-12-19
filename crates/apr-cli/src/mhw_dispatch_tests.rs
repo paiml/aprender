@@ -152,6 +152,17 @@ fn mhw_00b_eval_gpu_layers_zero_forces_cpu_device() {
     );
     assert!(crate::run_accelerator_forced(false, false, None, true));
     assert!(!crate::run_accelerator_forced(false, false, None, false));
+    assert!(crate::run_accelerator_forced(
+        false,
+        false,
+        Some("metal"),
+        false
+    ));
+    // Default-build pin through run_accel_decision kills layers_want_accel->false at the call site
+    assert_eq!(
+        crate::run_accel_decision(false, false, None, Some("all")).expect("decision all"),
+        (true, false, true)
+    );
     assert_eq!(
         crate::run_accel_plan(false, true, None, Some("0")).expect("no-gpu+gl0"),
         (true, false)
