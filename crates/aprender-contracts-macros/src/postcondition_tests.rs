@@ -90,7 +90,7 @@ fn wrap_body_rewrites_const_returns_and_uses_async_move() {
         aw_self_err.contains("compile_error"),
         "async &mut-returning fn reading self in predicate must emit compile_error!: {aw_self_err}"
     );
-    let name_pred = quote::quote!(name.len() > 0);
+    let name_pred = quote::quote!((name.len() > 0));
     for sig_src in [
         "async fn g(name: String, x: &mut i32) -> &mut i32 { let _ = name.len(); x }",
         "async fn g2(Wrap(name): Wrap, x: &mut i32) -> &mut i32 { let _ = name.len(); x }",
@@ -99,6 +99,7 @@ fn wrap_body_rewrites_const_returns_and_uses_async_move() {
         "fn g5((name): (String), x: &mut i32) -> &mut i32 { let _ = name.len(); x }",
         "fn g6(((name, _) | (name, _)): (String, u8), x: &mut i32) -> &mut i32 { let _ = name.len(); x }",
         "fn g7(whole @ Wrap(name): Wrap, x: &mut i32) -> &mut i32 { let _ = whole; let _ = name.len(); x }",
+        "fn g8(&name: &i32, x: &mut i32) -> &mut i32 { let _ = name; x }",
     ] {
         let f_param: syn::ItemFn = syn::parse_str(sig_src).unwrap();
         let err = super::wrap_body_for_postcondition(&f_param.sig, &f_param.block, &name_pred)
