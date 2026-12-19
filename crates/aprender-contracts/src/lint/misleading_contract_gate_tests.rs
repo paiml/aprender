@@ -277,8 +277,10 @@ fn async_block_skipped() -> i32 {
 }
 
 extern "Rust" {
-    fn rust_abi_ok(b: BadBuf);
+    fn rust_abi_ok(b: NonRepr);
 }
+
+fn plain_ok(_p: NonRepr) {}
 "#;
     let findings = scan_rust_misleading(rs, "src/mutants.rs");
     assert_eq!(findings.len(), 4, "findings: {findings:?}");
@@ -292,6 +294,7 @@ extern "Rust" {
         .iter()
         .any(|f| f.message.contains("async_block_skipped")));
     assert!(!findings.iter().any(|f| f.message.contains("rust_abi_ok")));
+    assert!(!findings.iter().any(|f| f.message.contains("plain_ok")));
 }
 
 #[test]
