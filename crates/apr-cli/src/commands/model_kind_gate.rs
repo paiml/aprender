@@ -76,8 +76,8 @@ pub(crate) fn refuse_gguf_path(path: &Path, verb: &str) -> Result<(), CliError> 
         Err(reason) => return Err(CliError::ModelLoadFailed(reason)),
     };
     Err(CliError::ModelLoadFailed(format!(
-        "'{arch}' is {kind}: `apr {verb}` takes a BERT cross-encoder APR file, not GGUF. \
-         Use `apr {use_verb}`."
+        "NOT_SUPPORTED: '{arch}' is {kind}: `apr {verb}` takes a BERT cross-encoder APR file, \
+         not GGUF. Use `apr {use_verb}`."
     )))
 }
 

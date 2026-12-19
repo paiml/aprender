@@ -160,20 +160,61 @@ fn load_tensor_data_safetensors(path: &Path) -> Result<TensorDataMap> {
     Ok(result)
 }
 
-/// Load tensor data from GGUF format.
+/// Maximum GGUF file size eligible for full-file quantized dequant fallback in `canary`.
+const CANARY_GGUF_FALLBACK_CAP: u64 = 64 << 20;
+
+fn read_f32_tensor_slice(
+    file: &mut fs::File,
+    data_offset: u64,
+    t: &aprender::format::gguf::reader::GgufTensorMeta,
+) -> Option<(Vec<f32>, Vec<usize>)> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    if t.dtype != 0 {
+        return None;
+    }
+    let elems: usize = t
+        .dims
+        .iter()
+        .try_fold(1usize, |acc, &d| acc.checked_mul(usize::try_from(d).ok()?))?;
+    let byte_len = elems.checked_mul(4)?;
+    if byte_len == 0 || byte_len as u64 > CANARY_GGUF_FALLBACK_CAP {
+        return None;
+    }
+    file.seek(SeekFrom::Start(data_offset.saturating_add(t.offset)))
+        .ok()?;
+    let mut buf = vec![0u8; byte_len];
+    file.read_exact(&mut buf).ok()?;
+    let data = buf
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    Some((data, t.dims.iter().map(|&d| d as usize).collect()))
+}
+
+/// Load tensor data from GGUF format via header-only parse + streaming per-tensor slices (UMD-08).
 fn load_tensor_data_gguf(path: &Path) -> Result<TensorDataMap> {
-    use aprender::format::gguf::reader::GgufReader;
-
-    let data = fs::read(path)?;
-    let reader = GgufReader::from_bytes(data)
+    let header = super::model_header::gguf_header(path)
         .map_err(|e| CliError::ValidationFailed(format!("Failed to parse GGUF: {e}")))?;
-
+    let file_len = fs::metadata(path)?.len();
+    if header.tensors.iter().any(|t| t.dtype != 0) && file_len <= CANARY_GGUF_FALLBACK_CAP {
+        let reader = aprender::format::gguf::reader::GgufReader::from_bytes(fs::read(path)?)
+            .map_err(|e| CliError::ValidationFailed(format!("Failed to parse GGUF: {e}")))?;
+        return Ok(reader
+            .tensors
+            .iter()
+            .filter_map(|t| {
+                reader
+                    .get_tensor_f32(&t.name)
+                    .ok()
+                    .map(|v| (t.name.clone(), v))
+            })
+            .collect());
+    }
+    let mut file = fs::File::open(path)?;
     let mut result = BTreeMap::new();
-    let tensor_names: Vec<String> = reader.tensors.iter().map(|t| t.name.clone()).collect();
-
-    for name in &tensor_names {
-        if let Ok((f32_data, shape)) = reader.get_tensor_f32(name) {
-            result.insert(name.clone(), (f32_data, shape));
+    for t in &header.tensors {
+        if let Some(entry) = read_f32_tensor_slice(&mut file, header.data_offset as u64, t) {
+            result.insert(t.name.clone(), entry);
         }
     }
     Ok(result)
