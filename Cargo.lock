@@ -389,7 +389,6 @@ dependencies = [
 name = "aprender-cbtop"
 version = "0.80.0"
 dependencies = [
- "anyhow",
  "aprender-build-sha",
  "aprender-common",
  "aprender-compute",
@@ -401,7 +400,6 @@ dependencies = [
  "crossterm 0.28.1",
  "dirs",
  "libc",
- "pollster",
  "proptest",
  "serde",
  "serde_json",
@@ -418,15 +416,12 @@ dependencies = [
  "aprender-build-sha",
  "aprender-gpu",
  "clap",
- "colored",
- "comfy-table 7.1.4",
  "num_cpus",
  "proptest",
  "serde",
  "serde-saphyr",
  "serde_json",
  "tempfile",
- "thiserror 2.0.18",
  "which 7.0.3",
 ]
 
@@ -1485,6 +1480,7 @@ dependencies = [
  "crossterm 0.28.1",
  "dhat",
  "futures",
+ "getrandom 0.3.4",
  "glob",
  "half",
  "http-body-util",
