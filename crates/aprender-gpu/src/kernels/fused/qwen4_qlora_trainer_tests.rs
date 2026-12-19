@@ -12,8 +12,14 @@ fn qlora_hyperparams_default_matches_qwen4_contract() {
 
 #[test]
 fn qlora_hyperparams_rejects_invalid_domains() {
-    // Inclusive boundary accepts: beta1=0.0, beta2=0.0, weight_decay=0.0, lora_rank=65_535.
+    // Inclusive boundary accepts: beta1=0.0, beta2=0.0, weight_decay=0.0, lora_rank=1 and 65_535.
+    assert!(QloraHyperparams::new(1e-3, 0.0, 0.0, 1e-8, 0.0, 32.0, 1).is_ok());
     assert!(QloraHyperparams::new(1e-3, 0.0, 0.0, 1e-8, 0.0, 32.0, 65_535).is_ok());
+    // Negative lr/eps/lora_alpha rejected (kills `v > 0.0 -> v != 0.0`).
+    assert!(QloraHyperparams::new(-1e-3, 0.9, 0.999, 1e-8, 0.0, 32.0, 16).is_err());
+    assert!(QloraHyperparams::new(1e-3, 0.9, 0.999, -1e-8, 0.0, 32.0, 16).is_err());
+    assert!(QloraHyperparams::new(1e-3, 0.9, 0.999, 1e-8, 0.0, -32.0, 16).is_err());
+    assert!(QloraHyperparams::new(1e-3, 0.9, 1.0, 1e-8, 0.0, 32.0, 16).is_err());
     assert!(QloraHyperparams::new(0.0, 0.9, 0.999, 1e-8, 0.0, 32.0, 16).is_err());
     assert!(QloraHyperparams::new(f32::NAN, 0.9, 0.999, 1e-8, 0.0, 32.0, 16).is_err());
     assert!(QloraHyperparams::new(f32::INFINITY, 0.9, 0.999, 1e-8, 0.0, 32.0, 16).is_err());
@@ -39,6 +45,10 @@ fn mse_loss_and_grad_matches_hand_computed_values() {
     // (2/2) * (pred - target) = [2.0, -2.0]
     assert!((grad[0] - 2.0).abs() < 1e-6);
     assert!((grad[1] + 2.0).abs() < 1e-6);
+    // n=1 has scale = 2.0 != 1.0 (kills `grad.push(scale * d) -> grad.push(d)`).
+    let (loss1, grad1) = mse_loss_and_grad(&[3.0], &[1.0]).expect("mse n=1");
+    assert!((loss1 - 4.0).abs() < 1e-6, "loss1={loss1}");
+    assert!((grad1[0] - 4.0).abs() < 1e-6, "grad1={grad1:?}");
     assert!(mse_loss_and_grad(&[], &[]).is_err());
     assert!(mse_loss_and_grad(&[1.0], &[1.0, 2.0]).is_err());
 }
