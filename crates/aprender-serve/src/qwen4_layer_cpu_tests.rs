@@ -526,3 +526,57 @@ fn qwen4_layer_router_refusal_rolls_the_state_back() {
         assert_eq!(again, fresh, "qsa={qsa}");
     }
 }
+
+#[test]
+fn qwen4_layer_step_with_ple_runs_ple_before_attn_and_validates_output() {
+    let fx = tiny();
+    let x = &fx.inputs()[0];
+    let mut w = fx.weights(false);
+    w.has_ple = true;
+
+    // Applying a PLE residual transform via layer_step_with_ple must match calling
+    // layer_step on the already-transformed streams (proving PLE runs before hc_attn).
+    let shifted: Vec<f32> = x.iter().map(|v| v + 0.25).collect();
+    let mut st_ple = LayerState::cold(&fx.cfg, &w.mixer);
+    let out_ple = layer_step_with_ple(
+        &fx.cfg,
+        &w,
+        &mut st_ple,
+        x,
+        Some(|s: &[f32]| Ok(s.iter().map(|v| v + 0.25).collect())),
+    )
+    .expect("PLE layer_step_with_ple must succeed");
+
+    let mut w_no_ple = fx.weights(false);
+    w_no_ple.has_ple = false;
+    let mut st_ref = LayerState::cold(&fx.cfg, &w_no_ple.mixer);
+    let out_ref = layer_step(&fx.cfg, &w_no_ple, &mut st_ref, &shifted).expect("ref");
+    assert_eq!(out_ple, out_ref);
+    assert_eq!(format!("{st_ple:?}"), format!("{st_ref:?}"));
+
+    // Unexpected PLE on non-PLE layer is refused before mutating state.
+    let err_unexp = layer_step_with_ple(
+        &fx.cfg,
+        &w_no_ple,
+        &mut st_ref,
+        x,
+        Some(|s: &[f32]| Ok(s.to_vec())),
+    )
+    .expect_err("non-PLE layer must reject PLE transform");
+    assert!(err_unexp.contains("non-PLE"));
+
+    // Wrong output length or non-finite PLE output is refused before mutating state.
+    let before = format!("{st_ple:?}");
+    assert!(
+        layer_step_with_ple(&fx.cfg, &w, &mut st_ple, x, Some(|_: &[f32]| Ok(vec![0.0]))).is_err()
+    );
+    assert!(layer_step_with_ple(
+        &fx.cfg,
+        &w,
+        &mut st_ple,
+        x,
+        Some(|s: &[f32]| Ok(vec![f32::NAN; s.len()]))
+    )
+    .is_err());
+    assert_eq!(before, format!("{st_ple:?}"));
+}
