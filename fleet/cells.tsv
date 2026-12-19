@@ -1,4 +1,4 @@
-# measured 2026-12-19T08:00:22Z
+# measured 2026-12-19T08:15:22Z
 lambda-labs	apr	RED	behind (installed v0.76.1@1ef3151, target v0.80.0@0c936fc)
 lambda-labs	pv	RED	behind (installed v0.76.1@1ef3151, target v0.80.0@0c936fc)
 lambda-labs	forjar	RED	behind (installed nightly@2eae097, target v1.35.1@2d1881a)
@@ -18,9 +18,9 @@ gx10	bashrs	GREEN	ok (installed v7.6.0@f696aa6, target v7.6.0@f696aa6)
 gx10	pmat	RED	behind (installed v3.54.0@74133fe, target v3.56.0@a589b9b)
 gx10	pzsh	GREEN	no-sha (installed nightly@b42cbbc, target nightly@b42cbbc)
 gx10	copia	GREEN	no-sha (installed nightly@d44c12a, target nightly@d44c12a)
-gx10	rmedia	RED	mirror-unreachable (installed v-rmedia-cli-0.9.8@9305f25, target -)
+gx10	rmedia	RED	behind (installed v-rmedia-cli-0.9.8@9305f25, target v-rmedia-cli-0.9.13@1219198)
 gx10	apex	GREEN	ok (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.4@7f503e9)
-gx10	rmedia-courier	RED	mirror-unreachable (installed v-rmedia-cli-0.9.8@9305f25, target -)
+gx10	rmedia-courier	RED	behind (installed v-rmedia-cli-0.9.8@9305f25, target v-rmedia-cli-0.9.13@1219198)
 gx10	ollama	GREEN	ok (installed 0.40.24, target v0.40.24)
 gx10	llama.cpp	GREEN	ok (installed b13501, target b13501)
 yoga	*	RED	unreachable (installed -, target -)
