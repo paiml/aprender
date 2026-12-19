@@ -88,7 +88,7 @@ shapes:
       - {path: mhw:notRunReason, minCount: 1, maxCount: 1, minLength: 5}
 YAML
     fi
-    [ ! -f "$SHAPES" ] || (grep -q 'path: mhw:cosine,.*minInclusive: 0.999,' "$SHAPES" && grep -q 'path: mhw:speedupVsLlamaCpp,.*minInclusive: 1.2}' "$SHAPES") || { echo "SELF-TEST FAIL: threshold" >&2; return 1; }
+    [ ! -f "$SHAPES" ] || (grep -q 'path: mhw:cosine,.*minInclusive: 0.999,' "$SHAPES" && grep -q 'path: mhw:speedupVsLlamaCpp,.*minInclusive: 1.2}' "$SHAPES" && grep -q 'path: mhw:backend,.*in: \["cuda", "wgpu", "metal", "rocm", "hybrid", "distributed"\]' "$SHAPES" && grep -q 'path: mhw:status,.*in: \["PASS", "NOT_RUN"\]' "$SHAPES") || { echo "SELF-TEST FAIL: shape pins" >&2; return 1; }
     nt="$d/out.nt"
     printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4","receipt_sha256":"%s","host":"a","fallback_used":false,"cosine":0.999,"top1_match":true,"speedup_vs_llama_cpp":1.2}\n' "$sha" >"$d/pass.json"
     printf '{"backend":"rocm","status":"NOT_RUN","apr_sha":"0123456789abcdef0123456789abcdef01234567","receipt_sha256":"%s","host":"offline","fallback_used":false,"not_run_reason":"abcde"}\n' "$sha" >"$d/notrun.json"
@@ -126,7 +126,7 @@ YAML
         jq -c "del(.$k)" "$d/pass.json" >"$d/mut-shape.json"
         emit_nt "$nt" "$d/mut-shape.json" && validate_nt "$nt" >/dev/null 2>&1; check_case "mutant-missing-$k" 1 "$?" || return 1
     done
-    for expr in '.apr_sha="A5865C4"' '.apr_sha="g5865c4075"' '.backend="cpu"' '.backend="bogus"' '.receipt_sha256="abcdef12"' '.receipt_sha256="'"${sha#a}"'"' '.receipt_sha256="'"$sha"'a"' '.receipt_sha256="A'"${sha#a}"'"' '.receipt_sha256="g'"${sha#a}"'"' '.receipt_sha256="_'"${sha#a}"'"'; do jq -c "$expr" "$d/pass.json" >"$d/mut-shape.json"; emit_nt "$nt" "$d/mut-shape.json" && validate_nt "$nt" >/dev/null 2>&1; check_case "mutant-fmt" 1 "$?" || return 1; done
+    for expr in '.apr_sha="A5865C4"' '.apr_sha="g5865c4075"' '.backend="cpu"' '.backend="bogus"' '.status="FAIL"' '.receipt_sha256="abcdef12"' '.receipt_sha256="'"${sha#a}"'"' '.receipt_sha256="'"$sha"'a"' '.receipt_sha256="A'"${sha#a}"'"' '.receipt_sha256="g'"${sha#a}"'"' '.receipt_sha256="_'"${sha#a}"'"'; do jq -c "$expr" "$d/pass.json" >"$d/mut-shape.json"; emit_nt "$nt" "$d/mut-shape.json" && validate_nt "$nt" >/dev/null 2>&1; check_case "mutant-fmt" 1 "$?" || return 1; done
     emit_nt "$nt" "$d/mut-inj.json" >/dev/null 2>&1; rc=$?
     check_case "mutant-string-cosine-injection" 2 "$rc" || return 1
     validate_nt "$d/empty.nt" >/dev/null 2>&1; rc=$?
