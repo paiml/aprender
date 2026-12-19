@@ -150,8 +150,9 @@ fn lean_isolation_forbids_spec_importing_proofs_but_allows_challenge_sorry() {
     )
     .expect("write parent Proofs leaky");
     let nested_findings = check_lean_spec_isolation(&dir.path().join("Proofs/repo/lean"));
-    assert!(
-        nested_findings.len() == 1,
+    assert_eq!(
+        nested_findings.len(),
+        1,
         "parent Proofs/ dir must not exempt Spec/Leaky.lean: {nested_findings:?}"
     );
 
@@ -229,6 +230,9 @@ fn catches_tests_mod_second_token_scalar_refs_seq_equations_list_paths_and_tab_i
     assert!(is_test_only_path("crates/foo/tests"));
     assert!(is_test_only_path("tests.rs"));
     assert!(is_test_only_path("crates/foo/ops_tests.rs:42"));
+    assert!(is_test_only_path("crates/foo/src/ops_tests.rs:42:7"));
+    assert!(is_test_only_path(r"C:\repo\src\ops_tests.rs"));
+    assert!(!is_test_only_path("crates/foo/src/ops_tests.rs:abc"));
     assert!(is_test_only_path("see tests/foo.rs for details"));
     for non_test in [
         "contests",

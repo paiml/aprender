@@ -15,8 +15,8 @@ fn is_test_only_token(raw_tok: &str) -> bool {
     let tok = raw_tok.trim_matches(|c| matches!(c, '"' | '\'' | '`' | '(')).trim_end_matches([',', ';', '.', ')']);
     if tok.contains("://") || tok.is_empty() { return false; }
     if tok.starts_with("tests::") || tok.contains("::tests::") || tok.ends_with("::tests") { return true; }
-    let base = tok.split("::").next().unwrap_or(tok);
-    let base = match base.rfind(':') { Some(i) if base[i + 1..].chars().next().is_some_and(|c| c.is_ascii_digit()) => &base[..i], _ => base };
+    let mut base = tok.split("::").next().unwrap_or(tok);
+    while let Some((h, t)) = base.rsplit_once(':') { if !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()) { base = h; } else { break; } }
     let norm = base.replace('\\', "/");
     norm == "tests" || norm.ends_with("/tests") || norm.starts_with("tests/") || norm.contains("/tests/")
         || norm.ends_with("_tests.rs") || norm.ends_with("_test.rs") || norm.ends_with("/tests.rs") || norm == "tests.rs"
