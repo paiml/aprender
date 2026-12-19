@@ -6,8 +6,10 @@
 //! rather than falling back to inert free-form YAML.
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::path::Path;
 
 fn is_yaml_printable(c: char) -> bool {
     let cp = u32::from(c);
@@ -158,7 +160,166 @@ pub struct EntityStyleValidation {
     pub errors: Vec<String>,
 }
 
-/// Validate a YAML string against its declared [`EntityStyle`].
+#[rustfmt::skip]
+fn is_vacuous_value(v: &serde_yaml::Value) -> bool {
+    match v {
+        serde_yaml::Value::Null => true,
+        serde_yaml::Value::String(s) => s.trim().is_empty(),
+        serde_yaml::Value::Sequence(seq) => seq.is_empty() || seq.iter().all(is_vacuous_value),
+        serde_yaml::Value::Mapping(m) => m.is_empty() || m.values().all(is_vacuous_value),
+        _ => false,
+    }
+}
+
+#[rustfmt::skip]
+fn contains_placeholder(v: &serde_yaml::Value) -> bool {
+    match v {
+        serde_yaml::Value::String(s) => {
+            let lo = s.to_ascii_lowercase();
+            lo.contains("replace with") || lo.contains("placeholder")
+                || matches!(lo.trim(), "todo" | "tbd" | "fixme")
+                || lo.starts_with("todo:") || lo.starts_with("tbd:") || lo.starts_with("fixme:")
+        }
+        serde_yaml::Value::Sequence(seq) => seq.iter().any(contains_placeholder),
+        serde_yaml::Value::Mapping(m) => m.values().any(contains_placeholder),
+        _ => false,
+    }
+}
+
+/// Artifact-byte binding verification report (`PV-ENT-02`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[rustfmt::skip]
+pub struct ArtifactBindingReport { pub passed: bool, pub matched: Vec<(String, String)>, pub errors: Vec<String> }
+
+#[rustfmt::skip]
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    if bytes.is_empty() { return Err(format!("artifact is empty (0 bytes): {}", path.display())); }
+    let mut h = Sha256::new(); h.update(&bytes); Ok(format!("{:x}", h.finalize()))
+}
+
+#[rustfmt::skip]
+fn collect_glob_matches(root: &Path, pat: &str, out: &mut Vec<std::path::PathBuf>) {
+    let (dir_rel, file_pat) = pat.rsplit_once('/').unwrap_or(("", pat));
+    let dir = if dir_rel.is_empty() { root.to_path_buf() } else { root.join(dir_rel) };
+    let Ok(rd) = std::fs::read_dir(&dir) else { return };
+    let (prefix, suffix) = file_pat.split_once('*').unwrap_or((file_pat, ""));
+    for p in rd.flatten().map(|e| e.path()).filter(|p| p.is_file()) {
+        if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(prefix) && n.ends_with(suffix) && n.len() >= prefix.len() + suffix.len()) { out.push(p); }
+    }
+}
+
+#[rustfmt::skip]
+fn extract_artifact_specs(map: &serde_yaml::Mapping) -> Vec<String> {
+    match map.get(serde_yaml::Value::String("artifact".to_string())) {
+        Some(serde_yaml::Value::String(s)) if !s.trim().is_empty() => vec![s.trim().to_string()],
+        Some(serde_yaml::Value::Sequence(seq)) => seq.iter().filter_map(|i| i.as_str().map(str::trim).filter(|s| !s.is_empty())).map(ToString::to_string).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn resolve_artifact_spec(
+    spec: &str,
+    workspace_root: &Path,
+    canon_root: &Path,
+    matched: &mut Vec<(String, String)>,
+    errors: &mut Vec<String>,
+) {
+    let p = Path::new(spec);
+    if p.is_absolute()
+        || p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        errors.push(format!("artifact path escapes workspace: `{spec}`"));
+        return;
+    }
+    let mut files = Vec::new();
+    if spec.contains('*') {
+        collect_glob_matches(workspace_root, spec, &mut files);
+        files.sort();
+    } else if workspace_root.join(p).is_file() {
+        files.push(workspace_root.join(p));
+    }
+    if files.is_empty() {
+        errors.push(format!(
+            "artifact binding matched 0 on-disk files: `{spec}`"
+        ));
+        return;
+    }
+    for f in files {
+        match std::fs::canonicalize(&f) {
+            Ok(cf) if cf.starts_with(canon_root) => {}
+            _ => {
+                errors.push(format!("artifact symlink escapes workspace: `{spec}`"));
+                continue;
+            }
+        }
+        let rel = f
+            .strip_prefix(workspace_root)
+            .unwrap_or(&f)
+            .to_string_lossy()
+            .replace('\\', "/");
+        match sha256_file(&f) {
+            Ok(digest) => matched.push((rel, digest)),
+            Err(e) => errors.push(e),
+        }
+    }
+}
+
+/// Resolve top-level `artifact:` entries against `workspace_root` and SHA-256-hash real bytes.
+/// Fails closed on missing `artifact:`, path/symlink traversal, 0-byte files, digest mismatch, or 0 matches.
+#[must_use]
+pub fn verify_artifact_binding(yaml: &str, workspace_root: &Path) -> ArtifactBindingReport {
+    let Ok(serde_yaml::Value::Mapping(map)) = serde_yaml::from_str::<serde_yaml::Value>(yaml)
+    else {
+        return ArtifactBindingReport {
+            passed: false,
+            matched: Vec::new(),
+            errors: vec!["contract root must be a valid YAML mapping".to_string()],
+        };
+    };
+    let specs = extract_artifact_specs(&map);
+    if specs.is_empty() {
+        return ArtifactBindingReport {
+            passed: false,
+            matched: Vec::new(),
+            errors: vec!["missing non-empty top-level `artifact:` binding".to_string()],
+        };
+    }
+    let Ok(canon_root) = std::fs::canonicalize(workspace_root) else {
+        return ArtifactBindingReport {
+            passed: false,
+            matched: Vec::new(),
+            errors: vec![format!(
+                "invalid workspace root: {}",
+                workspace_root.display()
+            )],
+        };
+    };
+    let (mut matched, mut errors) = (Vec::new(), Vec::new());
+    for spec in &specs {
+        resolve_artifact_spec(spec, workspace_root, &canon_root, &mut matched, &mut errors);
+    }
+    if let Some(expected) = map
+        .get(serde_yaml::Value::String("artifact_sha256".to_string()))
+        .and_then(serde_yaml::Value::as_str)
+    {
+        for (rel, got) in &matched {
+            if got != expected.trim() {
+                errors.push(format!(
+                    "digest mismatch for `{rel}`: expected {expected}, got {got}"
+                ));
+            }
+        }
+    }
+    ArtifactBindingReport {
+        passed: errors.is_empty() && !matched.is_empty(),
+        matched,
+        errors,
+    }
+}
+
+/// Validate a YAML string against its declared [`EntityStyle`] (rejects YAML theater).
 #[must_use]
 pub fn validate_entity_yaml(style: EntityStyle, yaml: &str) -> EntityStyleValidation {
     let parsed: Result<serde_yaml::Value, _> = serde_yaml::from_str(yaml);
@@ -193,6 +354,19 @@ pub fn validate_entity_yaml(style: EntityStyle, yaml: &str) -> EntityStyleValida
             style.as_str(),
             kind_val.unwrap_or("<missing>")
         ));
+    }
+    for &req in style.required_sections() {
+        if let Some(val) = map.get(serde_yaml::Value::String(req.to_string())) {
+            if is_vacuous_value(val) {
+                errors.push(format!(
+                    "required section `{req}` is empty/null (YAML theater forbidden)"
+                ));
+            } else if contains_placeholder(val) {
+                errors.push(format!(
+                    "required section `{req}` contains placeholder text (YAML theater forbidden)"
+                ));
+            }
+        }
     }
 
     EntityStyleValidation {

@@ -1,20 +1,95 @@
-//! Falsification tests for #8971 PV-1 (extensible natural-entity contract styles).
+//! Falsification tests for PV-1 / PV-ENT-02 (extensible natural-entity styles & anti-YAML-theater).
 
-use crate::entity_style::{validate_entity_yaml, EntityStyle};
+use crate::entity_style::{validate_entity_yaml, verify_artifact_binding, EntityStyle};
+
+fn populated_contract(style: EntityStyle) -> String {
+    let mut out = format!(
+        "metadata:\n  id: demo-v1\n  version: \"1.0.0\"\n  kind: {}\n",
+        style.as_str()
+    );
+    for &sec in style.required_sections() {
+        if sec == "metadata" {
+            continue;
+        }
+        if sec == "falsification_tests" {
+            out.push_str(
+                "falsification_tests:\n  - id: F-001\n    rule: \"digest matches\"\n    prediction: \"tampered byte exits 1\"\n",
+            );
+        } else {
+            out.push_str(&format!("{sec}:\n  value: \"pinned-real-spec\"\n"));
+        }
+    }
+    out
+}
 
 #[test]
-fn pv1_every_built_in_style_scaffold_passes_its_own_validator() {
+fn pv_ent_02_unfilled_scaffolds_fail_and_populated_contracts_pass() {
     for style in EntityStyle::ALL {
         assert_eq!(EntityStyle::parse(style.as_str()), Some(style));
-        let yaml = style.scaffold_yaml("demo-v1");
-        let res = validate_entity_yaml(style, &yaml);
+        let scaffold = style.scaffold_yaml("demo-v1");
+        let parsed: serde_yaml::Value =
+            serde_yaml::from_str(&scaffold).expect("scaffold must be syntactically valid YAML");
+        assert!(parsed.is_mapping());
+        let res = validate_entity_yaml(style, &scaffold);
         assert!(
-            res.passed,
-            "scaffold for {} failed: missing={:?} errors={:?}",
-            style.as_str(),
-            res.missing_sections,
-            res.errors
+            !res.passed,
+            "unfilled scaffold for {} must fail YAML-theater check",
+            style.as_str()
         );
+        assert!(res.errors.iter().any(|e| e.contains("YAML theater")));
+
+        let real = populated_contract(style);
+        let ok = validate_entity_yaml(style, &real);
+        assert!(
+            ok.passed,
+            "populated contract for {} failed: missing={:?} errors={:?}",
+            style.as_str(),
+            ok.missing_sections,
+            ok.errors
+        );
+    }
+}
+
+#[test]
+fn pv_ent_02_rejects_empty_null_and_placeholder_mutants() {
+    for bad_base in [
+        "base_pin: {}\n",
+        "base_pin: []\n",
+        "base_pin: null\n",
+        "base_pin: \"   \"\n",
+        "base_pin: [null, \"\"]\n",
+        "base_pin:\n  a: null\n  b: \"\"\n",
+        "base_pin: \"replace with pinned image\"\n",
+        "base_pin: \"TODO\"\n",
+        "base_pin: \"todo: fill in\"\n",
+        "base_pin: \"TBD\"\n",
+        "base_pin: \"TBD: pin later\"\n",
+        "base_pin: \"FIXME\"\n",
+        "base_pin: \"fixme: digest\"\n",
+        "base_pin: [\"ok\", \"TODO\"]\n",
+        "base_pin:\n  ok: \"real\"\n  nested: \"placeholder value\"\n",
+    ] {
+        let yaml = format!(
+            "metadata:\n  id: d\n  kind: dockerfile\n{bad_base}non_root_user: app\nfalsification_tests:\n  - id: F-1\n    rule: non-root\n"
+        );
+        let res = validate_entity_yaml(EntityStyle::Dockerfile, &yaml);
+        assert!(
+            !res.passed,
+            "vacuous/placeholder mutant `{bad_base}` MUST fail"
+        );
+        assert!(res.errors.iter().any(|e| e.contains("base_pin")));
+    }
+
+    // Mixed non-vacuous sequence/map (one null + one real) MUST pass (kills `all` -> `any` in is_vacuous_value).
+    for ok_base in [
+        "base_pin: [null, \"debian@sha256:abc\"]\n",
+        "base_pin:\n  a: null\n  b: \"debian@sha256:abc\"\n",
+    ] {
+        let yaml = format!(
+            "metadata:\n  id: d\n  kind: dockerfile\n{ok_base}non_root_user: app\nfalsification_tests:\n  - id: F-1\n    rule: non-root\n"
+        );
+        let res = validate_entity_yaml(EntityStyle::Dockerfile, &yaml);
+        assert!(res.passed, "mixed valid `{ok_base}` should pass: {res:?}");
     }
 }
 
@@ -27,12 +102,13 @@ metadata:
 base_pin: "debian:bookworm@sha256:abc"
 falsification_tests:
   - id: F-001
+    rule: "non-root"
 "#;
     let res = validate_entity_yaml(EntityStyle::Dockerfile, missing_user);
     assert!(!res.passed);
     assert_eq!(res.missing_sections, vec!["non_root_user".to_string()]);
 
-    let wrong_kind = EntityStyle::Kernel.scaffold_yaml("wrong");
+    let wrong_kind = populated_contract(EntityStyle::Kernel);
     let res2 = validate_entity_yaml(EntityStyle::Dockerfile, &wrong_kind);
     assert!(!res2.passed);
     assert!(res2.errors.iter().any(|e| e.contains("metadata.kind")));
@@ -56,11 +132,82 @@ fn pv1_scaffold_escapes_yaml_special_chars_in_contract_id() {
         "a\u{2029}b",
     ] {
         let yaml = EntityStyle::Kernel.scaffold_yaml(special);
-        let res = validate_entity_yaml(EntityStyle::Kernel, &yaml);
-        assert!(
-            res.passed,
-            "special contract_id {special:?} produced invalid YAML:\n{yaml}\nerrors={:?}",
-            res.errors
+        let doc: serde_yaml::Value =
+            serde_yaml::from_str(&yaml).expect("special contract_id must produce valid YAML");
+        assert_eq!(
+            doc.get("metadata")
+                .and_then(|m| m.get("id"))
+                .and_then(serde_yaml::Value::as_str),
+            Some(special)
         );
+    }
+}
+
+#[test]
+fn pv_ent_02_verify_artifact_binding_hashes_real_bytes_and_fails_closed() {
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(ws.path().join("docker/sub.wgsl")).unwrap();
+    std::fs::write(ws.path().join("docker/Dockerfile"), b"abc").unwrap();
+    std::fs::write(ws.path().join("docker/empty.wgsl"), b"").unwrap();
+    std::fs::write(ws.path().join("docker/ab.wgsl"), b"xyz").unwrap();
+    std::fs::write(ws.path().join("docker/abb.wgsl"), b"abc").unwrap();
+
+    let abc_sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    // Single exact file + matching expected digest
+    let r1 = verify_artifact_binding(
+        &format!("artifact: docker/Dockerfile\nartifact_sha256: {abc_sha}\n"),
+        ws.path(),
+    );
+    assert!(r1.passed, "{r1:?}");
+    assert_eq!(
+        r1.matched,
+        vec![("docker/Dockerfile".to_string(), abc_sha.to_string())]
+    );
+
+    // Mismatched expected digest MUST fail (tamper detection)
+    let bad_sha = verify_artifact_binding(
+        "artifact: docker/Dockerfile\nartifact_sha256: 0000000000000000000000000000000000000000000000000000000000000000\n",
+        ws.path(),
+    );
+    assert!(!bad_sha.passed);
+    assert!(bad_sha.errors.iter().any(|e| e.contains("digest mismatch")));
+
+    // 0-byte artifact MUST fail
+    let empty = verify_artifact_binding("artifact: docker/empty.wgsl\n", ws.path());
+    assert!(!empty.passed);
+    assert!(empty.errors.iter().any(|e| e.contains("0 bytes")));
+
+    // Glob overlap guard: `ab*b.wgsl` matches `abb.wgsl` (len 8 >= 2+6) and NOT `ab.wgsl` (len 7 < 8)
+    // and skips directory `sub.wgsl` (kills overlap guard + is_file() mutants).
+    let r_glob = verify_artifact_binding("artifact:\n  - docker/ab*b.wgsl\n", ws.path());
+    assert!(r_glob.passed, "{r_glob:?}");
+    assert_eq!(r_glob.matched.len(), 1);
+    assert_eq!(r_glob.matched[0].0, "docker/abb.wgsl");
+
+    // Symlink escape outside workspace MUST fail
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        std::fs::write(&secret, b"topsecret").unwrap();
+        std::os::unix::fs::symlink(&secret, ws.path().join("docker/link.txt")).unwrap();
+        let sym = verify_artifact_binding("artifact: docker/link.txt\n", ws.path());
+        assert!(!sym.passed, "symlink escape must fail: {sym:?}");
+        assert!(sym.errors.iter().any(|e| e.contains("symlink escapes")));
+    }
+
+    // Anti-vacuity: 0 matched files, missing artifact, path traversal -> ALL hard Fail
+    for bad_yaml in [
+        "metadata:\n  id: x\n",
+        "artifact: \"\"\n",
+        "artifact: []\n",
+        "artifact: docker/nonexistent\n",
+        "artifact: docker/*.nonexistent\n",
+        "artifact: ../escape\n",
+        "artifact: /etc/passwd\n",
+    ] {
+        let rep = verify_artifact_binding(bad_yaml, ws.path());
+        assert!(!rep.passed, "expected failure for `{bad_yaml}`: {rep:?}");
+        assert!(!rep.errors.is_empty());
     }
 }
