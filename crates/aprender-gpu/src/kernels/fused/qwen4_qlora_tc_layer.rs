@@ -107,19 +107,24 @@ impl Qwen4QloraTensorCoreLayer {
     /// Override learning rate and weight decay (for fast convergence tests).
     pub fn set_opt(&mut self, lr: f32, wd: f32) { self.lr = lr; self.wd = wd; }
 
+    fn enqueue_forward_device(&mut self) -> Result<(), GpuError> {
+        let (m, n, k, r, sc) = (self.m, self.n, self.k, self.r, self.scale);
+        let (mut pw, mut ps, mut pw16) = (self.d_w.as_ptr(), self.d_s.as_ptr(), self.d_w_f16.as_ptr());
+        let mut dq_a: [*mut std::ffi::c_void; 3] = [(&raw mut pw).cast(), (&raw mut ps).cast(), (&raw mut pw16).cast()];
+        unsafe { self.stream.launch_kernel(&mut self.dq_mod, "qwen4_nf4_dequant_f16", &self.dq_cfg, &mut dq_a)?; }
+        self.cublas.gemm_f16_to_f32(GemmOp::Trans, GemmOp::NoTrans, n, m, k, 1.0, self.d_w_f16.as_ptr(), k, self.d_x_f16.as_ptr(), k, 0.0, self.d_y.as_ptr(), n)?;
+        self.cublas.gemm_f32(GemmOp::Trans, GemmOp::NoTrans, r, m, k, 1.0, self.d_a.as_ptr(), k, self.d_x.as_ptr(), k, 0.0, self.d_h.as_ptr(), r)?;
+        self.cublas.gemm_f32(GemmOp::Trans, GemmOp::NoTrans, n, m, r, sc, self.d_b.as_ptr(), r, self.d_h.as_ptr(), r, 1.0, self.d_y.as_ptr(), n)?;
+        Ok(())
+    }
+
     /// Enqueue one full QLoRA step (dequant -> fwd -> MSE grad -> bwd dX/dA/dB -> AdamW) with ZERO host sync.
     ///
     /// # Errors
     /// Returns `Err` on CUDA/cuBLAS launch failure or step overflow.
     pub fn enqueue_step_device(&mut self) -> Result<(), GpuError> {
         let (m, n, k, r, sc) = (self.m, self.n, self.k, self.r, self.scale);
-        let (mut pw, mut ps, mut pw16) = (self.d_w.as_ptr(), self.d_s.as_ptr(), self.d_w_f16.as_ptr());
-        let mut dq_a: [*mut std::ffi::c_void; 3] = [(&raw mut pw).cast(), (&raw mut ps).cast(), (&raw mut pw16).cast()];
-        unsafe { self.stream.launch_kernel(&mut self.dq_mod, "qwen4_nf4_dequant_f16", &self.dq_cfg, &mut dq_a)?; }
-        // Forward: Y = X @ W^T + scale * (X @ A^T) @ B^T
-        self.cublas.gemm_f16_to_f32(GemmOp::Trans, GemmOp::NoTrans, n, m, k, 1.0, self.d_w_f16.as_ptr(), k, self.d_x_f16.as_ptr(), k, 0.0, self.d_y.as_ptr(), n)?;
-        self.cublas.gemm_f32(GemmOp::Trans, GemmOp::NoTrans, r, m, k, 1.0, self.d_a.as_ptr(), k, self.d_x.as_ptr(), k, 0.0, self.d_h.as_ptr(), r)?;
-        self.cublas.gemm_f32(GemmOp::Trans, GemmOp::NoTrans, n, m, r, sc, self.d_b.as_ptr(), r, self.d_h.as_ptr(), r, 1.0, self.d_y.as_ptr(), n)?;
+        self.enqueue_forward_device()?;
         // Device MSE grad (F32 + FP16)
         let (mut py, mut pt, mut pdy, mut pdy16, mut mse_sc) = (self.d_y.as_ptr(), self.d_t.as_ptr(), self.d_dy.as_ptr(), self.d_dy_f16.as_ptr(), 2.0f32 / (m as f32 * n as f32));
         let mut mse_a: [*mut std::ffi::c_void; 5] = [(&raw mut py).cast(), (&raw mut pt).cast(), (&raw mut pdy).cast(), (&raw mut pdy16).cast(), (&raw mut mse_sc).cast()];
@@ -154,15 +159,17 @@ impl Qwen4QloraTensorCoreLayer {
         let mut ca: [*mut std::ffi::c_void; 2] = [(&raw mut px).cast(), (&raw mut px16).cast()];
         unsafe { self.stream.launch_kernel(&mut self.cast_mod, "qwen4_f32_to_f16", &self.cast_cfg, &mut ca)?; }
         self.stream.synchronize()?;
-        let t0 = std::time::Instant::now();
-        self.enqueue_step_device()?;
-        self.stream.synchronize()?;
         let mut y = vec![0.0f32; mu * nu];
+        self.enqueue_forward_device()?;
+        self.stream.synchronize()?;
         self.d_y.copy_to_host(&mut y)?;
         let (loss_initial, _) = mse_loss_and_grad(&y, target).map_err(|e| GpuError::InvalidLaunchConfig(e.into()))?;
-        for _ in 1..steps { self.enqueue_step_device()?; }
+        let t0 = std::time::Instant::now();
+        for _ in 0..steps { self.enqueue_step_device()?; }
         self.stream.synchronize()?;
         let elapsed_s = t0.elapsed().as_secs_f64().max(1e-9);
+        self.enqueue_forward_device()?;
+        self.stream.synchronize()?;
         self.d_y.copy_to_host(&mut y)?;
         let (loss_final, _) = mse_loss_and_grad(&y, target).map_err(|e| GpuError::InvalidLaunchConfig(e.into()))?;
         Ok(QloraRunSummary { steps, loss_initial, loss_final, elapsed_s })

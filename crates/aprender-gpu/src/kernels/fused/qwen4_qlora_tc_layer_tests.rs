@@ -11,6 +11,13 @@ fn estimate_tc_qlora_vram_bytes_matches_hand_computed_qwen4_layer() {
     // total = 37,027,840 (~35.3 MiB vs bitsandbytes 109.7 MB!)
     let vram = estimate_tc_qlora_vram_bytes(512, 2048, 2048, 16);
     assert_eq!(vram, 37_027_840);
+    // Distinct (m, n, k, r) = (32, 128, 256, 8) kills dimension swaps in VRAM formula.
+    let vram2 = estimate_tc_qlora_vram_bytes(32, 128, 256, 8);
+    let expected2 = (128 * 128 + 128 * 4 * 4)
+        + (128 * 256 * 2)
+        + ((2 * (32 * 256 + 32 * 128) + 32 * 128) * 4 + (32 * 256 + 32 * 128) * 2)
+        + (4 * (8 * 256 + 128 * 8) * 4 + 2 * 32 * 8 * 4);
+    assert_eq!(vram2, expected2);
 }
 
 #[cfg(feature = "cuda")]
@@ -42,6 +49,13 @@ fn qwen4_qlora_tc_layer_converges_50_steps_on_cuda_with_frozen_nf4() {
         Qwen4QloraTensorCoreLayer::new(&ctx, m, n, k, &w_nf4, &scales, &init_a, &init_b, hp)
             .expect("tc layer");
     layer.set_opt(1e-2, 0.0);
+    // 1-step check proves loss_final is evaluated AFTER the AdamW update (not before).
+    let s1 = layer.run_steps_mse(&x, &target, 1).expect("run 1 step");
+    assert_eq!(s1.steps, 1);
+    assert!(
+        s1.loss_final < s1.loss_initial,
+        "1-step QLoRA must reduce loss_final below loss_initial: {s1:?}"
+    );
     let summary = layer.run_steps_mse(&x, &target, 50).expect("run 50 steps");
     assert_eq!(summary.steps, 50);
     assert!(

@@ -103,8 +103,6 @@ pub use fused::{
 };
 #[cfg(feature = "cuda")]
 pub use fused::{Qwen4QloraLayer, Qwen4QloraTensorCoreLayer};
-#[cfg(feature = "cuda")]
-pub use fused::{Qwen4QloraLayer, Qwen4QloraTensorCoreLayer};
 pub use gdn::{
     CausalConv1dSiluKernel, DecodeAttention256Kernel, DeltaRuleRecurrenceKernel,
     GatedRmsNormKernel, GdnGatesKernel, KvRowScatterIndirectKernel, PartialNeoxRopeKernel,
