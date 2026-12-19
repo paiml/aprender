@@ -690,22 +690,32 @@ pub fn blk_trailing_std() -> i32 { 0 }
 
 #[contract("demo-v1", equation = "m3")]
 pub fn grouped_glob_std() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "m4")]
+pub fn grouped_crate_std() -> i32 { 0 }
 "#,
     )
     .unwrap();
 
     // S-1: trailing `use` inside plain block `{ call(); use std::cmp::...; }`
     // S-2: trailing `use` inside inline `mod { fn t() { call(); } use std::cmp::...; }`
-    // F-4: grouped glob `use super::{*};` inheriting parent `std::cmp::grouped_glob_std`
+    // F-4/S-3: grouped globs `use super::{*};` and `use crate::{*};` inheriting parent std imports
     std::fs::write(
         root.join("crates/demo/tests/s1_s2_f4.rs"),
         r#"
 use std::cmp::grouped_glob_std;
+use std::cmp::grouped_crate_std;
 
 mod m_grouped {
     use super::{*};
     #[test]
     fn t() { let _ = grouped_glob_std(1, 2); }
+}
+
+mod m_grouped_crate {
+    use crate::{*};
+    #[test]
+    fn t() { let _ = grouped_crate_std(1, 2); }
 }
 
 mod m_trailing {
@@ -730,10 +740,11 @@ fn blk_trailing() {
     let msgs: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
     assert_eq!(
         findings.len(),
-        3,
-        "all 3 must be unlinked (grouped super glob + mod/block trailing use); got: {msgs:?}"
+        4,
+        "all 4 must be unlinked (grouped super/crate globs + mod/block trailing use); got: {msgs:?}"
     );
     assert!(msgs.iter().any(|m| m.contains("mod_trailing_std")));
     assert!(msgs.iter().any(|m| m.contains("blk_trailing_std")));
     assert!(msgs.iter().any(|m| m.contains("grouped_glob_std")));
+    assert!(msgs.iter().any(|m| m.contains("grouped_crate_std")));
 }
