@@ -1382,11 +1382,11 @@ fn ptx_unavailable_message() -> String {
 pub(crate) fn resolve_with_gpu_layers(
     file: &Path,
     gpu_layers: Option<&str>,
-) -> Result<(std::path::PathBuf, bool), CliError> {
+) -> Result<(std::path::PathBuf, bool, bool), CliError> {
     let (layers_cpu, layers_accel) = parse_gpu_layers_flags(gpu_layers)?;
     crate::accel::ensure_available(layers_accel, "--gpu-layers")?;
     let resolved = crate::error::resolve_model_path(file)?;
-    Ok((resolved, layers_cpu))
+    Ok((resolved, layers_cpu, layers_accel))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1513,7 +1513,8 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             percentiles,
             no_gpu,
             gpu_layers,
-        } => resolve_with_gpu_layers(file, gpu_layers.as_deref()).and_then(|(r, layers_cpu)| {
+        } => resolve_with_gpu_layers(file, gpu_layers.as_deref()).and_then(
+            |(r, layers_cpu, _layers_accel)| {
             bench::run_with_no_gpu(
                 &r,
                 *warmup,
@@ -1543,24 +1544,26 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             samples,
             temperature,
             gpu_layers,
-        } => resolve_with_gpu_layers(file, gpu_layers.as_deref()).and_then(|(r, layers_cpu)| {
-            dispatch_eval_task(
-                &r,
-                dataset,
-                text.as_deref(),
-                *max_tokens,
-                *threshold,
-                task.as_deref(),
-                data.as_deref(),
-                model_size.as_deref(),
-                *num_classes,
-                *generate_card,
-                resolve_eval_device(device, layers_cpu),
-                *samples,
-                *temperature,
-                cli.json,
-            )
-        }),
+        } => resolve_with_gpu_layers(file, gpu_layers.as_deref()).and_then(
+            |(r, layers_cpu, layers_accel)| {
+                dispatch_eval_task(
+                    &r,
+                    dataset,
+                    text.as_deref(),
+                    *max_tokens,
+                    *threshold,
+                    task.as_deref(),
+                    data.as_deref(),
+                    model_size.as_deref(),
+                    *num_classes,
+                    *generate_card,
+                    resolve_eval_device(device, layers_cpu, layers_accel),
+                    *samples,
+                    *temperature,
+                    cli.json,
+                )
+            },
+        ),
 
         ExtendedCommands::Qa {
             file,

@@ -71,7 +71,6 @@ impl Request<'_> {
             return Wanted::Cpu;
         }
         match self.backend {
-            Some("auto") => Wanted::Default,
             Some("cpu") => Wanted::Cpu,
             Some("cuda") => Wanted::Kind("cuda"),
             Some("wgpu") => Wanted::Kind("wgpu"),

@@ -90,9 +90,26 @@ fn mhw_00b_run_partial_gpu_layers_fails_closed() {
 
 #[test]
 fn mhw_00b_eval_gpu_layers_zero_forces_cpu_device() {
-    let (layers_cpu, _) = parse_gpu_layers_flags(Some("0")).unwrap();
-    assert_eq!(resolve_eval_device("cuda", layers_cpu), "cpu");
-    assert_eq!(resolve_eval_device("cuda", false), "cuda");
+    let (layers_cpu, layers_accel) = parse_gpu_layers_flags(Some("0")).unwrap();
+    assert_eq!(resolve_eval_device("cuda", layers_cpu, layers_accel), "cpu");
+    assert_eq!(resolve_eval_device("cuda", false, false), "cuda");
+    assert_eq!(resolve_eval_device("cpu", false, true), "cuda");
+
+    // --backend auto combined with --gpu or --gpu-layers all must still request AnyAccelerator
+    let req = crate::registry::Request {
+        no_gpu: false,
+        gpu: false,
+        backend: Some("auto"),
+        layers_want_accelerator: true,
+    };
+    assert_eq!(req.wanted(), crate::registry::Wanted::AnyAccelerator);
+    let req_gpu = crate::registry::Request {
+        no_gpu: false,
+        gpu: true,
+        backend: Some("auto"),
+        layers_want_accelerator: false,
+    };
+    assert_eq!(req_gpu.wanted(), crate::registry::Wanted::AnyAccelerator);
 
     let tmp_dir = std::env::temp_dir().join(format!("mhw-00b-eval-{}", std::process::id()));
     std::fs::create_dir_all(&tmp_dir).expect("create temp dir");

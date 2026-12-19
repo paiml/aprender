@@ -305,10 +305,16 @@ than silently dropping {n}); pass --gpu-layers all, --gpu-layers 0, or --gpu-lay
     }
 }
 
-/// Resolve effective `apr eval` device, ensuring `--gpu-layers 0` forces `"cpu"`.
-pub(crate) fn resolve_eval_device(device: &str, layers_force_cpu: bool) -> &str {
+/// Resolve effective `apr eval` device for `--gpu-layers 0` (`"cpu"`) and `--gpu-layers all` (`"cuda"`).
+pub(crate) fn resolve_eval_device(
+    device: &str,
+    layers_force_cpu: bool,
+    layers_want_accel: bool,
+) -> &str {
     if layers_force_cpu {
         "cpu"
+    } else if layers_want_accel && device == "cpu" {
+        "cuda"
     } else {
         device
     }
