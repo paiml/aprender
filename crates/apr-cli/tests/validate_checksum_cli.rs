@@ -109,29 +109,33 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
         "validate --quality must print quality section: {qual_out}"
     );
 
-    // `--strict` on all-zero tensor GGUF (kills `strict <-> skip_contract` swap).
+    // `--strict` on 2-tensor all-zero GGUF (kills `strict <-> skip_contract`, `*strict -> true`,
+    // all-zero count, and `--strict --skip-contract` bypass in both text and JSON modes).
     let mut zero_gguf = NamedTempFile::with_suffix(".gguf").expect("zero gguf");
-    let zt = GgufTensor {
-        name: "z.weight".to_string(),
+    let zt1 = GgufTensor {
+        name: "z1.weight".to_string(),
         shape: vec![4],
         dtype: GgmlType::F32,
         data: vec![0u8; 16],
     };
-    export_tensors_to_gguf(&mut zero_gguf, &[zt], &meta).expect("export zero gguf");
-    // Plain validate (no --strict) on all-zero tensor hits the non-strict gate
-    // ("1 tensors failed validation"), NOT "Strict mode" (kills `*strict -> true` in dispatch.rs:790).
+    let zt2 = GgufTensor {
+        name: "z2.weight".to_string(),
+        shape: vec![4],
+        dtype: GgmlType::F32,
+        data: vec![0u8; 16],
+    };
+    export_tensors_to_gguf(&mut zero_gguf, &[zt1, zt2], &meta).expect("export zero gguf");
+    // Plain validate (no --strict) on 2-tensor all-zero GGUF hits the non-strict gate
+    // ("2 tensors failed validation", exit 5), NOT "Strict mode" (kills `*strict -> true`).
     let zero_plain = Command::new(env!("CARGO_BIN_EXE_apr"))
         .args(["validate", zero_gguf.path().to_str().expect("utf8")])
         .output()
         .expect("spawn apr validate zero plain");
-    assert!(
-        !zero_plain.status.success(),
-        "plain validate must fail on all-zero tensor"
-    );
+    assert_eq!(zero_plain.status.code(), Some(5));
     let zp_err = String::from_utf8_lossy(&zero_plain.stderr);
     assert!(
-        zp_err.contains("1 tensors failed validation") && !zp_err.contains("Strict mode"),
-        "plain validate must emit non-strict failure without Strict mode, got: {zp_err}"
+        zp_err.contains("2 tensors failed validation") && !zp_err.contains("Strict mode"),
+        "plain validate must emit non-strict 2-tensor failure without Strict mode, got: {zp_err}"
     );
     let strict_out = Command::new(env!("CARGO_BIN_EXE_apr"))
         .args([
@@ -141,17 +145,46 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
         ])
         .output()
         .expect("spawn apr validate --strict");
-    assert!(
-        !strict_out.status.success(),
-        "validate --strict must fail on all-zero tensor"
-    );
+    assert_eq!(strict_out.status.code(), Some(5));
     let strict_err = String::from_utf8_lossy(&strict_out.stderr);
     assert!(
-        strict_err.contains("Strict mode"),
-        "expected Strict mode error on stderr, got: {strict_err}"
+        strict_err.contains("Strict mode") && strict_err.contains("2 all-zero"),
+        "expected Strict mode with 2 all-zero count on stderr, got: {strict_err}"
+    );
+    // `--strict --skip-contract` in text mode exits 0 (kills dropping `!skip_contract` at :446).
+    let bypass_txt = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args([
+            "--skip-contract",
+            "validate",
+            zero_gguf.path().to_str().expect("utf8"),
+            "--strict",
+        ])
+        .output()
+        .expect("spawn apr --skip-contract validate --strict");
+    assert!(
+        bypass_txt.status.success(),
+        "expected --strict --skip-contract text to exit 0, stderr={}",
+        String::from_utf8_lossy(&bypass_txt.stderr)
+    );
+    // `--strict --skip-contract --json` bypasses Strict mode at :419 (emits non-strict error, not Strict mode).
+    let bypass_json = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args([
+            "--skip-contract",
+            "validate",
+            zero_gguf.path().to_str().expect("utf8"),
+            "--strict",
+            "--json",
+        ])
+        .output()
+        .expect("spawn apr --skip-contract validate --strict --json");
+    assert_eq!(bypass_json.status.code(), Some(5));
+    let bj_err = String::from_utf8_lossy(&bypass_json.stderr);
+    assert!(
+        bj_err.contains("2 tensors failed validation") && !bj_err.contains("Strict mode"),
+        "expected non-strict failure without Strict mode on --strict --skip-contract --json, got: {bj_err}"
     );
 
-    // Global `--skip-contract` on NaN tensor GGUF (kills `skip_contract <-> strict` swap).
+    // Global `--skip-contract` and `--strict` on NaN tensor GGUF.
     let mut nan_gguf = NamedTempFile::with_suffix(".gguf").expect("nan gguf");
     let nt = GgufTensor {
         name: "n.weight".to_string(),
@@ -167,9 +200,20 @@ fn apr_validate_checksum_cli_writes_real_xxh64_fold_to_stdout() {
         .args(["validate", nan_gguf.path().to_str().expect("utf8")])
         .output()
         .expect("spawn apr validate nan");
+    assert_eq!(nan_fail.status.code(), Some(5));
+    let nan_strict = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args([
+            "validate",
+            nan_gguf.path().to_str().expect("utf8"),
+            "--strict",
+        ])
+        .output()
+        .expect("spawn apr validate nan --strict");
+    assert_eq!(nan_strict.status.code(), Some(5));
+    let ns_err = String::from_utf8_lossy(&nan_strict.stderr);
     assert!(
-        !nan_fail.status.success(),
-        "validate without --skip-contract must fail on NaN tensor"
+        ns_err.contains("Strict mode") && ns_err.contains("NaN"),
+        "expected Strict mode NaN error, got: {ns_err}"
     );
     let skip_ok = Command::new(env!("CARGO_BIN_EXE_apr"))
         .args([
