@@ -393,10 +393,25 @@ fn wrap_body_for_postcondition(
         &sig.output,
         syn::ReturnType::Type(_, ty) if contains_impl_trait(ty)
     );
-    if has_impl_trait {
-        quote! { (|| #block)() }
+    let returns_mut_ref = matches!(
+        &sig.output,
+        syn::ReturnType::Type(_, ty) if matches!(ty.as_ref(), syn::Type::Reference(r) if r.mutability.is_some())
+    );
+    let out = if has_impl_trait {
+        quote! {}
     } else {
-        let out = &sig.output;
+        let o = &sig.output;
+        quote! { #o }
+    };
+    if returns_mut_ref {
+        quote! {
+            {
+                #[inline(always)]
+                fn __pv_once<__R, __F: ::core::ops::FnOnce() -> __R>(__f: __F) -> __R { __f() }
+                __pv_once(move || #out #block)
+            }
+        }
+    } else {
         quote! { (|| #out #block)() }
     }
 }

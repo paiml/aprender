@@ -274,6 +274,7 @@ fn test_ensures_supports_nested_impl_trait_return() {
 }
 
 fn poll_ready<F: std::future::Future>(fut: F) -> F::Output {
+    use std::future::Future;
     let mut fut = std::pin::pin!(fut);
     let waker = std::task::Waker::noop();
     let mut cx = std::task::Context::from_waker(waker);
@@ -325,6 +326,26 @@ fn test_ensures_async_mut_self_ref_return() {
     assert_eq!(*r, 4);
     *r = 9;
     assert_eq!(*poll_ready(c.get_mut(false)), 10);
+}
+
+#[test]
+fn test_ensures_sync_mut_self_ref_return() {
+    struct Cell(i32);
+    impl Cell {
+        #[ensures(*ret >= 0)]
+        fn get_mut_sync(&mut self, early: bool) -> &mut i32 {
+            if early {
+                return &mut self.0;
+            }
+            self.0 += 1;
+            &mut self.0
+        }
+    }
+    let mut c = Cell(4);
+    let r = c.get_mut_sync(true);
+    assert_eq!(*r, 4);
+    *r = 9;
+    assert_eq!(*c.get_mut_sync(false), 10);
 }
 
 #[test]
