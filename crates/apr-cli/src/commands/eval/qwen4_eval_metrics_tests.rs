@@ -75,6 +75,11 @@ fn print_json_results_to_emits_scored_fields_and_surfaces_errors() {
         .expect("print json ok");
     let parsed: serde_json::Value =
         serde_json::from_slice(&buf).expect("valid JSON printed to writer");
+    assert_eq!(parsed["device"], "cpu");
+    assert_eq!(parsed["model"], "qwen4.gguf");
+    assert_eq!(parsed["dataset"], "WikiText2");
+    assert_eq!(parsed["eval_time_secs"], 4.0);
+    assert_eq!(parsed["threshold"], 20.0);
     assert_eq!(parsed["tokens_evaluated"], 513);
     assert_eq!(parsed["tokens_scored"], 512);
     assert_eq!(parsed["elapsed_ms"], 4000.0);
@@ -83,7 +88,7 @@ fn print_json_results_to_emits_scored_fields_and_surfaces_errors() {
     assert_eq!(parsed["perplexity"], 1.0);
     assert_eq!(parsed["passed"], true);
 
-    // Invalid metrics (NaN perplexity) must return Err instead of silently omitting keys.
+    // Invalid metrics (NaN perplexity) must return ValidationFailed (exit 5).
     let bad = EvalResult {
         perplexity: f32::NAN,
         ..res
@@ -93,8 +98,9 @@ fn print_json_results_to_emits_scored_fields_and_surfaces_errors() {
         err.to_string().contains("Invalid eval metrics"),
         "expected Invalid eval metrics error, got: {err}"
     );
+    assert_eq!(err.exit_code_value(), 5);
 
-    // Failing writer must propagate error.
+    // Failing writer must propagate ValidationFailed (exit 5).
     struct FailOut;
     impl std::io::Write for FailOut {
         fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
@@ -110,8 +116,9 @@ fn print_json_results_to_emits_scored_fields_and_surfaces_errors() {
         werr.to_string().contains("Eval output write failed"),
         "{werr}"
     );
+    assert_eq!(werr.exit_code_value(), 5);
 
-    // passed=false must still write JSON AND return ValidationFailed exceeding threshold.
+    // passed=false must still write JSON AND return ValidationFailed (exit 5) exceeding threshold.
     let fail_res = EvalResult {
         perplexity: 25.0,
         cross_entropy: 3.2189,
@@ -132,10 +139,12 @@ fn print_json_results_to_emits_scored_fields_and_surfaces_errors() {
         perr.to_string().contains("exceeds threshold"),
         "expected threshold error, got: {perr}"
     );
+    assert_eq!(perr.exit_code_value(), 5);
     let fail_json: serde_json::Value =
         serde_json::from_slice(&fail_buf).expect("JSON still emitted on passed=false");
     assert_eq!(fail_json["passed"], false);
     assert_eq!(fail_json["perplexity"], 25.0);
+    assert_eq!(fail_json["threshold"], 20.0);
 
     // Real print_json_results wrapper executes cleanly on valid and failed results.
     print_json_results(Path::new("qwen4.gguf"), &cfg, &res, "cuda").expect("wrapper ok");
