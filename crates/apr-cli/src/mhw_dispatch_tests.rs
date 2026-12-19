@@ -93,6 +93,7 @@ fn mhw_00b_eval_gpu_layers_zero_forces_cpu_device() {
     let (layers_cpu, layers_accel) = parse_gpu_layers_flags(Some("0")).unwrap();
     assert_eq!(resolve_eval_device("cuda", layers_cpu, layers_accel), "cpu");
     assert_eq!(resolve_eval_device("cuda", false, false), "cuda");
+    assert_eq!(resolve_eval_device("cpu", false, false), "cpu");
     assert_eq!(resolve_eval_device("cpu", false, true), "cuda");
 
     // --backend auto combined with --gpu or --gpu-layers all must still request AnyAccelerator
@@ -146,6 +147,12 @@ fn mhw_00b_eval_gpu_layers_zero_forces_cpu_device() {
         (false, false)
     );
     assert_eq!(
+        crate::run_accel_plan(true, true, None, None).expect("gpu+no-gpu"),
+        (false, false)
+    );
+    assert!(crate::run_accelerator_forced(false, false, None, true));
+    assert!(!crate::run_accelerator_forced(false, false, None, false));
+    assert_eq!(
         crate::run_accel_plan(false, true, None, Some("0")).expect("no-gpu+gl0"),
         (true, false)
     );
@@ -191,6 +198,8 @@ fn mhw_00b_eval_gpu_layers_zero_forces_cpu_device() {
         matches!(res_all, Err(crate::error::CliError::FeatureDisabled(_))),
         "expected FeatureDisabled on default build, got {res_all:?}"
     );
+    #[cfg(any(feature = "cuda", feature = "wgpu"))]
+    assert_eq!(res_all.expect("gpu build --gpu-layers all"), (false, true));
 
     let tmp_dir = std::env::temp_dir().join(format!("mhw-00b-eval-{}", std::process::id()));
     std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
