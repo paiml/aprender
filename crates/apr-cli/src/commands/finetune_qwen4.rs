@@ -79,43 +79,30 @@ pub(crate) fn format_qwen4_qlora_telemetry(t: &Qwen4QloraTelemetry, json: bool) 
     }
 }
 
-/// Execute `apr finetune --qlora --steps N` (or print `--plan` memory estimate).
+/// Execute `apr finetune --qlora --steps N` (or print `--plan` memory estimate) to `out`.
 ///
 /// # Errors
 /// Returns `CliError::ValidationFailed` on invalid config, missing `--features cuda`, or GPU error.
-pub(crate) fn run_qwen4_qlora_cli(
-    rank: Option<u32>,
-    lora_alpha: Option<f32>,
-    learning_rate: Option<f64>,
-    max_seq_len: Option<usize>,
-    steps: u32,
-    plan_only: bool,
-    json: bool,
+#[rustfmt::skip]
+pub(crate) fn run_qwen4_qlora_cli_to(
+    rank: Option<u32>, lora_alpha: Option<f32>, learning_rate: Option<f64>,
+    max_seq_len: Option<usize>, steps: u32, plan_only: bool, json: bool, out: &mut impl std::io::Write,
 ) -> Result<()> {
     let cfg = build_qwen4_qlora_config(rank, lora_alpha, learning_rate, max_seq_len, steps)?;
     if plan_only {
-        println!("{}", format_qwen4_qlora_plan(&cfg, json));
+        writeln!(out, "{}", format_qwen4_qlora_plan(&cfg, json))
+            .map_err(|e| CliError::ValidationFailed(format!("write qlora plan: {e}")))?;
         return Ok(());
     }
-    let (m, n, k) = (
-        cfg.batch_tokens() as usize,
-        cfg.out_dim() as usize,
-        cfg.in_dim() as usize,
-    );
-    let w_nf4: Vec<u8> = (0..n * (k / 2))
-        .map(|i| ((i * 37 + 11) & 0xFF) as u8)
-        .collect();
+    let (m, n, k) = (cfg.batch_tokens() as usize, cfg.out_dim() as usize, cfg.in_dim() as usize);
+    let w_nf4: Vec<u8> = (0..n * (k / 2)).map(|i| ((i * 37 + 11) & 0xFF) as u8).collect();
     let scales = vec![0.25f32; n * (k / 64)];
-    let x: Vec<f32> = (0..m * k)
-        .map(|i| (((i * 5 + 3) % 19) as f32 - 9.0) * 0.1)
-        .collect();
-    let target: Vec<f32> = (0..m * n)
-        .map(|i| (((i * 11 + 2) % 13) as f32 - 6.0) * 0.15)
-        .collect();
+    let x: Vec<f32> = (0..m * k).map(|i| (((i * 5 + 3) % 19) as f32 - 9.0) * 0.1).collect();
+    let target: Vec<f32> = (0..m * n).map(|i| (((i * 11 + 2) % 13) as f32 - 6.0) * 0.15).collect();
     let telemetry = run_qwen4_qlora_cuda(&cfg, &w_nf4, &scales, &x, &target)
         .map_err(|e| CliError::ValidationFailed(format!("Qwen4 QLoRA failed: {e}")))?;
-    println!("{}", format_qwen4_qlora_telemetry(&telemetry, json));
-    Ok(())
+    writeln!(out, "{}", format_qwen4_qlora_telemetry(&telemetry, json))
+        .map_err(|e| CliError::ValidationFailed(format!("write qlora telemetry: {e}")))
 }
 
 #[cfg(test)]

@@ -1166,7 +1166,7 @@ fn dispatch_format_commands(cli: &Cli) -> Option<Result<(), CliError>> {
 
 #[cfg(feature = "training")]
 #[rustfmt::skip]
-fn dispatch_finetune_early(cli: &Cli) -> Option<Result<(), CliError>> {
+pub(crate) fn dispatch_finetune_early_to(cli: &Cli, out: &mut impl std::io::Write) -> Option<Result<(), CliError>> {
     let Commands::ModelOps(ModelOpsCommands::Finetune {
         file, method, rank, lora_alpha, lora_dropout, target_modules, vram, plan, data, output,
         adapter, merge, epochs, learning_rate, model_size, task, num_classes, checkpoint_format,
@@ -1191,8 +1191,8 @@ fn dispatch_finetune_early(cli: &Cli) -> Option<Result<(), CliError>> {
             (!method.eq_ignore_ascii_case("auto") && !method.eq_ignore_ascii_case("qlora"), "--method"),
         ];
         return Some(commands::finetune_qwen4::validate_qwen4_qlora_flags(&bad).and_then(|()| {
-            commands::finetune_qwen4::run_qwen4_qlora_cli(
-                *rank, *lora_alpha, *learning_rate, *max_seq_len, steps.unwrap_or(50), *plan, cli.json,
+            commands::finetune_qwen4::run_qwen4_qlora_cli_to(
+                *rank, *lora_alpha, *learning_rate, *max_seq_len, steps.unwrap_or(50), *plan, cli.json, out,
             )
         }));
     }
@@ -1216,7 +1216,7 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
     contract_pre_output_path_validation!();
     contract_pre_rm_confirmation_gate!();
     #[cfg(feature = "training")]
-    if let Some(early) = dispatch_finetune_early(cli) {
+    if let Some(early) = dispatch_finetune_early_to(cli, &mut std::io::stdout()) {
         return Some(early);
     }
     Some(match cli.command.as_ref() {

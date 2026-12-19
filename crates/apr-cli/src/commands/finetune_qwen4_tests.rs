@@ -94,6 +94,18 @@ fn cli_parses_finetune_qlora_steps_and_dispatches_plan_and_refusal() {
             // End-to-end dispatch of --qlora --steps 50 --plan --json succeeds on CPU-only builds!
             crate::execute_command(&cli).expect("--qlora --steps 50 --plan --json must succeed");
 
+            // --qlora without --steps defaults to 50 steps (kills unwrap_or(50) -> unwrap_or(1)).
+            let default_steps_cli =
+                Cli::try_parse_from(["apr", "finetune", "--qlora", "--plan", "--json"])
+                    .expect("parse --qlora --plan --json");
+            let mut plan_out = Vec::new();
+            crate::dispatch::dispatch_finetune_early_to(&default_steps_cli, &mut plan_out)
+                .expect("must take early qlora path")
+                .expect("--qlora --plan --json must succeed");
+            let plan_v: serde_json::Value =
+                serde_json::from_slice(&plan_out).expect("valid plan json");
+            assert_eq!(plan_v["steps"], 50, "default --qlora steps must be 50");
+
             // --method qlora --steps 5 disjunct also routes to synthetic microbenchmark cleanly!
             let by_method = Cli::try_parse_from([
                 "apr", "finetune", "--method", "qlora", "--steps", "5", "--plan", "--json",
