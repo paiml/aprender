@@ -141,6 +141,17 @@ fn test_qwen4_b2_config_from_meta_real_35b_and_overflow() {
         ("n_vocab", |m, v| m.n_vocab = v),
     ];
     for (name, setter) in cases {
+        // Exact u32::MAX must pass u64_to_u32 (kills off-by-one v >= u32::MAX guard)
+        assert_eq!(u64_to_u32(u64::from(u32::MAX), name), Ok(u32::MAX));
+        let mut max_meta = meta.clone();
+        setter(&mut max_meta, u64::from(u32::MAX));
+        if let Err(err) = qwen4_b2_config_from_meta(&max_meta, 1e-6) {
+            assert!(
+                !err.contains("overflows u32"),
+                "u32::MAX for {name} must not trigger u32 overflow: {err}"
+            );
+        }
+
         let mut bad_meta = meta.clone();
         setter(&mut bad_meta, over);
         let err = qwen4_b2_config_from_meta(&bad_meta, 1e-6).unwrap_err();
