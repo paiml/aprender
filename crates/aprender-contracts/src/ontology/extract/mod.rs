@@ -15,6 +15,7 @@ use crate::ontology::rdf::Graph;
 use crate::ontology::receipts;
 
 pub mod apr_model;
+pub mod axioms;
 pub mod binary;
 pub mod ci_step_extract;
 pub mod claims;
