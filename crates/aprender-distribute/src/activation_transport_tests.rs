@@ -46,9 +46,33 @@ fn mhw_dist_02_loopback_tcp_nodelay_frame_roundtrip() {
     let wire = raw_srv.join().expect("raw join");
     assert_eq!(&wire[0..4], &TRANSPORT_MAGIC);
     assert_eq!(wire[4], 1);
+    assert_eq!(wire[5], 0);
     assert_eq!(&wire[6..8], &[3, 0]);
     assert_eq!(&wire[8..12], &[128, 0, 0, 0]);
     assert_eq!(&wire[12..16], &[6, 0, 0, 0]);
+
+    // Test listen_and_accept returns local bound addr with TCP_NODELAY enabled
+    let probe = TcpListener::bind("127.0.0.1:0").expect("probe port");
+    let target_addr = probe.local_addr().expect("probe addr");
+    drop(probe);
+    let acceptor = thread::spawn(move || {
+        let (local, mut rx) =
+            ActivationTransport::listen_and_accept(target_addr).expect("listen_and_accept");
+        assert_eq!(local, target_addr);
+        assert!(rx.nodelay().expect("accept nodelay"));
+        rx.recv_frame().expect("accept recv")
+    });
+    let mut cli = None;
+    for _ in 0..50 {
+        if let Ok(c) = ActivationTransport::connect(target_addr, Duration::from_millis(100)) {
+            cli = Some(c);
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mut cli = cli.expect("connect to listen_and_accept");
+    cli.send_frame(&frame).expect("send to listen_and_accept");
+    assert_eq!(acceptor.join().expect("acceptor join"), frame);
 }
 
 #[test]
