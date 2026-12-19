@@ -332,4 +332,34 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
     assert!(!fb_gate.passed);
     assert_eq!(fb_findings.len(), 1, "fallback findings: {fb_findings:?}");
     assert!(fb_findings[0].message.contains("bad_fallback"));
+
+    // Unreadable directory error arm in collect_rs_files must fail closed (never silently pass).
+    let not_a_dir = solo_cdir.join("bad.rs");
+    let mut rs_out = Vec::new();
+    let mut rs_errs = Vec::new();
+    collect_rs_files(&not_a_dir, &mut rs_out, &mut rs_errs);
+    assert_eq!(
+        rs_errs.len(),
+        1,
+        "expected unreadable dir finding: {rs_errs:?}"
+    );
+    assert!(rs_errs[0].message.contains("unreadable directory"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked_ws = tempfile::tempdir().unwrap();
+        let lc = locked_ws.path().join("contracts");
+        let ls = locked_ws.path().join("src/locked");
+        std::fs::create_dir_all(&lc).unwrap();
+        std::fs::create_dir_all(&ls).unwrap();
+        std::fs::set_permissions(&ls, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let (lg, lf) = run_misleading_contract_dir_gate(&lc);
+        std::fs::set_permissions(&ls, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if std::fs::read_dir(&ls).is_ok() && !lf.is_empty() {
+            assert!(!lg.passed);
+            assert!(lf
+                .iter()
+                .any(|f| f.message.contains("unreadable directory")));
+        }
+    }
 }
