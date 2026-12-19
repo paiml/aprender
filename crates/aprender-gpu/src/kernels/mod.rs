@@ -83,6 +83,9 @@ pub use elementwise::{
     SiluKernel,
     TransposeKernel, // WAPR-PERF-004
 };
+#[cfg(feature = "cuda")]
+pub use fused::Qwen4QloraLayer;
+pub use fused::{mse_loss_and_grad, QloraHyperparams, QloraStepMetrics};
 pub use fused::{
     FusedGateUpKernel, FusedGemmBiasGeluKernel, FusedQKVKernel, Qwen4Bf16GemvKernel,
     Qwen4DeviceArgmaxKernel, Qwen4FusedAdamwStepKernel, Qwen4FusedLoraGradAbKernel,
