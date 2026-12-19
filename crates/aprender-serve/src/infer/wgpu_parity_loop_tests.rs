@@ -1,0 +1,32 @@
+//! MHW-WGPU-01 unit tests: parity predicate (>= 0.999 + top-1) and early-stop probe loop.
+
+use super::{wgpu_check_step_parity, wgpu_parity_passes, wgpu_run_parity_loop};
+
+#[test]
+fn mhw_wgpu_01_parity_predicate_requires_0999_and_top1_match() {
+    assert!(!wgpu_parity_passes(0.99, 42, 42));
+    assert!(!wgpu_parity_passes(0.9989, 42, 42));
+    assert!(wgpu_parity_passes(0.999, 42, 42));
+    assert!(!wgpu_parity_passes(0.9999, 42, 43));
+    assert!(!wgpu_parity_passes(f32::NAN, 42, 42));
+    assert!(wgpu_check_step_parity(0.999, 7, 7, 0, 3).is_ok());
+    assert!(wgpu_check_step_parity(0.99, 7, 7, 0, 3).is_err());
+    let step2_err = wgpu_check_step_parity(0.9999, 7, 8, 1, 3)
+        .expect_err("top1 mismatch at step 1/0-indexed must fail");
+    assert!(step2_err.contains("step 2/3"), "got: {step2_err}");
+
+    // Early-return loop must stop at step 2 (1-indexed) and never execute step 3
+    let mut ran = 0usize;
+    let loop_err = wgpu_run_parity_loop(3, |step| {
+        ran += 1;
+        Ok(if step == 1 {
+            (0.9999, 7, 8)
+        } else {
+            (0.9999, 5, 5)
+        })
+    })
+    .expect_err("step 2 mismatch must stop loop early");
+    assert_eq!(ran, 2);
+    assert!(loop_err.contains("step 2/3"), "got: {loop_err}");
+    assert!(wgpu_run_parity_loop(3, |_| Ok((0.9995, 5, 5))).is_ok());
+}
