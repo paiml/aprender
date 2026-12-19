@@ -10,8 +10,9 @@ fn validate_matvec4_accepts_valid_and_rejects_all_bad_shapes() {
         validate_matvec4([5 * 2 * 18, 2, 64, 5], 64, 5, Q4_0_BYTES).expect("ok"),
         2
     );
-    // Zero / unaligned dims and blk_bytes
+    // Zero / unaligned dims and blk_bytes (w=0 with blk=0 specifically kills deleting `blk == 0`)
     assert!(validate_matvec4([34, 1, 32, 1], 32, 1, 0).is_err());
+    assert!(validate_matvec4([0, 1, 32, 1], 32, 1, 0).is_err());
     assert!(validate_matvec4([0, 0, 0, 1], 0, 1, Q8_0_BYTES).is_err());
     assert!(validate_matvec4([34, 1, 31, 1], 31, 1, Q8_0_BYTES).is_err());
     assert!(validate_matvec4([34, 1, 33, 1], 33, 1, Q8_0_BYTES).is_err());
