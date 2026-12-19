@@ -97,15 +97,19 @@ pub fn raw_fn() {
         let mut h = Sha256::new();
         h.update(
             format!(
-                "{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}",
                 e.key.crate_name,
                 e.key.rel_path,
                 e.key.symbol,
-                e.key.kind.as_str(),
-                e.detail
+                e.key.kind.as_str()
             )
             .as_bytes(),
         );
+        h.update(b"\0");
+        h.update((e.detail.len() as u64).to_le_bytes());
+        h.update(e.detail.as_bytes());
+        h.update(b"\0");
+        h.update(1u64.to_le_bytes());
         let expected_node = format!(
             "https://ont.paiml.dev/v1alpha1/axiom/entry/{:x}",
             h.finalize()
@@ -481,5 +485,47 @@ fn diff_unledgered_axioms_catches_third_unsafe_block_in_same_fn() {
         added,
         vec!["m\tsrc/lib.rs\tf\tunsafe_block#3".to_string()],
         "3rd unsafe block in ledgered fn must be flagged"
+    );
+}
+
+#[test]
+fn entry_iri_delimiter_prevents_hash_collision_and_graph_is_order_independent() {
+    use crate::axioms::{AxiomEntry, AxiomKey, AxiomKind, AxiomScanResult};
+    let mk = |detail: &str, safe: Option<bool>| AxiomEntry {
+        key: AxiomKey {
+            crate_name: "c".into(),
+            rel_path: "src/lib.rs".into(),
+            symbol: "f".into(),
+            kind: AxiomKind::UnsafeBlock,
+        },
+        has_safety_comment: safe,
+        detail: detail.into(),
+    };
+    let e1 = mk("x", Some(true));
+    let e2 = mk("x", Some(false));
+    let e3 = mk("x#2", Some(true));
+    let g_fwd = extract_axioms_graph(&AxiomScanResult {
+        files_scanned: 1,
+        entries: vec![e1.clone(), e2.clone(), e3.clone()],
+        axiom_set_sha256: "abc".into(),
+    });
+    let g_rev = extract_axioms_graph(&AxiomScanResult {
+        files_scanned: 1,
+        entries: vec![e3, e2, e1],
+        axiom_set_sha256: "abc".into(),
+    });
+    assert_eq!(
+        g_fwd.to_ntriples(),
+        g_rev.to_ntriples(),
+        "graph must be independent of input order"
+    );
+    let has_entries = g_fwd
+        .to_ntriples()
+        .lines()
+        .filter(|l| l.contains("axiom/hasEntry"))
+        .count();
+    assert_eq!(
+        has_entries, 3,
+        "detail `x#2` must never collide with 2nd occurrence of `x`"
     );
 }
