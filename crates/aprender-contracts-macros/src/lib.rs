@@ -401,7 +401,12 @@ struct ConstReturnRewriter {
 
 fn collect_pat_idents(pat: &syn::Pat, out: &mut Vec<String>) {
     match pat {
-        syn::Pat::Ident(pi) => out.push(pi.ident.to_string()),
+        syn::Pat::Ident(pi) => {
+            out.push(pi.ident.to_string());
+            if let Some((_, sub)) = &pi.subpat {
+                collect_pat_idents(sub, out);
+            }
+        }
         syn::Pat::Tuple(t) => t.elems.iter().for_each(|p| collect_pat_idents(p, out)),
         syn::Pat::TupleStruct(ts) => ts.elems.iter().for_each(|p| collect_pat_idents(p, out)),
         syn::Pat::Struct(s) => s

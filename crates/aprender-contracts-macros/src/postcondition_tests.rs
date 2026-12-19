@@ -97,6 +97,8 @@ fn wrap_body_rewrites_const_returns_and_uses_async_move() {
         "async fn g3(Wrap { name, .. }: Wrap, x: &mut i32) -> &mut i32 { let _ = name.len(); x }",
         "fn g4([name]: [String; 1], x: &mut i32) -> &mut i32 { let _ = name.len(); x }",
         "fn g5((name): (String), x: &mut i32) -> &mut i32 { let _ = name.len(); x }",
+        "fn g6(((name, _) | (name, _)): (String, u8), x: &mut i32) -> &mut i32 { let _ = name.len(); x }",
+        "fn g7(whole @ Wrap(name): Wrap, x: &mut i32) -> &mut i32 { let _ = whole; let _ = name.len(); x }",
     ] {
         let f_param: syn::ItemFn = syn::parse_str(sig_src).unwrap();
         let err = super::wrap_body_for_postcondition(&f_param.sig, &f_param.block, &name_pred)
