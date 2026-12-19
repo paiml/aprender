@@ -161,6 +161,17 @@ fn lean_isolation_forbids_spec_importing_proofs_but_allows_challenge_sorry() {
     let bf = check_yaml_spec_isolation(Path::new("contracts/bind.yaml"), binding_yaml);
     assert_eq!(bf.len(), 1, "expected binding.source finding: {bf:?}");
     assert!(bf[0].message.contains("binding.source"));
+
+    // Unreadable Lean directory (ENOTDIR on regular file) must fail closed via collect_lean_files.
+    let not_a_lean_dir = pc.join("Spec/Clean.lean");
+    let (mut lf_out, mut lf_errs) = (Vec::new(), Vec::new());
+    collect_lean_files(&not_a_lean_dir, &mut lf_out, &mut lf_errs);
+    assert_eq!(
+        lf_errs.len(),
+        1,
+        "expected unreadable Lean dir error: {lf_errs:?}"
+    );
+    assert!(lf_errs[0].message.contains("unreadable Lean directory"));
 }
 
 #[test]
@@ -248,6 +259,9 @@ fn catches_tests_mod_second_token_scalar_refs_seq_equations_list_paths_and_tab_i
     assert!(is_test_only_path("\"tests/foo.rs\""));
     assert!(is_test_only_path("'tests/foo.rs'"));
     assert!(is_test_only_path("`tests/foo.rs`"));
+    assert!(is_test_only_path("crates/foo/src/ops_tests.rs'"));
+    assert!(is_test_only_path("crates/foo/src/ops_tests.rs`"));
+    assert!(is_test_only_path("crates/foo/src/ops_tests.rs\""));
     assert!(is_test_only_path("see tests/foo.rs for details"));
     for non_test in [
         "contests",
