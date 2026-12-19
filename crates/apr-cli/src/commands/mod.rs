@@ -219,6 +219,7 @@ pub(crate) mod resume_paths;
 pub(crate) mod revision;
 pub(crate) mod rosetta;
 pub(crate) mod run;
+pub(crate) mod run_repl;
 #[cfg(feature = "training")]
 pub(crate) mod runs;
 pub(crate) mod search_merge;

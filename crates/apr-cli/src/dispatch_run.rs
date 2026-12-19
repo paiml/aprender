@@ -1,4 +1,3 @@
-
 /// Dispatch `apr run` — extracted to reduce cognitive complexity of `execute_command`
 #[allow(clippy::too_many_arguments)]
 fn dispatch_run(
@@ -48,6 +47,31 @@ fn dispatch_run(
         trace_level
     };
     let (run_prompt, chat_template) = run_prompt_and_chat(prompt, positional_prompt, source, chat);
+    if run_prompt.is_none() && input.is_none() && !benchmark && format != "json" {
+        let mut opts = run::RunOptions {
+            max_tokens,
+            output_format: format.to_string(),
+            no_gpu,
+            accel_forced,
+            offline,
+            verbose,
+            temperature,
+            top_k,
+            top_p,
+            seed,
+            repeat_penalty,
+            repeat_last_n,
+            split_prompt,
+            chat_template: true,
+            thinking,
+            logprobs_top_k,
+            stream,
+            constraint,
+            ..Default::default()
+        };
+        opts.prompt = None;
+        return commands::run_repl::run_interactive_repl(source, &opts);
+    }
 
     run::run(
         source,
@@ -103,7 +127,8 @@ fn run_prompt_and_chat(
     let merged_prompt = prompt.or(positional_prompt).cloned();
     let src_lower = source.to_lowercase();
     let chat_template = chat
-        || (merged_prompt.is_some() && (src_lower.contains("instruct") || src_lower.contains("chat")));
+        || (merged_prompt.is_some()
+            && (src_lower.contains("instruct") || src_lower.contains("chat")));
     (merged_prompt, chat_template)
 }
 
@@ -135,7 +160,11 @@ pub(crate) fn build_serve_config(
         ));
     }
     Ok(serve::ServerConfig {
-        port: if ollama_compat && port == 8080 { 11434 } else { port },
+        port: if ollama_compat && port == 8080 {
+            11434
+        } else {
+            port
+        },
         host: host.to_owned(),
         cors: !no_cors,
         metrics: !no_metrics,
@@ -231,7 +260,12 @@ fn dispatch_serve_command(command: &ServeCommands, cli: &Cli) -> Result<(), CliE
             // GH-630: Thread cli.json through to serve plan
             let effective_format = if cli.json { "json" } else { format.as_str() };
             commands::serve_plan::run_serve_plan(
-                model, *gpu, *batch_size, *seq_len, effective_format, quant.as_deref(),
+                model,
+                *gpu,
+                *batch_size,
+                *seq_len,
+                effective_format,
+                quant.as_deref(),
             )
         }
         ServeCommands::Run {
@@ -275,37 +309,35 @@ fn dispatch_serve_command(command: &ServeCommands, cli: &Cli) -> Result<(), CliE
             } else {
                 crate::commands::pull::store_path_for_name(&file.to_string_lossy())
             };
-            let explicit_store_name = stored
-                .as_ref()
-                .map(|_| file.to_string_lossy().into_owned());
+            let explicit_store_name = stored.as_ref().map(|_| file.to_string_lossy().into_owned());
             let file: &std::path::Path = stored.as_deref().unwrap_or(file.as_path());
             crate::error::resolve_model_path(file).and_then(|r| {
-            let model_name = explicit_store_name
-                .or_else(|| crate::commands::pull::store_name_for_path(&r));
-            dispatch_serve(
-                &r,
-                model_name,
-                *port,
-                host,
-                *no_cors,
-                *no_metrics,
-                *no_gpu,
-                *gpu,
-                &gpu_layers.as_deref().map(str::to_string),
-                *batch,
-                *trace,
-                trace_level,
-                *profile,
-                cli.verbose,
-                backend,
-                &otlp_endpoint.as_deref().map(str::to_string),
-                *context_length,
-                *no_fp8_cache,
-                *ollama_compat,
-                api_key.as_deref(),
-            )
-        })
-        },
+                let model_name =
+                    explicit_store_name.or_else(|| crate::commands::pull::store_name_for_path(&r));
+                dispatch_serve(
+                    &r,
+                    model_name,
+                    *port,
+                    host,
+                    *no_cors,
+                    *no_metrics,
+                    *no_gpu,
+                    *gpu,
+                    &gpu_layers.as_deref().map(str::to_string),
+                    *batch,
+                    *trace,
+                    trace_level,
+                    *profile,
+                    cli.verbose,
+                    backend,
+                    &otlp_endpoint.as_deref().map(str::to_string),
+                    *context_length,
+                    *no_fp8_cache,
+                    *ollama_compat,
+                    api_key.as_deref(),
+                )
+            })
+        }
     }
 }
 

@@ -27,3 +27,9 @@ qwen2.5-coder-1.5b: hf://Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF
 qwen3-coder: hf://unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF
 gemma: hf://google/gemma-7b-it
 gemma2: hf://google/gemma-2-9b-it
+# FUJ-08: Ollama-style family:tag registry aliases
+qwen4:35b-a3b: hf://unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M
+qwen4:35b-a3b-q8: hf://unsloth/Qwen4-35B-A3B-GGUF:Q8_0
+qwen3:30b-a3b: hf://unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF:Q4_K_M
+qwen2.5:7b: hf://Qwen/Qwen2.5-7B-Instruct
+llama3:8b: hf://meta-llama/Meta-Llama-3-8B-Instruct

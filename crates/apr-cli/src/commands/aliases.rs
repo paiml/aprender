@@ -38,7 +38,18 @@ pub fn resolve_short_name(name: &str) -> Option<String> {
     if name.contains("://") {
         return Some(name.to_string());
     }
-    aliases().get(name).cloned()
+    let map = aliases();
+    if let Some(hit) = map.get(name) {
+        return Some(hit.clone());
+    }
+    let lower = name.to_ascii_lowercase();
+    if let Some(hit) = map.get(&lower) {
+        return Some(hit.clone());
+    }
+    if let Some(base) = lower.strip_suffix(":latest") {
+        return map.get(base).cloned();
+    }
+    None
 }
 
 /// Borrow the full alias map (used by future `apr registry aliases --json`).
