@@ -9,6 +9,12 @@ metadata:
   references:
     - 'aprender#8079: Multi-Hardware Support Parity'
     - 'contracts/gpu-multi-backend-parity-v1.yaml'
+falsification_tests:
+  - id: FALSIFY-MHW-SHAPE-001
+    rule: SHACL receipt validation exits 0 on valid PASS+rocm NOT_RUN, 1 on mutants, 3 on empty graph
+    prediction: verify_mhw_receipts.sh --self-test passes all 5 cases
+    test: bash scripts/verify_mhw_receipts.sh --self-test
+    if_fails: SHACL shape constraint or zero-Python emitter regressed
 shapes:
   - id: mhw-parity-receipt
     targetClass: mhw:ParityReceipt
