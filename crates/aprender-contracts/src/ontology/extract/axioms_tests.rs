@@ -1,8 +1,13 @@
 use super::*;
 use crate::ontology::ntriples;
 
+fn has_triple(g: &Graph, subj: &str, pred: &str, obj: &Term) -> bool {
+    g.iter()
+        .any(|t| t.subject == Term::iri(subj) && t.predicate == pred && &t.object == obj)
+}
+
 #[test]
-fn extracts_deterministic_zero_blank_node_ntriples_and_checks_baseline() {
+fn extracts_exact_zero_blank_node_triples_and_checks_baseline() {
     let dir = tempfile::tempdir().unwrap();
     let crate_dir = dir.path().join("crates/demo");
     std::fs::create_dir_all(crate_dir.join("src")).unwrap();
@@ -11,9 +16,12 @@ fn extracts_deterministic_zero_blank_node_ntriples_and_checks_baseline() {
         crate_dir.join("src/lib.rs"),
         r#"
 extern "C" { fn c_hook(); }
-pub fn f() {
+pub fn safe_fn() {
     // SAFETY: test
     unsafe { core::hint::black_box(1); }
+}
+pub fn raw_fn() {
+    unsafe { core::hint::black_box(2); }
 }
 "#,
     )
@@ -22,7 +30,7 @@ pub fn f() {
     let (scan, crates) = scan_workspace_axioms(dir.path()).expect("scan workspace");
     assert_eq!(crates, 1);
     assert_eq!(scan.files_scanned, 1);
-    assert_eq!(scan.entries.len(), 2);
+    assert_eq!(scan.entries.len(), 3);
 
     let g1 = extract_axioms_graph(&scan);
     let g2 = extract_axioms_graph(&scan);
@@ -31,13 +39,112 @@ pub fn f() {
     assert!(!nt1.contains("_:"), "must emit zero blank nodes");
     let parsed = ntriples::parse(&nt1).expect("ntriples round-trip");
     assert_eq!(parsed.to_ntriples(), nt1);
-    assert!(nt1.contains(&axiom("AxiomSet")));
-    assert!(nt1.contains(&axiom("AxiomEntry")));
-    assert!(nt1.contains(&axiom("hasSafetyComment")));
 
-    // Baseline check: empty baseline flags both entries; full baseline passes.
+    // Pin exact AxiomSet subject + every metadata triple & datatype.
+    let set_iri = format!("{ONT_BASE}axiom/set/{}", scan.axiom_set_sha256);
+    assert!(has_triple(
+        &g1,
+        &set_iri,
+        RDF_TYPE,
+        &Term::iri(axiom("AxiomSet"))
+    ));
+    assert!(has_triple(
+        &g1,
+        &set_iri,
+        &axiom("sha256"),
+        &Term::string(&scan.axiom_set_sha256)
+    ));
+    assert!(has_triple(
+        &g1,
+        &set_iri,
+        &axiom("filesScanned"),
+        &Term::integer(1)
+    ));
+    assert!(has_triple(
+        &g1,
+        &set_iri,
+        &axiom("entryCount"),
+        &Term::integer(3)
+    ));
+
+    // Pin each AxiomEntry IRI (with \t separator in SHA-256), hasEntry link, and every predicate.
+    for e in &scan.entries {
+        let mut h = Sha256::new();
+        h.update(format!("{}\t{}", canonical_axiom_key(e), e.detail).as_bytes());
+        let expected_node = format!("{ONT_BASE}axiom/entry/{:x}", h.finalize());
+        assert!(has_triple(
+            &g1,
+            &set_iri,
+            &axiom("hasEntry"),
+            &Term::iri(&expected_node)
+        ));
+        assert!(has_triple(
+            &g1,
+            &expected_node,
+            RDF_TYPE,
+            &Term::iri(axiom("AxiomEntry"))
+        ));
+        assert!(has_triple(
+            &g1,
+            &expected_node,
+            &axiom("crate"),
+            &Term::string("demo")
+        ));
+        assert!(has_triple(
+            &g1,
+            &expected_node,
+            &axiom("relPath"),
+            &Term::string("src/lib.rs")
+        ));
+        assert!(has_triple(
+            &g1,
+            &expected_node,
+            &axiom("symbol"),
+            &Term::string(&e.key.symbol)
+        ));
+        assert!(has_triple(
+            &g1,
+            &expected_node,
+            &axiom("kind"),
+            &Term::string(e.key.kind.as_str())
+        ));
+        if let Some(safe) = e.has_safety_comment {
+            assert!(has_triple(
+                &g1,
+                &expected_node,
+                &axiom("hasSafetyComment"),
+                &Term::boolean(safe)
+            ));
+            assert!(!has_triple(
+                &g1,
+                &expected_node,
+                &axiom("hasSafetyComment"),
+                &Term::boolean(!safe)
+            ));
+        }
+        let has_detail = g1
+            .iter()
+            .any(|t| t.subject == Term::iri(&expected_node) && t.predicate == axiom("detail"));
+        if e.key.kind.as_str() == "ffi_extern" {
+            assert!(has_triple(
+                &g1,
+                &expected_node,
+                &axiom("detail"),
+                &Term::string("C")
+            ));
+        } else {
+            assert!(!has_detail, "unsafe_block entry must omit empty detail");
+        }
+    }
+
+    // Baseline parsing must strip `#` comment lines and blank lines.
+    let parsed_base = parse_axiom_baseline("# comment line\n\n  # indented\nkeep_me\n");
+    assert_eq!(parsed_base.len(), 1);
+    assert!(parsed_base.contains("keep_me"));
+    assert!(!parsed_base.contains("# comment line"));
+
     let empty = parse_axiom_baseline("# empty\n\n");
-    assert_eq!(diff_unledgered_axioms(&scan, &empty).len(), 2);
+    assert_eq!(diff_unledgered_axioms(&scan, &empty).len(), 3);
     let full_raw: String = scan
         .entries
         .iter()
