@@ -95,11 +95,14 @@ pub use fused::{
     Qwen4HcPostDownKernel, Qwen4HcStreamMixSumKernel, Qwen4HcUpMixKernel, Qwen4InitStreamsKernel,
     Qwen4MoeIndirectDownShared2Kernel, Qwen4MoeIndirectDownShared4Kernel,
     Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel,
+    Qwen4MoeIndirectDownSharedQ5k4Kernel, Qwen4MoeIndirectDownSharedQ6k4Kernel,
     Qwen4MoeIndirectGateUpSwiglu2Kernel, Qwen4MoeIndirectGateUpSwiglu4Kernel,
-    Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel,
-    Qwen4MoeRouterKernel, Qwen4MseGradF16Kernel, Qwen4Nf4DequantF16Kernel,
-    Qwen4PerStreamRmsNormKernel, Qwen4Q8_0Gemv1Kernel, Qwen4Q8_0Gemv2Kernel,
-    Qwen4Q8_0Gemv2SmallNKernel, Qwen4SharedExpGateUpSwiglu2Kernel, Qwen4SwigluVecKernel,
+    Qwen4MoeIndirectGateUpSwigluIq4xs4Kernel, Qwen4MoeIndirectGateUpSwigluKernel,
+    Qwen4MoeIndirectGateUpSwigluQ4k4Kernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel,
+    Qwen4MoeIndirectGateUpSwigluQ5k4Kernel, Qwen4MoeRouterKernel, Qwen4MseGradF16Kernel,
+    Qwen4Nf4DequantF16Kernel, Qwen4PerStreamRmsNormKernel, Qwen4Q8_0Gemv1Kernel,
+    Qwen4Q8_0Gemv2Kernel, Qwen4Q8_0Gemv2Ksplit4Kernel, Qwen4Q8_0Gemv2SmallNKernel,
+    Qwen4Q8_0Gemv4Kernel, Qwen4SharedExpGateUpSwiglu2Kernel, Qwen4SwigluVecKernel,
     QWEN4_ARGMAX_MAX_VOCAB, QWEN4_ARGMAX_NAN_SENTINEL,
 };
 #[cfg(feature = "cuda")]
