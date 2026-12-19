@@ -1485,6 +1485,7 @@ dependencies = [
  "crossterm 0.28.1",
  "dhat",
  "futures",
+ "getrandom 0.3.4",
  "glob",
  "half",
  "http-body-util",
