@@ -126,7 +126,7 @@ YAML
         jq -c "del(.$k)" "$d/pass.json" >"$d/mut-shape.json"
         emit_nt "$nt" "$d/mut-shape.json" && validate_nt "$nt" >/dev/null 2>&1; check_case "mutant-missing-$k" 1 "$?" || return 1
     done
-    for expr in '.apr_sha="A5865C4"' '.receipt_sha256="abcdef12"' '.receipt_sha256="'"$sha"'a"'; do jq -c "$expr" "$d/pass.json" >"$d/mut-shape.json"; emit_nt "$nt" "$d/mut-shape.json" && validate_nt "$nt" >/dev/null 2>&1; check_case "mutant-fmt" 1 "$?" || return 1; done
+    for expr in '.apr_sha="A5865C4"' '.receipt_sha256="abcdef12"' '.receipt_sha256="'"$sha"'a"' '.receipt_sha256="A'"${sha#a}"'"'; do jq -c "$expr" "$d/pass.json" >"$d/mut-shape.json"; emit_nt "$nt" "$d/mut-shape.json" && validate_nt "$nt" >/dev/null 2>&1; check_case "mutant-fmt" 1 "$?" || return 1; done
     emit_nt "$nt" "$d/mut-inj.json" >/dev/null 2>&1; rc=$?
     check_case "mutant-string-cosine-injection" 2 "$rc" || return 1
     validate_nt "$d/empty.nt" >/dev/null 2>&1; rc=$?
