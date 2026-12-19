@@ -82,15 +82,36 @@ fn oom_and_invalid_inputs_fail_closed_with_exit_14_before_allocation() {
     );
     assert!(ensure_legacy_f32_dequant_allowed(GIB, u64::MAX).is_err());
 
-    // Pin handlers.rs wiring: dequantize_wgpu_weights calls ensure_legacy_f32_dequant_allowed before dequant_model_weights.
+    // Cap enforcement even when device_budget_bytes (24 GiB) > 4 GiB cap (kills dropping .min(CAP)).
+    let cap_enforced = select_wgpu_weight_strategy(GIB, 2 * GIB, 24 * GIB)
+        .expect("8 GiB F32 > 4 GiB cap must require quantized even on 24 GiB device");
+    assert_eq!(
+        cap_enforced,
+        WgpuWeightStrategy::QuantizedRequired {
+            quantized_bytes: GIB,
+            f32_avoided_bytes: 8 * GIB,
+        }
+    );
+
+    // Three-tensor sum and *2 Q4 element factor: 3 * 200 MiB = 600 MiB -> *2 = 1.2 GiB elems -> 4.8 GiB F32 > 4 GiB -> exit 14.
+    let m200 = (200 * MIB) as usize;
+    let err_triples = check_wgpu_layer_triples(&[(m200, m200, m200)])
+        .expect_err("600 MiB Q4 * 2 * 4 = 4.8 GiB > 4 GiB cap");
+    assert_eq!(err_triples.exit_code_value(), 14);
+    assert_eq!(
+        check_wgpu_layer_triples(&[(m200, m200, 0)]).expect("400 MiB Q4 -> 3.2 GiB F32 fits"),
+        400 * MIB * 8
+    );
+
+    // Pin handlers.rs wiring: dequantize_wgpu_weights propagates check_wgpu_layer_triples(&triples)?; BEFORE dequant_model_weights.
     let handlers_src = include_str!("handlers.rs");
     let fn_start = handlers_src
         .find("fn dequantize_wgpu_weights")
         .expect("fn present");
     let fn_body = &handlers_src[fn_start..fn_start + 900];
     let guard_pos = fn_body
-        .find("ensure_legacy_f32_dequant_allowed")
-        .expect("guard wired");
+        .find("check_wgpu_layer_triples(&triples)?;")
+        .expect("guard wired with ? propagation");
     let dequant_pos = fn_body.find("dequant_model_weights").expect("dequant call");
     assert!(
         guard_pos < dequant_pos,

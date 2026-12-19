@@ -894,20 +894,18 @@ fn serve_wgpu_backend(
 fn dequantize_wgpu_weights(
     quantized: &realizar::gguf::OwnedQuantizedModel,
 ) -> Result<Vec<(String, Vec<f32>, usize, usize)>> {
-    let total_quant_bytes: u64 = quantized
+    let triples: Vec<(usize, usize, usize)> = quantized
         .layers()
         .iter()
         .map(|l| {
-            (l.attn_output_weight.data.len()
-                + l.ffn_up_weight.data.len()
-                + l.ffn_down_weight.data.len()) as u64
+            (
+                l.attn_output_weight.data.len(),
+                l.ffn_up_weight.data.len(),
+                l.ffn_down_weight.data.len(),
+            )
         })
-        .sum();
-    // Conservative lower-bound element estimate (~2 elements per Q4 byte) to block 35B F32 OOM.
-    super::wgpu_quant_guard::ensure_legacy_f32_dequant_allowed(
-        total_quant_bytes,
-        total_quant_bytes.saturating_mul(2),
-    )?;
+        .collect();
+    super::wgpu_quant_guard::check_wgpu_layer_triples(&triples)?;
     let dequant_start = std::time::Instant::now();
     let weights = realizar::gpu::adapters::wgpu_adapter::dequant_model_weights(quantized)
         .map_err(|e| CliError::ModelLoadFailed(format!("Dequant: {e}")))?;
