@@ -123,6 +123,10 @@ fn mhw_dist_01_wire_frame_roundtrip_and_crc32c_tamper_detection() {
     assert!(ActivationFrameHeader::decode_and_verify(&wire_short_buf, &buf4).is_err());
 
     // total_layers < nodes must fail closed (no empty [k, k) stage)
+}
+
+#[test]
+fn mhw_dist_01_plan_boundary_rounding_and_clamps() {
     let three_nodes = vec![
         ClusterNode { host: "n0".into(), usable_vram_bytes: GIB },
         ClusterNode { host: "n1".into(), usable_vram_bytes: GIB },
@@ -136,4 +140,79 @@ fn mhw_dist_01_wire_frame_roundtrip_and_crc32c_tamper_detection() {
         false,
     )
     .is_err());
+
+    // Exact boundary: 2 nodes, 2 layers -> Ok([0..1, 1..2]) (kills `< -> <=`)
+    let two_eq = DistributedClusterPlan::build(
+        &three_nodes[..2],
+        2,
+        ParallelStrategy::Pipeline,
+        Interconnect::TcpLan,
+        false,
+    )
+    .expect("2 nodes 2 layers must succeed");
+    assert_eq!(two_eq.stages[0].layer_end, 1);
+    assert_eq!(two_eq.stages[1].layer_start, 1);
+    assert_eq!(two_eq.stages[1].layer_end, 2);
+
+    // Zero-VRAM second node must fail closed (kills `any(==0) -> false`)
+    let zero_second = vec![
+        ClusterNode { host: "n0".into(), usable_vram_bytes: 24 * GIB },
+        ClusterNode { host: "n1".into(), usable_vram_bytes: 0 },
+    ];
+    assert!(DistributedClusterPlan::build(
+        &zero_second,
+        40,
+        ParallelStrategy::Pipeline,
+        Interconnect::TcpLan,
+        false,
+    )
+    .is_err());
+
+    // Rounding term: [2, 3] VRAM with 4 layers -> round(4*2/5 = 1.6) = 2 (kills dropped + total_vram/2)
+    let round_nodes = vec![
+        ClusterNode { host: "n0".into(), usable_vram_bytes: 2 * GIB },
+        ClusterNode { host: "n1".into(), usable_vram_bytes: 3 * GIB },
+    ];
+    let round_plan = DistributedClusterPlan::build(
+        &round_nodes,
+        4,
+        ParallelStrategy::Pipeline,
+        Interconnect::TcpLan,
+        false,
+    )
+    .expect("rounding plan");
+    assert_eq!(round_plan.stages[0].layer_end, 2);
+
+    // Lower clamp: [1, 1000] VRAM with 10 layers -> node 0 still gets 1 (kills clamp(1,..) -> clamp(0,..))
+    let tiny_first = vec![
+        ClusterNode { host: "n0".into(), usable_vram_bytes: GIB },
+        ClusterNode { host: "n1".into(), usable_vram_bytes: 1000 * GIB },
+    ];
+    let tiny_plan = DistributedClusterPlan::build(
+        &tiny_first,
+        10,
+        ParallelStrategy::Pipeline,
+        Interconnect::TcpLan,
+        false,
+    )
+    .expect("tiny first plan");
+    assert_eq!(tiny_plan.stages[0].layer_end, 1);
+
+    // Upper clamp: [100, 1, 1] VRAM with 3 layers -> node 0 capped at 1 so n1/n2 each get 1 (kills saturating_sub -> +)
+    let huge_first = vec![
+        ClusterNode { host: "n0".into(), usable_vram_bytes: 100 * GIB },
+        ClusterNode { host: "n1".into(), usable_vram_bytes: GIB },
+        ClusterNode { host: "n2".into(), usable_vram_bytes: GIB },
+    ];
+    let huge_plan = DistributedClusterPlan::build(
+        &huge_first,
+        3,
+        ParallelStrategy::Pipeline,
+        Interconnect::TcpLan,
+        false,
+    )
+    .expect("huge first plan");
+    assert_eq!(huge_plan.stages[0].layer_end, 1);
+    assert_eq!(huge_plan.stages[1].layer_end, 2);
+    assert_eq!(huge_plan.stages[2].layer_end, 3);
 }
