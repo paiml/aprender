@@ -160,6 +160,11 @@ fn catches_tests_mod_second_token_scalar_refs_seq_equations_list_paths_and_tab_i
     assert!(is_test_only_path("crates/foo/tests"));
     assert!(is_test_only_path("tests.rs"));
     assert!(is_test_only_path("see tests/foo.rs for details"));
+    assert!(!is_test_only_path("contests"));
+    assert!(!is_test_only_path("testsuite/x.rs"));
+    assert!(!is_test_only_path("mytests/a.rs"));
+    assert!(!is_test_only_path("contests.rs"));
+    assert!(!is_test_only_path("contest.rs"));
 
     let yaml = r#"
 metadata:
