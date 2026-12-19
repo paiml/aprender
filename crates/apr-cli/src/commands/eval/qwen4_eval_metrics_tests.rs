@@ -1,6 +1,6 @@
 use super::Qwen4EvalMetrics;
 use crate::commands::eval::{
-    build_eval_json, print_json_results, print_json_results_to, Dataset, EvalConfig, EvalResult,
+    build_eval_json, print_json_results_to, run_with_evaluator, Dataset, EvalConfig, EvalResult,
 };
 use std::path::Path;
 
@@ -118,11 +118,12 @@ fn print_json_results_to_emits_scored_fields_and_surfaces_errors() {
     );
     assert_eq!(werr.exit_code_value(), 5);
 
-    // passed=false with distinct threshold=15.0 and non-zero cross_entropy=3.2189
-    // kills hardcoding threshold: 20.0 and cross_entropy: 0.0.
+    // passed=false with distinct threshold=15.0, eval_time_secs=7.5, and non-zero
+    // cross_entropy=3.2189 kills hardcoding threshold: 20.0, eval_time_secs: 4.0, and ce: 0.0.
     let fail_res = EvalResult {
         perplexity: 25.0,
         cross_entropy: 3.2189,
+        eval_time_secs: 7.5,
         passed: false,
         threshold: 15.0,
         ..res
@@ -146,11 +147,52 @@ fn print_json_results_to_emits_scored_fields_and_surfaces_errors() {
     assert_eq!(fail_json["passed"], false);
     assert_eq!(fail_json["perplexity"], 25.0);
     assert_eq!(fail_json["threshold"], 15.0);
+    assert_eq!(fail_json["eval_time_secs"], 7.5);
+    assert_eq!(fail_json["elapsed_ms"], 7500.0);
     let ce = fail_json["cross_entropy"].as_f64().expect("ce f64");
     assert!((ce - 3.2189).abs() < 1e-4, "expected ce ~3.2189, got {ce}");
 
-    // Real print_json_results wrapper executes cleanly on valid and failed results.
-    print_json_results(Path::new("qwen4.gguf"), &cfg, &res, "cuda").expect("wrapper ok");
-    let wperr = print_json_results(Path::new("qwen4.gguf"), &cfg, &fail_res, "cuda").unwrap_err();
-    assert!(wperr.to_string().contains("exceeds threshold"), "{wperr}");
+    // `run_with_evaluator` exercises the `if json` dispatch at mod.rs:156 (both true & false).
+    let mut run_json_buf = Vec::new();
+    run_with_evaluator(
+        Path::new("qwen4.gguf"),
+        "wikitext-2",
+        None,
+        Some(512),
+        Some(20.0),
+        "cuda",
+        true,
+        |_p, _c, j| {
+            assert!(j, "json=true must be forwarded to evaluator");
+            Ok(EvalResult { ..res })
+        },
+        &mut run_json_buf,
+    )
+    .expect("run_with_evaluator json=true ok");
+    let rj: serde_json::Value =
+        serde_json::from_slice(&run_json_buf).expect("run_with_evaluator must emit JSON");
+    assert_eq!(rj["passed"], true);
+    assert_eq!(rj["tokens_scored"], 512);
+    assert_eq!(rj["tok_s"], 128.0);
+
+    let mut run_text_buf = Vec::new();
+    run_with_evaluator(
+        Path::new("qwen4.gguf"),
+        "wikitext-2",
+        None,
+        Some(512),
+        Some(20.0),
+        "cuda",
+        false,
+        |_p, _c, j| {
+            assert!(!j, "json=false must be forwarded to evaluator");
+            Ok(EvalResult { ..res })
+        },
+        &mut run_text_buf,
+    )
+    .expect("run_with_evaluator json=false ok");
+    assert!(
+        run_text_buf.is_empty(),
+        "json=false must not write JSON to out"
+    );
 }

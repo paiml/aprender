@@ -128,6 +128,31 @@ pub(crate) fn run(
     device: &str,
     json: bool,
 ) -> Result<()> {
+    run_with_evaluator(
+        path,
+        dataset,
+        text,
+        max_tokens,
+        threshold,
+        device,
+        json,
+        perplexity::run_evaluation,
+        &mut std::io::stdout(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_with_evaluator(
+    path: &Path,
+    dataset: &str,
+    text: Option<&str>,
+    max_tokens: Option<usize>,
+    threshold: Option<f32>,
+    device: &str,
+    json: bool,
+    eval: impl FnOnce(&Path, &EvalConfig, bool) -> Result<EvalResult>,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
     if let Some(notice) = perplexity_device_notice(device) {
         eprintln!("{notice}");
     }
@@ -150,11 +175,11 @@ pub(crate) fn run(
     }
 
     // Run evaluation
-    let result = perplexity::run_evaluation(path, &config, json)?;
+    let result = eval(path, &config, json)?;
 
     // GH-248: JSON output mode
     if json {
-        return print_json_results(path, &config, &result, device);
+        return print_json_results_to(path, &config, &result, device, out);
     }
 
     // Print results
@@ -206,15 +231,6 @@ fn build_eval_json(
 }
 
 /// GH-248: JSON output mode for eval results
-fn print_json_results(
-    path: &Path,
-    config: &EvalConfig,
-    result: &EvalResult,
-    device: &str,
-) -> Result<()> {
-    print_json_results_to(path, config, result, device, &mut std::io::stdout())
-}
-
 fn print_json_results_to(
     path: &Path,
     config: &EvalConfig,
