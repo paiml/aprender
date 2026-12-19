@@ -262,12 +262,11 @@ fn pv_ent_02_detect_entity_style_normalizes_case_and_preserves_legacy_kernels() 
         "metadata:\n  version: \"1.0.0\"\n  description: \"Docker\"\n  kind: DOCKERFILE\nartifact: docker/Dockerfile\n",
     )
     .unwrap();
-    // Legacy kind: kernel without top-level artifact: MUST NOT regress with PV-ENT-002
-    std::fs::write(
-        cdir.join("legacy-kernel.yaml"),
-        "metadata:\n  version: \"1.0.0\"\n  description: \"Kernel\"\n  kind: kernel\nequations:\n  f:\n    formula: \"y = x\"\nfalsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\n    if_fails: \"fail\"\n",
-    )
-    .unwrap();
+    // Allowlisted legacy stem without top-level artifact: MUST NOT regress with PV-ENT-002
+    let kernel_yaml = "metadata:\n  version: \"1.0.0\"\n  description: \"Kernel\"\n  kind: kernel\nequations:\n  f:\n    formula: \"y = x\"\nfalsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\n    if_fails: \"fail\"\n";
+    std::fs::write(cdir.join("alibi-slopes-v1.yaml"), kernel_yaml).unwrap();
+    // Brand-new non-allowlisted kind: kernel without artifact: MUST FAIL PV-ENT-002
+    std::fs::write(cdir.join("new-kernel-v1.yaml"), kernel_yaml).unwrap();
     let rep = crate::lint::run_lint(&crate::lint::LintConfig::new(&cdir, None, 0.0));
     assert!(rep
         .findings
@@ -276,5 +275,9 @@ fn pv_ent_02_detect_entity_style_normalizes_case_and_preserves_legacy_kernels() 
     assert!(!rep
         .findings
         .iter()
-        .any(|f| f.rule_id == "PV-ENT-002" && f.file.contains("legacy-kernel.yaml")));
+        .any(|f| f.rule_id == "PV-ENT-002" && f.file.contains("alibi-slopes-v1.yaml")));
+    assert!(rep
+        .findings
+        .iter()
+        .any(|f| f.rule_id == "PV-ENT-002" && f.file.contains("new-kernel-v1.yaml")));
 }
