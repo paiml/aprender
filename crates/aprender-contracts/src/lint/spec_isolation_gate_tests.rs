@@ -62,10 +62,10 @@ fn lean_isolation_forbids_spec_importing_proofs_but_allows_challenge_sorry() {
     )
     .expect("write clean");
 
-    // Bad spec importing Proofs and Challenge -> 2 findings!
+    // Bad spec importing Proofs, Proof (singular), and Challenge -> 3 findings!
     std::fs::write(
         spec_dir.join("Leaky.lean"),
-        "import ProvableContracts.Proofs.RmsNorm\nimport ProvableContracts.Challenge.Softmax\ndef y := 2\n",
+        "import ProvableContracts.Proofs.RmsNorm\nimport ProvableContracts.Proof.X\nimport ProvableContracts.Challenge.Softmax\ndef y := 2\n",
     )
     .expect("write leaky");
 
@@ -76,6 +76,22 @@ fn lean_isolation_forbids_spec_importing_proofs_but_allows_challenge_sorry() {
     )
     .expect("write challenge");
 
+    // Nested Spec/Proofs/*.lean and Spec/Challenge/*.lean -> MUST NOT be flagged!
+    let nested_proofs = spec_dir.join("Proofs");
+    let nested_challenge = spec_dir.join("Challenge");
+    std::fs::create_dir_all(&nested_proofs).expect("mkdir nested proofs");
+    std::fs::create_dir_all(&nested_challenge).expect("mkdir nested challenge");
+    std::fs::write(
+        nested_proofs.join("X.lean"),
+        "import ProvableContracts.Proofs.Y\ntheorem np : True := trivial\n",
+    )
+    .expect("write nested proof");
+    std::fs::write(
+        nested_challenge.join("X.lean"),
+        "import ProvableContracts.Proofs.Y\ntheorem nc : True := by sorry\n",
+    )
+    .expect("write nested challenge");
+
     // Proof module importing another Proof -> MUST NOT be flagged!
     std::fs::write(
         proofs_dir.join("RmsNorm.lean"),
@@ -84,10 +100,13 @@ fn lean_isolation_forbids_spec_importing_proofs_but_allows_challenge_sorry() {
     .expect("write proof");
 
     let findings = check_lean_spec_isolation(dir.path());
-    assert_eq!(findings.len(), 2, "got: {findings:?}");
+    assert_eq!(findings.len(), 3, "got: {findings:?}");
     assert!(findings
         .iter()
         .any(|f| f.message.contains("ProvableContracts.Proofs.RmsNorm")));
+    assert!(findings
+        .iter()
+        .any(|f| f.message.contains("ProvableContracts.Proof.X")));
     assert!(findings
         .iter()
         .any(|f| f.message.contains("ProvableContracts.Challenge.Softmax")));
