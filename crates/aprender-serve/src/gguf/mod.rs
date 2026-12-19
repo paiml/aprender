@@ -180,6 +180,7 @@ pub mod forward_qwen35;
 pub mod hybrid_executor;
 /// MHW-METAL-02b: Native Apple Silicon MSL `Q8_0` GEMV kernel (`simd_sum`) & dispatch planner.
 pub mod metal_q8_0_gemv;
+pub mod metal_runtime;
 /// PMAT-4269 (M1): the Qwen3-MoE CPU forward behind the one engine.
 #[path = "inference/forward/moe_session.rs"]
 pub mod moe_session;
