@@ -326,3 +326,18 @@ fn test_ensures_async_mut_self_ref_return() {
     *r = 9;
     assert_eq!(*poll_ready(c.get_mut(false)), 10);
 }
+
+#[test]
+#[should_panic(expected = "Post-condition violated")]
+fn test_ensures_async_awaits_future_and_checks_early_return() {
+    #[ensures(ret >= 0)]
+    async fn await_then_return(bad: bool) -> i32 {
+        let base = async { 5i32 }.await;
+        if bad {
+            return -base;
+        }
+        base
+    }
+    assert_eq!(poll_ready(await_then_return(false)), 5);
+    let _ = poll_ready(await_then_return(true));
+}
