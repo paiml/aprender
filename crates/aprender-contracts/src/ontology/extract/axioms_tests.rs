@@ -205,7 +205,11 @@ pub fn raw_fn() {
 fn scans_multi_crate_workspace_skips_non_crates_and_dedups_sorted_diff() {
     let dir = tempfile::tempdir().unwrap();
     let crates_dir = dir.path().join("crates");
-    // Two real crates (zeta has 1 unsafe, alpha has 2 unsafe in same fn -> duplicate canonical key)
+    // Two real crates:
+    // - zeta has #[allow]+[contract] (`contract_allow`) and `unsafe` (`unsafe_block`) on z_fn
+    //   (enum order differs from lexicographic string sort, killing missing.sort() removal)
+    // - alpha has two unsafe blocks in `dup_fn` with DIFFERENT safety-comment status so both survive scanner dedup
+    //   and share the same canonical key (killing missing.dedup() removal and extend->overwrite)
     std::fs::create_dir_all(crates_dir.join("zeta/src")).unwrap();
     std::fs::write(
         crates_dir.join("zeta/Cargo.toml"),
@@ -214,7 +218,7 @@ fn scans_multi_crate_workspace_skips_non_crates_and_dedups_sorted_diff() {
     .unwrap();
     std::fs::write(
         crates_dir.join("zeta/src/lib.rs"),
-        "pub fn z_fn() { unsafe { core::hint::black_box(1); } }\n",
+        "#[allow(unused)]\n#[contract(\"z-v1\", equation = \"e\")]\npub fn z_fn() { unsafe { core::hint::black_box(1); } }\n",
     )
     .unwrap();
     std::fs::create_dir_all(crates_dir.join("alpha/src")).unwrap();
@@ -225,7 +229,7 @@ fn scans_multi_crate_workspace_skips_non_crates_and_dedups_sorted_diff() {
     .unwrap();
     std::fs::write(
         crates_dir.join("alpha/src/lib.rs"),
-        "pub fn dup_fn() { unsafe { core::hint::black_box(1); } unsafe { core::hint::black_box(2); } }\n",
+        "pub fn dup_fn() {\n    // SAFETY: documented\n    unsafe { core::hint::black_box(1); }\n    unsafe { core::hint::black_box(2); }\n}\n",
     )
     .unwrap();
     // Non-crate directory (no Cargo.toml) + regular file under crates/ -> both must be skipped
@@ -240,13 +244,24 @@ fn scans_multi_crate_workspace_skips_non_crates_and_dedups_sorted_diff() {
     let (scan, crates) = scan_workspace_axioms(dir.path()).expect("scan multi-crate");
     assert_eq!(crates, 2);
     assert_eq!(scan.files_scanned, 2);
-    assert_eq!(scan.entries.len(), 3);
+    assert_eq!(scan.entries.len(), 4, "entries: {:?}", scan.entries);
+    assert_eq!(
+        scan.axiom_set_sha256,
+        compute_axiom_set_sha256(&scan.entries),
+        "merged axiom_set_sha256 must match computed hash of merged entries"
+    );
+    assert_ne!(
+        scan.axiom_set_sha256,
+        compute_axiom_set_sha256(&[]),
+        "non-empty workspace hash must differ from empty hash"
+    );
 
     let missing = diff_unledgered_axioms(&scan, &BTreeSet::new());
     assert_eq!(
         missing,
         vec![
             "alpha\tsrc/lib.rs\tdup_fn\tunsafe_block".to_string(),
+            "zeta\tsrc/lib.rs\tz_fn\tcontract_allow".to_string(),
             "zeta\tsrc/lib.rs\tz_fn\tunsafe_block".to_string(),
         ]
     );
@@ -269,8 +284,14 @@ fn scans_empty_workspace_as_zero_crates_and_rejects_missing_dir() {
         "[package]\nname = \"solo\"\n",
     )
     .unwrap();
-    std::fs::write(dir.path().join("src/lib.rs"), "pub fn ok() {}\n").unwrap();
+    std::fs::write(
+        dir.path().join("src/lib.rs"),
+        "pub fn solo_raw() { unsafe { core::hint::black_box(1); } }\n",
+    )
+    .unwrap();
     let (solo_scan, solo_crates) = scan_workspace_axioms(dir.path()).expect("solo crate");
     assert_eq!(solo_crates, 1);
     assert_eq!(solo_scan.files_scanned, 1);
+    assert_eq!(solo_scan.entries.len(), 1);
+    assert_eq!(solo_scan.entries[0].key.rel_path, "src/lib.rs");
 }
