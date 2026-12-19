@@ -170,6 +170,7 @@ pub mod testing;
 
 pub use error::{GpuError, Result};
 pub use monitor::{cuda_device_count, cuda_monitoring_available, CudaDeviceInfo, CudaMemoryInfo};
+pub mod rocm_q8_0_gemv;
 
 // NOTE: ComputeBrick is available from the trueno crate, not trueno-gpu
 // This is because trueno optionally depends on trueno-gpu (not vice versa)
