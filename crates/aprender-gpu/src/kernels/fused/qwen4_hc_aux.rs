@@ -10,7 +10,7 @@ use crate::ptx::{PtxKernel, PtxReg, PtxType};
 pub struct Qwen4PerStreamRmsNormKernel { c: u32, h: u32, eps: f32 }
 #[rustfmt::skip]
 impl Qwen4PerStreamRmsNormKernel {
-    #[must_use] pub const fn new(c: u32, h: u32, eps: f32) -> Self { assert!(c > 0 && h > 0, "c and h must be positive"); assert!(eps >= 0.0, "eps must be non-negative"); assert!(c.checked_mul(h).is_some(), "c * h overflow"); Self { c, h, eps } }
+    #[must_use] pub const fn new(c: u32, h: u32, eps: f32) -> Self { assert!(c > 0 && h > 0, "c and h must be positive"); assert!(eps >= 0.0, "eps must be non-negative"); assert!(h <= u32::MAX - 255, "h exceeds stride-256 loop bound"); assert!(c.checked_mul(h).is_some(), "c * h overflow"); Self { c, h, eps } }
     #[must_use] pub const fn grid(&self) -> (u32, u32, u32) { (self.c, 1, 1) }
     #[must_use] pub const fn block(&self) -> (u32, u32, u32) { (256, 1, 1) }
     #[must_use] pub const fn shared_mem_bytes(&self) -> u32 { 32 }

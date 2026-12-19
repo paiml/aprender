@@ -54,12 +54,29 @@ fn qwen4_hc_aux_ptx_and_grid_contract() {
     assert_eq!(r_zero_eps.shared_mem_bytes(), 32);
     let _ = Qwen4PerStreamRmsNormKernel::new(65535, 65537, 0.0);
     assert_eq!(Qwen4HcPostDownKernel::new(1, 1).grid(), (1, 1, 1));
+    assert_eq!(Qwen4HcPostDownKernel::new(255, 255).grid(), (2, 1, 1));
     assert_eq!(Qwen4HcPostDownKernel::new(256, 1).grid(), (2, 1, 1));
     assert_eq!(Qwen4HcPostDownKernel::new(1, 256).grid(), (2, 1, 1));
     assert_eq!(Qwen4HcStreamMixSumKernel::new(2, 256).grid(), (1, 1, 1));
     assert_eq!(
         Qwen4PerStreamRmsNormKernel::new(3, 5, 1e-6).grid(),
         (3, 1, 1)
+    );
+    assert_eq!(
+        Qwen4PerStreamRmsNormKernel::new(65536, 1, 1e-6).grid(),
+        (65536, 1, 1)
+    );
+    assert_eq!(
+        Qwen4PerStreamRmsNormKernel::new(u32::MAX, 1, 1e-6).grid(),
+        (u32::MAX, 1, 1)
+    );
+    assert_eq!(
+        Qwen4PerStreamRmsNormKernel::new(1, u32::MAX - 255, 1e-6).grid(),
+        (1, 1, 1)
+    );
+    assert_eq!(
+        Qwen4PerStreamRmsNormKernel::new(1, u32::MAX - 256, 1e-6).grid(),
+        (1, 1, 1)
     );
     assert_eq!(
         Qwen4HcPostDownKernel::new(u32::MAX - 1, 1).grid(),
@@ -110,6 +127,18 @@ fn rms_refuses_negative_eps() {
 #[should_panic(expected = "eps must be non-negative")]
 fn rms_refuses_nan_eps() {
     let _ = Qwen4PerStreamRmsNormKernel::new(4, 64, f32::NAN);
+}
+
+#[test]
+#[should_panic(expected = "h exceeds stride-256 loop bound")]
+fn rms_refuses_first_h_stride_wrap() {
+    let _ = Qwen4PerStreamRmsNormKernel::new(1, u32::MAX - 254, 1e-6);
+}
+
+#[test]
+#[should_panic(expected = "h exceeds stride-256 loop bound")]
+fn rms_refuses_u32_max_h() {
+    let _ = Qwen4PerStreamRmsNormKernel::new(1, u32::MAX, 1e-6);
 }
 
 #[test]
