@@ -76,6 +76,10 @@ fn mhw_dist_02_loopback_tcp_nodelay_frame_roundtrip() {
     });
     let mut to_srv = ActivationTransport::accept(&to_listener).expect("accept silent");
     to_srv.set_read_timeout(Some(Duration::from_millis(100))).expect("set 100ms timeout");
+    assert_eq!(
+        to_srv.stream.read_timeout().expect("get read timeout"),
+        Some(Duration::from_millis(100))
+    );
     let started = std::time::Instant::now();
     assert!(to_srv.recv_frame().is_err(), "silent peer must time out on recv_frame");
     assert!(started.elapsed() < Duration::from_secs(2), "timeout exceeded 2s");
