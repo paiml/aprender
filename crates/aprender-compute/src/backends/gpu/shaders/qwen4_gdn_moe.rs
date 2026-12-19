@@ -98,6 +98,19 @@ pub fn gdn_step_f64_oracle(
     out
 }
 
+/// Pure-Rust `f64` oracle for `MoE` weighted expert output accumulation.
+#[must_use]
+pub fn moe_accum_f64_oracle(expert_outs: &[f32], weights: &[f32], hidden_dim: usize) -> Vec<f64> {
+    let mut out = vec![0.0f64; hidden_dim];
+    for (e, &w) in weights.iter().enumerate() {
+        let base = e * hidden_dim;
+        for d in 0..hidden_dim {
+            out[d] += f64::from(w) * f64::from(expert_outs[base + d]);
+        }
+    }
+    out
+}
+
 /// Pure-Rust `f64` cosine similarity between a candidate `f32` vector and `f64` oracle.
 #[must_use]
 pub fn cosine_vs_f64_oracle(candidate: &[f32], oracle: &[f64]) -> f64 {
