@@ -429,6 +429,15 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
         "generated count must be capped at max_ctx - prompt_len = 1"
     );
 
+    // FUJ-01 R5: pin Qwen4CpuRunner::open MVP-1 2048 cap vs open_32k 32768 cap
+    let err_2049 = realizar::qwen4_cpu_runner::Qwen4CpuRunner::open(&path, 2049)
+        .err()
+        .expect("Qwen4CpuRunner::open must reject max_ctx=2049");
+    assert!(err_2049.contains("not in 1..=2048"), "{err_2049}");
+    let ok_32k = realizar::qwen4_cpu_runner::Qwen4CpuRunner::open_32k(&path, 2049)
+        .expect("Qwen4CpuRunner::open_32k must accept max_ctx=2049");
+    assert_eq!(ok_32k.config().max_ctx, 2049);
+
     // End-to-end `run_capability_gate` entry point: default passes on CPU, `force_gpu=true` fails closed.
     let cpu_cfg = crate::commands::qa::QaConfig {
         json: true,
