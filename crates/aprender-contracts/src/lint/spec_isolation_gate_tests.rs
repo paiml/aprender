@@ -147,6 +147,6 @@ fn fail_closed_on_missing_dir_unparseable_yaml_and_non_utf8() {
             assert!(!result.passed);
             assert_eq!(findings.len(), 3);
         }
-        other => panic!("expected NamedGateOutcome::Ran, got {other:?}"),
+        _ => panic!("expected NamedGateOutcome::Ran"),
     }
 }
