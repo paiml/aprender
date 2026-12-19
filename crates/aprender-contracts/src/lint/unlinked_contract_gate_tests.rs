@@ -823,6 +823,11 @@ pub fn encode() -> i32 { 2 }
 
 #[contract("demo-v1", equation = "free_turbofish")]
 pub fn encode_gen<T>() -> i32 { 3 }
+
+pub mod inner {
+    #[contract("demo-v1", equation = "mod_imported")]
+    pub fn hidden() -> i32 { 4 }
+}
 "#,
     )
     .unwrap();
@@ -831,9 +836,11 @@ pub fn encode_gen<T>() -> i32 { 3 }
     // (3) `Self::init()` inside `impl Bar` -> MUST link `Bar::init` (kills removing "Self" -> impl_ty)
     // (4) `assert_eq!(encode::run(), 1)` -> `encode` is a path prefix, NOT a bare call, so `encode` MUST stay unlinked!
     // (5) `assert_eq!(encode_gen::<u8>(), 3)` -> free-fn turbofish in macro tokens MUST link `encode_gen`!
+    // (6) `use demo::inner::hidden; hidden()` -> imported module fn MUST link `inner::hidden`!
     std::fs::write(
         root.join("crates/demo/tests/reg_three.rs"),
         r#"
+use demo::inner::hidden;
 impl Bar {
     fn helper() { let _ = Self::init(); }
 }
@@ -843,6 +850,7 @@ fn t() {
     assert_eq!(encode::run(), 1);
     my_mac!(encode: Vec<u8>);
     assert_eq!(encode_gen::<u8>(), 3);
+    let _ = hidden();
 }
 "#,
     )
@@ -859,6 +867,7 @@ fn t() {
     assert!(msgs.iter().any(|m| m.contains("Foo::make")));
     assert!(msgs.iter().any(|m| m.contains("encode")));
     assert!(!msgs.iter().any(|m| m.contains("encode_gen")));
+    assert!(!msgs.iter().any(|m| m.contains("hidden")));
     assert!(!msgs.iter().any(|m| m.contains("bodyless")));
     assert!(!msgs.iter().any(|m| m.contains("Bar::init")));
 }

@@ -59,7 +59,7 @@ pub fn collect_contract_fns(src: &str, file: &str) -> Result<Vec<ContractFn>, St
 impl CallerRefs {
     fn extend(&mut self, o: Self) { self.bare.extend(o.bare); self.qualified.extend(o.qualified); self.methods.extend(o.methods); }
     fn links(&self, cf: &ContractFn) -> bool {
-        if cf.symbol.contains("::") { return self.qualified.contains(&cf.symbol) || (cf.has_self && self.methods.contains(&cf.bare)); }
+        if cf.symbol.contains("::") { return self.qualified.contains(&cf.symbol) || (cf.has_self && self.methods.contains(&cf.bare)) || (cf.symbol.split("::").next().is_some_and(|p| !is_prim_or_type(p)) && self.bare.contains(&cf.bare)); }
         let suf = format!("::{}", cf.bare);
         self.bare.contains(&cf.bare) || self.qualified.iter().any(|q| q.strip_suffix(&suf).is_some_and(|p| !p.is_empty() && !is_prim_or_type(p) && !self.sc.std_m.contains(p)))
     }
