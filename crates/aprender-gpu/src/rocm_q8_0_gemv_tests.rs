@@ -61,13 +61,19 @@ fn mhw_rocm_02b_launch_plan_wave32_vs_wave64_and_boundaries() {
     assert_eq!(odd.grid_x, 2);
     assert_eq!(odd.num_blocks, 2);
 
-    // Pin specific error messages + reject 0, 16, 128 wavefronts
+    // Pin exact error messages + reject 0, 16, 128 wavefronts + double-fault ordering
     for bad_wf in [0u32, 16, 128] {
         let err = RocmQ8_0LaunchPlan::plan(4096, 2048, bad_wf).expect_err("bad wavefront");
-        assert!(err.contains("invalid wavefront_size"), "got: {err}");
+        assert_eq!(
+            err,
+            format!("rocm q8_0_gemv: invalid wavefront_size {bad_wf} (must be 32 or 64)")
+        );
     }
     let err_n = RocmQ8_0LaunchPlan::plan(0, 32, 32).expect_err("n==0");
-    assert!(err_n.contains("n and k must be > 0"), "got: {err_n}");
+    assert_eq!(err_n, "rocm q8_0_gemv: n and k must be > 0");
     let err_k = RocmQ8_0LaunchPlan::plan(32, 0, 32).expect_err("k==0");
-    assert!(err_k.contains("n and k must be > 0"), "got: {err_k}");
+    assert_eq!(err_k, "rocm q8_0_gemv: n and k must be > 0");
+    // Double-fault (n==0 AND invalid wavefront): n/k guard runs first
+    let err_both = RocmQ8_0LaunchPlan::plan(0, 32, 16).expect_err("double fault");
+    assert_eq!(err_both, "rocm q8_0_gemv: n and k must be > 0");
 }
