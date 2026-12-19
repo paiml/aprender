@@ -184,4 +184,27 @@ equations:
     .expect("write");
     let lean_findings = check_lean_spec_isolation(dir.path());
     assert_eq!(lean_findings.len(), 1, "lean: {lean_findings:?}");
+
+    // run_named_gate must fail closed when sibling ../lean/ProvableContracts is absent,
+    // and pass once sibling ../lean/ProvableContracts exists with clean specs.
+    let ws = tempfile::tempdir().expect("tempdir");
+    let cdir = ws.path().join("contracts");
+    std::fs::create_dir_all(&cdir).expect("mkdir");
+    std::fs::write(cdir.join("ok.yaml"), "metadata:\n  references: []\n").expect("write");
+    match crate::lint::run_named_gate(&cdir, GATE) {
+        crate::lint::NamedGateOutcome::Ran { result, findings } => {
+            assert!(!result.passed);
+            assert_eq!(findings.len(), 1);
+            assert!(findings[0].message.contains("ProvableContracts"));
+        }
+        _ => panic!("expected NamedGateOutcome::Ran"),
+    }
+    std::fs::create_dir_all(ws.path().join("lean/ProvableContracts")).expect("mkdir lean");
+    match crate::lint::run_named_gate(&cdir, GATE) {
+        crate::lint::NamedGateOutcome::Ran { result, findings } => {
+            assert!(result.passed);
+            assert!(findings.is_empty());
+        }
+        _ => panic!("expected NamedGateOutcome::Ran"),
+    }
 }
