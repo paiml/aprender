@@ -403,6 +403,14 @@ fn collect_pat_idents(pat: &syn::Pat, out: &mut Vec<String>) {
     match pat {
         syn::Pat::Ident(pi) => out.push(pi.ident.to_string()),
         syn::Pat::Tuple(t) => t.elems.iter().for_each(|p| collect_pat_idents(p, out)),
+        syn::Pat::TupleStruct(ts) => ts.elems.iter().for_each(|p| collect_pat_idents(p, out)),
+        syn::Pat::Struct(s) => s
+            .fields
+            .iter()
+            .for_each(|f| collect_pat_idents(&f.pat, out)),
+        syn::Pat::Slice(s) => s.elems.iter().for_each(|p| collect_pat_idents(p, out)),
+        syn::Pat::Or(o) => o.cases.iter().for_each(|p| collect_pat_idents(p, out)),
+        syn::Pat::Paren(p) => collect_pat_idents(&p.pat, out),
         syn::Pat::Reference(r) => collect_pat_idents(&r.pat, out),
         syn::Pat::Type(t) => collect_pat_idents(&t.pat, out),
         _ => {}

@@ -90,17 +90,22 @@ fn wrap_body_rewrites_const_returns_and_uses_async_move() {
         aw_self_err.contains("compile_error"),
         "async &mut-returning fn reading self in predicate must emit compile_error!: {aw_self_err}"
     );
-    let af_param: syn::ItemFn = syn::parse_str(
-        "async fn g(name: String, x: &mut i32) -> &mut i32 { let _ = name.len(); x }",
-    )
-    .unwrap();
     let name_pred = quote::quote!(name.len() > 0);
-    let aw_param_err =
-        super::wrap_body_for_postcondition(&af_param.sig, &af_param.block, &name_pred).to_string();
-    assert!(
-        aw_param_err.contains("compile_error"),
-        "async &mut-returning fn reading moved param in predicate must emit compile_error!: {aw_param_err}"
-    );
+    for sig_src in [
+        "async fn g(name: String, x: &mut i32) -> &mut i32 { let _ = name.len(); x }",
+        "async fn g2(Wrap(name): Wrap, x: &mut i32) -> &mut i32 { let _ = name.len(); x }",
+        "async fn g3(Wrap { name, .. }: Wrap, x: &mut i32) -> &mut i32 { let _ = name.len(); x }",
+        "fn g4([name]: [String; 1], x: &mut i32) -> &mut i32 { let _ = name.len(); x }",
+        "fn g5((name): (String), x: &mut i32) -> &mut i32 { let _ = name.len(); x }",
+    ] {
+        let f_param: syn::ItemFn = syn::parse_str(sig_src).unwrap();
+        let err = super::wrap_body_for_postcondition(&f_param.sig, &f_param.block, &name_pred)
+            .to_string();
+        assert!(
+            err.contains("compile_error"),
+            "&mut-returning fn reading destructured/moved param ({sig_src}) must emit compile_error!: {err}"
+        );
+    }
 
     let af_val: syn::ItemFn =
         syn::parse_str("async fn h(&mut self) -> i32 { self.0 += 1; self.0 }").unwrap();
