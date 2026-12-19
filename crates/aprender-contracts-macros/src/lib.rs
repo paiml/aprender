@@ -344,6 +344,187 @@ pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {
     TokenStream::from(expanded)
 }
 
+fn path_type_contains(tp: &syn::TypePath, pred: &impl Fn(&syn::Type) -> bool) -> bool {
+    tp.path.segments.iter().any(|seg| match &seg.arguments {
+        syn::PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
+            syn::GenericArgument::Type(t) => type_contains(t, pred),
+            syn::GenericArgument::AssocType(a) => type_contains(&a.ty, pred),
+            _ => false,
+        }),
+        syn::PathArguments::Parenthesized(p) => {
+            p.inputs.iter().any(|t| type_contains(t, pred))
+                || matches!(&p.output, syn::ReturnType::Type(_, t) if type_contains(t, pred))
+        }
+        syn::PathArguments::None => false,
+    })
+}
+
+fn type_contains(ty: &syn::Type, pred: &impl Fn(&syn::Type) -> bool) -> bool {
+    if pred(ty) {
+        return true;
+    }
+    match ty {
+        syn::Type::Path(tp) => path_type_contains(tp, pred),
+        syn::Type::Tuple(t) => t.elems.iter().any(|e| type_contains(e, pred)),
+        syn::Type::Reference(r) => type_contains(&r.elem, pred),
+        syn::Type::Ptr(p) => type_contains(&p.elem, pred),
+        syn::Type::Array(a) => type_contains(&a.elem, pred),
+        syn::Type::Slice(s) => type_contains(&s.elem, pred),
+        syn::Type::Paren(p) => type_contains(&p.elem, pred),
+        syn::Type::Group(g) => type_contains(&g.elem, pred),
+        syn::Type::BareFn(f) => {
+            f.inputs.iter().any(|i| type_contains(&i.ty, pred))
+                || matches!(&f.output, syn::ReturnType::Type(_, t) if type_contains(t, pred))
+        }
+        _ => false,
+    }
+}
+
+/// Returns true if `ty` contains `impl Trait` anywhere inside (including nested generics
+/// like `Option<impl Copy>`), which is rejected in closure return type annotations (E0562).
+fn contains_impl_trait(ty: &syn::Type) -> bool {
+    type_contains(ty, &|t| matches!(t, syn::Type::ImplTrait(_)))
+}
+
+/// Returns true if `ty` contains `&mut _` anywhere inside (including `Option<&mut T>`),
+/// requiring `async move` or `FnOnce` (`__pv_once`) so `&mut self` borrows can be returned.
+fn contains_mut_ref(ty: &syn::Type) -> bool {
+    type_contains(
+        ty,
+        &|t| matches!(t, syn::Type::Reference(r) if r.mutability.is_some()),
+    )
+}
+
+struct ConstReturnRewriter {
+    unsupported_macro: Option<proc_macro2::Span>,
+}
+
+fn collect_pat_idents(pat: &syn::Pat, out: &mut Vec<String>) {
+    match pat {
+        syn::Pat::Ident(pi) => {
+            out.push(pi.ident.to_string());
+            if let Some((_, sub)) = &pi.subpat {
+                collect_pat_idents(sub, out);
+            }
+        }
+        syn::Pat::Tuple(t) => t.elems.iter().for_each(|p| collect_pat_idents(p, out)),
+        syn::Pat::TupleStruct(ts) => ts.elems.iter().for_each(|p| collect_pat_idents(p, out)),
+        syn::Pat::Struct(s) => s
+            .fields
+            .iter()
+            .for_each(|f| collect_pat_idents(&f.pat, out)),
+        syn::Pat::Slice(s) => s.elems.iter().for_each(|p| collect_pat_idents(p, out)),
+        syn::Pat::Or(o) => o.cases.iter().for_each(|p| collect_pat_idents(p, out)),
+        syn::Pat::Paren(p) => collect_pat_idents(&p.pat, out),
+        syn::Pat::Reference(r) => collect_pat_idents(&r.pat, out),
+        syn::Pat::Type(t) => collect_pat_idents(&t.pat, out),
+        _ => {}
+    }
+}
+
+fn sig_param_idents(sig: &syn::Signature) -> Vec<String> {
+    let mut out = Vec::new();
+    for arg in &sig.inputs {
+        match arg {
+            syn::FnArg::Receiver(_) => out.push("self".to_string()),
+            syn::FnArg::Typed(pt) => collect_pat_idents(&pt.pat, &mut out),
+        }
+    }
+    out
+}
+
+fn tokens_contain_any_ident(ts: proc_macro2::TokenStream, needles: &[String]) -> bool {
+    ts.into_iter().any(|tt| match tt {
+        proc_macro2::TokenTree::Ident(id) => needles.iter().any(|n| id == n),
+        proc_macro2::TokenTree::Group(g) => tokens_contain_any_ident(g.stream(), needles),
+        _ => false,
+    })
+}
+
+impl syn::visit_mut::VisitMut for ConstReturnRewriter {
+    fn visit_item_fn_mut(&mut self, _: &mut syn::ItemFn) {}
+    fn visit_expr_closure_mut(&mut self, _: &mut syn::ExprClosure) {}
+    fn visit_expr_async_mut(&mut self, _: &mut syn::ExprAsync) {}
+    fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+        self.unsupported_macro
+            .get_or_insert_with(|| syn::spanned::Spanned::span(&mac.path));
+    }
+    fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
+        if let syn::Expr::Return(ret) = expr {
+            syn::visit_mut::visit_expr_return_mut(self, ret);
+            *expr = match &ret.expr {
+                Some(val) => syn::parse_quote!(break '__pv_ret #val),
+                None => syn::parse_quote!(break '__pv_ret),
+            };
+        } else {
+            syn::visit_mut::visit_expr_mut(self, expr);
+        }
+    }
+}
+
+/// Wrap a function body so early `return` and `?` evaluate into `ret` before
+/// postcondition / post-invariant `debug_assert!` runs (PV-AXM-06).
+fn wrap_body_for_postcondition(
+    sig: &syn::Signature,
+    block: &syn::Block,
+    predicate: &proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    if sig.constness.is_some() {
+        let mut rewritten = block.clone();
+        let mut rw = ConstReturnRewriter {
+            unsupported_macro: None,
+        };
+        syn::visit_mut::VisitMut::visit_block_mut(&mut rw, &mut rewritten);
+        if let Some(span) = rw.unsupported_macro {
+            return syn::Error::new(
+                span,
+                "#[ensures]/#[invariant] on `const fn` rejects macro invocations because macros can expand to `return`",
+            )
+            .to_compile_error();
+        }
+        return quote! { '__pv_ret: #rewritten };
+    }
+    let returns_mut_ref = matches!(
+        &sig.output,
+        syn::ReturnType::Type(_, ty) if contains_mut_ref(ty)
+    );
+    if returns_mut_ref && tokens_contain_any_ident(predicate.clone(), &sig_param_idents(sig)) {
+        return syn::Error::new_spanned(
+            &sig.output,
+            "#[ensures]/#[invariant] on a fn returning `&mut T` cannot reference moved parameters in the postcondition predicate (use `ret`)",
+        )
+        .to_compile_error();
+    }
+    if sig.asyncness.is_some() {
+        return if returns_mut_ref {
+            quote! { (async move #block).await }
+        } else {
+            quote! { (async #block).await }
+        };
+    }
+    let has_impl_trait = matches!(
+        &sig.output,
+        syn::ReturnType::Type(_, ty) if contains_impl_trait(ty)
+    );
+    let out = if has_impl_trait {
+        quote! {}
+    } else {
+        let o = &sig.output;
+        quote! { #o }
+    };
+    if returns_mut_ref {
+        quote! {
+            {
+                #[inline(always)]
+                fn __pv_once<__R, __F: ::core::ops::FnOnce() -> __R>(__f: __F) -> __R { __f() }
+                __pv_once(move || #out #block)
+            }
+        }
+    } else {
+        quote! { (|| #out #block)() }
+    }
+}
+
 /// Postcondition: checked via `debug_assert!()` after function returns.
 /// The return value is bound to `ret` in the predicate.
 /// Zero runtime cost in release builds.
@@ -359,14 +540,15 @@ pub fn ensures(attr: TokenStream, item: TokenStream) -> TokenStream {
     let fn_attrs = &input_fn.attrs;
     let fn_vis = &input_fn.vis;
     let fn_sig = &input_fn.sig;
-    let fn_block = &input_fn.block;
-    let pred_str = predicate.to_string();
+    let body_eval = wrap_body_for_postcondition(fn_sig, &input_fn.block, &predicate);
+    let pred_esc = predicate.to_string().replace('{', "{{").replace('}', "}}");
+    let msg = format!("Post-condition violated: {pred_esc}");
 
     let expanded = quote! {
         #(#fn_attrs)*
         #fn_vis #fn_sig {
-            let ret = #fn_block;
-            debug_assert!(#predicate, "Post-condition violated: {}", #pred_str);
+            let ret = #body_eval;
+            debug_assert!(#predicate, #msg);
             ret
         }
     };
@@ -387,15 +569,17 @@ pub fn invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     let fn_attrs = &input_fn.attrs;
     let fn_vis = &input_fn.vis;
     let fn_sig = &input_fn.sig;
-    let fn_block = &input_fn.block;
-    let pred_str = predicate.to_string();
+    let body_eval = wrap_body_for_postcondition(fn_sig, &input_fn.block, &predicate);
+    let pred_esc = predicate.to_string().replace('{', "{{").replace('}', "}}");
+    let pre_msg = format!("Invariant violated (pre): {pred_esc}");
+    let post_msg = format!("Invariant violated (post): {pred_esc}");
 
     let expanded = quote! {
         #(#fn_attrs)*
         #fn_vis #fn_sig {
-            debug_assert!(#predicate, "Invariant violated (pre): {}", #pred_str);
-            let ret = #fn_block;
-            debug_assert!(#predicate, "Invariant violated (post): {}", #pred_str);
+            debug_assert!(#predicate, #pre_msg);
+            let ret = #body_eval;
+            debug_assert!(#predicate, #post_msg);
             ret
         }
     };
@@ -587,3 +771,7 @@ mod tests {
         std::env::remove_var(REGISTRY_SENTINEL);
     }
 }
+
+#[cfg(test)]
+#[path = "postcondition_tests.rs"]
+mod postcondition_tests;
