@@ -86,13 +86,23 @@ fn compute_cache_key_sensitive_to_every_input_and_length_prefixed() {
 }
 
 #[test]
-fn content_hash_is_64_hex_sha256_and_deterministic() {
+fn content_hash_is_64_hex_sha256_and_binds_pv_build_id() {
     let h1 = content_hash("yaml content", "rules");
     let h2 = content_hash("yaml content", "rules");
     assert_eq!(h1.len(), 64);
     assert_eq!(h1, h2);
     assert_ne!(h1, content_hash("yaml B", "rules"));
     assert_ne!(h1, content_hash("yaml content", "rules B"));
+    // Kills replacing PV_BUILD_ID with "".
+    let without_build = compute_cache_key(&CacheKeyInput {
+        pv_build_id: "",
+        yaml_sha256: &sha256_hex(b"yaml content"),
+        artifact_sha256: "",
+        rule_config: "rules",
+        binding_sha256: "",
+        ontology_sha256: "",
+    });
+    assert_ne!(h1, without_build);
 }
 
 #[test]
@@ -117,21 +127,48 @@ fn cache_roundtrip_atomic_and_leaves_no_tmp_files() {
 }
 
 #[test]
-fn cache_rejects_path_traversal_and_tampered_content_hash() {
+fn cache_rejects_path_traversal_bad_chars_and_tampered_payload() {
     let tmp = tempfile::tempdir().unwrap();
     let cache = tmp.path().join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
 
-    assert!(cache_put(&cache, "../escape", &[]).is_err());
-    assert!(cache_put(&cache, "", &[]).is_err());
-    assert!(cache_put(&cache, "a/b", &[]).is_err());
+    // Valid keys with `-` and `_` MUST succeed (kills deleting `-` or `_` branches).
+    cache_put(&cache, "k-1_ok", &[]).unwrap();
+    assert!(cache_get(&cache, "k-1_ok").is_some());
+
+    // Invalid keys MUST fail even when target dir already exists (kills deleting is_safe_cache_key).
+    for bad in ["../escape", "", "a/b", "a.b", "a b"] {
+        assert!(cache_put(&cache, bad, &[]).is_err(), "bad key `{bad}`");
+    }
+
+    // Plant real `<tmp>/escape.json` with valid payload_sha256 and content_hash="../escape":
+    // cache_get(&cache, "../escape") MUST still return None (kills removing guard at cache_get).
+    let empty_sha = sha256_hex(b"[]");
+    std::fs::write(
+        tmp.path().join("escape.json"),
+        format!(r#"{{"content_hash":"../escape","payload_sha256":"{empty_sha}","findings":[]}}"#),
+    )
+    .unwrap();
     assert!(cache_get(&cache, "../escape").is_none());
     assert!(cache_get(&cache, "").is_none());
 
-    // Tampered file whose internal content_hash disagrees with filename key MUST miss.
-    std::fs::create_dir_all(&cache).unwrap();
-    let bogus = r#"{"content_hash":"other","findings":[]}"#;
-    std::fs::write(cache.join("expected_key.json"), bogus).unwrap();
+    // Tampered content_hash MUST miss.
+    std::fs::write(
+        cache.join("expected_key.json"),
+        format!(r#"{{"content_hash":"other","payload_sha256":"{empty_sha}","findings":[]}}"#),
+    )
+    .unwrap();
     assert!(cache_get(&cache, "expected_key").is_none());
+
+    // One-byte payload tamper (PV-VAL-001 -> PV-VAL-002) MUST miss!
+    let f = LintFinding::new("PV-VAL-001", RuleSeverity::Error, "msg", "f.yaml");
+    cache_put(&cache, "tamper_test", &[f]).unwrap();
+    let p = cache.join("tamper_test.json");
+    let orig = std::fs::read_to_string(&p).unwrap();
+    let tampered = orig.replace("PV-VAL-001", "PV-VAL-002");
+    assert_ne!(orig, tampered);
+    std::fs::write(&p, tampered).unwrap();
+    assert!(cache_get(&cache, "tamper_test").is_none());
 }
 
 #[test]

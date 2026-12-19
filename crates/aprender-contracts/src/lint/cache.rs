@@ -29,10 +29,11 @@ pub struct CacheKeyInput<'a> {
     pub ontology_sha256: &'a str,
 }
 
-/// Cache entry for one contract's lint results.
+/// Cache entry for one contract's lint results (integrity-checked via `payload_sha256`).
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CacheEntry {
     pub content_hash: String,
+    pub payload_sha256: String,
     pub findings: Vec<LintFinding>,
 }
 
@@ -125,7 +126,13 @@ pub fn cache_dir(base: &Path) -> PathBuf {
     base.join(".pv").join("cache").join("lint")
 }
 
-/// Look up a cached result; returns `None` on invalid key, I/O error, or mismatched `content_hash`.
+fn payload_digest(findings: &[LintFinding]) -> Result<String, String> {
+    let raw = serde_json::to_string(findings)
+        .map_err(|e| format!("Failed to serialize findings for digest: {e}"))?;
+    Ok(sha256_hex(raw.as_bytes()))
+}
+
+/// Look up a cached result; returns `None` on invalid key, I/O error, mismatched hash, or tampered payload.
 #[must_use]
 pub fn cache_get(cache_root: &Path, hash: &str) -> Option<CacheEntry> {
     if !is_safe_cache_key(hash) {
@@ -134,7 +141,8 @@ pub fn cache_get(cache_root: &Path, hash: &str) -> Option<CacheEntry> {
     let path = cache_root.join(format!("{hash}.json"));
     let content = std::fs::read_to_string(path).ok()?;
     let entry: CacheEntry = serde_json::from_str(&content).ok()?;
-    (entry.content_hash == hash).then_some(entry)
+    let expected_payload = payload_digest(&entry.findings).ok()?;
+    (entry.content_hash == hash && entry.payload_sha256 == expected_payload).then_some(entry)
 }
 
 /// Atomically store a lint result in the cache via unique temp file + rename.
@@ -146,6 +154,7 @@ pub fn cache_put(cache_root: &Path, hash: &str, findings: &[LintFinding]) -> Res
 
     let entry = CacheEntry {
         content_hash: hash.to_string(),
+        payload_sha256: payload_digest(findings)?,
         findings: findings.to_vec(),
     };
     let json = serde_json::to_string(&entry)
