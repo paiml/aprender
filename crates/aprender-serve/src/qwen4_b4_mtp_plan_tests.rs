@@ -18,6 +18,15 @@ fn test_validate_b4_moe_dtypes_all_legal_and_refused() {
         validate_b4_moe_dtypes(Qwen4B4MoeDtype::Q5K, Qwen4B4MoeDtype::Q6K),
         Ok("ud_q4_k_m")
     );
+    // One Q8_0 operand + one non-Q8_0 operand must return ud_q4_k_m (kills && -> ||)
+    assert_eq!(
+        validate_b4_moe_dtypes(Qwen4B4MoeDtype::Q8_0, Qwen4B4MoeDtype::Q5K),
+        Ok("ud_q4_k_m")
+    );
+    assert_eq!(
+        validate_b4_moe_dtypes(Qwen4B4MoeDtype::Q4K, Qwen4B4MoeDtype::Q8_0),
+        Ok("ud_q4_k_m")
+    );
     assert_eq!(
         validate_b4_moe_dtypes(Qwen4B4MoeDtype::Q6K, Qwen4B4MoeDtype::Q5K),
         Err("unsupported B=4 MoE gate/up dtype: Q6K".into())
@@ -72,6 +81,21 @@ fn test_verify_k3_greedy_accept_0_1_2_3_and_max_seq_cap() {
     assert_eq!(rcap.committed_len, 2);
     assert_eq!(rcap.next_pos, 64);
     assert!(rcap.rolled_back);
+
+    // Exact cur_pos=63, max_seq=64 boundary -> commits 1 token, next_pos=64
+    let rlast = verify_k3_greedy_step(63, 64, 100, [10, 20, 30], [10, 20, 30, 40]).unwrap();
+    assert_eq!(rlast.accepted_count, 0);
+    assert_eq!(rlast.committed_len, 1);
+    assert_eq!(rlast.next_pos, 64);
+    assert!(rlast.rolled_back);
+
+    // Exact upper valid token ID (99 with vocab=100) & minimum valid vocab=1
+    let rmax_id = verify_k3_greedy_step(0, 64, 100, [99, 99, 99], [99, 99, 99, 99]).unwrap();
+    assert_eq!(rmax_id.accepted_count, 3);
+    assert_eq!(rmax_id.committed_tokens, [99, 99, 99, 99]);
+    let rv1 = verify_k3_greedy_step(0, 64, 1, [0, 0, 0], [0, 0, 0, 0]).unwrap();
+    assert_eq!(rv1.accepted_count, 3);
+    assert_eq!(rv1.committed_len, 4);
 }
 
 #[test]
@@ -120,4 +144,9 @@ fn test_build_b4_graph_report_metrics_and_zero_guards() {
     assert_eq!(rnan.effective_tok_s, 0.0);
     let rneg = build_b4_graph_report(true, 1, 3, 2, 1, 3, -5.0);
     assert_eq!(rneg.effective_tok_s, 0.0);
+
+    // drafted == 1 and elapsed_ms in (0, 1] boundaries
+    let rsub = build_b4_graph_report(true, 1, 1, 1, 0, 2, 0.5);
+    assert!((rsub.acceptance_rate - 1.0).abs() < 1e-12);
+    assert!((rsub.effective_tok_s - 4000.0).abs() < 1e-12);
 }
