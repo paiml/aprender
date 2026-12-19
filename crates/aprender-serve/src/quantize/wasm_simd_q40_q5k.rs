@@ -64,10 +64,9 @@ mod imp {
         q8_q: &[i8],
         in_dim: usize,
     ) -> f32 {
-        let full = (in_dim / 32)
-            .min(q4.len() / 18)
-            .min(q8_sc.len())
-            .min(q8_q.len() / 32);
+        let nblocks = in_dim.div_ceil(32).min(q4.len() / 18);
+        assert!(q8_sc.len() >= nblocks, "Q8_0 scales buffer too short");
+        let full = (in_dim / 32).min(nblocks).min(q8_q.len() / 32);
         let (mask, bias) = (w::u8x16_splat(0x0F), w::i8x16_splat(8));
         let mut total = 0.0f32;
         for b in 0..full {
@@ -85,7 +84,7 @@ mod imp {
             };
             total += scale * dot as f32;
         }
-        if full * 32 < in_dim && (full + 1) * 18 <= q4.len() && full < q8_sc.len() {
+        if full * 32 < in_dim && (full + 1) * 18 <= q4.len() {
             let (wo, ao) = (full * 18, full * 32);
             let scale = read_f16(&q4[wo..wo + 2]) * q8_sc[full];
             let mut s = 0i32;
