@@ -26,6 +26,10 @@ fn test_validate_kquant_f32_inputs_rejects_misaligned_and_mismatch() {
     assert!(validate_kquant_f32_inputs(211, Q6K_SB_BYTES, 256, "Q6_K").is_err());
     assert!(validate_kquant_f32_inputs(210, Q6K_SB_BYTES, 255, "Q6_K").is_err());
     assert!(validate_kquant_f32_inputs(210, Q6K_SB_BYTES, 257, "Q6_K").is_err());
+    // S1: oversized aligned act_len kills `!=` -> `<` mutant
+    assert!(validate_kquant_f32_inputs(210, Q6K_SB_BYTES, 512, "Q6_K").is_err());
+    // S2: data_len==0 with sb_bytes==0 kills removing `sb_bytes == 0 ||` guard
+    assert!(validate_kquant_f32_inputs(0, 0, 0, "Q6_K").is_err());
     assert!(validate_kquant_f32_inputs(144, 0, 256, "Q4_K").is_err());
     assert!(validate_kquant_f32_inputs(143, Q4K_SB_BYTES, 256, "Q4_K").is_err());
     assert!(validate_kquant_f32_inputs(144 * 2, Q4K_SB_BYTES, 256, "Q4_K").is_err());

@@ -33,7 +33,8 @@ pub(crate) fn validate_kquant_f32_inputs(
 mod imp {
     use super::{validate_kquant_f32_inputs, Q4K_SB_BYTES, Q6K_SB_BYTES};
     use crate::error::Result;
-    use crate::quantize::{dequant::read_f16, simd::extract_scale_min, types::QK_K};
+    use crate::quantize::simd::{extract_scale_min, read_f16};
+    use crate::quantize::types::QK_K;
     use core::arch::wasm32 as w;
 
     #[inline]
