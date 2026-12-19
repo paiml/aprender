@@ -13,8 +13,12 @@ fn test_q8_0_block_counts_exact_and_partial() {
     assert_eq!(q8_0_block_counts(34, 1, 31, 31), (0, 31));
     // Short a_quants (in_dim=64, 68 weight bytes, 2 scales, 40 quants)
     assert_eq!(q8_0_block_counts(68, 2, 40, 64), (1, 8));
-    // Short weight bytes caps blocks
+    // Short weight bytes caps blocks; F1 (w_len/34 -> /33) & F2 (w_len/34 -> div_ceil)
     assert_eq!(q8_0_block_counts(34, 2, 64, 64), (1, 0));
+    assert_eq!(q8_0_block_counts(66, 2, 64, 64), (1, 0));
+    assert_eq!(q8_0_block_counts(36, 2, 64, 64), (1, 0));
+    // F3 (a_quants_len/32 -> /31)
+    assert_eq!(q8_0_block_counts(68, 2, 62, 64), (1, 30));
     // Short scales caps blocks
     assert_eq!(q8_0_block_counts(68, 1, 64, 64), (1, 0));
     // Overflow safety at usize::MAX
@@ -46,4 +50,9 @@ fn test_q8_0_tail_dot_includes_element_32() {
     assert_eq!(q8_0_tail_dot(&w, &a_scales, &a_quants, 1, 0), 0.0);
     // Empty slices with tail_elems==0 kills deleting early-return guard (S3)
     assert_eq!(q8_0_tail_dot(&[], &[], &[], 0, 0), 0.0);
+    // F4: single negative weight byte (0xFD = -3i8) * positive activation (+2) = -6.0 (kills `as i8` -> `as u8`)
+    let mut w_neg = vec![0u8; 34];
+    w_neg[0..2].copy_from_slice(&0x3C00u16.to_le_bytes()); // f16 1.0
+    w_neg[2] = 0xFD; // -3i8
+    assert_eq!(q8_0_tail_dot(&w_neg, &[1.0f32], &[2i8], 0, 1), -6.0);
 }
