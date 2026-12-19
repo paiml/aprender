@@ -43,6 +43,7 @@ mod cuda;
 mod cuda_model;
 /// #3432: the one ggml `type_traits` table (block size + bytes per block).
 pub mod ggml_type_table;
+pub mod hybrid_backend;
 mod inference;
 pub use inference::wasm_simd_attn::{kv_attention_head_f32, kv_axpy_f32, kv_dot_f32};
 mod inference_types;
@@ -50,6 +51,7 @@ mod io;
 pub(crate) mod keys;
 mod loader;
 pub mod metal_backend;
+pub mod metal_norm_rope_swiglu;
 pub mod metal_q4k_gemv;
 mod model;
 mod owned;
@@ -107,6 +109,9 @@ pub use cuda::{
 pub(crate) use cuda::select_batched_token;
 #[cfg(feature = "cuda")]
 pub use cuda_model::*;
+pub use hybrid_backend::{
+    ExpertResidency, HybridModelFootprint, HybridPlacementPlan, OwnedQuantizedModelHybrid,
+};
 pub use metal_backend::{MetalMmapPlan, MetalTensorSlice, OwnedQuantizedModelMetal};
 pub use model::*;
 // PMAT-785: single-source-of-truth GPU quant whitelist predicate, shared between
@@ -170,8 +175,8 @@ pub mod forward_embedding_gemma2;
 /// Qwen3.5 / Qwen3.8 hybrid (Gated `DeltaNet` + gated attention) CPU forward (#3091).
 #[path = "inference/forward/forward_qwen35.rs"]
 pub mod forward_qwen35;
-/// MHW-METAL-02c: Native Apple Silicon MSL `RMSNorm`/`RoPE`/`SwiGLU` kernels & `f64` oracles.
-pub mod metal_norm_rope_swiglu;
+/// MHW-HYBRID-02: In-place CPU cold-expert SwiGLU executor & hot-expert frequency tracker.
+pub mod hybrid_executor;
 /// MHW-METAL-02b: Native Apple Silicon MSL `Q8_0` GEMV kernel (`simd_sum`) & dispatch planner.
 pub mod metal_q8_0_gemv;
 /// PMAT-4269 (M1): the Qwen3-MoE CPU forward behind the one engine.
