@@ -157,6 +157,13 @@ pub fn einsum_nary(subscripts: &str, inputs: &[&Tensor]) -> Result<Tensor, Tenso
         return einsum_binary(subscripts, inputs[0], inputs[1]);
     }
 
+    // The pairwise steps below see only the labels they need, so the
+    // whole subscript is checked here: one size for each label, and
+    // every output label in an input.
+    let shapes: Vec<&[usize]> = inputs.iter().map(|t| t.shape()).collect();
+    let index_sizes = build_index_sizes(&plan, &shapes)?;
+    validate_output_labels(&plan.output_labels, &index_sizes)?;
+
     // N-ary: pairwise left-to-right reduction
     // First contraction: inputs[0] and inputs[1]
     let mut result = reduce_pair(
@@ -256,12 +263,14 @@ fn einsum_single(plan: &EinsumPlan, a: &Tensor) -> Result<Tensor, TensorError> {
     }
     let mut output = Tensor::zeros(out_shape);
 
-    // Contracted indices: in input but not in output
-    let contracted: Vec<char> = a_labels
-        .iter()
-        .filter(|l| !out_labels.contains(l))
-        .copied()
-        .collect();
+    // Contracted indices: in input but not in output, each once (a
+    // label written twice, as in "ii->", is one index of the sum).
+    let mut contracted: Vec<char> = Vec::new();
+    for &l in a_labels {
+        if !out_labels.contains(&l) && !contracted.contains(&l) {
+            contracted.push(l);
+        }
+    }
 
     let mut all_labels: Vec<char> = out_labels.clone();
     all_labels.extend_from_slice(&contracted);
@@ -459,7 +468,9 @@ fn contract_tensors(
 
     let all_sizes: Vec<usize> = all_labels.iter().map(|l| index_sizes[l]).collect();
 
-    let total: usize = all_sizes.iter().product();
+    // `plan_binary` saw that the count fits; with a zero size it is 0
+    // whatever the other sizes are.
+    let total = element_count(&all_sizes).unwrap_or(0);
     if total == 0 {
         return;
     }

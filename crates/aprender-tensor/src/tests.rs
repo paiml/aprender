@@ -598,6 +598,17 @@ fn falsify_tensor_einsum_bad_subscripts_and_sizes_are_typed() {
         einsum_shape("ij,jk->kk", &[2, 3], &[3, 2]),
         Err(TensorError::InvalidSubscript(_))
     ));
+    // With three inputs too an output index is in an input (it was
+    // dropped without a word), and a label has one size.
+    let c = tensor(&[3, 2], &[0.0; 6]);
+    assert!(matches!(
+        einsum_nary("ij,jk,jk->iz", &[&a, &b, &c]),
+        Err(TensorError::InvalidSubscript(_))
+    ));
+    assert!(matches!(
+        einsum_nary("ij,jk,kl->il", &[&a, &b, &b]),
+        Err(TensorError::ContractionDimensionMismatch { index: 'k', .. })
+    ));
     assert!(matches!(
         einsum("ij,jk->ik", &a, &a),
         Err(TensorError::ContractionDimensionMismatch {
@@ -610,6 +621,37 @@ fn falsify_tensor_einsum_bad_subscripts_and_sizes_are_typed() {
         einsum("ii,jk->k", &a, &b),
         Err(TensorError::ContractionDimensionMismatch { index: 'i', .. })
     ));
+}
+
+#[test]
+fn falsify_tensor_einsum_one_input_sums_each_label_once() {
+    let m = tensor(&[2, 2], &[1.0, 2.0, 3.0, 4.0]);
+    // A label written twice and summed away is one index (this gave 10).
+    let t = einsum_nary("ii->", &[&m]).unwrap();
+    assert_eq!((t.shape(), t.data()), (&[][..], &[5.0][..]));
+    assert_eq!(t.data()[0], trace(&m).unwrap());
+    let d = einsum_nary("ii->i", &[&m]).unwrap();
+    assert_eq!((d.shape(), d.data()), (&[2][..], &[1.0, 4.0][..]));
+    let cube = tensor(
+        &[2, 2, 3],
+        &[1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 5.0, 6.0],
+    );
+    let j = einsum_nary("iij->j", &[&cube]).unwrap();
+    assert_eq!((j.shape(), j.data()), (&[3][..], &[5.0, 7.0, 9.0][..]));
+    let all = einsum_nary("ij->", &[&m]).unwrap();
+    assert_eq!(all.data(), &[10.0]);
+    let tr = einsum_nary("ij->ji", &[&m]).unwrap();
+    assert_eq!(tr.data(), &[1.0, 3.0, 2.0, 4.0]);
+}
+
+#[test]
+fn falsify_tensor_einsum_a_zero_size_beside_huge_ones_gives_nothing() {
+    // The count of terms is 0, and is not found by multiplying the
+    // other sizes first (that overflowed).
+    let huge = usize::MAX;
+    let e = Tensor::new(vec![huge, huge, 0], vec![]).unwrap();
+    let s = einsum("ijk,ijk->", &e, &e).unwrap();
+    assert_eq!((s.shape(), s.data()), (&[][..], &[0.0][..]));
 }
 
 #[test]
