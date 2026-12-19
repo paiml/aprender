@@ -6,6 +6,7 @@
 
 pub mod audit;
 pub(crate) mod auto_exempt;
+pub mod axioms;
 pub mod binding;
 pub mod book_gen;
 pub mod build_helper;

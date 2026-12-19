@@ -1,5 +1,5 @@
-//! Q4-QLORA-05 (#8079): Qwen4 NF4 + LoRA CUDA training driver & honest telemetry
-//! wrapping `trueno_gpu::kernels::Qwen4QloraLayer` for `apr finetune --method qlora`.
+//! Q4-QLORA-08 (#8079): Qwen4 NF4 + LoRA Tensor Core CUDA training driver & honest telemetry
+//! wrapping `trueno_gpu::kernels::Qwen4QloraTensorCoreLayer` for `apr finetune --qlora`.
 use serde::Serialize;
 
 /// Validated Qwen4 QLoRA layer training configuration.
@@ -68,22 +68,23 @@ pub struct Qwen4QloraMemoryEstimate {
 #[must_use]
 pub fn estimate_qwen4_qlora_memory(cfg: &Qwen4QloraConfig) -> Qwen4QloraMemoryEstimate {
     let (m, n, k, r) = (
-        u64::from(cfg.batch_tokens),
-        u64::from(cfg.out_dim),
-        u64::from(cfg.in_dim),
-        u64::from(cfg.lora_rank),
+        u128::from(cfg.batch_tokens),
+        u128::from(cfg.out_dim),
+        u128::from(cfg.in_dim),
+        u128::from(cfg.lora_rank),
     );
-    let frozen_base_bytes = n * (k / 2) + n * (k / 64) * 4;
-    let adapter_bytes = (r * k + n * r) * 4;
-    let optimizer_bytes = 3 * adapter_bytes;
-    let activation_bytes = 2 * (m * k + m * n) * 4;
-    let peak_vram_bytes = frozen_base_bytes + adapter_bytes + optimizer_bytes + activation_bytes;
+    let sat = |v: u128| u64::try_from(v).unwrap_or(u64::MAX);
+    let frozen_base = n * (k / 2) + n * (k / 64) * 4;
+    let adapter = (r * k + n * r) * 4;
+    let optimizer = 3 * adapter;
+    // F32 (X, dX, Y, dY, T, H, G) + streaming FP16 Tensor Core scratch (W_f16, X_f16, dY_f16).
+    let activation = (2 * m * k + 3 * m * n + 2 * m * r) * 4 + (n * k + m * k + m * n) * 2;
     Qwen4QloraMemoryEstimate {
-        frozen_base_bytes,
-        adapter_bytes,
-        optimizer_bytes,
-        activation_bytes,
-        peak_vram_bytes,
+        frozen_base_bytes: sat(frozen_base),
+        adapter_bytes: sat(adapter),
+        optimizer_bytes: sat(optimizer),
+        activation_bytes: sat(activation),
+        peak_vram_bytes: sat(frozen_base + adapter + optimizer + activation),
     }
 }
 
@@ -142,8 +143,7 @@ pub fn validate_qwen4_qlora_inputs(
 pub fn run_qwen4_qlora_cuda(
     cfg: &Qwen4QloraConfig, w_nf4: &[u8], scales: &[f32], x: &[f32], target: &[f32],
 ) -> Result<Qwen4QloraTelemetry, String> {
-    use std::time::Instant;
-    use trueno_gpu::{driver::CudaContext, kernels::{QloraHyperparams, Qwen4QloraLayer}};
+    use trueno_gpu::{driver::CudaContext, kernels::{QloraHyperparams, Qwen4QloraTensorCoreLayer}};
 
     let (a_elems, b_elems) = validate_qwen4_qlora_inputs(cfg, w_nf4.len(), scales.len(), x.len(), target.len()).map_err(str::to_string)?;
     let hp = QloraHyperparams::new(cfg.lr, 0.9, 0.999, 1e-8, 0.0, cfg.lora_alpha, cfg.lora_rank)
@@ -151,14 +151,10 @@ pub fn run_qwen4_qlora_cuda(
     let init_a: Vec<f32> = (0..a_elems).map(|i| (((i * 7 + 1) % 17) as f32 - 8.0) * 0.02).collect();
     let init_b = vec![0.0f32; b_elems];
     let ctx = CudaContext::new(0).map_err(|e| format!("CUDA init failed: {e}"))?;
-    let mut layer = Qwen4QloraLayer::new(&ctx, cfg.batch_tokens, cfg.out_dim, cfg.in_dim, w_nf4, scales, &init_a, &init_b, hp)
-        .map_err(|e| format!("Qwen4QloraLayer init failed: {e}"))?;
-    let mut loss_curve = Vec::with_capacity(cfg.steps as usize);
-    let t0 = Instant::now();
-    for _ in 0..cfg.steps {
-        loss_curve.push(layer.step_mse(x, target).map_err(|e| format!("QLoRA CUDA step failed: {e}"))?.mse_loss);
-    }
-    let elapsed_s = t0.elapsed().as_secs_f64().max(1e-9);
+    let mut layer = Qwen4QloraTensorCoreLayer::new(&ctx, cfg.batch_tokens, cfg.out_dim, cfg.in_dim, w_nf4, scales, &init_a, &init_b, hp)
+        .map_err(|e| format!("Qwen4QloraTensorCoreLayer init failed: {e}"))?;
+    let (loss_curve, elapsed_s) = layer.run_steps_mse_curve(x, target, cfg.steps)
+        .map_err(|e| format!("QLoRA Tensor Core CUDA run failed: {e}"))?;
     let base_after = layer.base_nf4_host().map_err(|e| format!("base NF4 readback failed: {e}"))?;
     let mem = estimate_qwen4_qlora_memory(cfg);
     let steps_f = f64::from(cfg.steps);

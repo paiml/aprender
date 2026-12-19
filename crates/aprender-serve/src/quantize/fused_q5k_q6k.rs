@@ -137,7 +137,7 @@ pub fn fused_q6k_dot_simd(q6k_data: &[u8], activations: &[f32]) -> Result<f32> {
 
 /// PAR-126: AVX2 SIMD implementation for Q6_K dot product
 ///
-/// Uses AVX2 + FMA to achieve ~8x speedup over scalar.
+/// Uses AVX2 + FMA SIMD instructions over scalar dequantize-and-dot.
 /// Q6_K layout: ql (128) + qh (64) + scales (16) + d (2) = 210 bytes
 ///
 /// # Safety

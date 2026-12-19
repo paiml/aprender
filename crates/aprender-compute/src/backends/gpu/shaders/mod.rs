@@ -4,6 +4,7 @@ mod advanced;
 pub mod backward;
 mod basic_ops;
 pub mod quantized_gemv;
+pub mod qwen4_gdn_moe;
 mod reductions;
 
 pub use advanced::*;

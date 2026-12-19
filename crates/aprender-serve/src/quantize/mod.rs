@@ -114,6 +114,9 @@ pub(crate) mod wasm_simd_act;
 pub(crate) mod wasm_simd_k;
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(crate) mod wasm_simd_ops;
+pub mod wasm_simd_prefill;
+pub mod wasm_simd_prefill_f32;
+pub mod wasm_simd_prefill_q5k_q80;
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(crate) mod wasm_simd_q40_q5k;
 
