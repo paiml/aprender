@@ -267,7 +267,22 @@ fn test_qwen4_b2_gpu_session_multilayer_accept_and_lossless_rollback() {
         }
     }
 
-    // Step 3: NaN fail-closed -> Err without mutating cursor or telemetry
+    // Step 3: NaN fail-closed after advancing GDN layers -> restores S_3 bit-for-bit without mutating cursor or telemetry
+    let mut pre_nan_s3 = [vec![0.0f32; st_len], vec![0.0f32; st_len]];
+    for layer in 0..2 {
+        session.gdn_states()[layer]
+            .copy_to_host(&mut pre_nan_s3[layer])
+            .expect("read pre-nan S_3");
+    }
+    assert_eq!(session.begin_b2_step(&stream).expect("begin 3"), 3);
+    for layer in 0..2 {
+        session
+            .step_b2_gdn_layer(
+                layer, &stream, &q0, &k0, &v0, &al0, &br0, &q1, &k1, &v1, &al1, &br1, &dt, &ssm_a,
+                &mut o0, &mut o1,
+            )
+            .expect("gdn step 3 before nan");
+    }
     let dx_nan = GpuBuffer::from_host(&ctx, &vec![f32::NAN; h]).expect("x_nan");
     let mut replay = [
         Qwen4B2GdnSlot0Buffers {
@@ -307,4 +322,14 @@ fn test_qwen4_b2_gpu_session_multilayer_accept_and_lossless_rollback() {
     assert!(err.contains("NaN sentinel"), "unexpected err: {err}");
     assert_eq!(session.cur_pos(), 3);
     assert_eq!(session.telemetry().steps, 2);
+    let mut post_nan = vec![0.0f32; st_len];
+    for layer in 0..2 {
+        session.gdn_states()[layer]
+            .copy_to_host(&mut post_nan)
+            .expect("read post-nan");
+        assert_eq!(
+            post_nan, pre_nan_s3[layer],
+            "layer {layer} GDN state must be restored bit-for-bit to S_3 on NaN error"
+        );
+    }
 }

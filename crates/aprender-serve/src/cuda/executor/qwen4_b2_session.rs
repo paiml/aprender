@@ -64,17 +64,24 @@ impl Qwen4B2GpuSession {
         }
         Ok(pos)
     }
+    /// Restore all per-layer GPU GDN states (`S_t`) from the pre-step snapshot (used on error recovery).
+    pub fn restore_gdn_snapshots(&mut self, stream: &CudaStream) -> Result<(), GpuError> {
+        stream.synchronize()?;
+        let mut scratch = vec![0.0f32; self.state_elems];
+        for (st, snap) in self.gdn_states.iter_mut().zip(self.gdn_snapshots.iter()) {
+            snap.copy_to_host(&mut scratch)?;
+            st.copy_from_host(&scratch)?;
+        }
+        Ok(())
+    }
     /// Restore `S_t` from snapshots and replay slot-0 `tok0` (`S_t -> S_{t+1}`) so GDN state matches `cur_pos = t + 1`.
     pub fn rollback_and_replay_slot0(&mut self, stream: &CudaStream, slot0: &mut [Qwen4B2GdnSlot0Buffers<'_>]) -> Result<(), GpuError> {
         if slot0.len() != self.gdn_states.len() { return Err(bad("slot0 replay layer count mismatch")); }
         let cfg = self.kernels.config();
         let lc = LaunchConfig { grid: self.k_gdn1.grid(), block: self.k_gdn1.block(), shared_mem: self.k_gdn1.shared_mem_bytes() };
-        stream.synchronize()?;
-        let mut scratch = vec![0.0f32; self.state_elems];
-        for ((st, snap), b) in self.gdn_states.iter_mut().zip(self.gdn_snapshots.iter()).zip(slot0.iter_mut()) {
+        self.restore_gdn_snapshots(stream)?;
+        for (st, b) in self.gdn_states.iter_mut().zip(slot0.iter_mut()) {
             check_gdn_b2_lens([b.q0.len(), b.k0.len(), b.q0.len(), b.k0.len()], [b.v0.len(), b.v0.len(), b.o0.len(), b.o0.len()], [b.al0.len(), b.br0.len(), b.al0.len(), b.br0.len(), b.dt_bias.len(), b.ssm_a.len()], st.len(), &cfg).map_err(bad)?;
-            snap.copy_to_host(&mut scratch)?;
-            st.copy_from_host(&scratch)?;
             let (mut pq, mut pk, mut pv, mut pal, mut pdt, mut pa, mut pbr, mut pst, mut po) = (b.q0.as_ptr(), b.k0.as_ptr(), b.v0.as_ptr(), b.al0.as_ptr(), b.dt_bias.as_ptr(), b.ssm_a.as_ptr(), b.br0.as_ptr(), st.as_ptr(), b.o0.as_ptr());
             let mut args: [*mut c_void; 9] = [(&raw mut pq).cast(), (&raw mut pk).cast(), (&raw mut pv).cast(), (&raw mut pal).cast(), (&raw mut pdt).cast(), (&raw mut pa).cast(), (&raw mut pbr).cast(), (&raw mut pst).cast(), (&raw mut po).cast()];
             run_launch_then_sync(|| unsafe { stream.launch_kernel(&mut self.m_gdn1, self.k_gdn1.name(), &lc, &mut args) }, || stream.synchronize(), bad)?;
@@ -93,16 +100,25 @@ impl Qwen4B2GpuSession {
         stream.synchronize()?;
         run_moe_b2_fused(&mut self.kernels, stream, bufs)
     }
-    /// Run B=2 BF16 LM-head + 4B argmax, verify `draft_tok`, and on reject restore `S_t` + replay slot-0 `tok0` (`S_{t+1}`).
+    /// Run B=2 BF16 LM-head + 4B argmax, verify `draft_tok`, replay slot-0 `tok0` on reject, and restore `S_t` on any error.
     #[allow(clippy::too_many_arguments)]
     pub fn verify_and_finalize_b2_step(&mut self, stream: &CudaStream, x0: &GpuBuffer<f32>, x1: &GpuBuffer<f32>, w_lm: &GpuBuffer<u16>, logits: &mut GpuBuffer<f32>, out_id: &mut GpuBuffer<u32>, draft_tok: u32, slot0_replay: &mut [Qwen4B2GdnSlot0Buffers<'_>]) -> Result<Qwen4MtpVerifyOutcome, GpuError> {
-        let tok0 = self.kernels.run_lm_head_argmax(stream, x0, w_lm, logits, out_id)?;
-        let tok1 = self.kernels.run_lm_head_argmax(stream, x1, w_lm, logits, out_id)?;
-        let mut next_state = self.state;
-        let (outcome, rollback) = next_state.commit_or_rollback(draft_tok, tok0, tok1, self.kernels.config().vocab_size()).map_err(bad)?;
-        if rollback { self.rollback_and_replay_slot0(stream, slot0_replay)?; }
-        self.state = next_state;
-        Ok(outcome)
+        let res = (|| -> Result<Qwen4MtpVerifyOutcome, GpuError> {
+            let tok0 = self.kernels.run_lm_head_argmax(stream, x0, w_lm, logits, out_id)?;
+            let tok1 = self.kernels.run_lm_head_argmax(stream, x1, w_lm, logits, out_id)?;
+            let mut next_state = self.state;
+            let (outcome, rollback) = next_state.commit_or_rollback(draft_tok, tok0, tok1, self.kernels.config().vocab_size()).map_err(bad)?;
+            if rollback { self.rollback_and_replay_slot0(stream, slot0_replay)?; }
+            self.state = next_state;
+            Ok(outcome)
+        })();
+        if let Err(e) = res {
+            return match self.restore_gdn_snapshots(stream) {
+                Ok(()) => Err(e),
+                Err(re) => Err(bad(format!("{e}; snapshot restore failed: {re}"))),
+            };
+        }
+        res
     }
 }
 #[cfg(test)]
