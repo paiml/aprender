@@ -426,8 +426,17 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
     .unwrap();
     let (mg, mf) = run_misleading_contract_dir_gate(&miss_ws.path().join("contracts"));
     assert!(!mg.passed, "missing contracts dir must fail closed");
+    assert_eq!(mg.verdict, Verdict::from_gate(false, false));
     assert!(
         mf.iter().any(|f| f.message.contains("does not exist")),
         "expected 'does not exist' finding, got: {mf:?}"
+    );
+    // Passing a regular FILE as contract_dir must also fail closed (kills !is_dir() -> !exists()).
+    let (fg, ff) = run_misleading_contract_dir_gate(&miss_ws.path().join("src/ok.rs"));
+    assert!(!fg.passed, "regular file as contract_dir must fail closed");
+    assert_eq!(fg.verdict, Verdict::from_gate(false, false));
+    assert!(
+        ff.iter().any(|f| f.message.contains("does not exist")),
+        "expected 'does not exist' finding for file contract_dir, got: {ff:?}"
     );
 }
