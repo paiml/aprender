@@ -36,12 +36,7 @@ fn pv_ent_02_unfilled_scaffolds_fail_and_populated_contracts_pass() {
             "unfilled scaffold for {} must fail YAML-theater check",
             style.as_str()
         );
-        assert!(
-            res.errors.iter().any(|e| e.contains("YAML theater")),
-            "expected YAML theater error for {}: {:?}",
-            style.as_str(),
-            res.errors
-        );
+        assert!(res.errors.iter().any(|e| e.contains("YAML theater")));
 
         let real = populated_contract(style);
         let ok = validate_entity_yaml(style, &real);
@@ -62,11 +57,17 @@ fn pv_ent_02_rejects_empty_null_and_placeholder_mutants() {
         "base_pin: []\n",
         "base_pin: null\n",
         "base_pin: \"   \"\n",
+        "base_pin: [null, \"\"]\n",
+        "base_pin:\n  a: null\n  b: \"\"\n",
         "base_pin: \"replace with pinned image\"\n",
         "base_pin: \"TODO\"\n",
+        "base_pin: \"todo: fill in\"\n",
+        "base_pin: \"TBD\"\n",
         "base_pin: \"TBD: pin later\"\n",
-        "base_pin: \"FIXME: digest\"\n",
-        "base_pin:\n  nested: \"placeholder value\"\n",
+        "base_pin: \"FIXME\"\n",
+        "base_pin: \"fixme: digest\"\n",
+        "base_pin: [\"ok\", \"TODO\"]\n",
+        "base_pin:\n  ok: \"real\"\n  nested: \"placeholder value\"\n",
     ] {
         let yaml = format!(
             "metadata:\n  id: d\n  kind: dockerfile\n{bad_base}non_root_user: app\nfalsification_tests:\n  - id: F-1\n    rule: non-root\n"
@@ -77,6 +78,18 @@ fn pv_ent_02_rejects_empty_null_and_placeholder_mutants() {
             "vacuous/placeholder mutant `{bad_base}` MUST fail"
         );
         assert!(res.errors.iter().any(|e| e.contains("base_pin")));
+    }
+
+    // Mixed non-vacuous sequence/map (one null + one real) MUST pass (kills `all` -> `any` in is_vacuous_value).
+    for ok_base in [
+        "base_pin: [null, \"debian@sha256:abc\"]\n",
+        "base_pin:\n  a: null\n  b: \"debian@sha256:abc\"\n",
+    ] {
+        let yaml = format!(
+            "metadata:\n  id: d\n  kind: dockerfile\n{ok_base}non_root_user: app\nfalsification_tests:\n  - id: F-1\n    rule: non-root\n"
+        );
+        let res = validate_entity_yaml(EntityStyle::Dockerfile, &yaml);
+        assert!(res.passed, "mixed valid `{ok_base}` should pass: {res:?}");
     }
 }
 
@@ -133,32 +146,55 @@ fn pv1_scaffold_escapes_yaml_special_chars_in_contract_id() {
 #[test]
 fn pv_ent_02_verify_artifact_binding_hashes_real_bytes_and_fails_closed() {
     let ws = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(ws.path().join("docker")).unwrap();
+    std::fs::create_dir_all(ws.path().join("docker/sub.wgsl")).unwrap();
     std::fs::write(ws.path().join("docker/Dockerfile"), b"abc").unwrap();
-    std::fs::write(ws.path().join("docker/a.wgsl"), b"").unwrap();
-    std::fs::write(ws.path().join("docker/b.wgsl"), b"abc").unwrap();
+    std::fs::write(ws.path().join("docker/empty.wgsl"), b"").unwrap();
+    std::fs::write(ws.path().join("docker/ab.wgsl"), b"xyz").unwrap();
+    std::fs::write(ws.path().join("docker/abb.wgsl"), b"abc").unwrap();
 
-    // Single exact file -> NIST SHA-256 of "abc"
-    let r1 = verify_artifact_binding("artifact: docker/Dockerfile\n", ws.path());
+    let abc_sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    // Single exact file + matching expected digest
+    let r1 = verify_artifact_binding(
+        &format!("artifact: docker/Dockerfile\nartifact_sha256: {abc_sha}\n"),
+        ws.path(),
+    );
     assert!(r1.passed, "{r1:?}");
     assert_eq!(
         r1.matched,
-        vec![(
-            "docker/Dockerfile".to_string(),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_string()
-        )]
+        vec![("docker/Dockerfile".to_string(), abc_sha.to_string())]
     );
 
-    // Glob list -> sorted deterministic matches
-    let r2 = verify_artifact_binding("artifact:\n  - docker/*.wgsl\n", ws.path());
-    assert!(r2.passed, "{r2:?}");
-    assert_eq!(r2.matched.len(), 2);
-    assert_eq!(r2.matched[0].0, "docker/a.wgsl");
-    assert_eq!(
-        r2.matched[0].1,
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    // Mismatched expected digest MUST fail (tamper detection)
+    let bad_sha = verify_artifact_binding(
+        "artifact: docker/Dockerfile\nartifact_sha256: 0000000000000000000000000000000000000000000000000000000000000000\n",
+        ws.path(),
     );
-    assert_eq!(r2.matched[1].0, "docker/b.wgsl");
+    assert!(!bad_sha.passed);
+    assert!(bad_sha.errors.iter().any(|e| e.contains("digest mismatch")));
+
+    // 0-byte artifact MUST fail
+    let empty = verify_artifact_binding("artifact: docker/empty.wgsl\n", ws.path());
+    assert!(!empty.passed);
+    assert!(empty.errors.iter().any(|e| e.contains("0 bytes")));
+
+    // Glob overlap guard: `ab*b.wgsl` matches `abb.wgsl` (len 8 >= 2+6) and NOT `ab.wgsl` (len 7 < 8)
+    // and skips directory `sub.wgsl` (kills overlap guard + is_file() mutants).
+    let r_glob = verify_artifact_binding("artifact:\n  - docker/ab*b.wgsl\n", ws.path());
+    assert!(r_glob.passed, "{r_glob:?}");
+    assert_eq!(r_glob.matched.len(), 1);
+    assert_eq!(r_glob.matched[0].0, "docker/abb.wgsl");
+
+    // Symlink escape outside workspace MUST fail
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        std::fs::write(&secret, b"topsecret").unwrap();
+        std::os::unix::fs::symlink(&secret, ws.path().join("docker/link.txt")).unwrap();
+        let sym = verify_artifact_binding("artifact: docker/link.txt\n", ws.path());
+        assert!(!sym.passed, "symlink escape must fail: {sym:?}");
+        assert!(sym.errors.iter().any(|e| e.contains("symlink escapes")));
+    }
 
     // Anti-vacuity: 0 matched files, missing artifact, path traversal -> ALL hard Fail
     for bad_yaml in [

@@ -197,6 +197,9 @@ pub struct ArtifactBindingReport {
 
 fn sha256_file(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    if bytes.is_empty() {
+        return Err(format!("artifact is empty (0 bytes): {}", path.display()));
+    }
     let mut h = Sha256::new();
     h.update(&bytes);
     Ok(format!("{:x}", h.finalize()))
@@ -246,6 +249,7 @@ fn extract_artifact_specs(map: &serde_yaml::Mapping) -> Vec<String> {
 fn resolve_artifact_spec(
     spec: &str,
     workspace_root: &Path,
+    canon_root: &Path,
     matched: &mut Vec<(String, String)>,
     errors: &mut Vec<String>,
 ) {
@@ -271,6 +275,13 @@ fn resolve_artifact_spec(
         return;
     }
     for f in files {
+        match std::fs::canonicalize(&f) {
+            Ok(cf) if cf.starts_with(canon_root) => {}
+            _ => {
+                errors.push(format!("artifact symlink escapes workspace: `{spec}`"));
+                continue;
+            }
+        }
         let rel = f
             .strip_prefix(workspace_root)
             .unwrap_or(&f)
@@ -284,7 +295,7 @@ fn resolve_artifact_spec(
 }
 
 /// Resolve top-level `artifact:` entries against `workspace_root` and SHA-256-hash real bytes.
-/// Fails closed on missing `artifact:`, path traversal, unreadable file, or 0 matched files.
+/// Fails closed on missing `artifact:`, path/symlink traversal, 0-byte files, digest mismatch, or 0 matches.
 #[must_use]
 pub fn verify_artifact_binding(yaml: &str, workspace_root: &Path) -> ArtifactBindingReport {
     let Ok(serde_yaml::Value::Mapping(map)) = serde_yaml::from_str::<serde_yaml::Value>(yaml)
@@ -303,9 +314,31 @@ pub fn verify_artifact_binding(yaml: &str, workspace_root: &Path) -> ArtifactBin
             errors: vec!["missing non-empty top-level `artifact:` binding".to_string()],
         };
     }
+    let Ok(canon_root) = std::fs::canonicalize(workspace_root) else {
+        return ArtifactBindingReport {
+            passed: false,
+            matched: Vec::new(),
+            errors: vec![format!(
+                "invalid workspace root: {}",
+                workspace_root.display()
+            )],
+        };
+    };
     let (mut matched, mut errors) = (Vec::new(), Vec::new());
     for spec in &specs {
-        resolve_artifact_spec(spec, workspace_root, &mut matched, &mut errors);
+        resolve_artifact_spec(spec, workspace_root, &canon_root, &mut matched, &mut errors);
+    }
+    if let Some(expected) = map
+        .get(serde_yaml::Value::String("artifact_sha256".to_string()))
+        .and_then(serde_yaml::Value::as_str)
+    {
+        for (rel, got) in &matched {
+            if got != expected.trim() {
+                errors.push(format!(
+                    "digest mismatch for `{rel}`: expected {expected}, got {got}"
+                ));
+            }
+        }
     }
     ArtifactBindingReport {
         passed: errors.is_empty() && !matched.is_empty(),
