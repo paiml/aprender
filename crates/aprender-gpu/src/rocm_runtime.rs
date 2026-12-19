@@ -33,6 +33,20 @@ impl HsacoDiskCache {
         &self.cache_dir
     }
 
+    /// Return the atomic temporary write path for `key` (includes process ID).
+    #[must_use]
+    pub fn temp_path(&self, key: &RocmHsacoCacheKey) -> PathBuf {
+        let path = key.cache_path(&self.cache_dir);
+        let tmp_name = format!(
+            "{}.tmp.{}",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("kernel"),
+            std::process::id()
+        );
+        self.cache_dir.join(tmp_name)
+    }
+
     /// Load a cached HSACO binary for `key`, or invoke `compile` and persist atomically.
     ///
     /// Returns `(hsaco_bytes, cache_hit)`.
@@ -61,14 +75,7 @@ impl HsacoDiskCache {
         }
         std::fs::create_dir_all(&self.cache_dir)
             .map_err(|e| format!("rocm hsaco cache: mkdir failed: {e}"))?;
-        let tmp_name = format!(
-            "{}.tmp.{}",
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("kernel"),
-            std::process::id()
-        );
-        let tmp_path = self.cache_dir.join(tmp_name);
+        let tmp_path = self.temp_path(key);
         std::fs::write(&tmp_path, &bytes)
             .map_err(|e| format!("rocm hsaco cache: write failed: {e}"))?;
         std::fs::rename(&tmp_path, &path)

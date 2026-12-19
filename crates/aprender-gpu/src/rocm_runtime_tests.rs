@@ -47,6 +47,27 @@ fn mhw_rocm_03_hsaco_disk_cache_miss_hit_empty_and_traversal_guards() {
     assert!(!hit3);
     assert_eq!(got3, payload);
 
+    // Pin PID-qualified temp path (kills pid removal from tmp name)
+    let tmp_for_key = cache.temp_path(&key);
+    assert!(tmp_for_key
+        .to_string_lossy()
+        .ends_with(&format!(".tmp.{}", std::process::id())));
+
+    // Blocking tmp path with a directory must fail closed without creating final file (kills direct fs::write)
+    let key_tmp = RocmHsacoCacheKey::new("gfx1100", 60201, &sha).expect("key_tmp");
+    std::fs::create_dir_all(cache.temp_path(&key_tmp)).expect("mkdir blocking tmp");
+    assert!(cache
+        .load_or_compile(&key_tmp, || Ok(payload.clone()))
+        .is_err());
+    assert!(!key_tmp.cache_path(&dir).exists());
+
+    // Blocking final path with a directory must fail closed on rename (kills dropped rename Result)
+    let key_ren = RocmHsacoCacheKey::new("gfx1100", 60202, &sha).expect("key_ren");
+    std::fs::create_dir_all(key_ren.cache_path(&dir)).expect("mkdir blocking final");
+    assert!(cache
+        .load_or_compile(&key_ren, || Ok(payload.clone()))
+        .is_err());
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
