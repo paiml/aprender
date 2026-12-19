@@ -39,7 +39,7 @@ fn parse_peer(raw: &str) -> Result<ClusterPeer> {
     let (host, port_str) = trimmed.rsplit_once(':').ok_or_else(|| {
         CliError::InvalidInput(format!("--cluster peer {trimmed:?} must be `host:port`"))
     })?;
-    if host.is_empty() || host.chars().any(char::is_whitespace) {
+    if host.is_empty() || host.contains(':') || host.chars().any(char::is_whitespace) {
         return Err(CliError::InvalidInput(format!(
             "--cluster peer {trimmed:?} has invalid host"
         )));
