@@ -324,6 +324,25 @@ pub(crate) fn wgpu_parity_passes(cos: f32, cpu_top1: u32, wgpu_top1: u32) -> boo
     cos.is_finite() && cos >= 0.999 && cpu_top1 == wgpu_top1
 }
 
+/// Pure step verdict for [`wgpu_parity_probe`], returning `Err` on parity failure.
+pub(crate) fn wgpu_check_step_parity(
+    cos: f32,
+    cpu_top1: u32,
+    wgpu_top1: u32,
+    step: usize,
+    steps: usize,
+) -> std::result::Result<(), String> {
+    if wgpu_parity_passes(cos, cpu_top1, wgpu_top1) {
+        Ok(())
+    } else {
+        Err(format!(
+            "wgpu parity gate: cosine={cos:.6} < 0.999 or top1 mismatch ({wgpu_top1} vs {cpu_top1}) at step {}/{}",
+            step + 1,
+            steps
+        ))
+    }
+}
+
 #[cfg(feature = "gpu")]
 fn wgpu_parity_probe(
     model: &crate::gguf::OwnedQuantizedModel,
@@ -365,21 +384,9 @@ fn wgpu_parity_probe(
         let cos = cpu_vs_gpu_cosine_similarity(&cpu_logits, &wgpu_logits);
         let cpu_top1 = first_argmax(cpu_logits.iter().copied());
         let wgpu_top1 = first_argmax(wgpu_logits.iter().copied());
-        if !wgpu_parity_passes(cos, cpu_top1, wgpu_top1) {
-            eprintln!(
-                "{}, attempting fallback: cosine vs CPU = {:.6} (< 0.999) or top1 mismatch ({} vs {}) at step {}/{}",
-                WGPU_FALLBACK_LOG_PREFIX,
-                cos,
-                wgpu_top1,
-                cpu_top1,
-                step + 1,
-                steps
-            );
-            return Err(format!(
-                "wgpu parity gate: cosine={cos:.6} < 0.999 or top1 mismatch ({wgpu_top1} vs {cpu_top1}) at step {}/{}",
-                step + 1,
-                steps
-            ));
+        if let Err(msg) = wgpu_check_step_parity(cos, cpu_top1, wgpu_top1, step, steps) {
+            eprintln!("{WGPU_FALLBACK_LOG_PREFIX}, attempting fallback: {msg}");
+            return Err(msg);
         }
         probe_token = cpu_top1;
     }
@@ -2040,5 +2047,8 @@ mod forced_gpu_refusal_4969_tests {
         assert!(super::wgpu_parity_passes(0.999, 42, 42));
         assert!(!super::wgpu_parity_passes(0.9999, 42, 43));
         assert!(!super::wgpu_parity_passes(f32::NAN, 42, 42));
+        assert!(super::wgpu_check_step_parity(0.999, 7, 7, 0, 3).is_ok());
+        assert!(super::wgpu_check_step_parity(0.99, 7, 7, 0, 3).is_err());
+        assert!(super::wgpu_check_step_parity(0.9999, 7, 8, 1, 3).is_err());
     }
 }
