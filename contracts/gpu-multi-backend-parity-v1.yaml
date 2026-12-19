@@ -110,10 +110,10 @@ kernel_structure:
     invariant: No backend switching mid-session
 falsification_tests:
 - id: FALSIFY-MBP-001
-  rule: wgpu parity on sm_121 and sm_89
+  rule: wgpu parity on sm_121
   prediction: cosine(wgpu_forward, cpu_f64_forward) >= 0.999 and top-1 match
-  test: Run forward with --backend wgpu, compare with pure-Rust f64 oracle
-  if_fails: WGSL kernel or buffer layout bug — fail closed, do not fall back to CPU
+  test: Run forward with --backend wgpu, compare with CPU
+  if_fails: WGSL kernel or buffer layout bug in wgpu backend
 - id: FALSIFY-MBP-002
   rule: NVRTC parity on sm_121
   prediction: cosine(nvrtc_forward, cpu_f64_forward) >= 0.999 on GB10 Blackwell

@@ -113,18 +113,20 @@ YAML
         'mutant-top1-false|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":false,"speedup_vs_llama_cpp":1.25}' \
         'mutant-low-speedup|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.199}' \
         'mutant-cosine-gt-1|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":1.0001,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
-        'mutant-missing-cosine|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
-        'mutant-missing-speedup|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true}' \
-        'mutant-missing-top1|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"speedup_vs_llama_cpp":1.25}' \
         'mutant-missing-notrun-reason|{"backend":"rocm","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"offline","fallback_used":false}' \
         'mutant-short-apr-sha|{"backend":"wgpu","status":"PASS","apr_sha":"abcd","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
         'mutant-short-receipt-sha|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"abcdef12","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
         'mutant-empty-host|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
         'mutant-cuda-notrun|{"backend":"cuda","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"offline","fallback_used":false,"not_run_reason":"skipped cuda silicon"}' \
+        'mutant-rocm-pass-nometrics|{"backend":"rocm","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"offline","fallback_used":false,"not_run_reason":"rocm pass without metrics"}' \
+        'mutant-wgpu-notrun-metrics|{"backend":"wgpu","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
         'mutant-short-notrun-reason|{"backend":"rocm","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"offline","fallback_used":false,"not_run_reason":"x"}'; do
         printf '%s\n' "${spec#*|}" >"$d/mut-shape.json"
-        emit_nt "$nt" "$d/mut-shape.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
-        check_case "${spec%%|*}" 1 "$rc" || return 1
+        emit_nt "$nt" "$d/mut-shape.json" && validate_nt "$nt" >/dev/null 2>&1; check_case "${spec%%|*}" 1 "$?" || return 1
+    done
+    for k in backend apr_sha receipt_sha256 host fallback_used cosine top1_match speedup_vs_llama_cpp; do
+        jq -c "del(.$k)" "$d/pass.json" >"$d/mut-shape.json"
+        emit_nt "$nt" "$d/mut-shape.json" && validate_nt "$nt" >/dev/null 2>&1; check_case "mutant-missing-$k" 1 "$?" || return 1
     done
     emit_nt "$nt" "$d/mut-inj.json" >/dev/null 2>&1; rc=$?
     check_case "mutant-string-cosine-injection" 2 "$rc" || return 1
