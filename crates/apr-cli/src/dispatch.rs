@@ -104,9 +104,7 @@ fn dispatch_sibling_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
         Commands::Plot(args) => Some(plot_result(args, cli.json, cli.quiet)),
         Commands::Readme(action) => Some(readme_result(action)),
         #[cfg(feature = "visualization")]
-        Commands::Map(MapCommand::Bundle(args)) => {
-            Some(map_bundle_result(args, cli.json))
-        }
+        Commands::Map(MapCommand::Bundle(args)) => Some(map_bundle_result(args, cli.json)),
         Commands::Bio(command) => Some(crate::commands::bio::run(command, cli.json, cli.quiet)),
         Commands::Project(command) => Some(crate::commands::project::run(command, cli.json)),
         _ => None,
@@ -215,8 +213,7 @@ fn plot_result(
     }
     let env = trueno_viz::plot_cli::Env::from_process();
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-    trueno_viz::plot_cli::cli::run(args, &env, &mut out, &mut err)
-        .map_err(plot_error_to_cli)
+    trueno_viz::plot_cli::cli::run(args, &env, &mut out, &mut err).map_err(plot_error_to_cli)
 }
 
 /// Keep `plot_cli`'s usage/failed split (PMAT-7082) on apr's existing exit codes: a command the verb
@@ -267,60 +264,49 @@ fn request_f2_revalidate(revalidate: bool) {
 /// `after_generation` refuses to report a forced accelerator that fell to CPU as success; before
 /// this it had no production caller at all, so `apr run --gpu` on a model the GPU gate rejects
 /// printed a result and exited 0. (Extracted from `dispatch_runtime_commands` unchanged.)
-fn run_accelerator_forced(gpu: bool, no_gpu: bool, backend: Option<&str>) -> bool {
+fn run_accelerator_forced(
+    gpu: bool,
+    no_gpu: bool,
+    backend: Option<&str>,
+    layers_want_accelerator: bool,
+) -> bool {
     matches!(
         crate::registry::Request {
             gpu,
             no_gpu,
             backend,
-            // `apr run` exposes no `--gpu-layers` (see `Commands::Run`
-            // in commands_enum.rs — it carries `gpu` and `no_gpu` and
-            // nothing else); that flag belongs to `apr serve`. So this
-            // is ABSENT for this surface, not a placeholder to fill in.
-            layers_want_accelerator: false,
+            layers_want_accelerator,
         }
         .wanted(),
         crate::registry::Wanted::Kind(_) | crate::registry::Wanted::AnyAccelerator
     )
 }
 
-/// GH-614: announce a `--backend` override, and refuse `--backend cuda` on a build
-/// without the `cuda` feature (FALSIFY-BACKEND-CUDA-HONESTY-001). Extracted from
-/// `dispatch_runtime_commands` unchanged, to keep that function under the complexity
-/// ratchet.
-fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
+/// Parse optional `--gpu-layers` (`0`, `N`, `all`, `auto`) into `(forces_cpu, wants_accel)`.
+pub(crate) fn parse_gpu_layers_flags(gpu_layers: Option<&str>) -> Result<(bool, bool), CliError> {
+    let Some(raw) = gpu_layers else {
+        return Ok((false, false));
+    };
+    let req = commands::serve::GpuLayerRequest::parse(raw).map_err(CliError::InvalidInput)?;
+    Ok(match req {
+        commands::serve::GpuLayerRequest::None => (true, false),
+        commands::serve::GpuLayerRequest::All => (false, true),
+        commands::serve::GpuLayerRequest::Exact(n) => (n == 0, n > 0),
+        commands::serve::GpuLayerRequest::Auto => (false, false),
+    })
+}
+
+/// GH-614 / MHW-00b: announce a `--backend` override, and fail closed on any explicit
+/// `--backend <cuda|wgpu|metal|rocm|hybrid|distributed>` whose feature is not compiled
+/// in (zero silent CPU fallback; `--backend auto` and `--backend cpu` are always allowed).
+pub(crate) fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
     if let Some(b) = backend {
-        if b != "cpu" {
+        if b != "cpu" && b != "auto" {
             eprintln!("Backend override: {b}");
         }
     }
-    // FALSIFY-BACKEND-CUDA-HONESTY-001: refuse `--backend cuda` on a build
-    // that has no CUDA compiled in, instead of silently serving wgpu/CPU.
-    //
-    // The CUDA generate path is behind `#[cfg(feature = "cuda")]`
-    // (aprender-serve/src/infer/gguf_gpu_generate.rs:356). On a build without
-    // that feature the whole block VANISHES, control falls through to the
-    // GH-559 wgpu fallback, and the run prints:
-    //     Backend override: cuda
-    //     Backend: wgpu (Vulkan)
-    // wgpu then fails its own cpu-parity gate (cosine 0.884 < 0.99) and
-    // degrades again — ~20 tok/s where CUDA gives ~400. Measured 2026-07-27
-    // on an RTX 4090 with nvcc 12.8 present, so this is NOT a
-    // missing-hardware case; it is a build that cannot honour the flag
-    // reporting success anyway.
-    //
-    // This silently invalidates any measurement taken through it. The
-    // Pillar-4 decode beat run against such a binary reports
-    // `ratio_median=0.070x` and a BEAT-REGRESSION panic — a fabricated 14x
-    // regression with nothing wrong in apr's decode path.
-    //
-    // A 20x silent downgrade is never what the caller asked for. Fail.
-    //
-    // NOTE: this checks build capability only. When CUDA *is* compiled in
-    // but fails at runtime (e.g. the Blackwell sm_121 JIT), the GH-559
-    // wgpu fallback is deliberate and stays.
-    if backend == Some("cuda") && !cfg!(feature = "cuda") {
-        return Err(CliError::ValidationFailed(
+    match backend {
+        Some("cuda") if !cfg!(feature = "cuda") => Err(CliError::ValidationFailed(
             "--backend cuda requested, but this `apr` was built WITHOUT the \
 `cuda` feature, so the CUDA backend does not exist in this binary. \
 Refusing to silently fall back to wgpu/CPU: that path is ~20x slower \
@@ -331,9 +317,38 @@ meaningless. Rebuild with CUDA: `cargo build --release --features cuda` \
 `apr_cli::cli_main`. To run on this build anyway, pass `--backend cpu` \
 or drop `--backend`."
                 .to_string(),
-        ));
+        )),
+        Some("metal") if !cfg!(feature = "metal") => Err(CliError::FeatureDisabled(
+            "--backend metal requested, but this `apr` was built without `--features metal` \
+(fail-closed, zero silent CPU fallback; use `--backend auto` or `--backend cpu`)."
+                .to_string(),
+        )),
+        Some("rocm") if !cfg!(feature = "rocm") => Err(CliError::FeatureDisabled(
+            "--backend rocm requested, but this `apr` was built without `--features rocm` \
+(fail-closed, zero silent CPU fallback; use `--backend auto` or `--backend cpu`)."
+                .to_string(),
+        )),
+        Some("wgpu") if !cfg!(feature = "wgpu") => Err(CliError::FeatureDisabled(
+            "--backend wgpu requested, but this `apr` was built without `--features wgpu` \
+(fail-closed, zero silent CPU fallback; use `--backend auto` or `--backend cpu`)."
+                .to_string(),
+        )),
+        Some("hybrid" | "distributed")
+            if !cfg!(any(
+                feature = "cuda",
+                feature = "wgpu",
+                feature = "metal",
+                feature = "rocm"
+            )) =>
+        {
+            Err(CliError::FeatureDisabled(format!(
+                "--backend {} requested, but no GPU backend feature is compiled into this `apr` \
+(fail-closed, zero silent CPU fallback; use `--backend auto` or `--backend cpu`).",
+                backend.unwrap_or("unknown")
+            )))
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Batch JSONL mode: load the model once and process every prompt. #3723: the batch path
@@ -387,27 +402,25 @@ fn run_accel_plan(
     gpu: bool,
     no_gpu: bool,
     backend: Option<&str>,
+    gpu_layers: Option<&str>,
 ) -> Result<(bool, bool), CliError> {
     // GH-614: --backend cpu forces CPU-only inference
     let backend_forces_cpu = backend == Some("cpu");
+    let (layers_force_cpu, layers_want_accel) = parse_gpu_layers_flags(gpu_layers)?;
     check_run_backend(backend)?;
-    // PERF-021: `apr run` is the surface #2696 was MEASURED through —
-    // 15.7 tok/s decode, 0.099x llama.cpp — and it was the surface with
-    // no guard. The jidoka refusal landed only on `apr serve`, one
-    // command over from where the defect was recorded.
-    //
-    // Placed ABOVE `effective_no_gpu` and above the `batch_jsonl` early
-    // return in the caller: that return bypasses `dispatch_run` entirely, so a
-    // check any lower is skipped by `apr run --gpu --batch-jsonl f.jsonl`.
-    crate::accel::ensure_available(gpu && !no_gpu, &crate::accel::asked_flag(gpu, backend))?;
+    crate::accel::ensure_available(
+        (gpu || layers_want_accel) && !no_gpu && !layers_force_cpu,
+        &crate::accel::asked_flag(gpu || layers_want_accel, backend),
+    )?;
 
-    let accel_forced = run_accelerator_forced(gpu, no_gpu, backend);
+    let accel_forced =
+        run_accelerator_forced(gpu, no_gpu || layers_force_cpu, backend, layers_want_accel);
 
     // GH-326: --gpu overrides --no-gpu when both specified
     let effective_no_gpu = if gpu {
         false
     } else {
-        no_gpu || backend_forces_cpu
+        no_gpu || backend_forces_cpu || layers_force_cpu
     };
     Ok((effective_no_gpu, accel_forced))
 }
@@ -465,37 +478,38 @@ fn dispatch_runtime_commands(cli: &Cli) -> Option<Result<(), CliError>> {
 fn dispatch_run_command(cli: &Cli) -> Option<Result<(), CliError>> {
     let Commands::Run {
         source,
-            positional_prompt,
-            input,
-            prompt,
-            max_tokens,
-            stream,
-            language,
-            task,
-            format,
-            no_gpu,
-            gpu,
-            revalidate,
-            offline,
-            benchmark,
-            trace,
-            trace_steps,
-            trace_verbose,
-            trace_output,
-            trace_level,
-            trace_payload,
-            profile,
-            temperature,
-            top_k,
-            top_p,
-            seed,
-            repeat_penalty,
-            repeat_last_n,
-            logprobs,
-            chat,
-            split_prompt,
-            batch_jsonl,
-            verbose,
+        positional_prompt,
+        input,
+        prompt,
+        max_tokens,
+        stream,
+        language,
+        task,
+        format,
+        no_gpu,
+        gpu,
+        gpu_layers,
+        revalidate,
+        offline,
+        benchmark,
+        trace,
+        trace_steps,
+        trace_verbose,
+        trace_output,
+        trace_level,
+        trace_payload,
+        profile,
+        temperature,
+        top_k,
+        top_p,
+        seed,
+        repeat_penalty,
+        repeat_last_n,
+        logprobs,
+        chat,
+        split_prompt,
+        batch_jsonl,
+        verbose,
         backend: BackendArg { backend },
         thinking,
         json_schema,
@@ -517,7 +531,7 @@ fn dispatch_run_command(cli: &Cli) -> Option<Result<(), CliError>> {
     request_f2_revalidate(*revalidate);
     // Above the `batch_jsonl` early return below (see `run_accel_plan`).
     let (effective_no_gpu, accel_forced) =
-        match run_accel_plan(*gpu, *no_gpu, backend.as_deref()) {
+        match run_accel_plan(*gpu, *no_gpu, backend.as_deref(), gpu_layers.as_deref()) {
             Ok(plan) => plan,
             Err(e) => return Some(Err(e)),
         };
@@ -541,7 +555,9 @@ fn dispatch_run_command(cli: &Cli) -> Option<Result<(), CliError>> {
 
     // GH-240: merge global --json flag into output format
     let effective_format = if cli.json { "json" } else { format.as_str() };
-    let trace_steps = trace_steps.as_deref().map(batuta_common::cli_roles::strings);
+    let trace_steps = trace_steps
+        .as_deref()
+        .map(batuta_common::cli_roles::strings);
     Some(dispatch_run(
         source,
         positional_prompt.as_ref().map(PromptText::as_string),
@@ -787,8 +803,17 @@ fn dispatch_inspection_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             min_score,
             checksum,
         } => {
-            let (q, s, ms, j, sc, cs) = (*quality, *strict, *min_score, cli.json, cli.skip_contract, *checksum);
-            crate::pipe::with_stdin_support(file, |p| validate::run_with_checksum(p, q, s, ms, j, sc, cs))
+            let (q, s, ms, j, sc, cs) = (
+                *quality,
+                *strict,
+                *min_score,
+                cli.json,
+                cli.skip_contract,
+                *checksum,
+            );
+            crate::pipe::with_stdin_support(file, |p| {
+                validate::run_with_checksum(p, q, s, ms, j, sc, cs)
+            })
         }
 
         Commands::ValidateManifest {
@@ -913,8 +938,17 @@ fn dispatch_trace_command(cli: &Cli) -> Result<(), CliError> {
             | TraceSubcommand::Attach { .. }),
         ) => return trace::run_renacer(sub),
         Some(TraceSubcommand::Model {
-            file: f, layer: l, reference: r, json: j, verbose: v, payload: p,
-            diff: d, interactive: i, save_tensor: st, save_tensor_dir: sd, save_tensor_layers: sl,
+            file: f,
+            layer: l,
+            reference: r,
+            json: j,
+            verbose: v,
+            payload: p,
+            diff: d,
+            interactive: i,
+            save_tensor: st,
+            save_tensor_dir: sd,
+            save_tensor_layers: sl,
         }) => (f, l, r, *j, *v, *p, *d, *i, st, sd, sl),
         None => {
             let f = file.as_ref().ok_or_else(|| {
@@ -922,7 +956,19 @@ fn dispatch_trace_command(cli: &Cli) -> Result<(), CliError> {
                     "apr trace requires a model <FILE> or subcommand (model, exec, syscall, attach)".into(),
                 )
             })?;
-            (f, layer, reference, *json, *verbose, *payload, *diff, *interactive, save_tensor, save_tensor_dir, save_tensor_layers)
+            (
+                f,
+                layer,
+                reference,
+                *json,
+                *verbose,
+                *payload,
+                *diff,
+                *interactive,
+                save_tensor,
+                save_tensor_dir,
+                save_tensor_layers,
+            )
         }
     };
     let r = crate::error::resolve_model_path(f)?;
@@ -934,7 +980,16 @@ fn dispatch_trace_command(cli: &Cli) -> Result<(), CliError> {
     }
     #[cfg(not(feature = "inference"))]
     let _ = (st, sd, sl);
-    trace::run(&r, l.as_deref(), rf.as_deref(), j || cli.json, v || cli.verbose, p, d, i)
+    trace::run(
+        &r,
+        l.as_deref(),
+        rf.as_deref(),
+        j || cli.json,
+        v || cli.verbose,
+        p,
+        d,
+        i,
+    )
 }
 
 /// Dispatch diagnostic commands: trace, tensors, diff.
@@ -1293,43 +1348,41 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             gpu_share,
             profile: _,
             recipe: _,
-        }) => {
-            finetune::run(
-                file.as_deref(),
-                method,
-                *rank,
-                *vram,
-                *plan,
-                data.as_deref(),
-                output.as_deref(),
-                adapter.as_deref(),
-                *merge,
-                *epochs,
-                *learning_rate,
-                model_size.as_deref(),
-                task.as_deref(),
-                *num_classes,
-                checkpoint_format,
-                *oversample,
-                *max_seq_len,
-                *quantize_nf4,
-                gpus.as_deref(),
-                gpu_backend,
-                role.as_deref(),
-                bind.as_deref(),
-                coordinator.as_deref(),
-                *expect_workers,
-                *wait_gpu,
-                &batuta_common::cli_roles::strings(adapters),
-                adapters_config.as_deref(),
-                cli.json,
-                *experimental_mps,
-                *gpu_share,
-                *lora_alpha,
-                *lora_dropout,
-                target_modules.as_deref(),
-            )
-        }
+        }) => finetune::run(
+            file.as_deref(),
+            method,
+            *rank,
+            *vram,
+            *plan,
+            data.as_deref(),
+            output.as_deref(),
+            adapter.as_deref(),
+            *merge,
+            *epochs,
+            *learning_rate,
+            model_size.as_deref(),
+            task.as_deref(),
+            *num_classes,
+            checkpoint_format,
+            *oversample,
+            *max_seq_len,
+            *quantize_nf4,
+            gpus.as_deref(),
+            gpu_backend,
+            role.as_deref(),
+            bind.as_deref(),
+            coordinator.as_deref(),
+            *expect_workers,
+            *wait_gpu,
+            &batuta_common::cli_roles::strings(adapters),
+            adapters_config.as_deref(),
+            cli.json,
+            *experimental_mps,
+            *gpu_share,
+            *lora_alpha,
+            *lora_dropout,
+            target_modules.as_deref(),
+        ),
         Commands::ModelOps(ModelOpsCommands::Prune {
             file,
             method,
@@ -1537,7 +1590,8 @@ mod batch_jsonl_logprobs_4026 {
     #[cfg(feature = "visualization")]
     #[test]
     fn plot_usage_error_exits_5() {
-        let e = crate::plot_error_to_cli(trueno_viz::plot_cli::PlotError::Usage("unknown key".into()));
+        let e =
+            crate::plot_error_to_cli(trueno_viz::plot_cli::PlotError::Usage("unknown key".into()));
         assert_eq!(e.exit_code_value(), 5, "{e}");
         assert!(e.to_string().contains("plot: unknown key"), "{e}");
     }
@@ -1545,7 +1599,9 @@ mod batch_jsonl_logprobs_4026 {
     #[cfg(feature = "visualization")]
     #[test]
     fn plot_failure_exits_4() {
-        let e = crate::plot_error_to_cli(trueno_viz::plot_cli::PlotError::Failed("cannot read x.csv".into()));
+        let e = crate::plot_error_to_cli(trueno_viz::plot_cli::PlotError::Failed(
+            "cannot read x.csv".into(),
+        ));
         assert_eq!(e.exit_code_value(), 4, "{e}");
         assert!(e.to_string().contains("plot: cannot read x.csv"), "{e}");
     }

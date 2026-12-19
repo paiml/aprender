@@ -110,7 +110,10 @@ cuda-batch = ["cuda"]
 # #4056: the finetune wgpu path (commands/finetune.rs) uses entrenar items gated
 # behind entrenar's own `gpu` feature. Weak dep: enabled only when `training`
 # brings entrenar in, which is exactly when that path compiles.
-wgpu = ["inference", "entrenar?/gpu"]
+# MHW-00b (#3545): single-source backend feature propagation to realizar + trueno
+wgpu = ["inference", "realizar/gpu", "trueno/gpu", "entrenar?/gpu"]
+metal = ["inference", "realizar/metal", "trueno/metal"]
+rocm = ["inference", "realizar/rocm", "trueno/rocm"]
 visualization = ["renacer", "trueno-viz", "trueno-viz/plot-cli", "trueno-viz/bundle-build"]  # plot-cli: `apr plot` (#6991); bundle-build: `apr map bundle` (MAP-4 S5)
 zram = ["trueno-zram-core"]
 training = ["dep:entrenar", "dep:entrenar-lora", "dep:aprender-train-distill", "dep:aprender-train-common", "aprender-train-distill?/shard-batch-source"]

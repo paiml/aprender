@@ -138,6 +138,9 @@ hardware-detect = ["dep:dirs"]
 tui-monitor = ["presentar-core", "presentar-terminal", "crossterm", "trueno-gpu", "dep:tracing", "tracing-subscriber", "tracing-appender", "dep:dirs"]
 # CUDA support for TUI (real hardware monitoring)
 cuda = ["trueno-gpu/cuda"]
+# Native Apple Metal and AMD ROCm/HIP backends (MHW-00b single-source feature flags)
+metal = []
+rocm = []
 # ML-based kernel selection and throughput prediction (SHOWCASE-BRICK-001)
 # Showcase: feed trueno tuner features into aprender RandomForest (example + tests only;
 # aprender is a dev-dependency, so this feature activates no lib dependency).

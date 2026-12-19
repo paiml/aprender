@@ -71,11 +71,14 @@ impl Request<'_> {
             return Wanted::Cpu;
         }
         match self.backend {
+            Some("auto") => Wanted::Default,
             Some("cpu") => Wanted::Cpu,
             Some("cuda") => Wanted::Kind("cuda"),
             Some("wgpu") => Wanted::Kind("wgpu"),
             Some("metal") => Wanted::Kind("metal"),
-            Some("hip") => Wanted::Kind("hip"),
+            Some("hip" | "rocm") => Wanted::Kind("hip"),
+            Some("hybrid") => Wanted::Kind("hybrid"),
+            Some("distributed") => Wanted::Kind("distributed"),
             Some("gpu") => Wanted::AnyAccelerator,
             _ if self.gpu || self.layers_want_accelerator => Wanted::AnyAccelerator,
             _ => Wanted::Default,
@@ -253,7 +256,9 @@ mod real {
 
     fn resolve_default(reg: &BackendRegistry) -> Resolved {
         let sel = reg.select_default();
-        match ready_entry(reg, |e| e.kind == sel.kind && e.device_index == sel.device_index) {
+        match ready_entry(reg, |e| {
+            e.kind == sel.kind && e.device_index == sel.device_index
+        }) {
             Some(e) if e.kind != BackendKind::Cpu => resolved_from(reg, e, sel.reason),
             _ => cpu_resolved(reg, &sel.reason),
         }
@@ -261,7 +266,9 @@ mod real {
 
     fn resolve_kind(reg: &BackendRegistry, asked: &str, kind: &str) -> Result<Resolved> {
         let Some(k) = kind_of(kind) else {
-            return Err(CliError::InvalidInput(format!("{asked}: unknown backend `{kind}`")));
+            return Err(CliError::InvalidInput(format!(
+                "{asked}: unknown backend `{kind}`"
+            )));
         };
         if k == BackendKind::Cpu {
             return Ok(cpu_resolved(reg, &format!("{asked}: cpu requested")));
@@ -279,7 +286,11 @@ mod real {
 
     fn resolve_any(reg: &BackendRegistry, asked: &str) -> Result<Resolved> {
         if let Some(e) = ready_entry(reg, |e| e.kind != BackendKind::Cpu) {
-            return Ok(resolved_from(reg, e, format!("{asked}: first Ready accelerator")));
+            return Ok(resolved_from(
+                reg,
+                e,
+                format!("{asked}: first Ready accelerator"),
+            ));
         }
         if !build_has_accelerator_in(reg) {
             return Err(not_compiled(asked, "cuda/wgpu"));
@@ -544,12 +555,25 @@ mod tests {
         assert_eq!(e.exit_code_value(), 14);
         // a default selection that fell to CPU is corrected out loud, not refused
         let line = after_generation(false, Some("wgpu"), Some(false)).expect("default ⇒ a line");
-        assert!(line.as_deref().is_some_and(|l| l.starts_with("selected: cpu (fallback")), "{line:?}");
+        assert!(
+            line.as_deref()
+                .is_some_and(|l| l.starts_with("selected: cpu (fallback")),
+            "{line:?}"
+        );
         // cpu announced, cpu ran: nothing to say; a run that reports no used_gpu: nothing to say
-        assert_eq!(after_generation(true, Some("cpu"), Some(false)).expect("ok"), None);
-        assert_eq!(after_generation(true, Some("cuda"), None).expect("ok"), None);
+        assert_eq!(
+            after_generation(true, Some("cpu"), Some(false)).expect("ok"),
+            None
+        );
+        assert_eq!(
+            after_generation(true, Some("cuda"), None).expect("ok"),
+            None
+        );
         // the accelerator actually ran: nothing to say
-        assert_eq!(after_generation(true, Some("cuda"), Some(true)).expect("ok"), None);
+        assert_eq!(
+            after_generation(true, Some("cuda"), Some(true)).expect("ok"),
+            None
+        );
     }
 
     #[test]

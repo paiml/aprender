@@ -248,6 +248,8 @@ default = ["server", "cli", "gpu"]
 # Core features
 gpu = ["trueno/gpu"]  # Enable GPU acceleration via Trueno (wgpu)
 cuda = ["gpu", "dep:trueno-gpu", "dep:tracing"]  # Enable CUDA PTX generation for NVIDIA GPUs
+metal = ["trueno/metal"]  # Enable native Apple Metal backend (MHW-METAL)
+rocm = ["trueno/rocm"]  # Enable zero-SDK dlopen AMD ROCm/HIP backend (MHW-ROCM)
 kv-cache = ["dep:trueno-db"]  # KV cache for attention optimization
 apr-compression = ["dep:lz4_flex", "dep:zstd"]  # LZ4/ZSTD decompression for APR v2 (GH-35)
 

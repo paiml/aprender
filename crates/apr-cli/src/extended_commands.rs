@@ -147,6 +147,9 @@ pub enum ExtendedCommands {
         /// Disable GPU acceleration (force CPU execution)
         #[arg(long)]
         no_gpu: bool,
+        /// Number of layers to offload to GPU (`all`, `0`, or integer N; MHW-00b)
+        #[arg(long, value_name = "LAYERS")]
+        gpu_layers: Option<FreeText>,
     },
     /// Evaluate model perplexity (spec H13: PPL <= 20) or classification metrics
     Eval {
@@ -193,6 +196,9 @@ pub enum ExtendedCommands {
         /// Sampling temperature (0.0 = greedy, 0.8 = standard for pass@k>1)
         #[arg(long, default_value = "0.0")]
         temperature: f32,
+        /// Number of layers to offload to GPU (`all`, `0`, or integer N; MHW-00b)
+        #[arg(long, value_name = "LAYERS")]
+        gpu_layers: Option<FreeText>,
     },
     /// Deep profiling with Roofline analysis
     Profile {

@@ -1,9 +1,12 @@
-
 // R-0b (#3002): the backend-resolution module. Declared here (an included
 // file whose own analysis is clean) rather than in lib.rs, whose include! tree
 // pulls pre-existing over-threshold functions the complexity hook would charge.
 #[path = "registry.rs"]
 pub mod registry;
+
+#[cfg(test)]
+#[path = "mhw_dispatch_tests.rs"]
+mod mhw_dispatch_tests;
 
 /// Compute backends `--backend` accepts on `apr run` / `apr chat`.
 ///
@@ -13,7 +16,16 @@ pub mod registry;
 /// prevent — a run whose throughput number was taken through a backend the
 /// caller did not ask for — so a typo must be rejected by the parser, not
 /// echoed back.
-pub const BACKEND_VALUES: [&str; 3] = ["cuda", "cpu", "wgpu"];
+pub const BACKEND_VALUES: [&str; 8] = [
+    "auto",
+    "cuda",
+    "cpu",
+    "wgpu",
+    "metal",
+    "rocm",
+    "hybrid",
+    "distributed",
+];
 
 /// The ONE `--backend` declaration, flattened into every command that offers the
 /// inference backend override (`apr run`, `apr chat`, `apr serve run`).
@@ -191,6 +203,9 @@ pub enum Commands {
         /// Force GPU acceleration
         #[arg(long, conflicts_with = "no_gpu")]
         gpu: bool,
+        /// Number of layers to offload to GPU (`all`, `0`, or integer N; MHW-00b)
+        #[arg(long, value_name = "LAYERS")]
+        gpu_layers: Option<FreeText>,
         /// Re-run the GPU/CPU parity guard even if a receipt for this (model,
         /// apr version, device) exists, and rewrite the receipt (#3604)
         #[arg(long)]
@@ -895,7 +910,6 @@ pub enum Commands {
         json: bool,
     },
     /// Sovereign AI coding assistant — all inference local via realizar (PMAT-182)
-    
     Code {
         /// Path to local GGUF/APR model file (prefers .apr format)
         #[arg(long)]
