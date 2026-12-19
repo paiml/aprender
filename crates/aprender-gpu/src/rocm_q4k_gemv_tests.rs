@@ -6,11 +6,19 @@ use super::{RocmQ4kLaunchPlan, ROCM_Q4K_GEMV_HIP};
 fn mhw_rocm_02a_hip_source_handles_wave32_and_wave64_with_u64_ballot() {
     assert!(ROCM_Q4K_GEMV_HIP.contains("__AMDGCN_WAVEFRONT_SIZE == 64"));
     assert!(ROCM_Q4K_GEMV_HIP.contains("uint64_t active_mask = __ballot"));
+    let lines: Vec<&str> = ROCM_Q4K_GEMV_HIP.lines().map(str::trim).collect();
+    let mut prev_idx = 0usize;
     for delta in [32, 16, 8, 4, 2, 1] {
+        let stmt = format!("v += __shfl_down(v, {delta});");
+        let idx = lines
+            .iter()
+            .position(|l| *l == stmt)
+            .unwrap_or_else(|| panic!("missing exact reduction statement `{stmt}`"));
         assert!(
-            ROCM_Q4K_GEMV_HIP.contains(&format!("__shfl_down(v, {delta})")),
-            "missing wave reduction step __shfl_down(v, {delta})"
+            idx > prev_idx,
+            "reduction statement `{stmt}` out of order (idx={idx}, prev={prev_idx})"
         );
+        prev_idx = idx;
     }
     assert!(ROCM_Q4K_GEMV_HIP.contains("144ULL"));
 }
