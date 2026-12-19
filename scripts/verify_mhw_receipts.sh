@@ -94,8 +94,6 @@ YAML
     printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":0.999,"top1_match":true,"speedup_vs_llama_cpp":1.2}\n' "$sha" >"$d/pass.json"
     printf '{"backend":"rocm","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"offline","fallback_used":false,"not_run_reason":"AMD ROCm silicon offline"}\n' "$sha" >"$d/notrun.json"
     printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":0.99899,"top1_match":true,"speedup_vs_llama_cpp":1.25}\n' "$sha" >"$d/mut-cos.json"
-    printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":false,"speedup_vs_llama_cpp":1.25}\n' "$sha" >"$d/mut-top1.json"
-    printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.199}\n' "$sha" >"$d/mut-spd.json"
     printf '{"backend":"metal","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"mini","fallback_used":true,"cosine":0.9999,"top1_match":true,"speedup_vs_llama_cpp":1.30}\n' "$sha" >"$d/mut-fb.json"
     printf '{"backend":"wgpu","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"offline","fallback_used":false,"not_run_reason":"skipped required silicon"}\n' "$sha" >"$d/mut-req.json"
     printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":"0.999\\" . <evil> <p> \\"x","top1_match":true,"speedup_vs_llama_cpp":1.25}\n' "$sha" >"$d/mut-inj.json"
@@ -106,14 +104,21 @@ YAML
     check_case "valid-pass-and-rocm-notrun" 0 "$rc" || return 1
     emit_nt "$nt" "$d/mut-cos.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
     check_case "mutant-low-cosine" 1 "$rc" || return 1
-    emit_nt "$nt" "$d/mut-top1.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
-    check_case "mutant-top1-false" 1 "$rc" || return 1
-    emit_nt "$nt" "$d/mut-spd.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
-    check_case "mutant-low-speedup" 1 "$rc" || return 1
     emit_nt "$nt" "$d/mut-fb.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
     check_case "mutant-silent-fallback" 1 "$rc" || return 1
     emit_nt "$nt" "$d/mut-req.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
     check_case "mutant-required-silicon-notrun" 1 "$rc" || return 1
+    for spec in \
+        'mutant-top1-false|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":false,"speedup_vs_llama_cpp":1.25}' \
+        'mutant-low-speedup|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.199}' \
+        'mutant-cosine-gt-1|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":1.0001,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
+        'mutant-missing-pass-metrics|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"top1_match":true}' \
+        'mutant-cuda-notrun|{"backend":"cuda","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"offline","fallback_used":false,"not_run_reason":"skipped cuda silicon"}' \
+        'mutant-short-notrun-reason|{"backend":"rocm","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"offline","fallback_used":false,"not_run_reason":"x"}'; do
+        printf '%s\n' "${spec#*|}" >"$d/mut-shape.json"
+        emit_nt "$nt" "$d/mut-shape.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
+        check_case "${spec%%|*}" 1 "$rc" || return 1
+    done
     emit_nt "$nt" "$d/mut-inj.json" >/dev/null 2>&1; rc=$?
     check_case "mutant-string-cosine-injection" 2 "$rc" || return 1
     validate_nt "$d/empty.nt" >/dev/null 2>&1; rc=$?

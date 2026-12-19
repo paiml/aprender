@@ -3,9 +3,7 @@ metadata:
   created: '2026-03-26'
   last_modified: '2026-12-19'
   author: PAIML Engineering
-  description: Multi-hardware GPU parity contract — enforces cosine >= 0.999 + top-1
-    match vs pure-Rust f64 oracle across CUDA, WGPU, Metal, ROCm, Hybrid, and Distributed
-    backends. Explicit --backend is fail-closed; --backend auto uses ordered fallback.
+  description: Multi-hardware GPU parity contract — cosine >= 0.999 + top-1 vs f64 oracle across CUDA/WGPU/Metal/ROCm/Hybrid/Distributed; explicit --backend fails closed.
   references:
   - 'GH-559: GPU parity FAILED cosine=-0.005 on Blackwell sm_121'
   - 'aprender#8079: Multi-Hardware Support Parity (Option I concrete wrappers)'
@@ -19,8 +17,7 @@ metadata:
   - backend-dispatch-v1
 equations:
   multi_backend_parity:
-    formula: 'forall b in active_backends: cosine(forward(b, token), forward(cpu_f64,
-      token)) >= 0.999 and top1(forward(b, token)) == top1(forward(cpu_f64, token))'
+    formula: 'forall b in active_backends: cosine(forward(b, token), forward(cpu_f64, token)) >= 0.999 and top1(forward(b, token)) == top1(forward(cpu_f64, token))'
     domain: backends = {cuda, metal, rocm, wgpu, hybrid, distributed} intersect available_backends
     codomain: Boolean
     invariants:
@@ -34,10 +31,8 @@ equations:
     - num_backends > 0
     lean_theorem: Theorems.Multi_Backend_Parity
   backend_priority:
-    formula: select(auto, backends) = first(b in [cuda, metal, rocm, wgpu, hybrid,
-      distributed, cpu] where parity(b) >= 0.999)
-    domain: 'backends sorted by expected performance: cuda > metal > rocm > wgpu >
-      hybrid > distributed > cpu'
+    formula: select(auto, backends) = first(b in [cuda, metal, rocm, wgpu, hybrid, distributed, cpu] where parity(b) >= 0.999)
+    domain: 'backends sorted by expected performance: cuda > metal > rocm > wgpu > hybrid > distributed > cpu'
     invariants:
     - Explicit --backend <name> returns Err when unavailable or parity < 0.999 (never falls back to CPU)
     - --backend auto falls back in priority order and records fallback_used in DeviceReceipt
@@ -73,8 +68,7 @@ proof_obligations:
 - id: GMBP-INV-001
   type: invariant
   property: Active backend passes parity vs f64 oracle
-  formal: 'for all models M, active b: cosine(forward(b, M, bos), forward(cpu_f64,
-    M, bos)) >= 0.999 and top1_match'
+  formal: 'for all models M, active b: cosine(forward(b, M, bos), forward(cpu_f64, M, bos)) >= 0.999 and top1_match'
   tolerance: 0.001
   applies_to: all
 - id: GMBP-INV-002
