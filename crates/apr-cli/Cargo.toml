@@ -325,3 +325,22 @@ unicode-normalization = "0.1"
 safetensors = "0.4"
 bytemuck = { version = "1.24", features = ["derive"] }
 
+[package.metadata.binstall]
+pkg-url = "https://github.com/paiml/aprender/releases/download/v{ version }/apr-v{ version }-{ target }-cpu.tar.gz"
+bin-dir = "apr-v{ version }-{ target }-cpu/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+disabled-strategies = ["quick-install", "compile"]
+
+[package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
+pkg-url = "https://github.com/paiml/aprender/releases/download/v{ version }/apr-v{ version }-x86_64-unknown-linux-gnu-cpu.tar.gz"
+bin-dir = "apr-v{ version }-x86_64-unknown-linux-gnu-cpu/{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.aarch64-unknown-linux-gnu]
+pkg-url = "https://github.com/paiml/aprender/releases/download/v{ version }/apr-v{ version }-aarch64-unknown-linux-gnu-cpu.tar.gz"
+bin-dir = "apr-v{ version }-aarch64-unknown-linux-gnu-cpu/{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.aarch64-apple-darwin]
+pkg-url = "https://github.com/paiml/aprender/releases/download/v{ version }/apr-v{ version }-aarch64-apple-darwin-cpu.tar.gz"
+bin-dir = "apr-v{ version }-aarch64-apple-darwin-cpu/{ bin }{ binary-ext }"
+
+
