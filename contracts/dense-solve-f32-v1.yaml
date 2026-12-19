@@ -1,0 +1,82 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  references: ['Golub & Van Loan (2013). Matrix Computations, 4th ed., §3.4 (LU with partial pivoting), §4.2 (Cholesky)']
+  created: '2026-12-18'
+  author: PAIML Engineering
+  description: f32 dense Cholesky and LU with partial pivoting in aprender-solve (factor, solve, and the L, U and P of an LU)
+equations:
+  cholesky_f32:
+    formula: 'l11(a) = sqrt(a); l21(a, b) = b / l11(a); l22(a, b, c) = sqrt(c - l21(a, b)^2); A = L L^T written out for A = [[a, b], [b, c]]'
+    domain: A ∈ R^{n×n} symmetric positive definite, f32, row-major, length n*n
+    codomain: Result<CholeskyFactorization, SolverError>
+    note: the invariants hold in exact arithmetic; in f32 they hold to rounding, and exactly on the cases the obligations name
+    invariants:
+    - 'l11(a) * l11(a) = a'
+    - 'l11(a) * l21(a, b) = b'
+    - 'l21(a, b)^2 + l22(a, b, c)^2 = c'
+  lu_partial_pivot_f32:
+    formula: 'm(a, c) = c / a; u22(a, b, c, d) = d - m(a, c) * b; P A = L U written out for A = [[a, b], [c, d]] with |a| >= |c|'
+    domain: A ∈ R^{n×n}, f32, row-major, length n*n
+    codomain: Result<LuFactorization, SolverError>
+    note: the invariants hold in exact arithmetic; in f32 they hold to rounding, and exactly on the cases the obligations name
+    invariants:
+    - 'm(a, c) * a = c'
+    - 'm(a, c) * b + u22(a, b, c, d) = d'
+proof_obligations:
+- id: DSF32-INV-001
+  type: invariant
+  property: Exact Cholesky factor and solve on an exactly representable SPD case
+  formal: 'A = L L^T with L=[[2,0],[1,2]] ⇒ cholesky(A) = L and solve(A·[1,2]) = [1,2]'
+  applies_to: cholesky_f32
+- id: DSF32-INV-002
+  type: invariant
+  property: The first column j whose pivot, as accumulated in f64 before it is rounded to f32, is zero or negative returns NotPositiveDefinite(j). A NaN pivot is not refused (cholesky_f64 refuses it) and gives NaN in the factor
+  formal: 'j = min { k : pivot_k <= 0 } ⇒ cholesky(A) = Err(NotPositiveDefinite(j))'
+  applies_to: cholesky_f32
+- id: DSF32-INV-003
+  type: invariant
+  property: Exact LU factor, extracted L, U and P, and solve on an exactly representable case that needs a row swap
+  formal: 'A = [[2,5],[4,6]] ⇒ pivot = [1,0], L = [[1,0],[0.5,1]], U = [[4,6],[0,2]], P A = L U and solve(A·[1,2]) = [1,2]'
+  applies_to: lu_partial_pivot_f32
+- id: DSF32-INV-004
+  type: invariant
+  property: The first column k whose largest candidate on or below the diagonal, after the earlier eliminations, is below 1e3 * f32::EPSILON returns SingularMatrix(k). The scan starts at the diagonal and moves to a lower row only when that row is strictly larger, so a NaN on the diagonal is kept as the pivot and is not refused, and a NaN below the diagonal is never chosen
+  formal: 'k = min { c : scan(c) < 1e3 * eps } ⇒ lu_factorize(A) = Err(SingularMatrix(k)), where scan(c) starts as |a_cc| and is replaced by |a_ic|, for i = c+1 .. n-1 in order, only when |a_ic| > scan(c)'
+  applies_to: lu_partial_pivot_f32
+- id: DSF32-INV-005
+  type: invariant
+  property: A wrong length is a typed error and never a panic
+  formal: 'len(a) != n*n ⇒ Err(NotSquare); len(b) != n ⇒ solve(b) = Err(DimensionMismatch)'
+  applies_to: lu_partial_pivot_f32
+falsification_tests:
+- id: FALSIFY-DSF32-001
+  description: 'DSF32-INV-001: exact Cholesky factor and solve'
+  test: cargo test -p aprender-solve --lib falsify_dense_f32_cholesky_exact_factor_and_solve
+  prediction: 'L and x equal the whole-number values exactly'
+  if_fails: 'pivot arithmetic, accumulation or a substitution changed'
+- id: FALSIFY-DSF32-002
+  description: 'DSF32-INV-002: an indefinite, negative or zero pivot is refused at its column'
+  test: cargo test -p aprender-solve --lib falsify_dense_f32_cholesky_refuses_a_nonpositive_pivot
+  prediction: 'Err(NotPositiveDefinite(j)) with the column of the pivot'
+  if_fails: 'pivot guard weakened'
+- id: FALSIFY-DSF32-003
+  description: 'DSF32-INV-003: exact LU, extracted parts and solve'
+  test: cargo test -p aprender-solve --lib falsify_dense_f32_lu_exact_factor_and_solve
+  prediction: 'pivot, L, U, P and x equal the expected values exactly'
+  if_fails: 'elimination, pivot bookkeeping, an extract function or a substitution changed'
+- id: FALSIFY-DSF32-004
+  description: 'DSF32-INV-004: a singular matrix is refused at its column'
+  test: cargo test -p aprender-solve --lib falsify_dense_f32_lu_refuses_a_singular_matrix
+  prediction: 'Err(SingularMatrix(k))'
+  if_fails: 'pivot threshold removed'
+- id: FALSIFY-DSF32-005
+  description: 'DSF32-INV-005: bad shapes give typed errors, no panic'
+  test: cargo test -p aprender-solve --lib falsify_dense_f32_bad_shapes_are_typed_errors
+  prediction: 'NotSquare and DimensionMismatch, and the empty matrix factors'
+  if_fails: 'a length check was removed'
+- id: FALSIFY-DSF32-006
+  description: 'DSF32-INV-002, DSF32-INV-004: what a NaN does, with no panic'
+  test: cargo test -p aprender-solve --lib falsify_dense_f32_nan_is_kept_or_skipped_as_stated
+  prediction: 'a NaN pivot gives a NaN factor; a NaN below the diagonal is skipped by the pivot scan'
+  if_fails: 'a comparison was reordered or a NaN guard was added: update the contract with it'
