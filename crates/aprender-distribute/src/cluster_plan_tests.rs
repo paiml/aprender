@@ -253,4 +253,22 @@ fn mhw_dist_01_upper_clamp_rem_layers_and_rem_nodes() {
     assert_eq!(skew_plan.stages[0].layer_end, 2);
     assert_eq!(skew_plan.stages[1].layer_start, 2);
     assert_eq!(skew_plan.stages[1].layer_end, 3);
+
+    // Kills total_layers->rem_layers at :97: [1, 1, 1] GiB, 6 layers -> ends [2, 4, 6]
+    let eq3 = vec![
+        ClusterNode { host: "n0".into(), usable_vram_bytes: GIB },
+        ClusterNode { host: "n1".into(), usable_vram_bytes: GIB },
+        ClusterNode { host: "n2".into(), usable_vram_bytes: GIB },
+    ];
+    let eq3_plan = DistributedClusterPlan::build(
+        &eq3,
+        6,
+        ParallelStrategy::Pipeline,
+        Interconnect::TcpLan,
+        false,
+    )
+    .expect("3 equal nodes 6 layers");
+    assert_eq!(eq3_plan.stages[0].layer_end, 2);
+    assert_eq!(eq3_plan.stages[1].layer_end, 4);
+    assert_eq!(eq3_plan.stages[2].layer_end, 6);
 }
