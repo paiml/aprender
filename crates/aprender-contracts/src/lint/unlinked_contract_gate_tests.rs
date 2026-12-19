@@ -869,6 +869,64 @@ fn t() {
     assert!(msgs.iter().any(|m| m.contains("Foo::make")));
     assert!(msgs.iter().any(|m| m.contains("encode")));
 
+    // F2: `use demo::other::hidden; hidden();` MUST NOT link `inner::hidden` (wrong module)!
+    std::fs::write(
+        root.join("crates/demo/tests/reg_three.rs"),
+        r#"
+use demo::other::hidden;
+#[test]
+fn t_wrong_module_import() {
+    let _ = hidden();
+}
+"#,
+    )
+    .unwrap();
+    let (g_other, f_other) = run_unlinked_contract_dir_gate(root);
+    assert!(!g_other.passed);
+    assert!(
+        f_other.iter().any(|f| f.message.contains("inner::hidden")),
+        "use demo::other::hidden must NOT link inner::hidden: {f_other:?}"
+    );
+
+    // F1: `use demo::inner::*; hidden();` MUST link `inner::hidden`!
+    std::fs::write(
+        root.join("crates/demo/tests/reg_three.rs"),
+        r#"
+use demo::inner::*;
+#[test]
+fn t_glob_module_import() {
+    let _ = hidden();
+}
+"#,
+    )
+    .unwrap();
+    let (_g_glob, f_glob) = run_unlinked_contract_dir_gate(root);
+    assert!(
+        !f_glob.iter().any(|f| f.message.contains("inner::hidden")),
+        "use demo::inner::*; hidden() MUST link inner::hidden: {f_glob:?}"
+    );
+
+    // F3: documented syntactic receiver-name linking for `has_self` methods (without full type inference):
+    // any receiver `.method()` links a `has_self` contract method, while NOT linking non-`has_self` `Foo::make`.
+    let m_ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(m_ws.path().join("crates/m/src")).unwrap();
+    std::fs::create_dir_all(m_ws.path().join("crates/m/tests")).unwrap();
+    std::fs::write(
+        m_ws.path().join("crates/m/src/lib.rs"),
+        "pub struct A;\nimpl A {\n    #[contract(\"m\", equation = \"e\")]\n    pub fn ping(&self) -> i32 { 1 }\n    #[contract(\"m\", equation = \"e\")]\n    pub fn static_fn() -> i32 { 2 }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        m_ws.path().join("crates/m/tests/t.rs"),
+        "#[test]\nfn t() { let _ = any_receiver.ping(); let _ = any_receiver.static_fn(); }\n",
+    )
+    .unwrap();
+    let (gm, fm) = run_unlinked_contract_dir_gate(m_ws.path());
+    assert!(!gm.passed);
+    assert_eq!(fm.len(), 1, "only static_fn should be unlinked: {fm:?}");
+    assert!(fm[0].message.contains("A::static_fn"));
+    assert!(!fm.iter().any(|f| f.message.contains("A::ping")));
+
     // Removing `use demo::inner::hidden;` MUST leave `inner::hidden` unlinked even when bare `hidden()` is called!
     std::fs::write(
         root.join("crates/demo/tests/reg_three.rs"),
