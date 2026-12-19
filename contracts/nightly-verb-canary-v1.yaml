@@ -79,24 +79,24 @@ proof_obligations:
     applies_to: provenance_and_anti_vacuity
 
 falsification_tests:
-  - id: F-UMD-06-SELFTEST
+  - id: F-NVC-001
     rule: "All 6 adversarial harness traps exit non-zero before touching hardware"
     prediction: "0-verb surface, oom_kill=1/rc=137, timeout rc=124, wrong exit 5 vs 14, stale binary SHA, and unreachable/low-disk + EXIT cleanup traps all fail non-zero and selftest prints SELF-TEST PASS (6/6 traps rejected)"
     test: "bash scripts/nightly_verb_canary.sh --self-test"
     if_fails: "The canary harness is vacuous and can report GREEN while missing OOMs, timeouts, wrong exit codes, or stale binaries"
-  - id: F-UMD-06-SERVE-TRAP
+  - id: F-NVC-002
     rule: "Weekly --inject-no-cuda-graph trap flips the resident serve canary RED"
     prediction: "Running nightly_serve_and_hub_canary.sh with --inject-no-cuda-graph fails because delta_cuda_graph_replays == 0"
     test: "bash scripts/nightly_serve_and_hub_canary.sh --self-test"
     if_fails: "Resident serve canary cannot detect silent CUDA Graph disablement or VRAM double-loads"
-  - id: F-UMD-06-LAB-C324
+  - id: F-NVC-003
     rule: "Nightly workflow is strictly C324 LAB (schedule/workflow_dispatch only, zero continue-on-error)"
     prediction: "check_jetson_e2e_lab.sh workflow .github/workflows/nightly-verb-canary.yml exits 0 GREEN"
     test: "bash scripts/check_jetson_e2e_lab.sh workflow .github/workflows/nightly-verb-canary.yml"
     if_fails: "Nightly hardware canary could block PR merges or swallow failures via continue-on-error"
 
 qa_gate:
-  id: F-UMD-06
+  id: F-UMD-006
   name: "3-host nightly exhaustive verb canary (jetson, lambda-labs, gx10)"
   description: "Contract-enforced, zero-Python, surface-driven nightly verb canary with cgroup caps, provenance pinning, resident serve + offline Hub checks, and 6-trap self-test."
   checks:
