@@ -88,6 +88,8 @@ shapes:
       - {path: mhw:notRunReason, minCount: 1, maxCount: 1, minLength: 5}
 YAML
     fi
+    [ ! -f "$SHAPES" ] || grep -q 'path: mhw:cosine,.*minInclusive: 0.999,' "$SHAPES" || { echo "SELF-TEST FAIL: cosine != 0.999" >&2; return 1; }
+    [ ! -f "$SHAPES" ] || grep -q 'path: mhw:speedupVsLlamaCpp,.*minInclusive: 1.2}' "$SHAPES" || { echo "SELF-TEST FAIL: speedup != 1.2" >&2; return 1; }
     nt="$d/out.nt"
     printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":0.999,"top1_match":true,"speedup_vs_llama_cpp":1.2}\n' "$sha" >"$d/pass.json"
     printf '{"backend":"rocm","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"offline","fallback_used":false,"not_run_reason":"AMD ROCm silicon offline"}\n' "$sha" >"$d/notrun.json"
