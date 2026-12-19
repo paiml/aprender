@@ -279,7 +279,7 @@ pub fn detect_entity_style(yaml: &str) -> Option<EntityStyle> {
     map.get(serde_yaml::Value::String("metadata".to_string()))
         .and_then(|m| m.get("kind"))
         .and_then(serde_yaml::Value::as_str)
-        .and_then(EntityStyle::parse)
+        .and_then(|s| EntityStyle::parse(&s.trim().to_ascii_lowercase()))
 }
 
 /// Validate a YAML string against its declared [`EntityStyle`] (rejects YAML theater).

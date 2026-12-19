@@ -246,3 +246,35 @@ fn pv_ent_02_verify_artifact_binding_hashes_real_bytes_and_fails_closed() {
         assert!(!rep.errors.is_empty());
     }
 }
+
+#[test]
+fn pv_ent_02_detect_entity_style_normalizes_case_and_preserves_legacy_kernels() {
+    let ws = tempfile::tempdir().unwrap();
+    let cdir = ws.path().join("contracts");
+    std::fs::create_dir_all(&cdir).unwrap();
+    assert_eq!(
+        crate::entity_style::detect_entity_style("metadata:\n  kind: Dockerfile\n"),
+        Some(EntityStyle::Dockerfile)
+    );
+    // Case-variant non-kernel entity MUST still fail PV-ENT-002 when artifact_sha256 is missing
+    std::fs::write(
+        cdir.join("df-upper.yaml"),
+        "metadata:\n  version: \"1.0.0\"\n  description: \"Docker\"\n  kind: DOCKERFILE\nartifact: docker/Dockerfile\n",
+    )
+    .unwrap();
+    // Legacy kind: kernel without top-level artifact: MUST NOT regress with PV-ENT-002
+    std::fs::write(
+        cdir.join("legacy-kernel.yaml"),
+        "metadata:\n  version: \"1.0.0\"\n  description: \"Kernel\"\n  kind: kernel\nequations:\n  f:\n    formula: \"y = x\"\nfalsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\n    if_fails: \"fail\"\n",
+    )
+    .unwrap();
+    let rep = crate::lint::run_lint(&crate::lint::LintConfig::new(&cdir, None, 0.0));
+    assert!(rep
+        .findings
+        .iter()
+        .any(|f| f.rule_id == "PV-ENT-002" && f.file.contains("df-upper.yaml")));
+    assert!(!rep
+        .findings
+        .iter()
+        .any(|f| f.rule_id == "PV-ENT-002" && f.file.contains("legacy-kernel.yaml")));
+}

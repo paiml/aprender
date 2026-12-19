@@ -979,6 +979,11 @@ fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<
         let Some(style) = crate::entity_style::detect_entity_style(&raw) else {
             continue;
         };
+        if style == crate::entity_style::EntityStyle::Kernel
+            && !raw.lines().any(|l| l.starts_with("artifact:"))
+        {
+            continue;
+        }
         let f = path.display().to_string();
         for msg in crate::entity_style::validate_entity_yaml(style, &raw)
             .errors
