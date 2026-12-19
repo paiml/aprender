@@ -33,6 +33,27 @@ fn cli_axioms_exit_codes_zero_one_and_two_anti_vacuity() {
         "unsafe-free workspace with 1 crate must exit 0"
     );
 
+    // Single crate with Cargo.toml and NO .rs files (files_scanned == 0, crates == 1) MUST also exit 0
+    // (kills `if crates == 0` -> `if scan.files_scanned == 0`).
+    let no_rs_ws = tempfile::tempdir().unwrap();
+    let no_rs_crate = no_rs_ws.path().join("crates/empty_crate");
+    std::fs::create_dir_all(&no_rs_crate).unwrap();
+    std::fs::write(
+        no_rs_crate.join("Cargo.toml"),
+        "[package]\nname = \"empty_crate\"\n",
+    )
+    .unwrap();
+    let code_no_rs = run_cli_code([
+        "pv",
+        "axioms",
+        "--workspace",
+        no_rs_ws.path().to_str().unwrap(),
+    ]);
+    assert_eq!(
+        code_no_rs, 0,
+        "workspace with 1 crate and 0 .rs files must exit 0"
+    );
+
     let ws = tempfile::tempdir().unwrap();
     let cdir = ws.path().join("crates/demo");
     std::fs::create_dir_all(cdir.join("src")).unwrap();
