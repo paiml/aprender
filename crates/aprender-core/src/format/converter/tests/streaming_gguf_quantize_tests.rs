@@ -705,4 +705,34 @@ fn streaming_quantize_gguf_all_zero_boundary_511_of_512_and_q8_0_lm_head() {
         !out_f16_nan.exists() && !out_f16_nan.with_extension("apr.tmp").exists(),
         "mid-stream error must leave no truncated .apr or .apr.tmp"
     );
+
+    // 7. PMAT-187 parity: all-1000.0 F16 tensor (0x63D0) must be rejected on BOTH
+    // direct-Q4K and direct-F32 streaming paths (matching validate_tensor_values on F32).
+    let f16_1000: Vec<u8> = (0..256).flat_map(|_| 0x63D0u16.to_le_bytes()).collect();
+    for (tname, fname) in [
+        ("blk.0.attn_q.weight", "f16_explosive_q4k"),
+        ("token_embd.weight", "f16_explosive_f32"),
+    ] {
+        let t_exp = GgufTensor {
+            name: tname.to_string(),
+            shape: vec![256, 1],
+            dtype: GgmlType::F16,
+            data: f16_1000.clone(),
+        };
+        let in_p = dir.path().join(format!("{fname}.gguf"));
+        let out_p = dir.path().join(format!("{fname}.apr"));
+        let mut f6 = std::fs::File::create(&in_p).expect("create explosive f16");
+        export_tensors_to_gguf(&mut f6, &[t_exp], &meta).expect("export explosive f16");
+        drop(f6);
+        let err = streaming_quantize_gguf_to_q4k(&in_p, &out_p)
+            .expect_err("all-1000.0 F16 tensor must fail PMAT-187 explosive mean check");
+        assert!(
+            err.to_string().contains("explosive mean"),
+            "expected explosive mean error, got: {err}"
+        );
+        assert!(
+            !out_p.exists() && !out_p.with_extension("apr.tmp").exists(),
+            "explosive mean error must leave no .apr or .apr.tmp"
+        );
+    }
 }

@@ -166,28 +166,33 @@ pub(crate) fn quantize_q4_k_matrix_parallel(f32_data: &[f32], shape: &[usize]) -
 }
 
 #[rustfmt::skip]
-fn dequant_gguf_chunk_to_f32(name: &str, dtype: u32, src: &[u8], dst: &mut [f32]) -> Result<()> {
+fn dequant_gguf_chunk_to_f32(name: &str, dtype: u32, src: &[u8], dst: &mut [f32]) -> Result<f64> {
     use crate::format::gguf::dequant::f16_to_f32;
+    let mut sum = 0.0f64;
     if dtype == 8 {
         for (b, blk) in src.chunks_exact(34).enumerate() {
             let d = { let v = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]])); if v.is_finite() { v } else { 0.0 } };
-            for j in 0..32 { dst[b * 32 + j] = d * f32::from(blk[2 + j] as i8); }
+            for j in 0..32 { let v = d * f32::from(blk[2 + j] as i8); dst[b * 32 + j] = v; sum += f64::from(v); }
         }
     } else {
         for (i, pair) in src.chunks_exact(2).enumerate() {
             let bits = u16::from_le_bytes([pair[0], pair[1]]);
             let v = if dtype == 1 { f16_to_f32(bits) } else { f32::from_bits(u32::from(bits) << 16) };
             if !v.is_finite() { return Err(AprenderError::FormatError { message: format!("Tensor '{name}' contains non-finite half value") }); }
-            dst[i] = v;
+            dst[i] = v; sum += f64::from(v);
         }
     }
-    Ok(())
+    Ok(sum)
 }
-
 #[rustfmt::skip]
-fn for_each_zipped_chunk<F: Fn(&[u8], &mut [u8]) -> Result<()> + Sync>(in_b: &[u8], out_b: &mut [u8], in_step: usize, out_step: usize, f: F) -> Result<()> {
-    #[cfg(feature = "parallel")] { use rayon::prelude::*; in_b.par_chunks(in_step).zip(out_b.par_chunks_mut(out_step)).try_for_each(|(a, b)| f(a, b)) }
-    #[cfg(not(feature = "parallel"))] { in_b.chunks(in_step).zip(out_b.chunks_mut(out_step)).try_for_each(|(a, b)| f(a, b)) }
+fn check_streamed_mean(name: &str, sum: f64, num_elems: usize) -> Result<()> {
+    let mean = sum / num_elems as f64;
+    if mean.abs() > 100.0 { Err(AprenderError::FormatError { message: format!("PMAT-187: Tensor '{name}' has explosive mean={mean:.2e} (expected [-100, 100])") }) } else { Ok(()) }
+}
+#[rustfmt::skip]
+fn for_each_zipped_chunk<F: Fn(&[u8], &mut [u8]) -> Result<f64> + Sync>(in_b: &[u8], out_b: &mut [u8], in_step: usize, out_step: usize, f: F) -> Result<f64> {
+    #[cfg(feature = "parallel")] { use rayon::prelude::*; in_b.par_chunks(in_step).zip(out_b.par_chunks_mut(out_step)).map(|(a, b)| f(a, b)).try_reduce(|| 0.0f64, |x, y| Ok(x + y)) }
+    #[cfg(not(feature = "parallel"))] { in_b.chunks(in_step).zip(out_b.chunks_mut(out_step)).try_fold(0.0f64, |acc, (a, b)| Ok(acc + f(a, b)?)) }
 }
 /// Q4-VERB-03: Zero-F32-allocation L1/L2-cache Rayon direct Q8_0/F16/BF16 -> Q4_K quantizer.
 #[rustfmt::skip]
@@ -200,38 +205,33 @@ pub(crate) fn direct_stream_gguf_tensor_to_q4k(name: &str, dtype: u32, raw: &[u8
     let mut out = vec![0u8; sb_count * 144];
     let res = for_each_zipped_chunk(&raw[tensor_start..end], &mut out, 64 * sb_in, 64 * 144, |in_c, out_c| {
         let mut buf = vec![0.0f32; (in_c.len() / sb_in) * 256];
-        dequant_gguf_chunk_to_f32(name, dtype, in_c, &mut buf)?;
-        out_c.copy_from_slice(&quantize_q4_k(&buf)[..out_c.len()]);
-        Ok(())
-    });
+        let s = dequant_gguf_chunk_to_f32(name, dtype, in_c, &mut buf)?;
+        out_c.copy_from_slice(&quantize_q4_k(&buf)[..out_c.len()]); Ok(s)
+    }).and_then(|sum| check_streamed_mean(name, sum, num_elems));
     Some(res.map(|()| out))
 }
-
 /// Q4-VERB-03: Bounded-memory (<= 64 MiB slab) Rayon direct Q8_0/F16/BF16 -> F32 LE stream writer.
 #[rustfmt::skip]
-fn stream_gguf_to_f32_writer(
-    name: &str, dtype: u32, raw: &[u8], start: usize, num_elems: usize, out: &mut std::io::BufWriter<std::fs::File>,
-) -> Result<bool> {
+fn stream_gguf_to_f32_writer(name: &str, dtype: u32, raw: &[u8], start: usize, num_elems: usize, out: &mut std::io::BufWriter<std::fs::File>) -> Result<bool> {
     use std::io::Write;
     if !matches!(dtype, 1 | 8 | 30) || num_elems == 0 || (dtype == 8 && num_elems % 32 != 0) { return Ok(false); }
     let (blk_in, blk_elems) = if dtype == 8 { (34usize, 32usize) } else { (2usize, 1usize) };
     let Some(end) = (num_elems / blk_elems).checked_mul(blk_in).and_then(|n| start.checked_add(n)).filter(|&e| e <= raw.len()) else { return Ok(false); };
     let (slab_blks, chunk_blks) = if dtype == 8 { (524_288usize, 512usize) } else { (16_777_216usize, 16_384usize) };
-    let mut slab = vec![0u8; slab_blks.min(num_elems / blk_elems) * blk_elems * 4];
+    let (mut slab, mut total_sum) = (vec![0u8; slab_blks.min(num_elems / blk_elems) * blk_elems * 4], 0.0f64);
     let io_err = |e: std::io::Error| AprenderError::FormatError { message: format!("write '{name}': {e}") };
     for in_slab in raw[start..end].chunks(slab_blks * blk_in) {
         let out_bytes = (in_slab.len() / blk_in) * blk_elems * 4;
-        for_each_zipped_chunk(in_slab, &mut slab[..out_bytes], chunk_blks * blk_in, chunk_blks * blk_elems * 4, |in_c, out_c| {
+        total_sum += for_each_zipped_chunk(in_slab, &mut slab[..out_bytes], chunk_blks * blk_in, chunk_blks * blk_elems * 4, |in_c, out_c| {
             let mut buf = vec![0.0f32; out_c.len() / 4];
-            dequant_gguf_chunk_to_f32(name, dtype, in_c, &mut buf)?;
-            for (dst, &v) in out_c.chunks_exact_mut(4).zip(&buf) { dst.copy_from_slice(&v.to_le_bytes()); }
-            Ok(())
+            let s = dequant_gguf_chunk_to_f32(name, dtype, in_c, &mut buf)?;
+            for (dst, &v) in out_c.chunks_exact_mut(4).zip(&buf) { dst.copy_from_slice(&v.to_le_bytes()); } Ok(s)
         })?;
         out.write_all(&slab[..out_bytes]).map_err(io_err)?;
     }
+    check_streamed_mean(name, total_sum, num_elems)?;
     let pad = (align_64_u64((num_elems * 4) as u64) as usize) - num_elems * 4;
-    if pad > 0 { out.write_all(&[0u8; 64][..pad]).map_err(io_err)?; }
-    Ok(true)
+    if pad > 0 { out.write_all(&[0u8; 64][..pad]).map_err(io_err)?; } Ok(true)
 }
 
 #[rustfmt::skip]
@@ -397,7 +397,7 @@ pub(crate) fn streaming_quantize_gguf_to_q4k(input: &Path, output: &Path) -> Res
         plan.push((t, canonical, shape, num_elems, quant, size, synth));
     }
     let (written, tmp) = (entries.len(), output.with_extension("apr.tmp"));
-    let mut out = write_apr_v2_prefix(&tmp, &meta, entries)?;
+    let mut out = write_apr_v2_prefix(&tmp, &meta, entries).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })?;
     for (t, canonical, shape, num_elems, quant, size, synth) in &plan {
         write_gguf_tensor(&reader, t, canonical, mapped.as_slice(), *quant, shape, *num_elems, *size, &mut out)
             .and_then(|()| if *synth { write_gguf_tensor(&reader, t, "lm_head.weight", mapped.as_slice(), false, shape, *num_elems, *size, &mut out) } else { Ok(()) })
