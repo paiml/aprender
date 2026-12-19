@@ -18,6 +18,7 @@ fn mhw_dist_03_probes_nccl_and_rccl_in_preference_order() {
     std::fs::write(tmp.join("librccl.so.1"), b"").expect("write rccl");
 
     let nccl = probe_collective_library(&[absent.as_path(), tmp.as_path()], true);
+    let nccl_first = probe_collective_library(&[tmp.as_path(), absent.as_path()], true);
     let rccl = probe_collective_library(&[absent.as_path(), tmp.as_path()], false);
     // Fallback to second vendor when preferred soname is absent
     let only_rccl = std::env::temp_dir().join(format!("mhw-dist-03-rccl-{}", std::process::id()));
@@ -57,6 +58,7 @@ fn mhw_dist_03_probes_nccl_and_rccl_in_preference_order() {
         }
     ));
 
+    assert_eq!(nccl_first, nccl);
     match nccl {
         CollectiveProbe::Available { vendor, lib_path } => {
             assert_eq!(vendor, CollectiveVendor::Nccl);
@@ -94,6 +96,7 @@ fn mhw_dist_03_ring_allreduce_bytes_formula() {
     assert_eq!(ring_allreduce_bytes_per_rank(2, 1).expect("2 GPUs, 1B"), 1);
     assert!(ring_allreduce_bytes_per_rank(1, 8192).is_err());
     assert!(ring_allreduce_bytes_per_rank(2, 0).is_err());
-    // 2 * (3/4) * u64::MAX > u64::MAX -> must fail closed on overflow
+    // 2 * (3/4) * u64::MAX > u64::MAX and (usize::MAX, u64::MAX) overflow checked_mul -> Err
     assert!(ring_allreduce_bytes_per_rank(4, u64::MAX).is_err());
+    assert!(ring_allreduce_bytes_per_rank(usize::MAX, u64::MAX).is_err());
 }
