@@ -154,6 +154,15 @@ fn mhw_hybrid_03_routes_hot_vs_cold_and_matches_full_cpu_parity() {
         }
     );
     assert_eq!(disp_l1.tracker_count(0, 5), 1);
+
+    // Refresh hot set with layer-1 expert 5 leading -> must preserve layer 1 (kills (0, e) mutant)
+    let _ = disp_l1.partition_experts(1, &[(5, 1.0), (5, 1.0)]);
+    let mut disp_l1_top1 = HybridMoeDispatcher::from_plan(&make_plan(1), &[]).expect("top1");
+    let _ = disp_l1_top1.partition_experts(1, &[(5, 1.0), (5, 1.0)]);
+    let _ = disp_l1_top1.partition_experts(0, &[(5, 1.0)]);
+    assert_eq!(disp_l1_top1.refresh_hot_set(), vec![(1, 5)]);
+    assert_eq!(disp_l1_top1.residency(1, 5), ExpertResidency::GpuHotCache);
+    assert_eq!(disp_l1_top1.residency(0, 5), ExpertResidency::CpuInPlace);
 }
 
 #[test]
