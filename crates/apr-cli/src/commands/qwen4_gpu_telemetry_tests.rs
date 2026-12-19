@@ -62,8 +62,15 @@ fn test_from_graph_report_and_zero_drafted_rate() {
     };
     let r0 = build_b2_graph_report(false, 0, zero_mtp, 0.0);
     let t0 = Qwen4GpuBenchTelemetry::from_graph_report(&r0);
+    assert_eq!(t0.backend, "uninitialized");
+    assert!(!t0.ple_layer_ran);
     assert_eq!(t0.mtp_accept_rate, 0.0);
     assert_eq!(t0.effective_tok_s, 0.0);
+
+    let re = build_b2_graph_report(false, 4, mtp, 100.0);
+    let te = Qwen4GpuBenchTelemetry::from_graph_report(&re);
+    assert_eq!(te.backend, "cuda_eager");
+    assert!(te.ple_layer_ran);
 }
 
 #[cfg(feature = "inference")]

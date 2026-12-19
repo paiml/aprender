@@ -24,9 +24,11 @@ impl Qwen4GpuBenchTelemetry {
     #[must_use]
     pub(crate) fn from_graph_report(r: &Qwen4B2GraphBenchReport) -> Self {
         let rate = if r.mtp.drafted == 0 { 0.0 } else { (r.mtp.accepted as f64) / (r.mtp.drafted as f64) };
+        let backend = if r.graph_captured { "cuda_graph" } else if r.replay_count > 0 { "cuda_eager" } else { "uninitialized" };
+        let ple_layer_ran = r.mtp.ple_layer_ran && r.replay_count > 0;
         Self {
-            backend: r.backend, graph_captured: r.graph_captured, replay_count: r.replay_count,
-            mtp_enabled: r.mtp.mtp_enabled, ple_layer_ran: r.mtp.ple_layer_ran,
+            backend, graph_captured: r.graph_captured, replay_count: r.replay_count,
+            mtp_enabled: r.mtp.mtp_enabled, ple_layer_ran,
             mtp_steps: r.mtp.steps, mtp_drafted: r.mtp.drafted, mtp_accepted: r.mtp.accepted,
             mtp_rollbacks: r.mtp.rollbacks, mtp_accept_rate: rate, effective_tok_s: r.effective_tok_s(),
         }
@@ -80,11 +82,16 @@ pub(crate) fn open_qwen4_cuda_graph_driver(
     rms_eps: f32,
 ) -> Result<realizar::cuda::qwen4_b2_graph::Qwen4B2GraphDriver, String> {
     let cfg = qwen4_b2_config_from_meta(meta, rms_eps)?;
-    let ctx =
-        trueno_gpu::driver::CudaContext::new(0).map_err(|e| format!("CUDA init failed: {e}"))?;
+    let exec =
+        realizar::cuda::CudaExecutor::new(0).map_err(|e| format!("CUDA init failed: {e}"))?;
     let mtp_enabled = meta.nextn_predict_layers > 0;
-    realizar::cuda::qwen4_b2_graph::Qwen4B2GraphDriver::new(&ctx, cfg, max_seq, mtp_enabled)
-        .map_err(|e| format!("Qwen4B2GraphDriver init failed: {e}"))
+    realizar::cuda::qwen4_b2_graph::Qwen4B2GraphDriver::new(
+        exec.context(),
+        cfg,
+        max_seq,
+        mtp_enabled,
+    )
+    .map_err(|e| format!("Qwen4B2GraphDriver init failed: {e}"))
 }
 
 #[cfg(test)]
