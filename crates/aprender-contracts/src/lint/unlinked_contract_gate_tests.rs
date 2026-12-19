@@ -1,0 +1,95 @@
+use super::*;
+use crate::lint::rules::find_rule;
+
+#[test]
+fn rule_pv_axm_05_is_registered() {
+    let rule = find_rule("PV-AXM-05").expect("PV-AXM-05 must be in RULES");
+    assert_eq!(rule.default_severity, RuleSeverity::Error);
+}
+
+#[test]
+fn classifies_caller_vs_library_paths_and_parses_baseline() {
+    assert!(is_caller_rs_path("src/main.rs"));
+    assert!(is_caller_rs_path("crates/a/src/bin/tool.rs"));
+    assert!(is_caller_rs_path("crates/a/tests/integration.rs"));
+    assert!(is_caller_rs_path("crates/a/src/foo_tests.rs"));
+    assert!(is_caller_rs_path("crates/a/src/foo_test.rs"));
+    assert!(!is_caller_rs_path("crates/a/src/lib.rs"));
+    assert!(!is_caller_rs_path("crates/a/src/kernels/gemm.rs"));
+
+    let base = parse_baseline_set("# comment\n\ncrates/a/src/lib.rs::legacy_fn\n  \n");
+    assert_eq!(base.len(), 1);
+    assert!(base.contains("crates/a/src/lib.rs::legacy_fn"));
+}
+
+#[test]
+fn detects_unlinked_contract_and_respects_callers_and_baseline() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("crates/demo/src")).unwrap();
+    std::fs::create_dir_all(root.join("crates/demo/tests")).unwrap();
+    std::fs::create_dir_all(root.join("scripts")).unwrap();
+    std::fs::create_dir_all(root.join("contracts")).unwrap();
+
+    std::fs::write(
+        root.join("crates/demo/src/lib.rs"),
+        r#"
+#[contract("demo-v1", equation = "linked")]
+pub fn linked_op() -> i32 { 1 }
+
+#[contract("demo-v1", equation = "unlinked")]
+pub fn orphan_op() -> i32 { 2 }
+
+#[contract("demo-v1", equation = "baselined")]
+pub fn legacy_op() -> i32 { 3 }
+
+struct S;
+impl S {
+    #[contract("demo-v1", equation = "method")]
+    pub fn method_op(&self) -> i32 { 4 }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("crates/demo/tests/smoke.rs"),
+        "#[test] fn t() { let _ = linked_op(); let s = S; let _ = s.method_op(); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("scripts/unlinked_contracts_baseline.txt"),
+        "# known legacy\ncrates/demo/src/lib.rs::legacy_op\n",
+    )
+    .unwrap();
+
+    let (gate, findings) = run_unlinked_contract_dir_gate(root);
+    assert!(!gate.passed);
+    assert_eq!(findings.len(), 1, "findings: {findings:?}");
+    assert!(findings[0]
+        .message
+        .contains("crates/demo/src/lib.rs::orphan_op"));
+
+    match crate::lint::run_named_gate(&root.join("contracts"), GATE) {
+        crate::lint::NamedGateOutcome::Ran { result, findings } => {
+            assert_eq!(result.name, GATE);
+            assert!(!result.passed);
+            assert_eq!(findings.len(), 1);
+        }
+        other => panic!("expected NamedGateOutcome::Ran, got {other:?}"),
+    }
+}
+
+#[test]
+fn fails_closed_on_missing_root_and_unparseable_rust() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("nope");
+    let (g, f) = run_unlinked_contract_dir_gate(&missing);
+    assert!(!g.passed);
+    assert_eq!(f.len(), 1);
+
+    let broken = dir.path().join("broken.rs");
+    std::fs::write(&broken, "fn broken( {").unwrap();
+    let (g2, f2) = find_unlinked_contracts(&[("broken.rs".into(), broken)], &[], &BTreeSet::new());
+    assert!(!g2.passed);
+    assert_eq!(f2.len(), 1);
+}

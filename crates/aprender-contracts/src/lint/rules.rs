@@ -266,6 +266,14 @@ pub static RULES: &[LintRule] = &[
         description: "Dangling falsification_test reference — cited fn not found in source",
         effort_minutes: 10,
     },
+    LintRule {
+        id: "PV-AXM-05",
+        category: RuleCategory::Enforcement,
+        default_severity: RuleSeverity::Error,
+        description:
+            "Unlinked library-only #[contract] — annotated fn has no caller in bin/ or tests/",
+        effort_minutes: 15,
+    },
 ];
 
 /// Look up a rule by ID.

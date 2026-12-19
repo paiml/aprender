@@ -107,6 +107,7 @@ classify() { # classify <basename> -> "<kind>[<TAB>reason]", rc 1 if unclassifie
         # A shrink-only integer: rule 1's site count. `--update` REFUSES to raise
         # it ("--update may only lower the rule-1 baseline"), so `count` is exact.
         unwired_doc_assert_baseline.txt)         printf 'count\n' ;;
+        unlinked_contracts_baseline.txt)         printf 'set\n' ;;   # library-only #[contract] fns without bin/tests callers (PV-AXM-05): may only shrink
         # NOT a ratchet. This is a derived registry: every RequiredOp variant must
         # appear exactly once, and the guard FAILS with "MAP INCOMPLETE" when the
         # enum grows past it (case rows W1/W2, proven by planting a variant). It
