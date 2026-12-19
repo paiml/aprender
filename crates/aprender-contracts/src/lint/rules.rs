@@ -274,6 +274,14 @@ pub static RULES: &[LintRule] = &[
         effort_minutes: 15,
     },
     LintRule {
+        id: "PV-AXM-04",
+        category: RuleCategory::Enforcement,
+        default_severity: RuleSeverity::Error,
+        description:
+            "Misleading contract — #[ensures] early exit, YAML tautology, or non-repr(C) FFI struct",
+        effort_minutes: 15,
+    },
+    LintRule {
         id: "PV-AXM-05",
         category: RuleCategory::Enforcement,
         default_severity: RuleSeverity::Error,

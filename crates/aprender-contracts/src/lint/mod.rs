@@ -22,6 +22,7 @@ pub mod ggplot2_core_gate;
 pub use gates::{collect_yaml_files, UNWALKED_DIRS};
 pub mod bindings_gate;
 mod gates_extended;
+pub mod misleading_contract_gate;
 pub mod ratchet_gates;
 pub mod references_gate;
 pub mod refinement_gate;
@@ -1139,6 +1140,14 @@ pub fn run_named_gate_with(
                 findings,
             }
         }
+        misleading_contract_gate::GATE => {
+            let (res, findings) =
+                misleading_contract_gate::run_misleading_contract_dir_gate(contract_dir);
+            NamedGateOutcome::Ran {
+                result: Box::new(res),
+                findings,
+            }
+        }
         unlinked_contract_gate::GATE => {
             let root = contract_dir.parent().unwrap_or(contract_dir);
             let (res, findings) = unlinked_contract_gate::run_unlinked_contract_dir_gate(root);
@@ -1161,8 +1170,9 @@ pub fn run_named_gate_with(
 }
 
 /// The gate names `--gate` computes alone, for the refusal message.
-pub const NAMED_GATES: [&str; 18] = [
+pub const NAMED_GATES: [&str; 19] = [
     references_gate::GATE,
+    misleading_contract_gate::GATE,
     unlinked_contract_gate::GATE,
     spec_isolation_gate::GATE,
     vacuous_macros_gate::GATE,

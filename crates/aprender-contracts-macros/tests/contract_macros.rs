@@ -180,3 +180,325 @@ fn contract_env_key_expands_to_the_key() {
     let keys: Vec<&str> = vec![contract_env_key!("rmsnorm-kernel-v1", "rmsnorm")];
     assert_eq!(keys, ["CONTRACT_RMSNORM_KERNEL_V1_RMSNORM"]);
 }
+
+// ====================================================================
+// PV-AXM-06: #[ensures] & #[invariant] must NOT be bypassed by early `return` or `?`
+// ====================================================================
+
+#[test]
+#[should_panic(expected = "Post-condition violated")]
+fn test_ensures_catches_early_return_violation() {
+    #[ensures(ret > 0)]
+    fn bad_early_return(x: i32) -> i32 {
+        if x < 0 {
+            return -1;
+        }
+        x + 1
+    }
+    let _ = bad_early_return(-5);
+}
+
+#[test]
+#[should_panic(expected = "Post-condition violated")]
+fn test_ensures_catches_try_operator_violation() {
+    #[ensures(ret.is_ok())]
+    fn bad_try(input: Result<i32, &'static str>) -> Result<i32, &'static str> {
+        let v = input?;
+        Ok(v + 1)
+    }
+    let _ = bad_try(Err("boom"));
+}
+
+#[test]
+fn test_ensures_passes_on_valid_early_return_and_try() {
+    #[ensures(ret > 0)]
+    fn good_early(x: i32) -> i32 {
+        if x == 0 {
+            return 7;
+        }
+        x.abs()
+    }
+    assert_eq!(good_early(0), 7);
+    assert_eq!(good_early(-3), 3);
+
+    #[ensures(ret.as_ref().is_ok_and(|&v| v > 0))]
+    fn good_try(input: Result<i32, &'static str>) -> Result<i32, &'static str> {
+        let v = input?;
+        Ok(v + 1)
+    }
+    assert_eq!(good_try(Ok(4)), Ok(5));
+}
+
+#[test]
+#[should_panic(expected = "Invariant violated (post)")]
+fn test_invariant_catches_early_return_violation() {
+    struct Bounded {
+        value: u32,
+    }
+    impl Bounded {
+        #[invariant(self.value < 10)]
+        fn corrupt_and_return_early(&mut self, corrupt: bool) {
+            if corrupt {
+                self.value = 99;
+                return;
+            }
+            self.value += 1;
+        }
+    }
+    let mut b = Bounded { value: 1 };
+    b.corrupt_and_return_early(true);
+}
+
+#[test]
+fn test_ensures_supports_impl_trait_return() {
+    #[ensures(ret.into_iter().count() == 2)]
+    fn pair_impl(flag: bool) -> impl IntoIterator<Item = i32> {
+        if flag {
+            return [10, 20];
+        }
+        [0, 0]
+    }
+    assert_eq!(pair_impl(true).into_iter().sum::<i32>(), 30);
+}
+
+#[test]
+fn test_ensures_supports_nested_impl_trait_return() {
+    #[ensures(ret.is_some())]
+    fn opt_impl(flag: bool) -> Option<impl Copy + Into<i32>> {
+        if flag {
+            return Some(7i32);
+        }
+        Some(1i32)
+    }
+    assert_eq!(opt_impl(true).map(Into::into), Some(7));
+}
+
+fn poll_ready<F: std::future::Future>(fut: F) -> F::Output {
+    use std::future::Future;
+    let mut fut = std::pin::pin!(fut);
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    match fut.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(v) => v,
+        std::task::Poll::Pending => panic!("future was not immediately ready"),
+    }
+}
+
+#[test]
+#[should_panic(expected = "Post-condition violated")]
+fn test_ensures_async_catches_early_return_violation() {
+    #[ensures(ret >= 0)]
+    async fn async_bad_early(x: i32) -> i32 {
+        if x < 0 {
+            return -5;
+        }
+        x
+    }
+    let _ = poll_ready(async_bad_early(-1));
+}
+
+#[test]
+#[should_panic(expected = "Post-condition violated")]
+fn test_ensures_async_catches_try_operator_violation() {
+    #[ensures(ret.is_ok())]
+    async fn async_bad_try(input: Result<i32, &'static str>) -> Result<i32, &'static str> {
+        let v = input?;
+        Ok(v + 1)
+    }
+    let _ = poll_ready(async_bad_try(Err("boom")));
+}
+
+#[test]
+fn test_ensures_async_mut_self_ref_return() {
+    struct Cell(i32);
+    impl Cell {
+        #[ensures(*ret >= 0)]
+        async fn get_mut(&mut self, early: bool) -> &mut i32 {
+            if early {
+                return &mut self.0;
+            }
+            self.0 += 1;
+            &mut self.0
+        }
+    }
+    let mut c = Cell(4);
+    let r = poll_ready(c.get_mut(true));
+    assert_eq!(*r, 4);
+    *r = 9;
+    assert_eq!(*poll_ready(c.get_mut(false)), 10);
+}
+
+#[test]
+fn test_ensures_sync_mut_self_ref_return() {
+    struct Cell(i32);
+    impl Cell {
+        #[ensures(*ret >= 0)]
+        fn get_mut_sync(&mut self, early: bool) -> &mut i32 {
+            if early {
+                return &mut self.0;
+            }
+            self.0 += 1;
+            &mut self.0
+        }
+    }
+    let mut c = Cell(4);
+    let r = c.get_mut_sync(true);
+    assert_eq!(*r, 4);
+    *r = 9;
+    assert_eq!(*c.get_mut_sync(false), 10);
+}
+
+#[test]
+#[should_panic(expected = "Post-condition violated")]
+fn test_ensures_sync_mut_self_ref_early_return_violation() {
+    struct Cell(i32);
+    impl Cell {
+        #[ensures(*ret >= 0)]
+        fn get_mut_sync(&mut self, early: bool) -> &mut i32 {
+            if early {
+                return &mut self.0;
+            }
+            self.0 = 1;
+            &mut self.0
+        }
+    }
+    let mut c = Cell(-5);
+    let _ = c.get_mut_sync(true);
+}
+
+#[test]
+fn test_ensures_supports_const_fn() {
+    #[ensures(ret > 0)]
+    const fn one(x: i32) -> i32 {
+        if x > 0 {
+            return x;
+        }
+        1
+    }
+    const VAL: i32 = one(5);
+    assert_eq!(VAL, 5);
+    assert_eq!(one(0), 1);
+}
+
+#[test]
+#[should_panic(expected = "Post-condition violated")]
+fn test_ensures_const_fn_early_return_runs_postcondition() {
+    #[ensures(ret >= 0)]
+    const fn bad_const(x: i32) -> i32 {
+        if x < 0 {
+            return -1;
+        }
+        x
+    }
+    let _ = bad_const(-5);
+}
+
+#[test]
+#[should_panic(expected = "Post-condition violated")]
+fn test_ensures_async_awaits_future_and_checks_early_return() {
+    #[ensures(ret >= 0)]
+    async fn await_then_return(bad: bool) -> i32 {
+        let base = async { 5i32 }.await;
+        if bad {
+            return -base;
+        }
+        base
+    }
+    assert_eq!(poll_ready(await_then_return(false)), 5);
+    let _ = poll_ready(await_then_return(true));
+}
+
+#[test]
+fn test_ensures_and_invariant_async_mut_self_reads_self_after_await() {
+    struct Counter(i32);
+    impl Counter {
+        #[ensures(self.0 >= 0 && ret == self.0)]
+        async fn bump(&mut self, delta: i32) -> i32 {
+            let d = async { delta }.await;
+            if d == 0 {
+                return self.0;
+            }
+            self.0 += d;
+            self.0
+        }
+
+        #[invariant(self.0 >= 0)]
+        async fn bump_inv(&mut self, delta: i32) -> i32 {
+            let d = async { delta }.await;
+            if d == 0 {
+                return self.0;
+            }
+            self.0 += d;
+            self.0
+        }
+    }
+    let mut c = Counter(2);
+    assert_eq!(poll_ready(c.bump(0)), 2);
+    assert_eq!(poll_ready(c.bump(3)), 5);
+    assert_eq!(poll_ready(c.bump_inv(0)), 5);
+    assert_eq!(poll_ready(c.bump_inv(4)), 9);
+}
+
+#[test]
+fn test_ensures_async_and_sync_option_mut_ref_return() {
+    struct Boxed(i32);
+    impl Boxed {
+        #[ensures(ret.as_ref().is_none_or(|v| **v >= 0))]
+        async fn get_opt_async(&mut self, take: bool) -> Option<&mut i32> {
+            if !take {
+                return None;
+            }
+            Some(&mut self.0)
+        }
+
+        #[ensures(ret.as_ref().is_none_or(|v| **v >= 0))]
+        fn get_opt_sync(&mut self, take: bool) -> Option<&mut i32> {
+            if !take {
+                return None;
+            }
+            Some(&mut self.0)
+        }
+    }
+    let mut b = Boxed(7);
+    assert!(poll_ready(b.get_opt_async(false)).is_none());
+    assert_eq!(*poll_ready(b.get_opt_async(true)).unwrap(), 7);
+    assert!(b.get_opt_sync(false).is_none());
+    assert_eq!(*b.get_opt_sync(true).unwrap(), 7);
+}
+
+#[test]
+#[should_panic(expected = "Post-condition violated: { ret > 0 }")]
+fn test_ensures_predicate_with_braces_escapes_and_prints_full_message() {
+    #[ensures({ ret > 0 })]
+    fn check_pos(v: i32) -> i32 {
+        v
+    }
+    assert_eq!(check_pos(3), 3);
+    let _ = check_pos(-1);
+}
+
+#[test]
+#[should_panic(expected = "Invariant violated (pre): { val >= 0 }")]
+fn test_invariant_pre_check_prints_pre_label_and_predicate() {
+    #[invariant({ val >= 0 })]
+    fn touch(val: i32) -> i32 {
+        val
+    }
+    assert_eq!(touch(1), 1);
+    let _ = touch(-1);
+}
+
+#[test]
+#[should_panic(expected = "Invariant violated (post): self . 0 >= 0")]
+fn test_invariant_post_check_prints_post_label_and_predicate() {
+    struct Hold(i32);
+    impl Hold {
+        #[invariant(self.0 >= 0)]
+        fn break_it(&mut self) -> i32 {
+            self.0 = -2;
+            self.0
+        }
+    }
+    let mut h = Hold(1);
+    let _ = h.break_it();
+}
