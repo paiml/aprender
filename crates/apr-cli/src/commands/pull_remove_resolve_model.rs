@@ -406,31 +406,25 @@ fn normalize_hf_uri(uri: &str) -> String {
 }
 
 /// Select best GGUF file by quantization priority (Q4_K_M > Q4_K_S > Q4_0 > Q8_0 > first).
-fn select_best_gguf(gguf_files: &[&str], org: &str, repo: &str) -> ResolvedModel {
-    let quantization_priority = ["q4_k_m", "q4_k_s", "q4_0", "q8_0"];
-    for quant in quantization_priority {
-        let matches: Vec<_> = gguf_files.iter().filter(|f| f.to_lowercase().contains(quant)).collect();
-        if matches.len() == 1 {
-            return ResolvedModel::SingleFile(format!("hf://{org}/{repo}/{}", matches[0]));
-        } else if matches.len() > 1 {
-            // For now, if there are multiple parts (sharded GGUF), just pick the first one 
-            // (Note: full sharded GGUF support in `apr pull` might require more work, but this avoids random picking).
-            // Usually the first shard contains metadata, but it's not a full model.
-            // A better fix for sharded GGUF is to download all parts, but pacha single-file streaming doesn't support that yet.
-            // We will just pick the first part so it doesn't crash on `find`.
-            if let Some(first_part) = matches.iter().find(|f| f.contains("-00001-of-")) {
-                return ResolvedModel::SingleFile(format!("hf://{org}/{repo}/{}", first_part));
-            }
-            return ResolvedModel::SingleFile(format!("hf://{org}/{repo}/{}", matches[0]));
+fn select_best_gguf(gguf_files: &[&str], org: &str, repo: &str, rev: &str, quant: Option<&str>) -> Result<ResolvedModel> {
+    if let Some(q) = quant {
+        let pick = gguf_files.iter().filter_map(|f| super::hf_uri::quant_match_rank(f, q).map(|r| (r, f.len(), *f))).min().map(|(_, _, f)| f)
+            .ok_or_else(|| CliError::ValidationFailed(format!("No GGUF matching quant '{q}' in {org}/{repo}")))?;
+        return Ok(ResolvedModel::SingleFile(super::hf_uri::format_hf_file_uri(org, repo, rev, pick)));
+    }
+    for q in ["q4_k_m", "q4_k_s", "q4_0", "q8_0"] {
+        let m: Vec<_> = gguf_files.iter().filter(|f| f.to_lowercase().contains(q)).collect();
+        if !m.is_empty() {
+            let pick = m.iter().find(|f| f.contains("-00001-of-")).copied().unwrap_or(m[0]);
+            return Ok(ResolvedModel::SingleFile(super::hf_uri::format_hf_file_uri(org, repo, rev, pick)));
         }
     }
-    ResolvedModel::SingleFile(format!("hf://{org}/{repo}/{}", gguf_files[0]))
+    Ok(ResolvedModel::SingleFile(super::hf_uri::format_hf_file_uri(org, repo, rev, gguf_files[0])))
 }
 
 /// Download and parse sharded SafeTensors index, returning shard filenames.
-fn resolve_sharded_safetensors(org: &str, repo: &str) -> Result<ResolvedModel> {
-    let index_url =
-        format!("https://huggingface.co/{org}/{repo}/resolve/main/model.safetensors.index.json");
+fn resolve_sharded_safetensors(org: &str, repo: &str, rev: &str) -> Result<ResolvedModel> {
+    let index_url = format!("{}/{org}/{repo}/resolve/{rev}/model.safetensors.index.json", super::hf_uri::hf_hub_endpoint()?);
     let index_response = hf_get(&index_url)?
         .call()
         .map_err(|e| CliError::NetworkError(format!("Failed to download model index: {e}")))?;
@@ -453,6 +447,8 @@ fn resolve_sharded_safetensors(org: &str, repo: &str) -> Result<ResolvedModel> {
     Ok(ResolvedModel::Sharded {
         org: org.to_string(),
         repo: repo.to_string(),
+        revision: rev.to_string(),
+        quant: None,
         shard_files,
     })
 }
@@ -491,23 +487,19 @@ pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
         return Ok(ResolvedModel::SingleFile(uri.to_string()));
     }
 
+    if has_known_model_extension(uri) && (uri.contains("..") || uri.contains('\\') || uri.contains('%')) {
+        return Err(CliError::ValidationFailed(format!("Invalid HuggingFace URI: {uri}")));
+    }
     if has_known_model_extension(uri) {
         return Ok(ResolvedModel::SingleFile(uri.to_string()));
     }
-
-    let path = uri.strip_prefix("hf://").unwrap_or(uri);
-    let parts: Vec<&str> = path.split('/').collect();
-
-    if parts.len() < 2 {
-        return Err(CliError::ValidationFailed(format!(
-            "Invalid HuggingFace URI: {uri}. Expected hf://org/repo or hf://org/repo/file.gguf"
-        )));
+    let parsed = super::hf_uri::parse_hf_uri(uri).map_err(|e| CliError::ValidationFailed(format!("Invalid HuggingFace URI: {uri} ({e})")))?;
+    let (org, repo, rev) = (parsed.org.as_str(), parsed.repo.as_str(), parsed.revision.as_deref().unwrap_or(super::hf_uri::DEFAULT_REV));
+    if let Some(f) = parsed.file.as_deref().filter(|f| has_known_model_extension(f)) {
+        return Ok(ResolvedModel::SingleFile(super::hf_uri::format_hf_file_uri(org, repo, rev, f)));
     }
-
-    let org = parts[0];
-    let repo = parts[1];
-
-    let api_url = format!("https://huggingface.co/api/models/{org}/{repo}");
+    let seg = (rev != super::hf_uri::DEFAULT_REV).then(|| format!("/revision/{rev}")).unwrap_or_default();
+    let api_url = format!("{}/api/models/{org}/{repo}{seg}", super::hf_uri::hf_hub_endpoint()?);
     let mut response = hf_get(&api_url)?.call().map_err(|e| match &e {
         ureq::Error::StatusCode(401) => {
             CliError::NetworkError(format_gated_model_error(&api_url))
@@ -540,21 +532,14 @@ pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
         .collect();
 
     if !gguf_files.is_empty() {
-        // #1893: a complete sharded-GGUF set (`model-NNNNN-of-MMMMM.gguf`, no
-        // index.json) must download ALL parts — not a single `select_best_gguf`
-        // pick, which would silently grab one part and produce a broken model.
-        if let Some(shard_files) = detect_gguf_shards(&gguf_files) {
-            return Ok(ResolvedModel::Sharded {
-                org: org.to_string(),
-                repo: repo.to_string(),
-                shard_files,
-            });
+        if let Some(shard_files) = detect_gguf_shards_for_quant(&gguf_files, parsed.quant.as_deref()) {
+            return Ok(ResolvedModel::Sharded { org: org.into(), repo: repo.into(), revision: rev.into(), quant: parsed.quant, shard_files });
         }
-        return Ok(select_best_gguf(&gguf_files, org, repo));
+        return select_best_gguf(&gguf_files, org, repo, rev, parsed.quant.as_deref());
     }
 
     if filenames.contains(&"model.safetensors.index.json") {
-        return resolve_sharded_safetensors(org, repo);
+        return resolve_sharded_safetensors(org, repo, rev);
     }
 
     if let Some(model) = find_safetensors_file(&filenames, org, repo) {
@@ -611,24 +596,21 @@ fn parse_gguf_shard_name(name: &str) -> Option<(String, u32, u32)> {
 /// single-file GGUF, unrelated multi-quant GGUFs, or an incomplete set — so the
 /// caller falls back to single-file selection (`select_best_gguf`).
 fn detect_gguf_shards(gguf_files: &[&str]) -> Option<Vec<String>> {
+    detect_gguf_shards_for_quant(gguf_files, None)
+}
+
+fn detect_gguf_shards_for_quant(gguf_files: &[&str], quant: Option<&str>) -> Option<Vec<String>> {
     use std::collections::BTreeMap;
-    // (prefix, total) -> { part_no -> original_filename }
     let mut groups: BTreeMap<(String, u32), BTreeMap<u32, String>> = BTreeMap::new();
     for &f in gguf_files {
         if let Some((prefix, part, total)) = parse_gguf_shard_name(f) {
-            groups
-                .entry((prefix, total))
-                .or_default()
-                .insert(part, f.to_string());
+            groups.entry((prefix, total)).or_default().insert(part, f.to_string());
         }
     }
-    for ((_, total), parts) in groups {
-        if total >= 2 && parts.len() as u32 == total && (1..=total).all(|n| parts.contains_key(&n)) {
-            // BTreeMap iterates by ascending part number → correctly ordered.
-            return Some(parts.into_values().collect());
-        }
-    }
-    None
+    let complete: Vec<(String, Vec<String>)> = groups.into_iter().filter_map(|((p, t), parts)| {
+        (t >= 2 && parts.len() as u32 == t && (1..=t).all(|n| parts.contains_key(&n))).then(|| (p, parts.into_values().collect()))
+    }).collect();
+    super::hf_uri::pick_gguf_shard_group(&complete, quant)
 }
 
 /// GH-213: Extract unique shard filenames from index.json weight_map, sorted for deterministic order.

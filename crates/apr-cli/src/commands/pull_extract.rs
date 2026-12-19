@@ -258,6 +258,8 @@
         let model = ResolvedModel::Sharded {
             org: "Qwen".to_string(),
             repo: "Qwen2.5-Coder-3B".to_string(),
+            revision: "main".to_string(),
+            quant: None,
             shard_files: vec!["shard-001.safetensors".to_string()],
         };
         let debug = format!("{:?}", model);
@@ -272,6 +274,8 @@
         let model = ResolvedModel::Sharded {
             org: "org".to_string(),
             repo: "repo".to_string(),
+            revision: "main".to_string(),
+            quant: None,
             shard_files: vec![],
         };
         match model {

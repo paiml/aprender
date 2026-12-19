@@ -21,6 +21,8 @@ pub(crate) enum ResolvedModel {
     Sharded {
         org: String,
         repo: String,
+        revision: String,
+        quant: Option<String>,
         shard_files: Vec<String>,
     },
 }
@@ -93,16 +95,17 @@ pub fn run(
     // first thing on this path that can reach the network.
     let _offline_scope = super::offline::scope(offline);
 
-    // GH-213: Resolve HuggingFace URI — detect single vs sharded models
-    let resolved = resolve_hf_model(model_ref)?;
-
+    let eff = super::hf_uri::attach_revision_if_hf(model_ref, revision)?;
+    let resolved = resolve_hf_model(&eff)?;
     let result = match resolved {
         ResolvedModel::SingleFile(ref uri) => run_single_file(uri, force),
         ResolvedModel::Sharded {
             ref org,
             ref repo,
+            ref revision,
             ref shard_files,
-        } => run_sharded(org, repo, shard_files, force),
+            ..
+        } => run_sharded(org, repo, revision, shard_files, force),
     };
     if let Ok(ref r) = result {
         contract_post_pull_cache_integrity!(r);
@@ -144,8 +147,9 @@ fn run_single_file(model_ref: &str, force: bool) -> Result<()> {
 /// which consumed ~4.5 GB for a 7B GGUF. This function streams with a 64KB
 /// chunked read, computes BLAKE3 incrementally, and saves to the pacha cache.
 fn run_single_file_streaming(model_ref: &str, force: bool) -> Result<()> {
-    let (org, repo, filename) = parse_hf_single_uri(model_ref)?;
-    let url = format!("https://huggingface.co/{org}/{repo}/resolve/main/{filename}");
+    let (org, repo, rev, filename) = parse_hf_single_uri(model_ref)?;
+    let endpoint = super::hf_uri::hf_hub_endpoint()?;
+    let url = format!("{endpoint}/{org}/{repo}/resolve/{rev}/{filename}");
 
     let cache_dir = get_pacha_cache_dir()?;
     std::fs::create_dir_all(&cache_dir)?;
@@ -171,7 +175,7 @@ pub(crate) fn record_store_name(
     model_ref: &str,
     path: &std::path::Path,
 ) -> Result<()> {
-    let (org, repo, _) = parse_hf_single_uri(model_ref)?;
+    let (org, repo, _, _) = parse_hf_single_uri(model_ref)?;
     let name = format!("{org}/{repo}");
     let mut fetcher = ModelFetcher::with_cache_dir(cache_dir.to_path_buf(), FetchConfig::default())
         .map_err(|e| CliError::ValidationFailed(format!("Failed to open model store: {e}")))?;
@@ -210,18 +214,18 @@ fn stream_and_post_process(
     Ok(())
 }
 
-fn parse_hf_single_uri(model_ref: &str) -> Result<(String, String, String)> {
-    let path = model_ref.strip_prefix("hf://").unwrap_or(model_ref);
-    let parts: Vec<&str> = path.split('/').collect();
-    if parts.len() < 3 {
-        return Err(CliError::ValidationFailed(format!(
-            "HuggingFace URI must include a filename: {model_ref}"
-        )));
-    }
+fn parse_hf_single_uri(model_ref: &str) -> Result<(String, String, String, String)> {
+    let uri = format!("hf://{}", model_ref.trim_start_matches("hf://"));
+    let p = super::hf_uri::parse_hf_uri(&uri)?;
+    let f = p
+        .file
+        .ok_or_else(|| CliError::ValidationFailed(format!("Missing filename: {model_ref}")))?;
     Ok((
-        parts[0].to_string(),
-        parts[1].to_string(),
-        parts[2..].join("/"),
+        p.org,
+        p.repo,
+        p.revision
+            .unwrap_or_else(|| super::hf_uri::DEFAULT_REV.into()),
+        f,
     ))
 }
 
@@ -365,7 +369,8 @@ fn print_pull_usage(path: &Path, show_serve: bool) {
 }
 
 /// GH-213: Pull a sharded SafeTensors model (3B+ models with multiple shard files)
-fn run_sharded(org: &str, repo: &str, shard_files: &[String], force: bool) -> Result<()> {
+fn run_sharded(org: &str, repo: &str, rev: &str, shards: &[String], force: bool) -> Result<()> {
+    let shard_files = shards;
     println!(
         "Model: {}/{} ({} shards)",
         org.cyan(),
@@ -376,7 +381,10 @@ fn run_sharded(org: &str, repo: &str, shard_files: &[String], force: bool) -> Re
     let cache_dir = resolve_shard_cache_dir(org, repo)?;
     std::fs::create_dir_all(&cache_dir)?;
 
-    let base_url = format!("https://huggingface.co/{org}/{repo}/resolve/main");
+    let base_url = format!(
+        "{}/{org}/{repo}/resolve/{rev}",
+        super::hf_uri::hf_hub_endpoint()?
+    );
 
     // #1893: sharded GGUF (`model-NNNNN-of-MMMMM.gguf`) has NO index.json and
     // needs no SafeTensors conversion — download all parts and point usage at
