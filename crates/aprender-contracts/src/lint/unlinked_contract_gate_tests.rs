@@ -702,13 +702,17 @@ pub fn mixed_glob_std() -> i32 { 0 }
 
 #[contract("demo-v1", equation = "m7")]
 pub fn nonglob_crate_ok() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "m8")]
+pub fn grouped_std_item() -> i32 { 0 }
 "#,
     )
     .unwrap();
 
-    // S-1..S-6: trailing use in mod/block, grouped super/crate globs, depth-2 crate glob,
+    // S-1..S-7: trailing use in mod/block, grouped super/crate globs, depth-2 crate glob,
     // S-5: `use crate::{other, *}` (kills any->all in has_glob Group arm)
     // S-6: non-glob `use crate::other;` must NOT inherit root std scope (kills dropping `&& has_glob`)
+    // S-7: non-glob grouped std import `use std::{cmp::grouped_std_item, fmt};` (kills deleting Group arm)
     std::fs::write(
         root.join("crates/demo/tests/s1_s2_f4.rs"),
         r#"
@@ -717,6 +721,7 @@ use std::cmp::grouped_crate_std;
 use std::cmp::depth2_crate_std;
 use std::cmp::mixed_glob_std;
 use std::cmp::nonglob_crate_ok;
+use std::{cmp::grouped_std_item, fmt};
 
 mod m_grouped {
     use super::{*};
@@ -758,6 +763,7 @@ mod m_trailing {
 
 #[test]
 fn blk_trailing() {
+    let _ = grouped_std_item(1, 2);
     {
         let _ = blk_trailing_std(1, 2);
         use std::cmp::blk_trailing_std;
@@ -772,8 +778,8 @@ fn blk_trailing() {
     let msgs: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
     assert_eq!(
         findings.len(),
-        6,
-        "all 6 std-imported fns must be unlinked and nonglob_crate_ok must be linked; got: {msgs:?}"
+        7,
+        "all 7 std-imported fns must be unlinked and nonglob_crate_ok must be linked; got: {msgs:?}"
     );
     assert!(msgs.iter().any(|m| m.contains("mod_trailing_std")));
     assert!(msgs.iter().any(|m| m.contains("blk_trailing_std")));
@@ -781,5 +787,6 @@ fn blk_trailing() {
     assert!(msgs.iter().any(|m| m.contains("grouped_crate_std")));
     assert!(msgs.iter().any(|m| m.contains("depth2_crate_std")));
     assert!(msgs.iter().any(|m| m.contains("mixed_glob_std")));
+    assert!(msgs.iter().any(|m| m.contains("grouped_std_item")));
     assert!(!msgs.iter().any(|m| m.contains("nonglob_crate_ok")));
 }
