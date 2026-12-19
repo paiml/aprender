@@ -1,7 +1,7 @@
 //! MHW-DIST-02 unit tests: loopback `TCP_NODELAY` framed activation send/recv & fail-closed guards.
 
 use super::{ActivationTransport, TransportFrame, MAX_FRAME_BYTES, TRANSPORT_MAGIC};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
@@ -29,6 +29,24 @@ fn mhw_dist_02_loopback_tcp_nodelay_frame_roundtrip() {
     tx.send_frame(&frame).expect("send frame");
     let got = server.join().expect("server join");
     assert_eq!(got, frame);
+
+    // Pin exact little-endian wire header bytes (kills LE->BE flip on send and recv)
+    let raw_l = TcpListener::bind("127.0.0.1:0").expect("bind raw");
+    let raw_a = raw_l.local_addr().expect("raw addr");
+    let raw_srv = thread::spawn(move || {
+        let (mut s, _) = raw_l.accept().expect("raw accept");
+        let mut buf = [0u8; 22];
+        s.read_exact(&mut buf).expect("read raw wire");
+        buf
+    });
+    let mut raw_tx = ActivationTransport::connect(raw_a, Duration::from_secs(2)).expect("raw conn");
+    raw_tx.send_frame(&frame).expect("raw send");
+    let wire = raw_srv.join().expect("raw join");
+    assert_eq!(&wire[0..4], &TRANSPORT_MAGIC);
+    assert_eq!(wire[4], 1);
+    assert_eq!(&wire[6..8], &[3, 0]);
+    assert_eq!(&wire[8..12], &[128, 0, 0, 0]);
+    assert_eq!(&wire[12..16], &[6, 0, 0, 0]);
 }
 
 #[test]
@@ -63,7 +81,9 @@ fn mhw_dist_02_rejects_bad_magic_bad_version_and_oversized_frame() {
         let (_s, _) = listener.accept().expect("accept");
         let _ = done_rx.recv();
     });
-    let mut tx = ActivationTransport::connect(addr, Duration::from_secs(2)).expect("connect");
+    let raw_stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).expect("connect");
+    raw_stream.set_write_timeout(Some(Duration::from_secs(2))).expect("write timeout");
+    let mut tx = ActivationTransport::from_stream(raw_stream).expect("tx");
     let huge = TransportFrame { stage_id: 0, seq_pos: 0, payload: vec![0u8; MAX_FRAME_BYTES + 1] };
     let send_err = tx.send_frame(&huge).expect_err("oversized send must fail closed");
     assert!(
@@ -115,6 +135,7 @@ fn mhw_dist_02_rejects_bad_magic_bad_version_and_oversized_frame() {
             let _ = k_rx.recv();
         });
         let (s, _) = l.accept().expect("accept");
+        s.set_read_timeout(Some(Duration::from_secs(2))).expect("rx read timeout");
         let mut rx = ActivationTransport::from_stream(s).expect("rx");
         let err = rx.recv_frame().expect_err("bad header must fail closed");
         assert!(err.contains(expected_msg), "expected `{expected_msg}`, got: {err}");
