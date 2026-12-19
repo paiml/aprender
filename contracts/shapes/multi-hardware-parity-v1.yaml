@@ -12,7 +12,7 @@ falsification_tests:
   - id: FALSIFY-MHW-SHAPE-001
     rule: mhw-parity-receipt rejects cuda NOT_RUN and PASS missing cosine/top1/speedup
     prediction: pv shape-validate exits 0 on valid PASS or rocm NOT_RUN, 1 on mutants, 3 on empty
-    test: pv shape-validate --shapes contracts/shapes/multi-hardware-parity-v1.yaml
+    test: pv shape-validate <receipts.nt> --shapes contracts/shapes/multi-hardware-parity-v1.yaml
     if_fails: SHACL shape constraint regressed
 shapes:
   - id: mhw-parity-receipt
