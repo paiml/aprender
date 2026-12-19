@@ -392,7 +392,7 @@ pub(crate) fn fused_q4_0_q8_0_dot_simd(
 ///
 /// Uses the vpdpbusd instruction which performs u8×i8 multiply-accumulate
 /// directly to i32, replacing the maddubs+madd chain with a single instruction.
-/// This is ~1.5x faster than AVX2 path on supported CPUs (Alder Lake+, Zen5+).
+/// Uses AVX-VNNI on supported CPUs (Alder Lake+, Zen5+).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]

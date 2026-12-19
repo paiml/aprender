@@ -74,9 +74,21 @@ fn estimate_qwen4_qlora_memory_matches_hand_computed_bytes() {
     assert_eq!(mem.adapter_bytes, 3072);
     // optimizer = 3 * 3072 = 9216
     assert_eq!(mem.optimizer_bytes, 9216);
-    // activations = 2 * (4*64 + 4*32) * 4 = 2 * 384 * 4 = 3072
-    assert_eq!(mem.activation_bytes, 3072);
-    assert_eq!(mem.peak_vram_bytes, 1152 + 3072 + 9216 + 3072);
+    // activations = (2*4*64 + 3*4*32 + 2*4*8)*4 + (32*64 + 4*64 + 4*32)*2 = 3840 + 4864 = 8704
+    assert_eq!(mem.activation_bytes, 8704);
+    assert_eq!(mem.peak_vram_bytes, 1152 + 3072 + 9216 + 8704);
+
+    // Distinct large Qwen4 layer (512, 2048, 2048, 16) matches estimate_tc_qlora_vram_bytes (37,027,840 B).
+    let def_mem = estimate_qwen4_qlora_memory(&Qwen4QloraConfig::qwen4_contract_default());
+    assert_eq!(def_mem.peak_vram_bytes, 37_027_840);
+
+    // Extreme u32 dims overflow u64 in activation_bytes & peak_vram_bytes and must saturate to u64::MAX
+    // (kills mutating `unwrap_or(u64::MAX)` -> `unwrap_or(0)`).
+    let huge_cfg =
+        Qwen4QloraConfig::new(1, u32::MAX, u32::MAX & !63, 1, 1.0, 1e-3, 1).expect("huge");
+    let huge_mem = estimate_qwen4_qlora_memory(&huge_cfg);
+    assert_eq!(huge_mem.activation_bytes, u64::MAX);
+    assert_eq!(huge_mem.peak_vram_bytes, u64::MAX);
 }
 
 #[test]
