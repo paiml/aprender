@@ -30611,6 +30611,7 @@
 <https://ont.paiml.dev/v1alpha1/symbol/realizar::quantize::bsum_precompute::precompute_q8k_bsums> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/symbol/realizar::quantize::bsum_precompute::precompute_q8k_bsums> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Code> .
 <https://ont.paiml.dev/v1alpha1/symbol/realizar::quantize::bsum_precompute::precompute_q8k_bsums> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Symbol> .
+<https://ont.paiml.dev/v1alpha1/symbol/realizar::quantize::bsum_precompute::precompute_q8k_bsums> <https://ont.paiml.dev/v1alpha1/sym/attribute> "allow"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/symbol/realizar::quantize::bsum_precompute::precompute_q8k_bsums> <https://ont.paiml.dev/v1alpha1/sym/attribute> "doc"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/symbol/realizar::quantize::bsum_precompute::precompute_q8k_bsums> <https://ont.paiml.dev/v1alpha1/sym/bindingStatus> "implemented"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/symbol/realizar::quantize::bsum_precompute::precompute_q8k_bsums> <https://ont.paiml.dev/v1alpha1/sym/crate> "realizar"^^<http://www.w3.org/2001/XMLSchema#string> .
