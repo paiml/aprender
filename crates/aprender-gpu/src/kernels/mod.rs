@@ -88,10 +88,11 @@ pub use fused::{
     Qwen4DeviceArgmaxKernel, Qwen4FusedAdamwStepKernel, Qwen4FusedLoraGradAbKernel,
     Qwen4FusedNf4LoraBackwardKernel, Qwen4FusedNf4LoraKernel, Qwen4HcCombinePleKernel,
     Qwen4HcDownInjectKernel, Qwen4HcUpMixKernel, Qwen4InitStreamsKernel,
-    Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel,
+    Qwen4MoeIndirectDownShared2Kernel, Qwen4MoeIndirectDownSharedKernel,
+    Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwiglu2Kernel,
     Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel,
-    Qwen4MoeRouterKernel, Qwen4SharedExpGateUpSwiglu2Kernel, QWEN4_ARGMAX_MAX_VOCAB,
-    QWEN4_ARGMAX_NAN_SENTINEL,
+    Qwen4MoeRouterKernel, Qwen4Q8_0Gemv1Kernel, Qwen4Q8_0Gemv2Kernel, Qwen4Q8_0Gemv2SmallNKernel,
+    Qwen4SharedExpGateUpSwiglu2Kernel, QWEN4_ARGMAX_MAX_VOCAB, QWEN4_ARGMAX_NAN_SENTINEL,
 };
 pub use gdn::{
     CausalConv1dSiluKernel, DecodeAttention256Kernel, DeltaRuleRecurrenceKernel,
