@@ -1,4 +1,5 @@
 use super::*;
+use crate::quantize::fused_q5k_q6k::fused_q6k_dot;
 
 #[test]
 fn validate_q6k_matvec4_accepts_valid_and_rejects_all_bad_shapes() {
@@ -58,38 +59,10 @@ fn build_q6k_fixture(out_d: usize, nsb: usize) -> Vec<u8> {
     w
 }
 
-fn ref_q6k_sb(sb_bytes: &[u8], act: &[f32]) -> f32 {
-    let d = read_f16(&sb_bytes[208..210]);
-    let mut sb_sum = 0.0f32;
-    for idx in 0..2 {
-        let (ql, qh, sc, a) = (
-            &sb_bytes[64 * idx..],
-            &sb_bytes[128 + 32 * idx..],
-            &sb_bytes[192 + 8 * idx..],
-            &act[128 * idx..],
-        );
-        for is in 0..2 {
-            let (off, mut s) = (is * 16, [0.0f32; 4]);
-            for l in 0..16 {
-                let (l0, l1, h0) = (ql[off + l], ql[off + 32 + l], qh[off + l]);
-                s[0] += f32::from(((l0 & 0x0F) | ((h0 & 3) << 4)) as i8 - 32) * a[off + l];
-                s[1] +=
-                    f32::from(((l1 & 0x0F) | (((h0 >> 2) & 3) << 4)) as i8 - 32) * a[off + 32 + l];
-                s[2] +=
-                    f32::from(((l0 >> 4) | (((h0 >> 4) & 3) << 4)) as i8 - 32) * a[off + 64 + l];
-                s[3] += f32::from(((l1 >> 4) | ((h0 >> 6) << 4)) as i8 - 32) * a[off + 96 + l];
-            }
-            for j in 0..4 {
-                sb_sum += f32::from(sc[is + 2 * j] as i8) * s[j];
-            }
-        }
-    }
-    d * sb_sum
-}
-
 #[test]
-fn fused_q6k_matvec4_overwrites_nonzero_out_and_matches_reference() {
+fn fused_q6k_matvec4_overwrites_nonzero_out_and_matches_independent_q6k_dot() {
     let (in_d, out_d, nsb) = (512, 5, 2);
+    let rb = nsb * Q6K_SB_BYTES;
     let w = build_q6k_fixture(out_d, nsb);
     let act: Vec<f32> = (0..in_d)
         .map(|i| (((i * 23 + 7) % 101) as f32 - 50.0) * 0.03125)
@@ -98,12 +71,13 @@ fn fused_q6k_matvec4_overwrites_nonzero_out_and_matches_reference() {
     fused_q6k_matvec4_into(&w, &act, in_d, out_d, &mut out).expect("ok");
 
     for r in 0..out_d {
-        let mut expected = 0.0f32;
-        for sb in 0..nsb {
-            let so = (r * nsb + sb) * Q6K_SB_BYTES;
-            expected += ref_q6k_sb(&w[so..so + Q6K_SB_BYTES], &act[sb * QK_K..]);
-        }
-        assert_eq!(out[r].to_bits(), expected.to_bits());
+        let expected = fused_q6k_dot(&w[r * rb..(r + 1) * rb], &act).expect("ref ok");
+        let diff = (out[r] - expected).abs();
+        assert!(
+            diff < 1e-4,
+            "row {r}: got {}, expected {expected}, diff {diff}",
+            out[r]
+        );
     }
     // Public entry point rejects mismatched out_d and short/long out with valid w/act
     assert!(fused_q6k_matvec4_into(&w, &act, in_d, out_d + 1, &mut out).is_err());

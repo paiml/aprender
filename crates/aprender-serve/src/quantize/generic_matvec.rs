@@ -117,6 +117,21 @@ pub fn generic_parallel_matvec_into<F: QuantBlockFormat>(
     let padded_in_dim = super_blocks_per_row * F::ELEMENTS_PER_SUPERBLOCK;
     let acts = pad_activations_generic(activations, padded_in_dim);
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if F::SUPERBLOCK_BYTES == super::wasm_simd_q6k_matvec4::Q6K_SB_BYTES
+        && F::ELEMENTS_PER_SUPERBLOCK == super::types::QK_K
+        && super::wasm_simd_q6k_matvec4::fused_q6k_matvec4_into(
+            &weight_data[..expected_weight_bytes],
+            &acts,
+            padded_in_dim,
+            out_dim,
+            &mut output[..out_dim],
+        )
+        .is_ok()
+    {
+        return Ok(());
+    }
+
     if out_dim < PARALLEL_THRESHOLD {
         // Sequential path: avoids rayon overhead for small matrices
         for o in 0..out_dim {
