@@ -314,56 +314,31 @@ pub(crate) fn resolve_eval_device(device: &str, layers_force_cpu: bool) -> &str 
     }
 }
 
-/// GH-614 / MHW-00b: announce a `--backend` override, and fail closed on any explicit
-/// `--backend <cuda|wgpu|metal|rocm|hybrid|distributed>` whose feature is not compiled
-/// in (zero silent CPU fallback; `--backend auto` and `--backend cpu` are always allowed).
 pub(crate) fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
     if let Some(b) = backend {
         if b != "cpu" && b != "auto" {
             eprintln!("Backend override: {b}");
         }
     }
+    let fail = |name: &str| {
+        CliError::FeatureDisabled(format!(
+            "--backend {name} requested, but `{name}` is not compiled into this `apr` \
+(fail-closed; use `--backend auto` or `--backend cpu`)."
+        ))
+    };
     match backend {
         Some("cuda") if !cfg!(feature = "cuda") => Err(CliError::ValidationFailed(
-            "--backend cuda requested, but this `apr` was built WITHOUT the \
-`cuda` feature, so the CUDA backend does not exist in this binary. \
-Refusing to silently fall back to wgpu/CPU: that path is ~20x slower \
-(~20 tok/s vs ~400) and makes any throughput measurement taken through it \
-meaningless. Rebuild with CUDA: `cargo build --release --features cuda` \
-(the root facade) or `cargo build --release -p apr-cli --features cuda` \
-(what the nightly CUDA asset builds). Both `apr` binaries run the same \
-`apr_cli::cli_main`. To run on this build anyway, pass `--backend cpu` \
-or drop `--backend`."
+            "--backend cuda requested, but this `apr` was built WITHOUT the `cuda` feature. \
+Refusing silent CPU fallback; rebuild with `--features cuda` or pass `--backend cpu`."
                 .to_string(),
         )),
-        Some("metal") if !cfg!(feature = "metal") => Err(CliError::FeatureDisabled(
-            "--backend metal requested, but this `apr` was built without `--features metal` \
-(fail-closed, zero silent CPU fallback; use `--backend auto` or `--backend cpu`)."
-                .to_string(),
-        )),
-        Some("rocm") if !cfg!(feature = "rocm") => Err(CliError::FeatureDisabled(
-            "--backend rocm requested, but this `apr` was built without `--features rocm` \
-(fail-closed, zero silent CPU fallback; use `--backend auto` or `--backend cpu`)."
-                .to_string(),
-        )),
-        Some("wgpu") if !cfg!(feature = "wgpu") => Err(CliError::FeatureDisabled(
-            "--backend wgpu requested, but this `apr` was built without `--features wgpu` \
-(fail-closed, zero silent CPU fallback; use `--backend auto` or `--backend cpu`)."
-                .to_string(),
-        )),
-        Some("hybrid" | "distributed")
-            if !cfg!(any(
-                feature = "cuda",
-                feature = "wgpu",
-                feature = "metal",
-                feature = "rocm"
-            )) =>
+        Some("metal") if !cfg!(feature = "metal") => Err(fail("metal")),
+        Some("rocm") if !cfg!(feature = "rocm") => Err(fail("rocm")),
+        Some("wgpu") if !cfg!(feature = "wgpu") => Err(fail("wgpu")),
+        Some(b @ ("hybrid" | "distributed"))
+            if !cfg!(any(feature = "cuda", feature = "wgpu", feature = "metal", feature = "rocm")) =>
         {
-            Err(CliError::FeatureDisabled(format!(
-                "--backend {} requested, but no GPU backend feature is compiled into this `apr` \
-(fail-closed, zero silent CPU fallback; use `--backend auto` or `--backend cpu`).",
-                backend.unwrap_or("unknown")
-            )))
+            Err(fail(b))
         }
         _ => Ok(()),
     }
