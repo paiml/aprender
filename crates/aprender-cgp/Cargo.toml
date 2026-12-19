@@ -26,14 +26,10 @@ serde_json = "1.0"
 serde-saphyr = { workspace = true }
 # Error handling
 anyhow = "1.0"
-thiserror = "2.0"
 # Time
 # System detection
 which = "7"
 num_cpus = "1.17"
-# Output formatting
-comfy-table = "7"
-colored = "3"
 # GPU profiling: direct cuBLAS measurement (OWN THE STACK)
 trueno-gpu = { path = "../aprender-gpu", version = "0.80.0", features = ["cuda"], optional = true, package = "aprender-gpu" }
 

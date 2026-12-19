@@ -78,3 +78,6 @@ mod tests;
 
 #[cfg(test)]
 mod bsr_new_5632_tests;
+
+#[cfg(test)]
+mod contract_tests;

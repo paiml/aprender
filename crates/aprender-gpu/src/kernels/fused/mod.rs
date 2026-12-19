@@ -32,19 +32,36 @@ mod gemm_bias_gelu;
 mod qwen4_fused_adamw_step;
 mod qwen4_fused_nf4_lora;
 mod qwen4_fused_nf4_lora_bwd;
+mod qwen4_gdn_decode_b2;
+mod qwen4_hc_aux;
 mod qwen4_hc_ple;
+mod qwen4_lm_head_bf16;
+mod qwen4_moe_indirect_b2;
 mod qwen4_moe_indirect_gemv;
 mod qwen4_moe_indirect_q4k;
 mod qwen4_moe_router;
+mod qwen4_q8_gemv_vec;
 mod qwen4_qlora_fast_kernels;
 mod qwen4_qlora_tc_layer;
 mod qwen4_qlora_trainer;
+mod qwen4_shexp_b2;
 
 pub use gemm_bias_gelu::FusedGemmBiasGeluKernel;
 pub use qwen4_fused_adamw_step::Qwen4FusedAdamwStepKernel;
 pub use qwen4_fused_nf4_lora::Qwen4FusedNf4LoraKernel;
 pub use qwen4_fused_nf4_lora_bwd::{Qwen4FusedLoraGradAbKernel, Qwen4FusedNf4LoraBackwardKernel};
+pub use qwen4_gdn_decode_b2::{Qwen4F32GemvV4Kernel, Qwen4FusedGdnDecode2Kernel};
+pub use qwen4_hc_aux::{
+    Qwen4HcPostDownKernel, Qwen4HcStreamMixSumKernel, Qwen4PerStreamRmsNormKernel,
+    Qwen4SwigluVecKernel,
+};
 pub use qwen4_hc_ple::{Qwen4HcCombinePleKernel, Qwen4HcDownInjectKernel, Qwen4HcUpMixKernel};
+pub use qwen4_lm_head_bf16::{
+    Qwen4Bf16GemvKernel, Qwen4DeviceArgmaxKernel, QWEN4_ARGMAX_MAX_VOCAB, QWEN4_ARGMAX_NAN_SENTINEL,
+};
+pub use qwen4_moe_indirect_b2::{
+    Qwen4MoeIndirectDownShared2Kernel, Qwen4MoeIndirectGateUpSwiglu2Kernel,
+};
 pub use qwen4_moe_indirect_gemv::{
     Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectGateUpSwigluKernel,
 };
@@ -52,6 +69,9 @@ pub use qwen4_moe_indirect_q4k::{
     Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel,
 };
 pub use qwen4_moe_router::Qwen4MoeRouterKernel;
+pub use qwen4_q8_gemv_vec::{
+    Qwen4Q8_0Gemv1Kernel, Qwen4Q8_0Gemv2Kernel, Qwen4Q8_0Gemv2SmallNKernel,
+};
 pub use qwen4_qlora_fast_kernels::{
     Qwen4F32ToF16Kernel, Qwen4MseGradF16Kernel, Qwen4Nf4DequantF16Kernel,
 };
@@ -61,6 +81,7 @@ pub use qwen4_qlora_tc_layer::{estimate_tc_qlora_vram_bytes, QloraRunSummary};
 #[cfg(feature = "cuda")]
 pub use qwen4_qlora_trainer::Qwen4QloraLayer;
 pub use qwen4_qlora_trainer::{mse_loss_and_grad, QloraHyperparams, QloraStepMetrics};
+pub use qwen4_shexp_b2::{Qwen4InitStreamsKernel, Qwen4SharedExpGateUpSwiglu2Kernel};
 
 use crate::ptx::builder::{PtxArithmetic, PtxComparison, PtxControl};
 use crate::ptx::{PtxKernel, PtxReg, PtxType};

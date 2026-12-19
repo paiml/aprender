@@ -181,13 +181,14 @@ impl SparseOps for CsrMatrix<f32> {
         beta: f32,
         c: &mut [f32],
     ) -> Result<(), SparseError> {
-        if b.len() != self.cols() * b_cols {
+        // A product past usize matches no slice length; it is never wrapped.
+        if self.cols().checked_mul(b_cols) != Some(b.len()) {
             return Err(SparseError::SpMVDimensionMismatch {
                 matrix_cols: self.cols(),
                 x_len: b.len(),
             });
         }
-        if c.len() != self.rows() * b_cols {
+        if self.rows().checked_mul(b_cols) != Some(c.len()) {
             return Err(SparseError::SpMVOutputDimensionMismatch {
                 matrix_rows: self.rows(),
                 y_len: c.len(),

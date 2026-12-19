@@ -21,6 +21,7 @@
 pub(crate) mod code_eval;
 pub(crate) mod inference;
 mod perplexity;
+pub(crate) mod qwen4_eval_metrics;
 
 use crate::error::{CliError, Result};
 use crate::output;
@@ -127,6 +128,31 @@ pub(crate) fn run(
     device: &str,
     json: bool,
 ) -> Result<()> {
+    run_with_evaluator(
+        path,
+        dataset,
+        text,
+        max_tokens,
+        threshold,
+        device,
+        json,
+        perplexity::run_evaluation,
+        &mut std::io::stdout(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_with_evaluator(
+    path: &Path,
+    dataset: &str,
+    text: Option<&str>,
+    max_tokens: Option<usize>,
+    threshold: Option<f32>,
+    device: &str,
+    json: bool,
+    eval: impl FnOnce(&Path, &EvalConfig, bool) -> Result<EvalResult>,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
     if let Some(notice) = perplexity_device_notice(device) {
         eprintln!("{notice}");
     }
@@ -149,11 +175,11 @@ pub(crate) fn run(
     }
 
     // Run evaluation
-    let result = perplexity::run_evaluation(path, &config, json)?;
+    let result = eval(path, &config, json)?;
 
     // GH-248: JSON output mode
     if json {
-        return print_json_results(path, &config, &result, device);
+        return print_json_results_to(path, &config, &result, device, out);
     }
 
     // Print results
@@ -170,16 +196,24 @@ pub(crate) fn run(
     Ok(())
 }
 
-/// GH-248: JSON output mode for eval results
+/// GH-248 / Q4-VERB-06: Build structured JSON telemetry for `apr eval --json`
+/// including `llama-perplexity`-comparable `tokens_scored`, `elapsed_ms`, and `tok_s`.
 // serde_json::json!() macro uses infallible unwrap internally
 #[allow(clippy::disallowed_methods)]
-fn print_json_results(
+fn build_eval_json(
     path: &Path,
     config: &EvalConfig,
     result: &EvalResult,
     device: &str,
-) -> Result<()> {
-    let output = serde_json::json!({
+) -> Result<serde_json::Value> {
+    let metrics = qwen4_eval_metrics::Qwen4EvalMetrics::from_eval(
+        result.tokens_evaluated,
+        f64::from(result.cross_entropy),
+        f64::from(result.perplexity),
+        f64::from(result.eval_time_secs) * 1000.0,
+    )
+    .map_err(|e| CliError::ValidationFailed(format!("Invalid eval metrics: {e}")))?;
+    let mut output = serde_json::json!({
         "model": path.display().to_string(),
         "dataset": format!("{:?}", config.dataset),
         "device": perplexity_device(device),
@@ -190,10 +224,25 @@ fn print_json_results(
         "threshold": result.threshold,
         "passed": result.passed,
     });
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&output).unwrap_or_default()
-    );
+    if let Some(obj) = output.as_object_mut() {
+        metrics.insert_into_json(obj);
+    }
+    Ok(output)
+}
+
+/// GH-248: JSON output mode for eval results
+fn print_json_results_to(
+    path: &Path,
+    config: &EvalConfig,
+    result: &EvalResult,
+    device: &str,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
+    let output = build_eval_json(path, config, result, device)?;
+    let rendered = serde_json::to_string_pretty(&output)
+        .map_err(|e| CliError::ValidationFailed(format!("JSON serialize failed: {e}")))?;
+    writeln!(out, "{rendered}")
+        .map_err(|e| CliError::ValidationFailed(format!("Eval output write failed: {e}")))?;
     if !result.passed {
         return Err(CliError::ValidationFailed(format!(
             "Perplexity {:.2} exceeds threshold {:.2} (spec H13)",

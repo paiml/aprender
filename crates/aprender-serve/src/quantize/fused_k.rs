@@ -206,8 +206,14 @@ pub fn fused_q4k_dot_simd(q4k_data: &[u8], activations: &[f32]) -> Result<f32> {
         }
     }
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        return super::wasm_simd_k::fused_q4k_dot_wasm_simd128(q4k_data, activations);
+    }
+
     // pmat-ignore: hardware-path (scalar fallback tested directly via fused_q4k_dot)
     // Fallback to scalar implementation
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     fused_q4k_dot(q4k_data, activations)
 }
 
