@@ -37,7 +37,6 @@ pub(super) mod imp {
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     use core::arch::wasm32::*;
 
-    #[inline]
     fn hsum(v: v128) -> f32 {
         f32x4_extract_lane::<0>(v)
             + f32x4_extract_lane::<1>(v)
@@ -45,43 +44,32 @@ pub(super) mod imp {
             + f32x4_extract_lane::<3>(v)
     }
 
-    #[inline]
-    fn sum4(a: [v128; 4]) -> v128 {
-        f32x4_add(f32x4_add(a[0], a[1]), f32x4_add(a[2], a[3]))
-    }
-
-    #[inline]
     fn dot16(q: v128, a: [v128; 4]) -> v128 {
-        let (lo, hi) = (i16x8_extend_low_u8x16(q), i16x8_extend_high_u8x16(q));
-        let d0 = f32x4_add(
-            f32x4_mul(f32x4_convert_i32x4(i32x4_extend_low_i16x8(lo)), a[0]),
-            f32x4_mul(f32x4_convert_i32x4(i32x4_extend_high_i16x8(lo)), a[1]),
-        );
-        let d1 = f32x4_add(
-            f32x4_mul(f32x4_convert_i32x4(i32x4_extend_low_i16x8(hi)), a[2]),
-            f32x4_mul(f32x4_convert_i32x4(i32x4_extend_high_i16x8(hi)), a[3]),
-        );
-        f32x4_add(d0, d1)
-    }
-
-    #[inline]
-    unsafe fn load_meta(p: *const u8) -> (f32, f32, [u8; 12], v128, v128) {
-        let mut sc = [0u8; 12];
-        sc.copy_from_slice(core::slice::from_raw_parts(p.add(4), 12));
-        let (d, dm) = (
-            read_f16(core::slice::from_raw_parts(p, 2)),
-            read_f16(core::slice::from_raw_parts(p.add(2), 2)),
-        );
-        (
-            d,
-            dm,
-            sc,
-            v128_load(p.add(16).cast()),
-            v128_load(p.add(32).cast()),
+        let d8 = |x, u, v| {
+            let l = f32x4_convert_i32x4(i32x4_extend_low_i16x8(x));
+            let h = f32x4_convert_i32x4(i32x4_extend_high_i16x8(x));
+            f32x4_add(f32x4_mul(l, u), f32x4_mul(h, v))
+        };
+        f32x4_add(
+            d8(i16x8_extend_low_u8x16(q), a[0], a[1]),
+            d8(i16x8_extend_high_u8x16(q), a[2], a[3]),
         )
     }
 
-    #[inline]
+    fn acc_pair(acc: v128, sc: f32, q: (v128, v128), a: ([v128; 4], [v128; 4])) -> v128 {
+        let s = f32x4_add(dot16(q.0, a.0), dot16(q.1, a.1));
+        f32x4_add(acc, f32x4_mul(f32x4_splat(sc), s))
+    }
+
+    unsafe fn load_meta(p: *const u8) -> (f32, f32, [u8; 12], v128, v128) {
+        let mut sc = [0u8; 12];
+        sc.copy_from_slice(core::slice::from_raw_parts(p.add(4), 12));
+        let d = read_f16(core::slice::from_raw_parts(p, 2));
+        let dm = read_f16(core::slice::from_raw_parts(p.add(2), 2));
+        let (q0, q1) = (v128_load(p.add(16).cast()), v128_load(p.add(32).cast()));
+        (d, dm, sc, q0, q1)
+    }
+
     unsafe fn sb_step(rps: [*const u8; 4], so: usize, ab: *const f32, acc: &mut [f32; 4]) {
         let (m0f, m01) = (u8x16_splat(0x0F), u8x16_splat(0x01));
         let meta = core::array::from_fn::<_, 4, _>(|k| load_meta(rps[k].add(so)));
@@ -89,39 +77,34 @@ pub(super) mod imp {
         let hi = |qh: v128, s: usize| u8x16_shl(v128_and(u8x16_shr(qh, s as u32), m01), 4);
         let ld =
             |p: *const f32| core::array::from_fn::<_, 4, _>(|i| v128_load(p.add(i * 4).cast()));
+        let s8 = |u: [v128; 4], v: [v128; 4]| {
+            hsum(f32x4_add(
+                f32x4_add(f32x4_add(u[0], u[1]), f32x4_add(u[2], u[3])),
+                f32x4_add(f32x4_add(v[0], v[1]), f32x4_add(v[2], v[3])),
+            ))
+        };
         for c in 0..4usize {
             let (s0, s1, qo) = (2 * c, 2 * c + 1, so + 48 + c * 32);
             let (a0, a1) = (ld(ab.add(s0 * 32)), ld(ab.add(s0 * 32 + 16)));
             let (a2, a3) = (ld(ab.add(s1 * 32)), ld(ab.add(s1 * 32 + 16)));
-            let (as0, as1) = (
-                hsum(f32x4_add(sum4(a0), sum4(a1))),
-                hsum(f32x4_add(sum4(a2), sum4(a3))),
-            );
+            let (as0, as1) = (s8(a0, a1), s8(a2, a3));
             for k in 0..4 {
-                let ((sc0, m0), (sc1, m1)) = (
-                    extract_scale_min(&meta[k].2, s0),
-                    extract_scale_min(&meta[k].2, s1),
-                );
+                let (sc0, m0) = extract_scale_min(&meta[k].2, s0);
+                let (sc1, m1) = extract_scale_min(&meta[k].2, s1);
                 let (ql0, ql1) = (
                     v128_load(rps[k].add(qo).cast()),
                     v128_load(rps[k].add(qo + 16).cast()),
                 );
                 let (qh0, qh1) = (meta[k].3, meta[k].4);
-                let d0 = f32x4_add(
-                    dot16(v128_or(v128_and(ql0, m0f), hi(qh0, s0)), a0),
-                    dot16(v128_or(v128_and(ql1, m0f), hi(qh1, s0)), a1),
+                let q_lo = (
+                    v128_or(v128_and(ql0, m0f), hi(qh0, s0)),
+                    v128_or(v128_and(ql1, m0f), hi(qh1, s0)),
                 );
-                let d1 = f32x4_add(
-                    dot16(v128_or(u8x16_shr(ql0, 4), hi(qh0, s1)), a2),
-                    dot16(v128_or(u8x16_shr(ql1, 4), hi(qh1, s1)), a3),
+                let q_hi = (
+                    v128_or(u8x16_shr(ql0, 4), hi(qh0, s1)),
+                    v128_or(u8x16_shr(ql1, 4), hi(qh1, s1)),
                 );
-                sq[k] = f32x4_add(
-                    sq[k],
-                    f32x4_add(
-                        f32x4_mul(f32x4_splat(sc0), d0),
-                        f32x4_mul(f32x4_splat(sc1), d1),
-                    ),
-                );
+                sq[k] = acc_pair(acc_pair(sq[k], sc0, q_lo, (a0, a1)), sc1, q_hi, (a2, a3));
                 sm[k] += m0 * as0 + m1 * as1;
             }
         }
