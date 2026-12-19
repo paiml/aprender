@@ -7,12 +7,13 @@ fn test_gpu_telemetry_insert_into_json_fields() {
         graph_captured: true,
         replay_count: 16,
         mtp_enabled: true,
-        ple_layer_ran: true,
+        ple_layer_ran: "not_measured",
         mtp_steps: 16,
         mtp_drafted: 16,
         mtp_accepted: 12,
         mtp_rollbacks: 4,
         mtp_accept_rate: 0.75,
+        elapsed_ms: 375.8,
         effective_tok_s: 74.5,
     };
     let mut obj = serde_json::Map::new();
@@ -21,12 +22,13 @@ fn test_gpu_telemetry_insert_into_json_fields() {
     assert_eq!(obj["graph_captured"], true);
     assert_eq!(obj["replay_count"], 16);
     assert_eq!(obj["mtp_enabled"], true);
-    assert_eq!(obj["ple_layer_ran"], true);
+    assert_eq!(obj["ple_layer_ran"], "not_measured");
     assert_eq!(obj["mtp_steps"], 16);
     assert_eq!(obj["mtp_drafted"], 16);
     assert_eq!(obj["mtp_accepted"], 12);
     assert_eq!(obj["mtp_rollbacks"], 4);
     assert_eq!(obj["mtp_accept_rate"], 0.75);
+    assert_eq!(obj["elapsed_ms"], 375.8);
     assert_eq!(obj["effective_tok_s"], 74.5);
 }
 
@@ -49,7 +51,9 @@ fn test_from_graph_report_and_zero_drafted_rate() {
     assert_eq!(t.backend, "cuda_graph");
     assert!(t.graph_captured);
     assert_eq!(t.replay_count, 10);
+    assert_eq!(t.ple_layer_ran, "not_measured");
     assert!((t.mtp_accept_rate - 0.8).abs() < 1e-12);
+    assert!((t.elapsed_ms - 250.0).abs() < 1e-12);
     assert!((t.effective_tok_s - 72.0).abs() < 1e-12);
 
     let zero_mtp = Qwen4MtpTelemetry {
@@ -63,14 +67,16 @@ fn test_from_graph_report_and_zero_drafted_rate() {
     let r0 = build_b2_graph_report(false, 0, zero_mtp, 0.0);
     let t0 = Qwen4GpuBenchTelemetry::from_graph_report(&r0);
     assert_eq!(t0.backend, "uninitialized");
-    assert!(!t0.ple_layer_ran);
+    assert_eq!(t0.ple_layer_ran, "not_measured");
     assert_eq!(t0.mtp_accept_rate, 0.0);
+    assert_eq!(t0.elapsed_ms, 0.0);
     assert_eq!(t0.effective_tok_s, 0.0);
 
     let re = build_b2_graph_report(false, 4, mtp, 100.0);
     let te = Qwen4GpuBenchTelemetry::from_graph_report(&re);
     assert_eq!(te.backend, "cuda_eager");
-    assert!(te.ple_layer_ran);
+    assert_eq!(te.ple_layer_ran, "not_measured");
+    assert!((te.elapsed_ms - 100.0).abs() < 1e-12);
 }
 
 #[cfg(feature = "inference")]
@@ -167,8 +173,9 @@ fn test_open_qwen4_cuda_graph_driver_from_gguf_meta_gpu() {
     let drv = open_qwen4_cuda_graph_driver(&meta, 64, 1e-6).expect("CUDA GPU required");
     let r = drv.report();
     let t = Qwen4GpuBenchTelemetry::from_graph_report(&r);
-    assert_eq!(t.backend, "cuda_graph");
+    assert_eq!(t.backend, "uninitialized");
     assert!(!t.graph_captured);
     assert!(t.mtp_enabled);
-    assert!(t.ple_layer_ran);
+    assert_eq!(t.ple_layer_ran, "not_measured");
+    assert_eq!(t.elapsed_ms, 0.0);
 }

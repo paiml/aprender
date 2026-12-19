@@ -12,25 +12,27 @@ use serde::Serialize;
 #[rustfmt::skip]
 pub(crate) struct Qwen4GpuBenchTelemetry {
     pub backend: &'static str, pub graph_captured: bool, pub replay_count: u64,
-    pub mtp_enabled: bool, pub ple_layer_ran: bool,
+    pub mtp_enabled: bool, pub ple_layer_ran: &'static str,
     pub mtp_steps: u64, pub mtp_drafted: u64, pub mtp_accepted: u64, pub mtp_rollbacks: u64,
-    pub mtp_accept_rate: f64, pub effective_tok_s: f64,
+    pub mtp_accept_rate: f64, pub elapsed_ms: f64, pub effective_tok_s: f64,
 }
 
 #[rustfmt::skip]
 impl Qwen4GpuBenchTelemetry {
     /// Convert a measured `Qwen4B2GraphBenchReport` into JSON-ready CLI telemetry.
+    /// PLE execution is reported as `"not_measured"` because `Qwen4B2GraphDriver` does not
+    /// currently instrument per-layer PLE launches (`qwen4_b2_session.rs:38` is a static flag).
     #[cfg(feature = "inference")]
     #[must_use]
     pub(crate) fn from_graph_report(r: &Qwen4B2GraphBenchReport) -> Self {
         let rate = if r.mtp.drafted == 0 { 0.0 } else { (r.mtp.accepted as f64) / (r.mtp.drafted as f64) };
         let backend = if r.graph_captured { "cuda_graph" } else if r.replay_count > 0 { "cuda_eager" } else { "uninitialized" };
-        let ple_layer_ran = r.mtp.ple_layer_ran && r.replay_count > 0;
         Self {
             backend, graph_captured: r.graph_captured, replay_count: r.replay_count,
-            mtp_enabled: r.mtp.mtp_enabled, ple_layer_ran,
+            mtp_enabled: r.mtp.mtp_enabled, ple_layer_ran: "not_measured",
             mtp_steps: r.mtp.steps, mtp_drafted: r.mtp.drafted, mtp_accepted: r.mtp.accepted,
-            mtp_rollbacks: r.mtp.rollbacks, mtp_accept_rate: rate, effective_tok_s: r.effective_tok_s(),
+            mtp_rollbacks: r.mtp.rollbacks, mtp_accept_rate: rate,
+            elapsed_ms: r.elapsed_ms, effective_tok_s: r.effective_tok_s(),
         }
     }
 
@@ -47,6 +49,7 @@ impl Qwen4GpuBenchTelemetry {
             ("mtp_accepted", serde_json::Value::from(self.mtp_accepted)),
             ("mtp_rollbacks", serde_json::Value::from(self.mtp_rollbacks)),
             ("mtp_accept_rate", serde_json::Value::from(self.mtp_accept_rate)),
+            ("elapsed_ms", serde_json::Value::from(self.elapsed_ms)),
             ("effective_tok_s", serde_json::Value::from(self.effective_tok_s)),
         ] {
             obj.insert(k.to_string(), v);
