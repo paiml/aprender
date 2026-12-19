@@ -285,18 +285,33 @@ fn run_accelerator_forced(
     )
 }
 
-/// Parse optional `--gpu-layers` (`0`, `N`, `all`, `auto`) into `(forces_cpu, wants_accel)`.
+/// Parse optional `--gpu-layers` (`0`, `all`, `auto`) into `(forces_cpu, wants_accel)`.
+/// Partial `--gpu-layers N` (`N > 0`) fails closed rather than silently dropping `N`.
 pub(crate) fn parse_gpu_layers_flags(gpu_layers: Option<&str>) -> Result<(bool, bool), CliError> {
     let Some(raw) = gpu_layers else {
         return Ok((false, false));
     };
     let req = commands::serve::GpuLayerRequest::parse(raw).map_err(CliError::InvalidInput)?;
-    Ok(match req {
-        commands::serve::GpuLayerRequest::None => (true, false),
-        commands::serve::GpuLayerRequest::All => (false, true),
-        commands::serve::GpuLayerRequest::Exact(n) => (n == 0, n > 0),
-        commands::serve::GpuLayerRequest::Auto => (false, false),
-    })
+    match req {
+        commands::serve::GpuLayerRequest::None | commands::serve::GpuLayerRequest::Exact(0) => {
+            Ok((true, false))
+        }
+        commands::serve::GpuLayerRequest::All => Ok((false, true)),
+        commands::serve::GpuLayerRequest::Auto => Ok((false, false)),
+        commands::serve::GpuLayerRequest::Exact(n) => Err(CliError::ValidationFailed(format!(
+            "partial --gpu-layers {n} is not supported yet on this command (fail-closed rather \
+than silently dropping {n}); pass --gpu-layers all, --gpu-layers 0, or --gpu-layers auto."
+        ))),
+    }
+}
+
+/// Resolve effective `apr eval` device, ensuring `--gpu-layers 0` forces `"cpu"`.
+pub(crate) fn resolve_eval_device(device: &str, layers_force_cpu: bool) -> &str {
+    if layers_force_cpu {
+        "cpu"
+    } else {
+        device
+    }
 }
 
 /// GH-614 / MHW-00b: announce a `--backend` override, and fail closed on any explicit

@@ -1,7 +1,9 @@
 //! MHW-00b unit tests: `--gpu-layers` on `apr run`/`bench`/`eval` and fail-closed
 //! explicit `--backend` refusal (zero silent CPU fallback).
 
-use crate::{check_run_backend, parse_gpu_layers_flags, Cli, Commands, ExtendedCommands};
+use crate::{
+    check_run_backend, parse_gpu_layers_flags, resolve_eval_device, Cli, Commands, ExtendedCommands,
+};
 use clap::Parser;
 
 fn with_large_stack(f: impl FnOnce() + Send + 'static) {
@@ -68,12 +70,28 @@ fn mhw_00b_parse_gpu_layers_flags_semantics() {
     assert_eq!(parse_gpu_layers_flags(None).unwrap(), (false, false));
     assert_eq!(parse_gpu_layers_flags(Some("0")).unwrap(), (true, false));
     assert_eq!(parse_gpu_layers_flags(Some("all")).unwrap(), (false, true));
-    assert_eq!(parse_gpu_layers_flags(Some("16")).unwrap(), (false, true));
     assert_eq!(
         parse_gpu_layers_flags(Some("auto")).unwrap(),
         (false, false)
     );
     assert!(parse_gpu_layers_flags(Some("banana")).is_err());
+}
+
+#[test]
+fn mhw_00b_run_partial_gpu_layers_fails_closed() {
+    let err = parse_gpu_layers_flags(Some("16"))
+        .expect_err("partial --gpu-layers 16 must fail closed rather than silently dropping N");
+    assert!(
+        err.to_string().contains("16"),
+        "error must name dropped count: {err}"
+    );
+}
+
+#[test]
+fn mhw_00b_eval_gpu_layers_zero_forces_cpu_device() {
+    let (layers_cpu, _) = parse_gpu_layers_flags(Some("0")).unwrap();
+    assert_eq!(resolve_eval_device("cuda", layers_cpu), "cpu");
+    assert_eq!(resolve_eval_device("cuda", false), "cuda");
 }
 
 #[test]

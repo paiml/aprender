@@ -1541,7 +1541,7 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             samples,
             temperature,
             gpu_layers,
-        } => resolve_with_gpu_layers(file, gpu_layers.as_deref()).and_then(|(r, _)| {
+        } => resolve_with_gpu_layers(file, gpu_layers.as_deref()).and_then(|(r, layers_cpu)| {
             dispatch_eval_task(
                 &r,
                 dataset,
@@ -1553,7 +1553,7 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
                 model_size.as_deref(),
                 *num_classes,
                 *generate_card,
-                device,
+                resolve_eval_device(device, layers_cpu),
                 *samples,
                 *temperature,
                 cli.json,
