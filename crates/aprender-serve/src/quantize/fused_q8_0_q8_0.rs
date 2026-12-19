@@ -237,8 +237,8 @@ fn fused_q8_0_q8_0_dot_simd(
 /// This avoids the massive dequantization allocation that was causing
 /// Qwen2.5's 152K vocab LM head (Q8_0) to allocate 544MB per forward pass.
 ///
-/// For Q8_0 weights (e.g., Qwen2.5 LM head), this is ~100x faster than
-/// dequantize + matmul because:
+/// For Q8_0 weights (e.g., Qwen2.5 LM head), fused integer SIMD avoids
+/// separate dequantize + matmul passes because:
 /// 1. No 544MB allocation per forward pass
 /// 2. Integer SIMD is faster than FP32
 /// 3. Better cache locality (34 bytes vs 128 bytes per block)
