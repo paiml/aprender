@@ -1,21 +1,17 @@
-//! WebAssembly SIMD128 (`+simd128`) bookend kernels: vocab `argmax`, `BF16->F32`, `F16->F32`,
-//! and zero-allocation `BF16` dot product.
+//! WebAssembly SIMD128 (`+simd128`) bookend kernels: `argmax`, `BF16->F32`, `F16->F32`, `BF16` dot.
 
 /// Exact IEEE-754 normal `f16 -> f32` bit conversion (host twin of the SIMD128 fast path).
 #[inline]
 pub(crate) fn f16_normal_to_f32_bits(h: u16) -> Option<u32> {
     let (u, exp) = (h as u32, ((h as u32) >> 10) & 0x1f);
-    if exp == 0 || exp == 31 {
-        return None;
-    }
-    Some(((u & 0x8000) << 16) | ((exp + 112) << 23) | ((u & 0x03ff) << 13))
+    (exp != 0 && exp != 31)
+        .then_some(((u & 0x8000) << 16) | ((exp + 112) << 23) | ((u & 0x03ff) << 13))
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod imp {
     use core::arch::wasm32::*;
 
-    #[inline]
     fn argmax_scalar(logits: &[f32]) -> u32 {
         logits
             .iter()
@@ -31,29 +27,24 @@ mod imp {
         }
         // SAFETY: `s4 <= logits.len()`.
         let (mut max_val, mut max_idx, has_nan) = unsafe {
-            let mut vmax = f32x4_splat(f32::NEG_INFINITY);
+            let (mut vmax, mut nan_m) = (f32x4_splat(f32::NEG_INFINITY), u32x4_splat(0));
             let (mut vidx, mut cur, step) = (u32x4(0, 1, 2, 3), u32x4(0, 1, 2, 3), u32x4_splat(4));
-            let mut nan_mask = u32x4_splat(0);
             for i in (0..s4).step_by(4) {
                 let v = v128_load(lp.add(i).cast());
-                nan_mask = v128_or(nan_mask, f32x4_ne(v, v));
+                nan_m = v128_or(nan_m, f32x4_ne(v, v));
                 let ge = f32x4_ge(v, vmax);
-                vmax = v128_bitselect(v, vmax, ge);
-                vidx = v128_bitselect(cur, vidx, ge);
+                (vmax, vidx) = (v128_bitselect(v, vmax, ge), v128_bitselect(cur, vidx, ge));
                 cur = u32x4_add(cur, step);
             }
             let (mut mv, mut mi) = (f32::NEG_INFINITY, 0u32);
-            for (v, idx) in [
-                (f32x4_extract_lane::<0>(vmax), u32x4_extract_lane::<0>(vidx)),
-                (f32x4_extract_lane::<1>(vmax), u32x4_extract_lane::<1>(vidx)),
-                (f32x4_extract_lane::<2>(vmax), u32x4_extract_lane::<2>(vidx)),
-                (f32x4_extract_lane::<3>(vmax), u32x4_extract_lane::<3>(vidx)),
-            ] {
+            let vs: [f32; 4] = core::mem::transmute(vmax);
+            let is: [u32; 4] = core::mem::transmute(vidx);
+            for (&v, &idx) in vs.iter().zip(&is) {
                 if v > mv || (v == mv && idx >= mi) {
                     (mv, mi) = (v, idx);
                 }
             }
-            (mv, mi, v128_any_true(nan_mask))
+            (mv, mi, v128_any_true(nan_m))
         };
         if has_nan || logits[s4..].iter().any(|v| v.is_nan()) {
             return argmax_scalar(logits);
@@ -80,9 +71,9 @@ mod imp {
                 );
             }
         }
-        for i in s8..count {
-            out[i] =
-                f32::from_bits((u16::from_le_bytes([input[i * 2], input[i * 2 + 1]]) as u32) << 16);
+        for (i, o) in out[s8..count].iter_mut().enumerate() {
+            let k = (s8 + i) * 2;
+            *o = f32::from_bits((u16::from_le_bytes([input[k], input[k + 1]]) as u32) << 16);
         }
         out
     }
@@ -91,6 +82,8 @@ mod imp {
         let count = input.len() / 2;
         let mut out = vec![0.0f32; count];
         let (s4, ip, op) = (count & !3, input.as_ptr(), out.as_mut_ptr());
+        let f16_at =
+            |k: usize| half::f16::from_bits(u16::from_le_bytes([input[k], input[k + 1]])).to_f32();
         // SAFETY: `s4 * 2 <= input.len()` and `s4 <= out.len()`; `v128_load64_zero` reads 8 bytes.
         unsafe {
             for i in (0..s4).step_by(4) {
@@ -106,16 +99,13 @@ mod imp {
                     v128_store(op.add(i).cast(), v128_or(v128_or(s, e), m));
                 } else {
                     for j in 0..4 {
-                        let o = (i + j) * 2;
-                        let b = u16::from_le_bytes([*ip.add(o), *ip.add(o + 1)]);
-                        *op.add(i + j) = half::f16::from_bits(b).to_f32();
+                        *op.add(i + j) = f16_at((i + j) * 2);
                     }
                 }
             }
         }
-        for i in s4..count {
-            let b = u16::from_le_bytes([input[i * 2], input[i * 2 + 1]]);
-            out[i] = half::f16::from_bits(b).to_f32();
+        for (i, o) in out[s4..count].iter_mut().enumerate() {
+            *o = f16_at((s4 + i) * 2);
         }
         out
     }
@@ -124,7 +114,7 @@ mod imp {
         let count = a.len().min(b.len()) / 2;
         let (s8, ap, bp) = (count & !7, a.as_ptr(), b.as_ptr());
         // SAFETY: `s8 * 2 <= min(a.len(), b.len())`.
-        let mut sum = unsafe {
+        let mut sum: f32 = unsafe {
             let (mut acc0, mut acc1) = (f32x4_splat(0.0), f32x4_splat(0.0));
             let lo = |v| u32x4_shl(u32x4_extend_low_u16x8(v), 16);
             let hi = |v| u32x4_shl(u32x4_extend_high_u16x8(v), 16);
@@ -136,16 +126,14 @@ mod imp {
                 acc0 = f32x4_add(acc0, f32x4_mul(lo(va), lo(vb)));
                 acc1 = f32x4_add(acc1, f32x4_mul(hi(va), hi(vb)));
             }
-            let acc = f32x4_add(acc0, acc1);
-            f32x4_extract_lane::<0>(acc)
-                + f32x4_extract_lane::<1>(acc)
-                + f32x4_extract_lane::<2>(acc)
-                + f32x4_extract_lane::<3>(acc)
+            let lanes: [f32; 4] = core::mem::transmute(f32x4_add(acc0, acc1));
+            lanes.iter().sum()
+        };
+        let bf = |s: &[u8], k: usize| {
+            f32::from_bits((u16::from_le_bytes([s[k], s[k + 1]]) as u32) << 16)
         };
         for i in s8..count {
-            let fa = f32::from_bits((u16::from_le_bytes([a[i * 2], a[i * 2 + 1]]) as u32) << 16);
-            let fb = f32::from_bits((u16::from_le_bytes([b[i * 2], b[i * 2 + 1]]) as u32) << 16);
-            sum += fa * fb;
+            sum += bf(a, i * 2) * bf(b, i * 2);
         }
         sum
     }
