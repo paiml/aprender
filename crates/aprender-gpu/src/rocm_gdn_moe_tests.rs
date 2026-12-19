@@ -35,6 +35,13 @@ fn mhw_rocm_02d_launch_plan_div_ceil_and_fail_closed() {
     assert_eq!(odd.moe_grid_x, 2);
     assert_eq!(odd.moe_block_x, 256);
 
+    let unit = RocmGdnMoeLaunch::plan(1, 1, 1).expect("1x1x1");
+    assert_eq!(unit.gdn_grid_x, 1);
+    assert_eq!(unit.gdn_grid_y, 1);
+    assert_eq!(unit.gdn_block_x, 64);
+    assert_eq!(unit.moe_grid_x, 1);
+    assert_eq!(unit.moe_block_x, 256);
+
     let max = RocmGdnMoeLaunch::plan(u32::MAX, u32::MAX, u32::MAX).expect("u32::MAX");
     assert_eq!(max.gdn_grid_x, u32::MAX.div_ceil(64));
     assert_eq!(max.gdn_grid_y, u32::MAX);
