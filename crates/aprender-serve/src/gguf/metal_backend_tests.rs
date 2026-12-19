@@ -126,4 +126,56 @@ fn mhw_metal_01_new_enforces_macos_guard() {
         res.is_ok(),
         "OwnedQuantizedModelMetal::new must succeed on macOS"
     );
+
+    // from_plan must preserve Some(plan) (kills mmap_plan: None mutant)
+    let plan = MetalMmapPlan::build(
+        0x4000,
+        APPLE_SILICON_PAGE_BYTES,
+        APPLE_SILICON_PAGE_BYTES,
+        vec![],
+    )
+    .expect("valid plan");
+    let model2 = OwnedQuantizedModel {
+        config: GGUFConfig {
+            architecture: "test".to_string(),
+            constraints: ArchConstraints::from_architecture("test"),
+            hidden_dim: 64,
+            intermediate_dim: 256,
+            num_layers: 1,
+            num_heads: 4,
+            num_kv_heads: 4,
+            vocab_size: 100,
+            context_length: 2048,
+            eps: 1e-5,
+            rope_type: 0,
+            rope_theta: 10000.0,
+            explicit_head_dim: None,
+            query_pre_attn_scalar: None,
+            bos_token_id: None,
+            eos_token_id: None,
+        },
+        token_embedding: vec![],
+        position_embedding: None,
+        layers: vec![],
+        encoder_layers: vec![],
+        encoder_output_norm_weight: None,
+        encoder_output_norm_bias: None,
+        output_norm_weight: vec![],
+        output_norm_bias: None,
+        lm_head_weight: OwnedQuantizedTensor {
+            data: vec![],
+            in_dim: 64,
+            out_dim: 100,
+            qtype: 0,
+        },
+        lm_head_bias: None,
+        #[cfg(feature = "cuda")]
+        cuda_executor: None,
+        #[cfg(feature = "cuda")]
+        cuda_kernel_count: std::sync::atomic::AtomicU64::new(0),
+        #[cfg(feature = "cuda")]
+        cached_weight_names: std::sync::Mutex::new(std::collections::HashSet::new()),
+    };
+    let wrapped = OwnedQuantizedModelMetal::from_plan(model2, plan);
+    assert!(wrapped.mmap_plan().is_some());
 }
