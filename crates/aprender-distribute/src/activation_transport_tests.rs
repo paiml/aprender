@@ -66,8 +66,9 @@ fn mhw_dist_02_loopback_tcp_nodelay_frame_roundtrip() {
     cli.send_frame(&frame).expect("send to accepted");
     assert_eq!(acceptor.join().expect("acceptor join"), frame);
 
-    // Verify set_read_timeout actually bounds blocking recv_frame when peer sends nothing
+    // Verify set_read_timeout bounds blocking recv_frame (<2s) & bind fails on occupied addr
     let (to_listener, to_local) = ActivationTransport::bind(bind_zero).expect("bind timeout");
+    assert!(ActivationTransport::bind(to_local).is_err(), "occupied addr must fail bind");
     let (to_tx, to_rx) = std::sync::mpsc::channel::<()>();
     let silent_peer = thread::spawn(move || {
         let _cli = ActivationTransport::connect(to_local, Duration::from_secs(2)).expect("conn");
@@ -75,7 +76,9 @@ fn mhw_dist_02_loopback_tcp_nodelay_frame_roundtrip() {
     });
     let mut to_srv = ActivationTransport::accept(&to_listener).expect("accept silent");
     to_srv.set_read_timeout(Some(Duration::from_millis(100))).expect("set 100ms timeout");
+    let started = std::time::Instant::now();
     assert!(to_srv.recv_frame().is_err(), "silent peer must time out on recv_frame");
+    assert!(started.elapsed() < Duration::from_secs(2), "timeout exceeded 2s");
     let _ = to_tx.send(());
     silent_peer.join().expect("silent peer join");
 }
