@@ -364,4 +364,40 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
     assert_eq!(ef[0].severity, RuleSeverity::Error);
     assert_eq!(ef[0].rule_id, RULE_ID);
     assert!(ef[0].message.contains("unreadable directory"));
+
+    // Dangling symlink at `root/src` must also fail closed (kills symlink_metadata -> exists).
+    #[cfg(unix)]
+    {
+        let sym_ws = tempfile::tempdir().unwrap();
+        let sc = sym_ws.path().join("contracts");
+        std::fs::create_dir_all(&sc).unwrap();
+        std::os::unix::fs::symlink(
+            sym_ws.path().join("missing_target"),
+            sym_ws.path().join("src"),
+        )
+        .unwrap();
+        let (sg, sf) = run_misleading_contract_dir_gate(&sc);
+        assert!(!sg.passed, "dangling src symlink must fail closed");
+        assert_eq!(sf.len(), 1, "expected dangling-symlink finding: {sf:?}");
+        assert_eq!(sf[0].severity, RuleSeverity::Error);
+        assert!(sf[0].message.contains("unreadable directory"));
+    }
+
+    // When `src/` already has `.rs` files, `contracts/*.rs` MUST NOT be over-scanned (kills `if rusts.is_empty()` -> `if true`).
+    let scoped_ws = tempfile::tempdir().unwrap();
+    let sc2 = scoped_ws.path().join("contracts");
+    let ss2 = scoped_ws.path().join("src");
+    std::fs::create_dir_all(&sc2).unwrap();
+    std::fs::create_dir_all(&ss2).unwrap();
+    std::fs::write(ss2.join("clean.rs"), "pub fn ok() -> i32 { 1 }\n").unwrap();
+    std::fs::write(
+        sc2.join("ignored_bad.rs"),
+        "#[ensures(ret > 0)]\npub fn should_not_scan(x: i32) -> i32 { if x < 0 { return -1; } x }\n",
+    )
+    .unwrap();
+    let (sg2, sf2) = run_misleading_contract_dir_gate(&sc2);
+    assert!(
+        sg2.passed && sf2.is_empty(),
+        "contracts/*.rs must not be scanned when src/ has .rs files: {sf2:?}"
+    );
 }
