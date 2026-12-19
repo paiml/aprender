@@ -1225,6 +1225,12 @@ fn ud_dn4_rejects_top_k_mul_overflow() {
 }
 
 #[test]
+#[should_panic(expected = "q8 row_bytes overflow")]
+fn ud_dn4_q5k_rejects_q8_row_bytes_overflow() {
+    let _ = ReExportQ5kDown::new(1, 4_042_322_176, 1, 1);
+}
+
+#[test]
 #[should_panic(expected = "q8 shexp_bytes overflow")]
 fn ud_dn4_q5k_rejects_q8_shexp_overflow() {
     let _ = ReExportQ5kDown::new(15_790_321, 256, 1, 1);
