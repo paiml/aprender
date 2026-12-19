@@ -369,11 +369,28 @@ fn test_ensures_sync_mut_self_ref_early_return_violation() {
 #[test]
 fn test_ensures_supports_const_fn() {
     #[ensures(ret > 0)]
-    const fn one() -> i32 {
+    const fn one(x: i32) -> i32 {
+        if x > 0 {
+            return x;
+        }
         1
     }
-    const VAL: i32 = one();
-    assert_eq!(VAL, 1);
+    const VAL: i32 = one(5);
+    assert_eq!(VAL, 5);
+    assert_eq!(one(0), 1);
+}
+
+#[test]
+#[should_panic(expected = "Post-condition violated")]
+fn test_ensures_const_fn_early_return_runs_postcondition() {
+    #[ensures(ret >= 0)]
+    const fn bad_const(x: i32) -> i32 {
+        if x < 0 {
+            return -1;
+        }
+        x
+    }
+    let _ = bad_const(-5);
 }
 
 #[test]

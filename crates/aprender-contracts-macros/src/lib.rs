@@ -380,6 +380,25 @@ fn contains_impl_trait(ty: &syn::Type) -> bool {
     }
 }
 
+struct ConstReturnRewriter;
+
+impl syn::visit_mut::VisitMut for ConstReturnRewriter {
+    fn visit_item_fn_mut(&mut self, _: &mut syn::ItemFn) {}
+    fn visit_expr_closure_mut(&mut self, _: &mut syn::ExprClosure) {}
+    fn visit_expr_async_mut(&mut self, _: &mut syn::ExprAsync) {}
+    fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
+        if let syn::Expr::Return(ret) = expr {
+            syn::visit_mut::visit_expr_return_mut(self, ret);
+            *expr = match &ret.expr {
+                Some(val) => syn::parse_quote!(break '__pv_ret #val),
+                None => syn::parse_quote!(break '__pv_ret),
+            };
+        } else {
+            syn::visit_mut::visit_expr_mut(self, expr);
+        }
+    }
+}
+
 /// Wrap a function body so early `return` and `?` evaluate into `ret` before
 /// postcondition / post-invariant `debug_assert!` runs (PV-AXM-06).
 fn wrap_body_for_postcondition(
@@ -387,10 +406,12 @@ fn wrap_body_for_postcondition(
     block: &syn::Block,
 ) -> proc_macro2::TokenStream {
     if sig.constness.is_some() {
-        return quote! { #block };
+        let mut rewritten = block.clone();
+        syn::visit_mut::VisitMut::visit_block_mut(&mut ConstReturnRewriter, &mut rewritten);
+        return quote! { '__pv_ret: #rewritten };
     }
     if sig.asyncness.is_some() {
-        return quote! { (async #block).await };
+        return quote! { (async move #block).await };
     }
     let has_impl_trait = matches!(
         &sig.output,

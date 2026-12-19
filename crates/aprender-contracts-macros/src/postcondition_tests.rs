@@ -60,3 +60,23 @@ fn contains_impl_trait_covers_every_type_arm() {
     // Wildcard / Never fallback
     assert!(!contains_impl_trait(&parse_ty("!")));
 }
+
+#[test]
+fn wrap_body_rewrites_const_returns_and_uses_async_move() {
+    let f: syn::ItemFn = syn::parse_str(
+        "const fn f(x: i32) -> i32 { fn inner() -> i32 { return 0; } if x < 0 { return -1; } x }",
+    )
+    .unwrap();
+    let wrapped = super::wrap_body_for_postcondition(&f.sig, &f.block).to_string();
+    assert!(wrapped.contains("'__pv_ret :"), "got: {wrapped}");
+    assert!(wrapped.contains("break '__pv_ret - 1"), "got: {wrapped}");
+    assert!(
+        wrapped.contains("return 0"),
+        "inner fn return must remain intact: {wrapped}"
+    );
+
+    let af: syn::ItemFn =
+        syn::parse_str("async fn g(&mut self) -> &mut i32 { &mut self.0 }").unwrap();
+    let aw = super::wrap_body_for_postcondition(&af.sig, &af.block).to_string();
+    assert!(aw.contains("async move"), "got: {aw}");
+}
