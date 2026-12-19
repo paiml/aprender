@@ -65,6 +65,40 @@ fn run_timed_phases_credits_n_minus_1_decode_forwards_and_honors_eos() {
         .expect("eos first");
     assert_eq!(gen_eos, vec![1]);
     assert_eq!(m_eos.decode_tokens, 0);
+
+    // Distinct phase durations kill prefill_ms <-> decode_ms swap at from_phases().
+    let mut call_n = 0usize;
+    let (_, m_timed) =
+        run_timed_phases(&[10], 2, Some(99), |_| -> Result<Vec<f32>, &'static str> {
+            call_n += 1;
+            if call_n == 1 {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            Ok(vec![0.0, 5.0])
+        })
+        .expect("timed swap check");
+    assert!(
+        m_timed.prefill_ms > m_timed.decode_ms + 3.0,
+        "prefill_ms ({}) must reflect prefill delay vs decode_ms ({})",
+        m_timed.prefill_ms,
+        m_timed.decode_ms
+    );
+
+    // Forward error in prefill or decode must propagate (kills swallowing `?`).
+    let err_prefill = run_timed_phases(&[10], 2, None, |_| -> Result<Vec<f32>, &'static str> {
+        Err("prefill boom")
+    });
+    assert_eq!(err_prefill.unwrap_err(), "prefill boom");
+    let mut dec_calls = 0usize;
+    let err_decode = run_timed_phases(&[10], 3, None, |_| -> Result<Vec<f32>, &'static str> {
+        dec_calls += 1;
+        if dec_calls == 1 {
+            Ok(vec![0.0, 5.0])
+        } else {
+            Err("decode boom")
+        }
+    });
+    assert_eq!(err_decode.unwrap_err(), "decode boom");
 }
 
 #[test]
@@ -116,9 +150,46 @@ fn aggregate_pools_across_iterations_and_rejects_empty_or_invalid() {
     let mut bad_p = s1;
     bad_p.prefill_ms = -1.0;
     assert!(Qwen4BenchMetrics::aggregate(&[bad_p]).is_err());
+    // Mixed-sign pair (-1.0 + 1500.0 > 0) kills removing `< 0.0` check on prefill_ms.
+    assert!(Qwen4BenchMetrics::aggregate(&[bad_p, s2]).is_err());
+    let mut bad_d_neg = s1;
+    bad_d_neg.decode_ms = -1.0;
+    // Mixed-sign pair (-1.0 + 3000.0 > 0) kills removing `< 0.0` check on decode_ms.
+    assert!(Qwen4BenchMetrics::aggregate(&[bad_d_neg, s2]).is_err());
     let mut bad_d = s1;
     bad_d.decode_ms = f64::NAN;
     assert!(Qwen4BenchMetrics::aggregate(&[bad_d]).is_err());
+
+    // Saturating addition prevents overflow on extreme token counts.
+    let big = Qwen4BenchMetrics::from_phases(usize::MAX, 10.0, usize::MAX, 10.0).expect("big");
+    let sat = Qwen4BenchMetrics::aggregate(&[big, s1]).expect("saturate");
+    assert_eq!(sat.prefill_tokens, usize::MAX);
+    assert_eq!(sat.decode_tokens, usize::MAX);
+}
+
+#[test]
+fn pool_splits_and_summarize_generation_preserve_distinct_fields() {
+    assert_eq!(
+        Qwen4BenchMetrics::pool_splits(&[]).expect("empty"),
+        (std::time::Duration::ZERO, None)
+    );
+    let s1 = Qwen4BenchMetrics::from_phases(512, 250.0, 128, 1000.0).expect("s1");
+    let s2 = Qwen4BenchMetrics::from_phases(512, 750.0, 128, 3000.0).expect("s2");
+    let (ttft, pooled) = Qwen4BenchMetrics::pool_splits(&[s1, s2]).expect("pooled");
+    assert_eq!(ttft, std::time::Duration::from_millis(250));
+    let p = pooled.expect("some pooled");
+    assert_eq!(p.prefill_tokens, 1024);
+    assert_eq!(p.decode_tokens, 256);
+    assert!((p.prefill_ms - 1000.0).abs() < 1e-12);
+    assert!((p.decode_ms - 4000.0).abs() < 1e-12);
+
+    let m = Qwen4BenchMetrics::from_phases(7, 12.5, 3, 4.25).expect("m");
+    let (gen, txt, prompt_toks, total_ms) =
+        Qwen4BenchMetrics::summarize_generation(vec![4, 5, 6], "hi".into(), m);
+    assert_eq!(gen, vec![4, 5, 6]);
+    assert_eq!(txt, "hi");
+    assert_eq!(prompt_toks, 7);
+    assert!((total_ms - 16.75).abs() < 1e-12);
 }
 
 #[test]

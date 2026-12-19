@@ -525,16 +525,6 @@ fn build_bench_json_with_split(
     output
 }
 
-#[allow(dead_code)]
-fn print_bench_json(
-    path: &Path,
-    result: &BenchResult,
-    percentiles: &[f64],
-    no_gpu: bool,
-) -> Result<()> {
-    print_bench_json_with_split(path, result, percentiles, no_gpu, None)
-}
-
 fn print_bench_json_with_split(
     path: &Path,
     result: &BenchResult,

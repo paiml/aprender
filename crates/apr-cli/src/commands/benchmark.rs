@@ -92,16 +92,15 @@ fn print_results(result: &BenchResult) {
     output::kv("Performance Grade", grade);
 }
 
-/// Realizar-based benchmark for model inference
-///
-/// Supports all formats: GGUF, APR, and SafeTensors.
-/// Automatically uses CUDA GPU acceleration when available for GGUF.
-#[cfg(feature = "inference")]
-#[allow(dead_code)]
+#[cfg(all(test, feature = "inference"))]
 fn run_realizar_benchmark(path: &Path, config: &BenchConfig) -> Result<BenchResult> {
     Ok(run_realizar_benchmark_with_split(path, config)?.0)
 }
 
+/// Realizar-based benchmark for model inference
+///
+/// Supports all formats: GGUF, APR, and SafeTensors.
+/// Automatically uses CUDA GPU acceleration when available for GGUF.
 #[cfg(feature = "inference")]
 fn run_realizar_benchmark_with_split(
     path: &Path,
@@ -187,7 +186,7 @@ fn run_qwen4_benchmark(
     bench_log(config, &"Running benchmark...".yellow().to_string());
     let mut iteration_times = Vec::with_capacity(config.iterations);
     let mut splits = Vec::with_capacity(config.iterations);
-    let (mut total_tokens, mut first_token_time) = (0usize, Duration::ZERO);
+    let mut total_tokens = 0usize;
     let budget_us = config.max_tokens as u64 * 100_000;
     for i in 0..config.iterations {
         let t0 = Instant::now();
@@ -198,19 +197,12 @@ fn run_qwen4_benchmark(
         let elapsed = t0.elapsed();
         iteration_times.push(elapsed);
         total_tokens += tokens.len();
-        if i == 0 {
-            first_token_time = Duration::from_secs_f64(split.prefill_ms / 1000.0);
-        }
         splits.push(split);
         bench_log_iter(config, i, elapsed, Some(tokens.len()));
     }
     bench_log_done(config);
-    let pooled = (!splits.is_empty())
-        .then(|| {
-            Qwen4BenchMetrics::aggregate(&splits)
-                .map_err(|e| CliError::ValidationFailed(e.to_string()))
-        })
-        .transpose()?;
+    let (first_token_time, pooled) = Qwen4BenchMetrics::pool_splits(&splits)
+        .map_err(|e| CliError::ValidationFailed(e.to_string()))?;
     Ok((
         calculate_benchmark_stats(iteration_times, total_tokens, first_token_time, config)?,
         pooled,

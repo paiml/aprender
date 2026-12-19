@@ -66,6 +66,17 @@ impl Qwen4BenchMetrics {
         }
         Self::from_phases(p_tok, p_ms, d_tok, d_ms)
     }
+    /// Pool split samples and derive first-token time from iteration 0's `prefill_ms`.
+    #[rustfmt::skip]
+    pub(crate) fn pool_splits(samples: &[Self]) -> Result<(std::time::Duration, Option<Self>), &'static str> {
+        if samples.is_empty() { return Ok((std::time::Duration::ZERO, None)); }
+        Ok((std::time::Duration::from_secs_f64(samples[0].prefill_ms / 1000.0), Some(Self::aggregate(samples)?)))
+    }
+    /// Summarize a timed generation into `(generated, text, prompt_tokens, total_ms)`.
+    #[rustfmt::skip]
+    pub(crate) fn summarize_generation(generated: Vec<u32>, text: String, m: Self) -> (Vec<u32>, String, usize, f64) {
+        (generated, text, m.prefill_tokens, m.prefill_ms + m.decode_ms)
+    }
     /// Insert split prefill/decode keys into an `apr bench --json` object.
     pub(crate) fn insert_into_json(&self, obj: &mut serde_json::Map<String, serde_json::Value>) {
         for (k, v) in [

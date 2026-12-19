@@ -96,12 +96,11 @@ impl Qwen4CpuSession {
     ) -> Result<(Vec<u32>, String, usize, f64)> {
         let (generated, m) = self.generate_timed(prompt, max_tokens)?;
         let text = self.gguf.decode(&generated);
-        Ok((
-            generated,
-            text,
-            m.prefill_tokens,
-            m.prefill_ms + m.decode_ms,
-        ))
+        Ok(
+            crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics::summarize_generation(
+                generated, text, m,
+            ),
+        )
     }
 
     /// Q4-VERB-05: Generate greedily while timing prefill (`pp`) and decode (`tg`) separately.
