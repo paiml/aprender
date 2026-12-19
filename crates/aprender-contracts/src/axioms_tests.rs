@@ -297,3 +297,50 @@ fn aliased_libloading() {
             && e.detail == "DynLib::new"
     }));
 }
+
+#[test]
+fn handles_star_code_multiline_block_comment_macro_lib_and_qself() {
+    let src = r#"
+fn star_prefixed_code(p: *mut i32) {
+    // SAFETY: stale
+    *p = 0;
+    unsafe { core::hint::black_box(p); }
+}
+
+fn multiline_block_safety() {
+    /*
+     * SAFETY: justified across multiline block comment
+     */
+    unsafe { core::hint::black_box(1); }
+}
+
+fn macro_library_new() {
+    my_mac!(Library::new("libfoo.so"));
+}
+
+fn qualified_library_new() {
+    let _ = <Library>::new("libbar.so");
+}
+"#;
+    let res = AxiomScanner::scan_source("c", "src/adv2.rs", src).expect("scan");
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::UnsafeBlock
+            && e.key.symbol == "star_prefixed_code"
+            && e.has_safety_comment == Some(false)
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::UnsafeBlock
+            && e.key.symbol == "multiline_block_safety"
+            && e.has_safety_comment == Some(true)
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad
+            && e.key.symbol == "macro_library_new"
+            && e.detail == "Library::new"
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad
+            && e.key.symbol == "qualified_library_new"
+            && e.detail == "<Library>::new"
+    }));
+}

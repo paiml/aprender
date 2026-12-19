@@ -1,6 +1,4 @@
 //! PV-AXM-01: Pure-Rust `syn` + `span-locations` trusted-axiom scanner for `pv axioms`.
-//! Keys are canonical `(crate, rel_path, symbol, kind)` with NO line numbers.
-
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -28,11 +26,7 @@ pub struct AxiomKey { pub crate_name: String, pub rel_path: String, pub symbol: 
 /// Single detected axiom entry.
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct AxiomEntry {
-    pub key: AxiomKey,
-    #[serde(skip_serializing_if = "Option::is_none")] pub has_safety_comment: Option<bool>,
-    #[serde(default, skip_serializing_if = "String::is_empty")] pub detail: String,
-}
+pub struct AxiomEntry { pub key: AxiomKey, #[serde(skip_serializing_if = "Option::is_none")] pub has_safety_comment: Option<bool>, #[serde(default, skip_serializing_if = "String::is_empty")] pub detail: String }
 /// Deterministic scan output over one source file or a crate directory tree.
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,14 +45,19 @@ pub fn compute_axiom_set_sha256(entries: &[AxiomEntry]) -> String {
     format!("{:x}", hasher.finalize())
 }
 #[rustfmt::skip]
-fn is_comment_or_attr_line(t: &str) -> bool { t.is_empty() || t.starts_with("//") || t.starts_with("#[") || t.starts_with("/*") || t.starts_with('*') }
-#[rustfmt::skip]
-fn is_safety_comment_line(t: &str) -> bool { t.contains("SAFETY:") && (t.starts_with("//") || t.starts_with("/*") || t.starts_with('*')) }
+fn step_safety_line(t: &str, in_block: &mut bool) -> Option<bool> {
+    if *in_block { if t.starts_with("/*") { *in_block = false; } return t.contains("SAFETY:").then_some(true); }
+    if t.is_empty() || t.starts_with("#[") { return None; }
+    if t.starts_with("//") || (t.starts_with("/*") && t.ends_with("*/")) { return t.contains("SAFETY:").then_some(true); }
+    if t.ends_with("*/") && !t.contains(';') { *in_block = true; return t.contains("SAFETY:").then_some(true); }
+    Some(false)
+}
 #[rustfmt::skip]
 fn has_preceding_safety_comment(lines: &[&str], one_based_line: usize) -> bool {
     if one_based_line == 0 || lines.is_empty() { return false; }
     let mut idx = one_based_line.saturating_sub(1).min(lines.len() - 1);
-    while idx > 0 { idx -= 1; let t = lines[idx].trim(); if is_safety_comment_line(t) { return true; } if !is_comment_or_attr_line(t) { break; } }
+    let mut in_block = false;
+    while idx > 0 { idx -= 1; if let Some(done) = step_safety_line(lines[idx].trim(), &mut in_block) { return done; } }
     false
 }
 #[rustfmt::skip]
@@ -82,12 +81,15 @@ fn collect_lib_aliases(tree: &syn::UseTree, in_lib: bool, out: &mut Vec<String>)
     }
 }
 #[rustfmt::skip]
-fn dynamic_load_callee(path: &syn::Path, aliases: &[String]) -> Option<String> {
-    let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+fn dynamic_load_callee(ep: &syn::ExprPath, aliases: &[String]) -> Option<String> {
+    let segs: Vec<String> = ep.path.segments.iter().map(|s| s.ident.to_string()).collect();
     let last = segs.last().map(String::as_str).unwrap_or("");
     let prev = segs.len().checked_sub(2).and_then(|i| segs.get(i)).map(String::as_str).unwrap_or("");
-    let is_lib = prev == "Library" || aliases.iter().any(|a| a == prev);
-    if matches!(last, "dlopen" | "dlsym") || (is_lib && matches!(last, "new" | "open")) { Some(segs.join("::")) } else { None }
+    let q_ty = ep.qself.as_ref().and_then(|q| match q.ty.as_ref() { syn::Type::Path(tp) => tp.path.segments.last().map(|s| s.ident.to_string()), _ => None });
+    let is_lib = |n: &str| n == "Library" || aliases.iter().any(|a| a == n);
+    if matches!(last, "dlopen" | "dlsym") || (is_lib(prev) && matches!(last, "new" | "open")) { return Some(segs.join("::")); }
+    if let Some(q) = q_ty.filter(|q| is_lib(q) && matches!(last, "new" | "open")) { return Some(format!("<{q}>::{last}")); }
+    None
 }
 #[rustfmt::skip]
 struct AstAxiomVisitor<'a> { crate_name: &'a str, rel_path: String, lines: Vec<&'a str>, scope: Vec<String>, aliases: Vec<String>, entries: Vec<AxiomEntry> }
@@ -104,55 +106,51 @@ impl AstAxiomVisitor<'_> {
         if let Some(tok) = unsafety { let safe = has_preceding_safety_comment(&self.lines, tok.span().start().line); self.push(sym, AxiomKind::UnsafeFn, Some(safe), String::new()); }
     }
     fn scan_macro_tokens(&mut self, ts: proc_macro2::TokenStream) {
+        let mut prev: Option<String> = None;
         for tt in ts {
             match tt {
-                proc_macro2::TokenTree::Group(g) => self.scan_macro_tokens(g.stream()),
-                proc_macro2::TokenTree::Ident(id) if id == "unsafe" => { let s = has_preceding_safety_comment(&self.lines, id.span().start().line); self.push(self.symbol(), AxiomKind::UnsafeBlock, Some(s), "macro".into()); }
-                proc_macro2::TokenTree::Ident(id) if id == "dlopen" || id == "dlsym" => self.push(self.symbol(), AxiomKind::DynamicLoad, None, id.to_string()),
-                _ => {}
+                proc_macro2::TokenTree::Group(g) => { self.scan_macro_tokens(g.stream()); prev = None; }
+                proc_macro2::TokenTree::Punct(p) if p.as_char() == ':' => {}
+                proc_macro2::TokenTree::Ident(id) => {
+                    let s = id.to_string();
+                    if s == "unsafe" { let ok = has_preceding_safety_comment(&self.lines, id.span().start().line); self.push(self.symbol(), AxiomKind::UnsafeBlock, Some(ok), "macro".into()); }
+                    else if matches!(&*s, "dlopen" | "dlsym") { self.push(self.symbol(), AxiomKind::DynamicLoad, None, s.clone()); }
+                    else if matches!(&*s, "new" | "open") && prev.as_deref().is_some_and(|p| p == "Library" || self.aliases.iter().any(|a| a == p)) {
+                        self.push(self.symbol(), AxiomKind::DynamicLoad, None, format!("{}::{s}", prev.as_deref().unwrap_or("")));
+                    }
+                    prev = Some(s);
+                }
+                _ => { prev = None; }
             }
         }
     }
 }
-
 #[rustfmt::skip]
 impl<'ast> Visit<'ast> for AstAxiomVisitor<'_> {
-    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
-        self.scope.push(node.ident.to_string());
-        if let Some(d) = collect_allow_details(&node.attrs) { self.push(self.symbol(), AxiomKind::ContractAllow, None, d); }
-        visit::visit_item_mod(self, node); self.scope.pop();
-    }
+    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) { self.scope.push(node.ident.to_string()); if let Some(d) = collect_allow_details(&node.attrs) { self.push(self.symbol(), AxiomKind::ContractAllow, None, d); } visit::visit_item_mod(self, node); self.scope.pop(); }
     fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) { self.record_fn(&node.sig.ident, &node.attrs, node.sig.unsafety); visit::visit_item_fn(self, node); self.scope.pop(); }
     fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) { self.record_fn(&node.sig.ident, &node.attrs, node.sig.unsafety); visit::visit_impl_item_fn(self, node); self.scope.pop(); }
     fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) { self.record_fn(&node.sig.ident, &node.attrs, node.sig.unsafety); visit::visit_trait_item_fn(self, node); self.scope.pop(); }
     fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
-        let ty = match node.self_ty.as_ref() { syn::Type::Path(p) => p.path.segments.last().map_or_else(|| "impl".to_string(), |s| s.ident.to_string()), _ => "impl".to_string() };
-        self.scope.push(ty);
-        let sym = self.symbol();
+        let ty = match node.self_ty.as_ref() { syn::Type::Path(p) => p.path.segments.last().map_or_else(|| "impl".into(), |s| s.ident.to_string()), _ => "impl".into() };
+        self.scope.push(ty); let sym = self.symbol();
         if let Some(d) = collect_allow_details(&node.attrs) { self.push(sym.clone(), AxiomKind::ContractAllow, None, d); }
         if let Some(tok) = node.unsafety { let safe = has_preceding_safety_comment(&self.lines, tok.span().start().line); self.push(sym, AxiomKind::UnsafeImpl, Some(safe), String::new()); }
         visit::visit_item_impl(self, node); self.scope.pop();
     }
     fn visit_item_foreign_mod(&mut self, node: &'ast syn::ItemForeignMod) {
-        let abi = node.abi.name.as_ref().map_or_else(|| "C".to_string(), syn::LitStr::value);
+        let abi = node.abi.name.as_ref().map_or_else(|| "C".into(), syn::LitStr::value);
         for item in &node.items {
-            let name = match item { syn::ForeignItem::Fn(f) => f.sig.ident.to_string(), syn::ForeignItem::Static(s) => s.ident.to_string(), syn::ForeignItem::Type(t) => t.ident.to_string(), _ => "foreign_item".to_string() };
+            let name = match item { syn::ForeignItem::Fn(f) => f.sig.ident.to_string(), syn::ForeignItem::Static(s) => s.ident.to_string(), syn::ForeignItem::Type(t) => t.ident.to_string(), _ => "foreign_item".into() };
             let sym = if self.scope.is_empty() { format!("extern::{abi}::{name}") } else { format!("{}::extern::{abi}::{name}", self.symbol()) };
             self.push(sym, AxiomKind::FfiExtern, None, abi.clone());
         }
         visit::visit_item_foreign_mod(self, node);
     }
-    fn visit_expr_unsafe(&mut self, node: &'ast syn::ExprUnsafe) {
-        let safe = has_preceding_safety_comment(&self.lines, node.unsafe_token.span().start().line);
-        self.push(self.symbol(), AxiomKind::UnsafeBlock, Some(safe), String::new());
-        visit::visit_expr_unsafe(self, node);
-    }
+    fn visit_expr_unsafe(&mut self, node: &'ast syn::ExprUnsafe) { let safe = has_preceding_safety_comment(&self.lines, node.unsafe_token.span().start().line); self.push(self.symbol(), AxiomKind::UnsafeBlock, Some(safe), String::new()); visit::visit_expr_unsafe(self, node); }
     fn visit_item_use(&mut self, node: &'ast syn::ItemUse) { collect_lib_aliases(&node.tree, false, &mut self.aliases); }
     fn visit_macro(&mut self, node: &'ast syn::Macro) { self.scan_macro_tokens(node.tokens.clone()); }
-    fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
-        if let syn::Expr::Path(p) = node.func.as_ref() { if let Some(c) = dynamic_load_callee(&p.path, &self.aliases) { self.push(self.symbol(), AxiomKind::DynamicLoad, None, c); } }
-        visit::visit_expr_call(self, node);
-    }
+    fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) { if let syn::Expr::Path(p) = node.func.as_ref() { if let Some(c) = dynamic_load_callee(p, &self.aliases) { self.push(self.symbol(), AxiomKind::DynamicLoad, None, c); } } visit::visit_expr_call(self, node); }
 }
 
 /// Pure-Rust AST scanner for trusted verification axioms.
@@ -163,8 +161,7 @@ impl AxiomScanner {
     pub fn scan_source(crate_name: &str, rel_path: &str, source: &str) -> Result<AxiomScanResult, String> {
         let ast = syn::parse_file(source).map_err(|e| format!("parse {rel_path}: {e}"))?;
         let mut v = AstAxiomVisitor { crate_name, rel_path: rel_path.replace('\\', "/"), lines: source.lines().collect(), scope: Vec::new(), aliases: Vec::new(), entries: Vec::new() };
-        v.visit_file(&ast);
-        v.entries.sort(); v.entries.dedup();
+        v.visit_file(&ast); v.entries.sort(); v.entries.dedup();
         let axiom_set_sha256 = compute_axiom_set_sha256(&v.entries);
         Ok(AxiomScanResult { entries: v.entries, axiom_set_sha256, files_scanned: 1 })
     }
