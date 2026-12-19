@@ -149,27 +149,17 @@ fn build_streaming_q4k_metadata(
 
 /// Row/superblock-parallel Q4_K quantization via Rayon (byte-identical to `quantize_q4_k_matrix`
 /// for both 2D projections and 3D MoE expert tensors `[experts, out, in]`).
+#[rustfmt::skip]
 pub(crate) fn quantize_q4_k_matrix_parallel(f32_data: &[f32], shape: &[usize]) -> Vec<u8> {
     #[cfg(feature = "parallel")]
     if shape.len() >= 2 && f32_data.len() >= 65_536 {
         use rayon::prelude::*;
         let cols = shape[shape.len() - 1];
         if cols > 0 && cols % 256 == 0 && f32_data.len() % 256 == 0 {
-            return f32_data
-                .par_chunks_exact(256 * 16)
-                .flat_map(quantize_q4_k)
-                .chain(
-                    f32_data[f32_data.len() - (f32_data.len() % (256 * 16))..]
-                        .par_chunks_exact(256)
-                        .flat_map(quantize_q4_k),
-                )
-                .collect();
+            return f32_data.par_chunks_exact(256 * 16).flat_map(quantize_q4_k).chain(f32_data[f32_data.len() - (f32_data.len() % (256 * 16))..].par_chunks_exact(256).flat_map(quantize_q4_k)).collect();
         }
         if shape.len() == 2 && cols > 0 && f32_data.len() % cols == 0 {
-            return f32_data
-                .par_chunks(cols)
-                .flat_map(|row| quantize_q4_k_matrix(row, &[1, cols]))
-                .collect();
+            return f32_data.par_chunks(cols).flat_map(|row| quantize_q4_k_matrix(row, &[1, cols])).collect();
         }
     }
     quantize_q4_k_matrix(f32_data, shape)
@@ -196,20 +186,13 @@ fn dequant_gguf_chunk_to_f32(name: &str, dtype: u32, src: &[u8], dst: &mut [f32]
 }
 
 #[rustfmt::skip]
-fn for_each_zipped_chunk<F: Fn(&[u8], &mut [u8]) -> Result<()> + Sync>(
-    in_b: &[u8], out_b: &mut [u8], in_step: usize, out_step: usize, f: F,
-) -> Result<()> {
-    #[cfg(feature = "parallel")]
-    { use rayon::prelude::*; in_b.par_chunks(in_step).zip(out_b.par_chunks_mut(out_step)).try_for_each(|(a, b)| f(a, b)) }
-    #[cfg(not(feature = "parallel"))]
-    { in_b.chunks(in_step).zip(out_b.chunks_mut(out_step)).try_for_each(|(a, b)| f(a, b)) }
+fn for_each_zipped_chunk<F: Fn(&[u8], &mut [u8]) -> Result<()> + Sync>(in_b: &[u8], out_b: &mut [u8], in_step: usize, out_step: usize, f: F) -> Result<()> {
+    #[cfg(feature = "parallel")] { use rayon::prelude::*; in_b.par_chunks(in_step).zip(out_b.par_chunks_mut(out_step)).try_for_each(|(a, b)| f(a, b)) }
+    #[cfg(not(feature = "parallel"))] { in_b.chunks(in_step).zip(out_b.chunks_mut(out_step)).try_for_each(|(a, b)| f(a, b)) }
 }
-
 /// Q4-VERB-03: Zero-F32-allocation L1/L2-cache Rayon direct Q8_0/F16/BF16 -> Q4_K quantizer.
 #[rustfmt::skip]
-pub(crate) fn direct_stream_gguf_tensor_to_q4k(
-    name: &str, dtype: u32, raw: &[u8], tensor_start: usize, shape: &[usize], num_elems: usize,
-) -> Option<Result<Vec<u8>>> {
+pub(crate) fn direct_stream_gguf_tensor_to_q4k(name: &str, dtype: u32, raw: &[u8], tensor_start: usize, shape: &[usize], num_elems: usize) -> Option<Result<Vec<u8>>> {
     let last_dim = *shape.last().unwrap_or(&0);
     if !matches!(dtype, 1 | 8 | 30) || shape.len() < 2 || num_elems == 0 || num_elems % 256 != 0 || last_dim == 0 || last_dim % 256 != 0 { return None; }
     let (sb_in, sb_count) = (if dtype == 8 { 272usize } else { 512usize }, num_elems / 256);
