@@ -83,7 +83,10 @@ pub fn ring_allreduce_bytes_per_rank(world_size: usize, payload_bytes: u64) -> R
     if world_size < 2 || payload_bytes == 0 {
         return Err("ring allreduce: world_size must be >= 2 and payload_bytes > 0".into());
     }
-    let num = 2u128 * (world_size as u128 - 1) * u128::from(payload_bytes);
+    let num = 2u128
+        .checked_mul(world_size as u128 - 1)
+        .and_then(|v| v.checked_mul(u128::from(payload_bytes)))
+        .ok_or_else(|| "ring allreduce: u128 overflow".to_string())?;
     let per_rank = num / world_size as u128;
     u64::try_from(per_rank).map_err(|_| "ring allreduce: byte count overflow".into())
 }
