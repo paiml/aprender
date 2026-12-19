@@ -907,7 +907,6 @@ version = "0.81.0"
 dependencies = [
  "aprender",
  "assert_cmd",
- "chrono",
  "clap",
  "criterion 0.7.0",
  "csv",
@@ -1297,7 +1296,6 @@ dependencies = [
 name = "aprender-qa-runner"
 version = "0.81.0"
 dependencies = [
- "anyhow",
  "aprender-qa-gen",
  "aprender-test-lib",
  "chrono",
@@ -1307,7 +1305,6 @@ dependencies = [
  "proptest",
  "rayon",
  "regex",
- "safetensors 0.4.5",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -1735,7 +1732,6 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "thiserror 2.0.18",
  "tokio",
  "wasm-bindgen",
  "web-sys",
@@ -1826,14 +1822,12 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.18",
 ]
 
 [[package]]
 name = "aprender-train-common"
 version = "0.81.0"
 dependencies = [
- "aprender-common",
  "aprender-viz",
  "clap",
  "proptest",
