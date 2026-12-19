@@ -161,4 +161,25 @@ fn wrap_body_rewrites_const_returns_and_uses_async_move() {
         !ok_out.contains("compile_error") && ok_out.contains("break '__pv_ret 0"),
         "plain const fn must rewrite return cleanly: {ok_out}"
     );
+    // Nested return inside return expr + bare `return;` in unit const fn.
+    let nested_const: syn::ItemFn = syn::parse_str(
+        "const fn nested(x: i32) -> i32 { return if x > 0 { return 5; } else { 0 }; }",
+    )
+    .unwrap();
+    let nested_out =
+        super::wrap_body_for_postcondition(&nested_const.sig, &nested_const.block, &empty_pred)
+            .to_string();
+    assert!(
+        !nested_out.contains("return") && nested_out.contains("break '__pv_ret 5"),
+        "nested return must be rewritten: {nested_out}"
+    );
+    let unit_const: syn::ItemFn =
+        syn::parse_str("const fn unit(b: bool) { if b { return; } }").unwrap();
+    let unit_out =
+        super::wrap_body_for_postcondition(&unit_const.sig, &unit_const.block, &empty_pred)
+            .to_string();
+    assert!(
+        !unit_out.contains("return") && unit_out.contains("break '__pv_ret"),
+        "bare return; must be rewritten: {unit_out}"
+    );
 }
