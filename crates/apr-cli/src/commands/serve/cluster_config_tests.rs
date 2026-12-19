@@ -92,11 +92,19 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
             .exit_code_value(),
         4
     );
-    assert_eq!(
-        resolve_serve_topology(None, Some("a:9000:1,b:9001"), 1, 40)
-            .expect_err("extra colon in host")
-            .exit_code_value(),
-        4
+    let colon_err = resolve_serve_topology(None, Some("a:9000:1,b:9001"), 1, 40)
+        .expect_err("extra colon in host");
+    assert_eq!(colon_err.exit_code_value(), 4);
+    assert!(
+        colon_err.to_string().contains("invalid host"),
+        "got {colon_err}"
+    );
+    let bad_port =
+        resolve_serve_topology(None, Some("a:bad,b:9001"), 1, 40).expect_err("non-numeric port");
+    assert_eq!(bad_port.exit_code_value(), 4);
+    assert!(
+        bad_port.to_string().contains("invalid port"),
+        "got {bad_port}"
     );
     assert!(resolve_serve_topology(None, Some("bad host:9000,b:9001"), 1, 40).is_err());
     assert!(resolve_serve_topology(None, Some("a:9000,b:9001"), 1, 0).is_err());
