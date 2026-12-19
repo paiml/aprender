@@ -374,6 +374,7 @@ pub(crate) mod phase_timings;
 /// single-vector reference implementations. Exposed as `apr qa` Gate 6.
 pub mod ptx_parity;
 pub mod quantize;
+pub mod qwen4_b2_graph_plan;
 pub mod qwen4_b2_hc_plan;
 pub mod qwen4_b2_plan;
 pub mod qwen4_b2_session_plan;

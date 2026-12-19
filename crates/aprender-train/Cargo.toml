@@ -119,7 +119,6 @@ ed25519-dalek = { version = "3", features = ["rand_core"] }  # Ed25519 signing f
 bytemuck = { version = "1.19", features = ["derive"] }  # Safe byte casting for tensor data
 jsonschema = "0.28"  # JSON Schema validation for declarative config (AI-05)
 validator = { version = "0.21", features = ["derive"] }  # Declarative struct validation (AI-05)
-schemars = "0.8"  # JSON Schema generation from Rust structs (AI-05)
 fs4 = "0.13"  # Cross-platform file locking for VRAM ledger (GPU-SHARE-001)
 arrow = { version = "60", default-features = false, optional = true }  # Arrow array types for alimentar integration
 nvml-wrapper = { version = "0.10", optional = true }  # NVIDIA NVML bindings for GPU monitoring

@@ -49,6 +49,8 @@ mod inference_types;
 mod io;
 pub(crate) mod keys;
 mod loader;
+pub mod metal_backend;
+pub mod metal_q4k_gemv;
 mod model;
 mod owned;
 #[cfg(feature = "cuda")]
@@ -105,6 +107,7 @@ pub use cuda::{
 pub(crate) use cuda::select_batched_token;
 #[cfg(feature = "cuda")]
 pub use cuda_model::*;
+pub use metal_backend::{MetalMmapPlan, MetalTensorSlice, OwnedQuantizedModelMetal};
 pub use model::*;
 // PMAT-785: single-source-of-truth GPU quant whitelist predicate, shared between
 // the primary `apr run`/`apr serve` gate (infer::is_legacy_gguf_quant) and the
@@ -167,6 +170,8 @@ pub mod forward_embedding_gemma2;
 /// Qwen3.5 / Qwen3.8 hybrid (Gated `DeltaNet` + gated attention) CPU forward (#3091).
 #[path = "inference/forward/forward_qwen35.rs"]
 pub mod forward_qwen35;
+/// MHW-METAL-02b: Native Apple Silicon MSL `Q8_0` GEMV kernel (`simd_sum`) & dispatch planner.
+pub mod metal_q8_0_gemv;
 /// PMAT-4269 (M1): the Qwen3-MoE CPU forward behind the one engine.
 #[path = "inference/forward/moe_session.rs"]
 pub mod moe_session;

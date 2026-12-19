@@ -32,7 +32,6 @@ name = "aprender_rag"
 
 [dependencies]
 # Core compute
-trueno = { workspace = true }
 
 # Async runtime
 tokio = { version = "1.49", features = ["full"] }
