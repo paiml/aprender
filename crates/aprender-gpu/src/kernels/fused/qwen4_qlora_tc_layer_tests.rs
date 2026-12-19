@@ -78,6 +78,10 @@ fn validate_tc_qlora_dims_rejects_i32_and_u32_overflows() {
         validate_tc_qlora_dims(1, 134_217_728, 64, 1),
         Err("nf4 packed bytes overflow u32")
     );
+    // Verify non-default AdamW hyperparams are preserved via opt_params().
+    let hp = crate::kernels::fused::QloraHyperparams::new(3e-3, 0.85, 0.99, 1e-6, 0.05, 32.0, 16)
+        .expect("custom hp");
+    assert_eq!(hp.opt_params(), (3e-3, 0.85, 0.99, 1e-6, 0.05));
 }
 
 #[cfg(feature = "cuda")]
@@ -104,11 +108,15 @@ fn qwen4_qlora_tc_layer_converges_50_steps_on_cuda_with_frozen_nf4() {
         .map(|i| (((i * 11 + 2) % 13) as f32 - 6.0) * 0.15)
         .collect();
 
-    let hp = QloraHyperparams::new(1e-2, 0.9, 0.999, 1e-8, 0.0, 32.0, r).expect("hp");
+    let hp = QloraHyperparams::new(1e-2, 0.85, 0.99, 1e-6, 0.0, 32.0, r).expect("hp");
     let mut layer =
         Qwen4QloraTensorCoreLayer::new(&ctx, m, n, k, &w_nf4, &scales, &init_a, &init_b, hp)
             .expect("tc layer");
-    layer.set_opt(1e-2, 0.0);
+    assert_eq!(
+        layer.opt_params(),
+        (1e-2, 0.85, 0.99, 1e-6, 0.0),
+        "new() must initialize lr/beta1/beta2/eps/weight_decay from caller hp"
+    );
     // 1-step check proves loss_final is evaluated AFTER the AdamW update (not before).
     let s1 = layer.run_steps_mse(&x, &target, 1).expect("run 1 step");
     assert_eq!(s1.steps, 1);

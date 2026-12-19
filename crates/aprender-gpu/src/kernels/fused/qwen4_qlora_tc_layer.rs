@@ -91,9 +91,10 @@ impl Qwen4QloraTensorCoreLayer {
         let lc = |g, b| LaunchConfig { grid: g, block: b, shared_mem: 0 };
         let zf = |len| GpuBuffer::from_host(ctx, &vec![0.0f32; len]);
         let zh = |len| GpuBuffer::from_host(ctx, &vec![0u16; len]);
+        let (lr, b1, b2, eps, wd) = hp.opt_params();
         Ok(Self {
             m: mi, n: ni, k: ki, r: ri,
-            lr: 2e-4, b1: 0.9, b2: 0.999, eps: 1e-8, wd: 0.01, scale: hp.lora_scale(), step: 0,
+            lr, b1, b2, eps, wd, scale: hp.lora_scale(), step: 0,
             stream, cublas,
             dq_mod: CudaModule::from_ptx(ctx, &kdq.emit_ptx())?, cast_mod: CudaModule::from_ptx(ctx, &kcast.emit_ptx())?,
             mse_mod: CudaModule::from_ptx(ctx, &kmse.emit_ptx())?, opt_a_mod: CudaModule::from_ptx(ctx, &ka.emit_ptx())?,
@@ -111,6 +112,8 @@ impl Qwen4QloraTensorCoreLayer {
 
     /// Override learning rate and weight decay (for fast convergence tests).
     pub fn set_opt(&mut self, lr: f32, wd: f32) { self.lr = lr; self.wd = wd; }
+    /// Return configured AdamW optimizer tuple `(lr, beta1, beta2, eps, weight_decay)`.
+    #[must_use] pub const fn opt_params(&self) -> (f32, f32, f32, f32, f32) { (self.lr, self.b1, self.b2, self.eps, self.wd) }
 
     fn enqueue_forward_device(&mut self) -> Result<(), GpuError> {
         let (m, n, k, r, sc) = (self.m, self.n, self.k, self.r, self.scale);
