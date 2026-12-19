@@ -318,4 +318,18 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
     assert!(!gate.passed);
     assert_eq!(findings.len(), 1, "findings: {findings:?}");
     assert!(findings[0].message.contains("bad_in_crate"));
+
+    // Fallback when neither sibling src/ nor crates/ exists: scans .rs inside contract_dir.
+    let solo = tempfile::tempdir().unwrap();
+    let solo_cdir = solo.path().join("contracts");
+    std::fs::create_dir_all(&solo_cdir).unwrap();
+    std::fs::write(
+        solo_cdir.join("bad.rs"),
+        "#[ensures(ret >= 0)]\nfn bad_fallback(x: i32) -> i32 { if x < 0 { return -1; } x }\n",
+    )
+    .unwrap();
+    let (fb_gate, fb_findings) = run_misleading_contract_dir_gate(&solo_cdir);
+    assert!(!fb_gate.passed);
+    assert_eq!(fb_findings.len(), 1, "fallback findings: {fb_findings:?}");
+    assert!(fb_findings[0].message.contains("bad_fallback"));
 }
