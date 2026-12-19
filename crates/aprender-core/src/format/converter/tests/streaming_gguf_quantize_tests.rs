@@ -598,4 +598,47 @@ fn streaming_quantize_gguf_all_zero_boundary_511_of_512_and_q8_0_lm_head() {
         emb,
         "Q8_0 output.weight with zero scale must be detected as all-zero and synthesized from token_embd"
     );
+
+    // 3. Q8_0 output.weight with non-zero scales (1.0f16 = 0x3C00) and 511 zero quants +
+    //    1 non-zero quant (1i8): 511*1000 < 512*999, kills `999 -> 998` on Q8_0 branch (:253).
+    let mut q8_511 = Vec::with_capacity(16 * 34);
+    for blk in 0..16 {
+        q8_511.extend_from_slice(&0x3C00u16.to_le_bytes()); // d = 1.0
+        let mut qs = [0u8; 32];
+        if blk == 15 {
+            qs[31] = 1u8;
+        }
+        q8_511.extend_from_slice(&qs);
+    }
+    let t_emb_3 = GgufTensor {
+        name: "token_embd.weight".to_string(),
+        shape: vec![32, 16],
+        dtype: GgmlType::F32,
+        data: emb.iter().flat_map(|v| v.to_le_bytes()).collect(),
+    };
+    let t_lm_q8_511 = GgufTensor {
+        name: "output.weight".to_string(),
+        shape: vec![32, 16],
+        dtype: GgmlType::Q8_0,
+        data: q8_511,
+    };
+    let in_q8_511 = dir.path().join("lm_q8_511_of_512.gguf");
+    let out_q8_511 = dir.path().join("lm_q8_511_of_512.apr");
+    let mut f3 = std::fs::File::create(&in_q8_511).expect("create q8 511 gguf");
+    export_tensors_to_gguf(&mut f3, &[t_emb_3, t_lm_q8_511], &meta).expect("export q8 511 gguf");
+    drop(f3);
+    streaming_quantize_gguf_to_q4k(&in_q8_511, &out_q8_511).expect("q8 511 lm_head stream");
+    let apr_q8_511 = std::fs::read(&out_q8_511).expect("read q8 511 apr");
+    let rq8_511 = AprV2Reader::from_bytes(&apr_q8_511).expect("parse q8 511 apr");
+    let lm_q8_511 = rq8_511
+        .get_tensor_as_f32("lm_head.weight")
+        .expect("lm q8 511");
+    assert_eq!(
+        lm_q8_511[0], 0.0,
+        "511/512 Q8_0 must NOT be replaced by emb"
+    );
+    assert_eq!(
+        lm_q8_511[511], 1.0,
+        "non-zero Q8_0 element must be preserved"
+    );
 }
