@@ -140,6 +140,25 @@ fn mhw_dist_04_fails_closed_on_wiring_stage_seq_and_empty_payload_errors() {
         .run_step(5, Some(&mut cli), Some(&mut dummy_down), None, |_, x| Ok(x.to_vec()))
         .expect_err("final down");
     assert!(e_down.contains("must not have a downstream"), "got: {e_down}");
-    let _ = t2.join();
+
+    // Propagate compute Err, downstream send_frame Err, and upstream recv_frame Err
+    let e_cmp = r0
+        .run_step(0, None, Some(&mut dummy_down), Some(vec![1]), |_, _| Err("compute boom".into()))
+        .expect_err("compute err");
+    assert!(e_cmp.contains("compute boom"), "got: {e_cmp}");
+
+    let e_send = r0
+        .run_step(0, None, Some(&mut dummy_down), Some(vec![1]), |_, _| {
+            Ok(vec![0u8; crate::activation_transport::MAX_FRAME_BYTES + 1])
+        })
+        .expect_err("oversized send err");
+    assert!(e_send.contains("exceeds MAX_FRAME_BYTES"), "got: {e_send}");
+
+    // Peer closed after 4 frames -> next recv_frame fails closed
     srv.join().expect("srv join");
+    let e_recv = r1
+        .run_step(5, Some(&mut cli), None, None, |_, x| Ok(x.to_vec()))
+        .expect_err("eof recv err");
+    assert!(e_recv.contains("transport recv header failed"), "got: {e_recv}");
+    let _ = t2.join();
 }
