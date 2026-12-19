@@ -20,6 +20,38 @@ fn estimate_tc_qlora_vram_bytes_matches_hand_computed_qwen4_layer() {
     assert_eq!(vram2, expected2);
 }
 
+#[test]
+fn validate_tc_qlora_dims_rejects_i32_and_u32_overflows() {
+    assert_eq!(
+        validate_tc_qlora_dims(64, 128, 256, 16),
+        Ok((64, 128, 256, 16, 64 * 256, 64 * 128, 16 * 256, 128 * 16))
+    );
+    // k = 2^31 exceeds i32::MAX (would wrap to negative cuBLAS dim & overflow m*k).
+    assert_eq!(
+        validate_tc_qlora_dims(2, 1, 1 << 31, 1),
+        Err("dim exceeds i32::MAX")
+    );
+    assert_eq!(
+        validate_tc_qlora_dims(1, 1 << 31, 64, 1),
+        Err("dim exceeds i32::MAX")
+    );
+    // m=65536, k=65536 both fit i32::MAX, but m*k = 2^32 overflows u32.
+    assert_eq!(
+        validate_tc_qlora_dims(65_536, 64, 65_536, 1),
+        Err("element count overflows u32")
+    );
+    // m=65536, n=65536 both fit i32::MAX, but m*n = 2^32 overflows u32.
+    assert_eq!(
+        validate_tc_qlora_dims(65_536, 65_536, 64, 1),
+        Err("element count overflows u32")
+    );
+    // n=134_217_728, k=64 fit i32::MAX & m*k/m*n fit u32, but n*k/2 = 2^32 overflows u32.
+    assert_eq!(
+        validate_tc_qlora_dims(1, 134_217_728, 64, 1),
+        Err("nf4 packed bytes overflow u32")
+    );
+}
+
 #[cfg(feature = "cuda")]
 #[ignore = "requires CUDA GPU"]
 #[test]

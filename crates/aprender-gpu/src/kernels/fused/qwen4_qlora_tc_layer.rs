@@ -16,15 +16,20 @@ use crate::{
 
 /// Exact VRAM byte estimate for [`Qwen4QloraTensorCoreLayer`] (incl. 1 reusable FP16 scratch).
 #[must_use]
+#[rustfmt::skip]
 pub fn estimate_tc_qlora_vram_bytes(m: u32, n: u32, k: u32, r: u32) -> u64 {
     let (m, n, k, r) = (u64::from(m), u64::from(n), u64::from(k), u64::from(r));
-    let nf4 = n * (k / 2) + n * (k / 64) * 4;
-    let w_f16_scratch = n * k * 2;
-    let act_f32_f16 = (2 * (m * k + m * n) + m * n) * 4 + (m * k + m * n) * 2;
-    let lora_opt = 4 * (r * k + n * r) * 4 + 2 * m * r * 4;
-    nf4 + w_f16_scratch + act_f32_f16 + lora_opt
+    (n * (k / 2) + n * (k / 64) * 4) + (n * k * 2) + ((2 * (m * k + m * n) + m * n) * 4 + (m * k + m * n) * 2) + (4 * (r * k + n * r) * 4 + 2 * m * r * 4)
 }
-
+/// Checked cuBLAS `i32` dims and `u32` kernel element counts `(mi, ni, ki, ri, mk, mn, rk, nr)`.
+#[rustfmt::skip]
+pub fn validate_tc_qlora_dims(m: u32, n: u32, k: u32, r: u32) -> Result<(i32, i32, i32, i32, u32, u32, u32, u32), &'static str> {
+    let (mi, ni, ki, ri) = (i32::try_from(m).ok(), i32::try_from(n).ok(), i32::try_from(k).ok(), i32::try_from(r).ok());
+    let (Some(mi), Some(ni), Some(ki), Some(ri)) = (mi, ni, ki, ri) else { return Err("dim exceeds i32::MAX"); };
+    let (Some(mk), Some(mn), Some(rk), Some(nr)) = (m.checked_mul(k), m.checked_mul(n), r.checked_mul(k), n.checked_mul(r)) else { return Err("element count overflows u32"); };
+    if (u64::from(n) * u64::from(k)) / 2 > u32::MAX as u64 { return Err("nf4 packed bytes overflow u32"); }
+    Ok((mi, ni, ki, ri, mk, mn, rk, nr))
+}
 /// Summary of a multi-step device-resident Tensor Core QLoRA run.
 #[rustfmt::skip]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -66,9 +71,6 @@ pub struct Qwen4QloraTensorCoreLayer {
 #[rustfmt::skip]
 impl Qwen4QloraTensorCoreLayer {
     /// Allocate device buffers, compile PTX modules, and bind a Tensor Core cuBLAS handle.
-    ///
-    /// # Errors
-    /// Returns `Err` on dimension/length mismatch or CUDA/cuBLAS failure.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         ctx: &CudaContext, m: u32, n: u32, k: u32,
@@ -77,17 +79,19 @@ impl Qwen4QloraTensorCoreLayer {
         let r = hp.lora_rank();
         validate_qlora_layer_dims(m, n, k, r, w_nf4.len(), scales.len(), init_a.len(), init_b.len())
             .map_err(|e| GpuError::InvalidLaunchConfig(e.into()))?;
+        let (mi, ni, ki, ri, mk, mn, rk, nr) = validate_tc_qlora_dims(m, n, k, r)
+            .map_err(|e| GpuError::InvalidLaunchConfig(e.into()))?;
         let (mu, nu, ku, ru) = (m as usize, n as usize, k as usize, r as usize);
         let stream = CudaStream::new(ctx)?;
         let cublas = CublasHandle::new_with_tensor_cores(ctx)?;
         cublas.set_stream(&stream)?;
-        let (kdq, kcast, kmse) = (Qwen4Nf4DequantF16Kernel::new(n, k), Qwen4F32ToF16Kernel::new(m * k), Qwen4MseGradF16Kernel::new(m * n));
-        let (ka, kb) = (Qwen4FusedAdamwStepKernel::new(r * k), Qwen4FusedAdamwStepKernel::new(n * r));
+        let (kdq, kcast, kmse) = (Qwen4Nf4DequantF16Kernel::new(n, k), Qwen4F32ToF16Kernel::new(mk), Qwen4MseGradF16Kernel::new(mn));
+        let (ka, kb) = (Qwen4FusedAdamwStepKernel::new(rk), Qwen4FusedAdamwStepKernel::new(nr));
         let lc = |g, b| LaunchConfig { grid: g, block: b, shared_mem: 0 };
         let zf = |len| GpuBuffer::from_host(ctx, &vec![0.0f32; len]);
         let zh = |len| GpuBuffer::from_host(ctx, &vec![0u16; len]);
         Ok(Self {
-            m: m as i32, n: n as i32, k: k as i32, r: r as i32,
+            m: mi, n: ni, k: ki, r: ri,
             lr: 2e-4, b1: 0.9, b2: 0.999, eps: 1e-8, wd: 0.01, scale: hp.lora_scale(), step: 0,
             stream, cublas,
             dq_mod: CudaModule::from_ptx(ctx, &kdq.emit_ptx())?, cast_mod: CudaModule::from_ptx(ctx, &kcast.emit_ptx())?,
@@ -119,23 +123,17 @@ impl Qwen4QloraTensorCoreLayer {
     }
 
     /// Enqueue one full QLoRA step (dequant -> fwd -> MSE grad -> bwd dX/dA/dB -> AdamW) with ZERO host sync.
-    ///
-    /// # Errors
-    /// Returns `Err` on CUDA/cuBLAS launch failure or step overflow.
     pub fn enqueue_step_device(&mut self) -> Result<(), GpuError> {
         let (m, n, k, r, sc) = (self.m, self.n, self.k, self.r, self.scale);
         self.enqueue_forward_device()?;
-        // Device MSE grad (F32 + FP16)
         let (mut py, mut pt, mut pdy, mut pdy16, mut mse_sc) = (self.d_y.as_ptr(), self.d_t.as_ptr(), self.d_dy.as_ptr(), self.d_dy_f16.as_ptr(), 2.0f32 / (m as f32 * n as f32));
         let mut mse_a: [*mut std::ffi::c_void; 5] = [(&raw mut py).cast(), (&raw mut pt).cast(), (&raw mut pdy).cast(), (&raw mut pdy16).cast(), (&raw mut mse_sc).cast()];
         unsafe { self.stream.launch_kernel(&mut self.mse_mod, "qwen4_mse_grad_f16", &self.mse_cfg, &mut mse_a)?; }
-        // Backward: dX = dY @ W + scale * (dY @ B) @ A; dA = scale * G^T @ X; dB = scale * dY^T @ H
         self.cublas.gemm_f16_to_f32(GemmOp::NoTrans, GemmOp::NoTrans, k, m, n, 1.0, self.d_w_f16.as_ptr(), k, self.d_dy_f16.as_ptr(), n, 0.0, self.d_dx.as_ptr(), k)?;
         self.cublas.gemm_f32(GemmOp::NoTrans, GemmOp::NoTrans, r, m, n, 1.0, self.d_b.as_ptr(), r, self.d_dy.as_ptr(), n, 0.0, self.d_g.as_ptr(), r)?;
         self.cublas.gemm_f32(GemmOp::NoTrans, GemmOp::NoTrans, k, m, r, sc, self.d_a.as_ptr(), k, self.d_g.as_ptr(), r, 1.0, self.d_dx.as_ptr(), k)?;
         self.cublas.gemm_f32(GemmOp::NoTrans, GemmOp::Trans, k, r, m, sc, self.d_x.as_ptr(), k, self.d_g.as_ptr(), r, 0.0, self.d_da.as_ptr(), k)?;
         self.cublas.gemm_f32(GemmOp::NoTrans, GemmOp::Trans, r, n, m, sc, self.d_h.as_ptr(), r, self.d_dy.as_ptr(), n, 0.0, self.d_db.as_ptr(), r)?;
-        // Fused AdamW step on LoRA A & B
         self.step = self.step.checked_add(1).ok_or_else(|| GpuError::InvalidLaunchConfig("step overflow".into()))?;
         let (bc1, bc2) = Qwen4FusedAdamwStepKernel::bias_correction_inverses(self.b1, self.b2, self.step)
             .map_err(|e| GpuError::InvalidLaunchConfig(e.into()))?;
@@ -143,11 +141,7 @@ impl Qwen4QloraTensorCoreLayer {
         launch_adamw_tc(&self.stream, &mut self.opt_b_mod, &self.opt_b_cfg, &self.d_b, &self.d_db, &self.d_mb, &self.d_vb, self.lr, self.b1, self.b2, self.eps, self.wd, bc1, bc2)?;
         Ok(())
     }
-
     /// Stage `x`/`target` once, execute `steps` zero-sync Tensor Core QLoRA steps, and measure loss + wall time.
-    ///
-    /// # Errors
-    /// Returns `Err` on slice mismatch, zero steps, or CUDA/cuBLAS failure.
     pub fn run_steps_mse(&mut self, x: &[f32], target: &[f32], steps: u32) -> Result<QloraRunSummary, GpuError> {
         let (mu, nu, ku) = (self.m as usize, self.n as usize, self.k as usize);
         if steps == 0 || x.len() != mu * ku || target.len() != mu * nu {
