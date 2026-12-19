@@ -37,11 +37,14 @@ pub struct MetalMmapPlan {
 }
 
 impl MetalMmapPlan {
-    /// Round `len` up to the nearest 16 KiB Apple Silicon page boundary.
+    /// Round `len` up to the nearest 16 KiB Apple Silicon page boundary (checked against overflow).
     #[must_use]
-    pub const fn align_up_16k(len: usize) -> usize {
+    pub const fn align_up_16k(len: usize) -> Option<usize> {
         let mask = APPLE_SILICON_PAGE_BYTES - 1;
-        (len + mask) & !mask
+        match len.checked_add(mask) {
+            Some(v) => Some(v & !mask),
+            None => None,
+        }
     }
 
     /// Build and validate a zero-copy unified-memory Metal mmap plan.
@@ -66,7 +69,11 @@ impl MetalMmapPlan {
                 "metal mmap plan: base_addr 0x{base_addr:x} is not 16 KiB page-aligned"
             )));
         }
-        let aligned_buffer_bytes = Self::align_up_16k(file_bytes);
+        let aligned_buffer_bytes = Self::align_up_16k(file_bytes).ok_or_else(|| {
+            RealizarError::InvalidConfiguration(
+                "metal mmap plan: file_bytes overflow during 16 KiB alignment".into(),
+            )
+        })?;
         if aligned_buffer_bytes > recommended_max_working_set_bytes {
             return Err(RealizarError::InvalidConfiguration(format!(
                 "metal mmap plan: model ({aligned_buffer_bytes} B) exceeds Metal recommendedMaxWorkingSetSize ({recommended_max_working_set_bytes} B); fail-closed"
