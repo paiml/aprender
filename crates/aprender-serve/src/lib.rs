@@ -379,6 +379,7 @@ pub mod qwen4_b2_hc_plan;
 pub mod qwen4_b2_plan;
 pub mod qwen4_b2_session_plan;
 pub mod qwen4_b2_step_plan;
+pub mod qwen4_b4_mtp_plan;
 /// QWEN4-001 P1 CPU model assembly over `Qwen4SplitReader` and `QMat` (#8079)
 pub mod qwen4_cpu_model;
 /// Full trunk quantized CPU forward engine for `qwen4exp` split-GGUF models (#8079 Q4-1)

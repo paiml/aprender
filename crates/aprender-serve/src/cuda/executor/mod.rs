@@ -339,6 +339,7 @@ pub mod qwen4_b2_hc;
 pub mod qwen4_b2_runner;
 pub mod qwen4_b2_session;
 pub mod qwen4_b2_step;
+pub mod qwen4_b4_graph;
 /// QWEN4-001 C1-1 (#8079): streaming HC and MoE CUDA weight upload.
 #[cfg(feature = "cuda")]
 pub mod qwen4_decode_graph;
