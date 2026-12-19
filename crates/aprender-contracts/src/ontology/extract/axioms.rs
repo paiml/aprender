@@ -1,6 +1,6 @@
 //! PV-AXM-02a: Deterministic RDF/N-Triples extractor and workspace baseline checker for `pv axioms`.
 use crate::axioms::{compute_axiom_set_sha256, AxiomEntry, AxiomScanResult, AxiomScanner};
-use crate::ontology::rdf::{iri, Graph, Term, ONT_BASE, RDF_TYPE};
+use crate::ontology::rdf::{Graph, Term, ONT_BASE, RDF_TYPE};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, path::Path};
 /// Vocabulary IRI under `https://ont.paiml.dev/v1alpha1/axiom/<name>`.
@@ -23,14 +23,14 @@ fn entry_iri(e: &AxiomEntry) -> String {
 pub fn extract_axioms_graph(scan: &AxiomScanResult) -> Graph {
     let mut g = Graph::new();
     let set_iri = format!("{ONT_BASE}axiom/set/{}", scan.axiom_set_sha256);
-    g.insert(&set_iri, RDF_TYPE, iri(&axiom("AxiomSet")));
+    g.insert(&set_iri, RDF_TYPE, Term::iri(axiom("AxiomSet")));
     g.insert(&set_iri, &axiom("sha256"), Term::string(&scan.axiom_set_sha256));
     g.insert(&set_iri, &axiom("filesScanned"), Term::integer(scan.files_scanned as u64));
     g.insert(&set_iri, &axiom("entryCount"), Term::integer(scan.entries.len() as u64));
     for e in &scan.entries {
         let node = entry_iri(e);
-        g.insert(&set_iri, &axiom("hasEntry"), iri(&node));
-        g.insert(&node, RDF_TYPE, iri(&axiom("AxiomEntry")));
+        g.insert(&set_iri, &axiom("hasEntry"), Term::iri(&node));
+        g.insert(&node, RDF_TYPE, Term::iri(axiom("AxiomEntry")));
         g.insert(&node, &axiom("crate"), Term::string(&e.key.crate_name));
         g.insert(&node, &axiom("relPath"), Term::string(&e.key.rel_path));
         g.insert(&node, &axiom("symbol"), Term::string(&e.key.symbol));
