@@ -445,14 +445,14 @@ fn direct_stream_q8_0_and_bf16_3d_moe_matches_dequant_then_quantize_byte_for_byt
         "direct Q8_0 -> Q4_K must be byte-identical to dequant+quantize"
     );
 
-    // NaN Q8_0 scale must return Err cleanly.
+    // GH-186 parity: NaN Q8_0 scale clamps to 0.0 (matches gguf/dequant.rs:31-39).
     let mut bad_q8 = raw_q8.clone();
     bad_q8[0] = 0x00;
     bad_q8[1] = 0x7E; // f16 NaN
     assert!(
         direct_stream_gguf_tensor_to_q4k("blk.0.bad", 8, &bad_q8, 0, &shape, num_elems)
             .expect("some")
-            .is_err()
+            .is_ok()
     );
 
     // BF16 3D MoE parity.
@@ -640,5 +640,69 @@ fn streaming_quantize_gguf_all_zero_boundary_511_of_512_and_q8_0_lm_head() {
     assert_eq!(
         lm_q8_511[511], 1.0,
         "non-zero Q8_0 element must be preserved"
+    );
+
+    // 4. Verify valid 4-byte IEEE CRC32 footer matches AprV2StreamingWriter convention.
+    let body = &apr_q8_511[..apr_q8_511.len() - 4];
+    let footer = u32::from_le_bytes(
+        apr_q8_511[apr_q8_511.len() - 4..]
+            .try_into()
+            .expect("4-byte footer"),
+    );
+    assert_eq!(
+        footer,
+        crate::format::crc32(body),
+        "streaming GGUF->APR output must end with valid CRC32 footer"
+    );
+
+    // 5. GH-186 parity: Q8_0 tensor with non-finite f16 scale (NaN = 0x7E00) clamps to 0.0.
+    let mut q8_nan_scale = Vec::with_capacity(8 * 34);
+    for _ in 0..8 {
+        q8_nan_scale.extend_from_slice(&0x7E00u16.to_le_bytes()); // NaN f16
+        q8_nan_scale.extend_from_slice(&[5u8; 32]);
+    }
+    let t_q8_nan = GgufTensor {
+        name: "blk.0.attn_q.weight".to_string(),
+        shape: vec![256, 1],
+        dtype: GgmlType::Q8_0,
+        data: q8_nan_scale,
+    };
+    let in_q8_nan = dir.path().join("q8_nan_scale.gguf");
+    let out_q8_nan = dir.path().join("q8_nan_scale.apr");
+    let mut f4 = std::fs::File::create(&in_q8_nan).expect("create q8 nan");
+    export_tensors_to_gguf(&mut f4, &[t_q8_nan], &meta).expect("export q8 nan");
+    drop(f4);
+    streaming_quantize_gguf_to_q4k(&in_q8_nan, &out_q8_nan)
+        .expect("GH-186: non-finite Q8_0 scale must clamp to 0.0");
+    let apr_nan = std::fs::read(&out_q8_nan).expect("read q8 nan apr");
+    let rnan = AprV2Reader::from_bytes(&apr_nan).expect("parse q8 nan apr");
+    let deq_nan = rnan
+        .get_tensor_as_f32("model.layers.0.self_attn.q_proj.weight")
+        .expect("deq q8 nan");
+    assert!(
+        deq_nan.iter().all(|&v| v == 0.0),
+        "clamped Q8_0 must be 0.0"
+    );
+
+    // 6. Mid-stream error (non-finite F16 tensor) leaves NO truncated .apr or .apr.tmp on disk.
+    let mut f16_nan = Vec::with_capacity(256 * 2);
+    for _ in 0..256 {
+        f16_nan.extend_from_slice(&0x7E00u16.to_le_bytes());
+    }
+    let t_f16_nan = GgufTensor {
+        name: "blk.0.attn_q.weight".to_string(),
+        shape: vec![256, 1],
+        dtype: GgmlType::F16,
+        data: f16_nan,
+    };
+    let in_f16_nan = dir.path().join("f16_nan.gguf");
+    let out_f16_nan = dir.path().join("f16_nan.apr");
+    let mut f5 = std::fs::File::create(&in_f16_nan).expect("create f16 nan");
+    export_tensors_to_gguf(&mut f5, &[t_f16_nan], &meta).expect("export f16 nan");
+    drop(f5);
+    assert!(streaming_quantize_gguf_to_q4k(&in_f16_nan, &out_f16_nan).is_err());
+    assert!(
+        !out_f16_nan.exists() && !out_f16_nan.with_extension("apr.tmp").exists(),
+        "mid-stream error must leave no truncated .apr or .apr.tmp"
     );
 }

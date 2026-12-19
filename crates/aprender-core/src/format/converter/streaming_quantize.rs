@@ -170,8 +170,7 @@ fn dequant_gguf_chunk_to_f32(name: &str, dtype: u32, src: &[u8], dst: &mut [f32]
     use crate::format::gguf::dequant::f16_to_f32;
     if dtype == 8 {
         for (b, blk) in src.chunks_exact(34).enumerate() {
-            let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
-            if !d.is_finite() { return Err(AprenderError::FormatError { message: format!("Tensor '{name}' contains non-finite Q8_0 scale") }); }
+            let d = { let v = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]])); if v.is_finite() { v } else { 0.0 } };
             for j in 0..32 { dst[b * 32 + j] = d * f32::from(blk[2 + j] as i8); }
         }
     } else {
@@ -372,20 +371,23 @@ fn write_gguf_tensor(
     Ok(())
 }
 
-/// Stream-quantize a GGUF input directly to a Q4_K APR v2 file in ONE pass (zero tempfile!)
-/// via `GgufReader::from_file_header` + mmap + Rayon direct Q8_0/F16/BF16 -> Q4_K/F32 (Q4-VERB-03).
+#[rustfmt::skip]
+fn finalize_apr_tmp(tmp: &Path, output: &Path, mut out: std::io::BufWriter<std::fs::File>) -> Result<()> {
+    use std::io::Write;
+    let err = |k: &str, e: std::io::Error| AprenderError::FormatError { message: format!("{k} '{}': {e}", tmp.display()) };
+    out.flush().map_err(|e| err("flush", e))?; drop(out);
+    let crc = crate::format::crc32(crate::bundle::MappedFile::open(tmp).map_err(|e| AprenderError::FormatError { message: format!("crc mmap: {e}") })?.as_slice());
+    std::fs::OpenOptions::new().append(true).open(tmp).and_then(|mut f| f.write_all(&crc.to_le_bytes())).map_err(|e| err("crc", e))?;
+    std::fs::rename(tmp, output).map_err(|e| err("rename", e))
+}
+/// Stream-quantize a GGUF input directly to a Q4_K APR v2 file in ONE pass (Q4-VERB-03).
 #[rustfmt::skip]
 pub(crate) fn streaming_quantize_gguf_to_q4k(input: &Path, output: &Path) -> Result<usize> {
     use crate::format::v2::{TensorDType, TensorIndexEntry};
-    use std::io::Write;
     let reader = crate::format::gguf::GgufReader::from_file_header(input)?;
     let mapped = crate::bundle::MappedFile::open(input).map_err(|e| AprenderError::FormatError { message: format!("mmap '{}' failed: {e}", input.display()) })?;
-    #[cfg(unix)]
-    let _ = mapped.advise_sequential();
-    let param_count = reader.tensors.iter().try_fold(0u64, |acc, m| {
-        let n = m.dims.iter().try_fold(1u64, |a, &d| a.checked_mul(d)).ok_or_else(|| AprenderError::FormatError { message: format!("tensor '{}' shape overflows u64", m.name) })?;
-        acc.checked_add(n).ok_or_else(|| AprenderError::FormatError { message: "total GGUF param_count overflows u64".into() })
-    })?;
+    #[cfg(unix)] let _ = mapped.advise_sequential();
+    let param_count = reader.tensors.iter().try_fold(0u64, |acc, m| m.dims.iter().try_fold(1u64, |a, &d| a.checked_mul(d)).and_then(|n| acc.checked_add(n)).ok_or_else(|| AprenderError::FormatError { message: format!("tensor '{}' param_count overflows u64", m.name) }))?;
     let meta = build_gguf_streaming_q4k_metadata(&reader, param_count);
     let has_embed = reader.tensors.iter().any(|t| matches!(Architecture::Qwen2.map_name(&t.name).as_str(), "model.embed_tokens.weight" | "embed_tokens.weight" | "token_embd.weight"));
     let lm_head_src = reader.tensors.iter().find(|t| matches!(Architecture::Qwen2.map_name(&t.name).as_str(), "lm_head.weight" | "output.weight"));
@@ -404,13 +406,14 @@ pub(crate) fn streaming_quantize_gguf_to_q4k(input: &Path, output: &Path) -> Res
         if synth { entries.push(TensorIndexEntry::new("lm_head.weight", TensorDType::F32, shape.clone(), offset, size as u64)); offset += align_64_u64(size as u64); }
         plan.push((t, canonical, shape, num_elems, quant, size, synth));
     }
-    let (written, mut out) = (entries.len(), write_apr_v2_prefix(output, &meta, entries)?);
+    let (written, tmp) = (entries.len(), output.with_extension("apr.tmp"));
+    let mut out = write_apr_v2_prefix(&tmp, &meta, entries)?;
     for (t, canonical, shape, num_elems, quant, size, synth) in &plan {
-        write_gguf_tensor(&reader, t, canonical, mapped.as_slice(), *quant, shape, *num_elems, *size, &mut out)?;
-        if *synth { write_gguf_tensor(&reader, t, "lm_head.weight", mapped.as_slice(), false, shape, *num_elems, *size, &mut out)?; }
+        write_gguf_tensor(&reader, t, canonical, mapped.as_slice(), *quant, shape, *num_elems, *size, &mut out)
+            .and_then(|()| if *synth { write_gguf_tensor(&reader, t, "lm_head.weight", mapped.as_slice(), false, shape, *num_elems, *size, &mut out) } else { Ok(()) })
+            .inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })?;
     }
-    out.flush().map_err(|e| AprenderError::FormatError { message: format!("flush '{}': {e}", output.display()) })?;
-    Ok(written)
+    finalize_apr_tmp(&tmp, output, out).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })?; Ok(written)
 }
 
 /// Check whether the input file qualifies for the streaming Q4K path.
