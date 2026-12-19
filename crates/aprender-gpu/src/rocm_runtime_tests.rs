@@ -68,17 +68,19 @@ fn mhw_rocm_03_hsaco_disk_cache_miss_hit_empty_and_traversal_guards() {
     assert_eq!(r1, payload);
     assert_eq!(r2, payload);
 
-    // Blocking final path with a directory must fail closed on rename without leaving orphan tmp
+    // Blocking final path with a directory fails closed on std::fs::read (EISDIR at any UID incl. root,
+    // killing unwrap_or_default on read) without leaving orphan tmp
     let key_ren = RocmHsacoCacheKey::new("gfx1100", 60202, &sha).expect("key_ren");
     std::fs::create_dir_all(key_ren.cache_path(&dir)).expect("mkdir blocking final");
-    assert!(cache
+    let rd_err = cache
         .load_or_compile(&key_ren, || Ok(payload.clone()))
-        .is_err());
+        .expect_err("dir at cache path must fail read");
+    assert!(rd_err.contains("read failed"), "got: {rd_err}");
     let has_tmp = std::fs::read_dir(&dir)
         .expect("read dir")
         .filter_map(|e| e.ok())
         .any(|e| e.file_name().to_string_lossy().contains(".tmp."));
-    assert!(!has_tmp, "orphan tmp file left after rename failure");
+    assert!(!has_tmp, "orphan tmp file left after read failure");
 
     // Blocking tmp path with a directory fails closed without creating final file (kills direct fs::write)
     let key_tmp = RocmHsacoCacheKey::new("gfx1100", 60203, &sha).expect("key_tmp");
@@ -89,24 +91,21 @@ fn mhw_rocm_03_hsaco_disk_cache_miss_hit_empty_and_traversal_guards() {
         .is_err());
     assert!(!key_tmp.cache_path(&dir).exists());
 
-    // Unreadable cache file fails closed on std::fs::read (kills unwrap_or_default)
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let key_rd = RocmHsacoCacheKey::new("gfx1100", 60204, &sha).expect("key_rd");
-        let rd_path = key_rd.cache_path(&dir);
-        std::fs::write(&rd_path, &payload).expect("write rd file");
-        std::fs::set_permissions(&rd_path, std::fs::Permissions::from_mode(0o000))
-            .expect("chmod 000");
-        if std::fs::read(&rd_path).is_err() {
-            assert!(cache
-                .load_or_compile(&key_rd, || Ok(payload.clone()))
-                .is_err());
-        } else {
-            eprintln!("SKIP chmod-000 read-error test: running with root/CAP_DAC_OVERRIDE");
-        }
-        let _ = std::fs::set_permissions(&rd_path, std::fs::Permissions::from_mode(0o644));
-    }
+    // Create final dir inside compile() so read check passes (miss) and rename fails closed + cleans tmp
+    let key_ren2 = RocmHsacoCacheKey::new("gfx1100", 60204, &sha).expect("key_ren2");
+    let ren_path = key_ren2.cache_path(&dir);
+    let ren_err = cache
+        .load_or_compile(&key_ren2, || {
+            std::fs::create_dir_all(&ren_path).expect("mkdir race dir");
+            Ok(payload.clone())
+        })
+        .expect_err("dir created before rename must fail atomic rename");
+    assert!(ren_err.contains("atomic rename failed"), "got: {ren_err}");
+    let has_tmp2 = std::fs::read_dir(&dir)
+        .expect("read dir")
+        .filter_map(|e| e.ok())
+        .any(|e| e.file_name().to_string_lossy().contains(".tmp."));
+    assert!(!has_tmp2, "orphan tmp file left after rename failure");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

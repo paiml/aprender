@@ -79,7 +79,7 @@ impl HsacoDiskCache {
         F: FnOnce() -> Result<Vec<u8>, String>,
     {
         let path = key.cache_path(&self.cache_dir);
-        if path.is_file() {
+        if path.exists() {
             let bytes =
                 std::fs::read(&path).map_err(|e| format!("rocm hsaco cache: read failed: {e}"))?;
             if !bytes.is_empty() {
