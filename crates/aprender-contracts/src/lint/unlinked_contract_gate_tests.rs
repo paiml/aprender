@@ -696,19 +696,27 @@ pub fn grouped_crate_std() -> i32 { 0 }
 
 #[contract("demo-v1", equation = "m5")]
 pub fn depth2_crate_std() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "m6")]
+pub fn mixed_glob_std() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "m7")]
+pub fn nonglob_crate_ok() -> i32 { 0 }
 "#,
     )
     .unwrap();
 
-    // S-1: trailing `use` inside plain block `{ call(); use std::cmp::...; }`
-    // S-2: trailing `use` inside inline `mod { fn t() { call(); } use std::cmp::...; }`
-    // F-4/S-3/S-4: grouped globs `use super::{*};`, `use crate::{*};`, and depth-2 `use crate::*;` (pins parents.first() != last())
+    // S-1..S-6: trailing use in mod/block, grouped super/crate globs, depth-2 crate glob,
+    // S-5: `use crate::{other, *}` (kills any->all in has_glob Group arm)
+    // S-6: non-glob `use crate::other;` must NOT inherit root std scope (kills dropping `&& has_glob`)
     std::fs::write(
         root.join("crates/demo/tests/s1_s2_f4.rs"),
         r#"
 use std::cmp::grouped_glob_std;
 use std::cmp::grouped_crate_std;
 use std::cmp::depth2_crate_std;
+use std::cmp::mixed_glob_std;
+use std::cmp::nonglob_crate_ok;
 
 mod m_grouped {
     use super::{*};
@@ -728,6 +736,18 @@ mod depth1 {
         #[test]
         fn t() { let _ = depth2_crate_std(1, 2); }
     }
+}
+
+mod m_mixed_glob {
+    use crate::{other_item, *};
+    #[test]
+    fn t() { let _ = mixed_glob_std(1, 2); }
+}
+
+mod m_nonglob_crate {
+    use crate::other_item;
+    #[test]
+    fn t() { let _ = nonglob_crate_ok(); }
 }
 
 mod m_trailing {
@@ -752,12 +772,14 @@ fn blk_trailing() {
     let msgs: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
     assert_eq!(
         findings.len(),
-        5,
-        "all 5 must be unlinked (grouped super/crate globs + depth-2 crate glob + mod/block trailing use); got: {msgs:?}"
+        6,
+        "all 6 std-imported fns must be unlinked and nonglob_crate_ok must be linked; got: {msgs:?}"
     );
     assert!(msgs.iter().any(|m| m.contains("mod_trailing_std")));
     assert!(msgs.iter().any(|m| m.contains("blk_trailing_std")));
     assert!(msgs.iter().any(|m| m.contains("grouped_glob_std")));
     assert!(msgs.iter().any(|m| m.contains("grouped_crate_std")));
     assert!(msgs.iter().any(|m| m.contains("depth2_crate_std")));
+    assert!(msgs.iter().any(|m| m.contains("mixed_glob_std")));
+    assert!(!msgs.iter().any(|m| m.contains("nonglob_crate_ok")));
 }
