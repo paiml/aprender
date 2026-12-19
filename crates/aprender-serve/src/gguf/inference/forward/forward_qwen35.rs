@@ -298,7 +298,7 @@ mod gdn_wasm_simd;
 /// One value head of [`delta_rule_recurrence_gqa`] for one token: `s_h` is that head's
 /// `head_v_dim × head_k_dim` state and `out_h` its `head_v_dim` outputs. The per-token path and
 /// the batched prefill's per-head walk (#4228) both run this body, so their arithmetic is the same.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, unreachable_code)]
 #[inline]
 pub(crate) fn delta_rule_head(
     q_h: &[f32],
@@ -318,48 +318,44 @@ pub(crate) fn delta_rule_head(
         );
         return;
     }
+    let head_v_dim = out_h.len();
+    // 1. S_h *= exp(gate_val)
+    let exp_gate = gate_val.exp();
+    for s in s_h.iter_mut() {
+        *s *= exp_gate;
+    }
 
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-    {
-        let head_v_dim = out_h.len();
-        // 1. S_h *= exp(gate_val)
-        let exp_gate = gate_val.exp();
-        for s in s_h.iter_mut() {
-            *s *= exp_gate;
+    // 2. delta = (v_h - S_h^T * k_h) * beta_val
+    // Note: s_h[j * head_k_dim + i] is S[i][j].
+    // So row j of s_h in memory is column j of S.
+    // sum = dot(row j of s_h, k_h)
+    let mut delta = vec![0.0; head_v_dim];
+    for j in 0..head_v_dim {
+        let row_j = &s_h[j * head_k_dim..(j + 1) * head_k_dim];
+        let mut sum = 0.0;
+        for i in 0..head_k_dim {
+            sum += row_j[i] * k_h[i];
         }
+        delta[j] = (v_h[j] - sum) * beta_val;
+    }
 
-        // 2. delta = (v_h - S_h^T * k_h) * beta_val
-        // Note: s_h[j * head_k_dim + i] is S[i][j].
-        // So row j of s_h in memory is column j of S.
-        // sum = dot(row j of s_h, k_h)
-        let mut delta = vec![0.0; head_v_dim];
-        for j in 0..head_v_dim {
-            let row_j = &s_h[j * head_k_dim..(j + 1) * head_k_dim];
-            let mut sum = 0.0;
-            for i in 0..head_k_dim {
-                sum += row_j[i] * k_h[i];
-            }
-            delta[j] = (v_h[j] - sum) * beta_val;
+    // 3. S_h += k_h * delta^T
+    for j in 0..head_v_dim {
+        let row_j = &mut s_h[j * head_k_dim..(j + 1) * head_k_dim];
+        let d_j = delta[j];
+        for i in 0..head_k_dim {
+            row_j[i] += k_h[i] * d_j;
         }
+    }
 
-        // 3. S_h += k_h * delta^T
-        for j in 0..head_v_dim {
-            let row_j = &mut s_h[j * head_k_dim..(j + 1) * head_k_dim];
-            let d_j = delta[j];
-            for i in 0..head_k_dim {
-                row_j[i] += k_h[i] * d_j;
-            }
+    // 4. out_h = S_h^T * q_h * scale
+    for j in 0..head_v_dim {
+        let row_j = &s_h[j * head_k_dim..(j + 1) * head_k_dim];
+        let mut sum = 0.0;
+        for i in 0..head_k_dim {
+            sum += row_j[i] * q_h[i];
         }
-
-        // 4. out_h = S_h^T * q_h * scale
-        for j in 0..head_v_dim {
-            let row_j = &s_h[j * head_k_dim..(j + 1) * head_k_dim];
-            let mut sum = 0.0;
-            for i in 0..head_k_dim {
-                sum += row_j[i] * q_h[i];
-            }
-            out_h[j] = sum * scale;
-        }
+        out_h[j] = sum * scale;
     }
 }
 
