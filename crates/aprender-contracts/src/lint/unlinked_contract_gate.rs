@@ -6,9 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use syn::visit::{self, Visit};
 use syn::{Attribute, ExprMethodCall, FnArg, Macro};
-/// Gate name under `pv lint`.
+/// Gate name and rule ID (`PV-AXM-05`).
 pub const GATE: &str = "unlinked-contracts";
-/// Stable rule identifier (Rattle-Rigor Plan v2.0).
 pub const RULE_ID: &str = "PV-AXM-05";
 /// A library `#[contract]` function discovered by AST walk.
 #[rustfmt::skip]
