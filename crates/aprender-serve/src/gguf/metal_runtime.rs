@@ -65,26 +65,29 @@ pub fn metal_kernel_manifest() -> [MetalKernelEntry; 7] {
     ]
 }
 
-fn has_exact_kernel_decl(source: &str, symbol: &str) -> bool {
-    if symbol.is_empty()
-        || !symbol
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        return false;
+#[rustfmt::skip]
+fn strip_msl_comments(source: &str) -> String {
+    let (sb, mut i, mut out) = (source.as_bytes(), 0, Vec::with_capacity(source.len()));
+    while i < sb.len() {
+        let pair = sb.get(i..i + 2);
+        if pair == Some(b"//") { while i < sb.len() && sb[i] != b'\n' { i += 1; } }
+        else if pair == Some(b"/*") { i += 2; while sb.get(i..i + 2).is_some_and(|p| p != b"*/") { i += 1; } i = (i + 2).min(sb.len()); out.push(b' '); }
+        else { out.push(sb[i]); i += 1; }
     }
-    let decl = format!("kernel void {symbol}");
-    let mut rest = source;
-    while let Some(pos) = rest.find(&decl) {
-        let after = &rest[pos + decl.len()..];
-        if after
-            .as_bytes()
-            .first()
-            .is_some_and(|&b| b == b'(' || b.is_ascii_whitespace())
-        {
-            return true;
-        }
-        rest = after;
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[rustfmt::skip]
+fn has_exact_kernel_decl(source: &str, symbol: &str) -> bool {
+    if symbol.is_empty() || !symbol.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') { return false; }
+    let text = strip_msl_comments(source);
+    let (decl, bytes, mut off) = (format!("kernel void {symbol}"), text.as_bytes(), 0);
+    while let Some(rel) = text[off..].find(&decl) {
+        let (start, end) = (off + rel, off + rel + decl.len());
+        let before_ok = start == 0 || !matches!(bytes[start - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_');
+        let after_ok = bytes.get(end).is_some_and(|&c| c == b'(' || c.is_ascii_whitespace());
+        if before_ok && after_ok { return true; }
+        off = end;
     }
     false
 }
