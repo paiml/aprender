@@ -3,42 +3,68 @@ use crate::surface;
 use clap::Parser;
 
 #[test]
-fn classify_invocation_covers_key_verbs() {
+fn classify_invocation_and_surface_agree_across_all_classes() {
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
-            let cli = crate::Cli::try_parse_from(["apr", "list"]).expect("parse list");
-            assert_eq!(classify_invocation(&cli.command), InvocationClass::NoModel);
-
-            let cli = crate::Cli::try_parse_from(["apr", "surface"]).expect("parse surface");
-            assert_eq!(classify_invocation(&cli.command), InvocationClass::NoModel);
-
-            let cli = crate::Cli::try_parse_from(["apr", "mcp"]).expect("parse mcp");
-            assert_eq!(
-                classify_invocation(&cli.command),
-                InvocationClass::ModelExecute(VerbCapability::Supported)
-            );
-
-            let cli = crate::Cli::try_parse_from(["apr", "inspect", "model.gguf"])
-                .expect("parse inspect");
-            assert_eq!(
-                classify_invocation(&cli.command),
-                InvocationClass::ModelInspect
-            );
-
-            let cli =
-                crate::Cli::try_parse_from(["apr", "embed", "model.gguf"]).expect("parse embed");
-            assert_eq!(
-                classify_invocation(&cli.command),
-                InvocationClass::ModelExecute(VerbCapability::RefusedByKind)
-            );
-
-            let cli =
-                crate::Cli::try_parse_from(["apr", "tune", "model.gguf"]).expect("parse tune");
-            assert_eq!(
-                classify_invocation(&cli.command),
-                InvocationClass::ModelExecute(VerbCapability::PlannerOnly)
-            );
+            let s = surface::emit();
+            let cases: &[(&[&str], &str, InvocationClass)] = &[
+                (&["apr", "list"], "list", InvocationClass::NoModel),
+                (&["apr", "surface"], "surface", InvocationClass::NoModel),
+                (
+                    &["apr", "mcp"],
+                    "mcp",
+                    InvocationClass::ModelExecute(VerbCapability::Supported),
+                ),
+                (
+                    &["apr", "inspect", "model.gguf"],
+                    "inspect",
+                    InvocationClass::ModelInspect,
+                ),
+                (
+                    &["apr", "rm", "model.gguf"],
+                    "rm",
+                    InvocationClass::ModelInspect,
+                ),
+                (
+                    &[
+                        "apr",
+                        "quant-preservation-lint",
+                        "--reference",
+                        "ref.gguf",
+                        "--requant",
+                        "req.gguf",
+                    ],
+                    "quant-preservation-lint",
+                    InvocationClass::ModelInspect,
+                ),
+                (
+                    &["apr", "embed", "model.gguf"],
+                    "embed",
+                    InvocationClass::ModelExecute(VerbCapability::RefusedByKind),
+                ),
+                (
+                    &["apr", "tune", "model.gguf"],
+                    "tune",
+                    InvocationClass::ModelExecute(VerbCapability::PlannerOnly),
+                ),
+            ];
+            for (argv, key, expected) in cases {
+                let cli = crate::Cli::try_parse_from(*argv).expect(key);
+                let got = classify_invocation(&cli.command);
+                assert_eq!(got, *expected, "classify_invocation mismatch for {key}");
+                let entry = s.command(&[key]).expect(key);
+                assert_eq!(
+                    entry.invocation_class,
+                    got.as_str(),
+                    "surface invocation_class diverged from classify_invocation for {key}"
+                );
+                assert_eq!(
+                    entry.capability,
+                    got.capability().as_str(),
+                    "surface capability diverged from classify_invocation for {key}"
+                );
+            }
         })
         .expect("spawn thread")
         .join()

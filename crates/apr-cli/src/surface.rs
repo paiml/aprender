@@ -270,9 +270,8 @@ fn walk(
         .filter(|a| !a.is_global_set())
         .map(|a| arg_entry(a, built, cmd))
         .collect();
-    let has_model_arg = args.iter().any(|a| a.role == "model");
     let (inv_class, supports_resident_endpoint) =
-        crate::invocation_classify::classify_surface_command(&path, has_model_arg);
+        crate::invocation_classify::classify_surface_command(&path, is_foreign);
     out.push(CommandEntry {
         key: path.join(" "),
         path: path.clone(),

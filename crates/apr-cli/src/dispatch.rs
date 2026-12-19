@@ -5,6 +5,8 @@ fn dispatch_core_command(cli: &Cli) -> Option<Result<(), CliError>> {
     contract_pre_side_effect_classification!();
     contract_pre_dispatch_completeness!();
     contract_pre_output_format_fidelity!();
+    // UMD-02: classify every incoming command through the exhaustive classifier.
+    let _invocation_class = crate::invocation_classify::classify_invocation(cli.command.as_ref());
     // #3745 S1: the gate input, answered before any command that loads a model.
     if matches!(cli.command.as_ref(), Commands::Surface) {
         return Some(crate::surface::run());
@@ -104,9 +106,7 @@ fn dispatch_sibling_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
         Commands::Plot(args) => Some(plot_result(args, cli.json, cli.quiet)),
         Commands::Readme(action) => Some(readme_result(action)),
         #[cfg(feature = "visualization")]
-        Commands::Map(MapCommand::Bundle(args)) => {
-            Some(map_bundle_result(args, cli.json))
-        }
+        Commands::Map(MapCommand::Bundle(args)) => Some(map_bundle_result(args, cli.json)),
         Commands::Bio(command) => Some(crate::commands::bio::run(command, cli.json, cli.quiet)),
         Commands::Project(command) => Some(crate::commands::project::run(command, cli.json)),
         _ => None,
@@ -215,8 +215,7 @@ fn plot_result(
     }
     let env = trueno_viz::plot_cli::Env::from_process();
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-    trueno_viz::plot_cli::cli::run(args, &env, &mut out, &mut err)
-        .map_err(plot_error_to_cli)
+    trueno_viz::plot_cli::cli::run(args, &env, &mut out, &mut err).map_err(plot_error_to_cli)
 }
 
 /// Keep `plot_cli`'s usage/failed split (PMAT-7082) on apr's existing exit codes: a command the verb
@@ -465,37 +464,37 @@ fn dispatch_runtime_commands(cli: &Cli) -> Option<Result<(), CliError>> {
 fn dispatch_run_command(cli: &Cli) -> Option<Result<(), CliError>> {
     let Commands::Run {
         source,
-            positional_prompt,
-            input,
-            prompt,
-            max_tokens,
-            stream,
-            language,
-            task,
-            format,
-            no_gpu,
-            gpu,
-            revalidate,
-            offline,
-            benchmark,
-            trace,
-            trace_steps,
-            trace_verbose,
-            trace_output,
-            trace_level,
-            trace_payload,
-            profile,
-            temperature,
-            top_k,
-            top_p,
-            seed,
-            repeat_penalty,
-            repeat_last_n,
-            logprobs,
-            chat,
-            split_prompt,
-            batch_jsonl,
-            verbose,
+        positional_prompt,
+        input,
+        prompt,
+        max_tokens,
+        stream,
+        language,
+        task,
+        format,
+        no_gpu,
+        gpu,
+        revalidate,
+        offline,
+        benchmark,
+        trace,
+        trace_steps,
+        trace_verbose,
+        trace_output,
+        trace_level,
+        trace_payload,
+        profile,
+        temperature,
+        top_k,
+        top_p,
+        seed,
+        repeat_penalty,
+        repeat_last_n,
+        logprobs,
+        chat,
+        split_prompt,
+        batch_jsonl,
+        verbose,
         backend: BackendArg { backend },
         thinking,
         json_schema,
@@ -516,11 +515,10 @@ fn dispatch_run_command(cli: &Cli) -> Option<Result<(), CliError>> {
     }
     request_f2_revalidate(*revalidate);
     // Above the `batch_jsonl` early return below (see `run_accel_plan`).
-    let (effective_no_gpu, accel_forced) =
-        match run_accel_plan(*gpu, *no_gpu, backend.as_deref()) {
-            Ok(plan) => plan,
-            Err(e) => return Some(Err(e)),
-        };
+    let (effective_no_gpu, accel_forced) = match run_accel_plan(*gpu, *no_gpu, backend.as_deref()) {
+        Ok(plan) => plan,
+        Err(e) => return Some(Err(e)),
+    };
 
     // Batch JSONL mode: load model once, process all prompts
     #[cfg(feature = "inference")]
@@ -541,7 +539,9 @@ fn dispatch_run_command(cli: &Cli) -> Option<Result<(), CliError>> {
 
     // GH-240: merge global --json flag into output format
     let effective_format = if cli.json { "json" } else { format.as_str() };
-    let trace_steps = trace_steps.as_deref().map(batuta_common::cli_roles::strings);
+    let trace_steps = trace_steps
+        .as_deref()
+        .map(batuta_common::cli_roles::strings);
     Some(dispatch_run(
         source,
         positional_prompt.as_ref().map(PromptText::as_string),
@@ -787,8 +787,17 @@ fn dispatch_inspection_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             min_score,
             checksum,
         } => {
-            let (q, s, ms, j, sc, cs) = (*quality, *strict, *min_score, cli.json, cli.skip_contract, *checksum);
-            crate::pipe::with_stdin_support(file, |p| validate::run_with_checksum(p, q, s, ms, j, sc, cs))
+            let (q, s, ms, j, sc, cs) = (
+                *quality,
+                *strict,
+                *min_score,
+                cli.json,
+                cli.skip_contract,
+                *checksum,
+            );
+            crate::pipe::with_stdin_support(file, |p| {
+                validate::run_with_checksum(p, q, s, ms, j, sc, cs)
+            })
         }
 
         Commands::ValidateManifest {
@@ -913,8 +922,17 @@ fn dispatch_trace_command(cli: &Cli) -> Result<(), CliError> {
             | TraceSubcommand::Attach { .. }),
         ) => return trace::run_renacer(sub),
         Some(TraceSubcommand::Model {
-            file: f, layer: l, reference: r, json: j, verbose: v, payload: p,
-            diff: d, interactive: i, save_tensor: st, save_tensor_dir: sd, save_tensor_layers: sl,
+            file: f,
+            layer: l,
+            reference: r,
+            json: j,
+            verbose: v,
+            payload: p,
+            diff: d,
+            interactive: i,
+            save_tensor: st,
+            save_tensor_dir: sd,
+            save_tensor_layers: sl,
         }) => (f, l, r, *j, *v, *p, *d, *i, st, sd, sl),
         None => {
             let f = file.as_ref().ok_or_else(|| {
@@ -922,7 +940,19 @@ fn dispatch_trace_command(cli: &Cli) -> Result<(), CliError> {
                     "apr trace requires a model <FILE> or subcommand (model, exec, syscall, attach)".into(),
                 )
             })?;
-            (f, layer, reference, *json, *verbose, *payload, *diff, *interactive, save_tensor, save_tensor_dir, save_tensor_layers)
+            (
+                f,
+                layer,
+                reference,
+                *json,
+                *verbose,
+                *payload,
+                *diff,
+                *interactive,
+                save_tensor,
+                save_tensor_dir,
+                save_tensor_layers,
+            )
         }
     };
     let r = crate::error::resolve_model_path(f)?;
@@ -934,7 +964,16 @@ fn dispatch_trace_command(cli: &Cli) -> Result<(), CliError> {
     }
     #[cfg(not(feature = "inference"))]
     let _ = (st, sd, sl);
-    trace::run(&r, l.as_deref(), rf.as_deref(), j || cli.json, v || cli.verbose, p, d, i)
+    trace::run(
+        &r,
+        l.as_deref(),
+        rf.as_deref(),
+        j || cli.json,
+        v || cli.verbose,
+        p,
+        d,
+        i,
+    )
 }
 
 /// Dispatch diagnostic commands: trace, tensors, diff.
@@ -1293,43 +1332,41 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             gpu_share,
             profile: _,
             recipe: _,
-        }) => {
-            finetune::run(
-                file.as_deref(),
-                method,
-                *rank,
-                *vram,
-                *plan,
-                data.as_deref(),
-                output.as_deref(),
-                adapter.as_deref(),
-                *merge,
-                *epochs,
-                *learning_rate,
-                model_size.as_deref(),
-                task.as_deref(),
-                *num_classes,
-                checkpoint_format,
-                *oversample,
-                *max_seq_len,
-                *quantize_nf4,
-                gpus.as_deref(),
-                gpu_backend,
-                role.as_deref(),
-                bind.as_deref(),
-                coordinator.as_deref(),
-                *expect_workers,
-                *wait_gpu,
-                &batuta_common::cli_roles::strings(adapters),
-                adapters_config.as_deref(),
-                cli.json,
-                *experimental_mps,
-                *gpu_share,
-                *lora_alpha,
-                *lora_dropout,
-                target_modules.as_deref(),
-            )
-        }
+        }) => finetune::run(
+            file.as_deref(),
+            method,
+            *rank,
+            *vram,
+            *plan,
+            data.as_deref(),
+            output.as_deref(),
+            adapter.as_deref(),
+            *merge,
+            *epochs,
+            *learning_rate,
+            model_size.as_deref(),
+            task.as_deref(),
+            *num_classes,
+            checkpoint_format,
+            *oversample,
+            *max_seq_len,
+            *quantize_nf4,
+            gpus.as_deref(),
+            gpu_backend,
+            role.as_deref(),
+            bind.as_deref(),
+            coordinator.as_deref(),
+            *expect_workers,
+            *wait_gpu,
+            &batuta_common::cli_roles::strings(adapters),
+            adapters_config.as_deref(),
+            cli.json,
+            *experimental_mps,
+            *gpu_share,
+            *lora_alpha,
+            *lora_dropout,
+            target_modules.as_deref(),
+        ),
         Commands::ModelOps(ModelOpsCommands::Prune {
             file,
             method,
@@ -1537,7 +1574,8 @@ mod batch_jsonl_logprobs_4026 {
     #[cfg(feature = "visualization")]
     #[test]
     fn plot_usage_error_exits_5() {
-        let e = crate::plot_error_to_cli(trueno_viz::plot_cli::PlotError::Usage("unknown key".into()));
+        let e =
+            crate::plot_error_to_cli(trueno_viz::plot_cli::PlotError::Usage("unknown key".into()));
         assert_eq!(e.exit_code_value(), 5, "{e}");
         assert!(e.to_string().contains("plot: unknown key"), "{e}");
     }
@@ -1545,7 +1583,9 @@ mod batch_jsonl_logprobs_4026 {
     #[cfg(feature = "visualization")]
     #[test]
     fn plot_failure_exits_4() {
-        let e = crate::plot_error_to_cli(trueno_viz::plot_cli::PlotError::Failed("cannot read x.csv".into()));
+        let e = crate::plot_error_to_cli(trueno_viz::plot_cli::PlotError::Failed(
+            "cannot read x.csv".into(),
+        ));
         assert_eq!(e.exit_code_value(), 4, "{e}");
         assert!(e.to_string().contains("plot: cannot read x.csv"), "{e}");
     }
