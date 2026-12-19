@@ -86,10 +86,12 @@ pub use elementwise::{
 pub use fused::{
     FusedGateUpKernel, FusedGemmBiasGeluKernel, FusedQKVKernel, Qwen4FusedAdamwStepKernel,
     Qwen4FusedLoraGradAbKernel, Qwen4FusedNf4LoraBackwardKernel, Qwen4FusedNf4LoraKernel,
-    Qwen4HcCombinePleKernel, Qwen4HcDownInjectKernel, Qwen4HcUpMixKernel,
-    Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel,
+    Qwen4HcCombinePleKernel, Qwen4HcDownInjectKernel, Qwen4HcUpMixKernel, Qwen4InitStreamsKernel,
+    Qwen4MoeIndirectDownShared2Kernel, Qwen4MoeIndirectDownSharedKernel,
+    Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwiglu2Kernel,
     Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel,
-    Qwen4MoeRouterKernel,
+    Qwen4MoeRouterKernel, Qwen4Q8_0Gemv1Kernel, Qwen4Q8_0Gemv2Kernel, Qwen4Q8_0Gemv2SmallNKernel,
+    Qwen4SharedExpGateUpSwiglu2Kernel,
 };
 pub use gdn::{
     CausalConv1dSiluKernel, DecodeAttention256Kernel, DeltaRuleRecurrenceKernel,
