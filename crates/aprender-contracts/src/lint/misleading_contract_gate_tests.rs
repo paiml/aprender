@@ -348,10 +348,16 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
     assert!(rs_errs[0].message.contains("unreadable directory"));
 
     // Root-independent, deterministic ENOTDIR through the REAL public dir-gate entrypoint:
-    // placing a regular file at `root/src` causes `collect_rs_files` to fail with ENOTDIR at any euid.
+    // placing a regular file at `root/src` causes `collect_rs_files` to fail with ENOTDIR at any euid;
+    // adding a YAML warning finding (`Warning` severity) alongside it pins `*errors = em.len()` vs `findings.len()`.
     let enotdir_ws = tempfile::tempdir().unwrap();
     let ec = enotdir_ws.path().join("contracts");
     std::fs::create_dir_all(&ec).unwrap();
+    std::fs::write(
+        ec.join("warn.yaml"),
+        "equations:\n  e1:\n    postconditions:\n      - \"x > 0\"\n",
+    )
+    .unwrap();
     std::fs::write(enotdir_ws.path().join("src"), b"not a directory").unwrap();
     let (eg, ef) = run_misleading_contract_dir_gate(&ec);
     assert!(!eg.passed);
@@ -370,12 +376,15 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
     }
     assert_eq!(
         ef.len(),
-        1,
-        "expected ENOTDIR finding through dir gate: {ef:?}"
+        2,
+        "expected 1 Warning + 1 ENOTDIR Error through dir gate: {ef:?}"
     );
-    assert_eq!(ef[0].severity, RuleSeverity::Error);
-    assert_eq!(ef[0].rule_id, RULE_ID);
-    assert!(ef[0].message.contains("unreadable directory"));
+    let enotdir_err = ef
+        .iter()
+        .find(|f| f.severity == RuleSeverity::Error)
+        .expect("expected ENOTDIR Error finding");
+    assert_eq!(enotdir_err.rule_id, RULE_ID);
+    assert!(enotdir_err.message.contains("unreadable directory"));
 
     // Dangling symlink at `root/src` must also fail closed (kills symlink_metadata -> exists).
     #[cfg(unix)]
