@@ -47,15 +47,15 @@ pub fn raw_fn() {
     );
     let literal_keys: Vec<String> = scan.entries.iter().map(canonical_axiom_key).collect();
     assert!(
-        literal_keys.contains(&"demo\tsrc/lib.rs\tc_fn\tffi_extern".to_string()),
+        literal_keys.contains(&"demo\tsrc/lib.rs\textern::C::c_hook\tffi_extern".to_string()),
         "literal_keys: {literal_keys:?}"
     );
     assert!(
-        literal_keys.contains(&"demo\tsrc/lib.rs\tf\tunsafe_block".to_string()),
+        literal_keys.contains(&"demo\tsrc/lib.rs\tsafe_fn\tunsafe_block".to_string()),
         "literal_keys: {literal_keys:?}"
     );
     assert!(
-        literal_keys.contains(&"demo\tsrc/lib.rs\tg\tunsafe_block".to_string()),
+        literal_keys.contains(&"demo\tsrc/lib.rs\traw_fn\tunsafe_block".to_string()),
         "literal_keys: {literal_keys:?}"
     );
 
@@ -194,11 +194,62 @@ pub fn raw_fn() {
     let empty = parse_axiom_baseline("# empty\n\n");
     assert_eq!(diff_unledgered_axioms(&scan, &empty).len(), 3);
     let full = parse_axiom_baseline(
-        "demo\tsrc/lib.rs\tc_fn\tffi_extern\n\
-         demo\tsrc/lib.rs\tf\tunsafe_block\n\
-         demo\tsrc/lib.rs\tg\tunsafe_block\n",
+        "demo\tsrc/lib.rs\textern::C::c_hook\tffi_extern\n\
+         demo\tsrc/lib.rs\tsafe_fn\tunsafe_block\n\
+         demo\tsrc/lib.rs\traw_fn\tunsafe_block\n",
     );
     assert!(diff_unledgered_axioms(&scan, &full).is_empty());
+}
+
+#[test]
+fn scans_multi_crate_workspace_skips_non_crates_and_dedups_sorted_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let crates_dir = dir.path().join("crates");
+    // Two real crates (zeta has 1 unsafe, alpha has 2 unsafe in same fn -> duplicate canonical key)
+    std::fs::create_dir_all(crates_dir.join("zeta/src")).unwrap();
+    std::fs::write(
+        crates_dir.join("zeta/Cargo.toml"),
+        "[package]\nname = \"zeta\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        crates_dir.join("zeta/src/lib.rs"),
+        "pub fn z_fn() { unsafe { core::hint::black_box(1); } }\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(crates_dir.join("alpha/src")).unwrap();
+    std::fs::write(
+        crates_dir.join("alpha/Cargo.toml"),
+        "[package]\nname = \"alpha\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        crates_dir.join("alpha/src/lib.rs"),
+        "pub fn dup_fn() { unsafe { core::hint::black_box(1); } unsafe { core::hint::black_box(2); } }\n",
+    )
+    .unwrap();
+    // Non-crate directory (no Cargo.toml) + regular file under crates/ -> both must be skipped
+    std::fs::create_dir_all(crates_dir.join("not_a_crate/src")).unwrap();
+    std::fs::write(
+        crates_dir.join("not_a_crate/src/lib.rs"),
+        "pub fn ghost() { unsafe { core::hint::black_box(3); } }\n",
+    )
+    .unwrap();
+    std::fs::write(crates_dir.join("stray.txt"), "not a directory").unwrap();
+
+    let (scan, crates) = scan_workspace_axioms(dir.path()).expect("scan multi-crate");
+    assert_eq!(crates, 2);
+    assert_eq!(scan.files_scanned, 2);
+    assert_eq!(scan.entries.len(), 3);
+
+    let missing = diff_unledgered_axioms(&scan, &BTreeSet::new());
+    assert_eq!(
+        missing,
+        vec![
+            "alpha\tsrc/lib.rs\tdup_fn\tunsafe_block".to_string(),
+            "zeta\tsrc/lib.rs\tz_fn\tunsafe_block".to_string(),
+        ]
+    );
 }
 
 #[test]
