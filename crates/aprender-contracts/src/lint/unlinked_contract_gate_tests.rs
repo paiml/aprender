@@ -790,3 +790,62 @@ fn blk_trailing() {
     assert!(msgs.iter().any(|m| m.contains("grouped_std_item")));
     assert!(!msgs.iter().any(|m| m.contains("nonglob_crate_ok")));
 }
+
+#[test]
+fn skips_bodyless_trait_fn_enforces_has_self_and_resolves_self_qualified_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("crates/demo/src")).unwrap();
+    std::fs::create_dir_all(root.join("crates/demo/tests")).unwrap();
+
+    std::fs::write(
+        root.join("crates/demo/src/lib.rs"),
+        r#"
+pub trait ContractTrait {
+    #[contract("demo-v1", equation = "bodyless")]
+    fn bodyless(&self);
+}
+
+pub struct Foo;
+impl Foo {
+    #[contract("demo-v1", equation = "assoc_no_self")]
+    pub fn make() -> i32 { 0 }
+}
+
+pub struct Bar;
+impl Bar {
+    #[contract("demo-v1", equation = "self_assoc")]
+    pub fn init() -> i32 { 1 }
+}
+"#,
+    )
+    .unwrap();
+    // (1) `bodyless` has no default body -> must NOT be flagged (kills dropping n.default.is_some())
+    // (2) `other.make()` is a method call, NOT `Foo::make()` -> `Foo::make` MUST stay unlinked (kills dropping cf.has_self &&)
+    // (3) `Self::init()` inside `impl Bar` -> MUST link `Bar::init` (kills removing "Self" -> impl_ty)
+    std::fs::write(
+        root.join("crates/demo/tests/reg_three.rs"),
+        r#"
+impl Bar {
+    fn helper() { let _ = Self::init(); }
+}
+#[test]
+fn t() {
+    let _ = other.make();
+}
+"#,
+    )
+    .unwrap();
+
+    let (gate, findings) = run_unlinked_contract_dir_gate(root);
+    assert!(!gate.passed);
+    let msgs: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+    assert_eq!(
+        findings.len(),
+        1,
+        "only Foo::make should be unlinked: {msgs:?}"
+    );
+    assert!(msgs[0].contains("Foo::make"));
+    assert!(!msgs.iter().any(|m| m.contains("bodyless")));
+    assert!(!msgs.iter().any(|m| m.contains("Bar::init")));
+}
