@@ -384,9 +384,24 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
         .to_string();
     assert!(empty_err.contains("empty"), "{empty_err}");
 
-    // FUJ-01 R2: exact self.max_ctx boundary tests (kills >= -> > and budget subtraction mutants)
+    // FUJ-01 R2/R3: exact self.max_ctx boundary tests (kills >= -> >, >= -> ==, and budget +1 mutants)
     let p_len = session.encode("2+2").expect("encode prompt").len();
-    assert!(p_len >= 1);
+    assert!(p_len >= 2, "test prompt must encode to >= 2 tokens");
+    // prompt_len == max_ctx + 1 -> Err (kills >= -> ==)
+    let mut s_over =
+        Qwen4CpuSession::open_with_ctx(&path, p_len - 1).expect("open max_ctx=p_len-1");
+    let over_ctx_err = s_over
+        .generate("2+2", 4)
+        .expect_err("prompt len == max_ctx + 1 must fail")
+        .to_string();
+    assert!(
+        over_ctx_err.contains(&format!(
+            "prompt length {p_len} >= max context {}",
+            p_len - 1
+        )),
+        "{over_ctx_err}"
+    );
+    // prompt_len == max_ctx -> Err (kills >= -> >)
     let mut s_exact = Qwen4CpuSession::open_with_ctx(&path, p_len).expect("open max_ctx=p_len");
     let ctx_err = s_exact
         .generate("2+2", 4)
@@ -396,6 +411,13 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
         ctx_err.contains(&format!("prompt length {p_len} >= max context {p_len}")),
         "{ctx_err}"
     );
+    // Confirm 2nd greedy token is NOT EOS (so budget+1 mutant on s_one_room would emit 2 tokens!)
+    let mut s_two_room =
+        Qwen4CpuSession::open_with_ctx(&path, p_len + 2).expect("open max_ctx=p_len+2");
+    let (toks_2, _, _, _) = s_two_room
+        .generate("2+2", 10)
+        .expect("prompt len == max_ctx - 2 must emit 2 tokens");
+    assert_eq!(toks_2.len(), 2, "2nd greedy token must not be EOS");
     let mut s_one_room =
         Qwen4CpuSession::open_with_ctx(&path, p_len + 1).expect("open max_ctx=p_len+1");
     let (toks_1, _, _, _) = s_one_room
