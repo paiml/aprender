@@ -647,9 +647,7 @@ name = "aprender-cupti"
 version = "0.81.0"
 dependencies = [
  "bindgen",
- "bitflags 2.13.0",
  "libc",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1671,7 +1669,6 @@ name = "aprender-test-js-gen"
 version = "0.81.0"
 dependencies = [
  "blake3",
- "chrono",
  "pretty_assertions",
  "proptest",
  "quickcheck",
@@ -1864,7 +1861,6 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "tempfile",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1925,7 +1921,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.18",
 ]
 
 [[package]]
