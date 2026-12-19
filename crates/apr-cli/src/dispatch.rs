@@ -285,67 +285,37 @@ fn run_accelerator_forced(
     )
 }
 
-/// Parse optional `--gpu-layers` (`0`, `all`, `auto`) into `(forces_cpu, wants_accel)`.
-/// Partial `--gpu-layers N` (`N > 0`) fails closed rather than silently dropping `N`.
 pub(crate) fn parse_gpu_layers_flags(gpu_layers: Option<&str>) -> Result<(bool, bool), CliError> {
-    let Some(raw) = gpu_layers else {
-        return Ok((false, false));
-    };
-    let req = commands::serve::GpuLayerRequest::parse(raw).map_err(CliError::InvalidInput)?;
-    match req {
-        commands::serve::GpuLayerRequest::None | commands::serve::GpuLayerRequest::Exact(0) => {
-            Ok((true, false))
-        }
-        commands::serve::GpuLayerRequest::All => Ok((false, true)),
-        commands::serve::GpuLayerRequest::Auto => Ok((false, false)),
-        commands::serve::GpuLayerRequest::Exact(n) => Err(CliError::ValidationFailed(format!(
-            "partial --gpu-layers {n} is not supported yet on this command (fail-closed rather \
-than silently dropping {n}); pass --gpu-layers all, --gpu-layers 0, or --gpu-layers auto."
+    use commands::serve::GpuLayerRequest as G;
+    let Some(raw) = gpu_layers else { return Ok((false, false)); };
+    match G::parse(raw).map_err(CliError::InvalidInput)? {
+        G::None | G::Exact(0) => Ok((true, false)),
+        G::All => Ok((false, true)),
+        G::Auto => Ok((false, false)),
+        G::Exact(n) => Err(CliError::ValidationFailed(format!(
+            "partial --gpu-layers {n} is unsupported (fail-closed); use all, 0, or auto."
         ))),
     }
 }
 
-/// Resolve effective `apr eval` device for `--gpu-layers 0` (`"cpu"`) and `--gpu-layers all` (`"cuda"`).
-pub(crate) fn resolve_eval_device(
-    device: &str,
-    layers_force_cpu: bool,
-    layers_want_accel: bool,
-) -> &str {
-    if layers_force_cpu {
-        "cpu"
-    } else if layers_want_accel && device == "cpu" {
-        "cuda"
-    } else {
-        device
-    }
+pub(crate) fn resolve_eval_device(device: &str, cpu: bool, accel: bool) -> &str {
+    if cpu { "cpu" } else if accel && device == "cpu" { "cuda" } else { device }
 }
 
 pub(crate) fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
-    if let Some(b) = backend {
-        if b != "cpu" && b != "auto" {
-            eprintln!("Backend override: {b}");
-        }
+    if let Some(b) = backend.filter(|b| !matches!(*b, "cpu" | "auto")) {
+        eprintln!("Backend override: {b}");
     }
-    let fail = |name: &str| {
-        CliError::FeatureDisabled(format!(
-            "--backend {name} requested, but `{name}` is not compiled into this `apr` \
-(fail-closed; use `--backend auto` or `--backend cpu`)."
-        ))
-    };
+    let fail = |n: &str| CliError::FeatureDisabled(format!("--backend {n} not compiled (fail-closed)"));
+    let any_gpu = cfg!(any(feature = "cuda", feature = "wgpu", feature = "metal", feature = "rocm"));
     match backend {
         Some("cuda") if !cfg!(feature = "cuda") => Err(CliError::ValidationFailed(
-            "--backend cuda requested, but this `apr` was built WITHOUT the `cuda` feature. \
-Refusing silent CPU fallback; rebuild with `--features cuda` or pass `--backend cpu`."
-                .to_string(),
+            "--backend cuda requested, but built WITHOUT `cuda`; refusing silent CPU fallback.".into(),
         )),
         Some("metal") if !cfg!(feature = "metal") => Err(fail("metal")),
         Some("rocm") if !cfg!(feature = "rocm") => Err(fail("rocm")),
         Some("wgpu") if !cfg!(feature = "wgpu") => Err(fail("wgpu")),
-        Some(b @ ("hybrid" | "distributed"))
-            if !cfg!(any(feature = "cuda", feature = "wgpu", feature = "metal", feature = "rocm")) =>
-        {
-            Err(fail(b))
-        }
+        Some(b @ ("hybrid" | "distributed")) if !any_gpu => Err(fail(b)),
         _ => Ok(()),
     }
 }
