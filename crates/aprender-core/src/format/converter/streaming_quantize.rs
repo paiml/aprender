@@ -157,11 +157,11 @@ pub(crate) fn quantize_q4_k_matrix_parallel(f32_data: &[f32], shape: &[usize]) -
         if cols > 0 && cols % 256 == 0 && f32_data.len() % 256 == 0 {
             return f32_data
                 .par_chunks_exact(256 * 16)
-                .flat_map(|chunk| quantize_q4_k(chunk))
+                .flat_map(quantize_q4_k)
                 .chain(
                     f32_data[f32_data.len() - (f32_data.len() % (256 * 16))..]
                         .par_chunks_exact(256)
-                        .flat_map(|sb| quantize_q4_k(sb)),
+                        .flat_map(quantize_q4_k),
                 )
                 .collect();
         }
@@ -261,7 +261,7 @@ fn is_gguf_tensor_nearly_all_zero(
     if t.dtype == 8 && num_elems % 32 == 0 {
         if let Some(end) = reader.data_offset.checked_add(t.offset as usize).and_then(|s| s.checked_add((num_elems / 32) * 34).map(|e| (s, e))).filter(|&(_, e)| e <= raw.len()) {
             let count_blk = |blk: &[u8]| -> usize {
-                if crate::format::gguf::dequant::f16_to_f32(u16::from_le_bytes([blk[0], blk[1]])) == 0.0 { 32 } else { blk[2..34].iter().filter(|&&b| b == 0).count() }
+                if crate::format::gguf::dequant::f16_to_f32(u16::from_le_bytes([blk[0], blk[1]])) == 0.0 { 32 } else { blk[2..34].iter().fold(0usize, |acc, &b| acc + usize::from(b == 0)) }
             };
             #[cfg(feature = "parallel")]
             let zeros: usize = { use rayon::prelude::*; raw[end.0..end.1].par_chunks_exact(34).map(count_blk).sum() };
@@ -369,7 +369,7 @@ fn write_gguf_tensor(
     out: &mut std::io::BufWriter<std::fs::File>,
 ) -> Result<()> {
     use std::io::Write;
-    let start = reader.data_offset.checked_add(t.offset as usize).unwrap_or(usize::MAX);
+    let start = reader.data_offset.saturating_add(t.offset as usize);
     if !quantize && stream_gguf_to_f32_writer(canonical, t.dtype, raw, start, num_elems, out)? { return Ok(()); }
     let bytes = if quantize {
         if let Some(res) = direct_stream_gguf_tensor_to_q4k(canonical, t.dtype, raw, start, shape, num_elems) { res? } else {
