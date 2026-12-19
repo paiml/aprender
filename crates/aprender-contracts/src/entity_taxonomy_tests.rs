@@ -3,7 +3,19 @@ use std::collections::BTreeSet;
 
 #[test]
 fn all_six_domains_round_trip_and_display() {
-    assert_eq!(EntityDomain::ALL.len(), 6);
+    let expected_domains = [
+        (EntityDomain::ComputeKernel, "compute-kernel"),
+        (EntityDomain::BuildInfra, "build-infra"),
+        (EntityDomain::MediaInteractive, "media-interactive"),
+        (EntityDomain::MlLifecycle, "ml-lifecycle"),
+        (EntityDomain::InterfaceSurface, "interface-surface"),
+        (EntityDomain::GovernanceEvidence, "governance-evidence"),
+    ];
+    assert_eq!(EntityDomain::ALL.len(), expected_domains.len());
+    for (d, lit) in expected_domains {
+        assert_eq!(d.as_str(), lit);
+        assert_eq!(EntityDomain::parse(lit), Some(d));
+    }
     let mut seen = BTreeSet::new();
     for d in EntityDomain::ALL {
         let s = d.as_str();
@@ -45,7 +57,43 @@ fn verifier_tiers_and_ceilings_round_trip() {
 
 #[test]
 fn all_entity_kinds_unique_round_trip_and_cover_every_domain() {
-    assert_eq!(EntityKind::ALL.len(), 27);
+    let expected_kinds = [
+        (EntityKind::Kernel, "kernel"),
+        (EntityKind::Dockerfile, "dockerfile"),
+        (EntityKind::Makefile, "makefile"),
+        (EntityKind::CiWorkflow, "ci-workflow"),
+        (EntityKind::ForjarManifest, "forjar-manifest"),
+        (EntityKind::Shader, "shader"),
+        (EntityKind::Mp4Media, "mp4-media"),
+        (EntityKind::WebgpuSim, "webgpu-sim"),
+        (EntityKind::FinetuneRecipe, "finetune-recipe"),
+        (EntityKind::Dataset, "dataset"),
+        (EntityKind::Tokenizer, "tokenizer"),
+        (EntityKind::ModelFamily, "model-family"),
+        (EntityKind::ModelFamilyVariant, "model-family-variant"),
+        (EntityKind::ModelCard, "model-card"),
+        (EntityKind::TrainingLoop, "training-loop"),
+        (EntityKind::PretrainingCorpus, "pretraining-corpus"),
+        (
+            EntityKind::TrainingPreconditionGate,
+            "training-precondition-gate",
+        ),
+        (EntityKind::CorpusAssembly, "corpus-assembly"),
+        (EntityKind::PublishManifest, "publish-manifest"),
+        (EntityKind::Cli, "cli"),
+        (EntityKind::Api, "api"),
+        (EntityKind::FfiForeign, "ffi-foreign"),
+        (EntityKind::Registry, "registry"),
+        (EntityKind::Schema, "schema"),
+        (EntityKind::Pattern, "pattern"),
+        (EntityKind::Kaizen, "kaizen"),
+        (EntityKind::BeatBenchmark, "beat-benchmark"),
+    ];
+    assert_eq!(EntityKind::ALL.len(), expected_kinds.len());
+    for (k, lit) in expected_kinds {
+        assert_eq!(k.as_str(), lit);
+        assert_eq!(EntityKind::parse(lit), Some(k));
+    }
     assert_eq!(EntityKind::default(), EntityKind::Kernel);
     let mut seen_names = BTreeSet::new();
     let mut seen_domains = BTreeSet::new();
