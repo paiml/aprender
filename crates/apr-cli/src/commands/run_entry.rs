@@ -70,19 +70,9 @@ pub(crate) fn run(
     refuse_forced_accelerator_without_forward(source, accel_forced)?;
     refuse_logprobs_without_machine_output(logprobs_top_k, stream, output_format, benchmark)?;
 
-    // GH-240: Suppress header/source in JSON mode for clean machine-parseable output
+    // GH-240 / FUJ-04: Emit run banners to stderr so stdout carries pure generated tokens (or JSON).
     if output_format != "json" {
-        if offline {
-            println!("{}", "=== APR Run (OFFLINE MODE) ===".cyan().bold());
-            eprintln!(
-                "{}",
-                "Network access disabled. Only local/cached models allowed.".yellow()
-            );
-        } else {
-            println!("{}", "=== APR Run ===".cyan().bold());
-        }
-        println!();
-        println!("Source: {source}");
+        let _ = write_run_banners(&mut std::io::stderr(), source, offline);
     }
 
     // Setup trace config if tracing enabled (APR-TRACE-001)
@@ -800,6 +790,31 @@ fn print_run_output(
     stream: bool,
     accel_forced: bool,
 ) -> Result<()> {
+    print_run_output_to(
+        result,
+        source,
+        output_format,
+        max_tokens,
+        benchmark,
+        stream,
+        accel_forced,
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn print_run_output_to(
+    result: &RunResult,
+    source: &str,
+    output_format: &str,
+    max_tokens: usize,
+    benchmark: bool,
+    stream: bool,
+    accel_forced: bool,
+    out: &mut impl std::io::Write,
+    err: &mut impl std::io::Write,
+) -> Result<()> {
     // --stream takes precedence — emit JSONL stream. This implies json-style
     // structured output regardless of --format. (--stream --json is the same
     // as --stream alone.)
@@ -814,7 +829,8 @@ fn print_run_output(
             build_final_json(result, source, max_tokens, accel_forced),
             source,
         );
-        println!(
+        let _ = writeln!(
+            out,
             "{}",
             serde_json::to_string_pretty(&json).unwrap_or_default()
         );
@@ -825,29 +841,57 @@ fn print_run_output(
         print_benchmark_results(result, source, output_format, max_tokens);
     } else {
         if let Some(note) = cpu_fallback_notice(result, accel_forced) {
-            eprintln!("{note}");
+            let _ = writeln!(err, "{note}");
         }
-        println!();
-        println!("{}", "Output:".green().bold());
-        println!("{}", result.text);
-    }
-
-    if !benchmark {
-        println!();
-        println!(
-            "Completed in {:.2}s {}",
-            result.duration_secs,
-            if result.cached {
-                "(cached)".dimmed()
-            } else {
-                "(downloaded)".dimmed()
-            }
-        );
+        let _ = write_run_text_result(out, err, &result.text, result.duration_secs, result.cached);
         // #3720: an empty completion exits 8 on the text surface too, as it does on --json.
         return empty_completion_exit(result, accel_forced);
     }
     // #3720: --benchmark (any format) exits 8 on an empty completion like every other surface.
     empty_completion_exit(result, accel_forced)
+}
+
+/// FUJ-04: Write `apr run` banner lines to `err` (stderr) so stdout remains pure token output.
+fn write_run_banners(
+    err: &mut impl std::io::Write,
+    source: &str,
+    offline: bool,
+) -> std::io::Result<()> {
+    if offline {
+        writeln!(err, "{}", "=== APR Run (OFFLINE MODE) ===".cyan().bold())?;
+        writeln!(
+            err,
+            "{}",
+            "Network access disabled. Only local/cached models allowed.".yellow()
+        )?;
+    } else {
+        writeln!(err, "{}", "=== APR Run ===".cyan().bold())?;
+    }
+    writeln!(err, "Source: {source}")
+}
+
+/// FUJ-04: Write pure generated text to `out` (stdout) and completion + split `pp`/`tg` timing to `err` (stderr).
+fn write_run_text_result(
+    out: &mut impl std::io::Write,
+    err: &mut impl std::io::Write,
+    text: &str,
+    duration_secs: f64,
+    cached: bool,
+) -> std::io::Result<()> {
+    writeln!(out, "{text}")?;
+    if let Some(m) = crate::commands::qwen4_bench_metrics::take_last_qwen4_metrics() {
+        writeln!(err, "{}", m.format_stderr_timing_banner(None))?;
+    }
+    writeln!(
+        err,
+        "Completed in {:.2}s {}",
+        duration_secs,
+        if cached {
+            "(cached)".dimmed()
+        } else {
+            "(downloaded)".dimmed()
+        }
+    )
 }
 
 /// `tok_per_sec` when the inference engine reported one (GH-250); otherwise
@@ -924,7 +968,7 @@ fn build_final_json(
     let tok_per_sec = effective_tok_per_sec(result, tokens_generated);
     // GH-250: Include generated token IDs for parity checking
     let tokens_json = result.generated_tokens.as_deref().unwrap_or(&[]);
-    serde_json::json!({
+    let mut json = serde_json::json!({
         "model": source,
         "text": result.text,
         "tokens": tokens_json,
@@ -1003,7 +1047,14 @@ fn build_final_json(
         "error": run_error_json(result, accel_forced),
         "apr_version": env!("CARGO_PKG_VERSION"),
         "apr_commit": option_env!("APR_GIT_SHA").unwrap_or("unknown"),
-    })
+    });
+    if let (Some(m), Some(obj)) = (
+        crate::commands::qwen4_bench_metrics::take_last_qwen4_metrics(),
+        json.as_object_mut(),
+    ) {
+        m.insert_run_telemetry_json(None, obj);
+    }
+    json
 }
 
 /// Emit one JSON line per generated token plus a terminal `final` blob.
@@ -1308,3 +1359,7 @@ fn with_model_digest(mut json: serde_json::Value, source: &str) -> serde_json::V
     }
     json
 }
+
+#[cfg(test)]
+#[path = "run_entry_banner_tests.rs"]
+mod banner_tests;
