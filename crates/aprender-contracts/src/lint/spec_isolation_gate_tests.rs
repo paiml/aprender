@@ -207,4 +207,31 @@ equations:
         }
         _ => panic!("expected NamedGateOutcome::Ran"),
     }
+
+    // Repo-shaped layout: contracts/ + crates/aprender-contracts-staging/lean/ProvableContracts/
+    let repo = tempfile::tempdir().expect("tempdir");
+    let rc = repo.path().join("contracts");
+    let rlean = repo
+        .path()
+        .join("crates/aprender-contracts-staging/lean/ProvableContracts");
+    std::fs::create_dir_all(&rc).expect("mkdir");
+    std::fs::create_dir_all(&rlean).expect("mkdir staging lean");
+    std::fs::write(rc.join("ok.yaml"), "metadata:\n  references: []\n").expect("write");
+    std::fs::write(
+        rlean.join("Spec.lean"),
+        "import ProvableContracts.Proofs.Bad\n",
+    )
+    .expect("write");
+    assert_eq!(
+        resolve_lean_dir(&rc),
+        repo.path().join("crates/aprender-contracts-staging/lean")
+    );
+    match crate::lint::run_named_gate(&rc, GATE) {
+        crate::lint::NamedGateOutcome::Ran { result, findings } => {
+            assert!(!result.passed);
+            assert_eq!(findings.len(), 1);
+            assert!(findings[0].message.contains("ProvableContracts.Proofs.Bad"));
+        }
+        _ => panic!("expected NamedGateOutcome::Ran"),
+    }
 }

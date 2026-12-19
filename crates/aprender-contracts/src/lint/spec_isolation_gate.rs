@@ -147,28 +147,26 @@ fn scan_yaml_dir(contract_dir: &Path, files: &mut Vec<PathBuf>, findings: &mut V
     }
 }
 
+/// Resolve the Lean root from `contract_dir` (checking `crates/aprender-contracts-staging/lean` first, then `lean`).
+#[must_use]
+#[rustfmt::skip]
+pub fn resolve_lean_dir(contract_dir: &Path) -> PathBuf {
+    let root = contract_dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let staging = root.join("crates/aprender-contracts-staging/lean");
+    if staging.is_dir() { staging } else { root.join("lean") }
+}
 /// Run the `spec-isolation` gate across `contract_dir` and optional `lean_dir`.
 #[must_use]
 #[rustfmt::skip]
 pub fn run_spec_isolation_gate(contract_dir: &Path, lean_dir: Option<&Path>) -> (GateResult, Vec<LintFinding>) {
-    let start = Instant::now();
-    let mut files = Vec::new();
-    let mut findings = Vec::new();
+    let start = Instant::now(); let (mut files, mut findings) = (Vec::new(), Vec::new());
     scan_yaml_dir(contract_dir, &mut files, &mut findings);
     if let Some(ld) = lean_dir { findings.extend(check_lean_spec_isolation(ld)); }
     findings.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.message.cmp(&b.message)));
-    let errors = findings.len();
-    let passed = errors == 0;
-    let error_messages = findings.iter().map(|f| f.message.clone()).collect();
-    let res = GateResult {
-        name: GATE.to_string(), passed, skipped: false, verdict: Verdict::from_gate(passed, false),
-        duration_ms: start.elapsed().as_millis() as u64,
-        detail: GateDetail::Validate { contracts: files.len(), errors, warnings: 0, error_messages },
-        extra: None,
-    };
+    let errors = findings.len(); let error_messages = findings.iter().map(|f| f.message.clone()).collect();
+    let res = GateResult { name: GATE.to_string(), passed: errors == 0, skipped: false, verdict: Verdict::from_gate(errors == 0, false), duration_ms: start.elapsed().as_millis() as u64, detail: GateDetail::Validate { contracts: files.len(), errors, warnings: 0, error_messages }, extra: None };
     (res, findings)
 }
-
 #[cfg(test)]
 #[path = "spec_isolation_gate_tests.rs"]
 mod tests;

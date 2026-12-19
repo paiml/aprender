@@ -1139,9 +1139,9 @@ pub fn run_named_gate_with(
             }
         }
         spec_isolation_gate::GATE => {
-            let lean = contract_dir.parent().map(|p| p.join("lean"));
+            let lean = spec_isolation_gate::resolve_lean_dir(contract_dir);
             let (res, findings) =
-                spec_isolation_gate::run_spec_isolation_gate(contract_dir, lean.as_deref());
+                spec_isolation_gate::run_spec_isolation_gate(contract_dir, Some(&lean));
             NamedGateOutcome::Ran {
                 result: Box::new(res),
                 findings,
