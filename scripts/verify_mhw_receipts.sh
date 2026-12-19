@@ -94,17 +94,18 @@ shapes:
       - {path: mhw:notRunReason, minCount: 1, maxCount: 1, minLength: 5}
 YAML
     fi
+    [ ! -f "$SHAPES" ] || (grep -q 'path: mhw:cosine,.*minInclusive: 0.999,' "$SHAPES" && grep -q 'path: mhw:speedupVsLlamaCpp,.*minInclusive: 1.2}' "$SHAPES" && grep -q 'path: mhw:backend,.*in: \["cuda", "wgpu", "metal", "rocm", "hybrid", "distributed"\]' "$SHAPES" && grep -q 'path: mhw:status,.*in: \["PASS", "NOT_RUN"\]' "$SHAPES") || { echo "SELF-TEST FAIL: shape pins" >&2; return 1; }
     nt="$d/out.nt"
-    printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.25}\n' "$sha" >"$d/pass.json"
-    printf '{"backend":"rocm","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"offline","fallback_used":false,"not_run_reason":"AMD ROCm silicon offline"}\n' "$sha" >"$d/notrun.json"
-    printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":0.884,"top1_match":true,"speedup_vs_llama_cpp":1.25}\n' "$sha" >"$d/mut-cos.json"
+    printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4","receipt_sha256":"%s","host":"a","fallback_used":false,"cosine":0.999,"top1_match":true,"speedup_vs_llama_cpp":1.2}\n' "$sha" >"$d/pass.json"
+    printf '{"backend":"rocm","status":"NOT_RUN","apr_sha":"0123456789abcdef0123456789abcdef01234567","receipt_sha256":"%s","host":"offline","fallback_used":false,"not_run_reason":"abcde"}\n' "$sha" >"$d/notrun.json"
+    printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":0.99899,"top1_match":true,"speedup_vs_llama_cpp":1.25}\n' "$sha" >"$d/mut-cos.json"
     printf '{"backend":"metal","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"mini","fallback_used":true,"cosine":0.9999,"top1_match":true,"speedup_vs_llama_cpp":1.30}\n' "$sha" >"$d/mut-fb.json"
     printf '{"backend":"wgpu","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"offline","fallback_used":false,"not_run_reason":"skipped required silicon"}\n' "$sha" >"$d/mut-req.json"
     printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":"0.999\\" . <evil> <p> \\"x","top1_match":true,"speedup_vs_llama_cpp":1.25}\n' "$sha" >"$d/mut-inj.json"
     jq -e . "$d/mut-inj.json" >/dev/null || { echo "SELF-TEST FAIL: mut-inj.json must be valid JSON" >&2; return 1; }
     : >"$d/empty.nt"
 
-    emit_nt "$nt" "$d/pass.json" "$d/notrun.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
+    for b in cuda metal hybrid distributed; do jq -c --arg b "$b" '.backend=$b|.cosine=1.0' "$d/pass.json" >"$d/p-$b.json"; done; emit_nt "$nt" "$d/pass.json" "$d"/p-*.json "$d/notrun.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
     check_case "valid-pass-and-rocm-notrun" 0 "$rc" || return 1
     emit_nt "$nt" "$d/mut-cos.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
     check_case "mutant-low-cosine" 1 "$rc" || return 1
@@ -112,6 +113,26 @@ YAML
     check_case "mutant-silent-fallback" 1 "$rc" || return 1
     emit_nt "$nt" "$d/mut-req.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
     check_case "mutant-required-silicon-notrun" 1 "$rc" || return 1
+    for spec in \
+        'mutant-top1-false|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":false,"speedup_vs_llama_cpp":1.25}' \
+        'mutant-low-speedup|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.199}' \
+        'mutant-cosine-gt-1|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":1.0001,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
+        'mutant-missing-notrun-reason|{"backend":"rocm","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"offline","fallback_used":false}' \
+        'mutant-short-apr-sha|{"backend":"wgpu","status":"PASS","apr_sha":"abcdef","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
+        'mutant-long-apr-sha|{"backend":"wgpu","status":"PASS","apr_sha":"0123456789abcdef0123456789abcdef012345678","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
+        'mutant-empty-host|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
+        'mutant-cuda-notrun|{"backend":"cuda","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"offline","fallback_used":false,"not_run_reason":"skipped cuda silicon"}' \
+        'mutant-rocm-pass-nometrics|{"backend":"rocm","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"offline","fallback_used":false,"not_run_reason":"rocm pass without metrics"}' \
+        'mutant-wgpu-notrun-metrics|{"backend":"wgpu","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
+        'mutant-short-notrun-reason|{"backend":"rocm","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"offline","fallback_used":false,"not_run_reason":"abcd"}'; do
+        printf '%s\n' "${spec#*|}" >"$d/mut-shape.json"
+        emit_nt "$nt" "$d/mut-shape.json" && validate_nt "$nt" >/dev/null 2>&1; check_case "${spec%%|*}" 1 "$?" || return 1
+    done
+    for k in backend apr_sha receipt_sha256 host fallback_used cosine top1_match speedup_vs_llama_cpp; do
+        jq -c "del(.$k)" "$d/pass.json" >"$d/mut-shape.json"
+        emit_nt "$nt" "$d/mut-shape.json" && validate_nt "$nt" >/dev/null 2>&1; check_case "mutant-missing-$k" 1 "$?" || return 1
+    done
+    for expr in '.apr_sha="A5865C4"' '.apr_sha="g5865c4075"' '.backend="cpu"' '.backend="bogus"' '.status="FAIL"' '.receipt_sha256="abcdef12"' '.receipt_sha256="'"${sha#a}"'"' '.receipt_sha256="'"$sha"'a"' '.receipt_sha256="A'"${sha#a}"'"' '.receipt_sha256="g'"${sha#a}"'"' '.receipt_sha256="_'"${sha#a}"'"'; do jq -c "$expr" "$d/pass.json" >"$d/mut-shape.json"; emit_nt "$nt" "$d/mut-shape.json" && validate_nt "$nt" >/dev/null 2>&1; check_case "mutant-fmt" 1 "$?" || return 1; done
     emit_nt "$nt" "$d/mut-inj.json" >/dev/null 2>&1; rc=$?
     check_case "mutant-string-cosine-injection" 2 "$rc" || return 1
     validate_nt "$d/empty.nt" >/dev/null 2>&1; rc=$?
