@@ -31,49 +31,86 @@ fn mhw_dist_02_loopback_tcp_nodelay_frame_roundtrip() {
 
 #[test]
 fn mhw_dist_02_rejects_bad_magic_bad_version_and_oversized_frame() {
-    // Oversized send fails closed before writing
+    // Exact-cap payload (MAX_FRAME_BYTES) must succeed on both send and recv (kills > -> >=)
+    let cap_listener = TcpListener::bind("127.0.0.1:0").expect("bind cap loopback");
+    let cap_addr = cap_listener.local_addr().expect("cap local addr");
+    let cap_srv = thread::spawn(move || {
+        let (stream, _) = cap_listener.accept().expect("cap accept");
+        let mut rx = ActivationTransport::from_stream(stream).expect("cap rx");
+        let got = rx.recv_frame().expect("exact MAX_FRAME_BYTES must succeed");
+        assert_eq!(got.payload.len(), MAX_FRAME_BYTES);
+    });
+    let mut cap_tx =
+        ActivationTransport::connect(cap_addr, Duration::from_secs(2)).expect("cap connect");
+    let exact_cap =
+        TransportFrame { stage_id: 1, seq_pos: 7, payload: vec![0x5Au8; MAX_FRAME_BYTES] };
+    cap_tx.send_frame(&exact_cap).expect("exact MAX_FRAME_BYTES send must succeed");
+    cap_srv.join().expect("cap server join");
+
+    // Oversized send fails closed with specific MAX_FRAME_BYTES error before writing (peer kept alive)
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local addr");
-    let _srv = thread::spawn(move || {
-        let _ = listener.accept();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let srv = thread::spawn(move || {
+        let (_s, _) = listener.accept().expect("accept");
+        let _ = done_rx.recv();
     });
     let mut tx = ActivationTransport::connect(addr, Duration::from_secs(2)).expect("connect");
     let huge = TransportFrame { stage_id: 0, seq_pos: 0, payload: vec![0u8; MAX_FRAME_BYTES + 1] };
-    assert!(tx.send_frame(&huge).is_err());
+    let send_err = tx.send_frame(&huge).expect_err("oversized send must fail closed");
+    assert!(
+        send_err.contains("exceeds MAX_FRAME_BYTES"),
+        "expected MAX_FRAME_BYTES cap error on send, got: {send_err}"
+    );
+    let _ = done_tx.send(());
+    srv.join().expect("srv join");
 
-    // Bad magic, bad version, and oversized header length on recv all fail closed
-    for bad_hdr in [
-        {
-            let mut h = [0u8; 16];
-            h[0..4].copy_from_slice(b"NOPE");
-            h[4] = 1;
-            h
-        },
-        {
-            let mut h = [0u8; 16];
-            h[0..4].copy_from_slice(&TRANSPORT_MAGIC);
-            h[4] = 99;
-            h
-        },
-        {
-            let mut h = [0u8; 16];
-            h[0..4].copy_from_slice(&TRANSPORT_MAGIC);
-            h[4] = 1;
-            let over = u32::try_from(MAX_FRAME_BYTES + 1).expect("fits u32");
-            h[12..16].copy_from_slice(&over.to_le_bytes());
-            h
-        },
+    // Bad magic, bad version, and oversized header length on recv all fail closed with specific errors
+    for (bad_hdr, expected_msg) in [
+        (
+            {
+                let mut h = [0u8; 16];
+                h[0..4].copy_from_slice(b"NOPE");
+                h[4] = 1;
+                h
+            },
+            "bad frame magic",
+        ),
+        (
+            {
+                let mut h = [0u8; 16];
+                h[0..4].copy_from_slice(&TRANSPORT_MAGIC);
+                h[4] = 99;
+                h
+            },
+            "unsupported version",
+        ),
+        (
+            {
+                let mut h = [0u8; 16];
+                h[0..4].copy_from_slice(&TRANSPORT_MAGIC);
+                h[4] = 1;
+                let over = u32::try_from(MAX_FRAME_BYTES + 1).expect("fits u32");
+                h[12..16].copy_from_slice(&over.to_le_bytes());
+                h
+            },
+            "exceeds MAX_FRAME_BYTES",
+        ),
     ] {
         let l = TcpListener::bind("127.0.0.1:0").expect("bind");
         let a = l.local_addr().expect("addr");
+        let (k_tx, k_rx) = std::sync::mpsc::channel::<()>();
         let t = thread::spawn(move || {
             let mut s = TcpStream::connect(a).expect("connect");
             let _ = s.write_all(&bad_hdr);
             let _ = s.flush();
+            let _ = k_rx.recv();
         });
         let (s, _) = l.accept().expect("accept");
         let mut rx = ActivationTransport::from_stream(s).expect("rx");
-        assert!(rx.recv_frame().is_err());
+        let err = rx.recv_frame().expect_err("bad header must fail closed");
+        assert!(err.contains(expected_msg), "expected `{expected_msg}`, got: {err}");
+        let _ = k_tx.send(());
         t.join().expect("join");
     }
 }
