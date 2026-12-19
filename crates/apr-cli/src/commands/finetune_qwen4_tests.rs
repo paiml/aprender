@@ -99,7 +99,7 @@ fn cli_parses_finetune_qlora_steps_and_dispatches_plan_and_refusal() {
                 Cli::try_parse_from(["apr", "finetune", "--qlora", "--plan", "--json"])
                     .expect("parse --qlora --plan --json");
             let mut plan_out = Vec::new();
-            crate::dispatch::dispatch_finetune_early_to(&default_steps_cli, &mut plan_out)
+            crate::dispatch_finetune_early_to(&default_steps_cli, &mut plan_out)
                 .expect("must take early qlora path")
                 .expect("--qlora --plan --json must succeed");
             let plan_v: serde_json::Value =
