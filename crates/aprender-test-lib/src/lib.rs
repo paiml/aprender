@@ -72,6 +72,52 @@ mod assertion;
 )]
 mod bridge;
 mod browser;
+pub mod browser_playwright;
+pub mod browser_playwright_a11y;
+pub mod browser_playwright_a11y_wcag;
+pub mod browser_playwright_advanced;
+pub mod browser_playwright_api_request;
+pub mod browser_playwright_bidi;
+pub mod browser_playwright_bindings;
+pub mod browser_playwright_cdp_events;
+pub mod browser_playwright_codegen;
+pub mod browser_playwright_coverage;
+pub mod browser_playwright_deep;
+pub mod browser_playwright_dom;
+pub mod browser_playwright_emulation;
+pub mod browser_playwright_firefox;
+pub mod browser_playwright_frames;
+pub mod browser_playwright_grid;
+pub mod browser_playwright_input;
+pub mod browser_playwright_lifecycle;
+pub mod browser_playwright_locators;
+pub mod browser_playwright_matchers;
+pub mod browser_playwright_media;
+pub mod browser_playwright_network;
+pub mod browser_playwright_ooif;
+pub mod browser_playwright_perf_trace;
+pub mod browser_playwright_report;
+pub mod browser_playwright_screencast;
+pub mod browser_playwright_scroll;
+pub mod browser_playwright_assertions;
+pub mod browser_playwright_telemetry;
+pub mod browser_playwright_dom_audit;
+pub mod browser_playwright_security_audit;
+pub mod browser_playwright_media_focus;
+pub mod browser_playwright_pwa;
+pub mod browser_playwright_multitab;
+pub mod browser_playwright_sharding;
+pub mod browser_playwright_storage;
+pub mod browser_playwright_trace_viewer;
+pub mod browser_playwright_wasm;
+pub mod browser_playwright_wasm_bench;
+pub mod browser_playwright_wasm_deep;
+pub mod browser_playwright_wcag_90;
+pub mod browser_playwright_wcag_aaa;
+pub mod browser_playwright_webgpu;
+pub mod browser_playwright_webgl2;
+pub mod browser_playwright_webkit;
+pub mod browser_playwright_ws;
 /// Real CDP-backed driver. Before this existed, `ProbarDriver` had exactly
 /// one implementation -- `MockDriver` -- so every layer built on the trait
 /// drove a mock (issue #2473).
@@ -646,6 +692,117 @@ pub use bridge::{
     StateBridge, VisualDiff,
 };
 pub use browser::{Browser, BrowserConfig, BrowserConsoleLevel, BrowserConsoleMessage, Page};
+pub use browser_playwright::{
+    ColorScheme, MediaEmulation, PageErrorEntry, ReducedMotion, DEFAULT_ACTION_TIMEOUT,
+};
+pub use browser_playwright_advanced::{
+    CapturedDialog, CapturedFetchRequest, LiveCookie, MockFetchResponse,
+};
+pub use browser_playwright_wasm::{
+    CrossOriginIsolationStatus, FailedResourceEntry, LiveA11yViolation, WasmResourceEntry,
+    WebVitalsSnapshot,
+};
+pub use browser_playwright_emulation::StableBox;
+pub use browser_playwright_deep::{HeapLeakReport, WebGpuAudioProbe};
+pub use browser_playwright_locators::{LocatorBox, LocatorNth, LocatorSpec};
+#[cfg(feature = "browser")]
+pub use browser_playwright_locators::{KeyboardController, MouseController, PageLocator};
+pub use browser_playwright_a11y::{ContrastViolation, FocusOrderReport, HeadingOrderIssue};
+pub use browser_playwright_cdp_events::{CdpDialogEvent, CdpFetchRule};
+#[cfg(feature = "browser")]
+pub use browser_playwright_cdp_events::{CdpDialogHandle, CdpFetchHandle};
+pub use browser_playwright_report::{HtmlReportSuite, ProbarHtmlReport};
+pub use browser_playwright_wasm_bench::FrameJankReport;
+pub use browser_playwright_frames::{FrameInfo, TargetSummary};
+#[cfg(feature = "browser")]
+pub use browser_playwright_frames::{FrameElementLocator, FrameLocator};
+pub use browser_playwright_network::{HarLiveArchive, HarLiveEntry, ServiceWorkerInfo};
+#[cfg(feature = "browser")]
+pub use browser_playwright_network::CdpHarRecorder;
+pub use browser_playwright_wasm_deep::{WasmMemoryDelta, WasmMemoryStats, WASM_PAGE_BYTES};
+pub use browser_playwright_ooif::{OoifEvalResult, OoifTarget};
+pub use browser_playwright_a11y_wcag::{WcagViolation, WCAG22_RULE_IDS};
+pub use browser_playwright_trace_viewer::{ProbarTraceViewer, TraceActionStep};
+pub use browser_playwright_codegen::{CodegenLocatorKind, CodegenRecording, RecordedUserAction};
+pub use browser_playwright_wcag_aaa::WCAG_AAA_RULE_IDS;
+pub use browser_playwright_wcag_90::WCAG_90_RULE_IDS;
+pub use browser_playwright_ws::WsFrameEvent;
+#[cfg(feature = "browser")]
+pub use browser_playwright_ws::CdpWsMonitor;
+pub use browser_playwright_grid::{
+    run_distributed_grid, GridEndpoint, GridRunReport, GridScheduler, GridSpecOutcome,
+};
+pub use browser_playwright_bidi::{
+    encode_ws_client_text_frame, parse_bidi_response, parse_bidi_ws_url, BidiClient, BidiCommand,
+    BidiResponse,
+};
+pub use browser_playwright_perf_trace::{LongTaskEntry, PerfProfileSnapshot};
+pub use browser_playwright_firefox::{
+    build_firefox_bidi_session_request, parse_firefox_session_response, FirefoxBidiBrowser,
+    FirefoxSessionInfo,
+};
+#[cfg(feature = "browser")]
+pub use browser_playwright_webkit::WebKitDriverBrowser;
+pub use browser_playwright_webkit::{
+    build_webkit_session_request, parse_webkit_session_response, WebKitSessionInfo,
+};
+pub use browser_playwright_api_request::{
+    decode_chunked_body, parse_http_base_url, ApiTestResponse, ProbarApiClient,
+};
+pub use browser_playwright_grid::run_distributed_grid_with_timeout;
+pub use browser_playwright_matchers::diff_aria_snapshot_lines;
+#[cfg(feature = "browser")]
+pub use browser_playwright_screencast::CdpScreencastRecorder;
+pub use browser_playwright_screencast::{
+    encode_screencast_filmstrip_html, ScreencastConfig, ScreencastFrame,
+};
+pub use browser_playwright_storage::{
+    load_storage_state_json, save_storage_state_json, CookieRecord, OriginStorageEntry,
+    StorageStateSnapshot,
+};
+pub use browser_playwright_coverage::{
+    summarize_css_coverage, summarize_js_coverage, CoverageSummary, CssRuleUsageRecord,
+    JsScriptCoverage, NetworkProfile,
+};
+#[cfg(feature = "browser")]
+pub use browser_playwright_bindings::CdpBindingBridge;
+pub use browser_playwright_bindings::{
+    wait_for_downloaded_file, BindingCallEvent, DownloadRecord,
+};
+pub use browser_playwright_dom::{DeviceMetricsPreset, DomBoundingBox, SelectorWaitState};
+pub use browser_playwright_input::{LoadWaitState, SUPPORTED_PERMISSIONS};
+pub use browser_playwright_webgpu::{
+    webgpu_chrome_args, WebGpuAdapterInfo, WebGpuComputeResult, WebGpuRenderResult,
+};
+pub use browser_playwright_webgl2::{
+    analyze_png_visual_entropy, CanvasEntropyReport, WebGl2ContextInfo, WebGl2RenderResult,
+};
+pub use browser_playwright_media::validate_contrast_media_values;
+pub use browser_playwright_lifecycle::{keyboard_modifier_mask, ActiveElementInfo};
+pub use browser_playwright_scroll::is_valid_png_bytes;
+pub use browser_playwright_assertions::{clamp_assertion_timeout_ms, class_list_contains};
+pub use browser_playwright_telemetry::{
+    check_web_vitals_budget, summarize_resource_timings, NavigationVitalsSnapshot,
+    ResourceTimingEntry, ResourceTimingSummary, RuntimeErrorEntry,
+};
+pub use browser_playwright_dom_audit::{
+    has_horizontal_overflow, summarize_landmark_issues, DuplicateIdReport, SemanticLandmarksReport,
+    ViewportOverflowReport,
+};
+pub use browser_playwright_security_audit::{
+    is_dangerous_href, is_sandbox_escape_risk, FrozenGlobalReport, IframeSandboxEntry,
+    LinkSafetyReport,
+};
+pub use browser_playwright_media_focus::{
+    detect_focus_trap, is_media_playable, MediaPlaybackReport, TabOrderReport,
+};
+pub use browser_playwright_pwa::{
+    validate_origin_for_storage_clear, IndexedDbInfo, ServiceWorkerSummary,
+};
+pub use browser_playwright_multitab::validate_storage_sync_key;
+pub use browser_playwright_sharding::{
+    run_sharded_concurrent, ShardItemOutcome, ShardRunReport, ShardSpec,
+};
 pub use capabilities::{
     CapabilityError, CapabilityStatus, RequiredHeaders, WasmThreadCapabilities, WorkerEmulator,
     WorkerMessage, WorkerState,
