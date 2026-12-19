@@ -108,6 +108,13 @@ fn mhw_dist_01_wire_frame_roundtrip_and_crc32c_tamper_detection() {
 
     assert!(ActivationFrameHeader::decode_and_verify(&wire, &payload[..4]).is_err());
 
+    // Valid CRC over 12-byte buffer while header declares payload_len=8 must hit payload-length guard
+    let buf12 = vec![0xABu8; 12];
+    let hdr_len_mismatch =
+        ActivationFrameHeader { payload_len: 8, crc32c: crc32c_checksum(&buf12), ..hdr };
+    let wire_len_mismatch = hdr_len_mismatch.encode();
+    assert!(ActivationFrameHeader::decode_and_verify(&wire_len_mismatch, &buf12).is_err());
+
     // total_layers < nodes must fail closed (no empty [k, k) stage)
     let three_nodes = vec![
         ClusterNode { host: "n0".into(), usable_vram_bytes: GIB },
