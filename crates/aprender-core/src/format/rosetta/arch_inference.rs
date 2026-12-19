@@ -18,46 +18,26 @@ impl RosettaStone {
     /// PMAT-546: Extended with GPT-NeoX, OPT, BERT, Mamba, RWKV detection.
     /// Order matters: specific patterns before generic ones.
     fn infer_architecture_from_tensors(tensors: &[TensorInfo]) -> Option<String> {
-        let names: Vec<&str> = tensors.iter().map(|t| t.name.as_str()).collect();
-        let has = |pat: &str| names.iter().any(|n| n.contains(pat));
-
-        // PMAT-546: Mamba SSM — mixer.in_proj is unique to Mamba
-        if has("mixer.in_proj") || has("mixer.out_proj") {
-            return Some("mamba".to_string());
+        let has = |pat: &str| tensors.iter().any(|t| t.name.contains(pat));
+        const ANY_RULES: &[(&str, &[&str])] = &[
+            ("mamba", &["mixer.in_proj", "mixer.out_proj"]),
+            ("rwkv", &["rwkv.blocks.", "blocks.0.att."]),
+            ("gpt_neox", &["gpt_neox.", "query_key_value"]),
+            ("opt", &["model.decoder.layers."]),
+            ("bert", &["bert."]),
+            ("gpt2", &["c_attn", "attn.c_proj"]),
+        ];
+        if let Some((arch, _)) = ANY_RULES.iter().find(|(_, pats)| pats.iter().any(|p| has(p))) {
+            return Some((*arch).to_string());
         }
-        // PMAT-546: RWKV — rwkv.blocks.* is unique to RWKV
-        if has("rwkv.blocks.") || has("blocks.0.att.") {
-            return Some("rwkv".to_string());
+        const ALL_RULES: &[(&str, &[&str])] = &[
+            ("qwen2", &["q_proj", "q_proj.bias"]),
+            ("llama", &["q_proj", "gate_proj"]),
+        ];
+        if let Some((arch, _)) = ALL_RULES.iter().find(|(_, pats)| pats.iter().all(|p| has(p))) {
+            return Some((*arch).to_string());
         }
-        // PMAT-546: GPT-NeoX — gpt_neox.* prefix with fused query_key_value
-        if has("gpt_neox.") || has("query_key_value") {
-            return Some("gpt_neox".to_string());
-        }
-        // PMAT-546: OPT — model.decoder.layers.* (distinct from model.layers.*)
-        if has("model.decoder.layers.") {
-            return Some("opt".to_string());
-        }
-        // PMAT-546: BERT — bert.encoder.layer.*
-        if has("bert.") {
-            return Some("bert".to_string());
-        }
-        // GPT-2: uses c_attn, c_proj, c_fc (Conv1D-style naming)
-        if has("c_attn") || has("attn.c_proj") {
-            return Some("gpt2".to_string());
-        }
-        // Qwen2: uses q_proj.bias (LLaMA doesn't have bias on Q/K/V)
-        if has("q_proj") && has("q_proj.bias") {
-            return Some("qwen2".to_string());
-        }
-        // LLaMA/SmolLM: uses q_proj without bias, gate_proj
-        if has("q_proj") && has("gate_proj") {
-            return Some("llama".to_string());
-        }
-        // Generic transformer fallback
-        if has("self_attn") || has("attention") {
-            return Some("transformer".to_string());
-        }
-        None
+        (has("self_attn") || has("attention")).then(|| "transformer".to_string())
     }
 
     /// Inspect a model file (Genchi Genbutsu - go and see)
@@ -375,25 +355,18 @@ impl RosettaStone {
     /// Checks magic number and tensor count without loading the file.
     /// Saves 1.1+ GB of heap allocations vs `GgufReader::from_file`.
     fn validate_gguf_metadata_only(&self, path: &Path) -> Result<ValidationReport> {
-        use std::io::Read;
-        let mut file = std::fs::File::open(path).map_err(AprenderError::Io)?;
-        let mut header = [0u8; 24];
-        file.read_exact(&mut header).map_err(AprenderError::Io)?;
+        use crate::format::gguf::{validate_gguf_header_bounds, GgufReader};
 
-        let magic = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
-        let tensor_count = u64::from_le_bytes([
-            header[8], header[9], header[10], header[11], header[12], header[13], header[14],
-            header[15],
-        ]) as usize;
-
-        // GGUF magic: 0x46554747 ("GGUF" as little-endian u32)
-        let is_valid = magic == 0x4655_4747 && tensor_count > 0;
+        let file_size = std::fs::metadata(path).map_err(AprenderError::Io)?.len();
+        let reader = GgufReader::from_file_header(path)?;
+        let extents = validate_gguf_header_bounds(&reader, file_size)?;
+        let is_valid = !extents.is_empty();
 
         Ok(ValidationReport {
             format: FormatType::Gguf,
             file_path: path.display().to_string(),
             is_valid,
-            tensor_count,
+            tensor_count: extents.len(),
             failed_tensor_count: 0,
             total_nan_count: 0,
             total_inf_count: 0,

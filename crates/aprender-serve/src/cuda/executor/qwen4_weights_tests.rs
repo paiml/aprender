@@ -348,3 +348,28 @@ fn uploads_full_3block_qwen4_model_with_mixed_dtypes_and_mtp_roundtrip() {
         "got: {err}"
     );
 }
+
+#[test]
+fn upload_chunked_allocates_device_buffer_and_roundtrips_multi_chunk() {
+    let exec = crate::cuda_executor_or_skip!(0);
+    let dir = Rm(std::env::temp_dir().join(format!("q4w_dev_{}", std::process::id())));
+    fs::create_dir_all(&dir.0).expect("mkdir");
+    let path = dir.0.join("s0.gguf");
+    let data: Vec<f32> = (0..64).map(|i| (i as f32) * 0.25 - 4.0).collect();
+    let raw = GGUFBuilder::new()
+        .add_u32("split.no", 0)
+        .add_u32("split.count", 1)
+        .add_u32("split.tensors.count", 1)
+        .add_f32_tensor("token_embd.weight", &[8, 8], &data)
+        .build();
+    fs::write(&path, raw).expect("write");
+    let r = Qwen4SplitReader::open(&[&path]).expect("open");
+    // Step = 64 bytes forces 4 chunked H2D copies into the cuMemAlloc device buffer.
+    let dev = upload_chunked(&exec, &r, "token_embd.weight", 64).expect("upload_chunked");
+    assert_ne!(dev.buf.as_ptr(), 0);
+    assert_eq!(dev.buf.len(), 256);
+    let want = r.read_tensor_bytes("token_embd.weight").expect("read");
+    let mut got = vec![0u8; want.len()];
+    dev.buf.copy_to_host(&mut got).expect("d2h");
+    assert_eq!(got, want);
+}

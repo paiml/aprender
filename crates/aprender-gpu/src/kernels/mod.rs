@@ -45,7 +45,7 @@ pub use attention::{
     AttentionKernel, BatchedIncrementalAttentionKernel, FlashDecodingChunkKernel,
     FlashDecodingChunkKernel2Warp, FlashDecodingReduceKernel, IncrementalAttentionKernel,
     MultiWarpIncrementalAttentionKernel, PrefillAttentionKernel, QsaBlockScoreKernel,
-    FLASH_DECODE_CHUNK_SIZE,
+    Qwen4QsaGqaDecodeGateKernel, Qwen4QsaPrepKvAppendKernel, FLASH_DECODE_CHUNK_SIZE,
 };
 pub use bias_activation::{Activation, BiasActivationKernel};
 pub use conv1d::{Conv1dKernel, TiledConv1dKernel};
@@ -84,8 +84,12 @@ pub use elementwise::{
     TransposeKernel, // WAPR-PERF-004
 };
 pub use fused::{
-    FusedGateUpKernel, FusedGemmBiasGeluKernel, FusedQKVKernel, Qwen4MoeIndirectDownSharedKernel,
-    Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeRouterKernel,
+    FusedGateUpKernel, FusedGemmBiasGeluKernel, FusedQKVKernel, Qwen4FusedAdamwStepKernel,
+    Qwen4FusedLoraGradAbKernel, Qwen4FusedNf4LoraBackwardKernel, Qwen4FusedNf4LoraKernel,
+    Qwen4HcCombinePleKernel, Qwen4HcDownInjectKernel, Qwen4HcUpMixKernel,
+    Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel,
+    Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel,
+    Qwen4MoeRouterKernel,
 };
 pub use gdn::{
     CausalConv1dSiluKernel, DecodeAttention256Kernel, DeltaRuleRecurrenceKernel,

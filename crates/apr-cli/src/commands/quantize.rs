@@ -58,16 +58,21 @@ impl From<QuantScheme> for QuantizationType {
     }
 }
 
-/// Estimate memory requirements for quantization
+impl QuantScheme {
+    const fn target_bpw(self) -> f64 {
+        match self {
+            Self::Int8 => 8.0,
+            Self::Int4 => 4.0,
+            Self::Fp16 => 16.0,
+            Self::Q4K => 4.5,
+        }
+    }
+}
+
+/// Estimate memory requirements for quantization (F32 input assumption — non-Q4K only)
 fn estimate_memory(file_size: u64, scheme: QuantScheme) -> (u64, u64, f64) {
-    let bits_per_weight: f64 = match scheme {
-        QuantScheme::Int8 => 8.0,
-        QuantScheme::Int4 => 4.0,
-        QuantScheme::Fp16 => 16.0,
-        QuantScheme::Q4K => 4.5,
-    };
+    let bits_per_weight = scheme.target_bpw();
     let input_size = file_size;
-    // Assume input is F32 (32 bits/weight)
     let output_size = (file_size as f64 * bits_per_weight / 32.0) as u64;
     let reduction = ratio(input_size, output_size);
     (input_size, output_size, reduction)
@@ -82,27 +87,105 @@ fn ratio(input_size: u64, output_size: u64) -> f64 {
     }
 }
 
-/// #2392 (dogfood 0.63.0, finding 3): size estimate for `--plan`.
-///
-/// For Q4K the flat bits-per-weight model is not merely imprecise, it is
-/// structurally wrong — it produced the same 7.111x ratio for a 4.8 MB model, an
-/// 87 MB model and a 992 MB model, and was 4.34x optimistic on the middle one.
-/// Q4K skips whole classes of tensor (embeddings, norms, biases, scales, and
-/// anything under one super-block) and pads each row up to a multiple of 256, so
-/// the answer depends on the tensor inventory. Ask the shape-aware estimator
-/// first and only fall back to the flat model when the input's tensor index
-/// cannot be read.
-///
-/// The other three schemes are left on the flat model: measured against real
-/// conversions they are accurate (int8 4.0x plan vs 3.98x actual, fp16 2.0x vs
-/// 2.0x, int4 8.0x vs 7.05x), so there is nothing to fix there.
-fn estimate_sizes(file: &Path, file_size: u64, scheme: QuantScheme) -> (u64, u64, f64) {
-    if matches!(scheme, QuantScheme::Q4K) {
-        if let Some(payload) = q4k_output_size_estimate(file) {
-            return (file_size, payload, ratio(file_size, payload));
+/// Refuse an incomplete split GGUF shard (`*-NNNNN-of-MMMMM.gguf` missing siblings).
+fn check_split_shard_complete(file: &Path) -> Result<()> {
+    let Some(name) = file.file_name().and_then(|s| s.to_str()) else {
+        return Ok(());
+    };
+    let Some(stem) = name.strip_suffix(".gguf") else {
+        return Ok(());
+    };
+    let Some((prefix, of_part)) = stem.rsplit_once("-of-") else {
+        return Ok(());
+    };
+    let Some((base, idx_str)) = prefix.rsplit_once('-') else {
+        return Ok(());
+    };
+    let is_5d = |s: &str| s.len() == 5 && s.bytes().all(|b| b.is_ascii_digit());
+    if !is_5d(idx_str) || !is_5d(of_part) {
+        return Ok(());
+    }
+    let (total, idx): (u32, u32) = (of_part.parse().unwrap_or(0), idx_str.parse().unwrap_or(0));
+    if idx == 0 || total == 0 || idx > total || total > 1024 {
+        return Err(CliError::ValidationFailed(format!(
+            "Malformed split GGUF shard index {idx}-of-{total} in '{}' (#9098)",
+            file.display()
+        )));
+    }
+    if total < 2 {
+        return Ok(());
+    }
+    let width = of_part.len();
+    let parent = file.parent().unwrap_or_else(|| Path::new("."));
+    for shard in 1..=total {
+        let sibling = parent.join(format!("{base}-{shard:0width$}-of-{total:0width$}.gguf"));
+        if !sibling.exists() {
+            return Err(CliError::ValidationFailed(format!(
+                "Incomplete split GGUF shard: missing sibling '{}' (refusing partial-shard plan, #9098)",
+                sibling.display()
+            )));
         }
     }
-    estimate_memory(file_size, scheme)
+    Ok(())
+}
+
+/// Detect already-quantized input precision from standard GGUF quant tags.
+fn inferred_input_bpw(file: &Path) -> Option<f64> {
+    let upper = file.file_name()?.to_str()?.to_ascii_uppercase();
+    for (tag, bpw) in [
+        ("IQ1_S", 1.5625),
+        ("IQ1_", 1.75),
+        ("IQ2_XXS", 2.0625),
+        ("IQ2_XS", 2.3125),
+        ("IQ2_", 2.5625),
+        ("Q2_K", 2.625),
+        ("IQ3_XXS", 3.0625),
+        ("IQ3_", 3.4375),
+        ("Q3_K", 3.4375),
+        ("IQ4_NL", 4.5),
+        ("IQ4_", 4.25),
+        ("Q4_0", 4.5),
+        ("Q4_1", 5.0),
+        ("Q4_K", 4.5),
+        ("Q5_0", 5.5),
+        ("Q5_1", 6.0),
+        ("Q5_K", 5.5),
+        ("Q6_K", 6.5625),
+        ("Q8_0", 8.5),
+    ] {
+        if upper.contains(tag) {
+            return Some(bpw);
+        }
+    }
+    None
+}
+
+/// #2392 & #9098 (`quantize_plan_estimate_honesty`): fail-closed size estimate for `--plan`.
+///
+/// Refuses incomplete split shards, inputs already quantized to `<= target_bpw`,
+/// and Q4K plans whose tensor index cannot be parsed (never silently falling back
+/// to the flat F32 `4.5/32.0 = 7.11x` ratio).
+fn estimate_sizes(file: &Path, file_size: u64, scheme: QuantScheme) -> Result<(u64, u64, f64)> {
+    check_split_shard_complete(file)?;
+    if let Some(in_bpw) = inferred_input_bpw(file) {
+        if in_bpw <= scheme.target_bpw() {
+            return Err(CliError::ValidationFailed(format!(
+                "Input '{}' is already quantized (~{in_bpw:.1} bpw <= target {scheme:?} {:.1} bpw); refusing re-quantization plan (#9098)",
+                file.display(),
+                scheme.target_bpw()
+            )));
+        }
+    }
+    if matches!(scheme, QuantScheme::Q4K) {
+        let payload = q4k_output_size_estimate(file).ok_or_else(|| {
+            CliError::ValidationFailed(format!(
+                "Cannot estimate Q4K output size for '{}': tensor index unreadable (refusing silent F32 fallback, #9098)",
+                file.display()
+            ))
+        })?;
+        return Ok((file_size, payload, ratio(file_size, payload)));
+    }
+    Ok(estimate_memory(file_size, scheme))
 }
 
 /// Run the quantize command
@@ -286,7 +369,7 @@ fn run_plan(
         .map_err(|e| CliError::ValidationFailed(format!("Cannot read model file: {e}")))?
         .len();
 
-    let (input_size, output_size, reduction) = estimate_sizes(file, file_size, scheme);
+    let (input_size, output_size, reduction) = estimate_sizes(file, file_size, scheme)?;
     let output_format = format.unwrap_or("apr");
 
     // GH-434 / ALB-093: Large APR+Q4K uses the streaming path — peak is bounded
@@ -371,20 +454,17 @@ fn run_batch_plan(
     let output_format = format.unwrap_or("apr");
 
     if json_output {
-        let plans: Vec<serde_json::Value> = scheme_list
-            .iter()
-            .zip(parsed.iter())
-            .map(|(name, scheme)| {
-                let (input_size, output_size, reduction) = estimate_sizes(file, file_size, *scheme);
-                serde_json::json!({
-                    "scheme": name,
-                    "input_size": input_size,
-                    "estimated_output_size": output_size,
-                    "reduction_ratio": reduction,
-                    "peak_memory_estimate": input_size + output_size,
-                })
-            })
-            .collect();
+        let mut plans = Vec::with_capacity(scheme_list.len());
+        for (name, scheme) in scheme_list.iter().zip(parsed.iter()) {
+            let (input_size, output_size, reduction) = estimate_sizes(file, file_size, *scheme)?;
+            plans.push(serde_json::json!({
+                "scheme": name,
+                "input_size": input_size,
+                "estimated_output_size": output_size,
+                "reduction_ratio": reduction,
+                "peak_memory_estimate": input_size + output_size,
+            }));
+        }
         let json = serde_json::json!({
             "plan": true,
             "batch": true,
@@ -397,14 +477,18 @@ fn run_batch_plan(
             serde_json::to_string_pretty(&json).unwrap_or_default()
         );
     } else {
+        let mut rows = Vec::with_capacity(scheme_list.len());
+        for (name, scheme) in scheme_list.iter().zip(parsed.iter()) {
+            let (_input_size, output_size, reduction) = estimate_sizes(file, file_size, *scheme)?;
+            rows.push((name, output_size, reduction));
+        }
         output::header("APR Quantize — Batch Plan");
         println!("  Input: {}", file.display());
         println!("  Input size: {}", format_size(file_size, BINARY));
         println!("  Output format: {output_format}");
         println!();
 
-        for (name, scheme) in scheme_list.iter().zip(parsed.iter()) {
-            let (_input_size, output_size, reduction) = estimate_sizes(file, file_size, *scheme);
+        for (name, output_size, reduction) in rows {
             println!(
                 "  {name:<8} → {}  ({reduction:.2}x reduction, peak memory: {})",
                 format_size(output_size, BINARY),

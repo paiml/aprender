@@ -1,0 +1,143 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-18'
+  author: PAIML Engineering
+  description: >-
+    Provable contract for UNIFIED-WASM-WORKBENCH (v0.85.0, UW-02):
+    object lifecycle state machine (companion to UW-01 object list/get/revision routes),
+    quota reservation and release, resumable multi-GB multipart uploads with
+    size_bytes_str JSON safety, scoped Idempotency-Key semantics, hardened presigned
+    downloads, object-storage CORS, and fetch+ReadableStream SSE telemetry.
+  references:
+  - paiml/aprender#9093
+  - contracts/org-storage-api-v1.yaml
+  - docs/guides/alfredo-org-wasm-integration.md
+
+equations:
+  object_lifecycle_and_quota:
+    formula: >-
+      transitions subset {(pending, committed), (pending, purged), (committed, tombstoned),
+      (tombstoned, committed), (tombstoned, purged)} AND
+      quota_reserved_at == INIT AND quota_released_at in {ABORT, PURGED}
+    domain: "state in {pending, committed, tombstoned, purged, Unknown}"
+    codomain: Result<ObjectState, HttpStatus>
+    invariants:
+    - "F-UW02-001: Objects follow pending -> committed -> tombstoned -> purged; soft-delete (tombstoned) does NOT release quota."
+    - "Quota is atomically reserved at POST /v1/orgs/{org}/uploads (402/413 if exceeded) and released only on upload DELETE abort or final purge."
+    preconditions:
+    - "DELETE /v1/orgs/{org}/objects/{id} carries matching If-Match revision"
+    postconditions:
+    - "invalid state transition (e.g., purged -> committed) returns 409 Conflict"
+
+  resumable_multipart_uploads:
+    formula: >-
+      init({kind, name, size_bytes_str, sha256, part_size}) -> upload_id AND
+      complete(parts) -> digest_state in {verified, unverified_multipart} AND
+      wasm_heap_copy == FALSE
+    domain: "routes: POST /v1/orgs/{org}/uploads, POST .../parts, GET .../uploads/{id}, POST .../complete, DELETE .../uploads/{id}"
+    codomain: Result<ObjectMeta, HttpStatus>
+    invariants:
+    - "F-UW02-002: Multi-GB uploads stream File/Blob.slice() directly to presigned URLs (never buffered through wasm linear memory)."
+    - "POST .../parts issues on-demand batch presigned URLs to prevent URL expiry; GET .../uploads/{id} returns committed part numbers for resume; DELETE aborts and releases quota."
+    - "POST .../complete verifies per-part SHA-256/ETags and records explicit digest_state: verified | unverified_multipart."
+    preconditions:
+    - "size_bytes_str is base-10 unsigned integer string; part_size within server bounds"
+    postconditions:
+    - "object transitions pending -> committed with immutable sha256 and digest_state"
+
+  json_size_bytes_safety:
+    formula: >-
+      typeof(size_bytes_str) == 'string' AND regex(size_bytes_str, '^[0-9]+$') AND
+      (numeric_size_echoed => value <= 9007199254740991)
+    domain: "all upload and object metadata JSON payloads"
+    codomain: Result<u64, ParseError>
+    invariants:
+    - "F-UW02-003: Byte counts are canonically encoded as decimal string size_bytes_str to prevent JS/TS IEEE-754 precision loss above 2^53 - 1."
+    preconditions:
+    - "non-negative byte length"
+    postconditions:
+    - "exact u64 round-trip across Rust and JS/TS clients"
+
+  idempotency_key_scoping:
+    formula: >-
+      scope == (actor_id, org_id, route) AND ttl_hours == 24 AND
+      (same_key AND body_sha256 != stored_body_sha256 => status == 409) AND
+      (same_key AND body_sha256 == stored_body_sha256 => replay_stored_response)
+    domain: "header: Idempotency-Key on mutating upload/object routes"
+    codomain: Result<StoredResponse, HttpStatus>
+    invariants:
+    - "F-UW02-004: Idempotency-Key is scoped to (actor_id, org_id, route) with 24h TTL; reusing a key with a different request body SHA-256 MUST return 409 Conflict."
+    preconditions:
+    - "Idempotency-Key present on POST /v1/orgs/{org}/uploads and POST .../complete"
+    postconditions:
+    - "identical retries return original status and body without double-reserving quota"
+
+  presigned_download_and_bucket_cors:
+    formula: >-
+      download_url_ttl_s <= 300 AND
+      header('Content-Disposition') == 'attachment' AND
+      header('X-Content-Type-Options') == 'nosniff' AND
+      'ETag' in cors_expose_headers
+    domain: "GET /v1/orgs/{org}/objects/{id}/download and S3/GCS bucket CORS"
+    codomain: Result<DownloadUrlResponse, HttpStatus>
+    invariants:
+    - "F-UW02-005: Presigned download URLs expire in <= 5 min (300s) and emit Content-Disposition: attachment and X-Content-Type-Options: nosniff."
+    - "Object storage bucket CORS allows [PUT, GET, HEAD], exposes [ETag], and allows [Content-Type, x-amz-checksum-sha256]."
+    preconditions:
+    - "object state == committed and actor authorized for org"
+    postconditions:
+    - "expired presigned URL fails closed; browser reads ETag header on part PUT"
+
+  fetch_readablestream_sse_telemetry:
+    formula: >-
+      uses_event_source == FALSE AND
+      event_name in {'metric_step', 'run_status', 'run_error'} AND
+      query_max_hz <= 10 AND
+      client_ring_buffer_points <= 10000
+    domain: "GET /v1/orgs/{org}/runs/{run_id}/events?max_hz=10"
+    codomain: Stream<TelemetryEvent>
+    invariants:
+    - "F-UW02-006 (server): Stream emits typed SSE events (metric_step, run_status, run_error), honors Last-Event-ID resume, ?max_hz=10 downsampling, and periodic ': keepalive' heartbeats."
+    - "F-UW02-007 (client): Browser SSE MUST use fetch + ReadableStream with pure-Rust parser (EventSource forbidden), 401 refresh-and-resume, and a fixed 10_000-point ring-buffer cap."
+    preconditions:
+    - "authenticated session cookie or in-memory bearer + X-Apr-Org-Id"
+    postconditions:
+    - "network drop resumes cleanly from Last-Event-ID without unbounded memory growth"
+
+falsification_tests:
+  - id: F-UW02-001
+    rule: Object lifecycle enforces pending -> committed -> tombstoned -> purged; quota reserved at init and released only at abort or purge.
+    prediction: Soft-deleting a committed object does not free quota; over-quota upload init returns 402 or 413.
+    test: "f_uw02_001_lifecycle_quota"
+    if_fails: Enforce atomic quota reservation at upload init and defer quota release until purge or abort.
+  - id: F-UW02-002
+    rule: Multipart upload supports init, batch part signing, resume query, abort, and complete with explicit digest_state.
+    prediction: Deleting an in-flight upload aborts and releases quota; completing with invalid part ETag fails closed.
+    test: "f_uw02_002_multipart_upload"
+    if_fails: Implement /uploads, /parts, /complete, and DELETE abort handlers with digest_state verification.
+  - id: F-UW02-003
+    rule: Object and upload payloads encode byte sizes as decimal string size_bytes_str.
+    prediction: Non-decimal or negative size_bytes_str is rejected with 400 Bad Request.
+    test: "f_uw02_003_size_bytes_str"
+    if_fails: Parse size_bytes_str strictly as base-10 u64 and serialize as JSON string.
+  - id: F-UW02-004
+    rule: Idempotency-Key scoped to (actor_id, org_id, route) with 24h TTL replays identical body and returns 409 on body SHA-256 mismatch.
+    prediction: Reusing an Idempotency-Key with a modified JSON body returns 409 Conflict.
+    test: "f_uw02_004_idempotency_key"
+    if_fails: Store request body SHA-256 keyed by (actor_id, org_id, route, idempotency_key) with 24h TTL.
+  - id: F-UW02-005
+    rule: "Presigned download URL has TTL <= 300s, Content-Disposition: attachment, X-Content-Type-Options: nosniff; bucket CORS exposes ETag."
+    prediction: "Download TTL > 300s, missing nosniff/attachment headers, or expired URL returning 200 fails conformance."
+    test: "f_uw02_005_presigned_download"
+    if_fails: Cap presigned URL expiry at 300s and enforce attachment + nosniff response headers.
+  - id: F-UW02-006
+    rule: "Server SSE emits typed events (metric_step, run_status, run_error) and honors Last-Event-ID, ?max_hz=10, and ': keepalive'."
+    prediction: Ignoring Last-Event-ID, omitting keepalive, or exceeding max_hz fails server conformance.
+    test: "f_uw02_006_sse_server_bounds"
+    if_fails: Implement Last-Event-ID replay, max_hz downsampling, typed event names, and periodic keepalive comments.
+  - id: F-UW02-007
+    rule: Client SSE uses fetch + ReadableStream (zero EventSource references) and caps ring buffer at 10_000 points.
+    prediction: Referencing EventSource in aprender-web or buffering >10_000 points fails client unit/static tests.
+    test: "f_uw02_007_sse_client_ring_cap"
+    if_fails: Remove EventSource usage and enforce fixed 10_000-point ring buffer in MetricsCollector.
