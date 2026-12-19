@@ -567,16 +567,17 @@ fn qwen4_layer_step_with_ple_runs_ple_before_attn_and_validates_output() {
 
     // Wrong output length or non-finite PLE output is refused before mutating state.
     let before = format!("{st_ple:?}");
-    assert!(
-        layer_step_with_ple(&fx.cfg, &w, &mut st_ple, x, Some(|_: &[f32]| Ok(vec![0.0]))).is_err()
-    );
-    assert!(layer_step_with_ple(
+    let len_err = layer_step_with_ple(&fx.cfg, &w, &mut st_ple, x, Some(|_: &[f32]| Ok(vec![0.0])))
+        .expect_err("wrong ple_out length");
+    assert!(len_err.contains("ple_out"), "got {len_err}");
+    let nan_err = layer_step_with_ple(
         &fx.cfg,
         &w,
         &mut st_ple,
         x,
-        Some(|s: &[f32]| Ok(vec![f32::NAN; s.len()]))
+        Some(|s: &[f32]| Ok(vec![f32::NAN; s.len()])),
     )
-    .is_err());
+    .expect_err("NaN ple_out");
+    assert!(nan_err.contains("ple_out"), "got {nan_err}");
     assert_eq!(before, format!("{st_ple:?}"));
 }
