@@ -75,8 +75,16 @@ fn wrap_body_rewrites_const_returns_and_uses_async_move() {
         "inner fn return must remain intact: {wrapped}"
     );
 
-    let af: syn::ItemFn =
+    let af_mut: syn::ItemFn =
         syn::parse_str("async fn g(&mut self) -> &mut i32 { &mut self.0 }").unwrap();
-    let aw = super::wrap_body_for_postcondition(&af.sig, &af.block).to_string();
-    assert!(aw.contains("async move"), "got: {aw}");
+    let aw_mut = super::wrap_body_for_postcondition(&af_mut.sig, &af_mut.block).to_string();
+    assert!(aw_mut.contains("async move"), "got: {aw_mut}");
+
+    let af_val: syn::ItemFn =
+        syn::parse_str("async fn h(&mut self) -> i32 { self.0 += 1; self.0 }").unwrap();
+    let aw_val = super::wrap_body_for_postcondition(&af_val.sig, &af_val.block).to_string();
+    assert!(
+        aw_val.contains("async {") && !aw_val.contains("async move"),
+        "non-&mut-return async fn must keep reborrowable non-move async block: {aw_val}"
+    );
 }

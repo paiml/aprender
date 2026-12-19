@@ -401,6 +401,16 @@ impl syn::visit_mut::VisitMut for ConstReturnRewriter {
 
 /// Wrap a function body so early `return` and `?` evaluate into `ret` before
 /// postcondition / post-invariant `debug_assert!` runs (PV-AXM-06).
+///
+/// Wrapping strategy by function kind:
+/// - `const fn`: rewrites direct `return` expressions to `break '__pv_ret` inside a labeled
+///   block (closures are unavailable in `const fn`; macros that expand to `return` cannot be
+///   seen before macro expansion).
+/// - `async fn` returning `&mut T`: `(async move #block).await` so `&mut self` can be returned.
+/// - Other `async fn`: `(async #block).await` so `&mut self` remains readable in post-await
+///   `#[ensures]` / `#[invariant]` predicates.
+/// - Sync `fn` returning `&mut T`: `__pv_once(move || #out #block)` (`FnOnce` helper).
+/// - Other sync `fn`: `(|| #out #block)()` (omitting `#out` when `contains_impl_trait`).
 fn wrap_body_for_postcondition(
     sig: &syn::Signature,
     block: &syn::Block,
@@ -410,16 +420,20 @@ fn wrap_body_for_postcondition(
         syn::visit_mut::VisitMut::visit_block_mut(&mut ConstReturnRewriter, &mut rewritten);
         return quote! { '__pv_ret: #rewritten };
     }
+    let returns_mut_ref = matches!(
+        &sig.output,
+        syn::ReturnType::Type(_, ty) if matches!(ty.as_ref(), syn::Type::Reference(r) if r.mutability.is_some())
+    );
     if sig.asyncness.is_some() {
-        return quote! { (async move #block).await };
+        return if returns_mut_ref {
+            quote! { (async move #block).await }
+        } else {
+            quote! { (async #block).await }
+        };
     }
     let has_impl_trait = matches!(
         &sig.output,
         syn::ReturnType::Type(_, ty) if contains_impl_trait(ty)
-    );
-    let returns_mut_ref = matches!(
-        &sig.output,
-        syn::ReturnType::Type(_, ty) if matches!(ty.as_ref(), syn::Type::Reference(r) if r.mutability.is_some())
     );
     let out = if has_impl_trait {
         quote! {}

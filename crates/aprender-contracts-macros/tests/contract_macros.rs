@@ -407,3 +407,34 @@ fn test_ensures_async_awaits_future_and_checks_early_return() {
     assert_eq!(poll_ready(await_then_return(false)), 5);
     let _ = poll_ready(await_then_return(true));
 }
+
+#[test]
+fn test_ensures_and_invariant_async_mut_self_reads_self_after_await() {
+    struct Counter(i32);
+    impl Counter {
+        #[ensures(self.0 >= 0 && ret == self.0)]
+        async fn bump(&mut self, delta: i32) -> i32 {
+            let d = async { delta }.await;
+            if d == 0 {
+                return self.0;
+            }
+            self.0 += d;
+            self.0
+        }
+
+        #[invariant(self.0 >= 0)]
+        async fn bump_inv(&mut self, delta: i32) -> i32 {
+            let d = async { delta }.await;
+            if d == 0 {
+                return self.0;
+            }
+            self.0 += d;
+            self.0
+        }
+    }
+    let mut c = Counter(2);
+    assert_eq!(poll_ready(c.bump(0)), 2);
+    assert_eq!(poll_ready(c.bump(3)), 5);
+    assert_eq!(poll_ready(c.bump_inv(0)), 5);
+    assert_eq!(poll_ready(c.bump_inv(4)), 9);
+}
