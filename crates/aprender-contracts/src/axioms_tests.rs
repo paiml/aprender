@@ -356,6 +356,11 @@ use libloading::Library as LateLib;
 fn macro_qself() {
     my_mac!(<Library>::new("libq.so"));
 }
+
+fn fn_local_alias() {
+    use libloading::Library as LocalLib;
+    let _ = LocalLib::new("liblocal.so");
+}
 "#;
     let res = AxiomScanner::scan_source("c", "src/adv3.rs", src).expect("scan");
     assert!(res.entries.iter().any(|e| {
@@ -367,5 +372,10 @@ fn macro_qself() {
         e.key.kind == AxiomKind::DynamicLoad
             && e.key.symbol == "macro_qself"
             && e.detail == "Library::new"
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad
+            && e.key.symbol == "fn_local_alias"
+            && e.detail == "LocalLib::new"
     }));
 }

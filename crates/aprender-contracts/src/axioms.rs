@@ -71,9 +71,10 @@ fn collect_allow_details(attrs: &[syn::Attribute]) -> Option<String> {
     }).collect();
     if allows.is_empty() { None } else { Some(allows.join(",")) }
 }
+struct AliasCollector(Vec<String>);
 #[rustfmt::skip]
-fn collect_item_aliases(items: &[syn::Item], out: &mut Vec<String>) {
-    for item in items { match item { syn::Item::Use(u) => collect_lib_aliases(&u.tree, false, out), syn::Item::Mod(m) => if let Some((_, sub)) = &m.content { collect_item_aliases(sub, out); }, _ => {} } }
+impl<'ast> Visit<'ast> for AliasCollector {
+    fn visit_item_use(&mut self, u: &'ast syn::ItemUse) { collect_lib_aliases(&u.tree, false, &mut self.0); }
 }
 #[rustfmt::skip]
 fn collect_lib_aliases(tree: &syn::UseTree, in_lib: bool, out: &mut Vec<String>) {
@@ -158,8 +159,8 @@ impl AxiomScanner {
     /// Scan a single Rust source string and return deterministic sorted entries + SHA-256.
     pub fn scan_source(crate_name: &str, rel_path: &str, source: &str) -> Result<AxiomScanResult, String> {
         let ast = syn::parse_file(source).map_err(|e| format!("parse {rel_path}: {e}"))?;
-        let mut aliases = Vec::new(); collect_item_aliases(&ast.items, &mut aliases);
-        let mut v = AstAxiomVisitor { crate_name, rel_path: rel_path.replace('\\', "/"), lines: source.lines().collect(), scope: Vec::new(), aliases, entries: Vec::new() };
+        let mut ac = AliasCollector(Vec::new()); ac.visit_file(&ast);
+        let mut v = AstAxiomVisitor { crate_name, rel_path: rel_path.replace('\\', "/"), lines: source.lines().collect(), scope: Vec::new(), aliases: ac.0, entries: Vec::new() };
         v.visit_file(&ast); v.entries.sort(); v.entries.dedup();
         let axiom_set_sha256 = compute_axiom_set_sha256(&v.entries);
         Ok(AxiomScanResult { entries: v.entries, axiom_set_sha256, files_scanned: 1 })
