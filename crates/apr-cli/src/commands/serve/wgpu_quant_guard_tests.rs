@@ -93,34 +93,31 @@ fn oom_and_invalid_inputs_fail_closed_with_exit_14_before_allocation() {
         }
     );
 
-    // Three-tensor sum and *2 Q4 element estimate: 600 MiB * 8 = 4800 MiB (4.69 GiB) > 4096 MiB cap -> exit 14.
-    let m100 = (100 * MIB) as usize;
-    let m150 = (150 * MIB) as usize;
-    let m300 = (300 * MIB) as usize;
-    // Asymmetric 150/300/150 MiB = 600 MiB refused; dropping ffn_up (300 MiB) would fit -> kills dropping ffn_up.
-    let err_asym = check_wgpu_layer_triples(&[(m150, m300, m150)])
-        .expect_err("600 MiB (150+300+150) -> 4800 MiB F32 > 4096 MiB cap");
-    assert_eq!(err_asym.exit_code_value(), 14);
+    // Exact element counts handle sub-4-bit quants (e.g. Q2_K / IQ2_XXS with 4 elem/byte -> 300 MiB quant = 1.2 GiB elems = 4.8 GiB F32 > 4 GiB cap -> exit 14!).
+    let err_q2k = check_wgpu_layer_weights(&[(300 * MIB, 1_200 * MIB)])
+        .expect_err("Q2_K 300 MiB with 1.2 GiB exact elems -> 4.8 GiB F32 > 4 GiB cap");
+    assert_eq!(err_q2k.exit_code_value(), 14);
     assert_eq!(
-        check_wgpu_layer_triples(&[(m150, 0, m150)]).expect("300 MiB -> 2400 MiB F32 fits"),
-        300 * MIB * 8
+        check_wgpu_layer_weights(&[(300 * MIB, 600 * MIB)])
+            .expect("300 MiB / 600M elems -> 2.4 GiB F32 fits"),
+        600 * MIB * 4
     );
-    // Multi-layer accumulation: 2 layers x 300 MiB = 600 MiB -> refused (kills overwrite mutant `total_quant = layer_bytes`).
-    let err_multi = check_wgpu_layer_triples(&[(m100, m100, m100), (m100, m100, m100)])
-        .expect_err("2 layers x 300 MiB = 600 MiB must accumulate and be refused");
+    // Multi-layer accumulation: 2 layers x (150 MiB, 600M elems) = 1.2 GiB elems -> 4.8 GiB F32 -> refused (kills overwrite mutant).
+    let err_multi = check_wgpu_layer_weights(&[(150 * MIB, 600 * MIB), (150 * MIB, 600 * MIB)])
+        .expect_err("2 layers accumulating to 1.2 GiB elems must be refused");
     assert_eq!(err_multi.exit_code_value(), 14);
 
-    // Pin handlers.rs wiring: dequantize_wgpu_weights sums all 3 tensors and propagates check_wgpu_layer_triples(&triples)?; BEFORE dequant_model_weights.
+    // Pin handlers.rs wiring: dequantize_wgpu_weights uses exact in_dim*out_dim and propagates check_wgpu_layer_weights(&layer_stats)?; BEFORE dequant_model_weights.
     let handlers_src = include_str!("handlers.rs");
     let fn_start = handlers_src
         .find("fn dequantize_wgpu_weights")
         .expect("fn present");
-    let fn_body = &handlers_src[fn_start..fn_start + 900];
-    assert!(fn_body.contains("l.attn_output_weight.data.len()"));
-    assert!(fn_body.contains("l.ffn_up_weight.data.len()"));
-    assert!(fn_body.contains("l.ffn_down_weight.data.len()"));
+    let fn_body = &handlers_src[fn_start..fn_start + 1200];
+    assert!(fn_body.contains("l.attn_output_weight.in_dim"));
+    assert!(fn_body.contains("l.ffn_up_weight.in_dim"));
+    assert!(fn_body.contains("l.ffn_down_weight.in_dim"));
     let guard_pos = fn_body
-        .find("check_wgpu_layer_triples(&triples)?;")
+        .find("check_wgpu_layer_weights(&layer_stats)?;")
         .expect("guard wired with ? propagation");
     let dequant_pos = fn_body.find("dequant_model_weights").expect("dequant call");
     assert!(

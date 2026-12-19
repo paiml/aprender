@@ -894,18 +894,26 @@ fn serve_wgpu_backend(
 fn dequantize_wgpu_weights(
     quantized: &realizar::gguf::OwnedQuantizedModel,
 ) -> Result<Vec<(String, Vec<f32>, usize, usize)>> {
-    let triples: Vec<(usize, usize, usize)> = quantized
+    let layer_stats: Vec<(u64, u64)> = quantized
         .layers()
         .iter()
         .map(|l| {
-            (
-                l.attn_output_weight.data.len(),
-                l.ffn_up_weight.data.len(),
-                l.ffn_down_weight.data.len(),
-            )
+            let qbytes = (l.attn_output_weight.data.len()
+                + l.ffn_up_weight.data.len()
+                + l.ffn_down_weight.data.len()) as u64;
+            let elems = (l.attn_output_weight.in_dim as u64)
+                .saturating_mul(l.attn_output_weight.out_dim as u64)
+                .saturating_add(
+                    (l.ffn_up_weight.in_dim as u64).saturating_mul(l.ffn_up_weight.out_dim as u64),
+                )
+                .saturating_add(
+                    (l.ffn_down_weight.in_dim as u64)
+                        .saturating_mul(l.ffn_down_weight.out_dim as u64),
+                );
+            (qbytes, elems)
         })
         .collect();
-    super::wgpu_quant_guard::check_wgpu_layer_triples(&triples)?;
+    super::wgpu_quant_guard::check_wgpu_layer_weights(&layer_stats)?;
     let dequant_start = std::time::Instant::now();
     let weights = realizar::gpu::adapters::wgpu_adapter::dequant_model_weights(quantized)
         .map_err(|e| CliError::ModelLoadFailed(format!("Dequant: {e}")))?;

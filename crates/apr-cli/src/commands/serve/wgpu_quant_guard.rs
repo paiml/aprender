@@ -84,25 +84,23 @@ pub fn ensure_legacy_f32_dequant_allowed(quantized_bytes: u64, total_elements: u
     }
 }
 
-/// Sum per-layer `(attn_output, ffn_up, ffn_down)` quantized byte lengths and enforce the 4 GiB F32 cap.
+/// Sum per-layer `(quant_bytes, exact_elems)` pairs and enforce the 4 GiB F32 expansion cap.
 ///
-/// Uses `2` elements/byte as a conservative upper-bound estimate for Q4 weights (~1.78 elem/byte for Q4_K)
-/// before `dequant_model_weights`. Any legacy WGPU model > 512 MiB quantized is refused (exit 14) to prevent OOM.
-pub fn check_wgpu_layer_triples(triples: &[(usize, usize, usize)]) -> Result<u64> {
+/// Uses exact tensor dimensions (`in_dim * out_dim`) rather than a fixed bytes-to-elements
+/// multiplier so sub-4-bit quants (`Q2_K`, `IQ2_XXS`, `Q3_K` with > 2 elem/byte) are never
+/// underestimated before `dequant_model_weights`.
+pub fn check_wgpu_layer_weights(layers: &[(u64, u64)]) -> Result<u64> {
     let mut total_quant: u64 = 0;
-    for &(attn_out, ffn_up, ffn_down) in triples {
-        let layer_bytes = (attn_out as u64)
-            .checked_add(ffn_up as u64)
-            .and_then(|v| v.checked_add(ffn_down as u64))
-            .ok_or_else(|| CliError::BackendUnavailable("WGPU layer byte sum overflow".into()))?;
+    let mut total_elems: u64 = 0;
+    for &(quant_bytes, elems) in layers {
         total_quant = total_quant
-            .checked_add(layer_bytes)
+            .checked_add(quant_bytes)
             .ok_or_else(|| CliError::BackendUnavailable("WGPU total byte sum overflow".into()))?;
+        total_elems = total_elems.checked_add(elems).ok_or_else(|| {
+            CliError::BackendUnavailable("WGPU total element sum overflow".into())
+        })?;
     }
-    let est_elems = total_quant.checked_mul(2).ok_or_else(|| {
-        CliError::BackendUnavailable("WGPU estimated element count overflow".into())
-    })?;
-    ensure_legacy_f32_dequant_allowed(total_quant, est_elems)
+    ensure_legacy_f32_dequant_allowed(total_quant, total_elems)
 }
 
 #[cfg(test)]
