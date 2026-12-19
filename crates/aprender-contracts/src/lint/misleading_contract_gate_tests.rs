@@ -503,6 +503,14 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
             "missing {name}: {bf:?}"
         );
     }
+    // Directly exercise Type::Group arm in collect_idents (:103).
+    let grp_ty = syn::Type::Group(syn::TypeGroup {
+        group_token: Default::default(),
+        elem: Box::new(syn::parse_str::<syn::Type>("NonRepr").unwrap()),
+    });
+    let mut grp_ids = Vec::new();
+    collect_idents(&grp_ty, &mut grp_ids);
+    assert_eq!(grp_ids, vec!["NonRepr".to_string()]);
 
     // YAML boolean `false` postcondition must NOT be flagged as tautology `true` (pins Value::Bool(true) at :117).
     let bool_false_yaml = "equations:\n  e1:\n    postconditions:\n      - false\n";
