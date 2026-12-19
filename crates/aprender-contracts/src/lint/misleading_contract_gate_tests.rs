@@ -451,8 +451,15 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
         }
         other => panic!("expected GateDetail::Validate, got: {other:?}"),
     }
-    assert!(
-        ff.iter().any(|f| f.message.contains("does not exist")),
-        "expected 'does not exist' finding for file contract_dir, got: {ff:?}"
+    let expected_path = file_contract_dir.display().to_string();
+    assert_eq!(
+        ff.len(),
+        1,
+        "expected 1 finding for file contract_dir: {ff:?}"
     );
+    assert_eq!(ff[0].severity, RuleSeverity::Error);
+    assert_eq!(ff[0].rule_id, RULE_ID);
+    assert_eq!(ff[0].file, expected_path);
+    assert!(ff[0].message.contains("does not exist"));
+    assert!(ff[0].message.contains(&expected_path));
 }
