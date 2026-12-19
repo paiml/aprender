@@ -160,11 +160,31 @@ fn catches_tests_mod_second_token_scalar_refs_seq_equations_list_paths_and_tab_i
     assert!(is_test_only_path("crates/foo/tests"));
     assert!(is_test_only_path("tests.rs"));
     assert!(is_test_only_path("see tests/foo.rs for details"));
-    assert!(!is_test_only_path("contests"));
-    assert!(!is_test_only_path("testsuite/x.rs"));
-    assert!(!is_test_only_path("mytests/a.rs"));
-    assert!(!is_test_only_path("contests.rs"));
-    assert!(!is_test_only_path("contest.rs"));
+    for non_test in [
+        "contests",
+        "testsuite/x.rs",
+        "mytests/a.rs",
+        "contests.rs",
+        "contest.rs",
+        "test",
+        "crates/foo/test",
+        "crates/foo/testsuite",
+        "ops_tests.rs.bak",
+        "ops_test.rs.bak",
+        "crates/foo/tests.rs.bak",
+        "test.rs",
+        "tests.rs.bak",
+        "crates/foo/mytests.rs",
+        "crates/foo/mytest.rs",
+        "crate::mytests",
+        "crate::test",
+        "mytests::foo",
+    ] {
+        assert!(
+            !is_test_only_path(non_test),
+            "{non_test:?} must NOT be classified as test-only"
+        );
+    }
 
     let yaml = r#"
 metadata:
