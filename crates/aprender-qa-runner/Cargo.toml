@@ -18,8 +18,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde-saphyr = { workspace = true }
 thiserror = { workspace = true }
-anyhow = { workspace = true }
-tokio = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
 tracing = { workspace = true }
 aprender-qa-gen = { version = "0.81.0", path = "../aprender-qa-gen" }
@@ -28,7 +26,6 @@ rayon = "1.10"
 sha2 = "0.10"
 regex = { workspace = true }
 num_cpus = "1.16"
-safetensors = { workspace = true }
 jugar-probar = { version = "0.81.0", path = "../aprender-test-lib", package = "aprender-test-lib", features = ["llm-types"] }
 # Test fixtures dependencies (optional)
 tempfile = { version = "3", optional = true }
