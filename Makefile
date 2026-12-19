@@ -279,6 +279,9 @@ tier3:
 	@echo "Checking no NEW silent truncation of a value a human reads later (aprender#3904)..."
 	@bash scripts/check_no_silent_truncation.sh --self-test
 	@bash scripts/check_no_silent_truncation.sh
+	@echo "Checking unified model-invocation loader ban (UMD-03)..."
+	@bash scripts/ci-check-unified-loader.sh --self-test
+	@bash scripts/ci-check-unified-loader.sh
 	@if [ -d tests/golden ]; then \
 		if . scripts/apr_bin.sh 2>/dev/null; then \
 			echo "Running probar golden regression with profiling... ($$APR)"; \
