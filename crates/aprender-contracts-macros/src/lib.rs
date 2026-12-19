@@ -344,6 +344,27 @@ pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {
     TokenStream::from(expanded)
 }
 
+/// Wrap a function body in an immediately-invoked closure so early `return` and `?`
+/// evaluate into `ret` before postcondition / post-invariant `debug_assert!` runs (PV-AXM-06).
+fn wrap_body_for_postcondition(
+    sig: &syn::Signature,
+    block: &syn::Block,
+) -> proc_macro2::TokenStream {
+    if sig.asyncness.is_some() {
+        return quote! { #block };
+    }
+    let has_impl_trait = matches!(
+        &sig.output,
+        syn::ReturnType::Type(_, ty) if matches!(ty.as_ref(), syn::Type::ImplTrait(_))
+    );
+    if has_impl_trait {
+        quote! { (|| #block)() }
+    } else {
+        let out = &sig.output;
+        quote! { (|| #out #block)() }
+    }
+}
+
 /// Postcondition: checked via `debug_assert!()` after function returns.
 /// The return value is bound to `ret` in the predicate.
 /// Zero runtime cost in release builds.
@@ -359,13 +380,13 @@ pub fn ensures(attr: TokenStream, item: TokenStream) -> TokenStream {
     let fn_attrs = &input_fn.attrs;
     let fn_vis = &input_fn.vis;
     let fn_sig = &input_fn.sig;
-    let fn_block = &input_fn.block;
+    let body_eval = wrap_body_for_postcondition(fn_sig, &input_fn.block);
     let pred_str = predicate.to_string();
 
     let expanded = quote! {
         #(#fn_attrs)*
         #fn_vis #fn_sig {
-            let ret = #fn_block;
+            let ret = #body_eval;
             debug_assert!(#predicate, "Post-condition violated: {}", #pred_str);
             ret
         }
@@ -387,14 +408,14 @@ pub fn invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     let fn_attrs = &input_fn.attrs;
     let fn_vis = &input_fn.vis;
     let fn_sig = &input_fn.sig;
-    let fn_block = &input_fn.block;
+    let body_eval = wrap_body_for_postcondition(fn_sig, &input_fn.block);
     let pred_str = predicate.to_string();
 
     let expanded = quote! {
         #(#fn_attrs)*
         #fn_vis #fn_sig {
             debug_assert!(#predicate, "Invariant violated (pre): {}", #pred_str);
-            let ret = #fn_block;
+            let ret = #body_eval;
             debug_assert!(#predicate, "Invariant violated (post): {}", #pred_str);
             ret
         }

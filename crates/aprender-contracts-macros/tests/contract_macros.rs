@@ -180,3 +180,83 @@ fn contract_env_key_expands_to_the_key() {
     let keys: Vec<&str> = vec![contract_env_key!("rmsnorm-kernel-v1", "rmsnorm")];
     assert_eq!(keys, ["CONTRACT_RMSNORM_KERNEL_V1_RMSNORM"]);
 }
+
+// ====================================================================
+// PV-AXM-06: #[ensures] & #[invariant] must NOT be bypassed by early `return` or `?`
+// ====================================================================
+
+#[test]
+#[should_panic(expected = "Post-condition violated")]
+fn test_ensures_catches_early_return_violation() {
+    #[ensures(ret > 0)]
+    fn bad_early_return(x: i32) -> i32 {
+        if x < 0 {
+            return -1;
+        }
+        x + 1
+    }
+    let _ = bad_early_return(-5);
+}
+
+#[test]
+#[should_panic(expected = "Post-condition violated")]
+fn test_ensures_catches_try_operator_violation() {
+    #[ensures(ret.is_ok())]
+    fn bad_try(input: Result<i32, &'static str>) -> Result<i32, &'static str> {
+        let v = input?;
+        Ok(v + 1)
+    }
+    let _ = bad_try(Err("boom"));
+}
+
+#[test]
+fn test_ensures_passes_on_valid_early_return_and_try() {
+    #[ensures(ret > 0)]
+    fn good_early(x: i32) -> i32 {
+        if x == 0 {
+            return 7;
+        }
+        x.abs()
+    }
+    assert_eq!(good_early(0), 7);
+    assert_eq!(good_early(-3), 3);
+
+    #[ensures(ret.as_ref().is_ok_and(|&v| v > 0))]
+    fn good_try(input: Result<i32, &'static str>) -> Result<i32, &'static str> {
+        let v = input?;
+        Ok(v + 1)
+    }
+    assert_eq!(good_try(Ok(4)), Ok(5));
+}
+
+#[test]
+#[should_panic(expected = "Invariant violated (post)")]
+fn test_invariant_catches_early_return_violation() {
+    struct Bounded {
+        value: u32,
+    }
+    impl Bounded {
+        #[invariant(self.value < 10)]
+        fn corrupt_and_return_early(&mut self, corrupt: bool) {
+            if corrupt {
+                self.value = 99;
+                return;
+            }
+            self.value += 1;
+        }
+    }
+    let mut b = Bounded { value: 1 };
+    b.corrupt_and_return_early(true);
+}
+
+#[test]
+fn test_ensures_supports_impl_trait_return() {
+    #[ensures(ret.into_iter().count() == 2)]
+    fn pair_impl(flag: bool) -> impl IntoIterator<Item = i32> {
+        if flag {
+            return [10, 20];
+        }
+        [0, 0]
+    }
+    assert_eq!(pair_impl(true).into_iter().sum::<i32>(), 30);
+}
