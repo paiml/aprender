@@ -386,6 +386,9 @@ fn wrap_body_for_postcondition(
     sig: &syn::Signature,
     block: &syn::Block,
 ) -> proc_macro2::TokenStream {
+    if sig.constness.is_some() {
+        return quote! { #block };
+    }
     if sig.asyncness.is_some() {
         return quote! { (async #block).await };
     }

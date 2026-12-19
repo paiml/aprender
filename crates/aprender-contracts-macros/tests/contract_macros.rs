@@ -367,6 +367,16 @@ fn test_ensures_sync_mut_self_ref_early_return_violation() {
 }
 
 #[test]
+fn test_ensures_supports_const_fn() {
+    #[ensures(ret > 0)]
+    const fn one() -> i32 {
+        1
+    }
+    const VAL: i32 = one();
+    assert_eq!(VAL, 1);
+}
+
+#[test]
 #[should_panic(expected = "Post-condition violated")]
 fn test_ensures_async_awaits_future_and_checks_early_return() {
     #[ensures(ret >= 0)]

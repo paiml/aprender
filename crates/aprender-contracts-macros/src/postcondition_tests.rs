@@ -5,8 +5,11 @@ fn parse_ty(s: &str) -> syn::Type {
 }
 
 fn path_ty(s: &str) -> syn::Type {
-    let path = syn::parse_str::<syn::Path>(s).unwrap_or_else(|e| panic!("path_ty({s:?}): {e}"));
-    syn::Type::Path(syn::TypePath { qself: None, path })
+    let tb = syn::parse_str::<syn::TraitBound>(s).unwrap_or_else(|e| panic!("path_ty({s:?}): {e}"));
+    syn::Type::Path(syn::TypePath {
+        qself: None,
+        path: tb.path,
+    })
 }
 
 #[test]
