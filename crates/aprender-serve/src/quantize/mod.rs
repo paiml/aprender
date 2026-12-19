@@ -119,6 +119,7 @@ pub mod wasm_simd_prefill_f32;
 pub mod wasm_simd_prefill_q5k_q80;
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(crate) mod wasm_simd_q40_q5k;
+pub mod wasm_simd_rmsnorm_q8;
 
 // Re-export types from submodules (PMAT-802)
 pub use types::{
