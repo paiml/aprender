@@ -171,7 +171,7 @@ pub fn run_misleading_contract_dir_gate(contract_dir: &Path) -> (GateResult, Vec
     let (r_refs, y_refs): (Vec<&Path>, Vec<&Path>) = (rusts.iter().map(PathBuf::as_path).collect(), yamls.iter().map(PathBuf::as_path).collect());
     let (mut gate, mut findings) = run_misleading_contract_gate(&r_refs, &y_refs);
     findings.extend(errs);
-    if findings.iter().any(|f| f.severity == RuleSeverity::Error) { gate.passed = false; gate.verdict = Verdict::from_gate(false, false); }
+    let em: Vec<String> = findings.iter().filter(|f| f.severity == RuleSeverity::Error).map(|f| f.message.clone()).collect(); if !em.is_empty() { gate.passed = false; gate.verdict = Verdict::from_gate(false, false); if let GateDetail::Validate { errors, error_messages, .. } = &mut gate.detail { *errors = em.len(); *error_messages = em; } }
     (gate, findings)
 }
 #[cfg(test)]

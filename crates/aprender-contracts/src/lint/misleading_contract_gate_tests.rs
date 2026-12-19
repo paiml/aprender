@@ -356,6 +356,18 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
     let (eg, ef) = run_misleading_contract_dir_gate(&ec);
     assert!(!eg.passed);
     assert_eq!(eg.verdict, Verdict::from_gate(false, false));
+    match &eg.detail {
+        crate::lint::GateDetail::Validate {
+            errors,
+            error_messages,
+            ..
+        } => {
+            assert_eq!(*errors, 1);
+            assert_eq!(error_messages.len(), 1);
+            assert!(error_messages[0].contains("unreadable directory"));
+        }
+        other => panic!("expected GateDetail::Validate, got: {other:?}"),
+    }
     assert_eq!(
         ef.len(),
         1,
