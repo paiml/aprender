@@ -52,6 +52,7 @@ pub(crate) mod keys;
 mod loader;
 pub mod metal_backend;
 pub mod metal_gdn_moe;
+pub mod metal_norm_rope_swiglu;
 pub mod metal_q4k_gemv;
 mod model;
 mod owned;
