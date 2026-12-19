@@ -295,3 +295,53 @@ fn scans_empty_workspace_as_zero_crates_and_rejects_missing_dir() {
     assert_eq!(solo_scan.entries.len(), 1);
     assert_eq!(solo_scan.entries[0].key.rel_path, "src/lib.rs");
 }
+
+#[test]
+fn pins_safety_comment_line1_semicolon_spoof_and_detail_in_set_sha() {
+    let dir = tempfile::tempdir().unwrap();
+    // 1) Line-1 `// SAFETY:` directly above unsafe -> must be true (kills while idx > 0 -> idx > 1)
+    let c1 = dir.path().join("c1");
+    std::fs::create_dir_all(c1.join("src")).unwrap();
+    std::fs::write(
+        c1.join("src/lib.rs"),
+        "// SAFETY: line one\npub fn f() { unsafe { core::hint::black_box(1); } }\n",
+    )
+    .unwrap();
+    let r1 = AxiomScanner::scan_crate_dir("c1", &c1).unwrap();
+    assert_eq!(r1.entries.len(), 1);
+    assert_eq!(r1.entries[0].has_safety_comment, Some(true));
+
+    // 2) Code + `/* SAFETY: spoof */` on preceding line -> must be false (kills dropping !t.contains(';'))
+    let c2 = dir.path().join("c2");
+    std::fs::create_dir_all(c2.join("src")).unwrap();
+    std::fs::write(
+        c2.join("src/lib.rs"),
+        "pub fn g() {\n    let _x = 1; /* SAFETY: spoof */\n    unsafe { core::hint::black_box(1); }\n}\n",
+    )
+    .unwrap();
+    let r2 = AxiomScanner::scan_crate_dir("c2", &c2).unwrap();
+    assert_eq!(r2.entries.len(), 1);
+    assert_eq!(r2.entries[0].has_safety_comment, Some(false));
+
+    // 3) Differing `e.detail` alone must change `axiom_set_sha256` (kills dropping e.detail from hash)
+    let c3a = dir.path().join("c3a");
+    let c3b = dir.path().join("c3b");
+    std::fs::create_dir_all(c3a.join("src")).unwrap();
+    std::fs::create_dir_all(c3b.join("src")).unwrap();
+    std::fs::write(
+        c3a.join("src/lib.rs"),
+        "#[allow(dead_code)]\n#[contract(\"x-v1\", equation = \"e\")]\npub fn h() {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        c3b.join("src/lib.rs"),
+        "#[allow(unused)]\n#[contract(\"x-v1\", equation = \"e\")]\npub fn h() {}\n",
+    )
+    .unwrap();
+    let ra = AxiomScanner::scan_crate_dir("c3", &c3a).unwrap();
+    let rb = AxiomScanner::scan_crate_dir("c3", &c3b).unwrap();
+    assert_ne!(
+        ra.axiom_set_sha256, rb.axiom_set_sha256,
+        "differing allow detail must change axiom_set_sha256"
+    );
+}
