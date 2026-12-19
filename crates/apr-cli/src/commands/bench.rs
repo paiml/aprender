@@ -1017,6 +1017,10 @@ mod parity_001_receipt_tests {
             "cpu"
         );
         assert_eq!(
+            compute_class_with(false, false, false, true, || false),
+            "cpu"
+        );
+        assert_eq!(
             compute_class_with(false, false, true, true, || false),
             "wgpu"
         );

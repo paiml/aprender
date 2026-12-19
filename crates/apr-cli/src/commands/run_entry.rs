@@ -72,16 +72,7 @@ pub(crate) fn run(
 
     // GH-240 / FUJ-04: Emit run banners to stderr so stdout carries pure generated tokens (or JSON).
     if output_format != "json" {
-        if offline {
-            eprintln!("{}", "=== APR Run (OFFLINE MODE) ===".cyan().bold());
-            eprintln!(
-                "{}",
-                "Network access disabled. Only local/cached models allowed.".yellow()
-            );
-        } else {
-            eprintln!("{}", "=== APR Run ===".cyan().bold());
-        }
-        eprintln!("Source: {source}");
+        let _ = write_run_banners(&mut std::io::stderr(), source, offline);
     }
 
     // Setup trace config if tracing enabled (APR-TRACE-001)
@@ -826,24 +817,58 @@ fn print_run_output(
         if let Some(note) = cpu_fallback_notice(result, accel_forced) {
             eprintln!("{note}");
         }
-        println!("{}", result.text);
-    }
-
-    if !benchmark {
-        eprintln!(
-            "Completed in {:.2}s {}",
+        let _ = write_run_text_result(
+            &mut std::io::stdout(),
+            &mut std::io::stderr(),
+            &result.text,
             result.duration_secs,
-            if result.cached {
-                "(cached)".dimmed()
-            } else {
-                "(downloaded)".dimmed()
-            }
+            result.cached,
         );
         // #3720: an empty completion exits 8 on the text surface too, as it does on --json.
         return empty_completion_exit(result, accel_forced);
     }
     // #3720: --benchmark (any format) exits 8 on an empty completion like every other surface.
     empty_completion_exit(result, accel_forced)
+}
+
+/// FUJ-04: Write `apr run` banner lines to `err` (stderr) so stdout remains pure token output.
+fn write_run_banners(
+    err: &mut impl std::io::Write,
+    source: &str,
+    offline: bool,
+) -> std::io::Result<()> {
+    if offline {
+        writeln!(err, "{}", "=== APR Run (OFFLINE MODE) ===".cyan().bold())?;
+        writeln!(
+            err,
+            "{}",
+            "Network access disabled. Only local/cached models allowed.".yellow()
+        )?;
+    } else {
+        writeln!(err, "{}", "=== APR Run ===".cyan().bold())?;
+    }
+    writeln!(err, "Source: {source}")
+}
+
+/// FUJ-04: Write pure generated text to `out` (stdout) and completion timing to `err` (stderr).
+fn write_run_text_result(
+    out: &mut impl std::io::Write,
+    err: &mut impl std::io::Write,
+    text: &str,
+    duration_secs: f64,
+    cached: bool,
+) -> std::io::Result<()> {
+    writeln!(out, "{text}")?;
+    writeln!(
+        err,
+        "Completed in {:.2}s {}",
+        duration_secs,
+        if cached {
+            "(cached)".dimmed()
+        } else {
+            "(downloaded)".dimmed()
+        }
+    )
 }
 
 /// `tok_per_sec` when the inference engine reported one (GH-250); otherwise
@@ -1304,3 +1329,7 @@ fn with_model_digest(mut json: serde_json::Value, source: &str) -> serde_json::V
     }
     json
 }
+
+#[cfg(test)]
+#[path = "run_entry_banner_tests.rs"]
+mod banner_tests;
