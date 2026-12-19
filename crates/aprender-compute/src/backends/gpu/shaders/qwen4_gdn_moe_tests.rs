@@ -18,17 +18,22 @@ fn mhw_wgpu_03_shaders_carry_required_bindings_and_recurrence() {
 
 #[test]
 fn mhw_wgpu_03_gdn_and_moe_f64_oracles_match_closed_form_values() {
-    // 2x2 GDN step with q != k (kills q[i] -> k[i] mutant and decay-drop mutant):
-    // S_0 = [[1, 0], [0, 2]], k = [1, 0], v = [3, 4], q = [0, 1], decay = 0.5, beta = 0.5
-    // pred = S_0^T k = [1, 0]; delta = 0.5 * (v - pred) = [1.0, 2.0]
-    // S_1 = 0.5 * S_0 + k outer delta = [[0.5 + 1.0, 0.0 + 2.0], [0.0, 1.0]] = [[1.5, 2.0], [0.0, 1.0]]
-    // y = S_1^T q = [0.0, 1.0] (whereas S_1^T k = [1.5, 2.0] != [0.0, 1.0])
-    let mut state = vec![1.0f64, 0.0, 0.0, 2.0];
-    let y = gdn_step_f64_oracle(&[0.0, 1.0], &[1.0, 0.0], &[3.0, 4.0], 0.5, 0.5, &mut state, 2, 2);
-    assert!((y[0] - 0.0).abs() < 1e-12, "y[0]={}", y[0]);
-    assert!((y[1] - 1.0).abs() < 1e-12, "y[1]={}", y[1]);
-    assert!((state[0] - 1.5).abs() < 1e-12);
-    assert!((state[1] - 2.0).abs() < 1e-12);
+    // 2x2 GDN step with non-symmetric S_0, two nonzero k, and q != k
+    // (kills transposed state[j*d_v+i], q[i]->k[i], and decay-drop mutants):
+    // S_0 = [[1, 2], [3, 4]], k = [1, 2], v = [10, 20], q = [2, -1], decay = 0.5, beta = 0.5
+    // pred = S_0^T k = [1*1 + 3*2, 2*1 + 4*2] = [7.0, 10.0] (transposed gives [5.0, 11.0])
+    // delta = 0.5 * (v - pred) = [1.5, 5.0]
+    // S_1 = 0.5 * S_0 + k outer delta = [[2.0, 6.0], [4.5, 12.0]]
+    // y = S_1^T q = [2*2 + 4.5*(-1), 6*2 + 12*(-1)] = [-0.5, 0.0]
+    let mut state = vec![1.0f64, 2.0, 3.0, 4.0];
+    let y =
+        gdn_step_f64_oracle(&[2.0, -1.0], &[1.0, 2.0], &[10.0, 20.0], 0.5, 0.5, &mut state, 2, 2);
+    assert!((y[0] - (-0.5)).abs() < 1e-12, "y[0]={}", y[0]);
+    assert!((y[1] - 0.0).abs() < 1e-12, "y[1]={}", y[1]);
+    assert!((state[0] - 2.0).abs() < 1e-12, "s00={}", state[0]);
+    assert!((state[1] - 6.0).abs() < 1e-12, "s01={}", state[1]);
+    assert!((state[2] - 4.5).abs() < 1e-12, "s10={}", state[2]);
+    assert!((state[3] - 12.0).abs() < 1e-12, "s11={}", state[3]);
 
     // MoE weighted accumulation checked elementwise (not scale-blind cosine)
     let experts = [1.0f32, -2.0, 0.5, 4.0, -1.0, 3.0, 2.0, -0.5];
