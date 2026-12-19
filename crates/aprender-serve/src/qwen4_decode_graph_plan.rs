@@ -29,24 +29,23 @@ pub(crate) fn validate_max_seq(max_seq: u32) -> Result<u32, String> { if max_seq
 #[rustfmt::skip]
 pub(crate) fn checked_slot_next(base: u32, delta: u32, max_seq: u32) -> Result<u32, String> { base.checked_add(delta).filter(|&n| n <= max_seq).ok_or_else(|| "slot cursor exceeds max_seq".into()) }
 #[rustfmt::skip]
-pub(crate) fn new_checked(ne: u32, nf: u32, nx: u32, tk: u32, max_seq: u32) -> Result<(u32, u32, u32, u32, u32), String> {
-    let (ne, nf, nx, tk) = validate_runner_dims(ne, nf, nx, tk)?;
-    Ok((ne, nf, nx, tk, validate_max_seq(max_seq)?))
-}
+pub(crate) fn new_checked(ne: u32, nf: u32, nx: u32, tk: u32, max_seq: u32) -> Result<(u32, u32, u32, u32, u32), String> { let (ne, nf, nx, tk) = validate_runner_dims(ne, nf, nx, tk)?; Ok((ne, nf, nx, tk, validate_max_seq(max_seq)?)) }
 #[rustfmt::skip]
-pub(crate) fn commit_checkpoint(checkpoint: &mut Option<u32>, delta: u32, max_seq: u32) -> Result<u32, String> {
-    let base = checkpoint.take().ok_or_else(|| "no active MTP checkpoint".to_string())?;
-    checked_slot_next(base, delta, max_seq)
-}
+pub(crate) fn commit_checkpoint(checkpoint: &mut Option<u32>, delta: u32, max_seq: u32) -> Result<u32, String> { checked_slot_next(checkpoint.take().ok_or_else(|| "no active MTP checkpoint".to_string())?, delta, max_seq) }
 #[rustfmt::skip]
 pub(crate) fn combine_errors<T>(first: Result<(), String>, second: Result<T, String>) -> Result<T, String> {
-    match (first, second) {
-        (Err(e), Err(se)) => Err(format!("{e}; secondary error: {se}")),
-        (Err(e), Ok(_)) => Err(e), (Ok(()), Err(se)) => Err(se), (Ok(()), Ok(v)) => Ok(v),
-    }
+    match (first, second) { (Err(e), Err(se)) => Err(format!("{e}; secondary error: {se}")), (Err(e), Ok(_)) => Err(e), (Ok(()), Err(se)) => Err(se), (Ok(()), Ok(v)) => Ok(v) }
 }
 #[rustfmt::skip]
 pub(crate) fn finish_capture<T>(res: Result<(), String>, end: Result<T, String>) -> Result<T, String> { combine_errors(res, end) }
+#[rustfmt::skip]
+pub(crate) fn apply_cursor_write<E>(pos: &mut u32, next: u32, write: impl FnOnce(u32) -> Result<(), E>) -> Result<u32, E> { write(next)?; *pos = next; Ok(next) }
+#[rustfmt::skip]
+pub(crate) fn apply_routing_update<E>(top_ids: &[u32], top_wts_len: usize, buf_ids_len: usize, buf_wts_len: usize, num_experts: u32, write: impl FnOnce() -> Result<(), E>, wrap: impl FnOnce(String) -> E) -> Result<(), E> { validate_routing_update(top_ids, top_wts_len, buf_ids_len, buf_wts_len, num_experts).map_err(wrap)?; write() }
+#[rustfmt::skip]
+pub(crate) fn run_capture_seq<G, E>(validate: Result<(), E>, pre_sync: impl FnOnce() -> Result<(), E>, reset: impl FnOnce(), begin: impl FnOnce() -> Result<(), E>, enqueue: impl FnOnce() -> Result<(), String>, end: impl FnOnce() -> Result<G, String>, wrap: impl FnOnce(String) -> E) -> Result<G, E> { validate?; pre_sync()?; reset(); begin()?; finish_capture(enqueue(), end()).map_err(wrap) }
+#[rustfmt::skip]
+pub(crate) fn step_mtp_verify<E>(draft: u32, target: u32, proposed: &mut u64, accepted: &mut u64, rollbacks: &mut u64, commit2: impl FnOnce() -> Result<(), E>, rollback: impl FnOnce() -> Result<(), E>) -> Result<bool, E> { *proposed += 1; if draft == target { commit2()?; *accepted += 1; Ok(true) } else { rollback()?; *rollbacks += 1; Ok(false) } }
 #[cfg(test)]
 #[path = "qwen4_decode_graph_plan_tests.rs"]
 mod tests;

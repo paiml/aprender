@@ -161,13 +161,32 @@ fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
         new_checked(64, 96, 5, 3, 0).unwrap_err(),
         "max_seq must be > 0"
     );
+    // S2-S4 guard-order pins:
+    assert_eq!(
+        new_checked(0, 96, 5, 3, 0).unwrap_err(),
+        "MoE dims must be positive multiples of 32"
+    );
+    assert_eq!(
+        validate_runner_dims(0, 32, 0, 2).unwrap_err(),
+        "MoE dims must be positive multiples of 32"
+    );
+    assert_eq!(
+        validate_runner_dims(32, 4_294_901_696, 4, 2).unwrap_err(),
+        "expert_bytes overflows u32"
+    );
 
-    // commit_checkpoint: missing checkpoint, overflow, and valid commit clearing checkpoint
+    // commit_checkpoint: missing checkpoint, overflow, exact max_seq boundary, and valid commit
     let mut none_cp: Option<u32> = None;
     assert_eq!(
         commit_checkpoint(&mut none_cp, 1, 16).unwrap_err(),
         "no active MTP checkpoint"
     );
+    let mut exact_cp: Option<u32> = Some(14);
+    assert_eq!(
+        commit_checkpoint(&mut exact_cp, 2, 16).expect("exact boundary"),
+        16
+    );
+    assert_eq!(exact_cp, None);
     let mut ov_cp: Option<u32> = Some(15);
     assert_eq!(
         commit_checkpoint(&mut ov_cp, 2, 16).unwrap_err(),
@@ -209,4 +228,94 @@ fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
         finish_capture::<u32>(Err("launch_fail".into()), Err("sync_fail".into())).unwrap_err(),
         "launch_fail; secondary error: sync_fail"
     );
+
+    // Fake-ops seam tests: apply_cursor_write leaves host pos unchanged on write Err.
+    let mut pos = 5u32;
+    assert_eq!(
+        super::apply_cursor_write::<&str>(&mut pos, 7, |_| Err("h2d_fail")).unwrap_err(),
+        "h2d_fail"
+    );
+    assert_eq!(
+        pos, 5,
+        "host pos must not advance before device write succeeds"
+    );
+    assert_eq!(
+        super::apply_cursor_write::<&str>(&mut pos, 7, |_| Ok(())),
+        Ok(7)
+    );
+    assert_eq!(pos, 7);
+
+    // apply_routing_update refuses [4, 0] with num_experts=4 BEFORE calling write.
+    let mut wrote = false;
+    let re = super::apply_routing_update::<String>(
+        &[4, 0],
+        2,
+        2,
+        2,
+        4,
+        || {
+            wrote = true;
+            Ok(())
+        },
+        |s| s,
+    )
+    .unwrap_err();
+    assert!(re.contains("out of range"), "{re}");
+    assert!(!wrote);
+
+    // run_capture_seq executes exact order: validate -> pre_sync -> reset -> begin -> enqueue -> end.
+    let trace = std::cell::RefCell::new(Vec::<&str>::new());
+    let g = super::run_capture_seq::<u32, String>(
+        Ok(()),
+        || {
+            trace.borrow_mut().push("pre_sync");
+            Ok(())
+        },
+        || trace.borrow_mut().push("reset"),
+        || {
+            trace.borrow_mut().push("begin");
+            Ok(())
+        },
+        || {
+            trace.borrow_mut().push("enqueue");
+            Ok(())
+        },
+        || {
+            trace.borrow_mut().push("end");
+            Ok(99)
+        },
+        |s| s,
+    )
+    .expect("capture ok");
+    assert_eq!(g, 99);
+    assert_eq!(
+        *trace.borrow(),
+        vec!["pre_sync", "reset", "begin", "enqueue", "end"]
+    );
+
+    // step_mtp_verify: accept vs reject vs commit error (counters stay consistent).
+    let (mut prop, mut acc, mut rb) = (0u64, 0u64, 0u64);
+    assert_eq!(
+        super::step_mtp_verify::<&str>(7, 7, &mut prop, &mut acc, &mut rb, || Ok(()), || Err("no")),
+        Ok(true)
+    );
+    assert_eq!((prop, acc, rb), (1, 1, 0));
+    assert_eq!(
+        super::step_mtp_verify::<&str>(7, 8, &mut prop, &mut acc, &mut rb, || Err("no"), || Ok(())),
+        Ok(false)
+    );
+    assert_eq!((prop, acc, rb), (2, 1, 1));
+    assert_eq!(
+        super::step_mtp_verify::<&str>(
+            7,
+            7,
+            &mut prop,
+            &mut acc,
+            &mut rb,
+            || Err("boom"),
+            || Ok(())
+        ),
+        Err("boom")
+    );
+    assert_eq!((prop, acc, rb), (3, 1, 1));
 }

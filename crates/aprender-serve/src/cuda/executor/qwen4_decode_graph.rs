@@ -1,6 +1,6 @@
 //! Q4-CUDA-06b (#8079): Single `cudaGraphExec_t` Qwen4 GPU decode+MTP runner with indirect MoE & rollback cursor.
 #[rustfmt::skip]
-use {crate::qwen4_decode_graph_plan::{check_buffer_lens, check_routing_ids, checked_slot_next, commit_checkpoint, finish_capture, new_checked, validate_max_seq, validate_routing_update}, std::{collections::BTreeMap, ffi::c_void}, trueno_gpu::{driver::{CaptureMode, CudaContext, CudaGraphExec, CudaModule, CudaStream, GpuBuffer, LaunchConfig}, kernels::{Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectGateUpSwigluKernel}, GpuError}};
+use {crate::qwen4_decode_graph_plan::{apply_cursor_write, apply_routing_update, check_buffer_lens, check_routing_ids, checked_slot_next, commit_checkpoint, finish_capture, new_checked, run_capture_seq, step_mtp_verify, validate_max_seq}, std::{collections::BTreeMap, ffi::c_void}, trueno_gpu::{driver::{CaptureMode, CudaContext, CudaGraphExec, CudaModule, CudaStream, GpuBuffer, LaunchConfig}, kernels::{Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectGateUpSwigluKernel}, GpuError}};
 /// Execution telemetry for captured Qwen4 GPU decode+MTP graphs.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[rustfmt::skip]
@@ -31,17 +31,17 @@ impl Qwen4SlotCursor {
     #[doc = "Read the device position slot back to host."] pub fn read_device_pos(&self) -> Result<u32, GpuError> { let mut out = [0u32; 1]; self.d_pos.copy_to_host(&mut out)?; Ok(out[0]) }
     fn set_pos(&mut self, base: u32, delta: u32) -> Result<u32, GpuError> {
         let next = checked_slot_next(base, delta, self.max_seq).map_err(GpuError::InvalidLaunchConfig)?;
-        self.d_pos.copy_from_host(&[next])?; self.pos = next; Ok(next)
+        apply_cursor_write(&mut self.pos, next, |n| self.d_pos.copy_from_host(&[n]))
     }
     #[doc = "Advance cursor by delta tokens, failing closed on max_seq overflow."] pub fn advance(&mut self, delta: u32) -> Result<u32, GpuError> { self.set_pos(self.pos, delta) }
     #[doc = "Save current position before launching a speculative MTP draft pass."] pub fn begin_mtp_speculation(&mut self) { self.checkpoint = Some(self.pos); }
     #[doc = "Commit an accepted MTP step (accepted_tokens = 2 for 1-step draft accept)."] pub fn commit_mtp_accept(&mut self, accepted_tokens: u32) -> Result<u32, GpuError> {
         let next = commit_checkpoint(&mut self.checkpoint, accepted_tokens, self.max_seq).map_err(GpuError::InvalidLaunchConfig)?;
-        self.d_pos.copy_from_host(&[next])?; self.pos = next; Ok(next)
+        apply_cursor_write(&mut self.pos, next, |n| self.d_pos.copy_from_host(&[n]))
     }
     #[doc = "Roll back a rejected MTP draft to checkpoint + 1."] pub fn rollback_mtp_reject(&mut self) -> Result<u32, GpuError> {
         let next = commit_checkpoint(&mut self.checkpoint, 1, self.max_seq).map_err(GpuError::InvalidLaunchConfig)?;
-        self.d_pos.copy_from_host(&[next])?; self.pos = next; Ok(next)
+        apply_cursor_write(&mut self.pos, next, |n| self.d_pos.copy_from_host(&[n]))
     }
 }
 
@@ -83,8 +83,7 @@ impl Qwen4DecodeGraphRunner {
     #[doc = "Update device-side indirect routing buffers atomically in place without re-capturing."]
     pub fn update_routing(&mut self, top_ids: &[u32], top_weights: &[f32]) -> Result<(), GpuError> {
         let b = self.buffers.as_mut().ok_or_else(|| GpuError::InvalidLaunchConfig("graph not captured".into()))?;
-        validate_routing_update(top_ids, top_weights.len(), b.top_ids.len(), b.top_weights.len(), self.k_gate_up.num_experts).map_err(GpuError::InvalidLaunchConfig)?;
-        b.top_ids.copy_from_host(top_ids)?; b.top_weights.copy_from_host(top_weights)
+        apply_routing_update(top_ids, top_weights.len(), b.top_ids.len(), b.top_weights.len(), self.k_gate_up.num_experts, || { b.top_ids.copy_from_host(top_ids)?; b.top_weights.copy_from_host(top_weights) }, GpuError::InvalidLaunchConfig)
     }
     fn validate_buffers(&self, b: &Qwen4MoeGraphBuffers) -> Result<(), GpuError> {
         let tk = self.k_gate_up.top_k as usize;
@@ -111,11 +110,8 @@ impl Qwen4DecodeGraphRunner {
     }
     #[doc = "Take ownership of `b` and capture the fixed-grid sequence into a single `CudaGraphExec`."]
     pub fn capture(&mut self, stream: &CudaStream, b: Qwen4MoeGraphBuffers, ple_active: bool) -> Result<(), GpuError> {
-        self.validate_buffers(&b)?; stream.synchronize()?;
-        self.graph_exec = None; self.buffers = None; self.telemetry.graph_captured = false;
-        stream.begin_capture(CaptureMode::ThreadLocal)?;
-        let res = self.enqueue_kernels(stream, &b, ple_active).map_err(|e| e.to_string());
-        let graph = finish_capture(res, stream.end_capture().map_err(|e| e.to_string())).map_err(GpuError::InvalidLaunchConfig)?;
+        let valid = self.validate_buffers(&b);
+        let graph = run_capture_seq(valid, || stream.synchronize(), || { self.graph_exec = None; self.buffers = None; self.telemetry.graph_captured = false; }, || stream.begin_capture(CaptureMode::ThreadLocal), || self.enqueue_kernels(stream, &b, ple_active).map_err(|e| e.to_string()), || stream.end_capture().map_err(|e| e.to_string()), GpuError::InvalidLaunchConfig)?;
         let exec = graph.instantiate()?;
         self.buffers = Some(b); self.graph_exec = Some(exec); self.telemetry.graph_captured = true; Ok(())
     }
@@ -127,9 +123,8 @@ impl Qwen4DecodeGraphRunner {
     }
     #[doc = "Verify a 1-step MTP draft token against the greedy target token, advancing or rolling back `cursor`."]
     pub fn verify_mtp_step(&mut self, draft_token: u32, target_token: u32) -> Result<bool, GpuError> {
-        self.telemetry.mtp_drafts_proposed += 1;
-        if draft_token == target_token { self.cursor.commit_mtp_accept(2)?; self.telemetry.mtp_drafts_accepted += 1; Ok(true) }
-        else { self.cursor.rollback_mtp_reject()?; self.telemetry.mtp_rollbacks += 1; Ok(false) }
+        let (c, t) = (&mut self.cursor, &mut self.telemetry);
+        step_mtp_verify(draft_token, target_token, &mut t.mtp_drafts_proposed, &mut t.mtp_drafts_accepted, &mut t.mtp_rollbacks, || c.commit_mtp_accept(2).map(|_| ()), || c.rollback_mtp_reject().map(|_| ()))
     }
 }
 #[cfg(test)]
