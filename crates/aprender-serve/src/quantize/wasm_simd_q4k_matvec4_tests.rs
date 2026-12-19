@@ -29,6 +29,11 @@ fn validate_q4k_matvec4_accepts_valid_and_rejects_all_bad_shapes() {
     assert!(validate_q4k_matvec4([288, 2, 512, 3, 1], 512, 1).is_err());
     assert!(validate_q4k_matvec4([576, 2, 512, 2, 1], 512, 2).is_err());
     assert!(validate_q4k_matvec4([576, 2, 512, 2, 3], 512, 2).is_err());
+    // Overflow checks killing checked_mul -> wrapping_mul on both multiplications
+    let big_out = 1usize << (usize::BITS - 4);
+    assert!(validate_q4k_matvec4([0, 1, 256, 1, big_out], 256, big_out).is_err());
+    let half = 1usize << (usize::BITS / 2);
+    assert!(validate_q4k_matvec4([0, half, half * 256, half, half], half * 256, half).is_err());
 }
 
 #[test]
