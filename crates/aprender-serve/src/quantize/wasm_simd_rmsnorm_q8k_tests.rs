@@ -52,7 +52,7 @@ fn fused_rmsnorm_q8_k_into_matches_unfused_reference_and_bsums() {
     fused_rmsnorm_q8_k_into(&x, &w, eps, &mut scales, &mut quants, &mut bsums).expect("fused ok");
 
     // Super-block 0 is all zeros -> fallback scale 1/127, zero quants, zero bsums
-    assert!((scales[0] - 1.0 / 127.0).abs() < 1e-7);
+    assert_eq!(scales[0].to_bits(), (1.0f32 / 127.0).to_bits());
     assert!(quants[..256].iter().all(|&q| q == 0));
     assert!(bsums[..16].iter().all(|&b| b == 0));
 
@@ -62,7 +62,7 @@ fn fused_rmsnorm_q8_k_into_matches_unfused_reference_and_bsums() {
     let norm: Vec<f32> = (256..512).map(|i| x[i] * inv_rms * w[i]).collect();
     let max_abs = norm.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
     let ref_scale = max_abs / 127.0;
-    assert!((scales[1] - ref_scale).abs() < 1e-6);
+    assert!(scales[1].to_bits().abs_diff(ref_scale.to_bits()) <= 2);
     for (k, &nv) in norm.iter().enumerate() {
         let deq = quants[256 + k] as f32 * scales[1];
         assert!((deq - nv).abs() <= ref_scale * 0.55);
@@ -136,17 +136,17 @@ fn fused_rmsnorm_q8_k_4tok_matches_single_and_propagates_all_slot_errors() {
 fn fused_rmsnorm_q8_k_kills_eps_ulp_threshold_and_ties_even_mutants() {
     let x1 = vec![1.0f32; 256];
     let w1 = vec![1.0f32; 256];
-    // F1: eps = 3.0 -> inv_rms = 0.5, scale = 0.5 / 127.0
+    // F1: eps = 3.0 -> inv_rms = 0.5, scale = 0.5 / 127.0 (bit-exact)
     let (mut sc1, mut q1, mut b1) = (vec![0.0f32; 1], vec![0i8; 256], vec![0i16; 16]);
     fused_rmsnorm_q8_k_into(&x1, &w1, 3.0, &mut sc1, &mut q1, &mut b1).expect("eps ok");
-    assert!((sc1[0] - 0.5 / 127.0).abs() < 1e-7);
+    assert_eq!(sc1[0].to_bits(), (0.5f32 / 127.0).to_bits());
     assert_eq!(b1[0], 16 * 127);
 
     // F2: ULP-exact pin of `max_abs > 1e-10` (exact 1e-10_f32 vs 1e-10_f32.next_up())
     let w_exact = vec![1e-10_f32; 256];
     let (mut sce, mut qe, mut be) = (vec![0.0f32; 1], vec![0i8; 256], vec![0i16; 16]);
     fused_rmsnorm_q8_k_into(&x1, &w_exact, 0.0, &mut sce, &mut qe, &mut be).expect("exact ok");
-    assert!((sce[0] - 1.0 / 127.0).abs() < 1e-7);
+    assert_eq!(sce[0].to_bits(), (1.0f32 / 127.0).to_bits());
     assert_eq!(qe[0], 0);
     assert_eq!(be[0], 0);
 
@@ -154,7 +154,7 @@ fn fused_rmsnorm_q8_k_kills_eps_ulp_threshold_and_ties_even_mutants() {
     let w_above = vec![above_val; 256];
     let (mut sca, mut qa, mut ba) = (vec![0.0f32; 1], vec![0i8; 256], vec![0i16; 16]);
     fused_rmsnorm_q8_k_into(&x1, &w_above, 0.0, &mut sca, &mut qa, &mut ba).expect("above ok");
-    assert!((sca[0] - above_val / 127.0).abs() < 1e-16);
+    assert_eq!(sca[0].to_bits(), (above_val / 127.0).to_bits());
     assert_eq!(qa[0], 127);
     assert_eq!(ba[0], 16 * 127);
 
