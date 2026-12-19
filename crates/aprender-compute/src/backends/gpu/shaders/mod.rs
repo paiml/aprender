@@ -3,6 +3,7 @@
 mod advanced;
 pub mod backward;
 mod basic_ops;
+pub mod quantized_gemv;
 mod reductions;
 
 pub use advanced::*;
