@@ -361,10 +361,27 @@ fn pins_safety_comment_line1_semicolon_spoof_and_detail_in_set_sha() {
     // 5) `// SAFETY:` separated by a blank line above `unsafe` -> Some(true) (kills deleting `t.is_empty() ||`)
     // 6) Single-line `/* SAFETY: a; b */` with semicolon above `unsafe` -> Some(true) (kills dropping starts_with("/*") && ends_with("*/"))
     // 7) Multi-line block whose last line is ` * SAFETY: justified */` above `unsafe` -> Some(true) (kills then_some(true)->false)
-    for (idx, body) in [
-        "pub fn b1() {\n    // SAFETY: blank below\n\n    unsafe { core::hint::black_box(1); }\n}\n",
-        "pub fn b2() {\n    /* SAFETY: a; b */\n    unsafe { core::hint::black_box(1); }\n}\n",
-        "pub fn b3() {\n    /*\n     * SAFETY: justified */\n    unsafe { core::hint::black_box(1); }\n}\n",
+    for (idx, (body, expect_safe)) in [
+        (
+            "pub fn b1() {\n    // SAFETY: blank below\n\n    unsafe { core::hint::black_box(1); }\n}\n",
+            true,
+        ),
+        (
+            "pub fn b2() {\n    /* SAFETY: a; b */\n    unsafe { core::hint::black_box(1); }\n}\n",
+            true,
+        ),
+        (
+            "pub fn b3() {\n    /*\n     * SAFETY: justified */\n    unsafe { core::hint::black_box(1); }\n}\n",
+            true,
+        ),
+        (
+            "pub fn b4() {\n    /* SAFETY: a\n     * b */\n    unsafe { core::hint::black_box(1); }\n}\n",
+            true,
+        ),
+        (
+            "pub fn b5() {\n    /* SAFETY: ok */ let _x = 1;\n    unsafe { core::hint::black_box(1); }\n}\n",
+            false,
+        ),
     ]
     .iter()
     .enumerate()
@@ -376,8 +393,8 @@ fn pins_safety_comment_line1_semicolon_spoof_and_detail_in_set_sha() {
         assert_eq!(res.entries.len(), 1, "case {idx}");
         assert_eq!(
             res.entries[0].has_safety_comment,
-            Some(true),
-            "case {idx} must be justified"
+            Some(*expect_safe),
+            "case {idx} safety_comment mismatch"
         );
     }
 }
