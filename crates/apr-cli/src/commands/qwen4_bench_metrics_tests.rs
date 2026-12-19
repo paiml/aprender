@@ -204,3 +204,71 @@ fn insert_into_json_emits_exact_llama_bench_keys() {
     assert_eq!(obj["decode_ms"], 1600.0);
     assert_eq!(obj["decode_tok_s"], 80.0);
 }
+
+#[test]
+fn run_timed_phases_streaming_invokes_callback_before_next_forward() {
+    let log = std::cell::RefCell::new(Vec::<(&'static str, u32)>::new());
+    let (generated, metrics) = super::run_timed_phases_streaming(
+        &[10, 11],
+        3,
+        Some(99),
+        |tok| -> Result<Vec<f32>, &'static str> {
+            log.borrow_mut().push(("fwd", tok));
+            let mut logits = vec![0.0f32; 8];
+            let next = match tok {
+                11 => 2,
+                2 => 5,
+                _ => 7,
+            };
+            logits[next] = 10.0;
+            Ok(logits)
+        },
+        |tok| {
+            log.borrow_mut().push(("tok", tok));
+        },
+    )
+    .expect("streaming phases");
+    assert_eq!(generated, vec![2, 5, 7]);
+    assert_eq!(metrics.prefill_tokens, 2);
+    assert_eq!(metrics.decode_tokens, 2);
+    // Real callback streaming: each ("tok", t) MUST precede the subsequent ("fwd", t)
+    assert_eq!(
+        *log.borrow(),
+        vec![
+            ("fwd", 10),
+            ("fwd", 11),
+            ("tok", 2),
+            ("fwd", 2),
+            ("tok", 5),
+            ("fwd", 5),
+            ("tok", 7),
+        ]
+    );
+}
+
+#[test]
+fn run_telemetry_json_and_stderr_banner_emit_pp_tg_and_mtp() {
+    let m = Qwen4BenchMetrics::from_phases(512, 100.0, 128, 2000.0).expect("m");
+    let mut obj_no_mtp = serde_json::Map::new();
+    m.insert_run_telemetry_json(None, &mut obj_no_mtp);
+    assert_eq!(obj_no_mtp["pp_tok_s"], 5120.0);
+    assert_eq!(obj_no_mtp["tg_tok_s"], 64.0);
+    assert_eq!(obj_no_mtp["prefill_ms"], 100.0);
+    assert_eq!(obj_no_mtp["decode_ms"], 2000.0);
+    assert!(!obj_no_mtp.contains_key("mtp_accept_rate"));
+
+    let mut obj_mtp = serde_json::Map::new();
+    m.insert_run_telemetry_json(Some(0.8), &mut obj_mtp);
+    assert_eq!(obj_mtp["mtp_accept_rate"], 0.8);
+
+    let b_no_mtp = m.format_stderr_timing_banner(None);
+    assert_eq!(
+        b_no_mtp,
+        "[apr] pp=5120.00 tok/s (512 tok, 100.00 ms) tg=64.00 tok/s (128 tok, 2000.00 ms)"
+    );
+    let b_mtp = m.format_stderr_timing_banner(Some(0.8));
+    assert_eq!(
+        b_mtp,
+        "[apr] pp=5120.00 tok/s (512 tok, 100.00 ms) tg=64.00 tok/s (128 tok, 2000.00 ms) mtp_accept_rate=0.8000"
+    );
+}

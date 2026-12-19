@@ -363,6 +363,7 @@ fn compute_class(no_gpu: bool) -> &'static str {
         no_gpu,
         cfg!(feature = "cuda"),
         cfg!(feature = "wgpu"),
+        false, // FUJ-04: apr bench has no WGPU forward path; never lie "wgpu" on CPU execution.
         || {
             // Built for CUDA. It still only counts as `cuda` if the runtime is
             // actually there; otherwise this build silently fell back and the
@@ -380,6 +381,7 @@ fn compute_class_with(
     no_gpu: bool,
     has_cuda: bool,
     has_wgpu: bool,
+    executed_wgpu: bool,
     cuda_runtime: impl FnOnce() -> bool,
 ) -> &'static str {
     if !no_gpu && has_cuda {
@@ -388,7 +390,7 @@ fn compute_class_with(
         }
         return "cpu";
     }
-    if !no_gpu && has_wgpu {
+    if !no_gpu && has_wgpu && executed_wgpu {
         return "wgpu";
     }
     "cpu"
@@ -1009,8 +1011,15 @@ mod parity_001_receipt_tests {
     fn no_gpu_disables_cuda_probe_and_reports_truthful_compute_class() {
         assert_eq!(compute_class(true), "cpu");
         assert_eq!(provenance_json(true)["compute_class"], "cpu");
-        assert_eq!(compute_class_with(true, false, true, || false), "cpu");
-        assert_eq!(compute_class_with(false, false, true, || false), "wgpu");
+        assert_eq!(compute_class_with(true, false, true, true, || false), "cpu");
+        assert_eq!(
+            compute_class_with(false, false, true, false, || false),
+            "cpu"
+        );
+        assert_eq!(
+            compute_class_with(false, false, true, true, || false),
+            "wgpu"
+        );
 
         // Verify CUDA probe is skipped when no_gpu=true and invoked when no_gpu=false.
         let mut probed = false;

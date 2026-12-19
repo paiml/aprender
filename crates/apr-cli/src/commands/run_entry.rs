@@ -70,19 +70,18 @@ pub(crate) fn run(
     refuse_forced_accelerator_without_forward(source, accel_forced)?;
     refuse_logprobs_without_machine_output(logprobs_top_k, stream, output_format, benchmark)?;
 
-    // GH-240: Suppress header/source in JSON mode for clean machine-parseable output
+    // GH-240 / FUJ-04: Emit run banners to stderr so stdout carries pure generated tokens (or JSON).
     if output_format != "json" {
         if offline {
-            println!("{}", "=== APR Run (OFFLINE MODE) ===".cyan().bold());
+            eprintln!("{}", "=== APR Run (OFFLINE MODE) ===".cyan().bold());
             eprintln!(
                 "{}",
                 "Network access disabled. Only local/cached models allowed.".yellow()
             );
         } else {
-            println!("{}", "=== APR Run ===".cyan().bold());
+            eprintln!("{}", "=== APR Run ===".cyan().bold());
         }
-        println!();
-        println!("Source: {source}");
+        eprintln!("Source: {source}");
     }
 
     // Setup trace config if tracing enabled (APR-TRACE-001)
@@ -827,14 +826,11 @@ fn print_run_output(
         if let Some(note) = cpu_fallback_notice(result, accel_forced) {
             eprintln!("{note}");
         }
-        println!();
-        println!("{}", "Output:".green().bold());
         println!("{}", result.text);
     }
 
     if !benchmark {
-        println!();
-        println!(
+        eprintln!(
             "Completed in {:.2}s {}",
             result.duration_secs,
             if result.cached {
