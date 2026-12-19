@@ -378,13 +378,15 @@ pub mod quantize;
 pub mod qwen4_cpu_model;
 /// Full trunk quantized CPU forward engine for `qwen4exp` split-GGUF models (#8079 Q4-1)
 pub mod qwen4_cpu_runner;
+/// `qwen4_exp` indexer, indexed attention and hc residual (#7175)
+pub(crate) mod qwen4_decode_graph_plan;
 /// `qwen4_exp` (Qwen 4 preview) config, recognition and named refusal (#7169 S1)
 pub mod qwen4_exp;
-/// `qwen4_exp` indexer, indexed attention and hc residual (#7175)
 pub mod qwen4_exp_attn;
 /// `qwen4_exp` gated norm, n-gram embedding and PLE (#7175)
 pub mod qwen4_exp_embed;
 pub(crate) mod qwen4_gpu_plan;
+mod qwen4_hc_attn_wasm;
 pub mod qwen4_hc_cpu;
 /// QWEN4-001 P1 one decoder layer (GDN or QSA) wired from the reference ops (#8079)
 pub mod qwen4_layer_cpu;

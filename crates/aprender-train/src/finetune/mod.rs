@@ -38,6 +38,7 @@ pub mod linear_probe;
 pub mod multi_adapter_pipeline;
 pub mod packing;
 mod popperian;
+pub mod qwen4_qlora;
 mod reproducibility;
 pub mod ring_allreduce;
 pub mod training_plan;

@@ -398,22 +398,18 @@ pub(crate) fn attend_head(
     let mut w: Vec<f32> = keys
         .iter()
         .map(|&j| {
-            q.iter()
-                .zip(&k[j * nk + kv * d..j * nk + (kv + 1) * d])
-                .map(|(x, y)| x * y)
-                .sum::<f32>()
+            crate::qwen4_hc_attn_wasm::dot_f32_fast(q, &k[j * nk + kv * d..j * nk + (kv + 1) * d])
                 * scale
         })
         .collect();
     softmax(&mut w);
     let mut out = vec![0f32; d];
-    for (&j, wj) in keys.iter().zip(&w) {
-        for (o, v) in out
-            .iter_mut()
-            .zip(&v[j * nk + kv * d..j * nk + (kv + 1) * d])
-        {
-            *o += wj * v;
-        }
+    for (&j, &wj) in keys.iter().zip(&w) {
+        crate::qwen4_hc_attn_wasm::axpy_f32_fast(
+            &mut out,
+            &v[j * nk + kv * d..j * nk + (kv + 1) * d],
+            wj,
+        );
     }
     out
 }
