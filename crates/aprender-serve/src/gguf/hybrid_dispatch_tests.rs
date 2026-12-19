@@ -112,6 +112,48 @@ fn mhw_hybrid_03_routes_hot_vs_cold_and_matches_full_cpu_parity() {
     assert_eq!(promoted, vec![(0, 5), (0, 1)]);
     assert_eq!(disp.residency(0, 5), ExpertResidency::GpuHotCache);
     assert_eq!(disp.residency(0, 3), ExpertResidency::CpuInPlace);
+
+    // Layer-1 isolation: expert 5 hot ONLY in layer 1 (kills layer -> 0 across residency/dispatch/tracker)
+    let mut disp_l1 = HybridMoeDispatcher::from_plan(&plan, &[(1, 5)]).expect("disp_l1");
+    assert_eq!(disp_l1.residency(1, 5), ExpertResidency::GpuHotCache);
+    assert_eq!(disp_l1.residency(0, 5), ExpertResidency::CpuInPlace);
+    let (_o1, s1) = disp_l1
+        .dispatch_layer(
+            1,
+            &x,
+            &[(5, 1.0)],
+            |_, a| Ok(a.to_vec()),
+            |_, _| Err("layer 1 expert 5 must hit GPU".into()),
+        )
+        .expect("layer 1 hot");
+    assert_eq!(
+        s1,
+        HybridLayerStats {
+            gpu_expert_hits: 1,
+            cpu_expert_hits: 0,
+            pcie_bytes: 0
+        }
+    );
+    assert_eq!(disp_l1.tracker_count(1, 5), 1);
+    assert_eq!(disp_l1.tracker_count(0, 5), 0);
+    let (_o0, s0) = disp_l1
+        .dispatch_layer(
+            0,
+            &x,
+            &[(5, 1.0)],
+            |_, _| Err("layer 0 expert 5 must run on CPU".into()),
+            |_, a| Ok(a.to_vec()),
+        )
+        .expect("layer 0 cold");
+    assert_eq!(
+        s0,
+        HybridLayerStats {
+            gpu_expert_hits: 0,
+            cpu_expert_hits: 1,
+            pcie_bytes: 16
+        }
+    );
+    assert_eq!(disp_l1.tracker_count(0, 5), 1);
 }
 
 #[test]
