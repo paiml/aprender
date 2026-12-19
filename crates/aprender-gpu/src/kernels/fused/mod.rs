@@ -34,6 +34,7 @@ mod qwen4_fused_nf4_lora;
 mod qwen4_fused_nf4_lora_bwd;
 mod qwen4_gdn_decode_b2;
 mod qwen4_hc_ple;
+mod qwen4_lm_head_bf16;
 mod qwen4_moe_indirect_b2;
 mod qwen4_moe_indirect_gemv;
 mod qwen4_moe_indirect_q4k;
@@ -47,6 +48,9 @@ pub use qwen4_fused_nf4_lora::Qwen4FusedNf4LoraKernel;
 pub use qwen4_fused_nf4_lora_bwd::{Qwen4FusedLoraGradAbKernel, Qwen4FusedNf4LoraBackwardKernel};
 pub use qwen4_gdn_decode_b2::{Qwen4F32GemvV4Kernel, Qwen4FusedGdnDecode2Kernel};
 pub use qwen4_hc_ple::{Qwen4HcCombinePleKernel, Qwen4HcDownInjectKernel, Qwen4HcUpMixKernel};
+pub use qwen4_lm_head_bf16::{
+    Qwen4Bf16GemvKernel, Qwen4DeviceArgmaxKernel, QWEN4_ARGMAX_MAX_VOCAB, QWEN4_ARGMAX_NAN_SENTINEL,
+};
 pub use qwen4_moe_indirect_b2::{
     Qwen4MoeIndirectDownShared2Kernel, Qwen4MoeIndirectGateUpSwiglu2Kernel,
 };
