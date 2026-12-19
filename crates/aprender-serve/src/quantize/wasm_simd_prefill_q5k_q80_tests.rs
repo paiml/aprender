@@ -58,10 +58,13 @@ fn validate_batched_f32_inputs_accepts_empty_and_valid() {
 
 #[test]
 fn validate_batched_f32_inputs_rejects_bad_shapes() {
+    let empty: [f32; 0] = [];
     let a = vec![0.0f32; QK_K];
     let short = vec![0.0f32; QK_K - 1];
     let unaligned_act = vec![0.0f32; QK_K + 10];
     let longer_act = vec![0.0f32; 2 * QK_K];
+    assert!(validate_batched_f32_inputs(0, 0, QK_K, [&empty; 4], "Q5_K").is_err());
+    assert!(validate_batched_f32_inputs(0, Q5K_SB_BYTES, 0, [&empty; 4], "Q5_K").is_err());
     assert!(validate_batched_f32_inputs(Q5K_SB_BYTES, 0, QK_K, [&a; 4], "Q5_K").is_err());
     assert!(validate_batched_f32_inputs(Q5K_SB_BYTES, Q5K_SB_BYTES, 0, [&a; 4], "Q5_K").is_err());
     assert!(
