@@ -1,5 +1,5 @@
 {
-  "build_identity": "b4c47a6903b1ddc1003f1fd93c2ff4300b55e26c",
+  "build_identity": "1c8a57f54e1402faa4e8cff57531098f6b139c41",
   "fp32_activations": {
     "max_abs_err": 0.31130200636971495,
     "max_rel_err": 0.00373872448350238
@@ -11,10 +11,10 @@
     "driver": "none",
     "oracle": "in_tree_dequant_f64",
     "row_sha256": "85754c3f81816bcc730b856f93f83d2a868d59e0ee7cbe93398b4c8a768b9d35",
-    "source_sha256": "a262fb0599b0556dda9173590ef771dda20806b609c5e840b91574bbdf5a3237",
+    "source_sha256": "6dc0587b855ff8f4a60dd6e841ae07e4ee7a1ff02e4d6354c68adec241c85a2e",
     "toolchain": "1.93.0"
   },
-  "input_set_hash": "b97f1d649c20c385f8eae6efbe9d1ea593d2df751b61b089a9c60e17831a3dac",
+  "input_set_hash": "d3fc93902f1dc903f9ad203a5137cb7f7702305c64ea725021e7c4a4609ed52d",
   "isa_detected": [
     "sse4.2",
     "avx",
@@ -47,7 +47,7 @@
   },
   "source_fn": "fused_q8_0_q8_0_parallel_matvec",
   "tolerance_rel": 0.008,
-  "ts": "2026-12-19T04:47:01Z",
+  "ts": "2026-12-19T08:13:52Z",
   "workload": {
     "in_dim": 2048,
     "out_dim": 1024,
