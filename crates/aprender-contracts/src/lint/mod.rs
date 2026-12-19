@@ -1139,7 +1139,10 @@ pub fn run_named_gate_with(
             }
         }
         spec_isolation_gate::GATE => {
-            let lean = contract_dir.parent().map(|p| p.join("lean"));
+            let lean = contract_dir
+                .parent()
+                .map(|p| p.join("lean"))
+                .filter(|p| p.is_dir());
             let (res, findings) =
                 spec_isolation_gate::run_spec_isolation_gate(contract_dir, lean.as_deref());
             NamedGateOutcome::Ran {

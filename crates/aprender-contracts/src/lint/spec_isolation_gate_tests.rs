@@ -155,21 +155,26 @@ fn fail_closed_on_missing_dir_unparseable_yaml_and_non_utf8() {
 fn catches_tests_mod_second_token_scalar_refs_seq_equations_list_paths_and_tab_import() {
     assert!(is_test_only_path("tests::foo::bar"));
     assert!(is_test_only_path("crate::tests::helper"));
+    assert!(is_test_only_path("crate::tests"));
     assert!(is_test_only_path("see tests/foo.rs for details"));
 
     let yaml = r#"
 metadata:
-  references: "see tests/scalar_ref.rs"
+  references:
+    - path: "see tests/map_ref.rs"
 equations:
   - name: eq1
     implementation:
-      - "crates/a/src/lib.rs"
-      - "crates/a/src/foo_tests.rs"
+      - file: "crates/a/src/lib.rs"
+      - file: "crates/a/src/foo_tests.rs"
 "#;
     let findings = check_yaml_spec_isolation(Path::new("contracts/edge.yaml"), yaml);
     assert_eq!(findings.len(), 2, "findings: {findings:?}");
 
     let dir = tempfile::tempdir().expect("tempdir");
+    let missing_lean = check_lean_spec_isolation(dir.path());
+    assert_eq!(missing_lean.len(), 1, "missing ProvableContracts must fail");
+
     let lean_spec = dir.path().join("ProvableContracts");
     std::fs::create_dir_all(&lean_spec).expect("mkdir");
     std::fs::write(

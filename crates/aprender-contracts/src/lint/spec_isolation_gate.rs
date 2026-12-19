@@ -14,7 +14,7 @@ pub const RULE_ID: &str = "PV-AXM-03";
 fn is_test_only_token(raw_tok: &str) -> bool {
     let tok = raw_tok.trim_matches(|c| matches!(c, '"' | '\'' | '`' | '(')).trim_end_matches([',', ';', '.', ')']);
     if tok.contains("://") || tok.is_empty() { return false; }
-    if tok.starts_with("tests::") || tok.contains("::tests::") { return true; }
+    if tok.starts_with("tests::") || tok.contains("::tests::") || tok.ends_with("::tests") { return true; }
     let base = tok.split("::").next().unwrap_or(tok);
     let base = match base.rfind(':') { Some(i) if base[i + 1..].chars().next().is_some_and(|c| c.is_ascii_digit()) => &base[..i], _ => base };
     let norm = base.replace('\\', "/");
@@ -31,15 +31,14 @@ fn mk_finding(file: &Path, message: String, suggestion: &str) -> LintFinding {
     LintFinding::new(RULE_ID, RuleSeverity::Error, message, file.display().to_string()).with_suggestion(suggestion)
 }
 #[rustfmt::skip]
-fn each_yaml_str(val: &serde_yaml::Value, mut f: impl FnMut(&str)) {
-    if let Some(s) = val.as_str() { f(s); }
-    else if let Some(seq) = val.as_sequence() { for s in seq.iter().filter_map(serde_yaml::Value::as_str) { f(s); } }
+fn each_yaml_str(val: &serde_yaml::Value, f: &mut impl FnMut(&str)) {
+    match val { serde_yaml::Value::String(s) => f(s), serde_yaml::Value::Sequence(seq) => seq.iter().for_each(|i| each_yaml_str(i, f)), serde_yaml::Value::Mapping(m) => m.values().for_each(|v| each_yaml_str(v, f)), _ => {} }
 }
 #[rustfmt::skip]
 fn check_mapping_impl_fields(map: &serde_yaml::Mapping, ctx: &str, file: &Path, out: &mut Vec<LintFinding>) {
     for field in ["implementation", "primary_impl", "source", "module_path"] {
         if let Some(val) = map.get(serde_yaml::Value::String(field.to_string())) {
-            each_yaml_str(val, |s| if is_test_only_path(s) {
+            each_yaml_str(val, &mut |s| if is_test_only_path(s) {
                 out.push(mk_finding(file, format!("{ctx}.{field} points to test-only path '{s}'"), "point primary implementation to production code, not tests/ or *_tests.rs"));
             });
         }
@@ -48,7 +47,7 @@ fn check_mapping_impl_fields(map: &serde_yaml::Mapping, ctx: &str, file: &Path, 
 #[rustfmt::skip]
 fn check_yaml_refs(doc: &serde_yaml::Value, file: &Path, out: &mut Vec<LintFinding>) {
     let Some(refs) = doc.get("metadata").and_then(|m| m.get("references")) else { return; };
-    each_yaml_str(refs, |r| if is_test_only_path(r) {
+    each_yaml_str(refs, &mut |r| if is_test_only_path(r) {
         out.push(mk_finding(file, format!("metadata.references cites test-only path '{r}'"), "move test references to falsification_tests or cite production spec/source"));
     });
 }
@@ -107,7 +106,9 @@ fn collect_lean_files(dir: &Path, out: &mut Vec<PathBuf>) {
 #[rustfmt::skip]
 pub fn check_lean_spec_isolation(lean_root: &Path) -> Vec<LintFinding> {
     let pc_dir = lean_root.join("ProvableContracts");
-    if !pc_dir.is_dir() { return Vec::new(); }
+    if !pc_dir.is_dir() {
+        return vec![mk_finding(&pc_dir, format!("Lean spec directory missing: {}", pc_dir.display()), "ensure <lean-dir>/ProvableContracts exists when checking Lean spec isolation")];
+    }
     let mut files = Vec::new();
     collect_lean_files(&pc_dir, &mut files);
     files.sort();
