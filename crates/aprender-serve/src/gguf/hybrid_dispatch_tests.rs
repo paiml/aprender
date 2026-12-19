@@ -107,6 +107,7 @@ fn mhw_hybrid_03_routes_hot_vs_cold_and_matches_full_cpu_parity() {
     for _ in 0..5 {
         let _ = disp.partition_experts(0, &[(5, 1.0)]);
     }
+    assert_eq!(disp.tracker_count(0, 5), 6);
     let promoted = disp.refresh_hot_set();
     assert_eq!(promoted, vec![(0, 5), (0, 1)]);
     assert_eq!(disp.residency(0, 5), ExpertResidency::GpuHotCache);
