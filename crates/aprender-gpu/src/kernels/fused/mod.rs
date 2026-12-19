@@ -32,6 +32,7 @@ mod gemm_bias_gelu;
 mod qwen4_fused_adamw_step;
 mod qwen4_fused_nf4_lora;
 mod qwen4_fused_nf4_lora_bwd;
+mod qwen4_gdn_decode_b2;
 mod qwen4_hc_aux;
 mod qwen4_hc_ple;
 mod qwen4_lm_head_bf16;
@@ -48,6 +49,7 @@ pub use gemm_bias_gelu::FusedGemmBiasGeluKernel;
 pub use qwen4_fused_adamw_step::Qwen4FusedAdamwStepKernel;
 pub use qwen4_fused_nf4_lora::Qwen4FusedNf4LoraKernel;
 pub use qwen4_fused_nf4_lora_bwd::{Qwen4FusedLoraGradAbKernel, Qwen4FusedNf4LoraBackwardKernel};
+pub use qwen4_gdn_decode_b2::{Qwen4F32GemvV4Kernel, Qwen4FusedGdnDecode2Kernel};
 pub use qwen4_hc_aux::{
     Qwen4HcPostDownKernel, Qwen4HcStreamMixSumKernel, Qwen4PerStreamRmsNormKernel,
     Qwen4SwigluVecKernel,
