@@ -785,9 +785,10 @@ fn dispatch_inspection_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             quality,
             strict,
             min_score,
+            checksum,
         } => {
-            let (q, s, ms, j, sc) = (*quality, *strict, *min_score, cli.json, cli.skip_contract);
-            crate::pipe::with_stdin_support(file, |p| validate::run(p, q, s, ms, j, sc))
+            let (q, s, ms, j, sc, cs) = (*quality, *strict, *min_score, cli.json, cli.skip_contract, *checksum);
+            crate::pipe::with_stdin_support(file, |p| validate::run_with_checksum(p, q, s, ms, j, sc, cs))
         }
 
         Commands::ValidateManifest {

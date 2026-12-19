@@ -1,0 +1,110 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  references: ['Saad (2003). Iterative Methods for Sparse Linear Systems. SIAM', 'Gustavson (1978). Two fast algorithms for sparse matrices. ACM TOMS 4(3)', 'IEEE 754-2019, binary32 addition and multiplication']
+  created: '2026-12-18'
+  author: PAIML Engineering
+  description: The f32 CSR matrix of aprender-sparse (CsrMatrix::new, validate_csr_invariants, identity, to_dense), its products (SparseOps::spmm, spgemm), the masked matrix (MaskedCsrMatrix new, unmasked, column_observed_counts, filter_columns, column_means) and knn_graph give stated results in a stated order of operations, and refuse a malformed input with a typed error
+equations:
+  csr_form:
+    formula: 'valid(rows, cols, offsets, columns, n) = len(offsets) = rows + 1 and offsets[0] = 0 and offsets[i] <= offsets[i + 1] and offsets[rows] = len(columns) = n and every column < cols and the columns of one row strictly increase. Row i holds the entries at positions offsets[i] .. offsets[i + 1]'
+    domain: rows and cols whole numbers; offsets and columns lists of u32; n the number of values
+    codomain: valid, or the first rule that is broken
+    note: rows + 1 is never computed past usize; rows = usize::MAX is refused by the length rule
+    invariants:
+    - 'len(offsets) = rows + 1'
+    - 'offsets[rows] <= u32::MAX'
+  dense_product:
+    formula: 'spmm: c[i][k] = ((beta * c[i][k] + (alpha * a[i][j0]) * b[j0][k]) + (alpha * a[i][j1]) * b[j1][k]) + .., where j0 < j1 < .. are the stored columns of row i'
+    domain: a valid CSR matrix; b row-major with cols(a) rows and b_cols columns; c row-major with rows(a) rows and b_cols columns
+    codomain: c, changed in place
+    note: f32 multiply and add only, no fused multiply-add and no library call, so the result has the same bits on every host. A length cols * b_cols past usize matches no slice
+    invariants:
+    - 'len(b) = cols(a) * b_cols'
+    - 'len(c) = rows(a) * b_cols'
+  sparse_product:
+    formula: 'spgemm: c[i][j] = sum of a[i][k] * b[k][j] in f32, starting at +0.0, over the stored entries of row i of a in order and, for each, the stored entries of row k of b in order. An entry is stored exactly when a product reached column j and the sum is not equal to 0'
+    domain: two valid CSR matrices with cols(a) = rows(b)
+    codomain: a valid CSR matrix of rows(a) rows and cols(b) columns
+    note: a sum that is small or NaN is stored; only +0.0 and -0.0 are left out. The work space is cols(b) numbers
+    invariants:
+    - 'rows(c) = rows(a)'
+    - 'cols(c) = cols(b)'
+  masked_columns:
+    formula: 'observed(c) = rows - (number of masked cells in column c); mean(c) = (f64 sum of the stored values of column c, from row 0 on) / observed(c); filter(m) keeps the columns with observed(c) >= m, in order, in the values and in the mask'
+    domain: a valid CSR matrix and a mask of the same shape that shares no cell with a stored value
+    codomain: one count or mean for each column, or the matrix of the kept columns and their old indices
+    note: a stored value is never masked, so observed(c) >= the number of stored values in column c
+    invariants:
+    - 'observed(c) <= rows'
+    - 'observed(c) >= 0'
+  nearest_rows:
+    formula: 'd(i, j) = f32 sum, from +0.0 and from the first coordinate on, of (x[i][t] - x[j][t]) * (x[i][t] - x[j][t]). Row i of the graph stores d(i, j) for the k rows j != i of least (d(i, j), j), with the columns increasing'
+    domain: n_rows >= 1, dim >= 1, 1 <= k < n_rows, len(x) = n_rows * dim, every x finite, n_rows * k <= u32::MAX
+    codomain: a valid n_rows x n_rows CSR matrix with k entries in every row
+    note: equal distances go to the lower row index. A distance that overflows to infinity is refused
+    invariants:
+    - 'nnz = n_rows * k'
+    - 'k < n_rows'
+proof_obligations:
+- id: SPARSE-CSR-INV-001
+  type: invariant
+  property: CsrMatrix::new and validate_csr_invariants accept exactly the valid form and name the first broken rule; no input panics
+  formal: 'valid ⇒ Ok; len(offsets) != rows + 1 ⇒ InvalidOffsetsLength; offsets[0] != 0 ⇒ NonZeroFirstOffset; a decrease ⇒ NonMonotonicOffsets; a column >= cols ⇒ ColumnOutOfBounds; a repeat in a row ⇒ DuplicateColumnIndex'
+  applies_to: csr_form
+- id: SPARSE-CSR-INV-002
+  type: invariant
+  property: identity(n) is the valid n x n matrix with 1.0 on the diagonal for n <= u32::MAX, and to_dense puts every stored value at row * cols + column of a zero matrix
+  formal: 'n = 3 ⇒ offsets = [0, 1, 2, 3], columns = [0, 1, 2], values = [1, 1, 1]; to_dense([[1, 0, 2], [0, 3, 0]]) = [1, 0, 2, 0, 3, 0]'
+  applies_to: csr_form
+- id: SPARSE-CSR-INV-003
+  type: invariant
+  property: spmm adds the products of a row in column order onto beta * c, and refuses a length that is not the stated product
+  formal: 'a = [[1e8, 1, -1e8]], b = [1, 1, 1], alpha = 1, beta = 0 ⇒ c = [0]; a = [[1e8, -1e8, 1]] ⇒ c = [1]; len(b) != cols * b_cols ⇒ SpMVDimensionMismatch'
+  applies_to: dense_product
+- id: SPARSE-CSR-INV-004
+  type: invariant
+  property: spgemm stores every sum that is not equal to 0, so a small value and a NaN are kept, and a product with the identity gives the same three arrays
+  formal: 'spgemm(a, I) = a; [[1e-20]] * [[1]] ⇒ values = [1e-20]; [[1, 1]] * [[1], [-1]] ⇒ nnz = 0; cols(a) != rows(b) ⇒ SpMVDimensionMismatch'
+  applies_to: sparse_product
+- id: SPARSE-CSR-INV-005
+  type: invariant
+  property: The masked matrix refuses a mask of another shape or on a stored value, counts and averages the observed cells of each column, and filters values and mask together
+  formal: 'values = [[1, 0, 2], [0, 3, 0]], mask = {(0, 1), (1, 0)} ⇒ observed = [1, 1, 2], means = [1, 3, 1], filter(2) keeps [2]; observed(c) = 0 ⇒ ColumnAllMissing'
+  applies_to: masked_columns
+- id: SPARSE-CSR-INV-006
+  type: invariant
+  property: knn_graph gives the stated distances and neighbours, breaks ties toward the lower index, and refuses every input outside its domain with a typed error
+  formal: 'x = [0, 1, 3, 7], dim = 1, k = 1 ⇒ columns = [1, 0, 1, 2], values = [1, 1, 4, 16]; k >= n_rows ⇒ KTooLarge; a NaN ⇒ NonFinite'
+  applies_to: nearest_rows
+falsification_tests:
+- id: FALSIFY-SPARSE-CSR-001
+  description: 'SPARSE-CSR-INV-001: the valid form'
+  test: cargo test -p aprender-sparse --lib falsify_sparse_csr_new_accepts_exactly_the_valid_form
+  prediction: 'each broken rule gives its typed error, from both functions, and rows = usize::MAX does not panic'
+  if_fails: 'a rule was removed or reordered, or rows + 1 is computed unchecked'
+- id: FALSIFY-SPARSE-CSR-002
+  description: 'SPARSE-CSR-INV-002: identity and to_dense'
+  test: cargo test -p aprender-sparse --lib falsify_sparse_csr_identity_and_to_dense_are_exact
+  prediction: 'the three arrays of identity(3) and the dense forms equal the stated numbers'
+  if_fails: 'identity builds another matrix or to_dense writes to the wrong offset'
+- id: FALSIFY-SPARSE-CSR-003
+  description: 'SPARSE-CSR-INV-003: spmm'
+  test: cargo test -p aprender-sparse --lib falsify_sparse_csr_spmm_is_exact_and_in_column_order
+  prediction: 'exact small products, the two orders give 0 and 1, and a wrong or overflowing length is refused'
+  if_fails: 'the sum was reordered or vectorised, or the length product wraps'
+- id: FALSIFY-SPARSE-CSR-004
+  description: 'SPARSE-CSR-INV-004: spgemm'
+  test: cargo test -p aprender-sparse --lib falsify_sparse_csr_spgemm_leaves_out_exact_zeros_only
+  prediction: 'a * I = a, 1e-20 and NaN are stored, an exact cancellation is not'
+  if_fails: 'a threshold drops small or NaN sums, or the accumulation order changed'
+- id: FALSIFY-SPARSE-CSR-005
+  description: 'SPARSE-CSR-INV-005: masked columns'
+  test: cargo test -p aprender-sparse --lib falsify_sparse_csr_masked_counts_filter_and_means
+  prediction: 'the stated counts, means and filtered matrix, and the three typed refusals'
+  if_fails: 'the mask and the values are remapped apart, or a masked cell is counted as observed'
+- id: FALSIFY-SPARSE-CSR-006
+  description: 'SPARSE-CSR-INV-006: knn_graph'
+  test: cargo test -p aprender-sparse --lib falsify_sparse_csr_knn_graph_is_exact_and_typed
+  prediction: 'the stated graph, the lower index on a tie, and a typed error for each bad argument'
+  if_fails: 'the tie-break or the distance order changed, or a check was removed'

@@ -124,6 +124,7 @@
             quality: false,
             strict: false,
             min_score: None,
+            checksum: false,
         });
         let result = dispatch_model_commands(&cli);
         assert!(result.is_none(), "Validate should not be handled by dispatch_model_commands");
@@ -719,6 +720,7 @@
             strict: false,
             quality: false,
             min_score: None,
+            checksum: false,
         });
         let result = dispatch_inspection_commands(&cli);
         assert!(result.is_some(), "Validate should be handled by inspection dispatcher");

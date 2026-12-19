@@ -12,13 +12,27 @@ fn qlora_hyperparams_default_matches_qwen4_contract() {
 
 #[test]
 fn qlora_hyperparams_rejects_invalid_domains() {
+    // Inclusive boundary accepts: beta1=0.0, beta2=0.0, weight_decay=0.0, lora_rank=1 and 65_535.
+    assert!(QloraHyperparams::new(1e-3, 0.0, 0.0, 1e-8, 0.0, 32.0, 1).is_ok());
+    assert!(QloraHyperparams::new(1e-3, 0.0, 0.0, 1e-8, 0.0, 32.0, 65_535).is_ok());
+    // Negative lr/eps/lora_alpha rejected (kills `v > 0.0 -> v != 0.0`).
+    assert!(QloraHyperparams::new(-1e-3, 0.9, 0.999, 1e-8, 0.0, 32.0, 16).is_err());
+    assert!(QloraHyperparams::new(1e-3, 0.9, 0.999, -1e-8, 0.0, 32.0, 16).is_err());
+    assert!(QloraHyperparams::new(1e-3, 0.9, 0.999, 1e-8, 0.0, -32.0, 16).is_err());
+    assert!(QloraHyperparams::new(1e-3, 0.9, 1.0, 1e-8, 0.0, 32.0, 16).is_err());
     assert!(QloraHyperparams::new(0.0, 0.9, 0.999, 1e-8, 0.0, 32.0, 16).is_err());
     assert!(QloraHyperparams::new(f32::NAN, 0.9, 0.999, 1e-8, 0.0, 32.0, 16).is_err());
+    assert!(QloraHyperparams::new(f32::INFINITY, 0.9, 0.999, 1e-8, 0.0, 32.0, 16).is_err());
     assert!(QloraHyperparams::new(1e-3, 1.0, 0.999, 1e-8, 0.0, 32.0, 16).is_err());
+    assert!(QloraHyperparams::new(1e-3, f32::INFINITY, 0.999, 1e-8, 0.0, 32.0, 16).is_err());
     assert!(QloraHyperparams::new(1e-3, 0.9, -0.1, 1e-8, 0.0, 32.0, 16).is_err());
+    assert!(QloraHyperparams::new(1e-3, 0.9, f32::INFINITY, 1e-8, 0.0, 32.0, 16).is_err());
     assert!(QloraHyperparams::new(1e-3, 0.9, 0.999, 0.0, 0.0, 32.0, 16).is_err());
+    assert!(QloraHyperparams::new(1e-3, 0.9, 0.999, f32::INFINITY, 0.0, 32.0, 16).is_err());
     assert!(QloraHyperparams::new(1e-3, 0.9, 0.999, 1e-8, -0.01, 32.0, 16).is_err());
+    assert!(QloraHyperparams::new(1e-3, 0.9, 0.999, 1e-8, f32::INFINITY, 32.0, 16).is_err());
     assert!(QloraHyperparams::new(1e-3, 0.9, 0.999, 1e-8, 0.0, 0.0, 16).is_err());
+    assert!(QloraHyperparams::new(1e-3, 0.9, 0.999, 1e-8, 0.0, f32::INFINITY, 16).is_err());
     assert!(QloraHyperparams::new(1e-3, 0.9, 0.999, 1e-8, 0.0, 32.0, 0).is_err());
     assert!(QloraHyperparams::new(1e-3, 0.9, 0.999, 1e-8, 0.0, 32.0, 65_536).is_err());
 }
@@ -31,22 +45,52 @@ fn mse_loss_and_grad_matches_hand_computed_values() {
     // (2/2) * (pred - target) = [2.0, -2.0]
     assert!((grad[0] - 2.0).abs() < 1e-6);
     assert!((grad[1] + 2.0).abs() < 1e-6);
+    // n=1 has scale = 2.0 != 1.0 (kills `grad.push(scale * d) -> grad.push(d)`).
+    let (loss1, grad1) = mse_loss_and_grad(&[3.0], &[1.0]).expect("mse n=1");
+    assert!((loss1 - 4.0).abs() < 1e-6, "loss1={loss1}");
+    assert!((grad1[0] - 4.0).abs() < 1e-6, "grad1={grad1:?}");
     assert!(mse_loss_and_grad(&[], &[]).is_err());
     assert!(mse_loss_and_grad(&[1.0], &[1.0, 2.0]).is_err());
+    // pred.len() > target.len() kills `!= -> <` at :50.
+    assert!(mse_loss_and_grad(&[1.0, 2.0], &[1.0]).is_err());
 }
 
 #[test]
 fn validate_qlora_layer_dims_checks_every_boundary() {
     // Valid: m=4, n=32, k=64, r=8 -> w=1024, s=32, a=512, b=256
     assert!(validate_qlora_layer_dims(4, 32, 64, 8, 1024, 32, 512, 256).is_ok());
+    // Exact inclusive bounds: r=1, m=65_535, r=65_535 accepted.
+    assert!(validate_qlora_layer_dims(1, 1, 64, 1, 32, 1, 64, 1).is_ok());
+    assert!(validate_qlora_layer_dims(65_535, 32, 64, 8, 1024, 32, 512, 256).is_ok());
+    assert!(validate_qlora_layer_dims(1, 1, 64, 65_535, 32, 1, 65_535 * 64, 65_535).is_ok());
     assert!(validate_qlora_layer_dims(0, 32, 64, 8, 1024, 32, 512, 256).is_err());
     assert!(validate_qlora_layer_dims(65_536, 32, 64, 8, 1024, 32, 512, 256).is_err());
     assert!(validate_qlora_layer_dims(4, 0, 64, 8, 0, 0, 512, 0).is_err());
     assert!(validate_qlora_layer_dims(4, 32, 0, 8, 0, 0, 0, 256).is_err());
+    // k=32 is a multiple of 32 but NOT 64 (kills is_multiple_of(64) -> is_multiple_of(32)).
+    assert!(validate_qlora_layer_dims(4, 32, 32, 8, 512, 0, 256, 256).is_err());
     assert!(validate_qlora_layer_dims(4, 32, 60, 8, 960, 0, 480, 256).is_err());
     assert!(validate_qlora_layer_dims(4, 32, 64, 0, 1024, 32, 0, 0).is_err());
     assert!(
         validate_qlora_layer_dims(4, 32, 64, 65_536, 1024, 32, 65_536 * 64, 32 * 65_536).is_err()
+    );
+    // Checked u32 adapter element overflow: r*k > u32::MAX and n*r > u32::MAX.
+    assert_eq!(
+        validate_qlora_layer_dims(1, 1, 131_072, 65_535, 65_536, 2048, 0, 65_535),
+        Err("QLoRA adapter size overflows u32")
+    );
+    assert_eq!(
+        validate_qlora_layer_dims(
+            1,
+            131_072,
+            64,
+            65_535,
+            131_072 * 32,
+            131_072,
+            65_535 * 64,
+            0
+        ),
+        Err("QLoRA adapter size overflows u32")
     );
     // Buffer length mismatches
     assert!(validate_qlora_layer_dims(4, 32, 64, 8, 1023, 32, 512, 256).is_err());
