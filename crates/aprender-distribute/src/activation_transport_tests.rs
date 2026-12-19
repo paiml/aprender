@@ -51,27 +51,19 @@ fn mhw_dist_02_loopback_tcp_nodelay_frame_roundtrip() {
     assert_eq!(&wire[8..12], &[128, 0, 0, 0]);
     assert_eq!(&wire[12..16], &[6, 0, 0, 0]);
 
-    // Test listen_and_accept returns local bound addr with TCP_NODELAY enabled
-    let probe = TcpListener::bind("127.0.0.1:0").expect("probe port");
-    let target_addr = probe.local_addr().expect("probe addr");
-    drop(probe);
+    // Test bind("127.0.0.1:0") resolves ephemeral port (kills local->bind_addr) + accept() nodelay + read_timeout
+    let bind_zero: std::net::SocketAddr = "127.0.0.1:0".parse().expect("parse zero addr");
+    let (bound_listener, local) = ActivationTransport::bind(bind_zero).expect("bind port 0");
+    assert_ne!(local.port(), 0);
     let acceptor = thread::spawn(move || {
-        let (local, mut rx) =
-            ActivationTransport::listen_and_accept(target_addr).expect("listen_and_accept");
-        assert_eq!(local, target_addr);
+        let mut rx = ActivationTransport::accept(&bound_listener).expect("accept");
+        rx.set_read_timeout(Some(Duration::from_secs(2))).expect("accept read timeout");
         assert!(rx.nodelay().expect("accept nodelay"));
         rx.recv_frame().expect("accept recv")
     });
-    let mut cli = None;
-    for _ in 0..50 {
-        if let Ok(c) = ActivationTransport::connect(target_addr, Duration::from_millis(100)) {
-            cli = Some(c);
-            break;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    let mut cli = cli.expect("connect to listen_and_accept");
-    cli.send_frame(&frame).expect("send to listen_and_accept");
+    let mut cli =
+        ActivationTransport::connect(local, Duration::from_secs(2)).expect("connect to local");
+    cli.send_frame(&frame).expect("send to accepted");
     assert_eq!(acceptor.join().expect("acceptor join"), frame);
 }
 

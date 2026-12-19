@@ -35,18 +35,36 @@ pub struct ActivationTransport {
 }
 
 impl ActivationTransport {
-    /// Bind a listener on `bind_addr` and accept a single peer connection (`TCP_NODELAY`).
+    /// Bind a listener on `bind_addr` and return the listener plus its resolved local address.
     ///
     /// # Errors
-    /// Fails closed on bind, accept, or socket configuration errors.
-    pub fn listen_and_accept(bind_addr: SocketAddr) -> Result<(SocketAddr, Self), String> {
+    /// Fails closed on bind or `local_addr` query errors.
+    pub fn bind(bind_addr: SocketAddr) -> Result<(TcpListener, SocketAddr), String> {
         let listener =
             TcpListener::bind(bind_addr).map_err(|e| format!("transport bind failed: {e}"))?;
         let local =
             listener.local_addr().map_err(|e| format!("transport local_addr failed: {e}"))?;
+        Ok((listener, local))
+    }
+
+    /// Accept a single peer connection on a bound listener with `TCP_NODELAY` enabled.
+    ///
+    /// # Errors
+    /// Fails closed on accept or socket configuration errors.
+    pub fn accept(listener: &TcpListener) -> Result<Self, String> {
         let (stream, _peer) =
             listener.accept().map_err(|e| format!("transport accept failed: {e}"))?;
-        Ok((local, Self::from_stream(stream)?))
+        Self::from_stream(stream)
+    }
+
+    /// Configure the underlying socket read timeout (used to bound blocking receives).
+    ///
+    /// # Errors
+    /// Fails closed if `set_read_timeout` fails.
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<(), String> {
+        self.stream
+            .set_read_timeout(timeout)
+            .map_err(|e| format!("transport set_read_timeout failed: {e}"))
     }
 
     /// Connect to a remote pipeline stage at `peer_addr` with `TCP_NODELAY` and timeout.
