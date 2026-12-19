@@ -167,6 +167,8 @@ pub mod forward_embedding_gemma2;
 /// Qwen3.5 / Qwen3.8 hybrid (Gated `DeltaNet` + gated attention) CPU forward (#3091).
 #[path = "inference/forward/forward_qwen35.rs"]
 pub mod forward_qwen35;
+/// MHW-METAL-02c: Native Apple Silicon MSL `RMSNorm`/`RoPE`/`SwiGLU` kernels & `f64` oracles.
+pub mod metal_norm_rope_swiglu;
 /// PMAT-4269 (M1): the Qwen3-MoE CPU forward behind the one engine.
 #[path = "inference/forward/moe_session.rs"]
 pub mod moe_session;
