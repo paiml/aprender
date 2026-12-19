@@ -80,7 +80,7 @@ impl<'ast> Visit<'ast> for EarlyExit {
 fn is_c_abi(abi: Option<&syn::Abi>) -> bool { abi.is_some_and(|a| a.name.as_ref().is_none_or(|s| matches!(&*s.value(), "C" | "C-unwind"))) }
 #[rustfmt::skip]
 fn has_ffi_repr(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|a| { let mut ok = false; if a.path().is_ident("repr") { let _ = a.parse_nested_meta(|m| { ok |= m.path.is_ident("C") || m.path.is_ident("transparent"); Ok(()) }); } ok })
+    attrs.iter().any(|a| { let mut ok = false; if a.path().is_ident("repr") { let _ = a.parse_nested_meta(|m| { if m.path.is_ident("C") || m.path.is_ident("transparent") { ok = true; } else if m.input.peek(syn::token::Paren) { let c; syn::parenthesized!(c in m.input); let _ = c.parse::<proc_macro2::TokenStream>(); } Ok(()) }); } ok })
 }
 #[rustfmt::skip]
 fn collect_path_idents(tp: &syn::TypePath, out: &mut Vec<String>) {

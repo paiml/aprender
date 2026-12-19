@@ -512,6 +512,14 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
     collect_idents(&grp_ty, &mut grp_ids);
     assert_eq!(grp_ids, vec!["NonRepr".to_string()]);
 
+    // #[repr(align(8), C)] and #[repr(packed(2), C)] are valid C-ABI structs (must NOT be flagged).
+    let align_c = "#[repr(align(8), C)]\npub struct AlignedC { a: i32 }\n#[repr(packed(2), C)]\npub struct PackedC { a: i32 }\npub extern \"C\" fn ok_aligned(a: AlignedC, b: PackedC) {}\n";
+    let af = scan_rust_misleading(align_c, "src/align.rs");
+    assert!(
+        af.is_empty(),
+        "#[repr(align(8), C)] must be accepted: {af:?}"
+    );
+
     // YAML boolean `false` postcondition must NOT be flagged as tautology `true` (pins Value::Bool(true) at :117).
     let bool_false_yaml = "equations:\n  e1:\n    postconditions:\n      - false\n";
     assert!(
