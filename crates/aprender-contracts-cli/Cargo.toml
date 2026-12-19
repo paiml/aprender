@@ -34,7 +34,7 @@ name = "aprender-pr-runner-labels"
 path = "src/bin/aprender-pr-runner-labels.rs"
 
 [dependencies]
-aprender-contracts = { path = "../aprender-contracts", version = "0.80.0" }
+aprender-contracts = { path = "../aprender-contracts", version = "0.81.0" }
 aprender-pv-grade = { workspace = true }
 # #3745 S1: `--model` is declared through the shared role type `ModelPath`, so
 # `apr surface` reads `apr pv verify-structure --model` as a model argument.
