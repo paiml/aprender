@@ -384,6 +384,29 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
         .to_string();
     assert!(empty_err.contains("empty"), "{empty_err}");
 
+    // FUJ-01 R2: exact self.max_ctx boundary tests (kills >= -> > and budget subtraction mutants)
+    let p_len = session.encode("2+2").expect("encode prompt").len();
+    assert!(p_len >= 1);
+    let mut s_exact = Qwen4CpuSession::open_with_ctx(&path, p_len).expect("open max_ctx=p_len");
+    let ctx_err = s_exact
+        .generate("2+2", 4)
+        .expect_err("prompt len == max_ctx must fail")
+        .to_string();
+    assert!(
+        ctx_err.contains(&format!("prompt length {p_len} >= max context {p_len}")),
+        "{ctx_err}"
+    );
+    let mut s_one_room =
+        Qwen4CpuSession::open_with_ctx(&path, p_len + 1).expect("open max_ctx=p_len+1");
+    let (toks_1, _, _, _) = s_one_room
+        .generate("2+2", 10)
+        .expect("prompt len == max_ctx - 1 must succeed with budget 1");
+    assert_eq!(
+        toks_1.len(),
+        1,
+        "generated count must be capped at max_ctx - prompt_len = 1"
+    );
+
     // End-to-end `run_capability_gate` entry point: default passes on CPU, `force_gpu=true` fails closed.
     let cpu_cfg = crate::commands::qa::QaConfig {
         json: true,
