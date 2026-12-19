@@ -24,19 +24,19 @@ pub fn extract_axioms_graph(scan: &AxiomScanResult) -> Graph {
     let mut g = Graph::new();
     let set_iri = format!("{ONT_BASE}axiom/set/{}", scan.axiom_set_sha256);
     g.insert(&set_iri, RDF_TYPE, Term::iri(axiom("AxiomSet")));
-    g.insert(&set_iri, &axiom("sha256"), Term::string(&scan.axiom_set_sha256));
-    g.insert(&set_iri, &axiom("filesScanned"), Term::integer(scan.files_scanned as u64));
-    g.insert(&set_iri, &axiom("entryCount"), Term::integer(scan.entries.len() as u64));
+    g.insert(&set_iri, axiom("sha256"), Term::string(&scan.axiom_set_sha256));
+    g.insert(&set_iri, axiom("filesScanned"), Term::integer(scan.files_scanned as u64));
+    g.insert(&set_iri, axiom("entryCount"), Term::integer(scan.entries.len() as u64));
     for e in &scan.entries {
         let node = entry_iri(e);
-        g.insert(&set_iri, &axiom("hasEntry"), Term::iri(&node));
+        g.insert(&set_iri, axiom("hasEntry"), Term::iri(&node));
         g.insert(&node, RDF_TYPE, Term::iri(axiom("AxiomEntry")));
-        g.insert(&node, &axiom("crate"), Term::string(&e.key.crate_name));
-        g.insert(&node, &axiom("relPath"), Term::string(&e.key.rel_path));
-        g.insert(&node, &axiom("symbol"), Term::string(&e.key.symbol));
-        g.insert(&node, &axiom("kind"), Term::string(e.key.kind.as_str()));
-        if let Some(safe) = e.has_safety_comment { g.insert(&node, &axiom("hasSafetyComment"), Term::boolean(safe)); }
-        if !e.detail.is_empty() { g.insert(&node, &axiom("detail"), Term::string(&e.detail)); }
+        g.insert(&node, axiom("crate"), Term::string(&e.key.crate_name));
+        g.insert(&node, axiom("relPath"), Term::string(&e.key.rel_path));
+        g.insert(&node, axiom("symbol"), Term::string(&e.key.symbol));
+        g.insert(&node, axiom("kind"), Term::string(e.key.kind.as_str()));
+        if let Some(safe) = e.has_safety_comment { g.insert(&node, axiom("hasSafetyComment"), Term::boolean(safe)); }
+        if !e.detail.is_empty() { g.insert(&node, axiom("detail"), Term::string(&e.detail)); }
     }
     g
 }
