@@ -505,6 +505,142 @@ fn non_multiple_of_100_div_ceil_and_exact_plus_minus_1_byte_thresholds() {
 }
 
 #[test]
+fn kills_remaining_r2_solver_mutants_zero_k_bsearch_status_div_ceil_and_kinds() {
+    // (A) 2.5 GiB discrete CUDA on 35B profile: k == 0 must fall to CpuOnly (not 0/40 Hybrid).
+    let profile = qwen4_35b_profile();
+    let d25 = BackendRegistry::from_fixture_json(
+        &fixture_json(
+            "cuda",
+            "Small2.5G",
+            2 * GIB + 512 * 1024 * 1024,
+            2 * GIB + 512 * 1024 * 1024,
+            r#"{"kind":"discrete"}"#,
+        ),
+        "2.5g.json",
+    )
+    .expect("fixture");
+    let dec = solve_placement(&d25, &PlacementRequest::default(), &profile).expect("cpu");
+    assert_eq!(dec.backend, "cpu");
+    assert_eq!(dec.mode, PlacementMode::CpuOnly);
+    assert_eq!(dec.gpu_layers_resolved, 0);
+
+    // (B) max_fitting_layers exact counts + boundary (kills <= -> < and lo <= hi mutants).
+    let p4 = ModelMemoryProfile {
+        total_layers: 4,
+        weights_bytes: 400,
+        kv_bytes: 0,
+        gdn_state_bytes: 0,
+        activation_bytes: 0,
+    };
+    assert_eq!(p4.max_fitting_layers(114, false).expect("0"), 0);
+    assert_eq!(p4.max_fitting_layers(115, false).expect("1"), 1);
+    assert_eq!(p4.max_fitting_layers(229, false).expect("1"), 1);
+    assert_eq!(p4.max_fitting_layers(230, false).expect("2"), 2);
+    assert_eq!(p4.max_fitting_layers(460, false).expect("4"), 4);
+
+    // (E) Non-divisible multi-layer div_ceil (10/3 = ceil 4, +15% = 5; floor 3 would give 4).
+    let p3 = ModelMemoryProfile {
+        total_layers: 3,
+        weights_bytes: 10,
+        kv_bytes: 0,
+        gdn_state_bytes: 0,
+        activation_bytes: 0,
+    };
+    assert_eq!(p3.required_bytes(1, false).expect("ceil"), 5);
+
+    // (C & D) NotCompiled entry -> FeatureDisabled (9); CompiledIn+Unavailable(NoDevice) -> BackendUnavailable (14).
+    let status_json = r#"{
+  "schema": "apr.backend-registry.v1",
+  "discovered_at_unix": 1776000000,
+  "source": "fixture",
+  "reserve_bytes": 0,
+  "reserve_basis": "test",
+  "entries": [
+    {
+      "kind": "hip", "api": "hip", "device_index": null, "device_uid": null,
+      "device_name": "", "vendor": "", "vendor_id": null, "device_type": "",
+      "mem_total": null, "mem_free": null, "mem_kind": {"kind": "discrete"},
+      "compute_class": null, "caps": [],
+      "source": {"kind": "not-compiled"},
+      "status": {"state": "unavailable", "kind": "not-compiled"},
+      "transport": null
+    },
+    {
+      "kind": "wgpu", "api": "wgpu", "device_index": 0, "device_uid": "wgpu-0",
+      "device_name": "Offline WGPU", "vendor": "AMD", "vendor_id": 4098, "device_type": "discrete-gpu",
+      "mem_total": 17179869184, "mem_free": 17179869184, "mem_kind": {"kind": "discrete"},
+      "compute_class": null, "caps": [],
+      "source": {"kind": "compiled-in"},
+      "status": {"state": "unavailable", "kind": "no-device"},
+      "transport": "vulkan"
+    },
+    {
+      "kind": "cpu", "api": "cpu", "device_index": null, "device_uid": null,
+      "device_name": "Host CPU", "vendor": "host", "vendor_id": null, "device_type": "cpu",
+      "mem_total": null, "mem_free": null, "mem_kind": {"kind": "discrete"},
+      "compute_class": "avx512", "caps": [],
+      "source": {"kind": "compiled-in"}, "status": {"state": "ready"}, "transport": null
+    }
+  ],
+  "selected": {"kind": "cpu", "device_index": null, "reason": "no gpu"}
+}"#;
+    let sreg = BackendRegistry::from_fixture_json(status_json, "status.json").expect("fixture");
+    // (F) Exercise "hip", "rocm", "wgpu", and "gpu" arms of parse_kind / explicit_kind.
+    assert_eq!(
+        solve_placement(
+            &sreg,
+            &PlacementRequest {
+                backend: Some("hip"),
+                ..Default::default()
+            },
+            &p4
+        )
+        .expect_err("hip not compiled")
+        .exit_code_value(),
+        9
+    );
+    assert_eq!(
+        solve_placement(
+            &sreg,
+            &PlacementRequest {
+                backend: Some("rocm"),
+                ..Default::default()
+            },
+            &p4
+        )
+        .expect_err("rocm alias not compiled")
+        .exit_code_value(),
+        9
+    );
+    assert_eq!(
+        solve_placement(
+            &sreg,
+            &PlacementRequest {
+                backend: Some("wgpu"),
+                ..Default::default()
+            },
+            &p4
+        )
+        .expect_err("wgpu compiled but unavailable -> 14")
+        .exit_code_value(),
+        14
+    );
+    assert_eq!(
+        solve_placement(
+            &sreg,
+            &PlacementRequest {
+                backend: Some("gpu"),
+                ..Default::default()
+            },
+            &p4
+        )
+        .expect_err("gpu compiled (wgpu) but unavailable -> 14")
+        .exit_code_value(),
+        14
+    );
+}
+
+#[test]
 fn working_set_limit_cap_and_auto_ladder_metal_and_overflow_guarded() {
     let profile = ModelMemoryProfile {
         total_layers: 10,
