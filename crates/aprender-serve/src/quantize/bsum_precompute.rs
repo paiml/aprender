@@ -242,7 +242,18 @@ pub fn fused_q4k_q8k_dot_with_bsums_simd(
         }
     }
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        return super::wasm_simd::fused_q4k_q8k_dot_wasm_simd128(
+            q4k_data,
+            q8k_scales,
+            q8k_quants,
+            Some(bsums),
+        );
+    }
+
     // Scalar fallback: ignore bsums, use standard path
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     super::fused_k::fused_q4k_q8k_dot_simd(q4k_data, q8k_scales, q8k_quants)
 }
 

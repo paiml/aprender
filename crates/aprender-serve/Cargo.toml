@@ -46,7 +46,7 @@ name = "realizar"
 # OUR ecosystem - SIMD/GPU compute primitives (we control this)
 # High-performance SIMD compute library with GPU support
 # PAR-073: Using local path for development, version for crates.io
-trueno = { workspace = true, features = ["gpu"] }
+trueno = { workspace = true }
 # #3726: Unicode general categories for the canonical byte-level BPE pre-tokenizer
 unicode-properties = { workspace = true }
 # CUDA PTX generation and runtime for NVIDIA GPUs (optional, pure Rust, no LLVM/nvcc)
@@ -172,9 +172,15 @@ minijinja = { version = "2.14", features = ["loader", "json"] }  # json: the `to
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# WASM-specific: uuid needs js feature for browser RNG
+# Native targets keep trueno/gpu for wgpu inference and dev-dependency compatibility;
+# wasm32 uses minimal CPU+SIMD128 without dragging in wgpu.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+trueno = { workspace = true, features = ["gpu"] }
+
+# WASM-specific: uuid needs js feature and getrandom 0.3 needs wasm_js for browser/WASM RNG
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 uuid = { version = "1", features = ["v4", "serde", "js"] }
+getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [build-dependencies]
 provable-contracts = { workspace = true }  # #4369: build_helper::env_key, the one CONTRACT_* key builder
