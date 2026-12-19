@@ -1,0 +1,121 @@
+use super::*;
+
+#[test]
+fn is_test_only_path_classifies_tests_and_production_paths() {
+    assert!(is_test_only_path("tests/integration.rs"));
+    assert!(is_test_only_path("crates/foo/tests/bar.rs:42"));
+    assert!(is_test_only_path("crates/foo/src/ops_tests.rs::my_test"));
+    assert!(is_test_only_path("crates/foo/src/ops_test.rs"));
+    assert!(is_test_only_path("crates\\foo\\src\\tests.rs"));
+
+    assert!(!is_test_only_path("crates/foo/src/ops.rs"));
+    assert!(!is_test_only_path("https://example.com/tests/paper.pdf"));
+    assert!(!is_test_only_path("arXiv:2305.12345"));
+    assert!(!is_test_only_path(""));
+}
+
+#[test]
+fn yaml_isolation_catches_test_refs_and_bindings_but_allows_falsification_tests() {
+    let bad_yaml = r#"
+metadata:
+  version: "1.0.0"
+  references:
+    - "crates/foo/src/ops.rs"
+    - "crates/foo/tests/leak_test.rs"
+equations:
+  norm:
+    formula: "y = x"
+    primary_impl: "crates/foo/src/norm_tests.rs"
+bindings:
+  - module_path: "crates/foo/src/bar_test.rs"
+falsification_tests:
+  - id: F-001
+    test: "crates/foo/tests/ok_falsifier.rs"
+"#;
+    let findings = check_yaml_spec_isolation(Path::new("contracts/demo.yaml"), bad_yaml);
+    assert_eq!(findings.len(), 3, "got: {findings:?}");
+    assert!(findings.iter().all(|f| f.rule_id == RULE_ID));
+    assert!(findings.iter().any(|f| f.message.contains("leak_test.rs")));
+    assert!(findings.iter().any(|f| f.message.contains("norm_tests.rs")));
+    assert!(findings.iter().any(|f| f.message.contains("bar_test.rs")));
+    // falsification_tests MUST NOT be flagged!
+    assert!(!findings
+        .iter()
+        .any(|f| f.message.contains("ok_falsifier.rs")));
+}
+
+#[test]
+fn lean_isolation_forbids_spec_importing_proofs_but_allows_challenge_sorry() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pc = dir.path().join("ProvableContracts");
+    let spec_dir = pc.join("Spec");
+    let proofs_dir = pc.join("Proofs");
+    let challenge_dir = pc.join("Challenge");
+    std::fs::create_dir_all(&spec_dir).expect("mkdir spec");
+    std::fs::create_dir_all(&proofs_dir).expect("mkdir proofs");
+    std::fs::create_dir_all(&challenge_dir).expect("mkdir challenge");
+
+    // Clean spec importing another spec + commented-out Proofs import -> OK.
+    std::fs::write(
+        spec_dir.join("Clean.lean"),
+        "import ProvableContracts.Spec.Base\n-- import ProvableContracts.Proofs.Ignore\ndef x := 1\n",
+    )
+    .expect("write clean");
+
+    // Bad spec importing Proofs and Challenge -> 2 findings!
+    std::fs::write(
+        spec_dir.join("Leaky.lean"),
+        "import ProvableContracts.Proofs.RmsNorm\nimport ProvableContracts.Challenge.Softmax\ndef y := 2\n",
+    )
+    .expect("write leaky");
+
+    // Generated Challenge/*.lean with sorry + Proofs import -> MUST NOT be flagged (P0-1)!
+    std::fs::write(
+        challenge_dir.join("Auto.lean"),
+        "import ProvableContracts.Proofs.RmsNorm\ntheorem t : True := by sorry\n",
+    )
+    .expect("write challenge");
+
+    // Proof module importing another Proof -> MUST NOT be flagged!
+    std::fs::write(
+        proofs_dir.join("RmsNorm.lean"),
+        "import ProvableContracts.Proofs.Helper\ntheorem p : True := trivial\n",
+    )
+    .expect("write proof");
+
+    let findings = check_lean_spec_isolation(dir.path());
+    assert_eq!(findings.len(), 2, "got: {findings:?}");
+    assert!(findings
+        .iter()
+        .any(|f| f.message.contains("ProvableContracts.Proofs.RmsNorm")));
+    assert!(findings
+        .iter()
+        .any(|f| f.message.contains("ProvableContracts.Challenge.Softmax")));
+}
+
+#[test]
+fn run_spec_isolation_gate_passes_clean_dir_and_fails_on_violation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cdir = dir.path().join("contracts");
+    std::fs::create_dir_all(&cdir).expect("mkdir contracts");
+    std::fs::write(
+        cdir.join("clean.yaml"),
+        "metadata:\n  references:\n    - \"crates/a/src/lib.rs\"\n",
+    )
+    .expect("write clean yaml");
+
+    let (res, findings) = run_spec_isolation_gate(&cdir, None);
+    assert!(res.passed);
+    assert_eq!(res.name, GATE);
+    assert!(findings.is_empty());
+
+    std::fs::write(
+        cdir.join("bad.yaml"),
+        "metadata:\n  references:\n    - \"tests/bad_ref.rs\"\n",
+    )
+    .expect("write bad yaml");
+    let (res2, findings2) = run_spec_isolation_gate(&cdir, None);
+    assert!(!res2.passed);
+    assert_eq!(findings2.len(), 1);
+    assert_eq!(findings2[0].rule_id, RULE_ID);
+}
