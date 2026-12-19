@@ -110,6 +110,8 @@ pub mod types;
 pub(crate) mod wasm_simd;
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(crate) mod wasm_simd_k;
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
+pub(crate) mod wasm_simd_q40_q5k;
 
 // Re-export types from submodules (PMAT-802)
 pub use types::{
