@@ -22,7 +22,7 @@ equations:
     codomain: Result<(InvocationContext, InvocationToken), CliError>
     invariants:
     - >-
-      F-UMD-01: InvocationToken has a private field and is constructible exclusively
+      F-UMD-001: InvocationToken has a private field and is constructible exclusively
       inside InvocationContext::open; classify_invocation(&Commands) has zero wildcard
       arms; CI forbids MappedGGUFModel::from_path and OwnedQuantizedModel::from_mapped
       outside invocation_context.rs.
@@ -40,7 +40,7 @@ equations:
     codomain: Result<PlacementPlan, CliError>
     invariants:
     - >-
-      F-UMD-02: Every ModelExecute verb in apr surface --json probes headers without
+      F-UMD-002: Every ModelExecute verb in apr surface --json probes headers without
       MAP_POPULATE, refuses missing split shards naming the missing shard, and exits
       14 with a 1-line [apr] stderr banner before allocating weights on over-budget fixtures.
     preconditions:
@@ -57,7 +57,7 @@ equations:
     codomain: Result<ResolvedModelSpec, CliError>
     invariants:
     - >-
-      F-UMD-03: Local paths, split shards (*-00001-of-00002.gguf), hf://org/repo:quant@rev,
+      F-UMD-003: Local paths, split shards (*-00001-of-00002.gguf), hf://org/repo:quant@rev,
       and aliases (e.g. qwen4:35b-a3b) resolve identically across inspect, run, chat,
       eval, qualify, compare-hf, embed, rerank, and finetune.
     preconditions:
@@ -73,7 +73,7 @@ equations:
     codomain: Result<ResidentEndpoint, CliError>
     invariants:
     - >-
-      F-UMD-04: Interactive/agentic verbs (chat, code, mcp, run --endpoint) discover
+      F-UMD-004: Interactive/agentic verbs (chat, code, mcp, run --endpoint) discover
       a running apr serve run via --endpoint, APR_ENDPOINT, or $XDG_RUNTIME_DIR/apr-serve.sock,
       verify /health and model digest, and share 1 resident VRAM copy.
     preconditions:
@@ -90,7 +90,7 @@ equations:
     codomain: Result<(), CliError>
     invariants:
     - >-
-      F-UMD-05: Causal models on embed/rerank fail closed in <100ms with NOT_SUPPORTED;
+      F-UMD-005: Causal models on embed/rerank fail closed in <100ms with NOT_SUPPORTED;
       tune/distill/prune refuse unimplemented flags instead of ignoring them; canary
       reads headers/streaming slices instead of full-file Vec<u8>; qwen4-by-example
       CI diffs apr surface --json against verb-capability-matrix.md.
@@ -120,34 +120,34 @@ proof_obligations:
   formal: "kind = Causal and verb in {embed, rerank} and not opt_in => Err(NotSupported)"
 
 falsification_tests:
-- id: F-UMD-01
+- id: F-UMD-001
   rule: Compile-time &InvocationToken enforcement, exhaustive classify_invocation, and static ban on direct GGUF loaders outside invocation_context.rs.
   prediction: >-
     scripts/ci-check-unified-loader.sh --self-test and ci-check-unified-loader.sh pass;
     adding an unclassified Commands variant or direct MappedGGUFModel::from_path fails build/CI.
   test: 'scripts/ci-check-unified-loader.sh --self-test && cargo test -p apr-cli --lib -- invocation_context invocation_classify'
   if_fails: Check InvocationToken visibility, classify_invocation match arms, and ci-check-unified-loader.sh ratchet.
-- id: F-UMD-02
+- id: F-UMD-002
   rule: Exhaustive cross-verb fail-closed exit 14 and missing-shard refusal across all ModelExecute verbs in apr surface --json.
   prediction: >-
     2-shard synthetic fixture with missing shard 2 names 00002-of-00002.gguf;
     2 GiB VRAM fixture with --gpu exits 14 with [apr] stderr banner and zero weight allocation.
   test: 'cargo test -p apr-cli --lib -- f_unified_dispatch_exhaustive'
   if_fails: Check MoE vram_solver reserve thresholds (15% discrete / 25% UMA) and InvocationContext::open.
-- id: F-UMD-03
+- id: F-UMD-003
   rule: Cross-verb model specifier parity across local, split-shard, hf://org/repo:quant@rev, and alias forms.
   prediction: >-
     All four specifier forms resolve identically across model verbs with zero false FileNotFound errors.
   test: 'cargo test -p apr-cli --lib -- f_cross_verb_specifier_parity'
   if_fails: Check resolve_model_spec in invocation_context.rs and remove raw Path::exists() gates.
-- id: F-UMD-04
+- id: F-UMD-004
   rule: Resident apr serve run single-VRAM sharing across chat, code, mcp, and run --endpoint.
   prediction: >-
     Resident discovery via --endpoint, APR_ENDPOINT, or $XDG_RUNTIME_DIR/apr-serve.sock
     verifies /health and model digest and shares 1 VRAM copy.
   test: 'cargo test -p apr-cli --lib -- resident_client'
   if_fails: Check resident_client.rs discovery precedence and /health digest validation.
-- id: F-UMD-05
+- id: F-UMD-005
   rule: Fail-closed <100ms refusals on embed/rerank/tune/distill/prune/canary and qwen4-by-example Verb Capability Matrix CI gate.
   prediction: >-
     Causal models fail closed on embed/rerank in <100ms; tune/distill/prune refuse unimplemented
