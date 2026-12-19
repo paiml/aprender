@@ -266,6 +266,13 @@ pub static RULES: &[LintRule] = &[
         description: "Dangling falsification_test reference — cited fn not found in source",
         effort_minutes: 10,
     },
+    LintRule {
+        id: "PV-AXM-03",
+        category: RuleCategory::Validate,
+        default_severity: RuleSeverity::Error,
+        description: "Spec-vs-proof isolation violation (YAML primary impl in tests/ or Lean spec importing Proofs/Challenge)",
+        effort_minutes: 15,
+    },
 ];
 
 /// Look up a rule by ID.
