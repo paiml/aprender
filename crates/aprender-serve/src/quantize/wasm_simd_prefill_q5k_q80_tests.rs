@@ -60,11 +60,32 @@ fn validate_batched_f32_inputs_accepts_empty_and_valid() {
 fn validate_batched_f32_inputs_rejects_bad_shapes() {
     let a = vec![0.0f32; QK_K];
     let short = vec![0.0f32; QK_K - 1];
+    let unaligned_act = vec![0.0f32; QK_K + 10];
+    let longer_act = vec![0.0f32; 2 * QK_K];
     assert!(validate_batched_f32_inputs(Q5K_SB_BYTES, 0, QK_K, [&a; 4], "Q5_K").is_err());
     assert!(validate_batched_f32_inputs(Q5K_SB_BYTES, Q5K_SB_BYTES, 0, [&a; 4], "Q5_K").is_err());
     assert!(
         validate_batched_f32_inputs(Q5K_SB_BYTES - 1, Q5K_SB_BYTES, QK_K, [&a; 4], "Q5_K").is_err()
     );
+    assert!(
+        validate_batched_f32_inputs(Q5K_SB_BYTES + 1, Q5K_SB_BYTES, QK_K, [&a; 4], "Q5_K").is_err()
+    );
+    assert!(validate_batched_f32_inputs(
+        Q5K_SB_BYTES,
+        Q5K_SB_BYTES,
+        QK_K,
+        [&unaligned_act, &a, &a, &a],
+        "Q5_K"
+    )
+    .is_err());
+    assert!(validate_batched_f32_inputs(
+        Q5K_SB_BYTES,
+        Q5K_SB_BYTES,
+        QK_K,
+        [&longer_act, &a, &a, &a],
+        "Q5_K"
+    )
+    .is_err());
     assert!(validate_batched_f32_inputs(
         Q5K_SB_BYTES,
         Q5K_SB_BYTES,
