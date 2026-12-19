@@ -92,6 +92,7 @@ pub(crate) mod fp8_classifier;
 pub(crate) mod fp8_lint;
 pub(crate) mod gbnf_classifier;
 pub(crate) mod gbnf_lint;
+pub(crate) mod gguf_shard_cache;
 pub(crate) mod glob_filter;
 pub(crate) mod gptq_classifier;
 pub(crate) mod gptq_lint;
