@@ -111,8 +111,10 @@ fn mhw_00b_eval_gpu_layers_zero_forces_cpu_device() {
     };
     assert_eq!(req_gpu.wanted(), crate::registry::Wanted::AnyAccelerator);
 
-    // Pin registry::Request::wanted() for rocm, hybrid, and distributed backends
+    // Pin registry::Request::wanted() for wgpu, metal, rocm, hybrid, and distributed backends
     for (b, want) in [
+        ("wgpu", crate::registry::Wanted::Kind("wgpu")),
+        ("metal", crate::registry::Wanted::Kind("metal")),
         ("rocm", crate::registry::Wanted::Kind("hip")),
         ("hybrid", crate::registry::Wanted::Kind("hybrid")),
         ("distributed", crate::registry::Wanted::Kind("distributed")),
@@ -126,9 +128,19 @@ fn mhw_00b_eval_gpu_layers_zero_forces_cpu_device() {
         assert_eq!(r.wanted(), want, "wanted() mismatch for backend={b}");
     }
 
-    // --backend cpu --gpu-layers all and --no-gpu --gpu-layers all must fail closed (never silent CPU)
-    assert!(crate::run_accel_plan(false, false, Some("cpu"), Some("all")).is_err());
-    assert!(crate::run_accel_plan(false, true, None, Some("all")).is_err());
+    // --backend cpu --gpu-layers all and --no-gpu --gpu-layers all must fail with ValidationFailed
+    let err_cpu = crate::run_accel_plan(false, false, Some("cpu"), Some("all"))
+        .expect_err("--backend cpu --gpu-layers all must fail");
+    assert!(
+        matches!(err_cpu, crate::error::CliError::ValidationFailed(_)),
+        "expected ValidationFailed, got {err_cpu:?}"
+    );
+    let err_nogpu = crate::run_accel_plan(false, true, None, Some("all"))
+        .expect_err("--no-gpu --gpu-layers all must fail");
+    assert!(
+        matches!(err_nogpu, crate::error::CliError::ValidationFailed(_)),
+        "expected ValidationFailed, got {err_nogpu:?}"
+    );
 
     let tmp_dir = std::env::temp_dir().join(format!("mhw-00b-eval-{}", std::process::id()));
     std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
