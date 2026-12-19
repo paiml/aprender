@@ -129,10 +129,16 @@ pub(crate) fn safetensors_dtype_ggml_id(
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn safetensors_quant_label(_path: &std::path::Path) -> String {
+    "unknown (mmap unavailable on wasm32)".to_string()
+}
+
 /// #4006: the `quant=` label for a SafeTensors file, read from its header: every
 /// 2-D float tensor under `.layers.` is the body, `lm_head.weight` (else the tied
 /// `embed_tokens`) is the head. `unknown (…)` when the header cannot be read, never
 /// a guessed type.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn safetensors_quant_label(path: &std::path::Path) -> String {
     let model = match crate::safetensors::MappedSafeTensorsModel::load(path) {
         Ok(m) => m,

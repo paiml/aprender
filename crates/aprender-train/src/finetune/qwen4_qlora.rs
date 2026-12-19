@@ -49,7 +49,7 @@ impl Qwen4QloraConfig {
     #[must_use] pub const fn steps(&self) -> u32 { self.steps }
 }
 
-/// Exact device-memory breakdown for a fused Qwen4 NF4 + LoRA layer (zero BF16/F32 base copy).
+/// Analytical device-memory breakdown estimate for a fused Qwen4 NF4 + LoRA layer (zero BF16/F32 base copy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Qwen4QloraMemoryEstimate {
     /// Frozen NF4 packed weights + per-64-element F32 absmax scales.
@@ -60,31 +60,31 @@ pub struct Qwen4QloraMemoryEstimate {
     pub optimizer_bytes: u64,
     /// Activation & gradient buffers (`X`, `Y`, `dY`, `dX`).
     pub activation_bytes: u64,
-    /// Total peak VRAM bytes allocated on device.
+    /// Estimated total peak VRAM bytes allocated on device.
     pub peak_vram_bytes: u64,
 }
 
-/// Compute exact VRAM allocation bytes for [`Qwen4QloraConfig`].
+/// Compute analytical VRAM allocation estimate (bytes) for [`Qwen4QloraConfig`].
 #[must_use]
 pub fn estimate_qwen4_qlora_memory(cfg: &Qwen4QloraConfig) -> Qwen4QloraMemoryEstimate {
     let (m, n, k, r) = (
-        u64::from(cfg.batch_tokens),
-        u64::from(cfg.out_dim),
-        u64::from(cfg.in_dim),
-        u64::from(cfg.lora_rank),
+        u128::from(cfg.batch_tokens),
+        u128::from(cfg.out_dim),
+        u128::from(cfg.in_dim),
+        u128::from(cfg.lora_rank),
     );
-    let frozen_base_bytes = n * (k / 2) + n * (k / 64) * 4;
-    let adapter_bytes = (r * k + n * r) * 4;
-    let optimizer_bytes = 3 * adapter_bytes;
+    let sat = |v: u128| u64::try_from(v).unwrap_or(u64::MAX);
+    let frozen_base = n * (k / 2) + n * (k / 64) * 4;
+    let adapter = (r * k + n * r) * 4;
+    let optimizer = 3 * adapter;
     // F32 (X, dX, Y, dY, T, H, G) + streaming FP16 Tensor Core scratch (W_f16, X_f16, dY_f16).
-    let activation_bytes = (2 * m * k + 3 * m * n + 2 * m * r) * 4 + (n * k + m * k + m * n) * 2;
-    let peak_vram_bytes = frozen_base_bytes + adapter_bytes + optimizer_bytes + activation_bytes;
+    let activation = (2 * m * k + 3 * m * n + 2 * m * r) * 4 + (n * k + m * k + m * n) * 2;
     Qwen4QloraMemoryEstimate {
-        frozen_base_bytes,
-        adapter_bytes,
-        optimizer_bytes,
-        activation_bytes,
-        peak_vram_bytes,
+        frozen_base_bytes: sat(frozen_base),
+        adapter_bytes: sat(adapter),
+        optimizer_bytes: sat(optimizer),
+        activation_bytes: sat(activation),
+        peak_vram_bytes: sat(frozen_base + adapter + optimizer + activation),
     }
 }
 
@@ -107,12 +107,31 @@ pub struct Qwen4QloraTelemetry {
     pub loss_final: f32,
     /// Full per-step loss curve.
     pub loss_curve: Vec<f32>,
-    /// Exact device VRAM allocated (bytes).
+    /// Analytical estimate of device VRAM allocated (bytes).
     pub peak_vram_bytes: u64,
-    /// Trainable LoRA adapter bytes (`A` + `B`).
+    /// Analytical trainable LoRA adapter byte count (`A` + `B`).
     pub adapter_bytes: u64,
     /// Whether frozen NF4 base weights remained bit-exact after all steps.
     pub frozen_base_bit_exact: bool,
+}
+
+/// Validate input slice lengths and checked adapter element counts before any host/device allocation.
+///
+/// # Errors
+/// Returns `Err` if adapter element counts overflow `u32` or any input slice length mismatches `cfg`.
+#[rustfmt::skip]
+pub fn validate_qwen4_qlora_inputs(
+    cfg: &Qwen4QloraConfig, w_nf4_len: usize, scales_len: usize, x_len: usize, target_len: usize,
+) -> Result<(usize, usize), &'static str> {
+    let a_elems = cfg.lora_rank.checked_mul(cfg.in_dim).ok_or("LoRA A element count overflows u32")? as usize;
+    let b_elems = cfg.out_dim.checked_mul(cfg.lora_rank).ok_or("LoRA B element count overflows u32")? as usize;
+    let (mu, nu, ku) = (cfg.batch_tokens as usize, cfg.out_dim as usize, cfg.in_dim as usize);
+    let w_exp = nu.checked_mul(ku / 2).ok_or("NF4 weight length overflow")?;
+    let s_exp = nu.checked_mul(ku / 64).ok_or("NF4 scale length overflow")?;
+    let x_exp = mu.checked_mul(ku).ok_or("input x length overflow")?;
+    let t_exp = mu.checked_mul(nu).ok_or("target length overflow")?;
+    if w_nf4_len != w_exp || scales_len != s_exp || x_len != x_exp || target_len != t_exp { return Err("QLoRA input slice length mismatch"); }
+    Ok((a_elems, b_elems))
 }
 
 /// Execute `cfg.steps` fused CUDA QLoRA steps on device 0 and return measured telemetry.
@@ -126,11 +145,11 @@ pub fn run_qwen4_qlora_cuda(
 ) -> Result<Qwen4QloraTelemetry, String> {
     use trueno_gpu::{driver::CudaContext, kernels::{QloraHyperparams, Qwen4QloraTensorCoreLayer}};
 
-    let (nu, ku, ru) = (cfg.out_dim as usize, cfg.in_dim as usize, cfg.lora_rank as usize);
-    let init_a: Vec<f32> = (0..ru * ku).map(|i| (((i * 7 + 1) % 17) as f32 - 8.0) * 0.02).collect();
-    let init_b = vec![0.0f32; nu * ru];
+    let (a_elems, b_elems) = validate_qwen4_qlora_inputs(cfg, w_nf4.len(), scales.len(), x.len(), target.len()).map_err(str::to_string)?;
     let hp = QloraHyperparams::new(cfg.lr, 0.9, 0.999, 1e-8, 0.0, cfg.lora_alpha, cfg.lora_rank)
         .map_err(|e| format!("invalid QLoRA hyperparams: {e}"))?;
+    let init_a: Vec<f32> = (0..a_elems).map(|i| (((i * 7 + 1) % 17) as f32 - 8.0) * 0.02).collect();
+    let init_b = vec![0.0f32; b_elems];
     let ctx = CudaContext::new(0).map_err(|e| format!("CUDA init failed: {e}"))?;
     let mut layer = Qwen4QloraTensorCoreLayer::new(&ctx, cfg.batch_tokens, cfg.out_dim, cfg.in_dim, w_nf4, scales, &init_a, &init_b, hp)
         .map_err(|e| format!("Qwen4QloraTensorCoreLayer init failed: {e}"))?;
@@ -138,13 +157,13 @@ pub fn run_qwen4_qlora_cuda(
         .map_err(|e| format!("QLoRA Tensor Core CUDA run failed: {e}"))?;
     let base_after = layer.base_nf4_host().map_err(|e| format!("base NF4 readback failed: {e}"))?;
     let mem = estimate_qwen4_qlora_memory(cfg);
-    let steps_f = f64::from(cfg.steps);
-    let loss_curve = if cfg.steps == 1 { vec![summary.loss_initial] } else { vec![summary.loss_initial, summary.loss_final] };
+    let steps_f = f64::from(summary.steps);
     Ok(Qwen4QloraTelemetry {
         backend: "cuda", steps_completed: summary.steps, elapsed_s: summary.elapsed_s,
         steps_per_sec: steps_f / summary.elapsed_s,
         non_pad_tok_per_sec: (steps_f * f64::from(cfg.batch_tokens)) / summary.elapsed_s,
-        loss_initial: summary.loss_initial, loss_final: summary.loss_final, loss_curve,
+        loss_initial: summary.loss_initial, loss_final: summary.loss_final,
+        loss_curve: vec![summary.loss_initial, summary.loss_final],
         peak_vram_bytes: mem.peak_vram_bytes, adapter_bytes: mem.adapter_bytes,
         frozen_base_bit_exact: base_after == w_nf4,
     })

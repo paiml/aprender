@@ -334,11 +334,18 @@ mod module_key_guard;
 mod q4k;
 mod q_basic;
 mod quantized;
+pub mod qwen4_b2_hc;
+pub mod qwen4_b2_runner;
+pub mod qwen4_b2_session;
+pub mod qwen4_b2_step;
+/// QWEN4-001 C1-1 (#8079): streaming HC and MoE CUDA weight upload.
+#[cfg(feature = "cuda")]
+pub mod qwen4_decode_graph;
+#[cfg(feature = "cuda")]
+pub mod qwen4_gpu_runner;
 /// QWEN4-001 P2-1 (#8079): streaming GDN and QSA mixer CUDA weight upload.
 #[cfg(feature = "cuda")]
 pub mod qwen4_mixer_weights;
-/// QWEN4-001 C1-1 (#8079): streaming HC and MoE CUDA weight upload.
-#[cfg(feature = "cuda")]
 pub mod qwen4_weights;
 mod stage_dump;
 mod weights;

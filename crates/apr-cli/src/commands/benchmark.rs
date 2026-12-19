@@ -92,12 +92,23 @@ fn print_results(result: &BenchResult) {
     output::kv("Performance Grade", grade);
 }
 
+#[cfg(all(test, feature = "inference"))]
+fn run_realizar_benchmark(path: &Path, config: &BenchConfig) -> Result<BenchResult> {
+    Ok(run_realizar_benchmark_with_split(path, config)?.0)
+}
+
 /// Realizar-based benchmark for model inference
 ///
 /// Supports all formats: GGUF, APR, and SafeTensors.
 /// Automatically uses CUDA GPU acceleration when available for GGUF.
 #[cfg(feature = "inference")]
-fn run_realizar_benchmark(path: &Path, config: &BenchConfig) -> Result<BenchResult> {
+fn run_realizar_benchmark_with_split(
+    path: &Path,
+    config: &BenchConfig,
+) -> Result<(
+    BenchResult,
+    Option<crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics>,
+)> {
     use realizar::format::{detect_format, ModelFormat};
 
     // Read first 8 bytes for format detection
@@ -135,50 +146,67 @@ fn run_realizar_benchmark(path: &Path, config: &BenchConfig) -> Result<BenchResu
     let use_cuda = resolve_use_cuda(config.no_gpu, cuda_available, cuda_devices);
     let tracer = TracerImpl::new_local();
     match format {
-        ModelFormat::Gguf => run_gguf_benchmark(path, config, use_cuda, &tracer),
-        ModelFormat::Apr => run_apr_benchmark(path, config, use_cuda, &tracer),
-        ModelFormat::SafeTensors => run_safetensors_benchmark(path, config, use_cuda, &tracer),
+        ModelFormat::Gguf => {
+            if crate::commands::qwen4_run::is_qwen4_gguf_path(path) {
+                let start = Instant::now();
+                return run_qwen4_benchmark(path, config, start, &tracer);
+            }
+            Ok((run_gguf_benchmark(path, config, use_cuda, &tracer)?, None))
+        }
+        ModelFormat::Apr => Ok((run_apr_benchmark(path, config, use_cuda, &tracer)?, None)),
+        ModelFormat::SafeTensors => Ok((
+            run_safetensors_benchmark(path, config, use_cuda, &tracer)?,
+            None,
+        )),
     }
 }
 
 /// GGUF format benchmark (supports GPU acceleration)
-/// #9100: bench a `qwen4exp` split/single GGUF via `Qwen4SplitReader` + `Qwen4CpuRunner`.
+/// #9100 / Q4-VERB-05: bench a `qwen4exp` split/single GGUF with split prefill (`pp`) vs decode (`tg`) timing.
 #[cfg(feature = "inference")]
 fn run_qwen4_benchmark(
     path: &Path,
     config: &BenchConfig,
     start: Instant,
     tracer: &TracerImpl,
-) -> Result<BenchResult> {
+) -> Result<(
+    BenchResult,
+    Option<crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics>,
+)> {
+    use crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics;
     let mut session = crate::commands::qwen4_run::Qwen4CpuSession::open(path)?;
     bench_log_ready(config, start.elapsed(), " (qwen4exp CPU split-GGUF)");
     let max_toks = config.max_tokens.min(128);
     bench_log(config, &"Running warmup...".yellow().to_string());
     for i in 0..config.warmup {
-        let _ = session.generate(&config.prompt, max_toks)?;
+        let _ = session.generate_timed(&config.prompt, max_toks)?;
         bench_log_iter(config, i, Duration::ZERO, None);
     }
     bench_log_done(config);
     bench_log(config, &"Running benchmark...".yellow().to_string());
     let mut iteration_times = Vec::with_capacity(config.iterations);
-    let (mut total_tokens, mut first_token_time) = (0usize, Duration::ZERO);
+    let mut splits = Vec::with_capacity(config.iterations);
+    let mut total_tokens = 0usize;
     let budget_us = config.max_tokens as u64 * 100_000;
     for i in 0..config.iterations {
         let t0 = Instant::now();
         let traced = tracer.trace("bench_qwen4_iter", budget_us, || {
-            session.generate(&config.prompt, max_toks)
+            session.generate_timed(&config.prompt, max_toks)
         });
-        let (tokens, _, _, _) = traced.result?;
+        let (tokens, split) = traced.result?;
         let elapsed = t0.elapsed();
         iteration_times.push(elapsed);
         total_tokens += tokens.len();
-        if i == 0 {
-            first_token_time = elapsed;
-        }
+        splits.push(split);
         bench_log_iter(config, i, elapsed, Some(tokens.len()));
     }
     bench_log_done(config);
-    calculate_benchmark_stats(iteration_times, total_tokens, first_token_time, config)
+    let (first_token_time, pooled) = Qwen4BenchMetrics::pool_splits(&splits)
+        .map_err(|e| CliError::ValidationFailed(e.to_string()))?;
+    Ok((
+        calculate_benchmark_stats(iteration_times, total_tokens, first_token_time, config)?,
+        pooled,
+    ))
 }
 
 #[cfg(feature = "inference")]
@@ -197,7 +225,7 @@ fn run_gguf_benchmark(
 
     // #9100: route qwen4exp split/single GGUFs through Qwen4SplitReader before std::fs::read.
     if crate::commands::qwen4_run::is_qwen4_gguf_path(path) {
-        return run_qwen4_benchmark(path, config, start, tracer);
+        return Ok(run_qwen4_benchmark(path, config, start, tracer)?.0);
     }
 
     // Load model for tokenization

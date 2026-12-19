@@ -1,0 +1,132 @@
+//! Q4-CUDA-06b (#8079): Single `cudaGraphExec_t` Qwen4 GPU decode+MTP runner with indirect MoE & rollback cursor.
+#[rustfmt::skip]
+use {crate::qwen4_decode_graph_plan::{apply_cursor_write, apply_routing_update, check_buffer_lens, check_routing_ids, checked_slot_next, commit_checkpoint, finish_capture, new_checked, run_capture_seq, step_mtp_verify, validate_max_seq}, std::{collections::BTreeMap, ffi::c_void}, trueno_gpu::{driver::{CaptureMode, CudaContext, CudaGraphExec, CudaModule, CudaStream, GpuBuffer, LaunchConfig}, kernels::{Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectGateUpSwigluKernel}, GpuError}};
+/// Execution telemetry for captured Qwen4 GPU decode+MTP graphs.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[rustfmt::skip]
+pub struct Qwen4GraphTelemetry {
+    #[doc = "True once a PLE-active layer ran inside the graph (F-Q4F-004)."] pub ple_layer_ran: bool,
+    #[doc = "True once cudaGraphExec_t has been captured and instantiated."] pub graph_captured: bool,
+    #[doc = "Number of launch_graph replays executed."] pub replay_count: u64,
+    #[doc = "Per-kernel launch counts recorded during eager/capture execution."] pub launches_by_kernel: BTreeMap<String, u64>,
+    #[doc = "Number of MTP 1-step draft tokens proposed."] pub mtp_drafts_proposed: u64,
+    #[doc = "Number of MTP draft tokens accepted (2 tokens committed per pass)."] pub mtp_drafts_accepted: u64,
+    #[doc = "Number of MTP draft rejections rolled back to checkpoint + 1."] pub mtp_rollbacks: u64,
+}
+#[rustfmt::skip]
+impl Qwen4GraphTelemetry {
+    #[doc = "Total kernel launches recorded across all kernels."] #[must_use] pub fn total_launches(&self) -> u64 { self.launches_by_kernel.values().sum() }
+}
+/// Device-side KV/GDN sequence position cursor with lossless MTP rollback checkpoint.
+#[rustfmt::skip]
+pub struct Qwen4SlotCursor { d_pos: GpuBuffer<u32>, pos: u32, max_seq: u32, checkpoint: Option<u32> }
+#[rustfmt::skip]
+impl Qwen4SlotCursor {
+    #[doc = "Allocate a 1-element device cursor initialized to pos = 0."] pub fn new(ctx: &CudaContext, max_seq: u32) -> Result<Self, GpuError> {
+        let max_seq = validate_max_seq(max_seq).map_err(GpuError::InvalidLaunchConfig)?;
+        Ok(Self { d_pos: GpuBuffer::from_host(ctx, &[0u32])?, pos: 0, max_seq, checkpoint: None })
+    }
+    #[doc = "Current host-mirrored sequence position."] #[must_use] pub fn pos(&self) -> u32 { self.pos }
+    #[doc = "Device pointer to the 1-element u32 position slot."] #[must_use] pub fn device_ptr(&self) -> u64 { self.d_pos.as_ptr() }
+    #[doc = "Read the device position slot back to host."] pub fn read_device_pos(&self) -> Result<u32, GpuError> { let mut out = [0u32; 1]; self.d_pos.copy_to_host(&mut out)?; Ok(out[0]) }
+    fn set_pos(&mut self, base: u32, delta: u32) -> Result<u32, GpuError> {
+        let next = checked_slot_next(base, delta, self.max_seq).map_err(GpuError::InvalidLaunchConfig)?;
+        apply_cursor_write(&mut self.pos, next, |n| self.d_pos.copy_from_host(&[n]))
+    }
+    #[doc = "Advance cursor by delta tokens, failing closed on max_seq overflow."] pub fn advance(&mut self, delta: u32) -> Result<u32, GpuError> { self.set_pos(self.pos, delta) }
+    #[doc = "Save current position before launching a speculative MTP draft pass."] pub fn begin_mtp_speculation(&mut self) { self.checkpoint = Some(self.pos); }
+    #[doc = "Commit an accepted MTP step (accepted_tokens = 2 for 1-step draft accept)."] pub fn commit_mtp_accept(&mut self, accepted_tokens: u32) -> Result<u32, GpuError> {
+        let next = commit_checkpoint(&mut self.checkpoint, accepted_tokens, self.max_seq).map_err(GpuError::InvalidLaunchConfig)?;
+        apply_cursor_write(&mut self.pos, next, |n| self.d_pos.copy_from_host(&[n]))
+    }
+    #[doc = "Roll back a rejected MTP draft to checkpoint + 1."] pub fn rollback_mtp_reject(&mut self) -> Result<u32, GpuError> {
+        let next = commit_checkpoint(&mut self.checkpoint, 1, self.max_seq).map_err(GpuError::InvalidLaunchConfig)?;
+        apply_cursor_write(&mut self.pos, next, |n| self.d_pos.copy_from_host(&[n]))
+    }
+}
+
+/// Device-resident buffers for indirect-dispatch Q8_0 MoE Gate+Up SwiGLU & Down+Shared kernels.
+#[rustfmt::skip]
+pub struct Qwen4MoeGraphBuffers {
+    #[doc = "Input hidden state [n_embd]."] pub x: GpuBuffer<f32>,
+    #[doc = "Routed expert gate weights (Q8_0)."] pub gate_exps: GpuBuffer<u8>,
+    #[doc = "Routed expert up weights (Q8_0)."] pub up_exps: GpuBuffer<u8>,
+    #[doc = "Routed expert down weights (Q8_0)."] pub down_exps: GpuBuffer<u8>,
+    #[doc = "Device-side top-k expert IDs [top_k] (mutated in-place without re-capture)."] pub top_ids: GpuBuffer<u32>,
+    #[doc = "Device-side top-k routing weights [top_k]."] pub top_weights: GpuBuffer<f32>,
+    #[doc = "Intermediate SwiGLU buffer [top_k * n_ff]."] pub hidden_mid: GpuBuffer<f32>,
+    #[doc = "Shared-expert SwiGLU hidden [n_ff]."] pub shexp_hidden: GpuBuffer<f32>,
+    #[doc = "Shared-expert down weights (Q8_0)."] pub down_shexp: GpuBuffer<u8>,
+    #[doc = "Pre-sigmoided shared-expert scalar gate [1]."] pub shexp_gate: GpuBuffer<f32>,
+    #[doc = "Output hidden state [n_embd]."] pub out: GpuBuffer<f32>,
+}
+
+/// Pre-loaded Qwen4 CUDA Graph decode+MTP runner (owns captured buffers; drops `graph_exec` first).
+#[rustfmt::skip]
+pub struct Qwen4DecodeGraphRunner {
+    graph_exec: Option<CudaGraphExec>, buffers: Option<Qwen4MoeGraphBuffers>,
+    k_gate_up: Qwen4MoeIndirectGateUpSwigluKernel, k_down_shared: Qwen4MoeIndirectDownSharedKernel,
+    m_gate_up: CudaModule, m_down_shared: CudaModule,
+    #[doc = "Device-side KV/GDN slot cursor with MTP rollback."] pub cursor: Qwen4SlotCursor,
+    #[doc = "Graph execution & MTP speculation telemetry."] pub telemetry: Qwen4GraphTelemetry,
+}
+#[rustfmt::skip]
+impl Qwen4DecodeGraphRunner {
+    #[doc = "Pre-load all indirect-dispatch PTX modules before stream capture."]
+    pub fn new(ctx: &CudaContext, n_embd: u32, n_ff: u32, num_experts: u32, top_k: u32, max_seq: u32) -> Result<Self, GpuError> {
+        let (ne, nf, nx, tk, max_seq) = new_checked(n_embd, n_ff, num_experts, top_k, max_seq).map_err(GpuError::InvalidLaunchConfig)?;
+        let (k_gate_up, k_down_shared) = (Qwen4MoeIndirectGateUpSwigluKernel::new(ne, nf, nx, tk), Qwen4MoeIndirectDownSharedKernel::new(ne, nf, nx, tk));
+        let (m_gate_up, m_down_shared) = (CudaModule::from_ptx(ctx, &k_gate_up.emit_ptx())?, CudaModule::from_ptx(ctx, &k_down_shared.emit_ptx())?);
+        Ok(Self { graph_exec: None, buffers: None, k_gate_up, k_down_shared, m_gate_up, m_down_shared, cursor: Qwen4SlotCursor::new(ctx, max_seq)?, telemetry: Qwen4GraphTelemetry::default() })
+    }
+    #[doc = "Borrow owned graph buffers."] #[must_use] pub fn buffers(&self) -> Option<&Qwen4MoeGraphBuffers> { self.buffers.as_ref() }
+    #[doc = "Update device-side indirect routing buffers atomically in place without re-capturing."]
+    pub fn update_routing(&mut self, top_ids: &[u32], top_weights: &[f32]) -> Result<(), GpuError> {
+        let b = self.buffers.as_mut().ok_or_else(|| GpuError::InvalidLaunchConfig("graph not captured".into()))?;
+        apply_routing_update(top_ids, top_weights.len(), b.top_ids.len(), b.top_weights.len(), self.k_gate_up.num_experts, || { b.top_ids.copy_from_host(top_ids)?; b.top_weights.copy_from_host(top_weights) }, GpuError::InvalidLaunchConfig)
+    }
+    fn validate_buffers(&self, b: &Qwen4MoeGraphBuffers) -> Result<(), GpuError> {
+        let tk = self.k_gate_up.top_k as usize;
+        check_buffer_lens(self.k_gate_up.n_embd as usize, self.k_gate_up.n_ff as usize, self.k_gate_up.num_experts as usize, tk, [b.x.len(), b.out.len(), b.gate_exps.len(), b.up_exps.len(), b.down_exps.len(), b.top_ids.len(), b.top_weights.len(), b.hidden_mid.len(), b.shexp_hidden.len(), b.down_shexp.len(), b.shexp_gate.len()]).map_err(GpuError::InvalidLaunchConfig)?;
+        let mut ids = vec![0u32; tk]; b.top_ids.copy_to_host(&mut ids)?;
+        check_routing_ids(&ids, self.k_gate_up.num_experts).map_err(GpuError::InvalidLaunchConfig)
+    }
+    fn enqueue_kernels(&mut self, stream: &CudaStream, b: &Qwen4MoeGraphBuffers, ple_active: bool) -> Result<(), GpuError> {
+        let (mut px, mut pg, mut pu, mut pids, mut pmid) = (b.x.as_ptr(), b.gate_exps.as_ptr(), b.up_exps.as_ptr(), b.top_ids.as_ptr(), b.hidden_mid.as_ptr());
+        let mut a1: [*mut c_void; 5] = [(&mut px as *mut u64).cast(), (&mut pg as *mut u64).cast(), (&mut pu as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pmid as *mut u64).cast()];
+        let (mut pd, mut pw, mut psh, mut psd, mut psg, mut pout) = (b.down_exps.as_ptr(), b.top_weights.as_ptr(), b.shexp_hidden.as_ptr(), b.down_shexp.as_ptr(), b.shexp_gate.as_ptr(), b.out.as_ptr());
+        let mut a2: [*mut c_void; 8] = [(&mut pmid as *mut u64).cast(), (&mut pd as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pw as *mut u64).cast(), (&mut psh as *mut u64).cast(), (&mut psd as *mut u64).cast(), (&mut psg as *mut u64).cast(), (&mut pout as *mut u64).cast()];
+        let (c1, c2) = (LaunchConfig { grid: self.k_gate_up.grid(), block: self.k_gate_up.block(), shared_mem: 0 }, LaunchConfig { grid: self.k_down_shared.grid(), block: self.k_down_shared.block(), shared_mem: 0 });
+        // SAFETY: Buffers are device-allocated with matching shapes; modules are pre-loaded.
+        unsafe { stream.launch_kernel(&mut self.m_gate_up, self.k_gate_up.name(), &c1, &mut a1)?; stream.launch_kernel(&mut self.m_down_shared, self.k_down_shared.name(), &c2, &mut a2)?; }
+        *self.telemetry.launches_by_kernel.entry(self.k_gate_up.name().into()).or_insert(0) += 1;
+        *self.telemetry.launches_by_kernel.entry(self.k_down_shared.name().into()).or_insert(0) += 1;
+        self.telemetry.ple_layer_ran |= ple_active; Ok(())
+    }
+    #[doc = "Launch the fixed-grid indirect-dispatch MoE kernels eagerly and synchronize unconditionally."]
+    pub fn launch_eager(&mut self, stream: &CudaStream, b: &Qwen4MoeGraphBuffers, ple_active: bool) -> Result<(), GpuError> {
+        self.validate_buffers(b)?;
+        finish_capture(self.enqueue_kernels(stream, b, ple_active).map_err(|e| e.to_string()), stream.synchronize().map_err(|e| e.to_string())).map_err(GpuError::InvalidLaunchConfig)
+    }
+    #[doc = "Take ownership of `b` and capture the fixed-grid sequence into a single `CudaGraphExec`."]
+    pub fn capture(&mut self, stream: &CudaStream, b: Qwen4MoeGraphBuffers, ple_active: bool) -> Result<(), GpuError> {
+        let valid = self.validate_buffers(&b);
+        let graph = run_capture_seq(self, valid, || stream.synchronize(), |s| { s.graph_exec = None; s.buffers = None; s.telemetry.graph_captured = false; }, || stream.begin_capture(CaptureMode::ThreadLocal), |s| s.enqueue_kernels(stream, &b, ple_active).map_err(|e| e.to_string()), || stream.end_capture().map_err(|e| e.to_string()), GpuError::InvalidLaunchConfig)?;
+        let exec = graph.instantiate()?;
+        self.buffers = Some(b); self.graph_exec = Some(exec); self.telemetry.graph_captured = true; Ok(())
+    }
+    #[doc = "Replay the captured `CudaGraphExec` and synchronize."]
+    pub fn replay(&mut self, stream: &CudaStream) -> Result<(), GpuError> {
+        let exec = self.graph_exec.as_ref().ok_or_else(|| GpuError::InvalidLaunchConfig("graph not captured".into()))?;
+        finish_capture(stream.launch_graph(exec).map_err(|e| e.to_string()), stream.synchronize().map_err(|e| e.to_string())).map_err(GpuError::InvalidLaunchConfig)?;
+        self.telemetry.replay_count += 1; Ok(())
+    }
+    #[doc = "Verify a 1-step MTP draft token against the greedy target token, advancing or rolling back `cursor`."]
+    pub fn verify_mtp_step(&mut self, draft_token: u32, target_token: u32) -> Result<bool, GpuError> {
+        let (c, t) = (&mut self.cursor, &mut self.telemetry);
+        step_mtp_verify(c, draft_token, target_token, &mut t.mtp_drafts_proposed, &mut t.mtp_drafts_accepted, &mut t.mtp_rollbacks, |c| c.commit_mtp_accept(2).map(|_| ()), |c| c.rollback_mtp_reject().map(|_| ()))
+    }
+}
+#[cfg(test)]
+#[path = "qwen4_decode_graph_tests.rs"]
+mod tests;

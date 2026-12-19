@@ -14,19 +14,54 @@ fn qwen4_qlora_config_default_and_domain_validation() {
     let rebuilt = Qwen4QloraConfig::new(512, 2048, 2048, 16, 32.0, 2e-4, 50).expect("valid");
     assert_eq!(rebuilt, def);
 
+    // Exact inclusive bounds: 1 and 65_535 accepted.
+    assert!(Qwen4QloraConfig::new(1, 1, 64, 1, 1.0, 1e-6, 1).is_ok());
+    assert!(Qwen4QloraConfig::new(65_535, 64, 64, 65_535, 16.0, 1e-3, 1).is_ok());
+
     // Every invalid boundary must return Err.
     assert!(Qwen4QloraConfig::new(0, 64, 64, 8, 16.0, 1e-3, 10).is_err());
     assert!(Qwen4QloraConfig::new(65_536, 64, 64, 8, 16.0, 1e-3, 10).is_err());
     assert!(Qwen4QloraConfig::new(4, 0, 64, 8, 16.0, 1e-3, 10).is_err());
     assert!(Qwen4QloraConfig::new(4, 64, 0, 8, 16.0, 1e-3, 10).is_err());
+    // in_dim = 32 is a multiple of 32 but NOT 64 (kills `is_multiple_of(64) -> (32)`).
+    assert!(Qwen4QloraConfig::new(4, 64, 32, 8, 16.0, 1e-3, 10).is_err());
     assert!(Qwen4QloraConfig::new(4, 64, 60, 8, 16.0, 1e-3, 10).is_err());
     assert!(Qwen4QloraConfig::new(4, 64, 64, 0, 16.0, 1e-3, 10).is_err());
     assert!(Qwen4QloraConfig::new(4, 64, 64, 65_536, 16.0, 1e-3, 10).is_err());
     assert!(Qwen4QloraConfig::new(4, 64, 64, 8, 0.0, 1e-3, 10).is_err());
+    assert!(Qwen4QloraConfig::new(4, 64, 64, 8, -1.0, 1e-3, 10).is_err());
     assert!(Qwen4QloraConfig::new(4, 64, 64, 8, f32::NAN, 1e-3, 10).is_err());
+    assert!(Qwen4QloraConfig::new(4, 64, 64, 8, f32::INFINITY, 1e-3, 10).is_err());
     assert!(Qwen4QloraConfig::new(4, 64, 64, 8, 16.0, 0.0, 10).is_err());
+    assert!(Qwen4QloraConfig::new(4, 64, 64, 8, 16.0, -1e-3, 10).is_err());
+    assert!(Qwen4QloraConfig::new(4, 64, 64, 8, 16.0, f32::NAN, 10).is_err());
     assert!(Qwen4QloraConfig::new(4, 64, 64, 8, 16.0, f32::INFINITY, 10).is_err());
     assert!(Qwen4QloraConfig::new(4, 64, 64, 8, 16.0, 1e-3, 0).is_err());
+}
+
+#[test]
+fn validate_qwen4_qlora_inputs_refuses_overflow_and_mismatches_before_alloc() {
+    let cfg = Qwen4QloraConfig::new(4, 32, 64, 8, 16.0, 1e-2, 5).expect("cfg");
+    assert_eq!(
+        validate_qwen4_qlora_inputs(&cfg, 32 * 32, 32, 4 * 64, 4 * 32),
+        Ok((8 * 64, 32 * 8))
+    );
+    // Slice length mismatches refused before any allocation.
+    assert!(validate_qwen4_qlora_inputs(&cfg, 32 * 32 - 1, 32, 4 * 64, 4 * 32).is_err());
+    assert!(validate_qwen4_qlora_inputs(&cfg, 32 * 32, 31, 4 * 64, 4 * 32).is_err());
+    assert!(validate_qwen4_qlora_inputs(&cfg, 32 * 32, 32, 4 * 64 - 1, 4 * 32).is_err());
+    assert!(validate_qwen4_qlora_inputs(&cfg, 32 * 32, 32, 4 * 64, 4 * 32 - 1).is_err());
+    // Unbounded out_dim / in_dim u32 adapter overflow refused cleanly (prevents OOM).
+    let huge_b = Qwen4QloraConfig::new(1, 131_072, 64, 65_535, 16.0, 1e-2, 1).expect("cfg");
+    assert_eq!(
+        validate_qwen4_qlora_inputs(&huge_b, 0, 0, 0, 0),
+        Err("LoRA B element count overflows u32")
+    );
+    let huge_a = Qwen4QloraConfig::new(1, 1, 131_072, 65_535, 16.0, 1e-2, 1).expect("cfg");
+    assert_eq!(
+        validate_qwen4_qlora_inputs(&huge_a, 0, 0, 0, 0),
+        Err("LoRA A element count overflows u32")
+    );
 }
 
 #[test]
@@ -39,13 +74,13 @@ fn estimate_qwen4_qlora_memory_matches_hand_computed_bytes() {
     assert_eq!(mem.adapter_bytes, 3072);
     // optimizer = 3 * 3072 = 9216
     assert_eq!(mem.optimizer_bytes, 9216);
-    // F32 (2*4*64 + 3*4*32 + 2*4*8) * 4 + FP16 (32*64 + 4*64 + 4*32) * 2
-    // = (512 + 384 + 64) * 4 + (2048 + 256 + 128) * 2 = 3840 + 4864 = 8704
+    // activations = (2*4*64 + 3*4*32 + 2*4*8)*4 + (32*64 + 4*64 + 4*32)*2 = 3840 + 4864 = 8704
     assert_eq!(mem.activation_bytes, 8704);
     assert_eq!(mem.peak_vram_bytes, 1152 + 3072 + 9216 + 8704);
-    // At Qwen4 contract shape (512, 2048, 2048, 16): exact 37,027,840 bytes (35.31 MiB < 109.71 MB bnb).
-    let q4_mem = estimate_qwen4_qlora_memory(&Qwen4QloraConfig::qwen4_contract_default());
-    assert_eq!(q4_mem.peak_vram_bytes, 37_027_840);
+
+    // Distinct large Qwen4 layer (512, 2048, 2048, 16) matches estimate_tc_qlora_vram_bytes (37,027,840 B).
+    let def_mem = estimate_qwen4_qlora_memory(&Qwen4QloraConfig::qwen4_contract_default());
+    assert_eq!(def_mem.peak_vram_bytes, 37_027_840);
 }
 
 #[test]

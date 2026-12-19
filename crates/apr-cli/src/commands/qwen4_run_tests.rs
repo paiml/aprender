@@ -500,7 +500,17 @@ fn assert_split_eval_bench(dir: &Path, tensors: &[(String, Vec<u64>, Vec<u8>)], 
     let run_eval = || crate::commands::eval::run(&s1, "custom", Some("2+2="), Some(4), Some(1e6), "cpu", true);
     let run_bench = || crate::commands::bench::run_with_no_gpu(&s1, 0, 1, 2, Some("2+2"), false, None, true, &[], true);
     run_eval().expect("2-shard qwen4 eval must succeed");
-    run_bench().expect("2-shard qwen4 bench must succeed");
+    let mut bench_json = Vec::new();
+    crate::commands::bench::run_with_no_gpu_to(&s1, 0, 1, 2, Some("2+2"), false, None, true, &[], true, &mut bench_json)
+        .expect("2-shard qwen4 bench must succeed");
+    let v: serde_json::Value = serde_json::from_slice(&bench_json).expect("valid bench json");
+    assert!(v["prefill_tokens"].as_u64().unwrap_or(0) >= 1, "prefill_tokens missing: {v}");
+    assert!(v["decode_tokens"].as_u64().unwrap_or(0) >= 1, "decode_tokens missing: {v}");
+    assert!(v["prefill_ms"].as_f64().unwrap_or(0.0) > 0.0, "prefill_ms missing: {v}");
+    assert!(v["decode_ms"].as_f64().unwrap_or(0.0) > 0.0, "decode_ms missing: {v}");
+    assert!(v["prefill_tok_s"].as_f64().unwrap_or(0.0) > 0.0, "prefill_tok_s missing: {v}");
+    assert!(v["decode_tok_s"].as_f64().unwrap_or(0.0) > 0.0, "decode_tok_s missing: {v}");
+    assert!(v["time_to_first_token_ms"].as_f64().unwrap_or(0.0) > 0.0, "ttft must be > 0: {v}");
     std::fs::remove_file(&s2).expect("remove shard 2");
     for e in [run_eval().unwrap_err(), run_bench().unwrap_err()] {
         assert!(e.to_string().contains("00002-of-00002"), "missing shard must be named: {e}");

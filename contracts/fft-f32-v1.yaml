@@ -1,0 +1,87 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  references: ['Cooley & Tukey (1965). An algorithm for the machine calculation of complex Fourier series. Math. Comp. 19', 'Bluestein (1970). A linear filtering approach to the computation of discrete Fourier transform. IEEE Trans. Audio Electroacoust. 18']
+  created: '2026-12-18'
+  author: PAIML Engineering
+  description: f32 complex FFT in aprender-fft (plan, forward, inverse, real-to-complex, complex-to-real, 2D, 3D, batched, Bluestein), with twiddle and chirp tables that have the same bits on every host
+equations:
+  turn_tables:
+    formula: 'octant(p, q) = floor(8 * p / q); the eighth of a turn that holds the angle 2 pi p / q, for 0 <= p < q. The cosine and sine are a polynomial in the rest of the angle, chosen and signed by the octant, and use only +, -, * and / on f64'
+    domain: p, q whole numbers, 1 <= q < 2^120
+    codomain: (f64, f64), the cosine and sine of 2 pi p / q
+    note: no function of the host math library is called, so the tables, and every transform built on them, have the same bits on x86-64, arm64 and WebAssembly
+    invariants:
+    - '0 <= octant(p, q)'
+    - 'octant(p, q) <= 7'
+  dft_f32:
+    formula: 'x0(a, b, c, d) = a + b + c + d; x1re(a, b, c, d) = a - c; x1im(a, b, c, d) = d - b; x2(a, b, c, d) = a - b + c - d; the transform of the real signal [a, b, c, d], whose fourth entry is the conjugate of the second'
+    domain: x ∈ C^N, f32 parts, N a power of two (any N >= 1 for Bluestein)
+    codomain: Result<(), FftError>, with the result written to the output buffer
+    note: the invariants hold in exact arithmetic; in f32 they hold to rounding, and exactly on the cases the obligations name. The inverse divides by N; the forward transform does not
+    invariants:
+    - 'x0(a, b, c, d) + x2(a, b, c, d) = 2 * (a + c)'
+    - 'x0(a, b, c, d) - x2(a, b, c, d) = 2 * (b + d)'
+    - 'x0(a, b, c, d) + 2 * x1re(a, b, c, d) + x2(a, b, c, d) = 4 * a'
+proof_obligations:
+- id: FFTF32-INV-001
+  type: invariant
+  property: The twiddle table is exact on the axes, has two parts of equal size on the diagonals, and has pinned bits; a size-8 transform of an impulse at index 1 gives those values with no negative zero
+  formal: 'x = e_1, N = 8 ⇒ X = [1, h - h i, -i, -h - h i, -1, -h + h i, i, h + h i] bit for bit, with h = f32(sqrt(1/2)); the FNV-1a hash of the bits of the same transform at N = 4096 is 0x44decc25b94099d5'
+  applies_to: turn_tables
+- id: FFTF32-INV-002
+  type: invariant
+  property: Exact forward and inverse transforms at size 4 and size 1
+  formal: 'x = [1,2,3,4] ⇒ forward = [10, -2+2i, -2, -2-2i] and inverse(forward(x)) = x; x = [i,0,0,0] ⇒ forward = [i,i,i,i]; N = 1 ⇒ forward = inverse = identity'
+  applies_to: dft_f32
+- id: FFTF32-INV-003
+  type: invariant
+  property: A plan size of zero is ZeroLength and one that is not a power of two is NotPowerOfTwo. A buffer whose length is not the plan size is OutputLengthMismatch, for the input as for the output, and nothing is written. A plan holds N/2 twiddles, so a size too large to allocate is not refused by a typed error
+  formal: 'FftPlan::new(0) = Err(ZeroLength); N not a power of two ⇒ FftPlan::new(N) = Err(NotPowerOfTwo(N)); len(input) != N or len(output) != N ⇒ forward = inverse = Err(OutputLengthMismatch) and output is unchanged'
+  applies_to: dft_f32
+- id: FFTF32-INV-004
+  type: invariant
+  property: The real-to-complex transform gives the first N/2+1 entries of the full transform, and complex-to-real inverts it. Complex-to-real rebuilds entries N/2+1 to N-1 as conjugates, reads the imaginary parts of entries 0 and N/2 as given, and keeps only the real part of the result. The free functions build the plan from the input length (fft_r2c) or from n (fft_c2r) before any length is checked
+  formal: 'fft_r2c([1,2,3,4]) = [10, -2+2i, -2]; fft_c2r([10, -2+2i, -2], n=4) = [1,2,3,4]; fft_c2r([2+9i, 9i], n=2) = [1,1]; len(real) != N ⇒ Err(OutputLengthMismatch); len(half) != N/2+1 ⇒ Err(R2cOutputLengthMismatch); n = 0 ⇒ Err(ZeroLength); n not a power of two ⇒ Err(NotPowerOfTwo(n))'
+  applies_to: dft_f32
+- id: FFTF32-INV-005
+  type: invariant
+  property: Exact 2D, 3D and batched transforms. In fft_2d nx is the length of a row and ny the number of rows; in fft_3d the entry (ix, iy, iz) is at ix*ny*nz + iy*nz + iz. The lengths are checked against the product of the sizes before a plan is built, and the products themselves are not checked for overflow. fft_batched with no signal still refuses a size that is zero or no power of two
+  formal: 'fft_2d([1,2,3,4], 2, 2) = [10,-2,-4,0]; fft_3d([1..8], 2,2,2) = [36,-4,-8,0,-16,0,0,0] and ifft_3d inverts it exactly; fft_batched([1,2,3,4], n=2, 2) = [3,-1,7,-1] and its inverse gives [1,2,3,4]; len != nx*ny ⇒ Err(DimensionMismatch2d); a zero size in 3D ⇒ Err(ZeroLength); len != nx*ny*nz ⇒ Err(DimensionMismatch3d); len != n*batch_count ⇒ Err(OutputLengthMismatch)'
+  applies_to: dft_f32
+- id: FFTF32-INV-006
+  type: invariant
+  property: Bluestein gives the bits of the plan for a power of two. For another size it is within 1e-3 of the defining sum on the tested cases, its inverse returns the input within 1e-3, and a transform of 1000 points has pinned bits. An empty input is ZeroLength and an output of another length is OutputLengthMismatch, with nothing written
+  formal: 'N a power of two ⇒ bluestein_fft(x) = FftPlan(N).forward(x) bit for bit; N ∈ {3,5,6,7} ⇒ |bluestein_fft(x)_k - sum_j x_j exp(-2 pi i j k / N)| < 1e-3; the FNV-1a hash of the bits of the tested 1000-point transform is 0xc75894789900c214'
+  applies_to: dft_f32
+falsification_tests:
+- id: FALSIFY-FFTF32-001
+  description: 'FFTF32-INV-001: exact and pinned twiddles'
+  test: cargo test -p aprender-fft --lib falsify_fft_f32_twiddles_are_exact_and_pinned
+  prediction: 'the size-8 spectrum equals the eight exact values bit for bit; the size-4096 hash is the pinned one'
+  if_fails: 'the table is built another way, or the host rounds +, -, * or / differently'
+- id: FALSIFY-FFTF32-002
+  description: 'FFTF32-INV-002: exact size-4 and size-1 transforms'
+  test: cargo test -p aprender-fft --lib falsify_fft_f32_size_4_exact_forward_and_inverse
+  prediction: 'the spectrum and the round trip equal the whole-number values exactly'
+  if_fails: 'a butterfly, the bit reversal or the inverse scaling changed'
+- id: FALSIFY-FFTF32-003
+  description: 'FFTF32-INV-003: plan and buffer errors'
+  test: cargo test -p aprender-fft --lib falsify_fft_f32_plan_errors_are_typed
+  prediction: 'ZeroLength, NotPowerOfTwo and OutputLengthMismatch, output unchanged'
+  if_fails: 'a check was removed or moved after a write'
+- id: FALSIFY-FFTF32-004
+  description: 'FFTF32-INV-004: exact real-to-complex and complex-to-real, and their errors'
+  test: cargo test -p aprender-fft --lib falsify_fft_f32_r2c_and_c2r_exact_and_errors
+  prediction: 'the half spectrum and the signal equal the whole-number values exactly; each wrong length gives its typed error'
+  if_fails: 'the half-spectrum length, the conjugate rebuild or a check changed'
+- id: FALSIFY-FFTF32-005
+  description: 'FFTF32-INV-005: exact 2D, 3D and batched transforms, and their errors'
+  test: cargo test -p aprender-fft --lib falsify_fft_f32_2d_3d_and_batched_exact_and_errors
+  prediction: 'each output equals the whole-number values exactly; each wrong size gives its typed error'
+  if_fails: 'an axis order, a stride or a check changed'
+- id: FALSIFY-FFTF32-006
+  description: 'FFTF32-INV-006: Bluestein delegates, is close, and has pinned bits'
+  test: cargo test -p aprender-fft --lib falsify_fft_f32_bluestein_delegates_and_is_close
+  prediction: 'plan bits for N = 4; within 1e-3 for N in 3, 5, 6, 7; the pinned hash at N = 1000'
+  if_fails: 'the chirp table, the convolution length or the scaling changed'

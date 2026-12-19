@@ -1,6 +1,6 @@
 //! Threefry 4x64-20 counter-based RNG.
 //!
-//! # Contract: rand-threefry-v1.yaml
+//! # Contract: rand-counter-v1.yaml
 //!
 //! Threefry is a counter-based PRNG from Salmon et al. (SC 2011).
 //! It uses 20 rounds of rotation and XOR to produce 4 u64s per counter value.
@@ -162,7 +162,7 @@ fn threefry4x64_20(counter: [u64; 4], key: [u64; 4]) -> [u64; 4] {
             let s = (round + 1) / 4;
             x[0] = x[0].wrapping_add(ks[s % 5]);
             x[1] = x[1].wrapping_add(ks[(s + 1) % 5]);
-            x[2] = x[2].wrapping_add(ks[(s + 2) % 5].wrapping_add(s as u64));
+            x[2] = x[2].wrapping_add(ks[(s + 2) % 5]);
             x[3] = x[3].wrapping_add(ks[(s + 3) % 5].wrapping_add(s as u64));
         }
     }

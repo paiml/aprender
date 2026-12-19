@@ -20,7 +20,8 @@ impl Tensor {
     ///
     /// Returns error if data length doesn't match shape product.
     pub fn new(shape: Vec<usize>, data: Vec<f32>) -> Result<Self, TensorError> {
-        let product: usize = shape.iter().product();
+        // A product past usize matches no data length.
+        let product = element_count(&shape).unwrap_or(usize::MAX);
         if data.len() != product {
             return Err(TensorError::DataLengthMismatch {
                 len: data.len(),
@@ -38,7 +39,7 @@ impl Tensor {
 
     /// Create a zero tensor with the given shape.
     pub fn zeros(shape: Vec<usize>) -> Self {
-        let product: usize = shape.iter().product();
+        let product = element_count(&shape).unwrap_or(usize::MAX);
         let strides = compute_strides(&shape);
         Self {
             shape,
@@ -104,7 +105,7 @@ impl Tensor {
     ///
     /// Returns error if new shape has different total elements.
     pub fn reshape(&self, new_shape: Vec<usize>) -> Result<Self, TensorError> {
-        let new_product: usize = new_shape.iter().product();
+        let new_product = element_count(&new_shape).unwrap_or(usize::MAX);
         if new_product != self.data.len() {
             return Err(TensorError::ShapeMismatch {
                 expected: new_shape,
@@ -161,7 +162,17 @@ fn compute_strides(shape: &[usize]) -> Vec<usize> {
     }
     let mut strides = vec![1usize; ndim];
     for i in (0..ndim - 1).rev() {
-        strides[i] = strides[i + 1] * shape[i + 1];
+        // Saturates only when a dimension is 0, where no offset is read.
+        strides[i] = strides[i + 1].saturating_mul(shape[i + 1]);
     }
     strides
+}
+
+/// Number of elements of a shape: 0 if any dimension is 0, `None` if the
+/// product does not fit in `usize`.
+pub(crate) fn element_count(shape: &[usize]) -> Option<usize> {
+    if shape.contains(&0) {
+        return Some(0);
+    }
+    shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d))
 }

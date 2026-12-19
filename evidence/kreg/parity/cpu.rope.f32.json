@@ -1,16 +1,16 @@
 {
-  "build_identity": "5c9341007d7ea1ebeff29c0aad3133311dc4d8e2",
-  "host": "mac-server",
+  "build_identity": "c6919ccc04b0646b2dbec3d8f882c2e2ce5dcab3",
+  "host": "noah-Lambda-Vector",
   "host_arch": "x86_64",
   "input_set": {
     "device": "x86_64+sse4.2+avx+avx2+fma+avx512f+avx512bw+avx512vnni",
     "driver": "none",
     "oracle": "f64_definition:rope:norm+neox,d=128,theta=1e6,pos<32768,angle=pos*theta^(-2i/d)",
     "row_sha256": "53691828064511b5321f12f33782cba3bf648fd45e855473eaa11b1e9f5ab0f0",
-    "source_sha256": "57a0c99030645c54a2d2c35b2d0da70a7f625e21b2459a083e65e88c8e9992bb",
+    "source_sha256": "77b33465281692fda91a8a493e06f32056486a188c0711f450850b761226b874",
     "toolchain": "1.93.0"
   },
-  "input_set_hash": "1c3255d3d40ae0bb3a1f4ceb6f0cbaae76723af81169d9dca01ffd07a80f8506",
+  "input_set_hash": "6be35d540bd1923eaebb79f146a3a297ff436868391771dd896ba963b8ca1c1a",
   "isa_detected": [
     "sse4.2",
     "avx",
@@ -39,7 +39,7 @@
   },
   "source_fn": "apply_rope",
   "tolerance_rel": 0.003,
-  "ts": "2026-10-04T10:35:05Z",
+  "ts": "2026-12-19T05:16:22Z",
   "workload": {
     "n": 512,
     "seed": 1161367296,

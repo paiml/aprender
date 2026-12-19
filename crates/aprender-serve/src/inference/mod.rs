@@ -30,6 +30,8 @@ mod kv_cache;
 mod norm;
 mod simd;
 mod thread;
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
+pub(crate) mod wasm_simd_bookend;
 
 #[cfg(test)]
 mod coverage_tests;

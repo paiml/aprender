@@ -86,7 +86,13 @@ pub fn rms_norm(input: &[f32], weight: &[f32], eps: f32) -> Vec<f32> {
 /// * `weight` - Normalization weights [hidden_dim]
 /// * `eps` - Small constant for numerical stability
 /// * `output` - Pre-allocated output buffer [hidden_dim]
+#[allow(unreachable_code)]
 pub fn rms_norm_into(input: &[f32], weight: &[f32], eps: f32, output: &mut [f32]) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        crate::quantize::wasm_simd_act::rms_norm_into_wasm_simd128(input, weight, eps, output);
+        return;
+    }
     let hidden_dim = weight.len();
     let x = &input[..hidden_dim];
 
