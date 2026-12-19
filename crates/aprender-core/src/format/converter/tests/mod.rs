@@ -29,3 +29,4 @@ mod coverage_gap_quantized_save;
 /// #2392 — falsifiers for the convert/quantize/export defects found by
 /// dogfooding the crates.io 0.63.0 binary.
 mod dogfood_2392;
+mod streaming_gguf_quantize_tests;

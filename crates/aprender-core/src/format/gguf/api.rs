@@ -196,6 +196,14 @@ pub struct GgufLoadResult {
     pub model_config: GgufModelConfig,
 }
 
+/// PMAT-114: Infer RoPE type from GGUF architecture (2=NEOX for Qwen family, 0=NORM default).
+pub(crate) fn infer_rope_type_from_arch(arch: Option<&str>) -> Option<u32> {
+    Some(match arch {
+        Some("qwen2" | "qwen2.5" | "qwen" | "qwen3" | "qwen4exp") => 2,
+        _ => 0,
+    })
+}
+
 /// Load GGUF file and extract tensors, tokenizer, AND model config
 ///
 /// This is the preferred method for GGUF import as it preserves
@@ -219,12 +227,8 @@ pub fn load_gguf_with_tokenizer<P: AsRef<Path>>(path: P) -> Result<GgufLoadResul
     };
 
     // PMAT-114: Infer rope_type from architecture
-    // Qwen2/Qwen2.5 models use NEOX-style RoPE (type 2)
     let arch = reader.architecture();
-    let rope_type = match arch.as_deref() {
-        Some("qwen2" | "qwen2.5" | "qwen") => Some(2), // NEOX style
-        _ => Some(0),                                  // Default to NORM style
-    };
+    let rope_type = infer_rope_type_from_arch(arch.as_deref());
 
     let model_config = GgufModelConfig {
         architecture: arch,
@@ -319,10 +323,7 @@ pub fn load_gguf_raw<P: AsRef<Path>>(path: P) -> Result<GgufRawLoadResult> {
 
     // PMAT-114: Infer rope_type from architecture
     let arch = reader.architecture();
-    let rope_type = match arch.as_deref() {
-        Some("qwen2" | "qwen2.5" | "qwen") => Some(2), // NEOX style
-        _ => Some(0),                                  // Default to NORM style
-    };
+    let rope_type = infer_rope_type_from_arch(arch.as_deref());
 
     let model_config = GgufModelConfig {
         architecture: arch,
