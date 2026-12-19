@@ -114,6 +114,52 @@ pub struct WgslForwardPass {
     rms_norm_eps: f32,
     /// RoPE base for the CPU-side rotation; set with [`WgslForwardPass::set_rope_theta`] (#5503).
     rope_theta: f64,
+    /// RoPE layout: `0` = Norm (adjacent pairs), `2` = NeoX (half-split). Default: `2` (MHW-WGPU-01).
+    rope_type: u32,
+}
+
+/// Pure-CPU per-tensor storage buffer partition plan avoiding 2-4 GiB single-buffer caps (MHW-WGPU-01).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WgpuBufferPartition {
+    /// Byte offset into the source tensor.
+    pub byte_offset: u64,
+    /// Byte length of this partition (`<= max_binding_bytes`).
+    pub byte_len: u64,
+    /// Starting row index covered by this partition.
+    pub row_start: usize,
+    /// Number of rows covered by this partition.
+    pub row_count: usize,
+}
+
+/// Partition a row-major tensor (`num_rows x row_bytes`) into storage buffers each
+/// `<= max_binding_bytes`, aligned on whole-row boundaries.
+pub fn partition_storage_buffer(
+    num_rows: usize,
+    row_bytes: u64,
+    max_binding_bytes: u64,
+) -> Result<Vec<WgpuBufferPartition>, String> {
+    if row_bytes == 0 || max_binding_bytes == 0 {
+        return Err("wgpu partition: row_bytes and max_binding_bytes must be > 0".into());
+    }
+    if row_bytes > max_binding_bytes {
+        return Err(format!(
+            "wgpu partition: single row ({row_bytes} B) exceeds max_storage_buffer_binding_size ({max_binding_bytes} B)"
+        ));
+    }
+    let rows_per_chunk = (max_binding_bytes / row_bytes) as usize;
+    let mut parts = Vec::with_capacity(num_rows.div_ceil(rows_per_chunk));
+    let mut row_start = 0usize;
+    while row_start < num_rows {
+        let row_count = (num_rows - row_start).min(rows_per_chunk);
+        parts.push(WgpuBufferPartition {
+            byte_offset: row_start as u64 * row_bytes,
+            byte_len: row_count as u64 * row_bytes,
+            row_start,
+            row_count,
+        });
+        row_start += row_count;
+    }
+    Ok(parts)
 }
 
 /// Default RMSNorm epsilon: the constant the shader hardcoded before #4056.
@@ -121,6 +167,57 @@ pub const DEFAULT_RMS_NORM_EPS: f32 = 1e-6;
 
 /// RoPE base used until the model's configured `rope_theta` is set (Qwen2: 1e6; Llama: 1e4).
 pub const DEFAULT_ROPE_THETA: f64 = 1_000_000.0;
+
+/// Per-head RMSNorm applied in-place before RoPE (Qwen3 `attn_q_norm` / `attn_k_norm`, MHW-WGPU-01).
+pub(crate) fn apply_per_head_rmsnorm(
+    data: &mut [f32],
+    heads: usize,
+    head_dim: usize,
+    weight: &[f32],
+    eps: f32,
+) {
+    if weight.len() < head_dim || head_dim == 0 {
+        return;
+    }
+    for h in 0..heads {
+        let head = &mut data[h * head_dim..(h + 1) * head_dim];
+        let mean_sq: f64 =
+            head.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / head_dim as f64;
+        let inv_rms = 1.0 / (mean_sq + f64::from(eps)).sqrt();
+        for (v, &w) in head.iter_mut().zip(weight.iter()) {
+            *v = (f64::from(*v) * inv_rms * f64::from(w)) as f32;
+        }
+    }
+}
+
+/// Rotate `heads` consecutive `head_dim` rows of `data` for `position`.
+/// `rope_type == 0`: Norm (adjacent pairs `2*i, 2*i+1`); otherwise NeoX (half-split `i, i+half`).
+pub(crate) fn rope_rotate_heads_typed(
+    data: &mut [f32],
+    heads: usize,
+    head_dim: usize,
+    position: usize,
+    rope_theta: f64,
+    rope_type: u32,
+) {
+    let half = head_dim / 2;
+    for h in 0..heads {
+        let offset = h * head_dim;
+        for i in 0..half {
+            let theta = rope_theta.powf(-((2 * i) as f64) / head_dim as f64);
+            let angle = position as f64 * theta;
+            let (sin_a, cos_a) = (angle.sin() as f32, angle.cos() as f32);
+            let (i0, i1) = if rope_type == 0 {
+                (offset + 2 * i, offset + 2 * i + 1)
+            } else {
+                (offset + i, offset + i + half)
+            };
+            let (x0, x1) = (data[i0], data[i1]);
+            data[i0] = x0 * cos_a - x1 * sin_a;
+            data[i1] = x0 * sin_a + x1 * cos_a;
+        }
+    }
+}
 
 /// Rotate `heads` consecutive `head_dim` rows of `data` (NeoX half-split) for `position`.
 fn rope_rotate_heads(
@@ -130,19 +227,7 @@ fn rope_rotate_heads(
     position: usize,
     rope_theta: f64,
 ) {
-    let half = head_dim / 2;
-    for h in 0..heads {
-        let offset = h * head_dim;
-        for i in 0..half {
-            let theta = rope_theta.powf(-((2 * i) as f64) / head_dim as f64);
-            let angle = position as f64 * theta;
-            let (sin_a, cos_a) = (angle.sin() as f32, angle.cos() as f32);
-            let x0 = data[offset + i];
-            let x1 = data[offset + i + half];
-            data[offset + i] = x0 * cos_a - x1 * sin_a;
-            data[offset + i + half] = x0 * sin_a + x1 * cos_a;
-        }
-    }
+    rope_rotate_heads_typed(data, heads, head_dim, position, rope_theta, 2);
 }
 
 /// Uniform params for the RMSNorm shader: `(dim, eps as f32 bits, 0, 0)`.
@@ -591,6 +676,7 @@ impl WgslForwardPass {
             intermediate_dim: intermediate_dim as u32,
             rms_norm_eps: DEFAULT_RMS_NORM_EPS,
             rope_theta: DEFAULT_ROPE_THETA,
+            rope_type: 2,
         }
     }
 
@@ -606,6 +692,11 @@ impl WgslForwardPass {
         self.rope_theta = theta;
     }
 
+    /// Set the RoPE layout (`0` = Norm adjacent pairs, `2` = NeoX half-split; MHW-WGPU-01).
+    pub fn set_rope_type(&mut self, rope_type: u32) {
+        self.rope_type = rope_type;
+    }
+
     /// The RMSNorm epsilon this forward pass uses.
     #[must_use]
     pub fn rms_norm_eps(&self) -> f32 {
@@ -615,8 +706,8 @@ impl WgslForwardPass {
     /// Upload a weight matrix (call once per layer at init).
     /// PMAT-342: Bias weights (name contains "bias") are stored CPU-side.
     pub fn upload_weight(&mut self, name: &str, data: &[f32]) {
-        if name.contains("bias") {
-            // Biases are small, keep on CPU for easy access in attention
+        if name.contains("bias") || name.ends_with(".q_norm") || name.ends_with(".k_norm") {
+            // Biases and QK-norms are small, keep on CPU for easy access in attention
             self.cpu_biases.insert(name.to_string(), data.to_vec());
             return;
         }
@@ -999,22 +1090,44 @@ impl WgslForwardPass {
             }
         }
 
-        // PMAT-343: Apply RoPE (NeoX-style interleaved) to Q and K
+        // MHW-WGPU-01: Apply per-head QK-RMSNorm (Qwen3) before RoPE
         let head_dim = self.head_dim as usize;
-        let position = _position; // Use the position parameter
-        rope_rotate_heads(
+        if let Some(q_norm) = self.cpu_biases.get(&format!("{layer_prefix}.q_norm")) {
+            apply_per_head_rmsnorm(
+                &mut q_data,
+                self.num_heads as usize,
+                head_dim,
+                q_norm,
+                self.rms_norm_eps,
+            );
+        }
+        if let Some(k_norm) = self.cpu_biases.get(&format!("{layer_prefix}.k_norm")) {
+            apply_per_head_rmsnorm(
+                &mut k_data,
+                self.num_kv_heads as usize,
+                head_dim,
+                k_norm,
+                self.rms_norm_eps,
+            );
+        }
+
+        // PMAT-343 / MHW-WGPU-01: Apply RoPE (Norm or NeoX per model rope_type) to Q and K
+        let position = _position;
+        rope_rotate_heads_typed(
             &mut q_data,
             self.num_heads as usize,
             head_dim,
             position,
             self.rope_theta,
+            self.rope_type,
         );
-        rope_rotate_heads(
+        rope_rotate_heads_typed(
             &mut k_data,
             self.num_kv_heads as usize,
             head_dim,
             position,
             self.rope_theta,
+            self.rope_type,
         );
 
         // PMAT-344: Append K,V to cache and compute full attention
@@ -2260,3 +2373,7 @@ mod rope_theta_tests {
         assert!((f64::from(v[2]) - a.sin()).abs() < 1e-6);
     }
 }
+
+#[cfg(test)]
+#[path = "wgsl_forward_parity_tests.rs"]
+mod wgsl_forward_parity_tests;

@@ -148,7 +148,7 @@ fn try_init_wgpu_batch(
     let hidden_dim = cfg.hidden_dim;
     let num_heads = cfg.num_heads;
     let num_kv_heads = cfg.num_kv_heads;
-    let head_dim = hidden_dim / num_heads;
+    let head_dim = cfg.head_dim();
     let intermediate_dim = cfg.intermediate_dim;
     let kv_dim = num_kv_heads * head_dim;
     let num_layers = cfg.num_layers;
@@ -157,9 +157,10 @@ fn try_init_wgpu_batch(
         gpu.device, gpu.queue,
         hidden_dim, num_heads, num_kv_heads, head_dim, intermediate_dim,
     );
-    // #4056: the WGSL RMSNorm takes the model's eps (it hardcoded 1e-6).
+    // #4056 / MHW-WGPU-01: pass model eps, rope_theta, rope_type.
     fwd.set_rms_norm_eps(cfg.eps);
     fwd.set_rope_theta(f64::from(cfg.rope_theta));
+    fwd.set_rope_type(cfg.rope_type);
 
     // C-WGPU-Q4K-001: Upload raw Q4K bytes for projection weights (7x less VRAM).
     let raw_q4k = wgpu_adapter::raw_q4k_weights(model);

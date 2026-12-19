@@ -290,10 +290,12 @@ fn wgpu_forward_pass(
         config.hidden_dim,
         config.num_heads,
         config.num_kv_heads,
-        config.hidden_dim / config.num_heads,
+        config.head_dim(),
         config.intermediate_dim,
     );
     fwd.set_rms_norm_eps(config.eps);
+    fwd.set_rope_theta(f64::from(config.rope_theta));
+    fwd.set_rope_type(config.rope_type);
     fwd
 }
 
@@ -353,22 +355,27 @@ fn wgpu_parity_probe(
                 );
                 format!("wgpu parity gate: step {step} layer {layer_idx} failed: {e}")
             })?;
-        let cos = cpu_vs_gpu_cosine_similarity(&cpu_logits, &head.logits(&hidden));
-        if !(cos.is_finite() && cos >= 0.99) {
+        let wgpu_logits = head.logits(&hidden);
+        let cos = cpu_vs_gpu_cosine_similarity(&cpu_logits, &wgpu_logits);
+        let cpu_top1 = first_argmax(cpu_logits.iter().copied());
+        let wgpu_top1 = first_argmax(wgpu_logits.iter().copied());
+        if !(cos.is_finite() && cos >= 0.999 && cpu_top1 == wgpu_top1) {
             eprintln!(
-                "{}, attempting fallback: cosine vs CPU = {:.6} (< 0.99) at step {}/{}",
+                "{}, attempting fallback: cosine vs CPU = {:.6} (< 0.999) or top1 mismatch ({} vs {}) at step {}/{}",
                 WGPU_FALLBACK_LOG_PREFIX,
                 cos,
+                wgpu_top1,
+                cpu_top1,
                 step + 1,
                 steps
             );
             return Err(format!(
-                "wgpu parity gate: cosine={cos:.6} < 0.99 at step {}/{}",
+                "wgpu parity gate: cosine={cos:.6} < 0.999 or top1 mismatch ({wgpu_top1} vs {cpu_top1}) at step {}/{}",
                 step + 1,
                 steps
             ));
         }
-        probe_token = first_argmax(cpu_logits.iter().copied());
+        probe_token = cpu_top1;
     }
     Ok(())
 }

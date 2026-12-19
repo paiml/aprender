@@ -126,6 +126,13 @@ pub fn dequant_model_weights_except<S: std::hash::BuildHasher>(
         if let Some(ref ffn_norm) = layer.ffn_norm_weight {
             push_w!(format!("{prefix}.ffn_norm"), ffn_norm.clone(), 1, hidden);
         }
+        // MHW-WGPU-01: Upload Qwen3 per-head QK-RMSNorm weights when present
+        if let Some(ref q_norm) = layer.attn_q_norm_weight {
+            push_w!(format!("{prefix}.q_norm"), q_norm.clone(), 1, head_dim);
+        }
+        if let Some(ref k_norm) = layer.attn_k_norm_weight {
+            push_w!(format!("{prefix}.k_norm"), k_norm.clone(), 1, head_dim);
+        }
 
         // QKV weights — dequantize from quantized format
         let q_dim = num_heads * head_dim;
