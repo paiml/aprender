@@ -72,8 +72,8 @@ impl DistributedClusterPlan {
         interconnect: Interconnect,
         allow_slow_tcp_tp: bool,
     ) -> Result<Self> {
-        if nodes.is_empty() || total_layers == 0 {
-            return Err(invalid("distributed plan: nodes and total_layers must be > 0"));
+        if nodes.is_empty() || total_layers < nodes.len() {
+            return Err(invalid("distributed plan: need nodes > 0 and total_layers >= nodes"));
         }
         if strategy == ParallelStrategy::Tensor
             && interconnect == Interconnect::TcpLan

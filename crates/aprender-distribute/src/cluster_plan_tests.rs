@@ -82,7 +82,37 @@ fn mhw_dist_01_wire_frame_roundtrip_and_crc32c_tamper_detection() {
     assert_eq!(decoded, hdr);
 
     // Flip 1 bit in payload -> CRC32C must reject
-    let mut tampered = payload;
+    let mut tampered = payload.clone();
     tampered[0] ^= 0x01;
     assert!(ActivationFrameHeader::decode_and_verify(&wire, &tampered).is_err());
+
+    // Bad magic, bad version, bad dtype, and length mismatch must all fail closed
+    let mut bad_magic = wire;
+    bad_magic[0] = b'X';
+    assert!(ActivationFrameHeader::decode_and_verify(&bad_magic, &payload).is_err());
+
+    let mut bad_ver = wire;
+    bad_ver[4] = 99;
+    assert!(ActivationFrameHeader::decode_and_verify(&bad_ver, &payload).is_err());
+
+    let mut bad_dtype = wire;
+    bad_dtype[5] = 7;
+    assert!(ActivationFrameHeader::decode_and_verify(&bad_dtype, &payload).is_err());
+
+    assert!(ActivationFrameHeader::decode_and_verify(&wire, &payload[..4]).is_err());
+
+    // total_layers < nodes must fail closed (no empty [k, k) stage)
+    let three_nodes = vec![
+        ClusterNode { host: "n0".into(), usable_vram_bytes: GIB },
+        ClusterNode { host: "n1".into(), usable_vram_bytes: GIB },
+        ClusterNode { host: "n2".into(), usable_vram_bytes: GIB },
+    ];
+    assert!(DistributedClusterPlan::build(
+        &three_nodes,
+        2,
+        ParallelStrategy::Pipeline,
+        Interconnect::TcpLan,
+        false,
+    )
+    .is_err());
 }
