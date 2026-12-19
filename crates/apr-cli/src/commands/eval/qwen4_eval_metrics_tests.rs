@@ -118,12 +118,13 @@ fn print_json_results_to_emits_scored_fields_and_surfaces_errors() {
     );
     assert_eq!(werr.exit_code_value(), 5);
 
-    // passed=false must still write JSON AND return ValidationFailed (exit 5) exceeding threshold.
+    // passed=false with distinct threshold=15.0 and non-zero cross_entropy=3.2189
+    // kills hardcoding threshold: 20.0 and cross_entropy: 0.0.
     let fail_res = EvalResult {
         perplexity: 25.0,
         cross_entropy: 3.2189,
         passed: false,
-        threshold: 20.0,
+        threshold: 15.0,
         ..res
     };
     let mut fail_buf = Vec::new();
@@ -144,7 +145,9 @@ fn print_json_results_to_emits_scored_fields_and_surfaces_errors() {
         serde_json::from_slice(&fail_buf).expect("JSON still emitted on passed=false");
     assert_eq!(fail_json["passed"], false);
     assert_eq!(fail_json["perplexity"], 25.0);
-    assert_eq!(fail_json["threshold"], 20.0);
+    assert_eq!(fail_json["threshold"], 15.0);
+    let ce = fail_json["cross_entropy"].as_f64().expect("ce f64");
+    assert!((ce - 3.2189).abs() < 1e-4, "expected ce ~3.2189, got {ce}");
 
     // Real print_json_results wrapper executes cleanly on valid and failed results.
     print_json_results(Path::new("qwen4.gguf"), &cfg, &res, "cuda").expect("wrapper ok");
