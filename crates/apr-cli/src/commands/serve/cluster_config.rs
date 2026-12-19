@@ -9,7 +9,7 @@ use crate::error::{CliError, Result};
 /// Parsed `host:port` peer in a distributed `--cluster` specification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClusterPeer {
-    /// Hostname or IP address (non-empty, no whitespace).
+    /// Hostname or IPv4 address (non-empty, no whitespace or colons).
     pub host: String,
     /// TCP port (non-zero).
     pub port: u16,
@@ -105,7 +105,7 @@ fn resolve_cluster(cluster_raw: &str, total_layers: usize) -> Result<ServeTopolo
     let mut seen = HashSet::new();
     for part in cluster_raw.split(',') {
         let peer = parse_peer(part)?;
-        let key = format!("{}:{}", peer.host, peer.port);
+        let key = format!("{}:{}", peer.host.to_ascii_lowercase(), peer.port);
         if !seen.insert(key) {
             return Err(CliError::InvalidInput(format!(
                 "--cluster contains duplicate peer {}:{}",

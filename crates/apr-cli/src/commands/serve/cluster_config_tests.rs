@@ -23,6 +23,28 @@ fn tp_auto_and_explicit_resolve_dual_w5700x_and_fail_closed_on_shortage() {
         ServeTopologyPlan::SingleDevice
     );
 
+    // 4-GPU host with `--tp auto`, `"  AUTO  "`, `--tp 2`, `--tp 3`, and 0-GPU auto (kills hardcoded world_size=2 & trim).
+    assert_eq!(
+        resolve_serve_topology(Some("auto"), None, 4, 40).expect("tp auto 4"),
+        ServeTopologyPlan::LocalTensorParallel { world_size: 4 }
+    );
+    assert_eq!(
+        resolve_serve_topology(Some("  AUTO  "), None, 4, 40).expect("trimmed AUTO"),
+        ServeTopologyPlan::LocalTensorParallel { world_size: 4 }
+    );
+    assert_eq!(
+        resolve_serve_topology(Some("2"), None, 4, 40).expect("tp 2 of 4"),
+        ServeTopologyPlan::LocalTensorParallel { world_size: 2 }
+    );
+    assert_eq!(
+        resolve_serve_topology(Some("3"), None, 4, 40).expect("tp 3 of 4"),
+        ServeTopologyPlan::LocalTensorParallel { world_size: 3 }
+    );
+    assert_eq!(
+        resolve_serve_topology(Some("auto"), None, 0, 40).expect("tp auto 0 gpus"),
+        ServeTopologyPlan::SingleDevice
+    );
+
     // Explicit `--tp 1` -> SingleDevice; `--tp 2` -> LocalTensorParallel(2).
     assert_eq!(
         resolve_serve_topology(Some("1"), None, 2, 40).expect("tp 1"),
@@ -76,6 +98,52 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
             ],
             stages: vec![(0, 21), (21, 41)],
         }
+    );
+
+    // 3-node x 41-layer uneven split (rem=2 -> 14, 14, 13; kills `idx < rem -> idx < 1`) + whitespace trim.
+    let split3 = resolve_serve_topology(None, Some(" n0:9000 , n1:9001 , n2:9002 "), 1, 41)
+        .expect("3-node cluster");
+    assert_eq!(
+        split3,
+        ServeTopologyPlan::DistributedCluster {
+            peers: vec![
+                ClusterPeer {
+                    host: "n0".into(),
+                    port: 9000
+                },
+                ClusterPeer {
+                    host: "n1".into(),
+                    port: 9001
+                },
+                ClusterPeer {
+                    host: "n2".into(),
+                    port: 9002
+                },
+            ],
+            stages: vec![(0, 14), (14, 28), (28, 41)],
+        }
+    );
+
+    // Case-insensitive duplicate peer, trailing comma, empty cluster all fail closed with clear messages.
+    let dup_ci = resolve_serve_topology(None, Some("A:9000,a:9000"), 1, 40)
+        .expect_err("case-insensitive duplicate");
+    assert_eq!(dup_ci.exit_code_value(), 4);
+    assert!(
+        dup_ci.to_string().contains("duplicate peer"),
+        "got {dup_ci}"
+    );
+    let trail =
+        resolve_serve_topology(None, Some("a:9000,b:9001,"), 1, 40).expect_err("trailing comma");
+    assert_eq!(trail.exit_code_value(), 4);
+    assert!(
+        trail.to_string().contains("must be `host:port`"),
+        "got {trail}"
+    );
+    let empty_cl = resolve_serve_topology(None, Some(""), 1, 40).expect_err("empty cluster");
+    assert_eq!(empty_cl.exit_code_value(), 4);
+    assert!(
+        empty_cl.to_string().contains("must be `host:port`"),
+        "got {empty_cl}"
     );
 
     // Combining --tp and --cluster fails closed.
