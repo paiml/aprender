@@ -334,6 +334,7 @@ mod module_key_guard;
 mod q4k;
 mod q_basic;
 mod quantized;
+pub mod qwen4_b2_graph;
 pub mod qwen4_b2_hc;
 pub mod qwen4_b2_runner;
 pub mod qwen4_b2_session;

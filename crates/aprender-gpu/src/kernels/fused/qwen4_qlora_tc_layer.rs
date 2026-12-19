@@ -145,8 +145,7 @@ impl Qwen4QloraTensorCoreLayer {
         launch_adamw_tc(&self.stream, &mut self.opt_b_mod, &self.opt_b_cfg, &self.d_b, &self.d_db, &self.d_mb, &self.d_vb, self.lr, self.b1, self.b2, self.eps, self.wd, bc1, bc2)?;
         Ok(())
     }
-    /// Stage `x`/`target` once, execute `steps` zero-sync Tensor Core QLoRA steps, and measure loss + wall time.
-    pub fn run_steps_mse(&mut self, x: &[f32], target: &[f32], steps: u32) -> Result<QloraRunSummary, GpuError> {
+    fn stage_inputs(&mut self, x: &[f32], target: &[f32], steps: u32) -> Result<usize, GpuError> {
         let (mu, nu, ku) = (self.m as usize, self.n as usize, self.k as usize);
         if steps == 0 || x.len() != mu * ku || target.len() != mu * nu {
             return Err(GpuError::InvalidLaunchConfig("invalid steps or x/target length".into()));
@@ -157,7 +156,11 @@ impl Qwen4QloraTensorCoreLayer {
         let mut ca: [*mut std::ffi::c_void; 2] = [(&raw mut px).cast(), (&raw mut px16).cast()];
         unsafe { self.stream.launch_kernel(&mut self.cast_mod, "qwen4_f32_to_f16", &self.cast_cfg, &mut ca)?; }
         self.stream.synchronize()?;
-        let mut y = vec![0.0f32; mu * nu];
+        Ok(mu * nu)
+    }
+    /// Stage `x`/`target` once, execute `steps` zero-sync Tensor Core QLoRA steps, and measure loss + wall time.
+    pub fn run_steps_mse(&mut self, x: &[f32], target: &[f32], steps: u32) -> Result<QloraRunSummary, GpuError> {
+        let mut y = vec![0.0f32; self.stage_inputs(x, target, steps)?];
         self.enqueue_forward_device()?;
         self.stream.synchronize()?;
         self.d_y.copy_to_host(&mut y)?;
@@ -171,6 +174,20 @@ impl Qwen4QloraTensorCoreLayer {
         self.d_y.copy_to_host(&mut y)?;
         let (loss_final, _) = mse_loss_and_grad(&y, target).map_err(|e| GpuError::InvalidLaunchConfig(e.into()))?;
         Ok(QloraRunSummary { steps, loss_initial, loss_final, elapsed_s })
+    }
+    /// Stage `x`/`target` once, execute `steps` Tensor Core QLoRA steps, and return the full per-step MSE loss curve + elapsed seconds.
+    pub fn run_steps_mse_curve(&mut self, x: &[f32], target: &[f32], steps: u32) -> Result<(Vec<f32>, f64), GpuError> {
+        let mut y = vec![0.0f32; self.stage_inputs(x, target, steps)?];
+        let mut curve = Vec::with_capacity(steps as usize);
+        let t0 = std::time::Instant::now();
+        for _ in 0..steps {
+            self.enqueue_step_device()?;
+            self.stream.synchronize()?;
+            self.d_y.copy_to_host(&mut y)?;
+            let (loss, _) = mse_loss_and_grad(&y, target).map_err(|e| GpuError::InvalidLaunchConfig(e.into()))?;
+            curve.push(loss);
+        }
+        Ok((curve, t0.elapsed().as_secs_f64().max(1e-9)))
     }
 
     /// Download frozen NF4 packed weights (for verifying zero base-weight mutation).

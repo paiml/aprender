@@ -647,9 +647,7 @@ name = "aprender-cupti"
 version = "0.81.0"
 dependencies = [
  "bindgen",
- "bitflags 2.13.0",
  "libc",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -733,7 +731,6 @@ dependencies = [
  "rand 0.9.4",
  "rayon",
  "rusqlite",
- "rustc-hash 2.1.2",
  "serde",
  "serde-saphyr",
  "serde-wasm-bindgen",
@@ -1265,8 +1262,6 @@ dependencies = [
 name = "aprender-qa-gen"
 version = "0.81.0"
 dependencies = [
- "anyhow",
- "chrono",
  "hex",
  "proptest",
  "safetensors 0.4.5",
@@ -1526,7 +1521,6 @@ name = "aprender-shell"
 version = "0.81.0"
 dependencies = [
  "aprender-core",
- "clap",
  "criterion 0.7.0",
  "dirs",
  "proptest",
@@ -1673,7 +1667,6 @@ name = "aprender-test-js-gen"
 version = "0.81.0"
 dependencies = [
  "blake3",
- "chrono",
  "pretty_assertions",
  "proptest",
  "quickcheck",
@@ -1866,7 +1859,6 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "tempfile",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1927,7 +1919,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -2071,7 +2062,6 @@ version = "0.81.0"
 dependencies = [
  "aprender-zram-core",
  "proptest",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -2083,7 +2073,6 @@ dependencies = [
  "clap",
  "serde",
  "serde_json",
- "thiserror 2.0.18",
 ]
 
 [[package]]
