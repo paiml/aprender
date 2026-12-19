@@ -346,6 +346,19 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
     assert_eq!(rs_errs[0].severity, RuleSeverity::Error);
     assert_eq!(rs_errs[0].rule_id, RULE_ID);
     assert!(rs_errs[0].message.contains("unreadable directory"));
+
+    // Unconditional propagation test (works regardless of euid / DAC_OVERRIDE).
+    let (mut ok_gate, mut ok_findings) = run_misleading_contract_gate(&[], &[]);
+    assert!(ok_gate.passed);
+    merge_dir_errs(&mut ok_gate, &mut ok_findings, Vec::new());
+    assert!(ok_gate.passed);
+    assert!(ok_findings.is_empty());
+    merge_dir_errs(&mut ok_gate, &mut ok_findings, rs_errs);
+    assert!(!ok_gate.passed);
+    assert_eq!(ok_gate.verdict, Verdict::from_gate(false, false));
+    assert_eq!(ok_findings.len(), 1);
+    assert_eq!(ok_findings[0].severity, RuleSeverity::Error);
+    assert!(ok_findings[0].message.contains("unreadable directory"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

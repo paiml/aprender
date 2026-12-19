@@ -154,6 +154,8 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>, errs: &mut Vec<LintFindi
         else if p.extension().and_then(|e| e.to_str()) == Some("rs") { out.push(p); }
     }
 }
+#[rustfmt::skip]
+fn merge_dir_errs(g: &mut GateResult, fs: &mut Vec<LintFinding>, es: Vec<LintFinding>) { fs.extend(es); if fs.iter().any(|f| f.severity == RuleSeverity::Error) { g.passed = false; g.verdict = Verdict::from_gate(false, false); } }
 /// Directory entrypoint for `pv lint --gate misleading-contract` (scans both YAML contracts and Rust sources).
 #[must_use]
 #[rustfmt::skip]
@@ -170,8 +172,7 @@ pub fn run_misleading_contract_dir_gate(contract_dir: &Path) -> (GateResult, Vec
     if rusts.is_empty() { collect_rs_files(contract_dir, &mut rusts, &mut errs); }
     let (r_refs, y_refs): (Vec<&Path>, Vec<&Path>) = (rusts.iter().map(PathBuf::as_path).collect(), yamls.iter().map(PathBuf::as_path).collect());
     let (mut gate, mut findings) = run_misleading_contract_gate(&r_refs, &y_refs);
-    findings.extend(errs);
-    if findings.iter().any(|f| f.severity == RuleSeverity::Error) { gate.passed = false; gate.verdict = Verdict::from_gate(false, false); }
+    merge_dir_errs(&mut gate, &mut findings, errs);
     (gate, findings)
 }
 #[cfg(test)]
