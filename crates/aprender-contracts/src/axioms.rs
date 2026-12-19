@@ -4,9 +4,10 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use syn::spanned::Spanned;
-use syn::visit::{self, Visit};
-
+use syn::{
+    spanned::Spanned,
+    visit::{self, Visit},
+};
 /// Category of trusted verification assumption detected in Rust source.
 #[rustfmt::skip]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -17,11 +18,7 @@ impl AxiomKind {
     /// Stable lowercase identifier used in canonical hashes and N-Triples.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::FfiExtern => "ffi_extern", Self::DynamicLoad => "dlopen",
-            Self::UnsafeBlock => "unsafe_block", Self::UnsafeFn => "unsafe_fn",
-            Self::UnsafeImpl => "unsafe_impl", Self::ContractAllow => "contract_allow",
-        }
+        match self { Self::FfiExtern => "ffi_extern", Self::DynamicLoad => "dlopen", Self::UnsafeBlock => "unsafe_block", Self::UnsafeFn => "unsafe_fn", Self::UnsafeImpl => "unsafe_impl", Self::ContractAllow => "contract_allow" }
     }
 }
 /// Line-number-free canonical key for an axiom ledger entry.
@@ -54,43 +51,46 @@ pub fn compute_axiom_set_sha256(entries: &[AxiomEntry]) -> String {
     format!("{:x}", hasher.finalize())
 }
 #[rustfmt::skip]
-fn is_comment_or_attr_line(t: &str) -> bool {
-    t.is_empty() || t.starts_with("//") || t.starts_with("#[") || t.starts_with("/*") || t.starts_with('*') || t.ends_with("*/")
-}
+fn is_comment_or_attr_line(t: &str) -> bool { t.is_empty() || t.starts_with("//") || t.starts_with("#[") || t.starts_with("/*") || t.starts_with('*') }
 #[rustfmt::skip]
-fn is_safety_comment_line(t: &str) -> bool {
-    t.contains("SAFETY:") && (t.starts_with("//") || t.starts_with("/*") || t.starts_with('*'))
-}
+fn is_safety_comment_line(t: &str) -> bool { t.contains("SAFETY:") && (t.starts_with("//") || t.starts_with("/*") || t.starts_with('*')) }
 #[rustfmt::skip]
 fn has_preceding_safety_comment(lines: &[&str], one_based_line: usize) -> bool {
     if one_based_line == 0 || lines.is_empty() { return false; }
     let mut idx = one_based_line.saturating_sub(1).min(lines.len() - 1);
-    if lines[idx].contains("SAFETY:") { return true; }
-    while idx > 0 {
-        idx -= 1;
-        let t = lines[idx].trim();
-        if is_safety_comment_line(t) { return true; }
-        if !is_comment_or_attr_line(t) { break; }
-    }
+    while idx > 0 { idx -= 1; let t = lines[idx].trim(); if is_safety_comment_line(t) { return true; } if !is_comment_or_attr_line(t) { break; } }
     false
 }
 #[rustfmt::skip]
 fn collect_allow_details(attrs: &[syn::Attribute]) -> Option<String> {
     if !attrs.iter().any(|a| a.path().segments.last().is_some_and(|s| s.ident == "contract")) { return None; }
-    let allows: Vec<String> = attrs.iter().filter(|a| a.path().is_ident("allow"))
-        .map(|a| a.meta.require_list().map_or_else(|_| "allow".to_string(), |l| l.tokens.to_string().split_whitespace().collect::<Vec<_>>().join("")))
-        .collect();
+    let allows: Vec<String> = attrs.iter().filter_map(|a| {
+        let tok = a.meta.require_list().ok().map(|l| l.tokens.to_string().split_whitespace().collect::<Vec<_>>().join(""));
+        if a.path().is_ident("allow") { Some(tok.unwrap_or_else(|| "allow".to_string())) }
+        else if a.path().is_ident("cfg_attr") && tok.as_deref().is_some_and(|s| s.contains("allow(")) { tok }
+        else { None }
+    }).collect();
     if allows.is_empty() { None } else { Some(allows.join(",")) }
 }
 #[rustfmt::skip]
-fn dynamic_load_callee(path: &syn::Path) -> Option<String> {
+fn collect_lib_aliases(tree: &syn::UseTree, in_lib: bool, out: &mut Vec<String>) {
+    match tree {
+        syn::UseTree::Path(p) => collect_lib_aliases(&p.tree, in_lib || p.ident == "libloading", out),
+        syn::UseTree::Rename(r) if in_lib || r.ident == "libloading" || r.ident == "Library" => out.push(r.rename.to_string()),
+        syn::UseTree::Group(g) => g.items.iter().for_each(|t| collect_lib_aliases(t, in_lib, out)),
+        _ => {}
+    }
+}
+#[rustfmt::skip]
+fn dynamic_load_callee(path: &syn::Path, aliases: &[String]) -> Option<String> {
     let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
     let last = segs.last().map(String::as_str).unwrap_or("");
     let prev = segs.len().checked_sub(2).and_then(|i| segs.get(i)).map(String::as_str).unwrap_or("");
-    if matches!(last, "dlopen" | "dlsym") || (prev == "Library" && matches!(last, "new" | "open")) { Some(segs.join("::")) } else { None }
+    let is_lib = prev == "Library" || aliases.iter().any(|a| a == prev);
+    if matches!(last, "dlopen" | "dlsym") || (is_lib && matches!(last, "new" | "open")) { Some(segs.join("::")) } else { None }
 }
 #[rustfmt::skip]
-struct AstAxiomVisitor<'a> { crate_name: &'a str, rel_path: String, lines: Vec<&'a str>, scope: Vec<String>, entries: Vec<AxiomEntry> }
+struct AstAxiomVisitor<'a> { crate_name: &'a str, rel_path: String, lines: Vec<&'a str>, scope: Vec<String>, aliases: Vec<String>, entries: Vec<AxiomEntry> }
 #[rustfmt::skip]
 impl AstAxiomVisitor<'_> {
     fn symbol(&self) -> String { if self.scope.is_empty() { "file".to_string() } else { self.scope.join("::") } }
@@ -102,6 +102,16 @@ impl AstAxiomVisitor<'_> {
         let sym = self.symbol();
         if let Some(d) = collect_allow_details(attrs) { self.push(sym.clone(), AxiomKind::ContractAllow, None, d); }
         if let Some(tok) = unsafety { let safe = has_preceding_safety_comment(&self.lines, tok.span().start().line); self.push(sym, AxiomKind::UnsafeFn, Some(safe), String::new()); }
+    }
+    fn scan_macro_tokens(&mut self, ts: proc_macro2::TokenStream) {
+        for tt in ts {
+            match tt {
+                proc_macro2::TokenTree::Group(g) => self.scan_macro_tokens(g.stream()),
+                proc_macro2::TokenTree::Ident(id) if id == "unsafe" => { let s = has_preceding_safety_comment(&self.lines, id.span().start().line); self.push(self.symbol(), AxiomKind::UnsafeBlock, Some(s), "macro".into()); }
+                proc_macro2::TokenTree::Ident(id) if id == "dlopen" || id == "dlsym" => self.push(self.symbol(), AxiomKind::DynamicLoad, None, id.to_string()),
+                _ => {}
+            }
+        }
     }
 }
 
@@ -137,8 +147,10 @@ impl<'ast> Visit<'ast> for AstAxiomVisitor<'_> {
         self.push(self.symbol(), AxiomKind::UnsafeBlock, Some(safe), String::new());
         visit::visit_expr_unsafe(self, node);
     }
+    fn visit_item_use(&mut self, node: &'ast syn::ItemUse) { collect_lib_aliases(&node.tree, false, &mut self.aliases); }
+    fn visit_macro(&mut self, node: &'ast syn::Macro) { self.scan_macro_tokens(node.tokens.clone()); }
     fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
-        if let syn::Expr::Path(p) = node.func.as_ref() { if let Some(c) = dynamic_load_callee(&p.path) { self.push(self.symbol(), AxiomKind::DynamicLoad, None, c); } }
+        if let syn::Expr::Path(p) = node.func.as_ref() { if let Some(c) = dynamic_load_callee(&p.path, &self.aliases) { self.push(self.symbol(), AxiomKind::DynamicLoad, None, c); } }
         visit::visit_expr_call(self, node);
     }
 }
@@ -151,7 +163,7 @@ impl AxiomScanner {
     /// Scan a single Rust source string and return deterministic sorted entries + SHA-256.
     pub fn scan_source(crate_name: &str, rel_path: &str, source: &str) -> Result<AxiomScanResult, String> {
         let ast = syn::parse_file(source).map_err(|e| format!("parse {rel_path}: {e}"))?;
-        let mut v = AstAxiomVisitor { crate_name, rel_path: rel_path.replace('\\', "/"), lines: source.lines().collect(), scope: Vec::new(), entries: Vec::new() };
+        let mut v = AstAxiomVisitor { crate_name, rel_path: rel_path.replace('\\', "/"), lines: source.lines().collect(), scope: Vec::new(), aliases: Vec::new(), entries: Vec::new() };
         v.visit_file(&ast);
         v.entries.sort(); v.entries.dedup();
         let sha = compute_axiom_set_sha256(&v.entries);

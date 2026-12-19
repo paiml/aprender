@@ -236,3 +236,64 @@ fn detects_trait_unsafe_fn_custom_abi_dlsym_block_safety_and_hash_order_invarian
         compute_axiom_set_sha256(&dup)
     );
 }
+
+#[test]
+fn rejects_spoofed_safety_in_string_or_across_code_and_catches_macros_cfg_attr_aliases() {
+    let src = r#"
+use libloading::Library as DynLib;
+
+fn spoofed_safety_string() {
+    let _s = "// SAFETY: fake"; unsafe { core::hint::black_box(1); }
+}
+
+fn spoofed_safety_across_code() {
+    // SAFETY: stale comment
+    let _x = 1; /* block */
+    unsafe { core::hint::black_box(2); }
+}
+
+fn macro_hidden_axioms() {
+    my_mac!(unsafe { core::hint::black_box(3); });
+    other_mac!(dlopen("libfoo.so"));
+}
+
+#[contract("test-v1", equation = "eq1")]
+#[cfg_attr(not(test), allow(clippy::all))]
+fn cfg_attr_allowed() {}
+
+fn aliased_libloading() {
+    let _ = DynLib::new("libcuda.so");
+}
+"#;
+    let res = AxiomScanner::scan_source("c", "src/adv.rs", src).expect("scan");
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::UnsafeBlock
+            && e.key.symbol == "spoofed_safety_string"
+            && e.has_safety_comment == Some(false)
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::UnsafeBlock
+            && e.key.symbol == "spoofed_safety_across_code"
+            && e.has_safety_comment == Some(false)
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::UnsafeBlock
+            && e.key.symbol == "macro_hidden_axioms"
+            && e.detail == "macro"
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad
+            && e.key.symbol == "macro_hidden_axioms"
+            && e.detail == "dlopen"
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::ContractAllow
+            && e.key.symbol == "cfg_attr_allowed"
+            && e.detail.contains("allow(")
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::DynamicLoad
+            && e.key.symbol == "aliased_libloading"
+            && e.detail == "DynLib::new"
+    }));
+}
