@@ -290,6 +290,17 @@ fn run_accelerator_forced(gpu: bool, no_gpu: bool, backend: Option<&str>) -> boo
 /// ratchet.
 fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
     if let Some(b) = backend {
+        if matches!(b, "rocm" | "hip") {
+            let arch = std::env::var("APR_AMD_GCN_ARCH").unwrap_or_else(|_| "gfx1102".to_string());
+            let hip = std::env::var("APR_HIP_LIB_PATH").ok();
+            let _ = crate::commands::amd_dispatch::select_amd_dispatch(
+                &arch,
+                "AMD GPU",
+                hip.as_deref(),
+                false,
+                true,
+            )?;
+        }
         if b != "cpu" {
             eprintln!("Backend override: {b}");
         }
