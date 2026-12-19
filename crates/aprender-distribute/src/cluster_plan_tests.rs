@@ -81,6 +81,13 @@ fn mhw_dist_01_wire_frame_roundtrip_and_crc32c_tamper_detection() {
         .expect("valid activation frame must decode");
     assert_eq!(decoded, hdr);
 
+    // F16 (dtype=2) encode/decode round-trip
+    let hdr_f16 = ActivationFrameHeader { dtype: ActivationDtype::F16, ..hdr };
+    let wire_f16 = hdr_f16.encode();
+    let decoded_f16 = ActivationFrameHeader::decode_and_verify(&wire_f16, &payload)
+        .expect("valid F16 activation frame must decode");
+    assert_eq!(decoded_f16, hdr_f16);
+
     // Flip 1 bit in payload -> CRC32C must reject
     let mut tampered = payload.clone();
     tampered[0] ^= 0x01;
