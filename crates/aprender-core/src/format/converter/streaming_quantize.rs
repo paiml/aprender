@@ -345,30 +345,20 @@ fn write_apr_v2_prefix(
 }
 
 #[rustfmt::skip]
-fn write_gguf_tensor(
-    reader: &crate::format::gguf::GgufReader, t: &crate::format::gguf::GgufTensorMeta,
-    canonical: &str, raw: &[u8], quantize: bool, shape: &[usize], num_elems: usize, expected: usize,
-    out: &mut std::io::BufWriter<std::fs::File>,
-) -> Result<()> {
+fn write_gguf_tensor(reader: &crate::format::gguf::GgufReader, t: &crate::format::gguf::GgufTensorMeta, canonical: &str, raw: &[u8], quantize: bool, shape: &[usize], num_elems: usize, expected: usize, out: &mut std::io::BufWriter<std::fs::File>) -> Result<()> {
     use std::io::Write;
     let start = reader.data_offset.saturating_add(t.offset as usize);
     if !quantize && stream_gguf_to_f32_writer(canonical, t.dtype, raw, start, num_elems, out)? { return Ok(()); }
     let bytes = if quantize {
         if let Some(res) = direct_stream_gguf_tensor_to_q4k(canonical, t.dtype, raw, start, shape, num_elems) { res? } else {
-            let (d, _) = reader.get_tensor_f32_from_slice(&t.name, raw)?;
-            validate_tensor_values(canonical, &d)?;
-            quantize_q4_k_matrix_parallel(&d, shape)
+            let (d, _) = reader.get_tensor_f32_from_slice(&t.name, raw)?; validate_tensor_values(canonical, &d)?; quantize_q4_k_matrix_parallel(&d, shape)
         }
     } else {
-        let (d, _) = reader.get_tensor_f32_from_slice(&t.name, raw)?;
-        validate_tensor_values(canonical, &d)?;
-        d.iter().flat_map(|v| v.to_le_bytes()).collect()
+        let (d, _) = reader.get_tensor_f32_from_slice(&t.name, raw)?; validate_tensor_values(canonical, &d)?; d.iter().flat_map(|v| v.to_le_bytes()).collect()
     };
     if bytes.len() != expected { return Err(AprenderError::FormatError { message: format!("tensor '{canonical}' size mismatch: got {}, planned {expected}", bytes.len()) }); }
     let pad = (align_64_u64(bytes.len() as u64) as usize) - bytes.len();
-    out.write_all(&bytes).map_err(|e| AprenderError::FormatError { message: format!("write '{canonical}': {e}") })?;
-    if pad > 0 { out.write_all(&[0u8; 64][..pad]).map_err(|e| AprenderError::FormatError { message: format!("pad '{canonical}': {e}") })?; }
-    Ok(())
+    out.write_all(&bytes).and_then(|()| if pad > 0 { out.write_all(&[0u8; 64][..pad]) } else { Ok(()) }).map_err(|e| AprenderError::FormatError { message: format!("write '{canonical}': {e}") })
 }
 
 #[rustfmt::skip]
