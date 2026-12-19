@@ -43,9 +43,9 @@ pub(crate) fn apply_cursor_write<E>(pos: &mut u32, next: u32, write: impl FnOnce
 #[rustfmt::skip]
 pub(crate) fn apply_routing_update<E>(top_ids: &[u32], top_wts_len: usize, buf_ids_len: usize, buf_wts_len: usize, num_experts: u32, write: impl FnOnce() -> Result<(), E>, wrap: impl FnOnce(String) -> E) -> Result<(), E> { validate_routing_update(top_ids, top_wts_len, buf_ids_len, buf_wts_len, num_experts).map_err(wrap)?; write() }
 #[rustfmt::skip]
-pub(crate) fn run_capture_seq<G, E>(validate: Result<(), E>, pre_sync: impl FnOnce() -> Result<(), E>, reset: impl FnOnce(), begin: impl FnOnce() -> Result<(), E>, enqueue: impl FnOnce() -> Result<(), String>, end: impl FnOnce() -> Result<G, String>, wrap: impl FnOnce(String) -> E) -> Result<G, E> { validate?; pre_sync()?; reset(); begin()?; finish_capture(enqueue(), end()).map_err(wrap) }
+pub(crate) fn run_capture_seq<C, G, E>(ctx: &mut C, validate: Result<(), E>, pre_sync: impl FnOnce() -> Result<(), E>, reset: impl FnOnce(&mut C), begin: impl FnOnce() -> Result<(), E>, enqueue: impl FnOnce(&mut C) -> Result<(), String>, end: impl FnOnce() -> Result<G, String>, wrap: impl FnOnce(String) -> E) -> Result<G, E> { validate?; pre_sync()?; reset(ctx); begin()?; finish_capture(enqueue(ctx), end()).map_err(wrap) }
 #[rustfmt::skip]
-pub(crate) fn step_mtp_verify<E>(draft: u32, target: u32, proposed: &mut u64, accepted: &mut u64, rollbacks: &mut u64, commit2: impl FnOnce() -> Result<(), E>, rollback: impl FnOnce() -> Result<(), E>) -> Result<bool, E> { *proposed += 1; if draft == target { commit2()?; *accepted += 1; Ok(true) } else { rollback()?; *rollbacks += 1; Ok(false) } }
+pub(crate) fn step_mtp_verify<C, E>(ctx: &mut C, draft: u32, target: u32, proposed: &mut u64, accepted: &mut u64, rollbacks: &mut u64, commit2: impl FnOnce(&mut C) -> Result<(), E>, rollback: impl FnOnce(&mut C) -> Result<(), E>) -> Result<bool, E> { *proposed += 1; if draft == target { commit2(ctx)?; *accepted += 1; Ok(true) } else { rollback(ctx)?; *rollbacks += 1; Ok(false) } }
 #[cfg(test)]
 #[path = "qwen4_decode_graph_plan_tests.rs"]
 mod tests;

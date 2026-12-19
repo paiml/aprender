@@ -299,19 +299,21 @@ fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
     assert_eq!(we, "write_boom");
 
     // run_capture_seq: happy trace + all 4 error branches (F5/H).
+    let mut ctx = ();
     let trace = std::cell::RefCell::new(Vec::<&str>::new());
-    let g = super::run_capture_seq::<u32, String>(
+    let g = super::run_capture_seq::<(), u32, String>(
+        &mut ctx,
         Ok(()),
         || {
             trace.borrow_mut().push("pre_sync");
             Ok(())
         },
-        || trace.borrow_mut().push("reset"),
+        |_| trace.borrow_mut().push("reset"),
         || {
             trace.borrow_mut().push("begin");
             Ok(())
         },
-        || {
+        |_| {
             trace.borrow_mut().push("enqueue");
             Ok(())
         },
@@ -330,15 +332,16 @@ fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
 
     let t_val = std::cell::RefCell::new(Vec::<&str>::new());
     assert_eq!(
-        super::run_capture_seq::<u32, String>(
+        super::run_capture_seq::<(), u32, String>(
+            &mut ctx,
             Err("v_err".into()),
             || {
                 t_val.borrow_mut().push("pre_sync");
                 Ok(())
             },
-            || t_val.borrow_mut().push("reset"),
+            |_| t_val.borrow_mut().push("reset"),
             || Ok(()),
-            || Ok(()),
+            |_| Ok(()),
             || Ok(1),
             |s| s,
         )
@@ -349,15 +352,16 @@ fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
 
     let t_ps = std::cell::RefCell::new(Vec::<&str>::new());
     assert_eq!(
-        super::run_capture_seq::<u32, String>(
+        super::run_capture_seq::<(), u32, String>(
+            &mut ctx,
             Ok(()),
             || {
                 t_ps.borrow_mut().push("pre_sync");
                 Err("ps_err".into())
             },
-            || t_ps.borrow_mut().push("reset"),
+            |_| t_ps.borrow_mut().push("reset"),
             || Ok(()),
-            || Ok(()),
+            |_| Ok(()),
             || Ok(1),
             |s| s,
         )
@@ -368,15 +372,16 @@ fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
 
     let t_bg = std::cell::RefCell::new(Vec::<&str>::new());
     assert_eq!(
-        super::run_capture_seq::<u32, String>(
+        super::run_capture_seq::<(), u32, String>(
+            &mut ctx,
             Ok(()),
             || Ok(()),
-            || t_bg.borrow_mut().push("reset"),
+            |_| t_bg.borrow_mut().push("reset"),
             || {
                 t_bg.borrow_mut().push("begin");
                 Err("bg_err".into())
             },
-            || {
+            |_| {
                 t_bg.borrow_mut().push("enqueue");
                 Ok(())
             },
@@ -394,12 +399,13 @@ fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
     // enqueue Err -> MUST still call end (capture never left open, H).
     let t_eq = std::cell::RefCell::new(Vec::<&str>::new());
     assert_eq!(
-        super::run_capture_seq::<u32, String>(
+        super::run_capture_seq::<(), u32, String>(
+            &mut ctx,
             Ok(()),
             || Ok(()),
-            || {},
+            |_| {},
             || Ok(()),
-            || {
+            |_| {
                 t_eq.borrow_mut().push("enqueue");
                 Err("eq_err".into())
             },
@@ -417,20 +423,30 @@ fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
     // step_mtp_verify: accept, reject (verifying rollback ran, J), commit Err, rollback Err (F6).
     let (mut prop, mut acc, mut rb) = (0u64, 0u64, 0u64);
     assert_eq!(
-        super::step_mtp_verify::<&str>(7, 7, &mut prop, &mut acc, &mut rb, || Ok(()), || Err("no")),
+        super::step_mtp_verify::<(), &str>(
+            &mut ctx,
+            7,
+            7,
+            &mut prop,
+            &mut acc,
+            &mut rb,
+            |_| Ok(()),
+            |_| Err("no")
+        ),
         Ok(true)
     );
     assert_eq!((prop, acc, rb), (1, 1, 0));
     let mut rolled = false;
     assert_eq!(
-        super::step_mtp_verify::<&str>(
+        super::step_mtp_verify::<(), &str>(
+            &mut ctx,
             7,
             8,
             &mut prop,
             &mut acc,
             &mut rb,
-            || Err("no"),
-            || {
+            |_| Err("no"),
+            |_| {
                 rolled = true;
                 Ok(())
             }
@@ -440,28 +456,30 @@ fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
     assert!(rolled, "reject path must invoke rollback()");
     assert_eq!((prop, acc, rb), (2, 1, 1));
     assert_eq!(
-        super::step_mtp_verify::<&str>(
+        super::step_mtp_verify::<(), &str>(
+            &mut ctx,
             7,
             7,
             &mut prop,
             &mut acc,
             &mut rb,
-            || Err("boom"),
-            || Ok(())
+            |_| Err("boom"),
+            |_| Ok(())
         ),
         Err("boom")
     );
     assert_eq!((prop, acc, rb), (3, 1, 1));
     let (mut p2, mut a2, mut r2) = (0u64, 0u64, 0u64);
     assert_eq!(
-        super::step_mtp_verify::<&str>(
+        super::step_mtp_verify::<(), &str>(
+            &mut ctx,
             7,
             8,
             &mut p2,
             &mut a2,
             &mut r2,
-            || Err("no"),
-            || Err("rb_err")
+            |_| Err("no"),
+            |_| Err("rb_err")
         ),
         Err("rb_err")
     );
@@ -473,14 +491,15 @@ fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
     let mut rolled_gt = false;
     let (mut p3, mut a3, mut r3) = (0u64, 0u64, 0u64);
     assert_eq!(
-        super::step_mtp_verify::<&str>(
+        super::step_mtp_verify::<(), &str>(
+            &mut ctx,
             8,
             7,
             &mut p3,
             &mut a3,
             &mut r3,
-            || Err("must_not_commit"),
-            || {
+            |_| Err("must_not_commit"),
+            |_| {
                 rolled_gt = true;
                 Ok(())
             }

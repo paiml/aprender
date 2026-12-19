@@ -111,7 +111,7 @@ impl Qwen4DecodeGraphRunner {
     #[doc = "Take ownership of `b` and capture the fixed-grid sequence into a single `CudaGraphExec`."]
     pub fn capture(&mut self, stream: &CudaStream, b: Qwen4MoeGraphBuffers, ple_active: bool) -> Result<(), GpuError> {
         let valid = self.validate_buffers(&b);
-        let graph = run_capture_seq(valid, || stream.synchronize(), || { self.graph_exec = None; self.buffers = None; self.telemetry.graph_captured = false; }, || stream.begin_capture(CaptureMode::ThreadLocal), || self.enqueue_kernels(stream, &b, ple_active).map_err(|e| e.to_string()), || stream.end_capture().map_err(|e| e.to_string()), GpuError::InvalidLaunchConfig)?;
+        let graph = run_capture_seq(self, valid, || stream.synchronize(), |s| { s.graph_exec = None; s.buffers = None; s.telemetry.graph_captured = false; }, || stream.begin_capture(CaptureMode::ThreadLocal), |s| s.enqueue_kernels(stream, &b, ple_active).map_err(|e| e.to_string()), || stream.end_capture().map_err(|e| e.to_string()), GpuError::InvalidLaunchConfig)?;
         let exec = graph.instantiate()?;
         self.buffers = Some(b); self.graph_exec = Some(exec); self.telemetry.graph_captured = true; Ok(())
     }
@@ -124,7 +124,7 @@ impl Qwen4DecodeGraphRunner {
     #[doc = "Verify a 1-step MTP draft token against the greedy target token, advancing or rolling back `cursor`."]
     pub fn verify_mtp_step(&mut self, draft_token: u32, target_token: u32) -> Result<bool, GpuError> {
         let (c, t) = (&mut self.cursor, &mut self.telemetry);
-        step_mtp_verify(draft_token, target_token, &mut t.mtp_drafts_proposed, &mut t.mtp_drafts_accepted, &mut t.mtp_rollbacks, || c.commit_mtp_accept(2).map(|_| ()), || c.rollback_mtp_reject().map(|_| ()))
+        step_mtp_verify(c, draft_token, target_token, &mut t.mtp_drafts_proposed, &mut t.mtp_drafts_accepted, &mut t.mtp_rollbacks, |c| c.commit_mtp_accept(2).map(|_| ()), |c| c.rollback_mtp_reject().map(|_| ()))
     }
 }
 #[cfg(test)]
