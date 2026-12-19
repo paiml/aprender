@@ -160,6 +160,7 @@ pub struct EntityStyleValidation {
     pub errors: Vec<String>,
 }
 
+#[rustfmt::skip]
 fn is_vacuous_value(v: &serde_yaml::Value) -> bool {
     match v {
         serde_yaml::Value::Null => true,
@@ -170,16 +171,14 @@ fn is_vacuous_value(v: &serde_yaml::Value) -> bool {
     }
 }
 
+#[rustfmt::skip]
 fn contains_placeholder(v: &serde_yaml::Value) -> bool {
     match v {
         serde_yaml::Value::String(s) => {
             let lo = s.to_ascii_lowercase();
-            lo.contains("replace with")
-                || lo.contains("placeholder")
+            lo.contains("replace with") || lo.contains("placeholder")
                 || matches!(lo.trim(), "todo" | "tbd" | "fixme")
-                || lo.starts_with("todo:")
-                || lo.starts_with("tbd:")
-                || lo.starts_with("fixme:")
+                || lo.starts_with("todo:") || lo.starts_with("tbd:") || lo.starts_with("fixme:")
         }
         serde_yaml::Value::Sequence(seq) => seq.iter().any(contains_placeholder),
         serde_yaml::Value::Mapping(m) => m.values().any(contains_placeholder),
@@ -189,59 +188,32 @@ fn contains_placeholder(v: &serde_yaml::Value) -> bool {
 
 /// Artifact-byte binding verification report (`PV-ENT-02`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ArtifactBindingReport {
-    pub passed: bool,
-    pub matched: Vec<(String, String)>,
-    pub errors: Vec<String>,
-}
+#[rustfmt::skip]
+pub struct ArtifactBindingReport { pub passed: bool, pub matched: Vec<(String, String)>, pub errors: Vec<String> }
 
+#[rustfmt::skip]
 fn sha256_file(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    if bytes.is_empty() {
-        return Err(format!("artifact is empty (0 bytes): {}", path.display()));
-    }
-    let mut h = Sha256::new();
-    h.update(&bytes);
-    Ok(format!("{:x}", h.finalize()))
+    if bytes.is_empty() { return Err(format!("artifact is empty (0 bytes): {}", path.display())); }
+    let mut h = Sha256::new(); h.update(&bytes); Ok(format!("{:x}", h.finalize()))
 }
 
+#[rustfmt::skip]
 fn collect_glob_matches(root: &Path, pat: &str, out: &mut Vec<std::path::PathBuf>) {
-    let (dir_rel, file_pat) = match pat.rsplit_once('/') {
-        Some((d, f)) => (d, f),
-        None => ("", pat),
-    };
-    let dir = if dir_rel.is_empty() {
-        root.to_path_buf()
-    } else {
-        root.join(dir_rel)
-    };
-    let Ok(rd) = std::fs::read_dir(&dir) else {
-        return;
-    };
+    let (dir_rel, file_pat) = pat.rsplit_once('/').unwrap_or(("", pat));
+    let dir = if dir_rel.is_empty() { root.to_path_buf() } else { root.join(dir_rel) };
+    let Ok(rd) = std::fs::read_dir(&dir) else { return };
     let (prefix, suffix) = file_pat.split_once('*').unwrap_or((file_pat, ""));
-    for ent in rd.flatten() {
-        let p = ent.path();
-        if p.is_file() {
-            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                if name.starts_with(prefix)
-                    && name.ends_with(suffix)
-                    && name.len() >= prefix.len() + suffix.len()
-                {
-                    out.push(p);
-                }
-            }
-        }
+    for p in rd.flatten().map(|e| e.path()).filter(|p| p.is_file()) {
+        if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(prefix) && n.ends_with(suffix) && n.len() >= prefix.len() + suffix.len()) { out.push(p); }
     }
 }
 
+#[rustfmt::skip]
 fn extract_artifact_specs(map: &serde_yaml::Mapping) -> Vec<String> {
     match map.get(serde_yaml::Value::String("artifact".to_string())) {
         Some(serde_yaml::Value::String(s)) if !s.trim().is_empty() => vec![s.trim().to_string()],
-        Some(serde_yaml::Value::Sequence(seq)) => seq
-            .iter()
-            .filter_map(|i| i.as_str().map(str::trim).filter(|s| !s.is_empty()))
-            .map(ToString::to_string)
-            .collect(),
+        Some(serde_yaml::Value::Sequence(seq)) => seq.iter().filter_map(|i| i.as_str().map(str::trim).filter(|s| !s.is_empty())).map(ToString::to_string).collect(),
         _ => Vec::new(),
     }
 }
