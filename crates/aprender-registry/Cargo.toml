@@ -16,7 +16,6 @@ readme = "README.md"
 batuta-common = { workspace = true }
 # Error handling
 thiserror = "2"
-anyhow = "1"
 
 # Content-addressed storage
 blake3 = "1"
@@ -28,7 +27,6 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
-rmp-serde = "1"
 
 # Time
 chrono = { version = "0.4", features = ["serde"] }
@@ -43,7 +41,7 @@ zstd = { version = "0.14", optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
 
 # Ecosystem integration
-aprender = { path = "../aprender-core", version = "0.81.0", package = "aprender-core", optional = true }
+aprender = { path = "../aprender-core", version = "0.82.0", package = "aprender-core", optional = true }
 alimentar = { workspace = true, optional = true }
 
 # HTTP client (optional)

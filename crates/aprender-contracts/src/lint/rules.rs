@@ -267,6 +267,13 @@ pub static RULES: &[LintRule] = &[
         effort_minutes: 10,
     },
     LintRule {
+        id: "PV-AXM-03",
+        category: RuleCategory::Validate,
+        default_severity: RuleSeverity::Error,
+        description: "Spec-vs-proof isolation violation (YAML primary impl in tests/ or Lean spec importing Proofs/Challenge)",
+        effort_minutes: 15,
+    },
+    LintRule {
         id: "PV-AXM-05",
         category: RuleCategory::Enforcement,
         default_severity: RuleSeverity::Error,

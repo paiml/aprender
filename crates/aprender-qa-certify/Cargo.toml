@@ -13,7 +13,6 @@ publish = false  # Internal QA harness; reached through `apr qa`, not `cargo add
 clap = { workspace = true }
 thiserror.workspace = true
 chrono.workspace = true
-serde = { workspace = true, features = ["derive"] }
 
 [build-dependencies]
 aprender-build-sha = { workspace = true }  # #4219: APR_GIT_SHA for --version

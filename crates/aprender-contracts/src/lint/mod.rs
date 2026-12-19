@@ -32,6 +32,7 @@ pub mod sarif;
 pub mod shapes_gate;
 pub mod sigma_gate;
 pub mod sigma_symbols;
+pub mod spec_isolation_gate;
 mod strict_test_binding;
 pub mod subsumption;
 pub mod tbox_gate;
@@ -1146,14 +1147,24 @@ pub fn run_named_gate_with(
                 findings,
             }
         }
+        spec_isolation_gate::GATE => {
+            let lean = spec_isolation_gate::resolve_lean_dir(contract_dir);
+            let (res, findings) =
+                spec_isolation_gate::run_spec_isolation_gate(contract_dir, Some(&lean));
+            NamedGateOutcome::Ran {
+                result: Box::new(res),
+                findings,
+            }
+        }
         _ => NamedGateOutcome::UnknownGate,
     }
 }
 
 /// The gate names `--gate` computes alone, for the refusal message.
-pub const NAMED_GATES: [&str; 17] = [
+pub const NAMED_GATES: [&str; 18] = [
     references_gate::GATE,
     unlinked_contract_gate::GATE,
+    spec_isolation_gate::GATE,
     vacuous_macros_gate::GATE,
     bindings_gate::GATE,
     refinement_gate::GATE,

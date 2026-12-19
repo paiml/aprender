@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "apr-cli"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "anyhow",
  "aprender-bio",
@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "apr-format"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-legacy-codec",
  "cargo_metadata",
@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "aprender"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "apr-cli",
  "aprender-core",
@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-bench-compute"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-core",
  "criterion 0.7.0",
@@ -364,7 +364,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-bench-tokenizer"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-core",
  "criterion 0.7.0",
@@ -373,21 +373,21 @@ dependencies = [
 
 [[package]]
 name = "aprender-bio"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "aprender-build-sha"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "aprender-cbtop"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-common",
@@ -410,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-cgp"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "anyhow",
  "aprender-build-sha",
@@ -427,7 +427,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-ci-tools"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-rollup",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-common"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "clap",
  "lz4_flex 0.14.0",
@@ -452,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-compute"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "anyhow",
  "aprender-contracts",
@@ -501,7 +501,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-compute-xtask"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "anyhow",
  "aprender-build-sha",
@@ -515,7 +515,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-contracts"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-contracts-macros",
  "blake3",
@@ -535,7 +535,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-contracts-cli"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-common",
@@ -554,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-contracts-macros"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -564,7 +564,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-contrastive-data"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-contracts-macros",
  "aprender-rand",
@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-core"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aes-gcm",
  "alsa",
@@ -633,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-cuda-edge"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-gpu",
  "proptest",
@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-cupti"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "bindgen",
  "libc",
@@ -652,7 +652,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-data"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aes-gcm",
  "aprender-build-sha",
@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-db"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "anyhow",
  "aprender-build-sha",
@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-decide"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-contracts-macros",
  "aprender-core",
@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-distribute"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-compute",
  "aprender-db",
@@ -799,7 +799,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-explain"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-gpu",
@@ -818,7 +818,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-fft"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-gemm-codegen"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-gpu"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-common",
  "aprender-simulate",
@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-graph"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "anyhow",
  "aprender-compute",
@@ -874,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-image"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
@@ -883,14 +883,14 @@ dependencies = [
 
 [[package]]
 name = "aprender-legacy-codec"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "aprender-mcp"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "inventory",
  "jsonschema",
@@ -903,11 +903,10 @@ dependencies = [
 
 [[package]]
 name = "aprender-monte-carlo"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender",
  "assert_cmd",
- "chrono",
  "clap",
  "criterion 0.7.0",
  "csv",
@@ -922,7 +921,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-notebook"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "serde",
  "serde-saphyr",
@@ -935,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-orchestrate"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "anyhow",
  "aprender-build-sha",
@@ -1006,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-cli"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-contracts",
@@ -1022,7 +1021,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-core"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-contracts",
  "aprender-contracts-macros",
@@ -1036,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-layout"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-present-core",
  "criterion 0.7.0",
@@ -1047,7 +1046,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-lib"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-contracts",
  "aprender-legacy-codec",
@@ -1078,7 +1077,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-terminal"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-contracts",
@@ -1100,7 +1099,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-test"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-present-core",
  "aprender-present-test-macros",
@@ -1111,7 +1110,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-test-macros"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1120,7 +1119,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-widgets"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-present-core",
  "aprender-present-yaml",
@@ -1132,7 +1131,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-yaml"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-present-core",
  "proptest",
@@ -1143,7 +1142,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-profile"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "addr2line 0.25.1",
  "anyhow",
@@ -1196,7 +1195,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-profile-core"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "hex",
  "serde",
@@ -1206,7 +1205,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-ptx-debug"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "clap",
@@ -1216,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-pv-grade"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-contracts",
  "serde",
@@ -1228,19 +1227,18 @@ dependencies = [
 
 [[package]]
 name = "aprender-qa-certify"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "chrono",
  "clap",
  "proptest",
- "serde",
  "thiserror 2.0.18",
 ]
 
 [[package]]
 name = "aprender-qa-cli"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-qa-certify",
@@ -1260,10 +1258,8 @@ dependencies = [
 
 [[package]]
 name = "aprender-qa-gen"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
- "anyhow",
- "chrono",
  "hex",
  "proptest",
  "safetensors 0.4.5",
@@ -1277,13 +1273,11 @@ dependencies = [
 
 [[package]]
 name = "aprender-qa-report"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
- "anyhow",
  "aprender-qa-gen",
  "aprender-qa-runner",
  "chrono",
- "colored",
  "csv",
  "proptest",
  "serde",
@@ -1295,9 +1289,8 @@ dependencies = [
 
 [[package]]
 name = "aprender-qa-runner"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
- "anyhow",
  "aprender-qa-gen",
  "aprender-test-lib",
  "chrono",
@@ -1307,7 +1300,6 @@ dependencies = [
  "proptest",
  "rayon",
  "regex",
- "safetensors 0.4.5",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -1320,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-quant"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "half",
  "serde_json",
@@ -1328,10 +1320,9 @@ dependencies = [
 
 [[package]]
 name = "aprender-rag"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-common",
- "aprender-compute",
  "aprender-contracts",
  "aprender-legacy-codec",
  "aprender-serve",
@@ -1357,7 +1348,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-rag-cli"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "anyhow",
  "aprender-build-sha",
@@ -1378,7 +1369,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-rand"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
@@ -1386,9 +1377,8 @@ dependencies = [
 
 [[package]]
 name = "aprender-registry"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
- "anyhow",
  "aprender-common",
  "aprender-core",
  "aprender-data",
@@ -1403,7 +1393,6 @@ dependencies = [
  "proptest",
  "rand 0.9.4",
  "reqwest 0.12.28",
- "rmp-serde",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1417,7 +1406,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-review-experiment"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "half",
  "regex",
@@ -1431,21 +1420,21 @@ dependencies = [
 
 [[package]]
 name = "aprender-rollup"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "aprender-scene-ir"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "aprender-serve"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "anyhow",
  "approx",
@@ -1520,7 +1509,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-shell"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-core",
  "criterion 0.7.0",
@@ -1534,7 +1523,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-simbake"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "base64 0.23.1",
  "roxmltree 0.21.1",
@@ -1544,7 +1533,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-simulate"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-contracts",
@@ -1589,7 +1578,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-simulate-webgl"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-simulate",
  "aprender-test-lib",
@@ -1602,7 +1591,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-solve"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "criterion 0.7.0",
  "half",
@@ -1611,7 +1600,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-sparse"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
@@ -1619,7 +1608,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-tensor"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "criterion 0.7.0",
  "proptest",
@@ -1627,7 +1616,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-test-cli"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-test-lib",
@@ -1649,16 +1638,13 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
- "tokio-tungstenite 0.24.0",
- "tower 0.5.3",
  "tower-http",
 ]
 
 [[package]]
 name = "aprender-test-derive"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
- "proc-macro2",
  "quote",
  "syn 2.0.118",
  "trybuild",
@@ -1666,7 +1652,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-test-js-gen"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "blake3",
  "pretty_assertions",
@@ -1681,7 +1667,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-test-lib"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-compute",
  "aprender-legacy-codec",
@@ -1726,7 +1712,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-test-showcase"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-present-terminal",
  "aprender-test-lib",
@@ -1735,7 +1721,6 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "thiserror 2.0.18",
  "tokio",
  "wasm-bindgen",
  "web-sys",
@@ -1743,7 +1728,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-train"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "approx",
  "aprender-common",
@@ -1792,7 +1777,6 @@ dependencies = [
  "reqwest 0.12.28",
  "rusqlite",
  "safetensors 0.7.0",
- "schemars 0.8.22",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -1813,7 +1797,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-train-bench"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-train",
@@ -1826,14 +1810,12 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.18",
 ]
 
 [[package]]
 name = "aprender-train-common"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
- "aprender-common",
  "aprender-viz",
  "clap",
  "proptest",
@@ -1844,7 +1826,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-train-distill"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-train",
@@ -1865,7 +1847,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-train-inspect"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-train",
@@ -1874,15 +1856,13 @@ dependencies = [
  "clap",
  "predicates",
  "proptest",
- "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.18",
 ]
 
 [[package]]
 name = "aprender-train-lora"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-train",
@@ -1891,7 +1871,6 @@ dependencies = [
  "clap",
  "predicates",
  "proptest",
- "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
@@ -1899,7 +1878,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-train-protocol"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-contracts",
  "serde",
@@ -1909,7 +1888,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-train-shell"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-train",
@@ -1925,10 +1904,9 @@ dependencies = [
 
 [[package]]
 name = "aprender-train-wasm"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "proptest",
- "serde",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-test",
@@ -1936,7 +1914,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-tsp"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender",
  "assert_cmd",
@@ -1951,7 +1929,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-update"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "flate2",
  "semver",
@@ -1965,7 +1943,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-verify"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "chrono",
  "criterion 0.5.1",
@@ -1977,10 +1955,9 @@ dependencies = [
 
 [[package]]
 name = "aprender-verify-ml"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
- "aprender-compute",
  "aprender-core",
  "aprender-profile",
  "aprender-train",
@@ -2009,7 +1986,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-viz"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "approx",
  "aprender-common",
@@ -2050,7 +2027,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-zram"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-zram-adaptive",
  "aprender-zram-core",
@@ -2060,7 +2037,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-zram-adaptive"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-zram-core",
  "proptest",
@@ -2068,19 +2045,18 @@ dependencies = [
 
 [[package]]
 name = "aprender-zram-cli"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-zram-core",
  "clap",
  "serde",
  "serde_json",
- "thiserror 2.0.18",
 ]
 
 [[package]]
 name = "aprender-zram-core"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-gpu",
  "criterion 0.7.0",
@@ -2092,7 +2068,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-zram-generator"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "clap",
@@ -11021,18 +10997,6 @@ dependencies = [
 
 [[package]]
 name = "schemars"
-version = "0.8.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3fbf2ae1b8bc8e02df939598064d22402220cd5bbcca1c76f7d6a310974d5615"
-dependencies = [
- "dyn-clone",
- "schemars_derive",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "schemars"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4cd191f9397d57d581cddd31014772520aa448f65ef991055d7f61582c65165f"
@@ -11053,18 +11017,6 @@ dependencies = [
  "ref-cast",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "schemars_derive"
-version = "0.8.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32e265784ad618884abaea0600a9adf15393368d840e0222d101a072f3f7534d"
-dependencies = [
- "proc-macro2",
- "quote",
- "serde_derive_internals",
- "syn 2.0.118",
 ]
 
 [[package]]
@@ -11184,17 +11136,6 @@ name = "serde_derive"
 version = "1.0.228"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.118",
-]
-
-[[package]]
-name = "serde_derive_internals"
-version = "0.29.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18d26a20a969b9e3fdf2fc2d9f21eda6c40e2de84c9408bb5d3b05d499aae711"
 dependencies = [
  "proc-macro2",
  "quote",

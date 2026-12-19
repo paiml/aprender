@@ -152,6 +152,9 @@ pub mod monitor;
 #[cfg(feature = "cuda")]
 pub mod ptx;
 
+/// MHW-DIST-03: Optional zero-SDK `dlopen("libnccl.so.2" / "librccl.so")` AllReduce fast-path
+/// probe for homogeneous NVLink/PCIe multi-GPU TP (keeps `aprender-distribute` `#![deny(unsafe_code)]`).
+pub mod collective_dlopen;
 pub mod error;
 /// Error types for trueno-gpu operations
 /// Launch budget validation — the executable form of
@@ -159,12 +162,20 @@ pub mod error;
 /// Deliberately NOT under `driver` (which is `#[cfg(feature = "cuda")]` in its
 /// entirety): the policy is pure, so its case table runs in the required check.
 pub mod launch_budget;
+/// MHW-ROCM-01: Pure-CPU AMD ROCm/HIP planner, Wave32/64 architecture classifier,
+/// HSACO disk cache key, and zero-SDK `dlopen` soname probe.
+pub mod rocm;
+pub mod rocm_gdn_moe;
+pub mod rocm_norm_rope_swiglu;
+/// MHW-ROCM-02a: Wave32/Wave64 compile-time branching HIP `Q4_K` GEMV kernel & launch planner.
+pub mod rocm_q4k_gemv;
 
 /// E2E visual testing framework for GPU kernels
 pub mod testing;
 
 pub use error::{GpuError, Result};
 pub use monitor::{cuda_device_count, cuda_monitoring_available, CudaDeviceInfo, CudaMemoryInfo};
+pub mod rocm_q8_0_gemv;
 
 // NOTE: ComputeBrick is available from the trueno crate, not trueno-gpu
 // This is because trueno optionally depends on trueno-gpu (not vice versa)
