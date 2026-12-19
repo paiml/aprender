@@ -324,33 +324,18 @@ pub(crate) fn wgpu_parity_passes(cos: f32, cpu_top1: u32, wgpu_top1: u32) -> boo
     cos.is_finite() && cos >= 0.999 && cpu_top1 == wgpu_top1
 }
 
-/// Pure step verdict for [`wgpu_parity_probe`], returning `Err` on parity failure.
-pub(crate) fn wgpu_check_step_parity(
-    cos: f32,
-    cpu_top1: u32,
-    wgpu_top1: u32,
-    step: usize,
-    steps: usize,
-) -> std::result::Result<(), String> {
+pub(crate) fn wgpu_check_step_parity(cos: f32, cpu_top1: u32, wgpu_top1: u32, step: usize, steps: usize) -> std::result::Result<(), String> {
     if wgpu_parity_passes(cos, cpu_top1, wgpu_top1) {
         Ok(())
     } else {
-        Err(format!(
-            "wgpu parity gate: cosine={cos:.6} < 0.999 or top1 mismatch ({wgpu_top1} vs {cpu_top1}) at step {}/{}",
-            step + 1,
-            steps
-        ))
+        Err(format!("wgpu parity gate: cosine={cos:.6} < 0.999 or top1 mismatch ({wgpu_top1} vs {cpu_top1}) at step {}/{}", step + 1, steps))
     }
 }
 
-/// Execute `steps` parity probe iterations, returning early on the first failing step.
-pub(crate) fn wgpu_run_parity_loop<F>(
-    steps: usize,
-    mut step_fn: F,
-) -> std::result::Result<(), String>
-where
-    F: FnMut(usize) -> std::result::Result<(f32, u32, u32), String>,
-{
+pub(crate) fn wgpu_gate_accepts(verdict: std::result::Result<(), String>) -> Option<()> { verdict.ok() }
+
+pub(crate) fn wgpu_run_parity_loop<F>(steps: usize, mut step_fn: F) -> std::result::Result<(), String>
+where F: FnMut(usize) -> std::result::Result<(f32, u32, u32), String> {
     for step in 0..steps {
         let (cos, cpu_top1, wgpu_top1) = step_fn(step)?;
         wgpu_check_step_parity(cos, cpu_top1, wgpu_top1, step, steps)?;
@@ -933,7 +918,7 @@ fn try_apr_wgpu_inference(
     //
     // See contracts/apr-cpu-vs-gpu-output-parity-v1.yaml § FALSIFY-CPU-GPU-006
     // (multi_step_parity_gate) for the formal invariant.
-    wgpu_parity_probe(&model, &fwd, &head, *input_tokens.first().unwrap_or(&0)).ok()?;
+    wgpu_gate_accepts(wgpu_parity_probe(&model, &fwd, &head, *input_tokens.first().unwrap_or(&0)))?;
 
     let model_load_ms = load_start.elapsed().as_millis() as f64;
 
