@@ -94,7 +94,8 @@ YAML
     printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":0.884,"top1_match":true,"speedup_vs_llama_cpp":1.25}\n' "$sha" >"$d/mut-cos.json"
     printf '{"backend":"metal","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"mini","fallback_used":true,"cosine":0.9999,"top1_match":true,"speedup_vs_llama_cpp":1.30}\n' "$sha" >"$d/mut-fb.json"
     printf '{"backend":"wgpu","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"offline","fallback_used":false,"not_run_reason":"skipped required silicon"}\n' "$sha" >"$d/mut-req.json"
-    printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":"0.999\" . <evil> <p> \"x","top1_match":true,"speedup_vs_llama_cpp":1.25}\n' "$sha" >"$d/mut-inj.json"
+    printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":"0.999\\" . <evil> <p> \\"x","top1_match":true,"speedup_vs_llama_cpp":1.25}\n' "$sha" >"$d/mut-inj.json"
+    jq -e . "$d/mut-inj.json" >/dev/null || { echo "SELF-TEST FAIL: mut-inj.json must be valid JSON" >&2; return 1; }
     : >"$d/empty.nt"
 
     emit_nt "$nt" "$d/pass.json" "$d/notrun.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
