@@ -83,6 +83,17 @@ fn test_plan_q8_gemv2_launch_threshold_and_guards() {
         plan_q8_gemv2_launch(48, 32, 4096, 48, 48, 32, 32).unwrap_err(),
         "q8_gemv2 invalid k/n dims"
     );
+    // Exact MAX_Q8_K boundary: k=4_042_322_144 is Ok, k=4_042_322_176 (+32) is Err
+    assert!(plan_q8_gemv2_launch(
+        4_042_322_144,
+        1,
+        4_294_967_278,
+        4_042_322_144,
+        4_042_322_144,
+        1,
+        1
+    )
+    .is_ok());
     assert_eq!(
         plan_q8_gemv2_launch(4_042_322_176, 1, usize::MAX, usize::MAX, usize::MAX, 1, 1)
             .unwrap_err(),
