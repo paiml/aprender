@@ -49,11 +49,15 @@ pub enum Reason {
     /// test over the reasons would silently merge them. That is the defect class this repository keeps
     /// paying for; the name says what happened instead.
     WrongCorpus,
+    /// PV-ENT-04: an unapproved `#[trusted]` or foreign axiom was encountered.
+    UnapprovedAxiom,
+    /// PV-ENT-04: result relied on a warm cache hit (`trust.clean == false`) when cold recheck was required.
+    UncleanCache,
 }
 
 impl Reason {
     /// Every reason, in lattice order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::NotRun,
         Self::Skip,
         Self::Report,
@@ -70,6 +74,8 @@ impl Reason {
         Self::ExtractorMissing,
         Self::Prose,
         Self::WrongCorpus,
+        Self::UnapprovedAxiom,
+        Self::UncleanCache,
     ];
 }
 
@@ -214,7 +220,7 @@ mod tests {
     #[test]
     fn eighteen_elements_in_lattice_order() {
         let all = Verdict::all();
-        assert_eq!(all.len(), 18);
+        assert_eq!(all.len(), 20);
         assert!(
             all.windows(2).all(|w| w[0] < w[1]),
             "Fail < Unknown(NotRun) < … < Unknown(WrongCorpus) < Pass"
@@ -280,7 +286,7 @@ mod tests {
         assert_eq!(Verdict::Unknown(Reason::Skip).to_string(), "Unknown(Skip)");
         let spellings: std::collections::HashSet<String> =
             Verdict::all().iter().map(ToString::to_string).collect();
-        assert_eq!(spellings.len(), 18, "no two elements share a spelling");
+        assert_eq!(spellings.len(), 20, "no two elements share a spelling");
         assert_eq!(
             serde_json::to_string(&Verdict::Unknown(Reason::NotArmed))
                 .ok()

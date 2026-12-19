@@ -15,6 +15,7 @@
 
 pub mod arming;
 pub mod capability_cells;
+pub mod certificate;
 pub mod extract;
 pub mod liskov;
 pub mod measured_sets;
