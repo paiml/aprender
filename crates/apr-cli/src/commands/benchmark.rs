@@ -150,6 +150,12 @@ pub(crate) const fn qwen4_cuda_notice(use_cuda: bool, quiet: bool) -> Option<&'s
     }
 }
 
+pub(crate) fn log_qwen4_cuda_notice(use_cuda: bool, quiet: bool, mut emit: impl FnMut(&str)) {
+    if let Some(msg) = qwen4_cuda_notice(use_cuda, quiet) {
+        emit(msg);
+    }
+}
+
 /// #9100 / Q4-VERB-04: bench a `qwen4exp` split/single GGUF via `Qwen4SplitReader` + `Qwen4CpuRunner`.
 #[cfg(feature = "inference")]
 fn run_qwen4_benchmark(
@@ -159,9 +165,7 @@ fn run_qwen4_benchmark(
     start: Instant,
     tracer: &TracerImpl,
 ) -> Result<BenchResult> {
-    if let Some(msg) = qwen4_cuda_notice(use_cuda, config.quiet) {
-        eprintln!("{}", msg.yellow());
-    }
+    log_qwen4_cuda_notice(use_cuda, config.quiet, |msg| eprintln!("{}", msg.yellow()));
     let mut session = crate::commands::qwen4_run::Qwen4CpuSession::open(path)?;
     bench_log_ready(config, start.elapsed(), " (qwen4exp CPU split-GGUF)");
     let max_toks = config.max_tokens.min(128);

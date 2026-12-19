@@ -152,9 +152,29 @@ pub(crate) fn load_qwen35_session_with<M, S, E: std::fmt::Display>(
         .map_err(|e| CliError::ValidationFailed(format!("Qwen3.5 hybrid: {e}")))
 }
 
+#[cfg(feature = "inference")]
+pub(crate) trait Qwen35EvalSession {
+    fn notices(&self) -> &[String];
+    fn on_gpu(&self) -> bool;
+    fn score_tokens(&mut self, tokens: &[u32]) -> Result<(f32, f32)>;
+}
+
+#[cfg(feature = "inference")]
+impl Qwen35EvalSession for realizar::gguf::qwen35_session::Qwen35Session {
+    fn notices(&self) -> &[String] {
+        self.notices()
+    }
+    fn on_gpu(&self) -> bool {
+        self.on_gpu()
+    }
+    fn score_tokens(&mut self, tokens: &[u32]) -> Result<(f32, f32)> {
+        super::session_perplexity(self, tokens)
+    }
+}
+
 /// #4270 / Q4-VERB-04: perplexity of a Qwen3.5 hybrid GGUF through `Qwen35Session::score`.
 #[cfg(feature = "inference")]
-fn run_qwen35_session_evaluation(
+pub(crate) fn run_qwen35_session_evaluation(
     mapped: &realizar::gguf::MappedGGUFModel,
     config: &EvalConfig,
     json: bool,
@@ -170,15 +190,12 @@ fn run_qwen35_session_evaluation(
 }
 
 #[cfg(feature = "inference")]
-pub(crate) fn run_qwen35_session_evaluation_with<E: std::fmt::Display>(
+pub(crate) fn run_qwen35_session_evaluation_with<S: Qwen35EvalSession, E: std::fmt::Display>(
     mapped: &realizar::gguf::MappedGGUFModel,
     config: &EvalConfig,
     json: bool,
     start: Instant,
-    load: impl FnOnce(
-        &realizar::gguf::MappedGGUFModel,
-        bool,
-    ) -> std::result::Result<realizar::gguf::qwen35_session::Qwen35Session, E>,
+    load: impl FnOnce(&realizar::gguf::MappedGGUFModel, bool) -> std::result::Result<S, E>,
 ) -> Result<EvalResult> {
     let say = |m: &str| {
         if json {
@@ -216,7 +233,7 @@ pub(crate) fn run_qwen35_session_evaluation_with<E: std::fmt::Display>(
     );
 
     let eval_start = Instant::now();
-    let (perplexity, cross_entropy) = super::session_perplexity(&mut session, &tokens)?;
+    let (perplexity, cross_entropy) = session.score_tokens(&tokens)?;
     let eval_time = eval_start.elapsed();
     Ok(EvalResult {
         perplexity,
