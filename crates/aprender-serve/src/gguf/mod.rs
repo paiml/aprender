@@ -43,6 +43,7 @@ mod cuda;
 mod cuda_model;
 /// #3432: the one ggml `type_traits` table (block size + bytes per block).
 pub mod ggml_type_table;
+pub mod hybrid_backend;
 mod inference;
 pub use inference::wasm_simd_attn::{kv_attention_head_f32, kv_axpy_f32, kv_dot_f32};
 mod inference_types;
@@ -105,6 +106,9 @@ pub use cuda::{
 pub(crate) use cuda::select_batched_token;
 #[cfg(feature = "cuda")]
 pub use cuda_model::*;
+pub use hybrid_backend::{
+    ExpertResidency, HybridModelFootprint, HybridPlacementPlan, OwnedQuantizedModelHybrid,
+};
 pub use model::*;
 // PMAT-785: single-source-of-truth GPU quant whitelist predicate, shared between
 // the primary `apr run`/`apr serve` gate (infer::is_legacy_gguf_quant) and the
