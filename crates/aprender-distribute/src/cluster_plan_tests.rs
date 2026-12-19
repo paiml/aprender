@@ -1,0 +1,88 @@
+//! MHW-DIST-01 unit tests: asymmetric PP layer split, TCP-TP refusal, and CRC32C wire framing.
+
+use super::{
+    crc32c_checksum, ActivationDtype, ActivationFrameHeader, ClusterNode, DistributedClusterPlan,
+    Interconnect, ParallelStrategy,
+};
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+#[test]
+fn mhw_dist_01_asymmetric_pp_splits_lambda_and_gx10_proportionally() {
+    let nodes = vec![
+        ClusterNode { host: "lambda-labs".into(), usable_vram_bytes: 24 * GIB },
+        ClusterNode { host: "gx10".into(), usable_vram_bytes: 128 * GIB },
+    ];
+    let plan = DistributedClusterPlan::build(
+        &nodes,
+        40,
+        ParallelStrategy::Pipeline,
+        Interconnect::TcpLan,
+        false,
+    )
+    .expect("asymmetric PP over LAN must succeed");
+    assert_eq!(plan.stages.len(), 2);
+    assert_eq!(plan.stages[0].layer_start, 0);
+    // 24 / (24+128) * 40 = 6.31 -> 6 layers on 24 GB RTX 4090, 34 layers on 128 GB GB10
+    assert_eq!(plan.stages[0].layer_end, 6);
+    assert_eq!(plan.stages[1].layer_start, 6);
+    assert_eq!(plan.stages[1].layer_end, 40);
+}
+
+#[test]
+fn mhw_dist_01_refuses_tcp_tp_unless_explicitly_overridden() {
+    let nodes = vec![
+        ClusterNode { host: "n0".into(), usable_vram_bytes: 24 * GIB },
+        ClusterNode { host: "n1".into(), usable_vram_bytes: 24 * GIB },
+    ];
+    assert!(DistributedClusterPlan::build(
+        &nodes,
+        32,
+        ParallelStrategy::Tensor,
+        Interconnect::TcpLan,
+        false,
+    )
+    .is_err());
+    // Explicit override succeeds
+    assert!(DistributedClusterPlan::build(
+        &nodes,
+        32,
+        ParallelStrategy::Tensor,
+        Interconnect::TcpLan,
+        true,
+    )
+    .is_ok());
+    // NVLink TP succeeds without override
+    assert!(DistributedClusterPlan::build(
+        &nodes,
+        32,
+        ParallelStrategy::Tensor,
+        Interconnect::NvLink,
+        false,
+    )
+    .is_ok());
+}
+
+#[test]
+fn mhw_dist_01_wire_frame_roundtrip_and_crc32c_tamper_detection() {
+    // Standard RFC 3720 / Castagnoli check vector: crc32c("123456789") == 0xE3069283
+    assert_eq!(crc32c_checksum(b"123456789"), 0xE306_9283);
+
+    let payload = vec![0x3Cu8, 0x00, 0x40, 0x00, 0x42, 0x00, 0x44, 0x00];
+    let hdr = ActivationFrameHeader {
+        dtype: ActivationDtype::Bf16,
+        stage_id: 1,
+        seq_pos: 42,
+        payload_len: payload.len() as u32,
+        crc32c: crc32c_checksum(&payload),
+    };
+    let wire = hdr.encode();
+    let decoded = ActivationFrameHeader::decode_and_verify(&wire, &payload)
+        .expect("valid activation frame must decode");
+    assert_eq!(decoded, hdr);
+
+    // Flip 1 bit in payload -> CRC32C must reject
+    let mut tampered = payload;
+    tampered[0] ^= 0x01;
+    assert!(ActivationFrameHeader::decode_and_verify(&wire, &tampered).is_err());
+}

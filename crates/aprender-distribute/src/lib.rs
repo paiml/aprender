@@ -79,6 +79,8 @@
 mod generated_contracts;
 
 pub mod checkpoint;
+/// MHW-DIST-01: Asymmetric Pipeline Parallelism planner & CRC32C activation wire framing v1.
+pub mod cluster_plan;
 pub mod error;
 pub mod executor;
 // TOKIO, NOT `cpu`. #3176 proposed `#[cfg(feature = "cpu")]` and the intent is
