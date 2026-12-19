@@ -1,6 +1,9 @@
 //! MHW-WGPU-01 unit tests: parity predicate (>= 0.999 + top-1) and early-stop probe loop.
 
-use super::{wgpu_check_step_parity, wgpu_gate_accepts, wgpu_parity_passes, wgpu_run_parity_loop};
+use super::{
+    wgpu_check_step_parity, wgpu_gate_accepts, wgpu_parity_passes, wgpu_parse_parity_steps,
+    wgpu_run_parity_loop,
+};
 
 #[test]
 fn mhw_wgpu_01_parity_predicate_requires_0999_and_top1_match() {
@@ -13,6 +16,11 @@ fn mhw_wgpu_01_parity_predicate_requires_0999_and_top1_match() {
     assert!(!wgpu_parity_passes(f32::NEG_INFINITY, 42, 42));
     assert_eq!(wgpu_gate_accepts(Ok(())), Some(()));
     assert_eq!(wgpu_gate_accepts(Err("parity failed".into())), None);
+    assert_eq!(wgpu_parse_parity_steps(None), 3);
+    assert_eq!(wgpu_parse_parity_steps(Some("1")), 1);
+    assert_eq!(wgpu_parse_parity_steps(Some("16")), 16);
+    assert_eq!(wgpu_parse_parity_steps(Some("0")), 3);
+    assert_eq!(wgpu_parse_parity_steps(Some("17")), 3);
     assert!(wgpu_check_step_parity(0.999, 7, 7, 0, 3).is_ok());
     assert!(wgpu_check_step_parity(0.99, 7, 7, 0, 3).is_err());
     let step2_err = wgpu_check_step_parity(0.9999, 7, 8, 1, 3)

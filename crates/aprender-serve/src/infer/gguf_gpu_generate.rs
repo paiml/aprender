@@ -332,6 +332,10 @@ pub(crate) fn wgpu_check_step_parity(cos: f32, cpu_top1: u32, wgpu_top1: u32, st
     }
 }
 
+pub(crate) fn wgpu_parse_parity_steps(raw: Option<&str>) -> usize {
+    raw.and_then(|s| s.parse::<usize>().ok()).filter(|&n| (1..=16).contains(&n)).unwrap_or(3)
+}
+
 pub(crate) fn wgpu_gate_accepts(verdict: std::result::Result<(), String>) -> Option<()> { verdict.ok() }
 
 pub(crate) fn wgpu_run_parity_loop<F>(steps: usize, mut step_fn: F) -> std::result::Result<(), String>
@@ -350,12 +354,7 @@ fn wgpu_parity_probe(
     head: &WgpuLmHead<'_>,
     first_token: u32,
 ) -> std::result::Result<(), String> {
-    const MULTI_STEP_PROBE_DEFAULT: usize = 3;
-    let steps: usize = std::env::var("APR_WGPU_PARITY_STEPS")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .filter(|&n| (1..=16).contains(&n))
-        .unwrap_or(MULTI_STEP_PROBE_DEFAULT);
+    let steps = wgpu_parse_parity_steps(std::env::var("APR_WGPU_PARITY_STEPS").ok().as_deref());
 
     let probe_max_seq = steps + 1;
     let mut cpu_cache =
