@@ -241,6 +241,9 @@ fn catches_tests_mod_second_token_scalar_refs_seq_equations_list_paths_and_tab_i
     assert!(is_test_only_path("crates/foo/src/ops_tests.rs;"));
     assert!(is_test_only_path("crates/foo/src/ops_tests.rs."));
     assert!(is_test_only_path("(crates/foo/src/ops_tests.rs)"));
+    assert!(is_test_only_path("(tests/foo.rs)"));
+    assert!(is_test_only_path("(\"tests/foo.rs\")"));
+    assert!(is_test_only_path("crates/foo/src/ops_tests.rs)."));
     assert!(is_test_only_path("crates/foo/tests/bar.rs)."));
     assert!(is_test_only_path("\"tests/foo.rs\""));
     assert!(is_test_only_path("'tests/foo.rs'"));
