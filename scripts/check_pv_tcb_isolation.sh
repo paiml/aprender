@@ -14,33 +14,36 @@ check_metadata_stream() {
     return 2
   fi
   local report
-  report="$(printf '%s\n' "$json_text" | jq -r --arg name "$TARGET_PKG" --arg pat "$FORBIDDEN_REGEX" '
+  report="$(printf '%s\n' "$json_text" | jq -rs --arg name "$TARGET_PKG" --arg pat "$FORBIDDEN_REGEX" '
     def norm: ascii_downcase | gsub("-"; "_");
-    (.packages | map({key: .id, value: .name}) | from_entries) as $names |
-    (.packages | map(select((.name | type == "string") and (.name | norm) == ($name | norm)) | .id)) as $roots |
-    if ($roots | length) == 0 then "EMPTY_ROOT"
-    else
-      (.resolve.nodes | map({key: .id, value: (.deps | map(.pkg))}) | from_entries) as $adj |
-      def walk($s; $q): if ($q|length)==0 then $s else ($q[0]) as $c | ($q[1:]) as $r |
-        if ($s|has($c)) then walk($s; $r) else walk($s+{($c):true}; $r+($adj[$c]//[])) end end;
-      (walk({}; $roots) | keys) as $nodes |
-      ($nodes | map(select(($names[.] | type) != "string"))) as $missing |
-      ($roots | map(select(($adj[.] | type) != "array"))) as $unres |
-      if ($missing | length) > 0 then "MISSING_PKG:" + ($missing | join(","))
-      elif ($unres | length) > 0 then "MISSING_RESOLVE:" + ($unres | join(","))
-      elif ($nodes | length) < 2 then "SMALL_CLOSURE"
+    if length != 1 or (.[0] | type) != "object" then "BAD_DOC"
+    else .[0] |
+      if (.packages | type) != "array" or (.resolve.nodes | type) != "array" then "BAD_SCHEMA"
+      elif (.packages | any((.id | type) != "string" or (.name | type) != "string")) then "BAD_PKG"
       else
-        ($nodes | map($names[.] | norm) | map(select(test($pat)))) as $bad |
-        if ($bad | length) > 0 then "BAD:" + ($bad | join(","))
-        else "OK:" + (($nodes | length) | tostring)
+        (.packages | map({key: .id, value: .name}) | from_entries) as $names |
+        (.packages | map(select((.name | norm) == ($name | norm)) | .id)) as $roots |
+        if ($roots | length) == 0 then "EMPTY_ROOT"
+        else
+          (.resolve.nodes | map({key: .id, value: (.deps | map(.pkg))}) | from_entries) as $adj |
+          def walk($s; $q): if ($q|length)==0 then $s else ($q[0]) as $c | ($q[1:]) as $r |
+            if ($s|has($c)) then walk($s; $r) else walk($s+{($c):true}; $r+($adj[$c]//[])) end end;
+          (walk({}; $roots) | keys) as $nodes |
+          if ($nodes | any(($names[.] | type) != "string")) then "MISSING_PKG"
+          elif ($nodes | any(($adj[.] | type) != "array")) then "MISSING_RESOLVE"
+          elif ($nodes | length) < 2 then "SMALL_CLOSURE"
+          else
+            ($nodes | map($names[.] | norm) | map(select(test($pat)))) as $bad |
+            if ($bad | length) > 0 then "BAD:" + ($bad | join(","))
+            else "OK:" + (($nodes | length) | tostring)
+            end
+          end
         end
       end
     end')"
-  case "$report" in
-    OK:*) echo "PASS: PV-ENT-04 TCB isolation verified (${report#OK:} nodes, 0 forbidden Tier-2 deps)" ;;
-    BAD:*) echo "FAIL: PV-ENT-04 TCB isolation violated by: ${report#BAD:}" >&2; return 1 ;;
-    *) echo "FAIL: anti-vacuity — $report" >&2; return 2 ;;
-  esac
+  if [[ "$report" =~ ^OK:[0-9]+$ ]]; then echo "PASS: PV-ENT-04 TCB isolation verified (${report#OK:} nodes, 0 forbidden Tier-2 deps)"
+  elif [[ "$report" == BAD:* ]]; then echo "FAIL: PV-ENT-04 TCB isolation violated by: ${report#BAD:}" >&2; return 1
+  else echo "FAIL: anti-vacuity — $report" >&2; return 2; fi
 }
 
 run_self_test() {
@@ -60,10 +63,12 @@ run_self_test() {
     '{"packages":[{"id":"a1","name":"aprender-contracts"},{"id":"a2","name":"aprender-contracts"},{"id":"b","name":"sha2"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a1","deps":[{"pkg":"b"}]},{"id":"a2","deps":[{"pkg":"w"}]},{"id":"b","deps":[]},{"id":"w","deps":[]}]}}' \
     '{"packages":[{"id":"a1","name":"aprender-contracts"},{"id":"a2","name":"aprender_contracts"},{"id":"b","name":"sha2"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a1","deps":[{"pkg":"b"}]},{"id":"a2","deps":[{"pkg":"w"}]},{"id":"b","deps":[]},{"id":"w","deps":[]}]}}' \
     '{"packages":[{"id":"a","name":"aprender-contracts"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"ghost"}]},{"id":"ghost","deps":[]}]}}' \
+    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"m","name":"mid"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"m"}]}]}}' \
+    $'{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}\n{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
     '{"packages":[],"resolve":{"nodes":[]}}'; do
     ! printf '%s\n' "$bad_case" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: bad case passed: $bad_case" >&2; return 1; }
   done
-  echo "SELF-TEST PASS: all 14 TCB isolation cases verified"
+  echo "SELF-TEST PASS: all 16 TCB isolation cases verified"
 }
 
 main() {
