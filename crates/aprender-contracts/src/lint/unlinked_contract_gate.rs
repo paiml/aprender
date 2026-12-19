@@ -55,7 +55,6 @@ pub fn collect_contract_fns(src: &str, file: &str) -> Result<Vec<ContractFn>, St
     (depth > 0 && has_glob(t) && depth <= parents.len()).then(|| parents[parents.len() - depth].clone())
 }
 #[rustfmt::skip] fn collect_use_info(t: &syn::UseTree, in_std: bool, r: &mut CallerRefs) { if !in_std { if let Some(par) = resolve_glob_ancestor(t, &r.parents) { r.sc.imp.extend(par.imp); r.sc.ali.extend(par.ali); r.sc.std_m.extend(par.std_m); r.sc.std_g |= par.std_g; return; } } match t { syn::UseTree::Path(p) => collect_use_info(&p.tree, in_std || matches!(&*p.ident.to_string(), "std"|"core"|"alloc"), r), syn::UseTree::Name(n) => { if in_std { r.sc.std_m.insert(n.ident.to_string()); } else { r.sc.imp.insert(n.ident.to_string()); } } syn::UseTree::Glob(_) if in_std => { r.sc.std_g = true; } syn::UseTree::Rename(rn) => { if in_std { r.sc.std_m.insert(rn.rename.to_string()); } else { r.sc.imp.insert(rn.rename.to_string()); r.sc.ali.insert(rn.rename.to_string(), rn.ident.to_string()); } } syn::UseTree::Group(g) => g.items.iter().for_each(|i| collect_use_info(i, in_std, r)), _ => {} } }
-#[rustfmt::skip] fn is_single_colon_at(t: &[proc_macro2::TokenTree], i: usize) -> bool { matches!(t.get(i), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':') && !matches!(t.get(i + 1), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':') }
 #[rustfmt::skip]
 impl CallerRefs {
     fn extend(&mut self, o: Self) { self.bare.extend(o.bare); self.qualified.extend(o.qualified); self.methods.extend(o.methods); }
@@ -82,7 +81,7 @@ impl CallerRefs {
                 proc_macro2::TokenTree::Group(g) => { self.scan_tokens(g.stream()); prev = None; colons = 0; dot = false; in_std = false; }
                 proc_macro2::TokenTree::Punct(p) if p.as_char() == ':' => colons = colons.saturating_add(1),
                 proc_macro2::TokenTree::Punct(p) if p.as_char() == '.' => { dot = true; colons = 0; in_std = false; }
-                proc_macro2::TokenTree::Ident(id) => { let s = id.to_string(); self.record_tok(s.clone(), prev.as_deref(), colons, dot, &mut in_std, is_single_colon_at(&toks, i + 1)); prev = Some(s); colons = 0; dot = false; }
+                proc_macro2::TokenTree::Ident(id) => { let s = id.to_string(); let next_colon = matches!(toks.get(i + 1), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':'); self.record_tok(s.clone(), prev.as_deref(), colons, dot, &mut in_std, next_colon); prev = Some(s); colons = 0; dot = false; }
                 _ => { prev = None; colons = 0; dot = false; in_std = false; }
             }
         }

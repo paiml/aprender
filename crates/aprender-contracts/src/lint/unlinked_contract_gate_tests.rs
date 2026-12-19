@@ -817,12 +817,16 @@ impl Bar {
     #[contract("demo-v1", equation = "self_assoc")]
     pub fn init() -> i32 { 1 }
 }
+
+#[contract("demo-v1", equation = "path_root")]
+pub fn encode() -> i32 { 2 }
 "#,
     )
     .unwrap();
     // (1) `bodyless` has no default body -> must NOT be flagged (kills dropping n.default.is_some())
     // (2) `other.make()` is a method call, NOT `Foo::make()` -> `Foo::make` MUST stay unlinked (kills dropping cf.has_self &&)
     // (3) `Self::init()` inside `impl Bar` -> MUST link `Bar::init` (kills removing "Self" -> impl_ty)
+    // (4) `assert_eq!(encode::run(), 1)` -> `encode` is a path prefix, NOT a bare call, so `encode` MUST stay unlinked!
     std::fs::write(
         root.join("crates/demo/tests/reg_three.rs"),
         r#"
@@ -832,6 +836,7 @@ impl Bar {
 #[test]
 fn t() {
     let _ = other.make();
+    assert_eq!(encode::run(), 1);
 }
 "#,
     )
@@ -842,10 +847,11 @@ fn t() {
     let msgs: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
     assert_eq!(
         findings.len(),
-        1,
-        "only Foo::make should be unlinked: {msgs:?}"
+        2,
+        "only Foo::make and encode should be unlinked: {msgs:?}"
     );
-    assert!(msgs[0].contains("Foo::make"));
+    assert!(msgs.iter().any(|m| m.contains("Foo::make")));
+    assert!(msgs.iter().any(|m| m.contains("encode")));
     assert!(!msgs.iter().any(|m| m.contains("bodyless")));
     assert!(!msgs.iter().any(|m| m.contains("Bar::init")));
 }
