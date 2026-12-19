@@ -70,23 +70,23 @@ fn mhw_dist_04_fails_closed_on_wiring_stage_seq_and_empty_payload_errors() {
     let r0 = PipelineStageRunner::new(&plan, 0).expect("stage 0");
     let r1 = PipelineStageRunner::new(&plan, 1).expect("stage 1");
 
-    // Stage 0 wiring & empty-payload guards
-    assert!(r0.run_step(0, None, None, None, |_, x| Ok(x.to_vec())).is_err());
-    assert!(r0.run_step(0, None, None, Some(Vec::new()), |_, x| Ok(x.to_vec())).is_err());
-    assert!(r0.run_step(0, None, None, Some(vec![1]), |_, _| Ok(Vec::new())).is_err());
-    assert!(r0.run_step(0, None, None, Some(vec![1]), |_, x| Ok(x.to_vec())).is_err());
+    // Stage 0 missing initial_payload and missing downstream
+    let e_no_init = r0.run_step(0, None, None, None, |_, _| Ok(vec![9])).expect_err("no init");
+    assert!(e_no_init.contains("requires initial_payload"), "got: {e_no_init}");
+    let e_no_down =
+        r0.run_step(0, None, None, Some(vec![1]), |_, x| Ok(x.to_vec())).expect_err("no down");
+    assert!(e_no_down.contains("requires downstream"), "got: {e_no_down}");
 
-    // Stage 1 wiring guards
-    assert!(r1.run_step(0, None, None, Some(vec![1]), |_, x| Ok(x.to_vec())).is_err());
-    assert!(r1.run_step(0, None, None, None, |_, x| Ok(x.to_vec())).is_err());
+    // Stage 1 missing upstream
+    let e_no_up = r1.run_step(0, None, None, None, |_, x| Ok(x.to_vec())).expect_err("no up");
+    assert!(e_no_up.contains("requires upstream"), "got: {e_no_up}");
 
-    // Stage-0 with upstream, final-stage with downstream, and bad stage_id/seq_pos/empty frame
+    // Real sockets for F1-F4: valid downstream/upstream isolates each guard + exact Err message
     let zero: SocketAddr = "127.0.0.1:0".parse().expect("parse");
     let (l, a) = ActivationTransport::bind(zero).expect("bind");
     let srv = thread::spawn(move || {
         let mut s = ActivationTransport::accept(&l).expect("accept");
         s.set_read_timeout(Some(Duration::from_secs(2))).expect("timeout");
-        // Send wrong stage_id (2 instead of 0), wrong seq_pos (99 instead of 5), empty payload
         s.send_frame(&TransportFrame { stage_id: 2, seq_pos: 5, payload: vec![1] })
             .expect("send bad stage");
         s.send_frame(&TransportFrame { stage_id: 0, seq_pos: 99, payload: vec![1] })
@@ -99,19 +99,47 @@ fn mhw_dist_04_fails_closed_on_wiring_stage_seq_and_empty_payload_errors() {
     let mut cli = ActivationTransport::connect(a, Duration::from_secs(2)).expect("connect");
     cli.set_read_timeout(Some(Duration::from_secs(2))).expect("cli timeout");
 
-    // Stage 0 rejects upstream
-    assert!(r0.run_step(0, Some(&mut cli), None, Some(vec![1]), |_, x| Ok(x.to_vec())).is_err());
-    // Stage 1 rejects bad stage_id, bad seq_pos, empty payload
-    assert!(r1.run_step(5, Some(&mut cli), None, None, |_, x| Ok(x.to_vec())).is_err());
-    assert!(r1.run_step(5, Some(&mut cli), None, None, |_, x| Ok(x.to_vec())).is_err());
-    assert!(r1.run_step(5, Some(&mut cli), None, None, |_, x| Ok(x.to_vec())).is_err());
-    // Final stage rejects downstream transport
     let (l2, a2) = ActivationTransport::bind(zero).expect("bind2");
     let t2 = thread::spawn(move || ActivationTransport::accept(&l2));
     let mut dummy_down = ActivationTransport::connect(a2, Duration::from_secs(2)).expect("conn2");
-    assert!(r1
+
+    // F1: out.is_empty() isolated with valid downstream
+    let e_empty_out = r0
+        .run_step(0, None, Some(&mut dummy_down), Some(vec![1]), |_, _| Ok(Vec::new()))
+        .expect_err("empty out");
+    assert!(e_empty_out.contains("empty activation payload"), "got: {e_empty_out}");
+
+    // F4a: stage-0 empty initial_payload isolated with valid downstream + non-identity compute
+    let e_empty_in = r0
+        .run_step(0, None, Some(&mut dummy_down), Some(Vec::new()), |_, _| Ok(vec![99]))
+        .expect_err("empty init");
+    assert!(e_empty_in.contains("initial_payload must be non-empty"), "got: {e_empty_in}");
+
+    // F2: stage-0 upstream rejected even with valid downstream
+    let e_s0_up = r0
+        .run_step(0, Some(&mut cli), Some(&mut dummy_down), Some(vec![1]), |_, x| Ok(x.to_vec()))
+        .expect_err("s0 upstream");
+    assert!(e_s0_up.contains("must not have an upstream"), "got: {e_s0_up}");
+
+    // F3: stage-1 initial_payload rejected even with valid upstream
+    let e_s1_init = r1
+        .run_step(5, Some(&mut cli), None, Some(vec![1]), |_, x| Ok(x.to_vec()))
+        .expect_err("s1 init");
+    assert!(e_s1_init.contains("must not receive initial_payload"), "got: {e_s1_init}");
+
+    // Stage 1 rejects bad stage_id, bad seq_pos, and F4b empty received payload (non-identity compute)
+    let e_stage = r1.run_step(5, Some(&mut cli), None, None, |_, _| Ok(vec![9])).expect_err("stg");
+    assert!(e_stage.contains("expected frame from stage 0"), "got: {e_stage}");
+    let e_seq = r1.run_step(5, Some(&mut cli), None, None, |_, _| Ok(vec![9])).expect_err("seq");
+    assert!(e_seq.contains("expected seq_pos 5"), "got: {e_seq}");
+    let e_rx_empty = r1.run_step(5, Some(&mut cli), None, None, |_, _| Ok(vec![9])).expect_err("e");
+    assert!(e_rx_empty.contains("received empty activation payload"), "got: {e_rx_empty}");
+
+    // Final stage rejects downstream transport
+    let e_down = r1
         .run_step(5, Some(&mut cli), Some(&mut dummy_down), None, |_, x| Ok(x.to_vec()))
-        .is_err());
+        .expect_err("final down");
+    assert!(e_down.contains("must not have a downstream"), "got: {e_down}");
     let _ = t2.join();
     srv.join().expect("srv join");
 }
