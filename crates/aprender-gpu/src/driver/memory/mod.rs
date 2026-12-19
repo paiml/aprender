@@ -27,4 +27,6 @@ pub use buffer::{
 // ============================================================================
 
 #[cfg(test)]
+mod device_alloc_tests;
+#[cfg(test)]
 mod tests;

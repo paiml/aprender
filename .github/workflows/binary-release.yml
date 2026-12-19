@@ -72,12 +72,12 @@ jobs:
         include:
           - target: x86_64-unknown-linux-musl
             image: rust:1.93.0-bookworm
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: x86_64-unknown-linux-gnu
             image: rust:1.93.0-bullseye
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: aarch64-unknown-linux-musl
             image: rust:1.93.0-bookworm
             host: gx10
@@ -219,8 +219,8 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10"]'
@@ -369,8 +369,8 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga", "ephemeral", "docker"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10", "ephemeral", "docker"]'
@@ -398,7 +398,12 @@ jobs:
           git show "FETCH_HEAD:scripts/release/stamp_rc_version.sh" > "$RUNNER_TEMP/stamp_rc_version.sh"
           bash "$RUNNER_TEMP/stamp_rc_version.sh" "$GITHUB_WORKSPACE" "$TAG"
       - name: Preflight — this box has the tools this job assumes
-        run: bash scripts/ci_self_hosted_preflight.sh --cuda --need docker objdump
+        run: |
+          if [ "${{ matrix.host }}" = "gx10" ]; then
+            bash scripts/ci_self_hosted_preflight.sh --cuda --need docker objdump
+          else
+            bash scripts/ci_self_hosted_preflight.sh --need docker objdump
+          fi
       - name: Build apr with --features cuda inside rust:1.93.0-bullseye (glibc 2.31 floor)
         run: |
           DOCKER=docker; docker ps >/dev/null 2>&1 || DOCKER="sudo -n docker"
@@ -434,12 +439,13 @@ jobs:
           cp "$CACHE/target/${{ matrix.target }}/release/apr" "target/${{ matrix.target }}/release/apr"
           grep -aqF "$APR_SHA" "target/${{ matrix.target }}/release/apr" || { echo "::error::apr binary does not embed its commit $APR_SHA"; exit 1; }
           GLIBC=$(cat "$CACHE/target/BUILDER_GLIBC"); RUSTC=$(cat "$CACHE/target/BUILDER_RUSTC")
-          echo "builder glibc: $GLIBC"; echo "builder rustc: $RUSTC"; nvidia-smi -L | head -1
+          GPU_LINE=$(command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L | head -1 || echo "none (PTX/dlopen build on ${{ matrix.host }})")
+          echo "builder glibc: $GLIBC"; echo "builder rustc: $RUSTC"; echo "$GPU_LINE"
           {
             echo "### apr (cuda) ${{ matrix.target }} built on ${{ matrix.host }} inside rust:1.93.0-bullseye"
             echo "- toolchain: $RUSTC"
             echo "- glibc floor of this asset (the container's): $GLIBC"
-            echo "- device present on the builder host: $(nvidia-smi -L | head -1)"
+            echo "- device present on the builder host: $GPU_LINE"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Prove the cuda feature is in the artifact
         run: |
@@ -497,8 +503,8 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10"]'
@@ -755,9 +761,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: x86_64-unknown-linux-gnu
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga", "ephemeral", "docker"]'
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10", "ephemeral", "docker"]'
@@ -819,8 +822,8 @@ jobs:
             labels: '["self-hosted", "Linux", "X64", "clean-room"]'
             preflight: ""
           - target: x86_64-unknown-linux-gnu
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
             preflight: --need docker objdump
           - target: aarch64-unknown-linux-gnu
             host: gx10
@@ -921,7 +924,7 @@ jobs:
             echo ""
             echo "### apr Binary Release: $TAG - four assets, {cuda,cpu} x {x86_64,aarch64}"
             echo "- cuda build: ${{ needs.build-apr-cuda.result }} · cpu build: ${{ needs.build-apr-cpu.result }} · darwin build (mini): ${{ needs.build-apr-darwin.result }}"
-            echo "- all four on the release: ${{ needs.verify-apr-assets.result }} · smoke cuda (yoga+gx10): ${{ needs.smoke-cuda.result }} · smoke cpu (clean-room+yoga+gx10): ${{ needs.smoke-cpu.result }}"
+            echo "- all four on the release: ${{ needs.verify-apr-assets.result }} · smoke cuda (gx10): ${{ needs.smoke-cuda.result }} · smoke cpu (clean-room+intel+gx10): ${{ needs.smoke-cpu.result }}"
             echo "  - apr-$TAG-x86_64-unknown-linux-gnu-cuda.tar.gz (+ .sha256)"
             echo "  - apr-$TAG-aarch64-unknown-linux-gnu-cuda.tar.gz (+ .sha256)"
             echo "  - apr-$TAG-x86_64-unknown-linux-gnu-cpu.tar.gz (+ .sha256)"

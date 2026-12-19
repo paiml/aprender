@@ -219,6 +219,16 @@ fn fused_q8_0_q8_0_dot_simd(
             }
         }
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        return super::wasm_simd_q80::fused_q8_0_q8_0_dot_wasm_simd128(
+            q8_weight_data,
+            q8_act_scales,
+            q8_act_quants,
+            in_dim,
+        );
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     fused_q8_0_q8_0_dot_scalar(q8_weight_data, q8_act_scales, q8_act_quants, in_dim)
 }
 
