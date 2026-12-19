@@ -203,6 +203,7 @@ pub(crate) mod qualify;
 pub(crate) mod quant_preservation;
 pub(crate) mod quantize;
 pub(crate) mod quantize_flag_parity;
+pub(crate) mod qwen4_bench_metrics;
 pub(crate) mod qwen4_run;
 pub(crate) mod react_trace_classifier;
 pub(crate) mod react_trace_lint;
