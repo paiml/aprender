@@ -641,6 +641,13 @@ fn falsify_tensor_einsum_sizes_past_the_machine_are_refused() {
         einsum_shape("ia,ja->ij", &[huge, 0], &[huge, 0]),
         Err(TensorError::TooLarge)
     ));
+    // The same with one input: an empty tensor whose other sizes are huge.
+    let empty = Tensor::new(vec![0, huge, huge], vec![]).unwrap();
+    assert!(matches!(
+        einsum_nary("ijk->jk", &[&empty]),
+        Err(TensorError::TooLarge)
+    ));
+    assert!(einsum_nary("ijk->i", &[&empty]).unwrap().is_empty());
     // einsum_shape is the shape einsum gives, and the error einsum gives.
     assert_eq!(
         einsum_shape("ij,jk->ik", &[2, 3], &[3, 5]).unwrap(),

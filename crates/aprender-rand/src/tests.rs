@@ -634,7 +634,7 @@ fn falsify_rand_counter_one_bit_changes_about_half_the_output() {
             .map(|(a, b)| (a ^ b).count_ones())
             .sum();
         assert!(
-            (85..=171).contains(&changed),
+            (86..=170).contains(&changed),
             "threefry bit {bit}: {changed}"
         );
     }

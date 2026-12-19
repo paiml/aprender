@@ -238,6 +238,9 @@ fn einsum_single(plan: &EinsumPlan, a: &Tensor) -> Result<Tensor, TensorError> {
     validate_output_labels(out_labels, &index_sizes)?;
 
     let out_shape: Vec<usize> = out_labels.iter().map(|l| index_sizes[l]).collect();
+    if element_count(&out_shape).is_none() {
+        return Err(TensorError::TooLarge);
+    }
     let mut output = Tensor::zeros(out_shape);
 
     // Contracted indices: in input but not in output
@@ -250,7 +253,9 @@ fn einsum_single(plan: &EinsumPlan, a: &Tensor) -> Result<Tensor, TensorError> {
     let mut all_labels: Vec<char> = out_labels.clone();
     all_labels.extend_from_slice(&contracted);
     let all_sizes: Vec<usize> = all_labels.iter().map(|l| index_sizes[l]).collect();
-    let total: usize = all_sizes.iter().product();
+    // Every size here is a size of the input, which holds at least
+    // that many elements, or none: the product fits or is 0.
+    let total = element_count(&all_sizes).unwrap_or(0);
 
     if total == 0 {
         return Ok(output);
