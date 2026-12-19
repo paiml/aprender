@@ -88,12 +88,10 @@ shapes:
       - {path: mhw:notRunReason, minCount: 1, maxCount: 1, minLength: 5}
 YAML
     fi
-    [ ! -f "$SHAPES" ] || grep -q 'path: mhw:cosine,.*minInclusive: 0.999,' "$SHAPES" || { echo "SELF-TEST FAIL: cosine != 0.999" >&2; return 1; }
-    [ ! -f "$SHAPES" ] || grep -q 'path: mhw:speedupVsLlamaCpp,.*minInclusive: 1.2}' "$SHAPES" || { echo "SELF-TEST FAIL: speedup != 1.2" >&2; return 1; }
+    [ ! -f "$SHAPES" ] || (grep -q 'path: mhw:cosine,.*minInclusive: 0.999,' "$SHAPES" && grep -q 'path: mhw:speedupVsLlamaCpp,.*minInclusive: 1.2}' "$SHAPES") || { echo "SELF-TEST FAIL: threshold" >&2; return 1; }
     nt="$d/out.nt"
-    printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":0.999,"top1_match":true,"speedup_vs_llama_cpp":1.2}\n' "$sha" >"$d/pass.json"
-    printf '{"backend":"metal","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"mini","fallback_used":false,"cosine":1.0,"top1_match":true,"speedup_vs_llama_cpp":1.3}\n' "$sha" >"$d/pass-metal.json"
-    printf '{"backend":"rocm","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"offline","fallback_used":false,"not_run_reason":"AMD ROCm silicon offline"}\n' "$sha" >"$d/notrun.json"
+    printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4","receipt_sha256":"%s","host":"a","fallback_used":false,"cosine":0.999,"top1_match":true,"speedup_vs_llama_cpp":1.2}\n' "$sha" >"$d/pass.json"
+    printf '{"backend":"rocm","status":"NOT_RUN","apr_sha":"0123456789abcdef0123456789abcdef01234567","receipt_sha256":"%s","host":"offline","fallback_used":false,"not_run_reason":"AMD ROCm silicon offline"}\n' "$sha" >"$d/notrun.json"
     printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":0.99899,"top1_match":true,"speedup_vs_llama_cpp":1.25}\n' "$sha" >"$d/mut-cos.json"
     printf '{"backend":"metal","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"mini","fallback_used":true,"cosine":0.9999,"top1_match":true,"speedup_vs_llama_cpp":1.30}\n' "$sha" >"$d/mut-fb.json"
     printf '{"backend":"wgpu","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"offline","fallback_used":false,"not_run_reason":"skipped required silicon"}\n' "$sha" >"$d/mut-req.json"
@@ -101,7 +99,7 @@ YAML
     jq -e . "$d/mut-inj.json" >/dev/null || { echo "SELF-TEST FAIL: mut-inj.json must be valid JSON" >&2; return 1; }
     : >"$d/empty.nt"
 
-    emit_nt "$nt" "$d/pass.json" "$d/pass-metal.json" "$d/notrun.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
+    for b in cuda metal hybrid distributed; do jq -c --arg b "$b" '.backend=$b|.cosine=1.0' "$d/pass.json" >"$d/p-$b.json"; done; emit_nt "$nt" "$d/pass.json" "$d"/p-*.json "$d/notrun.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
     check_case "valid-pass-and-rocm-notrun" 0 "$rc" || return 1
     emit_nt "$nt" "$d/mut-cos.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
     check_case "mutant-low-cosine" 1 "$rc" || return 1
@@ -114,7 +112,8 @@ YAML
         'mutant-low-speedup|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.199}' \
         'mutant-cosine-gt-1|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":1.0001,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
         'mutant-missing-notrun-reason|{"backend":"rocm","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"offline","fallback_used":false}' \
-        'mutant-short-apr-sha|{"backend":"wgpu","status":"PASS","apr_sha":"abcd","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
+        'mutant-short-apr-sha|{"backend":"wgpu","status":"PASS","apr_sha":"abcdef","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
+        'mutant-long-apr-sha|{"backend":"wgpu","status":"PASS","apr_sha":"0123456789abcdef0123456789abcdef012345678","receipt_sha256":"'"$sha"'","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
         'mutant-short-receipt-sha|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"abcdef12","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
         'mutant-empty-host|{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.25}' \
         'mutant-cuda-notrun|{"backend":"cuda","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"'"$sha"'","host":"offline","fallback_used":false,"not_run_reason":"skipped cuda silicon"}' \
