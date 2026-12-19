@@ -19,6 +19,14 @@ fn test_q8_0_block_counts_exact_and_partial() {
     assert_eq!(q8_0_block_counts(36, 2, 64, 64), (1, 0));
     // F3 (a_quants_len/32 -> /31)
     assert_eq!(q8_0_block_counts(68, 2, 62, 64), (1, 30));
+    // Boundary-minus-one pairs killing +1 and divisor-1 mutants across w_len/34, a_quants/32, in_dim/32
+    assert_eq!(q8_0_block_counts(33, 2, 64, 64), (0, 0));
+    assert_eq!(q8_0_block_counts(67, 2, 64, 64), (1, 0));
+    assert_eq!(q8_0_block_counts(68, 2, 31, 64), (0, 31));
+    assert_eq!(q8_0_block_counts(68, 2, 63, 64), (1, 31));
+    assert_eq!(q8_0_block_counts(68, 2, 64, 31), (0, 31));
+    assert_eq!(q8_0_block_counts(68, 2, 64, 63), (1, 31));
+    assert_eq!(q8_0_block_counts(34, 1, 32, 31), (0, 31));
     // Short scales caps blocks
     assert_eq!(q8_0_block_counts(68, 1, 64, 64), (1, 0));
     // Overflow safety at usize::MAX
