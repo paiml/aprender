@@ -89,6 +89,21 @@ fn validate_batched_f32_inputs_rejects_bad_shapes() {
         "Q5_K"
     )
     .is_err());
+    // Shorter aligned multiples (num_blk=2, act=1 block) kill `!=` -> `>` mutant for both kernels
+    assert!(
+        validate_batched_f32_inputs(2 * Q5K_SB_BYTES, Q5K_SB_BYTES, QK_K, [&a; 4], "Q5_K").is_err()
+    );
+    assert!(fused_q5k_f32_dot4(&vec![0u8; 2 * Q5K_SB_BYTES], [&a; 4]).is_err());
+    let q8_one = vec![0.0f32; Q8_0_BLK_ELEMS];
+    assert!(validate_batched_f32_inputs(
+        2 * Q8_0_BLK_BYTES,
+        Q8_0_BLK_BYTES,
+        Q8_0_BLK_ELEMS,
+        [&q8_one; 4],
+        "Q8_0"
+    )
+    .is_err());
+    assert!(fused_q8_0_f32_dot4(&vec![0u8; 2 * Q8_0_BLK_BYTES], [&q8_one; 4]).is_err());
     assert!(validate_batched_f32_inputs(
         Q5K_SB_BYTES,
         Q5K_SB_BYTES,
