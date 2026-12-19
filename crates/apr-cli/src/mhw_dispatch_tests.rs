@@ -145,6 +145,19 @@ fn mhw_00b_eval_gpu_layers_zero_forces_cpu_device() {
         crate::run_accel_plan(true, false, None, Some("0")).expect("gpu+gl0"),
         (false, false)
     );
+    assert_eq!(
+        crate::run_accel_plan(false, true, None, Some("0")).expect("no-gpu+gl0"),
+        (true, false)
+    );
+    assert_eq!(
+        crate::run_accel_plan(false, false, Some("auto"), None).expect("auto"),
+        (false, false)
+    );
+    #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+    assert!(matches!(
+        crate::run_accel_plan(true, false, None, None),
+        Err(crate::error::CliError::FeatureDisabled(_))
+    ));
 
     // --backend cpu --gpu-layers all and --no-gpu --gpu-layers all must fail with ValidationFailed
     let err_cpu = crate::run_accel_plan(false, false, Some("cpu"), Some("all"))
