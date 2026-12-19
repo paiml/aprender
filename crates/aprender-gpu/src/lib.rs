@@ -163,6 +163,7 @@ pub mod launch_budget;
 /// HSACO disk cache key, and zero-SDK `dlopen` soname probe.
 pub mod rocm;
 pub mod rocm_gdn_moe;
+pub mod rocm_norm_rope_swiglu;
 /// MHW-ROCM-02a: Wave32/Wave64 compile-time branching HIP `Q4_K` GEMV kernel & launch planner.
 pub mod rocm_q4k_gemv;
 
@@ -171,6 +172,7 @@ pub mod testing;
 
 pub use error::{GpuError, Result};
 pub use monitor::{cuda_device_count, cuda_monitoring_available, CudaDeviceInfo, CudaMemoryInfo};
+pub mod rocm_q8_0_gemv;
 
 // NOTE: ComputeBrick is available from the trueno crate, not trueno-gpu
 // This is because trueno optionally depends on trueno-gpu (not vice versa)
