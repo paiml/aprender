@@ -11,14 +11,22 @@ fn qwen4_q8_gemv_ksplit_and_gemv4_ptx_and_grid_contract() {
     assert_eq!(ks.block(), (128, 1, 1));
     assert_eq!(ks.shared_mem_bytes(), 32);
     let ps = ks.emit_ptx();
-    assert_eq!(ps, EXPECTED_KSPLIT4_PTX, "Ksplit4 exact PTX mismatch");
+    assert_eq!(
+        ps,
+        EXPECTED_KSPLIT4_PTX.trim_start_matches('\n'),
+        "Ksplit4 exact PTX mismatch"
+    );
 
     let k4 = ReExportGemv4::new(2048, 257);
     assert_eq!(k4.name(), "qwen4_q8_0_gemv4_4warp");
     assert_eq!(k4.grid(), (65, 1, 1));
     assert_eq!(k4.block(), (128, 1, 1));
     let p4 = k4.emit_ptx();
-    assert_eq!(p4, EXPECTED_GEMV4_PTX, "Gemv4 exact PTX mismatch");
+    assert_eq!(
+        p4,
+        EXPECTED_GEMV4_PTX.trim_start_matches('\n'),
+        "Gemv4 exact PTX mismatch"
+    );
 }
 
 #[test]
