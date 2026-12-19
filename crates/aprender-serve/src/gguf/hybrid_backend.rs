@@ -90,12 +90,27 @@ impl HybridPlacementPlan {
         let gpu_hot_experts = if fp.bytes_per_expert == 0 {
             fp.total_routed_experts
         } else {
-            ((hot_budget / fp.bytes_per_expert) as usize).min(fp.total_routed_experts)
+            usize::try_from(hot_budget / fp.bytes_per_expert)
+                .unwrap_or(usize::MAX)
+                .min(fp.total_routed_experts)
         };
         let cpu_cold_experts = fp.total_routed_experts - gpu_hot_experts;
-        let hot_bytes = gpu_hot_experts as u64 * fp.bytes_per_expert;
-        let cold_bytes = cpu_cold_experts as u64 * fp.bytes_per_expert;
-        let total_cpu_ram_bytes = cold_bytes.saturating_add(fp.ple_cpu_bytes);
+        let hot_bytes = (gpu_hot_experts as u64)
+            .checked_mul(fp.bytes_per_expert)
+            .ok_or_else(|| {
+                RealizarError::InvalidConfiguration("hybrid plan: hot_bytes overflow".into())
+            })?;
+        let cold_bytes = (cpu_cold_experts as u64)
+            .checked_mul(fp.bytes_per_expert)
+            .ok_or_else(|| {
+                RealizarError::InvalidConfiguration("hybrid plan: cold_bytes overflow".into())
+            })?;
+        let total_gpu_vram_bytes = pinned_vram_bytes.checked_add(hot_bytes).ok_or_else(|| {
+            RealizarError::InvalidConfiguration("hybrid plan: total_gpu_vram_bytes overflow".into())
+        })?;
+        let total_cpu_ram_bytes = cold_bytes.checked_add(fp.ple_cpu_bytes).ok_or_else(|| {
+            RealizarError::InvalidConfiguration("hybrid plan: total_cpu_ram_bytes overflow".into())
+        })?;
 
         if total_cpu_ram_bytes > host_ram_bytes {
             return Err(RealizarError::InvalidConfiguration(format!(
@@ -107,7 +122,14 @@ impl HybridPlacementPlan {
         let pcie_bytes_per_token = if cpu_cold_experts == 0 && fp.ple_cpu_bytes == 0 {
             0
         } else {
-            fp.num_layers as u64 * fp.hidden_dim as u64 * 4
+            (fp.num_layers as u64)
+                .checked_mul(fp.hidden_dim as u64)
+                .and_then(|v| v.checked_mul(4))
+                .ok_or_else(|| {
+                    RealizarError::InvalidConfiguration(
+                        "hybrid plan: pcie_bytes_per_token overflow".into(),
+                    )
+                })?
         };
         if pcie_bytes_per_token > Self::MAX_PCIE_BYTES_PER_TOKEN {
             return Err(RealizarError::InvalidConfiguration(format!(
@@ -120,7 +142,7 @@ impl HybridPlacementPlan {
             pinned_vram_bytes,
             gpu_hot_experts,
             cpu_cold_experts,
-            total_gpu_vram_bytes: pinned_vram_bytes + hot_bytes,
+            total_gpu_vram_bytes,
             total_cpu_ram_bytes,
             pcie_bytes_per_token,
         })

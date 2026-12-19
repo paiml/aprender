@@ -69,3 +69,54 @@ fn mhw_hybrid_01_fail_closed_when_pinned_exceeds_vram_or_ram() {
     // Tiny 4 GB RAM cannot fit cold experts + 4 GB PLE -> fail-closed Err
     assert!(HybridPlacementPlan::build(fp, 8 * GIB, GIB, 4 * GIB).is_err());
 }
+
+#[test]
+fn mhw_hybrid_01_checked_overflow_and_pcie_ceiling_fail_closed() {
+    // Overflow in pinned_core + pinned_state
+    let ov_pin = HybridModelFootprint {
+        num_layers: 4,
+        hidden_dim: 1024,
+        pinned_core_bytes: u64::MAX,
+        pinned_state_bytes: 1,
+        total_routed_experts: 8,
+        bytes_per_expert: 1024,
+        ple_cpu_bytes: 0,
+    };
+    assert!(HybridPlacementPlan::build(ov_pin, u64::MAX, 0, u64::MAX).is_err());
+
+    // Overflow in cold_experts * bytes_per_expert (must NOT wrap to 0 and bypass RAM guard)
+    let ov_cold = HybridModelFootprint {
+        num_layers: 4,
+        hidden_dim: 1024,
+        pinned_core_bytes: 1024,
+        pinned_state_bytes: 1024,
+        total_routed_experts: usize::MAX,
+        bytes_per_expert: u64::MAX / 2,
+        ple_cpu_bytes: 0,
+    };
+    assert!(HybridPlacementPlan::build(ov_cold, 1024 * 1024, 0, 1024 * 1024).is_err());
+
+    // Overflow in num_layers * hidden_dim * 4 (must NOT wrap to 0 and bypass 1 MiB/tok guard)
+    let ov_pcie = HybridModelFootprint {
+        num_layers: usize::MAX,
+        hidden_dim: 1024,
+        pinned_core_bytes: 1024,
+        pinned_state_bytes: 1024,
+        total_routed_experts: 4,
+        bytes_per_expert: 1024,
+        ple_cpu_bytes: 1024,
+    };
+    assert!(HybridPlacementPlan::build(ov_pcie, 1024 * 1024, 0, 1024 * 1024).is_err());
+
+    // Direct 1 MiB/tok ceiling breach: 64 layers * 8192 hidden * 4 B = 2 MiB/tok > 1 MiB/tok
+    let over_1mb = HybridModelFootprint {
+        num_layers: 64,
+        hidden_dim: 8192,
+        pinned_core_bytes: 1024,
+        pinned_state_bytes: 1024,
+        total_routed_experts: 4,
+        bytes_per_expert: 1024,
+        ple_cpu_bytes: 1024,
+    };
+    assert!(HybridPlacementPlan::build(over_1mb, 1024 * 1024, 0, 1024 * 1024).is_err());
+}
