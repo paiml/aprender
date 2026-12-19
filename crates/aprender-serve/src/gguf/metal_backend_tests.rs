@@ -62,6 +62,15 @@ fn mhw_metal_01_refuses_unaligned_overflow_and_oom() {
     assert!(MetalMmapPlan::build(0x4000, 0, 1024 * 1024, vec![]).is_err());
     assert!(MetalMmapPlan::build(0x4000, usize::MAX - 1, 1024 * 1024, vec![]).is_err());
     assert!(MetalMmapPlan::build(0x4000, 20 * 1024 * 1024, 16 * 1024 * 1024, vec![]).is_err());
+    // Budget must compare aligned_buffer_bytes (16384), not file_bytes (10000)
+    assert!(MetalMmapPlan::build(0x4000, 10_000, 12_000, vec![]).is_err());
+    // Slice bound must compare against file_bytes (10000), not aligned_buffer_bytes (16384)
+    let past_file = vec![MetalTensorSlice {
+        name: "past_file".into(),
+        byte_offset: 0,
+        byte_len: 12_000,
+    }];
+    assert!(MetalMmapPlan::build(0x4000, 10_000, APPLE_SILICON_PAGE_BYTES, past_file).is_err());
     // Slice offset + len overflow must fail closed (never wrap to 0)
     let ov_slice = vec![MetalTensorSlice {
         name: "ov".into(),
