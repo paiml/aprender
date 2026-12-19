@@ -169,6 +169,16 @@ fn mhw_hybrid_03_fails_closed_on_empty_inputs_executor_err_and_pcie_budget() {
             |_, a| Ok(a.to_vec())
         )
         .is_err());
+    // Short activation (len 1 < hidden_dim 2) also fails closed without mutating tracker (kills != -> >)
+    assert!(disp
+        .dispatch_layer(
+            0,
+            &[1.0],
+            &[(5, 1.0)],
+            |_, a| Ok(a.to_vec()),
+            |_, a| Ok(a.to_vec())
+        )
+        .is_err());
     assert_eq!(disp.tracker_count(0, 5), 0);
     assert!(disp
         .dispatch_layer(
