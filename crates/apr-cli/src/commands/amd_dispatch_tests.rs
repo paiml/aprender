@@ -132,9 +132,10 @@ fn explicit_rocm_without_hip_and_traversal_arch_fail_closed() {
         "Backend unavailable: no ROCm/HIP or RADV Vulkan runtime available for AMD AMD Radeon Pro W5700X (gfx1010)"
     );
 
-    // Path traversal / dot / space / punctuation / empty / unsupported gcnArchName rejected.
+    // Path traversal / slash / dot / space / punctuation / empty -> InvalidInput (exit 4).
     for bad in [
         "gfx1102/../../evil",
+        "gfx1102/x",
         "gfx1102..",
         "gfx1102 ",
         "gfx1102!",
@@ -142,10 +143,9 @@ fn explicit_rocm_without_hip_and_traversal_arch_fail_closed() {
         "gfx1102\\",
         "gfx1102\n",
     ] {
-        assert!(
-            AmdArch::from_gcn_arch(bad).is_err(),
-            "{bad:?} must be rejected"
-        );
+        let e = AmdArch::from_gcn_arch(bad).expect_err("bad charset must fail");
+        assert!(matches!(e, CliError::InvalidInput(_)), "{bad:?}: {e:?}");
+        assert_eq!(e.exit_code_value(), 4, "{bad:?}");
     }
     let empty_err = AmdArch::from_gcn_arch("").expect_err("empty arch");
     assert_eq!(empty_err.exit_code_value(), 4);
@@ -153,10 +153,15 @@ fn explicit_rocm_without_hip_and_traversal_arch_fail_closed() {
         empty_err.to_string(),
         "Invalid input: invalid AMD gcnArchName \"\""
     );
-    let rdna2 = AmdArch::from_gcn_arch("gfx1030").expect_err("gfx1030 not gfx101*");
-    assert_eq!(rdna2.exit_code_value(), 14);
-    let gfx950 = AmdArch::from_gcn_arch("gfx950").expect_err("gfx950 not gfx90*/gfx94*");
-    assert_eq!(gfx950.exit_code_value(), 14);
+    // Valid charset but unsupported/prefixed targets -> BackendUnavailable (exit 14).
+    for unsup in ["gfx1030", "gfx950", "zgfx1102", "GFX1102", "gfxz"] {
+        let e = AmdArch::from_gcn_arch(unsup).expect_err("unsupported arch must fail");
+        assert!(
+            matches!(e, CliError::BackendUnavailable(_)),
+            "{unsup:?}: {e:?}"
+        );
+        assert_eq!(e.exit_code_value(), 14, "{unsup:?}");
+    }
     let unk = AmdArch::from_gcn_arch("gfx803").expect_err("unsupported arch");
     assert_eq!(unk.exit_code_value(), 14);
     assert_eq!(
