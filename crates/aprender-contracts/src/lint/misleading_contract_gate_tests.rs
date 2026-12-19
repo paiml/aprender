@@ -139,15 +139,20 @@ fn run_gate_aggregates_rust_and_yaml_and_wires_named_gate() {
         run_misleading_contract_gate(&[bad.as_path(), ok.as_path()], &[ym.as_path()]);
     assert!(!gate.passed);
     assert_eq!(findings.len(), 2);
-    assert_eq!(
-        gate.detail,
+    match &gate.detail {
         GateDetail::Validate {
-            contracts: 3,
-            errors: 1,
-            warnings: 1,
-            error_messages: vec![findings[0].message.clone()],
+            contracts,
+            errors,
+            warnings,
+            error_messages,
+        } => {
+            assert_eq!(*contracts, 3);
+            assert_eq!(*errors, 1);
+            assert_eq!(*warnings, 1);
+            assert_eq!(error_messages, &vec![findings[0].message.clone()]);
         }
-    );
+        _ => panic!("expected GateDetail::Validate"),
+    }
 
     let (ok_gate, ok_findings) = run_misleading_contract_gate(&[ok.as_path()], &[ym.as_path()]);
     assert!(ok_gate.passed);
@@ -167,6 +172,6 @@ fn run_gate_aggregates_rust_and_yaml_and_wires_named_gate() {
             assert!(result.passed);
             assert_eq!(findings.len(), 1);
         }
-        other => panic!("expected NamedGateOutcome::Ran, got {other:?}"),
+        _ => panic!("expected NamedGateOutcome::Ran"),
     }
 }
