@@ -89,6 +89,34 @@ fn cli_parses_finetune_qlora_steps_and_dispatches_plan_and_refusal() {
             // End-to-end dispatch of --qlora --steps 50 --plan --json succeeds on CPU-only builds!
             crate::execute_command(&cli).expect("--qlora --steps 50 --plan --json must succeed");
 
+            // Passing <model>, --data, --output, or --recipe with --qlora fails closed (never silently ignored).
+            assert!(validate_qwen4_qlora_flags(false, false, false, false).is_ok());
+            for (args, needle) in [
+                (
+                    vec!["apr", "finetune", "model.gguf", "--qlora", "--plan"],
+                    "<model>",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--data", "d.jsonl", "--plan"],
+                    "--data",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--output", "out", "--plan"],
+                    "--output",
+                ),
+                (
+                    vec!["apr", "finetune", "--qlora", "--recipe", "r.yaml", "--plan"],
+                    "--recipe",
+                ),
+            ] {
+                let bad = Cli::try_parse_from(args).expect("parse bad qlora");
+                let err = crate::execute_command(&bad).expect_err("must fail closed");
+                assert!(
+                    format!("{err}").contains(needle),
+                    "expected {needle}, got: {err}"
+                );
+            }
+
             // Without --plan on non-CUDA builds, dispatch fails closed with --features cuda error.
             #[cfg(not(feature = "cuda"))]
             {

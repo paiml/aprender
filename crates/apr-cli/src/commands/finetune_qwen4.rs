@@ -6,6 +6,19 @@ use entrenar::finetune::qwen4_qlora::{
     estimate_qwen4_qlora_memory, run_qwen4_qlora_cuda, Qwen4QloraConfig, Qwen4QloraTelemetry,
 };
 
+/// Refuse unsupported `<model>`, `--data`, `--output`, or `--recipe` on synthetic `--qlora`.
+#[rustfmt::skip]
+pub(crate) fn validate_qwen4_qlora_flags(has_file: bool, has_data: bool, has_output: bool, has_recipe: bool) -> Result<()> {
+    for (present, flag) in [(has_file, "<model>"), (has_data, "--data"), (has_output, "--output"), (has_recipe, "--recipe")] {
+        if present {
+            return Err(CliError::ValidationFailed(format!(
+                "apr finetune --qlora runs the fused CUDA Qwen4 microbenchmark and does not accept {flag}; omit {flag} or use file-based finetune without --qlora"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Build a validated [`Qwen4QloraConfig`] from `apr finetune` CLI flags.
 ///
 /// # Errors
@@ -29,55 +42,34 @@ pub(crate) fn build_qwen4_qlora_config(
 }
 
 /// Format a Qwen4 QLoRA plan (VRAM breakdown) as JSON or text without initializing CUDA.
+#[rustfmt::skip]
 pub(crate) fn format_qwen4_qlora_plan(cfg: &Qwen4QloraConfig, json: bool) -> String {
     let mem = estimate_qwen4_qlora_memory(cfg);
     if json {
         serde_json::json!({
-            "mode": "qwen4_qlora_plan",
-            "batch_tokens": cfg.batch_tokens(),
-            "out_dim": cfg.out_dim(),
-            "in_dim": cfg.in_dim(),
-            "lora_rank": cfg.lora_rank(),
-            "lora_alpha": cfg.lora_alpha(),
-            "lr": cfg.lr(),
-            "steps": cfg.steps(),
-            "frozen_base_bytes": mem.frozen_base_bytes,
-            "adapter_bytes": mem.adapter_bytes,
-            "optimizer_bytes": mem.optimizer_bytes,
-            "activation_bytes": mem.activation_bytes,
-            "peak_vram_bytes": mem.peak_vram_bytes,
-        })
-        .to_string()
+            "mode": "qwen4_qlora_plan", "batch_tokens": cfg.batch_tokens(), "out_dim": cfg.out_dim(),
+            "in_dim": cfg.in_dim(), "lora_rank": cfg.lora_rank(), "lora_alpha": cfg.lora_alpha(),
+            "lr": cfg.lr(), "steps": cfg.steps(), "frozen_base_bytes": mem.frozen_base_bytes,
+            "adapter_bytes": mem.adapter_bytes, "optimizer_bytes": mem.optimizer_bytes,
+            "activation_bytes": mem.activation_bytes, "peak_vram_bytes": mem.peak_vram_bytes,
+        }).to_string()
     } else {
         format!(
             "Qwen4 QLoRA plan: r={} alpha={} lr={:.2e} steps={} peak_vram={} B (base={} B, adapter={} B)",
-            cfg.lora_rank(),
-            cfg.lora_alpha(),
-            cfg.lr(),
-            cfg.steps(),
-            mem.peak_vram_bytes,
-            mem.frozen_base_bytes,
-            mem.adapter_bytes
+            cfg.lora_rank(), cfg.lora_alpha(), cfg.lr(), cfg.steps(),
+            mem.peak_vram_bytes, mem.frozen_base_bytes, mem.adapter_bytes
         )
     }
 }
 
 /// Format measured [`Qwen4QloraTelemetry`] as JSON or human-readable summary.
+#[rustfmt::skip]
 pub(crate) fn format_qwen4_qlora_telemetry(t: &Qwen4QloraTelemetry, json: bool) -> String {
-    if json {
-        serde_json::to_string(t).unwrap_or_default()
-    } else {
+    if json { serde_json::to_string(t).unwrap_or_default() } else {
         format!(
             "Qwen4 QLoRA [{}]: {} steps in {:.3}s ({:.1} steps/s, {:.1} non-pad tok/s), loss {:.4} -> {:.4}, peak_vram={} B, frozen_base_bit_exact={}",
-            t.backend,
-            t.steps_completed,
-            t.elapsed_s,
-            t.steps_per_sec,
-            t.non_pad_tok_per_sec,
-            t.loss_initial,
-            t.loss_final,
-            t.peak_vram_bytes,
-            t.frozen_base_bit_exact
+            t.backend, t.steps_completed, t.elapsed_s, t.steps_per_sec,
+            t.non_pad_tok_per_sec, t.loss_initial, t.loss_final, t.peak_vram_bytes, t.frozen_base_bit_exact
         )
     }
 }
