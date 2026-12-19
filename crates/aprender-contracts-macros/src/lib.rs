@@ -399,30 +399,31 @@ struct ConstReturnRewriter {
     unsupported_macro: Option<proc_macro2::Span>,
 }
 
-fn is_safe_const_macro(mac: &syn::Macro) -> bool {
-    mac.path.segments.last().is_some_and(|s| {
-        matches!(
-            s.ident.to_string().as_str(),
-            "assert"
-                | "debug_assert"
-                | "assert_eq"
-                | "debug_assert_eq"
-                | "assert_ne"
-                | "debug_assert_ne"
-                | "panic"
-                | "unreachable"
-                | "todo"
-                | "unimplemented"
-                | "cfg"
-                | "compile_error"
-        )
-    })
+fn collect_pat_idents(pat: &syn::Pat, out: &mut Vec<String>) {
+    match pat {
+        syn::Pat::Ident(pi) => out.push(pi.ident.to_string()),
+        syn::Pat::Tuple(t) => t.elems.iter().for_each(|p| collect_pat_idents(p, out)),
+        syn::Pat::Reference(r) => collect_pat_idents(&r.pat, out),
+        syn::Pat::Type(t) => collect_pat_idents(&t.pat, out),
+        _ => {}
+    }
 }
 
-fn tokens_contain_ident(ts: proc_macro2::TokenStream, needle: &str) -> bool {
+fn sig_param_idents(sig: &syn::Signature) -> Vec<String> {
+    let mut out = Vec::new();
+    for arg in &sig.inputs {
+        match arg {
+            syn::FnArg::Receiver(_) => out.push("self".to_string()),
+            syn::FnArg::Typed(pt) => collect_pat_idents(&pt.pat, &mut out),
+        }
+    }
+    out
+}
+
+fn tokens_contain_any_ident(ts: proc_macro2::TokenStream, needles: &[String]) -> bool {
     ts.into_iter().any(|tt| match tt {
-        proc_macro2::TokenTree::Ident(id) => id == needle,
-        proc_macro2::TokenTree::Group(g) => tokens_contain_ident(g.stream(), needle),
+        proc_macro2::TokenTree::Ident(id) => needles.iter().any(|n| id == n),
+        proc_macro2::TokenTree::Group(g) => tokens_contain_any_ident(g.stream(), needles),
         _ => false,
     })
 }
@@ -432,10 +433,8 @@ impl syn::visit_mut::VisitMut for ConstReturnRewriter {
     fn visit_expr_closure_mut(&mut self, _: &mut syn::ExprClosure) {}
     fn visit_expr_async_mut(&mut self, _: &mut syn::ExprAsync) {}
     fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
-        if !is_safe_const_macro(mac) || tokens_contain_ident(mac.tokens.clone(), "return") {
-            self.unsupported_macro
-                .get_or_insert_with(|| syn::spanned::Spanned::span(&mac.path));
-        }
+        self.unsupported_macro
+            .get_or_insert_with(|| syn::spanned::Spanned::span(&mac.path));
     }
     fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
         if let syn::Expr::Return(ret) = expr {
@@ -466,7 +465,7 @@ fn wrap_body_for_postcondition(
         if let Some(span) = rw.unsupported_macro {
             return syn::Error::new(
                 span,
-                "#[ensures]/#[invariant] on `const fn` rejects macros that could hide or contain `return`",
+                "#[ensures]/#[invariant] on `const fn` rejects macro invocations because macros can expand to `return`",
             )
             .to_compile_error();
         }
@@ -476,14 +475,14 @@ fn wrap_body_for_postcondition(
         &sig.output,
         syn::ReturnType::Type(_, ty) if contains_mut_ref(ty)
     );
+    if returns_mut_ref && tokens_contain_any_ident(predicate.clone(), &sig_param_idents(sig)) {
+        return syn::Error::new_spanned(
+            &sig.output,
+            "#[ensures]/#[invariant] on a fn returning `&mut T` cannot reference moved parameters in the postcondition predicate (use `ret`)",
+        )
+        .to_compile_error();
+    }
     if sig.asyncness.is_some() {
-        if returns_mut_ref && tokens_contain_ident(predicate.clone(), "self") {
-            return syn::Error::new_spanned(
-                &sig.output,
-                "#[ensures]/#[invariant] on an `async fn` returning `&mut T` cannot reference `self` in the post-await predicate (borrowed by `ret`)",
-            )
-            .to_compile_error();
-        }
         return if returns_mut_ref {
             quote! { (async move #block).await }
         } else {

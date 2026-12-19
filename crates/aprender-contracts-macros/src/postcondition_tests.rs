@@ -82,13 +82,24 @@ fn wrap_body_rewrites_const_returns_and_uses_async_move() {
         super::wrap_body_for_postcondition(&af_mut.sig, &af_mut.block, &empty_pred).to_string();
     assert!(aw_mut.contains("async move"), "got: {aw_mut}");
 
-    // async &mut self -> &mut T with predicate reading `self` must be rejected with compile_error!.
+    // async/sync &mut-returning fn with predicate reading `self` OR any by-value param must emit compile_error!.
     let self_pred = quote::quote!(self.0 >= 0);
     let aw_self_err =
         super::wrap_body_for_postcondition(&af_mut.sig, &af_mut.block, &self_pred).to_string();
     assert!(
         aw_self_err.contains("compile_error"),
         "async &mut-returning fn reading self in predicate must emit compile_error!: {aw_self_err}"
+    );
+    let af_param: syn::ItemFn = syn::parse_str(
+        "async fn g(name: String, x: &mut i32) -> &mut i32 { let _ = name.len(); x }",
+    )
+    .unwrap();
+    let name_pred = quote::quote!(name.len() > 0);
+    let aw_param_err =
+        super::wrap_body_for_postcondition(&af_param.sig, &af_param.block, &name_pred).to_string();
+    assert!(
+        aw_param_err.contains("compile_error"),
+        "async &mut-returning fn reading moved param in predicate must emit compile_error!: {aw_param_err}"
     );
 
     let af_val: syn::ItemFn =
@@ -112,33 +123,26 @@ fn wrap_body_rewrites_const_returns_and_uses_async_move() {
         super::wrap_body_for_postcondition(&af_opt.sig, &af_opt.block, &empty_pred).to_string();
     assert!(aw_opt.contains("async move"), "got: {aw_opt}");
 
-    // Custom macro AND safe macro containing `return` inside const fn must emit compile_error!;
-    // plain debug_assert! without `return` is allowed.
-    let bad_const: syn::ItemFn =
-        syn::parse_str("const fn bad(x: i32) -> i32 { early!(-1) }").unwrap();
-    let bad_out = super::wrap_body_for_postcondition(&bad_const.sig, &bad_const.block, &empty_pred)
-        .to_string();
-    assert!(
-        bad_out.contains("compile_error"),
-        "custom macro in const fn must emit compile_error!: {bad_out}"
-    );
-    let sneaky_const: syn::ItemFn = syn::parse_str(
+    // ALL macro invocations inside const fn (custom or shadowable std names like todo!/debug_assert!)
+    // must emit compile_error! fail-closed; plain const fn without macros succeeds.
+    for src in [
+        "const fn bad(x: i32) -> i32 { early!(-1) }",
+        "const fn shadowed() -> i32 { todo!() }",
         "const fn sneaky(x: i32) -> i32 { debug_assert!(x >= 0 || { return -1; }); x }",
-    )
-    .unwrap();
-    let sneaky_out =
-        super::wrap_body_for_postcondition(&sneaky_const.sig, &sneaky_const.block, &empty_pred)
-            .to_string();
-    assert!(
-        sneaky_out.contains("compile_error"),
-        "debug_assert! containing `return` in const fn must emit compile_error!: {sneaky_out}"
-    );
+    ] {
+        let cf: syn::ItemFn = syn::parse_str(src).unwrap();
+        let out = super::wrap_body_for_postcondition(&cf.sig, &cf.block, &empty_pred).to_string();
+        assert!(
+            out.contains("compile_error"),
+            "macro in const fn ({src}) must emit compile_error!: {out}"
+        );
+    }
     let ok_const: syn::ItemFn =
-        syn::parse_str("const fn ok(x: i32) -> i32 { debug_assert!(x >= 0); x }").unwrap();
+        syn::parse_str("const fn ok(x: i32) -> i32 { if x < 0 { return 0; } x }").unwrap();
     let ok_out =
         super::wrap_body_for_postcondition(&ok_const.sig, &ok_const.block, &empty_pred).to_string();
     assert!(
-        !ok_out.contains("compile_error"),
-        "debug_assert! without return in const fn must be allowed: {ok_out}"
+        !ok_out.contains("compile_error") && ok_out.contains("break '__pv_ret 0"),
+        "plain const fn must rewrite return cleanly: {ok_out}"
     );
 }
