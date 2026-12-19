@@ -290,10 +290,12 @@ fn wgpu_forward_pass(
         config.hidden_dim,
         config.num_heads,
         config.num_kv_heads,
-        config.hidden_dim / config.num_heads,
+        config.head_dim(),
         config.intermediate_dim,
     );
     fwd.set_rms_norm_eps(config.eps);
+    fwd.set_rope_theta(f64::from(config.rope_theta));
+    fwd.set_rope_type(config.rope_type);
     fwd
 }
 
@@ -316,6 +318,41 @@ fn wgpu_lm_head_weight(weights: &[(String, Vec<f32>, usize, usize)]) -> Vec<f32>
 /// its own cache, so a divergence at step k cannot hide by steering the probe away
 /// from the tokens that show it. Steps: APR_WGPU_PARITY_STEPS in [1, 16], else 3.
 /// `Err` carries the reason, after the WGPU_FALLBACK_LOG_PREFIX line on stderr.
+/// MHW-WGPU-01: parity predicate (`cosine >= 0.999` AND exact top-1 match).
+#[must_use]
+pub(crate) fn wgpu_parity_passes(cos: f32, cpu_top1: u32, wgpu_top1: u32) -> bool {
+    cos.is_finite() && cos >= 0.999 && cpu_top1 == wgpu_top1
+}
+
+pub(crate) fn wgpu_check_step_parity(cos: f32, cpu_top1: u32, wgpu_top1: u32, step: usize, steps: usize) -> std::result::Result<(), String> {
+    if wgpu_parity_passes(cos, cpu_top1, wgpu_top1) {
+        Ok(())
+    } else {
+        Err(format!("wgpu parity gate: cosine={cos:.6} < 0.999 or top1 mismatch ({wgpu_top1} vs {cpu_top1}) at step {}/{}", step + 1, steps))
+    }
+}
+
+pub(crate) fn wgpu_format_fallback_log(msg: &str) -> String { format!("{WGPU_FALLBACK_LOG_PREFIX}, attempting fallback: {msg}") }
+pub(crate) fn wgpu_guarded_generate<T, E, FP, FD>(probe: FP, map_err: fn(String) -> E, decode: FD) -> std::result::Result<T, E>
+where FP: FnOnce() -> std::result::Result<(), String>, FD: FnOnce() -> std::result::Result<T, E> {
+    probe().map_err(map_err)?;
+    decode()
+}
+pub(crate) fn wgpu_parse_parity_steps(raw: Option<&str>) -> usize {
+    raw.and_then(|s| s.parse::<usize>().ok()).filter(|&n| (1..=16).contains(&n)).unwrap_or(3)
+}
+
+pub(crate) fn wgpu_gate_accepts(verdict: std::result::Result<(), String>) -> Option<()> { verdict.ok() }
+
+pub(crate) fn wgpu_run_parity_loop<F>(steps: usize, mut step_fn: F) -> std::result::Result<(), String>
+where F: FnMut(usize) -> std::result::Result<(f32, u32, u32), String> {
+    for step in 0..steps {
+        let (cos, cpu_top1, wgpu_top1) = step_fn(step)?;
+        wgpu_check_step_parity(cos, cpu_top1, wgpu_top1, step, steps)?;
+    }
+    Ok(())
+}
+
 #[cfg(feature = "gpu")]
 fn wgpu_parity_probe(
     model: &crate::gguf::OwnedQuantizedModel,
@@ -323,19 +360,14 @@ fn wgpu_parity_probe(
     head: &WgpuLmHead<'_>,
     first_token: u32,
 ) -> std::result::Result<(), String> {
-    const MULTI_STEP_PROBE_DEFAULT: usize = 3;
-    let steps: usize = std::env::var("APR_WGPU_PARITY_STEPS")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .filter(|&n| (1..=16).contains(&n))
-        .unwrap_or(MULTI_STEP_PROBE_DEFAULT);
+    let steps = wgpu_parse_parity_steps(std::env::var("APR_WGPU_PARITY_STEPS").ok().as_deref());
 
     let probe_max_seq = steps + 1;
     let mut cpu_cache =
         crate::gguf::OwnedQuantizedKVCache::from_config(model.config(), probe_max_seq);
     let mut probe_kv_caches = wgpu_kv_caches(model, probe_max_seq);
     let mut probe_token = first_token;
-    for step in 0..steps {
+    wgpu_run_parity_loop(steps, |step| {
         let cpu_logits = model
             .forward_single_with_cache(probe_token, &mut cpu_cache, step)
             .map_err(|e| {
@@ -353,24 +385,17 @@ fn wgpu_parity_probe(
                 );
                 format!("wgpu parity gate: step {step} layer {layer_idx} failed: {e}")
             })?;
-        let cos = cpu_vs_gpu_cosine_similarity(&cpu_logits, &head.logits(&hidden));
-        if !(cos.is_finite() && cos >= 0.99) {
-            eprintln!(
-                "{}, attempting fallback: cosine vs CPU = {:.6} (< 0.99) at step {}/{}",
-                WGPU_FALLBACK_LOG_PREFIX,
-                cos,
-                step + 1,
-                steps
-            );
-            return Err(format!(
-                "wgpu parity gate: cosine={cos:.6} < 0.99 at step {}/{}",
-                step + 1,
-                steps
-            ));
-        }
-        probe_token = first_argmax(cpu_logits.iter().copied());
-    }
-    Ok(())
+        let wgpu_logits = head.logits(&hidden);
+        let cos = cpu_vs_gpu_cosine_similarity(&cpu_logits, &wgpu_logits);
+        let cpu_top1 = first_argmax(cpu_logits.iter().copied());
+        let wgpu_top1 = first_argmax(wgpu_logits.iter().copied());
+        probe_token = cpu_top1;
+        Ok((cos, cpu_top1, wgpu_top1))
+    })
+    .map_err(|msg| {
+        eprintln!("{}", wgpu_format_fallback_log(&msg));
+        msg
+    })
 }
 
 #[cfg(feature = "gpu")]
@@ -439,8 +464,7 @@ fn try_wgpu_generate(
     //
     // Cost: N forward passes at init (~0.5-2s on 7B Q4K) — paid once per
     // `apr run`, not per token. See contracts/apr-cpu-vs-gpu-output-parity-v1.yaml.
-    wgpu_parity_probe(model, &fwd, &head, *input_tokens.first().unwrap_or(&0))
-        .map_err(RealizarError::InferenceError)?;
+    wgpu_guarded_generate(|| wgpu_parity_probe(model, &fwd, &head, *input_tokens.first().unwrap_or(&0)), RealizarError::InferenceError, || Ok(()))?;
 
     // Prefill, then autoregressive generation (#4264). Output norm + LM head
     // run on the CPU (small cost).
@@ -898,7 +922,7 @@ fn try_apr_wgpu_inference(
     //
     // See contracts/apr-cpu-vs-gpu-output-parity-v1.yaml § FALSIFY-CPU-GPU-006
     // (multi_step_parity_gate) for the formal invariant.
-    wgpu_parity_probe(&model, &fwd, &head, *input_tokens.first().unwrap_or(&0)).ok()?;
+    wgpu_gate_accepts(wgpu_parity_probe(&model, &fwd, &head, *input_tokens.first().unwrap_or(&0)))?;
 
     let model_load_ms = load_start.elapsed().as_millis() as f64;
 
@@ -2020,3 +2044,7 @@ mod forced_gpu_refusal_4969_tests {
         assert_eq!(criteria, want, "{}", path.display());
     }
 }
+
+#[cfg(test)]
+#[path = "wgpu_parity_loop_tests.rs"]
+mod wgpu_parity_loop_tests;
