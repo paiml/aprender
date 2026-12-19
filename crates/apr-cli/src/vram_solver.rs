@@ -88,15 +88,9 @@ mod solver {
         !matches!(e.source, Source::NotCompiled) && !matches!(e.status, Status::Unavailable(Reason::NotCompiled))
     }
     fn parse_kind(s: &str) -> Result<BackendKind> {
-        match s {
-            "cpu" => Ok(BackendKind::Cpu), "cuda" => Ok(BackendKind::Cuda), "metal" => Ok(BackendKind::Metal),
-            "hip" | "rocm" => Ok(BackendKind::Hip), "wgpu" => Ok(BackendKind::Wgpu),
-            other => Err(CliError::InvalidInput(format!("unknown backend `{other}`"))),
-        }
+        match s { "cpu" => Ok(BackendKind::Cpu), "cuda" => Ok(BackendKind::Cuda), "metal" => Ok(BackendKind::Metal), "hip" | "rocm" => Ok(BackendKind::Hip), "wgpu" => Ok(BackendKind::Wgpu), other => Err(CliError::InvalidInput(format!("unknown backend `{other}`"))) }
     }
-    fn mk(b: String, d: String, m: PlacementMode, k: u32, t: u32, r: u64, why: String) -> PlacementDecision {
-        PlacementDecision { backend: b, device_name: d, mode: m, gpu_layers_resolved: k, gpu_layers_total: t, reserve_bytes: r, reason: why }
-    }
+    fn mk(b: String, d: String, m: PlacementMode, k: u32, t: u32, r: u64, why: String) -> PlacementDecision { PlacementDecision { backend: b, device_name: d, mode: m, gpu_layers_resolved: k, gpu_layers_total: t, reserve_bytes: r, reason: why } }
     fn cpu(reg: &BackendRegistry, total: u32, why: &str) -> PlacementDecision {
         let n = reg.entries.iter().find(|e| e.kind == BackendKind::Cpu).map_or_else(|| "host cpu".into(), |e| e.device_name.clone());
         mk("cpu".into(), n, PlacementMode::CpuOnly, 0, total, 0, why.into())
@@ -162,15 +156,20 @@ mod solver {
             _ if exp => Some(total),
             _ => None,
         };
-        match target {
-            Some(layers) => solve_explicit(reg, req, p, layers),
-            None => solve_auto(reg, p),
+        match target { Some(layers) => solve_explicit(reg, req, p, layers), None => solve_auto(reg, p) }
+    }
+    pub fn log_serve_placement(model_path: &std::path::Path, gpu: bool, no_gpu: bool, backend: Option<&str>, gpu_layers: Option<GpuLayerRequest>) -> Result<()> {
+        if let Ok(reg) = crate::registry::current() {
+            let p = ModelMemoryProfile { total_layers: 1, weights_bytes: std::fs::metadata(model_path).map(|m| m.len()).unwrap_or(1).max(1), kv_bytes: 0, gdn_state_bytes: 0, activation_bytes: 0 };
+            let dec = solve_placement(reg, &PlacementRequest { gpu, no_gpu, backend, gpu_layers }, &p)?;
+            eprintln!("{} {}", dec.stderr_banner(), dec.to_json_value());
         }
+        Ok(())
     }
 }
 
 #[cfg(feature = "inference")]
-pub use solver::solve_placement;
+pub use solver::{log_serve_placement, solve_placement};
 
 #[cfg(all(test, feature = "inference"))]
 #[path = "vram_solver_tests.rs"]

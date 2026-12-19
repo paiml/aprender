@@ -965,6 +965,13 @@ pub(crate) fn start_realizar_server(model_path: &Path, config: &ServerConfig) ->
     use std::io::Read;
 
     super::validate_serve_auth(config)?;
+    crate::vram_solver::log_serve_placement(
+        model_path,
+        config.gpu,
+        config.no_gpu,
+        config.backend.as_deref(),
+        config.gpu_layers,
+    )?;
 
     // PMAT-332/333: If --backend wgpu, load model + dequant + WGPU upload
     if try_start_wgpu_backend(model_path, config)? {
