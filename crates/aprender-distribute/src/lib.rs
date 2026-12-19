@@ -78,6 +78,7 @@
 #[allow(unused_macros)]
 mod generated_contracts;
 
+pub mod activation_transport;
 pub mod checkpoint;
 pub mod error;
 pub mod executor;
