@@ -1,24 +1,47 @@
-//! Content-addressable lint cache.
+//! PV-ENT-03: Cryptographic, atomic content-addressable lint cache.
 //!
-//! Each contract's lint result is cached using a hash of (YAML content +
-//! rule config). Cache is stored in `.pv/cache/lint/`. Automatically
-//! invalidated when any input changes.
-//!
-//! Spec: `docs/specifications/sub/lint.md` Section 10
+//! Replaces `DefaultHasher` + non-atomic `fs::write` with length-prefixed SHA-256
+//! over `(pv_build_id, yaml_sha256, artifact_sha256, rule_config, binding_sha256,
+//! ontology_sha256)`, atomic temp+rename writes, and explicit `clean: false` trust
+//! taint on any cache hit (use `--no-cache` for cold-recheck `clean: true` verdicts).
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::finding::LintFinding;
 
-/// Cache entry for one contract's lint results.
+/// Build identity mixed into every cache key so `pv` upgrades invalidate stale entries.
+pub const PV_BUILD_ID: &str = concat!(env!("CARGO_PKG_NAME"), "@", env!("CARGO_PKG_VERSION"));
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// All cryptographic inputs that uniquely determine a cached lint result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheKeyInput<'a> {
+    pub pv_build_id: &'a str,
+    pub yaml_sha256: &'a str,
+    pub artifact_sha256: &'a str,
+    pub rule_config: &'a str,
+    pub binding_sha256: &'a str,
+    pub ontology_sha256: &'a str,
+}
+
+/// Cache entry for one contract's lint results (integrity-checked via `payload_sha256`).
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CacheEntry {
     pub content_hash: String,
+    pub payload_sha256: String,
     pub findings: Vec<LintFinding>,
+}
+
+/// Trust provenance derived from cache usage (`clean: false` on any cache hit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheTrust {
+    pub clean: bool,
+    pub cache_hits: usize,
 }
 
 /// Cache statistics.
@@ -31,6 +54,7 @@ pub struct CacheStats {
 
 impl CacheStats {
     #[allow(clippy::cast_precision_loss)]
+    #[must_use]
     pub fn hit_rate(&self) -> f64 {
         if self.total == 0 {
             0.0
@@ -38,43 +62,116 @@ impl CacheStats {
             self.hits as f64 / self.total as f64
         }
     }
+
+    /// Derive cache trust provenance: any cache hit taints `clean = false` unless cold-rechecked.
+    #[must_use]
+    pub const fn trust(&self, cold_recheck: bool) -> CacheTrust {
+        CacheTrust {
+            clean: cold_recheck || self.hits == 0,
+            cache_hits: if cold_recheck { 0 } else { self.hits },
+        }
+    }
 }
 
-/// Compute a content hash for cache key.
+/// Compute lowercase hex SHA-256 digest of `bytes`.
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    format!("{:x}", h.finalize())
+}
+
+/// Compute length-prefixed SHA-256 cache key across all 6 provenance inputs.
+#[must_use]
+pub fn compute_cache_key(input: &CacheKeyInput<'_>) -> String {
+    let mut h = Sha256::new();
+    for field in [
+        input.pv_build_id,
+        input.yaml_sha256,
+        input.artifact_sha256,
+        input.rule_config,
+        input.binding_sha256,
+        input.ontology_sha256,
+    ] {
+        h.update((field.len() as u64).to_le_bytes());
+        h.update(field.as_bytes());
+    }
+    format!("{:x}", h.finalize())
+}
+
+/// Compute a SHA-256 content hash for `(yaml_content, rule_config)` bound to `PV_BUILD_ID`.
+#[must_use]
 pub fn content_hash(yaml_content: &str, rule_config: &str) -> String {
-    let mut hasher = DefaultHasher::new();
-    yaml_content.hash(&mut hasher);
-    rule_config.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    let yaml_sha = sha256_hex(yaml_content.as_bytes());
+    compute_cache_key(&CacheKeyInput {
+        pv_build_id: PV_BUILD_ID,
+        yaml_sha256: &yaml_sha,
+        artifact_sha256: "",
+        rule_config,
+        binding_sha256: "",
+        ontology_sha256: "",
+    })
+}
+
+fn is_safe_cache_key(hash: &str) -> bool {
+    !hash.is_empty()
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Get the cache directory path.
+#[must_use]
 pub fn cache_dir(base: &Path) -> PathBuf {
     base.join(".pv").join("cache").join("lint")
 }
 
-/// Look up a cached result.
-pub fn cache_get(cache_root: &Path, hash: &str) -> Option<CacheEntry> {
-    let path = cache_root.join(format!("{hash}.json"));
-    let content = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&content).ok()
+fn payload_digest(findings: &[LintFinding]) -> Result<String, String> {
+    let raw = serde_json::to_string(findings)
+        .map_err(|e| format!("Failed to serialize findings for digest: {e}"))?;
+    Ok(sha256_hex(raw.as_bytes()))
 }
 
-/// Store a lint result in the cache.
+/// Look up a cached result; returns `None` on invalid key, I/O error, mismatched hash, or tampered payload.
+#[must_use]
+pub fn cache_get(cache_root: &Path, hash: &str) -> Option<CacheEntry> {
+    if !is_safe_cache_key(hash) {
+        return None;
+    }
+    let path = cache_root.join(format!("{hash}.json"));
+    let content = std::fs::read_to_string(path).ok()?;
+    let entry: CacheEntry = serde_json::from_str(&content).ok()?;
+    let expected_payload = payload_digest(&entry.findings).ok()?;
+    (entry.content_hash == hash && entry.payload_sha256 == expected_payload).then_some(entry)
+}
+
+/// Atomically store a lint result in the cache via unique temp file + rename.
 pub fn cache_put(cache_root: &Path, hash: &str, findings: &[LintFinding]) -> Result<(), String> {
+    if !is_safe_cache_key(hash) {
+        return Err(format!("invalid cache key: `{hash}`"));
+    }
     std::fs::create_dir_all(cache_root).map_err(|e| format!("Failed to create cache dir: {e}"))?;
 
     let entry = CacheEntry {
         content_hash: hash.to_string(),
+        payload_sha256: payload_digest(findings)?,
         findings: findings.to_vec(),
     };
-
     let json = serde_json::to_string(&entry)
         .map_err(|e| format!("Failed to serialize cache entry: {e}"))?;
 
-    let path = cache_root.join(format!("{hash}.json"));
-    std::fs::write(path, json).map_err(|e| format!("Failed to write cache entry: {e}"))?;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = cache_root.join(format!(".{hash}.{}.{seq}.tmp", std::process::id()));
+    let final_path = cache_root.join(format!("{hash}.json"));
 
+    if let Err(e) = std::fs::write(&tmp_path, json) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed to write temp cache entry: {e}"));
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, &final_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed to commit cache entry: {e}"));
+    }
     Ok(())
 }
 
@@ -95,93 +192,5 @@ pub fn cache_clear(cache_root: &Path) -> Result<usize, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::lint::rules::RuleSeverity;
-
-    #[test]
-    fn content_hash_deterministic() {
-        let h1 = content_hash("yaml content", "rules");
-        let h2 = content_hash("yaml content", "rules");
-        assert_eq!(h1, h2);
-    }
-
-    #[test]
-    fn content_hash_differs_on_content() {
-        let h1 = content_hash("yaml A", "rules");
-        let h2 = content_hash("yaml B", "rules");
-        assert_ne!(h1, h2);
-    }
-
-    #[test]
-    fn content_hash_differs_on_rules() {
-        let h1 = content_hash("yaml", "rules A");
-        let h2 = content_hash("yaml", "rules B");
-        assert_ne!(h1, h2);
-    }
-
-    #[test]
-    fn cache_roundtrip() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cache = tmp.path().join("cache");
-
-        let finding = LintFinding::new("PV-VAL-001", RuleSeverity::Error, "test", "file.yaml");
-        cache_put(&cache, "abc123", &[finding]).unwrap();
-
-        let entry = cache_get(&cache, "abc123").unwrap();
-        assert_eq!(entry.content_hash, "abc123");
-        assert_eq!(entry.findings.len(), 1);
-        assert_eq!(entry.findings[0].rule_id, "PV-VAL-001");
-    }
-
-    #[test]
-    fn cache_miss() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(cache_get(tmp.path(), "nonexistent").is_none());
-    }
-
-    #[test]
-    fn cache_clear_empty() {
-        let tmp = tempfile::tempdir().unwrap();
-        let count = cache_clear(tmp.path()).unwrap();
-        assert_eq!(count, 0);
-    }
-
-    #[test]
-    fn cache_clear_removes_entries() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cache = tmp.path().join("cache");
-
-        let finding = LintFinding::new("PV-VAL-001", RuleSeverity::Error, "t", "f.yaml");
-        cache_put(&cache, "hash1", std::slice::from_ref(&finding)).unwrap();
-        cache_put(&cache, "hash2", std::slice::from_ref(&finding)).unwrap();
-
-        let count = cache_clear(&cache).unwrap();
-        assert_eq!(count, 2);
-        assert!(cache_get(&cache, "hash1").is_none());
-    }
-
-    #[test]
-    fn cache_stats_default() {
-        let stats = CacheStats::default();
-        assert_eq!(stats.total, 0);
-        assert!(stats.hit_rate().abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn cache_stats_hit_rate() {
-        let stats = CacheStats {
-            total: 10,
-            hits: 7,
-            misses: 3,
-        };
-        assert!((stats.hit_rate() - 0.7).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn cache_dir_path() {
-        let base = Path::new("/repo");
-        let dir = cache_dir(base);
-        assert_eq!(dir, PathBuf::from("/repo/.pv/cache/lint"));
-    }
-}
+#[path = "cache_tests.rs"]
+mod tests;

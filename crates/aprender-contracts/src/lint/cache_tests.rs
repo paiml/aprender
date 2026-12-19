@@ -1,0 +1,251 @@
+use super::*;
+use crate::lint::rules::RuleSeverity;
+
+#[test]
+fn sha256_hex_matches_known_nist_vector() {
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+#[test]
+fn compute_cache_key_sensitive_to_every_input_and_length_prefixed() {
+    let base = CacheKeyInput {
+        pv_build_id: "pv@1.0",
+        yaml_sha256: "y1",
+        artifact_sha256: "a1",
+        rule_config: "r1",
+        binding_sha256: "b1",
+        ontology_sha256: "o1",
+    };
+    let h_base = compute_cache_key(&base);
+    assert_eq!(h_base.len(), 64);
+    assert!(h_base.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(h_base, compute_cache_key(&base));
+
+    assert_ne!(
+        h_base,
+        compute_cache_key(&CacheKeyInput {
+            pv_build_id: "pv@2.0",
+            ..base
+        })
+    );
+    assert_ne!(
+        h_base,
+        compute_cache_key(&CacheKeyInput {
+            yaml_sha256: "y2",
+            ..base
+        })
+    );
+    assert_ne!(
+        h_base,
+        compute_cache_key(&CacheKeyInput {
+            artifact_sha256: "a2",
+            ..base
+        })
+    );
+    assert_ne!(
+        h_base,
+        compute_cache_key(&CacheKeyInput {
+            rule_config: "r2",
+            ..base
+        })
+    );
+    assert_ne!(
+        h_base,
+        compute_cache_key(&CacheKeyInput {
+            binding_sha256: "b2",
+            ..base
+        })
+    );
+    assert_ne!(
+        h_base,
+        compute_cache_key(&CacheKeyInput {
+            ontology_sha256: "o2",
+            ..base
+        })
+    );
+
+    // Length-prefixing prevents concatenation boundary collisions ("ab"+"c" != "a"+"bc").
+    let c1 = compute_cache_key(&CacheKeyInput {
+        yaml_sha256: "ab",
+        artifact_sha256: "c",
+        ..base
+    });
+    let c2 = compute_cache_key(&CacheKeyInput {
+        yaml_sha256: "a",
+        artifact_sha256: "bc",
+        ..base
+    });
+    assert_ne!(c1, c2);
+}
+
+#[test]
+fn content_hash_is_64_hex_sha256_and_binds_pv_build_id() {
+    let h1 = content_hash("yaml content", "rules");
+    let h2 = content_hash("yaml content", "rules");
+    assert_eq!(h1.len(), 64);
+    assert_eq!(h1, h2);
+    assert_ne!(h1, content_hash("yaml B", "rules"));
+    assert_ne!(h1, content_hash("yaml content", "rules B"));
+    // Kills replacing PV_BUILD_ID with "".
+    let without_build = compute_cache_key(&CacheKeyInput {
+        pv_build_id: "",
+        yaml_sha256: &sha256_hex(b"yaml content"),
+        artifact_sha256: "",
+        rule_config: "rules",
+        binding_sha256: "",
+        ontology_sha256: "",
+    });
+    assert_ne!(h1, without_build);
+}
+
+#[test]
+fn cache_roundtrip_atomic_and_leaves_no_tmp_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    let hash = content_hash("yaml", "rules");
+    let finding = LintFinding::new("PV-VAL-001", RuleSeverity::Error, "test", "file.yaml");
+    cache_put(&cache, &hash, &[finding]).unwrap();
+
+    let entry = cache_get(&cache, &hash).unwrap();
+    assert_eq!(entry.content_hash, hash);
+    assert_eq!(entry.findings.len(), 1);
+    assert_eq!(entry.findings[0].rule_id, "PV-VAL-001");
+
+    let left_tmps: Vec<_> = std::fs::read_dir(&cache)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("tmp"))
+        .collect();
+    assert!(left_tmps.is_empty(), "leftover tmp files: {left_tmps:?}");
+}
+
+#[test]
+fn cache_rejects_path_traversal_bad_chars_and_tampered_payload() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+
+    // Valid keys with `-` and `_` MUST succeed (kills deleting `-` or `_` branches).
+    cache_put(&cache, "k-1_ok", &[]).unwrap();
+    assert!(cache_get(&cache, "k-1_ok").is_some());
+
+    // Invalid keys MUST fail even when target dir already exists (kills deleting is_safe_cache_key).
+    for bad in ["../escape", "", "a/b", "a.b", "a b"] {
+        assert!(cache_put(&cache, bad, &[]).is_err(), "bad key `{bad}`");
+    }
+
+    // Plant real `<tmp>/escape.json` with valid payload_sha256 and content_hash="../escape":
+    // cache_get(&cache, "../escape") MUST still return None (kills removing guard at cache_get).
+    let empty_sha = sha256_hex(b"[]");
+    std::fs::write(
+        tmp.path().join("escape.json"),
+        format!(r#"{{"content_hash":"../escape","payload_sha256":"{empty_sha}","findings":[]}}"#),
+    )
+    .unwrap();
+    assert!(cache_get(&cache, "../escape").is_none());
+    assert!(cache_get(&cache, "").is_none());
+
+    // Tampered content_hash MUST miss.
+    std::fs::write(
+        cache.join("expected_key.json"),
+        format!(r#"{{"content_hash":"other","payload_sha256":"{empty_sha}","findings":[]}}"#),
+    )
+    .unwrap();
+    assert!(cache_get(&cache, "expected_key").is_none());
+
+    // One-byte payload tamper (PV-VAL-001 -> PV-VAL-002) MUST miss!
+    let f = LintFinding::new("PV-VAL-001", RuleSeverity::Error, "msg", "f.yaml");
+    cache_put(&cache, "tamper_test", &[f]).unwrap();
+    let p = cache.join("tamper_test.json");
+    let orig = std::fs::read_to_string(&p).unwrap();
+    let tampered = orig.replace("PV-VAL-001", "PV-VAL-002");
+    assert_ne!(orig, tampered);
+    std::fs::write(&p, tampered).unwrap();
+    assert!(cache_get(&cache, "tamper_test").is_none());
+}
+
+#[test]
+fn concurrent_cache_puts_never_corrupt_json() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    let hash = content_hash("concurrent", "rules");
+    let mut handles = Vec::new();
+    for i in 0..8 {
+        let dir = cache.clone();
+        let h = hash.clone();
+        handles.push(std::thread::spawn(move || {
+            let f = LintFinding::new("PV-VAL-001", RuleSeverity::Error, format!("t{i}"), "a.yaml");
+            cache_put(&dir, &h, &[f]).unwrap();
+        }));
+    }
+    for jh in handles {
+        jh.join().unwrap();
+    }
+    let entry = cache_get(&cache, &hash).expect("valid JSON after concurrent atomic puts");
+    assert_eq!(entry.content_hash, hash);
+    assert_eq!(entry.findings.len(), 1);
+}
+
+#[test]
+fn cache_miss_and_clear() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(cache_get(tmp.path(), "nonexistent").is_none());
+    assert_eq!(cache_clear(tmp.path()).unwrap(), 0);
+
+    let cache = tmp.path().join("cache");
+    let finding = LintFinding::new("PV-VAL-001", RuleSeverity::Error, "t", "f.yaml");
+    cache_put(&cache, "hash1", std::slice::from_ref(&finding)).unwrap();
+    cache_put(&cache, "hash2", std::slice::from_ref(&finding)).unwrap();
+    assert_eq!(cache_clear(&cache).unwrap(), 2);
+    assert!(cache_get(&cache, "hash1").is_none());
+}
+
+#[test]
+fn cache_stats_hit_rate_and_trust_taint() {
+    let empty = CacheStats::default();
+    assert_eq!(empty.total, 0);
+    assert!(empty.hit_rate().abs() < f64::EPSILON);
+    assert_eq!(
+        empty.trust(false),
+        CacheTrust {
+            clean: true,
+            cache_hits: 0
+        }
+    );
+
+    let warm = CacheStats {
+        total: 10,
+        hits: 7,
+        misses: 3,
+    };
+    assert!((warm.hit_rate() - 0.7).abs() < f64::EPSILON);
+    // Any cache hit taints clean = false.
+    assert_eq!(
+        warm.trust(false),
+        CacheTrust {
+            clean: false,
+            cache_hits: 7
+        }
+    );
+    // Cold recheck (--no-cache) restores clean = true with 0 hits.
+    assert_eq!(
+        warm.trust(true),
+        CacheTrust {
+            clean: true,
+            cache_hits: 0
+        }
+    );
+}
+
+#[test]
+fn cache_dir_path() {
+    let base = Path::new("/repo");
+    assert_eq!(cache_dir(base), PathBuf::from("/repo/.pv/cache/lint"));
+}
