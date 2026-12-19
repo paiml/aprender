@@ -314,6 +314,41 @@ mod cdp {
     }
 
     impl Browser {
+        /// Connect to an already-running remote Chromium / Selenium Grid / Browserless
+        /// CDP endpoint (`ws://...` or `http://host:port`), matching Playwright's `connectOverCDP`.
+        ///
+        /// # Errors
+        /// Returns an error if the remote CDP WebSocket connection fails.
+        pub async fn connect_over_cdp(
+            url: impl Into<String>,
+            config: BrowserConfig,
+        ) -> ProbarResult<Self> {
+            let (browser, mut handler) =
+                CdpBrowser::connect(url)
+                    .await
+                    .map_err(|e| ProbarError::BrowserLaunchError {
+                        message: format!("connect_over_cdp failed: {e}"),
+                    })?;
+            let handle = tokio::spawn(async move {
+                while let Some(h) = handler.next().await {
+                    if h.is_err() {
+                        break;
+                    }
+                }
+            });
+            Ok(Self {
+                config,
+                inner: Arc::new(Mutex::new(browser)),
+                handle,
+                user_data_dir: None,
+            })
+        }
+
+        /// Return the active CDP WebSocket debugger URL (`ws://...`) for this browser.
+        pub async fn ws_url(&self) -> String {
+            self.inner.lock().await.websocket_address().clone()
+        }
+
         /// Launch a new browser instance with real CDP
         ///
         /// # Errors
@@ -402,6 +437,59 @@ mod cdp {
                 trace_collector,
                 coverage_enabled: false,
             })
+        }
+
+        /// Create a new page inside an isolated incognito CDP `BrowserContext`
+        /// (`Target.createBrowserContext`) with completely separate cookies & `localStorage`
+        /// (Playwright `browser.newContext()` parity).
+        ///
+        /// # Errors
+        /// Returns an error if the incognito context or page cannot be created.
+        pub async fn new_incognito_page(&self) -> ProbarResult<Page> {
+            let mut browser = self.inner.lock().await;
+            browser
+                .start_incognito_context()
+                .await
+                .map_err(|e| ProbarError::PageError {
+                    message: format!("start_incognito_context failed: {e}"),
+                })?;
+            let cdp_page =
+                browser
+                    .new_page("about:blank")
+                    .await
+                    .map_err(|e| ProbarError::PageError {
+                        message: format!("incognito new_page failed: {e}"),
+                    })?;
+            let trace_collector = self.config.tracing_config.as_ref().and_then(|tc| {
+                if tc.enabled {
+                    Some(TraceCollector::new(&tc.service_name))
+                } else {
+                    None
+                }
+            });
+            Ok(Page {
+                width: self.config.viewport_width,
+                height: self.config.viewport_height,
+                url: String::from("about:blank"),
+                wasm_ready: false,
+                inner: Some(Arc::new(Mutex::new(cdp_page))),
+                console_messages: Arc::new(Mutex::new(Vec::new())),
+                console_capture_enabled: false,
+                trace_collector,
+                coverage_enabled: false,
+            })
+        }
+
+        /// Return the number of currently open browser pages/tabs (Playwright `context.pages().length`).
+        ///
+        /// # Errors
+        /// Returns an error if querying CDP targets fails.
+        pub async fn page_count(&self) -> ProbarResult<usize> {
+            let browser = self.inner.lock().await;
+            let pages = browser.pages().await.map_err(|e| ProbarError::PageError {
+                message: format!("browser.pages failed: {e}"),
+            })?;
+            Ok(pages.len())
         }
 
         /// Get the browser configuration
