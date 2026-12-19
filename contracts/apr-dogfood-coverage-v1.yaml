@@ -101,9 +101,9 @@ metadata:
       clusters: 14
       clusters_at_zero_coverage: 9
       note: >
-        All 144 covered features are in `apr`. 31 of 32 binaries have no gate at
+        All 144 covered features are in `apr`. 32 of 33 binaries have no gate at
         all, including aprender-orchestrate (189 features), aprender-test-cli (40)
-        and pv (49).
+        and pv (52).
 
     per_binary:
       command: "cargo run -q -p aprender-ci-tools -- dogfood-baseline  # section: per_binary"
@@ -181,7 +181,7 @@ metadata:
         it -- severity comes from the 0.63.0 ledger.
       entrypoint-and-mcp: {total: 123, covered: 9}           # 7.3% of cluster,  6.2% of gate effort
       apr-core-commands: {total: 120, covered: 39}          # 33.1% of cluster, 27.1% of gate effort
-      contracts-pv: {total: 113, covered: 0}                #  ZERO -- one contract-CLI harness, 113 pv rows
+      contracts-pv: {total: 113, covered: 0}                #  ZERO -- one contract-CLI harness, 113 rows
       http-orchestrate-banco: {total: 96, covered: 0}       #  ZERO -- one HTTP harness, the cheapest large win
       data-pipeline: {total: 77, covered: 0}                #  ZERO
       apr-lint-diag: {total: 71, covered: 55}               # 77.5% of cluster, 38.2% of gate effort
@@ -199,9 +199,9 @@ metadata:
       note: >
         THE ARGUMENT FOR MAKING COVERAGE THE ORGANIZING GATE. Where gates look,
         they find defects: the 1-2 band is 72.5% covered. Where they do not look,
-        the surface scores 6 by DEFAULT -- 672 rows scored exactly 6, and 644 of
+        the surface scores 6 by DEFAULT -- 749 rows scored exactly 6, and 721 of
         those carry no gate. A 6 does not mean "fine", it means UNLOOKED-AT, and
-        the 4.3% coverage of that band is why.
+        the 3.9% coverage of that band is why.
       q1_2: {total: 80, covered: 58}     # 72.5%
       q3_4: {total: 49, covered: 27}     # 55.1%
       q5_6: {total: 753, covered: 29}    # 3.9%
