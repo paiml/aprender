@@ -30,12 +30,17 @@ kernel void gdn_recurrent_step(
     float decay = decay_buf[h];
     float beta = beta_buf[h];
     float pred = 0.0f;
-    for (uint i = 0u; i < p.d_k; ++i) { pred += state[st_base + i * p.d_v + j] * k[qk_base + i]; }
+    for (uint i = 0u; i < p.d_k; ++i) {
+        uint idx = st_base + i * p.d_v + j;
+        float s_dec = decay * state[idx];
+        state[idx] = s_dec;
+        pred += s_dec * k[qk_base + i];
+    }
     float delta = beta * (v[h * p.d_v + j] - pred);
     float y = 0.0f;
     for (uint i = 0u; i < p.d_k; ++i) {
         uint idx = st_base + i * p.d_v + j;
-        float s_new = decay * state[idx] + delta * k[qk_base + i];
+        float s_new = state[idx] + delta * k[qk_base + i];
         state[idx] = s_new;
         y += s_new * q[qk_base + i];
     }
@@ -82,6 +87,55 @@ impl MetalGdnMoeDispatch {
             moe_groups_x: hidden_dim.div_ceil(256),
         })
     }
+}
+
+/// Pure-Rust `f64` oracle for single-head `GDN` recurrent step (decay-before-pred convention).
+///
+/// Order matches `aprender-gpu::kernels::gdn::delta_rule`:
+/// 1. `S <- decay * S`
+/// 2. `pred[j] = sum_i S[i, j] * k[i]`
+/// 3. `delta[j] = beta * (v[j] - pred[j])`
+/// 4. `S[i, j] += delta[j] * k[i]`, `y[j] = sum_i S[i, j] * q[i]`
+///
+/// # Errors
+/// Fails closed on zero dimensions or mismatched slice lengths.
+pub fn gdn_step_f64_oracle(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    decay: f64,
+    beta: f64,
+    state: &mut [f64],
+    d_k: usize,
+    d_v: usize,
+) -> Result<Vec<f64>, String> {
+    if d_k == 0 || d_v == 0 || q.len() != d_k || k.len() != d_k || v.len() != d_v {
+        return Err("metal gdn oracle: invalid q/k/v dimensions".into());
+    }
+    let expected_state = d_k
+        .checked_mul(d_v)
+        .ok_or("metal gdn oracle: state size overflow")?;
+    if state.len() != expected_state {
+        return Err("metal gdn oracle: state length mismatch".into());
+    }
+    let mut out = vec![0.0f64; d_v];
+    for j in 0..d_v {
+        let mut pred = 0.0f64;
+        for (i, &ki) in k.iter().enumerate() {
+            let idx = i * d_v + j;
+            state[idx] *= decay;
+            pred += state[idx] * f64::from(ki);
+        }
+        let delta = beta * (f64::from(v[j]) - pred);
+        let mut y = 0.0f64;
+        for i in 0..d_k {
+            let idx = i * d_v + j;
+            state[idx] += delta * f64::from(k[i]);
+            y += state[idx] * f64::from(q[i]);
+        }
+        out[j] = y;
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
