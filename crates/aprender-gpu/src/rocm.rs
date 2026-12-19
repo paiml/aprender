@@ -58,15 +58,30 @@ impl RocmWavefront {
 /// Deterministic HSACO disk cache key (`(gcnArchName, hipRuntimeVersion, sourceSha256)`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RocmHsacoCacheKey {
-    /// Normalized target arch without feature suffixes (e.g. `gfx1100`, `gfx942`).
-    pub gcn_arch: String,
-    /// HIP runtime version integer from `hipRuntimeGetVersion` (e.g. `60241133`).
-    pub hip_runtime_version: i32,
-    /// 64-char hex SHA-256 of the HIP kernel source + compile flags.
-    pub source_sha256: String,
+    gcn_arch: String,
+    hip_runtime_version: i32,
+    source_sha256: String,
 }
 
 impl RocmHsacoCacheKey {
+    /// Normalized target arch without feature suffixes (e.g. `gfx1100`, `gfx942`).
+    #[must_use]
+    pub fn gcn_arch(&self) -> &str {
+        &self.gcn_arch
+    }
+
+    /// HIP runtime version integer from `hipRuntimeGetVersion`.
+    #[must_use]
+    pub const fn hip_runtime_version(&self) -> i32 {
+        self.hip_runtime_version
+    }
+
+    /// 64-char lowercase hex SHA-256 of the HIP kernel source + compile flags.
+    #[must_use]
+    pub fn source_sha256(&self) -> &str {
+        &self.source_sha256
+    }
+
     /// Construct and validate a cache key.
     ///
     /// # Errors
