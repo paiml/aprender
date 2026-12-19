@@ -29,6 +29,11 @@ impl RocmWavefront {
     /// Returns an error if `gcn_arch_name` is empty or unrecognized (fail-closed).
     pub fn for_gcn_arch(gcn_arch_name: &str) -> Result<Self, String> {
         let base = gcn_arch_name.split(':').next().unwrap_or("").trim();
+        if base.is_empty() || !base.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(format!(
+                "rocm planner: invalid gcnArchName '{gcn_arch_name}' (must be ASCII alphanumeric; fail-closed)"
+            ));
+        }
         if base.starts_with("gfx9") {
             Ok(Self::Wave64)
         } else if base.starts_with("gfx10")

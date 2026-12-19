@@ -31,6 +31,9 @@ fn mhw_rocm_01_wavefront_classification_cdna_vs_rdna() {
 
     assert!(RocmWavefront::for_gcn_arch("sm_89").is_err());
     assert!(RocmWavefront::for_gcn_arch("").is_err());
+    // Path traversal attempts must fail closed
+    assert!(RocmWavefront::for_gcn_arch("gfx9/../../evil").is_err());
+    assert!(RocmWavefront::for_gcn_arch("gfx1100\\..\\evil").is_err());
 }
 
 #[test]
@@ -44,6 +47,7 @@ fn mhw_rocm_01_hsaco_cache_key_and_offload_arch() {
     );
     assert!(RocmHsacoCacheKey::new("gfx1100", 0, sha).is_err());
     assert!(RocmHsacoCacheKey::new("gfx1100", 60_241_133, "short").is_err());
+    assert!(RocmHsacoCacheKey::new("gfx9/../../evil", 60_241_133, sha).is_err());
 }
 
 #[test]
