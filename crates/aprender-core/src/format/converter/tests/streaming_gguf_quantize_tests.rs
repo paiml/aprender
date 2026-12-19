@@ -480,3 +480,54 @@ fn direct_stream_q8_0_and_bf16_3d_moe_matches_dequant_then_quantize_byte_for_byt
         "direct BF16 -> Q4_K must be byte-identical"
     );
 }
+
+#[test]
+fn streaming_f32_2d_with_ne0_not_multiple_of_256_uses_reversed_plan_shape() {
+    use crate::format::converter::streaming_quantize_gguf_to_q4k;
+    use crate::format::gguf::{export_tensors_to_gguf, GgmlType, GgufTensor, GgufValue};
+    use crate::format::v2::AprV2Reader;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    // GGUF dims [100, 256] (ne0=100, ne0 % 256 != 0; reversed APR shape = [256, 100]).
+    // Planned Q4_K bytes = 256 rows * ceil(100/256)=1 superblock * 144 = 36864 bytes.
+    let mut vals = Vec::with_capacity(256 * 100);
+    for i in 0..(256 * 100) {
+        vals.push(((i % 19) as f32 - 9.0) * 0.125);
+    }
+    let t = GgufTensor {
+        name: "blk.0.attn_q.weight".to_string(),
+        shape: vec![100, 256],
+        dtype: GgmlType::F32,
+        data: vals.iter().flat_map(|v| v.to_le_bytes()).collect(),
+    };
+    let meta = vec![(
+        "general.architecture".to_string(),
+        GgufValue::String("qwen2".to_string()),
+    )];
+    let gguf_path = dir.path().join("non256_f32.gguf");
+    let mut f = std::fs::File::create(&gguf_path).expect("create gguf");
+    export_tensors_to_gguf(&mut f, &[t], &meta).expect("export gguf");
+    drop(f);
+
+    let apr_path = dir.path().join("non256_f32.apr");
+    let count = streaming_quantize_gguf_to_q4k(&gguf_path, &apr_path)
+        .expect("2D F32 with ne0 % 256 != 0 must stream-quantize cleanly");
+    assert_eq!(count, 1);
+    let apr_bytes = std::fs::read(&apr_path).expect("read apr");
+    let reader = AprV2Reader::from_bytes(&apr_bytes).expect("parse apr");
+    let entry = reader
+        .get_tensor("model.layers.0.self_attn.q_proj.weight")
+        .expect("q_proj present");
+    assert_eq!(entry.shape, vec![256, 100]);
+    assert_eq!(entry.size, 36_864);
+    let deq = reader
+        .get_tensor_as_f32("model.layers.0.self_attn.q_proj.weight")
+        .expect("dequant q_proj");
+    assert_eq!(deq.len(), 256 * 100);
+    assert!(
+        (deq[0] - vals[0]).abs() < 0.25,
+        "round-trip drift: {} vs {}",
+        deq[0],
+        vals[0]
+    );
+}

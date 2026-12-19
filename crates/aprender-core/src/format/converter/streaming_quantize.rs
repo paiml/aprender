@@ -278,7 +278,10 @@ fn is_gguf_tensor_nearly_all_zero(
 pub(crate) fn qualifies_for_streaming_gguf_q4k(path: &Path) -> bool {
     let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     if size < effective_streaming_threshold()
-        || !matches!(crate::format::rosetta::FormatType::from_magic(path), Ok(crate::format::rosetta::FormatType::Gguf))
+        || !matches!(
+            crate::format::rosetta::FormatType::from_magic(path),
+            Ok(crate::format::rosetta::FormatType::Gguf)
+        )
     {
         return false;
     }
@@ -322,10 +325,16 @@ fn build_gguf_streaming_q4k_metadata(
 }
 
 #[inline]
-fn align_64_u64(n: u64) -> u64 { (n + 63) & !63 }
+fn align_64_u64(n: u64) -> u64 {
+    (n + 63) & !63
+}
 
 fn expected_q4k_bytes(shape: &[usize], num_elems: usize) -> usize {
-    if shape.len() == 2 { shape[0] * shape[1].div_ceil(256) * 144 } else { num_elems.div_ceil(256) * 144 }
+    if shape.len() == 2 {
+        shape[0] * shape[1].div_ceil(256) * 144
+    } else {
+        num_elems.div_ceil(256) * 144
+    }
 }
 
 #[rustfmt::skip]
@@ -364,9 +373,9 @@ fn write_gguf_tensor(
     if !quantize && stream_gguf_to_f32_writer(canonical, t.dtype, raw, start, num_elems, out)? { return Ok(()); }
     let bytes = if quantize {
         if let Some(res) = direct_stream_gguf_tensor_to_q4k(canonical, t.dtype, raw, start, shape, num_elems) { res? } else {
-            let (d, sh) = reader.get_tensor_f32_from_slice(&t.name, raw)?;
+            let (d, _) = reader.get_tensor_f32_from_slice(&t.name, raw)?;
             validate_tensor_values(canonical, &d)?;
-            quantize_q4_k_matrix_parallel(&d, &sh)
+            quantize_q4_k_matrix_parallel(&d, shape)
         }
     } else {
         let (d, _) = reader.get_tensor_f32_from_slice(&t.name, raw)?;
