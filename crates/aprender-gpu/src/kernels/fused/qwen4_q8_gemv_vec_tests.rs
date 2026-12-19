@@ -109,13 +109,37 @@ fn q8_gemv_accepts_exact_max_k_boundary() {
     assert_eq!(Qwen4Q8_0Gemv1Kernel::new(32, 1).grid(), (1, 1, 1));
     assert_eq!(Qwen4Q8_0Gemv2Kernel::new(32, 1).grid(), (1, 1, 1));
     assert_eq!(Qwen4Q8_0Gemv2SmallNKernel::new(32, 1).grid(), (1, 1, 1));
-    // Kill .min(65535) grid cap mutants on all 3 kernels
+    // Kill .min(C) grid cap and (n+3)/4 wrap mutants on all 3 kernels
     assert_eq!(
         Qwen4Q8_0Gemv2SmallNKernel::new(32, 65536).grid(),
         (65536, 1, 1)
     );
+    assert_eq!(
+        Qwen4Q8_0Gemv2SmallNKernel::new(32, 1_048_577).grid(),
+        (1_048_577, 1, 1)
+    );
+    assert_eq!(
+        Qwen4Q8_0Gemv2SmallNKernel::new(32, u32::MAX).grid(),
+        (u32::MAX, 1, 1)
+    );
     assert_eq!(Qwen4Q8_0Gemv1Kernel::new(32, 262_145).grid(), (65537, 1, 1));
+    assert_eq!(
+        Qwen4Q8_0Gemv1Kernel::new(32, 4_194_308).grid(),
+        (1_048_577, 1, 1)
+    );
+    assert_eq!(
+        Qwen4Q8_0Gemv1Kernel::new(32, u32::MAX).grid(),
+        (1_073_741_824, 1, 1)
+    );
     assert_eq!(Qwen4Q8_0Gemv2Kernel::new(32, 262_145).grid(), (65537, 1, 1));
+    assert_eq!(
+        Qwen4Q8_0Gemv2Kernel::new(32, 4_194_308).grid(),
+        (1_048_577, 1, 1)
+    );
+    assert_eq!(
+        Qwen4Q8_0Gemv2Kernel::new(32, u32::MAX).grid(),
+        (1_073_741_824, 1, 1)
+    );
 }
 
 #[test]
