@@ -894,25 +894,46 @@ fn serve_wgpu_backend(
 fn dequantize_wgpu_weights(
     quantized: &realizar::gguf::OwnedQuantizedModel,
 ) -> Result<Vec<(String, Vec<f32>, usize, usize)>> {
-    let layer_stats: Vec<(u64, u64)> = quantized
-        .layers()
-        .iter()
-        .map(|l| {
-            let qbytes = (l.attn_output_weight.data.len()
-                + l.ffn_up_weight.data.len()
-                + l.ffn_down_weight.data.len()) as u64;
-            let elems = (l.attn_output_weight.in_dim as u64)
-                .saturating_mul(l.attn_output_weight.out_dim as u64)
-                .saturating_add(
-                    (l.ffn_up_weight.in_dim as u64).saturating_mul(l.ffn_up_weight.out_dim as u64),
+    let t_stat = |t: &realizar::gguf::OwnedQuantizedTensor| {
+        (
+            t.data.len() as u64,
+            (t.in_dim as u64).saturating_mul(t.out_dim as u64),
+        )
+    };
+    let mut layer_stats: Vec<(u64, u64)> = Vec::with_capacity(quantized.layers().len() + 1);
+    for l in quantized.layers() {
+        let (qb_qkv, el_qkv) = match &l.qkv_weight {
+            realizar::gguf::OwnedQKVWeights::Fused(t) => t_stat(t),
+            realizar::gguf::OwnedQKVWeights::Separate { q, k, v } => {
+                let (a, b, c) = (t_stat(q), t_stat(k), t_stat(v));
+                (
+                    a.0.saturating_add(b.0).saturating_add(c.0),
+                    a.1.saturating_add(b.1).saturating_add(c.1),
                 )
-                .saturating_add(
-                    (l.ffn_down_weight.in_dim as u64)
-                        .saturating_mul(l.ffn_down_weight.out_dim as u64),
-                );
-            (qbytes, elems)
-        })
-        .collect();
+            }
+        };
+        let (qb_o, el_o) = t_stat(&l.attn_output_weight);
+        let (qb_g, el_g) = l.ffn_gate_weight.as_ref().map_or((0, 0), t_stat);
+        let (qb_u, el_u) = t_stat(&l.ffn_up_weight);
+        let (qb_d, el_d) = t_stat(&l.ffn_down_weight);
+        let f32_extras = (l.attn_norm_weight.len()
+            + l.ffn_norm_weight.as_ref().map_or(0, Vec::len)
+            + l.qkv_bias.as_ref().map_or(0, Vec::len)) as u64;
+        let qbytes = qb_qkv
+            .saturating_add(qb_o)
+            .saturating_add(qb_g)
+            .saturating_add(qb_u)
+            .saturating_add(qb_d)
+            .saturating_add(f32_extras.saturating_mul(4));
+        let elems = el_qkv
+            .saturating_add(el_o)
+            .saturating_add(el_g)
+            .saturating_add(el_u)
+            .saturating_add(el_d)
+            .saturating_add(f32_extras);
+        layer_stats.push((qbytes, elems));
+    }
+    layer_stats.push(t_stat(quantized.lm_head_weight()));
     super::wgpu_quant_guard::check_wgpu_layer_weights(&layer_stats)?;
     let dequant_start = std::time::Instant::now();
     let weights = realizar::gpu::adapters::wgpu_adapter::dequant_model_weights(quantized)

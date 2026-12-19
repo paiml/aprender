@@ -107,15 +107,25 @@ fn oom_and_invalid_inputs_fail_closed_with_exit_14_before_allocation() {
         .expect_err("2 layers accumulating to 1.2 GiB elems must be refused");
     assert_eq!(err_multi.exit_code_value(), 14);
 
-    // Pin handlers.rs wiring: dequantize_wgpu_weights uses exact in_dim*out_dim and propagates check_wgpu_layer_weights(&layer_stats)?; BEFORE dequant_model_weights.
+    // Pin handlers.rs wiring: dequantize_wgpu_weights counts QKV, O, FFN gate/up/down, norms, bias, and lm_head BEFORE dequant_model_weights.
     let handlers_src = include_str!("handlers.rs");
     let fn_start = handlers_src
         .find("fn dequantize_wgpu_weights")
         .expect("fn present");
-    let fn_body = &handlers_src[fn_start..fn_start + 1200];
-    assert!(fn_body.contains("l.attn_output_weight.in_dim"));
-    assert!(fn_body.contains("l.ffn_up_weight.in_dim"));
-    assert!(fn_body.contains("l.ffn_down_weight.in_dim"));
+    let fn_body = &handlers_src[fn_start..fn_start + 2400];
+    for needle in [
+        "l.qkv_weight",
+        "l.attn_output_weight",
+        "l.ffn_gate_weight",
+        "l.ffn_up_weight",
+        "l.ffn_down_weight",
+        "lm_head_weight()",
+    ] {
+        assert!(
+            fn_body.contains(needle),
+            "missing {needle} in dequantize_wgpu_weights"
+        );
+    }
     let guard_pos = fn_body
         .find("check_wgpu_layer_weights(&layer_stats)?;")
         .expect("guard wired with ? propagation");
