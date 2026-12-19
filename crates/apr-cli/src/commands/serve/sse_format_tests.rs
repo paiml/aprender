@@ -6,19 +6,19 @@ use super::{
 #[test]
 fn resolve_serve_model_id_precedence_and_no_hardcoded_qwen_wgpu() {
     assert_eq!(
-        resolve_serve_model_id(Some("Qwen4-35B-A3B"), Some("loaded"), Some("qwen4exp")),
+        resolve_serve_model_id(Some("  Qwen4-35B-A3B  "), Some("loaded"), Some("qwen4exp")),
         "Qwen4-35B-A3B"
     );
     assert_eq!(
         resolve_serve_model_id(
             Some("   "),
-            Some("Qwen4-35B-A3B-UD-Q4_K_M"),
+            Some("  Qwen4-35B-A3B-UD-Q4_K_M  "),
             Some("qwen4exp")
         ),
         "Qwen4-35B-A3B-UD-Q4_K_M"
     );
     assert_eq!(
-        resolve_serve_model_id(None, Some(""), Some("qwen4exp")),
+        resolve_serve_model_id(None, Some(""), Some("  qwen4exp  ")),
         "qwen4exp"
     );
     assert_eq!(resolve_serve_model_id(None, None, None), "unknown");
@@ -46,7 +46,10 @@ fn openai_sse_and_completion_emit_honest_model_id() {
         69.83,
     ))
     .expect("valid sse done json");
+    assert_eq!(done["id"], "chatcmpl-1");
+    assert_eq!(done["object"], "chat.completion.chunk");
     assert_eq!(done["model"], "Qwen4-35B-A3B");
+    assert_eq!(done["choices"][0]["delta"], serde_json::json!({}));
     assert_eq!(done["choices"][0]["finish_reason"], "stop");
     assert_eq!(done["usage"]["prompt_tokens"], 14);
     assert_eq!(done["usage"]["completion_tokens"], 32);
@@ -63,10 +66,14 @@ fn openai_sse_and_completion_emit_honest_model_id() {
         240.5,
         67.98,
     );
+    assert_eq!(full["id"], "chatcmpl-2");
     assert_eq!(full["object"], "chat.completion");
     assert_eq!(full["model"], "Qwen4-35B-A3B-Q8_0");
+    assert_eq!(full["choices"][0]["message"]["role"], "assistant");
     assert_eq!(full["choices"][0]["message"]["content"], "return 0;");
     assert_eq!(full["choices"][0]["finish_reason"], "length");
+    assert_eq!(full["usage"]["prompt_tokens"], 10);
+    assert_eq!(full["usage"]["completion_tokens"], 16);
     assert_eq!(full["usage"]["total_tokens"], 26);
     assert_eq!(full["x_wgpu_latency_ms"], 240.5);
     assert_eq!(full["x_wgpu_tok_s"], 67.98);
