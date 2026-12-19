@@ -38,9 +38,7 @@ impl<'a> Ctx<'a> {
         let mut idents = Vec::new();
         for arg in &sig.inputs { if let FnArg::Typed(pt) = arg { collect_idents(&pt.ty, &mut idents); } }
         if let ReturnType::Type(_, ty) = &sig.output { collect_idents(ty, &mut idents); }
-        for name in idents {
-            if self.structs.get(&name) == Some(&false) { self.push(format!("extern \"C\" fn `{}` uses non-#[repr(C)] struct `{name}`", sig.ident)); }
-        }
+        for name in idents { if self.structs.get(&name) == Some(&false) { self.push(format!("extern \"C\" fn `{}` uses non-#[repr(C)] struct `{name}`", sig.ident)); } }
     }
 }
 #[rustfmt::skip]
@@ -71,10 +69,7 @@ impl EarlyExit {
 }
 #[rustfmt::skip]
 impl<'ast> Visit<'ast> for EarlyExit {
-    fn visit_expr(&mut self, expr: &'ast Expr) {
-        match expr { Expr::Return(_) => self.ret = true, Expr::Try(_) => self.try_op = true, Expr::Closure(_) | Expr::Async(_) => return, _ => {} }
-        visit::visit_expr(self, expr);
-    }
+    fn visit_expr(&mut self, expr: &'ast Expr) { match expr { Expr::Return(_) => self.ret = true, Expr::Try(_) => self.try_op = true, Expr::Closure(_) | Expr::Async(_) => return, _ => {} } visit::visit_expr(self, expr); }
     fn visit_macro(&mut self, m: &'ast syn::Macro) { self.scan_tokens(m.tokens.clone()); }
     fn visit_item(&mut self, _: &'ast Item) {}
 }
@@ -86,10 +81,7 @@ fn has_ffi_repr(attrs: &[Attribute]) -> bool {
 }
 #[rustfmt::skip]
 fn collect_path_idents(tp: &syn::TypePath, out: &mut Vec<String>) {
-    for seg in &tp.path.segments {
-        out.push(seg.ident.to_string());
-        if let syn::PathArguments::AngleBracketed(ab) = &seg.arguments { ab.args.iter().filter_map(|a| match a { syn::GenericArgument::Type(t) => Some(t), _ => None }).for_each(|t| collect_idents(t, out)); }
-    }
+    for seg in &tp.path.segments { out.push(seg.ident.to_string()); if let syn::PathArguments::AngleBracketed(ab) = &seg.arguments { ab.args.iter().filter_map(|a| match a { syn::GenericArgument::Type(t) => Some(t), _ => None }).for_each(|t| collect_idents(t, out)); } }
 }
 #[rustfmt::skip]
 fn collect_idents(ty: &Type, out: &mut Vec<String>) {
