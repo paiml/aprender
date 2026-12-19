@@ -145,6 +145,25 @@ fn mhw_00b_eval_gpu_layers_zero_forces_cpu_device() {
         matches!(err_nogpu, crate::error::CliError::ValidationFailed(_)),
         "expected ValidationFailed, got {err_nogpu:?}"
     );
+    // Both --no-gpu AND --backend cpu with --gpu-layers all must fail (kills || -> ^)
+    let err_both = crate::run_accel_plan(false, true, Some("cpu"), Some("all"))
+        .expect_err("--no-gpu --backend cpu --gpu-layers all must fail");
+    assert!(
+        matches!(err_both, crate::error::CliError::ValidationFailed(_)),
+        "expected ValidationFailed, got {err_both:?}"
+    );
+    // Plain --gpu-layers all without --no-gpu/--backend cpu must NOT return ValidationFailed
+    // (kills `(no_gpu || backend_forces_cpu) -> true`; on default build returns FeatureDisabled)
+    let res_all = crate::run_accel_plan(false, false, None, Some("all"));
+    assert!(
+        !matches!(res_all, Err(crate::error::CliError::ValidationFailed(_))),
+        "unexpected ValidationFailed on --gpu-layers all: {res_all:?}"
+    );
+    #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+    assert!(
+        matches!(res_all, Err(crate::error::CliError::FeatureDisabled(_))),
+        "expected FeatureDisabled on default build, got {res_all:?}"
+    );
 
     let tmp_dir = std::env::temp_dir().join(format!("mhw-00b-eval-{}", std::process::id()));
     std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
