@@ -216,3 +216,41 @@ fn mhw_dist_01_plan_boundary_rounding_and_clamps() {
     assert_eq!(huge_plan.stages[1].layer_end, 2);
     assert_eq!(huge_plan.stages[2].layer_end, 3);
 }
+
+#[test]
+fn mhw_dist_01_upper_clamp_rem_layers_and_rem_nodes() {
+    // Kills rem_layers->total_layers: [1, 1000, 1] with 3 layers -> [0..1, 1..2, 2..3]
+    let mid_huge = vec![
+        ClusterNode { host: "n0".into(), usable_vram_bytes: GIB },
+        ClusterNode { host: "n1".into(), usable_vram_bytes: 1000 * GIB },
+        ClusterNode { host: "n2".into(), usable_vram_bytes: GIB },
+    ];
+    let mid_plan = DistributedClusterPlan::build(
+        &mid_huge,
+        3,
+        ParallelStrategy::Pipeline,
+        Interconnect::TcpLan,
+        false,
+    )
+    .expect("mid huge plan");
+    assert_eq!(mid_plan.stages[0].layer_end, 1);
+    assert_eq!(mid_plan.stages[1].layer_end, 2);
+    assert_eq!(mid_plan.stages[2].layer_end, 3);
+
+    // Kills rem_nodes->rem_nodes+1: [100, 1] with 3 layers -> [0..2, 2..3]
+    let two_skew = vec![
+        ClusterNode { host: "n0".into(), usable_vram_bytes: 100 * GIB },
+        ClusterNode { host: "n1".into(), usable_vram_bytes: GIB },
+    ];
+    let skew_plan = DistributedClusterPlan::build(
+        &two_skew,
+        3,
+        ParallelStrategy::Pipeline,
+        Interconnect::TcpLan,
+        false,
+    )
+    .expect("two skew plan");
+    assert_eq!(skew_plan.stages[0].layer_end, 2);
+    assert_eq!(skew_plan.stages[1].layer_start, 2);
+    assert_eq!(skew_plan.stages[1].layer_end, 3);
+}
