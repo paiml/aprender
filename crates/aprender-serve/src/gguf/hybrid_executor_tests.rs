@@ -45,16 +45,32 @@ fn mhw_hybrid_02_cold_expert_swiglu_matches_closed_form_and_guards_shapes() {
         out[1]
     );
 
-    // Fail-closed guards: zero dims, length mismatch, non-finite weight
+    // Rectangular hidden_dim=3, inter_dim=2 kills all hidden/inter dimension swaps
+    let rx = [1.0f32, 2.0, -1.0];
+    let r_gate = [1.0f32, 0.0, 1.0, 0.0, 1.0, -1.0]; // g = [0.0, 3.0]
+    let r_up = [2.0f32, 1.0, 0.0, 1.0, 0.0, 2.0]; // u = [4.0, -1.0]
+    let r_down = [1.0f32, 2.0, 3.0, -1.0, -2.0, 4.0]; // 3x2
+    let rout = execute_cold_expert_swiglu(&rx, &r_gate, &r_up, &r_down, 3, 2)
+        .expect("rectangular 3x2 cold expert");
+    let rh1 = (3.0f32 / (1.0 + (-3.0f32).exp())) * (-1.0);
+    assert!((rout[0] - (2.0 * rh1)).abs() < 1e-5);
+    assert!((rout[1] - (-rh1)).abs() < 1e-5);
+    assert!((rout[2] - (4.0 * rh1)).abs() < 1e-5);
+
+    // Fail-closed guards: zero dims, w_gate/w_up/w_down length mismatch, NaN/Inf weight
     assert!(execute_cold_expert_swiglu(&x, &w_gate, &w_up, &w_down, 0, 2).is_err());
     assert!(execute_cold_expert_swiglu(&x, &w_gate, &w_up, &w_down, 2, 0).is_err());
     assert!(execute_cold_expert_swiglu(&[1.0], &w_gate, &w_up, &w_down, 2, 2).is_err());
     assert!(execute_cold_expert_swiglu(&x, &w_gate[..3], &w_up, &w_down, 2, 2).is_err());
+    assert!(execute_cold_expert_swiglu(&x, &w_gate, &w_up[..3], &w_down, 2, 2).is_err());
+    assert!(execute_cold_expert_swiglu(&x, &w_gate, &w_up, &w_down[..3], 2, 2).is_err());
 
     let mut acc = vec![0.5f32, -0.5];
     accumulate_expert_in_place(&mut acc, &out, 0.25).expect("accumulate in place");
     assert!((acc[0] - (0.5 + 0.25 * want0)).abs() < 1e-5);
     assert!((acc[1] - (-0.5 + 0.25 * want1)).abs() < 1e-5);
     assert!(accumulate_expert_in_place(&mut acc, &out, f32::NAN).is_err());
+    assert!(accumulate_expert_in_place(&mut acc, &out, f32::INFINITY).is_err());
+    assert!(accumulate_expert_in_place(&mut acc, &out, f32::NEG_INFINITY).is_err());
     assert!(accumulate_expert_in_place(&mut acc, &[1.0], 0.5).is_err());
 }
