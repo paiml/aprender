@@ -102,6 +102,22 @@ fn cli_parses_finetune_qlora_steps_and_dispatches_plan_and_refusal() {
             crate::execute_command(&by_method)
                 .expect("--method qlora --steps 5 --plan --json must succeed");
 
+            // --method qlora WITHOUT --steps (and without --qlora) must stay on normal finetune::run
+            // (kills mutating `&&` -> `||` in `steps.is_some() && method == qlora`, which would refuse --model-size).
+            let normal_qlora_plan = Cli::try_parse_from([
+                "apr",
+                "finetune",
+                "--method",
+                "qlora",
+                "--model-size",
+                "7B",
+                "--plan",
+            ])
+            .expect("parse --method qlora --model-size 7B --plan");
+            crate::execute_command(&normal_qlora_plan).expect(
+                "--method qlora without --steps must NOT route to synthetic microbenchmark",
+            );
+
             // Passing ANY unsupported flag with --qlora fails closed (never silently ignored).
             assert!(validate_qwen4_qlora_flags(&[(false, "--data")]).is_ok());
             for (args, needle) in [
