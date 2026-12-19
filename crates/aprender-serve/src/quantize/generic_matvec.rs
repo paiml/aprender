@@ -45,6 +45,24 @@ fn pad_activations_generic(activations: &[f32], padded_len: usize) -> Cow<'_, [f
 /// optimized SIMD implementation (or scalar fallback).
 pub type FusedDotFn = fn(&[u8], &[f32]) -> Result<f32>;
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+fn wasm_matvec4_dispatch<F: QuantBlockFormat>(
+    w: &[u8],
+    acts: &[f32],
+    dims: (usize, usize),
+    out: &mut [f32],
+) -> Option<Result<()>> {
+    use super::{wasm_simd_q5k_matvec4 as q5, wasm_simd_q6k_matvec4 as q6};
+    if F::ELEMENTS_PER_SUPERBLOCK != super::types::QK_K || dims.0 == 0 || dims.1 == 0 {
+        return None;
+    }
+    match F::SUPERBLOCK_BYTES {
+        q6::Q6K_SB_BYTES => Some(q6::fused_q6k_matvec4_into(w, acts, dims.0, dims.1, out)),
+        q5::Q5K_SB_BYTES => Some(q5::fused_q5k_matvec4_into(w, acts, dims.0, dims.1, out)),
+        _ => None,
+    }
+}
+
 /// Generic parallel fused matrix-vector multiply for any blocked quantization format.
 ///
 /// Writes results into a pre-allocated output buffer (zero-allocation hot path).
@@ -118,18 +136,13 @@ pub fn generic_parallel_matvec_into<F: QuantBlockFormat>(
     let acts = pad_activations_generic(activations, padded_in_dim);
 
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    if F::SUPERBLOCK_BYTES == super::wasm_simd_q6k_matvec4::Q6K_SB_BYTES
-        && F::ELEMENTS_PER_SUPERBLOCK == super::types::QK_K
-        && out_dim > 0
-        && padded_in_dim > 0
-    {
-        return super::wasm_simd_q6k_matvec4::fused_q6k_matvec4_into(
-            &weight_data[..expected_weight_bytes],
-            &acts,
-            padded_in_dim,
-            out_dim,
-            &mut output[..out_dim],
-        );
+    if let Some(res) = wasm_matvec4_dispatch::<F>(
+        &weight_data[..expected_weight_bytes],
+        &acts,
+        (padded_in_dim, out_dim),
+        &mut output[..out_dim],
+    ) {
+        return res;
     }
 
     if out_dim < PARALLEL_THRESHOLD {
