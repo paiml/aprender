@@ -292,10 +292,14 @@ pub fn delta_rule_recurrence_gqa(
     }
 }
 
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
+#[path = "gdn_wasm_simd.rs"]
+mod gdn_wasm_simd;
+
 /// One value head of [`delta_rule_recurrence_gqa`] for one token: `s_h` is that head's
 /// `head_v_dim × head_k_dim` state and `out_h` its `head_v_dim` outputs. The per-token path and
 /// the batched prefill's per-head walk (#4228) both run this body, so their arithmetic is the same.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, unreachable_code)]
 #[inline]
 pub(crate) fn delta_rule_head(
     q_h: &[f32],
@@ -308,6 +312,13 @@ pub(crate) fn delta_rule_head(
     head_k_dim: usize,
     scale: f32,
 ) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        gdn_wasm_simd::delta_rule_head_wasm_simd128(
+            q_h, k_h, v_h, beta_val, gate_val, s_h, out_h, head_k_dim, scale,
+        );
+        return;
+    }
     let head_v_dim = out_h.len();
     // 1. S_h *= exp(gate_val)
     let exp_gate = gate_val.exp();

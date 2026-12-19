@@ -2,9 +2,11 @@
 //!
 //! Parses subscript notation like `"ijk,jkl->il"` and reduces tensor
 //! contractions to matrix multiplication.
+//!
+//! Contract: `contracts/tensor-einsum-f32-v1.yaml`.
 
 use crate::error::TensorError;
-use crate::tensor::Tensor;
+use crate::tensor::{element_count, Tensor};
 use std::collections::HashMap;
 
 /// Parsed einsum subscript describing one contraction.
@@ -14,6 +16,25 @@ struct EinsumPlan {
     input_labels: Vec<Vec<char>>,
     /// Index labels for the output tensor.
     output_labels: Vec<char>,
+}
+
+/// Reject an output part with a label that is not a lowercase letter,
+/// or with one label on two axes: every term of the sum would then be
+/// added more than once.
+fn check_output_part(output_labels: &[char]) -> Result<(), TensorError> {
+    for (at, &c) in output_labels.iter().enumerate() {
+        if !c.is_ascii_lowercase() {
+            return Err(TensorError::InvalidSubscript(format!(
+                "output label must be lowercase ascii, got '{c}'"
+            )));
+        }
+        if output_labels[..at].contains(&c) {
+            return Err(TensorError::InvalidSubscript(format!(
+                "output index '{c}' appears more than once"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Parse an einsum subscript string like `"ijk,jkl->il"`.
@@ -47,13 +68,7 @@ fn parse_subscripts(subscripts: &str) -> Result<EinsumPlan, TensorError> {
     }
 
     let output_labels: Vec<char> = output_part.chars().collect();
-    for &c in &output_labels {
-        if !c.is_ascii_lowercase() {
-            return Err(TensorError::InvalidSubscript(format!(
-                "output label must be lowercase ascii, got '{c}'"
-            )));
-        }
-    }
+    check_output_part(&output_labels)?;
 
     Ok(EinsumPlan {
         input_labels,
@@ -64,12 +79,12 @@ fn parse_subscripts(subscripts: &str) -> Result<EinsumPlan, TensorError> {
 /// Build a map from index label to dimension size, validating consistency.
 fn build_index_sizes(
     plan: &EinsumPlan,
-    inputs: &[&Tensor],
+    shapes: &[&[usize]],
 ) -> Result<HashMap<char, usize>, TensorError> {
     let mut sizes: HashMap<char, usize> = HashMap::new();
 
     for (t, labels) in plan.input_labels.iter().enumerate() {
-        let shape = inputs[t].shape();
+        let shape = shapes[t];
         if labels.len() != shape.len() {
             return Err(TensorError::InvalidSubscript(format!(
                 "input {} has {} labels but shape has {} dims",
@@ -141,6 +156,13 @@ pub fn einsum_nary(subscripts: &str, inputs: &[&Tensor]) -> Result<Tensor, Tenso
     if inputs.len() == 2 {
         return einsum_binary(subscripts, inputs[0], inputs[1]);
     }
+
+    // The pairwise steps below see only the labels they need, so the
+    // whole subscript is checked here: one size for each label, and
+    // every output label in an input.
+    let shapes: Vec<&[usize]> = inputs.iter().map(|t| t.shape()).collect();
+    let index_sizes = build_index_sizes(&plan, &shapes)?;
+    validate_output_labels(&plan.output_labels, &index_sizes)?;
 
     // N-ary: pairwise left-to-right reduction
     // First contraction: inputs[0] and inputs[1]
@@ -229,25 +251,33 @@ fn reduce_pair(
 
 /// Single-tensor einsum (trace, transpose, etc.)
 fn einsum_single(plan: &EinsumPlan, a: &Tensor) -> Result<Tensor, TensorError> {
-    let inputs = [a];
+    let inputs = [a.shape()];
     let index_sizes = build_index_sizes(plan, &inputs)?;
     let a_labels = &plan.input_labels[0];
     let out_labels = &plan.output_labels;
+    validate_output_labels(out_labels, &index_sizes)?;
 
     let out_shape: Vec<usize> = out_labels.iter().map(|l| index_sizes[l]).collect();
+    if element_count(&out_shape).is_none() {
+        return Err(TensorError::TooLarge);
+    }
     let mut output = Tensor::zeros(out_shape);
 
-    // Contracted indices: in input but not in output
-    let contracted: Vec<char> = a_labels
-        .iter()
-        .filter(|l| !out_labels.contains(l))
-        .copied()
-        .collect();
+    // Contracted indices: in input but not in output, each once (a
+    // label written twice, as in "ii->", is one index of the sum).
+    let mut contracted: Vec<char> = Vec::new();
+    for &l in a_labels {
+        if !out_labels.contains(&l) && !contracted.contains(&l) {
+            contracted.push(l);
+        }
+    }
 
     let mut all_labels: Vec<char> = out_labels.clone();
     all_labels.extend_from_slice(&contracted);
     let all_sizes: Vec<usize> = all_labels.iter().map(|l| index_sizes[l]).collect();
-    let total: usize = all_sizes.iter().product();
+    // Every size here is a size of the input, which holds at least
+    // that many elements, or none: the product fits or is 0.
+    let total = element_count(&all_sizes).unwrap_or(0);
 
     if total == 0 {
         return Ok(output);
@@ -292,8 +322,20 @@ fn increment_indices(indices: &mut [usize], sizes: &[usize]) {
     }
 }
 
-/// Binary einsum (the core 2-input implementation).
-fn einsum_binary(subscripts: &str, a: &Tensor, b: &Tensor) -> Result<Tensor, TensorError> {
+/// A checked two-input subscript: the labels, their sizes and the output shape.
+struct BinaryPlan {
+    plan: EinsumPlan,
+    index_sizes: HashMap<char, usize>,
+    contracted: Vec<char>,
+    out_shape: Vec<usize>,
+}
+
+/// Check a two-input subscript against two shapes, without reading any data.
+fn plan_binary(
+    subscripts: &str,
+    a_shape: &[usize],
+    b_shape: &[usize],
+) -> Result<BinaryPlan, TensorError> {
     let plan = parse_subscripts(subscripts)?;
     if plan.input_labels.len() != 2 {
         return Err(TensorError::InvalidSubscript(
@@ -301,25 +343,61 @@ fn einsum_binary(subscripts: &str, a: &Tensor, b: &Tensor) -> Result<Tensor, Ten
         ));
     }
 
-    let index_sizes = build_index_sizes(&plan, &[a, b])?;
+    let index_sizes = build_index_sizes(&plan, &[a_shape, b_shape])?;
     let a_labels = &plan.input_labels[0];
     let b_labels = &plan.input_labels[1];
     let out_labels = &plan.output_labels;
 
     let contracted = collect_contracted_indices(a_labels, b_labels, out_labels);
     validate_contracted_in_both(&contracted, a_labels, b_labels)?;
+    validate_output_labels(out_labels, &index_sizes)?;
 
     let out_shape: Vec<usize> = out_labels.iter().map(|l| index_sizes[l]).collect();
-    let mut output = Tensor::zeros(out_shape);
+    let terms: Vec<usize> = out_labels
+        .iter()
+        .chain(contracted.iter())
+        .map(|l| index_sizes[l])
+        .collect();
+    if element_count(&out_shape).is_none() || element_count(&terms).is_none() {
+        return Err(TensorError::TooLarge);
+    }
+    Ok(BinaryPlan {
+        plan,
+        index_sizes,
+        contracted,
+        out_shape,
+    })
+}
+
+/// The shape [`einsum`] gives for two inputs of these shapes.
+///
+/// Reads no data and reserves no memory, so a caller can learn the size of
+/// a result before asking for it.
+///
+/// # Errors
+///
+/// Returns the error [`einsum`] would return for the same subscripts and shapes.
+pub fn einsum_shape(
+    subscripts: &str,
+    a_shape: &[usize],
+    b_shape: &[usize],
+) -> Result<Vec<usize>, TensorError> {
+    plan_binary(subscripts, a_shape, b_shape).map(|p| p.out_shape)
+}
+
+/// Binary einsum (the core 2-input implementation).
+fn einsum_binary(subscripts: &str, a: &Tensor, b: &Tensor) -> Result<Tensor, TensorError> {
+    let p = plan_binary(subscripts, a.shape(), b.shape())?;
+    let mut output = Tensor::zeros(p.out_shape);
     contract_tensors(
         a,
         b,
         &mut output,
-        a_labels,
-        b_labels,
-        out_labels,
-        &contracted,
-        &index_sizes,
+        &p.plan.input_labels[0],
+        &p.plan.input_labels[1],
+        &p.plan.output_labels,
+        &p.contracted,
+        &p.index_sizes,
     );
     Ok(output)
 }
@@ -339,6 +417,21 @@ fn collect_contracted_indices(
         }
     }
     contracted
+}
+
+/// Reject an output label that no input carries: it has no size.
+fn validate_output_labels(
+    out_labels: &[char],
+    index_sizes: &HashMap<char, usize>,
+) -> Result<(), TensorError> {
+    for label in out_labels {
+        if !index_sizes.contains_key(label) {
+            return Err(TensorError::InvalidSubscript(format!(
+                "output index '{label}' does not appear in an input"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Reject subscripts where a contracted index appears in only one operand.
@@ -375,7 +468,9 @@ fn contract_tensors(
 
     let all_sizes: Vec<usize> = all_labels.iter().map(|l| index_sizes[l]).collect();
 
-    let total: usize = all_sizes.iter().product();
+    // `plan_binary` saw that the count fits; with a zero size it is 0
+    // whatever the other sizes are.
+    let total = element_count(&all_sizes).unwrap_or(0);
     if total == 0 {
         return;
     }

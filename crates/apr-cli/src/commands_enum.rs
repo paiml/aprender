@@ -379,6 +379,9 @@ pub enum Commands {
         /// Minimum score to pass (0-100)
         #[arg(long)]
         min_score: Option<u8>,
+        /// Compute Rayon-parallel XXH64 tensor checksums (GGUF)
+        #[arg(long)]
+        checksum: bool,
     },
     /// Validate a publish manifest (FALSIFY-PM-001..006).
     ///
