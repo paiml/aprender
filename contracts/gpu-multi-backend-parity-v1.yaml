@@ -129,7 +129,7 @@ falsification_tests:
 - id: FALSIFY-MBP-003
   rule: Pure-Rust f64 oracle and SHACL receipt gate (zero Python)
   prediction: pv shape-validate exits 0 on valid PASS+rocm NOT_RUN, 1 on mutants, 3 on empty graph
-  test: pv shape-validate <receipts.nt> --shapes contracts/shapes/multi-hardware-parity-v1.yaml
+  test: bash scripts/contracts_gate.sh lint shapes regen
   if_fails: Receipt schema or SHACL validator regression
 - id: FALSIFY-MBP-004
   rule: CUDA JIT parity on pre-Blackwell
@@ -232,7 +232,7 @@ qa_gate:
 enforcement:
   parity_gate:
     description: Cosine similarity >= 0.999 and top-1 match between GPU and pure-Rust f64 oracle
-    check: validate_gpu_first_token + pv shape-validate <receipts.nt> --shapes contracts/shapes/multi-hardware-parity-v1.yaml
+    check: validate_gpu_first_token + bash scripts/contracts_gate.sh lint shapes regen
     severity: ERROR — explicit --backend fails closed; --backend auto falls back with receipt
   toyota_way:
     description: Never bypass the parity gate
