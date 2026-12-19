@@ -101,4 +101,20 @@ fn fused_q4k_q8k_matvec4_with_bsums_overwrites_nonzero_out_bit_exact() {
         fused_q4k_q8k_matvec4_with_bsums_into(&w, &sc, &q, &bsums, in_d, out_d + 1, &mut out)
             .is_err()
     );
+    let mut short_out = vec![0.0f32; out_d - 1];
+    assert!(fused_q4k_q8k_matvec4_with_bsums_into(
+        &w,
+        &sc,
+        &q,
+        &bsums,
+        in_d,
+        out_d,
+        &mut short_out
+    )
+    .is_err());
+    let mut long_out = vec![0.0f32; out_d + 1];
+    assert!(
+        fused_q4k_q8k_matvec4_with_bsums_into(&w, &sc, &q, &bsums, in_d, out_d, &mut long_out)
+            .is_err()
+    );
 }
