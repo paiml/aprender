@@ -118,10 +118,22 @@ fn run_safetensors_cpu_inference(
     })
 }
 
+#[cfg(target_arch = "wasm32")]
+fn run_sharded_safetensors_inference(
+    _config: &InferenceConfig,
+    _prepared: &PreparedTokens,
+) -> Result<InferenceResult> {
+    Err(RealizarError::UnsupportedOperation {
+        operation: "sharded_safetensors_inference".to_string(),
+        reason: "mmap sharded SafeTensors unavailable on wasm32".to_string(),
+    })
+}
+
 /// Run sharded SafeTensors inference (GH-213)
 ///
 /// Loads a sharded model from its index.json, converts to AprTransformer,
 /// and runs the same CPU inference loop as single-file SafeTensors.
+#[cfg(not(target_arch = "wasm32"))]
 fn run_sharded_safetensors_inference(
     config: &InferenceConfig,
     prepared: &PreparedTokens,
