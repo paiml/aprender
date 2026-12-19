@@ -193,16 +193,9 @@ pub fn hc_post_inject(
     for (t, block) in mixed.chunks_exact_mut(s * d).enumerate() {
         let br = &branch_out[t * d..(t + 1) * d];
         for (so, row) in block.chunks_exact_mut(d).enumerate() {
-            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-            {
-                crate::qwen4_hc_attn_wasm::axpy_f32_fast(row, br, alpha_post[t * s + so]);
-            }
-            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-            {
-                let a = f64::from(alpha_post[t * s + so]);
-                for (m, b) in row.iter_mut().zip(br) {
-                    *m = (f64::from(*m) + a * f64::from(*b)) as f32;
-                }
+            let a = f64::from(alpha_post[t * s + so]);
+            for (m, b) in row.iter_mut().zip(br) {
+                *m = (f64::from(*m) + a * f64::from(*b)) as f32;
             }
         }
     }
