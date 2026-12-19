@@ -333,7 +333,7 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
     assert_eq!(fb_findings.len(), 1, "fallback findings: {fb_findings:?}");
     assert!(fb_findings[0].message.contains("bad_fallback"));
 
-    // Unreadable directory error arm in collect_rs_files must fail closed (never silently pass).
+    // Unreadable directory error arm in collect_rs_files must fail closed with Error severity.
     let not_a_dir = solo_cdir.join("bad.rs");
     let mut rs_out = Vec::new();
     let mut rs_errs = Vec::new();
@@ -343,6 +343,8 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
         1,
         "expected unreadable dir finding: {rs_errs:?}"
     );
+    assert_eq!(rs_errs[0].severity, RuleSeverity::Error);
+    assert_eq!(rs_errs[0].rule_id, RULE_ID);
     assert!(rs_errs[0].message.contains("unreadable directory"));
     #[cfg(unix)]
     {
@@ -353,13 +355,16 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
         std::fs::create_dir_all(&lc).unwrap();
         std::fs::create_dir_all(&ls).unwrap();
         std::fs::set_permissions(&ls, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let enforced = std::fs::read_dir(&ls).is_err();
         let (lg, lf) = run_misleading_contract_dir_gate(&lc);
         std::fs::set_permissions(&ls, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if std::fs::read_dir(&ls).is_ok() && !lf.is_empty() {
+        if enforced {
             assert!(!lg.passed);
-            assert!(lf
-                .iter()
-                .any(|f| f.message.contains("unreadable directory")));
+            assert!(lf.iter().any(|f| {
+                f.severity == RuleSeverity::Error && f.message.contains("unreadable directory")
+            }));
+        } else {
+            eprintln!("skipping chmod 000 dir-gate assertion (running with DAC_OVERRIDE / euid 0)");
         }
     }
 }
