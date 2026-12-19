@@ -592,3 +592,82 @@ mod t5 {
     assert!(!msgs.iter().any(|m| m.contains("mod_clears_glob")));
     assert!(!msgs.iter().any(|m| m.contains("blk_std_after")));
 }
+
+#[test]
+fn handles_trailing_use_crate_and_super_super_globs_and_block_local_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("crates/demo/src")).unwrap();
+    std::fs::create_dir_all(root.join("crates/demo/tests")).unwrap();
+
+    std::fs::write(
+        root.join("crates/demo/src/lib.rs"),
+        r#"
+#[contract("demo-v1", equation = "u1")]
+pub fn trailing_use_std() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "u2")]
+pub fn crate_glob_std() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "u3")]
+pub fn super_super_std() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "u4")]
+pub fn block_let_ok() -> i32 { 0 }
+"#,
+    )
+    .unwrap();
+
+    // F-1: `use std::cmp::trailing_use_std;` declared AFTER `fn t()` must still apply to `fn t()`
+    // F-2: `use crate::*;` and `use super::super::*;` must inherit root/grandparent std imports
+    // F-3: `{ let block_let_ok = 1; }` must restore `locals` so subsequent `block_let_ok()` links!
+    std::fs::write(
+        root.join("crates/demo/tests/f1_f2_f3.rs"),
+        r#"
+#[test]
+fn uses_before_decl() {
+    let _ = trailing_use_std(1, 2);
+}
+use std::cmp::trailing_use_std;
+use std::cmp::crate_glob_std;
+use std::cmp::super_super_std;
+
+mod m_crate {
+    use crate::*;
+    #[test]
+    fn t() { let _ = crate_glob_std(1, 2); }
+}
+
+mod outer {
+    mod inner {
+        use super::super::*;
+        #[test]
+        fn t() { let _ = super_super_std(1, 2); }
+    }
+}
+
+#[test]
+fn block_local_restored() {
+    {
+        let block_let_ok = 1;
+        let _ = block_let_ok;
+    }
+    let _ = block_let_ok();
+}
+"#,
+    )
+    .unwrap();
+
+    let (gate, findings) = run_unlinked_contract_dir_gate(root);
+    assert!(!gate.passed);
+    let msgs: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+    assert_eq!(
+        findings.len(),
+        3,
+        "expected trailing_use_std, crate_glob_std, super_super_std unlinked and block_let_ok linked; got: {msgs:?}"
+    );
+    assert!(msgs.iter().any(|m| m.contains("trailing_use_std")));
+    assert!(msgs.iter().any(|m| m.contains("crate_glob_std")));
+    assert!(msgs.iter().any(|m| m.contains("super_super_std")));
+    assert!(!msgs.iter().any(|m| m.contains("block_let_ok")));
+}
