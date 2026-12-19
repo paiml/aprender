@@ -158,9 +158,9 @@ mod solver {
         };
         match target { Some(layers) => solve_explicit(reg, req, p, layers), None => solve_auto(reg, p) }
     }
-    pub fn log_serve_placement(model_path: &std::path::Path, gpu: bool, no_gpu: bool, backend: Option<&str>, gpu_layers: Option<GpuLayerRequest>) -> Result<()> {
+    pub fn log_serve_placement(total_layers: u32, weights_bytes: u64, gpu: bool, no_gpu: bool, backend: Option<&str>, gpu_layers: Option<GpuLayerRequest>) -> Result<()> {
         if let Ok(reg) = crate::registry::current() {
-            let p = ModelMemoryProfile { total_layers: 1, weights_bytes: std::fs::metadata(model_path).map(|m| m.len()).unwrap_or(1).max(1), kv_bytes: 0, gdn_state_bytes: 0, activation_bytes: 0 };
+            let p = ModelMemoryProfile { total_layers, weights_bytes: weights_bytes.max(1), kv_bytes: 0, gdn_state_bytes: 0, activation_bytes: 0 };
             let dec = solve_placement(reg, &PlacementRequest { gpu, no_gpu, backend, gpu_layers }, &p)?;
             eprintln!("{} {}", dec.stderr_banner(), dec.to_json_value());
         }

@@ -241,6 +241,14 @@ fn build_qwen35_state(
     let session = Qwen35Session::load(&mapped_model, !config.wants_accelerator())
         .map_err(|e| CliError::ModelLoadFailed(format!("Failed to load the Qwen3.5 hybrid: {e}")))?;
     let total_layers = u32::try_from(session.num_layers()).unwrap_or(u32::MAX);
+    crate::vram_solver::log_serve_placement(
+        total_layers,
+        mapped_model.data().len() as u64,
+        config.gpu,
+        config.no_gpu,
+        config.backend.as_deref(),
+        config.gpu_layers,
+    )?;
     // Refuses a partial --gpu-layers before a request is ever served.
     config.resolve_layers(total_layers)?;
     let on_gpu = session.on_gpu();
