@@ -163,6 +163,23 @@ fn mhw_00b_eval_gpu_layers_zero_forces_cpu_device() {
         crate::run_accel_decision(false, false, None, Some("all")).expect("decision all"),
         (true, false, true)
     );
+    // S1-S4: pin backend, no_gpu, layers_force_cpu, and check_run_backend inside run_accel_plan
+    assert_eq!(
+        crate::run_accel_plan(false, false, Some("gpu"), None).expect("gpu backend"),
+        (false, true)
+    );
+    assert_eq!(
+        crate::run_accel_plan(false, true, Some("gpu"), None).expect("no-gpu + gpu backend"),
+        (true, false)
+    );
+    assert_eq!(
+        crate::run_accel_plan(false, false, Some("gpu"), Some("0")).expect("gl0 + gpu backend"),
+        (true, false)
+    );
+    assert!(
+        crate::run_accel_plan(false, false, Some("metal"), None).is_err(),
+        "unbuilt explicit --backend metal must fail check_run_backend"
+    );
     assert_eq!(
         crate::run_accel_plan(false, true, None, Some("0")).expect("no-gpu+gl0"),
         (true, false)
