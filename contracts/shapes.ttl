@@ -2811,6 +2811,101 @@
     ] ;
 .
 
+<https://ont.paiml.dev/v1alpha1/shape/mhw-parity-receipt> a sh:NodeShape ;
+    sh:targetClass <https://ont.paiml.dev/v1alpha1/mhw/ParityReceipt> ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/mhw/backend> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "cuda" "wgpu" "metal" "rocm" "hybrid" "distributed" ) ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/mhw/status> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "PASS" "NOT_RUN" ) ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/mhw/aprSha> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:pattern "^[0-9a-f]{7,40}$" ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/mhw/receiptSha256> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:pattern "^[0-9a-f]{64}$" ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/mhw/host> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minLength 1 ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/mhw/fallbackUsed> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "false" ) ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/mhw/cosine> ;
+        sh:maxCount 1 ;
+        sh:minInclusive "0.999"^^<http://www.w3.org/2001/XMLSchema#double> ;
+        sh:maxInclusive "1"^^<http://www.w3.org/2001/XMLSchema#double> ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/mhw/top1Match> ;
+        sh:maxCount 1 ;
+        sh:in ( "true" ) ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/mhw/speedupVsLlamaCpp> ;
+        sh:maxCount 1 ;
+        sh:minInclusive "1.2"^^<http://www.w3.org/2001/XMLSchema#double> ;
+    ] ;
+.
+
+<https://ont.paiml.dev/v1alpha1/shape/mhw-pass-receipt> a sh:NodeShape ;
+    sh:targetClass <https://ont.paiml.dev/v1alpha1/mhw/PassReceipt> ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/mhw/cosine> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive "0.999"^^<http://www.w3.org/2001/XMLSchema#double> ;
+        sh:maxInclusive "1"^^<http://www.w3.org/2001/XMLSchema#double> ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/mhw/top1Match> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "true" ) ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/mhw/speedupVsLlamaCpp> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive "1.2"^^<http://www.w3.org/2001/XMLSchema#double> ;
+    ] ;
+.
+
+<https://ont.paiml.dev/v1alpha1/shape/mhw-notrun-receipt> a sh:NodeShape ;
+    sh:targetClass <https://ont.paiml.dev/v1alpha1/mhw/NotRunReceipt> ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/mhw/backend> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "rocm" ) ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/mhw/notRunReason> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minLength 5 ;
+    ] ;
+.
+
 <https://ont.paiml.dev/v1alpha1/shape/sim3d-receipt-v1> a sh:NodeShape ;
     sh:targetClass <https://ont.paiml.dev/v1alpha1/sim/Receipt> ;
     sh:closed true ;

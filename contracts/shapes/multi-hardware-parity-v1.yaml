@@ -1,0 +1,35 @@
+# SHACL shapes for Multi-Hardware Support Parity receipts (aprender#8079, MHW-00a).
+# Validated via: pv shape-validate <receipts.nt> --shapes contracts/shapes/multi-hardware-parity-v1.yaml
+metadata:
+  version: "1.0.0"
+  kind: pattern
+  created: '2026-12-19'
+  author: PAIML Engineering
+  description: SHACL shapes for multi-hardware parity JSON receipts (PASS and offline-silicon NOT_RUN).
+  references:
+    - 'aprender#8079: Multi-Hardware Support Parity'
+    - 'contracts/gpu-multi-backend-parity-v1.yaml'
+shapes:
+  - id: mhw-parity-receipt
+    targetClass: mhw:ParityReceipt
+    properties:
+      - {path: mhw:backend, minCount: 1, maxCount: 1, in: ["cuda", "wgpu", "metal", "rocm", "hybrid", "distributed"]}
+      - {path: mhw:status, minCount: 1, maxCount: 1, in: ["PASS", "NOT_RUN"]}
+      - {path: mhw:aprSha, minCount: 1, maxCount: 1, pattern: "^[0-9a-f]{7,40}$"}
+      - {path: mhw:receiptSha256, minCount: 1, maxCount: 1, pattern: "^[0-9a-f]{64}$"}
+      - {path: mhw:host, minCount: 1, maxCount: 1, minLength: 1}
+      - {path: mhw:fallbackUsed, minCount: 1, maxCount: 1, in: ["false"]}
+      - {path: mhw:cosine, maxCount: 1, minInclusive: 0.999, maxInclusive: 1.0}
+      - {path: mhw:top1Match, maxCount: 1, in: ["true"]}
+      - {path: mhw:speedupVsLlamaCpp, maxCount: 1, minInclusive: 1.2}
+  - id: mhw-pass-receipt
+    targetClass: mhw:PassReceipt
+    properties:
+      - {path: mhw:cosine, minCount: 1, maxCount: 1, minInclusive: 0.999, maxInclusive: 1.0}
+      - {path: mhw:top1Match, minCount: 1, maxCount: 1, in: ["true"]}
+      - {path: mhw:speedupVsLlamaCpp, minCount: 1, maxCount: 1, minInclusive: 1.2}
+  - id: mhw-notrun-receipt
+    targetClass: mhw:NotRunReceipt
+    properties:
+      - {path: mhw:backend, minCount: 1, maxCount: 1, in: ["rocm"]}
+      - {path: mhw:notRunReason, minCount: 1, maxCount: 1, minLength: 5}
