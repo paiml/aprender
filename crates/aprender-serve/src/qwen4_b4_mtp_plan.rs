@@ -53,13 +53,14 @@ pub fn verify_k3_greedy_step(cur_pos: u32, max_seq: u32, vocab: u32, draft_toks:
     if cur_pos >= max_seq { return Err(format!("cur_pos {cur_pos} >= max_seq {max_seq}")); }
     check_k3_ids(vocab, draft_toks, target_argmax)?;
     let mut committed = [target_argmax[0], 0, 0, 0];
-    let mut accepted = 0u8;
+    let (mut accepted, mut rejected) = (0u8, false);
     for k in 0..3usize {
-        if target_argmax[k] != draft_toks[k] || cur_pos + u32::from(accepted) + 1 >= max_seq { break; }
+        if cur_pos + u32::from(accepted) + 1 >= max_seq { break; }
+        if target_argmax[k] != draft_toks[k] { rejected = true; break; }
         accepted += 1; committed[accepted as usize] = target_argmax[k + 1];
     }
     let committed_len = 1 + accepted;
-    Ok(Qwen4K3MtpStepOutcome { accepted_count: accepted, committed_tokens: committed, committed_len, rolled_back: accepted < 3, next_pos: cur_pos + u32::from(committed_len) })
+    Ok(Qwen4K3MtpStepOutcome { accepted_count: accepted, committed_tokens: committed, committed_len, rolled_back: rejected, next_pos: cur_pos + u32::from(committed_len) })
 }
 /// Build a `Qwen4B4GraphBenchReport` from measured counters and `Instant::now()` elapsed ms.
 #[must_use]
