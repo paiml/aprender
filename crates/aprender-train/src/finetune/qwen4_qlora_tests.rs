@@ -163,7 +163,7 @@ fn run_qwen4_qlora_cuda_produces_converged_telemetry_on_gpu() {
     let t = run_qwen4_qlora_cuda(&cfg, &w_nf4, &scales, &x, &target).expect("cuda qlora");
     assert_eq!(t.backend, "cuda");
     assert_eq!(t.steps_completed, 50);
-    assert_eq!(t.loss_curve, vec![t.loss_initial, t.loss_final]);
+    assert_eq!(t.loss_curve.len(), 50);
     assert!(t.loss_final < t.loss_initial * 0.25, "loss did not converge: {:?}", t);
     assert!(t.steps_per_sec > 0.0 && t.non_pad_tok_per_sec > 0.0);
     assert!(t.frozen_base_bit_exact);

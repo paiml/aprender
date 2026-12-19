@@ -153,17 +153,16 @@ pub fn run_qwen4_qlora_cuda(
     let ctx = CudaContext::new(0).map_err(|e| format!("CUDA init failed: {e}"))?;
     let mut layer = Qwen4QloraTensorCoreLayer::new(&ctx, cfg.batch_tokens, cfg.out_dim, cfg.in_dim, w_nf4, scales, &init_a, &init_b, hp)
         .map_err(|e| format!("Qwen4QloraTensorCoreLayer init failed: {e}"))?;
-    let summary = layer.run_steps_mse(x, target, cfg.steps)
+    let (loss_curve, elapsed_s) = layer.run_steps_mse_curve(x, target, cfg.steps)
         .map_err(|e| format!("QLoRA Tensor Core CUDA run failed: {e}"))?;
     let base_after = layer.base_nf4_host().map_err(|e| format!("base NF4 readback failed: {e}"))?;
     let mem = estimate_qwen4_qlora_memory(cfg);
-    let steps_f = f64::from(summary.steps);
+    let steps_f = f64::from(cfg.steps);
     Ok(Qwen4QloraTelemetry {
-        backend: "cuda", steps_completed: summary.steps, elapsed_s: summary.elapsed_s,
-        steps_per_sec: steps_f / summary.elapsed_s,
-        non_pad_tok_per_sec: (steps_f * f64::from(cfg.batch_tokens)) / summary.elapsed_s,
-        loss_initial: summary.loss_initial, loss_final: summary.loss_final,
-        loss_curve: vec![summary.loss_initial, summary.loss_final],
+        backend: "cuda", steps_completed: cfg.steps, elapsed_s,
+        steps_per_sec: steps_f / elapsed_s,
+        non_pad_tok_per_sec: (steps_f * f64::from(cfg.batch_tokens)) / elapsed_s,
+        loss_initial: loss_curve[0], loss_final: *loss_curve.last().unwrap_or(&0.0), loss_curve,
         peak_vram_bytes: mem.peak_vram_bytes, adapter_bytes: mem.adapter_bytes,
         frozen_base_bit_exact: base_after == w_nf4,
     })
