@@ -1,8 +1,8 @@
 //! MHW-WGPU-01 unit tests: parity predicate (>= 0.999 + top-1) and early-stop probe loop.
 
 use super::{
-    wgpu_check_step_parity, wgpu_gate_accepts, wgpu_parity_passes, wgpu_parse_parity_steps,
-    wgpu_run_parity_loop,
+    wgpu_check_step_parity, wgpu_format_fallback_log, wgpu_gate_accepts, wgpu_guarded_generate,
+    wgpu_parity_passes, wgpu_parse_parity_steps, wgpu_run_parity_loop,
 };
 
 #[test]
@@ -21,6 +21,29 @@ fn mhw_wgpu_01_parity_predicate_requires_0999_and_top1_match() {
     assert_eq!(wgpu_parse_parity_steps(Some("16")), 16);
     assert_eq!(wgpu_parse_parity_steps(Some("0")), 3);
     assert_eq!(wgpu_parse_parity_steps(Some("17")), 3);
+    let log_line = wgpu_format_fallback_log("step 2/3");
+    assert!(
+        log_line.contains("attempting fallback: step 2/3"),
+        "got: {log_line}"
+    );
+
+    // wgpu_guarded_generate must abort before decode when probe fails (kills dropping `?`)
+    let mut decoded = false;
+    let guard_err = wgpu_guarded_generate(
+        || Err("cosine=0.884 < 0.999".into()),
+        |s| s,
+        || {
+            decoded = true;
+            Ok(42u32)
+        },
+    )
+    .expect_err("failed probe must block decode");
+    assert!(!decoded, "decode must not run when parity probe fails");
+    assert!(guard_err.contains("0.884"));
+    assert_eq!(
+        wgpu_guarded_generate(|| Ok(()), |s: String| s, || Ok(42u32)),
+        Ok(42)
+    );
     assert!(wgpu_check_step_parity(0.999, 7, 7, 0, 3).is_ok());
     assert!(wgpu_check_step_parity(0.99, 7, 7, 0, 3).is_err());
     let step2_err = wgpu_check_step_parity(0.9999, 7, 8, 1, 3)

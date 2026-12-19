@@ -332,6 +332,12 @@ pub(crate) fn wgpu_check_step_parity(cos: f32, cpu_top1: u32, wgpu_top1: u32, st
     }
 }
 
+pub(crate) fn wgpu_format_fallback_log(msg: &str) -> String { format!("{WGPU_FALLBACK_LOG_PREFIX}, attempting fallback: {msg}") }
+pub(crate) fn wgpu_guarded_generate<T, E, FP, FD>(probe: FP, map_err: fn(String) -> E, decode: FD) -> std::result::Result<T, E>
+where FP: FnOnce() -> std::result::Result<(), String>, FD: FnOnce() -> std::result::Result<T, E> {
+    probe().map_err(map_err)?;
+    decode()
+}
 pub(crate) fn wgpu_parse_parity_steps(raw: Option<&str>) -> usize {
     raw.and_then(|s| s.parse::<usize>().ok()).filter(|&n| (1..=16).contains(&n)).unwrap_or(3)
 }
@@ -387,7 +393,7 @@ fn wgpu_parity_probe(
         Ok((cos, cpu_top1, wgpu_top1))
     })
     .map_err(|msg| {
-        eprintln!("{WGPU_FALLBACK_LOG_PREFIX}, attempting fallback: {msg}");
+        eprintln!("{}", wgpu_format_fallback_log(&msg));
         msg
     })
 }
@@ -458,8 +464,7 @@ fn try_wgpu_generate(
     //
     // Cost: N forward passes at init (~0.5-2s on 7B Q4K) — paid once per
     // `apr run`, not per token. See contracts/apr-cpu-vs-gpu-output-parity-v1.yaml.
-    wgpu_parity_probe(model, &fwd, &head, *input_tokens.first().unwrap_or(&0))
-        .map_err(RealizarError::InferenceError)?;
+    wgpu_guarded_generate(|| wgpu_parity_probe(model, &fwd, &head, *input_tokens.first().unwrap_or(&0)), RealizarError::InferenceError, || Ok(()))?;
 
     // Prefill, then autoregressive generation (#4264). Output norm + LM head
     // run on the CPU (small cost).
