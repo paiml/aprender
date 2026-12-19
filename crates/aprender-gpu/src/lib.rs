@@ -165,6 +165,7 @@ pub mod launch_budget;
 /// MHW-ROCM-01: Pure-CPU AMD ROCm/HIP planner, Wave32/64 architecture classifier,
 /// HSACO disk cache key, and zero-SDK `dlopen` soname probe.
 pub mod rocm;
+pub mod rocm_gdn_moe;
 pub mod rocm_norm_rope_swiglu;
 /// MHW-ROCM-02a: Wave32/Wave64 compile-time branching HIP `Q4_K` GEMV kernel & launch planner.
 pub mod rocm_q4k_gemv;
