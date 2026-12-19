@@ -1138,13 +1138,23 @@ pub fn run_named_gate_with(
                 findings,
             }
         }
+        spec_isolation_gate::GATE => {
+            let lean = contract_dir.parent().map(|p| p.join("lean"));
+            let (res, findings) =
+                spec_isolation_gate::run_spec_isolation_gate(contract_dir, lean.as_deref());
+            NamedGateOutcome::Ran {
+                result: Box::new(res),
+                findings,
+            }
+        }
         _ => NamedGateOutcome::UnknownGate,
     }
 }
 
 /// The gate names `--gate` computes alone, for the refusal message.
-pub const NAMED_GATES: [&str; 16] = [
+pub const NAMED_GATES: [&str; 17] = [
     references_gate::GATE,
+    spec_isolation_gate::GATE,
     vacuous_macros_gate::GATE,
     bindings_gate::GATE,
     refinement_gate::GATE,

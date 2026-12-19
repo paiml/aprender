@@ -1,20 +1,10 @@
 //! PV-AXM-03: Hard spec-vs-proof isolation gate for `pv lint`.
-//!
-//! Enforces two boundaries (Rattle-Rigor Plan v2.0 P0-1):
-//! 1. YAML contracts (`contracts/*.yaml`) must NOT cite test-only paths (`tests/`, `*_tests.rs`,
-//!    `*_test.rs`, `tests.rs`) in `metadata.references` or equation/binding primary implementation fields.
-//! 2. Lean spec modules under `<lean-dir>/ProvableContracts/**` (excluding `Proofs/` and generated
-//!    `Challenge/*.lean`, which legitimately contain `sorry`) must NOT import proof/challenge modules.
-
+use super::{
+    finding::LintFinding, gates::collect_yaml_files, rules::RuleSeverity, GateDetail, GateResult,
+};
+use crate::ontology::verdict::Verdict;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-
-use super::finding::LintFinding;
-use super::gates::collect_yaml_files;
-use super::rules::RuleSeverity;
-use super::{GateDetail, GateResult};
-use crate::ontology::verdict::Verdict;
-
 /// Gate name under `pv lint`.
 pub const GATE: &str = "spec-isolation";
 /// Stable rule identifier (Rattle-Rigor Plan v2.0).
@@ -54,19 +44,24 @@ fn check_mapping_impl_fields(map: &serde_yaml::Mapping, ctx: &str, file: &Path, 
     }
 }
 
+#[rustfmt::skip]
+fn check_yaml_refs(doc: &serde_yaml::Value, file: &Path, out: &mut Vec<LintFinding>) {
+    let Some(refs) = doc.get("metadata").and_then(|m| m.get("references")).and_then(serde_yaml::Value::as_sequence) else { return; };
+    for r in refs.iter().filter_map(serde_yaml::Value::as_str).filter(|r| is_test_only_path(r)) {
+        out.push(mk_finding(file, format!("metadata.references cites test-only path '{r}'"), "move test references to falsification_tests or cite production spec/source"));
+    }
+}
+
 /// Check one YAML contract string for spec-vs-proof isolation violations.
 #[must_use]
 #[rustfmt::skip]
 pub fn check_yaml_spec_isolation(contract_path: &Path, yaml_str: &str) -> Vec<LintFinding> {
-    let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(yaml_str) else { return Vec::new(); };
+    let doc = match serde_yaml::from_str::<serde_yaml::Value>(yaml_str) {
+        Ok(d) => d,
+        Err(e) => return vec![mk_finding(contract_path, format!("unparseable contract YAML: {e}"), "fix YAML syntax so spec-vs-proof isolation can be verified")],
+    };
     let mut out = Vec::new();
-    if let Some(refs) = doc.get("metadata").and_then(|m| m.get("references")).and_then(serde_yaml::Value::as_sequence) {
-        for r in refs.iter().filter_map(serde_yaml::Value::as_str) {
-            if is_test_only_path(r) {
-                out.push(mk_finding(contract_path, format!("metadata.references cites test-only path '{r}'"), "move test references to falsification_tests or cite production spec/source"));
-            }
-        }
-    }
+    check_yaml_refs(&doc, contract_path, &mut out);
     if let Some(eqs) = doc.get("equations").and_then(serde_yaml::Value::as_mapping) {
         for (k, v) in eqs {
             if let (Some(name), Some(m)) = (k.as_str(), v.as_mapping()) {
@@ -124,7 +119,13 @@ pub fn check_lean_spec_isolation(lean_root: &Path) -> Vec<LintFinding> {
     for path in files {
         let rel = path.strip_prefix(&pc_dir).unwrap_or(&path).to_string_lossy().replace('\\', "/");
         if is_lean_proof_or_challenge_rel(&rel) { continue; }
-        let Ok(src) = std::fs::read_to_string(&path) else { continue; };
+        let src = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                out.push(mk_finding(&path, format!("unreadable/non-UTF-8 Lean spec '{rel}': {e}"), "ensure Lean spec file is valid UTF-8 and readable"));
+                continue;
+            }
+        };
         for line in src.lines() {
             if let Some(module) = forbidden_lean_import(line) {
                 out.push(mk_finding(&path, format!("Lean spec '{rel}' imports proof/challenge module '{module}'"), "remove proof/challenge import from spec module to preserve spec-vs-proof isolation"));
@@ -134,26 +135,38 @@ pub fn check_lean_spec_isolation(lean_root: &Path) -> Vec<LintFinding> {
     out
 }
 
+#[rustfmt::skip]
+fn scan_yaml_dir(contract_dir: &Path, files: &mut Vec<PathBuf>, findings: &mut Vec<LintFinding>) {
+    if !contract_dir.is_dir() {
+        findings.push(mk_finding(contract_dir, format!("contract directory does not exist: {}", contract_dir.display()), "pass an existing contracts directory to spec-isolation"));
+        return;
+    }
+    collect_yaml_files(contract_dir, files);
+    for file in files.iter() {
+        match std::fs::read_to_string(file) {
+            Ok(raw) => findings.extend(check_yaml_spec_isolation(file, &raw)),
+            Err(e) => findings.push(mk_finding(file, format!("unreadable/non-UTF-8 contract YAML: {e}"), "ensure contract YAML is valid UTF-8 and readable")),
+        }
+    }
+}
+
 /// Run the `spec-isolation` gate across `contract_dir` and optional `lean_dir`.
 #[must_use]
 #[rustfmt::skip]
 pub fn run_spec_isolation_gate(contract_dir: &Path, lean_dir: Option<&Path>) -> (GateResult, Vec<LintFinding>) {
     let start = Instant::now();
-    let files = collect_yaml_files(contract_dir);
+    let mut files = Vec::new();
     let mut findings = Vec::new();
-    for file in &files {
-        if let Ok(raw) = std::fs::read_to_string(file) {
-            findings.extend(check_yaml_spec_isolation(file, &raw));
-        }
-    }
+    scan_yaml_dir(contract_dir, &mut files, &mut findings);
     if let Some(ld) = lean_dir { findings.extend(check_lean_spec_isolation(ld)); }
     findings.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.message.cmp(&b.message)));
     let errors = findings.len();
     let passed = errors == 0;
+    let error_messages = findings.iter().map(|f| f.message.clone()).collect();
     let res = GateResult {
         name: GATE.to_string(), passed, skipped: false, verdict: Verdict::from_gate(passed, false),
         duration_ms: start.elapsed().as_millis() as u64,
-        detail: GateDetail::Validate { contracts: files.len(), errors, warnings: 0 },
+        detail: GateDetail::Validate { contracts: files.len(), errors, warnings: 0, error_messages },
         extra: None,
     };
     (res, findings)

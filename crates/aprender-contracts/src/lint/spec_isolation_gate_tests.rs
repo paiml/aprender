@@ -119,3 +119,34 @@ fn run_spec_isolation_gate_passes_clean_dir_and_fails_on_violation() {
     assert_eq!(findings2.len(), 1);
     assert_eq!(findings2[0].rule_id, RULE_ID);
 }
+
+#[test]
+fn fail_closed_on_missing_dir_unparseable_yaml_and_non_utf8() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("does-not-exist");
+    let (res_miss, f_miss) = run_spec_isolation_gate(&missing, None);
+    assert!(!res_miss.passed);
+    assert_eq!(f_miss.len(), 1);
+    assert!(f_miss[0].message.contains("does not exist"));
+
+    let cdir = dir.path().join("contracts");
+    std::fs::create_dir_all(&cdir).expect("mkdir");
+    std::fs::write(cdir.join("broken.yaml"), "metadata: [unclosed").expect("write");
+    std::fs::write(cdir.join("nonutf8.yaml"), [0xffu8, 0xfe, 0x00]).expect("write");
+    let lean_spec = dir.path().join("lean/ProvableContracts");
+    std::fs::create_dir_all(&lean_spec).expect("mkdir lean");
+    std::fs::write(lean_spec.join("BadUtf8.lean"), [0xffu8, 0xfe]).expect("write");
+
+    let (res, findings) = run_spec_isolation_gate(&cdir, Some(&dir.path().join("lean")));
+    assert!(!res.passed);
+    assert_eq!(findings.len(), 3, "findings: {findings:?}");
+
+    match crate::lint::run_named_gate(&cdir, GATE) {
+        crate::lint::NamedGateOutcome::Ran { result, findings } => {
+            assert_eq!(result.name, GATE);
+            assert!(!result.passed);
+            assert_eq!(findings.len(), 3);
+        }
+        other => panic!("expected NamedGateOutcome::Ran, got {other:?}"),
+    }
+}
