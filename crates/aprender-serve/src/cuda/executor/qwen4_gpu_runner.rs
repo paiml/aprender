@@ -1,6 +1,6 @@
 //! Q4-CUDA-07b1 (#8079): Device-resident `Qwen4GpuRunner` (resident weights + GDN state + indirect MoE).
 #[rustfmt::skip]
-use {super::{qwen4_weights::{upload_qwen4_model, Qwen4ModelDeviceWeights, Qwen4WeightDtype}, CudaExecutor}, crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig, qwen4_gpu_plan::{checked_gdn_state_elems, dtype_tag_for, exec_step_and_read, gdn_f32_flags, plan_gdn_step, plan_moe_step, run_launch_then_sync, run_two_launches_then_sync, select_gdn_layer, select_layer, select_moe_family, to_u32_dim}}, std::{ffi::c_void, path::Path}, trueno_gpu::{driver::{CudaModule, GpuBuffer, LaunchConfig}, kernels::{gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel}, GpuError}};
+use {super::{qwen4_weights::{upload_qwen4_model, Qwen4ModelDeviceWeights, Qwen4WeightDtype}, CudaExecutor}, crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig, qwen4_gpu_plan::{checked_gdn_state_elems, dtype_tag_for, exec_step_and_read, gdn_f32_flags, moe_gate_up_args, moe_kernel_names, plan_gdn_step, plan_moe_step, run_launch_then_sync, run_two_launches_then_sync, select_gdn_layer, select_layer, select_moe_family, to_u32_dim}}, std::{ffi::c_void, path::Path}, trueno_gpu::{driver::{CudaModule, GpuBuffer, LaunchConfig}, kernels::{gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel}, GpuError}};
 /// Telemetry for device-resident `Qwen4GpuRunner` execution.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[rustfmt::skip]
@@ -16,13 +16,9 @@ fn bad(msg: impl Into<String>) -> GpuError { GpuError::InvalidLaunchConfig(msg.i
 type MoeKernelSpec = (String, String, (u32, u32, u32), (u32, u32, u32));
 #[rustfmt::skip]
 fn build_moe_specs(dt: Qwen4WeightDtype, ne: u32, nf: u32, nx: u32, tk: u32) -> Result<(MoeKernelSpec, MoeKernelSpec), GpuError> {
-    select_moe_family(dt, || {
-        let (k1, k2) = (Qwen4MoeIndirectGateUpSwigluKernel::new(ne, nf, nx, tk), Qwen4MoeIndirectDownSharedKernel::new(ne, nf, nx, tk));
-        ((k1.name().into(), k1.emit_ptx(), k1.grid(), k1.block()), (k2.name().into(), k2.emit_ptx(), k2.grid(), k2.block()))
-    }, || {
-        let (k1, k2) = (Qwen4MoeIndirectGateUpSwigluQ4kKernel::new(ne, nf, nx, tk), Qwen4MoeIndirectDownSharedQ4kKernel::new(ne, nf, nx, tk));
-        ((k1.name().into(), k1.emit_ptx(), k1.grid(), k1.block()), (k2.name().into(), k2.emit_ptx(), k2.grid(), k2.block()))
-    }).map_err(bad)
+    let (n1, n2) = moe_kernel_names(dt).map_err(bad)?;
+    select_moe_family(dt, || { let (k1, k2) = (Qwen4MoeIndirectGateUpSwigluKernel::new(ne, nf, nx, tk), Qwen4MoeIndirectDownSharedKernel::new(ne, nf, nx, tk)); ((n1.into(), k1.emit_ptx(), k1.grid(), k1.block()), (n2.into(), k2.emit_ptx(), k2.grid(), k2.block())) },
+        || { let (k1, k2) = (Qwen4MoeIndirectGateUpSwigluQ4kKernel::new(ne, nf, nx, tk), Qwen4MoeIndirectDownSharedQ4kKernel::new(ne, nf, nx, tk)); ((n1.into(), k1.emit_ptx(), k1.grid(), k1.block()), (n2.into(), k2.emit_ptx(), k2.grid(), k2.block())) }).map_err(bad)
 }
 #[rustfmt::skip]
 fn moe_weight_ptrs(blk: &super::qwen4_weights::Qwen4BlockDeviceWeights) -> Result<(Qwen4WeightDtype, [u8; 4], [u64; 4], [usize; 4]), GpuError> {
@@ -91,7 +87,7 @@ impl Qwen4GpuRunner {
         let (dx, dids, dwts) = (GpuBuffer::from_host_device(&self.exec.context, x)?, GpuBuffer::from_host_device(&self.exec.context, top_ids)?, GpuBuffer::from_host_device(&self.exec.context, top_weights)?);
         let (dsh, dsg, dmid, dout) = (GpuBuffer::from_host_device(&self.exec.context, shexp_hidden)?, GpuBuffer::from_host_device(&self.exec.context, &[shexp_gate])?, GpuBuffer::<f32>::new_device(&self.exec.context, mid_n)?, GpuBuffer::<f32>::new_device(&self.exec.context, ne)?);
         let (mut px, mut pids, mut pmid, mut pw, mut psh, mut psg, mut po) = (dx.as_ptr(), dids.as_ptr(), dmid.as_ptr(), dwts.as_ptr(), dsh.as_ptr(), dsg.as_ptr(), dout.as_ptr());
-        let mut a1: [*mut c_void; 5] = [(&mut px as *mut u64).cast(), (&mut pg as *mut u64).cast(), (&mut pu as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pmid as *mut u64).cast()];
+        let mut a1: [*mut c_void; 5] = moe_gate_up_args((&mut px as *mut u64).cast(), (&mut pg as *mut u64).cast(), (&mut pu as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pmid as *mut u64).cast());
         let mut a2: [*mut c_void; 8] = [(&mut pmid as *mut u64).cast(), (&mut pd as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pw as *mut u64).cast(), (&mut psh as *mut u64).cast(), (&mut psd as *mut u64).cast(), (&mut psg as *mut u64).cast(), (&mut po as *mut u64).cast()];
         let ((n1, ptx1, g1, b1), (n2, ptx2, g2, b2)) = build_moe_specs(dt, ne_u, nf_u, nx_u32, tk_u)?;
         let (mut m1, mut m2) = (CudaModule::from_ptx(&self.exec.context, &ptx1)?, CudaModule::from_ptx(&self.exec.context, &ptx2)?);

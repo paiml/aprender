@@ -28,6 +28,10 @@ pub(crate) fn run_two_launches_then_sync<E: std::fmt::Display>(l1: impl FnOnce()
 #[rustfmt::skip]
 pub(crate) fn select_moe_family<T>(dt: Qwen4WeightDtype, q8: impl FnOnce() -> T, q4k: impl FnOnce() -> T) -> Result<T, String> { match dt { Qwen4WeightDtype::Q8_0 => Ok(q8()), Qwen4WeightDtype::Q4K => Ok(q4k()), _ => Err("MoE GPU kernel requires Q8_0 or Q4K".into()) } }
 #[rustfmt::skip]
+pub(crate) fn moe_kernel_names(dt: Qwen4WeightDtype) -> Result<(&'static str, &'static str), String> { select_moe_family(dt, || ("qwen4_moe_indirect_gate_up_swiglu_q8_0", "qwen4_moe_indirect_down_shared_q8_0"), || ("qwen4_moe_indirect_gate_up_swiglu_q4k", "qwen4_moe_indirect_down_shared_q4k")) }
+#[rustfmt::skip]
+pub(crate) fn moe_gate_up_args<T>(px: T, pg: T, pu: T, pids: T, pmid: T) -> [T; 5] { [px, pg, pu, pids, pmid] }
+#[rustfmt::skip]
 pub(crate) fn exec_step_and_read<T, E>(launch_sync: Result<(), E>, read: impl FnOnce() -> Result<T, E>, steps: &mut u64) -> Result<T, E> { launch_sync?; let out = read()?; *steps += 1; Ok(out) }
 #[rustfmt::skip]
 pub(crate) fn select_gdn_layer<'a, B, S>(blocks: &'a [B], states: &'a [Option<S>], il: usize) -> Result<(&'a B, &'a S), String> {

@@ -588,4 +588,28 @@ fn moe_family_gdn_select_exec_step_and_launch_then_sync_ordering() {
     )
     .expect("all ok");
     assert_eq!(*order3.borrow(), vec!["l1", "l2", "sync"]);
+
+    // Exact MoE kernel-pair names (Q8_0 vs Q4_K distinct) & gate/up arg order.
+    assert_eq!(
+        super::moe_kernel_names(Qwen4WeightDtype::Q8_0),
+        Ok((
+            "qwen4_moe_indirect_gate_up_swiglu_q8_0",
+            "qwen4_moe_indirect_down_shared_q8_0",
+        ))
+    );
+    assert_eq!(
+        super::moe_kernel_names(Qwen4WeightDtype::Q4K),
+        Ok((
+            "qwen4_moe_indirect_gate_up_swiglu_q4k",
+            "qwen4_moe_indirect_down_shared_q4k",
+        ))
+    );
+    assert_eq!(
+        super::moe_kernel_names(Qwen4WeightDtype::F32),
+        Err("MoE GPU kernel requires Q8_0 or Q4K".to_string())
+    );
+    assert_eq!(
+        super::moe_gate_up_args("x", "gate", "up", "ids", "mid"),
+        ["x", "gate", "up", "ids", "mid"]
+    );
 }
