@@ -965,6 +965,18 @@ pub(crate) fn start_realizar_server(model_path: &Path, config: &ServerConfig) ->
     use std::io::Read;
 
     super::validate_serve_auth(config)?;
+    if config.tensor_parallel.is_some() || config.cluster.is_some() {
+        let gpus = crate::registry::current()
+            .map(|r| r.distinct_devices())
+            .unwrap_or(0);
+        let plan = super::cluster_config::resolve_serve_topology(
+            config.tensor_parallel.as_deref(),
+            config.cluster.as_deref(),
+            gpus,
+            1,
+        )?;
+        eprintln!("[apr] serve topology: {plan:?}");
+    }
 
     // PMAT-332/333: If --backend wgpu, load model + dequant + WGPU upload
     if try_start_wgpu_backend(model_path, config)? {
