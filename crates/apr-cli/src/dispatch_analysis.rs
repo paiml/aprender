@@ -1377,12 +1377,14 @@ fn ptx_unavailable_message() -> String {
         .to_string()
 }
 
-/// Validate `--gpu-layers` and resolve model path for `bench` / `eval` (MHW-00b).
-fn resolve_with_gpu_layers(
+/// Validate `--gpu-layers` (refusing `--gpu-layers all` when no accelerator is compiled in)
+/// and resolve model path for `bench` / `eval` (MHW-00b).
+pub(crate) fn resolve_with_gpu_layers(
     file: &Path,
     gpu_layers: Option<&str>,
 ) -> Result<(std::path::PathBuf, bool), CliError> {
-    let (layers_cpu, _) = parse_gpu_layers_flags(gpu_layers)?;
+    let (layers_cpu, layers_accel) = parse_gpu_layers_flags(gpu_layers)?;
+    crate::accel::ensure_available(layers_accel, "--gpu-layers")?;
     let resolved = crate::error::resolve_model_path(file)?;
     Ok((resolved, layers_cpu))
 }

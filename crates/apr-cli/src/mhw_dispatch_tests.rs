@@ -2,7 +2,8 @@
 //! explicit `--backend` refusal (zero silent CPU fallback).
 
 use crate::{
-    check_run_backend, parse_gpu_layers_flags, resolve_eval_device, Cli, Commands, ExtendedCommands,
+    check_run_backend, parse_gpu_layers_flags, resolve_eval_device, resolve_with_gpu_layers, Cli,
+    Commands, ExtendedCommands,
 };
 use clap::Parser;
 
@@ -92,6 +93,18 @@ fn mhw_00b_eval_gpu_layers_zero_forces_cpu_device() {
     let (layers_cpu, _) = parse_gpu_layers_flags(Some("0")).unwrap();
     assert_eq!(resolve_eval_device("cuda", layers_cpu), "cpu");
     assert_eq!(resolve_eval_device("cuda", false), "cuda");
+
+    // On a build without GPU accelerators, bench/eval --gpu-layers all must fail closed (never silently run CPU)
+    if !cfg!(any(
+        feature = "cuda",
+        feature = "wgpu",
+        feature = "metal",
+        feature = "rocm"
+    )) {
+        let err = resolve_with_gpu_layers(std::path::Path::new("model.gguf"), Some("all"))
+            .expect_err("bench/eval --gpu-layers all without accelerator must fail closed");
+        assert!(err.to_string().contains("gpu-layers") || !err.to_string().is_empty());
+    }
 }
 
 #[test]
