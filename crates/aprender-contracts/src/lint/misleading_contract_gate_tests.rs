@@ -438,6 +438,19 @@ fn dir_gate_scans_crates_workspace_and_skips_target_dir() {
     let (fg, ff) = run_misleading_contract_dir_gate(&file_contract_dir);
     assert!(!fg.passed, "regular file as contract_dir must fail closed");
     assert_eq!(fg.verdict, Verdict::from_gate(false, false));
+    match &fg.detail {
+        crate::lint::GateDetail::Validate {
+            contracts,
+            errors,
+            warnings,
+            error_messages,
+        } => {
+            assert_eq!((*contracts, *errors, *warnings), (0, 1, 0));
+            assert_eq!(error_messages.len(), 1);
+            assert!(error_messages[0].contains("does not exist"));
+        }
+        other => panic!("expected GateDetail::Validate, got: {other:?}"),
+    }
     assert!(
         ff.iter().any(|f| f.message.contains("does not exist")),
         "expected 'does not exist' finding for file contract_dir, got: {ff:?}"
