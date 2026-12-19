@@ -47,11 +47,13 @@ fn mhw_rocm_02a_hip_source_handles_wave32_and_wave64_with_u64_ballot() {
 fn mhw_rocm_02a_launch_plan_wave32_vs_wave64_and_boundaries() {
     let rdna = RocmQ4kLaunchPlan::plan(3584, 18944, 32).expect("RDNA Wave32 plan");
     assert_eq!(rdna.rows_per_block, 8);
+    assert_eq!(rdna.block_x, 256);
     assert_eq!(rdna.grid_x, 448);
     assert_eq!(rdna.num_superblocks, 74);
 
     let cdna = RocmQ4kLaunchPlan::plan(3584, 18944, 64).expect("CDNA Wave64 plan");
     assert_eq!(cdna.rows_per_block, 4);
+    assert_eq!(cdna.block_x, 256);
     assert_eq!(cdna.grid_x, 896);
     assert_eq!(cdna.num_superblocks, 74);
 
