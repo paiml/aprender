@@ -62,6 +62,13 @@ fn lean_isolation_forbids_spec_importing_proofs_but_allows_challenge_sorry() {
     )
     .expect("write clean");
 
+    // Non-.lean file containing a Proofs import MUST NOT be scanned (kills dropping == Some("lean")).
+    std::fs::write(
+        spec_dir.join("notes.md"),
+        "import ProvableContracts.Proofs.RmsNorm\n",
+    )
+    .expect("write non-lean md");
+
     // Bad spec importing Proofs, Proof (singular), and Challenge -> 3 findings!
     std::fs::write(
         spec_dir.join("Leaky.lean"),
@@ -188,6 +195,12 @@ fn lean_isolation_forbids_spec_importing_proofs_but_allows_challenge_sorry() {
         "expected read_dir error: {rd_findings:?}"
     );
     assert!(rd_findings[0].message.contains("unreadable Lean directory"));
+
+    // Real-FS ENOTDIR on fs_read_dir_paths must return Err (kills read_dir(dir)? -> .unwrap_or_default()).
+    assert!(
+        fs_read_dir_paths(&pc.join("Spec/Clean.lean")).is_err(),
+        "fs_read_dir_paths on a regular file must return Err"
+    );
 }
 
 #[test]
