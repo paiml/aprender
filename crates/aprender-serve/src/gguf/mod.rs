@@ -44,6 +44,7 @@ mod cuda_model;
 /// #3432: the one ggml `type_traits` table (block size + bytes per block).
 pub mod ggml_type_table;
 pub mod hybrid_backend;
+pub mod hybrid_dispatch;
 mod inference;
 pub use inference::wasm_simd_attn::{kv_attention_head_f32, kv_axpy_f32, kv_dot_f32};
 mod inference_types;
