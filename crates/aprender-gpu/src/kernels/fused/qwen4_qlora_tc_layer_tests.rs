@@ -64,6 +64,15 @@ fn validate_tc_qlora_dims_rejects_i32_and_u32_overflows() {
         validate_tc_qlora_dims(65_536, 65_536, 64, 1),
         Err("element count overflows u32")
     );
+    // r*k and n*r overflows (kills checked_mul -> wrapping_mul on r*k and n*r).
+    assert_eq!(
+        validate_tc_qlora_dims(1, 64, 65_536, 65_536),
+        Err("element count overflows u32")
+    );
+    assert_eq!(
+        validate_tc_qlora_dims(1, 65_536, 64, 65_536),
+        Err("element count overflows u32")
+    );
     // n=134_217_728, k=64 fit i32::MAX & m*k/m*n fit u32, but n*k/2 = 2^32 overflows u32.
     assert_eq!(
         validate_tc_qlora_dims(1, 134_217_728, 64, 1),
