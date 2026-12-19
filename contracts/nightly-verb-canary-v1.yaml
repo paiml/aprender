@@ -1,0 +1,104 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-19'
+  author: PAIML Engineering
+  description: >-
+    F-UMD-06 (CAN-01..CAN-05): 3-host nightly exhaustive verb canary over
+    jetson (8 GB UMA ARM64), lambda-labs (24 GB RTX 4090), and gx10 (128 GB
+    GB10 UMA). Dynamically sweeps 100% of ModelExecute verbs from apr surface
+    --json with cgroup memory caps, provenance pinning, resident serve / hub
+    checks, and mandatory 6-trap --self-test. C324 LAB only: never blocks PR
+    merges or emergency hotfixes.
+  kind: pattern
+  references:
+    - "scripts/nightly_verb_canary.sh — zero-Python bash/awk 3-host verb sweep (CAN-02)"
+    - "scripts/nightly_verb_canary_selftest.sh — mandatory 6-trap --self-test (CAN-03)"
+    - "scripts/nightly_serve_and_hub_canary.sh — resident serve + zero-bandwidth Hub canary (CAN-04)"
+    - ".github/workflows/nightly-verb-canary.yml — C324 LAB nightly schedule/dispatch workflow (CAN-05)"
+
+five_whys:
+  symptom: "CLI regressions (OOM leaks, MAP_POPULATE stalls, broken exit-14 refusals, fake streaming, resident VRAM double-loads) escaped into releases."
+  why_1: "Ad-hoc manual smoke tests covered only a handful of verbs and never ran nightly across all three hardware tiers."
+  why_2: "Hard-coded verb lists silently drifted whenever a new ModelExecute verb was added to apr-cli."
+  why_3: "Without cgroup MemoryMax and oom_kill inspection, silent swap thrashing or OOM kills were misclassified or missed."
+  why_4: "Without binary HEAD-SHA pinning, disk-delta guards, and a mandatory self-test, stale binaries or vacuous 0-verb runs could report green."
+  why_5: "No contract unified 3-host invariants, provenance checks, resident serve/Hub checks, and anti-vacuity traps."
+  root_cause: "Nightly verb verification lacked a contract-enforced, self-testing, surface-driven 3-host canary."
+
+equations:
+  three_host_corpus:
+    formula: >-
+      jetson(MemoryMax=6G, MemorySwapMax=0, header_vmrss_mb<256, oversize_2shard_qwen4exp_exit=14_in_<100ms,
+      embed_rerank=NOT_SUPPORTED, flag_ignored=0) AND
+      lambda_labs(hybrid_spill(0<K<L), resident_serve(delta_vram_pct<=3, delta_requests==3,
+      delta_cuda_graph_replays>0), hub_offline_unshare_rn=0_outbound_tcp) AND
+      gx10(cuda_graph_mtp_k3_speedup>=1.20, greedy_parity=true, header_vmrss_mb<256)
+    domain: "nightly canary receipts r across hosts in {jetson, lambda-labs, gx10}"
+    codomain: "{PASS, FAIL} with per-verb receipt and SHA-256 digest"
+    invariants:
+      - "jetson enforces MemoryMax=6G, MemorySwapMax=0, header_vmrss_mb < 256, and <100ms exit-14 on >8 GB 2-shard qwen4exp"
+      - "lambda-labs enforces hybrid spill (0 < K < L) and resident apr serve --port 0 with delta_vram_pct <= 3, delta_requests == 3, delta_cuda_graph_replays > 0"
+      - "gx10 enforces full CUDA Graph + MTP K=3 >= 1.20x llama-server with greedy parity and header_vmrss_mb < 256"
+      - "embed and rerank return NOT_SUPPORTED where unsupported; zero 'Flag ignored' output across all verbs"
+
+  provenance_and_anti_vacuity:
+    formula: >-
+      binary_build_sha == git_head_sha AND verbs_run == surface_model_execute_count AND
+      verbs_run > 0 AND not_measured == 0 AND oom_kill == 0 AND
+      pre_free_disk_pct >= 10 AND disk_delta_mb <= 50 AND
+      weekly_inject_no_cuda_graph => canary_status == RED
+    domain: "pre-flight, execution, and post-flight telemetry for every host run"
+    codomain: "{VALID, INVALID}"
+    invariants:
+      - "binary_build_sha must equal git rev-parse --short HEAD; stale binaries fail pre-flight"
+      - "0 enumerated ModelExecute verbs is an immediate anti-vacuity failure"
+      - "any cgroup memory.events oom_kill > 0 or exit 137 is classified OOM_KILLED and fails the run"
+      - "post-run disk delta <= 50 MB and EXIT trap cleans all scratch directories"
+      - "weekly --inject-no-cuda-graph trap must flip the serve canary RED"
+
+proof_obligations:
+  - id: NVC-INV-001
+    type: invariant
+    property: "Surface enumeration is total and non-vacuous"
+    formal: "forall run: verbs_run == |ModelExecute(apr surface --json)| AND verbs_run > 0 AND not_measured == 0"
+    applies_to: provenance_and_anti_vacuity
+  - id: NVC-INV-002
+    type: invariant
+    property: "Provenance and resource hygiene hold on every host"
+    formal: "forall run: binary_build_sha == git_head_sha AND oom_kill == 0 AND pre_free_disk_pct >= 10 AND disk_delta_mb <= 50"
+    applies_to: provenance_and_anti_vacuity
+  - id: NVC-INV-003
+    type: invariant
+    property: "3-host hardware invariants hold (jetson 8G UMA, lambda-labs 24G 4090, gx10 128G GB10)"
+    formal: "jetson_ok(6G, <256MB, exit14<100ms) AND lambda_ok(dVRAM<=3%, dReq==3, dGraph>0) AND gx10_ok(>=1.20x, parity)"
+    applies_to: three_host_corpus
+  - id: NVC-INV-004
+    type: invariant
+    property: "Anti-vacuity traps flip the canary RED"
+    formal: "(inject_no_cuda_graph => serve_canary == RED) AND (forall trap in 1..6: selftest(trap) != 0)"
+    applies_to: provenance_and_anti_vacuity
+
+falsification_tests:
+  - id: F-UMD-06-SELFTEST
+    rule: "All 6 adversarial harness traps exit non-zero before touching hardware"
+    prediction: "0-verb surface, oom_kill=1/rc=137, timeout rc=124, wrong exit 5 vs 14, stale binary SHA, and unreachable/low-disk + EXIT cleanup traps all fail non-zero and selftest prints SELF-TEST PASS (6/6 traps rejected)"
+    test: "bash scripts/nightly_verb_canary.sh --self-test"
+    if_fails: "The canary harness is vacuous and can report GREEN while missing OOMs, timeouts, wrong exit codes, or stale binaries"
+  - id: F-UMD-06-SERVE-TRAP
+    rule: "Weekly --inject-no-cuda-graph trap flips the resident serve canary RED"
+    prediction: "Running nightly_serve_and_hub_canary.sh with --inject-no-cuda-graph fails because delta_cuda_graph_replays == 0"
+    test: "bash scripts/nightly_serve_and_hub_canary.sh --self-test"
+    if_fails: "Resident serve canary cannot detect silent CUDA Graph disablement or VRAM double-loads"
+  - id: F-UMD-06-LAB-C324
+    rule: "Nightly workflow is strictly C324 LAB (schedule/workflow_dispatch only, zero continue-on-error)"
+    prediction: "check_jetson_e2e_lab.sh workflow .github/workflows/nightly-verb-canary.yml exits 0 GREEN"
+    test: "bash scripts/check_jetson_e2e_lab.sh workflow .github/workflows/nightly-verb-canary.yml"
+    if_fails: "Nightly hardware canary could block PR merges or swallow failures via continue-on-error"
+
+qa_gate:
+  id: F-UMD-06
+  name: "3-host nightly exhaustive verb canary (jetson, lambda-labs, gx10)"
+  description: "Contract-enforced, zero-Python, surface-driven nightly verb canary with cgroup caps, provenance pinning, resident serve + offline Hub checks, and 6-trap self-test."
+  checks:
+    - "three_host_corpus"
+    - "provenance_and_anti_vacuity"
