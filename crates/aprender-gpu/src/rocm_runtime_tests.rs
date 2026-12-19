@@ -102,6 +102,8 @@ fn mhw_rocm_03_hsaco_disk_cache_miss_hit_empty_and_traversal_guards() {
             assert!(cache
                 .load_or_compile(&key_rd, || Ok(payload.clone()))
                 .is_err());
+        } else {
+            eprintln!("SKIP chmod-000 read-error test: running with root/CAP_DAC_OVERRIDE");
         }
         let _ = std::fs::set_permissions(&rd_path, std::fs::Permissions::from_mode(0o644));
     }
