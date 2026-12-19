@@ -613,7 +613,7 @@ fn moe_family_gdn_select_exec_step_and_launch_then_sync_ordering() {
         ["x", "gate", "up", "ids", "mid"]
     );
 
-    // Per-expert bytes > u32::MAX must be refused before kernel u32 offset wrap/panic.
+    // Per-expert bytes or mid_n (= tk * nf) > u32::MAX must be refused before kernel u32 wrap/panic.
     // Q8_0: 65536 * (65536/32) * 34 = 4_563_402_752 > u32::MAX.
     assert_eq!(
         plan_moe_step(
@@ -626,7 +626,7 @@ fn moe_family_gdn_select_exec_step_and_launch_then_sync_ordering() {
             &[0],
             [usize::MAX; 4],
         ),
-        Err("MoE per-expert bytes overflow u32".to_string())
+        Err("MoE per-expert or mid size overflows u32".to_string())
     );
     // Q4_K: 131072 * (131072/256) * 144 = 9_663_676_416 > u32::MAX.
     assert_eq!(
@@ -640,6 +640,31 @@ fn moe_family_gdn_select_exec_step_and_launch_then_sync_ordering() {
             &[0],
             [usize::MAX; 4],
         ),
-        Err("MoE per-expert bytes overflow u32".to_string())
+        Err("MoE per-expert or mid size overflows u32".to_string())
     );
+    // mid_n = tk * nf = 44 * 100_000_000 = 4_400_000_000 > u32::MAX refused; tk = 42 accepted.
+    assert_eq!(
+        plan_moe_step(
+            [1, 1, 1, 1],
+            32,
+            100_000_000,
+            256,
+            44,
+            [32, 44, 100_000_000],
+            &(0u32..44).collect::<Vec<_>>(),
+            [usize::MAX; 4],
+        ),
+        Err("MoE per-expert or mid size overflows u32".to_string())
+    );
+    assert!(plan_moe_step(
+        [1, 1, 1, 1],
+        32,
+        100_000_000,
+        256,
+        42,
+        [32, 42, 100_000_000],
+        &(0u32..42).collect::<Vec<_>>(),
+        [usize::MAX; 4],
+    )
+    .is_ok());
 }
