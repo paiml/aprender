@@ -23,21 +23,27 @@ fn sample_bundle(proof: bool, trusted: bool, foreign: bool) -> ProofUnitBundle {
 }
 
 #[test]
-fn untainted_proof_bundle_achieves_proven_and_deterministic_digest() {
+fn untainted_proof_bundle_achieves_proven_and_total_files_counts_every_stratum() {
     let b = sample_bundle(true, false, false);
     assert!(!b.has_tcb_escapes());
     assert_eq!(b.total_files(), 3);
+    assert_eq!(sample_bundle(false, true, false).total_files(), 3);
+    assert_eq!(sample_bundle(false, false, true).total_files(), 3);
+    assert_eq!(sample_bundle(true, true, true).total_files(), 5);
+
     let c1 = VerdictCertificate::build(
         "foo",
         "deadbeef",
         Verdict::Pass,
         true,
         vec![],
+        &[],
         b.clone(),
         true,
     );
-    let c2 = VerdictCertificate::build("foo", "deadbeef", Verdict::Pass, true, vec![], b, true);
-    assert_eq!(c1.schema, CERT_SCHEMA);
+    let c2 =
+        VerdictCertificate::build("foo", "deadbeef", Verdict::Pass, true, vec![], &[], b, true);
+    assert_eq!(c1.schema, "pv-verdict-cert/v1");
     assert_eq!(c1.strength, CertStrength::Proven);
     assert_eq!(c1.verdict, "Pass");
     assert_eq!(c1.cert_sha256.len(), 64);
@@ -45,17 +51,34 @@ fn untainted_proof_bundle_achieves_proven_and_deterministic_digest() {
 }
 
 #[test]
-fn axioms_or_tcb_escapes_cap_strength_at_verified_foreign() {
+fn approved_axioms_and_tcb_escapes_cap_strength_while_unapproved_declines() {
+    // Unapproved axiom on Pass MUST decline with Reason::UnapprovedAxiom!
+    let unapproved = VerdictCertificate::build(
+        "foo",
+        "deadbeef",
+        Verdict::Pass,
+        true,
+        vec!["ffi_extern:libcuda".into()],
+        &[],
+        sample_bundle(true, false, false),
+        false,
+    );
+    assert_eq!(unapproved.strength, CertStrength::Declined);
+    assert_eq!(unapproved.verdict, "Unknown(UnapprovedAxiom)");
+
+    // Approved axiom caps strength at VerifiedForeign and deduplicates/sorts.
     let with_axiom = VerdictCertificate::build(
         "foo",
         "deadbeef",
         Verdict::Pass,
         true,
         vec!["ffi_extern:libcuda".into(), "ffi_extern:libcuda".into()],
+        &["ffi_extern:libcuda"],
         sample_bundle(true, false, false),
         false,
     );
     assert_eq!(with_axiom.strength, CertStrength::VerifiedForeign);
+    assert_eq!(with_axiom.verdict, "Pass");
     assert_eq!(with_axiom.axioms, vec!["ffi_extern:libcuda"]);
 
     let with_trusted = VerdictCertificate::build(
@@ -64,6 +87,7 @@ fn axioms_or_tcb_escapes_cap_strength_at_verified_foreign() {
         Verdict::Pass,
         true,
         vec![],
+        &[],
         sample_bundle(true, true, false),
         false,
     );
@@ -75,6 +99,7 @@ fn axioms_or_tcb_escapes_cap_strength_at_verified_foreign() {
         Verdict::Pass,
         true,
         vec![],
+        &[],
         sample_bundle(true, false, true),
         false,
     );
@@ -82,65 +107,140 @@ fn axioms_or_tcb_escapes_cap_strength_at_verified_foreign() {
 }
 
 #[test]
-fn static_without_proof_is_verified_static_and_unclean_cache_declines_when_required() {
+fn cold_clean_guard_and_verdict_mapping_pin_every_branch() {
     let static_cert = VerdictCertificate::build(
         "df",
         "cafe",
         Verdict::Pass,
         true,
         vec![],
+        &[],
         sample_bundle(false, false, false),
         true,
     );
     assert_eq!(static_cert.strength, CertStrength::VerifiedStatic);
 
-    // Warm cache (clean=false) with require_cold_clean=true MUST decline with UncleanCache.
+    // Warm cache (clean=false) with require_cold_clean=true declines with UncleanCache.
     let unclean = VerdictCertificate::build(
         "df",
         "cafe",
         Verdict::Pass,
         false,
         vec![],
+        &[],
         sample_bundle(false, false, false),
         true,
     );
     assert_eq!(unclean.strength, CertStrength::Declined);
     assert_eq!(unclean.verdict, "Unknown(UncleanCache)");
 
-    // Fail and Unknown(UnapprovedAxiom) map honestly.
-    let fail = VerdictCertificate::build(
+    // Warm cache with require_cold_clean=false stays Pass (kills && -> ||).
+    let warm_allowed = VerdictCertificate::build(
+        "df",
+        "cafe",
+        Verdict::Pass,
+        false,
+        vec![],
+        &[],
+        sample_bundle(false, false, false),
+        false,
+    );
+    assert_eq!(warm_allowed.strength, CertStrength::VerifiedStatic);
+    assert_eq!(warm_allowed.verdict, "Pass");
+
+    // Fail with require_cold_clean=true and clean=false MUST remain Fail (kills removing verdict==Pass).
+    let fail_dirty = VerdictCertificate::build(
         "df",
         "cafe",
         Verdict::Fail,
-        true,
-        vec![],
+        false,
+        vec!["unapproved".into()],
+        &[],
         sample_bundle(true, false, false),
         true,
     );
-    assert_eq!(fail.strength, CertStrength::Failed);
-
-    let unapproved = VerdictCertificate::build(
-        "df",
-        "cafe",
-        Verdict::Unknown(Reason::UnapprovedAxiom),
-        true,
-        vec![],
-        sample_bundle(true, false, false),
-        true,
-    );
-    assert_eq!(unapproved.strength, CertStrength::Declined);
-    assert_eq!(unapproved.verdict, "Unknown(UnapprovedAxiom)");
+    assert_eq!(fail_dirty.strength, CertStrength::Failed);
+    assert_eq!(fail_dirty.verdict, "Fail");
 }
 
 #[test]
-fn cert_digest_changes_when_clean_or_axioms_change() {
+fn cert_digest_sensitive_to_every_field_and_order_independent_for_axioms() {
     let b = sample_bundle(false, false, false);
-    let c_clean =
-        VerdictCertificate::build("x", "a", Verdict::Pass, true, vec![], b.clone(), false);
-    let c_dirty =
-        VerdictCertificate::build("x", "a", Verdict::Pass, false, vec![], b.clone(), false);
-    let c_ax =
-        VerdictCertificate::build("x", "a", Verdict::Pass, true, vec!["ax".into()], b, false);
-    assert_ne!(c_clean.cert_sha256, c_dirty.cert_sha256);
-    assert_ne!(c_clean.cert_sha256, c_ax.cert_sha256);
+    let base = VerdictCertificate::build(
+        "x",
+        "a",
+        Verdict::Pass,
+        true,
+        vec!["ax1".into(), "ax2".into()],
+        &["ax1", "ax2"],
+        b.clone(),
+        false,
+    );
+    let reversed = VerdictCertificate::build(
+        "x",
+        "a",
+        Verdict::Pass,
+        true,
+        vec!["ax2".into(), "ax1".into()],
+        &["ax1", "ax2"],
+        b.clone(),
+        false,
+    );
+    assert_eq!(base.cert_sha256, reversed.cert_sha256);
+
+    let diff_id = VerdictCertificate::build(
+        "y",
+        "a",
+        Verdict::Pass,
+        true,
+        vec!["ax1".into(), "ax2".into()],
+        &["ax1", "ax2"],
+        b.clone(),
+        false,
+    );
+    let diff_art = VerdictCertificate::build(
+        "x",
+        "b",
+        Verdict::Pass,
+        true,
+        vec!["ax1".into(), "ax2".into()],
+        &["ax1", "ax2"],
+        b.clone(),
+        false,
+    );
+    let diff_verdict = VerdictCertificate::build(
+        "x",
+        "a",
+        Verdict::Fail,
+        true,
+        vec!["ax1".into(), "ax2".into()],
+        &["ax1", "ax2"],
+        b.clone(),
+        false,
+    );
+    let diff_clean = VerdictCertificate::build(
+        "x",
+        "a",
+        Verdict::Pass,
+        false,
+        vec!["ax1".into(), "ax2".into()],
+        &["ax1", "ax2"],
+        b.clone(),
+        false,
+    );
+    let diff_ax = VerdictCertificate::build(
+        "x",
+        "a",
+        Verdict::Pass,
+        true,
+        vec!["ax1".into()],
+        &["ax1", "ax2"],
+        b,
+        false,
+    );
+    assert_ne!(base.cert_sha256, diff_id.cert_sha256);
+    assert_ne!(base.cert_sha256, diff_art.cert_sha256);
+    assert_ne!(base.cert_sha256, diff_verdict.cert_sha256);
+    assert_ne!(base.cert_sha256, diff_clean.cert_sha256);
+    assert_ne!(base.cert_sha256, diff_ax.cert_sha256);
 }

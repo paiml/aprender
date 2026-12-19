@@ -50,21 +50,28 @@ pub struct VerdictCertificate {
 }
 
 impl VerdictCertificate {
-    /// Construct an honest, digest-pinned certificate from a K3 [`Verdict`],
-    /// cache cleanliness flag, transitive `axioms`, and 5-stratum [`ProofUnitBundle`].
+    /// Construct an honest, digest-pinned certificate from a K3 [`Verdict`], cache cleanliness,
+    /// transitive `axioms`, `approved_axioms` allowlist, and 5-stratum [`ProofUnitBundle`].
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn build(
         entity_id: impl Into<String>,
         artifact_sha256: impl Into<String>,
         verdict: Verdict,
         clean: bool,
         mut axioms: Vec<String>,
+        approved_axioms: &[&str],
         bundle: ProofUnitBundle,
         require_cold_clean: bool,
     ) -> Self {
         axioms.sort();
         axioms.dedup();
-        let effective = if require_cold_clean && !clean && verdict == Verdict::Pass {
+        let has_unapproved = axioms
+            .iter()
+            .any(|a| !approved_axioms.contains(&a.as_str()));
+        let effective = if verdict == Verdict::Pass && has_unapproved {
+            Verdict::Unknown(Reason::UnapprovedAxiom)
+        } else if require_cold_clean && !clean && verdict == Verdict::Pass {
             Verdict::Unknown(Reason::UncleanCache)
         } else {
             verdict

@@ -360,6 +360,8 @@ jobs:
           set -euo pipefail
           exec > >(tee -a "$RUNNER_TEMP/ratchets.log") 2>&1
           BASELINE_RATCHET_BASE_REF="${RATCHET_24H_BASE:?no 24 h comparand (#5182)}" setsid --wait bash scripts/check_baseline_ratchets.sh --ratchet
+          setsid --wait bash scripts/check_pv_tcb_isolation.sh --self-test
+          setsid --wait bash scripts/check_pv_tcb_isolation.sh
       - name: The pv census bound share may only rise (#4709)
         id: ratchet_census
         if: ${{ !cancelled() }}
