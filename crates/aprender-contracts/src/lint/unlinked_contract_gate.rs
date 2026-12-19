@@ -61,8 +61,8 @@ impl CallerRefs {
     fn extend(&mut self, o: Self) { self.bare.extend(o.bare); self.qualified.extend(o.qualified); self.methods.extend(o.methods); self.sc.std_m.extend(o.sc.std_m); }
     fn links(&self, cf: &ContractFn) -> bool {
         if cf.symbol.contains("::") { return self.qualified.contains(&cf.symbol) || (cf.has_self && self.methods.contains(&cf.bare)); }
-        let suf = format!("::{}", cf.bare);
-        self.bare.contains(&cf.bare) || self.qualified.iter().any(|q| q.strip_suffix(&suf).is_some_and(|p| !p.is_empty() && !is_prim_or_type(p) && !self.sc.std_m.contains(p)))
+        let (suf, stem) = (format!("::{}", cf.bare), Path::new(&cf.file).file_stem().and_then(|s| s.to_str()).unwrap_or(""));
+        self.bare.contains(&cf.bare) || self.qualified.iter().any(|q| q.strip_suffix(&suf).is_some_and(|p| matches!(p, "crate"|"super") || (stem == "lib" && !is_prim_or_type(p) && !self.sc.std_m.contains(p)) || p == stem || cf.file.split('/').any(|s| s != "src" && s.replace('-', "_") == p)))
     }
     fn is_std(&self, s: &str) -> bool { matches!(s, "std"|"core"|"alloc") || self.sc.std_m.contains(s) }
     fn record_bare(&mut self, s: String) { if (!self.sc.std_g || self.sc.imp.contains(&s)) && !self.locals.contains(&s) && !self.sc.std_m.contains(&s) { let r = self.sc.ali.get(&s).cloned().unwrap_or_else(|| s.clone()); if let Some(ms) = self.sc.imp_m.get(&s) { for m in ms { self.qualified.insert(format!("{m}::{r}")); } } else if !self.sc.imp.contains(&s) { for m in &self.sc.glob_m { self.qualified.insert(format!("{m}::{r}")); } } self.bare.insert(r); } }

@@ -1020,3 +1020,28 @@ fn t_unimported() {
     );
     assert!(f2[0].message.contains("min"));
 }
+
+#[test]
+fn qualified_call_to_other_module_does_not_link_free_fn() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::create_dir_all(dir.path().join("tests")).unwrap();
+    std::fs::write(
+        dir.path().join("src/render.rs"),
+        "#[contract(\"r\")] pub fn render() {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("tests/other.rs"),
+        "#[test] fn t() { other::render(); }\n",
+    )
+    .unwrap();
+    let (gate, findings) = run_unlinked_contract_dir_gate(dir.path());
+    assert!(
+        !gate.passed,
+        "other::render() must NOT link src/render.rs::render: {findings:?}"
+    );
+    assert!(findings
+        .iter()
+        .any(|f| f.message.contains("src/render.rs::render")));
+}
