@@ -306,3 +306,23 @@ fn test_ensures_async_catches_try_operator_violation() {
     }
     let _ = poll_ready(async_bad_try(Err("boom")));
 }
+
+#[test]
+fn test_ensures_async_mut_self_ref_return() {
+    struct Cell(i32);
+    impl Cell {
+        #[ensures(*ret >= 0)]
+        async fn get_mut(&mut self, early: bool) -> &mut i32 {
+            if early {
+                return &mut self.0;
+            }
+            self.0 += 1;
+            &mut self.0
+        }
+    }
+    let mut c = Cell(4);
+    let r = poll_ready(c.get_mut(true));
+    assert_eq!(*r, 4);
+    *r = 9;
+    assert_eq!(*poll_ready(c.get_mut(false)), 10);
+}

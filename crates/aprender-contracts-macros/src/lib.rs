@@ -644,3 +644,7 @@ mod tests {
         std::env::remove_var(REGISTRY_SENTINEL);
     }
 }
+
+#[cfg(test)]
+#[path = "postcondition_tests.rs"]
+mod postcondition_tests;
