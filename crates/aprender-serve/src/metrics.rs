@@ -17,6 +17,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "metrics_slo.rs"]
+mod slo;
+use slo::SloMetrics;
+
 /// How many recent request latencies are kept for percentile reporting.
 ///
 /// A bounded window: memory is constant regardless of uptime, and the reported
@@ -62,6 +66,8 @@ pub struct MetricsCollector {
     /// Streams whose client went away mid-generation — see
     /// [`MetricsCollector::record_stream_abandoned`].
     abandoned_streams: Arc<AtomicUsize>,
+    /// FUJ-12: TTFT/TPOT/MTP/CUDA-graph SLO counters.
+    slo: SloMetrics,
     /// Start time for rate calculations
     start_time: Instant,
 }
@@ -78,8 +84,51 @@ impl MetricsCollector {
             total_inference_time_us: Arc::new(AtomicU64::new(0)),
             recent_latencies_us: Arc::new(Mutex::new(VecDeque::with_capacity(LATENCY_WINDOW))),
             abandoned_streams: Arc::new(AtomicUsize::new(0)),
+            slo: SloMetrics::default(),
             start_time: Instant::now(),
         }
+    }
+
+    /// FUJ-12: Record a measured time-to-first-token (TTFT) observation.
+    pub fn record_ttft(&self, duration: Duration) {
+        self.slo.record_ttft(duration);
+    }
+    /// FUJ-12: Record decode token count and decode duration for TPOT reporting.
+    pub fn record_tpot(&self, decode_tokens: u64, decode_duration: Duration) {
+        self.slo.record_tpot(decode_tokens, decode_duration);
+    }
+    /// FUJ-12: Record MTP speculative drafted & accepted token counts.
+    pub fn record_mtp_step(&self, drafted: u64, accepted: u64) {
+        self.slo.record_mtp_step(drafted, accepted);
+    }
+    /// FUJ-12: Record CUDA Graph replay count.
+    pub fn record_cuda_graph_replay(&self, count: u64) {
+        self.slo.record_cuda_graph_replay(count);
+    }
+    /// FUJ-12: Average TTFT in seconds (`0.0` when no observations recorded).
+    #[must_use]
+    pub fn ttft_seconds(&self) -> f64 {
+        self.slo.ttft_seconds()
+    }
+    /// FUJ-12: Average TPOT in seconds (`0.0` when no decode tokens recorded).
+    #[must_use]
+    pub fn tpot_seconds(&self) -> f64 {
+        self.slo.tpot_seconds()
+    }
+    /// FUJ-12: MTP speculative acceptance rate (`0.0` when no drafts recorded).
+    #[must_use]
+    pub fn mtp_acceptance_rate(&self) -> f64 {
+        self.slo.mtp_acceptance_rate()
+    }
+    /// FUJ-12: Total MTP accepted speculative tokens.
+    #[must_use]
+    pub fn mtp_accepted_tokens_total(&self) -> u64 {
+        self.slo.mtp_accepted_tokens_total()
+    }
+    /// FUJ-12: Total CUDA Graph replay executions.
+    #[must_use]
+    pub fn cuda_graph_replays(&self) -> u64 {
+        self.slo.cuda_graph_replays()
     }
 
     /// Record a streaming response whose client went away before the generation
@@ -249,7 +298,7 @@ impl MetricsCollector {
              realizar_uptime_seconds {}\n\
              # HELP realizar_streams_abandoned Streams stopped because the client went away\n\
              # TYPE realizar_streams_abandoned counter\n\
-             realizar_streams_abandoned {}\n",
+             realizar_streams_abandoned {}\n{}",
             snapshot.total_requests,
             snapshot.successful_requests,
             snapshot.failed_requests,
@@ -260,7 +309,8 @@ impl MetricsCollector {
             snapshot.avg_latency_ms,
             snapshot.error_rate,
             snapshot.uptime_secs,
-            self.streams_abandoned()
+            self.streams_abandoned(),
+            self.slo.to_prometheus()
         )
     }
 
@@ -272,6 +322,7 @@ impl MetricsCollector {
         self.total_tokens.store(0, Ordering::Relaxed);
         self.total_inference_time_us.store(0, Ordering::Relaxed);
         self.abandoned_streams.store(0, Ordering::Relaxed);
+        self.slo.reset();
         // The latency window is part of "all metrics": leaving it behind would
         // let a reset collector report percentiles for traffic it no longer
         // counts.
@@ -577,3 +628,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "metrics_slo_tests.rs"]
+mod slo_tests;
