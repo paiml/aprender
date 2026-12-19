@@ -148,7 +148,7 @@ fn fails_closed_on_missing_root_and_unparseable_rust() {
 fn macro_keyword_before_call_links_and_u32_from_str_does_not_link_free_fn() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    std::fs::create_dir_all(root.join("crates/demo/src")).unwrap();
+    std::fs::create_dir_all(root.join("crates/demo/src/ops")).unwrap();
     std::fs::create_dir_all(root.join("crates/demo/tests")).unwrap();
 
     std::fs::write(
@@ -157,14 +157,22 @@ fn macro_keyword_before_call_links_and_u32_from_str_does_not_link_free_fn() {
 #[contract("demo-v1", equation = "c")]
 pub fn check(x: i32) -> i32 { x }
 
+#[contract("demo-v1", equation = "d")]
+pub fn demo_fn() -> i32 { 1 }
+
 #[contract("demo-v1", equation = "f")]
 pub fn from_str(s: &str) -> usize { s.len() }
 "#,
     )
     .unwrap();
     std::fs::write(
+        root.join("crates/demo/src/ops/mod.rs"),
+        "#[contract(\"demo-v1\", equation = \"o\")]\npub fn ops_fn() -> i32 { 2 }\n",
+    )
+    .unwrap();
+    std::fs::write(
         root.join("crates/demo/tests/smoke.rs"),
-        "#[test] fn t() { my_mac!(match check(2) { _ => 0 }); let _ = u32::from_str(\"1\"); }\n",
+        "#[test] fn t() { my_mac!(S { v: check(2) }); let _ = demo::demo_fn(); let _ = ops::ops_fn(); let _ = u32::from_str(\"1\"); }\n",
     )
     .unwrap();
 

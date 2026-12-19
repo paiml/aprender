@@ -53,30 +53,27 @@ pub fn collect_contract_fns(src: &str, file: &str) -> Result<Vec<ContractFn>, St
 #[derive(Default, Debug, Clone)]
 pub struct CallerRefs { pub bare: BTreeSet<String>, pub qualified: BTreeSet<String>, pub methods: BTreeSet<String> }
 #[rustfmt::skip]
+fn is_prim_or_type(p: &str) -> bool { p.chars().next().is_some_and(char::is_uppercase) || matches!(p, "u8"|"u16"|"u32"|"u64"|"u128"|"usize"|"i8"|"i16"|"i32"|"i64"|"i128"|"isize"|"f32"|"f64"|"bool"|"char"|"str") }
+#[rustfmt::skip]
 impl CallerRefs {
-    fn extend(&mut self, other: Self) { self.bare.extend(other.bare); self.qualified.extend(other.qualified); self.methods.extend(other.methods); }
+    fn extend(&mut self, o: Self) { self.bare.extend(o.bare); self.qualified.extend(o.qualified); self.methods.extend(o.methods); }
     fn links(&self, cf: &ContractFn) -> bool {
-        if cf.symbol.contains("::") {
-            self.qualified.contains(&cf.symbol) || (cf.has_self && self.methods.contains(&cf.bare))
-        } else {
-            let stem = Path::new(&cf.file).file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            self.bare.contains(&cf.bare)
-                || ["crate", "self", "super", stem].iter().any(|p| !p.is_empty() && self.qualified.contains(&format!("{p}::{}", cf.bare)))
-        }
+        if cf.symbol.contains("::") { return self.qualified.contains(&cf.symbol) || (cf.has_self && self.methods.contains(&cf.bare)); }
+        let suf = format!("::{}", cf.bare);
+        self.bare.contains(&cf.bare) || self.qualified.iter().any(|q| q.strip_suffix(&suf).is_some_and(|p| !p.is_empty() && !is_prim_or_type(p)))
     }
     fn scan_tokens(&mut self, ts: proc_macro2::TokenStream) {
-        let (mut prev, mut colon) = (None::<String>, false);
+        let (mut prev, mut colons) = (None::<String>, 0u8);
         for tt in ts {
             match tt {
-                proc_macro2::TokenTree::Group(g) => { self.scan_tokens(g.stream()); prev = None; colon = false; }
-                proc_macro2::TokenTree::Punct(p) if p.as_char() == ':' => { colon = true; }
+                proc_macro2::TokenTree::Group(g) => { self.scan_tokens(g.stream()); prev = None; colons = 0; }
+                proc_macro2::TokenTree::Punct(p) if p.as_char() == ':' => { colons = colons.saturating_add(1); }
                 proc_macro2::TokenTree::Ident(id) => {
                     let s = id.to_string();
-                    if colon { if let Some(p) = prev.as_deref() { self.qualified.insert(format!("{p}::{s}")); } }
-                    else { self.bare.insert(s.clone()); }
-                    prev = Some(s); colon = false;
+                    if colons >= 2 { if let Some(p) = prev.as_deref() { self.qualified.insert(format!("{p}::{s}")); } } else { self.bare.insert(s.clone()); }
+                    prev = Some(s); colons = 0;
                 }
-                _ => { prev = None; colon = false; }
+                _ => { prev = None; colons = 0; }
             }
         }
     }
