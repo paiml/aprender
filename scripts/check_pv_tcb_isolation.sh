@@ -3,7 +3,7 @@
 # Asserts `aprender-contracts` never depends on Tier-2 runtimes (ffmpeg/wgpu/bollard/chromium/pyo3).
 set -euo pipefail
 
-FORBIDDEN_REGEX='^(ffmpeg|wgpu|naga|bollard|chromiumoxide|headless_chrome|pyo3|rustpython|gstreamer|cudarc|vulkano|ash|tch|candle)([-_].*)?$'
+FORBIDDEN_REGEX='^(ffmpeg|wgpu|naga|bollard|chromiumoxide|headless_chrome|pyo3|rustpython|gstreamer|cudarc|vulkano|ash|tch|candle)[0-9]*([-_].*)?$'
 TARGET_PKG='aprender-contracts'
 
 check_metadata_stream() {
@@ -23,7 +23,7 @@ check_metadata_stream() {
       def walk($s; $q): if ($q|length)==0 then $s else ($q[0]) as $c | ($q[1:]) as $r |
         if ($s|has($c)) then walk($s; $r) else walk($s+{($c):true}; $r+($adj[$c]//[])) end end;
       (walk({}; [$root]) | keys) as $nodes |
-      ($nodes | map($names[.] // "") | map(select(test($pat)))) as $bad |
+      ($nodes | map($names[.] // "") | map(select(test($pat; "i")))) as $bad |
       if ($nodes | length) < 2 then "SMALL_CLOSURE"
       elif ($bad | length) > 0 then "BAD:" + ($bad | join(","))
       else "OK:" + (($nodes | length) | tostring)
@@ -42,15 +42,19 @@ run_self_test() {
   local ffmpeg='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg-next"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}'
   local wgpu_types='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu-types"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}'
   local ffmpeg_sys_next='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg-sys-next"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}'
+  local wgpu_upper='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"WGPU"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}'
+  local ffmpeg7='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg7-sys"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}'
   local empty='{"packages":[],"resolve":{"nodes":[]}}'
 
   printf '%s\n' "$clean" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: clean rejected" >&2; return 1; }
   ! printf '%s\n' "$wgpu" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: wgpu missed" >&2; return 1; }
   ! printf '%s\n' "$wgpu_types" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: wgpu-types missed" >&2; return 1; }
+  ! printf '%s\n' "$wgpu_upper" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: WGPU missed" >&2; return 1; }
   ! printf '%s\n' "$ffmpeg" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: ffmpeg missed" >&2; return 1; }
   ! printf '%s\n' "$ffmpeg_sys_next" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: ffmpeg-sys-next missed" >&2; return 1; }
+  ! printf '%s\n' "$ffmpeg7" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: ffmpeg7-sys missed" >&2; return 1; }
   ! printf '%s\n' "$empty" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: empty missed" >&2; return 1; }
-  echo "SELF-TEST PASS: all 6 TCB isolation cases verified"
+  echo "SELF-TEST PASS: all 8 TCB isolation cases verified"
 }
 
 main() {
