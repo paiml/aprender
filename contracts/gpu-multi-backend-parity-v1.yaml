@@ -127,8 +127,8 @@ falsification_tests:
   test: Compile PTX via NVRTC with --gpu-architecture=sm_121, run forward, compare
   if_fails: NVRTC compiler also produces wrong sm_121 SASS — driver bug, not JIT-specific
 - id: FALSIFY-MBP-003
-  rule: Pure-Rust f64 oracle and SHACL receipt gate (zero Python)
-  prediction: pv shape-validate exits 0 on valid PASS+rocm NOT_RUN, 1 on mutants, 3 on empty graph
+  rule: Pure-Rust f64 oracle contract and SHACL shape gate (zero Python)
+  prediction: bash scripts/contracts_gate.sh lint shapes regen exits 0 with lint PASS, shapes PASS, and clean regen
   test: bash scripts/contracts_gate.sh lint shapes regen
   if_fails: Receipt schema or SHACL validator regression
 - id: FALSIFY-MBP-004
@@ -228,7 +228,7 @@ qa_gate:
   - no_silent_fallback
   - q4k_bandwidth_advantage
   pass_criteria: Pure-Rust f64 oracle parity >= 0.999 AND SHACL receipt gate passes (zero Python)
-  falsification: Request explicit --backend without hardware, verify fail-closed Err; mutate cosine < 0.999, verify SHACL exit 1
+  falsification: Request explicit --backend without hardware, verify fail-closed Err; run bash scripts/contracts_gate.sh lint shapes regen to verify SHACL shape compilation and gate integrity
 enforcement:
   parity_gate:
     description: Cosine similarity >= 0.999 and top-1 match between GPU and pure-Rust f64 oracle

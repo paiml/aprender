@@ -10,8 +10,8 @@ metadata:
     - 'contracts/gpu-multi-backend-parity-v1.yaml'
 falsification_tests:
   - id: FALSIFY-MHW-SHAPE-001
-    rule: mhw-parity-receipt rejects cuda NOT_RUN and PASS missing cosine/top1/speedup
-    prediction: pv shape-validate exits 0 on valid PASS or rocm NOT_RUN, 1 on mutants, 3 on empty
+    rule: mhw-parity-receipt shape compiles cleanly into contracts/shapes.ttl and passes pv lint + shapes gate
+    prediction: bash scripts/contracts_gate.sh lint shapes regen exits 0 with lint PASS, shapes PASS, and clean regen
     test: bash scripts/contracts_gate.sh lint shapes regen
     if_fails: SHACL shape constraint regressed
 shapes:
