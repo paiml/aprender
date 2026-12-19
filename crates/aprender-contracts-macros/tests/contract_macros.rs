@@ -350,6 +350,24 @@ fn test_ensures_sync_mut_self_ref_return() {
 
 #[test]
 #[should_panic(expected = "Post-condition violated")]
+fn test_ensures_sync_mut_self_ref_early_return_violation() {
+    struct Cell(i32);
+    impl Cell {
+        #[ensures(*ret >= 0)]
+        fn get_mut_sync(&mut self, early: bool) -> &mut i32 {
+            if early {
+                return &mut self.0;
+            }
+            self.0 = 1;
+            &mut self.0
+        }
+    }
+    let mut c = Cell(-5);
+    let _ = c.get_mut_sync(true);
+}
+
+#[test]
+#[should_panic(expected = "Post-condition violated")]
 fn test_ensures_async_awaits_future_and_checks_early_return() {
     #[ensures(ret >= 0)]
     async fn await_then_return(bad: bool) -> i32 {
