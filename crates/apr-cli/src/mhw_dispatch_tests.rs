@@ -94,17 +94,83 @@ fn mhw_00b_eval_gpu_layers_zero_forces_cpu_device() {
     assert_eq!(resolve_eval_device("cuda", layers_cpu), "cpu");
     assert_eq!(resolve_eval_device("cuda", false), "cuda");
 
-    // On a build without GPU accelerators, bench/eval --gpu-layers all must fail closed (never silently run CPU)
+    let tmp_dir = std::env::temp_dir().join(format!("mhw-00b-eval-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
+    let tmp_model = tmp_dir.join("dummy.bin");
+    std::fs::write(&tmp_model, b"not-a-valid-model").expect("write dummy model");
+    let tmp_jsonl = tmp_dir.join("humaneval.jsonl");
+    std::fs::write(
+        &tmp_jsonl,
+        r#"{"task_id":"HumanEval/0","prompt":"def f():\n","canonical_solution":"    return 1\n","test":"assert f() == 1","entry_point":"f"}"#,
+    )
+    .expect("write humaneval jsonl");
+
+    // On a build without GPU accelerators, bench/eval --gpu-layers all on an EXISTING file
+    // must fail closed with FeatureDisabled (kills deleting accel::ensure_available).
     if !cfg!(any(
         feature = "cuda",
         feature = "wgpu",
         feature = "metal",
         feature = "rocm"
     )) {
-        let err = resolve_with_gpu_layers(std::path::Path::new("model.gguf"), Some("all"))
+        let err = resolve_with_gpu_layers(&tmp_model, Some("all"))
             .expect_err("bench/eval --gpu-layers all without accelerator must fail closed");
-        assert!(err.to_string().contains("gpu-layers") || !err.to_string().is_empty());
+        assert!(
+            matches!(err, crate::error::CliError::FeatureDisabled(_)),
+            "expected FeatureDisabled, got {err:?}"
+        );
     }
+
+    // End-to-end ExtendedCommands::Eval dispatch test (kills passing raw `device` at :1558):
+    // without CUDA feature, --device cuda fails with "CUDA not available", while
+    // --device cuda --gpu-layers 0 forces CPU and never hits the CUDA path.
+    if !cfg!(feature = "cuda") {
+        let m = tmp_model.to_string_lossy().into_owned();
+        let d = tmp_jsonl.to_string_lossy().into_owned();
+        with_large_stack(move || {
+            let cli_cuda = Cli::try_parse_from([
+                "apr",
+                "eval",
+                &m,
+                "--task",
+                "humaneval",
+                "--data",
+                &d,
+                "--device",
+                "cuda",
+            ])
+            .expect("parse eval cuda");
+            let err_cuda = crate::execute_command(&cli_cuda)
+                .expect_err("eval --device cuda without cuda feature must fail");
+            assert!(
+                err_cuda.to_string().contains("CUDA not available"),
+                "expected CUDA error without --gpu-layers 0, got: {err_cuda}"
+            );
+
+            let cli_cpu = Cli::try_parse_from([
+                "apr",
+                "eval",
+                &m,
+                "--task",
+                "humaneval",
+                "--data",
+                &d,
+                "--device",
+                "cuda",
+                "--gpu-layers",
+                "0",
+            ])
+            .expect("parse eval cuda --gpu-layers 0");
+            let err_cpu = crate::execute_command(&cli_cpu)
+                .expect_err("dummy gguf must fail on CPU load, not CUDA");
+            assert!(
+                !err_cpu.to_string().contains("CUDA not available"),
+                "--gpu-layers 0 must bypass CUDA path, got: {err_cpu}"
+            );
+        });
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]
