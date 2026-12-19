@@ -235,3 +235,50 @@ fn t() {
     assert_eq!(findings.len(), 1, "findings: {findings:?}");
     assert!(findings[0].message.contains("crates/demo/src/lib.rs::take"));
 }
+
+#[test]
+fn rejects_local_shadow_std_in_macro_imported_std_mod_and_macro_method_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("crates/demo/src")).unwrap();
+    std::fs::create_dir_all(root.join("crates/demo/tests")).unwrap();
+
+    std::fs::write(
+        root.join("crates/demo/src/lib.rs"),
+        r#"
+#[contract("demo-v1", equation = "c")]
+pub fn count() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "t")]
+pub fn take() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "m")]
+pub fn swap() -> i32 { 0 }
+
+#[contract("demo-v1", equation = "k")]
+pub fn check() -> i32 { 0 }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("crates/demo/tests/smoke.rs"),
+        r#"
+use std::mem;
+#[test]
+fn t() {
+    let count = 3;
+    let _ = count * 2;
+    let mut a = 1;
+    let mut b = 2;
+    my_mac!(std::mem::take(&mut a));
+    mem::swap(&mut a, &mut b);
+    my_mac!(s.check(2));
+}
+"#,
+    )
+    .unwrap();
+
+    let (gate, findings) = run_unlinked_contract_dir_gate(root);
+    assert!(!gate.passed);
+    assert_eq!(findings.len(), 4, "findings: {findings:?}");
+}
