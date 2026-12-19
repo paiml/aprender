@@ -48,10 +48,22 @@ fn test_validate_kquant_f32_inputs_rejects_misaligned_and_mismatch() {
 fn test_validate_kquant_f32_inputs_error_messages() {
     let e1 = validate_kquant_f32_inputs(10, Q6K_SB_BYTES, 256, "Q6_K").unwrap_err();
     assert!(matches!(e1, RealizarError::InvalidShape { .. }));
-    assert!(e1.to_string().contains("Q6_K") && e1.to_string().contains("210"));
+    assert!(
+        e1.to_string().contains("Q6_K data length 10")
+            && e1.to_string().contains("super-block size 210")
+    );
+    let e1b = validate_kquant_f32_inputs(143, Q4K_SB_BYTES, 256, "Q4_K").unwrap_err();
+    assert!(matches!(e1b, RealizarError::InvalidShape { .. }));
+    assert!(
+        e1b.to_string().contains("Q4_K data length 143")
+            && e1b.to_string().contains("super-block size 144")
+    );
     let e2 = validate_kquant_f32_inputs(144, Q4K_SB_BYTES, 128, "Q4_K").unwrap_err();
     assert!(matches!(e2, RealizarError::InvalidShape { .. }));
-    assert!(e2.to_string().contains("Q4_K") && e2.to_string().contains("256"));
+    assert!(
+        e2.to_string().contains("Activation length 128")
+            && e2.to_string().contains("Q4_K values count 256")
+    );
     // (3) saturating_mul -> wrapping_mul kill: huge num_sb saturates expected to usize::MAX
     let huge = usize::MAX - (usize::MAX % Q4K_SB_BYTES);
     let e3 = validate_kquant_f32_inputs(huge, Q4K_SB_BYTES, 1, "Q4_K").unwrap_err();
