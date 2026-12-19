@@ -91,7 +91,9 @@ YAML
     nt="$d/out.nt"
     printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.25}\n' "$sha" >"$d/pass.json"
     printf '{"backend":"rocm","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"offline","fallback_used":false,"not_run_reason":"AMD ROCm silicon offline"}\n' "$sha" >"$d/notrun.json"
-    printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":0.884,"top1_match":true,"speedup_vs_llama_cpp":1.25}\n' "$sha" >"$d/mut-cos.json"
+    printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":0.9989,"top1_match":true,"speedup_vs_llama_cpp":1.25}\n' "$sha" >"$d/mut-cos.json"
+    printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":false,"speedup_vs_llama_cpp":1.25}\n' "$sha" >"$d/mut-top1.json"
+    printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":0.9995,"top1_match":true,"speedup_vs_llama_cpp":1.19}\n' "$sha" >"$d/mut-spd.json"
     printf '{"backend":"metal","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"mini","fallback_used":true,"cosine":0.9999,"top1_match":true,"speedup_vs_llama_cpp":1.30}\n' "$sha" >"$d/mut-fb.json"
     printf '{"backend":"wgpu","status":"NOT_RUN","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"offline","fallback_used":false,"not_run_reason":"skipped required silicon"}\n' "$sha" >"$d/mut-req.json"
     printf '{"backend":"wgpu","status":"PASS","apr_sha":"a5865c4075","receipt_sha256":"%s","host":"lambda-labs","fallback_used":false,"cosine":"0.999\\" . <evil> <p> \\"x","top1_match":true,"speedup_vs_llama_cpp":1.25}\n' "$sha" >"$d/mut-inj.json"
@@ -102,6 +104,10 @@ YAML
     check_case "valid-pass-and-rocm-notrun" 0 "$rc" || return 1
     emit_nt "$nt" "$d/mut-cos.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
     check_case "mutant-low-cosine" 1 "$rc" || return 1
+    emit_nt "$nt" "$d/mut-top1.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
+    check_case "mutant-top1-false" 1 "$rc" || return 1
+    emit_nt "$nt" "$d/mut-spd.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
+    check_case "mutant-low-speedup" 1 "$rc" || return 1
     emit_nt "$nt" "$d/mut-fb.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
     check_case "mutant-silent-fallback" 1 "$rc" || return 1
     emit_nt "$nt" "$d/mut-req.json" && validate_nt "$nt" >/dev/null 2>&1; rc=$?
