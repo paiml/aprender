@@ -612,4 +612,34 @@ fn moe_family_gdn_select_exec_step_and_launch_then_sync_ordering() {
         super::moe_gate_up_args("x", "gate", "up", "ids", "mid"),
         ["x", "gate", "up", "ids", "mid"]
     );
+
+    // Per-expert bytes > u32::MAX must be refused before kernel u32 offset wrap/panic.
+    // Q8_0: 65536 * (65536/32) * 34 = 4_563_402_752 > u32::MAX.
+    assert_eq!(
+        plan_moe_step(
+            [1, 1, 1, 1],
+            65_536,
+            65_536,
+            2,
+            1,
+            [65_536, 1, 65_536],
+            &[0],
+            [usize::MAX; 4],
+        ),
+        Err("MoE per-expert bytes overflow u32".to_string())
+    );
+    // Q4_K: 131072 * (131072/256) * 144 = 9_663_676_416 > u32::MAX.
+    assert_eq!(
+        plan_moe_step(
+            [2, 2, 2, 2],
+            131_072,
+            131_072,
+            2,
+            1,
+            [131_072, 1, 131_072],
+            &[0],
+            [usize::MAX; 4],
+        ),
+        Err("MoE per-expert bytes overflow u32".to_string())
+    );
 }

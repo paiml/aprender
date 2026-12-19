@@ -77,7 +77,9 @@ pub(crate) fn plan_moe_step(dtypes: [u8; 4], ne: usize, nf: usize, nx: usize, tk
     if lens[0] != ne || top_ids.len() != tk || lens[1] != tk || lens[2] != nf { return Err("MoE input slice length mismatch".into()); }
     if top_ids.iter().any(|&id| id >= nx_u) { return Err("top_ids entry out of range (>= num_experts)".into()); }
     let mul = |xs: &[usize]| xs.iter().try_fold(1usize, |a, &v| a.checked_mul(v)).ok_or_else(|| "MoE size overflow".to_string());
-    let (gu_b, dn_b, sh_b, mid_n) = (mul(&[nx, nf, ne / blk_sz, blk_b])?, mul(&[nx, ne, nf / blk_sz, blk_b])?, mul(&[ne, nf / blk_sz, blk_b])?, mul(&[tk, nf])?);
+    let (gu_exp, dn_exp) = (mul(&[nf, ne / blk_sz, blk_b])?, mul(&[ne, nf / blk_sz, blk_b])?);
+    if gu_exp > u32::MAX as usize || dn_exp > u32::MAX as usize { return Err("MoE per-expert bytes overflow u32".into()); }
+    let (gu_b, dn_b, sh_b, mid_n) = (mul(&[nx, gu_exp])?, mul(&[nx, dn_exp])?, dn_exp, mul(&[tk, nf])?);
     if w_lens[0] < gu_b || w_lens[1] < gu_b || w_lens[2] < dn_b || w_lens[3] < sh_b { return Err("resident MoE weight buffer shorter than expected".into()); }
     Ok((ne_u, nf_u, nx_u, tk_u, mid_n))
 }
