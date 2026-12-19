@@ -583,6 +583,7 @@ fn assert_split_eval_bench(dir: &Path, tensors: &[(String, Vec<u64>, Vec<u8>)], 
 fn test_resolve_qwen4_ctx_boundaries() {
     assert_eq!(resolve_qwen4_ctx(None, None).unwrap(), 4096);
     assert_eq!(resolve_qwen4_ctx(None, Some(0)).unwrap(), 4096);
+    assert_eq!(resolve_qwen4_ctx(None, Some(1)).unwrap(), 1);
     assert_eq!(resolve_qwen4_ctx(None, Some(1024)).unwrap(), 1024);
     assert_eq!(resolve_qwen4_ctx(None, Some(131_072)).unwrap(), 4096);
     assert_eq!(resolve_qwen4_ctx(Some(1), None).unwrap(), 1);
@@ -594,4 +595,8 @@ fn test_resolve_qwen4_ctx_boundaries() {
         .unwrap_err()
         .to_string();
     assert!(e_hi.contains("out of range 1..=32768"), "{e_hi}");
+    let e_big = resolve_qwen4_ctx(Some(40_000), None)
+        .unwrap_err()
+        .to_string();
+    assert!(e_big.contains("out of range 1..=32768"), "{e_big}");
 }
