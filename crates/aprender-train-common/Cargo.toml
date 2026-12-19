@@ -16,7 +16,6 @@ path = "src/lib.rs"
 workspace = true
 
 [dependencies]
-batuta-common = { workspace = true }
 clap = { version = "4.5", features = ["derive"] }
 thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }
