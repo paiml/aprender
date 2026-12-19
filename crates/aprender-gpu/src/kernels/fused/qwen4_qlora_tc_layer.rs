@@ -14,12 +14,13 @@ use crate::{
     kernels::Kernel,
 };
 
-/// Exact VRAM byte estimate for [`Qwen4QloraTensorCoreLayer`] (incl. 1 reusable FP16 scratch).
+/// Exact VRAM byte estimate for [`Qwen4QloraTensorCoreLayer`] (incl. 1 reusable FP16 scratch; saturates at `u64::MAX`).
 #[must_use]
 #[rustfmt::skip]
 pub fn estimate_tc_qlora_vram_bytes(m: u32, n: u32, k: u32, r: u32) -> u64 {
-    let (m, n, k, r) = (u64::from(m), u64::from(n), u64::from(k), u64::from(r));
-    (n * (k / 2) + n * (k / 64) * 4) + (n * k * 2) + ((2 * (m * k + m * n) + m * n) * 4 + (m * k + m * n) * 2) + (4 * (r * k + n * r) * 4 + 2 * m * r * 4)
+    let (m, n, k, r) = (u128::from(m), u128::from(n), u128::from(k), u128::from(r));
+    let tot = (n * (k / 2) + n * (k / 64) * 4) + (n * k * 2) + ((2 * (m * k + m * n) + m * n) * 4 + (m * k + m * n) * 2) + (4 * (r * k + n * r) * 4 + 2 * m * r * 4);
+    u64::try_from(tot).unwrap_or(u64::MAX)
 }
 /// Checked cuBLAS `i32` dims and `u32` kernel element counts `(mi, ni, ki, ri, mk, mn, rk, nr)`.
 #[rustfmt::skip]

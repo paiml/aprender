@@ -18,6 +18,11 @@ fn estimate_tc_qlora_vram_bytes_matches_hand_computed_qwen4_layer() {
         + ((2 * (32 * 256 + 32 * 128) + 32 * 128) * 4 + (32 * 256 + 32 * 128) * 2)
         + (4 * (8 * 256 + 128 * 8) * 4 + 2 * 32 * 8 * 4);
     assert_eq!(vram2, expected2);
+    // Large u32 inputs must saturate cleanly without u64 debug-overflow panic.
+    assert_eq!(
+        estimate_tc_qlora_vram_bytes(1, u32::MAX, u32::MAX, 1),
+        u64::MAX
+    );
 }
 
 #[test]
@@ -25,6 +30,20 @@ fn validate_tc_qlora_dims_rejects_i32_and_u32_overflows() {
     assert_eq!(
         validate_tc_qlora_dims(64, 128, 256, 16),
         Ok((64, 128, 256, 16, 64 * 256, 64 * 128, 16 * 256, 128 * 16))
+    );
+    // Exact nf4 packed byte boundary: 1_431_655_765 * 6 / 2 == u32::MAX (kills > -> >=).
+    assert_eq!(
+        validate_tc_qlora_dims(1, 1_431_655_765, 6, 1),
+        Ok((1, 1_431_655_765, 6, 1, 6, 1_431_655_765, 6, 1_431_655_765))
+    );
+    // m, n, k, r >= 2^31 exceed i32::MAX (kills unchecked `as i32`).
+    assert_eq!(
+        validate_tc_qlora_dims(1 << 31, 1, 64, 1),
+        Err("dim exceeds i32::MAX")
+    );
+    assert_eq!(
+        validate_tc_qlora_dims(1, 64, 64, 1 << 31),
+        Err("dim exceeds i32::MAX")
     );
     // k = 2^31 exceeds i32::MAX (would wrap to negative cuBLAS dim & overflow m*k).
     assert_eq!(
