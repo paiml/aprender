@@ -1,4 +1,4 @@
-//! WebAssembly SIMD128 (`+simd128`) quantized dot-product kernels (Q4_K×Q8_K, Q8_0×Q8_0).
+//! WebAssembly SIMD128 (`+simd128`) quantized dot-product kernel (`Q4_K × Q8_K`).
 
 use super::types::QK_K;
 use crate::error::{RealizarError, Result};
@@ -115,108 +115,11 @@ mod imp {
         }
         Ok(total)
     }
-
-    pub(crate) fn fused_q8_0_q8_0_dot_wasm_simd128(
-        w_data: &[u8],
-        a_scales: &[f32],
-        a_quants: &[i8],
-        in_dim: usize,
-    ) -> f32 {
-        let full = in_dim
-            .div_ceil(32)
-            .min(w_data.len() / 34)
-            .min(a_scales.len())
-            .min(a_quants.len() / 32);
-        let mut total = 0.0f32;
-        for b in 0..full {
-            let (wo, ao) = (b * 34, b * 32);
-            let scale = read_f16(&w_data[wo..wo + 2]) * a_scales[b];
-            // SAFETY: `full` bounds `wo + 34 <= w_data.len()` and `ao + 32 <= a_quants.len()`.
-            let dot = unsafe {
-                let (wp, ap) = (w_data.as_ptr().add(wo + 2), a_quants.as_ptr().add(ao));
-                let dot16 = |o: usize| {
-                    let a = w::v128_load(wp.add(o).cast());
-                    let b = w::v128_load(ap.add(o).cast());
-                    let lo = w::i32x4_dot_i16x8(
-                        w::i16x8_extend_low_i8x16(a),
-                        w::i16x8_extend_low_i8x16(b),
-                    );
-                    let hi = w::i32x4_dot_i16x8(
-                        w::i16x8_extend_high_i8x16(a),
-                        w::i16x8_extend_high_i8x16(b),
-                    );
-                    w::i32x4_add(lo, hi)
-                };
-                hsum(w::i32x4_add(dot16(0), dot16(16)))
-            };
-            total += scale * dot as f32;
-        }
-        total
-    }
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-pub(crate) use imp::{fused_q4k_q8k_dot_wasm_simd128, fused_q8_0_q8_0_dot_wasm_simd128};
+pub(crate) use imp::fused_q4k_q8k_dot_wasm_simd128;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_validate_q4k_q8k_inputs_valid() {
-        assert_eq!(validate_q4k_q8k_inputs(0, 0, 0, None).unwrap(), 0);
-        assert_eq!(validate_q4k_q8k_inputs(144, 1, 256, None).unwrap(), 1);
-        assert_eq!(validate_q4k_q8k_inputs(144 * 4, 4, 1024, None).unwrap(), 4);
-        assert_eq!(
-            validate_q4k_q8k_inputs(144 * 3, 3, 768, Some(3)).unwrap(),
-            3
-        );
-        assert_eq!(
-            validate_q4k_q8k_inputs(144 * 2, 4, 1024, Some(5)).unwrap(),
-            2
-        );
-    }
-
-    #[test]
-    fn test_validate_q4k_q8k_inputs_rejects_unaligned() {
-        assert!(validate_q4k_q8k_inputs(143, 1, 256, None).is_err());
-        assert!(validate_q4k_q8k_inputs(145, 2, 512, Some(2)).is_err());
-    }
-
-    #[test]
-    fn test_validate_q4k_q8k_inputs_rejects_short_buffers() {
-        assert!(validate_q4k_q8k_inputs(144 * 2, 1, 512, None).is_err());
-        assert!(validate_q4k_q8k_inputs(144 * 2, 2, 511, None).is_err());
-        assert!(validate_q4k_q8k_inputs(144 * 2, 2, 512, Some(1)).is_err());
-    }
-
-    #[test]
-    fn test_validate_q4k_q8k_inputs_error_messages() {
-        let e1 = validate_q4k_q8k_inputs(10, 1, 256, None).unwrap_err();
-        assert!(e1.to_string().contains("144"));
-        let e2 = validate_q4k_q8k_inputs(144, 0, 256, None).unwrap_err();
-        assert!(e2.to_string().contains("Q8_K"));
-        let e3 = validate_q4k_q8k_inputs(144, 1, 256, Some(0)).unwrap_err();
-        assert!(e3.to_string().contains("bsums"));
-    }
-
-    #[test]
-    fn test_validate_q4k_q8k_inputs_boundaries_and_overflow_safety() {
-        // Zero-length with empty bsums is valid (0 super-blocks)
-        assert_eq!(validate_q4k_q8k_inputs(0, 0, 0, Some(0)).unwrap(), 0);
-        // Oversized slices are accepted (common when reusing scratch buffers)
-        assert_eq!(validate_q4k_q8k_inputs(144, 8, 4096, Some(8)).unwrap(), 1);
-        // Misaligned by +1 and -1 around multi-superblock boundary
-        assert!(validate_q4k_q8k_inputs(144 * 4 - 1, 4, 1024, Some(4)).is_err());
-        assert!(validate_q4k_q8k_inputs(144 * 4 + 1, 5, 1280, Some(5)).is_err());
-        // Exact boundary: quants short by 1 element
-        assert!(validate_q4k_q8k_inputs(144, 1, 255, Some(1)).is_err());
-        // Exact boundary: scales short by 1 superblock
-        assert!(validate_q4k_q8k_inputs(144 * 3, 2, 768, Some(3)).is_err());
-        // Exact boundary: bsums short by 1 superblock
-        assert!(validate_q4k_q8k_inputs(144 * 3, 3, 768, Some(2)).is_err());
-        // Overflow safety: huge aligned q4k_len must not panic on num_sb * QK_K
-        let huge = usize::MAX - (usize::MAX % Q4K_SB_BYTES);
-        assert!(validate_q4k_q8k_inputs(huge, usize::MAX, usize::MAX, None).is_err());
-    }
-}
+#[path = "wasm_simd_tests.rs"]
+mod tests;
