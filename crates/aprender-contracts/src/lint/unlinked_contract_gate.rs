@@ -81,7 +81,7 @@ impl CallerRefs {
                 proc_macro2::TokenTree::Group(g) => { self.scan_tokens(g.stream()); prev = None; colons = 0; dot = false; in_std = false; }
                 proc_macro2::TokenTree::Punct(p) if p.as_char() == ':' => colons = colons.saturating_add(1),
                 proc_macro2::TokenTree::Punct(p) if p.as_char() == '.' => { dot = true; colons = 0; in_std = false; }
-                proc_macro2::TokenTree::Ident(id) => { let s = id.to_string(); let next_colon = matches!(toks.get(i + 1), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':'); self.record_tok(s.clone(), prev.as_deref(), colons, dot, &mut in_std, next_colon); prev = Some(s); colons = 0; dot = false; }
+                proc_macro2::TokenTree::Ident(id) => { let s = id.to_string(); let skip = matches!(toks.get(i + 1), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':') && !(matches!(toks.get(i + 2), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':') && matches!(toks.get(i + 3), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == '<')); self.record_tok(s.clone(), prev.as_deref(), colons, dot, &mut in_std, skip); prev = Some(s); colons = 0; dot = false; }
                 _ => { prev = None; colons = 0; dot = false; in_std = false; }
             }
         }
