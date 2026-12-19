@@ -229,7 +229,8 @@ fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
         "launch_fail; secondary error: sync_fail"
     );
 
-    // Fake-ops seam tests: apply_cursor_write leaves host pos unchanged on write Err.
+    // Fake-ops seam tests: apply_cursor_write leaves host pos unchanged on write Err
+    // and passes `next` (not old `pos`) to the write closure (F3).
     let mut pos = 5u32;
     assert_eq!(
         super::apply_cursor_write::<&str>(&mut pos, 7, |_| Err("h2d_fail")).unwrap_err(),
@@ -240,12 +241,19 @@ fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
         "host pos must not advance before device write succeeds"
     );
     assert_eq!(
-        super::apply_cursor_write::<&str>(&mut pos, 7, |_| Ok(())),
+        super::apply_cursor_write::<&str>(&mut pos, 7, |n| {
+            if n == 7 {
+                Ok(())
+            } else {
+                Err("wrong_arg")
+            }
+        }),
         Ok(7)
     );
     assert_eq!(pos, 7);
 
-    // apply_routing_update refuses [4, 0] with num_experts=4 BEFORE calling write.
+    // apply_routing_update: refuses [4, 0] before write, succeeds with unequal lens (F4/D),
+    // and propagates write error (C).
     let mut wrote = false;
     let re = super::apply_routing_update::<String>(
         &[4, 0],
@@ -263,7 +271,34 @@ fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
     assert!(re.contains("out of range"), "{re}");
     assert!(!wrote);
 
-    // run_capture_seq executes exact order: validate -> pre_sync -> reset -> begin -> enqueue -> end.
+    super::apply_routing_update::<String>(
+        &[0, 1],
+        3,
+        2,
+        3,
+        4,
+        || {
+            wrote = true;
+            Ok(())
+        },
+        |s| s,
+    )
+    .expect("valid routing update with distinct ids/wts lens");
+    assert!(wrote);
+
+    let we = super::apply_routing_update::<String>(
+        &[0, 1],
+        3,
+        2,
+        3,
+        4,
+        || Err("write_boom".into()),
+        |s| s,
+    )
+    .unwrap_err();
+    assert_eq!(we, "write_boom");
+
+    // run_capture_seq: happy trace + all 4 error branches (F5/H).
     let trace = std::cell::RefCell::new(Vec::<&str>::new());
     let g = super::run_capture_seq::<u32, String>(
         Ok(()),
@@ -293,17 +328,116 @@ fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
         vec!["pre_sync", "reset", "begin", "enqueue", "end"]
     );
 
-    // step_mtp_verify: accept vs reject vs commit error (counters stay consistent).
+    let t_val = std::cell::RefCell::new(Vec::<&str>::new());
+    assert_eq!(
+        super::run_capture_seq::<u32, String>(
+            Err("v_err".into()),
+            || {
+                t_val.borrow_mut().push("pre_sync");
+                Ok(())
+            },
+            || t_val.borrow_mut().push("reset"),
+            || Ok(()),
+            || Ok(()),
+            || Ok(1),
+            |s| s,
+        )
+        .unwrap_err(),
+        "v_err"
+    );
+    assert!(t_val.borrow().is_empty());
+
+    let t_ps = std::cell::RefCell::new(Vec::<&str>::new());
+    assert_eq!(
+        super::run_capture_seq::<u32, String>(
+            Ok(()),
+            || {
+                t_ps.borrow_mut().push("pre_sync");
+                Err("ps_err".into())
+            },
+            || t_ps.borrow_mut().push("reset"),
+            || Ok(()),
+            || Ok(()),
+            || Ok(1),
+            |s| s,
+        )
+        .unwrap_err(),
+        "ps_err"
+    );
+    assert_eq!(*t_ps.borrow(), vec!["pre_sync"]);
+
+    let t_bg = std::cell::RefCell::new(Vec::<&str>::new());
+    assert_eq!(
+        super::run_capture_seq::<u32, String>(
+            Ok(()),
+            || Ok(()),
+            || t_bg.borrow_mut().push("reset"),
+            || {
+                t_bg.borrow_mut().push("begin");
+                Err("bg_err".into())
+            },
+            || {
+                t_bg.borrow_mut().push("enqueue");
+                Ok(())
+            },
+            || {
+                t_bg.borrow_mut().push("end");
+                Ok(1)
+            },
+            |s| s,
+        )
+        .unwrap_err(),
+        "bg_err"
+    );
+    assert_eq!(*t_bg.borrow(), vec!["reset", "begin"]);
+
+    // enqueue Err -> MUST still call end (capture never left open, H).
+    let t_eq = std::cell::RefCell::new(Vec::<&str>::new());
+    assert_eq!(
+        super::run_capture_seq::<u32, String>(
+            Ok(()),
+            || Ok(()),
+            || {},
+            || Ok(()),
+            || {
+                t_eq.borrow_mut().push("enqueue");
+                Err("eq_err".into())
+            },
+            || {
+                t_eq.borrow_mut().push("end");
+                Ok(1)
+            },
+            |s| s,
+        )
+        .unwrap_err(),
+        "eq_err"
+    );
+    assert_eq!(*t_eq.borrow(), vec!["enqueue", "end"]);
+
+    // step_mtp_verify: accept, reject (verifying rollback ran, J), commit Err, rollback Err (F6).
     let (mut prop, mut acc, mut rb) = (0u64, 0u64, 0u64);
     assert_eq!(
         super::step_mtp_verify::<&str>(7, 7, &mut prop, &mut acc, &mut rb, || Ok(()), || Err("no")),
         Ok(true)
     );
     assert_eq!((prop, acc, rb), (1, 1, 0));
+    let mut rolled = false;
     assert_eq!(
-        super::step_mtp_verify::<&str>(7, 8, &mut prop, &mut acc, &mut rb, || Err("no"), || Ok(())),
+        super::step_mtp_verify::<&str>(
+            7,
+            8,
+            &mut prop,
+            &mut acc,
+            &mut rb,
+            || Err("no"),
+            || {
+                rolled = true;
+                Ok(())
+            }
+        ),
         Ok(false)
     );
+    assert!(rolled, "reject path must invoke rollback()");
     assert_eq!((prop, acc, rb), (2, 1, 1));
     assert_eq!(
         super::step_mtp_verify::<&str>(
@@ -318,4 +452,18 @@ fn new_checked_commit_checkpoint_buffer_table_and_finish_capture() {
         Err("boom")
     );
     assert_eq!((prop, acc, rb), (3, 1, 1));
+    let (mut p2, mut a2, mut r2) = (0u64, 0u64, 0u64);
+    assert_eq!(
+        super::step_mtp_verify::<&str>(
+            7,
+            8,
+            &mut p2,
+            &mut a2,
+            &mut r2,
+            || Err("no"),
+            || Err("rb_err")
+        ),
+        Err("rb_err")
+    );
+    assert_eq!((p2, a2, r2), (1, 0, 0));
 }
