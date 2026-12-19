@@ -15,7 +15,7 @@ pub fn axiom(name: &str) -> String { format!("{ONT_BASE}axiom/{name}") }
 #[rustfmt::skip]
 pub fn canonical_axiom_key(e: &AxiomEntry) -> String { format!("{}\t{}\t{}\t{}", e.key.crate_name, e.key.rel_path, e.key.symbol, e.key.kind.as_str()) }
 #[rustfmt::skip]
-fn entry_iri(e: &AxiomEntry) -> String { let mut h = Sha256::new(); h.update(canonical_axiom_key(e).as_bytes()); h.update(b"\t"); h.update(e.detail.as_bytes()); format!("{ONT_BASE}axiom/entry/{:x}", h.finalize()) }
+fn entry_iri(e: &AxiomEntry, occ: usize) -> String { let mut h = Sha256::new(); h.update(canonical_axiom_key(e).as_bytes()); h.update(b"\t"); h.update(e.detail.as_bytes()); if occ > 1 { h.update(format!("#{occ}").as_bytes()); } format!("{ONT_BASE}axiom/entry/{:x}", h.finalize()) }
 /// Convert an [`AxiomScanResult`] into a deterministic, zero-blank-node RDF [`Graph`].
 #[must_use]
 #[rustfmt::skip]
@@ -23,8 +23,10 @@ pub fn extract_axioms_graph(scan: &AxiomScanResult) -> Graph {
     let mut g = Graph::new(); let set_iri = format!("{ONT_BASE}axiom/set/{}", scan.axiom_set_sha256);
     g.insert(&set_iri, RDF_TYPE, Term::iri(axiom("AxiomSet"))); g.insert(&set_iri, axiom("sha256"), Term::string(&scan.axiom_set_sha256));
     g.insert(&set_iri, axiom("filesScanned"), Term::integer(scan.files_scanned as u64)); g.insert(&set_iri, axiom("entryCount"), Term::integer(scan.entries.len() as u64));
+    let mut seen: BTreeMap<(String, String), usize> = BTreeMap::new();
     for e in &scan.entries {
-        let node = entry_iri(e);
+        let occ = *seen.entry((canonical_axiom_key(e), e.detail.clone())).and_modify(|c| *c += 1).or_insert(1);
+        let node = entry_iri(e, occ);
         g.insert(&set_iri, axiom("hasEntry"), Term::iri(&node)); g.insert(&node, RDF_TYPE, Term::iri(axiom("AxiomEntry")));
         g.insert(&node, axiom("crate"), Term::string(&e.key.crate_name)); g.insert(&node, axiom("relPath"), Term::string(&e.key.rel_path));
         g.insert(&node, axiom("symbol"), Term::string(&e.key.symbol)); g.insert(&node, axiom("kind"), Term::string(e.key.kind.as_str()));

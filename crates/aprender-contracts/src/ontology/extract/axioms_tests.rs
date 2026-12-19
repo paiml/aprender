@@ -458,6 +458,16 @@ fn diff_unledgered_axioms_catches_third_unsafe_block_in_same_fn() {
     let (scan2, _) = scan_workspace_axioms(multi.path()).unwrap();
     let base2: BTreeSet<String> = canonical_axiom_keys(&scan2).into_iter().collect();
     assert_eq!(base2.len(), 2, "two unsafe blocks in f: {base2:?}");
+    let nt2 = extract_axioms_graph(&scan2).to_ntriples();
+    let has_entry_n = nt2
+        .lines()
+        .filter(|l| l.contains("/axiom/hasEntry>"))
+        .count();
+    assert_eq!(
+        has_entry_n, 2,
+        "duplicated axiom must emit 2 distinct RDF nodes matching entryCount"
+    );
+    assert!(nt2.contains("\"2\"^^<http://www.w3.org/2001/XMLSchema#integer>"));
     assert!(diff_unledgered_axioms(&scan2, &base2).is_empty());
 
     std::fs::write(
