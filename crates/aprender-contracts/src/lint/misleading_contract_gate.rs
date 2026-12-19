@@ -17,7 +17,7 @@ pub const RULE_ID: &str = "PV-AXM-04";
 struct StructCollector(BTreeMap<String, bool>);
 #[rustfmt::skip]
 impl<'ast> Visit<'ast> for StructCollector {
-    fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) { self.0.insert(s.ident.to_string(), has_ffi_repr(&s.attrs)); visit::visit_item_struct(self, s); }
+    fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) { let ffi = has_ffi_repr(&s.attrs); self.0.entry(s.ident.to_string()).and_modify(|ok| *ok &= ffi).or_insert(ffi); visit::visit_item_struct(self, s); }
 }
 #[rustfmt::skip]
 struct Ctx<'a> { structs: BTreeMap<String, bool>, file: &'a str, out: Vec<LintFinding> }
@@ -25,7 +25,11 @@ struct Ctx<'a> { structs: BTreeMap<String, bool>, file: &'a str, out: Vec<LintFi
 impl<'a> Ctx<'a> {
     fn push(&mut self, msg: String) { self.out.push(LintFinding::new(RULE_ID, RuleSeverity::Error, msg, self.file)); }
     fn check_early(&mut self, attrs: &[Attribute], id: &syn::Ident, blk: &Block) {
-        if !attrs.iter().any(|a| a.path().segments.last().is_some_and(|s| s.ident == "ensures" || s.ident == "invariant")) { return; }
+        let is_post = attrs.iter().any(|a| {
+            a.path().segments.last().is_some_and(|s| s.ident == "ensures" || s.ident == "invariant")
+                || (a.path().is_ident("cfg_attr") && a.meta.require_list().ok().is_some_and(|l| { let s = l.tokens.to_string(); s.contains("ensures") || s.contains("invariant") }))
+        });
+        if !is_post { return; }
         let mut v = EarlyExit::default(); v.visit_block(blk);
         let kind = match (v.ret, v.try_op) { (true, true) => "early `return` and `?`", (true, false) => "early `return`", (false, true) => "`?` operator", (false, false) => return };
         self.push(format!("`{id}` has #[ensures]/#[invariant] with {kind}"));
@@ -43,7 +47,7 @@ impl<'a> Ctx<'a> {
 impl<'ast> Visit<'ast> for Ctx<'_> {
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) { self.check_early(&f.attrs, &f.sig.ident, &f.block); if is_c_abi(f.sig.abi.as_ref()) { self.check_ffi_sig(&f.sig); } visit::visit_item_fn(self, f); }
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) { self.check_early(&f.attrs, &f.sig.ident, &f.block); if is_c_abi(f.sig.abi.as_ref()) { self.check_ffi_sig(&f.sig); } visit::visit_impl_item_fn(self, f); }
-    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) { if let Some(b) = &f.default { self.check_early(&f.attrs, &f.sig.ident, b); } visit::visit_trait_item_fn(self, f); }
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) { if let Some(b) = &f.default { self.check_early(&f.attrs, &f.sig.ident, b); } if is_c_abi(f.sig.abi.as_ref()) { self.check_ffi_sig(&f.sig); } visit::visit_trait_item_fn(self, f); }
     fn visit_item_foreign_mod(&mut self, fm: &'ast syn::ItemForeignMod) { if is_c_abi(Some(&fm.abi)) { for i in &fm.items { if let syn::ForeignItem::Fn(f) = i { self.check_ffi_sig(&f.sig); } } } visit::visit_item_foreign_mod(self, fm); }
 }
 /// Scan a Rust source string for misleading-contract soundness defects (fails closed on parse error).
@@ -59,11 +63,19 @@ pub fn scan_rust_misleading(src: &str, file: &str) -> Vec<LintFinding> {
 #[derive(Default)]
 struct EarlyExit { ret: bool, try_op: bool }
 #[rustfmt::skip]
+#[rustfmt::skip]
+impl EarlyExit {
+    fn scan_tokens(&mut self, ts: proc_macro2::TokenStream) {
+        for tt in ts { match tt { proc_macro2::TokenTree::Group(g) => self.scan_tokens(g.stream()), proc_macro2::TokenTree::Ident(id) if id == "return" => self.ret = true, proc_macro2::TokenTree::Punct(p) if p.as_char() == '?' => self.try_op = true, _ => {} } }
+    }
+}
+#[rustfmt::skip]
 impl<'ast> Visit<'ast> for EarlyExit {
     fn visit_expr(&mut self, expr: &'ast Expr) {
         match expr { Expr::Return(_) => self.ret = true, Expr::Try(_) => self.try_op = true, Expr::Closure(_) | Expr::Async(_) => return, _ => {} }
         visit::visit_expr(self, expr);
     }
+    fn visit_macro(&mut self, m: &'ast syn::Macro) { self.scan_tokens(m.tokens.clone()); }
     fn visit_item(&mut self, _: &'ast Item) {}
 }
 #[rustfmt::skip]
@@ -76,15 +88,15 @@ fn has_ffi_repr(attrs: &[Attribute]) -> bool {
 fn collect_path_idents(tp: &syn::TypePath, out: &mut Vec<String>) {
     for seg in &tp.path.segments {
         out.push(seg.ident.to_string());
-        if let syn::PathArguments::AngleBracketed(ab) = &seg.arguments {
-            ab.args.iter().filter_map(|a| match a { syn::GenericArgument::Type(t) => Some(t), _ => None }).for_each(|t| collect_idents(t, out));
-        }
+        if let syn::PathArguments::AngleBracketed(ab) = &seg.arguments { ab.args.iter().filter_map(|a| match a { syn::GenericArgument::Type(t) => Some(t), _ => None }).for_each(|t| collect_idents(t, out)); }
     }
 }
 #[rustfmt::skip]
 fn collect_idents(ty: &Type, out: &mut Vec<String>) {
     match ty {
         Type::Path(tp) => collect_path_idents(tp, out),
+        Type::Tuple(t) => t.elems.iter().for_each(|e| collect_idents(e, out)),
+        Type::BareFn(b) => { b.inputs.iter().for_each(|i| collect_idents(&i.ty, out)); if let ReturnType::Type(_, r) = &b.output { collect_idents(r, out); } }
         Type::Ptr(p) => collect_idents(&p.elem, out), Type::Reference(r) => collect_idents(&r.elem, out),
         Type::Array(a) => collect_idents(&a.elem, out), Type::Slice(s) => collect_idents(&s.elem, out),
         Type::Group(g) => collect_idents(&g.elem, out), Type::Paren(p) => collect_idents(&p.elem, out),
@@ -96,21 +108,14 @@ fn collect_idents(ty: &Type, out: &mut Vec<String>) {
 #[rustfmt::skip]
 pub fn is_yaml_tautology(expr: &str) -> bool {
     let norm = expr.split_whitespace().collect::<Vec<_>>().join(" ");
-    if norm.eq_ignore_ascii_case("true") { return true; }
-    ["==", ">=", "<="].iter().any(|op| {
-        let mut it = norm.split(op);
-        matches!((it.next(), it.next(), it.next()), (Some(l), Some(r), None) if !l.trim().is_empty() && l.trim() == r.trim())
-    })
+    norm.eq_ignore_ascii_case("true") || ["==", ">=", "<="].iter().any(|op| { let mut it = norm.split(op); matches!((it.next(), it.next(), it.next()), (Some(l), Some(r), None) if !l.trim().is_empty() && l.trim() == r.trim()) })
 }
 #[rustfmt::skip]
 fn check_yaml_post_val(eq: &str, field: &str, v: &serde_yaml::Value, file: &str, out: &mut Vec<LintFinding>) {
     match v {
         serde_yaml::Value::Bool(true) => out.push(LintFinding::new(RULE_ID, RuleSeverity::Error, format!("equation `{eq}` `{field}` tautology: `true`"), file)),
         serde_yaml::Value::String(s) if is_yaml_tautology(s) => out.push(LintFinding::new(RULE_ID, RuleSeverity::Error, format!("equation `{eq}` `{field}` tautology: `{s}`"), file)),
-        serde_yaml::Value::Sequence(seq) => {
-            if seq.is_empty() { out.push(LintFinding::new(RULE_ID, RuleSeverity::Warning, format!("equation `{eq}` has empty `{field}` list"), file)); }
-            seq.iter().for_each(|i| check_yaml_post_val(eq, field, i, file, out));
-        }
+        serde_yaml::Value::Sequence(seq) => { if seq.is_empty() { out.push(LintFinding::new(RULE_ID, RuleSeverity::Warning, format!("equation `{eq}` has empty `{field}` list"), file)); } seq.iter().for_each(|i| check_yaml_post_val(eq, field, i, file, out)); }
         serde_yaml::Value::Mapping(map) => map.values().for_each(|i| check_yaml_post_val(eq, field, i, file, out)),
         _ => {}
     }

@@ -216,3 +216,33 @@ pub extern "C" fn take_opt(v: Option<BadGeneric>) {}
     assert!(!gate.passed);
     assert_eq!(findings.len(), 4, "dir findings: {findings:?}");
 }
+
+#[test]
+fn catches_bare_fn_tuple_ffi_macro_exit_cfg_attr_trait_ffi_and_dup_struct_across_mods() {
+    let rs = r#"
+mod a { pub struct Dup { x: i32 } }
+mod b { #[repr(C)] pub struct Dup { x: i32 } }
+pub extern "C" fn cb_and_tup(f: extern "C" fn(Dup), t: (Dup, i32)) {}
+
+#[cfg_attr(debug_assertions, ensures(ret >= 0))]
+fn macro_exit(x: i32) -> i32 {
+    my_mac!(if x < 0 { return -1; });
+    x
+}
+
+trait FfiTrait {
+    extern "C" fn trait_ffi(d: Dup) {}
+}
+"#;
+    let findings = scan_rust_misleading(rs, "src/adv4.rs");
+    assert_eq!(findings.len(), 4, "findings: {findings:?}");
+    assert!(findings.iter().any(|f| f.message.contains("macro_exit")));
+    assert!(findings.iter().any(|f| f.message.contains("trait_ffi")));
+    assert_eq!(
+        findings
+            .iter()
+            .filter(|f| f.message.contains("cb_and_tup"))
+            .count(),
+        2
+    );
+}
