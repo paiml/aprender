@@ -5,6 +5,7 @@
 //!
 //! Run: cargo run --example rlvr
 
+use aprender::online::rl_veto::{apply_binary_veto, VerifiableOutcome};
 use aprender::online::rlvr::{
     CodeReward, MathReward, RlvrConfig, RlvrLoss, RlvrMetrics, VerifiableReward,
 };
@@ -52,8 +53,13 @@ fn main() {
             "let x = 42;", // missing requirements
         ),
     ];
+    let mut outcomes = Vec::new();
     for (prompt, response) in &code_cases {
         let r = code.verify(prompt, response);
+        outcomes.push(VerifiableOutcome {
+            verified: r.correct,
+            shaped_reward: r.score,
+        });
         println!(
             "  score={:.2}, correct={} | {}",
             r.score,
@@ -61,6 +67,8 @@ fn main() {
             r.explanation.as_deref().unwrap_or("")
         );
     }
+    let vetoed = apply_binary_veto(&outcomes).expect("valid verifiable outcomes");
+    println!("  Veto-gated code rewards: {:?}", vetoed);
 
     // ── 3. Policy Gradient Loss ──
     println!("\n── 3. Policy Gradient ──");
