@@ -34,6 +34,7 @@ pub struct AxiomScanResult { pub entries: Vec<AxiomEntry>, pub axiom_set_sha256:
 /// Compute a deterministic SHA-256 hex digest over sorted canonical axiom entries.
 #[must_use]
 #[rustfmt::skip]
+#[provable_contracts_macros::trusted(reason = "deterministic canonical SHA-256 over sorted axiom entries", audit = "PMAT-8079")]
 pub fn compute_axiom_set_sha256(entries: &[AxiomEntry]) -> String {
     let mut sorted: Vec<&AxiomEntry> = entries.iter().collect();
     sorted.sort(); sorted.dedup();
