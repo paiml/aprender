@@ -69,7 +69,7 @@ impl Default for RetrainConfig {
             save_checkpoint: false,
             learning_rate: 0.01,
             retrain_epochs: 10,
-            promotion_gate: None,
+            promotion_gate: Some(PromotionConfig::default()),
         }
     }
 }
@@ -169,7 +169,9 @@ impl<M: OnlineLearner + std::fmt::Debug, D: DriftDetector + std::fmt::Debug>
 
     /// Record a paired ABBA evaluation session to gate the next retrain.
     pub fn record_abba_session(&mut self, rounds: Vec<AbbaRound>) {
-        self.abba_sessions.push(rounds);
+        if self.config.promotion_gate.is_some() {
+            self.abba_sessions.push(rounds);
+        }
     }
 
     /// Process new sample and handle drift

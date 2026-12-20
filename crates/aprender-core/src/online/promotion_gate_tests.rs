@@ -288,7 +288,23 @@ fn orchestrator_observe_and_force_retrain_enforces_abba_gate() {
     assert_eq!(orch.model().reset_count, 1);
     assert_eq!(orch.stats().retrain_count, 1);
 
-    // 5. OrchestratorBuilder::promotion_gate sets Some(gate)
+    // 5. Default RetrainOrchestrator::new() enables the ABBA gate by default (fail-closed)
+    let mut default_orch = RetrainOrchestrator::new(SpyModel::default(), 2);
+    assert_eq!(
+        default_orch.config().promotion_gate,
+        Some(PromotionConfig::default())
+    );
+    default_orch
+        .observe(&[1.0, 2.0], &[1.0], &[1.0])
+        .expect("stable observe");
+    let err_default = default_orch
+        .force_retrain()
+        .expect_err("default config must fail closed without ABBA evidence");
+    assert!(err_default.to_string().contains("sessions>=min_sessions"));
+    assert_eq!(default_orch.model().reset_count, 0);
+    assert_eq!(default_orch.stats().retrain_count, 0);
+
+    // 6. OrchestratorBuilder::promotion_gate sets Some(gate)
     let built = super::super::orchestrator::OrchestratorBuilder::new(SpyModel::default(), 2)
         .promotion_gate(PromotionConfig::default())
         .build();
