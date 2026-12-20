@@ -281,6 +281,34 @@ fn iq3_xxs_gemv_ptx_matches_complete_four_warp_shared_lut_kernel() {
     let blk_start = entry.find("$L_x3_blk:").expect("missing $L_x3_blk");
     let blk_end = entry.find("$L_x3_blk_end:").expect("missing $L_x3_blk_end");
     let loop_body = &entry[blk_start..blk_end];
+    // Independent literal sign-bit pairing checks (no loop shared with generator):
+    // g1 (%r22 -> %f4..%f7) uses sign bits 0..3; g2 (%r23 -> %f8..%f11) uses sign bits 4..7.
+    for (g1_bit, g2_bit, fl, fh) in [(0, 4, 4, 8), (1, 5, 5, 9), (2, 6, 6, 10), (3, 7, 7, 11)] {
+        let g1_sign = format!(
+            concat!(
+                "    shr.u32 %r33, %r25, {g1_bit};\n",
+                "    and.b32 %r33, %r33, 1;\n",
+                "    setp.ne.u32 %p4, %r33, 0;\n",
+                "    @%p4 neg.f32 %f12, %f12;\n",
+                "    fma.rn.f32 %f2, %f12, %f{fl}, %f2;\n",
+            ),
+            g1_bit = g1_bit,
+            fl = fl,
+        );
+        let g2_sign = format!(
+            concat!(
+                "    shr.u32 %r33, %r25, {g2_bit};\n",
+                "    and.b32 %r33, %r33, 1;\n",
+                "    setp.ne.u32 %p5, %r33, 0;\n",
+                "    @%p5 neg.f32 %f13, %f13;\n",
+                "    fma.rn.f32 %f2, %f13, %f{fh}, %f2;\n",
+            ),
+            g2_bit = g2_bit,
+            fh = fh,
+        );
+        assert!(loop_body.contains(&g1_sign), "missing g1 sign bit {g1_bit}");
+        assert!(loop_body.contains(&g2_sign), "missing g2 sign bit {g2_bit}");
+    }
     assert!(!loop_body.contains("ld.global.u32"));
     assert!(!loop_body.contains("ld.global.u8"));
     assert_eq!(loop_body.matches("ld.shared.u32").count(), 2);
@@ -297,7 +325,8 @@ fn iq3_xxs_gemv_device_tail_and_non_pow2_match_cpu_oracle() {
     let mut exec = CudaExecutor::new(0).expect("CUDA GPU required for ignored device test");
     let d_scales: [u16; 4] = [0x3400, 0xB800, 0x3E00, 0xBC00];
 
-    for &(k, n) in &[(300usize, 19usize), (3584, 17)] {
+    // Covers k < 256 (128), k == 256, k % 256 != 0 tail (300), and non-pow2 (3584).
+    for &(k, n) in &[(128usize, 13usize), (256, 17), (300, 19), (3584, 17)] {
         let nb = k.div_ceil(256);
         let mut w = Vec::with_capacity(n * nb * IQ3_XXS_BLOCK_BYTES);
         let mut st = 0xCAFE_BABEu32;
