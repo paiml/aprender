@@ -18,6 +18,11 @@ use std::arch::x86_64::*;
 ///
 /// Panics if `input`, `gamma`, and `output` have different lengths, or if
 /// `input` is empty.
+#[provable_contracts_macros::kernel_group(
+    "rmsnorm-kernel-v1",
+    equation = "rmsnorm",
+    backend = "scalar_ref"
+)]
 pub fn rmsnorm_scalar(input: &[f32], gamma: &[f32], eps: f32, output: &mut [f32]) {
     let n = input.len();
     assert_eq!(n, gamma.len(), "input/gamma length mismatch");

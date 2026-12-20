@@ -788,3 +788,17 @@ fn test_trusted_proc_macro_end_to_end_via_rustc() {
     let _ = std::fs::remove_file(&src);
     let _ = std::fs::remove_file(&out_lib);
 }
+
+#[test]
+fn test_pv_ent_07a_kernel_group_direct_expansion() {
+    #[provable_contracts_macros::kernel_group(
+        "rmsnorm-kernel-v1",
+        equation = "rmsnorm",
+        backend = "scalar_ref"
+    )]
+    fn ref_norm(x: f32) -> f32 {
+        x
+    }
+
+    assert_eq!(ref_norm(1.5), 1.5);
+}

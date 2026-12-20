@@ -309,6 +309,7 @@ impl Parse for KeyArgs {
 }
 
 mod assert_mode;
+mod kernel_group_attr;
 mod must_contract_check;
 mod trusted_attr;
 use assert_mode::{emit_assert_stmt, parse_assert_mode};
@@ -628,6 +629,12 @@ pub fn must_contract(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn trusted(attr: TokenStream, item: TokenStream) -> TokenStream {
     trusted_attr::expand_trusted(attr.into(), item.into()).into()
+}
+
+/// Bind a kernel function to a multi-backend `#[kernel_group]` declaration (`PV-ENT-07a`).
+#[proc_macro_attribute]
+pub fn kernel_group(attr: TokenStream, item: TokenStream) -> TokenStream {
+    kernel_group_attr::expand_kernel_group(attr.into(), item.into()).into()
 }
 
 /// Generate the env var key from contract name and equation name.
