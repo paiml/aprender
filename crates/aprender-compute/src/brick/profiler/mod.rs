@@ -28,6 +28,7 @@ pub use tile_stats::{TileLevel, TileStats, TileTimer};
 use super::exec_graph::{
     BrickCategory, BrickId, BrickStats, CategoryStats, ExecutionGraph, SyncMode,
 };
+use super::fixed_span_ring::{FixedSpan, FixedSpanRing};
 
 /// Pending measurement for deferred sync mode.
 #[derive(Debug, Clone)]
@@ -127,6 +128,8 @@ pub struct BrickProfiler {
     tile_stats: [TileStats; 3],
     /// Whether tile profiling is enabled
     tile_profiling_enabled: bool,
+    /// Optional pre-allocated zero-alloc span ring buffer (WSC-02)
+    span_ring: Option<FixedSpanRing>,
 }
 
 /// Timer handle returned by `start()` (legacy string-based API).
@@ -176,13 +179,14 @@ impl BrickProfiler {
                 TileStats::new(TileLevel::Micro),
             ],
             tile_profiling_enabled: false,
+            span_ring: None,
         }
     }
 
     /// Create an enabled profiler.
     pub fn enabled() -> Self {
         let mut profiler = Self::new();
-        profiler.enabled = true;
+        profiler.enable();
         profiler
     }
 
@@ -256,6 +260,15 @@ impl BrickProfiler {
         // Update totals
         self.total_tokens += elements;
         self.total_ns += elapsed_ns;
+        if let Some(ring) = &mut self.span_ring {
+            ring.push(FixedSpan {
+                ts_ns: timer.start_ns.saturating_sub(self.epoch_ns),
+                dur_ns: elapsed_ns,
+                brick_id: timer.brick_id as u16,
+                elements: elements.min(u32::MAX as u64) as u32,
+                ..FixedSpan::default()
+            });
+        }
     }
 
     /// Get statistics for a known brick type (O(1)).
@@ -408,9 +421,10 @@ impl BrickProfiler {
         self.is_zero_copy
     }
 
-    /// Enable profiling.
+    /// Enable profiling (and pre-allocate the zero-alloc `[FixedSpan; 4096]` ring).
     pub fn enable(&mut self) {
         self.enabled = true;
+        self.span_ring.get_or_insert_with(FixedSpanRing::new);
     }
 
     /// Disable profiling.
@@ -446,5 +460,15 @@ impl BrickProfiler {
     pub fn total_ns(&self) -> u64 {
         contract_pre_wall_coverage!();
         self.total_ns
+    }
+
+    /// Access the span ring buffer if profiling has been enabled.
+    pub fn span_ring(&self) -> Option<&FixedSpanRing> {
+        self.span_ring.as_ref()
+    }
+
+    /// Mutably access the span ring buffer if profiling has been enabled.
+    pub fn span_ring_mut(&mut self) -> Option<&mut FixedSpanRing> {
+        self.span_ring.as_mut()
     }
 }

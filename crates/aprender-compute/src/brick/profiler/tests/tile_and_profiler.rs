@@ -285,3 +285,112 @@ fn test_compute_brick_elapsed_us_scale_and_time_service_monotonic() {
     let ver = brick.verify();
     assert!(ver.passed && ver.verification_us >= 0.0 && ver.verification_us < 100_000.0);
 }
+
+#[test]
+fn test_fixed_span_ring_wraparound_ndjson_and_chrome_trace() {
+    use crate::brick::{FixedSpan, FixedSpanRing, FIXED_SPAN_RING_CAPACITY};
+
+    let mut ring = FixedSpanRing::new();
+    assert!(ring.is_empty());
+    assert_eq!(ring.len(), 0);
+    assert_eq!(ring.dropped(), 0);
+
+    let make_span = |i: usize| FixedSpan {
+        ts_ns: (i as u64) * 1_000,
+        dur_ns: 250,
+        brick_id: (i % 16) as u16,
+        level: 2,
+        event_kind: 1,
+        trace_id: 7,
+        span_id: i as u32,
+        parent_span_id: 0,
+        elements: 32,
+        msg_id: 99,
+    };
+
+    // Exact capacity boundaries: 4095, 4096, 4097
+    for i in 0..(FIXED_SPAN_RING_CAPACITY - 1) {
+        ring.push(make_span(i));
+    }
+    assert_eq!(ring.len(), FIXED_SPAN_RING_CAPACITY - 1);
+    assert_eq!(ring.dropped(), 0);
+
+    ring.push(make_span(FIXED_SPAN_RING_CAPACITY - 1));
+    assert_eq!(ring.len(), FIXED_SPAN_RING_CAPACITY);
+    assert_eq!(ring.dropped(), 0);
+    assert_eq!(ring.iter().next().unwrap().span_id, 0);
+
+    ring.push(make_span(FIXED_SPAN_RING_CAPACITY));
+    assert_eq!(ring.len(), FIXED_SPAN_RING_CAPACITY);
+    assert_eq!(ring.dropped(), 1);
+    assert_eq!(ring.iter().next().unwrap().span_id, 1);
+
+    let total = FIXED_SPAN_RING_CAPACITY + 5;
+    for i in (FIXED_SPAN_RING_CAPACITY + 1)..total {
+        ring.push(make_span(i));
+    }
+    assert_eq!(ring.len(), FIXED_SPAN_RING_CAPACITY);
+    assert_eq!(ring.dropped(), 5);
+    assert_eq!(ring.iter().next().unwrap().span_id, 5);
+    assert_eq!(ring.iter().last().unwrap().span_id, (total - 1) as u32);
+
+    let chrome: serde_json::Value = serde_json::from_str(&ring.export_chrome_trace()).unwrap();
+    assert_eq!(chrome["traceEvents"].as_array().unwrap().len(), FIXED_SPAN_RING_CAPACITY);
+    assert_eq!(chrome["traceEvents"][0]["args"]["span_id"], 5);
+    assert_eq!(ring.len(), FIXED_SPAN_RING_CAPACITY);
+
+    let ndjson = ring.drain_spans_ndjson();
+    assert!(ring.is_empty());
+    assert_eq!(ring.dropped(), 5, "drain_spans_ndjson preserves cumulative dropped() count");
+    let lines: Vec<&str> = ndjson.lines().collect();
+    assert_eq!(lines.len(), FIXED_SPAN_RING_CAPACITY);
+    let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(first["span_id"], 5);
+    assert_eq!(first["msg_id"], 99);
+    assert_eq!(first["elements"], 32);
+
+    // Post-drain reuse preserves ring cursor and capacity without reallocating.
+    ring.push(FixedSpan { span_id: 7777, ..FixedSpan::default() });
+    assert_eq!(ring.len(), 1);
+    assert_eq!(ring.iter().next().unwrap().span_id, 7777);
+}
+
+#[test]
+fn test_brick_profiler_span_ring_live_caller() {
+    let disabled = BrickProfiler::new();
+    assert!(disabled.span_ring().is_none(), "disabled profiler allocates no span ring");
+
+    let mut profiler = BrickProfiler::enabled();
+    assert!(profiler.span_ring().is_some(), "enable() pre-allocates span ring in prod");
+
+    let t0 = profiler.start_brick(BrickId::RmsNorm);
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    profiler.stop_brick(t0, 16);
+
+    // Inter-brick gap must be preserved in monotonic ts_ns (not collapsed to cumulative total_ns).
+    std::thread::sleep(std::time::Duration::from_millis(3));
+
+    let t1 = profiler.start_brick(BrickId::QkvProjection);
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    profiler.stop_brick(t1, 8);
+
+    let chrome_str = profiler.span_ring().unwrap().export_chrome_trace();
+    let chrome: serde_json::Value = serde_json::from_str(&chrome_str).unwrap();
+    let evs = chrome["traceEvents"].as_array().unwrap();
+    assert_eq!(evs.len(), 2);
+    let ts0 = evs[0]["ts"].as_f64().unwrap();
+    let dur0 = evs[0]["dur"].as_f64().unwrap();
+    let ts1 = evs[1]["ts"].as_f64().unwrap();
+    let dur1 = evs[1]["dur"].as_f64().unwrap();
+    assert!(dur0 >= 500.0 && dur1 >= 500.0, "dur must reflect real ~1ms work: {dur0}, {dur1}");
+    assert!(ts1 > ts0 + dur0 + 1_000.0, "inter-brick gap must be preserved: {ts0}+{dur0} vs {ts1}");
+
+    let ndjson = profiler.span_ring_mut().unwrap().drain_spans_ndjson();
+    let lines: Vec<&str> = ndjson.lines().collect();
+    assert_eq!(lines.len(), 2);
+    let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(first["brick_id"], BrickId::RmsNorm as u16);
+    assert_eq!(first["elements"], 16);
+    assert!(first["dur_ns"].as_u64().unwrap() >= 500_000);
+    assert!(profiler.span_ring().unwrap().is_empty());
+}

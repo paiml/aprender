@@ -166,3 +166,7 @@ pub use types::{
 // ComputeBrick struct, builder methods, and BrickLayer composition
 mod compute_brick;
 pub use compute_brick::{BrickLayer, ComputeBrick};
+
+// Zero-allocation fixed-capacity span ring buffer (WSC-02)
+mod fixed_span_ring;
+pub use fixed_span_ring::{FixedSpan, FixedSpanRing, FIXED_SPAN_RING_CAPACITY};
