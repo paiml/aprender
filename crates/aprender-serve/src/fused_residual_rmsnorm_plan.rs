@@ -106,18 +106,28 @@ pub const fn use_fused_residual_rmsnorm_decode(
     )
 }
 
-fn is_bypass_env_set(val: Option<&str>) -> bool {
-    matches!(val.map(str::trim), Some(s) if !s.is_empty() && s != "0")
+fn is_bypass_env_set(val: Option<&std::ffi::OsStr>) -> bool {
+    match val {
+        None => false,
+        Some(os) => match os.to_str() {
+            // Non-UTF-8 value is set -> fail closed (disable fusion).
+            None => true,
+            Some(s) => {
+                let t = s.trim();
+                !t.is_empty() && t != "0"
+            },
+        },
+    }
 }
 
-/// Evaluates the workspace decode fusion gate from raw env-var strings.
-/// Fails closed (returns `false`) whenever either env var is any non-empty,
-/// non-`"0"` value (after ASCII whitespace trimming).
+/// Evaluates the workspace decode fusion gate from raw `OsStr` env-var values.
+/// Fails closed (returns `false`) whenever either env var is non-UTF-8 or any
+/// non-empty, non-`"0"` value (after ASCII whitespace trimming).
 #[must_use]
 pub fn should_fuse_res1_ffn_norm_from_env(
     detected_cc: Option<u32>,
-    correctness_env: Option<&str>,
-    cpu_rmsnorm_env: Option<&str>,
+    correctness_env: Option<&std::ffi::OsStr>,
+    cpu_rmsnorm_env: Option<&std::ffi::OsStr>,
 ) -> bool {
     use_fused_residual_rmsnorm_decode(
         detected_cc,
@@ -128,21 +138,23 @@ pub fn should_fuse_res1_ffn_norm_from_env(
 
 /// Builds the module cache key matching `batched_fused_residual_rmsnorm_into`
 /// (`batched_fused_residual_rmsnorm_{hidden_dim}_b{eps_bits:08x}`) and invokes
-/// `preload` iff `eligible` is true, propagating any JIT/compile error.
+/// `preload` best-effort iff `eligible` is true. Returns `true` iff preload ran
+/// and succeeded; JIT/compile errors are non-fatal so startup/prefill is never
+/// aborted before the fused decode caller is wired.
 pub fn maybe_preload_batched_fused_residual_rmsnorm<E>(
     eligible: bool,
     hidden_dim: u32,
     epsilon: f32,
     preload: impl FnOnce(&str) -> Result<(), E>,
-) -> Result<(), E> {
-    if eligible {
-        let key = format!(
-            "batched_fused_residual_rmsnorm_{hidden_dim}_b{:08x}",
-            epsilon.to_bits()
-        );
-        preload(&key)?;
+) -> bool {
+    if !eligible {
+        return false;
     }
-    Ok(())
+    let key = format!(
+        "batched_fused_residual_rmsnorm_{hidden_dim}_b{:08x}",
+        epsilon.to_bits()
+    );
+    preload(&key).is_ok()
 }
 
 #[cfg(test)]
