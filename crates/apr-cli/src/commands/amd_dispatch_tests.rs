@@ -128,10 +128,14 @@ fn amd_arch_table_and_registry_dispatch_cover_all_arms_and_fail_closed() {
         .expect_err("no ready AMD backend must exit 14");
     assert_eq!(none_err.exit_code_value(), 14);
 
-    // Registry error propagates as exit 14.
+    // Registry error propagates as exit 14 with exact formatted message (kills dropping prefix).
     let reg_err = check_rocm_backend(Some("gfx1102"), Err("bad registry".into()))
         .expect_err("registry error must fail closed with exit 14");
     assert_eq!(reg_err.exit_code_value(), 14);
+    assert_eq!(
+        reg_err.to_string(),
+        "Backend unavailable: backend registry unavailable: bad registry"
+    );
 
     // check_rocm_backend with Ok(&radv_only) (HIP unavailable, WGPU Ready) MUST fail closed exit 14
     // (kills `explicit_rocm: true -> false` mutant in check_rocm_backend).
@@ -329,6 +333,26 @@ fn check_run_backend_wires_case_insensitive_rocm_and_hip_fail_closed() {
         "expected exact stderr banner, got: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+
+    // Self-subprocess test with APR_REGISTRY_FIXTURE=/nonexistent-fuj14b.json:
+    // kills `.map_err(|_| String::new())` in dispatch.rs::check_run_backend.
+    let bad_out = std::process::Command::new(std::env::current_exe().expect("current_exe"))
+        .args([
+            "--exact",
+            "commands::amd_dispatch::tests::subproc_check_run_backend_rocm_bad_fixture",
+            "--nocapture",
+        ])
+        .env("APR_TEST_SUBPROC_BAD_FIX", "1")
+        .env("APR_REGISTRY_FIXTURE", "/nonexistent-fuj14b.json")
+        .env("APR_AMD_GCN_ARCH", "gfx1102")
+        .output()
+        .expect("spawn bad-fixture subprocess");
+    assert!(
+        bad_out.status.success(),
+        "bad-fixture subprocess failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&bad_out.stdout),
+        String::from_utf8_lossy(&bad_out.stderr)
+    );
 }
 
 #[test]
@@ -338,4 +362,19 @@ fn subproc_check_run_backend_rocm_emits_stderr() {
     }
     crate::check_run_backend(Some("rocm"))
         .expect("production check_run_backend must succeed with Ready HIP fixture");
+}
+
+#[test]
+fn subproc_check_run_backend_rocm_bad_fixture() {
+    if std::env::var_os("APR_TEST_SUBPROC_BAD_FIX").is_none() {
+        return;
+    }
+    let err = crate::check_run_backend(Some("rocm"))
+        .expect_err("nonexistent APR_REGISTRY_FIXTURE must exit 14");
+    assert_eq!(err.exit_code_value(), 14);
+    let msg = err.to_string();
+    assert!(
+        msg.contains("backend registry unavailable:") && msg.contains("nonexistent-fuj14b.json"),
+        "expected non-empty registry error detail, got: {msg}"
+    );
 }
