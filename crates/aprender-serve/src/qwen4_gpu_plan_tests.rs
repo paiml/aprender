@@ -1031,6 +1031,10 @@ fn supports_lm_head_gpu_and_plan_step_pin_all_boundaries() {
         .expect("lm_head_gpu fn");
     let lm_body = &runner_code[lm_start..];
     assert!(
+        lm_body.contains("plan_lm_head_step(vocab, self.cfg.layer.attn.indexer.hidden, x.len(), w.dtype == Qwen4WeightDtype::BF16, w.buf.len())"),
+        "lm_head_gpu must pass (vocab, hidden, x.len(), is_bf16, w.buf.len()) to plan_lm_head_step"
+    );
+    assert!(
         lm_body.contains(
             "(Bf16WeightPtr(w.buf.as_ptr()), F32InputPtr(dx.as_ptr()), F32OutPtr(dout.as_ptr()))"
         ),
@@ -1043,6 +1047,10 @@ fn supports_lm_head_gpu_and_plan_step_pin_all_boundaries() {
     assert!(
         lm_body.contains("launch_kernel(m_lm, k_lm.name(), &lc, &mut args)"),
         "lm_head_gpu must launch with &mut args"
+    );
+    assert!(
+        lm_body.contains("exec_step_and_read(ls, || { let mut out = vec![0.0f32; v_u as usize]; dout.copy_to_host(&mut out)?; Ok(out) }, &mut self.telemetry.lm_head_gpu_steps)"),
+        "lm_head_gpu must read v_u logits and increment lm_head_gpu_steps"
     );
     assert_eq!(
         plan_lm_head_init(true, &[248_320, 2048], 2048),

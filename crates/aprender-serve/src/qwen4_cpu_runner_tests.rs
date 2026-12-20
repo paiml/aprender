@@ -1260,19 +1260,34 @@ fn bf16_lm_head_dispatches_to_accel_and_fails_closed_on_error_or_nan() {
         );
     }
 
-    // Error and NaN from lm_head_gpu must fail closed AND roll back conv_ring.
+    // Error and NaN from lm_head_gpu must fail closed AND roll back the entire snapshot state.
     let mut r_err = Qwen4CpuRunner::open(&path, 8).expect("open err");
-    let conv_init = r_err.state.gdn_mut(0).expect("gdn").conv_ring.clone();
+    let snap_init = format!("{:?}", r_err.snapshot_state());
     let mut a_err = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
     a_err.fail_lm_head = true;
     r_err.gpu = Some(a_err);
     assert_eq!(r_err.forward_token(1).unwrap_err(), "lm_head boom");
-    assert_eq!(r_err.state.gdn_mut(0).expect("gdn").conv_ring, conv_init);
+    assert_eq!(r_err.position(), 0);
+    assert_eq!(format!("{:?}", r_err.snapshot_state()), snap_init);
 
     let mut a_nan = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
     a_nan.nan_lm_head = true;
     r_err.gpu = Some(a_nan);
     assert!(r_err.forward_token(1).unwrap_err().contains("non-finite"));
-    assert_eq!(r_err.state.gdn_mut(0).expect("gdn").conv_ring, conv_init);
+    assert_eq!(r_err.position(), 0);
+    assert_eq!(format!("{:?}", r_err.snapshot_state()), snap_init);
+
+    // PLE-enabled model: layer-0 PLE + GDN mutate both state and self.ple before layer-1 QSA fails;
+    // full snapshot_state() (including self.ple) must be restored (kills dropping `self.ple = s.1`).
+    let ple_path = dir.join("tiny_ple.gguf");
+    write_tiny_qwen4_gguf(&ple_path, true);
+    let mut r_ple = Qwen4CpuRunner::open(&ple_path, 8).expect("open ple");
+    assert!(r_ple.ple.is_some());
+    let ple_snap_init = format!("{:?}", r_ple.snapshot_state());
+    let mut a_qsa = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+    a_qsa.fail_qsa = true;
+    r_ple.gpu = Some(a_qsa);
+    assert_eq!(r_ple.forward_token(1).unwrap_err(), "qsa boom");
+    assert_eq!(format!("{:?}", r_ple.snapshot_state()), ple_snap_init);
     let _ = std::fs::remove_dir_all(&dir);
 }
