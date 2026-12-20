@@ -93,6 +93,8 @@ pub fn iq4xs_f32_matvec4_neon_into(
     d: (usize, usize),
     o: &mut [f32],
 ) -> Result<()> {
+    #[cfg(test)]
+    tests::bump_calls();
     imp::run(w, x, d, o)
 }
 #[cfg(test)]

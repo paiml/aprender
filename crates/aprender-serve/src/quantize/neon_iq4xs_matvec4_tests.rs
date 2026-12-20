@@ -1,6 +1,20 @@
 use super::*;
 use crate::error::RealizarError;
 use crate::quantize::iq4_xs::{dequantize_iq4_xs, IQ4_XS_BLOCK_BYTES, IQ4_XS_BLOCK_ELEMS};
+use core::cell::Cell;
+
+std::thread_local! {
+    static NEON_IQ4XS_CALLS: Cell<usize> = const { Cell::new(0) };
+}
+pub(super) fn bump_calls() {
+    NEON_IQ4XS_CALLS.with(|c| c.set(c.get() + 1));
+}
+fn reset_calls() {
+    NEON_IQ4XS_CALLS.with(|c| c.set(0));
+}
+fn call_count() -> usize {
+    NEON_IQ4XS_CALLS.with(Cell::get)
+}
 
 /// Software ARM64 NEON intrinsic shim so `imp::run`, `sub_dot`, `sb_scales`, and `dot16`
 /// execute line-for-line on x86_64 host CI while real hardware NEON executes on `aarch64`.
@@ -268,21 +282,49 @@ fn qmat_and_qexperts_iq4xs_match_dequant_and_skip_other_dtypes() {
     for &rows in &[1usize, 2, 3, 4, 5, 6, 8] {
         let w = build_iq4xs_fixture(rows, nsb);
         let qm = QMat::new("test.neon_iq4xs", 23, &[rows as u64, cols as u64], &w).unwrap();
+        // Direct NEON route probe (runs on both x86_64 and aarch64): fails if Dtype::Iq4Xs arm is removed.
+        let mut neon_got = vec![f32::NAN; rows];
+        reset_calls();
+        #[cfg(not(target_arch = "aarch64"))]
+        neon_shim::reset_tbls();
+        assert_eq!(qm.matvec_neon_iq4(&x, &mut neon_got), Some(Ok(())));
+        assert_eq!(
+            call_count(),
+            1,
+            "matvec_neon_iq4 must invoke NEON IQ4_XS kernel"
+        );
+        #[cfg(not(target_arch = "aarch64"))]
+        assert_eq!(neon_shim::tbl_count(), 16 * rows * nsb);
+
+        reset_calls();
         let got = qm.matvec(&x).unwrap();
-        for (r, &g) in got.iter().enumerate() {
+        #[cfg(target_arch = "aarch64")]
+        assert_eq!(
+            call_count(),
+            1,
+            "QMat::matvec must route IQ4_XS through NEON on aarch64"
+        );
+        for (r, (&g, &ng)) in got.iter().zip(&neon_got).enumerate() {
             let deq = dequantize_iq4_xs(&w[r * rb..(r + 1) * rb]).unwrap();
             let exp: f32 = deq.iter().zip(&x).map(|(&a, &b)| a * b).sum();
             let tol = 1e-5 * (1.0 + exp.abs());
             assert!(
-                (g - exp).abs() <= tol,
-                "rows={rows} r={r}: got={g} exp={exp}"
+                (g - exp).abs() <= tol && (ng - exp).abs() <= tol,
+                "rows={rows} r={r}: got={g} neon_got={ng} exp={exp}"
             );
         }
     }
 
     let exp_w = build_iq4xs_fixture(12, nsb);
     let experts = QExperts::new("test.neon_exp_iq4xs", 23, &[3, 4, cols as u64], &exp_w).unwrap();
+    reset_calls();
     let exp_out = experts.expert(1).unwrap().matvec(&x).unwrap();
+    #[cfg(target_arch = "aarch64")]
+    assert_eq!(
+        call_count(),
+        1,
+        "QExperts::expert(1).matvec must route IQ4_XS through NEON on aarch64"
+    );
     for (local_r, &g) in exp_out.iter().enumerate() {
         let global_r = 4 + local_r;
         let deq = dequantize_iq4_xs(&exp_w[global_r * rb..(global_r + 1) * rb]).unwrap();
@@ -303,9 +345,15 @@ fn qmat_and_qexperts_iq4xs_match_dequant_and_skip_other_dtypes() {
         raw_q4k[b + 16..b + 144].fill(0x55);
     }
     let qm_q4k = QMat::new("test.q4k", 12, &[4, 256], &raw_q4k).unwrap();
+    let mut q4k_buf = [0.0f32; 4];
+    reset_calls();
     #[cfg(not(target_arch = "aarch64"))]
     neon_shim::reset_tbls();
+    assert!(qm_q4k
+        .matvec_neon_iq4(&vec![1.0f32; 256], &mut q4k_buf)
+        .is_none());
     let got_q4k = qm_q4k.matvec(&vec![1.0f32; 256]).unwrap();
+    assert_eq!(call_count(), 0);
     #[cfg(not(target_arch = "aarch64"))]
     assert_eq!(neon_shim::tbl_count(), 0);
     assert!(got_q4k.iter().all(|v| v.abs() > 1.0));
@@ -317,9 +365,16 @@ fn qmat_and_qexperts_iq4xs_match_dequant_and_skip_other_dtypes() {
         raw_iq4nl[b + 2..b + 18].fill(0xFF);
     }
     let qm_iq4nl = QMat::new("test.iq4nl", 20, &[4, 32], &raw_iq4nl).unwrap();
+    let mut iq4nl_buf = [0.0f32; 4];
+    reset_calls();
     #[cfg(not(target_arch = "aarch64"))]
     neon_shim::reset_tbls();
+    assert_eq!(
+        qm_iq4nl.matvec_neon_iq4(&vec![1.0f32; 32], &mut iq4nl_buf),
+        Some(Ok(()))
+    );
     let got_iq4nl = qm_iq4nl.matvec(&vec![1.0f32; 32]).unwrap();
+    assert_eq!(call_count(), 0);
     #[cfg(not(target_arch = "aarch64"))]
     assert_eq!(neon_shim::tbl_count(), 0);
     assert!(got_iq4nl.iter().all(|v| v.abs() > 1.0));
