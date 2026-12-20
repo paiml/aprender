@@ -68,12 +68,17 @@ fn parse_cluster_peers_pins_valid_and_every_error_literal() {
         );
     }
 
-    // Invalid host: empty, extra colon, bracketed IPv6, or whitespace -> exit 4 exact text (B2).
+    // Invalid host: empty, extra colon, bracketed IPv6, whitespace (space/tab/newline/NBSP),
+    // and bad-host+bad-port ordering -> exit 4 exact text (B2/B4/N2).
     for (raw, bad) in [
         (":9000,b:9001", ":9000"),
         ("a:b:9000,c:9001", "a:b:9000"),
         ("[::1]:9000,b:9001", "[::1]:9000"),
         ("a b:9000,c:9001", "a b:9000"),
+        ("a\tb:9000,c:9001", "a\tb:9000"),
+        ("a\nb:9000,c:9001", "a\nb:9000"),
+        ("a\u{00a0}b:9000,c:9001", "a\u{00a0}b:9000"),
+        ("a b:abc,c:9001", "a b:abc"),
     ] {
         let e = parse_cluster_peers(raw).expect_err("invalid host must fail");
         assert_eq!(e.exit_code_value(), 4, "{raw:?}");
@@ -130,8 +135,14 @@ fn enforce_cluster_for_serve_pins_none_conflict_valid_and_malformed() {
     let mut cfg = crate::commands::serve::ServerConfig::default();
     assert!(enforce_cluster_for_serve(&cfg).is_ok());
 
-    // Valid 2-peer cluster (including boundary ports 1 and 65535) -> exit 14 with exact peer count text (F2).
-    for raw in ["lambda-labs:9000,gx10:9001", "a:1,b:9001", "a:65535,b:9001"] {
+    // Valid 2-peer cluster (including boundary ports 1/65535 and tab/newline/NBSP trim) -> exit 14 (F2/B4).
+    for raw in [
+        "lambda-labs:9000,gx10:9001",
+        "a:1,b:9001",
+        "a:65535,b:9001",
+        "a:9000\t,b:9001",
+        "\na:9000\n,\u{00a0}b:9001\u{00a0}",
+    ] {
         cfg.cluster = Some(raw.into());
         let two_err =
             enforce_cluster_for_serve(&cfg).expect_err("cluster must fail closed exit 14");
