@@ -211,7 +211,7 @@ PASS_OUT="$("${BE[@]}" FAKE_ARGV_LOG="$LOG2" CANARY_DISK_FREE_PCT=10 \
   CANARY_NOW_MS_CMD="n=\$(cat '$W/t99' 2>/dev/null || echo 0); echo \$((n+1)) > '$W/t99'; echo \$(( (n % 2) * 99 ))" \
   bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT")"
 [ "$PASS_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=0 sha=abcdef1" ] || { echo "bad stdout '$PASS_OUT'" >&2; exit 1; }
-for want_v in "run" "bench"; do grep -Fqx "$want_v" "$LOG2" || { echo "missing verb $want_v" >&2; exit 1; }; done
+for want_v in "surface --json" "run" "bench" "run --gpu $PROBE" "bench --gpu $PROBE"; do grep -Fqx -- "$want_v" "$LOG2" || { echo "missing argv '$want_v'" >&2; exit 1; }; done
 for bad_v in "model" "--gpu" "--json"; do ! grep -Fqx -- "$bad_v" "$LOG2" || { echo "nested key leaked: $bad_v" >&2; exit 1; }; done
 WANT_JSON='{"host":"jetson","binary_build_sha":"abcdef1","git_head_sha":"abcdef1","verbs_run":2,"not_measured":0,"oom_kill":0,"disk_delta_mb":50,"status":"PASS"}'
 [ "$(cat "$OUT/canary-jetson.json")" = "$WANT_JSON" ] || { echo "receipt mismatch" >&2; exit 1; }
@@ -226,6 +226,12 @@ LOG_STDIN="$W/v-stdin.log"
 STDIN_OUT="$("${BE[@]}" FAKE_ARGV_LOG="$LOG_STDIN" FAKE_DRAIN_STDIN=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/out-stdin")"
 [ "$STDIN_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=0 sha=abcdef1" ] || { echo "stdin-drain ate verbs: '$STDIN_OUT'" >&2; exit 1; }
 for want_v in "run" "bench"; do grep -Fqx -- "$want_v" "$LOG_STDIN" || { echo "stdin-drain dropped verb $want_v" >&2; exit 1; }; done
+LOG_SYS_STDIN="$W/v-sys-stdin.log"; SYS_STDIN_LOG="$W/sys-stdin.log"
+SYS_STDIN_OUT="$("${BE[@]}" CANARY_SCOPE_MODE=systemd CANARY_SYSTEMD_RUN_BIN="$FSYS" SYS_ARGV_LOG="$SYS_STDIN_LOG" FAKE_ARGV_LOG="$LOG_SYS_STDIN" FAKE_DRAIN_STDIN=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/out-sys-stdin")"
+[ "$SYS_STDIN_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=0 sha=abcdef1" ] || { echo "systemd stdin-drain ate verbs: '$SYS_STDIN_OUT'" >&2; exit 1; }
+for want_v in "run" "bench"; do grep -Fqx -- "$want_v" "$LOG_SYS_STDIN" || { echo "systemd stdin-drain dropped verb $want_v" >&2; exit 1; }; done
+sed 's| </dev/null||g' "$CANARY" > "$W/canary-nostdin.sh"
+assert_fail_rc 1 "incomplete-sweep-nostdin" "FAIL [jetson] INCOMPLETE_SWEEP: verbs_run=1 != expected=2" env FAKE_DRAIN_STDIN=1 bash "$W/canary-nostdin.sh" --host jetson --probe-35b "$PROBE" --out "$W/out-nostdin"
 echo "BOUNDARIES PASS"
 "#,
         "BOUNDARIES PASS",
@@ -296,7 +302,7 @@ printf 'oom_kill 0\n' > "$W/me0"
 M="$W/m.gguf"; : > "$M"; LOG="$W/argv.log"
 "${BE[@]}" CANARY_CGROUP_EVENTS="$W/me0" FAKE_ARGV_LOG="$LOG" FAKE_UNSUP_STDOUT_MARKER=1 \
   bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/out-m" >/dev/null
-for want_arg in "run $M" "bench $M" "embed $M" "rerank $M"; do
+for want_arg in "surface --json" "run $M" "run --gpu $PROBE" "bench $M" "bench --gpu $PROBE" "embed $M" "rerank $M"; do
   if ! grep -Fqx "$want_arg" "$LOG"; then echo "HARNESS_BROKEN: missing '$want_arg'" >&2; exit 1; fi
 done
 "${BE[@]}" CANARY_CGROUP_EVENTS="/nonexistent/memory.events" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/out-noev" >/dev/null
