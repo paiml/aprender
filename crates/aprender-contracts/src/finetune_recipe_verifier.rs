@@ -124,25 +124,34 @@ pub fn verify_finetune_recipe(content: &str) -> FinetuneRecipeReport {
     }
 }
 
-pub(crate) fn is_finetune_recipe_contract(raw: &str) -> bool {
-    let Ok(serde_yaml::Value::Mapping(root)) = serde_yaml::from_str::<serde_yaml::Value>(raw)
+fn contract_kind_raw(raw: &str) -> Option<String> {
+    let serde_yaml::Value::Mapping(root) = serde_yaml::from_str::<serde_yaml::Value>(raw).ok()?
     else {
-        return false;
+        return None;
     };
-    let Some(serde_yaml::Value::Mapping(meta)) =
-        root.get(serde_yaml::Value::String("metadata".to_string()))
+    let serde_yaml::Value::Mapping(meta) =
+        root.get(serde_yaml::Value::String("metadata".to_string()))?
     else {
-        return false;
+        return None;
     };
     meta.get(serde_yaml::Value::String("kind".to_string()))
         .and_then(|v| v.as_str())
-        .is_some_and(|k| k.trim().eq_ignore_ascii_case("finetune-recipe"))
+        .map(|k| k.trim().to_string())
+}
+
+pub(crate) fn is_finetune_recipe_contract(raw: &str) -> bool {
+    contract_kind_raw(raw).is_some_and(|k| k.eq_ignore_ascii_case("finetune-recipe"))
 }
 
 pub(crate) fn check_contract_recipe_bytes(
     raw: &str,
     art: Result<Option<&std::path::Path>, ()>,
 ) -> Vec<String> {
+    if let Some(k) = contract_kind_raw(raw) {
+        if !k.is_ascii() {
+            return vec![format!("non-ASCII metadata.kind `{k}` is not permitted")];
+        }
+    }
     if !is_finetune_recipe_contract(raw) {
         return Vec::new();
     }

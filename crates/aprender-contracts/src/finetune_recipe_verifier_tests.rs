@@ -67,14 +67,14 @@ fn vram_overrun_overflow_and_invalid_floats_fail() {
     assert!(!verify_finetune_recipe(&tiny_over).passed);
 
     // Large budget tolerance bracket at 24.0 GB (tol = 2.4e-11):
-    // +1e-11 (inside tol) must pass; +1e-10 (just outside tol) must fail (pins 1e-12 multiplier).
+    // +2e-11 (inside tol) must pass; +3e-11 (just outside tol) must fail (pins 1e-12 tightly).
     let inside_tol = format!(
-        r#"{{"target_vram_gb":24.0,"base_quant_gb":24.00000000001,"lora_gb":0.0,"optimizer_gb":0.0,"activations_gb":0.0,"lora_rank":8,"lora_alpha":16.0,"learning_rate":0.001,"warmup_ratio":0.1,"seed":7,"dataset_sha256":"{VALID_SHA}","frozen_base_bit_exact":true}}"#
+        r#"{{"target_vram_gb":24.0,"base_quant_gb":24.00000000002,"lora_gb":0.0,"optimizer_gb":0.0,"activations_gb":0.0,"lora_rank":8,"lora_alpha":16.0,"learning_rate":0.001,"warmup_ratio":0.1,"seed":7,"dataset_sha256":"{VALID_SHA}","frozen_base_bit_exact":true}}"#
     );
     assert!(verify_finetune_recipe(&inside_tol).passed);
 
     let outside_tol = format!(
-        r#"{{"target_vram_gb":24.0,"base_quant_gb":24.0000000001,"lora_gb":0.0,"optimizer_gb":0.0,"activations_gb":0.0,"lora_rank":8,"lora_alpha":16.0,"learning_rate":0.001,"warmup_ratio":0.1,"seed":7,"dataset_sha256":"{VALID_SHA}","frozen_base_bit_exact":true}}"#
+        r#"{{"target_vram_gb":24.0,"base_quant_gb":24.00000000003,"lora_gb":0.0,"optimizer_gb":0.0,"activations_gb":0.0,"lora_rank":8,"lora_alpha":16.0,"learning_rate":0.001,"warmup_ratio":0.1,"seed":7,"dataset_sha256":"{VALID_SHA}","frozen_base_bit_exact":true}}"#
     );
     assert!(!verify_finetune_recipe(&outside_tol).passed);
 
@@ -307,16 +307,24 @@ fn lint_wires_finetune_recipe_verifier_live() {
     std::fs::write(root.join("list.yaml"), "- a\n- b\n").expect("write list");
     let rep_list = run_lint(&LintConfig::new(&root.join("list.yaml"), None, 0.0));
     assert!(!rep_list.findings.iter().any(|f| f.rule_id == "PV-ENT-012"));
-    for lookalike in [
-        "finetune_recipe",
-        "finetune recipe",
-        "finetune\u{2010}recipe",
-        "fin\u{0435}tune-recipe",
-    ] {
+    for lookalike in ["finetune_recipe", "finetune recipe"] {
         let raw = format!("metadata:\n  kind: \"{lookalike}\"\n");
         assert!(
             !is_finetune_recipe_contract(&raw),
             "{lookalike} must not match"
+        );
+    }
+    for non_ascii in ["finetune\u{2010}recipe", "fin\u{0435}tune-recipe"] {
+        let p = root.join("non-ascii-kind.yaml");
+        std::fs::write(&p, format!("metadata:\n  kind: \"{non_ascii}\"\n")).expect("write");
+        let rep = run_lint(&LintConfig::new(&p, None, 0.0));
+        assert!(!rep.passed, "non-ASCII kind `{non_ascii}` must fail lint");
+        assert!(
+            rep.findings
+                .iter()
+                .any(|f| f.rule_id == "PV-ENT-012" && f.message.contains("non-ASCII")),
+            "expected PV-ENT-012 non-ASCII finding, got {:?}",
+            rep.findings
         );
     }
 
