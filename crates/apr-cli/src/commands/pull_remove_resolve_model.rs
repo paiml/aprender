@@ -610,7 +610,7 @@ fn parse_gguf_shard_name(name: &str) -> Option<(String, u32, u32)> {
 /// (`total >= 2` and all parts `1..=total` present). Returns `None` for a
 /// single-file GGUF, unrelated multi-quant GGUFs, or an incomplete set — so the
 /// caller falls back to single-file selection (`select_best_gguf`).
-fn detect_gguf_shards(gguf_files: &[&str]) -> Option<Vec<String>> {
+pub(crate) fn detect_gguf_shards(gguf_files: &[&str]) -> Option<Vec<String>> {
     use std::collections::BTreeMap;
     // (prefix, total) -> { part_no -> original_filename }
     let mut groups: BTreeMap<(String, u32), BTreeMap<u32, String>> = BTreeMap::new();
@@ -622,13 +622,16 @@ fn detect_gguf_shards(gguf_files: &[&str]) -> Option<Vec<String>> {
                 .insert(part, f.to_string());
         }
     }
-    for ((_, total), parts) in groups {
-        if total >= 2 && parts.len() as u32 == total && (1..=total).all(|n| parts.contains_key(&n)) {
-            // BTreeMap iterates by ascending part number → correctly ordered.
-            return Some(parts.into_values().collect());
-        }
-    }
-    None
+    let complete: Vec<(String, Vec<String>)> = groups
+        .into_iter()
+        .filter_map(|((p, total), parts)| {
+            (total >= 2
+                && parts.len() as u32 == total
+                && (1..=total).all(|n| parts.contains_key(&n)))
+            .then(|| (p, parts.into_values().collect()))
+        })
+        .collect();
+    super::quant_select::pick_gguf_shard_group(&complete)
 }
 
 /// GH-213: Extract unique shard filenames from index.json weight_map, sorted for deterministic order.
