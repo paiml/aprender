@@ -427,3 +427,21 @@ fn hash_crate_sources_follows_legit_symlinks_and_stops_on_cycles() {
         "editing a .rs file behind a legit symlink MUST invalidate hash"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn hash_crate_sources_dual_symlinks_to_same_dir_is_deterministic() {
+    let ws = tempfile::tempdir().unwrap();
+    let crate_dir = ws.path().join("crate_a");
+    let common = ws.path().join("common");
+    std::fs::create_dir_all(&crate_dir).unwrap();
+    std::fs::create_dir_all(&common).unwrap();
+    std::fs::write(common.join("x.rs"), "pub fn v1() {}\n").unwrap();
+    std::os::unix::fs::symlink(&common, crate_dir.join("a_link")).unwrap();
+    std::os::unix::fs::symlink(&common, crate_dir.join("z_link")).unwrap();
+    let h1 = hash_crate_sources(Some(&crate_dir));
+    let h2 = hash_crate_sources(Some(&crate_dir));
+    assert_eq!(h1, h2);
+    std::fs::write(common.join("x.rs"), "pub fn v2() {}\n").unwrap();
+    assert_ne!(h1, hash_crate_sources(Some(&crate_dir)));
+}
