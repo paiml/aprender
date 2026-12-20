@@ -252,22 +252,24 @@ fn batched_equals_per_token_rows(
 
     // Split across two calls: pos0 > 0 reads the first call's KV rows. Compared
     // before either state decodes, so both hold exactly the prompt.
-    let cut = n / 3;
-    let mut split = gpu.new_state().expect("state");
-    let _ = gpu
-        .prefill(&prompt[..cut], &mut split, 0)
-        .expect("prefill part 1");
-    let got_split = gpu
-        .prefill(&prompt[cut..], &mut split, cut)
-        .expect("prefill part 2");
-    assert_logits_agree(&got_split, &want, &format!("{what} split at {cut}"), b);
-    assert_states_agree(
-        &mut gpu,
-        &split,
-        &per_token,
-        &format!("{what} split at {cut}"),
-        b,
-    );
+    if n >= 2 {
+        let cut = (n / 3).max(1);
+        let mut split = gpu.new_state().expect("state");
+        let _ = gpu
+            .prefill(&prompt[..cut], &mut split, 0)
+            .expect("prefill part 1");
+        let got_split = gpu
+            .prefill(&prompt[cut..], &mut split, cut)
+            .expect("prefill part 2");
+        assert_logits_agree(&got_split, &want, &format!("{what} split at {cut}"), b);
+        assert_states_agree(
+            &mut gpu,
+            &split,
+            &per_token,
+            &format!("{what} split at {cut}"),
+            b,
+        );
+    }
 
     // One decode step continued from each state.
     let next = argmax(&want) as u32;
@@ -279,6 +281,15 @@ fn batched_equals_per_token_rows(
         .expect("decode from per-token");
     assert_logits_agree(&step_b, &step_p, &format!("{what} decode step"), b);
     super::ATTENTION_OVERRIDE.with(|c| c.set(None));
+}
+
+#[test]
+#[serial_test::serial]
+fn f_ccg_103_qwen35_prefill_production_shapes_s_1_17_64() {
+    for s in [1usize, 17, 64] {
+        batched_equals_per_token(MODEL_0_8B, s, super::PrefillAttention::CublasF32);
+        batched_equals_per_token(MODEL_0_8B, s, super::PrefillAttention::FlashF16In);
+    }
 }
 
 #[test]
