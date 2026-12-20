@@ -374,6 +374,16 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
         ServeTopologyPlan::SingleDevice
     );
 
+    // 1 ready CUDA + 1 UNAVAILABLE CPU -> --tp auto still returns Ok(SingleDevice) (kills `e.kind != Cpu &&` removal mutant).
+    let mut reg_1gpu_unavail_cpu = reg_1gpu_cpu.clone();
+    reg_1gpu_unavail_cpu.entries[1].status =
+        trueno::registry::Status::Unavailable(trueno::registry::Reason::NoDevice);
+    assert_eq!(
+        enforce_from_registry_result(&tp_auto_cfg, Ok(&reg_1gpu_unavail_cpu))
+            .expect("1 ready GPU + 1 unavailable CPU must exclude CPU and resolve SingleDevice"),
+        ServeTopologyPlan::SingleDevice
+    );
+
     // 1 ready CUDA + 1 unavailable CUDA -> --tp auto MUST fail closed (exit 14), never silently drop to SingleDevice.
     let mut reg_degraded = reg_2gpu.clone();
     reg_degraded.entries[1].status =
