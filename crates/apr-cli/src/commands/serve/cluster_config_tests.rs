@@ -349,15 +349,105 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
     assert_eq!(reg_err.exit_code_value(), 14);
 
     // 2-GPU registry with --tp auto drives distinct_devices() == 2 -> fails closed (exit 14) on single-device serve.
-    let reg_2gpu = trueno::registry::BackendRegistry::from_fixture_json(
-        r#"{"schema":"apr.backend-registry.v1","discovered_at_unix":1776000000,"source":"fixture","reserve_bytes":0,"reserve_basis":"test","selected":{"kind":"cuda","device_index":0,"reason":"test"},"entries":[
+    let two_gpu_json = r#"{"schema":"apr.backend-registry.v1","discovered_at_unix":1776000000,"source":"fixture","reserve_bytes":0,"reserve_basis":"test","selected":{"kind":"cuda","device_index":0,"reason":"test"},"entries":[
             {"kind":"cuda","api":"cuda-driver","device_index":0,"device_uid":"dev-0","device_name":"GPU0","vendor":"nvidia","vendor_id":4318,"device_type":"discrete-gpu","mem_total":16000000000,"mem_free":16000000000,"mem_kind":{"kind":"discrete"},"compute_class":"sm_89","caps":[],"source":{"kind":"compiled-in"},"status":{"state":"ready"},"transport":null},
             {"kind":"cuda","api":"cuda-driver","device_index":1,"device_uid":"dev-1","device_name":"GPU1","vendor":"nvidia","vendor_id":4318,"device_type":"discrete-gpu","mem_total":16000000000,"mem_free":16000000000,"mem_kind":{"kind":"discrete"},"compute_class":"sm_89","caps":[],"source":{"kind":"compiled-in"},"status":{"state":"ready"},"transport":null}
-        ]}"#,
-        "2gpu.json",
-    )
-    .expect("2gpu fixture");
+        ]}"#;
+    let reg_2gpu = trueno::registry::BackendRegistry::from_fixture_json(two_gpu_json, "2gpu.json")
+        .expect("2gpu fixture");
     let auto_2gpu = enforce_from_registry_result(&tp_auto_cfg, Ok(&reg_2gpu))
         .expect_err("2-GPU --tp auto must fail closed (exit 14) on single-device serve");
     assert_eq!(auto_2gpu.exit_code_value(), 14);
+
+    // 1 ready CUDA + 1 ready CPU -> --tp auto resolves to Ok(SingleDevice) (kills kind != Cpu mutant).
+    let reg_1gpu_cpu = trueno::registry::BackendRegistry::from_fixture_json(
+        r#"{"schema":"apr.backend-registry.v1","discovered_at_unix":1776000000,"source":"fixture","reserve_bytes":0,"reserve_basis":"test","selected":{"kind":"cuda","device_index":0,"reason":"test"},"entries":[
+            {"kind":"cuda","api":"cuda-driver","device_index":0,"device_uid":"dev-0","device_name":"GPU0","vendor":"nvidia","vendor_id":4318,"device_type":"discrete-gpu","mem_total":16000000000,"mem_free":16000000000,"mem_kind":{"kind":"discrete"},"compute_class":"sm_89","caps":[],"source":{"kind":"compiled-in"},"status":{"state":"ready"},"transport":null},
+            {"kind":"cpu","api":"cpu","device_index":null,"device_uid":null,"device_name":"Host CPU","vendor":"host","vendor_id":null,"device_type":"cpu","mem_total":null,"mem_free":null,"mem_kind":{"kind":"discrete"},"compute_class":"avx512","caps":[],"source":{"kind":"compiled-in"},"status":{"state":"ready"},"transport":null}
+        ]}"#,
+        "1gpu-cpu.json",
+    )
+    .expect("1gpu+cpu fixture");
+    assert_eq!(
+        enforce_from_registry_result(&tp_auto_cfg, Ok(&reg_1gpu_cpu))
+            .expect("1 ready GPU + 1 ready CPU must resolve SingleDevice"),
+        ServeTopologyPlan::SingleDevice
+    );
+
+    // 1 ready CUDA + 1 unavailable CUDA -> --tp auto MUST fail closed (exit 14), never silently drop to SingleDevice.
+    let mut reg_degraded = reg_2gpu.clone();
+    reg_degraded.entries[1].status =
+        trueno::registry::Status::Unavailable(trueno::registry::Reason::NoDevice);
+    let deg_err = enforce_from_registry_result(&tp_auto_cfg, Ok(&reg_degraded))
+        .expect_err("unavailable GPU under --tp auto must fail closed (exit 14)");
+    assert_eq!(deg_err.exit_code_value(), 14);
+
+    // Drive --tp auto end-to-end through dispatch_serve -> serve::run with APR_REGISTRY_FIXTURE:
+    // (a) 2-GPU fixture -> exit 14; (b) malformed fixture -> exit 14.
+    let pid = std::process::id();
+    let f_2gpu = std::env::temp_dir().join(format!("apr-fuj15-2gpu-{pid}.json"));
+    let f_bad = std::env::temp_dir().join(format!("apr-fuj15-bad-{pid}.json"));
+    std::fs::write(&f_2gpu, two_gpu_json).expect("write 2gpu fixture");
+    std::fs::write(&f_bad, "{not-valid-json").expect("write bad fixture");
+    let prev = std::env::var_os("APR_REGISTRY_FIXTURE");
+    std::env::set_var("APR_REGISTRY_FIXTURE", &f_2gpu);
+    let ds_2gpu = crate::dispatch_serve(
+        std::path::Path::new("llama.gguf"),
+        None,
+        8080,
+        "127.0.0.1",
+        false,
+        false,
+        false,
+        false,
+        &None,
+        false,
+        false,
+        "basic",
+        false,
+        false,
+        &None,
+        &None,
+        4096,
+        false,
+        false,
+        None,
+        Some("auto"),
+        None,
+    )
+    .expect_err("dispatch_serve --tp auto on 2-GPU fixture must exit 14");
+    std::env::set_var("APR_REGISTRY_FIXTURE", &f_bad);
+    let ds_bad = crate::dispatch_serve(
+        std::path::Path::new("llama.gguf"),
+        None,
+        8080,
+        "127.0.0.1",
+        false,
+        false,
+        false,
+        false,
+        &None,
+        false,
+        false,
+        "basic",
+        false,
+        false,
+        &None,
+        &None,
+        4096,
+        false,
+        false,
+        None,
+        Some("auto"),
+        None,
+    )
+    .expect_err("dispatch_serve --tp auto on malformed fixture must exit 14");
+    match prev {
+        Some(v) => std::env::set_var("APR_REGISTRY_FIXTURE", v),
+        None => std::env::remove_var("APR_REGISTRY_FIXTURE"),
+    }
+    let _ = std::fs::remove_file(&f_2gpu);
+    let _ = std::fs::remove_file(&f_bad);
+    assert_eq!(ds_2gpu.exit_code_value(), 14);
+    assert_eq!(ds_bad.exit_code_value(), 14);
 }

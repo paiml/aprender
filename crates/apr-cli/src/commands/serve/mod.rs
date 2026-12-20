@@ -332,10 +332,7 @@ pub(crate) fn run(model_path: &Path, config: &ServerConfig) -> Result<()> {
     // Reject empty `--api-key` or malformed `APR_API_KEY_HASH` before loading weights.
     validate_serve_auth(config)?;
     // Enforce `--tp` / `--cluster` before format branching (GGUF, APR, Qwen3.5): never fail open.
-    let _ = cluster_config::enforce_from_registry_result(
-        config,
-        crate::registry::current().map_err(|e| e.to_string()),
-    )?;
+    cluster_config::enforce_for_serve(config)?;
 
     // PMAT-297: Configure rayon thread pool to physical core count.
     // Default (all threads incl. HT) causes 44% regression from contention.

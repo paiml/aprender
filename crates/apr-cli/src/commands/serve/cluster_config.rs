@@ -129,8 +129,28 @@ pub fn enforce_single_host_topology(config: &super::types::ServerConfig, availab
 #[rustfmt::skip]
 pub fn enforce_from_registry_result(config: &super::types::ServerConfig, reg: std::result::Result<&trueno::registry::BackendRegistry, String>) -> Result<ServeTopologyPlan> {
     if config.tensor_parallel.is_none() && config.cluster.is_none() { return Ok(ServeTopologyPlan::SingleDevice); }
-    let gpus = reg.map_err(|e| CliError::BackendUnavailable(format!("backend registry unavailable: {e}")))?.distinct_devices();
-    enforce_single_host_topology(config, gpus, 64)
+    let r = reg.map_err(|e| CliError::BackendUnavailable(format!("backend registry unavailable: {e}")))?;
+    if config.tensor_parallel.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("auto")) {
+        if let Some(bad) = r.entries.iter().find(|e| e.kind != trueno::registry::BackendKind::Cpu && !matches!(e.status, trueno::registry::Status::Ready)) {
+            return Err(CliError::BackendUnavailable(format!("--tp auto refused: GPU {:?} ({}) is unavailable ({:?})", bad.kind, bad.device_name, bad.status)));
+        }
+    }
+    enforce_single_host_topology(config, r.distinct_devices(), 64)
+}
+
+/// Resolve and enforce `--tp`/`--cluster` in `serve::run` using `APR_REGISTRY_FIXTURE` (if set) or `registry::current()`.
+#[rustfmt::skip]
+pub fn enforce_for_serve(config: &super::types::ServerConfig) -> Result<ServeTopologyPlan> {
+    if config.tensor_parallel.is_none() && config.cluster.is_none() { return Ok(ServeTopologyPlan::SingleDevice); }
+    let plan = if let Ok(path) = std::env::var("APR_REGISTRY_FIXTURE") {
+        let raw = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"));
+        let parsed = raw.and_then(|s| trueno::registry::BackendRegistry::from_fixture_json(&s, &path));
+        enforce_from_registry_result(config, parsed.as_ref().map_err(Clone::clone))?
+    } else {
+        enforce_from_registry_result(config, crate::registry::current().map_err(|e| e.to_string()))?
+    };
+    eprintln!("[apr] serve topology: {plan:?}");
+    Ok(plan)
 }
 
 #[cfg(test)]
