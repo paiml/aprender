@@ -13,10 +13,10 @@ pub(crate) fn force_neon_iq4() -> bool {
     FORCE_NEON_IQ4.with(Cell::get)
 }
 #[cfg(not(target_arch = "aarch64"))]
-struct ForceNeonGuard;
+pub(crate) struct ForceNeonGuard;
 #[cfg(not(target_arch = "aarch64"))]
 impl ForceNeonGuard {
-    fn enable() -> Self {
+    pub(crate) fn enable() -> Self {
         FORCE_NEON_IQ4.with(|c| c.set(true));
         Self
     }
