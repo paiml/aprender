@@ -280,3 +280,52 @@ fn fp8_block128_opt_in_flag_defaults_off_and_requires_exact_one() {
         assert!(!fp8_block128_enabled());
     }
 }
+
+#[test]
+fn quantize_with_absmax_matches_quantize_blocks_and_handles_exact_boundary() {
+    let (rows, cols) = (3, 261);
+    let mut src: Vec<f32> = (0..rows * cols)
+        .map(|i| (((i * 29) % 41) as f32 - 20.0) * 0.03)
+        .collect();
+    src[0] = -871.0;
+    // Leave row 2, k-block 2 all zeros to exercise mixed zero/non-zero blocks.
+    for j in 2 * FP8_BLOCK_SIZE..cols {
+        src[2 * cols + j] = 0.0;
+    }
+    let (ref_q, ref_sc) = quantize_blocks(&src, [rows, cols], [1, FP8_BLOCK_SIZE]).unwrap();
+    let amax: Vec<f32> = ref_sc.iter().map(|&s| s * FP8_E4M3_MAX).collect();
+    let (got_q, got_sc) =
+        quantize_with_absmax(&src, &amax, [rows, cols], [1, FP8_BLOCK_SIZE]).unwrap();
+    assert_eq!(got_q, ref_q);
+    assert_eq!(got_sc, ref_sc);
+    assert_eq!(got_sc[8], 0.0);
+    assert!(got_q[2 * cols + 2 * FP8_BLOCK_SIZE..3 * cols]
+        .iter()
+        .all(|&b| b == 0x00));
+
+    // Exact boundary: |x| == amax[bi] succeeds and encodes to ±448.0 (0xFE / 0x7E).
+    let (bq, bsc) = quantize_with_absmax(&[-4.0, 4.0], &[4.0], [1, 2], [1, 2]).unwrap();
+    assert_eq!(bq, vec![0xFE, 0x7E]);
+    assert!((bsc[0] - 4.0 / FP8_E4M3_MAX).abs() < 1e-6);
+}
+
+#[test]
+fn quantize_with_absmax_rejects_bad_amax_non_finite_and_under_reported_amax() {
+    // Bad shapes & amax length mismatches
+    assert!(quantize_with_absmax(&[1.0; 3], &[1.0], [2, 2], [1, 2]).is_err());
+    assert!(quantize_with_absmax(&[1.0; 4], &[1.0, 1.0], [2, 2], [0, 2]).is_err());
+    assert!(quantize_with_absmax(&[1.0; 4], &[1.0, 1.0], [2, 2], [1, 0]).is_err());
+    assert!(quantize_with_absmax(&[1.0; 4], &[1.0], [2, 2], [1, 2]).is_err());
+    assert!(quantize_with_absmax(&[1.0; 4], &[1.0, 1.0, 1.0], [2, 2], [1, 2]).is_err());
+    // Invalid amax values: NaN, ±Inf, negative
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1e-6, -1.0] {
+        assert!(quantize_with_absmax(&[0.0; 2], &[bad], [1, 2], [1, 2]).is_err());
+    }
+    // Non-finite src rejected even with finite amax
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(quantize_with_absmax(&[0.0, bad], &[10.0], [1, 2], [1, 2]).is_err());
+    }
+    // Under-reported amax rejected fail-closed (including zero amax with non-zero element)
+    assert!(quantize_with_absmax(&[0.0, 1e-6], &[0.0], [1, 2], [1, 2]).is_err());
+    assert!(quantize_with_absmax(&[1.0, -4.001], &[4.0], [1, 2], [1, 2]).is_err());
+}
