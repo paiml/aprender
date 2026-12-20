@@ -166,29 +166,30 @@ pub(crate) unsafe fn argmax(a: &[f32]) -> usize {
         let mut i = 0;
 
         let mut vmax = _mm256_set1_ps(a[0]);
-        let mut vidx_max = _mm256_setzero_ps();
-        let vidx_inc = _mm256_set1_ps(8.0);
-        let mut vcurrent_idx = _mm256_set_ps(7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0);
+        let mut vidx_max = _mm256_setzero_si256();
+        let vidx_inc = _mm256_set1_epi32(8);
+        let mut vcurrent_idx = _mm256_set_epi32(7, 6, 5, 4, 3, 2, 1, 0);
 
         while i + 8 <= len {
             let va = _mm256_loadu_ps(a.as_ptr().add(i));
             let mask = _mm256_cmp_ps(va, vmax, _CMP_GT_OQ);
             vmax = _mm256_blendv_ps(vmax, va, mask);
-            vidx_max = _mm256_blendv_ps(vidx_max, vcurrent_idx, mask);
-            vcurrent_idx = _mm256_add_ps(vcurrent_idx, vidx_inc);
+            vidx_max = _mm256_blendv_epi8(vidx_max, vcurrent_idx, _mm256_castps_si256(mask));
+            vcurrent_idx = _mm256_add_epi32(vcurrent_idx, vidx_inc);
             i += 8;
         }
 
-        // Extract max from vector
+        // Extract max from vector with deterministic first-index tie-breaking
         let mut vals = [0.0f32; 8];
-        let mut idxs = [0.0f32; 8];
+        let mut idxs = [0i32; 8];
         _mm256_storeu_ps(vals.as_mut_ptr(), vmax);
-        _mm256_storeu_ps(idxs.as_mut_ptr(), vidx_max);
+        _mm256_storeu_si256(idxs.as_mut_ptr().cast(), vidx_max);
 
         for j in 0..8 {
-            if vals[j] > max_val {
+            let idx = idxs[j] as usize;
+            if vals[j] > max_val || (vals[j] == max_val && idx < max_idx) {
                 max_val = vals[j];
-                max_idx = idxs[j] as usize;
+                max_idx = idx;
             }
         }
 
@@ -216,28 +217,29 @@ pub(crate) unsafe fn argmin(a: &[f32]) -> usize {
         let mut i = 0;
 
         let mut vmin = _mm256_set1_ps(a[0]);
-        let mut vidx_min = _mm256_setzero_ps();
-        let vidx_inc = _mm256_set1_ps(8.0);
-        let mut vcurrent_idx = _mm256_set_ps(7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0);
+        let mut vidx_min = _mm256_setzero_si256();
+        let vidx_inc = _mm256_set1_epi32(8);
+        let mut vcurrent_idx = _mm256_set_epi32(7, 6, 5, 4, 3, 2, 1, 0);
 
         while i + 8 <= len {
             let va = _mm256_loadu_ps(a.as_ptr().add(i));
             let mask = _mm256_cmp_ps(va, vmin, _CMP_LT_OQ);
             vmin = _mm256_blendv_ps(vmin, va, mask);
-            vidx_min = _mm256_blendv_ps(vidx_min, vcurrent_idx, mask);
-            vcurrent_idx = _mm256_add_ps(vcurrent_idx, vidx_inc);
+            vidx_min = _mm256_blendv_epi8(vidx_min, vcurrent_idx, _mm256_castps_si256(mask));
+            vcurrent_idx = _mm256_add_epi32(vcurrent_idx, vidx_inc);
             i += 8;
         }
 
         let mut vals = [0.0f32; 8];
-        let mut idxs = [0.0f32; 8];
+        let mut idxs = [0i32; 8];
         _mm256_storeu_ps(vals.as_mut_ptr(), vmin);
-        _mm256_storeu_ps(idxs.as_mut_ptr(), vidx_min);
+        _mm256_storeu_si256(idxs.as_mut_ptr().cast(), vidx_min);
 
         for j in 0..8 {
-            if vals[j] < min_val {
+            let idx = idxs[j] as usize;
+            if vals[j] < min_val || (vals[j] == min_val && idx < min_idx) {
                 min_val = vals[j];
-                min_idx = idxs[j] as usize;
+                min_idx = idx;
             }
         }
 
