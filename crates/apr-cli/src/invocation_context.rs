@@ -144,7 +144,7 @@ pub fn compute_placement(
     let usable = ((b.1 as u128) * u128::from(100 - pct) / 100) as u64;
     let (rm, um, bk) = (r >> 20, usable >> 20, b.0);
     let banner = format!("[apr] backend={bk} arch={a} req_mib={rm} usable_mib={um} res={pct}%");
-    if gpu && r > usable {
+    if gpu && (usable == 0 || r > usable) {
         eprintln!("{banner}");
         return Err(CliError::BackendUnavailable(format!(
             "{rm} MiB > {um} MiB ({pct}% reserve)"

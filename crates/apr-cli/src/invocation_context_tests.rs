@@ -125,6 +125,18 @@ fn hf_uri_repo_name_does_not_false_trigger_embedding_kind_refusal() {
     let (ctx_rerank, _tok3) = InvocationContext::open(&p_rerank, VerbModelKind::Rerank)
         .expect("remote hf:// on Rerank ok");
     assert_eq!(ctx_rerank.model_kind, DetectedModelKind::Embedding);
+
+    // Pin :147 fail-closed exit 14 on zero-VRAM GPU budget even for remote HfUri (bytes == 0)
+    let p_hf_gpu = make_params(
+        "hf://unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M",
+        Some("cuda"),
+        None,
+        false,
+    );
+    let zero_gpu = MemoryBudget("cuda", 0, false);
+    let hf_err = InvocationContext::open_with_budget(&p_hf_gpu, VerbModelKind::Causal, zero_gpu)
+        .unwrap_err();
+    assert_eq!(hf_err.exit_code_value(), 14);
 }
 
 #[test]
@@ -141,12 +153,33 @@ fn f_unified_dispatch_exhaustive_missing_shard_and_non_split_edge_cases() {
     );
 
     let shard2 = dir.path().join("qwen4exp-00002-of-00002.gguf");
-    fs::write(&shard2, b"shard2").expect("write shard2");
+    fs::write(&shard2, vec![0u8; 2 * 1024 * 1024]).expect("write shard2");
     let resolved = resolve_model_spec(shard1.to_str().unwrap(), false).expect("both shards");
     match resolved {
         ResolvedModelSpec::Local(_, shards) => assert_eq!(shards.len(), 2),
         other => panic!("expected Local, got {other:?}"),
     }
+
+    // Pin multi-shard byte sum: shard1 (~60 B) + shard2 (2 MiB) = 2 MiB total required
+    let split_gpu = make_params(shard1.to_str().unwrap(), Some("cuda"), None, false);
+    let (split_ctx, _ts) = InvocationContext::open_with_budget(
+        &split_gpu,
+        VerbModelKind::Causal,
+        MemoryBudget("cuda", 4 * 1024 * 1024, false),
+    )
+    .expect("4 MiB budget fits 2 MiB split shards");
+    assert!(
+        split_ctx.banner.contains("req_mib=2 "),
+        "multi-shard sum must include shard2 (2 MiB), got: {}",
+        split_ctx.banner
+    );
+    let tight_err = InvocationContext::open_with_budget(
+        &split_gpu,
+        VerbModelKind::Causal,
+        MemoryBudget("cuda", 2 * 1024 * 1024, false),
+    )
+    .unwrap_err();
+    assert_eq!(tight_err.exit_code_value(), 14);
 
     // Pin :105-110 early returns and :109 idx==0 / tot==0 / len!=5 guards
     for non_split in [
