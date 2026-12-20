@@ -147,9 +147,10 @@ fn pv_ent_02a_rejects_vacuous_and_placeholder_values() {
         );
     }
 
-    // N2, N3 & S1: mixed mapping {a: null, b: "x"}, sequence ["x"], numeric, and boolean values MUST PASS
+    // N2, N3, S1 & S2: mixed mapping {a: null, b: "x"}, mixed sequence [null, "x"], sequence ["x"], numeric, and boolean values MUST PASS
     for ok_eq in [
         "equations:\n  a: null\n  b: \"x\"\n",
+        "equations:\n  - null\n  - \"x\"\n",
         "equations:\n  - \"x\"\n",
         "equations: 42\n",
         "equations: true\n",
