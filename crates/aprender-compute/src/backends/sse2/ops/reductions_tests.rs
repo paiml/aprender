@@ -1,4 +1,4 @@
-use super::{argmax, argmin, sse2_index_in_range, SSE2_ARG_VECS};
+use super::{arg_extrema_with_limit, argmax, argmin, SSE2_ARG_VECS};
 use crate::backends::scalar::ScalarBackend;
 use crate::backends::VectorBackend;
 
@@ -75,12 +75,46 @@ fn sse2_argmax_argmin_sweep_lengths_tails_and_nans() {
     assert_eq!(unsafe { argmax(&with_nan) }, 6);
     // SAFETY: x86_64 always supports SSE2 and slice is non-empty.
     assert_eq!(unsafe { argmin(&with_nan) }, 5);
+
+    // Leading NaN and all-NaN match ScalarBackend (index 0).
+    for fixture in [&[f32::NAN, 1.0, 2.0, 3.0, 4.0][..], &[f32::NAN; 5][..]] {
+        // SAFETY: x86_64 always supports SSE2 and slice is non-empty.
+        assert_eq!(unsafe { argmax(fixture) }, unsafe { ScalarBackend::argmax(fixture) });
+        // SAFETY: x86_64 always supports SSE2 and slice is non-empty.
+        assert_eq!(unsafe { argmin(fixture) }, unsafe { ScalarBackend::argmin(fixture) });
+    }
 }
 
 #[test]
-fn sse2_index_guard_enforces_i32_max_boundary() {
-    assert!(sse2_index_in_range(0));
-    assert!(sse2_index_in_range(i32::MAX as usize));
-    assert!(!sse2_index_in_range((i32::MAX as usize).saturating_add(1)));
-    assert!(!sse2_index_in_range(usize::MAX));
+fn sse2_same_lane_tie_and_limit_scalar_fallback() {
+    // Same-lane ties at index 2 and index 6 (both lane 2): kills > to >= and < to <= mutants.
+    let mut a = [0.0f32; 9];
+    a[2] = 7.5;
+    a[6] = 7.5;
+    // SAFETY: x86_64 always supports SSE2 and slice is non-empty.
+    assert_eq!(unsafe { argmax(&a) }, 2);
+    let mut b = [0.0f32; 9];
+    b[2] = -7.5;
+    b[6] = -7.5;
+    // SAFETY: x86_64 always supports SSE2 and slice is non-empty.
+    assert_eq!(unsafe { argmin(&b) }, 2);
+
+    // Exercise exact boundary limit==len (uses SIMD, vecs()==1) and limit<len (scalar fallback, vecs()==0).
+    let four = [1.0f32, 9.0, -4.0, 3.0];
+    reset_vecs();
+    // SAFETY: x86_64 always supports SSE2 and slice is non-empty.
+    assert_eq!(unsafe { arg_extrema_with_limit::<true>(&four, 4) }, 1);
+    assert_eq!(vecs(), 1);
+
+    reset_vecs();
+    // SAFETY: x86_64 always supports SSE2 and slice is non-empty.
+    let max_fb = unsafe { arg_extrema_with_limit::<true>(&four, 3) };
+    assert_eq!(vecs(), 0);
+    assert_eq!(max_fb, 1);
+
+    reset_vecs();
+    // SAFETY: x86_64 always supports SSE2 and slice is non-empty.
+    let min_fb = unsafe { arg_extrema_with_limit::<false>(&four, 3) };
+    assert_eq!(vecs(), 0);
+    assert_eq!(min_fb, 2);
 }

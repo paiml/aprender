@@ -99,12 +99,6 @@ pub(crate) unsafe fn min(a: &[f32]) -> f32 {
     }
 }
 
-/// Returns `true` when `len` fits in signed 32-bit SSE2 lane indices without wrapping.
-#[inline]
-pub(crate) fn sse2_index_in_range(len: usize) -> bool {
-    len <= i32::MAX as usize
-}
-
 #[cfg(test)]
 thread_local! {
     static SSE2_ARG_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
@@ -112,10 +106,13 @@ thread_local! {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn arg_extrema<const IS_MAX: bool>(a: &[f32]) -> usize {
+pub(super) unsafe fn arg_extrema_with_limit<const IS_MAX: bool>(
+    a: &[f32],
+    max_len: usize,
+) -> usize {
     unsafe {
         let len = a.len();
-        if !sse2_index_in_range(len) {
+        if len > max_len {
             return if IS_MAX {
                 crate::backends::scalar::ScalarBackend::argmax(a)
             } else {
@@ -163,7 +160,7 @@ unsafe fn arg_extrema<const IS_MAX: bool>(a: &[f32]) -> usize {
 #[target_feature(enable = "sse2")]
 // SAFETY: caller ensures preconditions are met for this unsafe function
 pub(crate) unsafe fn argmax(a: &[f32]) -> usize {
-    unsafe { arg_extrema::<true>(a) }
+    unsafe { arg_extrema_with_limit::<true>(a, i32::MAX as usize) }
 }
 
 /// SSE2 argmin.
@@ -171,7 +168,7 @@ pub(crate) unsafe fn argmax(a: &[f32]) -> usize {
 #[target_feature(enable = "sse2")]
 // SAFETY: caller ensures preconditions are met for this unsafe function
 pub(crate) unsafe fn argmin(a: &[f32]) -> usize {
-    unsafe { arg_extrema::<false>(a) }
+    unsafe { arg_extrema_with_limit::<false>(a, i32::MAX as usize) }
 }
 
 /// Kahan sum (delegates to scalar).
