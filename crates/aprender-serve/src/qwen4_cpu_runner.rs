@@ -36,6 +36,15 @@ impl Qwen4LayerAccel for crate::cuda::qwen4_gpu_runner::Qwen4GpuRunner {
     fn telemetry(&self) -> Option<&crate::cuda::qwen4_gpu_runner::Qwen4GpuTelemetry> { Some(&self.telemetry) }
 }
 
+/// Max elements per cached decoded `f32` norm/conv/bias tensor (256 KiB; skips large weights).
+const F32_CACHE_MAX_ELEMS: usize = 65_536;
+
+/// Returns `true` when a decoded `f32` tensor fits the small-norm cache budget.
+#[must_use]
+pub(crate) const fn should_cache_f32_len(len: usize) -> bool {
+    len <= F32_CACHE_MAX_ELEMS
+}
+
 /// Quantized CPU forward runner for `qwen4exp` split-GGUF models.
 pub struct Qwen4CpuRunner {
     reader: Qwen4SplitReader,
@@ -45,6 +54,7 @@ pub struct Qwen4CpuRunner {
     ple: Option<(NgramConfig, PleGgufState)>,
     gpu: Option<Box<dyn Qwen4LayerAccel>>,
     last_gpu_reset_error: Option<String>,
+    f32_cache: std::sync::Mutex<std::collections::HashMap<String, Vec<f32>>>,
 }
 
 #[rustfmt::skip]
@@ -126,7 +136,16 @@ impl Qwen4CpuRunner {
         let hc = HcShape { hidden: l.attn.indexer.hidden, count: l.hc_count, lowrank: l.hc_lowrank, eps: l.attn.indexer.eps };
         let state = es(Qwen4RequestState::new_with_ctx_limit(make_shape(&cfg, hc, max_ctx)?, max_allowed_ctx))?;
         let ple = init_ple(&reader, &cfg, hc)?;
-        Ok(Self { reader, cfg, hc, state, ple, gpu: None, last_gpu_reset_error: None })
+        Ok(Self {
+            reader,
+            cfg,
+            hc,
+            state,
+            ple,
+            gpu: None,
+            last_gpu_reset_error: None,
+            f32_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+        })
     }
     /// Opens a split/single `qwen4exp` GGUF with a device-resident CUDA QSA accelerator (#8079).
     #[cfg(feature = "cuda")]
@@ -182,6 +201,9 @@ impl Qwen4CpuRunner {
     }
     #[rustfmt::skip]
     pub(crate) fn f32s(&self, n: &str) -> OpResult<Vec<f32>> {
+        if let Some(hit) = self.f32_cache.lock().map_err(|_| "f32 cache poisoned".to_string())?.get(n) {
+            return Ok(hit.clone());
+        }
         let (_, qt, _, b) = self.raw(n)?;
         let v = match qt {
             GGUF_TYPE_F32 => b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect(),
@@ -189,7 +211,11 @@ impl Qwen4CpuRunner {
             GGUF_TYPE_BF16 => simd_bf16_to_f32(&b),
             o => return Err(format!("{n}: unsupported float qtype {o}")),
         };
-        ensure_finite(n, &v).map(|()| v)
+        ensure_finite(n, &v)?;
+        if should_cache_f32_len(v.len()) {
+            self.f32_cache.lock().map_err(|_| "f32 cache poisoned".to_string())?.insert(n.to_string(), v.clone());
+        }
+        Ok(v)
     }
     #[rustfmt::skip]
     fn rl(&self, il: usize, ks: &str) -> OpResult<Vec<Raw>> { ks.split_whitespace().map(|s| self.raw(&format!("blk.{il}.{s}"))).collect() }
