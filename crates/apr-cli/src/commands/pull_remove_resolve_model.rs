@@ -81,14 +81,10 @@ pub(crate) fn remove_in_cache_dir(cache_dir: &Path, model_ref: &str, json: bool)
         None => None,
     };
     if let Some(path) = target {
-        // Persist manifest update BEFORE unlinking so a save error never leaves a dangling record.
+        // Persist manifest update BEFORE unlinking, rolling back on unlink failure.
         let record_dropped = fetcher
-            .remove_entry_by_path(&path)
-            .map_err(|e| CliError::ValidationFailed(format!("Failed to update model manifest: {e}")))?;
-        if path.exists() {
-            std::fs::remove_file(&path)
-                .map_err(|e| CliError::ValidationFailed(format!("Failed to remove {}: {e}", path.display())))?;
-        }
+            .remove_file_and_record(&path)
+            .map_err(|e| CliError::ValidationFailed(format!("Failed to remove {}: {e}", path.display())))?;
         if let Some(out) = remove_stdout(model_ref, true, json) {
             println!("{out}");
             if !json {
@@ -135,10 +131,8 @@ fn cache_entry_matches_ref(entry: &DiskModelEntry, model_ref: &str) -> bool {
     if as_path == entry.path {
         return true;
     }
-    if let (Ok(given), Ok(cached)) = (as_path.canonicalize(), entry.path.canonicalize()) {
-        if given == cached {
-            return true;
-        }
+    if ModelFetcher::paths_match(as_path, &entry.path) {
+        return true;
     }
     entry.name == cache_stem_for_ref(model_ref)
         || entry.name == cache_stem_for_ref(&normalize_hf_uri(model_ref))

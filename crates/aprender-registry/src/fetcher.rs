@@ -405,10 +405,7 @@ impl ModelFetcher {
 
         let key = Self::cache_key(&uri);
         if let Some(entry) = self.cache.remove(&key, "1.0") {
-            self.save_manifest_checked()?;
-            if entry.path.exists() {
-                std::fs::remove_file(&entry.path)?;
-            }
+            self.commit_removals(vec![entry])?;
             return Ok(true);
         }
         // aprender#7481: a download recorded under its repo name (`org/repo`) is removed by that name.
@@ -420,28 +417,39 @@ impl ModelFetcher {
             .filter(|e| e.name == name)
             .map(|e| e.version.clone())
             .collect();
-        let mut removed_paths = Vec::with_capacity(versions.len());
-        for version in &versions {
-            if let Some(entry) = self.cache.remove(name, version) {
-                removed_paths.push(entry.path);
-            }
+        let removed: Vec<CacheEntry> =
+            versions.iter().filter_map(|v| self.cache.remove(name, v)).collect();
+        if !removed.is_empty() {
+            self.commit_removals(removed)?;
+            return Ok(true);
         }
-        if !versions.is_empty() {
-            self.save_manifest_checked()?;
-            for path in removed_paths {
-                if path.exists() {
-                    std::fs::remove_file(&path)?;
+        Ok(false)
+    }
+
+    fn commit_removals(&mut self, removed: Vec<CacheEntry>) -> Result<()> {
+        if let Err(e) = self.save_manifest_checked() {
+            for entry in removed {
+                self.cache.insert(entry);
+            }
+            return Err(e);
+        }
+        for (i, entry) in removed.iter().enumerate() {
+            if entry.path.symlink_metadata().is_ok() {
+                if let Err(e) = std::fs::remove_file(&entry.path) {
+                    for rest in removed.into_iter().skip(i) {
+                        self.cache.insert(rest);
+                    }
+                    let _ = self.save_manifest_checked();
+                    return Err(e.into());
                 }
             }
         }
-        Ok(!versions.is_empty())
+        Ok(())
     }
 
-    /// Remove only manifest record(s) whose stored path matches `path` (never deletes siblings).
-    ///
-    /// Normalizes via canonicalization (falling back to canonical parent + file name when `path`
-    /// has already been unlinked) and propagates manifest persistence errors.
-    pub fn remove_entry_by_path(&mut self, path: &Path) -> Result<bool> {
+    /// Persist manifest removal for `path` (never touches siblings) then unlink `path`,
+    /// rolling back the manifest record if unlinking fails.
+    pub fn remove_file_and_record(&mut self, path: &Path) -> Result<bool> {
         let doomed: Vec<(String, String)> = self
             .cache
             .list()
@@ -449,23 +457,25 @@ impl ModelFetcher {
             .filter(|e| Self::paths_match(&e.path, path))
             .map(|e| (e.name.clone(), e.version.clone()))
             .collect();
-        for (name, version) in &doomed {
-            self.cache.remove(name, version);
+        let removed: Vec<CacheEntry> =
+            doomed.iter().filter_map(|(n, v)| self.cache.remove(n, v)).collect();
+        if !removed.is_empty() {
+            self.commit_removals(removed)?;
+            return Ok(true);
         }
-        if !doomed.is_empty() {
-            self.save_manifest_checked()?;
+        if path.symlink_metadata().is_ok() {
+            std::fs::remove_file(path)?;
         }
-        Ok(!doomed.is_empty())
+        Ok(false)
     }
 
-    /// Canonicalize-aware path equality (falls back to canonical parent + file name if unlinked).
+    /// Parent-canonicalized path equality: resolves symlinked/relative parent directories
+    /// without dereferencing the final filename component (so a symlink `alias.gguf -> b.gguf`
+    /// never collides with sibling `b.gguf`).
     #[must_use]
     pub fn paths_match(a: &Path, b: &Path) -> bool {
         if a == b {
             return true;
-        }
-        if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-            return ca == cb;
         }
         matches!(
             (

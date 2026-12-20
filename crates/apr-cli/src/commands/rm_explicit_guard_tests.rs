@@ -158,7 +158,7 @@ fn symlink_cache_path_drops_manifest_record_and_manifest_write_error_propagates(
     let err = remove_in_cache_dir(&real_cache, uri_err, true)
         .expect_err("manifest save failure must propagate through remove_in_cache_dir");
     assert!(
-        err.to_string().contains("Failed to update model manifest:"),
+        err.to_string().contains("Failed to remove "),
         "unexpected error: {err}"
     );
     assert!(
@@ -204,21 +204,42 @@ fn explicit_file_guard_blocks_name_wide_delete_and_handles_symlink_bin_relative_
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].path, p_sib);
 
-    // 2. Symlinked `.bin` file path matches via canonical `paths_match` in `resolve_recorded_explicit_file`.
-    let p_sym_target = cache.join(format!("{}.bin", cache_stem_for_ref("hf://org/s/x.bin")));
-    std::fs::write(&p_sym_target, b"sym-bin").expect("write sym target");
-    let link_bin = tmp.path().join("alias_x.bin");
-    std::os::unix::fs::symlink(&p_sym_target, &link_bin).expect("symlink .bin");
+    // 2. Symlink-to-sibling safety: BOTH `b_target.gguf` AND `alias_x.gguf` (symlink -> `b_target.gguf`)
+    // are recorded under `org/s`. Removing `alias_x.gguf` MUST unlink ONLY `alias_x.gguf` and drop ONLY
+    // its record — sibling `b_target.gguf` (file + record) MUST survive!
+    let p_target = cache.join("b_target.gguf");
+    std::fs::write(&p_target, b"target-gguf").expect("write target");
+    let alias_link = cache.join("alias_x.gguf");
+    std::os::unix::fs::symlink(&p_target, &alias_link).expect("symlink to sibling");
     let mut f2 =
         ModelFetcher::with_cache_dir(cache.clone(), FetchConfig::default()).expect("store2");
-    f2.record_model("org/s", &p_sym_target)
-        .expect("record sym bin");
-    remove_in_cache_dir(&cache, link_bin.to_str().expect("utf8"), true)
-        .expect("rm symlinked .bin path");
+    f2.record_model("org/s", &p_target).expect("record target");
+    f2.record_model("org/s", &alias_link)
+        .expect("record alias symlink");
+    assert!(!ModelFetcher::paths_match(&alias_link, &p_target));
+
+    remove_in_cache_dir(&cache, alias_link.to_str().expect("utf8"), true)
+        .expect("rm symlink alias_x.gguf");
     assert!(
-        !p_sym_target.exists(),
-        "symlinked .bin target must be deleted"
+        alias_link.symlink_metadata().is_err(),
+        "alias_x.gguf symlink must be unlinked"
     );
+    assert!(p_target.exists(), "sibling b_target.gguf must survive");
+    let after_alias = ModelFetcher::with_cache_dir(cache.clone(), FetchConfig::default())
+        .expect("reopen after alias rm")
+        .list();
+    assert!(
+        after_alias
+            .iter()
+            .any(|m| m.name == "org/s" && m.path == p_target),
+        "b_target.gguf record must survive symlink alias removal: {after_alias:?}"
+    );
+    assert!(
+        !after_alias.iter().any(|m| m.path == alias_link),
+        "alias_x.gguf record must be dropped: {after_alias:?}"
+    );
+    remove_in_cache_dir(&cache, p_target.to_str().expect("utf8"), true)
+        .expect("clean up b_target.gguf");
 
     // 3. Relative-segment (`sub/../`) path matches and drops manifest record.
     let rel_sib = sub.join("..").join(p_sib.file_name().expect("fname"));
@@ -233,14 +254,17 @@ fn explicit_file_guard_blocks_name_wide_delete_and_handles_symlink_bin_relative_
         "all recorded entries must be dropped"
     );
 
-    // 4. `remove_entry_by_path` bool contract: `false` on unrecorded orphan file, `Ok(())` on CLI rm.
+    // 4. `remove_file_and_record` bool contract: `false` on unrecorded orphan file, `Ok(())` on CLI rm.
     let orphan = cache.join("unrecorded_orphan.gguf");
     std::fs::write(&orphan, b"orphan").expect("write orphan");
     let mut f3 =
         ModelFetcher::with_cache_dir(cache.clone(), FetchConfig::default()).expect("store3");
-    assert!(!f3.remove_entry_by_path(&orphan).expect("bool false"));
-    remove_in_cache_dir(&cache, "unrecorded_orphan.gguf", false).expect("rm unrecorded orphan");
+    assert!(!f3.remove_file_and_record(&orphan).expect("bool false"));
     assert!(!orphan.exists());
+    let orphan2 = cache.join("unrecorded_orphan2.gguf");
+    std::fs::write(&orphan2, b"orphan2").expect("write orphan2");
+    remove_in_cache_dir(&cache, "unrecorded_orphan2.gguf", false).expect("rm unrecorded orphan2");
+    assert!(!orphan2.exists());
 }
 
 #[test]
@@ -296,5 +320,65 @@ fn fetcher_remove_cache_key_branch_persists_manifest_before_unlink() {
     assert!(
         reloaded.is_empty(),
         "manifest on disk must not retain dangling cache-key entry: {reloaded:?}"
+    );
+}
+
+#[test]
+fn name_wide_and_path_remove_roll_back_manifest_on_save_or_unlink_failure() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache = tmp.path().join("pacha");
+    std::fs::create_dir_all(&cache).expect("mkdir cache");
+
+    // 1. Name-wide branch manifest-save failure: file stays on disk and record remains in memory + disk.
+    let p_nw = cache.join("nw.gguf");
+    std::fs::write(&p_nw, b"nw-bytes").expect("write nw");
+    let mut fetcher =
+        ModelFetcher::with_cache_dir(cache.clone(), FetchConfig::default()).expect("open");
+    fetcher.record_model("org/nw", &p_nw).expect("record nw");
+    let tmp_blocker = cache.join("manifest.json.tmp");
+    std::fs::create_dir(&tmp_blocker).expect("block manifest.json.tmp");
+    assert!(
+        fetcher.remove("org/nw").is_err(),
+        "name-wide remove must propagate save_manifest_checked error"
+    );
+    assert!(
+        p_nw.exists(),
+        "name-wide file must stay on disk when save fails"
+    );
+    assert_eq!(fetcher.list().len(), 1, "in-memory record must roll back");
+    std::fs::remove_dir(&tmp_blocker).expect("unblock");
+
+    // 2. Name-wide branch unlink failure (target is a directory -> EISDIR): manifest MUST roll back!
+    let dir_target = cache.join("dir_model.gguf");
+    std::fs::create_dir(&dir_target).expect("mkdir dir_model");
+    fetcher
+        .record_model("org/nw_dir", &dir_target)
+        .expect("record dir");
+    assert!(
+        fetcher.remove("org/nw_dir").is_err(),
+        "name-wide remove must propagate unlink error (kills `? -> .ok()`)"
+    );
+    assert!(dir_target.exists(), "dir target must remain");
+    let after_nw_err = ModelFetcher::with_cache_dir(cache.clone(), FetchConfig::default())
+        .expect("reopen after nw unlink err")
+        .list();
+    assert!(
+        after_nw_err.iter().any(|m| m.name == "org/nw_dir"),
+        "manifest record must be rolled back on name-wide unlink failure: {after_nw_err:?}"
+    );
+
+    // 3. `remove_file_and_record` unlink failure (EISDIR): manifest MUST roll back!
+    let mut f2 =
+        ModelFetcher::with_cache_dir(cache.clone(), FetchConfig::default()).expect("open2");
+    assert!(
+        f2.remove_file_and_record(&dir_target).is_err(),
+        "remove_file_and_record must propagate unlink error"
+    );
+    let after_path_err = ModelFetcher::with_cache_dir(cache, FetchConfig::default())
+        .expect("reopen after path unlink err")
+        .list();
+    assert!(
+        after_path_err.iter().any(|m| m.name == "org/nw_dir"),
+        "manifest record must be rolled back on path unlink failure: {after_path_err:?}"
     );
 }
