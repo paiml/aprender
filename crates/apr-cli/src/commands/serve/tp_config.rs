@@ -32,15 +32,15 @@ pub fn resolve_tp(tp_raw: &str, gpus: usize) -> Result<TpPlan> {
     }
 }
 
-/// Enforce `--tp` against a discovered `BackendRegistry` result with fail-closed exit-14 semantics.
-pub fn enforce_tp_from_registry(
-    tp: Option<&str>,
-    reg: std::result::Result<&BackendRegistry, String>,
-) -> Result<TpPlan> {
+/// Enforce `--tp` against a lazy `BackendRegistry` provider with fail-closed exit-14 semantics.
+pub fn enforce_tp_from_registry<'a, F>(tp: Option<&str>, reg: F) -> Result<TpPlan>
+where
+    F: FnOnce() -> std::result::Result<&'a BackendRegistry, String>,
+{
     let Some(tp_raw) = tp else {
         return Ok(TpPlan::SingleDevice);
     };
-    let r = reg
+    let r = reg()
         .map_err(|e| CliError::BackendUnavailable(format!("backend registry unavailable: {e}")))?;
     if tp_raw.trim().eq_ignore_ascii_case("auto") {
         if let Some(b) = r
@@ -64,13 +64,9 @@ pub fn enforce_tp_from_registry(
 
 /// Production gate called from `serve::run` before format branching.
 pub fn enforce_tp_for_serve(cfg: &super::types::ServerConfig) -> Result<TpPlan> {
-    if cfg.tensor_parallel.is_none() {
-        return Ok(TpPlan::SingleDevice);
-    }
-    enforce_tp_from_registry(
-        cfg.tensor_parallel.as_deref(),
-        crate::registry::current().map_err(|e| e.to_string()),
-    )
+    enforce_tp_from_registry(cfg.tensor_parallel.as_deref(), || {
+        crate::registry::current().map_err(|e| e.to_string())
+    })
 }
 
 #[cfg(test)]

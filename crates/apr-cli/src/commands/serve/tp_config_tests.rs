@@ -79,10 +79,13 @@ fn enforce_tp_from_registry_pins_auto_degraded_cpu_exclusion_and_errors() {
     let reg_1gpu_cpu = BackendRegistry::from_fixture_json(ONE_GPU_CPU_JSON, "1gpu-cpu.json")
         .expect("1gpu+cpu fixture");
 
-    // None short-circuits to SingleDevice even when registry is Err (kills None-arm removal).
+    // None short-circuits to SingleDevice WITHOUT invoking the registry provider
+    // (kills eager evaluation or deleting the `let Some(tp_raw) = tp else` early return).
     assert_eq!(
-        enforce_tp_from_registry(None, Err("registry down".into()))
-            .expect("tp=None must short-circuit before registry"),
+        enforce_tp_from_registry(None, || -> std::result::Result<&BackendRegistry, String> {
+            panic!("registry provider must not be invoked when --tp is None")
+        })
+        .expect("tp=None must short-circuit before invoking registry"),
         TpPlan::SingleDevice
     );
     let default_cfg = crate::commands::serve::ServerConfig::default();
@@ -93,7 +96,7 @@ fn enforce_tp_from_registry_pins_auto_degraded_cpu_exclusion_and_errors() {
 
     // Registry Err fails closed exit 14 with exact message for all non-None --tp values.
     for tp in ["auto", "0", "1", "2", "bogus"] {
-        let e = enforce_tp_from_registry(Some(tp), Err("registry down".into()))
+        let e = enforce_tp_from_registry(Some(tp), || Err("registry down".into()))
             .expect_err("registry error must fail closed exit 14");
         assert_eq!(e.exit_code_value(), 14, "{tp:?}");
         assert_eq!(
@@ -104,7 +107,7 @@ fn enforce_tp_from_registry_pins_auto_degraded_cpu_exclusion_and_errors() {
 
     // 1 ready GPU + 1 ready CPU -> --tp auto resolves SingleDevice (kills kind != Cpu mutant).
     assert_eq!(
-        enforce_tp_from_registry(Some("auto"), Ok(&reg_1gpu_cpu))
+        enforce_tp_from_registry(Some("auto"), || Ok(&reg_1gpu_cpu))
             .expect("1 ready GPU + 1 ready CPU"),
         TpPlan::SingleDevice
     );
@@ -113,7 +116,7 @@ fn enforce_tp_from_registry_pins_auto_degraded_cpu_exclusion_and_errors() {
     let mut reg_unavail_cpu = reg_1gpu_cpu.clone();
     reg_unavail_cpu.entries[1].status = Status::Unavailable(trueno::registry::Reason::NoDevice);
     assert_eq!(
-        enforce_tp_from_registry(Some("auto"), Ok(&reg_unavail_cpu))
+        enforce_tp_from_registry(Some("auto"), || Ok(&reg_unavail_cpu))
             .expect("1 ready GPU + 1 unavailable CPU must exclude CPU"),
         TpPlan::SingleDevice
     );
@@ -122,7 +125,7 @@ fn enforce_tp_from_registry_pins_auto_degraded_cpu_exclusion_and_errors() {
     let mut reg_degraded = reg_2gpu.clone();
     reg_degraded.entries[1].status = Status::Unavailable(trueno::registry::Reason::NoDevice);
     for spelling in ["auto", "AUTO", " auto "] {
-        let e = enforce_tp_from_registry(Some(spelling), Ok(&reg_degraded))
+        let e = enforce_tp_from_registry(Some(spelling), || Ok(&reg_degraded))
             .expect_err("degraded GPU under --tp auto must fail closed");
         assert_eq!(e.exit_code_value(), 14, "{spelling:?}");
         assert_eq!(
@@ -133,11 +136,11 @@ fn enforce_tp_from_registry_pins_auto_degraded_cpu_exclusion_and_errors() {
 
     // Degraded registry with explicit --tp 1 succeeds; --tp 2 fails on GPU count (kills is_some_and -> is_some).
     assert_eq!(
-        enforce_tp_from_registry(Some("1"), Ok(&reg_degraded))
+        enforce_tp_from_registry(Some("1"), || Ok(&reg_degraded))
             .expect("--tp 1 succeeds on degraded 1-ready registry"),
         TpPlan::SingleDevice
     );
-    let deg_tp2 = enforce_tp_from_registry(Some("2"), Ok(&reg_degraded))
+    let deg_tp2 = enforce_tp_from_registry(Some("2"), || Ok(&reg_degraded))
         .expect_err("--tp 2 on 1-ready degraded registry must fail on GPU count");
     assert_eq!(deg_tp2.exit_code_value(), 14);
     assert_eq!(
@@ -147,7 +150,7 @@ fn enforce_tp_from_registry_pins_auto_degraded_cpu_exclusion_and_errors() {
 
     // 2 ready GPUs: --tp auto and --tp 2 both fail closed exit 14 on single-device serve with exact world_size text.
     for tp in ["auto", "2"] {
-        let e = enforce_tp_from_registry(Some(tp), Ok(&reg_2gpu))
+        let e = enforce_tp_from_registry(Some(tp), || Ok(&reg_2gpu))
             .expect_err("multi-GPU TP must fail closed on single-device serve");
         assert_eq!(e.exit_code_value(), 14, "{tp:?}");
         assert_eq!(
@@ -164,7 +167,7 @@ fn enforce_tp_from_registry_pins_auto_degraded_cpu_exclusion_and_errors() {
         e.device_name = format!("GPU{idx}");
         reg_4gpu.entries.push(e);
     }
-    let tp2_on_4 = enforce_tp_from_registry(Some("2"), Ok(&reg_4gpu))
+    let tp2_on_4 = enforce_tp_from_registry(Some("2"), || Ok(&reg_4gpu))
         .expect_err("--tp 2 on 4 GPUs must fail closed with 2-GPU TP");
     assert_eq!(tp2_on_4.exit_code_value(), 14);
     assert_eq!(
