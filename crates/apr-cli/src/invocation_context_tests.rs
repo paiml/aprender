@@ -252,14 +252,23 @@ fn open_with_budget_pins_unknown_fallback_gpu_layers_max_budget_and_seal() {
     let (raw_ctx, _tok) = InvocationContext::open(&raw_params, VerbModelKind::Causal).expect("ok");
     assert_eq!(raw_ctx.architecture, "unknown");
 
-    // Pin :189 u64::MAX budget + :186 ctx.banner on InvocationContext::open
+    // Pin :189 u64::MAX budget + :186 ctx.banner with LITERAL usable_mib (u128 math, no saturation)
     let cuda_raw = make_params(raw_file.to_str().unwrap(), Some("cuda"), None, false);
     let (cuda_ctx, _tok_c) = InvocationContext::open(&cuda_raw, VerbModelKind::Causal)
         .expect("open() default u64::MAX budget must admit non-empty local file");
-    let expected_max_mib = (u64::MAX.saturating_mul(85) / 100) >> 20;
     assert_eq!(
         cuda_ctx.banner,
-        format!("[apr] backend=cpu arch=unknown req_mib=0 usable_mib={expected_max_mib} res=15%")
+        "[apr] backend=cpu arch=unknown req_mib=0 usable_mib=14953358137753 res=15%"
+    );
+
+    // Pin mid-range 8 GiB budget with LITERAL usable_mib (8192 * 85 / 100 = 6963 MiB)
+    let eight_gib = MemoryBudget("cuda", 8 * 1024 * 1024 * 1024, false);
+    let (mid_ctx, _tok_m) =
+        InvocationContext::open_with_budget(&cuda_raw, VerbModelKind::Causal, eight_gib)
+            .expect("8 GiB budget ok");
+    assert_eq!(
+        mid_ctx.banner,
+        "[apr] backend=cuda arch=unknown req_mib=0 usable_mib=6963 res=15%"
     );
 
     // Pin :170 check_model_kind(&a, v)? on Local success paths (both Causal and Embedding)

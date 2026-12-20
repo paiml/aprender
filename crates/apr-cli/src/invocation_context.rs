@@ -141,7 +141,7 @@ pub fn compute_placement(
     gpu: bool,
 ) -> Result<(u64, u64, String)> {
     let pct = [DISCRETE_VRAM_RESERVE_NUM, UMA_RESERVE_NUM][usize::from(b.2)];
-    let usable = b.1.saturating_mul(100 - pct) / 100;
+    let usable = ((b.1 as u128) * u128::from(100 - pct) / 100) as u64;
     let (rm, um, bk) = (r >> 20, usable >> 20, b.0);
     let banner = format!("[apr] backend={bk} arch={a} req_mib={rm} usable_mib={um} res={pct}%");
     if gpu && r > usable {
