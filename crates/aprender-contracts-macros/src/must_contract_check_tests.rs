@@ -169,3 +169,25 @@ fn registry_miss_with_fails_closed_when_require_binding_source_set() {
         "{unk}"
     );
 }
+
+#[test]
+fn expand_must_contract_env_reads_process_env_and_forwards_attr() {
+    let key = "CONTRACT_PVENT05B_MODX_BOUND_FN";
+    let item = quote! { pub fn bound_fn() -> i32 { 1 } };
+    let attr = quote! { module = "pvent05b_modx", strict };
+
+    std::env::remove_var(key);
+    let unbound = crate::expand_must_contract_env(attr.clone(), item.clone()).to_string();
+    assert!(
+        unbound.contains("compile_error") && unbound.contains("pvent05b_modx"),
+        "missing env var under strict must emit compile_error: {unbound}"
+    );
+
+    std::env::set_var(key, "1");
+    let bound = crate::expand_must_contract_env(attr, item).to_string();
+    std::env::remove_var(key);
+    assert!(
+        !bound.contains("compile_error") && !bound.contains("deprecated"),
+        "present env var under strict must pass through unchanged: {bound}"
+    );
+}

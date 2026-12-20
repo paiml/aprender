@@ -615,10 +615,17 @@ pub fn invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///     // Add #[contract("...", equation = "...")] to silence
 /// }
 /// ```
+fn expand_must_contract_env(
+    attr: proc_macro2::TokenStream,
+    item: proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let vars: Vec<String> = std::env::vars().map(|(k, _)| k).collect();
+    must_contract_check::expand_must_contract(attr, item, &vars)
+}
+
 #[proc_macro_attribute]
 pub fn must_contract(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let vars: Vec<String> = std::env::vars().map(|(k, _)| k).collect();
-    must_contract_check::expand_must_contract(attr.into(), item.into(), &vars).into()
+    expand_must_contract_env(attr.into(), item.into()).into()
 }
 
 /// Generate the env var key from contract name and equation name.
