@@ -109,9 +109,14 @@ fn validate_q80_f32_matvec4_accepts_valid_and_rejects_all_bad_shapes() {
     assert!(validate_q80_f32_matvec4([68, 96, 1], 64, 1).is_err());
     assert!(validate_q80_f32_matvec4([136, 64, 1], 64, 2).is_err());
     assert!(validate_q80_f32_matvec4([136, 64, 3], 64, 2).is_err());
-    // Overflow checks killing checked_mul -> wrapping_mul on both multiplications
+    // Overflow checks killing checked_mul -> wrapping_mul on BOTH multiplications:
+    // big_out * 1 = big_out (no overflow), big_out.wrapping_mul(34) != 0 (kills 2nd checked_mul)
     let big_out = 1usize << (usize::BITS - 4);
+    assert!(
+        validate_q80_f32_matvec4([big_out.wrapping_mul(34), 32, big_out], 32, big_out).is_err()
+    );
     assert!(validate_q80_f32_matvec4([0, 32, big_out], 32, big_out).is_err());
+    // half * half wraps to 0 on 1st checked_mul (kills 1st checked_mul -> wrapping_mul)
     let half = 1usize << (usize::BITS / 2);
     assert!(validate_q80_f32_matvec4([0, half * 32, half], half * 32, half).is_err());
 }
@@ -248,6 +253,22 @@ fn wasm_matvec4_dispatch_routes_q80_and_rejects_unhandled_or_zero_dims() {
         Some(WasmMatvec4Kernel::Q80)
     );
     assert_eq!(select_wasm_kernel(Q80_BLK_BYTES, 256, (256, 4)), None);
+    // Pin `, QK_K` guards on Q4K/Q5K/Q6K arms (must reject BLOCK_SIZE=32, accept QK_K=256)
+    assert_eq!(select_wasm_kernel(144, BLOCK_SIZE, (256, 4)), None);
+    assert_eq!(select_wasm_kernel(176, BLOCK_SIZE, (256, 4)), None);
+    assert_eq!(select_wasm_kernel(210, BLOCK_SIZE, (256, 4)), None);
+    assert_eq!(
+        select_wasm_kernel(144, 256, (256, 4)),
+        Some(WasmMatvec4Kernel::Q4K)
+    );
+    assert_eq!(
+        select_wasm_kernel(176, 256, (256, 4)),
+        Some(WasmMatvec4Kernel::Q5K)
+    );
+    assert_eq!(
+        select_wasm_kernel(210, 256, (256, 4)),
+        Some(WasmMatvec4Kernel::Q6K)
+    );
     assert_eq!(select_wasm_kernel(Q80_BLK_BYTES, BLOCK_SIZE, (0, 4)), None);
     assert_eq!(select_wasm_kernel(Q80_BLK_BYTES, BLOCK_SIZE, (64, 0)), None);
     assert_eq!(select_wasm_kernel(18, BLOCK_SIZE, (64, 4)), None);
