@@ -355,13 +355,14 @@ pub enum DrawCommand {
 }
 
 impl DrawCommand {
-    /// Create a validated inline RGBA8 `ImageData` command.
-    pub fn image_data(
+    /// Validate `ImageData` fields (also catches direct enum construction bypassing `image_data`).
+    /// Returns the destination `(x, y)` in `f64` for 1:1 `put_image_data` blitting.
+    pub fn validate_image_data(
         bounds: Rect,
         width: u32,
         height: u32,
-        rgba: Vec<u8>,
-    ) -> Result<Self, &'static str> {
+        rgba: &[u8],
+    ) -> Result<(f64, f64), &'static str> {
         let valid_bounds = [bounds.x, bounds.y, bounds.width, bounds.height]
             .into_iter()
             .all(f32::is_finite)
@@ -380,6 +381,20 @@ impl DrawCommand {
         if rgba.len() != expected {
             return Err("rgba length mismatch");
         }
+        if bounds.width != width as f32 || bounds.height != height as f32 {
+            return Err("image bounds must match pixel dimensions");
+        }
+        Ok((f64::from(bounds.x), f64::from(bounds.y)))
+    }
+
+    /// Create a validated inline RGBA8 `ImageData` command.
+    pub fn image_data(
+        bounds: Rect,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<Self, &'static str> {
+        Self::validate_image_data(bounds, width, height, &rgba)?;
         Ok(Self::ImageData {
             bounds,
             width,

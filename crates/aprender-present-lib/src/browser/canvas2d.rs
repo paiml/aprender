@@ -176,17 +176,25 @@ impl Canvas2DRenderer {
                 width,
                 height,
                 rgba,
-            } => {
-                if let Ok(img) = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
-                    wasm_bindgen::Clamped(rgba),
-                    *width,
-                    *height,
-                ) {
-                    let _ = self
-                        .ctx
-                        .put_image_data(&img, f64::from(bounds.x), f64::from(bounds.y));
+            } => match DrawCommand::validate_image_data(*bounds, *width, *height, rgba) {
+                Ok((x, y)) => {
+                    match web_sys::ImageData::new_with_u8_clamped_array_and_sh(
+                        wasm_bindgen::Clamped(rgba),
+                        *width,
+                        *height,
+                    ) {
+                        Ok(img) => {
+                            if let Err(e) = self.ctx.put_image_data(&img, x, y) {
+                                web_sys::console::error_1(&e);
+                            }
+                        }
+                        Err(e) => web_sys::console::error_1(&e),
+                    }
                 }
-            }
+                Err(why) => web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!(
+                    "JIDOKA: invalid ImageData: {why}"
+                ))),
+            },
         }
     }
 

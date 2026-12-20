@@ -41,12 +41,29 @@ fn image_data_rejects_invalid_bounds_dimensions_overflow_and_length() {
         DrawCommand::image_data(valid_b, 1, 1, vec![0u8; 5]),
         Err("rgba length mismatch")
     );
+    assert_eq!(
+        DrawCommand::image_data(Rect::new(0.0, 0.0, 10.0, 1.0), 1, 1, ok_rgba.clone()),
+        Err("image bounds must match pixel dimensions")
+    );
+    assert_eq!(
+        DrawCommand::image_data(Rect::new(0.0, 0.0, 1.0, 10.0), 1, 1, ok_rgba),
+        Err("image bounds must match pixel dimensions")
+    );
+    // Direct enum construction bypasses image_data(); validate_image_data catches it.
+    assert_eq!(
+        DrawCommand::validate_image_data(Rect::new(0.0, 0.0, 2.0, 2.0), 2, 2, &[0u8; 4]),
+        Err("rgba length mismatch")
+    );
 }
 
 #[test]
 fn image_data_accepts_valid_rgba_and_preserves_fields() {
     let bounds = Rect::new(4.0, 8.0, 2.0, 2.0);
     let rgba: Vec<u8> = (0..16).collect();
+    assert_eq!(
+        DrawCommand::validate_image_data(bounds, 2, 2, &rgba),
+        Ok((4.0, 8.0))
+    );
     let cmd = DrawCommand::image_data(bounds, 2, 2, rgba.clone()).expect("valid 2x2");
     assert_eq!(
         cmd,
