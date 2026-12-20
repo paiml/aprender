@@ -223,16 +223,6 @@ sha256sum -c "$OUT/canary-jetson.json.sha256" >/dev/null
 [ "$(wc -l < "$OUT/canary-jetson.json")" -eq 1 ] || { echo "receipt appended instead of overwritten" >&2; exit 1; }
 [ "$(wc -l < "$OUT/canary-jetson.json.sha256")" -eq 1 ] || { echo "sha256 appended instead of overwritten" >&2; exit 1; }
 sha256sum -c "$OUT/canary-jetson.json.sha256" >/dev/null
-assert_fail_rc 1 "fail-clears-stale-receipt" "VERB_FAILED: verb=run rc=1" env FAKE_VERB_RC=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
-if [ -e "$OUT/canary-jetson.json" ] || [ -e "$OUT/canary-jetson.json.sha256" ]; then echo "stale PASS receipt survived FAIL run" >&2; exit 1; fi
-"${BE[@]}" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT" >/dev/null
-assert_fail_rc 1 "stale-bin-clears-receipt" "STALE_BINARY" env FAKE_SHA=deadbee bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
-if [ -e "$OUT/canary-jetson.json" ] || [ -e "$OUT/canary-jetson.json.sha256" ]; then echo "stale PASS receipt survived STALE_BINARY" >&2; exit 1; fi
-"${BE[@]}" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT" >/dev/null
-: > "$W/not-a-dir"
-bad_rc=0; "${BE[@]}" CANARY_SCRATCH_ROOT="$W/not-a-dir" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT" >/dev/null 2>&1 || bad_rc=$?
-[ "$bad_rc" -ne 0 ] || { echo "expected non-zero rc on file CANARY_SCRATCH_ROOT" >&2; exit 1; }
-if [ -e "$OUT/canary-jetson.json" ] || [ -e "$OUT/canary-jetson.json.sha256" ]; then echo "stale PASS receipt survived install -d failure" >&2; exit 1; fi
 LOG1="$W/v1.log"
 SINGLE_OUT="$("${BE[@]}" FAKE_ARGV_LOG="$LOG1" FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/out1")"
 [ "$SINGLE_OUT" = "CANARY PASS [jetson] verbs_run=1 not_measured=0 sha=abcdef1" ] || { echo "bad single stdout '$SINGLE_OUT'" >&2; exit 1; }
@@ -252,6 +242,27 @@ assert_fail_rc 1 "incomplete-sweep-nostdin" "FAIL [jetson] INCOMPLETE_SWEEP: ver
 echo "BOUNDARIES PASS"
 "#,
         "BOUNDARIES PASS",
+    );
+}
+
+#[test]
+fn nightly_verb_canary_clears_stale_receipt_on_every_exit() {
+    run_case(
+        r#"
+seed_pass() { "${BE[@]}" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$1" >/dev/null; }
+assert_gone() { if [ -e "$1/canary-jetson.json" ] || [ -e "$1/canary-jetson.json.sha256" ]; then echo "stale PASS receipt survived $2" >&2; exit 1; fi; }
+seed_pass "$OUT"; assert_fail_rc 1 "fail-clears-stale-receipt" "VERB_FAILED: verb=run rc=1" env FAKE_VERB_RC=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"; assert_gone "$OUT" "FAIL"
+seed_pass "$OUT"; assert_fail_rc 1 "stale-bin-clears-receipt" "STALE_BINARY" env FAKE_SHA=deadbee bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"; assert_gone "$OUT" "STALE_BINARY"
+seed_pass "$OUT"; : > "$W/not-a-dir"; bad_rc=0; "${BE[@]}" CANARY_SCRATCH_ROOT="$W/not-a-dir" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT" >/dev/null 2>&1 || bad_rc=$?; [ "$bad_rc" -ne 0 ]; assert_gone "$OUT" "install -d"
+seed_pass "$OUT"; assert_fail_rc 2 "bogus-clears-receipt" "ERROR: unknown arg: --bogus" bash "$CANARY" --host jetson --out "$OUT" --bogus; assert_gone "$OUT" "--bogus"
+seed_pass "$OUT"; assert_fail_rc 2 "bad-out-dotdot-clears-receipt" "ERROR: invalid --out path" bash "$CANARY" --host jetson --out "$OUT/../out"; assert_gone "$OUT" "invalid --out"
+seed_pass "$OUT"; assert_fail_rc 2 "bad-scratch-clears-receipt" "ERROR: invalid scratch root" env CANARY_SCRATCH_ROOT="$W/x/../y" bash "$CANARY" --host jetson --out "$OUT"; assert_gone "$OUT" "invalid scratch"
+install -d "$W/t-trail"; "${BE[@]}" TMPDIR="$W/t-trail" bash "$CANARY" --host jetson --probe-35b "$PROBE" >/dev/null
+assert_fail_rc 2 "trailing-out-clears-receipt" "ERROR: missing value for --out" env TMPDIR="$W/t-trail" bash "$CANARY" --host jetson --out
+assert_gone "$W/t-trail/canary-out" "trailing --out"
+echo "STALE-CLEAR PASS"
+"#,
+        "STALE-CLEAR PASS",
     );
 }
 

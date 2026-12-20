@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # nightly_verb_canary.sh — Zero-Python 3-host nightly exhaustive verb canary (F-UMD-06 / CAN-02)
 set -euo pipefail
-HOST=""; MODEL=""; PROBE_35B=""; OUT_DIR="${TMPDIR:-/var/tmp}/canary-out"
+HOST=""; MODEL=""; PROBE_35B=""; OUT_DIR="${TMPDIR:-/var/tmp}/canary-out"; WROTE_RECEIPT=0
 APR_BIN="${APR_BIN:-apr}"; JQ_BIN="${CANARY_JQ_BIN:-jq}"; SCOPE_MODE="${CANARY_SCOPE_MODE:-systemd}"
 SYSTEMD_RUN_BIN="${CANARY_SYSTEMD_RUN_BIN:-systemd-run}"
 fail() { echo "FAIL [$HOST] $1" >&2; exit 1; }
 safe_rmdir() { [ -n "${1:-}" ] && [ "$1" != "/" ] && [ -d "$1" ] && { find "$1" -mindepth 1 -delete 2>/dev/null || true; rmdir "$1" 2>/dev/null || true; }; }
 now_ms() { if [ -n "${CANARY_NOW_MS_CMD:-}" ]; then bash -c "$CANARY_NOW_MS_CMD"; else awk '{printf "%d\n", $1*1000}' /proc/uptime; fi; }
-
+on_exit() { safe_rmdir "${SCRATCH_DIR:-}" || true; [ "$WROTE_RECEIPT" -eq 1 ] || [ -z "${HOST:-}" ] || [ -z "${OUT_DIR:-}" ] || rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; }; trap on_exit EXIT
 while [ $# -gt 0 ]; do
   case "$1" in
     --self-test) exec cargo test -p apr-cli --test nightly_verb_canary_tests -- --nocapture ;;
@@ -24,10 +24,9 @@ esac
 case "$OUT_DIR" in ""|*..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; esac
 SCRATCH_ROOT="${CANARY_SCRATCH_ROOT:-${TMPDIR:-/var/tmp}}"
 case "$SCRATCH_ROOT" in ""|*..*) echo "ERROR: invalid scratch root" >&2; exit 2 ;; esac
-rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256"; install -d "$OUT_DIR" "$SCRATCH_ROOT"
+rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256"; install -d "$OUT_DIR" "$SCRATCH_ROOT" # unwritable OUT_DIR fails rm -f under set -e
 SCRATCH_DIR="$(mktemp -d "$SCRATCH_ROOT/canary-${HOST}-XXXXXX")"
 [ -n "${CANARY_SCRATCH_TRACE:-}" ] && printf '%s\n' "$SCRATCH_DIR" > "$CANARY_SCRATCH_TRACE"
-trap 'safe_rmdir "${SCRATCH_DIR:-}"' EXIT
 
 if [ -n "${CANARY_HOST_CHECK_CMD:-}" ]; then bash -c "$CANARY_HOST_CHECK_CMD" >/dev/null 2>&1 || fail "UNREACHABLE_HOST"; fi
 HEAD_SHA="${CANARY_HEAD_SHA:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}"
@@ -85,5 +84,5 @@ POST_KB="$(disk_free_kb)"; DISK_DELTA_MB=$(( (PRE_KB - POST_KB) / 1024 ))
 [ "$DISK_DELTA_MB" -le 50 ] || fail "DISK_DELTA_EXCEEDED: ${DISK_DELTA_MB}MB > 50MB"
 RECEIPT="$OUT_DIR/canary-${HOST}.json"
 printf '{"host":"%s","binary_build_sha":"%s","git_head_sha":"%s","verbs_run":%d,"not_measured":%d,"oom_kill":%d,"disk_delta_mb":%d,"status":"PASS"}\n' "$HOST" "$BIN_SHA" "$HEAD_SHA" "$VERBS_RUN" "$NOT_MEASURED" "$OOM_KILLS" "$DISK_DELTA_MB" > "$RECEIPT"
-sha256sum "$RECEIPT" > "${RECEIPT}.sha256"
+sha256sum "$RECEIPT" > "${RECEIPT}.sha256"; WROTE_RECEIPT=1
 echo "CANARY PASS [$HOST] verbs_run=$VERBS_RUN not_measured=$NOT_MEASURED sha=$BIN_SHA"
