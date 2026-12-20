@@ -94,15 +94,16 @@ pub fn run(
     let _offline_scope = super::offline::scope(offline);
 
     // GH-213: Resolve HuggingFace URI — detect single vs sharded models
-    let resolved = resolve_hf_model(model_ref)?;
+    let (clean_ref, eff_rev) = super::hf_uri::strip_hf_revision(model_ref, revision)?;
+    let resolved = resolve_hf_model_for_rev(&clean_ref, &eff_rev)?;
 
     let result = match resolved {
-        ResolvedModel::SingleFile(ref uri) => run_single_file(uri, force),
+        ResolvedModel::SingleFile(ref uri) => run_single_file(uri, &eff_rev, force),
         ResolvedModel::Sharded {
             ref org,
             ref repo,
             ref shard_files,
-        } => run_sharded(org, repo, shard_files, force),
+        } => run_sharded(org, repo, &eff_rev, shard_files, force),
     };
     if let Ok(ref r) = result {
         contract_post_pull_cache_integrity!(r);
@@ -115,12 +116,12 @@ pub fn run(
 /// GH-352: For HuggingFace URIs, streams directly to disk instead of buffering
 /// the entire file in memory through pacha's resolver. For non-HF URIs (pacha
 /// aliases), falls back to the pacha fetcher.
-fn run_single_file(model_ref: &str, force: bool) -> Result<()> {
+fn run_single_file(model_ref: &str, rev: &str, force: bool) -> Result<()> {
     println!("Model: {}", model_ref.cyan());
 
     // GH-352: HuggingFace URIs bypass pacha to avoid O(model_size) memory buffering
     if model_ref.starts_with("hf://") {
-        return run_single_file_streaming(model_ref, force);
+        return run_single_file_streaming(model_ref, rev, force);
     }
 
     let mut fetcher = ModelFetcher::with_config(FetchConfig::default()).map_err(|e| {
@@ -143,22 +144,29 @@ fn run_single_file(model_ref: &str, force: bool) -> Result<()> {
 /// `resolver.resolve()` buffers the entire response via `response.bytes()`,
 /// which consumed ~4.5 GB for a 7B GGUF. This function streams with a 64KB
 /// chunked read, computes BLAKE3 incrementally, and saves to the pacha cache.
-fn run_single_file_streaming(model_ref: &str, force: bool) -> Result<()> {
-    let (org, repo, filename) = parse_hf_single_uri(model_ref)?;
-    let url = format!("https://huggingface.co/{org}/{repo}/resolve/main/{filename}");
+pub(crate) fn run_single_file_streaming(model_ref: &str, rev: &str, force: bool) -> Result<()> {
+    let (org, repo, parsed_rev, filename) = parse_hf_single_uri(model_ref)?;
+    let eff_rev = if rev != super::hf_uri::DEFAULT_REV {
+        rev
+    } else {
+        &parsed_rev
+    };
+    let endpoint = super::hf_uri::hf_hub_endpoint()?;
+    let url = format!("{endpoint}/{org}/{repo}/resolve/{eff_rev}/{filename}");
 
     let cache_dir = get_pacha_cache_dir()?;
     std::fs::create_dir_all(&cache_dir)?;
-    let (extension, cache_path) = build_single_cache_path(&cache_dir, model_ref, &filename);
+    let cache_key = super::hf_uri::revision_scoped_key(model_ref, eff_rev);
+    let (extension, cache_path) = build_single_cache_path(&cache_dir, &cache_key, &filename);
 
     if !force && cache_path.exists() {
         // A file pulled before the store had names gets its name now.
-        record_store_name(&cache_dir, model_ref, &cache_path)?;
+        record_store_name(&cache_dir, &cache_key, &cache_path)?;
         return report_cached_single(&cache_path);
     }
 
-    stream_and_post_process(&url, &cache_path, model_ref, &extension)?;
-    record_store_name(&cache_dir, model_ref, &cache_path)?;
+    stream_and_post_process(&url, &cache_path, model_ref, eff_rev, &extension)?;
+    record_store_name(&cache_dir, &cache_key, &cache_path)?;
     print_pull_usage(&cache_path, true);
     Ok(())
 }
@@ -171,8 +179,8 @@ pub(crate) fn record_store_name(
     model_ref: &str,
     path: &std::path::Path,
 ) -> Result<()> {
-    let (org, repo, _) = parse_hf_single_uri(model_ref)?;
-    let name = format!("{org}/{repo}");
+    let (org, repo, rev, _) = parse_hf_single_uri(model_ref)?;
+    let name = super::hf_uri::revision_scoped_key(&format!("{org}/{repo}"), &rev);
     let mut fetcher = ModelFetcher::with_cache_dir(cache_dir.to_path_buf(), FetchConfig::default())
         .map_err(|e| CliError::ValidationFailed(format!("Failed to open model store: {e}")))?;
     fetcher
@@ -196,6 +204,7 @@ fn stream_and_post_process(
     url: &str,
     cache_path: &std::path::Path,
     model_ref: &str,
+    rev: &str,
     extension: &str,
 ) -> Result<()> {
     println!();
@@ -204,24 +213,24 @@ fn stream_and_post_process(
     report_downloaded_single(cache_path, &checksum);
 
     if extension == "safetensors" {
-        fetch_safetensors_companions(cache_path, model_ref)?;
+        fetch_safetensors_companions_for_rev(cache_path, model_ref, rev)?;
         convert_safetensors_formats(cache_path)?;
     }
     Ok(())
 }
 
-fn parse_hf_single_uri(model_ref: &str) -> Result<(String, String, String)> {
-    let path = model_ref.strip_prefix("hf://").unwrap_or(model_ref);
-    let parts: Vec<&str> = path.split('/').collect();
-    if parts.len() < 3 {
-        return Err(CliError::ValidationFailed(format!(
-            "HuggingFace URI must include a filename: {model_ref}"
-        )));
-    }
+fn parse_hf_single_uri(model_ref: &str) -> Result<(String, String, String, String)> {
+    let uri = format!("hf://{}", model_ref.trim_start_matches("hf://"));
+    let p = super::hf_uri::parse_hf_uri(&uri)?;
+    let f = p
+        .file
+        .ok_or_else(|| CliError::ValidationFailed(format!("Missing filename: {model_ref}")))?;
     Ok((
-        parts[0].to_string(),
-        parts[1].to_string(),
-        parts[2..].join("/"),
+        p.org,
+        p.repo,
+        p.revision
+            .unwrap_or_else(|| super::hf_uri::DEFAULT_REV.into()),
+        f,
     ))
 }
 
@@ -365,7 +374,13 @@ fn print_pull_usage(path: &Path, show_serve: bool) {
 }
 
 /// GH-213: Pull a sharded SafeTensors model (3B+ models with multiple shard files)
-fn run_sharded(org: &str, repo: &str, shard_files: &[String], force: bool) -> Result<()> {
+pub(crate) fn run_sharded(
+    org: &str,
+    repo: &str,
+    rev: &str,
+    shard_files: &[String],
+    force: bool,
+) -> Result<()> {
     println!(
         "Model: {}/{} ({} shards)",
         org.cyan(),
@@ -373,10 +388,14 @@ fn run_sharded(org: &str, repo: &str, shard_files: &[String], force: bool) -> Re
         shard_files.len().to_string().yellow()
     );
 
-    let cache_dir = resolve_shard_cache_dir(org, repo)?;
+    let scoped_repo = super::hf_uri::revision_scoped_key(repo, rev);
+    let cache_dir = resolve_shard_cache_dir(org, &scoped_repo)?;
     std::fs::create_dir_all(&cache_dir)?;
 
-    let base_url = format!("https://huggingface.co/{org}/{repo}/resolve/main");
+    let base_url = format!(
+        "{}/{org}/{repo}/resolve/{rev}",
+        super::hf_uri::hf_hub_endpoint()?
+    );
 
     // #1893: sharded GGUF (`model-NNNNN-of-MMMMM.gguf`) has NO index.json and
     // needs no SafeTensors conversion — download all parts and point usage at
@@ -519,7 +538,11 @@ pub(crate) fn resolve_cache_dir_for_ref(model_ref: &str) -> Result<std::path::Pa
     let mut parts = trimmed.splitn(2, '/');
     match (parts.next(), parts.next()) {
         (Some(org), Some(repo)) if !org.is_empty() && !repo.is_empty() => {
-            resolve_shard_cache_dir(org, repo)
+            let scoped = match repo.rsplit_once('@') {
+                Some((r, rev)) => super::hf_uri::revision_scoped_key(r, rev),
+                None => repo.to_string(),
+            };
+            resolve_shard_cache_dir(org, &scoped)
         }
         _ => Err(CliError::ValidationFailed(format!(
             "Cannot resolve a cache directory from '{model_ref}'. \
