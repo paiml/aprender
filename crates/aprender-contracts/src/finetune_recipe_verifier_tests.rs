@@ -47,14 +47,20 @@ fn exact_mib_overrun_overflow_and_field_bounds_fail() {
         vec!["VRAM budget exceeded (target 24576 MiB)"]
     );
 
-    // u64 overflow at EVERY checked_add step (step 1: base+lora, step 2: +optimizer, step 3: +activations)
+    // u64 overflow at EVERY checked_add step with target_vram_mib == u64::MAX
+    // (kills BOTH wrapping_add AND saturating_add at all 3 steps!)
+    let max_u64 = u64::MAX.to_string();
     for (label, doc) in [
         (
             "add1 base+lora",
             valid_yaml()
                 .replace(
+                    "target_vram_mib: 24576",
+                    &format!("target_vram_mib: {max_u64}"),
+                )
+                .replace(
                     "base_quant_mib: 14336",
-                    &format!("base_quant_mib: {}", u64::MAX),
+                    &format!("base_quant_mib: {max_u64}"),
                 )
                 .replace("lora_mib: 512", "lora_mib: 1")
                 .replace("optimizer_mib: 1536", "optimizer_mib: 0")
@@ -63,20 +69,25 @@ fn exact_mib_overrun_overflow_and_field_bounds_fail() {
         (
             "add2 +optimizer",
             valid_yaml()
+                .replace(
+                    "target_vram_mib: 24576",
+                    &format!("target_vram_mib: {max_u64}"),
+                )
                 .replace("base_quant_mib: 14336", "base_quant_mib: 0")
-                .replace("lora_mib: 512", &format!("lora_mib: {}", u64::MAX))
+                .replace("lora_mib: 512", &format!("lora_mib: {max_u64}"))
                 .replace("optimizer_mib: 1536", "optimizer_mib: 1")
                 .replace("activations_mib: 4096", "activations_mib: 0"),
         ),
         (
             "add3 +activations",
             valid_yaml()
+                .replace(
+                    "target_vram_mib: 24576",
+                    &format!("target_vram_mib: {max_u64}"),
+                )
                 .replace("base_quant_mib: 14336", "base_quant_mib: 0")
                 .replace("lora_mib: 512", "lora_mib: 0")
-                .replace(
-                    "optimizer_mib: 1536",
-                    &format!("optimizer_mib: {}", u64::MAX),
-                )
+                .replace("optimizer_mib: 1536", &format!("optimizer_mib: {max_u64}"))
                 .replace("activations_mib: 4096", "activations_mib: 1"),
         ),
     ] {
@@ -84,7 +95,7 @@ fn exact_mib_overrun_overflow_and_field_bounds_fail() {
         assert!(!r_ovf.passed, "{label} must fail");
         assert_eq!(
             r_ovf.violations,
-            vec!["VRAM budget exceeded (target 24576 MiB)"],
+            vec![format!("VRAM budget exceeded (target {max_u64} MiB)")],
             "{label}"
         );
     }
@@ -250,4 +261,14 @@ fn lint_wires_finetune_recipe_verifier_live() {
             rep.findings
         );
     }
+
+    // Multi-document YAML is rejected fail-closed by run_lint Gate 1
+    let multi = root.join("multi-doc.yaml");
+    std::fs::write(
+        &multi,
+        "---\nmetadata:\n  version: \"1.0.0\"\n  description: \"a\"\n  kind: finetune-recipe\n---\nmetadata:\n  version: \"1.0.0\"\n  description: \"b\"\n  kind: finetune-recipe\n",
+    )
+    .expect("write multi");
+    let rep_multi = run_lint(&LintConfig::new(&multi, None, 0.0));
+    assert!(!rep_multi.passed, "multi-document YAML must fail run_lint");
 }
