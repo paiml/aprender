@@ -1,6 +1,6 @@
 use super::{ArchConstraints, GGUFConfig};
 use crate::error::RealizarError;
-use crate::gguf::{GGUFHeader, GGUFModel, GGUFTransformer, GGUFValue};
+use crate::gguf::{GGUFHeader, GGUFModel, GGUFTransformer, GGUFValue, TensorInfo};
 use std::collections::{BTreeSet, HashMap};
 
 fn synthetic_model(arch: &str) -> GGUFModel {
@@ -75,18 +75,14 @@ fn f_ccg_101_unknown_architecture_fails_closed_in_config_and_transformer_loader(
 }
 
 #[test]
-fn known_architectures_including_qwen4_and_qwen4exp_are_accepted() {
+fn known_architectures_and_mixed_case_defaults_are_accepted() {
     for known in [
         "llama",
         "LLAMA",
         "qwen2",
         "QWEN2",
-        "qwen2moe",
         "qwen3",
         "qwen35",
-        "qwen4",
-        "qwen4exp",
-        "qwen4_exp",
         "mistral",
         "gemma2",
         "deepseek2",
@@ -100,13 +96,29 @@ fn known_architectures_including_qwen4_and_qwen4exp_are_accepted() {
             .unwrap_or_else(|e| panic!("known architecture {known:?} failed: {e}"));
         assert_eq!(cfg.architecture, known);
     }
-    // Pin case-insensitive constraint lookup (kills passing un-lowercased arch to from_architecture).
-    let upper_qwen2 = ArchConstraints::try_from_architecture("QWEN2").expect("QWEN2");
+
+    // Pin mixed-case normalization across constraints, rope_theta, and BOS/EOS defaults.
+    let mut model = synthetic_model("QWEN2");
+    model.tensors.push(TensorInfo {
+        name: "token_embd.weight".to_string(),
+        n_dims: 2,
+        dims: vec![152_064, 64],
+        qtype: 0,
+        offset: 0,
+    });
+    let cfg = GGUFConfig::from_gguf(&model).expect("QWEN2 config");
     assert!(
-        upper_qwen2.has_bias,
+        cfg.constraints.has_bias,
         "QWEN2 must resolve to qwen2 constraints"
     );
-    assert!((upper_qwen2.default_eps - 1e-6).abs() < 1e-12);
+    assert!((cfg.eps - 1e-6).abs() < 1e-12, "QWEN2 eps={}", cfg.eps);
+    assert!(
+        (cfg.rope_theta - 1_000_000.0).abs() < 1.0,
+        "QWEN2 rope_theta={} (expected 1_000_000.0)",
+        cfg.rope_theta
+    );
+    assert_eq!(cfg.bos_token_id, Some(151_643), "QWEN2 bos_token_id");
+    assert_eq!(cfg.eos_token_id, Some(151_645), "QWEN2 eos_token_id");
 }
 
 fn yaml_arch_section(text: &str) -> Vec<&str> {
@@ -140,26 +152,15 @@ fn extract_yaml_arch_names(text: &str) -> Vec<String> {
     names
 }
 
-/// Architectures registered in `KNOWN_GGUF_ARCHS` beyond `contracts/arch-constraints-v1.yaml`
-/// on `main` (e.g., pending `CCG-1.0` entries or GGUF export aliases like `qwen2moe`).
-const EXTRA_REGISTERED_ARCHS: &[&str] = &[
-    "bloom",
-    "command-r",
-    "gemma4",
-    "qwen2moe",
-    "qwen4",
-    "qwen4_exp",
-    "qwen4exp",
-    "starcoder2",
-];
-
 #[test]
 fn arch_registry_matches_arch_constraints_yaml_bidirectionally() {
     let yaml_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../contracts/arch-constraints-v1.yaml");
-    if !yaml_path.exists() {
-        return;
-    }
+    assert!(
+        yaml_path.exists(),
+        "contracts/arch-constraints-v1.yaml must exist at {}",
+        yaml_path.display()
+    );
     let text = std::fs::read_to_string(&yaml_path).expect("read arch-constraints-v1.yaml");
     let yaml_names = extract_yaml_arch_names(&text);
     assert!(
@@ -168,11 +169,7 @@ fn arch_registry_matches_arch_constraints_yaml_bidirectionally() {
         yaml_names.len()
     );
 
-    let mut expected: BTreeSet<String> = yaml_names.into_iter().collect();
-    for extra in EXTRA_REGISTERED_ARCHS {
-        expected.insert((*extra).to_string());
-    }
-
+    let expected: BTreeSet<String> = yaml_names.into_iter().collect();
     let reg = crate::gguf::arch_registry::KNOWN_GGUF_ARCHS;
     let actual: BTreeSet<String> = reg.iter().map(|s| (*s).to_string()).collect();
     assert_eq!(
@@ -182,6 +179,6 @@ fn arch_registry_matches_arch_constraints_yaml_bidirectionally() {
     );
     assert_eq!(
         actual, expected,
-        "KNOWN_GGUF_ARCHS must match contracts/arch-constraints-v1.yaml + EXTRA_REGISTERED_ARCHS"
+        "KNOWN_GGUF_ARCHS must strictly mirror contracts/arch-constraints-v1.yaml"
     );
 }

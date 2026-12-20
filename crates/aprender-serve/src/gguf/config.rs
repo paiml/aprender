@@ -713,8 +713,10 @@ impl GGUFConfig {
             .to_string();
 
         // CCG-1.1a (F-CCG-101): fail fast on unknown general.architecture instead of
-        // silently falling back to LLaMA/Qwen2 defaults.
-        let constraints = ArchConstraints::try_from_architecture(&architecture).ok_or_else(|| {
+        // silently falling back to LLaMA/Qwen2 defaults; normalize ASCII case once so
+        // constraints, rope_theta, and BOS/EOS defaults all agree.
+        let arch_lower = architecture.to_ascii_lowercase();
+        let constraints = ArchConstraints::try_from_architecture(&arch_lower).ok_or_else(|| {
             RealizarError::UnsupportedOperation {
                 operation: "load_gguf_architecture".to_string(),
                 reason: format!(
@@ -762,7 +764,7 @@ impl GGUFConfig {
         // C-02 (Meyer DbC): rope_theta from GGUF metadata, or architecture-specific default.
         let rope_theta = model
             .rope_freq_base()
-            .unwrap_or_else(|| default_rope_theta_for_architecture(&architecture));
+            .unwrap_or_else(|| default_rope_theta_for_architecture(&arch_lower));
 
         // Read norm epsilon from GGUF metadata, falling back to contract default.
         // The contract default is architecture-specific (e.g., 1e-5 for LLaMA, 1e-6 for Qwen2).
@@ -797,7 +799,7 @@ impl GGUFConfig {
         // only a valid fallback when it is a reachable logit (< vocab_size).
         let bos_token_id = model.bos_token_id().or_else(|| {
             let fallback =
-                default_bos_for_architecture(&architecture).filter(|&id| (id as usize) < vocab_size);
+                default_bos_for_architecture(&arch_lower).filter(|&id| (id as usize) < vocab_size);
             if fallback.is_some() {
                 eprintln!(
                     "[BOS-FALLBACK] No tokenizer.ggml.bos_token_id in GGUF — using architecture default for '{architecture}'"
@@ -812,7 +814,7 @@ impl GGUFConfig {
         // OBLIG-SPECIAL-TOKEN-WITHIN-VOCAB (PMAT-908): arch-default eos must be
         // within vocab to be a usable stop token.
         let eos_token_id = model.eos_token_id().or_else(|| {
-            default_eos_for_architecture(&architecture).filter(|&id| (id as usize) < vocab_size)
+            default_eos_for_architecture(&arch_lower).filter(|&id| (id as usize) < vocab_size)
         });
 
         Ok(Self {

@@ -1,18 +1,16 @@
 //! CCG-1.1a (F-CCG-101): Contract-backed GGUF `general.architecture` membership registry.
 //!
-//! Mirrors `contracts/arch-constraints-v1.yaml` (plus `qwen4`/`qwen4exp`) so
-//! `GGUFConfig::from_gguf` and `GGUFTransformer::from_gguf` fail fast on unknown
-//! architectures instead of silently falling back to LLaMA/Qwen2 defaults.
+//! Strictly mirrors `contracts/arch-constraints-v1.yaml` so `GGUFConfig::from_gguf`
+//! and `GGUFTransformer::from_gguf` fail fast on unknown architectures instead of
+//! silently falling back to LLaMA/Qwen2 defaults.
 
-/// Known GGUF `general.architecture` names and aliases from `contracts/arch-constraints-v1.yaml`
-/// plus `qwen4`/`qwen4exp` (`CCG-1.0`) and `qwen2moe` (`gguf_export_config.rs`).
+/// Known GGUF `general.architecture` names and aliases from `contracts/arch-constraints-v1.yaml`.
 pub(crate) const KNOWN_GGUF_ARCHS: &[&str] = &[
     "gpt2",
     "llama",
     "llama3",
     "qwen2",
     "qwen2.5",
-    "qwen2moe",
     "qwen",
     "qwen3",
     "qwen3_moe",
@@ -22,9 +20,6 @@ pub(crate) const KNOWN_GGUF_ARCHS: &[&str] = &[
     "qwen35",
     "qwen3_5",
     "qwen3.5",
-    "qwen4",
-    "qwen4exp",
-    "qwen4_exp",
     "mistral",
     "phi2",
     "phi",
@@ -33,7 +28,6 @@ pub(crate) const KNOWN_GGUF_ARCHS: &[&str] = &[
     "gemma",
     "gemma2",
     "gemma3",
-    "gemma4",
     "deepseek",
     "deepseek2",
     "bert",
@@ -70,9 +64,6 @@ pub(crate) const KNOWN_GGUF_ARCHS: &[&str] = &[
     "granite-code",
     "starcoder",
     "starcoder1",
-    "starcoder2",
-    "bloom",
-    "command-r",
 ];
 
 /// Returns `true` iff `arch` (ASCII case-insensitive) is a registered GGUF
