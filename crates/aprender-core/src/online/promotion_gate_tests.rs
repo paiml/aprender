@@ -184,3 +184,50 @@ fn require_abba_promotion_enforces_verdict() {
     let err_reg = require_abba_promotion(&[&s1, &reg], &cfg).expect_err("regression blocked");
     assert!(err_reg.to_string().contains("RejectedBelowThreshold"));
 }
+
+#[test]
+fn orchestrator_promote_candidate_accepts_and_blocks() {
+    use super::super::orchestrator::RetrainOrchestrator;
+    use super::super::OnlineLearner;
+
+    #[derive(Debug, PartialEq)]
+    struct TagModel(&'static str);
+    impl OnlineLearner for TagModel {
+        fn partial_fit(&mut self, _: &[f64], _: &[f64], _: Option<f64>) -> Result<f64> {
+            Ok(0.0)
+        }
+        fn current_learning_rate(&self) -> f64 {
+            0.01
+        }
+        fn n_samples_seen(&self) -> u64 {
+            0
+        }
+        fn reset(&mut self) {}
+    }
+
+    let cfg = PromotionConfig::default();
+    let s1 = [r(10.0, 11.0, 11.0, 10.0); 3];
+    let s2 = [r(10.0, 13.0, 13.0, 10.0); 3];
+    let zero = [r(10.0, 10.0, 10.0, 10.0); 3];
+    let reg = [r(10.0, 9.0, 9.0, 10.0); 3];
+
+    let mut orch = RetrainOrchestrator::new(TagModel("incumbent"), 2);
+    assert!(orch
+        .promote_candidate(TagModel("zero"), &[&s1, &zero], &cfg)
+        .is_err());
+    assert_eq!(orch.model(), &TagModel("incumbent"));
+    assert_eq!(orch.stats().retrain_count, 0);
+
+    assert!(orch
+        .promote_candidate(TagModel("reg"), &[&s1, &reg], &cfg)
+        .is_err());
+    assert_eq!(orch.model(), &TagModel("incumbent"));
+    assert_eq!(orch.stats().retrain_count, 0);
+
+    let gain = orch
+        .promote_candidate(TagModel("promoted"), &[&s1, &s2], &cfg)
+        .expect("promote");
+    assert_eq!(gain, 2.0);
+    assert_eq!(orch.model(), &TagModel("promoted"));
+    assert_eq!(orch.stats().retrain_count, 1);
+}

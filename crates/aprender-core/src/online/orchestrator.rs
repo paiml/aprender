@@ -411,6 +411,19 @@ impl<M: OnlineLearner + std::fmt::Debug, D: DriftDetector + std::fmt::Debug>
         self.retrain()
     }
 
+    /// Promote a candidate model only if paired cross-session ABBA evaluation passes.
+    pub fn promote_candidate(
+        &mut self,
+        candidate: M,
+        sessions: &[&[super::promotion_gate::AbbaRound]],
+        gate: &super::promotion_gate::PromotionConfig,
+    ) -> Result<f64> {
+        let gain = super::promotion_gate::require_abba_promotion(sessions, gate)?;
+        self.model = candidate;
+        self.stats.retrain_count += 1;
+        Ok(gain)
+    }
+
     /// Get buffer size
     pub fn buffer_size(&self) -> usize {
         self.buffer.len()
