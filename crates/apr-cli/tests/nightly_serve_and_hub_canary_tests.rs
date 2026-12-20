@@ -160,7 +160,7 @@ for v_ok in 10000 10250 10300; do
   sha256sum -c "$W/ok-$v_ok/serve-hub-canary.json.sha256" >/dev/null
 done
 
-# localhost + path suffix, --hf-ref, default READY_POLLS=50 (0.25s delay > 2 polls), multi-line nvidia-smi NR==1 + --format, deterministic wait SRV_PID reap, scratch cleanup, full argv/env
+# localhost + path suffix, --hf-ref, READY_POLLS delay (>2 polls), multi-line nvidia-smi NR==1 + --format, default APR_BIN=apr & HUB_UNSHARE_BIN=unshare & systemd-run on PATH, deterministic wait SRV_PID reap, scratch cleanup, full argv/env
 install -d "$W/bin" "$W/tmp-root" "$W/st-full"
 cat > "$W/bin/nvidia-smi" <<'EOF'
 #!/usr/bin/env bash
@@ -168,21 +168,24 @@ cat > "$W/bin/nvidia-smi" <<'EOF'
 n="$(cat "${MOCK_STATE}/nv" 2>/dev/null || echo 0)"; printf '%d\n' $((n + 1)) > "${MOCK_STATE}/nv"
 if [ "$n" -eq 0 ]; then printf '10000\n99999\n'; else printf '10200\n99999\n'; fi
 EOF
+cp "$FA" "$W/bin/apr"
 cp "$FSYS" "$W/bin/systemd-run"
+cp "$FUNSH" "$W/bin/unshare"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" > "%s/cargo.log"\n' "$W" > "$W/bin/cargo"
-chmod +x "$W/bin/nvidia-smi" "$W/bin/systemd-run" "$W/bin/cargo"
+chmod +x "$W/bin/nvidia-smi" "$W/bin/apr" "$W/bin/systemd-run" "$W/bin/unshare" "$W/bin/cargo"
 LOG="$W/argv.log"; PIDF="$W/srv.pid"; REAPF="$W/srv.reaped"
-PATH="$W/bin:$PATH" env TMPDIR="$W/tmp-root" MOCK_STATE="$W/st-full" MOCK_ARGV_LOG="$LOG" MOCK_SRV_PID_FILE="$PIDF" MOCK_SRV_REAP_FILE="$REAPF" MOCK_READY_DELAY=0.25 \
-  APR_BIN="$FA" SERVE_CURL_BIN="$FC" SYS_ARGV_LOG="$W/sys.log" HUB_UNSHARE_MODE=unshare HUB_UNSHARE_BIN="$FUNSH" UNSH_ARGV_LOG="$W/unsh.log" \
+PATH="$W/bin:$PATH" env -u APR_BIN -u HUB_UNSHARE_BIN -u SERVE_SYSTEMD_RUN_BIN -u SERVE_VRAM_CMD -u SERVE_READY_POLLS \
+  TMPDIR="$W/tmp-root" MOCK_STATE="$W/st-full" MOCK_ARGV_LOG="$LOG" MOCK_SRV_PID_FILE="$PIDF" MOCK_SRV_REAP_FILE="$REAPF" MOCK_READY_DELAY=0.25 \
+  SERVE_CURL_BIN="$FC" SYS_ARGV_LOG="$W/sys.log" HUB_UNSHARE_MODE=unshare UNSH_ARGV_LOG="$W/unsh.log" \
   HF_ENDPOINT="http://localhost:18080/api/v1" bash "$CANARY" --model "$M" --hf-ref "hf://org/custom:Q4@deadbee" --out "$W/ok-full" >/dev/null
-[ -f "$REAPF" ] && ! kill -0 "$(cat "$PIDF")" 2>/dev/null
-[ -z "$(find "$W/tmp-root" -mindepth 1 -name 'serve-canary-*')" ]
-grep -Fq '"hf_endpoint":"http://localhost:18080/api/v1"' "$W/ok-full/serve-hub-canary.json"
-grep -Fq "HF=http://localhost:18080/api/v1 pull hf://org/custom:Q4@deadbee" "$LOG"
-grep -Fq "chat --endpoint http://127.0.0.1:18081 --prompt ping" "$LOG"
-grep -Fq "code --endpoint http://127.0.0.1:18081 -p ping" "$LOG"
-grep -Fq "mcp --endpoint http://127.0.0.1:18081" "$LOG"
-grep -Fq "run $M --offline" "$LOG" && grep -Fq "inspect $M --offline" "$LOG" && grep -Fq "eval $M --offline" "$LOG"
+if [ ! -f "$REAPF" ]; then echo "SERVER_NOT_REAPED" >&2; exit 1; fi
+if kill -0 "$(cat "$PIDF")" 2>/dev/null; then echo "SERVER_STILL_ALIVE" >&2; exit 1; fi
+if [ -n "$(find "$W/tmp-root" -mindepth 1 -name 'serve-canary-*')" ]; then echo "SCRATCH_LEAKED" >&2; exit 1; fi
+if ! grep -Fq '"vram_before_mb":10000,"vram_after_mb":10200' "$W/ok-full/serve-hub-canary.json"; then echo "BAD_NVSMI_VRAM" >&2; exit 1; fi
+if ! grep -Fq '"hf_endpoint":"http://localhost:18080/api/v1"' "$W/ok-full/serve-hub-canary.json"; then echo "BAD_HF_EP" >&2; exit 1; fi
+for want_l in "HF=http://localhost:18080/api/v1 pull hf://org/custom:Q4@deadbee" "chat --endpoint http://127.0.0.1:18081 --prompt ping" "code --endpoint http://127.0.0.1:18081 -p ping" "mcp --endpoint http://127.0.0.1:18081" "run $M --offline" "inspect $M --offline" "eval $M --offline"; do
+  if ! grep -Fq "$want_l" "$LOG"; then echo "MISSING_ARGV: $want_l" >&2; exit 1; fi
+done
 grep -q -- "--user --scope --collect -p MemoryMax=20G -p MemorySwapMax=0 -p RuntimeMaxSec=900 --" "$W/sys.log"
 [ "$(grep -c -- '^-rn -- ' "$W/unsh.log")" -eq 3 ]
 PATH="$W/bin:$PATH" bash "$CANARY" --self-test
