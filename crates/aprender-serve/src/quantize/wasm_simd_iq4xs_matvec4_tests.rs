@@ -220,10 +220,11 @@ fn literal_iq4xs_oracle_exercises_scales_l_scales_h_and_all_16_kvalues() {
     // Independent hand-computed oracle (does NOT call dequantize_iq4_xs):
     // scales_l = [0x21, 0x43, 0x65, 0x87] -> lo nibbles [1,2,3,4,5,6,7,8]
     // scales_h = 0xE4E4 -> 2-bit hi fields [0,1,2,3,0,1,2,3]
-    // ls = [1,18,35,52,5,22,39,56] -> (ls-32) = [-31,-14,3,20,-27,-10,7,24], sum = -28.
-    // Each sub-block has byte j = j | ((15-j)<<4) and x[j]=+(j+1), x[j+16]=-(j+1) -> unscaled dot = 9868.
-    // d = 0.25 (0x3400) -> 0.25 * (-28) * 9868 = -69076.0;
-    // d = -0.5 (0xB800) -> -0.5 * (-28) * 9868 = 138152.0.
+    // ls = [1,18,35,52,5,22,39,56] -> (ls-32) = [-31,-14,3,20,-27,-10,7,24].
+    // Sub-block ib has distinct act scale (ib+1), so unscaled dot = (ib+1) * 9868 (kills any swapped scale index ib):
+    // sum_{ib=0..7} (ls[ib]-32)*(ib+1) = -31 - 28 + 9 + 80 - 135 - 60 + 49 + 192 = +76.
+    // d = 0.25 (0x3400) -> 0.25 * 76 * 9868 = 187492.0;
+    // d = -0.5 (0xB800) -> -0.5 * 76 * 9868 = -374984.0.
     let sb_lit = |d_bits: u16| -> [u8; IQ4_XS_BLOCK_BYTES] {
         let mut b = [0u8; IQ4_XS_BLOCK_BYTES];
         b[0..2].copy_from_slice(&d_bits.to_le_bytes());
@@ -242,14 +243,15 @@ fn literal_iq4xs_oracle_exercises_scales_l_scales_h_and_all_16_kvalues() {
     }
     let mut x = [0.0f32; 256];
     for ib in 0..8 {
+        let s = (ib + 1) as f32;
         for j in 0..16 {
-            x[32 * ib + j] = (j + 1) as f32;
-            x[32 * ib + 16 + j] = -((j + 1) as f32);
+            x[32 * ib + j] = ((j + 1) as f32) * s;
+            x[32 * ib + 16 + j] = -((j + 1) as f32) * s;
         }
     }
     let mut out = [f32::NAN; 5];
     iq4xs_f32_matvec4_into(&w, &x, (256, 5), &mut out).unwrap();
-    assert_eq!(out, [-69076.0, 138152.0, -69076.0, 138152.0, -69076.0]);
+    assert_eq!(out, [187492.0, -374984.0, 187492.0, -374984.0, 187492.0]);
 }
 
 #[test]
@@ -301,7 +303,24 @@ fn qmat_matvec_routes_iq4_xs_and_skips_other_dtypes() {
         );
     }
 
-    // Non-IQ4_XS dtypes (nonzero IQ4_NL=20 and Q4_K=12) must NOT hit wasm_simd_iq4xs_matvec4
+    // Non-IQ4_XS dtypes: Q4_K (qtype=12, bypasses matvec_wasm completely) and IQ4_NL (qtype=20,
+    // routes to its own separate module shim) must leave THIS module's LOAD_COUNT == 0
+    let mut raw_q4k = vec![0u8; 4 * 144];
+    for r in 0..4 {
+        let b = r * 144;
+        raw_q4k[b..b + 2].copy_from_slice(&0x3C00u16.to_le_bytes()); // d = 1.0
+        raw_q4k[b + 4..b + 8].fill(1);
+        raw_q4k[b + 16..b + 144].fill(0x55);
+    }
+    let qm_q4k = QMat::new("test.q4k", 12, &[4, 256], &raw_q4k).unwrap();
+    let ones = vec![1.0f32; 256];
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    wasm_shim::reset_loads();
+    let got_q4k = qm_q4k.matvec(&ones).unwrap();
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    assert_eq!(wasm_shim::load_count(), 0);
+    assert!(got_q4k.iter().all(|v| v.abs() > 1.0));
+
     let mut raw_nl = vec![0u8; 4 * 8 * 18];
     for b in 0..32 {
         raw_nl[b * 18..b * 18 + 2].copy_from_slice(&0x3800u16.to_le_bytes());
