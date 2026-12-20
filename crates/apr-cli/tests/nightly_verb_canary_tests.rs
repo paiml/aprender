@@ -21,6 +21,7 @@ case "${1:-}" in
     elif [ "${FAKE_BAD_SCHEMA_PREFIX:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface-x/v1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model","long":null},{"role":"backend","long":"gpu"}]}]}\n'
     elif [ "${FAKE_BAD_JSON:-0}" = "1" ]; then printf '{not-json\n'
     elif [ "${FAKE_NO_RUN_VERB:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["bench"],"key":"bench","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]}]}\n'
+    elif [ "${FAKE_NO_GPU_VERBS:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]}]}\n'
     elif [ "${FAKE_DUP_VERBS:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]},{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]}]}\n'
     elif [ "${FAKE_NON_MODEL_SURFACE:-0}" = "1" ]; then
       cat <<'JSON'
@@ -184,6 +185,7 @@ assert_fail_rc 1 "bad-schema-prefix" "VACUOUS_SURFACE" env FAKE_BAD_SCHEMA_PREFI
 assert_fail_rc 1 "bad-json" "VACUOUS_SURFACE" env FAKE_BAD_JSON=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "non-model-cat" "VACUOUS_SURFACE" env FAKE_NON_MODEL_SURFACE=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "missing-required-run" "MISSING_REQUIRED_VERB: run" env FAKE_NO_RUN_VERB=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "no-gpu-verbs" "NO_GPU_VERBS" env FAKE_NO_GPU_VERBS=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "dup-verbs-min2" "VACUOUS_SURFACE: verbs=1 < min=2" env FAKE_DUP_VERBS=1 bash "$CANARY" --host jetson --min-verbs 2 --model "$M" --probe-35b "$PROBE" --out "$OUT"
 printf 'oom_kill 1\n' > "$W/me"
 assert_fail_rc 1 "oom-cgroup" "OOM_KILLED" env CANARY_CGROUP_EVENTS="$W/me" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
@@ -222,9 +224,9 @@ assert_fail_rc 1 "unreach-host" "UNREACHABLE_HOST" env CANARY_HOST_CHECK_CMD=fal
 assert_fail_rc 1 "disk-delta-51mb" "DISK_DELTA_EXCEEDED" env CANARY_DISK_FREE_KB_CMD="if [ -f '$W/d51' ]; then echo 996352; else : > '$W/d51'; echo 1048576; fi" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "vacuous-unmeasured-2v" "VACUOUS_UNMEASURED: not_measured=2 > 0" bash "$CANARY" --host jetson --model "$M" --out "$OUT"
 assert_fail_rc 1 "vacuous-unmeasured-1v" "VACUOUS_UNMEASURED: not_measured=1 > 0" env FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --model "$M" --out "$OUT"
-echo "TRAPS PASS (${TRAPS}/59)"
+echo "TRAPS PASS (${TRAPS}/60)"
 "#,
-        "TRAPS PASS (59/59)",
+        "TRAPS PASS (60/60)",
     );
 }
 
