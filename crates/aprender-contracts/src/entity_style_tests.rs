@@ -291,3 +291,265 @@ fn pv_ent_02a_rejects_vacuous_and_placeholder_values() {
         "expected exact Dockerfile base_pin placeholder error, got: {r_df:?}"
     );
 }
+#[test]
+fn pv_ent_02a_lint_enforces_missing_sections_kind_case_gate_passed_and_legacy_scope() {
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(ws.path().join(".git")).unwrap();
+    let root_c = ws.path().join("contracts");
+    std::fs::create_dir_all(&root_c).unwrap();
+    let k_theater = "metadata:\n  version: \"1.0.0\"\n  description: \"k\"\n  kind: kernel\nequations: {}\nfalsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\n";
+
+    // F1: missing required section on Dockerfile contract surfaces as PV-ENT-002 and flips LintReport.passed
+    let df_missing = root_c.join("df-missing-v1.yaml");
+    std::fs::write(
+        &df_missing,
+        "metadata:\n  version: \"1.0.0\"\n  description: \"d\"\n  kind: dockerfile\n  references:\n    - \"Ref\"\nbase_image:\n  pin: \"debian@sha256:1234\"\n",
+    )
+    .unwrap();
+    let rep_m = crate::lint::run_lint(&crate::lint::LintConfig::new(&df_missing, None, 0.0));
+    assert!(
+        !rep_m.passed
+            && !rep_m.gates[0].passed
+            && rep_m.findings.iter().any(
+                |f| f.rule_id == "PV-ENT-002" && f.message.contains("missing required section")
+            ),
+        "{:?}",
+        rep_m.findings
+    );
+
+    // F2: uppercase `kind: DOCKERFILE` with all sections present still fails PV-ENT-002 & flips passed
+    let df_case = root_c.join("df-case-v1.yaml");
+    std::fs::write(
+        &df_case,
+        "metadata:\n  version: \"1.0.0\"\n  description: \"d\"\n  kind: DOCKERFILE\n  references:\n    - \"Ref\"\nbase_pin:\n  pin: \"debian@sha256:1234\"\nnon_root_user:\n  uid: 1000\nfalsification_tests:\n  - id: F1\n    prediction: \"fail\"\n",
+    )
+    .unwrap();
+    let rep_c = crate::lint::run_lint(&crate::lint::LintConfig::new(&df_case, None, 0.0));
+    assert!(
+        !rep_c.passed
+            && !rep_c.gates[0].passed
+            && rep_c.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
+        "{:?}",
+        rep_c.findings
+    );
+
+    // Styleless valid schema passes with no PV-ENT-002
+    let styleless = root_c.join("styleless-v1.yaml");
+    std::fs::write(
+        &styleless,
+        "metadata:\n  version: \"1.0.0\"\n  description: \"s\"\n  kind: schema\n  references:\n    - \"Ref 2026\"\nequations:\n  f:\n    formula: \"y = x\"\nproof_obligations:\n  - type: invariant\n    property: \"y == x\"\nfalsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\n    if_fails: \"fail\"\n",
+    )
+    .unwrap();
+    let rep_s = crate::lint::run_lint(&crate::lint::LintConfig::new(&styleless, None, 0.0));
+    assert!(
+        rep_s.passed && !rep_s.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
+        "{:?}",
+        rep_s.findings
+    );
+
+    // Non-legacy stems (suffix, wrong case, nested scratch/, nested crates/foo/contracts/) fail PV-ENT-002
+    for rel in [
+        "contracts/metric-v1.yaml",
+        "contracts/Alibi-Slopes-V1.yaml",
+        "contracts/scratch/alibi-slopes-v1.yaml",
+        "crates/foo/contracts/alibi-slopes-v1.yaml",
+    ] {
+        let p = ws.path().join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, k_theater).unwrap();
+        let rep = crate::lint::run_lint(&crate::lint::LintConfig::new(&p, None, 0.0));
+        assert!(
+            !rep.passed && rep.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
+            "{rel} must fail PV-ENT-002: {:?}",
+            rep.findings
+        );
+    }
+
+    // F3: `.git` as FILE (worktree) under `docs/wt_aprender`, `.git` dir under `crates/aprender`,
+    // and nested `<tmp>/contracts/inner_repo/.git` MUST all exempt root `contracts/alibi-slopes-v1.yaml`
+    for (repo_rel, git_is_file) in [
+        ("docs/wt_aprender", true),
+        ("crates/aprender", false),
+        ("contracts/inner_repo", false),
+    ] {
+        let repo = ws.path().join(repo_rel);
+        let cdir = repo.join("contracts");
+        std::fs::create_dir_all(&cdir).unwrap();
+        if git_is_file {
+            std::fs::write(repo.join(".git"), "gitdir: /tmp/fake\n").unwrap();
+        } else {
+            std::fs::create_dir_all(repo.join(".git")).unwrap();
+        }
+        let leg = cdir.join("alibi-slopes-v1.yaml");
+        std::fs::write(&leg, k_theater).unwrap();
+        let rep = crate::lint::run_lint(&crate::lint::LintConfig::new(&leg, None, 0.0));
+        assert!(
+            !rep.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
+            "{repo_rel} root legacy must be exempt: {:?}",
+            rep.findings
+        );
+    }
+
+    // No-.git tempdir: `crates/foo/contracts/` and `docs/contracts/` are NOT exempt; `<tmp>/contracts/` IS exempt
+    let nogit = tempfile::tempdir().unwrap();
+    for rel in ["crates/foo/contracts", "docs/contracts"] {
+        let d = nogit.path().join(rel);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("alibi-slopes-v1.yaml");
+        std::fs::write(&f, k_theater).unwrap();
+        let rep = crate::lint::run_lint(&crate::lint::LintConfig::new(&f, None, 0.0));
+        assert!(
+            rep.findings.iter().any(|x| x.rule_id == "PV-ENT-002"),
+            "no-.git {rel} must NOT be exempt: {:?}",
+            rep.findings
+        );
+    }
+    let nogit_root_c = nogit.path().join("contracts");
+    std::fs::create_dir_all(&nogit_root_c).unwrap();
+    let nogit_leg = nogit_root_c.join("alibi-slopes-v1.yaml");
+    std::fs::write(&nogit_leg, k_theater).unwrap();
+    let rep_ng = crate::lint::run_lint(&crate::lint::LintConfig::new(&nogit_leg, None, 0.0));
+    assert!(
+        !rep_ng.findings.iter().any(|x| x.rule_id == "PV-ENT-002"),
+        "no-.git root contracts/ must be exempt: {:?}",
+        rep_ng.findings
+    );
+
+    // All 53 LEGACY_KERNEL_PATHS entries must be exempt at root `<repo>/contracts/<entry>`
+    let all_legacy = [
+        "alibi-slopes-v1.yaml",
+        "apr-code-eval-metric-v1.yaml",
+        "apr-code-eval-sandbox-v1.yaml",
+        "apr-code-eval-task-v1.yaml",
+        "apr-code-eval-verdict-v1.yaml",
+        "apr-code-no-arg-startup-v1.yaml",
+        "apr-code-toolcall-retention-v1.yaml",
+        "apr-eval-humaneval-harness-invariant-v1.yaml",
+        "apr-format-extraction-v1.yaml",
+        "apr-format-leaf-sovereignty-v1.yaml",
+        "apr-global-verbosity-wiring-v1.yaml",
+        "apr-lint-producers-v1.yaml",
+        "apr-mcp-stdio-drain-v1.yaml",
+        "apr-ship-007-gpu-stage-bisection-v1.yaml",
+        "apr-wgpu-adapter-enumeration-excludes-gles-v1.yaml",
+        "bpe-training-perf-v1.yaml",
+        "crux-B-05-v1.yaml",
+        "crux-B-19-v1.yaml",
+        "crux-B-20-v1.yaml",
+        "crux-C-04-v1.yaml",
+        "crux-C-22-v1.yaml",
+        "crux-C-23-v1.yaml",
+        "crux-D-11-v1.yaml",
+        "crux-E-02-v1.yaml",
+        "crux-E-07-v1.yaml",
+        "crux-F-06-v1.yaml",
+        "crux-F-07-v1.yaml",
+        "crux-F-09-v1.yaml",
+        "crux-F-11-v1.yaml",
+        "crux-F-13-v1.yaml",
+        "crux-F-14-v1.yaml",
+        "crux-F-15-v1.yaml",
+        "crux-F-17-v1.yaml",
+        "crux-F-18-v1.yaml",
+        "crux-F-19-v1.yaml",
+        "crux-G-05-v1.yaml",
+        "crux-H-13-v1.yaml",
+        "crux-I-04-v1.yaml",
+        "crux-I-06-v1.yaml",
+        "crux-K-07-v1.yaml",
+        "crux-K-08-v1.yaml",
+        "crux-L-02-v1.yaml",
+        "crux-magnitude-measurement-v1.yaml",
+        "cuda-oxide-rope-parity-v1.yaml",
+        "decide-apr-v1.yaml",
+        "document-integrity-v1.yaml",
+        "laya-finetune-gate-v1.yaml",
+        "laya-parity-v1.yaml",
+        "ont-self-v1.yaml",
+        "ont-verdict-lattice-v1.yaml",
+        "pr-review-skill-v2.yaml",
+        "qwen3-moe-forward-gpu-v1.yaml",
+        "setfit-apr-v1.yaml",
+    ];
+    let bulk_ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(bulk_ws.path().join(".git")).unwrap();
+    let bulk_c = bulk_ws.path().join("contracts");
+    std::fs::create_dir_all(&bulk_c).unwrap();
+    for entry in all_legacy {
+        std::fs::write(bulk_c.join(entry), k_theater).unwrap();
+    }
+    let rep_bulk = crate::lint::run_lint(&crate::lint::LintConfig::new(&bulk_c, None, 0.0));
+    assert!(
+        !rep_bulk.findings.iter().any(|x| x.rule_id == "PV-ENT-002"),
+        "all 53 LEGACY_KERNEL_PATHS must be exempt: {:?}",
+        rep_bulk.findings
+    );
+
+    // Non-kernel `kind: dockerfile` under a legacy root filename MUST NOT be exempt (kills st == Kernel && is_legacy)
+    let df_leg_ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(df_leg_ws.path().join(".git")).unwrap();
+    let df_leg_c = df_leg_ws.path().join("contracts");
+    std::fs::create_dir_all(&df_leg_c).unwrap();
+    let df_leg_file = df_leg_c.join("alibi-slopes-v1.yaml");
+    std::fs::write(
+        &df_leg_file,
+        "metadata:\n  version: \"1.0.0\"\n  description: \"d\"\n  kind: dockerfile\nbase_image: {}\n",
+    )
+    .unwrap();
+    let rep_df_leg = crate::lint::run_lint(&crate::lint::LintConfig::new(&df_leg_file, None, 0.0));
+    assert!(
+        !rep_df_leg.passed
+            && rep_df_leg
+                .findings
+                .iter()
+                .any(|x| x.rule_id == "PV-ENT-002"),
+        "dockerfile under legacy filename must fail PV-ENT-002: {:?}",
+        rep_df_leg.findings
+    );
+
+    // Dangling symlink `.yaml` exercises `read_to_string` Err -> continue cleanly,
+    // and non-existent path exercises the non-canonicalizable path fallback cleanly without panicking.
+    #[cfg(unix)]
+    {
+        let z_bad = df_leg_c.join("z-bad-v1.yaml");
+        std::fs::write(
+            &z_bad,
+            "metadata:\n  version: \"1.0.0\"\n  description: \"d\"\n  kind: dockerfile\nbase_image: {}\n",
+        )
+        .unwrap();
+        let broken = df_leg_c.join("broken-v1.yaml");
+        std::os::unix::fs::symlink("/nonexistent-pv-ent-02a-target", &broken).unwrap();
+        let rep_err = crate::lint::run_lint(&crate::lint::LintConfig::new(&df_leg_c, None, 0.0));
+        assert!(
+            rep_err
+                .findings
+                .iter()
+                .any(|x| x.rule_id == "PV-ENT-002" && x.file.ends_with("alibi-slopes-v1.yaml"))
+                && rep_err
+                    .findings
+                    .iter()
+                    .any(|x| x.rule_id == "PV-ENT-002" && x.file.ends_with("z-bad-v1.yaml")),
+            "dangling broken-v1.yaml must be skipped while BOTH siblings emit PV-ENT-002: {:?}",
+            rep_err.findings
+        );
+    }
+    let missing = df_leg_c.join("does-not-exist.yaml");
+    let rep_missing = crate::lint::run_lint(&crate::lint::LintConfig::new(&missing, None, 0.0));
+    assert!(!rep_missing
+        .findings
+        .iter()
+        .any(|x| x.rule_id == "PV-ENT-002"));
+}
+
+#[test]
+fn detect_entity_style_handles_padded_missing_and_non_mapping() {
+    use super::detect_entity_style;
+    assert_eq!(
+        detect_entity_style("metadata:\n  kind: ' dockerfile '\n"),
+        Some(EntityStyle::Dockerfile)
+    );
+    assert_eq!(detect_entity_style("- a\n- b\n"), None);
+    assert_eq!(detect_entity_style("equations:\n  f: x\n"), None);
+    assert_eq!(detect_entity_style("metadata:\n  version: '1.0'\n"), None);
+    assert_eq!(detect_entity_style("metadata:\n  kind: schema\n"), None);
+}
