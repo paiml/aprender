@@ -59,17 +59,32 @@ fn iq4_xs_gemv_ptx_uses_four_warp_coalesced_loads_and_shared_lut() {
         .expect("missing bar.sync 0 after s_warp store");
     assert!(guard_pos < lut_init_pos && lut_init_pos < lut_bar_pos && lut_bar_pos < warp_bar_pos);
 
-    // 4-warp K-stride init (`warp = tid >> 5`, `blk = warp`, `blk += 4`).
-    assert!(ptx.contains("shr.u32 %r6, %r0, 5;"));
+    // 4-warp K-stride + lane/sub-block/offset setup (`warp`, `lane`, `ib`, `j0`, shifts, `qs` off).
+    assert!(ptx.contains(concat!(
+        "    shr.u32 %r6, %r0, 5;\n",
+        "    and.b32 %r7, %r0, 31;\n",
+        "    shr.u32 %r8, %r7, 2;\n",
+        "    and.b32 %r9, %r7, 3;\n",
+        "    shl.b32 %r9, %r9, 2;\n",
+        "    shl.b32 %r10, %r8, 2;\n",
+        "    shl.b32 %r11, %r8, 1;\n",
+        "    shl.b32 %r12, %r8, 5;\n",
+        "    add.u32 %r12, %r12, %r9;\n",
+    )));
+    assert!(ptx.contains(concat!(
+        "    mul.lo.u32 %r14, %r4, 136;\n",
+        "    mul.wide.u32 %rd3, %r1, %r14;\n",
+        "    add.u64 %rd3, %rd1, %rd3;\n",
+        "    mul.wide.u32 %rd14, %r7, 4;\n",
+        "    add.u64 %rd14, %rd14, 8;\n",
+    )));
     assert!(ptx.contains("mov.u32 %r13, %r6;"));
     assert!(ptx.contains("add.u32 %r13, %r13, 4;"));
 
     // Header `d` (`%h0` low 16b -> `cvt.f32.f16`), `scales_h` (`>> 16`), `scales_l`,
-    // super-block count (`ceil(k/256)`), full-block count (`k/256`), 136B stride,
-    // `dl = d * (ls - 32.0)`, and tail guard.
+    // full 6-bit scale decode (`ls_lo | ls_hi`, `dl = d * (ls - 32.0)`), and coalesced `qs`/`x`.
     assert!(ptx.contains("add.u32 %r4, %r3, 255;\n    shr.u32 %r4, %r4, 8;"));
     assert!(ptx.contains("shr.u32 %r5, %r3, 8;"));
-    assert!(ptx.contains("mul.lo.u32 %r14, %r4, 136;"));
     assert!(ptx.contains("mul.wide.u32 %rd4, %r13, 136;"));
     assert!(ptx.contains(concat!(
         "    ld.global.u32 %r14, [%rd4];\n",
@@ -77,20 +92,28 @@ fn iq4_xs_gemv_ptx_uses_four_warp_coalesced_loads_and_shared_lut() {
         "    cvt.f32.f16 %f1, %h0;\n",
         "    shr.u32 %r15, %r14, 16;\n",
         "    ld.global.u32 %r16, [%rd4+4];\n",
-    )));
-    assert!(ptx.contains("shl.b32 %r18, %r18, 4;\n    or.b32 %r17, %r17, %r18;"));
-    assert!(ptx.contains(concat!(
+        "    shr.u32 %r17, %r16, %r10;\n",
+        "    and.b32 %r17, %r17, 15;\n",
+        "    shr.u32 %r18, %r15, %r11;\n",
+        "    and.b32 %r18, %r18, 3;\n",
+        "    shl.b32 %r18, %r18, 4;\n",
+        "    or.b32 %r17, %r17, %r18;\n",
         "    cvt.rn.f32.u32 %f2, %r17;\n",
         "    sub.f32 %f2, %f2, 0f42000000;\n",
         "    mul.f32 %f2, %f1, %f2;\n",
     )));
-    assert!(ptx.contains("setp.lt.u32 %p3, %r13, %r5;\n    @!%p3 bra $L_iq_tail_x;"));
+    assert!(ptx.contains("add.u64 %rd5, %rd4, %rd14;\n    ld.global.u32 %r19, [%rd5];"));
+    assert!(ptx.contains(concat!(
+        "    shl.b32 %r20, %r13, 8;\n",
+        "    add.u32 %r20, %r20, %r12;\n",
+        "    setp.lt.u32 %p3, %r13, %r5;\n",
+        "    @!%p3 bra $L_iq_tail_x;\n",
+        "    mul.wide.u32 %rd6, %r20, 4;\n",
+        "    add.u64 %rd6, %rd2, %rd6;\n",
+        "    ld.global.v4.f32 {%f4, %f5, %f6, %f7}, [%rd6];\n",
+        "    ld.global.v4.f32 {%f8, %f9, %f10, %f11}, [%rd6+64];\n",
+    )));
     assert!(ptx.contains("fma.rn.f32 %f0, %f2, %f3, %f0;"));
-
-    // Coalesced qs + vectorized x loads.
-    assert!(ptx.contains("ld.global.u32 %r19, [%rd5];"));
-    assert!(ptx.contains("ld.global.v4.f32 {%f4, %f5, %f6, %f7}, [%rd6];"));
-    assert!(ptx.contains("ld.global.v4.f32 {%f8, %f9, %f10, %f11}, [%rd6+64];"));
 
     // Inner super-block loop uses shared LUT only (zero global codebook loads inside loop).
     let blk_start = ptx.find("$L_iq_blk:").expect("missing $L_iq_blk");
