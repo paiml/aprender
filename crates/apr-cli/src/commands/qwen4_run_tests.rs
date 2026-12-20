@@ -806,11 +806,25 @@ fn run_stream_evts(
     let (toks, text, _, _) = sess
         .generate_streaming(prompt, budget, Some(&mut buf))
         .expect("stream test generate");
-    let evts = String::from_utf8(buf)
+    let evts: Vec<serde_json::Value> = String::from_utf8(buf)
         .expect("utf8")
         .lines()
         .map(|l| serde_json::from_str(l).expect("ndjson"))
         .collect();
+    assert_eq!(
+        evts.len(),
+        toks.len(),
+        "event count must match token count: {evts:?}"
+    );
+    for (i, (&tid, e)) in toks.iter().zip(evts.iter()).enumerate() {
+        assert_eq!(e["event"], "token");
+        assert_eq!(e["index"], i as u64);
+        assert_eq!(
+            e["token_id"],
+            serde_json::Value::from(tid),
+            "event[{i}] token_id mismatch (kills drain token_id swap): {e:?}"
+        );
+    }
     (toks, text, evts)
 }
 
@@ -843,14 +857,18 @@ fn assert_pending_utf8_drain_and_eos_cases(
         .collect();
     assert_eq!(c1, txt1);
 
-    // R4 F2: EOS after 2 held partial bytes (<0xE4>, <0xB8>) with budget=4 -> 2 events
-    let (pr2, seq2) = ["2+2", "=", "a", "b", "c", "d"]
+    // R4 F2: EOS after 2 distinct held partial bytes (<0xE4>, <0xB8>) with budget=4 -> 2 events
+    let (pr2, seq2) = ["2+2", "=", "a", "b", "c", "d", "2=", "ab", "+="]
         .into_iter()
         .find_map(|pr| {
             let (s, _, _, _) = sess.generate(pr, 4).ok()?;
-            (s.len() >= 3 && s[2] != s[0] && s[2] != s[1]).then_some((pr, s))
+            (s.len() >= 3 && s[0] != s[1] && s[2] != s[0] && s[2] != s[1]).then_some((pr, s))
         })
-        .expect("need prompt with s[2] distinct from s[0..2] for 2-byte held EOS test");
+        .expect("need prompt with distinct s[0], s[1], s[2] for 2-byte held EOS test");
+    assert_ne!(
+        seq2[0], seq2[1],
+        "distinct held token_ids required to kill tail drain swap"
+    );
     let mut v2 = *default_vocab;
     v2[seq2[0] as usize] = "<0xE4>";
     v2[seq2[1] as usize] = "<0xB8>";
