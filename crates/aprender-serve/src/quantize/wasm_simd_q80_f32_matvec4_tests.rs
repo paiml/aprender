@@ -291,3 +291,79 @@ fn wasm_matvec4_dispatch_routes_q80_and_rejects_unhandled_or_zero_dims() {
     let mut out40 = vec![99.0f32; out_d];
     assert!(wasm_matvec4_dispatch::<Q4_0Fmt>(&w40, &act, (0, out_d), &mut out40).is_none());
 }
+
+#[test]
+fn qmat_matvec_routes_q8_0_and_skips_others() {
+    use crate::quantize::dequant::dequantize_q8_0_into;
+    use crate::qwen4_qmat::{QExperts, QMat};
+
+    for &cols in &[32usize, 64] {
+        let nb = cols / BLOCK_SIZE;
+        let x: Vec<f32> = (0..cols).map(|i| ((i % 19) as f32 - 9.0) * 0.125).collect();
+        for &rows in &[1usize, 2, 3, 4, 5, 6, 8] {
+            let w = build_q80_fixture(rows, nb);
+            let dims = [rows as u64, cols as u64];
+            let qm = QMat::new("test.q8_0", 8, &dims, &w).unwrap();
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            wasm_shim::reset_loads();
+            let got = qm.matvec(&x).unwrap();
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            assert!(
+                wasm_shim::load_count() > 0,
+                "QMat::matvec must route Q8_0 (rows={rows}, cols={cols}) to wasm_simd_q80_f32_matvec4"
+            );
+            let rb = nb * Q80_BLK_BYTES;
+            let mut row_buf = vec![0.0f32; cols];
+            for (r, &g) in got.iter().enumerate() {
+                dequantize_q8_0_into(&w[r * rb..(r + 1) * rb], &mut row_buf).unwrap();
+                let exp: f32 = row_buf.iter().zip(&x).map(|(&a, &b)| a * b).sum();
+                assert!(
+                    (g - exp).abs() < 1e-4,
+                    "rows={rows} cols={cols} r={r}: got={g} exp={exp}"
+                );
+            }
+        }
+    }
+
+    // QExperts slice for Q8_0 also routes through q80_f32_matvec4_into and matches expert(1) rows 2..4
+    let exp_w = build_q80_fixture(6, 2);
+    let x64: Vec<f32> = (0..64).map(|i| ((i % 13) as f32 - 6.0) * 0.125).collect();
+    let experts = QExperts::new("test.exp_q8", 8, &[3, 2, 64], &exp_w).unwrap();
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    wasm_shim::reset_loads();
+    let exp_out = experts.expert(1).unwrap().matvec(&x64).unwrap();
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    assert!(wasm_shim::load_count() > 0);
+    assert_eq!(exp_out.len(), 2);
+    let rb64 = 2 * Q80_BLK_BYTES;
+    let mut row64 = vec![0.0f32; 64];
+    for (local_r, &g) in exp_out.iter().enumerate() {
+        let global_r = 2 + local_r;
+        dequantize_q8_0_into(&exp_w[global_r * rb64..(global_r + 1) * rb64], &mut row64).unwrap();
+        let exp: f32 = row64.iter().zip(&x64).map(|(&a, &b)| a * b).sum();
+        assert!(
+            (g - exp).abs() < 1e-4,
+            "expert(1) row {local_r}: got={g} exp={exp}"
+        );
+    }
+
+    // Dtypes that reach and fall past the `self.dtype == Dtype::Q8_0` guard (Q5_K=13, Q6_K=14)
+    // must take the scalar fallback and NEVER invoke `wasm_simd_q80_f32_matvec4` (load_count == 0).
+    let (rows_k, cols_k) = (2usize, 256usize);
+    let dims_k = [rows_k as u64, cols_k as u64];
+    let x256: Vec<f32> = (0..cols_k).map(|i| (i as f32) * 0.01).collect();
+    for &(qtype, blk_bytes) in &[(13u32, 176usize), (14, 210)] {
+        let raw = vec![0u8; rows_k * blk_bytes];
+        let qm_other = QMat::new("test.other", qtype, &dims_k, &raw).unwrap();
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        wasm_shim::reset_loads();
+        let got_other = qm_other.matvec(&x256).unwrap();
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        assert_eq!(
+            wasm_shim::load_count(),
+            0,
+            "qtype={qtype} must fall past Q8_0 guard without hitting q80_f32_matvec4_into"
+        );
+        assert_eq!(got_other, vec![0.0f32; rows_k]);
+    }
+}
