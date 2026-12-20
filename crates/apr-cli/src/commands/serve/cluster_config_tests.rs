@@ -107,6 +107,7 @@ fn parse_cluster_peers_pins_valid_and_every_error_literal() {
         ("a:-1,b:9001", "a:-1"),
         ("a:,b:9001", "a:"),
         ("a: 9000,b:9001", "a: 9000"),
+        ("a:9000, b:abc,c:9001", "b:abc"),
     ] {
         let e = parse_cluster_peers(raw).expect_err("invalid port must fail");
         assert_eq!(e.exit_code_value(), 4, "{raw:?}");
@@ -159,6 +160,15 @@ fn parse_cluster_peers_pins_valid_and_every_error_literal() {
 fn enforce_cluster_for_serve_pins_none_conflict_valid_and_malformed() {
     let mut cfg = crate::commands::serve::ServerConfig::default();
     assert!(enforce_cluster_for_serve(&cfg).is_ok());
+    // S-B: cluster=None with tensor_parallel=Some(...) MUST return Ok(()) (kills checking tp before cluster.is_none()).
+    for tp_only in ["1", "auto", "0", ""] {
+        cfg.tensor_parallel = Some(tp_only.into());
+        assert!(
+            enforce_cluster_for_serve(&cfg).is_ok(),
+            "cluster=None with tp={tp_only:?} must return Ok(())"
+        );
+    }
+    cfg.tensor_parallel = None;
 
     // Valid 2-peer cluster (including boundary ports 1/65535 and tab/newline/NBSP trim) -> exit 14 (F2/B4).
     for raw in [
@@ -170,6 +180,7 @@ fn enforce_cluster_for_serve_pins_none_conflict_valid_and_malformed() {
         "a:9000\u{2003},b:9001\x0b",
         "a:9000\r,\u{0085}b:9001\u{3000}",
         "a1:2,a:12",
+        "a:9000,b:9000",
     ] {
         cfg.cluster = Some(raw.into());
         let two_err =
