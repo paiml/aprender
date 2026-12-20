@@ -463,7 +463,28 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
     let both_none_err = enforce_single_host_topology(&both_cfg, 2, None)
         .expect_err("tp+cluster with layers=None must fail closed exit 4");
     assert_eq!(both_none_err.exit_code_value(), 4);
-    assert!(both_none_err.to_string().contains("cannot combine"));
+    assert!(both_none_err
+        .to_string()
+        .contains("cannot combine --tp and --cluster in the same serve topology"));
+
+    // Default config (no --tp, no --cluster) MUST short-circuit to Ok(SingleDevice) across all 3 entry points
+    // (kills early-return condition -> false mutants at :48, :63, :73).
+    let default_cfg = crate::commands::serve::ServerConfig::default();
+    assert_eq!(
+        enforce_single_host_topology(&default_cfg, 2, Some(0))
+            .expect("default config must short-circuit before 0-layer check"),
+        ServeTopologyPlan::SingleDevice
+    );
+    assert_eq!(
+        enforce_from_registry_result(&default_cfg, Err("registry down".into()), None)
+            .expect("default config must short-circuit before registry error"),
+        ServeTopologyPlan::SingleDevice
+    );
+    assert_eq!(
+        enforce_for_serve(&default_cfg)
+            .expect("default config must short-circuit in enforce_for_serve"),
+        ServeTopologyPlan::SingleDevice
+    );
 
     let parsed_tp0 = TestServeCli::try_parse_from(["serve", "run", &tmp_str, "--tp", "0"])
         .expect("parse --tp 0");
