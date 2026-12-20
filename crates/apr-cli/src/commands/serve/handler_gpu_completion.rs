@@ -372,50 +372,11 @@ fn print_gpu_server_banner(bind_addr: &str) {
 ///
 /// Uses realizar's full inference API for text generation, streaming, and batch inference.
 /// Measured throughput against Ollama lives in `docs/BEATS.md`, not here.
-#[cfg(feature = "inference")]
-async fn qwen4_complete_handler(
-    axum::extract::State(s): axum::extract::State<
-        std::sync::Arc<std::sync::Mutex<crate::commands::qwen4_run::Qwen4CpuSession>>,
-    >,
-    axum::Json(req): axum::Json<serde_json::Value>,
-) -> axum::response::Response {
-    use axum::{http::StatusCode, response::IntoResponse, Json};
-    let prompt = req
-        .get("prompt")
-        .and_then(|v| v.as_str())
-        .or_else(|| req.get("messages")?.as_array()?.last()?.get("content")?.as_str())
-        .unwrap_or("");
-    let max_tokens = req.get("max_tokens").and_then(|v| v.as_u64()).unwrap_or(32) as usize;
-    let Ok(mut g) = s.lock() else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": "lock poisoned"}))).into_response();
-    };
-    match g.generate(prompt, max_tokens) {
-        Ok((toks, text, p_n, _)) => Json(serde_json::json!({
-            "choices": [{"index": 0, "text": text, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": p_n, "completion_tokens": toks.len(), "total_tokens": p_n + toks.len()}
-        })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
-    }
-}
-
-/// #9100: serve a `qwen4exp` split/single GGUF via `Qwen4SplitReader` + `Qwen4CpuRunner`.
+/// #9100 / FUJ-11b: serve a `qwen4exp` split/single GGUF via `Qwen4SplitReader` + `Qwen4CpuRunner`
+/// with real OpenAI SSE streaming, honest model ID, and Prometheus `/metrics` SLOs.
 #[cfg(feature = "inference")]
 pub(crate) fn build_qwen4_router(model_path: &Path, config: &ServerConfig) -> Result<axum::Router> {
-    use axum::{routing::{get, post}, Json, Router};
-    use std::sync::{Arc, Mutex};
-    if config.wants_accelerator() {
-        config.refuse_unengaged_accelerator(
-            "No CUDA forward for architecture 'qwen4exp' yet (#8079); re-run with --no-gpu",
-        )?;
-    }
-    let session = crate::commands::qwen4_run::Qwen4CpuSession::open(model_path)
-        .map_err(|e| CliError::ModelLoadFailed(e.to_string()))?;
-    let shared = Arc::new(Mutex::new(session));
-    Ok(Router::new()
-        .route("/health", get(|| async { Json(serde_json::json!({"status": "ok", "backend": "cpu", "architecture": "qwen4exp"})) }))
-        .route("/v1/completions", post(qwen4_complete_handler))
-        .route("/v1/chat/completions", post(qwen4_complete_handler))
-        .with_state(shared))
+    super::qwen4_serve::build_qwen4_router(model_path, config)
 }
 
 #[cfg(feature = "inference")]
