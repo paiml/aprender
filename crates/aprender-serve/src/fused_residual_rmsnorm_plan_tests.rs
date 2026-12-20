@@ -126,25 +126,50 @@ fn layer_norm_gpu_call_site_uses_typed_plan_and_records_graph_launch() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let src = std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layer_norm_gpu.rs"))
         .expect("read layer_norm_gpu.rs");
-    let code: String = src
+    let fn_start = src
+        .find("pub fn batched_fused_residual_rmsnorm_into(")
+        .expect("batched_fused_residual_rmsnorm_into present");
+    let fn_tail = &src[fn_start..];
+    let plan_start = fn_tail
+        .find("let plan = crate::fused_residual_rmsnorm_plan::plan_batched_fused_residual_rmsnorm(")
+        .expect("plan call present");
+    let end_rel = fn_tail[plan_start..]
+        .find("\n    }\n")
+        .expect("fn closing brace");
+    let actual: Vec<&str> = fn_tail[plan_start..plan_start + end_rel]
         .lines()
-        .map(|l| l.split("//").next().unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join("\n");
-    for required in [
-        "plan_batched_fused_residual_rmsnorm(",
-        "ResidualInPtr(residual.as_ptr())",
-        "AddInPtr(input.as_ptr())",
-        "ResidualOutPtr(residual_out.as_ptr())",
-        "NormedOutPtr(normed_out.as_ptr())",
-        "GammaPtr(gamma_ptr)",
-        "as_kernel_arg_ptrs(&mut args)",
-        "maybe_record_launch(self.graph_recording,",
+        .map(|l| l.split("//").next().unwrap_or("").trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+
+    // Verbatim pin of the entire planner + grid_2d + as_kernel_arg_ptrs + launch + graph-record
+    // block: swapping hidden_size/batch_size, grid.0/grid.1, block.0/block.1, or any arg fails CI.
+    let expected = vec![
+        "let plan = crate::fused_residual_rmsnorm_plan::plan_batched_fused_residual_rmsnorm(",
+        "crate::fused_residual_rmsnorm_plan::ResidualInPtr(residual.as_ptr()),",
+        "crate::fused_residual_rmsnorm_plan::AddInPtr(input.as_ptr()),",
+        "crate::fused_residual_rmsnorm_plan::ResidualOutPtr(residual_out.as_ptr()),",
+        "crate::fused_residual_rmsnorm_plan::NormedOutPtr(normed_out.as_ptr()),",
+        "crate::fused_residual_rmsnorm_plan::GammaPtr(gamma_ptr),",
+        "gamma_len,",
+        "hidden_size,",
+        "batch_size,",
+        ")",
+        ".map_err(|e| GpuError::InvalidLaunchConfig(e.to_string()))?;",
+        "let config = LaunchConfig::grid_2d(plan.grid.0, plan.grid.1, plan.block.0, plan.block.1);",
+        "let mut args = plan.arg_data;",
+        "let mut arg_ptrs = crate::fused_residual_rmsnorm_plan::as_kernel_arg_ptrs(&mut args);",
+        "unsafe {",
+        "self.stream",
+        ".launch_kernel(module, kernel_name, &config, &mut arg_ptrs)?;",
+        "}",
+        "crate::fused_residual_rmsnorm_plan::maybe_record_launch(self.graph_recording, || {",
+        "let module = self.modules.get_mut(&cache_key).expect(\"module exists\");",
+        "let func = module.get_function(kernel_name)?;",
         "self.record_kernel_launch(func, &config, &plan.arg_data);",
-    ] {
-        assert!(
-            code.contains(required),
-            "layer_norm_gpu.rs non-comment code must contain `{required}`"
-        );
-    }
+        "Ok::<(), GpuError>(())",
+        "})?;",
+        "Ok(())",
+    ];
+    assert_eq!(actual, expected);
 }
