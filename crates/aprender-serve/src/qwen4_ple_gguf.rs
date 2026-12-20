@@ -524,9 +524,10 @@ mod tests {
 
     #[test]
     fn ple_row_cache_hits_on_repeated_ngrams_clears_on_reset_and_caps_size() {
+        assert_eq!(PLE_ROW_CACHE_MAX_ROWS, 512);
         assert!(can_cache_ple_row(0));
-        assert!(can_cache_ple_row(PLE_ROW_CACHE_MAX_ROWS - 1));
-        assert!(!can_cache_ple_row(PLE_ROW_CACHE_MAX_ROWS));
+        assert!(can_cache_ple_row(511));
+        assert!(!can_cache_ple_row(512));
 
         let (c, h, k, ch, rows, rw, e, eps) = (2, 4, 3, 8, 32usize, 32usize, 64usize, 1e-6f32);
         let cfg = NgramConfig {
@@ -584,6 +585,11 @@ mod tests {
             .step(&r, &w, &hid1, &[5])
             .expect("repeated (5,5) n-gram must hit in-memory row_cache");
         assert_eq!(cached_out.len(), ch);
+
+        // Driving commit_fetched_rows past 512 enforces the live 512-row cap (kills removing cap check).
+        let extra: Vec<(i64, Vec<f32>)> = (1000..1600).map(|id| (id, vec![0.0; rw])).collect();
+        st.commit_fetched_rows(extra);
+        assert_eq!(st.row_cache.len(), 512);
 
         // reset() clears row_cache so subsequent step against truncated shard fails cleanly.
         st.reset();
