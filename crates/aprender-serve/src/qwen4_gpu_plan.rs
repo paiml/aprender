@@ -50,9 +50,22 @@ pub(crate) struct F32InputPtr(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[rustfmt::skip]
 pub(crate) struct F32OutPtr(pub u64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[rustfmt::skip]
+pub(crate) struct Q8WeightPtr(pub u64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[rustfmt::skip]
+pub(crate) struct KDim(pub u32);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[rustfmt::skip]
+pub(crate) struct NDim(pub u32);
 #[rustfmt::skip]
 pub(crate) fn lm_head_bf16_kernel_args(w_bf16: &mut Bf16WeightPtr, x_in: &mut F32InputPtr, logits_out: &mut F32OutPtr) -> [*mut std::ffi::c_void; 3] {
     [(&raw mut w_bf16.0).cast(), (&raw mut x_in.0).cast(), (&raw mut logits_out.0).cast()]
+}
+#[rustfmt::skip]
+pub(crate) fn q8_gemv1_kernel_args(w: &mut Q8WeightPtr, x: &mut F32InputPtr, y: &mut F32OutPtr, k: &mut KDim, n: &mut NDim) -> [*mut std::ffi::c_void; 5] {
+    [(&raw mut w.0).cast(), (&raw mut x.0).cast(), (&raw mut y.0).cast(), (&raw mut k.0).cast(), (&raw mut n.0).cast()]
 }
 #[rustfmt::skip]
 pub(crate) fn exec_step_and_read<T, E>(launch_sync: Result<(), E>, read: impl FnOnce() -> Result<T, E>, steps: &mut u64) -> Result<T, E> { launch_sync?; let out = read()?; *steps += 1; Ok(out) }
@@ -144,6 +157,24 @@ pub(crate) fn plan_lm_head_step(vocab: usize, hidden: usize, x_len: usize, w_is_
     let want = v_u.checked_mul(h_u).and_then(|n| n.checked_mul(2)).ok_or_else(|| "LM-head BF16 size overflow".to_string())? as usize;
     if w_bytes < want { return Err("resident LM-head weight buffer shorter than expected".into()); }
     Ok((v_u, h_u))
+}
+#[rustfmt::skip]
+pub(crate) fn supports_q8_matvec_spec(qtype: u32, dims: &[u64], x_len: usize) -> bool {
+    let [n, k] = *dims else { return false };
+    qtype == 8 && n > 0 && k > 0 && k == x_len as u64 && k % 32 == 0
+        && u32::try_from(n).is_ok()
+        && u32::try_from(k).ok().and_then(|ku| (ku / 32).checked_mul(34)).is_some()
+}
+#[rustfmt::skip]
+pub(crate) fn plan_q8_matvec(dims: &[u64], x_len: usize, w_is_q8: bool, w_bytes: usize) -> Result<(u32, u32), String> {
+    if !w_is_q8 { return Err("Q8_0 matvec GPU requires Q8_0 weight".into()); }
+    let [n, k] = *dims else { return Err("Q8_0 matvec requires 2D weight".into()) };
+    if n == 0 || k == 0 || k % 32 != 0 || k != x_len as u64 { return Err("Q8_0 matvec dim or input length mismatch".into()); }
+    let (n_u, k_u) = (to_u32_dim(usize::try_from(n).map_err(|_| "n overflows usize".to_string())?, "n")?, to_u32_dim(x_len, "k")?);
+    let row_b = (k_u / 32).checked_mul(34).ok_or_else(|| "Q8_0 row_bytes overflow".to_string())?;
+    let want = (n_u as usize).checked_mul(row_b as usize).ok_or_else(|| "Q8_0 weight size overflow".to_string())?;
+    if w_bytes < want { return Err("resident Q8_0 weight buffer shorter than expected".into()); }
+    Ok((k_u, n_u))
 }
 #[rustfmt::skip]
 pub(crate) fn select_qsa_layer<'a, B, S>(blocks: &'a [B], caches: &'a [Option<S>], il: usize) -> Result<(&'a B, &'a S), String> {
