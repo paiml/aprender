@@ -1,0 +1,97 @@
+//! Unit tests for `dockerfile_verifier` (PV-ENT-09a).
+
+use super::*;
+
+const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[test]
+fn valid_multistage_scratch_and_arg_expanded_dockerfiles_pass() {
+    let multi = format!(
+        "# header\nARG B=alpine\nARG BASE=debian:12@sha256:{SHA}\n\
+         FROM --platform=linux/amd64 $BASE AS builder\n\
+         RUN echo ok \\\n  && echo done\n\
+         FROM builder\nUSER 1000:1000\n"
+    );
+    let r = verify_dockerfile(&multi);
+    assert!(r.passed && r.violations.is_empty(), "{r:?}");
+
+    let braced =
+        format!("ARG IMG=debian:12\nARG DIG={SHA}\nFROM ${{IMG}}@sha256:${{DIG}}\nUSER app\n");
+    assert!(verify_dockerfile(&braced).passed);
+
+    let scratch = "FROM scratch\nUSER 65532\n";
+    assert!(verify_dockerfile(scratch).passed);
+
+    let trailing_bs = format!("FROM debian:12@sha256:{SHA}\nUSER app\\");
+    assert!(verify_dockerfile(&trailing_bs).passed);
+
+    let utf8_user = format!("FROM debian:12@sha256:{SHA}\n# comment é\nUSER café\n");
+    assert!(verify_dockerfile(&utf8_user).passed);
+}
+
+#[test]
+fn rejects_missing_or_unpinned_from_and_bad_sha256_digests() {
+    let empty = verify_dockerfile("# only comments\n\n");
+    assert!(!empty.passed);
+    assert_eq!(empty.violations, vec!["missing FROM instruction"]);
+
+    let bare_from = verify_dockerfile("FROM\nUSER 1000\n");
+    assert!(!bare_from.passed);
+    assert!(bare_from
+        .violations
+        .iter()
+        .any(|v| v.contains("missing base image")));
+
+    let cases = [
+        "FROM ubuntu:24.04\nUSER 1000\n",
+        "FROM ubuntu:latest\nUSER 1000\n",
+        "FROM @sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nUSER 1000\n",
+        "FROM debian:12@sha256:deadbeef\nUSER 1000\n",
+        "FROM debian:12@sha256:0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF\nUSER 1000\n",
+        "FROM debian:12@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg\nUSER 1000\n",
+        "ARG IMG=debian:12\nFROM ${IMG\nUSER 1000\n",
+    ];
+    for df in cases {
+        let r = verify_dockerfile(df);
+        assert!(!r.passed, "must reject: {df}");
+        assert!(
+            r.violations.iter().any(|v| v.contains("unpinned FROM")),
+            "{r:?}"
+        );
+    }
+}
+
+#[test]
+fn rejects_missing_root_numeric_zero_and_prefix_shadowed_arg_users() {
+    let cases = [
+        format!("FROM debian:12@sha256:{SHA}\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER root\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER ROOT:root\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER 0\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER 0:1000\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER 00\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER 0000:0\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER :1000\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER $UNSET_USER\n"),
+        // Prefix-shadowing regression cases: $U must NOT substitute inside $UID, $UID must NOT substitute inside $UIDX.
+        format!("ARG U=1000\nFROM debian:12@sha256:{SHA}\nUSER $UID\n"),
+        format!("ARG UID=0\nFROM debian:12@sha256:{SHA}\nUSER $UIDX\n"),
+        format!("ARG U=1000\nARG UID=0\nFROM debian:12@sha256:{SHA}\nUSER $UID\n"),
+        format!("ARG U=1000\nFROM debian:12@sha256:{SHA}\nUSER ${{UID}}\n"),
+        // USER in stage 1 does NOT carry over to stage 2.
+        format!("FROM debian:12@sha256:{SHA} AS s1\nUSER 1000\nFROM s1\n"),
+    ];
+    for df in cases {
+        let r = verify_dockerfile(&df);
+        assert!(!r.passed, "must reject: {df}");
+        assert_eq!(
+            r.violations,
+            vec!["final stage missing non-root USER"],
+            "{df}"
+        );
+    }
+
+    // Valid ARG USER expansion passes.
+    let ok_arg = format!("ARG U=\"1000\"\nFROM debian:12@sha256:{SHA}\nUSER $U\n");
+    assert!(verify_dockerfile(&ok_arg).passed);
+}

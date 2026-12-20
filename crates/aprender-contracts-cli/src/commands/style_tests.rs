@@ -19,7 +19,11 @@ fn pv1_wire_all_styles_scaffold_and_validate_roundtrip() {
         };
         run(&StyleArgs { action: scaffold }).expect("scaffold succeeds");
         run(&StyleArgs {
-            action: StyleAction::Validate { style, file: out },
+            action: StyleAction::Validate {
+                style,
+                file: out,
+                artifact: None,
+            },
         })
         .expect("validate succeeds");
     }
@@ -42,6 +46,7 @@ fn pv1_wire_unknown_style_and_invalid_yaml_fail_closed() {
         action: StyleAction::Validate {
             style: "cli".into(),
             file: incomplete,
+            artifact: None,
         },
     })
     .expect_err("missing sections must fail");
@@ -53,6 +58,7 @@ fn pv1_wire_unknown_style_and_invalid_yaml_fail_closed() {
         action: StyleAction::Validate {
             style: "cli".into(),
             file: not_map,
+            artifact: None,
         },
     })
     .expect_err("non-mapping must fail");
@@ -81,4 +87,46 @@ fn pv1_wire_scaffold_refuses_to_overwrite_existing_file() {
     );
     let after = std::fs::read_to_string(&existing).expect("read existing file");
     assert_eq!(after, sentinel, "existing file must remain untouched");
+}
+
+#[test]
+fn pv_ent_09a_style_validate_verifies_dockerfile_artifact() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let contract = dir.path().join("docker.yaml");
+    std::fs::write(
+        &contract,
+        "metadata:\n  id: docker-v1\n  kind: dockerfile\nbase_pin:\n  digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nnon_root_user:\n  uid: 1000\nfalsification_tests:\n  - id: F-DF-001\n    prediction: unpinned base fails\n",
+    )
+    .expect("write contract");
+
+    let good = dir.path().join("Dockerfile.good");
+    std::fs::write(
+        &good,
+        "FROM debian:12@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nUSER 1000\n",
+    )
+    .expect("write good");
+    run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "dockerfile".into(),
+            file: contract.clone(),
+            artifact: Some(good),
+        },
+    })
+    .expect("valid Dockerfile artifact must pass");
+
+    let bad = dir.path().join("Dockerfile.bad");
+    std::fs::write(&bad, "FROM ubuntu:latest\nUSER root\n").expect("write bad");
+    let err = run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "dockerfile".into(),
+            file: contract,
+            artifact: Some(bad),
+        },
+    })
+    .expect_err("unpinned root Dockerfile artifact must fail");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("unpinned FROM") && msg.contains("non-root USER"),
+        "{msg}"
+    );
 }
