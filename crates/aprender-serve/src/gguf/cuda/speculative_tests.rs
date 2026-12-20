@@ -195,25 +195,34 @@ fn test_ccg_20a_run_spec_step_self_greedy_eos_and_stop_token_no_bias() {
     // 1. Greedy partial accept + exact rollback sequence [snapshot=2, snapshot+num_accepted=4].
     let mut st = SpecState::from_prompt(&[1, 2, 3], 0);
     let mut be = MockSpec::from_ids(2, &[4, 5, 6, 4, 7]);
-    assert!(run_spec_step(&mut be, None, &mut st, &cfg_g, 3).expect("greedy"));
+    assert!(st.run_step(&mut be, None, &cfg_g, 3).expect("greedy"));
     assert_eq!(st.tokens, vec![1, 2, 3, 4, 7]);
     assert_eq!(be.rollbacks, vec![2, 4]);
+
+    // 1b. Greedy [a, b] -> target verifies a then EOS at pos 1: emits [a, EOS] and halts.
+    let mut st_ge = SpecState::from_prompt(&[1, 2], 0);
+    let mut be_ge = MockSpec::from_ids(1, &[4, 5, 4, 9]);
+    assert!(!st_ge.run_step(&mut be_ge, None, &cfg_g, 2).expect("ge"));
+    assert_eq!(st_ge.tokens, vec![1, 2, 4, 9]);
+    assert_eq!(be_ge.rollbacks, vec![1, 2]);
 
     // 2. Draft EOS break at i == 1 (only 1 draft proposed) and i == 0 (immediate stop + rollback).
     let mut st_eos = SpecState::from_prompt(&[1, 2], 0);
     let mut be_eos = MockSpec::from_ids(1, &[4, 9, 4]);
-    assert!(run_spec_step(&mut be_eos, None, &mut st_eos, &cfg_g, 4).expect("eos1"));
+    assert!(st_eos.run_step(&mut be_eos, None, &cfg_g, 4).expect("eos1"));
     assert_eq!(st_eos.stats.drafts, 1);
     assert_eq!(be_eos.rollbacks, vec![1, 2]);
 
     let mut st_eos0 = SpecState::from_prompt(&[1, 2], 0);
     let mut be_eos0 = MockSpec::from_ids(1, &[9]);
-    assert!(!run_spec_step(&mut be_eos0, None, &mut st_eos0, &cfg_g, 4).expect("eos0"));
+    assert!(!st_eos0
+        .run_step(&mut be_eos0, None, &cfg_g, 4)
+        .expect("eos0"));
     assert_eq!(st_eos0.tokens, vec![1, 2, 9]);
     assert_eq!(be_eos0.rollbacks, vec![1]);
 
-    // 3. temp > 0 stop-token on residual rejection at draft #0 MUST stop immediately
-    //    (returns Ok(false), num_accepted==0, rollback [1, 1], zero fallback redraws).
+    // 3. temp > 0 stop-token on residual rejection at draft #0 MUST emit stop token and halt
+    //    immediately (returns Ok(false), num_accepted==0, rollback [1, 1], zero fallback redraws).
     let cfg_s = QuantizedGenerateConfig {
         temperature: 1.0,
         top_k: 0,
@@ -223,9 +232,11 @@ fn test_ccg_20a_run_spec_step_self_greedy_eos_and_stop_token_no_bias() {
     };
     let mut st_stop = SpecState::from_prompt(&[0, 0], 7);
     let mut be_stop = MockSpec::from_logits(1, vec![vec![20.0, -20.0], vec![-20.0, 20.0]]);
-    assert!(!run_spec_step(&mut be_stop, None, &mut st_stop, &cfg_s, 1).expect("stop"));
+    assert!(!st_stop
+        .run_step(&mut be_stop, None, &cfg_s, 1)
+        .expect("stop"));
     assert_eq!(be_stop.logit_calls, 2, "must not run a 3rd fallback pass");
-    assert_eq!(st_stop.tokens, vec![0, 0]);
+    assert_eq!(st_stop.tokens, vec![0, 0, 1]);
     assert_eq!(be_stop.rollbacks, vec![1, 1]);
 }
 
@@ -258,7 +269,9 @@ fn test_ccg_20a_run_spec_step_draft_model_temp_gt_0_determinism_and_rollbacks() 
                 vec![-20.0, -20.0, 20.0, -20.0], // verify 1 -> rejects 1, residual 2
             ],
         );
-        let more = run_spec_step(&mut target, Some(&mut draft), &mut st, &cfg, 2).expect("ok");
+        let more = st
+            .run_step(&mut target, Some(&mut draft), &cfg, 2)
+            .expect("ok");
         (
             more,
             st.tokens,

@@ -206,8 +206,6 @@ fn run_headless_apr(
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(all(feature = "inference", feature = "cuda"))]
 fn run_headless_real(config: CbtopConfig) -> Result<()> {
-    use realizar::gguf::QuantizedGenerateConfig;
-
     // PAR-073: Disable CUDA graphs BEFORE model load for per-brick profiling
     // CUDA graph replay bypasses timing code, so we must use the non-graphed path
     // The OnceLock in cuda.rs checks this env var on first forward pass
@@ -272,7 +270,7 @@ fn run_headless_real(config: CbtopConfig) -> Result<()> {
         )
     })?;
 
-    let gen_config = cbtop_gen_config(config.temperature);
+    let gen_config = cbtop_gen_config(&config);
 
     // Phase 1: Warmup inference
     eprintln!("cbtop: Warmup ({} iterations)...", config.warmup);

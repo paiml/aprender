@@ -114,13 +114,12 @@ fn softmax_temp(logits: &[f32], temp: f32) -> Result<Vec<f32>> {
         .iter()
         .map(|&x| x / temp)
         .fold(f32::NEG_INFINITY, f32::max);
-    let mut p: Vec<f32> = logits.iter().map(|&x| (x / temp - m).exp()).collect();
+    let p: Vec<f32> = logits.iter().map(|&x| (x / temp - m).exp()).collect();
     let s: f32 = p.iter().sum();
     if !(s > 0.0 && s.is_finite()) {
         return Err(InvCfg("degenerate softmax".into()));
     }
-    p.iter_mut().for_each(|v| *v /= s);
-    Ok(p)
+    Ok(p.into_iter().map(|v| v / s).collect())
 }
 
 fn sample_cdf(probs: &[f32], u: f32) -> u32 {
@@ -144,14 +143,11 @@ fn verify_pos(d: u32, ql: &[f32], dp: &[f32], t: f32, u: (f32, f32)) -> Result<(
     if u.0.clamp(0.0, 1.0 - f32::EPSILON) < acc {
         return Ok((true, d));
     }
-    let mut r = vec![0.0; q.len()];
-    for (i, &a) in q.iter().enumerate() {
-        r[i] = (a - at(dp, i)).max(0.0);
-    }
+    let r: Vec<f32> = (0..q.len()).map(|i| (q[i] - at(dp, i)).max(0.0)).collect();
     let s: f32 = r.iter().sum();
     if s > 0.0 && s.is_finite() {
-        r.iter_mut().for_each(|v| *v /= s);
-        return Ok((false, sample_cdf(&r, u.1)));
+        let rn: Vec<f32> = r.into_iter().map(|v| v / s).collect();
+        return Ok((false, sample_cdf(&rn, u.1)));
     }
     Ok((false, sample_cdf(&q, u.1)))
 }
@@ -258,57 +254,55 @@ impl SpecState {
         be.rollback(snap);
         Ok((drafts, probs))
     }
-}
-
-/// Core self- and draft-model speculative round shared by CUDA runtime and unit tests.
-fn run_spec_step<'a>(
-    target: &mut (dyn SpecBackend + 'a),
-    mut draft: Option<&mut (dyn SpecBackend + 'a)>,
-    state: &mut SpecState,
-    config: &QuantizedGenerateConfig,
-    k: usize,
-) -> Result<bool> {
-    let t_snap = target.snapshot();
-    let d_snap = draft.as_ref().map_or(0, |d| d.snapshot());
-    let (drafts, probs) = match draft.as_mut() {
-        Some(d) => state.draft_round(&mut **d, config, k)?,
-        None => state.draft_round(&mut *target, config, k)?,
-    };
-    if drafts.is_empty() {
-        return Ok(false);
-    }
-    state.stats.drafts += drafts.len();
-    let (mut num_accepted, mut hit_stop, temp) = (0usize, false, config.temperature);
-    for (i, &tok) in drafts.iter().enumerate() {
-        let (input, pos) = (step_input(&drafts, i, state.last_token), state.position + i);
-        let (ok, verified) = if temp == 0.0 {
-            let v = target.fwd_id(input, pos)?;
-            (v == tok, v)
-        } else {
-            let dp = probs.get(i).map_or(&[][..], Vec::as_slice);
-            let u = (state.next_u(), state.next_u());
-            verify_pos(tok, &target.fwd_logits(input, pos)?, dp, temp, u)?
+    /// Core self- and draft-model speculative round shared by CUDA runtime and unit tests.
+    fn run_step<'a>(
+        &mut self,
+        tgt: &mut (dyn SpecBackend + 'a),
+        mut dft: Option<&mut (dyn SpecBackend + 'a)>,
+        cfg: &QuantizedGenerateConfig,
+        k: usize,
+    ) -> Result<bool> {
+        let (ts, ds) = (tgt.snapshot(), dft.as_ref().map_or(0, |d| d.snapshot()));
+        let (drafts, probs) = match dft.as_mut() {
+            Some(d) => self.draft_round(&mut **d, cfg, k)?,
+            None => self.draft_round(&mut *tgt, cfg, k)?,
         };
-        if ok || !config.stop_tokens.contains(&verified) {
-            if let Some(d) = draft.as_mut() {
-                d.fwd_logits(input, pos)?;
+        if drafts.is_empty() {
+            return Ok(false);
+        }
+        self.stats.drafts += drafts.len();
+        let (mut num_accepted, mut hit_stop, temp) = (0usize, false, cfg.temperature);
+        for (i, &tok) in drafts.iter().enumerate() {
+            let (input, pos) = (step_input(&drafts, i, self.last_token), self.position + i);
+            let (ok, verified) = if temp == 0.0 {
+                let v = tgt.fwd_id(input, pos)?;
+                (v == tok, v)
+            } else {
+                let dp = probs.get(i).map_or(&[][..], Vec::as_slice);
+                let u = (self.next_u(), self.next_u());
+                verify_pos(tok, &tgt.fwd_logits(input, pos)?, dp, temp, u)?
+            };
+            self.tokens.push(verified);
+            if ok || !cfg.stop_tokens.contains(&verified) {
+                if let Some(d) = dft.as_mut() {
+                    d.fwd_logits(input, pos)?;
+                }
+                num_accepted += 1;
+            } else {
+                hit_stop = true;
             }
-            state.tokens.push(verified);
-            num_accepted += 1;
-        } else {
-            hit_stop = true;
+            if !ok {
+                break;
+            }
         }
-        if !ok {
-            break;
+        self.stats.batches += 1;
+        self.advance(num_accepted);
+        tgt.rollback(ts + num_accepted);
+        if let Some(d) = dft {
+            d.rollback(ds + num_accepted);
         }
+        Ok(!hit_stop)
     }
-    state.stats.batches += 1;
-    state.advance(num_accepted);
-    target.rollback(t_snap + num_accepted);
-    if let Some(d) = draft {
-        d.rollback(d_snap + num_accepted);
-    }
-    Ok(!hit_stop)
 }
 
 impl OwnedQuantizedModelCuda {
@@ -373,7 +367,7 @@ impl OwnedQuantizedModelCuda {
         let decode_start = Instant::now();
         while state.tokens.len() - prompt.len() < config.max_tokens {
             let mut be = CudaSpec(self, &mut sc);
-            if !run_spec_step(&mut be, None, &mut state, config, speculation_k)? {
+            if !state.run_step(&mut be, None, config, speculation_k)? {
                 break;
             }
         }
@@ -463,7 +457,7 @@ impl OwnedQuantizedModelCuda {
         while state.tokens.len() - prompt.len() < config.max_tokens {
             let mut tb = CudaSpec(self, &mut target);
             let mut db = CudaSpec(draft_model, &mut draft);
-            if !run_spec_step(&mut tb, Some(&mut db), &mut state, config, speculation_k)? {
+            if !state.run_step(&mut tb, Some(&mut db), config, speculation_k)? {
                 break;
             }
         }

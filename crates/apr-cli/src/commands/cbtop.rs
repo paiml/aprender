@@ -100,8 +100,9 @@ pub struct CbtopConfig {
 }
 
 #[cfg(feature = "inference")]
-fn cbtop_gen_config(t: f32) -> realizar::gguf::QuantizedGenerateConfig {
+fn cbtop_gen_config(config: &CbtopConfig) -> realizar::gguf::QuantizedGenerateConfig {
     let mut c = realizar::gguf::QuantizedGenerateConfig::default();
+    let t = config.temperature;
     (c.max_tokens, c.temperature, c.top_k, c.top_p) = (32, t, usize::from(t == 0.0), 1.0);
     c
 }
@@ -412,6 +413,12 @@ pub fn run(config: CbtopConfig) -> Result<()> {
             "cbtop requires at least 1 measurement iteration (--iterations 0 measures nothing: \
              every brick would report 0.0µs and score a perfect 100/A)"
                 .to_string(),
+        ));
+    }
+
+    if config.concurrent > 1 && config.temperature != 0.0 {
+        return Err(CliError::ValidationFailed(
+            "cbtop --temperature > 0 is unsupported with --concurrent > 1".to_string(),
         ));
     }
 

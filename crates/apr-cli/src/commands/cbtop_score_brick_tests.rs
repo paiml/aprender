@@ -114,11 +114,27 @@ fn test_ccg_20a_cbtop_temperature_cli_and_gen_config() {
         }
         _ => panic!("Expected Cbtop command"),
     }
+    // Concurrent batch mode (>1) uses raw forward_cuda without sampling: must refuse temp>0.
+    let bad = run(CbtopConfig {
+        concurrent: 4,
+        temperature: 0.7,
+        iterations: 1,
+        ..Default::default()
+    });
+    assert!(bad.is_err(), "concurrent>1 with temp>0 must fail closed");
+    // Pin caller wiring in gguf.rs so reverting to cbtop_gen_config(0.0) goes red.
+    assert!(
+        include_str!("gguf.rs").contains("cbtop_gen_config(&config)"),
+        "gguf.rs must pass &config to cbtop_gen_config"
+    );
     #[cfg(feature = "inference")]
     {
-        let g0 = cbtop_gen_config(0.0);
+        let g0 = cbtop_gen_config(&CbtopConfig::default());
         assert_eq!((g0.temperature, g0.top_k, g0.top_p), (0.0, 1, 1.0));
-        let g7 = cbtop_gen_config(0.7);
+        let g7 = cbtop_gen_config(&CbtopConfig {
+            temperature: 0.7,
+            ..Default::default()
+        });
         assert_eq!((g7.temperature, g7.top_k, g7.top_p), (0.7, 0, 1.0));
     }
 }
