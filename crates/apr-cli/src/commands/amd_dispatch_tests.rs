@@ -249,7 +249,10 @@ fn check_run_backend_wires_case_insensitive_rocm_and_hip_fail_closed() {
     let env_err = crate::check_run_backend_with_registry(Some("rocm"), Ok(&radv_only), &mut sink)
         .expect_err("malformed APR_AMD_GCN_ARCH must fail with exit 4");
     assert_eq!(env_err.exit_code_value(), 4);
-    assert!(env_err.to_string().contains("invalid AMD gcnArchName"));
+    assert_eq!(
+        env_err.to_string(),
+        "Invalid input: invalid AMD gcnArchName \"gfx9/../evil\""
+    );
     let env_reg_err =
         crate::check_run_backend_with_registry(Some("rocm"), Err("bad".into()), &mut sink)
             .expect_err("malformed APR_AMD_GCN_ARCH must fail with exit 4 even if registry errs");
@@ -292,4 +295,47 @@ fn check_run_backend_wires_case_insensitive_rocm_and_hip_fail_closed() {
     crate::check_run_backend_with_registry(None, Ok(&radv_only), &mut none_out)
         .expect("none banner");
     assert!(none_out.is_empty());
+
+    // Self-subprocess test of production check_run_backend(Some("rocm")) with a fresh process OnceLock:
+    // kills both `&mut stderr() -> &mut sink()` AND `registry::current() -> Err(...)` mutants.
+    let fix = std::env::temp_dir().join(format!("apr-fuj14b-hip-{}.json", std::process::id()));
+    std::fs::write(
+        &fix,
+        r#"{"schema":"apr.backend-registry.v1","discovered_at_unix":1776000000,"source":"fixture","reserve_bytes":0,"reserve_basis":"test","selected":{"kind":"hip","device_index":0,"reason":"test"},"entries":[{"kind":"hip","api":"hip","device_index":0,"device_uid":"hip-0","device_name":"RX 7700S","vendor":"AMD","vendor_id":4098,"device_type":"discrete-gpu","mem_total":8589934592,"mem_free":8589934592,"mem_kind":{"kind":"discrete"},"compute_class":"gfx1102","caps":[],"source":{"kind":"compiled-in"},"status":{"state":"ready"},"transport":null}]}"#,
+    )
+    .expect("write hip fixture");
+    let out = std::process::Command::new(std::env::current_exe().expect("current_exe"))
+        .args([
+            "--exact",
+            "commands::amd_dispatch::tests::subproc_check_run_backend_rocm_emits_stderr",
+            "--nocapture",
+        ])
+        .env("APR_TEST_SUBPROC_ROCM", "1")
+        .env("APR_REGISTRY_FIXTURE", &fix)
+        .env("APR_AMD_GCN_ARCH", "gfx1102")
+        .output()
+        .expect("spawn self test subprocess");
+    let _ = std::fs::remove_file(&fix);
+    assert!(
+        out.status.success(),
+        "subprocess failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(
+            "Backend override: rocm (RocmHipNative { arch: Rdna3Gfx11, wavefront_size: 32, device_name: \"RX 7700S\" })\n"
+        ),
+        "expected exact stderr banner, got: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn subproc_check_run_backend_rocm_emits_stderr() {
+    if std::env::var_os("APR_TEST_SUBPROC_ROCM").is_none() {
+        return;
+    }
+    crate::check_run_backend(Some("rocm"))
+        .expect("production check_run_backend must succeed with Ready HIP fixture");
 }
