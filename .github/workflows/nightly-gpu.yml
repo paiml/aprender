@@ -1350,9 +1350,9 @@ jobs:
     name: verb-canary (F-UMD-06 exhaustive verb canary)
     if: (github.event_name == 'schedule' && github.event.schedule == '0 21 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'verb-canary')
     concurrency:
-      group: perf-yoga
+      group: perf-gpu-ada
       cancel-in-progress: false
-    runs-on: [self-hosted, gpu, yoga, Linux, X64, cuda, ada]
+    runs-on: [self-hosted, Linux, X64, gpu, cuda, ada]
     timeout-minutes: 90
     permissions:
       contents: read

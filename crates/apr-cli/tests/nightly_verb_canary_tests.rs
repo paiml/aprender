@@ -243,8 +243,8 @@ fn nightly_verb_canary_workflow_wiring() {
         .expect("verb-canary job block");
     for needle in [
         "if: (github.event_name == 'schedule' && github.event.schedule == '0 21 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'verb-canary')",
-        "group: perf-yoga\n      cancel-in-progress: false",
-        "runs-on: [self-hosted, gpu, yoga, Linux, X64, cuda, ada]",
+        "group: perf-gpu-ada\n      cancel-in-progress: false",
+        "runs-on: [self-hosted, Linux, X64, gpu, cuda, ada]",
         "timeout-minutes: 90",
         "permissions:\n      contents: read",
         "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          fetch-depth: 1",
@@ -262,7 +262,13 @@ fn nightly_verb_canary_workflow_wiring() {
         job.lines().any(|l| l == want_flock),
         "verb-canary missing exact flock line"
     );
-    for forbidden in ["continue-on-error", "|| true", "; exit 0", "if: false"] {
+    for forbidden in [
+        "continue-on-error",
+        "|| true",
+        "; exit 0",
+        "if: false",
+        "yoga",
+    ] {
         assert!(
             !job.contains(forbidden),
             "verb-canary must not contain `{forbidden}`"
