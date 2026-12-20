@@ -194,8 +194,8 @@ fn refuse_generative(model: &GGUFModel) -> Result<()> {
     match gguf_model_kind(model) {
         Ok(ModelKind::Embedding) => Ok(()),
         Ok(ModelKind::Generative) => Err(CliError::ModelLoadFailed(format!(
-            "'{}' is a generative model (ModelKind::Generative): `apr embed` reads an embedding \
-             model. Use `apr run`.",
+            "NOT_SUPPORTED: '{}' is a generative model (ModelKind::Generative): `apr embed` \
+             reads an embedding model. Use `apr run`.",
             model.architecture().unwrap_or_default()
         ))),
         Err(reason) => Err(CliError::ModelLoadFailed(reason)),
@@ -214,6 +214,10 @@ struct Embedded<'a> {
 #[cfg(feature = "inference")]
 fn run_gguf(model: &Path, flags: &EmbedFlags<'_>) -> Result<()> {
     refuse_gguf_flags(flags)?;
+    // UMD-08: header-only <100ms ModelKind gate before any mmap/MAP_POPULATE.
+    let header = super::model_header::gguf_model_header(model)
+        .map_err(|e| CliError::ModelLoadFailed(format!("{}: {e}", model.display())))?;
+    refuse_generative(&header)?;
     let texts = embed::collect_texts(flags.texts, flags.text_file)?;
     let load_failed =
         |e: realizar::RealizarError| CliError::ModelLoadFailed(format!("{}: {e}", model.display()));

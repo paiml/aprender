@@ -343,3 +343,6 @@ mod log_head_4018 {
         }
     }
 }
+
+#[cfg(test)]
+mod umd08_refusal_tests;

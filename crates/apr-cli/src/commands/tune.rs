@@ -74,12 +74,17 @@ pub fn run(
     train_data: Option<&Path>,
     json_output: bool,
 ) -> Result<(), CliError> {
-    // GH-518: Warn on unimplemented tuning flags
+    // UMD-08: fail closed (exit 12) instead of silently ignoring unimplemented flags.
     if freeze_base {
-        eprintln!("Warning: --freeze-base is not yet implemented. Flag ignored.");
+        return Err(CliError::NotImplemented(
+            "--freeze-base is not yet implemented in `apr tune` (planner-only).".to_string(),
+        ));
     }
     if train_data.is_some() {
-        eprintln!("Warning: --train-data is not yet implemented. Flag ignored.");
+        return Err(CliError::NotImplemented(
+            "--train-data is not yet implemented in `apr tune` (planner-only). Use `apr finetune`."
+                .to_string(),
+        ));
     }
 
     if !json_output {
