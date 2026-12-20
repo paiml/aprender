@@ -797,11 +797,16 @@ fn test_pv_ent_06b_total_and_effects_compile_pass_and_fail_under_rustc() {
         .expect("read deps dir")
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .find(|p| {
+        .filter(|p| {
             p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
                 n.starts_with("libprovable_contracts_macros-")
                     && (n.ends_with(".so") || n.ends_with(".dylib"))
             })
+        })
+        .max_by_key(|p| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
         })
         .expect("proc-macro dylib in target/debug/deps");
     let tmp = std::env::temp_dir();

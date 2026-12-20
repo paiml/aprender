@@ -631,13 +631,21 @@ pub fn trusted(attr: TokenStream, item: TokenStream) -> TokenStream {
     trusted_attr::expand_trusted(attr.into(), item.into()).into()
 }
 
-/// Mark a synchronous, safe function as total (terminating, non-panicking boundary) (`PV-ENT-06b`).
+/// Declaration marker for a synchronous, safe function (`PV-ENT-06b`).
+///
+/// Enforces signature/attribute consistency at compile time (no args, non-`async`, non-`unsafe`,
+/// no duplicate `#[total]`, no non-pure `#[effects(...)]`). Does not inspect the function body;
+/// body and call-graph enforcement is handled by the `pv lint` effect-closure scanner.
 #[proc_macro_attribute]
 pub fn total(attr: TokenStream, item: TokenStream) -> TokenStream {
     effects_attr::expand_total(attr.into(), item.into()).into()
 }
 
-/// Declare the compile-time effect set (`pure`, `alloc`, `io`, `gpu_launch`, `ffi`) (`PV-ENT-06b`).
+/// Declaration marker for a function's compile-time effect set (`pure`, `alloc`, `io`,
+/// `gpu_launch`, `ffi`) (`PV-ENT-06b`).
+///
+/// Validates the effect list and rejects contradictions with `#[total]` at compile time;
+/// does not inspect the function body (body/call-graph enforcement belongs to `pv lint`).
 #[proc_macro_attribute]
 pub fn effects(attr: TokenStream, item: TokenStream) -> TokenStream {
     effects_attr::expand_effects(attr.into(), item.into()).into()

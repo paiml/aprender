@@ -1,7 +1,9 @@
-//! `#[total]` and `#[effects(pure | alloc | io | gpu_launch | ffi)]` attribute macros (PV-ENT-06b).
+//! `#[total]` and `#[effects(pure | alloc | io | gpu_launch | ffi)]` declaration-marker
+//! attribute macros (PV-ENT-06b).
 //!
-//! Enforces compile-time effect-set validity and mutual consistency between `#[total]`
-//! and `#[effects(...)]` in both attribute orders.
+//! Enforces compile-time signature/effect-set validity and mutual consistency between `#[total]`
+//! and `#[effects(...)]` in both attribute orders. Does NOT inspect function bodies or call
+//! graphs (body/effect-closure checking is deferred to the `pv lint` static scanner).
 
 use std::collections::BTreeSet;
 
