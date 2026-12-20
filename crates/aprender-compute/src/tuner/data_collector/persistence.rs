@@ -45,12 +45,11 @@ impl TunerDataCollector {
         format!("{:08x}", hash)
     }
 
-    /// Load from cache or create empty (verifying any bound hardware identity against local host)
     #[cfg(feature = "hardware-detect")]
     pub fn load_or_create() -> Self {
         Self::load_verified(&Self::cache_path(), &HardwareIdentity::local_cpu())
     }
-
+    #[cfg(any(feature = "hardware-detect", test))]
     pub(crate) fn load_verified(path: &std::path::Path, expected: &HardwareIdentity) -> Self {
         match Self::load_apr(path) {
             Ok(c) if c.hardware_identity.as_ref().is_none_or(|id| id == expected) => c,
