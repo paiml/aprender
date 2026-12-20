@@ -190,6 +190,12 @@ done
 if ! grep -q -- "--user --scope --collect -p MemoryMax=20G -p MemorySwapMax=0 -p RuntimeMaxSec=900 --" "$W/sys.log"; then echo "BAD_SYS_ARGV" >&2; exit 1; fi
 [ "$(grep -c -- '^-rn -- ' "$W/unsh.log")" -eq 3 ]
 
+# Empty HUB_UNSHARE_MODE="" must still default to unshare -rn (kills :- -> -)
+install -d "$W/st-empty-unsh"
+PATH="$W/bin:$PATH" env HUB_UNSHARE_MODE="" -u HUB_UNSHARE_BIN MOCK_STATE="$W/st-empty-unsh" APR_BIN="$FA" SERVE_CURL_BIN="$FC" SERVE_VRAM_CMD="$FV" SERVE_SCOPE_MODE=direct UNSH_ARGV_LOG="$W/unsh-empty.log" \
+  bash "$CANARY" --model "$M" --out "$W/ok-empty-unsh" >/dev/null
+[ "$(grep -c -- '^-rn -- ' "$W/unsh-empty.log")" -eq 3 ]
+
 # Default HF_ENDPOINT (unset in parent env) + warm-server baseline subtraction (MOCK_BASE_REQ=10, MOCK_BASE_GR=7)
 install -d "$W/st-defhf"; LOG_DEF="$W/defhf.log"
 def_out="$(env -u HF_ENDPOINT MOCK_STATE="$W/st-defhf" MOCK_ARGV_LOG="$LOG_DEF" MOCK_BASE_REQ=10 MOCK_BASE_GR=7 APR_BIN="$FA" SERVE_CURL_BIN="$FC" SERVE_VRAM_CMD="$FV" SERVE_SCOPE_MODE=direct HUB_UNSHARE_MODE=direct bash "$CANARY" --model "$M" --hf-ref "hf://org/custom:Q4@deadbee" --out "$W/ok-defhf")"
@@ -209,12 +215,14 @@ fn nightly_serve_and_hub_canary_workflow_wiring() {
         .expect("read nightly-gpu.yml");
     let header = wf.split("\njobs:\n").next().expect("jobs section");
     assert!(
-        header.contains("- cron: \"0 21 * * *\""),
-        "missing 0 21 * * * cron"
+        header
+            .lines()
+            .any(|l| l.trim() == "- cron: \"0 21 * * *\"" || l.trim() == "- cron: '0 21 * * *'"),
+        "missing uncommented 0 21 * * * cron"
     );
     assert!(
-        header.contains("          - serve-hub-canary\n"),
-        "missing serve-hub-canary lane option"
+        header.lines().any(|l| l == "          - serve-hub-canary"),
+        "missing uncommented serve-hub-canary lane option"
     );
     let job = wf
         .split("\n  serve-hub-canary:\n")
