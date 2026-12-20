@@ -47,19 +47,47 @@ fn exact_mib_overrun_overflow_and_field_bounds_fail() {
         vec!["VRAM budget exceeded (target 24576 MiB)"]
     );
 
-    // u64 overflow fails closed with exact VRAM budget exceeded violation
-    let overflow = valid_yaml()
-        .replace(
-            "base_quant_mib: 14336",
-            &format!("base_quant_mib: {}", u64::MAX),
-        )
-        .replace("lora_mib: 512", "lora_mib: 1");
-    let r_ovf = verify_finetune_recipe(&overflow);
-    assert!(!r_ovf.passed);
-    assert_eq!(
-        r_ovf.violations,
-        vec!["VRAM budget exceeded (target 24576 MiB)"]
-    );
+    // u64 overflow at EVERY checked_add step (step 1: base+lora, step 2: +optimizer, step 3: +activations)
+    for (label, doc) in [
+        (
+            "add1 base+lora",
+            valid_yaml()
+                .replace(
+                    "base_quant_mib: 14336",
+                    &format!("base_quant_mib: {}", u64::MAX),
+                )
+                .replace("lora_mib: 512", "lora_mib: 1")
+                .replace("optimizer_mib: 1536", "optimizer_mib: 0")
+                .replace("activations_mib: 4096", "activations_mib: 0"),
+        ),
+        (
+            "add2 +optimizer",
+            valid_yaml()
+                .replace("base_quant_mib: 14336", "base_quant_mib: 0")
+                .replace("lora_mib: 512", &format!("lora_mib: {}", u64::MAX))
+                .replace("optimizer_mib: 1536", "optimizer_mib: 1")
+                .replace("activations_mib: 4096", "activations_mib: 0"),
+        ),
+        (
+            "add3 +activations",
+            valid_yaml()
+                .replace("base_quant_mib: 14336", "base_quant_mib: 0")
+                .replace("lora_mib: 512", "lora_mib: 0")
+                .replace(
+                    "optimizer_mib: 1536",
+                    &format!("optimizer_mib: {}", u64::MAX),
+                )
+                .replace("activations_mib: 4096", "activations_mib: 1"),
+        ),
+    ] {
+        let r_ovf = verify_finetune_recipe(&doc);
+        assert!(!r_ovf.passed, "{label} must fail");
+        assert_eq!(
+            r_ovf.violations,
+            vec!["VRAM budget exceeded (target 24576 MiB)"],
+            "{label}"
+        );
+    }
 
     // target_vram_mib == 0 emits exact 1 violation (no duplicate VRAM exceeded)
     let zero_target = valid_yaml().replace("target_vram_mib: 24576", "target_vram_mib: 0");
@@ -109,7 +137,7 @@ fn exact_mib_overrun_overflow_and_field_bounds_fail() {
         (
             "duplicate key",
             format!("target_vram_mib: 24576\n{}", valid_yaml()),
-            "duplicate",
+            "duplicate field `target_vram_mib`",
         ),
         (
             "missing seed",
@@ -197,8 +225,11 @@ fn lint_wires_finetune_recipe_verifier_live() {
 
     for (name, kind_val) in [
         ("other.yaml", "schema"),
+        ("empty-kind.yaml", "\"\""),
         ("trailing-space.yaml", "\"finetune-recipe \""),
         ("leading-space.yaml", "\" finetune-recipe\""),
+        ("trailing-tab.yaml", "\"finetune-recipe\\t\""),
+        ("non-breaking-hyphen.yaml", "\"finetune\u{2011}recipe\""),
         ("mixed-case.yaml", "Finetune-Recipe"),
         ("upper-case.yaml", "FINETUNE-RECIPE"),
         ("prefix-only.yaml", "finetune"),
