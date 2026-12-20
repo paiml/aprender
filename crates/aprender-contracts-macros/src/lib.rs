@@ -317,27 +317,35 @@ impl Parse for KeyArgs {
     }
 }
 
-/// Precondition: checked via `debug_assert!()` at function entry.
-/// Zero runtime cost in release builds.
-///
-/// ```rust,ignore
-/// #[provable_contracts_macros::requires(x > 0)]
-/// fn sqrt(x: f64) -> f64 { x.sqrt() }
-/// ```
+mod assert_mode;
+use assert_mode::{emit_assert_stmt, parse_assert_mode};
+
+/// Precondition: checked at function entry (`assert!` when `mode = "release"` or `PV_STRICT_ASSERT=1`,
+/// `debug_assert!` when `mode = "debug"` or default).
 #[proc_macro_attribute]
 pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let predicate: proc_macro2::TokenStream = attr.into();
+    let (release, predicate) = match parse_assert_mode(attr.into()) {
+        Ok(v) => v,
+        Err(msg) => return TokenStream::from(compile_error(&msg)),
+    };
     let input_fn = parse_macro_input!(item as ItemFn);
-    let fn_attrs = &input_fn.attrs;
-    let fn_vis = &input_fn.vis;
-    let fn_sig = &input_fn.sig;
-    let fn_block = &input_fn.block;
-    let pred_str = predicate.to_string();
+    let (fn_attrs, fn_vis, fn_sig, fn_block) = (
+        &input_fn.attrs,
+        &input_fn.vis,
+        &input_fn.sig,
+        &input_fn.block,
+    );
+    let pred_esc = predicate.to_string().replace('{', "{{").replace('}', "}}");
+    let check = emit_assert_stmt(
+        release,
+        &predicate,
+        &format!("Pre-condition violated: {pred_esc}"),
+    );
 
     let expanded = quote! {
         #(#fn_attrs)*
         #fn_vis #fn_sig {
-            debug_assert!(#predicate, "Pre-condition violated: {}", #pred_str);
+            #check
             #fn_block
         }
     };
@@ -535,51 +543,59 @@ fn wrap_body_for_postcondition(
 /// ```
 #[proc_macro_attribute]
 pub fn ensures(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let predicate: proc_macro2::TokenStream = attr.into();
+    let (release, predicate) = match parse_assert_mode(attr.into()) {
+        Ok(v) => v,
+        Err(msg) => return TokenStream::from(compile_error(&msg)),
+    };
     let input_fn = parse_macro_input!(item as ItemFn);
-    let fn_attrs = &input_fn.attrs;
-    let fn_vis = &input_fn.vis;
-    let fn_sig = &input_fn.sig;
+    let (fn_attrs, fn_vis, fn_sig) = (&input_fn.attrs, &input_fn.vis, &input_fn.sig);
     let body_eval = wrap_body_for_postcondition(fn_sig, &input_fn.block, &predicate);
     let pred_esc = predicate.to_string().replace('{', "{{").replace('}', "}}");
-    let msg = format!("Post-condition violated: {pred_esc}");
+    let check = emit_assert_stmt(
+        release,
+        &predicate,
+        &format!("Post-condition violated: {pred_esc}"),
+    );
 
     let expanded = quote! {
         #(#fn_attrs)*
         #fn_vis #fn_sig {
             let ret = #body_eval;
-            debug_assert!(#predicate, #msg);
+            #check
             ret
         }
     };
     TokenStream::from(expanded)
 }
 
-/// Invariant: checked via `debug_assert!()` both BEFORE and AFTER.
-/// Zero runtime cost in release builds.
-///
-/// ```rust,ignore
-/// #[provable_contracts_macros::invariant(!self.items.is_empty())]
-/// fn process(&mut self) { /* ... */ }
-/// ```
+/// Invariant: checked both BEFORE and AFTER (`assert!` when `mode = "release"` or `PV_STRICT_ASSERT=1`).
 #[proc_macro_attribute]
 pub fn invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let predicate: proc_macro2::TokenStream = attr.into();
+    let (release, predicate) = match parse_assert_mode(attr.into()) {
+        Ok(v) => v,
+        Err(msg) => return TokenStream::from(compile_error(&msg)),
+    };
     let input_fn = parse_macro_input!(item as ItemFn);
-    let fn_attrs = &input_fn.attrs;
-    let fn_vis = &input_fn.vis;
-    let fn_sig = &input_fn.sig;
+    let (fn_attrs, fn_vis, fn_sig) = (&input_fn.attrs, &input_fn.vis, &input_fn.sig);
     let body_eval = wrap_body_for_postcondition(fn_sig, &input_fn.block, &predicate);
     let pred_esc = predicate.to_string().replace('{', "{{").replace('}', "}}");
-    let pre_msg = format!("Invariant violated (pre): {pred_esc}");
-    let post_msg = format!("Invariant violated (post): {pred_esc}");
+    let pre_check = emit_assert_stmt(
+        release,
+        &predicate,
+        &format!("Invariant violated (pre): {pred_esc}"),
+    );
+    let post_check = emit_assert_stmt(
+        release,
+        &predicate,
+        &format!("Invariant violated (post): {pred_esc}"),
+    );
 
     let expanded = quote! {
         #(#fn_attrs)*
         #fn_vis #fn_sig {
-            debug_assert!(#predicate, #pre_msg);
+            #pre_check
             let ret = #body_eval;
-            debug_assert!(#predicate, #post_msg);
+            #post_check
             ret
         }
     };
@@ -775,3 +791,7 @@ mod tests {
 #[cfg(test)]
 #[path = "postcondition_tests.rs"]
 mod postcondition_tests;
+
+#[cfg(test)]
+#[path = "macro_soundness_tests.rs"]
+mod macro_soundness_tests;
