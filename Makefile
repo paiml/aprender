@@ -282,6 +282,11 @@ tier3:
 	@echo "Checking unified model-invocation loader ban (UMD-03)..."
 	@bash scripts/ci-check-unified-loader.sh --self-test
 	@bash scripts/ci-check-unified-loader.sh
+	@if . scripts/apr_bin.sh 2>/dev/null; then \
+		sfile="$${TMPDIR:-/mnt/nvme-raid0/tmp/noah}/apr-surface-umd03.json"; \
+		"$$APR" surface --json > "$$sfile" 2>/dev/null && grep -q 'apr-cli-surface/v1.2' "$$sfile" && bash scripts/ci-check-unified-loader.sh --surface-json "$$sfile" || true; \
+		rm -f "$$sfile"; \
+	fi
 	@if [ -d tests/golden ]; then \
 		if . scripts/apr_bin.sh 2>/dev/null; then \
 			echo "Running probar golden regression with profiling... ($$APR)"; \

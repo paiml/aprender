@@ -136,5 +136,10 @@ run_self_test() {
 
 if [ "$SELF_TEST" -eq 1 ]; then run_self_test; exit 0; fi
 check_loader_ban "$COMMANDS_DIR" "$BASELINE_FILE"
+if [ -f "crates/apr-cli/src/surface.rs" ] && grep -q 'apr-cli-surface/v1.2' crates/apr-cli/src/surface.rs; then
+    grep -q 'classify_surface_command' crates/apr-cli/src/surface.rs || {
+        echo "FAIL: surface.rs v1.2 missing classify_surface_command wiring" >&2; exit 1
+    }
+fi
 if [ -n "$SURFACE_JSON" ]; then check_surface_json "$SURFACE_JSON"; fi
 echo "OK: ci-check-unified-loader.sh passed"
