@@ -139,7 +139,7 @@ impl Qwen4CpuSession {
         &mut self, prompt: &str, max_tokens: usize, mut stream_out: Option<&mut dyn std::io::Write>,
     ) -> Result<(Vec<u32>, String, usize, f64)> {
         let mut idx = 0u32;
-        crate::commands::qwen4_bench_metrics::set_qwen4_streamed_live(stream_out.is_some());
+        crate::commands::qwen4_bench_metrics::set_qwen4_streamed_live(false);
         let (generated, m) = self.generate_timed_streaming(prompt, max_tokens, |tok, piece| {
             if let Some(w) = stream_out.as_deref_mut() {
                 let evt = serde_json::json!({"event": "token", "index": idx, "token_id": tok, "text": piece});
@@ -147,6 +147,7 @@ impl Qwen4CpuSession {
                 let _ = w.flush(); idx += 1;
             }
         })?;
+        crate::commands::qwen4_bench_metrics::set_qwen4_streamed_live(stream_out.is_some());
         let text = self.gguf.decode(&generated);
         Ok(crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics::summarize_generation(generated, text, m))
     }
@@ -167,7 +168,7 @@ impl Qwen4CpuSession {
         let (gguf, runner, mut so_far, mut emitted) = (&self.gguf, &mut self.runner, Vec::with_capacity(budget), 0usize);
         let (gen, m) = crate::commands::qwen4_bench_metrics::run_timed_phases_streaming(&prompt_tokens, budget, eos, |tok| {
             runner.forward_token(tok).map_err(|e| CliError::ValidationFailed(format!("Qwen4 forward failed: {e}")))
-        }, |tok| { so_far.push(tok); let full = gguf.decode(&so_far); on_token(tok, crate::commands::qwen4_bench_metrics::utf8_stream_delta(&full, &mut emitted, false)); })?;
+        }, |tok, is_final| { so_far.push(tok); let full = gguf.decode(&so_far); on_token(tok, crate::commands::qwen4_bench_metrics::utf8_stream_delta(&full, &mut emitted, is_final)); })?;
         if let Some(&last) = so_far.last() { let full = gguf.decode(&so_far); let tail = crate::commands::qwen4_bench_metrics::utf8_stream_delta(&full, &mut emitted, true); if !tail.is_empty() { on_token(last, tail); } }
         crate::commands::qwen4_bench_metrics::set_last_qwen4_metrics(Some(m));
         Ok((gen, m))

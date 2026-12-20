@@ -395,24 +395,7 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
     assert_eq!(cpu_toks.len(), 2);
     assert_eq!(cpu_toks, tokens);
     assert_eq!(cpu_text, text);
-    // FUJ-04 R9: verify streamed NDJSON concatenated text == final decoded text
-    let mut stream_buf = Vec::new();
-    let (stoks, stext, _, _) = session
-        .generate_streaming("2+2", 2, Some(&mut stream_buf))
-        .expect("qwen4 streaming run succeeds");
-    assert_eq!(stoks, tokens);
-    assert_eq!(stext, text);
-    let stream_concat: String = String::from_utf8(stream_buf)
-        .expect("utf8")
-        .lines()
-        .map(|l| {
-            serde_json::from_str::<serde_json::Value>(l).expect("ndjson")["text"]
-                .as_str()
-                .unwrap_or("")
-                .to_string()
-        })
-        .collect();
-    assert_eq!(stream_concat, text, "concat(stream) must equal final text");
+    assert_flush_and_err_streaming(&mut session, &tokens, &text);
     // FUJ-04 R10: end-of-stream UTF-8 flush at qwen4_run.rs:171 with incomplete trailing byte <0xE4>
     let mut tail_vocab = default_vocab;
     let prompt_tail = if tokens[1] == 1 || tokens[1] == 2 {
@@ -445,15 +428,24 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
         .collect();
     assert_eq!(
         tail_evts.len(),
-        3,
-        "expected 2 token events + 1 flush event: {tail_evts:?}"
+        2,
+        "F3: flush must attach to final token (no duplicate 3rd event): {tail_evts:?}"
     );
-    assert_eq!(tail_evts[2]["event"], "token");
+    assert_eq!(tail_evts[1]["event"], "token");
+    assert_eq!(tail_evts[1]["index"], 1);
     assert_eq!(
-        tail_evts[2]["token_id"],
+        tail_evts[1]["token_id"],
         serde_json::Value::from(p_toks[1]),
-        "flush NDJSON line must carry last token_id p1, not 0: {:?}",
-        tail_evts[2]
+        "final NDJSON line must carry p1 token_id: {:?}",
+        tail_evts[1]
+    );
+    assert!(
+        tail_evts[1]["text"]
+            .as_str()
+            .unwrap_or("")
+            .ends_with('\u{FFFD}'),
+        "final NDJSON line must carry flushed U+FFFD: {:?}",
+        tail_evts[1]
     );
     let tail_concat: String = tail_evts
         .iter()
@@ -722,6 +714,58 @@ fn test_resolve_qwen4_ctx_boundaries() {
 }
 
 #[cfg(feature = "inference")]
+fn assert_flush_and_err_streaming(session: &mut Qwen4CpuSession, tokens: &[u32], text: &str) {
+    struct FlushCountingWriter {
+        buf: Vec<u8>,
+        flushes: usize,
+    }
+    impl std::io::Write for FlushCountingWriter {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.buf.extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flushes += 1;
+            Ok(())
+        }
+    }
+    let mut fcw = FlushCountingWriter {
+        buf: Vec::new(),
+        flushes: 0,
+    };
+    let (stoks, stext, _, _) = session
+        .generate_streaming("2+2", 2, Some(&mut fcw))
+        .expect("qwen4 streaming run succeeds");
+    assert_eq!(stoks, tokens);
+    assert_eq!(stext, text);
+    assert_eq!(
+        fcw.flushes,
+        tokens.len(),
+        "generate_streaming must flush writer once per streamed token"
+    );
+    let stream_concat: String = String::from_utf8(fcw.buf)
+        .expect("utf8")
+        .lines()
+        .map(|l| {
+            serde_json::from_str::<serde_json::Value>(l).expect("ndjson")["text"]
+                .as_str()
+                .unwrap_or("")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(stream_concat, text, "concat(stream) must equal final text");
+    crate::commands::qwen4_bench_metrics::set_qwen4_streamed_live(true);
+    let mut err_buf = Vec::new();
+    assert!(session
+        .generate_streaming("", 2, Some(&mut err_buf))
+        .is_err());
+    assert!(
+        !crate::commands::qwen4_bench_metrics::take_qwen4_streamed_live(),
+        "generate_streaming Err must clear qwen4_streamed_live"
+    );
+}
+
+#[cfg(feature = "inference")]
 fn assert_stream_stdout_subprocess(path: &Path, tokens: &[u32]) {
     let exe = std::env::current_exe().expect("current_exe");
     let helper = "commands::qwen4_run::tests::qwen4_stream_stdout_child_helper";
@@ -760,14 +804,24 @@ fn assert_stream_stdout_subprocess(path: &Path, tokens: &[u32]) {
         evts_off.is_empty(),
         "stream=false must NOT emit NDJSON token lines to OS stdout: {evts_off:?}"
     );
+    let evts_cpu = run_child("cpu_wrapper");
+    assert!(
+        evts_cpu.is_empty(),
+        "F2: run_qwen4_gguf_cpu wrapper must NOT stream NDJSON to OS stdout: {evts_cpu:?}"
+    );
 }
 
 #[cfg(feature = "inference")]
 #[test]
 fn qwen4_stream_stdout_child_helper() {
     if let Ok(path) = std::env::var("APR_FUJ04_STREAM_PATH") {
-        let stream = std::env::var("APR_FUJ04_STREAM_FLAG").as_deref() == Ok("true");
-        let _ = run_qwen4_gguf_cpu_streaming(Path::new(&path), "2+2", 2, stream)
-            .expect("run_qwen4_gguf_cpu_streaming child");
+        let mode = std::env::var("APR_FUJ04_STREAM_FLAG").unwrap_or_default();
+        if mode == "cpu_wrapper" {
+            let _ =
+                run_qwen4_gguf_cpu(Path::new(&path), "2+2", 2).expect("run_qwen4_gguf_cpu child");
+        } else {
+            let _ = run_qwen4_gguf_cpu_streaming(Path::new(&path), "2+2", 2, mode == "true")
+                .expect("run_qwen4_gguf_cpu_streaming child");
+        }
     }
 }

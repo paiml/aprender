@@ -226,8 +226,9 @@ fn run_timed_phases_streaming_invokes_callback_before_next_forward() {
             logits[next] = 10.0;
             Ok(logits)
         },
-        |tok| {
+        |tok, is_final| {
             log.borrow_mut().push(("tok", tok));
+            assert_eq!(is_final, tok == 7);
         },
     )
     .expect("streaming phases");
@@ -274,7 +275,7 @@ fn run_timed_phases_streaming_never_emits_eos_token_on_first_or_subsequent_step(
         4,
         Some(2),
         |_tok| Ok::<_, ()>(vec![0.0, 0.5, 9.0]),
-        |t| streamed_first.push(t),
+        |t, _| streamed_first.push(t),
     )
     .expect("eos on first");
     assert!(
@@ -301,7 +302,7 @@ fn run_timed_phases_streaming_never_emits_eos_token_on_first_or_subsequent_step(
                 vec![0.0, 0.5, 9.0]
             })
         },
-        |t| streamed_second.push(t),
+        |t, _| streamed_second.push(t),
     )
     .expect("eos on second");
     assert_eq!(gen2, vec![1], "EOS on decode step must not enter generated");

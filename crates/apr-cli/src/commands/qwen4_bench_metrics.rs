@@ -15,19 +15,19 @@ pub(crate) fn greedy_argmax(logits: &[f32]) -> u32 {
     best_i as u32
 }
 /// Time prefill (`prompt_tokens` + first greedy token) and autoregressive decode (`N-1` forwards)
-/// separately, invoking `on_token(tok)` immediately as each token is produced (real streaming; FUJ-04).
+/// separately, invoking `on_token(tok, is_final)` immediately as each token is produced (real streaming; FUJ-04).
 #[rustfmt::skip]
 pub(crate) fn run_timed_phases_streaming<F, C, E>(
     prompt_tokens: &[u32], budget: usize, eos: Option<u32>, mut forward_token: F, mut on_token: C,
 ) -> Result<(Vec<u32>, Qwen4BenchMetrics), E>
-where F: FnMut(u32) -> Result<Vec<f32>, E>, C: FnMut(u32) {
+where F: FnMut(u32) -> Result<Vec<f32>, E>, C: FnMut(u32, bool) {
     let (t_prefill, mut last_logits) = (std::time::Instant::now(), Vec::new());
     for &tok in prompt_tokens { last_logits = forward_token(tok)?; }
     let mut generated = Vec::with_capacity(budget);
-    let mut next = if budget > 0 { let t = greedy_argmax(&last_logits); if eos == Some(t) { None } else { generated.push(t); on_token(t); Some(t) } } else { None };
+    let mut next = if budget > 0 { let t = greedy_argmax(&last_logits); if eos == Some(t) { None } else { generated.push(t); on_token(t, generated.len() == budget); Some(t) } } else { None };
     let (prefill_ms, t_decode, mut decode_forwards) = (t_prefill.elapsed().as_secs_f64() * 1000.0, std::time::Instant::now(), 0usize);
     if let Some(mut cur) = next.take() {
-        while generated.len() < budget { cur = greedy_argmax(&forward_token(cur)?); decode_forwards += 1; if eos == Some(cur) { break; } generated.push(cur); on_token(cur); }
+        while generated.len() < budget { cur = greedy_argmax(&forward_token(cur)?); decode_forwards += 1; if eos == Some(cur) { break; } generated.push(cur); on_token(cur, generated.len() == budget); }
     }
     let decode_ms = t_decode.elapsed().as_secs_f64() * 1000.0;
     let metrics = Qwen4BenchMetrics::from_phases(prompt_tokens.len(), prefill_ms, decode_forwards, decode_ms)
@@ -40,7 +40,7 @@ pub(crate) fn run_timed_phases<F, E>(
     prompt_tokens: &[u32], budget: usize, eos: Option<u32>, forward_token: F,
 ) -> Result<(Vec<u32>, Qwen4BenchMetrics), E>
 where F: FnMut(u32) -> Result<Vec<f32>, E> {
-    run_timed_phases_streaming(prompt_tokens, budget, eos, forward_token, |_| {})
+    run_timed_phases_streaming(prompt_tokens, budget, eos, forward_token, |_, _| {})
 }
 #[rustfmt::skip]
 fn rate_tok_s(tokens: usize, ms: f64) -> f64 { if tokens == 0 || ms <= 0.0 { 0.0 } else { (tokens as f64) / (ms / 1000.0) } }
