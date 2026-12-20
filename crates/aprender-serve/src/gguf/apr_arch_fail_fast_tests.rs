@@ -1,6 +1,7 @@
-use super::{GGUFConfig, NormType, ValidatedModelConfig};
+use super::{ArchConstraints, GGUFConfig, NormType, ValidatedModelConfig};
 use crate::apr::MappedAprModel;
 use crate::error::RealizarError;
+use crate::gguf::arch_registry::KNOWN_GGUF_ARCHS;
 
 fn build_minimal_apr_model(arch: &str) -> (tempfile::NamedTempFile, MappedAprModel) {
     let meta = serde_json::json!({
@@ -41,8 +42,9 @@ fn build_minimal_apr_model(arch: &str) -> (tempfile::NamedTempFile, MappedAprMod
 fn f_ccg_101c_from_apr_unknown_architecture_fails_closed() {
     for unknown in [
         "unknown_frontier_v99",
+        "gpt_neox",
         "",
-        "LLAMA",
+        "ForCausalLM",
         " llama",
         "llama ",
         "\tllama",
@@ -76,35 +78,161 @@ fn f_ccg_101c_from_apr_unknown_architecture_fails_closed() {
 }
 
 #[test]
-fn f_ccg_101c_from_apr_known_architectures_resolve_contract_constraints() {
-    let (_t1, llama_apr) = build_minimal_apr_model("llama");
-    let llama = ValidatedModelConfig::from_apr(&llama_apr, 128).expect("llama apr");
-    assert_eq!(llama.architecture(), "llama");
-    assert_eq!(llama.config().constraints.norm_type, NormType::RmsNorm);
-    assert!(!llama.config().constraints.has_bias);
-    assert_eq!(llama.config().eps.to_bits(), 1e-5_f32.to_bits());
+fn f_ccg_101c_from_apr_all_registry_architectures_load() {
+    assert!(
+        KNOWN_GGUF_ARCHS.len() >= 60,
+        "expected full contract registry"
+    );
+    for &arch in KNOWN_GGUF_ARCHS {
+        let (_tmp, apr) = build_minimal_apr_model(arch);
+        let cfg = GGUFConfig::from_apr(&apr, 128)
+            .unwrap_or_else(|e| panic!("registered APR architecture {arch:?} must load: {e}"));
+        let expected = ArchConstraints::from_architecture(arch);
+        assert_eq!(cfg.architecture, arch);
+        assert_eq!(cfg.constraints, expected, "{arch}");
+        assert_eq!(
+            cfg.eps.to_bits(),
+            expected.default_eps.to_bits(),
+            "{arch} default_eps"
+        );
+        if expected.default_eps >= 1e-10 {
+            let validated = ValidatedModelConfig::from_apr(&apr, 128)
+                .unwrap_or_else(|e| panic!("validated APR architecture {arch:?} must load: {e}"));
+            assert_eq!(validated.config().constraints, expected, "{arch}");
+        }
+    }
+}
 
-    let (_t2, q2_apr) = build_minimal_apr_model("qwen2");
-    let q2 = ValidatedModelConfig::from_apr(&q2_apr, 128).expect("qwen2 apr");
-    assert!(q2.config().constraints.has_bias);
-    assert_eq!(q2.config().eps.to_bits(), 1e-6_f32.to_bits());
-    assert_eq!(q2.config().rope_theta.to_bits(), 1_000_000.0_f32.to_bits());
+#[test]
+fn f_ccg_101c_from_apr_normalizes_case_hf_class_names_and_legacy_aliases() {
+    let cases = [
+        (
+            "LLaMA",
+            "llama",
+            NormType::RmsNorm,
+            false,
+            1e-5_f32,
+            10_000.0_f32,
+        ),
+        (
+            "Qwen2",
+            "qwen2",
+            NormType::RmsNorm,
+            true,
+            1e-6_f32,
+            1_000_000.0_f32,
+        ),
+        (
+            "LlamaForCausalLM",
+            "llama",
+            NormType::RmsNorm,
+            false,
+            1e-5_f32,
+            10_000.0_f32,
+        ),
+        (
+            "Gemma3ForConditionalGeneration",
+            "gemma3",
+            NormType::RmsNorm,
+            false,
+            1e-6_f32,
+            10_000.0_f32,
+        ),
+        (
+            "GPT2LMHeadModel",
+            "gpt2",
+            NormType::LayerNorm,
+            true,
+            1e-5_f32,
+            10_000.0_f32,
+        ),
+        (
+            "BertForMaskedLM",
+            "bert",
+            NormType::LayerNorm,
+            true,
+            1e-12_f32,
+            10_000.0_f32,
+        ),
+        (
+            "gemma3_text",
+            "gemma3",
+            NormType::RmsNorm,
+            false,
+            1e-6_f32,
+            10_000.0_f32,
+        ),
+        (
+            "qwen2_moe",
+            "qwen2",
+            NormType::RmsNorm,
+            true,
+            1e-6_f32,
+            1_000_000.0_f32,
+        ),
+        (
+            "qwen2moe",
+            "qwen2",
+            NormType::RmsNorm,
+            true,
+            1e-6_f32,
+            1_000_000.0_f32,
+        ),
+        (
+            "deepseek_v2",
+            "deepseek2",
+            NormType::RmsNorm,
+            false,
+            1e-6_f32,
+            10_000.0_f32,
+        ),
+        (
+            "deepseek_v3",
+            "deepseek2",
+            NormType::RmsNorm,
+            false,
+            1e-6_f32,
+            10_000.0_f32,
+        ),
+        (
+            "mixtral",
+            "mistral",
+            NormType::RmsNorm,
+            false,
+            1e-5_f32,
+            10_000.0_f32,
+        ),
+        (
+            "starcoder2",
+            "starcoder",
+            NormType::LayerNorm,
+            true,
+            1e-5_f32,
+            10_000.0_f32,
+        ),
+    ];
 
-    let (_t3, q4_apr) = build_minimal_apr_model("qwen4");
-    let q4 = ValidatedModelConfig::from_apr(&q4_apr, 128).expect("qwen4 apr");
-    assert!(q4.config().constraints.has_qk_norm);
-    assert!(!q4.config().constraints.is_moe);
-    assert_eq!(q4.config().eps.to_bits(), 1e-6_f32.to_bits());
-
-    let (_t4, q4e_apr) = build_minimal_apr_model("qwen4exp");
-    let q4e = ValidatedModelConfig::from_apr(&q4e_apr, 128).expect("qwen4exp apr");
-    assert!(q4e.config().constraints.has_qk_norm);
-    assert!(q4e.config().constraints.is_moe);
-    assert_eq!(q4e.config().eps.to_bits(), 1e-6_f32.to_bits());
-
-    let (_t5, gpt2_apr) = build_minimal_apr_model("gpt2");
-    let gpt2 = ValidatedModelConfig::from_apr(&gpt2_apr, 128).expect("gpt2 apr");
-    assert_eq!(gpt2.config().constraints.norm_type, NormType::LayerNorm);
-    assert!(gpt2.config().constraints.has_bias);
-    assert_eq!(gpt2.config().eps.to_bits(), 1e-5_f32.to_bits());
+    for (raw, canonical, norm, has_bias, eps, rope_theta) in cases {
+        let (_tmp, apr) = build_minimal_apr_model(raw);
+        let cfg = GGUFConfig::from_apr(&apr, 128)
+            .unwrap_or_else(|e| panic!("APR architecture {raw:?} must load: {e}"));
+        assert_eq!(
+            cfg.constraints,
+            ArchConstraints::from_architecture(canonical),
+            "{raw}"
+        );
+        assert_eq!(cfg.constraints.norm_type, norm, "{raw}");
+        assert_eq!(cfg.constraints.has_bias, has_bias, "{raw}");
+        assert_eq!(cfg.eps.to_bits(), eps.to_bits(), "{raw} eps");
+        assert_eq!(
+            cfg.rope_theta.to_bits(),
+            rope_theta.to_bits(),
+            "{raw} rope_theta"
+        );
+        if eps >= 1e-10 {
+            let validated = ValidatedModelConfig::from_apr(&apr, 128)
+                .unwrap_or_else(|e| panic!("validated APR architecture {raw:?} must load: {e}"));
+            assert_eq!(validated.config().constraints, cfg.constraints, "{raw}");
+        }
+    }
 }
