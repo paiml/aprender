@@ -140,3 +140,28 @@ fn umd08_rerank_refuses_chmod_000_unreadable_files() {
         "got: {err_apr}"
     );
 }
+
+#[cfg(not(feature = "inference"))]
+#[test]
+fn umd08_stub_run_passes_non_generative_path_gate_on_generative_gguf() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let gen_path = dir.path().join("qwen4exp.gguf");
+    std::fs::write(&gen_path, minimal_gguf_bytes("qwen4exp")).expect("write gguf");
+    let p = gen_path.to_string_lossy().into_owned();
+    let err = std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            let cli = apr_cli::Cli::try_parse_from(["apr", "run", &p, "--prompt", "hi"])
+                .expect("parse run");
+            apr_cli::execute_command(&cli).unwrap_err()
+        })
+        .expect("spawn")
+        .join()
+        .expect("join");
+    // Must pass model_kind_gate_stub::refuse_non_generative_path (Ok(())) and fail on FeatureDisabled, not ModelLoadFailed (exit 6).
+    assert_ne!(
+        err.exit_code_value(),
+        6,
+        "refuse_non_generative_path stub must return Ok(()) on generative GGUF, got: {err}"
+    );
+}

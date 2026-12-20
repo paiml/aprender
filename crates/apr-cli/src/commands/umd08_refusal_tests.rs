@@ -405,3 +405,13 @@ fn umd08_refuse_gguf_path_unreadable_chmod_000_fail_closed() {
         "got: {err_apr}"
     );
 }
+
+#[test]
+fn umd08_refuse_non_generative_accepts_generative_path_and_bytes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bytes = minimal_gguf("qwen4exp", None);
+    let gen_path = dir.path().join("qwen4exp.gguf");
+    std::fs::write(&gen_path, &bytes).expect("write generative gguf");
+    assert!(super::model_kind_gate::refuse_non_generative_path(&gen_path, "run").is_ok());
+    assert!(super::model_kind_gate::refuse_non_generative_bytes(&bytes, "chat").is_ok());
+}
