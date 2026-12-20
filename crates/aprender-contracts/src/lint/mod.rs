@@ -979,7 +979,7 @@ fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<
     let base = if base_raw.as_os_str().is_empty() { Path::new(".") } else { base_raw };
     let base_c = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
     let contracts_root = base_c.ancestors().find(|a| a.file_name().and_then(|n| n.to_str()) == Some("contracts"));
-    let ws = contracts_root.and_then(Path::parent).unwrap_or_else(|| base_c.parent().unwrap_or(&base_c));
+    let ws = contracts_root.and_then(Path::parent).unwrap_or(&base_c);
     let mut paths = Vec::new();
     if dir.is_file() { paths.push(dir.to_path_buf()); } else { collect_yaml_files(dir, &mut paths); }
     for path in paths {

@@ -490,3 +490,49 @@ fn pv_ent_02_dir_mode_scratch_fails_and_contracts_root_single_file_allows_legacy
         rep_dir.findings
     );
 }
+
+#[test]
+fn pv_ent_02_repo_root_without_contracts_ancestor_and_bare_cwd_legacy_file() {
+    let ws = tempfile::tempdir().unwrap();
+    // (1) Repo root with NO `contracts/` ancestor: `ws` must fall back to `base_c` (not parent)
+    std::fs::write(ws.path().join("model.bin"), b"abc").unwrap();
+    let abc_sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    std::fs::write(
+        ws.path().join("k.yaml"),
+        format!("metadata:\n  version: \"1.0.0\"\n  description: \"k\"\nartifact: model.bin\nartifact_sha256: {abc_sha}\n"),
+    )
+    .unwrap();
+    let rep_root = crate::lint::run_lint(&crate::lint::LintConfig::new(ws.path(), None, 0.0));
+    assert!(
+        !rep_root.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
+        "dir without contracts/ ancestor must resolve ws to base_c: {:?}",
+        rep_root.findings
+    );
+
+    // (2) Bare relative legacy filename with cwd inside `contracts/` must exempt legacy kernel
+    let contracts = ws.path().join("contracts");
+    std::fs::create_dir_all(&contracts).unwrap();
+    std::fs::write(
+        contracts.join("alibi-slopes-v1.yaml"),
+        "metadata:\n  version: \"1.0.0\"\n  description: \"k\"\n  kind: kernel\nequations:\n  f:\n    formula: \"y = x\"\nfalsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\n    if_fails: \"fail\"\n",
+    )
+    .unwrap();
+    struct CwdGuard(std::path::PathBuf);
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+    let _guard = CwdGuard(std::env::current_dir().unwrap());
+    std::env::set_current_dir(&contracts).unwrap();
+    let rep_bare = crate::lint::run_lint(&crate::lint::LintConfig::new(
+        std::path::Path::new("alibi-slopes-v1.yaml"),
+        None,
+        0.0,
+    ));
+    assert!(
+        !rep_bare.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
+        "bare relative legacy filename in contracts/ cwd must pass PV-ENT-002: {:?}",
+        rep_bare.findings
+    );
+}
