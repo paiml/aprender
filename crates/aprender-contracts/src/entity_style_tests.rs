@@ -475,6 +475,13 @@ fn pv_ent_02a_lint_enforces_missing_sections_kind_case_gate_passed_and_legacy_sc
     std::fs::create_dir_all(bulk_ws.path().join(".git")).unwrap();
     let bulk_c = bulk_ws.path().join("contracts");
     std::fs::create_dir_all(&bulk_c).unwrap();
+    // Freeze the exact legacy allowlist count at 53 so adding a 54th entry fails immediately.
+    assert_eq!(
+        crate::lint::LEGACY_KERNEL_PATHS.split(',').count(),
+        53,
+        "LEGACY_KERNEL_PATHS allowlist is frozen at 53 entries"
+    );
+    assert_eq!(all_legacy.len(), 53);
     for entry in all_legacy {
         std::fs::write(bulk_c.join(entry), k_theater).unwrap();
     }
@@ -484,6 +491,19 @@ fn pv_ent_02a_lint_enforces_missing_sections_kind_case_gate_passed_and_legacy_sc
         "all 53 LEGACY_KERNEL_PATHS must be exempt: {:?}",
         rep_bulk.findings
     );
+
+    // Symlink `contracts/zz-new-v1.yaml -> alibi-slopes-v1.yaml` MUST NOT inherit legacy exemption!
+    #[cfg(unix)]
+    {
+        let sym = bulk_c.join("zz-new-v1.yaml");
+        std::os::unix::fs::symlink(bulk_c.join("alibi-slopes-v1.yaml"), &sym).unwrap();
+        let rep_sym = crate::lint::run_lint(&crate::lint::LintConfig::new(&sym, None, 0.0));
+        assert!(
+            !rep_sym.passed && rep_sym.findings.iter().any(|x| x.rule_id == "PV-ENT-002"),
+            "symlink to legacy contract must NOT skip PV-ENT-002: {:?}",
+            rep_sym.findings
+        );
+    }
 
     // Non-kernel `kind: dockerfile` under a legacy root filename MUST NOT be exempt (kills st == Kernel && is_legacy)
     let df_leg_ws = tempfile::tempdir().unwrap();
