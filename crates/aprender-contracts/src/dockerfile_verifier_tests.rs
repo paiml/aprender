@@ -242,7 +242,21 @@ fn fails_closed_on_bom_parser_directives_heredocs_and_onbuild() {
         ),
         (
             "FROM scratch\nUSER 1000\rUSER 0\n".to_string(),
-            vec!["final stage missing numeric non-root USER (1..=65534)"],
+            vec![
+                ws_v,
+                "final stage missing numeric non-root USER (1..=65534)",
+            ],
+        ),
+        (
+            format!("FROM debian:12@sha256:{SHA}\nUSER 1000\nRUN x\\\r \nUSER 0\n"),
+            vec![
+                ws_v,
+                "final stage missing numeric non-root USER (1..=65534)",
+            ],
+        ),
+        (
+            "FROM scratch\nUSER 1000\r".to_string(),
+            vec![ws_v],
         ),
         (
             "FROM scratch\nRUN echo \u{0000}\nUSER 1000\n".to_string(),

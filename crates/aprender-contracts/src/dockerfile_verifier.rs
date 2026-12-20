@@ -32,7 +32,7 @@ fn logical_lines(content: &str, out_violations: &mut Vec<String>) -> Vec<String>
         if t.is_empty() || t.starts_with('#') {
             continue;
         }
-        if let Some(p) = raw.trim_end_matches(ASCII_WS).strip_suffix('\\') {
+        if let Some(p) = raw.trim_end_matches([' ', '\t']).strip_suffix('\\') {
             cur.push_str(if cur.is_empty() {
                 p.trim_start_matches(ASCII_WS)
             } else {
@@ -97,9 +97,12 @@ fn check_from(rest: &str, stages: &mut HashSet<String>, out: &mut Vec<String>) {
     }
 }
 
+/// Rejects non-ASCII whitespace, control chars (other than LF/CRLF/tab), lone CR,
+/// and the five zero-width Cf invisibles (`U+200B`, `U+200C`, `U+200D`, `U+2060`, interior `U+FEFF`).
 #[rustfmt::skip]
 fn has_forbidden_whitespace_or_control(content: &str) -> bool {
-    content.chars().any(|c| (!matches!(c, '\n' | '\r' | '\t' | ' ') && (c.is_control() || c.is_whitespace())) || matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'))
+    let lone_cr = content.as_bytes().windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n') || content.ends_with('\r');
+    lone_cr || content.chars().any(|c| (!matches!(c, '\n' | '\r' | '\t' | ' ') && (c.is_control() || c.is_whitespace())) || matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'))
 }
 
 #[rustfmt::skip]
