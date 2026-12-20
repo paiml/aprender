@@ -45,6 +45,7 @@ on:
           - qwen-story
           - metal
           - hybrid
+          - serve-hub-canary
       ref:
         description: "b2-gpu: Commit under test (tag or 40-hex sha)"
         required: false
@@ -1345,3 +1346,16 @@ jobs:
           printf '%s\n' "$out"
           passed=$(printf '%s\n' "$out" | awk '/test result: ok\./ { s += $4 } END { print s + 0 }')
           [ "$passed" -ge 16 ] || { echo "::error::vacuous hybrid run: $passed passed (expected >= 16)"; exit 1; }
+  serve-hub-canary:
+    name: serve-hub-canary (F-UMD-06 resident serve + offline Hub)
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 21 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'serve-hub-canary')
+    runs-on: [self-hosted, gpu, yoga, Linux, X64, cuda, ada]
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+      - name: Run serve + Hub canary self-test
+        run: bash scripts/nightly_serve_and_hub_canary.sh --self-test
