@@ -1,8 +1,6 @@
 //! Canonical hardware identity key for ML-Tuner policies (SRL-00 / F-DS-03).
-
 use super::error::TunerError;
 use serde::{Deserialize, Serialize};
-
 /// Canonical 7-tuple hardware identity preventing cross-SKU aliasing on `compute_capability` alone.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct HardwareIdentity {
@@ -17,11 +15,10 @@ pub struct HardwareIdentity {
 impl HardwareIdentity {
     /// Local host CPU identity.
     pub fn local_cpu() -> Self {
-        let sm_count = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
         Self {
             arch: std::env::consts::ARCH.into(),
             pci_device_id: 0,
-            sm_count,
+            sm_count: std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
             vram_gb: 0,
             mem_bw_gbps: 0,
             driver_major: 0,
@@ -30,16 +27,16 @@ impl HardwareIdentity {
     }
     /// Deterministic canonical key encoding all 7 identity fields.
     pub fn key(&self) -> String {
-        let (a, p, s, v, b, d, c) = (
-            &self.arch,
+        format!(
+            "{}:pci={:#06x}:sm={}:vram={}gb:bw={}gbps:drv={}:class={}",
+            self.arch,
             self.pci_device_id,
             self.sm_count,
             self.vram_gb,
             self.mem_bw_gbps,
             self.driver_major,
-            &self.compute_class,
-        );
-        format!("{a}:pci={p:#06x}:sm={s}:vram={v}gb:bw={b}gbps:drv={d}:class={c}")
+            self.compute_class
+        )
     }
     /// Fail closed if any required F-DS-03 discriminator is missing or inconsistent.
     pub fn validate(&self) -> Result<(), TunerError> {

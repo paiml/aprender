@@ -83,7 +83,6 @@ impl TunerDataCollector {
         self.hardware_identity = Some(id);
         Ok(self)
     }
-
     /// Create a collector with online learning enabled
     pub fn with_online_learning() -> Self {
         let mut collector = Self::new();
@@ -143,7 +142,6 @@ impl TunerDataCollector {
         let key = id.key();
         self.samples.iter().filter(|s| s.hardware_id == key).collect()
     }
-
     /// Get sample count
     pub fn len(&self) -> usize {
         self.samples.len()
@@ -171,19 +169,20 @@ impl TunerDataCollector {
 
     /// Train a BrickTuner from collected data if we have enough samples
     pub fn train_if_ready(&self) -> Option<BrickTuner> {
-        let mut tuner = BrickTuner::new();
+        let mut t = BrickTuner::new();
         if let Some(ref id) = self.hardware_identity {
-            let m = self.samples_for_hardware(id);
-            let data: Vec<_> =
-                m.into_iter().map(|s| (s.features.clone(), s.throughput_tps)).collect();
-            return (data.len() >= Self::MIN_SAMPLES_FOR_TRAINING)
-                .then(|| tuner.calibrate_with_observations(id, &data).ok().map(|_| tuner))
-                .flatten();
+            let d: Vec<_> = self
+                .samples_for_hardware(id)
+                .into_iter()
+                .map(|s| (s.features.clone(), s.throughput_tps))
+                .collect();
+            return (d.len() >= Self::MIN_SAMPLES_FOR_TRAINING
+                && t.calibrate_with_observations(id, &d).is_ok())
+            .then_some(t);
         }
-        let first = self.samples.first().map(|s| s.hardware_id.as_str());
-        let mixed = self.samples.iter().any(|s| Some(s.hardware_id.as_str()) != first);
-        (self.ready_to_train() && !mixed && tuner.train(&self.prepare_training_data()).is_ok())
-            .then_some(tuner)
+        let mixed = self.samples.windows(2).any(|w| w[0].hardware_id != w[1].hardware_id);
+        (self.ready_to_train() && !mixed && t.train(&self.prepare_training_data()).is_ok())
+            .then_some(t)
     }
 
     /// Get training progress as (current, required)

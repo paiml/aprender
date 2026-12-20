@@ -84,13 +84,21 @@ impl BrickProfiler {
         // Extract features
         let features = extractor.extract(self, config);
 
-        // Get recommendation gated by local hardware identity (F-DS-03)
-        let mut tuner = BrickTuner::new();
-        let hw = HardwareIdentity::local_cpu();
-        tuner.hardware_identity = Some(hw.clone());
-        tuner.recommend_for_hardware(&hw, &features)
+        // Get recommendation from global tuner
+        let tuner = BrickTuner::new();
+        Some(tuner.recommend(&features))
     }
-
+    /// Get recommendation from `t` gated by `hw` identity (F-DS-03).
+    pub fn recommend_for(
+        &self,
+        c: &RunConfig,
+        t: &BrickTuner,
+        hw: &HardwareIdentity,
+    ) -> Option<TunerRecommendation> {
+        self.is_enabled()
+            .then(|| t.recommend_for_hardware(hw, &FeatureExtractor::new().extract(self, c)))
+            .flatten()
+    }
     /// Print tuner recommendations to console.
     pub fn print_tuner_recommendations(&self, config: &RunConfig) {
         if let Some(rec) = self.get_tuner_recommendations(config) {

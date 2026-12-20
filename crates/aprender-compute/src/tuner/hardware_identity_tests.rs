@@ -193,7 +193,10 @@ fn yoga_vs_lambda_sm89_distinct_keys_strict_parse_key_and_cross_sku_refusal() {
     assert!(tuner.recommend_for_hardware(&yoga, &feat).is_none());
 
     let profiler = make_profiler(1000, 5_000_000_000);
-    assert!(profiler.get_tuner_recommendations(&RunConfig::default()).is_some());
+    let cfg = RunConfig::default();
+    assert!(profiler.recommend_for(&cfg, &tuner, &lambda).is_some());
+    assert!(profiler.recommend_for(&cfg, &tuner, &yoga).is_none());
+    assert!(profiler.recommend_for(&cfg, &tuner, &HardwareIdentity::local_cpu()).is_none());
 }
 
 #[test]
@@ -268,6 +271,14 @@ fn data_collector_persists_empty_identity_filters_mixed_and_refuses_mixed_unboun
     assert!(mismatched.is_empty(), "mismatched host identity must reset to empty collector");
     let matched = TunerDataCollector::load_verified(&drv560_apr, &lambda_drv560);
     assert_eq!(matched.samples_for_hardware(&lambda_drv560).len(), 1);
+
+    // Legacy unbound cache (hardware_identity: None) must ALSO fail closed (reset to empty)
+    let mut legacy = TunerDataCollector::new();
+    legacy.record(&profiler, &config, KernelType::TiledQ4K).expect("record legacy");
+    let legacy_apr = dir.join("legacy_unbound.apr");
+    legacy.save_apr(&legacy_apr).expect("save legacy");
+    let legacy_loaded = TunerDataCollector::load_verified(&legacy_apr, &lambda);
+    assert!(legacy_loaded.is_empty(), "legacy unbound cache (None identity) must reset to empty");
 
     // Golden byte & CRC32 stability for typed f32 serialization (shortest repr 0.1, not f64 widening)
     let mut golden =

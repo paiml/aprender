@@ -126,7 +126,6 @@ impl BrickTuner {
             hardware_identity: None,
         }
     }
-
     pub fn recommend_for_hardware(
         &self,
         id: &HardwareIdentity,
@@ -134,7 +133,6 @@ impl BrickTuner {
     ) -> Option<TunerRecommendation> {
         (self.hardware_identity.as_ref() == Some(id)).then(|| self.recommend(f))
     }
-
     /// Get the model version string
     pub fn version(&self) -> &str {
         &self.version

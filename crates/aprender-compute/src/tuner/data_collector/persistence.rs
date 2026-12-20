@@ -52,7 +52,7 @@ impl TunerDataCollector {
     #[cfg(any(feature = "hardware-detect", test))]
     pub(crate) fn load_verified(path: &std::path::Path, expected: &HardwareIdentity) -> Self {
         match Self::load_apr(path) {
-            Ok(c) if c.hardware_identity.as_ref().is_none_or(|id| id == expected) => c,
+            Ok(c) if c.hardware_identity.as_ref() == Some(expected) => c,
             _ => Self::new(),
         }
     }
@@ -142,12 +142,11 @@ impl TunerDataCollector {
             Bound { hardware_identity: &'a HardwareIdentity, samples: &'a [TrainingSample] },
             Legacy(&'a [TrainingSample]),
         }
-        let out = match self.hardware_identity.as_ref() {
-            Some(hw) => Out::Bound { hardware_identity: hw, samples: &self.samples },
-            None => Out::Legacy(&self.samples),
-        };
-        let f = if pretty { serde_json::to_string_pretty } else { serde_json::to_string };
-        f(&out).map_err(|e| TunerError::Serialization(e.to_string()))
+        let out = self.hardware_identity.as_ref().map_or(Out::Legacy(&self.samples), |hw| {
+            Out::Bound { hardware_identity: hw, samples: &self.samples }
+        });
+        (if pretty { serde_json::to_string_pretty(&out) } else { serde_json::to_string(&out) })
+            .map_err(|e| TunerError::Serialization(e.to_string()))
     }
     fn deserialize_payload(bytes: &[u8]) -> Result<Self, TunerError> {
         #[derive(Deserialize)]
@@ -177,7 +176,7 @@ impl TunerDataCollector {
         config: &crate::tuner::features::RunConfig,
         kernel: crate::tuner::types::KernelType,
     ) -> Result<(), TunerError> {
-        // Record the sample
+        self.hardware_identity.get_or_insert_with(HardwareIdentity::local_cpu);
         self.record(profiler, config, kernel);
 
         // Append to cache file

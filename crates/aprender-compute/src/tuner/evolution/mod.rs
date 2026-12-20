@@ -77,18 +77,18 @@ impl BrickTuner {
         Err(super::error::TunerError::TrainingFailed("Synthetic calibration is disabled (F-DS-05): supply real BrickProfiler observations via calibrate_with_observations()".into()))
     }
 
-    /// Calibrate throughput weights from real `BrickProfiler` observations for `hardware`.
+    /// Calibrate throughput weights from real `BrickProfiler` observations for `hw`.
     #[allow(clippy::cast_precision_loss)]
     pub fn calibrate_with_observations(
         &mut self,
-        hardware: &HardwareIdentity,
-        observations: &[(TunerFeatures, f32)],
+        hw: &HardwareIdentity,
+        obs: &[(TunerFeatures, f32)],
     ) -> Result<CalibrationResult, super::error::TunerError> {
-        hardware.validate()?;
-        if observations.is_empty() {
+        hw.validate()?;
+        if obs.is_empty() {
             return Err(super::error::TunerError::InsufficientData(0));
         }
-        for (f, tps) in observations {
+        for (f, tps) in obs {
             if !tps.is_finite() || *tps < 1e-6 || f.to_vector().iter().any(|v| !v.is_finite()) {
                 return Err(super::error::TunerError::InvalidFeature(format!(
                     "calibration requires finite features and tps >= 1e-6, got {tps}"
@@ -98,27 +98,25 @@ impl BrickTuner {
         let start = std::time::Instant::now();
         let mut learner = OnlineLearner::new().with_learning_rate(0.01);
         for _ in 0..10 {
-            observations.iter().for_each(|(f, t)| learner.observe(&f.to_vector(), *t));
+            obs.iter().for_each(|(f, t)| learner.observe(&f.to_vector(), *t));
         }
         let prev = self.throughput.mape;
         self.throughput.weights = learner.weights().to_vec();
-        let err: f32 = observations
-            .iter()
-            .map(|(f, t)| ((learner.predict(&f.to_vector()) - t) / t).abs())
-            .sum();
-        let local_mape = err / observations.len() as f32;
-        (self.throughput.mape, self.sample_count) = (local_mape, observations.len());
-        self.hardware_identity = Some(hardware.clone());
+        let err: f32 =
+            obs.iter().map(|(f, t)| ((learner.predict(&f.to_vector()) - t) / t).abs()).sum();
+        let local_mape = err / obs.len() as f32;
         let improvement_pct =
             if prev > 0.0 { ((prev - local_mape) / prev * 100.0).max(0.0) } else { 0.0 };
+        (self.throughput.mape, self.sample_count) = (local_mape, obs.len());
+        self.hardware_identity = Some(hw.clone());
         self.version = format!("{}-calibrated", Self::VERSION);
         Ok(CalibrationResult {
             throughput_weights: self.throughput.weights.clone(),
             local_mape,
             improvement_pct,
-            hardware_id: hardware.key(),
+            hardware_id: hw.key(),
             duration_secs: start.elapsed().as_secs_f32(),
-            num_benchmarks: observations.len(),
+            num_benchmarks: obs.len(),
         })
     }
 
