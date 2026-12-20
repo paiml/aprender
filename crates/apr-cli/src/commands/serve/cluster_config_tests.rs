@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::commands::serve::ServerConfig;
+use crate::error::CliError;
 
 #[test]
 fn tp_auto_and_explicit_resolve_dual_w5700x_and_fail_closed_on_shortage() {
@@ -324,7 +325,7 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
     // Valid --tp 2 on 2-GPU host must NOT silently serve single-device: fail closed exit 14.
     let mut tp2_cfg = crate::commands::serve::ServerConfig::default();
     tp2_cfg.tensor_parallel = Some("2".into());
-    let tp2_err = enforce_single_host_topology(&tp2_cfg, 2, 40)
+    let tp2_err = enforce_single_host_topology(&tp2_cfg, 2, Some(40))
         .expect_err("multi-GPU --tp 2 must fail closed on single-device serve");
     assert_eq!(tp2_err.exit_code_value(), 14);
     assert!(tp2_err.to_string().contains("single-device"));
@@ -333,18 +334,19 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
     let mut tp1_cfg = crate::commands::serve::ServerConfig::default();
     tp1_cfg.tensor_parallel = Some("1".into());
     assert_eq!(
-        enforce_single_host_topology(&tp1_cfg, 0, 40).expect("--tp 1 must pass on CPU-only host"),
+        enforce_single_host_topology(&tp1_cfg, 0, Some(40))
+            .expect("--tp 1 must pass on CPU-only host"),
         ServeTopologyPlan::SingleDevice
     );
     assert_eq!(
-        enforce_single_host_topology(&tp1_cfg, 2, 40).expect("--tp 1 is single-device"),
+        enforce_single_host_topology(&tp1_cfg, 2, Some(40)).expect("--tp 1 is single-device"),
         ServeTopologyPlan::SingleDevice
     );
 
     // Malformed registry error with --tp auto MUST fail closed (exit 14), NEVER unwrap_or(0) to SingleDevice.
     let mut tp_auto_cfg = crate::commands::serve::ServerConfig::default();
     tp_auto_cfg.tensor_parallel = Some("auto".into());
-    let reg_err = enforce_from_registry_result(&tp_auto_cfg, Err("malformed fixture".into()))
+    let reg_err = enforce_from_registry_result(&tp_auto_cfg, Err("malformed fixture".into()), None)
         .expect_err("registry error with --tp auto must fail closed with exit 14");
     assert_eq!(reg_err.exit_code_value(), 14);
 
@@ -355,7 +357,7 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
         ]}"#;
     let reg_2gpu = trueno::registry::BackendRegistry::from_fixture_json(two_gpu_json, "2gpu.json")
         .expect("2gpu fixture");
-    let auto_2gpu = enforce_from_registry_result(&tp_auto_cfg, Ok(&reg_2gpu))
+    let auto_2gpu = enforce_from_registry_result(&tp_auto_cfg, Ok(&reg_2gpu), None)
         .expect_err("2-GPU --tp auto must fail closed (exit 14) on single-device serve");
     assert_eq!(auto_2gpu.exit_code_value(), 14);
 
@@ -369,7 +371,7 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
     )
     .expect("1gpu+cpu fixture");
     assert_eq!(
-        enforce_from_registry_result(&tp_auto_cfg, Ok(&reg_1gpu_cpu))
+        enforce_from_registry_result(&tp_auto_cfg, Ok(&reg_1gpu_cpu), None)
             .expect("1 ready GPU + 1 ready CPU must resolve SingleDevice"),
         ServeTopologyPlan::SingleDevice
     );
@@ -379,7 +381,7 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
     reg_1gpu_unavail_cpu.entries[1].status =
         trueno::registry::Status::Unavailable(trueno::registry::Reason::NoDevice);
     assert_eq!(
-        enforce_from_registry_result(&tp_auto_cfg, Ok(&reg_1gpu_unavail_cpu))
+        enforce_from_registry_result(&tp_auto_cfg, Ok(&reg_1gpu_unavail_cpu), None)
             .expect("1 ready GPU + 1 unavailable CPU must exclude CPU and resolve SingleDevice"),
         ServeTopologyPlan::SingleDevice
     );
@@ -391,18 +393,35 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
     for auto_spelling in ["auto", "AUTO", " auto "] {
         let mut cfg_auto = crate::commands::serve::ServerConfig::default();
         cfg_auto.tensor_parallel = Some(auto_spelling.into());
-        let deg_err = enforce_from_registry_result(&cfg_auto, Ok(&reg_degraded))
+        let deg_err = enforce_from_registry_result(&cfg_auto, Ok(&reg_degraded), None)
             .expect_err("unavailable GPU under --tp auto must fail closed (exit 14)");
         assert_eq!(deg_err.exit_code_value(), 14, "{auto_spelling:?}");
+        assert!(deg_err.to_string().contains("--tp auto refused"));
     }
+    // Non-auto spellings on degraded registry (1 ready + 1 unavailable): --tp 1 succeeds Ok(SingleDevice)
+    // and --tp 2 fails on GPU count ("only 1 GPU(s) available"), killing `is_some_and -> is_some()` mutant.
+    assert_eq!(
+        enforce_from_registry_result(&tp1_cfg, Ok(&reg_degraded), None)
+            .expect("--tp 1 must succeed on degraded registry"),
+        ServeTopologyPlan::SingleDevice
+    );
+    let deg_tp2 = enforce_from_registry_result(&tp2_cfg, Ok(&reg_degraded), None)
+        .expect_err("--tp 2 on 1-ready degraded registry must fail on GPU count");
+    assert_eq!(deg_tp2.exit_code_value(), 14);
+    assert!(deg_tp2.to_string().contains("only 1 GPU(s) available"));
 
-    // cluster-only (tp=None, cluster=Some(...)) with 1 ready CUDA + 1 ready CPU must fail closed exit 14
-    // (kills `tp.is_none() && cluster.is_none()` -> `||` mutant).
+    // cluster-only (tp=None, cluster=Some(...)) with real 40-layer count reports [(0, 20), (20, 40)] (not 64),
+    // and with 1 layer refuses peers > layers (kills hardcoded 64 and `&& -> ||` mutants).
     let mut cluster_only_cfg = crate::commands::serve::ServerConfig::default();
     cluster_only_cfg.cluster = Some("a:9000,b:9001".into());
-    let cl_err = enforce_from_registry_result(&cluster_only_cfg, Ok(&reg_1gpu_cpu))
+    let cl_err = enforce_from_registry_result(&cluster_only_cfg, Ok(&reg_1gpu_cpu), Some(40))
         .expect_err("cluster-only topology must fail closed exit 14 on single-host serve");
     assert_eq!(cl_err.exit_code_value(), 14);
+    assert!(cl_err.to_string().contains("[(0, 20), (20, 40)]"));
+    let cl_1layer = enforce_from_registry_result(&cluster_only_cfg, Ok(&reg_1gpu_cpu), Some(1))
+        .expect_err("2 peers for 1 layer must exit 14");
+    assert_eq!(cl_1layer.exit_code_value(), 14);
+    assert!(cl_1layer.to_string().contains("for only 1 layers"));
 
     // Drive --tp auto end-to-end through dispatch_serve -> serve::run with APR_REGISTRY_FIXTURE:
     // (a) 2-GPU fixture -> exit 14; (b) malformed fixture -> exit 14.
