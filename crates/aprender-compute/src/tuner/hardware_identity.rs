@@ -1,0 +1,47 @@
+//! Canonical 7-tuple hardware identity key (SRL-00a / F-DS-03).
+use super::error::TunerError;
+use serde::{Deserialize, Serialize};
+/// Hardware identity tuple preventing cross-SKU aliasing on `compute_capability` alone.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct HardwareIdentity {
+    pub arch: String,
+    pub pci_device_id: u32,
+    pub sm_count: u32,
+    pub vram_gb: u32,
+    pub mem_bw_gbps: u32,
+    pub driver_major: u32,
+    pub compute_class: String,
+}
+impl HardwareIdentity {
+    /// Deterministic canonical key encoding all 7 identity fields.
+    pub fn key(&self) -> String {
+        format!(
+            "{}:pci={:#06x}:sm={}:vram={}gb:bw={}gbps:drv={}:class={}",
+            self.arch,
+            self.pci_device_id,
+            self.sm_count,
+            self.vram_gb,
+            self.mem_bw_gbps,
+            self.driver_major,
+            self.compute_class
+        )
+    }
+    /// Fail closed if any required F-DS-03 discriminator is missing or inconsistent.
+    pub fn validate(&self) -> Result<(), TunerError> {
+        let gf = [self.pci_device_id, self.vram_gb, self.mem_bw_gbps, self.driver_major];
+        let bad_str =
+            [&self.arch, &self.compute_class].iter().any(|s| s.is_empty() || s.contains(':'));
+        let bad_cpu = self.compute_class == "cpu"
+            && (self.arch.starts_with("sm_")
+                || self.arch.starts_with("gfx")
+                || gf.iter().any(|&v| v != 0));
+        let bad_gpu = self.compute_class != "cpu" && gf.contains(&0);
+        if bad_str || self.sm_count == 0 || bad_cpu || bad_gpu {
+            return Err(TunerError::InvalidFeature(format!(
+                "invalid HardwareIdentity: {}",
+                self.key()
+            )));
+        }
+        Ok(())
+    }
+}

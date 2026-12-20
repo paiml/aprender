@@ -146,6 +146,7 @@ impl TunerDataCollector {
             online_learning_enabled: false,
             error_window: Vec::new(),
             error_window_size: Self::DEFAULT_ERROR_WINDOW_SIZE,
+            hardware_identity: None,
         })
     }
 
@@ -181,6 +182,7 @@ impl TunerDataCollector {
             online_learning_enabled: false,
             error_window: Vec::new(),
             error_window_size: Self::DEFAULT_ERROR_WINDOW_SIZE,
+            hardware_identity: None,
         })
     }
 

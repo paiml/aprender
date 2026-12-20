@@ -19,6 +19,7 @@ use crate::brick::BrickProfiler;
 use super::brick_tuner::BrickTuner;
 use super::error::TunerError;
 use super::features::{FeatureExtractor, RunConfig, TunerFeatures};
+use super::hardware_identity::HardwareIdentity;
 use super::helpers::chrono_lite_now;
 use super::types::{BottleneckClass, KernelType};
 
@@ -45,6 +46,7 @@ pub struct TunerDataCollector {
     pub(crate) error_window: Vec<f32>,
     /// Error window size for drift detection
     error_window_size: usize,
+    pub(crate) hardware_identity: Option<HardwareIdentity>,
 }
 
 impl TunerDataCollector {
@@ -71,7 +73,14 @@ impl TunerDataCollector {
             online_learning_enabled: false, // Privacy: opt-in
             error_window: Vec::new(),
             error_window_size: Self::DEFAULT_ERROR_WINDOW_SIZE,
+            hardware_identity: None,
         }
+    }
+    /// Bind a validated canonical [`HardwareIdentity`] used to key recorded samples.
+    pub fn with_hardware_identity(mut self, id: HardwareIdentity) -> Result<Self, TunerError> {
+        id.validate()?;
+        self.hardware_identity = Some(id);
+        Ok(self)
     }
 
     /// Create a collector with online learning enabled
@@ -113,7 +122,10 @@ impl TunerDataCollector {
             best_kernel: kernel,
             bottleneck,
             timestamp: chrono_lite_now(),
-            hardware_id: "unknown".to_string(),
+            hardware_id: self
+                .hardware_identity
+                .as_ref()
+                .map_or_else(|| "unknown".into(), HardwareIdentity::key),
         };
 
         self.samples.push(sample);
