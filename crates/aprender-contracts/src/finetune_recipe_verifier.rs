@@ -53,7 +53,7 @@ fn check_vram(r: &FinetuneRecipe, out: &mut Vec<String>) {
         & check_non_neg_finite("activations_gb", r.activations_gb, out);
     if target_ok && parts_ok {
         let total = r.base_quant_gb + r.lora_gb + r.optimizer_gb + r.activations_gb;
-        if !total.is_finite() || total > r.target_vram_gb {
+        if !total.is_finite() || total > r.target_vram_gb + 1e-9 {
             out.push(format!(
                 "VRAM budget exceeded: total {total:.2} GB > target {:.2} GB",
                 r.target_vram_gb
@@ -135,7 +135,7 @@ pub(crate) fn is_finetune_recipe_contract(raw: &str) -> bool {
     };
     meta.get(serde_yaml::Value::String("kind".to_string()))
         .and_then(|v| v.as_str())
-        .is_some_and(|k| k.trim() == "finetune-recipe")
+        .is_some_and(|k| k.trim().eq_ignore_ascii_case("finetune-recipe"))
 }
 
 pub(crate) fn check_contract_recipe_bytes(

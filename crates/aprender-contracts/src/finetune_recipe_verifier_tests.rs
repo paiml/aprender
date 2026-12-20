@@ -37,6 +37,12 @@ fn valid_yaml_json_and_exact_boundaries_pass() {
         r#"{{"target_vram_gb":24.0,"base_quant_gb":20.0,"lora_gb":1.0,"optimizer_gb":1.0,"activations_gb":2.0,"lora_rank":512,"lora_alpha":64.0,"learning_rate":0.5,"warmup_ratio":0.5,"seed":9,"dataset_sha256":"{VALID_SHA}","frozen_base_bit_exact":true}}"#
     );
     assert!(verify_finetune_recipe(&json_max).passed);
+
+    // Non-dyadic decimal boundary: 0.1 + 0.2 == 0.30000000000000004 in IEEE-754 f64 must pass
+    let decimal_exact = format!(
+        r#"{{"target_vram_gb":0.3,"base_quant_gb":0.1,"lora_gb":0.0,"optimizer_gb":0.0,"activations_gb":0.2,"lora_rank":8,"lora_alpha":16.0,"learning_rate":0.001,"warmup_ratio":0.1,"seed":7,"dataset_sha256":"{VALID_SHA}","frozen_base_bit_exact":true}}"#
+    );
+    assert!(verify_finetune_recipe(&decimal_exact).passed);
 }
 
 #[test]
@@ -66,15 +72,21 @@ fn vram_overrun_overflow_and_invalid_floats_fail() {
         .iter()
         .any(|v| v.contains("VRAM budget exceeded")));
 
-    // Invalid target_vram_gb (0, negative, nan, inf)
+    // Invalid target_vram_gb (0, negative, nan, inf) — exact 1 violation (no spurious VRAM overrun)
     for bad in ["0.0", "-1.0", ".nan", ".inf"] {
         let s = valid_yaml().replace("target_vram_gb: 24.0", &format!("target_vram_gb: {bad}"));
         let r = verify_finetune_recipe(&s);
         assert!(!r.passed, "target_vram_gb={bad} must fail");
-        assert!(r.violations.iter().any(|v| v.contains("target_vram_gb")));
+        assert_eq!(
+            r.violations.len(),
+            1,
+            "target_vram_gb={bad}: {:?}",
+            r.violations
+        );
+        assert!(r.violations[0].contains("target_vram_gb"));
     }
 
-    // Negative / NaN / Inf on each VRAM component
+    // Negative / NaN / Inf on each VRAM component — exact 1 violation (kills target_ok && parts_ok -> ||)
     for (field, old) in [
         ("base_quant_gb", "base_quant_gb: 14.0"),
         ("lora_gb", "lora_gb: 0.5"),
@@ -85,7 +97,8 @@ fn vram_overrun_overflow_and_invalid_floats_fail() {
             let s = valid_yaml().replace(old, &format!("{field}: {bad}"));
             let r = verify_finetune_recipe(&s);
             assert!(!r.passed, "{field}={bad} must fail");
-            assert!(r.violations.iter().any(|v| v.contains(field)));
+            assert_eq!(r.violations.len(), 1, "{field}={bad}: {:?}", r.violations);
+            assert!(r.violations[0].contains(field));
         }
     }
 }
@@ -272,4 +285,27 @@ fn lint_wires_finetune_recipe_verifier_live() {
     std::fs::write(root.join("list.yaml"), "- a\n- b\n").expect("write list");
     let rep_list = run_lint(&LintConfig::new(&root.join("list.yaml"), None, 0.0));
     assert!(!rep_list.findings.iter().any(|f| f.rule_id == "PV-ENT-012"));
+
+    // 8. Padded and mixed-case `kind` variants MUST still trigger PV-ENT-012 on bad recipe
+    for (name, kind_val) in [
+        ("padded-bad.yaml", "\" finetune-recipe \""),
+        ("mixed-case-bad.yaml", "Finetune-Recipe"),
+    ] {
+        std::fs::write(
+            root.join(name),
+            format!(
+                "metadata:\n  version: \"1.0.0\"\n  description: \"case\"\n  kind: {kind_val}\nartifact: bad-recipe.yaml\nartifact_sha256: {bad_sha}\n"
+            ),
+        )
+        .expect("write variant");
+        let rep = run_lint(&LintConfig::new(&root.join(name), None, 0.0));
+        assert!(!rep.passed, "{name} must fail");
+        assert!(
+            rep.findings
+                .iter()
+                .any(|f| f.rule_id == "PV-ENT-012" && f.message.contains("VRAM budget exceeded")),
+            "{name} must emit PV-ENT-012, got {:?}",
+            rep.findings
+        );
+    }
 }
