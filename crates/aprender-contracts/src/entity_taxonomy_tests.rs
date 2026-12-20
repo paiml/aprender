@@ -296,6 +296,13 @@ fn converts_every_entity_style_and_contract_kind_losslessly() {
     );
     assert_eq!(EntityStyle::Makefile.domain(), EntityDomain::BuildInfra);
     assert_eq!(EntityStyle::Makefile.tier(), VerifierTier::Tier1Static);
+    assert_eq!(EntityKind::from(EntityStyle::Shader), EntityKind::Shader);
+    assert_eq!(EntityStyle::Shader.domain(), EntityDomain::MediaInteractive);
+    assert_eq!(EntityStyle::Shader.tier(), VerifierTier::Tier1Static);
+    assert_eq!(
+        EntityKind::parse(EntityStyle::Shader.as_str()),
+        Some(EntityKind::Shader)
+    );
 
     let contract_pairs = [
         (ContractKind::Kernel, EntityKind::Kernel),

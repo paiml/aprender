@@ -577,7 +577,7 @@ fn detect_entity_style_handles_padded_missing_and_non_mapping() {
 #[test]
 fn wsc03_readme_style_validation_anti_theater_and_lint_gate() {
     use super::{detect_entity_style, validate_entity_yaml, EntityStyle};
-    assert_eq!(EntityStyle::ALL.len(), 9);
+    assert_eq!(EntityStyle::ALL.len(), 10);
     assert!(EntityStyle::ALL.contains(&EntityStyle::Readme));
     assert_eq!(EntityStyle::Readme.as_str(), "readme");
     assert_eq!(EntityStyle::parse("readme"), Some(EntityStyle::Readme));
@@ -784,6 +784,86 @@ fn pv_ent_10a_makefile_style_validation_anti_theater_and_lint_gate() {
     std::fs::write(
         &bad_path,
         "metadata:\n  id: mk-bad\n  version: \"1.0.0\"\n  kind: makefile\ntargets: []\nshell_policy: {}\nfalsification_tests:\n  - id: F-1\n    prediction: ok\n",
+    )
+    .expect("write");
+    let report = crate::lint::run_lint(&crate::lint::LintConfig::new(&bad_path, None, 0.0));
+    assert!(!report.passed);
+    assert!(report.findings.iter().any(|f| f.rule_id == "PV-ENT-002"));
+}
+
+#[test]
+fn pv_ent_11a_shader_style_validation_anti_theater_and_lint_gate() {
+    assert!(EntityStyle::ALL.contains(&EntityStyle::Shader));
+    assert_eq!(EntityStyle::Shader.as_str(), "shader");
+    assert_eq!(EntityStyle::parse("shader"), Some(EntityStyle::Shader));
+    assert_eq!(EntityStyle::parse(" shader "), Some(EntityStyle::Shader));
+    assert_eq!(
+        EntityStyle::Shader.required_sections(),
+        &["metadata", "workgroup", "bindings", "falsification_tests"]
+    );
+    assert_eq!(
+        crate::entity_style::detect_entity_style("metadata:\n  kind: shader\n"),
+        Some(EntityStyle::Shader)
+    );
+    assert_eq!(
+        crate::entity_style::detect_entity_style("metadata:\n  kind: \" shader \"\n"),
+        Some(EntityStyle::Shader)
+    );
+
+    let valid = "metadata:\n  id: wgsl-v1\n  version: \"1.0.0\"\n  kind: shader\nworkgroup:\n  size: [64, 1, 1]\nbindings:\n  - group: 0\n    binding: 0\nfalsification_tests:\n  - id: F-SH-1\n    prediction: oversized workgroup fails\n";
+    let ok = validate_entity_yaml(EntityStyle::Shader, valid);
+    assert!(ok.passed, "valid shader contract must pass: {ok:?}");
+
+    let upper = valid.replace("kind: shader", "kind: SHADER");
+    assert!(!validate_entity_yaml(EntityStyle::Shader, &upper).passed);
+
+    for (label, sec, body) in [
+        (
+            "missing workgroup",
+            "workgroup",
+            valid.replace("workgroup:\n  size: [64, 1, 1]\n", ""),
+        ),
+        (
+            "missing bindings",
+            "bindings",
+            valid.replace("bindings:\n  - group: 0\n    binding: 0\n", ""),
+        ),
+        (
+            "missing falsification_tests",
+            "falsification_tests",
+            valid.replace(
+                "falsification_tests:\n  - id: F-SH-1\n    prediction: oversized workgroup fails\n",
+                "",
+            ),
+        ),
+    ] {
+        let r = validate_entity_yaml(EntityStyle::Shader, &body);
+        assert!(!r.passed, "{label} must fail");
+        assert!(
+            r.missing_sections.iter().any(|s| s == sec),
+            "{label}: expected missing `{sec}`, got {:?}",
+            r.missing_sections
+        );
+    }
+
+    // Anti-theater: empty {} / [] / placeholder rejected
+    for bad in [
+        valid.replace("workgroup:\n  size: [64, 1, 1]\n", "workgroup: {}\n"),
+        valid.replace(
+            "bindings:\n  - group: 0\n    binding: 0\n",
+            "bindings: []\n",
+        ),
+        valid.replace("oversized workgroup fails", "replace with invariant"),
+    ] {
+        assert!(!validate_entity_yaml(EntityStyle::Shader, &bad).passed);
+    }
+
+    // Live `pv lint` Gate 1 exercises EntityStyle::Shader end-to-end
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bad_path = dir.path().join("shader-bad-v1.yaml");
+    std::fs::write(
+        &bad_path,
+        "metadata:\n  id: sh-bad\n  version: \"1.0.0\"\n  kind: shader\nworkgroup: {}\nbindings: []\nfalsification_tests:\n  - id: F-1\n    prediction: ok\n",
     )
     .expect("write");
     let report = crate::lint::run_lint(&crate::lint::LintConfig::new(&bad_path, None, 0.0));
