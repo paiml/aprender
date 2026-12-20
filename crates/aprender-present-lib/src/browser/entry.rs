@@ -74,7 +74,20 @@ impl Shared {
         if let Some(callback) = self.frame_callback.borrow_mut().as_mut() {
             callback(&mut self.mounted.borrow_mut(), dt);
         }
-        let frame = self.mounted.borrow_mut().frame();
+        let now_ms = if now.is_finite() && now >= 0.0 {
+            now as u64
+        } else {
+            0
+        };
+        let frame = {
+            let mut mounted = self.mounted.borrow_mut();
+            let frame = mounted.frame_at(now_ms);
+            let mut handler = self.handler.borrow_mut();
+            for message in mounted.take_messages() {
+                handler(&mut mounted, message);
+            }
+            frame
+        };
         match &frame {
             Frame::Painted(commands) => {
                 self.renderer.clear();

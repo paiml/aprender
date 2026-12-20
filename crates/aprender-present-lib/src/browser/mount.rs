@@ -9,6 +9,7 @@
 //! Contract: `contracts/present-mount-frame-v1.yaml`.
 
 use presentar_core::draw::DrawCommand;
+use presentar_core::subscription::Subscription;
 use presentar_core::{Constraints, Event, RecordingCanvas, Rect, Size, Widget};
 use std::any::Any;
 
@@ -52,6 +53,10 @@ impl Frame {
     }
 }
 
+/// Frame-tick message produced when `Mounted::set_animating(true)` is active.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameTick(pub f64);
+
 /// A widget tree mounted on a surface of a known size.
 pub struct Mounted {
     root: Box<dyn Widget>,
@@ -62,6 +67,8 @@ pub struct Mounted {
     /// (an event, `set_root`, `request_repaint`) has it verified again.
     halted: bool,
     messages: Vec<Box<dyn Any + Send>>,
+    subscriptions: Subscription<Box<dyn Any + Send>>,
+    sub_clock_ms: u64,
     painted: u64,
 }
 
@@ -91,6 +98,8 @@ impl Mounted {
             animating: false,
             halted: false,
             messages: Vec::new(),
+            subscriptions: Subscription::None,
+            sub_clock_ms: 0,
             painted: 0,
         };
         mounted.relayout();
@@ -126,9 +135,17 @@ impl Mounted {
         self.animating && !self.halted
     }
 
-    /// Run one frame tick. Every brick in the tree is verified before anything is painted;
-    /// one failure anywhere blocks the whole frame (PROBAR-SPEC-009).
+    /// Run one frame tick with a default 16 ms step on the subscription clock.
+    /// Callers with a real host clock (e.g. `requestAnimationFrame`) should use `frame_at`.
     pub fn frame(&mut self) -> Frame {
+        let next_ms = self.sub_clock_ms.saturating_add(16);
+        self.frame_at(next_ms)
+    }
+
+    /// Run one frame tick at host timestamp `now_ms` (milliseconds). Every brick in the tree
+    /// is verified before anything is painted; one failure anywhere blocks the whole frame
+    /// (PROBAR-SPEC-009). Active subscriptions are stepped over `(sub_clock_ms, now_ms]`.
+    pub fn frame_at(&mut self, now_ms: u64) -> Frame {
         if schedule(self.dirty, self.ticking()) == FrameAction::Stop {
             return Frame::Idle;
         }
@@ -142,15 +159,49 @@ impl Mounted {
         if self.halted {
             return Frame::Blocked(format!("failed verification: {}", failed.join("; ")));
         }
+        if !matches!(self.subscriptions, Subscription::None) {
+            match self.subscriptions.collect_messages(
+                self.sub_clock_ms,
+                now_ms,
+                Some(now_ms as f64),
+            ) {
+                Ok(msgs) => {
+                    self.sub_clock_ms = now_ms;
+                    self.messages.extend(msgs);
+                }
+                Err(e) => {
+                    self.halted = true;
+                    return Frame::Blocked(format!("subscription error: {e}"));
+                }
+            }
+        }
         let mut canvas = RecordingCanvas::new();
         self.root.paint(&mut canvas);
         self.painted += 1;
         Frame::Painted(canvas.take_commands())
     }
 
+    /// Install declarative MVU subscriptions stepped on each painted frame.
+    /// Passing `Subscription::None` clears active subscriptions and stops animation.
+    pub fn set_subscriptions(&mut self, subscriptions: Subscription<Box<dyn Any + Send>>) {
+        let active = !matches!(subscriptions, Subscription::None);
+        self.subscriptions = subscriptions;
+        self.animating = active;
+        if active {
+            self.dirty = true;
+        }
+    }
+
     /// Repaint on every tick (a waveform, a video overlay) or only when dirty.
+    /// Enabling animation installs a default `AnimationFrame` `FrameTick` subscription
+    /// when none is set; disabling clears active subscriptions.
     pub fn set_animating(&mut self, animating: bool) {
         self.animating = animating;
+        if animating && matches!(self.subscriptions, Subscription::None) {
+            self.subscriptions = Subscription::animation_frame(0, |ts| Box::new(FrameTick(ts)));
+        } else if !animating {
+            self.subscriptions = Subscription::None;
+        }
     }
 
     /// Owe a repaint without an event (the app changed the tree).
@@ -542,3 +593,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "mount_subscription_tests.rs"]
+mod subscription_tests;
