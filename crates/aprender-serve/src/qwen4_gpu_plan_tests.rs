@@ -986,6 +986,38 @@ fn supports_lm_head_gpu_and_plan_step_pin_all_boundaries() {
         kernel_src.contains("let out_ptr = ctx.load_param_u64(\"out_ptr\");"),
         "out_ptr must load out_ptr"
     );
+    assert!(
+        kernel_src.contains("let w_row = ctx.add_u64(w_ptr, row_off);"),
+        "w_row must offset w_ptr"
+    );
+    assert!(
+        kernel_src.contains("let xa = ctx.add_u64(x_ptr, k4);"),
+        "xa must offset x_ptr"
+    );
+    assert!(
+        kernel_src.contains("let oa = ctx.add_u64(out_ptr, r4);"),
+        "oa must offset out_ptr"
+    );
+    // Pin CUDA-gated Qwen4GpuRunner call sites from default CI (no cuda feature).
+    let runner_src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/cuda/executor/qwen4_gpu_runner.rs"),
+    )
+    .expect("read qwen4_gpu_runner.rs");
+    assert!(
+        runner_src.contains("Qwen4Bf16GemvKernel::new(d.vocab, d.hidden)"),
+        "Qwen4Bf16GemvKernel::new must pass (d.vocab, d.hidden)"
+    );
+    assert!(
+        runner_src.contains(
+            "(Bf16WeightPtr(w.buf.as_ptr()), F32InputPtr(dx.as_ptr()), F32OutPtr(dout.as_ptr()))"
+        ),
+        "lm_head_gpu must wrap w.buf -> Bf16WeightPtr, dx -> F32InputPtr, dout -> F32OutPtr"
+    );
+    assert!(
+        runner_src.contains("lm_head_bf16_kernel_args(&mut pw, &mut px, &mut po)"),
+        "lm_head_gpu must pass (&mut pw, &mut px, &mut po) into lm_head_bf16_kernel_args"
+    );
     assert_eq!(
         plan_lm_head_init(true, &[248_320, 2048], 2048),
         Some(LmHeadDims {

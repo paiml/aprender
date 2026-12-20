@@ -17,7 +17,7 @@ fn bf16_gemv_and_argmax_emit_valid_ptx_and_fixed_grids() {
     let i_o = ptx.find(".param .u64 out_ptr").expect("out_ptr param");
     assert!(
         i_w < i_x && i_x < i_o,
-        "PTX param order must match LmHeadBf16Slots [w_bf16, x_in, logits_out]"
+        "PTX param order must match lm_head_bf16_kernel_args [w_bf16, x_in, logits_out]"
     );
 
     let k2 = Qwen4DeviceArgmaxKernel::new(248_320);
