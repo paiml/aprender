@@ -1,4 +1,3 @@
-
 // ============================================================================
 // infer_q4k_config: Coverage tests (supports build_q4k_metadata)
 // ============================================================================
@@ -288,7 +287,10 @@ fn test_save_model_tensors_with_gguf_config_empty_tokenizer_vocab() {
     let mut tensors = BTreeMap::new();
     tensors.insert("t1".to_string(), (vec![1.0f32; 4], vec![4]));
 
-    let config = GgufModelConfig::default();
+    let config = GgufModelConfig {
+        architecture: Some("llama".to_string()),
+        ..Default::default()
+    };
 
     // Tokenizer with empty vocabulary
     let tokenizer = GgufTokenizer {
@@ -321,7 +323,6 @@ fn test_save_model_tensors_with_gguf_config_empty_tokenizer_vocab() {
 #[test]
 fn test_save_model_tensors_with_gguf_config_default_architecture() {
     use crate::format::gguf::api::GgufModelConfig;
-    use crate::format::v2::AprV2Reader;
     use tempfile::TempDir;
 
     let dir = TempDir::new().expect("create temp dir");
@@ -330,19 +331,22 @@ fn test_save_model_tensors_with_gguf_config_default_architecture() {
     let mut tensors = BTreeMap::new();
     tensors.insert("t1".to_string(), (vec![1.0f32; 4], vec![4]));
 
-    // No architecture specified -> defaults to "qwen2"
+    // CCG-1.2a: No architecture specified -> fail closed (no silent "qwen2" fallback)
     let config = GgufModelConfig::default();
 
     let result = save_model_tensors_with_gguf_config_and_tokenizer(
         &tensors, &output, None, &config, None, None,
     );
-    assert!(result.is_ok());
-
-    let data = std::fs::read(&output).expect("read output");
-    let reader = AprV2Reader::from_bytes(&data).expect("parse APR");
-    let meta = reader.metadata();
-
-    assert_eq!(meta.model_type, "qwen2");
+    let err = result.expect_err("missing architecture must fail closed");
+    assert!(
+        err.to_string()
+            .contains("refusing silent fallback to 'qwen2'"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        !output.exists(),
+        "must not write APR file when architecture is missing"
+    );
 }
 
 #[test]

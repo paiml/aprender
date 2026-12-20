@@ -257,10 +257,15 @@ pub(crate) fn write_apr_file_raw(
     }
 
     // Build metadata using correct AprV2Metadata structure
+    let arch = model_config
+        .and_then(|c| c.architecture.as_deref())
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| AprenderError::FormatError {
+            message: "Missing general.architecture in GGUF model config: refusing silent fallback to 'qwen2'".to_string(),
+        })?;
     let metadata = AprV2Metadata {
-        model_type: model_config
-            .and_then(|c| c.architecture.clone())
-            .unwrap_or_else(|| "qwen2".to_string()),
+        model_type: arch.to_string(),
         name: model_config.and_then(|c| c.architecture.clone()),
         description: Some("GGUF Q4_K model imported with native quantization".to_string()),
         author: None,

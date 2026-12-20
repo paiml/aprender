@@ -1,4 +1,3 @@
-
 /// Save model tensors to APR format with GGUF config AND tokenizer (PMAT-113 fix)
 ///
 /// This extends `save_model_tensors_with_gguf_config` to also embed the tokenizer
@@ -13,12 +12,19 @@ fn save_model_tensors_with_gguf_config_and_tokenizer(
 ) -> Result<()> {
     contract_pre_apr_tokenizer_embedding!();
     // Build AprV2Metadata with GGUF config (not inferred from tensor shapes)
-    let mut metadata = AprV2Metadata::new(gguf_config.architecture.as_deref().unwrap_or("qwen2"));
-    metadata.original_format = Some("gguf".to_string());
-    metadata.model_type = gguf_config
+    let arch = gguf_config
         .architecture
-        .clone()
-        .unwrap_or_else(|| "qwen2".to_string());
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| AprenderError::FormatError {
+            message:
+                "Missing general.architecture in GGUF config: refusing silent fallback to 'qwen2'"
+                    .to_string(),
+        })?;
+    let mut metadata = AprV2Metadata::new(arch);
+    metadata.original_format = Some("gguf".to_string());
+    metadata.model_type = arch.to_string();
     // PMAT-113 FIX: Set architecture for chat template detection
     metadata.architecture = gguf_config.architecture.clone();
     // PMAT-690 P0-K: propagate HF identity through the `apr convert` path
