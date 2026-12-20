@@ -78,6 +78,19 @@ fn umd08_rerank_refuses_gguf_magic_on_non_gguf_filename() {
         );
     }
 
+    // X3: missing .gguf asserts FULL exact read-error string including `: {e}` (kills stub :42 drop)
+    let missing_gguf = dir.path().join("does-not-exist.gguf");
+    let raw_missing_err = std::fs::File::open(&missing_gguf).unwrap_err();
+    let missing_err = run_rerank(&missing_gguf);
+    assert_eq!(missing_err.exit_code_value(), 6, "got: {missing_err}");
+    assert_eq!(
+        missing_err.to_string(),
+        format!(
+            "Model load failed: NOT_SUPPORTED: {}: {raw_missing_err}",
+            missing_gguf.display()
+        ),
+    );
+
     // UID-independent ENOTDIR test (non-NotFound even under uid 0): regular file `blocker`, path `blocker/x.apr`
     let blocker = dir.path().join("blocker");
     std::fs::write(&blocker, b"file").expect("write blocker");
