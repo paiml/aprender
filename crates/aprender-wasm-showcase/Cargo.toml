@@ -1,0 +1,19 @@
+[package]
+name = "aprender-wasm-showcase"
+description = "6-capability WASM showcase and 3D kernel/contract exploration cockpit (zero wgpu, zero web_sys_unstable_apis)"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen = { workspace = true }

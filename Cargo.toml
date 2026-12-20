@@ -112,6 +112,7 @@ members = [
     "crates/aprender-present-yaml",
     "crates/aprender-present-cli",
     "crates/aprender-present-lib",
+    "crates/aprender-wasm-showcase",
     "crates/aprender-present-test",
     "crates/aprender-present-test-macros",
     "crates/aprender-common",
