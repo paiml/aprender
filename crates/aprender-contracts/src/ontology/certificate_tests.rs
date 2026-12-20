@@ -313,20 +313,22 @@ fn run_lint_warm_cache_hit_downgrades_verdict_certificate_to_unclean_cache() {
     assert_eq!(cert1.strength, CertStrength::VerifiedStatic);
     let mut r2 = crate::lint::run_lint(&cfg);
     assert!(r2.cache_stats.hits > 0, "second run must hit cache");
-    // Re-arming (as CLI `pv lint` does) MUST preserve Unknown(UncleanCache) on both report and certificate
+    // Re-arming (as CLI `pv lint` does) preserves ONT-6 `report.verdict == Pass` & `report.passed == true`
+    // while keeping the strict release `verdict_certificate` declined (`Unknown(UncleanCache)`).
     r2.arm(&crate::ontology::arming::ArmedGates::default_set());
     let cert2 = r2.verdict_certificate.as_ref().unwrap();
+    assert!(r2.passed, "ONT-6 legacy passed flag remains unchanged");
+    assert_eq!(r2.verdict, Verdict::Pass);
     assert!(!cert2.clean, "warm cache run must mark certificate unclean");
-    assert!(
-        !r2.passed,
-        "warm cache arm() must set report.passed=false so HTML/JSON/trend agree"
-    );
-    let json2 = serde_json::to_string(&r2).unwrap();
-    assert!(
-        json2.contains("\"passed\":false"),
-        "JSON passed must be false after warm-cache arm(): {json2}"
-    );
-    assert_eq!(r2.verdict, Verdict::Unknown(Reason::UncleanCache));
     assert_eq!(cert2.verdict, "Unknown(UncleanCache)");
     assert_eq!(cert2.strength, CertStrength::Declined);
+
+    // Cold --no-cache run on the same warm directory produces a clean VerifiedStatic certificate
+    let mut cfg_cold = crate::lint::LintConfig::new(&cdir, None, 0.0);
+    cfg_cold.no_cache = true;
+    let r3 = crate::lint::run_lint(&cfg_cold);
+    let cert3 = r3.verdict_certificate.as_ref().unwrap();
+    assert!(cert3.clean, "--no-cache run must certify clean");
+    assert_eq!(cert3.verdict, "Pass");
+    assert_eq!(cert3.strength, CertStrength::VerifiedStatic);
 }
