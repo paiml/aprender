@@ -431,24 +431,30 @@ fn hash_crate_sources_follows_legit_symlinks_and_stops_on_cycles() {
 #[cfg(unix)]
 #[test]
 fn hash_crate_sources_dual_symlinks_to_same_dir_is_deterministic() {
-    let mk = |first: &str, second: &str| {
-        let ws = tempfile::tempdir().unwrap();
-        let crate_dir = ws.path().join("crate_a");
-        let common = ws.path().join("common");
-        std::fs::create_dir_all(&crate_dir).unwrap();
-        std::fs::create_dir_all(&common).unwrap();
-        std::fs::write(common.join("x.rs"), "pub fn v1() {}\n").unwrap();
-        std::os::unix::fs::symlink(&common, crate_dir.join(first)).unwrap();
-        std::os::unix::fs::symlink(&common, crate_dir.join(second)).unwrap();
-        let h = hash_crate_sources(Some(&crate_dir));
-        (ws, common, crate_dir, h)
-    };
-    let (_w1, common1, dir1, h1) = mk("a_link", "z_link");
-    let (_w2, _common2, _dir2, h2) = mk("z_link", "a_link");
+    use sha2::{Digest, Sha256};
+    let ws = tempfile::tempdir().unwrap();
+    let crate_dir = ws.path().join("crate_a");
+    let common = ws.path().join("common");
+    std::fs::create_dir_all(&crate_dir).unwrap();
+    std::fs::create_dir_all(&common).unwrap();
+    let body = b"pub fn v1() {}\n";
+    std::fs::write(common.join("x.rs"), body).unwrap();
+    std::os::unix::fs::symlink(&common, crate_dir.join("a_link")).unwrap();
+    std::os::unix::fs::symlink(&common, crate_dir.join("z_link")).unwrap();
+    // Pin exact expected digest for lexicographically-first alias `a_link/x.rs`
+    // (fails if `ents.sort()` is removed and ext4 readdir yields `z_link` first).
+    let mut h = Sha256::new();
+    let rel = "a_link/x.rs";
+    h.update((rel.len() as u64).to_le_bytes());
+    h.update(rel.as_bytes());
+    h.update((body.len() as u64).to_le_bytes());
+    h.update(body);
+    let expected = format!("{:x}", h.finalize());
+    let actual = hash_crate_sources(Some(&crate_dir));
     assert_eq!(
-        h1, h2,
-        "symlink creation order must not change hash_crate_sources"
+        actual, expected,
+        "must deterministically hash a_link/x.rs before z_link/x.rs"
     );
-    std::fs::write(common1.join("x.rs"), "pub fn v2() {}\n").unwrap();
-    assert_ne!(h1, hash_crate_sources(Some(&dir1)));
+    std::fs::write(common.join("x.rs"), b"pub fn v2() {}\n").unwrap();
+    assert_ne!(actual, hash_crate_sources(Some(&crate_dir)));
 }
