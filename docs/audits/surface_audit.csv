@@ -789,7 +789,7 @@ aprender-test-cli,aprender-test-cli llm score,6,UNKNOWN,NONE,no,12,test-harness,
 aprender-test-cli,aprender-test-cli llm sweep,6,UNKNOWN,NONE,no,12,test-harness,crates/aprender-test-cli/src/commands.rs:414,high
 aprender-test-cli,aprender-test-cli llm test,6,UNKNOWN,NONE,no,12,test-harness,crates/aprender-test-cli/src/commands.rs:402,high
 aprender-test-cli,aprender-test-cli playbook,6,UNKNOWN,NONE,no,12,test-harness,crates/aprender-test-cli/src/commands.rs:60,high
-aprender-test-cli,aprender-test-cli record,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-test-cli/src/commands.rs:36,high
+aprender-test-cli,aprender-test-cli record,6,UNKNOWN,NONE,no,12,test-harness,crates/aprender-test-cli/src/commands.rs:36 (crates/aprender-test-cli/src/handlers/record.rs:94),high
 aprender-test-cli,aprender-test-cli report,6,UNKNOWN,NONE,no,12,test-harness,crates/aprender-test-cli/src/commands.rs:39,high
 aprender-test-cli,aprender-test-cli serve,6,UNKNOWN,NONE,no,12,test-harness,crates/aprender-test-cli/src/commands.rs:51,high
 aprender-test-cli,aprender-test-cli serve score,6,UNKNOWN,NONE,no,12,test-harness,crates/aprender-test-cli/src/commands.rs:1142,high
