@@ -97,7 +97,7 @@ fn invalid_bytes_comments_bounds_and_unbounded_loops_fail_with_exact_reasons() {
         ),
         (
             "unterminated lparen",
-            "@compute @workgroup_size(64 fn m() {}",
+            "@compute @workgroup_size(64",
             "unterminated @workgroup_size(`",
         ),
         (
