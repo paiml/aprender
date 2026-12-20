@@ -45,6 +45,7 @@ fn discover_split_shards_missing_present_and_non_split_edge_cases() {
         "m-00001-of-0002.gguf",
         "m-abcde-of-00002.gguf",
         "m-00001-of-abcde.gguf",
+        "m-+0001-of-00002.gguf",
     ] {
         let p = dir.path().join(non_split);
         assert_eq!(discover_split_shards(&p).expect(non_split), vec![p]);
@@ -230,6 +231,7 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
         "./rel/nonexistent",
         "./model",
         "org/model.GGUF",
+        "org/model.gguf",
         "org/name/extra",
         "org/name/",
         "org/",
@@ -240,6 +242,9 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
         "hf://org/name",
         "C:/x",
         " org/name",
+        "org\t/name",
+        "org/ name",
+        "org/na\0me",
         "a/../b",
         "plainname",
     ] {
@@ -318,15 +323,46 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
             "InvocationToken must have no trait/inherent impl block: {t}"
         );
     }
-    // Whitespace-tolerant single mint site + ban type aliases/transmute/zeroed
-    let compact: String = src.chars().filter(|c| !c.is_whitespace()).collect();
-    assert_eq!(
-        compact.matches("InvocationToken(").count(),
-        2,
-        "InvocationToken must have exactly 1 struct definition and 1 mint site"
+    // Token-level identifier seal: every non-comment occurrence of `InvocationToken` in
+    // invocation_context.rs must be on one of the 4 exact allowed lines (kills fn-pointer
+    // `Some(()).map(InvocationToken)`, `use ... as T`, path aliases, and extra mint sites).
+    let allowed_token_lines = [
+        "pub struct InvocationToken(());",
+        "type OpenOut = (InvocationContext, InvocationToken);",
+        "Ok((ctx, InvocationToken(())))",
+        "pub fn open_no_weights_invocation(p: &Path, b: MemoryBudget, gpu: bool) -> Result<InvocationToken> {",
+    ];
+    let mut token_hits = 0usize;
+    for (i, line) in lines.iter().enumerate() {
+        let code = line.split("//").next().unwrap_or("").trim();
+        let has_ident = code
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|tok| tok == "InvocationToken");
+        if has_ident {
+            assert!(
+                allowed_token_lines.contains(&code),
+                "unexpected InvocationToken occurrence on line {}: {code}",
+                i + 1
+            );
+            token_hits += 1;
+        }
+        // No non-test child module may exist (child modules can access private fields)
+        if code.starts_with("mod ") || code.starts_with("pub mod ") {
+            let prev = i.checked_sub(1).map(|j| lines[j].trim()).unwrap_or("");
+            let prev2 = i.checked_sub(2).map(|j| lines[j].trim()).unwrap_or("");
+            assert!(
+                prev == "#[cfg(test)]" || prev2 == "#[cfg(test)]",
+                "non-test child module forbidden in invocation_context.rs: {code}"
+            );
+        }
+    }
+    assert_eq!(token_hits, 4, "expected exact 4 InvocationToken lines");
+    assert!(
+        !Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/invocation_context")
+            .exists(),
+        "child module dir src/invocation_context/ must not exist"
     );
-    assert!(!compact.contains("structInvocationToken(pub"));
-    assert!(!compact.contains("=InvocationToken;"));
     assert!(!src.contains("transmute") && !src.contains("zeroed"));
 
     // Invalid APR_VRAM_BUDGET_MIB forms (incl. empty and u64 overflow) must fail closed (exit 14)
@@ -340,6 +376,30 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
     }
     let (b8, gpu8) = parse_vram_budget_mib("8192").expect("8192 MiB valid");
     assert!(gpu8 && b8 == MemoryBudget("gpu", 8192 << 20, false));
+    // Saturating MiB->bytes multiply (kills wrapping_mul mutant on 2^44 + 1 MiB)
+    let (bsat, gpusat) = parse_vram_budget_mib("17592186044417").expect("saturates to u64::MAX");
+    assert!(gpusat && bsat == MemoryBudget("gpu", u64::MAX, false));
+
+    // Non-UTF8 split shard filename must NOT fail open (exit 3 naming missing shard 2)
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let non_utf8_name = OsString::from_vec(b"m\xff-00001-of-00002.gguf".to_vec());
+        let non_utf8_shard = dir.path().join(non_utf8_name);
+        fs::write(&non_utf8_shard, minimal_gguf_bytes("qwen4exp")).expect("write non-utf8 shard1");
+        let err = open_no_weights_invocation(
+            &non_utf8_shard,
+            MemoryBudget("cpu", u64::MAX, false),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(err.exit_code_value(), 3, "got: {err}");
+        assert!(
+            err.to_string().contains("00002-of-00002.gguf"),
+            "non-UTF8 split shard must name missing shard 2, got: {err}"
+        );
+    }
 }
 
 #[test]

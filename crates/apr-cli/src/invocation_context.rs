@@ -20,28 +20,32 @@ type OpenOut = (InvocationContext, InvocationToken);
 
 /// Discover `*-NNNNN-of-MMMMM.gguf` sibling shards; fail closed naming the missing shard.
 pub fn discover_split_shards(path: &Path) -> Result<Vec<PathBuf>> {
-    let f = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let Some((stem, ext)) = f
+    let f = path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    let Some((((base, i), o), ext)) = f
         .rsplit_once('.')
         .filter(|(_, e)| e.eq_ignore_ascii_case("gguf"))
+        .and_then(|(s, e)| s.rsplit_once("-of-").map(|(x, o)| (x, o, e)))
+        .and_then(|(x, o, e)| x.rsplit_once('-').map(|(b, i)| (((b, i), o), e)))
     else {
         return Ok(vec![path.into()]);
     };
-    let Some(((base, i), o)) = stem
-        .rsplit_once("-of-")
-        .and_then(|(x, o)| Some((x.rsplit_once('-')?, o)))
-    else {
-        return Ok(vec![path.into()]);
-    };
+    let ok_d = |s: &str| s.len() == 5 && s.bytes().all(|b| b.is_ascii_digit());
     let (idx, tot) = (i.parse::<u32>().unwrap_or(0), o.parse::<u32>().unwrap_or(0));
-    if i.len() != 5 || o.len() != 5 || idx == 0 || tot == 0 || idx > tot {
+    if !ok_d(i) || !ok_d(o) || idx == 0 || tot == 0 || idx > tot {
         return Ok(vec![path.into()]);
     }
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let mut out = Vec::with_capacity(tot as usize);
     for k in 1..=tot {
         let name = format!("{base}-{k:05}-of-{tot:05}.{ext}");
-        let shard = dir.join(&name);
+        let shard = if k == idx {
+            path.to_path_buf()
+        } else {
+            dir.join(&name)
+        };
         if !shard.exists() {
             return Err(CliError::MissingCompanionFile(format!("missing: {name}")));
         }
@@ -49,7 +53,6 @@ pub fn discover_split_shards(path: &Path) -> Result<Vec<PathBuf>> {
     }
     Ok(out)
 }
-
 /// Compute MoE-aware VRAM/UMA placement (`u128` math, 15% discrete / 25% UMA, exit 14).
 pub fn compute_placement(
     arch: &str,
@@ -69,7 +72,6 @@ pub fn compute_placement(
     }
     Ok((usable, pct, banner))
 }
-
 /// Parse `APR_VRAM_BUDGET_MIB`; fail closed (exit 14) on any unparseable value.
 pub fn parse_vram_budget_mib(raw: &str) -> Result<(MemoryBudget, bool)> {
     let mib = raw.parse::<u64>().map_err(|_| {
@@ -78,7 +80,6 @@ pub fn parse_vram_budget_mib(raw: &str) -> Result<(MemoryBudget, bool)> {
     let b = MemoryBudget("gpu", mib.saturating_mul(1 << 20), false);
     Ok((b, true))
 }
-
 /// Resolve live memory budget from `APR_VRAM_BUDGET_MIB` (GPU gate when set, CPU when unset).
 pub fn live_budget_from_env() -> Result<(MemoryBudget, bool)> {
     match std::env::var("APR_VRAM_BUDGET_MIB") {
@@ -89,17 +90,17 @@ pub fn live_budget_from_env() -> Result<(MemoryBudget, bool)> {
         )),
     }
 }
-
 fn is_bare_hf_repo(p: &Path) -> bool {
     let ok =
         |s: &str| !s.is_empty() && !s.starts_with('.') && !s.contains("..") && !s.contains('/');
     p.to_str()
         .and_then(|s| {
-            (!s.chars().any(|c| c == ':' || c.is_whitespace())).then(|| s.split_once('/'))?
+            (!s.chars()
+                .any(|c| c == ':' || c == '\0' || c.is_whitespace()))
+            .then(|| s.split_once('/'))?
         })
         .is_some_and(|(o, r)| ok(o) && ok(r) && !r.to_ascii_lowercase().ends_with(".gguf"))
 }
-
 fn open_invocation(p: &Path, b: MemoryBudget, gpu: bool, remote: bool) -> Result<OpenOut> {
     let (shards, arch, bytes) = if p.exists() {
         let shards = discover_split_shards(p)?;
@@ -132,17 +133,14 @@ fn open_invocation(p: &Path, b: MemoryBudget, gpu: bool, remote: bool) -> Result
     };
     Ok((ctx, InvocationToken(())))
 }
-
 /// Validate a local model path, probe GGUF header, check memory budget, and mint [`InvocationToken`].
 pub fn open_local_invocation(p: &Path, b: MemoryBudget, gpu: bool) -> Result<OpenOut> {
     open_invocation(p, b, gpu, false)
 }
-
 /// Gate `--no-weights`: local paths and bare HF `org/repo` IDs go through the single mint site.
 pub fn open_no_weights_invocation(p: &Path, b: MemoryBudget, gpu: bool) -> Result<InvocationToken> {
     open_invocation(p, b, gpu, true).map(|(_, tok)| tok)
 }
-
 #[cfg(test)]
 #[path = "invocation_context_tests.rs"]
 mod tests;
