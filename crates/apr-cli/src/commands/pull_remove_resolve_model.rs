@@ -181,6 +181,7 @@ fn resolve_single_cached_file(cache_dir: &Path, model_ref: &str) -> Result<Optio
     }
 }
 
+#[cfg(test)]
 fn remove_from_cache_dir(cache_dir: &Path, model_ref: &str) -> Result<Option<std::path::PathBuf>> {
     let Some(path) = resolve_single_cached_file(cache_dir, model_ref)? else {
         return Ok(None);
