@@ -2,15 +2,27 @@
 
 use std::cell::{Cell, RefCell};
 
-/// Stateful deterministic model with explicit KV-cache tracking and single-pass `forward_batch`.
+/// Independent test-only argmax (does not reuse production `argmax_tok`).
+fn ref_argmax(logits: &[f32]) -> u32 {
+    let mut best_i = 0usize;
+    let mut best_v = f32::NEG_INFINITY;
+    for (i, &v) in logits.iter().enumerate() {
+        if v > best_v {
+            best_v = v;
+            best_i = i;
+        }
+    }
+    best_i as u32
+}
+
+/// Stateful deterministic model with explicit KV-cache content + single-pass `forward_batch`.
 struct StatefulBatchModel {
     vocab: usize,
     eos: u32,
-    /// Per-position logit generator: given full prefix, returns logits over `vocab`.
     logit_fn: Box<dyn Fn(&[u32]) -> Vec<f32>>,
     single_calls: Cell<usize>,
     batch_calls: Cell<usize>,
-    kv_len: Cell<usize>,
+    kv_tokens: RefCell<Vec<u32>>,
     rollback_history: RefCell<Vec<usize>>,
     short_batch: bool,
 }
@@ -23,17 +35,20 @@ impl StatefulBatchModel {
             logit_fn: Box::new(logit_fn),
             single_calls: Cell::new(0),
             batch_calls: Cell::new(0),
-            kv_len: Cell::new(0),
+            kv_tokens: RefCell::new(Vec::new()),
             rollback_history: RefCell::new(Vec::new()),
             short_batch: false,
         }
+    }
+    fn kv_len(&self) -> usize {
+        self.kv_tokens.borrow().len()
     }
 }
 
 impl SpeculativeModel for StatefulBatchModel {
     fn forward(&self, input_ids: &[u32]) -> Result<Vec<f32>, SpeculativeError> {
         self.single_calls.set(self.single_calls.get() + 1);
-        self.kv_len.set(input_ids.len());
+        *self.kv_tokens.borrow_mut() = input_ids.to_vec();
         Ok((self.logit_fn)(input_ids))
     }
 
@@ -49,7 +64,7 @@ impl SpeculativeModel for StatefulBatchModel {
             prefix.push(tok);
             out.push((self.logit_fn)(&prefix));
         }
-        self.kv_len.set(context.len() + draft_tokens.len());
+        *self.kv_tokens.borrow_mut() = prefix;
         if self.short_batch {
             out.pop();
         }
@@ -57,13 +72,12 @@ impl SpeculativeModel for StatefulBatchModel {
     }
 
     fn rollback_kv_cache(&self, len: usize) {
-        self.kv_len.set(len);
+        self.kv_tokens.borrow_mut().truncate(len);
         self.rollback_history.borrow_mut().push(len);
     }
 
     fn sample(&self, logits: &[f32]) -> Result<TokenProb, SpeculativeError> {
-        let tok = argmax_tok(logits)?;
-        Ok(TokenProb::new(tok, 0.0))
+        Ok(TokenProb::new(ref_argmax(logits), 0.0))
     }
 
     fn vocab_size(&self) -> usize {
@@ -76,12 +90,11 @@ impl SpeculativeModel for StatefulBatchModel {
 }
 
 #[test]
-fn f_ccg_201_single_pass_batch_call_count_and_kv_rollback() {
+fn f_ccg_201_single_pass_batch_call_count_and_exact_kv_rollback() {
     // Target emits (len % 5) + 1; draft agrees on first 2 positions then diverges.
     let target = StatefulBatchModel::new(8, 0, |prefix| {
         let mut v = vec![-10.0f32; 8];
-        let next = ((prefix.len() % 5) + 1) as usize;
-        v[next] = 10.0;
+        v[((prefix.len() % 5) + 1) as usize] = 10.0;
         v
     });
     let draft = StatefulBatchModel::new(8, 0, |prefix| {
@@ -94,13 +107,14 @@ fn f_ccg_201_single_pass_batch_call_count_and_kv_rollback() {
         v[next] = 10.0;
         v
     });
-    let mut dec = SpeculativeDecoder::new(draft, target, 4).expect("create");
-    let ctx = vec![1, 2]; // len = 2 -> agrees at len 2,3; disagrees at len 4
-    let res = dec
-        .decode_iteration_verified(&ctx, 0.0, &[])
-        .expect("verify");
+    // Route through live `decode_iteration` via `with_temperature(0.0)`.
+    let mut dec = SpeculativeDecoder::new(draft, target, 4)
+        .expect("create")
+        .with_temperature(0.0)
+        .expect("temp");
+    let ctx = vec![1, 2]; // len=2 -> agrees on drafts [3,4], rejects draft 7 -> emits 5
+    let res = dec.decode_iteration(&ctx).expect("verify");
 
-    // Exactly ONE batched target call and ZERO sequential single-token target calls!
     assert_eq!(
         dec.target.batch_calls.get(),
         1,
@@ -111,12 +125,64 @@ fn f_ccg_201_single_pass_batch_call_count_and_kv_rollback() {
         0,
         "must not verify sequentially"
     );
-    // Accepted 2 drafts + 1 target correction = 3 tokens; KV rolled back to 2 + 3 = 5.
     assert_eq!(res.accepted_tokens, vec![3, 4, 5]);
     assert_eq!(res.resampled_token, Some(5));
-    assert_eq!(dec.target.kv_len.get(), ctx.len() + 3);
-    assert_eq!(dec.draft.kv_len.get(), ctx.len() + 3);
-    assert_eq!(dec.target.rollback_history.borrow().as_slice(), &[5]);
+    // Exact KV rollback: rejected draft `7` at slot 4 MUST be evicted -> kv_len == 2 + 2 == 4!
+    assert_eq!(dec.target.kv_len(), 4);
+    assert_eq!(dec.draft.kv_len(), 4);
+    assert_eq!(dec.target.kv_tokens.borrow().as_slice(), &[1, 2, 3, 4]);
+    assert_eq!(dec.target.rollback_history.borrow().as_slice(), &[4]);
+}
+
+#[test]
+fn f_ccg_201_bonus_token_and_rollback_for_greedy_and_temp_gt_0() {
+    // Position-dependent logits so batch[0], batch[1], batch[2] predict DISTINCT tokens 2, 3, 5!
+    let pos_logits = |prefix: &[u32]| {
+        let mut v = vec![-20.0f32; 8];
+        let tok = match prefix.len() {
+            1 => 2,
+            2 => 3,
+            _ => 5,
+        };
+        v[tok] = 20.0;
+        v
+    };
+    // 1. Greedy (temp == 0.0) with spec_length = 2: accepts [2, 3] + bonus 5 (from batch[2])!
+    let mut dec_g = SpeculativeDecoder::new(
+        StatefulBatchModel::new(8, 0, pos_logits),
+        StatefulBatchModel::new(8, 0, pos_logits),
+        2,
+    )
+    .expect("create")
+    .with_temperature(0.0)
+    .expect("temp");
+    let res_g = dec_g.decode_iteration(&[1]).expect("greedy");
+    assert_eq!(
+        res_g.accepted_tokens,
+        vec![2, 3, 5],
+        "must emit K accepted + bonus from batch[K]"
+    );
+    assert_eq!(res_g.resampled_token, None);
+    // Bonus token `5` was never forwarded -> KV rolls back to ctx(1) + K(2) = 3 (not 4)!
+    assert_eq!(dec_g.target.kv_len(), 3);
+    assert_eq!(dec_g.target.kv_tokens.borrow().as_slice(), &[1, 2, 3]);
+
+    // 2. Sampling (temp = 1.0) with spec_length = 2: accepts [2, 3] + bonus 5 from batch[2]!
+    let mut dec_s = SpeculativeDecoder::new(
+        StatefulBatchModel::new(8, 0, pos_logits),
+        StatefulBatchModel::new(8, 0, pos_logits),
+        2,
+    )
+    .expect("create");
+    let res_s = dec_s
+        .decode_iteration_verified(&[1], 1.0, &[0.5, 0.5, 0.1, 0.1, 0.5])
+        .expect("temp>0");
+    assert_eq!(
+        res_s.accepted_tokens,
+        vec![2, 3, 5],
+        "temp>0 must emit bonus from batch[K]"
+    );
+    assert_eq!(dec_s.target.kv_len(), 3);
 }
 
 #[test]
@@ -126,7 +192,7 @@ fn f_ccg_201_greedy_bit_exact_parity_over_20_tokens() {
         let hash = prefix
             .iter()
             .fold(7usize, |acc, &t| (acc * 31 + t as usize) % 15);
-        v[hash + 1] = 12.0; // avoid EOS=0
+        v[hash + 1] = 12.0;
         v
     };
     let draft_logits = |prefix: &[u32]| {
@@ -134,8 +200,7 @@ fn f_ccg_201_greedy_bit_exact_parity_over_20_tokens() {
         let hash = prefix
             .iter()
             .fold(7usize, |acc, &t| (acc * 31 + t as usize) % 15);
-        // Disagree every 3rd position so both accept-all+bonus and partial-reject paths run.
-        let tok = if prefix.len() % 3 == 0 {
+        let tok = if prefix.len() % 5 == 0 {
             ((hash + 2) % 15) + 1
         } else {
             hash + 1
@@ -144,46 +209,54 @@ fn f_ccg_201_greedy_bit_exact_parity_over_20_tokens() {
         v
     };
 
-    // Reference autoregressive greedy decode
     let mut ref_seq = vec![3u32, 5];
     while ref_seq.len() < 22 {
-        let tok = argmax_tok(&target_logits(&ref_seq)).expect("argmax");
-        ref_seq.push(tok);
+        ref_seq.push(ref_argmax(&target_logits(&ref_seq)));
     }
 
-    // Speculative batched K+1 greedy decode
-    let draft = StatefulBatchModel::new(16, 0, draft_logits);
-    let target = StatefulBatchModel::new(16, 0, target_logits);
-    let mut dec = SpeculativeDecoder::new(draft, target, 4).expect("create");
+    let mut dec = SpeculativeDecoder::new(
+        StatefulBatchModel::new(16, 0, draft_logits),
+        StatefulBatchModel::new(16, 0, target_logits),
+        4,
+    )
+    .expect("create")
+    .with_temperature(0.0)
+    .expect("temp");
     let mut spec_seq = vec![3u32, 5];
+    let mut saw_bonus = false;
     while spec_seq.len() < 22 {
-        let res = dec
-            .decode_iteration_verified(&spec_seq, 0.0, &[])
-            .expect("spec");
+        let res = dec.decode_iteration(&spec_seq).expect("spec");
         assert!(res.num_accepted >= 1 && res.num_accepted <= 5);
+        if res.num_accepted == 5 {
+            saw_bonus = true;
+        }
         spec_seq.extend(res.accepted_tokens);
     }
+    assert!(
+        saw_bonus,
+        "parity run must exercise all-accepted+bonus path"
+    );
     assert_eq!(
         &spec_seq[..22],
         &ref_seq[..22],
         "greedy parity must be bit-exact"
     );
     assert_eq!(dec.target.single_calls.get(), 0);
-    assert!(dec.target.batch_calls.get() < 20);
 }
 
 #[test]
 fn f_ccg_201_temp_gt_0_rejection_sampling_kl_under_0_01() {
-    // Target q = [0.10, 0.20, 0.30, 0.40], Draft p = [0.40, 0.30, 0.20, 0.10]
-    // (intentionally inverted so rejection + residual resampling fire frequently).
     let q_probs = [0.10f32, 0.20, 0.30, 0.40];
     let p_probs = [0.40f32, 0.30, 0.20, 0.10];
     let q_logits: Vec<f32> = q_probs.iter().map(|x| x.ln()).collect();
     let p_logits: Vec<f32> = p_probs.iter().map(|x| x.ln()).collect();
 
-    let draft = StatefulBatchModel::new(4, 99, move |_| p_logits.clone());
-    let target = StatefulBatchModel::new(4, 99, move |_| q_logits.clone());
-    let mut dec = SpeculativeDecoder::new(draft, target, 1).expect("create");
+    let mut dec = SpeculativeDecoder::new(
+        StatefulBatchModel::new(4, 99, move |_| p_logits.clone()),
+        StatefulBatchModel::new(4, 99, move |_| q_logits.clone()),
+        1,
+    )
+    .expect("create");
 
     let mut counts = [0u64; 4];
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -200,8 +273,7 @@ fn f_ccg_201_temp_gt_0_rejection_sampling_kl_under_0_01() {
         let res = dec
             .decode_iteration_verified(&[1], 1.0, &u)
             .expect("sample");
-        let first = res.accepted_tokens[0] as usize;
-        counts[first] += 1;
+        counts[res.accepted_tokens[0] as usize] += 1;
     }
     let kl: f64 = (0..4)
         .map(|i| {
@@ -221,7 +293,7 @@ fn f_ccg_201_temp_gt_0_rejection_sampling_kl_under_0_01() {
 }
 
 #[test]
-fn f_ccg_201_refuses_short_batch_and_invalid_temperature() {
+fn f_ccg_201_refuses_short_batch_short_uniforms_and_bad_temps() {
     let draft = StatefulBatchModel::new(4, 0, |_| vec![0.0, 5.0, 0.0, 0.0]);
     let mut target = StatefulBatchModel::new(4, 0, |_| vec![0.0, 5.0, 0.0, 0.0]);
     target.short_batch = true;
@@ -230,7 +302,22 @@ fn f_ccg_201_refuses_short_batch_and_invalid_temperature() {
         dec.decode_iteration_verified(&[1], 0.0, &[]),
         Err(SpeculativeError::VerificationFailed { position: 3 })
     ));
-    for bad_t in [-0.1f32, f32::NAN, f32::INFINITY] {
-        assert!(dec.decode_iteration_verified(&[1], bad_t, &[]).is_err());
+    for bad_t in [-0.1f32, 1e-38, f32::NAN, f32::INFINITY] {
+        assert!(
+            dec.decode_iteration_verified(&[1], bad_t, &[0.5; 8])
+                .is_err(),
+            "must refuse temp={bad_t}"
+        );
     }
+    // Short uniforms at temp > 0 must error instead of silently falling back to 0.5.
+    let mut dec2 = SpeculativeDecoder::new(
+        StatefulBatchModel::new(4, 0, |_| vec![0.0, 5.0, 0.0, 0.0]),
+        StatefulBatchModel::new(4, 0, |_| vec![0.0, 5.0, 0.0, 0.0]),
+        1,
+    )
+    .expect("create");
+    assert!(matches!(
+        dec2.decode_iteration_verified(&[1], 1.0, &[]),
+        Err(SpeculativeError::VerificationFailed { position: 0 })
+    ));
 }
