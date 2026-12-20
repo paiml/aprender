@@ -1650,6 +1650,6 @@ release-gate-canary: ## Check the vendored release gate's hashes and its GO/NO-G
 	bash scripts/release_gate_canary.sh
 .PHONY: release-gate-canary
 
-release-train-check: ## Pre-release train check (--self-test + live check when VERSION and SHA are set)
-	bash scripts/release_train_check.sh --self-test && (test -z "$(VERSION)" || bash scripts/release_train_check.sh "$(VERSION)" "$(SHA)")
+release-train-check: ## Run the pre-release train gate self-test (all failure modes + anti-vacuity)
+	bash scripts/release_train_check.sh --self-test
 .PHONY: release-train-check

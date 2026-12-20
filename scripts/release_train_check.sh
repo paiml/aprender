@@ -29,10 +29,19 @@ check_tools_toml() {
     for b in "${REPO_ROOT}"/scripts/*baseline*.txt; do
         [ -f "$b" ] || continue
         total=$((total + 1))
-        grep -qE '^#[[:space:]]*tool_version=|^[[:space:]]*pmat_version:' "$b" || { printf 'FAIL tools: headerless baseline %s\n' "$b" >&2; bad=1; continue; }
-        read -r tool ver < <(awk '/^#[[:space:]]*tool_version=(pmat|bashrs)[[:space:]]+[0-9]/{sub(/^#[[:space:]]*tool_version=/,""); print $1, $2; exit}' "$b") || true
-        [ -n "${tool:-}" ] || continue
-        if [ "$tool" = "pmat" ]; then pin="$pmat_pin"; pmat_n=$((pmat_n + 1)); else pin="$bashrs_pin"; bashrs_n=$((bashrs_n + 1)); fi
+        tool=""; ver=""
+        read -r tool ver < <(awk '
+            /^#[[:space:]]*tool_version=none([[:space:]]|$)/ { print "none ok"; exit }
+            /^#[[:space:]]*tool_version=(pmat|bashrs)[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+([[:space:]]|$)/ { sub(/^#[[:space:]]*tool_version=/,""); print $1, $2; exit }
+            /^[[:space:]]*pmat_version:[[:space:]]*[0-9]+\.[0-9]+\.[0-9]+([[:space:]]|$)/ { print "pmat", $2; exit }
+            /^[[:space:]]*pmat_version:[[:space:]]*INVALID([[:space:]]|$)/ { print "none ok"; exit }
+        ' "$b") || true
+        case "$tool" in
+            none) continue ;;
+            pmat) pin="$pmat_pin"; pmat_n=$((pmat_n + 1)) ;;
+            bashrs) pin="$bashrs_pin"; bashrs_n=$((bashrs_n + 1)) ;;
+            *) printf 'FAIL tools: missing or malformed header in %s\n' "$b" >&2; bad=1; continue ;;
+        esac
         [ "$ver" = "$pin" ] || { printf 'FAIL tools: %s %s=%s != %s\n' "$b" "$tool" "$ver" "$pin" >&2; bad=1; }
     done
     [ "$total" -gt 0 ] && [ "$pmat_n" -gt 0 ] && [ "$bashrs_n" -gt 0 ] || { printf 'FAIL tools: vacuous baselines (total=%s pmat=%s bashrs=%s)\n' "$total" "$pmat_n" "$bashrs_n" >&2; return 1; }
@@ -103,19 +112,27 @@ STUB
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -q -m present
     sha=$(git -C "$td/repo" rev-parse HEAD)
     assert_rc() {
-        local want=$1 label=$2 ver=$3 rc=0; n=$((n + 1))
-        ( export PATH="$td/bin:$PATH"; REPO_ROOT="$td/repo"; run_all_checks "$ver" "$sha" ) >/dev/null 2>&1 || rc=$?
+        local want=$1 label=$2 ver=$3 s=${4:-$sha} rc=0; n=$((n + 1))
+        ( export PATH="$td/bin:$PATH"; REPO_ROOT="$td/repo"; run_all_checks "$ver" "$s" ) >/dev/null 2>&1 || rc=$?
         [ "$rc" -eq "$want" ] && printf 'ok   row %s (rc=%s) %s\n' "$n" "$rc" "$label" || { printf 'FAIL row %s (rc=%s want=%s) %s\n' "$n" "$rc" "$want" "$label" >&2; fails=1; }
     }
     assert_rc 0 "green train + present-demos" 0.83.0
+    assert_rc 1 "malformed sha fails" 0.83.0 "not-a-40-hex-sha"
     FX_CI=failure assert_rc 1 "red main CI fails" 0.83.0
     FX_GATE=failure assert_rc 1 "failed gate job fails" 0.83.0
     assert_rc 1 "version <= last tag fails" 0.82.0
     assert_rc 1 "0.9.0 < v0.82.0 numeric semver fails" 0.9.0
-    FX_CRATES=200 assert_rc 1 "already on crates.io fails" 0.83.0
+    FX_CRATES=200 assert_rc 1 "already on crates.io (200) fails" 0.83.0
+    FX_CRATES=503 assert_rc 1 "crates.io 503 fails closed" 0.83.0
+    FX_CRATES=000 assert_rc 1 "crates.io 000 timeout fails closed" 0.83.0
+    FX_DEMOS_WF=disabled assert_rc 1 "present-demos ci.yml disabled fails" 0.83.0
     FX_DEMOS_RUN=failure assert_rc 1 "present-demos red fails" 0.83.0
     printf '# tool_version=pmat 3.43.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
     assert_rc 1 "tools.toml baseline drift fails" 0.83.0
+    printf 'pmat_version: 3.40.0\n' > "$td/repo/scripts/pmat_baseline.txt"
+    assert_rc 1 "pmat_version drift fails" 0.83.0
+    printf '# tool_version=pmat v3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
+    assert_rc 1 "malformed tool_version header fails" 0.83.0
     printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
     printf '0\n' > "$td/repo/scripts/headerless_baseline.txt"
     assert_rc 1 "headerless baseline fails" 0.83.0
@@ -123,8 +140,8 @@ STUB
     assert_rc 1 "bashrs-only (missing pmat) fails" 0.83.0
     rm -f "$td/repo/scripts/bashrs_baseline.txt"
     assert_rc 1 "zero baselines fails (anti-vacuity)" 0.83.0
-    [ "$fails" -eq 0 ] && printf 'SELF-TEST PASSED (%s/%s)\n' "$n" "$n"
-    return "$fails"
+    [ "$n" -eq 17 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    printf 'SELF-TEST PASSED (%s/%s)\n' "$n" "$n"
 }
 case "${1:-}" in
     --self-test) self_test ;;
