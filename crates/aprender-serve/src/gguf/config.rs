@@ -148,8 +148,9 @@ impl ArchConstraints {
     /// registered in `contracts/arch-constraints-v1.yaml` instead of falling back to LLaMA.
     #[must_use]
     pub fn try_from_architecture(arch: &str) -> Option<Self> {
-        if super::arch_registry::is_known_gguf_architecture(arch) {
-            Some(Self::from_architecture(arch))
+        let normalized = arch.to_ascii_lowercase();
+        if super::arch_registry::is_known_gguf_architecture(&normalized) {
+            Some(Self::from_architecture(&normalized))
         } else {
             None
         }

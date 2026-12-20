@@ -1,7 +1,7 @@
 use super::{ArchConstraints, GGUFConfig};
 use crate::error::RealizarError;
 use crate::gguf::{GGUFHeader, GGUFModel, GGUFTransformer, GGUFValue};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 fn synthetic_model(arch: &str) -> GGUFModel {
     let mut metadata = HashMap::new();
@@ -32,7 +32,13 @@ fn synthetic_model(arch: &str) -> GGUFModel {
 
 #[test]
 fn f_ccg_101_unknown_architecture_fails_closed_in_config_and_transformer_loader() {
-    for unknown in ["unknown_frontier_v99", "", "llama99", "qwen99", "LLAMA"] {
+    for unknown in [
+        "unknown_frontier_v99",
+        "UNKNOWN_FRONTIER_V99",
+        "",
+        "llama99",
+        "qwen99",
+    ] {
         assert!(
             ArchConstraints::try_from_architecture(unknown).is_none(),
             "try_from_architecture must return None for {unknown:?}"
@@ -72,7 +78,10 @@ fn f_ccg_101_unknown_architecture_fails_closed_in_config_and_transformer_loader(
 fn known_architectures_including_qwen4_and_qwen4exp_are_accepted() {
     for known in [
         "llama",
+        "LLAMA",
         "qwen2",
+        "QWEN2",
+        "qwen2moe",
         "qwen3",
         "qwen35",
         "qwen4",
@@ -91,6 +100,13 @@ fn known_architectures_including_qwen4_and_qwen4exp_are_accepted() {
             .unwrap_or_else(|e| panic!("known architecture {known:?} failed: {e}"));
         assert_eq!(cfg.architecture, known);
     }
+    // Pin case-insensitive constraint lookup (kills passing un-lowercased arch to from_architecture).
+    let upper_qwen2 = ArchConstraints::try_from_architecture("QWEN2").expect("QWEN2");
+    assert!(
+        upper_qwen2.has_bias,
+        "QWEN2 must resolve to qwen2 constraints"
+    );
+    assert!((upper_qwen2.default_eps - 1e-6).abs() < 1e-12);
 }
 
 fn yaml_arch_section(text: &str) -> Vec<&str> {
@@ -124,24 +140,48 @@ fn extract_yaml_arch_names(text: &str) -> Vec<String> {
     names
 }
 
+/// Architectures registered in `KNOWN_GGUF_ARCHS` beyond `contracts/arch-constraints-v1.yaml`
+/// on `main` (e.g., pending `CCG-1.0` entries or GGUF export aliases like `qwen2moe`).
+const EXTRA_REGISTERED_ARCHS: &[&str] = &[
+    "bloom",
+    "command-r",
+    "gemma4",
+    "qwen2moe",
+    "qwen4",
+    "qwen4_exp",
+    "qwen4exp",
+    "starcoder2",
+];
+
 #[test]
-fn arch_registry_covers_every_entry_in_arch_constraints_yaml() {
+fn arch_registry_matches_arch_constraints_yaml_bidirectionally() {
     let yaml_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../contracts/arch-constraints-v1.yaml");
     if !yaml_path.exists() {
         return;
     }
     let text = std::fs::read_to_string(&yaml_path).expect("read arch-constraints-v1.yaml");
-    let names = extract_yaml_arch_names(&text);
+    let yaml_names = extract_yaml_arch_names(&text);
     assert!(
-        names.len() >= 28,
+        yaml_names.len() >= 28,
         "expected >= 28 architectures+aliases, got {}",
-        names.len()
+        yaml_names.len()
     );
-    for name in &names {
-        assert!(
-            crate::gguf::arch_registry::is_known_gguf_architecture(name),
-            "arch-constraints-v1.yaml entry {name:?} missing from arch_registry"
-        );
+
+    let mut expected: BTreeSet<String> = yaml_names.into_iter().collect();
+    for extra in EXTRA_REGISTERED_ARCHS {
+        expected.insert((*extra).to_string());
     }
+
+    let reg = crate::gguf::arch_registry::KNOWN_GGUF_ARCHS;
+    let actual: BTreeSet<String> = reg.iter().map(|s| (*s).to_string()).collect();
+    assert_eq!(
+        actual.len(),
+        reg.len(),
+        "KNOWN_GGUF_ARCHS must not contain duplicate entries"
+    );
+    assert_eq!(
+        actual, expected,
+        "KNOWN_GGUF_ARCHS must match contracts/arch-constraints-v1.yaml + EXTRA_REGISTERED_ARCHS"
+    );
 }

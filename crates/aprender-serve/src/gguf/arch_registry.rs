@@ -5,13 +5,14 @@
 //! architectures instead of silently falling back to LLaMA/Qwen2 defaults.
 
 /// Known GGUF `general.architecture` names and aliases from `contracts/arch-constraints-v1.yaml`
-/// plus `qwen4`/`qwen4exp` (`CCG-1.0`).
-const KNOWN_GGUF_ARCHS: &[&str] = &[
+/// plus `qwen4`/`qwen4exp` (`CCG-1.0`) and `qwen2moe` (`gguf_export_config.rs`).
+pub(crate) const KNOWN_GGUF_ARCHS: &[&str] = &[
     "gpt2",
     "llama",
     "llama3",
     "qwen2",
     "qwen2.5",
+    "qwen2moe",
     "qwen",
     "qwen3",
     "qwen3_moe",
@@ -74,8 +75,10 @@ const KNOWN_GGUF_ARCHS: &[&str] = &[
     "command-r",
 ];
 
-/// Returns `true` iff `arch` is a registered GGUF `general.architecture` or alias.
+/// Returns `true` iff `arch` (ASCII case-insensitive) is a registered GGUF
+/// `general.architecture` or alias.
 #[must_use]
 pub fn is_known_gguf_architecture(arch: &str) -> bool {
-    KNOWN_GGUF_ARCHS.contains(&arch)
+    let normalized = arch.to_ascii_lowercase();
+    KNOWN_GGUF_ARCHS.contains(&normalized.as_str())
 }
