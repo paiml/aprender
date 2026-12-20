@@ -791,19 +791,31 @@ fn test_trusted_proc_macro_end_to_end_via_rustc() {
 
 #[test]
 fn test_pv_ent_06b_total_and_effects_direct_expansion() {
-    #[provable_contracts_macros::total]
-    #[provable_contracts_macros::effects(pure)]
+    use provable_contracts_macros::{effects as fx, total as tot};
+
+    #[tot]
+    #[fx(pure)]
     fn add(a: i32, b: i32) -> i32 {
         a.wrapping_add(b)
     }
 
-    #[provable_contracts_macros::effects(pure)]
-    #[provable_contracts_macros::total]
+    #[fx(pure)]
+    #[tot]
     fn sub(a: i32, b: i32) -> i32 {
         a.wrapping_sub(b)
     }
 
-    #[provable_contracts_macros::effects(alloc, io, gpu_launch, ffi)]
+    #[fx(pure)]
+    async fn async_pure(x: i32) -> i32 {
+        x
+    }
+
+    #[fx(pure)]
+    unsafe fn unsafe_pure(x: i32) -> i32 {
+        x
+    }
+
+    #[fx(alloc, io, gpu_launch, ffi)]
     fn impure(x: i32) -> i32 {
         x
     }
@@ -811,4 +823,7 @@ fn test_pv_ent_06b_total_and_effects_direct_expansion() {
     assert_eq!(add(2, 3), 5);
     assert_eq!(sub(7, 4), 3);
     assert_eq!(impure(9), 9);
+    // SAFETY: pure identity test helper with no invariants
+    assert_eq!(unsafe { unsafe_pure(11) }, 11);
+    let _ = async_pure(1);
 }

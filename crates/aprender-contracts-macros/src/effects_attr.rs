@@ -1,9 +1,10 @@
 //! `#[total]` and `#[effects(pure | alloc | io | gpu_launch | ffi)]` declaration-marker
 //! attribute macros (PV-ENT-06b).
 //!
-//! Enforces compile-time signature/effect-set validity and mutual consistency between `#[total]`
-//! and `#[effects(...)]` in both attribute orders. Does NOT inspect function bodies or call
-//! graphs (body/effect-closure checking is not yet implemented; tracked in #8079 / PV-ENT-06c).
+//! Enforces compile-time signature/effect-set validity and mutual consistency via Rust
+//! item-name collision (`const __PV_EFFECT_GATE`, `__PV_TOTAL_MARKER`, `__PV_EFFECTS_MARKER`),
+//! so consistency holds regardless of attribute order or `use ... as alias` renaming.
+//! Declaration markers only; does not inspect function bodies.
 
 use std::collections::BTreeSet;
 
@@ -11,15 +12,9 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
-use syn::{Attribute, Ident, ItemFn, Stmt, Token};
+use syn::{Ident, ItemFn, Stmt, Token};
 
 const ALLOWED_EFFECTS: &[&str] = &["pure", "alloc", "io", "gpu_launch", "ffi"];
-
-#[rustfmt::skip]
-fn attr_last_ident_eq(a: &Attribute, name: &str) -> bool {
-    let segs: Vec<String> = a.path().segments.iter().map(|s| s.ident.to_string().trim_start_matches("r#").to_string()).collect();
-    matches!(segs.as_slice(), [n] if n == name) || matches!(segs.as_slice(), [p, n] if p == "provable_contracts_macros" && n == name)
-}
 
 #[rustfmt::skip]
 fn push_effect_ident(id: Ident, seen: &mut BTreeSet<String>, out: &mut Vec<String>) -> syn::Result<()> {
@@ -57,48 +52,6 @@ pub(crate) fn parse_effects_args(attr: TokenStream) -> syn::Result<Vec<String>> 
     Ok(out)
 }
 
-fn validate_total_effects_attrs(attrs: &[Attribute]) -> syn::Result<()> {
-    for a in attrs.iter().filter(|a| attr_last_ident_eq(a, "effects")) {
-        let tokens = match &a.meta {
-            syn::Meta::List(l) => l.tokens.clone(),
-            _ => TokenStream::new(),
-        };
-        if parse_effects_args(tokens)?.iter().any(|e| e != "pure") {
-            return Err(syn::Error::new_spanned(
-                a,
-                "#[total] function cannot declare non-pure #[effects(...)]",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn validate_total_fn(input_fn: &ItemFn) -> syn::Result<()> {
-    if let Some(a) = input_fn.sig.asyncness {
-        return Err(syn::Error::new_spanned(
-            a,
-            "#[total] cannot be applied to async fn",
-        ));
-    }
-    if let Some(u) = input_fn.sig.unsafety {
-        return Err(syn::Error::new_spanned(
-            u,
-            "#[total] cannot be applied to unsafe fn",
-        ));
-    }
-    if input_fn
-        .attrs
-        .iter()
-        .any(|a| attr_last_ident_eq(a, "total"))
-    {
-        return Err(syn::Error::new_spanned(
-            &input_fn.sig.ident,
-            "duplicate #[total] attribute on function",
-        ));
-    }
-    validate_total_effects_attrs(&input_fn.attrs)
-}
-
 /// Expand `#[total]` on a synchronous, safe function item.
 pub(crate) fn expand_total(attr: TokenStream, item: TokenStream) -> TokenStream {
     if !attr.is_empty() {
@@ -108,11 +61,21 @@ pub(crate) fn expand_total(attr: TokenStream, item: TokenStream) -> TokenStream 
         Ok(f) => f,
         Err(e) => return e.to_compile_error(),
     };
-    if let Err(e) = validate_total_fn(&input_fn) {
-        return e.to_compile_error();
+    if let Some(a) = input_fn.sig.asyncness {
+        return syn::Error::new_spanned(a, "#[total] cannot be applied to async fn")
+            .to_compile_error();
     }
-    let marker: Stmt = syn::parse_quote! { const _: &str = "pv:total"; };
-    input_fn.block.stmts.insert(0, marker);
+    if let Some(u) = input_fn.sig.unsafety {
+        return syn::Error::new_spanned(u, "#[total] cannot be applied to unsafe fn")
+            .to_compile_error();
+    }
+    let stmts: [Stmt; 4] = [
+        syn::parse_quote! { const __PV_TOTAL_MARKER: &str = "pv:total"; },
+        syn::parse_quote! { const _: &str = __PV_TOTAL_MARKER; },
+        syn::parse_quote! { const __PV_EFFECT_GATE: () = (); },
+        syn::parse_quote! { const _: () = __PV_EFFECT_GATE; },
+    ];
+    input_fn.block.stmts.splice(0..0, stmts);
     quote! { #input_fn }
 }
 
@@ -126,31 +89,15 @@ pub(crate) fn expand_effects(attr: TokenStream, item: TokenStream) -> TokenStrea
         Ok(f) => f,
         Err(e) => return e.to_compile_error(),
     };
-    if input_fn
-        .attrs
-        .iter()
-        .any(|a| attr_last_ident_eq(a, "effects"))
-    {
-        return syn::Error::new_spanned(
-            &input_fn.sig.ident,
-            "duplicate #[effects] attribute on function",
-        )
-        .to_compile_error();
+    let mut stmts: Vec<Stmt> = vec![
+        syn::parse_quote! { const __PV_EFFECTS_MARKER: &[&str] = &[#(#effs),*]; },
+        syn::parse_quote! { const _: &[&str] = __PV_EFFECTS_MARKER; },
+    ];
+    if effs.iter().any(|e| e != "pure") {
+        stmts.push(syn::parse_quote! { const __PV_EFFECT_GATE: () = (); });
+        stmts.push(syn::parse_quote! { const _: () = __PV_EFFECT_GATE; });
     }
-    if effs.iter().any(|e| e != "pure")
-        && input_fn
-            .attrs
-            .iter()
-            .any(|a| attr_last_ident_eq(a, "total"))
-    {
-        return syn::Error::new_spanned(
-            &input_fn.sig.ident,
-            "#[total] function cannot declare non-pure #[effects(...)]",
-        )
-        .to_compile_error();
-    }
-    let marker: Stmt = syn::parse_quote! { const _: &[&str] = &[#(#effs),*]; };
-    input_fn.block.stmts.insert(0, marker);
+    input_fn.block.stmts.splice(0..0, stmts);
     quote! { #input_fn }
 }
 

@@ -29,41 +29,42 @@ fn parse_effects_rejects_empty_unknown_duplicate_raw_and_pure_mix() {
 }
 
 #[test]
-fn expand_total_and_effects_emit_markers_and_check_attr_consistency() {
-    // Valid #[total] and #[effects(pure)] in both orders, plus foreign-crate #[other_crate::effects(io)] ignored
-    let ok1 = expand_total(
-        quote! {},
-        quote! { #[effects(pure)] fn f(x: u32) -> u32 { x + 1 } },
-    )
-    .to_string();
+fn expand_total_and_effects_emit_markers_and_collision_gates() {
+    // #[total] emits __PV_TOTAL_MARKER + __PV_EFFECT_GATE
+    let tot = expand_total(quote! {}, quote! { fn f(x: u32) -> u32 { x + 1 } }).to_string();
     assert!(
-        ok1.contains("pv:total") && !ok1.contains("compile_error"),
-        "{ok1}"
-    );
-    let ok_foreign =
-        expand_total(quote! {}, quote! { #[other_crate::effects(io)] fn f() {} }).to_string();
-    assert!(
-        ok_foreign.contains("pv:total") && !ok_foreign.contains("compile_error"),
-        "foreign crate attribute must not be treated as ours: {ok_foreign}"
+        tot.contains("__PV_TOTAL_MARKER")
+            && tot.contains("__PV_EFFECT_GATE")
+            && !tot.contains("compile_error"),
+        "{tot}"
     );
 
-    let ok2 = expand_effects(
-        quote! { pure },
-        quote! { #[total] fn f(x: u32) -> u32 { x + 1 } },
-    )
-    .to_string();
+    // #[effects(pure)] emits __PV_EFFECTS_MARKER WITHOUT __PV_EFFECT_GATE (so #[total] + #[effects(pure)] composes)
+    let pure = expand_effects(quote! { pure }, quote! { fn f() {} }).to_string();
     assert!(
-        ok2.contains("\"pure\"") && !ok2.contains("compile_error"),
-        "{ok2}"
+        pure.contains("__PV_EFFECTS_MARKER")
+            && !pure.contains("__PV_EFFECT_GATE")
+            && !pure.contains("compile_error"),
+        "{pure}"
     );
 
-    let ok3 = expand_effects(quote! { alloc, io }, quote! { fn g() {} }).to_string();
+    // #[effects(pure)] accepts async fn and unsafe fn (unlike #[total])
+    let pure_async = expand_effects(quote! { pure }, quote! { async fn f() {} }).to_string();
+    assert!(!pure_async.contains("compile_error"), "{pure_async}");
+    let pure_unsafe = expand_effects(quote! { pure }, quote! { unsafe fn f() {} }).to_string();
+    assert!(!pure_unsafe.contains("compile_error"), "{pure_unsafe}");
+
+    // Impure #[effects(...)] emits __PV_EFFECT_GATE so combining with #[total] (even under `use ... as fx`)
+    // triggers rustc E0428 duplicate const error in either order!
+    let impure = expand_effects(quote! { alloc, io }, quote! { fn g() {} }).to_string();
     assert!(
-        ok3.contains("\"alloc\"") && ok3.contains("\"io\"") && !ok3.contains("compile_error"),
-        "{ok3}"
+        impure.contains("__PV_EFFECTS_MARKER")
+            && impure.contains("__PV_EFFECT_GATE")
+            && !impure.contains("compile_error"),
+        "{impure}"
     );
 
-    // All invalid #[total] forms
+    // Invalid #[total] forms
     for (attr, item, needle) in [
         (
             quote! { reason },
@@ -80,26 +81,6 @@ fn expand_total_and_effects_emit_markers_and_check_attr_consistency() {
             quote! { unsafe fn f() {} },
             "cannot be applied to unsafe fn",
         ),
-        (
-            quote! {},
-            quote! { #[total] fn f() {} },
-            "duplicate #[total]",
-        ),
-        (
-            quote! {},
-            quote! { #[effects(io)] fn f() {} },
-            "cannot declare non-pure",
-        ),
-        (
-            quote! {},
-            quote! { #[effects(alloc)] fn f() {} },
-            "cannot declare non-pure",
-        ),
-        (
-            quote! {},
-            quote! { #[effects()] fn f() {} },
-            "at least one effect",
-        ),
         (quote! {}, quote! { struct S; }, "expected `fn`"),
     ] {
         let out = expand_total(attr, item).to_string();
@@ -109,24 +90,9 @@ fn expand_total_and_effects_emit_markers_and_check_attr_consistency() {
         );
     }
 
-    // All invalid #[effects] forms
+    // Invalid #[effects] forms
     for (attr, item, needle) in [
         (quote! {}, quote! { fn f() {} }, "at least one effect"),
-        (
-            quote! { io },
-            quote! { #[effects(alloc)] fn f() {} },
-            "duplicate #[effects]",
-        ),
-        (
-            quote! { io },
-            quote! { #[total] fn f() {} },
-            "cannot declare non-pure",
-        ),
-        (
-            quote! { ffi },
-            quote! { #[provable_contracts_macros::total] fn f() {} },
-            "cannot declare non-pure",
-        ),
         (quote! { pure }, quote! { struct S; }, "expected `fn`"),
     ] {
         let out = expand_effects(attr, item).to_string();

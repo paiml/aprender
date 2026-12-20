@@ -634,8 +634,8 @@ pub fn trusted(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Declaration marker for a synchronous, safe function (`PV-ENT-06b`).
 ///
 /// Enforces signature/attribute consistency at compile time (no args, non-`async`, non-`unsafe`,
-/// no duplicate `#[total]`, no non-pure `#[effects(...)]`). Does not inspect the function body;
-/// body and call-graph enforcement is not yet implemented (tracked in #8079 / PV-ENT-06c).
+/// and rustc `E0428` collision against duplicate `#[total]` or non-pure `#[effects(...)]` even
+/// under `use ... as alias`). Declaration marker only; does not inspect the function body.
 #[proc_macro_attribute]
 pub fn total(attr: TokenStream, item: TokenStream) -> TokenStream {
     effects_attr::expand_total(attr.into(), item.into()).into()
@@ -644,9 +644,9 @@ pub fn total(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Declaration marker for a function's compile-time effect set (`pure`, `alloc`, `io`,
 /// `gpu_launch`, `ffi`) (`PV-ENT-06b`).
 ///
-/// Validates the effect list and rejects contradictions with `#[total]` at compile time;
-/// does not inspect the function body (body/call-graph enforcement not yet implemented;
-/// tracked in #8079 / PV-ENT-06c).
+/// Validates the effect list and collides via `const __PV_EFFECT_GATE` against `#[total]` when
+/// any non-`pure` effect is declared (even under `use ... as alias`). Declaration marker only;
+/// does not inspect the function body.
 #[proc_macro_attribute]
 pub fn effects(attr: TokenStream, item: TokenStream) -> TokenStream {
     effects_attr::expand_effects(attr.into(), item.into()).into()
