@@ -12,8 +12,8 @@ pub struct Qwen4PleGateValKernel { c: u32, h: u32 }
 #[rustfmt::skip]
 impl Qwen4PleGateValKernel {
     #[doc = "Create the PLE gate-value kernel for `c` HC streams of width `h`."]
-    #[must_use] pub const fn new(c: u32, h: u32) -> Self { assert!(c > 0 && h > 0, "c and h must be positive"); assert!(c <= 0x7FFF_FFFF, "c exceeds CUDA gridDim.x limit"); assert!(h <= u32::MAX - 255, "h exceeds stride-256 loop bound"); assert!(c.checked_mul(h).is_some(), "c * h overflow"); Self { c, h } }
-    #[doc = "Launch grid `(c, seq, 1)` for `seq` tokens (`seq <= 65535` CUDA gridDim.y cap)."] #[must_use] pub const fn grid_for(&self, seq: u32) -> (u32, u32, u32) { assert!(seq > 0 && seq <= 65_535, "seq must be in 1..=65535"); (self.c, seq, 1) }
+    #[must_use] pub const fn new(c: u32, h: u32) -> Self { assert!(c != 0, "c and h must be positive"); assert!(h != 0, "c and h must be positive"); assert!(c <= 0x7FFF_FFFF, "c exceeds CUDA gridDim.x limit"); assert!(h <= u32::MAX - 255, "h exceeds stride-256 loop bound"); assert!(c.checked_mul(h).is_some(), "c * h overflow"); Self { c, h } }
+    #[doc = "Launch grid `(c, seq, 1)` for `seq` tokens (`seq <= 65535` CUDA gridDim.y cap)."] #[must_use] pub const fn grid_for(&self, seq: u32) -> (u32, u32, u32) { assert!(seq.wrapping_sub(1) < 65_535, "seq must be in 1..=65535"); (self.c, seq, 1) }
     #[doc = "Launch block `(256, 1, 1)`."] #[must_use] pub const fn block(&self) -> (u32, u32, u32) { (256, 1, 1) }
     #[doc = "Shared memory bytes (8 warp partials)."] #[must_use] pub const fn shared_mem_bytes(&self) -> u32 { 32 }
 }
@@ -89,8 +89,8 @@ pub struct Qwen4PleDilatedConv1dKernel { ch: u32, k: u32, dil: u32 }
 #[rustfmt::skip]
 impl Qwen4PleDilatedConv1dKernel {
     #[doc = "Create the PLE dilated causal conv1d + SiLU + residual kernel."]
-    #[must_use] pub const fn new(ch: u32, k: u32, dil: u32) -> Self { assert!(ch > 0 && k > 0 && dil > 0, "ch, k, dil must be positive"); assert!(ch.checked_mul(k).is_some(), "ch * k overflow"); assert!((k - 1).checked_mul(dil).is_some(), "(k - 1) * dil overflow"); Self { ch, k, dil } }
-    #[doc = "Launch grid `(ceil(ch / 256), seq, 1)` for `seq` tokens (`seq <= 65535` CUDA gridDim.y cap)."] #[must_use] pub const fn grid_for(&self, seq: u32) -> (u32, u32, u32) { assert!(seq > 0 && seq <= 65_535, "seq must be in 1..=65535"); (self.ch.div_ceil(256), seq, 1) }
+    #[must_use] pub const fn new(ch: u32, k: u32, dil: u32) -> Self { assert!(ch != 0, "ch, k, dil must be positive"); assert!(k != 0, "ch, k, dil must be positive"); assert!(dil != 0, "ch, k, dil must be positive"); assert!(ch.checked_mul(k).is_some(), "ch * k overflow"); assert!((k - 1).checked_mul(dil).is_some(), "(k - 1) * dil overflow"); Self { ch, k, dil } }
+    #[doc = "Launch grid `(ceil(ch / 256), seq, 1)` for `seq` tokens (`seq <= 65535` CUDA gridDim.y cap)."] #[must_use] pub const fn grid_for(&self, seq: u32) -> (u32, u32, u32) { assert!(seq.wrapping_sub(1) < 65_535, "seq must be in 1..=65535"); (self.ch.div_ceil(256), seq, 1) }
     #[doc = "Launch block `(256, 1, 1)`."] #[must_use] pub const fn block(&self) -> (u32, u32, u32) { (256, 1, 1) }
 }
 
