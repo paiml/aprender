@@ -382,6 +382,18 @@ fn warm_cache_consumers_keep_ont6_pass_while_certificate_declines_unclean_cache(
         "cold CLI run must preserve clean=true across LintReport::arm()"
     );
     assert_eq!(cold_v["verdict_certificate"]["verdict"], "Pass");
+    assert_eq!(
+        cold_v["verdict_certificate"]["entity_id"],
+        cdir.to_str().unwrap()
+    );
+    assert_eq!(
+        cold_v["verdict_certificate"]["artifact_sha256"],
+        "contracts:1"
+    );
+    assert_eq!(
+        cold_v["verdict_certificate"]["bundle"]["spec"],
+        serde_json::json!(["k-v1"])
+    );
     let warm_html = Command::new(pv_bin())
         .args(["lint", cdir.to_str().unwrap(), "--format", "html"])
         .output()
@@ -448,5 +460,23 @@ fn warm_cache_consumers_keep_ont6_pass_while_certificate_declines_unclean_cache(
     assert_eq!(
         fail_snap["passed"], false,
         "failing lint run must record passed: false in trend snapshot: {fail_snap}"
+    );
+    // Also verify failing CLI JSON rebuilds verdict_certificate to Fail/declined across arm()
+    let fail_json = Command::new(pv_bin())
+        .args(["lint", fdir.to_str().unwrap(), "--format", "json"])
+        .output()
+        .expect("failing pv lint json");
+    let fv: serde_json::Value =
+        serde_json::from_slice(&fail_json.stdout).expect("valid failing lint JSON");
+    assert_eq!(fv["verdict_certificate"]["verdict"], "Fail");
+    assert_eq!(fv["verdict_certificate"]["strength"], "failed");
+    assert_eq!(
+        fv["verdict_certificate"]["entity_id"],
+        fdir.to_str().unwrap()
+    );
+    assert_eq!(fv["verdict_certificate"]["artifact_sha256"], "contracts:1");
+    assert_eq!(
+        fv["verdict_certificate"]["bundle"]["spec"],
+        serde_json::json!(["bad-v1"])
     );
 }
