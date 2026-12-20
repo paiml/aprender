@@ -396,7 +396,13 @@ fn run_no_weights_reads_a_directory_and_refuses_one_without_an_index() {
     assert!(run_no_weights(&dir, true, &tok).is_ok());
     let empty = std::env::temp_dir().join(format!("apr-7330-{}", std::process::id()));
     std::fs::create_dir_all(&empty).expect("mkdir");
-    assert!(run_no_weights(&empty, true, &tok).is_err());
+    let (_, tok_empty) = crate::invocation_context::open_local_invocation(
+        &empty,
+        crate::invocation_context::MemoryBudget("cpu", u64::MAX, false),
+        false,
+    )
+    .expect("tok_empty");
+    assert!(run_no_weights(&empty, true, &tok_empty).is_err());
     let _ = std::fs::remove_dir_all(&empty);
 }
 

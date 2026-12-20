@@ -146,8 +146,9 @@ pub(crate) fn run(
     show_weights: bool,
     json_output: bool,
     show_quality: bool,
-    _token: &crate::invocation_context::InvocationToken,
+    token: &crate::invocation_context::InvocationToken,
 ) -> Result<(), CliError> {
+    token.verify_path(path)?;
     validate_path(path)?;
 
     // Detect format via magic bytes (Rosetta Stone dispatch)

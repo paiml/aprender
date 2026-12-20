@@ -329,8 +329,9 @@ pub(crate) fn no_weights_dir(
 pub(crate) fn run_no_weights(
     path: &Path,
     json: bool,
-    _token: &crate::invocation_context::InvocationToken,
+    token: &crate::invocation_context::InvocationToken,
 ) -> Result<(), CliError> {
+    token.verify_path(path)?;
     let dir = no_weights_dir(
         path,
         &crate::commands::pull::resolve_cache_dir_for_ref,

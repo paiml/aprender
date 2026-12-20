@@ -341,6 +341,32 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
     assert!((&&u32_probe).has_clone() && !(&&tok_probe).has_clone());
     assert!((&&u32_probe).has_copy() && !(&&tok_probe).has_copy());
 
+    // B1: token is bound to its validated path — a token minted for `tiny.gguf` is rejected when
+    // passed to `inspect::run` or `inspect_families::run_no_weights` for `m-00001-of-00002.gguf`.
+    let tiny = dir.path().join("tiny.gguf");
+    fs::write(&tiny, minimal_gguf_bytes("qwen4exp")).expect("write tiny");
+    let (_, tiny_tok) =
+        open_local_invocation(&tiny, MemoryBudget("cpu", u64::MAX, false), false).expect("tiny");
+    let mismatch_inspect =
+        crate::commands::inspect::run(&shard1, false, false, false, true, false, &tiny_tok)
+            .unwrap_err();
+    assert!(
+        matches!(mismatch_inspect, CliError::ValidationFailed(_)),
+        "got: {mismatch_inspect}"
+    );
+    assert!(
+        mismatch_inspect
+            .to_string()
+            .contains("InvocationToken bound to"),
+        "got: {mismatch_inspect}"
+    );
+    let mismatch_nw =
+        crate::commands::inspect_families::run_no_weights(&shard1, true, &tiny_tok).unwrap_err();
+    assert!(
+        matches!(mismatch_nw, CliError::ValidationFailed(_)),
+        "got: {mismatch_nw}"
+    );
+
     // Invalid APR_VRAM_BUDGET_MIB forms (incl. empty and u64 overflow) must fail closed (exit 14)
     for bad in ["", "8G", " 8192", "8192MiB", "-1", "18446744073709551616"] {
         let err = parse_vram_budget_mib(bad).unwrap_err();
