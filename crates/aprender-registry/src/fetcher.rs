@@ -405,9 +405,9 @@ impl ModelFetcher {
 
         let key = Self::cache_key(&uri);
         if let Some(entry) = self.cache.remove(&key, "1.0") {
-            // Remove file
+            self.save_manifest_checked()?;
             if entry.path.exists() {
-                std::fs::remove_file(&entry.path).ok();
+                std::fs::remove_file(&entry.path)?;
             }
             return Ok(true);
         }
@@ -420,15 +420,19 @@ impl ModelFetcher {
             .filter(|e| e.name == name)
             .map(|e| e.version.clone())
             .collect();
+        let mut removed_paths = Vec::with_capacity(versions.len());
         for version in &versions {
             if let Some(entry) = self.cache.remove(name, version) {
-                if entry.path.exists() {
-                    std::fs::remove_file(&entry.path).ok();
-                }
+                removed_paths.push(entry.path);
             }
         }
         if !versions.is_empty() {
-            self.save_manifest();
+            self.save_manifest_checked()?;
+            for path in removed_paths {
+                if path.exists() {
+                    std::fs::remove_file(&path)?;
+                }
+            }
         }
         Ok(!versions.is_empty())
     }

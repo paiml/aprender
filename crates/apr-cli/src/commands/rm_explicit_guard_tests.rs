@@ -242,3 +242,59 @@ fn explicit_file_guard_blocks_name_wide_delete_and_handles_symlink_bin_relative_
     remove_in_cache_dir(&cache, "unrecorded_orphan.gguf", false).expect("rm unrecorded orphan");
     assert!(!orphan.exists());
 }
+
+#[test]
+fn fetcher_remove_cache_key_branch_persists_manifest_before_unlink() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache = tmp.path().join("pacha");
+    std::fs::create_dir_all(&cache).expect("mkdir cache");
+
+    // Seed a cache-key ("1.0") entry in manifest.json matching `ModelFetcher::cache_key("my-local-alias")`,
+    // which exercises `ModelFetcher::remove`'s first branch (fetcher.rs:405-411).
+    let alias_ref = "my-local-alias";
+    let key = alias_ref;
+    let p_alias = cache.join(format!("{key}.gguf"));
+    std::fs::write(&p_alias, b"alias-weights").expect("write alias file");
+    let entry = vec![pacha::cache::CacheEntry::new(
+        key,
+        "1.0",
+        13,
+        String::new(),
+        p_alias.clone(),
+    )];
+    std::fs::write(
+        cache.join("manifest.json"),
+        serde_json::to_string_pretty(&entry).expect("json"),
+    )
+    .expect("write manifest");
+
+    let mut fetcher =
+        ModelFetcher::with_cache_dir(cache.clone(), FetchConfig::default()).expect("open store");
+    assert_eq!(fetcher.list().len(), 1);
+
+    // Block manifest.json.tmp: cache-key branch must fail BEFORE unlinking the file.
+    let tmp_blocker = cache.join("manifest.json.tmp");
+    std::fs::create_dir(&tmp_blocker).expect("block manifest.json.tmp");
+    assert!(
+        fetcher.remove(alias_ref).is_err(),
+        "cache-key remove must propagate save_manifest_checked error"
+    );
+    assert!(
+        p_alias.exists(),
+        "file must stay on disk when manifest save fails on cache-key branch"
+    );
+    std::fs::remove_dir(&tmp_blocker).expect("unblock manifest.json.tmp");
+
+    // Reopen fresh fetcher and remove cleanly: manifest on disk MUST be empty (no dangling entry).
+    let mut fetcher2 =
+        ModelFetcher::with_cache_dir(cache.clone(), FetchConfig::default()).expect("reopen");
+    assert!(fetcher2.remove(alias_ref).expect("remove cache-key entry"));
+    assert!(!p_alias.exists(), "cache-key file must be unlinked");
+    let reloaded = ModelFetcher::with_cache_dir(cache, FetchConfig::default())
+        .expect("reload after remove")
+        .list();
+    assert!(
+        reloaded.is_empty(),
+        "manifest on disk must not retain dangling cache-key entry: {reloaded:?}"
+    );
+}
