@@ -784,6 +784,102 @@ fn assert_budget1_and_eos_utf8_tail(
     assert_eq!(eos_evts[0]["token_id"], serde_json::Value::from(p_toks[0]));
     assert_eq!(eos_evts[0]["text"], "\u{FFFD}");
     assert_eq!(eos_text, "\u{FFFD}");
+
+    assert_pending_utf8_drain_and_eos_cases(
+        &mut b1_sess,
+        dir,
+        build_gguf,
+        default_vocab,
+        prompt,
+        p_toks,
+    );
+}
+
+#[cfg(feature = "inference")]
+fn run_stream_evts(
+    path: &Path,
+    prompt: &str,
+    budget: usize,
+) -> (Vec<u32>, String, Vec<serde_json::Value>) {
+    let mut sess = Qwen4CpuSession::open(path).expect("open stream test gguf");
+    let mut buf = Vec::new();
+    let (toks, text, _, _) = sess
+        .generate_streaming(prompt, budget, Some(&mut buf))
+        .expect("stream test generate");
+    let evts = String::from_utf8(buf)
+        .expect("utf8")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("ndjson"))
+        .collect();
+    (toks, text, evts)
+}
+
+#[cfg(feature = "inference")]
+fn assert_pending_utf8_drain_and_eos_cases(
+    sess: &mut Qwen4CpuSession,
+    dir: &Path,
+    build_gguf: &dyn Fn(&[&str], Option<u32>) -> Vec<u8>,
+    default_vocab: &[&str; 16],
+    prompt: &str,
+    p_toks: &[u32],
+) {
+    // R4 F1+F3: budget=3, p0="<0xE4>", p1="ab" -> 3 events, index 1 text == "\u{FFFD}ab"
+    let mut v1 = *default_vocab;
+    v1[p_toks[0] as usize] = "<0xE4>";
+    v1[p_toks[1] as usize] = "ab";
+    let p1 = dir.join("tiny-qwen4-r4-drain.gguf");
+    std::fs::write(&p1, build_gguf(&v1, None)).expect("write r4 drain gguf");
+    let (t1, txt1, ev1) = run_stream_evts(&p1, prompt, 3);
+    assert_eq!(t1.len(), 3);
+    assert_eq!(ev1.len(), 3, "F1: must drain held p0 before p1: {ev1:?}");
+    assert_eq!(ev1[0]["text"], "");
+    assert_eq!(
+        ev1[1]["text"], "\u{FFFD}ab",
+        "F3: index 1 must emit \\u{{FFFD}}ab: {ev1:?}"
+    );
+    let c1: String = ev1
+        .iter()
+        .map(|e| e["text"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(c1, txt1);
+
+    // R4 F2: EOS after 2 held partial bytes (<0xE4>, <0xB8>) with budget=4 -> 2 events
+    let (pr2, seq2) = ["2+2", "=", "a", "b", "c", "d"]
+        .into_iter()
+        .find_map(|pr| {
+            let (s, _, _, _) = sess.generate(pr, 4).ok()?;
+            (s.len() >= 3 && s[2] != s[0] && s[2] != s[1]).then_some((pr, s))
+        })
+        .expect("need prompt with s[2] distinct from s[0..2] for 2-byte held EOS test");
+    let mut v2 = *default_vocab;
+    v2[seq2[0] as usize] = "<0xE4>";
+    v2[seq2[1] as usize] = "<0xB8>";
+    let p2 = dir.join("tiny-qwen4-r4-two-held-eos.gguf");
+    std::fs::write(&p2, build_gguf(&v2, Some(seq2[2]))).expect("write r4 2-held eos gguf");
+    let (t2, txt2, ev2) = run_stream_evts(&p2, pr2, 4);
+    assert_eq!(t2, vec![seq2[0], seq2[1]]);
+    assert_eq!(
+        ev2.len(),
+        2,
+        "F2: tail drain must emit both held tokens: {ev2:?}"
+    );
+    let c2: String = ev2
+        .iter()
+        .map(|e| e["text"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(c2, txt2);
+    assert!(txt2.ends_with('\u{FFFD}'));
+
+    // R4 F4: token containing prefix + partial UTF-8 ("a\u{FFFD}") followed by EOS -> 1 event "a\u{FFFD}"
+    let mut v4 = *default_vocab;
+    v4[p_toks[0] as usize] = "a\u{FFFD}";
+    let p4 = dir.join("tiny-qwen4-r4-prefix-tail-eos.gguf");
+    std::fs::write(&p4, build_gguf(&v4, Some(p_toks[1]))).expect("write r4 prefix-tail eos gguf");
+    let (t4, txt4, ev4) = run_stream_evts(&p4, prompt, 4);
+    assert_eq!(t4, vec![p_toks[0]]);
+    assert_eq!(ev4.len(), 1);
+    assert_eq!(ev4[0]["text"], "a\u{FFFD}");
+    assert_eq!(txt4, "a\u{FFFD}");
 }
 
 #[cfg(feature = "inference")]
