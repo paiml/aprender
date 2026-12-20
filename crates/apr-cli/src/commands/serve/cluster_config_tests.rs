@@ -81,6 +81,9 @@ fn parse_cluster_peers_pins_valid_and_every_error_literal() {
         ("a\x0bb:9000,c:9001", "a\x0bb:9000"),
         ("a\x0cb:9000,c:9001", "a\x0cb:9000"),
         ("a\u{00a0}b:9000,c:9001", "a\u{00a0}b:9000"),
+        ("a\u{0085}b:9000,c:9001", "a\u{0085}b:9000"),
+        ("a\u{2003}b:9000,c:9001", "a\u{2003}b:9000"),
+        ("a\u{3000}b:9000,c:9001", "a\u{3000}b:9000"),
         ("a :9000,b:9001", "a :9000"),
         ("a\t:9000,b:9001", "a\t:9000"),
         ("a b:abc,c:9001", "a b:abc"),
@@ -151,6 +154,7 @@ fn enforce_cluster_for_serve_pins_none_conflict_valid_and_malformed() {
         "a:65535,b:9001",
         "a:9000\t,b:9001",
         "\na:9000\n,\u{00a0}b:9001\u{00a0}",
+        "a1:2,a:12",
     ] {
         cfg.cluster = Some(raw.into());
         let two_err =
