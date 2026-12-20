@@ -11,9 +11,10 @@ pub struct DockerfileReport {
 
 #[rustfmt::skip]
 fn heredoc_marker(line: &str) -> Option<String> {
+    let head = line.split_whitespace().next()?.to_ascii_uppercase();
+    if !matches!(head.as_str(), "RUN" | "COPY" | "ADD") { return None; }
     let rest = line.split_once("<<")?.1.trim_start_matches('-').trim_start();
-    let unq = rest.trim_start_matches(['"', '\'']);
-    let tok: String = unq.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+    let tok: String = rest.trim_start_matches(['"', '\'']).chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
     (!tok.is_empty()).then_some(tok)
 }
 
@@ -35,12 +36,18 @@ fn push_logical(t: &str, esc: char, cur: &mut String, out: &mut Vec<String>) -> 
 
 #[rustfmt::skip]
 fn logical_lines(content: &str) -> Vec<String> {
-    let (mut out, mut cur, mut esc, mut seen, mut hdoc) = (Vec::new(), String::new(), '\\', false, None::<String>);
+    let (mut out, mut cur, mut esc, mut allow_dir, mut hdoc) = (Vec::new(), String::new(), '\\', true, None::<String>);
     for t in content.lines().map(str::trim) {
-        if let Some(ref m) = hdoc { if t == m { hdoc = None; } continue; }
-        if !seen && t.starts_with('#') { esc = parse_escape_directive(t).unwrap_or(esc); continue; }
-        if t.is_empty() || t.starts_with('#') { continue; }
-        seen = true;
+        if hdoc.is_some() { if hdoc.as_deref() == Some(t) { hdoc = None; } continue; }
+        if t.starts_with('#') {
+            match (allow_dir, parse_escape_directive(t)) {
+                (true, Some(e)) => esc = e,
+                _ => allow_dir = false,
+            }
+            continue;
+        }
+        if t.is_empty() { continue; }
+        allow_dir = false;
         hdoc = push_logical(t, esc, &mut cur, &mut out);
     }
     if !cur.trim().is_empty() { out.push(cur); }
@@ -89,29 +96,25 @@ fn is_root_or_unpinned_user(spec: &str) -> bool {
 }
 
 #[rustfmt::skip]
-fn record_args(rest: &str, saw_from: bool, global: &mut HashMap<String, String>, stage: &mut HashMap<String, String>) {
+fn record_args(rest: &str, saw_from: bool, global: &mut HashMap<String, String>, stage: &mut HashMap<String, String>, env_keys: &HashSet<String>) {
     for tok in rest.split_whitespace() {
         if let Some((k, v)) = tok.split_once('=') {
-            (if saw_from { &mut *stage } else { &mut *global }).insert(k.to_string(), v.trim_matches(['"', '\'']).to_string());
-        } else if saw_from {
+            if !saw_from { global.insert(k.to_string(), v.trim_matches(['"', '\'']).to_string()); }
+            else if !env_keys.contains(k) { stage.insert(k.to_string(), v.trim_matches(['"', '\'']).to_string()); }
+        } else if saw_from && !env_keys.contains(tok) {
             if let Some(v) = global.get(tok) { stage.insert(tok.to_string(), v.clone()); }
         }
     }
 }
 
 #[rustfmt::skip]
-fn record_env(rest: &str, stage: &mut HashMap<String, String>) {
+fn record_env(rest: &str, stage: &mut HashMap<String, String>, env_keys: &mut HashSet<String>) {
     let mut kv = false;
     for tok in rest.split_whitespace() {
-        if let Some((k, v)) = tok.split_once('=') {
-            kv = true;
-            stage.insert(k.to_string(), expand_args(v.trim_matches(['"', '\'']), stage));
-        }
+        if let Some((k, v)) = tok.split_once('=') { kv = true; env_keys.insert(k.to_string()); stage.insert(k.to_string(), expand_args(v.trim_matches(['"', '\'']), stage)); }
     }
     if !kv {
-        if let Some((k, v)) = rest.split_once(char::is_whitespace) {
-            stage.insert(k.to_string(), expand_args(v.trim().trim_matches(['"', '\'']), stage));
-        }
+        if let Some((k, v)) = rest.split_once(char::is_whitespace) { env_keys.insert(k.to_string()); stage.insert(k.to_string(), expand_args(v.trim().trim_matches(['"', '\'']), stage)); }
     }
 }
 
@@ -129,8 +132,9 @@ fn check_from(rest: &str, global: &HashMap<String, String>, stages: &mut HashSet
 
 /// Statically verify `Dockerfile` base-image `@sha256` pinning and final non-root `USER`.
 #[must_use]
+#[rustfmt::skip]
 pub fn verify_dockerfile(content: &str) -> DockerfileReport {
-    let (mut violations, mut stages) = (Vec::new(), HashSet::new());
+    let (mut violations, mut stages, mut env_keys) = (Vec::new(), HashSet::new(), HashSet::new());
     let (mut global_args, mut stage_args) = (HashMap::new(), HashMap::new());
     let (mut saw_from, mut last_user) = (false, None);
     for line in logical_lines(content) {
@@ -138,27 +142,16 @@ pub fn verify_dockerfile(content: &str) -> DockerfileReport {
         let instr = p.next().unwrap_or("").to_ascii_uppercase();
         let rest = p.next().unwrap_or("").trim();
         match instr.as_str() {
-            "FROM" => {
-                saw_from = true;
-                last_user = None;
-                stage_args.clear();
-                check_from(rest, &global_args, &mut stages, &mut violations);
-            }
+            "FROM" => { saw_from = true; last_user = None; stage_args.clear(); env_keys.clear(); check_from(rest, &global_args, &mut stages, &mut violations); }
             "USER" => last_user = Some(expand_args(rest, &stage_args)),
-            "ARG" => record_args(rest, saw_from, &mut global_args, &mut stage_args),
-            "ENV" if saw_from => record_env(rest, &mut stage_args),
+            "ARG" => record_args(rest, saw_from, &mut global_args, &mut stage_args, &env_keys),
+            "ENV" if saw_from => record_env(rest, &mut stage_args, &mut env_keys),
             _ => {}
         }
     }
-    if !saw_from {
-        violations.push("missing FROM instruction".to_string());
-    } else if last_user.as_deref().is_none_or(is_root_or_unpinned_user) {
-        violations.push("final stage missing non-root USER".to_string());
-    }
-    DockerfileReport {
-        passed: violations.is_empty(),
-        violations,
-    }
+    if !saw_from { violations.push("missing FROM instruction".to_string()); }
+    else if last_user.as_deref().is_none_or(is_root_or_unpinned_user) { violations.push("final stage missing non-root USER".to_string()); }
+    DockerfileReport { passed: violations.is_empty(), violations }
 }
 
 #[cfg(test)]
