@@ -114,6 +114,9 @@ pub enum ServeCommands {
         /// GH-286: Max context/sequence length for KV cache. Lower = less RSS.
         #[arg(long, default_value = "4096")]
         context_length: usize,
+        /// FUJ-15c: Single-host tensor parallelism (`auto` or GPU count >= 1).
+        #[arg(long, value_name = "auto|N")]
+        tp: Option<FreeText>,
         /// GH-286: Skip FP8 weight cache warmup. Saves ~1.5 GB RSS.
         #[arg(long)]
         no_fp8_cache: bool,
@@ -164,6 +167,7 @@ impl std::fmt::Debug for ServeCommands {
                 backend,
                 otlp_endpoint,
                 context_length,
+                tp,
                 no_fp8_cache,
                 ollama_compat,
                 api_key,
@@ -185,6 +189,7 @@ impl std::fmt::Debug for ServeCommands {
                 .field("backend", backend)
                 .field("otlp_endpoint", otlp_endpoint)
                 .field("context_length", context_length)
+                .field("tp", tp)
                 .field("no_fp8_cache", no_fp8_cache)
                 .field("ollama_compat", ollama_compat)
                 .field("api_key", &api_key.as_ref().map(|_| "<redacted>"))
