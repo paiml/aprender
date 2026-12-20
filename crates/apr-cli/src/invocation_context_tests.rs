@@ -233,6 +233,8 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
         "org/name/extra",
         "org/name/",
         "org/",
+        "org/.",
+        "org/.x",
         "org/..",
         "org/a..b",
         "hf://org/name",
@@ -316,7 +318,7 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
             "InvocationToken must have no trait/inherent impl block: {t}"
         );
     }
-    // Whitespace-tolerant single mint site: `InvocationToken(` appears ONLY in struct def + 1 mint
+    // Whitespace-tolerant single mint site + ban type aliases/transmute/zeroed
     let compact: String = src.chars().filter(|c| !c.is_whitespace()).collect();
     assert_eq!(
         compact.matches("InvocationToken(").count(),
@@ -324,9 +326,11 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
         "InvocationToken must have exactly 1 struct definition and 1 mint site"
     );
     assert!(!compact.contains("structInvocationToken(pub"));
+    assert!(!compact.contains("=InvocationToken;"));
+    assert!(!src.contains("transmute") && !src.contains("zeroed"));
 
-    // Invalid APR_VRAM_BUDGET_MIB forms must fail closed (exit 14), never fall back to CPU
-    for bad in ["8G", " 8192", "8192MiB", "-1"] {
+    // Invalid APR_VRAM_BUDGET_MIB forms (incl. empty and u64 overflow) must fail closed (exit 14)
+    for bad in ["", "8G", " 8192", "8192MiB", "-1", "18446744073709551616"] {
         let err = parse_vram_budget_mib(bad).unwrap_err();
         assert_eq!(err.exit_code_value(), 14, "bad={bad} got: {err}");
         assert!(
@@ -340,7 +344,7 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
 
 #[test]
 fn live_dispatch_exit_14_probe() {
-    if std::env::var("APR_VRAM_BUDGET_MIB").is_err() {
+    if std::env::var_os("APR_VRAM_BUDGET_MIB").is_none() {
         return;
     }
     let dir = tempfile::tempdir().expect("tempdir");
@@ -364,7 +368,7 @@ fn live_dispatch_exit_14_probe() {
 #[test]
 fn live_dispatch_exit_14_via_env_subprocess() {
     let exe = std::env::current_exe().expect("current_exe");
-    let out = std::process::Command::new(exe)
+    let out = std::process::Command::new(&exe)
         .args([
             "--exact",
             "invocation_context::tests::live_dispatch_exit_14_probe",
@@ -379,4 +383,26 @@ fn live_dispatch_exit_14_via_env_subprocess() {
         "exit-14 live dispatch probe failed (must run 1 passed): stdout={stdout} stderr={}",
         String::from_utf8_lossy(&out.stderr),
     );
+
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let bad_utf8 = OsString::from_vec(vec![0xff]);
+        let out_utf8 = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "invocation_context::tests::live_dispatch_exit_14_probe",
+                "--nocapture",
+            ])
+            .env("APR_VRAM_BUDGET_MIB", bad_utf8)
+            .output()
+            .expect("spawn non-utf8 probe");
+        let stdout_utf8 = String::from_utf8_lossy(&out_utf8.stdout);
+        assert!(
+            out_utf8.status.success() && stdout_utf8.contains("1 passed"),
+            "non-UTF8 APR_VRAM_BUDGET_MIB must exit 14: stdout={stdout_utf8} stderr={}",
+            String::from_utf8_lossy(&out_utf8.stderr),
+        );
+    }
 }

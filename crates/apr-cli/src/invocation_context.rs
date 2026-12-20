@@ -91,11 +91,11 @@ pub fn live_budget_from_env() -> Result<(MemoryBudget, bool)> {
 }
 
 fn is_bare_hf_repo(p: &Path) -> bool {
-    let ok = |s: &str| !s.is_empty() && !s.contains("..") && !s.contains('/');
+    let ok =
+        |s: &str| !s.is_empty() && !s.starts_with('.') && !s.contains("..") && !s.contains('/');
     p.to_str()
         .and_then(|s| {
-            (!s.starts_with('.') && !s.chars().any(|c| c == ':' || c.is_whitespace()))
-                .then(|| s.split_once('/'))?
+            (!s.chars().any(|c| c == ':' || c.is_whitespace())).then(|| s.split_once('/'))?
         })
         .is_some_and(|(o, r)| ok(o) && ok(r) && !r.to_ascii_lowercase().ends_with(".gguf"))
 }
