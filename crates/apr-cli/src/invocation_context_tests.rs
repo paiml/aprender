@@ -201,6 +201,37 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
         .exit_code_value(),
         3
     );
+    // remote && is_bare_hf_repo(p): open_local_invocation refuses bare org/repo (exit 3),
+    // while open_no_weights_invocation accepts bare org/repo and refuses abs/rel/.gguf forms.
+    assert_eq!(
+        open_local_invocation(
+            Path::new("org/nonexistent"),
+            MemoryBudget("cpu", u64::MAX, false),
+            false,
+        )
+        .unwrap_err()
+        .exit_code_value(),
+        3
+    );
+    assert!(open_no_weights_invocation(
+        Path::new("org/nonexistent"),
+        MemoryBudget("cpu", u64::MAX, false),
+        false,
+    )
+    .is_ok());
+    for bad_remote in ["/abs/nonexistent", "./rel/nonexistent", "org/model.GGUF"] {
+        assert_eq!(
+            open_no_weights_invocation(
+                Path::new(bad_remote),
+                MemoryBudget("cpu", u64::MAX, false),
+                false,
+            )
+            .unwrap_err()
+            .exit_code_value(),
+            3,
+            "bad_remote={bad_remote}"
+        );
+    }
 
     // Corrupt GGUF header must fail closed with InvalidModelFile (exit 4) instead of "unknown"
     let corrupt = dir.path().join("corrupt.gguf");
@@ -264,12 +295,14 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
             "InvocationToken must have no trait/inherent impl block: {t}"
         );
     }
-    // Single mint site: `InvocationToken(` appears ONLY in struct def + 1 mint expression
+    // Whitespace-tolerant single mint site: `InvocationToken(` appears ONLY in struct def + 1 mint
+    let compact: String = src.chars().filter(|c| !c.is_whitespace()).collect();
     assert_eq!(
-        src.matches("InvocationToken(").count(),
+        compact.matches("InvocationToken(").count(),
         2,
         "InvocationToken must have exactly 1 struct definition and 1 mint site"
     );
+    assert!(!compact.contains("structInvocationToken(pub"));
 
     // Invalid APR_VRAM_BUDGET_MIB forms must fail closed (exit 14), never fall back to CPU
     for bad in ["8G", " 8192", "8192MiB", "-1"] {
