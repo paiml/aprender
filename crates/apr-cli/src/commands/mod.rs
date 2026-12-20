@@ -207,6 +207,7 @@ pub(crate) mod qa;
 pub(crate) mod qa_capability;
 pub(crate) mod qualify;
 pub(crate) mod quant_preservation;
+pub(crate) mod quant_select;
 pub(crate) mod quantize;
 pub(crate) mod quantize_flag_parity;
 pub(crate) mod qwen4_bench_metrics;
