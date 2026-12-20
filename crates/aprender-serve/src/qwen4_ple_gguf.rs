@@ -646,9 +646,14 @@ mod tests {
         assert_eq!(gr.len(), 6);
         assert!((gr[0] - 1.414_213_4).abs() < 1e-6 && gr[1] == 0.0);
         assert!(gr[2] == 0.0 && (gr[3] - 1.414_213_5).abs() < 1e-6);
-        // All-zero group kills eps=0 mutant (0.0 vs NaN); w.len() < h preserves empty return.
+        // All-zero group kills eps=0 mutant (0.0 vs NaN); w.len() == h kills `<` -> `<=` mutant;
+        // w.len() < h and h == 0 return empty.
         assert_eq!(&gr[4..6], &[0.0, 0.0]);
+        let gr_eq = grouped_rms(&[3.0, 0.0], &[1.0, 2.0], 2, 1e-6);
+        assert_eq!(gr_eq.len(), 2);
+        assert!((gr_eq[0] - 1.414_213_4).abs() < 1e-6 && gr_eq[1] == 0.0);
         assert!(grouped_rms(&[1.0, 2.0, 3.0, 4.0], &[], 2, 1e-6).is_empty());
+        assert!(grouped_rms(&[1.0, 2.0], &[1.0, 2.0], 0, 1e-6).is_empty());
 
         // Covers r=4 (kills dropping .sqrt()), r=0.5e-8 (kills .max(1e-6) mutants), r=0, r=-1.
         let key = [
@@ -664,7 +669,7 @@ mod tests {
         assert!((gv[8] - 5.0).abs() < 1e-6 && (gv[9] + 1.0).abs() < 1e-6);
         assert!((gv[12] - 2.689_414_3).abs() < 1e-5 && (gv[13] + 0.537_882_86).abs() < 1e-5);
 
-        // Non-multiple-of-4 h=5 exercises dot_f32_fast tail path.
+        // Odd length h=5 verifies non-multiple-of-4 gate_val dot on host scalar dot_f32_fast.
         let gv5 = gate_val(
             &[1.0, 1.0, 1.0, 1.0, 5.0],
             &[1.0, 0.0, 0.0, 0.0, 1.0],
