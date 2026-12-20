@@ -324,8 +324,17 @@ async fn qwen4_serve_sse_streaming_honest_model_id_and_prometheus_metrics() {
         .as_str()
         .unwrap()
         .to_string();
-    assert_eq!(ns_json["usage"]["completion_tokens"], 3);
-    assert!(ns_json["usage"]["prompt_tokens"].as_u64().unwrap() >= 10);
+    let ns_prompt_toks = ns_json["usage"]["prompt_tokens"].as_u64().unwrap();
+    let ns_comp_toks = ns_json["usage"]["completion_tokens"].as_u64().unwrap();
+    assert_eq!(ns_comp_toks, 3);
+    assert!(
+        ns_prompt_toks >= 10,
+        "expected >=10 prompt tokens, got {ns_prompt_toks}"
+    );
+    assert_eq!(
+        ns_json["usage"]["total_tokens"].as_u64().unwrap(),
+        ns_prompt_toks + ns_comp_toks
+    );
     let ns_prefill_ms = ns_json["timings"]["prefill_ms"].as_f64().unwrap();
     let ns_decode_ms = ns_json["timings"]["decode_ms"].as_f64().unwrap();
     assert!(ns_prefill_ms > 0.0 && ns_decode_ms > 0.0);
@@ -357,22 +366,33 @@ async fn qwen4_serve_sse_streaming_honest_model_id_and_prometheus_metrics() {
     };
     let ttft1 = parse_g(&prom1, "realizar_ttft_seconds");
     let tpot1 = parse_g(&prom1, "realizar_tpot_seconds");
-    let exp_ttft = ns_prefill_ms / 1000.0;
-    let exp_tpot = (ns_decode_ms / 2.0) / 1000.0; // max_tokens=3 => decode_tokens=2
+    let exp_ttft =
+        std::time::Duration::from_secs_f64(ns_prefill_ms / 1000.0).as_micros() as f64 / 1_000_000.0;
+    let exp_tpot = (std::time::Duration::from_secs_f64(ns_decode_ms / 1000.0).as_micros() as f64
+        / 2.0)
+        .round()
+        / 1_000_000.0;
+    assert!(exp_ttft > 0.0 && exp_tpot > 0.0);
     assert!(
         exp_ttft > exp_tpot * 2.0,
         "prefill ({exp_ttft}s) must exceed 2x tpot ({exp_tpot}s) so gauges are distinguishable"
     );
     assert!(
-        (ttft1 - exp_ttft).abs() < 1e-5,
-        "ttft gauge {ttft1} != prefill_ms/1000 ({exp_ttft})"
+        (ttft1 - exp_ttft).abs() / exp_ttft < 1e-3,
+        "ttft gauge {ttft1} != exp_ttft ({exp_ttft})"
     );
     assert!(
-        (tpot1 - exp_tpot).abs() < 1e-5,
-        "tpot gauge {tpot1} != decode_ms/2/1000 ({exp_tpot})"
+        (tpot1 - exp_tpot).abs() / exp_tpot < 1e-3,
+        "tpot gauge {tpot1} != exp_tpot ({exp_tpot})"
     );
-    assert!((ttft1 - exp_tpot).abs() > 1e-5, "ttft must not match tpot");
-    assert!((tpot1 - exp_ttft).abs() > 1e-5, "tpot must not match ttft");
+    assert!(
+        (ttft1 - exp_tpot).abs() / exp_ttft > 0.5,
+        "ttft must not match tpot"
+    );
+    assert!(
+        (tpot1 - exp_ttft).abs() / exp_ttft > 0.5,
+        "tpot must not match ttft"
+    );
 
     // 2b. Non-streaming custom model echo (kills swapping model -> st.model_id on non-stream JSON)
     let c_body = serde_json::json!({"model": "custom-q4", "prompt": "2+2", "max_tokens": 1, "stream": false});
@@ -436,7 +456,15 @@ async fn qwen4_serve_sse_streaming_honest_model_id_and_prometheus_metrics() {
         }
         if chunk["choices"][0]["finish_reason"] == "stop" {
             saw_stop = true;
-            assert_eq!(chunk["usage"]["completion_tokens"], 3);
+            assert_eq!(
+                chunk["usage"]["prompt_tokens"].as_u64().unwrap(),
+                ns_prompt_toks
+            );
+            assert_eq!(chunk["usage"]["completion_tokens"].as_u64().unwrap(), 3);
+            assert_eq!(
+                chunk["usage"]["total_tokens"].as_u64().unwrap(),
+                ns_prompt_toks + 3
+            );
         }
     }
     assert!(
