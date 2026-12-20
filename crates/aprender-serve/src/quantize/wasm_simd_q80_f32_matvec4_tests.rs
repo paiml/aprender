@@ -325,7 +325,7 @@ fn qmat_matvec_routes_q8_0_and_skips_others() {
         }
     }
 
-    // QExperts slice for Q8_0 also routes through q80_f32_matvec4_into
+    // QExperts slice for Q8_0 also routes through q80_f32_matvec4_into and matches expert(1) rows 2..4
     let exp_w = build_q80_fixture(6, 2);
     let x64: Vec<f32> = (0..64).map(|i| ((i % 13) as f32 - 6.0) * 0.125).collect();
     let experts = QExperts::new("test.exp_q8", 8, &[3, 2, 64], &exp_w).unwrap();
@@ -335,27 +335,35 @@ fn qmat_matvec_routes_q8_0_and_skips_others() {
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     assert!(wasm_shim::load_count() > 0);
     assert_eq!(exp_out.len(), 2);
+    let rb64 = 2 * Q80_BLK_BYTES;
+    let mut row64 = vec![0.0f32; 64];
+    for (local_r, &g) in exp_out.iter().enumerate() {
+        let global_r = 2 + local_r;
+        dequantize_q8_0_into(&exp_w[global_r * rb64..(global_r + 1) * rb64], &mut row64).unwrap();
+        let exp: f32 = row64.iter().zip(&x64).map(|(&a, &b)| a * b).sum();
+        assert!(
+            (g - exp).abs() < 1e-4,
+            "expert(1) row {local_r}: got={g} exp={exp}"
+        );
+    }
 
-    // Non-Q8_0 dtypes (F32=0, F16=1, BF16=30) must NOT hit wasm_simd_q80_f32_matvec4
-    let (rows, cols) = (4usize, 32usize);
-    let dims = [rows as u64, cols as u64];
-    let x32: Vec<f32> = (0..cols).map(|i| (i as f32) * 0.05).collect();
-    for &(qtype, bytes_len) in &[
-        (0u32, rows * cols * 4),
-        (1, rows * cols * 2),
-        (30, rows * cols * 2),
-    ] {
-        let raw = vec![0u8; bytes_len];
-        let qm_other = QMat::new("test.other", qtype, &dims, &raw).unwrap();
+    // Dtypes that reach and fall past the `self.dtype == Dtype::Q8_0` guard (Q5_K=13, Q6_K=14)
+    // must take the scalar fallback and NEVER invoke `wasm_simd_q80_f32_matvec4` (load_count == 0).
+    let (rows_k, cols_k) = (2usize, 256usize);
+    let dims_k = [rows_k as u64, cols_k as u64];
+    let x256: Vec<f32> = (0..cols_k).map(|i| (i as f32) * 0.01).collect();
+    for &(qtype, blk_bytes) in &[(13u32, 176usize), (14, 210)] {
+        let raw = vec![0u8; rows_k * blk_bytes];
+        let qm_other = QMat::new("test.other", qtype, &dims_k, &raw).unwrap();
         #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
         wasm_shim::reset_loads();
-        let got_other = qm_other.matvec(&x32).unwrap();
+        let got_other = qm_other.matvec(&x256).unwrap();
         #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
         assert_eq!(
             wasm_shim::load_count(),
             0,
-            "qtype={qtype} must not hit Q8_0 matvec4"
+            "qtype={qtype} must fall past Q8_0 guard without hitting q80_f32_matvec4_into"
         );
-        assert_eq!(got_other.len(), rows);
+        assert_eq!(got_other, vec![0.0f32; rows_k]);
     }
 }
