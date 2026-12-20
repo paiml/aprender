@@ -290,6 +290,12 @@ fn converts_every_entity_style_and_contract_kind_losslessly() {
         EntityDomain::GovernanceEvidence
     );
     assert_eq!(EntityStyle::Readme.tier(), VerifierTier::Tier1Static);
+    assert_eq!(
+        EntityKind::from(EntityStyle::Makefile),
+        EntityKind::Makefile
+    );
+    assert_eq!(EntityStyle::Makefile.domain(), EntityDomain::BuildInfra);
+    assert_eq!(EntityStyle::Makefile.tier(), VerifierTier::Tier1Static);
 
     let contract_pairs = [
         (ContractKind::Kernel, EntityKind::Kernel),

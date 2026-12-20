@@ -577,7 +577,7 @@ fn detect_entity_style_handles_padded_missing_and_non_mapping() {
 #[test]
 fn wsc03_readme_style_validation_anti_theater_and_lint_gate() {
     use super::{detect_entity_style, validate_entity_yaml, EntityStyle};
-    assert_eq!(EntityStyle::ALL.len(), 8);
+    assert_eq!(EntityStyle::ALL.len(), 9);
     assert!(EntityStyle::ALL.contains(&EntityStyle::Readme));
     assert_eq!(EntityStyle::Readme.as_str(), "readme");
     assert_eq!(EntityStyle::parse("readme"), Some(EntityStyle::Readme));
@@ -705,4 +705,88 @@ fn wsc03_readme_style_validation_anti_theater_and_lint_gate() {
         "valid readme-ok-v1.yaml must have no PV-ENT-002: {:?}",
         rep.findings
     );
+}
+
+#[test]
+fn pv_ent_10a_makefile_style_validation_anti_theater_and_lint_gate() {
+    assert!(EntityStyle::ALL.contains(&EntityStyle::Makefile));
+    assert_eq!(EntityStyle::Makefile.as_str(), "makefile");
+    assert_eq!(EntityStyle::parse("makefile"), Some(EntityStyle::Makefile));
+    assert_eq!(
+        EntityStyle::parse(" makefile "),
+        Some(EntityStyle::Makefile)
+    );
+    assert_eq!(
+        EntityStyle::Makefile.required_sections(),
+        &["metadata", "targets", "shell_policy", "falsification_tests"]
+    );
+    assert_eq!(
+        crate::entity_style::detect_entity_style("metadata:\n  kind: makefile\n"),
+        Some(EntityStyle::Makefile)
+    );
+    assert_eq!(
+        crate::entity_style::detect_entity_style("metadata:\n  kind: \" makefile \"\n"),
+        Some(EntityStyle::Makefile)
+    );
+
+    let valid = "metadata:\n  id: mk-v1\n  version: \"1.0.0\"\n  kind: makefile\ntargets:\n  - test\nshell_policy:\n  shellflags: \"-eu -o pipefail\"\nfalsification_tests:\n  - id: F-MK-1\n    prediction: missing .PHONY fails\n";
+    let ok = validate_entity_yaml(EntityStyle::Makefile, valid);
+    assert!(ok.passed, "valid makefile contract must pass: {ok:?}");
+
+    let upper = valid.replace("kind: makefile", "kind: MAKEFILE");
+    let bad_case = validate_entity_yaml(EntityStyle::Makefile, &upper);
+    assert!(!bad_case.passed, "uppercase MAKEFILE kind must fail");
+
+    for (label, needle_sec, body) in [
+        (
+            "missing targets",
+            "targets",
+            valid.replace("targets:\n  - test\n", ""),
+        ),
+        (
+            "missing shell_policy",
+            "shell_policy",
+            valid.replace("shell_policy:\n  shellflags: \"-eu -o pipefail\"\n", ""),
+        ),
+        (
+            "missing falsification_tests",
+            "falsification_tests",
+            valid.replace(
+                "falsification_tests:\n  - id: F-MK-1\n    prediction: missing .PHONY fails\n",
+                "",
+            ),
+        ),
+    ] {
+        let r = validate_entity_yaml(EntityStyle::Makefile, &body);
+        assert!(!r.passed, "{label} must fail");
+        assert!(
+            r.missing_sections.iter().any(|s| s == needle_sec),
+            "{label}: expected missing `{needle_sec}`, got {:?}",
+            r.missing_sections
+        );
+    }
+
+    // Anti-theater: empty {} / [] / placeholder rejected
+    for bad in [
+        valid.replace("targets:\n  - test\n", "targets: []\n"),
+        valid.replace(
+            "shell_policy:\n  shellflags: \"-eu -o pipefail\"\n",
+            "shell_policy: {}\n",
+        ),
+        valid.replace("missing .PHONY fails", "replace with invariant"),
+    ] {
+        assert!(!validate_entity_yaml(EntityStyle::Makefile, &bad).passed);
+    }
+
+    // Live `pv lint` Gate 1 exercises EntityStyle::Makefile end-to-end
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bad_path = dir.path().join("mk-bad-v1.yaml");
+    std::fs::write(
+        &bad_path,
+        "metadata:\n  id: mk-bad\n  version: \"1.0.0\"\n  kind: makefile\ntargets: []\nshell_policy: {}\nfalsification_tests:\n  - id: F-1\n    prediction: ok\n",
+    )
+    .expect("write");
+    let report = crate::lint::run_lint(&crate::lint::LintConfig::new(&bad_path, None, 0.0));
+    assert!(!report.passed);
+    assert!(report.findings.iter().any(|f| f.rule_id == "PV-ENT-002"));
 }
