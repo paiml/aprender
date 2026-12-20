@@ -12,7 +12,7 @@ pub struct DockerfileReport {
 fn logical_lines(content: &str) -> Vec<String> {
     let (mut out, mut cur) = (Vec::new(), String::new());
     for t in content.lines().map(str::trim) {
-        if cur.is_empty() && (t.is_empty() || t.starts_with('#')) {
+        if t.is_empty() || t.starts_with('#') {
             continue;
         }
         if let Some(p) = t.strip_suffix('\\') {
@@ -80,8 +80,8 @@ fn has_valid_sha256_pin(image: &str) -> bool {
 
 #[rustfmt::skip]
 fn is_root_or_unpinned_user(spec: &str) -> bool {
-    let u = spec.split(':').next().unwrap_or("").trim().trim_matches(['"', '\'']).trim();
-    u.is_empty() || u.eq_ignore_ascii_case("root") || u.parse::<u32>() == Ok(0) || u.contains('$')
+    let u = spec.split(':').next().unwrap_or("").trim();
+    u.is_empty() || u.eq_ignore_ascii_case("root") || u.parse::<u32>() == Ok(0) || u.contains(['$', '"', '\'', '\\'])
 }
 
 #[rustfmt::skip]

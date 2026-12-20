@@ -74,6 +74,12 @@ fn rejects_missing_root_numeric_zero_and_prefix_shadowed_arg_users() {
         format!("FROM debian:12@sha256:{SHA}\nUSER \"0\"\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER '00'\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER \"0\":1000\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER \"0\"0\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER \"ro\"ot\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER \\root\n"),
+        // Comment or blank line inside `\` continuation must NOT hide root USER!
+        format!("FROM debian:12@sha256:{SHA}\nUSER \\\n# hidden comment\n0\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER \\\n\nroot\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 0:1000\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 00\n"),

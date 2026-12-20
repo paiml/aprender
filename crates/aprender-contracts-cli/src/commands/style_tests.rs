@@ -22,6 +22,7 @@ fn pv1_wire_all_styles_scaffold_and_validate_roundtrip() {
             action: StyleAction::Validate {
                 style: style.clone(),
                 file: out.clone(),
+                artifact: None,
             },
         })
         .expect_err("unfilled scaffold must fail anti-theater validation");
