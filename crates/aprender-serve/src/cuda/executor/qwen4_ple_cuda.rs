@@ -1,16 +1,6 @@
 //! CCG-1.3a1 (#8079): Live CUDA state & launcher for fused Qwen4 PLE gate-value (`qwen4_ple_gate_val`).
-
-use crate::qwen4_gpu_plan::run_launch_then_sync;
-use crate::qwen4_ple_cuda_plan::{
-    check_ple_gate_val_dims, check_ple_gate_val_lens, classify_cuda_init,
-};
-use std::ffi::c_void;
-use std::sync::{Mutex, OnceLock};
-use trueno_gpu::driver::{
-    cuda_available, CudaContext, CudaModule, CudaStream, GpuBuffer, LaunchConfig,
-};
-use trueno_gpu::kernels::{Kernel, Qwen4PleGateValKernel};
-use trueno_gpu::GpuError;
+#[rustfmt::skip]
+use {crate::{qwen4_gpu_plan::run_launch_then_sync, qwen4_ple_cuda_plan::{check_ple_gate_val_dims, check_ple_gate_val_lens, classify_cuda_init}}, std::{ffi::c_void, sync::{Mutex, OnceLock}}, trueno_gpu::{driver::{cuda_available, CudaContext, CudaModule, CudaStream, GpuBuffer, LaunchConfig}, kernels::{Kernel, Qwen4PleGateValKernel}, GpuError}};
 
 /// Compiled CUDA state for Qwen4 Layer-1 PLE fused gate-value execution.
 #[rustfmt::skip]
@@ -36,9 +26,8 @@ impl PleCudaState {
     }
 }
 
-/// Live production entrypoint called by `PleGgufState::step` under `--features cuda`.
-/// Returns `Ok(None)` ONLY when no CUDA device is available (`CudaContext::new(0)` fails);
-/// any runtime CUDA alloc/compile/launch/sync/copy error propagates as `Err`.
+/// Live entrypoint called by `PleGgufState::step` under `--features cuda`.
+/// Returns `Ok(None)` ONLY when `!cuda_available()`; runtime CUDA errors propagate as `Err`.
 #[rustfmt::skip]
 pub(crate) fn try_gate_val_cuda(key: &[f32], qry: &[f32], val: &[f32], c: usize, h: usize, seq: usize) -> Result<Option<Vec<f32>>, String> {
     let (c_u32, h_u32, seq_u32) = (u32::try_from(c).map_err(|_| "PLE c overflow")?, u32::try_from(h).map_err(|_| "PLE h overflow")?, u32::try_from(seq).map_err(|_| "PLE seq overflow")?);
