@@ -228,25 +228,36 @@ fn amd_arch_table_and_registry_dispatch_cover_all_arms_and_fail_closed() {
 
 #[test]
 fn check_run_backend_wires_case_insensitive_rocm_and_hip_fail_closed() {
+    struct EnvGuard(Option<std::ffi::OsString>);
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(v) => std::env::set_var("APR_AMD_GCN_ARCH", v),
+                None => std::env::remove_var("APR_AMD_GCN_ARCH"),
+            }
+        }
+    }
+    let _guard = EnvGuard(std::env::var_os("APR_AMD_GCN_ARCH"));
+    let radv_only = reg_with_entries(false, true);
+    let both_ready = reg_with_entries(true, true);
+
     // Setting APR_AMD_GCN_ARCH to a path-traversal string proves check_run_backend reads the env var
     // (exits 4 InvalidInput instead of 14 BackendUnavailable, killing env::var -> None mutant).
-    let prev = std::env::var_os("APR_AMD_GCN_ARCH");
     std::env::set_var("APR_AMD_GCN_ARCH", "gfx9/../evil");
-    let env_err = crate::check_run_backend(Some("rocm"))
+    let env_err = crate::check_run_backend_with_registry(Some("rocm"), Ok(&radv_only))
         .expect_err("malformed APR_AMD_GCN_ARCH must fail with exit 4");
     assert_eq!(env_err.exit_code_value(), 4);
     std::env::remove_var("APR_AMD_GCN_ARCH");
 
-    // On hosts without a Ready HIP runtime (CI/macOS/NVIDIA), all case variants of rocm/hip must exit 14.
+    // Injected registry with HIP unavailable: all case variants of rocm/hip fail closed with exit 14,
+    // independent of the host's real hardware or APR_REGISTRY_FIXTURE.
     for flag in ["rocm", "ROCM", "hip", "HIP"] {
-        let e = crate::check_run_backend(Some(flag))
+        let e = crate::check_run_backend_with_registry(Some(flag), Ok(&radv_only))
             .expect_err("explicit --backend rocm|hip without Ready HIP must fail closed");
         assert_eq!(e.exit_code_value(), 14, "--backend {flag}");
     }
-    match prev {
-        Some(v) => std::env::set_var("APR_AMD_GCN_ARCH", v),
-        None => std::env::remove_var("APR_AMD_GCN_ARCH"),
-    }
-    assert!(crate::check_run_backend(Some("cpu")).is_ok());
-    assert!(crate::check_run_backend(None).is_ok());
+    // Injected registry with Ready HIP succeeds cleanly for rocm/hip.
+    assert!(crate::check_run_backend_with_registry(Some("rocm"), Ok(&both_ready)).is_ok());
+    assert!(crate::check_run_backend_with_registry(Some("cpu"), Ok(&radv_only)).is_ok());
+    assert!(crate::check_run_backend_with_registry(None, Ok(&radv_only)).is_ok());
 }
