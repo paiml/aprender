@@ -168,9 +168,19 @@ fn explicit_rocm_without_hip_and_traversal_arch_fail_closed() {
         AmdArch::CdnaWave64
     );
     assert_eq!(AmdArch::CdnaWave64.wavefront_size(), 64);
-    // Valid charset but non-gfx targets -> BackendUnavailable (exit 14).
-    for unsup in ["sm_89", "zgfx1102", "GFX1102", "gfxz", "gfx"] {
-        let e = AmdArch::from_gcn_arch(unsup).expect_err("non-gfx arch must fail");
+    // Unknown/fabricated gfx targets -> BackendUnavailable (exit 14).
+    for unsup in [
+        "sm_89",
+        "zgfx1102",
+        "GFX1102",
+        "gfxz",
+        "gfx",
+        "gfx9999",
+        "gfx9Z",
+        "gfx101zzz",
+        "gfxdead",
+    ] {
+        let e = AmdArch::from_gcn_arch(unsup).expect_err("non-gfx or unknown arch must fail");
         assert!(
             matches!(e, CliError::BackendUnavailable(_)),
             "{unsup:?}: {e:?}"
@@ -184,6 +194,14 @@ fn explicit_rocm_without_hip_and_traversal_arch_fail_closed() {
         "Backend unavailable: unsupported AMD gcnArchName \"sm_89\""
     );
 
+    // Build a valid 64-byte ELF64 ET_DYN shared-object header for test fixtures.
+    let mut elf_dyn = [0u8; 64];
+    elf_dyn[0..4].copy_from_slice(b"\x7fELF");
+    elf_dyn[4] = 2; // ELFCLASS64
+    elf_dyn[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
+    let mut elf_exec = elf_dyn;
+    elf_exec[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC (not shared object)
+
     // Explicit bogus APR_HIP_LIB_PATH must NOT succeed (returns None -> exit 14).
     assert_eq!(
         resolve_hip_lib_path(Some("/nonexistent/libamdhip64.so.6"), &[]),
@@ -193,32 +211,38 @@ fn explicit_rocm_without_hip_and_traversal_arch_fail_closed() {
         .expect_err("bogus hip path must fail closed with exit 14");
     assert_eq!(bogus_err.exit_code_value(), 14);
 
-    // Reject regular non-HIP files (e.g. /etc/hostname) and non-ELF stubs even if named libamdhip64.so.6.
+    // Reject non-HIP names, .bak/.txt/empty suffixes, truncated 4-byte ELFs, and ET_EXEC binaries.
     let dir = std::env::temp_dir().join(format!("apr-fuj14-hip-dir-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
-    let not_hip = dir.join("hostname");
-    std::fs::write(&not_hip, b"\x7fELFhost").expect("write hostname fixture");
-    assert_eq!(
-        resolve_hip_lib_path(Some(&not_hip.to_string_lossy()), &[]),
-        None
-    );
-    let bad_magic = dir.join("libamdhip64.so.6");
-    std::fs::write(&bad_magic, b"stub-not-elf").expect("write non-elf stub");
-    assert_eq!(
-        resolve_hip_lib_path(Some(&bad_magic.to_string_lossy()), &[]),
-        None
-    );
-    let _ = std::fs::remove_file(&bad_magic);
+    for (fname, bytes) in [
+        ("hostname", elf_dyn.as_slice()),
+        ("libamdhip64.so.7.bak", elf_dyn.as_slice()),
+        ("libamdhip64.so.txt", elf_dyn.as_slice()),
+        ("libamdhip64.so.", elf_dyn.as_slice()),
+        ("libamdhip64.so.6", b"\x7fELF".as_slice()),
+        ("libamdhip64.so.5", elf_exec.as_slice()),
+    ] {
+        let p = dir.join(fname);
+        std::fs::write(&p, bytes).expect("write negative fixture");
+        assert_eq!(
+            resolve_hip_lib_path(Some(&p.to_string_lossy()), &[]),
+            None,
+            "{fname} must be rejected"
+        );
+        let _ = std::fs::remove_file(&p);
+    }
 
-    // Unset APR_HIP_LIB_PATH scans lib_dirs and finds libamdhip64.so.7 (future ROCm SONAME).
-    let so7 = dir.join("libamdhip64.so.7");
-    std::fs::write(&so7, b"\x7fELF\x02\x01\x01\x00").expect("write elf .so.7 fixture");
+    // Numeric SONAME version sorting: .so.10 must beat .so.6 (lexicographic sort gets this wrong).
+    let so6 = dir.join("libamdhip64.so.6");
+    let so10 = dir.join("libamdhip64.so.10");
+    std::fs::write(&so6, &elf_dyn).expect("write .so.6");
+    std::fs::write(&so10, &elf_dyn).expect("write .so.10");
     let dir_str = dir.to_string_lossy().into_owned();
     let found = resolve_hip_lib_path(None, &["/nonexistent/rocm", dir_str.as_str()]);
-    assert_eq!(found.as_deref(), Some(so7.to_string_lossy().as_ref()));
+    assert_eq!(found.as_deref(), Some(so10.to_string_lossy().as_ref()));
     let route = select_amd_dispatch("gfx1201", "RX 9070", found.as_deref(), false, true)
-        .expect("discovered .so.7 hip lib must route to RocmHipNative for gfx1201");
+        .expect("discovered .so.10 hip lib must route to RocmHipNative for gfx1201");
     assert!(matches!(
         route,
         AmdDispatchRoute::RocmHipNative {
@@ -229,7 +253,7 @@ fn explicit_rocm_without_hip_and_traversal_arch_fail_closed() {
 
     // Unversioned libamdhip64.so is also discovered cleanly.
     let unv = dir.join("libamdhip64.so");
-    std::fs::write(&unv, b"\x7fELF\x02\x01\x01\x00").expect("write elf .so fixture");
+    std::fs::write(&unv, &elf_dyn).expect("write elf .so fixture");
     let found_unv = resolve_hip_lib_path(None, &[dir_str.as_str()]);
     assert_eq!(found_unv.as_deref(), Some(unv.to_string_lossy().as_ref()));
     let _ = std::fs::remove_dir_all(&dir);

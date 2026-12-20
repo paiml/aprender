@@ -29,22 +29,19 @@ impl AmdArch {
                 "invalid AMD gcnArchName {arch:?}"
             )));
         }
-        let base = arch.split(':').next().unwrap_or("");
-        if base.starts_with("gfx101") {
-            Ok(Self::Rdna1Gfx1010)
-        } else if base.starts_with("gfx11") {
-            Ok(Self::Rdna3Gfx11)
-        } else if base.starts_with("gfx9") {
-            Ok(Self::CdnaWave64)
-        } else if base.len() > 3
-            && base.starts_with("gfx")
-            && base[3..].bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            Ok(Self::OtherRdnaWave32)
-        } else {
-            Err(CliError::BackendUnavailable(format!(
+        let base = arch.split([':', '_']).next().unwrap_or("");
+        match base {
+            "gfx1010" | "gfx1011" | "gfx1012" | "gfx1013" => Ok(Self::Rdna1Gfx1010),
+            "gfx1100" | "gfx1101" | "gfx1102" | "gfx1103" | "gfx1150" | "gfx1151" => {
+                Ok(Self::Rdna3Gfx11)
+            }
+            "gfx1030" | "gfx1031" | "gfx1032" | "gfx1033" | "gfx1034" | "gfx1035" | "gfx1036"
+            | "gfx1200" | "gfx1201" => Ok(Self::OtherRdnaWave32),
+            "gfx900" | "gfx902" | "gfx904" | "gfx906" | "gfx908" | "gfx90a" | "gfx90c"
+            | "gfx940" | "gfx941" | "gfx942" | "gfx950" => Ok(Self::CdnaWave64),
+            _ => Err(CliError::BackendUnavailable(format!(
                 "unsupported AMD gcnArchName {arch:?}"
-            )))
+            ))),
         }
     }
 
@@ -122,18 +119,22 @@ pub const DEFAULT_HIP_LIB_DIRS: &[&str] = &[
     "/usr/lib",
 ];
 
+#[rustfmt::skip]
+fn parse_hip_soname_version(name: &str) -> Option<Vec<u32>> {
+    if name == "libamdhip64.so" { return Some(Vec::new()); }
+    let suffix = name.strip_prefix("libamdhip64.so.").filter(|s| !s.is_empty())?;
+    suffix.split('.').map(|p| p.parse::<u32>().ok()).collect()
+}
+
+#[rustfmt::skip]
 fn is_valid_hip_library(path: &std::path::Path) -> bool {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    if name != "libamdhip64.so" && !name.starts_with("libamdhip64.so.") {
-        return false;
-    }
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut magic = [0u8; 4];
-    std::io::Read::read_exact(&mut file, &mut magic).is_ok() && magic == *b"\x7fELF"
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false; };
+    if parse_hip_soname_version(name).is_none() { return false; }
+    let Ok(mut file) = std::fs::File::open(path) else { return false; };
+    let mut hdr = [0u8; 64];
+    std::io::Read::read_exact(&mut file, &mut hdr).is_ok()
+        && hdr[0..4] == *b"\x7fELF" && matches!(hdr[4], 1 | 2)
+        && u16::from_le_bytes([hdr[16], hdr[17]]) == 3
 }
 
 fn find_hip_in_dir(dir: &str) -> Option<String> {
@@ -142,14 +143,17 @@ fn find_hip_in_dir(dir: &str) -> Option<String> {
     if is_valid_hip_library(&unversioned) {
         return Some(unversioned.to_string_lossy().into_owned());
     }
-    let mut matches: Vec<String> = std::fs::read_dir(base)
+    let mut matches: Vec<(Vec<u32>, String)> = std::fs::read_dir(base)
         .ok()?
         .filter_map(|e| e.ok().map(|entry| entry.path()))
         .filter(|p| is_valid_hip_library(p))
-        .map(|p| p.to_string_lossy().into_owned())
+        .filter_map(|p| {
+            let ver = parse_hip_soname_version(p.file_name()?.to_str()?)?;
+            Some((ver, p.to_string_lossy().into_owned()))
+        })
         .collect();
-    matches.sort();
-    matches.pop()
+    matches.sort_by(|a, b| a.0.cmp(&b.0));
+    matches.pop().map(|(_, p)| p)
 }
 
 /// Resolve an on-disk `libamdhip64.so*` ELF library path.
