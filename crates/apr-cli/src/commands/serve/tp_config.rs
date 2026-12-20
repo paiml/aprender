@@ -1,6 +1,7 @@
 //! FUJ-15c (#8079): `--tp auto|N` single-host tensor-parallelism planner & fail-closed serve gate.
 
 use crate::error::{CliError, Result};
+#[cfg(feature = "inference")]
 use trueno::registry::{BackendKind, BackendRegistry, Status};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +34,7 @@ pub fn resolve_tp(tp_raw: &str, gpus: usize) -> Result<TpPlan> {
 }
 
 /// Enforce `--tp` against a lazy `BackendRegistry` provider with fail-closed exit-14 semantics.
+#[cfg(feature = "inference")]
 pub fn enforce_tp_from_registry<'a, F>(tp: Option<&str>, reg: F) -> Result<TpPlan>
 where
     F: FnOnce() -> std::result::Result<&'a BackendRegistry, String>,
@@ -63,10 +65,25 @@ where
 }
 
 /// Production gate called from `serve::run` before format branching.
+#[cfg(feature = "inference")]
 pub fn enforce_tp_for_serve(cfg: &super::types::ServerConfig) -> Result<TpPlan> {
     enforce_tp_from_registry(cfg.tensor_parallel.as_deref(), || {
         crate::registry::current().map_err(|e| e.to_string())
     })
+}
+
+/// Enforce `--tp` when no GPU registry is compiled in (0 GPUs available).
+pub fn enforce_tp_zero_gpu(tp: Option<&str>) -> Result<TpPlan> {
+    let Some(tp_raw) = tp else {
+        return Ok(TpPlan::SingleDevice);
+    };
+    resolve_tp(tp_raw, 0)
+}
+
+/// Production gate called from `serve::run` on non-inference builds (0 GPUs available).
+#[cfg(not(feature = "inference"))]
+pub fn enforce_tp_for_serve(cfg: &super::types::ServerConfig) -> Result<TpPlan> {
+    enforce_tp_zero_gpu(cfg.tensor_parallel.as_deref())
 }
 
 #[cfg(test)]

@@ -1,10 +1,12 @@
 use super::*;
 
+#[cfg(feature = "inference")]
 const TWO_GPU_JSON: &str = r#"{"schema":"apr.backend-registry.v1","discovered_at_unix":1776000000,"source":"fixture","reserve_bytes":0,"reserve_basis":"test","selected":{"kind":"cuda","device_index":0,"reason":"test"},"entries":[
     {"kind":"cuda","api":"cuda-driver","device_index":0,"device_uid":"dev-0","device_name":"GPU0","vendor":"nvidia","vendor_id":4318,"device_type":"discrete-gpu","mem_total":16000000000,"mem_free":16000000000,"mem_kind":{"kind":"discrete"},"compute_class":"sm_89","caps":[],"source":{"kind":"compiled-in"},"status":{"state":"ready"},"transport":null},
     {"kind":"cuda","api":"cuda-driver","device_index":1,"device_uid":"dev-1","device_name":"GPU1","vendor":"nvidia","vendor_id":4318,"device_type":"discrete-gpu","mem_total":16000000000,"mem_free":16000000000,"mem_kind":{"kind":"discrete"},"compute_class":"sm_89","caps":[],"source":{"kind":"compiled-in"},"status":{"state":"ready"},"transport":null}
 ]}"#;
 
+#[cfg(feature = "inference")]
 const ONE_GPU_CPU_JSON: &str = r#"{"schema":"apr.backend-registry.v1","discovered_at_unix":1776000000,"source":"fixture","reserve_bytes":0,"reserve_basis":"test","selected":{"kind":"cuda","device_index":0,"reason":"test"},"entries":[
     {"kind":"cuda","api":"cuda-driver","device_index":0,"device_uid":"dev-0","device_name":"GPU0","vendor":"nvidia","vendor_id":4318,"device_type":"discrete-gpu","mem_total":16000000000,"mem_free":16000000000,"mem_kind":{"kind":"discrete"},"compute_class":"sm_89","caps":[],"source":{"kind":"compiled-in"},"status":{"state":"ready"},"transport":null},
     {"kind":"cpu","api":"cpu","device_index":null,"device_uid":null,"device_name":"Host CPU","vendor":"host","vendor_id":null,"device_type":"cpu","mem_total":null,"mem_free":null,"mem_kind":{"kind":"discrete"},"compute_class":"avx512","caps":[],"source":{"kind":"compiled-in"},"status":{"state":"ready"},"transport":null}
@@ -72,6 +74,38 @@ fn resolve_tp_pins_every_branch_and_exact_error_text() {
     );
 }
 
+#[test]
+fn enforce_tp_zero_gpu_pins_all_non_inference_tp_cases() {
+    assert_eq!(
+        enforce_tp_zero_gpu(None).expect("None -> SingleDevice"),
+        TpPlan::SingleDevice
+    );
+    for ok_tp in ["1", "auto", "AUTO"] {
+        assert_eq!(
+            enforce_tp_zero_gpu(Some(ok_tp)).expect("1/auto -> SingleDevice on 0-GPU build"),
+            TpPlan::SingleDevice
+        );
+    }
+    let zero_err = enforce_tp_zero_gpu(Some("0")).expect_err("--tp 0 must exit 4");
+    assert_eq!(zero_err.exit_code_value(), 4);
+    assert_eq!(zero_err.to_string(), "Invalid input: --tp must be >= 1");
+
+    let bad_err = enforce_tp_zero_gpu(Some("banana")).expect_err("--tp banana must exit 4");
+    assert_eq!(bad_err.exit_code_value(), 4);
+    assert_eq!(
+        bad_err.to_string(),
+        "Invalid input: --tp expects `auto` or integer >= 1; got \"banana\""
+    );
+
+    let gpu_err = enforce_tp_zero_gpu(Some("2")).expect_err("--tp 2 on 0-GPU build must exit 14");
+    assert_eq!(gpu_err.exit_code_value(), 14);
+    assert_eq!(
+        gpu_err.to_string(),
+        "Backend unavailable: --tp 2 requested but only 0 GPU(s) available"
+    );
+}
+
+#[cfg(feature = "inference")]
 #[test]
 fn enforce_tp_from_registry_pins_auto_degraded_cpu_exclusion_and_errors() {
     let reg_2gpu =
@@ -176,6 +210,7 @@ fn enforce_tp_from_registry_pins_auto_degraded_cpu_exclusion_and_errors() {
     );
 }
 
+#[cfg(feature = "inference")]
 #[test]
 fn subproc_dispatch_serve_subcommand_tp_hermetic() {
     use clap::Parser;
@@ -246,6 +281,7 @@ fn subproc_dispatch_serve_subcommand_tp_hermetic() {
     assert!(format!("{cfg:?}").contains("tensor_parallel: Some(\"2\")"));
 }
 
+#[cfg(feature = "inference")]
 #[test]
 fn subproc_enforce_tp_for_serve_bad_fixture() {
     if std::env::var_os("APR_TEST_SUBPROC_TP_BAD_FIX").is_none() {
