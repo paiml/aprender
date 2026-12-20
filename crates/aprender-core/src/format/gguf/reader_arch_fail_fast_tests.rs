@@ -89,16 +89,44 @@ fn f_ccg_101b_unknown_frontier_arch_never_reads_llama_keys() {
 
 #[test]
 fn f_ccg_101b_explicit_llama_reads_all_nine_accessors() {
-    let reader = GgufReader::from_bytes(build_gguf_with_llama_keys(Some("llama"), None))
-        .expect("parse GGUF with explicit llama");
-    assert_eq!(reader.architecture().as_deref(), Some("llama"));
-    assert_eq!(reader.hidden_size(), Some(1024));
-    assert_eq!(reader.num_layers(), Some(16));
-    assert_eq!(reader.num_heads(), Some(16));
-    assert_eq!(reader.num_kv_heads(), Some(4));
-    assert_eq!(reader.vocab_size(), Some(32000));
-    assert_eq!(reader.intermediate_size(), Some(4096));
-    assert_eq!(reader.context_length(), Some(8192));
-    assert_eq!(reader.rope_theta(), Some(500_000.0));
-    assert_eq!(reader.rms_norm_eps(), Some(1e-5));
+    for raw_arch in ["llama", "  llama  "] {
+        let reader = GgufReader::from_bytes(build_gguf_with_llama_keys(Some(raw_arch), None))
+            .expect("parse GGUF with explicit llama");
+        assert_eq!(reader.architecture().as_deref(), Some("llama"));
+        assert_eq!(reader.hidden_size(), Some(1024));
+        assert_eq!(reader.num_layers(), Some(16));
+        assert_eq!(reader.num_heads(), Some(16));
+        assert_eq!(reader.num_kv_heads(), Some(4));
+        assert_eq!(reader.vocab_size(), Some(32000));
+        assert_eq!(reader.intermediate_size(), Some(4096));
+        assert_eq!(reader.context_length(), Some(8192));
+        assert_eq!(reader.rope_theta(), Some(500_000.0));
+        assert_eq!(reader.rms_norm_eps(), Some(1e-5));
+    }
+}
+
+#[test]
+fn f_ccg_101b_empty_blank_and_wrong_type_architecture_return_none() {
+    for empty_or_blank in ["", "   ", "\t\n"] {
+        let reader = GgufReader::from_bytes(build_gguf_with_llama_keys(Some(empty_or_blank), None))
+            .expect("parse GGUF with blank architecture");
+        assert_eq!(reader.architecture(), None, "{empty_or_blank:?}");
+        assert_eq!(reader.hidden_size(), None, "{empty_or_blank:?}");
+        assert_eq!(reader.num_layers(), None, "{empty_or_blank:?}");
+        assert_eq!(reader.num_heads(), None, "{empty_or_blank:?}");
+        assert_eq!(reader.num_kv_heads(), None, "{empty_or_blank:?}");
+        assert_eq!(reader.vocab_size(), None, "{empty_or_blank:?}");
+        assert_eq!(reader.intermediate_size(), None, "{empty_or_blank:?}");
+        assert_eq!(reader.context_length(), None, "{empty_or_blank:?}");
+        assert_eq!(reader.rope_theta(), None, "{empty_or_blank:?}");
+        assert_eq!(reader.rms_norm_eps(), None, "{empty_or_blank:?}");
+    }
+
+    // Wrong-typed general.architecture (Uint32(7)) must also return None and never fall back to llama.
+    let bytes = build_gguf_with_llama_keys(None, Some(("general.architecture", 7)));
+    let reader = GgufReader::from_bytes(bytes).expect("parse GGUF with Uint32 architecture");
+    assert_eq!(reader.architecture(), None);
+    assert_eq!(reader.hidden_size(), None);
+    assert_eq!(reader.num_layers(), None);
+    assert_eq!(reader.vocab_size(), None);
 }

@@ -77,13 +77,18 @@ fn f_ccg_101b_write_apr_file_raw_rejects_missing_or_blank_architecture() {
         other => panic!("expected FormatError for blank architecture, got {other:?}"),
     }
 
-    // Positive control: explicit architecture succeeds and is persisted verbatim.
-    let qwen4_cfg = sized_config(Some("qwen4"));
+    // Positive control: whitespace-padded explicit architecture is trimmed once and persisted uniformly.
+    let qwen4_cfg = sized_config(Some("  qwen4  "));
     write_apr_file_raw(&tensors, &out, &opts, Some(&tok), Some(&qwen4_cfg), None)
         .expect("explicit qwen4 architecture must succeed");
     let bytes = std::fs::read(&out).expect("read written apr");
     let reader = AprV2Reader::from_bytes(&bytes).expect("parse written apr");
-    assert_eq!(reader.metadata().model_type, "qwen4");
+    let meta = reader.metadata();
+    assert_eq!(meta.model_type, "qwen4");
+    assert_eq!(meta.name.as_deref(), Some("qwen4"));
+    assert_eq!(meta.architecture.as_deref(), Some("qwen4"));
+    assert_eq!(meta.hf_model_type.as_deref(), Some("qwen4"));
+    assert_eq!(meta.hf_architecture.as_deref(), Some("Qwen4ForCausalLM"));
 }
 
 #[test]
@@ -118,14 +123,16 @@ fn f_ccg_101b_save_model_tensors_rejects_missing_or_blank_architecture() {
         other => panic!("expected FormatError for blank architecture, got {other:?}"),
     }
 
-    // Positive control: explicit architecture succeeds and sets model_type.
+    // Positive control: whitespace-padded explicit architecture is trimmed uniformly.
     let qwen4_cfg = GgufModelConfig {
-        architecture: Some("qwen4".to_string()),
+        architecture: Some("  qwen4  ".to_string()),
         ..Default::default()
     };
     save_model_tensors_with_gguf_config_and_tokenizer(&tensors, &out, None, &qwen4_cfg, None, None)
         .expect("explicit qwen4 architecture must succeed");
     let bytes = std::fs::read(&out).expect("read written apr");
     let reader = AprV2Reader::from_bytes(&bytes).expect("parse written apr");
-    assert_eq!(reader.metadata().model_type, "qwen4");
+    let meta = reader.metadata();
+    assert_eq!(meta.model_type, "qwen4");
+    assert_eq!(meta.architecture.as_deref(), Some("qwen4"));
 }

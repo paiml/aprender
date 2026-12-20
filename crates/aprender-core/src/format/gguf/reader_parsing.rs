@@ -310,10 +310,12 @@ impl GgufReader {
     #[must_use]
     pub fn architecture(&self) -> Option<String> {
         if let Some(GgufValue::String(arch)) = self.metadata.get("general.architecture") {
-            Some(arch.clone())
-        } else {
-            None
+            let trimmed = arch.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
         }
+        None
     }
 
     /// Get model name from metadata

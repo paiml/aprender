@@ -26,7 +26,7 @@ fn save_model_tensors_with_gguf_config_and_tokenizer(
     metadata.original_format = Some("gguf".to_string());
     metadata.model_type = arch.to_string();
     // PMAT-113 FIX: Set architecture for chat template detection
-    metadata.architecture = gguf_config.architecture.clone();
+    metadata.architecture = Some(arch.to_string());
     // PMAT-690 P0-K: propagate HF identity through the `apr convert` path
     // (distinct from the apr_import path; both are needed because they're
     // wired into different CLI entry points). When the source is a GGUF
