@@ -232,11 +232,36 @@ fn use_fused_residual_rmsnorm_decode_enforces_ampere_to_hopper_and_env_gates() {
 
 #[test]
 fn maybe_preload_batched_fused_residual_rmsnorm_gates_key_and_handles_errors_nonfatally() {
+    let os = std::ffi::OsStr::new;
     let mut seen: Vec<String> = Vec::new();
     let mut logged: Vec<(String, &'static str)> = Vec::new();
 
+    // Pure decision function returns None when ineligible (Blackwell, unknown CC, or env bypass).
+    assert_eq!(
+        plan_batched_fused_residual_rmsnorm_preload(Some(100), None, None, 1536, 1e-6),
+        None
+    );
+    assert_eq!(
+        plan_batched_fused_residual_rmsnorm_preload(None, None, None, 1536, 1e-6),
+        None
+    );
+    assert_eq!(
+        plan_batched_fused_residual_rmsnorm_preload(Some(89), Some(os("true")), None, 1536, 1e-6),
+        None
+    );
+    assert_eq!(
+        plan_batched_fused_residual_rmsnorm_preload(Some(89), None, Some(os("1")), 1536, 1e-6),
+        None
+    );
+    assert_eq!(
+        plan_batched_fused_residual_rmsnorm_preload(Some(89), Some(os("0")), None, 4096, 1e-6),
+        Some("batched_fused_residual_rmsnorm_4096_b358637bd".to_string())
+    );
+
     assert!(!maybe_preload_batched_fused_residual_rmsnorm(
-        false,
+        Some(100),
+        None,
+        None,
         1536,
         1e-6,
         |k| -> Result<(), &'static str> {
@@ -255,7 +280,9 @@ fn maybe_preload_batched_fused_residual_rmsnorm_gates_key_and_handles_errors_non
         (1536, f32::from_bits(0x0000_000f)),
     ] {
         assert!(maybe_preload_batched_fused_residual_rmsnorm(
-            true,
+            Some(89),
+            None,
+            None,
             dim,
             eps,
             |k| -> Result<(), &'static str> {
@@ -278,7 +305,9 @@ fn maybe_preload_batched_fused_residual_rmsnorm_gates_key_and_handles_errors_non
     assert!(logged.is_empty());
 
     assert!(!maybe_preload_batched_fused_residual_rmsnorm(
-        true,
+        Some(89),
+        None,
+        None,
         4096,
         1e-6,
         |_| Err("ptx jit err"),
@@ -294,7 +323,7 @@ fn maybe_preload_batched_fused_residual_rmsnorm_gates_key_and_handles_errors_non
 }
 
 #[test]
-fn preload_and_env_gate_call_sites_match_cache_key_verbatim() {
+fn preload_and_consumer_call_sites_delegate_to_shared_helpers() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let clean = |s: &str| -> Vec<String> {
         s.lines()
@@ -302,33 +331,6 @@ fn preload_and_env_gate_call_sites_match_cache_key_verbatim() {
             .filter(|l| !l.is_empty())
             .collect()
     };
-
-    let dispatch_src =
-        std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/gemv_dispatch.rs"))
-            .expect("read gemv_dispatch.rs");
-    let gate_start = dispatch_src
-        .find("pub(crate) fn should_fuse_res1_ffn_norm(&self) -> bool {")
-        .expect("should_fuse_res1_ffn_norm present");
-    let gate_end = dispatch_src[gate_start..]
-        .find("\n    }\n")
-        .expect("should_fuse_res1_ffn_norm end");
-    assert_eq!(
-        clean(&dispatch_src[gate_start..gate_start + gate_end]),
-        vec![
-            "pub(crate) fn should_fuse_res1_ffn_norm(&self) -> bool {",
-            "static CORRECTNESS: std::sync::OnceLock<Option<std::ffi::OsString>> =",
-            "std::sync::OnceLock::new();",
-            "static CPU_NORM: std::sync::OnceLock<Option<std::ffi::OsString>> =",
-            "std::sync::OnceLock::new();",
-            "let correctness = CORRECTNESS.get_or_init(|| std::env::var_os(\"CORRECTNESS_MODE\"));",
-            "let cpu_norm = CPU_NORM.get_or_init(|| std::env::var_os(\"CPU_RMSNORM\"));",
-            "crate::fused_residual_rmsnorm_plan::should_fuse_res1_ffn_norm_from_env(",
-            "self.gpu_profile.detected_cc,",
-            "correctness.as_deref(),",
-            "cpu_norm.as_deref(),",
-            ")",
-        ]
-    );
 
     let preload_src =
         std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/modules_utilities.rs"))
@@ -344,7 +346,9 @@ fn preload_and_env_gate_call_sites_match_cache_key_verbatim() {
         vec![
             "let _preloaded =",
             "crate::fused_residual_rmsnorm_plan::maybe_preload_batched_fused_residual_rmsnorm(",
-            "self.should_fuse_res1_ffn_norm(),",
+            "self.gpu_profile.detected_cc,",
+            "std::env::var_os(\"CORRECTNESS_MODE\").as_deref(),",
+            "std::env::var_os(\"CPU_RMSNORM\").as_deref(),",
             "hidden_dim,",
             "epsilon,",
             "|fused_key| {",

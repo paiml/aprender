@@ -286,7 +286,9 @@ impl CudaExecutor {
 
         let _preloaded =
             crate::fused_residual_rmsnorm_plan::maybe_preload_batched_fused_residual_rmsnorm(
-                self.should_fuse_res1_ffn_norm(),
+                self.gpu_profile.detected_cc,
+                std::env::var_os("CORRECTNESS_MODE").as_deref(),
+                std::env::var_os("CPU_RMSNORM").as_deref(),
                 hidden_dim,
                 epsilon,
                 |fused_key| {

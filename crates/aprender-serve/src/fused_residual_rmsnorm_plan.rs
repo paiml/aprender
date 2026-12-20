@@ -139,20 +139,48 @@ pub fn batched_fused_residual_rmsnorm_cache_key(hidden_dim: u32, epsilon: f32) -
     )
 }
 
-/// Builds the canonical cache key and invokes `preload` best-effort iff
-/// `eligible` is true. Returns `true` iff preload ran and succeeded; on error,
-/// invokes `on_err(key, err)` and returns `false` without aborting startup.
+/// Pure decision function for graph-capture preloading of
+/// `BatchedFusedResidualRmsNormKernel`: returns `Some(cache_key)` iff
+/// `detected_cc` is in `80..100` and neither `CORRECTNESS_MODE` nor
+/// `CPU_RMSNORM` is set to a non-`"0"` value; returns `None` otherwise.
+#[must_use]
+pub fn plan_batched_fused_residual_rmsnorm_preload(
+    detected_cc: Option<u32>,
+    correctness_env: Option<&std::ffi::OsStr>,
+    cpu_rmsnorm_env: Option<&std::ffi::OsStr>,
+    hidden_dim: u32,
+    epsilon: f32,
+) -> Option<String> {
+    if !should_fuse_res1_ffn_norm_from_env(detected_cc, correctness_env, cpu_rmsnorm_env) {
+        return None;
+    }
+    Some(batched_fused_residual_rmsnorm_cache_key(
+        hidden_dim, epsilon,
+    ))
+}
+
+/// Evaluates `plan_batched_fused_residual_rmsnorm_preload` and invokes
+/// `preload` best-effort when `Some(key)` is returned. Returns `true` iff
+/// preload ran and succeeded; on error, invokes `on_err(key, err)` and returns
+/// `false` without aborting startup.
 pub fn maybe_preload_batched_fused_residual_rmsnorm<E>(
-    eligible: bool,
+    detected_cc: Option<u32>,
+    correctness_env: Option<&std::ffi::OsStr>,
+    cpu_rmsnorm_env: Option<&std::ffi::OsStr>,
     hidden_dim: u32,
     epsilon: f32,
     preload: impl FnOnce(&str) -> Result<(), E>,
     on_err: impl FnOnce(&str, E),
 ) -> bool {
-    if !eligible {
+    let Some(key) = plan_batched_fused_residual_rmsnorm_preload(
+        detected_cc,
+        correctness_env,
+        cpu_rmsnorm_env,
+        hidden_dim,
+        epsilon,
+    ) else {
         return false;
-    }
-    let key = batched_fused_residual_rmsnorm_cache_key(hidden_dim, epsilon);
+    };
     match preload(&key) {
         Ok(()) => true,
         Err(err) => {
