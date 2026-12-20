@@ -168,4 +168,22 @@ fn explicit_rocm_without_hip_and_traversal_arch_fail_closed() {
         unk.to_string(),
         "Backend unavailable: unsupported AMD gcnArchName \"gfx803\""
     );
+
+    // Explicit bogus APR_HIP_LIB_PATH must NOT succeed (returns None -> exit 14).
+    let bogus = resolve_hip_lib_path(Some("/nonexistent/libamdhip64.so.6"), &[]);
+    assert_eq!(bogus, None);
+    let bogus_err = select_amd_dispatch("gfx1102", "RX 7700S", bogus.as_deref(), false, true)
+        .expect_err("bogus hip path must fail closed with exit 14");
+    assert_eq!(bogus_err.exit_code_value(), 14);
+
+    // Unset APR_HIP_LIB_PATH falls back to probing standard paths and finds an existing library.
+    let tmp = std::env::temp_dir().join(format!("apr-fuj14-hip-{}.so", std::process::id()));
+    std::fs::write(&tmp, b"stub").expect("write temp hip stub");
+    let tmp_str = tmp.to_string_lossy().into_owned();
+    let found = resolve_hip_lib_path(None, &["/nonexistent/a.so", tmp_str.as_str()]);
+    let _ = std::fs::remove_file(&tmp);
+    assert_eq!(found.as_deref(), Some(tmp_str.as_str()));
+    let route = select_amd_dispatch("gfx1102", "RX 7700S", found.as_deref(), false, true)
+        .expect("discovered standard hip lib must route to RocmHipNative");
+    assert!(matches!(route, AmdDispatchRoute::RocmHipNative { .. }));
 }

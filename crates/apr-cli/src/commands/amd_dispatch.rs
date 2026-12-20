@@ -107,6 +107,29 @@ pub fn select_amd_dispatch(
     )))
 }
 
+/// Standard system paths probed for `libamdhip64.so` when `APR_HIP_LIB_PATH` is unset.
+pub const DEFAULT_HIP_LIB_PATHS: &[&str] = &[
+    "/opt/rocm/lib/libamdhip64.so.6",
+    "/opt/rocm/lib/libamdhip64.so.5",
+    "/usr/lib/x86_64-linux-gnu/libamdhip64.so.6",
+    "/usr/lib/libamdhip64.so.6",
+];
+
+/// Resolve an on-disk `libamdhip64.so` path.
+///
+/// If `env_override` is set and non-empty, validates it exists as a regular file on disk
+/// (rejecting bogus paths with `None` -> exit 14). Otherwise probes `standard_paths` in order.
+#[must_use]
+pub fn resolve_hip_lib_path(env_override: Option<&str>, standard_paths: &[&str]) -> Option<String> {
+    if let Some(p) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return std::path::Path::new(p).is_file().then(|| p.to_string());
+    }
+    standard_paths
+        .iter()
+        .find(|p| std::path::Path::new(p).is_file())
+        .map(|p| (*p).to_string())
+}
+
 #[cfg(test)]
 #[path = "amd_dispatch_tests.rs"]
 mod tests;

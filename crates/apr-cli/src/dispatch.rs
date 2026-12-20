@@ -292,7 +292,11 @@ fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
     if let Some(b) = backend {
         if matches!(b, "rocm" | "hip") {
             let arch = std::env::var("APR_AMD_GCN_ARCH").unwrap_or_else(|_| "gfx1102".to_string());
-            let hip = std::env::var("APR_HIP_LIB_PATH").ok();
+            let env_hip = std::env::var("APR_HIP_LIB_PATH").ok();
+            let hip = crate::commands::amd_dispatch::resolve_hip_lib_path(
+                env_hip.as_deref(),
+                crate::commands::amd_dispatch::DEFAULT_HIP_LIB_PATHS,
+            );
             let _ = crate::commands::amd_dispatch::select_amd_dispatch(
                 &arch,
                 "AMD GPU",
