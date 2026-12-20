@@ -1363,6 +1363,7 @@ mod pmat810_multi_prompt_guard_tests {
             w4a16_interleaved: false,
             sm_target: format!("sm_{cc}"),
             cc,
+            detected_cc: Some(cc),
         }
     }
 
