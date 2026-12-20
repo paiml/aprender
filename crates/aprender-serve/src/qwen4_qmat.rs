@@ -278,9 +278,12 @@ impl<'a> QMat<'a> {
     }
     #[cfg(any(test, target_arch = "aarch64"))]
     pub(crate) fn matvec_neon_iq4(&self, x: &[f32], out: &mut [f32]) -> Option<OpResult<()>> {
-        use crate::quantize::{neon_iq4nl_matvec4 as nl, neon_iq4xs_matvec4 as xs};
+        use crate::quantize::{
+            neon_f16_matvec4 as f16n, neon_iq4nl_matvec4 as nl, neon_iq4xs_matvec4 as xs,
+        };
         let d = (self.cols, self.rows);
         let r = match self.dtype {
+            Dtype::F16 => f16n::f16_f32_matvec4_neon_into(self.bytes, x, d, out),
             Dtype::Iq4Nl => nl::iq4nl_f32_matvec4_neon_into(self.bytes, x, d, out),
             Dtype::Iq4Xs => xs::iq4xs_f32_matvec4_neon_into(self.bytes, x, d, out),
             _ => return None,
