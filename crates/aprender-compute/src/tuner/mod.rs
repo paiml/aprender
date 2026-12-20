@@ -38,6 +38,7 @@ mod data_collector;
 pub mod error;
 mod evolution;
 mod features;
+mod hardware_identity;
 pub(crate) mod helpers;
 mod models;
 pub mod pretrained;
@@ -51,6 +52,7 @@ pub use data_collector::{
 pub use error::TunerError;
 pub use evolution::{CalibrationResult, KernelArm, KernelBandit, OnlineLearner};
 pub use features::{FeatureExtractor, RunConfig, TunerFeatures, TunerFeaturesBuilder};
+pub use hardware_identity::HardwareIdentity;
 pub use models::{
     BottleneckClassifier, BottleneckPrediction, KernelClassifier, KernelRecommendation,
     ThroughputPrediction, ThroughputRegressor,
@@ -82,9 +84,11 @@ impl BrickProfiler {
         // Extract features
         let features = extractor.extract(self, config);
 
-        // Get recommendation from global tuner
-        let tuner = BrickTuner::new();
-        Some(tuner.recommend(&features))
+        // Get recommendation gated by local hardware identity (F-DS-03)
+        let mut tuner = BrickTuner::new();
+        let hw = HardwareIdentity::local_cpu();
+        tuner.hardware_identity = Some(hw.clone());
+        tuner.recommend_for_hardware(&hw, &features)
     }
 
     /// Print tuner recommendations to console.
@@ -112,5 +116,7 @@ impl BrickProfiler {
 // Tests
 // ============================================================================
 
+#[cfg(test)]
+mod hardware_identity_tests;
 #[cfg(test)]
 mod tests;

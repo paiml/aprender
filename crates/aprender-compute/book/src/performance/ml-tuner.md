@@ -244,20 +244,10 @@ for (idx, name, importance) in pretrained::FEATURE_IMPORTANCE.iter().take(5) {
 
 ### MLT-11: First-Run Calibration
 
-Calibrate to local hardware (requires `hardware-detect` feature):
+Calibrate to local hardware using real `BrickProfiler` observations (synthetic `calibrate()` is disabled per F-DS-05):
 
 ```rust
-use trueno::tuner::BrickTuner;
-
-let mut tuner = BrickTuner::with_pretrained();
-
-#[cfg(feature = "hardware-detect")]
-{
-    let result = tuner.calibrate()?;
-    println!("Calibrated to: {}", result.hardware_id);
-    println!("Local MAPE: {:.1}%", result.local_mape * 100.0);
-    println!("Improvement: {:.1}%", result.improvement_pct);
-}
+let result = tuner.calibrate_with_observations(&HardwareIdentity::local_cpu(), &observations)?;
 ```
 
 ### MLT-12: Online Learning

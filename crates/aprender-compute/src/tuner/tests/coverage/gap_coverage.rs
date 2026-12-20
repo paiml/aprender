@@ -25,67 +25,88 @@ fn make_profiler_with_tokens(tokens: u64, ns: u64) -> BrickProfiler {
 }
 
 // ============================================================================
-// 1. calibrate (evolution/mod.rs, line 85) — hardware-detect gated
+// 1. calibrate (evolution/mod.rs) — synthetic calibration disabled (F-DS-05)
 // ============================================================================
 
-#[cfg(feature = "hardware-detect")]
 mod calibrate_tests {
     use super::super::super::super::*;
 
-    #[test]
-    fn calibrate_produces_valid_result() {
-        let mut tuner = BrickTuner::with_pretrained();
-        let result = tuner.calibrate().expect("calibrate should succeed");
+    fn sample_hardware() -> HardwareIdentity {
+        HardwareIdentity {
+            arch: "sm_89".to_string(),
+            pci_device_id: 0x2684,
+            sm_count: 128,
+            vram_gb: 24,
+            mem_bw_gbps: 1008,
+            driver_major: 570,
+            compute_class: "discrete-gpu".to_string(),
+        }
+    }
 
-        // Must produce calibration weights
-        assert!(!result.throughput_weights.is_empty(), "Calibration should produce weights");
-        // MAPE should be non-negative
-        assert!(result.local_mape >= 0.0, "MAPE should be non-negative");
-        // Improvement over pretrained >= 0 (clamped)
-        assert!(result.improvement_pct >= 0.0, "Improvement should be non-negative");
-        // Hardware ID should not be empty
-        assert!(!result.hardware_id.is_empty(), "Hardware ID should be populated");
-        // Duration should be positive
-        assert!(result.duration_secs > 0.0, "Calibration should take some time");
-        // Should have 4 batch sizes * 3 model sizes * 2 quant types = 24 benchmarks
-        assert_eq!(result.num_benchmarks, 24, "Expected 24 synthetic benchmarks");
+    fn real_observations() -> Vec<(TunerFeatures, f32)> {
+        vec![
+            (
+                TunerFeatures::builder()
+                    .model_params_b(7.0)
+                    .hidden_dim(4096)
+                    .num_layers(32)
+                    .batch_size(1)
+                    .quant_type(QuantType::Q4K)
+                    .build(),
+                148.5,
+            ),
+            (
+                TunerFeatures::builder()
+                    .model_params_b(7.0)
+                    .hidden_dim(4096)
+                    .num_layers(32)
+                    .batch_size(4)
+                    .quant_type(QuantType::Q4K)
+                    .build(),
+                412.0,
+            ),
+        ]
     }
 
     #[test]
-    fn calibrate_updates_tuner_version() {
+    fn calibrate_refuses_synthetic_generation() {
         let mut tuner = BrickTuner::with_pretrained();
-        let _ = tuner.calibrate().expect("calibrate should succeed");
+        let err = tuner.calibrate().expect_err("synthetic calibrate() must fail loudly (F-DS-05)");
         assert!(
-            tuner.version().contains("calibrated"),
-            "Version should contain 'calibrated' after calibration, got: {}",
-            tuner.version()
+            matches!(err, TunerError::TrainingFailed(ref msg) if msg.contains("F-DS-05")),
+            "expected TrainingFailed(F-DS-05), got: {err}"
         );
     }
 
     #[test]
-    fn calibrate_updates_throughput_weights() {
+    fn calibrate_with_observations_produces_exact_deterministic_weights() {
         let mut tuner = BrickTuner::with_pretrained();
-        let pretrained_mape = tuner.throughput_mape();
-        let result = tuner.calibrate().expect("calibrate should succeed");
+        let hw = sample_hardware();
+        let obs = real_observations();
+        let mut ref_learner = OnlineLearner::new().with_learning_rate(0.01);
+        for _ in 0..10 {
+            for (f, t) in &obs {
+                ref_learner.observe(&f.to_vector(), *t);
+            }
+        }
+        let expected_weights = ref_learner.weights().to_vec();
+        let expected_mape: f32 = obs
+            .iter()
+            .map(|(f, t)| ((ref_learner.predict(&f.to_vector()) - t) / t).abs())
+            .sum::<f32>()
+            / obs.len() as f32;
 
-        // After calibration, weights should be updated
-        assert!(
-            !result.throughput_weights.is_empty(),
-            "Weights should be non-empty after calibration"
-        );
-        // MAPE may improve or stay the same, but should be valid
-        assert!(tuner.throughput_mape() >= 0.0, "MAPE should be valid after calibration");
-        // Verify MAPE was updated (not necessarily improved, but changed)
-        let _ = pretrained_mape; // used for comparison reference
-    }
+        let result = tuner
+            .calibrate_with_observations(&hw, &obs)
+            .expect("calibrate_with_observations should succeed");
 
-    #[test]
-    fn calibrate_from_new_tuner() {
-        let mut tuner = BrickTuner::new();
-        let result = tuner.calibrate().expect("calibrate should succeed");
-        assert_eq!(result.num_benchmarks, 24);
-        assert!(result.local_mape >= 0.0);
-        assert!(tuner.version().contains("calibrated"));
+        assert_eq!(result.throughput_weights, expected_weights);
+        assert_eq!(result.local_mape, expected_mape);
+        assert_eq!(tuner.throughput_mape(), expected_mape);
+        assert_eq!(result.hardware_id, hw.key());
+        assert_eq!(result.num_benchmarks, obs.len());
+        assert!(tuner.version().ends_with("-calibrated"));
+        assert!(tuner.recommend_for_hardware(&hw, &obs[0].0).is_some());
     }
 }
 
