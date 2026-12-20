@@ -476,6 +476,7 @@ dependencies = [
  "futures-intrusive",
  "half",
  "hostname",
+ "js-sys",
  "matrixmultiply",
  "nalgebra",
  "ndarray 0.17.2",

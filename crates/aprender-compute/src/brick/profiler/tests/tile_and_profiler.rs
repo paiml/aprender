@@ -229,3 +229,16 @@ fn test_brick_profiler_tile_profiling_disabled() {
     let stats = profiler.tile_stats(TileLevel::Midi);
     assert_eq!(stats.count, 0);
 }
+
+#[test]
+fn test_monotonic_clock_and_resolution_probe() {
+    let t0 = crate::brick::MonotonicClock::now_ns();
+    let t1 = crate::brick::now_ns();
+    assert!(t1 >= t0, "monotonic clock went backwards: {t1} < {t0}");
+    let profiler = BrickProfiler::new();
+    assert!(
+        profiler.clock_resolution_ns() > 0,
+        "native clock resolution probe must observe a tick"
+    );
+    assert!(!crate::brick::MonotonicClock::cross_origin_isolated());
+}

@@ -5,7 +5,6 @@
 
 use super::BrickProfiler;
 use crate::brick::profiler::tile_stats::{TileLevel, TileStats, TileTimer};
-use std::time::Instant;
 
 impl BrickProfiler {
     // ========================================================================
@@ -49,7 +48,7 @@ impl BrickProfiler {
     /// ```
     #[must_use]
     pub fn start_tile(&self, level: TileLevel, row: u32, col: u32) -> TileTimer {
-        TileTimer { level, _row: row, _col: col, start: Instant::now() }
+        TileTimer { level, _row: row, _col: col, start_ns: super::now_ns() }
     }
 
     /// Stop timing and record tile statistics.
@@ -63,7 +62,7 @@ impl BrickProfiler {
             return;
         }
 
-        let elapsed_ns = timer.start.elapsed().as_nanos() as u64;
+        let elapsed_ns = super::now_ns().saturating_sub(timer.start_ns);
         let idx = timer.level as usize;
         self.tile_stats[idx].add_sample(elapsed_ns, elements, flops);
     }
