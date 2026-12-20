@@ -975,17 +975,15 @@ const LEGACY_KERNEL_PATHS: &str = "alibi-slopes-v1.yaml,apr-code-eval-metric-v1.
 
 #[rustfmt::skip]
 fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<LintFinding>) {
-    let base_raw = if dir.is_file() { dir.parent().unwrap_or(dir) } else { dir };
-    let base = if base_raw.as_os_str().is_empty() { Path::new(".") } else { base_raw };
-    let base_c = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
-    let contracts_root = base_c.ancestors().find(|a| a.file_name().and_then(|n| n.to_str()) == Some("contracts"));
-    let ws = contracts_root.and_then(Path::parent).unwrap_or(&base_c);
     let mut paths = Vec::new();
     if dir.is_file() { paths.push(dir.to_path_buf()); } else { collect_yaml_files(dir, &mut paths); }
     for path in paths {
         let Ok(raw) = std::fs::read_to_string(&path) else { continue };
         let (has_art, style) = (crate::entity_style::has_artifact_binding(&raw), crate::entity_style::detect_entity_style(&raw));
         let path_c = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let pdir = path_c.parent().unwrap_or(&path_c);
+        let contracts_root = pdir.ancestors().find(|a| a.file_name().and_then(|n| n.to_str()) == Some("contracts"));
+        let ws = contracts_root.and_then(Path::parent).unwrap_or(pdir);
         let is_legacy = contracts_root.is_some_and(|cr| path_c.strip_prefix(cr).ok().is_some_and(|r| LEGACY_KERNEL_PATHS.split(',').any(|p| p == r.to_string_lossy().replace('\\', "/"))));
         if style == Some(crate::entity_style::EntityStyle::Kernel) && is_legacy && !has_art { continue; }
         let mut errs = Vec::new();

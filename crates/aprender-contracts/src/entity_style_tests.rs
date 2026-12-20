@@ -492,47 +492,68 @@ fn pv_ent_02_dir_mode_scratch_fails_and_contracts_root_single_file_allows_legacy
 }
 
 #[test]
-fn pv_ent_02_repo_root_without_contracts_ancestor_and_bare_cwd_legacy_file() {
+fn pv_ent_02_invocation_path_invariance_nested_contracts_and_repo_root() {
     let ws = tempfile::tempdir().unwrap();
-    // (1) Repo root with NO `contracts/` ancestor: `ws` must fall back to `base_c` (not parent)
-    std::fs::write(ws.path().join("model.bin"), b"abc").unwrap();
     let abc_sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    // (1) Repo root with NO `contracts/` ancestor: `ws` falls back to spec parent
+    let plain = ws.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(plain.join("model.bin"), b"abc").unwrap();
     std::fs::write(
-        ws.path().join("k.yaml"),
+        plain.join("k.yaml"),
         format!("metadata:\n  version: \"1.0.0\"\n  description: \"k\"\nartifact: model.bin\nartifact_sha256: {abc_sha}\n"),
     )
     .unwrap();
-    let rep_root = crate::lint::run_lint(&crate::lint::LintConfig::new(ws.path(), None, 0.0));
+    let rep_plain = crate::lint::run_lint(&crate::lint::LintConfig::new(&plain, None, 0.0));
     assert!(
-        !rep_root.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
-        "dir without contracts/ ancestor must resolve ws to base_c: {:?}",
-        rep_root.findings
+        !rep_plain.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
+        "dir without contracts/ ancestor must resolve ws to spec parent: {:?}",
+        rep_plain.findings
     );
 
-    // (2) Bare relative legacy filename with cwd inside `contracts/` must exempt legacy kernel
-    let contracts = ws.path().join("contracts");
-    std::fs::create_dir_all(&contracts).unwrap();
+    // (2) Checkout under an outer `contracts/` dir (`T/contracts/repo/contracts/k.yaml`):
+    // run_lint(repo), run_lint(repo/contracts), and run_lint(repo/contracts/k.yaml) MUST agree (all PASS)
+    let outer_repo = ws.path().join("contracts/repo");
+    let inner_c = outer_repo.join("contracts");
+    std::fs::create_dir_all(&inner_c).unwrap();
+    std::fs::write(inner_c.join("model.bin"), b"abc").unwrap();
+    let k1 = inner_c.join("k.yaml");
     std::fs::write(
-        contracts.join("alibi-slopes-v1.yaml"),
-        "metadata:\n  version: \"1.0.0\"\n  description: \"k\"\n  kind: kernel\nequations:\n  f:\n    formula: \"y = x\"\nfalsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\n    if_fails: \"fail\"\n",
+        &k1,
+        format!("metadata:\n  version: \"1.0.0\"\n  description: \"k\"\nartifact: contracts/model.bin\nartifact_sha256: {abc_sha}\n"),
     )
     .unwrap();
-    struct CwdGuard(std::path::PathBuf);
-    impl Drop for CwdGuard {
-        fn drop(&mut self) {
-            let _ = std::env::set_current_dir(&self.0);
-        }
+    for target in [outer_repo.as_path(), inner_c.as_path(), k1.as_path()] {
+        let rep = crate::lint::run_lint(&crate::lint::LintConfig::new(target, None, 0.0));
+        assert!(
+            !rep.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
+            "target {:?} must resolve ws to inner repo root: {:?}",
+            target,
+            rep.findings
+        );
     }
-    let _guard = CwdGuard(std::env::current_dir().unwrap());
-    std::env::set_current_dir(&contracts).unwrap();
-    let rep_bare = crate::lint::run_lint(&crate::lint::LintConfig::new(
-        std::path::Path::new("alibi-slopes-v1.yaml"),
-        None,
-        0.0,
-    ));
-    assert!(
-        !rep_bare.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
-        "bare relative legacy filename in contracts/ cwd must pass PV-ENT-002: {:?}",
-        rep_bare.findings
-    );
+
+    // (3) Nested `R/docs/contracts/k.yaml` binding `R/docs/x.bin`:
+    // run_lint(R), run_lint(R/docs/contracts), and run_lint(R/docs/contracts/k.yaml) MUST agree (all PASS)
+    let r2 = ws.path().join("r2");
+    let docs = r2.join("docs");
+    let docs_c = docs.join("contracts");
+    std::fs::create_dir_all(&docs_c).unwrap();
+    std::fs::write(docs.join("x.bin"), b"abc").unwrap();
+    let k2 = docs_c.join("k.yaml");
+    std::fs::write(
+        &k2,
+        format!("metadata:\n  version: \"1.0.0\"\n  description: \"k\"\nartifact: x.bin\nartifact_sha256: {abc_sha}\n"),
+    )
+    .unwrap();
+    for target in [r2.as_path(), docs_c.as_path(), k2.as_path()] {
+        let rep = crate::lint::run_lint(&crate::lint::LintConfig::new(target, None, 0.0));
+        assert!(
+            !rep.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
+            "target {:?} must resolve ws to docs/: {:?}",
+            target,
+            rep.findings
+        );
+    }
 }
