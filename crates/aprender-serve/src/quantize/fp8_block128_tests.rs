@@ -282,26 +282,39 @@ fn fp8_block128_opt_in_flag_defaults_off_and_requires_exact_one() {
 }
 
 #[test]
-fn quantize_with_absmax_matches_quantize_blocks_and_handles_exact_boundary() {
-    let (rows, cols) = (3, 261);
-    let mut src: Vec<f32> = (0..rows * cols)
-        .map(|i| (((i * 29) % 41) as f32 - 20.0) * 0.03)
-        .collect();
-    src[0] = -871.0;
-    // Leave row 2, k-block 2 all zeros to exercise mixed zero/non-zero blocks.
-    for j in 2 * FP8_BLOCK_SIZE..cols {
-        src[2 * cols + j] = 0.0;
-    }
-    let (ref_q, ref_sc) = quantize_blocks(&src, [rows, cols], [1, FP8_BLOCK_SIZE]).unwrap();
-    let amax: Vec<f32> = ref_sc.iter().map(|&s| s * FP8_E4M3_MAX).collect();
+fn quantize_with_absmax_pins_hand_computed_scales_bytes_and_exact_boundary() {
+    let (rows, cols) = (2, 261); // 3 K-blocks per row: 128 + 128 + 5 tail
+    let mut src = vec![0.0f32; rows * cols];
+    // Row 0, block 0: amax = 896.0 -> scale = 2.0
+    src[0] = -896.0;
+    src[1] = 2.0;
+    src[3] = 5.0 / 512.0; // divided by 2.0 -> 2.5/512 ties-to-even -> 0x02
+                          // Row 0, block 1: amax = 448.0 -> scale = 1.0
+    src[128] = 448.0;
+    src[129] = -1.0;
+    // Row 0, block 2 (tail): amax = 224.0 -> scale = 0.5
+    src[256] = 224.0;
+    src[260] = -0.5;
+    // Row 1, block 0 & block 2: all zeros -> amax = 0.0 -> scale = 0.0
+    // Row 1, block 1: amax = 112.0 -> scale = 0.25
+    src[cols + 128] = -112.0;
+    src[cols + 129] = 0.5; // divided by 0.25 -> 2.0 -> 0x40
+
+    let amax = [896.0, 448.0, 224.0, 0.0, 112.0, 0.0];
     let (got_q, got_sc) =
         quantize_with_absmax(&src, &amax, [rows, cols], [1, FP8_BLOCK_SIZE]).unwrap();
-    assert_eq!(got_q, ref_q);
-    assert_eq!(got_sc, ref_sc);
-    assert_eq!(got_sc[8], 0.0);
-    assert!(got_q[2 * cols + 2 * FP8_BLOCK_SIZE..3 * cols]
-        .iter()
-        .all(|&b| b == 0x00));
+    assert_eq!(got_sc, vec![2.0, 1.0, 0.5, 0.0, 0.25, 0.0]);
+    let mut expected_q = vec![0x00u8; rows * cols];
+    expected_q[0] = 0xFE; // -448.0
+    expected_q[1] = 0x38; // +1.0
+    expected_q[3] = 0x02; // +2/512 subnormal (ties-to-even)
+    expected_q[128] = 0x7E; // +448.0
+    expected_q[129] = 0xB8; // -1.0
+    expected_q[256] = 0x7E; // +448.0
+    expected_q[260] = 0xB8; // -1.0
+    expected_q[cols + 128] = 0xFE; // -448.0
+    expected_q[cols + 129] = 0x40; // +2.0
+    assert_eq!(got_q, expected_q);
 
     // Exact boundary: |x| == amax[bi] succeeds and encodes to ±448.0 (0xFE / 0x7E).
     let (bq, bsc) = quantize_with_absmax(&[-4.0, 4.0], &[4.0], [1, 2], [1, 2]).unwrap();
