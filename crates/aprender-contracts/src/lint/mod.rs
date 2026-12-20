@@ -984,7 +984,13 @@ fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<
         let pdir = path_c.parent().unwrap_or(&path_c);
         let contracts_root = pdir.ancestors().find(|a| a.file_name().and_then(|n| n.to_str()) == Some("contracts"));
         let ws = contracts_root.and_then(Path::parent).unwrap_or(pdir);
-        let is_legacy = contracts_root.is_some_and(|cr| path_c.strip_prefix(cr).ok().is_some_and(|r| LEGACY_KERNEL_PATHS.split(',').any(|p| p == r.to_string_lossy().replace('\\', "/"))));
+        let repo_root = pdir.ancestors().find(|a| a.join(".git").exists());
+        let at_root_contracts = match (contracts_root, repo_root) {
+            (Some(cr), Some(rr)) => cr == rr.join("contracts"),
+            (Some(cr), None) => cr == pdir && !cr.ancestors().any(|a| matches!(a.file_name().and_then(|n| n.to_str()), Some("crates" | "docs"))),
+            _ => false,
+        };
+        let is_legacy = at_root_contracts && contracts_root.is_some_and(|cr| path_c.strip_prefix(cr).ok().is_some_and(|r| LEGACY_KERNEL_PATHS.split(',').any(|p| p == r.to_string_lossy().replace('\\', "/"))));
         if style == Some(crate::entity_style::EntityStyle::Kernel) && is_legacy && !has_art { continue; }
         let mut errs = Vec::new();
         if let Some(st) = style { errs.extend(crate::entity_style::validate_entity_yaml(st, &raw).errors); errs.extend(crate::entity_style::verify_artifact_binding(&raw, ws).errors); }

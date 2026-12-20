@@ -462,6 +462,17 @@ fn pv_ent_02_dir_mode_scratch_fails_and_contracts_root_single_file_allows_legacy
         "{:?}",
         rep_scratch.findings
     );
+    // Nested `crates/foo/contracts/alibi-slopes-v1.yaml` MUST NOT be exempt (only workspace-root contracts/)
+    let nested_crate_c = ws.path().join("crates/foo/contracts");
+    std::fs::create_dir_all(&nested_crate_c).unwrap();
+    let nested_legacy = nested_crate_c.join("alibi-slopes-v1.yaml");
+    std::fs::write(&nested_legacy, k).unwrap();
+    let rep_crate = crate::lint::run_lint(&crate::lint::LintConfig::new(&nested_legacy, None, 0.0));
+    assert!(
+        rep_crate.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
+        "crates/foo/contracts/alibi-slopes-v1.yaml must NOT be exempt: {:?}",
+        rep_crate.findings
+    );
     // File-mode vs dir-mode parity for nested `contracts/sub/x.yaml` binding `docker/Dockerfile`
     let sub = contracts.join("sub");
     std::fs::create_dir_all(&sub).unwrap();
