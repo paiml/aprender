@@ -74,9 +74,10 @@ pub(super) mod imp {
             acc[k] += meta[k].0 * hsum(sq[k]) - meta[k].1 * sm[k];
         }
     }
-    pub(super) fn matvec4(w: &[u8], act: &[f32], out: &mut [f32], d: (usize, usize)) -> Result<()> {
-        let ((nsb, od), rb) = (d, d.0 * Q4K_SB_BYTES);
-        let (wp, ap, r4) = (w.as_ptr(), act.as_ptr(), od & !3);
+    pub(super) fn run(w: &[u8], x: &[f32], d: (usize, usize), out: &mut [f32]) -> Result<()> {
+        let nsb = super::validate_q4k_f32_matvec4([w.len(), x.len(), out.len()], d.0, d.1)?;
+        let (od, rb) = (d.1, nsb * Q4K_SB_BYTES);
+        let (wp, ap, r4) = (w.as_ptr(), x.as_ptr(), od & !3);
         // SAFETY: `validate_q4k_f32_matvec4` guaranteed all slice bounds match `od`, `nsb`, and `QK_K`.
         unsafe {
             for r in (0..r4).step_by(4) {
@@ -88,13 +89,9 @@ pub(super) mod imp {
             }
         }
         for r in r4..od {
-            out[r] = tail_dot(&w[r * rb..(r + 1) * rb], act)?;
+            out[r] = tail_dot(&w[r * rb..(r + 1) * rb], x)?;
         }
         Ok(())
-    }
-    pub(super) fn run(w: &[u8], x: &[f32], d: (usize, usize), out: &mut [f32]) -> Result<()> {
-        let nsb = super::validate_q4k_f32_matvec4([w.len(), x.len(), out.len()], d.0, d.1)?;
-        matvec4(w, x, out, (nsb, d.1))
     }
 }
 /// Fused 4-row `Q4_K × f32` decode GEMV into `out` (`d = (in_d, out_d)`).
