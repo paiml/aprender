@@ -431,30 +431,55 @@ fn hash_crate_sources_follows_legit_symlinks_and_stops_on_cycles() {
 #[cfg(unix)]
 #[test]
 fn hash_crate_sources_dual_symlinks_to_same_dir_is_deterministic() {
-    use sha2::{Digest, Sha256};
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
     let ws = tempfile::tempdir().unwrap();
     let crate_dir = ws.path().join("crate_a");
     let common = ws.path().join("common");
     std::fs::create_dir_all(&crate_dir).unwrap();
     std::fs::create_dir_all(&common).unwrap();
-    let body = b"pub fn v1() {}\n";
-    std::fs::write(common.join("x.rs"), body).unwrap();
-    std::os::unix::fs::symlink(&common, crate_dir.join("a_link")).unwrap();
-    std::os::unix::fs::symlink(&common, crate_dir.join("z_link")).unwrap();
-    // Pin exact expected digest for lexicographically-first alias `a_link/x.rs`
-    // (fails if `ents.sort()` is removed and ext4 readdir yields `z_link` first).
-    let mut h = Sha256::new();
-    let rel = "a_link/x.rs";
-    h.update((rel.len() as u64).to_le_bytes());
-    h.update(rel.as_bytes());
-    h.update((body.len() as u64).to_le_bytes());
-    h.update(body);
-    let expected = format!("{:x}", h.finalize());
-    let actual = hash_crate_sources(Some(&crate_dir));
+    std::fs::write(common.join("x.rs"), b"pub fn v1() {}\n").unwrap();
+    let a = crate_dir.join("a_link");
+    let z = crate_dir.join("z_link");
+    std::os::unix::fs::symlink(&common, &a).unwrap();
+    std::os::unix::fs::symlink(&common, &z).unwrap();
+
+    // Inject deliberately reversed vs sorted directory order (fs-independent; red without ents.sort())
+    let h_fwd = hash_crate_sources_with_reader(&crate_dir, &|d| {
+        if d == crate_dir {
+            vec![a.clone(), z.clone()]
+        } else {
+            vec![d.join("x.rs")]
+        }
+    });
+    let h_rev = hash_crate_sources_with_reader(&crate_dir, &|d| {
+        if d == crate_dir {
+            vec![z.clone(), a.clone()]
+        } else {
+            vec![d.join("x.rs")]
+        }
+    });
     assert_eq!(
-        actual, expected,
-        "must deterministically hash a_link/x.rs before z_link/x.rs"
+        h_fwd, h_rev,
+        "hash must be independent of readdir entry order"
     );
-    std::fs::write(common.join("x.rs"), b"pub fn v2() {}\n").unwrap();
-    assert_ne!(actual, hash_crate_sources(Some(&crate_dir)));
+
+    // Non-UTF-8 filenames must NOT collapse via to_string_lossy()
+    let d1 = tempfile::tempdir().unwrap();
+    let d2 = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d1.path().join(OsStr::from_bytes(b"a\xfe.rs")),
+        b"pub fn x() {}",
+    )
+    .unwrap();
+    std::fs::write(
+        d2.path().join(OsStr::from_bytes(b"a\xff.rs")),
+        b"pub fn x() {}",
+    )
+    .unwrap();
+    assert_ne!(
+        hash_crate_sources(Some(d1.path())),
+        hash_crate_sources(Some(d2.path())),
+        "distinct non-UTF-8 filenames must produce distinct hashes"
+    );
 }

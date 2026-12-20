@@ -96,46 +96,20 @@ pub fn compute_cache_key(input: &CacheKeyInput<'_>) -> String {
 
 /// Compute a full provenance cache key hashing YAML, optional artifact, binding, and ontology files.
 #[must_use]
-pub fn contract_cache_key(
-    yaml_content: &str,
-    rule_config: &str,
-    contract_dir: &Path,
-    binding_path: Option<&Path>,
-) -> String {
+#[rustfmt::skip]
+pub fn contract_cache_key(yaml_content: &str, rule_config: &str, contract_dir: &Path, binding_path: Option<&Path>) -> String {
     let yaml_sha = sha256_hex(yaml_content.as_bytes());
-    #[rustfmt::skip]
     let binding_sha = match binding_path { None => "none".into(), Some(p) => std::fs::read(p).map(|b| sha256_hex(&b)).unwrap_or_else(|_| format!("missing:{}", p.display())) };
     let mut ont_hasher = Sha256::new();
     for name in ["ontology.yaml", "ontology.ofn", "tbox-report.json"] {
-        if let Ok(b) = std::fs::read(contract_dir.join(name)) {
-            ont_hasher.update((name.len() as u64).to_le_bytes());
-            ont_hasher.update(name.as_bytes());
-            ont_hasher.update((b.len() as u64).to_le_bytes());
-            ont_hasher.update(&b);
-        }
+        if let Ok(b) = std::fs::read(contract_dir.join(name)) { ont_hasher.update((name.len() as u64).to_le_bytes()); ont_hasher.update(name.as_bytes()); ont_hasher.update((b.len() as u64).to_le_bytes()); ont_hasher.update(&b); }
     }
     let ontology_sha = format!("{:x}", ont_hasher.finalize());
-    let artifact_sha = serde_yaml::from_str::<serde_yaml::Value>(yaml_content)
-        .ok()
-        .and_then(|v| {
-            v.get("artifact")
-                .and_then(serde_yaml::Value::as_str)
-                .map(String::from)
-        })
-        .and_then(|rel| {
-            let root = contract_dir.parent().unwrap_or(contract_dir);
-            std::fs::read(root.join(rel)).ok()
-        })
-        .map(|b| sha256_hex(&b))
-        .unwrap_or_default();
-    compute_cache_key(&CacheKeyInput {
-        pv_build_id: PV_BUILD_ID,
-        yaml_sha256: &yaml_sha,
-        artifact_sha256: &artifact_sha,
-        rule_config,
-        binding_sha256: &binding_sha,
-        ontology_sha256: &ontology_sha,
-    })
+    let artifact_sha = serde_yaml::from_str::<serde_yaml::Value>(yaml_content).ok()
+        .and_then(|v| v.get("artifact").and_then(serde_yaml::Value::as_str).map(String::from))
+        .and_then(|rel| std::fs::read(contract_dir.parent().unwrap_or(contract_dir).join(rel)).ok())
+        .map(|b| sha256_hex(&b)).unwrap_or_default();
+    compute_cache_key(&CacheKeyInput { pv_build_id: PV_BUILD_ID, yaml_sha256: &yaml_sha, artifact_sha256: &artifact_sha, rule_config, binding_sha256: &binding_sha, ontology_sha256: &ontology_sha })
 }
 
 /// Hash all `.rs` source files under an optional `crate_dir` for Gate 7 cache soundness.
@@ -144,13 +118,18 @@ pub fn contract_cache_key(
 pub fn hash_crate_sources(crate_dir: Option<&Path>) -> String {
     let Some(root) = crate_dir else { return "none".into(); };
     if !root.is_dir() { return format!("missing:{}", root.display()); }
-    fn walk(d: &Path, seen: &mut std::collections::BTreeSet<PathBuf>, out: &mut Vec<PathBuf>) {
+    hash_crate_sources_with_reader(root, &|d| std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default())
+}
+
+#[rustfmt::skip]
+pub(crate) fn hash_crate_sources_with_reader(root: &Path, reader: &dyn Fn(&Path) -> Vec<PathBuf>) -> String {
+    fn walk(d: &Path, r: &dyn Fn(&Path) -> Vec<PathBuf>, seen: &mut std::collections::BTreeSet<PathBuf>, out: &mut Vec<PathBuf>) {
         let Ok(cd) = std::fs::canonicalize(d) else { return }; if !seen.insert(cd) { return; }
-        let Ok(rd) = std::fs::read_dir(d) else { return }; let mut ents: Vec<_> = rd.flatten().map(|e| e.path()).collect(); ents.sort();
-        for p in ents { if p.is_dir() && !matches!(p.file_name().and_then(|n| n.to_str()), Some("target"|".git")) { walk(&p, seen, out); } else if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("rs") { out.push(p); } }
+        let mut ents = r(d); ents.sort();
+        for p in ents { if p.is_dir() && !matches!(p.file_name().and_then(|n| n.to_str()), Some("target"|".git")) { walk(&p, r, seen, out); } else if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("rs") { out.push(p); } }
     }
-    let (mut seen, mut files, mut h) = (std::collections::BTreeSet::new(), Vec::new(), Sha256::new()); walk(root, &mut seen, &mut files); files.sort();
-    for f in files { let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy(); let b = std::fs::read(&f).unwrap_or_default(); h.update((rel.len() as u64).to_le_bytes()); h.update(rel.as_bytes()); h.update((b.len() as u64).to_le_bytes()); h.update(&b); }
+    let (mut seen, mut files, mut h) = (std::collections::BTreeSet::new(), Vec::new(), Sha256::new()); walk(root, reader, &mut seen, &mut files); files.sort();
+    for f in files { let rel = f.strip_prefix(root).unwrap_or(&f).as_os_str().as_encoded_bytes(); let b = std::fs::read(&f).unwrap_or_default(); h.update((rel.len() as u64).to_le_bytes()); h.update(rel); h.update((b.len() as u64).to_le_bytes()); h.update(&b); }
     format!("{:x}", h.finalize())
 }
 
