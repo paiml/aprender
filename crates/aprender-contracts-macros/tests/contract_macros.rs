@@ -489,7 +489,7 @@ fn test_invariant_pre_check_prints_pre_label_and_predicate() {
 }
 
 #[test]
-#[should_panic(expected = "Invariant violated (post): self . 0 >= 0")]
+#[should_panic(expected = "Invariant violated (post): self.0 >= 0")]
 fn test_invariant_post_check_prints_post_label_and_predicate() {
     struct Hold(i32);
     impl Hold {
@@ -501,4 +501,62 @@ fn test_invariant_post_check_prints_post_label_and_predicate() {
     }
     let mut h = Hold(1);
     let _ = h.break_it();
+}
+
+#[test]
+#[should_panic(expected = "Pre-condition violated: x > 0")]
+fn test_requires_release_mode_panics_on_violation() {
+    #[requires(mode = "release", x > 0)]
+    fn positive(x: i32) -> i32 {
+        x
+    }
+    assert_eq!(positive(3), 3);
+    let _ = positive(0);
+}
+
+#[test]
+#[should_panic(expected = "Post-condition violated: ret > 0")]
+fn test_ensures_release_mode_panics_on_violation() {
+    #[ensures(mode = "release", ret > 0)]
+    fn keep(x: i32) -> i32 {
+        x
+    }
+    assert_eq!(keep(2), 2);
+    let _ = keep(-1);
+}
+
+#[test]
+#[should_panic(expected = "Invariant violated (post):")]
+fn test_invariant_release_mode_panics_on_violation() {
+    struct Boxed(i32);
+    impl Boxed {
+        #[invariant(mode = "release", self.0 > 0)]
+        fn set(&mut self, v: i32) -> i32 {
+            self.0 = v;
+            self.0
+        }
+    }
+    let mut b = Boxed(1);
+    assert_eq!(b.set(5), 5);
+    let _ = b.set(0);
+}
+
+#[test]
+fn test_requires_mode_equality_predicate_is_not_eaten_as_mode_kwarg() {
+    #[requires(mode == 1)]
+    fn check(mode: i32) -> i32 {
+        mode + 1
+    }
+    assert_eq!(check(1), 2);
+}
+
+#[test]
+#[should_panic(expected = "Pre-condition violated: { x > 0 }")]
+fn test_requires_debug_mode_escapes_braces() {
+    #[requires(mode = "debug", { x > 0 })]
+    fn pos(x: i32) -> i32 {
+        x
+    }
+    assert_eq!(pos(2), 2);
+    let _ = pos(0);
 }
