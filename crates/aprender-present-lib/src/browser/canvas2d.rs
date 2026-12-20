@@ -171,6 +171,22 @@ impl Canvas2DRenderer {
             DrawCommand::Image { tensor, bounds, .. } => {
                 self.draw_image(*tensor, bounds);
             }
+            DrawCommand::ImageData {
+                bounds,
+                width,
+                height,
+                rgba,
+            } => {
+                if let Ok(img) = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
+                    wasm_bindgen::Clamped(rgba),
+                    *width,
+                    *height,
+                ) {
+                    let _ = self
+                        .ctx
+                        .put_image_data(&img, f64::from(bounds.x), f64::from(bounds.y));
+                }
+            }
         }
     }
 

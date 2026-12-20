@@ -317,6 +317,18 @@ pub enum DrawCommand {
         sampling: Sampling,
     },
 
+    /// Blit an inline RGBA8 pixel buffer into `bounds`
+    ImageData {
+        /// Destination bounds
+        bounds: Rect,
+        /// Image width in pixels (> 0)
+        width: u32,
+        /// Image height in pixels (> 0)
+        height: u32,
+        /// Row-major RGBA8 pixel bytes (`width * height * 4`)
+        rgba: Vec<u8>,
+    },
+
     /// Group of commands with transform
     Group {
         /// Child commands
@@ -343,6 +355,39 @@ pub enum DrawCommand {
 }
 
 impl DrawCommand {
+    /// Create a validated inline RGBA8 `ImageData` command.
+    pub fn image_data(
+        bounds: Rect,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<Self, &'static str> {
+        let valid_bounds = [bounds.x, bounds.y, bounds.width, bounds.height]
+            .into_iter()
+            .all(f32::is_finite)
+            && bounds.width > 0.0
+            && bounds.height > 0.0;
+        if !valid_bounds {
+            return Err("invalid image bounds");
+        }
+        if width == 0 || height == 0 {
+            return Err("image dimensions must be > 0");
+        }
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or("image buffer size overflow")?;
+        if rgba.len() != expected {
+            return Err("rgba length mismatch");
+        }
+        Ok(Self::ImageData {
+            bounds,
+            width,
+            height,
+            rgba,
+        })
+    }
+
     /// Create a filled rectangle.
     #[must_use]
     pub const fn filled_rect(bounds: Rect, color: Color) -> Self {
@@ -420,6 +465,10 @@ impl DrawCommand {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "draw_imagedata_tests.rs"]
+mod imagedata_tests;
 
 #[cfg(test)]
 mod tests {
