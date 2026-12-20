@@ -144,10 +144,10 @@ impl ArchConstraints {
         from_architecture_generated(arch)
     }
 
-    /// Strict GGUF contract lookup (CCG-1.1a): returns `None` for any GGUF
-    /// `general.architecture` not registered in `contracts/arch-constraints-v1.yaml`
-    /// (`GGUFConfig::from_gguf` / `GGUFTransformer::from_gguf`; `from_apr` and
-    /// `from_safetensors_config` use `from_architecture` separately).
+    /// Strict GGUF/APR contract lookup (CCG-1.1a/b1): returns `None` for any
+    /// architecture not registered in `contracts/arch-constraints-v1.yaml`
+    /// (`GGUFConfig::from_gguf`, `GGUFTransformer::from_gguf`, and
+    /// `GGUFConfig::from_apr`; `from_safetensors_config` is handled separately).
     #[must_use]
     pub fn try_from_architecture(arch: &str) -> Option<Self> {
         if super::arch_registry::is_known_gguf_architecture(arch) {
@@ -539,7 +539,15 @@ impl GGUFConfig {
                 "C-03: APR model missing 'intermediate_size' metadata".into(),
             )
         })?;
-        let constraints = ArchConstraints::from_architecture(&architecture);
+        // CCG-1.1b1: fail fast on unknown APR architecture instead of silent LLaMA fallback.
+        let constraints = ArchConstraints::try_from_architecture(&architecture).ok_or_else(|| {
+            RealizarError::UnsupportedOperation {
+                operation: "load_apr_architecture".to_string(),
+                reason: format!(
+                    "Unsupported APR architecture '{architecture}': not registered in contracts/arch-constraints-v1.yaml"
+                ),
+            }
+        })?;
         let eps = apr.metadata.rms_norm_eps.unwrap_or(constraints.default_eps);
         // C-02: rope_theta from metadata, or architecture-specific default
         let rope_theta = apr
@@ -1521,3 +1529,7 @@ mod arch_constraints_qwen4_tests;
 #[cfg(test)]
 #[path = "unknown_arch_fail_fast_tests.rs"]
 mod unknown_arch_fail_fast_tests;
+
+#[cfg(test)]
+#[path = "apr_arch_fail_fast_tests.rs"]
+mod apr_arch_fail_fast_tests;
