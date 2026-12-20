@@ -1014,6 +1014,11 @@ fn pv_ent_14a_mp4_media_style_validation_anti_theater_and_lint_gate() {
 
     for (label, sec, body) in [
         (
+            "missing metadata",
+            "metadata",
+            "container:\n  brand: isom\nstreams:\n  - codec: h264\nfalsification_tests:\n  - id: F-1\n    prediction: ok\n".to_string(),
+        ),
+        (
             "missing container",
             "container",
             valid.replace("container:\n  brand: isom\n", ""),
