@@ -192,7 +192,7 @@ if ! grep -q -- "--user --scope --collect -p MemoryMax=20G -p MemorySwapMax=0 -p
 
 # Empty HUB_UNSHARE_MODE="" must still default to unshare -rn (kills :- -> -)
 install -d "$W/st-empty-unsh"
-PATH="$W/bin:$PATH" env HUB_UNSHARE_MODE="" -u HUB_UNSHARE_BIN MOCK_STATE="$W/st-empty-unsh" APR_BIN="$FA" SERVE_CURL_BIN="$FC" SERVE_VRAM_CMD="$FV" SERVE_SCOPE_MODE=direct UNSH_ARGV_LOG="$W/unsh-empty.log" \
+PATH="$W/bin:$PATH" env -u HUB_UNSHARE_BIN HUB_UNSHARE_MODE="" MOCK_STATE="$W/st-empty-unsh" APR_BIN="$FA" SERVE_CURL_BIN="$FC" SERVE_VRAM_CMD="$FV" SERVE_SCOPE_MODE=direct UNSH_ARGV_LOG="$W/unsh-empty.log" \
   bash "$CANARY" --model "$M" --out "$W/ok-empty-unsh" >/dev/null
 [ "$(grep -c -- '^-rn -- ' "$W/unsh-empty.log")" -eq 3 ]
 
