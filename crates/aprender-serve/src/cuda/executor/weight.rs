@@ -1196,23 +1196,6 @@ impl CudaExecutor {
     /// The block layout is a port of `quantize::iq3_xxs::dequantize_iq3_xxs_block`,
     /// itself checked against llama.cpp and gguf-py. That function is the
     /// oracle: a disagreement is this kernel's bug.
-    /// Validate pointers and construct the 4-warp launch config for `iq3_xxs_gemv_into`.
-    pub(crate) fn iq3_xxs_gemv_launch_config(
-        weight_ptr: u64,
-        input_ptr: u64,
-        n: u32,
-    ) -> Result<LaunchConfig, GpuError> {
-        validate_device_ptr(weight_ptr, "iq3_xxs_gemv_into")?;
-        crate::cuda::kernels::validate_iq3_xxs_gemv_alignment(weight_ptr, input_ptr)
-            .map_err(GpuError::InvalidParameter)?;
-        Ok(LaunchConfig::grid_2d(
-            n,
-            1,
-            crate::cuda::kernels::IQ3_XXS_GEMV_BLOCK_THREADS,
-            1,
-        ))
-    }
-
     pub fn iq3_xxs_gemv_into(
         &mut self,
         weight_ptr: u64,
@@ -1266,6 +1249,23 @@ impl CudaExecutor {
         }
 
         Ok(())
+    }
+
+    /// Validate pointers and construct the 4-warp launch config for `iq3_xxs_gemv_into`.
+    pub(crate) fn iq3_xxs_gemv_launch_config(
+        weight_ptr: u64,
+        input_ptr: u64,
+        n: u32,
+    ) -> Result<LaunchConfig, GpuError> {
+        validate_device_ptr(weight_ptr, "iq3_xxs_gemv_into")?;
+        crate::cuda::kernels::validate_iq3_xxs_gemv_alignment(weight_ptr, input_ptr)
+            .map_err(GpuError::InvalidParameter)?;
+        Ok(LaunchConfig::grid_2d(
+            n,
+            1,
+            crate::cuda::kernels::IQ3_XXS_GEMV_BLOCK_THREADS,
+            1,
+        ))
     }
 
     /// #3885: Execute Q5_1 GEMV into an existing buffer (zero-allocation, async).
