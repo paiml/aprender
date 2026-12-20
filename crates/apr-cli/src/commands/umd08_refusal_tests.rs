@@ -115,9 +115,10 @@ fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
         "got: {embed_msg}"
     );
 
-    // 3. Unparseable GGUF header fails closed on BOTH embed_gguf::run and refuse_gguf_path.
+    // 3. Unparseable GGUF header fails closed on BOTH embed_gguf::run and refuse_gguf_path (S1 + S2).
     let corrupt_path = dir.path().join("corrupt.gguf");
     std::fs::write(&corrupt_path, b"GGUF\x03\x00\x00\x00truncated").expect("write corrupt");
+    let raw_hdr_err = super::model_header::gguf_model_header(&corrupt_path).unwrap_err();
     let err_embed_corrupt = super::embed_gguf::run(&corrupt_path, &flags_empty).unwrap_err();
     assert!(
         matches!(
@@ -131,11 +132,12 @@ fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
         6,
         "got: {err_embed_corrupt}"
     );
-    assert!(
-        err_embed_corrupt
-            .to_string()
-            .contains(&format!("{}: ", corrupt_path.display())),
-        "got: {err_embed_corrupt}"
+    assert_eq!(
+        err_embed_corrupt.to_string(),
+        format!(
+            "Model load failed: {}: {raw_hdr_err}",
+            corrupt_path.display()
+        ),
     );
     let err_rerank_corrupt =
         super::model_kind_gate::refuse_gguf_path(&corrupt_path, "rerank").unwrap_err();
@@ -144,9 +146,12 @@ fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
         6,
         "got: {err_rerank_corrupt}"
     );
-    assert!(
-        err_rerank_corrupt.to_string().contains("NOT_SUPPORTED"),
-        "got: {err_rerank_corrupt}"
+    assert_eq!(
+        err_rerank_corrupt.to_string(),
+        format!(
+            "Model load failed: NOT_SUPPORTED: {}: {raw_hdr_err}",
+            corrupt_path.display()
+        ),
     );
 
     // 4. Non-GGUF magic returns Ok(()), while missing path & directory fail closed.
@@ -172,14 +177,17 @@ fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
         "got: {dir_err}"
     );
 
-    // Zero-byte .gguf, extensionless dir, missing cross.apr, missing uppercase .GGUF
+    // Zero-byte .gguf (S3 full-string pin), extensionless dir, missing cross.apr, missing uppercase .GGUF
     let empty_gguf = dir.path().join("q.gguf");
     std::fs::write(&empty_gguf, b"").expect("write empty gguf");
     let empty_err = super::model_kind_gate::refuse_gguf_path(&empty_gguf, "rerank").unwrap_err();
     assert_eq!(empty_err.exit_code_value(), 6, "got: {empty_err}");
-    assert!(
-        empty_err.to_string().contains("NOT_SUPPORTED"),
-        "got: {empty_err}"
+    assert_eq!(
+        empty_err.to_string(),
+        format!(
+            "Model load failed: NOT_SUPPORTED: {}: invalid or empty GGUF header",
+            empty_gguf.display()
+        ),
     );
 
     let extless_dir = dir.path().join("fake-dir");
@@ -314,7 +322,15 @@ fn umd08_stub_refuses_gguf_magic_on_non_gguf_extension() {
     std::fs::write(&magic_apr, minimal_gguf("qwen4exp", None)).expect("write cross.apr");
     let err = super::model_kind_gate::refuse_gguf_path(&magic_apr, "rerank").unwrap_err();
     assert_eq!(err.exit_code_value(), 6, "got: {err}");
-    assert!(err.to_string().contains("NOT_SUPPORTED"), "got: {err}");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "Model load failed: NOT_SUPPORTED: '{}' is a GGUF file: `apr rerank` takes a BERT \
+             cross-encoder APR file, not GGUF. This build has no `inference` feature, so its kind \
+             is not read; use `apr embed` for an embedding model or `apr run` for a generative one.",
+            magic_apr.display()
+        ),
+    );
 }
 
 #[cfg(unix)]

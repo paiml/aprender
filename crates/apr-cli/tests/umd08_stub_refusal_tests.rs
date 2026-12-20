@@ -38,6 +38,17 @@ fn umd08_rerank_refuses_gguf_magic_on_non_gguf_filename() {
     std::fs::write(&magic_bin, minimal_gguf_bytes("qwen4exp")).expect("write x.bin");
     let err = run_rerank(&magic_bin);
     assert_eq!(err.exit_code_value(), 6, "got: {err}");
+    #[cfg(not(feature = "inference"))]
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "Model load failed: NOT_SUPPORTED: '{}' is a GGUF file: `apr rerank` takes a BERT \
+             cross-encoder APR file, not GGUF. This build has no `inference` feature, so its kind \
+             is not read; use `apr embed` for an embedding model or `apr run` for a generative one.",
+            magic_bin.display()
+        ),
+    );
+    #[cfg(feature = "inference")]
     assert!(err.to_string().contains("NOT_SUPPORTED"), "got: {err}");
 
     // UID-independent ENOTDIR test (non-NotFound even under uid 0): regular file `blocker`, path `blocker/x.apr`
