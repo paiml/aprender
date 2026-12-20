@@ -14,24 +14,33 @@ pub(crate) fn greedy_argmax(logits: &[f32]) -> u32 {
     for (i, &v) in logits.iter().enumerate() { if v > best_v { best_v = v; best_i = i; } }
     best_i as u32
 }
-/// Time prefill (`prompt_tokens` + first greedy token) and autoregressive decode (`N-1` forwards) separately.
+/// Time prefill (`prompt_tokens` + first greedy token) and autoregressive decode (`N-1` forwards)
+/// separately, invoking `on_token(tok)` immediately as each token is produced (real streaming; FUJ-04).
 #[rustfmt::skip]
-pub(crate) fn run_timed_phases<F, E>(
-    prompt_tokens: &[u32], budget: usize, eos: Option<u32>, mut forward_token: F,
+pub(crate) fn run_timed_phases_streaming<F, C, E>(
+    prompt_tokens: &[u32], budget: usize, eos: Option<u32>, mut forward_token: F, mut on_token: C,
 ) -> Result<(Vec<u32>, Qwen4BenchMetrics), E>
-where F: FnMut(u32) -> Result<Vec<f32>, E> {
+where F: FnMut(u32) -> Result<Vec<f32>, E>, C: FnMut(u32) {
     let (t_prefill, mut last_logits) = (std::time::Instant::now(), Vec::new());
     for &tok in prompt_tokens { last_logits = forward_token(tok)?; }
     let mut generated = Vec::with_capacity(budget);
-    let mut next = if budget > 0 { let t = greedy_argmax(&last_logits); generated.push(t); Some(t) } else { None };
-    let (prefill_ms, t_decode) = (t_prefill.elapsed().as_secs_f64() * 1000.0, std::time::Instant::now());
+    let mut next = if budget > 0 { let t = greedy_argmax(&last_logits); if eos == Some(t) { None } else { generated.push(t); on_token(t); Some(t) } } else { None };
+    let (prefill_ms, t_decode, mut decode_forwards) = (t_prefill.elapsed().as_secs_f64() * 1000.0, std::time::Instant::now(), 0usize);
     if let Some(mut cur) = next.take() {
-        while generated.len() < budget && eos != Some(cur) { cur = greedy_argmax(&forward_token(cur)?); generated.push(cur); }
+        while generated.len() < budget { cur = greedy_argmax(&forward_token(cur)?); decode_forwards += 1; if eos == Some(cur) { break; } generated.push(cur); on_token(cur); }
     }
-    let (decode_ms, decode_forwards) = (t_decode.elapsed().as_secs_f64() * 1000.0, generated.len().saturating_sub(1));
+    let decode_ms = t_decode.elapsed().as_secs_f64() * 1000.0;
     let metrics = Qwen4BenchMetrics::from_phases(prompt_tokens.len(), prefill_ms, decode_forwards, decode_ms)
         .unwrap_or(Qwen4BenchMetrics { prefill_tokens: prompt_tokens.len(), prefill_ms, prefill_tok_s: 0.0, decode_tokens: decode_forwards, decode_ms, decode_tok_s: 0.0 });
     Ok((generated, metrics))
+}
+/// Time prefill (`prompt_tokens` + first greedy token) and autoregressive decode (`N-1` forwards) separately.
+#[rustfmt::skip]
+pub(crate) fn run_timed_phases<F, E>(
+    prompt_tokens: &[u32], budget: usize, eos: Option<u32>, forward_token: F,
+) -> Result<(Vec<u32>, Qwen4BenchMetrics), E>
+where F: FnMut(u32) -> Result<Vec<f32>, E> {
+    run_timed_phases_streaming(prompt_tokens, budget, eos, forward_token, |_| {})
 }
 #[rustfmt::skip]
 fn rate_tok_s(tokens: usize, ms: f64) -> f64 { if tokens == 0 || ms <= 0.0 { 0.0 } else { (tokens as f64) / (ms / 1000.0) } }
@@ -73,7 +82,38 @@ impl Qwen4BenchMetrics {
             ("decode_tokens", serde_json::Value::from(self.decode_tokens)), ("decode_ms", serde_json::Value::from(self.decode_ms)), ("decode_tok_s", serde_json::Value::from(self.decode_tok_s)),
         ] { obj.insert(k.to_string(), v); }
     }
+    /// Insert FUJ-04 `pp_tok_s`, `tg_tok_s`, `prefill_ms`, `decode_ms`, and optional `mtp_accept_rate` into `--json`.
+    pub(crate) fn insert_run_telemetry_json(&self, mtp_accept_rate: Option<f64>, obj: &mut serde_json::Map<String, serde_json::Value>) {
+        self.insert_into_json(obj);
+        obj.insert("pp_tok_s".to_string(), serde_json::Value::from(self.prefill_tok_s));
+        obj.insert("tg_tok_s".to_string(), serde_json::Value::from(self.decode_tok_s));
+        if let Some(rate) = mtp_accept_rate {
+            obj.insert("mtp_accept_rate".to_string(), serde_json::Value::from(rate));
+        }
+    }
 }
+/// Extract the newly-completed UTF-8 suffix from cumulative `decoded`, withholding trailing `U+FFFD`
+/// caused by multibyte UTF-8 split across BPE tokens until subsequent tokens complete it (FUJ-04).
+#[rustfmt::skip]
+pub(crate) fn utf8_stream_delta<'a>(decoded: &'a str, emitted_bytes: &mut usize, flush: bool) -> &'a str {
+    let clean = if flush { decoded } else { decoded.trim_end_matches('\u{FFFD}') };
+    if clean.len() > *emitted_bytes && clean.is_char_boundary(*emitted_bytes) {
+        let delta = &clean[*emitted_bytes..]; *emitted_bytes = clean.len(); delta
+    } else { "" }
+}
+#[rustfmt::skip]
+thread_local! {
+    static LAST_QWEN4_METRICS: std::cell::Cell<Option<Qwen4BenchMetrics>> = const { std::cell::Cell::new(None) };
+    static QWEN4_STREAMED_LIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+#[rustfmt::skip]
+pub(crate) fn set_last_qwen4_metrics(m: Option<Qwen4BenchMetrics>) { LAST_QWEN4_METRICS.with(|c| c.set(m)); }
+#[must_use] #[rustfmt::skip]
+pub(crate) fn take_last_qwen4_metrics() -> Option<Qwen4BenchMetrics> { LAST_QWEN4_METRICS.with(|c| c.replace(None)) }
+#[rustfmt::skip]
+pub(crate) fn set_qwen4_streamed_live(v: bool) { QWEN4_STREAMED_LIVE.with(|c| c.set(v)); }
+#[must_use] #[rustfmt::skip]
+pub(crate) fn take_qwen4_streamed_live() -> bool { QWEN4_STREAMED_LIVE.with(|c| c.replace(false)) }
 #[cfg(test)]
 #[path = "qwen4_bench_metrics_tests.rs"]
 mod tests;

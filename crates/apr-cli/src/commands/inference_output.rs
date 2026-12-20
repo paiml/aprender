@@ -410,10 +410,11 @@ fn execute_with_realizar(
                 "No CUDA forward for architecture 'qwen4exp' yet (#8079); re-run without --gpu to use Qwen4CpuRunner on CPU.".into(),
             ));
         }
-        let (tokens, text, prompt_n, ms) = super::qwen4_run::run_qwen4_gguf_cpu(
+        let (tokens, text, prompt_n, ms) = super::qwen4_run::run_qwen4_gguf_cpu_streaming(
             model_path,
             options.prompt.as_deref().unwrap_or(""),
             options.max_tokens,
+            options.stream,
         )?;
         let tok_len = tokens.len();
         let tok_s = (ms > 0.0).then(|| tok_len as f64 / (ms / 1000.0)).unwrap_or(0.0);

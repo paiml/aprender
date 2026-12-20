@@ -924,7 +924,7 @@ fn build_final_json(
     let tok_per_sec = effective_tok_per_sec(result, tokens_generated);
     // GH-250: Include generated token IDs for parity checking
     let tokens_json = result.generated_tokens.as_deref().unwrap_or(&[]);
-    serde_json::json!({
+    let mut json = serde_json::json!({
         "model": source,
         "text": result.text,
         "tokens": tokens_json,
@@ -1003,7 +1003,14 @@ fn build_final_json(
         "error": run_error_json(result, accel_forced),
         "apr_version": env!("CARGO_PKG_VERSION"),
         "apr_commit": option_env!("APR_GIT_SHA").unwrap_or("unknown"),
-    })
+    });
+    if let (Some(m), Some(obj)) = (
+        crate::commands::qwen4_bench_metrics::take_last_qwen4_metrics(),
+        json.as_object_mut(),
+    ) {
+        m.insert_run_telemetry_json(None, obj);
+    }
+    json
 }
 
 /// Emit one JSON line per generated token plus a terminal `final` blob.
@@ -1044,7 +1051,8 @@ pub(crate) fn write_stream_output<W: std::io::Write>(
     max_tokens: usize,
     accel_forced: bool,
 ) -> std::io::Result<()> {
-    if let Some(tokens) = result.generated_tokens.as_deref() {
+    let replay_tokens = !crate::commands::qwen4_bench_metrics::take_qwen4_streamed_live();
+    if let Some(tokens) = replay_tokens.then(|| result.generated_tokens.as_deref()).flatten() {
         let texts = result.token_texts.as_deref().unwrap_or(&[]);
         for (index, token_id) in tokens.iter().copied().enumerate() {
             let evt = serde_json::json!({
@@ -1308,3 +1316,7 @@ fn with_model_digest(mut json: serde_json::Value, source: &str) -> serde_json::V
     }
     json
 }
+
+#[cfg(test)]
+#[path = "run_entry_stream_tests.rs"]
+mod stream_tests;
