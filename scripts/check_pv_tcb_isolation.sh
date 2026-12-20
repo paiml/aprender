@@ -3,7 +3,7 @@
 # Asserts `aprender-contracts` never depends on Tier-2 runtimes (ffmpeg/wgpu/bollard/chromium/pyo3).
 set -euo pipefail
 
-FORBIDDEN_REGEX='^(ffmpeg|wgpu|naga|bollard|chromiumoxide|headless_chrome|pyo3|rustpython|gstreamer|cudarc|vulkano|ash|tch|candle)[0-9]*(_.*)?$'
+FORBIDDEN_REGEX='\A(ffmpeg|wgpu|naga|bollard|chromiumoxide|headless_chrome|pyo3|rustpython|gstreamer|cudarc|vulkano|ash|tch|candle)[0-9]*(_.*)?\z'
 TARGET_PKG='aprender-contracts'
 
 check_metadata_stream() {
@@ -15,7 +15,7 @@ check_metadata_stream() {
     if length != 1 or (.[0] | type) != "object" then "BAD_DOC"
     else .[0] |
       if (.packages | type) != "array" or (.resolve.nodes | type) != "array" then "BAD_SCHEMA"
-      elif (.packages | any((.id | type) != "string" or (.name | type) != "string" or ((.name | test("^[A-Za-z0-9_-]+$")) | not))) then "BAD_PKG"
+      elif (.packages | any((.id | type) != "string" or (.name | type) != "string" or ((.name | test("\\A[A-Za-z0-9_-]+\\z")) | not))) then "BAD_PKG"
       elif (.packages | map(.id) | (length != (unique | length))) or (.resolve.nodes | map(.id) | (length != (unique | length))) then "DUP_ID"
       else
         (.packages | map({key: .id, value: .name}) | from_entries) as $names |
@@ -65,10 +65,11 @@ run_self_test() {
     '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]},{"id":"w","deps":[]}]}}' \
     '{"packages":[{"id":"a","name":"wgpu"},{"id":"a","name":"aprender-contracts"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}' \
     '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu "}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
+    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"b","name":"sha2\n"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}' \
     '{"packages":[],"resolve":{"nodes":[]}}'; do
     ! printf '%s\n' "$bad_case" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: bad case passed: $bad_case" >&2; return 1; }
   done
-  echo "SELF-TEST PASS: all 19 TCB isolation cases verified"
+  echo "SELF-TEST PASS: all 20 TCB isolation cases verified"
 }
 
 main() {
