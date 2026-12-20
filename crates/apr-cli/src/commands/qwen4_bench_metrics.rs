@@ -24,10 +24,10 @@ where F: FnMut(u32) -> Result<Vec<f32>, E>, C: FnMut(u32) {
     let (t_prefill, mut last_logits) = (std::time::Instant::now(), Vec::new());
     for &tok in prompt_tokens { last_logits = forward_token(tok)?; }
     let mut generated = Vec::with_capacity(budget);
-    let mut next = if budget > 0 { let t = greedy_argmax(&last_logits); generated.push(t); on_token(t); Some(t) } else { None };
+    let mut next = if budget > 0 { let t = greedy_argmax(&last_logits); generated.push(t); if eos != Some(t) { on_token(t); } Some(t) } else { None };
     let (prefill_ms, t_decode) = (t_prefill.elapsed().as_secs_f64() * 1000.0, std::time::Instant::now());
     if let Some(mut cur) = next.take() {
-        while generated.len() < budget && eos != Some(cur) { cur = greedy_argmax(&forward_token(cur)?); generated.push(cur); on_token(cur); }
+        while generated.len() < budget && eos != Some(cur) { cur = greedy_argmax(&forward_token(cur)?); generated.push(cur); if eos != Some(cur) { on_token(cur); } }
     }
     let (decode_ms, decode_forwards) = (t_decode.elapsed().as_secs_f64() * 1000.0, generated.len().saturating_sub(1));
     let metrics = Qwen4BenchMetrics::from_phases(prompt_tokens.len(), prefill_ms, decode_forwards, decode_ms)
@@ -105,6 +105,15 @@ impl Qwen4BenchMetrics {
             ),
         }
     }
+}
+/// Extract the newly-completed UTF-8 suffix from cumulative `decoded`, withholding trailing `U+FFFD`
+/// caused by multibyte UTF-8 split across BPE tokens until subsequent tokens complete it (FUJ-04).
+#[rustfmt::skip]
+pub(crate) fn utf8_stream_delta<'a>(decoded: &'a str, emitted_bytes: &mut usize) -> &'a str {
+    let clean = decoded.trim_end_matches('\u{FFFD}');
+    if clean.len() > *emitted_bytes && clean.is_char_boundary(*emitted_bytes) {
+        let delta = &clean[*emitted_bytes..]; *emitted_bytes = clean.len(); delta
+    } else { "" }
 }
 #[rustfmt::skip]
 thread_local! {

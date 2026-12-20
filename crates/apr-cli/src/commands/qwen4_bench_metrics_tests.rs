@@ -1,4 +1,7 @@
-use super::{greedy_argmax, run_timed_phases, Qwen4BenchMetrics};
+use super::{
+    greedy_argmax, run_timed_phases, run_timed_phases_streaming, utf8_stream_delta,
+    Qwen4BenchMetrics,
+};
 
 #[test]
 fn greedy_argmax_matches_generate_greedy_tie_and_nan_rules() {
@@ -271,4 +274,81 @@ fn run_telemetry_json_and_stderr_banner_emit_pp_tg_and_mtp() {
         b_mtp,
         "[apr] pp=5120.00 tok/s (512 tok, 100.00 ms) tg=64.00 tok/s (128 tok, 2000.00 ms) mtp_accept_rate=0.8000"
     );
+}
+
+#[test]
+fn run_timed_phases_streaming_never_emits_eos_token_on_first_or_subsequent_step() {
+    // Case 1: first generated token is EOS (2) -> on_token must NOT be called
+    let mut streamed_first = Vec::new();
+    let (gen1, _) = run_timed_phases_streaming(
+        &[0],
+        4,
+        Some(2),
+        |_tok| Ok::<_, ()>(vec![0.0, 0.5, 9.0]),
+        |t| streamed_first.push(t),
+    )
+    .expect("eos on first");
+    assert_eq!(gen1, vec![2]);
+    assert!(
+        streamed_first.is_empty(),
+        "EOS on first token must not stream: {streamed_first:?}"
+    );
+
+    // Case 2: first token is 1, second token is EOS (2) -> on_token sees [1] only
+    let mut step = 0usize;
+    let mut streamed_second = Vec::new();
+    let (gen2, _) = run_timed_phases_streaming(
+        &[0],
+        4,
+        Some(2),
+        |_tok| {
+            step += 1;
+            Ok::<_, ()>(if step == 1 {
+                vec![0.0, 9.0, 0.5]
+            } else {
+                vec![0.0, 0.5, 9.0]
+            })
+        },
+        |t| streamed_second.push(t),
+    )
+    .expect("eos on second");
+    assert_eq!(gen2, vec![1, 2]);
+    assert_eq!(
+        streamed_second,
+        vec![1],
+        "EOS on decode step must not stream: {streamed_second:?}"
+    );
+}
+
+#[test]
+fn utf8_stream_delta_reassembles_split_multibyte_bpe_tokens_without_fffd() {
+    // Split 3-byte UTF-8 '世' ([0xE4] + [0xB8, 0x96]) and 4-byte '🦀' ([0xF0, 0x9F] + [0xA6] + [0x80])
+    let chunks: &[&[u8]] = &[
+        b"hi",
+        &[0xE4],
+        &[0xB8, 0x96],
+        b"!",
+        &[0xF0, 0x9F],
+        &[0xA6],
+        &[0x80],
+    ];
+    let mut acc_bytes = Vec::new();
+    let mut emitted_bytes = 0usize;
+    let mut streamed_concat = String::new();
+    let mut pieces = Vec::new();
+    for &chunk in chunks {
+        acc_bytes.extend_from_slice(chunk);
+        let full = String::from_utf8_lossy(&acc_bytes);
+        let delta = utf8_stream_delta(&full, &mut emitted_bytes).to_string();
+        assert!(
+            !delta.contains('\u{FFFD}'),
+            "split multibyte chunk must never emit U+FFFD: {delta:?}"
+        );
+        streamed_concat.push_str(&delta);
+        pieces.push(delta);
+    }
+    let final_text = String::from_utf8(acc_bytes).expect("valid utf8");
+    assert_eq!(final_text, "hi世!🦀");
+    assert_eq!(streamed_concat, final_text);
+    assert_eq!(pieces, vec!["hi", "", "世", "!", "", "", "🦀"]);
 }

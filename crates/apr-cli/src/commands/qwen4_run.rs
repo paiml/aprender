@@ -164,10 +164,14 @@ impl Qwen4CpuSession {
         }
         let (eos, budget) = (self.gguf.eos_token_id().filter(|&e| e < self.n_vocab), max_tokens.min(self.max_ctx - prompt_tokens.len()));
         self.runner.reset();
-        let (gguf, runner) = (&self.gguf, &mut self.runner);
+        let (gguf, runner, mut so_far, mut emitted) = (&self.gguf, &mut self.runner, Vec::with_capacity(budget), 0usize);
         let (gen, m) = crate::commands::qwen4_bench_metrics::run_timed_phases_streaming(&prompt_tokens, budget, eos, |tok| {
             runner.forward_token(tok).map_err(|e| CliError::ValidationFailed(format!("Qwen4 forward failed: {e}")))
-        }, |tok| on_token(tok, &gguf.decode(&[tok])))?;
+        }, |tok| {
+            so_far.push(tok);
+            let full = gguf.decode(&so_far);
+            on_token(tok, crate::commands::qwen4_bench_metrics::utf8_stream_delta(&full, &mut emitted));
+        })?;
         crate::commands::qwen4_bench_metrics::set_last_qwen4_metrics(Some(m));
         Ok((gen, m))
     }
