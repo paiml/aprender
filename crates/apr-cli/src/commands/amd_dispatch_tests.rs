@@ -148,18 +148,31 @@ fn amd_arch_table_and_registry_dispatch_cover_all_arms_and_fail_closed() {
         }
     );
 
-    // Env unset (None): derives arch from Ready HIP entry's compute_class (CDNA gfx942 -> Wave64).
+    // Override wins over derived compute_class (kills override.or(derived) swap).
+    assert_eq!(
+        check_rocm_backend(Some("gfx1010"), Ok(&both_ready))
+            .expect("explicit override must beat derived gfx1102"),
+        AmdDispatchRoute::RocmHipNative {
+            arch: AmdArch::Rdna1Gfx1010,
+            wavefront_size: 32,
+            device_name: "RX 7700S".into(),
+        }
+    );
+
+    // Env unset (None) AND empty override (Some("")): derives arch from Ready HIP compute_class (gfx942 -> Wave64).
     let mut gfx942_reg = both_ready.clone();
     gfx942_reg.entries[0].compute_class = Some("gfx942".into());
     gfx942_reg.entries[0].device_name = "MI300X".into();
-    assert_eq!(
-        check_rocm_backend(None, Ok(&gfx942_reg)).expect("derive gfx942 from registry"),
-        AmdDispatchRoute::RocmHipNative {
-            arch: AmdArch::CdnaWave64,
-            wavefront_size: 64,
-            device_name: "MI300X".into(),
-        }
-    );
+    for ov in [None, Some("")] {
+        assert_eq!(
+            check_rocm_backend(ov, Ok(&gfx942_reg)).expect("derive gfx942 from registry"),
+            AmdDispatchRoute::RocmHipNative {
+                arch: AmdArch::CdnaWave64,
+                wavefront_size: 64,
+                device_name: "MI300X".into(),
+            }
+        );
+    }
     // Env unset + Ready HIP entry missing compute_class -> fail closed exit 14.
     let mut missing_cc = both_ready.clone();
     missing_cc.entries[0].compute_class = None;
@@ -167,12 +180,29 @@ fn amd_arch_table_and_registry_dispatch_cover_all_arms_and_fail_closed() {
         .expect_err("missing compute_class with env unset must fail closed exit 14");
     assert_eq!(cc_err.exit_code_value(), 14);
 
-    // Two Ready HIP / two Ready WGPU entries: first entry wins (kills `.find -> .last`).
+    // Non-Ready HIP with malformed compute_class ("gfx9/../x") and env unset -> exit 14 (NOT 4),
+    // killing deletion of `matches!(e.status, Status::Ready)` in derive.
+    let mut bad_unavail = radv_only.clone();
+    bad_unavail.entries[0].compute_class = Some("gfx9/../x".into());
+    let unavail_err = check_rocm_backend(None, Ok(&bad_unavail))
+        .expect_err("non-Ready HIP compute_class must be ignored -> exit 14");
+    assert_eq!(unavail_err.exit_code_value(), 14);
+
+    // Two Ready HIP entries (gfx1102 first, gfx942 second): derive picks first (kills .find -> .last).
     let mut two_hip = both_ready.clone();
     let mut second_hip = two_hip.entries[0].clone();
     second_hip.device_index = Some(1);
     second_hip.device_name = "Second HIP".into();
+    second_hip.compute_class = Some("gfx942".into());
     two_hip.entries.push(second_hip);
+    assert_eq!(
+        check_rocm_backend(None, Ok(&two_hip)).expect("derive first Ready HIP"),
+        AmdDispatchRoute::RocmHipNative {
+            arch: AmdArch::Rdna3Gfx11,
+            wavefront_size: 32,
+            device_name: "RX 7700S".into(),
+        }
+    );
     assert_eq!(
         select_amd_dispatch_from_registry("gfx1102", &two_hip, true).expect("first hip"),
         AmdDispatchRoute::RocmHipNative {
@@ -198,11 +228,24 @@ fn amd_arch_table_and_registry_dispatch_cover_all_arms_and_fail_closed() {
 
 #[test]
 fn check_run_backend_wires_case_insensitive_rocm_and_hip_fail_closed() {
+    // Setting APR_AMD_GCN_ARCH to a path-traversal string proves check_run_backend reads the env var
+    // (exits 4 InvalidInput instead of 14 BackendUnavailable, killing env::var -> None mutant).
+    let prev = std::env::var_os("APR_AMD_GCN_ARCH");
+    std::env::set_var("APR_AMD_GCN_ARCH", "gfx9/../evil");
+    let env_err = crate::check_run_backend(Some("rocm"))
+        .expect_err("malformed APR_AMD_GCN_ARCH must fail with exit 4");
+    assert_eq!(env_err.exit_code_value(), 4);
+    std::env::remove_var("APR_AMD_GCN_ARCH");
+
     // On hosts without a Ready HIP runtime (CI/macOS/NVIDIA), all case variants of rocm/hip must exit 14.
     for flag in ["rocm", "ROCM", "hip", "HIP"] {
         let e = crate::check_run_backend(Some(flag))
             .expect_err("explicit --backend rocm|hip without Ready HIP must fail closed");
         assert_eq!(e.exit_code_value(), 14, "--backend {flag}");
+    }
+    match prev {
+        Some(v) => std::env::set_var("APR_AMD_GCN_ARCH", v),
+        None => std::env::remove_var("APR_AMD_GCN_ARCH"),
     }
     assert!(crate::check_run_backend(Some("cpu")).is_ok());
     assert!(crate::check_run_backend(None).is_ok());
