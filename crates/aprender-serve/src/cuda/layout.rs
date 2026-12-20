@@ -379,6 +379,9 @@ pub const IQ4_XS_GEMV_BLOCK_THREADS: u32 = 128;
 
 /// 4-warp coalesced IQ4_XS GEMV: 128-byte coalesced `u32` `qs` loads, `v4.f32` `x` loads,
 /// shared-memory `f32` codebook (`s_lut[16]`), and 4-warp K-strided reduction (`s_warp[4]`).
+/// ALIGNMENT: requires 4-byte aligned `w_ptr` (satisfied by device `cuMemAlloc` buffers;
+/// `136 % 4 == 0` keeps `d|scales_h` (+0), `scales_l` (+4), and `qs` (+8) 4-byte aligned)
+/// and 16-byte aligned `x_ptr` for full-super-block `ld.global.v4.f32`.
 fn generate_iq4_xs_gemv_ptx(k: u32, n: u32) -> String {
     let _ = (k, n);
     let mut ptx = String::from(

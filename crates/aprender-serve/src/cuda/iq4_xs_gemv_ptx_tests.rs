@@ -10,6 +10,17 @@ fn iq4_xs_gemv_block_threads_is_four_warps() {
 #[test]
 fn iq4_xs_gemv_ptx_uses_four_warp_coalesced_loads_and_shared_lut() {
     let kernels = CudaKernels::new();
+    let kt = KernelType::Iq4XsGemv { k: 4096, n: 4096 };
+    assert_eq!(kernels.kernel_name(&kt), "iq4_xs_gemv_warp_reduce");
+    let ptx = kernels.generate_ptx(&kt);
+
+    assert!(ptx.contains(".visible .entry iq4_xs_gemv_warp_reduce("));
+    assert!(ptx.contains(".param .u32 k_dim,"));
+    assert!(ptx.contains(".param .u32 n_dim"));
+    assert!(ptx.contains(".shared .align 4 .f32 s_lut[16];"));
+    assert!(ptx.contains(".shared .align 4 .f32 s_warp[4];"));
+
+    // Codebook in PTX matches canonical KVALUES_IQ4NL table exactly.
     let expected_lut = format!(
         "kvalues_iq4nl[16] = {{{}}};",
         KVALUES_IQ4NL
@@ -18,101 +29,99 @@ fn iq4_xs_gemv_ptx_uses_four_warp_coalesced_loads_and_shared_lut() {
             .collect::<Vec<_>>()
             .join(", ")
     );
+    assert!(
+        ptx.contains(&expected_lut),
+        "missing canonical LUT: {expected_lut}"
+    );
 
-    // Cover standard, non-power-of-two (k=3584 = 14 super-blocks), and non-multiple-of-256 tail (k=300).
-    for &(k, n) in &[
-        (256u32, 17u32),
-        (300, 19),
-        (1024, 1024),
-        (3584, 1024),
-        (2560, 9216),
-        (4096, 4096),
+    // CTA-uniform row bounds guard must precede the first barrier, and both shared stores
+    // (s_lut[16] and s_warp[4]) must be followed by `bar.sync 0;`.
+    let guard_pos = ptx
+        .find("setp.ge.u32 %p0, %r1, %r2;\n    @%p0 bra $L_iq_exit;")
+        .expect("missing CTA-uniform row guard");
+    let lut_bar_pos = ptx
+        .find("st.shared.f32 [%rd13], %f1;\n$L_iq_lut_done:\n    bar.sync 0;")
+        .expect("missing bar.sync 0 after s_lut store");
+    let warp_bar_pos = ptx
+        .find("st.shared.f32 [%rd11], %f0;\n$L_iq_wr_done:\n    bar.sync 0;")
+        .expect("missing bar.sync 0 after s_warp store");
+    assert!(guard_pos < lut_bar_pos && lut_bar_pos < warp_bar_pos);
+
+    // 4-warp K-stride init (`warp = tid >> 5`, `blk = warp`, `blk += 4`).
+    assert!(ptx.contains("shr.u32 %r6, %r0, 5;"));
+    assert!(ptx.contains("mov.u32 %r13, %r6;"));
+    assert!(ptx.contains("add.u32 %r13, %r13, 4;"));
+
+    // Super-block count (ceil(k/256)), full-block count (k/256), 136B stride, scale ls-32, tail guard.
+    assert!(ptx.contains("add.u32 %r4, %r3, 255;\n    shr.u32 %r4, %r4, 8;"));
+    assert!(ptx.contains("shr.u32 %r5, %r3, 8;"));
+    assert!(ptx.contains("mul.lo.u32 %r14, %r4, 136;"));
+    assert!(ptx.contains("mul.wide.u32 %rd4, %r13, 136;"));
+    assert!(ptx.contains("shl.b32 %r18, %r18, 4;\n    or.b32 %r17, %r17, %r18;"));
+    assert!(ptx.contains("sub.f32 %f2, %f2, 0f42000000;"));
+    assert!(ptx.contains("setp.lt.u32 %p3, %r13, %r5;\n    @!%p3 bra $L_iq_tail_x;"));
+    assert!(ptx.contains("fma.rn.f32 %f0, %f2, %f3, %f0;"));
+
+    // Coalesced header + qs + vectorized x loads.
+    assert!(ptx.contains("ld.global.u32 %r14, [%rd4];"));
+    assert!(ptx.contains("ld.global.u32 %r16, [%rd4+4];"));
+    assert!(ptx.contains("ld.global.u32 %r19, [%rd5];"));
+    assert!(ptx.contains("ld.global.v4.f32 {%f4, %f5, %f6, %f7}, [%rd6];"));
+    assert!(ptx.contains("ld.global.v4.f32 {%f8, %f9, %f10, %f11}, [%rd6+64];"));
+
+    // Inner super-block loop uses shared LUT only (zero global codebook loads inside loop).
+    let blk_start = ptx.find("$L_iq_blk:").expect("missing $L_iq_blk");
+    let blk_end = ptx.find("$L_iq_blk_end:").expect("missing $L_iq_blk_end");
+    let loop_body = &ptx[blk_start..blk_end];
+    assert!(
+        !loop_body.contains("ld.global.s32"),
+        "inner loop must not read codebook from global memory"
+    );
+    assert_eq!(
+        loop_body.matches("ld.shared.f32").count(),
+        8,
+        "expected 8 unrolled shared LUT lookups per lane per super-block"
+    );
+
+    // Every unrolled byte shift (0/4, 8/12, 16/20, 24/28) and tail-x offset is emitted.
+    for b in 0..4u32 {
+        assert!(loop_body.contains(&format!("shr.u32 %r21, %r19, {};", b * 8)));
+        assert!(loop_body.contains(&format!("shr.u32 %r22, %r19, {};", b * 8 + 4)));
+    }
+    for (i, off) in [
+        (4, 0),
+        (5, 1),
+        (6, 2),
+        (7, 3),
+        (8, 16),
+        (9, 17),
+        (10, 18),
+        (11, 19),
     ] {
-        let kt = KernelType::Iq4XsGemv { k, n };
-        assert_eq!(kernels.kernel_name(&kt), "iq4_xs_gemv_warp_reduce");
-        let ptx = kernels.generate_ptx(&kt);
+        assert!(loop_body.contains(&format!("add.u32 %r21, %r20, {off};")));
+        assert!(loop_body.contains(&format!("ld.global.f32 %f{i}, [%rd6];")));
+    }
 
-        assert!(ptx.contains(".visible .entry iq4_xs_gemv_warp_reduce("));
-        assert!(ptx.contains(".shared .align 4 .f32 s_lut[16];"));
-        assert!(ptx.contains(".shared .align 4 .f32 s_warp[4];"));
-        assert!(
-            ptx.contains(&expected_lut),
-            "missing canonical LUT: {expected_lut}"
-        );
-
-        // Super-block count (ceil(k/256)), full-block count (k/256), 136B stride, scale ls-32, tail guard.
-        assert!(ptx.contains("add.u32 %r4, %r3, 255;\n    shr.u32 %r4, %r4, 8;"));
-        assert!(ptx.contains("shr.u32 %r5, %r3, 8;"));
-        assert!(ptx.contains("mul.lo.u32 %r14, %r4, 136;"));
-        assert!(ptx.contains("mul.wide.u32 %rd4, %r13, 136;"));
-        assert!(ptx.contains("shl.b32 %r18, %r18, 4;\n    or.b32 %r17, %r17, %r18;"));
-        assert!(ptx.contains("sub.f32 %f2, %f2, 0f42000000;"));
-        assert!(ptx.contains("setp.lt.u32 %p3, %r13, %r5;\n    @!%p3 bra $L_iq_tail_x;"));
-        assert!(ptx.contains("fma.rn.f32 %f0, %f2, %f3, %f0;"));
-
-        // Coalesced header + qs + vectorized x loads and 4-warp stride.
-        assert!(ptx.contains("ld.global.u32 %r14, [%rd4];"));
-        assert!(ptx.contains("ld.global.u32 %r16, [%rd4+4];"));
-        assert!(ptx.contains("ld.global.u32 %r19, [%rd5];"));
-        assert!(ptx.contains("ld.global.v4.f32 {%f4, %f5, %f6, %f7}, [%rd6];"));
-        assert!(ptx.contains("ld.global.v4.f32 {%f8, %f9, %f10, %f11}, [%rd6+64];"));
-        assert!(ptx.contains("add.u32 %r13, %r13, 4;"));
-
-        // Inner super-block loop uses shared LUT only (zero global codebook loads inside loop).
-        let blk_start = ptx.find("$L_iq_blk:").expect("missing $L_iq_blk");
-        let blk_end = ptx.find("$L_iq_blk_end:").expect("missing $L_iq_blk_end");
-        let loop_body = &ptx[blk_start..blk_end];
-        assert!(
-            !loop_body.contains("ld.global.s32"),
-            "inner loop must not read codebook from global memory"
-        );
-        assert_eq!(
-            loop_body.matches("ld.shared.f32").count(),
-            8,
-            "expected 8 unrolled shared LUT lookups per lane per super-block"
-        );
-
-        // Every unrolled byte shift (0/4, 8/12, 16/20, 24/28) and tail-x offset is emitted.
-        for b in 0..4u32 {
-            assert!(loop_body.contains(&format!("shr.u32 %r21, %r19, {};", b * 8)));
-            assert!(loop_body.contains(&format!("shr.u32 %r22, %r19, {};", b * 8 + 4)));
-        }
-        for (i, off) in [
-            (4, 0),
-            (5, 1),
-            (6, 2),
-            (7, 3),
-            (8, 16),
-            (9, 17),
-            (10, 18),
-            (11, 19),
-        ] {
-            assert!(loop_body.contains(&format!("add.u32 %r21, %r20, {off};")));
-            assert!(loop_body.contains(&format!("ld.global.f32 %f{i}, [%rd6];")));
-        }
-
-        // Two-stage reduction: 5 warp-shuffle steps + 4-warp shared sum.
-        let epilogue = &ptx[blk_end..];
-        for delta in [16u32, 8, 4, 2, 1] {
-            assert!(epilogue.contains(&format!(
-                "shfl.sync.down.b32 %f14, %f0, {delta}, 31, 0xffffffff;"
-            )));
-        }
-        for off in ["[%rd11]", "[%rd11+4]", "[%rd11+8]", "[%rd11+12]"] {
-            assert!(epilogue.contains(off), "missing 4-warp shared load {off}");
-        }
+    // Two-stage reduction: 5 warp-shuffle steps + 4-warp shared sum.
+    let epilogue = &ptx[blk_end..];
+    for delta in [16u32, 8, 4, 2, 1] {
+        assert!(epilogue.contains(&format!(
+            "shfl.sync.down.b32 %f14, %f0, {delta}, 31, 0xffffffff;"
+        )));
+    }
+    for off in ["[%rd11]", "[%rd11+4]", "[%rd11+8]", "[%rd11+12]"] {
+        assert!(epilogue.contains(off), "missing 4-warp shared load {off}");
     }
 }
 
 #[test]
+#[ignore = "requires CUDA GPU"]
 fn iq4_xs_gemv_device_tail_and_non_pow2_match_cpu_oracle() {
     use crate::cuda::executor::CudaExecutor;
     use crate::quantize::iq4_xs::{dequantize_iq4_xs_block, IQ4_XS_BLOCK_BYTES};
     use trueno_gpu::driver::GpuBuffer;
 
-    let Ok(mut exec) = CudaExecutor::new(0) else {
-        return; // No CUDA device on CPU-only PR lane
-    };
+    let mut exec = CudaExecutor::new(0).expect("CUDA GPU required for ignored device test");
 
     // Exercises BOTH non-multiple-of-256 tail (k=300, n=19 -> $L_iq_tail_x) and non-pow2 (k=3584, n=17).
     for &(k, n) in &[(300usize, 19usize), (3584, 17)] {
