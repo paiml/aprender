@@ -211,14 +211,25 @@ fn enforce_cluster_for_serve_pins_none_conflict_valid_and_malformed() {
         "Invalid input: --cluster requires at least 2 `host:port` peers"
     );
 
-    // Combining --tp and --cluster -> exit 4 with exact text (checked before peer parsing).
-    cfg.tensor_parallel = Some("1".into());
-    let combo_err = enforce_cluster_for_serve(&cfg).expect_err("--tp + --cluster must exit 4");
-    assert_eq!(combo_err.exit_code_value(), 4);
-    assert_eq!(
-        combo_err.to_string(),
-        "Invalid input: cannot combine --tp and --cluster in the same serve topology"
-    );
+    // Combining --tp (including empty Some("")) and --cluster (valid or malformed) -> exit 4 exact text (N-10).
+    for (tp_val, cl_val) in [
+        ("1", "only-one:9000"),
+        ("1", "a:9000,b:9001"),
+        ("", "a:9000,b:9001"),
+    ] {
+        cfg.tensor_parallel = Some(tp_val.into());
+        cfg.cluster = Some(cl_val.into());
+        let combo_err = enforce_cluster_for_serve(&cfg).expect_err("--tp + --cluster must exit 4");
+        assert_eq!(
+            combo_err.exit_code_value(),
+            4,
+            "tp={tp_val:?} cl={cl_val:?}"
+        );
+        assert_eq!(
+            combo_err.to_string(),
+            "Invalid input: cannot combine --tp and --cluster in the same serve topology"
+        );
+    }
 }
 
 #[test]
