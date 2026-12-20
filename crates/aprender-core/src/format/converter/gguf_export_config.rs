@@ -111,7 +111,6 @@ pub(crate) fn normalize_arch_for_gguf(arch: &str) -> String {
     match arch {
         // Explicit special-case overrides where HF class name differs from GGUF family
         "MistralForCausalLM" => return "llama".to_string(),
-        "DeepseekV2ForCausalLM" | "DeepseekV3ForCausalLM" => return "deepseek2".to_string(),
         // Already in GGUF convention → pass through unchanged
         "llama" | "qwen2" | "qwen2moe" | "qwen3" | "qwen3moe" | "phi3" | "gpt2" | "bert"
         | "unknown" => return arch.to_string(),
@@ -175,6 +174,9 @@ fn resolve_gguf_config(
     // (e.g. "LlamaForCausalLM"); GGUF / llama.cpp expects lowercase
     // family names (e.g. "llama"). Map at the export boundary.
     let arch = normalize_arch_for_gguf(&arch_raw);
+    let rope_theta = apr_metadata
+        .and_then(|m| m.rope_theta)
+        .unwrap_or_else(|| super::export::default_rope_theta_for_architecture(&arch));
 
     GgufExportConfig {
         arch,
@@ -211,12 +213,7 @@ fn resolve_gguf_config(
         max_pos: apr_metadata
             .and_then(|m| m.max_position_embeddings)
             .unwrap_or(0),
-        rope_theta: apr_metadata
-            .and_then(|m| m.rope_theta)
-            .unwrap_or_else(|| {
-                let a = apr_metadata.and_then(|m| m.architecture.as_deref()).unwrap_or("unknown");
-                super::export::default_rope_theta_for_architecture(a)
-            }),
+        rope_theta,
         rms_norm_eps: apr_metadata.and_then(|m| m.rms_norm_eps).unwrap_or(1e-6),
         // N-02 (Meyer DbC): 0 when dimensions unknown, not hardcoded 128.
         head_dim: hidden_size.checked_div(num_heads).unwrap_or(0),

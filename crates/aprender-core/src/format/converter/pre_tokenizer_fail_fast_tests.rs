@@ -123,6 +123,7 @@ fn f_ccg_101d_smollm_override_and_refusal() {
         ("StableLmForCausalLM", "stablelm", "default"),
         ("Starcoder2ForCausalLM", "starcoder2", "starcoder"),
         ("DeepseekV2ForCausalLM", "deepseek2", "deepseek"),
+        ("DeepseekV3ForCausalLM", "deepseek2", "deepseek"),
         ("T5ForConditionalGeneration", "t5", "default"),
         ("GPT2LMHeadModel", "gpt2", "gpt-2"),
     ] {
@@ -226,6 +227,22 @@ fn f_ccg_101d_export_paths_share_model_type_and_hf_normalization() {
     };
     let cfg_unknown_fb = resolve_gguf_config(Some(&unknown_arch), Some(&inferred_qwen2));
     assert_eq!(cfg_unknown_fb.arch, "qwen2");
+    assert_eq!(
+        cfg_unknown_fb.rope_theta.to_bits(),
+        1_000_000.0_f32.to_bits(),
+        "default rope_theta must derive from resolved cfg.arch (qwen2 -> 1_000_000.0)"
+    );
+
+    // model_type-only ("qwen2") with rope_theta: None must also derive 1_000_000.0 from resolved arch
+    let mut qwen2_mt = AprV2Metadata::default();
+    qwen2_mt.model_type = "qwen2".to_string();
+    let cfg_qwen2_mt = resolve_gguf_config(Some(&qwen2_mt), None);
+    assert_eq!(cfg_qwen2_mt.arch, "qwen2");
+    assert_eq!(
+        cfg_qwen2_mt.rope_theta.to_bits(),
+        1_000_000.0_f32.to_bits(),
+        "model_type-only qwen2 must get qwen2 default rope_theta"
+    );
     let err_mixtral = resolve_pre_tokenizer_type(&cfg_mixtral.arch, "")
         .expect_err("unregistered model_type mixtral must fail closed");
     assert_eq!(
