@@ -9,6 +9,7 @@
 //! Contract: `contracts/present-mount-frame-v1.yaml`.
 
 use presentar_core::draw::DrawCommand;
+use presentar_core::subscription::Subscription;
 use presentar_core::{Constraints, Event, RecordingCanvas, Rect, Size, Widget};
 use std::any::Any;
 
@@ -62,6 +63,8 @@ pub struct Mounted {
     /// (an event, `set_root`, `request_repaint`) has it verified again.
     halted: bool,
     messages: Vec<Box<dyn Any + Send>>,
+    subscriptions: Subscription<Box<dyn Any + Send>>,
+    sub_clock_ms: u64,
     painted: u64,
 }
 
@@ -91,6 +94,8 @@ impl Mounted {
             animating: false,
             halted: false,
             messages: Vec::new(),
+            subscriptions: Subscription::None,
+            sub_clock_ms: 0,
             painted: 0,
         };
         mounted.relayout();
@@ -142,10 +147,36 @@ impl Mounted {
         if self.halted {
             return Frame::Blocked(format!("failed verification: {}", failed.join("; ")));
         }
+        if !matches!(self.subscriptions, Subscription::None) {
+            let next_ms = self.sub_clock_ms.saturating_add(16);
+            match self.subscriptions.collect_messages(
+                self.sub_clock_ms,
+                next_ms,
+                Some(next_ms as f64),
+            ) {
+                Ok(msgs) => {
+                    self.sub_clock_ms = next_ms;
+                    self.messages.extend(msgs);
+                }
+                Err(e) => {
+                    self.halted = true;
+                    return Frame::Blocked(format!("subscription error: {e}"));
+                }
+            }
+        }
         let mut canvas = RecordingCanvas::new();
         self.root.paint(&mut canvas);
         self.painted += 1;
         Frame::Painted(canvas.take_commands())
+    }
+
+    /// Install declarative MVU subscriptions stepped on each painted frame.
+    pub fn set_subscriptions(&mut self, subscriptions: Subscription<Box<dyn Any + Send>>) {
+        self.subscriptions = subscriptions;
+        if !matches!(self.subscriptions, Subscription::None) {
+            self.animating = true;
+            self.dirty = true;
+        }
     }
 
     /// Repaint on every tick (a waveform, a video overlay) or only when dirty.
@@ -540,5 +571,41 @@ mod tests {
             ),
             "Modal content+footer",
         );
+    }
+
+    #[test]
+    fn mounted_steps_subscriptions_on_frame_and_blocks_on_invalid_period() {
+        fn on_tick(ts: u64) -> Box<dyn Any + Send> {
+            Box::new(ts)
+        }
+        fn on_frame(ts: f64) -> Box<dyn Any + Send> {
+            Box::new(ts)
+        }
+        let mut mounted = Mounted::new(Box::new(Button::new("ok")), 200.0, 100.0);
+        mounted.set_subscriptions(Subscription::batch([
+            Subscription::interval(1, 16, on_tick).expect("16ms"),
+            Subscription::animation_frame(2, on_frame),
+        ]));
+        assert!(matches!(mounted.frame(), Frame::Painted(_)));
+        let msgs = mounted.take_messages();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].downcast_ref::<u64>(), Some(&16));
+        assert_eq!(msgs[1].downcast_ref::<f64>(), Some(&16.0));
+
+        assert!(matches!(mounted.frame(), Frame::Painted(_)));
+        let msgs2 = mounted.take_messages();
+        assert_eq!(msgs2[0].downcast_ref::<u64>(), Some(&32));
+        assert_eq!(msgs2[1].downcast_ref::<f64>(), Some(&32.0));
+
+        mounted.set_subscriptions(Subscription::Interval {
+            id: 3,
+            period_ms: 0,
+            on_tick,
+        });
+        assert!(matches!(
+            mounted.frame(),
+            Frame::Blocked(ref why) if why.contains("period_ms must be > 0")
+        ));
+        assert!(mounted.take_messages().is_empty());
     }
 }

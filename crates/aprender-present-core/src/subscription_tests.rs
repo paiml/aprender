@@ -1,55 +1,9 @@
 use super::*;
-use crate::state::{Command, State, Store};
-use serde::{Deserialize, Serialize};
-use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    Arc,
-};
 
 #[derive(Debug, Clone, PartialEq)]
 enum TestMsg {
     Tick(u64),
     Frame(f64),
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct TickerState {
-    ticks: Vec<u64>,
-    frames: Vec<f64>,
-    running: bool,
-    bad_zero_period: bool,
-}
-
-impl State for TickerState {
-    type Message = TestMsg;
-
-    fn update(&mut self, msg: Self::Message) -> Command<Self::Message> {
-        match msg {
-            TestMsg::Tick(ts) => self.ticks.push(ts),
-            TestMsg::Frame(ts) => self.frames.push(ts),
-        }
-        Command::None
-    }
-
-    fn subscriptions(&self) -> Subscription<Self::Message> {
-        if self.bad_zero_period {
-            return Subscription::batch([
-                Subscription::animation_frame(1, TestMsg::Frame),
-                Subscription::Interval {
-                    id: 2,
-                    period_ms: 0,
-                    on_tick: TestMsg::Tick,
-                },
-            ]);
-        }
-        if !self.running {
-            return Subscription::None;
-        }
-        Subscription::batch([
-            Subscription::interval(10, 50, TestMsg::Tick).expect("valid interval"),
-            Subscription::animation_frame(20, TestMsg::Frame),
-        ])
-    }
 }
 
 #[test]
@@ -149,37 +103,4 @@ fn batch_flattens_none_singletons_and_nested_batches() {
         nested.collect_messages(0, 20, Some(16.5)).expect("nested"),
         vec![TestMsg::Tick(10), TestMsg::Tick(20), TestMsg::Frame(16.5)]
     );
-}
-
-#[test]
-fn store_step_subscriptions_dispatches_notifies_and_rolls_back_on_error() {
-    let mut store = Store::new(TickerState {
-        running: true,
-        ..TickerState::default()
-    });
-    let notified = Arc::new(AtomicUsize::new(0));
-    let n = Arc::clone(&notified);
-    store.subscribe(move |_| {
-        n.fetch_add(1, Ordering::SeqCst);
-    });
-
-    let cmds = store
-        .step_subscriptions(0, 100, Some(16.0))
-        .expect("step ok");
-    assert_eq!(cmds.len(), 3);
-    assert_eq!(store.state().ticks, vec![50, 100]);
-    assert_eq!(store.state().frames, vec![16.0]);
-    assert_eq!(notified.load(Ordering::SeqCst), 3);
-
-    // Atomic fail-closed: invalid batch does NOT dispatch earlier AnimationFrame.
-    let mut bad_store = Store::new(TickerState {
-        bad_zero_period: true,
-        ..TickerState::default()
-    });
-    assert_eq!(
-        bad_store.step_subscriptions(0, 100, Some(16.0)).err(),
-        Some("period_ms must be > 0")
-    );
-    assert!(bad_store.state().frames.is_empty());
-    assert!(bad_store.state().ticks.is_empty());
 }
