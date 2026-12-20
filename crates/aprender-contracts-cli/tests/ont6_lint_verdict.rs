@@ -414,4 +414,32 @@ fn warm_cache_consumers_keep_ont6_pass_while_certificate_declines_unclean_cache(
         snap["passed"], true,
         "trend snapshot must record passed: true"
     );
+    // Failing lint run must record `passed: false` in trend snapshot (kills constant `passed: true` mutant)
+    let fdir = dir.path().join("failing_contracts");
+    std::fs::create_dir_all(&fdir).unwrap();
+    std::fs::write(
+        fdir.join("bad-v1.yaml"),
+        "metadata:\n  version: \"1.0.0\"\n  description: \"bad\"\n  kind: schema\n",
+    )
+    .unwrap();
+    let fail_trend = Command::new(pv_bin())
+        .args(["lint", fdir.to_str().unwrap(), "--trend"])
+        .output()
+        .expect("failing pv lint trend");
+    assert!(
+        !fail_trend.status.success(),
+        "failing corpus must not exit 0"
+    );
+    let fail_snap_file = std::fs::read_dir(fdir.join(".pv/trend"))
+        .expect("failing trend dir created")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "json"))
+        .expect("failing trend snapshot json written");
+    let fail_snap: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&fail_snap_file).unwrap()).unwrap();
+    assert_eq!(
+        fail_snap["passed"], false,
+        "failing lint run must record passed: false in trend snapshot: {fail_snap}"
+    );
 }
