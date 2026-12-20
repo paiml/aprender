@@ -8,8 +8,9 @@
 //!
 //! Contract: `contracts/present-mount-frame-v1.yaml`.
 
+use presentar_core::dirty_layout::DirtySubtreeTracker;
 use presentar_core::draw::DrawCommand;
-use presentar_core::{Constraints, Event, RecordingCanvas, Rect, Size, Widget};
+use presentar_core::{Constraints, Event, Point, RecordingCanvas, Rect, Size, Widget};
 use std::any::Any;
 
 /// What the frame loop does at one tick.
@@ -57,12 +58,57 @@ pub struct Mounted {
     root: Box<dyn Widget>,
     size: Size,
     dirty: bool,
+    dirty_layout: DirtySubtreeTracker,
+    dirty_paint: DirtySubtreeTracker,
     animating: bool,
     /// The last frame was blocked. An animation does not tick a blocked tree; only a change
     /// (an event, `set_root`, `request_repaint`) has it verified again.
     halted: bool,
     messages: Vec<Box<dyn Any + Send>>,
     painted: u64,
+}
+
+fn count_nodes(widget: &dyn Widget) -> usize {
+    1 + widget
+        .children()
+        .iter()
+        .map(|c| count_nodes(c.as_ref()))
+        .sum::<usize>()
+}
+
+fn pointer_position(event: &Event) -> Option<Point> {
+    match event {
+        Event::MouseMove { position }
+        | Event::PointerMove { position, .. }
+        | Event::TouchMove { position, .. } => Some(*position),
+        _ => None,
+    }
+}
+
+/// Mark only the hit path (`O(depth)` bounded nodes) for pointer-move events.
+fn mark_hit_path(
+    widget: &dyn Widget,
+    pos: Point,
+    next_idx: &mut usize,
+    tracker: &mut DirtySubtreeTracker,
+) -> bool {
+    let idx = *next_idx;
+    *next_idx += 1;
+    let b = widget.bounds();
+    let has_bounds = b.width > 0.0 && b.height > 0.0;
+    if has_bounds && !b.contains_point(&pos) {
+        return false;
+    }
+    let mut hit = has_bounds;
+    for child in widget.children() {
+        if mark_hit_path(child.as_ref(), pos, next_idx, tracker) {
+            hit = true;
+        }
+    }
+    if hit {
+        tracker.mark_dirty(idx);
+    }
+    hit
 }
 
 /// Every failed assertion in `widget` and its descendants, depth first. Containers such as
@@ -84,10 +130,13 @@ impl Mounted {
     /// first event already hits the right bounds, and the first frame paints.
     #[must_use]
     pub fn new(root: Box<dyn Widget>, width: f32, height: f32) -> Self {
+        let nodes = count_nodes(root.as_ref());
         let mut mounted = Self {
             root,
             size: Size::new(width, height),
             dirty: true,
+            dirty_layout: DirtySubtreeTracker::new(nodes),
+            dirty_paint: DirtySubtreeTracker::new(nodes),
             animating: false,
             halted: false,
             messages: Vec::new(),
@@ -101,6 +150,9 @@ impl Mounted {
         let wanted = self.root.measure(Constraints::loose(self.size));
         self.root
             .layout(Rect::new(0.0, 0.0, wanted.width, wanted.height));
+        let nodes = count_nodes(self.root.as_ref());
+        self.dirty_layout = DirtySubtreeTracker::new(nodes);
+        self.dirty_paint = DirtySubtreeTracker::new(nodes);
     }
 
     /// Give one input event to the tree. Any message a widget emits is queued for
@@ -112,13 +164,23 @@ impl Mounted {
             self.relayout();
         }
         self.dirty = true;
-        match self.root.event(event) {
+        let emitted = match self.root.event(event) {
             Some(message) => {
                 self.messages.push(message);
                 true
             }
             None => false,
+        };
+        if let Some(pos) = pointer_position(event) {
+            if !emitted {
+                let mut idx = 0;
+                mark_hit_path(self.root.as_ref(), pos, &mut idx, &mut self.dirty_paint);
+                return false;
+            }
         }
+        self.dirty_layout.mark_dirty(0);
+        self.dirty_paint.mark_dirty(0);
+        emitted
     }
 
     /// Whether an animation tick is owed: an animation is on and the tree is not blocked.
@@ -133,9 +195,12 @@ impl Mounted {
             return Frame::Idle;
         }
         self.dirty = false;
-        // Lay out first: containers (List) materialize children in layout, so verification
-        // must walk the exact tree about to be painted.
-        self.relayout();
+        // Lay out only when layout was invalidated (e.g. Resize, KeyDown scroll, set_root);
+        // pointer-move hover updates skip full-tree relayout via DirtySubtreeTracker.
+        if self.dirty_layout.dirty_count() > 0 {
+            self.relayout();
+        }
+        self.dirty_paint.clear_all();
         let mut failed = Vec::new();
         failed_assertions(self.root.as_ref(), &mut failed);
         self.halted = !failed.is_empty();
@@ -155,6 +220,7 @@ impl Mounted {
 
     /// Owe a repaint without an event (the app changed the tree).
     pub fn request_repaint(&mut self) {
+        self.dirty_layout.mark_dirty(0);
         self.dirty = true;
     }
 
@@ -542,3 +608,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "mount_dirty_tests.rs"]
+mod dirty_tests;
