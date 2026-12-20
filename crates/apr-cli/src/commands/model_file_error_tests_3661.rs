@@ -67,13 +67,13 @@ pub(super) fn truncated_apr(dir: &Path) -> PathBuf {
 }
 
 fn inspect_err(path: &Path) -> CliError {
-    let (_, tok) = crate::invocation_context::open_local_invocation(
+    crate::invocation_context::open_local_invocation(
         path,
         crate::invocation_context::MemoryBudget("cpu", u64::MAX, false),
         false,
     )
-    .expect("open_local_invocation");
-    inspect::run(path, false, false, false, false, false, &tok).expect_err("inspect must refuse")
+    .and_then(|(_, tok)| inspect::run(path, false, false, false, false, false, &tok))
+    .expect_err("inspect must refuse")
 }
 
 fn tensors_err(path: &Path) -> CliError {

@@ -179,9 +179,27 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
         "live `apr inspect --no-weights` must fail closed on missing shard 2, got: {nw_err}"
     );
 
-    // Once shard 2 (2 MiB) exists, multi-shard byte sum = 2 MiB
+    // Case-insensitive .GGUF split shard with missing shard 2 must fail closed (exit 3)
+    let upper1 = dir.path().join("m-00001-of-00002.GGUF");
+    fs::write(&upper1, minimal_gguf_bytes("qwen4exp")).expect("write upper1");
+    let upper_err = discover_split_shards(&upper1).unwrap_err();
+    assert_eq!(upper_err.exit_code_value(), 3);
+    assert!(upper_err.to_string().contains("00002-of-00002.GGUF"));
+
+    // Corrupt GGUF header must fail closed instead of minting a token with arch "unknown"
+    let corrupt = dir.path().join("corrupt.gguf");
+    fs::write(&corrupt, b"GGUF\x03\x00\x00\x00truncated").expect("write corrupt");
+    assert!(
+        open_local_invocation(&corrupt, MemoryBudget("cpu", u64::MAX, false), false).is_err(),
+        "corrupt GGUF header must fail closed"
+    );
+
+    // Once shard 2 (2 MiB) exists, multi-shard byte sum = 2 MiB; last-shard discover returns both
     let shard2 = dir.path().join("qwen4exp-00002-of-00002.gguf");
     fs::write(&shard2, vec![0u8; 2 * 1024 * 1024]).expect("write shard2");
+    let from_last =
+        discover_split_shards(&shard2).expect("last shard idx == tot must discover all");
+    assert_eq!(from_last, vec![shard1.clone(), shard2.clone()]);
     let (ctx, _tok) =
         open_local_invocation(&shard1, MemoryBudget("cuda", 4 * 1024 * 1024, false), true)
             .expect("4 MiB fits 2 MiB shards");
@@ -195,10 +213,29 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
         14
     );
 
-    // Token seal pin: exact #[derive(Debug)] + private unit field
+    // Token seal pin: inspect entire attribute/doc block above `pub struct InvocationToken`
     let src = include_str!("invocation_context.rs");
-    assert!(src.contains("#[derive(Debug)]\npub struct InvocationToken(());"));
+    let lines: Vec<&str> = src.lines().collect();
+    let idx = lines
+        .iter()
+        .position(|l| l.trim() == "pub struct InvocationToken(());")
+        .expect("sealed tuple struct InvocationToken(())");
     assert!(!src.contains("pub struct InvocationToken(pub"));
+    let mut k = idx;
+    while k > 0 {
+        let prev = lines[k - 1].trim();
+        if prev.starts_with("#[") || prev.starts_with("///") || prev.is_empty() {
+            for forbidden in ["Default", "Clone", "Copy"] {
+                assert!(
+                    !prev.contains(forbidden),
+                    "InvocationToken must not derive {forbidden}: {prev}"
+                );
+            }
+            k -= 1;
+        } else {
+            break;
+        }
+    }
 }
 
 #[test]
@@ -236,10 +273,10 @@ fn live_dispatch_exit_14_via_env_subprocess() {
         .env("APR_VRAM_BUDGET_MIB", "0")
         .output()
         .expect("spawn probe subprocess");
+    let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        out.status.success(),
-        "exit-14 live dispatch probe failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&out.stdout),
+        out.status.success() && stdout.contains("1 passed"),
+        "exit-14 live dispatch probe failed (must run 1 passed): stdout={stdout} stderr={}",
         String::from_utf8_lossy(&out.stderr),
     );
 }

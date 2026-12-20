@@ -24,7 +24,11 @@ pub struct InvocationContext {
 /// Discover `*-NNNNN-of-MMMMM.gguf` sibling shards; fail closed naming the missing shard.
 pub fn discover_split_shards(path: &Path) -> Result<Vec<PathBuf>> {
     let f = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let Some((x, o)) = f.strip_suffix(".gguf").and_then(|s| s.rsplit_once("-of-")) else {
+    let (stem, ext) = match f.rsplit_once('.') {
+        Some((s, e)) if e.eq_ignore_ascii_case("gguf") => (s, e),
+        _ => return Ok(vec![path.into()]),
+    };
+    let Some((x, o)) = stem.rsplit_once("-of-") else {
         return Ok(vec![path.into()]);
     };
     let Some((base, i)) = x.rsplit_once('-') else {
@@ -37,7 +41,7 @@ pub fn discover_split_shards(path: &Path) -> Result<Vec<PathBuf>> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let mut out = Vec::with_capacity(tot as usize);
     for k in 1..=tot {
-        let name = format!("{base}-{k:05}-of-{tot:05}.gguf");
+        let name = format!("{base}-{k:05}-of-{tot:05}.{ext}");
         let shard = dir.join(&name);
         if !shard.exists() {
             return Err(CliError::MissingCompanionFile(format!("missing: {name}")));
@@ -92,7 +96,17 @@ pub fn open_local_invocation(
         return Err(CliError::FileNotFound(path.to_path_buf()));
     }
     let shards = discover_split_shards(path)?;
-    let arch = model_header::gguf_arch_and_tensors(path).map_or("unknown".into(), |x| x.0);
+    let is_gguf = model_header::read_prefix(path, 4).ok().as_deref() == Some(b"GGUF".as_slice());
+    let arch = if is_gguf {
+        model_header::gguf_arch_and_tensors(path)
+            .ok_or_else(|| CliError::InvalidModelFile {
+                format: "GGUF",
+                message: format!("{}: corrupt GGUF header", path.display()),
+            })?
+            .0
+    } else {
+        "unknown".into()
+    };
     let bytes: u64 = shards
         .iter()
         .map(|s| Ok(std::fs::metadata(s)?.len()))
