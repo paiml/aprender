@@ -251,6 +251,15 @@ fn build_qwen35_state(
             gpus,
             session.num_layers(),
         )?;
+        if let super::cluster_config::ServeTopologyPlan::DistributedCluster { peers, stages } = plan
+        {
+            return Err(CliError::BackendUnavailable(format!(
+                "--cluster resolved {} peers ({:?}) across {} layers, but single-host Qwen35Session cannot execute distributed stages",
+                peers.len(),
+                stages,
+                session.num_layers()
+            )));
+        }
         eprintln!("[apr] serve topology: {plan:?}");
     }
     // Refuses a partial --gpu-layers before a request is ever served.

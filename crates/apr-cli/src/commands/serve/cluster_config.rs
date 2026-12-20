@@ -7,31 +7,17 @@ use std::collections::HashSet;
 use crate::error::{CliError, Result};
 
 /// Parsed `host:port` peer in a distributed `--cluster` specification.
+#[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClusterPeer {
-    /// Hostname or IPv4 address (non-empty, no whitespace or colons).
-    pub host: String,
-    /// TCP port (non-zero).
-    pub port: u16,
-}
+pub struct ClusterPeer { pub host: String, pub port: u16 }
 
 /// Validated serving topology resolved from `--tp` and `--cluster`.
+#[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServeTopologyPlan {
-    /// Default single-device serving.
     SingleDevice,
-    /// Single-host tensor parallelism across `world_size >= 2` local GPUs (`--tp auto|N`).
-    LocalTensorParallel {
-        /// Number of local GPUs participating in tensor parallelism.
-        world_size: usize,
-    },
-    /// Multi-host pipeline parallelism across `peers` (`--cluster host1:port,host2:port`).
-    DistributedCluster {
-        /// Ordered cluster peers (`len >= 2`).
-        peers: Vec<ClusterPeer>,
-        /// Contiguous `[start_layer, end_layer)` stage assignments covering `0..total_layers`.
-        stages: Vec<(usize, usize)>,
-    },
+    LocalTensorParallel { world_size: usize },
+    DistributedCluster { peers: Vec<ClusterPeer>, stages: Vec<(usize, usize)> },
 }
 
 fn parse_peer(raw: &str) -> Result<ClusterPeer> {

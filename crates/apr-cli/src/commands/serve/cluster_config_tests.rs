@@ -223,4 +223,45 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
         .expect("from ServerConfig"),
         ServeTopologyPlan::LocalTensorParallel { world_size: 2 }
     );
+
+    // CLI-level 2-peer `--cluster` parse through real `ServeCommands` clap parser into `resolve_serve_topology`.
+    use clap::Parser;
+    #[derive(Parser)]
+    struct TestServeCli {
+        #[command(subcommand)]
+        command: crate::ServeCommands,
+    }
+    let parsed = TestServeCli::try_parse_from([
+        "serve",
+        "run",
+        "model.gguf",
+        "--cluster",
+        "lambda-labs:9000,gx10:9001",
+    ])
+    .expect("CLI must accept --cluster on `apr serve run`");
+    match parsed.command {
+        crate::ServeCommands::Run { cluster, tp, .. } => {
+            assert_eq!(cluster.as_deref(), Some("lambda-labs:9000,gx10:9001"));
+            assert_eq!(tp.as_deref(), None);
+            let plan = resolve_serve_topology(tp.as_deref(), cluster.as_deref(), 1, 40)
+                .expect("parsed --cluster must resolve cleanly");
+            assert_eq!(
+                plan,
+                ServeTopologyPlan::DistributedCluster {
+                    peers: vec![
+                        ClusterPeer {
+                            host: "lambda-labs".into(),
+                            port: 9000
+                        },
+                        ClusterPeer {
+                            host: "gx10".into(),
+                            port: 9001
+                        },
+                    ],
+                    stages: vec![(0, 20), (20, 40)],
+                }
+            );
+        }
+        other => panic!("unexpected parsed command: {other:?}"),
+    }
 }

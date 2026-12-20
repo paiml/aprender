@@ -269,6 +269,8 @@
                 backend: BackendArg::default(),
                 otlp_endpoint: None,
                 context_length: 4096,
+                tp: None,
+                cluster: None,
                 no_fp8_cache: false,
                 ollama_compat: false,
                 api_key: None,
