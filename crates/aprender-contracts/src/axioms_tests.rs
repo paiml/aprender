@@ -379,3 +379,117 @@ fn fn_local_alias() {
             && e.detail == "LocalLib::new"
     }));
 }
+
+#[test]
+fn scans_trusted_attribute_in_source_and_live_axioms_rs() {
+    assert_eq!(AxiomKind::TrustedAttr.as_str(), "trusted_attr");
+    let src = r#"
+#[provable_contracts_macros::trusted(reason = "CUDA PTX FFI", audit = "PMAT-4812")]
+pub fn ptx_call() {}
+
+#[trusted(reason = "short form", audit = "SEC-7")]
+fn short_call() {}
+
+#[trusted]
+fn bare_invalid() {}
+
+#[trusted(reason = "only")]
+fn reason_only() {}
+
+#[trusted(audit = "PMAT-1")]
+fn audit_only() {}
+
+#[trusted(reason = "audit")]
+fn spoof_reason_audit() {}
+
+#[cfg_attr(feature = "cuda", trusted(reason = "gpu kernel", audit = "PMAT-7"))]
+fn cfg_trusted() {}
+
+#[cfg_attr(feature = "a", cfg_attr(feature = "b", trusted(reason = "nested", audit = "PMAT-12")))]
+fn nested_cfg_trusted() {}
+
+#[r#cfg_attr(all(), trusted(reason = "raw cfg", audit = "PMAT-13"))]
+fn raw_cfg_trusted() {}
+
+#[trusted(benign)]
+#[cfg_attr(all(), trusted(reason = "second attr", audit = "PMAT-14"))]
+fn multi_attr_trusted() {}
+
+#[r#trusted(reason = "raw ident", audit = "PMAT-11")]
+fn raw_trusted() {}
+
+#[cfg_attr(all(), doc = "trusted (reason = a audit = b)")]
+fn forged_doc_attr() {}
+
+fn forged_macro_call() {
+    noop!(trusted(reason = "x", audit = "PMAT-1"));
+}
+
+fn macro_wrapper() {
+    gen_fn!(#[trusted(reason = "macro generated", audit = "PMAT-99")] fn inner() {});
+    gen_fn!(#[cfg_attr(feature = "cuda", trusted(reason = "macro cfg", audit = "PMAT-15"))] fn inner2() {});
+    gen_fn!(#![trusted(reason = "inner attr", audit = "PMAT-16")]);
+}
+"#;
+    let res = AxiomScanner::scan_source("demo", "src/lib.rs", src).expect("scan");
+    for (sym, needle) in [
+        ("ptx_call", "PMAT-4812"),
+        ("short_call", "SEC-7"),
+        ("cfg_trusted", "PMAT-7"),
+        ("nested_cfg_trusted", "PMAT-12"),
+        ("raw_cfg_trusted", "PMAT-13"),
+        ("multi_attr_trusted", "PMAT-14"),
+        ("raw_trusted", "PMAT-11"),
+        ("macro_wrapper", "PMAT-99"),
+        ("macro_wrapper", "PMAT-15"),
+        ("macro_wrapper", "PMAT-16"),
+    ] {
+        assert!(
+            res.entries.iter().any(|e| {
+                e.key.kind == AxiomKind::TrustedAttr
+                    && e.key.symbol == sym
+                    && e.detail.contains(needle)
+            }),
+            "expected TrustedAttr `{sym}` containing `{needle}`: {:?}",
+            res.entries
+        );
+    }
+    for bad_sym in [
+        "bare_invalid",
+        "reason_only",
+        "audit_only",
+        "spoof_reason_audit",
+        "forged_doc_attr",
+        "forged_macro_call",
+    ] {
+        assert!(
+            !res.entries
+                .iter()
+                .any(|e| e.key.kind == AxiomKind::TrustedAttr && e.key.symbol == bad_sym),
+            "invalid #[trusted] form `{bad_sym}` must not be recorded: {:?}",
+            res.entries
+        );
+    }
+    assert!(
+        res.entries.iter().any(|e| {
+            e.key.kind == AxiomKind::TrustedAttr
+                && e.key.symbol == "macro_wrapper"
+                && e.detail.contains("PMAT-99")
+        }),
+        "macro-generated #[trusted(...)] must be recorded: {:?}",
+        res.entries
+    );
+    // Live production caller in `axioms.rs` itself is detected by AxiomScanner.
+    let self_src = include_str!("axioms.rs");
+    let self_res =
+        AxiomScanner::scan_source("aprender-contracts", "src/axioms.rs", self_src).expect("scan");
+    assert!(
+        self_res.entries.iter().any(|e| {
+            e.key.kind == AxiomKind::TrustedAttr
+                && e.key.symbol == "compute_axiom_set_sha256"
+                && e.detail.contains("PMAT-8079")
+        }),
+        "live production #[trusted] caller in axioms.rs must be scanned: {:?}",
+        self_res.entries
+    );
+}

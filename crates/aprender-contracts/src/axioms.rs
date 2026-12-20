@@ -10,13 +10,13 @@ use syn::{
 #[rustfmt::skip]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum AxiomKind { FfiExtern, DynamicLoad, UnsafeBlock, UnsafeFn, UnsafeImpl, ContractAllow }
+pub enum AxiomKind { FfiExtern, DynamicLoad, UnsafeBlock, UnsafeFn, UnsafeImpl, ContractAllow, TrustedAttr }
 #[rustfmt::skip]
 impl AxiomKind {
     /// Stable lowercase identifier used in canonical hashes and N-Triples.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
-        match self { Self::FfiExtern => "ffi_extern", Self::DynamicLoad => "dlopen", Self::UnsafeBlock => "unsafe_block", Self::UnsafeFn => "unsafe_fn", Self::UnsafeImpl => "unsafe_impl", Self::ContractAllow => "contract_allow" }
+        match self { Self::FfiExtern => "ffi_extern", Self::DynamicLoad => "dlopen", Self::UnsafeBlock => "unsafe_block", Self::UnsafeFn => "unsafe_fn", Self::UnsafeImpl => "unsafe_impl", Self::ContractAllow => "contract_allow", Self::TrustedAttr => "trusted_attr" }
     }
 }
 /// Line-number-free canonical key for an axiom ledger entry.
@@ -33,6 +33,7 @@ pub struct AxiomEntry { pub key: AxiomKey, #[serde(skip_serializing_if = "Option
 pub struct AxiomScanResult { pub entries: Vec<AxiomEntry>, pub axiom_set_sha256: String, pub files_scanned: usize }
 /// Compute a deterministic SHA-256 hex digest over sorted canonical axiom entries.
 #[must_use]
+#[provable_contracts_macros::trusted(reason = "deterministic canonical SHA-256 over sorted axiom entries", audit = "PMAT-8079")]
 #[rustfmt::skip]
 pub fn compute_axiom_set_sha256(entries: &[AxiomEntry]) -> String {
     let mut sorted: Vec<&AxiomEntry> = entries.iter().collect();
@@ -71,6 +72,38 @@ fn collect_allow_details(attrs: &[syn::Attribute]) -> Option<String> {
     }).collect();
     if allows.is_empty() { None } else { Some(allows.join(",")) }
 }
+#[rustfmt::skip]
+fn unraw_last_ident(path: &syn::Path) -> Option<String> {
+    path.segments.last().map(|s| { let raw = s.ident.to_string(); raw.strip_prefix("r#").unwrap_or(&raw).to_string() })
+}
+#[rustfmt::skip]
+fn parse_trusted_meta_list(ts: proc_macro2::TokenStream) -> Option<String> {
+    use syn::parse::Parser;
+    let metas = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated.parse2(ts.clone()).ok()?;
+    let (mut r, mut a) = (false, false);
+    for m in metas { if let syn::Meta::NameValue(nv) = m { r |= nv.path.is_ident("reason"); a |= nv.path.is_ident("audit"); } }
+    (r && a).then(|| ts.to_string())
+}
+#[rustfmt::skip]
+fn collect_trusted_meta(meta: &syn::Meta, out: &mut Vec<String>) {
+    use syn::parse::Parser;
+    let syn::Meta::List(ml) = meta else { return; };
+    match unraw_last_ident(&ml.path).as_deref() {
+        Some("trusted") => { if let Some(d) = parse_trusted_meta_list(ml.tokens.clone()) { out.push(d); } }
+        Some("cfg_attr") => {
+            if let Ok(items) = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated.parse2(ml.tokens.clone()) {
+                for m in items.into_iter().skip(1) { collect_trusted_meta(&m, out); }
+            }
+        }
+        _ => {}
+    }
+}
+#[rustfmt::skip]
+fn collect_trusted_details(attrs: &[syn::Attribute]) -> Vec<String> {
+    let mut out = Vec::new();
+    for a in attrs { collect_trusted_meta(&a.meta, &mut out); }
+    out
+}
 struct AliasCollector(Vec<String>);
 #[rustfmt::skip]
 impl<'ast> Visit<'ast> for AliasCollector {
@@ -103,23 +136,37 @@ impl AstAxiomVisitor<'_> {
         self.scope.push(ident.to_string());
         let sym = self.symbol();
         if let Some(d) = collect_allow_details(attrs) { self.push(sym.clone(), AxiomKind::ContractAllow, None, d); }
+        for d in collect_trusted_details(attrs) { self.push(sym.clone(), AxiomKind::TrustedAttr, None, d); }
         if let Some(tok) = unsafety { let safe = has_preceding_safety_comment(&self.lines, tok.span().start().line); self.push(sym, AxiomKind::UnsafeFn, Some(safe), String::new()); }
+    }
+    fn scan_macro_group(&mut self, prev: Option<&str>, g: &proc_macro2::Group) {
+        if matches!(prev, Some("#" | "#!")) && g.delimiter() == proc_macro2::Delimiter::Bracket {
+            if let Ok(meta) = syn::parse2::<syn::Meta>(g.stream()) {
+                let mut found = Vec::new();
+                collect_trusted_meta(&meta, &mut found);
+                for d in found { self.push(self.symbol(), AxiomKind::TrustedAttr, None, d); }
+            }
+        }
+        self.scan_macro_tokens(g.stream());
+    }
+    fn scan_macro_ident(&mut self, id: &proc_macro2::Ident, prev: Option<&str>) -> String {
+        let s = id.to_string();
+        if s == "unsafe" { let ok = has_preceding_safety_comment(&self.lines, id.span().start().line); self.push(self.symbol(), AxiomKind::UnsafeBlock, Some(ok), "macro".into()); }
+        else if matches!(&*s, "dlopen" | "dlsym") { self.push(self.symbol(), AxiomKind::DynamicLoad, None, s.clone()); }
+        else if matches!(&*s, "new" | "open") && prev.is_some_and(|p| p == "Library" || self.aliases.iter().any(|a| a == p)) {
+            self.push(self.symbol(), AxiomKind::DynamicLoad, None, format!("{}::{s}", prev.unwrap_or("")));
+        }
+        s
     }
     fn scan_macro_tokens(&mut self, ts: proc_macro2::TokenStream) {
         let mut prev: Option<String> = None;
         for tt in ts {
             match tt {
-                proc_macro2::TokenTree::Group(g) => { self.scan_macro_tokens(g.stream()); prev = None; }
+                proc_macro2::TokenTree::Group(g) => { self.scan_macro_group(prev.as_deref(), &g); prev = None; }
+                proc_macro2::TokenTree::Punct(p) if p.as_char() == '#' => { prev = Some("#".into()); }
+                proc_macro2::TokenTree::Punct(p) if p.as_char() == '!' && prev.as_deref() == Some("#") => { prev = Some("#!".into()); }
                 proc_macro2::TokenTree::Punct(p) if matches!(p.as_char(), ':' | '<' | '>') => {}
-                proc_macro2::TokenTree::Ident(id) => {
-                    let s = id.to_string();
-                    if s == "unsafe" { let ok = has_preceding_safety_comment(&self.lines, id.span().start().line); self.push(self.symbol(), AxiomKind::UnsafeBlock, Some(ok), "macro".into()); }
-                    else if matches!(&*s, "dlopen" | "dlsym") { self.push(self.symbol(), AxiomKind::DynamicLoad, None, s.clone()); }
-                    else if matches!(&*s, "new" | "open") && prev.as_deref().is_some_and(|p| p == "Library" || self.aliases.iter().any(|a| a == p)) {
-                        self.push(self.symbol(), AxiomKind::DynamicLoad, None, format!("{}::{s}", prev.as_deref().unwrap_or("")));
-                    }
-                    prev = Some(s);
-                }
+                proc_macro2::TokenTree::Ident(id) => { prev = Some(self.scan_macro_ident(&id, prev.as_deref())); }
                 _ => { prev = None; }
             }
         }
