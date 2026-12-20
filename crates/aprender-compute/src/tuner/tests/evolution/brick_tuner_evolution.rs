@@ -332,3 +332,52 @@ fn kernel_from_index_roundtrip() {
         assert_eq!(back, i, "KernelType::from_index({}).to_index() should be {}", i, i);
     }
 }
+
+#[test]
+fn bandit_update_ignores_non_finite_and_overflow_rewards() {
+    let mut bandit = KernelBandit::new();
+    let k = KernelType::TiledQ4K;
+    let idx = k.to_index();
+
+    bandit.update(k, 1.5);
+    assert_eq!(bandit.arms[idx].pulls, 1);
+    assert_eq!(bandit.total_pulls, 1);
+    assert_eq!(bandit.arms[idx].total_reward, 1.5);
+    assert_eq!(bandit.arms[idx].total_reward_sq, 2.25);
+
+    // Non-finite rewards and reward^2 overflow leave arm & total_pulls untouched
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e20_f32, f32::MAX] {
+        bandit.update(k, bad);
+        assert_eq!(bandit.arms[idx].pulls, 1);
+        assert_eq!(bandit.total_pulls, 1);
+        assert_eq!(bandit.arms[idx].total_reward, 1.5);
+        assert_eq!(bandit.arms[idx].total_reward_sq, 2.25);
+    }
+
+    // Corrupted non-finite total_reward with finite reward^2 also blocked
+    let mut poisoned = KernelBandit::new();
+    poisoned.arms[idx].total_reward = f32::INFINITY;
+    poisoned.update(k, 1.0);
+    assert_eq!(poisoned.arms[idx].pulls, 0);
+    assert_eq!(poisoned.total_pulls, 0);
+
+    // Pull counter overflow (arm.pulls or total_pulls at u32::MAX) leaves state untouched
+    let mut max_arm = KernelBandit::new();
+    max_arm.arms[idx].pulls = u32::MAX;
+    max_arm.update(k, 1.0);
+    assert_eq!(max_arm.arms[idx].pulls, u32::MAX);
+    assert_eq!(max_arm.total_pulls, 0);
+    assert_eq!(max_arm.arms[idx].total_reward, 0.0);
+
+    let mut max_total = KernelBandit::new();
+    max_total.total_pulls = u32::MAX;
+    max_total.update(k, 1.0);
+    assert_eq!(max_total.arms[idx].pulls, 0);
+    assert_eq!(max_total.total_pulls, u32::MAX);
+    assert_eq!(max_total.arms[idx].total_reward, 0.0);
+
+    // Empty default bandit does not panic
+    let mut empty = KernelBandit::default();
+    empty.update(k, 1.0);
+    assert_eq!(empty.total_pulls, 0);
+}

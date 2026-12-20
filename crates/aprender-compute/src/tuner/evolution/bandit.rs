@@ -132,16 +132,30 @@ impl KernelBandit {
             .unwrap_or(0)
     }
 
-    /// Update arm with observed reward
+    /// Update arm with observed reward.
+    ///
+    /// Ignores non-finite rewards and updates that would overflow arm accumulators
+    /// or pull counters, keeping UCB1/mean statistics finite and consistent.
     pub fn update(&mut self, kernel: KernelType, reward: f32) {
         contract_pre_update!();
         let idx = kernel.to_index();
-        if idx < self.arms.len() {
-            self.arms[idx].pulls += 1;
-            self.arms[idx].total_reward += reward;
-            self.arms[idx].total_reward_sq += reward * reward;
-            self.total_pulls += 1;
+        let Some(arm) = self.arms.get_mut(idx) else {
+            return;
+        };
+        let (Some(next_pulls), Some(next_total)) =
+            (arm.pulls.checked_add(1), self.total_pulls.checked_add(1))
+        else {
+            return;
+        };
+        let next_reward = arm.total_reward + reward;
+        let next_reward_sq = arm.total_reward_sq + reward * reward;
+        if !(next_reward.is_finite() && next_reward_sq.is_finite()) {
+            return;
         }
+        arm.pulls = next_pulls;
+        arm.total_reward = next_reward;
+        arm.total_reward_sq = next_reward_sq;
+        self.total_pulls = next_total;
     }
 
     /// Get the best kernel based on empirical mean
