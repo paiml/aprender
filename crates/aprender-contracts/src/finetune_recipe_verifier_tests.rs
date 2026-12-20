@@ -261,6 +261,42 @@ fn lint_wires_finetune_recipe_verifier_live() {
         );
     }
 
+    // Non-ASCII keys, BOM prefix, and YAML-tagged metadata/kind fail closed with PV-ENT-012
+    for (name, body, needle) in [
+        (
+            "cyrillic-key.yaml",
+            format!("metadata:\n  version: \"1.0.0\"\n  k\u{0456}nd: finetune-recipe\nartifact: bad.yaml\nartifact_sha256: {bad_sha}\n"),
+            "non-ASCII metadata key",
+        ),
+        (
+            "bom-prefix.yaml",
+            format!("\u{FEFF}metadata:\n  version: \"1.0.0\"\n  kind: finetune-recipe\nartifact: bad.yaml\nartifact_sha256: {bad_sha}\n"),
+            "BOM-prefixed contract YAML",
+        ),
+        (
+            "tagged-kind.yaml",
+            format!("metadata:\n  version: \"1.0.0\"\n  kind: !x finetune-recipe\nartifact: bad.yaml\nartifact_sha256: {bad_sha}\n"),
+            "metadata.kind must be an untagged string",
+        ),
+        (
+            "tagged-meta.yaml",
+            format!("metadata: !x\n  kind: finetune-recipe\nartifact: bad.yaml\nartifact_sha256: {bad_sha}\n"),
+            "metadata must be an untagged YAML mapping",
+        ),
+    ] {
+        let p = root.join(name);
+        std::fs::write(&p, &body).expect("write");
+        let rep = run_lint(&LintConfig::new(&p, None, 0.0));
+        assert!(!rep.passed, "{name} must fail");
+        assert!(
+            rep.findings
+                .iter()
+                .any(|f| f.rule_id == "PV-ENT-012" && f.message.contains(needle)),
+            "{name}: expected `{needle}`, got {:?}",
+            rep.findings
+        );
+    }
+
     // Missing artifact: field -> fail closed PV-ENT-012
     std::fs::write(
         root.join("no-art.yaml"),

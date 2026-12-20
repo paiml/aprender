@@ -50,10 +50,22 @@ pub fn verify_finetune_recipe(content: &str) -> FinetuneRecipeReport {
 }
 
 #[rustfmt::skip]
+fn extract_contract_kind(raw: &str) -> Result<Option<String>, String> {
+    if raw.starts_with('\u{FEFF}') { return Err("BOM-prefixed contract YAML is not permitted".to_string()); }
+    let Ok(serde_yaml::Value::Mapping(root)) = serde_yaml::from_str::<serde_yaml::Value>(raw) else { return Ok(None); };
+    if root.keys().any(|k| k.as_str().is_some_and(|s| !s.is_ascii())) { return Err("non-ASCII contract key is not permitted".to_string()); }
+    let Some(meta_val) = root.get(serde_yaml::Value::String("metadata".to_string())) else { return Ok(None); };
+    let serde_yaml::Value::Mapping(meta) = meta_val else { return Err("metadata must be an untagged YAML mapping".to_string()); };
+    if meta.keys().any(|k| k.as_str().is_some_and(|s| !s.is_ascii())) { return Err("non-ASCII metadata key is not permitted".to_string()); }
+    let Some(kind_val) = meta.get(serde_yaml::Value::String("kind".to_string())) else { return Ok(None); };
+    let serde_yaml::Value::String(kind) = kind_val else { return Err("metadata.kind must be an untagged string".to_string()); };
+    if !kind.is_ascii() { return Err(format!("non-ASCII metadata.kind `{kind}` is not permitted")); }
+    Ok(Some(kind.clone()))
+}
+
+#[rustfmt::skip]
 pub(crate) fn check_contract_recipe_bytes(raw: &str, art: Result<Option<&std::path::Path>, ()>) -> Vec<String> {
-    let Ok(serde_yaml::Value::Mapping(root)) = serde_yaml::from_str::<serde_yaml::Value>(raw) else { return Vec::new(); };
-    let Some(kind) = root.get(serde_yaml::Value::String("metadata".to_string())).and_then(|m| m.as_mapping()).and_then(|m| m.get(serde_yaml::Value::String("kind".to_string()))).and_then(|v| v.as_str()) else { return Vec::new(); };
-    if !kind.is_ascii() { return vec![format!("non-ASCII metadata.kind `{kind}` is not permitted")]; }
+    let kind = match extract_contract_kind(raw) { Ok(Some(k)) => k, Ok(None) => return Vec::new(), Err(e) => return vec![e] };
     if !kind.trim().eq_ignore_ascii_case("finetune-recipe") { return Vec::new(); }
     let art_path = match art { Err(()) => return Vec::new(), Ok(None) => return vec!["finetune-recipe contract requires an `artifact:` path".to_string()], Ok(Some(p)) => p };
     match std::fs::read_to_string(art_path) {
