@@ -13,6 +13,42 @@ mod ops;
 /// AVX2 backend (256-bit SIMD for x86_64)
 pub struct Avx2Backend;
 
+#[cfg(test)]
+thread_local! {
+    static EXP_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_exp_fast_vecs() {
+    EXP_FAST_VECS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn exp_fast_vecs() -> usize {
+    EXP_FAST_VECS.with(core::cell::Cell::get)
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn exp_f32x8(x: __m256) -> __m256 {
+    let log2e = _mm256_set1_ps(std::f32::consts::LOG2_E);
+    let ln2_hi = _mm256_set1_ps(0.693_359_375);
+    let ln2_lo = _mm256_set1_ps(-2.121_944_4e-4);
+    let k = _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(_mm256_mul_ps(
+        x, log2e,
+    ));
+    let r = _mm256_sub_ps(_mm256_sub_ps(x, _mm256_mul_ps(k, ln2_hi)), _mm256_mul_ps(k, ln2_lo));
+    let mut p = _mm256_set1_ps(1.0 / 720.0);
+    p = _mm256_add_ps(_mm256_mul_ps(p, r), _mm256_set1_ps(1.0 / 120.0));
+    p = _mm256_add_ps(_mm256_mul_ps(p, r), _mm256_set1_ps(1.0 / 24.0));
+    p = _mm256_add_ps(_mm256_mul_ps(p, r), _mm256_set1_ps(1.0 / 6.0));
+    p = _mm256_add_ps(_mm256_mul_ps(p, r), _mm256_set1_ps(0.5));
+    p = _mm256_add_ps(_mm256_mul_ps(p, r), _mm256_set1_ps(1.0));
+    p = _mm256_add_ps(_mm256_mul_ps(p, r), _mm256_set1_ps(1.0));
+    let ki = _mm256_add_epi32(_mm256_cvtps_epi32(k), _mm256_set1_epi32(127));
+    _mm256_mul_ps(p, _mm256_castsi256_ps(_mm256_slli_epi32::<23>(ki)))
+}
+
 impl VectorBackend for Avx2Backend {
     #[inline]
     #[target_feature(enable = "avx2")]
@@ -312,11 +348,34 @@ impl VectorBackend for Avx2Backend {
         }
     }
 
-    // Delegate transcendental functions to scalar backend
     #[inline]
+    #[target_feature(enable = "avx2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn exp(a: &[f32], result: &mut [f32]) {
-        unsafe { super::scalar::ScalarBackend::exp(a, result) }
+        unsafe {
+            let (len, mut i) = (a.len().min(result.len()), 0);
+            let (lo, hi) = (_mm256_set1_ps(-87.0), _mm256_set1_ps(88.0));
+            while i + 8 <= len {
+                let x = _mm256_loadu_ps(a.as_ptr().add(i));
+                let ok = _mm256_and_ps(
+                    _mm256_cmp_ps::<_CMP_GE_OQ>(x, lo),
+                    _mm256_cmp_ps::<_CMP_LE_OQ>(x, hi),
+                );
+                if _mm256_movemask_ps(ok) == 0xFF {
+                    #[cfg(test)]
+                    EXP_FAST_VECS.with(|c| c.set(c.get() + 1));
+                    _mm256_storeu_ps(result.as_mut_ptr().add(i), exp_f32x8(x));
+                } else {
+                    for j in i..i + 8 {
+                        result[j] = a[j].exp();
+                    }
+                }
+                i += 8;
+            }
+            for j in i..len {
+                result[j] = a[j].exp();
+            }
+        }
     }
 
     #[inline]

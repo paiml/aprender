@@ -431,3 +431,74 @@ fn test_avx2_vs_scalar_golden_parity() {
         total_ops, max_diff
     );
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn test_avx2_exp_matches_scalar_full_range_and_tails() {
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
+    for &len in &[0usize, 1, 7, 8, 9, 15, 16, 17, 64] {
+        let a: Vec<f32> =
+            (0..len).map(|i| -87.0 + (i as f32) * (175.0 / (len.max(1) as f32))).collect();
+        let mut avx2_out = vec![f32::NAN; len];
+        let mut scalar_out = vec![0.0f32; len];
+        crate::backends::avx2::reset_exp_fast_vecs();
+        // SAFETY: AVX2 support verified above and slice lengths match.
+        unsafe {
+            Avx2Backend::exp(&a, &mut avx2_out);
+            ScalarBackend::exp(&a, &mut scalar_out);
+        }
+        assert_eq!(crate::backends::avx2::exp_fast_vecs(), len / 8);
+        for i in 0..len {
+            let (g, e) = (avx2_out[i], scalar_out[i]);
+            let rel = (g - e).abs() / e.abs().max(1e-37);
+            assert!(rel <= 2e-6, "len={len} i={i} x={}: avx2={g} scalar={e} rel={rel:.2e}", a[i]);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn test_avx2_exp_special_values_and_mixed_vector_fallback() {
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
+    // First 8 lanes exercise the pure AVX2 fast path (all within [-87, 88]);
+    // second 8 lanes mix special values (NaN, +-Inf, overflow, underflow) to exercise slow fallback.
+    let a = [
+        0.0f32,
+        1.0,
+        -1.0,
+        0.346_573_6,
+        -0.346_573_6,
+        10.0,
+        -10.0,
+        -87.0,
+        88.0,
+        100.0,
+        -100.0,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+        0.5,
+        -0.5,
+        2.0, // tail lane
+    ];
+    let mut out = vec![0.0f32; a.len()];
+    crate::backends::avx2::reset_exp_fast_vecs();
+    // SAFETY: AVX2 support verified above and slice lengths match.
+    unsafe {
+        Avx2Backend::exp(&a, &mut out);
+    }
+    assert_eq!(crate::backends::avx2::exp_fast_vecs(), 1);
+    assert_eq!(out[0], 1.0);
+    assert!((out[1] - std::f32::consts::E).abs() <= 1e-6);
+    assert!((out[2] - (-1.0f32).exp()).abs() <= 1e-6);
+    assert!(out[9].is_infinite() && out[9].is_sign_positive());
+    assert_eq!(out[10], (-100.0f32).exp());
+    assert!(out[11].is_infinite() && out[11].is_sign_positive());
+    assert_eq!(out[12], 0.0);
+    assert!(out[13].is_nan());
+    assert!((out[16] - 2.0f32.exp()).abs() <= 1e-6);
+}
