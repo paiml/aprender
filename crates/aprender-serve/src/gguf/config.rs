@@ -144,8 +144,10 @@ impl ArchConstraints {
         from_architecture_generated(arch)
     }
 
-    /// Strict contract lookup (CCG-1.1a): returns `None` for any architecture not
-    /// registered in `contracts/arch-constraints-v1.yaml` instead of falling back to LLaMA.
+    /// Strict GGUF contract lookup (CCG-1.1a): returns `None` for any GGUF
+    /// `general.architecture` not registered in `contracts/arch-constraints-v1.yaml`
+    /// (`GGUFConfig::from_gguf` / `GGUFTransformer::from_gguf`; `from_apr` and
+    /// `from_safetensors_config` use `from_architecture` separately).
     #[must_use]
     pub fn try_from_architecture(arch: &str) -> Option<Self> {
         if super::arch_registry::is_known_gguf_architecture(arch) {

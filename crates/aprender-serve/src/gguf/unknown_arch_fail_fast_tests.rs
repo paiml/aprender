@@ -80,81 +80,151 @@ fn f_ccg_101_unknown_architecture_fails_closed_in_config_and_transformer_loader(
     }
 }
 
+fn assert_family(
+    arch: &str,
+    norm: NormType,
+    act: Activation,
+    pos: PositionalEncoding,
+    mlp: MlpType,
+    has_bias: bool,
+    eps: f32,
+) -> GGUFConfig {
+    let cfg = GGUFConfig::from_gguf(&synthetic_model(arch)).expect(arch);
+    assert_eq!(cfg.architecture, arch);
+    assert_eq!(cfg.constraints.norm_type, norm, "{arch} norm_type");
+    assert_eq!(cfg.constraints.activation, act, "{arch} activation");
+    assert_eq!(cfg.constraints.positional_encoding, pos, "{arch} pos_enc");
+    assert_eq!(cfg.constraints.mlp_type, mlp, "{arch} mlp_type");
+    assert_eq!(cfg.constraints.has_bias, has_bias, "{arch} has_bias");
+    assert!(
+        (cfg.eps - eps).abs() < 1e-12,
+        "{arch} eps={} expected {eps}",
+        cfg.eps
+    );
+    cfg
+}
+
 #[test]
 fn known_architectures_and_aliases_resolve_contract_constraints() {
-    // Pin absolute literal constraint values on every major family & alias group
-    // (never compare try_from_architecture to itself).
-    let llama_cfg = GGUFConfig::from_gguf(&synthetic_model("llama")).expect("llama");
-    assert_eq!(llama_cfg.architecture, "llama");
-    assert_eq!(llama_cfg.constraints.norm_type, NormType::RmsNorm);
-    assert_eq!(llama_cfg.constraints.activation, Activation::Silu);
-    assert_eq!(
-        llama_cfg.constraints.positional_encoding,
-        PositionalEncoding::Rope
-    );
-    assert_eq!(llama_cfg.constraints.mlp_type, MlpType::SwiGlu);
-    assert!(!llama_cfg.constraints.has_bias);
-    assert!(!llama_cfg.constraints.has_qk_norm);
-    assert!((llama_cfg.eps - 1e-5).abs() < 1e-12);
+    // Pin absolute literal constraint values (norm, activation, pos_enc, mlp, has_bias, eps)
+    // across every major family & alias group from contracts/arch-constraints-v1.yaml.
+    for arch in [
+        "llama",
+        "mistral",
+        "yi",
+        "yi-coder",
+        "granite",
+        "granite-code",
+        "olmo",
+        "olmo2",
+    ] {
+        let cfg = assert_family(
+            arch,
+            NormType::RmsNorm,
+            Activation::Silu,
+            PositionalEncoding::Rope,
+            MlpType::SwiGlu,
+            false,
+            1e-5,
+        );
+        assert!(!cfg.constraints.has_qk_norm, "{arch} has_qk_norm");
+    }
+
+    for arch in ["gemma", "gemma2"] {
+        assert_family(
+            arch,
+            NormType::RmsNorm,
+            Activation::Gelu,
+            PositionalEncoding::Rope,
+            MlpType::GatedMlp,
+            false,
+            1e-6,
+        );
+    }
 
     for arch in ["qwen", "qwen2", "qwen2.5"] {
-        let cfg = GGUFConfig::from_gguf(&synthetic_model(arch)).expect(arch);
-        assert_eq!(cfg.architecture, arch);
-        assert!(cfg.constraints.has_bias, "{arch} must have QKV bias");
-        assert!((cfg.eps - 1e-6).abs() < 1e-12, "{arch} eps");
+        assert_family(
+            arch,
+            NormType::RmsNorm,
+            Activation::Silu,
+            PositionalEncoding::Rope,
+            MlpType::SwiGlu,
+            true,
+            1e-6,
+        );
     }
 
     for arch in ["qwen3_moe", "qwen3moe", "qwen3_5moe"] {
-        let cfg = GGUFConfig::from_gguf(&synthetic_model(arch)).expect(arch);
+        let cfg = assert_family(
+            arch,
+            NormType::RmsNorm,
+            Activation::Silu,
+            PositionalEncoding::Rope,
+            MlpType::SwiGlu,
+            false,
+            1e-6,
+        );
         assert!(cfg.constraints.has_qk_norm, "{arch} must have QK norm");
         assert!(cfg.constraints.is_moe, "{arch} must be MoE");
-        assert!((cfg.eps - 1e-6).abs() < 1e-12, "{arch} eps");
     }
 
-    for arch in ["qwen35", "qwen3_5"] {
-        let cfg = GGUFConfig::from_gguf(&synthetic_model(arch)).expect(arch);
-        assert_eq!(cfg.constraints.norm_type, NormType::RmsNorm);
-        assert!(!cfg.constraints.has_bias);
-        assert!((cfg.eps - 1e-6).abs() < 1e-12, "{arch} eps");
+    for arch in ["qwen35", "qwen3_5", "deepseek", "deepseek2"] {
+        assert_family(
+            arch,
+            NormType::RmsNorm,
+            Activation::Silu,
+            PositionalEncoding::Rope,
+            MlpType::SwiGlu,
+            false,
+            1e-6,
+        );
     }
 
-    for arch in ["deepseek", "deepseek2"] {
-        let cfg = GGUFConfig::from_gguf(&synthetic_model(arch)).expect(arch);
-        assert_eq!(cfg.constraints.norm_type, NormType::RmsNorm);
-        assert!((cfg.eps - 1e-6).abs() < 1e-12, "{arch} eps");
-    }
-
-    let falcon = GGUFConfig::from_gguf(&synthetic_model("falcon")).expect("falcon");
-    assert_eq!(falcon.constraints.norm_type, NormType::LayerNorm);
-    assert_eq!(
-        falcon.constraints.positional_encoding,
-        PositionalEncoding::Alibi
+    assert_family(
+        "falcon",
+        NormType::LayerNorm,
+        Activation::Gelu,
+        PositionalEncoding::Alibi,
+        MlpType::GeluMlp,
+        true,
+        1e-5,
     );
-    assert!(falcon.constraints.has_bias);
-
-    let falcon7b = GGUFConfig::from_gguf(&synthetic_model("falcon-7b")).expect("falcon-7b");
-    assert_eq!(falcon7b.constraints.norm_type, NormType::LayerNorm);
-    assert_eq!(falcon7b.constraints.activation, Activation::Gelu);
-    assert_eq!(falcon7b.constraints.mlp_type, MlpType::GeluMlp);
-    assert!(falcon7b.constraints.has_bias);
-
-    let stable = GGUFConfig::from_gguf(&synthetic_model("stable-lm")).expect("stable-lm");
-    assert_eq!(stable.constraints.norm_type, NormType::LayerNorm);
-    assert_eq!(stable.constraints.activation, Activation::Silu);
-    assert_eq!(stable.constraints.mlp_type, MlpType::SwiGlu);
-    assert!(stable.constraints.has_bias);
-
-    let rwkv = GGUFConfig::from_gguf(&synthetic_model("rwkv")).expect("rwkv");
-    assert_eq!(rwkv.constraints.norm_type, NormType::LayerNorm);
-    assert_eq!(
-        rwkv.constraints.positional_encoding,
-        PositionalEncoding::None
+    assert_family(
+        "falcon-7b",
+        NormType::LayerNorm,
+        Activation::Gelu,
+        PositionalEncoding::Rope,
+        MlpType::GeluMlp,
+        true,
+        1e-5,
     );
-    assert!(!rwkv.constraints.has_bias);
-
-    let gpt2 = GGUFConfig::from_gguf(&synthetic_model("gpt2")).expect("gpt2");
-    assert_eq!(gpt2.constraints.norm_type, NormType::LayerNorm);
-    assert!(gpt2.constraints.has_bias);
+    assert_family(
+        "stable-lm",
+        NormType::LayerNorm,
+        Activation::Silu,
+        PositionalEncoding::Rope,
+        MlpType::SwiGlu,
+        true,
+        1e-5,
+    );
+    assert_family(
+        "rwkv",
+        NormType::LayerNorm,
+        Activation::Gelu,
+        PositionalEncoding::None,
+        MlpType::GeluMlp,
+        false,
+        1e-5,
+    );
+    assert_family(
+        "gpt2",
+        NormType::LayerNorm,
+        Activation::Gelu,
+        PositionalEncoding::Absolute,
+        MlpType::GeluMlp,
+        true,
+        1e-5,
+    );
 }
 
 fn yaml_arch_section(text: &str) -> Vec<&str> {
