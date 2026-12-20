@@ -1358,6 +1358,13 @@ jobs:
         with:
           fetch-depth: 1
       - name: Run serve + Hub canary self-test and live check
+        env:
+          CANARY_MODEL_PATH: ${{ vars.APR_DECODE_GGUF || '/home/noah/models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf' }}
         run: |
+          set -euo pipefail
           bash scripts/nightly_serve_and_hub_canary.sh --self-test
-          bash scripts/nightly_serve_and_hub_canary.sh --model "${CANARY_MODEL_PATH:-models/qwen2.5-1.5b.gguf}" --out "${RUNNER_TEMP:-/mnt/nvme-raid0/tmp}/serve-hub-out"
+          [ -f "$CANARY_MODEL_PATH" ] || { echo "::error::missing provisioned model: $CANARY_MODEL_PATH"; exit 1; }
+          APR_BIN="${APR_BIN:-$(command -v apr || echo "${GITHUB_WORKSPACE}/target/release/apr")}"
+          [ -x "$APR_BIN" ] || { cargo build --release -p apr-cli --bin apr --features cuda && APR_BIN="${GITHUB_WORKSPACE}/target/release/apr"; }
+          [ -x "$APR_BIN" ] || { echo "::error::missing apr binary: $APR_BIN"; exit 1; }
+          APR_BIN="$APR_BIN" bash scripts/nightly_serve_and_hub_canary.sh --model "$CANARY_MODEL_PATH" --out "${RUNNER_TEMP:-/mnt/nvme-raid0/tmp}/serve-hub-out"
