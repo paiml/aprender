@@ -1078,7 +1078,7 @@ fn labels_eq(got: &Labels, want: &[&str]) -> bool {
 
 /// Labels that discriminate a self-hosted runner from the bare default pool (aprender#2269). GitHub adds
 /// self-hosted, Linux, X64, ARM64 and macOS to every runner, so a job naming only those lands on any of them.
-const DISCRIM: [&str; 18] = [
+const DISCRIM: [&str; 19] = [
     "clean-room",
     "cuda",
     "gpu",
@@ -1095,6 +1095,7 @@ const DISCRIM: [&str; 18] = [
     "kfocus",
     "mq",
     "tier2",
+    "ci",
     "pr-x64",
     "burst-x64",
 ];
@@ -3427,6 +3428,23 @@ mod agy12_tests {
         );
         let all = all_paths("contains('Pull_Request', 'request')", "push").expect("parses");
         assert!(all.iter().all(truthy), "{all:?}");
+    }
+
+    #[test]
+    fn ci_capability_label_is_discriminating_on_pull_request() {
+        let cx = FileCtx {
+            wf: "ci.yml",
+            triggers: &[],
+            pr_events: vec!["pull_request"],
+            release_file: false,
+            choices: BTreeMap::new(),
+        };
+        let ro: Value = serde_yaml::from_str("[self-hosted, ci]").expect("yaml");
+        let fails = discrim_fails(&cx, "pr-fast", "", &ro, &Ok(None));
+        assert!(
+            fails.is_empty(),
+            "removing \"ci\" from DISCRIM must fail this test: {fails:?}"
+        );
     }
 
     fn all_paths(src: &str, event: &str) -> Result<Vec<V>, String> {
