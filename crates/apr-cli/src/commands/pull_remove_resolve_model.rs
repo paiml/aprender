@@ -45,24 +45,19 @@ pub(crate) fn is_explicit_file_ref(model_ref: &str) -> bool {
     bare.split('/').filter(|s| !s.is_empty()).count() >= 3
 }
 
-fn remove_recorded_explicit_file(fetcher: &ModelFetcher, model_ref: &str) -> Result<Option<std::path::PathBuf>> {
+fn resolve_recorded_explicit_file(fetcher: &ModelFetcher, model_ref: &str) -> Option<std::path::PathBuf> {
     let (raw, norm) = (cache_stem_for_ref(model_ref), cache_stem_for_ref(&normalize_hf_uri(model_ref)));
     let as_path = Path::new(model_ref);
     let matches: Vec<_> = fetcher
         .list()
         .into_iter()
         .map(|m| m.path)
-        .filter(|p| p == as_path || p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s == raw || s == norm))
+        .filter(|p| {
+            ModelFetcher::paths_match(p, as_path)
+                || p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s == raw || s == norm)
+        })
         .collect();
-    if matches.len() != 1 {
-        return Ok(None);
-    }
-    let path = matches[0].clone();
-    if path.exists() {
-        std::fs::remove_file(&path)
-            .map_err(|e| CliError::ValidationFailed(format!("Failed to remove {}: {e}", path.display())))?;
-    }
-    Ok(Some(path))
+    (matches.len() == 1).then(|| matches[0].clone())
 }
 
 pub(crate) fn remove_in_cache_dir(cache_dir: &Path, model_ref: &str, json: bool) -> Result<()> {
@@ -80,19 +75,27 @@ pub(crate) fn remove_in_cache_dir(cache_dir: &Path, model_ref: &str, json: bool)
         return Ok(());
     }
 
-    let removed_path = match remove_from_cache_dir(fetcher.cache_dir(), model_ref)? {
+    let target = match resolve_single_cached_file(fetcher.cache_dir(), model_ref)? {
         Some(p) => Some(p),
-        None if is_explicit_file_ref(model_ref) => remove_recorded_explicit_file(&fetcher, model_ref)?,
+        None if is_explicit_file_ref(model_ref) => resolve_recorded_explicit_file(&fetcher, model_ref),
         None => None,
     };
-    if let Some(path) = removed_path {
-        let _record_dropped = fetcher
+    if let Some(path) = target {
+        // Persist manifest update BEFORE unlinking so a save error never leaves a dangling record.
+        let record_dropped = fetcher
             .remove_entry_by_path(&path)
             .map_err(|e| CliError::ValidationFailed(format!("Failed to update model manifest: {e}")))?;
+        if path.exists() {
+            std::fs::remove_file(&path)
+                .map_err(|e| CliError::ValidationFailed(format!("Failed to remove {}: {e}", path.display())))?;
+        }
         if let Some(out) = remove_stdout(model_ref, true, json) {
             println!("{out}");
             if !json {
                 println!("  Path: {}", path.display());
+                if !record_dropped {
+                    println!("  Note: removed unrecorded cache file");
+                }
             }
         }
         return Ok(());
@@ -158,17 +161,11 @@ fn resolve_cached_model_files(cache_dir: &Path, model_ref: &str) -> Vec<std::pat
 /// `Ok(None)` means nothing in the cache directory answers to that name — the
 /// caller turns that into GH-601's non-zero "not found". An ambiguous reference
 /// (same stem, several formats) is an error and deletes nothing.
-fn remove_from_cache_dir(cache_dir: &Path, model_ref: &str) -> Result<Option<std::path::PathBuf>> {
+fn resolve_single_cached_file(cache_dir: &Path, model_ref: &str) -> Result<Option<std::path::PathBuf>> {
     let mut matches = resolve_cached_model_files(cache_dir, model_ref);
     match matches.len() {
         0 => Ok(None),
-        1 => {
-            let path = matches.remove(0);
-            std::fs::remove_file(&path).map_err(|e| {
-                CliError::ValidationFailed(format!("Failed to remove {}: {e}", path.display()))
-            })?;
-            Ok(Some(path))
-        }
+        1 => Ok(Some(matches.remove(0))),
         _ => {
             matches.sort();
             let candidates = matches
@@ -182,6 +179,16 @@ fn remove_from_cache_dir(cache_dir: &Path, model_ref: &str) -> Result<Option<std
             )))
         }
     }
+}
+
+fn remove_from_cache_dir(cache_dir: &Path, model_ref: &str) -> Result<Option<std::path::PathBuf>> {
+    let Some(path) = resolve_single_cached_file(cache_dir, model_ref)? else {
+        return Ok(None);
+    };
+    std::fs::remove_file(&path).map_err(|e| {
+        CliError::ValidationFailed(format!("Failed to remove {}: {e}", path.display()))
+    })?;
+    Ok(Some(path))
 }
 
 /// Resolve a model reference to a local path (for run/serve commands)
