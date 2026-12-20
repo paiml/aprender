@@ -226,4 +226,26 @@ fn cli_axioms_emits_and_enforces_trusted_attr_axioms() {
         0,
         "ledgered #[trusted] must pass pv axioms --check"
     );
+
+    // Mutating only `audit` (or `reason`) on an already-ledgered fn MUST fail --check
+    // (kills omitting detail from canonical_axiom_key for TrustedAttr).
+    std::fs::write(
+        cdir.join("src/lib.rs"),
+        "#[provable_contracts_macros::trusted(reason = \"audited FFI\", audit = \"PMAT-9999\")]\n\
+         pub fn tcb_boundary() -> i32 { 1 }\n",
+    )
+    .unwrap();
+    assert_eq!(
+        run_cli_code([
+            "pv",
+            "axioms",
+            "--workspace",
+            ws.path().to_str().unwrap(),
+            "--check",
+            "--baseline",
+            base_path.to_str().unwrap(),
+        ]),
+        1,
+        "changing audit/reason on a ledgered #[trusted] fn must fail pv axioms --check"
+    );
 }

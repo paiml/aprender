@@ -140,12 +140,8 @@ impl AstAxiomVisitor<'_> {
         if let Some(tok) = unsafety { let safe = has_preceding_safety_comment(&self.lines, tok.span().start().line); self.push(sym, AxiomKind::UnsafeFn, Some(safe), String::new()); }
     }
     fn scan_macro_group(&mut self, prev: Option<&str>, g: &proc_macro2::Group) {
-        if matches!(prev, Some("#" | "#!")) && g.delimiter() == proc_macro2::Delimiter::Bracket {
-            if let Ok(meta) = syn::parse2::<syn::Meta>(g.stream()) {
-                let mut found = Vec::new();
-                collect_trusted_meta(&meta, &mut found);
-                for d in found { self.push(self.symbol(), AxiomKind::TrustedAttr, None, d); }
-            }
+        if g.delimiter() == proc_macro2::Delimiter::Parenthesis && prev.is_some_and(|p| p.strip_prefix("r#").unwrap_or(p) == "trusted") {
+            if let Some(d) = parse_trusted_meta_list(g.stream()) { self.push(self.symbol(), AxiomKind::TrustedAttr, None, d); }
         }
         self.scan_macro_tokens(g.stream());
     }
@@ -163,8 +159,6 @@ impl AstAxiomVisitor<'_> {
         for tt in ts {
             match tt {
                 proc_macro2::TokenTree::Group(g) => { self.scan_macro_group(prev.as_deref(), &g); prev = None; }
-                proc_macro2::TokenTree::Punct(p) if p.as_char() == '#' => { prev = Some("#".into()); }
-                proc_macro2::TokenTree::Punct(p) if p.as_char() == '!' && prev.as_deref() == Some("#") => { prev = Some("#!".into()); }
                 proc_macro2::TokenTree::Punct(p) if matches!(p.as_char(), ':' | '<' | '>') => {}
                 proc_macro2::TokenTree::Ident(id) => { prev = Some(self.scan_macro_ident(&id, prev.as_deref())); }
                 _ => { prev = None; }

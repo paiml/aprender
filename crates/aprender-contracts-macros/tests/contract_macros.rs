@@ -752,6 +752,11 @@ fn test_trusted_proc_macro_end_to_end_via_rustc() {
             "invalid `audit` id `PMAT-0`",
         ),
         (
+            "leading-zero audit",
+            "#[provable_contracts_macros::trusted(reason = \"ok\", audit = \"PMAT-01\")]\npub fn f() {}\n",
+            "invalid `audit` id `PMAT-01`",
+        ),
+        (
             "stacked trusted",
             "#[provable_contracts_macros::trusted(reason = \"a\", audit = \"PMAT-1\")]\n#[provable_contracts_macros::trusted(reason = \"b\", audit = \"PMAT-2\")]\npub fn f() {}\n",
             "duplicate #[trusted] attribute on function",

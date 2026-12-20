@@ -421,8 +421,15 @@ fn raw_trusted() {}
 #[cfg_attr(all(), doc = "trusted (reason = a audit = b)")]
 fn forged_doc_attr() {}
 
-fn forged_macro_call() {
-    noop!(trusted(reason = "x", audit = "PMAT-1"));
+fn macro_fragment_attr() {
+    with_attr!(trusted(reason = "meta fragment", audit = "PMAT-17"), fn hidden() {});
+}
+
+macro_rules! emit_dollar_crate_trusted {
+    () => {
+        #[$crate::trusted(reason = "dollar crate", audit = "PMAT-18")]
+        fn generated() {}
+    };
 }
 
 fn macro_wrapper() {
@@ -440,6 +447,8 @@ fn macro_wrapper() {
         ("raw_cfg_trusted", "PMAT-13"),
         ("multi_attr_trusted", "PMAT-14"),
         ("raw_trusted", "PMAT-11"),
+        ("macro_fragment_attr", "PMAT-17"),
+        ("file", "PMAT-18"),
         ("macro_wrapper", "PMAT-99"),
         ("macro_wrapper", "PMAT-15"),
         ("macro_wrapper", "PMAT-16"),
@@ -460,7 +469,6 @@ fn macro_wrapper() {
         "audit_only",
         "spoof_reason_audit",
         "forged_doc_attr",
-        "forged_macro_call",
     ] {
         assert!(
             !res.entries

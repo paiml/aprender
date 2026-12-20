@@ -13,7 +13,10 @@ pub fn axiom(name: &str) -> String { format!("{ONT_BASE}axiom/{name}") }
 /// Canonical line-number-free key `(crate, rel_path, symbol, kind)` for baseline ratchets.
 #[must_use]
 #[rustfmt::skip]
-pub fn canonical_axiom_key(e: &AxiomEntry) -> String { format!("{}\t{}\t{}\t{}", e.key.crate_name, e.key.rel_path, e.key.symbol, e.key.kind.as_str()) }
+pub fn canonical_axiom_key(e: &AxiomEntry) -> String {
+    if e.key.kind == crate::axioms::AxiomKind::TrustedAttr { format!("{}\t{}\t{}\t{}\t{}", e.key.crate_name, e.key.rel_path, e.key.symbol, e.key.kind.as_str(), e.detail.replace(['\n', '\r', '\t'], " ")) }
+    else { format!("{}\t{}\t{}\t{}", e.key.crate_name, e.key.rel_path, e.key.symbol, e.key.kind.as_str()) }
+}
 #[rustfmt::skip]
 fn entry_iri(e: &AxiomEntry, occ: usize) -> String { let mut h = Sha256::new(); h.update(canonical_axiom_key(e).as_bytes()); h.update(b"\0"); h.update((e.detail.len() as u64).to_le_bytes()); h.update(e.detail.as_bytes()); h.update(b"\0"); h.update((occ as u64).to_le_bytes()); format!("{ONT_BASE}axiom/entry/{:x}", h.finalize()) }
 /// Convert an [`AxiomScanResult`] into a deterministic, zero-blank-node RDF [`Graph`].
