@@ -180,6 +180,7 @@ fn dispatch_analysis_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             draft_model,
             concurrent,
             simulated,
+            temperature,
         } => dispatch_cbtop(
             model.as_deref(),
             attach.as_deref(),
@@ -197,6 +198,7 @@ fn dispatch_analysis_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             draft_model.as_deref(),
             *concurrent,
             *simulated,
+            *temperature,
         ),
 
         // GH-876 Milestone 1: Probar is now a subcommand container (`apr test` / deprecated `apr probar`).

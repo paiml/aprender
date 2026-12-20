@@ -213,6 +213,7 @@
                 draft_model,
                 concurrent,
                 simulated,
+                temperature,
             }) => {
                 assert!(model.is_none());
                 assert!(attach.is_none());
@@ -230,6 +231,7 @@
                 assert!(draft_model.is_none());
                 assert_eq!(concurrent, 1);
                 assert!(!simulated);
+                assert_eq!(temperature, 0.0);
             }
             _ => panic!("Expected Cbtop command"),
         }

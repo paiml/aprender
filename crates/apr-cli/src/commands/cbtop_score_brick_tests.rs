@@ -90,3 +90,97 @@ fn score_to_grade_boundaries() {
         assert_eq!(score_to_grade(s), g, "score {s}");
     }
 }
+
+#[test]
+fn test_ccg_20a_cbtop_temperature_cli_and_gen_config() {
+    use clap::Parser;
+    let cli = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            crate::Cli::try_parse_from(["apr", "cbtop", "--speculative", "--temperature", "0.7"])
+        })
+        .expect("spawn")
+        .join()
+        .expect("join")
+        .expect("parse cbtop --temperature 0.7");
+    match *cli.command {
+        crate::Commands::Extended(crate::ExtendedCommands::Cbtop {
+            speculative,
+            temperature,
+            ..
+        }) => {
+            assert!(speculative);
+            assert!((temperature - 0.7).abs() < 1e-6);
+        }
+        _ => panic!("Expected Cbtop command"),
+    }
+    // Invalid --temperature must fail closed in cbtop::run() even without --speculative.
+    for bad_t in [f32::NAN, f32::INFINITY, -0.1, 9e-7, 100.1] {
+        let err = run(CbtopConfig {
+            temperature: bad_t,
+            iterations: 1,
+            ..Default::default()
+        })
+        .expect_err("bad temperature must fail closed");
+        assert!(
+            err.to_string().contains("invalid --temperature:"),
+            "bad_t={bad_t}: {err}"
+        );
+    }
+    // TUI, --simulated, and --concurrent > 1 must fail closed when --temperature > 0.
+    let mode_msg = "cbtop --temperature > 0 needs --headless/non-simulated/c=1";
+    for bad_cfg in [
+        CbtopConfig {
+            headless: false,
+            temperature: 0.7,
+            iterations: 1,
+            ..Default::default()
+        },
+        CbtopConfig {
+            headless: true,
+            simulated: true,
+            temperature: 0.7,
+            iterations: 1,
+            ..Default::default()
+        },
+        CbtopConfig {
+            headless: true,
+            concurrent: 4,
+            temperature: 0.7,
+            iterations: 1,
+            ..Default::default()
+        },
+    ] {
+        let bad =
+            run(bad_cfg).expect_err("non-headless/simulated/concurrent with temp>0 must fail");
+        assert!(
+            bad.to_string().contains(mode_msg),
+            "unexpected error: {bad}"
+        );
+    }
+    // Pin inclusive bounds [1e-6, 100.0] in cbtop::run() (kills ..= -> .. and 1e-6 bound mutants).
+    for ok_t in [1e-6_f32, 100.0_f32] {
+        let err = run(CbtopConfig {
+            headless: true,
+            simulated: false,
+            concurrent: 1,
+            temperature: ok_t,
+            iterations: 1,
+            ..Default::default()
+        })
+        .expect_err("headless without model_path must fail later");
+        let msg = err.to_string();
+        assert!(!msg.contains("invalid --temperature"), "ok_t={ok_t}: {msg}");
+        assert!(!msg.contains("needs --headless"), "ok_t={ok_t}: {msg}");
+    }
+    #[cfg(feature = "inference")]
+    {
+        let g0 = cbtop_gen_config(&CbtopConfig::default());
+        assert_eq!((g0.temperature, g0.top_k, g0.top_p), (0.0, 1, 1.0));
+        let g7 = cbtop_gen_config(&CbtopConfig {
+            temperature: 0.7,
+            ..Default::default()
+        });
+        assert_eq!((g7.temperature, g7.top_k, g7.top_p), (0.7, 0, 1.0));
+    }
+}

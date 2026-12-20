@@ -14,7 +14,7 @@
 use std::time::{Duration, Instant};
 
 use super::{OwnedQuantizedKVCache, OwnedQuantizedModelCuda, QuantizedGenerateConfig};
-use crate::error::{RealizarError, Result};
+use crate::error::{RealizarError::InvalidConfiguration as InvCfg, Result};
 use crate::gguf::GGUFConfig;
 
 /// A CPU-side KV cache paired with the row width it was allocated with.
@@ -70,17 +70,25 @@ struct SpecState {
     position: usize,
     last_token: u32,
     stats: SpecStats,
+    rng_state: u64,
 }
 
 impl SpecState {
     /// Start decoding from the last prompt token. `prompt` must be non-empty.
-    fn from_prompt(prompt: &[u32]) -> Self {
+    fn from_prompt(prompt: &[u32], seed: u64) -> Self {
         Self {
             tokens: prompt.to_vec(),
             position: prompt.len() - 1,
             last_token: prompt[prompt.len() - 1],
             stats: SpecStats::default(),
+            rng_state: seed ^ 0x9E37_79B9_7F4A_7C15,
         }
+    }
+
+    fn next_u(&mut self) -> f32 {
+        let s = self.rng_state.wrapping_mul(6364136223846793005);
+        self.rng_state = s.wrapping_add(1442695040888963407);
+        ((self.rng_state >> 40) as f32) / 16_777_216.0
     }
 
     fn advance(&mut self, num_accepted: usize) {
@@ -88,6 +96,54 @@ impl SpecState {
         self.position += num_accepted;
         self.last_token = *self.tokens.last().unwrap_or(&0);
     }
+}
+
+fn validate_spec_config(c: &QuantizedGenerateConfig) -> Result<()> {
+    let (t, r) = (c.temperature, 1e-6..=100.0);
+    let ok = t == 0.0 || (t.is_finite() && r.contains(&t) && c.top_k == 0 && c.top_p == 1.0);
+    ok.then_some(())
+        .ok_or_else(|| InvCfg(format!("bad spec config: t={t}")))
+}
+
+fn softmax_temp(logits: &[f32], temp: f32) -> Result<Vec<f32>> {
+    if logits.is_empty() || logits.iter().any(|x| x.is_nan() || *x == f32::INFINITY) {
+        return Err(InvCfg("invalid logits".into()));
+    }
+    let m = logits
+        .iter()
+        .fold(f32::NEG_INFINITY, |a, &x| a.max(x / temp));
+    let p: Vec<f32> = logits.iter().map(|&x| (x / temp - m).exp()).collect();
+    let s: f32 = p.iter().sum();
+    let ok = s > 0.0 && s.is_finite();
+    ok.then(|| p.into_iter().map(|v| v / s).collect())
+        .ok_or_else(|| InvCfg("degenerate softmax".into()))
+}
+
+fn sample_cdf(probs: &[f32], u: f32) -> u32 {
+    let (t, mut c, mut last) = (u.clamp(0.0, 1.0 - f32::EPSILON), 0.0f32, 0usize);
+    for (i, &v) in probs.iter().enumerate() {
+        last = if v > 0.0 { i } else { last };
+        c += v;
+        if t < c {
+            return i as u32;
+        }
+    }
+    last as u32
+}
+
+fn verify_pos(d: u32, ql: &[f32], dp: &[f32], t: f32, u: (f32, f32)) -> Result<(bool, u32)> {
+    let at = |s: &[f32], i: usize| s.get(i).copied().unwrap_or(0.0);
+    let q = softmax_temp(ql, t)?;
+    let (qx, px) = (at(&q, d as usize), at(dp, d as usize));
+    let acc = if px <= 0.0 { 1.0 } else { (qx / px).min(1.0) };
+    if u.0.clamp(0.0, 1.0 - f32::EPSILON) < acc {
+        return Ok((true, d));
+    }
+    let r: Vec<f32> = (0..q.len()).map(|i| (q[i] - at(dp, i)).max(0.0)).collect();
+    let s: f32 = r.iter().sum();
+    let rn: Vec<f32> = r.into_iter().map(|v| v / s).collect();
+    let src = if s > 0.0 && s.is_finite() { &rn } else { &q };
+    Ok((false, sample_cdf(src, u.1)))
 }
 
 /// Input token fed at verify/draft step `i`: the previous draft, or `last_token` at `i == 0`.
@@ -140,207 +196,123 @@ fn report_speculative(
     eprintln!("[{tag}] {}: {}", labels.batches, stats.batches);
 }
 
+trait SpecBackend {
+    fn snapshot(&self) -> usize;
+    fn fwd_id(&mut self, tok: u32, pos: usize) -> Result<u32>;
+    fn fwd_logits(&mut self, tok: u32, pos: usize) -> Result<Vec<f32>>;
+    fn rollback(&mut self, len: usize);
+}
+
+struct CudaSpec<'a>(&'a mut OwnedQuantizedModelCuda, &'a mut SpecCache);
+
+impl SpecBackend for CudaSpec<'_> {
+    fn snapshot(&self) -> usize {
+        self.1.snapshot()
+    }
+    fn fwd_id(&mut self, t: u32, p: usize) -> Result<u32> {
+        self.0
+            .forward_gpu_resident_to_token_id(t, &mut self.1.cache, p)
+    }
+    fn fwd_logits(&mut self, tok: u32, pos: usize) -> Result<Vec<f32>> {
+        self.0.forward_gpu_resident(tok, &mut self.1.cache, pos)
+    }
+    fn rollback(&mut self, len: usize) {
+        self.1.rollback(len);
+        self.0.executor.rollback_kv_cache_gpu(len);
+    }
+}
+
+impl SpecState {
+    fn draft_round(
+        &mut self,
+        be: &mut dyn SpecBackend,
+        c: &QuantizedGenerateConfig,
+        k: usize,
+    ) -> Result<(Vec<u32>, Vec<Vec<f32>>)> {
+        let (mut drafts, mut probs) = (Vec::with_capacity(k), Vec::new());
+        let (t, snap) = (c.temperature, be.snapshot());
+        for i in 0..k {
+            let input = *drafts.last().unwrap_or(&self.last_token);
+            let tok = if t == 0.0 {
+                be.fwd_id(input, self.position + i)?
+            } else {
+                probs.push(softmax_temp(&be.fwd_logits(input, self.position + i)?, t)?);
+                probs.last().map_or(0, |p| sample_cdf(p, self.next_u()))
+            };
+            if c.stop_tokens.contains(&tok) {
+                self.tokens.extend((i == 0).then_some(tok));
+                break;
+            }
+            drafts.push(tok);
+        }
+        be.rollback(snap);
+        Ok((drafts, probs))
+    }
+    fn run_step<'a>(
+        &mut self,
+        tgt: &mut (dyn SpecBackend + 'a),
+        mut dft: Option<&mut (dyn SpecBackend + 'a)>,
+        cfg: &QuantizedGenerateConfig,
+        k: usize,
+    ) -> Result<bool> {
+        let (ts, ds) = (tgt.snapshot(), dft.as_ref().map_or(0, |d| d.snapshot()));
+        let (drafts, probs) = match dft.as_mut() {
+            Some(d) => self.draft_round(&mut **d, cfg, k)?,
+            None => self.draft_round(&mut *tgt, cfg, k)?,
+        };
+        if drafts.is_empty() {
+            return Ok(false);
+        }
+        self.stats.drafts += drafts.len();
+        let (mut num_accepted, mut hit_stop, temp) = (0usize, false, cfg.temperature);
+        for (i, &tok) in drafts.iter().enumerate() {
+            let (input, pos) = (step_input(&drafts, i, self.last_token), self.position + i);
+            let (ok, verified) = if temp == 0.0 {
+                let v = tgt.fwd_id(input, pos)?;
+                (v == tok, v)
+            } else {
+                let dp = probs.get(i).map_or(&[][..], Vec::as_slice);
+                verify_pos(
+                    tok,
+                    &tgt.fwd_logits(input, pos)?,
+                    dp,
+                    temp,
+                    (self.next_u(), self.next_u()),
+                )?
+            };
+            self.tokens.push(verified);
+            if ok || !cfg.stop_tokens.contains(&verified) {
+                if let Some(d) = dft.as_mut() {
+                    d.fwd_logits(input, pos)?;
+                }
+                num_accepted += 1;
+            } else {
+                hit_stop = true;
+            }
+            if !ok {
+                break;
+            }
+        }
+        self.stats.batches += 1;
+        self.advance(num_accepted);
+        tgt.rollback(ts + num_accepted);
+        if let Some(d) = dft {
+            d.rollback(ds + num_accepted);
+        }
+        Ok(!hit_stop)
+    }
+}
+
 impl OwnedQuantizedModelCuda {
     fn require_gpu_resident(&self, operation: &str, reason: &str) -> Result<()> {
         if self.supports_gpu_resident() {
             Ok(())
         } else {
-            Err(RealizarError::UnsupportedOperation {
+            Err(crate::error::RealizarError::UnsupportedOperation {
                 operation: operation.to_string(),
                 reason: reason.to_string(),
             })
         }
-    }
-
-    /// Roll back both the CPU cache and this model's GPU KV cache to `len`.
-    fn rollback_spec_cache(&mut self, sc: &mut SpecCache, len: usize) {
-        sc.rollback(len);
-        self.executor.rollback_kv_cache_gpu(len);
-    }
-
-    /// Draft up to `k` tokens greedily from `state.last_token`.
-    ///
-    /// A stop token ends drafting; if it is the very first draft it is pushed
-    /// to `state.tokens` (and an empty draft list is returned).
-    fn draft_greedy(
-        &mut self,
-        cache: &mut OwnedQuantizedKVCache,
-        state: &mut SpecState,
-        stop_tokens: &[u32],
-        k: usize,
-    ) -> Result<Vec<u32>> {
-        let mut drafts = Vec::with_capacity(k);
-        for i in 0..k {
-            let input = *drafts.last().unwrap_or(&state.last_token);
-            let draft = self.forward_gpu_resident_to_token_id(input, cache, state.position + i)?;
-            if stop_tokens.contains(&draft) {
-                if i == 0 {
-                    state.tokens.push(draft);
-                }
-                break;
-            }
-            drafts.push(draft);
-        }
-        Ok(drafts)
-    }
-
-    /// Verify `drafts` sequentially with this model; returns the number accepted
-    /// (including a non-stop correction token on the first mismatch).
-    fn verify_drafts_self(
-        &mut self,
-        cache: &mut OwnedQuantizedKVCache,
-        drafts: &[u32],
-        state: &mut SpecState,
-        stop_tokens: &[u32],
-    ) -> Result<usize> {
-        let mut num_accepted = 0usize;
-        for (i, &draft) in drafts.iter().enumerate() {
-            let input = step_input(drafts, i, state.last_token);
-            let verified =
-                self.forward_gpu_resident_to_token_id(input, cache, state.position + i)?;
-            if verified == draft {
-                state.tokens.push(draft);
-                num_accepted += 1;
-            } else {
-                if !stop_tokens.contains(&verified) {
-                    state.tokens.push(verified);
-                    num_accepted += 1;
-                }
-                break;
-            }
-        }
-        Ok(num_accepted)
-    }
-
-    /// Verify `drafts` with this (target) model, keeping `draft_model`'s cache in step.
-    fn verify_drafts_against(
-        &mut self,
-        draft_model: &mut OwnedQuantizedModelCuda,
-        target_cache: &mut OwnedQuantizedKVCache,
-        draft_cache: &mut OwnedQuantizedKVCache,
-        drafts: &[u32],
-        state: &mut SpecState,
-        stop_tokens: &[u32],
-    ) -> Result<usize> {
-        let mut num_accepted = 0usize;
-        for (i, &draft) in drafts.iter().enumerate() {
-            let pos = state.position + i;
-            let input = step_input(drafts, i, state.last_token);
-            let verified = self.forward_gpu_resident_to_token_id(input, target_cache, pos)?;
-            let accept = verified == draft || !stop_tokens.contains(&verified);
-            if accept {
-                // Keep draft cache consistent with the accepted token.
-                let _ = draft_model.forward_gpu_resident(input, draft_cache, pos)?;
-                state.tokens.push(verified);
-                num_accepted += 1;
-            }
-            if verified != draft {
-                break;
-            }
-        }
-        Ok(num_accepted)
-    }
-
-    /// One self-speculative round. Returns `false` when generation should stop.
-    fn self_speculative_step(
-        &mut self,
-        sc: &mut SpecCache,
-        state: &mut SpecState,
-        config: &QuantizedGenerateConfig,
-        k: usize,
-    ) -> Result<bool> {
-        let snapshot = sc.snapshot();
-        let drafts = self.draft_greedy(&mut sc.cache, state, &config.stop_tokens, k)?;
-        if drafts.is_empty() {
-            return Ok(false); // Stop token on first draft
-        }
-        state.stats.drafts += drafts.len();
-
-        // PMAT-752: roll the GPU KV cache back to the snapshot LENGTH (preserving
-        // prefill + previously-accepted history), NOT reset_kv_cache_gpu() which
-        // zeros ALL history — that desyncs the GPU cache (length 0) from the CPU
-        // cache (snapshot length), so verification attends over an empty K/V and
-        // computes wrong logits → wrong acceptance.
-        self.rollback_spec_cache(sc, snapshot);
-
-        // NOTE: Batched verification would be faster; verify sequentially for correctness.
-        let mut num_accepted =
-            self.verify_drafts_self(&mut sc.cache, &drafts, state, &config.stop_tokens)?;
-        state.stats.batches += 1;
-
-        if num_accepted == 0 {
-            // All drafts rejected: generate one token normally (PMAT-752: rollback, not reset).
-            self.rollback_spec_cache(sc, snapshot);
-            let fallback = self.forward_gpu_resident_to_token_id(
-                state.last_token,
-                &mut sc.cache,
-                state.position,
-            )?;
-            if config.stop_tokens.contains(&fallback) {
-                return Ok(false);
-            }
-            state.tokens.push(fallback);
-            num_accepted = 1;
-        }
-
-        state.advance(num_accepted);
-        // Rollback CPU cache to keep only accepted entries.
-        sc.rollback(snapshot + num_accepted);
-        Ok(true)
-    }
-
-    /// One draft-model speculative round. Returns `false` when generation should stop.
-    fn draft_model_speculative_step(
-        &mut self,
-        draft_model: &mut OwnedQuantizedModelCuda,
-        target: &mut SpecCache,
-        draft: &mut SpecCache,
-        state: &mut SpecState,
-        config: &QuantizedGenerateConfig,
-        k: usize,
-    ) -> Result<bool> {
-        let draft_snapshot = draft.snapshot();
-        let target_snapshot = target.snapshot();
-        let drafts = draft_model.draft_greedy(&mut draft.cache, state, &config.stop_tokens, k)?;
-        if drafts.is_empty() {
-            return Ok(false);
-        }
-        state.stats.drafts += drafts.len();
-
-        // PAR-105: Rollback draft cache to snapshot position, preserving prefill history.
-        // reset_kv_cache_gpu() cleared ALL history, causing 1/k acceptance.
-        draft_model.rollback_spec_cache(draft, draft_snapshot);
-
-        let mut num_accepted = self.verify_drafts_against(
-            draft_model,
-            &mut target.cache,
-            &mut draft.cache,
-            &drafts,
-            state,
-            &config.stop_tokens,
-        )?;
-        state.stats.batches += 1;
-
-        if num_accepted == 0 {
-            // PAR-105: Use rollback instead of reset to preserve prefill history.
-            self.rollback_spec_cache(target, target_snapshot);
-            draft_model.rollback_spec_cache(draft, draft_snapshot);
-            let (last, pos) = (state.last_token, state.position);
-            let fallback = self.forward_gpu_resident_to_token_id(last, &mut target.cache, pos)?;
-            let _ = draft_model.forward_gpu_resident(last, &mut draft.cache, pos)?;
-            if config.stop_tokens.contains(&fallback) {
-                return Ok(false);
-            }
-            state.tokens.push(fallback);
-            num_accepted = 1;
-        }
-
-        state.advance(num_accepted);
-        // PAR-105: CPU AND GPU caches must both roll back to the accepted length,
-        // otherwise the GPU cache keeps stale entries from rejected verifications.
-        self.rollback_spec_cache(target, target_snapshot + num_accepted);
-        draft_model.rollback_spec_cache(draft, draft_snapshot + num_accepted);
-        Ok(true)
     }
 
     /// PAR-100: Self-speculative decoding with layer-skipping draft
@@ -366,6 +338,7 @@ impl OwnedQuantizedModelCuda {
         if prompt.is_empty() {
             return Ok(Vec::new());
         }
+        validate_spec_config(config)?;
         self.require_gpu_resident(
             "generate_speculative_cuda",
             "Model architecture not supported for GPU-resident path",
@@ -388,10 +361,10 @@ impl OwnedQuantizedModelCuda {
         }
         let prefill_time = prefill_start.elapsed();
 
-        let mut state = SpecState::from_prompt(prompt);
+        let mut state = SpecState::from_prompt(prompt, config.seed);
         let decode_start = Instant::now();
         while state.tokens.len() - prompt.len() < config.max_tokens {
-            if !self.self_speculative_step(&mut sc, &mut state, config, speculation_k)? {
+            if !state.run_step(&mut CudaSpec(self, &mut sc), None, config, speculation_k)? {
                 break;
             }
         }
@@ -444,6 +417,7 @@ impl OwnedQuantizedModelCuda {
         if prompt.is_empty() {
             return Ok(Vec::new());
         }
+        validate_spec_config(config)?;
         self.require_gpu_resident(
             "generate_speculative_with_draft",
             "Target model architecture not supported for GPU-resident path",
@@ -475,18 +449,12 @@ impl OwnedQuantizedModelCuda {
         }
         let prefill_time = prefill_start.elapsed();
 
-        let mut state = SpecState::from_prompt(prompt);
+        let mut state = SpecState::from_prompt(prompt, config.seed);
         let decode_start = Instant::now();
         while state.tokens.len() - prompt.len() < config.max_tokens {
-            let more = self.draft_model_speculative_step(
-                draft_model,
-                &mut target,
-                &mut draft,
-                &mut state,
-                config,
-                speculation_k,
-            )?;
-            if !more {
+            let mut tb = CudaSpec(self, &mut target);
+            let mut db = CudaSpec(draft_model, &mut draft);
+            if !state.run_step(&mut tb, Some(&mut db), config, speculation_k)? {
                 break;
             }
         }
@@ -568,7 +536,7 @@ mod tests {
 
     #[test]
     fn test_spec_state_from_prompt_and_advance() {
-        let mut state = SpecState::from_prompt(&[5, 6, 7]);
+        let mut state = SpecState::from_prompt(&[5, 6, 7], 0);
         assert_eq!((state.position, state.last_token), (2, 7));
         state.tokens.extend([8, 9]);
         state.advance(2);
@@ -616,4 +584,6 @@ mod tests {
             &SpecStats::default(),
         );
     }
+
+    include!("speculative_tests.rs");
 }

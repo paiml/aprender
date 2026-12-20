@@ -573,6 +573,9 @@ pub enum ExtendedCommands {
         /// Use simulated data (for CI testing only)
         #[arg(long)]
         simulated: bool,
+        /// Sampling temperature for speculative/standard decode (0.0 = greedy)
+        #[arg(long, default_value = "0.0")]
+        temperature: f32,
     },
     /// Test harness for web, LLM, media and replay — powered by probador.
     ///

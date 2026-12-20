@@ -95,6 +95,16 @@ pub struct CbtopConfig {
     pub concurrent: usize,
     /// Use simulated data (for CI testing only - explicitly opts out of real profiling)
     pub simulated: bool,
+    /// Sampling temperature for speculative/standard decode (0.0 = greedy)
+    pub temperature: f32,
+}
+
+#[cfg(feature = "inference")]
+fn cbtop_gen_config(c: &CbtopConfig) -> realizar::gguf::QuantizedGenerateConfig {
+    let mut g = realizar::gguf::QuantizedGenerateConfig::default();
+    let t = c.temperature;
+    (g.max_tokens, g.temperature, g.top_k, g.top_p) = (32, t, usize::from(t == 0.0), 1.0);
+    g
 }
 
 impl Default for CbtopConfig {
@@ -116,6 +126,7 @@ impl Default for CbtopConfig {
             draft_model_path: None,
             concurrent: 1, // PAR-102: Default to single request
             simulated: false,
+            temperature: 0.0,
         }
     }
 }
@@ -405,6 +416,14 @@ pub fn run(config: CbtopConfig) -> Result<()> {
         ));
     }
 
+    let (t, err) = (config.temperature, |m| Err(CliError::ValidationFailed(m)));
+    if !(t == 0.0 || (t.is_finite() && (1e-6..=100.0).contains(&t))) {
+        return err(format!("invalid --temperature: {t}"));
+    }
+    if t != 0.0 && (!config.headless || config.simulated || config.concurrent > 1) {
+        return err("cbtop --temperature > 0 needs --headless/non-simulated/c=1".into());
+    }
+
     if config.headless {
         run_headless(config)
     } else {
@@ -423,11 +442,12 @@ fn run_headless(config: CbtopConfig) -> Result<()> {
         eprintln!("       For real profiling: apr cbtop --model-path <FILE> --headless");
         return run_headless_simulated(config);
     }
-
+    #[cfg(feature = "inference")]
+    let gen_config = cbtop_gen_config(&config);
     #[cfg(all(feature = "inference", feature = "cuda"))]
     {
         if config.model_path.is_some() {
-            return run_headless_real(config);
+            return run_headless_real(config, gen_config);
         }
         return Err(CliError::ValidationFailed(
             "Headless mode requires --model-path for real profiling.\n\
@@ -439,7 +459,7 @@ fn run_headless(config: CbtopConfig) -> Result<()> {
 
     #[cfg(all(feature = "inference", not(feature = "cuda")))]
     {
-        let _ = &config;
+        let _ = (&config, &gen_config);
         return Err(CliError::ValidationFailed(
             "Headless real profiling requires 'cuda' feature.\n\
              For CI testing with simulated data, use: apr cbtop --headless --simulated"
