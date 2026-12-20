@@ -295,7 +295,7 @@ fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
             let env_hip = std::env::var("APR_HIP_LIB_PATH").ok();
             let hip = crate::commands::amd_dispatch::resolve_hip_lib_path(
                 env_hip.as_deref(),
-                crate::commands::amd_dispatch::DEFAULT_HIP_LIB_PATHS,
+                crate::commands::amd_dispatch::DEFAULT_HIP_LIB_DIRS,
             );
             let _ = crate::commands::amd_dispatch::select_amd_dispatch(
                 &arch,

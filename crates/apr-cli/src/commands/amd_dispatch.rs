@@ -11,12 +11,14 @@ pub enum AmdArch {
     Rdna1Gfx1010,
     /// RDNA3 (`gfx1100`..`gfx1103`, e.g. RX 7700S / Phoenix1 / HawkPoint1) — Wave32.
     Rdna3Gfx11,
-    /// CDNA (`gfx908` / `gfx90a` / `gfx942`) — Wave64.
+    /// Other RDNA/GFX targets (`gfx1030`, `gfx1201`, etc.) — Wave32.
+    OtherRdnaWave32,
+    /// CDNA (`gfx908` / `gfx90a` / `gfx942` / `gfx950`) — Wave64.
     CdnaWave64,
 }
 
 impl AmdArch {
-    /// Parse and validate a `gcnArchName` string (rejects path traversal and unknown targets).
+    /// Parse and validate a `gcnArchName` string (rejects path traversal and non-`gfx` targets).
     pub fn from_gcn_arch(arch: &str) -> Result<Self> {
         if arch.is_empty()
             || !arch
@@ -32,8 +34,13 @@ impl AmdArch {
             Ok(Self::Rdna1Gfx1010)
         } else if base.starts_with("gfx11") {
             Ok(Self::Rdna3Gfx11)
-        } else if base.starts_with("gfx90") || base.starts_with("gfx94") {
+        } else if base.starts_with("gfx9") {
             Ok(Self::CdnaWave64)
+        } else if base.len() > 3
+            && base.starts_with("gfx")
+            && base[3..].bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            Ok(Self::OtherRdnaWave32)
         } else {
             Err(CliError::BackendUnavailable(format!(
                 "unsupported AMD gcnArchName {arch:?}"
@@ -41,11 +48,11 @@ impl AmdArch {
         }
     }
 
-    /// Native wavefront lane count (`32` for RDNA1/RDNA3, `64` for CDNA).
+    /// Native wavefront lane count (`32` for RDNA/other `gfx*`, `64` for CDNA `gfx9*`).
     #[must_use]
     pub const fn wavefront_size(self) -> u32 {
         match self {
-            Self::Rdna1Gfx1010 | Self::Rdna3Gfx11 => 32,
+            Self::Rdna1Gfx1010 | Self::Rdna3Gfx11 | Self::OtherRdnaWave32 => 32,
             Self::CdnaWave64 => 64,
         }
     }
@@ -107,27 +114,55 @@ pub fn select_amd_dispatch(
     )))
 }
 
-/// Standard system paths probed for `libamdhip64.so` when `APR_HIP_LIB_PATH` is unset.
-pub const DEFAULT_HIP_LIB_PATHS: &[&str] = &[
-    "/opt/rocm/lib/libamdhip64.so.6",
-    "/opt/rocm/lib/libamdhip64.so.5",
-    "/usr/lib/x86_64-linux-gnu/libamdhip64.so.6",
-    "/usr/lib/libamdhip64.so.6",
+/// Standard system directories probed for `libamdhip64.so` / `libamdhip64.so.*` when `APR_HIP_LIB_PATH` is unset.
+pub const DEFAULT_HIP_LIB_DIRS: &[&str] = &[
+    "/opt/rocm/lib",
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib64",
+    "/usr/lib",
 ];
 
-/// Resolve an on-disk `libamdhip64.so` path.
-///
-/// If `env_override` is set and non-empty, validates it exists as a regular file on disk
-/// (rejecting bogus paths with `None` -> exit 14). Otherwise probes `standard_paths` in order.
-#[must_use]
-pub fn resolve_hip_lib_path(env_override: Option<&str>, standard_paths: &[&str]) -> Option<String> {
-    if let Some(p) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
-        return std::path::Path::new(p).is_file().then(|| p.to_string());
+fn is_valid_hip_library(path: &std::path::Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if name != "libamdhip64.so" && !name.starts_with("libamdhip64.so.") {
+        return false;
     }
-    standard_paths
-        .iter()
-        .find(|p| std::path::Path::new(p).is_file())
-        .map(|p| (*p).to_string())
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    std::io::Read::read_exact(&mut file, &mut magic).is_ok() && magic == *b"\x7fELF"
+}
+
+fn find_hip_in_dir(dir: &str) -> Option<String> {
+    let base = std::path::Path::new(dir);
+    let unversioned = base.join("libamdhip64.so");
+    if is_valid_hip_library(&unversioned) {
+        return Some(unversioned.to_string_lossy().into_owned());
+    }
+    let mut matches: Vec<String> = std::fs::read_dir(base)
+        .ok()?
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .filter(|p| is_valid_hip_library(p))
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    matches.sort();
+    matches.pop()
+}
+
+/// Resolve an on-disk `libamdhip64.so*` ELF library path.
+///
+/// If `env_override` is set and non-empty, requires a `libamdhip64.so*` basename and
+/// valid ELF magic (`\x7fELF`), rejecting bogus paths like `/etc/hostname` with `None` -> exit 14.
+/// Otherwise scans `lib_dirs` for unversioned `libamdhip64.so` or any `libamdhip64.so.*`.
+#[must_use]
+pub fn resolve_hip_lib_path(env_override: Option<&str>, lib_dirs: &[&str]) -> Option<String> {
+    if let Some(p) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return is_valid_hip_library(std::path::Path::new(p)).then(|| p.to_string());
+    }
+    lib_dirs.iter().find_map(|d| find_hip_in_dir(d))
 }
 
 #[cfg(test)]
