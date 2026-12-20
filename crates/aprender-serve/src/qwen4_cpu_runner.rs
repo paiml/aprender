@@ -20,6 +20,7 @@ pub(crate) trait Qwen4LayerAccel: Send {
     fn step_gdn_state_gpu(&mut self, il: usize, q: &[f32], k: &[f32], v: &[f32], al: &[f32], br: &[f32]) -> OpResult<Vec<f32>>;
     fn step_qsa_gpu(&mut self, il: usize, pos: u32, q: &[f32], k: &[f32], v: &[f32], g: &[f32]) -> OpResult<Vec<f32>>;
     fn step_moe_gpu(&mut self, il: usize, x: &[f32], ids: &[u32], wts: &[f32], sh_h: &[f32], sg: f32) -> OpResult<Vec<f32>>;
+    fn lm_head_gpu(&mut self, x: &[f32]) -> OpResult<Vec<f32>>;
     fn reset_gpu(&mut self) -> OpResult<()>;
     #[cfg(feature = "cuda")]
     fn telemetry(&self) -> Option<&crate::cuda::qwen4_gpu_runner::Qwen4GpuTelemetry> { None }
@@ -30,6 +31,7 @@ impl Qwen4LayerAccel for crate::cuda::qwen4_gpu_runner::Qwen4GpuRunner {
     fn step_gdn_state_gpu(&mut self, il: usize, q: &[f32], k: &[f32], v: &[f32], al: &[f32], br: &[f32]) -> OpResult<Vec<f32>> { es(self.step_gdn_state_gpu(il, q, k, v, al, br)) }
     fn step_qsa_gpu(&mut self, il: usize, pos: u32, q: &[f32], k: &[f32], v: &[f32], g: &[f32]) -> OpResult<Vec<f32>> { es(self.step_qsa_gpu(il, pos, q, k, v, g)) }
     fn step_moe_gpu(&mut self, il: usize, x: &[f32], ids: &[u32], wts: &[f32], sh_h: &[f32], sg: f32) -> OpResult<Vec<f32>> { es(self.step_moe_gpu(il, x, ids, wts, sh_h, sg)) }
+    fn lm_head_gpu(&mut self, x: &[f32]) -> OpResult<Vec<f32>> { es(self.lm_head_gpu(x)) }
     fn reset_gpu(&mut self) -> OpResult<()> { es(self.reset()) }
     fn telemetry(&self) -> Option<&crate::cuda::qwen4_gpu_runner::Qwen4GpuTelemetry> { Some(&self.telemetry) }
 }
@@ -310,7 +312,7 @@ impl Qwen4CpuRunner {
         hc_combine(&self.hc, &x, &qmat_moe(&self.cfg.layer, &mw, &fh.mixed)?, &fh.inject)
     }
     #[rustfmt::skip]
-    pub(crate) fn logits_with_hc(&self, x: &[f32], pfx: &str) -> OpResult<Vec<f32>> {
+    fn hidden_for_logits(&self, x: &[f32], pfx: &str) -> OpResult<Vec<f32>> {
         let (h, c, ch, mut hid) = (self.hc.hidden, self.hc.count, self.hc.count * self.hc.hidden, vec![0.0f32; self.hc.hidden]);
         if x.len() != ch { return Err(format!("logits input len {} != {ch}", x.len())); }
         let (nk, dk, uk) = (format!("{pfx}_norm.weight"), format!("{pfx}_down.weight"), format!("{pfx}_up.weight"));
@@ -328,7 +330,20 @@ impl Qwen4CpuRunner {
             if on.len() != h { return Err(format!("output_norm.weight len {} != {h}", on.len())); }
             hid = rms_norm(&hid, &on, self.hc.eps);
         }
+        Ok(hid)
+    }
+    #[rustfmt::skip]
+    pub(crate) fn logits_with_hc(&self, x: &[f32], pfx: &str) -> OpResult<Vec<f32>> {
+        let hid = self.hidden_for_logits(x, pfx)?;
         let out = qm(&self.raw("output.weight")?)?.matvec(&hid)?;
+        ensure_finite("logits", &out).map(|()| out)
+    }
+    #[rustfmt::skip]
+    fn logits_with_hc_gpu(&mut self, x: &[f32], pfx: &str) -> OpResult<Vec<f32>> {
+        let hid = self.hidden_for_logits(x, pfx)?;
+        let out = if self.gpu.is_some() && crate::qwen4_gpu_plan::supports_lm_head_gpu_for_reader(&self.reader, self.hc.hidden) {
+            self.gpu.as_mut().ok_or("missing gpu")?.lm_head_gpu(&hid)?
+        } else { qm(&self.raw("output.weight")?)?.matvec(&hid)? };
         ensure_finite("logits", &out).map(|()| out)
     }
     #[rustfmt::skip]
@@ -386,7 +401,7 @@ impl Qwen4CpuRunner {
         if self.state.position() >= self.cfg.max_ctx { return Err(format!("context limit {} reached", self.cfg.max_ctx)); }
         let x = hc_stream_init(&self.hc, &self.embed_row(token_id)?);
         let snap = self.snapshot_state();
-        let res = self.step_trunk(token_id, x).and_then(|s| Ok((self.logits_with_hc(&s, "output_hc")?, s)).and_then(|o| es(self.state.advance_token(i64::from(token_id))).map(|_| o)));
+        let res = self.step_trunk(token_id, x).and_then(|s| Ok((self.logits_with_hc_gpu(&s, "output_hc")?, s)).and_then(|o| es(self.state.advance_token(i64::from(token_id))).map(|_| o)));
         if res.is_err() { if let Err(re) = self.restore_state(snap) { eprintln!("[apr] Qwen4 state rollback failed: {re}"); } }
         res
     }
