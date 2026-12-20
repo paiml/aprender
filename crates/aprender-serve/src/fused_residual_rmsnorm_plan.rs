@@ -103,12 +103,25 @@ pub const fn use_fused_residual_rmsnorm_decode(
     matches!(detected_cc, Some(cc) if cc >= AMPERE_MIN_CC && cc < crate::ffn_brick_profile::BLACKWELL_MIN_CC)
 }
 
+/// Evaluates the workspace decode fusion gate from raw env-var strings (`Some("1")`).
+#[must_use]
+pub fn should_fuse_res1_ffn_norm_from_env(
+    detected_cc: Option<u32>,
+    correctness_env: Option<&str>,
+    cpu_rmsnorm_env: Option<&str>,
+) -> bool {
+    use_fused_residual_rmsnorm_decode(
+        detected_cc,
+        correctness_env == Some("1"),
+        cpu_rmsnorm_env == Some("1"),
+    )
+}
+
 /// Backend hooks for Phase 5 (`Residual1`) + Phase 6 (pre-FFN `RmsNorm`).
 pub(crate) trait Res1FfnNormOps {
     type BrickTimer;
     type NamedTimer;
     type Error;
-
     fn dump_attention_and_attn_out(&mut self);
     fn dump_post_attn_residual(&mut self);
     fn dump_ffn_norm(&mut self);
@@ -122,6 +135,47 @@ pub(crate) trait Res1FfnNormOps {
     fn separate_ffn_norm(&mut self) -> Result<(), Self::Error>;
 }
 
+fn execute_res1_ffn_norm_fused<O: Res1FfnNormOps>(
+    ops: &mut O,
+    profiling: bool,
+    check_debug: bool,
+) -> Result<(), O::Error> {
+    let t = profiling.then(|| ops.start_rmsnorm_brick()).flatten();
+    ops.fused_res1_rmsnorm()?;
+    if profiling {
+        ops.stop_rmsnorm_brick(t);
+    }
+    if check_debug {
+        ops.debug_check_residual1()?;
+    }
+    ops.dump_post_attn_residual();
+    ops.dump_ffn_norm();
+    Ok(())
+}
+
+fn execute_res1_ffn_norm_separate<O: Res1FfnNormOps>(
+    ops: &mut O,
+    profiling: bool,
+    check_debug: bool,
+) -> Result<(), O::Error> {
+    let t_res = profiling.then(|| ops.start_residual1_timer()).flatten();
+    ops.separate_res1()?;
+    if profiling {
+        ops.stop_residual1_timer(t_res);
+    }
+    if check_debug {
+        ops.debug_check_residual1()?;
+    }
+    ops.dump_post_attn_residual();
+    let t_norm = profiling.then(|| ops.start_rmsnorm_brick()).flatten();
+    ops.separate_ffn_norm()?;
+    if profiling {
+        ops.stop_rmsnorm_brick(t_norm);
+    }
+    ops.dump_ffn_norm();
+    Ok(())
+}
+
 /// Executes Phase 5 (`Residual1`) + Phase 6 (pre-FFN `RmsNorm`) in fused or separate mode.
 pub(crate) fn execute_res1_ffn_norm_stage<O: Res1FfnNormOps>(
     ops: &mut O,
@@ -131,34 +185,10 @@ pub(crate) fn execute_res1_ffn_norm_stage<O: Res1FfnNormOps>(
 ) -> Result<(), O::Error> {
     ops.dump_attention_and_attn_out();
     if fused {
-        let t = profiling.then(|| ops.start_rmsnorm_brick()).flatten();
-        ops.fused_res1_rmsnorm()?;
-        if profiling {
-            ops.stop_rmsnorm_brick(t);
-        }
-        if check_debug {
-            ops.debug_check_residual1()?;
-        }
-        ops.dump_post_attn_residual();
-        ops.dump_ffn_norm();
+        execute_res1_ffn_norm_fused(ops, profiling, check_debug)
     } else {
-        let t_res = profiling.then(|| ops.start_residual1_timer()).flatten();
-        ops.separate_res1()?;
-        if profiling {
-            ops.stop_residual1_timer(t_res);
-        }
-        if check_debug {
-            ops.debug_check_residual1()?;
-        }
-        ops.dump_post_attn_residual();
-        let t_norm = profiling.then(|| ops.start_rmsnorm_brick()).flatten();
-        ops.separate_ffn_norm()?;
-        if profiling {
-            ops.stop_rmsnorm_brick(t_norm);
-        }
-        ops.dump_ffn_norm();
+        execute_res1_ffn_norm_separate(ops, profiling, check_debug)
     }
-    Ok(())
 }
 
 #[cfg(test)]

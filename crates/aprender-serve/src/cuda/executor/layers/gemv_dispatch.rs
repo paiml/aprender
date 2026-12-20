@@ -309,16 +309,14 @@ impl CudaExecutor {
     }
 
     pub(crate) fn should_fuse_res1_ffn_norm(&self) -> bool {
-        static CORRECTNESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        static CPU_NORM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let correctness = *CORRECTNESS
-            .get_or_init(|| std::env::var("CORRECTNESS_MODE").map(|v| v == "1").unwrap_or(false));
-        let cpu_norm = *CPU_NORM
-            .get_or_init(|| std::env::var("CPU_RMSNORM").map(|v| v == "1").unwrap_or(false));
-        crate::fused_residual_rmsnorm_plan::use_fused_residual_rmsnorm_decode(
+        static CORRECTNESS: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        static CPU_NORM: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let correctness = CORRECTNESS.get_or_init(|| std::env::var("CORRECTNESS_MODE").ok());
+        let cpu_norm = CPU_NORM.get_or_init(|| std::env::var("CPU_RMSNORM").ok());
+        crate::fused_residual_rmsnorm_plan::should_fuse_res1_ffn_norm_from_env(
             self.gpu_profile.detected_cc,
-            correctness,
-            cpu_norm,
+            correctness.as_deref(),
+            cpu_norm.as_deref(),
         )
     }
 }

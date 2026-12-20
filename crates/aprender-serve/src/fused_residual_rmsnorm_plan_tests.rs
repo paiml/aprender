@@ -189,6 +189,30 @@ fn use_fused_residual_rmsnorm_decode_enforces_blackwell_and_diagnostic_gates() {
     assert!(!use_fused_residual_rmsnorm_decode(None, false, false));
     assert!(!use_fused_residual_rmsnorm_decode(Some(89), true, false));
     assert!(!use_fused_residual_rmsnorm_decode(Some(89), false, true));
+
+    // Env-var parsing seam used by gemv_dispatch.rs::should_fuse_res1_ffn_norm.
+    assert!(should_fuse_res1_ffn_norm_from_env(Some(89), None, None));
+    assert!(should_fuse_res1_ffn_norm_from_env(
+        Some(89),
+        Some("0"),
+        Some("0")
+    ));
+    assert!(!should_fuse_res1_ffn_norm_from_env(
+        Some(89),
+        Some("1"),
+        None
+    ));
+    assert!(!should_fuse_res1_ffn_norm_from_env(
+        Some(89),
+        None,
+        Some("1")
+    ));
+    assert!(!should_fuse_res1_ffn_norm_from_env(
+        Some(89),
+        Some("1"),
+        Some("1")
+    ));
+    assert!(!should_fuse_res1_ffn_norm_from_env(Some(100), None, None));
 }
 
 #[test]
@@ -264,7 +288,7 @@ fn decode_fusion_call_sites_preserve_dump_order_skip_duplicate_norm_and_preload(
         ]
     );
 
-    // 3. indexed_ffn.rs: no longer duplicates rmsnorm_ptr_into (handled by execute_res1_ffn_norm_stage).
+    // 3. indexed_ffn.rs: no longer duplicates rmsnorm_ptr_into or FfnNorm dump.
     let ffn_src =
         std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/indexed_ffn.rs"))
             .expect("read indexed_ffn.rs");
@@ -272,6 +296,33 @@ fn decode_fusion_call_sites_preserve_dump_order_skip_duplicate_norm_and_preload(
     assert!(
         !ffn_code.contains("rmsnorm_ptr_into"),
         "indexed_ffn.rs must not duplicate rmsnorm_ptr_into now that execute_res1_ffn_norm_stage owns Phase 6"
+    );
+    assert!(
+        !ffn_code.contains("SaveTensorStage::FfnNorm"),
+        "indexed_ffn.rs must not duplicate SaveTensorStage::FfnNorm dump"
+    );
+
+    // 3b. gemv_dispatch.rs::should_fuse_res1_ffn_norm delegates to should_fuse_res1_ffn_norm_from_env.
+    let gate_start = dispatch_src
+        .find("pub(crate) fn should_fuse_res1_ffn_norm(&self) -> bool {")
+        .expect("should_fuse_res1_ffn_norm present");
+    let gate_end = dispatch_src[gate_start..]
+        .find("\n    }\n")
+        .expect("should_fuse_res1_ffn_norm end");
+    assert_eq!(
+        clean(&dispatch_src[gate_start..gate_start + gate_end]),
+        vec![
+            "pub(crate) fn should_fuse_res1_ffn_norm(&self) -> bool {",
+            "static CORRECTNESS: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();",
+            "static CPU_NORM: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();",
+            "let correctness = CORRECTNESS.get_or_init(|| std::env::var(\"CORRECTNESS_MODE\").ok());",
+            "let cpu_norm = CPU_NORM.get_or_init(|| std::env::var(\"CPU_RMSNORM\").ok());",
+            "crate::fused_residual_rmsnorm_plan::should_fuse_res1_ffn_norm_from_env(",
+            "self.gpu_profile.detected_cc,",
+            "correctness.as_deref(),",
+            "cpu_norm.as_deref(),",
+            ")",
+        ]
     );
 
     // 4. modules_utilities.rs: preloads matching cache key before CUDA graph capture.
@@ -513,7 +564,7 @@ fn execute_res1_ffn_norm_stage_cpu_fake_executor_matches_fused_and_separate_end_
 }
 
 #[test]
-fn batched_fused_residual_rmsnorm_kernel_ptx_proves_inplace_aliasing_safety() {
+fn batched_fused_residual_rmsnorm_kernel_builder_separates_pass1_and_pass2_with_bar_sync() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let src = std::fs::read_to_string(
         manifest_dir.join("../aprender-gpu/src/kernels/elementwise/residual.rs"),
@@ -540,10 +591,14 @@ fn batched_fused_residual_rmsnorm_kernel_ptx_proves_inplace_aliasing_safety() {
     assert!(!pass1.contains("norm_out_addr"));
     // Two block-wide barriers separate Pass 1 from Pass 2.
     assert_eq!(between.matches("ctx.bar_sync(0);").count(), 2);
-    // Pass 2 reads only residual_out + gamma and never re-reads residual_ptr or input_ptr.
+    // Pass 2 reads only residual_out + gamma and never re-reads residual/input addresses or pointers.
     assert!(pass2.contains("let res_out_read_addr = ctx.add_u64(res_out_ptr, elem_offset2);"));
-    assert!(!pass2.contains("residual_ptr"));
-    assert!(!pass2.contains("input_ptr"));
+    for forbidden in ["residual_ptr", "input_ptr", "res_addr", "inp_addr"] {
+        assert!(
+            !pass2.contains(forbidden),
+            "Pass 2 must not reference {forbidden}"
+        );
+    }
 }
 
 #[test]
