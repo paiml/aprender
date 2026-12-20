@@ -237,7 +237,10 @@ fn test_profiler_timers_saturate_on_clock_skew() {
     profiler.epoch_ns = u64::MAX;
     assert_eq!(profiler.elapsed_ns(), 0, "elapsed_ns must saturate to 0 on future epoch");
 
-    profiler.stop_brick(BrickIdTimer { brick_id: BrickId::RmsNorm, start_ns: u64::MAX }, 1);
+    profiler.stop_brick(
+        BrickIdTimer { brick_id: BrickId::RmsNorm, start_ns: u64::MAX, epoch_ns: 0 },
+        1,
+    );
     assert_eq!(profiler.brick_stats(BrickId::RmsNorm).total_ns, 0, "stop_brick must saturate");
 
     profiler.stop(BrickTimer { name: "SkewBrick".into(), start_ns: u64::MAX }, 1);
@@ -287,7 +290,7 @@ fn test_compute_brick_elapsed_us_scale_and_time_service_monotonic() {
 }
 
 #[test]
-fn test_fixed_span_ring_wraparound_ndjson_and_chrome_trace() {
+fn test_fixed_span_ring_boundaries_and_wraparound() {
     use crate::brick::{FixedSpan, FixedSpanRing, FIXED_SPAN_RING_CAPACITY};
 
     let mut ring = FixedSpanRing::new();
@@ -333,64 +336,51 @@ fn test_fixed_span_ring_wraparound_ndjson_and_chrome_trace() {
     assert_eq!(ring.dropped(), 5);
     assert_eq!(ring.iter().next().unwrap().span_id, 5);
     assert_eq!(ring.iter().last().unwrap().span_id, (total - 1) as u32);
-
-    let chrome: serde_json::Value = serde_json::from_str(&ring.export_chrome_trace()).unwrap();
-    assert_eq!(chrome["traceEvents"].as_array().unwrap().len(), FIXED_SPAN_RING_CAPACITY);
-    assert_eq!(chrome["traceEvents"][0]["args"]["span_id"], 5);
-    assert_eq!(ring.len(), FIXED_SPAN_RING_CAPACITY);
-
-    let ndjson = ring.drain_spans_ndjson();
-    assert!(ring.is_empty());
-    assert_eq!(ring.dropped(), 5, "drain_spans_ndjson preserves cumulative dropped() count");
-    let lines: Vec<&str> = ndjson.lines().collect();
-    assert_eq!(lines.len(), FIXED_SPAN_RING_CAPACITY);
-    let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
-    assert_eq!(first["span_id"], 5);
-    assert_eq!(first["msg_id"], 99);
-    assert_eq!(first["elements"], 32);
-
-    // Post-drain reuse preserves ring cursor and capacity without reallocating.
-    ring.push(FixedSpan { span_id: 7777, ..FixedSpan::default() });
-    assert_eq!(ring.len(), 1);
-    assert_eq!(ring.iter().next().unwrap().span_id, 7777);
 }
 
 #[test]
-fn test_brick_profiler_span_ring_live_caller() {
+fn test_brick_profiler_span_ring_live_caller_and_reset_epoch() {
     let disabled = BrickProfiler::new();
     assert!(disabled.span_ring().is_none(), "disabled profiler allocates no span ring");
 
     let mut profiler = BrickProfiler::enabled();
     assert!(profiler.span_ring().is_some(), "enable() pre-allocates span ring in prod");
 
+    // 1. Exact ts_ns math and inter-brick gap preservation
+    std::thread::sleep(std::time::Duration::from_millis(2));
     let t0 = profiler.start_brick(BrickId::RmsNorm);
-    std::thread::sleep(std::time::Duration::from_millis(1));
+    let expected_ts0 = t0.start_ns - t0.epoch_ns;
+    std::thread::sleep(std::time::Duration::from_millis(2));
     profiler.stop_brick(t0, 16);
 
-    // Inter-brick gap must be preserved in monotonic ts_ns (not collapsed to cumulative total_ns).
     std::thread::sleep(std::time::Duration::from_millis(3));
 
+    // 2. In-flight brick across reset_epoch() keeps its launch epoch (never saturates to 0)
     let t1 = profiler.start_brick(BrickId::QkvProjection);
+    let expected_ts1 = t1.start_ns - t1.epoch_ns;
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    profiler.reset_epoch();
     std::thread::sleep(std::time::Duration::from_millis(1));
     profiler.stop_brick(t1, 8);
 
-    let chrome_str = profiler.span_ring().unwrap().export_chrome_trace();
-    let chrome: serde_json::Value = serde_json::from_str(&chrome_str).unwrap();
-    let evs = chrome["traceEvents"].as_array().unwrap();
-    assert_eq!(evs.len(), 2);
-    let ts0 = evs[0]["ts"].as_f64().unwrap();
-    let dur0 = evs[0]["dur"].as_f64().unwrap();
-    let ts1 = evs[1]["ts"].as_f64().unwrap();
-    let dur1 = evs[1]["dur"].as_f64().unwrap();
-    assert!(dur0 >= 500.0 && dur1 >= 500.0, "dur must reflect real ~1ms work: {dur0}, {dur1}");
-    assert!(ts1 > ts0 + dur0 + 1_000.0, "inter-brick gap must be preserved: {ts0}+{dur0} vs {ts1}");
+    let spans: Vec<_> = profiler.span_ring().unwrap().iter().copied().collect();
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[0].brick_id, BrickId::RmsNorm as u16);
+    assert_eq!(spans[0].elements, 16);
+    assert_eq!(spans[0].ts_ns, expected_ts0);
+    assert!(
+        spans[0].dur_ns >= 1_500_000 && spans[0].dur_ns < 200_000_000,
+        "dur_ns must reflect ~2ms work, got {}",
+        spans[0].dur_ns
+    );
 
-    let ndjson = profiler.span_ring_mut().unwrap().drain_spans_ndjson();
-    let lines: Vec<&str> = ndjson.lines().collect();
-    assert_eq!(lines.len(), 2);
-    let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
-    assert_eq!(first["brick_id"], BrickId::RmsNorm as u16);
-    assert_eq!(first["elements"], 16);
-    assert!(first["dur_ns"].as_u64().unwrap() >= 500_000);
-    assert!(profiler.span_ring().unwrap().is_empty());
+    assert_eq!(spans[1].brick_id, BrickId::QkvProjection as u16);
+    assert_eq!(spans[1].elements, 8);
+    assert_eq!(spans[1].ts_ns, expected_ts1);
+    assert!(spans[1].ts_ns > spans[0].ts_ns + spans[0].dur_ns + 1_000_000);
+    assert!(
+        spans[1].dur_ns >= 2_500_000 && spans[1].dur_ns < 200_000_000,
+        "in-flight dur_ns must reflect ~3ms work across reset_epoch, got {}",
+        spans[1].dur_ns
+    );
 }

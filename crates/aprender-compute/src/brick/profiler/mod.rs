@@ -148,6 +148,8 @@ pub struct BrickIdTimer {
     brick_id: BrickId,
     /// Start timestamp in nanoseconds
     start_ns: u64,
+    /// Epoch active when `start_brick()` was called (prevents `reset_epoch()` saturation)
+    epoch_ns: u64,
 }
 
 impl Default for BrickProfiler {
@@ -235,7 +237,7 @@ impl BrickProfiler {
     #[inline]
     #[must_use]
     pub fn start_brick(&self, brick_id: BrickId) -> BrickIdTimer {
-        BrickIdTimer { brick_id, start_ns: now_ns() }
+        BrickIdTimer { brick_id, start_ns: now_ns(), epoch_ns: self.epoch_ns }
     }
 
     /// Stop timing and record the sample (O(1) hot path).
@@ -262,7 +264,7 @@ impl BrickProfiler {
         self.total_ns += elapsed_ns;
         if let Some(ring) = &mut self.span_ring {
             ring.push(FixedSpan {
-                ts_ns: timer.start_ns.saturating_sub(self.epoch_ns),
+                ts_ns: timer.start_ns.saturating_sub(timer.epoch_ns),
                 dur_ns: elapsed_ns,
                 brick_id: timer.brick_id as u16,
                 elements: elements.min(u32::MAX as u64) as u32,
@@ -465,10 +467,5 @@ impl BrickProfiler {
     /// Access the span ring buffer if profiling has been enabled.
     pub fn span_ring(&self) -> Option<&FixedSpanRing> {
         self.span_ring.as_ref()
-    }
-
-    /// Mutably access the span ring buffer if profiling has been enabled.
-    pub fn span_ring_mut(&mut self) -> Option<&mut FixedSpanRing> {
-        self.span_ring.as_mut()
     }
 }
