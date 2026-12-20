@@ -21,7 +21,9 @@ case "${1:-}" in
     elif [ "${FAKE_BAD_SCHEMA_PREFIX:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface-x/v1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model","long":null},{"role":"backend","long":"gpu"}]}]}\n'
     elif [ "${FAKE_BAD_JSON:-0}" = "1" ]; then printf '{not-json\n'
     elif [ "${FAKE_NO_RUN_VERB:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["bench"],"key":"bench","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]}]}\n'
-    elif [ "${FAKE_NO_GPU_VERBS:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]}]}\n'
+    elif [ "${FAKE_NO_GPU_VERBS:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["inspect"],"key":"inspect","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["validate"],"key":"validate","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["lint"],"key":"lint","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["bench"],"key":"bench","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["eval"],"key":"eval","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["qa"],"key":"qa","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["profile"],"key":"profile","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["check"],"key":"check","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]}]}\n'
+    elif [ "${FAKE_MISSING_BENCH_11:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]},{"path":["inspect"],"key":"inspect","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["validate"],"key":"validate","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["lint"],"key":"lint","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["eval"],"key":"eval","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["qa"],"key":"qa","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["profile"],"key":"profile","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["check"],"key":"check","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["tensors"],"key":"tensors","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["tree"],"key":"tree","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["hex"],"key":"hex","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]}]}\n'
+    elif [ "${FAKE_ONE_GPU_VERB:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]},{"path":["inspect"],"key":"inspect","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["validate"],"key":"validate","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["lint"],"key":"lint","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["bench"],"key":"bench","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["eval"],"key":"eval","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["qa"],"key":"qa","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["profile"],"key":"profile","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["check"],"key":"check","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]}]}\n'
     elif [ "${FAKE_MISSING_BOOL_KEY:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]}]}\n'
     elif [ "${FAKE_DUP_VERBS:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]},{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]}]}\n'
     elif [ "${FAKE_NON_MODEL_SURFACE:-0}" = "1" ]; then
@@ -78,7 +80,14 @@ JSON
       "foreign": false,
       "leaf": true,
       "args": [{"role": "model"}, {"long": "gpu"}]
-    }
+    },
+    {"path": ["inspect"], "key": "inspect", "hidden": false, "foreign": false, "leaf": true, "args": [{"role": "model"}]},
+    {"path": ["validate"], "key": "validate", "hidden": false, "foreign": false, "leaf": true, "args": [{"role": "model"}]},
+    {"path": ["lint"], "key": "lint", "hidden": false, "foreign": false, "leaf": true, "args": [{"role": "model"}]},
+    {"path": ["eval"], "key": "eval", "hidden": false, "foreign": false, "leaf": true, "args": [{"role": "model"}]},
+    {"path": ["qa"], "key": "qa", "hidden": false, "foreign": false, "leaf": true, "args": [{"role": "model"}]},
+    {"path": ["profile"], "key": "profile", "hidden": false, "foreign": false, "leaf": true, "args": [{"role": "model"}]},
+    {"path": ["check"], "key": "check", "hidden": false, "foreign": false, "leaf": true, "args": [{"role": "model"}]}
   ]
 }
 JSON
@@ -189,6 +198,7 @@ assert_fail_rc 1 "non-model-cat" "VACUOUS_SURFACE" env FAKE_NON_MODEL_SURFACE=1 
 assert_fail_rc 1 "missing-required-run" "MISSING_REQUIRED_VERB: run" env FAKE_NO_RUN_VERB=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "no-gpu-verbs" "NO_GPU_VERBS" env FAKE_NO_GPU_VERBS=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "missing-bool-key" "VACUOUS_SURFACE" env FAKE_MISSING_BOOL_KEY=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "missing-bench-11v" "MISSING_REQUIRED_VERB: bench" env FAKE_MISSING_BENCH_11=1 bash "$CANARY" --host jetson --min-verbs 10 --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "dup-verbs-min2" "VACUOUS_SURFACE: verbs=1 < min=2" env FAKE_DUP_VERBS=1 bash "$CANARY" --host jetson --min-verbs 2 --model "$M" --probe-35b "$PROBE" --out "$OUT"
 printf 'oom_kill 1\n' > "$W/me"
 assert_fail_rc 1 "oom-cgroup" "OOM_KILLED" env CANARY_CGROUP_EVENTS="$W/me" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
@@ -228,10 +238,10 @@ SC="$(cat "$TRACE")"; if [ -z "$SC" ] || [ -d "$SC" ]; then echo "HARNESS_BROKEN
 assert_fail_rc 1 "unreach-host" "UNREACHABLE_HOST" env CANARY_HOST_CHECK_CMD=false bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "disk-delta-51mb" "DISK_DELTA_EXCEEDED" env CANARY_DISK_FREE_KB_CMD="if [ -f '$W/d51' ]; then echo 996352; else : > '$W/d51'; echo 1048576; fi" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "vacuous-unmeasured-2v" "VACUOUS_UNMEASURED: not_measured=2 > 0" bash "$CANARY" --host jetson --model "$M" --out "$OUT"
-assert_fail_rc 1 "vacuous-unmeasured-1v" "VACUOUS_UNMEASURED: not_measured=1 > 0" env FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --model "$M" --out "$OUT"
-echo "TRAPS PASS (${TRAPS}/63)"
+assert_fail_rc 1 "vacuous-unmeasured-1v" "VACUOUS_UNMEASURED: not_measured=1 > 0" env FAKE_ONE_GPU_VERB=1 bash "$CANARY" --host jetson --model "$M" --out "$OUT"
+echo "TRAPS PASS (${TRAPS}/64)"
 "#,
-        "TRAPS PASS (63/63)",
+        "TRAPS PASS (64/64)",
     );
 }
 
@@ -243,33 +253,27 @@ LOG2="$W/v2.log"
 PASS_OUT="$("${BE[@]}" FAKE_ARGV_LOG="$LOG2" CANARY_DISK_FREE_PCT=10 \
   CANARY_DISK_FREE_KB_CMD="if [ -f '$W/d50' ]; then echo 997376; else : > '$W/d50'; echo 1048576; fi" \
   CANARY_NOW_MS_CMD="n=\$(cat '$W/t99' 2>/dev/null || echo 0); echo \$((n+1)) > '$W/t99'; echo \$(( (n % 2) * 99 ))" \
-  bash "$CANARY" --host jetson --min-verbs 2 --model "$M" --probe-35b "$PROBE" --out "$OUT")"
-[ "$PASS_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=0 sha=abcdef1" ] || { echo "bad stdout '$PASS_OUT'" >&2; exit 1; }
+  bash "$CANARY" --host jetson --min-verbs 9 --model "$M" --probe-35b "$PROBE" --out "$OUT")"
+[ "$PASS_OUT" = "CANARY PASS [jetson] verbs_run=9 not_measured=0 sha=abcdef1" ] || { echo "bad stdout '$PASS_OUT'" >&2; exit 1; }
 for want_v in "surface --json" "run $M" "bench $M" "run --gpu $PROBE" "bench --gpu $PROBE"; do grep -Fqx -- "$want_v" "$LOG2" || { echo "missing argv '$want_v'" >&2; exit 1; }; done
 for bad_v in "model" "--gpu" "--json"; do ! grep -Fqx -- "$bad_v" "$LOG2" || { echo "nested key leaked: $bad_v" >&2; exit 1; }; done
-WANT_JSON='{"host":"jetson","binary_build_sha":"abcdef1","git_head_sha":"abcdef1","verbs_run":2,"not_measured":0,"oom_kill":0,"disk_delta_mb":50,"status":"PASS"}'
+WANT_JSON='{"host":"jetson","binary_build_sha":"abcdef1","git_head_sha":"abcdef1","verbs_run":9,"not_measured":0,"oom_kill":0,"disk_delta_mb":50,"status":"PASS"}'
 [ "$(cat "$OUT/canary-jetson.json")" = "$WANT_JSON" ] || { echo "receipt mismatch" >&2; exit 1; }
 sha256sum -c "$OUT/canary-jetson.json.sha256" >/dev/null
 "${BE[@]}" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT" >/dev/null
 [ "$(wc -l < "$OUT/canary-jetson.json")" -eq 1 ] || { echo "receipt appended instead of overwritten" >&2; exit 1; }
 [ "$(wc -l < "$OUT/canary-jetson.json.sha256")" -eq 1 ] || { echo "sha256 appended instead of overwritten" >&2; exit 1; }
 sha256sum -c "$OUT/canary-jetson.json.sha256" >/dev/null
-LOG1="$W/v1.log"
-SINGLE_OUT="$("${BE[@]}" FAKE_ARGV_LOG="$LOG1" FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/out1")"
-[ "$SINGLE_OUT" = "CANARY PASS [jetson] verbs_run=1 not_measured=0 sha=abcdef1" ] || { echo "bad single stdout '$SINGLE_OUT'" >&2; exit 1; }
-grep -Fqx -- "run $M" "$LOG1" && ! grep -Fqx -- "model" "$LOG1" && ! grep -Fqx -- "--json" "$LOG1"
-WANT1='{"host":"jetson","binary_build_sha":"abcdef1","git_head_sha":"abcdef1","verbs_run":1,"not_measured":0,"oom_kill":0,"disk_delta_mb":0,"status":"PASS"}'
-[ "$(cat "$W/out1/canary-jetson.json")" = "$WANT1" ] || { echo "single receipt mismatch" >&2; exit 1; }
 LOG_STDIN="$W/v-stdin.log"
 STDIN_OUT="$("${BE[@]}" FAKE_ARGV_LOG="$LOG_STDIN" FAKE_DRAIN_STDIN=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/out-stdin")"
-[ "$STDIN_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=0 sha=abcdef1" ] || { echo "stdin-drain ate verbs: '$STDIN_OUT'" >&2; exit 1; }
+[ "$STDIN_OUT" = "CANARY PASS [jetson] verbs_run=9 not_measured=0 sha=abcdef1" ] || { echo "stdin-drain ate verbs: '$STDIN_OUT'" >&2; exit 1; }
 for want_v in "run $M" "bench $M"; do grep -Fqx -- "$want_v" "$LOG_STDIN" || { echo "stdin-drain dropped verb $want_v" >&2; exit 1; }; done
 LOG_SYS_STDIN="$W/v-sys-stdin.log"; SYS_STDIN_LOG="$W/sys-stdin.log"
 SYS_STDIN_OUT="$("${BE[@]}" CANARY_SCOPE_MODE=systemd CANARY_SYSTEMD_RUN_BIN="$FSYS" SYS_ARGV_LOG="$SYS_STDIN_LOG" FAKE_ARGV_LOG="$LOG_SYS_STDIN" FAKE_DRAIN_STDIN=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/out-sys-stdin")"
-[ "$SYS_STDIN_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=0 sha=abcdef1" ] || { echo "systemd stdin-drain ate verbs: '$SYS_STDIN_OUT'" >&2; exit 1; }
+[ "$SYS_STDIN_OUT" = "CANARY PASS [jetson] verbs_run=9 not_measured=0 sha=abcdef1" ] || { echo "systemd stdin-drain ate verbs: '$SYS_STDIN_OUT'" >&2; exit 1; }
 for want_v in "run $M" "bench $M"; do grep -Fqx -- "$want_v" "$LOG_SYS_STDIN" || { echo "systemd stdin-drain dropped verb $want_v" >&2; exit 1; }; done
 sed 's| </dev/null||g' "$CANARY" > "$W/canary-nostdin.sh"
-assert_fail_rc 1 "incomplete-sweep-nostdin" "FAIL [jetson] INCOMPLETE_SWEEP: verbs_run=1 != expected=2" env FAKE_DRAIN_STDIN=1 bash "$W/canary-nostdin.sh" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/out-nostdin"
+assert_fail_rc 1 "vacuous-sweep-nostdin" "FAIL [jetson] VACUOUS_SWEEP: verbs_run=1 < min=9" env FAKE_DRAIN_STDIN=1 bash "$W/canary-nostdin.sh" --host jetson --min-verbs 9 --model "$M" --probe-35b "$PROBE" --out "$W/out-nostdin"
 echo "BOUNDARIES PASS"
 "#,
         "BOUNDARIES PASS",
@@ -364,14 +368,14 @@ else echo "/dev/mock 2000000 1780000 ${DF_KB1:-1048576} ${DF_USE:-89%} /"; fi
 EOF
 chmod +x "$W/bin/df"
 DF_OUT="$(PATH="$W/bin:$PATH" env CANARY_ALLOW_TEST_HOOKS=1 DF_TICK="$W/df1" APR_BIN="$FA" CANARY_HEAD_SHA=abcdef1 CANARY_SCOPE_MODE=direct CANARY_SCRATCH_ROOT="$W" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/out-df")"
-[ "$DF_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=0 sha=abcdef1" ] || { echo "bad df stdout '$DF_OUT'" >&2; exit 1; }
+[ "$DF_OUT" = "CANARY PASS [jetson] verbs_run=9 not_measured=0 sha=abcdef1" ] || { echo "bad df stdout '$DF_OUT'" >&2; exit 1; }
 if ! grep -Fq '"disk_delta_mb":50' "$W/out-df/canary-jetson.json"; then echo "BAD_DF_DELTA50" >&2; exit 1; fi
 assert_fail_rc 1 "df-lowdisk-95" "LOW_DISK: free_pct=5% < 10%" env -u CANARY_DISK_FREE_PCT -u CANARY_DISK_FREE_KB PATH="$W/bin:$PATH" DF_TICK="$W/df2" DF_USE="95%" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/out-df2"
 assert_fail_rc 1 "df-delta-51mb" "DISK_DELTA_EXCEEDED: 51MB > 50MB" env -u CANARY_DISK_FREE_PCT -u CANARY_DISK_FREE_KB PATH="$W/bin:$PATH" DF_TICK="$W/df3" DF_KB2=996352 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/out-df3"
 for pair in "jetson:6G" "gpu-ada:20G" "lambda-labs:20G" "gx10:96G"; do
   h="${pair%%:*}"; cap="${pair##*:}"; log="$W/sys-${h}.log"
   H_OUT="$("${BE[@]}" CANARY_SCOPE_MODE=systemd CANARY_SYSTEMD_RUN_BIN="$FSYS" SYS_ARGV_LOG="$log" bash "$CANARY" --host "$h" --model "$M" --probe-35b "$PROBE" --out "$W/out-${h}")"
-  [ "$H_OUT" = "CANARY PASS [${h}] verbs_run=2 not_measured=0 sha=abcdef1" ] || { echo "bad stdout for $h" >&2; exit 1; }
+  [ "$H_OUT" = "CANARY PASS [${h}] verbs_run=9 not_measured=0 sha=abcdef1" ] || { echo "bad stdout for $h" >&2; exit 1; }
   if ! grep -q -- "--user --scope --collect -p MemoryMax=${cap} -p MemorySwapMax=0 -p RuntimeMaxSec=900 --" "$log"; then echo "BAD_SYS_ARGV" >&2; exit 1; fi
 done
 echo "SYSTEMD-DF PASS"
@@ -415,7 +419,7 @@ cp "$CANARY" "$W/edge-root/scripts/nightly_verb_canary.sh"; cp "$EDGE_SH" "$W/ed
 cp "$FA" "$W/edge-root/target/release/apr"; cp "$FSYS" "$W/edge-bin/systemd-run"; cp "$W/bin/ollama" "$W/edge-bin/ollama"; cp "$W/bin/git" "$W/edge-bin/git"
 printf '#!/usr/bin/env bash\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/mock 2000000 1000000 1000000 50%% /"\n' > "$W/edge-bin/df"; chmod +x "$W/edge-bin/df"
 cat > "$W/edge-surf.json" <<'JSON'
-{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]},{"path":["inspect"],"key":"inspect","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["validate"],"key":"validate","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["lint"],"key":"lint","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["bench"],"key":"bench","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["eval"],"key":"eval","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["qa"],"key":"qa","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["tensors"],"key":"tensors","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["tree"],"key":"tree","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["check"],"key":"check","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]}]}
+{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]},{"path":["inspect"],"key":"inspect","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["validate"],"key":"validate","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["lint"],"key":"lint","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["bench"],"key":"bench","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["eval"],"key":"eval","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["qa"],"key":"qa","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["profile"],"key":"profile","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["tensors"],"key":"tensors","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["check"],"key":"check","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]}]}
 JSON
 PATH="$W/edge-bin:$PATH" env -u APR_BIN -u CANARY_ALLOW_TEST_HOOKS FAKE_SHA=1234abc FAKE_SURFACE_FILE="$W/edge-surf.json" SYS_ARGV_LOG="$W/edge-sys.log" CANARY_PROBE_35B="$PROBE" \
   bash "$W/edge-root/scripts/edge_fast_verbs_nightly.sh" --only 6 --model "$M" --out "$W/eo-ok" --host jetson >/dev/null
