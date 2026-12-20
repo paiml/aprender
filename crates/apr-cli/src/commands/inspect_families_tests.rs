@@ -271,7 +271,13 @@ fn an_unknown_tensor_is_listed_as_unnamed_and_fails_the_run() {
         fixture("unnamed.index.json"),
     )
     .expect("index");
-    let err = run_no_weights(dir.path(), false).expect_err("the run fails");
+    let (_, tok) = crate::invocation_context::open_local_invocation(
+        dir.path(),
+        crate::invocation_context::MemoryBudget("cpu", u64::MAX, false),
+        false,
+    )
+    .expect("tok");
+    let err = run_no_weights(dir.path(), false, &tok).expect_err("the run fails");
     assert!(matches!(err, CliError::ValidationFailed(_)), "{err}");
 }
 
@@ -300,7 +306,13 @@ fn run_no_weights_fails_on_a_directory_with_an_unnamed_tensor() {
         fixture("unnamed.index.json"),
     )
     .expect("index");
-    let err = run_no_weights(dir.path(), true).expect_err("an unnamed tensor fails the run");
+    let (_, tok) = crate::invocation_context::open_local_invocation(
+        dir.path(),
+        crate::invocation_context::MemoryBudget("cpu", u64::MAX, false),
+        false,
+    )
+    .expect("tok");
+    let err = run_no_weights(dir.path(), true, &tok).expect_err("an unnamed tensor fails the run");
     assert!(matches!(err, CliError::ValidationFailed(_)), "{err}");
     assert!(
         err.to_string().contains("1 tensor(s) have no family name"),
@@ -375,10 +387,16 @@ fn malformed_inputs_are_errors_not_empty_reports() {
 #[test]
 fn run_no_weights_reads_a_directory_and_refuses_one_without_an_index() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen38_2_4t");
-    assert!(run_no_weights(&dir, true).is_ok());
+    let (_, tok) = crate::invocation_context::open_local_invocation(
+        &dir,
+        crate::invocation_context::MemoryBudget("cpu", u64::MAX, false),
+        false,
+    )
+    .expect("tok");
+    assert!(run_no_weights(&dir, true, &tok).is_ok());
     let empty = std::env::temp_dir().join(format!("apr-7330-{}", std::process::id()));
     std::fs::create_dir_all(&empty).expect("mkdir");
-    assert!(run_no_weights(&empty, true).is_err());
+    assert!(run_no_weights(&empty, true, &tok).is_err());
     let _ = std::fs::remove_dir_all(&empty);
 }
 

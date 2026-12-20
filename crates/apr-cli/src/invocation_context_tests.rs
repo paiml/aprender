@@ -137,6 +137,7 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
     let shard1 = dir.path().join("qwen4exp-00001-of-00002.gguf");
     fs::write(&shard1, minimal_gguf_bytes("qwen4exp")).expect("write shard1");
     let shard1_s = shard1.to_str().unwrap().to_string();
+    let shard1_nw = shard1.to_string_lossy().into_owned();
     let insp_err = std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(move || {
@@ -152,6 +153,30 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
     assert!(
         insp_err.to_string().contains("00002-of-00002.gguf"),
         "live `apr inspect` must fail closed naming missing shard 2, got: {insp_err}"
+    );
+
+    // Live `--no-weights` dispatch must ALSO pass through open_local_invocation (exit 3)
+    let nw_err = std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            use clap::Parser as _;
+            let cli = crate::Cli::try_parse_from([
+                "apr",
+                "inspect",
+                &shard1_nw,
+                "--no-weights",
+                "--json",
+            ])
+            .expect("parse inspect --no-weights");
+            crate::execute_command(&cli).unwrap_err()
+        })
+        .expect("spawn")
+        .join()
+        .expect("join");
+    assert_eq!(nw_err.exit_code_value(), 3);
+    assert!(
+        nw_err.to_string().contains("00002-of-00002.gguf"),
+        "live `apr inspect --no-weights` must fail closed on missing shard 2, got: {nw_err}"
     );
 
     // Once shard 2 (2 MiB) exists, multi-shard byte sum = 2 MiB
@@ -174,4 +199,47 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
     let src = include_str!("invocation_context.rs");
     assert!(src.contains("#[derive(Debug)]\npub struct InvocationToken(());"));
     assert!(!src.contains("pub struct InvocationToken(pub"));
+}
+
+#[test]
+fn live_dispatch_exit_14_probe() {
+    if std::env::var("APR_VRAM_BUDGET_MIB").is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let single = dir.path().join("qwen4exp.gguf");
+    fs::write(&single, minimal_gguf_bytes("qwen4exp")).expect("write gguf");
+    let single_s = single.to_string_lossy().into_owned();
+    let err = std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            use clap::Parser as _;
+            let cli = crate::Cli::try_parse_from(["apr", "inspect", &single_s, "--json"])
+                .expect("parse inspect");
+            crate::execute_command(&cli).unwrap_err()
+        })
+        .expect("spawn")
+        .join()
+        .expect("join");
+    assert_eq!(err.exit_code_value(), 14, "expected exit 14, got: {err}");
+}
+
+#[test]
+fn live_dispatch_exit_14_via_env_subprocess() {
+    let exe = std::env::current_exe().expect("current_exe");
+    let out = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "invocation_context::tests::live_dispatch_exit_14_probe",
+            "--nocapture",
+        ])
+        .env("APR_VRAM_BUDGET_MIB", "0")
+        .output()
+        .expect("spawn probe subprocess");
+    assert!(
+        out.status.success(),
+        "exit-14 live dispatch probe failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
 }

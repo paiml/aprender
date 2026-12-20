@@ -67,6 +67,20 @@ pub fn compute_placement(
     Ok((usable, pct, banner))
 }
 
+/// Resolve live memory budget from `APR_VRAM_BUDGET_MIB` (GPU gate when set, CPU otherwise).
+pub fn live_budget_from_env() -> (MemoryBudget, bool) {
+    match std::env::var("APR_VRAM_BUDGET_MIB")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        Some(mib) => (
+            MemoryBudget("gpu", mib.saturating_mul(1 << 20), false),
+            true,
+        ),
+        None => (MemoryBudget("cpu", u64::MAX, false), false),
+    }
+}
+
 /// Validate a local model path, probe GGUF header without `MAP_POPULATE`, check memory budget,
 /// and mint a sealed [`InvocationToken`].
 pub fn open_local_invocation(
@@ -91,6 +105,20 @@ pub fn open_local_invocation(
         banner,
     };
     Ok((ctx, InvocationToken(())))
+}
+
+/// Gate `--no-weights` invocations: local paths go through [`open_local_invocation`]; bare repo IDs
+/// that do not exist on disk still pass [`compute_placement`] before minting [`InvocationToken`].
+pub fn open_no_weights_invocation(
+    path: &Path,
+    b: MemoryBudget,
+    gpu: bool,
+) -> Result<InvocationToken> {
+    if path.exists() {
+        return open_local_invocation(path, b, gpu).map(|(_, tok)| tok);
+    }
+    compute_placement("unknown", 0, b, gpu)?;
+    Ok(InvocationToken(()))
 }
 
 #[cfg(test)]

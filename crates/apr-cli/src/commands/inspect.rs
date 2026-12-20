@@ -146,6 +146,7 @@ pub(crate) fn run(
     show_weights: bool,
     json_output: bool,
     show_quality: bool,
+    _token: &crate::invocation_context::InvocationToken,
 ) -> Result<(), CliError> {
     validate_path(path)?;
 
