@@ -39,6 +39,16 @@ fn umd08_rerank_refuses_gguf_magic_on_non_gguf_filename() {
     let err = run_rerank(&magic_bin);
     assert_eq!(err.exit_code_value(), 6, "got: {err}");
     assert!(err.to_string().contains("NOT_SUPPORTED"), "got: {err}");
+
+    // UID-independent ENOTDIR test (non-NotFound even under uid 0): regular file `blocker`, path `blocker/x.apr`
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"file").expect("write blocker");
+    let enotdir_err = run_rerank(&blocker.join("x.apr"));
+    assert_eq!(enotdir_err.exit_code_value(), 6, "got: {enotdir_err}");
+    assert!(
+        enotdir_err.to_string().contains("NOT_SUPPORTED"),
+        "got: {enotdir_err}"
+    );
 }
 
 #[cfg(unix)]
@@ -57,6 +67,7 @@ fn umd08_rerank_refuses_chmod_000_unreadable_files() {
         .expect("chmod 000");
 
     if std::fs::File::open(&unreadable_gguf).is_ok() {
+        eprintln!("SKIP chmod-000 under uid 0");
         let _ = std::fs::set_permissions(&unreadable_gguf, std::fs::Permissions::from_mode(0o644));
         let _ = std::fs::set_permissions(&unreadable_apr, std::fs::Permissions::from_mode(0o644));
         return;

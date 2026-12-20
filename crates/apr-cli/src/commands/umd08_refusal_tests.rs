@@ -256,6 +256,18 @@ fn umd08_refuse_gguf_path_fail_closed_all_features() {
         magic_err.to_string().contains("NOT_SUPPORTED"),
         "got: {magic_err}"
     );
+
+    // UID-independent ENOTDIR test (non-NotFound even under uid 0): regular file `blocker`, path `blocker/x.apr`
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"file").expect("write blocker");
+    let enotdir_path = blocker.join("x.apr");
+    let enotdir_err =
+        super::model_kind_gate::refuse_gguf_path(&enotdir_path, "rerank").unwrap_err();
+    assert_eq!(enotdir_err.exit_code_value(), 6, "got: {enotdir_err}");
+    assert!(
+        enotdir_err.to_string().contains("NOT_SUPPORTED"),
+        "got: {enotdir_err}"
+    );
 }
 
 #[cfg(not(feature = "inference"))]
@@ -286,6 +298,7 @@ fn umd08_refuse_gguf_path_unreadable_chmod_000_fail_closed() {
 
     // Skip cleanly if running as root (UID 0 bypasses mode 000).
     if std::fs::File::open(&unreadable_gguf).is_ok() {
+        eprintln!("SKIP chmod-000 under uid 0");
         let _ = std::fs::set_permissions(&unreadable_gguf, std::fs::Permissions::from_mode(0o644));
         let _ = std::fs::set_permissions(&unreadable_apr, std::fs::Permissions::from_mode(0o644));
         return;

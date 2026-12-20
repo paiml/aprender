@@ -25,11 +25,12 @@ pub(crate) fn is_embedding_path(_path: &Path) -> bool {
     false
 }
 
-/// Refuse every GGUF file, by magic bytes alone (#7294, lane finding on EG-5).
+/// Refuse GGUF files and fail closed on unreadable paths (#7294, UMD-08).
 ///
-/// `apr rerank` takes a BERT cross-encoder APR file and never GGUF, whatever its kind. The magic check
-/// needs no `realizar`, so the refusal holds without `inference`; only the kind (and so the verb that
-/// serves it) is unknown here. A file that is not GGUF or cannot be read passes, as in the real gate.
+/// `apr rerank` takes a BERT cross-encoder APR file and never GGUF, whatever its kind. Without
+/// `inference` the kind is not parsed, so this gate refuses by GGUF magic bytes or `.gguf`
+/// extension (including missing or empty `.gguf` files) and fails closed on non-`NotFound` read
+/// errors (`EISDIR`, `EACCES`, `ENOTDIR`); only non-GGUF magic or nonexistent non-`.gguf` paths pass.
 pub(crate) fn refuse_gguf_path(path: &Path, verb: &str) -> Result<(), CliError> {
     let is_gguf_ext = path
         .extension()
