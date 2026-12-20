@@ -1,5 +1,6 @@
 //! #8971 PV-1: Extensible natural-entity contract styles and typed templates
-//! (`kernel`, `dockerfile`, `cli`, `api`, `workflow`, `dataset`, `model-card`, `readme`).
+//! (`kernel`, `dockerfile`, `cli`, `api`, `workflow`, `dataset`, `model-card`,
+//! `readme`, `makefile`, `shader`, `finetune-recipe`).
 //!
 //! Every built-in style defines a non-empty set of required sections and a
 //! deterministic YAML scaffold so new contract domains are strictly validated
@@ -55,11 +56,12 @@ pub enum EntityStyle {
     Readme,
     Makefile,
     Shader,
+    FinetuneRecipe,
 }
 
 impl EntityStyle {
-    /// All 10 built-in entity styles in canonical order.
-    pub const ALL: [Self; 10] = [
+    /// All 11 built-in entity styles in canonical order.
+    pub const ALL: [Self; 11] = [
         Self::Kernel,
         Self::Dockerfile,
         Self::Cli,
@@ -70,6 +72,7 @@ impl EntityStyle {
         Self::Readme,
         Self::Makefile,
         Self::Shader,
+        Self::FinetuneRecipe,
     ];
 
     /// Canonical kebab-case identifier used in `metadata.kind` and `pv init --style`.
@@ -86,6 +89,7 @@ impl EntityStyle {
             Self::Readme => "readme",
             Self::Makefile => "makefile",
             Self::Shader => "shader",
+            Self::FinetuneRecipe => "finetune-recipe",
         }
     }
 
@@ -119,6 +123,12 @@ impl EntityStyle {
             Self::Readme => &["metadata", "entity", "equations", "falsification_tests"],
             Self::Makefile => &["metadata", "targets", "shell_policy", "falsification_tests"],
             Self::Shader => &["metadata", "workgroup", "bindings", "falsification_tests"],
+            Self::FinetuneRecipe => &[
+                "metadata",
+                "vram_budget",
+                "hyperparams",
+                "falsification_tests",
+            ],
         }
     }
 
@@ -144,6 +154,7 @@ impl EntityStyle {
             "readme" => Some(Self::Readme),
             "makefile" => Some(Self::Makefile),
             "shader" => Some(Self::Shader),
+            "finetune-recipe" => Some(Self::FinetuneRecipe),
             _ => None,
         }
     }
