@@ -43,33 +43,33 @@ check_metadata_stream() {
 run_self_test() {
   local clean='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}'
   printf '%s\n' "$clean" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: clean rejected" >&2; return 1; }
-  local bad_case count=1 rc=0
-  for bad_case in \
-    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"m","name":"mid"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"m"}]},{"id":"m","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
-    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu-types"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
-    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"WGPU"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
-    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg-next"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}' \
-    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg-sys-next"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}' \
-    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg7-sys"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}' \
-    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"h","name":"headless-chrome"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"h"}]},{"id":"h","deps":[]}]}}' \
-    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"h","name":"HEADLESS-CHROME"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"h"}]},{"id":"h","deps":[]}]}}' \
-    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"h","name":"headless-chrome-sys"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"h"}]},{"id":"h","deps":[]}]}}' \
-    '{"packages":[{"id":"a1","name":"aprender-contracts"},{"id":"a2","name":"aprender-contracts"},{"id":"b","name":"sha2"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a1","deps":[{"pkg":"b"}]},{"id":"a2","deps":[{"pkg":"w"}]},{"id":"b","deps":[]},{"id":"w","deps":[]}]}}' \
-    '{"packages":[{"id":"a1","name":"aprender-contracts"},{"id":"a2","name":"aprender_contracts"},{"id":"b","name":"sha2"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a1","deps":[{"pkg":"b"}]},{"id":"a2","deps":[{"pkg":"w"}]},{"id":"b","deps":[]},{"id":"w","deps":[]}]}}'; do
-    rc=0; printf '%s\n' "$bad_case" | check_metadata_stream >/dev/null 2>&1 || rc=$?; [[ "$rc" -eq 1 ]] || { echo "SELF-TEST FAIL: expected rc=1 (TCB) got $rc: $bad_case" >&2; return 1; }; count=$((count + 1))
-  done
-  for bad_case in \
-    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"_wgpu"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
-    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"-wgpu_x"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
-    '{"packages":[{"id":"a","name":"aprender-contracts"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"ghost"}]},{"id":"ghost","deps":[]}]}}' \
-    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"m","name":"mid"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"m"}]}]}}' \
-    $'{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}\n{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
-    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]},{"id":"w","deps":[]}]}}' \
-    '{"packages":[{"id":"a","name":"wgpu"},{"id":"a","name":"aprender-contracts"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}' \
-    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu "}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
-    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"b","name":"sha2\n"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}' \
-    '{"packages":[],"resolve":{"nodes":[]}}'; do
-    rc=0; printf '%s\n' "$bad_case" | check_metadata_stream >/dev/null 2>&1 || rc=$?; [[ "$rc" -eq 2 ]] || { echo "SELF-TEST FAIL: expected rc=2 (schema) got $rc: $bad_case" >&2; return 1; }; count=$((count + 1))
+  local row exp_rc exp_tok payload out count=1 rc=0
+  for row in \
+    '1|violated by: wgpu|{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"m","name":"mid"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"m"}]},{"id":"m","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
+    '1|violated by: wgpu_types|{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu-types"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
+    '1|violated by: wgpu|{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"WGPU"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
+    '1|violated by: ffmpeg_next|{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg-next"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}' \
+    '1|violated by: ffmpeg_sys_next|{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg-sys-next"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}' \
+    '1|violated by: ffmpeg7_sys|{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg7-sys"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}' \
+    '1|violated by: headless_chrome|{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"h","name":"headless-chrome"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"h"}]},{"id":"h","deps":[]}]}}' \
+    '1|violated by: headless_chrome|{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"h","name":"HEADLESS-CHROME"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"h"}]},{"id":"h","deps":[]}]}}' \
+    '1|violated by: headless_chrome_sys|{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"h","name":"headless-chrome-sys"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"h"}]},{"id":"h","deps":[]}]}}' \
+    '1|violated by: wgpu|{"packages":[{"id":"a1","name":"aprender-contracts"},{"id":"a2","name":"aprender-contracts"},{"id":"b","name":"sha2"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a1","deps":[{"pkg":"b"}]},{"id":"a2","deps":[{"pkg":"w"}]},{"id":"b","deps":[]},{"id":"w","deps":[]}]}}' \
+    '1|violated by: wgpu|{"packages":[{"id":"a1","name":"aprender-contracts"},{"id":"a2","name":"aprender_contracts"},{"id":"b","name":"sha2"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a1","deps":[{"pkg":"b"}]},{"id":"a2","deps":[{"pkg":"w"}]},{"id":"b","deps":[]},{"id":"w","deps":[]}]}}' \
+    '2|BAD_PKG|{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"_wgpu"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
+    '2|BAD_PKG|{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"-wgpu_x"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
+    '2|MISSING_PKG|{"packages":[{"id":"a","name":"aprender-contracts"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"ghost"}]},{"id":"ghost","deps":[]}]}}' \
+    '2|MISSING_RESOLVE|{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"m","name":"mid"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"m"}]}]}}' \
+    $'2|BAD_DOC|{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}\n{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
+    '2|DUP_ID|{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]},{"id":"w","deps":[]}]}}' \
+    '2|DUP_ID|{"packages":[{"id":"a","name":"wgpu"},{"id":"a","name":"aprender-contracts"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}' \
+    '2|BAD_PKG|{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu "}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
+    '2|BAD_PKG|{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"b","name":"sha2\n"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}' \
+    '2|EMPTY_ROOT|{"packages":[],"resolve":{"nodes":[]}}'; do
+    exp_rc="${row%%|*}"; row="${row#*|}"; exp_tok="${row%%|*}"; payload="${row#*|}"
+    rc=0; out="$(printf '%s\n' "$payload" | check_metadata_stream 2>&1)" || rc=$?
+    [[ "$rc" -eq "$exp_rc" && "$out" == *"$exp_tok"* ]] || { echo "SELF-TEST FAIL: want rc=$exp_rc tok=$exp_tok got rc=$rc out=$out" >&2; return 1; }
+    count=$((count + 1))
   done
   (( count == 22 )) || { echo "SELF-TEST FAIL: expected 22 cases got $count" >&2; return 1; }
   echo "SELF-TEST PASS: all $count TCB isolation cases verified"
