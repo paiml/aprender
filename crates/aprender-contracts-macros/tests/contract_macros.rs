@@ -560,3 +560,26 @@ fn test_requires_debug_mode_escapes_braces() {
     assert_eq!(pos(2), 2);
     let _ = pos(0);
 }
+
+#[test]
+fn test_must_contract_proc_macro_entry_and_module_attr() {
+    use provable_contracts_macros::must_contract;
+
+    #[allow(deprecated)]
+    #[must_contract]
+    fn unbound_default(x: i32) -> i32 {
+        x + 1
+    }
+
+    #[allow(deprecated)]
+    #[must_contract(module = "bar")]
+    fn unbound_scoped(x: i32) -> i32 {
+        x + 2
+    }
+
+    #[allow(deprecated)]
+    {
+        assert_eq!(unbound_default(1), 2);
+        assert_eq!(unbound_scoped(1), 3);
+    }
+}

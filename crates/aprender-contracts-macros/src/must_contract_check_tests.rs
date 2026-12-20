@@ -23,6 +23,16 @@ fn matches_must_contract_key_prevents_suffix_and_module_collisions() {
         Some("bar"),
         "run"
     ));
+    assert!(matches_must_contract_key(
+        "CONTRACT_BAR_RUN",
+        Some("Bar"),
+        "Run"
+    ));
+    assert!(!matches_must_contract_key(
+        "contract_bar_run",
+        Some("bar"),
+        "run"
+    ));
     assert!(!matches_must_contract_key(
         "CONTRACT_FOO_RUN",
         Some("bar"),
