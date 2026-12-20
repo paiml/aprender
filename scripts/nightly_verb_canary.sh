@@ -26,7 +26,7 @@ case "$HOST" in
 esac
 case "$OUT_DIR" in ""|*..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; esac
 SCRATCH_ROOT="${CANARY_SCRATCH_ROOT:-${TMPDIR:-/var/tmp}}"; case "$SCRATCH_ROOT" in ""|*..*) echo "ERROR: invalid scratch root" >&2; exit 2 ;; esac
-if [ -d "$OUT_DIR" ] && [ ! -w "$OUT_DIR" ]; then _m="$(stat -c %a "$OUT_DIR" 2>/dev/null || true)"; if [ -n "$_m" ]; then RESTORE_DIR="$OUT_DIR"; RESTORE_MODE="$_m"; if chmod u+w "$OUT_DIR" 2>/dev/null; then rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; fi; chmod "$RESTORE_MODE" "$RESTORE_DIR" 2>/dev/null || true; RESTORE_DIR=""; RESTORE_MODE=""; fi; CAN_CLEAR=0; echo "FAIL [$HOST] UNWRITABLE_OUT_DIR: $OUT_DIR" >&2; exit 3; fi
+if [ -d "$OUT_DIR" ] && [ ! -w "$OUT_DIR" ]; then _m="$(stat -c %a "$OUT_DIR" 2>/dev/null || true)"; if [ -n "$_m" ]; then RESTORE_DIR="$OUT_DIR"; RESTORE_MODE="$_m"; chmod u+w "$OUT_DIR" 2>/dev/null || true; rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; chmod "$RESTORE_MODE" "$RESTORE_DIR" 2>/dev/null || true; RESTORE_DIR=""; RESTORE_MODE=""; fi; rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; CAN_CLEAR=0; echo "FAIL [$HOST] UNWRITABLE_OUT_DIR: $OUT_DIR" >&2; exit 3; fi
 rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; install -d "$OUT_DIR" "$SCRATCH_ROOT"
 SCRATCH_DIR="$(mktemp -d "$SCRATCH_ROOT/canary-${HOST}-XXXXXX")"
 [ -n "${CANARY_SCRATCH_TRACE:-}" ] && printf '%s\n' "$SCRATCH_DIR" > "$CANARY_SCRATCH_TRACE"
@@ -78,7 +78,7 @@ for unsup in embed rerank; do
 done
 POST_KB="$(disk_free_kb)"; DISK_DELTA_MB=$(( (PRE_KB - POST_KB) / 1024 ))
 [ "$DISK_DELTA_MB" -le 50 ] || fail "DISK_DELTA_EXCEEDED: ${DISK_DELTA_MB}MB > 50MB"
-RECEIPT="$OUT_DIR/canary-${HOST}.json"
+RECEIPT="$OUT_DIR/canary-${HOST}.json"; rm -f "${RECEIPT}.tmp" "${RECEIPT}.sha256.tmp"
 printf '{"host":"%s","binary_build_sha":"%s","git_head_sha":"%s","verbs_run":%d,"not_measured":%d,"oom_kill":%d,"disk_delta_mb":%d,"status":"PASS"}\n' "$HOST" "$BIN_SHA" "$HEAD_SHA" "$VERBS_RUN" "$NOT_MEASURED" "$OOM_KILLS" "$DISK_DELTA_MB" > "${RECEIPT}.tmp"
 mv -f "${RECEIPT}.tmp" "$RECEIPT"; sha256sum "$RECEIPT" > "${RECEIPT}.sha256.tmp"; mv -f "${RECEIPT}.sha256.tmp" "${RECEIPT}.sha256"; WROTE_RECEIPT=1
 echo "CANARY PASS [$HOST] verbs_run=$VERBS_RUN not_measured=$NOT_MEASURED sha=$BIN_SHA"

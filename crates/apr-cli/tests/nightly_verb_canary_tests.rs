@@ -274,11 +274,18 @@ install -d "$W/ro-out"; seed_pass "$W/ro-out"; chmod 0555 "$W/ro-out"
 assert_fail_rc 3 "unwritable-out-dir" "FAIL [jetson] UNWRITABLE_OUT_DIR: $W/ro-out" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/ro-out"
 assert_gone "$W/ro-out" "unwritable OUT_DIR"
 [ ! -w "$W/ro-out" ] || { echo "ro-out permissions were not restored" >&2; exit 1; }
+chmod 0755 "$W/ro-out"; seed_pass "$W/ro-out"; chmod 0555 "$W/ro-out"
 install -d "$W/empty-stat-bin"; printf '#!/usr/bin/env bash\nexit 0\n' > "$W/empty-stat-bin/stat"; chmod +x "$W/empty-stat-bin/stat"
 assert_fail_rc 3 "unwritable-empty-stat" "FAIL [jetson] UNWRITABLE_OUT_DIR: $W/ro-out" env PATH="$W/empty-stat-bin:$PATH" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/ro-out"
 [ ! -w "$W/ro-out" ] || { echo "ro-out was chmodded despite empty stat" >&2; exit 1; }
 chmod 0755 "$W/ro-out"
-for hook_var in CANARY_DISK_FREE_PCT CANARY_SCOPE_MODE CANARY_HEAD_SHA; do
+install -d "$W/sym-out"; echo intact > "$W/sym-target.txt"; ln -s "$W/sym-target.txt" "$W/sym-out/canary-jetson.json.tmp"
+seed_pass "$W/sym-out"
+[ "$(cat "$W/sym-target.txt")" = "intact" ] || { echo "planted .tmp symlink was followed!" >&2; exit 1; }
+install -d "$W/dir-out/canary-jetson.json"
+dir_rc=0; "${BE[@]}" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/dir-out" >/dev/null 2>&1 || dir_rc=$?
+[ "$dir_rc" -ne 0 ] && [ ! -e "$W/dir-out/canary-jetson.json.tmp" ] || { echo "dir receipt failed to clean .tmp (rc=$dir_rc)" >&2; exit 1; }
+for hook_var in CANARY_JQ_BIN CANARY_SCOPE_MODE CANARY_SYSTEMD_RUN_BIN CANARY_NOW_MS_CMD CANARY_SCRATCH_ROOT CANARY_SCRATCH_TRACE CANARY_HOST_CHECK_CMD CANARY_HEAD_SHA CANARY_DISK_FREE_PCT CANARY_DISK_FREE_KB CANARY_DISK_FREE_KB_CMD CANARY_CGROUP_EVENTS; do
   o="" rc=0; o="$(env -u CANARY_ALLOW_TEST_HOOKS "${hook_var}=1" bash "$CANARY" --host jetson --out "$OUT" 2>&1)" || rc=$?
   [ "$rc" -eq 2 ] && grep -Fq "ERROR: ${hook_var} requires CANARY_ALLOW_TEST_HOOKS=1" <<<"$o" || { echo "hook gate failed for $hook_var: rc=$rc o='$o'" >&2; exit 1; }
 done
