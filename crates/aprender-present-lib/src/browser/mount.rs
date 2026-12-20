@@ -8,6 +8,7 @@
 //!
 //! Contract: `contracts/present-mount-frame-v1.yaml`.
 
+use presentar_core::dirty_layout::DirtySubtreeTracker;
 use presentar_core::draw::DrawCommand;
 use presentar_core::{Constraints, Event, RecordingCanvas, Rect, Size, Widget};
 use std::any::Any;
@@ -62,7 +63,16 @@ pub struct Mounted {
     /// (an event, `set_root`, `request_repaint`) has it verified again.
     halted: bool,
     messages: Vec<Box<dyn Any + Send>>,
+    tracker: DirtySubtreeTracker,
     painted: u64,
+}
+
+fn count_nodes(widget: &dyn Widget) -> usize {
+    1 + widget
+        .children()
+        .iter()
+        .map(|c| count_nodes(c.as_ref()))
+        .sum::<usize>()
 }
 
 /// Every failed assertion in `widget` and its descendants, depth first. Containers such as
@@ -91,6 +101,7 @@ impl Mounted {
             animating: false,
             halted: false,
             messages: Vec::new(),
+            tracker: DirtySubtreeTracker::new(1),
             painted: 0,
         };
         mounted.relayout();
@@ -101,6 +112,7 @@ impl Mounted {
         let wanted = self.root.measure(Constraints::loose(self.size));
         self.root
             .layout(Rect::new(0.0, 0.0, wanted.width, wanted.height));
+        self.tracker = DirtySubtreeTracker::new(count_nodes(self.root.as_ref()));
     }
 
     /// Give one input event to the tree. Any message a widget emits is queued for
@@ -112,6 +124,7 @@ impl Mounted {
             self.relayout();
         }
         self.dirty = true;
+        self.tracker.mark_dirty(0);
         match self.root.event(event) {
             Some(message) => {
                 self.messages.push(message);
@@ -133,9 +146,11 @@ impl Mounted {
             return Frame::Idle;
         }
         self.dirty = false;
-        // Lay out first: containers (List) materialize children in layout, so verification
-        // must walk the exact tree about to be painted.
-        self.relayout();
+        // Lay out when layout is dirty or an animation is active; Mounted::new and set_root
+        // already laid out the tree and cleared the tracker, avoiding a redundant 2nd pass.
+        if self.tracker.dirty_count() > 0 || self.ticking() {
+            self.relayout();
+        }
         let mut failed = Vec::new();
         failed_assertions(self.root.as_ref(), &mut failed);
         self.halted = !failed.is_empty();
@@ -156,6 +171,7 @@ impl Mounted {
     /// Owe a repaint without an event (the app changed the tree).
     pub fn request_repaint(&mut self) {
         self.dirty = true;
+        self.tracker.mark_dirty(0);
     }
 
     /// Whether the next tick would paint.
@@ -177,6 +193,7 @@ impl Mounted {
 
     /// The mounted tree, for the app to change between frames.
     pub fn root_mut(&mut self) -> &mut dyn Widget {
+        self.tracker.mark_dirty(0);
         self.root.as_mut()
     }
 
@@ -542,3 +559,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "mount_dirty_tests.rs"]
+mod dirty_tests;
