@@ -188,11 +188,11 @@ jobs:
   # its own PR, not first in the queue. gate requires it.
   mg-reuse-self-test:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    # Split by event: pull_request runs on capability-based [self-hosted, Linux, X64, ci] runners;
-    # merge_group and push stay on the clean-room pool (asserted by falsification_pr_spot_labels).
-    # UNMEASURED RISK: the guard step pulls localhost:5000/sovereign-ci; if a ci seat serves no registry
+    # Split by event (ORDER 238): pull_request runs on spot pr-x64 seats (which never carry intel);
+    # merge_group and push stay on the intel clean-room pool (asserted by falsification_pr_spot_labels).
+    # UNMEASURED RISK: the guard step pulls localhost:5000/sovereign-ci; if a spot seat serves no registry
     # the PR run goes red, not silent.
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","pr-x64","aprender"]') || fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -231,12 +231,12 @@ jobs:
   # GATE-CUT (ORDER 222): the PR build, lint and changed-crate test set. Required with pr-light on every pull_request.
   # scripts/ci/pr_fast_plan.sh plans from the diff (scripts/affected_set.sh closure: reverse dependencies; ALL on any
   # root/CI/lockfile or unmapped path); scripts/ci/pr_fast_cargo.sh states and runs the cargo commands.
-  # pull_request only, on capability-based [self-hosted, Linux, X64, ci] seats (no variable switch).
+  # pull_request only, on spot pr-x64 seats (ORDER 222/238: no variable switch).
   # /__e, rustc visibility and the localhost:5000 registry are not asserted by this repo; a seat lacking
   # them fails this job red.
   pr-fast:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
-    runs-on: [self-hosted, Linux, X64, ci]
+    runs-on: [self-hosted, Linux, X64, pr-x64, aprender]
     # 180: the same wall as workspace-test-shard on a pull_request. ALL has not been timed yet.
     timeout-minutes: 180
     permissions:

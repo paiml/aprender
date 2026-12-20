@@ -1454,21 +1454,19 @@ fn real_runs_on(file: &str, job: &str) -> Value {
 
 #[test]
 fn pr_x64_jobs_are_split_by_event() {
-    for (f, j, want_pr) in [
-        ("ci.yml", "mg-reuse-self-test", PR_CAP_BRANCH.as_slice()),
-        ("nightly.yml", "nightly-preflight", PR_BRANCH.as_slice()),
+    for (f, j) in [
+        ("ci.yml", "mg-reuse-self-test"),
+        ("nightly.yml", "nightly-preflight"),
     ] {
         let ro = real_runs_on(f, j);
-        assert_eq!(event_split(&ro, want_pr), Ok(()), "{f} job {j}: {ro:?}");
+        assert_eq!(event_split(&ro, &PR_BRANCH), Ok(()), "{f} job {j}: {ro:?}");
     }
-    // Pin all 15 migrated PR-path jobs to [self-hosted, Linux, X64, ci] on pull_request so reverting any one fails.
+    // Pin all 13 migrated non-docker PR-path jobs to [self-hosted, Linux, X64, ci] on pull_request so reverting any one fails.
     let want_pr: Vec<String> = PR_CAP_BRANCH
         .iter()
         .map(|l| l.to_ascii_lowercase())
         .collect();
     for job in [
-        "mg-reuse-self-test",
-        "pr-fast",
         "no-pull-request-target",
         "x86-main-advisories",
         "workspace-test-ran",
@@ -1494,8 +1492,8 @@ fn pr_x64_jobs_are_split_by_event() {
     }
 }
 
-// Each row turns the real guard red. Mutations: intel on the PR branch; PR pool on the merge_group branch; a plain label list
-// (no split, so PR pool serves merge_group); reverting mg-reuse-self-test to legacy pr-x64/tier2; wrong condition; swapped branches.
+// Each row turns the real guard red. Mutations: intel on the pr-x64 branch; pr-x64 on the merge_group branch; a plain label list
+// (no split, so pr-x64 serves merge_group); the wrong condition; the branches swapped.
 #[test]
 fn event_split_must_fail_rows() {
     let good = real_runs_on("ci.yml", "mg-reuse-self-test");
@@ -1503,17 +1501,12 @@ fn event_split_must_fail_rows() {
     let rows = [
         (
             "intel-on-pr-branch",
-            g.replace("\"ci\"", "\"ci\",\"intel\""),
+            g.replace("\"aprender\"", "\"aprender\",\"intel\""),
         ),
         (
             "pr-x64-on-merge-group",
-            g.replace("\"clean-room\",\"intel\"", "\"ci\""),
+            g.replace("\"clean-room\",\"intel\"", "\"pr-x64\",\"aprender\""),
         ),
-        (
-            "revert-to-legacy-pr-x64",
-            g.replace("\"ci\"", "\"pr-x64\",\"aprender\""),
-        ),
-        ("revert-to-legacy-tier2", g.replace("\"ci\"", "\"tier2\"")),
         (
             "wrong-condition",
             g.replace("== 'pull_request'", "!= 'merge_group'"),
@@ -1530,17 +1523,17 @@ fn event_split_must_fail_rows() {
     for (name, ro) in rows {
         assert_ne!(ro, g, "row {name} changed nothing");
         assert!(
-            event_split(&Value::String(ro), &PR_CAP_BRANCH).is_err(),
+            event_split(&Value::String(ro), &PR_BRANCH).is_err(),
             "row {name} stayed green"
         );
     }
     let swapped = format!(
         "${{{{ github.event_name == 'pull_request' && fromJSON('{}') || fromJSON('{}') }}}}",
         serde_json_labels(&OTHER_BRANCH),
-        serde_json_labels(&PR_CAP_BRANCH)
+        serde_json_labels(&PR_BRANCH)
     );
     assert!(
-        event_split(&Value::String(swapped), &PR_CAP_BRANCH).is_err(),
+        event_split(&Value::String(swapped), &PR_BRANCH).is_err(),
         "swapped branches stayed green"
     );
 }
