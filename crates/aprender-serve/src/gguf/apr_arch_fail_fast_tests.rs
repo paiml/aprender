@@ -306,6 +306,26 @@ fn f_ccg_101c_from_apr_normalizes_case_hf_and_shared_fallback_chain() {
         "llama"
     );
 
+    // 3b. text_config.hf_architecture="auto" must be skipped so text_config.architecture wins
+    // (kills removing `.filter(|s| valid(s))` in contract_gate::extract_apr_architecture)
+    let meta_tc_auto = serde_json::json!({
+        "architecture": "auto",
+        "text_config": { "hf_architecture": "auto", "architecture": "LlamaForCausalLM" },
+        "hidden_size": 64, "num_layers": 1, "num_heads": 2, "num_kv_heads": 2,
+        "intermediate_size": 128, "max_position_embeddings": 128,
+    });
+    assert_eq!(
+        extract_apr_architecture(&meta_tc_auto).as_deref(),
+        Some("llamaforcausallm")
+    );
+    let (_t3b, apr_tc_auto) = build_apr_from_meta(meta_tc_auto);
+    assert_eq!(
+        ValidatedModelConfig::from_apr(&apr_tc_auto, 128)
+            .unwrap()
+            .architecture(),
+        "llama"
+    );
+
     // 4. architecture="auto" + nested model_config JSON string text_config.hf_architecture (ALB-106)
     let meta_mc = serde_json::json!({
         "architecture": "auto",
