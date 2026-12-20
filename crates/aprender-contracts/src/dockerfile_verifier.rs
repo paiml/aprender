@@ -1,8 +1,9 @@
 //! Fail-closed pure-Rust Tier 1 static verifier for `Dockerfile` artifacts (PV-ENT-09a).
 //!
-//! Enforces literal `@sha256:<64hex>` `FROM` pinning and literal non-root `USER` in the final
-//! stage, and fails closed on ambiguous/non-hermetic syntax (`# escape=`, `<<` heredocs,
-//! `ONBUILD`, and `$VAR` or quoted/escaped tokens in `FROM`/`USER`).
+//! Enforces literal `@sha256:<64hex>` `FROM` pinning and canonical numeric non-root `USER`
+//! (`uid` and optional `:gid` in `1..=65534`) in the final stage, and fails closed on
+//! ambiguous/non-hermetic syntax (`# escape=`/`# syntax=`/`# check=` directives, `<<` heredocs,
+//! `ONBUILD`, named/quoted/variable users, and `$VAR`/quoted/escaped tokens in `FROM`).
 
 use std::collections::HashSet;
 
@@ -13,19 +14,25 @@ pub struct DockerfileReport {
     pub violations: Vec<String>,
 }
 
-fn is_escape_directive(trimmed: &str) -> bool {
+fn is_parser_directive(trimmed: &str) -> bool {
     let Some(body) = trimmed.strip_prefix('#') else {
         return false;
     };
-    body.split_once('=')
-        .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("escape"))
+    body.split_once('=').is_some_and(|(k, _)| {
+        matches!(
+            k.trim().to_ascii_lowercase().as_str(),
+            "escape" | "syntax" | "check"
+        )
+    })
 }
 
 fn logical_lines(content: &str, out_violations: &mut Vec<String>) -> Vec<String> {
+    let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
     let (mut out, mut cur) = (Vec::new(), String::new());
     for t in content.lines().map(str::trim) {
-        if is_escape_directive(t) {
-            out_violations.push("custom # escape= directive not permitted".to_string());
+        if is_parser_directive(t) {
+            out_violations
+                .push("parser directive (# escape=/syntax=/check=) not permitted".to_string());
             continue;
         }
         if t.is_empty() || t.starts_with('#') {
@@ -54,12 +61,19 @@ fn has_valid_sha256_pin(image: &str) -> bool {
         })
 }
 
-fn is_root_or_unpinned_user(spec: &str) -> bool {
-    let u = spec.split(':').next().unwrap_or("").trim();
-    u.is_empty()
-        || u.eq_ignore_ascii_case("root")
-        || u.parse::<u32>() == Ok(0)
-        || u.contains(['$', '"', '\'', '\\', '`'])
+fn is_valid_numeric_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && s.parse::<u32>().is_ok_and(|n| (1..=65_534).contains(&n))
+}
+
+fn is_valid_numeric_non_root_user(spec: &str) -> bool {
+    let mut parts = spec.split(':');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(uid), None, None) => is_valid_numeric_id(uid),
+        (Some(uid), Some(gid), None) => is_valid_numeric_id(uid) && is_valid_numeric_id(gid),
+        _ => false,
+    }
 }
 
 fn check_from(rest: &str, stages: &mut HashSet<String>, out: &mut Vec<String>) {
@@ -108,8 +122,11 @@ pub fn verify_dockerfile(content: &str) -> DockerfileReport {
     }
     if !saw_from {
         violations.push("missing FROM instruction".to_string());
-    } else if last_user.as_deref().is_none_or(is_root_or_unpinned_user) {
-        violations.push("final stage missing non-root USER".to_string());
+    } else if !last_user
+        .as_deref()
+        .is_some_and(is_valid_numeric_non_root_user)
+    {
+        violations.push("final stage missing numeric non-root USER (1..=65534)".to_string());
     }
     DockerfileReport {
         passed: violations.is_empty(),
