@@ -124,6 +124,7 @@ pub mod wasm_simd_q4k_f32_matvec4;
 pub mod wasm_simd_q4k_matvec4;
 pub mod wasm_simd_q5k_matvec4;
 pub mod wasm_simd_q6k_matvec4;
+pub mod wasm_simd_q80_f32_matvec4;
 pub mod wasm_simd_qk_rope;
 pub mod wasm_simd_rmsnorm_q8;
 pub mod wasm_simd_rmsnorm_q8k;
