@@ -760,6 +760,29 @@ mod tests {
             );
         }
         std::env::remove_var(REGISTRY_SENTINEL);
+        // PV-ENT-05b: test the real env-reading path of `registry_miss` for PV_REQUIRE_BINDING_SOURCE.
+        // Only exact `"1"` enforces; `"0"`, `"true"`, `"yes"`, `""`, `" 1"`, and unset are non-enforcing.
+        for (req_val, want_err) in [
+            (Some("1"), true),
+            (Some("0"), false),
+            (Some("true"), false),
+            (Some("yes"), false),
+            (Some(""), false),
+            (Some(" 1"), false),
+            (None, false),
+        ] {
+            match req_val {
+                Some(v) => std::env::set_var(REQUIRE_BINDING_ENV, v),
+                None => std::env::remove_var(REQUIRE_BINDING_ENV),
+            }
+            let out = registry_miss("CONTRACT_TEST_REQ_ENV_SITE", "c", "e").map(|t| t.to_string());
+            assert_eq!(
+                out.as_deref().is_some_and(|t| t.contains("compile_error")),
+                want_err,
+                "PV_REQUIRE_BINDING_SOURCE={req_val:?}: {out:?}"
+            );
+        }
+        std::env::remove_var(REQUIRE_BINDING_ENV);
     }
 }
 

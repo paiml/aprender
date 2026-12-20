@@ -29,6 +29,21 @@ fn matches_must_contract_key_prevents_suffix_and_module_collisions() {
         "run"
     ));
     assert!(!matches_must_contract_key(
+        "CONTRACT_FOO_BAR_RUN",
+        Some("bar"),
+        "run"
+    ));
+    assert!(!matches_must_contract_key(
+        "CONTRACT_BAR_RUNX",
+        Some("bar"),
+        "run"
+    ));
+    assert!(!matches_must_contract_key(
+        "CONTRACT_XBAR_RUN",
+        Some("bar"),
+        "run"
+    ));
+    assert!(!matches_must_contract_key(
         "CONTRACT_BAR_OVERRUN",
         Some("bar"),
         "run"

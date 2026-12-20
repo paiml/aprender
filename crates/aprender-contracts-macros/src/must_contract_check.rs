@@ -8,6 +8,8 @@ use syn::punctuated::Punctuated;
 use syn::{Expr, ItemFn, Lit, Meta, Token};
 
 pub(crate) const REGISTRY_SENTINEL: &str = "CONTRACT_BINDING_SOURCE";
+/// Exact `"1"` enables fail-closed binding-source enforcement (`"0"`, `"true"`, `"yes"`, empty,
+/// and whitespace-padded values are non-enforcing).
 pub(crate) const REQUIRE_BINDING_ENV: &str = "PV_REQUIRE_BINDING_SOURCE";
 
 pub(crate) struct MustContractArgs {
