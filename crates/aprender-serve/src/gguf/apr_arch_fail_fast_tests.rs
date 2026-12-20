@@ -317,7 +317,21 @@ fn f_ccg_101c_from_apr_normalizes_case_hf_and_shared_fallback_chain() {
             Some("llama"),
             "fallback to model_type for architecture={bad_arch:?}"
         );
-        if !bad_arch.is_number() {
+        if bad_arch.is_number() {
+            // mapped_apr_model.rs:123 resets typed AprMetadata on non-string architecture -> C-01
+            let (_t, apr_fb) = build_apr_from_meta(meta_fb);
+            match GGUFConfig::from_apr(&apr_fb, 128)
+                .expect_err("non-string architecture resets typed AprMetadata -> C-01")
+            {
+                RealizarError::InvalidConfiguration(msg) => {
+                    assert_eq!(
+                        msg,
+                        "C-01: APR model missing 'architecture' metadata — cannot infer model type"
+                    );
+                },
+                other => panic!("expected InvalidConfiguration, got {other:?}"),
+            }
+        } else {
             let (_t, apr_fb) = build_apr_from_meta(meta_fb);
             assert_eq!(
                 ValidatedModelConfig::from_apr(&apr_fb, 128)
@@ -327,6 +341,48 @@ fn f_ccg_101c_from_apr_normalizes_case_hf_and_shared_fallback_chain() {
                 "from_apr fallback to model_type for architecture={bad_arch:?}"
             );
         }
+    }
+
+    // 2b. Top-level architecture takes precedence over text_config.hf_architecture
+    // (kills swapping tier order in extract_apr_architecture)
+    let meta_top_over_tc = serde_json::json!({
+        "architecture": "qwen2",
+        "text_config": { "hf_architecture": "LlamaForCausalLM" },
+        "hidden_size": 64, "num_layers": 1, "num_heads": 2, "num_kv_heads": 2,
+        "intermediate_size": 128, "max_position_embeddings": 128,
+    });
+    assert_eq!(
+        extract_apr_architecture(&meta_top_over_tc).as_deref(),
+        Some("qwen2")
+    );
+    let (_t2b, apr_top_over_tc) = build_apr_from_meta(meta_top_over_tc);
+    assert_eq!(
+        ValidatedModelConfig::from_apr(&apr_top_over_tc, 128)
+            .unwrap()
+            .architecture(),
+        "qwen2"
+    );
+
+    // 2c. Whitespace-only architecture (" ") does NOT fall back to model_type; fails closed
+    let meta_ws = serde_json::json!({
+        "architecture": " ",
+        "model_type": "llama",
+        "hidden_size": 64, "num_layers": 1, "num_heads": 2, "num_kv_heads": 2,
+        "intermediate_size": 128, "max_position_embeddings": 128,
+    });
+    assert_eq!(extract_apr_architecture(&meta_ws).as_deref(), Some(" "));
+    let (_t2c, apr_ws) = build_apr_from_meta(meta_ws);
+    match GGUFConfig::from_apr(&apr_ws, 128)
+        .expect_err("whitespace-only architecture must fail closed, not fall back to model_type")
+    {
+        RealizarError::UnsupportedOperation { operation, reason } => {
+            assert_eq!(operation, "load_apr_architecture");
+            assert_eq!(
+                reason,
+                "Unsupported APR architecture ' ': not registered in contracts/arch-constraints-v1.yaml"
+            );
+        },
+        other => panic!("expected UnsupportedOperation, got {other:?}"),
     }
 
     // 3. model_type="auto" + text_config with BOTH hf_architecture and architecture (precedence pin)
