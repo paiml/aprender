@@ -217,8 +217,8 @@ fn take_u(u: &mut &[f32]) -> SpecResult<f32> {
 }
 
 fn argmax_tok(l: &[f32]) -> SpecResult<u32> {
-    if l.is_empty() {
-        return Err(SpeculativeError::TargetModelError("empty".into()));
+    if l.is_empty() || l.iter().any(|x| !x.is_finite()) {
+        return Err(SpeculativeError::TargetModelError("bad logits".into()));
     }
     Ok((1..l.len()).fold(0, |b, i| if l[i] > l[b] { i } else { b }) as u32)
 }

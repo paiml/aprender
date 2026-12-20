@@ -147,6 +147,7 @@ fn f_ccg_201_bonus_token_and_mid_run_eos_truncation() {
     assert_eq!(res_g.accepted_tokens, vec![2, 3, 5]);
     assert_eq!(res_g.resampled_token, None);
     assert_eq!(dec_g.target.kv_len(), 3);
+    assert_eq!(dec_g.target.rollback_history.borrow().as_slice(), &[3]);
 
     // Temp=1.0 bonus with exact 2K+1 = 5 uniforms -> [2, 3, 5], rollback to 3.
     let mut dec_s = SpeculativeDecoder::new(
@@ -160,6 +161,7 @@ fn f_ccg_201_bonus_token_and_mid_run_eos_truncation() {
         .expect("temp>0");
     assert_eq!(res_s.accepted_tokens, vec![2, 3, 5]);
     assert_eq!(dec_s.target.kv_len(), 3);
+    assert_eq!(dec_s.target.rollback_history.borrow().as_slice(), &[3]);
 
     // Mid-run target EOS truncation (draft.eos=99 != target.eos=3):
     // Draft proposes [2, 3, 5], target agrees on all; must truncate at target EOS `3` (no `5`, no bonus)!
@@ -193,11 +195,15 @@ fn f_ccg_201_full_target_vocab_residual_not_truncated_to_draft_vocab() {
         1,
     )
     .expect("create");
-    let res = dec
-        .decode_iteration_verified(&[0], 1.0, &[0.1, 0.9, 0.25])
-        .expect("full-vocab residual");
-    assert_eq!(res.resampled_token, Some(2));
-    assert_eq!(res.accepted_tokens, vec![2]);
+    for (u_res, expected) in [(0.07f32, 2u32), (0.25, 2), (0.47, 2), (0.75, 3)] {
+        // u=0.07 kills draft-vocab-truncated mutant (which falls back to q -> token 1);
+        // u=0.47 kills unnormalized residual mutant (raw r cum=[0,0,0.45,0.90] -> token 3).
+        let res = dec
+            .decode_iteration_verified(&[0], 1.0, &[0.1, 0.9, u_res])
+            .expect("full-vocab residual");
+        assert_eq!(res.resampled_token, Some(expected), "u_res={u_res}");
+        assert_eq!(res.accepted_tokens, vec![expected], "u_res={u_res}");
+    }
 }
 
 #[test]
@@ -343,16 +349,41 @@ fn f_ccg_201_refusals_boundaries_live_temp_and_ties() {
             .accepted_tokens
             .is_empty());
     }
+    // Identical draft & target with K=3 forces all K drafts accepted (q/p == 1.0) + bonus draw,
+    // consuming all 2*K + 1 = 7 uniforms from decode_iteration (kills a 2*K mutant).
     let mut dec_live = SpeculativeDecoder::new(
         StatefulBatchModel::new(4, 99, |_| vec![0.1, 0.2, 0.3, 0.4]),
-        StatefulBatchModel::new(4, 99, |_| vec![0.4, 0.3, 0.2, 0.1]),
-        2,
+        StatefulBatchModel::new(4, 99, |_| vec![0.1, 0.2, 0.3, 0.4]),
+        3,
     )
     .expect("create")
-    .with_temperature(1.0)
+    .with_temperature(0.7)
     .expect("temp");
-    assert!(dec_live.decode_iteration(&[1]).expect("iter1").num_accepted >= 1);
-    assert!(dec_live.decode_iteration(&[1]).expect("iter2").num_accepted >= 1);
+    let live1 = dec_live
+        .decode_iteration(&[1])
+        .expect("iter1 all-accept + bonus");
+    assert_eq!(live1.num_accepted, 4);
+    assert_eq!(live1.resampled_token, None);
+    let live2 = dec_live
+        .decode_iteration(&[1])
+        .expect("iter2 all-accept + bonus");
+    assert_eq!(live2.num_accepted, 4);
+    assert_eq!(live2.resampled_token, None);
+
+    // Greedy argmax_tok must reject non-finite logits (matching softmax_t).
+    assert!(argmax_tok(&[f32::NAN, 1.0]).is_err());
+    assert!(argmax_tok(&[1.0, f32::INFINITY]).is_err());
+    assert!(argmax_tok(&[1.0, f32::NEG_INFINITY]).is_err());
+    let mut dec_nan = SpeculativeDecoder::new(
+        StatefulBatchModel::new(2, 99, |_| vec![1.0, 0.0]),
+        StatefulBatchModel::new(2, 99, |_| vec![f32::NAN, 1.0]),
+        1,
+    )
+    .expect("create")
+    .with_temperature(0.0)
+    .expect("temp");
+    assert!(dec_nan.decode_iteration(&[0]).is_err());
+
     let tied = vec![5.0f32, 5.0, 1.0, 0.0];
     assert_eq!(argmax_tok(&tied).expect("tied"), 0);
     assert_eq!(argmax_tok(&tied).expect("tied"), ref_argmax(&tied));
