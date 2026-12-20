@@ -19,6 +19,7 @@ use crate::brick::BrickProfiler;
 use super::brick_tuner::BrickTuner;
 use super::error::TunerError;
 use super::features::{FeatureExtractor, RunConfig, TunerFeatures};
+use super::hardware_identity::HardwareIdentity;
 use super::helpers::chrono_lite_now;
 use super::types::{BottleneckClass, KernelType};
 
@@ -45,6 +46,7 @@ pub struct TunerDataCollector {
     pub(crate) error_window: Vec<f32>,
     /// Error window size for drift detection
     error_window_size: usize,
+    pub(crate) hardware_identity: Option<HardwareIdentity>,
 }
 
 impl TunerDataCollector {
@@ -71,7 +73,14 @@ impl TunerDataCollector {
             online_learning_enabled: false, // Privacy: opt-in
             error_window: Vec::new(),
             error_window_size: Self::DEFAULT_ERROR_WINDOW_SIZE,
+            hardware_identity: None,
         }
+    }
+    /// Bind a validated canonical [`HardwareIdentity`] used to key recorded samples.
+    pub fn with_hardware_identity(mut self, id: HardwareIdentity) -> Result<Self, TunerError> {
+        id.validate()?;
+        self.hardware_identity = Some(id);
+        Ok(self)
     }
 
     /// Create a collector with online learning enabled
@@ -113,7 +122,10 @@ impl TunerDataCollector {
             best_kernel: kernel,
             bottleneck,
             timestamp: chrono_lite_now(),
-            hardware_id: "unknown".to_string(),
+            hardware_id: self
+                .hardware_identity
+                .as_ref()
+                .map_or_else(|| "unknown".into(), HardwareIdentity::key),
         };
 
         self.samples.push(sample);
@@ -153,17 +165,22 @@ impl TunerDataCollector {
 
     /// Train a BrickTuner from collected data if we have enough samples
     pub fn train_if_ready(&self) -> Option<BrickTuner> {
-        if !self.ready_to_train() {
-            return None;
-        }
-
-        let training_data = self.prepare_training_data();
-        let mut tuner = BrickTuner::new();
-
-        match tuner.train(&training_data) {
-            Ok(()) => Some(tuner),
-            Err(_) => None,
-        }
+        let mut t = BrickTuner::new();
+        let data: Vec<_> = match self.hardware_identity.as_ref() {
+            Some(id) => {
+                let k = id.key();
+                self.samples
+                    .iter()
+                    .filter(|s| s.hardware_id == k)
+                    .map(|s| (s.features.clone(), s.throughput_tps))
+                    .collect()
+            }
+            None if self.samples.windows(2).any(|w| w[0].hardware_id != w[1].hardware_id) => {
+                return None
+            }
+            None => self.prepare_training_data(),
+        };
+        (data.len() >= Self::MIN_SAMPLES_FOR_TRAINING && t.train(&data).is_ok()).then_some(t)
     }
 
     /// Get training progress as (current, required)

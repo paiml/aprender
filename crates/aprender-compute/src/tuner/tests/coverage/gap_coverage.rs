@@ -25,67 +25,29 @@ fn make_profiler_with_tokens(tokens: u64, ns: u64) -> BrickProfiler {
 }
 
 // ============================================================================
-// 1. calibrate (evolution/mod.rs, line 85) — hardware-detect gated
+// 1. calibrate (evolution/mod.rs) — synthetic calibration disabled (F-DS-05)
 // ============================================================================
 
-#[cfg(feature = "hardware-detect")]
 mod calibrate_tests {
     use super::super::super::super::*;
 
     #[test]
-    fn calibrate_produces_valid_result() {
+    fn calibrate_refuses_synthetic_generation() {
         let mut tuner = BrickTuner::with_pretrained();
-        let result = tuner.calibrate().expect("calibrate should succeed");
-
-        // Must produce calibration weights
-        assert!(!result.throughput_weights.is_empty(), "Calibration should produce weights");
-        // MAPE should be non-negative
-        assert!(result.local_mape >= 0.0, "MAPE should be non-negative");
-        // Improvement over pretrained >= 0 (clamped)
-        assert!(result.improvement_pct >= 0.0, "Improvement should be non-negative");
-        // Hardware ID should not be empty
-        assert!(!result.hardware_id.is_empty(), "Hardware ID should be populated");
-        // Duration should be positive
-        assert!(result.duration_secs > 0.0, "Calibration should take some time");
-        // Should have 4 batch sizes * 3 model sizes * 2 quant types = 24 benchmarks
-        assert_eq!(result.num_benchmarks, 24, "Expected 24 synthetic benchmarks");
-    }
-
-    #[test]
-    fn calibrate_updates_tuner_version() {
-        let mut tuner = BrickTuner::with_pretrained();
-        let _ = tuner.calibrate().expect("calibrate should succeed");
+        let orig_version = tuner.version().to_string();
+        let err = tuner.calibrate().expect_err("synthetic calibrate() must fail loudly (F-DS-05)");
         assert!(
-            tuner.version().contains("calibrated"),
-            "Version should contain 'calibrated' after calibration, got: {}",
-            tuner.version()
+            matches!(err, TunerError::TrainingFailed(ref msg) if msg.contains("F-DS-05")),
+            "expected TrainingFailed(F-DS-05), got: {err}"
         );
+        assert_eq!(tuner.version(), orig_version);
     }
 
     #[test]
-    fn calibrate_updates_throughput_weights() {
-        let mut tuner = BrickTuner::with_pretrained();
-        let pretrained_mape = tuner.throughput_mape();
-        let result = tuner.calibrate().expect("calibrate should succeed");
-
-        // After calibration, weights should be updated
-        assert!(
-            !result.throughput_weights.is_empty(),
-            "Weights should be non-empty after calibration"
-        );
-        // MAPE may improve or stay the same, but should be valid
-        assert!(tuner.throughput_mape() >= 0.0, "MAPE should be valid after calibration");
-        // Verify MAPE was updated (not necessarily improved, but changed)
-        let _ = pretrained_mape; // used for comparison reference
-    }
-
-    #[test]
-    fn calibrate_from_new_tuner() {
+    fn calibrate_from_new_tuner_refuses_synthetic_generation() {
         let mut tuner = BrickTuner::new();
-        let result = tuner.calibrate().expect("calibrate should succeed");
-        assert_eq!(result.num_benchmarks, 24);
-        assert!(result.local_mape >= 0.0);
-        assert!(tuner.version().contains("calibrated"));
+        let err = tuner.calibrate().expect_err("synthetic calibrate() must fail loudly (F-DS-05)");
+        assert!(matches!(err, TunerError::TrainingFailed(ref msg) if msg.contains("F-DS-05")));
     }
 }
 

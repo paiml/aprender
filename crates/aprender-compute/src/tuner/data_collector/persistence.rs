@@ -3,8 +3,9 @@
 //! APR binary format: `MAGIC(4) + LEN(4) + JSON(n) + CRC32(4)`.
 
 use crate::tuner::error::TunerError;
-use crate::tuner::features::FeatureExtractor;
+use crate::tuner::hardware_identity::HardwareIdentity;
 use crate::tuner::helpers::crc32_hash;
+use serde::{Deserialize, Serialize};
 
 use super::types::TrainingSample;
 use super::TunerDataCollector;
@@ -44,16 +45,25 @@ impl TunerDataCollector {
         format!("{:08x}", hash)
     }
 
-    /// Load from cache or create empty
     #[cfg(feature = "hardware-detect")]
     pub fn load_or_create() -> Self {
-        let path = Self::cache_path();
-        if path.exists() {
-            if let Ok(collector) = Self::load_apr(&path) {
-                return collector;
-            }
+        match Self::load_verified(&Self::cache_path(), &HardwareIdentity::host_cpu()) {
+            Ok(c) => c,
+            Err(_) => Self::new(),
         }
-        Self::new()
+    }
+    #[cfg(any(feature = "hardware-detect", test))]
+    pub(crate) fn load_verified(
+        path: &std::path::Path,
+        expected: &HardwareIdentity,
+    ) -> Result<Self, TunerError> {
+        let c = Self::load_apr(path)?;
+        if c.hardware_identity.as_ref() != Some(expected) {
+            return Err(TunerError::InvalidFormat(
+                "hardware_identity mismatch or unbound cache".into(),
+            ));
+        }
+        Ok(c)
     }
 
     /// Save training data to APR format
@@ -66,9 +76,18 @@ impl TunerDataCollector {
                 .map_err(|e: std::io::Error| TunerError::Io(e.to_string()))?;
         }
 
-        // Serialize samples to JSON
-        let json = serde_json::to_string(&self.samples)
-            .map_err(|e| TunerError::Serialization(e.to_string()))?;
+        let json = match self.hardware_identity.as_ref() {
+            Some(hw) => {
+                #[derive(Serialize)]
+                struct B<'a> {
+                    hardware_identity: &'a HardwareIdentity,
+                    samples: &'a [TrainingSample],
+                }
+                serde_json::to_string(&B { hardware_identity: hw, samples: &self.samples })
+            }
+            None => serde_json::to_string(&self.samples),
+        }
+        .map_err(|e| TunerError::Serialization(e.to_string()))?;
         let json_bytes = json.as_bytes();
 
         // Create APR format: MAGIC + LEN + JSON + CRC32
@@ -133,20 +152,23 @@ impl TunerDataCollector {
             )));
         }
 
-        // Deserialize samples
-        let samples: Vec<TrainingSample> = serde_json::from_slice(&json_bytes)
-            .map_err(|e| TunerError::Serialization(e.to_string()))?;
-
-        Ok(Self {
-            samples,
-            extractor: FeatureExtractor::new(),
-            retrain_threshold: 100,
-            samples_at_last_train: 0,
-            feedback: Vec::new(),
-            online_learning_enabled: false,
-            error_window: Vec::new(),
-            error_window_size: Self::DEFAULT_ERROR_WINDOW_SIZE,
-        })
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            Bound { hardware_identity: HardwareIdentity, samples: Vec<TrainingSample> },
+            Legacy(Vec<TrainingSample>),
+        }
+        let mut c = Self::new();
+        match serde_json::from_slice::<Stored>(&json_bytes)
+            .map_err(|e| TunerError::Serialization(e.to_string()))?
+        {
+            Stored::Bound { hardware_identity, samples } => {
+                c = c.with_hardware_identity(hardware_identity)?;
+                c.samples = samples;
+            }
+            Stored::Legacy(samples) => c.samples = samples,
+        }
+        Ok(c)
     }
 
     /// Append a sample to the cached training data
@@ -157,7 +179,7 @@ impl TunerDataCollector {
         config: &crate::tuner::features::RunConfig,
         kernel: crate::tuner::types::KernelType,
     ) -> Result<(), TunerError> {
-        // Record the sample
+        self.hardware_identity.get_or_insert_with(HardwareIdentity::host_cpu);
         self.record(profiler, config, kernel);
 
         // Append to cache file
@@ -172,16 +194,9 @@ impl TunerDataCollector {
         let samples: Vec<TrainingSample> =
             serde_json::from_str(json).map_err(|e| TunerError::Serialization(e.to_string()))?;
 
-        Ok(Self {
-            samples,
-            extractor: FeatureExtractor::new(),
-            retrain_threshold: 100,
-            samples_at_last_train: 0,
-            feedback: Vec::new(),
-            online_learning_enabled: false,
-            error_window: Vec::new(),
-            error_window_size: Self::DEFAULT_ERROR_WINDOW_SIZE,
-        })
+        let mut c = Self::new();
+        c.samples = samples;
+        Ok(c)
     }
 
     /// Import samples from the Five-Whys archive (85 labeled iterations)
