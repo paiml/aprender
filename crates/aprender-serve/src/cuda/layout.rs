@@ -377,6 +377,22 @@ $L_exit:
 /// Threads per block (4 warps) for `iq4_xs_gemv_warp_reduce`.
 pub const IQ4_XS_GEMV_BLOCK_THREADS: u32 = 128;
 
+/// Validate pointer alignment for `iq4_xs_gemv_warp_reduce` (`w_ptr` 4B for `ld.global.u32`,
+/// `x_ptr` 16B for `ld.global.v4.f32`).
+pub fn validate_iq4_xs_gemv_alignment(weight_ptr: u64, input_ptr: u64) -> Result<(), String> {
+    if !weight_ptr.is_multiple_of(4) {
+        return Err(format!(
+            "iq4_xs_gemv_into: w_ptr 0x{weight_ptr:x} not 4-byte aligned"
+        ));
+    }
+    if !input_ptr.is_multiple_of(16) {
+        return Err(format!(
+            "iq4_xs_gemv_into: x_ptr 0x{input_ptr:x} not 16-byte aligned"
+        ));
+    }
+    Ok(())
+}
+
 /// 4-warp coalesced IQ4_XS GEMV: 128-byte coalesced `u32` `qs` loads, `v4.f32` `x` loads,
 /// shared-memory `f32` codebook (`s_lut[16]`), and 4-warp K-strided reduction (`s_warp[4]`).
 /// ALIGNMENT: requires 4-byte aligned `w_ptr` (satisfied by device `cuMemAlloc` buffers;

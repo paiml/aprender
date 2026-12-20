@@ -1,10 +1,20 @@
-use super::{CudaKernels, KernelType, IQ4_XS_GEMV_BLOCK_THREADS};
+use super::{validate_iq4_xs_gemv_alignment, CudaKernels, KernelType, IQ4_XS_GEMV_BLOCK_THREADS};
 use crate::quantize::iq_grids::KVALUES_IQ4NL;
 
 #[test]
-fn iq4_xs_gemv_block_threads_is_four_warps() {
+fn iq4_xs_gemv_block_threads_and_alignment_validator() {
     assert_eq!(IQ4_XS_GEMV_BLOCK_THREADS, 128);
     assert_eq!(IQ4_XS_GEMV_BLOCK_THREADS % 32, 0);
+
+    assert_eq!(validate_iq4_xs_gemv_alignment(0x1004, 0x2010), Ok(()));
+    assert_eq!(
+        validate_iq4_xs_gemv_alignment(0x1002, 0x2010),
+        Err("iq4_xs_gemv_into: w_ptr 0x1002 not 4-byte aligned".to_string())
+    );
+    assert_eq!(
+        validate_iq4_xs_gemv_alignment(0x1004, 0x2008),
+        Err("iq4_xs_gemv_into: x_ptr 0x2008 not 16-byte aligned".to_string())
+    );
 }
 
 #[test]
@@ -52,7 +62,8 @@ fn iq4_xs_gemv_ptx_uses_four_warp_coalesced_loads_and_shared_lut() {
     assert!(ptx.contains("mov.u32 %r13, %r6;"));
     assert!(ptx.contains("add.u32 %r13, %r13, 4;"));
 
-    // Super-block count (ceil(k/256)), full-block count (k/256), 136B stride, scale ls-32, tail guard.
+    // Super-block count (`ceil(k/256)`), full-block count (`k/256`), 136B stride,
+    // scale `ls - 32.0`, and tail guard.
     assert!(ptx.contains("add.u32 %r4, %r3, 255;\n    shr.u32 %r4, %r4, 8;"));
     assert!(ptx.contains("shr.u32 %r5, %r3, 8;"));
     assert!(ptx.contains("mul.lo.u32 %r14, %r4, 136;"));
@@ -83,11 +94,12 @@ fn iq4_xs_gemv_ptx_uses_four_warp_coalesced_loads_and_shared_lut() {
         "expected 8 unrolled shared LUT lookups per lane per super-block"
     );
 
-    // Every unrolled byte shift (0/4, 8/12, 16/20, 24/28) and tail-x offset is emitted.
+    // Every unrolled byte shift (0/4, 8/12, 16/20, 24/28) is emitted.
     for b in 0..4u32 {
         assert!(loop_body.contains(&format!("shr.u32 %r21, %r19, {};", b * 8)));
         assert!(loop_body.contains(&format!("shr.u32 %r22, %r19, {};", b * 8 + 4)));
     }
+    // Order-sensitive tail-x bounds guard (`setp.lt.u32 %p4`, `@!%p4 bra`, `add.u64 %rd6, %rd2`).
     for (i, off) in [
         (4, 0),
         (5, 1),
@@ -98,8 +110,13 @@ fn iq4_xs_gemv_ptx_uses_four_warp_coalesced_loads_and_shared_lut() {
         (10, 18),
         (11, 19),
     ] {
-        assert!(loop_body.contains(&format!("add.u32 %r21, %r20, {off};")));
-        assert!(loop_body.contains(&format!("ld.global.f32 %f{i}, [%rd6];")));
+        let block = format!(
+            "    mov.f32 %f{i}, 0f00000000;\n    add.u32 %r21, %r20, {off};\n    setp.lt.u32 %p4, %r21, %r3;\n    @!%p4 bra $L_iq_tx_{i};\n    mul.wide.u32 %rd6, %r21, 4;\n    add.u64 %rd6, %rd2, %rd6;\n    ld.global.f32 %f{i}, [%rd6];\n$L_iq_tx_{i}:"
+        );
+        assert!(
+            loop_body.contains(&block),
+            "missing guarded tail-x load block for f{i} off={off}"
+        );
     }
 
     // Two-stage reduction: 5 warp-shuffle steps + 4-warp shared sum.
@@ -122,14 +139,16 @@ fn iq4_xs_gemv_device_tail_and_non_pow2_match_cpu_oracle() {
     use trueno_gpu::driver::GpuBuffer;
 
     let mut exec = CudaExecutor::new(0).expect("CUDA GPU required for ignored device test");
+    // Non-1.0 f16 scales (0.25, -0.5, 1.5, -1.0) so `cvt.f32.f16 %f1` is exercised.
+    let d_scales: [u16; 4] = [0x3400, 0xB800, 0x3E00, 0xBC00];
 
-    // Exercises BOTH non-multiple-of-256 tail (k=300, n=19 -> $L_iq_tail_x) and non-pow2 (k=3584, n=17).
+    // Exercises non-multiple-of-256 tail (`k=300, n=19`) and non-pow2 (`k=3584, n=17`).
     for &(k, n) in &[(300usize, 19usize), (3584, 17)] {
         let nb = k.div_ceil(256);
         let mut w = Vec::with_capacity(n * nb * IQ4_XS_BLOCK_BYTES);
         let mut st = 0x1234_5678u32;
-        for _ in 0..(n * nb) {
-            w.extend_from_slice(&0x3C00u16.to_le_bytes()); // d = 1.0
+        for blk_idx in 0..(n * nb) {
+            w.extend_from_slice(&d_scales[blk_idx % d_scales.len()].to_le_bytes());
             for _ in 2..IQ4_XS_BLOCK_BYTES {
                 st = st.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 w.push((st >> 24) as u8);

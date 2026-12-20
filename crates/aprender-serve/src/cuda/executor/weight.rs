@@ -764,6 +764,8 @@ impl CudaExecutor {
         k: u32,
     ) -> Result<(), GpuError> {
         validate_device_ptr(weight_ptr, "iq4_xs_gemv_into")?;
+        crate::cuda::kernels::validate_iq4_xs_gemv_alignment(weight_ptr, input.as_ptr())
+            .map_err(GpuError::InvalidParameter)?;
         let kernel_type = KernelType::Iq4XsGemv { k, n };
         let kernel_name = self.kernels.kernel_name(&kernel_type);
         let cache_key = format!("iq4_xs_gemv_{}_{}", k, n);
