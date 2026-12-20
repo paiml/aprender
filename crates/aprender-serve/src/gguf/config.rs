@@ -1494,3 +1494,7 @@ mod qwen3moe_rope_theta_tests {
         assert_eq!(head_cfg("qwen35", Some(512)).head_dim(), 512);
     }
 }
+
+#[cfg(test)]
+#[path = "arch_constraints_qwen4_tests.rs"]
+mod arch_constraints_qwen4_tests;
