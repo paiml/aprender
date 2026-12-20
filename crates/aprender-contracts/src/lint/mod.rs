@@ -985,13 +985,27 @@ fn check_contract_artifact(
     gate: &mut GateResult,
     out: &mut Vec<LintFinding>,
 ) {
-    if let Err(msg) = crate::artifact_binding::verify_contract_artifact(
+    let art = match crate::artifact_binding::verify_contract_artifact(
         path.parent().unwrap_or(Path::new(".")),
         raw,
     ) {
+        Ok(rep) => Ok(rep.map(|r| r.path)),
+        Err(msg) => {
+            gate.passed = false;
+            out.push(LintFinding::new(
+                "PV-ENT-002",
+                RuleSeverity::Error,
+                msg,
+                path.display().to_string(),
+            ));
+            Err(())
+        }
+    };
+    let art_ref = art.as_ref().map(|o| o.as_deref()).map_err(|&()| ());
+    for msg in crate::finetune_recipe_verifier::check_contract_recipe_bytes(raw, art_ref) {
         gate.passed = false;
         out.push(LintFinding::new(
-            "PV-ENT-002",
+            "PV-ENT-012",
             RuleSeverity::Error,
             msg,
             path.display().to_string(),
