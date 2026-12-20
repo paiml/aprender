@@ -93,6 +93,7 @@ pub mod parity_soak;
 pub mod perf_harness;
 mod runtime;
 pub mod scene3d;
+pub use presentar_scene3d;
 pub mod shortcut;
 pub mod simd;
 pub mod wasm_perf_budget;

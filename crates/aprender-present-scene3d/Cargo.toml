@@ -1,0 +1,22 @@
+[package]
+exclude = ["/tests/", "benches/", "docs/", ".github/", ".pmat/", "target/", ".profraw", ".profdata"]
+name = "aprender-present-scene3d"
+description = "Zero-dependency no_std+alloc 3D scene core (Camera3D, raycast, PMATGR3D codec, RenderTier FSM, shaders, LogRing) for Presentar"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "presentar_scene3d"
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -272,6 +272,11 @@
                 output: None,
                 fps: 10,
                 quality: 80,
+                walkthrough: false,
+                duration: 60,
+                width: 1920,
+                height: 1080,
+                script: None,
             };
             assert_eq!(args.test, "my_test");
             assert_eq!(args.fps, 10);
@@ -285,6 +290,11 @@
                 output: Some(PathBuf::from("out.png")),
                 fps: 30,
                 quality: 100,
+                walkthrough: true,
+                duration: 10,
+                width: 1280,
+                height: 720,
+                script: None,
             };
             let debug = format!("{args:?}");
             assert!(debug.contains("RecordArgs"));
