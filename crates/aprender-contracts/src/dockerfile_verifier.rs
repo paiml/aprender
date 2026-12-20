@@ -31,7 +31,9 @@ fn logical_lines(content: &str) -> Vec<String> {
 
 #[rustfmt::skip]
 fn expand_args(s: &str, args: &HashMap<String, String>) -> String {
-    args.iter().fold(s.to_string(), |a, (k, v)| a.replace(&format!("${{{k}}}"), v).replace(&format!("${k}"), v))
+    let mut keys: Vec<&String> = args.keys().collect();
+    keys.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    keys.into_iter().fold(s.to_string(), |a, k| a.replace(&format!("${{{k}}}"), &args[k]).replace(&format!("${k}"), &args[k]))
 }
 
 #[rustfmt::skip]
@@ -71,7 +73,8 @@ fn has_cmd_pair(lo: &str, heads: &[&str], needle: &str, substr: bool) -> bool {
 #[rustfmt::skip]
 fn is_secret_key(k: &str) -> bool {
     let ku = k.to_ascii_uppercase();
-    ["SECRET", "TOKEN", "PASS", "APIKEY", "API_KEY", "PRIVATE_KEY", "PAT"].iter().any(|s| ku.contains(s))
+    ["SECRET", "TOKEN", "PASS", "APIKEY", "API_KEY", "PRIVATE_KEY"].iter().any(|s| ku.contains(s))
+        || ku == "PAT" || ku.ends_with("_PAT") || ku.starts_with("PAT_")
 }
 
 #[rustfmt::skip]

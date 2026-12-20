@@ -25,8 +25,10 @@ fn valid_multistage_and_scratch_dockerfiles_pass() {
     let r2 = verify_dockerfile(scratch);
     assert!(r2.passed && r2.violations.is_empty(), "{r2:?}");
 
-    // Global ARG BASE pinned with @sha256:<64hex> MUST pass
-    let arg_from = format!("ARG BASE=debian:bookworm@sha256:{PIN}\nFROM $BASE\nUSER app\n");
+    // Global ARG BASE pinned with @sha256:<64hex> MUST pass (including prefix-shadowing ARG order + ENV PATH)
+    let arg_from = format!(
+        "ARG B=unpinned\nARG BASE=debian:bookworm@sha256:{PIN}\nFROM $BASE\nENV PATH=/usr/local/bin:/usr/bin\nUSER app\n"
+    );
     let r3 = verify_dockerfile(&arg_from);
     assert!(r3.passed && r3.violations.is_empty(), "{r3:?}");
 }
