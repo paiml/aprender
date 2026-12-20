@@ -66,7 +66,20 @@ pub(crate) fn is_embedding_path(path: &Path) -> bool {
 /// APR-EMBED-001 EG-5 (I-3): `apr rerank` scores with a BERT cross-encoder APR file. Before EG-5 an
 /// EmbeddingGemma 2 file failed on the vocabulary or the APR magic and named no verb.
 pub(crate) fn refuse_gguf_path(path: &Path, verb: &str) -> Result<(), CliError> {
-    if super::model_header::read_prefix(path, 4).ok().as_deref() != Some(b"GGUF".as_slice()) {
+    let is_gguf_ext = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
+    let prefix = match super::model_header::read_prefix(path, 4) {
+        Ok(p) => p,
+        Err(e) if is_gguf_ext || e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(CliError::ModelLoadFailed(format!(
+                "NOT_SUPPORTED: {}: {e}",
+                path.display()
+            )));
+        }
+        Err(_) => return Ok(()),
+    };
+    if prefix.as_slice() != b"GGUF" {
         return Ok(());
     }
     let model = super::model_header::gguf_model_header(path).map_err(|e| {

@@ -128,10 +128,28 @@ fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
         "got: {err_rerank_corrupt}"
     );
 
-    // 4. Non-GGUF magic still returns Ok(()) on refuse_gguf_path.
+    // 4. Non-GGUF magic returns Ok(()), while missing path & directory fail closed.
     let apr_path = dir.path().join("cross.apr");
     std::fs::write(&apr_path, b"APR2cross").expect("write apr");
     assert!(super::model_kind_gate::refuse_gguf_path(&apr_path, "rerank").is_ok());
+
+    let missing_path = dir.path().join("does-not-exist.gguf");
+    let missing_err =
+        super::model_kind_gate::refuse_gguf_path(&missing_path, "rerank").unwrap_err();
+    assert_eq!(missing_err.exit_code_value(), 6, "got: {missing_err}");
+    assert!(
+        missing_err.to_string().contains("NOT_SUPPORTED"),
+        "got: {missing_err}"
+    );
+
+    let dir_gguf = dir.path().join("fake-dir.gguf");
+    std::fs::create_dir(&dir_gguf).expect("mkdir fake-dir.gguf");
+    let dir_err = super::model_kind_gate::refuse_gguf_path(&dir_gguf, "rerank").unwrap_err();
+    assert_eq!(dir_err.exit_code_value(), 6, "got: {dir_err}");
+    assert!(
+        dir_err.to_string().contains("NOT_SUPPORTED"),
+        "got: {dir_err}"
+    );
 
     // 5. refuse_gguf_path Embedding arm + embed_gguf Embedding -> Ok arm (reaches collect_texts).
     let embed_path = dir.path().join("gemma-embed.gguf");
