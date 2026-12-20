@@ -64,15 +64,8 @@ pub struct Mounted {
     halted: bool,
     messages: Vec<Box<dyn Any + Send>>,
     tracker: DirtySubtreeTracker,
+    last_root_size: Size,
     painted: u64,
-}
-
-fn count_nodes(widget: &dyn Widget) -> usize {
-    1 + widget
-        .children()
-        .iter()
-        .map(|c| count_nodes(c.as_ref()))
-        .sum::<usize>()
 }
 
 /// Every failed assertion in `widget` and its descendants, depth first. Containers such as
@@ -102,6 +95,7 @@ impl Mounted {
             halted: false,
             messages: Vec::new(),
             tracker: DirtySubtreeTracker::new(1),
+            last_root_size: Size::ZERO,
             painted: 0,
         };
         mounted.relayout();
@@ -112,7 +106,8 @@ impl Mounted {
         let wanted = self.root.measure(Constraints::loose(self.size));
         self.root
             .layout(Rect::new(0.0, 0.0, wanted.width, wanted.height));
-        self.tracker = DirtySubtreeTracker::new(count_nodes(self.root.as_ref()));
+        self.last_root_size = wanted;
+        self.tracker = DirtySubtreeTracker::new(1);
     }
 
     /// Give one input event to the tree. Any message a widget emits is queued for
@@ -146,9 +141,12 @@ impl Mounted {
             return Frame::Idle;
         }
         self.dirty = false;
-        // Lay out when layout is dirty or an animation is active; Mounted::new and set_root
-        // already laid out the tree and cleared the tracker, avoiding a redundant 2nd pass.
-        if self.tracker.dirty_count() > 0 || self.ticking() {
+        // Lay out when layout is dirty, animating, or interior shared state changed root size;
+        // unchanged Mounted::new / set_root trees skip the redundant 2nd full-tree layout pass.
+        if self.tracker.dirty_count() > 0
+            || self.ticking()
+            || self.root.measure(Constraints::loose(self.size)) != self.last_root_size
+        {
             self.relayout();
         }
         let mut failed = Vec::new();

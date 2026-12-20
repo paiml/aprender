@@ -15,6 +15,7 @@ struct CountingLeaf {
     layouts: Arc<AtomicUsize>,
     bounds: Rect,
     extra_w: Arc<AtomicUsize>,
+    seen_resize_w: Arc<AtomicUsize>,
 }
 
 impl CountingLeaf {
@@ -23,6 +24,7 @@ impl CountingLeaf {
             layouts,
             bounds: Rect::default(),
             extra_w,
+            seen_resize_w: Arc::new(AtomicUsize::new(0)),
         }
     }
 }
@@ -75,7 +77,11 @@ impl Widget for CountingLeaf {
             Event::MouseMove { .. } => self.extra_w.store(10, Ordering::SeqCst),
             Event::MouseDown { .. } => self.extra_w.store(20, Ordering::SeqCst),
             Event::KeyDown { .. } => self.extra_w.store(30, Ordering::SeqCst),
-            Event::Resize { .. } => self.extra_w.store(40, Ordering::SeqCst),
+            Event::Resize { .. } => {
+                self.seen_resize_w
+                    .store(self.bounds.width as usize, Ordering::SeqCst);
+                self.extra_w.store(40, Ordering::SeqCst);
+            }
             _ => {}
         }
         None
@@ -119,20 +125,32 @@ fn new_and_set_root_skip_redundant_second_relayout_on_first_frame() {
     assert_eq!(mounted.tracker.dirty_count(), 0);
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
     assert_eq!(swapped_layouts.load(Ordering::SeqCst), 1);
+
+    // Shared interior-state size change between new() and first frame() still relayouts.
+    let shared_layouts = Arc::new(AtomicUsize::new(0));
+    let shared_extra = Arc::new(AtomicUsize::new(0));
+    let mut shared_mounted = Mounted::new(
+        Box::new(CountingLeaf::new(
+            Arc::clone(&shared_layouts),
+            Arc::clone(&shared_extra),
+        )),
+        400.0,
+        200.0,
+    );
+    assert_eq!(shared_mounted.tracker.dirty_count(), 0);
+    shared_extra.store(25, Ordering::SeqCst);
+    assert!(matches!(shared_mounted.frame(), Frame::Painted(_)));
+    assert_eq!(shared_mounted.root.bounds().width, 65.0);
+    assert_eq!(shared_layouts.load(Ordering::SeqCst), 2);
 }
 
 #[test]
 fn dispatch_request_repaint_root_mut_and_animating_all_relayout_failsafe() {
     let layouts = Arc::new(AtomicUsize::new(0));
     let extra_w = Arc::new(AtomicUsize::new(0));
-    let mut mounted = Mounted::new(
-        Box::new(CountingLeaf::new(
-            Arc::clone(&layouts),
-            Arc::clone(&extra_w),
-        )),
-        400.0,
-        200.0,
-    );
+    let leaf = CountingLeaf::new(Arc::clone(&layouts), Arc::clone(&extra_w));
+    let seen_resize_w = Arc::clone(&leaf.seen_resize_w);
+    let mut mounted = Mounted::new(Box::new(leaf), 400.0, 200.0);
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
     assert_eq!(layouts.load(Ordering::SeqCst), 1);
     assert_eq!(mounted.root.bounds().width, 40.0);
@@ -159,11 +177,22 @@ fn dispatch_request_repaint_root_mut_and_animating_all_relayout_failsafe() {
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
     assert_eq!(mounted.root.bounds().width, 70.0);
 
+    // Resize lays out to the new surface BEFORE root.event() runs (kills deleting Resize relayout).
+    assert!(!mounted.dispatch(&Event::Resize {
+        width: 50.0,
+        height: 300.0,
+    }));
+    assert_eq!(seen_resize_w.load(Ordering::SeqCst), 50);
+    assert!(mounted.tracker.dirty_count() > 0);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(mounted.root.bounds().width, 50.0);
+    assert_eq!(mounted.tracker.dirty_count(), 0);
+
+    // Resize wider to 500 so subsequent tests are unconstrained.
     assert!(!mounted.dispatch(&Event::Resize {
         width: 500.0,
         height: 300.0,
     }));
-    assert!(mounted.tracker.dirty_count() > 0);
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
     assert_eq!(mounted.root.bounds().width, 80.0);
     assert_eq!(mounted.tracker.dirty_count(), 0);
