@@ -235,17 +235,39 @@ fn literal_f16_oracle_covers_normal_zero_subnormal_inf_nan() {
     );
     assert!(out[3].is_infinite() && out[3].is_sign_positive());
     assert!(out[4].is_nan());
+
+    // Pin `v128_bitselect` zero-lane mask: all +0.0 and all -0.0 8-col SIMD chunks must yield 0.0
+    // (deleting `v128_bitselect` returns `2^-12` = 2.44e-4 for +0.0 and `-2^-12` for -0.0).
+    let x8 = [1.0f32; 8];
+    let mut o1 = [f32::NAN; 1];
+    let mut w_pos0 = Vec::with_capacity(16);
+    push_f16_row(&mut w_pos0, &[0x0000; 8]);
+    f16_f32_matvec4_into(&w_pos0, &x8, (8, 1), &mut o1).unwrap();
+    assert_eq!(o1[0], 0.0);
+
+    let mut w_neg0 = Vec::with_capacity(16);
+    push_f16_row(&mut w_neg0, &[0x8000; 8]);
+    f16_f32_matvec4_into(&w_neg0, &x8, (8, 1), &mut o1).unwrap();
+    assert_eq!(o1[0], 0.0);
+
+    // Non-dyadic F16 row (0x3555 ~= 0.33325195) pins rounding accuracy
+    let mut w_nd = Vec::with_capacity(16);
+    push_f16_row(&mut w_nd, &[0x3555; 8]);
+    f16_f32_matvec4_into(&w_nd, &x8, (8, 1), &mut o1).unwrap();
+    let expect_nd = half::f16::from_bits(0x3555).to_f32() * 8.0;
+    assert!((o1[0] - expect_nd).abs() < 1e-6);
 }
 
 #[test]
-fn qmat_matvec_routes_f16_and_skips_q8_0() {
+fn qmat_matvec_routes_f16_and_skips_others() {
     use crate::qwen4_qmat::QMat;
     let (rows, cols) = (6usize, 32usize);
+    let dims = [rows as u64, cols as u64];
     let w = make_f16_matrix(rows, cols);
     let x = make_acts(cols);
     let expected = scalar_ref_f16(&w, &x, cols, rows);
     // ggml type id 1 = F16
-    let qm = QMat::new("test.f16", 1, rows as u64, cols as u64, &w).unwrap();
+    let qm = QMat::new("test.f16", 1, &dims, &w).unwrap();
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     wasm_shim::reset_loads();
     let got = qm.matvec(&x).unwrap();
@@ -258,13 +280,23 @@ fn qmat_matvec_routes_f16_and_skips_q8_0() {
         assert!((g - e).abs() < 1e-4, "row {r}: got={g} exp={e}");
     }
 
-    // ggml type id 8 = Q8_0 (34 bytes per 32-element block) must NOT route through F16 SIMD path
-    let q8_bytes = vec![0u8; rows * 34];
-    let qm_q8 = QMat::new("test.q8", 8, rows as u64, cols as u64, &q8_bytes).unwrap();
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-    wasm_shim::reset_loads();
-    let got_q8 = qm_q8.matvec(&x).unwrap();
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-    assert_eq!(wasm_shim::load_count(), 0);
-    assert_eq!(got_q8.len(), rows);
+    // Non-F16 dtypes (F32=0, Q8_0=8, BF16=30) must NOT route through F16 SIMD path
+    for &(qtype, bytes_len) in &[
+        (0u32, rows * cols * 4),
+        (8, rows * 34),
+        (30, rows * cols * 2),
+    ] {
+        let raw = vec![0u8; bytes_len];
+        let qm_other = QMat::new("test.other", qtype, &dims, &raw).unwrap();
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        wasm_shim::reset_loads();
+        let got_other = qm_other.matvec(&x).unwrap();
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        assert_eq!(
+            wasm_shim::load_count(),
+            0,
+            "qtype={qtype} must not hit F16 matvec4"
+        );
+        assert_eq!(got_other.len(), rows);
+    }
 }
