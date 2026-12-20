@@ -1,7 +1,26 @@
 use super::*;
 use crate::quantize::fp8_block128::{quantize_blocks, FP8_BLOCK_SIZE, FP8_E4M3_MAX};
 
-/// Pure-Rust simulation of the 128-thread `fp8_absmax_group128` shared-memory tree schedule.
+fn nan_max(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        f32::NAN
+    } else {
+        a.max(b)
+    }
+}
+
+fn reduce_group128(mut sdata: [f32; 128]) -> f32 {
+    let mut stride = 64;
+    while stride > 0 {
+        for tid in 0..stride {
+            sdata[tid] = nan_max(sdata[tid], sdata[tid + stride]);
+        }
+        stride >>= 1;
+    }
+    sdata[0]
+}
+
+/// Pure-Rust simulation of the 128-thread `fp8_absmax_group128` NaN-propagating tree schedule.
 fn simulate_fp8_absmax_group128(src: &[f32], rows: usize, cols: usize) -> Vec<f32> {
     let k_blocks = cols.div_ceil(FP8_BLOCK_SIZE);
     let mut out = vec![0.0f32; rows * k_blocks];
@@ -14,14 +33,7 @@ fn simulate_fp8_absmax_group128(src: &[f32], rows: usize, cols: usize) -> Vec<f3
                     sdata[tid] = src[row * cols + col].abs();
                 }
             }
-            let mut stride = 64;
-            while stride > 0 {
-                for tid in 0..stride {
-                    sdata[tid] = sdata[tid].max(sdata[tid + stride]);
-                }
-                stride >>= 1;
-            }
-            out[row * k_blocks + bk] = sdata[0];
+            out[row * k_blocks + bk] = reduce_group128(sdata);
         }
     }
     out
@@ -40,7 +52,7 @@ fn plan_rejects_null_misaligned_and_zero_dims() {
 }
 
 #[test]
-fn plan_computes_exact_grid_and_block_for_exact_and_tail_cols() {
+fn plan_computes_exact_grid_and_block_newtypes_for_exact_and_tail_cols() {
     let (s, o) = (Fp8ActSrcPtr(0x1000), Fp8ScaleOutPtr(0x2000));
     for (rows, cols, exp_kb) in [
         (1, 1, 1),
@@ -53,37 +65,30 @@ fn plan_computes_exact_grid_and_block_for_exact_and_tail_cols() {
         assert_eq!(p.0, s);
         assert_eq!(p.1, o);
         assert_eq!(p.2, cols);
-        assert_eq!(p.3, (exp_kb, rows, 1));
-        assert_eq!(p.4, (128, 1, 1));
+        assert_eq!(p.3, Fp8Grid3((exp_kb, rows, 1)));
+        assert_eq!(p.4, Fp8Block3((128, 1, 1)));
     }
 }
 
 #[test]
-fn ptx_pins_entry_params_shared_tree_and_bounds_guard() {
-    for needle in [
-        ".version 7.5",
-        ".target sm_75",
-        ".address_size 64",
-        ".visible .entry fp8_absmax_group128(.param .u64 param_out, .param .u64 param_in, .param .u32 param_cols)",
-        ".shared .align 4 .b32 sdata[128];",
-        "mad.lo.u32 %r5, %r2, 128, %r1;",
-        "setp.ge.u32 %p0, %r5, %r0;",
-        "abs.f32 %f0, %f0;",
-        "mov.u32 %r8, 64;",
-        "max.f32 %f0, %f0, %f1;",
-        "bar.sync 0;",
-        "shr.u32 %r8, %r8, 1;",
-        "st.global.f32 [%rd4], %f0;",
-    ] {
-        assert!(
-            FP8_ABSMAX_GROUP128_PTX.contains(needle),
-            "missing PTX needle: {needle}"
-        );
-    }
+fn ptx_matches_exact_golden_with_tail_guard_nan_prop_and_both_barriers() {
+    let expected = ".version 7.5\n.target sm_75\n.address_size 64\n\
+.visible .entry fp8_absmax_group128(.param .u64 param_out, .param .u64 param_in, .param .u32 param_cols) {\n\
+.reg .u64 %rd<5>; .reg .u32 %r<10>; .reg .f32 %f<2>; .reg .pred %p<2>; .shared .align 4 .b32 sdata[128];\n\
+ld.param.u64 %rd0, [param_out]; ld.param.u64 %rd1, [param_in]; ld.param.u32 %r0, [param_cols];\n\
+mov.u32 %r1, %tid.x; mov.u32 %r2, %ctaid.x; mov.u32 %r3, %ctaid.y; mov.u32 %r4, %nctaid.x;\n\
+mad.lo.u32 %r5, %r2, 128, %r1; mov.f32 %f0, 0f00000000; setp.ge.u32 %p0, %r5, %r0; @%p0 bra L_S;\n\
+mul.wide.u32 %rd2, %r3, %r0; cvt.u64.u32 %rd3, %r5; add.u64 %rd2, %rd2, %rd3; shl.b64 %rd2, %rd2, 2; add.u64 %rd2, %rd1, %rd2; ld.global.f32 %f0, [%rd2]; abs.f32 %f0, %f0;\n\
+L_S: mov.u32 %r6, sdata; shl.b32 %r7, %r1, 2; add.u32 %r7, %r6, %r7; st.shared.f32 [%r7], %f0; bar.sync 0; mov.u32 %r8, 64;\n\
+L_T: setp.ge.u32 %p1, %r1, %r8; @%p1 bra L_K; add.u32 %r9, %r1, %r8; shl.b32 %r9, %r9, 2; add.u32 %r9, %r6, %r9; ld.shared.f32 %f1, [%r9]; setp.nan.f32 %p1, %f0, %f1; max.f32 %f0, %f0, %f1; @%p1 mov.f32 %f0, 0f7FC00000; st.shared.f32 [%r7], %f0;\n\
+L_K: bar.sync 0; shr.u32 %r8, %r8, 1; setp.ne.u32 %p1, %r8, 0; @%p1 bra L_T; setp.ne.u32 %p0, %r1, 0; @%p0 bra L_E;\n\
+mul.wide.u32 %rd4, %r3, %r4; cvt.u64.u32 %rd3, %r2; add.u64 %rd4, %rd4, %rd3; shl.b64 %rd4, %rd4, 2; add.u64 %rd4, %rd0, %rd4; st.global.f32 [%rd4], %f0;\n\
+L_E: ret;\n}";
+    assert_eq!(FP8_ABSMAX_GROUP128_PTX, expected);
 }
 
 #[test]
-fn schedule_matches_quantize_blocks_1x128_absmax_on_tail_and_outlier() {
+fn schedule_matches_quantize_blocks_1x128_absmax_and_propagates_partial_nan() {
     let (rows, cols) = (3, 261);
     let mut src: Vec<f32> = (0..rows * cols)
         .map(|i| (((i * 29) % 41) as f32 - 20.0) * 0.03)
@@ -102,4 +107,9 @@ fn schedule_matches_quantize_blocks_1x128_absmax_on_tail_and_outlier() {
             s * FP8_E4M3_MAX
         );
     }
+    // Partial NaN in a single lane must propagate NaN to that group's absmax (never drop to finite).
+    src[cols + 17] = f32::NAN;
+    let nan_out = simulate_fp8_absmax_group128(&src, rows, cols);
+    assert!(nan_out[3].is_nan(), "row 1 k_block 0 must propagate NaN");
+    assert!(nan_out[0].is_finite() && nan_out[4].is_finite());
 }

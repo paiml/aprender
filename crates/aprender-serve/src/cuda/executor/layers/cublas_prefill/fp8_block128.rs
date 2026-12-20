@@ -21,8 +21,8 @@ impl CudaExecutor {
             .get_mut("fp8_absmax_group128")
             .expect("compiled");
         let cfg = LaunchConfig {
-            grid: p.3,
-            block: p.4,
+            grid: p.3 .0,
+            block: p.4 .0,
             shared_mem: 0,
         };
         let (mut po, mut ps, mut pc) = (p.1 .0, p.0 .0, p.2);
