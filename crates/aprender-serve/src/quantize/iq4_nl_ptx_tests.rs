@@ -92,6 +92,27 @@ fn iq4_nl_launch_plan_pins_typed_args_grid_and_alignment() {
             Err(exp_err.to_string())
         );
     }
+
+    // Pin cuda-gated call-site arg order in weight.rs and LaunchConfig field mapping in
+    // iq4_nl_ptx.rs so input/output, n/k, or grid/block swaps fail default non-CUDA CI.
+    let strip = |src: &str| -> String {
+        src.lines()
+            .map(|l| l.split("//").next().unwrap_or("").trim())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let w_src = strip(include_str!("../cuda/executor/weight.rs"));
+    assert!(
+        w_src.contains("build_iq4_nl_launch( weight_ptr, input, output, n, k, )")
+            || w_src.contains("build_iq4_nl_launch(weight_ptr, input, output, n, k,)")
+    );
+    let p_src = strip(include_str!("iq4_nl_ptx.rs"));
+    assert!(p_src.contains(
+        "LaunchConfig { grid: self.grid.0, block: self.block.0, shared_mem: self.shared_mem }"
+    ));
 }
 
 #[test]
