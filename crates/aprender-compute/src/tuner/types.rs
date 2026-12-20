@@ -86,7 +86,7 @@ pub enum KernelType {
 }
 
 impl KernelType {
-    /// One-hot encoding index (0-16)
+    /// One-hot encoding index (0-15)
     pub fn to_index(self) -> usize {
         match self {
             KernelType::TiledQ4K => 0,
@@ -130,8 +130,8 @@ impl KernelType {
         }
     }
 
-    /// Number of kernel types
-    pub const COUNT: usize = 17;
+    /// Number of kernel types (bijection with indices 0..16)
+    pub const COUNT: usize = 16;
 }
 
 // ============================================================================
