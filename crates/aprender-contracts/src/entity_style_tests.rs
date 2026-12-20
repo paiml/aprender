@@ -620,6 +620,34 @@ fn pv_ent_02_dir_mode_scratch_fails_and_contracts_root_single_file_allows_legacy
         "all 53 LEGACY_KERNEL_PATHS entries must be exempt at root contracts/: {:?}",
         rep_bulk.findings
     );
+    // Suffix/substring (`metric-v1.yaml` vs `apr-code-eval-metric-v1.yaml`) and wrong case (`Alibi-Slopes-V1.yaml`)
+    // MUST NOT be exempt (kills `p == r` -> `p.ends_with(r)` / `p.contains(r)` / `eq_ignore_ascii_case`)
+    for non_legacy in ["metric-v1.yaml", "Alibi-Slopes-V1.yaml"] {
+        let f = git_root_c.join(non_legacy);
+        std::fs::write(&f, k).unwrap();
+        let rep = crate::lint::run_lint(&crate::lint::LintConfig::new(&f, None, 0.0));
+        assert!(
+            rep.findings.iter().any(|x| x.rule_id == "PV-ENT-002"),
+            "{non_legacy} must NOT be exempt as legacy kernel: {:?}",
+            rep.findings
+        );
+    }
+    // Styleless YAML with no `artifact:` key MUST NOT emit PV-ENT-002 (kills `else if has_art` -> `else`)
+    let styleless = git_root_c.join("styleless-no-art-v1.yaml");
+    std::fs::write(
+        &styleless,
+        "metadata:\n  version: \"1.0.0\"\n  description: \"s\"\n  kind: schema\n",
+    )
+    .unwrap();
+    let rep_styleless = crate::lint::run_lint(&crate::lint::LintConfig::new(&styleless, None, 0.0));
+    assert!(
+        !rep_styleless
+            .findings
+            .iter()
+            .any(|x| x.rule_id == "PV-ENT-002"),
+        "styleless artifact-less YAML must not emit PV-ENT-002: {:?}",
+        rep_styleless.findings
+    );
     // Git checkout living under an ancestor named `docs/` or `crates/` MUST still exempt its root `contracts/`
     // (kills replacing the `(Some(cr), Some(rr))` arm with the no-.git `crates|docs` fallback)
     for outer in ["docs", "crates"] {
