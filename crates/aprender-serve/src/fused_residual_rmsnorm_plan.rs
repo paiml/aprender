@@ -85,6 +85,71 @@ pub fn maybe_record_launch<E>(
     Ok(())
 }
 
+/// Minimum CUDA compute capability (Ampere `sm_80`) eligible for fused
+/// `Residual1 + pre-FFN RmsNorm` workspace decode.
+pub(crate) const AMPERE_MIN_CC: u32 = 80;
+
+/// Returns `true` for Ampere/Ada/Hopper (`80..100`) when neither
+/// `CORRECTNESS_MODE` nor `CPU_RMSNORM` is set; fails closed otherwise.
+#[must_use]
+pub const fn use_fused_residual_rmsnorm_decode(
+    detected_cc: Option<u32>,
+    correctness_mode: bool,
+    cpu_rmsnorm: bool,
+) -> bool {
+    if correctness_mode || cpu_rmsnorm {
+        return false;
+    }
+    matches!(
+        detected_cc,
+        Some(cc) if cc >= AMPERE_MIN_CC && cc < crate::ffn_brick_profile::BLACKWELL_MIN_CC
+    )
+}
+
+fn is_bypass_env_set(val: Option<&std::ffi::OsStr>) -> bool {
+    match val {
+        None => false,
+        Some(os) => os.to_str().map(str::trim) != Some("0"),
+    }
+}
+
+/// Evaluates the workspace decode fusion gate from raw `OsStr` env-var values.
+/// Fails closed (returns `false`) whenever either env var is set to anything
+/// other than trimmed `"0"` (including empty, whitespace-only, or non-UTF-8).
+#[must_use]
+pub fn should_fuse_res1_ffn_norm_from_env(
+    detected_cc: Option<u32>,
+    correctness_env: Option<&std::ffi::OsStr>,
+    cpu_rmsnorm_env: Option<&std::ffi::OsStr>,
+) -> bool {
+    use_fused_residual_rmsnorm_decode(
+        detected_cc,
+        is_bypass_env_set(correctness_env),
+        is_bypass_env_set(cpu_rmsnorm_env),
+    )
+}
+
+/// Builds the module cache key matching `batched_fused_residual_rmsnorm_into`
+/// (`batched_fused_residual_rmsnorm_{hidden_dim}_b{eps_bits:08x}`) and invokes
+/// `preload` best-effort iff `eligible` is true. Returns `true` iff preload ran
+/// and succeeded; JIT/compile errors are non-fatal so startup/prefill is never
+/// aborted before the fused decode caller is wired.
+pub fn maybe_preload_batched_fused_residual_rmsnorm<E>(
+    eligible: bool,
+    hidden_dim: u32,
+    epsilon: f32,
+    preload: impl FnOnce(&str) -> Result<(), E>,
+) -> bool {
+    if !eligible {
+        return false;
+    }
+    let key = format!(
+        "batched_fused_residual_rmsnorm_{hidden_dim}_b{:08x}",
+        epsilon.to_bits()
+    );
+    preload(&key).is_ok()
+}
+
 #[cfg(test)]
 #[path = "fused_residual_rmsnorm_plan_tests.rs"]
 mod tests;

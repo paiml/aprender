@@ -284,6 +284,21 @@ impl CudaExecutor {
             self.ensure_kernel_module(&batched_swiglu_key, &kernel_type)?;
         }
 
+        let _preloaded =
+            crate::fused_residual_rmsnorm_plan::maybe_preload_batched_fused_residual_rmsnorm(
+                self.should_fuse_res1_ffn_norm(),
+                hidden_dim,
+                epsilon,
+                |fused_key| {
+                    let kernel_type = KernelType::BatchedFusedResidualRmsNorm {
+                        hidden_size: hidden_dim,
+                        batch_size: 1,
+                        epsilon,
+                    };
+                    self.ensure_kernel_module(fused_key, &kernel_type)
+                },
+            );
+
         Ok(())
     }
 

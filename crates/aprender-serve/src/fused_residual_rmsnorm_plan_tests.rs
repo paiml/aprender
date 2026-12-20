@@ -173,3 +173,186 @@ fn layer_norm_gpu_call_site_uses_typed_plan_and_records_graph_launch() {
     ];
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn use_fused_residual_rmsnorm_decode_enforces_ampere_to_hopper_and_env_gates() {
+    assert!(!use_fused_residual_rmsnorm_decode(Some(70), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(75), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(79), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(80), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(86), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(89), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(90), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(99), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(100), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(120), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(None, false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(89), true, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(89), false, true));
+
+    let os = std::ffi::OsStr::new;
+    assert!(should_fuse_res1_ffn_norm_from_env(Some(89), None, None));
+    assert!(should_fuse_res1_ffn_norm_from_env(
+        Some(89),
+        Some(os("0")),
+        Some(os(" 0 "))
+    ));
+    // Any set value other than trimmed "0" (including empty/whitespace) fails closed.
+    for bypass in ["", "   ", "1", " 1 ", "true", "yes", "on"] {
+        assert!(
+            !should_fuse_res1_ffn_norm_from_env(Some(89), Some(os(bypass)), None),
+            "CORRECTNESS_MODE={bypass:?} must fail closed"
+        );
+        assert!(
+            !should_fuse_res1_ffn_norm_from_env(Some(89), None, Some(os(bypass))),
+            "CPU_RMSNORM={bypass:?} must fail closed"
+        );
+    }
+    assert!(!should_fuse_res1_ffn_norm_from_env(
+        Some(89),
+        Some(os("1")),
+        Some(os("1"))
+    ));
+    assert!(!should_fuse_res1_ffn_norm_from_env(Some(100), None, None));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bad = std::ffi::OsStr::from_bytes(&[0xff, 0xfe]);
+        assert!(
+            !should_fuse_res1_ffn_norm_from_env(Some(89), Some(bad), None),
+            "non-UTF-8 CORRECTNESS_MODE must fail closed"
+        );
+        assert!(
+            !should_fuse_res1_ffn_norm_from_env(Some(89), None, Some(bad)),
+            "non-UTF-8 CPU_RMSNORM must fail closed"
+        );
+    }
+}
+
+#[test]
+fn maybe_preload_batched_fused_residual_rmsnorm_gates_key_and_handles_errors_nonfatally() {
+    let mut seen: Vec<String> = Vec::new();
+    assert!(!maybe_preload_batched_fused_residual_rmsnorm(
+        false,
+        1536,
+        1e-6,
+        |k| -> Result<(), &'static str> {
+            seen.push(k.to_string());
+            Ok(())
+        }
+    ));
+    assert!(seen.is_empty());
+
+    assert!(maybe_preload_batched_fused_residual_rmsnorm(
+        true,
+        1536,
+        1e-6,
+        |k| -> Result<(), &'static str> {
+            seen.push(k.to_string());
+            Ok(())
+        }
+    ));
+    // Pin zero-padded {:08x} formatting (kills {:08x} -> {:x} mutant).
+    assert!(maybe_preload_batched_fused_residual_rmsnorm(
+        true,
+        1536,
+        0.0_f32,
+        |k| -> Result<(), &'static str> {
+            seen.push(k.to_string());
+            Ok(())
+        }
+    ));
+    assert!(maybe_preload_batched_fused_residual_rmsnorm(
+        true,
+        1536,
+        f32::from_bits(0x0000_000f),
+        |k| -> Result<(), &'static str> {
+            seen.push(k.to_string());
+            Ok(())
+        }
+    ));
+    assert_eq!(
+        seen,
+        vec![
+            "batched_fused_residual_rmsnorm_1536_b358637bd",
+            "batched_fused_residual_rmsnorm_1536_b00000000",
+            "batched_fused_residual_rmsnorm_1536_b0000000f",
+        ]
+    );
+
+    assert!(!maybe_preload_batched_fused_residual_rmsnorm(
+        true,
+        1536,
+        1e-6,
+        |_| Err("ptx jit err")
+    ));
+}
+
+#[test]
+fn preload_and_env_gate_call_sites_match_cache_key_verbatim() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let clean = |s: &str| -> Vec<String> {
+        s.lines()
+            .map(|l| l.split("//").next().unwrap_or("").trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    };
+
+    let dispatch_src =
+        std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/gemv_dispatch.rs"))
+            .expect("read gemv_dispatch.rs");
+    let gate_start = dispatch_src
+        .find("pub(crate) fn should_fuse_res1_ffn_norm(&self) -> bool {")
+        .expect("should_fuse_res1_ffn_norm present");
+    let gate_end = dispatch_src[gate_start..]
+        .find("\n    }\n")
+        .expect("should_fuse_res1_ffn_norm end");
+    assert_eq!(
+        clean(&dispatch_src[gate_start..gate_start + gate_end]),
+        vec![
+            "pub(crate) fn should_fuse_res1_ffn_norm(&self) -> bool {",
+            "static CORRECTNESS: std::sync::OnceLock<Option<std::ffi::OsString>> =",
+            "std::sync::OnceLock::new();",
+            "static CPU_NORM: std::sync::OnceLock<Option<std::ffi::OsString>> =",
+            "std::sync::OnceLock::new();",
+            "let correctness = CORRECTNESS.get_or_init(|| std::env::var_os(\"CORRECTNESS_MODE\"));",
+            "let cpu_norm = CPU_NORM.get_or_init(|| std::env::var_os(\"CPU_RMSNORM\"));",
+            "crate::fused_residual_rmsnorm_plan::should_fuse_res1_ffn_norm_from_env(",
+            "self.gpu_profile.detected_cc,",
+            "correctness.as_deref(),",
+            "cpu_norm.as_deref(),",
+            ")",
+        ]
+    );
+
+    let preload_src =
+        std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/modules_utilities.rs"))
+            .expect("read modules_utilities.rs");
+    let pre_start = preload_src
+        .find("let _preloaded =")
+        .expect("preload call present");
+    let pre_end = preload_src[pre_start..]
+        .find("\n    }\n")
+        .expect("preload fn end");
+    assert_eq!(
+        clean(&preload_src[pre_start..pre_start + pre_end]),
+        vec![
+            "let _preloaded =",
+            "crate::fused_residual_rmsnorm_plan::maybe_preload_batched_fused_residual_rmsnorm(",
+            "self.should_fuse_res1_ffn_norm(),",
+            "hidden_dim,",
+            "epsilon,",
+            "|fused_key| {",
+            "let kernel_type = KernelType::BatchedFusedResidualRmsNorm {",
+            "hidden_size: hidden_dim,",
+            "batch_size: 1,",
+            "epsilon,",
+            "};",
+            "self.ensure_kernel_module(fused_key, &kernel_type)",
+            "},",
+            ");",
+            "Ok(())",
+        ]
+    );
+}
