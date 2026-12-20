@@ -304,7 +304,7 @@ impl Qwen4SplitReader {
             let mut buf = vec![0u8; len];
             file.read_exact_at(&mut buf, offset)
                 .map_err(|e| io_refuse("short or failed read from", path, &e))?;
-            return Ok(buf);
+            Ok(buf)
         }
         #[cfg(not(unix))]
         {
