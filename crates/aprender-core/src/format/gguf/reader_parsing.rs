@@ -306,14 +306,24 @@ impl GgufReader {
         }
     }
 
+    /// Normalize a raw `general.architecture` value, rejecting empty, whitespace-only,
+    /// control-character, or Unicode format-character (BOM/ZWSP/WJ) strings.
+    #[must_use]
+    pub(crate) fn normalize_architecture(raw: &str) -> Option<&str> {
+        let is_invisible = |c: char| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+        };
+        let trimmed = raw.trim_matches(is_invisible);
+        (!trimmed.is_empty() && !trimmed.chars().any(is_invisible)).then_some(trimmed)
+    }
+
     /// Get general architecture name (e.g., "llama", "qwen2")
     #[must_use]
     pub fn architecture(&self) -> Option<String> {
         if let Some(GgufValue::String(arch)) = self.metadata.get("general.architecture") {
-            let trimmed = arch.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
+            return Self::normalize_architecture(arch).map(str::to_string);
         }
         None
     }

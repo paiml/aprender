@@ -90,10 +90,14 @@ pub(super) fn insert_model_config_metadata(
     cfg: &GgufModelConfig,
     custom: &mut std::collections::HashMap<String, serde_json::Value>,
 ) {
-    if let Some(arch) = &cfg.architecture {
+    if let Some(arch) = cfg
+        .architecture
+        .as_deref()
+        .and_then(crate::format::gguf::GgufReader::normalize_architecture)
+    {
         custom.insert(
             "model.architecture".to_string(),
-            serde_json::Value::String(arch.clone()),
+            serde_json::Value::String(arch.to_string()),
         );
     }
     insert_usize_meta(custom, "model.hidden_size", cfg.hidden_size);
@@ -259,8 +263,7 @@ pub(crate) fn write_apr_file_raw(
     // Build metadata using correct AprV2Metadata structure
     let arch = model_config
         .and_then(|c| c.architecture.as_deref())
-        .map(str::trim)
-        .filter(|a| !a.is_empty())
+        .and_then(crate::format::gguf::GgufReader::normalize_architecture)
         .ok_or_else(|| AprenderError::FormatError {
             message: "Missing general.architecture in GGUF model config: refusing silent fallback to 'qwen2'".to_string(),
         })?;

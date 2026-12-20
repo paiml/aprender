@@ -64,17 +64,19 @@ fn f_ccg_101b_write_apr_file_raw_rejects_missing_or_blank_architecture() {
         other => panic!("expected FormatError for None architecture, got {other:?}"),
     }
 
-    let blank_arch_cfg = sized_config(Some("   "));
-    match write_apr_file_raw(
-        &tensors,
-        &out,
-        &opts,
-        Some(&tok),
-        Some(&blank_arch_cfg),
-        None,
-    ) {
-        Err(AprenderError::FormatError { message }) => assert_eq!(message, expected),
-        other => panic!("expected FormatError for blank architecture, got {other:?}"),
+    for bad in ["   ", "\u{FEFF}", " \u{200B} ", "\u{2060}"] {
+        let blank_arch_cfg = sized_config(Some(bad));
+        match write_apr_file_raw(
+            &tensors,
+            &out,
+            &opts,
+            Some(&tok),
+            Some(&blank_arch_cfg),
+            None,
+        ) {
+            Err(AprenderError::FormatError { message }) => assert_eq!(message, expected, "{bad:?}"),
+            other => panic!("expected FormatError for {bad:?}, got {other:?}"),
+        }
     }
 
     // Positive control: whitespace-padded explicit architecture is trimmed once and persisted uniformly.
@@ -89,6 +91,12 @@ fn f_ccg_101b_write_apr_file_raw_rejects_missing_or_blank_architecture() {
     assert_eq!(meta.architecture.as_deref(), Some("qwen4"));
     assert_eq!(meta.hf_model_type.as_deref(), Some("qwen4"));
     assert_eq!(meta.hf_architecture.as_deref(), Some("Qwen4ForCausalLM"));
+    assert_eq!(
+        meta.custom
+            .get("model.architecture")
+            .and_then(|v| v.as_str()),
+        Some("qwen4")
+    );
 }
 
 #[test]
@@ -107,20 +115,22 @@ fn f_ccg_101b_save_model_tensors_rejects_missing_or_blank_architecture() {
         other => panic!("expected FormatError for None architecture, got {other:?}"),
     }
 
-    let blank_arch = GgufModelConfig {
-        architecture: Some(" \t ".to_string()),
-        ..Default::default()
-    };
-    match save_model_tensors_with_gguf_config_and_tokenizer(
-        &tensors,
-        &out,
-        None,
-        &blank_arch,
-        None,
-        None,
-    ) {
-        Err(AprenderError::FormatError { message }) => assert_eq!(message, expected),
-        other => panic!("expected FormatError for blank architecture, got {other:?}"),
+    for bad in [" \t ", "\u{FEFF}", " \u{200B} ", "\u{2060}"] {
+        let blank_arch = GgufModelConfig {
+            architecture: Some(bad.to_string()),
+            ..Default::default()
+        };
+        match save_model_tensors_with_gguf_config_and_tokenizer(
+            &tensors,
+            &out,
+            None,
+            &blank_arch,
+            None,
+            None,
+        ) {
+            Err(AprenderError::FormatError { message }) => assert_eq!(message, expected, "{bad:?}"),
+            other => panic!("expected FormatError for {bad:?}, got {other:?}"),
+        }
     }
 
     // Positive control: whitespace-padded explicit architecture is trimmed uniformly.

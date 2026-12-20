@@ -15,8 +15,7 @@ fn save_model_tensors_with_gguf_config_and_tokenizer(
     let arch = gguf_config
         .architecture
         .as_deref()
-        .map(str::trim)
-        .filter(|a| !a.is_empty())
+        .and_then(crate::format::gguf::GgufReader::normalize_architecture)
         .ok_or_else(|| AprenderError::FormatError {
             message:
                 "Missing general.architecture in GGUF config: refusing silent fallback to 'qwen2'"

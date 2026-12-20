@@ -107,7 +107,16 @@ fn f_ccg_101b_explicit_llama_reads_all_nine_accessors() {
 
 #[test]
 fn f_ccg_101b_empty_blank_and_wrong_type_architecture_return_none() {
-    for empty_or_blank in ["", "   ", "\t\n"] {
+    for empty_or_blank in [
+        "",
+        "   ",
+        "\t\n",
+        "\u{FEFF}",
+        " \u{FEFF} ",
+        "\u{200B}",
+        " \u{200B} ",
+        "\u{2060}",
+    ] {
         let reader = GgufReader::from_bytes(build_gguf_with_llama_keys(Some(empty_or_blank), None))
             .expect("parse GGUF with blank architecture");
         assert_eq!(reader.architecture(), None, "{empty_or_blank:?}");
