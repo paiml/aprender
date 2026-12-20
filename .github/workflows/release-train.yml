@@ -1,0 +1,112 @@
+name: Release Train
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional target X.Y.Z (defaults to next minor above latest vX.Y.Z tag)'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Validate train only; do not push release/vX.Y.Z branch or open PR'
+        default: false
+        type: boolean
+  push:
+    branches: [main]
+    paths: ['Cargo.toml']
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: release-train
+  cancel-in-progress: false
+
+jobs:
+  propose-release-pr:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, Linux, X64, clean-room, release]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Check green train and open/update release/vX.Y.Z PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version || '' }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          LAST_TAG=$(git tag --list 'v[0-9]*' --sort=-v:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/{print; exit}')
+          [ -n "$LAST_TAG" ] || { echo "::error::no final vX.Y.Z tag found"; exit 1; }
+          SHA=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=20" \
+            --jq '.workflow_runs[] | select(.conclusion == "success") | .head_sha' | head -n 1)
+          [ -n "$SHA" ] || { echo "No completed green ci.yml run on main; skipping."; exit 0; }
+          COMMITS=$(git rev-list --count "${LAST_TAG}..${SHA}")
+          [ "$COMMITS" -gt 0 ] || { echo "No new commits since ${LAST_TAG}; skipping."; exit 0; }
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION=$(awk -F. '{printf "%d.%d.0", $1, $2+1}' <<< "${LAST_TAG#v}")
+          fi
+          bash scripts/release_train_check.sh --self-test
+          bash scripts/release_train_check.sh "$VERSION" "$SHA"
+          BRANCH="release/v${VERSION}"
+          if [ "$DRY_RUN" = "1" ]; then
+            echo "DRY_RUN: would open/update PR ${BRANCH} from ${SHA} (${COMMITS} commits since ${LAST_TAG})"
+            exit 0
+          fi
+          git config user.name "aprender-release"
+          git config user.email "noreply@paiml.com"
+          git checkout -B "$BRANCH" "$SHA"
+          bash scripts/bump-version.sh "$VERSION"
+          git add -A
+          git commit -m "chore(release): prepare v${VERSION}"
+          git push --force-with-lease -u origin "$BRANCH"
+          EXISTING=$(gh pr list --repo "${{ github.repository }}" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -z "$EXISTING" ]; then
+            gh pr create --repo "${{ github.repository }}" --base main --head "$BRANCH" \
+              --title "chore(release): v${VERSION}" \
+              --body "Automated green-train release PR for \`v${VERSION}\` from green \`main\` commit \`${SHA}\` (${COMMITS} commits since \`${LAST_TAG}\`). Verified by \`scripts/release_train_check.sh\`."
+          else
+            echo "Updated open release PR #${EXISTING} (${BRANCH})"
+          fi
+
+  tag-on-merge:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, X64, clean-room, release]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Auto-tag merged release/vX.Y.Z PR and dispatch release.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          HEAD_REF=$(gh api "repos/${{ github.repository }}/commits/${GITHUB_SHA}/pulls" \
+            --jq '.[] | select(.merged_at != null and (.head.ref | test("^release/v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | .head.ref' | head -n 1)
+          [ -n "$HEAD_REF" ] || { echo "Commit ${GITHUB_SHA} is not a merged release/vX.Y.Z PR; skipping."; exit 0; }
+          VERSION="${HEAD_REF#release/v}"
+          CARGO_VER=$(awk '/^\[workspace\.package\]/{i=1;next} /^\[/{i=0} i&&$1=="version"{v=$0;sub(/^[^"]*"/,"",v);sub(/".*$/,"",v);print v;exit}' Cargo.toml)
+          [ "$CARGO_VER" = "$VERSION" ] || { echo "::error::Cargo.toml workspace version ${CARGO_VER} != ${VERSION}"; exit 1; }
+          TAG="v${VERSION}"
+          if git rev-parse --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "Tag ${TAG} already exists; skipping."
+            exit 0
+          fi
+          git config user.name "aprender-release"
+          git config user.email "noreply@paiml.com"
+          git tag -a "$TAG" "$GITHUB_SHA" -m "Release ${TAG}"
+          git push origin "$TAG"
+          gh workflow run release.yml --repo "${{ github.repository }}" --ref main \
+            -f version="$VERSION" -f publish_only=true -f dry_run=false
