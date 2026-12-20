@@ -45,18 +45,17 @@ impl CudaExecutor {
             && layer_weights.ffn_gate_qtype == WeightQuantType::Q4K
             && layer_weights.ffn_up_qtype == WeightQuantType::Q4K;
 
-        if use_fused {
-            self.fused_gate_up_swiglu_hw_dp4a_q4k_gemv_into(
-                layer_weights.ffn_gate_ptr,
-                layer_weights.ffn_up_ptr,
+        crate::ffn_brick_profile::run_ffn_gate_up_swiglu_profiled(
+            self, use_fused, profiling, CudaExecutor::start_brick_id, CudaExecutor::stop_brick_id,
+            |e| e.fused_gate_up_swiglu_hw_dp4a_q4k_gemv_into(
+                layer_weights.ffn_gate_ptr, layer_weights.ffn_up_ptr,
                 hidden_buf1, ffn_act_buf, hidden_dim, intermediate_dim,
-            )?;
-        } else {
-            self.workspace_ffn_gate_up_swiglu_separate(
-                hidden_buf1, ffn_gate_buf, ffn_up_buf, ffn_act_buf,
-                layer_weights, intermediate_dim, hidden_dim, profiling,
-            )?;
-        }
+            ),
+            |e| e.workspace_ffn_gate_up_separate(
+                hidden_buf1, ffn_gate_buf, ffn_up_buf, layer_weights, intermediate_dim, hidden_dim,
+            ),
+            |e| e.workspace_ffn_swiglu_separate(ffn_gate_buf, ffn_up_buf, ffn_act_buf, intermediate_dim),
+        )?;
 
         if !skip_debug && (layer_idx < 4 || (layer_idx >= 10 && layer_idx <= 12)) {
             self.debug_check_buf(ffn_act_buf, "SwiGLU", layer_idx)?;
@@ -134,42 +133,43 @@ impl CudaExecutor {
         Ok(())
     }
 
-    /// Separate gate + up + SwiGLU path (default when fused kernel not available)
+    /// Separate gate + up GEMV projections (default when fused kernel not available).
     #[allow(clippy::too_many_arguments)]
-    fn workspace_ffn_gate_up_swiglu_separate(
+    fn workspace_ffn_gate_up_separate(
         &mut self,
         hidden_buf1: &GpuBuffer<f32>,
         ffn_gate_buf: &GpuBuffer<f32>,
         ffn_up_buf: &GpuBuffer<f32>,
-        ffn_act_buf: &GpuBuffer<f32>,
         layer_weights: &ValidatedLayerWeights,
         intermediate_dim: u32,
         hidden_dim: u32,
-        profiling: bool,
     ) -> Result<(), GpuError> {
-        let timer = if profiling {
-            self.start_brick_id(trueno::BrickId::GateProjection)
-        } else {
-            None
-        };
-
         self.gemv_dispatch(
             layer_weights.ffn_gate_qtype,
             layer_weights.ffn_gate_ptr,
-            hidden_buf1, ffn_gate_buf, intermediate_dim, hidden_dim,
+            hidden_buf1,
+            ffn_gate_buf,
+            intermediate_dim,
+            hidden_dim,
         )?;
-
         self.gemv_dispatch(
             layer_weights.ffn_up_qtype,
             layer_weights.ffn_up_ptr,
-            hidden_buf1, ffn_up_buf, intermediate_dim, hidden_dim,
-        )?;
+            hidden_buf1,
+            ffn_up_buf,
+            intermediate_dim,
+            hidden_dim,
+        )
+    }
 
-        if profiling {
-            self.stop_brick_id(timer, 1);
-        }
-
-        self.fused_swiglu_into(ffn_gate_buf, ffn_up_buf, ffn_act_buf, intermediate_dim)?;
-        Ok(())
+    /// Separate SwiGLU activation stage (attributed to `BrickId::Activation`).
+    fn workspace_ffn_swiglu_separate(
+        &mut self,
+        ffn_gate_buf: &GpuBuffer<f32>,
+        ffn_up_buf: &GpuBuffer<f32>,
+        ffn_act_buf: &GpuBuffer<f32>,
+        intermediate_dim: u32,
+    ) -> Result<(), GpuError> {
+        self.fused_swiglu_into(ffn_gate_buf, ffn_up_buf, ffn_act_buf, intermediate_dim)
     }
 }
