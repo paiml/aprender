@@ -453,7 +453,7 @@ fn test_avx2_exp_matches_scalar_full_range_and_tails() {
         for i in 0..len {
             let (g, e) = (avx2_out[i], scalar_out[i]);
             let rel = (g - e).abs() / e.abs().max(1e-37);
-            assert!(rel <= 2e-6, "len={len} i={i} x={}: avx2={g} scalar={e} rel={rel:.2e}", a[i]);
+            assert!(rel <= 5e-7, "len={len} i={i} x={}: avx2={g} scalar={e} rel={rel:.2e}", a[i]);
         }
     }
 }
@@ -464,7 +464,8 @@ fn test_avx2_exp_special_values_and_mixed_vector_fallback() {
     if !is_x86_feature_detected!("avx2") {
         return;
     }
-    // First 8 lanes exercise the pure AVX2 fast path (all within [-87, 88]);
+    // First 8 lanes exercise the pure AVX2 fast path (all within [-87, 88], including upper
+    // boundary 88.0, subnormal input 1e-40, and max |r|=ln(2)/2=0.3465736);
     // second 8 lanes mix special values (NaN, +-Inf, overflow, underflow) to exercise slow fallback.
     let a = [
         0.0f32,
@@ -472,10 +473,10 @@ fn test_avx2_exp_special_values_and_mixed_vector_fallback() {
         -1.0,
         0.346_573_6,
         -0.346_573_6,
-        10.0,
-        -10.0,
         -87.0,
+        1e-40,
         88.0,
+        88.5,
         100.0,
         -100.0,
         f32::INFINITY,
@@ -493,8 +494,13 @@ fn test_avx2_exp_special_values_and_mixed_vector_fallback() {
     }
     assert_eq!(crate::backends::avx2::exp_fast_vecs(), 1);
     assert_eq!(out[0], 1.0);
-    assert!((out[1] - std::f32::consts::E).abs() <= 1e-6);
-    assert!((out[2] - (-1.0f32).exp()).abs() <= 1e-6);
+    assert!((out[1] - std::f32::consts::E).abs() <= 5e-7);
+    assert!((out[2] - (-1.0f32).exp()).abs() <= 5e-7);
+    assert!((out[3] - 0.346_573_6f32.exp()).abs() <= 5e-7);
+    assert!((out[4] - (-0.346_573_6f32).exp()).abs() <= 5e-7);
+    assert_eq!(out[6], 1.0);
+    let e88 = 88.0f32.exp();
+    assert!((out[7] - e88).abs() / e88 <= 5e-7);
     assert!(out[9].is_infinite() && out[9].is_sign_positive());
     assert_eq!(out[10], (-100.0f32).exp());
     assert!(out[11].is_infinite() && out[11].is_sign_positive());
