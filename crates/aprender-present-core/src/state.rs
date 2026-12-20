@@ -40,6 +40,7 @@
 //! assert_eq!(state.count, 1);
 //! ```
 
+use crate::subscription::{EventCx, Subscription, SubscriptionClock};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
@@ -55,6 +56,11 @@ pub trait State: Clone + Serialize + for<'de> Deserialize<'de> + Send + Sync {
     ///
     /// Returns a command for side effects (async operations, navigation, etc.)
     fn update(&mut self, msg: Self::Message) -> Command<Self::Message>;
+
+    /// Declare active time/frame subscriptions for the current state.
+    fn subscriptions(&self) -> Subscription<Self::Message> {
+        Subscription::None
+    }
 }
 
 /// Commands for side effects.
@@ -211,6 +217,7 @@ pub struct Store<S: State> {
     history_index: usize,
     max_history: usize,
     subscribers: Vec<Subscriber<S>>,
+    clock: SubscriptionClock,
 }
 
 impl<S: State + std::fmt::Debug> std::fmt::Debug for Store<S> {
@@ -234,6 +241,7 @@ impl<S: State> Store<S> {
             history_index: 0,
             max_history: 100,
             subscribers: Vec::new(),
+            clock: SubscriptionClock::new(),
         }
     }
 
@@ -245,6 +253,7 @@ impl<S: State> Store<S> {
             history_index: 0,
             max_history,
             subscribers: Vec::new(),
+            clock: SubscriptionClock::new(),
         }
     }
 
@@ -279,6 +288,18 @@ impl<S: State> Store<S> {
         self.notify_subscribers();
 
         cmd
+    }
+
+    /// Advance the subscription clock to `now_ms`, dispatch every due message, and return
+    /// all produced commands in FIFO order.
+    pub fn step_subscriptions(&mut self, now_ms: f64) -> Vec<Command<S::Message>> {
+        let sub = self.state.subscriptions();
+        let mut cx = EventCx::new();
+        self.clock.step(&sub, now_ms, &mut cx);
+        cx.take()
+            .into_iter()
+            .map(|msg| self.dispatch(msg))
+            .collect()
     }
 
     /// Subscribe to state changes.

@@ -3,7 +3,7 @@
 //! This module provides the infrastructure to execute `Command` values
 //! produced by state updates.
 
-use crate::state::Command;
+use crate::state::{Command, State, Store};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -290,6 +290,19 @@ impl<R: Router, S: Storage> CommandExecutor<R, S> {
                 ExecutionResult::Message(message)
             }
         }
+    }
+
+    /// Step a store's declarative subscriptions at `now_ms` and execute all emitted commands.
+    pub fn step_store<St: State>(
+        &self,
+        store: &mut Store<St>,
+        now_ms: f64,
+    ) -> Vec<ExecutionResult<St::Message>> {
+        store
+            .step_subscriptions(now_ms)
+            .into_iter()
+            .map(|cmd| self.execute(cmd))
+            .collect()
     }
 
     /// Get the router.
