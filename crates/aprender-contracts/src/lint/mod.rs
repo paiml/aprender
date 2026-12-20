@@ -572,19 +572,13 @@ pub struct ArmedGateVerdict {
 
 impl LintReport {
     /// Recompute the meet over `armed`. Gates that ran but are not armed are listed in `not_armed`.
+    #[rustfmt::skip]
     pub fn arm(&mut self, armed: &ArmedGates) {
-        let results: Vec<(String, Verdict)> = self
-            .gates
-            .iter()
-            .map(|g| (g.name.clone(), g.verdict))
-            .collect();
+        let results: Vec<(String, Verdict)> = self.gates.iter().map(|g| (g.name.clone(), g.verdict)).collect();
         let meet = meet_armed(&results, armed);
-        self.verdict = meet.verdict;
-        self.armed_gates = meet
-            .armed
-            .into_iter()
-            .map(|(name, verdict)| ArmedGateVerdict { name, verdict })
-            .collect();
+        self.verdict = if self.cache_stats.hits > 0 && meet.verdict == Verdict::Pass { Verdict::Unknown(crate::ontology::verdict::Reason::UncleanCache) } else { meet.verdict };
+        if let Some(c) = self.verdict_certificate.as_ref() { self.verdict_certificate = Some(crate::ontology::certificate::VerdictCertificate::build(c.entity_id.clone(), c.artifact_sha256.clone(), self.verdict, c.clean, c.axioms.clone(), &[], c.bundle.clone(), true)); }
+        self.armed_gates = meet.armed.into_iter().map(|(name, verdict)| ArmedGateVerdict { name, verdict }).collect();
         self.not_armed = meet.not_armed;
     }
 }
@@ -1054,9 +1048,6 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
         ..Default::default()
     };
     let clean = config.no_cache || report.cache_stats.hits == 0;
-    if !clean && report.verdict == Verdict::Pass {
-        report.verdict = Verdict::Unknown(crate::ontology::verdict::Reason::UncleanCache);
-    }
     #[rustfmt::skip]
     let cert = crate::ontology::certificate::VerdictCertificate::build(config.contract_dir.display().to_string(), format!("contracts:{}", contracts.len()), report.verdict, clean, Vec::new(), &[], bundle, true);
     report.verdict_certificate = Some(cert);

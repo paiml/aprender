@@ -311,8 +311,10 @@ fn run_lint_warm_cache_hit_downgrades_verdict_certificate_to_unclean_cache() {
         "cold run on valid contract must certify Pass: {r1:?}"
     );
     assert_eq!(cert1.strength, CertStrength::VerifiedStatic);
-    let r2 = crate::lint::run_lint(&cfg);
+    let mut r2 = crate::lint::run_lint(&cfg);
     assert!(r2.cache_stats.hits > 0, "second run must hit cache");
+    // Re-arming (as CLI `pv lint` does) MUST preserve Unknown(UncleanCache) on both report and certificate
+    r2.arm(&crate::ontology::arming::ArmedGates::default_set());
     let cert2 = r2.verdict_certificate.as_ref().unwrap();
     assert!(!cert2.clean, "warm cache run must mark certificate unclean");
     assert_eq!(r2.verdict, Verdict::Unknown(Reason::UncleanCache));
