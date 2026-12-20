@@ -938,7 +938,7 @@ fn t_explicit_shadows_glob() {
     .unwrap();
     std::fs::write(
         m_ws.path().join("crates/m/tests/t.rs"),
-        "#[test]\nfn t() { let _ = any_receiver.ping(); let _ = any_receiver.static_fn(); }\n",
+        "#[test]\nfn t(a: A) { let _ = a.ping(); let _ = a.static_fn(); }\n",
     )
     .unwrap();
     let (gm, fm) = run_unlinked_contract_dir_gate(m_ws.path());
@@ -1044,4 +1044,60 @@ fn qualified_call_to_other_module_does_not_link_free_fn() {
     assert!(findings
         .iter()
         .any(|f| f.message.contains("src/render.rs::render")));
+}
+
+#[test]
+fn unrelated_receiver_method_and_crate_super_qualifiers_do_not_link() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::create_dir_all(dir.path().join("tests")).unwrap();
+    std::fs::write(
+        dir.path().join("src/render.rs"),
+        "pub struct SecretEngine;\nimpl SecretEngine { #[contract(\"r\")] pub fn run(&self) {} }\n#[contract(\"r\")] pub fn render() {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("tests/other.rs"),
+        "#[test] fn t(other: Other) { other.run(); crate::render(); super::render(); }\n",
+    )
+    .unwrap();
+    let (gate, findings) = run_unlinked_contract_dir_gate(dir.path());
+    assert!(
+        !gate.passed,
+        "unrelated receiver & crate::/super:: must NOT link: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.message.contains("SecretEngine::run")),
+        "{findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.message.contains("src/render.rs::render")),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn crate_root_lib_rs_does_not_link_other_module_call() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::create_dir_all(dir.path().join("tests")).unwrap();
+    std::fs::write(
+        dir.path().join("src/lib.rs"),
+        "#[contract(\"r\")] pub fn render() {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("tests/other.rs"),
+        "#[test] fn t() { other::render(); }\n",
+    )
+    .unwrap();
+    let (gate, findings) = run_unlinked_contract_dir_gate(dir.path());
+    assert!(
+        !gate.passed,
+        "other::render() must NOT link src/lib.rs::render: {findings:?}"
+    );
 }
