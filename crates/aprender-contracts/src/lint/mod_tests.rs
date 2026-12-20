@@ -6,8 +6,8 @@ fn contracts_dir() -> std::path::PathBuf {
 
 // Linting the real corpus is the cost of this file: each run lints every contract in the repo,
 // and nextest runs every #[test] in its own process, so nothing can be shared between tests. So
-// the corpus is linted by exactly two tests, one per score threshold, and each read-only check
-// on it is a plain fn those two call. Tests that turn one config knob lint `knob_corpus`.
+// the corpus is linted by exactly one test, and each read-only check on it is a plain fn that
+// test calls. Tests that turn one config knob (including score threshold 0.99) lint `knob_corpus`.
 
 /// A three-contract corpus for the tests that turn one config knob. It holds each finding they
 /// look at (PV-SCR-001 below 0.99, the special-tokens stem, an arch-constraints file) without
@@ -161,7 +161,8 @@ fn gate_detail_variants() {
 
 #[test]
 fn lint_findings_on_failure() {
-    let report = run_lint(&LintConfig::new(&contracts_dir(), None, 0.99));
+    let (_tmp, dir) = knob_corpus();
+    let report = run_lint(&LintConfig::new(&dir, None, 0.99));
     lint_score_gate_fails_with_high_threshold(&report);
     lint_sarif_output(&report);
     assert!(report.findings.iter().any(|f| f.rule_id == "PV-SCR-001"));
