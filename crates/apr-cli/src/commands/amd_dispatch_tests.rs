@@ -343,18 +343,21 @@ fn check_run_backend_wires_case_insensitive_rocm_and_hip_fail_closed() {
         .output()
         .expect("spawn self test subprocess");
     let _ = std::fs::remove_file(&fix);
+    let out_stdout = String::from_utf8_lossy(&out.stdout);
+    let out_stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success(),
-        "subprocess failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        "subprocess failed: stdout={out_stdout} stderr={out_stderr}"
     );
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains(
+        out_stdout.contains("running 1 test") && out_stdout.contains("1 passed"),
+        "subprocess did not run 1 test: stdout={out_stdout}"
+    );
+    assert!(
+        out_stderr.contains(
             "Backend override: rocm (RocmHipNative { arch: Rdna3Gfx11, wavefront_size: 32, device_name: \"RX 7700S\" })\n"
         ),
-        "expected exact stderr banner, got: {}",
-        String::from_utf8_lossy(&out.stderr)
+        "expected exact stderr banner, got: {out_stderr}"
     );
 
     // Self-subprocess test with APR_REGISTRY_FIXTURE=/nonexistent-fuj14b.json:
@@ -370,11 +373,15 @@ fn check_run_backend_wires_case_insensitive_rocm_and_hip_fail_closed() {
         .env("APR_AMD_GCN_ARCH", "gfx1102")
         .output()
         .expect("spawn bad-fixture subprocess");
+    let bad_stdout = String::from_utf8_lossy(&bad_out.stdout);
+    let bad_stderr = String::from_utf8_lossy(&bad_out.stderr);
     assert!(
         bad_out.status.success(),
-        "bad-fixture subprocess failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&bad_out.stdout),
-        String::from_utf8_lossy(&bad_out.stderr)
+        "bad-fixture subprocess failed: stdout={bad_stdout} stderr={bad_stderr}"
+    );
+    assert!(
+        bad_stdout.contains("running 1 test") && bad_stdout.contains("1 passed"),
+        "bad-fixture subprocess did not run 1 test: stdout={bad_stdout}"
     );
 }
 
@@ -392,12 +399,18 @@ fn subproc_check_run_backend_rocm_bad_fixture() {
     if std::env::var_os("APR_TEST_SUBPROC_BAD_FIX").is_none() {
         return;
     }
+    let expected_reg_err = crate::registry::current()
+        .expect_err("nonexistent APR_REGISTRY_FIXTURE must error")
+        .to_string();
+    assert!(
+        expected_reg_err.contains("nonexistent-fuj14b.json"),
+        "unexpected registry error: {expected_reg_err}"
+    );
     let err = crate::check_run_backend(Some("rocm"))
         .expect_err("nonexistent APR_REGISTRY_FIXTURE must exit 14");
     assert_eq!(err.exit_code_value(), 14);
-    let msg = err.to_string();
-    assert!(
-        msg.contains("backend registry unavailable:") && msg.contains("nonexistent-fuj14b.json"),
-        "expected non-empty registry error detail, got: {msg}"
+    assert_eq!(
+        err.to_string(),
+        format!("Backend unavailable: backend registry unavailable: {expected_reg_err}")
     );
 }
