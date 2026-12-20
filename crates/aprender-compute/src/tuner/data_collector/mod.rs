@@ -62,9 +62,9 @@ impl TunerDataCollector {
     /// Minimum samples required before training triggers
     pub const MIN_SAMPLES_FOR_TRAINING: usize = 1000;
 
-    /// Create a new collector
+    /// Create a new collector bound to the stable host CPU [`HardwareIdentity`].
     pub fn new() -> Self {
-        Self {
+        let c = Self {
             samples: Vec::new(),
             extractor: FeatureExtractor::new(),
             retrain_threshold: 100,
@@ -74,7 +74,8 @@ impl TunerDataCollector {
             error_window: Vec::new(),
             error_window_size: Self::DEFAULT_ERROR_WINDOW_SIZE,
             hardware_identity: None,
-        }
+        };
+        c.with_hardware_identity(HardwareIdentity::host_cpu()).unwrap_or_default()
     }
     /// Bind a validated canonical [`HardwareIdentity`] used to key recorded samples.
     pub fn with_hardware_identity(mut self, id: HardwareIdentity) -> Result<Self, TunerError> {

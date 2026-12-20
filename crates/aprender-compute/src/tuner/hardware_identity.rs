@@ -13,6 +13,18 @@ pub struct HardwareIdentity {
     pub compute_class: String,
 }
 impl HardwareIdentity {
+    /// Stable host CPU identity (independent of runtime cgroup core quotas).
+    pub fn host_cpu() -> Self {
+        Self {
+            arch: std::env::consts::ARCH.into(),
+            pci_device_id: 0,
+            sm_count: 1,
+            vram_gb: 0,
+            mem_bw_gbps: 0,
+            driver_major: 0,
+            compute_class: "cpu".into(),
+        }
+    }
     /// Deterministic canonical key encoding all 7 identity fields.
     pub fn key(&self) -> String {
         format!(

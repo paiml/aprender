@@ -165,7 +165,7 @@ mod record_tests {
         assert!(sample.throughput_tps > 0.0, "Throughput should be positive");
         assert_eq!(sample.best_kernel, KernelType::BatchedQ4K);
         assert!(!sample.timestamp.is_empty());
-        assert_eq!(sample.hardware_id, "unknown");
+        assert_eq!(sample.hardware_id, HardwareIdentity::host_cpu().key());
     }
 
     #[test]

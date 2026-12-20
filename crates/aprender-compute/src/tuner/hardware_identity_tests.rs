@@ -32,15 +32,7 @@ fn lambda_rtx4090() -> HardwareIdentity {
 }
 
 fn cpu_identity() -> HardwareIdentity {
-    HardwareIdentity {
-        arch: std::env::consts::ARCH.to_string(),
-        pci_device_id: 0,
-        sm_count: 1,
-        vram_gb: 0,
-        mem_bw_gbps: 0,
-        driver_major: 0,
-        compute_class: "cpu".to_string(),
-    }
+    HardwareIdentity::host_cpu()
 }
 
 fn make_profiler(tokens: u64, ns: u64) -> BrickProfiler {
@@ -137,7 +129,11 @@ fn collector_record_stamps_distinct_hardware_identity_keys() {
     assert_eq!(yoga_c.samples()[0].hardware_id, yoga.key());
     assert_ne!(lambda_c.samples()[0].hardware_id, yoga_c.samples()[0].hardware_id);
 
-    let mut unbound = TunerDataCollector::new();
+    let mut default_bound = TunerDataCollector::new();
+    default_bound.record(&profiler, &config, KernelType::TiledQ4K).expect("record default bound");
+    assert_eq!(default_bound.samples()[0].hardware_id, HardwareIdentity::host_cpu().key());
+
+    let mut unbound = TunerDataCollector::default();
     unbound.record(&profiler, &config, KernelType::TiledQ4K).expect("record unbound");
     assert_eq!(unbound.samples()[0].hardware_id, "unknown");
 }
