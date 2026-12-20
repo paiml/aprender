@@ -96,6 +96,11 @@ impl Qwen4GpuRunner {
         let ls = run_two_launches_then_sync(|| unsafe { self.exec.stream.launch_kernel(&mut m1, &n1, &c1, &mut a1) }, || unsafe { self.exec.stream.launch_kernel(&mut m2, &n2, &c2, &mut a2) }, || self.exec.stream.synchronize(), bad);
         exec_step_and_read(ls, || { let mut out = vec![0.0f32; ne]; dout.copy_to_host(&mut out)?; Ok(out) }, &mut self.telemetry.moe_gpu_steps)
     }
+    /// Execute one QSA sparse-attention decode/prefill step on GPU using this runner's executor.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_qsa_gpu(&self, cache: &mut super::qwen4_qsa_cuda::QsaLayerKvCache, seq: usize, q_raw: &[f32], k_raw: &[f32], v_raw: &[f32], gate: &[f32], q_norm: &[f32], k_norm: &[f32], block_scores: Option<&[f32]>) -> Result<Vec<f32>, GpuError> {
+        cache.step_tokens(&self.exec, seq, q_raw, k_raw, v_raw, gate, q_norm, k_norm, block_scores)
+    }
 }
 
 #[cfg(test)]
