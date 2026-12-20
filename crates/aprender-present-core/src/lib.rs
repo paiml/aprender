@@ -94,6 +94,7 @@ pub mod perf_harness;
 mod runtime;
 pub mod shortcut;
 pub mod simd;
+pub mod svg;
 pub mod wasm_perf_budget;
 
 // Re-export ComputeBlock primitives for convenient access
