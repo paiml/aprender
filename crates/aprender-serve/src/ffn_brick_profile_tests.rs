@@ -275,28 +275,37 @@ fn post_layer_stream_sync_runs_only_on_blackwell_or_unknown_cc_and_propagates_er
 
 #[test]
 fn indexed_ffn_call_site_uses_detected_cc_post_layer_sync() {
+    let strip_comments = |src: &str| -> String {
+        src.lines()
+            .map(|l| l.split("//").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let ffn_src =
-        std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/indexed_ffn.rs"))
-            .expect("read indexed_ffn.rs");
-    assert!(
-        ffn_src.contains("run_post_layer_stream_sync(self.gpu_profile.detected_cc,"),
-        "indexed_ffn.rs must pass self.gpu_profile.detected_cc into run_post_layer_stream_sync"
+    let ffn_code = strip_comments(
+        &std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/indexed_ffn.rs"))
+            .expect("read indexed_ffn.rs"),
     );
     assert!(
-        !ffn_src
+        ffn_code.contains("run_post_layer_stream_sync(self.gpu_profile.detected_cc,"),
+        "indexed_ffn.rs code (non-comment) must pass self.gpu_profile.detected_cc into run_post_layer_stream_sync"
+    );
+    assert!(
+        !ffn_code
             .lines()
             .any(|l| l.trim() == "self.stream.synchronize()?;"),
         "indexed_ffn.rs must not contain an unconditional self.stream.synchronize()?;"
     );
 
-    let profile_src = std::fs::read_to_string(manifest_dir.join("src/cuda/gpu_profile.rs"))
-        .expect("read gpu_profile.rs");
+    let profile_code = strip_comments(
+        &std::fs::read_to_string(manifest_dir.join("src/cuda/gpu_profile.rs"))
+            .expect("read gpu_profile.rs"),
+    );
     assert!(
-        profile_src.contains("let raw_cc = context.compute_capability().ok();")
-            && profile_src.contains(
+        profile_code.contains("let raw_cc = context.compute_capability().ok();")
+            && profile_code.contains(
                 "let detected_cc = raw_cc.map(|(maj, min)| maj as u32 * 10 + min as u32);"
             ),
-        "gpu_profile.rs must derive detected_cc directly from context.compute_capability().ok()"
+        "gpu_profile.rs code (non-comment) must derive detected_cc from context.compute_capability().ok()"
     );
 }

@@ -98,7 +98,7 @@ pub struct GpuProfile {
     /// Used for numeric comparisons instead of string lexicographic (avoids sm_100 bug).
     pub cc: u32,
     /// `Some(cc)` when `context.compute_capability()` succeeded, `None` when the query failed
-    /// (lets safety-critical gates fail closed instead of inheriting the `(7, 0)` fallback).
+    /// (lets the post-layer sync gate fail closed instead of inheriting the `(7, 0)` fallback).
     #[serde(skip)]
     pub(crate) detected_cc: Option<u32>,
 }
