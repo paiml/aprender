@@ -58,5 +58,8 @@ include!("prefill_dequant_ptx.rs");
 include!("kernels_generate.rs");
 
 #[cfg(test)]
+#[path = "iq3_xxs_gemv_ptx_tests.rs"]
+mod iq3_xxs_gemv_ptx_tests;
+#[cfg(test)]
 #[path = "iq4_xs_gemv_ptx_tests.rs"]
 mod iq4_xs_gemv_ptx_tests;

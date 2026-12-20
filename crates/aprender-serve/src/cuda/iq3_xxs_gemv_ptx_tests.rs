@@ -1,0 +1,312 @@
+use super::{validate_iq3_xxs_gemv_alignment, CudaKernels, KernelType, IQ3_XXS_GEMV_BLOCK_THREADS};
+use crate::quantize::iq_grids::{IQ3XXS_GRID, KSIGNS_IQ2XS};
+
+#[test]
+fn iq3_xxs_gemv_block_threads_and_alignment_validator() {
+    assert_eq!(IQ3_XXS_GEMV_BLOCK_THREADS, 128);
+    assert_eq!(IQ3_XXS_GEMV_BLOCK_THREADS % 32, 0);
+
+    assert_eq!(validate_iq3_xxs_gemv_alignment(0x1002, 0x2010), Ok(()));
+    assert_eq!(
+        validate_iq3_xxs_gemv_alignment(0x1001, 0x2010),
+        Err("iq3_xxs_gemv_into: w_ptr 0x1001 not 2-byte aligned".to_string())
+    );
+    assert_eq!(
+        validate_iq3_xxs_gemv_alignment(0x1002, 0x2008),
+        Err("iq3_xxs_gemv_into: x_ptr 0x2008 not 16-byte aligned".to_string())
+    );
+}
+
+#[test]
+fn iq3_xxs_gemv_ptx_matches_complete_four_warp_shared_lut_kernel() {
+    let kernels = CudaKernels::new();
+    let kt = KernelType::Iq3XxsGemv { k: 4096, n: 4096 };
+    assert_eq!(kernels.kernel_name(&kt), "iq3_xxs_gemv_warp_reduce");
+    let ptx = kernels.generate_ptx(&kt);
+
+    // Exact canonical tables generated from IQ3XXS_GRID and KSIGNS_IQ2XS.
+    let grid = IQ3XXS_GRID
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let signs = KSIGNS_IQ2XS
+        .iter()
+        .map(u8::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert!(ptx.contains(&format!(
+        ".global .align 4 .u32 iq3xxs_grid_g[256] = {{{grid}}};"
+    )));
+    assert!(ptx.contains(&format!(
+        ".global .align 1 .u8 iq3xxs_ksigns_g[128] = {{{signs}}};"
+    )));
+
+    // Complete entry body golden: pins every instruction, barrier, shift, tail-x guard,
+    // sign bit, FMA pairing, warp shuffle, and 4-warp reduction (0 unpinned lines).
+    let entry_start = ptx
+        .find(".visible .entry iq3_xxs_gemv_warp_reduce(")
+        .expect("missing entry");
+    let entry = &ptx[entry_start..];
+    let mut expected = String::from(concat!(
+        ".visible .entry iq3_xxs_gemv_warp_reduce(\n",
+        "    .param .u64 y_ptr,\n",
+        "    .param .u64 w_ptr,\n",
+        "    .param .u64 x_ptr,\n",
+        "    .param .u32 k_dim,\n",
+        "    .param .u32 n_dim\n",
+        ")\n",
+        "{\n",
+        "    .shared .align 4 .u32 s_grid[256];\n",
+        "    .shared .align 4 .u8 s_ksigns[128];\n",
+        "    .shared .align 4 .f32 s_warp[4];\n",
+        "    .reg .u32 %r<34>;\n",
+        "    .reg .u64 %rd<18>;\n",
+        "    .reg .f32 %f<20>;\n",
+        "    .reg .b16 %h<2>;\n",
+        "    .reg .pred %p<12>;\n\n",
+        "    mov.u32 %r0, %tid.x;\n",
+        "    mov.u32 %r1, %ctaid.x;\n",
+        "    ld.param.u32 %r2, [n_dim];\n",
+        "    ld.param.u32 %r3, [k_dim];\n",
+        "    ld.param.u64 %rd0, [y_ptr];\n",
+        "    ld.param.u64 %rd1, [w_ptr];\n",
+        "    ld.param.u64 %rd2, [x_ptr];\n\n",
+        "    setp.ge.u32 %p0, %r1, %r2;\n",
+        "    @%p0 bra $L_x3_exit;\n\n",
+        "    mov.u64 %rd10, s_grid;\n",
+        "    mov.u64 %rd15, s_ksigns;\n",
+        "    mov.u64 %rd11, iq3xxs_grid_g;\n",
+        "    mul.wide.u32 %rd12, %r0, 4;\n",
+        "    add.u64 %rd11, %rd11, %rd12;\n",
+        "    add.u64 %rd13, %rd10, %rd12;\n",
+        "    ld.global.u32 %r4, [%rd11];\n",
+        "    st.shared.u32 [%rd13], %r4;\n",
+        "    ld.global.u32 %r4, [%rd11+512];\n",
+        "    st.shared.u32 [%rd13+512], %r4;\n",
+        "    mov.u64 %rd11, iq3xxs_ksigns_g;\n",
+        "    cvt.u64.u32 %rd12, %r0;\n",
+        "    add.u64 %rd11, %rd11, %rd12;\n",
+        "    add.u64 %rd13, %rd15, %rd12;\n",
+        "    ld.global.u8 %r4, [%rd11];\n",
+        "    st.shared.u8 [%rd13], %r4;\n",
+        "    bar.sync 0;\n\n",
+        "    add.u32 %r4, %r3, 255;\n",
+        "    shr.u32 %r4, %r4, 8;\n",
+        "    shr.u32 %r28, %r3, 8;\n",
+        "    mul.lo.u32 %r5, %r4, 98;\n",
+        "    mul.wide.u32 %rd3, %r1, %r5;\n",
+        "    add.u64 %rd3, %rd1, %rd3;\n\n",
+        "    shr.u32 %r29, %r0, 5;\n",
+        "    and.b32 %r30, %r0, 31;\n",
+        "    shr.u32 %r6, %r30, 2;\n",
+        "    and.b32 %r7, %r30, 3;\n",
+        "    shl.b32 %r9, %r6, 2;\n",
+        "    add.u32 %r9, %r9, 66;\n",
+        "    shl.b32 %r16, %r6, 3;\n",
+        "    shl.b32 %r19, %r7, 1;\n",
+        "    add.u32 %r16, %r16, %r19;\n",
+        "    add.u32 %r16, %r16, 2;\n",
+        "    mul.lo.u32 %r10, %r7, 7;\n",
+        "    shl.b32 %r27, %r6, 5;\n",
+        "    shl.b32 %r31, %r7, 3;\n",
+        "    add.u32 %r27, %r27, %r31;\n\n",
+        "    mov.f32 %f0, 0f00000000;\n",
+        "    mov.u32 %r8, %r29;\n\n",
+        "$L_x3_blk:\n",
+        "    setp.ge.u32 %p1, %r8, %r4;\n",
+        "    @%p1 bra $L_x3_blk_end;\n\n",
+        "    mul.wide.u32 %rd4, %r8, 98;\n",
+        "    add.u64 %rd4, %rd3, %rd4;\n",
+        "    ld.global.b16 %h0, [%rd4];\n",
+        "    cvt.f32.f16 %f1, %h0;\n\n",
+        "    cvt.u64.u32 %rd5, %r9;\n",
+        "    add.u64 %rd5, %rd4, %rd5;\n",
+        "    ld.global.u16 %r12, [%rd5];\n",
+        "    ld.global.u16 %r13, [%rd5+2];\n",
+        "    shl.b32 %r13, %r13, 16;\n",
+        "    or.b32 %r12, %r12, %r13;\n\n",
+        "    shr.u32 %r14, %r12, 28;\n",
+        "    cvt.rn.f32.u32 %f2, %r14;\n",
+        "    add.f32 %f2, %f2, 0f3F000000;\n",
+        "    mul.f32 %f2, %f2, 0f3F000000;\n",
+        "    mul.f32 %f3, %f1, %f2;\n\n",
+        "    shr.u32 %r15, %r12, %r10;\n",
+        "    and.b32 %r15, %r15, 127;\n",
+        "    cvt.u64.u32 %rd7, %r15;\n",
+        "    add.u64 %rd7, %rd15, %rd7;\n",
+        "    ld.shared.u8 %r25, [%rd7];\n\n",
+        "    cvt.u64.u32 %rd6, %r16;\n",
+        "    add.u64 %rd6, %rd4, %rd6;\n",
+        "    ld.global.u16 %r17, [%rd6];\n",
+        "    shr.u32 %r18, %r17, 8;\n",
+        "    and.b32 %r17, %r17, 255;\n\n",
+        "    mul.wide.u32 %rd8, %r17, 4;\n",
+        "    add.u64 %rd8, %rd10, %rd8;\n",
+        "    ld.shared.u32 %r22, [%rd8];\n",
+        "    mul.wide.u32 %rd9, %r18, 4;\n",
+        "    add.u64 %rd9, %rd10, %rd9;\n",
+        "    ld.shared.u32 %r23, [%rd9];\n\n",
+        "    shl.b32 %r26, %r8, 8;\n",
+        "    add.u32 %r26, %r26, %r27;\n",
+        "    setp.lt.u32 %p2, %r8, %r28;\n",
+        "    @!%p2 bra $L_x3_tail_x;\n",
+        "    mul.wide.u32 %rd12, %r26, 4;\n",
+        "    add.u64 %rd12, %rd2, %rd12;\n",
+        "    ld.global.v4.f32 {%f4, %f5, %f6, %f7}, [%rd12];\n",
+        "    ld.global.v4.f32 {%f8, %f9, %f10, %f11}, [%rd12+16];\n",
+        "    bra $L_x3_dot;\n\n",
+        "$L_x3_tail_x:\n",
+    ));
+    for off in 0..8u32 {
+        let f = 4 + off;
+        expected.push_str(&format!(
+            concat!(
+                "    mov.f32 %f{f}, 0f00000000;\n",
+                "    add.u32 %r32, %r26, {off};\n",
+                "    setp.lt.u32 %p3, %r32, %r3;\n",
+                "    @!%p3 bra $L_x3_tx_{off};\n",
+                "    mul.wide.u32 %rd12, %r32, 4;\n",
+                "    add.u64 %rd12, %rd2, %rd12;\n",
+                "    ld.global.f32 %f{f}, [%rd12];\n",
+                "$L_x3_tx_{off}:\n",
+            ),
+            f = f,
+            off = off,
+        ));
+    }
+    expected.push_str("$L_x3_dot:\n    mov.f32 %f2, 0f00000000;\n");
+    for j in 0..4u32 {
+        let (sh, fl, fh, sj2) = (j * 8, 4 + j, 8 + j, j + 4);
+        expected.push_str(&format!(
+            concat!(
+                "    shr.u32 %r32, %r22, {sh};\n",
+                "    and.b32 %r32, %r32, 255;\n",
+                "    cvt.rn.f32.u32 %f12, %r32;\n",
+                "    shr.u32 %r33, %r25, {j};\n",
+                "    and.b32 %r33, %r33, 1;\n",
+                "    setp.ne.u32 %p4, %r33, 0;\n",
+                "    @%p4 neg.f32 %f12, %f12;\n",
+                "    fma.rn.f32 %f2, %f12, %f{fl}, %f2;\n",
+                "    shr.u32 %r32, %r23, {sh};\n",
+                "    and.b32 %r32, %r32, 255;\n",
+                "    cvt.rn.f32.u32 %f13, %r32;\n",
+                "    shr.u32 %r33, %r25, {sj2};\n",
+                "    and.b32 %r33, %r33, 1;\n",
+                "    setp.ne.u32 %p5, %r33, 0;\n",
+                "    @%p5 neg.f32 %f13, %f13;\n",
+                "    fma.rn.f32 %f2, %f13, %f{fh}, %f2;\n",
+            ),
+            sh = sh,
+            j = j,
+            fl = fl,
+            fh = fh,
+            sj2 = sj2,
+        ));
+    }
+    expected.push_str(concat!(
+        "    fma.rn.f32 %f0, %f3, %f2, %f0;\n",
+        "    add.u32 %r8, %r8, 4;\n",
+        "    bra $L_x3_blk;\n\n",
+        "$L_x3_blk_end:\n",
+        "    shfl.sync.down.b32 %f14, %f0, 16, 31, 0xffffffff;\n",
+        "    add.f32 %f0, %f0, %f14;\n",
+        "    shfl.sync.down.b32 %f14, %f0, 8, 31, 0xffffffff;\n",
+        "    add.f32 %f0, %f0, %f14;\n",
+        "    shfl.sync.down.b32 %f14, %f0, 4, 31, 0xffffffff;\n",
+        "    add.f32 %f0, %f0, %f14;\n",
+        "    shfl.sync.down.b32 %f14, %f0, 2, 31, 0xffffffff;\n",
+        "    add.f32 %f0, %f0, %f14;\n",
+        "    shfl.sync.down.b32 %f14, %f0, 1, 31, 0xffffffff;\n",
+        "    add.f32 %f0, %f0, %f14;\n\n",
+        "    setp.eq.u32 %p6, %r30, 0;\n",
+        "    @!%p6 bra $L_x3_wr_done;\n",
+        "    mov.u64 %rd11, s_warp;\n",
+        "    mul.wide.u32 %rd12, %r29, 4;\n",
+        "    add.u64 %rd11, %rd11, %rd12;\n",
+        "    st.shared.f32 [%rd11], %f0;\n",
+        "$L_x3_wr_done:\n",
+        "    bar.sync 0;\n\n",
+        "    setp.ne.u32 %p7, %r0, 0;\n",
+        "    @%p7 bra $L_x3_exit;\n",
+        "    mov.u64 %rd11, s_warp;\n",
+        "    ld.shared.f32 %f14, [%rd11];\n",
+        "    ld.shared.f32 %f15, [%rd11+4];\n",
+        "    ld.shared.f32 %f16, [%rd11+8];\n",
+        "    ld.shared.f32 %f17, [%rd11+12];\n",
+        "    add.f32 %f14, %f14, %f15;\n",
+        "    add.f32 %f16, %f16, %f17;\n",
+        "    add.f32 %f0, %f14, %f16;\n\n",
+        "    mul.wide.u32 %rd14, %r1, 4;\n",
+        "    add.u64 %rd14, %rd0, %rd14;\n",
+        "    st.global.f32 [%rd14], %f0;\n\n",
+        "$L_x3_exit:\n",
+        "    ret;\n",
+        "}\n",
+    ));
+    assert_eq!(entry, expected);
+
+    // Zero global LUT loads inside the super-block loop (all LUT reads hit .shared).
+    let blk_start = entry.find("$L_x3_blk:").expect("missing $L_x3_blk");
+    let blk_end = entry.find("$L_x3_blk_end:").expect("missing $L_x3_blk_end");
+    let loop_body = &entry[blk_start..blk_end];
+    assert!(!loop_body.contains("ld.global.u32"));
+    assert!(!loop_body.contains("ld.global.u8"));
+    assert_eq!(loop_body.matches("ld.shared.u32").count(), 2);
+    assert_eq!(loop_body.matches("ld.shared.u8").count(), 1);
+}
+
+#[test]
+#[ignore = "requires CUDA GPU"]
+fn iq3_xxs_gemv_device_tail_and_non_pow2_match_cpu_oracle() {
+    use crate::cuda::executor::CudaExecutor;
+    use crate::quantize::iq3_xxs::{dequantize_iq3_xxs_block, IQ3_XXS_BLOCK_BYTES};
+    use trueno_gpu::driver::GpuBuffer;
+
+    let mut exec = CudaExecutor::new(0).expect("CUDA GPU required for ignored device test");
+    let d_scales: [u16; 4] = [0x3400, 0xB800, 0x3E00, 0xBC00];
+
+    for &(k, n) in &[(300usize, 19usize), (3584, 17)] {
+        let nb = k.div_ceil(256);
+        let mut w = Vec::with_capacity(n * nb * IQ3_XXS_BLOCK_BYTES);
+        let mut st = 0xCAFE_BABEu32;
+        for blk_idx in 0..(n * nb) {
+            w.extend_from_slice(&d_scales[blk_idx % d_scales.len()].to_le_bytes());
+            for _ in 2..IQ3_XXS_BLOCK_BYTES {
+                st = st.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                w.push((st >> 24) as u8);
+            }
+        }
+        let x: Vec<f32> = (0..k)
+            .map(|i| (((i * 7 + 3) % 17) as f32 - 8.0) * 0.25)
+            .collect();
+
+        let w_buf = GpuBuffer::from_host(exec.context(), &w).unwrap();
+        let x_buf = GpuBuffer::from_host(exec.context(), &x).unwrap();
+        let y_buf = GpuBuffer::from_host(exec.context(), &vec![f32::NAN; n]).unwrap();
+        exec.iq3_xxs_gemv_into(w_buf.as_ptr(), &x_buf, &y_buf, n as u32, k as u32)
+            .unwrap();
+        exec.synchronize().unwrap();
+        let mut got = vec![0.0f32; n];
+        y_buf.copy_to_host(&mut got).unwrap();
+
+        let mut blk_buf = [0.0f32; 256];
+        for r in 0..n {
+            let mut exp = 0.0f64;
+            for b in 0..nb {
+                let off = (r * nb + b) * IQ3_XXS_BLOCK_BYTES;
+                dequantize_iq3_xxs_block(&w[off..off + IQ3_XXS_BLOCK_BYTES], &mut blk_buf);
+                let lim = (k - b * 256).min(256);
+                for j in 0..lim {
+                    exp += f64::from(blk_buf[j]) * f64::from(x[b * 256 + j]);
+                }
+            }
+            let tol = 1e-5 * (1.0 + exp.abs() as f32);
+            assert!(
+                (got[r] - exp as f32).abs() <= tol,
+                "k={k} n={n} r={r}: got={} exp={exp} tol={tol}",
+                got[r]
+            );
+        }
+    }
+}
