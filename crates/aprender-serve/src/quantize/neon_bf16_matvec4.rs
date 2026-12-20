@@ -10,51 +10,57 @@ pub(super) mod imp {
     #[cfg(target_arch = "aarch64")]
     use core::arch::aarch64::*;
     #[inline]
-    fn bf16_scalar(b: *const u8) -> f32 {
-        // SAFETY: caller ensures `b` points to 2 readable bytes.
-        let bits = u16::from_le_bytes(unsafe { *(b as *const [u8; 2]) });
-        f32::from_bits(u32::from(bits) << 16)
+    unsafe fn bf16_tail(rp: *const u8, ap: *const f32, c4: usize, in_d: usize) -> f32 {
+        let mut s = 0.0f32;
+        for c in c4..in_d {
+            let bits = u16::from_le_bytes(*(rp.add(c * 2) as *const [u8; 2]));
+            s += f32::from_bits(u32::from(bits) << 16) * *ap.add(c);
+        }
+        s
     }
-    /// SAFETY: `p` must point to 4 readable `u16` BF16 values.
     #[inline]
     unsafe fn ld_bf16x4(p: *const u8) -> float32x4_t {
         let mut tmp = [0u16; 4];
         core::ptr::copy_nonoverlapping(p, tmp.as_mut_ptr().cast(), 8);
         vreinterpretq_f32_u32(vshll_n_u16::<16>(vld1_u16(tmp.as_ptr())))
     }
+    unsafe fn dot_row4(
+        rps: [*const u8; 4],
+        ap: *const f32,
+        c4: usize,
+        in_d: usize,
+        dst: &mut [f32],
+    ) {
+        let mut acc = [vdupq_n_f32(0.0); 4];
+        for c in (0..c4).step_by(4) {
+            let a = vld1q_f32(ap.add(c));
+            for k in 0..4 {
+                acc[k] = vfmaq_f32(acc[k], ld_bf16x4(rps[k].add(c * 2)), a);
+            }
+        }
+        for k in 0..4 {
+            dst[k] = vaddvq_f32(acc[k]) + bf16_tail(rps[k], ap, c4, in_d);
+        }
+    }
+    unsafe fn dot_row1(rp: *const u8, ap: *const f32, c4: usize, in_d: usize) -> f32 {
+        let mut acc = vdupq_n_f32(0.0);
+        for c in (0..c4).step_by(4) {
+            acc = vfmaq_f32(acc, ld_bf16x4(rp.add(c * 2)), vld1q_f32(ap.add(c)));
+        }
+        vaddvq_f32(acc) + bf16_tail(rp, ap, c4, in_d)
+    }
     pub(super) fn run(w: &[u8], x: &[f32], d: (usize, usize), out: &mut [f32]) -> Result<()> {
         validate_bf16_matvec4([w.len(), x.len(), out.len()], d.0, d.1)?;
         let (in_d, out_d) = d;
         let (rb, c4, r4, wp, ap) = (in_d * 2, in_d & !3, out_d & !3, w.as_ptr(), x.as_ptr());
-        // SAFETY: `validate_bf16_matvec4` verified `w.len() == out_d * in_d * 2`, `x.len() == in_d`, `out.len() == out_d`.
+        // SAFETY: `validate_bf16_matvec4` guaranteed `w.len() == out_d * in_d * 2`, `x.len() == in_d`, `out.len() == out_d`.
         unsafe {
             for r in (0..r4).step_by(4) {
                 let rps: [*const u8; 4] = core::array::from_fn(|k| wp.add((r + k) * rb));
-                let mut acc = [vdupq_n_f32(0.0); 4];
-                for c in (0..c4).step_by(4) {
-                    let a = vld1q_f32(ap.add(c));
-                    for k in 0..4 {
-                        acc[k] = vfmaq_f32(acc[k], ld_bf16x4(rps[k].add(c * 2)), a);
-                    }
-                }
-                for k in 0..4 {
-                    let mut s = vaddvq_f32(acc[k]);
-                    for c in c4..in_d {
-                        s += bf16_scalar(rps[k].add(c * 2)) * *ap.add(c);
-                    }
-                    out[r + k] = s;
-                }
+                dot_row4(rps, ap, c4, in_d, &mut out[r..r + 4]);
             }
             for (r, slot) in out.iter_mut().enumerate().skip(r4) {
-                let (rp, mut acc) = (wp.add(r * rb), vdupq_n_f32(0.0));
-                for c in (0..c4).step_by(4) {
-                    acc = vfmaq_f32(acc, ld_bf16x4(rp.add(c * 2)), vld1q_f32(ap.add(c)));
-                }
-                let mut s = vaddvq_f32(acc);
-                for c in c4..in_d {
-                    s += bf16_scalar(rp.add(c * 2)) * *ap.add(c);
-                }
-                *slot = s;
+                *slot = dot_row1(wp.add(r * rb), ap, c4, in_d);
             }
         }
         Ok(())
