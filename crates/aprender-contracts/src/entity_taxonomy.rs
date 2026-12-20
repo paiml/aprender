@@ -72,18 +72,18 @@ pub enum EntityKind {
     FinetuneRecipe, Dataset, Tokenizer, ModelFamily, ModelFamilyVariant, ModelCard,
     TrainingLoop, PretrainingCorpus, TrainingPreconditionGate, CorpusAssembly, PublishManifest,
     Cli, Api, FfiForeign,
-    Registry, Schema, Pattern, Kaizen, BeatBenchmark,
+    Registry, Schema, Pattern, Kaizen, BeatBenchmark, Readme,
 }
 
 #[rustfmt::skip]
 impl EntityKind {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::Kernel, Self::Dockerfile, Self::Makefile, Self::CiWorkflow, Self::ForjarManifest,
         Self::Shader, Self::Mp4Media, Self::WebgpuSim, Self::FinetuneRecipe, Self::Dataset,
         Self::Tokenizer, Self::ModelFamily, Self::ModelFamilyVariant, Self::ModelCard,
         Self::TrainingLoop, Self::PretrainingCorpus, Self::TrainingPreconditionGate,
         Self::CorpusAssembly, Self::PublishManifest, Self::Cli, Self::Api, Self::FfiForeign,
-        Self::Registry, Self::Schema, Self::Pattern, Self::Kaizen, Self::BeatBenchmark,
+        Self::Registry, Self::Schema, Self::Pattern, Self::Kaizen, Self::BeatBenchmark, Self::Readme,
     ];
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -99,7 +99,7 @@ impl EntityKind {
             Self::CorpusAssembly => "corpus-assembly", Self::PublishManifest => "publish-manifest",
             Self::Cli => "cli", Self::Api => "api", Self::FfiForeign => "ffi-foreign",
             Self::Registry => "registry", Self::Schema => "schema", Self::Pattern => "pattern",
-            Self::Kaizen => "kaizen", Self::BeatBenchmark => "beat-benchmark",
+            Self::Kaizen => "kaizen", Self::BeatBenchmark => "beat-benchmark", Self::Readme => "readme",
         }
     }
     /// Parse canonical kebab-case name or any backward-compatible alias.
@@ -125,7 +125,7 @@ impl EntityKind {
             | Self::PretrainingCorpus | Self::TrainingPreconditionGate
             | Self::CorpusAssembly | Self::PublishManifest => EntityDomain::MlLifecycle,
             Self::Cli | Self::Api | Self::FfiForeign => EntityDomain::InterfaceSurface,
-            Self::Registry | Self::Schema | Self::Pattern | Self::Kaizen | Self::BeatBenchmark => EntityDomain::GovernanceEvidence,
+            Self::Registry | Self::Schema | Self::Pattern | Self::Kaizen | Self::BeatBenchmark | Self::Readme => EntityDomain::GovernanceEvidence,
         }
     }
     #[must_use]
@@ -149,7 +149,7 @@ impl EntityKind {
     pub const fn requires_artifact_binding(self) -> bool {
         matches!(self, Self::Dockerfile | Self::Makefile | Self::CiWorkflow | Self::ForjarManifest
             | Self::Shader | Self::Mp4Media | Self::WebgpuSim | Self::FinetuneRecipe
-            | Self::Dataset | Self::ModelCard | Self::PublishManifest)
+            | Self::Dataset | Self::ModelCard | Self::PublishManifest | Self::Readme)
     }
 }
 
@@ -161,7 +161,7 @@ impl From<EntityStyle> for EntityKind {
     fn from(s: EntityStyle) -> Self {
         match s {
             EntityStyle::Kernel => Self::Kernel, EntityStyle::Dockerfile => Self::Dockerfile, EntityStyle::Cli => Self::Cli,
-            EntityStyle::Api => Self::Api, EntityStyle::Workflow => Self::CiWorkflow, EntityStyle::Dataset => Self::Dataset, EntityStyle::ModelCard => Self::ModelCard,
+            EntityStyle::Api => Self::Api, EntityStyle::Workflow => Self::CiWorkflow, EntityStyle::Dataset => Self::Dataset, EntityStyle::ModelCard => Self::ModelCard, EntityStyle::Readme => Self::Readme,
         }
     }
 }

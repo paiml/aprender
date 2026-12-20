@@ -96,6 +96,7 @@ fn all_entity_kinds_unique_round_trip_and_cover_every_domain() {
         (EntityKind::Pattern, "pattern"),
         (EntityKind::Kaizen, "kaizen"),
         (EntityKind::BeatBenchmark, "beat-benchmark"),
+        (EntityKind::Readme, "readme"),
     ];
     assert_eq!(EntityKind::ALL.len(), expected_kinds.len());
     for (k, lit) in expected_kinds {
@@ -248,6 +249,16 @@ fn domain_tier_ceiling_and_artifact_binding_pin_every_kind() {
         assert_eq!(k.verdict_ceiling(), VerdictCeiling::VerifiedStatic);
         assert!(!k.requires_artifact_binding());
     }
+    assert_eq!(
+        EntityKind::Readme.domain(),
+        EntityDomain::GovernanceEvidence
+    );
+    assert_eq!(EntityKind::Readme.tier(), VerifierTier::Tier1Static);
+    assert_eq!(
+        EntityKind::Readme.verdict_ceiling(),
+        VerdictCeiling::VerifiedStatic
+    );
+    assert!(EntityKind::Readme.requires_artifact_binding());
 }
 
 #[test]
@@ -273,6 +284,12 @@ fn converts_every_entity_style_and_contract_kind_losslessly() {
         EntityKind::from(EntityStyle::ModelCard),
         EntityKind::ModelCard
     );
+    assert_eq!(EntityKind::from(EntityStyle::Readme), EntityKind::Readme);
+    assert_eq!(
+        EntityStyle::Readme.domain(),
+        EntityDomain::GovernanceEvidence
+    );
+    assert_eq!(EntityStyle::Readme.tier(), VerifierTier::Tier1Static);
 
     let contract_pairs = [
         (ContractKind::Kernel, EntityKind::Kernel),
