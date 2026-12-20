@@ -130,12 +130,12 @@ fn iq4_xs_gemv_device_tail_and_non_pow2_match_cpu_oracle() {
             .map(|i| (((i * 7 + 3) % 17) as f32 - 8.0) * 0.25)
             .collect();
 
-        let w_buf = GpuBuffer::from_host(&exec.context, &w).unwrap();
-        let x_buf = GpuBuffer::from_host(&exec.context, &x).unwrap();
-        let y_buf = GpuBuffer::from_host(&exec.context, &vec![f32::NAN; n]).unwrap();
+        let w_buf = GpuBuffer::from_host(exec.context(), &w).unwrap();
+        let x_buf = GpuBuffer::from_host(exec.context(), &x).unwrap();
+        let y_buf = GpuBuffer::from_host(exec.context(), &vec![f32::NAN; n]).unwrap();
         exec.iq4_xs_gemv_into(w_buf.as_ptr(), &x_buf, &y_buf, n as u32, k as u32)
             .unwrap();
-        exec.stream.synchronize().unwrap();
+        exec.synchronize().unwrap();
         let mut got = vec![0.0f32; n];
         y_buf.copy_to_host(&mut got).unwrap();
 
@@ -144,7 +144,7 @@ fn iq4_xs_gemv_device_tail_and_non_pow2_match_cpu_oracle() {
             let mut exp = 0.0f64;
             for b in 0..nb {
                 let off = (r * nb + b) * IQ4_XS_BLOCK_BYTES;
-                dequantize_iq4_xs_block(&w[off..off + IQ4_XS_BLOCK_BYTES], &mut blk_buf).unwrap();
+                dequantize_iq4_xs_block(&w[off..off + IQ4_XS_BLOCK_BYTES], &mut blk_buf);
                 let lim = (k - b * 256).min(256);
                 for j in 0..lim {
                     exp += f64::from(blk_buf[j]) * f64::from(x[b * 256 + j]);
