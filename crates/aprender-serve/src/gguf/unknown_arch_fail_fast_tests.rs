@@ -44,6 +44,10 @@ fn f_ccg_101_unknown_architecture_fails_closed_in_config_and_transformer_loader(
         "QWEN3_MOE",
         " llama",
         "llama ",
+        "\tllama",
+        "llama\t",
+        "\nllama",
+        "llama\n",
         " qwen3",
         "qwen2.5 ",
     ] {
@@ -98,8 +102,9 @@ fn assert_family(
     assert_eq!(cfg.constraints.positional_encoding, pos, "{arch} pos_enc");
     assert_eq!(cfg.constraints.mlp_type, mlp, "{arch} mlp_type");
     assert_eq!(cfg.constraints.has_bias, has_bias, "{arch} has_bias");
-    assert!(
-        (cfg.eps - eps).abs() < 1e-12,
+    assert_eq!(
+        cfg.eps.to_bits(),
+        eps.to_bits(),
         "{arch} eps={} expected {eps}",
         cfg.eps
     );
@@ -380,11 +385,12 @@ fn assert_row_matches(name: &str, f: &HashMap<String, String>) {
     let expect_moe = f.get("is_moe").is_some_and(|v| v == "true");
     assert_eq!(c.is_moe, expect_moe, "{name} is_moe");
     let expect_eps: f32 = f["default_eps"].parse().expect("parse default_eps");
-    assert!(
-        (c.default_eps - expect_eps).abs() < 1e-12,
+    assert_eq!(
+        c.default_eps.to_bits(),
+        expect_eps.to_bits(),
         "{name} default_eps"
     );
-    assert!((cfg.eps - expect_eps).abs() < 1e-12, "{name} cfg.eps");
+    assert_eq!(cfg.eps.to_bits(), expect_eps.to_bits(), "{name} cfg.eps");
 }
 
 #[test]
