@@ -82,7 +82,9 @@ fn validate_plain_yaml(v: &serde_yaml::Value) -> Result<(), String> {
 
 #[rustfmt::skip]
 fn is_recipe_kind_lookalike(s: &str) -> bool {
-    s.chars().filter(char::is_ascii_alphanumeric).collect::<String>().eq_ignore_ascii_case("finetunerecipe")
+    let target = b"finetunerecipe";
+    let alnum: Vec<char> = s.chars().filter(|c| c.is_alphanumeric()).collect();
+    alnum.len() == target.len() && alnum.iter().zip(target).all(|(&c, &t)| !c.is_ascii() || c.to_ascii_lowercase() as u8 == t)
 }
 
 #[rustfmt::skip]

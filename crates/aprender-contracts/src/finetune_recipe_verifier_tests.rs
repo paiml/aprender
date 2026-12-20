@@ -256,11 +256,14 @@ fn lint_wires_finetune_recipe_verifier_live() {
         );
     }
 
-    // Non-ASCII lookalike or zero-width finetune-recipe kind fails closed with PV-ENT-012 (checked before trim!)
+    // Non-ASCII lookalike (insertions AND homoglyph substitutions) fails closed with PV-ENT-012 (checked before trim!)
     for (name, kind_val) in [
         ("non-ascii-hyphen.yaml", "\"finetune\u{2011}recipe\""),
         ("zwsp-prefix.yaml", "\"\u{200B}finetune-recipe\""),
         ("nbsp-suffix.yaml", "\"finetune-recipe\u{00A0}\""),
+        ("cyrillic-e-sub.yaml", "\"fin\u{0435}tune-recipe\""),
+        ("cyrillic-i-sub.yaml", "\"f\u{0456}netune-recipe\""),
+        ("combined-sub.yaml", "\"finetune\u{2011}r\u{0435}cipe\""),
     ] {
         let p = root.join(name);
         std::fs::write(
