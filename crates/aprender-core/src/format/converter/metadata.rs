@@ -371,12 +371,12 @@ fn push_i32_array(
 fn extract_apr_tokenizer_for_gguf(
     apr_metadata: &crate::format::v2::AprV2Metadata,
     vocab_size: usize,
-) -> Vec<(String, crate::format::gguf::GgufValue)> {
+) -> Result<Vec<(String, crate::format::gguf::GgufValue)>> {
     use crate::format::gguf::GgufValue;
 
     let mut entries = Vec::new();
     let custom = &apr_metadata.custom;
-    let arch = resolve_architecture(apr_metadata);
+    let arch = normalize_arch_for_gguf(resolve_architecture(apr_metadata));
 
     // Tokenizer model type: "gpt2" for byte-level BPE (Qwen, GPT-2), "llama" for SentencePiece
     // GH-253-3: APR stores raw model_type from GGUF which may be "bpe" — map to "gpt2"
@@ -392,12 +392,12 @@ fn extract_apr_tokenizer_for_gguf(
         "tokenizer.ggml.model".to_string(),
         GgufValue::String(model_type.to_string()),
     ));
-    // GH-277: Use pre-tokenizer type mapping, preferring round-trip preserved value
+    // GH-277 / CCG-1.2a2: Use pre-tokenizer type mapping, preferring round-trip preserved value
     let model_name = apr_metadata.name.as_deref().unwrap_or("");
-    let pre_type = custom
-        .get("tokenizer.pre_type")
-        .and_then(|v| v.as_str())
-        .unwrap_or_else(|| resolve_pre_tokenizer_type(arch, model_name));
+    let pre_type = match custom.get("tokenizer.pre_type").and_then(|v| v.as_str()) {
+        Some(pre) => pre,
+        None => resolve_pre_tokenizer_type(&arch, model_name)?,
+    };
     entries.push((
         "tokenizer.ggml.pre".to_string(),
         GgufValue::String(pre_type.to_string()),
@@ -484,7 +484,7 @@ fn extract_apr_tokenizer_for_gguf(
         ));
     }
 
-    entries
+    Ok(entries)
 }
 
 /// GH-246: Export to MLX format (Apple Silicon).
@@ -606,7 +606,7 @@ fn export_apr_to_gguf_raw(input: &Path, output: &Path) -> Result<ExportReport> {
     // Build metadata from architecture config + tokenizer custom fields
     let mut metadata = build_gguf_arch_metadata(&apr_metadata)?;
     let vocab_size = apr_metadata.vocab_size.unwrap_or(0);
-    metadata.extend(extract_apr_tokenizer_for_gguf(&apr_metadata, vocab_size));
+    metadata.extend(extract_apr_tokenizer_for_gguf(&apr_metadata, vocab_size)?);
 
     // GH-253-4: Validate metadata completeness before writing
     let validated = ValidatedGgufMetadata::validate(metadata)?;

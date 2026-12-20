@@ -26,6 +26,33 @@ fn collect_fusion_sources(
     Some((all_data, all_shapes))
 }
 
+/// Encode fused F32 tensor data as Q4_K (when eligible) or raw F32 bytes.
+fn encode_fused_f32_or_q4k(
+    all_data: &[f32],
+    fused_shape: &[usize],
+    layer: usize,
+    gguf_suffix: &str,
+    use_q4k: bool,
+) -> (crate::format::gguf::GgmlType, Vec<u8>) {
+    use crate::format::gguf::GgmlType;
+    let eligible_dims = use_q4k && fused_shape.len() == 2 && all_data.len() >= 256;
+    if eligible_dims && fused_shape[1] % 256 == 0 {
+        return (
+            GgmlType::Q4K,
+            super::quantize_q4_k_matrix(all_data, fused_shape),
+        );
+    }
+    if eligible_dims {
+        eprintln!(
+            "[GH-277-Q4K-FALLBACK] fused blk.{}.{} (shape {:?}) — \
+             K={} not divisible by 256; falling back to F32",
+            layer, gguf_suffix, fused_shape, fused_shape[1]
+        );
+    }
+    let f32_bytes: Vec<u8> = all_data.iter().flat_map(|f| f.to_le_bytes()).collect();
+    (GgmlType::F32, f32_bytes)
+}
+
 /// GH-277: Build fused tensors for the F32 export path.
 ///
 /// For each fusion rule and each layer, looks up source tensors by APR name,
@@ -35,7 +62,7 @@ fn build_fused_tensors_f32(
     tensors: &std::collections::BTreeMap<String, (Vec<f32>, Vec<usize>)>,
     use_q4k: bool,
 ) -> Vec<crate::format::gguf::GgufTensor> {
-    use crate::format::gguf::{GgmlType, GgufTensor};
+    use crate::format::gguf::GgufTensor;
 
     let rules = mapper.fusion_rules();
     if rules.is_empty() {
@@ -60,33 +87,13 @@ fn build_fused_tensors_f32(
 
             let gguf_shape = shape_to_gguf(&fused_shape);
             let gguf_name = format!("blk.{layer}.{}", rule.gguf_suffix);
-
-            // PMAT-690 defects 2+3 (2026-05-17): same divisibility +
-            // shape-passing rules as encode_gguf_data. Q4_K needs K
-            // (= fused_shape[1] = APR's inner dim) to be 256-divisible,
-            // and the function must receive the APR-native shape directly
-            // (no swap) so it pads/slices along the correct dim.
-            let q4k_eligible = use_q4k
-                && fused_shape.len() == 2
-                && all_data.len() >= 256
-                && fused_shape[1] % 256 == 0;
-            let (dtype, bytes) = if q4k_eligible {
-                let q4k_bytes = super::quantize_q4_k_matrix(&all_data, &fused_shape);
-                (GgmlType::Q4K, q4k_bytes)
-            } else {
-                if use_q4k && fused_shape.len() == 2 && all_data.len() >= 256 {
-                    eprintln!(
-                        "[GH-277-Q4K-FALLBACK] fused blk.{}.{} (shape {:?}) — \
-                         K={} not divisible by 256; falling back to F32",
-                        layer,
-                        rule.gguf_suffix,
-                        fused_shape,
-                        fused_shape[1]
-                    );
-                }
-                let f32_bytes: Vec<u8> = all_data.iter().flat_map(|f| f.to_le_bytes()).collect();
-                (GgmlType::F32, f32_bytes)
-            };
+            let (dtype, bytes) = encode_fused_f32_or_q4k(
+                &all_data,
+                &fused_shape,
+                layer,
+                &rule.gguf_suffix,
+                use_q4k,
+            );
 
             eprintln!(
                 "[GH-277] Fused `{}` from {} sources ({} elements)",

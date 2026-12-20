@@ -109,21 +109,29 @@ struct GgufExportConfig {
 /// inputs).
 pub(crate) fn normalize_arch_for_gguf(arch: &str) -> String {
     match arch {
-        // HF "*ForCausalLM" suffixed family names → GGUF lowercase
-        "LlamaForCausalLM" => "llama".to_string(),
-        "Qwen2ForCausalLM" => "qwen2".to_string(),
-        "Qwen2MoeForCausalLM" => "qwen2moe".to_string(),
-        "Qwen3ForCausalLM" => "qwen3".to_string(),
-        "Qwen3MoeForCausalLM" => "qwen3moe".to_string(),
-        "MistralForCausalLM" => "llama".to_string(), // Mistral uses llama arch in GGUF
-        "Phi3ForCausalLM" => "phi3".to_string(),
-        "GPT2LMHeadModel" => "gpt2".to_string(),
-        "BertForMaskedLM" => "bert".to_string(),
+        // Explicit special-case overrides where HF class name differs from GGUF family
+        "MistralForCausalLM" => return "llama".to_string(),
+        "DeepseekV2ForCausalLM" | "DeepseekV3ForCausalLM" => return "deepseek2".to_string(),
         // Already in GGUF convention → pass through unchanged
         "llama" | "qwen2" | "qwen2moe" | "qwen3" | "qwen3moe" | "phi3" | "gpt2" | "bert"
-        | "unknown" => arch.to_string(),
-        // Unknown HF name → lowercase fallback (preserves debuggability)
-        other => other.to_lowercase(),
+        | "unknown" => return arch.to_string(),
+        _ => {}
+    }
+    let lower = arch.to_lowercase();
+    let stripped = lower
+        .strip_suffix("forcausallm")
+        .or_else(|| lower.strip_suffix("forconditionalgeneration"))
+        .or_else(|| lower.strip_suffix("lmheadmodel"))
+        .or_else(|| lower.strip_suffix("formaskedlm"))
+        .unwrap_or(&lower);
+    let candidate = match stripped {
+        "deepseekv2" | "deepseekv3" => "deepseek2",
+        other => other,
+    };
+    if resolve_pre_tokenizer_type(candidate, "").is_ok() {
+        candidate.to_string()
+    } else {
+        lower
     }
 }
 
@@ -155,9 +163,12 @@ fn resolve_gguf_config(
         0,
     );
 
-    // N-01 (Meyer DbC): Resolve architecture, then use it for rope_theta default.
+    // N-01 / CCG-1.2a2: Resolve architecture with model_type fallback (matching
+    // extract_apr_tokenizer_for_gguf), then normalize HF class names for GGUF.
     let arch_raw = apr_metadata
-        .and_then(|m| m.architecture.clone())
+        .map(resolve_architecture)
+        .filter(|a| *a != "unknown")
+        .map(str::to_string)
         .or_else(|| inferred.and_then(|c| c.architecture.clone()))
         .unwrap_or_else(|| "unknown".to_string());
     // §81 P0-F: APR metadata uses HuggingFace transformers convention
@@ -306,7 +317,7 @@ fn build_tokenizer_gguf_metadata(
     arch: &str,
     model_name: &str,
     vocab_size: usize,
-) -> Vec<(String, crate::format::gguf::GgufValue)> {
+) -> Result<Vec<(String, crate::format::gguf::GgufValue)>> {
     use crate::format::gguf::GgufValue;
     let mut metadata = Vec::new();
     let model_type = tokenizer.model_type.as_deref().unwrap_or("gpt2");
@@ -315,11 +326,11 @@ fn build_tokenizer_gguf_metadata(
         "tokenizer.ggml.model".to_string(),
         GgufValue::String(model_type.to_lowercase()),
     ));
-    // GH-277: Use pre-tokenizer type mapping, preferring round-trip preserved value
-    let pre_type = tokenizer
-        .pre_type
-        .as_deref()
-        .unwrap_or_else(|| resolve_pre_tokenizer_type(arch, model_name));
+    // GH-277 / CCG-1.2a2: Use pre-tokenizer type mapping, preferring round-trip preserved value
+    let pre_type = match tokenizer.pre_type.as_deref() {
+        Some(pre) => pre,
+        None => resolve_pre_tokenizer_type(arch, model_name)?,
+    };
     metadata.push((
         "tokenizer.ggml.pre".to_string(),
         GgufValue::String(pre_type.to_string()),
@@ -395,7 +406,7 @@ fn build_tokenizer_gguf_metadata(
             GgufValue::ArrayString(tokenizer.merges.clone()),
         ));
     }
-    metadata
+    Ok(metadata)
 }
 
 /// Determine if a tensor needs Conv1D-to-Linear transpose.
@@ -536,7 +547,7 @@ fn export_to_gguf(
         &cfg.model_name,
         cfg.vocab_size,
         input,
-    );
+    )?;
 
     eprintln!(
         "[GGUF-EXPORT-001] Writing {} metadata keys (arch={}, layers={}, heads={}/{}kv, hidden={})",
@@ -646,7 +657,7 @@ fn export_qwen35_to_gguf(
         &name,
         vocab,
         input,
-    );
+    )?;
 
     let gguf_tensors = q35::build_qwen35_tensors(tensors, hp.dims, hp.n_layer, use_q4k)?;
     eprintln!(
@@ -741,10 +752,10 @@ fn append_qwen35_tokenizer_metadata(
     name: &str,
     vocab: usize,
     input: &Path,
-) {
+) -> Result<()> {
     use super::qwen35_gguf as q35;
 
-    append_tokenizer_to_metadata(metadata, tokenizer, apr, "qwen35", name, vocab, input);
+    append_tokenizer_to_metadata(metadata, tokenizer, apr, "qwen35", name, vocab, input)?;
     let added = qwen35_added_tokens(input);
     q35::fill_added_token_holes(metadata, &added);
     q35::fix_qwen35_tokenizer_metadata(metadata);
@@ -757,6 +768,7 @@ fn append_qwen35_tokenizer_metadata(
             ));
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

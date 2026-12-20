@@ -58,29 +58,53 @@ pub(crate) fn default_rope_theta_for_architecture(arch: &str) -> f32 {
     }
 }
 
-/// GH-277: Resolve GGUF pre-tokenizer type from architecture and model metadata.
+const PRE_TOKENIZER_GROUPS: &[(&[&str], &str)] = &[
+    (&["gpt2"], "gpt-2"),
+    (
+        &[
+            "qwen2", "qwen2.5", "qwen", "qwen2moe", "qwen3", "qwen3_moe", "qwen3_5_moe",
+            "qwen3moe", "qwen3_5moe", "qwen35", "qwen3_5", "qwen3.5", "qwen4", "qwen4exp",
+            "qwen4_exp",
+        ],
+        "qwen2",
+    ),
+    (&["deepseek", "deepseek2"], "deepseek"),
+    (&["starcoder", "starcoder1", "starcoder2"], "starcoder"),
+    (
+        &[
+            "llama", "llama3", "mistral", "phi2", "phi", "phi3", "phi4", "gemma", "gemma2",
+            "gemma3", "bert", "t5", "encoder-decoder", "whisper", "mamba", "falcon_h1",
+            "falcon-h1", "openelm", "moonshine", "rwkv7", "rwkv", "falcon_7b", "falcon-7b",
+            "falcon7b", "falcon_40b", "falcon-40b", "falcon40b", "falcon", "stablelm", "stable-lm",
+            "stable_lm", "yi", "yi-coder", "internlm2", "internlm", "internlm2.5", "smollm",
+            "smollm2", "olmo", "olmo2", "granite", "granite-code", "bloom", "command-r",
+        ],
+        "default",
+    ),
+];
+
+/// GH-277 / CCG-1.2a2: Resolve GGUF pre-tokenizer type from architecture and model metadata.
 ///
 /// The `tokenizer.ggml.pre` field identifies the pre-tokenizer regex patterns
 /// used by llama.cpp for text splitting before BPE. This is NOT the same as
-/// the model architecture.
+/// the model architecture. Fails closed on unregistered architectures.
 ///
 /// Reference: llama.cpp/convert_hf_to_gguf.py `get_vocab_base_pre()`
-fn resolve_pre_tokenizer_type(arch: &str, model_name: &str) -> &'static str {
-    let name_lower = model_name.to_lowercase();
-    // SmolLM models use "default" pre-tokenizer despite llama architecture
-    if name_lower.contains("smollm") {
-        return "default";
+fn resolve_pre_tokenizer_type(arch: &str, model_name: &str) -> Result<&'static str> {
+    let base = PRE_TOKENIZER_GROUPS
+        .iter()
+        .find_map(|(archs, pre)| archs.contains(&arch).then_some(*pre))
+        .ok_or_else(|| AprenderError::FormatError {
+            message: format!(
+                "Unsupported architecture '{arch}' for GGUF pre-tokenizer resolution: \
+                 not registered in contracts/arch-constraints-v1.yaml"
+            ),
+        })?;
+    // SmolLM models use "default" pre-tokenizer even when base arch maps elsewhere
+    if model_name.to_ascii_lowercase().contains("smollm") {
+        return Ok("default");
     }
-    match arch {
-        "gpt2" => "gpt-2",
-        "qwen2" | "qwen2.5" | "qwen" => "qwen2",
-        "llama" | "mistral" => "default",
-        "phi" | "phi3" => "default",
-        "gemma" | "gemma2" => "default",
-        "deepseek" | "deepseek2" => "deepseek",
-        "starcoder" | "starcoder2" => "starcoder",
-        _ => "default", // Safe fallback per llama.cpp convention
-    }
+    Ok(base)
 }
 
 /// GH-277: Check if architecture uses RoPE (vs learned position embeddings).

@@ -39,45 +39,41 @@ fn test_detect_apr_quantization_nonexistent_file() {
 
 #[test]
 fn test_resolve_pre_tokenizer_type_gpt2() {
-    assert_eq!(resolve_pre_tokenizer_type("gpt2", ""), "gpt-2");
-    assert_eq!(resolve_pre_tokenizer_type("gpt2", "gpt2-124m"), "gpt-2");
+    assert_eq!(resolve_pre_tokenizer_type("gpt2", "").unwrap(), "gpt-2");
+    assert_eq!(
+        resolve_pre_tokenizer_type("gpt2", "gpt2-124m").unwrap(),
+        "gpt-2"
+    );
 }
 
 #[test]
 fn test_resolve_pre_tokenizer_type_llama_default() {
-    assert_eq!(resolve_pre_tokenizer_type("llama", ""), "default");
-    assert_eq!(resolve_pre_tokenizer_type("llama", "LLaMA-7B"), "default");
+    assert_eq!(resolve_pre_tokenizer_type("llama", "").unwrap(), "default");
+    assert_eq!(
+        resolve_pre_tokenizer_type("llama", "LLaMA-7B").unwrap(),
+        "default"
+    );
 }
 
 #[test]
 fn test_resolve_pre_tokenizer_type_smollm_override() {
     // SmolLM uses "default" despite llama architecture
-    assert_eq!(
-        resolve_pre_tokenizer_type("llama", "SmolLM-135M"),
-        "default"
-    );
-    assert_eq!(
-        resolve_pre_tokenizer_type("llama", "HuggingFaceTB/SmolLM-135M"),
-        "default"
-    );
+    assert_eq!(resolve_pre_tokenizer_type("llama", "SmolLM-135M").unwrap(), "default");
+    assert_eq!(resolve_pre_tokenizer_type("llama", "HuggingFaceTB/SmolLM-135M").unwrap(), "default");
 }
 
 #[test]
 fn test_resolve_pre_tokenizer_type_qwen2() {
-    assert_eq!(resolve_pre_tokenizer_type("qwen2", ""), "qwen2");
-    assert_eq!(
-        resolve_pre_tokenizer_type("qwen2", "Qwen2-0.5B"),
-        "qwen2"
-    );
+    assert_eq!(resolve_pre_tokenizer_type("qwen2", "").unwrap(), "qwen2");
+    assert_eq!(resolve_pre_tokenizer_type("qwen2", "Qwen2-0.5B").unwrap(), "qwen2");
 }
 
 #[test]
-fn test_resolve_pre_tokenizer_type_unknown_fallback() {
-    assert_eq!(
-        resolve_pre_tokenizer_type("some_new_arch", ""),
-        "default"
-    );
+fn test_resolve_pre_tokenizer_type_unknown_fail_fast() {
+    assert!(resolve_pre_tokenizer_type("some_new_arch", "").is_err());
 }
+
+include!("pre_tokenizer_fail_fast_tests.rs");
 
 // ========================================================================
 // GH-277: uses_rope
@@ -187,7 +183,7 @@ fn test_build_tokenizer_gguf_metadata_pre_type_gpt2() {
         ..Default::default()
     };
 
-    let metadata = build_tokenizer_gguf_metadata(&tok, "gpt2", "gpt2-model", 0);
+    let metadata = build_tokenizer_gguf_metadata(&tok, "gpt2", "gpt2-model", 0).unwrap();
 
     let pre_val = metadata
         .iter()
@@ -209,7 +205,7 @@ fn test_build_tokenizer_gguf_metadata_pre_type_llama_default() {
         ..Default::default()
     };
 
-    let metadata = build_tokenizer_gguf_metadata(&tok, "llama", "model", 0);
+    let metadata = build_tokenizer_gguf_metadata(&tok, "llama", "model", 0).unwrap();
 
     let pre_val = metadata
         .iter()
@@ -231,7 +227,7 @@ fn test_build_tokenizer_gguf_metadata_preserves_roundtrip_pre_type() {
         ..Default::default()
     };
 
-    let metadata = build_tokenizer_gguf_metadata(&tok, "llama", "model", 0);
+    let metadata = build_tokenizer_gguf_metadata(&tok, "llama", "model", 0).unwrap();
 
     let pre_val = metadata
         .iter()
