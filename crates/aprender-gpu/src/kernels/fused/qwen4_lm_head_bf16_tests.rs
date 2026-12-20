@@ -8,7 +8,17 @@ fn bf16_gemv_and_argmax_emit_valid_ptx_and_fixed_grids() {
     assert_eq!(k1.grid(), (248_320, 1, 1));
     assert_eq!(k1.block(), (32, 1, 1));
     assert_eq!(k1.shared_mem_bytes(), 128);
-    assert!(k1.emit_ptx().contains(".entry qwen4_bf16_gemv"));
+    let ptx = k1.emit_ptx();
+    assert!(ptx.contains(".entry qwen4_bf16_gemv"));
+    let i_w = ptx
+        .find(".param .u64 w_bf16_ptr")
+        .expect("w_bf16_ptr param");
+    let i_x = ptx.find(".param .u64 x_ptr").expect("x_ptr param");
+    let i_o = ptx.find(".param .u64 out_ptr").expect("out_ptr param");
+    assert!(
+        i_w < i_x && i_x < i_o,
+        "PTX param order must match LmHeadBf16Slots [w_bf16, x_in, logits_out]"
+    );
 
     let k2 = Qwen4DeviceArgmaxKernel::new(248_320);
     assert_eq!(k2.grid(), (1, 1, 1));
