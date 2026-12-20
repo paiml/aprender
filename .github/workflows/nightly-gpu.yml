@@ -1345,3 +1345,23 @@ jobs:
           printf '%s\n' "$out"
           passed=$(printf '%s\n' "$out" | awk '/test result: ok\./ { s += $4 } END { print s + 0 }')
           [ "$passed" -ge 16 ] || { echo "::error::vacuous hybrid run: $passed passed (expected >= 16)"; exit 1; }
+  verb-canary:
+    name: verb-canary (F-UMD-06 3-host exhaustive verb canary)
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'verb-canary')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { host: jetson, runner: '[self-hosted, Linux, ARM64, gpu, cuda, jetson]' }
+          - { host: lambda-labs, runner: '[self-hosted, gpu, yoga, Linux, X64, cuda, ada]' }
+          - { host: gx10, runner: '[self-hosted, gpu, Linux, ARM64, cuda, blackwell, gx10]' }
+    runs-on: ${{ fromJson(matrix.runner) }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+      - name: Run F-UMD-06 verb canary (${{ matrix.host }})
+        run: bash scripts/nightly_verb_canary.sh --host "${{ matrix.host }}" --out "receipts/${{ matrix.host }}"
