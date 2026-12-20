@@ -189,6 +189,7 @@ pub(crate) fn dispatch_serve(
     ollama_compat: bool,
     api_key: Option<&str>,
     tp: Option<&str>,
+    cluster: Option<&str>,
 ) -> Result<(), CliError> {
     if let Some(ref endpoint) = otlp_endpoint {
         eprintln!("OTLP tracing enabled → {endpoint}");
@@ -216,6 +217,7 @@ pub(crate) fn dispatch_serve(
     )?;
     config.model_name = model_name;
     config.tensor_parallel = tp.map(str::to_owned);
+    config.cluster = cluster.map(str::to_owned);
     serve::run(file, &config)
 }
 
@@ -257,6 +259,7 @@ pub(crate) fn dispatch_serve_subcommand(command: &ServeCommands, json: bool, ver
             otlp_endpoint,
             context_length,
             tp,
+            cluster,
             no_fp8_cache,
             ollama_compat,
             api_key,
@@ -310,6 +313,7 @@ pub(crate) fn dispatch_serve_subcommand(command: &ServeCommands, json: bool, ver
                 *ollama_compat,
                 api_key.as_deref(),
                 tp.as_deref(),
+                cluster.as_deref(),
             )
         })
         },

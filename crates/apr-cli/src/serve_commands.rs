@@ -117,6 +117,9 @@ pub enum ServeCommands {
         /// FUJ-15c: Single-host tensor parallelism (`auto` or GPU count >= 1).
         #[arg(long, value_name = "auto|N")]
         tp: Option<FreeText>,
+        /// FUJ-15d: Distributed pipeline cluster peers (`host1:port,host2:port`).
+        #[arg(long, value_name = "PEERS")]
+        cluster: Option<FreeText>,
         /// GH-286: Skip FP8 weight cache warmup. Saves ~1.5 GB RSS.
         #[arg(long)]
         no_fp8_cache: bool,
@@ -168,6 +171,7 @@ impl std::fmt::Debug for ServeCommands {
                 otlp_endpoint,
                 context_length,
                 tp,
+                cluster,
                 no_fp8_cache,
                 ollama_compat,
                 api_key,
@@ -190,6 +194,7 @@ impl std::fmt::Debug for ServeCommands {
                 .field("otlp_endpoint", otlp_endpoint)
                 .field("context_length", context_length)
                 .field("tp", tp)
+                .field("cluster", cluster)
                 .field("no_fp8_cache", no_fp8_cache)
                 .field("ollama_compat", ollama_compat)
                 .field("api_key", &api_key.as_ref().map(|_| "<redacted>"))

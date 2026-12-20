@@ -4,6 +4,7 @@
 // `*_tests.rs` modules). Allow it only under `cfg(test)`.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
+pub mod artifact_binding;
 pub mod audit;
 pub(crate) mod auto_exempt;
 pub mod axioms;

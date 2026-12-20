@@ -111,6 +111,7 @@ pub(crate) mod wasm_simd;
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(crate) mod wasm_simd_act;
 pub mod wasm_simd_bf16_matvec4;
+pub mod wasm_simd_f32_matvec4;
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(crate) mod wasm_simd_k;
 pub mod wasm_simd_matvec4;
