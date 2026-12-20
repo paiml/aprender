@@ -3,7 +3,6 @@
 //! APR binary format: `MAGIC(4) + LEN(4) + JSON(n) + CRC32(4)`.
 
 use crate::tuner::error::TunerError;
-use crate::tuner::features::FeatureExtractor;
 use crate::tuner::helpers::crc32_hash;
 
 use super::types::TrainingSample;
@@ -29,8 +28,19 @@ impl TunerDataCollector {
     pub fn hardware_id() -> String {
         use crate::hardware::HardwareCapability;
         let hw = HardwareCapability::detect();
-        let key = crate::tuner::HardwareIdentity::from_capability(&hw).key();
-        format!("{:08x}", crc32_hash(key.as_bytes()))
+
+        // Create a stable fingerprint from hardware characteristics
+        let fingerprint = format!(
+            "{}-{:?}-{}-{}",
+            hw.cpu.cores,
+            hw.cpu.simd,
+            hw.gpu.as_ref().map(|g| g.model.as_str()).unwrap_or("none"),
+            hw.gpu.as_ref().map(|g| g.vram_gb as u32).unwrap_or(0),
+        );
+
+        // Hash to short hex string
+        let hash = crc32_hash(fingerprint.as_bytes());
+        format!("{:08x}", hash)
     }
 
     /// Load from cache or create empty
@@ -126,17 +136,23 @@ impl TunerDataCollector {
         let samples: Vec<TrainingSample> = serde_json::from_slice(&json_bytes)
             .map_err(|e| TunerError::Serialization(e.to_string()))?;
 
-        Ok(Self {
-            samples,
-            extractor: FeatureExtractor::new(),
-            retrain_threshold: 100,
-            samples_at_last_train: 0,
-            feedback: Vec::new(),
-            online_learning_enabled: false,
-            error_window: Vec::new(),
-            error_window_size: Self::DEFAULT_ERROR_WINDOW_SIZE,
-            hardware_identity: None,
-        })
+        Ok(Self::from_samples(samples))
+    }
+
+    fn from_samples(samples: Vec<TrainingSample>) -> Self {
+        let id = samples
+            .first()
+            .and_then(|s| crate::tuner::HardwareIdentity::parse_key(&s.hardware_id))
+            .filter(|hw| {
+                let k = hw.key();
+                samples.iter().all(|s| s.hardware_id == k)
+            });
+        let mut c = Self::new();
+        c.samples = samples;
+        match id {
+            Some(hw) => c.with_hardware_identity(hw),
+            None => c,
+        }
     }
 
     /// Append a sample to the cached training data
@@ -162,17 +178,7 @@ impl TunerDataCollector {
         let samples: Vec<TrainingSample> =
             serde_json::from_str(json).map_err(|e| TunerError::Serialization(e.to_string()))?;
 
-        Ok(Self {
-            samples,
-            extractor: FeatureExtractor::new(),
-            retrain_threshold: 100,
-            samples_at_last_train: 0,
-            feedback: Vec::new(),
-            online_learning_enabled: false,
-            error_window: Vec::new(),
-            error_window_size: Self::DEFAULT_ERROR_WINDOW_SIZE,
-            hardware_identity: None,
-        })
+        Ok(Self::from_samples(samples))
     }
 
     /// Import samples from the Five-Whys archive (85 labeled iterations)

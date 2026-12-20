@@ -1,6 +1,6 @@
 //! Canonical hardware identity key for ML-Tuner policies (SRL-00 / F-DS-03).
 
-use crate::hardware::HardwareCapability;
+use super::error::TunerError;
 use serde::{Deserialize, Serialize};
 
 /// Canonical 7-tuple hardware identity preventing cross-SKU aliasing on `compute_capability` alone.
@@ -30,31 +30,45 @@ impl HardwareIdentity {
         format!("{a}:pci={p:#06x}:sm={sm}:vram={v}gb:bw={bw}gbps:drv={d}:class={c}")
     }
 
-    /// Derive a [`HardwareIdentity`] from a detected [`HardwareCapability`].
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    pub fn from_capability(hw: &HardwareCapability) -> Self {
-        let (arch, sm_count, vram_gb, mem_bw_gbps, cls) = match hw.gpu.as_ref() {
-            Some(g) => (
-                g.compute_capability.as_deref().map_or_else(
-                    || format!("{:?}", g.backend).to_lowercase(),
-                    |cc| format!("sm_{}", cc.replace('.', "")),
-                ),
-                0,
-                g.vram_gb.round().clamp(0.0, u32::MAX as f64) as u32,
-                g.memory_bw_gbps.round().clamp(0.0, u32::MAX as f64) as u32,
-                ["discrete-gpu", "laptop-gpu"]
-                    [usize::from(g.model.to_ascii_lowercase().contains("laptop"))],
-            ),
-            None => (format!("{:?}", hw.cpu.simd).to_lowercase(), hw.cpu.cores as u32, 0, 0, "cpu"),
-        };
-        Self {
+    /// Parse a canonical key produced by [`Self::key`].
+    pub fn parse_key(key: &str) -> Option<Self> {
+        let mut parts = key.split(':');
+        let arch = parts.next()?.to_string();
+        let pci = u32::from_str_radix(parts.next()?.strip_prefix("pci=0x")?, 16).ok()?;
+        let sm = parts.next()?.strip_prefix("sm=")?.parse().ok()?;
+        let vram = parts.next()?.strip_prefix("vram=")?.strip_suffix("gb")?.parse().ok()?;
+        let bw = parts.next()?.strip_prefix("bw=")?.strip_suffix("gbps")?.parse().ok()?;
+        let drv = parts.next()?.strip_prefix("drv=")?.parse().ok()?;
+        let cls = parts.next()?.strip_prefix("class=")?.to_string();
+        parts.next().is_none().then_some(Self {
             arch,
-            pci_device_id: 0,
-            sm_count,
-            vram_gb,
-            mem_bw_gbps,
-            driver_major: 0,
-            compute_class: cls.into(),
+            pci_device_id: pci,
+            sm_count: sm,
+            vram_gb: vram,
+            mem_bw_gbps: bw,
+            driver_major: drv,
+            compute_class: cls,
+        })
+    }
+
+    /// Fail closed if any required F-DS-03 discriminator is missing (zero GPU fields alias SKUs).
+    pub fn validate(&self) -> Result<(), TunerError> {
+        if self.arch.is_empty() || self.compute_class.is_empty() {
+            return Err(TunerError::InvalidFeature(
+                "HardwareIdentity arch/class must be non-empty".into(),
+            ));
         }
+        if self.compute_class != "cpu"
+            && (self.pci_device_id == 0
+                || self.sm_count == 0
+                || self.vram_gb == 0
+                || self.mem_bw_gbps == 0
+                || self.driver_major == 0)
+        {
+            return Err(TunerError::InvalidFeature(
+                "GPU HardwareIdentity requires non-zero pci_device_id, sm_count, vram_gb, mem_bw_gbps, driver_major (F-DS-03)".into(),
+            ));
+        }
+        Ok(())
     }
 }

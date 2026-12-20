@@ -3,9 +3,6 @@
 use std::collections::HashMap;
 
 use crate::brick::{BrickId, BrickProfiler};
-use crate::hardware::{
-    CpuCapability, GpuBackend, GpuCapability, HardwareCapability, RooflineParams, SimdWidth,
-};
 use crate::tuner::{
     BrickTuner, HardwareIdentity, KernelType, QuantType, RunConfig, TunerDataCollector, TunerError,
     TunerFeatures,
@@ -35,6 +32,18 @@ fn lambda_rtx4090() -> HardwareIdentity {
     }
 }
 
+fn cpu_identity() -> HardwareIdentity {
+    HardwareIdentity {
+        arch: "avx2".to_string(),
+        pci_device_id: 0,
+        sm_count: 16,
+        vram_gb: 0,
+        mem_bw_gbps: 0,
+        driver_major: 0,
+        compute_class: "cpu".to_string(),
+    }
+}
+
 fn sample_features(batch_size: u32) -> TunerFeatures {
     TunerFeatures::builder()
         .model_params_b(7.0)
@@ -54,7 +63,7 @@ fn make_profiler(tokens: u64, ns: u64) -> BrickProfiler {
 }
 
 #[test]
-fn calibrate_refuses_synthetic_and_empty_or_invalid_observations() {
+fn calibrate_refuses_synthetic_empty_nan_features_and_incomplete_gpu_identity() {
     let mut tuner = BrickTuner::with_pretrained();
     let orig_version = tuner.version().to_string();
     let err = tuner.calibrate().expect_err("synthetic calibrate() must fail loudly");
@@ -71,6 +80,7 @@ fn calibrate_refuses_synthetic_and_empty_or_invalid_observations() {
     assert!(matches!(empty_err, TunerError::InsufficientData(0)), "got: {empty_err}");
     assert!(tuner.hardware_identity().is_none());
 
+    // Non-finite or non-positive throughput rejected
     let feat = sample_features(1);
     for bad_tps in [0.0_f32, -12.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let bad_err = tuner
@@ -82,20 +92,61 @@ fn calibrate_refuses_synthetic_and_empty_or_invalid_observations() {
         );
     }
 
-    // Pretrained MAPE == 0.0 must not yield NaN improvement_pct
+    // Non-finite feature vectors (NaN / +Inf / -Inf) rejected
+    for bad_feat_val in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut bad_feat = sample_features(1);
+        bad_feat.batch_size_norm = bad_feat_val;
+        let bad_err = tuner
+            .calibrate_with_observations(&lambda, &[(bad_feat, 150.0)])
+            .expect_err("non-finite feature must fail");
+        assert!(
+            matches!(bad_err, TunerError::InvalidFeature(ref m) if m.contains("features must be finite")),
+            "bad_feat_val={bad_feat_val} got: {bad_err}"
+        );
+    }
+
+    // GPU HardwareIdentity with ANY zeroed F-DS-03 discriminator or empty arch/class must fail closed
+    let invalid_ids = [
+        HardwareIdentity { arch: String::new(), ..lambda.clone() },
+        HardwareIdentity { compute_class: String::new(), ..lambda.clone() },
+        HardwareIdentity { pci_device_id: 0, ..lambda.clone() },
+        HardwareIdentity { sm_count: 0, ..lambda.clone() },
+        HardwareIdentity { vram_gb: 0, ..lambda.clone() },
+        HardwareIdentity { mem_bw_gbps: 0, ..lambda.clone() },
+        HardwareIdentity { driver_major: 0, ..lambda.clone() },
+    ];
+    for bad_id in invalid_ids {
+        let err = tuner
+            .calibrate_with_observations(&bad_id, &[(feat.clone(), 150.0)])
+            .expect_err("incomplete GPU identity must fail closed");
+        assert!(matches!(err, TunerError::InvalidFeature(_)), "bad_id={bad_id:?} got: {err}");
+    }
+
+    // CPU identity with zero PCI/VRAM/driver is valid
+    let mut cpu_tuner = BrickTuner::new();
+    let cpu = cpu_identity();
+    let cpu_res = cpu_tuner
+        .calibrate_with_observations(&cpu, &[(feat.clone(), 22.0)])
+        .expect("CPU identity valid");
+    assert_eq!(cpu_res.hardware_id, cpu.key());
+
+    // Pretrained MAPE == 0.0 yields 0.0 improvement_pct (not NaN) and updates weights
     let mut zero_mape_tuner = BrickTuner::new();
+    let before = zero_mape_tuner.throughput.weights.clone();
     zero_mape_tuner.throughput.mape = 0.0;
     let res = zero_mape_tuner
         .calibrate_with_observations(&lambda, &[(feat, 150.0)])
         .expect("valid real observation must calibrate");
     assert_eq!(res.improvement_pct, 0.0);
+    assert_ne!(res.throughput_weights, before);
+    assert!(res.local_mape.is_finite() && res.local_mape >= 0.0);
     assert_eq!(res.hardware_id, lambda.key());
     assert_eq!(res.num_benchmarks, 1);
     assert_eq!(zero_mape_tuner.hardware_identity(), Some(&lambda));
 }
 
 #[test]
-fn yoga_vs_lambda_sm89_produce_distinct_keys_and_refuse_cross_sku_lookup() {
+fn yoga_vs_lambda_sm89_produce_distinct_keys_parse_roundtrip_and_refuse_cross_sku() {
     let yoga = yoga_rtx4060_laptop();
     let lambda = lambda_rtx4090();
 
@@ -107,7 +158,16 @@ fn yoga_vs_lambda_sm89_produce_distinct_keys_and_refuse_cross_sku_lookup() {
         lambda.key(),
         "sm_89:pci=0x2684:sm=128:vram=24gb:bw=1008gbps:drv=570:class=discrete-gpu"
     );
-    assert_ne!(yoga.key(), lambda.key());
+    assert_eq!(HardwareIdentity::parse_key(&yoga.key()), Some(yoga.clone()));
+    assert_eq!(HardwareIdentity::parse_key(&lambda.key()), Some(lambda.clone()));
+    assert_eq!(HardwareIdentity::parse_key("unknown"), None);
+    assert_eq!(HardwareIdentity::parse_key("sm_89:pci=0x2684:sm=128"), None);
+    assert_eq!(
+        HardwareIdentity::parse_key(
+            "sm_89:pci=0x2684:sm=128:vram=24gb:bw=1008gbps:drv=570:class=discrete-gpu:extra"
+        ),
+        None
+    );
 
     // Every single one of the 7 fields must affect Eq, Hash, and key()
     let mut map = HashMap::new();
@@ -115,7 +175,7 @@ fn yoga_vs_lambda_sm89_produce_distinct_keys_and_refuse_cross_sku_lookup() {
     assert_eq!(map.get(&lambda), Some(&"lambda-policy"));
     assert_eq!(map.get(&yoga), None);
 
-    let mut variants = vec![
+    let variants = [
         HardwareIdentity { arch: "sm_90".to_string(), ..lambda.clone() },
         HardwareIdentity { pci_device_id: 0x2685, ..lambda.clone() },
         HardwareIdentity { sm_count: 120, ..lambda.clone() },
@@ -124,7 +184,7 @@ fn yoga_vs_lambda_sm89_produce_distinct_keys_and_refuse_cross_sku_lookup() {
         HardwareIdentity { driver_major: 560, ..lambda.clone() },
         HardwareIdentity { compute_class: "uma-gpu".to_string(), ..lambda.clone() },
     ];
-    for v in variants.drain(..) {
+    for v in variants {
         assert_ne!(v, lambda);
         assert_ne!(v.key(), lambda.key());
         assert_eq!(map.get(&v), None);
@@ -133,119 +193,82 @@ fn yoga_vs_lambda_sm89_produce_distinct_keys_and_refuse_cross_sku_lookup() {
     // BrickTuner cross-SKU refusal
     let feat = sample_features(4);
     let mut tuner = BrickTuner::with_pretrained();
-    assert!(!tuner.matches_hardware(&lambda));
     assert!(tuner.recommend_for_hardware(&lambda, &feat).is_none());
 
     tuner
         .calibrate_with_observations(&lambda, &[(sample_features(1), 150.0), (feat.clone(), 420.0)])
         .expect("calibrate for lambda");
-    assert!(tuner.matches_hardware(&lambda));
     assert!(tuner.recommend_for_hardware(&lambda, &feat).is_some());
-    assert!(!tuner.matches_hardware(&yoga));
     assert!(tuner.recommend_for_hardware(&yoga, &feat).is_none());
 }
 
 #[test]
-fn data_collector_keys_samples_by_hardware_identity_and_refuses_cross_attribution() {
+fn data_collector_filters_mixed_hardware_enforces_min_samples_and_persists_identity() {
     let yoga = yoga_rtx4060_laptop();
     let lambda = lambda_rtx4090();
     let profiler = make_profiler(1000, 5_000_000_000);
     let config = RunConfig::default();
 
-    let mut collector = TunerDataCollector::new().with_hardware_identity(lambda.clone());
-    collector.record(&profiler, &config, KernelType::TiledQ4K).expect("record sample");
-    assert_eq!(collector.samples()[0].hardware_id, lambda.key());
-    assert_eq!(collector.samples_for_hardware(&lambda).len(), 1);
-    assert!(collector.samples_for_hardware(&yoga).is_empty());
+    // 1. APR and JSON round-trip MUST preserve bound hardware_identity across reloads
+    let dir = std::env::temp_dir().join(format!("srl00_hw_id_test_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create test dir");
+    let apr_path = dir.join("lambda.apr");
+    let mut c = TunerDataCollector::new().with_hardware_identity(lambda.clone());
+    c.record(&profiler, &config, KernelType::TiledQ4K).expect("record 1");
+    c.save_apr(&apr_path).expect("save_apr");
 
-    // Unbound collector stamps "unknown" and never matches a concrete GPU identity
-    let mut unbound = TunerDataCollector::new();
-    unbound.record(&profiler, &config, KernelType::TiledQ4K).expect("record unbound");
-    assert_eq!(unbound.samples()[0].hardware_id, "unknown");
-    assert!(unbound.samples_for_hardware(&lambda).is_empty());
+    let mut reloaded_apr = TunerDataCollector::load_apr(&apr_path).expect("load_apr");
+    reloaded_apr.record(&profiler, &config, KernelType::TiledQ4K).expect("record 2");
+    assert_eq!(reloaded_apr.samples_for_hardware(&lambda).len(), 2);
+    assert!(reloaded_apr.samples_for_hardware(&yoga).is_empty());
 
-    // train_if_ready propagates hardware_identity onto trained BrickTuner
-    let mut ready = TunerDataCollector::new().with_hardware_identity(lambda.clone());
-    for i in 0..TunerDataCollector::MIN_SAMPLES_FOR_TRAINING {
-        let p = make_profiler(1000 + i as u64, 5_000_000_000);
-        ready.record(&p, &config, KernelType::TiledQ4K).expect("record");
+    let json = c.to_json().expect("to_json");
+    let mut reloaded_json = TunerDataCollector::from_json(&json).expect("from_json");
+    reloaded_json.record(&profiler, &config, KernelType::TiledQ4K).expect("record json 2");
+    assert_eq!(reloaded_json.samples_for_hardware(&lambda).len(), 2);
+
+    // 2. Mixed-hardware pool + exact MIN_SAMPLES boundary (N-1 vs N)
+    let mut yoga_c = TunerDataCollector::new().with_hardware_identity(yoga.clone());
+    for i in 0..10 {
+        let p = make_profiler(500 + i as u64, 5_000_000_000);
+        yoga_c.record(&p, &config, KernelType::TiledQ4K).expect("record yoga");
     }
-    let trained = ready.train_if_ready().expect("ready to train");
-    assert!(trained.matches_hardware(&lambda));
-    assert!(!trained.matches_hardware(&yoga));
-}
+    let mut mixed = TunerDataCollector::new().with_hardware_identity(lambda.clone());
+    mixed.merge(&yoga_c);
+    // Add MIN_SAMPLES - 1 lambda samples: total len is MIN_SAMPLES + 9, but matched lambda is N-1 -> MUST return None
+    for i in 0..(TunerDataCollector::MIN_SAMPLES_FOR_TRAINING - 1) {
+        let p = make_profiler(1000 + i as u64, 5_000_000_000);
+        mixed.record(&p, &config, KernelType::TiledQ4K).expect("record lambda");
+    }
+    assert_eq!(
+        mixed.samples_for_hardware(&lambda).len(),
+        TunerDataCollector::MIN_SAMPLES_FOR_TRAINING - 1
+    );
+    assert!(
+        mixed.train_if_ready().is_none(),
+        "N-1 matching samples + 10 foreign samples must NOT trigger training"
+    );
 
-#[test]
-fn from_capability_distinguishes_laptop_discrete_vulkan_and_cpu() {
-    let base_cpu = CpuCapability {
-        vendor: "AMD".to_string(),
-        model: "Ryzen".to_string(),
-        cores: 16,
-        threads: 32,
-        simd: SimdWidth::Avx2,
-        base_freq_ghz: 3.5,
-        peak_gflops: 500.0,
-        memory_bw_gbps: 60.0,
-    };
-    let roofline =
-        RooflineParams { cpu_arithmetic_intensity: 8.3, gpu_arithmetic_intensity: Some(80.0) };
-    let make_cap = |gpu: Option<GpuCapability>| HardwareCapability {
-        timestamp: "2026-12-20T00:00:00Z".to_string(),
-        hostname: "host".to_string(),
-        cpu: base_cpu.clone(),
-        gpu,
-        roofline: roofline.clone(),
-        byte_budget: None,
-    };
+    // Add the Nth lambda sample -> trains ONLY on the N lambda samples, excluding the 10 yoga samples
+    mixed.record(&profiler, &config, KernelType::TiledQ4K).expect("record Nth lambda");
+    let trained = mixed.train_if_ready().expect("N matching lambda samples must train");
+    assert_eq!(trained.hardware_identity(), Some(&lambda));
+    assert_eq!(
+        trained.sample_count,
+        TunerDataCollector::MIN_SAMPLES_FOR_TRAINING,
+        "foreign yoga samples must be excluded from training"
+    );
+    let feat = sample_features(1);
+    assert!(trained.recommend_for_hardware(&lambda, &feat).is_some());
+    assert!(trained.recommend_for_hardware(&yoga, &feat).is_none());
 
-    let yoga_id = HardwareIdentity::from_capability(&make_cap(Some(GpuCapability {
-        vendor: "NVIDIA".to_string(),
-        model: "NVIDIA GeForce RTX 4060 Laptop GPU".to_string(),
-        backend: GpuBackend::Cuda,
-        compute_capability: Some("8.9".to_string()),
-        peak_tflops_fp32: 15.0,
-        peak_tflops_tensor: Some(120.0),
-        memory_bw_gbps: 256.0,
-        vram_gb: 8.0,
-    })));
-    assert_eq!(yoga_id.arch, "sm_89");
-    assert_eq!(yoga_id.vram_gb, 8);
-    assert_eq!(yoga_id.mem_bw_gbps, 256);
-    assert_eq!(yoga_id.compute_class, "laptop-gpu");
-
-    let lambda_id = HardwareIdentity::from_capability(&make_cap(Some(GpuCapability {
-        vendor: "NVIDIA".to_string(),
-        model: "NVIDIA GeForce RTX 4090".to_string(),
-        backend: GpuBackend::Cuda,
-        compute_capability: Some("8.9".to_string()),
-        peak_tflops_fp32: 82.6,
-        peak_tflops_tensor: Some(660.0),
-        memory_bw_gbps: 1008.0,
-        vram_gb: 24.0,
-    })));
-    assert_eq!(lambda_id.arch, "sm_89");
-    assert_eq!(lambda_id.vram_gb, 24);
-    assert_eq!(lambda_id.mem_bw_gbps, 1008);
-    assert_eq!(lambda_id.compute_class, "discrete-gpu");
-    assert_ne!(yoga_id.key(), lambda_id.key());
-
-    let vulkan_id = HardwareIdentity::from_capability(&make_cap(Some(GpuCapability {
-        vendor: "AMD".to_string(),
-        model: "Radeon RX 7900".to_string(),
-        backend: GpuBackend::Vulkan,
-        compute_capability: None,
-        peak_tflops_fp32: 61.0,
-        peak_tflops_tensor: None,
-        memory_bw_gbps: 960.0,
-        vram_gb: 24.0,
-    })));
-    assert_eq!(vulkan_id.arch, "vulkan");
-    assert_eq!(vulkan_id.compute_class, "discrete-gpu");
-
-    let cpu_id = HardwareIdentity::from_capability(&make_cap(None));
-    assert_eq!(cpu_id.arch, "avx2");
-    assert_eq!(cpu_id.sm_count, 16);
-    assert_eq!(cpu_id.vram_gb, 0);
-    assert_eq!(cpu_id.mem_bw_gbps, 0);
-    assert_eq!(cpu_id.compute_class, "cpu");
+    // Reloading a mixed-hardware file must fail closed (identity = None, next record = "unknown")
+    let mixed_path = dir.join("mixed.apr");
+    mixed.save_apr(&mixed_path).expect("save mixed");
+    let mut reloaded_mixed = TunerDataCollector::load_apr(&mixed_path).expect("load mixed");
+    reloaded_mixed
+        .record(&profiler, &config, KernelType::TiledQ4K)
+        .expect("record after mixed load");
+    assert_eq!(reloaded_mixed.samples().last().unwrap().hardware_id, "unknown");
+    let _ = std::fs::remove_dir_all(&dir);
 }

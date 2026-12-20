@@ -172,20 +172,22 @@ impl TunerDataCollector {
 
     /// Train a BrickTuner from collected data if we have enough samples
     pub fn train_if_ready(&self) -> Option<BrickTuner> {
+        if let Some(ref id) = self.hardware_identity {
+            let matched = self.samples_for_hardware(id);
+            if matched.len() < Self::MIN_SAMPLES_FOR_TRAINING {
+                return None;
+            }
+            let data: Vec<_> =
+                matched.into_iter().map(|s| (s.features.clone(), s.throughput_tps)).collect();
+            let mut tuner = BrickTuner::new();
+            return tuner.calibrate_with_observations(id, &data).ok().map(|_| tuner);
+        }
         if !self.ready_to_train() {
             return None;
         }
-
         let training_data = self.prepare_training_data();
         let mut tuner = BrickTuner::new();
-
-        match tuner.train(&training_data) {
-            Ok(()) => {
-                tuner.hardware_identity = self.hardware_identity.clone();
-                Some(tuner)
-            }
-            Err(_) => None,
-        }
+        tuner.train(&training_data).ok().map(|()| tuner)
     }
 
     /// Get training progress as (current, required)

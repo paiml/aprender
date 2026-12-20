@@ -81,18 +81,21 @@ mod calibrate_tests {
     #[test]
     fn calibrate_with_observations_produces_valid_result() {
         let mut tuner = BrickTuner::with_pretrained();
+        let before_weights = tuner.throughput.weights.clone();
         let hw = sample_hardware();
         let obs = real_observations();
         let result = tuner
             .calibrate_with_observations(&hw, &obs)
             .expect("calibrate_with_observations should succeed");
 
-        assert!(!result.throughput_weights.is_empty());
-        assert!(result.local_mape >= 0.0);
-        assert!(result.improvement_pct >= 0.0);
+        assert_eq!(result.throughput_weights.len(), before_weights.len());
+        assert_ne!(result.throughput_weights, before_weights, "calibration must update weights");
+        assert!(result.local_mape.is_finite() && result.local_mape >= 0.0);
+        assert_eq!(tuner.throughput_mape(), result.local_mape);
+        assert!(result.improvement_pct.is_finite() && result.improvement_pct >= 0.0);
         assert_eq!(result.hardware_id, hw.key());
         assert_eq!(result.num_benchmarks, obs.len());
-        assert!(tuner.version().contains("calibrated"));
+        assert!(tuner.version().ends_with("-calibrated"));
         assert_eq!(tuner.hardware_identity(), Some(&hw));
     }
 

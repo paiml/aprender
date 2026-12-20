@@ -86,13 +86,21 @@ impl BrickTuner {
         hardware: &HardwareIdentity,
         observations: &[(TunerFeatures, f32)],
     ) -> Result<CalibrationResult, super::error::TunerError> {
+        hardware.validate()?;
         if observations.is_empty() {
             return Err(super::error::TunerError::InsufficientData(0));
         }
-        if let Some((_, tps)) = observations.iter().find(|(_, t)| !t.is_finite() || *t <= 0.0) {
-            return Err(super::error::TunerError::InvalidFeature(format!(
-                "calibration throughput must be finite and > 0, got {tps}"
-            )));
+        for (f, tps) in observations {
+            if !tps.is_finite() || *tps <= 0.0 {
+                return Err(super::error::TunerError::InvalidFeature(format!(
+                    "calibration throughput must be finite and > 0, got {tps}"
+                )));
+            }
+            if f.to_vector().iter().any(|v| !v.is_finite()) {
+                return Err(super::error::TunerError::InvalidFeature(
+                    "calibration features must be finite".into(),
+                ));
+            }
         }
         let start = std::time::Instant::now();
         let mut learner = OnlineLearner::new().with_learning_rate(0.01);
@@ -107,6 +115,7 @@ impl BrickTuner {
             .sum();
         let local_mape = err / observations.len() as f32;
         self.throughput.mape = local_mape;
+        self.sample_count = observations.len();
         self.hardware_identity = Some(hardware.clone());
         let improvement_pct =
             if prev > 0.0 { ((prev - local_mape) / prev * 100.0).max(0.0) } else { 0.0 };
