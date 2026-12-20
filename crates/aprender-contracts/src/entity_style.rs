@@ -168,6 +168,32 @@ pub struct EntityStyleValidation {
     pub errors: Vec<String>,
 }
 
+/// True when a YAML value is empty/null/whitespace-only (YAML theater).
+fn is_vacuous_value(v: &serde_yaml::Value) -> bool {
+    match v {
+        serde_yaml::Value::Null => true,
+        serde_yaml::Value::String(s) => s.trim().is_empty(),
+        serde_yaml::Value::Sequence(seq) => seq.is_empty() || seq.iter().all(is_vacuous_value),
+        serde_yaml::Value::Mapping(m) => m.is_empty() || m.values().all(is_vacuous_value),
+        serde_yaml::Value::Tagged(t) => is_vacuous_value(&t.value),
+        _ => false,
+    }
+}
+
+/// True when any string leaf contains unfilled scaffold placeholder text.
+fn contains_placeholder(v: &serde_yaml::Value) -> bool {
+    match v {
+        serde_yaml::Value::String(s) => {
+            let lo = s.to_ascii_lowercase();
+            lo.contains("replace with") || lo.contains("<placeholder>") || lo.trim() == "todo"
+        }
+        serde_yaml::Value::Sequence(seq) => seq.iter().any(contains_placeholder),
+        serde_yaml::Value::Mapping(m) => m.values().any(contains_placeholder),
+        serde_yaml::Value::Tagged(t) => contains_placeholder(&t.value),
+        _ => false,
+    }
+}
+
 /// Validate a YAML string against its declared [`EntityStyle`].
 #[must_use]
 pub fn validate_entity_yaml(style: EntityStyle, yaml: &str) -> EntityStyleValidation {
@@ -203,6 +229,19 @@ pub fn validate_entity_yaml(style: EntityStyle, yaml: &str) -> EntityStyleValida
             style.as_str(),
             kind_val.unwrap_or("<missing>")
         ));
+    }
+    for &req in style.required_sections() {
+        if let Some(val) = map.get(serde_yaml::Value::String(req.to_string())) {
+            if is_vacuous_value(val) {
+                errors.push(format!(
+                    "required section `{req}` is empty/null (YAML theater forbidden)"
+                ));
+            } else if contains_placeholder(val) {
+                errors.push(format!(
+                    "required section `{req}` contains placeholder text (YAML theater forbidden)"
+                ));
+            }
+        }
     }
 
     EntityStyleValidation {
