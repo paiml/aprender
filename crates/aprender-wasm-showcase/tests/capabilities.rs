@@ -68,6 +68,20 @@ fn f_wsc3d_01_zero_wgpu_dependency() {
     );
 }
 
+#[test]
+fn build_rs_enforces_wasm32_max_memory_link_arg() {
+    let build_rs = include_str!("../build.rs");
+    let expected = format!("cargo:rustc-cdylib-link-arg=--max-memory={MAX_MEMORY_BYTES}");
+    assert!(
+        build_rs.contains("CARGO_CFG_TARGET_ARCH") && build_rs.contains("\"wasm32\""),
+        "build.rs must gate linker flag on wasm32 target"
+    );
+    assert!(
+        build_rs.contains(&expected),
+        "build.rs must emit {expected}"
+    );
+}
+
 /// Strip JS `/* ... */` block comments and `// ...` line comments from a script body.
 fn strip_js_comments(src: &str) -> String {
     let mut no_blocks = String::with_capacity(src.len());
