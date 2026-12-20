@@ -1,5 +1,32 @@
 use super::{validate_iq3_xxs_gemv_alignment, CudaKernels, KernelType, IQ3_XXS_GEMV_BLOCK_THREADS};
-use crate::quantize::iq_grids::{IQ3XXS_GRID, KSIGNS_IQ2XS};
+
+fn parse_ptx_array_u32(ptx: &str, prefix: &str) -> Vec<u32> {
+    let rest = ptx.split_once(prefix).expect("missing PTX array prefix").1;
+    let body = rest.split_once("};").expect("missing PTX array end").0;
+    body.split(',')
+        .map(|s| s.trim().parse::<u32>().expect("valid u32 entry"))
+        .collect()
+}
+
+fn fnv1a_u32s(xs: &[u32]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &x in xs {
+        for b in x.to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
+
+fn fnv1a_u8s(xs: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in xs {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
 
 #[test]
 fn iq3_xxs_gemv_block_threads_and_alignment_validator() {
@@ -24,23 +51,27 @@ fn iq3_xxs_gemv_ptx_matches_complete_four_warp_shared_lut_kernel() {
     assert_eq!(kernels.kernel_name(&kt), "iq3_xxs_gemv_warp_reduce");
     let ptx = kernels.generate_ptx(&kt);
 
-    // Exact canonical tables generated from IQ3XXS_GRID and KSIGNS_IQ2XS.
-    let grid = IQ3XXS_GRID
-        .iter()
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let signs = KSIGNS_IQ2XS
-        .iter()
-        .map(u8::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-    assert!(ptx.contains(&format!(
-        ".global .align 4 .u32 iq3xxs_grid_g[256] = {{{grid}}};"
-    )));
-    assert!(ptx.contains(&format!(
-        ".global .align 1 .u8 iq3xxs_ksigns_g[128] = {{{signs}}};"
-    )));
+    // Independent hardcoded FNV-1a digests and literal boundary entries parsed directly
+    // from the emitted PTX (does not import IQ3XXS_GRID / KSIGNS_IQ2XS): any single
+    // corrupted entry in iq_grids.rs fails this test on CPU PR lanes.
+    let grid = parse_ptx_array_u32(&ptx, ".global .align 4 .u32 iq3xxs_grid_g[256] = {");
+    assert_eq!(grid.len(), 256);
+    assert_eq!(
+        (grid[0], grid[1], grid[127], grid[255]),
+        (0x0404_0404, 0x0404_0414, 0x141c_0c24, 0x3e34_1c04)
+    );
+    assert_eq!(fnv1a_u32s(&grid), 0xdfa5_dc83_d6a1_55d5);
+
+    let signs: Vec<u8> = parse_ptx_array_u32(&ptx, ".global .align 1 .u8 iq3xxs_ksigns_g[128] = {")
+        .into_iter()
+        .map(|v| u8::try_from(v).expect("u8 sign entry"))
+        .collect();
+    assert_eq!(signs.len(), 128);
+    assert_eq!(
+        (signs[0], signs[1], signs[63], signs[127]),
+        (0x00, 0x81, 0x3f, 0xff)
+    );
+    assert_eq!(fnv1a_u8s(&signs), 0xf19b_a8f8_c329_2ba5);
 
     // Complete entry body golden: pins every instruction, barrier, shift, tail-x guard,
     // sign bit, FMA pairing, warp shuffle, and 4-warp reduction (0 unpinned lines).
