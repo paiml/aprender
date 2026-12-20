@@ -129,4 +129,24 @@ fn pv_lint_surfaces_artifact_sha256_mismatch_as_pv_ent_002() {
         "{:?}",
         rep_ok.findings
     );
+
+    // Legacy kernel allowlist must NOT bypass artifact_sha256 verification!
+    std::fs::create_dir_all(ws.path().join(".git")).unwrap();
+    let legacy_bad = cdir.join("alibi-slopes-v1.yaml");
+    std::fs::write(
+        &legacy_bad,
+        "metadata:\n  version: \"1.0.0\"\n  description: \"k\"\n  kind: kernel\nequations: {}\nfalsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\nartifact: Dockerfile\nartifact_sha256: 0000000000000000000000000000000000000000000000000000000000000000\n",
+    )
+    .unwrap();
+    let rep_leg = crate::lint::run_lint(&crate::lint::LintConfig::new(&legacy_bad, None, 0.0));
+    assert!(
+        !rep_leg.passed
+            && !rep_leg.gates[0].passed
+            && rep_leg
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "PV-ENT-002" && f.message.contains("mismatch")),
+        "legacy kernel path with bad artifact_sha256 must fail PV-ENT-002: {:?}",
+        rep_leg.findings
+    );
 }

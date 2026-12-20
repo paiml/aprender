@@ -997,11 +997,15 @@ fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<
             _ => false,
         };
         let is_legacy = !is_symlink && at_root && contracts_root.is_some_and(|cr| path_c.strip_prefix(cr).ok().is_some_and(|r| LEGACY_KERNEL_PATHS.split(',').any(|p| p == r.to_string_lossy().replace('\\', "/"))));
-        if st == crate::entity_style::EntityStyle::Kernel && is_legacy { continue; }
-        let vr = crate::entity_style::validate_entity_yaml(st, &raw);
         let f = path.display().to_string();
         let art_err = crate::artifact_binding::verify_contract_artifact(path.parent().unwrap_or(Path::new(".")), &raw).err();
-        for msg in vr.errors.into_iter().chain(vr.missing_sections.into_iter().map(|s| format!("missing required section `{s}`"))).chain(art_err) {
+        let style_errs = if st == crate::entity_style::EntityStyle::Kernel && is_legacy {
+            Vec::new()
+        } else {
+            let vr = crate::entity_style::validate_entity_yaml(st, &raw);
+            vr.errors.into_iter().chain(vr.missing_sections.into_iter().map(|s| format!("missing required section `{s}`"))).collect()
+        };
+        for msg in art_err.into_iter().chain(style_errs) {
             gate.passed = false;
             out.push(LintFinding::new("PV-ENT-002", RuleSeverity::Error, msg, f.clone()));
         }

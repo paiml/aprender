@@ -55,7 +55,7 @@ fn read_verified_bytes(base_dir: &Path, rel: &str) -> Result<(PathBuf, Vec<u8>),
         return Err(format!("artifact `{rel}` escapes contract directory"));
     }
     let bytes =
-        std::fs::read(&target).map_err(|e| format!("failed to read artifact `{rel}`: {e}"))?;
+        std::fs::read(&targ_c).map_err(|e| format!("failed to read artifact `{rel}`: {e}"))?;
     if bytes.is_empty() {
         return Err(format!("artifact `{rel}` is empty (0 bytes)"));
     }
