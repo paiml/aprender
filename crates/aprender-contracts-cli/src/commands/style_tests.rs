@@ -206,3 +206,54 @@ fn pv_ent_11b_style_validate_verifies_wgsl_shader_artifact() {
         "{msg}"
     );
 }
+
+#[test]
+fn pv_ent_12_style_validate_verifies_finetune_recipe_artifact() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let contract = dir.path().join("qlora.yaml");
+    std::fs::write(
+        &contract,
+        "metadata:\n  id: qlora-v1\n  kind: finetune-recipe\nvram_budget:\n  target_vram_mib: 24576\nhyperparams:\n  lora_rank: 16\nfalsification_tests:\n  - id: F-FT-001\n    prediction: vram overrun fails\n",
+    )
+    .expect("write finetune-recipe contract");
+
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let good = dir.path().join("good-recipe.yaml");
+    std::fs::write(
+        &good,
+        format!(
+            "target_vram_mib: 24576\nbase_quant_mib: 14336\nlora_mib: 512\noptimizer_mib: 1536\nactivations_mib: 4096\nlora_rank: 16\nseed: 42\ndataset_sha256: \"{sha}\"\nfrozen_base_bit_exact: true\n"
+        ),
+    )
+    .expect("write good recipe");
+    run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "finetune-recipe".into(),
+            file: contract.clone(),
+            artifact: Some(good),
+        },
+    })
+    .expect("valid finetune-recipe artifact must pass");
+
+    let bad = dir.path().join("bad-recipe.yaml");
+    std::fs::write(
+        &bad,
+        format!(
+            "target_vram_mib: 24576\nbase_quant_mib: 81920\nlora_mib: 512\noptimizer_mib: 1536\nactivations_mib: 4096\nlora_rank: 16\nseed: 42\ndataset_sha256: \"{sha}\"\nfrozen_base_bit_exact: true\n"
+        ),
+    )
+    .expect("write bad recipe");
+    let err = run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "finetune-recipe".into(),
+            file: contract,
+            artifact: Some(bad),
+        },
+    })
+    .expect_err("over-budget finetune-recipe artifact must fail");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("finetune-recipe artifact") && msg.contains("VRAM budget exceeded"),
+        "{msg}"
+    );
+}
