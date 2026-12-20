@@ -80,6 +80,30 @@ pub(crate) fn run_ffn_gate_up_swiglu_profiled<C, E>(
     }
 }
 
+/// Minimum compute capability requiring the GH-559 post-layer `stream.synchronize()`
+/// workaround (Blackwell `sm_120`/`sm_121`). Pre-Blackwell GPUs (Ada `sm_89`, Hopper `sm_90`,
+/// Ampere `sm_80`/`sm_86`) enforce same-stream ordering without stalling 28×/token.
+pub(crate) const BLACKWELL_MIN_CC: u32 = 120;
+
+/// Returns true iff `cc` requires the GH-559 post-layer stream sync.
+#[inline]
+#[must_use]
+pub(crate) const fn needs_post_layer_stream_sync(cc: u32) -> bool {
+    cc >= BLACKWELL_MIN_CC
+}
+
+/// Run `sync_fn` only on Blackwell (`cc >= 120`), avoiding 28×/token CPU-GPU stalls on `sm_89`.
+#[inline]
+pub(crate) fn run_post_layer_stream_sync<E>(
+    cc: u32,
+    sync_fn: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    if needs_post_layer_stream_sync(cc) {
+        sync_fn()?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "ffn_brick_profile_tests.rs"]
 mod tests;
