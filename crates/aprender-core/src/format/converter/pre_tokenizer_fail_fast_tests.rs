@@ -39,38 +39,102 @@ fn f_ccg_101d_smollm_override_and_refusal() {
         "Invalid model format: Unsupported architecture 'unknown_frontier_v99' for GGUF pre-tokenizer \
          resolution: not registered in contracts/arch-constraints-v1.yaml"
     );
-    // Full table-driven sweep over every entry in PRE_TOKENIZER_GROUPS
-    for &(archs, expected_pre) in PRE_TOKENIZER_GROUPS {
-        for &arch in archs {
-            assert_eq!(
-                resolve_pre_tokenizer_type(arch, "").unwrap(),
-                expected_pre,
-                "pre-tokenizer mismatch for registered arch {arch:?}"
-            );
-        }
+    // Explicit non-circular literal table pinning every Qwen3/35/4, domain, and legacy family
+    let expected_table = [
+        ("gpt2", "gpt-2"),
+        ("qwen2", "qwen2"),
+        ("qwen2.5", "qwen2"),
+        ("qwen", "qwen2"),
+        ("qwen2moe", "qwen2"),
+        ("qwen3", "qwen2"),
+        ("qwen3_moe", "qwen2"),
+        ("qwen3_5_moe", "qwen2"),
+        ("qwen3moe", "qwen2"),
+        ("qwen3_5moe", "qwen2"),
+        ("qwen35", "qwen2"),
+        ("qwen3_5", "qwen2"),
+        ("qwen3.5", "qwen2"),
+        ("qwen4", "qwen2"),
+        ("qwen4exp", "qwen2"),
+        ("qwen4_exp", "qwen2"),
+        ("deepseek", "deepseek"),
+        ("deepseek2", "deepseek"),
+        ("starcoder", "starcoder"),
+        ("starcoder1", "starcoder"),
+        ("starcoder2", "starcoder"),
+        ("llama", "default"),
+        ("mistral", "default"),
+        ("gemma", "default"),
+        ("gemma2", "default"),
+        ("falcon", "default"),
+        ("stablelm", "default"),
+        ("bloom", "default"),
+        ("command-r", "default"),
+    ];
+    for (arch, expected_pre) in expected_table {
+        assert_eq!(
+            resolve_pre_tokenizer_type(arch, "").unwrap(),
+            expected_pre,
+            "pre-tokenizer mismatch for registered arch {arch:?}"
+        );
     }
-    assert_eq!(resolve_pre_tokenizer_type("bloom", "").unwrap(), "default");
-    assert_eq!(
-        resolve_pre_tokenizer_type("command-r", "").unwrap(),
-        "default"
+
+    // Generic HF suffix stripping via normalize_arch_for_gguf for registered families
+    for (hf_name, expected_arch, expected_pre) in [
+        ("GemmaForCausalLM", "gemma", "default"),
+        ("Gemma2ForCausalLM", "gemma2", "default"),
+        ("FalconForCausalLM", "falcon", "default"),
+        ("StableLmForCausalLM", "stablelm", "default"),
+        ("Starcoder2ForCausalLM", "starcoder2", "starcoder"),
+        ("DeepseekV2ForCausalLM", "deepseek2", "deepseek"),
+        ("T5ForConditionalGeneration", "t5", "default"),
+        ("GPT2LMHeadModel", "gpt2", "gpt-2"),
+    ] {
+        let norm = normalize_arch_for_gguf(hf_name);
+        assert_eq!(norm, expected_arch, "{hf_name}");
+        assert_eq!(
+            resolve_pre_tokenizer_type(&norm, "").unwrap(),
+            expected_pre,
+            "{hf_name} -> {norm}"
+        );
+    }
+}
+
+#[test]
+fn f_ccg_101d_export_to_gguf_fails_closed_when_architecture_missing() {
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("model.safetensors");
+    let output = dir.path().join("out.gguf");
+    // Minimal tokenizer.json with no pre_type so export_to_gguf must resolve from arch
+    std::fs::write(
+        dir.path().join("tokenizer.json"),
+        r#"{"model":{"type":"BPE","vocab":{"a":0,"b":1},"merges":[]}}"#,
+    )
+    .expect("write tokenizer.json");
+
+    let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
+    tensors.insert(
+        "embed_tokens.weight".to_string(),
+        (vec![0.0; 8], vec![2, 4]),
     );
-    assert_eq!(resolve_pre_tokenizer_type("qwen3", "").unwrap(), "qwen2");
-    assert_eq!(resolve_pre_tokenizer_type("qwen35", "").unwrap(), "qwen2");
-    assert_eq!(resolve_pre_tokenizer_type("qwen4", "").unwrap(), "qwen2");
-    assert_eq!(resolve_pre_tokenizer_type("qwen4exp", "").unwrap(), "qwen2");
+
+    let err = export_to_gguf(&tensors, &output, &input, None)
+        .expect_err("export_to_gguf with missing architecture must fail closed");
     assert_eq!(
-        resolve_pre_tokenizer_type("deepseek", "").unwrap(),
-        "deepseek"
+        err.to_string(),
+        "Invalid model format: Unsupported architecture 'unknown' for GGUF pre-tokenizer \
+         resolution: not registered in contracts/arch-constraints-v1.yaml"
     );
-    assert_eq!(
-        resolve_pre_tokenizer_type("starcoder2", "").unwrap(),
-        "starcoder"
+    assert!(
+        !output.exists(),
+        "failed export_to_gguf must not create partial output file"
     );
 }
 
 #[test]
 fn f_ccg_101d_export_paths_share_model_type_and_hf_normalization() {
-    use crate::format::gguf::GgufValue;
     use crate::format::v2::AprV2Metadata;
 
     fn pre_of(entries: &[(String, crate::format::gguf::GgufValue)]) -> Option<&str> {

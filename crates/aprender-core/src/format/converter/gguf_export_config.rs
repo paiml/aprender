@@ -109,21 +109,29 @@ struct GgufExportConfig {
 /// inputs).
 pub(crate) fn normalize_arch_for_gguf(arch: &str) -> String {
     match arch {
-        // HF "*ForCausalLM" suffixed family names → GGUF lowercase
-        "LlamaForCausalLM" => "llama".to_string(),
-        "Qwen2ForCausalLM" => "qwen2".to_string(),
-        "Qwen2MoeForCausalLM" => "qwen2moe".to_string(),
-        "Qwen3ForCausalLM" => "qwen3".to_string(),
-        "Qwen3MoeForCausalLM" => "qwen3moe".to_string(),
-        "MistralForCausalLM" => "llama".to_string(), // Mistral uses llama arch in GGUF
-        "Phi3ForCausalLM" => "phi3".to_string(),
-        "GPT2LMHeadModel" => "gpt2".to_string(),
-        "BertForMaskedLM" => "bert".to_string(),
+        // Explicit special-case overrides where HF class name differs from GGUF family
+        "MistralForCausalLM" => return "llama".to_string(),
+        "DeepseekV2ForCausalLM" | "DeepseekV3ForCausalLM" => return "deepseek2".to_string(),
         // Already in GGUF convention → pass through unchanged
         "llama" | "qwen2" | "qwen2moe" | "qwen3" | "qwen3moe" | "phi3" | "gpt2" | "bert"
-        | "unknown" => arch.to_string(),
-        // Unknown HF name → lowercase fallback (preserves debuggability)
-        other => other.to_lowercase(),
+        | "unknown" => return arch.to_string(),
+        _ => {}
+    }
+    let lower = arch.to_lowercase();
+    let stripped = lower
+        .strip_suffix("forcausallm")
+        .or_else(|| lower.strip_suffix("forconditionalgeneration"))
+        .or_else(|| lower.strip_suffix("lmheadmodel"))
+        .or_else(|| lower.strip_suffix("formaskedlm"))
+        .unwrap_or(&lower);
+    let candidate = match stripped {
+        "deepseekv2" | "deepseekv3" => "deepseek2",
+        other => other,
+    };
+    if resolve_pre_tokenizer_type(candidate, "").is_ok() {
+        candidate.to_string()
+    } else {
+        lower
     }
 }
 
