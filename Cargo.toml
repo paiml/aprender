@@ -105,6 +105,7 @@ members = [
     # --- REX-001 (#4354): review-lane experiment harness + frozen analysis ---
     "crates/aprender-review-experiment",
     # --- APR-MONO Phase 3b: presentar sub-crates (enabled) ---
+    "crates/aprender-present-scene3d",
     "crates/aprender-present-core",
     "crates/aprender-present-terminal",
     "crates/aprender-present-widgets",
@@ -347,6 +348,7 @@ aprender-profile-core = { path = "crates/aprender-profile-core", version = "0.82
 aprender-zram-core = { path = "crates/aprender-zram-core", version = "0.82.0" }
 aprender-zram-adaptive = { path = "crates/aprender-zram-adaptive", version = "0.82.0" }
 aprender-zram-cli = { path = "crates/aprender-zram-cli", version = "0.82.0" }
+aprender-present-scene3d = { path = "crates/aprender-present-scene3d", version = "0.82.0" }
 aprender-present-core = { path = "crates/aprender-present-core", version = "0.82.0" }
 aprender-present-terminal = { path = "crates/aprender-present-terminal", version = "0.82.0" }
 aprender-present-widgets = { path = "crates/aprender-present-widgets", version = "0.82.0" }

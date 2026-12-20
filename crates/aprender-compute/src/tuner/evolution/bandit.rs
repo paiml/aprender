@@ -63,7 +63,7 @@ pub struct KernelBandit {
 
 impl KernelBandit {
     /// Number of kernel types
-    pub const NUM_KERNELS: usize = 12;
+    pub const NUM_KERNELS: usize = KernelType::COUNT;
 
     /// Create a new bandit with default exploration
     pub fn new() -> Self {
@@ -106,7 +106,7 @@ impl KernelBandit {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    // SAFETY: usize index <= 11 (NUM_KERNELS) and u64 modulo 1000 -- both lossless in f32.
+    // SAFETY: usize index < NUM_KERNELS (16) and u64 modulo 1000 -- both lossless in f32.
     fn select_thompson(&self) -> usize {
         // Thompson Sampling with Beta distribution approximation
         // For each arm, sample from Beta(successes+1, failures+1)

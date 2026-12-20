@@ -34,6 +34,11 @@ trap report_stats EXIT
 # `docker run` does not inherit the runner's CI variable and workspace-test's job container has it. Without it
 # aprender-orchestrate's test_find_apr_binary demands a host-installed `apr`.
 export CI=true
+# Cap Rayon's thread pool inside the cgroup-limited container: host nproc is 48 while
+# pr-fast runs under --cpus 8 with NEXTEST_TEST_THREADS=8, so an unset RAYON_NUM_THREADS
+# spawns 48 threads per test binary x 8 concurrent binaries (384 threads, 2,966s
+# cpu.stat.throttled_usec measured in run 50669664409). Default to 2; honor caller override.
+export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-2}"
 [ -f "$plan/mode.txt" ] && [ -f "$plan/crates.txt" ] || { echo "::error::no plan in $plan" >&2; exit 1; }
 IFS= read -r mode < "$plan/mode.txt"
 run() { echo "== cargo $*"; cargo "$@" </dev/null; }

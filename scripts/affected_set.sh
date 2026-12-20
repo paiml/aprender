@@ -57,7 +57,8 @@ if [ "$self_test" = 1 ]; then # case table: synthetic graph c(core) <- a <- b ; 
   t="$(mktemp -d)"; trap 'rm -rf -- "${t:?}"' EXIT; fail=0; rows=0
   pk() { printf '{"name":"%s","manifest_path":"/w/crates/%s/Cargo.toml","dependencies":[%s]}' "$1" "$1" "$2"; }
   dp() { printf '{"name":"%s"}' "$1"; }
-  printf '{"packages":[%s,%s,%s,%s,%s]}' "$(pk c '')" "$(pk a "$(dp c)")" "$(pk b "$(dp a)")" "$(pk d '')" "$(pk r '')" > "$t/meta.json"
+  ddp() { printf '{"name":"%s","kind":"dev"}' "$1"; }
+  printf '{"packages":[%s,%s,%s,%s,%s,%s,%s]}' "$(pk c '')" "$(pk a "$(dp c)")" "$(pk b "$(dp a)")" "$(pk d '')" "$(pk f "$(ddp a)")" "$(pk g "$(dp f)")" "$(pk r '')" > "$t/meta.json"
   check_row() { # label want got
     rows=$((rows + 1))
     [ "$3" = "$2" ] || { echo "FAIL $1: want [$2] got [$3]"; fail=1; }
@@ -69,7 +70,7 @@ if [ "$self_test" = 1 ]; then # case table: synthetic graph c(core) <- a <- b ; 
   }
   : > "$t/diff"; got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w bash "$0" --diff-from "$t/diff")"
   check_row 'empty diff' ALL "$got"
-  row 'closure plus reader' 'a b r' crates/a/src/lib.rs
+  row 'closure plus reader (1-hop dev-dep f included, transitive g excluded)' 'a b f r' crates/a/src/lib.rs
   row 'leaf plus reader' 'b r' crates/b/src/lib.rs
   row 'standalone plus reader' 'd r' crates/d/src/x.rs
   row 'core crate is ALL' ALL crates/c/src/lib.rs
@@ -213,11 +214,19 @@ if [ "$evidence" = 1 ]; then
   rd="$rd $ev_line"
 fi
 # The closure, then aprender-core: its falsification_spec_v10 test scans every crate's src, so ANY non-ALL set includes it (and the READERS).
+# Cargo never propagates dev-dependencies transitively: if B dev-depends on A, only B's tests/examples/benches
+# depend on A, never B's library. Expand normal+build edges transitively, then add 1-hop dev-dependents.
 res="$(jq -r --argjson t "$(printf '%s\n' "$touched" | jq -R . | jq -s .)" --arg rd "$rd" '
-  (.packages | map({name, deps: [.dependencies[].name]})) as $p
-  | def grow($s): ($s + [$p|.[] | select(any(.deps[]; . as $d | $s | index($d))) | .name] | unique);
+  (.packages | map({
+    name,
+    norm: [.dependencies[] | select(.kind != "dev") | .name],
+    dev: [.dependencies[] | select(.kind == "dev") | .name]
+  })) as $p
+  | def grow($s): ($s + [$p|.[] | select(any(.norm[]; . as $d | $s | index($d))) | .name] | unique);
     (.packages | map(.name)) as $m
-    | (($t | until(grow(.) == .; grow(.))) + ($rd | split(" ")) | unique) | .[] | select(. as $n | $m | index($n))' <<<"$meta")" || { emit ALL; exit 0; }
+    | ($t | until(grow(.) == .; grow(.))) as $c
+    | ($c + [$p|.[] | select(any(.dev[]; . as $d | $c | index($d))) | .name] + ($rd | split(" ")) | unique)
+    | .[] | select(. as $n | $m | index($n))' <<<"$meta")" || { emit ALL; exit 0; }
 [ -n "$res" ] || { emit ALL; exit 0; }
 mapfile -t out <<<"$res"
 emit "${out[@]}"
