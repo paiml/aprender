@@ -1,0 +1,42 @@
+{
+  "schema": "parity-inf-v1",
+  "cell": "cuda_arm64",
+  "kind": "inference",
+  "comparator": "llama.cpp",
+  "state": "MEASURED",
+  "trials": 10,
+  "apr_tok_s": 120.22,
+  "ref_tok_s": 323.0395,
+  "speed_ratio": 0.372153,
+  "apr_median_ms": 532.342468,
+  "apr_spread_stddev_ms": 0.6861,
+  "apr_ttft_ms": 19.774958,
+  "apr_p50_ms": 531.902898,
+  "apr_p95_ms": 533.151048,
+  "ref_median_tok_s": 323.0395,
+  "ref_spread_stddev_tok_s": 2.183354,
+  "equivalence": {
+    "tool": "apr parity --json",
+    "tokens": 7,
+    "passed": 7,
+    "failed": 0,
+    "argmax_differences": 0,
+    "min_cosine": 0.999282,
+    "cosine_floor": 0.99,
+    "passed_floor": true
+  },
+  "host_state": {
+    "pre": "NVIDIA GB10, 590.48.01, 57C, 0% gpu, 122502 MiB UMA, 208 MHz, 4.71W, loadavg 2.09",
+    "post": "NVIDIA GB10, 590.48.01, 65C, 95% gpu, 122502 MiB UMA, 2515 MHz, 41.01W, loadavg 2.06"
+  },
+  "apr_commit": "5073d36b5",
+  "apr_version": "0.82.0",
+  "apr_binary_sha256": "a5e1462e0444fa41cde675f4400b1c6711b8674a632008deece253846bc8dbaa",
+  "llama_cpp_commit": "3e09b6332",
+  "llama_bench_build": 13537,
+  "model": "Qwen3.5-0.8B-Q4_K_M.gguf",
+  "model_sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+  "gpu": "NVIDIA GB10 (sm_121, 122502 MiB UMA, driver 590.48.01)",
+  "host_os": "Linux aarch64",
+  "measured_at_utc": "2026-12-20T07:54:35Z"
+}
