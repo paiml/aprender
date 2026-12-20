@@ -40,8 +40,7 @@ impl AprV2ModelCuda {
         let intermediate_dim = model.metadata.intermediate_size.unwrap_or(hidden_dim * 4);
 
         // GH-279 / CCG-1.1b1: Share exact architecture extraction with embedding.rs & from_apr
-        let meta_val = serde_json::to_value(&model.metadata).unwrap_or_default();
-        let arch_name = crate::contract_gate::extract_apr_architecture(&meta_val)
+        let arch_name = crate::contract_gate::extract_apr_metadata_architecture(&model.metadata)
             .unwrap_or_else(|| "unknown".to_string());
         if num_layers > 0 && hidden_dim > 0 && num_heads > 0 && vocab_size > 0 {
             let _proof = crate::contract_gate::validate_model_load_basic(

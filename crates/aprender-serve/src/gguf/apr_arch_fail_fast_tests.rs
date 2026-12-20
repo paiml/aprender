@@ -117,7 +117,15 @@ fn f_ccg_101c_from_apr_all_supported_registry_architectures_load() {
     for &arch in KNOWN_GGUF_ARCHS {
         let (_tmp, apr) = build_minimal_apr_model(arch);
         if arch == "gemma3" {
-            assert!(GGUFConfig::from_apr(&apr, 128).is_err());
+            match GGUFConfig::from_apr(&apr, 128)
+                .expect_err("gemma3 must be refused by PMAT-807 gate")
+            {
+                RealizarError::UnsupportedOperation { operation, reason } => {
+                    assert_eq!(operation, "load_apr_architecture");
+                    assert!(reason.contains("Gemma3"), "unexpected reason: {reason}");
+                },
+                other => panic!("expected UnsupportedOperation for gemma3, got {other:?}"),
+            }
             continue;
         }
         let cfg = GGUFConfig::from_apr(&apr, 128)
@@ -353,7 +361,17 @@ fn f_ccg_101c_from_apr_normalizes_case_hf_and_shared_fallback_chain() {
     });
     assert_eq!(extract_apr_architecture(&meta_top_hf), None);
     let (_t5, apr_top_hf) = build_apr_from_meta(meta_top_hf);
-    assert!(GGUFConfig::from_apr(&apr_top_hf, 128).is_err());
+    match GGUFConfig::from_apr(&apr_top_hf, 128)
+        .expect_err("top-level hf_architecture must not satisfy C-01")
+    {
+        RealizarError::InvalidConfiguration(msg) => {
+            assert_eq!(
+                msg,
+                "C-01: APR model missing 'architecture' metadata — cannot infer model type"
+            );
+        },
+        other => panic!("expected InvalidConfiguration, got {other:?}"),
+    }
 
     let meta_obj_mc = serde_json::json!({
         "model_config": { "hf_architecture": "LlamaForCausalLM" },
@@ -362,5 +380,30 @@ fn f_ccg_101c_from_apr_normalizes_case_hf_and_shared_fallback_chain() {
     });
     assert_eq!(extract_apr_architecture(&meta_obj_mc), None);
     let (_t6, apr_obj_mc) = build_apr_from_meta(meta_obj_mc);
-    assert!(GGUFConfig::from_apr(&apr_obj_mc, 128).is_err());
+    match GGUFConfig::from_apr(&apr_obj_mc, 128)
+        .expect_err("object-valued model_config must not satisfy C-01")
+    {
+        RealizarError::InvalidConfiguration(msg) => {
+            assert_eq!(
+                msg,
+                "C-01: APR model missing 'architecture' metadata — cannot infer model type"
+            );
+        },
+        other => panic!("expected InvalidConfiguration, got {other:?}"),
+    }
+
+    // 6. Unregistered HF class name FalconH1ForCausalLM -> falconh1 fails closed
+    let (_t7, apr_fh1) = build_minimal_apr_model("FalconH1ForCausalLM");
+    match GGUFConfig::from_apr(&apr_fh1, 128)
+        .expect_err("FalconH1ForCausalLM -> falconh1 is unregistered and must fail closed")
+    {
+        RealizarError::UnsupportedOperation { operation, reason } => {
+            assert_eq!(operation, "load_apr_architecture");
+            assert_eq!(
+                reason,
+                "Unsupported APR architecture 'falconh1forcausallm': not registered in contracts/arch-constraints-v1.yaml"
+            );
+        },
+        other => panic!("expected UnsupportedOperation, got {other:?}"),
+    }
 }

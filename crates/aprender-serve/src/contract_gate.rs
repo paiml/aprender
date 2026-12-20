@@ -291,6 +291,12 @@ pub(crate) fn extract_apr_architecture(metadata: &serde_json::Value) -> Option<S
         .map(str::to_lowercase)
 }
 
+/// Convenience wrapper applying [`extract_apr_architecture`] to typed [`crate::apr::AprMetadata`].
+pub(crate) fn extract_apr_metadata_architecture(meta: &crate::apr::AprMetadata) -> Option<String> {
+    let val = serde_json::to_value(meta).unwrap_or_default();
+    extract_apr_architecture(&val)
+}
+
 /// Normalize an architecture string to its canonical lowercase contract key.
 ///
 /// Uses Unicode `.to_lowercase()` and strips lowercase HuggingFace class-name suffixes

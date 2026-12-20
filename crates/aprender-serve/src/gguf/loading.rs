@@ -144,9 +144,10 @@ fn apr_infer_vocab_size(apr: &crate::apr::MappedAprModel) -> usize {
         }
     }
 
-    // R-01 (Meyer DbC): "unknown" — don't pretend unidentified APR model is LLaMA.
-    let arch = apr.metadata.architecture.as_deref().unwrap_or("unknown");
-    let arch_key = normalize_architecture(arch);
+    // R-01 / CCG-1.1b1: Shared architecture extraction for embedding tensor discovery.
+    let arch = crate::contract_gate::extract_apr_metadata_architecture(&apr.metadata)
+        .unwrap_or_else(|| "unknown".to_string());
+    let arch_key = normalize_architecture(&arch);
 
     // Contract-only: exact match against known embedding names
     let mut candidates: Vec<&str> = Vec::new();
@@ -291,10 +292,10 @@ impl OwnedQuantizedModel {
         vocab_size: usize,
         hidden_dim: usize,
     ) -> Result<Vec<f32>> {
-        // GH-324: Use contract-driven names for embedding discovery
-        // R-01 (Meyer DbC): "unknown" — don't pretend unidentified APR model is LLaMA.
-    let arch = apr.metadata.architecture.as_deref().unwrap_or("unknown");
-        let arch_key = crate::tensor_names::normalize_architecture(arch);
+        // GH-324 / CCG-1.1b1: Shared architecture extraction for embedding discovery.
+        let arch = crate::contract_gate::extract_apr_metadata_architecture(&apr.metadata)
+            .unwrap_or_else(|| "unknown".to_string());
+        let arch_key = crate::tensor_names::normalize_architecture(&arch);
         let embed_candidates: Vec<&str> = {
             let mut c = Vec::new();
             c.extend_from_slice(crate::tensor_names::global_names(arch_key, crate::tensor_names::GlobalTensorRole::Embedding));

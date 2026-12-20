@@ -144,10 +144,10 @@ impl ArchConstraints {
         from_architecture_generated(arch)
     }
 
-    /// Strict GGUF contract lookup (CCG-1.1a): returns `None` for any GGUF
-    /// `general.architecture` not registered in `contracts/arch-constraints-v1.yaml`
-    /// (`GGUFConfig::from_gguf` / `GGUFTransformer::from_gguf`; `from_apr` and
-    /// `from_safetensors_config` use `from_architecture` separately).
+    /// Strict contract lookup (CCG-1.1a / CCG-1.1b1): returns `None` for any
+    /// architecture not registered in `contracts/arch-constraints-v1.yaml`
+    /// (`GGUFConfig::from_gguf`, `GGUFTransformer::from_gguf`, `GGUFConfig::from_apr`,
+    /// and `contract_gate::validate_architecture`; `from_safetensors_config` remains separate).
     #[must_use]
     pub fn try_from_architecture(arch: &str) -> Option<Self> {
         if super::arch_registry::is_known_gguf_architecture(arch) {
@@ -512,8 +512,7 @@ impl GGUFConfig {
     /// `num_layers`, `num_heads`, `intermediate_size`) are missing.
     pub fn from_apr(apr: &crate::apr::MappedAprModel, vocab_size: usize) -> Result<Self> {
         // C-01 / CCG-1.1b1: Share exact key extraction with apr_transformer/embedding.rs.
-        let meta_val = serde_json::to_value(&apr.metadata).unwrap_or_default();
-        let architecture = crate::contract_gate::extract_apr_architecture(&meta_val)
+        let architecture = crate::contract_gate::extract_apr_metadata_architecture(&apr.metadata)
             .or_else(|| apr.metadata.architecture.clone())
             .or_else(|| apr.metadata.model_type.clone())
             .ok_or_else(|| {
