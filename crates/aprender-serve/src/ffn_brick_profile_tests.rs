@@ -229,3 +229,83 @@ fn disabled_profiling_skips_start_and_stop_and_errors_do_not_record_samples() {
         0
     );
 }
+
+#[test]
+fn post_layer_stream_sync_runs_only_on_blackwell_or_unknown_cc_and_propagates_errors() {
+    assert_eq!(BLACKWELL_MIN_CC, 100);
+
+    // Pre-Blackwell GPUs (Ampere, Ada sm_89, Hopper sm_90, boundary 99): 0 sync calls.
+    for cc in [0, 70, 75, 80, 86, 89, 90, 99] {
+        assert!(
+            !needs_post_layer_stream_sync(Some(cc)),
+            "cc={cc} must not stall with post-layer sync"
+        );
+        let mut called = 0usize;
+        run_post_layer_stream_sync(Some(cc), || -> Result<(), &'static str> {
+            called += 1;
+            Err("must not be invoked on pre-Blackwell")
+        })
+        .expect("pre-Blackwell must skip sync closure");
+        assert_eq!(called, 0, "cc={cc} must invoke sync_fn 0 times");
+    }
+
+    // Fail-closed: unreadable CC (None) AND datacenter/consumer Blackwell (100, 101, 103, 120, 121)
+    // MUST invoke sync_fn once and propagate errors.
+    for detected_cc in [None, Some(100), Some(101), Some(103), Some(120), Some(121)] {
+        assert!(
+            needs_post_layer_stream_sync(detected_cc),
+            "detected_cc={detected_cc:?} must keep GH-559 post-layer sync"
+        );
+        let mut called = 0usize;
+        run_post_layer_stream_sync(detected_cc, || -> Result<(), &'static str> {
+            called += 1;
+            Ok(())
+        })
+        .expect("Blackwell/unknown sync Ok");
+        assert_eq!(
+            called, 1,
+            "detected_cc={detected_cc:?} must invoke sync_fn once"
+        );
+
+        let err = run_post_layer_stream_sync(detected_cc, || Err("cuda sync failed"))
+            .expect_err("Blackwell/unknown sync error must propagate");
+        assert_eq!(err, "cuda sync failed");
+    }
+}
+
+#[test]
+fn indexed_ffn_call_site_uses_detected_cc_post_layer_sync() {
+    let strip_comments = |src: &str| -> String {
+        src.lines()
+            .map(|l| l.split("//").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ffn_code = strip_comments(
+        &std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/indexed_ffn.rs"))
+            .expect("read indexed_ffn.rs"),
+    );
+    assert!(
+        ffn_code.contains("run_post_layer_stream_sync(self.gpu_profile.detected_cc,"),
+        "indexed_ffn.rs code (non-comment) must pass self.gpu_profile.detected_cc into run_post_layer_stream_sync"
+    );
+    assert!(
+        !ffn_code
+            .lines()
+            .any(|l| l.trim() == "self.stream.synchronize()?;"),
+        "indexed_ffn.rs must not contain an unconditional self.stream.synchronize()?;"
+    );
+
+    let profile_code = strip_comments(
+        &std::fs::read_to_string(manifest_dir.join("src/cuda/gpu_profile.rs"))
+            .expect("read gpu_profile.rs"),
+    );
+    assert!(
+        profile_code.contains("let raw_cc = context.compute_capability().ok();")
+            && profile_code.contains(
+                "let detected_cc = raw_cc.map(|(maj, min)| maj as u32 * 10 + min as u32);"
+            ),
+        "gpu_profile.rs code (non-comment) must derive detected_cc from context.compute_capability().ok()"
+    );
+}
