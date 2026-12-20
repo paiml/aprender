@@ -52,6 +52,9 @@ pub struct PleGgufState {
 }
 
 fn grouped_rms(x: &[f32], w: &[f32], h: usize, eps: f32) -> Vec<f32> {
+    if h == 0 || w.len() < h {
+        return Vec::new();
+    }
     let mut out = vec![0.0; x.len() - x.len() % h];
     for ((g, wg), dst) in x
         .chunks_exact(h)
@@ -639,22 +642,37 @@ mod tests {
     #[test]
     fn grouped_rms_inplace_and_gate_val_dot_match_exact_literals() {
         let w = [1.0f32, 2.0, 2.0, 1.0];
-        let gr = grouped_rms(&[3.0, 0.0, 0.0, 4.0, 3.0, 0.0, 99.0], &w, 2, 1e-6);
+        let gr = grouped_rms(&[3.0, 0.0, 0.0, 4.0, 0.0, 0.0, 99.0], &w, 2, 1e-6);
         assert_eq!(gr.len(), 6);
         assert!((gr[0] - 1.414_213_4).abs() < 1e-6 && gr[1] == 0.0);
         assert!(gr[2] == 0.0 && (gr[3] - 1.414_213_5).abs() < 1e-6);
-        assert!((gr[4] - 1.414_213_4).abs() < 1e-6 && gr[5] == 0.0);
+        // All-zero group kills eps=0 mutant (0.0 vs NaN); w.len() < h preserves empty return.
+        assert_eq!(&gr[4..6], &[0.0, 0.0]);
+        assert!(grouped_rms(&[1.0, 2.0, 3.0, 4.0], &[], 2, 1e-6).is_empty());
 
+        // Covers r=4 (kills dropping .sqrt()), r=0.5e-8 (kills .max(1e-6) mutants), r=0, r=-1.
         let key = [
-            2.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0,
+            4.0f32, 0.0, 0.0, 0.0, 1e-8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0,
         ];
         let qry = [
-            1.0f32, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 1.0, 0.0, 0.0, 0.0,
+            2.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 1.0, 0.0, 0.0, 0.0,
         ];
-        let gv = gate_val(&key, &qry, &[10.0, -2.0, 0.0, 4.0], 3, 4);
-        assert_eq!(gv.len(), 12);
-        assert!((gv[0] - 7.310_586).abs() < 1e-5 && (gv[1] + 1.462_117_2).abs() < 1e-5);
-        assert!((gv[4] - 5.0).abs() < 1e-6 && (gv[5] + 1.0).abs() < 1e-6);
-        assert!((gv[8] - 2.689_414_3).abs() < 1e-5 && (gv[9] + 0.537_882_86).abs() < 1e-5);
+        let gv = gate_val(&key, &qry, &[10.0, -2.0, 0.0, 4.0], 4, 4);
+        assert_eq!(gv.len(), 16);
+        assert!((gv[0] - 8.807_971).abs() < 1e-5 && (gv[1] + 1.761_594_2).abs() < 1e-5);
+        assert!((gv[4] - 5.002_5).abs() < 1e-5 && (gv[5] + 1.000_5).abs() < 1e-5);
+        assert!((gv[8] - 5.0).abs() < 1e-6 && (gv[9] + 1.0).abs() < 1e-6);
+        assert!((gv[12] - 2.689_414_3).abs() < 1e-5 && (gv[13] + 0.537_882_86).abs() < 1e-5);
+
+        // Non-multiple-of-4 h=5 exercises dot_f32_fast tail path.
+        let gv5 = gate_val(
+            &[1.0, 1.0, 1.0, 1.0, 5.0],
+            &[1.0, 0.0, 0.0, 0.0, 1.0],
+            &[10.0, 0.0, 0.0, 0.0, 1.0],
+            1,
+            5,
+        );
+        assert_eq!(gv5.len(), 5);
+        assert!((gv5[0] - 8.372_726).abs() < 1e-5 && (gv5[4] - 0.837_272_6).abs() < 1e-5);
     }
 }
