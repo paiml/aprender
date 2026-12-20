@@ -161,6 +161,28 @@ fn validate_f16_matvec4_rejects_bad_shapes_and_overflow() {
     let big2 = (usize::MAX / 2) + 1;
     let wrapped = big2.wrapping_mul(2);
     assert!(validate_f16_matvec4([wrapped, 1, big2], 1, big2).is_err());
+
+    // Pin that `f16_f32_matvec4_into` / `imp::run` itself enforces `validate_f16_matvec4`
+    // before entering the unsafe raw-pointer loops.
+    let x8 = [1.0f32; 8];
+    let mut out2 = [0.0f32; 2];
+    assert!(matches!(
+        f16_f32_matvec4_into(&[0u8; 31], &x8, (8, 2), &mut out2),
+        Err(RealizarError::InvalidShape { .. })
+    ));
+    let mut out1 = [0.0f32; 1];
+    assert!(matches!(
+        f16_f32_matvec4_into(&[0u8; 32], &x8, (8, 2), &mut out1),
+        Err(RealizarError::InvalidShape { .. })
+    ));
+    assert!(matches!(
+        f16_f32_matvec4_into(&[], &[], (0, 2), &mut out2),
+        Err(RealizarError::InvalidShape { .. })
+    ));
+    assert!(matches!(
+        f16_f32_matvec4_into(&[0u8; 32], &x8[..7], (8, 2), &mut out2),
+        Err(RealizarError::InvalidShape { .. })
+    ));
 }
 
 #[test]
