@@ -69,6 +69,7 @@ run_self_test() {
     ! printf '%s\n' "$bad_case" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: bad case passed: $bad_case" >&2; return 1; }
     count=$((count + 1))
   done
+  (( count >= 20 )) || { echo "SELF-TEST FAIL: vacuous count=$count (< 20)" >&2; return 1; }
   echo "SELF-TEST PASS: all $count TCB isolation cases verified"
 }
 

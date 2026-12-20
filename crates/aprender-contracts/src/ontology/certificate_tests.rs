@@ -315,6 +315,7 @@ fn run_lint_warm_cache_hit_downgrades_verdict_certificate_to_unclean_cache() {
     assert!(r2.cache_stats.hits > 0, "second run must hit cache");
     let cert2 = r2.verdict_certificate.as_ref().unwrap();
     assert!(!cert2.clean, "warm cache run must mark certificate unclean");
+    assert_eq!(r2.verdict, Verdict::Unknown(Reason::UncleanCache));
     assert_eq!(cert2.verdict, "Unknown(UncleanCache)");
     assert_eq!(cert2.strength, CertStrength::Declined);
 }

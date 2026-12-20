@@ -1054,16 +1054,12 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
         ..Default::default()
     };
     let clean = config.no_cache || report.cache_stats.hits == 0;
-    report.verdict_certificate = Some(crate::ontology::certificate::VerdictCertificate::build(
-        config.contract_dir.display().to_string(),
-        format!("contracts:{}", contracts.len()),
-        report.verdict,
-        clean,
-        Vec::new(),
-        &[],
-        bundle,
-        true,
-    ));
+    if !clean && report.verdict == Verdict::Pass {
+        report.verdict = Verdict::Unknown(crate::ontology::verdict::Reason::UncleanCache);
+    }
+    #[rustfmt::skip]
+    let cert = crate::ontology::certificate::VerdictCertificate::build(config.contract_dir.display().to_string(), format!("contracts:{}", contracts.len()), report.verdict, clean, Vec::new(), &[], bundle, true);
+    report.verdict_certificate = Some(cert);
     report
 }
 
