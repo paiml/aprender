@@ -2,7 +2,8 @@
 //!
 //! Accepts only: exact `.SHELLFLAGS := -eu -o pipefail`, `.PHONY: <targets>`, single-target
 //! rules `<target>: [prereqs]`, and tab-indented recipes `\t<cmd> [args]` (after a rule) using
-//! allowlisted commands (`cargo`, `rustfmt`, `echo`, `pv`, `pmat`, `true`) and safe args.
+//! allowlisted commands (`cargo {build|check|test|fmt|clippy}`, `rustfmt`, `echo`, `pv`, `pmat`,
+//! `true`) and repo-local safe args (no `..`, leading `/`, `-C`/`-B`/`-Z`/`--config*`/`--path`).
 
 use std::collections::BTreeSet;
 
@@ -25,14 +26,12 @@ fn is_target_ident(s: &str) -> bool {
 }
 #[rustfmt::skip]
 fn is_safe_arg(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/')) && !s.starts_with("-C") && !s.starts_with("-B") && s != "--config" && s != "--rustc"
+    !s.is_empty() && !s.starts_with('/') && !s.contains("..") && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/')) && !s.starts_with("-C") && !s.starts_with("-B") && !s.starts_with("-Z") && !matches!(s, "--config" | "--config-path" | "--rustc" | "--manifest-path" | "--path")
 }
-
 #[rustfmt::skip]
 fn is_make_directive(s: &str) -> bool {
-    matches!(s, "include" | "sinclude" | "load" | "export" | "unexport" | "override" | "private" | "vpath" | "define" | "undefine" | "ifeq" | "ifdef" | "ifneq" | "ifndef" | "else" | "endif")
+    matches!(s, "include" | "sinclude" | "load" | "export" | "unexport" | "override" | "private" | "vpath" | "define" | "endef" | "undefine" | "ifeq" | "ifdef" | "ifneq" | "ifndef" | "else" | "endif")
 }
-
 #[rustfmt::skip]
 fn is_standard_phony(t: &str) -> bool {
     matches!(t, "all" | "build" | "test" | "clean" | "lint" | "check" | "install" | "fmt" | "help")
@@ -46,6 +45,7 @@ fn check_recipe_line(raw: &str, saw_rule: bool, out: &mut Vec<String>) {
     let mut toks = body.split_ascii_whitespace();
     let cmd = toks.next().unwrap_or("");
     if !matches!(cmd, "cargo" | "rustfmt" | "echo" | "pv" | "pmat" | "true") { out.push(format!("recipe command `{cmd}` not in Tier 1 allowlist")); return; }
+    if cmd == "cargo" && !matches!(toks.next(), Some("build" | "check" | "test" | "fmt" | "clippy")) { out.push("cargo subcommand not in Tier 1 allowlist (build|check|test|fmt|clippy)".to_string()); return; }
     if let Some(bad) = toks.find(|a| !is_safe_arg(a)) { out.push(format!("disallowed recipe argument `{bad}`")); }
 }
 

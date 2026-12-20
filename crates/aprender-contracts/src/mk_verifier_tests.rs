@@ -200,6 +200,122 @@ fn rejects_all_disallowed_forms_and_bypasses() {
             ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\techo\0ok\n",
             "non-ASCII whitespace or control",
         ),
+        // 12. Comment-continuation forms (tab-comment and # comment ending in \)
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\t# x\\\n\trm -rf /\n",
+            "line continuation",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n# x\\\n\trm -rf /\n.PHONY: test\ntest:\n\techo ok\n",
+            "line continuation",
+        ),
+        // 13. Command exactness (prefix-match mutants)
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo-evil x\n",
+            "not in Tier 1 allowlist",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\techox hi\n",
+            "not in Tier 1 allowlist",
+        ),
+        // 14. Cargo subcommand allowlist & out-of-repo args
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo run\n",
+            "cargo subcommand not in Tier 1 allowlist",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo install --path ../../x\n",
+            "cargo subcommand not in Tier 1 allowlist",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo xtask\n",
+            "cargo subcommand not in Tier 1 allowlist",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo\n",
+            "cargo subcommand not in Tier 1 allowlist",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo test --manifest-path /tmp/evil/Cargo.toml\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo test --manifest-path ../../x/Cargo.toml\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo build --path /tmp/x\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo test /etc/passwd\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo test ../evil\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo test -Zscript\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\trustfmt --config-path /tmp/evil\n",
+            "disallowed recipe argument",
+        ),
+        // 15. endef directive + remaining adv rejection-only vectors
+        (
+            ".SHELLFLAGS := -eu -o pipefail\nendef: foo\n.PHONY: test\ntest:\n\techo ok\n",
+            "unsupported Makefile line",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\t-echo ok\n",
+            "malformed Tier 1 recipe",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\t+echo ok\n",
+            "malformed Tier 1 recipe",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\techo $(call f,1)\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\techo $(eval x)\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\techo $(value x)\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\techo `id`\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest: | build\n\techo ok\n",
+            "unsupported Makefile line",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.ONESHELL:\n.PHONY: test\ntest:\n\techo ok\n",
+            "unsupported Makefile line",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.RECIPEPREFIX := >\n.PHONY: test\ntest:\n\techo ok\n",
+            "unsupported Makefile line",
+        ),
+        (
+            ".SHELLFLAGS ?= -eu -o pipefail\n.PHONY: test\ntest:\n\techo ok\n",
+            "unsupported Makefile line",
+        ),
+        (
+            ".SHELLFLAGS += -eu -o pipefail\n.PHONY: test\ntest:\n\techo ok\n",
+            "unsupported Makefile line",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tFOO=bar cargo test\n",
+            "not in Tier 1 allowlist",
+        ),
     ];
     for (mk, needle) in cases {
         let r = verify_makefile(mk);

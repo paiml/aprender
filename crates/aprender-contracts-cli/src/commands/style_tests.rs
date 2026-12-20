@@ -202,32 +202,49 @@ fn pv_ent_10_style_validate_verifies_makefile_artifact() {
 
     let empty = dir.path().join("Makefile.empty");
     std::fs::write(&empty, "").expect("write empty");
-    assert!(run(&StyleArgs {
+    let err_empty = run(&StyleArgs {
         action: StyleAction::Validate {
             style: "makefile".into(),
             file: contract.clone(),
             artifact: Some(empty),
         },
     })
-    .is_err());
+    .expect_err("empty Makefile must fail verifier");
+    assert!(
+        err_empty
+            .to_string()
+            .contains("Makefile defines zero targets"),
+        "{err_empty}"
+    );
 
     let non_utf8 = dir.path().join("Makefile.bin");
     std::fs::write(&non_utf8, [0xffu8, 0xfe]).expect("write bin");
-    assert!(run(&StyleArgs {
+    let err_bin = run(&StyleArgs {
         action: StyleAction::Validate {
             style: "makefile".into(),
             file: contract.clone(),
             artifact: Some(non_utf8),
         },
     })
-    .is_err());
+    .expect_err("non-UTF8 Makefile must fail");
+    assert!(
+        err_bin.to_string().contains("UTF-8"),
+        "expected UTF-8 error, got: {err_bin}"
+    );
 
-    assert!(run(&StyleArgs {
+    let err_miss = run(&StyleArgs {
         action: StyleAction::Validate {
             style: "makefile".into(),
             file: contract,
             artifact: Some(dir.path().join("Makefile.missing")),
         },
     })
-    .is_err());
+    .expect_err("missing Makefile must fail");
+    assert_eq!(
+        err_miss
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::NotFound),
+        "expected NotFound IO error, got: {err_miss}"
+    );
 }
