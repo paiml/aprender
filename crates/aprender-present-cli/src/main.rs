@@ -812,6 +812,13 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
                 println!("{badge}");
             }
         }
+        "svg" => {
+            let (s, _) = render_score_svg(&score).unwrap_or_else(|e| {
+                eprintln!("SVG error: {e}");
+                std::process::exit(1);
+            });
+            println!("{s}");
+        }
         _ => {
             println!();
             println!("Quality Score: {:.1}/100 ({})", score.overall, score.grade);
@@ -980,6 +987,11 @@ fn overall_grade(overall: f64) -> String {
     .to_string()
 }
 
+fn render_score_svg(s: &QualityScore) -> Result<(String, u64), presentar_core::svg::SvgError> {
+    use presentar_core::{draw::DrawCommand, svg::SvgCanvas, Color, Rect};
+    let r = Rect::new(0.0, 0.0, s.overall as f32, 24.0);
+    SvgCanvas::render_with_digest(&[DrawCommand::filled_rect(r, Color::WHITE)], 120.0, 24.0)
+}
 fn generate_badge(score: &QualityScore) -> String {
     let color = match score.overall as u32 {
         80..=100 => "#4c1",
@@ -1505,6 +1517,9 @@ fn get_cache_control(path: &PathBuf) -> &'static str {
     }
 }
 
+#[cfg(test)]
+#[path = "score_svg_tests.rs"]
+mod score_svg_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
