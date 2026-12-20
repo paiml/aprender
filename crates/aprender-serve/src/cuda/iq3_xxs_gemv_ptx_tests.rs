@@ -58,7 +58,7 @@ fn iq3_xxs_gemv_block_threads_and_alignment_validator() {
     // (swapping input_ptr/output_ptr or dropping validation fails on CPU PR lanes).
     let (kt, key, cfg, args) =
         CudaExecutor::prepare_iq3_xxs_gemv_launch(0x1002, 0x2010, 0x3004, 17, 4096).unwrap();
-    assert_eq!(kt, KernelType::Iq3XxsGemv { k: 4096, n: 17 });
+    assert!(matches!(kt, KernelType::Iq3XxsGemv { k: 4096, n: 17 }));
     assert_eq!(key, "iq3_xxs_gemv_4096_17");
     assert_eq!(cfg.grid, (17, 1, 1));
     assert_eq!(cfg.block, (128, 1, 1));
