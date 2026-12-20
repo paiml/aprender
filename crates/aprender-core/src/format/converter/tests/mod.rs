@@ -30,3 +30,4 @@ mod coverage_gap_quantized_save;
 /// dogfooding the crates.io 0.63.0 binary.
 mod dogfood_2392;
 mod streaming_gguf_quantize_tests;
+mod arch_fail_fast_tests;

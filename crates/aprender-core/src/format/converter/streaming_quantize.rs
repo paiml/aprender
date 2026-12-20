@@ -277,18 +277,20 @@ pub(crate) fn qualifies_for_streaming_gguf_q4k(path: &Path) -> bool {
 #[rustfmt::skip]
 fn build_gguf_streaming_q4k_metadata(
     reader: &crate::format::gguf::GgufReader, param_count: u64,
-) -> crate::format::v2::AprV2Metadata {
-    let arch = reader.architecture();
-    let rope_type = crate::format::gguf::api::infer_rope_type_from_arch(arch.as_deref());
+) -> Result<crate::format::v2::AprV2Metadata> {
+    let arch = reader.architecture().ok_or_else(|| AprenderError::FormatError {
+        message: "Missing or invalid general.architecture in GGUF header: refusing streaming Q4K export".to_string(),
+    })?;
+    let rope_type = crate::format::gguf::api::infer_rope_type_from_arch(Some(arch.as_str()));
     let tok = GgufTokenizer {
         vocabulary: reader.vocabulary().unwrap_or_default(), merges: reader.merges().unwrap_or_default(),
         model_type: reader.tokenizer_model(), bos_token_id: reader.bos_token_id(), eos_token_id: reader.eos_token_id(),
-        architecture: arch.clone(), model_name: reader.model_name(), pre_type: reader.pre_tokenizer_type(),
+        architecture: Some(arch.clone()), model_name: reader.model_name(), pre_type: reader.pre_tokenizer_type(),
         token_type: reader.token_type().unwrap_or_default(), padding_token_id: reader.padding_token_id(),
         add_bos_token: reader.add_bos_token(), chat_template: reader.chat_template(), scores: Vec::new(),
     };
     let cfg = GgufModelConfig {
-        architecture: arch.clone(), hidden_size: reader.hidden_size(), num_layers: reader.num_layers(),
+        architecture: Some(arch.clone()), hidden_size: reader.hidden_size(), num_layers: reader.num_layers(),
         num_heads: reader.num_heads(), num_kv_heads: reader.num_kv_heads(), vocab_size: reader.vocab_size(),
         intermediate_size: reader.intermediate_size(), max_position_embeddings: reader.context_length(),
         rope_theta: reader.rope_theta(), rms_norm_eps: reader.rms_norm_eps(), rope_type, ..Default::default()
@@ -297,14 +299,14 @@ fn build_gguf_streaming_q4k_metadata(
     write::insert_tokenizer_metadata(&tok, &mut custom);
     write::insert_model_config_metadata(&cfg, &mut custom);
     let q = QuantizationMetadata { quant_type: "q4_k".into(), bits: 4, block_size: Some(256), symmetric: false };
-    crate::format::v2::AprV2Metadata {
-        architecture: arch, original_format: Some("gguf".into()), param_count,
+    Ok(crate::format::v2::AprV2Metadata {
+        model_type: arch.clone(), architecture: Some(arch), original_format: Some("gguf".into()), param_count,
         chat_template: tok.chat_template, hidden_size: cfg.hidden_size, num_layers: cfg.num_layers,
         num_heads: cfg.num_heads, num_kv_heads: cfg.num_kv_heads, vocab_size: cfg.vocab_size,
         intermediate_size: cfg.intermediate_size, max_position_embeddings: cfg.max_position_embeddings,
         rope_theta: cfg.rope_theta, rms_norm_eps: cfg.rms_norm_eps, rope_type: cfg.rope_type,
         quantization: Some(q), custom, ..Default::default()
-    }
+    })
 }
 
 #[inline]
@@ -379,7 +381,7 @@ pub(crate) fn streaming_quantize_gguf_to_q4k(input: &Path, output: &Path) -> Res
     let mapped = crate::bundle::MappedFile::open(input).map_err(|e| AprenderError::FormatError { message: format!("mmap '{}' failed: {e}", input.display()) })?;
     #[cfg(unix)] let _ = mapped.advise_sequential();
     let param_count = reader.tensors.iter().try_fold(0u64, |acc, m| m.dims.iter().try_fold(1u64, |a, &d| a.checked_mul(d)).and_then(|n| acc.checked_add(n)).ok_or_else(|| AprenderError::FormatError { message: format!("tensor '{}' param_count overflows u64", m.name) }))?;
-    let meta = build_gguf_streaming_q4k_metadata(&reader, param_count);
+    let meta = build_gguf_streaming_q4k_metadata(&reader, param_count)?;
     let has_embed = reader.tensors.iter().any(|t| matches!(Architecture::Qwen2.map_name(&t.name).as_str(), "model.embed_tokens.weight" | "embed_tokens.weight" | "token_embd.weight"));
     let lm_head_src = reader.tensors.iter().find(|t| matches!(Architecture::Qwen2.map_name(&t.name).as_str(), "lm_head.weight" | "output.weight"));
     let synth_lm_head = has_embed && match lm_head_src { None => true, Some(t) => is_gguf_tensor_nearly_all_zero(&reader, t, mapped.as_slice())? };

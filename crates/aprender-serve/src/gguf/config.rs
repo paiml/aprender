@@ -1515,5 +1515,9 @@ mod qwen3moe_rope_theta_tests {
 }
 
 #[cfg(test)]
+#[path = "arch_constraints_qwen4_tests.rs"]
+mod arch_constraints_qwen4_tests;
+
+#[cfg(test)]
 #[path = "unknown_arch_fail_fast_tests.rs"]
 mod unknown_arch_fail_fast_tests;
