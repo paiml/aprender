@@ -10,8 +10,8 @@ row() { # row "ARGS" "message fragment"; every row exits 2
     [ "$rc" -eq 2 ] && [[ "$out" == *"$2"* ]] && return 0
     printf 'FAIL  %s (rc %s, wanted 2 with "%s"): %s\n' "$1" "$rc" "$2" "$out"; bad=1
 }
-for n in 0 1 2 3 4 5; do row "--only $n" "--model is required"; done
-for v in 6 -1 01 x; do row "--only $v" "--only must be one of 0..5"; done
+for n in 0 1 2 3 4 5 6; do row "--only $n" "--model is required"; done
+for v in 7 -1 01 x; do row "--only $v" "--only must be one of 0..6"; done
 for v in 0 abc -5; do row "--step-timeout $v" "--step-timeout must be a positive"; done
 row "--only" "--only needs a value"; row "--step-timeout" "--step-timeout needs a value"
 row "--only 2 --step-timeout 30" "--model is required"
