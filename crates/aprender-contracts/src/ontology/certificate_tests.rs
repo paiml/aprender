@@ -319,6 +319,18 @@ fn run_lint_warm_cache_hit_downgrades_verdict_certificate_to_unclean_cache() {
     let cert2 = r2.verdict_certificate.as_ref().unwrap();
     assert!(r2.passed, "ONT-6 legacy passed flag remains unchanged");
     assert_eq!(r2.verdict, Verdict::Pass);
+    let json2 = serde_json::to_string(&r2).unwrap();
+    assert!(
+        json2.contains("\"passed\":true"),
+        "JSON passed stays true matching ONT-6 report.passed: {json2}"
+    );
+    let tdir = dir.path().join("trend");
+    let snap_path = crate::lint::trend::record_snapshot(&tdir, &r2, 1).unwrap();
+    let snap_raw = std::fs::read_to_string(&snap_path).unwrap();
+    assert!(
+        snap_raw.contains("\"passed\": true"),
+        "TrendSnapshot.passed must match ONT-6 report.passed on warm-cache run: {snap_raw}"
+    );
     assert!(!cert2.clean, "warm cache run must mark certificate unclean");
     assert_eq!(cert2.verdict, "Unknown(UncleanCache)");
     assert_eq!(cert2.strength, CertStrength::Declined);
