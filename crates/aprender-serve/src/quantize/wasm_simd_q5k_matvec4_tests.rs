@@ -220,3 +220,47 @@ fn imp_simd_q5k_matvec4_executes_natively_and_matches_dequantize_q5_k() {
     let mut long_out = vec![0.0f32; out_d + 1];
     assert!(fused_q5k_matvec4_into(&w, &act, in_d, out_d, &mut long_out).is_err());
 }
+
+#[test]
+fn wasm_matvec4_dispatch_routes_q5k_q6k_and_rejects_other_formats_or_zero_dims() {
+    use crate::quantize::format_trait::{Q4K, Q5K, Q6K};
+    use crate::quantize::generic_matvec::{
+        select_wasm_kernel, wasm_matvec4_dispatch, WasmMatvec4Kernel,
+    };
+
+    // Pure routing predicate tests (Q5K, Q6K, other sb_bytes, wrong elems_per_sb, zero dims)
+    assert_eq!(
+        select_wasm_kernel(Q5K_SB_BYTES, QK_K, (256, 4)),
+        Some(WasmMatvec4Kernel::Q5K)
+    );
+    assert_eq!(
+        select_wasm_kernel(210, QK_K, (256, 4)),
+        Some(WasmMatvec4Kernel::Q6K)
+    );
+    assert_eq!(select_wasm_kernel(144, QK_K, (256, 4)), None);
+    assert_eq!(select_wasm_kernel(Q5K_SB_BYTES, 32, (256, 4)), None);
+    assert_eq!(select_wasm_kernel(210, 32, (256, 4)), None);
+    assert_eq!(select_wasm_kernel(Q5K_SB_BYTES, QK_K, (0, 4)), None);
+    assert_eq!(select_wasm_kernel(Q5K_SB_BYTES, QK_K, (256, 0)), None);
+
+    // End-to-end dispatch arm verification (kills swapping Q5K/Q6K dispatch arms)
+    let (in_d, out_d) = (256, 4);
+    let act: Vec<f32> = (0..in_d).map(|i| (i as f32) * 0.01 - 1.0).collect();
+    let w5 = build_q5k_fixture(out_d, 1);
+    let mut out5 = vec![99.0f32; out_d];
+    wasm_matvec4_dispatch::<Q5K>(&w5, &act, (in_d, out_d), &mut out5)
+        .expect("Q5K dispatched")
+        .expect("Q5K ok");
+    let mut ref5 = vec![0.0f32; out_d];
+    fused_q5k_matvec4_into(&w5, &act, in_d, out_d, &mut ref5).expect("ref5 ok");
+    assert_eq!(out5, ref5);
+    let w6 = vec![0u8; out_d * 210];
+    let mut out6 = vec![99.0f32; out_d];
+    wasm_matvec4_dispatch::<Q6K>(&w6, &act, (in_d, out_d), &mut out6)
+        .expect("Q6K dispatched")
+        .expect("Q6K ok");
+    assert_eq!(out6, vec![0.0f32; out_d]);
+    let w4 = vec![0u8; out_d * 144];
+    let mut out4 = vec![0.0f32; out_d];
+    assert!(wasm_matvec4_dispatch::<Q4K>(&w4, &act, (in_d, out_d), &mut out4).is_none());
+}

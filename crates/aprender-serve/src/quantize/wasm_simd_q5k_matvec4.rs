@@ -43,7 +43,6 @@ pub(super) mod imp {
             + f32x4_extract_lane::<2>(v)
             + f32x4_extract_lane::<3>(v)
     }
-
     fn dot16(q: v128, a: [v128; 4]) -> v128 {
         let d8 = |x, u, v| {
             let l = f32x4_convert_i32x4(i32x4_extend_low_i16x8(x));
@@ -55,12 +54,10 @@ pub(super) mod imp {
             d8(i16x8_extend_high_u8x16(q), a[2], a[3]),
         )
     }
-
     fn acc_pair(acc: v128, sc: f32, q: (v128, v128), a: ([v128; 4], [v128; 4])) -> v128 {
         let s = f32x4_add(dot16(q.0, a.0), dot16(q.1, a.1));
         f32x4_add(acc, f32x4_mul(f32x4_splat(sc), s))
     }
-
     unsafe fn load_meta(p: *const u8) -> (f32, f32, [u8; 12], v128, v128) {
         let mut sc = [0u8; 12];
         sc.copy_from_slice(core::slice::from_raw_parts(p.add(4), 12));
@@ -69,7 +66,6 @@ pub(super) mod imp {
         let (q0, q1) = (v128_load(p.add(16).cast()), v128_load(p.add(32).cast()));
         (d, dm, sc, q0, q1)
     }
-
     unsafe fn sb_step(rps: [*const u8; 4], so: usize, ab: *const f32, acc: &mut [f32; 4]) {
         let (m0f, m01) = (u8x16_splat(0x0F), u8x16_splat(0x01));
         let meta = core::array::from_fn::<_, 4, _>(|k| load_meta(rps[k].add(so)));
