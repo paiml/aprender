@@ -1204,8 +1204,13 @@ impl CudaExecutor {
         n: u32,
         k: u32,
     ) -> Result<(), GpuError> {
-        let (kernel_type, cache_key, config, mut arg_data) =
-            Self::prepare_iq3_xxs_gemv_launch(weight_ptr, input.as_ptr(), output.as_ptr(), n, k)?;
+        let (kernel_type, cache_key, config, mut arg_data) = Self::prepare_iq3_xxs_gemv_launch(
+            weight_ptr,
+            (input.as_ptr(), input.len()),
+            (output.as_ptr(), output.len()),
+            n,
+            k,
+        )?;
         let kernel_name = self.kernels.kernel_name(&kernel_type);
 
         self.ensure_kernel_module(&cache_key, &kernel_type)?;
@@ -1215,23 +1220,9 @@ impl CudaExecutor {
             .get_mut(&cache_key)
             .expect("module just inserted");
 
-        let (mut k_val, mut n_val) = (k, n);
-
-        // SAFETY: pointers validated above; params match the PTX entry signature.
-        unsafe {
-            self.stream.launch_kernel(
-                module,
-                kernel_name,
-                &config,
-                &mut [
-                    std::ptr::from_mut(&mut arg_data[0]) as *mut std::ffi::c_void,
-                    std::ptr::from_mut(&mut arg_data[1]) as *mut std::ffi::c_void,
-                    std::ptr::from_mut(&mut arg_data[2]) as *mut std::ffi::c_void,
-                    std::ptr::from_mut(&mut k_val) as *mut std::ffi::c_void,
-                    std::ptr::from_mut(&mut n_val) as *mut std::ffi::c_void,
-                ],
-            )?;
-        }
+        let mut ptrs = Self::iq3_xxs_gemv_arg_ptrs(&mut arg_data);
+        // SAFETY: pointers and lengths validated above; params match the PTX entry signature.
+        unsafe { self.stream.launch_kernel(module, kernel_name, &config, &mut ptrs)?; }
 
         if self.graph_recording {
             let module = self.modules.get_mut(&cache_key).expect("module exists");
@@ -1246,30 +1237,34 @@ impl CudaExecutor {
         Ok(())
     }
 
-    /// Validate pointers and build the kernel type, cache key, 4-warp launch config,
-    /// and kernel arg tuple for `iq3_xxs_gemv_into`.
+    /// Validate pointers/lengths and build `(KernelType, cache_key, LaunchConfig, [y,w,x,k,n])`.
     pub(crate) fn prepare_iq3_xxs_gemv_launch(
         weight_ptr: u64,
-        input_ptr: u64,
-        output_ptr: u64,
+        input: (u64, usize),
+        output: (u64, usize),
         n: u32,
         k: u32,
     ) -> Result<(KernelType, String, LaunchConfig, [u64; 5]), GpuError> {
         validate_device_ptr(weight_ptr, "iq3_xxs_gemv_into")?;
-        crate::cuda::kernels::validate_iq3_xxs_gemv_alignment(weight_ptr, input_ptr)
+        crate::cuda::kernels::validate_iq3_xxs_gemv_alignment(weight_ptr, input.0)
             .map_err(GpuError::InvalidParameter)?;
-        if output_ptr == 0 || !output_ptr.is_multiple_of(4) {
-            return Err(GpuError::InvalidParameter(format!(
-                "iq3_xxs_gemv_into: y_ptr 0x{output_ptr:x} null or not 4B aligned"
-            )));
+        if output.0 == 0 || !output.0.is_multiple_of(4) {
+            let msg = format!("iq3_xxs_gemv_into: y_ptr 0x{:x} null or not 4B aligned", output.0);
+            return Err(GpuError::InvalidParameter(msg));
+        }
+        if input.1 < k as usize || output.1 < n as usize {
+            let msg = format!("iq3_xxs_gemv_into: short buf in={}<{k} out={}<{n}", input.1, output.1);
+            return Err(GpuError::InvalidParameter(msg));
         }
         let cfg = LaunchConfig::grid_2d(n, 1, crate::cuda::kernels::IQ3_XXS_GEMV_BLOCK_THREADS, 1);
-        Ok((
-            KernelType::Iq3XxsGemv { k, n },
-            format!("iq3_xxs_gemv_{k}_{n}"),
-            cfg,
-            [output_ptr, weight_ptr, input_ptr, u64::from(k), u64::from(n)],
-        ))
+        let args = [output.0, weight_ptr, input.0, u64::from(k), u64::from(n)];
+        Ok((KernelType::Iq3XxsGemv { k, n }, format!("iq3_xxs_gemv_{k}_{n}"), cfg, args))
+    }
+
+    /// Map ordered `[y_ptr, w_ptr, x_ptr, k, n]` arg storage to `launch_kernel` pointers.
+    pub(crate) fn iq3_xxs_gemv_arg_ptrs(arg_data: &mut [u64; 5]) -> [*mut std::ffi::c_void; 5] {
+        let [y, w, x, k, n] = arg_data;
+        [y, w, x, k, n].map(|v| std::ptr::from_mut(v).cast())
     }
 
     /// #3885: Execute Q5_1 GEMV into an existing buffer (zero-allocation, async).
