@@ -144,8 +144,11 @@ pub fn contract_cache_key(
 pub fn hash_crate_sources(crate_dir: Option<&Path>) -> String {
     let Some(root) = crate_dir else { return "none".into(); };
     if !root.is_dir() { return format!("missing:{}", root.display()); }
-    fn walk(d: &Path, out: &mut Vec<PathBuf>) { if let Ok(rd) = std::fs::read_dir(d) { for p in rd.flatten().map(|e| e.path()) { let Ok(m) = std::fs::symlink_metadata(&p) else { continue }; if m.file_type().is_symlink() { continue; } if m.is_dir() && !matches!(p.file_name().and_then(|n| n.to_str()), Some("target"|".git")) { walk(&p, out); } else if m.is_file() && p.extension().and_then(|e| e.to_str()) == Some("rs") { out.push(p); } } } }
-    let mut files = Vec::new(); walk(root, &mut files); files.sort();
+    fn walk(d: &Path, seen: &mut std::collections::BTreeSet<PathBuf>, out: &mut Vec<PathBuf>) {
+        let Ok(cd) = std::fs::canonicalize(d) else { return }; if !seen.insert(cd) { return; }
+        if let Ok(rd) = std::fs::read_dir(d) { for p in rd.flatten().map(|e| e.path()) { if p.is_dir() && !matches!(p.file_name().and_then(|n| n.to_str()), Some("target"|".git")) { walk(&p, seen, out); } else if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("rs") { out.push(p); } } }
+    }
+    let (mut seen, mut files) = (std::collections::BTreeSet::new(), Vec::new()); walk(root, &mut seen, &mut files); files.sort();
     let mut h = Sha256::new();
     for f in files { let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy(); let b = std::fs::read(&f).unwrap_or_default(); h.update((rel.len() as u64).to_le_bytes()); h.update(rel.as_bytes()); h.update((b.len() as u64).to_le_bytes()); h.update(&b); }
     format!("{:x}", h.finalize())

@@ -408,10 +408,22 @@ fn cache_key_distinguishes_missing_binding_from_none_and_hashes_crate_dir_source
 
 #[cfg(unix)]
 #[test]
-fn hash_crate_sources_skips_symlink_cycles_without_stack_overflow() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("lib.rs"), "pub fn ok() {}\n").unwrap();
-    std::os::unix::fs::symlink(dir.path(), dir.path().join("loop_dir")).unwrap();
-    let h = hash_crate_sources(Some(dir.path()));
-    assert_eq!(h.len(), 64);
+fn hash_crate_sources_follows_legit_symlinks_and_stops_on_cycles() {
+    let ws = tempfile::tempdir().unwrap();
+    let crate_dir = ws.path().join("crate_a");
+    let common = ws.path().join("common");
+    std::fs::create_dir_all(&crate_dir).unwrap();
+    std::fs::create_dir_all(&common).unwrap();
+    std::fs::write(crate_dir.join("lib.rs"), "pub fn ok() {}\n").unwrap();
+    std::fs::write(common.join("x.rs"), "pub fn v1() {}\n").unwrap();
+    std::os::unix::fs::symlink(&common, crate_dir.join("shared")).unwrap();
+    std::os::unix::fs::symlink(&crate_dir, crate_dir.join("loop_dir")).unwrap();
+    let h1 = hash_crate_sources(Some(&crate_dir));
+    assert_eq!(h1.len(), 64);
+    std::fs::write(common.join("x.rs"), "pub fn v2() {}\n").unwrap();
+    let h2 = hash_crate_sources(Some(&crate_dir));
+    assert_ne!(
+        h1, h2,
+        "editing a .rs file behind a legit symlink MUST invalidate hash"
+    );
 }
