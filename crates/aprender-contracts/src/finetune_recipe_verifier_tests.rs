@@ -104,21 +104,31 @@ fn exact_mib_overrun_overflow_and_field_bounds_fail() {
         );
     }
 
-    // Duplicate YAML key, missing required field, unknown field all fail schema parse with exact prefix
-    for (label, doc) in [
+    // Duplicate YAML key, missing required field, unknown field all fail schema parse with exact serde reason
+    for (label, doc, serde_needle) in [
         (
             "duplicate key",
             format!("target_vram_mib: 24576\n{}", valid_yaml()),
+            "duplicate",
         ),
-        ("missing seed", valid_yaml().replace("seed: 42\n", "")),
-        ("unknown field", format!("{}extra: 1\n", valid_yaml())),
+        (
+            "missing seed",
+            valid_yaml().replace("seed: 42\n", ""),
+            "missing field `seed`",
+        ),
+        (
+            "unknown field",
+            format!("{}extra: 1\n", valid_yaml()),
+            "unknown field `extra`",
+        ),
     ] {
         let r = verify_finetune_recipe(&doc);
         assert!(!r.passed, "{label} must fail");
         assert_eq!(r.violations.len(), 1, "{label}: {:?}", r.violations);
         assert!(
-            r.violations[0].starts_with("invalid finetune-recipe schema:"),
-            "{label}: {:?}",
+            r.violations[0].starts_with("invalid finetune-recipe schema:")
+                && r.violations[0].contains(serde_needle),
+            "{label}: expected `{serde_needle}` in {:?}",
             r.violations
         );
     }
@@ -188,7 +198,10 @@ fn lint_wires_finetune_recipe_verifier_live() {
     for (name, kind_val) in [
         ("other.yaml", "schema"),
         ("trailing-space.yaml", "\"finetune-recipe \""),
+        ("leading-space.yaml", "\" finetune-recipe\""),
         ("mixed-case.yaml", "Finetune-Recipe"),
+        ("upper-case.yaml", "FINETUNE-RECIPE"),
+        ("prefix-only.yaml", "finetune"),
         ("suffix-v2.yaml", "finetune-recipe-v2"),
     ] {
         std::fs::write(
