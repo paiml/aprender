@@ -768,7 +768,7 @@ fn check_manifest(path: &PathBuf) {
 }
 
 fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
-    println!("Computing quality score for: {}", path.display());
+    (format != "svg").then(|| println!("Computing quality score for: {}", path.display()));
 
     let content = match fs::read_to_string(path) {
         Ok(c) => c,
@@ -812,6 +812,14 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
                 println!("{badge}");
             }
         }
+        "svg" => {
+            let (s, d) = render_score_svg(&score).unwrap_or_else(|e| {
+                eprintln!("SVG error: {e}");
+                std::process::exit(1);
+            });
+            eprintln!("fnv1a={d:016x}");
+            println!("{s}");
+        }
         _ => {
             println!();
             println!("Quality Score: {:.1}/100 ({})", score.overall, score.grade);
@@ -831,7 +839,7 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
         if format != "badge" {
             let badge = generate_badge(&score);
             fs::write(p, badge).expect("write badge");
-            println!("Badge written to: {}", p.display());
+            (format != "svg").then(|| println!("Badge written to: {}", p.display()));
         }
     }
 }
@@ -980,6 +988,15 @@ fn overall_grade(overall: f64) -> String {
     .to_string()
 }
 
+fn render_score_svg(s: &QualityScore) -> Result<(String, u64), presentar_core::svg::SvgError> {
+    use presentar_core::{svg::SvgCanvas, widget::TextStyle as T, Canvas, Color, Point as P, Rect};
+    let mut c = presentar_core::RecordingCanvas::new();
+    c.fill_rect(Rect::new(0.0, 0.0, 100.0, 24.0), Color::WHITE);
+    c.fill_rect(Rect::new(0.0, 0.0, s.overall as f32, 24.0), Color::GREEN);
+    let l = format!("{:.1}/100 ({})", s.overall, s.grade);
+    c.draw_text(&l, P::new(6.0, 16.0), &T::default());
+    SvgCanvas::render_with_digest(c.commands(), 100.0, 24.0)
+}
 fn generate_badge(score: &QualityScore) -> String {
     let color = match score.overall as u32 {
         80..=100 => "#4c1",
@@ -1505,6 +1522,9 @@ fn get_cache_control(path: &PathBuf) -> &'static str {
     }
 }
 
+#[cfg(test)]
+#[path = "score_svg_tests.rs"]
+mod score_svg_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
