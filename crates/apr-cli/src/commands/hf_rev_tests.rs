@@ -409,3 +409,56 @@ fn sharded_pull_refuses_non_default_revision_and_cli_rm_revision_dispatches() {
         "expected FileNotFound({sentinel}), got {missing:?}"
     );
 }
+
+#[test]
+fn explicit_file_rm_preserves_sibling_file_and_cleans_single_main_record() {
+    let hub = MockHub::start();
+    let ep = hub.url();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache = tmp.path().join("pacha");
+
+    // Two files under the SAME repo@v1: removing a.gguf must NOT delete sibling b.gguf or its record.
+    let uri_a = "hf://org/m/a.gguf";
+    let uri_b = "hf://org/m/b.gguf";
+    run_single_file_streaming(uri_a, "v1", &ep, &cache, false).expect("pull a v1");
+    run_single_file_streaming(uri_b, "v1", &ep, &cache, false).expect("pull b v1");
+    let (_, p_a) = build_single_cache_path(&cache, &single_cache_key(uri_a, "v1"), "a.gguf");
+    let (_, p_b) = build_single_cache_path(&cache, &single_cache_key(uri_b, "v1"), "b.gguf");
+    assert!(p_a.exists() && p_b.exists());
+
+    remove_in_cache_dir(&cache, uri_a, Some("v1"), true).expect("rm a.gguf v1");
+    assert!(!p_a.exists(), "a.gguf must be deleted");
+    assert!(p_b.exists(), "sibling b.gguf must survive rm a.gguf");
+    assert_eq!(std::fs::read(&p_b).unwrap(), b"v1-gguf-bytes");
+    let after_a = pacha::fetcher::ModelFetcher::with_cache_dir(
+        cache.clone(),
+        pacha::fetcher::FetchConfig::default(),
+    )
+    .expect("reopen store")
+    .list();
+    assert!(
+        after_a
+            .iter()
+            .any(|m| m.name == "org/m@v1" && m.path == p_b),
+        "sibling b.gguf record must remain in store: {after_a:?}"
+    );
+
+    // Explicit-file default-rev (`main`) rm on a single-file repo deletes both file and store record.
+    let uri_solo = "hf://org/solo/model.gguf";
+    run_single_file_streaming(uri_solo, "main", &ep, &cache, false).expect("pull solo main");
+    let (_, p_solo) =
+        build_single_cache_path(&cache, &single_cache_key(uri_solo, "main"), "model.gguf");
+    assert!(p_solo.exists());
+    remove_in_cache_dir(&cache, uri_solo, None, true).expect("rm solo explicit file at main");
+    assert!(!p_solo.exists(), "solo main file must be deleted");
+    let after_solo = pacha::fetcher::ModelFetcher::with_cache_dir(
+        cache.clone(),
+        pacha::fetcher::FetchConfig::default(),
+    )
+    .expect("reopen store after solo rm")
+    .list();
+    assert!(
+        !after_solo.iter().any(|m| m.name == "org/solo"),
+        "org/solo record must be cleaned up on explicit-file default-rev rm: {after_solo:?}"
+    );
+}

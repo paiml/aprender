@@ -56,8 +56,9 @@ pub(crate) fn remove_in_cache_dir(cache_dir: &std::path::Path, model_ref: &str, 
         return Ok(());
     }
     if let Some(path) = remove_from_cache_dir_for_rev(fetcher.cache_dir(), model_ref, &rev)? {
-        if fetcher.list().iter().any(|m| m.name == store_key && m.path == path) {
-            let _ = fetcher.remove(&store_key);
+        let same: Vec<_> = fetcher.list().into_iter().filter(|m| m.name == store_key).collect();
+        if same.len() == 1 && same[0].path == path {
+            fetcher.remove(&store_key).map_err(|e| CliError::ValidationFailed(format!("Failed to remove model: {e}")))?;
         }
         if let Some(out) = remove_stdout(model_ref, true, json) {
             println!("{out}");
@@ -500,11 +501,7 @@ fn has_known_model_extension(uri: &str) -> bool {
 }
 
 pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
-    resolve_hf_model_at(
-        uri,
-        super::hf_rev::DEFAULT_REV,
-        super::hf_endpoint::DEFAULT_HF_ENDPOINT,
-    )
+    resolve_hf_model_at(uri, super::hf_rev::DEFAULT_REV, super::hf_endpoint::DEFAULT_HF_ENDPOINT)
 }
 pub(crate) fn resolve_hf_model_at(uri: &str, rev: &str, ep: &str) -> Result<ResolvedModel> {
     let uri = normalize_hf_uri(uri);
