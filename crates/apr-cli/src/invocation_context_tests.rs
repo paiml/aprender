@@ -323,9 +323,24 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
             "InvocationToken must have no trait/inherent impl block: {t}"
         );
     }
-    // Token-level identifier seal: every non-comment occurrence of `InvocationToken` in
-    // invocation_context.rs must be on one of the 4 exact allowed lines (kills fn-pointer
-    // `Some(()).map(InvocationToken)`, `use ... as T`, path aliases, and extra mint sites).
+    // Token-level raw-file identifier seal (NO mid-line `//` stripping!):
+    // - Total occurrences of `InvocationToken` across the ENTIRE raw file == 6 (2 full-line `//`
+    //   doc comments + 4 exact allowed code lines).
+    // - Reject `include!` anywhere and ANY `mod` keyword (bare, `pub mod`, `pub(crate) mod`,
+    //   `pub(super) mod`, etc.) except the single `#[cfg(test)]` `mod tests;` declaration.
+    assert!(
+        !src.contains("include!"),
+        "include! forbidden in invocation_context.rs"
+    );
+    let raw_total = src
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|tok| *tok == "InvocationToken")
+        .count();
+    assert_eq!(
+        raw_total, 6,
+        "expected exact 6 raw InvocationToken identifiers (2 doc + 4 code)"
+    );
+
     let allowed_token_lines = [
         "pub struct InvocationToken(());",
         "type OpenOut = (InvocationContext, InvocationToken);",
@@ -334,29 +349,37 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
     ];
     let mut token_hits = 0usize;
     for (i, line) in lines.iter().enumerate() {
-        let code = line.split("//").next().unwrap_or("").trim();
-        let has_ident = code
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        let has_ident = trimmed
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
             .any(|tok| tok == "InvocationToken");
         if has_ident {
             assert!(
-                allowed_token_lines.contains(&code),
-                "unexpected InvocationToken occurrence on line {}: {code}",
+                allowed_token_lines.contains(&trimmed),
+                "unexpected InvocationToken occurrence on line {}: {trimmed}",
                 i + 1
             );
             token_hits += 1;
         }
-        // No non-test child module may exist (child modules can access private fields)
-        if code.starts_with("mod ") || code.starts_with("pub mod ") {
+        let has_mod_kw = trimmed
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|tok| tok == "mod");
+        if has_mod_kw {
             let prev = i.checked_sub(1).map(|j| lines[j].trim()).unwrap_or("");
             let prev2 = i.checked_sub(2).map(|j| lines[j].trim()).unwrap_or("");
             assert!(
-                prev == "#[cfg(test)]" || prev2 == "#[cfg(test)]",
-                "non-test child module forbidden in invocation_context.rs: {code}"
+                trimmed == "mod tests;"
+                    && prev == "#[path = \"invocation_context_tests.rs\"]"
+                    && prev2 == "#[cfg(test)]",
+                "non-test child module forbidden in invocation_context.rs (line {}): {trimmed}",
+                i + 1
             );
         }
     }
-    assert_eq!(token_hits, 4, "expected exact 4 InvocationToken lines");
+    assert_eq!(token_hits, 4, "expected exact 4 InvocationToken code lines");
     assert!(
         !Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/invocation_context")
