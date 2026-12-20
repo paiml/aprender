@@ -576,7 +576,7 @@ impl CudaExecutor {
         // PMAT-410: Removed cc < 100 guard — FP8 GEMM works on sm_121 (Blackwell).
         // Warmup skipped on cc >= 100 (attention.rs), but lazy cache in get_or_cache works.
         if self.gpu_profile.fp8_prefill {
-            if std::env::var("FP8_BLOCK128").as_deref() == Ok("1") {
+            if crate::quantize::fp8_block128::fp8_block128_enabled() {
                 let w = match qtype {
                     WeightQuantType::Q4K => self.dequant_q4k_to_scratch(weight_ptr, n, k)?,
                     WeightQuantType::Q6K => self.dequant_q6k_to_scratch(weight_ptr, n, k)?,

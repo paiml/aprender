@@ -15,8 +15,6 @@
 
 mod attention;
 mod fp8_block128;
-#[cfg(test)]
-mod fp8_block128_tests;
 mod fp8_recipe;
 mod gemm;
 // #3728: the FP8 GEMM's intermediate range, on the real kernel.

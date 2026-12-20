@@ -163,6 +163,7 @@ pub use iq_dispatch::{
 
 // Re-export fused K-quant operations (PMAT-802)
 pub mod direct_f32;
+pub mod fp8_block128;
 pub use direct_f32::fused_q4k_parallel_matvec_f32_into;
 pub use fused_k::{fused_q4k_dot, fused_q4k_dot_simd, fused_q4k_q8k_dot, fused_q4k_q8k_dot_simd};
 pub use fused_q5k_q6k::{
