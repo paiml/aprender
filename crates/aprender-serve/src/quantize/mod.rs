@@ -92,6 +92,7 @@ mod q3k_lane_tests;
 pub mod iq3_s;
 pub mod iq3_xxs;
 pub mod iq4_nl;
+pub mod iq4_nl_ptx;
 pub mod iq4_xs;
 pub mod iq_dispatch;
 #[cfg(test)]
