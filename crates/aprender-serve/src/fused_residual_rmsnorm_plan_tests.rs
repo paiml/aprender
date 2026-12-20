@@ -193,25 +193,64 @@ fn use_fused_residual_rmsnorm_decode_enforces_ampere_to_hopper_and_env_gates() {
     assert!(should_fuse_res1_ffn_norm_from_env(Some(89), None, None));
     assert!(should_fuse_res1_ffn_norm_from_env(
         Some(89),
+        Some(""),
+        Some("   ")
+    ));
+    assert!(should_fuse_res1_ffn_norm_from_env(
+        Some(89),
         Some("0"),
-        Some("0")
+        Some(" 0 ")
     ));
-    assert!(!should_fuse_res1_ffn_norm_from_env(
-        Some(89),
-        Some("1"),
-        None
-    ));
-    assert!(!should_fuse_res1_ffn_norm_from_env(
-        Some(89),
-        None,
-        Some("1")
-    ));
+    // Any non-empty, non-"0" bypass value fails closed.
+    for bypass in ["1", " 1 ", "true", "yes", "on"] {
+        assert!(
+            !should_fuse_res1_ffn_norm_from_env(Some(89), Some(bypass), None),
+            "CORRECTNESS_MODE={bypass:?} must fail closed"
+        );
+        assert!(
+            !should_fuse_res1_ffn_norm_from_env(Some(89), None, Some(bypass)),
+            "CPU_RMSNORM={bypass:?} must fail closed"
+        );
+    }
     assert!(!should_fuse_res1_ffn_norm_from_env(
         Some(89),
         Some("1"),
         Some("1")
     ));
     assert!(!should_fuse_res1_ffn_norm_from_env(Some(100), None, None));
+}
+
+#[test]
+fn maybe_preload_batched_fused_residual_rmsnorm_gates_key_and_propagates_errors() {
+    let mut seen: Vec<String> = Vec::new();
+    maybe_preload_batched_fused_residual_rmsnorm(
+        false,
+        1536,
+        1e-6,
+        |k| -> Result<(), &'static str> {
+            seen.push(k.to_string());
+            Ok(())
+        },
+    )
+    .expect("ineligible skips preload");
+    assert!(seen.is_empty());
+
+    maybe_preload_batched_fused_residual_rmsnorm(
+        true,
+        1536,
+        1e-6,
+        |k| -> Result<(), &'static str> {
+            seen.push(k.to_string());
+            Ok(())
+        },
+    )
+    .expect("eligible preloads exact key");
+    assert_eq!(seen, vec!["batched_fused_residual_rmsnorm_1536_b358637bd"]);
+
+    let err =
+        maybe_preload_batched_fused_residual_rmsnorm(true, 1536, 1e-6, |_| Err("ptx jit err"))
+            .expect_err("JIT error must propagate");
+    assert_eq!(err, "ptx jit err");
 }
 
 #[test]
@@ -253,27 +292,27 @@ fn preload_and_env_gate_call_sites_match_cache_key_verbatim() {
         std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/modules_utilities.rs"))
             .expect("read modules_utilities.rs");
     let pre_start = preload_src
-        .find("if self.should_fuse_res1_ffn_norm() {")
-        .expect("preload gate present");
+        .find("crate::fused_residual_rmsnorm_plan::maybe_preload_batched_fused_residual_rmsnorm(")
+        .expect("preload call present");
     let pre_end = preload_src[pre_start..]
         .find("\n    }\n")
         .expect("preload fn end");
     assert_eq!(
         clean(&preload_src[pre_start..pre_start + pre_end]),
         vec![
-            "if self.should_fuse_res1_ffn_norm() {",
-            "let fused_key = format!(",
-            "\"batched_fused_residual_rmsnorm_{}_{}\",",
+            "crate::fused_residual_rmsnorm_plan::maybe_preload_batched_fused_residual_rmsnorm(",
+            "self.should_fuse_res1_ffn_norm(),",
             "hidden_dim,",
-            "Self::f32_bits_tag(epsilon)",
-            ");",
+            "epsilon,",
+            "|fused_key| {",
             "let kernel_type = KernelType::BatchedFusedResidualRmsNorm {",
             "hidden_size: hidden_dim,",
             "batch_size: 1,",
             "epsilon,",
             "};",
-            "self.ensure_kernel_module(&fused_key, &kernel_type)?;",
-            "}",
+            "self.ensure_kernel_module(fused_key, &kernel_type)",
+            "},",
+            ")?;",
             "Ok(())",
         ]
     );

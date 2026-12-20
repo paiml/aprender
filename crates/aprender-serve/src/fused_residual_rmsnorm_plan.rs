@@ -106,7 +106,13 @@ pub const fn use_fused_residual_rmsnorm_decode(
     )
 }
 
-/// Evaluates the workspace decode fusion gate from raw env-var strings (`Some("1")`).
+fn is_bypass_env_set(val: Option<&str>) -> bool {
+    matches!(val.map(str::trim), Some(s) if !s.is_empty() && s != "0")
+}
+
+/// Evaluates the workspace decode fusion gate from raw env-var strings.
+/// Fails closed (returns `false`) whenever either env var is any non-empty,
+/// non-`"0"` value (after ASCII whitespace trimming).
 #[must_use]
 pub fn should_fuse_res1_ffn_norm_from_env(
     detected_cc: Option<u32>,
@@ -115,9 +121,28 @@ pub fn should_fuse_res1_ffn_norm_from_env(
 ) -> bool {
     use_fused_residual_rmsnorm_decode(
         detected_cc,
-        correctness_env == Some("1"),
-        cpu_rmsnorm_env == Some("1"),
+        is_bypass_env_set(correctness_env),
+        is_bypass_env_set(cpu_rmsnorm_env),
     )
+}
+
+/// Builds the module cache key matching `batched_fused_residual_rmsnorm_into`
+/// (`batched_fused_residual_rmsnorm_{hidden_dim}_b{eps_bits:08x}`) and invokes
+/// `preload` iff `eligible` is true, propagating any JIT/compile error.
+pub fn maybe_preload_batched_fused_residual_rmsnorm<E>(
+    eligible: bool,
+    hidden_dim: u32,
+    epsilon: f32,
+    preload: impl FnOnce(&str) -> Result<(), E>,
+) -> Result<(), E> {
+    if eligible {
+        let key = format!(
+            "batched_fused_residual_rmsnorm_{hidden_dim}_b{:08x}",
+            epsilon.to_bits()
+        );
+        preload(&key)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
