@@ -489,7 +489,7 @@ fn test_invariant_pre_check_prints_pre_label_and_predicate() {
 }
 
 #[test]
-#[should_panic(expected = "Invariant violated (post): self . 0 >= 0")]
+#[should_panic(expected = "Invariant violated (post): self.0 >= 0")]
 fn test_invariant_post_check_prints_post_label_and_predicate() {
     struct Hold(i32);
     impl Hold {
