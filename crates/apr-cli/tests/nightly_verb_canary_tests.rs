@@ -97,6 +97,8 @@ JSON
     [ "${FAKE_POLLUTE_STDERR:-0}" = "1" ] && echo "=== APR Run ===" >&2
     [ "${FAKE_FLAG_IGNORED:-0}" = "1" ] && echo "not yet implemented. Flag ignored." >&2
     [ "${FAKE_FLAG_IGNORED_STDOUT:-0}" = "1" ] && echo "Flag ignored"
+    [ "${FAKE_PANIC_OUT:-0}" = "1" ] && echo "thread 'main' panicked at src/main.rs:1" >&2
+    [ "${FAKE_ERROR_OUT:-0}" = "1" ] && echo "error: model failed silently" >&2
     echo "[apr] ok" >&2; echo "ok"; exit 0 ;;
 esac
 EOF
@@ -161,6 +163,9 @@ assert_fail_rc 2 "usage-out-dotdot" "ERROR: invalid --out path" bash "$CANARY" -
 assert_fail_rc 2 "usage-out-empty" "ERROR: invalid --out path" bash "$CANARY" --host jetson --out ""
 assert_fail_rc 2 "usage-scratch" "ERROR: invalid scratch root" env CANARY_SCRATCH_ROOT=.. bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 2 "min-verbs-zero" "ERROR: --min-verbs must be >= 1" bash "$CANARY" --host jetson --min-verbs 0 --out "$OUT"
+assert_fail_rc 2 "min-verbs-00" "ERROR: --min-verbs must be >= 1" bash "$CANARY" --host jetson --min-verbs 00 --out "$OUT"
+assert_fail_rc 2 "min-verbs-000" "ERROR: --min-verbs must be >= 1" bash "$CANARY" --host jetson --min-verbs 000 --out "$OUT"
+assert_fail_rc 2 "min-verbs-01" "ERROR: --min-verbs must be >= 1" bash "$CANARY" --host jetson --min-verbs 01 --out "$OUT"
 assert_fail_rc 2 "min-verbs-nan" "ERROR: --min-verbs must be >= 1" bash "$CANARY" --host jetson --min-verbs abc --out "$OUT"
 assert_fail_rc 1 "missing-apr-bin" "MISSING_APR_BIN: '/nonexistent/apr'" env APR_BIN=/nonexistent/apr bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 : > "$W/nonexec-apr"
@@ -182,6 +187,8 @@ assert_fail_rc 1 "stdout-pollute" "STDOUT_POLLUTION" env FAKE_POLLUTE_STDOUT=1 b
 assert_fail_rc 1 "stderr-pollute" "STDOUT_POLLUTION" env FAKE_POLLUTE_STDERR=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "flag-ignored" "FLAG_IGNORED" env FAKE_FLAG_IGNORED=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "flag-ignored-stdout" "FLAG_IGNORED" env FAKE_FLAG_IGNORED_STDOUT=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "panic-on-exit0" "ERROR_OR_PANIC_OUTPUT: verb=run" env FAKE_PANIC_OUT=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "error-on-exit0" "ERROR_OR_PANIC_OUTPUT: verb=run" env FAKE_ERROR_OUT=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "probe-rc5" "WRONG_EXIT_CODE: verb=run probe_rc=5 expected=14" env FAKE_PROBE_RC=5 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "probe-rc137" "WRONG_EXIT_CODE: verb=run probe_rc=137 expected=14" env FAKE_PROBE_RC=137 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "slow-refusal-100ms" "SLOW_REFUSAL" env CANARY_NOW_MS_CMD="if [ -f '$W/t100' ]; then echo 100; else : > '$W/t100'; echo 0; fi" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
@@ -204,9 +211,9 @@ assert_fail_rc 1 "unreach-host" "UNREACHABLE_HOST" env CANARY_HOST_CHECK_CMD=fal
 assert_fail_rc 1 "disk-delta-51mb" "DISK_DELTA_EXCEEDED" env CANARY_DISK_FREE_KB_CMD="if [ -f '$W/d51' ]; then echo 996352; else : > '$W/d51'; echo 1048576; fi" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "vacuous-unmeasured-2v" "VACUOUS_UNMEASURED: not_measured=2 > 0" bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "vacuous-unmeasured-1v" "VACUOUS_UNMEASURED: not_measured=1 > 0" env FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --out "$OUT"
-echo "TRAPS PASS (${TRAPS}/47)"
+echo "TRAPS PASS (${TRAPS}/52)"
 "#,
-        "TRAPS PASS (47/47)",
+        "TRAPS PASS (52/52)",
     );
 }
 
@@ -282,7 +289,7 @@ assert_gone "$W/ro-out" "unwritable OUT_DIR"
 [ ! -w "$W/ro-out" ] || { echo "ro-out permissions were not restored" >&2; exit 1; }
 chmod 0755 "$W/ro-out"; seed_pass "$W/ro-out"; chmod 0555 "$W/ro-out"
 install -d "$W/empty-stat-bin"; printf '#!/usr/bin/env bash\nexit 0\n' > "$W/empty-stat-bin/stat"; chmod +x "$W/empty-stat-bin/stat"
-assert_fail_rc 3 "unwritable-empty-stat" "FAIL [jetson] UNWRITABLE_OUT_DIR: $W/ro-out" env PATH="$W/empty-stat-bin:$PATH" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/ro-out"
+assert_fail_rc 3 "unwritable-empty-stat" "FAIL [jetson] STALE_RECEIPT_UNREMOVABLE: $W/ro-out" env PATH="$W/empty-stat-bin:$PATH" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/ro-out"
 [ ! -w "$W/ro-out" ] || { echo "ro-out was chmodded despite empty stat" >&2; exit 1; }
 chmod 0755 "$W/ro-out"
 install -d "$W/sym-out"; echo intact > "$W/sym-target.txt"; ln -s "$W/sym-target.txt" "$W/sym-out/canary-jetson.json.tmp"
@@ -291,7 +298,7 @@ seed_pass "$W/sym-out"
 install -d "$W/dir-out/canary-jetson.json"
 dir_rc=0; "${BE[@]}" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/dir-out" >/dev/null 2>&1 || dir_rc=$?
 [ "$dir_rc" -ne 0 ] && [ ! -e "$W/dir-out/canary-jetson.json.tmp" ] || { echo "dir receipt failed to clean .tmp (rc=$dir_rc)" >&2; exit 1; }
-for hook_var in CANARY_JQ_BIN CANARY_SCOPE_MODE CANARY_SYSTEMD_RUN_BIN CANARY_NOW_MS_CMD CANARY_SCRATCH_ROOT CANARY_SCRATCH_TRACE CANARY_HOST_CHECK_CMD CANARY_HEAD_SHA CANARY_DISK_FREE_PCT CANARY_DISK_FREE_KB CANARY_DISK_FREE_KB_CMD CANARY_CGROUP_EVENTS; do
+for hook_var in APR_BIN CANARY_JQ_BIN CANARY_SCOPE_MODE CANARY_SYSTEMD_RUN_BIN CANARY_NOW_MS_CMD CANARY_SCRATCH_ROOT CANARY_SCRATCH_TRACE CANARY_HOST_CHECK_CMD CANARY_HEAD_SHA CANARY_DISK_FREE_PCT CANARY_DISK_FREE_KB CANARY_DISK_FREE_KB_CMD CANARY_CGROUP_EVENTS; do
   o="" rc=0; o="$(env -u CANARY_ALLOW_TEST_HOOKS "${hook_var}=1" bash "$CANARY" --host jetson --out "$OUT" 2>&1)" || rc=$?
   [ "$rc" -eq 2 ] && grep -Fq "ERROR: ${hook_var} requires CANARY_ALLOW_TEST_HOOKS=1" <<<"$o" || { echo "hook gate failed for $hook_var: rc=$rc o='$o'" >&2; exit 1; }
 done

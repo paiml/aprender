@@ -2,13 +2,13 @@
 # nightly_verb_canary.sh — Zero-Python 3-host nightly exhaustive verb canary (F-UMD-06 / CAN-02a1)
 set -euo pipefail
 if [ "${CANARY_ALLOW_TEST_HOOKS:-0}" != "1" ]; then
-  for _v in CANARY_JQ_BIN CANARY_SCOPE_MODE CANARY_SYSTEMD_RUN_BIN CANARY_NOW_MS_CMD CANARY_SCRATCH_ROOT CANARY_SCRATCH_TRACE CANARY_HOST_CHECK_CMD CANARY_HEAD_SHA CANARY_DISK_FREE_PCT CANARY_DISK_FREE_KB CANARY_DISK_FREE_KB_CMD CANARY_CGROUP_EVENTS; do
+  for _v in APR_BIN CANARY_JQ_BIN CANARY_SCOPE_MODE CANARY_SYSTEMD_RUN_BIN CANARY_NOW_MS_CMD CANARY_SCRATCH_ROOT CANARY_SCRATCH_TRACE CANARY_HOST_CHECK_CMD CANARY_HEAD_SHA CANARY_DISK_FREE_PCT CANARY_DISK_FREE_KB CANARY_DISK_FREE_KB_CMD CANARY_CGROUP_EVENTS; do
     [ -z "${!_v+x}" ] || { echo "ERROR: $_v requires CANARY_ALLOW_TEST_HOOKS=1" >&2; exit 2; }
   done
 fi
 HOST=""; MODEL=""; PROBE_35B=""; MIN_VERBS=1; OUT_DIR="${TMPDIR:-/var/tmp}/canary-out"
 WROTE_RECEIPT=0; CAN_CLEAR=0; SCRATCH_DIR=""; ARG_ERR=""; RESTORE_DIR=""; RESTORE_MODE=""
-APR_BIN="${APR_BIN:-apr}"; JQ_BIN="${CANARY_JQ_BIN:-jq}"; SCOPE_MODE="${CANARY_SCOPE_MODE:-systemd}"; SYSTEMD_RUN_BIN="${CANARY_SYSTEMD_RUN_BIN:-systemd-run}"
+APR_BIN="${APR_BIN:-$([ -x target/release/apr ] && echo target/release/apr || echo apr)}"; JQ_BIN="${CANARY_JQ_BIN:-jq}"; SCOPE_MODE="${CANARY_SCOPE_MODE:-systemd}"; SYSTEMD_RUN_BIN="${CANARY_SYSTEMD_RUN_BIN:-systemd-run}"
 fail() { echo "FAIL [$HOST] $1" >&2; exit 1; }
 safe_rmdir() { [ -n "${1:-}" ] && [ "$1" != "/" ] && [ -d "$1" ] && { find "$1" -mindepth 1 -delete 2>/dev/null || true; rmdir "$1" 2>/dev/null || true; }; }
 now_ms() { if [ -n "${CANARY_NOW_MS_CMD:-}" ]; then bash -c "$CANARY_NOW_MS_CMD"; else awk '{printf "%d\n", $1*1000}' /proc/uptime; fi; }
@@ -30,13 +30,15 @@ case "$HOST" in
   *) echo "ERROR: --host must be jetson|gpu-ada|lambda-labs|gx10 (got '$HOST')" >&2; exit 2 ;;
 esac
 case "$OUT_DIR" in ""|*..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; esac
-case "$MIN_VERBS" in ""|*[!0-9]*|0) echo "ERROR: --min-verbs must be >= 1 (got '$MIN_VERBS')" >&2; exit 2 ;; esac
+case "$MIN_VERBS" in ""|*[!0-9]*|0*) echo "ERROR: --min-verbs must be >= 1 (got '$MIN_VERBS')" >&2; exit 2 ;; esac
 SCRATCH_ROOT="${CANARY_SCRATCH_ROOT:-${TMPDIR:-/var/tmp}}"; case "$SCRATCH_ROOT" in ""|*..*) echo "ERROR: invalid scratch root" >&2; exit 2 ;; esac
 # POSIX cannot unlink files in a non-owner 0555 directory; when owner allows, chmod u+w (restored by on_exit) clears stale PASS, else fail closed rc=3.
 if [ -d "$OUT_DIR" ] && [ ! -w "$OUT_DIR" ]; then
   _m="$(stat -c %a "$OUT_DIR" 2>/dev/null || true)"
   if [ -n "$_m" ]; then RESTORE_DIR="$OUT_DIR"; RESTORE_MODE="$_m"; chmod u+w "$OUT_DIR" 2>/dev/null || true; rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; chmod "$RESTORE_MODE" "$RESTORE_DIR" 2>/dev/null || true; RESTORE_DIR=""; RESTORE_MODE=""; fi
-  rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; CAN_CLEAR=0; echo "FAIL [$HOST] UNWRITABLE_OUT_DIR: $OUT_DIR" >&2; exit 3
+  rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; CAN_CLEAR=0
+  if [ -e "$OUT_DIR/canary-${HOST}.json" ] || [ -e "$OUT_DIR/canary-${HOST}.json.sha256" ]; then echo "FAIL [$HOST] STALE_RECEIPT_UNREMOVABLE: $OUT_DIR" >&2; exit 3; fi
+  echo "FAIL [$HOST] UNWRITABLE_OUT_DIR: $OUT_DIR" >&2; exit 3
 fi
 rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; install -d "$OUT_DIR" "$SCRATCH_ROOT"
 SCRATCH_DIR="$(mktemp -d "$SCRATCH_ROOT/canary-${HOST}-XXXXXX")"
@@ -71,6 +73,7 @@ while IFS= read -r verb; do
   [ "$rc" -eq 0 ] || fail "VERB_FAILED: verb=$verb rc=$rc"
   grep -q "=== APR Run ===" "$out_f" "$err_f" && fail "STDOUT_POLLUTION: verb=$verb"
   grep -Eq "Flag ignored|not yet implemented\. Flag ignored\." "$out_f" "$err_f" && fail "FLAG_IGNORED: verb=$verb"
+  grep -Eiq "panicked at|^error:" "$out_f" "$err_f" && fail "ERROR_OR_PANIC_OUTPUT: verb=$verb"
   if [ -n "$PROBE_35B" ]; then
     t0="$(now_ms)"; prc=0
     run_scoped "$SCRATCH_DIR/${verb}_p.out" "$SCRATCH_DIR/${verb}_p.err" "$APR_BIN_PATH" "$verb" --gpu "$PROBE_35B" || prc=$?
