@@ -26,6 +26,14 @@ fn is_cuda_unavailable_and_classify_use_real_gpu_error() {
 
 #[test]
 fn try_gate_val_cuda_rejects_invalid_buffer_lengths_without_gpu() {
+    assert_eq!(
+        try_gate_val_cuda(&[], &[], &[], 2, 2, 65_536)
+            .expect("seq=65536 must fall back cleanly to CPU via Ok(None)"),
+        None
+    );
+    let err_at_cap = try_gate_val_cuda(&[], &[], &[], 2, 2, 65_535)
+        .expect_err("seq=65535 must enter validation, not CPU fallback");
+    assert!(err_at_cap.contains("key_len=0"), "{err_at_cap}");
     let err = try_gate_val_cuda(&[0.0; 3], &[0.0; 4], &[0.0; 2], 2, 2, 1)
         .expect_err("short key must propagate Err before CUDA init");
     assert!(err.contains("key_len=3"), "{err}");
@@ -39,6 +47,10 @@ fn try_dilated_conv1d_cuda_rejects_invalid_buffer_lengths_and_falls_back_above_g
             .expect("seq=65536 must fall back cleanly to CPU via Ok(None)"),
         None
     );
+    // Exact boundary seq=65535 must NOT fall back to Ok(None); kills `seq > 65_535 -> >=` mutant
+    let err_at_cap = try_dilated_conv1d_cuda(&[], &[], &[], &[], 4, 4, 2, 65_535)
+        .expect_err("seq=65535 must enter validation, not CPU fallback");
+    assert!(err_at_cap.contains("ext_len=0"), "{err_at_cap}");
     // ch=4, k=4, dil=2, seq=1 -> hist=6, ext_rows=7 -> ext=28, cw=16, hid=4, gv=4
     let err = try_dilated_conv1d_cuda(&[0.0; 27], &[0.0; 16], &[0.0; 4], &[0.0; 4], 4, 4, 2, 1)
         .expect_err("short ext must propagate Err before CUDA init");

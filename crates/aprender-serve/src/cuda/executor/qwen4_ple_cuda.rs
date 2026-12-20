@@ -27,9 +27,10 @@ impl PleCudaState {
 #[rustfmt::skip]
 pub(crate) fn is_cuda_unavailable(e: &GpuError) -> bool { matches!(e, GpuError::CudaNotAvailable(_)) }
 /// Live entrypoint called by `PleGgufState::step` under `--features cuda`.
-/// Returns `Ok(None)` ONLY for 0 devices or `CudaNotAvailable`; runtime CUDA errors propagate as `Err`.
+/// Returns `Ok(None)` ONLY for `seq > 65535` (CPU fallback), 0 devices, or `CudaNotAvailable`; runtime CUDA errors propagate as `Err`.
 #[rustfmt::skip]
 pub(crate) fn try_gate_val_cuda(key: &[f32], qry: &[f32], val: &[f32], c: usize, h: usize, seq: usize) -> Result<Option<Vec<f32>>, String> {
+    if seq > 65_535 { return Ok(None); }
     let (c_u32, h_u32, seq_u32) = (u32::try_from(c).map_err(|_| "PLE c overflow")?, u32::try_from(h).map_err(|_| "PLE h overflow")?, u32::try_from(seq).map_err(|_| "PLE seq overflow")?);
     let ch_need = seq.checked_mul(c).and_then(|v| v.checked_mul(h)).ok_or("PLE ch_need overflow")?;
     check_ple_gate_val_lens(key.len(), qry.len(), val.len(), ch_need, c_u32, h_u32, seq_u32)?;

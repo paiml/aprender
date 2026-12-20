@@ -155,3 +155,85 @@ fn check_ple_conv1d_lens_enforces_exact_buffer_sizes_and_seq_cap() {
         .unwrap_err()
         .contains("out_len=23 != expected 24"));
 }
+
+#[test]
+fn ple_gguf_step_falls_back_cleanly_at_seq_65536() {
+    use crate::gguf::{
+        qwen4_split_reader::Qwen4SplitReader, qwen4exp_load::ENGRAM_TENSOR, GGUF_TYPE_F32,
+    };
+    use crate::qwen4_exp_embed::NgramConfig;
+    use crate::qwen4_ple_gguf::{PleGgufState, PleGgufWeights};
+    use crate::qwen4_qmat::QMat;
+
+    let (rows, rw, e) = (8usize, 4usize, 4usize);
+    let cfg = NgramConfig {
+        vocab_size: 8,
+        ngram_size: 2,
+        heads_per_ngram: 1,
+        ngram_vocab_size_base: 4,
+        seed: 7,
+        eos_token_id: 0,
+        embed_dim: e,
+        ple_layer_index: 0,
+    };
+    let table_bytes: Vec<u8> = (0..rows * rw)
+        .flat_map(|i| ((i as f32) * 0.05).to_le_bytes())
+        .collect();
+    let mut b = b"GGUF".to_vec();
+    let ps = |b: &mut Vec<u8>, s: &str| {
+        b.extend((s.len() as u64).to_le_bytes());
+        b.extend(s.as_bytes());
+    };
+    b.extend(3u32.to_le_bytes());
+    b.extend(1u64.to_le_bytes());
+    b.extend(3u64.to_le_bytes());
+    for (k, v) in [
+        ("split.no", 0u32),
+        ("split.count", 1),
+        ("split.tensors.count", 1),
+    ] {
+        ps(&mut b, k);
+        b.extend(4u32.to_le_bytes());
+        b.extend(v.to_le_bytes());
+    }
+    ps(&mut b, ENGRAM_TENSOR);
+    b.extend(2u32.to_le_bytes());
+    b.extend((rw as u64).to_le_bytes());
+    b.extend((rows as u64).to_le_bytes());
+    b.extend(GGUF_TYPE_F32.to_le_bytes());
+    b.extend(0u64.to_le_bytes());
+    let st_off = b.len().div_ceil(32) * 32;
+    b.resize(st_off, 0);
+    b.extend(&table_bytes);
+
+    let dir = std::env::temp_dir().join(format!("qwen4-ple-seq65536-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let p0 = dir.join("s0.gguf");
+    std::fs::write(&p0, &b).unwrap();
+    let r = Qwen4SplitReader::open(&[&p0]).unwrap();
+
+    let proj_bytes: Vec<u8> = [0.25f32, -0.1, 0.2, 0.15]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let qm = |n| QMat::new(n, GGUF_TYPE_F32, &[1u64, e as u64], &proj_bytes).unwrap();
+    let n1 = [1.0f32];
+    let cw = [0.5f32];
+    let w = PleGgufWeights {
+        ngram: &cfg,
+        shape: (1, 1, 1),
+        eps: 1e-6,
+        projs: [qm("k"), qm("v")],
+        norms: [&n1, &n1, &n1],
+        conv_w: &cw,
+    };
+    let mut state = PleGgufState::new(&cfg, 1, 1, 1, 1e-6).unwrap();
+    let ids = vec![1i64; 65_536];
+    let hid = vec![0.25f32; 65_536];
+    let out = state
+        .step(&r, &w, &hid, &ids)
+        .expect("seq=65536 must succeed via clean CPU fallback under both default and cuda");
+    assert_eq!(out.len(), 65_536);
+    assert!(out.iter().all(|v| v.is_finite()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
