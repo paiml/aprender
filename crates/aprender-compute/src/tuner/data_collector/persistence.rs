@@ -29,19 +29,8 @@ impl TunerDataCollector {
     pub fn hardware_id() -> String {
         use crate::hardware::HardwareCapability;
         let hw = HardwareCapability::detect();
-
-        // Create a stable fingerprint from hardware characteristics
-        let fingerprint = format!(
-            "{}-{:?}-{}-{}",
-            hw.cpu.cores,
-            hw.cpu.simd,
-            hw.gpu.as_ref().map(|g| g.model.as_str()).unwrap_or("none"),
-            hw.gpu.as_ref().map(|g| g.vram_gb as u32).unwrap_or(0),
-        );
-
-        // Hash to short hex string
-        let hash = crc32_hash(fingerprint.as_bytes());
-        format!("{:08x}", hash)
+        let key = crate::tuner::HardwareIdentity::from_capability(&hw).key();
+        format!("{:08x}", crc32_hash(key.as_bytes()))
     }
 
     /// Load from cache or create empty
@@ -146,6 +135,7 @@ impl TunerDataCollector {
             online_learning_enabled: false,
             error_window: Vec::new(),
             error_window_size: Self::DEFAULT_ERROR_WINDOW_SIZE,
+            hardware_identity: None,
         })
     }
 
@@ -181,6 +171,7 @@ impl TunerDataCollector {
             online_learning_enabled: false,
             error_window: Vec::new(),
             error_window_size: Self::DEFAULT_ERROR_WINDOW_SIZE,
+            hardware_identity: None,
         })
     }
 

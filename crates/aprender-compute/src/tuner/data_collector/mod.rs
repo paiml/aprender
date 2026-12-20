@@ -19,6 +19,7 @@ use crate::brick::BrickProfiler;
 use super::brick_tuner::BrickTuner;
 use super::error::TunerError;
 use super::features::{FeatureExtractor, RunConfig, TunerFeatures};
+use super::hardware_identity::HardwareIdentity;
 use super::helpers::chrono_lite_now;
 use super::types::{BottleneckClass, KernelType};
 
@@ -45,6 +46,8 @@ pub struct TunerDataCollector {
     pub(crate) error_window: Vec<f32>,
     /// Error window size for drift detection
     error_window_size: usize,
+    /// Canonical hardware identity attached to recorded observations (F-DS-03)
+    pub(crate) hardware_identity: Option<HardwareIdentity>,
 }
 
 impl TunerDataCollector {
@@ -71,7 +74,14 @@ impl TunerDataCollector {
             online_learning_enabled: false, // Privacy: opt-in
             error_window: Vec::new(),
             error_window_size: Self::DEFAULT_ERROR_WINDOW_SIZE,
+            hardware_identity: None,
         }
+    }
+
+    /// Attach a canonical [`HardwareIdentity`] used to key recorded samples.
+    pub fn with_hardware_identity(mut self, id: HardwareIdentity) -> Self {
+        self.hardware_identity = Some(id);
+        self
     }
 
     /// Create a collector with online learning enabled
@@ -113,7 +123,10 @@ impl TunerDataCollector {
             best_kernel: kernel,
             bottleneck,
             timestamp: chrono_lite_now(),
-            hardware_id: "unknown".to_string(),
+            hardware_id: self
+                .hardware_identity
+                .as_ref()
+                .map_or_else(|| "unknown".into(), HardwareIdentity::key),
         };
 
         self.samples.push(sample);
@@ -123,6 +136,12 @@ impl TunerDataCollector {
     /// Get all samples
     pub fn samples(&self) -> &[TrainingSample] {
         &self.samples
+    }
+
+    /// Return only samples matching the exact canonical [`HardwareIdentity`] key.
+    pub fn samples_for_hardware(&self, id: &HardwareIdentity) -> Vec<&TrainingSample> {
+        let key = id.key();
+        self.samples.iter().filter(|s| s.hardware_id == key).collect()
     }
 
     /// Get sample count
@@ -161,7 +180,10 @@ impl TunerDataCollector {
         let mut tuner = BrickTuner::new();
 
         match tuner.train(&training_data) {
-            Ok(()) => Some(tuner),
+            Ok(()) => {
+                tuner.hardware_identity = self.hardware_identity.clone();
+                Some(tuner)
+            }
             Err(_) => None,
         }
     }

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::TunerError;
 use super::features::TunerFeatures;
+use super::hardware_identity::HardwareIdentity;
 use super::helpers::chrono_lite_now;
 use super::models::{
     BottleneckClassifier, BottleneckPrediction, KernelClassifier, KernelRecommendation,
@@ -99,6 +100,9 @@ pub struct BrickTuner {
     pub(crate) trained_at: String,
     /// Number of training samples
     pub(crate) sample_count: usize,
+    /// Canonical hardware identity this tuner was calibrated/trained for (F-DS-03)
+    #[serde(default)]
+    pub(crate) hardware_identity: Option<HardwareIdentity>,
 }
 
 impl Default for BrickTuner {
@@ -120,7 +124,22 @@ impl BrickTuner {
             version: Self::VERSION.to_string(),
             trained_at: chrono_lite_now(),
             sample_count: 0,
+            hardware_identity: None,
         }
+    }
+
+    pub fn hardware_identity(&self) -> Option<&HardwareIdentity> {
+        self.hardware_identity.as_ref()
+    }
+    pub fn matches_hardware(&self, id: &HardwareIdentity) -> bool {
+        self.hardware_identity.as_ref() == Some(id)
+    }
+    pub fn recommend_for_hardware(
+        &self,
+        id: &HardwareIdentity,
+        f: &TunerFeatures,
+    ) -> Option<TunerRecommendation> {
+        self.matches_hardware(id).then(|| self.recommend(f))
     }
 
     /// Get the model version string
