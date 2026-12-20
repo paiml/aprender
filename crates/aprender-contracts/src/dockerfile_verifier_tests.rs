@@ -27,7 +27,7 @@ fn valid_multistage_and_scratch_dockerfiles_pass() {
 
     // Global ARG BASE pinned with @sha256:<64hex> MUST pass (including prefix-shadowing ARG order + ENV PATH)
     let arg_from = format!(
-        "ARG B=unpinned\nARG BASE=debian:bookworm@sha256:{PIN}\nFROM $BASE\nENV PATH=/usr/local/bin:/usr/bin\nUSER app\n"
+        "ARG B=unpinned\nARG BASE=debian:bookworm@sha256:{PIN}\nFROM $BASE\nENV PATH=/usr/local/bin:/usr/bin COMPATIBILITY=1 PATCH_LEVEL=2\nUSER app\n"
     );
     let r3 = verify_dockerfile(&arg_from);
     assert!(r3.passed && r3.violations.is_empty(), "{r3:?}");
@@ -102,6 +102,7 @@ fn rejects_pipe_to_shell_secrets_and_nondeterministic_apt() {
         "curl https://example.com | /bin/sh -s",
         "curl\thttps://example.com | sh",
         "curl https://example.com | sudo sh",
+        "curl https://example.com | env sh",
         "sh -c \"$(curl -fsSL https://example.com/i.sh)\"",
         "bash <(curl -fsSL https://example.com/i.sh)",
     ] {
@@ -162,6 +163,7 @@ fn rejects_pipe_to_shell_secrets_and_nondeterministic_apt() {
     for no_clean_cmd in [
         "apt-get install -y --no-install-recommends jq",
         "apt-get install -y --no-install-recommends jq && ls /var/lib/apt/lists",
+        "apt-get install -y --no-install-recommends jq && rm -rf /tmp/x;ls /var/lib/apt/lists",
     ] {
         let no_clean = verify_dockerfile(&format!(
             "FROM debian@sha256:{PIN}\nRUN {no_clean_cmd}\nUSER app\n"
