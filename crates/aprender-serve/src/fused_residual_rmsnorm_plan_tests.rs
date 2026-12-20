@@ -173,3 +173,246 @@ fn layer_norm_gpu_call_site_uses_typed_plan_and_records_graph_launch() {
     ];
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn use_fused_residual_rmsnorm_decode_enforces_ampere_to_hopper_and_env_gates() {
+    assert!(!use_fused_residual_rmsnorm_decode(Some(70), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(75), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(79), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(80), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(86), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(89), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(90), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(99), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(100), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(120), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(None, false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(89), true, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(89), false, true));
+
+    let os = std::ffi::OsStr::new;
+    assert!(should_fuse_res1_ffn_norm_from_env(Some(89), None, None));
+    assert!(should_fuse_res1_ffn_norm_from_env(
+        Some(89),
+        Some(os("0")),
+        Some(os(" 0 "))
+    ));
+    // Any set value other than trimmed "0" (including empty/whitespace) fails closed.
+    for bypass in ["", "   ", "1", " 1 ", "true", "yes", "on"] {
+        assert!(
+            !should_fuse_res1_ffn_norm_from_env(Some(89), Some(os(bypass)), None),
+            "CORRECTNESS_MODE={bypass:?} must fail closed"
+        );
+        assert!(
+            !should_fuse_res1_ffn_norm_from_env(Some(89), None, Some(os(bypass))),
+            "CPU_RMSNORM={bypass:?} must fail closed"
+        );
+    }
+    assert!(!should_fuse_res1_ffn_norm_from_env(
+        Some(89),
+        Some(os("1")),
+        Some(os("1"))
+    ));
+    assert!(!should_fuse_res1_ffn_norm_from_env(Some(100), None, None));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bad = std::ffi::OsStr::from_bytes(&[0xff, 0xfe]);
+        assert!(
+            !should_fuse_res1_ffn_norm_from_env(Some(89), Some(bad), None),
+            "non-UTF-8 CORRECTNESS_MODE must fail closed"
+        );
+        assert!(
+            !should_fuse_res1_ffn_norm_from_env(Some(89), None, Some(bad)),
+            "non-UTF-8 CPU_RMSNORM must fail closed"
+        );
+    }
+}
+
+#[test]
+fn maybe_preload_batched_fused_residual_rmsnorm_gates_key_and_handles_errors_nonfatally() {
+    let os = std::ffi::OsStr::new;
+    let mut seen: Vec<String> = Vec::new();
+    let mut logged: Vec<(String, &'static str)> = Vec::new();
+
+    // Pure decision function returns None when ineligible (Blackwell, unknown CC, or env bypass).
+    assert_eq!(
+        plan_batched_fused_residual_rmsnorm_preload(Some(100), None, None, 1536, 1e-6),
+        None
+    );
+    assert_eq!(
+        plan_batched_fused_residual_rmsnorm_preload(None, None, None, 1536, 1e-6),
+        None
+    );
+    assert_eq!(
+        plan_batched_fused_residual_rmsnorm_preload(Some(89), Some(os("true")), None, 1536, 1e-6),
+        None
+    );
+    assert_eq!(
+        plan_batched_fused_residual_rmsnorm_preload(Some(89), None, Some(os("1")), 1536, 1e-6),
+        None
+    );
+    assert_eq!(
+        plan_batched_fused_residual_rmsnorm_preload(Some(89), Some(os("0")), None, 4096, 1e-6),
+        Some("batched_fused_residual_rmsnorm_4096_b358637bd".to_string())
+    );
+
+    let mut queried: Vec<String> = Vec::new();
+    let fake_env = |correctness: Option<&'static str>, cpu_norm: Option<&'static str>| {
+        move |name: &str| -> Option<std::ffi::OsString> {
+            match name {
+                "CORRECTNESS_MODE" => correctness.map(std::ffi::OsString::from),
+                "CPU_RMSNORM" => cpu_norm.map(std::ffi::OsString::from),
+                other => panic!("unexpected env var lookup: {other}"),
+            }
+        }
+    };
+
+    // Fake env reader proves CORRECTNESS_MODE and CPU_RMSNORM are both queried and fail closed.
+    assert!(!preload_batched_fused_residual_rmsnorm_with_env(
+        Some(89),
+        1536,
+        1e-6,
+        |name| {
+            queried.push(name.to_string());
+            fake_env(Some("true"), None)(name)
+        },
+        |k| -> Result<(), &'static str> {
+            seen.push(k.to_string());
+            Ok(())
+        },
+        |k, e| logged.push((k.to_string(), e)),
+    ));
+    assert_eq!(queried, vec!["CORRECTNESS_MODE", "CPU_RMSNORM"]);
+    assert!(seen.is_empty());
+
+    assert!(!preload_batched_fused_residual_rmsnorm_with_env(
+        Some(89),
+        1536,
+        1e-6,
+        fake_env(None, Some("1")),
+        |k| -> Result<(), &'static str> {
+            seen.push(k.to_string());
+            Ok(())
+        },
+        |k, e| logged.push((k.to_string(), e)),
+    ));
+    assert!(seen.is_empty());
+
+    assert!(!preload_batched_fused_residual_rmsnorm_with_env(
+        Some(100),
+        1536,
+        1e-6,
+        fake_env(None, None),
+        |k| -> Result<(), &'static str> {
+            seen.push(k.to_string());
+            Ok(())
+        },
+        |k, e| logged.push((k.to_string(), e)),
+    ));
+    assert!(seen.is_empty());
+    assert!(logged.is_empty());
+
+    for (dim, eps) in [
+        (1536, 1e-6_f32),
+        (4096, 1e-6_f32),
+        (1536, 0.0_f32),
+        (1536, f32::from_bits(0x0000_000f)),
+    ] {
+        assert!(preload_batched_fused_residual_rmsnorm_with_env(
+            Some(89),
+            dim,
+            eps,
+            fake_env(None, None),
+            |k| -> Result<(), &'static str> {
+                seen.push(k.to_string());
+                Ok(())
+            },
+            |k, e| logged.push((k.to_string(), e)),
+        ));
+    }
+    // Pin both hidden_dim variation (1536 vs 4096) and zero-padded {:08x} formatting.
+    assert_eq!(
+        seen,
+        vec![
+            "batched_fused_residual_rmsnorm_1536_b358637bd",
+            "batched_fused_residual_rmsnorm_4096_b358637bd",
+            "batched_fused_residual_rmsnorm_1536_b00000000",
+            "batched_fused_residual_rmsnorm_1536_b0000000f",
+        ]
+    );
+    assert!(logged.is_empty());
+
+    assert!(!preload_batched_fused_residual_rmsnorm_with_env(
+        Some(89),
+        4096,
+        1e-6,
+        fake_env(None, None),
+        |_| Err("ptx jit err"),
+        |k, e| logged.push((k.to_string(), e)),
+    ));
+    assert_eq!(
+        logged,
+        vec![(
+            "batched_fused_residual_rmsnorm_4096_b358637bd".to_string(),
+            "ptx jit err"
+        )]
+    );
+}
+
+#[test]
+fn preload_and_consumer_call_sites_delegate_to_shared_helpers() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let clean = |s: &str| -> Vec<String> {
+        s.lines()
+            .map(|l| l.split("//").next().unwrap_or("").trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    };
+
+    let preload_src =
+        std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/modules_utilities.rs"))
+            .expect("read modules_utilities.rs");
+    let pre_start = preload_src
+        .find("let _preloaded =")
+        .expect("preload call present");
+    let pre_end = preload_src[pre_start..]
+        .find("\n    }\n")
+        .expect("preload fn end");
+    assert_eq!(
+        clean(&preload_src[pre_start..pre_start + pre_end]),
+        vec![
+            "let _preloaded =",
+            "crate::fused_residual_rmsnorm_plan::preload_batched_fused_residual_rmsnorm_with_env(",
+            "self.gpu_profile.detected_cc,",
+            "hidden_dim,",
+            "epsilon,",
+            "|k| std::env::var_os(k),",
+            "|fused_key| {",
+            "let kernel_type = KernelType::BatchedFusedResidualRmsNorm {",
+            "hidden_size: hidden_dim,",
+            "batch_size: 1,",
+            "epsilon,",
+            "};",
+            "self.ensure_kernel_module(fused_key, &kernel_type)",
+            "},",
+            "|fused_key, err| {",
+            "tracing::warn!(",
+            "key = fused_key,",
+            "error = %err,",
+            "\"non-fatal BatchedFusedResidualRmsNorm preload failure\"",
+            ");",
+            "},",
+            ");",
+            "Ok(())",
+        ]
+    );
+
+    // Pin that layer_norm_gpu.rs consumer shares batched_fused_residual_rmsnorm_cache_key.
+    let ln_src = std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layer_norm_gpu.rs"))
+        .expect("read layer_norm_gpu.rs");
+    assert!(ln_src.contains(
+        "crate::fused_residual_rmsnorm_plan::batched_fused_residual_rmsnorm_cache_key(\n            hidden_size,\n            epsilon,\n        )"
+    ));
+}

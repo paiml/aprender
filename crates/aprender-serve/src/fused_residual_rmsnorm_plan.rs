@@ -85,6 +85,113 @@ pub fn maybe_record_launch<E>(
     Ok(())
 }
 
+/// Minimum CUDA compute capability (Ampere `sm_80`) eligible for fused
+/// `Residual1 + pre-FFN RmsNorm` workspace decode.
+pub(crate) const AMPERE_MIN_CC: u32 = 80;
+
+/// Returns `true` for Ampere/Ada/Hopper (`80..100`) when neither
+/// `CORRECTNESS_MODE` nor `CPU_RMSNORM` is set; fails closed otherwise.
+#[must_use]
+pub const fn use_fused_residual_rmsnorm_decode(
+    detected_cc: Option<u32>,
+    correctness_mode: bool,
+    cpu_rmsnorm: bool,
+) -> bool {
+    if correctness_mode || cpu_rmsnorm {
+        return false;
+    }
+    matches!(
+        detected_cc,
+        Some(cc) if cc >= AMPERE_MIN_CC && cc < crate::ffn_brick_profile::BLACKWELL_MIN_CC
+    )
+}
+
+fn is_bypass_env_set(val: Option<&std::ffi::OsStr>) -> bool {
+    match val {
+        None => false,
+        Some(os) => os.to_str().map(str::trim) != Some("0"),
+    }
+}
+
+/// Evaluates the workspace decode fusion gate from raw `OsStr` env-var values.
+/// Fails closed (returns `false`) whenever either env var is set to anything
+/// other than trimmed `"0"` (including empty, whitespace-only, or non-UTF-8).
+#[must_use]
+pub fn should_fuse_res1_ffn_norm_from_env(
+    detected_cc: Option<u32>,
+    correctness_env: Option<&std::ffi::OsStr>,
+    cpu_rmsnorm_env: Option<&std::ffi::OsStr>,
+) -> bool {
+    use_fused_residual_rmsnorm_decode(
+        detected_cc,
+        is_bypass_env_set(correctness_env),
+        is_bypass_env_set(cpu_rmsnorm_env),
+    )
+}
+
+/// Canonical CUDA module cache key shared by `preload_batched_prefill_modules`
+/// and `CudaExecutor::batched_fused_residual_rmsnorm_into` (`layer_norm_gpu.rs`).
+#[must_use]
+pub fn batched_fused_residual_rmsnorm_cache_key(hidden_dim: u32, epsilon: f32) -> String {
+    format!(
+        "batched_fused_residual_rmsnorm_{hidden_dim}_b{:08x}",
+        epsilon.to_bits()
+    )
+}
+
+/// Pure decision function for graph-capture preloading of
+/// `BatchedFusedResidualRmsNormKernel`: returns `Some(cache_key)` iff
+/// `detected_cc` is in `80..100` and neither `CORRECTNESS_MODE` nor
+/// `CPU_RMSNORM` is set to a non-`"0"` value; returns `None` otherwise.
+#[must_use]
+pub fn plan_batched_fused_residual_rmsnorm_preload(
+    detected_cc: Option<u32>,
+    correctness_env: Option<&std::ffi::OsStr>,
+    cpu_rmsnorm_env: Option<&std::ffi::OsStr>,
+    hidden_dim: u32,
+    epsilon: f32,
+) -> Option<String> {
+    if !should_fuse_res1_ffn_norm_from_env(detected_cc, correctness_env, cpu_rmsnorm_env) {
+        return None;
+    }
+    Some(batched_fused_residual_rmsnorm_cache_key(
+        hidden_dim, epsilon,
+    ))
+}
+
+/// Reads `CORRECTNESS_MODE` and `CPU_RMSNORM` via `env_get`, evaluates
+/// `plan_batched_fused_residual_rmsnorm_preload`, and invokes `preload`
+/// best-effort when `Some(key)` is returned. Returns `true` iff preload ran
+/// and succeeded; on error, invokes `on_err(key, err)` and returns `false`
+/// without aborting startup.
+pub fn preload_batched_fused_residual_rmsnorm_with_env<E>(
+    detected_cc: Option<u32>,
+    hidden_dim: u32,
+    epsilon: f32,
+    mut env_get: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    preload: impl FnOnce(&str) -> Result<(), E>,
+    on_err: impl FnOnce(&str, E),
+) -> bool {
+    let correctness = env_get("CORRECTNESS_MODE");
+    let cpu_norm = env_get("CPU_RMSNORM");
+    let Some(key) = plan_batched_fused_residual_rmsnorm_preload(
+        detected_cc,
+        correctness.as_deref(),
+        cpu_norm.as_deref(),
+        hidden_dim,
+        epsilon,
+    ) else {
+        return false;
+    };
+    match preload(&key) {
+        Ok(()) => true,
+        Err(err) => {
+            on_err(&key, err);
+            false
+        },
+    }
+}
+
 #[cfg(test)]
 #[path = "fused_residual_rmsnorm_plan_tests.rs"]
 mod tests;

@@ -284,6 +284,29 @@ impl CudaExecutor {
             self.ensure_kernel_module(&batched_swiglu_key, &kernel_type)?;
         }
 
+        let _preloaded =
+            crate::fused_residual_rmsnorm_plan::preload_batched_fused_residual_rmsnorm_with_env(
+                self.gpu_profile.detected_cc,
+                hidden_dim,
+                epsilon,
+                |k| std::env::var_os(k),
+                |fused_key| {
+                    let kernel_type = KernelType::BatchedFusedResidualRmsNorm {
+                        hidden_size: hidden_dim,
+                        batch_size: 1,
+                        epsilon,
+                    };
+                    self.ensure_kernel_module(fused_key, &kernel_type)
+                },
+                |fused_key, err| {
+                    tracing::warn!(
+                        key = fused_key,
+                        error = %err,
+                        "non-fatal BatchedFusedResidualRmsNorm preload failure"
+                    );
+                },
+            );
+
         Ok(())
     }
 
