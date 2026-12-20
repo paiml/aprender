@@ -970,7 +970,7 @@ fn finalize_findings(
 }
 
 #[rustfmt::skip]
-const LEGACY_KERNEL_STEMS: &str = "alibi-slopes-v1,apr-code-eval-metric-v1,apr-code-eval-sandbox-v1,apr-code-eval-task-v1,apr-code-eval-verdict-v1,apr-code-no-arg-startup-v1,apr-code-toolcall-retention-v1,apr-eval-humaneval-harness-invariant-v1,apr-format-extraction-v1,apr-format-leaf-sovereignty-v1,apr-global-verbosity-wiring-v1,apr-lint-producers-v1,apr-mcp-stdio-drain-v1,apr-ship-007-gpu-stage-bisection-v1,apr-wgpu-adapter-enumeration-excludes-gles-v1,bpe-training-perf-v1,crux-B-05-v1,crux-B-19-v1,crux-B-20-v1,crux-C-04-v1,crux-C-22-v1,crux-C-23-v1,crux-D-11-v1,crux-E-02-v1,crux-E-07-v1,crux-F-06-v1,crux-F-07-v1,crux-F-09-v1,crux-F-11-v1,crux-F-13-v1,crux-F-14-v1,crux-F-15-v1,crux-F-17-v1,crux-F-18-v1,crux-F-19-v1,crux-G-05-v1,crux-H-13-v1,crux-I-04-v1,crux-I-06-v1,crux-K-07-v1,crux-K-08-v1,crux-L-02-v1,crux-magnitude-measurement-v1,cuda-oxide-rope-parity-v1,decide-apr-v1,document-integrity-v1,laya-finetune-gate-v1,laya-parity-v1,ont-self-v1,ont-verdict-lattice-v1,pr-review-skill-v2,qwen3-moe-forward-gpu-v1,setfit-apr-v1";
+const LEGACY_KERNEL_PATHS: &str = "alibi-slopes-v1.yaml,apr-code-eval-metric-v1.yaml,apr-code-eval-sandbox-v1.yaml,apr-code-eval-task-v1.yaml,apr-code-eval-verdict-v1.yaml,apr-code-no-arg-startup-v1.yaml,apr-code-toolcall-retention-v1.yaml,apr-eval-humaneval-harness-invariant-v1.yaml,apr-format-extraction-v1.yaml,apr-format-leaf-sovereignty-v1.yaml,apr-global-verbosity-wiring-v1.yaml,apr-lint-producers-v1.yaml,apr-mcp-stdio-drain-v1.yaml,apr-ship-007-gpu-stage-bisection-v1.yaml,apr-wgpu-adapter-enumeration-excludes-gles-v1.yaml,bpe-training-perf-v1.yaml,crux-B-05-v1.yaml,crux-B-19-v1.yaml,crux-B-20-v1.yaml,crux-C-04-v1.yaml,crux-C-22-v1.yaml,crux-C-23-v1.yaml,crux-D-11-v1.yaml,crux-E-02-v1.yaml,crux-E-07-v1.yaml,crux-F-06-v1.yaml,crux-F-07-v1.yaml,crux-F-09-v1.yaml,crux-F-11-v1.yaml,crux-F-13-v1.yaml,crux-F-14-v1.yaml,crux-F-15-v1.yaml,crux-F-17-v1.yaml,crux-F-18-v1.yaml,crux-F-19-v1.yaml,crux-G-05-v1.yaml,crux-H-13-v1.yaml,crux-I-04-v1.yaml,crux-I-06-v1.yaml,crux-K-07-v1.yaml,crux-K-08-v1.yaml,crux-L-02-v1.yaml,crux-magnitude-measurement-v1.yaml,cuda-oxide-rope-parity-v1.yaml,decide-apr-v1.yaml,document-integrity-v1.yaml,laya-finetune-gate-v1.yaml,laya-parity-v1.yaml,ont-self-v1.yaml,ont-verdict-lattice-v1.yaml,pr-review-skill-v2.yaml,qwen3-moe-forward-gpu-v1.yaml,setfit-apr-v1.yaml";
 
 fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<LintFinding>) {
     let (ws, mut paths) = (dir.parent().unwrap_or(dir), Vec::new());
@@ -982,8 +982,13 @@ fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<
         let Some(style) = crate::entity_style::detect_entity_style(&raw) else {
             continue;
         };
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        if LEGACY_KERNEL_STEMS.split(',').any(|s| s == stem)
+        let rel = path
+            .strip_prefix(dir)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if style == crate::entity_style::EntityStyle::Kernel
+            && LEGACY_KERNEL_PATHS.split(',').any(|p| p == rel)
             && !raw.lines().any(|l| l.starts_with("artifact:"))
         {
             continue;

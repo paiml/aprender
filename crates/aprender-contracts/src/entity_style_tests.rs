@@ -267,6 +267,15 @@ fn pv_ent_02_detect_entity_style_normalizes_case_and_preserves_legacy_kernels() 
     std::fs::write(cdir.join("alibi-slopes-v1.yaml"), kernel_yaml).unwrap();
     // Brand-new non-allowlisted kind: kernel without artifact: MUST FAIL PV-ENT-002
     std::fs::write(cdir.join("new-kernel-v1.yaml"), kernel_yaml).unwrap();
+    // Non-kernel entity sharing an allowlisted filename MUST FAIL PV-ENT-002 (style == Kernel guard)
+    std::fs::write(
+        cdir.join("crux-F-13-v1.yaml"),
+        "metadata:\n  version: \"1.0.0\"\n  description: \"Docker\"\n  kind: dockerfile\n",
+    )
+    .unwrap();
+    // Subdir kernel sharing an allowlisted filename MUST FAIL PV-ENT-002 (relative-path allowlist guard)
+    std::fs::create_dir_all(cdir.join("scratch")).unwrap();
+    std::fs::write(cdir.join("scratch/alibi-slopes-v1.yaml"), kernel_yaml).unwrap();
     let rep = crate::lint::run_lint(&crate::lint::LintConfig::new(&cdir, None, 0.0));
     assert!(rep
         .findings
@@ -275,9 +284,17 @@ fn pv_ent_02_detect_entity_style_normalizes_case_and_preserves_legacy_kernels() 
     assert!(!rep
         .findings
         .iter()
-        .any(|f| f.rule_id == "PV-ENT-002" && f.file.contains("alibi-slopes-v1.yaml")));
+        .any(|f| f.rule_id == "PV-ENT-002" && f.file.ends_with("/contracts/alibi-slopes-v1.yaml")));
     assert!(rep
         .findings
         .iter()
         .any(|f| f.rule_id == "PV-ENT-002" && f.file.contains("new-kernel-v1.yaml")));
+    assert!(rep
+        .findings
+        .iter()
+        .any(|f| f.rule_id == "PV-ENT-002" && f.file.contains("crux-F-13-v1.yaml")));
+    assert!(rep
+        .findings
+        .iter()
+        .any(|f| f.rule_id == "PV-ENT-002" && f.file.contains("scratch/alibi-slopes-v1.yaml")));
 }
