@@ -1,7 +1,8 @@
 use super::*;
 use presentar_core::widget::LayoutResult;
 use presentar_core::{
-    Brick, BrickAssertion, BrickBudget, BrickVerification, Canvas, Color, Point, TypeId,
+    Brick, BrickAssertion, BrickBudget, BrickVerification, Canvas, Color, MouseButton, Point,
+    TypeId,
 };
 use presentar_widgets::Column;
 use std::sync::{
@@ -16,6 +17,8 @@ struct CountingLeaf {
     grow_on_hover: bool,
     grow_on_any_move: bool,
     grow_on_resize: bool,
+    grow_on_mousedown: bool,
+    emit_on_mousemove: bool,
     hovered: bool,
     extra_w: Arc<AtomicUsize>,
 }
@@ -28,6 +31,8 @@ impl CountingLeaf {
             grow_on_hover,
             grow_on_any_move: false,
             grow_on_resize: false,
+            grow_on_mousedown: false,
+            emit_on_mousemove: false,
             hovered: false,
             extra_w: Arc::new(AtomicUsize::new(0)),
         }
@@ -86,6 +91,12 @@ impl Widget for CountingLeaf {
         match event {
             Event::MouseMove { position } => {
                 self.hovered = self.grow_on_any_move || self.bounds.contains_point(position);
+                if self.emit_on_mousemove {
+                    return Some(Box::new(()));
+                }
+            }
+            Event::MouseDown { .. } if self.grow_on_mousedown => {
+                self.extra_w.store(30, Ordering::SeqCst);
             }
             Event::Resize { .. } if self.grow_on_resize => {
                 self.extra_w.store(50, Ordering::SeqCst);
@@ -205,4 +216,76 @@ fn non_hit_sibling_resizing_on_mousemove_triggers_relayout() {
     assert!(mounted.tracker.dirty_count() > 0);
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
     assert_eq!(layouts_b.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn drag_mousemove_msg_only_mousemove_and_mousedown_resize_all_relayout() {
+    let layouts = Arc::new(AtomicUsize::new(0));
+    let mut leaf = CountingLeaf::new(Arc::clone(&layouts), false);
+    leaf.grow_on_mousedown = true;
+    let mut mounted = Mounted::new(Box::new(leaf), 400.0, 200.0);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(layouts.load(Ordering::SeqCst), 1);
+    assert_eq!(mounted.root.bounds().width, 40.0);
+
+    // 1. MouseDown changes size without emitting a message -> mark_dirty(0) updates bounds.
+    assert!(!mounted.dispatch(&Event::MouseDown {
+        position: Point::new(10.0, 10.0),
+        button: MouseButton::Left,
+    }));
+    assert!(mounted.tracker.dirty_count() > 0);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(mounted.root.bounds().width, 70.0);
+    assert_eq!(layouts.load(Ordering::SeqCst), 2);
+
+    // 2. Drag MouseMove (pointer_pressed == true, unchanged measure()) MUST still relayout.
+    assert!(!mounted.dispatch(&Event::MouseMove {
+        position: Point::new(25.0, 10.0),
+    }));
+    assert!(mounted.tracker.dirty_count() > 0);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(layouts.load(Ordering::SeqCst), 3);
+
+    // After MouseUp, clean hover MouseMove skips relayout again.
+    assert!(!mounted.dispatch(&Event::MouseUp {
+        position: Point::new(25.0, 10.0),
+        button: MouseButton::Left,
+    }));
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    let before_hover = layouts.load(Ordering::SeqCst);
+    assert!(!mounted.dispatch(&Event::MouseMove {
+        position: Point::new(30.0, 10.0),
+    }));
+    assert_eq!(mounted.tracker.dirty_count(), 0);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(layouts.load(Ordering::SeqCst), before_hover);
+
+    // MouseLeave also clears pointer_pressed so a subsequent hover MouseMove skips relayout.
+    assert!(!mounted.dispatch(&Event::MouseDown {
+        position: Point::new(10.0, 10.0),
+        button: MouseButton::Left,
+    }));
+    assert!(!mounted.dispatch(&Event::MouseLeave));
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    let after_leave = layouts.load(Ordering::SeqCst);
+    assert!(!mounted.dispatch(&Event::MouseMove {
+        position: Point::new(35.0, 10.0),
+    }));
+    assert_eq!(mounted.tracker.dirty_count(), 0);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(layouts.load(Ordering::SeqCst), after_leave);
+
+    // 3. MouseMove emitting a message with unchanged measure() MUST relayout (kills `msg.is_some() ||` mutant).
+    let msg_layouts = Arc::new(AtomicUsize::new(0));
+    let mut emitter = CountingLeaf::new(Arc::clone(&msg_layouts), false);
+    emitter.emit_on_mousemove = true;
+    let mut mounted_msg = Mounted::new(Box::new(emitter), 400.0, 200.0);
+    assert!(matches!(mounted_msg.frame(), Frame::Painted(_)));
+    assert_eq!(msg_layouts.load(Ordering::SeqCst), 1);
+    assert!(mounted_msg.dispatch(&Event::MouseMove {
+        position: Point::new(10.0, 10.0),
+    }));
+    assert!(mounted_msg.tracker.dirty_count() > 0);
+    assert!(matches!(mounted_msg.frame(), Frame::Painted(_)));
+    assert_eq!(msg_layouts.load(Ordering::SeqCst), 2);
 }

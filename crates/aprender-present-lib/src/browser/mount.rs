@@ -64,6 +64,7 @@ pub struct Mounted {
     halted: bool,
     messages: Vec<Box<dyn Any + Send>>,
     tracker: DirtySubtreeTracker,
+    pointer_pressed: bool,
     painted: u64,
 }
 
@@ -111,6 +112,7 @@ impl Mounted {
             halted: false,
             messages: Vec::new(),
             tracker: DirtySubtreeTracker::new(1),
+            pointer_pressed: false,
             painted: 0,
         };
         mounted.relayout();
@@ -126,16 +128,25 @@ impl Mounted {
 
     /// Give one input event to the tree. Any message a widget emits is queued for
     /// `take_messages`. Every event owes a repaint, because widgets change hover and
-    /// pressed state without emitting a message. Clean `MouseMove` events that do not
-    /// change any widget's measured size leave the dirty-subtree tracker clean so the
-    /// next `frame()` skips redundant relayout. Returns whether a message was emitted.
+    /// pressed state without emitting a message. Clean hover-only `MouseMove` events
+    /// (no button pressed, no message emitted, no measured size change) leave the
+    /// dirty-subtree tracker clean so the next `frame()` skips redundant relayout.
+    /// Active drag (`MouseDown` .. `MouseUp`/`MouseLeave`) always marks dirty so
+    /// layout-only drag/scroll offsets stay fresh. Returns whether a message was emitted.
     pub fn dispatch(&mut self, event: &Event) -> bool {
-        if let Event::Resize { width, height } = event {
-            self.size = Size::new(*width, *height);
-            self.relayout();
+        match event {
+            Event::MouseDown { .. } => self.pointer_pressed = true,
+            Event::MouseUp { .. } | Event::MouseLeave => self.pointer_pressed = false,
+            Event::Resize { width, height } => {
+                self.size = Size::new(*width, *height);
+                self.relayout();
+            }
+            _ => {}
         }
         self.dirty = true;
-        if matches!(event, Event::MouseMove { .. } | Event::Resize { .. }) {
+        if matches!(event, Event::Resize { .. })
+            || (matches!(event, Event::MouseMove { .. }) && !self.pointer_pressed)
+        {
             let (mut pre, mut post) = (Vec::new(), Vec::new());
             tree_sizes(self.root.as_ref(), self.size, &mut 0, &mut pre);
             let msg = self.root.event(event);
