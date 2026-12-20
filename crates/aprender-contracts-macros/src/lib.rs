@@ -310,6 +310,7 @@ impl Parse for KeyArgs {
 
 mod assert_mode;
 mod must_contract_check;
+mod trusted_attr;
 use assert_mode::{emit_assert_stmt, parse_assert_mode};
 
 fn expand_requires(
@@ -619,6 +620,14 @@ pub fn invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
 pub fn must_contract(attr: TokenStream, item: TokenStream) -> TokenStream {
     let vars: Vec<String> = std::env::vars().map(|(k, _)| k).collect();
     must_contract_check::expand_must_contract(attr.into(), item.into(), &vars).into()
+}
+
+/// Mark a function as an audited TCB axiom boundary (`PV-ENT-06a`).
+///
+/// Requires non-empty `reason = "..."` and canonical ticket `audit = "PMAT-..."`.
+#[proc_macro_attribute]
+pub fn trusted(attr: TokenStream, item: TokenStream) -> TokenStream {
+    trusted_attr::expand_trusted(attr.into(), item.into()).into()
 }
 
 /// Generate the env var key from contract name and equation name.

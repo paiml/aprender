@@ -632,3 +632,124 @@ fn test_must_contract_strict_proc_macro_end_to_end_via_rustc() {
     let _ = std::fs::remove_file(&src);
     let _ = std::fs::remove_file(&out_lib);
 }
+
+#[test]
+fn test_trusted_attr_works_on_free_const_and_impl_methods() {
+    #[provable_contracts_macros::trusted(reason = "pure scalar demo", audit = "PMAT-4812")]
+    const fn add_one(x: i32) -> i32 {
+        x + 1
+    }
+
+    #[provable_contracts_macros::trusted(audit = "SEC-42", reason = "audit-first ordering")]
+    fn double(x: i32) -> i32 {
+        x * 2
+    }
+
+    struct Wrapper(i32);
+    impl Wrapper {
+        #[provable_contracts_macros::trusted(reason = "audited FFI wrapper", audit = "PV2-7")]
+        fn value(&self) -> i32 {
+            self.0
+        }
+    }
+
+    const FOUR: i32 = add_one(3);
+    assert_eq!(FOUR, 4);
+    assert_eq!(double(21), 42);
+    assert_eq!(Wrapper(7).value(), 7);
+}
+
+#[test]
+fn test_trusted_proc_macro_end_to_end_via_rustc() {
+    use std::process::Command;
+
+    let exe = std::env::current_exe().expect("current_exe");
+    let deps_dir = exe.parent().expect("deps dir");
+    let dylib = std::fs::read_dir(deps_dir)
+        .expect("read deps dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+            name.contains("provable_contracts_macros") && matches!(ext, "so" | "dylib" | "dll")
+        })
+        .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+        .expect("compiled proc-macro dylib in deps/");
+
+    let pid = std::process::id();
+    let src = std::env::temp_dir().join(format!("pv_ent_06a_trusted_{pid}.rs"));
+    let out_lib = std::env::temp_dir().join(format!("libpv_ent_06a_trusted_{pid}.rlib"));
+
+    let compile = |code: &str| {
+        std::fs::write(&src, code).expect("write fixture");
+        let mut cmd = Command::new(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into()));
+        cmd.args([
+            "--edition=2021",
+            "--crate-type=lib",
+            "-D",
+            "warnings",
+            "--extern",
+        ])
+        .arg(format!("provable_contracts_macros={}", dylib.display()))
+        .arg("-o")
+        .arg(&out_lib)
+        .arg(&src);
+        cmd.output().expect("spawn rustc")
+    };
+
+    // Valid #[trusted] compiles cleanly with -D warnings (including unsafe fn).
+    let ok = compile(
+        "#[provable_contracts_macros::trusted(reason = \"CUDA PTX FFI\", audit = \"PMAT-4812\")]\n\
+         pub unsafe fn ok_fn() -> i32 { 1 }\n",
+    );
+    assert!(
+        ok.status.success(),
+        "valid #[trusted] must compile with -D warnings: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    // Every malformed #[trusted] must fail compile with the expected diagnostic.
+    for (label, code, needle) in [
+        (
+            "empty attr",
+            "#[provable_contracts_macros::trusted]\npub fn f() {}\n",
+            "requires `reason",
+        ),
+        (
+            "empty reason",
+            "#[provable_contracts_macros::trusted(reason = \"  \", audit = \"PMAT-1\")]\npub fn f() {}\n",
+            "`reason` must not be empty",
+        ),
+        (
+            "missing audit",
+            "#[provable_contracts_macros::trusted(reason = \"ok\")]\npub fn f() {}\n",
+            "requires `audit",
+        ),
+        (
+            "invalid audit",
+            "#[provable_contracts_macros::trusted(reason = \"ok\", audit = \"todo\")]\npub fn f() {}\n",
+            "invalid `audit` id `todo`",
+        ),
+        (
+            "unknown key",
+            "#[provable_contracts_macros::trusted(reason = \"ok\", audit = \"PMAT-1\", foo = \"x\")]\npub fn f() {}\n",
+            "unknown #[trusted] argument",
+        ),
+        (
+            "non-fn item",
+            "#[provable_contracts_macros::trusted(reason = \"ok\", audit = \"PMAT-1\")]\npub struct S;\n",
+            "expected `fn`",
+        ),
+    ] {
+        let res = compile(code);
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        assert!(
+            !res.status.success() && stderr.contains(needle),
+            "{label} must fail compile containing `{needle}`, got: {stderr}"
+        );
+    }
+
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_file(&out_lib);
+}
