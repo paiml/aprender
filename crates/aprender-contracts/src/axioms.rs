@@ -161,7 +161,7 @@ impl AxiomScanner {
         let ast = syn::parse_file(source).map_err(|e| format!("parse {rel_path}: {e}"))?;
         let mut ac = AliasCollector(Vec::new()); ac.visit_file(&ast);
         let mut v = AstAxiomVisitor { crate_name, rel_path: rel_path.replace('\\', "/"), lines: source.lines().collect(), scope: Vec::new(), aliases: ac.0, entries: Vec::new() };
-        v.visit_file(&ast); v.entries.sort(); v.entries.dedup();
+        v.visit_file(&ast); v.entries.sort();
         let axiom_set_sha256 = compute_axiom_set_sha256(&v.entries);
         Ok(AxiomScanResult { entries: v.entries, axiom_set_sha256, files_scanned: 1 })
     }
@@ -175,7 +175,7 @@ impl AxiomScanner {
             let src = std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
             entries.extend(Self::scan_source(crate_name, &rel, &src)?.entries);
         }
-        entries.sort(); entries.dedup();
+        entries.sort();
         let axiom_set_sha256 = compute_axiom_set_sha256(&entries);
         Ok(AxiomScanResult { entries, axiom_set_sha256, files_scanned: files.len() })
     }

@@ -500,5 +500,12 @@ fn ple_loads_without_seed_using_gguf_hash_tables() {
     let mut bad_mul = runner.reader().metadata().clone();
     bad_mul.insert("qwen4exp.ple.layer_multipliers".into(), GGUFValue::Array(vec![GGUFValue::UInt64(1); 4]));
     assert!(init_ple_from_md(&bad_mul, runner.config(), runner.hc).unwrap_err().contains("!= 3"));
+    // FUJ-03 (#9099): omitting both layer_multipliers and qwen4exp.ple.seed defaults to seed=0 instead of crashing.
+    let mut no_seed_md = runner.reader().metadata().clone();
+    for k in ["qwen4exp.ple.layer_multipliers", "qwen4exp.ple.head_offsets", "qwen4exp.ple.seed"] { no_seed_md.remove(k); }
+    assert_eq!(init_ple_from_md(&no_seed_md, runner.config(), runner.hc).expect("missing ple.seed defaults to 0").unwrap().0.seed, 0);
+    // Corrupt non-u64 qwen4exp.ple.seed still fails closed.
+    no_seed_md.insert("qwen4exp.ple.seed".into(), GGUFValue::String("bad".into()));
+    assert!(init_ple_from_md(&no_seed_md, runner.config(), runner.hc).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
