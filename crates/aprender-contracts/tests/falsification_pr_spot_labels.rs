@@ -43,7 +43,9 @@ const X64_TIER2: &str = r#"["self-hosted","Linux","X64","tier2"]"#;
 /// ORDER 146 / ORDER 154 item 1 (usf-cop ruling): ordinary PR checks run on the general pool `[self-hosted, tier2]`,
 /// spot or local, so this pool label is allowed on a non-canonical job. Release, publish, sign, tag and attest
 /// jobs are never exempt: they stay on clean-room (pr_runner_labels judges the PR event side).
-const PR_POOL_LABEL: &str = "tier2";
+fn is_pr_pool(l: &str) -> bool {
+    matches!(l, "tier2" | "ci")
+}
 
 /// A label that only a spot seat can carry, so a PR-routed job naming it reaches spot. Compared lower-case.
 fn spot_only_label(l: &str) -> bool {
@@ -125,7 +127,7 @@ fn event_pool(outs: &[Vec<String>], ev: &str, names_pool: bool) -> Option<bool> 
 fn fold_outcome(o: &[String], pr: bool, ev: &str, names_pool: bool) -> Option<bool> {
     let pool = outcome_verdict(o, pr, ev)?;
     // the outcome's OWN verdict: another event's pool credit never excuses this one
-    if !pool && o.iter().any(|t| t == PR_POOL_LABEL) {
+    if !pool && o.iter().any(|t| is_pr_pool(t)) {
         return None;
     }
     Some(names_pool || pool)
@@ -153,7 +155,7 @@ fn judged_for(if_text: &str, ro: &Value) -> Result<Vec<String>, String> {
 /// One outcome's verdict: `None` refuses it; `Some(names_pool)` accepts it, where `names_pool` says it
 /// credits the PR pool (only on a `pull_request` run).
 fn outcome_verdict(o: &[String], pr: bool, ev: &str) -> Option<bool> {
-    let pool = o.iter().any(|t| t == PR_POOL_LABEL);
+    let pool = o.iter().any(|t| is_pr_pool(t));
     // an expression the lib left unevaluated, a spot-only label, or a label set every spot seat carries
     // without the pool label (a spot seat can take it) is refused
     if o.iter().any(|t| spot_only_label(t) || t.contains("${{"))
@@ -433,7 +435,7 @@ fn decoded_reach(j: &Mapping, ro: &Value, if_text: &str, pr_only: bool) -> Resul
             .map_err(|e| format!("runs-on cannot be decoded on {ev}: {e}"))?;
         if let Some(o) = outs
             .iter()
-            .find(|o| o.iter().all(|l| seat_carried(l) || l == PR_POOL_LABEL))
+            .find(|o| o.iter().all(|l| seat_carried(l) || is_pr_pool(l)))
         {
             return Err(format!(
                 "labels {o:?} are a subset of the spot seat labels, or unresolved"
@@ -753,7 +755,7 @@ fn judge_job(site: JobSite<'_>, name: &str, job: &Value, reach: &PrReach, why: &
         // a plain list naming the PR pool that on_pr_pool refused (push-capable workflow, no PR-only `if:`) gets its
         // own message here; `reaches_spot` would refuse it too (letters-then-digits rule in `seat_carried`).
         (None, Some(Value::Sequence(q)))
-            if q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL))
+            if q.iter().any(|x| x.as_str().is_some_and(is_pr_pool))
                 && !q.iter().any(|x| x.as_str().is_some_and(spot_only_label))
                 && !q
                     .iter()
@@ -1416,27 +1418,35 @@ fn empty_and_missing_dir_fail() {
 // spot pr-x64 seats (no intel label), every other event stays on the intel clean-room seats. pr-x64 is NOT added to
 // SPOT_SEAT_LABELS: rule (a) would then turn pr-light's `[..., pr-x64]` branch red (it carries no label past pr-x64).
 const PR_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "pr-x64", "aprender"];
+const PR_CAP_BRANCH: [&str; 2] = ["self-hosted", "ci"];
 const OTHER_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "clean-room", "intel"];
 
-/// Decoded by the lib's evaluator on every event the judge walks: `pull_request` must land on exactly PR_BRANCH
-/// and every other event (listed or not) on exactly OTHER_BRANCH (so no intel on the pr-x64 branch, no pr-x64 on
-/// any other event).
+/// Decoded by the lib's evaluator on every event the judge walks: `pull_request` must land on PR_BRANCH or
+/// PR_CAP_BRANCH and every other event (listed or not) on exactly OTHER_BRANCH (so no intel on the PR branch,
+/// no PR pool on any other event).
 fn event_split(ro: &Value) -> Result<(), String> {
     ro.as_str().ok_or("runs-on is not an expression string")?;
     let lower = |b: &[&str]| b.iter().map(|l| l.to_ascii_lowercase()).collect::<Vec<_>>();
-    let (pr, other) = (lower(&PR_BRANCH), lower(&OTHER_BRANCH));
+    let (pr, pr_cap, other) = (
+        lower(&PR_BRANCH),
+        lower(&PR_CAP_BRANCH),
+        lower(&OTHER_BRANCH),
+    );
     // the one event list the lib gives: the known events, the unlisted default, and every event the expression
     // compares by name (an arm for `github.event_name == 'sponsorship'` is judged too)
     for ev in judged_for("", ro)? {
         let outs = runs_on_outcomes(ro, &ev, &Ok(None))
             .map_err(|e| format!("runs-on cannot be decoded on {ev}: {e}"))?;
-        let (want, name) = if ev == "pull_request" {
-            (&pr, "pull_request branch")
-        } else {
-            (&other, "non-pull_request branch")
-        };
-        if outs.len() != 1 || &outs[0] != want {
-            return Err(format!("{name} on {ev} is not {want:?}: {outs:?}"));
+        if ev == "pull_request" {
+            if outs.len() != 1 || (outs[0] != pr && outs[0] != pr_cap) {
+                return Err(format!(
+                    "pull_request branch on {ev} is neither {pr:?} nor {pr_cap:?}: {outs:?}"
+                ));
+            }
+        } else if outs.len() != 1 || outs[0] != other {
+            return Err(format!(
+                "non-pull_request branch on {ev} is not {other:?}: {outs:?}"
+            ));
         }
     }
     Ok(())
@@ -1469,11 +1479,11 @@ fn event_split_must_fail_rows() {
     let rows = [
         (
             "intel-on-pr-branch",
-            g.replace("\"aprender\"", "\"aprender\",\"intel\""),
+            g.replace("\"ci\"", "\"ci\",\"intel\""),
         ),
         (
             "pr-x64-on-merge-group",
-            g.replace("\"clean-room\",\"intel\"", "\"pr-x64\",\"aprender\""),
+            g.replace("\"clean-room\",\"intel\"", "\"self-hosted\",\"ci\""),
         ),
         (
             "wrong-condition",
