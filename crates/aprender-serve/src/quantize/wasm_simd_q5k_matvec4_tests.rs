@@ -346,6 +346,25 @@ fn qmat_matvec_routes_q5_k_and_skips_iq4() {
     assert_eq!(wasm_shim::load_count(), 104);
     assert_eq!(got_lit, vec![2176.0f32; 5]);
 
+    // High-bit scale/min oracle (bits 6-7 set on scales[0..4]=0x41 and scales[4..8]=0x82):
+    // sc[0..4]=1, m[0..4]=2 -> 128*(1*5 - 0.5*2) = 512.0;
+    // sc[4..8]=3|((0x41>>6)<<4)=19, m[4..8]=4|((0x82>>6)<<4)=36 -> 128*(19*5 - 0.5*36) = 9856.0;
+    // total = 10368.0 (kills dropping either high-bit term in extract_scale_min).
+    let mut hi_sb = lit_sb;
+    hi_sb[4..8].copy_from_slice(&[0x41; 4]);
+    hi_sb[8..12].copy_from_slice(&[0x82; 4]);
+    let mut hi_w = Vec::with_capacity(5 * Q5K_SB_BYTES);
+    for _ in 0..5 {
+        hi_w.extend_from_slice(&hi_sb);
+    }
+    let qm_hi = QMat::new("test.q5k_hi", 13, &[5, cols as u64], &hi_w).unwrap();
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    wasm_shim::reset_loads();
+    let got_hi = qm_hi.matvec(&ones).unwrap();
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    assert_eq!(wasm_shim::load_count(), 104);
+    assert_eq!(got_hi, vec![10368.0f32; 5]);
+
     // Direct entry validator pins on q5k_f32_matvec4_simd_into (short w, zero cols, zero rows, bad x/out)
     let mut o1 = [0.0f32; 1];
     assert!(q5k_f32_matvec4_simd_into(&[0u8; 175], &x, (cols, 1), &mut o1).is_err());
