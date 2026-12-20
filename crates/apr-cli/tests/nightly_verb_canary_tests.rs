@@ -22,6 +22,7 @@ case "${1:-}" in
     elif [ "${FAKE_BAD_JSON:-0}" = "1" ]; then printf '{not-json\n'
     elif [ "${FAKE_NO_RUN_VERB:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["bench"],"key":"bench","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]}]}\n'
     elif [ "${FAKE_NO_GPU_VERBS:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]}]}\n'
+    elif [ "${FAKE_MISSING_BOOL_KEY:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]}]}\n'
     elif [ "${FAKE_DUP_VERBS:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]},{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]}]}\n'
     elif [ "${FAKE_NON_MODEL_SURFACE:-0}" = "1" ]; then
       cat <<'JSON'
@@ -95,7 +96,7 @@ JSON
     exit "${FAKE_UNSUP_RC:-6}" ;;
   *)
     [ "${FAKE_DRAIN_STDIN:-0}" = "1" ] && cat >/dev/null
-    if [ "${2:-}" = "--gpu" ]; then [ -n "${FAKE_PROBE_SLEEP:-}" ] && sleep "$FAKE_PROBE_SLEEP"; [ "${FAKE_PROBE_PANIC:-0}" = "1" ] && echo "thread 'main' panicked at probe.rs:1" >&2; exit "${FAKE_PROBE_RC:-14}"; fi
+    if [ "${2:-}" = "--gpu" ]; then [ -n "${FAKE_PROBE_SLEEP:-}" ] && sleep "$FAKE_PROBE_SLEEP"; [ "${FAKE_PROBE_PANIC:-0}" = "1" ] && echo "thread 'main' panicked at probe.rs:1" >&2; if [ "${FAKE_PROBE_BAD_MSG:-0}" = "1" ]; then echo "error: model file not found" >&2; else echo "GPU_OOM: model exceeds VRAM budget" >&2; fi; exit "${FAKE_PROBE_RC:-14}"; fi
     [ -n "${FAKE_VERB_RC:-}" ] && exit "$FAKE_VERB_RC"
     [ "${FAKE_POLLUTE_STDOUT:-0}" = "1" ] && echo "=== APR Run ==="
     [ "${FAKE_POLLUTE_STDERR:-0}" = "1" ] && echo "=== APR Run ===" >&2
@@ -103,6 +104,7 @@ JSON
     [ "${FAKE_FLAG_IGNORED_STDOUT:-0}" = "1" ] && echo "Flag ignored"
     [ "${FAKE_PANIC_OUT:-0}" = "1" ] && echo "thread 'main' panicked at src/main.rs:1" >&2
     [ "${FAKE_ERROR_OUT:-0}" = "1" ] && echo "error: model failed silently" >&2
+    [ "${FAKE_LOAD_FAILED_OUT:-0}" = "1" ] && echo "Model load failed"
     [ "${FAKE_EMPTY_STDOUT:-0}" = "1" ] && exit 0
     echo "[apr] ok" >&2; echo "ok"; exit 0 ;;
 esac
@@ -186,6 +188,7 @@ assert_fail_rc 1 "bad-json" "VACUOUS_SURFACE" env FAKE_BAD_JSON=1 bash "$CANARY"
 assert_fail_rc 1 "non-model-cat" "VACUOUS_SURFACE" env FAKE_NON_MODEL_SURFACE=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "missing-required-run" "MISSING_REQUIRED_VERB: run" env FAKE_NO_RUN_VERB=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "no-gpu-verbs" "NO_GPU_VERBS" env FAKE_NO_GPU_VERBS=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "missing-bool-key" "VACUOUS_SURFACE" env FAKE_MISSING_BOOL_KEY=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "dup-verbs-min2" "VACUOUS_SURFACE: verbs=1 < min=2" env FAKE_DUP_VERBS=1 bash "$CANARY" --host jetson --min-verbs 2 --model "$M" --probe-35b "$PROBE" --out "$OUT"
 printf 'oom_kill 1\n' > "$W/me"
 assert_fail_rc 1 "oom-cgroup" "OOM_KILLED" env CANARY_CGROUP_EVENTS="$W/me" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
@@ -199,8 +202,10 @@ assert_fail_rc 1 "flag-ignored" "FLAG_IGNORED" env FAKE_FLAG_IGNORED=1 bash "$CA
 assert_fail_rc 1 "flag-ignored-stdout" "FLAG_IGNORED" env FAKE_FLAG_IGNORED_STDOUT=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "panic-on-exit0" "ERROR_OR_PANIC_OUTPUT: verb=bench" env FAKE_PANIC_OUT=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "error-on-exit0" "ERROR_OR_PANIC_OUTPUT: verb=bench" env FAKE_ERROR_OUT=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "model-load-failed-exit0" "ERROR_OR_PANIC_OUTPUT: verb=bench" env FAKE_LOAD_FAILED_OUT=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "empty-stdout-exit0" "EMPTY_STDOUT: verb=bench" env FAKE_EMPTY_STDOUT=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "probe-panic" "PROBE_PANIC: verb=bench" env FAKE_PROBE_PANIC=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "probe-bad-msg" "MISSING_REFUSAL_MARKER: verb=bench" env FAKE_PROBE_BAD_MSG=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "unsup-panic" "ERROR_OR_PANIC_OUTPUT: verb=embed" env FAKE_UNSUP_PANIC=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "probe-rc5" "WRONG_EXIT_CODE: verb=bench probe_rc=5 expected=14" env FAKE_PROBE_RC=5 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "probe-rc137" "WRONG_EXIT_CODE: verb=bench probe_rc=137 expected=14" env FAKE_PROBE_RC=137 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
@@ -224,9 +229,9 @@ assert_fail_rc 1 "unreach-host" "UNREACHABLE_HOST" env CANARY_HOST_CHECK_CMD=fal
 assert_fail_rc 1 "disk-delta-51mb" "DISK_DELTA_EXCEEDED" env CANARY_DISK_FREE_KB_CMD="if [ -f '$W/d51' ]; then echo 996352; else : > '$W/d51'; echo 1048576; fi" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "vacuous-unmeasured-2v" "VACUOUS_UNMEASURED: not_measured=2 > 0" bash "$CANARY" --host jetson --model "$M" --out "$OUT"
 assert_fail_rc 1 "vacuous-unmeasured-1v" "VACUOUS_UNMEASURED: not_measured=1 > 0" env FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --model "$M" --out "$OUT"
-echo "TRAPS PASS (${TRAPS}/60)"
+echo "TRAPS PASS (${TRAPS}/63)"
 "#,
-        "TRAPS PASS (60/60)",
+        "TRAPS PASS (63/63)",
     );
 }
 
