@@ -120,6 +120,7 @@ pub mod wasm_simd_prefill_f32;
 pub mod wasm_simd_prefill_q5k_q80;
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(crate) mod wasm_simd_q40_q5k;
+pub mod wasm_simd_q4k_f32_matvec4;
 pub mod wasm_simd_q4k_matvec4;
 pub mod wasm_simd_q5k_matvec4;
 pub mod wasm_simd_q6k_matvec4;

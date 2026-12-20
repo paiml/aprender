@@ -223,7 +223,7 @@ fn imp_simd_q5k_matvec4_executes_natively_and_matches_dequantize_q5_k() {
 
 #[test]
 fn wasm_matvec4_dispatch_routes_q5k_q6k_and_rejects_other_formats_or_zero_dims() {
-    use crate::quantize::format_trait::{Q4K, Q5K, Q6K};
+    use crate::quantize::format_trait::{Q4_0Fmt, Q5K, Q6K};
     use crate::quantize::generic_matvec::{
         select_wasm_kernel, wasm_matvec4_dispatch, WasmMatvec4Kernel,
     };
@@ -237,7 +237,7 @@ fn wasm_matvec4_dispatch_routes_q5k_q6k_and_rejects_other_formats_or_zero_dims()
         select_wasm_kernel(210, QK_K, (256, 4)),
         Some(WasmMatvec4Kernel::Q6K)
     );
-    assert_eq!(select_wasm_kernel(144, QK_K, (256, 4)), None);
+    assert_eq!(select_wasm_kernel(999, QK_K, (256, 4)), None);
     assert_eq!(select_wasm_kernel(Q5K_SB_BYTES, 32, (256, 4)), None);
     assert_eq!(select_wasm_kernel(210, 32, (256, 4)), None);
     assert_eq!(select_wasm_kernel(Q5K_SB_BYTES, QK_K, (0, 4)), None);
@@ -260,7 +260,7 @@ fn wasm_matvec4_dispatch_routes_q5k_q6k_and_rejects_other_formats_or_zero_dims()
         .expect("Q6K dispatched")
         .expect("Q6K ok");
     assert_eq!(out6, vec![0.0f32; out_d]);
-    let w4 = vec![0u8; out_d * 144];
-    let mut out4 = vec![0.0f32; out_d];
-    assert!(wasm_matvec4_dispatch::<Q4K>(&w4, &act, (in_d, out_d), &mut out4).is_none());
+    let w40 = vec![0u8; out_d * 8 * 18];
+    let mut out40 = vec![99.0f32; out_d];
+    assert!(wasm_matvec4_dispatch::<Q4_0Fmt>(&w40, &act, (in_d, out_d), &mut out40).is_none());
 }

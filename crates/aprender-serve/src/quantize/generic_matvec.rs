@@ -48,6 +48,7 @@ pub type FusedDotFn = fn(&[u8], &[f32]) -> Result<f32>;
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum WasmMatvec4Kernel {
+    Q4K,
     Q5K,
     Q6K,
 }
@@ -62,6 +63,7 @@ pub(super) fn select_wasm_kernel(
         return None;
     }
     match sb {
+        super::wasm_simd_q4k_f32_matvec4::Q4K_SB_BYTES => Some(WasmMatvec4Kernel::Q4K),
         super::wasm_simd_q6k_matvec4::Q6K_SB_BYTES => Some(WasmMatvec4Kernel::Q6K),
         super::wasm_simd_q5k_matvec4::Q5K_SB_BYTES => Some(WasmMatvec4Kernel::Q5K),
         _ => None,
@@ -75,8 +77,10 @@ pub(super) fn wasm_matvec4_dispatch<F: QuantBlockFormat>(
     d: (usize, usize),
     out: &mut [f32],
 ) -> Option<Result<()>> {
+    use super::wasm_simd_q4k_f32_matvec4 as q4;
     use super::{wasm_simd_q5k_matvec4 as q5, wasm_simd_q6k_matvec4 as q6};
     match select_wasm_kernel(F::SUPERBLOCK_BYTES, F::ELEMENTS_PER_SUPERBLOCK, d)? {
+        WasmMatvec4Kernel::Q4K => Some(q4::q4k_f32_matvec4_into(w, acts, d, out)),
         WasmMatvec4Kernel::Q6K => Some(q6::fused_q6k_matvec4_into(w, acts, d.0, d.1, out)),
         WasmMatvec4Kernel::Q5K => Some(q5::fused_q5k_matvec4_into(w, acts, d.0, d.1, out)),
     }
