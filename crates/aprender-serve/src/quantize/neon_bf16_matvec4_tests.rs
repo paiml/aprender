@@ -38,7 +38,7 @@ pub(super) mod neon_shim {
         float32x4_t(core::array::from_fn(|i| b.0[i].mul_add(c.0[i], a.0[i])))
     }
     pub unsafe fn vaddvq_f32(a: float32x4_t) -> f32 {
-        a.0.iter().sum()
+        (a.0[0] + a.0[1]) + (a.0[2] + a.0[3])
     }
 }
 
