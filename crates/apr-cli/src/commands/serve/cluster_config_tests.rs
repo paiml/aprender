@@ -329,11 +329,35 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
     assert_eq!(tp2_err.exit_code_value(), 14);
     assert!(tp2_err.to_string().contains("single-device"));
 
-    // --tp 1 resolves to SingleDevice and is permitted.
+    // --tp 1 resolves to SingleDevice and is permitted EVEN on CPU-only host (gpus == 0).
     let mut tp1_cfg = crate::commands::serve::ServerConfig::default();
     tp1_cfg.tensor_parallel = Some("1".into());
+    assert_eq!(
+        enforce_single_host_topology(&tp1_cfg, 0, 40).expect("--tp 1 must pass on CPU-only host"),
+        ServeTopologyPlan::SingleDevice
+    );
     assert_eq!(
         enforce_single_host_topology(&tp1_cfg, 2, 40).expect("--tp 1 is single-device"),
         ServeTopologyPlan::SingleDevice
     );
+
+    // Malformed registry error with --tp auto MUST fail closed (exit 14), NEVER unwrap_or(0) to SingleDevice.
+    let mut tp_auto_cfg = crate::commands::serve::ServerConfig::default();
+    tp_auto_cfg.tensor_parallel = Some("auto".into());
+    let reg_err = enforce_from_registry_result(&tp_auto_cfg, Err("malformed fixture".into()))
+        .expect_err("registry error with --tp auto must fail closed with exit 14");
+    assert_eq!(reg_err.exit_code_value(), 14);
+
+    // 2-GPU registry with --tp auto drives distinct_devices() == 2 -> fails closed (exit 14) on single-device serve.
+    let reg_2gpu = trueno::registry::BackendRegistry::from_fixture_json(
+        r#"{"schema":"apr.backend-registry.v1","discovered_at_unix":1776000000,"source":"fixture","reserve_bytes":0,"reserve_basis":"test","selected":{"kind":"cuda","device_index":0,"reason":"test"},"entries":[
+            {"kind":"cuda","api":"cuda-driver","device_index":0,"device_uid":"dev-0","device_name":"GPU0","vendor":"nvidia","vendor_id":4318,"device_type":"discrete-gpu","mem_total":16000000000,"mem_free":16000000000,"mem_kind":{"kind":"discrete"},"compute_class":"sm_89","caps":[],"source":{"kind":"compiled-in"},"status":{"state":"ready"},"transport":null},
+            {"kind":"cuda","api":"cuda-driver","device_index":1,"device_uid":"dev-1","device_name":"GPU1","vendor":"nvidia","vendor_id":4318,"device_type":"discrete-gpu","mem_total":16000000000,"mem_free":16000000000,"mem_kind":{"kind":"discrete"},"compute_class":"sm_89","caps":[],"source":{"kind":"compiled-in"},"status":{"state":"ready"},"transport":null}
+        ]}"#,
+        "2gpu.json",
+    )
+    .expect("2gpu fixture");
+    let auto_2gpu = enforce_from_registry_result(&tp_auto_cfg, Ok(&reg_2gpu))
+        .expect_err("2-GPU --tp auto must fail closed (exit 14) on single-device serve");
+    assert_eq!(auto_2gpu.exit_code_value(), 14);
 }

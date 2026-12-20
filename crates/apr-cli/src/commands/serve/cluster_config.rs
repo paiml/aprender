@@ -62,10 +62,11 @@ fn resolve_tp(tp_raw: &str, available_gpus: usize) -> Result<ServeTopologyPlan> 
         CliError::InvalidInput(format!("--tp expects `auto` or integer >= 1; got {tp:?}"))
     })?;
     if n == 0 { return Err(CliError::InvalidInput("--tp must be >= 1".into())); }
+    if n == 1 { return Ok(ServeTopologyPlan::SingleDevice); }
     if n > available_gpus {
         return Err(CliError::BackendUnavailable(format!("--tp {n} requested but only {available_gpus} GPU(s) available")));
     }
-    Ok(if n == 1 { ServeTopologyPlan::SingleDevice } else { ServeTopologyPlan::LocalTensorParallel { world_size: n } })
+    Ok(ServeTopologyPlan::LocalTensorParallel { world_size: n })
 }
 
 #[rustfmt::skip]
@@ -112,40 +113,24 @@ pub fn resolve_serve_topology(
     }
 }
 
-/// Validate and enforce `--tp` / `--cluster` at the unified `serve::run` entry point
-/// before format branching (GGUF, APR, SafeTensors, Qwen3.5).
-///
-/// Fails closed with exit 4 on syntax/conflict errors and exit 14 (`BackendUnavailable`)
-/// whenever multi-GPU TP (`--tp > 1` / `--tp auto` with >1 GPU) or `--cluster` is requested
-/// on the single-device serve runtime (never silently serves single-device).
-pub fn enforce_single_host_topology(
-    config: &super::types::ServerConfig,
-    available_gpus: usize,
-    total_layers: usize,
-) -> Result<ServeTopologyPlan> {
-    if config.tensor_parallel.is_none() && config.cluster.is_none() {
-        return Ok(ServeTopologyPlan::SingleDevice);
-    }
-    let plan = resolve_serve_topology(
-        config.tensor_parallel.as_deref(),
-        config.cluster.as_deref(),
-        available_gpus,
-        total_layers,
-    )?;
+/// Validate and enforce `--tp` / `--cluster` at `serve::run` before format branching.
+#[rustfmt::skip]
+pub fn enforce_single_host_topology(config: &super::types::ServerConfig, available_gpus: usize, total_layers: usize) -> Result<ServeTopologyPlan> {
+    if config.tensor_parallel.is_none() && config.cluster.is_none() { return Ok(ServeTopologyPlan::SingleDevice); }
+    let plan = resolve_serve_topology(config.tensor_parallel.as_deref(), config.cluster.as_deref(), available_gpus, total_layers)?;
     match &plan {
         ServeTopologyPlan::SingleDevice => Ok(plan),
-        ServeTopologyPlan::LocalTensorParallel { world_size } => {
-            Err(CliError::BackendUnavailable(format!(
-                "--tp {world_size} resolved {world_size}-GPU tensor parallel, but single-device apr serve cannot execute multi-GPU TP"
-            )))
-        }
-        ServeTopologyPlan::DistributedCluster { peers, stages } => {
-            Err(CliError::BackendUnavailable(format!(
-                "--cluster resolved {} peers ({stages:?}), but single-host apr serve cannot execute distributed pipeline stages",
-                peers.len()
-            )))
-        }
+        ServeTopologyPlan::LocalTensorParallel { world_size } => Err(CliError::BackendUnavailable(format!("--tp {world_size} resolved {world_size}-GPU TP, but single-device apr serve cannot execute multi-GPU TP"))),
+        ServeTopologyPlan::DistributedCluster { peers, stages } => Err(CliError::BackendUnavailable(format!("--cluster resolved {} peers ({stages:?}), but single-host apr serve cannot execute distributed stages", peers.len()))),
     }
+}
+
+/// Entry-point topology gate called by `serve::run` with the live or injected registry result.
+#[rustfmt::skip]
+pub fn enforce_from_registry_result(config: &super::types::ServerConfig, reg: std::result::Result<&trueno::registry::BackendRegistry, String>) -> Result<ServeTopologyPlan> {
+    if config.tensor_parallel.is_none() && config.cluster.is_none() { return Ok(ServeTopologyPlan::SingleDevice); }
+    let gpus = reg.map_err(|e| CliError::BackendUnavailable(format!("backend registry unavailable: {e}")))?.distinct_devices();
+    enforce_single_host_topology(config, gpus, 64)
 }
 
 #[cfg(test)]
