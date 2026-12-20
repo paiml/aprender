@@ -1,0 +1,208 @@
+use super::{ArchConstraints, GGUFConfig, NormType, ValidatedModelConfig};
+use crate::apr::MappedAprModel;
+use crate::error::RealizarError;
+use crate::gguf::arch_registry::KNOWN_GGUF_ARCHS;
+
+fn build_minimal_apr_model(arch: &str) -> (tempfile::NamedTempFile, MappedAprModel) {
+    let meta = serde_json::json!({
+        "architecture": arch,
+        "hidden_size": 64,
+        "num_layers": 1,
+        "num_heads": 2,
+        "num_kv_heads": 2,
+        "intermediate_size": 128,
+        "max_position_embeddings": 128,
+    })
+    .to_string();
+    let meta_bytes = meta.as_bytes();
+    let meta_offset = 64u64;
+    let meta_size = meta_bytes.len() as u32;
+    let tail_offset = meta_offset + u64::from(meta_size);
+
+    let mut header = [0u8; 64];
+    header[0..4].copy_from_slice(b"APR\0");
+    header[4] = 2; // major
+    header[5] = 0; // minor
+    header[12..20].copy_from_slice(&meta_offset.to_le_bytes());
+    header[20..24].copy_from_slice(&meta_size.to_le_bytes());
+    header[24..32].copy_from_slice(&tail_offset.to_le_bytes());
+    header[32..40].copy_from_slice(&tail_offset.to_le_bytes());
+
+    let mut bytes = Vec::with_capacity(64 + meta_bytes.len());
+    bytes.extend_from_slice(&header);
+    bytes.extend_from_slice(meta_bytes);
+
+    let file = tempfile::NamedTempFile::new().expect("temp apr file");
+    std::fs::write(file.path(), &bytes).expect("write minimal apr");
+    let mapped = MappedAprModel::from_path(file.path()).expect("map minimal apr");
+    (file, mapped)
+}
+
+#[test]
+fn f_ccg_101c_from_apr_unknown_architecture_fails_closed() {
+    for unknown in [
+        "unknown_frontier_v99",
+        "",
+        "ForCausalLM",
+        " llama",
+        "llama ",
+        "\tllama",
+        "\nllama",
+    ] {
+        let (_tmp, apr) = build_minimal_apr_model(unknown);
+        let expected_reason = format!(
+            "Unsupported APR architecture '{unknown}': not registered in contracts/arch-constraints-v1.yaml"
+        );
+
+        let raw_err = GGUFConfig::from_apr(&apr, 128)
+            .expect_err("GGUFConfig::from_apr must refuse unknown architecture");
+        match raw_err {
+            RealizarError::UnsupportedOperation { operation, reason } => {
+                assert_eq!(operation, "load_apr_architecture", "{unknown:?}");
+                assert_eq!(reason, expected_reason, "{unknown:?}");
+            },
+            other => panic!("expected UnsupportedOperation for {unknown:?}, got {other:?}"),
+        }
+
+        let val_err = ValidatedModelConfig::from_apr(&apr, 128)
+            .expect_err("ValidatedModelConfig::from_apr must refuse unknown architecture");
+        match val_err {
+            RealizarError::UnsupportedOperation { operation, reason } => {
+                assert_eq!(operation, "load_apr_architecture", "{unknown:?}");
+                assert_eq!(reason, expected_reason, "{unknown:?}");
+            },
+            other => panic!("expected UnsupportedOperation for {unknown:?}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn f_ccg_101c_from_apr_all_registry_architectures_load() {
+    assert!(
+        KNOWN_GGUF_ARCHS.len() >= 60,
+        "expected full contract registry"
+    );
+    for &arch in KNOWN_GGUF_ARCHS {
+        let (_tmp, apr) = build_minimal_apr_model(arch);
+        let cfg = GGUFConfig::from_apr(&apr, 128)
+            .unwrap_or_else(|e| panic!("registered APR architecture {arch:?} must load: {e}"));
+        let expected = ArchConstraints::from_architecture(arch);
+        assert_eq!(cfg.architecture, arch);
+        assert_eq!(cfg.constraints, expected, "{arch}");
+        assert_eq!(
+            cfg.eps.to_bits(),
+            expected.default_eps.to_bits(),
+            "{arch} default_eps"
+        );
+        if expected.default_eps >= 1e-10 {
+            let validated = ValidatedModelConfig::from_apr(&apr, 128)
+                .unwrap_or_else(|e| panic!("validated APR architecture {arch:?} must load: {e}"));
+            assert_eq!(validated.architecture(), arch);
+            assert_eq!(validated.config().constraints, expected, "{arch}");
+        }
+    }
+}
+
+#[test]
+fn f_ccg_101c_from_apr_normalizes_case_and_hf_class_names() {
+    let cases = [
+        (
+            "LLaMA",
+            "llama",
+            NormType::RmsNorm,
+            false,
+            1e-5_f32,
+            10_000.0_f32,
+        ),
+        (
+            "Qwen2",
+            "qwen2",
+            NormType::RmsNorm,
+            true,
+            1e-6_f32,
+            1_000_000.0_f32,
+        ),
+        (
+            "LlamaForCausalLM",
+            "llama",
+            NormType::RmsNorm,
+            false,
+            1e-5_f32,
+            10_000.0_f32,
+        ),
+        (
+            "LLAMAFORCAUSALLM",
+            "llama",
+            NormType::RmsNorm,
+            false,
+            1e-5_f32,
+            10_000.0_f32,
+        ),
+        (
+            "Qwen2ForCausalLM",
+            "qwen2",
+            NormType::RmsNorm,
+            true,
+            1e-6_f32,
+            1_000_000.0_f32,
+        ),
+        (
+            "Gemma2ForCausalLM",
+            "gemma2",
+            NormType::RmsNorm,
+            false,
+            1e-6_f32,
+            10_000.0_f32,
+        ),
+        (
+            "T5ForConditionalGeneration",
+            "t5",
+            NormType::LayerNorm,
+            false,
+            1e-6_f32,
+            10_000.0_f32,
+        ),
+        (
+            "GPT2LMHeadModel",
+            "gpt2",
+            NormType::LayerNorm,
+            true,
+            1e-5_f32,
+            10_000.0_f32,
+        ),
+        (
+            "BertForMaskedLM",
+            "bert",
+            NormType::LayerNorm,
+            true,
+            1e-12_f32,
+            10_000.0_f32,
+        ),
+    ];
+
+    for (raw, canonical, norm, has_bias, eps, rope_theta) in cases {
+        let (_tmp, apr) = build_minimal_apr_model(raw);
+        let cfg = GGUFConfig::from_apr(&apr, 128)
+            .unwrap_or_else(|e| panic!("APR architecture {raw:?} must load: {e}"));
+        assert_eq!(cfg.architecture, canonical, "{raw} stored architecture");
+        assert_eq!(
+            cfg.constraints,
+            ArchConstraints::from_architecture(canonical),
+            "{raw}"
+        );
+        assert_eq!(cfg.constraints.norm_type, norm, "{raw}");
+        assert_eq!(cfg.constraints.has_bias, has_bias, "{raw}");
+        assert_eq!(cfg.eps.to_bits(), eps.to_bits(), "{raw} eps");
+        assert_eq!(
+            cfg.rope_theta.to_bits(),
+            rope_theta.to_bits(),
+            "{raw} rope_theta"
+        );
+        if eps >= 1e-10 {
+            let validated = ValidatedModelConfig::from_apr(&apr, 128)
+                .unwrap_or_else(|e| panic!("validated APR architecture {raw:?} must load: {e}"));
+            assert_eq!(validated.architecture(), canonical, "{raw}");
+            assert_eq!(validated.config().constraints, cfg.constraints, "{raw}");
+        }
+    }
+}

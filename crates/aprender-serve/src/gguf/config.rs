@@ -539,30 +539,39 @@ impl GGUFConfig {
                 "C-03: APR model missing 'intermediate_size' metadata".into(),
             )
         })?;
-        let constraints = ArchConstraints::from_architecture(&architecture);
+        let contract_arch = normalize_apr_architecture(&architecture);
+        // CCG-1.1b1: fail fast on unknown APR architecture instead of silent LLaMA fallback.
+        let constraints = ArchConstraints::try_from_architecture(&contract_arch).ok_or_else(|| {
+            RealizarError::UnsupportedOperation {
+                operation: "load_apr_architecture".to_string(),
+                reason: format!(
+                    "Unsupported APR architecture '{architecture}': not registered in contracts/arch-constraints-v1.yaml"
+                ),
+            }
+        })?;
         let eps = apr.metadata.rms_norm_eps.unwrap_or(constraints.default_eps);
         // C-02: rope_theta from metadata, or architecture-specific default
         let rope_theta = apr
             .metadata
             .rope_theta
-            .unwrap_or_else(|| default_rope_theta_for_architecture(&architecture));
+            .unwrap_or_else(|| default_rope_theta_for_architecture(&contract_arch));
         // GH-329: Read from APR metadata, infer from architecture when absent
         let rope_type = apr
             .metadata
             .rope_type
-            .unwrap_or_else(|| infer_rope_type(&architecture));
+            .unwrap_or_else(|| infer_rope_type(&contract_arch));
         let context_length = apr.metadata.max_position_embeddings.unwrap_or(0);
         // GH-330: EOS from APR metadata, with architecture contract fallback.
         // OBLIG-SPECIAL-TOKEN-WITHIN-VOCAB (PMAT-908): only fall back to the
         // architecture default when it is a reachable logit (< vocab_size); a
         // small-vocab model must not inherit a large arch-default eos.
         let eos_token_id = apr.metadata.get_embedded_eos_token_id().or_else(|| {
-            default_eos_for_architecture(&architecture).filter(|&id| (id as usize) < vocab_size)
+            default_eos_for_architecture(&contract_arch).filter(|&id| (id as usize) < vocab_size)
         });
         let bos_token_id = apr.metadata.get_embedded_bos_token_id();
 
         Ok(Self {
-            architecture,
+            architecture: contract_arch,
             constraints,
             vocab_size,
             hidden_dim,
@@ -1518,6 +1527,30 @@ mod qwen3moe_rope_theta_tests {
 #[path = "arch_constraints_qwen4_tests.rs"]
 mod arch_constraints_qwen4_tests;
 
+/// Normalize an APR metadata architecture string to its canonical lowercase contract key.
+///
+/// Matches `apr_transformer/embedding.rs` case-insensitivity and strips HuggingFace
+/// class-name suffixes (`forcausallm`, `forconditionalgeneration`, `lmheadmodel`,
+/// `formaskedlm`) after lowercasing, while preserving leading/trailing whitespace so
+/// malformed names fail closed. Does not alias distinct architecture families.
+fn normalize_apr_architecture(raw: &str) -> String {
+    if raw.is_empty() || raw.trim() != raw {
+        return raw.to_string();
+    }
+    let lower = raw.to_ascii_lowercase();
+    lower
+        .strip_suffix("forcausallm")
+        .or_else(|| lower.strip_suffix("forconditionalgeneration"))
+        .or_else(|| lower.strip_suffix("lmheadmodel"))
+        .or_else(|| lower.strip_suffix("formaskedlm"))
+        .unwrap_or(&lower)
+        .to_string()
+}
+
 #[cfg(test)]
 #[path = "unknown_arch_fail_fast_tests.rs"]
 mod unknown_arch_fail_fast_tests;
+
+#[cfg(test)]
+#[path = "apr_arch_fail_fast_tests.rs"]
+mod apr_arch_fail_fast_tests;
