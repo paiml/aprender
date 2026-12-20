@@ -217,19 +217,21 @@ impl ModelFetcher {
         }
     }
 
-    /// Save cache manifest to disk (GH-162 fix).
-    ///
-    /// Uses atomic write (temp file + rename) to prevent corruption if
-    /// the process crashes mid-write.
-    fn save_manifest(&self) {
+    /// Save cache manifest to disk (GH-162 fix), propagating I/O or serialization errors.
+    fn save_manifest_checked(&self) -> Result<()> {
         let manifest_path = self.cache_dir.join("manifest.json");
         let tmp_path = self.cache_dir.join("manifest.json.tmp");
         let entries: Vec<&CacheEntry> = self.cache.list();
-        if let Ok(data) = serde_json::to_string_pretty(&entries) {
-            if std::fs::write(&tmp_path, &data).is_ok() {
-                let _ = std::fs::rename(&tmp_path, &manifest_path);
-            }
-        }
+        let data = serde_json::to_string_pretty(&entries).map_err(|e| {
+            PachaError::Io(std::io::Error::other(format!("manifest serialize: {e}")))
+        })?;
+        std::fs::write(&tmp_path, &data)?;
+        std::fs::rename(&tmp_path, &manifest_path)?;
+        Ok(())
+    }
+
+    fn save_manifest(&self) {
+        let _ = self.save_manifest_checked();
     }
 
     /// Create a fetcher with a specific cache directory
@@ -431,22 +433,41 @@ impl ModelFetcher {
         Ok(!versions.is_empty())
     }
 
-    /// Remove only manifest record(s) whose stored path equals `path` (never deletes siblings).
-    pub fn remove_entry_by_path(&mut self, path: &Path) -> bool {
+    /// Remove only manifest record(s) whose stored path matches `path` (never deletes siblings).
+    ///
+    /// Normalizes via canonicalization (falling back to canonical parent + file name when `path`
+    /// has already been unlinked) and propagates manifest persistence errors.
+    pub fn remove_entry_by_path(&mut self, path: &Path) -> Result<bool> {
         let doomed: Vec<(String, String)> = self
             .cache
             .list()
             .into_iter()
-            .filter(|e| e.path == path)
+            .filter(|e| Self::paths_match(&e.path, path))
             .map(|e| (e.name.clone(), e.version.clone()))
             .collect();
         for (name, version) in &doomed {
             self.cache.remove(name, version);
         }
         if !doomed.is_empty() {
-            self.save_manifest();
+            self.save_manifest_checked()?;
         }
-        !doomed.is_empty()
+        Ok(!doomed.is_empty())
+    }
+
+    fn paths_match(a: &Path, b: &Path) -> bool {
+        if a == b {
+            return true;
+        }
+        if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            return ca == cb;
+        }
+        matches!(
+            (
+                a.parent().and_then(|p| std::fs::canonicalize(p).ok()),
+                b.parent().and_then(|p| std::fs::canonicalize(p).ok()),
+            ),
+            (Some(pa), Some(pb)) if pa == pb && a.file_name() == b.file_name()
+        )
     }
 
     /// Record a model file already on disk under `name` (aprender#7481: `org/repo` for an

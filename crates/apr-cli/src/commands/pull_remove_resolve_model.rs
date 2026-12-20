@@ -86,7 +86,9 @@ pub(crate) fn remove_in_cache_dir(cache_dir: &Path, model_ref: &str, json: bool)
         None => None,
     };
     if let Some(path) = removed_path {
-        fetcher.remove_entry_by_path(&path);
+        let _record_dropped = fetcher
+            .remove_entry_by_path(&path)
+            .map_err(|e| CliError::ValidationFailed(format!("Failed to update model manifest: {e}")))?;
         if let Some(out) = remove_stdout(model_ref, true, json) {
             println!("{out}");
             if !json {
