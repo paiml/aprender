@@ -229,16 +229,16 @@ impl<'a> QMat<'a> {
             ));
         }
         let mut out = vec![0.0; self.rows];
-        if self.dtype == Dtype::Q4K {
-            fused_q4k_parallel_matvec_f32_into(self.bytes, x, self.cols, self.rows, &mut out)
-                .map_err(|e| format!("{}: {e}", self.name))?;
-            return Ok(out);
-        }
         #[cfg(any(test, target_arch = "aarch64"))]
         if Self::neon_iq4_enabled() {
             if let Some(res) = self.matvec_neon_iq4(x, &mut out) {
                 return res.map(|()| out);
             }
+        }
+        if self.dtype == Dtype::Q4K {
+            fused_q4k_parallel_matvec_f32_into(self.bytes, x, self.cols, self.rows, &mut out)
+                .map_err(|e| format!("{}: {e}", self.name))?;
+            return Ok(out);
         }
         #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
         if let Some(res) = self.matvec_wasm(x, &mut out) {
