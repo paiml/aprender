@@ -144,10 +144,10 @@ impl ArchConstraints {
         from_architecture_generated(arch)
     }
 
-    /// Strict GGUF contract lookup (CCG-1.1a): returns `None` for any GGUF
-    /// `general.architecture` not registered in `contracts/arch-constraints-v1.yaml`
-    /// (`GGUFConfig::from_gguf` / `GGUFTransformer::from_gguf`; `from_apr` and
-    /// `from_safetensors_config` use `from_architecture` separately).
+    /// Strict contract lookup (CCG-1.1a/b): returns `None` for any architecture not
+    /// registered in `contracts/arch-constraints-v1.yaml` (enforced across
+    /// `GGUFConfig::from_gguf`, `GGUFConfig::from_apr`, and
+    /// `ValidatedModelConfig::from_safetensors_config`).
     #[must_use]
     pub fn try_from_architecture(arch: &str) -> Option<Self> {
         if super::arch_registry::is_known_gguf_architecture(arch) {
@@ -539,7 +539,15 @@ impl GGUFConfig {
                 "C-03: APR model missing 'intermediate_size' metadata".into(),
             )
         })?;
-        let constraints = ArchConstraints::from_architecture(&architecture);
+        // CCG-1.1b: fail fast on unknown APR architecture instead of silent LLaMA fallback.
+        let constraints = ArchConstraints::try_from_architecture(&architecture).ok_or_else(|| {
+            RealizarError::UnsupportedOperation {
+                operation: "load_apr_architecture".to_string(),
+                reason: format!(
+                    "Unsupported APR architecture '{architecture}': not registered in contracts/arch-constraints-v1.yaml"
+                ),
+            }
+        })?;
         let eps = apr.metadata.rms_norm_eps.unwrap_or(constraints.default_eps);
         // C-02: rope_theta from metadata, or architecture-specific default
         let rope_theta = apr
@@ -965,12 +973,26 @@ impl ValidatedModelConfig {
             })?;
         let intermediate_dim = config.intermediate_size.unwrap_or(hidden_dim * 4);
         let context_length = config.max_position_embeddings.unwrap_or(0);
-        let architecture = config.architecture();
+        // CCG-1.1b: prefer canonical model_type slug over HF class name, and fail fast on
+        // unknown architecture instead of silently falling back to LLaMA defaults.
+        let architecture = config
+            .model_type
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| config.architecture());
+        let constraints = ArchConstraints::try_from_architecture(&architecture).ok_or_else(|| {
+            RealizarError::UnsupportedOperation {
+                operation: "load_safetensors_architecture".to_string(),
+                reason: format!(
+                    "Unsupported SafeTensors architecture '{architecture}': not registered in contracts/arch-constraints-v1.yaml"
+                ),
+            }
+        })?;
         let rope_theta = config
             .rope_theta
             .unwrap_or_else(|| default_rope_theta_for_architecture(&architecture));
-        let eps = config.rms_norm_eps.unwrap_or(1e-6);
-        let constraints = ArchConstraints::from_architecture(&architecture);
+        let eps = config.rms_norm_eps.unwrap_or(constraints.default_eps);
 
         let rope_type = infer_rope_type(&architecture);
         let raw = GGUFConfig {
@@ -1521,3 +1543,7 @@ mod arch_constraints_qwen4_tests;
 #[cfg(test)]
 #[path = "unknown_arch_fail_fast_tests.rs"]
 mod unknown_arch_fail_fast_tests;
+
+#[cfg(test)]
+#[path = "apr_safetensors_arch_fail_fast_tests.rs"]
+mod apr_safetensors_arch_fail_fast_tests;
