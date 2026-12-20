@@ -1,18 +1,14 @@
 //! Local model-invocation gate and sealed [`InvocationToken`] (`UMD-01a`).
-use std::path::{Path, PathBuf};
-
 use crate::commands::model_header;
 use crate::error::{CliError, Result};
+use std::path::{Path, PathBuf};
 
 pub const DISCRETE_VRAM_RESERVE_NUM: u64 = 15;
 pub const UMA_RESERVE_NUM: u64 = 25;
-
 #[derive(Debug)]
 pub struct InvocationToken(());
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryBudget(pub &'static str, pub u64, pub bool);
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvocationContext {
     pub path: PathBuf,
@@ -20,18 +16,21 @@ pub struct InvocationContext {
     pub architecture: String,
     pub banner: String,
 }
+type OpenOut = (InvocationContext, InvocationToken);
 
 /// Discover `*-NNNNN-of-MMMMM.gguf` sibling shards; fail closed naming the missing shard.
 pub fn discover_split_shards(path: &Path) -> Result<Vec<PathBuf>> {
     let f = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let (stem, ext) = match f.rsplit_once('.') {
-        Some((s, e)) if e.eq_ignore_ascii_case("gguf") => (s, e),
-        _ => return Ok(vec![path.into()]),
-    };
-    let Some((x, o)) = stem.rsplit_once("-of-") else {
+    let Some((stem, ext)) = f
+        .rsplit_once('.')
+        .filter(|(_, e)| e.eq_ignore_ascii_case("gguf"))
+    else {
         return Ok(vec![path.into()]);
     };
-    let Some((base, i)) = x.rsplit_once('-') else {
+    let Some(((base, i), o)) = stem
+        .rsplit_once("-of-")
+        .and_then(|(x, o)| Some((x.rsplit_once('-')?, o)))
+    else {
         return Ok(vec![path.into()]);
     };
     let (idx, tot) = (i.parse::<u32>().unwrap_or(0), o.parse::<u32>().unwrap_or(0));
@@ -76,10 +75,8 @@ pub fn parse_vram_budget_mib(raw: &str) -> Result<(MemoryBudget, bool)> {
     let mib = raw.parse::<u64>().map_err(|_| {
         CliError::BackendUnavailable(format!("invalid APR_VRAM_BUDGET_MIB={raw:?}"))
     })?;
-    Ok((
-        MemoryBudget("gpu", mib.saturating_mul(1 << 20), false),
-        true,
-    ))
+    let b = MemoryBudget("gpu", mib.saturating_mul(1 << 20), false);
+    Ok((b, true))
 }
 
 /// Resolve live memory budget from `APR_VRAM_BUDGET_MIB` (GPU gate when set, CPU when unset).
@@ -93,35 +90,38 @@ pub fn live_budget_from_env() -> Result<(MemoryBudget, bool)> {
     }
 }
 
-/// Validate a local model path, probe GGUF header without `MAP_POPULATE`, check memory budget,
-/// and mint a sealed [`InvocationToken`].
-pub fn open_local_invocation(
-    path: &Path,
-    b: MemoryBudget,
-    gpu: bool,
-) -> Result<(InvocationContext, InvocationToken)> {
-    if !path.exists() {
-        return Err(CliError::FileNotFound(path.to_path_buf()));
-    }
-    let shards = discover_split_shards(path)?;
-    let is_gguf = model_header::read_prefix(path, 4).ok().as_deref() == Some(b"GGUF".as_slice());
-    let arch = if is_gguf {
-        model_header::gguf_arch_and_tensors(path)
-            .ok_or_else(|| CliError::InvalidModelFile {
+fn is_bare_hf_repo(p: &Path) -> bool {
+    p.to_str().is_some_and(|s| {
+        s.contains('/') && !s.starts_with(['/', '.']) && !s.to_ascii_lowercase().ends_with(".gguf")
+    })
+}
+
+fn open_invocation(p: &Path, b: MemoryBudget, gpu: bool, remote: bool) -> Result<OpenOut> {
+    let (shards, arch, bytes) = if p.exists() {
+        let shards = discover_split_shards(p)?;
+        let is_gguf = model_header::read_prefix(p, 4).ok().as_deref() == Some(b"GGUF".as_slice());
+        let arch = if !is_gguf {
+            "unknown".into()
+        } else {
+            let err = || CliError::InvalidModelFile {
                 format: "GGUF",
-                message: format!("{}: corrupt GGUF header", path.display()),
-            })?
-            .0
+                message: format!("{}: corrupt GGUF header", p.display()),
+            };
+            model_header::gguf_arch_and_tensors(p).ok_or_else(err)?.0
+        };
+        let bytes = shards
+            .iter()
+            .map(|s| Ok(std::fs::metadata(s)?.len()))
+            .sum::<Result<u64>>()?;
+        (shards, arch, bytes)
+    } else if remote && is_bare_hf_repo(p) {
+        (vec![], "unknown".into(), 0)
     } else {
-        "unknown".into()
+        return Err(CliError::FileNotFound(p.to_path_buf()));
     };
-    let bytes: u64 = shards
-        .iter()
-        .map(|s| Ok(std::fs::metadata(s)?.len()))
-        .sum::<Result<_>>()?;
     let (_, _, banner) = compute_placement(&arch, bytes, b, gpu)?;
     let ctx = InvocationContext {
-        path: path.to_path_buf(),
+        path: p.into(),
         shards,
         architecture: arch,
         banner,
@@ -129,18 +129,14 @@ pub fn open_local_invocation(
     Ok((ctx, InvocationToken(())))
 }
 
-/// Gate `--no-weights` invocations: local paths go through [`open_local_invocation`]; bare repo IDs
-/// that do not exist on disk still pass [`compute_placement`] before minting [`InvocationToken`].
-pub fn open_no_weights_invocation(
-    path: &Path,
-    b: MemoryBudget,
-    gpu: bool,
-) -> Result<InvocationToken> {
-    if path.exists() {
-        return open_local_invocation(path, b, gpu).map(|(_, tok)| tok);
-    }
-    compute_placement("unknown", 0, b, gpu)?;
-    Ok(InvocationToken(()))
+/// Validate a local model path, probe GGUF header, check memory budget, and mint [`InvocationToken`].
+pub fn open_local_invocation(p: &Path, b: MemoryBudget, gpu: bool) -> Result<OpenOut> {
+    open_invocation(p, b, gpu, false)
+}
+
+/// Gate `--no-weights`: local paths and bare HF `org/repo` IDs go through the single mint site.
+pub fn open_no_weights_invocation(p: &Path, b: MemoryBudget, gpu: bool) -> Result<InvocationToken> {
+    open_invocation(p, b, gpu, true).map(|(_, tok)| tok)
 }
 
 #[cfg(test)]

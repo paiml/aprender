@@ -179,12 +179,28 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
         "live `apr inspect --no-weights` must fail closed on missing shard 2, got: {nw_err}"
     );
 
-    // Case-insensitive .GGUF split shard with missing shard 2 must fail closed (exit 3)
+    // Case-insensitive .GGUF split shard fails closed; non-.gguf split name passes through
     let upper1 = dir.path().join("m-00001-of-00002.GGUF");
     fs::write(&upper1, minimal_gguf_bytes("qwen4exp")).expect("write upper1");
     let upper_err = discover_split_shards(&upper1).unwrap_err();
     assert_eq!(upper_err.exit_code_value(), 3);
     assert!(upper_err.to_string().contains("00002-of-00002.GGUF"));
+
+    let st1 = dir.path().join("m-00001-of-00002.safetensors");
+    fs::write(&st1, b"st").expect("write st1");
+    assert_eq!(discover_split_shards(&st1).expect("non-gguf ok"), vec![st1]);
+
+    // open_no_weights_invocation still rejects missing local paths (no nonexistent-path bypass)
+    assert_eq!(
+        open_no_weights_invocation(
+            &dir.path().join("missing.gguf"),
+            MemoryBudget("cpu", u64::MAX, false),
+            false,
+        )
+        .unwrap_err()
+        .exit_code_value(),
+        3
+    );
 
     // Corrupt GGUF header must fail closed with InvalidModelFile (exit 4) instead of "unknown"
     let corrupt = dir.path().join("corrupt.gguf");
@@ -248,6 +264,12 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
             "InvocationToken must have no trait/inherent impl block: {t}"
         );
     }
+    // Single mint site: `InvocationToken(` appears ONLY in struct def + 1 mint expression
+    assert_eq!(
+        src.matches("InvocationToken(").count(),
+        2,
+        "InvocationToken must have exactly 1 struct definition and 1 mint site"
+    );
 
     // Invalid APR_VRAM_BUDGET_MIB forms must fail closed (exit 14), never fall back to CPU
     for bad in ["8G", " 8192", "8192MiB", "-1"] {
