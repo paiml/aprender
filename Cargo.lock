@@ -1010,6 +1010,7 @@ version = "0.82.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-contracts",
+ "aprender-present-core",
  "aprender-present-yaml",
  "aprender-viz",
  "clap",
