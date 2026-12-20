@@ -123,21 +123,29 @@ fn check_workgroup_attr(toks: &[String], i: usize) -> Result<(), String> {
 }
 
 #[rustfmt::skip]
+fn flush_pending_compute(pending_compute: &mut bool, pending_wg: &mut bool, out: &mut Vec<String>) {
+    if *pending_compute && !*pending_wg { out.push("@compute entry point missing `@workgroup_size(...)`".to_string()); }
+    *pending_compute = false;
+    *pending_wg = false;
+}
+
+#[rustfmt::skip]
 fn inspect_tokens(toks: &[String]) -> Vec<String> {
-    let (mut violations, mut has_compute, mut wg_count) = (Vec::new(), false, 0usize);
+    let (mut violations, mut compute_count, mut pending_compute, mut pending_wg) = (Vec::new(), 0usize, false, false);
     for i in 0..toks.len() {
         let next = toks.get(i + 1).map(String::as_str);
-        if toks[i] == "@" && next == Some("compute") {
-            has_compute = true;
-        } else if toks[i] == "@" && next == Some("workgroup_size") {
-            wg_count += 1;
+        if toks[i] == "@" && next == Some("compute") { compute_count += 1; pending_compute = true; }
+        if toks[i] == "@" && next == Some("workgroup_size") {
+            pending_wg = true;
             if let Err(e) = check_workgroup_attr(toks, i) { violations.push(e); }
-        } else if toks[i] == "loop" && next == Some("{") {
-            violations.push("unbounded WGSL `loop {` statement is not permitted".to_string());
+        }
+        if toks[i] == "fn" { flush_pending_compute(&mut pending_compute, &mut pending_wg, &mut violations); }
+        if toks[i] == "loop" && matches!(next, Some("{" | "@")) {
+            violations.push("unbounded WGSL `loop` statement is not permitted".to_string());
         }
     }
-    if !has_compute { violations.push("WGSL shader must declare at least one `@compute` entry point".to_string()); }
-    if wg_count == 0 { violations.push("WGSL shader must declare at least one `@workgroup_size(...)`".to_string()); }
+    flush_pending_compute(&mut pending_compute, &mut pending_wg, &mut violations);
+    if compute_count == 0 { violations.push("WGSL shader must declare at least one `@compute` entry point".to_string()); }
     violations
 }
 

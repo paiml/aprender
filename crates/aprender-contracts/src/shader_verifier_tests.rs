@@ -37,6 +37,10 @@ fn valid_wgsl_shaders_and_exact_webgpu_boundaries_pass() {
             "@compute @workgroup_size(4, 4, 16) fn m() {}",
         ),
         (
+            "reversed attr order and helper fn",
+            "@workgroup_size(64) @compute fn m() {} fn helper() {}",
+        ),
+        (
             "loop inside comment allowed",
             "@compute @workgroup_size(1) fn m() { // loop {\n /* loop { */ }",
         ),
@@ -83,12 +87,22 @@ fn invalid_bytes_comments_bounds_and_unbounded_loops_fail_with_exact_reasons() {
         (
             "missing @workgroup_size",
             "@compute fn m() {}",
-            "at least one `@workgroup_size(...)`",
+            "@compute entry point missing `@workgroup_size(...)`",
         ),
         (
             "nested commented @workgroup_size ignored",
             "@compute /* /* inner */ @workgroup_size(64) */ fn m() {}",
-            "at least one `@workgroup_size(...)`",
+            "@compute entry point missing `@workgroup_size(...)`",
+        ),
+        (
+            "second @compute missing @workgroup_size (first has none)",
+            "@compute fn a() {} @compute @workgroup_size(64) fn b() {}",
+            "@compute entry point missing `@workgroup_size(...)`",
+        ),
+        (
+            "second @compute missing @workgroup_size (second has none)",
+            "@compute @workgroup_size(64) fn a() {} @compute fn b() {}",
+            "@compute entry point missing `@workgroup_size(...)`",
         ),
         (
             "malformed missing lparen",
@@ -178,12 +192,17 @@ fn invalid_bytes_comments_bounds_and_unbounded_loops_fail_with_exact_reasons() {
         (
             "unbounded loop {",
             "@compute @workgroup_size(64) fn m() { loop { } }",
-            "unbounded WGSL `loop {` statement is not permitted",
+            "unbounded WGSL `loop` statement is not permitted",
         ),
         (
             "unbounded loop with comment before brace",
             "@compute @workgroup_size(64) fn m() { loop /* c */ { } }",
-            "unbounded WGSL `loop {` statement is not permitted",
+            "unbounded WGSL `loop` statement is not permitted",
+        ),
+        (
+            "unbounded loop with attribute before brace",
+            "@compute @workgroup_size(64) fn m() { loop @diagnostic(off, derivative_uniformity) { } }",
+            "unbounded WGSL `loop` statement is not permitted",
         ),
     ] {
         let r = verify_wgsl_shader(src);
