@@ -173,3 +173,108 @@ fn layer_norm_gpu_call_site_uses_typed_plan_and_records_graph_launch() {
     ];
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn use_fused_residual_rmsnorm_decode_enforces_ampere_to_hopper_and_env_gates() {
+    assert!(!use_fused_residual_rmsnorm_decode(Some(70), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(75), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(79), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(80), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(86), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(89), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(90), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(99), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(100), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(120), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(None, false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(89), true, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(89), false, true));
+
+    assert!(should_fuse_res1_ffn_norm_from_env(Some(89), None, None));
+    assert!(should_fuse_res1_ffn_norm_from_env(
+        Some(89),
+        Some("0"),
+        Some("0")
+    ));
+    assert!(!should_fuse_res1_ffn_norm_from_env(
+        Some(89),
+        Some("1"),
+        None
+    ));
+    assert!(!should_fuse_res1_ffn_norm_from_env(
+        Some(89),
+        None,
+        Some("1")
+    ));
+    assert!(!should_fuse_res1_ffn_norm_from_env(
+        Some(89),
+        Some("1"),
+        Some("1")
+    ));
+    assert!(!should_fuse_res1_ffn_norm_from_env(Some(100), None, None));
+}
+
+#[test]
+fn preload_and_env_gate_call_sites_match_cache_key_verbatim() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let clean = |s: &str| -> Vec<String> {
+        s.lines()
+            .map(|l| l.split("//").next().unwrap_or("").trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    };
+
+    let dispatch_src =
+        std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/gemv_dispatch.rs"))
+            .expect("read gemv_dispatch.rs");
+    let gate_start = dispatch_src
+        .find("pub(crate) fn should_fuse_res1_ffn_norm(&self) -> bool {")
+        .expect("should_fuse_res1_ffn_norm present");
+    let gate_end = dispatch_src[gate_start..]
+        .find("\n    }\n")
+        .expect("should_fuse_res1_ffn_norm end");
+    assert_eq!(
+        clean(&dispatch_src[gate_start..gate_start + gate_end]),
+        vec![
+            "pub(crate) fn should_fuse_res1_ffn_norm(&self) -> bool {",
+            "static CORRECTNESS: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();",
+            "static CPU_NORM: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();",
+            "let correctness = CORRECTNESS.get_or_init(|| std::env::var(\"CORRECTNESS_MODE\").ok());",
+            "let cpu_norm = CPU_NORM.get_or_init(|| std::env::var(\"CPU_RMSNORM\").ok());",
+            "crate::fused_residual_rmsnorm_plan::should_fuse_res1_ffn_norm_from_env(",
+            "self.gpu_profile.detected_cc,",
+            "correctness.as_deref(),",
+            "cpu_norm.as_deref(),",
+            ")",
+        ]
+    );
+
+    let preload_src =
+        std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/modules_utilities.rs"))
+            .expect("read modules_utilities.rs");
+    let pre_start = preload_src
+        .find("if self.should_fuse_res1_ffn_norm() {")
+        .expect("preload gate present");
+    let pre_end = preload_src[pre_start..]
+        .find("\n    }\n")
+        .expect("preload fn end");
+    assert_eq!(
+        clean(&preload_src[pre_start..pre_start + pre_end]),
+        vec![
+            "if self.should_fuse_res1_ffn_norm() {",
+            "let fused_key = format!(",
+            "\"batched_fused_residual_rmsnorm_{}_{}\",",
+            "hidden_dim,",
+            "Self::f32_bits_tag(epsilon)",
+            ");",
+            "let kernel_type = KernelType::BatchedFusedResidualRmsNorm {",
+            "hidden_size: hidden_dim,",
+            "batch_size: 1,",
+            "epsilon,",
+            "};",
+            "self.ensure_kernel_module(&fused_key, &kernel_type)?;",
+            "}",
+            "Ok(())",
+        ]
+    );
+}

@@ -85,6 +85,41 @@ pub fn maybe_record_launch<E>(
     Ok(())
 }
 
+/// Minimum CUDA compute capability (Ampere `sm_80`) eligible for fused
+/// `Residual1 + pre-FFN RmsNorm` workspace decode.
+pub(crate) const AMPERE_MIN_CC: u32 = 80;
+
+/// Returns `true` for Ampere/Ada/Hopper (`80..100`) when neither
+/// `CORRECTNESS_MODE` nor `CPU_RMSNORM` is set; fails closed otherwise.
+#[must_use]
+pub const fn use_fused_residual_rmsnorm_decode(
+    detected_cc: Option<u32>,
+    correctness_mode: bool,
+    cpu_rmsnorm: bool,
+) -> bool {
+    if correctness_mode || cpu_rmsnorm {
+        return false;
+    }
+    matches!(
+        detected_cc,
+        Some(cc) if cc >= AMPERE_MIN_CC && cc < crate::ffn_brick_profile::BLACKWELL_MIN_CC
+    )
+}
+
+/// Evaluates the workspace decode fusion gate from raw env-var strings (`Some("1")`).
+#[must_use]
+pub fn should_fuse_res1_ffn_norm_from_env(
+    detected_cc: Option<u32>,
+    correctness_env: Option<&str>,
+    cpu_rmsnorm_env: Option<&str>,
+) -> bool {
+    use_fused_residual_rmsnorm_decode(
+        detected_cc,
+        correctness_env == Some("1"),
+        cpu_rmsnorm_env == Some("1"),
+    )
+}
+
 #[cfg(test)]
 #[path = "fused_residual_rmsnorm_plan_tests.rs"]
 mod tests;
