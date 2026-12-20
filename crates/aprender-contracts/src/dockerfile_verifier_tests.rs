@@ -94,11 +94,9 @@ fn rejects_root_named_signed_overflow_quoted_trailing_and_continuation_hidden_us
         format!("FROM debian:12@sha256:{SHA}\nUSER \\\n\nroot\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 0\\\n\n0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 1000\\\n\nextra\n"),
-        // Bare `\` line, split-keyword `US\\\nER 0`, and non-ASCII whitespace after `\` (NBSP/FF) must NOT hide root USER!
+        // Bare `\` line and split-keyword `US\\\nER 0` must NOT hide root USER!
         format!("FROM debian:12@sha256:{SHA}\nUSER 1000\n\\\nUSER 0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 1000\nUS\\\nER 0\n"),
-        format!("FROM debian:12@sha256:{SHA}\nUSER 1000\nRUN true\\\u{00A0}\nUSER 0\n"),
-        format!("FROM debian:12@sha256:{SHA}\nUSER 1000\nRUN true\\\u{000C}\nUSER 0\n"),
         format!("FROM debian:12@sha256:{SHA} AS s1\nUSER 1000\nFROM s1\n"),
     ] {
         let r = verify_dockerfile(&df);
@@ -150,6 +148,35 @@ fn fails_closed_on_bom_parser_directives_heredocs_and_onbuild() {
         (
             format!("FROM debian:12@sha256:{SHA}\nONBUILD RUN echo hi\nUSER 1000\n"),
             "ONBUILD",
+        ),
+        // Non-ASCII whitespace / control chars (NBSP, FF) anywhere in Dockerfile fail closed!
+        (
+            "FROM scratch\nUSER 1000\n\u{00A0}USER 0\n".to_string(),
+            "non-ASCII whitespace or control character",
+        ),
+        (
+            "FROM scratch\nUSER 1000\n\u{000C}USER 0\n".to_string(),
+            "non-ASCII whitespace or control character",
+        ),
+        (
+            "FROM scratch\nUSER 1000\n\u{00A0}FROM scratch\n".to_string(),
+            "non-ASCII whitespace or control character",
+        ),
+        (
+            "\u{00A0}# escape=`\nFROM scratch\nUSER 1000\n".to_string(),
+            "non-ASCII whitespace or control character",
+        ),
+        (
+            format!("FROM debian:12@sha256:{SHA}\nUSER 1000\nRUN true\\\u{00A0}\nUSER 0\n"),
+            "non-ASCII whitespace or control character",
+        ),
+        (
+            format!("FROM debian:12@sha256:{SHA}\nUSER 1000\nRUN true\\\u{000C}\nUSER 0\n"),
+            "non-ASCII whitespace or control character",
+        ),
+        (
+            format!("FROM debian:12@sha256:{SHA}\nBOGUS_INSTR foo\nUSER 1000\n"),
+            "unknown Dockerfile instruction",
         ),
     ] {
         let r = verify_dockerfile(&df);

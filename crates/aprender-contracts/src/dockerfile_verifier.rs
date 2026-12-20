@@ -14,20 +14,12 @@ pub struct DockerfileReport {
     pub violations: Vec<String>,
 }
 
+#[rustfmt::skip]
 fn is_parser_directive(trimmed: &str) -> bool {
-    let Some(body) = trimmed.strip_prefix('#') else {
-        return false;
-    };
-    body.split_once('=').is_some_and(|(k, _)| {
-        matches!(
-            k.trim().to_ascii_lowercase().as_str(),
-            "escape" | "syntax" | "check"
-        )
-    })
+    trimmed.strip_prefix('#').and_then(|b| b.split_once('=')).is_some_and(|(k, _)| matches!(k.trim().to_ascii_lowercase().as_str(), "escape" | "syntax" | "check"))
 }
 
 fn logical_lines(content: &str, out_violations: &mut Vec<String>) -> Vec<String> {
-    let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
     let (mut out, mut cur) = (Vec::new(), String::new());
     const ASCII_WS: [char; 3] = [' ', '\t', '\r'];
     for raw in content.lines() {
@@ -41,12 +33,11 @@ fn logical_lines(content: &str, out_violations: &mut Vec<String>) -> Vec<String>
             continue;
         }
         if let Some(p) = raw.trim_end_matches(ASCII_WS).strip_suffix('\\') {
-            let piece = if cur.is_empty() {
+            cur.push_str(if cur.is_empty() {
                 p.trim_start_matches(ASCII_WS)
             } else {
                 p
-            };
-            cur.push_str(piece);
+            });
         } else {
             cur.push_str(if cur.is_empty() {
                 t
@@ -60,27 +51,21 @@ fn logical_lines(content: &str, out_violations: &mut Vec<String>) -> Vec<String>
             }
         }
     }
-    let rem = cur.trim();
+    let rem = cur.trim_matches(ASCII_WS);
     if !rem.is_empty() {
         out.push(rem.to_string());
     }
     out
 }
 
+#[rustfmt::skip]
 fn has_valid_sha256_pin(image: &str) -> bool {
-    !image.contains(['$', '"', '\'', '\\', '`'])
-        && image.split_once("@sha256:").is_some_and(|(name, h)| {
-            !name.is_empty()
-                && h.len() == 64
-                && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        })
+    !image.contains(['$', '"', '\'', '\\', '`']) && image.split_once("@sha256:").is_some_and(|(n, h)| !n.is_empty() && h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
+#[rustfmt::skip]
 fn is_valid_numeric_id(s: &str) -> bool {
-    !s.is_empty()
-        && !s.starts_with('0')
-        && s.bytes().all(|b| b.is_ascii_digit())
-        && s.parse::<u32>().is_ok_and(|n| (1..=65_534).contains(&n))
+    !s.is_empty() && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u32>().is_ok_and(|n| (1..=65_534).contains(&n))
 }
 
 fn is_valid_numeric_non_root_user(spec: &str) -> bool {
@@ -112,19 +97,33 @@ fn check_from(rest: &str, stages: &mut HashSet<String>, out: &mut Vec<String>) {
     }
 }
 
+#[rustfmt::skip]
+fn has_forbidden_whitespace_or_control(content: &str) -> bool {
+    content.chars().any(|c| !matches!(c, '\n' | '\r' | '\t' | ' ') && (c.is_control() || c.is_whitespace()))
+}
+
+#[rustfmt::skip]
+fn is_known_instruction(instr: &str) -> bool {
+    matches!(instr, "RUN" | "COPY" | "ADD" | "ENV" | "ARG" | "WORKDIR" | "EXPOSE" | "VOLUME" | "LABEL" | "CMD" | "ENTRYPOINT" | "HEALTHCHECK" | "SHELL" | "STOPSIGNAL")
+}
+
 /// Statically verify `Dockerfile` base-image `@sha256` pinning and final non-root `USER`.
 #[must_use]
 pub fn verify_dockerfile(content: &str) -> DockerfileReport {
     let (mut violations, mut stages) = (Vec::new(), HashSet::new());
+    let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
+    if has_forbidden_whitespace_or_control(content) {
+        violations.push("non-ASCII whitespace or control character not permitted".to_string());
+    }
     let (mut saw_from, mut last_user) = (false, None::<String>);
     for line in logical_lines(content, &mut violations) {
         if line.contains("<<") {
             violations.push("heredoc syntax (<<) not permitted".to_string());
             continue;
         }
-        let mut p = line.splitn(2, char::is_whitespace);
+        let mut p = line.splitn(2, [' ', '\t']);
         let instr = p.next().unwrap_or("").to_ascii_uppercase();
-        let rest = p.next().unwrap_or("").trim();
+        let rest = p.next().unwrap_or("").trim_matches([' ', '\t', '\r']);
         match instr.as_str() {
             "FROM" => {
                 saw_from = true;
@@ -133,7 +132,8 @@ pub fn verify_dockerfile(content: &str) -> DockerfileReport {
             }
             "USER" => last_user = Some(rest.to_string()),
             "ONBUILD" => violations.push("ONBUILD instruction not permitted".to_string()),
-            _ => {}
+            other if is_known_instruction(other) => {}
+            other => violations.push(format!("unknown Dockerfile instruction `{other}`")),
         }
     }
     if !saw_from {
