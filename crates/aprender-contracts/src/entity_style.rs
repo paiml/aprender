@@ -194,6 +194,20 @@ fn contains_placeholder(v: &serde_yaml::Value) -> bool {
     }
 }
 
+/// Detect the declared [`EntityStyle`] from `metadata.kind`, if present and recognized.
+#[must_use]
+pub fn detect_entity_style(yaml: &str) -> Option<EntityStyle> {
+    let Ok(serde_yaml::Value::Mapping(map)) = serde_yaml::from_str::<serde_yaml::Value>(yaml)
+    else {
+        return None;
+    };
+    let kind = map
+        .get(serde_yaml::Value::String("metadata".to_string()))?
+        .get("kind")?
+        .as_str()?;
+    EntityStyle::parse(&kind.trim().to_ascii_lowercase())
+}
+
 /// Validate a YAML string against its declared [`EntityStyle`].
 #[must_use]
 pub fn validate_entity_yaml(style: EntityStyle, yaml: &str) -> EntityStyleValidation {
