@@ -770,12 +770,20 @@ fn dispatch_inspection_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             no_weights,
         } => {
             let (v, f, w, j, q) = (*vocab, *filters, *weights, *json || cli.json, *quality);
-            if *no_weights {
-                // #7330: config + index only; never opens a shard.
-                crate::commands::inspect_families::run_no_weights(file.as_ref(), j)
-            } else {
-                crate::pipe::with_stdin_support(file, |p| inspect::run(p, v, f, w, j, q))
-            }
+            crate::invocation_context::live_budget_from_env().and_then(|(budget, gpu)| {
+                if *no_weights {
+                    // #7330: config + index only; still gated by UMD-01a open_no_weights_invocation.
+                    let p: &std::path::Path = file.as_ref();
+                    let tok = crate::invocation_context::open_no_weights_invocation(p, budget, gpu)?;
+                    crate::commands::inspect_families::run_no_weights(p, j, &tok)
+                } else {
+                    crate::pipe::with_stdin_support(file, |p| {
+                        let (_ctx, tok) =
+                            crate::invocation_context::open_local_invocation(p, budget, gpu)?;
+                        inspect::run(p, v, f, w, j, q, &tok)
+                    })
+                }
+            })
         }
 
         // GH-685: forward cli.verbose to debug

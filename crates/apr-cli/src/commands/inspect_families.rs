@@ -326,7 +326,12 @@ pub(crate) fn no_weights_dir(
 ///
 /// # Errors
 /// A missing or malformed file, or any UNNAMED tensor (printed first).
-pub(crate) fn run_no_weights(path: &Path, json: bool) -> Result<(), CliError> {
+pub(crate) fn run_no_weights(
+    path: &Path,
+    json: bool,
+    token: &crate::invocation_context::InvocationToken,
+) -> Result<(), CliError> {
+    token.verify_path(path)?;
     let dir = no_weights_dir(
         path,
         &crate::commands::pull::resolve_cache_dir_for_ref,
