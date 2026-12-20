@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Subcommand};
 use provable_contracts::dockerfile_verifier::verify_dockerfile;
 use provable_contracts::entity_style::{validate_entity_yaml, EntityStyle};
+use provable_contracts::finetune_recipe_verifier::verify_finetune_recipe;
 use provable_contracts::shader_verifier::verify_wgsl_shader;
 
 /// Arguments for `pv style` (#8971 PV-1.wire).
@@ -73,6 +74,18 @@ fn verify_style_artifact(
             if !report.passed {
                 return Err(format!(
                     "shader artifact `{}` failed Tier 1 verification: {}",
+                    artifact.display(),
+                    report.violations.join("; "),
+                )
+                .into());
+            }
+            Ok(())
+        }
+        EntityStyle::FinetuneRecipe => {
+            let report = verify_finetune_recipe(&std::fs::read_to_string(artifact)?);
+            if !report.passed {
+                return Err(format!(
+                    "finetune-recipe artifact `{}` failed Tier 1 verification: {}",
                     artifact.display(),
                     report.violations.join("; "),
                 )

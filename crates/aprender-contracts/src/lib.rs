@@ -24,6 +24,7 @@ pub mod entity_taxonomy;
 pub mod error;
 pub mod explain;
 pub mod extract;
+pub mod finetune_recipe_verifier;
 pub mod flux_gen;
 pub mod fuzz_gen;
 pub mod generate;
