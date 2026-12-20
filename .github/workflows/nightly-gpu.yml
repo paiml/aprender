@@ -592,6 +592,11 @@ jobs:
           n=$(sed -nE 's/^test result: ok\. ([0-9]+) passed.*/\1/p' q35-parity.log | tail -1)
           if [ "${n:-0}" -eq 0 ]; then echo "::error::#4523 the module filter selected ZERO tests"; exit 1; fi
           echo "#4523: ${n} qwen35 parity test(s) passed on sm_121, 0 skips"
+          t_103=gguf::cuda::forward_qwen35_cuda::prefill::prefill_tests::f_ccg_103_qwen35_prefill_production_shapes_s_1_17_64
+          nice -n 19 cargo test -p aprender-serve --features cuda --lib --release -- \
+            "$t_103" --exact --include-ignored --test-threads 1 --nocapture > q35-ccg103.log 2>&1; rc103=$?
+          grep -E '^\[3596\]|^test result' q35-ccg103.log | tail -n 30
+          if [ "$rc103" -ne 0 ]; then echo "::error::F-CCG-103 Qwen3.5 batched prefill S={1,17,64} failed (rc=$rc103)"; exit 1; fi
     permissions:
       contents: read
   ada-yoga:

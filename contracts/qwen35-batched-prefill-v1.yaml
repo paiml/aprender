@@ -80,7 +80,7 @@ falsification_tests:
   - id: FALSIFY-QBP-003
     rule: "Batched prefill is the per-token path"
     prediction: "Identical argmax, cosine >= 0.99999, logits and every state buffer within 1e-4 relative: one call, split, and after a decode step"
-    test: "cargo test -p aprender-serve --features cuda --lib qwen35_prefill"
+    test: "cargo test -p aprender-serve --features cuda --lib qwen35_prefill -- --include-ignored"
     if_fails: "A layer op, a KV row write, the attention base offset or the chunking is wrong"
   - id: FALSIFY-QBP-004
     rule: "Capacity refuses before loading, classified"
