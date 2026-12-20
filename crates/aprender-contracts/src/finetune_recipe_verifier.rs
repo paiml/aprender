@@ -52,8 +52,9 @@ pub fn verify_finetune_recipe(content: &str) -> FinetuneRecipeReport {
 #[rustfmt::skip]
 pub(crate) fn check_contract_recipe_bytes(raw: &str, art: Result<Option<&std::path::Path>, ()>) -> Vec<String> {
     let Ok(serde_yaml::Value::Mapping(root)) = serde_yaml::from_str::<serde_yaml::Value>(raw) else { return Vec::new(); };
-    let is_recipe = root.get(serde_yaml::Value::String("metadata".to_string())).and_then(|m| m.as_mapping()).and_then(|m| m.get(serde_yaml::Value::String("kind".to_string()))).and_then(|v| v.as_str()).is_some_and(|k| k.trim().eq_ignore_ascii_case("finetune-recipe"));
-    if !is_recipe { return Vec::new(); }
+    let Some(kind) = root.get(serde_yaml::Value::String("metadata".to_string())).and_then(|m| m.as_mapping()).and_then(|m| m.get(serde_yaml::Value::String("kind".to_string()))).and_then(|v| v.as_str()) else { return Vec::new(); };
+    if !kind.is_ascii() { return vec![format!("non-ASCII metadata.kind `{kind}` is not permitted")]; }
+    if !kind.trim().eq_ignore_ascii_case("finetune-recipe") { return Vec::new(); }
     let art_path = match art { Err(()) => return Vec::new(), Ok(None) => return vec!["finetune-recipe contract requires an `artifact:` path".to_string()], Ok(Some(p)) => p };
     match std::fs::read_to_string(art_path) {
         Ok(text) => verify_finetune_recipe(&text).violations,

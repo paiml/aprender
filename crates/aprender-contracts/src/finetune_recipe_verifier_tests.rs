@@ -236,6 +236,31 @@ fn lint_wires_finetune_recipe_verifier_live() {
         );
     }
 
+    // Non-ASCII lookalike or zero-width-prefixed kind fails closed with PV-ENT-012 (checked before trim!)
+    for (name, kind_val) in [
+        ("non-ascii-hyphen.yaml", "\"finetune\u{2011}recipe\""),
+        ("zwsp-prefix.yaml", "\"\u{200B}finetune-recipe\""),
+        ("nbsp-suffix.yaml", "\"finetune-recipe\u{00A0}\""),
+    ] {
+        let p = root.join(name);
+        std::fs::write(
+            &p,
+            format!(
+                "metadata:\n  version: \"1.0.0\"\n  description: \"bad\"\n  kind: {kind_val}\nartifact: bad.yaml\nartifact_sha256: {bad_sha}\n"
+            ),
+        )
+        .expect("write");
+        let rep = run_lint(&LintConfig::new(&p, None, 0.0));
+        assert!(!rep.passed, "{name} must fail");
+        assert!(
+            rep.findings
+                .iter()
+                .any(|f| f.rule_id == "PV-ENT-012" && f.message.contains("non-ASCII metadata.kind")),
+            "{name}: {:?}",
+            rep.findings
+        );
+    }
+
     // Missing artifact: field -> fail closed PV-ENT-012
     std::fs::write(
         root.join("no-art.yaml"),
