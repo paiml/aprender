@@ -423,10 +423,39 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
     assert_eq!(cl_1layer.exit_code_value(), 14);
     assert!(cl_1layer.to_string().contains("for only 1 layers"));
 
-    // Registry error fails closed with exit 14 and exact message for cluster / --tp 0 / --tp 1.
+    // F1: --tp auto + --cluster on degraded registry MUST still fail closed exit 14 with --tp auto refused
+    // (kills inserting a cluster short-circuit after the registry unwrap).
+    let mut tp_auto_cluster_cfg = crate::commands::serve::ServerConfig::default();
+    tp_auto_cluster_cfg.tensor_parallel = Some("auto".into());
+    tp_auto_cluster_cfg.cluster = Some("a:9000,b:9001".into());
+    let auto_cl_deg = enforce_from_registry_result(&tp_auto_cluster_cfg, Ok(&reg_degraded), None)
+        .expect_err("--tp auto + --cluster on degraded registry must exit 14");
+    assert_eq!(auto_cl_deg.exit_code_value(), 14);
+    assert_eq!(
+        auto_cl_deg.to_string(),
+        "Backend unavailable: --tp auto refused: GPU Cuda (GPU1) is unavailable (Unavailable(NoDevice))"
+    );
+
+    // F2: Registry error fails closed with exit 14 and exact message BEFORE parsing peers or --tp
+    // (kills parsing peers or --tp before unwrapping the registry).
+    let mut malformed_cluster_cfg = crate::commands::serve::ServerConfig::default();
+    malformed_cluster_cfg.cluster = Some("a".into());
+    let mut tp2_cluster_cfg = crate::commands::serve::ServerConfig::default();
+    tp2_cluster_cfg.tensor_parallel = Some("2".into());
+    tp2_cluster_cfg.cluster = Some("a:9000,b:9001".into());
     let mut tp0_cfg = crate::commands::serve::ServerConfig::default();
     tp0_cfg.tensor_parallel = Some("0".into());
-    for cfg in [&cluster_only_cfg, &tp0_cfg, &tp1_cfg] {
+    let mut tp_bogus_cfg = crate::commands::serve::ServerConfig::default();
+    tp_bogus_cfg.tensor_parallel = Some("bogus".into());
+    for cfg in [
+        &cluster_only_cfg,
+        &malformed_cluster_cfg,
+        &tp2_cluster_cfg,
+        &tp_auto_cluster_cfg,
+        &tp0_cfg,
+        &tp_bogus_cfg,
+        &tp1_cfg,
+    ] {
         let e = enforce_from_registry_result(cfg, Err("registry down".into()), None)
             .expect_err("registry error must fail closed exit 14");
         assert_eq!(e.exit_code_value(), 14);
@@ -435,6 +464,14 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
             "Backend unavailable: backend registry unavailable: registry down"
         );
     }
+    // Pin exact exit code and message for invalid --tp when registry is healthy.
+    let bogus_tp_err = enforce_from_registry_result(&tp_bogus_cfg, Ok(&reg_2gpu), None)
+        .expect_err("invalid --tp must fail with exit 4");
+    assert_eq!(bogus_tp_err.exit_code_value(), 4);
+    assert_eq!(
+        bogus_tp_err.to_string(),
+        "Invalid input: --tp expects `auto` or integer >= 1; got \"bogus\""
+    );
 
     // Test (None, Some(_), Some(_)) conflict arm in enforce_single_host_topology (kills arm -> Ok(SingleDevice)).
     let mut both_cfg = crate::commands::serve::ServerConfig::default();
