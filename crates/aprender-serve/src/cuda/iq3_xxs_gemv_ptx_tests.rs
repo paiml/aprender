@@ -30,18 +30,38 @@ fn fnv1a_u8s(xs: &[u8]) -> u64 {
 
 #[test]
 fn iq3_xxs_gemv_block_threads_and_alignment_validator() {
+    use crate::cuda::executor::CudaExecutor;
+
     assert_eq!(IQ3_XXS_GEMV_BLOCK_THREADS, 128);
     assert_eq!(IQ3_XXS_GEMV_BLOCK_THREADS % 32, 0);
 
     assert_eq!(validate_iq3_xxs_gemv_alignment(0x1002, 0x2010), Ok(()));
     assert_eq!(
+        validate_iq3_xxs_gemv_alignment(0, 0x2010),
+        Err("iq3_xxs_gemv_into: w_ptr 0x0 null or not 2B aligned".to_string())
+    );
+    assert_eq!(
         validate_iq3_xxs_gemv_alignment(0x1001, 0x2010),
-        Err("iq3_xxs_gemv_into: w_ptr 0x1001 not 2-byte aligned".to_string())
+        Err("iq3_xxs_gemv_into: w_ptr 0x1001 null or not 2B aligned".to_string())
+    );
+    assert_eq!(
+        validate_iq3_xxs_gemv_alignment(0x1002, 0),
+        Err("iq3_xxs_gemv_into: x_ptr 0x0 null or not 16B aligned".to_string())
     );
     assert_eq!(
         validate_iq3_xxs_gemv_alignment(0x1002, 0x2008),
-        Err("iq3_xxs_gemv_into: x_ptr 0x2008 not 16-byte aligned".to_string())
+        Err("iq3_xxs_gemv_into: x_ptr 0x2008 null or not 16B aligned".to_string())
     );
+
+    // Production launch-config builder called by CudaExecutor::iq3_xxs_gemv_into:
+    // fails on CPU PR lanes if the alignment check is deleted or weakened.
+    let cfg = CudaExecutor::iq3_xxs_gemv_launch_config(0x1002, 0x2010, 17).unwrap();
+    assert_eq!(cfg.grid, (17, 1, 1));
+    assert_eq!(cfg.block, (128, 1, 1));
+    assert!(CudaExecutor::iq3_xxs_gemv_launch_config(0, 0x2010, 17).is_err());
+    assert!(CudaExecutor::iq3_xxs_gemv_launch_config(0x1001, 0x2010, 17).is_err());
+    assert!(CudaExecutor::iq3_xxs_gemv_launch_config(0x1002, 0, 17).is_err());
+    assert!(CudaExecutor::iq3_xxs_gemv_launch_config(0x1002, 0x2008, 17).is_err());
 }
 
 #[test]
@@ -281,33 +301,52 @@ fn iq3_xxs_gemv_ptx_matches_complete_four_warp_shared_lut_kernel() {
     let blk_start = entry.find("$L_x3_blk:").expect("missing $L_x3_blk");
     let blk_end = entry.find("$L_x3_blk_end:").expect("missing $L_x3_blk_end");
     let loop_body = &entry[blk_start..blk_end];
-    // Independent literal sign-bit pairing checks (no loop shared with generator):
-    // g1 (%r22 -> %f4..%f7) uses sign bits 0..3; g2 (%r23 -> %f8..%f11) uses sign bits 4..7.
-    for (g1_bit, g2_bit, fl, fh) in [(0, 4, 4, 8), (1, 5, 5, 9), (2, 6, 6, 10), (3, 7, 7, 11)] {
-        let g1_sign = format!(
+    // Independent literal magnitude-shift (0, 8, 16, 24) and sign-bit (0..3 vs 4..7) checks
+    // (no formula shared with generator): kills sh j*8->j*4 and sj2 j+4->j on CPU PR lanes.
+    for (sh, g1_bit, g2_bit, fl, fh) in [
+        (0, 0, 4, 4, 8),
+        (8, 1, 5, 5, 9),
+        (16, 2, 6, 6, 10),
+        (24, 3, 7, 7, 11),
+    ] {
+        let g1_step = format!(
             concat!(
+                "    shr.u32 %r32, %r22, {sh};\n",
+                "    and.b32 %r32, %r32, 255;\n",
+                "    cvt.rn.f32.u32 %f12, %r32;\n",
                 "    shr.u32 %r33, %r25, {g1_bit};\n",
                 "    and.b32 %r33, %r33, 1;\n",
                 "    setp.ne.u32 %p4, %r33, 0;\n",
                 "    @%p4 neg.f32 %f12, %f12;\n",
                 "    fma.rn.f32 %f2, %f12, %f{fl}, %f2;\n",
             ),
+            sh = sh,
             g1_bit = g1_bit,
             fl = fl,
         );
-        let g2_sign = format!(
+        let g2_step = format!(
             concat!(
+                "    shr.u32 %r32, %r23, {sh};\n",
+                "    and.b32 %r32, %r32, 255;\n",
+                "    cvt.rn.f32.u32 %f13, %r32;\n",
                 "    shr.u32 %r33, %r25, {g2_bit};\n",
                 "    and.b32 %r33, %r33, 1;\n",
                 "    setp.ne.u32 %p5, %r33, 0;\n",
                 "    @%p5 neg.f32 %f13, %f13;\n",
                 "    fma.rn.f32 %f2, %f13, %f{fh}, %f2;\n",
             ),
+            sh = sh,
             g2_bit = g2_bit,
             fh = fh,
         );
-        assert!(loop_body.contains(&g1_sign), "missing g1 sign bit {g1_bit}");
-        assert!(loop_body.contains(&g2_sign), "missing g2 sign bit {g2_bit}");
+        assert!(
+            loop_body.contains(&g1_step),
+            "missing g1 sh={sh} bit={g1_bit}"
+        );
+        assert!(
+            loop_body.contains(&g2_step),
+            "missing g2 sh={sh} bit={g2_bit}"
+        );
     }
     assert!(!loop_body.contains("ld.global.u32"));
     assert!(!loop_body.contains("ld.global.u8"));

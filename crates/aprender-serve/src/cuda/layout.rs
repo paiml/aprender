@@ -1877,17 +1877,17 @@ fn iq2s_grid_ptx_words() -> String {
 /// Threads per block (4 warps) for `iq3_xxs_gemv_warp_reduce`.
 pub const IQ3_XXS_GEMV_BLOCK_THREADS: u32 = 128;
 
-/// Validate pointer alignment for `iq3_xxs_gemv_warp_reduce` (`w_ptr` 2B for `ld.global.u16`,
-/// `x_ptr` 16B for `ld.global.v4.f32`).
+/// Validate pointer non-null and alignment for `iq3_xxs_gemv_warp_reduce`
+/// (`w_ptr` non-null & 2B for `ld.global.u16`, `x_ptr` non-null & 16B for `ld.global.v4.f32`).
 pub fn validate_iq3_xxs_gemv_alignment(weight_ptr: u64, input_ptr: u64) -> Result<(), String> {
-    if !weight_ptr.is_multiple_of(2) {
+    if weight_ptr == 0 || !weight_ptr.is_multiple_of(2) {
         return Err(format!(
-            "iq3_xxs_gemv_into: w_ptr 0x{weight_ptr:x} not 2-byte aligned"
+            "iq3_xxs_gemv_into: w_ptr 0x{weight_ptr:x} null or not 2B aligned"
         ));
     }
-    if !input_ptr.is_multiple_of(16) {
+    if input_ptr == 0 || !input_ptr.is_multiple_of(16) {
         return Err(format!(
-            "iq3_xxs_gemv_into: x_ptr 0x{input_ptr:x} not 16-byte aligned"
+            "iq3_xxs_gemv_into: x_ptr 0x{input_ptr:x} null or not 16B aligned"
         ));
     }
     Ok(())
