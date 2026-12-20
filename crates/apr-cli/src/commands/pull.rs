@@ -93,11 +93,11 @@ pub fn run(
     // first thing on this path that can reach the network.
     let _offline_scope = super::offline::scope(offline);
 
-    // GH-213: Resolve HuggingFace URI — detect single vs sharded models
+    let rev = super::hf_rev::resolve_hf_revision(model_ref, revision)?;
     let resolved = resolve_hf_model(model_ref)?;
 
     let result = match resolved {
-        ResolvedModel::SingleFile(ref uri) => run_single_file(uri, force),
+        ResolvedModel::SingleFile(ref uri) => run_single_file(uri, &rev, force),
         ResolvedModel::Sharded {
             ref org,
             ref repo,
@@ -115,12 +115,11 @@ pub fn run(
 /// GH-352: For HuggingFace URIs, streams directly to disk instead of buffering
 /// the entire file in memory through pacha's resolver. For non-HF URIs (pacha
 /// aliases), falls back to the pacha fetcher.
-fn run_single_file(model_ref: &str, force: bool) -> Result<()> {
+fn run_single_file(model_ref: &str, rev: &str, force: bool) -> Result<()> {
     println!("Model: {}", model_ref.cyan());
-
-    // GH-352: HuggingFace URIs bypass pacha to avoid O(model_size) memory buffering
     if model_ref.starts_with("hf://") {
-        return run_single_file_streaming(model_ref, force);
+        let ep = super::hf_endpoint::DEFAULT_HF_ENDPOINT;
+        return run_single_file_streaming(model_ref, rev, ep, &get_pacha_cache_dir()?, force);
     }
 
     let mut fetcher = ModelFetcher::with_config(FetchConfig::default()).map_err(|e| {
@@ -143,22 +142,28 @@ fn run_single_file(model_ref: &str, force: bool) -> Result<()> {
 /// `resolver.resolve()` buffers the entire response via `response.bytes()`,
 /// which consumed ~4.5 GB for a 7B GGUF. This function streams with a 64KB
 /// chunked read, computes BLAKE3 incrementally, and saves to the pacha cache.
-fn run_single_file_streaming(model_ref: &str, force: bool) -> Result<()> {
+pub(crate) fn run_single_file_streaming(
+    model_ref: &str,
+    rev: &str,
+    ep: &str,
+    cache_dir: &std::path::Path,
+    force: bool,
+) -> Result<()> {
     let (org, repo, filename) = parse_hf_single_uri(model_ref)?;
-    let url = format!("https://huggingface.co/{org}/{repo}/resolve/main/{filename}");
-
-    let cache_dir = get_pacha_cache_dir()?;
-    std::fs::create_dir_all(&cache_dir)?;
-    let (extension, cache_path) = build_single_cache_path(&cache_dir, model_ref, &filename);
-
+    let url = format!("{ep}/{org}/{repo}/resolve/{rev}/{filename}");
+    std::fs::create_dir_all(cache_dir)?;
+    let key = super::hf_rev::single_cache_key(model_ref, rev);
+    let (extension, cache_path) = build_single_cache_path(cache_dir, &key, &filename);
     if !force && cache_path.exists() {
-        // A file pulled before the store had names gets its name now.
-        record_store_name(&cache_dir, model_ref, &cache_path)?;
+        if rev == super::hf_rev::DEFAULT_REV {
+            record_store_name(cache_dir, model_ref, &cache_path)?;
+        }
         return report_cached_single(&cache_path);
     }
-
     stream_and_post_process(&url, &cache_path, model_ref, &extension)?;
-    record_store_name(&cache_dir, model_ref, &cache_path)?;
+    if rev == super::hf_rev::DEFAULT_REV {
+        record_store_name(cache_dir, model_ref, &cache_path)?;
+    }
     print_pull_usage(&cache_path, true);
     Ok(())
 }

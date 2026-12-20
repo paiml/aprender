@@ -1,0 +1,185 @@
+use super::*;
+use crate::commands::pull::{
+    build_single_cache_path, remove_from_cache_dir_for_rev, run_single_file_streaming,
+};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+struct MockHub {
+    addr: SocketAddr,
+    seen: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MockHub {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock hub");
+        let addr = listener.local_addr().expect("addr");
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (seen_c, stop_c) = (Arc::clone(&seen), Arc::clone(&stop));
+        let handle = std::thread::spawn(move || {
+            while !stop_c.load(Ordering::SeqCst) {
+                let Ok((mut s, _)) = listener.accept() else {
+                    break;
+                };
+                if stop_c.load(Ordering::SeqCst) {
+                    break;
+                }
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                seen_c.lock().expect("lock").push(line.clone());
+                let body: &[u8] = if line.contains("/v1/") {
+                    b"v1-gguf-bytes"
+                } else {
+                    b"main-gguf-bytes"
+                };
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(hdr.as_bytes());
+                let _ = s.write_all(body);
+            }
+        });
+        Self {
+            addr,
+            seen,
+            stop,
+            handle: Some(handle),
+        }
+    }
+    fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+}
+
+impl Drop for MockHub {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[test]
+fn validate_and_resolve_hf_revision_pins_allowlist_and_boundaries() {
+    assert_eq!(resolve_hf_revision("hf://org/repo", None).unwrap(), "main");
+    assert_eq!(resolve_hf_revision("org/repo", Some("v1")).unwrap(), "v1");
+    for ok in ["v1.2", "release_1", "a-b"] {
+        assert_eq!(resolve_hf_revision("hf://org/repo", Some(ok)).unwrap(), ok);
+    }
+    let ok128 = "a".repeat(128);
+    assert_eq!(
+        resolve_hf_revision("hf://org/repo", Some(&ok128)).unwrap(),
+        ok128
+    );
+    let err129 = resolve_hf_revision("hf://org/repo", Some(&"a".repeat(129)))
+        .unwrap_err()
+        .to_string();
+    assert!(err129.contains("forbidden char"), "got: {err129}");
+
+    for bad in [
+        "",
+        ".",
+        "..",
+        "a..b",
+        "-v1",
+        "v1\u{200B}",
+        "v1\u{202E}",
+        "refs/pr/3",
+        "a:b",
+        "a?b",
+        "a#b",
+        "a\\b",
+        "v1%2f2",
+        "a b",
+        "a\tb",
+        "a\nb",
+        "a\0b",
+        "a://b",
+    ] {
+        let e = resolve_hf_revision("hf://org/repo", Some(bad))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains(&format!("Invalid revision '{bad}':")),
+            "got: {e}"
+        );
+    }
+    for non_hf in [
+        "https://example.com/m.gguf",
+        "/models/x.gguf",
+        "./local/x.gguf",
+        "llama3",
+    ] {
+        assert_eq!(resolve_hf_revision(non_hf, Some("main")).unwrap(), "main");
+        let e = resolve_hf_revision(non_hf, Some("v1"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains(&format!(
+                "--revision is only supported for HuggingFace sources, got: {non_hf}"
+            )),
+            "got: {e}"
+        );
+    }
+}
+
+#[test]
+fn pull_and_rm_revision_round_trip_preserves_main_and_avoids_at_collision() {
+    let hub = MockHub::start();
+    let ep = hub.url();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache = tmp.path().join("pacha");
+    let uri = "hf://org/m/model.gguf";
+
+    // Pull main AND v1 into the SAME cache directory.
+    run_single_file_streaming(uri, "main", &ep, &cache, false).expect("pull main");
+    run_single_file_streaming(uri, "v1", &ep, &cache, false).expect("pull v1");
+
+    let (_, p_main) = build_single_cache_path(&cache, &single_cache_key(uri, "main"), "model.gguf");
+    let (_, p_v1) = build_single_cache_path(&cache, &single_cache_key(uri, "v1"), "model.gguf");
+    assert_ne!(p_main, p_v1);
+    assert_eq!(std::fs::read(&p_main).unwrap(), b"main-gguf-bytes");
+    assert_eq!(std::fs::read(&p_v1).unwrap(), b"v1-gguf-bytes");
+
+    // `apr rm --revision v1` removes ONLY v1 while `main` survives intact!
+    let removed = remove_from_cache_dir_for_rev(&cache, uri, "v1")
+        .expect("rm v1")
+        .expect("found v1");
+    assert_eq!(removed, p_v1);
+    assert!(!p_v1.exists(), "v1 file must be deleted");
+    assert!(p_main.exists(), "main file must survive rm --revision v1");
+    assert_eq!(
+        remove_from_cache_dir_for_rev(&cache, uri, "v1").expect("2nd rm v1"),
+        None
+    );
+
+    // Literal `model.gguf@v1` at main hashes distinctly from `model.gguf` at v1.
+    let (_, p_lit) = build_single_cache_path(
+        &cache,
+        &single_cache_key("hf://org/m/model.gguf@v1", "main"),
+        "model.gguf@v1",
+    );
+    assert_ne!(p_lit, p_v1);
+
+    let reqs = hub.seen.lock().expect("lock").clone();
+    drop(hub);
+    assert!(reqs
+        .iter()
+        .any(|r| r.contains("/org/m/resolve/main/model.gguf ")));
+    assert!(reqs
+        .iter()
+        .any(|r| r.contains("/org/m/resolve/v1/model.gguf ")));
+}

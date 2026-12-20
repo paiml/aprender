@@ -1461,7 +1461,10 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
         }
         Commands::Registry { command } => crate::commands::registry::run(command.clone()),
         Commands::List => pull::list(cli.json, cli.quiet),
-        Commands::Rm { model_ref } => pull::remove(model_ref, cli.json),
+        Commands::Rm {
+            model_ref,
+            revision,
+        } => pull::remove_for_rev(model_ref, revision.as_deref(), cli.json),
         Commands::Tui { file } => tui::run(file.as_deref().map(Path::to_path_buf)),
         Commands::Mcp {} => mcp::run(),
 

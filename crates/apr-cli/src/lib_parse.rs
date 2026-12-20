@@ -35,7 +35,7 @@
         let args = vec!["apr", "remove", "my-model"];
         let cli = parse_cli(args).expect("Failed to parse");
         match *cli.command {
-            Commands::Rm { model_ref } => {
+            Commands::Rm { model_ref, .. } => {
                 assert_eq!(model_ref, "my-model");
             }
             _ => panic!("Expected Rm command"),

@@ -98,6 +98,7 @@
     fn test_extract_paths_rm_exempt() {
         let cmd = Commands::Rm {
             model_ref: "model-name".to_string().into(),
+            revision: None,
         };
         let paths = extract_model_paths(&cmd);
         assert!(paths.is_empty(), "Rm is a diagnostic command (exempt)");

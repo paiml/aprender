@@ -52,6 +52,7 @@
     fn test_dispatch_model_commands_rm_nonexistent() {
         let cli = make_cli(Commands::Rm {
             model_ref: "nonexistent-model-xyz789".to_string().into(),
+            revision: None,
         });
         let result = dispatch_model_commands(&cli);
         assert!(result.is_some(), "Rm should be handled by dispatch_model_commands");

@@ -695,6 +695,9 @@ pub enum Commands {
         /// Model reference to remove
         #[arg(value_name = "MODEL")]
         model_ref: ModelRef,
+        /// Revision to remove (matches `apr pull --revision`)
+        #[arg(long, value_name = "REV")]
+        revision: Option<String>,
     },
     /// Convert/optimize model
     Convert {

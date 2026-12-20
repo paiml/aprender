@@ -35,32 +35,24 @@ pub(crate) fn remove_stdout(model_ref: &str, removed: bool, json: bool) -> Optio
 
 /// Remove a model from cache
 pub fn remove(model_ref: &str, json: bool) -> Result<()> {
+    remove_for_rev(model_ref, None, json)
+}
+pub fn remove_for_rev(model_ref: &str, revision: Option<&str>, json: bool) -> Result<()> {
+    let rev = super::hf_rev::resolve_hf_revision(model_ref, revision)?;
     let mut fetcher = ModelFetcher::new().map_err(|e| {
         CliError::ValidationFailed(format!("Failed to initialize model fetcher: {e}"))
     })?;
-
-    let removed = fetcher
-        .remove(model_ref)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to remove model: {e}")))?;
-
-
-    if removed {
+    if rev == super::hf_rev::DEFAULT_REV
+        && fetcher
+            .remove(model_ref)
+            .map_err(|e| CliError::ValidationFailed(format!("Failed to remove model: {e}")))?
+    {
         if let Some(out) = remove_stdout(model_ref, true, json) {
             println!("{out}");
         }
         return Ok(());
     }
-
-    // RM-NS-001: the pacha manifest is not the cache. `apr pull`'s streaming
-    // path, `apr convert` and plain file copies all write straight into the
-    // cache directory, so a manifest lookup misses almost everything `apr list`
-    // prints — every name it showed was rejected here. Resolve against the same
-    // enumeration `apr list` uses before giving up.
-    //
-    // The path is folded into the single `remove_stdout` call rather than
-    // printed separately: under `--json` a stray `Path: ...` line would sit
-    // outside the JSON document and break every consumer parsing stdout.
-    if let Some(path) = remove_from_cache_dir(fetcher.cache_dir(), model_ref)? {
+    if let Some(path) = remove_from_cache_dir_for_rev(fetcher.cache_dir(), model_ref, &rev)? {
         if let Some(out) = remove_stdout(model_ref, true, json) {
             println!("{out}");
             if !json {
@@ -80,9 +72,12 @@ pub fn remove(model_ref: &str, json: bool) -> Result<()> {
 /// RM-NS-001: `blake3(uri)[..16]` — the stem `apr pull` gives a cached file
 /// (`build_single_cache_path`), so `apr rm hf://org/repo/model.gguf` can find
 /// what `apr pull hf://org/repo/model.gguf` wrote.
+fn cache_stem_for_ref_rev(model_ref: &str, rev: &str) -> String {
+    let key = super::hf_rev::single_cache_key(model_ref, rev);
+    blake3::hash(key.as_bytes()).to_hex()[..16].to_string()
+}
 fn cache_stem_for_ref(model_ref: &str) -> String {
-    let hash = blake3::hash(model_ref.as_bytes()).to_hex().to_string();
-    hash[..16].to_string()
+    cache_stem_for_ref_rev(model_ref, super::hf_rev::DEFAULT_REV)
 }
 
 /// RM-NS-001: does `model_ref` name this cached model file?
@@ -118,20 +113,35 @@ fn cache_entry_matches_ref(entry: &DiskModelEntry, model_ref: &str) -> bool {
 /// Returns every matching model file so the caller can refuse an ambiguous
 /// reference rather than delete an arbitrary one.
 fn resolve_cached_model_files(cache_dir: &Path, model_ref: &str) -> Vec<std::path::PathBuf> {
+    resolve_cached_model_files_for_rev(cache_dir, model_ref, super::hf_rev::DEFAULT_REV)
+}
+fn resolve_cached_model_files_for_rev(
+    cache_dir: &Path,
+    model_ref: &str,
+    rev: &str,
+) -> Vec<std::path::PathBuf> {
     scan_cache_dir(cache_dir)
         .into_iter()
-        .filter(|entry| cache_entry_matches_ref(entry, model_ref))
+        .filter(|e| {
+            if rev == super::hf_rev::DEFAULT_REV {
+                cache_entry_matches_ref(e, model_ref)
+            } else {
+                e.name == cache_stem_for_ref_rev(model_ref, rev)
+                    || e.name == cache_stem_for_ref_rev(&normalize_hf_uri(model_ref), rev)
+            }
+        })
         .map(|entry| entry.path)
         .collect()
 }
-
-/// RM-NS-001: delete the cached model file named by `model_ref`.
-///
-/// `Ok(None)` means nothing in the cache directory answers to that name — the
-/// caller turns that into GH-601's non-zero "not found". An ambiguous reference
-/// (same stem, several formats) is an error and deletes nothing.
 fn remove_from_cache_dir(cache_dir: &Path, model_ref: &str) -> Result<Option<std::path::PathBuf>> {
-    let mut matches = resolve_cached_model_files(cache_dir, model_ref);
+    remove_from_cache_dir_for_rev(cache_dir, model_ref, super::hf_rev::DEFAULT_REV)
+}
+pub(crate) fn remove_from_cache_dir_for_rev(
+    cache_dir: &Path,
+    model_ref: &str,
+    rev: &str,
+) -> Result<Option<std::path::PathBuf>> {
+    let mut matches = resolve_cached_model_files_for_rev(cache_dir, model_ref, rev);
     match matches.len() {
         0 => Ok(None),
         1 => {
@@ -395,7 +405,7 @@ fn extract_hf_repo(uri: &str) -> Option<String> {
 ///
 /// Priority for GGUF auto-detection: Q4_K_M > Q4_K_S > Q4_0 > Q8_0 > any
 /// GH-213: Normalize bare "org/repo" to "hf://org/repo".
-fn normalize_hf_uri(uri: &str) -> String {
+pub(crate) fn normalize_hf_uri(uri: &str) -> String {
     if !uri.contains("://") && !uri.starts_with('/') && !uri.starts_with('.') {
         let parts: Vec<&str> = uri.split('/').collect();
         if parts.len() >= 2 && !parts[0].is_empty() && !parts[1].is_empty() {

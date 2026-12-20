@@ -107,6 +107,7 @@ pub(crate) mod hang_trace_lint;
 pub(crate) mod hex;
 pub(crate) mod hf_endpoint;
 pub(crate) mod hf_host_guard;
+pub(crate) mod hf_rev;
 pub(crate) mod imatrix_classifier;
 pub(crate) mod imatrix_lint;
 pub(crate) mod import;
