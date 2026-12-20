@@ -54,11 +54,14 @@ fn parse_cluster_peers_pins_valid_and_every_error_literal() {
         ]
     );
 
-    // Missing colon and trailing/consecutive empty comma segments -> exit 4 exact text (F1).
+    // Missing colon and leading/trailing/consecutive/whitespace-only empty comma segments -> exit 4 (F1/N-8).
     for (raw, bad) in [
         ("a,b:9001", "a"),
+        (",a:9000,b:9001", ""),
         ("a:9000,b:9001,", ""),
         ("a:9000,,b:9001", ""),
+        ("a:9000, ,b:9001", ""),
+        ("a:9000,\t,b:9001", ""),
     ] {
         let no_colon = parse_cluster_peers(raw).expect_err("missing colon / empty segment");
         assert_eq!(no_colon.exit_code_value(), 4, "{raw:?}");
@@ -113,8 +116,13 @@ fn parse_cluster_peers_pins_valid_and_every_error_literal() {
         );
     }
 
-    // Port 0 (including leading-zero "00") -> exit 4 exact text (S8).
-    for (raw, bad) in [("a:0,b:9001", "a:0"), ("a:00,b:9001", "a:00")] {
+    // Port 0 (including leading-zero "00" and signed "+0" / "+00") -> exit 4 exact text (S8/N-7).
+    for (raw, bad) in [
+        ("a:0,b:9001", "a:0"),
+        ("a:00,b:9001", "a:00"),
+        ("a:+0,b:9001", "a:+0"),
+        ("a:+00,b:9001", "a:+00"),
+    ] {
         let port0 = parse_cluster_peers(raw).expect_err("port 0 must fail");
         assert_eq!(port0.exit_code_value(), 4, "{raw:?}");
         assert_eq!(
