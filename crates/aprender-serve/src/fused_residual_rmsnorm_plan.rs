@@ -85,6 +85,23 @@ pub fn maybe_record_launch<E>(
     Ok(())
 }
 
+/// Returns `true` when single-token workspace decode may fuse `Residual1` +
+/// pre-FFN `RmsNorm` into `BatchedFusedResidualRmsNormKernel` (256-thread
+/// 8-warp kernel). Fails closed to the separate path when `CORRECTNESS_MODE`,
+/// `CPU_RMSNORM`, unknown compute capability (`None`), or Blackwell
+/// (`cc >= BLACKWELL_MIN_CC`, GH-559) is active.
+#[must_use]
+pub const fn use_fused_residual_rmsnorm_decode(
+    detected_cc: Option<u32>,
+    correctness_mode: bool,
+    cpu_rmsnorm: bool,
+) -> bool {
+    if correctness_mode || cpu_rmsnorm {
+        return false;
+    }
+    matches!(detected_cc, Some(cc) if cc < crate::ffn_brick_profile::BLACKWELL_MIN_CC)
+}
+
 #[cfg(test)]
 #[path = "fused_residual_rmsnorm_plan_tests.rs"]
 mod tests;

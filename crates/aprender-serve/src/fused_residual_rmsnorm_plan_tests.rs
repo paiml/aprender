@@ -173,3 +173,160 @@ fn layer_norm_gpu_call_site_uses_typed_plan_and_records_graph_launch() {
     ];
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn use_fused_residual_rmsnorm_decode_enforces_blackwell_and_diagnostic_gates() {
+    assert!(use_fused_residual_rmsnorm_decode(Some(89), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(90), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(99), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(100), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(120), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(None, false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(89), true, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(89), false, true));
+}
+
+#[test]
+fn decode_fusion_call_sites_preserve_dump_order_skip_duplicate_norm_and_preload() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let clean = |s: &str| -> Vec<String> {
+        s.lines()
+            .map(|l| l.split("//").next().unwrap_or("").trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    };
+
+    // 1. gemv_dispatch.rs: computes fuse_res1_ffn_norm once and passes to both phases.
+    let dispatch_src =
+        std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/gemv_dispatch.rs"))
+            .expect("read gemv_dispatch.rs");
+    let d_start = dispatch_src
+        .find("let fuse_res1_ffn_norm = self.should_fuse_res1_ffn_norm();")
+        .expect("fuse_res1_ffn_norm binding present");
+    let d_end = dispatch_src[d_start..]
+        .find("std::mem::forget(hidden_buf1);")
+        .expect("mem::forget present");
+    assert_eq!(
+        clean(&dispatch_src[d_start..d_start + d_end]),
+        vec![
+            "let fuse_res1_ffn_norm = self.should_fuse_res1_ffn_norm();",
+            "self.workspace_attention_residual_phase(",
+            "input, &hidden_buf1, &q_buf, &k_buf, &v_buf,",
+            "&attn_out_buf, &input_staging,",
+            "layer_idx, layer_weights, hidden_dim, q_dim,",
+            "epsilon, fuse_res1_ffn_norm, skip_debug, profiling,",
+            ")?;",
+            "self.workspace_ffn_phase(",
+            "&hidden_buf1, &hidden_buf2, &input_staging,",
+            "&ffn_gate_buf, &ffn_up_buf, &ffn_act_buf,",
+            "layer_idx, layer_weights, hidden_dim, intermediate_dim,",
+            "epsilon, fuse_res1_ffn_norm, skip_debug, profiling,",
+            ")?;",
+        ]
+    );
+
+    // 2. phase_attention.rs: AttnOut dump precedes fused kernel; exact 9-arg call; FfnNorm follows.
+    let attn_src =
+        std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/phase_attention.rs"))
+            .expect("read phase_attention.rs");
+    let attn_start = attn_src
+        .find(
+            "self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::Attention",
+        )
+        .expect("Attention dump present");
+    let attn_end = attn_src[attn_start..]
+        .find("\n    }\n")
+        .expect("phase_attention fn end");
+    assert_eq!(
+        clean(&attn_src[attn_start..attn_start + attn_end]),
+        vec![
+            "self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::Attention, layer_idx as u32, attn_out_buf, q_dim as usize);",
+            "self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::AttnOut, layer_idx as u32, hidden_buf1, hidden_dim as usize);",
+            "if fuse_res1_ffn_norm {",
+            "let timer_res1_norm = if profiling { self.start_brick_id(trueno::BrickId::RmsNorm) } else { None };",
+            "self.batched_fused_residual_rmsnorm_into(",
+            "input, hidden_buf1, input_staging, hidden_buf1,",
+            "layer_weights.ffn_norm_ptr, layer_weights.ffn_norm_len, hidden_dim, 1, epsilon,",
+            ")?;",
+            "if profiling { self.stop_brick_id(timer_res1_norm, 1); }",
+            "} else {",
+            "let timer_res1 = if profiling { self.start_brick_timer(\"Residual1\") } else { None };",
+            "self.residual_add_into(input, hidden_buf1, input_staging, hidden_dim)?;",
+            "if profiling { self.stop_brick_timer(timer_res1, 1); }",
+            "}",
+            "if !skip_debug && layer_idx < 4 {",
+            "self.debug_check_buf(input_staging, \"Residual1\", layer_idx)?;",
+            "}",
+            "self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::PostAttnResidual, layer_idx as u32, input_staging, hidden_dim as usize);",
+            "if fuse_res1_ffn_norm {",
+            "self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::FfnNorm, layer_idx as u32, hidden_buf1, hidden_dim as usize);",
+            "}",
+            "Ok(())",
+        ]
+    );
+
+    // 3. indexed_ffn.rs: skips duplicate rmsnorm_ptr_into when res1_ffn_norm_fused is true.
+    let ffn_src =
+        std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/indexed_ffn.rs"))
+            .expect("read indexed_ffn.rs");
+    let ffn_start = ffn_src
+        .find("if !res1_ffn_norm_fused {")
+        .expect("res1_ffn_norm_fused guard present");
+    let ffn_end = ffn_src[ffn_start..]
+        .find("self.q8_activation_valid = false;")
+        .expect("q8 invalidation present");
+    assert_eq!(
+        clean(&ffn_src[ffn_start..ffn_start + ffn_end]),
+        vec![
+            "if !res1_ffn_norm_fused {",
+            "let timer_rmsnorm2 = if profiling {",
+            "self.start_brick_id(trueno::BrickId::RmsNorm)",
+            "} else {",
+            "None",
+            "};",
+            "self.rmsnorm_ptr_into(",
+            "input_staging,",
+            "layer_weights.ffn_norm_ptr,",
+            "layer_weights.ffn_norm_len,",
+            "hidden_buf1,",
+            "hidden_dim,",
+            "epsilon,",
+            ")?;",
+            "if profiling {",
+            "self.stop_brick_id(timer_rmsnorm2, 1);",
+            "}",
+            "self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::FfnNorm, layer_idx as u32, hidden_buf1, hidden_dim as usize);",
+            "}",
+        ]
+    );
+
+    // 4. modules_utilities.rs: preloads matching cache key before CUDA graph capture.
+    let preload_src =
+        std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/modules_utilities.rs"))
+            .expect("read modules_utilities.rs");
+    let pre_start = preload_src
+        .find("if self.should_fuse_res1_ffn_norm() {")
+        .expect("preload gate present");
+    let pre_end = preload_src[pre_start..]
+        .find("\n    }\n")
+        .expect("preload fn end");
+    assert_eq!(
+        clean(&preload_src[pre_start..pre_start + pre_end]),
+        vec![
+            "if self.should_fuse_res1_ffn_norm() {",
+            "let fused_key = format!(",
+            "\"batched_fused_residual_rmsnorm_{}_{}\",",
+            "hidden_dim,",
+            "Self::f32_bits_tag(epsilon)",
+            ");",
+            "let kernel_type = KernelType::BatchedFusedResidualRmsNorm {",
+            "hidden_size: hidden_dim,",
+            "batch_size: 1,",
+            "epsilon,",
+            "};",
+            "self.ensure_kernel_module(&fused_key, &kernel_type)?;",
+            "}",
+            "Ok(())",
+        ]
+    );
+}

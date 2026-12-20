@@ -14,6 +14,8 @@ impl CudaExecutor {
         layer_weights: &ValidatedLayerWeights,
         hidden_dim: u32,
         q_dim: u32,
+        epsilon: f32,
+        fuse_res1_ffn_norm: bool,
         skip_debug: bool,
         profiling: bool,
     ) -> Result<(), GpuError> {
@@ -110,18 +112,21 @@ impl CudaExecutor {
             self.debug_check_buf(hidden_buf1, "Output proj", layer_idx)?;
         }
 
-        // 5. First residual: input + projected -> input_staging (PAR-044 FIX)
-        // NOTE: Using input_staging instead of hidden_buf2 to avoid read/write conflict
-        // when input IS hidden_buf2 (layers 1+)
-        // PAR-075: Cannot fuse with RmsNorm2 because we need input_staging for second residual
-        let timer_res1 = if profiling {
-            self.start_brick_timer("Residual1")
+        self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::Attention, layer_idx as u32, attn_out_buf, q_dim as usize);
+        self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::AttnOut, layer_idx as u32, hidden_buf1, hidden_dim as usize);
+
+        // 5. First residual (+ fused pre-FFN RMSNorm when eligible, writing both input_staging and hidden_buf1)
+        if fuse_res1_ffn_norm {
+            let timer_res1_norm = if profiling { self.start_brick_id(trueno::BrickId::RmsNorm) } else { None };
+            self.batched_fused_residual_rmsnorm_into(
+                input, hidden_buf1, input_staging, hidden_buf1,
+                layer_weights.ffn_norm_ptr, layer_weights.ffn_norm_len, hidden_dim, 1, epsilon,
+            )?;
+            if profiling { self.stop_brick_id(timer_res1_norm, 1); }
         } else {
-            None
-        };
-        self.residual_add_into(input, hidden_buf1, input_staging, hidden_dim)?;
-        if profiling {
-            self.stop_brick_timer(timer_res1, 1);
+            let timer_res1 = if profiling { self.start_brick_timer("Residual1") } else { None };
+            self.residual_add_into(input, hidden_buf1, input_staging, hidden_dim)?;
+            if profiling { self.stop_brick_timer(timer_res1, 1); }
         }
 
         // PAR-058-DEBUG: Check residual1 output (skip during graph capture)
@@ -129,9 +134,10 @@ impl CudaExecutor {
             self.debug_check_buf(input_staging, "Residual1", layer_idx)?;
         }
 
-        self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::Attention, layer_idx as u32, attn_out_buf, q_dim as usize);
-        self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::AttnOut, layer_idx as u32, hidden_buf1, hidden_dim as usize);
         self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::PostAttnResidual, layer_idx as u32, input_staging, hidden_dim as usize);
+        if fuse_res1_ffn_norm {
+            self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::FfnNorm, layer_idx as u32, hidden_buf1, hidden_dim as usize);
+        }
         Ok(())
     }
 }
