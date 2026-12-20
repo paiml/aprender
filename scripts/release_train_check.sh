@@ -114,7 +114,7 @@ STUB
     printf 'pmat_version: 3.44.0\n' > "$td/repo/scripts/stamped_baseline.txt"
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null add -A
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -q -m init
-    git -C "$td/repo" tag v0.9.0; git -C "$td/repo" tag v0.82.0
+    git -C "$td/repo" tag v0.9.0; git -C "$td/repo" tag v0.82.0; git -C "$td/repo" tag v0.100.0
     printf '// change\n' > "$td/repo/crates/aprender-present-core/lib.rs"
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null add -A
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -q -m present
@@ -124,36 +124,37 @@ STUB
         ( export PATH="$td/bin:$PATH"; REPO_ROOT="$td/repo"; run_all_checks "$ver" "$s" ) >/dev/null 2>&1 || rc=$?
         [ "$rc" -eq "$want" ] && printf 'ok   row %s (rc=%s) %s\n' "$n" "$rc" "$label" || { printf 'FAIL row %s (rc=%s want=%s) %s\n' "$n" "$rc" "$want" "$label" >&2; fails=1; }
     }
-    assert_rc 0 "green train + none/INVALID/stamped baselines + present-demos" 0.83.0
-    assert_rc 1 "short sha fails 40-hex regex (revert-sensitive)" 0.83.0 "$short_sha"
-    FX_CI=failure assert_rc 1 "red main CI fails" 0.83.0
-    FX_GATE=failure assert_rc 1 "failed gate job fails" 0.83.0
-    assert_rc 1 "version <= last tag fails" 0.82.0
-    assert_rc 1 "0.9.0 < v0.82.0 numeric semver fails" 0.9.0
-    FX_CRATES=200 assert_rc 1 "already on crates.io (200) fails" 0.83.0
-    FX_CRATES=503 assert_rc 1 "crates.io 503 fails closed" 0.83.0
-    FX_CRATES=000 assert_rc 1 "crates.io 000 timeout fails closed" 0.83.0
-    FX_DEMOS_WF=disabled assert_rc 1 "present-demos ci.yml disabled fails" 0.83.0
-    FX_DEMOS_RUN=failure assert_rc 1 "present-demos red fails" 0.83.0
+    assert_rc 0 "green train (> v0.100.0) + none/INVALID/stamped baselines + present-demos" 0.101.0
+    assert_rc 1 "short sha fails 40-hex regex (revert-sensitive)" 0.101.0 "$short_sha"
+    FX_CI=failure assert_rc 1 "red main CI fails" 0.101.0
+    FX_GATE=failure assert_rc 1 "failed gate job fails" 0.101.0
+    assert_rc 1 "version <= last tag (v0.100.0) fails" 0.100.0
+    assert_rc 1 "0.83.0 < v0.100.0 kills hardcoded v0.82.0 / lexical tag sort" 0.83.0
+    assert_rc 1 "0.9.0 < v0.100.0 numeric semver fails" 0.9.0
+    FX_CRATES=200 assert_rc 1 "already on crates.io (200) fails" 0.101.0
+    FX_CRATES=503 assert_rc 1 "crates.io 503 fails closed" 0.101.0
+    FX_CRATES=000 assert_rc 1 "crates.io 000 timeout fails closed" 0.101.0
+    FX_DEMOS_WF=disabled assert_rc 1 "present-demos ci.yml disabled fails" 0.101.0
+    FX_DEMOS_RUN=failure assert_rc 1 "present-demos red fails" 0.101.0
     printf '# tool_version=none\npmat_version: 3.40.0\n' > "$td/repo/scripts/none_baseline.txt"
-    assert_rc 1 "hidden pmat_version drift after tool_version=none fails" 0.83.0
+    assert_rc 1 "hidden pmat_version drift after tool_version=none fails" 0.101.0
     printf '# tool_version=none (grep)\n0\n' > "$td/repo/scripts/none_baseline.txt"
     printf '# tool_version=pmat 3.44.0\npmat_version: 3.40.0\n' > "$td/repo/scripts/pmat_baseline.txt"
-    assert_rc 1 "second drifted header in same file fails" 0.83.0
+    assert_rc 1 "second drifted header in same file fails" 0.101.0
     printf '# tool_version=pmat v3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
-    assert_rc 1 "malformed tool_version header fails" 0.83.0
+    assert_rc 1 "malformed tool_version header fails" 0.101.0
     printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
     printf '0\n' > "$td/repo/scripts/headerless_baseline.txt"
-    assert_rc 1 "headerless baseline fails" 0.83.0
+    assert_rc 1 "headerless baseline fails" 0.101.0
     rm -f "$td/repo/scripts/headerless_baseline.txt" "$td/repo/scripts/pmat_baseline.txt" "$td/repo/scripts/stamped_baseline.txt"
-    assert_rc 1 "bashrs-only (missing pmat) fails" 0.83.0
+    assert_rc 1 "bashrs-only (missing pmat) fails" 0.101.0
     rm -f "$td/repo/scripts/"*baseline*.txt
-    assert_rc 1 "zero baselines fails (anti-vacuity)" 0.83.0
-    git -C "$td/repo" tag -d v0.9.0 v0.82.0 >/dev/null
+    assert_rc 1 "zero baselines fails (anti-vacuity)" 0.101.0
+    git -C "$td/repo" tag -d v0.9.0 v0.82.0 v0.100.0 >/dev/null
     printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
     printf '# tool_version=bashrs 7.4.2\n0\n' > "$td/repo/scripts/bashrs_baseline.txt"
-    assert_rc 1 "no final tag fails" 0.83.0
-    [ "$n" -eq 18 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    assert_rc 1 "no final tag fails" 0.101.0
+    [ "$n" -eq 19 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASSED (%s/%s)\n' "$n" "$n"
 }
 case "${1:-}" in
