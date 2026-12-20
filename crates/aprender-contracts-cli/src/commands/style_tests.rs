@@ -18,10 +18,24 @@ fn pv1_wire_all_styles_scaffold_and_validate_roundtrip() {
             output: Some(out.clone()),
         };
         run(&StyleArgs { action: scaffold }).expect("scaffold succeeds");
+        let err = run(&StyleArgs {
+            action: StyleAction::Validate {
+                style: style.clone(),
+                file: out.clone(),
+            },
+        })
+        .expect_err("unfilled scaffold must fail anti-theater validation");
+        assert!(err.to_string().contains("YAML theater"), "{err}");
+        let raw = std::fs::read_to_string(&out).expect("read scaffold");
+        let filled = raw
+            .replace(": {}", ":\n  k: v")
+            .replace(": []", ":\n  - item")
+            .replace("replace with", "verified");
+        std::fs::write(&out, filled).expect("write filled scaffold");
         run(&StyleArgs {
             action: StyleAction::Validate { style, file: out },
         })
-        .expect("validate succeeds");
+        .expect("filled scaffold validate succeeds");
     }
 }
 
