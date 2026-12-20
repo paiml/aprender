@@ -12,15 +12,42 @@
 //! - HuggingFace LlamaPreTrainedModel._init_weights
 
 use rand::rngs::SmallRng;
-use rand::SeedableRng;
+use rand::{RngCore, SeedableRng};
+use rayon::prelude::*;
 
 /// Default initializer range matching HuggingFace LLaMA config.
 pub const INITIALIZER_RANGE: f32 = 0.02;
 
+/// Fixed chunk length (even) for deterministic parallel Box-Muller initialization.
+const INIT_CHUNK_LEN: usize = 65_536;
+
+/// Golden-ratio stride for per-chunk seed derivation.
+const CHUNK_SEED_STRIDE: u64 = 0x9e37_79b9_7f4a_7c15;
+
+/// Fill `chunk` with `N(0, INITIALIZER_RANGE^2)` samples using Box-Muller pairs.
+fn fill_normal_chunk(chunk: &mut [f32], chunk_seed: u64) {
+    const INV_24: f32 = 1.0 / ((1u32 << 24) as f32);
+    let mut rng = SmallRng::seed_from_u64(chunk_seed);
+
+    for pair in chunk.chunks_mut(2) {
+        let bits = rng.next_u64();
+        let u1 = (((bits & 0x00ff_ffff) as u32) as f32 * INV_24).max(1e-7);
+        let u2 = (((bits >> 32) & 0x00ff_ffff) as u32) as f32 * INV_24;
+        let r = (-2.0 * u1.ln()).sqrt() * INITIALIZER_RANGE;
+        let (sin_t, cos_t) = (std::f32::consts::TAU * u2).sin_cos();
+        pair[0] = r * cos_t;
+        if let Some(second) = pair.get_mut(1) {
+            *second = r * sin_t;
+        }
+    }
+}
+
 /// Generate `n` random normal values with mean=0 and std=`INITIALIZER_RANGE`.
 ///
 /// Uses a deterministic seed derived from `base_seed` and `name` for
-/// reproducibility (C-INIT-001, FALSIFY-INIT-003).
+/// reproducibility (C-INIT-001, FALSIFY-INIT-003). Large tensors (`n > 65_536`)
+/// are filled in fixed-size chunks in parallel with per-chunk derived seeds, so
+/// output is bit-for-bit identical regardless of thread count.
 ///
 /// # Contract (C-INIT-001)
 ///
@@ -29,20 +56,17 @@ pub const INITIALIZER_RANGE: f32 = 0.02;
 /// - Same `(base_seed, name)` → identical output
 /// - Different `(base_seed, name)` → different output
 pub fn rand_normal_seeded(n: usize, base_seed: u64, name: &str) -> Vec<f32> {
-    // Derive per-parameter seed from base_seed + name hash
-    let name_hash = hash_name(name);
-    let seed = base_seed.wrapping_add(name_hash);
-    let mut rng = SmallRng::seed_from_u64(seed);
-
-    let std_dev = INITIALIZER_RANGE;
-    (0..n)
-        .map(|_| {
-            // Box-Muller transform: two uniform → one normal
-            let u1: f32 = rand::Rng::random::<f32>(&mut rng).max(1e-7);
-            let u2: f32 = rand::Rng::random::<f32>(&mut rng);
-            ((-2.0 * u1.ln()).sqrt() * (2.0 * std::f32::consts::PI * u2).cos()) * std_dev
-        })
-        .collect()
+    let seed = base_seed.wrapping_add(hash_name(name));
+    let mut out = vec![0.0_f32; n];
+    if n <= INIT_CHUNK_LEN {
+        fill_normal_chunk(&mut out, seed);
+    } else {
+        out.par_chunks_mut(INIT_CHUNK_LEN).enumerate().for_each(|(idx, chunk)| {
+            let chunk_seed = seed.wrapping_add((idx as u64).wrapping_mul(CHUNK_SEED_STRIDE));
+            fill_normal_chunk(chunk, chunk_seed);
+        });
+    }
+    out
 }
 
 /// Simple string hash for name-based seed derivation.
@@ -144,6 +168,24 @@ mod tests {
         assert!(
             autocorr.abs() < 0.1,
             "Autocorrelation should be < 0.1 (no sinusoidal pattern), got {autocorr}"
+        );
+    }
+
+    #[test]
+    fn test_rand_normal_seeded_boundaries_and_multichunk() {
+        assert!(rand_normal_seeded(0, 42, "empty").is_empty());
+        for len in [1usize, 3, INIT_CHUNK_LEN + 1] {
+            let a = rand_normal_seeded(len, 42, "edge");
+            let b = rand_normal_seeded(len, 42, "edge");
+            assert_eq!(a.len(), len);
+            assert_eq!(a, b);
+            assert!(a.iter().all(|v| v.is_finite()));
+        }
+        let multi = rand_normal_seeded(INIT_CHUNK_LEN + 64, 7, "multi");
+        assert_ne!(
+            &multi[..16],
+            &multi[INIT_CHUNK_LEN..INIT_CHUNK_LEN + 16],
+            "adjacent chunks must use distinct derived seeds"
         );
     }
 }
