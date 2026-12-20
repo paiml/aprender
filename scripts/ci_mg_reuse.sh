@@ -726,11 +726,12 @@ STUB
   poolrows() { # poolrows WF -> one line per violated pool row
     local j l want
     local plain="runs-on: [self-hosted, Linux, X64, clean-room]"
-    # PR-only jobs: tier2 on pull_request, clean-room on every other event (the else branch must stay clean-room)
+    # PR-only jobs: tier2 or ci capability on pull_request, clean-room on every other event (the else branch must stay clean-room)
     local expr="runs-on: \${{ github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}"
+    local expr_ci="runs-on: \${{ github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"ci\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}"
     for j in x86-main x86-main-advisories workspace-test-shard guards; do
       l=$(awk -v j="  $j:" '$0 == j {f = 1; next} f && /^  [A-Za-z0-9_-]+:$/ {exit} f' "$1" 2> /dev/null | grep -m1 '^    runs-on:' | sed -E 's/^ +//; s/ +#.*$//')
-      if [ "$l" != "$plain" ] && [ "$l" != "$expr" ]; then
+      if [ "$l" != "$plain" ] && [ "$l" != "$expr" ] && [ "$l" != "$expr_ci" ]; then
         echo "$j does not land on the clean-room pool (runs-on: $l)"; fi
     done
   }
