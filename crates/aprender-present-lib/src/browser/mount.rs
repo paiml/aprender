@@ -68,7 +68,7 @@ pub struct Mounted {
     halted: bool,
     messages: Vec<Box<dyn Any + Send>>,
     subscriptions: Subscription<Box<dyn Any + Send>>,
-    sub_clock_ms: u64,
+    sub_clock_ms: Option<u64>,
     painted: u64,
 }
 
@@ -99,7 +99,7 @@ impl Mounted {
             halted: false,
             messages: Vec::new(),
             subscriptions: Subscription::None,
-            sub_clock_ms: 0,
+            sub_clock_ms: None,
             painted: 0,
         };
         mounted.relayout();
@@ -136,15 +136,31 @@ impl Mounted {
     }
 
     /// Run one frame tick with a default 16 ms step on the subscription clock.
-    /// Callers with a real host clock (e.g. `requestAnimationFrame`) should use `frame_at`.
+    /// Callers with a real host clock (e.g. `requestAnimationFrame`) should use `frame_at`
+    /// or `tick_and_drain`.
     pub fn frame(&mut self) -> Frame {
-        let next_ms = self.sub_clock_ms.saturating_add(16);
+        let next_ms = self.sub_clock_ms.map_or(16, |t| t.saturating_add(16));
         self.frame_at(next_ms)
+    }
+
+    /// Run one frame tick at host timestamp `now_ms` (milliseconds) and drain all emitted
+    /// messages (including subscription ticks) into `handler` so `messages` never grows
+    /// unbounded across animation frames.
+    pub fn tick_and_drain<F>(&mut self, now_ms: u64, mut handler: F) -> Frame
+    where
+        F: FnMut(&mut Self, Box<dyn Any + Send>),
+    {
+        let frame = self.frame_at(now_ms);
+        for message in self.take_messages() {
+            handler(self, message);
+        }
+        frame
     }
 
     /// Run one frame tick at host timestamp `now_ms` (milliseconds). Every brick in the tree
     /// is verified before anything is painted; one failure anywhere blocks the whole frame
-    /// (PROBAR-SPEC-009). Active subscriptions are stepped over `(sub_clock_ms, now_ms]`.
+    /// (PROBAR-SPEC-009). Active subscriptions anchor at `now_ms` on their first frame and
+    /// step over `(prev_ms, now_ms]` on subsequent frames.
     pub fn frame_at(&mut self, now_ms: u64) -> Frame {
         if schedule(self.dirty, self.ticking()) == FrameAction::Stop {
             return Frame::Idle;
@@ -160,13 +176,13 @@ impl Mounted {
             return Frame::Blocked(format!("failed verification: {}", failed.join("; ")));
         }
         if !matches!(self.subscriptions, Subscription::None) {
-            match self.subscriptions.collect_messages(
-                self.sub_clock_ms,
-                now_ms,
-                Some(now_ms as f64),
-            ) {
+            let prev_ms = self.sub_clock_ms.unwrap_or(now_ms);
+            match self
+                .subscriptions
+                .collect_messages(prev_ms, now_ms, Some(now_ms as f64))
+            {
                 Ok(msgs) => {
-                    self.sub_clock_ms = now_ms;
+                    self.sub_clock_ms = Some(now_ms);
                     self.messages.extend(msgs);
                 }
                 Err(e) => {
@@ -182,10 +198,13 @@ impl Mounted {
     }
 
     /// Install declarative MVU subscriptions stepped on each painted frame.
-    /// Passing `Subscription::None` clears active subscriptions and stops animation.
+    /// Resets the subscription clock baseline so late-installed intervals anchor on their
+    /// first frame without tripping the burst cap. Passing `Subscription::None` clears active
+    /// subscriptions and stops animation; non-`None` enables animation and marks dirty.
     pub fn set_subscriptions(&mut self, subscriptions: Subscription<Box<dyn Any + Send>>) {
         let active = !matches!(subscriptions, Subscription::None);
         self.subscriptions = subscriptions;
+        self.sub_clock_ms = None;
         self.animating = active;
         if active {
             self.dirty = true;
@@ -199,8 +218,10 @@ impl Mounted {
         self.animating = animating;
         if animating && matches!(self.subscriptions, Subscription::None) {
             self.subscriptions = Subscription::animation_frame(0, |ts| Box::new(FrameTick(ts)));
+            self.sub_clock_ms = None;
         } else if !animating {
             self.subscriptions = Subscription::None;
+            self.sub_clock_ms = None;
         }
     }
 

@@ -81,12 +81,8 @@ impl Shared {
         };
         let frame = {
             let mut mounted = self.mounted.borrow_mut();
-            let frame = mounted.frame_at(now_ms);
             let mut handler = self.handler.borrow_mut();
-            for message in mounted.take_messages() {
-                handler(&mut mounted, message);
-            }
-            frame
+            mounted.tick_and_drain(now_ms, |m, msg| handler(m, msg))
         };
         match &frame {
             Frame::Painted(commands) => {

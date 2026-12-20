@@ -32,18 +32,44 @@ fn set_animating_emits_frame_ticks_and_clears_on_disable_even_after_repaint() {
 }
 
 #[test]
-fn set_subscriptions_none_stops_animation_and_frame_at_uses_real_timestamp() {
+fn late_installed_interval_anchors_clock_and_tick_and_drain_prevents_backlog() {
     let mut mounted = Mounted::new(Box::new(Button::new("ok")), 200.0, 100.0);
+    // Simulate a page running for 5 minutes (300_000 ms) before installing an interval.
+    assert!(matches!(mounted.frame_at(300_000), Frame::Painted(_)));
+
     mounted.set_subscriptions(Subscription::batch([
         Subscription::interval(1, 50, on_tick).expect("50ms"),
         Subscription::animation_frame(2, on_frame),
     ]));
-    assert!(matches!(mounted.frame_at(100), Frame::Painted(_)));
-    let msgs = mounted.take_messages();
-    assert_eq!(msgs.len(), 3);
-    assert_eq!(msgs[0].downcast_ref::<u64>(), Some(&50));
-    assert_eq!(msgs[1].downcast_ref::<u64>(), Some(&100));
-    assert_eq!(msgs[2].downcast_ref::<f64>(), Some(&100.0));
+
+    // First frame after late install anchors at 300_016 without tripping the 1024 burst cap.
+    let mut seen_ticks = Vec::new();
+    let mut seen_frames = Vec::new();
+    let frame1 = mounted.tick_and_drain(300_016, |_, msg| {
+        if let Some(&t) = msg.downcast_ref::<u64>() {
+            seen_ticks.push(t);
+        } else if let Some(&f) = msg.downcast_ref::<f64>() {
+            seen_frames.push(f);
+        }
+    });
+    assert!(matches!(frame1, Frame::Painted(_)));
+    assert!(seen_ticks.is_empty());
+    assert_eq!(seen_frames, vec![300_016.0]);
+    // Drain guarantee: no backlog remains in mounted.messages after tick_and_drain.
+    assert!(mounted.take_messages().is_empty());
+
+    // Subsequent frame at +100 ms fires the 50 ms interval ticks cleanly.
+    let frame2 = mounted.tick_and_drain(300_116, |_, msg| {
+        if let Some(&t) = msg.downcast_ref::<u64>() {
+            seen_ticks.push(t);
+        } else if let Some(&f) = msg.downcast_ref::<f64>() {
+            seen_frames.push(f);
+        }
+    });
+    assert!(matches!(frame2, Frame::Painted(_)));
+    assert_eq!(seen_ticks, vec![300_050, 300_100]);
+    assert_eq!(seen_frames, vec![300_016.0, 300_116.0]);
+    assert!(mounted.take_messages().is_empty());
 
     // Passing Subscription::None stops animation (no stuck animating=true).
     mounted.set_subscriptions(Subscription::None);
