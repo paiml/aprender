@@ -186,6 +186,26 @@ fn exact_mib_overrun_overflow_schema_and_field_bounds_fail() {
             r.violations
         );
     }
+    // Tagged scalar inside the recipe artifact itself is rejected by validate_plain_yaml
+    for (label, bad_art) in [
+        (
+            "tagged !!int",
+            valid_yaml().replace("lora_mib: 1024", "lora_mib: !!int 1024"),
+        ),
+        (
+            "tagged !x",
+            valid_yaml().replace("lora_mib: 1024", "lora_mib: !x 1024"),
+        ),
+    ] {
+        let r = verify_finetune_recipe(&bad_art);
+        assert!(!r.passed, "{label} must fail");
+        assert_eq!(
+            r.violations,
+            vec!["YAML tags are not permitted in contract documents".to_string()],
+            "{label}: {:?}",
+            r.violations
+        );
+    }
 }
 
 #[test]
@@ -236,12 +256,11 @@ fn lint_wires_finetune_recipe_verifier_live() {
         );
     }
 
-    // Non-ASCII lookalike, zero-width, or non-ASCII kind fails closed with PV-ENT-012 (checked before trim!)
+    // Non-ASCII lookalike or zero-width finetune-recipe kind fails closed with PV-ENT-012 (checked before trim!)
     for (name, kind_val) in [
         ("non-ascii-hyphen.yaml", "\"finetune\u{2011}recipe\""),
         ("zwsp-prefix.yaml", "\"\u{200B}finetune-recipe\""),
         ("nbsp-suffix.yaml", "\"finetune-recipe\u{00A0}\""),
-        ("non-ascii-unrelated.yaml", "\"mod\u{00E8}le\""),
     ] {
         let p = root.join(name);
         std::fs::write(
@@ -325,6 +344,11 @@ fn lint_wires_finetune_recipe_verifier_live() {
             format!("metadata:\n  kind: finetune-recipe\nitems:\n  - !x bad\nartifact: bad.yaml\nartifact_sha256: {bad_sha}\n"),
             "YAML tags are not permitted",
         ),
+        (
+            "merge-key.yaml",
+            format!("base: &b\n  kind: finetune-recipe\nmetadata:\n  <<: *b\n  version: \"1.0.0\"\nartifact: bad.yaml\nartifact_sha256: {bad_sha}\n"),
+            "YAML merge key",
+        ),
     ] {
         let p = root.join(name);
         std::fs::write(&p, &body).expect("write");
@@ -382,11 +406,12 @@ fn lint_wires_finetune_recipe_verifier_live() {
     assert!(rep_miss.findings.iter().any(|f| f.rule_id == "PV-ENT-002"));
     assert!(!rep_miss.findings.iter().any(|f| f.rule_id == "PV-ENT-012"));
 
-    // Unrelated ASCII kinds (even with non-ASCII math values) do not emit PV-ENT-012
+    // Unrelated kinds (including non-ASCII kind `modèle` and non-ASCII math values `∀ x`) do not emit PV-ENT-012
     for (name, kind_val) in [
         ("other-schema.yaml", "schema"),
         ("other-prefix.yaml", "finetune"),
         ("other-suffix.yaml", "finetune-recipe-v2"),
+        ("other-non-ascii.yaml", "\"mod\u{00E8}le\""),
     ] {
         let p = root.join(name);
         std::fs::write(
@@ -403,6 +428,16 @@ fn lint_wires_finetune_recipe_verifier_live() {
             rep.findings
         );
     }
+
+    // Non-UTF-8 / UTF-16LE contract file fails closed with PV-ENT-002 (no silent skip)
+    let utf16_c = root.join("utf16-contract.yaml");
+    std::fs::write(&utf16_c, [0xff_u8, 0xfe, b'm', 0, b':', 0]).expect("write");
+    let rep_utf16 = run_lint(&LintConfig::new(&utf16_c, None, 0.0));
+    assert!(!rep_utf16.passed);
+    assert!(rep_utf16
+        .findings
+        .iter()
+        .any(|f| f.rule_id == "PV-ENT-002" && f.message.contains("not readable UTF-8")));
 
     // Multi-document contract YAML fails closed: Gate 1 emits PV-VAL-001 AND PV-ENT-012
     let multi = root.join("multi-doc.yaml");

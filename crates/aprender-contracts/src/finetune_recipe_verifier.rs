@@ -1,9 +1,8 @@
 //! Fail-closed Tier 1 static verifier for `finetune-recipe` YAML/JSON artifacts (PV-ENT-12).
 //!
 //! Uses exact integer MiB arithmetic (`checked_add`) with zero floating-point tolerance.
-//! Contract YAML inspection fails closed on BOM prefixes, YAML tags anywhere in the document
-//! (root, keys, values, or sequence items), non-mapping roots, non-ASCII keys, and non-ASCII
-//! `metadata.kind` values.
+//! Rejects BOM prefixes, YAML tags anywhere (root, keys, values, sequence items), merge keys
+//! (`<<`), non-mapping roots, non-ASCII keys, and non-ASCII `finetune-recipe` lookalike kinds.
 
 use serde::Deserialize;
 
@@ -33,14 +32,15 @@ fn is_lower_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Statically verify a fine-tuning recipe YAML/JSON document using exact integer MiB arithmetic.
-#[must_use]
 #[rustfmt::skip]
-pub fn verify_finetune_recipe(content: &str) -> FinetuneRecipeReport {
-    let r: FinetuneRecipe = match serde_yaml::from_str(content) {
-        Ok(p) => p,
-        Err(e) => return FinetuneRecipeReport { passed: false, violations: vec![format!("invalid finetune-recipe schema: {e}")] },
-    };
+fn parse_plain_recipe(content: &str) -> Result<FinetuneRecipe, String> {
+    let val: serde_yaml::Value = serde_yaml::from_str(content).map_err(|e| format!("invalid finetune-recipe schema: {e}"))?;
+    validate_plain_yaml(&val)?;
+    serde_yaml::from_str(content).map_err(|e| format!("invalid finetune-recipe schema: {e}"))
+}
+
+#[rustfmt::skip]
+fn check_recipe_bounds(r: &FinetuneRecipe) -> Vec<String> {
     let mut violations = Vec::new();
     if r.target_vram_mib == 0 { violations.push("target_vram_mib must be > 0".to_string()); }
     let total = r.base_quant_mib.checked_add(r.lora_mib).and_then(|s| s.checked_add(r.optimizer_mib)).and_then(|s| s.checked_add(r.activations_mib));
@@ -49,25 +49,40 @@ pub fn verify_finetune_recipe(content: &str) -> FinetuneRecipeReport {
     if r.seed == 0 { violations.push("seed must be non-zero".to_string()); }
     if !is_lower_sha256(&r.dataset_sha256) { violations.push("dataset_sha256 must be 64 lowercase hex chars".to_string()); }
     if !r.frozen_base_bit_exact { violations.push("frozen_base_bit_exact must be true".to_string()); }
+    violations
+}
+
+/// Statically verify a fine-tuning recipe YAML/JSON document using exact integer MiB arithmetic.
+#[must_use]
+#[rustfmt::skip]
+pub fn verify_finetune_recipe(content: &str) -> FinetuneRecipeReport {
+    let r = match parse_plain_recipe(content) { Ok(p) => p, Err(e) => return FinetuneRecipeReport { passed: false, violations: vec![e] } };
+    let violations = check_recipe_bounds(&r);
     FinetuneRecipeReport { passed: violations.is_empty(), violations }
 }
 
-/// Reject YAML tags anywhere (root, keys, values, sequence items) and non-ASCII mapping keys.
+#[rustfmt::skip]
+fn validate_mapping_entry(k: &serde_yaml::Value, val: &serde_yaml::Value) -> Result<(), String> {
+    validate_plain_yaml(k)?;
+    if k.as_str() == Some("<<") { return Err("YAML merge key `<<` is not permitted in contract documents".to_string()); }
+    if k.as_str().is_some_and(|s| !s.is_ascii()) { return Err("non-ASCII YAML key is not permitted".to_string()); }
+    validate_plain_yaml(val)
+}
+
+/// Reject YAML tags anywhere (root, keys, values, sequence items), merge keys (`<<`), and non-ASCII keys.
 #[rustfmt::skip]
 fn validate_plain_yaml(v: &serde_yaml::Value) -> Result<(), String> {
     match v {
         serde_yaml::Value::Tagged(_) => Err("YAML tags are not permitted in contract documents".to_string()),
-        serde_yaml::Value::Mapping(m) => {
-            for (k, val) in m {
-                validate_plain_yaml(k)?;
-                if k.as_str().is_some_and(|s| !s.is_ascii()) { return Err("non-ASCII YAML key is not permitted".to_string()); }
-                validate_plain_yaml(val)?;
-            }
-            Ok(())
-        }
+        serde_yaml::Value::Mapping(m) => { for (k, val) in m { validate_mapping_entry(k, val)?; } Ok(()) }
         serde_yaml::Value::Sequence(seq) => { for item in seq { validate_plain_yaml(item)?; } Ok(()) }
         _ => Ok(()),
     }
+}
+
+#[rustfmt::skip]
+fn is_recipe_kind_lookalike(s: &str) -> bool {
+    s.chars().filter(char::is_ascii_alphanumeric).collect::<String>().eq_ignore_ascii_case("finetunerecipe")
 }
 
 #[rustfmt::skip]
@@ -80,7 +95,7 @@ fn extract_contract_kind(raw: &str) -> Result<Option<String>, String> {
     let serde_yaml::Value::Mapping(meta) = meta_val else { return Err("metadata must be a YAML mapping".to_string()); };
     let Some(kind_val) = meta.get(serde_yaml::Value::String("kind".to_string())) else { return Ok(None); };
     let serde_yaml::Value::String(kind) = kind_val else { return Err("metadata.kind must be a string".to_string()); };
-    if !kind.is_ascii() { return Err(format!("non-ASCII metadata.kind `{kind}` is not permitted")); }
+    if !kind.is_ascii() { return if is_recipe_kind_lookalike(kind) { Err(format!("non-ASCII metadata.kind `{kind}` is not permitted")) } else { Ok(None) }; }
     Ok(Some(kind.clone()))
 }
 

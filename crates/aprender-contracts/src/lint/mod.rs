@@ -993,11 +993,19 @@ fn check_contract_artifact(path: &Path, raw: &str, gate: &mut GateResult, out: &
 }
 
 #[rustfmt::skip]
+fn read_contract_utf8(path: &Path, gate: &mut GateResult, out: &mut Vec<LintFinding>) -> Option<String> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Some(s),
+        Err(e) => { gate.passed = false; out.push(LintFinding::new("PV-ENT-002", RuleSeverity::Error, format!("contract YAML not readable UTF-8: {e}"), path.display().to_string())); None }
+    }
+}
+
+#[rustfmt::skip]
 fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<LintFinding>) {
     let mut paths = Vec::new();
     if dir.is_file() { paths.push(dir.to_path_buf()); } else { collect_yaml_files(dir, &mut paths); }
     for path in paths {
-        let Ok(raw) = std::fs::read_to_string(&path) else { continue };
+        let Some(raw) = read_contract_utf8(&path, gate, out) else { continue };
         check_contract_artifact(&path, &raw, gate, out);
         let Some(st) = crate::entity_style::detect_entity_style(&raw) else { continue };
         let is_symlink = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
