@@ -226,11 +226,24 @@ impl Qwen4CpuRunner {
         qmat_hc_mix(&HcQWeights { norm: &norm, down_inject: qm(&r[0])?, up: qm(&r[1])? }, &self.hc, x)
     }
     #[rustfmt::skip]
+    pub(crate) fn ple_conv1d_cached(&self, il: usize, ch: usize, k: usize) -> OpResult<Vec<f32>> {
+        let name = format!("blk.{il}.ple_conv1d.weight");
+        let key = format!("{name}:{ch}x{k}");
+        if let Some(hit) = self.f32_cache.lock().map_err(|_| "f32 cache poisoned".to_string())?.get(&key) {
+            return Ok(hit.clone());
+        }
+        let cw = decode_ple_conv1d(&self.reader, &name, ch, k)?;
+        if should_cache_f32_len(cw.len()) {
+            self.f32_cache.lock().map_err(|_| "f32 cache poisoned".to_string())?.insert(key, cw.clone());
+        }
+        Ok(cw)
+    }
+    #[rustfmt::skip]
     fn run_ple(&mut self, il: usize, tok: u32, x: &[f32]) -> OpResult<Vec<f32>> {
         let ps = self.rl(il, "ple_key.weight ple_value.weight")?;
         let ns = self.fl(il, "ple_norm_key.weight ple_norm_query.weight ple_norm_conv.weight")?;
         let (hc, k) = (self.hc, self.cfg.meta.ple_conv_kernel as usize);
-        let cw = decode_ple_conv1d(&self.reader, &format!("blk.{il}.ple_conv1d.weight"), hc.count * hc.hidden, k)?;
+        let cw = self.ple_conv1d_cached(il, hc.count * hc.hidden, k)?;
         let (ngram, st) = self.ple.as_mut().ok_or("PLE state uninitialized")?;
         let w = PleGgufWeights { ngram, shape: (hc.count, hc.hidden, k), eps: hc.eps, projs: [qm(&ps[0])?, qm(&ps[1])?], norms: [&ns[0], &ns[1], &ns[2]], conv_w: &cw };
         st.step(&self.reader, &w, x, &[i64::from(tok)])

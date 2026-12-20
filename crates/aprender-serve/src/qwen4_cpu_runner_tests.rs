@@ -1254,3 +1254,86 @@ fn f32s_caches_small_decoded_norms_across_calls_and_enforces_size_cap() {
     assert!(r.f32s("blk.0.ssm_norm.weight").is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ple_conv1d_cached_reuses_decoded_weights_refuses_mismatch_and_skips_missing() {
+    let dir = std::env::temp_dir().join(format!("qwen4-ple-conv-cache-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("m_ple.gguf");
+    let oversized_bytes: Vec<u8> = vec![1.0_f32; 65_537]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let nan_bytes: Vec<u8> = [f32::NAN; 8]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    write_tiny_qwen4_gguf_extra(
+        &path,
+        true,
+        &[
+            ("blk.1.ple_conv1d.weight", vec![1, 65_537], oversized_bytes),
+            ("blk.2.ple_conv1d.weight", vec![2, 4], nan_bytes),
+        ],
+    );
+    let r = Qwen4CpuRunner::open(&path, 8).expect("open PLE fixture");
+    let (ch, k) = (
+        r.hc.count * r.hc.hidden,
+        r.cfg.meta.ple_conv_kernel as usize,
+    );
+    assert_ne!(ch, k, "fixture must distinguish ch and k");
+    let key0 = format!("blk.0.ple_conv1d.weight:{ch}x{k}");
+
+    // First decode populates f32_cache["blk.0.ple_conv1d.weight:{ch}x{k}"].
+    let first = r
+        .ple_conv1d_cached(0, ch, k)
+        .expect("first ple_conv1d decode");
+    assert_eq!(first.len(), ch * k);
+    assert!(r.f32_cache.lock().unwrap().contains_key(&key0));
+
+    // Oversized (65_537 > 65_536) succeeds but MUST NOT be cached (kills removing cap guard).
+    let big = r
+        .ple_conv1d_cached(1, 65_537, 1)
+        .expect("oversized ple_conv1d ok");
+    assert_eq!(big.len(), 65_537);
+    assert!(!r
+        .f32_cache
+        .lock()
+        .unwrap()
+        .contains_key("blk.1.ple_conv1d.weight:65537x1"));
+
+    // Non-finite (NaN) tensor MUST return Err (from ensure_finite, not dims) and MUST NOT be cached.
+    let nan_err = r
+        .ple_conv1d_cached(2, 4, 2)
+        .expect_err("NaN ple_conv1d refused");
+    assert!(
+        nan_err.contains("non-finite"),
+        "expected non-finite err, got: {nan_err}"
+    );
+    assert!(!r
+        .f32_cache
+        .lock()
+        .unwrap()
+        .contains_key("blk.2.ple_conv1d.weight:4x2"));
+
+    // Missing layer returns Err and never populates the cache.
+    assert!(r.ple_conv1d_cached(99, ch, k).is_err());
+    assert!(!r
+        .f32_cache
+        .lock()
+        .unwrap()
+        .contains_key(&format!("blk.99.ple_conv1d.weight:{ch}x{k}")));
+
+    // Wrong shape (k + 1) and swapped (k, ch) MUST NOT hit cache; fail closed.
+    assert!(r.ple_conv1d_cached(0, ch, k + 1).is_err());
+    assert!(r.ple_conv1d_cached(0, k, ch).is_err());
+
+    // Truncate backing GGUF in-place: second valid call MUST hit in-memory cache.
+    std::fs::write(&path, b"").expect("truncate PLE gguf");
+    let second = r
+        .ple_conv1d_cached(0, ch, k)
+        .expect("cached ple_conv1d hit after file truncation");
+    assert_eq!(second, first);
+    assert!(r.ple_conv1d_cached(1, 65_537, 1).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
