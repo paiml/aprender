@@ -22,9 +22,10 @@ case "${1:-}" in
   embed|rerank)
     [ "${FAKE_UNSUP_FLAG_IGNORED:-0}" = "1" ] && echo "Flag ignored" >&2
     [ "${FAKE_UNSUP_FLAG_IGNORED_STDOUT:-0}" = "1" ] && echo "Flag ignored"
-    if [ "${FAKE_UNSUP_NO_MARKER:-0}" != "1" ]; then
+    if [ "${FAKE_UNSUP_NO_MARKER:-0}" != "1" ] && [ "${FAKE_FAIL_UNSUP:-}" != "$1" ]; then
       if [ "${FAKE_UNSUP_STDOUT_MARKER:-0}" = "1" ]; then echo "NOT_SUPPORTED"; else echo "NOT_SUPPORTED" >&2; fi
     fi
+    if [ "${FAKE_FAIL_UNSUP:-}" = "$1" ]; then exit "${FAKE_FAIL_UNSUP_RC:-6}"; fi
     exit "${FAKE_UNSUP_RC:-6}" ;;
   *)
     if [ "${2:-}" = "--gpu" ]; then exit "${FAKE_PROBE_RC:-14}"; fi
@@ -105,7 +106,9 @@ assert_fail_rc 1 "stale-sha" "STALE_BINARY" env FAKE_SHA=deadbee bash "$CANARY" 
 assert_fail_rc 1 "unsup-oom137" "OOM_KILLED" env FAKE_UNSUP_RC=137 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "unsup-timeout124" "TIMEOUT" env FAKE_UNSUP_RC=124 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "unsup-wrong-rc5" "WRONG_UNSUPPORTED_RC" env FAKE_UNSUP_RC=5 bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "unsup-no-marker" "MISSING_NOT_SUPPORTED" env FAKE_UNSUP_NO_MARKER=1 bash "$CANARY" --host jetson --out "$OUT"
+assert_fail_rc 1 "unsup-no-marker" "MISSING_NOT_SUPPORTED: embed" env FAKE_UNSUP_NO_MARKER=1 bash "$CANARY" --host jetson --out "$OUT"
+assert_fail_rc 1 "rerank-no-marker" "MISSING_NOT_SUPPORTED: rerank" env FAKE_FAIL_UNSUP=rerank bash "$CANARY" --host jetson --out "$OUT"
+assert_fail_rc 1 "rerank-wrong-rc5" "WRONG_UNSUPPORTED_RC: rerank rc=5 expected=6" env FAKE_FAIL_UNSUP=rerank FAKE_FAIL_UNSUP_RC=5 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "unsup-flag-ignored" "FLAG_IGNORED" env FAKE_UNSUP_FLAG_IGNORED=1 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "unsup-flag-ignored-stdout" "FLAG_IGNORED" env FAKE_UNSUP_FLAG_IGNORED_STDOUT=1 bash "$CANARY" --host jetson --out "$OUT"
 TRACE="$W/trace"
@@ -113,9 +116,9 @@ assert_fail_rc 1 "lowdisk-9pct" "LOW_DISK" env CANARY_DISK_FREE_PCT=9 CANARY_SCR
 SC="$(cat "$TRACE")"; [ -n "$SC" ] && [ ! -d "$SC" ] || { echo "HARNESS_BROKEN: leaked '$SC'" >&2; exit 1; }
 assert_fail_rc 1 "unreach-host" "UNREACHABLE_HOST" env CANARY_HOST_CHECK_CMD=false bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "disk-delta-51mb" "DISK_DELTA_EXCEEDED" env CANARY_DISK_FREE_KB_CMD="if [ -f '$W/d51' ]; then echo 996352; else : > '$W/d51'; echo 1048576; fi" bash "$CANARY" --host jetson --out "$OUT"
-echo "TRAPS PASS (${TRAPS}/25)"
+echo "TRAPS PASS (${TRAPS}/27)"
 "#,
-        "TRAPS PASS (25/25)",
+        "TRAPS PASS (27/27)",
     );
 }
 
@@ -188,7 +191,9 @@ printf 'oom_kill 0\n' > "$W/me0"
 M="$W/m.gguf"; : > "$M"; LOG="$W/argv.log"
 "${BE[@]}" CANARY_CGROUP_EVENTS="$W/me0" FAKE_ARGV_LOG="$LOG" FAKE_UNSUP_STDOUT_MARKER=1 \
   bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/out-m" >/dev/null
-grep -Fq "run $M" "$LOG" && grep -Fq "inspect $M" "$LOG" && grep -Fq "embed $M" "$LOG" && grep -Fq "rerank $M" "$LOG"
+for want_arg in "run $M" "inspect $M" "embed $M" "rerank $M"; do
+  if ! grep -Fqx "$want_arg" "$LOG"; then echo "HARNESS_BROKEN: missing '$want_arg' in argv log" >&2; exit 1; fi
+done
 "${BE[@]}" CANARY_CGROUP_EVENTS="/nonexistent/memory.events" bash "$CANARY" --host jetson --out "$W/out-noev" >/dev/null
 grep -Fq '"status":"PASS"' "$W/out-noev/canary-jetson.json"
 
