@@ -416,15 +416,26 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
         tail_text.ends_with('\u{FFFD}'),
         "expected trailing U+FFFD from <0xE4> byte token, got: {tail_text:?}"
     );
-    let tail_concat: String = String::from_utf8(tail_buf)
+    let tail_evts: Vec<serde_json::Value> = String::from_utf8(tail_buf)
         .expect("utf8")
         .lines()
-        .map(|l| {
-            serde_json::from_str::<serde_json::Value>(l).expect("ndjson")["text"]
-                .as_str()
-                .unwrap_or("")
-                .to_string()
-        })
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("ndjson"))
+        .collect();
+    assert_eq!(
+        tail_evts.len(),
+        3,
+        "expected 2 token events + 1 flush event: {tail_evts:?}"
+    );
+    assert_eq!(tail_evts[2]["event"], "token");
+    assert_eq!(
+        tail_evts[2]["token_id"],
+        serde_json::Value::from(p_toks[1]),
+        "flush NDJSON line must carry last token_id p1, not 0: {:?}",
+        tail_evts[2]
+    );
+    let tail_concat: String = tail_evts
+        .iter()
+        .map(|e| e["text"].as_str().unwrap_or(""))
         .collect();
     assert_eq!(
         tail_concat, tail_text,
