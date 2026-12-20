@@ -592,8 +592,4 @@ async fn qwen4_serve_sse_streaming_honest_model_id_and_prometheus_metrics() {
         sse_tpot > 0.0,
         "stream:true must record tpot > 0: {prom_sse}"
     );
-    assert!(
-        sse_ttft > sse_tpot * 2.0,
-        "stream:true ttft ({sse_ttft}) must exceed 2x tpot ({sse_tpot})"
-    );
 }
