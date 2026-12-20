@@ -1,10 +1,9 @@
 use super::*;
 
 #[test]
-fn ple_cuda_state_rejects_invalid_dims_and_matches_cpu_ref_when_gpu_available() {
-    let Ok(ctx) = CudaContext::new(0) else {
-        return;
-    };
+#[ignore = "requires CUDA GPU"]
+fn ple_cuda_state_rejects_invalid_dims_short_key_and_matches_cpu_ref() {
+    let ctx = CudaContext::new(0).expect("CUDA GPU required for ignored GPU test");
     assert!(PleCudaState::new(&ctx, 0, 64).is_err());
     let stream = CudaStream::new(&ctx).expect("stream");
     let (c, h, seq) = (2u32, 64u32, 2u32);
@@ -17,13 +16,17 @@ fn ple_cuda_state_rejects_invalid_dims_and_matches_cpu_ref_when_gpu_available() 
     let val: Vec<f32> = (0..val_len).map(|i| (i as f32) * 0.05 - 1.0).collect();
 
     let d_key = GpuBuffer::from_host(&ctx, &key).expect("d_key");
+    let d_key_short = GpuBuffer::from_host(&ctx, &key[..ch_len - 1]).expect("d_key_short");
     let d_qry = GpuBuffer::from_host(&ctx, &qry).expect("d_qry");
     let d_val = GpuBuffer::from_host(&ctx, &val).expect("d_val");
     let mut d_gv = GpuBuffer::from_host(&ctx, &vec![0.0f32; ch_len]).expect("d_gv");
 
-    assert!(state
-        .run_gate_val(&stream, &d_key, &d_qry, &d_val, &mut d_gv, 0)
-        .is_err());
+    // Short key buffer with valid seq kills removal of check_ple_gate_val_lens in run_gate_val
+    let short_err = state
+        .run_gate_val(&stream, &d_key_short, &d_qry, &d_val, &mut d_gv, seq)
+        .expect_err("short key buffer must fail check_ple_gate_val_lens");
+    assert!(short_err.to_string().contains("key_len="), "{short_err}");
+
     state
         .run_gate_val(&stream, &d_key, &d_qry, &d_val, &mut d_gv, seq)
         .expect("run_gate_val");

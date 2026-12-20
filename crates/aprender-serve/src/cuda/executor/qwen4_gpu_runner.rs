@@ -1,6 +1,6 @@
 //! Q4-CUDA-07b1 (#8079): Device-resident `Qwen4GpuRunner` (resident weights + GDN state + indirect MoE).
 #[rustfmt::skip]
-use {super::{qwen4_weights::{upload_qwen4_model, Qwen4ModelDeviceWeights, Qwen4WeightDtype}, CudaExecutor}, crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig, qwen4_gpu_plan::{checked_gdn_state_elems, dtype_tag_for, exec_step_and_read, gdn_f32_flags, moe_gate_up_args, moe_kernel_names, plan_gdn_step, plan_moe_step, run_launch_then_sync, run_two_launches_then_sync, select_gdn_layer, select_layer, select_moe_family, to_u32_dim}}, std::{ffi::c_void, path::Path}, trueno_gpu::{driver::{CudaModule, GpuBuffer, LaunchConfig}, kernels::{gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel}, GpuError}};
+use {super::{qwen4_ple_cuda::PleCudaState, qwen4_weights::{upload_qwen4_model, Qwen4ModelDeviceWeights, Qwen4WeightDtype}, CudaExecutor}, crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig, qwen4_gpu_plan::{checked_gdn_state_elems, dtype_tag_for, exec_step_and_read, gdn_f32_flags, moe_gate_up_args, moe_kernel_names, plan_gdn_step, plan_moe_step, run_launch_then_sync, run_two_launches_then_sync, select_gdn_layer, select_layer, select_moe_family, to_u32_dim}, qwen4_ple_cuda_plan::check_ple_gate_val_lens}, std::{ffi::c_void, path::Path}, trueno_gpu::{driver::{CudaModule, GpuBuffer, LaunchConfig}, kernels::{gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel}, GpuError}};
 /// Telemetry for device-resident `Qwen4GpuRunner` execution.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[rustfmt::skip]
@@ -32,6 +32,7 @@ fn moe_weight_ptrs(blk: &super::qwen4_weights::Qwen4BlockDeviceWeights) -> Resul
 pub struct Qwen4GpuRunner {
     exec: CudaExecutor, cfg: Qwen4CpuModelConfig, weights: Qwen4ModelDeviceWeights,
     gdn_states: Vec<Option<GpuBuffer<f32>>>, k_gdn: Qwen4FusedGdnDecodeKernel, m_gdn: CudaModule,
+    ple_state: PleCudaState,
     #[doc = "Live GPU residency and kernel dispatch telemetry."] pub telemetry: Qwen4GpuTelemetry,
 }
 #[rustfmt::skip]
@@ -50,8 +51,9 @@ impl Qwen4GpuRunner {
         for (il, _) in weights.blocks.iter().enumerate() {
             gdn_states.push(if cfg.meta.recurrent.get(il) == Some(&true) { Some(GpuBuffer::from_host_device(&exec.context, &zeros)?) } else { None });
         }
+        let ple_state = PleCudaState::new(&exec.context, to_u32_dim(cfg.layer.hc_count, "ple_c").map_err(bad)?, to_u32_dim(cfg.layer.attn.indexer.hidden, "ple_h").map_err(bad)?)?;
         let telemetry = Qwen4GpuTelemetry { total_device_bytes: weights.total_device_bytes as u64, trunk_blocks: weights.blocks.len(), mtp_loaded: weights.mtp_block.is_some(), gdn_gpu_steps: 0, moe_gpu_steps: 0 };
-        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, telemetry })
+        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, ple_state, telemetry })
     }
     #[doc = "Validated Qwen4 model configuration."] #[must_use] pub fn config(&self) -> &Qwen4CpuModelConfig { &self.cfg }
     #[doc = "Uploaded device-resident weights."] #[must_use] pub fn weights(&self) -> &Qwen4ModelDeviceWeights { &self.weights }
@@ -95,6 +97,16 @@ impl Qwen4GpuRunner {
         // SAFETY: All resident weight and scratch buffer sizes were validated above; stream syncs unconditionally.
         let ls = run_two_launches_then_sync(|| unsafe { self.exec.stream.launch_kernel(&mut m1, &n1, &c1, &mut a1) }, || unsafe { self.exec.stream.launch_kernel(&mut m2, &n2, &c2, &mut a2) }, || self.exec.stream.synchronize(), bad);
         exec_step_and_read(ls, || { let mut out = vec![0.0f32; ne]; dout.copy_to_host(&mut out)?; Ok(out) }, &mut self.telemetry.moe_gpu_steps)
+    }
+    /// Execute fused Layer-1 PLE gate-value on GPU via `PleCudaState::run_gate_val`.
+    pub fn step_ple_gate_val_gpu(&mut self, key: &[f32], qry: &[f32], val: &[f32], seq: u32) -> Result<Vec<f32>, GpuError> {
+        check_ple_gate_val_lens(key.len(), qry.len(), val.len(), key.len(), self.ple_state.c(), self.ple_state.h(), seq).map_err(bad)?;
+        let (dk, dq, dv) = (GpuBuffer::from_host_device(&self.exec.context, key)?, GpuBuffer::from_host_device(&self.exec.context, qry)?, GpuBuffer::from_host_device(&self.exec.context, val)?);
+        let mut dgv = GpuBuffer::<f32>::new_device(&self.exec.context, key.len())?;
+        self.ple_state.run_gate_val(&self.exec.stream, &dk, &dq, &dv, &mut dgv, seq)?;
+        let mut out = vec![0.0f32; key.len()];
+        dgv.copy_to_host(&mut out)?;
+        Ok(out)
     }
 }
 

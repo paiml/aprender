@@ -25,6 +25,9 @@ impl PleCudaState {
         Ok(Self { c, h, gate_val, m_gate_val })
     }
 
+    #[doc = "HC stream count `c`."] #[must_use] pub const fn c(&self) -> u32 { self.c }
+    #[doc = "Hidden width `h`."] #[must_use] pub const fn h(&self) -> u32 { self.h }
+
     /// Launch `qwen4_ple_gate_val` (`gv[t, s, d] = sigmoid(signed_sqrt(dot(key, qry)/sqrt(h))) * val[t, d]`) with unconditional sync.
     pub fn run_gate_val(
         &mut self, stream: &CudaStream, key: &GpuBuffer<f32>, qry: &GpuBuffer<f32>,
