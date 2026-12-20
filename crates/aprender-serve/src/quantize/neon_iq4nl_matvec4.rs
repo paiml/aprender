@@ -1,4 +1,5 @@
 //! Native ARM64 NEON 4-row decode GEMV for `IQ4_NL × f32` (`vqtbl1q_s8` LUT + `vfmaq_f32`).
+#[cfg(any(test, target_arch = "aarch64"))]
 use crate::error::Result;
 #[cfg(any(test, target_arch = "aarch64"))]
 pub(super) mod imp {

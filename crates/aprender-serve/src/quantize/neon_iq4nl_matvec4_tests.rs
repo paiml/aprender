@@ -162,6 +162,14 @@ fn neon_iq4nl_entry_rejects_bad_shapes() {
         iq4nl_f32_matvec4_neon_into(&[0u8; 18], &x32, (32, 1), &mut [0.0f32; 2]),
         Err(RealizarError::InvalidShape { .. })
     ));
+    assert!(matches!(
+        iq4nl_f32_matvec4_neon_into(&[0u8; 18], &[1.0f32; 31], (31, 1), &mut o1),
+        Err(RealizarError::InvalidShape { .. })
+    ));
+    assert!(matches!(
+        iq4nl_f32_matvec4_neon_into(&[0u8; 18], &[1.0f32; 33], (33, 1), &mut o1),
+        Err(RealizarError::InvalidShape { .. })
+    ));
 }
 
 #[test]
