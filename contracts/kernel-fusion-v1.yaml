@@ -191,6 +191,18 @@ fusion_decisions:
       vector load is shared between gate and up. SwiGLU is applied
       separately downstream.
     falsification: Splitting Gate Q4K GEMV and Up Q4K GEMV into two kernels (each reloading input) must increase wall time.
+  qwen4_ple_dilated_conv1d:
+    id: FUSION-011
+    status: PLANNED
+    description: Fused Qwen4 PLE dilated causal conv1d + SiLU + residual addition (and paired PLE gate-val kernel)
+    kernels:
+      fused: Qwen4PleDilatedConv1dKernel (crates/aprender-gpu/src/kernels/fused/qwen4_ple_conv1d.rs:84)
+      replaces:
+      - Dilated causal conv1d
+      - SiLU activation
+      - Residual addition (hid + gv + silu)
+    saves_per_layer: 2
+    falsification: Splitting dilated causal conv1d, SiLU, and residual add into 3 launches must increase PLE wall time.
 enforcement:
   kernel_registry_complete:
     description: No orphaned fused kernels (kernel exists but decision undocumented)
