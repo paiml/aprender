@@ -489,7 +489,7 @@ fn test_avx2_exp_special_values_and_mixed_vector_fallback() {
         -0.5,
         2.0, // tail lane
     ];
-    let mut out = vec![0.0f32; a.len()];
+    let mut out = vec![f32::NAN; a.len()];
     crate::backends::avx2::reset_exp_fast_vecs();
     // SAFETY: AVX2 support verified above and slice lengths match.
     unsafe {
@@ -512,18 +512,21 @@ fn test_avx2_exp_special_values_and_mixed_vector_fallback() {
     {
         assert_eq!(c.to_bits(), (1.0f32 / (fact as f32)).to_bits(), "coeff[{idx}]");
     }
-    assert!(out[9].is_infinite() && out[9].is_sign_positive());
-    assert_eq!(out[10], (-100.0f32).exp());
-    assert!(out[11].is_infinite() && out[11].is_sign_positive());
-    assert_eq!(out[12], 0.0);
-    assert!(out[13].is_nan());
-    assert!((out[16] - 2.0f32.exp()).abs() <= 1e-6);
+    // Check EVERY lane of the fallback chunk (lanes 8..16) + tail lane 16 against exact f32::exp.
+    for j in 8..a.len() {
+        let e = a[j].exp();
+        if e.is_nan() {
+            assert!(out[j].is_nan(), "lane {j} expected NaN, got {}", out[j]);
+        } else {
+            assert_eq!(out[j], e, "fallback/tail lane {j} x={}", a[j]);
+        }
+    }
 
     // Isolated all-finite 8-lane vectors just outside [-87.0, 88.0] kill hi 88.0->88.5
     // (exp_f32x8(88.45) overflows to +Inf) and lo -87.0->-88.0 (exp_f32x8(-87.9) underflows to 0.0).
     for &edge in &[88.01f32, 88.40, 88.45, -87.01, -87.75, -87.9] {
-        let v = [edge, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-        let mut o = [0.0f32; 8];
+        let v = [edge, 0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0];
+        let mut o = [f32::NAN; 8];
         crate::backends::avx2::reset_exp_fast_vecs();
         // SAFETY: AVX2 support verified above and slice lengths match.
         unsafe {
@@ -532,10 +535,8 @@ fn test_avx2_exp_special_values_and_mixed_vector_fallback() {
         assert_eq!(crate::backends::avx2::exp_fast_vecs(), 0, "edge={edge}");
         let exp_ref = edge.exp();
         assert!(exp_ref.is_finite() && exp_ref > 0.0);
-        assert!(
-            (o[0] - exp_ref).abs() / exp_ref <= 3e-7,
-            "edge={edge}: got={} ref={exp_ref}",
-            o[0]
-        );
+        for j in 0..8 {
+            assert_eq!(o[j], v[j].exp(), "edge={edge} lane={j}");
+        }
     }
 }
