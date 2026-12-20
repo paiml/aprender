@@ -269,6 +269,13 @@ pub fn verify_artifact_binding(yaml: &str, workspace_root: &Path) -> ArtifactBin
     ArtifactBindingReport { passed: errors.is_empty() && !matched.is_empty(), matched, errors }
 }
 
+/// True when top-level `artifact:` parses to at least one non-empty path/glob spec.
+#[must_use]
+#[rustfmt::skip]
+pub fn has_artifact_binding(yaml: &str) -> bool {
+    matches!(serde_yaml::from_str::<serde_yaml::Value>(yaml), Ok(serde_yaml::Value::Mapping(m)) if !extract_artifact_specs(&m).is_empty())
+}
+
 /// Detect a declared [`EntityStyle`] from top-level `metadata.kind` (if any).
 #[must_use]
 pub fn detect_entity_style(yaml: &str) -> Option<EntityStyle> {

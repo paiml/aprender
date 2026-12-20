@@ -298,3 +298,42 @@ fn pv_ent_02_detect_entity_style_normalizes_case_and_preserves_legacy_kernels() 
         .iter()
         .any(|f| f.rule_id == "PV-ENT-002" && f.file.contains("scratch/alibi-slopes-v1.yaml")));
 }
+
+#[test]
+fn pv_ent_02_catches_quoted_spaced_artifact_keys_and_kindless_artifact_files() {
+    let ws = tempfile::tempdir().unwrap();
+    let cdir = ws.path().join("contracts");
+    std::fs::create_dir_all(&cdir).unwrap();
+    let base_kernel = "metadata:\n  version: \"1.0.0\"\n  description: \"Kernel\"\n  kind: kernel\nequations:\n  f:\n    formula: \"y = x\"\nfalsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\n    if_fails: \"fail\"\n";
+    // Allowlisted legacy kernel with quoted/spaced artifact keys MUST NOT skip PV-ENT-002
+    std::fs::write(
+        cdir.join("crux-F-13-v1.yaml"),
+        format!("{base_kernel}\"artifact\": docker/Dockerfile\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        cdir.join("crux-F-14-v1.yaml"),
+        format!("{base_kernel}artifact : docker/Dockerfile\n"),
+    )
+    .unwrap();
+    // Kind-less contract declaring artifact: without artifact_sha256 MUST fail PV-ENT-002
+    std::fs::write(
+        cdir.join("docker-kindless.yaml"),
+        "metadata:\n  version: \"1.0.0\"\nartifact: docker/Dockerfile\nbase_image: debian:12\n",
+    )
+    .unwrap();
+    let rep = crate::lint::run_lint(&crate::lint::LintConfig::new(&cdir, None, 0.0));
+    for name in [
+        "crux-F-13-v1.yaml",
+        "crux-F-14-v1.yaml",
+        "docker-kindless.yaml",
+    ] {
+        assert!(
+            rep.findings
+                .iter()
+                .any(|f| f.rule_id == "PV-ENT-002" && f.file.contains(name)),
+            "expected PV-ENT-002 finding for `{name}`: {:?}",
+            rep.findings
+        );
+    }
+}

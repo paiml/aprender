@@ -979,26 +979,28 @@ fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<
         let Ok(raw) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let Some(style) = crate::entity_style::detect_entity_style(&raw) else {
-            continue;
-        };
+        let has_art = crate::entity_style::has_artifact_binding(&raw);
+        let style = crate::entity_style::detect_entity_style(&raw);
         let rel = path
             .strip_prefix(dir)
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        if style == crate::entity_style::EntityStyle::Kernel
+        if style == Some(crate::entity_style::EntityStyle::Kernel)
             && LEGACY_KERNEL_PATHS.split(',').any(|p| p == rel)
-            && !raw.lines().any(|l| l.starts_with("artifact:"))
+            && !has_art
         {
             continue;
         }
+        let mut errs = Vec::new();
+        if let Some(st) = style {
+            errs.extend(crate::entity_style::validate_entity_yaml(st, &raw).errors);
+            errs.extend(crate::entity_style::verify_artifact_binding(&raw, ws).errors);
+        } else if has_art {
+            errs.extend(crate::entity_style::verify_artifact_binding(&raw, ws).errors);
+        }
         let f = path.display().to_string();
-        for msg in crate::entity_style::validate_entity_yaml(style, &raw)
-            .errors
-            .into_iter()
-            .chain(crate::entity_style::verify_artifact_binding(&raw, ws).errors)
-        {
+        for msg in errs {
             gate.passed = false;
             out.push(LintFinding::new(
                 "PV-ENT-002",
