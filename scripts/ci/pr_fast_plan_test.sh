@@ -204,15 +204,16 @@ cat > "$t/bin/cargo" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$CARGO_LOG"
 echo "${CI-unset}" >> "$CARGO_LOG.ci"
+echo "${RAYON_NUM_THREADS-unset}" >> "$CARGO_LOG.rayon"
 case "$*" in *"${CARGO_FAIL:-@never@}"*) exit 7 ;; esac
 STUB
 chmod +x "$t/bin/cargo"
 cargo_run() { # mode failpattern rows...
   rm -rf -- "${t:?}/p"; mkdir -p "$t/p"; echo "$1" > "$t/p/mode.txt"; local f="$2"; shift 2
   : > "$t/p/crates.txt"; [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$t/p/crates.txt"
-  : > "$t/cargo.log"; : > "$t/cargo.log.ci"
+  : > "$t/cargo.log"; : > "$t/cargo.log.ci"; : > "$t/cargo.log.rayon"
   printf '%s\n' "${TESTS-leaf plain}" > "$t/p/tests.txt" # the plan's list: non-gated test targets per crate
-  env -u CI PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" CARGO_FAIL="$f" bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1
+  env -u CI -u RAYON_NUM_THREADS PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" CARGO_FAIL="$f" bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1
 }
 has() { if grep -qE -- "$2" "$t/cargo.log"; then ok; else no "$1: no cargo call matching [$2]"; fi; }
 hasnot() { if grep -qE -- "$2" "$t/cargo.log"; then no "$1: cargo call matching [$2]"; else ok; fi; }
@@ -220,6 +221,12 @@ X='--exclude aprender-gpu --exclude aprender-cuda-edge'
 if cargo_run ALL @never@; then ok; else no "ALL run"; fi
 # `docker run` does not inherit the runner's CI; tests that need a host-installed binary read it
 if grep -qx true "$t/cargo.log.ci" && ! grep -qvx true "$t/cargo.log.ci"; then ok; else no "cargo must see CI=true inside the container"; fi
+# RAYON_NUM_THREADS defaults to 2 inside pr-fast to avoid 48-thread Rayon oversubscription on --cpus 8 runners
+if grep -qx 2 "$t/cargo.log.rayon" && ! grep -qvx 2 "$t/cargo.log.rayon"; then ok; else no "cargo must see RAYON_NUM_THREADS=2 by default"; fi
+# Explicit caller RAYON_NUM_THREADS override is honored
+: > "$t/cargo.log.rayon"
+if env -u CI RAYON_NUM_THREADS=4 PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" CARGO_FAIL=@never@ bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1 \
+   && grep -qx 4 "$t/cargo.log.rayon" && ! grep -qvx 4 "$t/cargo.log.rayon"; then ok; else no "pr_fast_cargo.sh must honor caller RAYON_NUM_THREADS"; fi
 has "ALL lint" "^clippy --workspace $X --lib --bins --locked -- -D warnings"
 has "ALL tests" "^nextest run --profile ci --workspace $X --lib --bins --locked$"
 hasnot "ALL has no separate compute call" "^test -p aprender-compute "
