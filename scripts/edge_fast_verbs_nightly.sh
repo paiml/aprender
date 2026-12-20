@@ -70,7 +70,7 @@ done
 APR="${APR:-$ROOT/target/release/apr}"
 [ -x "$APR" ] || die "no apr binary at $APR"
 mkdir -p "$OUT" || die "cannot create $OUT"
-if [ "$ONLY" = "6" ]; then [ -n "${CANARY_PROBE_35B:-}" ] && [ -f "$CANARY_PROBE_35B" ] || die "CANARY_PROBE_35B is required for --only 6"; env -u CANARY_ALLOW_TEST_HOOKS bash "$ROOT/scripts/nightly_verb_canary.sh" --host "$HOST_ID" --model "$MODEL" --probe-35b "$CANARY_PROBE_35B" --min-verbs 10 --out "$OUT/verb-canary" || die "nightly_verb_canary sweep failed"; exit 0; fi
+if [ -z "$ONLY" ] || [ "$ONLY" = "6" ]; then [ -n "${CANARY_PROBE_35B:-}" ] && [ -f "$CANARY_PROBE_35B" ] || die "CANARY_PROBE_35B is required for verb canary"; env -u CANARY_ALLOW_TEST_HOOKS bash "$ROOT/scripts/nightly_verb_canary.sh" --host "$HOST_ID" --model "$MODEL" --probe-35b "$CANARY_PROBE_35B" --min-verbs 10 --out "$OUT/verb-canary" || die "nightly_verb_canary sweep failed"; [ "$ONLY" = "6" ] && exit 0; fi
 
 MODEL_SHA=$(sha256sum "$MODEL") || die "sha256sum failed on $MODEL"
 MODEL_SHA=${MODEL_SHA%% *}

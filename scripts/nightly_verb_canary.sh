@@ -26,6 +26,7 @@ case "$HOST" in jetson|gpu-ada|lambda-labs|gx10) case "$OUT_DIR" in ""|*..*) ;; 
 [ -z "$ARG_ERR" ] || { echo "ERROR: $ARG_ERR" >&2; exit 2; }
 case "$HOST" in jetson) MEM_CAP="6G" ;; gpu-ada|lambda-labs) MEM_CAP="20G" ;; gx10) MEM_CAP="96G" ;; *) echo "ERROR: --host must be jetson|gpu-ada|lambda-labs|gx10 (got '$HOST')" >&2; exit 2 ;; esac
 case "$OUT_DIR" in ""|*..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; esac
+[ -n "$MODEL" ] && [ -f "$MODEL" ] || { echo "ERROR: --model file is required (got '$MODEL')" >&2; exit 2; }
 case "$MIN_VERBS" in ""|*[!0-9]*|0*) echo "ERROR: --min-verbs must be >= 1 (got '$MIN_VERBS')" >&2; exit 2 ;; esac
 SCRATCH_ROOT="${CANARY_SCRATCH_ROOT:-${TMPDIR:-/var/tmp}}"; case "$SCRATCH_ROOT" in ""|*..*) echo "ERROR: invalid scratch root" >&2; exit 2 ;; esac
 if [ -d "$OUT_DIR" ] && [ ! -w "$OUT_DIR" ]; then
@@ -48,7 +49,7 @@ disk_free_pct() { [ -n "${CANARY_DISK_FREE_PCT:-}" ] && printf '%s\n' "$CANARY_D
 disk_free_kb() { if [ -n "${CANARY_DISK_FREE_KB_CMD:-}" ]; then bash -c "$CANARY_DISK_FREE_KB_CMD"; elif [ -n "${CANARY_DISK_FREE_KB:-}" ]; then printf '%s\n' "$CANARY_DISK_FREE_KB"; else df -Pk "$OUT_DIR" | awk 'NR==2{print $4}'; fi; }
 PRE_PCT="$(disk_free_pct)"; PRE_KB="$(disk_free_kb)"; [ "$PRE_PCT" -ge 10 ] || fail "LOW_DISK: free_pct=${PRE_PCT}% < 10%"
 SURFACE_JSON="$("$APR_BIN_PATH" surface --json 2>"$SCRATCH_DIR/surface.err" || true)"
-VERBS="$(printf '%s\n' "$SURFACE_JSON" | "$JQ_BIN" -er 'select(.schema | type == "string" and startswith("apr-cli-surface/")) | .commands[]? | select(.leaf == true and .hidden == false and .foreign == false and (.path | length == 1) and any(.args[]?; .role == "model") and (.key | IN("chat","code","tui","cbtop","rm","embed","rerank") | not)) | .key' 2>/dev/null || true)"
+VERBS="$(printf '%s\n' "$SURFACE_JSON" | "$JQ_BIN" -er 'select(.schema | type == "string" and startswith("apr-cli-surface/")) | .commands[]? | select(.leaf == true and .hidden == false and .foreign == false and (.path | length == 1) and any(.args[]?; .role == "model") and (.key | IN("chat","code","tui","cbtop","rm","embed","rerank") | not)) | .key' 2>/dev/null | sort -u || true)"
 GPU_VERBS="$(printf '%s\n' "$SURFACE_JSON" | "$JQ_BIN" -er 'select(.schema | type == "string" and startswith("apr-cli-surface/")) | .commands[]? | select(.leaf == true and .hidden == false and .foreign == false and (.path | length == 1) and any(.args[]?; .role == "model") and any(.args[]?; .long == "gpu") and (.key | IN("chat","code","tui","cbtop","rm","embed","rerank") | not)) | .key' 2>/dev/null || true)"
 VERB_COUNT="$(printf '%s\n' "$VERBS" | awk 'NF{c++} END{print c+0}')"; [ "$VERB_COUNT" -ge "$MIN_VERBS" ] || fail "VACUOUS_SURFACE: verbs=$VERB_COUNT < min=$MIN_VERBS"; printf '%s\n' "$VERBS" | grep -Fqx "run" || fail "MISSING_REQUIRED_VERB: run"
 check_oom_events() { local ev="${CANARY_CGROUP_EVENTS:-}"; [ -n "$ev" ] && [ -f "$ev" ] && [ "$(awk '$1=="oom_kill"{print $2+0}' "$ev")" -gt 0 ] && return 1; return 0; }
@@ -56,7 +57,7 @@ run_scoped() { local out_f="$1" err_f="$2" rc=0; shift 2; if [ "$SCOPE_MODE" = "
 VERBS_RUN=0; OOM_KILLS=0; NOT_MEASURED=0
 while IFS= read -r verb; do
   [ -n "$verb" ] || continue; out_f="$SCRATCH_DIR/${verb}.out"; err_f="$SCRATCH_DIR/${verb}.err"; rc=0
-  run_scoped "$out_f" "$err_f" "$APR_BIN_PATH" "$verb" ${MODEL:+"$MODEL"} || rc=$?
+  run_scoped "$out_f" "$err_f" "$APR_BIN_PATH" "$verb" "$MODEL" || rc=$?
   if ! check_oom_events || [ "$rc" -eq 137 ]; then OOM_KILLS=$((OOM_KILLS + 1)); fail "OOM_KILLED: verb=$verb rc=$rc"; fi
   [ "$rc" -eq 124 ] && fail "TIMEOUT: verb=$verb rc=124"; [ "$rc" -eq 0 ] || fail "VERB_FAILED: verb=$verb rc=$rc"; [ -s "$out_f" ] || fail "EMPTY_STDOUT: verb=$verb"
   grep -q "=== APR Run ===" "$out_f" "$err_f" && fail "STDOUT_POLLUTION: verb=$verb"; grep -Eq "Flag ignored|not yet implemented\. Flag ignored\." "$out_f" "$err_f" && fail "FLAG_IGNORED: verb=$verb"; grep -Eiq "panicked at|^error:" "$out_f" "$err_f" && fail "ERROR_OR_PANIC_OUTPUT: verb=$verb"
@@ -64,7 +65,7 @@ while IFS= read -r verb; do
   VERBS_RUN=$((VERBS_RUN + 1))
 done <<< "$VERBS"
 [ "$VERBS_RUN" -eq "$VERB_COUNT" ] || fail "INCOMPLETE_SWEEP: verbs_run=$VERBS_RUN != expected=$VERB_COUNT"; [ "$NOT_MEASURED" -eq 0 ] || fail "VACUOUS_UNMEASURED: not_measured=$NOT_MEASURED > 0"
-for unsup in embed rerank; do u_out="$SCRATCH_DIR/${unsup}.out"; u_err="$SCRATCH_DIR/${unsup}.err"; urc=0; run_scoped "$u_out" "$u_err" "$APR_BIN_PATH" "$unsup" ${MODEL:+"$MODEL"} || urc=$?; { ! check_oom_events || [ "$urc" -eq 137 ]; } && { OOM_KILLS=$((OOM_KILLS + 1)); fail "OOM_KILLED: verb=$unsup rc=$urc"; }; [ "$urc" -eq 124 ] && fail "TIMEOUT: verb=$unsup rc=124"; grep -iq "panicked at" "$u_out" "$u_err" && fail "ERROR_OR_PANIC_OUTPUT: verb=$unsup"; [ "$urc" -eq 6 ] || fail "WRONG_UNSUPPORTED_RC: $unsup rc=$urc expected=6"; grep -q "NOT_SUPPORTED" "$u_out" "$u_err" || fail "MISSING_NOT_SUPPORTED: $unsup"; grep -q "Flag ignored" "$u_out" "$u_err" && fail "FLAG_IGNORED: $unsup"; done
+for unsup in embed rerank; do u_out="$SCRATCH_DIR/${unsup}.out"; u_err="$SCRATCH_DIR/${unsup}.err"; urc=0; run_scoped "$u_out" "$u_err" "$APR_BIN_PATH" "$unsup" "$MODEL" || urc=$?; { ! check_oom_events || [ "$urc" -eq 137 ]; } && { OOM_KILLS=$((OOM_KILLS + 1)); fail "OOM_KILLED: verb=$unsup rc=$urc"; }; [ "$urc" -eq 124 ] && fail "TIMEOUT: verb=$unsup rc=124"; grep -iq "panicked at" "$u_out" "$u_err" && fail "ERROR_OR_PANIC_OUTPUT: verb=$unsup"; [ "$urc" -eq 6 ] || fail "WRONG_UNSUPPORTED_RC: $unsup rc=$urc expected=6"; grep -q "NOT_SUPPORTED" "$u_out" "$u_err" || fail "MISSING_NOT_SUPPORTED: $unsup"; grep -q "Flag ignored" "$u_out" "$u_err" && fail "FLAG_IGNORED: $unsup"; done
 POST_KB="$(disk_free_kb)"; DISK_DELTA_MB=$(( (PRE_KB - POST_KB) / 1024 )); [ "$DISK_DELTA_MB" -le 50 ] || fail "DISK_DELTA_EXCEEDED: ${DISK_DELTA_MB}MB > 50MB"
 RECEIPT="$OUT_DIR/canary-${HOST}.json"; rm -f "${RECEIPT}.tmp" "${RECEIPT}.sha256.tmp"; printf '{"host":"%s","binary_build_sha":"%s","git_head_sha":"%s","verbs_run":%d,"not_measured":%d,"oom_kill":%d,"disk_delta_mb":%d,"status":"PASS"}\n' "$HOST" "$BIN_SHA" "$HEAD_SHA" "$VERBS_RUN" "$NOT_MEASURED" "$OOM_KILLS" "$DISK_DELTA_MB" > "${RECEIPT}.tmp"
 mv -f "${RECEIPT}.tmp" "$RECEIPT"; sha256sum "$RECEIPT" > "${RECEIPT}.sha256.tmp"; mv -f "${RECEIPT}.sha256.tmp" "${RECEIPT}.sha256"; WROTE_RECEIPT=1; echo "CANARY PASS [$HOST] verbs_run=$VERBS_RUN not_measured=$NOT_MEASURED sha=$BIN_SHA"
