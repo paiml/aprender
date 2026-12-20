@@ -14,6 +14,7 @@ use std::path::Path;
 type Raw = (String, u32, Vec<u64>, Vec<u8>);
 
 /// Internal device accelerator seam implemented by `Qwen4GpuRunner` (CUDA) and test doubles.
+#[allow(clippy::too_many_arguments)]
 #[rustfmt::skip]
 pub(crate) trait Qwen4LayerAccel {
     fn step_gdn_state_gpu(&mut self, il: usize, q: &[f32], k: &[f32], v: &[f32], al: &[f32], br: &[f32]) -> OpResult<Vec<f32>>;
@@ -343,7 +344,7 @@ impl Qwen4CpuRunner {
         let x = hc_stream_init(&self.hc, &self.embed_row(token_id)?);
         let snap = self.snapshot_state();
         let res = self.step_trunk(token_id, x).and_then(|s| Ok((self.logits_with_hc(&s, "output_hc")?, s)).and_then(|o| es(self.state.advance_token(i64::from(token_id))).map(|_| o)));
-        if res.is_err() { let _ = self.restore_state(snap); }
+        if res.is_err() { if let Err(re) = self.restore_state(snap) { eprintln!("[apr] Qwen4 state rollback failed: {re}"); } }
         res
     }
     /// Runs one token through all trunk layers and returns vocabulary logits.

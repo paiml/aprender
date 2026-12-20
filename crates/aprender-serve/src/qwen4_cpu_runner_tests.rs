@@ -573,6 +573,11 @@ fn gdn_and_moe_step_dispatch_helpers_match_cpu_and_fail_closed() {
         .expect_err("gdn step error must propagate");
     assert_eq!(err, "boom");
     assert_eq!(mock.state.gdn_mut(0).expect("gdn").conv_ring, conv_before);
+    let gdn_nan = mock
+        .run_gdn_with_step(0, &x, |_, _, _, _, _, _| Ok(vec![f32::NAN; 8]))
+        .expect_err("non-finite gdn output must fail closed");
+    assert!(gdn_nan.contains("non-finite"), "{gdn_nan}");
+    assert_eq!(mock.state.gdn_mut(0).expect("gdn").conv_ring, conv_before);
 
     // 2. MoE dispatch helper computes exact argmax routed id, shared hidden, and sigmoid gate.
     let router_m = mock
@@ -646,6 +651,8 @@ fn forward_token_and_generate_greedy_dispatch_through_live_runner_accel_path() {
         zero_out: bool,
         fail_reset: bool,
         fail_gdn: bool,
+        fail_qsa: bool,
+        nan_qsa: bool,
         trace: Rc<RefCell<Trace>>,
     }
     impl Qwen4LayerAccel for MockAccel {
@@ -655,8 +662,8 @@ fn forward_token_and_generate_greedy_dispatch_through_live_runner_accel_path() {
             q: &[f32],
             k: &[f32],
             v: &[f32],
-            _al: &[f32],
-            _br: &[f32],
+            al: &[f32],
+            br: &[f32],
         ) -> OpResult<Vec<f32>> {
             self.trace.borrow_mut().gdn_layers.push(il);
             if self.fail_gdn {
@@ -665,10 +672,15 @@ fn forward_token_and_generate_greedy_dispatch_through_live_runner_accel_path() {
             if self.zero_out {
                 return Ok(vec![0.0f32; v.len()]);
             }
-            // Asymmetric in q vs k so swapping q/k or discarding output changes logits.
+            assert_eq!(al.len(), br.len());
+            assert_ne!(al, br, "alpha and beta_raw must be distinct projections");
+            // Asymmetric in q vs k and al vs br so swapping either changes logits.
             Ok(v.iter()
                 .enumerate()
-                .map(|(i, &vi)| vi + 0.5 * q[i % q.len()] - 1.5 * k[i % k.len()])
+                .map(|(i, &vi)| {
+                    vi + 0.5 * q[i % q.len()] - 1.5 * k[i % k.len()] + 0.25 * al[i % al.len()]
+                        - 0.75 * br[i % br.len()]
+                })
                 .collect())
         }
         fn step_qsa_gpu(
@@ -676,36 +688,49 @@ fn forward_token_and_generate_greedy_dispatch_through_live_runner_accel_path() {
             il: usize,
             pos: u32,
             q: &[f32],
-            _k: &[f32],
-            _v: &[f32],
+            k: &[f32],
+            v: &[f32],
             g: &[f32],
         ) -> OpResult<Vec<f32>> {
             self.trace.borrow_mut().qsa_pos.push((il, pos));
+            if self.fail_qsa {
+                return Err("qsa boom".into());
+            }
+            if self.nan_qsa {
+                return Ok(vec![f32::NAN; q.len()]);
+            }
             if self.zero_out {
                 return Ok(vec![0.0f32; q.len()]);
             }
+            assert_eq!(k.len(), v.len());
+            assert_ne!(k, v, "k_raw and v_raw must be distinct projections");
             let scale = 1.0 + pos as f32 * 0.25;
             Ok(q.iter()
                 .zip(g)
-                .map(|(&qi, &gi)| qi * scale + 0.5 * gi)
+                .enumerate()
+                .map(|(i, (&qi, &gi))| {
+                    qi * scale + 0.5 * gi + 0.3 * k[i % k.len()] - 0.7 * v[i % v.len()]
+                })
                 .collect())
         }
         fn step_moe_gpu(
             &mut self,
             il: usize,
             x: &[f32],
-            _ids: &[u32],
-            _wts: &[f32],
+            ids: &[u32],
+            wts: &[f32],
             sh_h: &[f32],
             sg: f32,
         ) -> OpResult<Vec<f32>> {
             self.trace.borrow_mut().moe_layers.push(il);
+            assert!(!ids.is_empty() && ids.len() == wts.len());
             if self.zero_out {
                 return Ok(vec![0.0f32; x.len()]);
             }
+            let route_scale = wts[0] * (ids[0] as f32 + 1.0);
             Ok(x.iter()
                 .enumerate()
-                .map(|(i, &xi)| xi * sg + sh_h[i % sh_h.len()])
+                .map(|(i, &xi)| xi * sg * route_scale + sh_h[i % sh_h.len()])
                 .collect())
         }
         fn reset_gpu(&mut self) -> OpResult<()> {
@@ -731,15 +756,19 @@ fn forward_token_and_generate_greedy_dispatch_through_live_runner_accel_path() {
         zero_out: false,
         fail_reset: false,
         fail_gdn: false,
+        fail_qsa: false,
+        nan_qsa: false,
         trace: Rc::clone(&tr_f32),
     }));
     let l_acc = r_f32.forward_token(1).expect("f32 accel forward");
     let l_acc1 = r_f32.forward_token(2).expect("f32 accel forward pos=1");
     assert_ne!(l_acc, l_acc1);
+    r_f32.reset();
     {
         let t = tr_f32.borrow();
         assert_eq!(t.gdn_layers, vec![0, 0]);
         assert_eq!(t.qsa_pos, vec![(1, 0), (1, 1)]);
+        assert_eq!(t.resets, 1, "reset() must invoke reset_gpu()");
         assert!(t.moe_layers.is_empty(), "F32 MoE must fall back to CPU");
     }
     // Zero-returning MockAccel must produce different logits (proves accel outputs are consumed).
@@ -748,6 +777,8 @@ fn forward_token_and_generate_greedy_dispatch_through_live_runner_accel_path() {
         zero_out: true,
         fail_reset: false,
         fail_gdn: false,
+        fail_qsa: false,
+        nan_qsa: false,
         trace: Rc::new(RefCell::new(Trace::default())),
     }));
     assert_ne!(r_zero.forward_token(1).expect("zero"), l_acc);
@@ -990,6 +1021,8 @@ fn forward_token_and_generate_greedy_dispatch_through_live_runner_accel_path() {
         zero_out: false,
         fail_reset: false,
         fail_gdn: false,
+        fail_qsa: false,
+        nan_qsa: false,
         trace: Rc::clone(&tr_q8),
     }));
     let gen = r_q8.generate_greedy(&[1, 2], 2, None).expect("q8 greedy");
@@ -1002,20 +1035,51 @@ fn forward_token_and_generate_greedy_dispatch_through_live_runner_accel_path() {
         assert_eq!(t.moe_layers, vec![0, 1, 0, 1, 0, 1]);
     }
 
-    // 3. Mid-trunk accel error rolls back CPU position; generate_greedy propagates reset_gpu() error.
+    // 3. Layer-1 QSA error AFTER layer-0 GDN mutated conv_ring rolls back conv_ring (kills deleting restore_state).
     let mut r_err = Qwen4CpuRunner::open(&f32_path, 8).expect("open err");
+    let conv_init = r_err.state.gdn_mut(0).expect("gdn").conv_ring.clone();
+    r_err.gpu = Some(Box::new(MockAccel {
+        zero_out: false,
+        fail_reset: false,
+        fail_gdn: false,
+        fail_qsa: true,
+        nan_qsa: false,
+        trace: Rc::new(RefCell::new(Trace::default())),
+    }));
+    assert_eq!(r_err.forward_token(1).unwrap_err(), "qsa boom");
+    assert_eq!(r_err.position(), 0);
+    assert_eq!(
+        r_err.state.gdn_mut(0).expect("gdn").conv_ring,
+        conv_init,
+        "mid-trunk layer-1 QSA error must roll back layer-0 GDN conv_ring"
+    );
+    // Non-finite QSA output fails closed via ensure_finite("attn_output") and rolls back conv_ring.
+    r_err.gpu = Some(Box::new(MockAccel {
+        zero_out: false,
+        fail_reset: false,
+        fail_gdn: false,
+        fail_qsa: false,
+        nan_qsa: true,
+        trace: Rc::new(RefCell::new(Trace::default())),
+    }));
+    assert!(r_err.forward_token(1).unwrap_err().contains("non-finite"));
+    assert_eq!(r_err.state.gdn_mut(0).expect("gdn").conv_ring, conv_init);
+    // GDN error and generate_greedy reset_gpu() error both propagate cleanly.
     r_err.gpu = Some(Box::new(MockAccel {
         zero_out: false,
         fail_reset: false,
         fail_gdn: true,
+        fail_qsa: false,
+        nan_qsa: false,
         trace: Rc::new(RefCell::new(Trace::default())),
     }));
     assert_eq!(r_err.forward_token(1).unwrap_err(), "gdn boom");
-    assert_eq!(r_err.position(), 0);
     r_err.gpu = Some(Box::new(MockAccel {
         zero_out: false,
         fail_reset: true,
         fail_gdn: false,
+        fail_qsa: false,
+        nan_qsa: false,
         trace: Rc::new(RefCell::new(Trace::default())),
     }));
     assert_eq!(
