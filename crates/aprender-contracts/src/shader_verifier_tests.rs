@@ -125,6 +125,16 @@ fn invalid_bytes_comments_bounds_and_unbounded_loops_fail_with_exact_reasons() {
             "at least one `@compute`",
         ),
         (
+            "@compute on var<private> followed by valid @compute fn still fails",
+            "@compute @workgroup_size(64) var<private> g: u32;\n@compute @workgroup_size(64) fn main() {}",
+            "`@compute` is only permitted on `fn` declarations",
+        ),
+        (
+            "@compute on struct followed by valid @compute fn still fails",
+            "@compute @workgroup_size(64) struct S { a: u32 }\n@compute @workgroup_size(64) fn main() {}",
+            "`@compute` is only permitted on `fn` declarations",
+        ),
+        (
             "malformed missing lparen",
             "@compute @workgroup_size 64 fn m() {}",
             "malformed @workgroup_size missing `(`",

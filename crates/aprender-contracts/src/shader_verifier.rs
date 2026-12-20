@@ -1,11 +1,6 @@
 //! Fail-closed Tier 1 static verifier for WGSL compute shaders (PV-ENT-11b).
-//!
-//! Enforces ASCII-only source (no control chars or lone CR), balanced WGSL
-//! comments (including nested `/* */`), at least one `@compute` attribute,
-//! at least one `@workgroup_size(x[, y[, z]])` with literal positive dimensions
-//! within WebGPU guaranteed default limits (`x <= 256`, `y <= 256`, `z <= 64`,
-//! `x * y * z <= 256`), and rejects WGSL `loop` and `while` statements
-//! (`for` loop termination analysis is out of scope for this Tier 1 check).
+//! Enforces ASCII-only source (no control chars/lone CR), balanced nested `/* */` comments,
+//! `@compute` on `fn` with WebGPU default `@workgroup_size` (256/256/64, total<=256), and no `loop`/`while`.
 
 /// Outcome of Tier 1 static verification over a WGSL compute shader.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,7 +121,8 @@ fn check_workgroup_attr(toks: &[String], i: usize) -> Result<(), String> {
 #[rustfmt::skip]
 fn flush_pending_compute(is_fn: bool, count: &mut usize, pending_compute: &mut bool, pending_wg: &mut bool, out: &mut Vec<String>) {
     if is_fn && *pending_compute { *count += 1; }
-    if *pending_compute && !*pending_wg { out.push("@compute entry point missing `@workgroup_size(...)`".to_string()); }
+    if *pending_compute && !is_fn { out.push("`@compute` is only permitted on `fn` declarations".to_string()); }
+    else if *pending_compute && !*pending_wg { out.push("@compute entry point missing `@workgroup_size(...)`".to_string()); }
     *pending_compute = false;
     *pending_wg = false;
 }
