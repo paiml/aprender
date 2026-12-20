@@ -92,7 +92,7 @@ fn nightly_verb_canary_usage_and_failure_traps() {
     run_case(
         r#"
 assert_fail_rc 2 "usage-bogus" "ERROR: unknown arg: --bogus" bash "$CANARY" --bogus
-assert_fail_rc 2 "usage-host" "ERROR: --host must be jetson|lambda-labs|gx10 (got 'nope')" bash "$CANARY" --host nope
+assert_fail_rc 2 "usage-host" "ERROR: --host must be jetson|gpu-ada|lambda-labs|gx10 (got 'nope')" bash "$CANARY" --host nope
 assert_fail_rc 2 "usage-host-missing" "ERROR: missing value for --host" bash "$CANARY" --host
 assert_fail_rc 2 "usage-out-missing" "ERROR: missing value for --out" bash "$CANARY" --host jetson --out
 assert_fail_rc 2 "usage-out-dotdot" "ERROR: invalid --out path" bash "$CANARY" --host jetson --out ../x
@@ -129,9 +129,10 @@ assert_fail_rc 1 "lowdisk-9pct" "LOW_DISK" env CANARY_DISK_FREE_PCT=9 CANARY_SCR
 SC="$(cat "$TRACE")"; if [ -z "$SC" ] || [ -d "$SC" ]; then echo "HARNESS_BROKEN: leaked '$SC'" >&2; exit 1; fi
 assert_fail_rc 1 "unreach-host" "UNREACHABLE_HOST" env CANARY_HOST_CHECK_CMD=false bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "disk-delta-51mb" "DISK_DELTA_EXCEEDED" env CANARY_DISK_FREE_KB_CMD="if [ -f '$W/d51' ]; then echo 996352; else : > '$W/d51'; echo 1048576; fi" bash "$CANARY" --host jetson --out "$OUT"
-echo "TRAPS PASS (${TRAPS}/35)"
+assert_fail_rc 1 "vacuous-unmeasured" "VACUOUS_UNMEASURED: not_measured=1 >= verbs_run=1" env FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --out "$OUT"
+echo "TRAPS PASS (${TRAPS}/36)"
 "#,
-        "TRAPS PASS (35/35)",
+        "TRAPS PASS (36/36)",
     );
 }
 
@@ -147,13 +148,13 @@ PASS_OUT="$("${BE[@]}" CANARY_DISK_FREE_PCT=10 \
 WANT_JSON='{"host":"jetson","binary_build_sha":"abcdef1","git_head_sha":"abcdef1","verbs_run":2,"not_measured":0,"oom_kill":0,"disk_delta_mb":50,"status":"PASS"}'
 [ "$(cat "$OUT/canary-jetson.json")" = "$WANT_JSON" ] || { echo "receipt mismatch" >&2; exit 1; }
 sha256sum -c "$OUT/canary-jetson.json.sha256" >/dev/null
-SINGLE_OUT="$("${BE[@]}" FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --out "$W/out1")"
-[ "$SINGLE_OUT" = "CANARY PASS [jetson] verbs_run=1 not_measured=1 sha=abcdef1" ] || { echo "bad single stdout '$SINGLE_OUT'" >&2; exit 1; }
-WANT1='{"host":"jetson","binary_build_sha":"abcdef1","git_head_sha":"abcdef1","verbs_run":1,"not_measured":1,"oom_kill":0,"disk_delta_mb":0,"status":"PASS"}'
+SINGLE_OUT="$("${BE[@]}" FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/out1")"
+[ "$SINGLE_OUT" = "CANARY PASS [jetson] verbs_run=1 not_measured=0 sha=abcdef1" ] || { echo "bad single stdout '$SINGLE_OUT'" >&2; exit 1; }
+WANT1='{"host":"jetson","binary_build_sha":"abcdef1","git_head_sha":"abcdef1","verbs_run":1,"not_measured":0,"oom_kill":0,"disk_delta_mb":0,"status":"PASS"}'
 [ "$(cat "$W/out1/canary-jetson.json")" = "$WANT1" ] || { echo "single receipt mismatch" >&2; exit 1; }
 TWO_OUT="$("${BE[@]}" bash "$CANARY" --host jetson --out "$W/out2")"
-[ "$TWO_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=2 sha=abcdef1" ] || { echo "bad 2-verb stdout '$TWO_OUT'" >&2; exit 1; }
-grep -Fq '"not_measured":2' "$W/out2/canary-jetson.json"
+[ "$TWO_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=1 sha=abcdef1" ] || { echo "bad 2-verb stdout '$TWO_OUT'" >&2; exit 1; }
+grep -Fq '"not_measured":1' "$W/out2/canary-jetson.json"
 echo "BOUNDARIES PASS"
 "#,
         "BOUNDARIES PASS",
@@ -174,15 +175,15 @@ else echo "/dev/mock 2000000 1780000 ${DF_KB1:-1048576} ${DF_USE:-89%} /"; fi
 EOF
 chmod +x "$W/bin/df"
 DF_OUT="$(PATH="$W/bin:$PATH" env DF_TICK="$W/df1" APR_BIN="$FA" CANARY_HEAD_SHA=abcdef1 CANARY_SCOPE_MODE=direct CANARY_SCRATCH_ROOT="$W" bash "$CANARY" --host jetson --out "$W/out-df")"
-[ "$DF_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=2 sha=abcdef1" ] || { echo "bad df stdout '$DF_OUT'" >&2; exit 1; }
+[ "$DF_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=1 sha=abcdef1" ] || { echo "bad df stdout '$DF_OUT'" >&2; exit 1; }
 if ! grep -Fq '"disk_delta_mb":50' "$W/out-df/canary-jetson.json"; then echo "BAD_DF_DELTA50" >&2; exit 1; fi
 # Enforced df LOW_DISK (95% used = 5% free) and 51MB drop via assert_fail_rc (env -u clears BE overrides)
 assert_fail_rc 1 "df-lowdisk-95" "LOW_DISK: free_pct=5% < 10%" env -u CANARY_DISK_FREE_PCT -u CANARY_DISK_FREE_KB PATH="$W/bin:$PATH" DF_TICK="$W/df2" DF_USE="95%" bash "$CANARY" --host jetson --out "$W/out-df2"
 assert_fail_rc 1 "df-delta-51mb" "DISK_DELTA_EXCEEDED: 51MB > 50MB" env -u CANARY_DISK_FREE_PCT -u CANARY_DISK_FREE_KB PATH="$W/bin:$PATH" DF_TICK="$W/df3" DF_KB2=996352 bash "$CANARY" --host jetson --out "$W/out-df3"
-for pair in "jetson:6G" "lambda-labs:20G" "gx10:96G"; do
+for pair in "jetson:6G" "gpu-ada:20G" "lambda-labs:20G" "gx10:96G"; do
   h="${pair%%:*}"; cap="${pair##*:}"; log="$W/sys-${h}.log"
   H_OUT="$("${BE[@]}" CANARY_SCOPE_MODE=systemd CANARY_SYSTEMD_RUN_BIN="$FSYS" SYS_ARGV_LOG="$log" bash "$CANARY" --host "$h" --out "$W/out-${h}")"
-  [ "$H_OUT" = "CANARY PASS [${h}] verbs_run=2 not_measured=2 sha=abcdef1" ] || { echo "bad stdout for $h" >&2; exit 1; }
+  [ "$H_OUT" = "CANARY PASS [${h}] verbs_run=2 not_measured=1 sha=abcdef1" ] || { echo "bad stdout for $h" >&2; exit 1; }
   if ! grep -q -- "--user --scope --collect -p MemoryMax=${cap} -p MemorySwapMax=0 -p RuntimeMaxSec=900 --" "$log"; then echo "BAD_SYS_ARGV" >&2; exit 1; fi
 done
 echo "SYSTEMD-DF PASS"
@@ -248,26 +249,39 @@ fn nightly_verb_canary_workflow_wiring() {
         "timeout-minutes: 90",
         "permissions:\n      contents: read",
         "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          fetch-depth: 1",
+        "CANARY_MODEL_PATH: ${{ vars.APR_DECODE_GGUF }}",
         "set -euo pipefail",
         "bash scripts/nightly_verb_canary.sh --self-test",
-        "[ -f \"$CANARY_MODEL_PATH\" ] || { echo \"::error::missing provisioned model: $CANARY_MODEL_PATH\"; exit 1; }",
+        "[ -n \"$CANARY_MODEL_PATH\" ] && [ -f \"$CANARY_MODEL_PATH\" ] || { echo \"::error::missing provisioned model: $CANARY_MODEL_PATH\"; exit 1; }",
         "APR_BIN=\"${APR_BIN:-$(command -v apr || echo \"${GITHUB_WORKSPACE}/target/release/apr\")}\"",
         "[ -x \"$APR_BIN\" ] || { cargo build --release -p apr-cli --bin apr --features cuda && APR_BIN=\"${GITHUB_WORKSPACE}/target/release/apr\"; }",
         "[ -x \"$APR_BIN\" ] || { echo \"::error::missing apr binary: $APR_BIN\"; exit 1; }",
     ] {
         assert!(job.contains(needle), "verb-canary job missing `{needle}`");
     }
-    let want_flock = "          flock -E 175 -w 600 /run/lock/fleet-gpu/gpu.lock env APR_BIN=\"$APR_BIN\" bash scripts/nightly_verb_canary.sh --host lambda-labs --model \"$CANARY_MODEL_PATH\" --out \"${RUNNER_TEMP:-/mnt/nvme-raid0/tmp}/verb-canary\"";
+    let want_flock = "          flock -E 175 -w 600 /run/lock/fleet-gpu/gpu.lock env APR_BIN=\"$APR_BIN\" bash scripts/nightly_verb_canary.sh --host gpu-ada --model \"$CANARY_MODEL_PATH\" --out \"${RUNNER_TEMP:-/var/tmp}/verb-canary\"";
     assert!(
         job.lines().any(|l| l == want_flock),
         "verb-canary missing exact flock line"
     );
+    for line in job.lines().filter(|l| l.contains("nightly_verb_canary.sh")) {
+        assert!(
+            !line.contains("||"),
+            "canary exec line must not mask failures with ||: `{line}`"
+        );
+        assert!(
+            !line.contains("; exit 0"),
+            "canary exec line must not mask failures with exit 0: `{line}`"
+        );
+    }
     for forbidden in [
         "continue-on-error",
         "|| true",
         "; exit 0",
         "if: false",
         "yoga",
+        "/home/noah",
+        "lambda-labs",
     ] {
         assert!(
             !job.contains(forbidden),

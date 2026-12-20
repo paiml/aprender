@@ -1362,12 +1362,12 @@ jobs:
           fetch-depth: 1
       - name: Run F-UMD-06 verb canary self-test and live check
         env:
-          CANARY_MODEL_PATH: ${{ vars.APR_DECODE_GGUF || '/home/noah/models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf' }}
+          CANARY_MODEL_PATH: ${{ vars.APR_DECODE_GGUF }}
         run: |
           set -euo pipefail
           bash scripts/nightly_verb_canary.sh --self-test
-          [ -f "$CANARY_MODEL_PATH" ] || { echo "::error::missing provisioned model: $CANARY_MODEL_PATH"; exit 1; }
+          [ -n "$CANARY_MODEL_PATH" ] && [ -f "$CANARY_MODEL_PATH" ] || { echo "::error::missing provisioned model: $CANARY_MODEL_PATH"; exit 1; }
           APR_BIN="${APR_BIN:-$(command -v apr || echo "${GITHUB_WORKSPACE}/target/release/apr")}"
           [ -x "$APR_BIN" ] || { cargo build --release -p apr-cli --bin apr --features cuda && APR_BIN="${GITHUB_WORKSPACE}/target/release/apr"; }
           [ -x "$APR_BIN" ] || { echo "::error::missing apr binary: $APR_BIN"; exit 1; }
-          flock -E 175 -w 600 /run/lock/fleet-gpu/gpu.lock env APR_BIN="$APR_BIN" bash scripts/nightly_verb_canary.sh --host lambda-labs --model "$CANARY_MODEL_PATH" --out "${RUNNER_TEMP:-/mnt/nvme-raid0/tmp}/verb-canary"
+          flock -E 175 -w 600 /run/lock/fleet-gpu/gpu.lock env APR_BIN="$APR_BIN" bash scripts/nightly_verb_canary.sh --host gpu-ada --model "$CANARY_MODEL_PATH" --out "${RUNNER_TEMP:-/var/tmp}/verb-canary"

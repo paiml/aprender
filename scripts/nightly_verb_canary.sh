@@ -21,8 +21,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$HOST" in
-  jetson) MEM_CAP="6G" ;; lambda-labs) MEM_CAP="20G" ;; gx10) MEM_CAP="96G" ;;
-  *) echo "ERROR: --host must be jetson|lambda-labs|gx10 (got '$HOST')" >&2; exit 2 ;;
+  jetson) MEM_CAP="6G" ;; gpu-ada|lambda-labs) MEM_CAP="20G" ;; gx10) MEM_CAP="96G" ;;
+  *) echo "ERROR: --host must be jetson|gpu-ada|lambda-labs|gx10 (got '$HOST')" >&2; exit 2 ;;
 esac
 case "$OUT_DIR" in ""|*..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; esac
 SCRATCH_ROOT="${CANARY_SCRATCH_ROOT:-${TMPDIR:-/mnt/nvme-raid0/tmp}}"
@@ -70,9 +70,11 @@ while IFS= read -r verb; do
     elapsed=$(( $(now_ms) - t0 ))
     [ "$prc" -eq 14 ] || fail "WRONG_EXIT_CODE: verb=$verb probe_rc=$prc expected=14"
     [ "$elapsed" -lt 100 ] || fail "SLOW_REFUSAL: verb=$verb elapsed_ms=$elapsed >= 100"
-  else NOT_MEASURED=$((NOT_MEASURED + 1)); fi
+  fi
   VERBS_RUN=$((VERBS_RUN + 1))
 done <<< "$VERBS"
+[ -z "$PROBE_35B" ] && NOT_MEASURED=1
+[ "$NOT_MEASURED" -lt "$VERBS_RUN" ] || fail "VACUOUS_UNMEASURED: not_measured=$NOT_MEASURED >= verbs_run=$VERBS_RUN"
 
 for unsup in embed rerank; do
   u_out="$SCRATCH_DIR/${unsup}.out"; u_err="$SCRATCH_DIR/${unsup}.err"; urc=0
