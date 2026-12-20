@@ -455,13 +455,22 @@ async fn qwen4_serve_sse_streaming_honest_model_id_and_prometheus_metrics() {
         let line = block
             .strip_prefix("data: ")
             .expect("each SSE block must start with 'data: '");
-        let chunk: serde_json::Value = serde_json::from_str(line).expect("valid sse json");
         assert!(
-            chunk["id"].as_str().is_some_and(|s| !s.is_empty()),
-            "missing chunk id: {chunk}"
+            line.starts_with('{') && line.ends_with('}'),
+            "SSE JSON payload must have no leading/trailing whitespace: {line:?}"
         );
+        let chunk: serde_json::Value = serde_json::from_str(line).expect("valid sse json");
+        assert_eq!(chunk["id"], "qwen4-sse");
         assert_eq!(chunk["object"], "chat.completion.chunk");
         assert_eq!(chunk["model"], "custom-q4");
+        assert!(
+            chunk["choices"][0]["delta"].get("role").is_none(),
+            "unexpected delta.role: {chunk}"
+        );
+        assert!(
+            chunk.get("created").is_none(),
+            "unexpected created field: {chunk}"
+        );
         if let Some(c) = chunk["choices"][0]["delta"]["content"].as_str() {
             assert!(
                 chunk["choices"][0]["finish_reason"].is_null(),
@@ -485,6 +494,10 @@ async fn qwen4_serve_sse_streaming_honest_model_id_and_prometheus_metrics() {
     assert!(
         saw_stop,
         "missing terminal finish_reason=stop chunk: {sse_text}"
+    );
+    assert!(
+        !expected_text.is_empty(),
+        "expected_text must be non-empty for non-vacuous SSE concat"
     );
     assert_eq!(
         sse_concat, expected_text,
