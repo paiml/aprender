@@ -369,6 +369,25 @@ fn f_ccg_101c_from_apr_normalizes_case_hf_and_shared_fallback_chain() {
     );
 
     // 4. architecture="auto" + nested model_config JSON string text_config.hf_architecture (ALB-106)
+    // Also pin text_config.hf_architecture=null falling through to model_config!
+    let meta_mc_null_tc = serde_json::json!({
+        "architecture": "auto",
+        "text_config": { "hf_architecture": null },
+        "model_config": "{\"hf_architecture\": \"LlamaForCausalLM\"}",
+        "hidden_size": 64, "num_layers": 1, "num_heads": 2, "num_kv_heads": 2,
+        "intermediate_size": 128, "max_position_embeddings": 128,
+    });
+    assert_eq!(
+        extract_apr_architecture(&meta_mc_null_tc).as_deref(),
+        Some("llamaforcausallm")
+    );
+    let (_t4a, apr_mc_null_tc) = build_apr_from_meta(meta_mc_null_tc);
+    assert_eq!(
+        ValidatedModelConfig::from_apr(&apr_mc_null_tc, 128)
+            .unwrap()
+            .architecture(),
+        "llama"
+    );
     let meta_mc = serde_json::json!({
         "architecture": "auto",
         "model_config": "{\"text_config\": {\"hf_architecture\": \"Qwen2ForCausalLM\"}}",

@@ -277,10 +277,9 @@ pub(crate) fn extract_apr_architecture(metadata: &serde_json::Value) -> Option<S
         .and_then(|s| serde_json::from_str(s).ok());
     let tc = metadata.get("text_config").filter(|v| v.is_object());
     let nested = |k: &str| -> Option<&str> {
-        valid_str(tc.and_then(|c| c.get(k)).or_else(|| {
-            mc.as_ref()
-                .and_then(|m| m.get(k).or_else(|| m["text_config"].get(k)))
-        }))
+        valid_str(tc.and_then(|c| c.get(k)))
+            .or_else(|| valid_str(mc.as_ref().and_then(|m| m.get(k))))
+            .or_else(|| valid_str(mc.as_ref().and_then(|m| m["text_config"].get(k))))
     };
     nested("hf_architecture")
         .or_else(|| nested("architecture"))
