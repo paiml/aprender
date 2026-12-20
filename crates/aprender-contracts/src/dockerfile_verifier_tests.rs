@@ -68,6 +68,9 @@ fn rejects_root_named_signed_overflow_quoted_trailing_and_continuation_hidden_us
         format!("FROM debian:12@sha256:{SHA}\nUSER 0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 0:1000\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 00\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER 0001\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER 01000\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER 1000:0001\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 0000:0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER -0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER +0\n"),
@@ -88,6 +91,8 @@ fn rejects_root_named_signed_overflow_quoted_trailing_and_continuation_hidden_us
         format!("FROM debian:12@sha256:{SHA}\nUSER \\\n# hidden\n0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER \\\n\nroot\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 1000\\\n\n0\n"),
+        // Bare `\` line must NOT inject a leading space that hides the next `USER 0` instruction!
+        format!("FROM debian:12@sha256:{SHA}\nUSER 1000\n\\\nUSER 0\n"),
         format!("FROM debian:12@sha256:{SHA} AS s1\nUSER 1000\nFROM s1\n"),
     ] {
         let r = verify_dockerfile(&df);

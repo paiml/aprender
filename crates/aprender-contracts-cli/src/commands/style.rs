@@ -54,16 +54,21 @@ fn verify_style_artifact(
     parsed: EntityStyle,
     artifact: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if parsed == EntityStyle::Dockerfile {
-        let report = verify_dockerfile(&std::fs::read_to_string(artifact)?);
-        if !report.passed {
-            return Err(format!(
-                "dockerfile artifact `{}` failed Tier 1 verification: {}",
-                artifact.display(),
-                report.violations.join("; "),
-            )
-            .into());
-        }
+    if parsed != EntityStyle::Dockerfile {
+        return Err(format!(
+            "--artifact verification is not supported for entity style `{}`",
+            parsed.as_str()
+        )
+        .into());
+    }
+    let report = verify_dockerfile(&std::fs::read_to_string(artifact)?);
+    if !report.passed {
+        return Err(format!(
+            "dockerfile artifact `{}` failed Tier 1 verification: {}",
+            artifact.display(),
+            report.violations.join("; "),
+        )
+        .into());
     }
     Ok(())
 }

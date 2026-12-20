@@ -135,7 +135,7 @@ fn pv_ent_09a_style_validate_verifies_dockerfile_artifact() {
         action: StyleAction::Validate {
             style: "dockerfile".into(),
             file: contract,
-            artifact: Some(bad),
+            artifact: Some(bad.clone()),
         },
     })
     .expect_err("unpinned root Dockerfile artifact must fail");
@@ -144,4 +144,21 @@ fn pv_ent_09a_style_validate_verifies_dockerfile_artifact() {
         msg.contains("unpinned FROM") && msg.contains("non-root USER"),
         "{msg}"
     );
+
+    // Non-dockerfile style with --artifact must fail closed instead of silently ignoring it.
+    let cli_contract = dir.path().join("cli.yaml");
+    std::fs::write(
+        &cli_contract,
+        "metadata:\n  id: cli-v1\n  kind: cli\nflags:\n  - --help\nexit_codes:\n  ok: 0\nfalsification_tests:\n  - id: F1\n    prediction: fail\n",
+    )
+    .expect("write cli contract");
+    let err_cli = run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "cli".into(),
+            file: cli_contract,
+            artifact: Some(bad),
+        },
+    })
+    .expect_err("--artifact on non-dockerfile style must fail closed");
+    assert!(err_cli.to_string().contains("not supported"), "{err_cli}");
 }

@@ -39,15 +39,23 @@ fn logical_lines(content: &str, out_violations: &mut Vec<String>) -> Vec<String>
             continue;
         }
         if let Some(p) = t.strip_suffix('\\') {
-            cur.push_str(p);
-            cur.push(' ');
+            let p = p.trim();
+            if !p.is_empty() {
+                cur.push_str(p);
+                cur.push(' ');
+            }
         } else {
             cur.push_str(t);
-            out.push(std::mem::take(&mut cur));
+            let line = std::mem::take(&mut cur);
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_string());
+            }
         }
     }
-    if !cur.trim().is_empty() {
-        out.push(cur);
+    let rem = cur.trim();
+    if !rem.is_empty() {
+        out.push(rem.to_string());
     }
     out
 }
@@ -63,6 +71,7 @@ fn has_valid_sha256_pin(image: &str) -> bool {
 
 fn is_valid_numeric_id(s: &str) -> bool {
     !s.is_empty()
+        && !s.starts_with('0')
         && s.bytes().all(|b| b.is_ascii_digit())
         && s.parse::<u32>().is_ok_and(|n| (1..=65_534).contains(&n))
 }
