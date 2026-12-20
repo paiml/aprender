@@ -1,7 +1,5 @@
 //! Tile-level profiling statistics.
 
-use std::time::Instant;
-
 /// Tile-level profiling statistics.
 ///
 /// Tracks per-tile performance metrics for hierarchical cache-blocked operations.
@@ -151,6 +149,6 @@ pub struct TileTimer {
     pub(crate) _row: u32,
     /// Column index within parent tile (reserved for spatial analysis)
     pub(crate) _col: u32,
-    /// Start time
-    pub(crate) start: Instant,
+    /// Start timestamp in nanoseconds
+    pub(crate) start_ns: u64,
 }

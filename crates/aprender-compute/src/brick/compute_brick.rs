@@ -5,9 +5,9 @@
 
 use std::fmt;
 use std::marker::PhantomData;
-use std::time::Instant;
 
 use super::budget::TokenBudget;
+use super::profiler::now_ns;
 use super::types::{
     AssertionResult, Backend, BrickError, BrickVerification, ComputeAssertion, ComputeOp,
 };
@@ -131,9 +131,9 @@ impl<Op: ComputeOp> ComputeBrick<Op> {
         let tokens = self.op.tokens(&input);
 
         // Execute with timing
-        let start = Instant::now();
+        let start_ns = now_ns();
         let output = self.op.execute(input, self.backend)?;
-        let elapsed_us = start.elapsed().as_secs_f64() * 1_000_000.0;
+        let elapsed_us = now_ns().saturating_sub(start_ns) as f64 / 1_000.0;
 
         // Calculate metrics
         let us_per_token = if tokens > 0 { elapsed_us / tokens as f64 } else { elapsed_us };
@@ -164,7 +164,7 @@ impl<Op: ComputeOp> ComputeBrick<Op> {
     /// Verify assertions without full execution.
     /// Returns verification status.
     pub fn verify(&self) -> BrickVerification {
-        let start = Instant::now();
+        let start_ns = now_ns();
 
         // Check if we have assertions (Popperian requirement)
         if self.assertions.is_empty() {
@@ -179,7 +179,7 @@ impl<Op: ComputeOp> ComputeBrick<Op> {
                         "No assertions defined - violates Popperian falsifiability".to_string(),
                     ),
                 }],
-                verification_us: start.elapsed().as_secs_f64() * 1_000_000.0,
+                verification_us: now_ns().saturating_sub(start_ns) as f64 / 1_000.0,
             };
         }
 
@@ -196,7 +196,7 @@ impl<Op: ComputeOp> ComputeBrick<Op> {
         BrickVerification {
             passed,
             assertion_results: results,
-            verification_us: start.elapsed().as_secs_f64() * 1_000_000.0,
+            verification_us: now_ns().saturating_sub(start_ns) as f64 / 1_000.0,
         }
     }
 }

@@ -14,7 +14,7 @@ impl BrickProfiler {
     /// completes but BEFORE calling stop().
     #[must_use]
     pub fn start(&self, name: &str) -> super::BrickTimer {
-        super::BrickTimer { name: name.to_string(), start: std::time::Instant::now() }
+        super::BrickTimer { name: name.to_string(), start_ns: super::now_ns() }
     }
 
     /// Stop timing and record the sample.
@@ -27,8 +27,7 @@ impl BrickProfiler {
             return;
         }
 
-        let elapsed = timer.start.elapsed();
-        let elapsed_ns = elapsed.as_nanos() as u64;
+        let elapsed_ns = super::now_ns().saturating_sub(timer.start_ns);
 
         // PAR-200: Try fast path first if name matches a known BrickId
         if let Some(brick_id) = BrickId::from_str(&timer.name) {

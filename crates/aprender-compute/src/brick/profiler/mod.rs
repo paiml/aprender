@@ -9,6 +9,7 @@
 //! - Kernel checksum capture for divergence detection (CORRECTNESS-011)
 
 mod checksum;
+mod clock;
 mod tile_stats;
 
 #[cfg(test)]
@@ -21,9 +22,8 @@ mod reporting;
 mod tiling;
 
 pub use checksum::{fnv1a_f32_checksum, DivergenceInfo, KernelChecksum};
+pub(crate) use clock::now_ns;
 pub use tile_stats::{TileLevel, TileStats, TileTimer};
-
-use std::time::Instant;
 
 use super::exec_graph::{
     BrickCategory, BrickId, BrickStats, CategoryStats, ExecutionGraph, SyncMode,
@@ -100,8 +100,8 @@ pub struct BrickProfiler {
     pending: Vec<PendingMeasurement>,
     /// Synchronization mode
     sync_mode: SyncMode,
-    /// Reference instant for deferred timing
-    epoch: Instant,
+    /// Reference timestamp in nanoseconds for deferred timing
+    epoch_ns: u64,
 
     /// Whether profiling is enabled
     enabled: bool,
@@ -134,8 +134,8 @@ pub struct BrickProfiler {
 pub struct BrickTimer {
     /// Brick name
     name: String,
-    /// Start time
-    start: Instant,
+    /// Start timestamp in nanoseconds
+    start_ns: u64,
 }
 
 /// Timer handle returned by `start_brick()` (PAR-200 fast path).
@@ -143,8 +143,8 @@ pub struct BrickTimer {
 pub struct BrickIdTimer {
     /// Brick ID
     brick_id: BrickId,
-    /// Start time
-    start: Instant,
+    /// Start timestamp in nanoseconds
+    start_ns: u64,
 }
 
 impl Default for BrickProfiler {
@@ -161,7 +161,7 @@ impl BrickProfiler {
             dynamic_stats: std::collections::HashMap::new(),
             pending: Vec::new(),
             sync_mode: SyncMode::Deferred,
-            epoch: Instant::now(),
+            epoch_ns: now_ns(),
             enabled: false,
             total_tokens: 0,
             total_ns: 0,
@@ -211,13 +211,13 @@ impl BrickProfiler {
     /// Reset the epoch for deferred timing.
     /// Call this at the start of a forward pass.
     pub fn reset_epoch(&mut self) {
-        self.epoch = Instant::now();
+        self.epoch_ns = now_ns();
     }
 
     /// Get nanoseconds elapsed since epoch.
     #[inline]
     pub fn elapsed_ns(&self) -> u64 {
-        self.epoch.elapsed().as_nanos() as u64
+        now_ns().saturating_sub(self.epoch_ns)
     }
 
     // ========================================================================
@@ -231,7 +231,7 @@ impl BrickProfiler {
     #[inline]
     #[must_use]
     pub fn start_brick(&self, brick_id: BrickId) -> BrickIdTimer {
-        BrickIdTimer { brick_id, start: Instant::now() }
+        BrickIdTimer { brick_id, start_ns: now_ns() }
     }
 
     /// Stop timing and record the sample (O(1) hot path).
@@ -241,8 +241,7 @@ impl BrickProfiler {
             return;
         }
 
-        let elapsed = timer.start.elapsed();
-        let elapsed_ns = elapsed.as_nanos() as u64;
+        let elapsed_ns = now_ns().saturating_sub(timer.start_ns);
 
         // O(1) array access — CB-BUDGET: bounds-check brick_id
         debug_assert!(

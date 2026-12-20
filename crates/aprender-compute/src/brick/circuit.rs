@@ -2,7 +2,9 @@
 //!
 //! AWP-02: Protect against cascading failures with three-state circuit breaker.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use super::profiler::now_ns;
 
 // ----------------------------------------------------------------------------
 // AWP-02: Circuit Breaker
@@ -43,8 +45,8 @@ pub struct CircuitBreaker {
     failure_count: usize,
     /// Failure threshold to trip the circuit
     failure_threshold: usize,
-    /// Time when circuit opened
-    opened_at: Option<Instant>,
+    /// Time when circuit opened (monotonic ns)
+    opened_at_ns: Option<u64>,
     /// Duration to stay open before trying half-open
     open_duration: Duration,
     /// Success count in half-open state
@@ -60,7 +62,7 @@ impl CircuitBreaker {
             state: CircuitState::Closed,
             failure_count: 0,
             failure_threshold,
-            opened_at: None,
+            opened_at_ns: None,
             open_duration,
             half_open_successes: 0,
             half_open_threshold: 1,
@@ -80,8 +82,10 @@ impl CircuitBreaker {
             CircuitState::Closed => true,
             CircuitState::Open => {
                 // Check if we should transition to half-open
-                if let Some(opened_at) = self.opened_at {
-                    if opened_at.elapsed() >= self.open_duration {
+                if let Some(opened_at_ns) = self.opened_at_ns {
+                    if Duration::from_nanos(now_ns().saturating_sub(opened_at_ns))
+                        >= self.open_duration
+                    {
                         self.state = CircuitState::HalfOpen;
                         self.half_open_successes = 0;
                         return true; // Allow one request to test
@@ -106,7 +110,7 @@ impl CircuitBreaker {
                     // Recovered - close the circuit
                     self.state = CircuitState::Closed;
                     self.failure_count = 0;
-                    self.opened_at = None;
+                    self.opened_at_ns = None;
                 }
             }
             CircuitState::Open => {}
@@ -121,13 +125,13 @@ impl CircuitBreaker {
                 if self.failure_count >= self.failure_threshold {
                     // Trip the circuit
                     self.state = CircuitState::Open;
-                    self.opened_at = Some(Instant::now());
+                    self.opened_at_ns = Some(now_ns());
                 }
             }
             CircuitState::HalfOpen => {
                 // Failed during recovery - reopen
                 self.state = CircuitState::Open;
-                self.opened_at = Some(Instant::now());
+                self.opened_at_ns = Some(now_ns());
             }
             CircuitState::Open => {}
         }
@@ -137,7 +141,7 @@ impl CircuitBreaker {
     pub fn reset(&mut self) {
         self.state = CircuitState::Closed;
         self.failure_count = 0;
-        self.opened_at = None;
+        self.opened_at_ns = None;
         self.half_open_successes = 0;
     }
 }
@@ -369,7 +373,7 @@ mod tests {
         );
 
         // Verify opened_at was updated (circuit should wait again)
-        assert!(cb.opened_at.is_some(), "FALSIFICATION FAILED: opened_at not set after reopen");
+        assert!(cb.opened_at_ns.is_some(), "FALSIFICATION FAILED: opened_at not set after reopen");
     }
 
     /// FALSIFICATION TEST: State machine must be deterministic
@@ -414,7 +418,7 @@ mod tests {
         // Trip the circuit
         cb.record_failure();
         cb.record_failure();
-        let opened_at = cb.opened_at;
+        let opened_at = cb.opened_at_ns;
 
         // Record more failures while open
         for _ in 0..100 {
@@ -424,7 +428,7 @@ mod tests {
         // State should still be Open, opened_at unchanged
         assert_eq!(cb.state(), CircuitState::Open);
         assert_eq!(
-            cb.opened_at, opened_at,
+            cb.opened_at_ns, opened_at,
             "FALSIFICATION FAILED: opened_at changed while in Open state"
         );
     }

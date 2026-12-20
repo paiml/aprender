@@ -229,3 +229,59 @@ fn test_brick_profiler_tile_profiling_disabled() {
     let stats = profiler.tile_stats(TileLevel::Midi);
     assert_eq!(stats.count, 0);
 }
+
+#[test]
+fn test_profiler_timers_saturate_on_clock_skew() {
+    let mut profiler = BrickProfiler::enabled();
+    profiler.enable_tile_profiling();
+    profiler.epoch_ns = u64::MAX;
+    assert_eq!(profiler.elapsed_ns(), 0, "elapsed_ns must saturate to 0 on future epoch");
+
+    profiler.stop_brick(BrickIdTimer { brick_id: BrickId::RmsNorm, start_ns: u64::MAX }, 1);
+    assert_eq!(profiler.brick_stats(BrickId::RmsNorm).total_ns, 0, "stop_brick must saturate");
+
+    profiler.stop(BrickTimer { name: "SkewBrick".into(), start_ns: u64::MAX }, 1);
+    assert_eq!(profiler.stats("SkewBrick").unwrap().total_ns, 0, "stop must saturate");
+
+    profiler.stop_tile(
+        TileTimer { level: TileLevel::Macro, _row: 0, _col: 0, start_ns: u64::MAX },
+        1,
+        1,
+    );
+    assert_eq!(profiler.tile_stats(TileLevel::Macro).total_ns, 0, "stop_tile must saturate");
+}
+
+#[test]
+fn test_compute_brick_elapsed_us_scale_and_time_service_monotonic() {
+    use crate::brick::{Backend, ComputeBrick, ComputeOp};
+    struct SleepOp;
+    impl ComputeOp for SleepOp {
+        type Input = ();
+        type Output = ();
+        fn name(&self) -> &'static str {
+            "sleep_5ms"
+        }
+        fn execute(&self, _: (), _: Backend) -> Result<(), crate::TruenoError> {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            Ok(())
+        }
+        fn tokens(&self, _: &()) -> usize {
+            1
+        }
+    }
+
+    let before_init = crate::brick::cached_nanos_or_now();
+    crate::brick::init_time_service();
+    let after_init = crate::brick::cached_nanos_or_now();
+    assert!(after_init >= before_init, "timebase must stay monotonic across init_time_service");
+
+    let brick = ComputeBrick::new(SleepOp).assert_finite();
+    let res = brick.run(()).expect("sleep op succeeds");
+    assert!(
+        res.us_per_token >= 2_000.0 && res.us_per_token < 500_000.0,
+        "elapsed_us must be in microseconds (~5000us), got {}",
+        res.us_per_token
+    );
+    let ver = brick.verify();
+    assert!(ver.passed && ver.verification_us >= 0.0 && ver.verification_us < 100_000.0);
+}
