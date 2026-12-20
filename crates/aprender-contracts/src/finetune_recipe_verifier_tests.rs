@@ -190,11 +190,11 @@ fn exact_mib_overrun_overflow_schema_and_field_bounds_fail() {
     for (label, bad_art) in [
         (
             "tagged !int",
-            valid_yaml().replace("lora_mib: 1024", "lora_mib: !int 1024"),
+            valid_yaml().replace("lora_mib: 512", "lora_mib: !int 512"),
         ),
         (
             "tagged !x",
-            valid_yaml().replace("lora_mib: 1024", "lora_mib: !x 1024"),
+            valid_yaml().replace("lora_mib: 512", "lora_mib: !x 512"),
         ),
     ] {
         let r = verify_finetune_recipe(&bad_art);
