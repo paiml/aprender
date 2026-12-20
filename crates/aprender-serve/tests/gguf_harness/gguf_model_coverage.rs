@@ -1022,9 +1022,9 @@ fn test_cov_gguf_config_defaults_num_heads() {
     data.extend_from_slice(&0u64.to_le_bytes());
     data.extend_from_slice(&3u64.to_le_bytes());
 
-    add_string_meta(&mut data, "general.architecture", "test");
-    add_u32_meta(&mut data, "test.embedding_length", 2048);
-    add_u32_meta(&mut data, "test.block_count", 22);
+    add_string_meta(&mut data, "general.architecture", "llama");
+    add_u32_meta(&mut data, "llama.embedding_length", 2048);
+    add_u32_meta(&mut data, "llama.block_count", 22);
     // No head_count - should default to 2048/64 = 32
 
     let model = GGUFModel::from_bytes(&data).expect("parse");
@@ -1035,7 +1035,7 @@ fn test_cov_gguf_config_defaults_num_heads() {
 
 #[test]
 fn test_cov_gguf_config_defaults_context_length() {
-    let data = build_gguf_with_arch("test", 1024, 12, 16);
+    let data = build_gguf_with_arch("llama", 1024, 12, 16);
     let model = GGUFModel::from_bytes(&data).expect("parse");
     let config = GGUFConfig::from_gguf(&model).expect("config");
 
@@ -1044,7 +1044,7 @@ fn test_cov_gguf_config_defaults_context_length() {
 
 #[test]
 fn test_cov_gguf_config_defaults_rope_theta() {
-    let data = build_gguf_with_arch("test", 1024, 12, 16);
+    let data = build_gguf_with_arch("llama", 1024, 12, 16);
     let model = GGUFModel::from_bytes(&data).expect("parse");
     let config = GGUFConfig::from_gguf(&model).expect("config");
 
@@ -1053,7 +1053,7 @@ fn test_cov_gguf_config_defaults_rope_theta() {
 
 #[test]
 fn test_cov_gguf_config_defaults_eps() {
-    let data = build_gguf_with_arch("test", 1024, 12, 16);
+    let data = build_gguf_with_arch("llama", 1024, 12, 16);
     let model = GGUFModel::from_bytes(&data).expect("parse");
     let config = GGUFConfig::from_gguf(&model).expect("config");
 
@@ -1063,7 +1063,7 @@ fn test_cov_gguf_config_defaults_eps() {
 #[test]
 fn test_cov_gguf_config_defaults_num_kv_heads() {
     // num_kv_heads defaults to num_heads when not specified
-    let data = build_gguf_with_arch("test", 1024, 12, 16);
+    let data = build_gguf_with_arch("llama", 1024, 12, 16);
     let model = GGUFModel::from_bytes(&data).expect("parse");
     let config = GGUFConfig::from_gguf(&model).expect("config");
 
@@ -1073,7 +1073,7 @@ fn test_cov_gguf_config_defaults_num_kv_heads() {
 #[test]
 fn test_cov_gguf_config_defaults_vocab_size() {
     // vocab_size defaults to 32000 when no token_embd tensor
-    let data = build_gguf_with_arch("test", 1024, 12, 16);
+    let data = build_gguf_with_arch("llama", 1024, 12, 16);
     let model = GGUFModel::from_bytes(&data).expect("parse");
     let config = GGUFConfig::from_gguf(&model).expect("config");
 
@@ -1085,7 +1085,7 @@ fn test_cov_gguf_config_defaults_vocab_size() {
 #[test]
 fn test_cov_gguf_config_defaults_intermediate_dim() {
     // intermediate_dim defaults to hidden_dim * 4 when no ffn_up tensor
-    let data = build_gguf_with_arch("test", 1024, 12, 16);
+    let data = build_gguf_with_arch("llama", 1024, 12, 16);
     let model = GGUFModel::from_bytes(&data).expect("parse");
     let config = GGUFConfig::from_gguf(&model).expect("config");
 

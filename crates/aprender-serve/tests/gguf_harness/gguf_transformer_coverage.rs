@@ -69,12 +69,12 @@ fn build_minimal_transformer_gguf(
     data.extend_from_slice(&4u64.to_le_bytes()); // metadata_count
 
     // Metadata
-    add_string_meta(&mut data, "general.architecture", "test");
-    add_u32_meta(&mut data, "test.embedding_length", hidden_dim as u32);
-    add_u32_meta(&mut data, "test.block_count", num_layers as u32);
+    add_string_meta(&mut data, "general.architecture", "llama");
+    add_u32_meta(&mut data, "llama.embedding_length", hidden_dim as u32);
+    add_u32_meta(&mut data, "llama.block_count", num_layers as u32);
     add_u32_meta(
         &mut data,
-        "test.attention.head_count",
+        "llama.attention.head_count",
         (hidden_dim / 64) as u32,
     );
 
@@ -510,7 +510,7 @@ fn test_cov_gguf_model_architecture() {
     let data = build_minimal_transformer_gguf(64, 100, 1);
     let model = GGUFModel::from_bytes(&data).expect("parse");
 
-    assert_eq!(model.architecture(), Some("test"));
+    assert_eq!(model.architecture(), Some("llama"));
 }
 
 #[test]
