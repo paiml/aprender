@@ -55,6 +55,7 @@ pub mod roofline;
 pub mod scaffold;
 pub mod schema;
 pub mod scoring;
+pub mod shader_verifier;
 pub mod tla_gen;
 pub mod traits;
 pub mod tree;

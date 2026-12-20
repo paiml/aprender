@@ -162,3 +162,47 @@ fn pv_ent_09a_style_validate_verifies_dockerfile_artifact() {
     .expect_err("--artifact on non-dockerfile style must fail closed");
     assert!(err_cli.to_string().contains("not supported"), "{err_cli}");
 }
+
+#[test]
+fn pv_ent_11b_style_validate_verifies_wgsl_shader_artifact() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let contract = dir.path().join("shader.yaml");
+    std::fs::write(
+        &contract,
+        "metadata:\n  id: wgsl-v1\n  kind: shader\nworkgroup:\n  size: [64, 1, 1]\nbindings:\n  - group: 0\n    binding: 0\nfalsification_tests:\n  - id: F-SH-001\n    prediction: oversized workgroup fails\n",
+    )
+    .expect("write shader contract");
+
+    let good = dir.path().join("good.wgsl");
+    std::fs::write(&good, "@compute @workgroup_size(64, 1, 1) fn main() {}\n").expect("write");
+    run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "shader".into(),
+            file: contract.clone(),
+            artifact: Some(good),
+        },
+    })
+    .expect("valid WGSL compute shader artifact must pass");
+
+    let bad = dir.path().join("bad.wgsl");
+    std::fs::write(
+        &bad,
+        "@compute @workgroup_size(512, 1, 1) fn main() { loop {} }\n",
+    )
+    .expect("write");
+    let err = run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "shader".into(),
+            file: contract,
+            artifact: Some(bad),
+        },
+    })
+    .expect_err("oversized workgroup + loop WGSL artifact must fail");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("shader artifact")
+            && msg.contains("exceeds WebGPU default limits")
+            && msg.contains("unbounded WGSL `loop {`"),
+        "{msg}"
+    );
+}
