@@ -1,10 +1,14 @@
 //! CCG-1.3a1 (#8079): Live CUDA state & launcher for fused Qwen4 PLE gate-value (`qwen4_ple_gate_val`).
 
 use crate::qwen4_gpu_plan::run_launch_then_sync;
-use crate::qwen4_ple_cuda_plan::{check_ple_gate_val_dims, check_ple_gate_val_lens};
+use crate::qwen4_ple_cuda_plan::{
+    check_ple_gate_val_dims, check_ple_gate_val_lens, classify_cuda_init,
+};
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
-use trueno_gpu::driver::{CudaContext, CudaModule, CudaStream, GpuBuffer, LaunchConfig};
+use trueno_gpu::driver::{
+    cuda_available, CudaContext, CudaModule, CudaStream, GpuBuffer, LaunchConfig,
+};
 use trueno_gpu::kernels::{Kernel, Qwen4PleGateValKernel};
 use trueno_gpu::GpuError;
 
@@ -43,7 +47,7 @@ pub(crate) fn try_gate_val_cuda(key: &[f32], qry: &[f32], val: &[f32], c: usize,
     static CACHE: OnceLock<Mutex<Option<(CudaContext, CudaStream, PleCudaState)>>> = OnceLock::new();
     let mut guard = CACHE.get_or_init(|| Mutex::new(None)).lock().map_err(|e| format!("PLE CUDA cache lock: {e}"))?;
     if !matches!(guard.as_ref(), Some((_, _, st)) if st.c == c_u32 && st.h == h_u32) {
-        let Ok(ctx) = CudaContext::new(0) else { return Ok(None); };
+        let Some(ctx) = classify_cuda_init(cuda_available(), || CudaContext::new(0))? else { return Ok(None); };
         let stream = CudaStream::new(&ctx).map_err(|e| format!("PLE CUDA stream: {e}"))?;
         let st = PleCudaState::new(&ctx, c_u32, h_u32).map_err(|e| format!("PLE CUDA compile: {e}"))?;
         *guard = Some((ctx, stream, st));

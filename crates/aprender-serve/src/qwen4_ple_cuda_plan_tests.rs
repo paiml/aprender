@@ -49,3 +49,25 @@ fn ple_gate_val_lens_boundaries() {
         .unwrap_err()
         .contains("gv_len=383"));
 }
+
+#[test]
+fn classify_cuda_init_separates_no_device_from_context_errors() {
+    let mut called = false;
+    let no_dev = classify_cuda_init(false, || -> Result<u32, &str> {
+        called = true;
+        Ok(1)
+    });
+    assert_eq!(no_dev, Ok(None));
+    assert!(!called, "init must not run when cuda_available() is false");
+
+    let oom = classify_cuda_init(true, || -> Result<u32, &str> {
+        Err("CUDA_ERROR_OUT_OF_MEMORY")
+    });
+    assert_eq!(
+        oom,
+        Err("PLE CUDA context: CUDA_ERROR_OUT_OF_MEMORY".to_string())
+    );
+
+    let ok = classify_cuda_init(true, || -> Result<u32, &str> { Ok(7) });
+    assert_eq!(ok, Ok(Some(7)));
+}

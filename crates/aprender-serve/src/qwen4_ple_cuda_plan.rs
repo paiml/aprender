@@ -26,6 +26,14 @@ pub fn check_ple_gate_val_lens(
     Ok(())
 }
 
+/// Classify CUDA availability vs context-init failure: `Ok(None)` ONLY when `!available`,
+/// propagating any runtime `CudaContext::new` error (`OOM`, driver/init) as `Err`.
+#[rustfmt::skip]
+pub fn classify_cuda_init<T, E: std::fmt::Display>(available: bool, init: impl FnOnce() -> Result<T, E>) -> Result<Option<T>, String> {
+    if !available { return Ok(None); }
+    init().map(Some).map_err(|e| format!("PLE CUDA context: {e}"))
+}
+
 #[cfg(test)]
 #[path = "qwen4_ple_cuda_plan_tests.rs"]
 mod tests;

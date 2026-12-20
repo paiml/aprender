@@ -1,6 +1,13 @@
 use super::*;
 
 #[test]
+fn try_gate_val_cuda_rejects_invalid_buffer_lengths_without_gpu() {
+    let err = try_gate_val_cuda(&[0.0; 3], &[0.0; 4], &[0.0; 2], 2, 2, 1)
+        .expect_err("short key must propagate Err before CUDA init");
+    assert!(err.contains("key_len=3"), "{err}");
+}
+
+#[test]
 #[ignore = "requires CUDA GPU"]
 fn ple_cuda_state_rejects_invalid_dims_short_key_and_matches_cpu_ref() {
     let ctx = CudaContext::new(0).expect("CUDA GPU required for ignored GPU test");
