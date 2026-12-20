@@ -320,51 +320,51 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
     }
     let kv_count = 1 + 2 + 1 + 3 + 1 + u32_kvs.len();
 
-    let mut b = Vec::new();
-    b.extend(b"GGUF");
-    b.extend(3u32.to_le_bytes());
-    b.extend((tensors.len() as u64).to_le_bytes());
-    b.extend((kv_count as u64).to_le_bytes());
-    push_kv_str(&mut b, "general.architecture", "qwen4exp");
-    push_kv_u32(&mut b, "split.no", 0);
-    push_kv_u32(&mut b, "split.count", 1);
-    push_kv_u32(&mut b, "split.tensors.count", tensors.len() as u32);
-    push_kv_f32(&mut b, "qwen4exp.rope.freq_base", 1_000_000.0);
-    push_kv_f32(&mut b, "qwen4exp.attention.layer_norm_rms_epsilon", 1e-6);
-    push_kv_u32_arr(&mut b, "qwen4exp.attention.compress_ratios", &[0, 2]);
-    push_kv_str_arr(
-        &mut b,
-        "tokenizer.ggml.tokens",
-        &[
-            "<unk>", "2", "+", "=", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l",
-        ],
-    );
-    for &(k, v) in u32_kvs {
-        push_kv_u32(&mut b, k, v);
-    }
-    let (mut off, mut offs) = (0usize, Vec::with_capacity(tensors.len()));
-    for (name, dims, data) in &tensors {
-        off = off.div_ceil(32) * 32;
-        offs.push(off);
-        push_str(&mut b, name);
-        b.extend((dims.len() as u32).to_le_bytes());
-        for &d in dims {
-            b.extend(d.to_le_bytes());
+    let default_vocab: [&str; 16] = [
+        "<unk>", "2", "+", "=", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l",
+    ];
+    let build_gguf = |vocab_toks: &[&str]| -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend(b"GGUF");
+        b.extend(3u32.to_le_bytes());
+        b.extend((tensors.len() as u64).to_le_bytes());
+        b.extend((kv_count as u64).to_le_bytes());
+        push_kv_str(&mut b, "general.architecture", "qwen4exp");
+        push_kv_u32(&mut b, "split.no", 0);
+        push_kv_u32(&mut b, "split.count", 1);
+        push_kv_u32(&mut b, "split.tensors.count", tensors.len() as u32);
+        push_kv_f32(&mut b, "qwen4exp.rope.freq_base", 1_000_000.0);
+        push_kv_f32(&mut b, "qwen4exp.attention.layer_norm_rms_epsilon", 1e-6);
+        push_kv_u32_arr(&mut b, "qwen4exp.attention.compress_ratios", &[0, 2]);
+        push_kv_str_arr(&mut b, "tokenizer.ggml.tokens", vocab_toks);
+        for &(k, v) in u32_kvs {
+            push_kv_u32(&mut b, k, v);
         }
-        b.extend(0u32.to_le_bytes()); // GGUF_TYPE_F32
-        b.extend((off as u64).to_le_bytes());
-        off += data.len();
-    }
-    let data_start = b.len().div_ceil(32) * 32;
-    for ((_, _, data), o) in tensors.iter().zip(offs) {
-        b.resize(data_start + o, 0);
-        b.extend(data);
-    }
+        let (mut off, mut offs) = (0usize, Vec::with_capacity(tensors.len()));
+        for (name, dims, data) in &tensors {
+            off = off.div_ceil(32) * 32;
+            offs.push(off);
+            push_str(&mut b, name);
+            b.extend((dims.len() as u32).to_le_bytes());
+            for &d in dims {
+                b.extend(d.to_le_bytes());
+            }
+            b.extend(0u32.to_le_bytes()); // GGUF_TYPE_F32
+            b.extend((off as u64).to_le_bytes());
+            off += data.len();
+        }
+        let data_start = b.len().div_ceil(32) * 32;
+        for ((_, _, data), o) in tensors.iter().zip(offs) {
+            b.resize(data_start + o, 0);
+            b.extend(data);
+        }
+        b
+    };
 
     let dir = std::env::temp_dir().join(format!("apr-cli-qwen4-run-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("tiny-qwen4.gguf");
-    std::fs::write(&path, b).expect("write tiny qwen4 gguf");
+    std::fs::write(&path, build_gguf(&default_vocab)).expect("write tiny qwen4 gguf");
 
     assert!(is_qwen4_gguf_path(&path));
     let mut session = Qwen4CpuSession::open(&path).expect("open session once");
@@ -391,6 +391,45 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
         })
         .collect();
     assert_eq!(stream_concat, text, "concat(stream) must equal final text");
+    // FUJ-04 R10: end-of-stream UTF-8 flush at qwen4_run.rs:171 with incomplete trailing byte <0xE4>
+    let mut tail_vocab = default_vocab;
+    let prompt_tail = if tokens[1] == 1 || tokens[1] == 2 {
+        "="
+    } else {
+        "2+2"
+    };
+    let (p_toks, _, _, _) = session
+        .generate(prompt_tail, 2)
+        .expect("tail prompt tokens");
+    if p_toks[0] != p_toks[1] && p_toks[0] > 3 {
+        tail_vocab[p_toks[0] as usize] = "ab";
+    }
+    tail_vocab[p_toks[1] as usize] = "<0xE4>";
+    let tail_path = dir.join("tiny-qwen4-utf8-tail.gguf");
+    std::fs::write(&tail_path, build_gguf(&tail_vocab)).expect("write utf8-tail gguf");
+    let mut tail_sess = Qwen4CpuSession::open(&tail_path).expect("open utf8-tail session");
+    let mut tail_buf = Vec::new();
+    let (_, tail_text, _, _) = tail_sess
+        .generate_streaming(prompt_tail, 2, Some(&mut tail_buf))
+        .expect("utf8-tail streaming succeeds");
+    assert!(
+        tail_text.ends_with('\u{FFFD}'),
+        "expected trailing U+FFFD from <0xE4> byte token, got: {tail_text:?}"
+    );
+    let tail_concat: String = String::from_utf8(tail_buf)
+        .expect("utf8")
+        .lines()
+        .map(|l| {
+            serde_json::from_str::<serde_json::Value>(l).expect("ndjson")["text"]
+                .as_str()
+                .unwrap_or("")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        tail_concat, tail_text,
+        "end-of-stream flush (qwen4_run.rs:171) must emit withheld trailing U+FFFD"
+    );
     let (tokens2, _, _, _) = session.generate("2+2", 2).expect("reused session succeeds");
     assert_eq!(
         tokens, tokens2,
