@@ -10,7 +10,7 @@ impl CudaExecutor {
         o: Fp8ScaleOutPtr,
         rc: [u32; 2],
     ) -> Result<(), GpuError> {
-        let p =
+        let mut p =
             g128::build_fp8_absmax_group128_plan(s, o, rc).map_err(GpuError::InvalidParameter)?;
         if !self.modules.contains_key("fp8_absmax_group128") {
             let m = self.compile_ptx(g128::FP8_ABSMAX_GROUP128_PTX)?;
@@ -25,13 +25,8 @@ impl CudaExecutor {
             block: p.4 .0,
             shared_mem: 0,
         };
-        let (mut po, mut ps, mut pc) = (p.1 .0, p.0 .0, p.2);
-        let mut a = [
-            std::ptr::from_mut(&mut po) as *mut std::ffi::c_void,
-            std::ptr::from_mut(&mut ps) as *mut std::ffi::c_void,
-            std::ptr::from_mut(&mut pc) as *mut std::ffi::c_void,
-        ];
-        // SAFETY: validated non-null aligned device ptrs & dims; args match PTX entry signature.
+        let mut a = p.arg_ptrs();
+        // SAFETY: validated non-null aligned device ptrs & dims; p.arg_ptrs() matches PTX entry.
         unsafe {
             self.stream
                 .launch_kernel(m, "fp8_absmax_group128", &cfg, &mut a)

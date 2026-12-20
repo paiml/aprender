@@ -48,7 +48,27 @@ fn plan_rejects_null_misaligned_and_zero_dims() {
     assert!(build_fp8_absmax_group128_plan(ok_s, Fp8ScaleOutPtr(0), [2, 128]).is_err());
     assert!(build_fp8_absmax_group128_plan(ok_s, Fp8ScaleOutPtr(0x2001), [2, 128]).is_err());
     assert!(build_fp8_absmax_group128_plan(ok_s, ok_o, [0, 128]).is_err());
+    assert!(build_fp8_absmax_group128_plan(ok_s, ok_o, [65_536, 128]).is_err());
     assert!(build_fp8_absmax_group128_plan(ok_s, ok_o, [2, 0]).is_err());
+    let max_y = build_fp8_absmax_group128_plan(ok_s, ok_o, [65_535, 128]).unwrap();
+    assert_eq!(max_y.3, Fp8Grid3((1, 65_535, 1)));
+}
+
+#[test]
+fn plan_arg_ptrs_match_ptx_param_order_with_distinct_addresses() {
+    let mut plan =
+        build_fp8_absmax_group128_plan(Fp8ActSrcPtr(0x1004), Fp8ScaleOutPtr(0x2008), [3, 261])
+            .unwrap();
+    let ptrs = plan.arg_ptrs();
+    assert_ne!(ptrs[0], ptrs[1]);
+    assert_ne!(ptrs[1], ptrs[2]);
+    assert_ne!(ptrs[0], ptrs[2]);
+    // SAFETY: ptrs point to live fields of `plan` in exact PTX order (param_out, param_in, param_cols).
+    unsafe {
+        assert_eq!(*(ptrs[0] as *const u64), 0x2008);
+        assert_eq!(*(ptrs[1] as *const u64), 0x1004);
+        assert_eq!(*(ptrs[2] as *const u32), 261);
+    }
 }
 
 #[test]

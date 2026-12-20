@@ -26,13 +26,31 @@ pub struct Fp8AbsmaxGroup128Plan(
     pub Fp8Block3,
 );
 
+impl Fp8AbsmaxGroup128Plan {
+    /// Ordered kernel parameter pointers `[&mut out, &mut in, &mut cols]` matching PTX entry order.
+    pub fn arg_ptrs(&mut self) -> [*mut std::ffi::c_void; 3] {
+        [
+            std::ptr::from_mut(&mut self.1 .0).cast(),
+            std::ptr::from_mut(&mut self.0 .0).cast(),
+            std::ptr::from_mut(&mut self.2).cast(),
+        ]
+    }
+}
+
 /// Validate device pointers & dimensions and build the `fp8_absmax_group128` launch plan.
 pub fn build_fp8_absmax_group128_plan(
     s: Fp8ActSrcPtr,
     o: Fp8ScaleOutPtr,
     [rows, cols]: [u32; 2],
 ) -> Result<Fp8AbsmaxGroup128Plan, String> {
-    if s.0 == 0 || s.0 % 4 != 0 || o.0 == 0 || o.0 % 4 != 0 || rows == 0 || cols == 0 {
+    if s.0 == 0
+        || s.0 % 4 != 0
+        || o.0 == 0
+        || o.0 % 4 != 0
+        || rows == 0
+        || rows > 65_535
+        || cols == 0
+    {
         return Err(format!("fp8_absmax_group128: bad args {rows}x{cols}"));
     }
     let (grid, block) = (
