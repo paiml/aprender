@@ -405,3 +405,13 @@ fn cache_key_distinguishes_missing_binding_from_none_and_hashes_crate_dir_source
         "editing crate_dir .rs source must invalidate cache"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn hash_crate_sources_skips_symlink_cycles_without_stack_overflow() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lib.rs"), "pub fn ok() {}\n").unwrap();
+    std::os::unix::fs::symlink(dir.path(), dir.path().join("loop_dir")).unwrap();
+    let h = hash_crate_sources(Some(dir.path()));
+    assert_eq!(h.len(), 64);
+}
