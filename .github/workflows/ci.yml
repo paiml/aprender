@@ -188,9 +188,11 @@ jobs:
   # its own PR, not first in the queue. gate requires it.
   mg-reuse-self-test:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    # Split by event: pull_request runs on capability-based [self-hosted, ci] runners;
+    # Split by event: pull_request runs on capability-based [self-hosted, Linux, X64, ci] runners;
     # merge_group and push stay on the clean-room pool (asserted by falsification_pr_spot_labels).
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') }}
+    # UNMEASURED RISK: the guard step pulls localhost:5000/sovereign-ci; if a ci seat serves no registry
+    # the PR run goes red, not silent.
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -229,12 +231,12 @@ jobs:
   # GATE-CUT (ORDER 222): the PR build, lint and changed-crate test set. Required with pr-light on every pull_request.
   # scripts/ci/pr_fast_plan.sh plans from the diff (scripts/affected_set.sh closure: reverse dependencies; ALL on any
   # root/CI/lockfile or unmapped path); scripts/ci/pr_fast_cargo.sh states and runs the cargo commands.
-  # ORDER 238: pull_request only, on the spot pr-x64 seats. Unlike pr-light, which is on pr-x64 only while vars.PR_LIGHT_POOL == 'pr-x64',
-  # this job has no variable switch. infra#6170 fixed unshare on those seats; /__e, rustc visibility and the localhost:5000 registry
-  # are not asserted by this repo; a seat lacking them fails this job red.
+  # pull_request only, on capability-based [self-hosted, Linux, X64, ci] seats (no variable switch).
+  # /__e, rustc visibility and the localhost:5000 registry are not asserted by this repo; a seat lacking
+  # them fails this job red.
   pr-fast:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
-    runs-on: [self-hosted, ci]
+    runs-on: [self-hosted, Linux, X64, ci]
     # 180: the same wall as workspace-test-shard on a pull_request. ALL has not been timed yet.
     timeout-minutes: 180
     permissions:
@@ -800,7 +802,7 @@ jobs:
   no-pull-request-target:
     # P0 guard: a workflow that reintroduces the pull_request_target trigger fails here.
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, ci]
+    runs-on: [self-hosted, Linux, X64, ci]
     timeout-minutes: 5
     permissions:
       contents: read
@@ -835,7 +837,7 @@ jobs:
   x86-main-advisories:
     needs: [mg-reuse]
     if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 == '1' && github.event.pull_request.draft != true }}
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -1004,7 +1006,7 @@ jobs:
   workspace-test-ran:
     needs: [workspace-test-shard]
     if: ${{ !cancelled() && needs.workspace-test-shard.result == 'success' && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
-    runs-on: [self-hosted, ci]
+    runs-on: [self-hosted, Linux, X64, ci]
     timeout-minutes: 5
     steps:
       - run: echo "this run owes and runs the test suite"
@@ -1013,7 +1015,7 @@ jobs:
     needs: [mg-reuse-wt]
     if: ${{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}
     # same lane as x86-main: the plain clean-room seats on every event
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     # pull_request/push: >= section 150 (sections.yml:112) + the untimed ~20-min image pull on the full-tier fallback. merge_group is DELIBERATELY
     # below that section cap (NOAH 16:43Z: timeout = 2x p95, measured): the job wall ends the step first, by ruling.
     # The wall stays 180 on pull_request/push (not merge_group, below): a tier=full entry (Cargo.lock / root Cargo.toml / toolchain touched, or the base
@@ -1342,7 +1344,7 @@ jobs:
   ci-paths:
     name: Path filters (book, book-contracts, install-script)
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -1415,7 +1417,7 @@ jobs:
     name: Build Book
     needs: [ci-paths]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 120
     permissions:
       contents: read
@@ -1513,7 +1515,7 @@ jobs:
     name: Chapter Examples Compile
     needs: [ci-paths]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book_contracts == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -1552,7 +1554,7 @@ jobs:
     name: Chapter Examples Run
     needs: [ci-paths, book-chapter-examples-compile]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book_contracts == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -1599,7 +1601,7 @@ jobs:
     name: Book Integration Tests
     needs: [ci-paths]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book_contracts == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -1627,7 +1629,7 @@ jobs:
     name: Contract Enforcement
     needs: [ci-paths]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book_contracts == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -1686,7 +1688,7 @@ jobs:
     name: Namespace Discipline
     needs: [ci-paths]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book_contracts == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -1728,7 +1730,7 @@ jobs:
     name: SUMMARY.md Integrity
     needs: [ci-paths]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book_contracts == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -1761,7 +1763,7 @@ jobs:
     name: install_test.sh
     needs: [ci-paths]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.install_script == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 60
     permissions:
       contents: read

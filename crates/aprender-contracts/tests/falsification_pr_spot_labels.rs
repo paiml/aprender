@@ -1418,7 +1418,7 @@ fn empty_and_missing_dir_fail() {
 // spot pr-x64 seats (no intel label), every other event stays on the intel clean-room seats. pr-x64 is NOT added to
 // SPOT_SEAT_LABELS: rule (a) would then turn pr-light's `[..., pr-x64]` branch red (it carries no label past pr-x64).
 const PR_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "pr-x64", "aprender"];
-const PR_CAP_BRANCH: [&str; 2] = ["self-hosted", "ci"];
+const PR_CAP_BRANCH: [&str; 4] = ["self-hosted", "Linux", "X64", "ci"];
 const OTHER_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "clean-room", "intel"];
 
 /// Decoded by the lib's evaluator on every event the judge walks: `pull_request` must land on exactly `expected_pr`
@@ -1461,18 +1461,37 @@ fn pr_x64_jobs_are_split_by_event() {
         let ro = real_runs_on(f, j);
         assert_eq!(event_split(&ro, want_pr), Ok(()), "{f} job {j}: {ro:?}");
     }
-    // Pin pr-fast to the capability-based [self-hosted, ci] pool so reverting to tier2 fails immediately.
-    let pr_fast = real_runs_on("ci.yml", "pr-fast");
-    let got: Vec<&str> = pr_fast
-        .as_sequence()
-        .expect("pr-fast runs-on is a sequence")
+    // Pin all 15 migrated PR-path jobs to [self-hosted, Linux, X64, ci] on pull_request so reverting any one fails.
+    let want_pr: Vec<String> = PR_CAP_BRANCH
         .iter()
-        .filter_map(Value::as_str)
+        .map(|l| l.to_ascii_lowercase())
         .collect();
-    assert_eq!(
-        got, PR_CAP_BRANCH,
-        "ci.yml job pr-fast must use [self-hosted, ci]"
-    );
+    for job in [
+        "mg-reuse-self-test",
+        "pr-fast",
+        "no-pull-request-target",
+        "x86-main-advisories",
+        "workspace-test-ran",
+        "workspace-test-shard",
+        "ci-paths",
+        "book-build",
+        "book-chapter-examples-compile",
+        "book-chapter-examples-run",
+        "book-integration-tests",
+        "book-contract-enforcement",
+        "book-namespace-discipline",
+        "book-summary-integrity",
+        "install-script-test",
+    ] {
+        let ro = real_runs_on("ci.yml", job);
+        let outs = runs_on_outcomes(&ro, "pull_request", &Ok(None))
+            .unwrap_or_else(|e| panic!("ci.yml job {job} runs-on failed to decode: {e}"));
+        assert_eq!(
+            outs,
+            vec![want_pr.clone()],
+            "ci.yml job {job} must resolve to [self-hosted, Linux, X64, ci] on pull_request"
+        );
+    }
 }
 
 // Each row turns the real guard red. Mutations: intel on the PR branch; PR pool on the merge_group branch; a plain label list
@@ -1488,22 +1507,13 @@ fn event_split_must_fail_rows() {
         ),
         (
             "pr-x64-on-merge-group",
-            g.replace("\"clean-room\",\"intel\"", "\"self-hosted\",\"ci\""),
+            g.replace("\"clean-room\",\"intel\"", "\"ci\""),
         ),
         (
             "revert-to-legacy-pr-x64",
-            g.replace(
-                "\"self-hosted\",\"ci\"",
-                "\"self-hosted\",\"Linux\",\"X64\",\"pr-x64\",\"aprender\"",
-            ),
+            g.replace("\"ci\"", "\"pr-x64\",\"aprender\""),
         ),
-        (
-            "revert-to-legacy-tier2",
-            g.replace(
-                "\"self-hosted\",\"ci\"",
-                "\"self-hosted\",\"Linux\",\"X64\",\"tier2\"",
-            ),
-        ),
+        ("revert-to-legacy-tier2", g.replace("\"ci\"", "\"tier2\"")),
         (
             "wrong-condition",
             g.replace("== 'pull_request'", "!= 'merge_group'"),
