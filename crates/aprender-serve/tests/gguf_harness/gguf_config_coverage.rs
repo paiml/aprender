@@ -82,7 +82,7 @@ fn test_cov_gguf_config_qwen2() {
 #[test]
 fn test_cov_gguf_config_defaults() {
     // Test default values when optional fields missing
-    let data = build_gguf_with_arch("test", 1024, 12, 16);
+    let data = build_gguf_with_arch("llama", 1024, 12, 16);
     let model = GGUFModel::from_bytes(&data).expect("parse");
     let config = GGUFConfig::from_gguf(&model).expect("config");
 

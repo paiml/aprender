@@ -826,7 +826,7 @@ fn test_cov_config_missing_embedding_length() {
 
 #[test]
 fn test_cov_config_defaults() {
-    let data = build_gguf_with_arch("custom", 1024, 12, 16);
+    let data = build_gguf_with_arch("llama", 1024, 12, 16);
     let model = GGUFModel::from_bytes(&data).expect("parse");
     let config = GGUFConfig::from_gguf(&model).expect("config");
 
