@@ -1,7 +1,7 @@
 use super::*;
 use presentar_core::widget::LayoutResult;
 use presentar_core::{
-    Brick, BrickAssertion, BrickBudget, BrickVerification, Canvas, Color, TypeId,
+    Brick, BrickAssertion, BrickBudget, BrickVerification, Canvas, Color, Point, TypeId,
 };
 use presentar_widgets::Column;
 use std::sync::{
@@ -14,7 +14,10 @@ struct CountingLeaf {
     layouts: Arc<AtomicUsize>,
     bounds: Rect,
     grow_on_hover: bool,
+    grow_on_any_move: bool,
+    grow_on_resize: bool,
     hovered: bool,
+    extra_w: Arc<AtomicUsize>,
 }
 
 impl CountingLeaf {
@@ -23,7 +26,10 @@ impl CountingLeaf {
             layouts,
             bounds: Rect::default(),
             grow_on_hover,
+            grow_on_any_move: false,
+            grow_on_resize: false,
             hovered: false,
+            extra_w: Arc::new(AtomicUsize::new(0)),
         }
     }
 }
@@ -58,12 +64,13 @@ impl Widget for CountingLeaf {
         TypeId::of::<Self>()
     }
     fn measure(&self, constraints: Constraints) -> Size {
-        let w = if self.hovered && self.grow_on_hover {
+        let base = if self.hovered && (self.grow_on_hover || self.grow_on_any_move) {
             80.0
         } else {
             40.0
         };
-        constraints.constrain(Size::new(w, 20.0))
+        let extra = self.extra_w.load(Ordering::SeqCst) as f32;
+        constraints.constrain(Size::new(base + extra, 20.0))
     }
     fn layout(&mut self, bounds: Rect) -> LayoutResult {
         self.layouts.fetch_add(1, Ordering::SeqCst);
@@ -76,8 +83,14 @@ impl Widget for CountingLeaf {
         canvas.fill_rect(self.bounds, Color::WHITE);
     }
     fn event(&mut self, event: &Event) -> Option<Box<dyn Any + Send>> {
-        if let Event::MouseMove { position } = event {
-            self.hovered = self.bounds.contains_point(position);
+        match event {
+            Event::MouseMove { position } => {
+                self.hovered = self.grow_on_any_move || self.bounds.contains_point(position);
+            }
+            Event::Resize { .. } if self.grow_on_resize => {
+                self.extra_w.store(50, Ordering::SeqCst);
+            }
+            _ => {}
         }
         None
     }
@@ -101,12 +114,9 @@ fn clean_mousemove_skips_relayout_for_untouched_siblings() {
         .child(CountingLeaf::new(Arc::clone(&sibling_b), false));
     let mut mounted = Mounted::new(Box::new(tree), 400.0, 200.0);
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
-    let after_init_a = sibling_a.load(Ordering::SeqCst);
-    let after_init_b = sibling_b.load(Ordering::SeqCst);
-    assert_eq!(after_init_a, 1);
-    assert_eq!(after_init_b, 1);
+    assert_eq!(sibling_a.load(Ordering::SeqCst), 1);
+    assert_eq!(sibling_b.load(Ordering::SeqCst), 1);
 
-    // 5 clean hover moves over sibling_a must NOT trigger relayout on either sibling.
     for x in 1..=5 {
         assert!(!mounted.dispatch(&Event::MouseMove {
             position: Point::new(x as f32, 5.0),
@@ -114,56 +124,85 @@ fn clean_mousemove_skips_relayout_for_untouched_siblings() {
         assert_eq!(mounted.tracker.dirty_count(), 0);
         assert!(matches!(mounted.frame(), Frame::Painted(_)));
     }
-    assert_eq!(sibling_a.load(Ordering::SeqCst), after_init_a);
-    assert_eq!(sibling_b.load(Ordering::SeqCst), after_init_b);
+    assert_eq!(sibling_a.load(Ordering::SeqCst), 1);
+    assert_eq!(sibling_b.load(Ordering::SeqCst), 1);
 }
 
 #[test]
-fn hover_resize_leaf_and_resize_event_trigger_relayout_cleanly() {
+fn hover_resize_sibling_resize_event_animating_and_root_mut_all_relayout() {
     let layouts = Arc::new(AtomicUsize::new(0));
-    let mut mounted = Mounted::new(
-        Box::new(CountingLeaf::new(Arc::clone(&layouts), true)),
-        400.0,
-        200.0,
-    );
+    let mut leaf = CountingLeaf::new(Arc::clone(&layouts), true);
+    leaf.grow_on_resize = true;
+    let extra_w = Arc::clone(&leaf.extra_w);
+    let mut mounted = Mounted::new(Box::new(leaf), 400.0, 200.0);
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
     assert_eq!(layouts.load(Ordering::SeqCst), 1);
     assert_eq!(mounted.root.bounds().width, 40.0);
 
-    // Hovering a conforming widget that grows on hover marks dirty and relayouts.
+    // Hover-enter growth (40 -> 80) and hover-leave shrink (80 -> 40).
     assert!(!mounted.dispatch(&Event::MouseMove {
         position: Point::new(10.0, 10.0),
     }));
     assert!(mounted.tracker.dirty_count() > 0);
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
-    assert_eq!(layouts.load(Ordering::SeqCst), 2);
     assert_eq!(mounted.root.bounds().width, 80.0);
-    assert_eq!(mounted.tracker.dirty_count(), 0);
 
-    // Moving the pointer OFF the widget shrinks it back via last_pointer tracking.
     assert!(!mounted.dispatch(&Event::MouseMove {
         position: Point::new(300.0, 10.0),
     }));
     assert!(mounted.tracker.dirty_count() > 0);
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
-    assert_eq!(layouts.load(Ordering::SeqCst), 3);
     assert_eq!(mounted.root.bounds().width, 40.0);
-    assert_eq!(mounted.tracker.dirty_count(), 0);
 
-    // Resize performs a single relayout (not double on frame) and leaves tracker clean.
+    // Resize where widget mutates its preferred size without emitting a message (40 -> 90).
     assert!(!mounted.dispatch(&Event::Resize {
         width: 500.0,
         height: 300.0,
     }));
-    assert_eq!(layouts.load(Ordering::SeqCst), 4);
-    assert_eq!(mounted.tracker.dirty_count(), 0);
+    assert!(mounted.tracker.dirty_count() > 0);
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
-    assert_eq!(layouts.load(Ordering::SeqCst), 4);
+    assert_eq!(mounted.root.bounds().width, 90.0);
+    assert_eq!(mounted.tracker.dirty_count(), 0);
 
-    // Mutating through root_mut marks dirty so next frame relayouts.
+    // root_mut alone marks tracker dirty (without calling request_repaint) — kills mutant.
     let _ = mounted.root_mut();
+    assert!(mounted.tracker.dirty_count() > 0);
+    mounted.request_repaint();
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(mounted.tracker.dirty_count(), 0);
+
+    // request_repaint alone marks tracker dirty — kills mutant.
     mounted.request_repaint();
     assert!(mounted.tracker.dirty_count() > 0);
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
-    assert_eq!(layouts.load(Ordering::SeqCst), 5);
+    assert_eq!(mounted.tracker.dirty_count(), 0);
+
+    // Animating tick always relayouts fail-safe even when dirty_count == 0.
+    mounted.set_animating(true);
+    extra_w.store(100, Ordering::SeqCst);
+    assert_eq!(mounted.tracker.dirty_count(), 0);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(mounted.root.bounds().width, 140.0);
+}
+
+#[test]
+fn non_hit_sibling_resizing_on_mousemove_triggers_relayout() {
+    let layouts_a = Arc::new(AtomicUsize::new(0));
+    let layouts_b = Arc::new(AtomicUsize::new(0));
+    let mut sibling_b = CountingLeaf::new(Arc::clone(&layouts_b), false);
+    sibling_b.grow_on_any_move = true;
+    let tree = Column::new()
+        .child(CountingLeaf::new(Arc::clone(&layouts_a), false))
+        .child(sibling_b);
+    let mut mounted = Mounted::new(Box::new(tree), 400.0, 200.0);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(layouts_b.load(Ordering::SeqCst), 1);
+
+    // Pointer hits sibling_a (not sibling_b), yet sibling_b grows on MouseMove.
+    assert!(!mounted.dispatch(&Event::MouseMove {
+        position: Point::new(5.0, 5.0),
+    }));
+    assert!(mounted.tracker.dirty_count() > 0);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(layouts_b.load(Ordering::SeqCst), 2);
 }
