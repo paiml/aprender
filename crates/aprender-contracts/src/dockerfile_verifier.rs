@@ -73,57 +73,45 @@ fn expand_args(s: &str, args: &HashMap<String, String>) -> String {
     out
 }
 
+#[rustfmt::skip]
 fn has_valid_sha256_pin(image: &str) -> bool {
-    image.split_once("@sha256:").is_some_and(|(name, h)| {
-        !name.is_empty()
-            && h.len() == 64
-            && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    })
+    image.split_once("@sha256:").is_some_and(|(n, h)| !n.is_empty() && h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
+#[rustfmt::skip]
 fn is_root_or_unpinned_user(spec: &str) -> bool {
-    let u = spec.split(':').next().unwrap_or("").trim();
+    let u = spec.split(':').next().unwrap_or("").trim().trim_matches(['"', '\'']).trim();
     u.is_empty() || u.eq_ignore_ascii_case("root") || u.parse::<u32>() == Ok(0) || u.contains('$')
 }
 
-fn record_args(rest: &str, args: &mut HashMap<String, String>) {
+#[rustfmt::skip]
+fn record_args(rest: &str, saw_from: bool, global: &mut HashMap<String, String>, stage: &mut HashMap<String, String>) {
     for tok in rest.split_whitespace() {
         if let Some((k, v)) = tok.split_once('=') {
-            args.insert(k.to_string(), v.trim_matches(['"', '\'']).to_string());
+            (if saw_from { &mut *stage } else { &mut *global }).insert(k.to_string(), v.trim_matches(['"', '\'']).to_string());
+        } else if saw_from {
+            if let Some(v) = global.get(tok) { stage.insert(tok.to_string(), v.clone()); }
         }
     }
 }
 
-fn check_from(
-    rest: &str,
-    args: &HashMap<String, String>,
-    stages: &mut HashSet<String>,
-    out: &mut Vec<String>,
-) {
-    let toks: Vec<&str> = rest
-        .split_whitespace()
-        .filter(|t| !t.starts_with("--"))
-        .collect();
-    let Some(&raw) = toks.first() else {
-        out.push("FROM instruction missing base image".to_string());
-        return;
-    };
-    let image = expand_args(raw, args);
-    if toks.len() >= 3 && toks[1].eq_ignore_ascii_case("as") {
-        stages.insert(toks[2].to_ascii_lowercase());
-    }
+#[rustfmt::skip]
+fn check_from(rest: &str, global: &HashMap<String, String>, stages: &mut HashSet<String>, out: &mut Vec<String>) {
+    let toks: Vec<&str> = rest.split_whitespace().filter(|t| !t.starts_with("--")).collect();
+    let Some(&raw) = toks.first() else { out.push("FROM instruction missing base image".to_string()); return; };
+    let image = expand_args(raw, global);
     let lo = image.to_ascii_lowercase();
     if lo != "scratch" && !stages.contains(&lo) && !has_valid_sha256_pin(&image) {
-        out.push(format!(
-            "unpinned FROM image `{image}` (require @sha256:<64hex>)"
-        ));
+        out.push(format!("unpinned FROM image `{image}` (require @sha256:<64hex>)"));
     }
+    if toks.len() >= 3 && toks[1].eq_ignore_ascii_case("as") { stages.insert(toks[2].to_ascii_lowercase()); }
 }
 
 /// Statically verify `Dockerfile` base-image `@sha256` pinning and final non-root `USER`.
 #[must_use]
 pub fn verify_dockerfile(content: &str) -> DockerfileReport {
-    let (mut violations, mut stages, mut args) = (Vec::new(), HashSet::new(), HashMap::new());
+    let (mut violations, mut stages) = (Vec::new(), HashSet::new());
+    let (mut global_args, mut stage_args) = (HashMap::new(), HashMap::new());
     let (mut saw_from, mut last_user) = (false, None);
     for line in logical_lines(content) {
         let mut p = line.splitn(2, char::is_whitespace);
@@ -133,10 +121,11 @@ pub fn verify_dockerfile(content: &str) -> DockerfileReport {
             "FROM" => {
                 saw_from = true;
                 last_user = None;
-                check_from(rest, &args, &mut stages, &mut violations);
+                stage_args.clear();
+                check_from(rest, &global_args, &mut stages, &mut violations);
             }
-            "USER" => last_user = Some(expand_args(rest, &args)),
-            "ARG" => record_args(rest, &mut args),
+            "USER" => last_user = Some(expand_args(rest, &stage_args)),
+            "ARG" => record_args(rest, saw_from, &mut global_args, &mut stage_args),
             _ => {}
         }
     }

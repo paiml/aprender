@@ -45,6 +45,8 @@ fn rejects_missing_or_unpinned_from_and_bad_sha256_digests() {
     let cases = [
         "FROM ubuntu:24.04\nUSER 1000\n",
         "FROM ubuntu:latest\nUSER 1000\n",
+        // Self-aliased unpinned stage must NOT bypass pinning!
+        "FROM debian AS debian\nUSER 1000\n",
         "FROM @sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nUSER 1000\n",
         "FROM debian:12@sha256:deadbeef\nUSER 1000\n",
         "FROM debian:12@sha256:0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF\nUSER 1000\n",
@@ -67,17 +69,26 @@ fn rejects_missing_root_numeric_zero_and_prefix_shadowed_arg_users() {
         format!("FROM debian:12@sha256:{SHA}\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER root\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER ROOT:root\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER \"root\"\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER 'root'\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER \"0\"\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER '00'\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER \"0\":1000\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 0:1000\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 00\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 0000:0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER :1000\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER $UNSET_USER\n"),
+        // Global ARG before FROM must NOT leak into stage USER without re-declaring ARG in stage!
+        format!("ARG U=1000\nFROM debian:12@sha256:{SHA}\nUSER $U\n"),
+        // Earlier-stage ARG must NOT leak into a later stage!
+        format!("FROM debian:12@sha256:{SHA} AS s1\nARG U=1000\nFROM s1\nUSER $U\n"),
         // Prefix-shadowing regression cases: $U must NOT substitute inside $UID, $UID must NOT substitute inside $UIDX.
-        format!("ARG U=1000\nFROM debian:12@sha256:{SHA}\nUSER $UID\n"),
-        format!("ARG UID=0\nFROM debian:12@sha256:{SHA}\nUSER $UIDX\n"),
-        format!("ARG U=1000\nARG UID=0\nFROM debian:12@sha256:{SHA}\nUSER $UID\n"),
-        format!("ARG U=1000\nFROM debian:12@sha256:{SHA}\nUSER ${{UID}}\n"),
+        format!("FROM debian:12@sha256:{SHA}\nARG U=1000\nUSER $UID\n"),
+        format!("FROM debian:12@sha256:{SHA}\nARG UID=0\nUSER $UIDX\n"),
+        format!("FROM debian:12@sha256:{SHA}\nARG U=1000\nARG UID=0\nUSER $UID\n"),
+        format!("FROM debian:12@sha256:{SHA}\nARG U=1000\nUSER ${{UID}}\n"),
         // USER in stage 1 does NOT carry over to stage 2.
         format!("FROM debian:12@sha256:{SHA} AS s1\nUSER 1000\nFROM s1\n"),
     ];
@@ -91,7 +102,9 @@ fn rejects_missing_root_numeric_zero_and_prefix_shadowed_arg_users() {
         );
     }
 
-    // Valid ARG USER expansion passes.
-    let ok_arg = format!("ARG U=\"1000\"\nFROM debian:12@sha256:{SHA}\nUSER $U\n");
-    assert!(verify_dockerfile(&ok_arg).passed);
+    // In-stage ARG and explicit global-ARG re-declaration pass.
+    let ok_stage = format!("FROM debian:12@sha256:{SHA}\nARG U=\"1000\"\nUSER $U\n");
+    assert!(verify_dockerfile(&ok_stage).passed);
+    let ok_redecl = format!("ARG U=1000\nFROM debian:12@sha256:{SHA}\nARG U\nUSER $U\n");
+    assert!(verify_dockerfile(&ok_redecl).passed);
 }
