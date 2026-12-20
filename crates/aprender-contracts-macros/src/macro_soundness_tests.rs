@@ -39,11 +39,13 @@ fn parse_assert_mode_handles_release_debug_strict_env_and_mode_eq_predicate() {
     assert!(!rel_plus);
     assert_eq!(pred_plus.to_string(), "mode + 1 > 0");
 
-    // Non-mode ident with `=` (e.g. `other = 1`) falls through untouched
-    let (rel_other, pred_other) =
-        parse_assert_mode_with_strict("other = 1".parse().unwrap(), false).unwrap();
-    assert!(!rel_other);
-    assert_eq!(pred_other.to_string(), "other = 1");
+    // Non-mode ident with `=` (e.g. `other = 1`, `mode_count = 1`) falls through untouched
+    for passthrough in ["other = 1", "mode_count = 1"] {
+        let (rel_other, pred_other) =
+            parse_assert_mode_with_strict(passthrough.parse().unwrap(), false).unwrap();
+        assert!(!rel_other);
+        assert_eq!(pred_other.to_string(), passthrough);
+    }
 }
 
 #[test]
@@ -180,6 +182,14 @@ fn parse_assert_mode_rejects_malformed_and_unknown_modes() {
         (
             "mode = \"Debug\", x > 0",
             "unknown contract assert mode `Debug` (expected \"release\" or \"debug\")",
+        ),
+        (
+            "mode = \" release \", x > 0",
+            "unknown contract assert mode ` release ` (expected \"release\" or \"debug\")",
+        ),
+        (
+            "mode = \" debug \", x > 0",
+            "unknown contract assert mode ` debug ` (expected \"release\" or \"debug\")",
         ),
     ] {
         let err = parse_assert_mode_with_strict(input.parse().unwrap(), false).unwrap_err();
