@@ -428,18 +428,45 @@ async fn qwen4_serve_sse_streaming_honest_model_id_and_prometheus_metrics() {
     )
     .unwrap();
     assert!(
-        sse_text.ends_with("data: [DONE]\n\n"),
-        "missing [DONE]: {sse_text}"
+        sse_text.ends_with("\n\n"),
+        "SSE stream must terminate with blank line: {sse_text}"
+    );
+    let blocks: Vec<&str> = sse_text
+        .strip_suffix("\n\n")
+        .unwrap()
+        .split("\n\n")
+        .collect();
+    assert!(
+        blocks.len() >= 3,
+        "expected >= 3 SSE blocks (content + stop + [DONE]): {blocks:?}"
+    );
+    assert_eq!(
+        *blocks.last().unwrap(),
+        "data: [DONE]",
+        "[DONE] must be its own SSE event block: {blocks:?}"
     );
     let mut sse_concat = String::new();
     let mut saw_stop = false;
-    for line in sse_text.lines().filter_map(|l| l.strip_prefix("data: ")) {
-        if line == "[DONE]" {
-            continue;
-        }
+    for block in &blocks[..blocks.len() - 1] {
+        assert!(
+            !block.contains('\n'),
+            "each SSE event block must hold exactly one data: line: {block:?}"
+        );
+        let line = block
+            .strip_prefix("data: ")
+            .expect("each SSE block must start with 'data: '");
         let chunk: serde_json::Value = serde_json::from_str(line).expect("valid sse json");
+        assert!(
+            chunk["id"].as_str().is_some_and(|s| !s.is_empty()),
+            "missing chunk id: {chunk}"
+        );
+        assert_eq!(chunk["object"], "chat.completion.chunk");
         assert_eq!(chunk["model"], "custom-q4");
         if let Some(c) = chunk["choices"][0]["delta"]["content"].as_str() {
+            assert!(
+                chunk["choices"][0]["finish_reason"].is_null(),
+                "content chunk must have null finish_reason: {chunk}"
+            );
             sse_concat.push_str(c);
         }
         if chunk["choices"][0]["finish_reason"] == "stop" {
