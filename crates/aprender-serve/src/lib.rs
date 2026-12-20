@@ -242,6 +242,7 @@ pub mod fixtures;
 /// Per spec §3: Format Support Matrix - auto-detect from magic bytes.
 /// APR is first-class, GGUF and SafeTensors are backwards-compatible.
 pub mod format;
+pub mod fused_residual_rmsnorm_plan;
 #[cfg(test)]
 mod fusion_call_site_guard_3985;
 pub mod generate;
