@@ -31,11 +31,24 @@ pub(crate) fn is_embedding_path(_path: &Path) -> bool {
 /// needs no `realizar`, so the refusal holds without `inference`; only the kind (and so the verb that
 /// serves it) is unknown here. A file that is not GGUF or cannot be read passes, as in the real gate.
 pub(crate) fn refuse_gguf_path(path: &Path, verb: &str) -> Result<(), CliError> {
-    if super::model_header::read_prefix(path, 4).is_ok_and(|magic| magic.as_slice() == b"GGUF") {
+    let is_gguf_ext = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
+    let prefix = match super::model_header::read_prefix(path, 4) {
+        Ok(p) => p,
+        Err(e) if is_gguf_ext || e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(CliError::ModelLoadFailed(format!(
+                "NOT_SUPPORTED: {}: {e}",
+                path.display()
+            )));
+        }
+        Err(_) => return Ok(()),
+    };
+    if prefix.as_slice() == b"GGUF" || is_gguf_ext {
         return Err(CliError::ModelLoadFailed(format!(
-            "'{}' is a GGUF file: `apr {verb}` takes a BERT cross-encoder APR file, not GGUF. \
-             This build has no `inference` feature, so its kind is not read; use `apr embed` for an \
-             embedding model or `apr run` for a generative one.",
+            "NOT_SUPPORTED: '{}' is a GGUF file: `apr {verb}` takes a BERT cross-encoder APR file, \
+             not GGUF. This build has no `inference` feature, so its kind is not read; use `apr embed` \
+             for an embedding model or `apr run` for a generative one.",
             path.display()
         )));
     }

@@ -80,6 +80,12 @@ pub(crate) fn refuse_gguf_path(path: &Path, verb: &str) -> Result<(), CliError> 
         Err(_) => return Ok(()),
     };
     if prefix.as_slice() != b"GGUF" {
+        if is_gguf_ext {
+            return Err(CliError::ModelLoadFailed(format!(
+                "NOT_SUPPORTED: {}: invalid or empty GGUF header",
+                path.display()
+            )));
+        }
         return Ok(());
     }
     let model = super::model_header::gguf_model_header(path).map_err(|e| {

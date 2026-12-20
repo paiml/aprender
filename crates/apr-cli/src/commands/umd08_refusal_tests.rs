@@ -151,6 +151,36 @@ fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
         "got: {dir_err}"
     );
 
+    // Zero-byte .gguf, extensionless dir, missing cross.apr, missing uppercase .GGUF
+    let empty_gguf = dir.path().join("q.gguf");
+    std::fs::write(&empty_gguf, b"").expect("write empty gguf");
+    let empty_err = super::model_kind_gate::refuse_gguf_path(&empty_gguf, "rerank").unwrap_err();
+    assert_eq!(empty_err.exit_code_value(), 6, "got: {empty_err}");
+    assert!(
+        empty_err.to_string().contains("NOT_SUPPORTED"),
+        "got: {empty_err}"
+    );
+
+    let extless_dir = dir.path().join("fake-dir");
+    std::fs::create_dir(&extless_dir).expect("mkdir fake-dir");
+    let extless_err = super::model_kind_gate::refuse_gguf_path(&extless_dir, "rerank").unwrap_err();
+    assert_eq!(extless_err.exit_code_value(), 6, "got: {extless_err}");
+    assert!(
+        extless_err.to_string().contains("NOT_SUPPORTED"),
+        "got: {extless_err}"
+    );
+
+    let missing_apr = dir.path().join("missing-cross.apr");
+    assert!(super::model_kind_gate::refuse_gguf_path(&missing_apr, "rerank").is_ok());
+
+    let missing_upper = dir.path().join("q.GGUF");
+    let upper_err = super::model_kind_gate::refuse_gguf_path(&missing_upper, "rerank").unwrap_err();
+    assert_eq!(upper_err.exit_code_value(), 6, "got: {upper_err}");
+    assert!(
+        upper_err.to_string().contains("NOT_SUPPORTED"),
+        "got: {upper_err}"
+    );
+
     // 5. refuse_gguf_path Embedding arm + embed_gguf Embedding -> Ok arm (reaches collect_texts).
     let embed_path = dir.path().join("gemma-embed.gguf");
     std::fs::write(&embed_path, minimal_gguf("gemma-embedding2", Some(false)))
@@ -185,5 +215,35 @@ fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
     assert!(
         contra_err.to_string().contains("attention.causal = true"),
         "got: {contra_err}"
+    );
+}
+
+#[test]
+fn umd08_refuse_gguf_path_fail_closed_all_features() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let empty_gguf = dir.path().join("q.gguf");
+    std::fs::write(&empty_gguf, b"").expect("write empty");
+    assert_eq!(
+        super::model_kind_gate::refuse_gguf_path(&empty_gguf, "rerank")
+            .unwrap_err()
+            .exit_code_value(),
+        6
+    );
+    let extless_dir = dir.path().join("fake-dir");
+    std::fs::create_dir(&extless_dir).expect("mkdir");
+    assert_eq!(
+        super::model_kind_gate::refuse_gguf_path(&extless_dir, "rerank")
+            .unwrap_err()
+            .exit_code_value(),
+        6
+    );
+    assert!(
+        super::model_kind_gate::refuse_gguf_path(&dir.path().join("cross.apr"), "rerank").is_ok()
+    );
+    assert_eq!(
+        super::model_kind_gate::refuse_gguf_path(&dir.path().join("q.GGUF"), "rerank")
+            .unwrap_err()
+            .exit_code_value(),
+        6
     );
 }
