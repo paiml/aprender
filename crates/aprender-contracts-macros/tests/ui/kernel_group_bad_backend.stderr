@@ -1,0 +1,5 @@
+error: #[kernel_group] unknown backend `ptxx`
+ --> tests/ui/kernel_group_bad_backend.rs:1:43
+  |
+1 | #[provable_contracts_macros::kernel_group("rmsnorm-v1", equation = "rmsnorm", backend = "ptxx")]
+  |                                           ^^^^^^^^^^^^

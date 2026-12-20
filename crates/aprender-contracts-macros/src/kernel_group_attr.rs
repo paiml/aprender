@@ -1,12 +1,11 @@
 //! `#[kernel_group("id", equation = "...", backend = "...")]` attribute macro (PV-ENT-07a).
 //!
-//! Validates the group id, equation slug, and backend allowlist at compile time and
-//! emits an anonymous `const _: (&str, &str, &str)` marker inside the function body.
+//! Validates the group id, equation slug, and backend allowlist at compile time.
 
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
-use syn::{Expr, ItemFn, Lit, LitStr, Meta, Stmt, Token};
+use syn::{Expr, ItemFn, Lit, LitStr, Meta, Token};
 
 const ALLOWED_BACKENDS: &[&str] = &[
     "ptx",
@@ -28,7 +27,11 @@ pub(crate) struct KernelGroupArgs {
 
 #[rustfmt::skip]
 fn is_valid_slug(s: &str) -> bool {
-    !s.is_empty() && !s.starts_with('-') && !s.ends_with('-') && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+    let b = s.as_bytes();
+    b.first().is_some_and(u8::is_ascii_lowercase)
+        && b.last().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && !s.contains("--") && !s.contains("__")
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
 }
 
 #[rustfmt::skip]
@@ -95,18 +98,13 @@ impl Parse for KernelGroupArgs {
 
 /// Expand `#[kernel_group("id", equation = "...", backend = "...")]` on a function item.
 pub(crate) fn expand_kernel_group(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let args = match syn::parse2::<KernelGroupArgs>(attr) {
-        Ok(a) => a,
-        Err(e) => return e.to_compile_error(),
-    };
-    let mut input_fn = match syn::parse2::<ItemFn>(item) {
-        Ok(f) => f,
-        Err(e) => return e.to_compile_error(),
-    };
-    let (id, eq, be) = (&args.id, &args.equation, &args.backend);
-    let marker: Stmt = syn::parse_quote! { const _: (&str, &str, &str) = (#id, #eq, #be); };
-    input_fn.block.stmts.insert(0, marker);
-    quote! { #input_fn }
+    if let Err(e) = syn::parse2::<KernelGroupArgs>(attr) {
+        return e.to_compile_error();
+    }
+    match syn::parse2::<ItemFn>(item) {
+        Ok(input_fn) => quote! { #input_fn },
+        Err(e) => e.to_compile_error(),
+    }
 }
 
 #[cfg(test)]

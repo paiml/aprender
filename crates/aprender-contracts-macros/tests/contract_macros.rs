@@ -801,4 +801,8 @@ fn test_pv_ent_07a_kernel_group_direct_expansion() {
     }
 
     assert_eq!(ref_norm(1.5), 1.5);
+
+    let t = trybuild::TestCases::new();
+    t.compile_fail("tests/ui/kernel_group_bad_backend.rs");
+    t.compile_fail("tests/ui/kernel_group_bad_slug.rs");
 }

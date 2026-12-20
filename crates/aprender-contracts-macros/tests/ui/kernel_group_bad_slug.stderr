@@ -1,0 +1,5 @@
+error: #[kernel_group] invalid group id `1bad-slug`
+ --> tests/ui/kernel_group_bad_slug.rs:1:43
+  |
+1 | #[provable_contracts_macros::kernel_group("1bad-slug", equation = "rmsnorm", backend = "ptx")]
+  |                                           ^^^^^^^^^^^
