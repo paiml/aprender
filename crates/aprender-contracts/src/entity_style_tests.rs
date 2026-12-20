@@ -337,3 +337,69 @@ fn pv_ent_02_catches_quoted_spaced_artifact_keys_and_kindless_artifact_files() {
         );
     }
 }
+
+#[test]
+fn pv_ent_02_single_file_mode_empty_artifact_key_and_non_string_seq_items_fail_closed() {
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(ws.path().join("docker")).unwrap();
+    std::fs::write(ws.path().join("docker/Dockerfile"), b"abc").unwrap();
+    let abc_sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    // (1) Non-string item in artifact sequence MUST fail closed (never silently dropped)
+    let bad_seq = verify_artifact_binding(
+        &format!("artifact:\n  - docker/Dockerfile\n  - {{path: docker/other}}\nartifact_sha256: {abc_sha}\n"),
+        ws.path(),
+    );
+    assert!(
+        !bad_seq.passed,
+        "non-string sequence item must fail: {bad_seq:?}"
+    );
+
+    // (2) Single-file `pv lint <file>` mode MUST run PV-ENT-002
+    let cdir = ws.path().join("contracts");
+    std::fs::create_dir_all(&cdir).unwrap();
+    let single = cdir.join("single.yaml");
+    std::fs::write(
+        &single,
+        "metadata:\n  version: \"1.0.0\"\nartifact: docker/Dockerfile\nartifact_sha256: 0000000000000000000000000000000000000000000000000000000000000000\n",
+    )
+    .unwrap();
+    let rep_single = crate::lint::run_lint(&crate::lint::LintConfig::new(&single, None, 0.0));
+    assert!(
+        rep_single
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "PV-ENT-002" && f.message.contains("digest mismatch")),
+        "single-file run_lint must enforce PV-ENT-002: {:?}",
+        rep_single.findings
+    );
+
+    // (3) Kind-less files with present-but-empty or non-string `artifact:` key MUST fail PV-ENT-002
+    for (name, body) in [
+        (
+            "empty-art.yaml",
+            "metadata:\n  version: \"1.0.0\"\nartifact: \"\"\n",
+        ),
+        (
+            "null-art.yaml",
+            "metadata:\n  version: \"1.0.0\"\nartifact: ~\n",
+        ),
+        (
+            "num-art.yaml",
+            "metadata:\n  version: \"1.0.0\"\nartifact: 42\n",
+        ),
+    ] {
+        std::fs::write(cdir.join(name), body).unwrap();
+    }
+    let rep_dir = crate::lint::run_lint(&crate::lint::LintConfig::new(&cdir, None, 0.0));
+    for name in ["empty-art.yaml", "null-art.yaml", "num-art.yaml"] {
+        assert!(
+            rep_dir
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "PV-ENT-002" && f.file.contains(name)),
+            "kind-less `{name}` must fail PV-ENT-002: {:?}",
+            rep_dir.findings
+        );
+    }
+}

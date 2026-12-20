@@ -972,43 +972,21 @@ fn finalize_findings(
 #[rustfmt::skip]
 const LEGACY_KERNEL_PATHS: &str = "alibi-slopes-v1.yaml,apr-code-eval-metric-v1.yaml,apr-code-eval-sandbox-v1.yaml,apr-code-eval-task-v1.yaml,apr-code-eval-verdict-v1.yaml,apr-code-no-arg-startup-v1.yaml,apr-code-toolcall-retention-v1.yaml,apr-eval-humaneval-harness-invariant-v1.yaml,apr-format-extraction-v1.yaml,apr-format-leaf-sovereignty-v1.yaml,apr-global-verbosity-wiring-v1.yaml,apr-lint-producers-v1.yaml,apr-mcp-stdio-drain-v1.yaml,apr-ship-007-gpu-stage-bisection-v1.yaml,apr-wgpu-adapter-enumeration-excludes-gles-v1.yaml,bpe-training-perf-v1.yaml,crux-B-05-v1.yaml,crux-B-19-v1.yaml,crux-B-20-v1.yaml,crux-C-04-v1.yaml,crux-C-22-v1.yaml,crux-C-23-v1.yaml,crux-D-11-v1.yaml,crux-E-02-v1.yaml,crux-E-07-v1.yaml,crux-F-06-v1.yaml,crux-F-07-v1.yaml,crux-F-09-v1.yaml,crux-F-11-v1.yaml,crux-F-13-v1.yaml,crux-F-14-v1.yaml,crux-F-15-v1.yaml,crux-F-17-v1.yaml,crux-F-18-v1.yaml,crux-F-19-v1.yaml,crux-G-05-v1.yaml,crux-H-13-v1.yaml,crux-I-04-v1.yaml,crux-I-06-v1.yaml,crux-K-07-v1.yaml,crux-K-08-v1.yaml,crux-L-02-v1.yaml,crux-magnitude-measurement-v1.yaml,cuda-oxide-rope-parity-v1.yaml,decide-apr-v1.yaml,document-integrity-v1.yaml,laya-finetune-gate-v1.yaml,laya-parity-v1.yaml,ont-self-v1.yaml,ont-verdict-lattice-v1.yaml,pr-review-skill-v2.yaml,qwen3-moe-forward-gpu-v1.yaml,setfit-apr-v1.yaml";
 
+#[rustfmt::skip]
 fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<LintFinding>) {
-    let (ws, mut paths) = (dir.parent().unwrap_or(dir), Vec::new());
-    collect_yaml_files(dir, &mut paths);
+    let base = if dir.is_file() { dir.parent().unwrap_or(dir) } else { dir };
+    let (ws, mut paths) = (base.parent().unwrap_or(base), Vec::new());
+    if dir.is_file() { paths.push(dir.to_path_buf()); } else { collect_yaml_files(dir, &mut paths); }
     for path in paths {
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let has_art = crate::entity_style::has_artifact_binding(&raw);
-        let style = crate::entity_style::detect_entity_style(&raw);
-        let rel = path
-            .strip_prefix(dir)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        if style == Some(crate::entity_style::EntityStyle::Kernel)
-            && LEGACY_KERNEL_PATHS.split(',').any(|p| p == rel)
-            && !has_art
-        {
-            continue;
-        }
+        let Ok(raw) = std::fs::read_to_string(&path) else { continue };
+        let (has_art, style) = (crate::entity_style::has_artifact_binding(&raw), crate::entity_style::detect_entity_style(&raw));
+        let rel = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        if style == Some(crate::entity_style::EntityStyle::Kernel) && LEGACY_KERNEL_PATHS.split(',').any(|p| p == rel) && !has_art { continue; }
         let mut errs = Vec::new();
-        if let Some(st) = style {
-            errs.extend(crate::entity_style::validate_entity_yaml(st, &raw).errors);
-            errs.extend(crate::entity_style::verify_artifact_binding(&raw, ws).errors);
-        } else if has_art {
-            errs.extend(crate::entity_style::verify_artifact_binding(&raw, ws).errors);
-        }
+        if let Some(st) = style { errs.extend(crate::entity_style::validate_entity_yaml(st, &raw).errors); errs.extend(crate::entity_style::verify_artifact_binding(&raw, ws).errors); }
+        else if has_art { errs.extend(crate::entity_style::verify_artifact_binding(&raw, ws).errors); }
         let f = path.display().to_string();
-        for msg in errs {
-            gate.passed = false;
-            out.push(LintFinding::new(
-                "PV-ENT-002",
-                RuleSeverity::Error,
-                msg,
-                f.clone(),
-            ));
-        }
+        for msg in errs { gate.passed = false; out.push(LintFinding::new("PV-ENT-002", RuleSeverity::Error, msg, f.clone())); }
     }
 }
 

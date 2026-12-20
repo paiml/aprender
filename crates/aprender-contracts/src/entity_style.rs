@@ -210,11 +210,15 @@ fn collect_glob_matches(root: &Path, pat: &str, out: &mut Vec<std::path::PathBuf
 }
 
 #[rustfmt::skip]
-fn extract_artifact_specs(map: &serde_yaml::Mapping) -> Vec<String> {
+fn extract_artifact_specs(map: &serde_yaml::Mapping) -> Result<Vec<String>, String> {
     match map.get(serde_yaml::Value::String("artifact".to_string())) {
-        Some(serde_yaml::Value::String(s)) if !s.trim().is_empty() => vec![s.trim().to_string()],
-        Some(serde_yaml::Value::Sequence(seq)) => seq.iter().filter_map(|i| i.as_str().map(str::trim).filter(|s| !s.is_empty())).map(ToString::to_string).collect(),
-        _ => Vec::new(),
+        Some(serde_yaml::Value::String(s)) if !s.trim().is_empty() => Ok(vec![s.trim().to_string()]),
+        Some(serde_yaml::Value::Sequence(seq)) => {
+            let mut out = Vec::with_capacity(seq.len());
+            for item in seq { match item.as_str().map(str::trim) { Some(s) if !s.is_empty() => out.push(s.to_string()), _ => return Err("`artifact:` sequence contains non-string or empty item".into()) } }
+            if out.is_empty() { Err("missing non-empty top-level `artifact:` binding".into()) } else { Ok(out) }
+        }
+        _ => Err("missing non-empty top-level `artifact:` binding".into()),
     }
 }
 
@@ -245,8 +249,7 @@ pub fn verify_artifact_binding(yaml: &str, workspace_root: &Path) -> ArtifactBin
     let Ok(serde_yaml::Value::Mapping(map)) = serde_yaml::from_str::<serde_yaml::Value>(yaml) else {
         return fail("contract root must be a valid YAML mapping".to_string());
     };
-    let specs = extract_artifact_specs(&map);
-    if specs.is_empty() { return fail("missing non-empty top-level `artifact:` binding".to_string()); }
+    let specs = match extract_artifact_specs(&map) { Ok(s) => s, Err(msg) => return fail(msg) };
     let Ok(canon_root) = std::fs::canonicalize(workspace_root) else {
         return fail(format!("invalid workspace root: {}", workspace_root.display()));
     };
@@ -269,11 +272,11 @@ pub fn verify_artifact_binding(yaml: &str, workspace_root: &Path) -> ArtifactBin
     ArtifactBindingReport { passed: errors.is_empty() && !matched.is_empty(), matched, errors }
 }
 
-/// True when top-level `artifact:` parses to at least one non-empty path/glob spec.
+/// True when top-level `artifact:` key is present in the YAML mapping (even if empty/malformed).
 #[must_use]
 #[rustfmt::skip]
 pub fn has_artifact_binding(yaml: &str) -> bool {
-    matches!(serde_yaml::from_str::<serde_yaml::Value>(yaml), Ok(serde_yaml::Value::Mapping(m)) if !extract_artifact_specs(&m).is_empty())
+    matches!(serde_yaml::from_str::<serde_yaml::Value>(yaml), Ok(serde_yaml::Value::Mapping(m)) if m.contains_key(serde_yaml::Value::String("artifact".to_string())))
 }
 
 /// Detect a declared [`EntityStyle`] from top-level `metadata.kind` (if any).
