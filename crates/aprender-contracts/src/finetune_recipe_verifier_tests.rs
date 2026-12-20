@@ -60,6 +60,18 @@ fn vram_overrun_overflow_and_invalid_floats_fail() {
     let edge = valid_yaml().replace("activations_gb: 4.0", "activations_gb: 8.01");
     assert!(!verify_finetune_recipe(&edge).passed);
 
+    // Tiny budget overrun (50% over at 1e-9 scale) must fail (kills absolute tolerance)
+    let tiny_over = format!(
+        r#"{{"target_vram_gb":1e-9,"base_quant_gb":1.5e-9,"lora_gb":0.0,"optimizer_gb":0.0,"activations_gb":0.0,"lora_rank":8,"lora_alpha":16.0,"learning_rate":0.001,"warmup_ratio":0.1,"seed":7,"dataset_sha256":"{VALID_SHA}","frozen_base_bit_exact":true}}"#
+    );
+    assert!(!verify_finetune_recipe(&tiny_over).passed);
+
+    // Large budget over by 5e-9 must fail (kills 1e-12 -> 1e-6 tolerance mutant)
+    let small_over = format!(
+        r#"{{"target_vram_gb":24.0,"base_quant_gb":24.000000005,"lora_gb":0.0,"optimizer_gb":0.0,"activations_gb":0.0,"lora_rank":8,"lora_alpha":16.0,"learning_rate":0.001,"warmup_ratio":0.1,"seed":7,"dataset_sha256":"{VALID_SHA}","frozen_base_bit_exact":true}}"#
+    );
+    assert!(!verify_finetune_recipe(&small_over).passed);
+
     // Sum overflow to +inf
     let inf_sum = valid_yaml()
         .replace("base_quant_gb: 14.0", "base_quant_gb: 1.0e308")
@@ -281,10 +293,21 @@ fn lint_wires_finetune_recipe_verifier_live() {
     assert!(rep_miss.findings.iter().any(|f| f.rule_id == "PV-ENT-002"));
     assert!(!rep_miss.findings.iter().any(|f| f.rule_id == "PV-ENT-012"));
 
-    // 7. Non-mapping / missing-metadata YAML returns false from is_finetune_recipe_contract without panic
+    // 7. Non-mapping / missing-metadata / lookalike kinds return false from is_finetune_recipe_contract
     std::fs::write(root.join("list.yaml"), "- a\n- b\n").expect("write list");
     let rep_list = run_lint(&LintConfig::new(&root.join("list.yaml"), None, 0.0));
     assert!(!rep_list.findings.iter().any(|f| f.rule_id == "PV-ENT-012"));
+    for lookalike in [
+        "finetune_recipe",
+        "finetune recipe",
+        "finetune\u{2010}recipe",
+    ] {
+        let raw = format!("metadata:\n  kind: \"{lookalike}\"\n");
+        assert!(
+            !is_finetune_recipe_contract(&raw),
+            "{lookalike} must not match"
+        );
+    }
 
     // 8. Padded and mixed-case `kind` variants MUST still trigger PV-ENT-012 on bad recipe
     for (name, kind_val) in [

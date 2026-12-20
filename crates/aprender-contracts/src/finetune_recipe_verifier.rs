@@ -53,7 +53,8 @@ fn check_vram(r: &FinetuneRecipe, out: &mut Vec<String>) {
         & check_non_neg_finite("activations_gb", r.activations_gb, out);
     if target_ok && parts_ok {
         let total = r.base_quant_gb + r.lora_gb + r.optimizer_gb + r.activations_gb;
-        if !total.is_finite() || total > r.target_vram_gb + 1e-9 {
+        let tol = r.target_vram_gb * 1e-12;
+        if !total.is_finite() || total > r.target_vram_gb + tol {
             out.push(format!(
                 "VRAM budget exceeded: total {total:.2} GB > target {:.2} GB",
                 r.target_vram_gb
