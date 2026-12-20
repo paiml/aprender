@@ -3,7 +3,7 @@ use std::process::Command;
 
 const SETUP: &str = r#"
 set -euo pipefail
-WR="${TMPDIR:-/mnt/nvme-raid0/tmp}"; install -d "$WR"
+WR="${TMPDIR:-/var/tmp}"; install -d "$WR"
 W="$(mktemp -d "$WR/serve-test-XXXXXX")"
 cleanup() { [ -n "${W:-}" ] && [ "$W" != "/" ] && [ -d "$W" ] && { find "$W" -mindepth 1 -delete 2>/dev/null || true; rmdir "$W" 2>/dev/null || true; }; }
 trap cleanup EXIT
@@ -223,26 +223,47 @@ fn nightly_serve_and_hub_canary_workflow_wiring() {
         .expect("serve-hub-canary job block");
     for needle in [
         "if: (github.event_name == 'schedule' && github.event.schedule == '0 21 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'serve-hub-canary')",
-        "group: perf-yoga\n      cancel-in-progress: false",
-        "runs-on: [self-hosted, gpu, yoga, Linux, X64, cuda, ada]",
+        "group: perf-gpu-ada\n      cancel-in-progress: false",
+        "runs-on: [self-hosted, Linux, X64, gpu, cuda, ada]",
         "timeout-minutes: 45",
         "permissions:\n      contents: read",
         "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          fetch-depth: 1",
+        "CANARY_MODEL_PATH: ${{ vars.APR_DECODE_GGUF }}",
         "set -euo pipefail",
         "bash scripts/nightly_serve_and_hub_canary.sh --self-test",
-        "[ -f \"$CANARY_MODEL_PATH\" ] || { echo \"::error::missing provisioned model: $CANARY_MODEL_PATH\"; exit 1; }",
+        "[ -n \"$CANARY_MODEL_PATH\" ] && [ -f \"$CANARY_MODEL_PATH\" ] || { echo \"::error::missing provisioned model: $CANARY_MODEL_PATH\"; exit 1; }",
         "APR_BIN=\"${APR_BIN:-$(command -v apr || echo \"${GITHUB_WORKSPACE}/target/release/apr\")}\"",
         "[ -x \"$APR_BIN\" ] || { cargo build --release -p apr-cli --bin apr --features cuda && APR_BIN=\"${GITHUB_WORKSPACE}/target/release/apr\"; }",
         "[ -x \"$APR_BIN\" ] || { echo \"::error::missing apr binary: $APR_BIN\"; exit 1; }",
     ] {
         assert!(job.contains(needle), "serve-hub-canary job missing `{needle}`");
     }
-    let want_flock = "          flock -E 175 -w 600 /run/lock/fleet-gpu/gpu.lock env APR_BIN=\"$APR_BIN\" bash scripts/nightly_serve_and_hub_canary.sh --model \"$CANARY_MODEL_PATH\" --out \"${RUNNER_TEMP:-/mnt/nvme-raid0/tmp}/serve-hub-out\"";
+    let want_flock = "          flock -E 175 -w 600 /run/lock/fleet-gpu/gpu.lock env APR_BIN=\"$APR_BIN\" bash scripts/nightly_serve_and_hub_canary.sh --model \"$CANARY_MODEL_PATH\" --out \"${RUNNER_TEMP:-/var/tmp}/serve-hub-out\"";
     assert!(
         job.lines().any(|l| l == want_flock),
         "serve-hub-canary job missing exact flock line"
     );
-    for forbidden in ["continue-on-error", "|| true", "; exit 0", "if: false"] {
+    for line in job
+        .lines()
+        .filter(|l| l.contains("nightly_serve_and_hub_canary.sh"))
+    {
+        assert!(
+            !line.contains("||"),
+            "canary exec line must not mask failures with ||: `{line}`"
+        );
+        assert!(
+            !line.contains("; exit 0"),
+            "canary exec line must not mask failures with exit 0: `{line}`"
+        );
+    }
+    for forbidden in [
+        "continue-on-error",
+        "|| true",
+        "; exit 0",
+        "if: false",
+        "yoga",
+        "/home/",
+    ] {
         assert!(
             !job.contains(forbidden),
             "serve-hub-canary job must not contain `{forbidden}`"

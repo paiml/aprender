@@ -3,7 +3,7 @@
 set -euo pipefail
 
 MODEL=""; HF_REF="hf://local/fixture:UD-Q4_K_M@abcdef1"
-INJECT_NO_GRAPH=0; OUT_DIR="${TMPDIR:-/mnt/nvme-raid0/tmp}/serve-canary-out"
+INJECT_NO_GRAPH=0; OUT_DIR="${TMPDIR:-/var/tmp}/serve-canary-out"
 APR_BIN="${APR_BIN:-apr}"; CURL_BIN="${SERVE_CURL_BIN:-curl}"
 SCOPE_MODE="${SERVE_SCOPE_MODE:-systemd}"; UNSHARE_MODE="${HUB_UNSHARE_MODE:-unshare}"
 SYSTEMD_RUN_BIN="${SERVE_SYSTEMD_RUN_BIN:-systemd-run}"
@@ -29,7 +29,7 @@ case "$OUT_DIR" in ""|*..*) fail "INVALID_OUT_DIR" ;; esac
 [[ "$HF_ENDPOINT" =~ ^http://(127\.0\.0\.1|localhost):[0-9]{1,5}(/.*)?$ ]] || fail "NON_LOOPBACK_HF_ENDPOINT: $HF_ENDPOINT"
 [ -n "$MODEL" ] || fail "MISSING_MODEL"
 
-RUN_ROOT="${TMPDIR:-/mnt/nvme-raid0/tmp}"; install -d "$OUT_DIR" "$RUN_ROOT"
+RUN_ROOT="${TMPDIR:-/var/tmp}"; install -d "$OUT_DIR" "$RUN_ROOT"
 RUN_DIR="$(mktemp -d "$RUN_ROOT/serve-canary-XXXXXX")"; SRV_PID=""
 cleanup() { [ -n "${SRV_PID:-}" ] && { kill "$SRV_PID" 2>/dev/null || true; wait "$SRV_PID" 2>/dev/null || true; }; safe_rmdir "${RUN_DIR:-}"; }
 trap cleanup EXIT
