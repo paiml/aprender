@@ -52,6 +52,10 @@ fn f32_bytes(len: usize, seed: usize, scale: f32, bias: f32) -> Vec<u8> {
 
 /// Writes a minimal valid 2-layer hybrid (layer 0 GDN + layer 1 QSA) `qwen4exp` GGUF file.
 fn write_tiny_qwen4_gguf(path: &Path, with_ple: bool) {
+    write_tiny_qwen4_gguf_extra(path, with_ple, &[]);
+}
+
+fn write_tiny_qwen4_gguf_extra(path: &Path, with_ple: bool, extra: &[(&str, Vec<u64>, Vec<u8>)]) {
     let (vocab, h, hc, lr) = (16usize, 8usize, 2usize, 4usize);
     let (nh, nkv, hd, idh, inh) = (2usize, 1usize, 4usize, 4usize, 2usize);
     let (nk, nv, dk, dv, ck) = (1usize, 2usize, 4usize, 4usize, 3usize);
@@ -235,6 +239,9 @@ fn write_tiny_qwen4_gguf(path: &Path, with_ple: bool) {
         add("blk.0.ple_norm_query.weight", &[ch], 905, 0.01, 1.0);
         add("blk.0.ple_norm_conv.weight", &[ch], 906, 0.01, 1.0);
         add("blk.0.ple_conv1d.weight", &[ch, 2], 907, 0.04, 0.0);
+    }
+    for (name, dims, data) in extra {
+        tensors.push(((*name).to_string(), dims.clone(), data.clone()));
     }
 
     let u32_kvs: &[(&str, u32)] = &[
@@ -1192,19 +1199,42 @@ fn runner_accel_errors_roll_back_conv_ring_and_propagate_reset() {
 
 #[test]
 fn f32s_caches_small_decoded_norms_across_calls_and_enforces_size_cap() {
+    assert_eq!(F32_CACHE_MAX_ELEMS, 65_536);
     assert!(should_cache_f32_len(0));
-    assert!(should_cache_f32_len(F32_CACHE_MAX_ELEMS));
-    assert!(!should_cache_f32_len(F32_CACHE_MAX_ELEMS + 1));
+    assert!(should_cache_f32_len(65_536));
+    assert!(!should_cache_f32_len(65_537));
 
     let dir = std::env::temp_dir().join(format!("qwen4-f32-cache-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("m.gguf");
-    write_tiny_qwen4_gguf(&path, false);
+    let oversized_bytes: Vec<u8> = vec![0u8; 65_537 * 4];
+    let nan_bytes: Vec<u8> = [0.0f32, f32::NAN, 1.0, 2.0]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    write_tiny_qwen4_gguf_extra(
+        &path,
+        false,
+        &[
+            ("oversized.weight", vec![65_537], oversized_bytes),
+            ("nan.weight", vec![4], nan_bytes),
+        ],
+    );
     let r = Qwen4CpuRunner::open(&path, 8).expect("open fixture");
 
     // First call decodes and caches output_hc_norm.weight.
     let first = r.f32s("output_hc_norm.weight").expect("first f32s read");
     assert!(!first.is_empty());
+
+    // Oversized (65_537 > 65_536) succeeds but MUST NOT be cached (kills removing cap guard).
+    let big = r.f32s("oversized.weight").expect("oversized f32s ok");
+    assert_eq!(big.len(), 65_537);
+    assert!(!r.f32_cache.lock().unwrap().contains_key("oversized.weight"));
+
+    // Non-finite (NaN) tensor MUST return Err and MUST NOT be cached (kills insert-before-check).
+    assert!(r.f32s("nan.weight").is_err());
+    assert!(!r.f32_cache.lock().unwrap().contains_key("nan.weight"));
+
     // Missing tensor error must not populate the cache.
     assert!(r.f32s("no_such_tensor.weight").is_err());
     assert!(!r
@@ -1219,7 +1249,8 @@ fn f32s_caches_small_decoded_norms_across_calls_and_enforces_size_cap() {
         .f32s("output_hc_norm.weight")
         .expect("cached f32s hit after file truncation");
     assert_eq!(second, first);
-    // An uncached tensor still reads from the truncated file and fails.
+    // Oversized & uncached tensors still read from the truncated file and fail.
+    assert!(r.f32s("oversized.weight").is_err());
     assert!(r.f32s("blk.0.ssm_norm.weight").is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
