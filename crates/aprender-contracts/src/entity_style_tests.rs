@@ -721,11 +721,11 @@ fn pv_ent_10a_makefile_style_validation_anti_theater_and_lint_gate() {
         &["metadata", "targets", "shell_policy", "falsification_tests"]
     );
     assert_eq!(
-        detect_entity_style("metadata:\n  kind: makefile\n"),
+        crate::entity_style::detect_entity_style("metadata:\n  kind: makefile\n"),
         Some(EntityStyle::Makefile)
     );
     assert_eq!(
-        detect_entity_style("metadata:\n  kind: \" makefile \"\n"),
+        crate::entity_style::detect_entity_style("metadata:\n  kind: \" makefile \"\n"),
         Some(EntityStyle::Makefile)
     );
 
