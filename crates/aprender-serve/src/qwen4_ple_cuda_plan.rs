@@ -31,6 +31,30 @@ pub fn classify_cuda_init<T, E: std::fmt::Display>(count_res: Result<usize, E>, 
         Ok(_) => init().map(Some).map_err(|e| format!("PLE CUDA context: {e}")),
     }
 }
+/// Validate `(ch, k, dil)` dimensions against `Qwen4PleDilatedConv1dKernel::new` invariants.
+#[rustfmt::skip]
+pub fn check_ple_conv1d_dims(ch: u32, k: u32, dil: u32) -> Result<(), String> {
+    if ch == 0 || k == 0 || dil == 0 { return Err("PLE conv1d ch, k, dil must be > 0".to_string()); }
+    if ch.checked_mul(k).is_none() { return Err(format!("PLE conv1d ch*k overflow ({ch}*{k})")); }
+    if (k - 1).checked_mul(dil).is_none() { return Err(format!("PLE conv1d (k-1)*dil overflow ({k}*{dil})")); }
+    Ok(())
+}
+/// Validate `run_dilated_conv1d` buffer lengths and `seq` bounds (`1..=65535`).
+#[rustfmt::skip]
+pub fn check_ple_conv1d_lens(ext_len: usize, cw_len: usize, hid_len: usize, gv_len: usize, out_len: usize, ch: u32, k: u32, dil: u32, seq: u32) -> Result<(), String> {
+    check_ple_conv1d_dims(ch, k, dil)?;
+    if seq == 0 || seq > 65_535 { return Err(format!("PLE conv1d seq={seq} must be in 1..=65535")); }
+    let hist = ((k - 1) as usize).checked_mul(dil as usize).ok_or("PLE conv1d hist overflow")?;
+    let ext_need = hist.checked_add(seq as usize).and_then(|r| r.checked_mul(ch as usize)).ok_or("PLE conv1d ext_need overflow")?;
+    let cw_need = (ch as usize).checked_mul(k as usize).ok_or("PLE conv1d cw_need overflow")?;
+    let out_need = (seq as usize).checked_mul(ch as usize).ok_or("PLE conv1d out_need overflow")?;
+    if ext_len != ext_need { return Err(format!("PLE ext_len={ext_len} != expected {ext_need}")); }
+    if cw_len != cw_need { return Err(format!("PLE conv_w_len={cw_len} != expected {cw_need}")); }
+    if hid_len != out_need { return Err(format!("PLE hid_len={hid_len} != expected {out_need}")); }
+    if gv_len != out_need { return Err(format!("PLE gv_len={gv_len} != expected {out_need}")); }
+    if out_len != out_need { return Err(format!("PLE out_len={out_len} != expected {out_need}")); }
+    Ok(())
+}
 #[cfg(test)]
 #[path = "qwen4_ple_cuda_plan_tests.rs"]
 mod tests;

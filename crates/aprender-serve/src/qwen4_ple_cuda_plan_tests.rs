@@ -98,3 +98,60 @@ fn classify_cuda_init_separates_no_device_from_driver_and_context_errors() {
     let ok = classify_cuda_init(Ok(1), |_: &&str| false, || -> Result<u32, &str> { Ok(7) });
     assert_eq!(ok, Ok(Some(7)));
 }
+
+#[test]
+fn check_ple_conv1d_dims_enforces_kernel_invariants() {
+    assert!(check_ple_conv1d_dims(4096, 4, 2).is_ok());
+    assert!(check_ple_conv1d_dims(1, 1, 1).is_ok());
+    assert!(check_ple_conv1d_dims(u32::MAX, 1, u32::MAX).is_ok());
+    assert!(check_ple_conv1d_dims(65535, 65537, 1).is_ok());
+    assert!(check_ple_conv1d_dims(1, 65536, 65537).is_ok());
+
+    assert_eq!(
+        check_ple_conv1d_dims(0, 4, 2).unwrap_err(),
+        "PLE conv1d ch, k, dil must be > 0"
+    );
+    assert_eq!(
+        check_ple_conv1d_dims(4096, 0, 2).unwrap_err(),
+        "PLE conv1d ch, k, dil must be > 0"
+    );
+    assert_eq!(
+        check_ple_conv1d_dims(4096, 4, 0).unwrap_err(),
+        "PLE conv1d ch, k, dil must be > 0"
+    );
+    assert!(check_ple_conv1d_dims(65536, 65536, 1)
+        .unwrap_err()
+        .contains("ch*k overflow"));
+    assert!(check_ple_conv1d_dims(1, 65537, 65536)
+        .unwrap_err()
+        .contains("(k-1)*dil overflow"));
+}
+
+#[test]
+fn check_ple_conv1d_lens_enforces_exact_buffer_sizes_and_seq_cap() {
+    // ch=8, k=4, dil=2, seq=3 -> hist=(4-1)*2=6, ext_rows=9 -> ext=72, cw=32, out=24
+    assert!(check_ple_conv1d_lens(72, 32, 24, 24, 24, 8, 4, 2, 3).is_ok());
+    assert!(check_ple_conv1d_lens(65535, 1, 65535, 65535, 65535, 1, 1, 1, 65535).is_ok());
+
+    assert!(check_ple_conv1d_lens(72, 32, 24, 24, 24, 8, 4, 2, 0)
+        .unwrap_err()
+        .contains("1..=65535"));
+    assert!(check_ple_conv1d_lens(72, 32, 24, 24, 24, 8, 4, 2, 65_536)
+        .unwrap_err()
+        .contains("1..=65535"));
+    assert!(check_ple_conv1d_lens(71, 32, 24, 24, 24, 8, 4, 2, 3)
+        .unwrap_err()
+        .contains("ext_len=71 != expected 72"));
+    assert!(check_ple_conv1d_lens(72, 31, 24, 24, 24, 8, 4, 2, 3)
+        .unwrap_err()
+        .contains("conv_w_len=31 != expected 32"));
+    assert!(check_ple_conv1d_lens(72, 32, 23, 24, 24, 8, 4, 2, 3)
+        .unwrap_err()
+        .contains("hid_len=23 != expected 24"));
+    assert!(check_ple_conv1d_lens(72, 32, 24, 23, 24, 8, 4, 2, 3)
+        .unwrap_err()
+        .contains("gv_len=23 != expected 24"));
+    assert!(check_ple_conv1d_lens(72, 32, 24, 24, 23, 8, 4, 2, 3)
+        .unwrap_err()
+        .contains("out_len=23 != expected 24"));
+}

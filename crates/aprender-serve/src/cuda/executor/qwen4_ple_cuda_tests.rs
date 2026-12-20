@@ -32,6 +32,17 @@ fn try_gate_val_cuda_rejects_invalid_buffer_lengths_without_gpu() {
 }
 
 #[test]
+fn try_dilated_conv1d_cuda_rejects_invalid_buffer_lengths_without_gpu() {
+    // ch=4, k=4, dil=2, seq=1 -> hist=6, ext_rows=7 -> ext=28, cw=16, hid=4, gv=4
+    let err = try_dilated_conv1d_cuda(&[0.0; 27], &[0.0; 16], &[0.0; 4], &[0.0; 4], 4, 4, 2, 1)
+        .expect_err("short ext must propagate Err before CUDA init");
+    assert!(err.contains("ext_len=27"), "{err}");
+    let err_cw = try_dilated_conv1d_cuda(&[0.0; 28], &[0.0; 15], &[0.0; 4], &[0.0; 4], 4, 4, 2, 1)
+        .expect_err("short cw must propagate Err before CUDA init");
+    assert!(err_cw.contains("conv_w_len=15"), "{err_cw}");
+}
+
+#[test]
 #[ignore = "requires CUDA GPU"]
 fn ple_cuda_state_rejects_invalid_dims_short_key_and_matches_cpu_ref() {
     let ctx = CudaContext::new(0).expect("CUDA GPU required for ignored GPU test");
@@ -102,6 +113,80 @@ fn ple_cuda_state_rejects_invalid_dims_short_key_and_matches_cpu_ref() {
                     got[base + d]
                 );
             }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires CUDA GPU"]
+fn ple_conv1d_cuda_state_rejects_invalid_dims_short_ext_and_matches_cpu_ref() {
+    let ctx = CudaContext::new(0).expect("CUDA GPU required for ignored GPU test");
+    assert!(PleConv1dCudaState::new(&ctx, 0, 4, 2).is_err());
+    let stream = CudaStream::new(&ctx).expect("stream");
+    let (ch, k, dil, seq) = (128usize, 4usize, 2usize, 3usize);
+    let mut state =
+        PleConv1dCudaState::new(&ctx, ch as u32, k as u32, dil as u32).expect("new conv1d");
+
+    let hist = (k - 1) * dil;
+    let ext: Vec<f32> = (0..(hist + seq) * ch)
+        .map(|i| (((i * 23 + 9) % 31) as f32 - 15.0) * 0.04)
+        .collect();
+    let cw: Vec<f32> = (0..ch * k)
+        .map(|i| (((i * 17 + 5) % 23) as f32 - 11.0) * 0.05)
+        .collect();
+    let hid: Vec<f32> = (0..seq * ch)
+        .map(|i| (((i * 5 + 13) % 21) as f32 - 10.0) * 0.05)
+        .collect();
+    let gv: Vec<f32> = (0..seq * ch)
+        .map(|i| (((i * 7 + 3) % 19) as f32 - 9.0) * 0.03)
+        .collect();
+
+    let d_ext = GpuBuffer::from_host(&ctx, &ext).expect("d_ext");
+    let d_ext_short = GpuBuffer::from_host(&ctx, &ext[..ext.len() - 1]).expect("d_ext_short");
+    let d_cw = GpuBuffer::from_host(&ctx, &cw).expect("d_cw");
+    let d_hid = GpuBuffer::from_host(&ctx, &hid).expect("d_hid");
+    let d_gv = GpuBuffer::from_host(&ctx, &gv).expect("d_gv");
+    let mut d_out = GpuBuffer::from_host(&ctx, &vec![0.0f32; seq * ch]).expect("d_out");
+
+    let short_err = state
+        .run_dilated_conv1d(
+            &stream,
+            &d_ext_short,
+            &d_cw,
+            &d_hid,
+            &d_gv,
+            &mut d_out,
+            seq as u32,
+        )
+        .expect_err("short ext must fail check_ple_conv1d_lens");
+    assert!(short_err.to_string().contains("ext_len="), "{short_err}");
+
+    state
+        .run_dilated_conv1d(
+            &stream, &d_ext, &d_cw, &d_hid, &d_gv, &mut d_out, seq as u32,
+        )
+        .expect("run_dilated_conv1d");
+    let mut got = vec![0.0f32; seq * ch];
+    d_out.copy_to_host(&mut got).expect("copy_to_host");
+
+    let got_cached = try_dilated_conv1d_cuda(&ext, &cw, &hid, &gv, ch, k, dil, seq)
+        .expect("try_dilated_conv1d_cuda Ok")
+        .expect("CUDA GPU present");
+    assert_eq!(got, got_cached);
+
+    for t in 0..seq {
+        for ci in 0..ch {
+            let mut acc = 0.0f32;
+            for j in 0..k {
+                acc += cw[ci * k + j] * ext[(t + j * dil) * ch + ci];
+            }
+            let silu = acc / (1.0 + (-acc).exp());
+            let want = hid[t * ch + ci] + gv[t * ch + ci] + silu;
+            assert!(
+                (got[t * ch + ci] - want).abs() < 1e-4,
+                "t={t} ci={ci}: got={} want={want}",
+                got[t * ch + ci]
+            );
         }
     }
 }

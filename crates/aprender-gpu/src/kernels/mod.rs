@@ -106,7 +106,9 @@ pub use fused::{
     QWEN4_ARGMAX_MAX_VOCAB, QWEN4_ARGMAX_NAN_SENTINEL,
 };
 #[cfg(feature = "cuda")]
-pub use fused::{Qwen4PleGateValKernel, Qwen4QloraLayer, Qwen4QloraTensorCoreLayer};
+pub use fused::{
+    Qwen4PleDilatedConv1dKernel, Qwen4PleGateValKernel, Qwen4QloraLayer, Qwen4QloraTensorCoreLayer,
+};
 pub use gdn::{
     CausalConv1dSiluKernel, DecodeAttention256Kernel, DeltaRuleRecurrenceKernel,
     GatedRmsNormKernel, GdnGatesKernel, KvRowScatterIndirectKernel, PartialNeoxRopeKernel,
