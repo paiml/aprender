@@ -177,18 +177,24 @@ fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
         "got: {dir_err}"
     );
 
-    // Zero-byte .gguf (S3 full-string pin), extensionless dir, missing cross.apr, missing uppercase .GGUF
-    let empty_gguf = dir.path().join("q.gguf");
-    std::fs::write(&empty_gguf, b"").expect("write empty gguf");
-    let empty_err = super::model_kind_gate::refuse_gguf_path(&empty_gguf, "rerank").unwrap_err();
-    assert_eq!(empty_err.exit_code_value(), 6, "got: {empty_err}");
-    assert_eq!(
-        empty_err.to_string(),
-        format!(
-            "Model load failed: NOT_SUPPORTED: {}: invalid or empty GGUF header",
-            empty_gguf.display()
-        ),
-    );
+    // Zero-byte .gguf, non-GGUF magic .gguf, 3-byte b"GGU" .gguf (S3 full-string pins)
+    for (fname, bytes) in [
+        ("q.gguf", &b""[..]),
+        ("bad.gguf", &b"ABCDxxxx"[..]),
+        ("short.gguf", &b"GGU"[..]),
+    ] {
+        let p = dir.path().join(fname);
+        std::fs::write(&p, bytes).expect("write bad gguf");
+        let e = super::model_kind_gate::refuse_gguf_path(&p, "rerank").unwrap_err();
+        assert_eq!(e.exit_code_value(), 6, "fname={fname} got: {e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "Model load failed: NOT_SUPPORTED: {}: invalid or empty GGUF header",
+                p.display()
+            ),
+        );
+    }
 
     let extless_dir = dir.path().join("fake-dir");
     std::fs::create_dir(&extless_dir).expect("mkdir fake-dir");

@@ -51,6 +51,33 @@ fn umd08_rerank_refuses_gguf_magic_on_non_gguf_filename() {
     #[cfg(feature = "inference")]
     assert!(err.to_string().contains("NOT_SUPPORTED"), "got: {err}");
 
+    // Non-GGUF magic .gguf ("ABCDxxxx") + 3-byte "GGU" .gguf -> exit 6 + full exact message
+    for (fname, bytes) in [("bad.gguf", &b"ABCDxxxx"[..]), ("short.gguf", &b"GGU"[..])] {
+        let p = dir.path().join(fname);
+        std::fs::write(&p, bytes).expect("write bad gguf");
+        let e = run_rerank(&p);
+        assert_eq!(e.exit_code_value(), 6, "fname={fname} got: {e}");
+        #[cfg(not(feature = "inference"))]
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "Model load failed: NOT_SUPPORTED: '{}' is a GGUF file: `apr rerank` takes a BERT \
+                 cross-encoder APR file, not GGUF. This build has no `inference` feature, so its \
+                 kind is not read; use `apr embed` for an embedding model or `apr run` for a \
+                 generative one.",
+                p.display()
+            ),
+        );
+        #[cfg(feature = "inference")]
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "Model load failed: NOT_SUPPORTED: {}: invalid or empty GGUF header",
+                p.display()
+            ),
+        );
+    }
+
     // UID-independent ENOTDIR test (non-NotFound even under uid 0): regular file `blocker`, path `blocker/x.apr`
     let blocker = dir.path().join("blocker");
     std::fs::write(&blocker, b"file").expect("write blocker");
