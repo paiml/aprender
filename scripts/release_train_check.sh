@@ -7,7 +7,7 @@ GH_REPO="${RELEASE_TRAIN_REPO:-paiml/aprender}"
 DEMOS_REPO="${RELEASE_TRAIN_DEMOS_REPO:-paiml/apr-present-demos}"
 
 read_pin() {
-    awk -v s="[$1]" '{sub(/\r$/,"")} $0==s{i=1;next} /^\[/{i=0} i&&$1=="version"{v=$0;sub(/^[^"]*"/,"",v);sub(/".*$/,"",v);print v;exit}' "$2" 2>/dev/null
+    tr '\r' '\n' < "$2" 2>/dev/null | awk -v s="[$1]" '$0==s{i=1;next} /^\[/{i=0} i&&$1=="version"{v=$0;sub(/^[^"]*"/,"",v);sub(/".*$/,"",v);print v;exit}'
 }
 check_main_sha() {
     local sha=$1 rids rid gate_ok
@@ -39,14 +39,14 @@ check_tools_toml() {
                 *) printf 'FAIL tools: malformed header in %s\n' "$b" >&2; bad=1; continue ;;
             esac
             [ "$ver" = "$pin" ] || { printf 'FAIL tools: %s %s=%s != %s\n' "$b" "$tool" "$ver" "$pin" >&2; bad=1; }
-        done < <(awk '{sub(/\r$/,"")}
+        done < <(tr '\r' '\n' < "$b" | awk '
             /^[[:space:]]*#[[:space:]]*tool_version=none([[:space:]]|$)/ { print "none ok"; next }
             /^[[:space:]]*#[[:space:]]*tool_version=(pmat|bashrs)[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+([[:space:]]|$)/ { sub(/^[[:space:]]*#[[:space:]]*tool_version=/,""); print $1, $2; next }
             /^[[:space:]]*#[[:space:]]*tool_version=/ { print "BAD line"; next }
             /^[[:space:]]*pmat_version:[[:space:]]*[0-9]+\.[0-9]+\.[0-9]+([[:space:]]|$)/ { print "pmat", $2; next }
             /^[[:space:]]*pmat_version:[[:space:]]*INVALID([[:space:]]|$)/ { print "none ok"; next }
             /^[[:space:]]*pmat_version:/ { print "BAD line"; next }
-        ' "$b")
+        ')
         [ "$found" -eq 1 ] || { printf 'FAIL tools: headerless baseline %s\n' "$b" >&2; bad=1; }
     done
     [ "$total" -gt 0 ] && [ "$pmat_n" -gt 0 ] && [ "$bashrs_n" -gt 0 ] || { printf 'FAIL tools: vacuous baselines (total=%s pmat=%s bashrs=%s)\n' "$total" "$pmat_n" "$bashrs_n" >&2; return 1; }
@@ -55,7 +55,7 @@ check_tools_toml() {
 }
 check_version_and_crates_io() {
     local ver=$1 last_tag=$2 last_ver code
-    [[ $ver =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { printf 'FAIL version: bad semver "%s"\n' "$ver" >&2; return 1; }
+    [[ $ver =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]] || { printf 'FAIL version: bad semver "%s"\n' "$ver" >&2; return 1; }
     [ -n "$last_tag" ] || { printf 'FAIL version: no final vX.Y.Z tag\n' >&2; return 1; }
     last_ver="${last_tag#v}"
     if [ "$ver" = "$last_ver" ] || ! printf '%s\n%s\n' "$last_ver" "$ver" | sort -V -C; then
@@ -132,6 +132,7 @@ STUB
     FX_GATE=failure assert_rc 1 "failed gate job fails" 0.101.0
     assert_rc 1 "version <= last tag (v0.100.0) fails" 0.100.0
     assert_rc 1 "leading-zero version 0.100.00 fails" 0.100.00
+    assert_rc 1 "oversized semver component fails" 99999999999999999999999.0.0
     assert_rc 1 "0.83.0 < v0.100.0 kills hardcoded v0.82.0 / lexical tag sort" 0.83.0
     assert_rc 1 "0.9.0 < v0.100.0 numeric semver fails" 0.9.0
     FX_CRATES=200 assert_rc 1 "already on crates.io (200) fails" 0.101.0
@@ -141,6 +142,8 @@ STUB
     FX_DEMOS_RUN=failure assert_rc 1 "present-demos red fails" 0.101.0
     printf '# tool_version=none\npmat_version: 3.40.0\n' > "$td/repo/scripts/none_baseline.txt"
     assert_rc 1 "hidden pmat_version drift after tool_version=none fails" 0.101.0
+    printf '# tool_version=none\rpmat_version: 3.40.0\r' > "$td/repo/scripts/none_baseline.txt"
+    assert_rc 1 "CR-only hidden pmat_version drift fails" 0.101.0
     printf '# tool_version=none (grep)\n0\n' > "$td/repo/scripts/none_baseline.txt"
     printf '# tool_version=pmat 3.44.0\npmat_version: 3.40.0\n' > "$td/repo/scripts/pmat_baseline.txt"
     assert_rc 1 "second drifted header in same file fails" 0.101.0
@@ -159,7 +162,7 @@ STUB
     printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
     printf '# tool_version=bashrs 7.4.2\n0\n' > "$td/repo/scripts/bashrs_baseline.txt"
     assert_rc 1 "no final tag fails" 0.101.0
-    [ "$n" -eq 22 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    [ "$n" -eq 24 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASSED (%s/%s)\n' "$n" "$n"
 }
 case "${1:-}" in
