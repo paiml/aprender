@@ -140,8 +140,13 @@ impl AstAxiomVisitor<'_> {
         if let Some(tok) = unsafety { let safe = has_preceding_safety_comment(&self.lines, tok.span().start().line); self.push(sym, AxiomKind::UnsafeFn, Some(safe), String::new()); }
     }
     fn scan_macro_group(&mut self, prev: Option<&str>, g: &proc_macro2::Group) {
-        if g.delimiter() == proc_macro2::Delimiter::Parenthesis && prev.is_some_and(|p| p.strip_prefix("r#").unwrap_or(p) == "trusted") {
-            if let Some(d) = parse_trusted_meta_list(g.stream()) { self.push(self.symbol(), AxiomKind::TrustedAttr, None, d); }
+        let s = g.stream().to_string();
+        if matches!(prev, Some("#" | "#!")) && g.delimiter() == proc_macro2::Delimiter::Bracket && s.contains('$') {
+            self.push(self.symbol(), AxiomKind::TrustedAttr, None, format!("macro_attr:{s}"));
+        } else if prev.is_some_and(|p| p.strip_prefix("r#").unwrap_or(p) == "trusted") {
+            if let Some(d) = parse_trusted_meta_list(g.stream()).or_else(|| s.contains('$').then_some(s)) {
+                self.push(self.symbol(), AxiomKind::TrustedAttr, None, d);
+            }
         }
         self.scan_macro_tokens(g.stream());
     }
@@ -159,6 +164,8 @@ impl AstAxiomVisitor<'_> {
         for tt in ts {
             match tt {
                 proc_macro2::TokenTree::Group(g) => { self.scan_macro_group(prev.as_deref(), &g); prev = None; }
+                proc_macro2::TokenTree::Punct(p) if p.as_char() == '#' => { prev = Some("#".into()); }
+                proc_macro2::TokenTree::Punct(p) if p.as_char() == '!' && prev.as_deref() == Some("#") => { prev = Some("#!".into()); }
                 proc_macro2::TokenTree::Punct(p) if matches!(p.as_char(), ':' | '<' | '>') => {}
                 proc_macro2::TokenTree::Ident(id) => { prev = Some(self.scan_macro_ident(&id, prev.as_deref())); }
                 _ => { prev = None; }
@@ -209,7 +216,7 @@ impl AxiomScanner {
     /// Recursively scan all `.rs` files under `root` (skipping `target/` and `.git/`).
     pub fn scan_crate_dir(crate_name: &str, root: &Path) -> Result<AxiomScanResult, String> {
         if !root.is_dir() { return Err(format!("crate root is not a directory: {}", root.display())); }
-        let mut files = Vec::new(); collect_rs_files(root, &mut files)?; files.sort();
+        let mut files = Vec::new(); collect_rs_files(root, true, &mut files)?; files.sort();
         let mut entries = Vec::new();
         for path in &files {
             let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
@@ -222,10 +229,11 @@ impl AxiomScanner {
     }
 }
 #[rustfmt::skip]
-fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+fn collect_rs_files(dir: &Path, is_root: bool, out: &mut Vec<PathBuf>) -> Result<(), String> {
     for entry in std::fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))? {
         let path = entry.map_err(|e| format!("dir entry: {e}"))?.path();
-        if path.is_dir() && !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| matches!(n, "target" | ".git")) { collect_rs_files(&path, out)?; }
+        let skip = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == ".git" || (is_root && n == "target"));
+        if path.is_dir() && !skip { collect_rs_files(&path, false, out)?; }
         else if path.extension().and_then(|e| e.to_str()) == Some("rs") { out.push(path); }
     }
     Ok(())

@@ -432,8 +432,24 @@ macro_rules! emit_dollar_crate_trusted {
     };
 }
 
+macro_rules! emit_fragment_values {
+    ($r:literal, $a:literal) => {
+        #[trusted(reason = $r, audit = $a)]
+        fn frag_val() {}
+    };
+}
+
+macro_rules! emit_split_ident {
+    ($t:ident, $($a:tt)*) => {
+        #[$t($($a)*)]
+        fn split_id() {}
+    };
+}
+
 fn macro_wrapper() {
     gen_fn!(#[trusted(reason = "macro generated", audit = "PMAT-99")] fn inner() {});
+    gen_fn!(#[trusted{reason = "brace delim", audit = "PMAT-19"}] fn inner_brace() {});
+    gen_fn!(#[trusted[reason = "bracket delim", audit = "PMAT-20"]] fn inner_bracket() {});
     gen_fn!(#[cfg_attr(feature = "cuda", trusted(reason = "macro cfg", audit = "PMAT-15"))] fn inner2() {});
     gen_fn!(#![trusted(reason = "inner attr", audit = "PMAT-16")]);
 }
@@ -449,7 +465,11 @@ fn macro_wrapper() {
         ("raw_trusted", "PMAT-11"),
         ("macro_fragment_attr", "PMAT-17"),
         ("file", "PMAT-18"),
+        ("file", "$ r"),
+        ("file", "$ t"),
         ("macro_wrapper", "PMAT-99"),
+        ("macro_wrapper", "PMAT-19"),
+        ("macro_wrapper", "PMAT-20"),
         ("macro_wrapper", "PMAT-15"),
         ("macro_wrapper", "PMAT-16"),
     ] {
@@ -499,5 +519,38 @@ fn macro_wrapper() {
         }),
         "live production #[trusted] caller in axioms.rs must be scanned: {:?}",
         self_res.entries
+    );
+
+    // Nested `src/target/mod.rs` MUST be scanned (only crate-root `target/` is skipped).
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(tmp.path().join("target")).unwrap();
+    std::fs::write(
+        tmp.path().join("target/gen.rs"),
+        "#[trusted(reason = \"root target ignored\", audit = \"PMAT-901\")] fn skip_me() {}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(tmp.path().join("src/target")).unwrap();
+    std::fs::write(
+        tmp.path().join("src/target/mod.rs"),
+        "#[trusted(reason = \"nested src/target scanned\", audit = \"PMAT-902\")] fn scan_me() {}\n",
+    )
+    .unwrap();
+    let dir_res = AxiomScanner::scan_crate_dir("nested", tmp.path()).expect("scan dir");
+    assert!(
+        dir_res.entries.iter().any(|e| {
+            e.key.kind == AxiomKind::TrustedAttr
+                && e.key.rel_path == "src/target/mod.rs"
+                && e.detail.contains("PMAT-902")
+        }),
+        "src/target/mod.rs must be scanned: {:?}",
+        dir_res.entries
+    );
+    assert!(
+        !dir_res
+            .entries
+            .iter()
+            .any(|e| e.key.rel_path.starts_with("target/")),
+        "crate-root target/ must still be skipped: {:?}",
+        dir_res.entries
     );
 }

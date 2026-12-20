@@ -31,33 +31,15 @@ fn extract_str_value(nv: &syn::MetaNameValue, key: &str) -> syn::Result<String> 
     Err(syn::Error::new_spanned(&nv.value, format!("#[trusted] `{key}` must be a string literal")))
 }
 
-fn assign_trusted_kv(
-    meta: Meta,
-    reason: &mut Option<String>,
-    audit: &mut Option<String>,
-) -> syn::Result<()> {
+#[rustfmt::skip]
+fn assign_trusted_kv(meta: Meta, reason: &mut Option<String>, audit: &mut Option<String>) -> syn::Result<()> {
     let Meta::NameValue(nv) = meta else {
-        return Err(syn::Error::new_spanned(
-            meta,
-            "#[trusted] expects `reason = \"...\"` and `audit = \"PMAT-...\"`",
-        ));
+        return Err(syn::Error::new_spanned(meta, "#[trusted] expects `reason = \"...\"` and `audit = \"PMAT-...\"`"));
     };
-    let (slot, key) = if nv.path.is_ident("reason") {
-        (reason, "reason")
-    } else if nv.path.is_ident("audit") {
-        (audit, "audit")
-    } else {
-        return Err(syn::Error::new_spanned(
-            nv.path,
-            "unknown #[trusted] argument (allowed: `reason`, `audit`)",
-        ));
+    let (slot, key) = if nv.path.is_ident("reason") { (reason, "reason") } else if nv.path.is_ident("audit") { (audit, "audit") } else {
+        return Err(syn::Error::new_spanned(nv.path, "unknown #[trusted] argument (allowed: `reason`, `audit`)"));
     };
-    if slot.is_some() {
-        return Err(syn::Error::new_spanned(
-            nv,
-            format!("duplicate `{key}` in #[trusted]"),
-        ));
-    }
+    if slot.is_some() { return Err(syn::Error::new_spanned(nv, format!("duplicate `{key}` in #[trusted]"))); }
     *slot = Some(extract_str_value(&nv, key)?);
     Ok(())
 }
