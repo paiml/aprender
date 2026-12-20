@@ -144,6 +144,17 @@ impl ArchConstraints {
         from_architecture_generated(arch)
     }
 
+    /// Strict contract lookup (CCG-1.1a): returns `None` for any architecture not
+    /// registered in `contracts/arch-constraints-v1.yaml` instead of falling back to LLaMA.
+    #[must_use]
+    pub fn try_from_architecture(arch: &str) -> Option<Self> {
+        if super::arch_registry::is_known_gguf_architecture(arch) {
+            Some(Self::from_architecture(arch))
+        } else {
+            None
+        }
+    }
+
     /// Whether this architecture uses RoPE positional encoding.
     #[must_use]
     pub fn uses_rope(&self) -> bool {
@@ -700,6 +711,17 @@ impl GGUFConfig {
             })?
             .to_string();
 
+        // CCG-1.1a (F-CCG-101): fail fast on unknown general.architecture instead of
+        // silently falling back to LLaMA/Qwen2 defaults.
+        let constraints = ArchConstraints::try_from_architecture(&architecture).ok_or_else(|| {
+            RealizarError::UnsupportedOperation {
+                operation: "load_gguf_architecture".to_string(),
+                reason: format!(
+                    "Unsupported GGUF general.architecture '{architecture}': not registered in contracts/arch-constraints-v1.yaml"
+                ),
+            }
+        })?;
+
         let hidden_dim = model
             .embedding_dim()
             .ok_or_else(|| RealizarError::InvalidShape {
@@ -740,11 +762,6 @@ impl GGUFConfig {
         let rope_theta = model
             .rope_freq_base()
             .unwrap_or_else(|| default_rope_theta_for_architecture(&architecture));
-
-        // GH-278: Look up contract constraints for this architecture.
-        // This replaces ALL runtime heuristics (tensor presence checks, string matching)
-        // with compile-time contract data from aprender/contracts/model-families/*.yaml.
-        let constraints = ArchConstraints::from_architecture(&architecture);
 
         // Read norm epsilon from GGUF metadata, falling back to contract default.
         // The contract default is architecture-specific (e.g., 1e-5 for LLaMA, 1e-6 for Qwen2).
@@ -1494,3 +1511,7 @@ mod qwen3moe_rope_theta_tests {
         assert_eq!(head_cfg("qwen35", Some(512)).head_dim(), 512);
     }
 }
+
+#[cfg(test)]
+#[path = "unknown_arch_fail_fast_tests.rs"]
+mod unknown_arch_fail_fast_tests;

@@ -35,6 +35,7 @@
 // Migration Strategy: Include monolith, gradually extract, re-export all
 
 // Modular structure
+pub mod arch_registry;
 mod batch_scheduler;
 mod config;
 #[cfg(feature = "cuda")]
