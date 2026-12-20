@@ -231,14 +231,22 @@ fn test_brick_profiler_tile_profiling_disabled() {
 }
 
 #[test]
-fn test_monotonic_clock_and_resolution_probe() {
-    let t0 = crate::brick::MonotonicClock::now_ns();
-    let t1 = crate::brick::now_ns();
-    assert!(t1 >= t0, "monotonic clock went backwards: {t1} < {t0}");
-    let profiler = BrickProfiler::new();
-    assert!(
-        profiler.clock_resolution_ns() > 0,
-        "native clock resolution probe must observe a tick"
+fn test_profiler_timers_saturate_on_clock_skew() {
+    let mut profiler = BrickProfiler::enabled();
+    profiler.enable_tile_profiling();
+    profiler.epoch_ns = u64::MAX;
+    assert_eq!(profiler.elapsed_ns(), 0, "elapsed_ns must saturate to 0 on future epoch");
+
+    profiler.stop_brick(BrickIdTimer { brick_id: BrickId::RmsNorm, start_ns: u64::MAX }, 1);
+    assert_eq!(profiler.brick_stats(BrickId::RmsNorm).total_ns, 0, "stop_brick must saturate");
+
+    profiler.stop(BrickTimer { name: "SkewBrick".into(), start_ns: u64::MAX }, 1);
+    assert_eq!(profiler.stats("SkewBrick").unwrap().total_ns, 0, "stop must saturate");
+
+    profiler.stop_tile(
+        TileTimer { level: TileLevel::Macro, _row: 0, _col: 0, start_ns: u64::MAX },
+        1,
+        1,
     );
-    assert!(!crate::brick::MonotonicClock::cross_origin_isolated());
+    assert_eq!(profiler.tile_stats(TileLevel::Macro).total_ns, 0, "stop_tile must saturate");
 }

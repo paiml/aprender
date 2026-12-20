@@ -22,7 +22,7 @@ mod reporting;
 mod tiling;
 
 pub use checksum::{fnv1a_f32_checksum, DivergenceInfo, KernelChecksum};
-pub use clock::{now_ns, MonotonicClock};
+pub(crate) use clock::now_ns;
 pub use tile_stats::{TileLevel, TileStats, TileTimer};
 
 use super::exec_graph::{
@@ -218,12 +218,6 @@ impl BrickProfiler {
     #[inline]
     pub fn elapsed_ns(&self) -> u64 {
         now_ns().saturating_sub(self.epoch_ns)
-    }
-
-    /// Probe minimum non-zero clock tick delta in nanoseconds.
-    #[must_use]
-    pub fn clock_resolution_ns(&self) -> u64 {
-        MonotonicClock::clock_resolution_ns()
     }
 
     // ========================================================================

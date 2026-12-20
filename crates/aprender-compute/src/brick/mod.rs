@@ -107,8 +107,8 @@ pub use exec_graph::{
 // BrickProfiler and tile profiling (TILING-SPEC-001)
 mod profiler;
 pub use profiler::{
-    fnv1a_f32_checksum, now_ns, BrickIdTimer, BrickProfiler, BrickTimer, DivergenceInfo,
-    KernelChecksum, MonotonicClock, TileLevel, TileStats, TileTimer,
+    fnv1a_f32_checksum, BrickIdTimer, BrickProfiler, BrickTimer, DivergenceInfo, KernelChecksum,
+    TileLevel, TileStats, TileTimer,
 };
 
 // Model-level inference tracing (Phase 13, E.11)

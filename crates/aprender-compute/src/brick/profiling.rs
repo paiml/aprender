@@ -4,7 +4,6 @@
 //! Based on Phase 11: E.9 patterns.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
 
 // ============================================================================
 // CPU Cycle Counters
@@ -59,9 +58,6 @@ pub fn cpu_cycles() -> u64 {
 /// Global cached instant in nanoseconds, updated by background thread.
 static CACHED_NANOS: AtomicU64 = AtomicU64::new(0);
 
-/// Epoch instant for cached time calculation.
-static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-
 /// Guard ensuring the time service background thread is spawned at most once.
 static TIME_SERVICE_INIT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 
@@ -78,14 +74,14 @@ static TIME_SERVICE_INIT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 /// ```
 pub fn init_time_service() {
     TIME_SERVICE_INIT.get_or_init(|| {
-        let epoch = *EPOCH.get_or_init(Instant::now);
+        let epoch_ns = super::profiler::now_ns();
         CACHED_NANOS.store(0, Ordering::Relaxed);
 
         std::thread::Builder::new()
             .name("trueno-time-service".into())
             .spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_micros(100));
-                let elapsed = epoch.elapsed().as_nanos() as u64;
+                let elapsed = super::profiler::now_ns().saturating_sub(epoch_ns);
                 CACHED_NANOS.store(elapsed, Ordering::Relaxed);
             })
             .expect("Failed to spawn time service thread");
@@ -106,8 +102,8 @@ pub fn cached_nanos() -> u64 {
 pub fn cached_nanos_or_now() -> u64 {
     let cached = CACHED_NANOS.load(Ordering::Relaxed);
     if cached == 0 && TIME_SERVICE_INIT.get().is_none() {
-        // Fall back to syscall if time service not initialized
-        EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64
+        // Fall back to monotonic clock if time service not initialized
+        super::profiler::now_ns()
     } else {
         cached
     }
