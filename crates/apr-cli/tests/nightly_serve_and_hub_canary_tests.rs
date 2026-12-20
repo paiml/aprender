@@ -144,9 +144,12 @@ assert_fail_rc 1 "extra-req" "FAIL [serve-hub] DELTA_REQUESTS_MISMATCH" env MOCK
 for bad_hf in "https://huggingface.co" "http://localhost:@huggingface.co" "http://127.0.0.1:@evil.example" "http://127.0.0.1:80@evil.example" "http://localhost.evil.com" "http://127x0x0x1:8080" "http://localhost:" "http://127.0.0.1:123456" "https://127.0.0.1:8080"; do
   assert_fail_rc 1 "hf-$TRAPS" "FAIL [serve-hub] NON_LOOPBACK_HF_ENDPOINT" env HF_ENDPOINT="$bad_hf" bash "$CANARY" --model "$M" --out "$W/oh-$TRAPS"
 done
-echo "SERVE-HUB TRAPS PASS (${TRAPS}/35)"
+for bad_um in "off" "unshar" " "; do
+  assert_fail_rc 1 "unshare-mode-$TRAPS" "FAIL [serve-hub] INVALID_HUB_UNSHARE_MODE: $bad_um" env HUB_UNSHARE_MODE="$bad_um" bash "$CANARY" --model "$M" --out "$W/ou-$TRAPS"
+done
+echo "SERVE-HUB TRAPS PASS (${TRAPS}/38)"
 "#,
-        "SERVE-HUB TRAPS PASS (35/35)",
+        "SERVE-HUB TRAPS PASS (38/38)",
     );
 }
 

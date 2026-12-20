@@ -26,6 +26,7 @@ while [ $# -gt 0 ]; do
 done
 
 case "$OUT_DIR" in ""|*..*) fail "INVALID_OUT_DIR" ;; esac
+case "$UNSHARE_MODE" in unshare|direct) ;; *) fail "INVALID_HUB_UNSHARE_MODE: $UNSHARE_MODE" ;; esac
 [[ "$HF_ENDPOINT" =~ ^http://(127\.0\.0\.1|localhost):[0-9]{1,5}(/.*)?$ ]] || fail "NON_LOOPBACK_HF_ENDPOINT: $HF_ENDPOINT"
 [ -n "$MODEL" ] || fail "MISSING_MODEL"
 
