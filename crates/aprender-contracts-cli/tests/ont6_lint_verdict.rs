@@ -375,6 +375,13 @@ fn warm_cache_consumers_keep_ont6_pass_while_certificate_declines_unclean_cache(
         .output()
         .expect("cold pv lint");
     assert!(cold.status.success(), "cold run should pass: {:?}", cold);
+    let cold_v: serde_json::Value =
+        serde_json::from_slice(&cold.stdout).expect("valid cold lint JSON");
+    assert_eq!(
+        cold_v["verdict_certificate"]["clean"], true,
+        "cold CLI run must preserve clean=true across LintReport::arm()"
+    );
+    assert_eq!(cold_v["verdict_certificate"]["verdict"], "Pass");
     let warm_html = Command::new(pv_bin())
         .args(["lint", cdir.to_str().unwrap(), "--format", "html"])
         .output()
