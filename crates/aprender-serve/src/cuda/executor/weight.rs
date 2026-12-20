@@ -1205,17 +1205,19 @@ impl CudaExecutor {
         k: u32,
     ) -> Result<(), GpuError> {
         validate_device_ptr(weight_ptr, "iq3_xxs_gemv_into")?;
-        crate::quantize::iq3_xxs_ptx::validate_iq3_xxs_gemv_alignment(weight_ptr, input.as_ptr())
+        let (cache_key, (grid_x, block_x), mut arg_data) =
+            crate::quantize::iq3_xxs_ptx::Iq3XxsGemvLaunchParams {
+                y_ptr: output.as_ptr(),
+                w_ptr: weight_ptr,
+                x_ptr: input.as_ptr(),
+                k,
+                n,
+            }
+            .build_launch()
             .map_err(GpuError::InvalidParameter)?;
         let kernel_type = KernelType::Iq3XxsGemv { k, n };
         let kernel_name = self.kernels.kernel_name(&kernel_type);
-        let cache_key = format!("iq3_xxs_gemv_{}_{}", k, n);
-        let config = LaunchConfig::grid_2d(
-            n,
-            1,
-            crate::quantize::iq3_xxs_ptx::IQ3_XXS_GEMV_BLOCK_THREADS,
-            1,
-        );
+        let config = LaunchConfig::grid_2d(grid_x, 1, block_x, 1);
 
         self.ensure_kernel_module(&cache_key, &kernel_type)?;
 
@@ -1224,27 +1226,9 @@ impl CudaExecutor {
             .get_mut(&cache_key)
             .expect("module just inserted");
 
-        let mut ptr_output = output.as_ptr();
-        let mut ptr_weights = weight_ptr;
-        let mut ptr_input = input.as_ptr();
-        let mut k_val = k;
-        let mut n_val = n;
-
+        let mut ptrs = crate::quantize::iq3_xxs_ptx::Iq3XxsGemvLaunchParams::arg_ptrs(&mut arg_data);
         // SAFETY: pointers validated above; params match the PTX entry signature.
-        unsafe {
-            self.stream.launch_kernel(
-                module,
-                kernel_name,
-                &config,
-                &mut [
-                    std::ptr::from_mut(&mut ptr_output) as *mut std::ffi::c_void,
-                    std::ptr::from_mut(&mut ptr_weights) as *mut std::ffi::c_void,
-                    std::ptr::from_mut(&mut ptr_input) as *mut std::ffi::c_void,
-                    std::ptr::from_mut(&mut k_val) as *mut std::ffi::c_void,
-                    std::ptr::from_mut(&mut n_val) as *mut std::ffi::c_void,
-                ],
-            )?;
-        }
+        unsafe { self.stream.launch_kernel(module, kernel_name, &config, &mut ptrs)?; }
 
         if self.graph_recording {
             let module = self.modules.get_mut(&cache_key).expect("module exists");
@@ -1252,7 +1236,7 @@ impl CudaExecutor {
             self.graph_recorded_kernels.push(RecordedKernel {
                 func: SendCUfunction(func),
                 config,
-                arg_data: vec![ptr_output, ptr_weights, ptr_input, k_val as u64, n_val as u64],
+                arg_data: arg_data.to_vec(),
             });
         }
 

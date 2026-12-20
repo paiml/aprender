@@ -1,6 +1,4 @@
-use super::{
-    generate_iq3_xxs_gemv_ptx, validate_iq3_xxs_gemv_alignment, IQ3_XXS_GEMV_BLOCK_THREADS,
-};
+use super::{generate_iq3_xxs_gemv_ptx, Iq3XxsGemvLaunchParams, IQ3_XXS_GEMV_BLOCK_THREADS};
 fn parse_ptx_array_u32(ptx: &str, prefix: &str) -> Vec<u32> {
     let rest = ptx.split_once(prefix).expect("missing PTX array prefix").1;
     let body = rest.split_once("};").expect("missing PTX array end").0;
@@ -34,23 +32,76 @@ fn iq3_xxs_gemv_block_threads_and_alignment_validator() {
     assert_eq!(IQ3_XXS_GEMV_BLOCK_THREADS, 128);
     assert_eq!(IQ3_XXS_GEMV_BLOCK_THREADS % 32, 0);
 
-    assert_eq!(validate_iq3_xxs_gemv_alignment(0x1002, 0x2010), Ok(()));
-    assert_eq!(
-        validate_iq3_xxs_gemv_alignment(0, 0x2010),
-        Err("iq3_xxs_gemv_into: w_ptr 0x0 null or not 2B aligned".to_string())
-    );
-    assert_eq!(
-        validate_iq3_xxs_gemv_alignment(0x1001, 0x2010),
-        Err("iq3_xxs_gemv_into: w_ptr 0x1001 null or not 2B aligned".to_string())
-    );
-    assert_eq!(
-        validate_iq3_xxs_gemv_alignment(0x1002, 0),
-        Err("iq3_xxs_gemv_into: x_ptr 0x0 null or not 16B aligned".to_string())
-    );
-    assert_eq!(
-        validate_iq3_xxs_gemv_alignment(0x1002, 0x2008),
-        Err("iq3_xxs_gemv_into: x_ptr 0x2008 null or not 16B aligned".to_string())
-    );
+    // Pin named-field launch param validation, cache_key, grid/block dims, and arg pointer slots
+    // against PTX .param order (y_ptr, w_ptr, x_ptr, k_dim, n_dim) with distinct values in default CI.
+    let (key, (grid_x, block_x), mut args) = Iq3XxsGemvLaunchParams {
+        y_ptr: 0x3004,
+        w_ptr: 0x1002,
+        x_ptr: 0x2010,
+        k: 4096,
+        n: 17,
+    }
+    .build_launch()
+    .unwrap();
+    assert_eq!(key, "iq3_xxs_gemv_4096_17");
+    assert_eq!((grid_x, block_x), (17, 128));
+    assert_eq!(args, [0x3004, 0x1002, 0x2010, 4096, 17]);
+    let ptrs = Iq3XxsGemvLaunchParams::arg_ptrs(&mut args);
+    // SAFETY: `ptrs` points directly into live stack array `args`.
+    unsafe {
+        assert_eq!(*(ptrs[0] as *const u64), 0x3004);
+        assert_eq!(*(ptrs[1] as *const u64), 0x1002);
+        assert_eq!(*(ptrs[2] as *const u64), 0x2010);
+        assert_eq!(*(ptrs[3] as *const u32), 4096);
+        assert_eq!(*(ptrs[4] as *const u32), 17);
+    }
+    for (y, w, x, exp_err) in [
+        (
+            0x3004,
+            0,
+            0x2010,
+            "iq3_xxs_gemv_into: w_ptr 0x0 null or not 2B aligned",
+        ),
+        (
+            0x3004,
+            0x1001,
+            0x2010,
+            "iq3_xxs_gemv_into: w_ptr 0x1001 null or not 2B aligned",
+        ),
+        (
+            0x3004,
+            0x1002,
+            0,
+            "iq3_xxs_gemv_into: x_ptr 0x0 null or not 16B aligned",
+        ),
+        (
+            0x3004,
+            0x1002,
+            0x2008,
+            "iq3_xxs_gemv_into: x_ptr 0x2008 null or not 16B aligned",
+        ),
+        (
+            0,
+            0x1002,
+            0x2010,
+            "iq3_xxs_gemv_into: y_ptr 0x0 null or not 4B aligned",
+        ),
+        (
+            0x3002,
+            0x1002,
+            0x2010,
+            "iq3_xxs_gemv_into: y_ptr 0x3002 null or not 4B aligned",
+        ),
+    ] {
+        let p = Iq3XxsGemvLaunchParams {
+            y_ptr: y,
+            w_ptr: w,
+            x_ptr: x,
+            k: 4096,
+            n: 17,
+        };
+        assert_eq!(p.build_launch(), Err(exp_err.to_string()));
+    }
 }
 
 #[test]
