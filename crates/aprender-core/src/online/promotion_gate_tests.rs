@@ -64,6 +64,15 @@ fn promote_and_cross_session_replication_boundaries() {
         evaluate_abba_promotion(&[&e1, &e2], &even_cfg).expect("ok"),
         PromotionVerdict::Promote { median_gain: 3.0 }
     );
+    let single_cfg = PromotionConfig {
+        min_rounds_per_session: 2,
+        min_sessions: 1,
+        min_median_gain: 0.0,
+    };
+    assert_eq!(
+        evaluate_abba_promotion(&[&e1], &single_cfg).expect("single session promote"),
+        PromotionVerdict::Promote { median_gain: 2.0 }
+    );
 
     let strict_cfg = PromotionConfig {
         min_median_gain: 2.1,
@@ -237,7 +246,10 @@ fn orchestrator_observe_and_force_retrain_enforces_abba_gate() {
     // 1. observe() triggers drift -> retrain() with zero-gain sessions -> blocked, no reset, no retrain_count++
     orch.record_abba_session(s1.clone());
     orch.record_abba_session(zero);
-    assert!(orch.observe(&[1.0, 2.0], &[1.0], &[0.0]).is_err());
+    let err1 = orch
+        .observe(&[1.0, 2.0], &[1.0], &[0.0])
+        .expect_err("zero-gain blocked");
+    assert!(err1.to_string().contains("RejectedZeroGain"));
     assert_eq!(orch.model().reset_count, 0);
     assert_eq!(orch.model().fit_count, 0);
     assert_eq!(orch.stats().retrain_count, 0);
@@ -245,7 +257,8 @@ fn orchestrator_observe_and_force_retrain_enforces_abba_gate() {
     // 2. force_retrain() with regressed session -> blocked, no reset, no retrain_count++
     orch.record_abba_session(s1.clone());
     orch.record_abba_session(reg);
-    assert!(orch.force_retrain().is_err());
+    let err2 = orch.force_retrain().expect_err("regression blocked");
+    assert!(err2.to_string().contains("RejectedBelowThreshold"));
     assert_eq!(orch.model().reset_count, 0);
     assert_eq!(orch.stats().retrain_count, 0);
 
@@ -261,11 +274,26 @@ fn orchestrator_observe_and_force_retrain_enforces_abba_gate() {
     assert_eq!(orch.stats().retrain_count, 1);
 
     // 4. Subsequent observe() without fresh ABBA evidence fails closed (sessions were consumed)
-    assert!(orch.observe(&[5.0, 6.0], &[3.0], &[0.0]).is_err());
+    let err3 = orch
+        .observe(&[5.0, 6.0], &[3.0], &[0.0])
+        .expect_err("empty sessions blocked");
+    assert!(err3.to_string().contains("sessions>=min_sessions"));
     assert_eq!(orch.model().reset_count, 1);
     assert_eq!(orch.stats().retrain_count, 1);
     // And force_retrain() with buffered sample but no ABBA evidence also fails closed
-    assert!(orch.force_retrain().is_err());
+    let err4 = orch
+        .force_retrain()
+        .expect_err("force_retrain without evidence blocked");
+    assert!(err4.to_string().contains("sessions>=min_sessions"));
     assert_eq!(orch.model().reset_count, 1);
     assert_eq!(orch.stats().retrain_count, 1);
+
+    // 5. OrchestratorBuilder::promotion_gate sets Some(gate)
+    let built = super::super::orchestrator::OrchestratorBuilder::new(SpyModel::default(), 2)
+        .promotion_gate(PromotionConfig::default())
+        .build();
+    assert_eq!(
+        built.config().promotion_gate,
+        Some(PromotionConfig::default())
+    );
 }
