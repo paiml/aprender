@@ -227,11 +227,7 @@ fn qmat_matvec_routes_q6_k_and_skips_iq4() {
         wasm_shim::reset_loads();
         let got = qm.matvec(&x).unwrap();
         #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-        if rows >= 4 {
-            assert!(wasm_shim::load_count() > 0);
-        } else {
-            assert_eq!(wasm_shim::load_count(), 0);
-        }
+        assert_eq!(wasm_shim::load_count(), (rows / 4) * 112);
         for (r, &g) in got.iter().enumerate() {
             let deq = dequantize_q6_k(&w[r * Q6K_SB_BYTES..(r + 1) * Q6K_SB_BYTES]).unwrap();
             let exp: f32 = deq.iter().zip(&x).map(|(&a, &b)| a * b).sum();
@@ -249,7 +245,7 @@ fn qmat_matvec_routes_q6_k_and_skips_iq4() {
     wasm_shim::reset_loads();
     let exp_out = experts.expert(1).unwrap().matvec(&x).unwrap();
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-    assert!(wasm_shim::load_count() > 0);
+    assert_eq!(wasm_shim::load_count(), 112);
     for (local_r, &g) in exp_out.iter().enumerate() {
         let global_r = 4 + local_r;
         let deq = dequantize_q6_k(&exp_w[global_r * Q6K_SB_BYTES..(global_r + 1) * Q6K_SB_BYTES])
@@ -273,7 +269,13 @@ fn qmat_matvec_routes_q6_k_and_skips_iq4() {
         assert_eq!(got_other.len(), 4);
     }
 
-    // Direct entry validator pin on q6k_f32_matvec4_simd_into
+    // Direct entry validator pins on q6k_f32_matvec4_simd_into (short w, zero cols, zero rows, bad x/out)
     let mut o1 = [0.0f32; 1];
     assert!(q6k_f32_matvec4_simd_into(&[0u8; 209], &x, (cols, 1), &mut o1).is_err());
+    assert!(q6k_f32_matvec4_simd_into(&[], &[], (0, 1), &mut o1).is_err());
+    assert!(q6k_f32_matvec4_simd_into(&[], &x, (cols, 0), &mut []).is_err());
+    assert!(
+        q6k_f32_matvec4_simd_into(&[0u8; Q6K_SB_BYTES], &x[..255], (cols, 1), &mut o1).is_err()
+    );
+    assert!(q6k_f32_matvec4_simd_into(&[0u8; Q6K_SB_BYTES], &x, (cols, 1), &mut [0.0; 2]).is_err());
 }

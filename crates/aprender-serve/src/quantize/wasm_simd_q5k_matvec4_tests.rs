@@ -322,7 +322,37 @@ fn qmat_matvec_routes_q5_k_and_skips_iq4() {
         assert_eq!(got_other.len(), 4);
     }
 
-    // Direct entry validator pin on q5k_f32_matvec4_simd_into
+    // Independent hand-computed literal Q5_K oracle (no dequantize_q5_k / extract_scale_min):
+    // d=1.0 (0x3C00), dmin=0.5 (0x3800), sc[0..4]=1, m[0..4]=2, sc[4..8]=3, m[4..8]=4, qh=0, qs=0x55 (q=5)
+    // Sub-blocks 0..4 (128 elems): 1.0*1*5 - 0.5*2 = 4.0 -> 512.0
+    // Sub-blocks 4..8 (128 elems): 1.0*3*5 - 0.5*4 = 13.0 -> 1664.0; sum with x=[1.0;256] = 2176.0
+    let mut lit_sb = [0u8; Q5K_SB_BYTES];
+    lit_sb[0..2].copy_from_slice(&0x3C00u16.to_le_bytes());
+    lit_sb[2..4].copy_from_slice(&0x3800u16.to_le_bytes());
+    lit_sb[4..8].copy_from_slice(&[1, 1, 1, 1]);
+    lit_sb[8..12].copy_from_slice(&[2, 2, 2, 2]);
+    lit_sb[12..16].copy_from_slice(&[0x43, 0x43, 0x43, 0x43]);
+    lit_sb[48..176].fill(0x55);
+    let mut lit_w = Vec::with_capacity(5 * Q5K_SB_BYTES);
+    for _ in 0..5 {
+        lit_w.extend_from_slice(&lit_sb);
+    }
+    let ones = vec![1.0f32; cols];
+    let qm_lit = QMat::new("test.q5k_lit", 13, &[5, cols as u64], &lit_w).unwrap();
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    wasm_shim::reset_loads();
+    let got_lit = qm_lit.matvec(&ones).unwrap();
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    assert_eq!(wasm_shim::load_count(), 104);
+    assert_eq!(got_lit, vec![2176.0f32; 5]);
+
+    // Direct entry validator pins on q5k_f32_matvec4_simd_into (short w, zero cols, zero rows, bad x/out)
     let mut o1 = [0.0f32; 1];
     assert!(q5k_f32_matvec4_simd_into(&[0u8; 175], &x, (cols, 1), &mut o1).is_err());
+    assert!(q5k_f32_matvec4_simd_into(&[], &[], (0, 1), &mut o1).is_err());
+    assert!(q5k_f32_matvec4_simd_into(&[], &x, (cols, 0), &mut []).is_err());
+    assert!(
+        q5k_f32_matvec4_simd_into(&[0u8; Q5K_SB_BYTES], &x[..255], (cols, 1), &mut o1).is_err()
+    );
+    assert!(q5k_f32_matvec4_simd_into(&[0u8; Q5K_SB_BYTES], &x, (cols, 1), &mut [0.0; 2]).is_err());
 }
