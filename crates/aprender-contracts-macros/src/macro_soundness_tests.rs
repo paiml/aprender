@@ -52,7 +52,7 @@ fn parse_assert_mode_reads_pv_strict_assert_env() {
     let prev = std::env::var("PV_STRICT_ASSERT").ok();
     std::env::remove_var("PV_STRICT_ASSERT");
     assert!(!parse_assert_mode("x > 0".parse().unwrap()).unwrap().0);
-    for non_strict in ["0", "true", " 1 ", "", "yes"] {
+    for non_strict in ["0", "true", " 1 ", "", "yes", "10", "1 ", "1x"] {
         std::env::set_var("PV_STRICT_ASSERT", non_strict);
         assert!(
             !parse_assert_mode("x > 0".parse().unwrap()).unwrap().0,
@@ -77,7 +77,7 @@ fn parse_assert_mode_reads_pv_strict_assert_env() {
 fn macro_expansions_wire_release_debug_and_pv_strict_assert_env() {
     let _g = ENV_LOCK.lock().unwrap();
     let prev = std::env::var("PV_STRICT_ASSERT").ok();
-    let item: TokenStream = "fn f(x: i32) -> i32 { x }".parse().unwrap();
+    let item: TokenStream = "#[inline] pub fn f(x: i32) -> i32 { x }".parse().unwrap();
     let expanders: [(&str, fn(TokenStream, TokenStream) -> TokenStream); 3] = [
         ("requires", expand_requires),
         ("ensures", expand_ensures),
@@ -86,11 +86,14 @@ fn macro_expansions_wire_release_debug_and_pv_strict_assert_env() {
 
     std::env::remove_var("PV_STRICT_ASSERT");
     for (name, expand) in expanders {
-        // Explicit mode = "release" emits `assert !` and NEVER `debug_assert !`
+        // Explicit mode = "release" emits `assert !` and NEVER `debug_assert !`, preserving attrs + visibility
         let rel = expand("mode = \"release\", x > 0".parse().unwrap(), item.clone()).to_string();
         assert!(
-            rel.contains("assert !") && !rel.contains("debug_assert !"),
-            "{name} release mode must emit assert! only: {rel}"
+            rel.contains("assert !")
+                && !rel.contains("debug_assert !")
+                && rel.contains("# [inline]")
+                && rel.contains("pub fn f"),
+            "{name} release mode must emit assert! only and preserve #[inline] pub fn: {rel}"
         );
         // Default (env unset) emits `debug_assert !` and NEVER bare `assert !`
         let def = expand("x > 0".parse().unwrap(), item.clone()).to_string();
@@ -99,11 +102,14 @@ fn macro_expansions_wire_release_debug_and_pv_strict_assert_env() {
             def.contains("debug_assert !") && !stripped_def.contains("assert !"),
             "{name} default mode must emit debug_assert! only: {def}"
         );
-        // Invalid mode emits compile_error!
+        // Invalid mode emits compile_error! with exact full message
         let err = expand("mode = \"bogus\", x > 0".parse().unwrap(), item.clone()).to_string();
         assert!(
-            err.contains("compile_error !") && err.contains("unknown contract assert mode"),
-            "{name} invalid mode must emit compile_error!: {err}"
+            err.contains("compile_error !")
+                && err.contains(
+                    "unknown contract assert mode `bogus` (expected \\\"release\\\" or \\\"debug\\\")"
+                ),
+            "{name} invalid mode must emit exact compile_error!: {err}"
         );
         // Non-fn item emits syn::Error compile_error! (never drops item silently)
         let bad_item = expand("x > 0".parse().unwrap(), "struct S;".parse().unwrap()).to_string();
@@ -139,20 +145,29 @@ fn macro_expansions_wire_release_debug_and_pv_strict_assert_env() {
 fn parse_assert_mode_rejects_malformed_and_unknown_modes() {
     for (input, needle) in [
         ("mode =", "expected string literal after `mode =`"),
-        ("mode = 42, x > 0", "expected string literal"),
-        ("mode = \"release\"", "expected `, <predicate>`"),
-        ("mode = \"release\"; x > 0", "expected `, <predicate>`"),
-        ("mode = \"release\",", "expected predicate after"),
+        (
+            "mode = 42, x > 0",
+            "expected string literal for `mode = ...`",
+        ),
+        (
+            "mode = \"release\"",
+            "expected `, <predicate>` after `mode = \"...\"`",
+        ),
+        (
+            "mode = \"release\"; x > 0",
+            "expected `, <predicate>` after `mode = \"...\"`",
+        ),
+        (
+            "mode = \"release\",",
+            "expected predicate after `mode = ... ,`",
+        ),
         (
             "mode = \"bogus\", x > 0",
-            "unknown contract assert mode `bogus`",
+            "unknown contract assert mode `bogus` (expected \"release\" or \"debug\")",
         ),
     ] {
         let err = parse_assert_mode_with_strict(input.parse().unwrap(), false).unwrap_err();
-        assert!(
-            err.contains(needle),
-            "input `{input}`: expected `{needle}`, got `{err}`"
-        );
+        assert_eq!(err, needle, "input `{input}`");
     }
 }
 
