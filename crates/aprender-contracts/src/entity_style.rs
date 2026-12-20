@@ -1,6 +1,6 @@
 //! #8971 PV-1: Extensible natural-entity contract styles and typed templates
 //! (`kernel`, `dockerfile`, `cli`, `api`, `workflow`, `dataset`, `model-card`,
-//! `readme`, `makefile`, `shader`, `finetune-recipe`).
+//! `readme`, `makefile`, `shader`, `finetune-recipe`, `mp4-media`).
 //!
 //! Every built-in style defines a non-empty set of required sections and a
 //! deterministic YAML scaffold so new contract domains are strictly validated
@@ -57,11 +57,12 @@ pub enum EntityStyle {
     Makefile,
     Shader,
     FinetuneRecipe,
+    Mp4Media,
 }
 
 impl EntityStyle {
-    /// All 11 built-in entity styles in canonical order.
-    pub const ALL: [Self; 11] = [
+    /// All 12 built-in entity styles in canonical order.
+    pub const ALL: [Self; 12] = [
         Self::Kernel,
         Self::Dockerfile,
         Self::Cli,
@@ -73,6 +74,7 @@ impl EntityStyle {
         Self::Makefile,
         Self::Shader,
         Self::FinetuneRecipe,
+        Self::Mp4Media,
     ];
 
     /// Canonical kebab-case identifier used in `metadata.kind` and `pv init --style`.
@@ -90,6 +92,7 @@ impl EntityStyle {
             Self::Makefile => "makefile",
             Self::Shader => "shader",
             Self::FinetuneRecipe => "finetune-recipe",
+            Self::Mp4Media => "mp4-media",
         }
     }
 
@@ -129,6 +132,7 @@ impl EntityStyle {
                 "hyperparams",
                 "falsification_tests",
             ],
+            Self::Mp4Media => &["metadata", "container", "streams", "falsification_tests"],
         }
     }
 
@@ -155,6 +159,7 @@ impl EntityStyle {
             "makefile" => Some(Self::Makefile),
             "shader" => Some(Self::Shader),
             "finetune-recipe" => Some(Self::FinetuneRecipe),
+            "mp4-media" => Some(Self::Mp4Media),
             _ => None,
         }
     }

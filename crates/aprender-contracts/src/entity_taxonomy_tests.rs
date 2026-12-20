@@ -319,6 +319,19 @@ fn converts_every_entity_style_and_contract_kind_losslessly() {
         EntityKind::parse(EntityStyle::FinetuneRecipe.as_str()),
         Some(EntityKind::FinetuneRecipe)
     );
+    assert_eq!(
+        EntityKind::from(EntityStyle::Mp4Media),
+        EntityKind::Mp4Media
+    );
+    assert_eq!(
+        EntityStyle::Mp4Media.domain(),
+        EntityDomain::MediaInteractive
+    );
+    assert_eq!(EntityStyle::Mp4Media.tier(), VerifierTier::Tier2Foreign);
+    assert_eq!(
+        EntityKind::parse(EntityStyle::Mp4Media.as_str()),
+        Some(EntityKind::Mp4Media)
+    );
 
     let contract_pairs = [
         (ContractKind::Kernel, EntityKind::Kernel),
