@@ -229,3 +229,42 @@ fn disabled_profiling_skips_start_and_stop_and_errors_do_not_record_samples() {
         0
     );
 }
+
+#[test]
+fn post_layer_stream_sync_runs_only_on_blackwell_and_propagates_errors() {
+    assert_eq!(BLACKWELL_MIN_CC, 120);
+
+    // Pre-Blackwell GPUs (Ampere, Ada sm_89, Hopper sm_90, boundary 119): 0 sync calls.
+    for cc in [0, 75, 80, 86, 89, 90, 119] {
+        assert!(
+            !needs_post_layer_stream_sync(cc),
+            "cc={cc} must not stall with post-layer sync"
+        );
+        let mut called = 0usize;
+        run_post_layer_stream_sync(cc, || -> Result<(), &'static str> {
+            called += 1;
+            Err("must not be invoked on pre-Blackwell")
+        })
+        .expect("pre-Blackwell must skip sync closure");
+        assert_eq!(called, 0, "cc={cc} must invoke sync_fn 0 times");
+    }
+
+    // Blackwell boundary (120) and GB10 (121): exactly 1 sync call, propagating errors.
+    for cc in [120, 121] {
+        assert!(
+            needs_post_layer_stream_sync(cc),
+            "cc={cc} must keep GH-559 post-layer sync"
+        );
+        let mut called = 0usize;
+        run_post_layer_stream_sync(cc, || -> Result<(), &'static str> {
+            called += 1;
+            Ok(())
+        })
+        .expect("Blackwell sync Ok");
+        assert_eq!(called, 1, "cc={cc} must invoke sync_fn once");
+
+        let err = run_post_layer_stream_sync(cc, || Err("cuda sync failed"))
+            .expect_err("Blackwell sync error must propagate");
+        assert_eq!(err, "cuda sync failed");
+    }
+}
