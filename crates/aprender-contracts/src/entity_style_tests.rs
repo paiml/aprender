@@ -1047,6 +1047,7 @@ fn pv_ent_14a_mp4_media_style_validation_anti_theater_and_lint_gate() {
     }
 
     // Anti-theater: empty {} / [] / placeholder rejected with explicit reason
+    // (inherited scalar-only section hardening across all 12 styles is tracked in #9384)
     for (label, bad, needle) in [
         (
             "empty container",
