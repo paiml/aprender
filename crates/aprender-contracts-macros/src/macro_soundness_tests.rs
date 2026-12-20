@@ -1,5 +1,9 @@
 use super::assert_mode::{emit_assert_stmt, parse_assert_mode, parse_assert_mode_with_strict};
+use super::{expand_ensures, expand_invariant, expand_requires};
 use proc_macro2::TokenStream;
+use std::sync::Mutex;
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn parse_assert_mode_handles_release_debug_strict_env_and_mode_eq_predicate() {
@@ -44,11 +48,17 @@ fn parse_assert_mode_handles_release_debug_strict_env_and_mode_eq_predicate() {
 
 #[test]
 fn parse_assert_mode_reads_pv_strict_assert_env() {
+    let _g = ENV_LOCK.lock().unwrap();
     let prev = std::env::var("PV_STRICT_ASSERT").ok();
     std::env::remove_var("PV_STRICT_ASSERT");
     assert!(!parse_assert_mode("x > 0".parse().unwrap()).unwrap().0);
-    std::env::set_var("PV_STRICT_ASSERT", "0");
-    assert!(!parse_assert_mode("x > 0".parse().unwrap()).unwrap().0);
+    for non_strict in ["0", "true", " 1 ", "", "yes"] {
+        std::env::set_var("PV_STRICT_ASSERT", non_strict);
+        assert!(
+            !parse_assert_mode("x > 0".parse().unwrap()).unwrap().0,
+            "PV_STRICT_ASSERT={non_strict:?} must NOT enable strict mode"
+        );
+    }
     std::env::set_var("PV_STRICT_ASSERT", "1");
     assert!(parse_assert_mode("x > 0".parse().unwrap()).unwrap().0);
     // Explicit mode = "debug" still overrides PV_STRICT_ASSERT=1
@@ -57,6 +67,62 @@ fn parse_assert_mode_reads_pv_strict_assert_env() {
             .unwrap()
             .0
     );
+    match prev {
+        Some(v) => std::env::set_var("PV_STRICT_ASSERT", v),
+        None => std::env::remove_var("PV_STRICT_ASSERT"),
+    }
+}
+
+#[test]
+fn macro_expansions_wire_release_debug_and_pv_strict_assert_env() {
+    let _g = ENV_LOCK.lock().unwrap();
+    let prev = std::env::var("PV_STRICT_ASSERT").ok();
+    let item: TokenStream = "fn f(x: i32) -> i32 { x }".parse().unwrap();
+    let expanders: [(&str, fn(TokenStream, TokenStream) -> TokenStream); 3] = [
+        ("requires", expand_requires),
+        ("ensures", expand_ensures),
+        ("invariant", expand_invariant),
+    ];
+
+    std::env::remove_var("PV_STRICT_ASSERT");
+    for (name, expand) in expanders {
+        // Explicit mode = "release" emits `assert !` and NEVER `debug_assert !`
+        let rel = expand("mode = \"release\", x > 0".parse().unwrap(), item.clone()).to_string();
+        assert!(
+            rel.contains("assert !") && !rel.contains("debug_assert !"),
+            "{name} release mode must emit assert! only: {rel}"
+        );
+        // Default (env unset) emits `debug_assert !` and NEVER bare `assert !`
+        let def = expand("x > 0".parse().unwrap(), item.clone()).to_string();
+        let stripped_def = def.replace("debug_assert !", "");
+        assert!(
+            def.contains("debug_assert !") && !stripped_def.contains("assert !"),
+            "{name} default mode must emit debug_assert! only: {def}"
+        );
+        // Invalid mode emits compile_error!
+        let err = expand("mode = \"bogus\", x > 0".parse().unwrap(), item.clone()).to_string();
+        assert!(
+            err.contains("compile_error !") && err.contains("unknown contract assert mode"),
+            "{name} invalid mode must emit compile_error!: {err}"
+        );
+    }
+
+    // PV_STRICT_ASSERT=1 upgrades unannotated macros to `assert !`, while explicit `mode = "debug"` overrides back
+    std::env::set_var("PV_STRICT_ASSERT", "1");
+    for (name, expand) in expanders {
+        let strict = expand("x > 0".parse().unwrap(), item.clone()).to_string();
+        assert!(
+            strict.contains("assert !") && !strict.contains("debug_assert !"),
+            "{name} under PV_STRICT_ASSERT=1 must emit assert! only: {strict}"
+        );
+        let dbg = expand("mode = \"debug\", x > 0".parse().unwrap(), item.clone()).to_string();
+        let stripped_dbg = dbg.replace("debug_assert !", "");
+        assert!(
+            dbg.contains("debug_assert !") && !stripped_dbg.contains("assert !"),
+            "{name} explicit mode=debug must override PV_STRICT_ASSERT=1: {dbg}"
+        );
+    }
+
     match prev {
         Some(v) => std::env::set_var("PV_STRICT_ASSERT", v),
         None => std::env::remove_var("PV_STRICT_ASSERT"),

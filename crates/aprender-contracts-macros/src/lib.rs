@@ -320,15 +320,18 @@ impl Parse for KeyArgs {
 mod assert_mode;
 use assert_mode::{emit_assert_stmt, parse_assert_mode};
 
-/// Precondition: checked at function entry (`assert!` when `mode = "release"` or `PV_STRICT_ASSERT=1`,
-/// `debug_assert!` when `mode = "debug"` or default).
-#[proc_macro_attribute]
-pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let (release, predicate) = match parse_assert_mode(attr.into()) {
+fn expand_requires(
+    attr: proc_macro2::TokenStream,
+    item: proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let (release, predicate) = match parse_assert_mode(attr) {
         Ok(v) => v,
-        Err(msg) => return TokenStream::from(compile_error(&msg)),
+        Err(msg) => return compile_error(&msg),
     };
-    let input_fn = parse_macro_input!(item as ItemFn);
+    let input_fn: ItemFn = match syn::parse2(item) {
+        Ok(f) => f,
+        Err(e) => return e.to_compile_error(),
+    };
     let (fn_attrs, fn_vis, fn_sig, fn_block) = (
         &input_fn.attrs,
         &input_fn.vis,
@@ -341,15 +344,14 @@ pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {
         &predicate,
         &format!("Pre-condition violated: {pred_esc}"),
     );
+    quote! { #(#fn_attrs)* #fn_vis #fn_sig { #check #fn_block } }
+}
 
-    let expanded = quote! {
-        #(#fn_attrs)*
-        #fn_vis #fn_sig {
-            #check
-            #fn_block
-        }
-    };
-    TokenStream::from(expanded)
+/// Precondition: checked at function entry (`assert!` when `mode = "release"` or `PV_STRICT_ASSERT=1`,
+/// `debug_assert!` when `mode = "debug"` or default).
+#[proc_macro_attribute]
+pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {
+    expand_requires(attr.into(), item.into()).into()
 }
 
 fn path_type_contains(tp: &syn::TypePath, pred: &impl Fn(&syn::Type) -> bool) -> bool {
@@ -541,13 +543,18 @@ fn wrap_body_for_postcondition(
 /// #[provable_contracts_macros::ensures(ret > 0)]
 /// fn abs(x: i32) -> i32 { if x < 0 { -x } else { x } }
 /// ```
-#[proc_macro_attribute]
-pub fn ensures(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let (release, predicate) = match parse_assert_mode(attr.into()) {
+fn expand_ensures(
+    attr: proc_macro2::TokenStream,
+    item: proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let (release, predicate) = match parse_assert_mode(attr) {
         Ok(v) => v,
-        Err(msg) => return TokenStream::from(compile_error(&msg)),
+        Err(msg) => return compile_error(&msg),
     };
-    let input_fn = parse_macro_input!(item as ItemFn);
+    let input_fn: ItemFn = match syn::parse2(item) {
+        Ok(f) => f,
+        Err(e) => return e.to_compile_error(),
+    };
     let (fn_attrs, fn_vis, fn_sig) = (&input_fn.attrs, &input_fn.vis, &input_fn.sig);
     let body_eval = wrap_body_for_postcondition(fn_sig, &input_fn.block, &predicate);
     let pred_esc = predicate.to_string().replace('{', "{{").replace('}', "}}");
@@ -556,26 +563,27 @@ pub fn ensures(attr: TokenStream, item: TokenStream) -> TokenStream {
         &predicate,
         &format!("Post-condition violated: {pred_esc}"),
     );
-
-    let expanded = quote! {
-        #(#fn_attrs)*
-        #fn_vis #fn_sig {
-            let ret = #body_eval;
-            #check
-            ret
-        }
-    };
-    TokenStream::from(expanded)
+    quote! { #(#fn_attrs)* #fn_vis #fn_sig { let ret = #body_eval; #check ret } }
 }
 
-/// Invariant: checked both BEFORE and AFTER (`assert!` when `mode = "release"` or `PV_STRICT_ASSERT=1`).
+/// Postcondition: checked via `assert!` (`mode = "release"` / `PV_STRICT_ASSERT=1`) or `debug_assert!`.
 #[proc_macro_attribute]
-pub fn invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let (release, predicate) = match parse_assert_mode(attr.into()) {
+pub fn ensures(attr: TokenStream, item: TokenStream) -> TokenStream {
+    expand_ensures(attr.into(), item.into()).into()
+}
+
+fn expand_invariant(
+    attr: proc_macro2::TokenStream,
+    item: proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let (release, predicate) = match parse_assert_mode(attr) {
         Ok(v) => v,
-        Err(msg) => return TokenStream::from(compile_error(&msg)),
+        Err(msg) => return compile_error(&msg),
     };
-    let input_fn = parse_macro_input!(item as ItemFn);
+    let input_fn: ItemFn = match syn::parse2(item) {
+        Ok(f) => f,
+        Err(e) => return e.to_compile_error(),
+    };
     let (fn_attrs, fn_vis, fn_sig) = (&input_fn.attrs, &input_fn.vis, &input_fn.sig);
     let body_eval = wrap_body_for_postcondition(fn_sig, &input_fn.block, &predicate);
     let pred_esc = predicate.to_string().replace('{', "{{").replace('}', "}}");
@@ -589,17 +597,13 @@ pub fn invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
         &predicate,
         &format!("Invariant violated (post): {pred_esc}"),
     );
+    quote! { #(#fn_attrs)* #fn_vis #fn_sig { #pre_check let ret = #body_eval; #post_check ret } }
+}
 
-    let expanded = quote! {
-        #(#fn_attrs)*
-        #fn_vis #fn_sig {
-            #pre_check
-            let ret = #body_eval;
-            #post_check
-            ret
-        }
-    };
-    TokenStream::from(expanded)
+/// Invariant: checked both BEFORE and AFTER (`assert!` when `mode = "release"` or `PV_STRICT_ASSERT=1`).
+#[proc_macro_attribute]
+pub fn invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
+    expand_invariant(attr.into(), item.into()).into()
 }
 
 /// Marks a public function as requiring a `#[contract]` annotation.

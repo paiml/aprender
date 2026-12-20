@@ -47,6 +47,8 @@ pub(crate) fn parse_assert_mode_with_strict(
     Ok((release, rest))
 }
 
+/// Parse `mode` from `attr`, falling back to `PV_STRICT_ASSERT == "1"` (exact `"1"` only).
+/// Build scripts toggling `PV_STRICT_ASSERT` should emit `cargo:rerun-if-env-changed=PV_STRICT_ASSERT`.
 pub(crate) fn parse_assert_mode(attr: TokenStream) -> Result<(bool, TokenStream), String> {
     let strict = std::env::var("PV_STRICT_ASSERT").ok().as_deref() == Some("1");
     parse_assert_mode_with_strict(attr, strict)
