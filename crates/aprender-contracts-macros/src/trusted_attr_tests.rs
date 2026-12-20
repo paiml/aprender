@@ -80,6 +80,26 @@ fn parse_trusted_args_accepts_both_orders_and_rejects_malformed() {
             "#[trusted] `reason` must not be empty",
         ),
         (
+            "bidi override reason",
+            quote!(reason = "\u{202E}ok", audit = "PMAT-1"),
+            "#[trusted] `reason` must not be empty",
+        ),
+        (
+            "lrm reason",
+            quote!(reason = "\u{200E}ok", audit = "PMAT-1"),
+            "#[trusted] `reason` must not be empty",
+        ),
+        (
+            "tag char reason",
+            quote!(reason = "\u{E0001}ok", audit = "PMAT-1"),
+            "#[trusted] `reason` must not be empty",
+        ),
+        (
+            "digits-only reason",
+            quote!(reason = "1234", audit = "PMAT-1"),
+            "#[trusted] `reason` must not be empty",
+        ),
+        (
             "missing audit",
             quote!(reason = "valid"),
             "#[trusted] requires `audit = \"PMAT-...\"`",

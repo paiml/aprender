@@ -73,12 +73,15 @@ fn collect_allow_details(attrs: &[syn::Attribute]) -> Option<String> {
     if allows.is_empty() { None } else { Some(allows.join(",")) }
 }
 #[rustfmt::skip]
-fn is_valid_trusted_tokens(toks: &str) -> bool { toks.contains("reason") && toks.contains("audit") }
+fn is_valid_trusted_tokens(toks: &str) -> bool { toks.contains("reason =") && toks.contains("audit =") }
 #[rustfmt::skip]
 fn collect_trusted_detail(attrs: &[syn::Attribute]) -> Option<String> {
-    attrs.iter().find(|a| a.path().segments.last().is_some_and(|s| s.ident == "trusted"))
-        .and_then(|a| a.meta.require_list().ok().map(|l| l.tokens.to_string()))
-        .filter(|t| is_valid_trusted_tokens(t))
+    attrs.iter().find_map(|a| {
+        let tok = a.meta.require_list().ok().map(|l| l.tokens.to_string())?;
+        let is_direct = a.path().segments.last().is_some_and(|s| s.ident == "trusted");
+        let is_cfg = a.path().is_ident("cfg_attr") && tok.contains("trusted (");
+        ((is_direct || is_cfg) && is_valid_trusted_tokens(&tok)).then_some(tok)
+    })
 }
 struct AliasCollector(Vec<String>);
 #[rustfmt::skip]

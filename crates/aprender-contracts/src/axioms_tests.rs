@@ -393,6 +393,18 @@ fn short_call() {}
 #[trusted]
 fn bare_invalid() {}
 
+#[trusted(reason = "only")]
+fn reason_only() {}
+
+#[trusted(audit = "PMAT-1")]
+fn audit_only() {}
+
+#[trusted(reason = "audit")]
+fn spoof_reason_audit() {}
+
+#[cfg_attr(feature = "cuda", trusted(reason = "gpu kernel", audit = "PMAT-7"))]
+fn cfg_trusted() {}
+
 fn macro_wrapper() {
     gen_fn!(#[trusted(reason = "macro generated", audit = "PMAT-99")] fn inner() {});
 }
@@ -408,13 +420,25 @@ fn macro_wrapper() {
             && e.key.symbol == "short_call"
             && e.detail.contains("SEC-7")
     }));
-    assert!(
-        !res.entries
-            .iter()
-            .any(|e| e.key.kind == AxiomKind::TrustedAttr && e.key.symbol == "bare_invalid"),
-        "bare #[trusted] rejected by macro must not be recorded: {:?}",
-        res.entries
-    );
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::TrustedAttr
+            && e.key.symbol == "cfg_trusted"
+            && e.detail.contains("PMAT-7")
+    }));
+    for bad_sym in [
+        "bare_invalid",
+        "reason_only",
+        "audit_only",
+        "spoof_reason_audit",
+    ] {
+        assert!(
+            !res.entries
+                .iter()
+                .any(|e| e.key.kind == AxiomKind::TrustedAttr && e.key.symbol == bad_sym),
+            "invalid #[trusted] form `{bad_sym}` must not be recorded: {:?}",
+            res.entries
+        );
+    }
     assert!(
         res.entries.iter().any(|e| {
             e.key.kind == AxiomKind::TrustedAttr

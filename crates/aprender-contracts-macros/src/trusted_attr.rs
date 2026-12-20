@@ -17,6 +17,11 @@ pub(crate) struct TrustedArgs {
     pub audit: String,
 }
 
+#[rustfmt::skip]
+fn is_forbidden_reason_char(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{00AD}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
+}
+
 /// True when `s` is a canonical ticket ID matching `[A-Z][A-Z0-9]*-[0-9]+`.
 pub(crate) fn is_valid_audit_id(s: &str) -> bool {
     let Some((prefix, num)) = s.split_once('-') else {
@@ -87,14 +92,8 @@ pub(crate) fn parse_trusted_args(attr: TokenStream) -> syn::Result<TrustedArgs> 
     let span = proc_macro2::Span::call_site();
     let reason =
         reason.ok_or_else(|| syn::Error::new(span, "#[trusted] requires `reason = \"...\"`"))?;
-    let has_forbidden = reason.chars().any(|c| {
-        c.is_control()
-            || matches!(
-                c,
-                '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'
-            )
-    });
-    if has_forbidden || !reason.chars().any(char::is_alphanumeric) {
+    let has_forbidden = reason.chars().any(is_forbidden_reason_char);
+    if has_forbidden || !reason.chars().any(char::is_alphabetic) {
         return Err(syn::Error::new(
             span,
             "#[trusted] `reason` must not be empty",

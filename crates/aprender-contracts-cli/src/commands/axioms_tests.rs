@@ -94,6 +94,21 @@ fn cli_axioms_exit_codes_zero_one_and_two_anti_vacuity() {
     assert_eq!(code_missing, 1);
 
     // Empty baseline fails with exit 1 (unledgered axiom)
+    let missing_base = ws.path().join("no_such_baseline.txt");
+    assert_eq!(
+        run_cli_code([
+            "pv",
+            "axioms",
+            "--workspace",
+            ws.path().to_str().unwrap(),
+            "--check",
+            "--baseline",
+            missing_base.to_str().unwrap(),
+        ]),
+        1,
+        "missing baseline must fail closed on #[trusted] workspace"
+    );
+
     let base_path = ws.path().join("axioms_baseline.txt");
     std::fs::write(&base_path, "# empty\n").unwrap();
     let code_fail = run_cli_code([
@@ -157,6 +172,21 @@ fn cli_axioms_emits_and_enforces_trusted_attr_axioms() {
     assert!(
         nt.contains("trusted_attr") && nt.contains("tcb_boundary"),
         "pv axioms --write must emit trusted_attr N-Triples: {nt}"
+    );
+
+    let missing_base = ws.path().join("no_such_baseline.txt");
+    assert_eq!(
+        run_cli_code([
+            "pv",
+            "axioms",
+            "--workspace",
+            ws.path().to_str().unwrap(),
+            "--check",
+            "--baseline",
+            missing_base.to_str().unwrap(),
+        ]),
+        1,
+        "missing baseline must fail closed on #[trusted] workspace"
     );
 
     let base_path = ws.path().join("axioms_baseline.txt");
