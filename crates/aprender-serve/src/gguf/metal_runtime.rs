@@ -25,44 +25,36 @@ pub struct MetalKernelEntry {
 
 /// Complete registry of all 7 native Apple Silicon MSL compute kernels for `Qwen4` decode.
 #[must_use]
+#[rustfmt::skip]
 pub fn metal_kernel_manifest() -> [MetalKernelEntry; 7] {
     [
-        MetalKernelEntry {
-            symbol: "q4k_gemv_simd",
-            source: METAL_Q4K_GEMV_MSL,
-            threads_per_tg_x: 256,
-        },
-        MetalKernelEntry {
-            symbol: "q8_0_gemv_simd",
-            source: METAL_Q8_0_GEMV_MSL,
-            threads_per_tg_x: 256,
-        },
-        MetalKernelEntry {
-            symbol: "rms_norm_simd",
-            source: METAL_NORM_ROPE_SWIGLU_MSL,
-            threads_per_tg_x: 256,
-        },
-        MetalKernelEntry {
-            symbol: "rope_apply",
-            source: METAL_NORM_ROPE_SWIGLU_MSL,
-            threads_per_tg_x: 256,
-        },
-        MetalKernelEntry {
-            symbol: "swiglu_mul",
-            source: METAL_NORM_ROPE_SWIGLU_MSL,
-            threads_per_tg_x: 256,
-        },
-        MetalKernelEntry {
-            symbol: "gdn_recurrent_step",
-            source: METAL_GDN_MOE_MSL,
-            threads_per_tg_x: 64,
-        },
-        MetalKernelEntry {
-            symbol: "moe_weighted_accum",
-            source: METAL_GDN_MOE_MSL,
-            threads_per_tg_x: 256,
-        },
+        MetalKernelEntry { symbol: "q4k_gemv_simd", source: METAL_Q4K_GEMV_MSL, threads_per_tg_x: 256 },
+        MetalKernelEntry { symbol: "q8_0_gemv_simd", source: METAL_Q8_0_GEMV_MSL, threads_per_tg_x: 256 },
+        MetalKernelEntry { symbol: "rms_norm_simd", source: METAL_NORM_ROPE_SWIGLU_MSL, threads_per_tg_x: 256 },
+        MetalKernelEntry { symbol: "rope_apply", source: METAL_NORM_ROPE_SWIGLU_MSL, threads_per_tg_x: 256 },
+        MetalKernelEntry { symbol: "swiglu_mul", source: METAL_NORM_ROPE_SWIGLU_MSL, threads_per_tg_x: 256 },
+        MetalKernelEntry { symbol: "gdn_recurrent_step", source: METAL_GDN_MOE_MSL, threads_per_tg_x: 64 },
+        MetalKernelEntry { symbol: "moe_weighted_accum", source: METAL_GDN_MOE_MSL, threads_per_tg_x: 256 },
     ]
+}
+
+#[rustfmt::skip]
+fn skip_line_comment(sb: &[u8], mut i: usize) -> usize {
+    while i < sb.len() {
+        if sb[i] == b'\\' && sb.get(i + 1) == Some(&b'\n') { i += 2; continue; }
+        if sb[i] == b'\\' && sb.get(i + 1..i + 3) == Some(b"\r\n") { i += 3; continue; }
+        if sb[i] == b'\n' { break; }
+        i += 1;
+    }
+    i
+}
+
+#[rustfmt::skip]
+fn skip_string_lit(sb: &[u8], mut i: usize) -> usize {
+    while i < sb.len() && sb[i] != b'"' {
+        i += if sb[i] == b'\\' && i + 1 < sb.len() { 2 } else { 1 };
+    }
+    (i + 1).min(sb.len())
 }
 
 #[rustfmt::skip]
@@ -70,8 +62,9 @@ fn strip_msl_comments(source: &str) -> String {
     let (sb, mut i, mut out) = (source.as_bytes(), 0, Vec::with_capacity(source.len()));
     while i < sb.len() {
         let pair = sb.get(i..i + 2);
-        if pair == Some(b"//") { while i < sb.len() && sb[i] != b'\n' { i += 1; } }
+        if pair == Some(b"//") { i = skip_line_comment(sb, i + 2); }
         else if pair == Some(b"/*") { i += 2; while sb.get(i..i + 2).is_some_and(|p| p != b"*/") { i += 1; } i = (i + 2).min(sb.len()); out.push(b' '); }
+        else if sb[i] == b'"' { i = skip_string_lit(sb, i + 1); out.push(b' '); }
         else { out.push(sb[i]); i += 1; }
     }
     String::from_utf8_lossy(&out).into_owned()

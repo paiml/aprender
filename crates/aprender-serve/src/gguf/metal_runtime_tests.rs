@@ -67,11 +67,13 @@ fn mhw_metal_03_manifest_validates_all_7_msl_kernels_and_rejects_bad_entries() {
         threads_per_tg_x: 32,
     }])
     .expect("exact symbol after prefix match must validate");
-    // Preceding identifier byte (`xkernel`) and commented-out declarations (`//`, `/* */`) must fail.
+    // Preceding identifier byte (`xkernel`), comments (`//`, `/* */`, line-spliced `// \`), and string literals must fail.
     for bad_src in [
         "xkernel void rope_apply(device float* a) {}",
         "// kernel void rope_apply(device float* a) {}",
         "/* kernel void rope_apply(device float* a) {} */",
+        "// note \\\nkernel void rope_apply(device float* a) {}",
+        "constant char* s = \"kernel void rope_apply(device float* a)\";",
     ] {
         assert!(
             validate_metal_manifest(&[MetalKernelEntry {
