@@ -18,8 +18,10 @@ use rayon::prelude::*;
 /// Default initializer range matching HuggingFace LLaMA config.
 pub const INITIALIZER_RANGE: f32 = 0.02;
 
-/// Fixed chunk length (even) for deterministic parallel Box-Muller initialization.
-const INIT_CHUNK_LEN: usize = 65_536;
+/// Threshold / chunk length (even) above which `rand_normal_seeded` switches to
+/// deterministic parallel Box-Muller pair chunks. Tensors up to `INIT_CHUNK_LEN`
+/// keep the exact serial stream so small/medium unit tests remain bit-identical.
+const INIT_CHUNK_LEN: usize = 1_048_576;
 
 /// Golden-ratio stride for per-chunk seed derivation.
 const CHUNK_SEED_STRIDE: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -31,8 +33,10 @@ fn fill_normal_chunk(chunk: &mut [f32], chunk_seed: u64) {
 
     for pair in chunk.chunks_mut(2) {
         let bits = rng.next_u64();
-        let u1 = (((bits & 0x00ff_ffff) as u32) as f32 * INV_24).max(1e-7);
-        let u2 = (((bits >> 32) & 0x00ff_ffff) as u32) as f32 * INV_24;
+        // Extract the top 24 bits of each 32-bit half (matching rand::StandardUniform
+        // for f32 and avoiding Xoshiro256++'s lower-order linear-complexity bits).
+        let u1 = (((bits >> 40) as u32) as f32 * INV_24).max(1e-7);
+        let u2 = (((bits >> 8) & 0x00ff_ffff) as u32) as f32 * INV_24;
         let r = (-2.0 * u1.ln()).sqrt() * INITIALIZER_RANGE;
         let (sin_t, cos_t) = (std::f32::consts::TAU * u2).sin_cos();
         pair[0] = r * cos_t;
@@ -45,9 +49,9 @@ fn fill_normal_chunk(chunk: &mut [f32], chunk_seed: u64) {
 /// Generate `n` random normal values with mean=0 and std=`INITIALIZER_RANGE`.
 ///
 /// Uses a deterministic seed derived from `base_seed` and `name` for
-/// reproducibility (C-INIT-001, FALSIFY-INIT-003). Large tensors (`n > 65_536`)
-/// are filled in fixed-size chunks in parallel with per-chunk derived seeds, so
-/// output is bit-for-bit identical regardless of thread count.
+/// reproducibility (C-INIT-001, FALSIFY-INIT-003). Large tensors
+/// (`n > 1_048_576`) are filled in fixed-size chunks in parallel with per-chunk
+/// derived seeds, so output is bit-for-bit identical regardless of thread count.
 ///
 /// # Contract (C-INIT-001)
 ///
@@ -57,15 +61,22 @@ fn fill_normal_chunk(chunk: &mut [f32], chunk_seed: u64) {
 /// - Different `(base_seed, name)` → different output
 pub fn rand_normal_seeded(n: usize, base_seed: u64, name: &str) -> Vec<f32> {
     let seed = base_seed.wrapping_add(hash_name(name));
-    let mut out = vec![0.0_f32; n];
     if n <= INIT_CHUNK_LEN {
-        fill_normal_chunk(&mut out, seed);
-    } else {
-        out.par_chunks_mut(INIT_CHUNK_LEN).enumerate().for_each(|(idx, chunk)| {
-            let chunk_seed = seed.wrapping_add((idx as u64).wrapping_mul(CHUNK_SEED_STRIDE));
-            fill_normal_chunk(chunk, chunk_seed);
-        });
+        let mut rng = SmallRng::seed_from_u64(seed);
+        return (0..n)
+            .map(|_| {
+                let u1: f32 = rand::Rng::random::<f32>(&mut rng).max(1e-7);
+                let u2: f32 = rand::Rng::random::<f32>(&mut rng);
+                ((-2.0 * u1.ln()).sqrt() * (2.0 * std::f32::consts::PI * u2).cos())
+                    * INITIALIZER_RANGE
+            })
+            .collect();
     }
+    let mut out = vec![0.0_f32; n];
+    out.par_chunks_mut(INIT_CHUNK_LEN).enumerate().for_each(|(idx, chunk)| {
+        let chunk_seed = seed.wrapping_add((idx as u64).wrapping_mul(CHUNK_SEED_STRIDE));
+        fill_normal_chunk(chunk, chunk_seed);
+    });
     out
 }
 
