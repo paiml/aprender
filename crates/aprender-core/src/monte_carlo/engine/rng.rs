@@ -287,6 +287,26 @@ mod tests {
     }
 
     #[test]
+    fn test_standard_normal_box_muller_pair_matches_uniform_stream() {
+        let mut ref_rng = MonteCarloRng::new(99);
+        let u1 = ref_rng.uniform().max(1e-15_f64);
+        let u2 = ref_rng.uniform();
+        let u3 = ref_rng.uniform().max(1e-15_f64);
+        let u4 = ref_rng.uniform();
+
+        let r0 = (-2.0_f64 * u1.ln()).sqrt();
+        let (sin0, cos0) = (std::f64::consts::TAU * u2).sin_cos();
+        let expected_z0 = r0 * cos0;
+        let expected_z1 = r0 * sin0;
+        let expected_z2 = (-2.0_f64 * u3.ln()).sqrt() * (std::f64::consts::TAU * u4).cos();
+
+        let mut rng = MonteCarloRng::new(99);
+        assert_eq!(rng.standard_normal().to_bits(), expected_z0.to_bits());
+        assert_eq!(rng.standard_normal().to_bits(), expected_z1.to_bits());
+        assert_eq!(rng.standard_normal().to_bits(), expected_z2.to_bits());
+    }
+
+    #[test]
     fn test_normal_custom() {
         let mut rng = MonteCarloRng::new(42);
         let n = 10_000;
