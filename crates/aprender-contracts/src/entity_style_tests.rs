@@ -507,6 +507,26 @@ fn pv_ent_02_dir_mode_scratch_fails_and_contracts_root_single_file_allows_legacy
         "git repo crates/foo/contracts/alibi-slopes-v1.yaml must NOT be exempt: {:?}",
         rep_git_nested.findings
     );
+    // Git checkout living under an ancestor named `docs/` or `crates/` MUST still exempt its root `contracts/`
+    // (kills replacing the `(Some(cr), Some(rr))` arm with the no-.git `crates|docs` fallback)
+    for outer in ["docs", "crates"] {
+        let outer_repo = git_ws.path().join(outer).join("aprender");
+        std::fs::create_dir_all(outer_repo.join(".git")).unwrap();
+        let outer_c = outer_repo.join("contracts");
+        std::fs::create_dir_all(&outer_c).unwrap();
+        let outer_legacy = outer_c.join("alibi-slopes-v1.yaml");
+        std::fs::write(&outer_legacy, k).unwrap();
+        let rep_outer =
+            crate::lint::run_lint(&crate::lint::LintConfig::new(&outer_legacy, None, 0.0));
+        assert!(
+            !rep_outer
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "PV-ENT-002"),
+            "{outer}/aprender/contracts/alibi-slopes-v1.yaml must remain exempt under .git root: {:?}",
+            rep_outer.findings
+        );
+    }
     // File-mode vs dir-mode parity for nested `contracts/sub/x.yaml` binding `docker/Dockerfile`
     let sub = contracts.join("sub");
     std::fs::create_dir_all(&sub).unwrap();
