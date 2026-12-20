@@ -65,6 +65,32 @@ fn from_architecture_generated(arch: &str) -> ArchConstraints {
             default_eps: 1e-6,
             is_moe: false,
         },
+        // qwen4
+        "qwen4" => ArchConstraints {
+            norm_type: NormType::RmsNorm,
+            activation: Activation::Silu,
+            positional_encoding: PositionalEncoding::Rope,
+            mlp_type: MlpType::SwiGlu,
+            weight_layout: WeightLayout::Linear,
+            has_bias: false,
+            tied_embeddings: false,
+            has_qk_norm: true,
+            default_eps: 1e-6,
+            is_moe: false,
+        },
+        // qwen4exp
+        "qwen4exp" | "qwen4_exp" => ArchConstraints {
+            norm_type: NormType::RmsNorm,
+            activation: Activation::Silu,
+            positional_encoding: PositionalEncoding::Rope,
+            mlp_type: MlpType::SwiGlu,
+            weight_layout: WeightLayout::Linear,
+            has_bias: false,
+            tied_embeddings: false,
+            has_qk_norm: true,
+            default_eps: 1e-6,
+            is_moe: true,
+        },
         // mistral.yaml
         "mistral" => ArchConstraints {
             norm_type: NormType::RmsNorm,
