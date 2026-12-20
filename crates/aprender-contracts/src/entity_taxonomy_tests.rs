@@ -268,6 +268,10 @@ fn converts_every_entity_style_and_contract_kind_losslessly() {
         EntityKind::from(EntityStyle::Dockerfile),
         EntityKind::Dockerfile
     );
+    assert_eq!(
+        EntityKind::from(EntityStyle::Makefile),
+        EntityKind::Makefile
+    );
     assert_eq!(EntityStyle::Dockerfile.domain(), EntityDomain::BuildInfra);
     assert_eq!(EntityStyle::Dockerfile.tier(), VerifierTier::Tier1Static);
     let scaffold = EntityStyle::Dockerfile.scaffold_yaml("prod-caller");

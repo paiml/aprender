@@ -577,7 +577,7 @@ fn detect_entity_style_handles_padded_missing_and_non_mapping() {
 #[test]
 fn wsc03_readme_style_validation_anti_theater_and_lint_gate() {
     use super::{detect_entity_style, validate_entity_yaml, EntityStyle};
-    assert_eq!(EntityStyle::ALL.len(), 8);
+    assert_eq!(EntityStyle::ALL.len(), 9);
     assert!(EntityStyle::ALL.contains(&EntityStyle::Readme));
     assert_eq!(EntityStyle::Readme.as_str(), "readme");
     assert_eq!(EntityStyle::parse("readme"), Some(EntityStyle::Readme));

@@ -160,7 +160,7 @@ impl fmt::Display for EntityKind { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> 
 impl From<EntityStyle> for EntityKind {
     fn from(s: EntityStyle) -> Self {
         match s {
-            EntityStyle::Kernel => Self::Kernel, EntityStyle::Dockerfile => Self::Dockerfile, EntityStyle::Cli => Self::Cli,
+            EntityStyle::Kernel => Self::Kernel, EntityStyle::Dockerfile => Self::Dockerfile, EntityStyle::Makefile => Self::Makefile, EntityStyle::Cli => Self::Cli,
             EntityStyle::Api => Self::Api, EntityStyle::Workflow => Self::CiWorkflow, EntityStyle::Dataset => Self::Dataset, EntityStyle::ModelCard => Self::ModelCard, EntityStyle::Readme => Self::Readme,
         }
     }

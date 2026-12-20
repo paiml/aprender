@@ -1,5 +1,5 @@
 //! #8971 PV-1: Extensible natural-entity contract styles and typed templates
-//! (`kernel`, `dockerfile`, `cli`, `api`, `workflow`, `dataset`, `model-card`, `readme`).
+//! (`kernel`, `dockerfile`, `makefile`, `cli`, `api`, `workflow`, `dataset`, `model-card`, `readme`).
 //!
 //! Every built-in style defines a non-empty set of required sections and a
 //! deterministic YAML scaffold so new contract domains are strictly validated
@@ -47,6 +47,7 @@ fn escape_yaml_double_quoted(s: &str) -> String {
 pub enum EntityStyle {
     Kernel,
     Dockerfile,
+    Makefile,
     Cli,
     Api,
     Workflow,
@@ -56,10 +57,11 @@ pub enum EntityStyle {
 }
 
 impl EntityStyle {
-    /// All 8 built-in entity styles in canonical order.
-    pub const ALL: [Self; 8] = [
+    /// All 9 built-in entity styles in canonical order.
+    pub const ALL: [Self; 9] = [
         Self::Kernel,
         Self::Dockerfile,
+        Self::Makefile,
         Self::Cli,
         Self::Api,
         Self::Workflow,
@@ -74,6 +76,7 @@ impl EntityStyle {
         match self {
             Self::Kernel => "kernel",
             Self::Dockerfile => "dockerfile",
+            Self::Makefile => "makefile",
             Self::Cli => "cli",
             Self::Api => "api",
             Self::Workflow => "workflow",
@@ -92,6 +95,12 @@ impl EntityStyle {
                 "metadata",
                 "base_pin",
                 "non_root_user",
+                "falsification_tests",
+            ],
+            Self::Makefile => &[
+                "metadata",
+                "phony_targets",
+                "shell_safety",
                 "falsification_tests",
             ],
             Self::Cli => &["metadata", "flags", "exit_codes", "falsification_tests"],
@@ -128,6 +137,7 @@ impl EntityStyle {
         match s.trim() {
             "kernel" => Some(Self::Kernel),
             "dockerfile" => Some(Self::Dockerfile),
+            "makefile" => Some(Self::Makefile),
             "cli" => Some(Self::Cli),
             "api" => Some(Self::Api),
             "workflow" => Some(Self::Workflow),

@@ -162,3 +162,48 @@ fn pv_ent_09a_style_validate_verifies_dockerfile_artifact() {
     .expect_err("--artifact on non-dockerfile style must fail closed");
     assert!(err_cli.to_string().contains("not supported"), "{err_cli}");
 }
+
+#[test]
+fn pv_ent_10_style_validate_verifies_makefile_artifact() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let contract = dir.path().join("mk.yaml");
+    std::fs::write(
+        &contract,
+        "metadata:\n  id: mk-v1\n  kind: makefile\nphony_targets:\n  - test\nshell_safety:\n  shellflags: \"-eu -o pipefail\"\nfalsification_tests:\n  - id: F1\n    prediction: fail\n",
+    )
+    .expect("write contract");
+
+    let good = dir.path().join("Makefile.good");
+    std::fs::write(
+        &good,
+        ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\t@cargo test\n",
+    )
+    .expect("write good");
+    run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "makefile".into(),
+            file: contract.clone(),
+            artifact: Some(good),
+        },
+    })
+    .expect("valid Makefile artifact must pass");
+
+    let bad = dir.path().join("Makefile.bad");
+    std::fs::write(&bad, "test:\n\trm -rf $(DIR)\n").expect("write bad");
+    let err = run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "makefile".into(),
+            file: contract,
+            artifact: Some(bad),
+        },
+    })
+    .expect_err("unsafe Makefile artifact must fail");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("makefile artifact")
+            && msg.contains(".SHELLFLAGS")
+            && msg.contains(".PHONY")
+            && msg.contains("rm -rf"),
+        "{msg}"
+    );
+}
