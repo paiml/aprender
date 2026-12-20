@@ -99,6 +99,19 @@ fn sse2_same_lane_tie_and_limit_scalar_fallback() {
     // SAFETY: x86_64 always supports SSE2 and slice is non-empty.
     assert_eq!(unsafe { argmin(&b) }, 2);
 
+    // Ascending-lane tie: index 4 (lane 0) and index 9 (lane 1) kills `>`->`>=` / `<`->`<=`
+    // in the horizontal lane reduction (lane 1 would overwrite lane 0 with >= / <=).
+    let mut c = [0.0f32; 10];
+    c[4] = 7.5;
+    c[9] = 7.5;
+    // SAFETY: x86_64 always supports SSE2 and slice is non-empty.
+    assert_eq!(unsafe { argmax(&c) }, 4);
+    let mut d = [0.0f32; 10];
+    d[4] = -7.5;
+    d[9] = -7.5;
+    // SAFETY: x86_64 always supports SSE2 and slice is non-empty.
+    assert_eq!(unsafe { argmin(&d) }, 4);
+
     // Exercise exact boundary limit==len (uses SIMD, vecs()==1) and limit<len (scalar fallback, vecs()==0).
     let four = [1.0f32, 9.0, -4.0, 3.0];
     reset_vecs();
