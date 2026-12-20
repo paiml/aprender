@@ -991,32 +991,66 @@ fn supports_lm_head_gpu_and_plan_step_pin_all_boundaries() {
         "w_row must offset w_ptr"
     );
     assert!(
+        kernel_src.contains("let wa = ctx.add_u64(w_row, k2);"),
+        "wa must offset w_row by k2"
+    );
+    assert!(
+        kernel_src.contains("let raw16 = ctx.ld_global_u16(wa);"),
+        "raw16 must load from wa"
+    );
+    assert!(
         kernel_src.contains("let xa = ctx.add_u64(x_ptr, k4);"),
         "xa must offset x_ptr"
+    );
+    assert!(
+        kernel_src.contains("let xv = ctx.ld_global_f32(xa);"),
+        "xv must load from xa"
+    );
+    assert!(
+        kernel_src.contains("ctx.fma_f32_inplace(acc, wv, xv);"),
+        "acc must FMA wv and xv"
     );
     assert!(
         kernel_src.contains("let oa = ctx.add_u64(out_ptr, r4);"),
         "oa must offset out_ptr"
     );
-    // Pin CUDA-gated Qwen4GpuRunner call sites from default CI (no cuda feature).
-    let runner_src = std::fs::read_to_string(
+    assert!(
+        kernel_src.contains("ctx.st_global_f32(oa, sum);"),
+        "sum must store to oa"
+    );
+    // Pin CUDA-gated Qwen4GpuRunner call sites (non-comment code inside open() and lm_head_gpu()).
+    let runner_code: String = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/cuda/executor/qwen4_gpu_runner.rs"),
     )
-    .expect("read qwen4_gpu_runner.rs");
+    .expect("read qwen4_gpu_runner.rs")
+    .lines()
+    .filter(|l| !l.trim_start().starts_with("//"))
+    .collect::<Vec<_>>()
+    .join("\n");
+    let open_start = runner_code.find("pub fn open(").expect("open fn");
+    let open_end = runner_code.find("pub fn config(").expect("config fn");
     assert!(
-        runner_src.contains("Qwen4Bf16GemvKernel::new(d.vocab, d.hidden)"),
-        "Qwen4Bf16GemvKernel::new must pass (d.vocab, d.hidden)"
+        runner_code[open_start..open_end].contains("Qwen4Bf16GemvKernel::new(d.vocab, d.hidden)"),
+        "Qwen4GpuRunner::open must pass (d.vocab, d.hidden)"
     );
+    let lm_start = runner_code
+        .find("pub fn lm_head_gpu(")
+        .expect("lm_head_gpu fn");
+    let lm_body = &runner_code[lm_start..];
     assert!(
-        runner_src.contains(
+        lm_body.contains(
             "(Bf16WeightPtr(w.buf.as_ptr()), F32InputPtr(dx.as_ptr()), F32OutPtr(dout.as_ptr()))"
         ),
         "lm_head_gpu must wrap w.buf -> Bf16WeightPtr, dx -> F32InputPtr, dout -> F32OutPtr"
     );
     assert!(
-        runner_src.contains("lm_head_bf16_kernel_args(&mut pw, &mut px, &mut po)"),
+        lm_body.contains("lm_head_bf16_kernel_args(&mut pw, &mut px, &mut po)"),
         "lm_head_gpu must pass (&mut pw, &mut px, &mut po) into lm_head_bf16_kernel_args"
+    );
+    assert!(
+        lm_body.contains("launch_kernel(m_lm, k_lm.name(), &lc, &mut args)"),
+        "lm_head_gpu must launch with &mut args"
     );
     assert_eq!(
         plan_lm_head_init(true, &[248_320, 2048], 2048),
