@@ -16,7 +16,7 @@ type Raw = (String, u32, Vec<u64>, Vec<u8>);
 /// Internal device accelerator seam implemented by `Qwen4GpuRunner` (CUDA) and test doubles.
 #[allow(clippy::too_many_arguments)]
 #[rustfmt::skip]
-pub(crate) trait Qwen4LayerAccel {
+pub(crate) trait Qwen4LayerAccel: Send {
     fn step_gdn_state_gpu(&mut self, il: usize, q: &[f32], k: &[f32], v: &[f32], al: &[f32], br: &[f32]) -> OpResult<Vec<f32>>;
     fn step_qsa_gpu(&mut self, il: usize, pos: u32, q: &[f32], k: &[f32], v: &[f32], g: &[f32]) -> OpResult<Vec<f32>>;
     fn step_moe_gpu(&mut self, il: usize, x: &[f32], ids: &[u32], wts: &[f32], sh_h: &[f32], sg: f32) -> OpResult<Vec<f32>>;
