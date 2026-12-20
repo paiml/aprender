@@ -99,4 +99,4 @@ pub fn iq4xs_f32_matvec4_neon_into(
 }
 #[cfg(test)]
 #[path = "neon_iq4xs_matvec4_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -234,9 +234,11 @@ impl<'a> QMat<'a> {
                 .map_err(|e| format!("{}: {e}", self.name))?;
             return Ok(out);
         }
-        #[cfg(target_arch = "aarch64")]
-        if let Some(res) = self.matvec_neon_iq4(x, &mut out) {
-            return res.map(|()| out);
+        #[cfg(any(test, target_arch = "aarch64"))]
+        if Self::neon_iq4_enabled() {
+            if let Some(res) = self.matvec_neon_iq4(x, &mut out) {
+                return res.map(|()| out);
+            }
         }
         #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
         if let Some(res) = self.matvec_wasm(x, &mut out) {
@@ -266,6 +268,14 @@ impl<'a> QMat<'a> {
         self.dtype.decode(self.name, row, out)
     }
 
+    #[cfg(target_arch = "aarch64")]
+    const fn neon_iq4_enabled() -> bool {
+        true
+    }
+    #[cfg(all(test, not(target_arch = "aarch64")))]
+    fn neon_iq4_enabled() -> bool {
+        crate::quantize::neon_iq4xs_matvec4::tests::force_neon_iq4()
+    }
     #[cfg(any(test, target_arch = "aarch64"))]
     pub(crate) fn matvec_neon_iq4(&self, x: &[f32], out: &mut [f32]) -> Option<OpResult<()>> {
         use crate::quantize::{neon_iq4nl_matvec4 as nl, neon_iq4xs_matvec4 as xs};
