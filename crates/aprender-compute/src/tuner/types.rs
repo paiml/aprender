@@ -86,8 +86,8 @@ pub enum KernelType {
 }
 
 impl KernelType {
-    /// One-hot encoding index (0-15)
-    pub fn to_index(self) -> usize {
+    /// One-hot encoding index (0..=15)
+    pub const fn to_index(self) -> usize {
         match self {
             KernelType::TiledQ4K => 0,
             KernelType::CoalescedQ4K => 1,
@@ -109,7 +109,7 @@ impl KernelType {
     }
 
     /// Convert kernel index to type (inverse of to_index())
-    pub fn from_index(idx: usize) -> Self {
+    pub const fn from_index(idx: usize) -> Self {
         match idx {
             0 => KernelType::TiledQ4K,
             1 => KernelType::CoalescedQ4K,
@@ -130,9 +130,19 @@ impl KernelType {
         }
     }
 
-    /// Number of kernel types (bijection with indices 0..16)
+    /// Number of kernel types (bijection with indices 0..=15)
     pub const COUNT: usize = 16;
 }
+
+const _: () = {
+    assert!(KernelType::Unknown as usize + 1 == KernelType::COUNT);
+    let mut i = 0;
+    while i < KernelType::COUNT {
+        assert!(KernelType::from_index(i).to_index() == i);
+        i += 1;
+    }
+    assert!(KernelType::from_index(KernelType::COUNT).to_index() == KernelType::Unknown.to_index());
+};
 
 // ============================================================================
 // BottleneckClass

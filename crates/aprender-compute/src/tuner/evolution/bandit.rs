@@ -175,5 +175,3 @@ impl KernelBandit {
         self.arms.iter().map(|a| (best_mean - a.mean()) * a.pulls as f32).sum()
     }
 }
-
-const _: () = assert!(KernelBandit::NUM_KERNELS == KernelType::COUNT);
