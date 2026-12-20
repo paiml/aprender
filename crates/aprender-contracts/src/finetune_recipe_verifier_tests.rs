@@ -66,11 +66,21 @@ fn vram_overrun_overflow_and_invalid_floats_fail() {
     );
     assert!(!verify_finetune_recipe(&tiny_over).passed);
 
-    // Large budget over by 5e-9 must fail (kills 1e-12 -> 1e-6 tolerance mutant)
-    let small_over = format!(
-        r#"{{"target_vram_gb":24.0,"base_quant_gb":24.000000005,"lora_gb":0.0,"optimizer_gb":0.0,"activations_gb":0.0,"lora_rank":8,"lora_alpha":16.0,"learning_rate":0.001,"warmup_ratio":0.1,"seed":7,"dataset_sha256":"{VALID_SHA}","frozen_base_bit_exact":true}}"#
+    // Large budget tolerance bracket at 24.0 GB (tol = 2.4e-11):
+    // +1e-11 (inside tol) must pass; +1e-10 (just outside tol) must fail (pins 1e-12 multiplier).
+    let inside_tol = format!(
+        r#"{{"target_vram_gb":24.0,"base_quant_gb":24.00000000001,"lora_gb":0.0,"optimizer_gb":0.0,"activations_gb":0.0,"lora_rank":8,"lora_alpha":16.0,"learning_rate":0.001,"warmup_ratio":0.1,"seed":7,"dataset_sha256":"{VALID_SHA}","frozen_base_bit_exact":true}}"#
     );
-    assert!(!verify_finetune_recipe(&small_over).passed);
+    assert!(verify_finetune_recipe(&inside_tol).passed);
+
+    let outside_tol = format!(
+        r#"{{"target_vram_gb":24.0,"base_quant_gb":24.0000000001,"lora_gb":0.0,"optimizer_gb":0.0,"activations_gb":0.0,"lora_rank":8,"lora_alpha":16.0,"learning_rate":0.001,"warmup_ratio":0.1,"seed":7,"dataset_sha256":"{VALID_SHA}","frozen_base_bit_exact":true}}"#
+    );
+    assert!(!verify_finetune_recipe(&outside_tol).passed);
+
+    // Duplicate YAML key must fail schema parse
+    let dup_key = format!("target_vram_gb: 24.0\n{}", valid_yaml());
+    assert!(!verify_finetune_recipe(&dup_key).passed);
 
     // Sum overflow to +inf
     let inf_sum = valid_yaml()
@@ -301,6 +311,7 @@ fn lint_wires_finetune_recipe_verifier_live() {
         "finetune_recipe",
         "finetune recipe",
         "finetune\u{2010}recipe",
+        "fin\u{0435}tune-recipe",
     ] {
         let raw = format!("metadata:\n  kind: \"{lookalike}\"\n");
         assert!(
