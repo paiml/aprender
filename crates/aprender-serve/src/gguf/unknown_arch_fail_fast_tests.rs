@@ -1,4 +1,6 @@
-use super::{Activation, ArchConstraints, GGUFConfig, MlpType, NormType, PositionalEncoding};
+use super::{
+    Activation, ArchConstraints, GGUFConfig, MlpType, NormType, PositionalEncoding, WeightLayout,
+};
 use crate::error::RealizarError;
 use crate::gguf::{GGUFHeader, GGUFModel, GGUFTransformer, GGUFValue};
 use std::collections::{BTreeSet, HashMap};
@@ -256,6 +258,154 @@ fn extract_yaml_arch_names(text: &str) -> Vec<String> {
         }
     }
     names
+}
+
+fn parse_norm(s: &str) -> NormType {
+    match s {
+        "LayerNorm" => NormType::LayerNorm,
+        "RmsNorm" => NormType::RmsNorm,
+        other => panic!("unknown norm_type in YAML: {other:?}"),
+    }
+}
+
+fn parse_act(s: &str) -> Activation {
+    match s {
+        "Gelu" => Activation::Gelu,
+        "Silu" => Activation::Silu,
+        other => panic!("unknown activation in YAML: {other:?}"),
+    }
+}
+
+fn parse_pos(s: &str) -> PositionalEncoding {
+    match s {
+        "Absolute" => PositionalEncoding::Absolute,
+        "Rope" => PositionalEncoding::Rope,
+        "Alibi" => PositionalEncoding::Alibi,
+        "None" => PositionalEncoding::None,
+        "Relative" => PositionalEncoding::Relative,
+        other => panic!("unknown positional_encoding in YAML: {other:?}"),
+    }
+}
+
+fn parse_mlp(s: &str) -> MlpType {
+    match s {
+        "GeluMlp" => MlpType::GeluMlp,
+        "SwiGlu" => MlpType::SwiGlu,
+        "GatedMlp" => MlpType::GatedMlp,
+        other => panic!("unknown mlp_type in YAML: {other:?}"),
+    }
+}
+
+fn parse_layout(s: &str) -> WeightLayout {
+    match s {
+        "Linear" => WeightLayout::Linear,
+        "Conv1D" => WeightLayout::Conv1D,
+        other => panic!("unknown weight_layout in YAML: {other:?}"),
+    }
+}
+
+struct YamlArchRow {
+    names: Vec<String>,
+    fields: HashMap<String, String>,
+}
+
+fn apply_yaml_row_line(rows: &mut Vec<YamlArchRow>, in_aliases: &mut bool, line: &str) {
+    if let Some(name) = line
+        .strip_prefix("  ")
+        .filter(|r| !r.starts_with(' '))
+        .and_then(|r| r.strip_suffix(':'))
+    {
+        *in_aliases = false;
+        rows.push(YamlArchRow {
+            names: vec![name.to_string()],
+            fields: HashMap::new(),
+        });
+        return;
+    }
+    let Some(cur) = rows.last_mut() else {
+        return;
+    };
+    let trimmed = line.trim();
+    if trimmed == "aliases:" {
+        *in_aliases = true;
+    } else if *in_aliases && trimmed.starts_with("- ") {
+        let alias = trimmed[2..].trim().trim_matches(['\'', '"']).to_string();
+        cur.names.push(alias);
+    } else if let Some((k, v)) = trimmed.split_once(':') {
+        *in_aliases = false;
+        cur.fields
+            .insert(k.trim().to_string(), v.trim().to_string());
+    }
+}
+
+fn parse_yaml_arch_rows(text: &str) -> Vec<YamlArchRow> {
+    let mut rows = Vec::new();
+    let mut in_aliases = false;
+    for line in yaml_arch_section(text) {
+        apply_yaml_row_line(&mut rows, &mut in_aliases, line);
+    }
+    rows
+}
+
+fn assert_row_matches(name: &str, f: &HashMap<String, String>) {
+    let c = ArchConstraints::try_from_architecture(name)
+        .unwrap_or_else(|| panic!("KNOWN_GGUF_ARCHS entry {name:?} returned None"));
+    let cfg = GGUFConfig::from_gguf(&synthetic_model(name))
+        .unwrap_or_else(|e| panic!("from_gguf failed for {name:?}: {e}"));
+    assert_eq!(cfg.architecture, name);
+    assert_eq!(c.norm_type, parse_norm(&f["norm_type"]), "{name} norm");
+    assert_eq!(c.activation, parse_act(&f["activation"]), "{name} act");
+    assert_eq!(
+        c.positional_encoding,
+        parse_pos(&f["positional_encoding"]),
+        "{name} pos"
+    );
+    assert_eq!(c.mlp_type, parse_mlp(&f["mlp_type"]), "{name} mlp");
+    assert_eq!(
+        c.weight_layout,
+        parse_layout(&f["weight_layout"]),
+        "{name} layout"
+    );
+    assert_eq!(c.has_bias, f["has_bias"] == "true", "{name} has_bias");
+    assert_eq!(
+        c.tied_embeddings,
+        f["tied_embeddings"] == "true",
+        "{name} tied_embeddings"
+    );
+    assert_eq!(
+        c.has_qk_norm,
+        f["has_qk_norm"] == "true",
+        "{name} has_qk_norm"
+    );
+    let expect_moe = f.get("is_moe").is_some_and(|v| v == "true");
+    assert_eq!(c.is_moe, expect_moe, "{name} is_moe");
+    let expect_eps: f32 = f["default_eps"].parse().expect("parse default_eps");
+    assert!(
+        (c.default_eps - expect_eps).abs() < 1e-12,
+        "{name} default_eps"
+    );
+    assert!((cfg.eps - expect_eps).abs() < 1e-12, "{name} cfg.eps");
+}
+
+#[test]
+fn every_registered_arch_and_alias_matches_all_ten_yaml_constraint_fields() {
+    let yaml_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../contracts/arch-constraints-v1.yaml");
+    assert!(yaml_path.exists(), "missing {}", yaml_path.display());
+    let text = std::fs::read_to_string(&yaml_path).expect("read arch-constraints-v1.yaml");
+    let rows = parse_yaml_arch_rows(&text);
+    let mut checked = 0usize;
+    for row in &rows {
+        for name in &row.names {
+            assert_row_matches(name, &row.fields);
+            checked += 1;
+        }
+    }
+    assert_eq!(
+        checked,
+        crate::gguf::arch_registry::KNOWN_GGUF_ARCHS.len(),
+        "every KNOWN_GGUF_ARCHS entry must be verified against YAML"
+    );
 }
 
 #[test]
