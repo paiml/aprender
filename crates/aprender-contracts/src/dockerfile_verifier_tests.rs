@@ -74,6 +74,8 @@ fn rejects_missing_or_root_final_user() {
         format!("FROM debian@sha256:{PIN}\nUSER root\n"),
         format!("FROM debian@sha256:{PIN}\nUSER ROOT:0\n"),
         format!("FROM debian@sha256:{PIN}\nUSER 0\n"),
+        format!("FROM debian@sha256:{PIN}\nUSER 00\n"),
+        format!("FROM debian@sha256:{PIN}\nUSER 0000:1000\n"),
         format!("FROM debian@sha256:{PIN}\nUSER 0:1000\n"),
         format!("FROM debian@sha256:{PIN}\nUSER app\nUSER root\n"),
         format!("FROM debian@sha256:{PIN} AS a\nUSER app\nFROM a\n"),
@@ -155,14 +157,19 @@ fn rejects_pipe_to_shell_secrets_and_nondeterministic_apt() {
             "expected --no-install-recommends violation for {bad_apt}: {no_rec:?}"
         );
     }
-    let no_clean = verify_dockerfile(&format!(
-        "FROM debian@sha256:{PIN}\nRUN apt-get install -y --no-install-recommends jq\nUSER app\n"
-    ));
-    assert!(
-        !no_clean.passed
-            && no_clean
-                .violations
-                .contains(&"RUN apt-get install missing /var/lib/apt/lists cleanup".to_string()),
-        "{no_clean:?}"
-    );
+    for no_clean_cmd in [
+        "apt-get install -y --no-install-recommends jq",
+        "apt-get install -y --no-install-recommends jq && ls /var/lib/apt/lists",
+    ] {
+        let no_clean = verify_dockerfile(&format!(
+            "FROM debian@sha256:{PIN}\nRUN {no_clean_cmd}\nUSER app\n"
+        ));
+        assert!(
+            !no_clean.passed
+                && no_clean.violations.contains(
+                    &"RUN apt-get install missing /var/lib/apt/lists cleanup".to_string()
+                ),
+            "expected apt list cleanup violation for {no_clean_cmd}: {no_clean:?}"
+        );
+    }
 }

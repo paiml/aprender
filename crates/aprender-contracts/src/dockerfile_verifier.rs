@@ -41,7 +41,7 @@ fn has_valid_sha256_pin(image: &str) -> bool {
 
 fn is_root_or_unpinned_user(spec: &str) -> bool {
     let u = spec.split(':').next().unwrap_or("").trim();
-    u.is_empty() || u.eq_ignore_ascii_case("root") || u == "0" || u.contains('$')
+    u.is_empty() || u.eq_ignore_ascii_case("root") || u.parse::<u32>() == Ok(0) || u.contains('$')
 }
 
 fn is_shell_tok(t: &str) -> bool {
@@ -57,16 +57,13 @@ fn has_remote_shell_exec(lo: &str) -> bool {
     pipe || sub
 }
 
-fn has_apt_install(lo: &str) -> bool {
-    let mut saw_apt = false;
+#[rustfmt::skip]
+fn has_cmd_pair(lo: &str, heads: &[&str], needle: &str, substr: bool) -> bool {
+    let mut armed = false;
     for tok in lo.split_whitespace() {
-        if matches!(tok, "&&" | "||" | ";") {
-            saw_apt = false;
-        } else if matches!(tok, "apt" | "apt-get") {
-            saw_apt = true;
-        } else if saw_apt && tok == "install" {
-            return true;
-        }
+        if matches!(tok, "&&" | "||" | ";") { armed = false; }
+        else if heads.contains(&tok) { armed = true; }
+        else if armed && (if substr { tok.contains(needle) } else { tok == needle }) { return true; }
     }
     false
 }
@@ -111,11 +108,11 @@ fn check_run(rest: &str, out: &mut Vec<String>) {
     if has_remote_shell_exec(&lo) {
         out.push("RUN pipes curl/wget directly to shell".to_string());
     }
-    if has_apt_install(&lo) {
+    if has_cmd_pair(&lo, &["apt", "apt-get"], "install", false) {
         if !lo.contains("--no-install-recommends") {
             out.push("RUN apt-get install missing --no-install-recommends".to_string());
         }
-        if !lo.contains("/var/lib/apt/lists") {
+        if !has_cmd_pair(&lo, &["rm"], "/var/lib/apt/lists", true) {
             out.push("RUN apt-get install missing /var/lib/apt/lists cleanup".to_string());
         }
     }
