@@ -246,4 +246,65 @@ fn umd08_refuse_gguf_path_fail_closed_all_features() {
             .exit_code_value(),
         6
     );
+
+    // GGUF magic in a non-.gguf filename (kills `prefix == b"GGUF" || is_gguf_ext` -> `is_gguf_ext`)
+    let magic_bin = dir.path().join("x.bin");
+    std::fs::write(&magic_bin, minimal_gguf("qwen4exp", None)).expect("write x.bin");
+    let magic_err = super::model_kind_gate::refuse_gguf_path(&magic_bin, "rerank").unwrap_err();
+    assert_eq!(magic_err.exit_code_value(), 6, "got: {magic_err}");
+    assert!(
+        magic_err.to_string().contains("NOT_SUPPORTED"),
+        "got: {magic_err}"
+    );
+}
+
+#[cfg(not(feature = "inference"))]
+#[test]
+fn umd08_stub_refuses_gguf_magic_on_non_gguf_extension() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let magic_apr = dir.path().join("cross.apr");
+    std::fs::write(&magic_apr, minimal_gguf("qwen4exp", None)).expect("write cross.apr");
+    let err = super::model_kind_gate::refuse_gguf_path(&magic_apr, "rerank").unwrap_err();
+    assert_eq!(err.exit_code_value(), 6, "got: {err}");
+    assert!(err.to_string().contains("NOT_SUPPORTED"), "got: {err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn umd08_refuse_gguf_path_unreadable_chmod_000_fail_closed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let unreadable_gguf = dir.path().join("x.gguf");
+    let unreadable_apr = dir.path().join("x.apr");
+    std::fs::write(&unreadable_gguf, minimal_gguf("qwen4exp", None)).expect("write x.gguf");
+    std::fs::write(&unreadable_apr, b"APR2data").expect("write x.apr");
+    std::fs::set_permissions(&unreadable_gguf, std::fs::Permissions::from_mode(0o000))
+        .expect("chmod 000 x.gguf");
+    std::fs::set_permissions(&unreadable_apr, std::fs::Permissions::from_mode(0o000))
+        .expect("chmod 000 x.apr");
+
+    // Skip cleanly if running as root (UID 0 bypasses mode 000).
+    if std::fs::File::open(&unreadable_gguf).is_ok() {
+        let _ = std::fs::set_permissions(&unreadable_gguf, std::fs::Permissions::from_mode(0o644));
+        let _ = std::fs::set_permissions(&unreadable_apr, std::fs::Permissions::from_mode(0o644));
+        return;
+    }
+
+    let err_gguf =
+        super::model_kind_gate::refuse_gguf_path(&unreadable_gguf, "rerank").unwrap_err();
+    let err_apr = super::model_kind_gate::refuse_gguf_path(&unreadable_apr, "rerank").unwrap_err();
+    let _ = std::fs::set_permissions(&unreadable_gguf, std::fs::Permissions::from_mode(0o644));
+    let _ = std::fs::set_permissions(&unreadable_apr, std::fs::Permissions::from_mode(0o644));
+
+    assert_eq!(err_gguf.exit_code_value(), 6, "got: {err_gguf}");
+    assert!(
+        err_gguf.to_string().contains("NOT_SUPPORTED"),
+        "got: {err_gguf}"
+    );
+    assert_eq!(err_apr.exit_code_value(), 6, "got: {err_apr}");
+    assert!(
+        err_apr.to_string().contains("NOT_SUPPORTED"),
+        "got: {err_apr}"
+    );
 }

@@ -1,0 +1,80 @@
+//! Integration test exercising `apr rerank` -> `model_kind_gate_stub::refuse_gguf_path`
+//! under `--no-default-features` (and `model_kind_gate::refuse_gguf_path` under default features).
+use clap::Parser as _;
+
+fn run_rerank(path: &std::path::Path) -> apr_cli::CliError {
+    let p = path.to_string_lossy().into_owned();
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            let cli = apr_cli::Cli::try_parse_from(["apr", "rerank", &p, "--query", "q"])
+                .expect("parse rerank");
+            apr_cli::execute_command(&cli).unwrap_err()
+        })
+        .expect("spawn")
+        .join()
+        .expect("join")
+}
+
+fn minimal_gguf_bytes(arch: &str) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"GGUF");
+    buf.extend_from_slice(&3u32.to_le_bytes());
+    buf.extend_from_slice(&0u64.to_le_bytes());
+    buf.extend_from_slice(&1u64.to_le_bytes());
+    let key = b"general.architecture";
+    buf.extend_from_slice(&(key.len() as u64).to_le_bytes());
+    buf.extend_from_slice(key);
+    buf.extend_from_slice(&8u32.to_le_bytes());
+    buf.extend_from_slice(&(arch.len() as u64).to_le_bytes());
+    buf.extend_from_slice(arch.as_bytes());
+    buf
+}
+
+#[test]
+fn umd08_rerank_refuses_gguf_magic_on_non_gguf_filename() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let magic_bin = dir.path().join("x.bin");
+    std::fs::write(&magic_bin, minimal_gguf_bytes("qwen4exp")).expect("write x.bin");
+    let err = run_rerank(&magic_bin);
+    assert_eq!(err.exit_code_value(), 6, "got: {err}");
+    assert!(err.to_string().contains("NOT_SUPPORTED"), "got: {err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn umd08_rerank_refuses_chmod_000_unreadable_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let unreadable_gguf = dir.path().join("x.gguf");
+    let unreadable_apr = dir.path().join("x.apr");
+    std::fs::write(&unreadable_gguf, minimal_gguf_bytes("qwen4exp")).expect("write x.gguf");
+    std::fs::write(&unreadable_apr, b"APR2data").expect("write x.apr");
+    std::fs::set_permissions(&unreadable_gguf, std::fs::Permissions::from_mode(0o000))
+        .expect("chmod 000");
+    std::fs::set_permissions(&unreadable_apr, std::fs::Permissions::from_mode(0o000))
+        .expect("chmod 000");
+
+    if std::fs::File::open(&unreadable_gguf).is_ok() {
+        let _ = std::fs::set_permissions(&unreadable_gguf, std::fs::Permissions::from_mode(0o644));
+        let _ = std::fs::set_permissions(&unreadable_apr, std::fs::Permissions::from_mode(0o644));
+        return;
+    }
+
+    let err_gguf = run_rerank(&unreadable_gguf);
+    let err_apr = run_rerank(&unreadable_apr);
+    let _ = std::fs::set_permissions(&unreadable_gguf, std::fs::Permissions::from_mode(0o644));
+    let _ = std::fs::set_permissions(&unreadable_apr, std::fs::Permissions::from_mode(0o644));
+
+    assert_eq!(err_gguf.exit_code_value(), 6, "got: {err_gguf}");
+    assert!(
+        err_gguf.to_string().contains("NOT_SUPPORTED"),
+        "got: {err_gguf}"
+    );
+    assert_eq!(err_apr.exit_code_value(), 6, "got: {err_apr}");
+    assert!(
+        err_apr.to_string().contains("NOT_SUPPORTED"),
+        "got: {err_apr}"
+    );
+}
