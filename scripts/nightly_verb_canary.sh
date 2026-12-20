@@ -2,7 +2,7 @@
 # nightly_verb_canary.sh — Zero-Python 3-host nightly exhaustive verb canary (F-UMD-06 / CAN-02)
 set -euo pipefail
 
-HOST=""; MODEL=""; PROBE_35B=""; OUT_DIR="${TMPDIR:-/mnt/nvme-raid0/tmp}/canary-out"
+HOST=""; MODEL=""; PROBE_35B=""; OUT_DIR="${TMPDIR:-/var/tmp}/canary-out"
 APR_BIN="${APR_BIN:-apr}"; SCOPE_MODE="${CANARY_SCOPE_MODE:-systemd}"
 SYSTEMD_RUN_BIN="${CANARY_SYSTEMD_RUN_BIN:-systemd-run}"
 
@@ -25,7 +25,7 @@ case "$HOST" in
   *) echo "ERROR: --host must be jetson|gpu-ada|lambda-labs|gx10 (got '$HOST')" >&2; exit 2 ;;
 esac
 case "$OUT_DIR" in ""|*..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; esac
-SCRATCH_ROOT="${CANARY_SCRATCH_ROOT:-${TMPDIR:-/mnt/nvme-raid0/tmp}}"
+SCRATCH_ROOT="${CANARY_SCRATCH_ROOT:-${TMPDIR:-/var/tmp}}"
 case "$SCRATCH_ROOT" in ""|*..*) echo "ERROR: invalid scratch root" >&2; exit 2 ;; esac
 install -d "$OUT_DIR" "$SCRATCH_ROOT"
 SCRATCH_DIR="$(mktemp -d "$SCRATCH_ROOT/canary-${HOST}-XXXXXX")"

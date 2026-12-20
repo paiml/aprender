@@ -3,7 +3,7 @@ use std::process::Command;
 
 const SETUP: &str = r#"
 set -euo pipefail
-WR="${TMPDIR:-/mnt/nvme-raid0/tmp}"; install -d "$WR"
+WR="${TMPDIR:-/var/tmp}"; install -d "$WR"
 W="$(mktemp -d "$WR/canary-test-XXXXXX")"
 cleanup() { [ -n "${W:-}" ] && [ "$W" != "/" ] && [ -d "$W" ] && { find "$W" -mindepth 1 -delete 2>/dev/null || true; rmdir "$W" 2>/dev/null || true; }; }
 trap cleanup EXIT
@@ -280,7 +280,7 @@ fn nightly_verb_canary_workflow_wiring() {
         "; exit 0",
         "if: false",
         "yoga",
-        "/home/noah",
+        "/home/",
         "lambda-labs",
     ] {
         assert!(
