@@ -209,6 +209,42 @@ fn fails_closed_on_bom_parser_directives_heredocs_and_onbuild() {
             vec![ws_v],
         ),
         (
+            "FROM scratch\n# comment\u{200C}zwnj\nUSER 1000\n".to_string(),
+            vec![ws_v],
+        ),
+        (
+            "FROM scratch\n# comment\u{200D}zwj\nUSER 1000\n".to_string(),
+            vec![ws_v],
+        ),
+        (
+            "FROM scratch\n# comment\u{2060}wj\nUSER 1000\n".to_string(),
+            vec![ws_v],
+        ),
+        (
+            "FROM scratch\nRUN echo \u{FEFF}mid\nUSER 1000\n".to_string(),
+            vec![ws_v],
+        ),
+        (
+            "# SYNTAX=docker/dockerfile:1\nFROM scratch\nUSER 1000\n".to_string(),
+            vec!["parser directive (# escape=/syntax=/check=) not permitted"],
+        ),
+        (
+            "# Escape=`\nFROM scratch\nUSER 1000\n".to_string(),
+            vec!["parser directive (# escape=/syntax=/check=) not permitted"],
+        ),
+        (
+            "# CHECK=skip=all\nFROM scratch\nUSER 1000\n".to_string(),
+            vec!["parser directive (# escape=/syntax=/check=) not permitted"],
+        ),
+        (
+            format!("FROM debian:12@sha256:{SHA}0\nUSER 1000\n"),
+            vec!["unpinned FROM image `debian:12@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0` (require literal @sha256:<64hex>)"],
+        ),
+        (
+            "FROM scratch\nUSER 1000\rUSER 0\n".to_string(),
+            vec!["final stage missing numeric non-root USER (1..=65534)"],
+        ),
+        (
             "FROM scratch\nRUN echo \u{0000}\nUSER 1000\n".to_string(),
             vec![ws_v],
         ),
@@ -229,4 +265,14 @@ fn fails_closed_on_bom_parser_directives_heredocs_and_onbuild() {
         assert!(!r.passed, "{df}");
         assert_eq!(r.violations, expected, "{df}");
     }
+
+    // Valid CRLF + tab-indented USER + legal non-ASCII UTF-8 (é, ç, —) must pass.
+    let crlf_utf8 = format!(
+        "# café — façade\r\nFROM debian:12@sha256:{SHA}\r\nLABEL desc=\"café — façade\"\r\nENV NOTE=français\r\n\tUSER\t1000:1000\r\n"
+    );
+    let r_crlf = verify_dockerfile(&crlf_utf8);
+    assert!(
+        r_crlf.passed && r_crlf.violations.is_empty(),
+        "valid CRLF+tab+UTF-8 Dockerfile must pass: {r_crlf:?}"
+    );
 }
