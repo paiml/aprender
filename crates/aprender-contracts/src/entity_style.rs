@@ -53,11 +53,12 @@ pub enum EntityStyle {
     Dataset,
     ModelCard,
     Readme,
+    Makefile,
 }
 
 impl EntityStyle {
-    /// All 8 built-in entity styles in canonical order.
-    pub const ALL: [Self; 8] = [
+    /// All 9 built-in entity styles in canonical order.
+    pub const ALL: [Self; 9] = [
         Self::Kernel,
         Self::Dockerfile,
         Self::Cli,
@@ -66,6 +67,7 @@ impl EntityStyle {
         Self::Dataset,
         Self::ModelCard,
         Self::Readme,
+        Self::Makefile,
     ];
 
     /// Canonical kebab-case identifier used in `metadata.kind` and `pv init --style`.
@@ -80,6 +82,7 @@ impl EntityStyle {
             Self::Dataset => "dataset",
             Self::ModelCard => "model-card",
             Self::Readme => "readme",
+            Self::Makefile => "makefile",
         }
     }
 
@@ -111,6 +114,7 @@ impl EntityStyle {
                 "falsification_tests",
             ],
             Self::Readme => &["metadata", "entity", "equations", "falsification_tests"],
+            Self::Makefile => &["metadata", "targets", "shell_policy", "falsification_tests"],
         }
     }
 
@@ -134,6 +138,7 @@ impl EntityStyle {
             "dataset" => Some(Self::Dataset),
             "model-card" => Some(Self::ModelCard),
             "readme" => Some(Self::Readme),
+            "makefile" => Some(Self::Makefile),
             _ => None,
         }
     }
