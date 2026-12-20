@@ -245,11 +245,14 @@ fn check_run_backend_wires_case_insensitive_rocm_and_hip_fail_closed() {
     // AND production check_run_backend delegate cleanly and read the env var (exiting 4 InvalidInput
     // even if the host has Ready HIP OR a broken APR_REGISTRY_FIXTURE).
     std::env::set_var("APR_AMD_GCN_ARCH", "gfx9/../evil");
-    let env_err = crate::check_run_backend_with_registry(Some("rocm"), Ok(&radv_only))
+    let mut sink = Vec::new();
+    let env_err = crate::check_run_backend_with_registry(Some("rocm"), Ok(&radv_only), &mut sink)
         .expect_err("malformed APR_AMD_GCN_ARCH must fail with exit 4");
     assert_eq!(env_err.exit_code_value(), 4);
-    let env_reg_err = crate::check_run_backend_with_registry(Some("rocm"), Err("bad".into()))
-        .expect_err("malformed APR_AMD_GCN_ARCH must fail with exit 4 even if registry errs");
+    assert!(env_err.to_string().contains("invalid AMD gcnArchName"));
+    let env_reg_err =
+        crate::check_run_backend_with_registry(Some("rocm"), Err("bad".into()), &mut sink)
+            .expect_err("malformed APR_AMD_GCN_ARCH must fail with exit 4 even if registry errs");
     assert_eq!(env_reg_err.exit_code_value(), 4);
     let prod_err = crate::check_run_backend(Some("rocm"))
         .expect_err("production check_run_backend must delegate cleanly");
@@ -257,33 +260,36 @@ fn check_run_backend_wires_case_insensitive_rocm_and_hip_fail_closed() {
     std::env::remove_var("APR_AMD_GCN_ARCH");
     assert!(crate::check_run_backend(Some("cpu")).is_ok());
 
-    // Assert resolve_run_backend_banner return strings (kills b != "cpu" -> == / true / false / delete eprintln).
-    assert_eq!(
-        crate::resolve_run_backend_banner(Some("wgpu"), Ok(&radv_only)).expect("wgpu banner"),
-        Some("Backend override: wgpu".to_string())
-    );
-    assert_eq!(
-        crate::resolve_run_backend_banner(Some("cpu"), Ok(&radv_only)).expect("cpu banner"),
-        None
-    );
-    assert_eq!(
-        crate::resolve_run_backend_banner(None, Ok(&radv_only)).expect("none banner"),
-        None
-    );
-    let rocm_banner = crate::resolve_run_backend_banner(Some("rocm"), Ok(&both_ready))
-        .expect("rocm banner")
-        .expect("rocm must produce banner");
-    assert!(rocm_banner.starts_with("Backend override: rocm (RocmHipNative"));
-
-    // Injected registry with HIP unavailable: all case variants of rocm/hip fail closed with exit 14,
-    // independent of the host's real hardware or APR_REGISTRY_FIXTURE.
+    // Injected registry with HIP unavailable: all case variants of rocm/hip fail closed with exit 14.
     for flag in ["rocm", "ROCM", "hip", "HIP"] {
-        let e = crate::check_run_backend_with_registry(Some(flag), Ok(&radv_only))
+        sink.clear();
+        let e = crate::check_run_backend_with_registry(Some(flag), Ok(&radv_only), &mut sink)
             .expect_err("explicit --backend rocm|hip without Ready HIP must fail closed");
         assert_eq!(e.exit_code_value(), 14, "--backend {flag}");
+        assert!(sink.is_empty());
     }
-    // Injected registry with Ready HIP succeeds cleanly for rocm/hip.
-    assert!(crate::check_run_backend_with_registry(Some("rocm"), Ok(&both_ready)).is_ok());
-    assert!(crate::check_run_backend_with_registry(Some("cpu"), Ok(&radv_only)).is_ok());
-    assert!(crate::check_run_backend_with_registry(None, Ok(&radv_only)).is_ok());
+
+    // Observe exact emitted banner bytes via &mut Vec<u8> (kills writeln! deletion, b != "cpu" -> ==/true/false, and suffix mutants).
+    let mut rocm_out = Vec::new();
+    crate::check_run_backend_with_registry(Some("rocm"), Ok(&both_ready), &mut rocm_out)
+        .expect("rocm with Ready HIP");
+    assert_eq!(
+        String::from_utf8(rocm_out).expect("utf8"),
+        "Backend override: rocm (RocmHipNative { arch: Rdna3Gfx11, wavefront_size: 32, device_name: \"RX 7700S\" })\n"
+    );
+    let mut wgpu_out = Vec::new();
+    crate::check_run_backend_with_registry(Some("wgpu"), Ok(&radv_only), &mut wgpu_out)
+        .expect("wgpu banner");
+    assert_eq!(
+        String::from_utf8(wgpu_out).expect("utf8"),
+        "Backend override: wgpu\n"
+    );
+    let mut cpu_out = Vec::new();
+    crate::check_run_backend_with_registry(Some("cpu"), Ok(&radv_only), &mut cpu_out)
+        .expect("cpu banner");
+    assert!(cpu_out.is_empty());
+    let mut none_out = Vec::new();
+    crate::check_run_backend_with_registry(None, Ok(&radv_only), &mut none_out)
+        .expect("none banner");
+    assert!(none_out.is_empty());
 }
