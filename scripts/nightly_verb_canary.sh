@@ -2,7 +2,6 @@
 # nightly_verb_canary.sh — Zero-Python 3-host nightly exhaustive verb canary (F-UMD-06 / CAN-02)
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOST=""; MODEL=""; PROBE_35B=""; OUT_DIR="${TMPDIR:-/mnt/nvme-raid0/tmp}/canary-out"
 APR_BIN="${APR_BIN:-apr}"; SCOPE_MODE="${CANARY_SCOPE_MODE:-systemd}"
 SYSTEMD_RUN_BIN="${CANARY_SYSTEMD_RUN_BIN:-systemd-run}"
@@ -13,7 +12,7 @@ now_ms() { if [ -n "${CANARY_NOW_MS_CMD:-}" ]; then bash -c "$CANARY_NOW_MS_CMD"
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --self-test) exec bash "$(dirname "$SCRIPT_DIR")/tests/nightly_verb_canary_test.sh" ;;
+    --self-test) echo "Use cargo test -p apr-cli --test nightly_verb_canary_tests for full 18-trap suite" >&2; exec cargo test -p apr-cli --test nightly_verb_canary_tests -- --nocapture ;;
     --host) HOST="$2"; shift 2 ;; --model) MODEL="$2"; shift 2 ;;
     --probe-35b) PROBE_35B="$2"; shift 2 ;; --out) OUT_DIR="$2"; shift 2 ;;
     *) echo "ERROR: unknown arg: $1" >&2; exit 2 ;;

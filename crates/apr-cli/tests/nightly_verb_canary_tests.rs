@@ -1,11 +1,20 @@
-#!/usr/bin/env bash
-# nightly_verb_canary_test.sh — Full boundary & mutation test suite for nightly_verb_canary.sh (CAN-02a)
-set -euo pipefail
+use std::path::PathBuf;
+use std::process::Command;
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CANARY="$ROOT/scripts/nightly_verb_canary.sh"
-WR="${TMPDIR:-/mnt/nvme-raid0/tmp}"
-install -d "$WR"
+#[test]
+fn nightly_verb_canary_18_traps_and_boundaries() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let canary = root.join("scripts/nightly_verb_canary.sh");
+    assert!(canary.is_file(), "missing {}", canary.display());
+
+    let script = r#"
+set -euo pipefail
+WR="${TMPDIR:-/mnt/nvme-raid0/tmp}"; install -d "$WR"
 W="$(mktemp -d "$WR/canary-test-XXXXXX")"
 cleanup() { [ -n "${W:-}" ] && [ "$W" != "/" ] && [ -d "$W" ] && { find "$W" -mindepth 1 -delete 2>/dev/null || true; rmdir "$W" 2>/dev/null || true; }; }
 trap cleanup EXIT
@@ -49,7 +58,6 @@ assert_fail_rc1() {
   TRAPS=$((TRAPS + 1))
 }
 
-# 1-17: Every failure branch & boundary trap with exact rc=1 + reason assertion
 assert_fail_rc1 "0-verb" "VACUOUS_SURFACE" env FAKE_EMPTY_SURFACE=1 bash "$CANARY" --host jetson --out "$OUT"
 printf 'oom_kill 1\n' > "$W/me"
 assert_fail_rc1 "oom-cgroup" "OOM_KILLED" env CANARY_CGROUP_EVENTS="$W/me" bash "$CANARY" --host jetson --out "$OUT"
@@ -72,7 +80,6 @@ SC="$(cat "$TRACE")"; if [ -z "$SC" ] || [ -d "$SC" ]; then echo "HARNESS_BROKEN
 assert_fail_rc1 "unreach-host" "UNREACHABLE_HOST" env CANARY_HOST_CHECK_CMD=false bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc1 "disk-delta-51mb" "DISK_DELTA_EXCEEDED" env CANARY_DISK_FREE_KB_CMD="if [ -f '$W/d51' ]; then echo 996352; else : > '$W/d51'; echo 1048576; fi" bash "$CANARY" --host jetson --out "$OUT"
 
-# Positive boundary controls: 99ms PASS, 10% disk PASS, 50MB delta PASS, not_measured=0 & sha256
 "${BE[@]}" CANARY_DISK_FREE_PCT=10 \
   CANARY_DISK_FREE_KB_CMD="if [ -f '$W/d50' ]; then echo 997376; else : > '$W/d50'; echo 1048576; fi" \
   CANARY_NOW_MS_CMD="n=\$(cat '$W/t99' 2>/dev/null || echo 0); echo \$((n+1)) > '$W/t99'; echo \$(( (n % 2) * 99 ))" \
@@ -80,18 +87,15 @@ assert_fail_rc1 "disk-delta-51mb" "DISK_DELTA_EXCEEDED" env CANARY_DISK_FREE_KB_
 if ! grep -q '"not_measured":0' "$OUT/canary-jetson.json"; then echo "HARNESS_BROKEN: expected not_measured:0" >&2; exit 1; fi
 if ! sha256sum -c "$OUT/canary-jetson.json.sha256" >/dev/null; then echo "HARNESS_BROKEN: bad sha256" >&2; exit 1; fi
 
-# Without --probe-35b: not_measured must equal 2
 "${BE[@]}" bash "$CANARY" --host jetson --out "$W/out2" >/dev/null
 if ! grep -q '"not_measured":2' "$W/out2/canary-jetson.json"; then echo "HARNESS_BROKEN: expected not_measured:2" >&2; exit 1; fi
 
-# Real df -Pk | awk fallback (unset CANARY_DISK_FREE_PCT and CANARY_DISK_FREE_KB; deterministic df on PATH)
 install -d "$W/bin"
 printf '#!/usr/bin/env bash\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/mock 2000000 1780000 220000 89%% /"\n' > "$W/bin/df"
 chmod +x "$W/bin/df"
 PATH="$W/bin:$PATH" env APR_BIN="$FA" CANARY_HEAD_SHA=abcdef1 CANARY_SCOPE_MODE=direct CANARY_SCRATCH_ROOT="$W" bash "$CANARY" --host jetson --out "$W/out-df" >/dev/null
 if ! grep -q '"status":"PASS"' "$W/out-df/canary-jetson.json"; then echo "HARNESS_BROKEN: df fallback failed" >&2; exit 1; fi
 
-# Fake systemd-run argv check across all 3 hosts (MemoryMax=6G/20G/96G, MemorySwapMax=0, RuntimeMaxSec=900)
 for pair in "jetson:6G" "lambda-labs:20G" "gx10:96G"; do
   h="${pair%%:*}"; cap="${pair##*:}"; log="$W/sys-${h}.log"
   "${BE[@]}" CANARY_SCOPE_MODE=systemd CANARY_SYSTEMD_RUN_BIN="$FSYS" SYS_ARGV_LOG="$log" bash "$CANARY" --host "$h" --out "$W/out-${h}" >/dev/null
@@ -99,5 +103,24 @@ for pair in "jetson:6G" "lambda-labs:20G" "gx10:96G"; do
     echo "HARNESS_BROKEN: bad systemd-run argv for $h: $(cat "$log")" >&2; exit 1
   fi
 done
-
 echo "SELF-TEST PASS (${TRAPS}/18 traps rejected, all boundaries + systemd-run + df verified)"
+"#;
+
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(script)
+        .env("CANARY", &canary)
+        .output()
+        .expect("spawn bash");
+    assert!(
+        out.status.success(),
+        "selftest failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("SELF-TEST PASS (18/18 traps rejected"),
+        "{stdout}"
+    );
+}
