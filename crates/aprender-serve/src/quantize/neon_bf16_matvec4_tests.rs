@@ -165,7 +165,7 @@ fn qmat_matvec_routes_bf16_through_neon_and_skips_other_dtypes() {
         }
     }
     let exp = ref_bf16_matvec(&w, &x, cols, rows);
-    let qm = QMat::new("test.bf16", 30, &[cols as u64, rows as u64], &w).unwrap();
+    let qm = QMat::new("test.bf16", 30, &[rows as u64, cols as u64], &w).unwrap();
     #[cfg(not(target_arch = "aarch64"))]
     neon_shim::reset_fma_count();
     let got = qm.matvec(&x).unwrap();
@@ -179,7 +179,7 @@ fn qmat_matvec_routes_bf16_through_neon_and_skips_other_dtypes() {
     let f32_bytes: Vec<u8> = (0..rows * cols)
         .flat_map(|i| ((i as f32) * 0.125).to_le_bytes())
         .collect();
-    let qm_f32 = QMat::new("test.f32", 0, &[cols as u64, rows as u64], &f32_bytes).unwrap();
+    let qm_f32 = QMat::new("test.f32", 0, &[rows as u64, cols as u64], &f32_bytes).unwrap();
     #[cfg(not(target_arch = "aarch64"))]
     neon_shim::reset_fma_count();
     let _ = qm_f32.matvec(&x).unwrap();
