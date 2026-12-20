@@ -13,30 +13,28 @@ impl CudaExecutor {
         layer_weights: &ValidatedLayerWeights,
         hidden_dim: u32,
         intermediate_dim: u32,
-        epsilon: f32,
-        res1_ffn_norm_fused: bool,
         skip_debug: bool,
         profiling: bool,
     ) -> Result<(), GpuError> {
-        if !res1_ffn_norm_fused {
-            let timer_rmsnorm2 = if profiling {
-                self.start_brick_id(trueno::BrickId::RmsNorm)
-            } else {
-                None
-            };
-            self.rmsnorm_ptr_into(
-                input_staging,
-                layer_weights.ffn_norm_ptr,
-                layer_weights.ffn_norm_len,
-                hidden_buf1,
-                hidden_dim,
-                epsilon,
-            )?;
-            if profiling {
-                self.stop_brick_id(timer_rmsnorm2, 1);
-            }
-            self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::FfnNorm, layer_idx as u32, hidden_buf1, hidden_dim as usize);
-        }
+        // Phase 6 (pre-FFN RMSNorm) is now executed by `execute_res1_ffn_norm_stage`
+        // at the end of `workspace_attention_residual_phase`, either fused with
+        // `Residual1` (`BatchedFusedResidualRmsNormKernel`, sm_80..sm_99) or via
+        // the separate `residual_add_into` + `rmsnorm_ptr_into` fallback path.
+        //
+        // On entry to `workspace_ffn_phase`:
+        // - `input_staging` holds `residual1 = input + attn_out_proj` (needed for Residual2).
+        // - `hidden_buf1` holds `ffn_normed = rmsnorm(input_staging, ffn_norm_gamma, eps)`.
+        //
+        // Invariants preserved:
+        // - `SaveTensorStage::AttnOut` was dumped before `hidden_buf1` was overwritten.
+        // - `SaveTensorStage::PostAttnResidual` and `SaveTensorStage::FfnNorm` are already dumped.
+        // - `q8_activation_valid` is invalidated below because `hidden_buf1` was just written.
+        // - `FUSION-001` (`self.fused_swiglu_into`) remains inside lines 171..=175.
+        //
+        // Phase 7-10 continue directly from `hidden_buf1` (pre-FFN RMSNorm output) and
+        // `input_staging` (Residual1 sum for Residual2).
+        //
+        //
         // 7+8. FFN gate/up projections + SwiGLU
         // PMAT-027: Invalidate Q8 cache — hidden_buf1 was just written by FFN RMSNorm.
         self.q8_activation_valid = false;

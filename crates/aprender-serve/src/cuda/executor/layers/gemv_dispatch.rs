@@ -275,7 +275,7 @@ impl CudaExecutor {
             epsilon, position, skip_debug, profiling,
         )?;
 
-        // Phase 3-5: Attention + output projection + residual1 (+ fused FFN RMSNorm when eligible)
+        // Phase 3-6: Attention + output projection + residual1 + pre-FFN RMSNorm (fused when eligible)
         let fuse_res1_ffn_norm = self.should_fuse_res1_ffn_norm();
         self.workspace_attention_residual_phase(
             input, &hidden_buf1, &q_buf, &k_buf, &v_buf,
@@ -284,12 +284,12 @@ impl CudaExecutor {
             epsilon, fuse_res1_ffn_norm, skip_debug, profiling,
         )?;
 
-        // Phase 6-10: FFN RMSNorm (skipped when fused above) + gate/up + SwiGLU + down + residual2
+        // Phase 7-10: FFN gate/up + SwiGLU + down + residual2 (pre-FFN RMSNorm done above)
         self.workspace_ffn_phase(
             &hidden_buf1, &hidden_buf2, &input_staging,
             &ffn_gate_buf, &ffn_up_buf, &ffn_act_buf,
             layer_idx, layer_weights, hidden_dim, intermediate_dim,
-            epsilon, fuse_res1_ffn_norm, skip_debug, profiling,
+            skip_debug, profiling,
         )?;
 
         // Prevent Drop from freeing the borrowed memory

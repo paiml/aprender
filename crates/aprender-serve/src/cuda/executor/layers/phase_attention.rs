@@ -112,36 +112,49 @@ impl CudaExecutor {
             self.debug_check_buf(hidden_buf1, "Output proj", layer_idx)?;
         }
 
-        self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::Attention, layer_idx as u32, attn_out_buf, q_dim as usize);
-        self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::AttnOut, layer_idx as u32, hidden_buf1, hidden_dim as usize);
-
-        // 5. First residual (+ fused pre-FFN RMSNorm when eligible, writing both input_staging and hidden_buf1)
-        crate::fused_residual_rmsnorm_plan::run_residual_ffn_norm_phase(
-            self,
-            fuse_res1_ffn_norm,
-            profiling,
-            CudaExecutor::start_brick_id,
-            CudaExecutor::stop_brick_id,
-            CudaExecutor::start_brick_timer,
-            CudaExecutor::stop_brick_timer,
-            |e| {
-                e.batched_fused_residual_rmsnorm_into(
-                    input, hidden_buf1, input_staging, hidden_buf1,
-                    layer_weights.ffn_norm_ptr, layer_weights.ffn_norm_len, hidden_dim, 1, epsilon,
+        struct CudaRes1FfnNorm<'a> {
+            exec: &'a mut CudaExecutor, input: &'a GpuBuffer<f32>, hidden_buf1: &'a GpuBuffer<f32>,
+            attn_out_buf: &'a GpuBuffer<f32>, input_staging: &'a GpuBuffer<f32>,
+            layer_idx: usize, layer_weights: &'a ValidatedLayerWeights,
+            hidden_dim: u32, q_dim: u32, epsilon: f32,
+        }
+        impl crate::fused_residual_rmsnorm_plan::Res1FfnNormOps for CudaRes1FfnNorm<'_> {
+            type BrickTimer = trueno::BrickIdTimer;
+            type NamedTimer = trueno::BrickTimer;
+            type Error = GpuError;
+            fn dump_attention_and_attn_out(&mut self) {
+                use crate::inference_trace::save_tensor_stage::SaveTensorStage::{Attention, AttnOut};
+                self.exec.dump_stage(Attention, self.layer_idx as u32, self.attn_out_buf, self.q_dim as usize);
+                self.exec.dump_stage(AttnOut, self.layer_idx as u32, self.hidden_buf1, self.hidden_dim as usize);
+            }
+            fn dump_post_attn_residual(&mut self) {
+                self.exec.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::PostAttnResidual, self.layer_idx as u32, self.input_staging, self.hidden_dim as usize);
+            }
+            fn dump_ffn_norm(&mut self) {
+                self.exec.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::FfnNorm, self.layer_idx as u32, self.hidden_buf1, self.hidden_dim as usize);
+            }
+            fn debug_check_residual1(&mut self) -> Result<(), GpuError> { self.exec.debug_check_buf(self.input_staging, "Residual1", self.layer_idx) }
+            fn start_rmsnorm_brick(&mut self) -> Option<Self::BrickTimer> { self.exec.start_brick_id(trueno::BrickId::RmsNorm) }
+            fn stop_rmsnorm_brick(&mut self, t: Option<Self::BrickTimer>) { self.exec.stop_brick_id(t, 1); }
+            fn start_residual1_timer(&mut self) -> Option<Self::NamedTimer> { self.exec.start_brick_timer("Residual1") }
+            fn stop_residual1_timer(&mut self, t: Option<Self::NamedTimer>) { self.exec.stop_brick_timer(t, 1); }
+            fn fused_res1_rmsnorm(&mut self) -> Result<(), GpuError> {
+                self.exec.batched_fused_residual_rmsnorm_into(
+                    self.input, self.hidden_buf1, self.input_staging, self.hidden_buf1,
+                    self.layer_weights.ffn_norm_ptr, self.layer_weights.ffn_norm_len, self.hidden_dim, 1, self.epsilon,
                 )
-            },
-            |e| e.residual_add_into(input, hidden_buf1, input_staging, hidden_dim),
-        )?;
-
-        // PAR-058-DEBUG: Check residual1 output (skip during graph capture)
-        if !skip_debug && layer_idx < 4 {
-            self.debug_check_buf(input_staging, "Residual1", layer_idx)?;
+            }
+            fn separate_res1(&mut self) -> Result<(), GpuError> { self.exec.residual_add_into(self.input, self.hidden_buf1, self.input_staging, self.hidden_dim) }
+            fn separate_ffn_norm(&mut self) -> Result<(), GpuError> {
+                self.exec.rmsnorm_ptr_into(self.input_staging, self.layer_weights.ffn_norm_ptr, self.layer_weights.ffn_norm_len, self.hidden_buf1, self.hidden_dim, self.epsilon)
+            }
         }
-
-        self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::PostAttnResidual, layer_idx as u32, input_staging, hidden_dim as usize);
-        if fuse_res1_ffn_norm {
-            self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::FfnNorm, layer_idx as u32, hidden_buf1, hidden_dim as usize);
-        }
-        Ok(())
+        let mut ops = CudaRes1FfnNorm {
+            exec: self, input, hidden_buf1, attn_out_buf, input_staging,
+            layer_idx, layer_weights, hidden_dim, q_dim, epsilon,
+        };
+        crate::fused_residual_rmsnorm_plan::execute_res1_ffn_norm_stage(
+            &mut ops, fuse_res1_ffn_norm, profiling, !skip_debug && layer_idx < 4,
+        )
     }
 }

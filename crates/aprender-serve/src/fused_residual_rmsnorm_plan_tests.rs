@@ -225,88 +225,53 @@ fn decode_fusion_call_sites_preserve_dump_order_skip_duplicate_norm_and_preload(
             "&hidden_buf1, &hidden_buf2, &input_staging,",
             "&ffn_gate_buf, &ffn_up_buf, &ffn_act_buf,",
             "layer_idx, layer_weights, hidden_dim, intermediate_dim,",
-            "epsilon, fuse_res1_ffn_norm, skip_debug, profiling,",
+            "skip_debug, profiling,",
             ")?;",
         ]
     );
 
-    // 2. phase_attention.rs: AttnOut dump precedes fused kernel; exact 9-arg call; FfnNorm follows.
+    // 2. phase_attention.rs: wires CudaRes1FfnNorm into execute_res1_ffn_norm_stage with exact args.
     let attn_src =
         std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/phase_attention.rs"))
             .expect("read phase_attention.rs");
     let attn_start = attn_src
-        .find(
-            "self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::Attention",
-        )
-        .expect("Attention dump present");
+        .find("fn fused_res1_rmsnorm(&mut self)")
+        .expect("fused_res1_rmsnorm present");
     let attn_end = attn_src[attn_start..]
         .find("\n    }\n")
         .expect("phase_attention fn end");
     assert_eq!(
         clean(&attn_src[attn_start..attn_start + attn_end]),
         vec![
-            "self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::Attention, layer_idx as u32, attn_out_buf, q_dim as usize);",
-            "self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::AttnOut, layer_idx as u32, hidden_buf1, hidden_dim as usize);",
-            "crate::fused_residual_rmsnorm_plan::run_residual_ffn_norm_phase(",
-            "self,",
-            "fuse_res1_ffn_norm,",
-            "profiling,",
-            "CudaExecutor::start_brick_id,",
-            "CudaExecutor::stop_brick_id,",
-            "CudaExecutor::start_brick_timer,",
-            "CudaExecutor::stop_brick_timer,",
-            "|e| {",
-            "e.batched_fused_residual_rmsnorm_into(",
-            "input, hidden_buf1, input_staging, hidden_buf1,",
-            "layer_weights.ffn_norm_ptr, layer_weights.ffn_norm_len, hidden_dim, 1, epsilon,",
+            "fn fused_res1_rmsnorm(&mut self) -> Result<(), GpuError> {",
+            "self.exec.batched_fused_residual_rmsnorm_into(",
+            "self.input, self.hidden_buf1, self.input_staging, self.hidden_buf1,",
+            "self.layer_weights.ffn_norm_ptr, self.layer_weights.ffn_norm_len, self.hidden_dim, 1, self.epsilon,",
             ")",
-            "},",
-            "|e| e.residual_add_into(input, hidden_buf1, input_staging, hidden_dim),",
-            ")?;",
-            "if !skip_debug && layer_idx < 4 {",
-            "self.debug_check_buf(input_staging, \"Residual1\", layer_idx)?;",
             "}",
-            "self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::PostAttnResidual, layer_idx as u32, input_staging, hidden_dim as usize);",
-            "if fuse_res1_ffn_norm {",
-            "self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::FfnNorm, layer_idx as u32, hidden_buf1, hidden_dim as usize);",
+            "fn separate_res1(&mut self) -> Result<(), GpuError> { self.exec.residual_add_into(self.input, self.hidden_buf1, self.input_staging, self.hidden_dim) }",
+            "fn separate_ffn_norm(&mut self) -> Result<(), GpuError> {",
+            "self.exec.rmsnorm_ptr_into(self.input_staging, self.layer_weights.ffn_norm_ptr, self.layer_weights.ffn_norm_len, self.hidden_buf1, self.hidden_dim, self.epsilon)",
             "}",
-            "Ok(())",
+            "}",
+            "let mut ops = CudaRes1FfnNorm {",
+            "exec: self, input, hidden_buf1, attn_out_buf, input_staging,",
+            "layer_idx, layer_weights, hidden_dim, q_dim, epsilon,",
+            "};",
+            "crate::fused_residual_rmsnorm_plan::execute_res1_ffn_norm_stage(",
+            "&mut ops, fuse_res1_ffn_norm, profiling, !skip_debug && layer_idx < 4,",
+            ")",
         ]
     );
 
-    // 3. indexed_ffn.rs: skips duplicate rmsnorm_ptr_into when res1_ffn_norm_fused is true.
+    // 3. indexed_ffn.rs: no longer duplicates rmsnorm_ptr_into (handled by execute_res1_ffn_norm_stage).
     let ffn_src =
         std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/indexed_ffn.rs"))
             .expect("read indexed_ffn.rs");
-    let ffn_start = ffn_src
-        .find("if !res1_ffn_norm_fused {")
-        .expect("res1_ffn_norm_fused guard present");
-    let ffn_end = ffn_src[ffn_start..]
-        .find("self.q8_activation_valid = false;")
-        .expect("q8 invalidation present");
-    assert_eq!(
-        clean(&ffn_src[ffn_start..ffn_start + ffn_end]),
-        vec![
-            "if !res1_ffn_norm_fused {",
-            "let timer_rmsnorm2 = if profiling {",
-            "self.start_brick_id(trueno::BrickId::RmsNorm)",
-            "} else {",
-            "None",
-            "};",
-            "self.rmsnorm_ptr_into(",
-            "input_staging,",
-            "layer_weights.ffn_norm_ptr,",
-            "layer_weights.ffn_norm_len,",
-            "hidden_buf1,",
-            "hidden_dim,",
-            "epsilon,",
-            ")?;",
-            "if profiling {",
-            "self.stop_brick_id(timer_rmsnorm2, 1);",
-            "}",
-            "self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::FfnNorm, layer_idx as u32, hidden_buf1, hidden_dim as usize);",
-            "}",
-        ]
+    let ffn_code = clean(&ffn_src).join("\n");
+    assert!(
+        !ffn_code.contains("rmsnorm_ptr_into"),
+        "indexed_ffn.rs must not duplicate rmsnorm_ptr_into now that execute_res1_ffn_norm_stage owns Phase 6"
     );
 
     // 4. modules_utilities.rs: preloads matching cache key before CUDA graph capture.
@@ -341,91 +306,244 @@ fn decode_fusion_call_sites_preserve_dump_order_skip_duplicate_norm_and_preload(
 }
 
 #[test]
-fn run_residual_ffn_norm_phase_dispatches_branch_attributes_profiler_and_propagates_errors() {
-    #[derive(Default)]
-    struct MockCtx {
-        events: Vec<String>,
+fn execute_res1_ffn_norm_stage_cpu_fake_executor_matches_fused_and_separate_end_to_end() {
+    struct CpuFakeWorkspace {
+        input: Vec<f32>,
+        hidden_buf1: Vec<f32>,
+        input_staging: Vec<f32>,
+        gamma: Vec<f32>,
+        eps: f32,
+        attn_out_dump: Option<Vec<f32>>,
+        res1_dump: Option<Vec<f32>>,
+        ffn_norm_dump: Option<Vec<f32>>,
+        events: Vec<&'static str>,
+        fail_on: Option<&'static str>,
     }
 
-    let mut run_case =
-        |fused: bool, profiling: bool, fail: bool| -> (Result<(), &'static str>, Vec<String>) {
-            let mut ctx = MockCtx::default();
-            let res = run_residual_ffn_norm_phase(
-                &mut ctx,
-                fused,
-                profiling,
-                |c, id| {
-                    c.events.push(format!("start_brick:{id:?}"));
-                    Some(41u32)
-                },
-                |c, tok, elems| {
-                    c.events.push(format!("stop_brick:{tok:?}:{elems}"));
-                },
-                |c, name| {
-                    c.events.push(format!("start_named:{name}"));
-                    Some(42u32)
-                },
-                |c, tok, elems| {
-                    c.events.push(format!("stop_named:{tok:?}:{elems}"));
-                },
-                |c| {
-                    c.events.push("fused_op".to_string());
-                    if fail {
-                        Err("fused_err")
-                    } else {
-                        Ok(())
-                    }
-                },
-                |c| {
-                    c.events.push("separate_res1".to_string());
-                    if fail {
-                        Err("sep_err")
-                    } else {
-                        Ok(())
-                    }
-                },
-            );
-            (res, ctx.events)
-        };
+    impl Res1FfnNormOps for CpuFakeWorkspace {
+        type BrickTimer = u32;
+        type NamedTimer = u32;
+        type Error = &'static str;
 
-    // Fused + profiling: attributes under BrickId::RmsNorm, skips separate path.
-    let (res, events) = run_case(true, true, false);
-    assert_eq!(res, Ok(()));
+        fn dump_attention_and_attn_out(&mut self) {
+            self.events.push("dump_attn_out");
+            self.attn_out_dump = Some(self.hidden_buf1.clone());
+        }
+        fn dump_post_attn_residual(&mut self) {
+            self.events.push("dump_res1");
+            self.res1_dump = Some(self.input_staging.clone());
+        }
+        fn dump_ffn_norm(&mut self) {
+            self.events.push("dump_ffn_norm");
+            self.ffn_norm_dump = Some(self.hidden_buf1.clone());
+        }
+        fn debug_check_residual1(&mut self) -> Result<(), Self::Error> {
+            self.events.push("debug_res1");
+            if self.fail_on == Some("debug_res1") {
+                return Err("debug_err");
+            }
+            Ok(())
+        }
+        fn start_rmsnorm_brick(&mut self) -> Option<u32> {
+            self.events.push("start_rmsnorm");
+            Some(1)
+        }
+        fn stop_rmsnorm_brick(&mut self, t: Option<u32>) {
+            assert_eq!(t, Some(1));
+            self.events.push("stop_rmsnorm");
+        }
+        fn start_residual1_timer(&mut self) -> Option<u32> {
+            self.events.push("start_res1");
+            Some(2)
+        }
+        fn stop_residual1_timer(&mut self, t: Option<u32>) {
+            assert_eq!(t, Some(2));
+            self.events.push("stop_res1");
+        }
+        fn fused_res1_rmsnorm(&mut self) -> Result<(), Self::Error> {
+            self.events.push("fused_res1_rmsnorm");
+            if self.fail_on == Some("fused") {
+                return Err("fused_err");
+            }
+            // Mirrors BatchedFusedResidualRmsNormKernel in-place semantics (hidden_buf1 overwritten).
+            let n = self.input.len();
+            let mut sq = 0.0_f32;
+            for i in 0..n {
+                let s = self.input[i] + self.hidden_buf1[i];
+                self.input_staging[i] = s;
+                sq += s * s;
+            }
+            let inv = 1.0_f32 / (sq / (n as f32) + self.eps).sqrt();
+            for i in 0..n {
+                self.hidden_buf1[i] = self.input_staging[i] * inv * self.gamma[i];
+            }
+            Ok(())
+        }
+        fn separate_res1(&mut self) -> Result<(), Self::Error> {
+            self.events.push("separate_res1");
+            if self.fail_on == Some("sep_res1") {
+                return Err("sep_res1_err");
+            }
+            for i in 0..self.input.len() {
+                self.input_staging[i] = self.input[i] + self.hidden_buf1[i];
+            }
+            Ok(())
+        }
+        fn separate_ffn_norm(&mut self) -> Result<(), Self::Error> {
+            self.events.push("separate_ffn_norm");
+            if self.fail_on == Some("sep_norm") {
+                return Err("sep_norm_err");
+            }
+            let n = self.input_staging.len();
+            let mean_sq = self.input_staging.iter().map(|v| v * v).sum::<f32>() / (n as f32);
+            let inv = 1.0_f32 / (mean_sq + self.eps).sqrt();
+            for i in 0..n {
+                self.hidden_buf1[i] = self.input_staging[i] * inv * self.gamma[i];
+            }
+            Ok(())
+        }
+    }
+
+    let n = 1536usize;
+    let input: Vec<f32> = (0..n).map(|i| ((i as f32) * 0.013).sin() * 1.7).collect();
+    let attn_out: Vec<f32> = (0..n).map(|i| ((i as f32) * 0.029).cos() * 0.9).collect();
+    let gamma: Vec<f32> = (0..n).map(|i| 0.5 + ((i % 37) as f32) * 0.04).collect();
+    let make_ws = |fail_on| CpuFakeWorkspace {
+        input: input.clone(),
+        hidden_buf1: attn_out.clone(),
+        input_staging: vec![0.0; n],
+        gamma: gamma.clone(),
+        eps: 1e-6,
+        attn_out_dump: None,
+        res1_dump: None,
+        ffn_norm_dump: None,
+        events: Vec::new(),
+        fail_on,
+    };
+
+    let mut fused_ws = make_ws(None);
+    let mut sep_ws = make_ws(None);
+    execute_res1_ffn_norm_stage(&mut fused_ws, true, true, true).expect("fused stage");
+    execute_res1_ffn_norm_stage(&mut sep_ws, false, true, true).expect("separate stage");
+
+    // Pre-overwrite AttnOut dump, PostAttnResidual, and FfnNorm all match across fused vs separate.
+    assert_eq!(fused_ws.attn_out_dump.as_deref(), Some(attn_out.as_slice()));
+    assert_eq!(sep_ws.attn_out_dump.as_deref(), Some(attn_out.as_slice()));
     assert_eq!(
-        events,
-        vec!["start_brick:RmsNorm", "fused_op", "stop_brick:Some(41):1"]
+        fused_ws.res1_dump.as_deref(),
+        Some(fused_ws.input_staging.as_slice())
     );
-
-    // Fused without profiling: zero profiler calls.
-    let (res, events) = run_case(true, false, false);
-    assert_eq!(res, Ok(()));
-    assert_eq!(events, vec!["fused_op"]);
-
-    // Separate + profiling: attributes under "Residual1", skips fused path.
-    let (res, events) = run_case(false, true, false);
-    assert_eq!(res, Ok(()));
     assert_eq!(
-        events,
+        fused_ws.ffn_norm_dump.as_deref(),
+        Some(fused_ws.hidden_buf1.as_slice())
+    );
+    for i in 0..n {
+        assert!((fused_ws.input_staging[i] - sep_ws.input_staging[i]).abs() < 1e-6);
+        assert!((fused_ws.hidden_buf1[i] - sep_ws.hidden_buf1[i]).abs() < 1e-6);
+    }
+    assert_eq!(
+        fused_ws.events,
         vec![
-            "start_named:Residual1",
+            "dump_attn_out",
+            "start_rmsnorm",
+            "fused_res1_rmsnorm",
+            "stop_rmsnorm",
+            "debug_res1",
+            "dump_res1",
+            "dump_ffn_norm"
+        ]
+    );
+    assert_eq!(
+        sep_ws.events,
+        vec![
+            "dump_attn_out",
+            "start_res1",
             "separate_res1",
-            "stop_named:Some(42):1"
+            "stop_res1",
+            "debug_res1",
+            "dump_res1",
+            "start_rmsnorm",
+            "separate_ffn_norm",
+            "stop_rmsnorm",
+            "dump_ffn_norm"
         ]
     );
 
-    // Separate without profiling: zero profiler calls.
-    let (res, events) = run_case(false, false, false);
-    assert_eq!(res, Ok(()));
-    assert_eq!(events, vec!["separate_res1"]);
+    // Non-profiling + skip_debug omits timers and debug checks.
+    let mut quiet_fused = make_ws(None);
+    execute_res1_ffn_norm_stage(&mut quiet_fused, true, false, false).expect("quiet fused");
+    assert_eq!(
+        quiet_fused.events,
+        vec![
+            "dump_attn_out",
+            "fused_res1_rmsnorm",
+            "dump_res1",
+            "dump_ffn_norm"
+        ]
+    );
 
-    // Error propagation skips stop_* on both branches.
-    let (res, events) = run_case(true, true, true);
-    assert_eq!(res, Err("fused_err"));
-    assert_eq!(events, vec!["start_brick:RmsNorm", "fused_op"]);
+    // Error propagation aborts before stop_* or downstream ops.
+    let mut err_fused = make_ws(Some("fused"));
+    assert_eq!(
+        execute_res1_ffn_norm_stage(&mut err_fused, true, true, true),
+        Err("fused_err")
+    );
+    assert_eq!(
+        err_fused.events,
+        vec!["dump_attn_out", "start_rmsnorm", "fused_res1_rmsnorm"]
+    );
 
-    let (res, events) = run_case(false, true, true);
-    assert_eq!(res, Err("sep_err"));
-    assert_eq!(events, vec!["start_named:Residual1", "separate_res1"]);
+    let mut err_sep = make_ws(Some("sep_norm"));
+    assert_eq!(
+        execute_res1_ffn_norm_stage(&mut err_sep, false, true, false),
+        Err("sep_norm_err")
+    );
+    assert_eq!(
+        err_sep.events,
+        vec![
+            "dump_attn_out",
+            "start_res1",
+            "separate_res1",
+            "stop_res1",
+            "dump_res1",
+            "start_rmsnorm",
+            "separate_ffn_norm"
+        ]
+    );
+}
+
+#[test]
+fn batched_fused_residual_rmsnorm_kernel_ptx_proves_inplace_aliasing_safety() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = std::fs::read_to_string(
+        manifest_dir.join("../aprender-gpu/src/kernels/elementwise/residual.rs"),
+    )
+    .expect("read aprender-gpu residual.rs");
+    let k_start = src
+        .find("impl Kernel for BatchedFusedResidualRmsNormKernel")
+        .expect("BatchedFusedResidualRmsNormKernel impl present");
+    let k_body = &src[k_start..];
+    let sum_end = k_body
+        .find("ctx.label(\"sum_loop_end\");")
+        .expect("sum_loop_end");
+    let norm_start = k_body.find("ctx.label(\"norm_loop\");").expect("norm_loop");
+    let norm_end = k_body[norm_start..]
+        .find("ctx.label(\"exit\");")
+        .map(|o| norm_start + o)
+        .expect("exit label");
+    let pass1 = &k_body[..sum_end];
+    let between = &k_body[sum_end..norm_start];
+    let pass2 = &k_body[norm_start..norm_end];
+
+    // Pass 1 writes only residual_out (never normed_out).
+    assert!(pass1.contains("ctx.st_global_f32(res_out_addr, sum_val);"));
+    assert!(!pass1.contains("norm_out_addr"));
+    // Two block-wide barriers separate Pass 1 from Pass 2.
+    assert_eq!(between.matches("ctx.bar_sync(0);").count(), 2);
+    // Pass 2 reads only residual_out + gamma and never re-reads residual_ptr or input_ptr.
+    assert!(pass2.contains("let res_out_read_addr = ctx.add_u64(res_out_ptr, elem_offset2);"));
+    assert!(!pass2.contains("residual_ptr"));
+    assert!(!pass2.contains("input_ptr"));
 }
 
 #[test]

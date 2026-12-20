@@ -89,12 +89,8 @@ pub fn maybe_record_launch<E>(
 /// `Residual1 + pre-FFN RmsNorm` workspace decode.
 pub(crate) const AMPERE_MIN_CC: u32 = 80;
 
-/// Returns `true` when single-token workspace decode may fuse `Residual1` +
-/// pre-FFN `RmsNorm` into `BatchedFusedResidualRmsNormKernel` (256-thread
-/// 8-warp kernel). Admits Ampere/Ada/Hopper (`80..100`) and fails closed to
-/// the separate path when `CORRECTNESS_MODE`, `CPU_RMSNORM`, unknown compute
-/// capability (`None`), pre-Ampere (`cc < 80`), or Blackwell (`cc >= 100`,
-/// GH-559) is active.
+/// Returns `true` for Ampere/Ada/Hopper (`80..100`) when neither
+/// `CORRECTNESS_MODE` nor `CPU_RMSNORM` is set; fails closed otherwise.
 #[must_use]
 pub const fn use_fused_residual_rmsnorm_decode(
     detected_cc: Option<u32>,
@@ -104,47 +100,63 @@ pub const fn use_fused_residual_rmsnorm_decode(
     if correctness_mode || cpu_rmsnorm {
         return false;
     }
-    matches!(
-        detected_cc,
-        Some(cc) if cc >= AMPERE_MIN_CC && cc < crate::ffn_brick_profile::BLACKWELL_MIN_CC
-    )
+    matches!(detected_cc, Some(cc) if cc >= AMPERE_MIN_CC && cc < crate::ffn_brick_profile::BLACKWELL_MIN_CC)
 }
 
-/// Dispatches Phase 5 (`Residual1` + optional fused pre-FFN `RmsNorm`) with
-/// `BrickProfiler` attribution so both fused and separate branches are
-/// behaviorally verified in default CI without CUDA hardware.
-#[allow(clippy::too_many_arguments)]
-pub fn run_residual_ffn_norm_phase<Ctx, TId, TNamed, E>(
-    ctx: &mut Ctx,
+/// Backend hooks for Phase 5 (`Residual1`) + Phase 6 (pre-FFN `RmsNorm`).
+pub(crate) trait Res1FfnNormOps {
+    type BrickTimer;
+    type NamedTimer;
+    type Error;
+
+    fn dump_attention_and_attn_out(&mut self);
+    fn dump_post_attn_residual(&mut self);
+    fn dump_ffn_norm(&mut self);
+    fn debug_check_residual1(&mut self) -> Result<(), Self::Error>;
+    fn start_rmsnorm_brick(&mut self) -> Option<Self::BrickTimer>;
+    fn stop_rmsnorm_brick(&mut self, timer: Option<Self::BrickTimer>);
+    fn start_residual1_timer(&mut self) -> Option<Self::NamedTimer>;
+    fn stop_residual1_timer(&mut self, timer: Option<Self::NamedTimer>);
+    fn fused_res1_rmsnorm(&mut self) -> Result<(), Self::Error>;
+    fn separate_res1(&mut self) -> Result<(), Self::Error>;
+    fn separate_ffn_norm(&mut self) -> Result<(), Self::Error>;
+}
+
+/// Executes Phase 5 (`Residual1`) + Phase 6 (pre-FFN `RmsNorm`) in fused or separate mode.
+pub(crate) fn execute_res1_ffn_norm_stage<O: Res1FfnNormOps>(
+    ops: &mut O,
     fused: bool,
     profiling: bool,
-    start_brick: impl FnOnce(&mut Ctx, trueno::BrickId) -> Option<TId>,
-    stop_brick: impl FnOnce(&mut Ctx, Option<TId>, u64),
-    start_named: impl FnOnce(&mut Ctx, &'static str) -> Option<TNamed>,
-    stop_named: impl FnOnce(&mut Ctx, Option<TNamed>, u64),
-    fused_op: impl FnOnce(&mut Ctx) -> Result<(), E>,
-    separate_res1: impl FnOnce(&mut Ctx) -> Result<(), E>,
-) -> Result<(), E> {
+    check_debug: bool,
+) -> Result<(), O::Error> {
+    ops.dump_attention_and_attn_out();
     if fused {
-        let timer = if profiling {
-            start_brick(ctx, trueno::BrickId::RmsNorm)
-        } else {
-            None
-        };
-        fused_op(ctx)?;
+        let t = profiling.then(|| ops.start_rmsnorm_brick()).flatten();
+        ops.fused_res1_rmsnorm()?;
         if profiling {
-            stop_brick(ctx, timer, 1);
+            ops.stop_rmsnorm_brick(t);
         }
+        if check_debug {
+            ops.debug_check_residual1()?;
+        }
+        ops.dump_post_attn_residual();
+        ops.dump_ffn_norm();
     } else {
-        let timer = if profiling {
-            start_named(ctx, "Residual1")
-        } else {
-            None
-        };
-        separate_res1(ctx)?;
+        let t_res = profiling.then(|| ops.start_residual1_timer()).flatten();
+        ops.separate_res1()?;
         if profiling {
-            stop_named(ctx, timer, 1);
+            ops.stop_residual1_timer(t_res);
         }
+        if check_debug {
+            ops.debug_check_residual1()?;
+        }
+        ops.dump_post_attn_residual();
+        let t_norm = profiling.then(|| ops.start_rmsnorm_brick()).flatten();
+        ops.separate_ffn_norm()?;
+        if profiling {
+            ops.stop_rmsnorm_brick(t_norm);
+        }
+        ops.dump_ffn_norm();
     }
     Ok(())
 }
