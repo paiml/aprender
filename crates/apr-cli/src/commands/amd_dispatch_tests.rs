@@ -87,6 +87,10 @@ fn amd_arch_table_and_registry_dispatch_cover_all_arms_and_fail_closed() {
             "{unsup:?}: {e:?}"
         );
         assert_eq!(e.exit_code_value(), 14, "{unsup:?}");
+        assert_eq!(
+            e.to_string(),
+            format!("Backend unavailable: unsupported AMD gcnArchName {unsup:?}")
+        );
     }
 
     // Ready HIP -> RocmHipNative (both explicit and auto).
@@ -121,12 +125,20 @@ fn amd_arch_table_and_registry_dispatch_cover_all_arms_and_fail_closed() {
     let exp_err = select_amd_dispatch_from_registry("gfx1010", &radv_only, true)
         .expect_err("explicit rocm without Ready HIP must exit 14");
     assert_eq!(exp_err.exit_code_value(), 14);
+    assert_eq!(
+        exp_err.to_string(),
+        "Backend unavailable: explicit ROCm/HIP requested (gfx1010), but no Ready HIP backend is available"
+    );
 
     // Neither HIP nor WGPU ready -> exit 14 even in auto mode.
     let none_ready = reg_with_entries(false, false);
     let none_err = select_amd_dispatch_from_registry("gfx1102", &none_ready, false)
         .expect_err("no ready AMD backend must exit 14");
     assert_eq!(none_err.exit_code_value(), 14);
+    assert_eq!(
+        none_err.to_string(),
+        "Backend unavailable: no Ready ROCm/HIP or RADV Vulkan backend available for AMD (gfx1102)"
+    );
 
     // Registry error propagates as exit 14 with exact formatted message (kills dropping prefix).
     let reg_err = check_rocm_backend(Some("gfx1102"), Err("bad registry".into()))
@@ -183,6 +195,10 @@ fn amd_arch_table_and_registry_dispatch_cover_all_arms_and_fail_closed() {
     let cc_err = check_rocm_backend(None, Ok(&missing_cc))
         .expect_err("missing compute_class with env unset must fail closed exit 14");
     assert_eq!(cc_err.exit_code_value(), 14);
+    assert_eq!(
+        cc_err.to_string(),
+        "Backend unavailable: explicit ROCm/HIP requested, but no Ready HIP backend with gcnArchName is available"
+    );
 
     // Non-Ready HIP with malformed compute_class ("gfx9/../x") and env unset -> exit 14 (NOT 4),
     // killing deletion of `matches!(e.status, Status::Ready)` in derive.
@@ -191,6 +207,10 @@ fn amd_arch_table_and_registry_dispatch_cover_all_arms_and_fail_closed() {
     let unavail_err = check_rocm_backend(None, Ok(&bad_unavail))
         .expect_err("non-Ready HIP compute_class must be ignored -> exit 14");
     assert_eq!(unavail_err.exit_code_value(), 14);
+    assert_eq!(
+        unavail_err.to_string(),
+        "Backend unavailable: explicit ROCm/HIP requested, but no Ready HIP backend with gcnArchName is available"
+    );
 
     // Two Ready HIP entries (gfx1102 first, gfx942 second): derive picks first (kills .find -> .last).
     let mut two_hip = both_ready.clone();
