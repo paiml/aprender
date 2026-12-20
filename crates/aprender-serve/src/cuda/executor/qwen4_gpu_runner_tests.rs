@@ -439,3 +439,139 @@ fn build_moe_specs_emits_expected_grids_blocks_and_ptx() {
     let msg = both.to_string();
     assert!(msg.contains("stream sync also failed"), "{msg}");
 }
+
+#[test]
+#[ignore = "requires CUDA GPU"]
+fn qwen4_gpu_runner_qsa_multi_step_matches_cpu_and_resets_on_cuda() {
+    use crate::gguf::ops::rms_norm;
+    use crate::qwen4_exp_attn::rope_token;
+    use crate::qwen4_gpu_plan::build_qsa_rope_tables;
+
+    let _ctx = trueno_gpu::driver::CudaContext::new(0).expect("CUDA GPU required");
+    let dir = Rm(std::env::temp_dir().join(format!("q4gpu_qsa_{}", std::process::id())));
+    fs::create_dir_all(&dir.0).expect("mkdir");
+    let (path, _, _, _, _, _, _) = build_synthetic_2layer_qwen4_gguf(&dir.0);
+
+    let mut runner = Qwen4GpuRunner::open(&path, 32, 0, false).expect("open gpu runner");
+    let (nh, nkv, hd, rot, eps) = (4usize, 2usize, 32usize, 16usize, 1e-6f32);
+    let (cos_all, sin_all) = build_qsa_rope_tables(32, rot, 10_000.0).expect("rope");
+    let norm_ones = vec![1.0f32; hd];
+    let mut k_cache = vec![0.0f32; 32 * nkv * hd];
+    let mut v_cache = vec![0.0f32; 32 * nkv * hd];
+
+    let mut first_gpu = Vec::new();
+    for pos in 0..3usize {
+        let q_raw: Vec<f32> = (0..nh * hd)
+            .map(|i| (((i + pos * 7) % 13) as f32 - 6.0) * 0.05)
+            .collect();
+        let k_raw: Vec<f32> = (0..nkv * hd)
+            .map(|i| (((i * 3 + pos * 5) % 11) as f32 - 5.0) * 0.05)
+            .collect();
+        let v_raw: Vec<f32> = (0..nkv * hd)
+            .map(|i| (((i * 5 + pos * 3) % 9) as f32 - 4.0) * 0.06)
+            .collect();
+        let gate: Vec<f32> = (0..nh * hd)
+            .map(|i| (((i + pos) % 7) as f32 - 3.0) * 0.1)
+            .collect();
+
+        let gpu_out = runner
+            .step_qsa_gpu(1, pos as u32, &q_raw, &k_raw, &v_raw, &gate)
+            .expect("step_qsa_gpu");
+        if pos == 0 {
+            first_gpu = gpu_out.clone();
+        }
+
+        // Pure-CPU reference for QSA QK-norm + partial RoPE + KV-append + GQA + sigmoid gate.
+        let cos_t = &cos_all[pos * rot..(pos + 1) * rot];
+        let sin_t = &sin_all[pos * rot..(pos + 1) * rot];
+        let mut q_prepped = Vec::with_capacity(nh * hd);
+        for h in 0..nh {
+            let mut qh = rms_norm(&q_raw[h * hd..(h + 1) * hd], &norm_ones, eps);
+            rope_token(&mut qh, hd, cos_t, sin_t);
+            q_prepped.extend_from_slice(&qh);
+        }
+        for kh in 0..nkv {
+            let mut kvh = rms_norm(&k_raw[kh * hd..(kh + 1) * hd], &norm_ones, eps);
+            rope_token(&mut kvh, hd, cos_t, sin_t);
+            let dst = (pos * nkv + kh) * hd;
+            k_cache[dst..dst + hd].copy_from_slice(&kvh);
+            v_cache[dst..dst + hd].copy_from_slice(&v_raw[kh * hd..(kh + 1) * hd]);
+        }
+        let scale = 1.0f32 / (hd as f32).sqrt();
+        let group = nh / nkv;
+        let mut cpu_out = vec![0.0f32; nh * hd];
+        for h in 0..nh {
+            let kh = h / group;
+            let qh = &q_prepped[h * hd..(h + 1) * hd];
+            let scores: Vec<f32> = (0..=pos)
+                .map(|t| {
+                    let base = (t * nkv + kh) * hd;
+                    qh.iter()
+                        .zip(&k_cache[base..base + hd])
+                        .map(|(a, b)| a * b)
+                        .sum::<f32>()
+                        * scale
+                })
+                .collect();
+            let max_s = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let exps: Vec<f32> = scores.iter().map(|&s| (s - max_s).exp()).collect();
+            let sum_e: f32 = exps.iter().sum();
+            for d in 0..hd {
+                let mut acc = 0.0f32;
+                for (t, &w) in exps.iter().enumerate() {
+                    acc += (w / sum_e) * v_cache[(t * nkv + kh) * hd + d];
+                }
+                let sig = 1.0 / (1.0 + (-gate[h * hd + d]).exp());
+                cpu_out[h * hd + d] = acc * sig;
+            }
+        }
+        let max_err = gpu_out
+            .iter()
+            .zip(&cpu_out)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_err < 1e-5,
+            "pos={pos}: GPU vs CPU QSA max_err={max_err}"
+        );
+    }
+    assert_eq!(runner.telemetry.qsa_gpu_steps, 3);
+
+    // Reset clears QSA KV caches and repeats pos=0 identically.
+    runner.reset().expect("reset");
+    let q0: Vec<f32> = (0..nh * hd)
+        .map(|i| ((i % 13) as f32 - 6.0) * 0.05)
+        .collect();
+    let k0: Vec<f32> = (0..nkv * hd)
+        .map(|i| (((i * 3) % 11) as f32 - 5.0) * 0.05)
+        .collect();
+    let v0: Vec<f32> = (0..nkv * hd)
+        .map(|i| (((i * 5) % 9) as f32 - 4.0) * 0.06)
+        .collect();
+    let g0: Vec<f32> = (0..nh * hd).map(|i| ((i % 7) as f32 - 3.0) * 0.1).collect();
+    let replay = runner
+        .step_qsa_gpu(1, 0, &q0, &k0, &v0, &g0)
+        .expect("replay pos=0");
+    assert_eq!(replay, first_gpu);
+    assert_eq!(runner.telemetry.qsa_gpu_steps, 4);
+
+    // Error paths: GDN layer refused, pos >= max_ctx refused, short slices refused.
+    let err_gdn = runner
+        .step_qsa_gpu(0, 0, &q0, &k0, &v0, &g0)
+        .expect_err("layer 0 is GDN");
+    assert!(
+        err_gdn.to_string().contains("layer is not QSA"),
+        "{err_gdn}"
+    );
+    let err_pos = runner
+        .step_qsa_gpu(1, 32, &q0, &k0, &v0, &g0)
+        .expect_err("pos >= max_ctx");
+    assert!(err_pos.to_string().contains("out of range"), "{err_pos}");
+    let err_short = runner
+        .step_qsa_gpu(1, 0, &q0[..10], &k0, &v0, &g0)
+        .expect_err("short q_raw");
+    assert!(
+        err_short.to_string().contains("slice length mismatch"),
+        "{err_short}"
+    );
+}
