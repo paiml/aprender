@@ -179,4 +179,38 @@ fn surface_v12_emits_classification_pins_resident_and_forbids_nomodel_for_all_mo
         classify_surface_command(&["rag".into(), "status".into()], true, false),
         (InvocationClass::NoModel, false)
     );
+
+    // Exhaustive leaf-walk over ALL non-foreign top-level leaves in surface::emit()
+    let non_foreign_tops: std::collections::BTreeSet<&str> = s
+        .commands
+        .iter()
+        .filter(|c| !c.foreign)
+        .filter_map(|c| c.path.first().map(String::as_str))
+        .collect();
+    assert!(
+        non_foreign_tops.len() >= 70,
+        "expected >= 70 non-foreign top-level verbs"
+    );
+    for top in non_foreign_tops {
+        let (cls, _) = classify_surface_command(&[top.to_string()], false, false);
+        assert!(
+            matches!(
+                cls,
+                InvocationClass::NoModel
+                    | InvocationClass::ModelInspect
+                    | InvocationClass::ModelExecute(_)
+            ),
+            "unclassified top verb: {top}"
+        );
+    }
+
+    // Pin dispatch.rs:8-12 live verbose wiring (classify_invocation output is read, never discarded)
+    let dispatch_src = include_str!("dispatch.rs");
+    assert!(
+        dispatch_src.contains(
+            "let inv = crate::invocation_classify::classify_invocation(cli.command.as_ref());"
+        ) && dispatch_src.contains("if cli.verbose")
+            && dispatch_src.contains("[apr] dispatch class="),
+        "dispatch.rs must wire classify_invocation into the verbose diagnostic line"
+    );
 }
