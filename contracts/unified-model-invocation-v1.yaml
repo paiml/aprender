@@ -22,10 +22,9 @@ equations:
     codomain: Result<(InvocationContext, InvocationToken), CliError>
     invariants:
     - >-
-      F-UMD-001: InvocationToken has a private field and is constructible exclusively
-      inside InvocationContext::open; classify_invocation(&Commands) has zero wildcard
-      arms; CI forbids MappedGGUFModel::from_path and OwnedQuantizedModel::from_mapped
-      outside invocation_context.rs.
+      F-UMD-001 (planned: UMD-01..03): InvocationToken has a private field and is
+      constructible exclusively inside InvocationContext::open; classify_invocation
+      has zero wildcard arms; CI forbids direct GGUF loaders outside invocation_context.rs.
     preconditions:
     - "cmd is a valid apr-cli Commands variant"
     postconditions:
@@ -103,8 +102,8 @@ proof_obligations:
 - id: UMD-INV-001
   type: invariant
   property: >-
-    Sealed InvocationToken cannot be constructed outside invocation_context.rs,
-    and classify_invocation covers every Commands variant exhaustively.
+    Planned (UMD-01..02): sealed InvocationToken cannot be constructed outside
+    invocation_context.rs, and classify_invocation covers every Commands variant exhaustively.
 - id: UMD-INV-002
   type: invariant
   property: >-
@@ -123,7 +122,7 @@ falsification_tests:
     apr surface --json is versioned and deterministic; UMD-01..03 tighten this
     gate with sealed InvocationToken, exhaustive classify_invocation, and static loader ban.
   test: 'cargo test -p apr-cli --lib -- the_surface_is_versioned_and_deterministic'
-  if_fails: Check surface.rs schema emission, InvocationToken visibility, and classify_invocation arms.
+  if_fails: Check surface.rs schema emission (and planned UMD-01..02 InvocationToken / classify_invocation).
 - id: F-UMD-002
   rule: Exhaustive cross-verb fail-closed exit 14 and missing-shard refusal across all ModelExecute verbs in apr surface --json.
   prediction: >-
@@ -137,14 +136,14 @@ falsification_tests:
     hf:// URIs and local paths resolve deterministically without false FileNotFound errors;
     UMD-01 extends parity across split-shard and alias specifiers.
   test: 'cargo test -p apr-cli --lib -- test_pmat_108_resolve_uri_with_gguf_extension_unchanged'
-  if_fails: Check resolve_hf_uri in pull_format_bytes.rs and resolve_model_spec in invocation_context.rs.
+  if_fails: Check resolve_hf_uri in pull_format_bytes.rs (and planned UMD-01 resolve_model_spec).
 - id: F-UMD-004
   rule: Resident apr serve run single-VRAM sharing across chat, code, mcp, and run --endpoint.
   prediction: >-
     Serve /health and /api/tags expose live model metadata; UMD-04 tightens this with
     --endpoint / APR_ENDPOINT / XDG_RUNTIME_DIR socket discovery and model-digest matching.
   test: 'cargo test -p apr-cli --lib -- cpu_route_tags_carry_the_file_quantization_and_health_says_cpu_sp13'
-  if_fails: Check serve /health handler and resident_client.rs discovery/digest validation.
+  if_fails: Check serve /health handler (and planned UMD-04 resident_client discovery/digest validation).
 - id: F-UMD-005
   rule: Fail-closed <100ms refusals on embed/rerank/tune/distill/prune/canary and qwen4-by-example Verb Capability Matrix CI gate.
   prediction: >-
