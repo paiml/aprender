@@ -29,6 +29,12 @@ pub struct FixedSpanRing {
     dropped: u64,
 }
 
+impl Default for FixedSpanRing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FixedSpanRing {
     /// Allocate the fixed `[FixedSpan; 4096]` backing buffer once up front.
     pub fn new() -> Self {

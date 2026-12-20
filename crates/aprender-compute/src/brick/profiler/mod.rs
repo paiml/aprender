@@ -426,7 +426,7 @@ impl BrickProfiler {
     /// Enable profiling (and pre-allocate the zero-alloc `[FixedSpan; 4096]` ring).
     pub fn enable(&mut self) {
         self.enabled = true;
-        self.span_ring.get_or_insert_with(FixedSpanRing::new);
+        self.span_ring.get_or_insert_with(FixedSpanRing::default);
     }
 
     /// Disable profiling.
