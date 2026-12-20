@@ -52,7 +52,8 @@ pub(super) mod imp {
         // SAFETY: `validate_q80_f32_matvec4` guaranteed all slice bounds match `od`, `nb`, and `BLOCK_SIZE`.
         unsafe {
             for r in (0..r4).step_by(4) {
-                let (mut acc, rps) = ([0.0f32; 4], core::array::from_fn(|k| wp.add((r + k) * rb)));
+                let rps: [*const u8; 4] = core::array::from_fn(|k| wp.add((r + k) * rb));
+                let mut acc = [0.0f32; 4];
                 for b in 0..nb {
                     let (bo, ab) = (b * Q80_BLK_BYTES, ap.add(b * BLOCK_SIZE));
                     let (a0, a1) = (ld4(ab), ld4(ab.add(16)));
