@@ -41,6 +41,7 @@ mod qwen4_moe_indirect_b4;
 mod qwen4_moe_indirect_gemv;
 mod qwen4_moe_indirect_q4k;
 mod qwen4_moe_router;
+mod qwen4_ple_conv1d;
 mod qwen4_q8_gemv_ksplit;
 mod qwen4_q8_gemv_vec;
 mod qwen4_qlora_fast_kernels;
@@ -74,6 +75,7 @@ pub use qwen4_moe_indirect_q4k::{
     Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel,
 };
 pub use qwen4_moe_router::Qwen4MoeRouterKernel;
+pub use qwen4_ple_conv1d::{Qwen4PleDilatedConv1dKernel, Qwen4PleGateValKernel};
 pub use qwen4_q8_gemv_ksplit::{Qwen4Q8_0Gemv2Ksplit4Kernel, Qwen4Q8_0Gemv4Kernel};
 pub use qwen4_q8_gemv_vec::{
     Qwen4Q8_0Gemv1Kernel, Qwen4Q8_0Gemv2Kernel, Qwen4Q8_0Gemv2SmallNKernel,

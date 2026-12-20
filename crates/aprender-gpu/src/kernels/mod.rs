@@ -100,10 +100,10 @@ pub use fused::{
     Qwen4MoeIndirectGateUpSwigluIq4xs4Kernel, Qwen4MoeIndirectGateUpSwigluKernel,
     Qwen4MoeIndirectGateUpSwigluQ4k4Kernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel,
     Qwen4MoeIndirectGateUpSwigluQ5k4Kernel, Qwen4MoeRouterKernel, Qwen4MseGradF16Kernel,
-    Qwen4Nf4DequantF16Kernel, Qwen4PerStreamRmsNormKernel, Qwen4Q8_0Gemv1Kernel,
-    Qwen4Q8_0Gemv2Kernel, Qwen4Q8_0Gemv2Ksplit4Kernel, Qwen4Q8_0Gemv2SmallNKernel,
-    Qwen4Q8_0Gemv4Kernel, Qwen4SharedExpGateUpSwiglu2Kernel, Qwen4SwigluVecKernel,
-    QWEN4_ARGMAX_MAX_VOCAB, QWEN4_ARGMAX_NAN_SENTINEL,
+    Qwen4Nf4DequantF16Kernel, Qwen4PerStreamRmsNormKernel, Qwen4PleDilatedConv1dKernel,
+    Qwen4PleGateValKernel, Qwen4Q8_0Gemv1Kernel, Qwen4Q8_0Gemv2Kernel, Qwen4Q8_0Gemv2Ksplit4Kernel,
+    Qwen4Q8_0Gemv2SmallNKernel, Qwen4Q8_0Gemv4Kernel, Qwen4SharedExpGateUpSwiglu2Kernel,
+    Qwen4SwigluVecKernel, QWEN4_ARGMAX_MAX_VOCAB, QWEN4_ARGMAX_NAN_SENTINEL,
 };
 #[cfg(feature = "cuda")]
 pub use fused::{Qwen4QloraLayer, Qwen4QloraTensorCoreLayer};
