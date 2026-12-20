@@ -7,7 +7,7 @@ GH_REPO="${RELEASE_TRAIN_REPO:-paiml/aprender}"
 DEMOS_REPO="${RELEASE_TRAIN_DEMOS_REPO:-paiml/apr-present-demos}"
 
 read_pin() {
-    awk -v s="[$1]" '$0==s{i=1;next} /^\[/{i=0} i&&$1=="version"{v=$0;sub(/^[^"]*"/,"",v);sub(/".*$/,"",v);print v;exit}' "$2" 2>/dev/null
+    awk -v s="[$1]" '{sub(/\r$/,"")} $0==s{i=1;next} /^\[/{i=0} i&&$1=="version"{v=$0;sub(/^[^"]*"/,"",v);sub(/".*$/,"",v);print v;exit}' "$2" 2>/dev/null
 }
 check_main_sha() {
     local sha=$1 rids rid gate_ok
@@ -22,27 +22,32 @@ check_main_sha() {
     printf 'FAIL main-sha: no green ci.yml gate job for %s\n' "$sha" >&2; return 1
 }
 check_tools_toml() {
-    local tf="${REPO_ROOT}/tools.toml" pmat_pin bashrs_pin b total=0 pmat_n=0 bashrs_n=0 bad=0 tool ver pin
+    local tf="${REPO_ROOT}/tools.toml" pmat_pin bashrs_pin b total=0 pmat_n=0 bashrs_n=0 bad=0 tool ver pin found
     [ -f "$tf" ] || { printf 'FAIL tools: missing %s\n' "$tf" >&2; return 1; }
     pmat_pin=$(read_pin pmat "$tf"); bashrs_pin=$(read_pin bashrs "$tf")
     [[ $pmat_pin =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $bashrs_pin =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'FAIL tools: bad pins\n' >&2; return 1; }
     for b in "${REPO_ROOT}"/scripts/*baseline*.txt; do
         [ -f "$b" ] || continue
-        total=$((total + 1))
-        tool=""; ver=""
-        read -r tool ver < <(awk '
-            /^#[[:space:]]*tool_version=none([[:space:]]|$)/ { print "none ok"; exit }
-            /^#[[:space:]]*tool_version=(pmat|bashrs)[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+([[:space:]]|$)/ { sub(/^#[[:space:]]*tool_version=/,""); print $1, $2; exit }
-            /^[[:space:]]*pmat_version:[[:space:]]*[0-9]+\.[0-9]+\.[0-9]+([[:space:]]|$)/ { print "pmat", $2; exit }
-            /^[[:space:]]*pmat_version:[[:space:]]*INVALID([[:space:]]|$)/ { print "none ok"; exit }
-        ' "$b") || true
-        case "$tool" in
-            none) continue ;;
-            pmat) pin="$pmat_pin"; pmat_n=$((pmat_n + 1)) ;;
-            bashrs) pin="$bashrs_pin"; bashrs_n=$((bashrs_n + 1)) ;;
-            *) printf 'FAIL tools: missing or malformed header in %s\n' "$b" >&2; bad=1; continue ;;
-        esac
-        [ "$ver" = "$pin" ] || { printf 'FAIL tools: %s %s=%s != %s\n' "$b" "$tool" "$ver" "$pin" >&2; bad=1; }
+        total=$((total + 1)); found=0
+        while read -r tool ver; do
+            [ -n "${tool:-}" ] || continue
+            found=1
+            case "$tool" in
+                none) continue ;;
+                pmat) pin="$pmat_pin"; pmat_n=$((pmat_n + 1)) ;;
+                bashrs) pin="$bashrs_pin"; bashrs_n=$((bashrs_n + 1)) ;;
+                *) printf 'FAIL tools: malformed header in %s\n' "$b" >&2; bad=1; continue ;;
+            esac
+            [ "$ver" = "$pin" ] || { printf 'FAIL tools: %s %s=%s != %s\n' "$b" "$tool" "$ver" "$pin" >&2; bad=1; }
+        done < <(awk '{sub(/\r$/,"")}
+            /^#[[:space:]]*tool_version=none([[:space:]]|$)/ { print "none ok"; next }
+            /^#[[:space:]]*tool_version=(pmat|bashrs)[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+([[:space:]]|$)/ { sub(/^#[[:space:]]*tool_version=/,""); print $1, $2; next }
+            /^#[[:space:]]*tool_version=/ { print "BAD line"; next }
+            /^[[:space:]]*pmat_version:[[:space:]]*[0-9]+\.[0-9]+\.[0-9]+([[:space:]]|$)/ { print "pmat", $2; next }
+            /^[[:space:]]*pmat_version:[[:space:]]*INVALID([[:space:]]|$)/ { print "none ok"; next }
+            /^[[:space:]]*pmat_version:/ { print "BAD line"; next }
+        ' "$b")
+        [ "$found" -eq 1 ] || { printf 'FAIL tools: headerless baseline %s\n' "$b" >&2; bad=1; }
     done
     [ "$total" -gt 0 ] && [ "$pmat_n" -gt 0 ] && [ "$bashrs_n" -gt 0 ] || { printf 'FAIL tools: vacuous baselines (total=%s pmat=%s bashrs=%s)\n' "$total" "$pmat_n" "$bashrs_n" >&2; return 1; }
     [ "$bad" -eq 0 ] || return 1
@@ -80,7 +85,7 @@ run_all_checks() {
     check_main_sha "$sha" && check_tools_toml && check_version_and_crates_io "$ver" "$last_tag" && check_present_demos_gate "$last_tag" "$sha"
 }
 self_test() {
-    local td sha fails=0 n=0
+    local td sha short_sha fails=0 n=0
     td=$(mktemp -d "${TMPDIR:-/var/tmp}/release-train-test.XXXXXX")
     trap 'rm -rf "${td:?}"' RETURN
     mkdir -p "$td/bin" "$td/repo/scripts" "$td/repo/crates/aprender-present-core"
@@ -104,20 +109,23 @@ STUB
     printf '[pmat]\nversion = "3.44.0"\n[bashrs]\nversion = "7.4.2"\n' > "$td/repo/tools.toml"
     printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
     printf '# tool_version=bashrs 7.4.2\n0\n' > "$td/repo/scripts/bashrs_baseline.txt"
+    printf '# tool_version=none (grep)\n0\n' > "$td/repo/scripts/none_baseline.txt"
+    printf 'pmat_version: INVALID\n' > "$td/repo/scripts/invalid_baseline.txt"
+    printf 'pmat_version: 3.44.0\n' > "$td/repo/scripts/stamped_baseline.txt"
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null add -A
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -q -m init
-    git -C "$td/repo" tag v0.82.0
+    git -C "$td/repo" tag v0.9.0; git -C "$td/repo" tag v0.82.0
     printf '// change\n' > "$td/repo/crates/aprender-present-core/lib.rs"
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null add -A
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -q -m present
-    sha=$(git -C "$td/repo" rev-parse HEAD)
+    sha=$(git -C "$td/repo" rev-parse HEAD); short_sha=$(git -C "$td/repo" rev-parse --short=8 HEAD)
     assert_rc() {
         local want=$1 label=$2 ver=$3 s=${4:-$sha} rc=0; n=$((n + 1))
         ( export PATH="$td/bin:$PATH"; REPO_ROOT="$td/repo"; run_all_checks "$ver" "$s" ) >/dev/null 2>&1 || rc=$?
         [ "$rc" -eq "$want" ] && printf 'ok   row %s (rc=%s) %s\n' "$n" "$rc" "$label" || { printf 'FAIL row %s (rc=%s want=%s) %s\n' "$n" "$rc" "$want" "$label" >&2; fails=1; }
     }
-    assert_rc 0 "green train + present-demos" 0.83.0
-    assert_rc 1 "malformed sha fails" 0.83.0 "not-a-40-hex-sha"
+    assert_rc 0 "green train + none/INVALID/stamped baselines + present-demos" 0.83.0
+    assert_rc 1 "short sha fails 40-hex regex (revert-sensitive)" 0.83.0 "$short_sha"
     FX_CI=failure assert_rc 1 "red main CI fails" 0.83.0
     FX_GATE=failure assert_rc 1 "failed gate job fails" 0.83.0
     assert_rc 1 "version <= last tag fails" 0.82.0
@@ -127,20 +135,25 @@ STUB
     FX_CRATES=000 assert_rc 1 "crates.io 000 timeout fails closed" 0.83.0
     FX_DEMOS_WF=disabled assert_rc 1 "present-demos ci.yml disabled fails" 0.83.0
     FX_DEMOS_RUN=failure assert_rc 1 "present-demos red fails" 0.83.0
-    printf '# tool_version=pmat 3.43.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
-    assert_rc 1 "tools.toml baseline drift fails" 0.83.0
-    printf 'pmat_version: 3.40.0\n' > "$td/repo/scripts/pmat_baseline.txt"
-    assert_rc 1 "pmat_version drift fails" 0.83.0
+    printf '# tool_version=none\npmat_version: 3.40.0\n' > "$td/repo/scripts/none_baseline.txt"
+    assert_rc 1 "hidden pmat_version drift after tool_version=none fails" 0.83.0
+    printf '# tool_version=none (grep)\n0\n' > "$td/repo/scripts/none_baseline.txt"
+    printf '# tool_version=pmat 3.44.0\npmat_version: 3.40.0\n' > "$td/repo/scripts/pmat_baseline.txt"
+    assert_rc 1 "second drifted header in same file fails" 0.83.0
     printf '# tool_version=pmat v3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
     assert_rc 1 "malformed tool_version header fails" 0.83.0
     printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
     printf '0\n' > "$td/repo/scripts/headerless_baseline.txt"
     assert_rc 1 "headerless baseline fails" 0.83.0
-    rm -f "$td/repo/scripts/headerless_baseline.txt" "$td/repo/scripts/pmat_baseline.txt"
+    rm -f "$td/repo/scripts/headerless_baseline.txt" "$td/repo/scripts/pmat_baseline.txt" "$td/repo/scripts/stamped_baseline.txt"
     assert_rc 1 "bashrs-only (missing pmat) fails" 0.83.0
-    rm -f "$td/repo/scripts/bashrs_baseline.txt"
+    rm -f "$td/repo/scripts/"*baseline*.txt
     assert_rc 1 "zero baselines fails (anti-vacuity)" 0.83.0
-    [ "$n" -eq 17 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    git -C "$td/repo" tag -d v0.9.0 v0.82.0 >/dev/null
+    printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
+    printf '# tool_version=bashrs 7.4.2\n0\n' > "$td/repo/scripts/bashrs_baseline.txt"
+    assert_rc 1 "no final tag fails" 0.83.0
+    [ "$n" -eq 18 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASSED (%s/%s)\n' "$n" "$n"
 }
 case "${1:-}" in
