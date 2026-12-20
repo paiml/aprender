@@ -325,8 +325,47 @@ async fn qwen4_serve_sse_streaming_honest_model_id_and_prometheus_metrics() {
         .to_string();
     assert_eq!(ns_json["usage"]["completion_tokens"], 2);
     assert!(ns_json["usage"]["prompt_tokens"].as_u64().unwrap() >= 1);
-    assert!(ns_json["timings"]["prefill_ms"].as_f64().unwrap() >= 0.0);
-    assert!(ns_json["timings"]["decode_ms"].as_f64().unwrap() >= 0.0);
+    let ns_prefill_ms = ns_json["timings"]["prefill_ms"].as_f64().unwrap();
+    let ns_decode_ms = ns_json["timings"]["decode_ms"].as_f64().unwrap();
+    assert!(ns_prefill_ms > 0.0 && ns_decode_ms > 0.0);
+
+    // Pin /metrics TTFT & TPOT gauges directly against ns_json timings/1000.0 (kills /1000.0 removal)
+    let m1_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let prom1 = String::from_utf8(
+        to_bytes(m1_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let parse_g = |body: &str, name: &str| -> f64 {
+        body.lines()
+            .find_map(|l| l.strip_prefix(&format!("{name} ")))
+            .expect("metric present")
+            .parse::<f64>()
+            .expect("numeric gauge")
+    };
+    let ttft1 = parse_g(&prom1, "realizar_ttft_seconds");
+    let tpot1 = parse_g(&prom1, "realizar_tpot_seconds");
+    assert!(
+        (ttft1 - ns_prefill_ms / 1000.0).abs() < 1e-5,
+        "ttft gauge {ttft1} != prefill_ms/1000 ({})",
+        ns_prefill_ms / 1000.0
+    );
+    assert!(
+        (tpot1 - ns_decode_ms / 1000.0).abs() < 1e-5,
+        "tpot gauge {tpot1} != decode_ms/1000 ({})",
+        ns_decode_ms / 1000.0
+    );
 
     // 3. Streaming /v1/chat/completions (stream: true) with custom model ID
     let s_body =
