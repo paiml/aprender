@@ -18,6 +18,7 @@ case "${1:-}" in
     if [ "${FAKE_EMPTY_SURFACE:-0}" = "1" ]; then echo '[]'
     elif [ "${FAKE_NON_MODEL_SURFACE:-0}" = "1" ]; then echo '[{"name":"serve","category":"Server"}]'
     elif [ "${FAKE_SINGLE_VERB:-0}" = "1" ]; then echo '[{"name":"run","category":"ModelExecute"}]'
+    elif [ "${FAKE_SPACED_SURFACE:-0}" = "1" ]; then echo '[{"name": "run", "category": "ModelExecute"}, {"name": "inspect", "category": "ModelExecute"}]'
     else echo '[{"name":"run","category":"ModelExecute"},{"name":"inspect","category":"ModelExecute"}]'; fi
     exit 0 ;;
   embed|rerank)
@@ -153,6 +154,8 @@ SINGLE_OUT="$("${BE[@]}" FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --probe
 [ "$SINGLE_OUT" = "CANARY PASS [jetson] verbs_run=1 not_measured=0 sha=abcdef1" ] || { echo "bad single stdout '$SINGLE_OUT'" >&2; exit 1; }
 WANT1='{"host":"jetson","binary_build_sha":"abcdef1","git_head_sha":"abcdef1","verbs_run":1,"not_measured":0,"oom_kill":0,"disk_delta_mb":0,"status":"PASS"}'
 [ "$(cat "$W/out1/canary-jetson.json")" = "$WANT1" ] || { echo "single receipt mismatch" >&2; exit 1; }
+SPACED_OUT="$("${BE[@]}" FAKE_SPACED_SURFACE=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/out-sp")"
+[ "$SPACED_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=0 sha=abcdef1" ] || { echo "bad spaced stdout '$SPACED_OUT'" >&2; exit 1; }
 echo "BOUNDARIES PASS"
 "#,
         "BOUNDARIES PASS",
@@ -227,12 +230,14 @@ fn nightly_verb_canary_workflow_wiring() {
         .expect("read nightly-gpu.yml");
     let header = wf.split("\njobs:\n").next().expect("jobs section");
     assert!(
-        header.contains("- cron: \"0 21 * * *\""),
-        "missing 0 21 * * * cron"
+        header
+            .lines()
+            .any(|l| l.trim() == "- cron: \"0 21 * * *\"" || l.trim() == "- cron: '0 21 * * *'"),
+        "missing uncommented 0 21 * * * cron"
     );
     assert!(
-        header.contains("          - verb-canary\n"),
-        "missing verb-canary lane option"
+        header.lines().any(|l| l == "          - verb-canary"),
+        "missing uncommented verb-canary lane option"
     );
     let job = wf
         .split("\n  verb-canary:\n")

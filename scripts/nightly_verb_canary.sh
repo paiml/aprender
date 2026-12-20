@@ -42,7 +42,7 @@ disk_free_kb() { if [ -n "${CANARY_DISK_FREE_KB_CMD:-}" ]; then bash -c "$CANARY
 PRE_PCT="$(disk_free_pct)"; PRE_KB="$(disk_free_kb)"; [ "$PRE_PCT" -ge 10 ] || fail "LOW_DISK: free_pct=${PRE_PCT}% < 10%"
 
 SURFACE_JSON="$("$APR_BIN" surface --json 2>"$SCRATCH_DIR/surface.err" || true)"
-VERBS="$(printf '%s\n' "$SURFACE_JSON" | awk '{gsub(/\},\{/,"}\n{"); n=split($0,a,"\n"); for(i=1;i<=n;i++) if(a[i] ~ /"ModelExecute"/ && match(a[i],/"name"[[:space:]]*:[[:space:]]*"[^"]+"/)){v=substr(a[i],RSTART,RLENGTH); sub(/^"name"[[:space:]]*:[[:space:]]*"/,"",v); sub(/"$/,"",v); if(v!="") print v}}')"
+VERBS="$(printf '%s\n' "$SURFACE_JSON" | awk '{gsub(/\}[[:space:]]*,[[:space:]]*\{/,"}\n{"); n=split($0,a,"\n"); for(i=1;i<=n;i++) if(a[i] ~ /"ModelExecute"/ && match(a[i],/"name"[[:space:]]*:[[:space:]]*"[^"]+"/)){v=substr(a[i],RSTART,RLENGTH); sub(/^"name"[[:space:]]*:[[:space:]]*"/,"",v); sub(/"$/,"",v); if(v!="") print v}}')"
 VERB_COUNT="$(printf '%s\n' "$VERBS" | awk 'NF{c++} END{print c+0}')"
 [ "$VERB_COUNT" -gt 0 ] || fail "VACUOUS_SURFACE: 0 ModelExecute verbs"
 
