@@ -17,44 +17,48 @@ fn check_ptr(name: &str, ptr: u64, align: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// Named launch arguments for `iq3_xxs_gemv_warp_reduce` in PTX `.param` order
+/// Validated launch plan for `iq3_xxs_gemv_warp_reduce` in PTX `.param` order
 /// (`y_ptr`, `w_ptr`, `x_ptr`, `k_dim`, `n_dim`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Iq3XxsGemvLaunchParams {
-    /// Device pointer to output `f32` vector `y` (4B aligned, non-null).
-    pub y_ptr: u64,
-    /// Device pointer to row-major `IQ3_XXS` weights (2B aligned, non-null).
-    pub w_ptr: u64,
-    /// Device pointer to input `f32` vector `x` (16B aligned, non-null).
-    pub x_ptr: u64,
-    /// Input dimension `K`.
-    pub k: u32,
-    /// Output dimension `N`.
-    pub n: u32,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Iq3XxsLaunchPlan {
+    /// Module cache key `iq3_xxs_gemv_{k}_{n}`.
+    pub cache_key: String,
+    /// CUDA grid dimensions `(n, 1, 1)`.
+    pub grid: (u32, u32, u32),
+    /// CUDA block dimensions `(128, 1, 1)` (4 warps).
+    pub block: (u32, u32, u32),
+    /// Dynamic shared memory bytes (`0`; all LUTs/warp scratch are static `.shared`).
+    pub shared_mem: u32,
+    /// Ordered kernel arguments `[y_ptr, w_ptr, x_ptr, k, n]`.
+    pub args: [u64; 5],
 }
 
-impl Iq3XxsGemvLaunchParams {
-    /// Validate pointers and build `(cache_key, (grid_x, block_x), [y, w, x, k, n])`.
-    pub fn build_launch(&self) -> Result<(String, (u32, u32), [u64; 5]), String> {
-        check_ptr("w_ptr", self.w_ptr, 2)?;
-        check_ptr("x_ptr", self.x_ptr, 16)?;
-        check_ptr("y_ptr", self.y_ptr, 4)?;
-        let args = [
-            self.y_ptr,
-            self.w_ptr,
-            self.x_ptr,
-            u64::from(self.k),
-            u64::from(self.n),
-        ];
-        let key = format!("iq3_xxs_gemv_{}_{}", self.k, self.n);
-        Ok((key, (self.n, IQ3_XXS_GEMV_BLOCK_THREADS), args))
-    }
-
+impl Iq3XxsLaunchPlan {
     /// Map packed `[y_ptr, w_ptr, x_ptr, k, n]` storage to `launch_kernel` parameter pointers.
-    pub fn arg_ptrs(args: &mut [u64; 5]) -> [*mut std::ffi::c_void; 5] {
-        let [y, w, x, k, n] = args;
+    pub fn arg_ptrs(&mut self) -> [*mut std::ffi::c_void; 5] {
+        let [y, w, x, k, n] = &mut self.args;
         [y, w, x, k, n].map(|v| std::ptr::from_mut(v).cast())
     }
+}
+
+/// Validate `(w, x, y, n, k)` and build the complete `Iq3XxsLaunchPlan`.
+pub fn build_iq3_xxs_launch(
+    w: u64,
+    x: u64,
+    y: u64,
+    n: u32,
+    k: u32,
+) -> Result<Iq3XxsLaunchPlan, String> {
+    check_ptr("w_ptr", w, 2)?;
+    check_ptr("x_ptr", x, 16)?;
+    check_ptr("y_ptr", y, 4)?;
+    Ok(Iq3XxsLaunchPlan {
+        cache_key: format!("iq3_xxs_gemv_{k}_{n}"),
+        grid: (n, 1, 1),
+        block: (IQ3_XXS_GEMV_BLOCK_THREADS, 1, 1),
+        shared_mem: 0,
+        args: [y, w, x, u64::from(k), u64::from(n)],
+    })
 }
 
 /// #3963: IQ3_XXS (GGML type 18) GEMV, row-major (4-warp coalesced shared-LUT PTX).

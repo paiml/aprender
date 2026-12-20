@@ -1205,38 +1205,32 @@ impl CudaExecutor {
         k: u32,
     ) -> Result<(), GpuError> {
         validate_device_ptr(weight_ptr, "iq3_xxs_gemv_into")?;
-        let (cache_key, (grid_x, block_x), mut arg_data) =
-            crate::quantize::iq3_xxs_ptx::Iq3XxsGemvLaunchParams {
-                y_ptr: output.as_ptr(),
-                w_ptr: weight_ptr,
-                x_ptr: input.as_ptr(),
-                k,
-                n,
-            }
-            .build_launch()
-            .map_err(GpuError::InvalidParameter)?;
+        let mut plan = crate::quantize::iq3_xxs_ptx::build_iq3_xxs_launch(
+            weight_ptr, input.as_ptr(), output.as_ptr(), n, k,
+        )
+        .map_err(GpuError::InvalidParameter)?;
         let kernel_type = KernelType::Iq3XxsGemv { k, n };
         let kernel_name = self.kernels.kernel_name(&kernel_type);
-        let config = LaunchConfig::grid_2d(grid_x, 1, block_x, 1);
+        let config = LaunchConfig { grid: plan.grid, block: plan.block, shared_mem: plan.shared_mem };
 
-        self.ensure_kernel_module(&cache_key, &kernel_type)?;
+        self.ensure_kernel_module(&plan.cache_key, &kernel_type)?;
 
         let module = self
             .modules
-            .get_mut(&cache_key)
+            .get_mut(&plan.cache_key)
             .expect("module just inserted");
 
-        let mut ptrs = crate::quantize::iq3_xxs_ptx::Iq3XxsGemvLaunchParams::arg_ptrs(&mut arg_data);
+        let mut ptrs = plan.arg_ptrs();
         // SAFETY: pointers validated above; params match the PTX entry signature.
         unsafe { self.stream.launch_kernel(module, kernel_name, &config, &mut ptrs)?; }
 
         if self.graph_recording {
-            let module = self.modules.get_mut(&cache_key).expect("module exists");
+            let module = self.modules.get_mut(&plan.cache_key).expect("module exists");
             let func = module.get_function(kernel_name)?;
             self.graph_recorded_kernels.push(RecordedKernel {
                 func: SendCUfunction(func),
                 config,
-                arg_data: arg_data.to_vec(),
+                arg_data: plan.args.to_vec(),
             });
         }
 
