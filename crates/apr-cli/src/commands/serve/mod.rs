@@ -5,6 +5,7 @@
 
 // Submodules (PMAT-200: split from 4351-line serve.rs)
 pub mod auth;
+pub(crate) mod cluster_config;
 #[cfg(feature = "inference")]
 pub mod handlers;
 #[cfg(feature = "inference")]
@@ -330,6 +331,8 @@ pub(crate) fn run(model_path: &Path, config: &ServerConfig) -> Result<()> {
     ensure_accelerator_available(config)?;
     // Reject empty `--api-key` or malformed `APR_API_KEY_HASH` before loading weights.
     validate_serve_auth(config)?;
+    // Enforce `--tp` / `--cluster` before format branching (GGUF, APR, Qwen3.5): never fail open.
+    cluster_config::enforce_for_serve(config)?;
 
     // PMAT-297: Configure rayon thread pool to physical core count.
     // Default (all threads incl. HT) causes 44% regression from contention.

@@ -87,6 +87,10 @@ pub struct ServerConfig {
     /// Store or configured model name (e.g. `org/repo` from `apr pull`), recorded
     /// by `dispatch_serve_command` / `serve::run`.
     pub model_name: Option<String>,
+    /// FUJ-15: Single-host tensor parallelism (`--tp auto|N`).
+    pub tensor_parallel: Option<String>,
+    /// FUJ-15: Distributed pipeline cluster peers (`--cluster host1:port,host2:port`).
+    pub cluster: Option<String>,
 }
 
 impl std::fmt::Debug for ServerConfig {
@@ -115,6 +119,8 @@ impl std::fmt::Debug for ServerConfig {
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("model_path", &self.model_path)
             .field("model_name", &self.model_name)
+            .field("tensor_parallel", &self.tensor_parallel)
+            .field("cluster", &self.cluster)
             .finish()
     }
 }
@@ -145,6 +151,8 @@ impl Default for ServerConfig {
             api_key: None,
             model_path: None,
             model_name: None,
+            tensor_parallel: None,
+            cluster: None,
         }
     }
 }

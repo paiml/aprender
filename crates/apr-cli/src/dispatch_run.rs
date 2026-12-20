@@ -167,7 +167,7 @@ pub(crate) fn build_serve_config(
 
 /// Dispatch `apr serve run` command.
 #[allow(clippy::too_many_arguments)]
-fn dispatch_serve(
+pub(crate) fn dispatch_serve(
     file: &Path,
     model_name: Option<String>,
     port: u16,
@@ -188,6 +188,8 @@ fn dispatch_serve(
     no_fp8_cache: bool,
     ollama_compat: bool,
     api_key: Option<&str>,
+    tp: Option<&str>,
+    cluster: Option<&str>,
 ) -> Result<(), CliError> {
     if let Some(ref endpoint) = otlp_endpoint {
         eprintln!("OTLP tracing enabled → {endpoint}");
@@ -214,6 +216,8 @@ fn dispatch_serve(
         api_key,
     )?;
     config.model_name = model_name;
+    config.tensor_parallel = tp.map(str::to_owned);
+    config.cluster = cluster.map(str::to_owned);
     serve::run(file, &config)
 }
 
@@ -251,6 +255,8 @@ fn dispatch_serve_command(command: &ServeCommands, cli: &Cli) -> Result<(), CliE
             backend: BackendArg { backend },
             otlp_endpoint,
             context_length,
+            tp,
+            cluster,
             no_fp8_cache,
             ollama_compat,
             api_key,
@@ -303,6 +309,8 @@ fn dispatch_serve_command(command: &ServeCommands, cli: &Cli) -> Result<(), CliE
                 *no_fp8_cache,
                 *ollama_compat,
                 api_key.as_deref(),
+                tp.as_deref(),
+                cluster.as_deref(),
             )
         })
         },
