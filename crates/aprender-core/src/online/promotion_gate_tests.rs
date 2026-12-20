@@ -149,7 +149,7 @@ fn fail_closed_on_invalid_config_shapes_and_non_finite() {
         assert!(evaluate_abba_promotion(&[&s, &ok], &cfg).is_err());
     }
 
-    // Even median overflow: [-f64::MAX, f64::MAX]
+    // Round delta overflow: (0 - f64::MAX) + (0 - f64::MAX) = -inf
     let ovf_cfg = PromotionConfig {
         min_rounds_per_session: 2,
         min_sessions: 1,
@@ -160,4 +160,27 @@ fn fail_closed_on_invalid_config_shapes_and_non_finite() {
         r(0.0, f64::MAX, f64::MAX, 0.0),
     ];
     assert!(evaluate_abba_promotion(&[&ovf], &ovf_cfg).is_err());
+
+    // Direct median overflow-freedom on extreme finite values
+    assert_eq!(median(&mut [-f64::MAX, f64::MAX]), 0.0);
+    assert_eq!(median(&mut [f64::MAX, f64::MAX]), f64::MAX);
+}
+
+#[test]
+fn require_abba_promotion_enforces_verdict() {
+    let cfg = PromotionConfig::default();
+    let s1 = [r(10.0, 11.0, 11.0, 10.0); 3];
+    let s2 = [r(10.0, 13.0, 13.0, 10.0); 3];
+    assert_eq!(
+        require_abba_promotion(&[&s1, &s2], &cfg).expect("promote"),
+        2.0
+    );
+
+    let zero = [r(10.0, 10.0, 10.0, 10.0); 3];
+    let err_zero = require_abba_promotion(&[&s1, &zero], &cfg).expect_err("zero blocked");
+    assert!(err_zero.to_string().contains("RejectedZeroGain"));
+
+    let reg = [r(10.0, 9.0, 9.0, 10.0); 3];
+    let err_reg = require_abba_promotion(&[&s1, &reg], &cfg).expect_err("regression blocked");
+    assert!(err_reg.to_string().contains("RejectedBelowThreshold"));
 }

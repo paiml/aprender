@@ -41,17 +41,14 @@ fn err(msg: &str) -> AprenderError {
     }
 }
 
-fn median(vals: &mut [f64]) -> Result<f64> {
+fn median(vals: &mut [f64]) -> f64 {
     vals.sort_by(f64::total_cmp);
     let mid = vals.len() / 2;
-    let m = if vals.len() % 2 == 1 {
+    if vals.len() % 2 == 1 {
         vals[mid]
     } else {
-        vals[mid - 1] + (vals[mid] - vals[mid - 1]) * 0.5
-    };
-    m.is_finite()
-        .then_some(m)
-        .ok_or_else(|| err("finite paired median"))
+        vals[mid - 1] * 0.5 + vals[mid] * 0.5
+    }
 }
 
 fn round_delta(r: &AbbaRound) -> Result<f64> {
@@ -84,7 +81,11 @@ pub fn evaluate_abba_promotion(
     }
     let mut medians: Vec<f64> = sessions
         .iter()
-        .map(|s| median(&mut s.iter().map(round_delta).collect::<Result<Vec<_>>>()?))
+        .map(|s| {
+            Ok(median(
+                &mut s.iter().map(round_delta).collect::<Result<Vec<_>>>()?,
+            ))
+        })
         .collect::<Result<_>>()?;
     let worst = medians.iter().copied().fold(f64::INFINITY, f64::min);
     if worst == 0.0 {
@@ -95,8 +96,16 @@ pub fn evaluate_abba_promotion(
         })
     } else {
         Ok(PromotionVerdict::Promote {
-            median_gain: median(&mut medians)?,
+            median_gain: median(&mut medians),
         })
+    }
+}
+
+/// Enforce the ABBA promotion gate, returning the promoted median gain or an error on rejection.
+pub fn require_abba_promotion(sessions: &[&[AbbaRound]], cfg: &PromotionConfig) -> Result<f64> {
+    match evaluate_abba_promotion(sessions, cfg)? {
+        PromotionVerdict::Promote { median_gain } => Ok(median_gain),
+        verdict => Err(err(&format!("promotion blocked: {verdict:?}"))),
     }
 }
 
