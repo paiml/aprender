@@ -40,7 +40,8 @@ fn parse_cluster_peers_pins_valid_and_every_error_literal() {
         ]
     );
     assert_eq!(
-        parse_cluster_peers("a:+9000,b:9001").expect("leading + port parsed by u16::parse"),
+        parse_cluster_peers("a:+9000,b:09001")
+            .expect("leading + and leading 0 ports parsed by u16::parse"),
         vec![
             ClusterPeer {
                 host: "a".into(),
@@ -67,10 +68,11 @@ fn parse_cluster_peers_pins_valid_and_every_error_literal() {
         );
     }
 
-    // Invalid host: empty, extra colon, or whitespace -> exit 4 exact text.
+    // Invalid host: empty, extra colon, bracketed IPv6, or whitespace -> exit 4 exact text (B2).
     for (raw, bad) in [
         (":9000,b:9001", ":9000"),
         ("a:b:9000,c:9001", "a:b:9000"),
+        ("[::1]:9000,b:9001", "[::1]:9000"),
         ("a b:9000,c:9001", "a b:9000"),
     ] {
         let e = parse_cluster_peers(raw).expect_err("invalid host must fail");
@@ -81,11 +83,12 @@ fn parse_cluster_peers_pins_valid_and_every_error_literal() {
         );
     }
 
-    // Invalid port (non-numeric and > u16::MAX) -> exit 4 exact text.
+    // Invalid port (non-numeric, > u16::MAX, empty, leading space) -> exit 4 exact text (B1).
     for (raw, bad) in [
         ("a:abc,b:9001", "a:abc"),
         ("a:70000,b:9001", "a:70000"),
         ("a:,b:9001", "a:"),
+        ("a: 9000,b:9001", "a: 9000"),
     ] {
         let e = parse_cluster_peers(raw).expect_err("invalid port must fail");
         assert_eq!(e.exit_code_value(), 4, "{raw:?}");
@@ -103,13 +106,15 @@ fn parse_cluster_peers_pins_valid_and_every_error_literal() {
         "Invalid input: --cluster peer \"a:0\" port must be > 0"
     );
 
-    // Case-insensitive duplicate peer -> exit 4 exact text (kills to_ascii_lowercase removal).
-    let dup = parse_cluster_peers("NodeA:9000,nodea:9000").expect_err("case-insensitive dup");
-    assert_eq!(dup.exit_code_value(), 4);
-    assert_eq!(
-        dup.to_string(),
-        "Invalid input: --cluster contains duplicate peer nodea:9000"
-    );
+    // Case-insensitive duplicate peer -> exit 4 exact text preserving duplicate entry casing.
+    for (raw, dup_host) in [("NodeA:9000,nodea:9000", "nodea"), ("a:9000,A:9000", "A")] {
+        let dup = parse_cluster_peers(raw).expect_err("case-insensitive dup");
+        assert_eq!(dup.exit_code_value(), 4, "{raw:?}");
+        assert_eq!(
+            dup.to_string(),
+            format!("Invalid input: --cluster contains duplicate peer {dup_host}:9000")
+        );
+    }
 
     // Fewer than 2 peers -> exit 4 exact text.
     let one = parse_cluster_peers("a:9000").expect_err("single peer must fail");
@@ -144,6 +149,15 @@ fn enforce_cluster_for_serve_pins_none_conflict_valid_and_malformed() {
     assert_eq!(
         three_err.to_string(),
         "Backend unavailable: --cluster resolved 3 peers, but single-host apr serve cannot execute distributed stages"
+    );
+
+    // Empty --cluster "" -> fail closed exit 4, never Ok(()) (B3).
+    cfg.cluster = Some(String::new());
+    let empty_err = enforce_cluster_for_serve(&cfg).expect_err("empty --cluster must exit 4");
+    assert_eq!(empty_err.exit_code_value(), 4);
+    assert_eq!(
+        empty_err.to_string(),
+        "Invalid input: --cluster peer \"\" must be `host:port`"
     );
 
     // Malformed cluster -> exit 4 with exact text.
