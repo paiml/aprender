@@ -434,3 +434,59 @@ fn pv_ent_02_single_file_subdir_fails_and_relative_workspace_root_succeeds() {
         rep_rel.findings
     );
 }
+
+#[test]
+fn pv_ent_02_dir_mode_scratch_fails_and_contracts_root_single_file_allows_legacy() {
+    let ws = tempfile::tempdir().unwrap();
+    let contracts = ws.path().join("contracts");
+    let scratch = contracts.join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let k = "metadata:\n  version: \"1.0.0\"\n  description: \"k\"\n  kind: kernel\nequations:\n  f:\n    formula: \"y = x\"\nfalsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\n    if_fails: \"fail\"\n";
+    let root_legacy = contracts.join("alibi-slopes-v1.yaml");
+    std::fs::write(&root_legacy, k).unwrap();
+    std::fs::write(scratch.join("alibi-slopes-v1.yaml"), k).unwrap();
+    // Single-file directly inside `contracts/` MUST allow legacy stem
+    let rep_root = crate::lint::run_lint(&crate::lint::LintConfig::new(&root_legacy, None, 0.0));
+    assert!(
+        !rep_root.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
+        "{:?}",
+        rep_root.findings
+    );
+    // Dir-mode on `scratch/` MUST NOT exempt `alibi-slopes-v1.yaml`
+    let rep_scratch = crate::lint::run_lint(&crate::lint::LintConfig::new(&scratch, None, 0.0));
+    assert!(
+        rep_scratch
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "PV-ENT-002"),
+        "{:?}",
+        rep_scratch.findings
+    );
+    // File-mode vs dir-mode parity for nested `contracts/sub/x.yaml` binding `docker/Dockerfile`
+    let sub = contracts.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(ws.path().join("docker")).unwrap();
+    std::fs::write(ws.path().join("docker/Dockerfile"), b"abc").unwrap();
+    let abc_sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let nested = sub.join("x.yaml");
+    std::fs::write(
+        &nested,
+        format!("metadata:\n  version: \"1.0.0\"\n  description: \"k\"\nartifact: docker/Dockerfile\nartifact_sha256: {abc_sha}\n"),
+    )
+    .unwrap();
+    let rep_file = crate::lint::run_lint(&crate::lint::LintConfig::new(&nested, None, 0.0));
+    let rep_dir = crate::lint::run_lint(&crate::lint::LintConfig::new(&contracts, None, 0.0));
+    assert!(
+        !rep_file.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
+        "{:?}",
+        rep_file.findings
+    );
+    assert!(
+        !rep_dir
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "PV-ENT-002" && f.file.contains("sub/x.yaml")),
+        "{:?}",
+        rep_dir.findings
+    );
+}
