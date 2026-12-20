@@ -114,18 +114,38 @@ fn test_ccg_20a_cbtop_temperature_cli_and_gen_config() {
         }
         _ => panic!("Expected Cbtop command"),
     }
+    // Invalid --temperature must fail closed in cbtop::run() even without --speculative.
+    for bad_t in [f32::NAN, f32::INFINITY, -0.1, 9e-7, 100.1] {
+        let err = run(CbtopConfig {
+            temperature: bad_t,
+            iterations: 1,
+            ..Default::default()
+        })
+        .expect_err("bad temperature must fail closed");
+        assert!(
+            err.to_string().contains("invalid --temperature:"),
+            "bad_t={bad_t}: {err}"
+        );
+    }
     // Concurrent batch mode (>1) uses raw forward_cuda without sampling: must refuse temp>0.
     let bad = run(CbtopConfig {
         concurrent: 4,
         temperature: 0.7,
         iterations: 1,
         ..Default::default()
-    });
-    assert!(bad.is_err(), "concurrent>1 with temp>0 must fail closed");
-    // Pin caller wiring in gguf.rs so reverting to cbtop_gen_config(0.0) goes red.
+    })
+    .expect_err("concurrent>1 with temp>0 must fail closed");
     assert!(
-        include_str!("gguf.rs").contains("cbtop_gen_config(&config)"),
-        "gguf.rs must pass &config to cbtop_gen_config"
+        bad.to_string()
+            .contains("cbtop --temperature > 0 unsupported with --concurrent > 1"),
+        "unexpected error: {bad}"
+    );
+    // Pin exact non-comment statement in gguf.rs so reverting to cbtop_gen_config(0.0) goes red.
+    assert!(
+        include_str!("gguf.rs")
+            .lines()
+            .any(|l| l.trim() == "let gen_config = cbtop_gen_config(&config);"),
+        "gguf.rs must have exact statement `let gen_config = cbtop_gen_config(&config);`"
     );
     #[cfg(feature = "inference")]
     {

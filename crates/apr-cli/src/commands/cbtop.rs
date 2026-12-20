@@ -99,12 +99,12 @@ pub struct CbtopConfig {
     pub temperature: f32,
 }
 
-#[cfg(feature = "inference")]
-fn cbtop_gen_config(config: &CbtopConfig) -> realizar::gguf::QuantizedGenerateConfig {
-    let mut c = realizar::gguf::QuantizedGenerateConfig::default();
-    let t = config.temperature;
-    (c.max_tokens, c.temperature, c.top_k, c.top_p) = (32, t, usize::from(t == 0.0), 1.0);
-    c
+#[cfg(all(feature = "inference", any(feature = "cuda", test)))]
+fn cbtop_gen_config(c: &CbtopConfig) -> realizar::gguf::QuantizedGenerateConfig {
+    let mut g = realizar::gguf::QuantizedGenerateConfig::default();
+    let t = c.temperature;
+    (g.max_tokens, g.temperature, g.top_k, g.top_p) = (32, t, usize::from(t == 0.0), 1.0);
+    g
 }
 
 impl Default for CbtopConfig {
@@ -416,10 +416,12 @@ pub fn run(config: CbtopConfig) -> Result<()> {
         ));
     }
 
-    if config.concurrent > 1 && config.temperature != 0.0 {
-        return Err(CliError::ValidationFailed(
-            "cbtop --temperature > 0 is unsupported with --concurrent > 1".to_string(),
-        ));
+    let (t, err) = (config.temperature, |m| Err(CliError::ValidationFailed(m)));
+    if !(t == 0.0 || (t.is_finite() && (1e-6..=100.0).contains(&t))) {
+        return err(format!("invalid --temperature: {t}"));
+    }
+    if config.concurrent > 1 && t != 0.0 {
+        return err("cbtop --temperature > 0 unsupported with --concurrent > 1".into());
     }
 
     if config.headless {
