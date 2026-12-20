@@ -14,28 +14,29 @@ impl CudaExecutor {
         hidden_dim: u32,
         intermediate_dim: u32,
         epsilon: f32,
+        res1_ffn_norm_fused: bool,
         skip_debug: bool,
         profiling: bool,
     ) -> Result<(), GpuError> {
-        // 6. Pre-FFN RMSNorm: residual1 (input_staging) -> hidden_buf1 (ffn_normed)
-        let timer_rmsnorm2 = if profiling {
-            self.start_brick_id(trueno::BrickId::RmsNorm)
-        } else {
-            None
-        };
-        self.rmsnorm_ptr_into(
-            input_staging,
-            layer_weights.ffn_norm_ptr,
-            layer_weights.ffn_norm_len,
-            hidden_buf1,
-            hidden_dim,
-            epsilon,
-        )?;
-        if profiling {
-            self.stop_brick_id(timer_rmsnorm2, 1);
+        if !res1_ffn_norm_fused {
+            let timer_rmsnorm2 = if profiling {
+                self.start_brick_id(trueno::BrickId::RmsNorm)
+            } else {
+                None
+            };
+            self.rmsnorm_ptr_into(
+                input_staging,
+                layer_weights.ffn_norm_ptr,
+                layer_weights.ffn_norm_len,
+                hidden_buf1,
+                hidden_dim,
+                epsilon,
+            )?;
+            if profiling {
+                self.stop_brick_id(timer_rmsnorm2, 1);
+            }
+            self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::FfnNorm, layer_idx as u32, hidden_buf1, hidden_dim as usize);
         }
-
-        self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::FfnNorm, layer_idx as u32, hidden_buf1, hidden_dim as usize);
         // 7+8. FFN gate/up projections + SwiGLU
         // PMAT-027: Invalidate Q8 cache — hidden_buf1 was just written by FFN RMSNorm.
         self.q8_activation_valid = false;

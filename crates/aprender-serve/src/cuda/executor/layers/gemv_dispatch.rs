@@ -275,20 +275,21 @@ impl CudaExecutor {
             epsilon, position, skip_debug, profiling,
         )?;
 
-        // Phase 3-5: Attention + output projection + residual1
+        // Phase 3-5: Attention + output projection + residual1 (+ fused FFN RMSNorm when eligible)
+        let fuse_res1_ffn_norm = self.should_fuse_res1_ffn_norm();
         self.workspace_attention_residual_phase(
             input, &hidden_buf1, &q_buf, &k_buf, &v_buf,
             &attn_out_buf, &input_staging,
             layer_idx, layer_weights, hidden_dim, q_dim,
-            skip_debug, profiling,
+            epsilon, fuse_res1_ffn_norm, skip_debug, profiling,
         )?;
 
-        // Phase 6-10: FFN RMSNorm + gate/up + SwiGLU + down + residual2
+        // Phase 6-10: FFN RMSNorm (skipped when fused above) + gate/up + SwiGLU + down + residual2
         self.workspace_ffn_phase(
             &hidden_buf1, &hidden_buf2, &input_staging,
             &ffn_gate_buf, &ffn_up_buf, &ffn_act_buf,
             layer_idx, layer_weights, hidden_dim, intermediate_dim,
-            epsilon, skip_debug, profiling,
+            epsilon, fuse_res1_ffn_norm, skip_debug, profiling,
         )?;
 
         // Prevent Drop from freeing the borrowed memory
@@ -305,6 +306,20 @@ impl CudaExecutor {
 
         // Output is now in hidden_buf2
         Ok(())
+    }
+
+    pub(crate) fn should_fuse_res1_ffn_norm(&self) -> bool {
+        static CORRECTNESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static CPU_NORM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let correctness = *CORRECTNESS
+            .get_or_init(|| std::env::var("CORRECTNESS_MODE").map(|v| v == "1").unwrap_or(false));
+        let cpu_norm = *CPU_NORM
+            .get_or_init(|| std::env::var("CPU_RMSNORM").map(|v| v == "1").unwrap_or(false));
+        crate::fused_residual_rmsnorm_plan::use_fused_residual_rmsnorm_decode(
+            self.gpu_profile.detected_cc,
+            correctness,
+            cpu_norm,
+        )
     }
 }
 

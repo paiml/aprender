@@ -85,6 +85,70 @@ pub fn maybe_record_launch<E>(
     Ok(())
 }
 
+/// Minimum CUDA compute capability (Ampere `sm_80`) eligible for fused
+/// `Residual1 + pre-FFN RmsNorm` workspace decode.
+pub(crate) const AMPERE_MIN_CC: u32 = 80;
+
+/// Returns `true` when single-token workspace decode may fuse `Residual1` +
+/// pre-FFN `RmsNorm` into `BatchedFusedResidualRmsNormKernel` (256-thread
+/// 8-warp kernel). Admits Ampere/Ada/Hopper (`80..100`) and fails closed to
+/// the separate path when `CORRECTNESS_MODE`, `CPU_RMSNORM`, unknown compute
+/// capability (`None`), pre-Ampere (`cc < 80`), or Blackwell (`cc >= 100`,
+/// GH-559) is active.
+#[must_use]
+pub const fn use_fused_residual_rmsnorm_decode(
+    detected_cc: Option<u32>,
+    correctness_mode: bool,
+    cpu_rmsnorm: bool,
+) -> bool {
+    if correctness_mode || cpu_rmsnorm {
+        return false;
+    }
+    matches!(
+        detected_cc,
+        Some(cc) if cc >= AMPERE_MIN_CC && cc < crate::ffn_brick_profile::BLACKWELL_MIN_CC
+    )
+}
+
+/// Dispatches Phase 5 (`Residual1` + optional fused pre-FFN `RmsNorm`) with
+/// `BrickProfiler` attribution so both fused and separate branches are
+/// behaviorally verified in default CI without CUDA hardware.
+#[allow(clippy::too_many_arguments)]
+pub fn run_residual_ffn_norm_phase<Ctx, TId, TNamed, E>(
+    ctx: &mut Ctx,
+    fused: bool,
+    profiling: bool,
+    start_brick: impl FnOnce(&mut Ctx, trueno::BrickId) -> Option<TId>,
+    stop_brick: impl FnOnce(&mut Ctx, Option<TId>, u64),
+    start_named: impl FnOnce(&mut Ctx, &'static str) -> Option<TNamed>,
+    stop_named: impl FnOnce(&mut Ctx, Option<TNamed>, u64),
+    fused_op: impl FnOnce(&mut Ctx) -> Result<(), E>,
+    separate_res1: impl FnOnce(&mut Ctx) -> Result<(), E>,
+) -> Result<(), E> {
+    if fused {
+        let timer = if profiling {
+            start_brick(ctx, trueno::BrickId::RmsNorm)
+        } else {
+            None
+        };
+        fused_op(ctx)?;
+        if profiling {
+            stop_brick(ctx, timer, 1);
+        }
+    } else {
+        let timer = if profiling {
+            start_named(ctx, "Residual1")
+        } else {
+            None
+        };
+        separate_res1(ctx)?;
+        if profiling {
+            stop_named(ctx, timer, 1);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "fused_residual_rmsnorm_plan_tests.rs"]
 mod tests;
