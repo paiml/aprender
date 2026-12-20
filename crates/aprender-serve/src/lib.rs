@@ -136,6 +136,8 @@ pub mod arch_requirements;
 /// - Latency breakdown (preprocessing, inference, postprocessing)
 /// - Quality gates (Jidoka: NaN check, confidence check)
 pub mod audit;
+#[cfg(test)]
+mod batched_fused_residual_rmsnorm_portable_tests;
 /// Benchmark harness for model runner comparison
 ///
 /// Implements the benchmark specification v1.1 with Toyota Way engineering principles:

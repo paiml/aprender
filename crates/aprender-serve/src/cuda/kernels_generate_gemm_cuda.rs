@@ -265,13 +265,9 @@ impl CudaKernels {
             KernelType::BatchedPerHeadRmsNorm { head_dim, num_heads, batch, epsilon } => {
                 PerHeadRmsNormKernel::new(*head_dim, *num_heads).with_epsilon(*epsilon).with_batch(*batch).emit_ptx_for_target(target)
             },
-            // GH-143: BatchedFusedResidualRmsNormKernel only on x86_64
-            #[cfg(target_arch = "x86_64")]
             KernelType::BatchedFusedResidualRmsNorm { hidden_size, batch_size, epsilon } => {
                 BatchedFusedResidualRmsNormKernel::new(*hidden_size, *batch_size).with_epsilon(*epsilon).emit_ptx_for_target(target)
             },
-            #[cfg(not(target_arch = "x86_64"))]
-            KernelType::BatchedFusedResidualRmsNorm { .. } => return None,
             KernelType::FusedResidualRmsNorm { hidden_size, epsilon } => {
                 FusedResidualRmsNormKernel::new(*hidden_size).with_epsilon(*epsilon).emit_ptx_for_target(target)
             },
