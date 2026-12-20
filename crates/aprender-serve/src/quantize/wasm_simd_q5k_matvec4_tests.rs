@@ -5,15 +5,17 @@ use crate::quantize::dequant::dequantize_q5_k;
 /// execute line-for-line on native host CI tests against independent `dequantize_q5_k`.
 #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(super) mod wasm_shim {
-    use core::sync::atomic::{AtomicUsize, Ordering};
+    use core::cell::Cell;
 
-    static LOAD_COUNT: AtomicUsize = AtomicUsize::new(0);
+    std::thread_local! {
+        static LOAD_COUNT: Cell<usize> = const { Cell::new(0) };
+    }
 
     pub(crate) fn reset_loads() {
-        LOAD_COUNT.store(0, Ordering::Relaxed);
+        LOAD_COUNT.with(|c| c.set(0));
     }
     pub(crate) fn load_count() -> usize {
-        LOAD_COUNT.load(Ordering::Relaxed)
+        LOAD_COUNT.with(Cell::get)
     }
 
     #[allow(non_camel_case_types)]
@@ -31,7 +33,7 @@ pub(super) mod wasm_shim {
         v128(b)
     }
     pub(crate) unsafe fn v128_load(p: *const v128) -> v128 {
-        LOAD_COUNT.fetch_add(1, Ordering::Relaxed);
+        LOAD_COUNT.with(|c| c.set(c.get() + 1));
         let mut b = [0u8; 16];
         // SAFETY: Caller guarantees 16 readable bytes at `p` (unaligned allowed in wasm32).
         unsafe { core::ptr::copy_nonoverlapping(p.cast::<u8>(), b.as_mut_ptr(), 16) };
@@ -263,4 +265,64 @@ fn wasm_matvec4_dispatch_routes_q5k_q6k_and_rejects_other_formats_or_zero_dims()
     let w40 = vec![0u8; out_d * 8 * 18];
     let mut out40 = vec![99.0f32; out_d];
     assert!(wasm_matvec4_dispatch::<Q4_0Fmt>(&w40, &act, (0, out_d), &mut out40).is_none());
+}
+
+#[test]
+fn qmat_matvec_routes_q5_k_and_skips_iq4() {
+    use crate::qwen4_qmat::{QExperts, QMat};
+
+    let cols = QK_K;
+    let x: Vec<f32> = (0..cols).map(|i| ((i % 19) as f32 - 9.0) * 0.05).collect();
+    for &rows in &[1usize, 2, 3, 4, 5, 6, 8] {
+        let w = build_q5k_fixture(rows, 1);
+        let qm = QMat::new("test.q5k", 13, &[rows as u64, cols as u64], &w).unwrap();
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        wasm_shim::reset_loads();
+        let got = qm.matvec(&x).unwrap();
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        assert_eq!(wasm_shim::load_count(), (rows / 4) * 104);
+        for (r, &g) in got.iter().enumerate() {
+            let deq = dequantize_q5_k(&w[r * Q5K_SB_BYTES..(r + 1) * Q5K_SB_BYTES]).unwrap();
+            let exp: f32 = deq.iter().zip(&x).map(|(&a, &b)| a * b).sum();
+            assert!(
+                (g - exp).abs() < 1e-3,
+                "rows={rows} r={r}: got={g} exp={exp}"
+            );
+        }
+    }
+
+    // QExperts slice for Q5_K also routes through q5k_f32_matvec4_simd_into and matches expert(1) rows 4..8
+    let exp_w = build_q5k_fixture(12, 1);
+    let experts = QExperts::new("test.exp_q5k", 13, &[3, 4, cols as u64], &exp_w).unwrap();
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    wasm_shim::reset_loads();
+    let exp_out = experts.expert(1).unwrap().matvec(&x).unwrap();
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    assert_eq!(wasm_shim::load_count(), 104);
+    for (local_r, &g) in exp_out.iter().enumerate() {
+        let global_r = 4 + local_r;
+        let deq = dequantize_q5_k(&exp_w[global_r * Q5K_SB_BYTES..(global_r + 1) * Q5K_SB_BYTES])
+            .unwrap();
+        let exp: f32 = deq.iter().zip(&x).map(|(&a, &b)| a * b).sum();
+        assert!(
+            (g - exp).abs() < 1e-3,
+            "expert(1) row {local_r}: got={g} exp={exp}"
+        );
+    }
+
+    // Fall-through dtypes (IQ4_NL=20, IQ4_XS=23) reach and pass the Q5K guard without hitting q5k simd
+    for &(qtype, row_bytes) in &[(20u32, 8 * 18usize), (23, 136)] {
+        let raw = vec![0u8; 4 * row_bytes];
+        let qm_other = QMat::new("test.iq4", qtype, &[4, cols as u64], &raw).unwrap();
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        wasm_shim::reset_loads();
+        let got_other = qm_other.matvec(&x).unwrap();
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        assert_eq!(wasm_shim::load_count(), 0);
+        assert_eq!(got_other.len(), 4);
+    }
+
+    // Direct entry validator pin on q5k_f32_matvec4_simd_into
+    let mut o1 = [0.0f32; 1];
+    assert!(q5k_f32_matvec4_simd_into(&[0u8; 175], &x, (cols, 1), &mut o1).is_err());
 }

@@ -176,6 +176,18 @@ pub fn fused_q6k_matvec4_into(
     }
 }
 
+/// Fused 4-row SIMD128 `Q6_K × f32` decode GEMV into `out` (`d = (in_d, out_d)`).
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
+pub(crate) fn q6k_f32_matvec4_simd_into(
+    w: &[u8],
+    act: &[f32],
+    d: (usize, usize),
+    out: &mut [f32],
+) -> Result<()> {
+    let nsb = validate_q6k_matvec4([w.len(), act.len(), out.len()], d.0, d.1)?;
+    imp::matvec4(w, act, out, (nsb, d.1))
+}
+
 #[cfg(test)]
 #[path = "wasm_simd_q6k_matvec4_tests.rs"]
 mod tests;
