@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# release_train_check.sh — Pure bash/awk pre-release train gate with --self-test.
+# Usage: scripts/release_train_check.sh --self-test | <X.Y.Z> <40-hex-main-sha>
+set -euo pipefail
+REPO_ROOT="${RELEASE_TRAIN_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
+GH_REPO="${RELEASE_TRAIN_REPO:-paiml/aprender}"
+DEMOS_REPO="${RELEASE_TRAIN_DEMOS_REPO:-paiml/apr-present-demos}"
+
+read_pin() {
+    awk -v s="[$1]" '$0==s{i=1;next} /^\[/{i=0} i&&$1=="version"{v=$0;sub(/^[^"]*"/,"",v);sub(/".*$/,"",v);print v;exit}' "$2" 2>/dev/null
+}
+check_main_sha() {
+    local sha=$1 rids rid gate_ok
+    [[ $sha =~ ^[0-9a-f]{40}$ ]] || { printf 'FAIL main-sha: malformed sha %s\n' "$sha" >&2; return 1; }
+    rids=$(gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?branch=main&head_sha=${sha}&status=completed&per_page=20" \
+        --jq '.workflow_runs[] | select(.conclusion == "success") | .id' 2>/dev/null) || { printf 'FAIL main-sha: gh api failed\n' >&2; return 1; }
+    for rid in $rids; do
+        gate_ok=$(gh api "repos/${GH_REPO}/actions/runs/${rid}/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.name == "gate" and .conclusion == "success")] | length' 2>/dev/null) || continue
+        [ -n "$gate_ok" ] && [ "$gate_ok" -ge 1 ] && { printf 'ok   main-sha: %s green (run %s)\n' "$sha" "$rid"; return 0; }
+    done
+    printf 'FAIL main-sha: no green ci.yml gate job for %s\n' "$sha" >&2; return 1
+}
+check_tools_toml() {
+    local tf="${REPO_ROOT}/tools.toml" pmat_pin bashrs_pin b total=0 bad=0 tool ver pin
+    [ -f "$tf" ] || { printf 'FAIL tools: missing %s\n' "$tf" >&2; return 1; }
+    pmat_pin=$(read_pin pmat "$tf"); bashrs_pin=$(read_pin bashrs "$tf")
+    [[ $pmat_pin =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $bashrs_pin =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'FAIL tools: bad pins\n' >&2; return 1; }
+    for b in "${REPO_ROOT}"/scripts/*baseline*.txt; do
+        [ -f "$b" ] || continue
+        total=$((total + 1))
+        read -r tool ver < <(awk '/^#[[:space:]]*tool_version=(pmat|bashrs)[[:space:]]+[0-9]/{sub(/^#[[:space:]]*tool_version=/,""); print $1, $2; exit}' "$b") || true
+        [ -n "${tool:-}" ] || continue
+        pin="$pmat_pin"; [ "$tool" = "bashrs" ] && pin="$bashrs_pin"
+        [ "$ver" = "$pin" ] || { printf 'FAIL tools: %s %s=%s != %s\n' "$b" "$tool" "$ver" "$pin" >&2; bad=1; }
+    done
+    [ "$total" -gt 0 ] || { printf 'FAIL tools: 0 baseline files (anti-vacuity)\n' >&2; return 1; }
+    [ "$bad" -eq 0 ] || return 1
+    printf 'ok   tools: pmat=%s bashrs=%s (%s baselines)\n' "$pmat_pin" "$bashrs_pin" "$total"
+}
+check_version_and_crates_io() {
+    local ver=$1 last_tag=$2 last_ver code
+    [[ $ver =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'FAIL version: bad semver "%s"\n' "$ver" >&2; return 1; }
+    [ -n "$last_tag" ] || { printf 'FAIL version: no final vX.Y.Z tag\n' >&2; return 1; }
+    last_ver="${last_tag#v}"
+    if [ "$ver" = "$last_ver" ] || ! printf '%s\n%s\n' "$last_ver" "$ver" | sort -V -C; then
+        printf 'FAIL version: %s <= %s\n' "$ver" "$last_tag" >&2; return 1
+    fi
+    code=$(curl -sS --max-time 20 -H 'User-Agent: aprender-release-train (https://github.com/paiml/aprender)' \
+        -o /dev/null -w '%{http_code}' "https://crates.io/api/v1/crates/aprender/${ver}" 2>/dev/null) || code="000"
+    [ "$code" = "404" ] || { printf 'FAIL crates.io: aprender %s HTTP %s (want 404)\n' "$ver" "$code" >&2; return 1; }
+    printf 'ok   version: %s > %s (crates.io HTTP 404)\n' "$ver" "$last_tag"
+}
+check_present_demos_gate() {
+    local last_tag=$1 sha=$2 changed wf_state concl
+    changed=$(git -C "$REPO_ROOT" diff --name-only "${last_tag}..${sha}" -- 'crates/aprender-present-*') \
+        || { printf 'FAIL present-demos: git diff %s..%s failed\n' "$last_tag" "$sha" >&2; return 1; }
+    [ -n "$changed" ] || { printf 'ok   present-demos: no aprender-present-* diff since %s\n' "$last_tag"; return 0; }
+    wf_state=$(gh api "repos/${DEMOS_REPO}/actions/workflows" \
+        --jq '.workflows[] | select(.path == ".github/workflows/ci.yml") | .state' 2>/dev/null) || wf_state=""
+    [ "$wf_state" = "active" ] || { printf 'FAIL present-demos: %s ci.yml=%s\n' "$DEMOS_REPO" "${wf_state:-absent}" >&2; return 1; }
+    concl=$(gh api "repos/${DEMOS_REPO}/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=1" \
+        --jq '.workflow_runs[0].conclusion // empty' 2>/dev/null) || concl=""
+    [ "$concl" = "success" ] || { printf 'FAIL present-demos: %s main=%s\n' "$DEMOS_REPO" "${concl:-none}" >&2; return 1; }
+    printf 'ok   present-demos: %s ci.yml active & green\n' "$DEMOS_REPO"
+}
+run_all_checks() {
+    local ver=$1 sha=$2 last_tag
+    last_tag=$(git -C "$REPO_ROOT" tag --list 'v[0-9]*' --sort=-v:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/{print; exit}')
+    check_main_sha "$sha" && check_tools_toml && check_version_and_crates_io "$ver" "$last_tag" && check_present_demos_gate "$last_tag" "$sha"
+}
+self_test() {
+    local td sha fails=0 n=0
+    td=$(mktemp -d "${TMPDIR:-/var/tmp}/release-train-test.XXXXXX")
+    trap 'rm -rf "${td:?}"' RETURN
+    mkdir -p "$td/bin" "$td/repo/scripts" "$td/repo/crates/aprender-present-core"
+    cat > "$td/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *"workflows/ci.yml/runs?branch=main&head_sha="*) [ "${FX_CI:-ok}" = "ok" ] && echo "101" || true ;;
+  *"actions/runs/101/jobs"*) echo "${FX_GATE:-1}" ;;
+  *"apr-present-demos/actions/workflows"*"runs"*) echo "${FX_DEMOS_RUN:-success}" ;;
+  *"apr-present-demos/actions/workflows"*) echo "${FX_DEMOS_WF:-active}" ;;
+esac
+STUB
+    printf '#!/usr/bin/env bash\nprintf "%%s" "${FX_CRATES:-404}"\n' > "$td/bin/curl"
+    chmod +x "$td/bin/gh" "$td/bin/curl"
+    git -C "$td/repo" -c core.hooksPath=/dev/null init -q
+    printf '[pmat]\nversion = "3.44.0"\n[bashrs]\nversion = "7.4.2"\n' > "$td/repo/tools.toml"
+    printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/a_baseline.txt"
+    git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null add -A
+    git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -q -m init
+    git -C "$td/repo" tag v0.82.0
+    printf '// change\n' > "$td/repo/crates/aprender-present-core/lib.rs"
+    git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null add -A
+    git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -q -m present
+    sha=$(git -C "$td/repo" rev-parse HEAD)
+    assert_rc() {
+        local want=$1 label=$2 ver=$3 rc=0; n=$((n + 1))
+        ( export PATH="$td/bin:$PATH"; REPO_ROOT="$td/repo"; run_all_checks "$ver" "$sha" ) >/dev/null 2>&1 || rc=$?
+        [ "$rc" -eq "$want" ] && printf 'ok   row %s (rc=%s) %s\n' "$n" "$rc" "$label" || { printf 'FAIL row %s (rc=%s want=%s) %s\n' "$n" "$rc" "$want" "$label" >&2; fails=1; }
+    }
+    assert_rc 0 "green train + present-demos" 0.83.0
+    FX_CI=red assert_rc 1 "red main CI fails" 0.83.0
+    FX_GATE=0 assert_rc 1 "missing gate job fails" 0.83.0
+    assert_rc 1 "version <= last tag fails" 0.82.0
+    FX_CRATES=200 assert_rc 1 "already on crates.io fails" 0.83.0
+    FX_DEMOS_RUN=failure assert_rc 1 "present-demos red fails" 0.83.0
+    printf '# tool_version=pmat 3.43.0\n0\n' > "$td/repo/scripts/a_baseline.txt"
+    assert_rc 1 "tools.toml baseline drift fails" 0.83.0
+    rm -f "$td/repo/scripts/a_baseline.txt"
+    assert_rc 1 "zero baselines fails (anti-vacuity)" 0.83.0
+    [ "$fails" -eq 0 ] && printf 'SELF-TEST PASSED (%s/%s)\n' "$n" "$n"
+    return "$fails"
+}
+case "${1:-}" in
+    --self-test) self_test ;;
+    *) [ "$#" -eq 2 ] || { printf 'usage: %s --self-test | <X.Y.Z> <40-hex-sha>\n' "$0" >&2; exit 2; }; run_all_checks "$1" "$2" ;;
+esac
