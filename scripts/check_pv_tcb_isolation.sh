@@ -7,19 +7,15 @@ FORBIDDEN_REGEX='^(ffmpeg|wgpu|naga|bollard|chromiumoxide|headless_chrome|pyo3|r
 TARGET_PKG='aprender-contracts'
 
 check_metadata_stream() {
-  local json_text
-  json_text="$(cat)"
-  if [[ -z "$json_text" ]]; then
-    echo "FAIL: missing or empty metadata JSON" >&2
-    return 2
-  fi
+  local json_text; json_text="$(cat)"
+  [[ -n "$json_text" ]] || { echo "FAIL: missing or empty metadata JSON" >&2; return 2; }
   local report
   report="$(printf '%s\n' "$json_text" | jq -rs --arg name "$TARGET_PKG" --arg pat "$FORBIDDEN_REGEX" '
     def norm: ascii_downcase | gsub("-"; "_");
     if length != 1 or (.[0] | type) != "object" then "BAD_DOC"
     else .[0] |
       if (.packages | type) != "array" or (.resolve.nodes | type) != "array" then "BAD_SCHEMA"
-      elif (.packages | any((.id | type) != "string" or (.name | type) != "string")) then "BAD_PKG"
+      elif (.packages | any((.id | type) != "string" or (.name | type) != "string" or ((.name | test("^[A-Za-z0-9_-]+$")) | not))) then "BAD_PKG"
       elif (.packages | map(.id) | (length != (unique | length))) or (.resolve.nodes | map(.id) | (length != (unique | length))) then "DUP_ID"
       else
         (.packages | map({key: .id, value: .name}) | from_entries) as $names |
@@ -67,11 +63,12 @@ run_self_test() {
     '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"m","name":"mid"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"m"}]}]}}' \
     $'{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}\n{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
     '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]},{"id":"w","deps":[]}]}}' \
-    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"a","name":"wgpu"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}' \
+    '{"packages":[{"id":"a","name":"wgpu"},{"id":"a","name":"aprender-contracts"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}' \
+    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu "}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
     '{"packages":[],"resolve":{"nodes":[]}}'; do
     ! printf '%s\n' "$bad_case" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: bad case passed: $bad_case" >&2; return 1; }
   done
-  echo "SELF-TEST PASS: all 18 TCB isolation cases verified"
+  echo "SELF-TEST PASS: all 19 TCB isolation cases verified"
 }
 
 main() {
