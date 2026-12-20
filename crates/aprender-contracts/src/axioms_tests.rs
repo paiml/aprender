@@ -379,3 +379,39 @@ fn fn_local_alias() {
             && e.detail == "LocalLib::new"
     }));
 }
+
+#[test]
+fn scans_trusted_attribute_in_source_and_live_axioms_rs() {
+    assert_eq!(AxiomKind::TrustedAttr.as_str(), "trusted_attr");
+    let src = r#"
+#[provable_contracts_macros::trusted(reason = "CUDA PTX FFI", audit = "PMAT-4812")]
+pub fn ptx_call() {}
+
+#[trusted(reason = "short form", audit = "SEC-7")]
+fn short_call() {}
+"#;
+    let res = AxiomScanner::scan_source("demo", "src/lib.rs", src).expect("scan");
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::TrustedAttr
+            && e.key.symbol == "ptx_call"
+            && e.detail.contains("PMAT-4812")
+    }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::TrustedAttr
+            && e.key.symbol == "short_call"
+            && e.detail.contains("SEC-7")
+    }));
+    // Live production caller in `axioms.rs` itself is detected by AxiomScanner.
+    let self_src = include_str!("axioms.rs");
+    let self_res =
+        AxiomScanner::scan_source("aprender-contracts", "src/axioms.rs", self_src).expect("scan");
+    assert!(
+        self_res.entries.iter().any(|e| {
+            e.key.kind == AxiomKind::TrustedAttr
+                && e.key.symbol == "compute_axiom_set_sha256"
+                && e.detail.contains("PMAT-8079")
+        }),
+        "live production #[trusted] caller in axioms.rs must be scanned: {:?}",
+        self_res.entries
+    );
+}

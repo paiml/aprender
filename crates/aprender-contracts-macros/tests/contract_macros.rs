@@ -732,6 +732,21 @@ fn test_trusted_proc_macro_end_to_end_via_rustc() {
             "invalid `audit` id `todo`",
         ),
         (
+            "zero audit",
+            "#[provable_contracts_macros::trusted(reason = \"ok\", audit = \"PMAT-0\")]\npub fn f() {}\n",
+            "invalid `audit` id `PMAT-0`",
+        ),
+        (
+            "stacked trusted",
+            "#[provable_contracts_macros::trusted(reason = \"a\", audit = \"PMAT-1\")]\n#[provable_contracts_macros::trusted(reason = \"b\", audit = \"PMAT-2\")]\npub fn f() {}\n",
+            "duplicate #[trusted] attribute on function",
+        ),
+        (
+            "bodyless trait fn",
+            "pub trait T { #[provable_contracts_macros::trusted(reason = \"a\", audit = \"PMAT-1\")] fn f(); }\n",
+            "expected curly braces",
+        ),
+        (
             "unknown key",
             "#[provable_contracts_macros::trusted(reason = \"ok\", audit = \"PMAT-1\", foo = \"x\")]\npub fn f() {}\n",
             "unknown #[trusted] argument",

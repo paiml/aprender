@@ -29,6 +29,7 @@ pub(crate) fn is_valid_audit_id(s: &str) -> bool {
     first.is_ascii_uppercase()
         && pb.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
         && !num.is_empty()
+        && !num.starts_with('0')
         && num.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -113,11 +114,22 @@ pub(crate) fn expand_trusted(attr: TokenStream, item: TokenStream) -> TokenStrea
         Ok(f) => f,
         Err(e) => return e.to_compile_error(),
     };
+    if input_fn.attrs.iter().any(|a| {
+        a.path()
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "trusted")
+    }) {
+        return syn::Error::new_spanned(
+            &input_fn.sig.ident,
+            "duplicate #[trusted] attribute on function",
+        )
+        .to_compile_error();
+    }
     let reason = &args.reason;
     let audit = &args.audit;
     let marker: Stmt = syn::parse_quote! {
-        #[allow(dead_code)]
-        const __PV_TRUSTED_AXIOM: (&str, &str) = (#reason, #audit);
+        const _: (&str, &str) = (#reason, #audit);
     };
     input_fn.block.stmts.insert(0, marker);
     quote!(#input_fn)

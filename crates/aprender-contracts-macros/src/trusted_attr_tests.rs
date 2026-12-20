@@ -5,12 +5,12 @@ use quote::quote;
 
 #[test]
 fn valid_and_invalid_audit_ids_are_pinned() {
-    for ok in ["PMAT-1", "PMAT-4812", "SEC-0", "A9-42", "PV2-999"] {
+    for ok in ["PMAT-1", "PMAT-4812", "SEC-9", "A9-42", "PV2-999"] {
         assert!(is_valid_audit_id(ok), "expected valid audit id: {ok}");
     }
     for bad in [
-        "", "-1", "PMAT-", "PMAT", "pmat-1", "9PMAT-1", "PM_AT-1", "PMAT-1a", "PMAT-1-2",
-        " PMAT-1", "PMAT-1 ", "todo",
+        "", "-1", "PMAT-", "PMAT-0", "PMAT-00", "PMAT-01", "PMAT", "pmat-1", "9PMAT-1", "PM_AT-1",
+        "PMAT-1a", "PMAT-1-2", " PMAT-1", "PMAT-1 ", "todo",
     ] {
         assert!(!is_valid_audit_id(bad), "expected invalid audit id: {bad}");
     }
@@ -103,11 +103,37 @@ fn expand_trusted_injects_marker_and_rejects_bad_attr_or_non_fn() {
         ),
     )
     .to_string();
-    assert!(out.contains("__PV_TRUSTED_AXIOM"), "{out}");
+    assert!(out.contains("const _ :"), "{out}");
     assert!(out.contains("\"verified assembly\""), "{out}");
     assert!(out.contains("\"PMAT-9001\""), "{out}");
     assert!(out.contains("pub unsafe fn kernel"), "{out}");
     assert!(!out.contains("compile_error"), "{out}");
+    assert!(!out.contains("allow(dead_code)"), "{out}");
+
+    let stacked = expand_trusted(
+        quote!(reason = "a", audit = "PMAT-1"),
+        quote!(
+            #[trusted(reason = "b", audit = "PMAT-2")]
+            fn dup() {}
+        ),
+    )
+    .to_string();
+    assert!(
+        stacked.contains("compile_error") && stacked.contains("duplicate #[trusted] attribute"),
+        "{stacked}"
+    );
+
+    let bodyless = expand_trusted(
+        quote!(reason = "a", audit = "PMAT-1"),
+        quote!(
+            fn no_body();
+        ),
+    )
+    .to_string();
+    assert!(
+        bodyless.contains("compile_error") && bodyless.contains("expected curly braces"),
+        "{bodyless}"
+    );
 
     let bad_attr = expand_trusted(
         quote!(),

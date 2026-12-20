@@ -10,13 +10,13 @@ use syn::{
 #[rustfmt::skip]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum AxiomKind { FfiExtern, DynamicLoad, UnsafeBlock, UnsafeFn, UnsafeImpl, ContractAllow }
+pub enum AxiomKind { FfiExtern, DynamicLoad, UnsafeBlock, UnsafeFn, UnsafeImpl, ContractAllow, TrustedAttr }
 #[rustfmt::skip]
 impl AxiomKind {
     /// Stable lowercase identifier used in canonical hashes and N-Triples.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
-        match self { Self::FfiExtern => "ffi_extern", Self::DynamicLoad => "dlopen", Self::UnsafeBlock => "unsafe_block", Self::UnsafeFn => "unsafe_fn", Self::UnsafeImpl => "unsafe_impl", Self::ContractAllow => "contract_allow" }
+        match self { Self::FfiExtern => "ffi_extern", Self::DynamicLoad => "dlopen", Self::UnsafeBlock => "unsafe_block", Self::UnsafeFn => "unsafe_fn", Self::UnsafeImpl => "unsafe_impl", Self::ContractAllow => "contract_allow", Self::TrustedAttr => "trusted_attr" }
     }
 }
 /// Line-number-free canonical key for an axiom ledger entry.
@@ -33,6 +33,7 @@ pub struct AxiomEntry { pub key: AxiomKey, #[serde(skip_serializing_if = "Option
 pub struct AxiomScanResult { pub entries: Vec<AxiomEntry>, pub axiom_set_sha256: String, pub files_scanned: usize }
 /// Compute a deterministic SHA-256 hex digest over sorted canonical axiom entries.
 #[must_use]
+#[provable_contracts_macros::trusted(reason = "deterministic canonical SHA-256 over sorted axiom entries", audit = "PMAT-8079")]
 #[rustfmt::skip]
 pub fn compute_axiom_set_sha256(entries: &[AxiomEntry]) -> String {
     let mut sorted: Vec<&AxiomEntry> = entries.iter().collect();
@@ -71,6 +72,11 @@ fn collect_allow_details(attrs: &[syn::Attribute]) -> Option<String> {
     }).collect();
     if allows.is_empty() { None } else { Some(allows.join(",")) }
 }
+#[rustfmt::skip]
+fn collect_trusted_detail(attrs: &[syn::Attribute]) -> Option<String> {
+    attrs.iter().find(|a| a.path().segments.last().is_some_and(|s| s.ident == "trusted"))
+        .map(|a| a.meta.require_list().ok().map_or_else(|| "trusted".to_string(), |l| l.tokens.to_string()))
+}
 struct AliasCollector(Vec<String>);
 #[rustfmt::skip]
 impl<'ast> Visit<'ast> for AliasCollector {
@@ -103,6 +109,7 @@ impl AstAxiomVisitor<'_> {
         self.scope.push(ident.to_string());
         let sym = self.symbol();
         if let Some(d) = collect_allow_details(attrs) { self.push(sym.clone(), AxiomKind::ContractAllow, None, d); }
+        if let Some(d) = collect_trusted_detail(attrs) { self.push(sym.clone(), AxiomKind::TrustedAttr, None, d); }
         if let Some(tok) = unsafety { let safe = has_preceding_safety_comment(&self.lines, tok.span().start().line); self.push(sym, AxiomKind::UnsafeFn, Some(safe), String::new()); }
     }
     fn scan_macro_tokens(&mut self, ts: proc_macro2::TokenStream) {
