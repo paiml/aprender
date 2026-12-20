@@ -125,32 +125,71 @@ fn quantize_blocks_pins_exact_zero_and_nonzero_bytes() {
     assert!(q[4..].iter().all(|&b| b == 0x00));
 }
 
-#[test]
-fn outlier_isolation_k_block0_preserves_cosine_and_magnitude() {
-    let (m, n, k) = (2, 16, 4 * FP8_BLOCK_SIZE);
-    let mut a = vec![0.0f32; m * k];
-    let mut w = vec![0.0f32; n * k];
+fn build_outlier_inputs(m: usize, n: usize, k: usize) -> (Vec<f32>, Vec<f32>) {
+    let (mut a, mut w) = (vec![0.0f32; m * k], vec![0.0f32; n * k]);
     for r in 0..m {
         a[r * k] = 871.0;
+        for j in 1..FP8_BLOCK_SIZE {
+            a[r * k + j] = 0.25 * (((r * 7 + j * 3) % 11) as f32 - 5.0);
+        }
         for j in FP8_BLOCK_SIZE..k {
             a[r * k + j] = 0.0002 * (((r * 13 + j * 7) % 19) as f32 - 9.0);
         }
     }
     for c in 0..n {
+        if c < n / 2 {
+            w[c * k] = 0.05 * ((c + 1) as f32);
+            for j in 1..FP8_BLOCK_SIZE {
+                w[c * k + j] = 0.02 * (((c * 5 + j * 3) % 13) as f32 - 6.0);
+            }
+        }
         for j in FP8_BLOCK_SIZE..k {
             w[c * k + j] = 0.05 * (((c * 11 + j * 5) % 17) as f32 - 8.0);
         }
     }
+    (a, w)
+}
+
+fn split_channel_halves(y: &[f32], m: usize, n: usize) -> (Vec<f32>, Vec<f32>) {
+    let (mut lo, mut hi) = (Vec::with_capacity(m * n / 2), Vec::with_capacity(m * n / 2));
+    for r in 0..m {
+        lo.extend_from_slice(&y[r * n..r * n + n / 2]);
+        hi.extend_from_slice(&y[r * n + n / 2..(r + 1) * n]);
+    }
+    (lo, hi)
+}
+
+#[test]
+fn outlier_isolation_k_block0_preserves_cosine_and_magnitude() {
+    let (m, n, k) = (2, 32, 4 * FP8_BLOCK_SIZE);
+    let (a, w) = build_outlier_inputs(m, n, k);
     let y_ref = matmul_ref_f32(&a, &w, m, n, k);
     let (aq, as_) = quantize_blocks(&a, [m, k], [1, FP8_BLOCK_SIZE]).unwrap();
     let (wq, ws) = quantize_blocks(&w, [n, k], [FP8_BLOCK_SIZE, FP8_BLOCK_SIZE]).unwrap();
     let y_b128 = block128_fp8_gemm((&aq, &as_), (&wq, &ws), [m, n, k]);
     let y_row = per_row_fp8_gemm_f32(&a, &w, m, n, k);
 
-    let cos_b128 = cosine_sim(&y_ref, &y_b128);
-    let cos_row = cosine_sim(&y_ref, &y_row);
-    let rel_b128 = rel_l2_err(&y_ref, &y_b128);
-    let abs_b128 = max_abs_err(&y_ref, &y_b128);
+    // K-block 0 is actively weighted (c < n/2): verify outlier scale & contribution directly.
+    assert!((as_[0] - 871.0 / FP8_E4M3_MAX).abs() < 1e-5);
+    assert!(ws[0] > 0.0);
+    let (blk0_ref, tail_ref) = split_channel_halves(&y_ref, m, n);
+    let (blk0_got, tail_got) = split_channel_halves(&y_b128, m, n);
+    let (_, tail_row) = split_channel_halves(&y_row, m, n);
+    assert!(
+        cosine_sim(&blk0_ref, &blk0_got) >= 0.999 && rel_l2_err(&blk0_ref, &blk0_got) < 0.03,
+        "K-block 0 contribution must match reference (rel={:.6})",
+        rel_l2_err(&blk0_ref, &blk0_got)
+    );
+    assert!(
+        cosine_sim(&y_ref, &y_b128) >= 0.999 && rel_l2_err(&y_ref, &y_b128) < 0.03,
+        "full output must match reference"
+    );
+
+    // K-blocks 1..3 (c >= n/2): isolated from K-block-0 871.0 outlier; crushes 1D per-row.
+    let cos_b128 = cosine_sim(&tail_ref, &tail_got);
+    let cos_row = cosine_sim(&tail_ref, &tail_row);
+    let rel_b128 = rel_l2_err(&tail_ref, &tail_got);
+    let abs_b128 = max_abs_err(&tail_ref, &tail_got);
     assert!(
         cos_b128 >= 0.998,
         "cos_b128={cos_b128:.6}, row={cos_row:.6}"
