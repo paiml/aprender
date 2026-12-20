@@ -376,7 +376,7 @@ fn extract_apr_tokenizer_for_gguf(
 
     let mut entries = Vec::new();
     let custom = &apr_metadata.custom;
-    let arch = resolve_architecture(apr_metadata);
+    let arch = normalize_arch_for_gguf(resolve_architecture(apr_metadata));
 
     // Tokenizer model type: "gpt2" for byte-level BPE (Qwen, GPT-2), "llama" for SentencePiece
     // GH-253-3: APR stores raw model_type from GGUF which may be "bpe" — map to "gpt2"
@@ -396,7 +396,7 @@ fn extract_apr_tokenizer_for_gguf(
     let model_name = apr_metadata.name.as_deref().unwrap_or("");
     let pre_type = match custom.get("tokenizer.pre_type").and_then(|v| v.as_str()) {
         Some(pre) => pre,
-        None => resolve_pre_tokenizer_type(arch, model_name)?,
+        None => resolve_pre_tokenizer_type(&arch, model_name)?,
     };
     entries.push((
         "tokenizer.ggml.pre".to_string(),

@@ -77,7 +77,7 @@ const PRE_TOKENIZER_GROUPS: &[(&[&str], &str)] = &[
             "falcon-h1", "openelm", "moonshine", "rwkv7", "rwkv", "falcon_7b", "falcon-7b",
             "falcon7b", "falcon_40b", "falcon-40b", "falcon40b", "falcon", "stablelm", "stable-lm",
             "stable_lm", "yi", "yi-coder", "internlm2", "internlm", "internlm2.5", "smollm",
-            "smollm2", "olmo", "olmo2", "granite", "granite-code",
+            "smollm2", "olmo", "olmo2", "granite", "granite-code", "bloom", "command-r",
         ],
         "default",
     ),

@@ -39,10 +39,25 @@ fn f_ccg_101d_smollm_override_and_refusal() {
         "Invalid model format: Unsupported architecture 'unknown_frontier_v99' for GGUF pre-tokenizer \
          resolution: not registered in contracts/arch-constraints-v1.yaml"
     );
-    // Registered Qwen/DeepSeek/StarCoder families resolve to expected pre-tokenizer
+    // Full table-driven sweep over every entry in PRE_TOKENIZER_GROUPS
+    for &(archs, expected_pre) in PRE_TOKENIZER_GROUPS {
+        for &arch in archs {
+            assert_eq!(
+                resolve_pre_tokenizer_type(arch, "").unwrap(),
+                expected_pre,
+                "pre-tokenizer mismatch for registered arch {arch:?}"
+            );
+        }
+    }
+    assert_eq!(resolve_pre_tokenizer_type("bloom", "").unwrap(), "default");
+    assert_eq!(
+        resolve_pre_tokenizer_type("command-r", "").unwrap(),
+        "default"
+    );
+    assert_eq!(resolve_pre_tokenizer_type("qwen3", "").unwrap(), "qwen2");
+    assert_eq!(resolve_pre_tokenizer_type("qwen35", "").unwrap(), "qwen2");
     assert_eq!(resolve_pre_tokenizer_type("qwen4", "").unwrap(), "qwen2");
     assert_eq!(resolve_pre_tokenizer_type("qwen4exp", "").unwrap(), "qwen2");
-    assert_eq!(resolve_pre_tokenizer_type("qwen35", "").unwrap(), "qwen2");
     assert_eq!(
         resolve_pre_tokenizer_type("deepseek", "").unwrap(),
         "deepseek"
@@ -50,6 +65,49 @@ fn f_ccg_101d_smollm_override_and_refusal() {
     assert_eq!(
         resolve_pre_tokenizer_type("starcoder2", "").unwrap(),
         "starcoder"
+    );
+}
+
+#[test]
+fn f_ccg_101d_export_paths_share_model_type_and_hf_normalization() {
+    use crate::format::gguf::GgufValue;
+    use crate::format::v2::AprV2Metadata;
+
+    fn pre_of(entries: &[(String, crate::format::gguf::GgufValue)]) -> Option<&str> {
+        entries.iter().find_map(|(k, v)| match v {
+            crate::format::gguf::GgufValue::String(s) if k == "tokenizer.ggml.pre" => {
+                Some(s.as_str())
+            }
+            _ => None,
+        })
+    }
+
+    // HF class name & mixed-case normalized on raw APR path (matches export_to_gguf)
+    let mut llama_hf = AprV2Metadata::default();
+    llama_hf.architecture = Some("LlamaForCausalLM".to_string());
+    let entries_llama = extract_apr_tokenizer_for_gguf(&llama_hf, 0).unwrap();
+    assert_eq!(pre_of(&entries_llama), Some("default"));
+
+    let mut qwen_mixed = AprV2Metadata::default();
+    qwen_mixed.architecture = Some("Qwen2".to_string());
+    let entries_qwen = extract_apr_tokenizer_for_gguf(&qwen_mixed, 0).unwrap();
+    assert_eq!(pre_of(&entries_qwen), Some("qwen2"));
+
+    // model_type-only ("gpt2") resolves identically in resolve_gguf_config & extract_apr_tokenizer_for_gguf
+    let mut gpt2_mt = AprV2Metadata::default();
+    gpt2_mt.model_type = "gpt2".to_string();
+    let cfg = resolve_gguf_config(Some(&gpt2_mt), None);
+    assert_eq!(cfg.arch, "gpt2");
+    let entries_gpt2 = extract_apr_tokenizer_for_gguf(&gpt2_mt, 0).unwrap();
+    assert_eq!(pre_of(&entries_gpt2), Some("gpt-2"));
+
+    // AprV2Metadata::default() (no architecture, no model_type, no pre_type) fails closed with exact error
+    let err = extract_apr_tokenizer_for_gguf(&AprV2Metadata::default(), 0)
+        .expect_err("missing architecture and model_type must fail closed");
+    assert_eq!(
+        err.to_string(),
+        "Invalid model format: Unsupported architecture 'unknown' for GGUF pre-tokenizer \
+         resolution: not registered in contracts/arch-constraints-v1.yaml"
     );
 }
 

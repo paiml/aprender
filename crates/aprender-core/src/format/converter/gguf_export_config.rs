@@ -155,9 +155,12 @@ fn resolve_gguf_config(
         0,
     );
 
-    // N-01 (Meyer DbC): Resolve architecture, then use it for rope_theta default.
+    // N-01 / CCG-1.2a2: Resolve architecture with model_type fallback (matching
+    // extract_apr_tokenizer_for_gguf), then normalize HF class names for GGUF.
     let arch_raw = apr_metadata
-        .and_then(|m| m.architecture.clone())
+        .map(resolve_architecture)
+        .filter(|a| *a != "unknown")
+        .map(str::to_string)
         .or_else(|| inferred.and_then(|c| c.architecture.clone()))
         .unwrap_or_else(|| "unknown".to_string());
     // §81 P0-F: APR metadata uses HuggingFace transformers convention
