@@ -123,7 +123,7 @@ pub const DEFAULT_HIP_LIB_DIRS: &[&str] = &[
 fn parse_hip_soname_version(name: &str) -> Option<Vec<u32>> {
     if name == "libamdhip64.so" { return Some(Vec::new()); }
     let suffix = name.strip_prefix("libamdhip64.so.").filter(|s| !s.is_empty())?;
-    suffix.split('.').map(|p| p.parse::<u32>().ok()).collect()
+    suffix.split('.').map(|p| (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())).then(|| p.parse::<u32>().ok()).flatten()).collect()
 }
 
 #[rustfmt::skip]
@@ -131,10 +131,15 @@ fn is_valid_hip_library(path: &std::path::Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false; };
     if parse_hip_soname_version(name).is_none() { return false; }
     let Ok(mut file) = std::fs::File::open(path) else { return false; };
-    let mut hdr = [0u8; 64];
-    std::io::Read::read_exact(&mut file, &mut hdr).is_ok()
-        && hdr[0..4] == *b"\x7fELF" && matches!(hdr[4], 1 | 2)
+    let mut buf = vec![0u8; 65_536];
+    let n = std::io::Read::read(&mut file, &mut buf).unwrap_or(0);
+    if n < 64 { return false; }
+    let hdr = &buf[..64];
+    let elf_ok = hdr[0..4] == *b"\x7fELF" && hdr[4] == 2 && hdr[5] == 1 && hdr[6] == 1
         && u16::from_le_bytes([hdr[16], hdr[17]]) == 3
+        && matches!(u16::from_le_bytes([hdr[18], hdr[19]]), 62 | 183)
+        && hdr[24..32] == [0u8; 8];
+    elf_ok && buf[..n].windows(14).any(|w| w == b"libamdhip64.so")
 }
 
 fn find_hip_in_dir(dir: &str) -> Option<String> {

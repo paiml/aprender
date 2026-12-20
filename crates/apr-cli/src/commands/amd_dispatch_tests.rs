@@ -194,13 +194,72 @@ fn explicit_rocm_without_hip_and_traversal_arch_fail_closed() {
         "Backend unavailable: unsupported AMD gcnArchName \"sm_89\""
     );
 
-    // Build a valid 64-byte ELF64 ET_DYN shared-object header for test fixtures.
-    let mut elf_dyn = [0u8; 64];
+    // Table-driven coverage of every supported AMD gcnArchName arm and its wavefront size.
+    for (arch, expected, wf) in [
+        ("gfx1010", AmdArch::Rdna1Gfx1010, 32),
+        ("gfx1011", AmdArch::Rdna1Gfx1010, 32),
+        ("gfx1012", AmdArch::Rdna1Gfx1010, 32),
+        ("gfx1013", AmdArch::Rdna1Gfx1010, 32),
+        ("gfx1100", AmdArch::Rdna3Gfx11, 32),
+        ("gfx1101", AmdArch::Rdna3Gfx11, 32),
+        ("gfx1102", AmdArch::Rdna3Gfx11, 32),
+        ("gfx1103", AmdArch::Rdna3Gfx11, 32),
+        ("gfx1150", AmdArch::Rdna3Gfx11, 32),
+        ("gfx1151", AmdArch::Rdna3Gfx11, 32),
+        ("gfx1030", AmdArch::OtherRdnaWave32, 32),
+        ("gfx1031", AmdArch::OtherRdnaWave32, 32),
+        ("gfx1032", AmdArch::OtherRdnaWave32, 32),
+        ("gfx1033", AmdArch::OtherRdnaWave32, 32),
+        ("gfx1034", AmdArch::OtherRdnaWave32, 32),
+        ("gfx1035", AmdArch::OtherRdnaWave32, 32),
+        ("gfx1036", AmdArch::OtherRdnaWave32, 32),
+        ("gfx1200", AmdArch::OtherRdnaWave32, 32),
+        ("gfx1201", AmdArch::OtherRdnaWave32, 32),
+        ("gfx900", AmdArch::CdnaWave64, 64),
+        ("gfx902", AmdArch::CdnaWave64, 64),
+        ("gfx904", AmdArch::CdnaWave64, 64),
+        ("gfx906", AmdArch::CdnaWave64, 64),
+        ("gfx908", AmdArch::CdnaWave64, 64),
+        ("gfx90a", AmdArch::CdnaWave64, 64),
+        ("gfx90c", AmdArch::CdnaWave64, 64),
+        ("gfx940", AmdArch::CdnaWave64, 64),
+        ("gfx941", AmdArch::CdnaWave64, 64),
+        ("gfx942", AmdArch::CdnaWave64, 64),
+        ("gfx950", AmdArch::CdnaWave64, 64),
+    ] {
+        let got = AmdArch::from_gcn_arch(arch).expect("supported arch must parse");
+        assert_eq!(got, expected, "{arch}");
+        assert_eq!(got.wavefront_size(), wf, "{arch}");
+    }
+
+    // Build a valid ELF64 LE ET_DYN x86_64 shared-object fixture with e_entry=0 and libamdhip64.so SONAME.
+    let mut elf_dyn = vec![0u8; 96];
     elf_dyn[0..4].copy_from_slice(b"\x7fELF");
     elf_dyn[4] = 2; // ELFCLASS64
+    elf_dyn[5] = 1; // ELFDATA2LSB
+    elf_dyn[6] = 1; // EV_CURRENT
     elf_dyn[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
-    let mut elf_exec = elf_dyn;
-    elf_exec[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC (not shared object)
+    elf_dyn[18..20].copy_from_slice(&62u16.to_le_bytes()); // EM_X86_64
+    elf_dyn[64..78].copy_from_slice(b"libamdhip64.so");
+
+    let mut elf_exec = elf_dyn.clone();
+    elf_exec[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+    let mut elf_pie_entry = elf_dyn.clone();
+    elf_pie_entry[24] = 1; // non-zero e_entry (PIE executable)
+    let mut elf_no_soname = elf_dyn.clone();
+    elf_no_soname[64..78].fill(0); // ET_DYN without libamdhip64.so SONAME (e.g. /usr/bin/ls PIE)
+    let mut elf_bad_magic = elf_dyn.clone();
+    elf_bad_magic[0..4].copy_from_slice(b"XXXX");
+    let mut elf_class0 = elf_dyn.clone();
+    elf_class0[4] = 0;
+    let mut elf_class3 = elf_dyn.clone();
+    elf_class3[4] = 3;
+    let mut elf_bad_data = elf_dyn.clone();
+    elf_bad_data[5] = 2;
+    let mut elf_bad_ver = elf_dyn.clone();
+    elf_bad_ver[6] = 0;
+    let mut elf_bad_mach = elf_dyn.clone();
+    elf_bad_mach[18..20].copy_from_slice(&3u16.to_le_bytes());
 
     // Explicit bogus APR_HIP_LIB_PATH must NOT succeed (returns None -> exit 14).
     assert_eq!(
@@ -211,17 +270,26 @@ fn explicit_rocm_without_hip_and_traversal_arch_fail_closed() {
         .expect_err("bogus hip path must fail closed with exit 14");
     assert_eq!(bogus_err.exit_code_value(), 14);
 
-    // Reject non-HIP names, .bak/.txt/empty suffixes, truncated 4-byte ELFs, and ET_EXEC binaries.
+    // Reject non-HIP names, +6/bak/txt/empty suffixes, truncated ELFs, PIE executables, and bad ELF headers.
     let dir = std::env::temp_dir().join(format!("apr-fuj14-hip-dir-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     for (fname, bytes) in [
         ("hostname", elf_dyn.as_slice()),
+        ("libamdhip64.so.+6", elf_dyn.as_slice()),
         ("libamdhip64.so.7.bak", elf_dyn.as_slice()),
         ("libamdhip64.so.txt", elf_dyn.as_slice()),
         ("libamdhip64.so.", elf_dyn.as_slice()),
         ("libamdhip64.so.6", b"\x7fELF".as_slice()),
         ("libamdhip64.so.5", elf_exec.as_slice()),
+        ("libamdhip64.so.6", elf_pie_entry.as_slice()),
+        ("libamdhip64.so.6", elf_no_soname.as_slice()),
+        ("libamdhip64.so.6", elf_bad_magic.as_slice()),
+        ("libamdhip64.so.6", elf_class0.as_slice()),
+        ("libamdhip64.so.6", elf_class3.as_slice()),
+        ("libamdhip64.so.6", elf_bad_data.as_slice()),
+        ("libamdhip64.so.6", elf_bad_ver.as_slice()),
+        ("libamdhip64.so.6", elf_bad_mach.as_slice()),
     ] {
         let p = dir.join(fname);
         std::fs::write(&p, bytes).expect("write negative fixture");
