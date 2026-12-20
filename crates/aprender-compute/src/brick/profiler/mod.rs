@@ -268,7 +268,6 @@ impl BrickProfiler {
                 dur_ns: elapsed_ns,
                 brick_id: timer.brick_id as u16,
                 elements: elements.min(u32::MAX as u64) as u32,
-                ..FixedSpan::default()
             });
         }
     }

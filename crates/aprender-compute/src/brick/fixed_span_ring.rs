@@ -11,13 +11,7 @@ pub struct FixedSpan {
     pub ts_ns: u64,
     pub dur_ns: u64,
     pub brick_id: u16,
-    pub level: u8,
-    pub event_kind: u8,
-    pub trace_id: u32,
-    pub span_id: u32,
-    pub parent_span_id: u32,
     pub elements: u32,
-    pub msg_id: u32,
 }
 
 /// Pre-allocated ring buffer of [`FIXED_SPAN_RING_CAPACITY`] [`FixedSpan`] entries.
@@ -67,7 +61,8 @@ impl FixedSpanRing {
         self.dropped
     }
 
-    /// Iterate retained spans in chronological (oldest-to-newest) order.
+    /// Iterate retained spans in insertion order (oldest-to-newest pushed;
+    /// `ts_ns` is relative to each span's launch epoch across `reset_epoch()`).
     pub fn iter(&self) -> impl Iterator<Item = &FixedSpan> {
         let start = self.write_pos.wrapping_sub(self.len) & MASK;
         (0..self.len).map(move |i| &self.entries[(start + i) & MASK])

@@ -302,13 +302,7 @@ fn test_fixed_span_ring_boundaries_and_wraparound() {
         ts_ns: (i as u64) * 1_000,
         dur_ns: 250,
         brick_id: (i % 16) as u16,
-        level: 2,
-        event_kind: 1,
-        trace_id: 7,
-        span_id: i as u32,
-        parent_span_id: 0,
-        elements: 32,
-        msg_id: 99,
+        elements: i as u32,
     };
 
     // Exact capacity boundaries: 4095, 4096, 4097
@@ -321,12 +315,12 @@ fn test_fixed_span_ring_boundaries_and_wraparound() {
     ring.push(make_span(FIXED_SPAN_RING_CAPACITY - 1));
     assert_eq!(ring.len(), FIXED_SPAN_RING_CAPACITY);
     assert_eq!(ring.dropped(), 0);
-    assert_eq!(ring.iter().next().unwrap().span_id, 0);
+    assert_eq!(ring.iter().next().unwrap().elements, 0);
 
     ring.push(make_span(FIXED_SPAN_RING_CAPACITY));
     assert_eq!(ring.len(), FIXED_SPAN_RING_CAPACITY);
     assert_eq!(ring.dropped(), 1);
-    assert_eq!(ring.iter().next().unwrap().span_id, 1);
+    assert_eq!(ring.iter().next().unwrap().elements, 1);
 
     let total = FIXED_SPAN_RING_CAPACITY + 5;
     for i in (FIXED_SPAN_RING_CAPACITY + 1)..total {
@@ -334,8 +328,8 @@ fn test_fixed_span_ring_boundaries_and_wraparound() {
     }
     assert_eq!(ring.len(), FIXED_SPAN_RING_CAPACITY);
     assert_eq!(ring.dropped(), 5);
-    assert_eq!(ring.iter().next().unwrap().span_id, 5);
-    assert_eq!(ring.iter().last().unwrap().span_id, (total - 1) as u32);
+    assert_eq!(ring.iter().next().unwrap().elements, 5);
+    assert_eq!(ring.iter().last().unwrap().elements, (total - 1) as u32);
 }
 
 #[test]
@@ -384,11 +378,17 @@ fn test_brick_profiler_span_ring_live_caller_and_reset_epoch() {
         spans[1].dur_ns
     );
 
-    // 3. Live production caller BrickProfiler::to_json() surfaces span_ring metrics
+    // 3. Pin u64 -> u32 saturation clamp for elements > u32::MAX
+    let t2 = profiler.start_brick(BrickId::RmsNorm);
+    profiler.stop_brick(t2, 0x1_0000_0000);
+    let clamped = profiler.span_ring().unwrap().iter().last().unwrap();
+    assert_eq!(clamped.elements, u32::MAX, "elements > u32::MAX must clamp to u32::MAX");
+
+    // 4. Live production caller BrickProfiler::to_json() surfaces span_ring metrics
     let json: serde_json::Value = serde_json::from_str(&profiler.to_json()).unwrap();
-    assert_eq!(json["span_ring_len"], 2);
+    assert_eq!(json["span_ring_len"], 3);
     assert_eq!(json["span_ring_dropped"], 0);
-    assert_eq!(json["span_ring_last_ts_ns"], expected_ts1);
+    assert_eq!(json["span_ring_last_ts_ns"], clamped.ts_ns);
     let disabled_json: serde_json::Value = serde_json::from_str(&disabled.to_json()).unwrap();
     assert_eq!(disabled_json["span_ring_len"], 0);
 }
