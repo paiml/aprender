@@ -78,12 +78,18 @@ fn resolve_hf_token() -> Option<String> {
 /// is deliberate: a future call site cannot reach the network without first
 /// acknowledging that the request may be refused.
 fn hf_get(url: &str) -> Result<ureq::RequestBuilder<ureq::typestate::WithoutBody>> {
+    hf_get_with_token(url, resolve_hf_token().as_deref())
+}
+
+pub(crate) fn hf_get_with_token(
+    url: &str,
+    token: Option<&str>,
+) -> Result<ureq::RequestBuilder<ureq::typestate::WithoutBody>> {
     crate::commands::offline::guard(&format!("fetch {url}"))?;
     let req = ureq::get(url);
-    Ok(if let Some(token) = resolve_hf_token() {
-        req.header("Authorization", &format!("Bearer {token}"))
-    } else {
-        req
+    Ok(match super::hf_host_guard::hf_bearer_header(url, token) {
+        Some(hdr) => req.header("Authorization", &hdr),
+        None => req,
     })
 }
 
