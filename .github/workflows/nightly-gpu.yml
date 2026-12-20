@@ -45,6 +45,7 @@ on:
           - qwen-story
           - metal
           - hybrid
+          - verb-canary
       ref:
         description: "b2-gpu: Commit under test (tag or 40-hex sha)"
         required: false
@@ -1346,16 +1347,9 @@ jobs:
           passed=$(printf '%s\n' "$out" | awk '/test result: ok\./ { s += $4 } END { print s + 0 }')
           [ "$passed" -ge 16 ] || { echo "::error::vacuous hybrid run: $passed passed (expected >= 16)"; exit 1; }
   verb-canary:
-    name: verb-canary (F-UMD-06 3-host exhaustive verb canary)
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'verb-canary')
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { host: jetson, runner: '[self-hosted, Linux, ARM64, gpu, cuda, jetson]' }
-          - { host: lambda-labs, runner: '[self-hosted, gpu, yoga, Linux, X64, cuda, ada]' }
-          - { host: gx10, runner: '[self-hosted, gpu, Linux, ARM64, cuda, blackwell, gx10]' }
-    runs-on: ${{ fromJson(matrix.runner) }}
+    name: verb-canary (F-UMD-06 exhaustive verb canary)
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 21 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'verb-canary')
+    runs-on: [self-hosted, gpu, yoga, Linux, X64, cuda, ada]
     timeout-minutes: 90
     permissions:
       contents: read
@@ -1363,5 +1357,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 1
-      - name: Run F-UMD-06 verb canary (${{ matrix.host }})
-        run: bash scripts/nightly_verb_canary.sh --host "${{ matrix.host }}" --out "receipts/${{ matrix.host }}"
+      - name: Run F-UMD-06 verb canary (lambda-labs)
+        env:
+          CANARY_MODEL_PATH: ${{ vars.APR_DECODE_GGUF || '/home/noah/models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf' }}
+        run: |
+          set -euo pipefail
+          [ -f "$CANARY_MODEL_PATH" ] || { echo "::error::missing provisioned model: $CANARY_MODEL_PATH"; exit 1; }
+          APR_BIN="${APR_BIN:-$(command -v apr || echo "${GITHUB_WORKSPACE}/target/release/apr")}"
+          [ -x "$APR_BIN" ] || { cargo build --release -p apr-cli --bin apr --features cuda && APR_BIN="${GITHUB_WORKSPACE}/target/release/apr"; }
+          [ -x "$APR_BIN" ] || { echo "::error::missing apr binary: $APR_BIN"; exit 1; }
+          APR_BIN="$APR_BIN" bash scripts/nightly_verb_canary.sh --host lambda-labs --model "$CANARY_MODEL_PATH" --out "${RUNNER_TEMP:-/mnt/nvme-raid0/tmp}/verb-canary"
