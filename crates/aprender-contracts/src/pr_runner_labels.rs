@@ -3430,6 +3430,23 @@ mod agy12_tests {
         assert!(all.iter().all(truthy), "{all:?}");
     }
 
+    #[test]
+    fn ci_capability_label_is_discriminating_on_pull_request() {
+        let cx = FileCtx {
+            wf: "ci.yml",
+            triggers: &[],
+            pr_events: vec!["pull_request"],
+            release_file: false,
+            choices: BTreeMap::new(),
+        };
+        let ro: Value = serde_yaml::from_str("[self-hosted, ci]").expect("yaml");
+        let fails = discrim_fails(&cx, "pr-fast", "", &ro, &Ok(None));
+        assert!(
+            fails.is_empty(),
+            "removing \"ci\" from DISCRIM must fail this test: {fails:?}"
+        );
+    }
+
     fn all_paths(src: &str, event: &str) -> Result<Vec<V>, String> {
         let (ast, n) = parse(src)?;
         picks(n).iter().map(|p| eval(&ast, event, p)).collect()

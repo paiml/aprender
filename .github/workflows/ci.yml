@@ -188,10 +188,8 @@ jobs:
   # its own PR, not first in the queue. gate requires it.
   mg-reuse-self-test:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    # ORDER 238 + Noah 12:36Z (see pr-light below): pr-x64 is for pull_request only, never merge_group, push or release. This job also
-    # runs on merge_group and push, so the label list is split by event: pull_request -> spot pr-x64 seats (no intel label); every other
-    # event stays on the intel clean-room seats. UNMEASURED RISK: the guard step pulls localhost:5000/sovereign-ci, which burst seats
-    # did not serve (run 47095478075); if a pr-x64 seat serves no registry the PR run goes red, not silent.
+    # Split by event: pull_request runs on capability-based [self-hosted, ci] runners;
+    # merge_group and push stay on the clean-room pool (asserted by falsification_pr_spot_labels).
     runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') }}
     timeout-minutes: 30
     permissions:

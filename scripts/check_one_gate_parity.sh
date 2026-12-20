@@ -244,8 +244,12 @@ case_run "M1 push-only job" 1 "" "s/^  shard:\$/  shard:\n    if: github.event_n
 case_run "M2 runs-on differs on PR" 1 "" "0,/^  shard:\$/! s/^    runs-on: \[self-hosted, Linux, X64, clean-room\]\$/    runs-on: \${{ github.event_name == ${Q}pull_request${Q} \&\& fromJSON(${Q}[\"self-hosted\",\"Linux\",\"clean-room\"]${Q}) || fromJSON(${Q}[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]${Q}) }}/"
 TIER2="\${{ github.event_name == ${Q}pull_request${Q} \&\& fromJSON(${Q}[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]${Q}) || fromJSON(${Q}[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]${Q}) }}"
 MGT2="\${{ github.event_name == ${Q}merge_group${Q} \&\& fromJSON(${Q}[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]${Q}) || fromJSON(${Q}[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]${Q}) }}"
+PRCI="\${{ github.event_name == ${Q}pull_request${Q} \&\& fromJSON(${Q}[\"self-hosted\",\"ci\"]${Q}) || fromJSON(${Q}[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]${Q}) }}"
+MGCI="\${{ github.event_name == ${Q}merge_group${Q} \&\& fromJSON(${Q}[\"self-hosted\",\"ci\"]${Q}) || fromJSON(${Q}[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]${Q}) }}"
 case_run "A5 intended divergence (PR tier2, push clean-room) passes with no allow row" 0 "" "0,/^  shard:\$/! s/^    runs-on: \[self-hosted, Linux, X64, clean-room\]\$/    runs-on: $TIER2/"
 case_run "M23 merge_group on tier2 vs push clean-room stays RED" 1 "" "0,/^  shard:\$/! s/^    runs-on: \[self-hosted, Linux, X64, clean-room\]\$/    runs-on: $MGT2/"
+case_run "A6 intended divergence (PR [self-hosted,ci], push clean-room) passes with no allow row" 0 "" "0,/^  shard:\$/! s/^    runs-on: \[self-hosted, Linux, X64, clean-room\]\$/    runs-on: $PRCI/"
+case_run "M24 merge_group on [self-hosted,ci] vs push clean-room stays RED" 1 "" "0,/^  shard:\$/! s/^    runs-on: \[self-hosted, Linux, X64, clean-room\]\$/    runs-on: $MGCI/"
 case_run "M3 matrix differs push vs merge_group" 1 "" "s/fromJSON(${Q}\[1,2,3\]${Q})/fromJSON(github.event_name == ${Q}merge_group${Q} \&\& ${Q}[1,2,3]${Q} || ${Q}[1,2,3,4]${Q})/"
 case_run "M4 push job not in required needs" 1 "" 's/^    needs: \[build, shard\]$/    needs: [build]/'
 case_run "M5 step push-only" 1 "" "s/^      - name: test\$/      - if: github.event_name == ${Q}push${Q}\n        name: test/"

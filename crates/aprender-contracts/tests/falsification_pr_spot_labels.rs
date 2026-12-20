@@ -1421,32 +1421,25 @@ const PR_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "pr-x64", "aprender
 const PR_CAP_BRANCH: [&str; 2] = ["self-hosted", "ci"];
 const OTHER_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "clean-room", "intel"];
 
-/// Decoded by the lib's evaluator on every event the judge walks: `pull_request` must land on PR_BRANCH or
-/// PR_CAP_BRANCH and every other event (listed or not) on exactly OTHER_BRANCH (so no intel on the PR branch,
-/// no PR pool on any other event).
-fn event_split(ro: &Value) -> Result<(), String> {
+/// Decoded by the lib's evaluator on every event the judge walks: `pull_request` must land on exactly `expected_pr`
+/// and every other event (listed or not) on exactly OTHER_BRANCH (so no intel on the PR branch, no PR pool on any
+/// other event).
+fn event_split(ro: &Value, expected_pr: &[&str]) -> Result<(), String> {
     ro.as_str().ok_or("runs-on is not an expression string")?;
     let lower = |b: &[&str]| b.iter().map(|l| l.to_ascii_lowercase()).collect::<Vec<_>>();
-    let (pr, pr_cap, other) = (
-        lower(&PR_BRANCH),
-        lower(&PR_CAP_BRANCH),
-        lower(&OTHER_BRANCH),
-    );
+    let (pr, other) = (lower(expected_pr), lower(&OTHER_BRANCH));
     // the one event list the lib gives: the known events, the unlisted default, and every event the expression
     // compares by name (an arm for `github.event_name == 'sponsorship'` is judged too)
     for ev in judged_for("", ro)? {
         let outs = runs_on_outcomes(ro, &ev, &Ok(None))
             .map_err(|e| format!("runs-on cannot be decoded on {ev}: {e}"))?;
-        if ev == "pull_request" {
-            if outs.len() != 1 || (outs[0] != pr && outs[0] != pr_cap) {
-                return Err(format!(
-                    "pull_request branch on {ev} is neither {pr:?} nor {pr_cap:?}: {outs:?}"
-                ));
-            }
-        } else if outs.len() != 1 || outs[0] != other {
-            return Err(format!(
-                "non-pull_request branch on {ev} is not {other:?}: {outs:?}"
-            ));
+        let (want, name) = if ev == "pull_request" {
+            (&pr, "pull_request branch")
+        } else {
+            (&other, "non-pull_request branch")
+        };
+        if outs.len() != 1 || &outs[0] != want {
+            return Err(format!("{name} on {ev} is not {want:?}: {outs:?}"));
         }
     }
     Ok(())
@@ -1461,17 +1454,29 @@ fn real_runs_on(file: &str, job: &str) -> Value {
 
 #[test]
 fn pr_x64_jobs_are_split_by_event() {
-    for (f, j) in [
-        ("ci.yml", "mg-reuse-self-test"),
-        ("nightly.yml", "nightly-preflight"),
+    for (f, j, want_pr) in [
+        ("ci.yml", "mg-reuse-self-test", PR_CAP_BRANCH.as_slice()),
+        ("nightly.yml", "nightly-preflight", PR_BRANCH.as_slice()),
     ] {
         let ro = real_runs_on(f, j);
-        assert_eq!(event_split(&ro), Ok(()), "{f} job {j}: {ro:?}");
+        assert_eq!(event_split(&ro, want_pr), Ok(()), "{f} job {j}: {ro:?}");
     }
+    // Pin pr-fast to the capability-based [self-hosted, ci] pool so reverting to tier2 fails immediately.
+    let pr_fast = real_runs_on("ci.yml", "pr-fast");
+    let got: Vec<&str> = pr_fast
+        .as_sequence()
+        .expect("pr-fast runs-on is a sequence")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        got, PR_CAP_BRANCH,
+        "ci.yml job pr-fast must use [self-hosted, ci]"
+    );
 }
 
-// Each row turns the real guard red. Mutations: intel on the pr-x64 branch; pr-x64 on the merge_group branch; a plain label list
-// (no split, so pr-x64 serves merge_group); the wrong condition; the branches swapped.
+// Each row turns the real guard red. Mutations: intel on the PR branch; PR pool on the merge_group branch; a plain label list
+// (no split, so PR pool serves merge_group); reverting mg-reuse-self-test to legacy pr-x64/tier2; wrong condition; swapped branches.
 #[test]
 fn event_split_must_fail_rows() {
     let good = real_runs_on("ci.yml", "mg-reuse-self-test");
@@ -1484,6 +1489,20 @@ fn event_split_must_fail_rows() {
         (
             "pr-x64-on-merge-group",
             g.replace("\"clean-room\",\"intel\"", "\"self-hosted\",\"ci\""),
+        ),
+        (
+            "revert-to-legacy-pr-x64",
+            g.replace(
+                "\"self-hosted\",\"ci\"",
+                "\"self-hosted\",\"Linux\",\"X64\",\"pr-x64\",\"aprender\"",
+            ),
+        ),
+        (
+            "revert-to-legacy-tier2",
+            g.replace(
+                "\"self-hosted\",\"ci\"",
+                "\"self-hosted\",\"Linux\",\"X64\",\"tier2\"",
+            ),
         ),
         (
             "wrong-condition",
@@ -1501,17 +1520,17 @@ fn event_split_must_fail_rows() {
     for (name, ro) in rows {
         assert_ne!(ro, g, "row {name} changed nothing");
         assert!(
-            event_split(&Value::String(ro)).is_err(),
+            event_split(&Value::String(ro), &PR_CAP_BRANCH).is_err(),
             "row {name} stayed green"
         );
     }
     let swapped = format!(
         "${{{{ github.event_name == 'pull_request' && fromJSON('{}') || fromJSON('{}') }}}}",
         serde_json_labels(&OTHER_BRANCH),
-        serde_json_labels(&PR_BRANCH)
+        serde_json_labels(&PR_CAP_BRANCH)
     );
     assert!(
-        event_split(&Value::String(swapped)).is_err(),
+        event_split(&Value::String(swapped), &PR_CAP_BRANCH).is_err(),
         "swapped branches stayed green"
     );
 }
@@ -2722,7 +2741,8 @@ fn agy9_event_split_judges_a_compared_event_that_no_known_event_names() {
         "${{ github.event_name == 'sponsorship' && fromJSON('[\"self-hosted\",\"burst-x64\",\"burst-public\"]') || github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"pr-x64\",\"aprender\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\",\"intel\"]') }}"
             .to_string(),
     );
-    let err = event_split(&ro).expect_err("event_split stayed green on an unlisted compared arm");
+    let err = event_split(&ro, &PR_BRANCH)
+        .expect_err("event_split stayed green on an unlisted compared arm");
     assert!(err.contains("sponsorship"), "{err}");
 }
 
