@@ -767,7 +767,7 @@ impl CudaExecutor {
         let kernel_type = KernelType::Iq4XsGemv { k, n };
         let kernel_name = self.kernels.kernel_name(&kernel_type);
         let cache_key = format!("iq4_xs_gemv_{}_{}", k, n);
-        let config = LaunchConfig::grid_2d(n, 1, 32, 1);
+        let config = LaunchConfig::grid_2d(n, 1, crate::cuda::kernels::IQ4_XS_GEMV_BLOCK_THREADS, 1);
 
         self.ensure_kernel_module(&cache_key, &kernel_type)?;
 

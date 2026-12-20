@@ -1,4 +1,3 @@
-
 impl Default for CudaKernels {
     fn default() -> Self {
         Self::new()
@@ -375,16 +374,19 @@ $L_exit:
 /// ALIGNMENT: 136 is even and `w_ptr` is device-aligned, so every block address
 /// is even and the two 16-bit loads (`d` at +0, `scales_h` at +2) are aligned.
 /// `scales_l` and `qs` are read as bytes, which needs no alignment at all.
+/// Threads per block (4 warps) for `iq4_xs_gemv_warp_reduce`.
+pub const IQ4_XS_GEMV_BLOCK_THREADS: u32 = 128;
+
+/// 4-warp coalesced IQ4_XS GEMV: 128-byte coalesced `u32` `qs` loads, `v4.f32` `x` loads,
+/// shared-memory `f32` codebook (`s_lut[16]`), and 4-warp K-strided reduction (`s_warp[4]`).
 fn generate_iq4_xs_gemv_ptx(k: u32, n: u32) -> String {
     let _ = (k, n);
-
-    String::from(
+    let mut ptx = String::from(
         r"
 .version 7.5
 .target sm_70
 .address_size 64
 
-// The 16 non-linear IQ4_NL levels: quantize::iq_grids::KVALUES_IQ4NL.
 .global .align 4 .s32 kvalues_iq4nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
 
 .visible .entry iq4_xs_gemv_warp_reduce(
@@ -395,15 +397,16 @@ fn generate_iq4_xs_gemv_ptx(k: u32, n: u32) -> String {
     .param .u32 n_dim
 )
 {
-    .reg .u32 %r<48>;
-    .reg .u64 %rd<32>;
-    .reg .f32 %f<24>;
-    .reg .b16 %h<4>;
+    .shared .align 4 .f32 s_lut[16];
+    .shared .align 4 .f32 s_warp[4];
+    .reg .u32 %r<24>;
+    .reg .u64 %rd<16>;
+    .reg .f32 %f<20>;
+    .reg .b16 %h<2>;
     .reg .pred %p<12>;
 
     mov.u32 %r0, %tid.x;
     mov.u32 %r1, %ctaid.x;
-
     ld.param.u32 %r2, [n_dim];
     ld.param.u32 %r3, [k_dim];
     ld.param.u64 %rd0, [y_ptr];
@@ -413,137 +416,146 @@ fn generate_iq4_xs_gemv_ptx(k: u32, n: u32) -> String {
     setp.ge.u32 %p0, %r1, %r2;
     @%p0 bra $L_iq_exit;
 
-    mov.f32 %f0, 0f00000000;
+    mov.u64 %rd10, s_lut;
+    setp.lt.u32 %p1, %r0, 16;
+    @!%p1 bra $L_iq_lut_done;
+    mov.u64 %rd11, kvalues_iq4nl;
+    mul.wide.u32 %rd12, %r0, 4;
+    add.u64 %rd11, %rd11, %rd12;
+    ld.global.s32 %r4, [%rd11];
+    cvt.rn.f32.s32 %f1, %r4;
+    add.u64 %rd13, %rd10, %rd12;
+    st.shared.f32 [%rd13], %f1;
+$L_iq_lut_done:
+    bar.sync 0;
 
-    // nb = ceil(k_dim / 256)
     add.u32 %r4, %r3, 255;
     shr.u32 %r4, %r4, 8;
+    shr.u32 %r5, %r3, 8;
+    shr.u32 %r6, %r0, 5;
+    and.b32 %r7, %r0, 31;
+    shr.u32 %r8, %r7, 2;
+    and.b32 %r9, %r7, 3;
+    shl.b32 %r9, %r9, 2;
+    shl.b32 %r10, %r8, 2;
+    shl.b32 %r11, %r8, 1;
+    shl.b32 %r12, %r8, 5;
+    add.u32 %r12, %r12, %r9;
 
-    // row_base = w_ptr + ctaid * nb * 136
-    mul.lo.u32 %r5, %r4, 136;
-    mul.wide.u32 %rd3, %r1, %r5;
+    mul.lo.u32 %r14, %r4, 136;
+    mul.wide.u32 %rd3, %r1, %r14;
     add.u64 %rd3, %rd1, %rd3;
+    mul.wide.u32 %rd14, %r7, 4;
+    add.u64 %rd14, %rd14, 8;
 
-    // per-thread: jhalf = tid >> 4 (nibble select), jlow = tid & 15 (byte index)
-    shr.u32 %r6, %r0, 4;
-    and.b32 %r7, %r0, 15;
-
-    // codebook base
-    mov.u64 %rd10, kvalues_iq4nl;
-
-    mov.u32 %r8, 0;                 // blk
+    mov.f32 %f0, 0f00000000;
+    mov.u32 %r13, %r6;
 
 $L_iq_blk:
-    setp.ge.u32 %p1, %r8, %r4;
-    @%p1 bra $L_iq_blk_end;
+    setp.ge.u32 %p2, %r13, %r4;
+    @%p2 bra $L_iq_blk_end;
 
-    // blk_addr = row_base + blk * 136
-    mul.wide.u32 %rd4, %r8, 136;
+    mul.wide.u32 %rd4, %r13, 136;
     add.u64 %rd4, %rd3, %rd4;
-
-    // d (f16 at +0)
-    ld.global.b16 %h0, [%rd4];
+    ld.global.u32 %r14, [%rd4];
+    mov.b32 {%h0, %h1}, %r14;
     cvt.f32.f16 %f1, %h0;
+    shr.u32 %r15, %r14, 16;
+    ld.global.u32 %r16, [%rd4+4];
+    shr.u32 %r17, %r16, %r10;
+    and.b32 %r17, %r17, 15;
+    shr.u32 %r18, %r15, %r11;
+    and.b32 %r18, %r18, 3;
+    shl.b32 %r18, %r18, 4;
+    or.b32 %r17, %r17, %r18;
+    cvt.rn.f32.u32 %f2, %r17;
+    sub.f32 %f2, %f2, 0f42000000;
+    mul.f32 %f2, %f1, %f2;
 
-    // scales_h (u16 at +2)
-    add.u64 %rd5, %rd4, 2;
-    ld.global.u16 %r9, [%rd5];
+    add.u64 %rd5, %rd4, %rd14;
+    ld.global.u32 %r19, [%rd5];
 
-    mov.u32 %r10, 0;                // m = sub-block index = ib
+    shl.b32 %r20, %r13, 8;
+    add.u32 %r20, %r20, %r12;
+    setp.lt.u32 %p3, %r13, %r5;
+    @!%p3 bra $L_iq_tail_x;
+    mul.wide.u32 %rd6, %r20, 4;
+    add.u64 %rd6, %rd2, %rd6;
+    ld.global.v4.f32 {%f4, %f5, %f6, %f7}, [%rd6];
+    ld.global.v4.f32 {%f8, %f9, %f10, %f11}, [%rd6+64];
+    bra $L_iq_dot;
 
-$L_iq_sub:
-    setp.ge.u32 %p2, %r10, 8;
-    @%p2 bra $L_iq_sub_end;
-
-    // ls_low = (scales_l[m >> 1] >> (4 * (m & 1))) & 0xf
-    shr.u32 %r11, %r10, 1;
-    cvt.u64.u32 %rd6, %r11;
-    add.u64 %rd6, %rd4, %rd6;
-    add.u64 %rd6, %rd6, 4;
-    ld.global.u8 %r12, [%rd6];
-    and.b32 %r13, %r10, 1;
-    shl.b32 %r13, %r13, 2;
-    shr.u32 %r12, %r12, %r13;
-    and.b32 %r12, %r12, 15;
-
-    // ls_high = ((scales_h >> (2 * m)) & 3) << 4
-    shl.b32 %r14, %r10, 1;
-    shr.u32 %r15, %r9, %r14;
-    and.b32 %r15, %r15, 3;
-    shl.b32 %r15, %r15, 4;
-
-    // ls = ls_low | ls_high ; dl = d * (ls - 32)
-    or.b32 %r16, %r12, %r15;
-    cvt.rn.f32.u32 %f2, %r16;
-    sub.f32 %f2, %f2, 0f42000000;   // 32.0
-    mul.f32 %f3, %f1, %f2;
-
-    // byte = qs[16*m + jlow]  (qs starts at +8)
-    shl.b32 %r17, %r10, 4;
-    add.u32 %r17, %r17, %r7;
-    cvt.u64.u32 %rd7, %r17;
-    add.u64 %rd7, %rd4, %rd7;
-    add.u64 %rd7, %rd7, 8;
-    ld.global.u8 %r18, [%rd7];
-
-    // nib = jhalf ? (byte >> 4) : (byte & 0xf)
-    shl.b32 %r19, %r6, 2;           // jhalf * 4
-    shr.u32 %r20, %r18, %r19;
-    and.b32 %r20, %r20, 15;
-
-    // w = dl * kvalues_iq4nl[nib]
-    mul.wide.u32 %rd8, %r20, 4;
-    add.u64 %rd8, %rd10, %rd8;
-    ld.global.s32 %r21, [%rd8];
-    cvt.rn.f32.s32 %f4, %r21;
-    mul.f32 %f5, %f3, %f4;
-
-    // x_idx = blk*256 + m*32 + tid
-    shl.b32 %r22, %r8, 8;
-    shl.b32 %r23, %r10, 5;
-    add.u32 %r22, %r22, %r23;
-    add.u32 %r22, %r22, %r0;
-
-    setp.ge.u32 %p3, %r22, %r3;
-    @%p3 bra $L_iq_skip;
-
-    mul.wide.u32 %rd9, %r22, 4;
-    add.u64 %rd9, %rd2, %rd9;
-    ld.global.f32 %f6, [%rd9];
-    fma.rn.f32 %f0, %f5, %f6, %f0;
-
-$L_iq_skip:
-    add.u32 %r10, %r10, 1;
-    bra $L_iq_sub;
-
-$L_iq_sub_end:
-    add.u32 %r8, %r8, 1;
+$L_iq_tail_x:
+",
+    );
+    for (i, off) in [
+        (4, 0),
+        (5, 1),
+        (6, 2),
+        (7, 3),
+        (8, 16),
+        (9, 17),
+        (10, 18),
+        (11, 19),
+    ] {
+        ptx.push_str(&format!(
+            "    mov.f32 %f{i}, 0f00000000;\n    add.u32 %r21, %r20, {off};\n    setp.lt.u32 %p4, %r21, %r3;\n    @!%p4 bra $L_iq_tx_{i};\n    mul.wide.u32 %rd6, %r21, 4;\n    add.u64 %rd6, %rd2, %rd6;\n    ld.global.f32 %f{i}, [%rd6];\n$L_iq_tx_{i}:\n"
+        ));
+    }
+    ptx.push_str("$L_iq_dot:\n    mov.f32 %f3, 0f00000000;\n");
+    for b in 0..4u32 {
+        let (sl, sh, fl, fh) = (b * 8, b * 8 + 4, 4 + b, 8 + b);
+        ptx.push_str(&format!(
+            "    shr.u32 %r21, %r19, {sl};\n    and.b32 %r21, %r21, 15;\n    mul.wide.u32 %rd7, %r21, 4;\n    add.u64 %rd7, %rd10, %rd7;\n    ld.shared.f32 %f12, [%rd7];\n    fma.rn.f32 %f3, %f12, %f{fl}, %f3;\n    shr.u32 %r22, %r19, {sh};\n    and.b32 %r22, %r22, 15;\n    mul.wide.u32 %rd8, %r22, 4;\n    add.u64 %rd8, %rd10, %rd8;\n    ld.shared.f32 %f13, [%rd8];\n    fma.rn.f32 %f3, %f13, %f{fh}, %f3;\n"
+        ));
+    }
+    ptx.push_str(
+        r"    fma.rn.f32 %f0, %f2, %f3, %f0;
+    add.u32 %r13, %r13, 4;
     bra $L_iq_blk;
 
 $L_iq_blk_end:
-    shfl.sync.down.b32 %f10, %f0, 16, 31, 0xffffffff;
-    add.f32 %f0, %f0, %f10;
-    shfl.sync.down.b32 %f11, %f0, 8, 31, 0xffffffff;
-    add.f32 %f0, %f0, %f11;
-    shfl.sync.down.b32 %f12, %f0, 4, 31, 0xffffffff;
-    add.f32 %f0, %f0, %f12;
-    shfl.sync.down.b32 %f13, %f0, 2, 31, 0xffffffff;
-    add.f32 %f0, %f0, %f13;
+    shfl.sync.down.b32 %f14, %f0, 16, 31, 0xffffffff;
+    add.f32 %f0, %f0, %f14;
+    shfl.sync.down.b32 %f14, %f0, 8, 31, 0xffffffff;
+    add.f32 %f0, %f0, %f14;
+    shfl.sync.down.b32 %f14, %f0, 4, 31, 0xffffffff;
+    add.f32 %f0, %f0, %f14;
+    shfl.sync.down.b32 %f14, %f0, 2, 31, 0xffffffff;
+    add.f32 %f0, %f0, %f14;
     shfl.sync.down.b32 %f14, %f0, 1, 31, 0xffffffff;
     add.f32 %f0, %f0, %f14;
 
-    setp.ne.u32 %p4, %r0, 0;
-    @%p4 bra $L_iq_exit;
+    setp.eq.u32 %p5, %r7, 0;
+    @!%p5 bra $L_iq_wr_done;
+    mov.u64 %rd11, s_warp;
+    mul.wide.u32 %rd12, %r6, 4;
+    add.u64 %rd11, %rd11, %rd12;
+    st.shared.f32 [%rd11], %f0;
+$L_iq_wr_done:
+    bar.sync 0;
 
-    mul.wide.u32 %rd11, %r1, 4;
-    add.u64 %rd11, %rd0, %rd11;
-    st.global.f32 [%rd11], %f0;
+    setp.ne.u32 %p6, %r0, 0;
+    @%p6 bra $L_iq_exit;
+    mov.u64 %rd11, s_warp;
+    ld.shared.f32 %f14, [%rd11];
+    ld.shared.f32 %f15, [%rd11+4];
+    ld.shared.f32 %f16, [%rd11+8];
+    ld.shared.f32 %f17, [%rd11+12];
+    add.f32 %f14, %f14, %f15;
+    add.f32 %f16, %f16, %f17;
+    add.f32 %f0, %f14, %f16;
+
+    mul.wide.u32 %rd12, %r1, 4;
+    add.u64 %rd12, %rd0, %rd12;
+    st.global.f32 [%rd12], %f0;
 
 $L_iq_exit:
     ret;
 }
 ",
-    )
+    );
+    ptx
 }
 
 /// #3885: Q5_1 (GGML type 7) GEMV, row-major.
@@ -2426,7 +2438,6 @@ $L_exit:
 ",
     )
 }
-
 
 /// BUG-GGUF-002 FIX: Generate Q5_0 GEMV PTX with correct candle layout
 ///
