@@ -15,6 +15,7 @@ pub mod coverage;
 pub mod init;
 #[cfg(feature = "llm")]
 pub mod llm;
+pub mod record;
 pub mod report;
 pub mod serve;
 pub mod video;

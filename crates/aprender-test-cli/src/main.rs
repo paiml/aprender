@@ -44,10 +44,7 @@ fn run() -> CliResult<()> {
 
     match cli.command {
         Commands::Test(args) => run_tests(config, &args),
-        Commands::Record(args) => {
-            run_record(&config, &args);
-            Ok(())
-        }
+        Commands::Record(args) => run_record(&config, &args),
         Commands::Report(args) => {
             run_report(&config, &args);
             Ok(())
@@ -163,15 +160,8 @@ fn run_tests(config: CliConfig, args: &probador::TestArgs) -> CliResult<()> {
     }
 }
 
-fn run_record(_config: &CliConfig, args: &probador::RecordArgs) {
-    println!("Recording test: {}", args.test);
-    println!("Format: {:?}", args.format);
-    println!("FPS: {}", args.fps);
-    println!("Quality: {}", args.quality);
-
-    // Note: Full recording requires browser feature and running tests
-    // This displays configuration; actual recording done via test runner
-    println!("Recording configuration ready. Run test with --record flag to capture.");
+fn run_record(_config: &CliConfig, args: &probador::RecordArgs) -> CliResult<()> {
+    probador::handlers::record::execute_record(args)
 }
 
 fn run_report(config: &CliConfig, args: &probador::ReportArgs) {

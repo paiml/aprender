@@ -1026,6 +1026,7 @@ version = "0.82.0"
 dependencies = [
  "aprender-contracts",
  "aprender-contracts-macros",
+ "aprender-present-scene3d",
  "blake3",
  "criterion 0.7.0",
  "proptest",
@@ -1075,6 +1076,10 @@ dependencies = [
  "wgpu 27.0.1",
  "zstd",
 ]
+
+[[package]]
+name = "aprender-present-scene3d"
+version = "0.82.0"
 
 [[package]]
 name = "aprender-present-terminal"
