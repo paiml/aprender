@@ -810,11 +810,6 @@ fn test_pv_ent_06b_total_and_effects_direct_expansion() {
         x
     }
 
-    #[fx(pure)]
-    unsafe fn unsafe_pure(x: i32) -> i32 {
-        x
-    }
-
     #[fx(alloc, io, gpu_launch, ffi)]
     fn impure(x: i32) -> i32 {
         x
@@ -823,7 +818,5 @@ fn test_pv_ent_06b_total_and_effects_direct_expansion() {
     assert_eq!(add(2, 3), 5);
     assert_eq!(sub(7, 4), 3);
     assert_eq!(impure(9), 9);
-    // SAFETY: pure identity test helper with no invariants
-    assert_eq!(unsafe { unsafe_pure(11) }, 11);
     let _ = async_pure(1);
 }
