@@ -573,3 +573,136 @@ fn detect_entity_style_handles_padded_missing_and_non_mapping() {
     assert_eq!(detect_entity_style("metadata:\n  version: '1.0'\n"), None);
     assert_eq!(detect_entity_style("metadata:\n  kind: schema\n"), None);
 }
+
+#[test]
+fn wsc03_readme_style_validation_anti_theater_and_lint_gate() {
+    use super::{detect_entity_style, validate_entity_yaml, EntityStyle};
+    assert_eq!(EntityStyle::ALL.len(), 8);
+    assert!(EntityStyle::ALL.contains(&EntityStyle::Readme));
+    assert_eq!(EntityStyle::Readme.as_str(), "readme");
+    assert_eq!(EntityStyle::parse("readme"), Some(EntityStyle::Readme));
+    assert_eq!(EntityStyle::parse(" readme "), Some(EntityStyle::Readme));
+    assert_eq!(EntityStyle::parse("README"), None);
+    assert_eq!(
+        EntityStyle::Readme.required_sections(),
+        &["metadata", "entity", "equations", "falsification_tests"]
+    );
+    assert_eq!(
+        detect_entity_style("metadata:\n  kind: readme\n"),
+        Some(EntityStyle::Readme)
+    );
+    assert_eq!(
+        detect_entity_style("metadata:\n  kind: ' README '\n"),
+        Some(EntityStyle::Readme)
+    );
+
+    let valid = "metadata:\n  id: readme-v1\n  kind: readme\nentity:\n  path: README.md\nequations:\n  non_empty:\n    formula: \"len(README.md) > 0\"\nfalsification_tests:\n  - id: F-001\n    rule: \"README exists\"\n    prediction: \"missing README fails\"\n";
+    let ok = validate_entity_yaml(EntityStyle::Readme, valid);
+    assert!(ok.passed, "valid readme contract must pass: {ok:?}");
+    assert!(ok.missing_sections.is_empty());
+    assert!(ok.errors.is_empty());
+
+    // Case-sensitivity: metadata.kind must match canonical lowercase `readme`.
+    let upper = valid.replace("kind: readme", "kind: README");
+    let bad_case = validate_entity_yaml(EntityStyle::Readme, &upper);
+    assert!(!bad_case.passed);
+    assert_eq!(
+        bad_case.errors,
+        vec!["metadata.kind must be `readme`, got `README`"]
+    );
+
+    // Each required section missing individually.
+    let no_entity = "metadata:\n  id: r\n  kind: readme\nequations:\n  e: ok\nfalsification_tests:\n  - id: F-1\n";
+    let r_ne = validate_entity_yaml(EntityStyle::Readme, no_entity);
+    assert!(!r_ne.passed);
+    assert_eq!(r_ne.missing_sections, vec!["entity"]);
+
+    let no_eq = "metadata:\n  id: r\n  kind: readme\nentity:\n  path: README.md\nfalsification_tests:\n  - id: F-1\n";
+    let r_nq = validate_entity_yaml(EntityStyle::Readme, no_eq);
+    assert!(!r_nq.passed);
+    assert_eq!(r_nq.missing_sections, vec!["equations"]);
+
+    let no_ft =
+        "metadata:\n  id: r\n  kind: readme\nentity:\n  path: README.md\nequations:\n  e: ok\n";
+    let r_nf = validate_entity_yaml(EntityStyle::Readme, no_ft);
+    assert!(!r_nf.passed);
+    assert_eq!(r_nf.missing_sections, vec!["falsification_tests"]);
+
+    // Anti-theater: empty mapping, empty seq, null, placeholder, TODO, tagged empty.
+    for (label, body, expected_err) in [
+        (
+            "empty entity",
+            "metadata:\n  id: r\n  kind: readme\nentity: {}\nequations:\n  e: ok\nfalsification_tests:\n  - id: F-1\n",
+            "required section `entity` is empty/null (YAML theater forbidden)",
+        ),
+        (
+            "empty equations seq",
+            "metadata:\n  id: r\n  kind: readme\nentity:\n  p: README.md\nequations: []\nfalsification_tests:\n  - id: F-1\n",
+            "required section `equations` is empty/null (YAML theater forbidden)",
+        ),
+        (
+            "null equations",
+            "metadata:\n  id: r\n  kind: readme\nentity:\n  p: README.md\nequations: null\nfalsification_tests:\n  - id: F-1\n",
+            "required section `equations` is empty/null (YAML theater forbidden)",
+        ),
+        (
+            "placeholder text",
+            "metadata:\n  id: r\n  kind: readme\nentity:\n  p: \"replace with path\"\nequations:\n  e: ok\nfalsification_tests:\n  - id: F-1\n",
+            "required section `entity` contains placeholder text (YAML theater forbidden)",
+        ),
+        (
+            "TODO placeholder",
+            "metadata:\n  id: r\n  kind: readme\nentity:\n  p: README.md\nequations:\n  e: \" TODO \"\nfalsification_tests:\n  - id: F-1\n",
+            "required section `equations` contains placeholder text (YAML theater forbidden)",
+        ),
+        (
+            "tagged empty",
+            "metadata:\n  id: r\n  kind: readme\nentity: !tag \"\"\nequations:\n  e: ok\nfalsification_tests:\n  - id: F-1\n",
+            "required section `entity` is empty/null (YAML theater forbidden)",
+        ),
+    ] {
+        let r = validate_entity_yaml(EntityStyle::Readme, body);
+        assert!(!r.passed, "{label} must fail");
+        assert_eq!(r.errors, vec![expected_err], "{label} exact error");
+    }
+
+    // Scaffold fails anti-theater until filled.
+    let sc = EntityStyle::Readme.scaffold_yaml("readme-demo-v1");
+    assert!(sc.contains("kind: readme"));
+    assert!(sc.contains("domain: governance-evidence"));
+    assert!(sc.contains("tier: tier1-static"));
+    let r_sc = validate_entity_yaml(EntityStyle::Readme, &sc);
+    assert!(!r_sc.passed);
+    let filled = sc
+        .replace(": {}", ":\n  k: v")
+        .replace("replace with", "verified");
+    assert!(validate_entity_yaml(EntityStyle::Readme, &filled).passed);
+
+    // Live `pv lint` Gate 1 exercises EntityStyle::Readme end-to-end.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cdir = dir.path().join("contracts");
+    std::fs::create_dir_all(&cdir).expect("mkdir");
+    std::fs::write(cdir.join("readme-bad-v1.yaml"), no_entity).expect("write bad");
+    std::fs::write(cdir.join("readme-ok-v1.yaml"), valid).expect("write ok");
+    let rep = crate::lint::run_lint(&crate::lint::LintConfig::new(&cdir, None, 0.0));
+    assert!(
+        !rep.passed,
+        "missing-section readme contract must fail lint"
+    );
+    assert!(
+        rep.findings.iter().any(|f| {
+            f.rule_id == "PV-ENT-002"
+                && f.file.ends_with("readme-bad-v1.yaml")
+                && f.message.contains("entity")
+        }),
+        "expected PV-ENT-002 for readme-bad-v1.yaml: {:?}",
+        rep.findings
+    );
+    assert!(
+        !rep.findings
+            .iter()
+            .any(|f| f.rule_id == "PV-ENT-002" && f.file.ends_with("readme-ok-v1.yaml")),
+        "valid readme-ok-v1.yaml must have no PV-ENT-002: {:?}",
+        rep.findings
+    );
+}

@@ -1,5 +1,5 @@
 //! #8971 PV-1: Extensible natural-entity contract styles and typed templates
-//! (`kernel`, `dockerfile`, `cli`, `api`, `workflow`, `dataset`, `model-card`).
+//! (`kernel`, `dockerfile`, `cli`, `api`, `workflow`, `dataset`, `model-card`, `readme`).
 //!
 //! Every built-in style defines a non-empty set of required sections and a
 //! deterministic YAML scaffold so new contract domains are strictly validated
@@ -52,11 +52,12 @@ pub enum EntityStyle {
     Workflow,
     Dataset,
     ModelCard,
+    Readme,
 }
 
 impl EntityStyle {
-    /// All 7 built-in entity styles in canonical order.
-    pub const ALL: [Self; 7] = [
+    /// All 8 built-in entity styles in canonical order.
+    pub const ALL: [Self; 8] = [
         Self::Kernel,
         Self::Dockerfile,
         Self::Cli,
@@ -64,6 +65,7 @@ impl EntityStyle {
         Self::Workflow,
         Self::Dataset,
         Self::ModelCard,
+        Self::Readme,
     ];
 
     /// Canonical kebab-case identifier used in `metadata.kind` and `pv init --style`.
@@ -77,6 +79,7 @@ impl EntityStyle {
             Self::Workflow => "workflow",
             Self::Dataset => "dataset",
             Self::ModelCard => "model-card",
+            Self::Readme => "readme",
         }
     }
 
@@ -107,6 +110,7 @@ impl EntityStyle {
                 "receipt_sha256",
                 "falsification_tests",
             ],
+            Self::Readme => &["metadata", "entity", "equations", "falsification_tests"],
         }
     }
 
@@ -129,6 +133,7 @@ impl EntityStyle {
             "workflow" => Some(Self::Workflow),
             "dataset" => Some(Self::Dataset),
             "model-card" => Some(Self::ModelCard),
+            "readme" => Some(Self::Readme),
             _ => None,
         }
     }
