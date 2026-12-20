@@ -45,6 +45,9 @@ impl GrpoLoss {
         if rewards.is_empty() || !rewards.iter().all(|r| r.is_finite()) {
             return Err(err("rewards must be non-empty and finite"));
         }
+        if rewards.iter().all(|&r| r == rewards[0]) {
+            return Ok(vec![0.0; rewards.len()]);
+        }
         let n = rewards.len() as f64;
         let mean = rewards.iter().sum::<f64>() / n;
         let var = rewards.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / n;

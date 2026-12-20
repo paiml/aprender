@@ -36,9 +36,8 @@ fn config_validation_fails_closed_on_invalid_hyperparameters() {
 
 #[test]
 fn group_advantages_pin_exact_literals_zero_mean_and_zero_variance() {
-    // Use std_eps = 1.0 so denom is exact: rewards [0, 2, 2, 4] -> mean=2, var=2, std=sqrt(2)
-    // Better: rewards [0.0, 2.0] -> mean=1.0, var=1.0, std=1.0; with std_eps=0.25 -> denom=1.25
-    // A = [-1.0/1.25, +1.0/1.25] = [-0.8, +0.8] (exact binary floating-point literals!)
+    // Population std (divisor n): rewards [0.0, 2.0] -> mean=1.0, var=1.0, std=1.0;
+    // with std_eps=0.25 -> denom=1.25 => A = [-1.0/1.25, +1.0/1.25] = [-0.8, +0.8] (exact).
     let grpo = GrpoLoss::new(GrpoConfig {
         clip_eps: 0.2,
         kl_coeff: 0.0,
@@ -55,21 +54,27 @@ fn group_advantages_pin_exact_literals_zero_mean_and_zero_variance() {
     assert!((adv4[1]).abs() < 1e-12 && (adv4[2]).abs() < 1e-12);
     assert!((adv4[0] + adv4[3]).abs() < 1e-12 && adv4[3] > 0.0);
 
-    // Zero-variance group [5.0, 5.0, 5.0] -> exact [0.0, 0.0, 0.0] (no NaN)
-    let zv = grpo
-        .group_advantages(&[5.0, 5.0, 5.0])
-        .expect("zero variance");
-    assert_eq!(zv, vec![0.0, 0.0, 0.0]);
+    // Zero-variance groups (exact + non-representable 0.1 + single-element) -> exact 0.0
+    assert_eq!(
+        grpo.group_advantages(&[5.0, 5.0, 5.0])
+            .expect("exact const"),
+        vec![0.0, 0.0, 0.0]
+    );
+    assert_eq!(
+        grpo.group_advantages(&[0.1, 0.1, 0.1]).expect("0.1 const"),
+        vec![0.0, 0.0, 0.0]
+    );
+    assert_eq!(
+        grpo.group_advantages(&[42.0]).expect("singleton"),
+        vec![0.0]
+    );
 }
 
 #[test]
 fn compute_loss_pins_unclipped_clipped_and_kl_penalty_exact_literals() {
     // Rewards [0.0, 2.0] with std_eps=0.25 => A = [-0.8, +0.8].
     // Unclipped case: logprobs == old_logprobs => ratio = 1.0, surr = [-0.8, +0.8], mean(-surr) = 0.0.
-    // With kl_coeff = 0.5, logprobs = [-1.0, -2.0], ref_logprobs = [-1.5, -1.5]:
-    //   kl_0 = 0.5 * (-1.0 - (-1.5)) = +0.25
-    //   kl_1 = 0.5 * (-2.0 - (-1.5)) = -0.25
-    // Use asymmetric ref_logprobs = [-2.0, -2.0]:
+    // Linear k1 KL with kl_coeff = 0.5, logprobs = [-1.0, -2.0], ref_logprobs = [-2.0, -2.0]:
     //   kl_0 = 0.5 * 1.0 = 0.5, kl_1 = 0.5 * 0.0 = 0.0 => mean KL = 0.25, total loss = 0.25.
     let grpo = GrpoLoss::new(GrpoConfig {
         clip_eps: 0.2,
@@ -137,7 +142,7 @@ fn compute_loss_fails_closed_on_empty_mismatched_non_finite_and_overflow() {
     }
 
     // Overflowing reward sum and overflowing exp(lp - old_lp) fail closed (no NaN/Inf)
-    assert!(grpo.group_advantages(&[f64::MAX, f64::MAX]).is_err());
+    assert!(grpo.group_advantages(&[f64::MAX, f64::MAX * 0.5]).is_err());
     assert!(grpo
         .compute_loss(&[1000.0], &[0.0], &[0.0], &[1.0])
         .is_err());
