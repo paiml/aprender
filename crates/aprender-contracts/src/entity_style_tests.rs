@@ -113,6 +113,10 @@ fn pv_ent_02a_rejects_vacuous_and_placeholder_values() {
             "required section `equations` is empty/null (YAML theater forbidden)",
         ),
         (
+            "equations:\n  f:\n    g: null\n",
+            "required section `equations` is empty/null (YAML theater forbidden)",
+        ),
+        (
             "equations:\n  - []\n",
             "required section `equations` is empty/null (YAML theater forbidden)",
         ),
@@ -138,6 +142,10 @@ fn pv_ent_02a_rejects_vacuous_and_placeholder_values() {
         ),
         (
             "equations:\n  f: \"<placeholder>\"\n",
+            "required section `equations` contains placeholder text (YAML theater forbidden)",
+        ),
+        (
+            "equations:\n  f: \"<PLACEHOLDER>\"\n",
             "required section `equations` contains placeholder text (YAML theater forbidden)",
         ),
         (
