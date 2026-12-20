@@ -10,22 +10,28 @@ trap cleanup EXIT
 FA="$W/apr.sh"
 cat > "$FA" <<'EOF'
 #!/usr/bin/env bash
+[ -n "${FAKE_ARGV_LOG:-}" ] && printf '%s\n' "$*" >> "$FAKE_ARGV_LOG"
 case "${1:-}" in
   --version) echo "apr 1.0.0 (${FAKE_SHA:-abcdef1})"; exit 0 ;;
   surface)
     if [ "${FAKE_EMPTY_SURFACE:-0}" = "1" ]; then echo '[]'
+    elif [ "${FAKE_NON_MODEL_SURFACE:-0}" = "1" ]; then echo '[{"name":"serve","category":"Server"}]'
     elif [ "${FAKE_SINGLE_VERB:-0}" = "1" ]; then echo '[{"name":"run","category":"ModelExecute"}]'
     else echo '[{"name":"run","category":"ModelExecute"},{"name":"inspect","category":"ModelExecute"}]'; fi
     exit 0 ;;
   embed|rerank)
     [ "${FAKE_UNSUP_FLAG_IGNORED:-0}" = "1" ] && echo "Flag ignored" >&2
-    [ "${FAKE_UNSUP_NO_MARKER:-0}" != "1" ] && echo "NOT_SUPPORTED" >&2
+    [ "${FAKE_UNSUP_FLAG_IGNORED_STDOUT:-0}" = "1" ] && echo "Flag ignored"
+    if [ "${FAKE_UNSUP_NO_MARKER:-0}" != "1" ]; then
+      if [ "${FAKE_UNSUP_STDOUT_MARKER:-0}" = "1" ]; then echo "NOT_SUPPORTED"; else echo "NOT_SUPPORTED" >&2; fi
+    fi
     exit "${FAKE_UNSUP_RC:-6}" ;;
   *)
     if [ "${2:-}" = "--gpu" ]; then exit "${FAKE_PROBE_RC:-14}"; fi
     [ -n "${FAKE_VERB_RC:-}" ] && exit "$FAKE_VERB_RC"
     [ "${FAKE_POLLUTE_STDOUT:-0}" = "1" ] && echo "=== APR Run ==="
     [ "${FAKE_FLAG_IGNORED:-0}" = "1" ] && echo "not yet implemented. Flag ignored." >&2
+    [ "${FAKE_FLAG_IGNORED_STDOUT:-0}" = "1" ] && echo "Flag ignored"
     echo "[apr] ok" >&2; echo "ok"; exit 0 ;;
 esac
 EOF
@@ -84,6 +90,7 @@ assert_fail_rc 2 "usage-host" "ERROR: --host must be jetson|lambda-labs|gx10 (go
 assert_fail_rc 2 "usage-out" "ERROR: invalid --out path" bash "$CANARY" --host jetson --out ../x
 assert_fail_rc 2 "usage-scratch" "ERROR: invalid scratch root" env CANARY_SCRATCH_ROOT=.. bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "0-verb" "VACUOUS_SURFACE" env FAKE_EMPTY_SURFACE=1 bash "$CANARY" --host jetson --out "$OUT"
+assert_fail_rc 1 "non-model-cat" "VACUOUS_SURFACE" env FAKE_NON_MODEL_SURFACE=1 bash "$CANARY" --host jetson --out "$OUT"
 printf 'oom_kill 1\n' > "$W/me"
 assert_fail_rc 1 "oom-cgroup" "OOM_KILLED" env CANARY_CGROUP_EVENTS="$W/me" bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "oom-rc137" "OOM_KILLED" env FAKE_VERB_RC=137 bash "$CANARY" --host jetson --out "$OUT"
@@ -91,6 +98,7 @@ assert_fail_rc 1 "timeout-verb" "TIMEOUT" env FAKE_VERB_RC=124 bash "$CANARY" --
 assert_fail_rc 1 "verb-failed" "VERB_FAILED" env FAKE_VERB_RC=2 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "stdout-pollute" "STDOUT_POLLUTION" env FAKE_POLLUTE_STDOUT=1 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "flag-ignored" "FLAG_IGNORED" env FAKE_FLAG_IGNORED=1 bash "$CANARY" --host jetson --out "$OUT"
+assert_fail_rc 1 "flag-ignored-stdout" "FLAG_IGNORED" env FAKE_FLAG_IGNORED_STDOUT=1 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "wrong-probe-rc" "WRONG_EXIT_CODE" env FAKE_PROBE_RC=5 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "slow-refusal-100ms" "SLOW_REFUSAL" env CANARY_NOW_MS_CMD="if [ -f '$W/t100' ]; then echo 100; else : > '$W/t100'; echo 0; fi" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "stale-sha" "STALE_BINARY" env FAKE_SHA=deadbee bash "$CANARY" --host jetson --out "$OUT"
@@ -99,14 +107,15 @@ assert_fail_rc 1 "unsup-timeout124" "TIMEOUT" env FAKE_UNSUP_RC=124 bash "$CANAR
 assert_fail_rc 1 "unsup-wrong-rc5" "WRONG_UNSUPPORTED_RC" env FAKE_UNSUP_RC=5 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "unsup-no-marker" "MISSING_NOT_SUPPORTED" env FAKE_UNSUP_NO_MARKER=1 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "unsup-flag-ignored" "FLAG_IGNORED" env FAKE_UNSUP_FLAG_IGNORED=1 bash "$CANARY" --host jetson --out "$OUT"
+assert_fail_rc 1 "unsup-flag-ignored-stdout" "FLAG_IGNORED" env FAKE_UNSUP_FLAG_IGNORED_STDOUT=1 bash "$CANARY" --host jetson --out "$OUT"
 TRACE="$W/trace"
 assert_fail_rc 1 "lowdisk-9pct" "LOW_DISK" env CANARY_DISK_FREE_PCT=9 CANARY_SCRATCH_TRACE="$TRACE" bash "$CANARY" --host jetson --out "$OUT"
 SC="$(cat "$TRACE")"; [ -n "$SC" ] && [ ! -d "$SC" ] || { echo "HARNESS_BROKEN: leaked '$SC'" >&2; exit 1; }
 assert_fail_rc 1 "unreach-host" "UNREACHABLE_HOST" env CANARY_HOST_CHECK_CMD=false bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "disk-delta-51mb" "DISK_DELTA_EXCEEDED" env CANARY_DISK_FREE_KB_CMD="if [ -f '$W/d51' ]; then echo 996352; else : > '$W/d51'; echo 1048576; fi" bash "$CANARY" --host jetson --out "$OUT"
-echo "TRAPS PASS (${TRAPS}/22)"
+echo "TRAPS PASS (${TRAPS}/25)"
 "#,
-        "TRAPS PASS (22/22)",
+        "TRAPS PASS (25/25)",
     );
 }
 
@@ -153,5 +162,34 @@ done
 echo "SYSTEMD-DF PASS"
 "#,
         "SYSTEMD-DF PASS",
+    );
+}
+
+#[test]
+fn nightly_verb_canary_model_cgroup0_selftest_and_default_fallbacks() {
+    run_case(
+        r#"
+# oom_kill 0 must PASS + --model arg propagated to verbs & embed/rerank + NOT_SUPPORTED on stdout + default /proc/uptime timer
+printf 'oom_kill 0\n' > "$W/me0"
+M="$W/m.gguf"; : > "$M"; LOG="$W/argv.log"
+"${BE[@]}" CANARY_CGROUP_EVENTS="$W/me0" FAKE_ARGV_LOG="$LOG" FAKE_UNSUP_STDOUT_MARKER=1 \
+  bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/out-m" >/dev/null
+grep -Fq "run $M" "$LOG" && grep -Fq "inspect $M" "$LOG" && grep -Fq "embed $M" "$LOG" && grep -Fq "rerank $M" "$LOG"
+
+# git rev-parse fallback (unset CANARY_HEAD_SHA)
+install -d "$W/bin"
+printf '#!/usr/bin/env bash\necho "1234abc"\n' > "$W/bin/git"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" > "%s/cargo.log"\n' "$W" > "$W/bin/cargo"
+chmod +x "$W/bin/git" "$W/bin/cargo"
+PATH="$W/bin:$PATH" env APR_BIN="$FA" FAKE_SHA=1234abc CANARY_SCOPE_MODE=direct CANARY_DISK_FREE_PCT=50 CANARY_DISK_FREE_KB=1048576 CANARY_SCRATCH_ROOT="$W" \
+  bash "$CANARY" --host jetson --out "$W/out-git" >/dev/null
+grep -Fq '"git_head_sha":"1234abc"' "$W/out-git/canary-jetson.json"
+
+# --self-test arm invokes cargo test
+PATH="$W/bin:$PATH" bash "$CANARY" --self-test 2>/dev/null
+[ "$(cat "$W/cargo.log")" = "test -p apr-cli --test nightly_verb_canary_tests -- --nocapture" ]
+echo "EXTRAS PASS"
+"#,
+        "EXTRAS PASS",
     );
 }
