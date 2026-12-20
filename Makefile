@@ -1649,3 +1649,8 @@ nightly-train-self-test:
 release-gate-canary: ## Check the vendored release gate's hashes and its GO/NO-GO case table
 	bash scripts/release_gate_canary.sh
 .PHONY: release-gate-canary
+
+nightly-verb-canary: ## Run F-UMD-06 zero-Python nightly verb canary (CAN-02a1)
+	env -u CANARY_ALLOW_TEST_HOOKS bash scripts/nightly_verb_canary.sh --self-test
+	env -u CANARY_ALLOW_TEST_HOOKS bash scripts/nightly_verb_canary.sh --host "$${CANARY_HOST:-gpu-ada}" --model "$${CANARY_MODEL_PATH:?CANARY_MODEL_PATH required}" --probe-35b "$${CANARY_PROBE_35B:?CANARY_PROBE_35B required}" --min-verbs "$${CANARY_MIN_VERBS:-10}" --out "$${CANARY_OUT_DIR:-$${TMPDIR:-/var/tmp}/canary-out}"
+.PHONY: nightly-verb-canary
