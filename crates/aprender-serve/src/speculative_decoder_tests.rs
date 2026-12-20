@@ -264,4 +264,5 @@ mod tests {
 include!("speculative_mock_tests.rs");
 include!("speculative_config.rs");
 include!("speculative_tests.rs");
+include!("speculative_batch_verify_tests.rs");
 }
