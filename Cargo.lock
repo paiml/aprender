@@ -2027,6 +2027,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aprender-wasm-showcase"
+version = "0.82.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "aprender-zram"
 version = "0.82.0"
 dependencies = [

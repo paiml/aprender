@@ -127,6 +127,8 @@ members = [
     "crates/aprender-qa-report",
     "crates/aprender-qa-certify",
     "crates/aprender-qa-cli",
+    # --- WSC-2026: 6-capability WASM showcase & 3D cockpit ---
+    "crates/aprender-wasm-showcase",
     # Remaining excluded (see `exclude` below): aprender-present and
     # aprender-test are workspace root shells with no package; aprender-viz-ttop
     # IS a package and ships a binary (ledgered in contracts/binary-debt-v1.yaml).
