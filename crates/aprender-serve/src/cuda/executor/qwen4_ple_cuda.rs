@@ -72,9 +72,11 @@ impl PleConv1dCudaState {
     }
 }
 /// Live entrypoint called by `PleGgufState::step` under `--features cuda`.
-/// Returns `Ok(None)` ONLY for 0 devices or `CudaNotAvailable`; runtime CUDA errors propagate as `Err`.
+/// Returns `Ok(None)` ONLY when `seq > 65535` (exceeds CUDA gridDim.y -> CPU fallback),
+/// 0 devices, or `CudaNotAvailable`; all other runtime CUDA errors propagate as `Err`.
 #[rustfmt::skip]
 pub(crate) fn try_dilated_conv1d_cuda(ext: &[f32], cw: &[f32], hid: &[f32], gv: &[f32], ch: usize, k: usize, dil: usize, seq: usize) -> Result<Option<Vec<f32>>, String> {
+    if seq > 65_535 { return Ok(None); }
     let (ch_u32, k_u32, dil_u32, seq_u32) = (u32::try_from(ch).map_err(|_| "PLE ch overflow")?, u32::try_from(k).map_err(|_| "PLE k overflow")?, u32::try_from(dil).map_err(|_| "PLE dil overflow")?, u32::try_from(seq).map_err(|_| "PLE seq overflow")?);
     let out_need = seq.checked_mul(ch).ok_or("PLE out_need overflow")?;
     check_ple_conv1d_lens(ext.len(), cw.len(), hid.len(), gv.len(), out_need, ch_u32, k_u32, dil_u32, seq_u32)?;

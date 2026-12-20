@@ -32,7 +32,13 @@ fn try_gate_val_cuda_rejects_invalid_buffer_lengths_without_gpu() {
 }
 
 #[test]
-fn try_dilated_conv1d_cuda_rejects_invalid_buffer_lengths_without_gpu() {
+fn try_dilated_conv1d_cuda_rejects_invalid_buffer_lengths_and_falls_back_above_grid_y() {
+    // seq > 65535 exceeds CUDA gridDim.y and must fall back cleanly to CPU via Ok(None)
+    assert_eq!(
+        try_dilated_conv1d_cuda(&[], &[], &[], &[], 4, 4, 2, 65_536)
+            .expect("seq=65536 must fall back cleanly to CPU via Ok(None)"),
+        None
+    );
     // ch=4, k=4, dil=2, seq=1 -> hist=6, ext_rows=7 -> ext=28, cw=16, hid=4, gv=4
     let err = try_dilated_conv1d_cuda(&[0.0; 27], &[0.0; 16], &[0.0; 4], &[0.0; 4], 4, 4, 2, 1)
         .expect_err("short ext must propagate Err before CUDA init");

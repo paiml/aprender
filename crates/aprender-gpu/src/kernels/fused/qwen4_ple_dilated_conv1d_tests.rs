@@ -129,6 +129,80 @@ fn qwen4_ple_dilated_conv1d_contract_and_grids() {
 }
 
 #[test]
+fn qwen4_ple_dilated_conv1d_ptx_semantics_independent_of_golden() {
+    // Independent structural/semantic assertions across a non-golden shape (ch=1024, k=5, dil=3):
+    // catches dilation-multiply removal, tap-order reversal, stride mistakes, and SiLU/residual drops.
+    let ptx = Qwen4PleDilatedConv1dKernel::new(1024, 5, 3).emit_ptx();
+    let lines: Vec<&str> = ptx.lines().map(str::trim).collect();
+
+    // 1. Tap loop starts at j=0, bounds against k=5, increments j by +1 (forward causal order).
+    let loop_idx = lines
+        .iter()
+        .position(|l| *l == "tap_loop:")
+        .expect("tap_loop label");
+    let end_idx = lines
+        .iter()
+        .position(|l| *l == "tap_end:")
+        .expect("tap_end label");
+    assert!(loop_idx < end_idx);
+    let body = &lines[loop_idx..end_idx];
+    assert!(
+        lines[..loop_idx]
+            .iter()
+            .any(|l| l.starts_with("mov.u32 ") && l.ends_with(", 5;")),
+        "missing k=5 loop bound"
+    );
+    assert!(
+        lines[..loop_idx]
+            .iter()
+            .any(|l| l.starts_with("mov.u32 ") && l.ends_with(", 0;")),
+        "missing j=0 forward loop init"
+    );
+    assert!(
+        body.iter().any(|l| l.starts_with("setp.ge.u32 ")),
+        "missing j >= k exit predicate"
+    );
+    assert!(
+        body.iter()
+            .any(|l| l.starts_with("mul.wide.u32 ") && l.ends_with(", 3;")),
+        "missing dilation multiply j * dil (dil=3) inside tap_loop"
+    );
+    assert!(
+        body.iter()
+            .any(|l| l.starts_with("mul.lo.u64 ") && l.ends_with(", 1024;")),
+        "missing ch=1024 row stride inside tap_loop"
+    );
+    assert!(
+        body.iter().any(|l| l.starts_with("fma.rn.f32 ")),
+        "missing FMA tap accumulation"
+    );
+    assert!(
+        body.iter()
+            .any(|l| l.starts_with("add.u32 ") && l.ends_with(", 1;")),
+        "missing j += 1 forward tap increment"
+    );
+    assert!(
+        !body.iter().any(|l| l.starts_with("sub.u32 ")),
+        "tap_loop must not decrement j in reverse order"
+    );
+
+    // 2. Post-loop SiLU(acc) + hid + gv residual fusion and global store.
+    let epilogue = &lines[end_idx..];
+    assert!(epilogue.iter().any(|l| l.contains("0F3FB8AA3B")));
+    assert!(epilogue.iter().any(|l| l.starts_with("ex2.approx.f32 ")));
+    assert!(epilogue.iter().any(|l| l.starts_with("div.rn.f32 ")));
+    assert!(
+        epilogue
+            .iter()
+            .filter(|l| l.starts_with("add.f32 "))
+            .count()
+            >= 3,
+        "expected 1+exp add plus hid + gv + silu residual adds"
+    );
+    assert!(epilogue.iter().any(|l| l.starts_with("st.global.f32 ")));
+}
+
+#[test]
 #[should_panic(expected = "ch, k, dil must be positive")]
 fn conv1d_rejects_zero_ch() {
     let _ = Qwen4PleDilatedConv1dKernel::new(0, 4, 2);
