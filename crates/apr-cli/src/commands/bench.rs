@@ -359,37 +359,26 @@ fn cuda_status_label(no_gpu: bool, cuda_available: bool, cuda_devices: usize) ->
 /// Feature gates are read FIRST and are decisive when absent: a build without
 /// the feature cannot take that path, whatever `nvidia-smi` says.
 fn compute_class(no_gpu: bool) -> &'static str {
-    compute_class_with(
-        no_gpu,
-        cfg!(feature = "cuda"),
-        cfg!(feature = "wgpu"),
-        || {
-            // Built for CUDA. It still only counts as `cuda` if the runtime is
-            // actually there; otherwise this build silently fell back and the
-            // receipt must say so rather than claim the fast path.
-            std::process::Command::new("nvidia-smi")
-                .arg("-L")
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-        },
-    )
+    compute_class_with(no_gpu, cfg!(feature = "cuda"), || {
+        // Built for CUDA. It still only counts as `cuda` if the runtime is
+        // actually there; otherwise this build silently fell back and the
+        // receipt must say so rather than claim the fast path.
+        std::process::Command::new("nvidia-smi")
+            .arg("-L")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    })
 }
 
+/// FUJ-04b: `apr bench` executes on CUDA or CPU only (no WGPU forward path); never claim `"wgpu"`.
 fn compute_class_with(
     no_gpu: bool,
     has_cuda: bool,
-    has_wgpu: bool,
     cuda_runtime: impl FnOnce() -> bool,
 ) -> &'static str {
-    if !no_gpu && has_cuda {
-        if cuda_runtime() {
-            return "cuda";
-        }
-        return "cpu";
-    }
-    if !no_gpu && has_wgpu {
-        return "wgpu";
+    if !no_gpu && has_cuda && cuda_runtime() {
+        return "cuda";
     }
     "cpu"
 }
@@ -988,19 +977,19 @@ mod parity_001_receipt_tests {
     #[test]
     fn compute_class_is_cpu_without_a_gpu_feature() {
         let class = compute_class(false);
-        if cfg!(feature = "cuda") || cfg!(feature = "wgpu") {
-            // Built with a GPU feature: the class may legitimately be a GPU
-            // path, or `cpu` if the runtime turned out to be absent.
+        assert_ne!(
+            class, "wgpu",
+            "apr bench has no WGPU forward path and must never report compute_class=\"wgpu\""
+        );
+        if cfg!(feature = "cuda") {
             assert!(
-                ["cuda", "wgpu", "cpu"].contains(&class),
-                "unexpected compute_class {class} for a GPU-feature build"
+                ["cuda", "cpu"].contains(&class),
+                "unexpected compute_class {class} for a CUDA-feature build"
             );
         } else {
             assert_eq!(
                 class, "cpu",
-                "a build without cuda/wgpu features cannot take a GPU path, \
-                 whatever hardware is present — this is the field whose absence \
-                 lets a cross-class ratio validate cleanly"
+                "a build without cuda cannot take a GPU bench path (even with wgpu feature compiled in)"
             );
         }
     }
@@ -1009,8 +998,32 @@ mod parity_001_receipt_tests {
     fn no_gpu_disables_cuda_probe_and_reports_truthful_compute_class() {
         assert_eq!(compute_class(true), "cpu");
         assert_eq!(provenance_json(true)["compute_class"], "cpu");
-        assert_eq!(compute_class_with(true, false, true, || false), "cpu");
-        assert_eq!(compute_class_with(false, false, true, || false), "wgpu");
+        let mut called_no_gpu = false;
+        assert_eq!(
+            compute_class_with(true, true, || {
+                called_no_gpu = true;
+                true
+            }),
+            "cpu"
+        );
+        assert!(
+            !called_no_gpu,
+            "no_gpu=true must short-circuit cuda_runtime probe"
+        );
+        let mut called_no_cuda = false;
+        assert_eq!(
+            compute_class_with(false, false, || {
+                called_no_cuda = true;
+                true
+            }),
+            "cpu"
+        );
+        assert!(
+            !called_no_cuda,
+            "has_cuda=false must short-circuit cuda_runtime probe"
+        );
+        assert_eq!(compute_class_with(false, true, || false), "cpu");
+        assert_eq!(compute_class_with(false, true, || true), "cuda");
 
         // Verify CUDA probe is skipped when no_gpu=true and invoked when no_gpu=false.
         let mut probed = false;
