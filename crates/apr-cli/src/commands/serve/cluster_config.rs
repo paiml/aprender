@@ -61,12 +61,10 @@ mod inner {
     }
     pub fn enforce_from_registry_result(cfg: &super::super::types::ServerConfig, reg: std::result::Result<&trueno::registry::BackendRegistry, String>, layers: Option<usize>) -> Result<ServeTopologyPlan> {
         if cfg.tensor_parallel.is_none() && cfg.cluster.is_none() { return Ok(ServeTopologyPlan::SingleDevice); }
+        let is_auto = cfg.tensor_parallel.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("auto"));
+        if cfg.cluster.is_some() || (!is_auto && cfg.tensor_parallel.as_deref().is_some_and(|s| matches!(resolve_tp(s, 0), Ok(ServeTopologyPlan::SingleDevice) | Err(CliError::InvalidInput(_))))) { return enforce_single_host_topology(cfg, 0, layers); }
         let r = reg.map_err(|e| CliError::BackendUnavailable(format!("backend registry unavailable: {e}")))?;
-        if cfg.tensor_parallel.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("auto")) {
-            if let Some(b) = r.entries.iter().find(|e| e.kind != trueno::registry::BackendKind::Cpu && !matches!(e.status, trueno::registry::Status::Ready)) {
-                return Err(CliError::BackendUnavailable(format!("--tp auto refused: GPU {:?} ({}) is unavailable ({:?})", b.kind, b.device_name, b.status)));
-            }
-        }
+        if is_auto { if let Some(b) = r.entries.iter().find(|e| e.kind != trueno::registry::BackendKind::Cpu && !matches!(e.status, trueno::registry::Status::Ready)) { return Err(CliError::BackendUnavailable(format!("--tp auto refused: GPU {:?} ({}) is unavailable ({:?})", b.kind, b.device_name, b.status))); } }
         enforce_single_host_topology(cfg, r.distinct_devices(), layers)
     }
     pub fn enforce_for_serve(cfg: &super::super::types::ServerConfig) -> Result<ServeTopologyPlan> {
