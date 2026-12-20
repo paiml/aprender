@@ -18,6 +18,29 @@ fn valid_multistage_scratch_and_continuation_dockerfiles_pass() {
     assert!(verify_dockerfile("FROM scratch\nUSER 65532\n").passed);
     assert!(verify_dockerfile("FROM scratch\nUSER 1:65534\n").passed);
     assert!(verify_dockerfile(&format!("FROM debian:12@sha256:{SHA}\nUSER 1000\\")).passed);
+
+    // Every standard allowlisted Dockerfile instruction passes in a valid pinned non-root file.
+    let all_instrs = format!(
+        "FROM debian:12@sha256:{SHA}\n\
+         MAINTAINER team@example.com\n\
+         ARG MODE=prod\n\
+         ENV APP_ENV=prod\n\
+         WORKDIR /app\n\
+         COPY bin /app/bin\n\
+         ADD data.tar /app/\n\
+         RUN echo ok\n\
+         EXPOSE 8080\n\
+         VOLUME /data\n\
+         LABEL org.opencontainers.image.title=demo\n\
+         HEALTHCHECK NONE\n\
+         SHELL [\"/bin/sh\", \"-c\"]\n\
+         STOPSIGNAL SIGTERM\n\
+         ENTRYPOINT [\"/app/bin\"]\n\
+         CMD [\"--serve\"]\n\
+         USER 1000\n"
+    );
+    let r_all = verify_dockerfile(&all_instrs);
+    assert!(r_all.passed && r_all.violations.is_empty(), "{r_all:?}");
 }
 
 #[test]
@@ -26,15 +49,11 @@ fn rejects_missing_or_unpinned_from_self_alias_and_forbidden_chars() {
     assert_eq!(empty.violations, vec!["missing FROM instruction"]);
 
     let bare = verify_dockerfile("FROM\nUSER 1000\n");
-    assert!(bare
-        .violations
-        .iter()
-        .any(|v| v.contains("missing base image")));
+    assert_eq!(bare.violations, vec!["FROM instruction missing base image"]);
 
     for df in [
         "FROM ubuntu:24.04\nUSER 1000\n",
         "FROM ubuntu:latest\nUSER 1000\n",
-        // Split-keyword continuation (Docker joins with NO separator) must still be caught!
         "FR\\\nOM debian:latest\nUSER 1000\n",
         "FROM debian AS debian\nUSER 1000\n",
         &format!("FROM $BASE@sha256:{SHA}\nUSER 1000\n"),
@@ -49,7 +68,7 @@ fn rejects_missing_or_unpinned_from_self_alias_and_forbidden_chars() {
     ] {
         let r = verify_dockerfile(df);
         assert!(
-            !r.passed && r.violations.iter().any(|v| v.contains("unpinned FROM")),
+            !r.passed && r.violations.len() == 1 && r.violations[0].contains("unpinned FROM"),
             "{df}: {r:?}"
         );
     }
@@ -94,7 +113,6 @@ fn rejects_root_named_signed_overflow_quoted_trailing_and_continuation_hidden_us
         format!("FROM debian:12@sha256:{SHA}\nUSER \\\n\nroot\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 0\\\n\n0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 1000\\\n\nextra\n"),
-        // Bare `\` line and split-keyword `US\\\nER 0` must NOT hide root USER!
         format!("FROM debian:12@sha256:{SHA}\nUSER 1000\n\\\nUSER 0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 1000\nUS\\\nER 0\n"),
         format!("FROM debian:12@sha256:{SHA} AS s1\nUSER 1000\nFROM s1\n"),
@@ -110,79 +128,105 @@ fn rejects_root_named_signed_overflow_quoted_trailing_and_continuation_hidden_us
 
 #[test]
 fn fails_closed_on_bom_parser_directives_heredocs_and_onbuild() {
-    for (df, needle) in [
+    let dir_v = "parser directive (# escape=/syntax=/check=) not permitted";
+    let hdoc_v = "heredoc syntax (<<) not permitted";
+    let ws_v = "non-ASCII whitespace or control character not permitted";
+    for (df, expected) in [
         (
             format!("# escape=`\nFROM debian:12@sha256:{SHA}\nUSER 1000\n"),
-            "parser directive",
+            vec![dir_v],
         ),
         (
             format!("\u{FEFF}# escape=`\nFROM debian:12@sha256:{SHA}\nUSER 1000\n"),
-            "parser directive",
+            vec![dir_v],
         ),
         (
             format!(
                 "# syntax=evil.example/fe@sha256:{SHA}\nFROM debian:12@sha256:{SHA}\nUSER 1000\n"
             ),
-            "parser directive",
+            vec![dir_v],
         ),
         (
             format!("# check=skip=all\nFROM debian:12@sha256:{SHA}\nUSER 1000\n"),
-            "parser directive",
+            vec![dir_v],
         ),
         (
             format!("\n# escape=`\nFROM debian:12@sha256:{SHA}\nUSER 1000\n"),
-            "parser directive",
+            vec![dir_v],
         ),
         (
             format!("FROM debian:12@sha256:{SHA}\nRUN <<EOF\nUSER 1000\nEOF\nUSER 1000\n"),
-            "heredoc",
+            vec![hdoc_v, "unknown Dockerfile instruction `EOF`"],
         ),
         (
             format!("FROM debian:12@sha256:{SHA}\nRUN echo hi \\\n  <<EOF\nUSER 1000\n"),
-            "heredoc",
+            vec![hdoc_v],
         ),
         (
             format!("FROM debian:12@sha256:{SHA}\nLABEL a=\"<<EOF\"\nUSER 1000\n"),
-            "heredoc",
+            vec![hdoc_v],
         ),
         (
             format!("FROM debian:12@sha256:{SHA}\nONBUILD RUN echo hi\nUSER 1000\n"),
-            "ONBUILD",
+            vec!["ONBUILD instruction not permitted"],
         ),
-        // Non-ASCII whitespace / control chars (NBSP, FF) anywhere in Dockerfile fail closed!
         (
             "FROM scratch\nUSER 1000\n\u{00A0}USER 0\n".to_string(),
-            "non-ASCII whitespace or control character",
+            vec![ws_v, "unknown Dockerfile instruction `\u{00A0}USER`"],
         ),
         (
             "FROM scratch\nUSER 1000\n\u{000C}USER 0\n".to_string(),
-            "non-ASCII whitespace or control character",
+            vec![ws_v, "unknown Dockerfile instruction `\u{000C}USER`"],
         ),
         (
             "FROM scratch\nUSER 1000\n\u{00A0}FROM scratch\n".to_string(),
-            "non-ASCII whitespace or control character",
+            vec![ws_v, "unknown Dockerfile instruction `\u{00A0}FROM`"],
         ),
         (
             "\u{00A0}# escape=`\nFROM scratch\nUSER 1000\n".to_string(),
-            "non-ASCII whitespace or control character",
+            vec![ws_v, "unknown Dockerfile instruction `\u{00A0}#`"],
         ),
         (
             format!("FROM debian:12@sha256:{SHA}\nUSER 1000\nRUN true\\\u{00A0}\nUSER 0\n"),
-            "non-ASCII whitespace or control character",
+            vec![
+                ws_v,
+                "final stage missing numeric non-root USER (1..=65534)",
+            ],
         ),
         (
             format!("FROM debian:12@sha256:{SHA}\nUSER 1000\nRUN true\\\u{000C}\nUSER 0\n"),
-            "non-ASCII whitespace or control character",
+            vec![
+                ws_v,
+                "final stage missing numeric non-root USER (1..=65534)",
+            ],
+        ),
+        (
+            "FROM scratch\n# comment\u{00A0}nbsp\nUSER 1000\n".to_string(),
+            vec![ws_v],
+        ),
+        (
+            "FROM scratch\n# comment\u{200B}zwsp\nUSER 1000\n".to_string(),
+            vec![ws_v],
+        ),
+        (
+            "FROM scratch\nRUN echo \u{0000}\nUSER 1000\n".to_string(),
+            vec![ws_v],
+        ),
+        (
+            "FROM scratch\nRUN echo \u{0007}\nUSER 1000\n".to_string(),
+            vec![ws_v],
+        ),
+        (
+            "FROM scratch\nRUN echo \u{007F}\nUSER 1000\n".to_string(),
+            vec![ws_v],
         ),
         (
             format!("FROM debian:12@sha256:{SHA}\nBOGUS_INSTR foo\nUSER 1000\n"),
-            "unknown Dockerfile instruction",
+            vec!["unknown Dockerfile instruction `BOGUS_INSTR`"],
         ),
     ] {
         let r = verify_dockerfile(&df);
-        assert!(
-            !r.passed && r.violations.iter().any(|v| v.contains(needle)),
-            "{df}: {r:?}"
-        );
+        assert!(!r.passed, "{df}");
+        assert_eq!(r.violations, expected, "{df}");
     }
 }
