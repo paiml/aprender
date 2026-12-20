@@ -90,3 +90,35 @@ fn score_to_grade_boundaries() {
         assert_eq!(score_to_grade(s), g, "score {s}");
     }
 }
+
+#[test]
+fn test_ccg_20a_cbtop_temperature_cli_and_gen_config() {
+    use clap::Parser;
+    let cli = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            crate::Cli::try_parse_from(["apr", "cbtop", "--speculative", "--temperature", "0.7"])
+        })
+        .expect("spawn")
+        .join()
+        .expect("join")
+        .expect("parse cbtop --temperature 0.7");
+    match *cli.command {
+        crate::Commands::Extended(crate::ExtendedCommands::Cbtop {
+            speculative,
+            temperature,
+            ..
+        }) => {
+            assert!(speculative);
+            assert!((temperature - 0.7).abs() < 1e-6);
+        }
+        _ => panic!("Expected Cbtop command"),
+    }
+    #[cfg(feature = "inference")]
+    {
+        let g0 = cbtop_gen_config(0.0);
+        assert_eq!((g0.temperature, g0.top_k, g0.top_p), (0.0, 1, 1.0));
+        let g7 = cbtop_gen_config(0.7);
+        assert_eq!((g7.temperature, g7.top_k, g7.top_p), (0.7, 0, 1.0));
+    }
+}

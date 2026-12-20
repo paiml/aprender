@@ -286,6 +286,7 @@ fn dispatch_cbtop(
     draft_model: Option<&Path>,
     concurrent: usize,
     simulated: bool,
+    temperature: f32,
 ) -> Result<(), CliError> {
     let (resolved_model, resolved_model_path) = if let Some(m) = model {
         let path = std::path::Path::new(m);
@@ -326,6 +327,7 @@ fn dispatch_cbtop(
         draft_model_path: draft_model.map(PathBuf::from),
         concurrent,
         simulated,
+        temperature,
     })
 }
 

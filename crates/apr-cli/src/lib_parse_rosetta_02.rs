@@ -393,6 +393,7 @@
             draft_model: None,
             concurrent: 1,
             simulated: false,
+            temperature: 0.0,
         });
         let paths = extract_model_paths(&cmd);
         assert_eq!(paths, vec![PathBuf::from("model.gguf")]);
@@ -418,6 +419,7 @@
             draft_model: None,
             concurrent: 1,
             simulated: false,
+            temperature: 0.0,
         });
         let paths = extract_model_paths(&cmd);
         assert!(paths.is_empty());

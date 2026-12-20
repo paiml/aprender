@@ -298,6 +298,7 @@
             draft_model_path: Some(PathBuf::from("/tmp/draft.gguf")),
             concurrent: 4,
             simulated: true,
+            temperature: 0.0,
         };
 
         assert_eq!(config.model.as_deref(), Some("my-model"));

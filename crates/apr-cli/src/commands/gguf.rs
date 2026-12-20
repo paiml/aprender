@@ -272,12 +272,7 @@ fn run_headless_real(config: CbtopConfig) -> Result<()> {
         )
     })?;
 
-    let gen_config = QuantizedGenerateConfig {
-        max_tokens: 32,
-        temperature: 0.0,
-        top_k: 1,
-        ..Default::default()
-    };
+    let gen_config = cbtop_gen_config(config.temperature);
 
     // Phase 1: Warmup inference
     eprintln!("cbtop: Warmup ({} iterations)...", config.warmup);

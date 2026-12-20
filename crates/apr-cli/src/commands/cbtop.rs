@@ -95,6 +95,15 @@ pub struct CbtopConfig {
     pub concurrent: usize,
     /// Use simulated data (for CI testing only - explicitly opts out of real profiling)
     pub simulated: bool,
+    /// Sampling temperature for speculative/standard decode (0.0 = greedy)
+    pub temperature: f32,
+}
+
+#[cfg(feature = "inference")]
+fn cbtop_gen_config(t: f32) -> realizar::gguf::QuantizedGenerateConfig {
+    let mut c = realizar::gguf::QuantizedGenerateConfig::default();
+    (c.max_tokens, c.temperature, c.top_k, c.top_p) = (32, t, usize::from(t == 0.0), 1.0);
+    c
 }
 
 impl Default for CbtopConfig {
@@ -116,6 +125,7 @@ impl Default for CbtopConfig {
             draft_model_path: None,
             concurrent: 1, // PAR-102: Default to single request
             simulated: false,
+            temperature: 0.0,
         }
     }
 }
