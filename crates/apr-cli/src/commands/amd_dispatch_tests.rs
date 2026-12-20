@@ -296,14 +296,17 @@ fn check_run_backend_wires_case_insensitive_rocm_and_hip_fail_closed() {
         assert!(sink.is_empty());
     }
 
-    // Observe exact emitted banner bytes via &mut Vec<u8> (kills writeln! deletion, b != "cpu" -> ==/true/false, and suffix mutants).
-    let mut rocm_out = Vec::new();
-    crate::check_run_backend_with_registry(Some("rocm"), Ok(&both_ready), &mut rocm_out)
-        .expect("rocm with Ready HIP");
-    assert_eq!(
-        String::from_utf8(rocm_out).expect("utf8"),
-        "Backend override: rocm (RocmHipNative { arch: Rdna3Gfx11, wavefront_size: 32, device_name: \"RX 7700S\" })\n"
-    );
+    // Observe exact emitted banner bytes via &mut Vec<u8> across all case variants (kills writeln! deletion,
+    // b.to_ascii_lowercase() / literal "rocm" / b != "cpu" -> ==/true/false, and suffix mutants).
+    for flag in ["rocm", "ROCM", "hip", "HIP"] {
+        let mut out = Vec::new();
+        crate::check_run_backend_with_registry(Some(flag), Ok(&both_ready), &mut out)
+            .expect("rocm/hip with Ready HIP");
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            format!("Backend override: {flag} (RocmHipNative {{ arch: Rdna3Gfx11, wavefront_size: 32, device_name: \"RX 7700S\" }})\n")
+        );
+    }
     let mut wgpu_out = Vec::new();
     crate::check_run_backend_with_registry(Some("wgpu"), Ok(&radv_only), &mut wgpu_out)
         .expect("wgpu banner");
