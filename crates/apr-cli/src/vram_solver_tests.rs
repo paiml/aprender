@@ -729,6 +729,31 @@ fn kills_remaining_r2_solver_mutants_zero_k_bsearch_status_div_ceil_and_kinds() 
     )
     .expect("--gpu hip");
     assert_eq!(exp_hip.backend, "hip");
+
+    // Weights alone (8 GiB) fit in 10 GiB VRAM, but weights + KV/GDN/activations at 32k ctx do NOT -> exit 14.
+    let sess_p = ModelMemoryProfile::from_session_dims(28, 8 * GIB, 32_768, 2048);
+    assert!(sess_p.kv_bytes > 0 && sess_p.gdn_state_bytes > 0 && sess_p.activation_bytes > 0);
+    let d10 = BackendRegistry::from_fixture_json(
+        &fixture_json(
+            "cuda",
+            "RTX 10G",
+            10 * GIB,
+            10 * GIB,
+            r#"{"kind":"discrete"}"#,
+        ),
+        "10g.json",
+    )
+    .expect("fixture");
+    let kv_oom = solve_placement(
+        &d10,
+        &PlacementRequest {
+            gpu: true,
+            ..Default::default()
+        },
+        &sess_p,
+    )
+    .expect_err("weights+KV must exceed 10 GiB even though 8 GiB weights alone fit");
+    assert_eq!(kv_oom.exit_code_value(), 14);
 }
 
 #[test]

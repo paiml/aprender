@@ -244,6 +244,8 @@ fn build_qwen35_state(
     crate::vram_solver::log_serve_placement(
         total_layers,
         mapped_model.data().len() as u64,
+        session.context_length(),
+        mapped_model.model.embedding_dim().unwrap_or(2048),
         config.gpu,
         config.no_gpu,
         config.backend.as_deref(),

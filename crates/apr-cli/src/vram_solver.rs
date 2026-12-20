@@ -13,10 +13,12 @@ pub struct ModelMemoryProfile { pub total_layers: u32, pub weights_bytes: u64, p
 
 #[rustfmt::skip]
 impl ModelMemoryProfile {
+    pub fn from_session_dims(total_layers: u32, weights_bytes: u64, context_length: usize, hidden_dim: usize) -> Self {
+        let (l, ctx, h) = (u64::from(total_layers), context_length as u64, hidden_dim as u64);
+        Self { total_layers, weights_bytes: weights_bytes.max(1), kv_bytes: l.saturating_mul(ctx).saturating_mul(h).saturating_mul(4), gdn_state_bytes: l.saturating_mul(h).saturating_mul(512), activation_bytes: h.saturating_mul(32) }
+    }
     pub fn required_bytes(&self, layers_on_gpu: u32, is_uma: bool) -> Result<u64> {
-        if self.total_layers == 0 || layers_on_gpu > self.total_layers {
-            return Err(CliError::InvalidInput(format!("invalid layers {layers_on_gpu}/{}", self.total_layers)));
-        }
+        if self.total_layers == 0 || layers_on_gpu > self.total_layers { return Err(CliError::InvalidInput(format!("invalid layers {layers_on_gpu}/{}", self.total_layers))); }
         let w = (u128::from(self.weights_bytes) * u128::from(layers_on_gpu)).div_ceil(u128::from(self.total_layers));
         let base = w + u128::from(self.kv_bytes) + u128::from(self.gdn_state_bytes) + u128::from(self.activation_bytes);
         let pct = if is_uma { UMA_HEADROOM_PCT } else { DISCRETE_HEADROOM_PCT };
@@ -27,9 +29,7 @@ impl ModelMemoryProfile {
         let (mut lo, mut hi, mut best) = (0u32, self.total_layers, 0u32);
         while lo <= hi {
             let mid = lo + (hi - lo) / 2;
-            if mid == 0 || self.required_bytes(mid, is_uma)? <= available_bytes {
-                best = mid; if mid == self.total_layers { break; } lo = mid + 1;
-            } else { hi = mid - 1; }
+            if mid == 0 || self.required_bytes(mid, is_uma)? <= available_bytes { best = mid; if mid == self.total_layers { break; } lo = mid + 1; } else { hi = mid - 1; }
         }
         Ok(best)
     }
@@ -158,9 +158,9 @@ mod solver {
         };
         match target { Some(layers) => solve_explicit(reg, req, p, layers), None => solve_auto(reg, p) }
     }
-    pub fn log_serve_placement(total_layers: u32, weights_bytes: u64, gpu: bool, no_gpu: bool, backend: Option<&str>, gpu_layers: Option<GpuLayerRequest>) -> Result<()> {
+    pub fn log_serve_placement(total_layers: u32, weights_bytes: u64, context_length: usize, hidden_dim: usize, gpu: bool, no_gpu: bool, backend: Option<&str>, gpu_layers: Option<GpuLayerRequest>) -> Result<()> {
         if let Ok(reg) = crate::registry::current() {
-            let p = ModelMemoryProfile { total_layers, weights_bytes: weights_bytes.max(1), kv_bytes: 0, gdn_state_bytes: 0, activation_bytes: 0 };
+            let p = ModelMemoryProfile::from_session_dims(total_layers, weights_bytes, context_length, hidden_dim);
             let dec = solve_placement(reg, &PlacementRequest { gpu, no_gpu, backend, gpu_layers }, &p)?;
             eprintln!("{} {}", dec.stderr_banner(), dec.to_json_value());
         }
