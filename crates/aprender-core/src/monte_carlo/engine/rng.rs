@@ -271,13 +271,16 @@ mod tests {
     fn test_standard_normal_reset_clears_spare() {
         let mut rng = MonteCarloRng::new(42);
         let z0 = rng.standard_normal();
+
+        // Reset mid-pair (while spare_normal is still Some) must discard the cached spare.
+        rng.reset();
+        let after_reset = rng.standard_normal();
+        assert_eq!(after_reset.to_bits(), z0.to_bits());
+
         let z1 = rng.standard_normal();
         assert_ne!(z0, z1, "Box-Muller pair must yield distinct variates");
 
-        // Reset mid-pair (while spare_normal is populated) must discard the spare.
-        rng.reset();
-        let after_first = rng.standard_normal();
-        assert_eq!(after_first.to_bits(), z0.to_bits());
+        // Full pair replays identically after reset.
         rng.reset();
         assert_eq!(rng.standard_normal().to_bits(), z0.to_bits());
         assert_eq!(rng.standard_normal().to_bits(), z1.to_bits());
