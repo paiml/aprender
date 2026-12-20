@@ -401,10 +401,9 @@ fn resolve_hf_token() -> Option<String> {
 /// Build an authenticated ureq request if HF token is available.
 fn hf_get(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
     let req = ureq::get(url);
-    if let Some(token) = resolve_hf_token() {
-        req.header("Authorization", &format!("Bearer {token}"))
-    } else {
-        req
+    match super::hf_host_guard::hf_bearer_header(url, resolve_hf_token().as_deref()) {
+        Some(hdr) => req.header("Authorization", &hdr),
+        None => req,
     }
 }
 
