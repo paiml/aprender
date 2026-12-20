@@ -32,6 +32,9 @@ pub enum StyleAction {
         #[arg(long)]
         style: String,
         file: PathBuf,
+        /// Optional on-disk artifact to statically verify (supported for `dockerfile`)
+        #[arg(long)]
+        artifact: Option<PathBuf>,
     },
 }
 
@@ -44,6 +47,30 @@ fn parse_style(raw: &str) -> Result<EntityStyle, Box<dyn std::error::Error>> {
         )
         .into()
     })
+}
+
+fn verify_style_artifact(
+    parsed: EntityStyle,
+    art_path: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if parsed != EntityStyle::Dockerfile {
+        return Err(format!(
+            "--artifact static verifier is unsupported for style `{}`",
+            parsed.as_str()
+        )
+        .into());
+    }
+    let raw = std::fs::read_to_string(art_path)?;
+    let df = provable_contracts::dockerfile_verifier::verify_dockerfile(&raw);
+    if !df.passed {
+        return Err(format!(
+            "dockerfile artifact verification failed for {}: {}",
+            art_path.display(),
+            df.violations.join("; ")
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// Execute `pv style`.
@@ -74,7 +101,11 @@ pub fn run(args: &StyleArgs) -> Result<(), Box<dyn std::error::Error>> {
                 None => print!("{yaml}"),
             }
         }
-        StyleAction::Validate { style, file } => {
+        StyleAction::Validate {
+            style,
+            file,
+            artifact,
+        } => {
             let parsed = parse_style(style)?;
             let verdict = validate_entity_yaml(parsed, &std::fs::read_to_string(file)?);
             if !verdict.passed {
@@ -86,6 +117,9 @@ pub fn run(args: &StyleArgs) -> Result<(), Box<dyn std::error::Error>> {
                     verdict.errors.join("; "),
                 )
                 .into());
+            }
+            if let Some(art_path) = artifact {
+                verify_style_artifact(parsed, art_path)?;
             }
             println!("PASS: {} matches entity style `{style}`", file.display());
         }
