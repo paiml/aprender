@@ -8,7 +8,7 @@ SCOPE_MODE="${SERVE_SCOPE_MODE:-systemd}"; UNSHARE_MODE="${HUB_UNSHARE_MODE:-uns
 HF_ENDPOINT="${HF_ENDPOINT:-http://127.0.0.1:18080}"; MEM_CAP="${SERVE_MEM_CAP:-20G}"
 fail() { echo "FAIL [serve-hub] $1" >&2; exit 1; }
 metric_val() { awk -v k="$1" '$1==k{print $2+0; f=1; exit} END{if(!f) print 0}' "$2"; }
-read_vram() { [ -n "${SERVE_VRAM_CMD:-}" ] && bash -c "$SERVE_VRAM_CMD" || nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | awk 'NR==1{print $1+0}'; }
+read_vram() { [ -n "${SERVE_VRAM_CMD:-}" ] && bash -c "$SERVE_VRAM_CMD" || nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | awk 'NR==1{print $1}'; }
 safe_rmdir() { [ -n "${1:-}" ] && [ "$1" != "/" ] && [ -d "$1" ] && { find "$1" -mindepth 1 -delete 2>/dev/null || true; rmdir "$1" 2>/dev/null || true; }; }
 run_selftest() {
   local wr="${TMPDIR:-/mnt/nvme-raid0/tmp}" work fa fc fv traps=0
@@ -21,7 +21,7 @@ case "${1:-}" in
     while [ $# -gt 0 ]; do case "$1" in --ready-file) rf="$2"; shift 2 ;; --no-cuda-graph) ng=1; shift ;; *) shift ;; esac; done
     printf '{"url":"http://127.0.0.1:18081"}\n' > "$rf"; printf '%d\n' "$ng" > "${MOCK_STATE}/ng"; sleep 30 & wait ;;
   chat|code|mcp) [ "${1}" != "mcp" ] || [ "${MOCK_DROP_REQ:-0}" != "1" ] && : > "${MOCK_STATE}/req_${1}"; exit 0 ;;
-  pull|run|inspect|eval) exit 0 ;;
+  pull|run|inspect|"eval") exit 0 ;;
 esac
 EOF
   cat > "$fc" <<'EOF'
@@ -35,24 +35,28 @@ EOF
   cat > "$fv" <<'EOF'
 #!/usr/bin/env bash
 n="$(cat "${MOCK_STATE}/vc" 2>/dev/null || echo 0)"; printf '%d\n' $((n + 1)) > "${MOCK_STATE}/vc"
-[ "$n" -eq 0 ] && echo "10000" || echo "${MOCK_VRAM_AFTER:-10100}"
+[ "$n" -eq 0 ] && echo "${MOCK_VRAM_BEFORE:-10000}" || echo "${MOCK_VRAM_AFTER:-10200}"
 EOF
   chmod +x "$fa" "$fc" "$fv"; local m="$work/m.gguf"; : > "$m"
   run_trap() {
-    local nm="$1"; shift; local st="$work/st-$nm"; install -d "$st"
-    if env MOCK_STATE="$st" APR_BIN="$fa" SERVE_CURL_BIN="$fc" SERVE_VRAM_CMD="$fv" SERVE_SCOPE_MODE=direct HUB_UNSHARE_MODE=direct "$@" >/dev/null 2>&1; then
-      echo "HARNESS_BROKEN: trap '$nm' passed!" >&2; exit 1
+    local nm="$1" expect="$2"; shift 2; local st="$work/st-$nm" out="" rc=0; install -d "$st"
+    out="$(env MOCK_STATE="$st" APR_BIN="$fa" SERVE_CURL_BIN="$fc" SERVE_VRAM_CMD="$fv" SERVE_SCOPE_MODE=direct HUB_UNSHARE_MODE=direct "$@" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q "$expect" <<<"$out"; then
+      echo "HARNESS_BROKEN: trap '$nm' rc=$rc expected='$expect' got='$out'" >&2; exit 1
     fi
     traps=$((traps + 1))
   }
-  run_trap "no-cuda-graph" bash "$SELF" --model "$m" --out "$work/o1" --inject-no-cuda-graph
-  run_trap "vram-spike" env MOCK_VRAM_AFTER=12000 bash "$SELF" --model "$m" --out "$work/o2"
-  run_trap "missing-req" env MOCK_DROP_REQ=1 bash "$SELF" --model "$m" --out "$work/o3"
-  run_trap "remote-hf" env HF_ENDPOINT="https://huggingface.co" bash "$SELF" --model "$m" --out "$work/o4"
+  run_trap "no-cuda-graph" "NO_CUDA_GRAPH_REPLAYS" bash "$SELF" --model "$m" --out "$work/o1" --inject-no-cuda-graph
+  run_trap "vram-4pct" "VRAM_DELTA_EXCEEDED" env MOCK_VRAM_AFTER=10400 bash "$SELF" --model "$m" --out "$work/o2"
+  run_trap "vram-zero" "INVALID_VRAM0" env MOCK_VRAM_BEFORE=0 bash "$SELF" --model "$m" --out "$work/o3"
+  run_trap "missing-req" "DELTA_REQUESTS_MISMATCH" env MOCK_DROP_REQ=1 bash "$SELF" --model "$m" --out "$work/o4"
+  run_trap "remote-hf" "NON_LOOPBACK_HF_ENDPOINT" env HF_ENDPOINT="https://huggingface.co" bash "$SELF" --model "$m" --out "$work/o5"
+  run_trap "userinfo-localhost" "NON_LOOPBACK_HF_ENDPOINT" env HF_ENDPOINT="http://localhost:@huggingface.co" bash "$SELF" --model "$m" --out "$work/o6"
+  run_trap "userinfo-loopback" "NON_LOOPBACK_HF_ENDPOINT" env HF_ENDPOINT="http://127.0.0.1:@evil.example" bash "$SELF" --model "$m" --out "$work/o7"
   local ok="$work/st-ok"; install -d "$ok"
-  env MOCK_STATE="$ok" APR_BIN="$fa" SERVE_CURL_BIN="$fc" SERVE_VRAM_CMD="$fv" SERVE_SCOPE_MODE=direct HUB_UNSHARE_MODE=direct bash "$SELF" --model "$m" --out "$work/ok" >/dev/null
-  test -s "$work/ok/serve-hub-canary.json"
-  echo "SERVE-HUB SELF-TEST PASS (${traps}/4 traps rejected)"; exit 0
+  env MOCK_STATE="$ok" MOCK_VRAM_BEFORE=10000 MOCK_VRAM_AFTER=10200 APR_BIN="$fa" SERVE_CURL_BIN="$fc" SERVE_VRAM_CMD="$fv" SERVE_SCOPE_MODE=direct HUB_UNSHARE_MODE=direct bash "$SELF" --model "$m" --out "$work/ok" >/dev/null
+  grep -q '"status":"PASS"' "$work/ok/serve-hub-canary.json"
+  echo "SERVE-HUB SELF-TEST PASS (${traps}/7 traps rejected)"; exit 0
 }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -65,7 +69,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$OUT_DIR" in ""|*..*) fail "INVALID_OUT_DIR" ;; esac
-case "$HF_ENDPOINT" in http://127.0.0.1:*|http://localhost:*) ;; *) fail "NON_LOOPBACK_HF_ENDPOINT: $HF_ENDPOINT" ;; esac
+[[ "$HF_ENDPOINT" =~ ^http://(127\.0\.0\.1|localhost):[0-9]{1,5}(/.*)?$ ]] || fail "NON_LOOPBACK_HF_ENDPOINT: $HF_ENDPOINT"
 [ -n "$MODEL" ] || fail "MISSING_MODEL"
 RUN_ROOT="${TMPDIR:-/mnt/nvme-raid0/tmp}"; install -d "$OUT_DIR" "$RUN_ROOT"
 RUN_DIR="$(mktemp -d "$RUN_ROOT/serve-canary-XXXXXX")"; SRV_PID=""
@@ -83,18 +87,20 @@ ENDPOINT="$(awk 'match($0,/"url"[[:space:]]*:[[:space:]]*"[^"]+"/){u=substr($0,R
 [ -n "$ENDPOINT" ] || fail "MISSING_ENDPOINT"
 "$CURL_BIN" -fsS "${ENDPOINT}/health" >/dev/null || fail "HEALTH_CHECK_FAILED"
 "$CURL_BIN" -fsS "${ENDPOINT}/metrics" > "$RUN_DIR/m0.txt"
-VRAM0="$(read_vram)"; REQ0="$(metric_val apr_requests_total "$RUN_DIR/m0.txt")"; GR0="$(metric_val apr_cuda_graph_replays_total "$RUN_DIR/m0.txt")"
+VRAM0="$(read_vram)"; [[ "$VRAM0" =~ ^[1-9][0-9]*$ ]] || fail "INVALID_VRAM0: '${VRAM0:-empty}'"
+REQ0="$(metric_val apr_requests_total "$RUN_DIR/m0.txt")"; GR0="$(metric_val apr_cuda_graph_replays_total "$RUN_DIR/m0.txt")"
 "$APR_BIN" chat --endpoint "$ENDPOINT" --prompt "ping" >"$RUN_DIR/chat.out" 2>"$RUN_DIR/chat.err" & P1=$!
 "$APR_BIN" code --endpoint "$ENDPOINT" -p "ping" >"$RUN_DIR/code.out" 2>"$RUN_DIR/code.err" & P2=$!
 "$APR_BIN" mcp --endpoint "$ENDPOINT" >"$RUN_DIR/mcp.out" 2>"$RUN_DIR/mcp.err" & P3=$!
 wait "$P1" && wait "$P2" && wait "$P3" || fail "CONCURRENT_CLIENT_FAILED"
 "$CURL_BIN" -fsS "${ENDPOINT}/metrics" > "$RUN_DIR/m1.txt"
-VRAM1="$(read_vram)"; D_REQ=$(( $(metric_val apr_requests_total "$RUN_DIR/m1.txt") - REQ0 ))
+VRAM1="$(read_vram)"; [[ "$VRAM1" =~ ^[1-9][0-9]*$ ]] || fail "INVALID_VRAM1: '${VRAM1:-empty}'"
+D_REQ=$(( $(metric_val apr_requests_total "$RUN_DIR/m1.txt") - REQ0 ))
 D_GR=$(( $(metric_val apr_cuda_graph_replays_total "$RUN_DIR/m1.txt") - GR0 ))
 [ "$D_REQ" -eq 3 ] || fail "DELTA_REQUESTS_MISMATCH: got=$D_REQ expected=3"
 [ "$D_GR" -gt 0 ] || fail "NO_CUDA_GRAPH_REPLAYS: delta=$D_GR"
 VRAM_DIFF_X100=$(( (VRAM1 - VRAM0) * 100 )); VRAM_LIM=$(( VRAM0 * 3 ))
-[ "$VRAM0" -gt 0 ] && [ "$VRAM_DIFF_X100" -gt "$VRAM_LIM" ] && fail "VRAM_DELTA_EXCEEDED: ${VRAM0}->${VRAM1}MB (>3%)"
+[ "$VRAM_DIFF_X100" -gt "$VRAM_LIM" ] && fail "VRAM_DELTA_EXCEEDED: ${VRAM0}->${VRAM1}MB (>3%)"
 HF_ENDPOINT="$HF_ENDPOINT" "$APR_BIN" pull "$HF_REF" >"$RUN_DIR/pull.out" 2>"$RUN_DIR/pull.err" || fail "HUB_LOCAL_PULL_FAILED"
 for v in run inspect "eval"; do
   if [ "$UNSHARE_MODE" = "unshare" ]; then unshare -rn -- "$APR_BIN" "$v" "$MODEL" --offline >"$RUN_DIR/off_${v}.out" 2>"$RUN_DIR/off_${v}.err" || fail "OFFLINE_UNSHARE_FAILED: $v"
