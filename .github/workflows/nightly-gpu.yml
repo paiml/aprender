@@ -45,6 +45,7 @@ on:
           - qwen-story
           - metal
           - hybrid
+          - verb-canary
       ref:
         description: "b2-gpu: Commit under test (tag or 40-hex sha)"
         required: false
@@ -1345,3 +1346,28 @@ jobs:
           printf '%s\n' "$out"
           passed=$(printf '%s\n' "$out" | awk '/test result: ok\./ { s += $4 } END { print s + 0 }')
           [ "$passed" -ge 16 ] || { echo "::error::vacuous hybrid run: $passed passed (expected >= 16)"; exit 1; }
+  verb-canary:
+    name: verb-canary (F-UMD-06 exhaustive verb canary)
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 21 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'verb-canary')
+    concurrency:
+      group: perf-yoga
+      cancel-in-progress: false
+    runs-on: [self-hosted, gpu, yoga, Linux, X64, cuda, ada]
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+      - name: Run F-UMD-06 verb canary self-test and live check
+        env:
+          CANARY_MODEL_PATH: ${{ vars.APR_DECODE_GGUF || '/home/noah/models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf' }}
+        run: |
+          set -euo pipefail
+          bash scripts/nightly_verb_canary.sh --self-test
+          [ -f "$CANARY_MODEL_PATH" ] || { echo "::error::missing provisioned model: $CANARY_MODEL_PATH"; exit 1; }
+          APR_BIN="${APR_BIN:-$(command -v apr || echo "${GITHUB_WORKSPACE}/target/release/apr")}"
+          [ -x "$APR_BIN" ] || { cargo build --release -p apr-cli --bin apr --features cuda && APR_BIN="${GITHUB_WORKSPACE}/target/release/apr"; }
+          [ -x "$APR_BIN" ] || { echo "::error::missing apr binary: $APR_BIN"; exit 1; }
+          flock -E 175 -w 600 /run/lock/fleet-gpu/gpu.lock env APR_BIN="$APR_BIN" bash scripts/nightly_verb_canary.sh --host lambda-labs --model "$CANARY_MODEL_PATH" --out "${RUNNER_TEMP:-/mnt/nvme-raid0/tmp}/verb-canary"
