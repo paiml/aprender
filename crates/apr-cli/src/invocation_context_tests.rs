@@ -213,13 +213,27 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
         .exit_code_value(),
         3
     );
-    assert!(open_no_weights_invocation(
-        Path::new("org/nonexistent"),
-        MemoryBudget("cpu", u64::MAX, false),
-        false,
-    )
-    .is_ok());
-    for bad_remote in ["/abs/nonexistent", "./rel/nonexistent", "org/model.GGUF"] {
+    for ok_remote in ["org/nonexistent", "org/modelgguf"] {
+        assert!(
+            open_no_weights_invocation(
+                Path::new(ok_remote),
+                MemoryBudget("cpu", u64::MAX, false),
+                false,
+            )
+            .is_ok(),
+            "ok_remote={ok_remote}"
+        );
+    }
+    for bad_remote in [
+        "/abs/nonexistent",
+        "./rel/nonexistent",
+        "org/model.GGUF",
+        "org/name/extra",
+        "org/name/",
+        "hf://org/name",
+        "a/../b",
+        "plainname",
+    ] {
         assert_eq!(
             open_no_weights_invocation(
                 Path::new(bad_remote),

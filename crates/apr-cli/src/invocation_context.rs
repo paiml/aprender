@@ -91,9 +91,10 @@ pub fn live_budget_from_env() -> Result<(MemoryBudget, bool)> {
 }
 
 fn is_bare_hf_repo(p: &Path) -> bool {
-    p.to_str().is_some_and(|s| {
-        s.contains('/') && !s.starts_with(['/', '.']) && !s.to_ascii_lowercase().ends_with(".gguf")
-    })
+    let ok = |s: &str| !s.is_empty() && !s.contains("..") && !s.contains('/');
+    p.to_str()
+        .and_then(|s| (!s.contains("://") && !s.starts_with('.')).then(|| s.split_once('/'))?)
+        .is_some_and(|(o, r)| ok(o) && ok(r) && !r.to_ascii_lowercase().ends_with(".gguf"))
 }
 
 fn open_invocation(p: &Path, b: MemoryBudget, gpu: bool, remote: bool) -> Result<OpenOut> {
