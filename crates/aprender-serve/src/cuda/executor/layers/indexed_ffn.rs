@@ -46,32 +46,15 @@ impl CudaExecutor {
             && layer_weights.ffn_up_qtype == WeightQuantType::Q4K;
 
         crate::ffn_brick_profile::run_ffn_gate_up_swiglu_profiled(
-            self,
-            use_fused,
-            profiling,
-            CudaExecutor::start_brick_id,
-            CudaExecutor::stop_brick_id,
-            |exec| {
-                exec.fused_gate_up_swiglu_hw_dp4a_q4k_gemv_into(
-                    layer_weights.ffn_gate_ptr,
-                    layer_weights.ffn_up_ptr,
-                    hidden_buf1,
-                    ffn_act_buf,
-                    hidden_dim,
-                    intermediate_dim,
-                )
-            },
-            |exec| {
-                exec.workspace_ffn_gate_up_separate(
-                    hidden_buf1,
-                    ffn_gate_buf,
-                    ffn_up_buf,
-                    layer_weights,
-                    intermediate_dim,
-                    hidden_dim,
-                )
-            },
-            |exec| exec.fused_swiglu_into(ffn_gate_buf, ffn_up_buf, ffn_act_buf, intermediate_dim),
+            self, use_fused, profiling, CudaExecutor::start_brick_id, CudaExecutor::stop_brick_id,
+            |e| e.fused_gate_up_swiglu_hw_dp4a_q4k_gemv_into(
+                layer_weights.ffn_gate_ptr, layer_weights.ffn_up_ptr,
+                hidden_buf1, ffn_act_buf, hidden_dim, intermediate_dim,
+            ),
+            |e| e.workspace_ffn_gate_up_separate(
+                hidden_buf1, ffn_gate_buf, ffn_up_buf, layer_weights, intermediate_dim, hidden_dim,
+            ),
+            |e| e.workspace_ffn_swiglu_separate(ffn_gate_buf, ffn_up_buf, ffn_act_buf, intermediate_dim),
         )?;
 
         if !skip_debug && (layer_idx < 4 || (layer_idx >= 10 && layer_idx <= 12)) {
@@ -177,5 +160,16 @@ impl CudaExecutor {
             intermediate_dim,
             hidden_dim,
         )
+    }
+
+    /// Separate SwiGLU activation stage (attributed to `BrickId::Activation`).
+    fn workspace_ffn_swiglu_separate(
+        &mut self,
+        ffn_gate_buf: &GpuBuffer<f32>,
+        ffn_up_buf: &GpuBuffer<f32>,
+        ffn_act_buf: &GpuBuffer<f32>,
+        intermediate_dim: u32,
+    ) -> Result<(), GpuError> {
+        self.fused_swiglu_into(ffn_gate_buf, ffn_up_buf, ffn_act_buf, intermediate_dim)
     }
 }
