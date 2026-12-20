@@ -454,7 +454,9 @@ impl ModelFetcher {
         Ok(!doomed.is_empty())
     }
 
-    fn paths_match(a: &Path, b: &Path) -> bool {
+    /// Canonicalize-aware path equality (falls back to canonical parent + file name if unlinked).
+    #[must_use]
+    pub fn paths_match(a: &Path, b: &Path) -> bool {
         if a == b {
             return true;
         }

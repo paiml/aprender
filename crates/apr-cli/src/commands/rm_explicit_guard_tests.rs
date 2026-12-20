@@ -141,7 +141,9 @@ fn symlink_cache_path_drops_manifest_record_and_manifest_write_error_propagates(
         "symlinked rm must drop manifest record: {after_sym:?}"
     );
 
-    // Replace manifest.json with a directory so rename fails: remove_in_cache_dir must propagate Err.
+    // Block `manifest.json.tmp` with a directory so `manifest.json` loads normally while
+    // `save_manifest_checked()` fails with EISDIR: `remove_in_cache_dir` must propagate Err
+    // AND leave the file intact on disk (manifest-first ordering prevents dangling records).
     let uri_err = "hf://org/err/a.bin";
     let p_err = real_cache.join(format!("{}.bin", cache_stem_for_ref(uri_err)));
     std::fs::write(&p_err, b"err-weights").expect("write a.bin");
@@ -150,15 +152,93 @@ fn symlink_cache_path_drops_manifest_record_and_manifest_write_error_propagates(
     fetcher2
         .record_model("org/err", &p_err)
         .expect("record a.bin");
-    let manifest_path = real_cache.join("manifest.json");
-    std::fs::remove_file(&manifest_path).expect("rm manifest.json");
-    std::fs::create_dir(&manifest_path).expect("block manifest.json with dir");
+    let tmp_blocker = real_cache.join("manifest.json.tmp");
+    std::fs::create_dir(&tmp_blocker).expect("block manifest.json.tmp with dir");
 
-    let err = fetcher2
-        .remove_entry_by_path(&p_err)
-        .expect_err("rename over directory must fail instead of swallowing error");
-    assert!(!err.to_string().is_empty());
+    let err = remove_in_cache_dir(&real_cache, uri_err, true)
+        .expect_err("manifest save failure must propagate through remove_in_cache_dir");
+    assert!(
+        err.to_string().contains("Failed to update model manifest:"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        p_err.exists(),
+        "file must remain on disk when manifest save fails (no dangling record)"
+    );
+    let _ = std::fs::remove_dir(&tmp_blocker);
+}
 
-    // Clean up blocking dir before tempdir drop.
-    let _ = std::fs::remove_dir(&manifest_path);
+#[test]
+fn explicit_file_guard_blocks_name_wide_delete_and_handles_symlink_bin_relative_and_unrecorded() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache = tmp.path().join("pacha");
+    let sub = cache.join("sub");
+    std::fs::create_dir_all(&sub).expect("mkdir sub");
+
+    // 1. Non-tautological `!is_explicit_file_ref` mutant killer:
+    // Both files are recorded under the store name `"org/m/a.bin"`. If `!is_explicit_file_ref`
+    // is removed, `fetcher.remove("hf://org/m/a.bin")` matches `"org/m/a.bin"` and wipes BOTH!
+    let uri_a = "hf://org/m/a.bin";
+    let p_a = cache.join(format!("{}.bin", cache_stem_for_ref(uri_a)));
+    let p_sib = cache.join(format!("{}.gguf", cache_stem_for_ref("hf://org/m/b.gguf")));
+    std::fs::write(&p_a, b"a-bin").expect("write a");
+    std::fs::write(&p_sib, b"b-gguf").expect("write b");
+    let mut fetcher =
+        ModelFetcher::with_cache_dir(cache.clone(), FetchConfig::default()).expect("store");
+    fetcher
+        .record_model("org/m/a.bin", &p_a)
+        .expect("record a under explicit name");
+    fetcher
+        .record_model("org/m/a.bin", &p_sib)
+        .expect("record sibling under same name");
+
+    remove_in_cache_dir(&cache, uri_a, true).expect("rm explicit a.bin");
+    assert!(!p_a.exists(), "a.bin must be deleted");
+    assert!(
+        p_sib.exists(),
+        "sibling b.gguf must survive when store name collides with explicit ref"
+    );
+    let remaining = ModelFetcher::with_cache_dir(cache.clone(), FetchConfig::default())
+        .expect("reopen")
+        .list();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].path, p_sib);
+
+    // 2. Symlinked `.bin` file path matches via canonical `paths_match` in `resolve_recorded_explicit_file`.
+    let p_sym_target = cache.join(format!("{}.bin", cache_stem_for_ref("hf://org/s/x.bin")));
+    std::fs::write(&p_sym_target, b"sym-bin").expect("write sym target");
+    let link_bin = tmp.path().join("alias_x.bin");
+    std::os::unix::fs::symlink(&p_sym_target, &link_bin).expect("symlink .bin");
+    let mut f2 =
+        ModelFetcher::with_cache_dir(cache.clone(), FetchConfig::default()).expect("store2");
+    f2.record_model("org/s", &p_sym_target)
+        .expect("record sym bin");
+    remove_in_cache_dir(&cache, link_bin.to_str().expect("utf8"), true)
+        .expect("rm symlinked .bin path");
+    assert!(
+        !p_sym_target.exists(),
+        "symlinked .bin target must be deleted"
+    );
+
+    // 3. Relative-segment (`sub/../`) path matches and drops manifest record.
+    let rel_sib = sub.join("..").join(p_sib.file_name().expect("fname"));
+    remove_in_cache_dir(&cache, rel_sib.to_str().expect("utf8"), true)
+        .expect("rm via relative sub/.. path");
+    assert!(!p_sib.exists(), "relative-path target must be deleted");
+    assert!(
+        ModelFetcher::with_cache_dir(cache.clone(), FetchConfig::default())
+            .expect("reopen")
+            .list()
+            .is_empty(),
+        "all recorded entries must be dropped"
+    );
+
+    // 4. `remove_entry_by_path` bool contract: `false` on unrecorded orphan file, `Ok(())` on CLI rm.
+    let orphan = cache.join("unrecorded_orphan.gguf");
+    std::fs::write(&orphan, b"orphan").expect("write orphan");
+    let mut f3 =
+        ModelFetcher::with_cache_dir(cache.clone(), FetchConfig::default()).expect("store3");
+    assert!(!f3.remove_entry_by_path(&orphan).expect("bool false"));
+    remove_in_cache_dir(&cache, "unrecorded_orphan.gguf", false).expect("rm unrecorded orphan");
+    assert!(!orphan.exists());
 }
