@@ -47,14 +47,19 @@ fn exact_mib_overrun_overflow_and_field_bounds_fail() {
         vec!["VRAM budget exceeded (target 24576 MiB)"]
     );
 
-    // u64 overflow fails closed
+    // u64 overflow fails closed with exact VRAM budget exceeded violation
     let overflow = valid_yaml()
         .replace(
             "base_quant_mib: 14336",
             &format!("base_quant_mib: {}", u64::MAX),
         )
         .replace("lora_mib: 512", "lora_mib: 1");
-    assert!(!verify_finetune_recipe(&overflow).passed);
+    let r_ovf = verify_finetune_recipe(&overflow);
+    assert!(!r_ovf.passed);
+    assert_eq!(
+        r_ovf.violations,
+        vec!["VRAM budget exceeded (target 24576 MiB)"]
+    );
 
     // target_vram_mib == 0 emits exact 1 violation (no duplicate VRAM exceeded)
     let zero_target = valid_yaml().replace("target_vram_mib: 24576", "target_vram_mib: 0");
@@ -99,10 +104,24 @@ fn exact_mib_overrun_overflow_and_field_bounds_fail() {
         );
     }
 
-    // Duplicate YAML key, missing required field, unknown field all fail schema parse
-    assert!(!verify_finetune_recipe(&format!("target_vram_mib: 24576\n{}", valid_yaml())).passed);
-    assert!(!verify_finetune_recipe(&valid_yaml().replace("seed: 42\n", "")).passed);
-    assert!(!verify_finetune_recipe(&format!("{}extra: 1\n", valid_yaml())).passed);
+    // Duplicate YAML key, missing required field, unknown field all fail schema parse with exact prefix
+    for (label, doc) in [
+        (
+            "duplicate key",
+            format!("target_vram_mib: 24576\n{}", valid_yaml()),
+        ),
+        ("missing seed", valid_yaml().replace("seed: 42\n", "")),
+        ("unknown field", format!("{}extra: 1\n", valid_yaml())),
+    ] {
+        let r = verify_finetune_recipe(&doc);
+        assert!(!r.passed, "{label} must fail");
+        assert_eq!(r.violations.len(), 1, "{label}: {:?}", r.violations);
+        assert!(
+            r.violations[0].starts_with("invalid finetune-recipe schema:"),
+            "{label}: {:?}",
+            r.violations
+        );
+    }
 }
 
 #[test]
@@ -166,10 +185,25 @@ fn lint_wires_finetune_recipe_verifier_live() {
         .iter()
         .any(|f| f.rule_id == "PV-ENT-012" && f.message.contains("not readable UTF-8")));
 
-    std::fs::write(
-        root.join("other.yaml"),
-        format!("metadata:\n  version: \"1.0.0\"\n  description: \"other\"\n  kind: schema\nartifact: bad.yaml\nartifact_sha256: {}\n", sha(bad_rec.as_bytes())),
-    ).expect("write");
-    let rep_other = run_lint(&LintConfig::new(&root.join("other.yaml"), None, 0.0));
-    assert!(!rep_other.findings.iter().any(|f| f.rule_id == "PV-ENT-012"));
+    for (name, kind_val) in [
+        ("other.yaml", "schema"),
+        ("trailing-space.yaml", "\"finetune-recipe \""),
+        ("mixed-case.yaml", "Finetune-Recipe"),
+        ("suffix-v2.yaml", "finetune-recipe-v2"),
+    ] {
+        std::fs::write(
+            root.join(name),
+            format!(
+                "metadata:\n  version: \"1.0.0\"\n  description: \"other\"\n  kind: {kind_val}\nartifact: bad.yaml\nartifact_sha256: {}\n",
+                sha(bad_rec.as_bytes())
+            ),
+        )
+        .expect("write");
+        let rep = run_lint(&LintConfig::new(&root.join(name), None, 0.0));
+        assert!(
+            !rep.findings.iter().any(|f| f.rule_id == "PV-ENT-012"),
+            "{name} ({kind_val}) must not emit PV-ENT-012, got {:?}",
+            rep.findings
+        );
+    }
 }
