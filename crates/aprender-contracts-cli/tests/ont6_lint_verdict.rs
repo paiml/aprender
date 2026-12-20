@@ -359,3 +359,45 @@ fn repo_baseline_arms_the_eight_ruled_gates_and_every_later_row_that_armed_one()
          PVL-001 EV-8a: proved-is-derived)"
     );
 }
+
+#[test]
+fn warm_cache_arm_renders_html_fail_banner_and_json_passed_false() {
+    let dir = tempfile::tempdir().unwrap();
+    let cdir = dir.path().join("contracts");
+    std::fs::create_dir_all(&cdir).unwrap();
+    std::fs::write(
+        cdir.join("k-v1.yaml"),
+        "metadata:\n  version: \"1.0.0\"\n  description: \"k\"\n  kind: schema\n  references:\n    - \"Ref 2026\"\nequations:\n  f:\n    formula: \"y = x\"\nproof_obligations:\n  - type: invariant\n    property: \"y == x\"\nfalsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\n    if_fails: \"fail\"\n",
+    )
+    .unwrap();
+    // Cold run warms the lint cache; second run hits cache and must decline in HTML + JSON
+    let cold = Command::new(pv_bin())
+        .args(["lint", cdir.to_str().unwrap(), "--format", "html"])
+        .output()
+        .expect("cold pv lint");
+    assert!(cold.status.success(), "cold run should pass: {:?}", cold);
+    let warm_html = Command::new(pv_bin())
+        .args(["lint", cdir.to_str().unwrap(), "--format", "html"])
+        .output()
+        .expect("warm pv lint html");
+    assert_eq!(warm_html.status.code(), Some(2), "warm cache must exit 2");
+    let html = String::from_utf8_lossy(&warm_html.stdout);
+    assert!(
+        html.contains("<span class='fail'>FAIL</span>"),
+        "HTML banner must not say PASS on warm-cache decline: {html}"
+    );
+    assert!(
+        !html.contains("<span class='pass'>PASS</span>"),
+        "HTML banner must not contain PASS class: {html}"
+    );
+    let warm_json = Command::new(pv_bin())
+        .args(["lint", cdir.to_str().unwrap(), "--format", "json"])
+        .output()
+        .expect("warm pv lint json");
+    assert_eq!(warm_json.status.code(), Some(2), "warm JSON must exit 2");
+    let json = String::from_utf8_lossy(&warm_json.stdout);
+    assert!(
+        json.contains("\"passed\": false") || json.contains("\"passed\":false"),
+        "JSON passed must be false on warm-cache decline: {json}"
+    );
+}

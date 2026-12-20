@@ -317,6 +317,15 @@ fn run_lint_warm_cache_hit_downgrades_verdict_certificate_to_unclean_cache() {
     r2.arm(&crate::ontology::arming::ArmedGates::default_set());
     let cert2 = r2.verdict_certificate.as_ref().unwrap();
     assert!(!cert2.clean, "warm cache run must mark certificate unclean");
+    assert!(
+        !r2.passed,
+        "warm cache arm() must set report.passed=false so HTML/JSON/trend agree"
+    );
+    let json2 = serde_json::to_string(&r2).unwrap();
+    assert!(
+        json2.contains("\"passed\":false"),
+        "JSON passed must be false after warm-cache arm(): {json2}"
+    );
     assert_eq!(r2.verdict, Verdict::Unknown(Reason::UncleanCache));
     assert_eq!(cert2.verdict, "Unknown(UncleanCache)");
     assert_eq!(cert2.strength, CertStrength::Declined);
