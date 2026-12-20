@@ -468,3 +468,59 @@ fn live_dispatch_exit_14_via_env_subprocess() {
         );
     }
 }
+
+#[test]
+fn live_budget_unset_env_defaults_to_cpu_probe() {
+    if std::env::var_os("APR_UMD01A_UNSET_PROBE").is_none() {
+        return;
+    }
+    assert!(std::env::var_os("APR_VRAM_BUDGET_MIB").is_none());
+    let (budget, gpu) =
+        live_budget_from_env().expect("unset APR_VRAM_BUDGET_MIB must default to cpu");
+    assert!(!gpu, "unset APR_VRAM_BUDGET_MIB must not enable gpu gate");
+    assert_eq!(budget, MemoryBudget("cpu", u64::MAX, false));
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let single = dir.path().join("qwen4exp.gguf");
+    fs::write(&single, minimal_gguf_bytes("qwen4exp")).expect("write gguf");
+    let (ctx, _tok) = open_local_invocation(&single, budget, gpu).expect("cpu default open");
+    assert!(
+        ctx.banner.contains("[apr] backend=cpu "),
+        "unset env must emit backend=cpu banner, got: {}",
+        ctx.banner
+    );
+    let single_s = single.to_string_lossy().into_owned();
+    let res = std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            use clap::Parser as _;
+            let cli = crate::Cli::try_parse_from(["apr", "inspect", &single_s, "--json"])
+                .expect("parse inspect");
+            crate::execute_command(&cli)
+        })
+        .expect("spawn")
+        .join()
+        .expect("join");
+    assert!(res.is_ok(), "unset env inspect must succeed: {res:?}");
+}
+
+#[test]
+fn live_budget_unset_env_defaults_to_cpu_subprocess() {
+    let exe = std::env::current_exe().expect("current_exe");
+    let out = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "invocation_context::tests::live_budget_unset_env_defaults_to_cpu_probe",
+            "--nocapture",
+        ])
+        .env_remove("APR_VRAM_BUDGET_MIB")
+        .env("APR_UMD01A_UNSET_PROBE", "1")
+        .output()
+        .expect("spawn unset env probe");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "unset APR_VRAM_BUDGET_MIB probe failed: stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
