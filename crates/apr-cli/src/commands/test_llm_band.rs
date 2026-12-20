@@ -72,6 +72,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::OnceLock;
 
 use super::test_llm::{describe_workload, resolve_corpus};
 
@@ -826,6 +827,24 @@ fn margin_of(band: &Value, path: &Path) -> Result<Option<f64>> {
 /// refuse a `compute_class` the build cannot reach, and pointing that check at
 /// the measuring binary instead of the measured one would make it read green
 /// while checking nothing.
+/// Cache the SHA-256 of the running executable (`std::env::current_exe`).
+///
+/// A process's own binary image does not change while it is running; hashing it
+/// once per process avoids re-reading a multi-hundred-MB debug binary on every
+/// `build_provenance` call.
+fn current_exe_sha256(exe: &Path) -> Result<String> {
+    static CACHE: OnceLock<(PathBuf, String)> = OnceLock::new();
+    if let Some((cached_path, cached_hash)) = CACHE.get() {
+        if cached_path == exe {
+            return Ok(cached_hash.clone());
+        }
+    }
+    let hash = sha256_file(exe)
+        .map_err(|e| CliError::InvalidInput(format!("cannot hash {}: {e}", exe.display())))?;
+    let _ = CACHE.set((exe.to_path_buf(), hash.clone()));
+    Ok(hash)
+}
+
 fn build_provenance(input: ProvenanceInput<'_>) -> Result<Provenance> {
     let ProvenanceInput {
         args,
@@ -836,15 +855,15 @@ fn build_provenance(input: ProvenanceInput<'_>) -> Result<Provenance> {
         comparator,
         notes,
     } = input;
-    let exe = std::env::current_exe()
-        .map_err(|e| CliError::InvalidInput(format!("cannot resolve current_exe: {e}")))?;
-    let binary_sha256 = sha256_file(&exe)
-        .map_err(|e| CliError::InvalidInput(format!("cannot hash {}: {e}", exe.display())))?;
     let compute_class = ComputeClass::from_str(args.compute_class)
         .map_err(|e| CliError::InvalidInput(format!("--compute-class: {e}")))?;
 
     reconcile_compute_class(args.compute_class, facts.compute_class.as_deref())?;
     reconcile_features(args.server_features, &facts.build_features)?;
+
+    let exe = std::env::current_exe()
+        .map_err(|e| CliError::InvalidInput(format!("cannot resolve current_exe: {e}")))?;
+    let binary_sha256 = current_exe_sha256(&exe)?;
 
     // PP-18: the subject binary. `apr serve` and `apr test llm bench` are the
     // same `apr`, so `current_exe` is the common case — but it is a DECLARED
@@ -853,9 +872,13 @@ fn build_provenance(input: ProvenanceInput<'_>) -> Result<Provenance> {
     let subject_path = args
         .subject_binary
         .map_or_else(|| exe.clone(), Path::to_path_buf);
-    let subject_sha256 = sha256_file(&subject_path).map_err(|e| {
-        CliError::InvalidInput(format!("cannot hash {}: {e}", subject_path.display()))
-    })?;
+    let subject_sha256 = if subject_path == exe {
+        binary_sha256.clone()
+    } else {
+        sha256_file(&subject_path).map_err(|e| {
+            CliError::InvalidInput(format!("cannot hash {}: {e}", subject_path.display()))
+        })?
+    };
     if args.subject_binary.is_none() {
         notes.push(format!(
             "PP-18 provenance.subject.path/sha256 — DECLARED, not observed. No `--subject-binary` \
@@ -2119,6 +2142,26 @@ mod tests {
         assert_eq!(prov.resolution, "current_exe");
         assert_eq!(prov.client.sha256, prov.binary_sha256, "PP-25: same binary");
         assert!(prov.validate().is_ok());
+    }
+
+    #[test]
+    fn provenance_reuses_exe_digest_and_hashes_distinct_subject() {
+        let exe = std::env::current_exe().expect("current_exe");
+        let direct = sha256_file(&exe).expect("direct hash");
+        assert_eq!(current_exe_sha256(&exe).expect("cached hash"), direct);
+
+        let prov_self = provenance_of(&args("1", "server_usage")).expect("self provenance");
+        assert_eq!(prov_self.binary_sha256, direct);
+        assert_eq!(prov_self.subject.sha256, direct);
+
+        let tmp = tempfile::NamedTempFile::new().expect("temp subject");
+        std::fs::write(tmp.path(), b"distinct-subject-binary").expect("write");
+        let expected_subject = sha256_file(tmp.path()).expect("subject hash");
+        let mut a = args("1", "server_usage");
+        a.subject_binary = Some(tmp.path());
+        let prov_other = provenance_of(&a).expect("distinct subject provenance");
+        assert_eq!(prov_other.subject.sha256, expected_subject);
+        assert_ne!(prov_other.subject.sha256, prov_other.binary_sha256);
     }
 
     #[test]
