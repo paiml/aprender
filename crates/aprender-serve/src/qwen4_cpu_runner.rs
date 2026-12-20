@@ -45,6 +45,17 @@ pub(crate) const fn should_cache_f32_len(len: usize) -> bool {
     len <= F32_CACHE_MAX_ELEMS
 }
 
+/// Max byte length per cached raw small tensor (`256 KiB`; skips large weight matrices).
+const RAW_CACHE_MAX_BYTES: usize = 262_144;
+/// Max cached raw tensors per runner (`<= 128 MiB` worst-case footprint).
+const RAW_CACHE_MAX_ENTRIES: usize = 512;
+
+/// Returns `true` when a raw tensor fits both the byte budget and the entry cap.
+#[must_use]
+pub(crate) const fn should_cache_raw(byte_len: usize, current_entries: usize) -> bool {
+    byte_len <= RAW_CACHE_MAX_BYTES && current_entries < RAW_CACHE_MAX_ENTRIES
+}
+
 /// Quantized CPU forward runner for `qwen4exp` split-GGUF models.
 pub struct Qwen4CpuRunner {
     reader: Qwen4SplitReader,
@@ -55,6 +66,7 @@ pub struct Qwen4CpuRunner {
     gpu: Option<Box<dyn Qwen4LayerAccel>>,
     last_gpu_reset_error: Option<String>,
     f32_cache: std::sync::Mutex<std::collections::HashMap<String, Vec<f32>>>,
+    raw_cache: std::sync::Mutex<std::collections::HashMap<String, Raw>>,
 }
 
 #[rustfmt::skip]
@@ -145,6 +157,7 @@ impl Qwen4CpuRunner {
             gpu: None,
             last_gpu_reset_error: None,
             f32_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+            raw_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
     /// Opens a split/single `qwen4exp` GGUF with a device-resident CUDA QSA accelerator (#8079).
@@ -196,8 +209,16 @@ impl Qwen4CpuRunner {
     pub(crate) fn restore_state(&mut self, s: (Qwen4RequestState, Option<(NgramConfig, PleGgufState)>)) -> OpResult<()> { es(self.state.restore(&s.0))?; self.ple = s.1; Ok(()) }
     #[rustfmt::skip]
     pub(crate) fn raw(&self, n: &str) -> OpResult<Raw> {
+        if let Some(hit) = self.raw_cache.lock().map_err(|_| "raw cache poisoned".to_string())?.get(n) {
+            return Ok(hit.clone());
+        }
         let loc = self.reader.locate(n).ok_or_else(|| format!("missing tensor {n}"))?;
-        Ok((n.into(), loc.qtype, loc.dims.clone(), es(self.reader.read_tensor_bytes(n))?))
+        let raw: Raw = (n.into(), loc.qtype, loc.dims.clone(), es(self.reader.read_tensor_bytes(n))?);
+        let mut guard = self.raw_cache.lock().map_err(|_| "raw cache poisoned".to_string())?;
+        if should_cache_raw(raw.3.len(), guard.len()) {
+            guard.insert(n.to_string(), raw.clone());
+        }
+        Ok(raw)
     }
     #[rustfmt::skip]
     pub(crate) fn f32s(&self, n: &str) -> OpResult<Vec<f32>> {
