@@ -1,8 +1,8 @@
 use super::{
     build_qsa_rope_tables, checked_gdn_state_elems, combine_launch_sync_generic, dtype_tag_for,
-    gdn_f32_flags, plan_gdn_step, plan_moe_step, plan_qsa_init, plan_qsa_step, select_layer,
-    select_qsa_layer, supports_moe_gpu_for_reader, supports_moe_gpu_qtypes, to_u32_dim,
-    Qwen4WeightDtype,
+    gdn_f32_flags, plan_gdn_step, plan_lm_head_step, plan_moe_step, plan_qsa_init, plan_qsa_step,
+    select_layer, select_qsa_layer, supports_lm_head_gpu_for_reader, supports_lm_head_gpu_spec,
+    supports_moe_gpu_for_reader, supports_moe_gpu_qtypes, to_u32_dim, Qwen4WeightDtype,
 };
 
 #[test]
@@ -918,5 +918,112 @@ fn supports_moe_gpu_qtypes_and_reader_pin_uniform_quant_and_alignment() {
         !supports_moe_gpu_for_reader(&rdr, 6, 32, 32),
         "missing layer 6 must be refused"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn supports_lm_head_gpu_and_plan_step_pin_all_boundaries() {
+    assert!(supports_lm_head_gpu_spec(30, &[16, 32], 32));
+    assert!(!supports_lm_head_gpu_spec(0, &[16, 32], 32));
+    assert!(!supports_lm_head_gpu_spec(1, &[16, 32], 32));
+    assert!(!supports_lm_head_gpu_spec(8, &[16, 32], 32));
+    assert!(!supports_lm_head_gpu_spec(30, &[16], 32));
+    assert!(!supports_lm_head_gpu_spec(30, &[1, 16, 32], 32));
+    assert!(!supports_lm_head_gpu_spec(30, &[0, 32], 32));
+    assert!(!supports_lm_head_gpu_spec(30, &[16, 0], 0));
+    assert!(!supports_lm_head_gpu_spec(30, &[16, 31], 32));
+    assert!(!supports_lm_head_gpu_spec(30, &[1 << 20, 1 << 11], 1 << 11));
+    assert!(supports_lm_head_gpu_spec(
+        30,
+        &[1 << 20, (1 << 11) - 1],
+        (1 << 11) - 1
+    ));
+
+    assert_eq!(
+        plan_lm_head_step(16, 32, 32, true, 16 * 32 * 2).expect("exact valid"),
+        (16, 32)
+    );
+    for (label, res, needle) in [
+        (
+            "non-bf16",
+            plan_lm_head_step(16, 32, 32, false, 16 * 32 * 2),
+            "BF16",
+        ),
+        (
+            "zero hidden",
+            plan_lm_head_step(16, 0, 0, true, 0),
+            "input length mismatch",
+        ),
+        (
+            "x len mismatch",
+            plan_lm_head_step(16, 32, 31, true, 16 * 32 * 2),
+            "input length mismatch",
+        ),
+        ("zero vocab", plan_lm_head_step(0, 32, 32, true, 0), "vocab"),
+        (
+            "bf16 overflow",
+            plan_lm_head_step(1 << 20, 1 << 11, 1 << 11, true, usize::MAX),
+            "size overflow",
+        ),
+        (
+            "short buffer",
+            plan_lm_head_step(16, 32, 32, true, 16 * 32 * 2 - 1),
+            "shorter than expected",
+        ),
+    ] {
+        let e = res.expect_err(label);
+        assert!(e.contains(needle), "{label}: got {e:?}");
+    }
+
+    use crate::gguf::qwen4_split_reader::Qwen4SplitReader;
+    use crate::gguf::test_factory::GGUFBuilder;
+    let dir = std::env::temp_dir().join(format!("q4_lm_head_rdr_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let bf16_p = dir.join("bf16.gguf");
+    std::fs::write(
+        &bf16_p,
+        GGUFBuilder::new()
+            .add_string("general.architecture", "qwen4exp")
+            .add_u32("split.no", 0)
+            .add_u32("split.count", 1)
+            .add_u32("split.tensors.count", 1)
+            .add_bf16_tensor("output.weight", &[16, 32], &vec![0u8; 16 * 32 * 2])
+            .build(),
+    )
+    .expect("write bf16");
+    let r_bf16 = Qwen4SplitReader::open_from_shard(&bf16_p).expect("open bf16");
+    assert!(supports_lm_head_gpu_for_reader(&r_bf16, 32));
+    assert!(!supports_lm_head_gpu_for_reader(&r_bf16, 16));
+
+    let f32_p = dir.join("f32.gguf");
+    std::fs::write(
+        &f32_p,
+        GGUFBuilder::new()
+            .add_string("general.architecture", "qwen4exp")
+            .add_u32("split.no", 0)
+            .add_u32("split.count", 1)
+            .add_u32("split.tensors.count", 1)
+            .add_f32_tensor("output.weight", &[16, 32], &vec![0.0f32; 16 * 32])
+            .build(),
+    )
+    .expect("write f32");
+    let r_f32 = Qwen4SplitReader::open_from_shard(&f32_p).expect("open f32");
+    assert!(!supports_lm_head_gpu_for_reader(&r_f32, 32));
+
+    let miss_p = dir.join("miss.gguf");
+    std::fs::write(
+        &miss_p,
+        GGUFBuilder::new()
+            .add_string("general.architecture", "qwen4exp")
+            .add_u32("split.no", 0)
+            .add_u32("split.count", 1)
+            .add_u32("split.tensors.count", 1)
+            .add_f32_tensor("other.weight", &[16, 32], &vec![0.0f32; 16 * 32])
+            .build(),
+    )
+    .expect("write miss");
+    let r_miss = Qwen4SplitReader::open_from_shard(&miss_p).expect("open miss");
+    assert!(!supports_lm_head_gpu_for_reader(&r_miss, 32));
     let _ = std::fs::remove_dir_all(&dir);
 }

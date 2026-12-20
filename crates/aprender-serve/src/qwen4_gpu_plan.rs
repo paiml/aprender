@@ -99,6 +99,26 @@ pub(crate) fn supports_moe_gpu_for_reader(reader: &crate::gguf::qwen4_split_read
     supports_moe_gpu_qtypes(qts, ne, nf)
 }
 #[rustfmt::skip]
+pub(crate) fn supports_lm_head_gpu_spec(qtype: u32, dims: &[u64], hidden: usize) -> bool {
+    let [vocab, cols] = *dims else { return false };
+    qtype == 30 && hidden > 0 && vocab > 0 && cols == hidden as u64
+        && u32::try_from(vocab).ok().zip(u32::try_from(cols).ok()).and_then(|(r, c)| r.checked_mul(c)?.checked_mul(2)).is_some()
+}
+#[rustfmt::skip]
+pub(crate) fn supports_lm_head_gpu_for_reader(reader: &crate::gguf::qwen4_split_reader::Qwen4SplitReader, hidden: usize) -> bool {
+    reader.locate("output.weight").is_some_and(|loc| supports_lm_head_gpu_spec(loc.qtype, &loc.dims, hidden))
+}
+#[rustfmt::skip]
+pub(crate) fn plan_lm_head_step(vocab: usize, hidden: usize, x_len: usize, w_is_bf16: bool, w_bytes: usize) -> Result<(u32, u32), String> {
+    if !w_is_bf16 { return Err("LM-head GPU requires BF16 output.weight".into()); }
+    if vocab == 0 { return Err("LM-head vocab must be positive".into()); }
+    if hidden == 0 || x_len != hidden { return Err("LM-head input length mismatch".into()); }
+    let (v_u, h_u) = (to_u32_dim(vocab, "vocab")?, to_u32_dim(hidden, "hidden")?);
+    let want = v_u.checked_mul(h_u).and_then(|n| n.checked_mul(2)).ok_or_else(|| "LM-head BF16 size overflow".to_string())? as usize;
+    if w_bytes < want { return Err("resident LM-head weight buffer shorter than expected".into()); }
+    Ok((v_u, h_u))
+}
+#[rustfmt::skip]
 pub(crate) fn select_qsa_layer<'a, B, S>(blocks: &'a [B], caches: &'a [Option<S>], il: usize) -> Result<(&'a B, &'a S), String> {
     let blk = blocks.get(il).ok_or_else(|| "invalid layer index".to_string())?;
     Ok((blk, caches.get(il).and_then(Option::as_ref).ok_or_else(|| "layer is not QSA".to_string())?))

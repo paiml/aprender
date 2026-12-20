@@ -667,6 +667,7 @@ struct AccelTrace {
     gdn_layers: Vec<usize>,
     qsa_pos: Vec<(usize, u32)>,
     moe_layers: Vec<usize>,
+    lm_head_calls: usize,
     resets: usize,
     last_qsa_k: Vec<f32>,
     last_qsa_v: Vec<f32>,
@@ -678,6 +679,8 @@ struct MockAccel {
     fail_gdn: bool,
     fail_qsa: bool,
     nan_qsa: bool,
+    fail_lm_head: bool,
+    nan_lm_head: bool,
     trace: std::sync::Arc<std::sync::Mutex<AccelTrace>>,
 }
 
@@ -689,6 +692,8 @@ impl MockAccel {
             fail_gdn: false,
             fail_qsa: false,
             nan_qsa: false,
+            fail_lm_head: false,
+            nan_lm_head: false,
             trace,
         })
     }
@@ -776,6 +781,23 @@ impl Qwen4LayerAccel for MockAccel {
             .map(|(i, &xi)| xi * sg * route_scale + sh_h[i % sh_h.len()])
             .collect())
     }
+    fn lm_head_gpu(&mut self, x: &[f32]) -> OpResult<Vec<f32>> {
+        self.trace.lock().unwrap().lm_head_calls += 1;
+        if self.fail_lm_head {
+            return Err("lm_head boom".into());
+        }
+        if self.nan_lm_head {
+            return Ok(vec![f32::NAN; 16]);
+        }
+        Ok((0..16usize)
+            .map(|v| {
+                x.iter()
+                    .enumerate()
+                    .map(|(j, &xj)| xj * ((v + 1) as f32 * 0.1 + (j % 4) as f32 * 0.05))
+                    .sum()
+            })
+            .collect())
+    }
     fn reset_gpu(&mut self) -> OpResult<()> {
         self.trace.lock().unwrap().resets += 1;
         if self.fail_reset {
@@ -786,7 +808,7 @@ impl Qwen4LayerAccel for MockAccel {
     }
 }
 
-fn write_tiny_q8_qwen4_gguf(path: &std::path::Path) {
+fn write_tiny_q8_qwen4_gguf(path: &std::path::Path, bf16_lm_head: bool) {
     use crate::gguf::test_factory::GGUFBuilder;
     let (vocab, h, hc, lr, nh, nkv, hd, idh, inh, nk, nv, dk, dv, ck, nx, tk, nf) =
         (16usize, 32, 2, 8, 4, 2, 8, 8, 2, 2, 8, 8, 8, 4, 2, 1, 32);
@@ -848,11 +870,6 @@ fn write_tiny_q8_qwen4_gguf(path: &std::path::Path) {
             &[vocab as u64, h as u64],
             &fv(vocab * h, 1, 0.05, 0.0),
         )
-        .add_f32_tensor(
-            "output.weight",
-            &[vocab as u64, h as u64],
-            &fv(vocab * h, 5, 0.05, 0.0),
-        )
         .add_f32_tensor("output_hc_norm.weight", &[ch as u64], &fv(ch, 2, 0.01, 1.0))
         .add_f32_tensor(
             "output_hc_down.weight",
@@ -864,6 +881,19 @@ fn write_tiny_q8_qwen4_gguf(path: &std::path::Path) {
             &[ch as u64, lr as u64],
             &fv(ch * lr, 4, 0.03, 0.0),
         );
+    gb = if bf16_lm_head {
+        let bf16_bytes: Vec<u8> = fv(vocab * h, 5, 0.05, 0.0)
+            .into_iter()
+            .flat_map(|v| ((v.to_bits() >> 16) as u16).to_le_bytes())
+            .collect();
+        gb.add_bf16_tensor("output.weight", &[vocab as u64, h as u64], &bf16_bytes)
+    } else {
+        gb.add_f32_tensor(
+            "output.weight",
+            &[vocab as u64, h as u64],
+            &fv(vocab * h, 5, 0.05, 0.0),
+        )
+    };
     for il in 0..2usize {
         let p = |s: &str| format!("blk.{il}.{s}");
         gb = gb
@@ -1065,6 +1095,7 @@ fn forward_token_and_generate_greedy_dispatch_through_live_runner_accel_path() {
         assert_eq!(t.qsa_pos, vec![(1, 0), (1, 1)]);
         assert_eq!(t.resets, 1, "reset() must invoke reset_gpu()");
         assert!(t.moe_layers.is_empty(), "F32 MoE must fall back to CPU");
+        assert_eq!(t.lm_head_calls, 0, "F32 output.weight must stay on CPU");
         assert_ne!(t.last_qsa_k, t.last_qsa_v);
     }
     let mut r_zero = Qwen4CpuRunner::open(&f32_path, 8).expect("open zero");
@@ -1075,7 +1106,7 @@ fn forward_token_and_generate_greedy_dispatch_through_live_runner_accel_path() {
 
     // 2. Q8_0 MoE GGUF: supports_moe_gpu_for_reader == true -> GDN, QSA, AND MoE hit accel.
     let q8_path = dir.join("tiny_q8.gguf");
-    write_tiny_q8_qwen4_gguf(&q8_path);
+    write_tiny_q8_qwen4_gguf(&q8_path, false);
     let tr_q8 = Arc::new(Mutex::new(AccelTrace::default()));
     let mut r_q8 = Qwen4CpuRunner::open(&q8_path, 8).expect("open q8");
     r_q8.gpu = Some(MockAccel::ok(Arc::clone(&tr_q8)));
@@ -1187,5 +1218,61 @@ fn runner_accel_errors_roll_back_conv_ring_and_propagate_reset() {
         r_fresh.forward_token(1).unwrap_err(),
         "prior GPU reset failed: cuda reset boom"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bf16_lm_head_dispatches_to_accel_and_fails_closed_on_error_or_nan() {
+    use std::sync::{Arc, Mutex};
+    let dir = std::env::temp_dir().join(format!("q4_bf16_lm_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("tiny_bf16_lm.gguf");
+    write_tiny_q8_qwen4_gguf(&path, true);
+
+    let mut r_cpu = Qwen4CpuRunner::open(&path, 8).expect("open cpu");
+    let cpu_logits = r_cpu.forward_token(1).expect("cpu forward");
+
+    let tr = Arc::new(Mutex::new(AccelTrace::default()));
+    let mut r_gpu = Qwen4CpuRunner::open(&path, 8).expect("open gpu");
+    r_gpu.gpu = Some(MockAccel::ok(Arc::clone(&tr)));
+    let (gpu_logits, streams) = r_gpu
+        .forward_token_with_streams(1)
+        .expect("bf16 lm_head accel forward");
+    assert_eq!(tr.lock().unwrap().lm_head_calls, 1);
+    assert_ne!(gpu_logits, cpu_logits);
+    // Verify gpu_logits exactly equals MockAccel's formula applied to hidden_for_logits(&streams).
+    let hid = r_gpu
+        .hidden_for_logits(&streams, "output_hc")
+        .expect("hidden_for_logits");
+    let expected: Vec<f32> = (0..16usize)
+        .map(|v| {
+            hid.iter()
+                .enumerate()
+                .map(|(j, &xj)| xj * ((v + 1) as f32 * 0.1 + (j % 4) as f32 * 0.05))
+                .sum()
+        })
+        .collect();
+    for (i, (&got, &want)) in gpu_logits.iter().zip(&expected).enumerate() {
+        assert!(
+            (got - want).abs() < 1e-5,
+            "bf16 lm_head logit[{i}]: got {got}, want {want}"
+        );
+    }
+
+    // Error and NaN from lm_head_gpu must fail closed AND roll back conv_ring.
+    let mut r_err = Qwen4CpuRunner::open(&path, 8).expect("open err");
+    let conv_init = r_err.state.gdn_mut(0).expect("gdn").conv_ring.clone();
+    let mut a_err = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+    a_err.fail_lm_head = true;
+    r_err.gpu = Some(a_err);
+    assert_eq!(r_err.forward_token(1).unwrap_err(), "lm_head boom");
+    assert_eq!(r_err.state.gdn_mut(0).expect("gdn").conv_ring, conv_init);
+
+    let mut a_nan = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+    a_nan.nan_lm_head = true;
+    r_err.gpu = Some(a_nan);
+    assert!(r_err.forward_token(1).unwrap_err().contains("non-finite"));
+    assert_eq!(r_err.state.gdn_mut(0).expect("gdn").conv_ring, conv_init);
     let _ = std::fs::remove_dir_all(&dir);
 }
