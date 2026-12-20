@@ -18,6 +18,7 @@ case "${1:-}" in
     if [ -n "${FAKE_SURFACE_FILE:-}" ]; then cat "$FAKE_SURFACE_FILE"
     elif [ "${FAKE_EMPTY_SURFACE:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[]}\n'
     elif [ "${FAKE_BAD_SCHEMA:-0}" = "1" ]; then printf '{"schema":"other/v1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model","long":null},{"role":"backend","long":"gpu"}]}]}\n'
+    elif [ "${FAKE_BAD_SCHEMA_PREFIX:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface-x/v1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model","long":null},{"role":"backend","long":"gpu"}]}]}\n'
     elif [ "${FAKE_BAD_JSON:-0}" = "1" ]; then printf '{not-json\n'
     elif [ "${FAKE_NON_MODEL_SURFACE:-0}" = "1" ]; then
       cat <<'JSON'
@@ -90,7 +91,7 @@ JSON
     exit "${FAKE_UNSUP_RC:-6}" ;;
   *)
     [ "${FAKE_DRAIN_STDIN:-0}" = "1" ] && cat >/dev/null
-    if [ "${2:-}" = "--gpu" ]; then exit "${FAKE_PROBE_RC:-14}"; fi
+    if [ "${2:-}" = "--gpu" ]; then [ -n "${FAKE_PROBE_SLEEP:-}" ] && sleep "$FAKE_PROBE_SLEEP"; exit "${FAKE_PROBE_RC:-14}"; fi
     [ -n "${FAKE_VERB_RC:-}" ] && exit "$FAKE_VERB_RC"
     [ "${FAKE_POLLUTE_STDOUT:-0}" = "1" ] && echo "=== APR Run ==="
     [ "${FAKE_POLLUTE_STDERR:-0}" = "1" ] && echo "=== APR Run ===" >&2
@@ -162,6 +163,7 @@ assert_fail_rc 2 "usage-scratch" "ERROR: invalid scratch root" env CANARY_SCRATC
 assert_fail_rc 1 "0-verb" "VACUOUS_SURFACE" env FAKE_EMPTY_SURFACE=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "surf-fail" "VACUOUS_SURFACE" env FAKE_SURF_FAIL=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "bad-schema" "VACUOUS_SURFACE" env FAKE_BAD_SCHEMA=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "bad-schema-prefix" "VACUOUS_SURFACE" env FAKE_BAD_SCHEMA_PREFIX=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "bad-json" "VACUOUS_SURFACE" env FAKE_BAD_JSON=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "non-model-cat" "VACUOUS_SURFACE" env FAKE_NON_MODEL_SURFACE=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 printf 'oom_kill 1\n' > "$W/me"
@@ -177,6 +179,7 @@ assert_fail_rc 1 "flag-ignored-stdout" "FLAG_IGNORED" env FAKE_FLAG_IGNORED_STDO
 assert_fail_rc 1 "probe-rc5" "WRONG_EXIT_CODE: verb=run probe_rc=5 expected=14" env FAKE_PROBE_RC=5 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "probe-rc137" "WRONG_EXIT_CODE: verb=run probe_rc=137 expected=14" env FAKE_PROBE_RC=137 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "slow-refusal-100ms" "SLOW_REFUSAL" env CANARY_NOW_MS_CMD="if [ -f '$W/t100' ]; then echo 100; else : > '$W/t100'; echo 0; fi" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "slow-refusal-uptime" "SLOW_REFUSAL" env -u CANARY_NOW_MS_CMD FAKE_PROBE_SLEEP=0.2 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "stale-sha" "STALE_BINARY" env FAKE_SHA=deadbee bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "ver-fail" "STALE_BINARY" env FAKE_VER_FAIL=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "unsup-oom137" "OOM_KILLED: verb=embed rc=137" env FAKE_UNSUP_RC=137 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
@@ -195,9 +198,9 @@ assert_fail_rc 1 "unreach-host" "UNREACHABLE_HOST" env CANARY_HOST_CHECK_CMD=fal
 assert_fail_rc 1 "disk-delta-51mb" "DISK_DELTA_EXCEEDED" env CANARY_DISK_FREE_KB_CMD="if [ -f '$W/d51' ]; then echo 996352; else : > '$W/d51'; echo 1048576; fi" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "vacuous-unmeasured-2v" "VACUOUS_UNMEASURED: not_measured=2 > 0" bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "vacuous-unmeasured-1v" "VACUOUS_UNMEASURED: not_measured=1 > 0" env FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --out "$OUT"
-echo "TRAPS PASS (${TRAPS}/40)"
+echo "TRAPS PASS (${TRAPS}/42)"
 "#,
-        "TRAPS PASS (40/40)",
+        "TRAPS PASS (42/42)",
     );
 }
 
@@ -215,6 +218,10 @@ for want_v in "surface --json" "run" "bench" "run --gpu $PROBE" "bench --gpu $PR
 for bad_v in "model" "--gpu" "--json"; do ! grep -Fqx -- "$bad_v" "$LOG2" || { echo "nested key leaked: $bad_v" >&2; exit 1; }; done
 WANT_JSON='{"host":"jetson","binary_build_sha":"abcdef1","git_head_sha":"abcdef1","verbs_run":2,"not_measured":0,"oom_kill":0,"disk_delta_mb":50,"status":"PASS"}'
 [ "$(cat "$OUT/canary-jetson.json")" = "$WANT_JSON" ] || { echo "receipt mismatch" >&2; exit 1; }
+sha256sum -c "$OUT/canary-jetson.json.sha256" >/dev/null
+"${BE[@]}" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT" >/dev/null
+[ "$(wc -l < "$OUT/canary-jetson.json")" -eq 1 ] || { echo "receipt appended instead of overwritten" >&2; exit 1; }
+[ "$(wc -l < "$OUT/canary-jetson.json.sha256")" -eq 1 ] || { echo "sha256 appended instead of overwritten" >&2; exit 1; }
 sha256sum -c "$OUT/canary-jetson.json.sha256" >/dev/null
 LOG1="$W/v1.log"
 SINGLE_OUT="$("${BE[@]}" FAKE_ARGV_LOG="$LOG1" FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/out1")"
@@ -355,7 +362,10 @@ fn nightly_verb_canary_workflow_wiring() {
     let job = wf
         .split("\n  verb-canary:\n")
         .nth(1)
-        .expect("verb-canary job block");
+        .expect("verb-canary job block")
+        .split("\n\n  serve-hub-canary:\n")
+        .next()
+        .expect("verb-canary ends before serve-hub-canary");
     let want_job = concat!(
         "    name: Nightly Verb Canary (CAN-02)\n",
         "    if: >-\n",
