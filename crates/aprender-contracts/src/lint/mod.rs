@@ -1061,7 +1061,7 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
         Vec::new(),
         &[],
         bundle,
-        config.no_cache,
+        true,
     ));
     report
 }

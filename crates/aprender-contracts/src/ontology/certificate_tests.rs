@@ -291,3 +291,30 @@ fn run_lint_populates_verdict_certificate() {
     assert_eq!(cert.cert_sha256.len(), 64);
     assert_eq!(cert.entity_id, cdir.display().to_string());
 }
+
+#[test]
+fn run_lint_warm_cache_hit_downgrades_verdict_certificate_to_unclean_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let cdir = dir.path().join("contracts");
+    std::fs::create_dir_all(&cdir).unwrap();
+    std::fs::write(
+        cdir.join("k-v1.yaml"),
+        "metadata:\n  version: \"1.0.0\"\n  description: \"k\"\n  kind: schema\n  references:\n    - \"Ref 2026\"\nequations:\n  f:\n    formula: \"y = x\"\nproof_obligations:\n  - type: invariant\n    property: \"y == x\"\nfalsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\n    if_fails: \"fail\"\n",
+    )
+    .unwrap();
+    let cfg = crate::lint::LintConfig::new(&cdir, None, 0.0);
+    let r1 = crate::lint::run_lint(&cfg);
+    let cert1 = r1.verdict_certificate.as_ref().unwrap();
+    assert!(cert1.clean, "cold run must be clean: {cert1:?}");
+    assert_eq!(
+        cert1.verdict, "Pass",
+        "cold run on valid contract must certify Pass: {r1:?}"
+    );
+    assert_eq!(cert1.strength, CertStrength::VerifiedStatic);
+    let r2 = crate::lint::run_lint(&cfg);
+    assert!(r2.cache_stats.hits > 0, "second run must hit cache");
+    let cert2 = r2.verdict_certificate.as_ref().unwrap();
+    assert!(!cert2.clean, "warm cache run must mark certificate unclean");
+    assert_eq!(cert2.verdict, "Unknown(UncleanCache)");
+    assert_eq!(cert2.strength, CertStrength::Declined);
+}
