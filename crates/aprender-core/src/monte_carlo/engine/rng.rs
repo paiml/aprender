@@ -29,6 +29,8 @@ use rand_chacha::ChaCha20Rng;
 pub struct MonteCarloRng {
     rng: ChaCha20Rng,
     seed: u64,
+    /// Cached second Box-Muller variate so each transform serves two draws.
+    spare_normal: Option<f64>,
 }
 
 impl MonteCarloRng {
@@ -38,6 +40,7 @@ impl MonteCarloRng {
         Self {
             rng: ChaCha20Rng::seed_from_u64(seed),
             seed,
+            spare_normal: None,
         }
     }
 
@@ -50,6 +53,7 @@ impl MonteCarloRng {
     /// Reset the RNG to its initial state
     pub fn reset(&mut self) {
         self.rng = ChaCha20Rng::seed_from_u64(self.seed);
+        self.spare_normal = None;
     }
 
     /// Generate a uniform random number in [0, 1)
@@ -64,16 +68,19 @@ impl MonteCarloRng {
 
     /// Generate a standard normal random variable (mean=0, std=1)
     ///
-    /// Uses the Box-Muller transform for efficiency.
+    /// Uses the Box-Muller transform, caching the second independent variate
+    /// so every pair of uniform draws serves two normal calls.
     pub fn standard_normal(&mut self) -> f64 {
-        // Box-Muller transform
-        let u1: f64 = self.rng.random();
+        if let Some(z) = self.spare_normal.take() {
+            return z;
+        }
+        // Box-Muller transform: two uniform -> two independent standard normals
+        let u1: f64 = self.rng.random::<f64>().max(1e-15_f64);
         let u2: f64 = self.rng.random();
-
-        // Avoid log(0)
-        let u1 = u1.max(1e-15_f64);
-
-        (-2.0_f64 * u1.ln()).sqrt() * (2.0_f64 * std::f64::consts::PI * u2).cos()
+        let r = (-2.0_f64 * u1.ln()).sqrt();
+        let (sin_t, cos_t) = (std::f64::consts::TAU * u2).sin_cos();
+        self.spare_normal = Some(r * sin_t);
+        r * cos_t
     }
 
     /// Generate a normal random variable with specified mean and std
@@ -258,6 +265,22 @@ mod tests {
 
         // Variance should be close to 1
         assert!((variance - 1.0).abs() < 0.1, "Variance = {variance}");
+    }
+
+    #[test]
+    fn test_standard_normal_reset_clears_spare() {
+        let mut rng = MonteCarloRng::new(42);
+        let z0 = rng.standard_normal();
+        let z1 = rng.standard_normal();
+        assert_ne!(z0, z1, "Box-Muller pair must yield distinct variates");
+
+        // Reset mid-pair (while spare_normal is populated) must discard the spare.
+        rng.reset();
+        let after_first = rng.standard_normal();
+        assert_eq!(after_first.to_bits(), z0.to_bits());
+        rng.reset();
+        assert_eq!(rng.standard_normal().to_bits(), z0.to_bits());
+        assert_eq!(rng.standard_normal().to_bits(), z1.to_bits());
     }
 
     #[test]
