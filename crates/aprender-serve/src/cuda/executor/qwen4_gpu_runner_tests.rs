@@ -576,7 +576,7 @@ fn qwen4_gpu_runner_qsa_multi_step_matches_cpu_and_resets_on_cuda() {
     );
 }
 
-fn build_e2e_qwen4_gguf(dir: &std::path::Path) -> std::path::PathBuf {
+fn build_e2e_qwen4_gguf(dir: &std::path::Path, q8_moe: bool) -> std::path::PathBuf {
     let (vocab, h, hc, lr) = (16usize, 64usize, 2usize, 8usize);
     let (nh, nkv, hd, idh, inh) = (4usize, 2usize, 32usize, 16usize, 2usize);
     let (nk, nv, dk, dv, ck) = (2usize, 8usize, 32usize, 32usize, 4usize);
@@ -693,21 +693,6 @@ fn build_e2e_qwen4_gguf(dir: &std::path::Path) -> std::path::PathBuf {
                 &fvec(h, il + 17, 0.03, 0.0),
             )
             .add_f32_tensor(
-                &p("ffn_gate_exps.weight"),
-                &[nx as u64, nf as u64, h as u64],
-                &fvec(nx * nf * h, il + 18, 0.03, 0.0),
-            )
-            .add_f32_tensor(
-                &p("ffn_up_exps.weight"),
-                &[nx as u64, nf as u64, h as u64],
-                &fvec(nx * nf * h, il + 19, 0.03, 0.0),
-            )
-            .add_f32_tensor(
-                &p("ffn_down_exps.weight"),
-                &[nx as u64, h as u64, nf as u64],
-                &fvec(nx * h * nf, il + 20, 0.03, 0.0),
-            )
-            .add_f32_tensor(
                 &p("ffn_gate_shexp.weight"),
                 &[nf as u64, h as u64],
                 &fvec(nf * h, il + 21, 0.03, 0.0),
@@ -716,12 +701,52 @@ fn build_e2e_qwen4_gguf(dir: &std::path::Path) -> std::path::PathBuf {
                 &p("ffn_up_shexp.weight"),
                 &[nf as u64, h as u64],
                 &fvec(nf * h, il + 22, 0.03, 0.0),
-            )
-            .add_f32_tensor(
-                &p("ffn_down_shexp.weight"),
-                &[h as u64, nf as u64],
-                &fvec(h * nf, il + 23, 0.03, 0.0),
             );
+        if q8_moe {
+            let (g_b, _) = make_q8_0_matrix(nx * nf, h, il + 18);
+            let (u_b, _) = make_q8_0_matrix(nx * nf, h, il + 19);
+            let (d_b, _) = make_q8_0_matrix(nx * h, nf, il + 20);
+            let (sd_b, _) = make_q8_0_matrix(h, nf, il + 23);
+            b = b
+                .add_q8_0_tensor(
+                    &p("ffn_gate_exps.weight"),
+                    &[nx as u64, nf as u64, h as u64],
+                    &g_b,
+                )
+                .add_q8_0_tensor(
+                    &p("ffn_up_exps.weight"),
+                    &[nx as u64, nf as u64, h as u64],
+                    &u_b,
+                )
+                .add_q8_0_tensor(
+                    &p("ffn_down_exps.weight"),
+                    &[nx as u64, h as u64, nf as u64],
+                    &d_b,
+                )
+                .add_q8_0_tensor(&p("ffn_down_shexp.weight"), &[h as u64, nf as u64], &sd_b);
+        } else {
+            b = b
+                .add_f32_tensor(
+                    &p("ffn_gate_exps.weight"),
+                    &[nx as u64, nf as u64, h as u64],
+                    &fvec(nx * nf * h, il + 18, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("ffn_up_exps.weight"),
+                    &[nx as u64, nf as u64, h as u64],
+                    &fvec(nx * nf * h, il + 19, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("ffn_down_exps.weight"),
+                    &[nx as u64, h as u64, nf as u64],
+                    &fvec(nx * h * nf, il + 20, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("ffn_down_shexp.weight"),
+                    &[h as u64, nf as u64],
+                    &fvec(h * nf, il + 23, 0.03, 0.0),
+                );
+        }
         if il == 0 {
             b = b
                 .add_f32_tensor(
@@ -805,7 +830,11 @@ fn build_e2e_qwen4_gguf(dir: &std::path::Path) -> std::path::PathBuf {
                 );
         }
     }
-    let path = dir.join("qwen4_e2e_qsa.gguf");
+    let path = dir.join(if q8_moe {
+        "qwen4_e2e_q8_moe.gguf"
+    } else {
+        "qwen4_e2e_qsa.gguf"
+    });
     fs::write(&path, b.build()).expect("write gguf");
     path
 }
@@ -818,7 +847,7 @@ fn qwen4_cpu_runner_open_32k_cuda_routes_qsa_to_gpu_and_matches_cpu_logits() {
     let _ctx = trueno_gpu::driver::CudaContext::new(0).expect("CUDA GPU required");
     let dir = Rm(std::env::temp_dir().join(format!("q4_e2e_qsa_{}", std::process::id())));
     fs::create_dir_all(&dir.0).expect("mkdir");
-    let path = build_e2e_qwen4_gguf(&dir.0);
+    let path = build_e2e_qwen4_gguf(&dir.0, false);
 
     // indexer.top_k (budget) in synthetic fixture is 4: max_ctx = 5 must fail closed.
     let err_budget = Qwen4CpuRunner::open_32k_cuda(&path, 5, 0)
@@ -844,6 +873,39 @@ fn qwen4_cpu_runner_open_32k_cuda_routes_qsa_to_gpu_and_matches_cpu_logits() {
             "step={step} tok={tok}: E2E logits max_err={max_err}"
         );
     }
-    assert_eq!(gpu.gpu_telemetry().expect("telemetry").qsa_gpu_steps, 3);
+    let t = gpu.gpu_telemetry().expect("telemetry");
+    assert_eq!(t.gdn_gpu_steps, 3);
+    assert_eq!(t.qsa_gpu_steps, 3);
+    assert_eq!(t.moe_gpu_steps, 0);
     gpu.reset_checked().expect("reset_checked");
+
+    // Q8_0 MoE fixture routes ALL three primitives (GDN + QSA + MoE) on GPU and matches CPU logits.
+    let q8_path = build_e2e_qwen4_gguf(&dir.0, true);
+    let mut cpu_q8 = Qwen4CpuRunner::open_32k(&q8_path, 4).expect("open cpu q8");
+    let mut gpu_q8 = Qwen4CpuRunner::open_32k_cuda(&q8_path, 4, 0).expect("open cuda q8");
+    for (step, tok) in [1u32, 3, 2].into_iter().enumerate() {
+        let lc = cpu_q8.forward_token(tok).expect("cpu q8 forward");
+        let lg = gpu_q8.forward_token(tok).expect("cuda q8 forward");
+        let max_err = lc
+            .iter()
+            .zip(&lg)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_err < 1e-4,
+            "q8 step={step} tok={tok}: E2E logits max_err={max_err}"
+        );
+    }
+    let tq8 = gpu_q8.gpu_telemetry().expect("q8 telemetry");
+    assert_eq!(tq8.gdn_gpu_steps, 3);
+    assert_eq!(tq8.qsa_gpu_steps, 3);
+    assert_eq!(tq8.moe_gpu_steps, 6);
+    // generate_greedy resets checked and matches CPU argmax token-for-token.
+    let g_cpu = cpu_q8
+        .generate_greedy(&[1, 3], 2, None)
+        .expect("cpu greedy");
+    let g_gpu = gpu_q8
+        .generate_greedy(&[1, 3], 2, None)
+        .expect("gpu greedy");
+    assert_eq!(g_gpu, g_cpu);
 }

@@ -71,6 +71,14 @@ impl Qwen4GpuRunner {
     }
     #[doc = "Validated Qwen4 model configuration."] #[must_use] pub fn config(&self) -> &Qwen4CpuModelConfig { &self.cfg }
     #[doc = "Uploaded device-resident weights."] #[must_use] pub fn weights(&self) -> &Qwen4ModelDeviceWeights { &self.weights }
+    /// Returns true when layer `il` has uniform Q8_0 or Q4_K MoE expert weights aligned for `step_moe_gpu`.
+    #[must_use] pub(crate) fn supports_moe_gpu(&self, il: usize) -> bool {
+        let Ok(blk) = select_layer(&self.weights.blocks, il, None) else { return false; };
+        let Ok((_, tags, _, _)) = moe_weight_ptrs(blk) else { return false; };
+        let (ne, nf) = (self.cfg.layer.attn.indexer.hidden, self.cfg.layer.expert_ffn);
+        let blk_sz = match tags[0] { 1 => 32usize, 2 => 256usize, _ => return false };
+        tags.iter().all(|&t| t == tags[0]) && ne > 0 && nf > 0 && ne % blk_sz == 0 && nf % blk_sz == 0
+    }
     /// Zero all persistent GPU GDN recurrent states and QSA KV caches.
     pub fn reset(&mut self) -> Result<(), GpuError> {
         let g = &self.cfg.layer.gdn;
