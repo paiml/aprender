@@ -31,8 +31,14 @@ pub(crate) fn select_moe_family<T>(dt: Qwen4WeightDtype, q8: impl FnOnce() -> T,
 pub(crate) fn moe_kernel_names(dt: Qwen4WeightDtype) -> Result<(&'static str, &'static str), String> { select_moe_family(dt, || ("qwen4_moe_indirect_gate_up_swiglu_q8_0", "qwen4_moe_indirect_down_shared_q8_0"), || ("qwen4_moe_indirect_gate_up_swiglu_q4k", "qwen4_moe_indirect_down_shared_q4k")) }
 #[rustfmt::skip]
 pub(crate) fn moe_gate_up_args<T>(px: T, pg: T, pu: T, pids: T, pmid: T) -> [T; 5] { [px, pg, pu, pids, pmid] }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[rustfmt::skip]
-pub(crate) fn lm_head_bf16_args<T>(pw: T, px: T, po: T) -> [T; 3] { [pw, px, po] }
+pub(crate) struct LmHeadDims { pub vocab: u32, pub hidden: u32 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[rustfmt::skip]
+pub(crate) struct LmHeadBf16Slots<T> { pub w_bf16: T, pub x_in: T, pub logits_out: T }
+#[rustfmt::skip]
+impl<T> LmHeadBf16Slots<T> { pub(crate) fn into_kernel_args(self) -> [T; 3] { [self.w_bf16, self.x_in, self.logits_out] } }
 #[rustfmt::skip]
 pub(crate) fn exec_step_and_read<T, E>(launch_sync: Result<(), E>, read: impl FnOnce() -> Result<T, E>, steps: &mut u64) -> Result<T, E> { launch_sync?; let out = read()?; *steps += 1; Ok(out) }
 #[rustfmt::skip]
@@ -111,8 +117,8 @@ pub(crate) fn supports_lm_head_gpu_for_reader(reader: &crate::gguf::qwen4_split_
     reader.locate("output.weight").is_some_and(|loc| supports_lm_head_gpu_spec(loc.qtype, &loc.dims, hidden))
 }
 #[rustfmt::skip]
-pub(crate) fn plan_lm_head_init(w_is_bf16: bool, dims: &[u64], hidden: usize) -> Option<(u32, u32)> {
-    (w_is_bf16 && supports_lm_head_gpu_spec(30, dims, hidden)).then(|| (dims[0] as u32, dims[1] as u32))
+pub(crate) fn plan_lm_head_init(w_is_bf16: bool, dims: &[u64], hidden: usize) -> Option<LmHeadDims> {
+    (w_is_bf16 && supports_lm_head_gpu_spec(30, dims, hidden)).then(|| LmHeadDims { vocab: dims[0] as u32, hidden: dims[1] as u32 })
 }
 #[rustfmt::skip]
 pub(crate) fn plan_lm_head_step(vocab: usize, hidden: usize, x_len: usize, w_is_bf16: bool, w_bytes: usize) -> Result<(u32, u32), String> {

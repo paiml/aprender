@@ -1,6 +1,6 @@
 //! Q4-CUDA-07b1 (#8079): Device-resident `Qwen4GpuRunner` (resident weights + GDN state + indirect MoE).
 #[rustfmt::skip]
-use {super::{qwen4_weights::{upload_qwen4_model, Qwen4ModelDeviceWeights, Qwen4WeightDtype}, CudaExecutor}, crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig, qwen4_gpu_plan::{build_qsa_rope_tables, checked_gdn_state_elems, dtype_tag_for, exec_step_and_read, gdn_f32_flags, lm_head_bf16_args, moe_gate_up_args, moe_kernel_names, plan_gdn_step, plan_lm_head_init, plan_lm_head_step, plan_moe_step, plan_qsa_init, plan_qsa_step, run_launch_then_sync, run_two_launches_then_sync, select_gdn_layer, select_layer, select_moe_family, select_qsa_layer, to_u32_dim}}, std::{ffi::c_void, path::Path}, trueno_gpu::{driver::{CudaModule, GpuBuffer, LaunchConfig}, kernels::{gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4Bf16GemvKernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel, Qwen4QsaGqaDecodeGateKernel, Qwen4QsaPrepKvAppendKernel}, GpuError}};
+use {super::{qwen4_weights::{upload_qwen4_model, Qwen4ModelDeviceWeights, Qwen4WeightDtype}, CudaExecutor}, crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig, qwen4_gpu_plan::{build_qsa_rope_tables, checked_gdn_state_elems, dtype_tag_for, exec_step_and_read, gdn_f32_flags, moe_gate_up_args, moe_kernel_names, plan_gdn_step, plan_lm_head_init, plan_lm_head_step, plan_moe_step, plan_qsa_init, plan_qsa_step, run_launch_then_sync, run_two_launches_then_sync, select_gdn_layer, select_layer, select_moe_family, select_qsa_layer, to_u32_dim, LmHeadBf16Slots}}, std::{ffi::c_void, path::Path}, trueno_gpu::{driver::{CudaModule, GpuBuffer, LaunchConfig}, kernels::{gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4Bf16GemvKernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel, Qwen4QsaGqaDecodeGateKernel, Qwen4QsaPrepKvAppendKernel}, GpuError}};
 /// Telemetry for device-resident `Qwen4GpuRunner` execution.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[rustfmt::skip]
@@ -69,8 +69,8 @@ impl Qwen4GpuRunner {
             qsa_kv.push(if is_rec { None } else { Some((GpuBuffer::from_host_device(&exec.context, &kv_zeros)?, GpuBuffer::from_host_device(&exec.context, &kv_zeros)?)) });
         }
         let lm_head_bf16 = match weights.globals.get("output.weight").and_then(|w| plan_lm_head_init(w.dtype == Qwen4WeightDtype::BF16, &w.dims, cfg.layer.attn.indexer.hidden)) {
-            Some((rows, cols)) => {
-                let k = Qwen4Bf16GemvKernel::new(rows, cols);
+            Some(d) => {
+                let k = Qwen4Bf16GemvKernel::new(d.vocab, d.hidden);
                 let m = CudaModule::from_ptx(&exec.context, &k.emit_ptx())?;
                 Some((k, m))
             }
@@ -150,7 +150,7 @@ impl Qwen4GpuRunner {
         let (k_lm, m_lm) = self.lm_head_bf16.as_mut().ok_or_else(|| bad("BF16 LM-head kernel not initialized"))?;
         let (dx, dout) = (GpuBuffer::from_host_device(&self.exec.context, x)?, GpuBuffer::<f32>::new_device(&self.exec.context, v_u as usize)?);
         let (mut pw, mut px, mut po) = (w.buf.as_ptr(), dx.as_ptr(), dout.as_ptr());
-        let mut args: [*mut c_void; 3] = lm_head_bf16_args((&mut pw as *mut u64).cast(), (&mut px as *mut u64).cast(), (&mut po as *mut u64).cast());
+        let mut args: [*mut c_void; 3] = LmHeadBf16Slots { w_bf16: (&mut pw as *mut u64).cast(), x_in: (&mut px as *mut u64).cast(), logits_out: (&mut po as *mut u64).cast() }.into_kernel_args();
         let lc = LaunchConfig { grid: k_lm.grid(), block: k_lm.block(), shared_mem: k_lm.shared_mem_bytes() };
         // SAFETY: Resident BF16 output.weight and input/output buffers were validated above; stream syncs unconditionally.
         let ls = run_launch_then_sync(|| unsafe { self.exec.stream.launch_kernel(m_lm, k_lm.name(), &lc, &mut args) }, || self.exec.stream.synchronize(), bad);

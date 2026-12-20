@@ -1,9 +1,9 @@
 use super::{
     build_qsa_rope_tables, checked_gdn_state_elems, combine_launch_sync_generic, dtype_tag_for,
-    gdn_f32_flags, lm_head_bf16_args, plan_gdn_step, plan_lm_head_init, plan_lm_head_step,
-    plan_moe_step, plan_qsa_init, plan_qsa_step, select_layer, select_qsa_layer,
-    supports_lm_head_gpu_for_reader, supports_lm_head_gpu_spec, supports_moe_gpu_for_reader,
-    supports_moe_gpu_qtypes, to_u32_dim, Qwen4WeightDtype,
+    gdn_f32_flags, plan_gdn_step, plan_lm_head_init, plan_lm_head_step, plan_moe_step,
+    plan_qsa_init, plan_qsa_step, select_layer, select_qsa_layer, supports_lm_head_gpu_for_reader,
+    supports_lm_head_gpu_spec, supports_moe_gpu_for_reader, supports_moe_gpu_qtypes, to_u32_dim,
+    LmHeadBf16Slots, LmHeadDims, Qwen4WeightDtype,
 };
 
 #[test]
@@ -939,10 +939,40 @@ fn supports_lm_head_gpu_and_plan_step_pin_all_boundaries() {
         &[1 << 20, (1 << 11) - 1],
         (1 << 11) - 1
     ));
-    assert_eq!(lm_head_bf16_args(10u64, 20, 30), [10, 20, 30]);
+    assert_eq!(
+        LmHeadBf16Slots {
+            w_bf16: 10u64,
+            x_in: 20,
+            logits_out: 30,
+        }
+        .into_kernel_args(),
+        [10, 20, 30]
+    );
+    // Pin emitted PTX .param declaration order in qwen4_lm_head_bf16.rs from default CI (no cuda feature).
+    let kernel_src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../aprender-gpu/src/kernels/fused/qwen4_lm_head_bf16.rs"),
+    )
+    .expect("read qwen4_lm_head_bf16.rs");
+    let p_w = kernel_src
+        .find(".param(PtxType::U64, \"w_bf16_ptr\")")
+        .expect("w_bf16_ptr param");
+    let p_x = kernel_src
+        .find(".param(PtxType::U64, \"x_ptr\")")
+        .expect("x_ptr param");
+    let p_o = kernel_src
+        .find(".param(PtxType::U64, \"out_ptr\")")
+        .expect("out_ptr param");
+    assert!(
+        p_w < p_x && p_x < p_o,
+        "qwen4_bf16_gemv .param order must match LmHeadBf16Slots [w_bf16, x_in, logits_out]"
+    );
     assert_eq!(
         plan_lm_head_init(true, &[248_320, 2048], 2048),
-        Some((248_320, 2048))
+        Some(LmHeadDims {
+            vocab: 248_320,
+            hidden: 2048,
+        })
     );
     assert_eq!(plan_lm_head_init(false, &[248_320, 2048], 2048), None);
     assert_eq!(plan_lm_head_init(true, &[248_320, 1024], 2048), None);
