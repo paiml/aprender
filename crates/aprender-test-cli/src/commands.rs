@@ -921,7 +921,7 @@ pub struct TestArgs {
 /// Arguments for the record command
 #[derive(Parser, Debug)]
 pub struct RecordArgs {
-    /// Test to record
+    /// Test name or target URL (when `--walkthrough` is set)
     pub test: String,
 
     /// Output format
@@ -939,6 +939,26 @@ pub struct RecordArgs {
     /// Recording quality (1-100)
     #[arg(long, default_value = "80")]
     pub quality: u8,
+
+    /// Node-free pure-Rust CDP stepped-frame walkthrough capture to MP4
+    #[arg(long)]
+    pub walkthrough: bool,
+
+    /// Walkthrough duration in seconds (used with `--walkthrough`)
+    #[arg(long, default_value = "60")]
+    pub duration: u32,
+
+    /// Viewport width in pixels (used with `--walkthrough`)
+    #[arg(long, default_value = "1920")]
+    pub width: u32,
+
+    /// Viewport height in pixels (used with `--walkthrough`)
+    #[arg(long, default_value = "1080")]
+    pub height: u32,
+
+    /// Optional JSON keyframe script (`[{"frame":0,"eval":"..."}]`) for `--walkthrough`
+    #[arg(long)]
+    pub script: Option<PathBuf>,
 }
 
 /// Recording output format
@@ -1892,6 +1912,11 @@ mod tests {
                 output: None,
                 fps: 10,
                 quality: 80,
+                walkthrough: false,
+                duration: 60,
+                width: 1920,
+                height: 1080,
+                script: None,
             };
             assert_eq!(args.test, "my_test");
             assert_eq!(args.fps, 10);
@@ -1905,6 +1930,11 @@ mod tests {
                 output: Some(PathBuf::from("out.png")),
                 fps: 30,
                 quality: 100,
+                walkthrough: true,
+                duration: 10,
+                width: 1280,
+                height: 720,
+                script: None,
             };
             let debug = format!("{args:?}");
             assert!(debug.contains("RecordArgs"));

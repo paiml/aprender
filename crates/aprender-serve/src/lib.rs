@@ -136,6 +136,8 @@ pub mod arch_requirements;
 /// - Latency breakdown (preprocessing, inference, postprocessing)
 /// - Quality gates (Jidoka: NaN check, confidence check)
 pub mod audit;
+#[cfg(test)]
+mod batched_fused_residual_rmsnorm_portable_tests;
 /// Benchmark harness for model runner comparison
 ///
 /// Implements the benchmark specification v1.1 with Toyota Way engineering principles:
@@ -242,6 +244,7 @@ pub mod fixtures;
 /// Per spec §3: Format Support Matrix - auto-detect from magic bytes.
 /// APR is first-class, GGUF and SafeTensors are backwards-compatible.
 pub mod format;
+pub mod fused_residual_rmsnorm_plan;
 #[cfg(test)]
 mod fusion_call_site_guard_3985;
 pub mod generate;

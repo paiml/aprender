@@ -1,0 +1,118 @@
+metadata:
+  kind: pattern
+  version: "1.0.0"
+  created: "2026-12-20"
+  updated: "2026-12-20"
+  author: PAIML Engineering
+  registry: false
+  references:
+    - "crates/aprender-present-scene3d/src/lib.rs — zero-dep no_std+alloc 3D scene core"
+    - "crates/aprender-present-core/src/lib.rs — re-export of aprender-present-scene3d"
+  description: >
+    Zero-dependency no_std+alloc 3D scene primitive contract for Presentar
+    (aprender-present-scene3d): inductive finite Camera3D projection, exact
+    deterministic ray-sphere picking with pick/render radius parity, bounds-safe
+    round-tripping PMATGR3D v1 binary codec, and total monotone RenderTier
+    fallback FSM.
+
+name: present-scene3d
+version: "1.0.0"
+scope: >
+  Camera3D, raycast_node, node_sphere_radius, encode_pmatgr3d, decode_pmatgr3d,
+  RenderTier, next_tier, LogRing, and WGSL/GLSL shaders in aprender-present-scene3d.
+status: active
+
+equations:
+  camera_projection_finite:
+    description: "Inductive finite-state invariant for Camera3D across orbit/pan/zoom/reset"
+    formula: "valid(cam) && aspect in [0.1, 10.0] && finite(p) ==> finite(view_proj(cam, aspect)) && (project(cam, p, w, h) == None || finite(project(cam, p, w, h)))"
+    domain: "Camera3D mutated only via orbit/pan/zoom/reset; any f32 inputs including NaN/Inf"
+    codomain: "[[f32; 4]; 4] and Option<[f32; 3]>"
+    invariants:
+      - "Non-finite inputs to orbit/pan/zoom are no-ops and preserve finite camera state"
+      - "pitch is clamped to [-1.45, 1.45] and distance is clamped to [0.6, 25.0]"
+
+  raycast_deterministic:
+    description: "Exact deterministic ray-sphere picking returning nearest hit"
+    formula: "raycast_node(cam, sx, sy, w, h, nodes, base_r) == nearest_hit_f64(cam, sx, sy, w, h, nodes, base_r)"
+    domain: "Valid Camera3D, finite screen coords, finite nodes, base_r >= 0"
+    codomain: "Option<usize> (index of nearest hit sphere ahead of near plane)"
+    invariants:
+      - "Handles equal-distance ties deterministically, spheres behind origin, zero radius, and zero ray direction"
+      - "Never panics on empty node slice or non-finite inputs"
+
+  pick_render_radius_parity:
+    description: "CPU raycast and GPU/Canvas2D shaders share identical node sphere radius formula"
+    formula: "node_sphere_radius(base, pr) == base * (0.75 + clamp(pr * 2.0, 0.0, 1.5))"
+    domain: "base >= 0.0, finite pr"
+    codomain: "f32 >= 0.0"
+    invariants:
+      - "Non-finite base or pagerank degrades safely to 0.0 radius"
+
+  pmatgr3d_bounds_safe:
+    description: "Bounds-checked PMATGR3D v1 decoder never panics or over-allocates on hostile input"
+    formula: "forall buf: &[u8], decode_pmatgr3d(buf) terminates without panic and caps Vec allocation by remaining bytes"
+    domain: "Arbitrary byte slice &[u8]"
+    codomain: "Result<Graph3dBin, CodecError>"
+    invariants:
+      - "Rejects truncated headers, bad magic/version, overflowing counts, out-of-range edges, invalid UTF-8, trailing bytes, and non-finite positions or pagerank"
+
+  pmatgr3d_roundtrip:
+    description: "Single shared PMATGR3D v1 encoder and decoder round-trip losslessly"
+    formula: "encode_pmatgr3d(g).and_then(|b| decode_pmatgr3d(&b)) == Ok(g)"
+    domain: "Any valid Graph3dBin with finite positions/pagerank and valid edge indices"
+    codomain: "Result<Graph3dBin, CodecError>"
+    invariants:
+      - "Little-endian v1 wire format matches 60-byte header + 32-byte NodeGpu + 8-byte EdgeGpu + UTF-8 string table"
+
+  render_tier_fallback:
+    description: "Total monotone render tier fallback FSM terminating at StaticSvg"
+    formula: "next_tier(t, failure) = (t', reason) with rank(t') <= rank(t), never upgrades, and terminates at StaticSvg"
+    domain: "(RenderTier, TierFailure)"
+    codomain: "(RenderTier, &'static str)"
+    invariants:
+      - "WebGpu -> WebGl2 -> Canvas2d -> StaticSvg; StaticSvg is absorbing"
+      - "Every downgrade emits a non-empty diagnostic reason string"
+
+proof_obligations:
+  - type: invariant
+    property: "Camera3D remains finite under arbitrary f32 sequences including NaN and Inf"
+    formal: "forall ops, finite(cam) ==> finite(apply(cam, ops))"
+  - type: invariant
+    property: "PMATGR3D v1 decode never panics on any truncated or mutated buffer"
+    formal: "forall buf, !panics(decode_pmatgr3d(buf))"
+  - type: invariant
+    property: "RenderTier fallback is strictly monotone and terminates at StaticSvg"
+    formal: "forall t f, rank(next_tier(t, f).0) <= rank(t) && next_tier(StaticSvg, f).0 == StaticSvg"
+
+falsification_tests:
+  - id: FALSIFY-PRESENT_SCENE3D-001
+    description: "Camera3D remains finite across orbit/pan/zoom/reset including NaN/Inf inputs"
+    test: "cargo test -p aprender-present-scene3d --lib camera::tests::camera_projection_finite_under_nan_inf"
+    prediction: "view_proj and project stay finite; NaN/Inf mutations are no-ops"
+    if_fails: "NaN/Inf JS events poison camera matrices and blank the canvas"
+  - id: FALSIFY-PRESENT_SCENE3D-002
+    description: "raycast_node matches f64 reference and is permutation-invariant on non-tied spheres"
+    test: "cargo test -p aprender-present-scene3d --lib raycast::tests::raycast_matches_f64_reference_and_ties"
+    prediction: "Selected node matches f64 reference across ties, behind-origin, and zero-radius edge cases"
+    if_fails: "Clicks select the wrong node or panic on degenerate geometry"
+  - id: FALSIFY-PRESENT_SCENE3D-003
+    description: "node_sphere_radius matches WGSL/GLSL/Canvas2D radius formula"
+    test: "cargo test -p aprender-present-scene3d --lib raycast::tests::pick_render_radius_parity"
+    prediction: "Exact match at pr = -1.0, 0.0, 0.5, 1.0, NaN"
+    if_fails: "Hit boxes drift from rendered spheres"
+  - id: FALSIFY-PRESENT_SCENE3D-004
+    description: "decode_pmatgr3d rejects every truncated prefix and single-byte mutation without panicking"
+    test: "cargo test -p aprender-present-scene3d --lib codec::tests::pmatgr3d_bounds_safe_prefixes_and_mutations"
+    prediction: "Every prefix < full length returns Err; corrupt magic/overflow/NaN return Err"
+    if_fails: "Untrusted graph binary panics WASM or triggers OOM allocation"
+  - id: FALSIFY-PRESENT_SCENE3D-005
+    description: "encode_pmatgr3d and decode_pmatgr3d round-trip losslessly"
+    test: "cargo test -p aprender-present-scene3d --lib codec::tests::pmatgr3d_roundtrip_exact"
+    prediction: "Decoded Graph3dBin equals input across empty, single-node, and multi-edge graphs"
+    if_fails: "Host encoder and WASM decoder disagree on wire layout"
+  - id: FALSIFY-PRESENT_SCENE3D-006
+    description: "next_tier is monotone, never upgrades, and terminates at StaticSvg"
+    test: "cargo test -p aprender-present-scene3d --lib tier::tests::render_tier_fallback_monotone_and_absorbing"
+    prediction: "WebGpu -> WebGl2 -> Canvas2d -> StaticSvg with non-empty reason on every downgrade"
+    if_fails: "Device loss loops infinitely or skips WebGL2 fallback"
