@@ -132,6 +132,48 @@ fn amd_arch_table_and_registry_dispatch_cover_all_arms_and_fail_closed() {
     let reg_err = check_rocm_backend("gfx1102", Err("bad registry".into()))
         .expect_err("registry error must fail closed with exit 14");
     assert_eq!(reg_err.exit_code_value(), 14);
+
+    // check_rocm_backend with Ok(&radv_only) (HIP unavailable, WGPU Ready) MUST fail closed exit 14
+    // (kills `explicit_rocm: true -> false` mutant in check_rocm_backend).
+    let rocm_no_hip = check_rocm_backend("gfx1010", Ok(&radv_only))
+        .expect_err("check_rocm_backend must never silently downgrade to RADV Vulkan");
+    assert_eq!(rocm_no_hip.exit_code_value(), 14);
+    assert_eq!(
+        check_rocm_backend("gfx1102", Ok(&both_ready)).expect("check_rocm_backend with Ready HIP"),
+        AmdDispatchRoute::RocmHipNative {
+            arch: AmdArch::Rdna3Gfx11,
+            wavefront_size: 32,
+            device_name: "RX 7700S".into(),
+        }
+    );
+
+    // Two Ready HIP / two Ready WGPU entries: first entry wins (kills `.find -> .last`).
+    let mut two_hip = both_ready.clone();
+    let mut second_hip = two_hip.entries[0].clone();
+    second_hip.device_index = Some(1);
+    second_hip.device_name = "Second HIP".into();
+    two_hip.entries.push(second_hip);
+    assert_eq!(
+        select_amd_dispatch_from_registry("gfx1102", &two_hip, true).expect("first hip"),
+        AmdDispatchRoute::RocmHipNative {
+            arch: AmdArch::Rdna3Gfx11,
+            wavefront_size: 32,
+            device_name: "RX 7700S".into(),
+        }
+    );
+    let mut two_wgpu = radv_only.clone();
+    let mut second_wgpu = two_wgpu.entries[1].clone();
+    second_wgpu.device_index = Some(1);
+    second_wgpu.device_name = "Second WGPU".into();
+    two_wgpu.entries.push(second_wgpu);
+    assert_eq!(
+        select_amd_dispatch_from_registry("gfx1010", &two_wgpu, false).expect("first wgpu"),
+        AmdDispatchRoute::RadvVulkanQuantized {
+            arch: AmdArch::Rdna1Gfx1010,
+            wavefront_size: 32,
+            device_name: "RADV NAVI10".into(),
+        }
+    );
 }
 
 #[test]
