@@ -196,17 +196,16 @@ fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
     assert!(emb_msg.contains("`apr rerank`"), "got: {emb_msg}");
 
     let emb_ok_gate = super::embed_gguf::run(&embed_path, &flags_empty).unwrap_err();
-    assert_ne!(
-        emb_ok_gate.exit_code_value(),
-        6,
-        "Embedding model must pass header gate (got: {emb_ok_gate})"
+    assert!(
+        matches!(emb_ok_gate, crate::error::CliError::ValidationFailed(_)),
+        "Embedding model must pass header gate and reach collect_texts ValidationFailed (got: {emb_ok_gate})"
     );
     assert!(
-        !emb_ok_gate.to_string().contains("NOT_SUPPORTED"),
+        emb_ok_gate.to_string().contains("at least one --text"),
         "got: {emb_ok_gate}"
     );
 
-    // 6. refuse_gguf_path Err(reason) arm (causal contradiction on embedding arch).
+    // 6. refuse_gguf_path AND embed_gguf::run Err(reason) arm (causal contradiction on embedding arch).
     let contra_path = dir.path().join("contradiction.gguf");
     std::fs::write(&contra_path, minimal_gguf("gemma-embedding2", Some(true)))
         .expect("write contra");
@@ -215,6 +214,22 @@ fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
     assert!(
         contra_err.to_string().contains("attention.causal = true"),
         "got: {contra_err}"
+    );
+    let embed_contra_err = super::embed_gguf::run(&contra_path, &flags_empty).unwrap_err();
+    assert!(
+        matches!(embed_contra_err, crate::error::CliError::ModelLoadFailed(_)),
+        "got: {embed_contra_err}"
+    );
+    assert_eq!(
+        embed_contra_err.exit_code_value(),
+        6,
+        "got: {embed_contra_err}"
+    );
+    assert!(
+        embed_contra_err
+            .to_string()
+            .contains("attention.causal = true"),
+        "got: {embed_contra_err}"
     );
 }
 
