@@ -538,4 +538,62 @@ async fn qwen4_serve_sse_streaming_honest_model_id_and_prometheus_metrics() {
         parse_gauge("realizar_tpot_seconds") > 0.0,
         "tpot must be > 0: {prom}"
     );
+
+    // 6. Fresh router: stream:true ONLY must record TTFT, TPOT, and request/token counters
+    let app_sse = build_qwen4_router(&path, &cfg).expect("fresh sse-only router");
+    let sse_only = app_sse
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({"prompt": long_prompt, "max_tokens": 3, "stream": true})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sse_only.status(), StatusCode::OK);
+    let m_sse = app_sse
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let prom_sse = String::from_utf8(
+        to_bytes(m_sse.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(prom_sse.contains("realizar_requests_total 1"), "{prom_sse}");
+    assert!(
+        prom_sse.contains("realizar_requests_successful 1"),
+        "{prom_sse}"
+    );
+    assert!(
+        prom_sse.contains("realizar_tokens_generated 3"),
+        "{prom_sse}"
+    );
+    let sse_ttft = parse_g(&prom_sse, "realizar_ttft_seconds");
+    let sse_tpot = parse_g(&prom_sse, "realizar_tpot_seconds");
+    assert!(
+        sse_ttft > 0.0,
+        "stream:true must record ttft > 0: {prom_sse}"
+    );
+    assert!(
+        sse_tpot > 0.0,
+        "stream:true must record tpot > 0: {prom_sse}"
+    );
+    assert!(
+        sse_ttft > sse_tpot * 2.0,
+        "stream:true ttft ({sse_ttft}) must exceed 2x tpot ({sse_tpot})"
+    );
 }
