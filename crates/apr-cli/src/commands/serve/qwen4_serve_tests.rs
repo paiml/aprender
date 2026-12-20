@@ -301,8 +301,9 @@ async fn qwen4_serve_sse_streaming_honest_model_id_and_prometheus_metrics() {
     assert_eq!(h_json["architecture"], "qwen4exp");
     assert_eq!(h_json["model"], "tiny-qwen4-serve");
 
-    // 2. Non-streaming /v1/chat/completions
-    let ns_body = serde_json::json!({"messages": [{"role": "user", "content": "2+2"}], "max_tokens": 2, "stream": false});
+    // 2. Non-streaming /v1/chat/completions with ~19-token prompt & max_tokens=3 so ttft (~19x) >> tpot (1x)
+    let long_prompt = "2+2+2+2+2+2+2+2+2+2";
+    let ns_body = serde_json::json!({"messages": [{"role": "user", "content": long_prompt}], "max_tokens": 3, "stream": false});
     let ns_resp = app
         .clone()
         .oneshot(
@@ -323,8 +324,8 @@ async fn qwen4_serve_sse_streaming_honest_model_id_and_prometheus_metrics() {
         .as_str()
         .unwrap()
         .to_string();
-    assert_eq!(ns_json["usage"]["completion_tokens"], 2);
-    assert!(ns_json["usage"]["prompt_tokens"].as_u64().unwrap() >= 1);
+    assert_eq!(ns_json["usage"]["completion_tokens"], 3);
+    assert!(ns_json["usage"]["prompt_tokens"].as_u64().unwrap() >= 10);
     let ns_prefill_ms = ns_json["timings"]["prefill_ms"].as_f64().unwrap();
     let ns_decode_ms = ns_json["timings"]["decode_ms"].as_f64().unwrap();
     assert!(ns_prefill_ms > 0.0 && ns_decode_ms > 0.0);
@@ -356,20 +357,44 @@ async fn qwen4_serve_sse_streaming_honest_model_id_and_prometheus_metrics() {
     };
     let ttft1 = parse_g(&prom1, "realizar_ttft_seconds");
     let tpot1 = parse_g(&prom1, "realizar_tpot_seconds");
+    let exp_ttft = ns_prefill_ms / 1000.0;
+    let exp_tpot = (ns_decode_ms / 2.0) / 1000.0; // max_tokens=3 => decode_tokens=2
     assert!(
-        (ttft1 - ns_prefill_ms / 1000.0).abs() < 1e-5,
-        "ttft gauge {ttft1} != prefill_ms/1000 ({})",
-        ns_prefill_ms / 1000.0
+        exp_ttft > exp_tpot * 2.0,
+        "prefill ({exp_ttft}s) must exceed 2x tpot ({exp_tpot}s) so gauges are distinguishable"
     );
     assert!(
-        (tpot1 - ns_decode_ms / 1000.0).abs() < 1e-5,
-        "tpot gauge {tpot1} != decode_ms/1000 ({})",
-        ns_decode_ms / 1000.0
+        (ttft1 - exp_ttft).abs() < 1e-5,
+        "ttft gauge {ttft1} != prefill_ms/1000 ({exp_ttft})"
     );
+    assert!(
+        (tpot1 - exp_tpot).abs() < 1e-5,
+        "tpot gauge {tpot1} != decode_ms/2/1000 ({exp_tpot})"
+    );
+    assert!((ttft1 - exp_tpot).abs() > 1e-5, "ttft must not match tpot");
+    assert!((tpot1 - exp_ttft).abs() > 1e-5, "tpot must not match ttft");
+
+    // 2b. Non-streaming custom model echo (kills swapping model -> st.model_id on non-stream JSON)
+    let c_body = serde_json::json!({"model": "custom-q4", "prompt": "2+2", "max_tokens": 1, "stream": false});
+    let c_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(c_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(c_resp.status(), StatusCode::OK);
+    let c_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(c_resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(c_json["model"], "custom-q4");
 
     // 3. Streaming /v1/chat/completions (stream: true) with custom model ID
-    let s_body =
-        serde_json::json!({"model": "custom-q4", "prompt": "2+2", "max_tokens": 2, "stream": true});
+    let s_body = serde_json::json!({"model": "custom-q4", "prompt": long_prompt, "max_tokens": 3, "stream": true});
     let s_resp = app
         .clone()
         .oneshot(
@@ -411,7 +436,7 @@ async fn qwen4_serve_sse_streaming_honest_model_id_and_prometheus_metrics() {
         }
         if chunk["choices"][0]["finish_reason"] == "stop" {
             saw_stop = true;
-            assert_eq!(chunk["usage"]["completion_tokens"], 2);
+            assert_eq!(chunk["usage"]["completion_tokens"], 3);
         }
     }
     assert!(
@@ -466,10 +491,10 @@ async fn qwen4_serve_sse_streaming_honest_model_id_and_prometheus_metrics() {
             .to_vec(),
     )
     .unwrap();
-    assert!(prom.contains("realizar_requests_total 3"), "{prom}");
-    assert!(prom.contains("realizar_requests_successful 2"), "{prom}");
+    assert!(prom.contains("realizar_requests_total 4"), "{prom}");
+    assert!(prom.contains("realizar_requests_successful 3"), "{prom}");
     assert!(prom.contains("realizar_requests_failed 1"), "{prom}");
-    assert!(prom.contains("realizar_tokens_generated 4"), "{prom}");
+    assert!(prom.contains("realizar_tokens_generated 7"), "{prom}");
     let parse_gauge = |name: &str| -> f64 {
         prom.lines()
             .find_map(|l| l.strip_prefix(&format!("{name} ")))
