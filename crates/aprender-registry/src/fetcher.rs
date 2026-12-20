@@ -410,13 +410,14 @@ impl ModelFetcher {
         }
         // aprender#7481: a download recorded under its repo name (`org/repo`) is removed by that name.
         let name = model_ref.trim_start_matches("hf://");
-        let versions: Vec<String> = self
+        let mut versions: Vec<String> = self
             .cache
             .list()
             .into_iter()
             .filter(|e| e.name == name)
             .map(|e| e.version.clone())
             .collect();
+        versions.sort();
         let removed: Vec<CacheEntry> =
             versions.iter().filter_map(|v| self.cache.remove(name, v)).collect();
         if !removed.is_empty() {
@@ -424,6 +425,24 @@ impl ModelFetcher {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    fn rollback_after_unlink_err(
+        &mut self,
+        rest: Vec<CacheEntry>,
+        path: &Path,
+        err: std::io::Error,
+    ) -> PachaError {
+        for entry in rest {
+            self.cache.insert(entry);
+        }
+        match self.save_manifest_checked() {
+            Ok(()) => err.into(),
+            Err(rb) => PachaError::Io(std::io::Error::other(format!(
+                "remove {} failed ({err}); manifest rollback also failed ({rb})",
+                path.display()
+            ))),
+        }
     }
 
     fn commit_removals(&mut self, removed: Vec<CacheEntry>) -> Result<()> {
@@ -436,11 +455,9 @@ impl ModelFetcher {
         for (i, entry) in removed.iter().enumerate() {
             if entry.path.symlink_metadata().is_ok() {
                 if let Err(e) = std::fs::remove_file(&entry.path) {
-                    for rest in removed.into_iter().skip(i) {
-                        self.cache.insert(rest);
-                    }
-                    let _ = self.save_manifest_checked();
-                    return Err(e.into());
+                    let failed_path = entry.path.clone();
+                    let rest: Vec<CacheEntry> = removed.into_iter().skip(i).collect();
+                    return Err(self.rollback_after_unlink_err(rest, &failed_path, e));
                 }
             }
         }
@@ -1004,3 +1021,7 @@ mod tests {
         assert_eq!(parsed.auto_pull, config.auto_pull);
     }
 }
+
+#[cfg(test)]
+#[path = "fetcher_remove_tests.rs"]
+mod fetcher_remove_tests;

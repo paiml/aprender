@@ -374,11 +374,73 @@ fn name_wide_and_path_remove_roll_back_manifest_on_save_or_unlink_failure() {
         f2.remove_file_and_record(&dir_target).is_err(),
         "remove_file_and_record must propagate unlink error"
     );
-    let after_path_err = ModelFetcher::with_cache_dir(cache, FetchConfig::default())
+    let after_path_err = ModelFetcher::with_cache_dir(cache.clone(), FetchConfig::default())
         .expect("reopen after path unlink err")
         .list();
     assert!(
         after_path_err.iter().any(|m| m.name == "org/nw_dir"),
         "manifest record must be rolled back on path unlink failure: {after_path_err:?}"
+    );
+
+    // 4. 2-file `skip(i)` mutant killer: `01_ok.gguf` unlinks cleanly at i=0, `02_dir.gguf` fails at i=1.
+    // `skip(1)` must re-insert ONLY `02_dir.gguf` (NOT already-deleted `01_ok.gguf`!).
+    let p_first = cache.join("01_ok.gguf");
+    let p_second_dir = cache.join("02_dir.gguf");
+    std::fs::write(&p_first, b"first-ok").expect("write 01_ok");
+    std::fs::create_dir(&p_second_dir).expect("mkdir 02_dir");
+    let mut f3 =
+        ModelFetcher::with_cache_dir(cache.clone(), FetchConfig::default()).expect("open3");
+    f3.record_model("org/two_fail", &p_first)
+        .expect("record 01_ok");
+    f3.record_model("org/two_fail", &p_second_dir)
+        .expect("record 02_dir");
+    assert!(
+        f3.remove("org/two_fail").is_err(),
+        "2nd entry unlink failure must return Err"
+    );
+    assert!(!p_first.exists(), "1st file was unlinked before 2nd failed");
+    assert!(p_second_dir.exists(), "2nd dir must still exist");
+    let after_two = ModelFetcher::with_cache_dir(cache.clone(), FetchConfig::default())
+        .expect("reopen after 2-file partial failure")
+        .list();
+    assert!(
+        !after_two.iter().any(|m| m.path == p_first),
+        "already-unlinked 1st file must NOT be re-inserted (kills skip(i) -> skip(0)): {after_two:?}"
+    );
+    assert!(
+        after_two
+            .iter()
+            .any(|m| m.name == "org/two_fail" && m.path == p_second_dir),
+        "failed 2nd entry MUST be rolled back into manifest: {after_two:?}"
+    );
+
+    // 5. Explicit-file ref whose manifest record is keyed by cache-key ("1.0") is cleaned by path.
+    let explicit_uri = "hf://org/ck/explicit.gguf";
+    let p_ck = cache.join(format!("{}.gguf", cache_stem_for_ref(explicit_uri)));
+    std::fs::write(&p_ck, b"ck-explicit").expect("write ck explicit");
+    let mut manifest_entries: Vec<pacha::cache::CacheEntry> = serde_json::from_str(
+        &std::fs::read_to_string(cache.join("manifest.json")).expect("read manifest"),
+    )
+    .expect("parse manifest");
+    manifest_entries.push(pacha::cache::CacheEntry::new(
+        "hf_org_ck_explicit.gguf",
+        "1.0",
+        11,
+        String::new(),
+        p_ck.clone(),
+    ));
+    std::fs::write(
+        cache.join("manifest.json"),
+        serde_json::to_string_pretty(&manifest_entries).expect("json"),
+    )
+    .expect("write manifest");
+    remove_in_cache_dir(&cache, explicit_uri, true).expect("rm explicit cache-key entry");
+    assert!(!p_ck.exists(), "explicit cache-key file must be deleted");
+    let after_ck = ModelFetcher::with_cache_dir(cache, FetchConfig::default())
+        .expect("reopen after explicit ck rm")
+        .list();
+    assert!(
+        !after_ck.iter().any(|m| m.path == p_ck),
+        "explicit cache-key record must be dropped by remove_file_and_record: {after_ck:?}"
     );
 }
