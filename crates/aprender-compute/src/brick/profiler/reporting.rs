@@ -168,11 +168,22 @@ impl BrickProfiler {
             ));
         }
 
+        let (span_ring_len, span_ring_dropped, span_ring_last_ts_ns) = match self.span_ring() {
+            Some(ring) if !ring.is_empty() => {
+                (ring.len(), ring.dropped(), ring.iter().last().map_or(0, |s| s.ts_ns))
+            }
+            Some(ring) => (0, ring.dropped(), 0),
+            None => (0, 0, 0),
+        };
+
         format!(
-            r#"{{"total_tokens":{},"total_ns":{},"total_throughput":{:.1},"bricks":[{}]}}"#,
+            r#"{{"total_tokens":{},"total_ns":{},"total_throughput":{:.1},"span_ring_len":{},"span_ring_dropped":{},"span_ring_last_ts_ns":{},"bricks":[{}]}}"#,
             self.total_tokens,
             self.total_ns,
             self.total_throughput(),
+            span_ring_len,
+            span_ring_dropped,
+            span_ring_last_ts_ns,
             bricks.join(",")
         )
     }

@@ -212,5 +212,8 @@ impl BrickProfiler {
         self.pending.clear();
         self.total_tokens = 0;
         self.total_ns = 0;
+        if let Some(ring) = &mut self.span_ring {
+            ring.clear();
+        }
     }
 }
