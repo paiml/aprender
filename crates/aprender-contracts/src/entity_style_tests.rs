@@ -121,6 +121,10 @@ fn pv_ent_02a_rejects_vacuous_and_placeholder_values() {
             "required section `equations` is empty/null (YAML theater forbidden)",
         ),
         (
+            "equations:\n  f: \"replace with\"\n",
+            "required section `equations` contains placeholder text (YAML theater forbidden)",
+        ),
+        (
             "equations:\n  f: \"replace with real formula\"\n",
             "required section `equations` contains placeholder text (YAML theater forbidden)",
         ),
@@ -129,11 +133,23 @@ fn pv_ent_02a_rejects_vacuous_and_placeholder_values() {
             "required section `equations` contains placeholder text (YAML theater forbidden)",
         ),
         (
+            "equations:\n  f: \"y = x replace with\"\n",
+            "required section `equations` contains placeholder text (YAML theater forbidden)",
+        ),
+        (
             "equations:\n  f: \"REPLACE WITH x\"\n",
             "required section `equations` contains placeholder text (YAML theater forbidden)",
         ),
         (
             "equations:\n  a:\n    b: \"<placeholder>\"\n",
+            "required section `equations` contains placeholder text (YAML theater forbidden)",
+        ),
+        (
+            "equations:\n  f: \"<placeholder> x\"\n",
+            "required section `equations` contains placeholder text (YAML theater forbidden)",
+        ),
+        (
+            "equations:\n  f: \"a <placeholder> b\"\n",
             "required section `equations` contains placeholder text (YAML theater forbidden)",
         ),
         (
@@ -183,9 +199,14 @@ fn pv_ent_02a_rejects_vacuous_and_placeholder_values() {
         "equations:\n  f: \"todo list\"\n",
         "equations:\n  f: \"fix the todo\"\n",
         "equations:\n  f: \"ok todo ok\"\n",
+        "equations:\n  f: \"todos\"\n",
+        "equations:\n  f: \"atodo\"\n",
         "equations:\n  f: \"y = x placeholder\"\n",
         "equations:\n  f: \"y = x <placeholder\"\n",
         "equations:\n  f: \"y = x placeholder>\"\n",
+        "equations:\n  f: \"replace\"\n",
+        "equations:\n  f: \"with\"\n",
+        "equations:\n  f: \"replace_with\"\n",
         "equations:\n  f: \"replace the old model\"\n",
         "equations: 42\n",
         "equations: true\n",
