@@ -1853,6 +1853,25 @@ fn iq2s_grid_ptx_words() -> String {
     table
 }
 
+/// Threads per block (4 warps) for `iq3_xxs_gemv_warp_reduce`.
+pub const IQ3_XXS_GEMV_BLOCK_THREADS: u32 = 128;
+
+/// Validate pointer non-null and alignment for `iq3_xxs_gemv_warp_reduce`
+/// (`w_ptr` non-null & 2B for `ld.global.u16`, `x_ptr` non-null & 16B for `ld.global.v4.f32`).
+pub fn validate_iq3_xxs_gemv_alignment(weight_ptr: u64, input_ptr: u64) -> Result<(), String> {
+    if weight_ptr == 0 || !weight_ptr.is_multiple_of(2) {
+        return Err(format!(
+            "iq3_xxs_gemv_into: w_ptr 0x{weight_ptr:x} null or not 2B aligned"
+        ));
+    }
+    if input_ptr == 0 || !input_ptr.is_multiple_of(16) {
+        return Err(format!(
+            "iq3_xxs_gemv_into: x_ptr 0x{input_ptr:x} null or not 16B aligned"
+        ));
+    }
+    Ok(())
+}
+
 /// #3963: IQ3_XXS (GGML type 18) GEMV, row-major.
 ///
 /// 256 elements in 98 bytes: an f16 `d`, 64 one-byte grid indices, then eight
@@ -1874,6 +1893,10 @@ fn iq2s_grid_ptx_words() -> String {
 /// As with IQ2_XXS: the codebook and sign tables are EMITTED from the Rust
 /// constants, and the scale/sign word at block offset 66 + 4*ib (2 mod 4) is
 /// read as two u16 loads, never a misaligned u32.
+///
+/// 4-warp coalesced IQ3_XXS GEMV: shared `s_grid[256]` + `s_ksigns[128]` LUTs,
+/// `ld.global.u16` `qs`, `ld.global.v4.f32` `x` loads, factored `db`, and 4-warp reduction.
+/// ALIGNMENT: requires 2-byte aligned `w_ptr` (`98 % 2 == 0`) and 16-byte aligned `x_ptr`.
 fn generate_iq3_xxs_gemv_ptx(k: u32, n: u32) -> String {
     let _ = (k, n);
     let grid = crate::quantize::iq_grids::IQ3XXS_GRID
@@ -1893,16 +1916,13 @@ fn generate_iq3_xxs_gemv_ptx(k: u32, n: u32) -> String {
 .target sm_70
 .address_size 64
 
-// IQ3XXS_GRID: 256 packed 4-magnitude entries. GENERATED from
-// quantize::iq_grids::IQ3XXS_GRID when this PTX is built, never hand-copied.
+// IQ3XXS_GRID: 256 packed 4-magnitude entries (GENERATED from quantize::iq_grids::IQ3XXS_GRID).
 .global .align 4 .u32 iq3xxs_grid_g[256] = {",
     );
     ptx.push_str(&grid);
     ptx.push_str(
-        r"};
-
-// KSIGNS_IQ2XS: 128 sign bytes. GENERATED from quantize::iq_grids::KSIGNS_IQ2XS.
-.global .align 1 .u8 iq3xxs_ksigns_g[128] = {",
+        "};\n// KSIGNS_IQ2XS: 128 sign bytes (GENERATED from quantize::iq_grids::KSIGNS_IQ2XS).\n\
+         .global .align 1 .u8 iq3xxs_ksigns_g[128] = {",
     );
     ptx.push_str(&signs);
     ptx.push_str(
@@ -1916,15 +1936,17 @@ fn generate_iq3_xxs_gemv_ptx(k: u32, n: u32) -> String {
     .param .u32 n_dim
 )
 {
-    .reg .u32 %r<48>;
-    .reg .u64 %rd<32>;
-    .reg .f32 %f<24>;
-    .reg .b16 %h<4>;
+    .shared .align 4 .u32 s_grid[256];
+    .shared .align 4 .u8 s_ksigns[128];
+    .shared .align 4 .f32 s_warp[4];
+    .reg .u32 %r<34>;
+    .reg .u64 %rd<18>;
+    .reg .f32 %f<20>;
+    .reg .b16 %h<2>;
     .reg .pred %p<12>;
 
     mov.u32 %r0, %tid.x;
     mov.u32 %r1, %ctaid.x;
-
     ld.param.u32 %r2, [n_dim];
     ld.param.u32 %r3, [k_dim];
     ld.param.u64 %rd0, [y_ptr];
@@ -1934,49 +1956,58 @@ fn generate_iq3_xxs_gemv_ptx(k: u32, n: u32) -> String {
     setp.ge.u32 %p0, %r1, %r2;
     @%p0 bra $L_x3_exit;
 
-    mov.f32 %f0, 0f00000000;
+    mov.u64 %rd10, s_grid;
+    mov.u64 %rd15, s_ksigns;
+    mov.u64 %rd11, iq3xxs_grid_g;
+    mul.wide.u32 %rd12, %r0, 4;
+    add.u64 %rd11, %rd11, %rd12;
+    add.u64 %rd13, %rd10, %rd12;
+    ld.global.u32 %r4, [%rd11];
+    st.shared.u32 [%rd13], %r4;
+    ld.global.u32 %r4, [%rd11+512];
+    st.shared.u32 [%rd13+512], %r4;
+    mov.u64 %rd11, iq3xxs_ksigns_g;
+    cvt.u64.u32 %rd12, %r0;
+    add.u64 %rd11, %rd11, %rd12;
+    add.u64 %rd13, %rd15, %rd12;
+    ld.global.u8 %r4, [%rd11];
+    st.shared.u8 [%rd13], %r4;
+    bar.sync 0;
 
-    // nb = ceil(k_dim / 256)
     add.u32 %r4, %r3, 255;
     shr.u32 %r4, %r4, 8;
-
-    // row_base = w_ptr + ctaid * nb * 98
+    shr.u32 %r28, %r3, 8;
     mul.lo.u32 %r5, %r4, 98;
     mul.wide.u32 %rd3, %r1, %r5;
     add.u64 %rd3, %rd1, %rd3;
 
-    // ib = tid >> 2   (0..8),  l = tid & 3   (0..4)
-    shr.u32 %r6, %r0, 2;
-    and.b32 %r7, %r0, 3;
-
-    mov.u64 %rd10, iq3xxs_grid_g;
-    mov.u64 %rd15, iq3xxs_ksigns_g;
-
-    // this lane's scale/sign word offset: 66 + 4*ib
+    shr.u32 %r29, %r0, 5;
+    and.b32 %r30, %r0, 31;
+    shr.u32 %r6, %r30, 2;
+    and.b32 %r7, %r30, 3;
     shl.b32 %r9, %r6, 2;
     add.u32 %r9, %r9, 66;
-    // this lane's grid-index pair offset: 2 + 8*ib + 2*l
     shl.b32 %r16, %r6, 3;
     shl.b32 %r19, %r7, 1;
     add.u32 %r16, %r16, %r19;
     add.u32 %r16, %r16, 2;
-    // this lane's sign-code shift: 7*l
     mul.lo.u32 %r10, %r7, 7;
+    shl.b32 %r27, %r6, 5;
+    shl.b32 %r31, %r7, 3;
+    add.u32 %r27, %r27, %r31;
 
-    mov.u32 %r8, 0;                      // blk
+    mov.f32 %f0, 0f00000000;
+    mov.u32 %r8, %r29;
 
 $L_x3_blk:
     setp.ge.u32 %p1, %r8, %r4;
     @%p1 bra $L_x3_blk_end;
 
     mul.wide.u32 %rd4, %r8, 98;
-    add.u64 %rd4, %rd3, %rd4;            // block base
-
-    // d (f16 at +0)
+    add.u64 %rd4, %rd3, %rd4;
     ld.global.b16 %h0, [%rd4];
     cvt.f32.f16 %f1, %h0;
 
-    // aux = u16[+66+4ib] | u16[+68+4ib] << 16   (2-byte aligned only)
     cvt.u64.u32 %rd5, %r9;
     add.u64 %rd5, %rd4, %rd5;
     ld.global.u16 %r12, [%rd5];
@@ -1984,111 +2015,126 @@ $L_x3_blk:
     shl.b32 %r13, %r13, 16;
     or.b32 %r12, %r12, %r13;
 
-    // db = d * (0.5 + (aux >> 28)) * 0.5
     shr.u32 %r14, %r12, 28;
     cvt.rn.f32.u32 %f2, %r14;
-    add.f32 %f2, %f2, 0f3F000000;        // +0.5
-    mul.f32 %f2, %f2, 0f3F000000;        // *0.5 (exact: a power of two)
-    mul.f32 %f3, %f1, %f2;               // db
+    add.f32 %f2, %f2, 0f3F000000;
+    mul.f32 %f2, %f2, 0f3F000000;
+    mul.f32 %f3, %f1, %f2;
 
-    // sign byte = ksigns[(aux >> 7l) & 127]
     shr.u32 %r15, %r12, %r10;
     and.b32 %r15, %r15, 127;
     cvt.u64.u32 %rd7, %r15;
     add.u64 %rd7, %rd15, %rd7;
-    ld.global.u8 %r25, [%rd7];
+    ld.shared.u8 %r25, [%rd7];
 
-    // grid indices qs[8ib+2l], qs[8ib+2l+1]
     cvt.u64.u32 %rd6, %r16;
     add.u64 %rd6, %rd4, %rd6;
-    ld.global.u8 %r17, [%rd6];
-    ld.global.u8 %r18, [%rd6+1];
+    ld.global.u16 %r17, [%rd6];
+    shr.u32 %r18, %r17, 8;
+    and.b32 %r17, %r17, 255;
 
-    // g1 = grid[i1] (columns j), g2 = grid[i2] (columns j+4)
     mul.wide.u32 %rd8, %r17, 4;
     add.u64 %rd8, %rd10, %rd8;
-    ld.global.u32 %r22, [%rd8];
+    ld.shared.u32 %r22, [%rd8];
     mul.wide.u32 %rd9, %r18, 4;
     add.u64 %rd9, %rd10, %rd9;
-    ld.global.u32 %r23, [%rd9];
+    ld.shared.u32 %r23, [%rd9];
 
-    // col0 = blk*256 + 32*ib + 8*l
     shl.b32 %r26, %r8, 8;
-    shl.b32 %r27, %r6, 5;
     add.u32 %r26, %r26, %r27;
-    shl.b32 %r28, %r7, 3;
-    add.u32 %r26, %r26, %r28;
-
-    mov.u32 %r29, 0;                     // j = 0..4
-
-$L_x3_j:
-    setp.ge.u32 %p2, %r29, 4;
-    @%p2 bra $L_x3_j_end;
-
-    shl.b32 %r30, %r29, 3;               // 8*j
-    shr.u32 %r31, %r22, %r30;
-    and.b32 %r31, %r31, 255;             // m1
-    shr.u32 %r32, %r23, %r30;
-    and.b32 %r32, %r32, 255;             // m2
-
-    // s1 = bit j of the sign byte, s2 = bit j+4
-    shr.u32 %r33, %r25, %r29;
-    and.b32 %r33, %r33, 1;
-    add.u32 %r34, %r29, 4;
-    shr.u32 %r35, %r25, %r34;
-    and.b32 %r35, %r35, 1;
-
-    cvt.rn.f32.u32 %f4, %r31;
-    mul.f32 %f4, %f4, %f3;
-    setp.ne.u32 %p3, %r33, 0;
-    @%p3 neg.f32 %f4, %f4;
-
-    cvt.rn.f32.u32 %f5, %r32;
-    mul.f32 %f5, %f5, %f3;
-    setp.ne.u32 %p4, %r35, 0;
-    @%p4 neg.f32 %f5, %f5;
-
-    // x[col0 + j]
-    add.u32 %r36, %r26, %r29;
-    setp.ge.u32 %p5, %r36, %r3;
-    @%p5 bra $L_x3_skip1;
-    mul.wide.u32 %rd12, %r36, 4;
+    setp.lt.u32 %p2, %r8, %r28;
+    @!%p2 bra $L_x3_tail_x;
+    mul.wide.u32 %rd12, %r26, 4;
     add.u64 %rd12, %rd2, %rd12;
-    ld.global.f32 %f6, [%rd12];
-    fma.rn.f32 %f0, %f4, %f6, %f0;
-$L_x3_skip1:
+    ld.global.v4.f32 {%f4, %f5, %f6, %f7}, [%rd12];
+    ld.global.v4.f32 {%f8, %f9, %f10, %f11}, [%rd12+16];
+    bra $L_x3_dot;
 
-    // x[col0 + j + 4]
-    add.u32 %r37, %r36, 4;
-    setp.ge.u32 %p6, %r37, %r3;
-    @%p6 bra $L_x3_skip2;
-    mul.wide.u32 %rd13, %r37, 4;
-    add.u64 %rd13, %rd2, %rd13;
-    ld.global.f32 %f7, [%rd13];
-    fma.rn.f32 %f0, %f5, %f7, %f0;
-$L_x3_skip2:
-
-    add.u32 %r29, %r29, 1;
-    bra $L_x3_j;
-
-$L_x3_j_end:
-    add.u32 %r8, %r8, 1;
+$L_x3_tail_x:
+",
+    );
+    for off in 0..8u32 {
+        let f = 4 + off;
+        ptx.push_str(&format!(
+            concat!(
+                "    mov.f32 %f{f}, 0f00000000;\n",
+                "    add.u32 %r32, %r26, {off};\n",
+                "    setp.lt.u32 %p3, %r32, %r3;\n",
+                "    @!%p3 bra $L_x3_tx_{off};\n",
+                "    mul.wide.u32 %rd12, %r32, 4;\n",
+                "    add.u64 %rd12, %rd2, %rd12;\n",
+                "    ld.global.f32 %f{f}, [%rd12];\n",
+                "$L_x3_tx_{off}:\n",
+            ),
+            f = f,
+            off = off,
+        ));
+    }
+    ptx.push_str("$L_x3_dot:\n    mov.f32 %f2, 0f00000000;\n");
+    for j in 0..4u32 {
+        let (sh, fl, fh, sj2) = (j * 8, 4 + j, 8 + j, j + 4);
+        ptx.push_str(&format!(
+            concat!(
+                "    shr.u32 %r32, %r22, {sh};\n",
+                "    and.b32 %r32, %r32, 255;\n",
+                "    cvt.rn.f32.u32 %f12, %r32;\n",
+                "    shr.u32 %r33, %r25, {j};\n",
+                "    and.b32 %r33, %r33, 1;\n",
+                "    setp.ne.u32 %p4, %r33, 0;\n",
+                "    @%p4 neg.f32 %f12, %f12;\n",
+                "    fma.rn.f32 %f2, %f12, %f{fl}, %f2;\n",
+                "    shr.u32 %r32, %r23, {sh};\n",
+                "    and.b32 %r32, %r32, 255;\n",
+                "    cvt.rn.f32.u32 %f13, %r32;\n",
+                "    shr.u32 %r33, %r25, {sj2};\n",
+                "    and.b32 %r33, %r33, 1;\n",
+                "    setp.ne.u32 %p5, %r33, 0;\n",
+                "    @%p5 neg.f32 %f13, %f13;\n",
+                "    fma.rn.f32 %f2, %f13, %f{fh}, %f2;\n",
+            ),
+            sh = sh,
+            j = j,
+            fl = fl,
+            fh = fh,
+            sj2 = sj2,
+        ));
+    }
+    ptx.push_str(
+        r"    fma.rn.f32 %f0, %f3, %f2, %f0;
+    add.u32 %r8, %r8, 4;
     bra $L_x3_blk;
 
 $L_x3_blk_end:
-    shfl.sync.down.b32 %f10, %f0, 16, 31, 0xffffffff;
-    add.f32 %f0, %f0, %f10;
-    shfl.sync.down.b32 %f11, %f0, 8, 31, 0xffffffff;
-    add.f32 %f0, %f0, %f11;
-    shfl.sync.down.b32 %f12, %f0, 4, 31, 0xffffffff;
-    add.f32 %f0, %f0, %f12;
-    shfl.sync.down.b32 %f13, %f0, 2, 31, 0xffffffff;
-    add.f32 %f0, %f0, %f13;
+    shfl.sync.down.b32 %f14, %f0, 16, 31, 0xffffffff;
+    add.f32 %f0, %f0, %f14;
+    shfl.sync.down.b32 %f14, %f0, 8, 31, 0xffffffff;
+    add.f32 %f0, %f0, %f14;
+    shfl.sync.down.b32 %f14, %f0, 4, 31, 0xffffffff;
+    add.f32 %f0, %f0, %f14;
+    shfl.sync.down.b32 %f14, %f0, 2, 31, 0xffffffff;
+    add.f32 %f0, %f0, %f14;
     shfl.sync.down.b32 %f14, %f0, 1, 31, 0xffffffff;
     add.f32 %f0, %f0, %f14;
 
+    setp.eq.u32 %p6, %r30, 0;
+    @!%p6 bra $L_x3_wr_done;
+    mov.u64 %rd11, s_warp;
+    mul.wide.u32 %rd12, %r29, 4;
+    add.u64 %rd11, %rd11, %rd12;
+    st.shared.f32 [%rd11], %f0;
+$L_x3_wr_done:
+    bar.sync 0;
+
     setp.ne.u32 %p7, %r0, 0;
     @%p7 bra $L_x3_exit;
+    mov.u64 %rd11, s_warp;
+    ld.shared.f32 %f14, [%rd11];
+    ld.shared.f32 %f15, [%rd11+4];
+    ld.shared.f32 %f16, [%rd11+8];
+    ld.shared.f32 %f17, [%rd11+12];
+    add.f32 %f14, %f14, %f15;
+    add.f32 %f16, %f16, %f17;
+    add.f32 %f0, %f14, %f16;
 
     mul.wide.u32 %rd14, %r1, 4;
     add.u64 %rd14, %rd0, %rd14;

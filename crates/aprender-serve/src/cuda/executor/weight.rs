@@ -1204,11 +1204,9 @@ impl CudaExecutor {
         n: u32,
         k: u32,
     ) -> Result<(), GpuError> {
-        validate_device_ptr(weight_ptr, "iq3_xxs_gemv_into")?;
-        let kernel_type = KernelType::Iq3XxsGemv { k, n };
+        let (kernel_type, cache_key, config, mut arg_data) =
+            Self::prepare_iq3_xxs_gemv_launch(weight_ptr, input.as_ptr(), output.as_ptr(), n, k)?;
         let kernel_name = self.kernels.kernel_name(&kernel_type);
-        let cache_key = format!("iq3_xxs_gemv_{}_{}", k, n);
-        let config = LaunchConfig::grid_2d(n, 1, 32, 1);
 
         self.ensure_kernel_module(&cache_key, &kernel_type)?;
 
@@ -1217,11 +1215,7 @@ impl CudaExecutor {
             .get_mut(&cache_key)
             .expect("module just inserted");
 
-        let mut ptr_output = output.as_ptr();
-        let mut ptr_weights = weight_ptr;
-        let mut ptr_input = input.as_ptr();
-        let mut k_val = k;
-        let mut n_val = n;
+        let (mut k_val, mut n_val) = (k, n);
 
         // SAFETY: pointers validated above; params match the PTX entry signature.
         unsafe {
@@ -1230,9 +1224,9 @@ impl CudaExecutor {
                 kernel_name,
                 &config,
                 &mut [
-                    std::ptr::from_mut(&mut ptr_output) as *mut std::ffi::c_void,
-                    std::ptr::from_mut(&mut ptr_weights) as *mut std::ffi::c_void,
-                    std::ptr::from_mut(&mut ptr_input) as *mut std::ffi::c_void,
+                    std::ptr::from_mut(&mut arg_data[0]) as *mut std::ffi::c_void,
+                    std::ptr::from_mut(&mut arg_data[1]) as *mut std::ffi::c_void,
+                    std::ptr::from_mut(&mut arg_data[2]) as *mut std::ffi::c_void,
                     std::ptr::from_mut(&mut k_val) as *mut std::ffi::c_void,
                     std::ptr::from_mut(&mut n_val) as *mut std::ffi::c_void,
                 ],
@@ -1245,11 +1239,37 @@ impl CudaExecutor {
             self.graph_recorded_kernels.push(RecordedKernel {
                 func: SendCUfunction(func),
                 config,
-                arg_data: vec![ptr_output, ptr_weights, ptr_input, k_val as u64, n_val as u64],
+                arg_data: arg_data.to_vec(),
             });
         }
 
         Ok(())
+    }
+
+    /// Validate pointers and build the kernel type, cache key, 4-warp launch config,
+    /// and kernel arg tuple for `iq3_xxs_gemv_into`.
+    pub(crate) fn prepare_iq3_xxs_gemv_launch(
+        weight_ptr: u64,
+        input_ptr: u64,
+        output_ptr: u64,
+        n: u32,
+        k: u32,
+    ) -> Result<(KernelType, String, LaunchConfig, [u64; 5]), GpuError> {
+        validate_device_ptr(weight_ptr, "iq3_xxs_gemv_into")?;
+        crate::cuda::kernels::validate_iq3_xxs_gemv_alignment(weight_ptr, input_ptr)
+            .map_err(GpuError::InvalidParameter)?;
+        if output_ptr == 0 || !output_ptr.is_multiple_of(4) {
+            return Err(GpuError::InvalidParameter(format!(
+                "iq3_xxs_gemv_into: y_ptr 0x{output_ptr:x} null or not 4B aligned"
+            )));
+        }
+        let cfg = LaunchConfig::grid_2d(n, 1, crate::cuda::kernels::IQ3_XXS_GEMV_BLOCK_THREADS, 1);
+        Ok((
+            KernelType::Iq3XxsGemv { k, n },
+            format!("iq3_xxs_gemv_{k}_{n}"),
+            cfg,
+            [output_ptr, weight_ptr, input_ptr, u64::from(k), u64::from(n)],
+        ))
     }
 
     /// #3885: Execute Q5_1 GEMV into an existing buffer (zero-allocation, async).
