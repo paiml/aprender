@@ -323,12 +323,12 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
     let default_vocab: [&str; 16] = [
         "<unk>", "2", "+", "=", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l",
     ];
-    let build_gguf = |vocab_toks: &[&str]| -> Vec<u8> {
+    let build_gguf = |vocab_toks: &[&str], eos_id: Option<u32>| -> Vec<u8> {
         let mut b = Vec::new();
         b.extend(b"GGUF");
         b.extend(3u32.to_le_bytes());
         b.extend((tensors.len() as u64).to_le_bytes());
-        b.extend((kv_count as u64).to_le_bytes());
+        b.extend(((kv_count + usize::from(eos_id.is_some())) as u64).to_le_bytes());
         push_kv_str(&mut b, "general.architecture", "qwen4exp");
         push_kv_u32(&mut b, "split.no", 0);
         push_kv_u32(&mut b, "split.count", 1);
@@ -337,6 +337,9 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
         push_kv_f32(&mut b, "qwen4exp.attention.layer_norm_rms_epsilon", 1e-6);
         push_kv_u32_arr(&mut b, "qwen4exp.attention.compress_ratios", &[0, 2]);
         push_kv_str_arr(&mut b, "tokenizer.ggml.tokens", vocab_toks);
+        if let Some(e) = eos_id {
+            push_kv_u32(&mut b, "tokenizer.ggml.eos_token_id", e);
+        }
         for &(k, v) in u32_kvs {
             push_kv_u32(&mut b, k, v);
         }
@@ -364,7 +367,7 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
     let dir = std::env::temp_dir().join(format!("apr-cli-qwen4-run-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("tiny-qwen4.gguf");
-    std::fs::write(&path, build_gguf(&default_vocab)).expect("write tiny qwen4 gguf");
+    std::fs::write(&path, build_gguf(&default_vocab, None)).expect("write tiny qwen4 gguf");
 
     assert!(is_qwen4_gguf_path(&path));
     let mut session = Qwen4CpuSession::open(&path).expect("open session once");
@@ -396,65 +399,7 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
     assert_eq!(cpu_toks, tokens);
     assert_eq!(cpu_text, text);
     assert_flush_and_err_streaming(&mut session, &tokens, &text);
-    // FUJ-04 R10: end-of-stream UTF-8 flush at qwen4_run.rs:171 with incomplete trailing byte <0xE4>
-    let mut tail_vocab = default_vocab;
-    let prompt_tail = if tokens[1] == 1 || tokens[1] == 2 {
-        "="
-    } else {
-        "2+2"
-    };
-    let (p_toks, _, _, _) = session
-        .generate(prompt_tail, 2)
-        .expect("tail prompt tokens");
-    if p_toks[0] != p_toks[1] && p_toks[0] > 3 {
-        tail_vocab[p_toks[0] as usize] = "ab";
-    }
-    tail_vocab[p_toks[1] as usize] = "<0xE4>";
-    let tail_path = dir.join("tiny-qwen4-utf8-tail.gguf");
-    std::fs::write(&tail_path, build_gguf(&tail_vocab)).expect("write utf8-tail gguf");
-    let mut tail_sess = Qwen4CpuSession::open(&tail_path).expect("open utf8-tail session");
-    let mut tail_buf = Vec::new();
-    let (_, tail_text, _, _) = tail_sess
-        .generate_streaming(prompt_tail, 2, Some(&mut tail_buf))
-        .expect("utf8-tail streaming succeeds");
-    assert!(
-        tail_text.ends_with('\u{FFFD}'),
-        "expected trailing U+FFFD from <0xE4> byte token, got: {tail_text:?}"
-    );
-    let tail_evts: Vec<serde_json::Value> = String::from_utf8(tail_buf)
-        .expect("utf8")
-        .lines()
-        .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("ndjson"))
-        .collect();
-    assert_eq!(
-        tail_evts.len(),
-        2,
-        "F3: flush must attach to final token (no duplicate 3rd event): {tail_evts:?}"
-    );
-    assert_eq!(tail_evts[1]["event"], "token");
-    assert_eq!(tail_evts[1]["index"], 1);
-    assert_eq!(
-        tail_evts[1]["token_id"],
-        serde_json::Value::from(p_toks[1]),
-        "final NDJSON line must carry p1 token_id: {:?}",
-        tail_evts[1]
-    );
-    assert!(
-        tail_evts[1]["text"]
-            .as_str()
-            .unwrap_or("")
-            .ends_with('\u{FFFD}'),
-        "final NDJSON line must carry flushed U+FFFD: {:?}",
-        tail_evts[1]
-    );
-    let tail_concat: String = tail_evts
-        .iter()
-        .map(|e| e["text"].as_str().unwrap_or(""))
-        .collect();
-    assert_eq!(
-        tail_concat, tail_text,
-        "end-of-stream flush (qwen4_run.rs:171) must emit withheld trailing U+FFFD"
-    );
+    assert_utf8_tail_and_eos_streaming(&mut session, &dir, &build_gguf, &default_vocab, &tokens);
     assert_stream_stdout_subprocess(&path, &tokens);
     let (tokens2, _, _, _) = session.generate("2+2", 2).expect("reused session succeeds");
     assert_eq!(
@@ -711,6 +656,134 @@ fn test_resolve_qwen4_ctx_boundaries() {
         .unwrap_err()
         .to_string();
     assert!(e_big.contains("out of range 1..=32768"), "{e_big}");
+}
+
+#[cfg(feature = "inference")]
+fn assert_utf8_tail_and_eos_streaming(
+    session: &mut Qwen4CpuSession,
+    dir: &Path,
+    build_gguf: &dyn Fn(&[&str], Option<u32>) -> Vec<u8>,
+    default_vocab: &[&str; 16],
+    tokens: &[u32],
+) {
+    let mut tail_vocab = *default_vocab;
+    let prompt_tail = if tokens[1] == 1 || tokens[1] == 2 {
+        "="
+    } else {
+        "2+2"
+    };
+    let (p_toks, _, _, _) = session
+        .generate(prompt_tail, 2)
+        .expect("tail prompt tokens");
+    if p_toks[0] != p_toks[1] && p_toks[0] > 3 {
+        tail_vocab[p_toks[0] as usize] = "ab";
+    }
+    tail_vocab[p_toks[1] as usize] = "<0xE4>";
+    let tail_path = dir.join("tiny-qwen4-utf8-tail.gguf");
+    std::fs::write(&tail_path, build_gguf(&tail_vocab, None)).expect("write utf8-tail gguf");
+    let mut tail_sess = Qwen4CpuSession::open(&tail_path).expect("open utf8-tail session");
+    let mut tail_buf = Vec::new();
+    let (_, tail_text, _, _) = tail_sess
+        .generate_streaming(prompt_tail, 2, Some(&mut tail_buf))
+        .expect("utf8-tail streaming succeeds");
+    assert!(
+        tail_text.ends_with('\u{FFFD}'),
+        "expected trailing U+FFFD from <0xE4> byte token, got: {tail_text:?}"
+    );
+    let tail_evts: Vec<serde_json::Value> = String::from_utf8(tail_buf)
+        .expect("utf8")
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("ndjson"))
+        .collect();
+    assert_eq!(
+        tail_evts.len(),
+        2,
+        "F3: flush must attach to final token (no duplicate 3rd event): {tail_evts:?}"
+    );
+    assert_eq!(tail_evts[1]["event"], "token");
+    assert_eq!(tail_evts[1]["index"], 1);
+    assert_eq!(
+        tail_evts[1]["token_id"],
+        serde_json::Value::from(p_toks[1]),
+        "final NDJSON line must carry p1 token_id: {:?}",
+        tail_evts[1]
+    );
+    assert!(
+        tail_evts[1]["text"]
+            .as_str()
+            .unwrap_or("")
+            .ends_with('\u{FFFD}'),
+        "final NDJSON line must carry flushed U+FFFD: {:?}",
+        tail_evts[1]
+    );
+    let tail_concat: String = tail_evts
+        .iter()
+        .map(|e| e["text"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(tail_concat, tail_text);
+    let mut b1_vocab = *default_vocab;
+    b1_vocab[p_toks[0] as usize] = "<0xE4>";
+    let b1_path = dir.join("tiny-qwen4-b1-fffd.gguf");
+    std::fs::write(&b1_path, build_gguf(&b1_vocab, None)).expect("write b1 gguf");
+    assert_budget1_and_eos_utf8_tail(
+        &b1_path,
+        dir,
+        build_gguf,
+        default_vocab,
+        prompt_tail,
+        &p_toks,
+    );
+}
+
+#[cfg(feature = "inference")]
+fn assert_budget1_and_eos_utf8_tail(
+    b1_path: &Path,
+    dir: &Path,
+    build_gguf: &dyn Fn(&[&str], Option<u32>) -> Vec<u8>,
+    default_vocab: &[&str; 16],
+    prompt: &str,
+    p_toks: &[u32],
+) {
+    // 1. budget=1 with first token <0xE4> -> 1 event containing U+FFFD
+    let mut b1_sess = Qwen4CpuSession::open(b1_path).expect("open b1");
+    let mut b1_buf = Vec::new();
+    let (b1_toks, b1_text, _, _) = b1_sess
+        .generate_streaming(prompt, 1, Some(&mut b1_buf))
+        .expect("b1 streaming");
+    let b1_evts: Vec<serde_json::Value> = String::from_utf8(b1_buf)
+        .expect("utf8")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("ndjson"))
+        .collect();
+    assert_eq!(b1_toks.len(), 1);
+    assert_eq!(b1_evts.len(), 1);
+    assert_eq!(b1_evts[0]["text"], "\u{FFFD}");
+    assert_eq!(b1_text, "\u{FFFD}");
+
+    // 2. EOS-after-<0xE4> (budget=4, eos=p_toks[1], p_toks[0]=<0xE4>)
+    assert_ne!(
+        p_toks[0], p_toks[1],
+        "need distinct p0/p1 for EOS-after-<0xE4> test"
+    );
+    let mut eos_vocab = *default_vocab;
+    eos_vocab[p_toks[0] as usize] = "<0xE4>";
+    let eos_path = dir.join("tiny-qwen4-eos-fffd.gguf");
+    std::fs::write(&eos_path, build_gguf(&eos_vocab, Some(p_toks[1]))).expect("write eos gguf");
+    let mut eos_sess = Qwen4CpuSession::open(&eos_path).expect("open eos");
+    let mut eos_buf = Vec::new();
+    let (eos_toks, eos_text, _, _) = eos_sess
+        .generate_streaming(prompt, 4, Some(&mut eos_buf))
+        .expect("eos streaming");
+    let eos_evts: Vec<serde_json::Value> = String::from_utf8(eos_buf)
+        .expect("utf8")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("ndjson"))
+        .collect();
+    assert_eq!(eos_toks, vec![p_toks[0]]);
+    assert_eq!(eos_evts.len(), eos_toks.len());
+    assert_eq!(eos_evts[0]["token_id"], serde_json::Value::from(p_toks[0]));
+    assert_eq!(eos_evts[0]["text"], "\u{FFFD}");
+    assert_eq!(eos_text, "\u{FFFD}");
 }
 
 #[cfg(feature = "inference")]

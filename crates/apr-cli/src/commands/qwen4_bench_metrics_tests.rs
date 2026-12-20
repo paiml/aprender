@@ -312,6 +312,19 @@ fn run_timed_phases_streaming_never_emits_eos_token_on_first_or_subsequent_step(
         vec![1],
         "EOS on decode step must not stream: {streamed_second:?}"
     );
+
+    // Case 3: budget == 1 -> first token receives is_final == true (kills is_final -> false at :27)
+    let mut b1_flags = Vec::new();
+    let (gen_b1, _) = run_timed_phases_streaming(
+        &[0],
+        1,
+        Some(2),
+        |_tok| Ok::<_, ()>(vec![0.0, 9.0, 0.5]),
+        |t, is_final| b1_flags.push((t, is_final)),
+    )
+    .expect("budget 1 streaming");
+    assert_eq!(gen_b1, vec![1]);
+    assert_eq!(b1_flags, vec![(1, true)]);
 }
 
 #[test]
