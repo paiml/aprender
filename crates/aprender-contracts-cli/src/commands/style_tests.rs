@@ -203,7 +203,7 @@ fn pv_ent_10_style_validate_verifies_makefile_artifact() {
         msg.contains("makefile artifact")
             && msg.contains(".SHELLFLAGS")
             && msg.contains(".PHONY")
-            && msg.contains("recursive `rm`"),
+            && msg.contains("shell metacharacter/expansion"),
         "{msg}"
     );
 
