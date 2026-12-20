@@ -1,13 +1,9 @@
 //! Fused `wasm32::simd128` 4-row decode GEMV for `Q5_K × f32` (hoisted meta, shared `act` + sums).
-
 use super::types::QK_K;
 use crate::error::{RealizarError, Result};
-
 /// Bytes per `Q5_K` super-block (`256` elems: `2B d`, `2B dmin`, `12B sc`, `32B qh`, `128B qs`).
 pub const Q5K_SB_BYTES: usize = 176;
-
 /// Pure-CPU unconditional shape validator for 4-row `Q5_K × f32` decode GEMV.
-/// `lens = [w_len, act_len, out_len]`. Returns `num_superblocks` per row.
 pub fn validate_q5k_matvec4(lens: [usize; 3], in_d: usize, out_d: usize) -> Result<usize> {
     let err = |reason| Err(RealizarError::InvalidShape { reason });
     if in_d == 0 || !in_d.is_multiple_of(QK_K) || out_d == 0 {
@@ -25,12 +21,11 @@ pub fn validate_q5k_matvec4(lens: [usize; 3], in_d: usize, out_d: usize) -> Resu
 
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(super) mod imp {
-    use super::super::dequant::read_f16;
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     use super::super::fused_q5k_q6k::fused_q5k_dot as tail_dot;
-    use super::super::simd::extract_scale_min;
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     use super::super::wasm_simd_q40_q5k::fused_q5k_dot_wasm_simd128 as tail_dot;
+    use super::super::{dequant::read_f16, simd::extract_scale_min};
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     use super::tests::wasm_shim::*;
     use super::{Result, Q5K_SB_BYTES, QK_K};
@@ -109,13 +104,8 @@ pub(super) mod imp {
         }
     }
 
-    pub(super) fn matvec4(
-        w: &[u8],
-        act: &[f32],
-        out: &mut [f32],
-        dims: (usize, usize),
-    ) -> Result<()> {
-        let ((nsb, od), rb) = (dims, dims.0 * Q5K_SB_BYTES);
+    pub(super) fn matvec4(w: &[u8], act: &[f32], out: &mut [f32], d: (usize, usize)) -> Result<()> {
+        let ((nsb, od), rb) = (d, d.0 * Q5K_SB_BYTES);
         let (wp, ap, r4) = (w.as_ptr(), act.as_ptr(), od & !3);
         // SAFETY: `validate_q5k_matvec4` guaranteed all slice bounds match `od`, `nsb`, and `QK_K`.
         unsafe {
