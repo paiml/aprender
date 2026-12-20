@@ -26,12 +26,16 @@ pub fn check_ple_gate_val_lens(
     Ok(())
 }
 
-/// Classify CUDA availability vs context-init failure: `Ok(None)` ONLY when `!available`,
-/// propagating any runtime `CudaContext::new` error (`OOM`, driver/init) as `Err`.
+/// Classify `device_count()` + `CudaContext::new(0)`: `Ok(None)` ONLY for 0 devices or
+/// `CudaNotAvailable` (`is_no_driver`); all other driver/init/OOM errors propagate as `Err`.
 #[rustfmt::skip]
-pub fn classify_cuda_init<T, E: std::fmt::Display>(available: bool, init: impl FnOnce() -> Result<T, E>) -> Result<Option<T>, String> {
-    if !available { return Ok(None); }
-    init().map(Some).map_err(|e| format!("PLE CUDA context: {e}"))
+pub fn classify_cuda_init<T, E: std::fmt::Display>(count_res: Result<usize, E>, is_no_driver: impl FnOnce(&E) -> bool, init: impl FnOnce() -> Result<T, E>) -> Result<Option<T>, String> {
+    match count_res {
+        Ok(0) => Ok(None),
+        Err(e) if is_no_driver(&e) => Ok(None),
+        Err(e) => Err(format!("PLE CUDA device_count: {e}")),
+        Ok(_) => init().map(Some).map_err(|e| format!("PLE CUDA context: {e}")),
+    }
 }
 
 #[cfg(test)]

@@ -51,23 +51,50 @@ fn ple_gate_val_lens_boundaries() {
 }
 
 #[test]
-fn classify_cuda_init_separates_no_device_from_context_errors() {
+fn classify_cuda_init_separates_no_device_from_driver_and_context_errors() {
     let mut called = false;
-    let no_dev = classify_cuda_init(false, || -> Result<u32, &str> {
-        called = true;
-        Ok(1)
-    });
-    assert_eq!(no_dev, Ok(None));
-    assert!(!called, "init must not run when cuda_available() is false");
+    let zero_dev = classify_cuda_init(
+        Ok(0),
+        |_: &&str| false,
+        || -> Result<u32, &str> {
+            called = true;
+            Ok(1)
+        },
+    );
+    assert_eq!(zero_dev, Ok(None));
+    assert!(!called, "init must not run when device_count == 0");
 
-    let oom = classify_cuda_init(true, || -> Result<u32, &str> {
-        Err("CUDA_ERROR_OUT_OF_MEMORY")
-    });
+    let no_drv = classify_cuda_init(
+        Err("no libcuda"),
+        |e: &&str| *e == "no libcuda",
+        || -> Result<u32, &str> {
+            called = true;
+            Ok(1)
+        },
+    );
+    assert_eq!(no_drv, Ok(None));
+    assert!(!called, "init must not run on CudaNotAvailable");
+
+    let drv_err = classify_cuda_init(
+        Err("CUDA_ERROR_INVALID_VALUE"),
+        |e: &&str| *e == "no libcuda",
+        || -> Result<u32, &str> { Ok(1) },
+    );
+    assert_eq!(
+        drv_err,
+        Err("PLE CUDA device_count: CUDA_ERROR_INVALID_VALUE".to_string())
+    );
+
+    let oom = classify_cuda_init(
+        Ok(1),
+        |_: &&str| false,
+        || -> Result<u32, &str> { Err("CUDA_ERROR_OUT_OF_MEMORY") },
+    );
     assert_eq!(
         oom,
         Err("PLE CUDA context: CUDA_ERROR_OUT_OF_MEMORY".to_string())
     );
 
-    let ok = classify_cuda_init(true, || -> Result<u32, &str> { Ok(7) });
+    let ok = classify_cuda_init(Ok(1), |_: &&str| false, || -> Result<u32, &str> { Ok(7) });
     assert_eq!(ok, Ok(Some(7)));
 }
