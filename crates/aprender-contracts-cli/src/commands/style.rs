@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Subcommand};
 use provable_contracts::dockerfile_verifier::verify_dockerfile;
 use provable_contracts::entity_style::{validate_entity_yaml, EntityStyle};
+use provable_contracts::makefile_verifier::verify_makefile;
 
 /// Arguments for `pv style` (#8971 PV-1.wire).
 #[derive(Args, Debug, Clone)]
@@ -54,19 +55,27 @@ fn verify_style_artifact(
     parsed: EntityStyle,
     artifact: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if parsed != EntityStyle::Dockerfile {
+    if !matches!(parsed, EntityStyle::Dockerfile | EntityStyle::Makefile) {
         return Err(format!(
             "--artifact verification is not supported for entity style `{}`",
             parsed.as_str()
         )
         .into());
     }
-    let report = verify_dockerfile(&std::fs::read_to_string(artifact)?);
-    if !report.passed {
+    let raw = std::fs::read_to_string(artifact)?;
+    let (passed, violations) = if parsed == EntityStyle::Dockerfile {
+        let r = verify_dockerfile(&raw);
+        (r.passed, r.violations)
+    } else {
+        let r = verify_makefile(&raw);
+        (r.passed, r.violations)
+    };
+    if !passed {
         return Err(format!(
-            "dockerfile artifact `{}` failed Tier 1 verification: {}",
+            "{} artifact `{}` failed Tier 1 verification: {}",
+            parsed.as_str(),
             artifact.display(),
-            report.violations.join("; "),
+            violations.join("; "),
         )
         .into());
     }

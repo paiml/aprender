@@ -162,3 +162,72 @@ fn pv_ent_09a_style_validate_verifies_dockerfile_artifact() {
     .expect_err("--artifact on non-dockerfile style must fail closed");
     assert!(err_cli.to_string().contains("not supported"), "{err_cli}");
 }
+
+#[test]
+fn pv_ent_10_style_validate_verifies_makefile_artifact() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let contract = dir.path().join("makefile.yaml");
+    std::fs::write(
+        &contract,
+        "metadata:\n  id: mk-v1\n  kind: makefile\ntargets:\n  - test\nshell_policy:\n  shellflags: \"-eu -o pipefail\"\nfalsification_tests:\n  - id: F-MK-001\n    prediction: bad makefile fails\n",
+    )
+    .expect("write contract");
+
+    let good = dir.path().join("Makefile.good");
+    std::fs::write(
+        &good,
+        ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo test\n",
+    )
+    .expect("write good");
+    run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "makefile".into(),
+            file: contract.clone(),
+            artifact: Some(good),
+        },
+    })
+    .expect("valid Makefile artifact must pass");
+
+    let bad = dir.path().join("Makefile.bad");
+    std::fs::write(&bad, "test:\n  echo space-indented\n").expect("write bad");
+    let err = run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "makefile".into(),
+            file: contract.clone(),
+            artifact: Some(bad),
+        },
+    })
+    .expect_err("bad Makefile artifact must fail");
+    assert!(err.to_string().contains("makefile artifact"), "{err}");
+
+    let empty = dir.path().join("Makefile.empty");
+    std::fs::write(&empty, "").expect("write empty");
+    assert!(run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "makefile".into(),
+            file: contract.clone(),
+            artifact: Some(empty),
+        },
+    })
+    .is_err());
+
+    let non_utf8 = dir.path().join("Makefile.bin");
+    std::fs::write(&non_utf8, [0xffu8, 0xfe]).expect("write bin");
+    assert!(run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "makefile".into(),
+            file: contract.clone(),
+            artifact: Some(non_utf8),
+        },
+    })
+    .is_err());
+
+    assert!(run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "makefile".into(),
+            file: contract,
+            artifact: Some(dir.path().join("Makefile.missing")),
+        },
+    })
+    .is_err());
+}
