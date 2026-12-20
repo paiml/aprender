@@ -215,6 +215,17 @@ fn f_ccg_101d_export_paths_share_model_type_and_hf_normalization() {
     // (kills dropping `mt.is_empty()` in export.rs::resolve_architecture)
     let cfg_empty_mt = resolve_gguf_config(Some(&AprV2Metadata::default()), Some(&inferred_llama));
     assert_eq!(cfg_empty_mt.arch, "llama");
+
+    // Explicit architecture: Some("unknown") must fall through to inferred ("qwen2")
+    // (kills dropping `.filter(|a| *a != "unknown")` at gguf_export_config.rs:170)
+    let mut unknown_arch = AprV2Metadata::default();
+    unknown_arch.architecture = Some("unknown".to_string());
+    let inferred_qwen2 = crate::format::gguf::GgufModelConfig {
+        architecture: Some("qwen2".to_string()),
+        ..Default::default()
+    };
+    let cfg_unknown_fb = resolve_gguf_config(Some(&unknown_arch), Some(&inferred_qwen2));
+    assert_eq!(cfg_unknown_fb.arch, "qwen2");
     let err_mixtral = resolve_pre_tokenizer_type(&cfg_mixtral.arch, "")
         .expect_err("unregistered model_type mixtral must fail closed");
     assert_eq!(
