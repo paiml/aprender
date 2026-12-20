@@ -146,7 +146,8 @@ fn mousemove_over_1023_node_tree_marks_only_depth_and_skips_relayout() {
     assert_eq!(measures.load(Ordering::Relaxed), TOTAL_NODES);
     assert_eq!(layouts.load(Ordering::Relaxed), TOTAL_NODES);
 
-    // MouseMove over a single leaf marks O(depth) = 10 nodes and triggers 0 relayouts.
+    // MouseMove over a single leaf marks O(depth) = 10 nodes, probes only the 1 hit leaf,
+    // and triggers 0 full-tree relayouts (0 layout calls).
     let hit = Point::new(1.0, 10.0);
     assert!(!mounted.dispatch(&Event::MouseMove { position: hit }));
     assert_eq!(mounted.dirty_paint.dirty_count(), DEPTH);
@@ -155,8 +156,8 @@ fn mousemove_over_1023_node_tree_marks_only_depth_and_skips_relayout() {
     assert_eq!(mounted.dirty_paint.dirty_count(), 0);
     assert_eq!(
         measures.load(Ordering::Relaxed),
-        TOTAL_NODES,
-        "MouseMove must not re-measure the 1,023-node tree"
+        TOTAL_NODES + 1,
+        "MouseMove must probe only the single hit leaf (1 vs 1,023)"
     );
     assert_eq!(
         layouts.load(Ordering::Relaxed),
@@ -164,19 +165,20 @@ fn mousemove_over_1023_node_tree_marks_only_depth_and_skips_relayout() {
         "MouseMove must not re-layout the 1,023-node tree"
     );
 
-    // MouseMove outside root bounds marks 0 dirty nodes.
+    // MouseMove outside root bounds marks 0 dirty nodes and performs 0 measures/layouts.
     assert!(!mounted.dispatch(&Event::MouseMove {
         position: Point::new(2000.0, 2000.0),
     }));
     assert_eq!(mounted.dirty_paint.dirty_count(), 0);
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
-    assert_eq!(measures.load(Ordering::Relaxed), TOTAL_NODES);
+    assert_eq!(measures.load(Ordering::Relaxed), TOTAL_NODES + 1);
+    assert_eq!(layouts.load(Ordering::Relaxed), TOTAL_NODES);
 
     // Structural event (KeyDown) MUST still invalidate layout and re-run measure+layout.
     assert!(!mounted.dispatch(&Event::key_down(presentar_core::Key::End)));
     assert_eq!(mounted.dirty_layout.dirty_count(), 1);
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
-    assert_eq!(measures.load(Ordering::Relaxed), TOTAL_NODES * 2);
+    assert_eq!(measures.load(Ordering::Relaxed), TOTAL_NODES * 2 + 1);
     assert_eq!(layouts.load(Ordering::Relaxed), TOTAL_NODES * 2);
 }
 
@@ -232,7 +234,7 @@ fn pointer_move_and_touch_move_mark_only_depth_and_skip_relayout() {
     assert_eq!(mounted.dirty_paint.dirty_count(), DEPTH);
     assert_eq!(mounted.dirty_layout.dirty_count(), 0);
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
-    assert_eq!(measures.load(Ordering::Relaxed), TOTAL_NODES);
+    assert_eq!(measures.load(Ordering::Relaxed), TOTAL_NODES + 1);
     assert_eq!(layouts.load(Ordering::Relaxed), TOTAL_NODES);
 
     // TouchMove skips relayout and marks O(depth) nodes.
@@ -245,7 +247,7 @@ fn pointer_move_and_touch_move_mark_only_depth_and_skip_relayout() {
     assert_eq!(mounted.dirty_paint.dirty_count(), DEPTH);
     assert_eq!(mounted.dirty_layout.dirty_count(), 0);
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
-    assert_eq!(measures.load(Ordering::Relaxed), TOTAL_NODES);
+    assert_eq!(measures.load(Ordering::Relaxed), TOTAL_NODES + 2);
     assert_eq!(layouts.load(Ordering::Relaxed), TOTAL_NODES);
 }
 
@@ -288,21 +290,121 @@ fn structural_events_and_request_repaint_invalidate_layout() {
     assert_eq!(measures.load(Ordering::Relaxed), 4);
     assert_eq!(layouts.load(Ordering::Relaxed), 4);
 
-    // Resize after MouseMove must relayout and update size.
+    // Resize after MouseMove must relayout EXACTLY ONCE (not twice) and update size.
     assert!(!mounted.dispatch(&Event::MouseMove {
         position: Point::new(10.0, 10.0),
     }));
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
-    assert_eq!(measures.load(Ordering::Relaxed), 4);
+    assert_eq!(layouts.load(Ordering::Relaxed), 4);
 
     assert!(!mounted.dispatch(&Event::Resize {
         width: 320.0,
         height: 240.0,
     }));
     assert_eq!(mounted.size(), Size::new(320.0, 240.0));
+    assert_eq!(layouts.load(Ordering::Relaxed), 5);
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
-    assert!(measures.load(Ordering::Relaxed) > 4);
-    assert!(layouts.load(Ordering::Relaxed) > 4);
+    assert_eq!(
+        layouts.load(Ordering::Relaxed),
+        5,
+        "Resize must relayout once, not twice"
+    );
+}
+
+struct HoverResizeLeaf {
+    rect: Rect,
+    hovered: bool,
+    layouts: Arc<AtomicUsize>,
+}
+
+impl Brick for HoverResizeLeaf {
+    fn brick_name(&self) -> &'static str {
+        "hover_resize_leaf"
+    }
+    fn assertions(&self) -> &[BrickAssertion] {
+        &[]
+    }
+    fn budget(&self) -> BrickBudget {
+        BrickBudget::uniform(16)
+    }
+    fn verify(&self) -> BrickVerification {
+        BrickVerification {
+            passed: Vec::new(),
+            failed: Vec::new(),
+            verification_time: Duration::ZERO,
+        }
+    }
+    fn to_html(&self) -> String {
+        String::new()
+    }
+    fn to_css(&self) -> String {
+        String::new()
+    }
+}
+
+impl Widget for HoverResizeLeaf {
+    fn type_id(&self) -> TypeId {
+        TypeId::of::<Self>()
+    }
+    fn measure(&self, _constraints: Constraints) -> Size {
+        if self.hovered {
+            Size::new(120.0, 60.0)
+        } else {
+            Size::new(80.0, 40.0)
+        }
+    }
+    fn layout(&mut self, bounds: Rect) -> LayoutResult {
+        self.rect = bounds;
+        self.layouts.fetch_add(1, Ordering::Relaxed);
+        LayoutResult {
+            size: bounds.size(),
+        }
+    }
+    fn paint(&self, canvas: &mut dyn Canvas) {
+        canvas.fill_rect(self.rect, Color::WHITE);
+    }
+    fn event(&mut self, event: &Event) -> Option<Box<dyn Any + Send>> {
+        if let Event::MouseMove { position } = event {
+            self.hovered = self.rect.contains_point(position);
+        }
+        None
+    }
+    fn children(&self) -> &[Box<dyn Widget>] {
+        &[]
+    }
+    fn children_mut(&mut self) -> &mut [Box<dyn Widget>] {
+        &mut []
+    }
+    fn bounds(&self) -> Rect {
+        self.rect
+    }
+}
+
+#[test]
+fn hover_resize_leaf_and_animating_tick_never_paint_stale_layout() {
+    let layouts = Arc::new(AtomicUsize::new(0));
+    let leaf = Box::new(HoverResizeLeaf {
+        rect: Rect::new(0.0, 0.0, 80.0, 40.0),
+        hovered: false,
+        layouts: Arc::clone(&layouts),
+    });
+    let mut mounted = Mounted::new(leaf, 400.0, 400.0);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(layouts.load(Ordering::Relaxed), 1);
+
+    // MouseMove into leaf expands its measure without emitting a message -> MUST relayout.
+    assert!(!mounted.dispatch(&Event::MouseMove {
+        position: Point::new(10.0, 10.0),
+    }));
+    assert_eq!(mounted.dirty_layout.dirty_count(), 1);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(layouts.load(Ordering::Relaxed), 2);
+    assert_eq!(mounted.root_mut().bounds().width, 120.0);
+
+    // Animating tick without request_repaint MUST relayout to keep animated sizes fresh.
+    mounted.set_animating(true);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(layouts.load(Ordering::Relaxed), 3);
 }
 
 #[test]

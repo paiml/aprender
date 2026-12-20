@@ -86,29 +86,35 @@ fn pointer_position(event: &Event) -> Option<Point> {
 }
 
 /// Mark only the hit path (`O(depth)` bounded nodes) for pointer-move events.
+/// Returns `(hit, leaf_resized)` where `leaf_resized` is true if any hit leaf's
+/// measured size changed after the event (preventing stale layout on hover resize).
 fn mark_hit_path(
     widget: &dyn Widget,
     pos: Point,
     next_idx: &mut usize,
     tracker: &mut DirtySubtreeTracker,
-) -> bool {
+) -> (bool, bool) {
     let idx = *next_idx;
     *next_idx += 1;
     let b = widget.bounds();
     let has_bounds = b.width > 0.0 && b.height > 0.0;
     if has_bounds && !b.contains_point(&pos) {
-        return false;
+        return (false, false);
     }
+    let children = widget.children();
     let mut hit = has_bounds;
-    for child in widget.children() {
-        if mark_hit_path(child.as_ref(), pos, next_idx, tracker) {
-            hit = true;
-        }
+    let mut resized = children.is_empty()
+        && has_bounds
+        && widget.measure(Constraints::loose(b.size())) != b.size();
+    for child in children {
+        let (child_hit, child_resized) = mark_hit_path(child.as_ref(), pos, next_idx, tracker);
+        hit |= child_hit;
+        resized |= child_resized;
     }
     if hit {
         tracker.mark_dirty(idx);
     }
-    hit
+    (hit, resized)
 }
 
 /// Every failed assertion in `widget` and its descendants, depth first. Containers such as
@@ -159,10 +165,13 @@ impl Mounted {
     /// `take_messages`. Every event owes a repaint, because widgets change hover and
     /// pressed state without emitting a message. Returns whether a message was emitted.
     pub fn dispatch(&mut self, event: &Event) -> bool {
-        if let Event::Resize { width, height } = event {
+        let is_resize = if let Event::Resize { width, height } = event {
             self.size = Size::new(*width, *height);
             self.relayout();
-        }
+            true
+        } else {
+            false
+        };
         self.dirty = true;
         let emitted = match self.root.event(event) {
             Some(message) => {
@@ -171,11 +180,17 @@ impl Mounted {
             }
             None => false,
         };
+        if is_resize && !emitted {
+            return false;
+        }
         if let Some(pos) = pointer_position(event) {
             if !emitted {
                 let mut idx = 0;
-                mark_hit_path(self.root.as_ref(), pos, &mut idx, &mut self.dirty_paint);
-                return false;
+                let (_, resized) =
+                    mark_hit_path(self.root.as_ref(), pos, &mut idx, &mut self.dirty_paint);
+                if !resized {
+                    return false;
+                }
             }
         }
         self.dirty_layout.mark_dirty(0);
@@ -195,9 +210,9 @@ impl Mounted {
             return Frame::Idle;
         }
         self.dirty = false;
-        // Lay out only when layout was invalidated (e.g. Resize, KeyDown scroll, set_root);
-        // pointer-move hover updates skip full-tree relayout via DirtySubtreeTracker.
-        if self.dirty_layout.dirty_count() > 0 {
+        // Lay out when layout was invalidated or an animation tick is running;
+        // pointer-move hover updates with unchanged leaf size skip full-tree relayout.
+        if self.dirty_layout.dirty_count() > 0 || self.ticking() {
             self.relayout();
         }
         self.dirty_paint.clear_all();
