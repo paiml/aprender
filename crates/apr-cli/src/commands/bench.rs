@@ -990,19 +990,19 @@ mod parity_001_receipt_tests {
     #[test]
     fn compute_class_is_cpu_without_a_gpu_feature() {
         let class = compute_class(false);
-        if cfg!(feature = "cuda") || cfg!(feature = "wgpu") {
-            // Built with a GPU feature: the class may legitimately be a GPU
-            // path, or `cpu` if the runtime turned out to be absent.
+        assert_ne!(
+            class, "wgpu",
+            "apr bench has no WGPU forward path and must never report compute_class=\"wgpu\""
+        );
+        if cfg!(feature = "cuda") {
             assert!(
-                ["cuda", "wgpu", "cpu"].contains(&class),
-                "unexpected compute_class {class} for a GPU-feature build"
+                ["cuda", "cpu"].contains(&class),
+                "unexpected compute_class {class} for a CUDA-feature build"
             );
         } else {
             assert_eq!(
                 class, "cpu",
-                "a build without cuda/wgpu features cannot take a GPU path, \
-                 whatever hardware is present — this is the field whose absence \
-                 lets a cross-class ratio validate cleanly"
+                "a build without cuda cannot take a GPU bench path (even with wgpu feature compiled in)"
             );
         }
     }
