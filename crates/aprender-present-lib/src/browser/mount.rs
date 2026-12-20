@@ -86,8 +86,8 @@ fn pointer_position(event: &Event) -> Option<Point> {
 }
 
 /// Mark only the hit path (`O(depth)` bounded nodes) for pointer-move events.
-/// Returns `(hit, leaf_resized)` where `leaf_resized` is true if any hit leaf's
-/// measured size changed after the event (preventing stale layout on hover resize).
+/// Returns `(hit, needs_relayout)` where `needs_relayout` is true if any hit leaf's
+/// unbounded intrinsic measure changed or an interactive container was hit.
 fn mark_hit_path(
     widget: &dyn Widget,
     pos: Point,
@@ -103,9 +103,12 @@ fn mark_hit_path(
     }
     let children = widget.children();
     let mut hit = has_bounds;
-    let mut resized = children.is_empty()
-        && has_bounds
-        && widget.measure(Constraints::loose(b.size())) != b.size();
+    let mut resized = if children.is_empty() {
+        let expected = if has_bounds { b.size() } else { Size::ZERO };
+        widget.measure(Constraints::unbounded()) != expected
+    } else {
+        widget.is_interactive()
+    };
     for child in children {
         let (child_hit, child_resized) = mark_hit_path(child.as_ref(), pos, next_idx, tracker);
         hit |= child_hit;
@@ -165,14 +168,19 @@ impl Mounted {
     /// `take_messages`. Every event owes a repaint, because widgets change hover and
     /// pressed state without emitting a message. Returns whether a message was emitted.
     pub fn dispatch(&mut self, event: &Event) -> bool {
-        let is_resize = if let Event::Resize { width, height } = event {
-            self.size = Size::new(*width, *height);
-            self.relayout();
-            true
-        } else {
-            false
-        };
         self.dirty = true;
+        if let Event::Resize { width, height } = event {
+            self.size = Size::new(*width, *height);
+            let emitted = match self.root.event(event) {
+                Some(message) => {
+                    self.messages.push(message);
+                    true
+                }
+                None => false,
+            };
+            self.relayout();
+            return emitted;
+        }
         let emitted = match self.root.event(event) {
             Some(message) => {
                 self.messages.push(message);
@@ -180,9 +188,6 @@ impl Mounted {
             }
             None => false,
         };
-        if is_resize && !emitted {
-            return false;
-        }
         if let Some(pos) = pointer_position(event) {
             if !emitted {
                 let mut idx = 0;

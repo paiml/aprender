@@ -346,12 +346,13 @@ impl Widget for HoverResizeLeaf {
     fn type_id(&self) -> TypeId {
         TypeId::of::<Self>()
     }
-    fn measure(&self, _constraints: Constraints) -> Size {
-        if self.hovered {
+    fn measure(&self, constraints: Constraints) -> Size {
+        let wanted = if self.hovered {
             Size::new(120.0, 60.0)
         } else {
             Size::new(80.0, 40.0)
-        }
+        };
+        constraints.constrain(wanted)
     }
     fn layout(&mut self, bounds: Rect) -> LayoutResult {
         self.rect = bounds;
@@ -403,6 +404,129 @@ fn hover_resize_leaf_and_animating_tick_never_paint_stale_layout() {
 
     // Animating tick without request_repaint MUST relayout to keep animated sizes fresh.
     mounted.set_animating(true);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(layouts.load(Ordering::Relaxed), 3);
+}
+
+struct InteractiveContainer {
+    rect: Rect,
+    hovered: bool,
+    children: Vec<Box<dyn Widget>>,
+    layouts: Arc<AtomicUsize>,
+}
+
+impl Brick for InteractiveContainer {
+    fn brick_name(&self) -> &'static str {
+        "interactive_container"
+    }
+    fn assertions(&self) -> &[BrickAssertion] {
+        &[]
+    }
+    fn budget(&self) -> BrickBudget {
+        BrickBudget::uniform(16)
+    }
+    fn verify(&self) -> BrickVerification {
+        BrickVerification {
+            passed: Vec::new(),
+            failed: Vec::new(),
+            verification_time: Duration::ZERO,
+        }
+    }
+    fn to_html(&self) -> String {
+        String::new()
+    }
+    fn to_css(&self) -> String {
+        String::new()
+    }
+}
+
+impl Widget for InteractiveContainer {
+    fn type_id(&self) -> TypeId {
+        TypeId::of::<Self>()
+    }
+    fn measure(&self, constraints: Constraints) -> Size {
+        let wanted = if self.hovered {
+            Size::new(260.0, 120.0)
+        } else {
+            Size::new(200.0, 100.0)
+        };
+        constraints.constrain(wanted)
+    }
+    fn layout(&mut self, bounds: Rect) -> LayoutResult {
+        self.rect = bounds;
+        self.layouts.fetch_add(1, Ordering::Relaxed);
+        LayoutResult {
+            size: bounds.size(),
+        }
+    }
+    fn paint(&self, canvas: &mut dyn Canvas) {
+        canvas.fill_rect(self.rect, Color::WHITE);
+    }
+    fn event(&mut self, event: &Event) -> Option<Box<dyn Any + Send>> {
+        match event {
+            Event::MouseMove { position } => {
+                self.hovered = self.rect.contains_point(position);
+            }
+            Event::Resize { width, .. } => {
+                self.hovered = *width > 300.0;
+            }
+            _ => {}
+        }
+        None
+    }
+    fn children(&self) -> &[Box<dyn Widget>] {
+        &self.children
+    }
+    fn children_mut(&mut self) -> &mut [Box<dyn Widget>] {
+        &mut self.children
+    }
+    fn is_interactive(&self) -> bool {
+        true
+    }
+    fn bounds(&self) -> Rect {
+        self.rect
+    }
+}
+
+#[test]
+fn interactive_container_hover_and_resize_event_mutation_never_paint_stale_layout() {
+    let measures = Arc::new(AtomicUsize::new(0));
+    let layouts = Arc::new(AtomicUsize::new(0));
+    let child = Box::new(CountingNode {
+        rect: Rect::new(0.0, 0.0, 50.0, 50.0),
+        children: Vec::new(),
+        measures,
+        layouts: Arc::new(AtomicUsize::new(0)),
+        emit_on_move: false,
+    });
+    let container = Box::new(InteractiveContainer {
+        rect: Rect::new(0.0, 0.0, 200.0, 100.0),
+        hovered: false,
+        children: vec![child],
+        layouts: Arc::clone(&layouts),
+    });
+    let mut mounted = Mounted::new(container, 400.0, 400.0);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(layouts.load(Ordering::Relaxed), 1);
+    assert_eq!(mounted.root_mut().bounds().width, 200.0);
+
+    // MouseMove over interactive non-leaf container MUST invalidate layout and relayout.
+    assert!(!mounted.dispatch(&Event::MouseMove {
+        position: Point::new(10.0, 10.0),
+    }));
+    assert_eq!(mounted.dirty_layout.dirty_count(), 1);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(layouts.load(Ordering::Relaxed), 2);
+    assert_eq!(mounted.root_mut().bounds().width, 260.0);
+
+    // Resize that mutates state in root.event(&Event::Resize) with no message MUST be
+    // reflected in layout after exactly 1 relayout (not stale, not double relayout).
+    assert!(!mounted.dispatch(&Event::Resize {
+        width: 280.0,
+        height: 200.0,
+    }));
+    assert_eq!(layouts.load(Ordering::Relaxed), 3);
+    assert_eq!(mounted.root_mut().bounds().width, 200.0);
     assert!(matches!(mounted.frame(), Frame::Painted(_)));
     assert_eq!(layouts.load(Ordering::Relaxed), 3);
 }
