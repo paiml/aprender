@@ -45,6 +45,43 @@ fn pad_activations_generic(activations: &[f32], padded_len: usize) -> Cow<'_, [f
 /// optimized SIMD implementation (or scalar fallback).
 pub type FusedDotFn = fn(&[u8], &[f32]) -> Result<f32>;
 
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum WasmMatvec4Kernel {
+    Q5K,
+    Q6K,
+}
+
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
+pub(super) fn select_wasm_kernel(
+    sb: usize,
+    el: usize,
+    d: (usize, usize),
+) -> Option<WasmMatvec4Kernel> {
+    if el != super::types::QK_K || d.0 == 0 || d.1 == 0 {
+        return None;
+    }
+    match sb {
+        super::wasm_simd_q6k_matvec4::Q6K_SB_BYTES => Some(WasmMatvec4Kernel::Q6K),
+        super::wasm_simd_q5k_matvec4::Q5K_SB_BYTES => Some(WasmMatvec4Kernel::Q5K),
+        _ => None,
+    }
+}
+
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
+pub(super) fn wasm_matvec4_dispatch<F: QuantBlockFormat>(
+    w: &[u8],
+    acts: &[f32],
+    d: (usize, usize),
+    out: &mut [f32],
+) -> Option<Result<()>> {
+    use super::{wasm_simd_q5k_matvec4 as q5, wasm_simd_q6k_matvec4 as q6};
+    match select_wasm_kernel(F::SUPERBLOCK_BYTES, F::ELEMENTS_PER_SUPERBLOCK, d)? {
+        WasmMatvec4Kernel::Q6K => Some(q6::fused_q6k_matvec4_into(w, acts, d.0, d.1, out)),
+        WasmMatvec4Kernel::Q5K => Some(q5::fused_q5k_matvec4_into(w, acts, d.0, d.1, out)),
+    }
+}
+
 /// Generic parallel fused matrix-vector multiply for any blocked quantization format.
 ///
 /// Writes results into a pre-allocated output buffer (zero-allocation hot path).
@@ -118,18 +155,13 @@ pub fn generic_parallel_matvec_into<F: QuantBlockFormat>(
     let acts = pad_activations_generic(activations, padded_in_dim);
 
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    if F::SUPERBLOCK_BYTES == super::wasm_simd_q6k_matvec4::Q6K_SB_BYTES
-        && F::ELEMENTS_PER_SUPERBLOCK == super::types::QK_K
-        && out_dim > 0
-        && padded_in_dim > 0
-    {
-        return super::wasm_simd_q6k_matvec4::fused_q6k_matvec4_into(
-            &weight_data[..expected_weight_bytes],
-            &acts,
-            padded_in_dim,
-            out_dim,
-            &mut output[..out_dim],
-        );
+    if let Some(res) = wasm_matvec4_dispatch::<F>(
+        &weight_data[..expected_weight_bytes],
+        &acts,
+        (padded_in_dim, out_dim),
+        &mut output[..out_dim],
+    ) {
+        return res;
     }
 
     if out_dim < PARALLEL_THRESHOLD {
