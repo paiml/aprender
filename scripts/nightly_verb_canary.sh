@@ -46,8 +46,8 @@ VERB_COUNT="$(printf '%s\n' "$VERBS" | awk 'NF{c++} END{print c+0}')"
 check_oom_events() { local ev="${CANARY_CGROUP_EVENTS:-}"; [ -n "$ev" ] && [ -f "$ev" ] && [ "$(awk '$1=="oom_kill"{print $2+0}' "$ev")" -gt 0 ] && return 1; return 0; }
 run_scoped() {
   local out_f="$1" err_f="$2" rc=0; shift 2
-  if [ "$SCOPE_MODE" = "systemd" ]; then "$SYSTEMD_RUN_BIN" --user --scope --collect -p "MemoryMax=$MEM_CAP" -p MemorySwapMax=0 -p RuntimeMaxSec=900 -- "$@" >"$out_f" 2>"$err_f" || rc=$?
-  else "$@" >"$out_f" 2>"$err_f" || rc=$?; fi
+  if [ "$SCOPE_MODE" = "systemd" ]; then "$SYSTEMD_RUN_BIN" --user --scope --collect -p "MemoryMax=$MEM_CAP" -p MemorySwapMax=0 -p RuntimeMaxSec=900 -- "$@" </dev/null >"$out_f" 2>"$err_f" || rc=$?
+  else "$@" </dev/null >"$out_f" 2>"$err_f" || rc=$?; fi
   return "$rc"
 }
 
@@ -68,6 +68,7 @@ while IFS= read -r verb; do
   else NOT_MEASURED=$((NOT_MEASURED + 1)); fi
   VERBS_RUN=$((VERBS_RUN + 1))
 done <<< "$VERBS"
+[ "$VERBS_RUN" -eq "$VERB_COUNT" ] || fail "INCOMPLETE_SWEEP: verbs_run=$VERBS_RUN != expected=$VERB_COUNT"
 [ "$NOT_MEASURED" -eq 0 ] || fail "VACUOUS_UNMEASURED: not_measured=$NOT_MEASURED > 0"
 
 for unsup in embed rerank; do

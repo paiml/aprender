@@ -89,6 +89,7 @@ JSON
     if [ "${FAKE_FAIL_UNSUP:-}" = "$1" ]; then exit "${FAKE_FAIL_UNSUP_RC:-6}"; fi
     exit "${FAKE_UNSUP_RC:-6}" ;;
   *)
+    [ "${FAKE_DRAIN_STDIN:-0}" = "1" ] && cat >/dev/null
     if [ "${2:-}" = "--gpu" ]; then exit "${FAKE_PROBE_RC:-14}"; fi
     [ -n "${FAKE_VERB_RC:-}" ] && exit "$FAKE_VERB_RC"
     [ "${FAKE_POLLUTE_STDOUT:-0}" = "1" ] && echo "=== APR Run ==="
@@ -221,6 +222,10 @@ SINGLE_OUT="$("${BE[@]}" FAKE_ARGV_LOG="$LOG1" FAKE_SINGLE_VERB=1 bash "$CANARY"
 grep -Fqx -- "run" "$LOG1" && ! grep -Fqx -- "model" "$LOG1" && ! grep -Fqx -- "--json" "$LOG1"
 WANT1='{"host":"jetson","binary_build_sha":"abcdef1","git_head_sha":"abcdef1","verbs_run":1,"not_measured":0,"oom_kill":0,"disk_delta_mb":0,"status":"PASS"}'
 [ "$(cat "$W/out1/canary-jetson.json")" = "$WANT1" ] || { echo "single receipt mismatch" >&2; exit 1; }
+LOG_STDIN="$W/v-stdin.log"
+STDIN_OUT="$("${BE[@]}" FAKE_ARGV_LOG="$LOG_STDIN" FAKE_DRAIN_STDIN=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/out-stdin")"
+[ "$STDIN_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=0 sha=abcdef1" ] || { echo "stdin-drain ate verbs: '$STDIN_OUT'" >&2; exit 1; }
+for want_v in "run" "bench"; do grep -Fqx -- "$want_v" "$LOG_STDIN" || { echo "stdin-drain dropped verb $want_v" >&2; exit 1; }; done
 echo "BOUNDARIES PASS"
 "#,
         "BOUNDARIES PASS",
