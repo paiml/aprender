@@ -235,10 +235,14 @@ impl<'a> QMat<'a> {
             return Ok(out);
         }
         #[cfg(target_arch = "aarch64")]
-        if self.dtype == Dtype::Iq4Nl {
-            use crate::quantize::neon_iq4nl_matvec4::iq4nl_f32_matvec4_neon_into as neon_mv4;
-            neon_mv4(self.bytes, x, (self.cols, self.rows), &mut out)
-                .map_err(|e| format!("{}: {e}", self.name))?;
+        if matches!(self.dtype, Dtype::Iq4Nl | Dtype::Iq4Xs) {
+            use crate::quantize::{neon_iq4nl_matvec4 as nl, neon_iq4xs_matvec4 as xs};
+            let d = (self.cols, self.rows);
+            let r = match self.dtype {
+                Dtype::Iq4Nl => nl::iq4nl_f32_matvec4_neon_into(self.bytes, x, d, &mut out),
+                _ => xs::iq4xs_f32_matvec4_neon_into(self.bytes, x, d, &mut out),
+            };
+            r.map_err(|e| format!("{}: {e}", self.name))?;
             return Ok(out);
         }
         #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
