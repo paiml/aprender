@@ -16,6 +16,7 @@ pub struct Avx2Backend;
 #[cfg(test)]
 thread_local! {
     static EXP_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    static SIGMOID_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -49,6 +50,48 @@ unsafe fn exp_f32x8(x: __m256) -> __m256 {
     p = _mm256_add_ps(_mm256_mul_ps(p, r), _mm256_set1_ps(1.0));
     let ki = _mm256_add_epi32(_mm256_cvtps_epi32(k), _mm256_set1_epi32(127));
     _mm256_mul_ps(p, _mm256_castsi256_ps(_mm256_slli_epi32::<23>(ki)))
+}
+
+#[inline]
+unsafe fn scalar_sig_or_swish<const SWISH: bool>(a: &[f32], out: &mut [f32]) {
+    unsafe {
+        if SWISH {
+            super::scalar::ScalarBackend::swish(a, out);
+        } else {
+            super::scalar::ScalarBackend::sigmoid(a, out);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn sigmoid_or_swish<const SWISH: bool>(a: &[f32], result: &mut [f32]) {
+    unsafe {
+        let (len, mut i) = (a.len().min(result.len()), 0);
+        let (lo, hi) = (_mm256_set1_ps(-50.0), _mm256_set1_ps(50.0));
+        let (one, sign_bit) = (_mm256_set1_ps(1.0), _mm256_set1_ps(-0.0));
+        while i + 8 <= len {
+            let x = _mm256_loadu_ps(a.as_ptr().add(i));
+            let ok = _mm256_and_ps(
+                _mm256_cmp_ps::<_CMP_GE_OQ>(x, lo),
+                _mm256_cmp_ps::<_CMP_LE_OQ>(x, hi),
+            );
+            if _mm256_movemask_ps(ok) == 0xFF {
+                #[cfg(test)]
+                SIGMOID_FAST_VECS.with(|c| c.set(c.get() + 1));
+                let sig =
+                    _mm256_div_ps(one, _mm256_add_ps(one, exp_f32x8(_mm256_xor_ps(x, sign_bit))));
+                let y = if SWISH { _mm256_mul_ps(x, sig) } else { sig };
+                _mm256_storeu_ps(result.as_mut_ptr().add(i), y);
+            } else {
+                scalar_sig_or_swish::<SWISH>(&a[i..i + 8], &mut result[i..i + 8]);
+            }
+            i += 8;
+        }
+        if i < len {
+            scalar_sig_or_swish::<SWISH>(&a[i..len], &mut result[i..len]);
+        }
+    }
 }
 
 impl VectorBackend for Avx2Backend {
@@ -381,9 +424,10 @@ impl VectorBackend for Avx2Backend {
     }
 
     #[inline]
+    #[target_feature(enable = "avx2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn sigmoid(a: &[f32], result: &mut [f32]) {
-        unsafe { super::scalar::ScalarBackend::sigmoid(a, result) }
+        unsafe { sigmoid_or_swish::<false>(a, result) }
     }
 
     #[inline]
@@ -393,9 +437,10 @@ impl VectorBackend for Avx2Backend {
     }
 
     #[inline]
+    #[target_feature(enable = "avx2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn swish(a: &[f32], result: &mut [f32]) {
-        unsafe { super::scalar::ScalarBackend::swish(a, result) }
+        unsafe { sigmoid_or_swish::<true>(a, result) }
     }
 
     #[inline]
@@ -557,3 +602,7 @@ impl VectorBackend for Avx2Backend {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "sigmoid_swish_tests.rs"]
+mod sigmoid_swish_tests;
