@@ -29,6 +29,19 @@ struct ShowcaseCapabilities {
     capabilities: [&'static str; 6],
 }
 
+/// Build the JSON capability manifest for the given `simd128` flag.
+#[must_use]
+pub fn build_capabilities_json(simd128: bool) -> String {
+    let caps = ShowcaseCapabilities {
+        schema_version: "1.0",
+        crate_version: env!("CARGO_PKG_VERSION"),
+        max_memory_bytes: MAX_MEMORY_BYTES,
+        simd128,
+        capabilities: CAPABILITIES,
+    };
+    serde_json::to_string(&caps).expect("ShowcaseCapabilities serialization is infallible")
+}
+
 /// Return the JSON capability manifest for the 6-capability WASM showcase.
 ///
 /// Exported as a `#[wasm_bindgen]` symbol on `wasm32-unknown-unknown` and
@@ -39,12 +52,5 @@ struct ShowcaseCapabilities {
 )]
 #[must_use]
 pub fn showcase_capabilities_json() -> String {
-    let caps = ShowcaseCapabilities {
-        schema_version: "1.0",
-        crate_version: env!("CARGO_PKG_VERSION"),
-        max_memory_bytes: MAX_MEMORY_BYTES,
-        simd128: cfg!(target_feature = "simd128"),
-        capabilities: CAPABILITIES,
-    };
-    serde_json::to_string(&caps).expect("ShowcaseCapabilities serialization is infallible")
+    build_capabilities_json(cfg!(target_feature = "simd128"))
 }

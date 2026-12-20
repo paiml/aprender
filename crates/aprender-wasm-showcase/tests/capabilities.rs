@@ -1,6 +1,8 @@
 //! Integration tests for `aprender-wasm-showcase` capability manifest and `F-WSC3D-01`.
 
-use aprender_wasm_showcase::{showcase_capabilities_json, MAX_MEMORY_BYTES};
+use aprender_wasm_showcase::{
+    build_capabilities_json, showcase_capabilities_json, MAX_MEMORY_BYTES,
+};
 
 #[test]
 fn showcase_capabilities_json_matches_contract() {
@@ -43,10 +45,34 @@ fn showcase_capabilities_json_matches_contract() {
 }
 
 #[test]
+fn build_capabilities_json_reflects_both_simd128_states() {
+    let with_simd: serde_json::Value =
+        serde_json::from_str(&build_capabilities_json(true)).expect("valid JSON");
+    let without_simd: serde_json::Value =
+        serde_json::from_str(&build_capabilities_json(false)).expect("valid JSON");
+
+    assert_eq!(with_simd["simd128"], true);
+    assert_eq!(without_simd["simd128"], false);
+    assert_eq!(with_simd["schema_version"], "1.0");
+    assert_eq!(without_simd["schema_version"], "1.0");
+    assert_eq!(with_simd["max_memory_bytes"], 268_435_456);
+    assert_eq!(without_simd["max_memory_bytes"], 268_435_456);
+}
+
+#[test]
 fn f_wsc3d_01_zero_wgpu_dependency() {
     let manifest = include_str!("../Cargo.toml");
     assert!(
         !manifest.contains("wgpu"),
         "F-WSC3D-01 violated: aprender-wasm-showcase Cargo.toml must never reference wgpu"
     );
+}
+
+#[test]
+fn web_entrypoint_calls_wasm_capabilities_safely() {
+    let html = include_str!("../web/index.html");
+    assert!(html.contains("showcase_capabilities_json()"));
+    assert!(html.contains("./pkg/aprender_wasm_showcase.js"));
+    assert!(html.contains("textContent"));
+    assert!(!html.contains("innerHTML"));
 }
