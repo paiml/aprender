@@ -53,7 +53,7 @@ fn explicit_file_rm_bin_preserves_sibling_gguf_and_leaves_no_dangling_record() {
     assert!(p_bin.exists() && p_gguf.exists());
 
     // Prove `scan_cache_dir` / `remove_from_cache_dir` does NOT match `.bin`, so `.bin` MUST go
-    // through `remove_recorded_explicit_file` fallback.
+    // through `resolve_recorded_explicit_file` fallback.
     assert_eq!(
         remove_from_cache_dir(&cache, uri_bin).expect("scan_cache_dir check"),
         None,
