@@ -1,4 +1,3 @@
-
 /// Download sharded model files from HuggingFace (GH-127)
 ///
 /// Parses the index.json to get list of shard files and downloads each one.
@@ -405,29 +404,31 @@ fn execute_with_realizar(
     use realizar::infer::run_inference_report;
 
     if super::qwen4_run::is_qwen4_gguf_path(model_path) {
-        if options.accel_forced {
-            return Err(CliError::InferenceFailed(
-                "No CUDA forward for architecture 'qwen4exp' yet (#8079); re-run without --gpu to use Qwen4CpuRunner on CPU.".into(),
-            ));
-        }
-        let (tokens, text, prompt_n, ms) = super::qwen4_run::run_qwen4_gguf_cpu_streaming(
+        let (tokens, text, prompt_n, ms) = super::qwen4_run::run_qwen4_gguf_streaming(
             model_path,
             options.prompt.as_deref().unwrap_or(""),
             options.max_tokens,
             options.stream,
+            options.accel_forced,
         )?;
         let tok_len = tokens.len();
-        let tok_s = (ms > 0.0).then(|| tok_len as f64 / (ms / 1000.0)).unwrap_or(0.0);
+        let tok_s = (ms > 0.0)
+            .then(|| tok_len as f64 / (ms / 1000.0))
+            .unwrap_or(0.0);
         return Ok(InferenceOutput {
             text,
             tokens_generated: Some(tok_len),
             inference_ms: Some(ms),
             tok_per_sec: Some(tok_s),
-            used_gpu: Some(false),
-            gpu_attempted: Some(false),
+            used_gpu: Some(options.accel_forced),
+            gpu_attempted: Some(options.accel_forced),
             generated_tokens: Some(tokens),
             token_texts: None,
-            usage: RunUsage { prompt_tokens: Some(prompt_n), completion_tokens: Some(tok_len), ..Default::default() },
+            usage: RunUsage {
+                prompt_tokens: Some(prompt_n),
+                completion_tokens: Some(tok_len),
+                ..Default::default()
+            },
             logprobs: None,
             constraint_refusal: None,
         });
@@ -579,10 +580,9 @@ mod tests_2403 {
     /// variant's Display, not to the payload.
     #[test]
     fn inference_context_appears_exactly_once() {
-        let rendered = inference_error(
-            "Format error: Architecture 'qwen35' uses SSM/Gated Delta Net layers",
-        )
-        .to_string();
+        let rendered =
+            inference_error("Format error: Architecture 'qwen35' uses SSM/Gated Delta Net layers")
+                .to_string();
 
         assert_eq!(
             rendered.matches("Inference failed:").count(),

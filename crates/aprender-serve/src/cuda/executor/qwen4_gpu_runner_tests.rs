@@ -575,3 +575,275 @@ fn qwen4_gpu_runner_qsa_multi_step_matches_cpu_and_resets_on_cuda() {
         "{err_short}"
     );
 }
+
+fn build_e2e_qwen4_gguf(dir: &std::path::Path) -> std::path::PathBuf {
+    let (vocab, h, hc, lr) = (16usize, 64usize, 2usize, 8usize);
+    let (nh, nkv, hd, idh, inh) = (4usize, 2usize, 32usize, 16usize, 2usize);
+    let (nk, nv, dk, dv, ck) = (2usize, 8usize, 32usize, 32usize, 4usize);
+    let (nx, tk, nf) = (4usize, 2usize, 32usize);
+    let ch = hc * h;
+    let qkv_rows = 2 * nk * dk + nv * dv;
+    let fvec = |n: usize, s: usize, sc: f32, bias: f32| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 13 + s * 7 + 3) % 17) as f32 - 8.0) * sc + bias)
+            .collect()
+    };
+    let mut b = GGUFBuilder::new()
+        .add_string("general.architecture", "qwen4exp")
+        .add_u32("split.no", 0)
+        .add_u32("split.count", 1)
+        .add_u32("split.tensors.count", 50)
+        .add_u32("qwen4exp.block_count", 2)
+        .add_u32("qwen4exp.embedding_length", h as u32)
+        .add_u32("qwen4exp.feed_forward_length", nf as u32)
+        .add_u32("qwen4exp.vocab_size", vocab as u32)
+        .add_u32("qwen4exp.context_length", 32)
+        .add_u32("qwen4exp.hyper_connection.count", hc as u32)
+        .add_u32("qwen4exp.hyper_connection.low_rank", lr as u32)
+        .add_f32("qwen4exp.attention.layer_norm_rms_epsilon", 1e-6)
+        .add_u32("qwen4exp.attention.head_count", nh as u32)
+        .add_u32("qwen4exp.attention.head_count_kv", nkv as u32)
+        .add_u32("qwen4exp.attention.key_length", hd as u32)
+        .add_u32("qwen4exp.attention.value_length", hd as u32)
+        .add_u32("qwen4exp.rope.dimension_count", 16)
+        .add_f32("qwen4exp.rope.freq_base", 10000.0)
+        .add_u32("qwen4exp.attention.indexer.head_count", inh as u32)
+        .add_u32("qwen4exp.attention.indexer.key_length", idh as u32)
+        .add_u32("qwen4exp.attention.indexer.top_k", 4)
+        .add_u32("qwen4exp.ssm.conv_kernel", ck as u32)
+        .add_u32("qwen4exp.ssm.state_size", dk as u32)
+        .add_u32("qwen4exp.ssm.group_count", nk as u32)
+        .add_u32("qwen4exp.ssm.time_step_rank", nv as u32)
+        .add_u32("qwen4exp.ssm.inner_size", (nv * dv) as u32)
+        .add_u32("qwen4exp.expert_count", nx as u32)
+        .add_u32("qwen4exp.expert_used_count", tk as u32)
+        .add_u32("qwen4exp.expert_feed_forward_length", nf as u32)
+        .add_u32("qwen4exp.expert_shared_feed_forward_length", nf as u32)
+        .add_u32("qwen4exp.full_attention_interval", 2)
+        .add_u32("qwen4exp.embedding_length_per_layer_input", 0)
+        .add_u32("qwen4exp.ple.head_count", 0)
+        .add_u32("qwen4exp.ple.ngram_size", 2)
+        .add_u32("qwen4exp.ple.conv_kernel", 2)
+        .add_f32_tensor(
+            "token_embd.weight",
+            &[vocab as u64, h as u64],
+            &fvec(vocab * h, 1, 0.05, 0.0),
+        )
+        .add_f32_tensor(
+            "output.weight",
+            &[vocab as u64, h as u64],
+            &fvec(vocab * h, 5, 0.05, 0.0),
+        )
+        .add_f32_tensor(
+            "output_hc_norm.weight",
+            &[ch as u64],
+            &fvec(ch, 2, 0.01, 1.0),
+        )
+        .add_f32_tensor(
+            "output_hc_down.weight",
+            &[lr as u64, ch as u64],
+            &fvec(lr * ch, 3, 0.03, 0.0),
+        )
+        .add_f32_tensor(
+            "output_hc_up.weight",
+            &[ch as u64, lr as u64],
+            &fvec(ch * lr, 4, 0.03, 0.0),
+        );
+    for il in 0..2usize {
+        let p = |s: &str| format!("blk.{il}.{s}");
+        b = b
+            .add_f32_tensor(
+                &p("hc_attn_norm.weight"),
+                &[ch as u64],
+                &fvec(ch, il + 10, 0.01, 1.0),
+            )
+            .add_f32_tensor(
+                &p("hc_ffn_norm.weight"),
+                &[ch as u64],
+                &fvec(ch, il + 11, 0.01, 1.0),
+            )
+            .add_f32_tensor(
+                &p("hc_attn_down_inject.weight"),
+                &[(lr + hc) as u64, ch as u64],
+                &fvec((lr + hc) * ch, il + 12, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("hc_ffn_down_inject.weight"),
+                &[(lr + hc) as u64, ch as u64],
+                &fvec((lr + hc) * ch, il + 13, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("hc_attn_up.weight"),
+                &[ch as u64, lr as u64],
+                &fvec(ch * lr, il + 14, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("hc_ffn_up.weight"),
+                &[ch as u64, lr as u64],
+                &fvec(ch * lr, il + 15, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("ffn_gate_inp.weight"),
+                &[nx as u64, h as u64],
+                &fvec(nx * h, il + 16, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("ffn_gate_inp_shexp.weight"),
+                &[1, h as u64],
+                &fvec(h, il + 17, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("ffn_gate_exps.weight"),
+                &[nx as u64, nf as u64, h as u64],
+                &fvec(nx * nf * h, il + 18, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("ffn_up_exps.weight"),
+                &[nx as u64, nf as u64, h as u64],
+                &fvec(nx * nf * h, il + 19, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("ffn_down_exps.weight"),
+                &[nx as u64, h as u64, nf as u64],
+                &fvec(nx * h * nf, il + 20, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("ffn_gate_shexp.weight"),
+                &[nf as u64, h as u64],
+                &fvec(nf * h, il + 21, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("ffn_up_shexp.weight"),
+                &[nf as u64, h as u64],
+                &fvec(nf * h, il + 22, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("ffn_down_shexp.weight"),
+                &[h as u64, nf as u64],
+                &fvec(h * nf, il + 23, 0.03, 0.0),
+            );
+        if il == 0 {
+            b = b
+                .add_f32_tensor(
+                    &p("attn_qkv_gate.weight"),
+                    &[(qkv_rows + nv * dv) as u64, h as u64],
+                    &fvec((qkv_rows + nv * dv) * h, 30, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("ssm_beta_alpha.weight"),
+                    &[(2 * nv) as u64, h as u64],
+                    &fvec(2 * nv * h, 31, 0.03, 0.0),
+                )
+                .add_f32_tensor(&p("ssm_dt.bias"), &[nv as u64], &fvec(nv, 32, 0.05, 0.0))
+                .add_f32_tensor(&p("ssm_a"), &[nv as u64], &fvec(nv, 33, 0.02, -0.5))
+                .add_f32_tensor(
+                    &p("ssm_conv1d.weight"),
+                    &[qkv_rows as u64, ck as u64],
+                    &fvec(qkv_rows * ck, 34, 0.05, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("ssm_norm.weight"),
+                    &[dv as u64],
+                    &fvec(dv, 35, 0.01, 1.0),
+                )
+                .add_f32_tensor(
+                    &p("ssm_out.weight"),
+                    &[h as u64, (nv * dv) as u64],
+                    &fvec(h * nv * dv, 36, 0.03, 0.0),
+                );
+        } else {
+            b = b
+                .add_f32_tensor(
+                    &p("attn_q.weight"),
+                    &[(2 * nh * hd) as u64, h as u64],
+                    &fvec(2 * nh * hd * h, 40, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("attn_k.weight"),
+                    &[(nkv * hd) as u64, h as u64],
+                    &fvec(nkv * hd * h, 41, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("attn_v.weight"),
+                    &[(nkv * hd) as u64, h as u64],
+                    &fvec(nkv * hd * h, 42, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("attn_output.weight"),
+                    &[h as u64, (nh * hd) as u64],
+                    &fvec(h * nh * hd, 43, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("attn_q_norm.weight"),
+                    &[hd as u64],
+                    &fvec(hd, 44, 0.01, 1.0),
+                )
+                .add_f32_tensor(
+                    &p("attn_k_norm.weight"),
+                    &[hd as u64],
+                    &fvec(hd, 45, 0.01, 1.0),
+                )
+                .add_f32_tensor(
+                    &p("indexer.q_proj.weight"),
+                    &[(inh * idh) as u64, h as u64],
+                    &fvec(inh * idh * h, 46, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("indexer.k_proj.weight"),
+                    &[idh as u64, h as u64],
+                    &fvec(idh * h, 47, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("indexer.q_norm.weight"),
+                    &[idh as u64],
+                    &fvec(idh, 48, 0.01, 1.0),
+                )
+                .add_f32_tensor(
+                    &p("indexer.k_norm.weight"),
+                    &[idh as u64],
+                    &fvec(idh, 49, 0.01, 1.0),
+                );
+        }
+    }
+    let path = dir.join("qwen4_e2e_qsa.gguf");
+    fs::write(&path, b.build()).expect("write gguf");
+    path
+}
+
+#[test]
+#[ignore = "requires CUDA GPU"]
+fn qwen4_cpu_runner_open_32k_cuda_routes_qsa_to_gpu_and_matches_cpu_logits() {
+    use crate::qwen4_cpu_runner::Qwen4CpuRunner;
+
+    let _ctx = trueno_gpu::driver::CudaContext::new(0).expect("CUDA GPU required");
+    let dir = Rm(std::env::temp_dir().join(format!("q4_e2e_qsa_{}", std::process::id())));
+    fs::create_dir_all(&dir.0).expect("mkdir");
+    let path = build_e2e_qwen4_gguf(&dir.0);
+
+    // indexer.top_k (budget) in synthetic fixture is 4: max_ctx = 5 must fail closed.
+    let err_budget = Qwen4CpuRunner::open_32k_cuda(&path, 5, 0)
+        .err()
+        .expect("max_ctx > indexer.budget must fail closed");
+    assert!(
+        err_budget.contains("indexer.budget"),
+        "expected budget error, got {err_budget}"
+    );
+
+    let mut cpu = Qwen4CpuRunner::open_32k(&path, 4).expect("open cpu");
+    let mut gpu = Qwen4CpuRunner::open_32k_cuda(&path, 4, 0).expect("open cuda");
+    for (step, tok) in [1u32, 3, 2].into_iter().enumerate() {
+        let lc = cpu.forward_token(tok).expect("cpu forward");
+        let lg = gpu.forward_token(tok).expect("cuda forward");
+        let max_err = lc
+            .iter()
+            .zip(&lg)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_err < 1e-4,
+            "step={step} tok={tok}: E2E logits max_err={max_err}"
+        );
+    }
+    assert_eq!(gpu.gpu_telemetry().expect("telemetry").qsa_gpu_steps, 3);
+    gpu.reset_checked().expect("reset_checked");
+}

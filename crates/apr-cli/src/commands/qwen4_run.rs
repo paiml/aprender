@@ -51,14 +51,11 @@ impl Qwen4CpuSession {
         Self::open_with_ctx(path, QWEN4_DEFAULT_CLI_CTX)
     }
 
-    /// Open a split or single-file `qwen4exp` GGUF via `Qwen4SplitReader::open_from_shard`
-    /// with validated `max_ctx` up to `QWEN4_MAX_CTX_32K` (32,768).
-    pub(crate) fn open_with_ctx(path: &Path, max_ctx: usize) -> Result<Self> {
+    fn from_runner(
+        runner: realizar::qwen4_cpu_runner::Qwen4CpuRunner,
+        max_ctx: usize,
+    ) -> Result<Self> {
         use realizar::gguf::{GGUFHeader, GGUFModel, GGUF_MAGIC};
-        use realizar::qwen4_cpu_runner::Qwen4CpuRunner;
-        let max_ctx = resolve_qwen4_ctx(Some(max_ctx), None)?;
-        let runner = Qwen4CpuRunner::open_32k(path, max_ctx)
-            .map_err(|e| CliError::ValidationFailed(format!("Qwen4 CPU load failed: {e}")))?;
         let n_vocab = u32::try_from(runner.config().meta.n_vocab)
             .map_err(|_| CliError::ValidationFailed("Qwen4 n_vocab overflows u32".into()))?;
         let gguf = GGUFModel {
@@ -78,6 +75,28 @@ impl Qwen4CpuSession {
             n_vocab,
             max_ctx,
         })
+    }
+
+    /// Open a split or single-file `qwen4exp` GGUF via `Qwen4SplitReader::open_from_shard`
+    /// with validated `max_ctx` up to `QWEN4_MAX_CTX_32K` (32,768).
+    pub(crate) fn open_with_ctx(path: &Path, max_ctx: usize) -> Result<Self> {
+        let max_ctx = resolve_qwen4_ctx(Some(max_ctx), None)?;
+        let runner = realizar::qwen4_cpu_runner::Qwen4CpuRunner::open_32k(path, max_ctx)
+            .map_err(|e| CliError::ValidationFailed(format!("Qwen4 CPU load failed: {e}")))?;
+        Self::from_runner(runner, max_ctx)
+    }
+
+    /// Open a split or single-file `qwen4exp` GGUF with CUDA QSA acceleration (#8079).
+    #[cfg(feature = "cuda")]
+    pub(crate) fn open_with_cuda(path: &Path, max_ctx: usize, device_ordinal: i32) -> Result<Self> {
+        let max_ctx = resolve_qwen4_ctx(Some(max_ctx), None)?;
+        let runner = realizar::qwen4_cpu_runner::Qwen4CpuRunner::open_32k_cuda(
+            path,
+            max_ctx,
+            device_ordinal,
+        )
+        .map_err(|e| CliError::ValidationFailed(format!("Qwen4 CUDA load failed: {e}")))?;
+        Self::from_runner(runner, max_ctx)
     }
 
     pub(crate) fn max_ctx(&self) -> usize {
@@ -102,7 +121,9 @@ impl Qwen4CpuSession {
         if tokens.len() < 2 {
             return Err(CliError::ValidationFailed("Need at least 2 tokens".into()));
         }
-        self.runner.reset();
+        self.runner
+            .reset_checked()
+            .map_err(|e| CliError::ValidationFailed(format!("Qwen4 reset failed: {e}")))?;
         let mut total_lp = 0.0f64;
         for w in tokens.windows(2) {
             let logits = self
@@ -164,7 +185,9 @@ impl Qwen4CpuSession {
             return Err(CliError::ValidationFailed(format!("Qwen4 prompt length {} >= max context {}", prompt_tokens.len(), self.max_ctx)));
         }
         let (eos, budget) = (self.gguf.eos_token_id().filter(|&e| e < self.n_vocab), max_tokens.min(self.max_ctx - prompt_tokens.len()));
-        self.runner.reset();
+        self.runner
+            .reset_checked()
+            .map_err(|e| CliError::ValidationFailed(format!("Qwen4 reset failed: {e}")))?;
         let (gguf, runner, mut so_far, mut emitted, mut pending) = (&self.gguf, &mut self.runner, Vec::with_capacity(budget), 0usize, Vec::<(u32, String)>::new());
         let (gen, m) = crate::commands::qwen4_bench_metrics::run_timed_phases_streaming(&prompt_tokens, budget, eos, |tok| {
             runner.forward_token(tok).map_err(|e| CliError::ValidationFailed(format!("Qwen4 forward failed: {e}")))
@@ -191,15 +214,23 @@ impl Qwen4CpuSession {
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]
-pub(crate) fn run_qwen4_gguf_cpu_streaming(path: &Path, prompt: &str, max_tokens: usize, stream: bool) -> Result<(Vec<u32>, String, usize, f64)> {
-    let mut sess = Qwen4CpuSession::open(path)?;
+pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool) -> Result<(Vec<u32>, String, usize, f64)> {
+    let mut sess = if use_gpu {
+        #[cfg(feature = "cuda")] { Qwen4CpuSession::open_with_cuda(path, 2048, 0)? }
+        #[cfg(not(feature = "cuda"))] { return Err(CliError::InferenceFailed("No CUDA forward for architecture 'qwen4exp' in this build (#8079); rebuild with --features cuda or re-run without --gpu.".into())); }
+    } else { Qwen4CpuSession::open(path)? };
     if stream { let mut out = std::io::stdout().lock(); sess.generate_streaming(prompt, max_tokens, Some(&mut out)) }
     else { sess.generate_streaming(prompt, max_tokens, None) }
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]
+pub(crate) fn run_qwen4_gguf_cpu_streaming(path: &Path, prompt: &str, max_tokens: usize, stream: bool) -> Result<(Vec<u32>, String, usize, f64)> {
+    run_qwen4_gguf_streaming(path, prompt, max_tokens, stream, false)
+}
+
+#[cfg(feature = "inference")] #[rustfmt::skip]
 pub(crate) fn run_qwen4_gguf_cpu(path: &Path, prompt: &str, max_tokens: usize) -> Result<(Vec<u32>, String, usize, f64)> {
-    run_qwen4_gguf_cpu_streaming(path, prompt, max_tokens, false)
+    run_qwen4_gguf_streaming(path, prompt, max_tokens, false, false)
 }
 
 #[cfg(test)]
