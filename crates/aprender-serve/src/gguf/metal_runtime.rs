@@ -54,8 +54,8 @@ fn splice_msl_lines(source: &str) -> Vec<u8> {
 
 #[rustfmt::skip]
 fn skip_quoted(sb: &[u8], mut i: usize, q: u8) -> usize {
-    while i < sb.len() && sb[i] != q { i += if sb[i] == b'\\' && i + 1 < sb.len() { 2 } else { 1 }; }
-    (i + 1).min(sb.len())
+    while i < sb.len() && sb[i] != q && sb[i] != b'\n' { i += if sb[i] == b'\\' && i + 1 < sb.len() && sb[i + 1] != b'\n' { 2 } else { 1 }; }
+    if i < sb.len() && sb[i] == q { i + 1 } else { i }
 }
 
 #[rustfmt::skip]

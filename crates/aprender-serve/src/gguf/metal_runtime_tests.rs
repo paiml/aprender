@@ -88,13 +88,34 @@ fn mhw_metal_03_manifest_validates_all_7_msl_kernels_and_rejects_bad_entries() {
             "{bad_src:?} must be rejected"
         );
     }
-    // Char literal containing `"` must NOT eat a following valid kernel declaration.
+    // Char literal containing `"` must NOT eat a following valid kernel declaration,
+    // and a commented/missing symbol after `char a = '"';` must still be Err.
     validate_metal_manifest(&[MetalKernelEntry {
         symbol: "rope_apply",
         source: "constant char q = '\"'; kernel void rope_apply(device float* a) {}",
         threads_per_tg_x: 32,
     }])
     .expect("char literal quote must not break valid kernel declaration");
+    assert!(validate_metal_manifest(&[MetalKernelEntry {
+        symbol: "fake",
+        source: "char a = '\"';\n// kernel void fake(device float* a) {}",
+        threads_per_tg_x: 32,
+    }])
+    .is_err());
+
+    // Unclosed apostrophe in `#warning don't` must end at newline and NOT close inside a comment.
+    assert!(validate_metal_manifest(&[MetalKernelEntry {
+        symbol: "rope_apply",
+        source: "#warning don't\n// ' kernel void rope_apply(device float* a) {}",
+        threads_per_tg_x: 32,
+    }])
+    .is_err());
+    validate_metal_manifest(&[MetalKernelEntry {
+        symbol: "rope_apply",
+        source: "#warning don't\n// '\nkernel void rope_apply(device float* a) {}",
+        threads_per_tg_x: 32,
+    }])
+    .expect("apostrophe on previous line must terminate at newline");
 }
 
 #[test]
