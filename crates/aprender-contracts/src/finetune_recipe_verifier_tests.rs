@@ -38,13 +38,22 @@ fn valid_yaml_json_and_exact_mib_boundaries_pass() {
 
 #[test]
 fn exact_mib_overrun_overflow_and_field_bounds_fail() {
-    // 1 MiB over exact boundary fails
+    // 1 MiB over exact boundary fails (both 24576 and target == 1, killing > 0 -> > 1 mutant)
     let over_1 = valid_yaml().replace("activations_mib: 4096", "activations_mib: 8193");
     let r1 = verify_finetune_recipe(&over_1);
     assert!(!r1.passed);
     assert_eq!(
         r1.violations,
         vec!["VRAM budget exceeded (target 24576 MiB)"]
+    );
+    let over_target_one = format!(
+        r#"{{"target_vram_mib":1,"base_quant_mib":0,"lora_mib":0,"optimizer_mib":0,"activations_mib":2,"lora_rank":1,"seed":1,"dataset_sha256":"{VALID_SHA}","frozen_base_bit_exact":true}}"#
+    );
+    let r_one = verify_finetune_recipe(&over_target_one);
+    assert!(!r_one.passed);
+    assert_eq!(
+        r_one.violations,
+        vec!["VRAM budget exceeded (target 1 MiB)"]
     );
 
     // u64 overflow at EVERY checked_add step with target_vram_mib == u64::MAX
@@ -262,7 +271,19 @@ fn lint_wires_finetune_recipe_verifier_live() {
         );
     }
 
-    // Multi-document YAML is rejected fail-closed by run_lint Gate 1
+    // Broken artifact binding (missing file on disk) exercises Err(()) arm: PV-ENT-002 fires, no duplicate PV-ENT-012
+    let miss_c = root.join("missing-art.yaml");
+    std::fs::write(
+        &miss_c,
+        "metadata:\n  version: \"1.0.0\"\n  description: \"missing\"\n  kind: finetune-recipe\nartifact: does-not-exist.yaml\n",
+    )
+    .expect("write missing");
+    let rep_miss = run_lint(&LintConfig::new(&miss_c, None, 0.0));
+    assert!(!rep_miss.passed);
+    assert!(rep_miss.findings.iter().any(|f| f.rule_id == "PV-ENT-002"));
+    assert!(!rep_miss.findings.iter().any(|f| f.rule_id == "PV-ENT-012"));
+
+    // Multi-document YAML is rejected fail-closed by run_lint Gate 1 (PV-VAL-001)
     let multi = root.join("multi-doc.yaml");
     std::fs::write(
         &multi,
@@ -271,4 +292,12 @@ fn lint_wires_finetune_recipe_verifier_live() {
     .expect("write multi");
     let rep_multi = run_lint(&LintConfig::new(&multi, None, 0.0));
     assert!(!rep_multi.passed, "multi-document YAML must fail run_lint");
+    assert!(
+        rep_multi
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "PV-VAL-001" && f.message.starts_with("YAML parse error:")),
+        "expected PV-VAL-001 parse error, got {:?}",
+        rep_multi.findings
+    );
 }
