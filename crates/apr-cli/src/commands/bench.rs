@@ -998,8 +998,30 @@ mod parity_001_receipt_tests {
     fn no_gpu_disables_cuda_probe_and_reports_truthful_compute_class() {
         assert_eq!(compute_class(true), "cpu");
         assert_eq!(provenance_json(true)["compute_class"], "cpu");
-        assert_eq!(compute_class_with(true, true, || true), "cpu");
-        assert_eq!(compute_class_with(false, false, || true), "cpu");
+        let mut called_no_gpu = false;
+        assert_eq!(
+            compute_class_with(true, true, || {
+                called_no_gpu = true;
+                true
+            }),
+            "cpu"
+        );
+        assert!(
+            !called_no_gpu,
+            "no_gpu=true must short-circuit cuda_runtime probe"
+        );
+        let mut called_no_cuda = false;
+        assert_eq!(
+            compute_class_with(false, false, || {
+                called_no_cuda = true;
+                true
+            }),
+            "cpu"
+        );
+        assert!(
+            !called_no_cuda,
+            "has_cuda=false must short-circuit cuda_runtime probe"
+        );
         assert_eq!(compute_class_with(false, true, || false), "cpu");
         assert_eq!(compute_class_with(false, true, || true), "cuda");
 
