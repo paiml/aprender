@@ -752,6 +752,13 @@ STUB
   poolmut mq-lane-uncertified-seat-shard "does not land on the clean-room pool" '/^  workspace-test-shard:$/,/^    steps:/{s/clean-room"\]/mq"]/}'
   poolmut mq-lane-uncertified-seat-guards "does not land on the clean-room pool" '/^  guards:$/,/^    steps:/{s/clean-room\]/mq]/}'
   poolmut third-label-on-x86-main "does not land on the clean-room pool" '/^  x86-main:$/,/^    steps:/{s/clean-room\]/clean-room, build]/}'
+  sed -E '/^  x86-main-advisories:$/,/^    steps:/{s/"tier2"/"ci"/}' "$wf" > "$T/pool-ci-ok.yml"
+  if [ -s "$T/pool-ci-ok.yml" ] && ! cmp -s "$wf" "$T/pool-ci-ok.yml" && [ -z "$(poolrows "$T/pool-ci-ok.yml")" ]; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1)); echo "FAIL pool-ci-pr-accepted: poolrows rejected valid expr_ci on x86-main-advisories"
+  fi
+  poolmut pool-ci-on-merge-group "does not land on the clean-room pool" '/^  x86-main-advisories:$/,/^    steps:/{s/clean-room"\]/ci"]/}'
 
   # S1 (20X): mg-reuse runs on push only, so on merge_group it is SKIPPED and every dependent
   # runs only because its own `if:` carries !cancelled()/always() (a skipped need otherwise skips
