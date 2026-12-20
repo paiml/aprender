@@ -38,8 +38,9 @@ web-sys = { workspace = true, features = [
     "AnalyserNode", "AudioContext", "AudioNode", "BinaryType", "MediaDevices", "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints", "Navigator", "CanvasRenderingContext2d", "CanvasWindingRule", "CloseEvent", "Document",
     "Element", "ErrorEvent", "Event", "EventTarget", "History", "HtmlCanvasElement", "ImageData",
     "HtmlElement", "HtmlMediaElement", "HtmlVideoElement", "KeyboardEvent", "Location", "MessageEvent", "MouseEvent", "Node", "Performance", "PointerEvent",
-    "PopStateEvent", "Storage", "Touch", "TouchEvent", "TouchList", "Url", "WebSocket",
-    "WheelEvent", "Window", "console",
+    "PopStateEvent", "Storage", "TextMetrics", "Touch", "TouchEvent", "TouchList", "Url",
+    "WebGl2RenderingContext", "WebGlBuffer", "WebGlContextAttributes", "WebGlProgram", "WebGlShader",
+    "WebSocket", "WheelEvent", "Window", "console",
 ] }
 console_error_panic_hook = { workspace = true }
 # getrandom 0.2 refuses wasm32-unknown-unknown without "js" (aprender#6888).

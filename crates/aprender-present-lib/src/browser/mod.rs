@@ -17,9 +17,13 @@ pub mod events;
 #[cfg(target_arch = "wasm32")]
 pub mod map_lab;
 #[cfg(target_arch = "wasm32")]
+pub mod scene3d;
+#[cfg(target_arch = "wasm32")]
 pub mod showcase;
 #[cfg(target_arch = "wasm32")]
 pub mod video_dom;
+#[cfg(target_arch = "wasm32")]
+pub mod webgpu_3d;
 #[cfg(target_arch = "wasm32")]
 pub mod websocket;
 
@@ -46,6 +50,10 @@ pub use entry::{mount, MessageHandler, MountHandle};
 pub use frame_loop::{FrameClock, FrameLoop, FrameScheduler};
 pub use mount::{schedule, Frame, FrameAction, Mounted};
 pub use router::{BrowserRouter, RouteMatch, RouteMatcher};
+#[cfg(target_arch = "wasm32")]
+pub use scene3d::{
+    draw_hud_labels_3d, HudLabel3d, Scene3dBackend, Scene3dRenderEdge, Scene3dRenderNode,
+};
 pub use shell_autocomplete::ShellAutocomplete;
 #[cfg(target_arch = "wasm32")]
 pub use shell_autocomplete::ShellAutocompleteDemo;
