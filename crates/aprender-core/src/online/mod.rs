@@ -28,6 +28,7 @@ pub mod grpo;
 pub mod moe_construction;
 pub mod orchestrator;
 pub mod per_layer_merge;
+pub mod rl_veto;
 pub mod rlvr;
 pub mod tokenizer_surgery;
 
