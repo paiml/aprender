@@ -120,7 +120,19 @@ fn pv_ent_02a_rejects_vacuous_and_placeholder_values_and_normalizes_kind() {
             "required section `equations` is empty/null (YAML theater forbidden)",
         ),
         (
+            "equations:\n  - null\n",
+            "required section `equations` is empty/null (YAML theater forbidden)",
+        ),
+        (
+            "equations:\n  f: null\n",
+            "required section `equations` is empty/null (YAML theater forbidden)",
+        ),
+        (
             "equations:\n  f: \"replace with real formula\"\n",
+            "required section `equations` contains placeholder text (YAML theater forbidden)",
+        ),
+        (
+            "equations:\n  - \"replace with x\"\n",
             "required section `equations` contains placeholder text (YAML theater forbidden)",
         ),
         (
@@ -145,6 +157,38 @@ fn pv_ent_02a_rejects_vacuous_and_placeholder_values_and_normalizes_kind() {
             "expected exact error {exact_err:?} for {bad_eq:?}, got: {r:?}"
         );
     }
+
+    // N2 & N3: mixed mapping {a: null, b: "x"}, numeric, and boolean values MUST PASS (not vacuous)
+    for ok_eq in [
+        "equations:\n  a: null\n  b: \"x\"\n",
+        "equations: 42\n",
+        "equations: true\n",
+    ] {
+        let y = format!(
+            "metadata:\n  version: \"1.0.0\"\n  description: \"k\"\n  kind: kernel\n{ok_eq}falsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\n"
+        );
+        let r = validate_entity_yaml(EntityStyle::Kernel, &y);
+        assert!(r.passed, "expected pass for {ok_eq:?}, got: {r:?}");
+    }
+
+    // N4: vacuous falsification_tests + non-Kernel (Dockerfile) placeholder section
+    let empty_ft = "metadata:\n  version: \"1.0.0\"\n  description: \"k\"\n  kind: kernel\nequations:\n  f: \"y=x\"\nfalsification_tests: []\n";
+    let r_ft = validate_entity_yaml(EntityStyle::Kernel, empty_ft);
+    assert!(
+        !r_ft.passed
+            && r_ft.errors.iter().any(|e| {
+                e == "required section `falsification_tests` is empty/null (YAML theater forbidden)"
+            }),
+        "expected exact falsification_tests vacuous error, got: {r_ft:?}"
+    );
+    let df_ph = "metadata:\n  version: \"1.0.0\"\n  description: \"d\"\n  kind: dockerfile\nbase_pin: \"replace with pin\"\nnon_root_user: \"app\"\nfalsification_tests:\n  - id: F1\n";
+    let r_df = validate_entity_yaml(EntityStyle::Dockerfile, df_ph);
+    assert!(
+        !r_df.passed && r_df.errors.iter().any(|e| {
+            e == "required section `base_pin` contains placeholder text (YAML theater forbidden)"
+        }),
+        "expected exact Dockerfile base_pin placeholder error, got: {r_df:?}"
+    );
 }
 
 #[test]
@@ -363,16 +407,19 @@ fn pv_ent_02a_lint_enforces_missing_sections_kind_case_gate_passed_and_legacy_sc
         rep_df_leg.findings
     );
 
-    // Unreadable `.yaml` directory entry exercises `read_to_string` Err -> continue cleanly,
+    // Dangling symlink `.yaml` exercises `read_to_string` Err -> continue cleanly,
     // and non-existent path exercises the non-canonicalizable path fallback cleanly without panicking.
-    let err_dir = df_leg_c.join("unreadable.yaml");
-    std::fs::create_dir_all(&err_dir).unwrap();
-    let rep_err = crate::lint::run_lint(&crate::lint::LintConfig::new(&df_leg_c, None, 0.0));
-    assert!(
-        rep_err.findings.iter().any(|x| x.rule_id == "PV-ENT-002"),
-        "unreadable.yaml dir must be skipped while sibling still emits PV-ENT-002: {:?}",
-        rep_err.findings
-    );
+    #[cfg(unix)]
+    {
+        let broken = df_leg_c.join("broken-v1.yaml");
+        std::os::unix::fs::symlink("/nonexistent-pv-ent-02a-target", &broken).unwrap();
+        let rep_err = crate::lint::run_lint(&crate::lint::LintConfig::new(&df_leg_c, None, 0.0));
+        assert!(
+            rep_err.findings.iter().any(|x| x.rule_id == "PV-ENT-002"),
+            "dangling broken-v1.yaml must be skipped while sibling still emits PV-ENT-002: {:?}",
+            rep_err.findings
+        );
+    }
     let missing = df_leg_c.join("does-not-exist.yaml");
     let rep_missing = crate::lint::run_lint(&crate::lint::LintConfig::new(&missing, None, 0.0));
     assert!(!rep_missing

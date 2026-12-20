@@ -192,7 +192,8 @@ fn contains_placeholder(v: &serde_yaml::Value) -> bool {
     }
 }
 
-/// Detect the declared [`EntityStyle`] from `metadata.kind` (case-insensitive).
+/// Detect [`EntityStyle`] from `metadata.kind` (case-insensitive so non-canonical
+/// casing like `DOCKERFILE` routes to `validate_entity_yaml` and is rejected there).
 #[must_use]
 pub fn detect_entity_style(yaml: &str) -> Option<EntityStyle> {
     let serde_yaml::Value::Mapping(map) = serde_yaml::from_str::<serde_yaml::Value>(yaml).ok()?
@@ -203,7 +204,7 @@ pub fn detect_entity_style(yaml: &str) -> Option<EntityStyle> {
         .get(serde_yaml::Value::String("metadata".to_string()))
         .and_then(|m| m.get("kind"))
         .and_then(serde_yaml::Value::as_str)?;
-    EntityStyle::parse(&raw.trim().to_ascii_lowercase())
+    EntityStyle::parse(&raw.to_ascii_lowercase())
 }
 
 /// Validate a YAML string against its declared [`EntityStyle`].
