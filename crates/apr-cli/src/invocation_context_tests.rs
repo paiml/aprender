@@ -115,11 +115,16 @@ fn hf_uri_repo_name_does_not_false_trigger_embedding_kind_refusal() {
     assert_eq!(ctx.architecture, "remote");
     assert_eq!(ctx.model_kind, DetectedModelKind::Causal);
 
-    // Remote hf:// on Embedding verb also succeeds prior to header fetch
+    // Remote hf:// on Embedding and Rerank verbs both report Embedding prior to header fetch
     let p_emb = make_params("hf://org/bge-m3-GGUF:Q4_K_M", None, None, false);
     let (ctx_emb, _tok2) = InvocationContext::open(&p_emb, VerbModelKind::Embedding)
         .expect("remote hf:// on Embedding ok");
     assert_eq!(ctx_emb.model_kind, DetectedModelKind::Embedding);
+
+    let p_rerank = make_params("hf://org/bge-reranker-GGUF:Q4_K_M", None, None, false);
+    let (ctx_rerank, _tok3) = InvocationContext::open(&p_rerank, VerbModelKind::Rerank)
+        .expect("remote hf:// on Rerank ok");
+    assert_eq!(ctx_rerank.model_kind, DetectedModelKind::Embedding);
 }
 
 #[test]
@@ -247,16 +252,40 @@ fn open_with_budget_pins_unknown_fallback_gpu_layers_max_budget_and_seal() {
     let (raw_ctx, _tok) = InvocationContext::open(&raw_params, VerbModelKind::Causal).expect("ok");
     assert_eq!(raw_ctx.architecture, "unknown");
 
-    // Pin :189 u64::MAX budget in InvocationContext::open (even with --backend cuda)
+    // Pin :189 u64::MAX budget + :186 ctx.banner on InvocationContext::open
     let cuda_raw = make_params(raw_file.to_str().unwrap(), Some("cuda"), None, false);
-    assert!(
-        InvocationContext::open(&cuda_raw, VerbModelKind::Causal).is_ok(),
-        "open() default u64::MAX budget must admit non-empty local file"
+    let (cuda_ctx, _tok_c) = InvocationContext::open(&cuda_raw, VerbModelKind::Causal)
+        .expect("open() default u64::MAX budget must admit non-empty local file");
+    let expected_max_mib = (u64::MAX.saturating_mul(85) / 100) >> 20;
+    assert_eq!(
+        cuda_ctx.banner,
+        format!("[apr] backend=cpu arch=unknown req_mib=0 usable_mib={expected_max_mib} res=15%")
     );
 
-    // Pin :176 gpu_layers: "0" is NOT explicit GPU, "all"/"4" IS explicit GPU, backend="cpu" is NOT
+    // Pin :170 check_model_kind(&a, v)? on Local success paths (both Causal and Embedding)
     let model = dir.path().join("qwen4exp.gguf");
     fs::write(&model, minimal_gguf_bytes("qwen4exp")).expect("write gguf");
+    let emb_model = dir.path().join("nomic-bert.gguf");
+    fs::write(&emb_model, minimal_gguf_bytes("nomic-bert")).expect("write emb gguf");
+
+    let (c_ctx, _tc) = InvocationContext::open(
+        &make_params(model.to_str().unwrap(), None, None, false),
+        VerbModelKind::Causal,
+    )
+    .expect("local causal ok");
+    assert_eq!(c_ctx.model_kind, DetectedModelKind::Causal);
+
+    let (e_ctx, _te) = InvocationContext::open(
+        &make_params(emb_model.to_str().unwrap(), None, None, false),
+        VerbModelKind::Embedding,
+    )
+    .expect("local embedding ok");
+    assert_eq!(e_ctx.model_kind, DetectedModelKind::Embedding);
+    assert!(e_ctx
+        .banner
+        .starts_with("[apr] backend=cpu arch=nomic-bert "));
+
+    // Pin :176 gpu_layers: "0" is NOT explicit GPU, "all"/"4" IS explicit GPU, backend="cpu" is NOT
     let zero_budget = MemoryBudget("cuda", 0, false);
 
     let p_ngl0 = make_params(model.to_str().unwrap(), None, Some("0"), false);
@@ -289,8 +318,11 @@ fn open_with_budget_pins_unknown_fallback_gpu_layers_max_budget_and_seal() {
         .contains("NOT_SUPPORTED"));
     assert!(t0.elapsed().as_millis() < 100);
 
-    // Pin :32 InvocationToken seal (private tuple field, no `pub` visibility inside parens)
+    // Pin :32 InvocationToken seal (private tuple field AND only #[derive(Debug)], no Default/Clone)
     let src = include_str!("invocation_context.rs");
-    assert!(src.contains("pub struct InvocationToken(());"));
+    assert!(
+        src.contains("#[derive(Debug)]\npub struct InvocationToken(());"),
+        "InvocationToken must only derive Debug and keep private unit field"
+    );
     assert!(!src.contains("pub struct InvocationToken(pub"));
 }
