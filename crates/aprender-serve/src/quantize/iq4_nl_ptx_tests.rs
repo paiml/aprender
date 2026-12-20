@@ -1,6 +1,6 @@
 use super::{
-    build_iq4_nl_launch, generate_iq4_nl_gemv_ptx, Iq4NlInDim, Iq4NlInputPtr, Iq4NlOutDim,
-    Iq4NlOutputPtr, Iq4NlWeightPtr, IQ4_NL_GEMV_BLOCK_THREADS,
+    build_iq4_nl_launch, generate_iq4_nl_gemv_ptx, Iq4NlBlock, Iq4NlGrid, Iq4NlLaunchRequest,
+    IQ4_NL_GEMV_BLOCK_THREADS,
 };
 
 fn parse_ptx_i32_array(ptx: &str, prefix: &str) -> Vec<i32> {
@@ -16,17 +16,17 @@ fn iq4_nl_launch_plan_pins_typed_args_grid_and_alignment() {
     assert_eq!(IQ4_NL_GEMV_BLOCK_THREADS, 128);
     assert_eq!(IQ4_NL_GEMV_BLOCK_THREADS % 32, 0);
 
-    let mut plan = build_iq4_nl_launch(
-        Iq4NlWeightPtr(0x1002),
-        Iq4NlInputPtr(0x2004),
-        Iq4NlOutputPtr(0x3008),
-        Iq4NlOutDim(17),
-        Iq4NlInDim(4096),
-    )
+    let mut plan = build_iq4_nl_launch(Iq4NlLaunchRequest {
+        weight_ptr: 0x1002,
+        input_ptr: 0x2004,
+        output_ptr: 0x3008,
+        n: 17,
+        k: 4096,
+    })
     .unwrap();
     assert_eq!(plan.cache_key, "iq4_nl_gemv_4096_17");
-    assert_eq!(plan.grid, (17, 1, 1));
-    assert_eq!(plan.block, (128, 1, 1));
+    assert_eq!(plan.grid, Iq4NlGrid((17, 1, 1)));
+    assert_eq!(plan.block, Iq4NlBlock((128, 1, 1)));
     assert_eq!(plan.shared_mem, 0);
     assert_eq!(plan.args, [0x3008, 0x1002, 0x2004, 4096, 17]);
     let ptrs = plan.arg_ptrs();
@@ -87,13 +87,13 @@ fn iq4_nl_launch_plan_pins_typed_args_grid_and_alignment() {
         ),
     ] {
         assert_eq!(
-            build_iq4_nl_launch(
-                Iq4NlWeightPtr(w),
-                Iq4NlInputPtr(x),
-                Iq4NlOutputPtr(y),
-                Iq4NlOutDim(17),
-                Iq4NlInDim(4096),
-            ),
+            build_iq4_nl_launch(Iq4NlLaunchRequest {
+                weight_ptr: w,
+                input_ptr: x,
+                output_ptr: y,
+                n: 17,
+                k: 4096,
+            }),
             Err(exp_err.to_string())
         );
     }
