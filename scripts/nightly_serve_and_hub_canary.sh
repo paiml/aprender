@@ -42,11 +42,12 @@ EOF
   }
   run_trap "no-cuda-graph" "NO_CUDA_GRAPH_REPLAYS" bash "$SELF" --model "$m" --out "$work/o1" --inject-no-cuda-graph
   run_trap "vram-301pct" "VRAM_DELTA_EXCEEDED" env MOCK_VRAM_BEFORE=10000 MOCK_VRAM_AFTER=10301 bash "$SELF" --model "$m" --out "$work/o2"
+  run_trap "vram-neg" "VRAM_DECREASED_DURING_WINDOW" env MOCK_VRAM_BEFORE=10000 MOCK_VRAM_AFTER=8000 bash "$SELF" --model "$m" --out "$work/o11"
   run_trap "vram-zero" "INVALID_VRAM0" env MOCK_VRAM_BEFORE=0 bash "$SELF" --model "$m" --out "$work/o3"
   run_trap "missing-req" "DELTA_REQUESTS_MISMATCH" env MOCK_DROP_REQ=1 bash "$SELF" --model "$m" --out "$work/o4"
   for bad_hf in "https://huggingface.co" "http://localhost:@huggingface.co" "http://127.0.0.1:@evil.example" "http://127.0.0.1:80@evil.example" "http://localhost.evil.com" "http://127x0x0x1:8080"; do run_trap "hf-$traps" "NON_LOOPBACK_HF_ENDPOINT" env HF_ENDPOINT="$bad_hf" bash "$SELF" --model "$m" --out "$work/oh-$traps"; done
   for v_ok in 10250 10300; do local st="$work/st-ok-$v_ok"; install -d "$st"; env MOCK_STATE="$st" MOCK_VRAM_BEFORE=10000 MOCK_VRAM_AFTER="$v_ok" APR_BIN="$fa" SERVE_CURL_BIN="$fc" SERVE_VRAM_CMD="$fv" SERVE_SCOPE_MODE=direct HUB_UNSHARE_MODE=direct bash "$SELF" --model "$m" --out "$work/ok-$v_ok" >/dev/null; grep -q '"status":"PASS"' "$work/ok-$v_ok/serve-hub-canary.json"; done
-  echo "SERVE-HUB SELF-TEST PASS (${traps}/10 traps rejected, +2.5%/+3.0% PASS, +3.01% FAIL)"; exit 0
+  echo "SERVE-HUB SELF-TEST PASS (${traps}/11 traps rejected, +2.5%/+3.0% PASS, +3.01%/neg FAIL)"; exit 0
 }
 while [ $# -gt 0 ]; do
   case "$1" in --self-test) run_selftest ;; --model) MODEL="$2"; shift 2 ;; --hf-ref) HF_REF="$2"; shift 2 ;; --out) OUT_DIR="$2"; shift 2 ;; --inject-no-cuda-graph) INJECT_NO_GRAPH=1; shift ;; *) echo "ERROR: unknown arg: $1" >&2; exit 2 ;; esac
@@ -81,6 +82,7 @@ D_REQ=$(( $(metric_val apr_requests_total "$RUN_DIR/m1.txt") - REQ0 )); D_GR=$((
 [ "$D_REQ" -eq 3 ] || fail "DELTA_REQUESTS_MISMATCH: got=$D_REQ expected=3"
 [ "$D_GR" -gt 0 ] || fail "NO_CUDA_GRAPH_REPLAYS: delta=$D_GR"
 VRAM_DIFF_X100=$(( (VRAM1 - VRAM0) * 100 )); VRAM_LIM=$(( VRAM0 * 3 ))
+[ "$VRAM_DIFF_X100" -lt 0 ] && fail "VRAM_DECREASED_DURING_WINDOW: ${VRAM0}->${VRAM1}MB"
 [ "$VRAM_DIFF_X100" -gt "$VRAM_LIM" ] && fail "VRAM_DELTA_EXCEEDED: ${VRAM0}->${VRAM1}MB (>3%)"
 HF_ENDPOINT="$HF_ENDPOINT" "$APR_BIN" pull "$HF_REF" >"$RUN_DIR/pull.out" 2>"$RUN_DIR/pull.err" || fail "HUB_LOCAL_PULL_FAILED"
 for v in run inspect "eval"; do
