@@ -193,7 +193,7 @@ fn pv_ent_10_style_validate_verifies_makefile_artifact() {
     let err = run(&StyleArgs {
         action: StyleAction::Validate {
             style: "makefile".into(),
-            file: contract,
+            file: contract.clone(),
             artifact: Some(bad),
         },
     })
@@ -203,7 +203,55 @@ fn pv_ent_10_style_validate_verifies_makefile_artifact() {
         msg.contains("makefile artifact")
             && msg.contains(".SHELLFLAGS")
             && msg.contains(".PHONY")
-            && msg.contains("rm -rf"),
+            && msg.contains("recursive `rm`"),
         "{msg}"
     );
+
+    // Space-indented recipe, empty file, non-UTF8 bytes, and unreadable path must all fail closed.
+    let space_mf = dir.path().join("Makefile.space");
+    std::fs::write(
+        &space_mf,
+        ".SHELLFLAGS := -eu -o pipefail\n.PHONY: all\nall:\n  rm -rf /\n",
+    )
+    .expect("write space");
+    assert!(run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "makefile".into(),
+            file: contract.clone(),
+            artifact: Some(space_mf),
+        },
+    })
+    .is_err());
+
+    let empty_mf = dir.path().join("Makefile.empty");
+    std::fs::write(&empty_mf, "").expect("write empty");
+    assert!(run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "makefile".into(),
+            file: contract.clone(),
+            artifact: Some(empty_mf),
+        },
+    })
+    .is_err());
+
+    let non_utf8 = dir.path().join("Makefile.bin");
+    std::fs::write(&non_utf8, [0xFFu8, 0xFE, 0x00]).expect("write bin");
+    assert!(run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "makefile".into(),
+            file: contract.clone(),
+            artifact: Some(non_utf8),
+        },
+    })
+    .is_err());
+
+    let missing_mf = dir.path().join("Makefile.does_not_exist");
+    assert!(run(&StyleArgs {
+        action: StyleAction::Validate {
+            style: "makefile".into(),
+            file: contract,
+            artifact: Some(missing_mf),
+        },
+    })
+    .is_err());
 }
