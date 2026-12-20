@@ -368,11 +368,29 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
 
     assert!(is_qwen4_gguf_path(&path));
     let mut session = Qwen4CpuSession::open(&path).expect("open session once");
-    let (tokens, _text, prompt_n, elapsed_ms) =
+    let (tokens, text, prompt_n, elapsed_ms) =
         session.generate("2+2", 2).expect("qwen4 cpu run succeeds");
     assert_eq!(tokens.len(), 2);
     assert!(prompt_n >= 1);
     assert!(elapsed_ms >= 0.0);
+    // FUJ-04 R9: verify streamed NDJSON concatenated text == final decoded text
+    let mut stream_buf = Vec::new();
+    let (stoks, stext, _, _) = session
+        .generate_streaming("2+2", 2, Some(&mut stream_buf))
+        .expect("qwen4 streaming run succeeds");
+    assert_eq!(stoks, tokens);
+    assert_eq!(stext, text);
+    let stream_concat: String = String::from_utf8(stream_buf)
+        .expect("utf8")
+        .lines()
+        .map(|l| {
+            serde_json::from_str::<serde_json::Value>(l).expect("ndjson")["text"]
+                .as_str()
+                .unwrap_or("")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(stream_concat, text, "concat(stream) must equal final text");
     let (tokens2, _, _, _) = session.generate("2+2", 2).expect("reused session succeeds");
     assert_eq!(
         tokens, tokens2,

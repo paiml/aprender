@@ -60,13 +60,13 @@ fn run_timed_phases_credits_n_minus_1_decode_forwards_and_honors_eos() {
     assert_eq!(gen1, vec![1]);
     assert_eq!(m1.decode_tokens, 0);
 
-    // Immediate EOS (token 1 == eos) stops before decode forwards even with budget 5.
+    // Immediate EOS (token 1 == eos) stops before decode forwards and excludes EOS from generated.
     let (gen_eos, m_eos) =
         run_timed_phases(&[10], 5, Some(1), |_| -> Result<Vec<f32>, &'static str> {
             Ok(vec![0.0, 5.0])
         })
         .expect("eos first");
-    assert_eq!(gen_eos, vec![1]);
+    assert!(gen_eos.is_empty());
     assert_eq!(m_eos.decode_tokens, 0);
 
     // Distinct phase durations kill prefill_ms <-> decode_ms swap at from_phases().
@@ -288,16 +288,19 @@ fn run_timed_phases_streaming_never_emits_eos_token_on_first_or_subsequent_step(
         |t| streamed_first.push(t),
     )
     .expect("eos on first");
-    assert_eq!(gen1, vec![2]);
+    assert!(
+        gen1.is_empty(),
+        "EOS on first token must not enter generated: {gen1:?}"
+    );
     assert!(
         streamed_first.is_empty(),
         "EOS on first token must not stream: {streamed_first:?}"
     );
 
-    // Case 2: first token is 1, second token is EOS (2) -> on_token sees [1] only
+    // Case 2: first token is 1, second token is EOS (2) -> both generated and stream see [1] only
     let mut step = 0usize;
     let mut streamed_second = Vec::new();
-    let (gen2, _) = run_timed_phases_streaming(
+    let (gen2, m2) = run_timed_phases_streaming(
         &[0],
         4,
         Some(2),
@@ -312,7 +315,8 @@ fn run_timed_phases_streaming_never_emits_eos_token_on_first_or_subsequent_step(
         |t| streamed_second.push(t),
     )
     .expect("eos on second");
-    assert_eq!(gen2, vec![1, 2]);
+    assert_eq!(gen2, vec![1], "EOS on decode step must not enter generated");
+    assert_eq!(m2.decode_tokens, 1);
     assert_eq!(
         streamed_second,
         vec![1],
@@ -339,7 +343,7 @@ fn utf8_stream_delta_reassembles_split_multibyte_bpe_tokens_without_fffd() {
     for &chunk in chunks {
         acc_bytes.extend_from_slice(chunk);
         let full = String::from_utf8_lossy(&acc_bytes);
-        let delta = utf8_stream_delta(&full, &mut emitted_bytes).to_string();
+        let delta = utf8_stream_delta(&full, &mut emitted_bytes, false).to_string();
         assert!(
             !delta.contains('\u{FFFD}'),
             "split multibyte chunk must never emit U+FFFD: {delta:?}"
@@ -351,4 +355,26 @@ fn utf8_stream_delta_reassembles_split_multibyte_bpe_tokens_without_fffd() {
     assert_eq!(final_text, "hi世!🦀");
     assert_eq!(streamed_concat, final_text);
     assert_eq!(pieces, vec!["hi", "", "世", "!", "", "", "🦀"]);
+
+    // Invalid/incomplete UTF-8 tail [0x61, 0x62, 0xE4]: withheld mid-stream, flushed at end
+    let bad_chunks: &[&[u8]] = &[&[0x61, 0x62], &[0xE4]];
+    let mut bad_acc = Vec::new();
+    let mut bad_emitted = 0usize;
+    let mut bad_concat = String::new();
+    for &chunk in bad_chunks {
+        bad_acc.extend_from_slice(chunk);
+        let full = String::from_utf8_lossy(&bad_acc);
+        bad_concat.push_str(utf8_stream_delta(&full, &mut bad_emitted, false));
+    }
+    assert_eq!(
+        bad_concat, "ab",
+        "incomplete trailing byte withheld mid-stream"
+    );
+    let bad_final = String::from_utf8_lossy(&bad_acc);
+    bad_concat.push_str(utf8_stream_delta(&bad_final, &mut bad_emitted, true));
+    assert_eq!(
+        bad_concat, bad_final,
+        "end-of-stream flush must make concat(stream) == final_text"
+    );
+    assert_eq!(bad_concat, "ab\u{FFFD}");
 }
