@@ -149,10 +149,23 @@ fn nightly_verb_canary_systemd_run_and_df_fallback() {
     run_case(
         r#"
 install -d "$W/bin"
-printf '#!/usr/bin/env bash\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/mock 2000000 1780000 220000 89%% /"\n' > "$W/bin/df"
+# df fallback PASS + exact KiB column ($4) 50MB delta pin (cols 2/3 unchanged, col 4 drops 51200 KiB = 50MB)
+cat > "$W/bin/df" <<'EOF'
+#!/usr/bin/env bash
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+if [ -f "${DF_TICK}" ]; then echo "/dev/mock 2000000 1780000 ${DF_KB2:-997376} ${DF_USE:-89%} /"
+else : > "${DF_TICK}"; echo "/dev/mock 2000000 1780000 ${DF_KB1:-1048576} ${DF_USE:-89%} /"; fi
+EOF
 chmod +x "$W/bin/df"
-DF_OUT="$(PATH="$W/bin:$PATH" env APR_BIN="$FA" CANARY_HEAD_SHA=abcdef1 CANARY_SCOPE_MODE=direct CANARY_SCRATCH_ROOT="$W" bash "$CANARY" --host jetson --out "$W/out-df")"
+DF_OUT="$(PATH="$W/bin:$PATH" env DF_TICK="$W/df1" APR_BIN="$FA" CANARY_HEAD_SHA=abcdef1 CANARY_SCOPE_MODE=direct CANARY_SCRATCH_ROOT="$W" bash "$CANARY" --host jetson --out "$W/out-df")"
 [ "$DF_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=2 sha=abcdef1" ] || { echo "bad df stdout '$DF_OUT'" >&2; exit 1; }
+grep -Fq '"disk_delta_mb":50' "$W/out-df/canary-jetson.json"
+# df fallback LOW_DISK (95% used = 5% free -> fails LOW_DISK, kills 100-$5 -> $5 / 100+$5)
+rc=0; low_o="$(PATH="$W/bin:$PATH" env DF_TICK="$W/df2" DF_USE="95%" APR_BIN="$FA" CANARY_HEAD_SHA=abcdef1 CANARY_SCOPE_MODE=direct CANARY_SCRATCH_ROOT="$W" bash "$CANARY" --host jetson --out "$W/out-df2" 2>&1)" || rc=$?
+[ "$rc" -eq 1 ] && grep -Fq "LOW_DISK: free_pct=5% < 10%" <<<"$low_o"
+# df fallback KiB column ($4) 51MB drop -> fails DISK_DELTA_EXCEEDED
+rc=0; d51_o="$(PATH="$W/bin:$PATH" env DF_TICK="$W/df3" DF_KB2=996352 APR_BIN="$FA" CANARY_HEAD_SHA=abcdef1 CANARY_SCOPE_MODE=direct CANARY_SCRATCH_ROOT="$W" bash "$CANARY" --host jetson --out "$W/out-df3" 2>&1)" || rc=$?
+[ "$rc" -eq 1 ] && grep -Fq "DISK_DELTA_EXCEEDED: 51MB > 50MB" <<<"$d51_o"
 for pair in "jetson:6G" "lambda-labs:20G" "gx10:96G"; do
   h="${pair%%:*}"; cap="${pair##*:}"; log="$W/sys-${h}.log"
   H_OUT="$("${BE[@]}" CANARY_SCOPE_MODE=systemd CANARY_SYSTEMD_RUN_BIN="$FSYS" SYS_ARGV_LOG="$log" bash "$CANARY" --host "$h" --out "$W/out-${h}")"
@@ -169,12 +182,14 @@ echo "SYSTEMD-DF PASS"
 fn nightly_verb_canary_model_cgroup0_selftest_and_default_fallbacks() {
     run_case(
         r#"
-# oom_kill 0 must PASS + --model arg propagated to verbs & embed/rerank + NOT_SUPPORTED on stdout + default /proc/uptime timer
+# oom_kill 0 must PASS + nonexistent CANARY_CGROUP_EVENTS must PASS + --model arg propagated + NOT_SUPPORTED on stdout + default /proc/uptime timer
 printf 'oom_kill 0\n' > "$W/me0"
 M="$W/m.gguf"; : > "$M"; LOG="$W/argv.log"
 "${BE[@]}" CANARY_CGROUP_EVENTS="$W/me0" FAKE_ARGV_LOG="$LOG" FAKE_UNSUP_STDOUT_MARKER=1 \
   bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/out-m" >/dev/null
 grep -Fq "run $M" "$LOG" && grep -Fq "inspect $M" "$LOG" && grep -Fq "embed $M" "$LOG" && grep -Fq "rerank $M" "$LOG"
+"${BE[@]}" CANARY_CGROUP_EVENTS="/nonexistent/memory.events" bash "$CANARY" --host jetson --out "$W/out-noev" >/dev/null
+grep -Fq '"status":"PASS"' "$W/out-noev/canary-jetson.json"
 
 # git rev-parse fallback (unset CANARY_HEAD_SHA)
 install -d "$W/bin"
