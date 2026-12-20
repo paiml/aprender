@@ -102,6 +102,45 @@ pub const fn use_fused_residual_rmsnorm_decode(
     matches!(detected_cc, Some(cc) if cc < crate::ffn_brick_profile::BLACKWELL_MIN_CC)
 }
 
+/// Dispatches Phase 5 (`Residual1` + optional fused pre-FFN `RmsNorm`) with
+/// `BrickProfiler` attribution so both fused and separate branches are
+/// behaviorally verified in default CI without CUDA hardware.
+#[allow(clippy::too_many_arguments)]
+pub fn run_residual_ffn_norm_phase<Ctx, TId, TNamed, E>(
+    ctx: &mut Ctx,
+    fused: bool,
+    profiling: bool,
+    start_brick: impl FnOnce(&mut Ctx, trueno::BrickId) -> Option<TId>,
+    stop_brick: impl FnOnce(&mut Ctx, Option<TId>, u64),
+    start_named: impl FnOnce(&mut Ctx, &'static str) -> Option<TNamed>,
+    stop_named: impl FnOnce(&mut Ctx, Option<TNamed>, u64),
+    fused_op: impl FnOnce(&mut Ctx) -> Result<(), E>,
+    separate_res1: impl FnOnce(&mut Ctx) -> Result<(), E>,
+) -> Result<(), E> {
+    if fused {
+        let timer = if profiling {
+            start_brick(ctx, trueno::BrickId::RmsNorm)
+        } else {
+            None
+        };
+        fused_op(ctx)?;
+        if profiling {
+            stop_brick(ctx, timer, 1);
+        }
+    } else {
+        let timer = if profiling {
+            start_named(ctx, "Residual1")
+        } else {
+            None
+        };
+        separate_res1(ctx)?;
+        if profiling {
+            stop_named(ctx, timer, 1);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "fused_residual_rmsnorm_plan_tests.rs"]
 mod tests;

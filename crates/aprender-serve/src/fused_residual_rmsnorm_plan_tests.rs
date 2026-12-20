@@ -242,18 +242,22 @@ fn decode_fusion_call_sites_preserve_dump_order_skip_duplicate_norm_and_preload(
         vec![
             "self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::Attention, layer_idx as u32, attn_out_buf, q_dim as usize);",
             "self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::AttnOut, layer_idx as u32, hidden_buf1, hidden_dim as usize);",
-            "if fuse_res1_ffn_norm {",
-            "let timer_res1_norm = if profiling { self.start_brick_id(trueno::BrickId::RmsNorm) } else { None };",
-            "self.batched_fused_residual_rmsnorm_into(",
+            "crate::fused_residual_rmsnorm_plan::run_residual_ffn_norm_phase(",
+            "self,",
+            "fuse_res1_ffn_norm,",
+            "profiling,",
+            "CudaExecutor::start_brick_id,",
+            "CudaExecutor::stop_brick_id,",
+            "CudaExecutor::start_brick_timer,",
+            "CudaExecutor::stop_brick_timer,",
+            "|e| {",
+            "e.batched_fused_residual_rmsnorm_into(",
             "input, hidden_buf1, input_staging, hidden_buf1,",
             "layer_weights.ffn_norm_ptr, layer_weights.ffn_norm_len, hidden_dim, 1, epsilon,",
+            ")",
+            "},",
+            "|e| e.residual_add_into(input, hidden_buf1, input_staging, hidden_dim),",
             ")?;",
-            "if profiling { self.stop_brick_id(timer_res1_norm, 1); }",
-            "} else {",
-            "let timer_res1 = if profiling { self.start_brick_timer(\"Residual1\") } else { None };",
-            "self.residual_add_into(input, hidden_buf1, input_staging, hidden_dim)?;",
-            "if profiling { self.stop_brick_timer(timer_res1, 1); }",
-            "}",
             "if !skip_debug && layer_idx < 4 {",
             "self.debug_check_buf(input_staging, \"Residual1\", layer_idx)?;",
             "}",
@@ -329,4 +333,92 @@ fn decode_fusion_call_sites_preserve_dump_order_skip_duplicate_norm_and_preload(
             "Ok(())",
         ]
     );
+}
+
+#[test]
+fn run_residual_ffn_norm_phase_dispatches_branch_attributes_profiler_and_propagates_errors() {
+    #[derive(Default)]
+    struct MockCtx {
+        events: Vec<String>,
+    }
+
+    let mut run_case =
+        |fused: bool, profiling: bool, fail: bool| -> (Result<(), &'static str>, Vec<String>) {
+            let mut ctx = MockCtx::default();
+            let res = run_residual_ffn_norm_phase(
+                &mut ctx,
+                fused,
+                profiling,
+                |c, id| {
+                    c.events.push(format!("start_brick:{id:?}"));
+                    Some(41u32)
+                },
+                |c, tok, elems| {
+                    c.events.push(format!("stop_brick:{tok:?}:{elems}"));
+                },
+                |c, name| {
+                    c.events.push(format!("start_named:{name}"));
+                    Some(42u32)
+                },
+                |c, tok, elems| {
+                    c.events.push(format!("stop_named:{tok:?}:{elems}"));
+                },
+                |c| {
+                    c.events.push("fused_op".to_string());
+                    if fail {
+                        Err("fused_err")
+                    } else {
+                        Ok(())
+                    }
+                },
+                |c| {
+                    c.events.push("separate_res1".to_string());
+                    if fail {
+                        Err("sep_err")
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            (res, ctx.events)
+        };
+
+    // Fused + profiling: attributes under BrickId::RmsNorm, skips separate path.
+    let (res, events) = run_case(true, true, false);
+    assert_eq!(res, Ok(()));
+    assert_eq!(
+        events,
+        vec!["start_brick:RmsNorm", "fused_op", "stop_brick:Some(41):1"]
+    );
+
+    // Fused without profiling: zero profiler calls.
+    let (res, events) = run_case(true, false, false);
+    assert_eq!(res, Ok(()));
+    assert_eq!(events, vec!["fused_op"]);
+
+    // Separate + profiling: attributes under "Residual1", skips fused path.
+    let (res, events) = run_case(false, true, false);
+    assert_eq!(res, Ok(()));
+    assert_eq!(
+        events,
+        vec![
+            "start_named:Residual1",
+            "separate_res1",
+            "stop_named:Some(42):1"
+        ]
+    );
+
+    // Separate without profiling: zero profiler calls.
+    let (res, events) = run_case(false, false, false);
+    assert_eq!(res, Ok(()));
+    assert_eq!(events, vec!["separate_res1"]);
+
+    // Error propagation skips stop_* on both branches.
+    let (res, events) = run_case(true, true, true);
+    assert_eq!(res, Err("fused_err"));
+    assert_eq!(events, vec!["start_brick:RmsNorm", "fused_op"]);
+
+    let (res, events) = run_case(false, true, true);
+    assert_eq!(res, Err("sep_err"));
+    assert_eq!(events, vec!["start_named:Residual1", "separate_res1"]);
 }

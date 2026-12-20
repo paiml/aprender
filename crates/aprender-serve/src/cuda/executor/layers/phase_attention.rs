@@ -116,18 +116,22 @@ impl CudaExecutor {
         self.dump_stage(crate::inference_trace::save_tensor_stage::SaveTensorStage::AttnOut, layer_idx as u32, hidden_buf1, hidden_dim as usize);
 
         // 5. First residual (+ fused pre-FFN RMSNorm when eligible, writing both input_staging and hidden_buf1)
-        if fuse_res1_ffn_norm {
-            let timer_res1_norm = if profiling { self.start_brick_id(trueno::BrickId::RmsNorm) } else { None };
-            self.batched_fused_residual_rmsnorm_into(
-                input, hidden_buf1, input_staging, hidden_buf1,
-                layer_weights.ffn_norm_ptr, layer_weights.ffn_norm_len, hidden_dim, 1, epsilon,
-            )?;
-            if profiling { self.stop_brick_id(timer_res1_norm, 1); }
-        } else {
-            let timer_res1 = if profiling { self.start_brick_timer("Residual1") } else { None };
-            self.residual_add_into(input, hidden_buf1, input_staging, hidden_dim)?;
-            if profiling { self.stop_brick_timer(timer_res1, 1); }
-        }
+        crate::fused_residual_rmsnorm_plan::run_residual_ffn_norm_phase(
+            self,
+            fuse_res1_ffn_norm,
+            profiling,
+            CudaExecutor::start_brick_id,
+            CudaExecutor::stop_brick_id,
+            CudaExecutor::start_brick_timer,
+            CudaExecutor::stop_brick_timer,
+            |e| {
+                e.batched_fused_residual_rmsnorm_into(
+                    input, hidden_buf1, input_staging, hidden_buf1,
+                    layer_weights.ffn_norm_ptr, layer_weights.ffn_norm_len, hidden_dim, 1, epsilon,
+                )
+            },
+            |e| e.residual_add_into(input, hidden_buf1, input_staging, hidden_dim),
+        )?;
 
         // PAR-058-DEBUG: Check residual1 output (skip during graph capture)
         if !skip_debug && layer_idx < 4 {
