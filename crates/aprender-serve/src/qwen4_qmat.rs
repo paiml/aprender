@@ -235,54 +235,8 @@ impl<'a> QMat<'a> {
             return Ok(out);
         }
         #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
-        if self.dtype == Dtype::Bf16 {
-            crate::quantize::wasm_simd_bf16_matvec4::bf16_f32_matvec4_into(
-                self.bytes,
-                x,
-                (self.cols, self.rows),
-                &mut out,
-            )
-            .map_err(|e| format!("{}: {e}", self.name))?;
-            return Ok(out);
-        }
-        #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
-        if self.dtype == Dtype::F32 {
-            crate::quantize::wasm_simd_f32_matvec4::f32_matvec4_into(
-                self.bytes,
-                x,
-                (self.cols, self.rows),
-                &mut out,
-            )
-            .map_err(|e| format!("{}: {e}", self.name))?;
-            return Ok(out);
-        }
-        #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
-        if self.dtype == Dtype::F16 {
-            use crate::quantize::wasm_simd_f16_matvec4::f16_f32_matvec4_into as f16_mv4;
-            f16_mv4(self.bytes, x, (self.cols, self.rows), &mut out)
-                .map_err(|e| format!("{}: {e}", self.name))?;
-            return Ok(out);
-        }
-        #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
-        if self.dtype == Dtype::Q8_0 {
-            use crate::quantize::wasm_simd_q80_f32_matvec4::q80_f32_matvec4_into as q80_mv4;
-            q80_mv4(self.bytes, x, (self.cols, self.rows), &mut out)
-                .map_err(|e| format!("{}: {e}", self.name))?;
-            return Ok(out);
-        }
-        #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
-        if self.dtype == Dtype::Q5K {
-            use crate::quantize::wasm_simd_q5k_matvec4::q5k_f32_matvec4_simd_into as q5k_mv4;
-            q5k_mv4(self.bytes, x, (self.cols, self.rows), &mut out)
-                .map_err(|e| format!("{}: {e}", self.name))?;
-            return Ok(out);
-        }
-        #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
-        if self.dtype == Dtype::Q6K {
-            use crate::quantize::wasm_simd_q6k_matvec4::q6k_f32_matvec4_simd_into as q6k_mv4;
-            q6k_mv4(self.bytes, x, (self.cols, self.rows), &mut out)
-                .map_err(|e| format!("{}: {e}", self.name))?;
-            return Ok(out);
+        if let Some(res) = self.matvec_wasm(x, &mut out) {
+            return res.map(|()| out);
         }
         let x = Vector::from_slice(x);
         out.par_iter_mut()
@@ -306,6 +260,23 @@ impl<'a> QMat<'a> {
         let start = index * self.row_bytes;
         let row = &self.bytes[start..start + self.row_bytes];
         self.dtype.decode(self.name, row, out)
+    }
+
+    #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
+    fn matvec_wasm(&self, x: &[f32], out: &mut [f32]) -> Option<OpResult<()>> {
+        use crate::quantize as q;
+        let (b, d) = (self.bytes, (self.cols, self.rows));
+        let r = match self.dtype {
+            Dtype::Bf16 => q::wasm_simd_bf16_matvec4::bf16_f32_matvec4_into(b, x, d, out),
+            Dtype::F32 => q::wasm_simd_f32_matvec4::f32_matvec4_into(b, x, d, out),
+            Dtype::F16 => q::wasm_simd_f16_matvec4::f16_f32_matvec4_into(b, x, d, out),
+            Dtype::Q8_0 => q::wasm_simd_q80_f32_matvec4::q80_f32_matvec4_into(b, x, d, out),
+            Dtype::Q5K => q::wasm_simd_q5k_matvec4::q5k_f32_matvec4_simd_into(b, x, d, out),
+            Dtype::Q6K => q::wasm_simd_q6k_matvec4::q6k_f32_matvec4_simd_into(b, x, d, out),
+            Dtype::Iq4Nl => q::wasm_simd_iq4nl_matvec4::iq4nl_f32_matvec4_into(b, x, d, out),
+            _ => return None,
+        };
+        Some(r.map_err(|e| format!("{}: {e}", self.name)))
     }
 }
 
