@@ -170,6 +170,41 @@ fn collector_keys_samples_filters_training_and_load_verified_fails_closed() {
         );
     }
 
+    // 2c. Positive writable-path test: missing path -> load_or_create_at -> record_and_persist_at succeeds
+    let fresh_apr = dir.join("fresh_host.apr");
+    let host_cpu = HardwareIdentity::host_cpu();
+    let mut fresh = TunerDataCollector::load_or_create_at(&fresh_apr, &host_cpu);
+    fresh
+        .record_and_persist_at(&fresh_apr, &profiler, &config, KernelType::TiledQ4K)
+        .expect("missing path must be writable");
+    assert_eq!(
+        TunerDataCollector::load_verified(&fresh_apr, &host_cpu).expect("load fresh").len(),
+        1
+    );
+
+    // 2d. Atomic overwrite-verified test: saving over an existing verified file succeeds and preserves both samples
+    let mut verified = TunerDataCollector::load_or_create_at(&fresh_apr, &host_cpu);
+    verified
+        .record_and_persist_at(&fresh_apr, &profiler, &config, KernelType::CoalescedQ4K)
+        .expect("overwrite over verified cache must succeed atomically");
+    assert_eq!(
+        TunerDataCollector::load_verified(&fresh_apr, &host_cpu)
+            .expect("load after atomic replace")
+            .len(),
+        2
+    );
+
+    // 2e. TOCTOU race guard: missing at load_or_create_at, then legacy file appears before save -> refuses overwrite
+    let race_apr = dir.join("race_legacy.apr");
+    let mut racer = TunerDataCollector::load_or_create_at(&race_apr, &host_cpu);
+    legacy.save_apr(&race_apr).expect("legacy file appears during race");
+    let race_orig = std::fs::read(&race_apr).expect("read race orig");
+    let race_err = racer
+        .record_and_persist_at(&race_apr, &profiler, &config, KernelType::TiledQ4K)
+        .expect_err("save_apr must re-check existing target and refuse legacy overwrite");
+    assert!(matches!(race_err, TunerError::InvalidFormat(_)), "got: {race_err}");
+    assert_eq!(std::fs::read(&race_apr).expect("read race after"), race_orig);
+
     // 3. Mixed-hardware pool + MIN_SAMPLES - 1 vs MIN_SAMPLES boundary
     let mut yoga_c =
         TunerDataCollector::new().with_hardware_identity(yoga.clone()).expect("bind yoga");

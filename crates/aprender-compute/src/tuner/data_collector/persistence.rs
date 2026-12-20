@@ -50,7 +50,6 @@ impl TunerDataCollector {
             }
         }
     }
-    #[cfg(any(feature = "hardware-detect", test))]
     pub(crate) fn load_verified(
         path: &std::path::Path,
         expected: &HardwareIdentity,
@@ -64,21 +63,22 @@ impl TunerDataCollector {
         Ok(c)
     }
 
-    /// Save training data to APR format
+    /// Save training data to APR format atomically (sibling temp + rename)
     pub fn save_apr<P: AsRef<std::path::Path>>(&self, path: P) -> Result<(), TunerError> {
-        use std::io::Write;
+        let path = path.as_ref();
         if self.persist_blocked {
             return Err(TunerError::InvalidFormat(
                 "refusing to overwrite unverified or legacy cache file".into(),
             ));
         }
-
-        // Ensure parent directory exists
-        if let Some(parent) = path.as_ref().parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e: std::io::Error| TunerError::Io(e.to_string()))?;
+        if path.exists() {
+            if let Some(hw) = self.hardware_identity.as_ref() {
+                Self::load_verified(path, hw)?;
+            }
         }
-
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| TunerError::Io(e.to_string()))?;
+        }
         let json = match self.hardware_identity.as_ref() {
             Some(hw) => {
                 #[derive(Serialize)]
@@ -91,29 +91,17 @@ impl TunerDataCollector {
             None => serde_json::to_string(&self.samples),
         }
         .map_err(|e| TunerError::Serialization(e.to_string()))?;
-        let json_bytes = json.as_bytes();
-
-        // Create APR format: MAGIC + LEN + JSON + CRC32
-        let mut file = std::fs::File::create(path.as_ref())
-            .map_err(|e: std::io::Error| TunerError::Io(e.to_string()))?;
-
-        // Write magic bytes: "APR2" (version 2 for training data)
-        file.write_all(b"APR2").map_err(|e: std::io::Error| TunerError::Io(e.to_string()))?;
-
-        // Write length as u32 little-endian
-        let len = json_bytes.len() as u32;
-        file.write_all(&len.to_le_bytes())
-            .map_err(|e: std::io::Error| TunerError::Io(e.to_string()))?;
-
-        // Write JSON
-        file.write_all(json_bytes).map_err(|e: std::io::Error| TunerError::Io(e.to_string()))?;
-
-        // Write CRC32 checksum
-        let checksum = crc32_hash(json_bytes);
-        file.write_all(&checksum.to_le_bytes())
-            .map_err(|e: std::io::Error| TunerError::Io(e.to_string()))?;
-
-        Ok(())
+        let jb = json.as_bytes();
+        let mut buf = Vec::with_capacity(12 + jb.len());
+        buf.extend_from_slice(b"APR2");
+        buf.extend_from_slice(&(jb.len() as u32).to_le_bytes());
+        buf.extend_from_slice(jb);
+        buf.extend_from_slice(&crc32_hash(jb).to_le_bytes());
+        let tmp = path.with_extension(format!("apr.tmp.{}", std::process::id()));
+        std::fs::write(&tmp, &buf).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            TunerError::Io(e.to_string())
+        })
     }
 
     /// Load training data from APR format
