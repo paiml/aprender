@@ -1,7 +1,14 @@
 use super::{
-    build_iq3_xxs_launch, generate_iq3_xxs_gemv_ptx, Iq3Block, Iq3Grid, Iq3XxsLaunchRequest,
+    build_iq3_xxs_launch, generate_iq3_xxs_gemv_ptx, Iq3Block, Iq3DeviceBuf, Iq3Grid,
     IQ3_XXS_GEMV_BLOCK_THREADS,
 };
+
+struct MockBuf(u64);
+impl Iq3DeviceBuf for MockBuf {
+    fn device_ptr(&self) -> u64 {
+        self.0
+    }
+}
 fn parse_ptx_array_u32(ptx: &str, prefix: &str) -> Vec<u32> {
     let rest = ptx.split_once(prefix).expect("missing PTX array prefix").1;
     let body = rest.split_once("};").expect("missing PTX array end").0;
@@ -35,16 +42,10 @@ fn iq3_xxs_gemv_block_threads_and_alignment_validator() {
     assert_eq!(IQ3_XXS_GEMV_BLOCK_THREADS, 128);
     assert_eq!(IQ3_XXS_GEMV_BLOCK_THREADS % 32, 0);
 
-    // Pin named-field launch plan construction, distinct Iq3Grid/Iq3Block newtypes,
-    // cache_key, shared_mem, and dereferenced arg_ptrs with distinct values in default CI.
-    let mut plan = build_iq3_xxs_launch(Iq3XxsLaunchRequest {
-        weight_ptr: 0x1002,
-        input_ptr: 0x2010,
-        output_ptr: 0x3004,
-        n: 17,
-        k: 4096,
-    })
-    .unwrap();
+    // Pin buffer-to-arg field mapping inside default-compiled build_iq3_xxs_launch,
+    // distinct Iq3Grid/Iq3Block newtypes, cache_key, shared_mem, and dereferenced arg_ptrs.
+    let (inp, out) = (MockBuf(0x2010), MockBuf(0x3004));
+    let mut plan = build_iq3_xxs_launch(0x1002, &inp, &out, 17, 4096).unwrap();
     assert_eq!(plan.cache_key, "iq3_xxs_gemv_4096_17");
     assert_eq!(plan.grid, Iq3Grid((17, 1, 1)));
     assert_eq!(plan.block, Iq3Block((128, 1, 1)));
@@ -107,13 +108,7 @@ fn iq3_xxs_gemv_block_threads_and_alignment_validator() {
         ),
     ] {
         assert_eq!(
-            build_iq3_xxs_launch(Iq3XxsLaunchRequest {
-                weight_ptr: w,
-                input_ptr: x,
-                output_ptr: y,
-                n: 17,
-                k: 4096,
-            }),
+            build_iq3_xxs_launch(w, &MockBuf(x), &MockBuf(y), 17, 4096),
             Err(exp_err.to_string())
         );
     }

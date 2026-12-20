@@ -13,15 +13,17 @@ pub const IQ3_XXS_GEMV_BLOCK_THREADS: u32 = 128;
 #[rustfmt::skip]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct Iq3Block(pub (u32, u32, u32));
 
-/// Named launch request for `iq3_xxs_gemv_warp_reduce`.
-#[rustfmt::skip]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Iq3XxsLaunchRequest {
-    #[doc = "Weight device pointer (`w_ptr`, 2B aligned)."] pub weight_ptr: u64,
-    #[doc = "Input `f32` device pointer (`x_ptr`, 16B aligned)."] pub input_ptr: u64,
-    #[doc = "Output `f32` device pointer (`y_ptr`, 4B aligned)."] pub output_ptr: u64,
-    #[doc = "Output dimension `N` (grid X)."] pub n: u32,
-    #[doc = "Input dimension `K`."] pub k: u32,
+/// Buffer exposing a raw device address (`GpuBuffer<f32>` under `cuda`, mock in default CI).
+pub trait Iq3DeviceBuf {
+    /// Raw device pointer address.
+    fn device_ptr(&self) -> u64;
+}
+
+#[cfg(feature = "cuda")]
+impl Iq3DeviceBuf for trueno_gpu::driver::GpuBuffer<f32> {
+    fn device_ptr(&self) -> u64 {
+        self.as_ptr()
+    }
 }
 
 #[rustfmt::skip]
@@ -58,15 +60,16 @@ impl Iq3XxsLaunchPlan {
     }
 }
 
-/// Validate named launch inputs and build the complete `Iq3XxsLaunchPlan`.
+/// Validate buffers `(weight_ptr, input, output, n, k)` and build the complete `Iq3XxsLaunchPlan`.
 #[rustfmt::skip]
-pub fn build_iq3_xxs_launch(req: Iq3XxsLaunchRequest) -> Result<Iq3XxsLaunchPlan, String> {
-    check_ptr("w_ptr", req.weight_ptr, 2)?;
-    check_ptr("x_ptr", req.input_ptr, 16)?;
-    check_ptr("y_ptr", req.output_ptr, 4)?;
-    let (grid, block, shared_mem) = (Iq3Grid((req.n, 1, 1)), Iq3Block((IQ3_XXS_GEMV_BLOCK_THREADS, 1, 1)), 0);
-    let args = [req.output_ptr, req.weight_ptr, req.input_ptr, u64::from(req.k), u64::from(req.n)];
-    Ok(Iq3XxsLaunchPlan { cache_key: format!("iq3_xxs_gemv_{}_{}", req.k, req.n), grid, block, shared_mem, args })
+pub fn build_iq3_xxs_launch<B: Iq3DeviceBuf>(
+    weight_ptr: u64, input: &B, output: &B, n: u32, k: u32,
+) -> Result<Iq3XxsLaunchPlan, String> {
+    let (x_ptr, y_ptr) = (input.device_ptr(), output.device_ptr());
+    check_ptr("w_ptr", weight_ptr, 2)?; check_ptr("x_ptr", x_ptr, 16)?; check_ptr("y_ptr", y_ptr, 4)?;
+    let (grid, block, shared_mem) = (Iq3Grid((n, 1, 1)), Iq3Block((IQ3_XXS_GEMV_BLOCK_THREADS, 1, 1)), 0);
+    let args = [y_ptr, weight_ptr, x_ptr, u64::from(k), u64::from(n)];
+    Ok(Iq3XxsLaunchPlan { cache_key: format!("iq3_xxs_gemv_{k}_{n}"), grid, block, shared_mem, args })
 }
 
 /// #3963: IQ3_XXS (GGML type 18) GEMV, row-major (4-warp coalesced shared-LUT PTX).
