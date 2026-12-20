@@ -355,6 +355,7 @@
 
         // Config without intermediate_size (should default to hidden_size * 4)
         let config = r#"{
+            "model_type": "llama",
             "hidden_size": 64,
             "num_hidden_layers": 0,
             "num_attention_heads": 4,
@@ -386,6 +387,7 @@
 
         // Config without max_position_embeddings (should default to 2048)
         let config = r#"{
+            "model_type": "llama",
             "hidden_size": 64,
             "num_hidden_layers": 0,
             "num_attention_heads": 4,

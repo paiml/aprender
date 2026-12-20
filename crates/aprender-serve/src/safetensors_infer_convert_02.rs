@@ -12,6 +12,7 @@ mod tests {
 
         // Config with GQA (num_key_value_heads < num_attention_heads)
         let config = r#"{
+            "model_type": "llama",
             "hidden_size": 64,
             "num_hidden_layers": 0,
             "num_attention_heads": 8,

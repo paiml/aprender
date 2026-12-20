@@ -57,6 +57,7 @@
 
         // Config with custom rope_theta
         let config = r#"{
+            "model_type": "llama",
             "hidden_size": 64,
             "num_hidden_layers": 0,
             "num_attention_heads": 4,
@@ -89,6 +90,7 @@
 
         // Config with custom rms_norm_eps
         let config = r#"{
+            "model_type": "llama",
             "hidden_size": 64,
             "num_hidden_layers": 0,
             "num_attention_heads": 4,
@@ -240,6 +242,7 @@
         // Config
         let config = format!(
             r#"{{
+                "model_type": "llama",
                 "hidden_size": {},
                 "num_hidden_layers": {},
                 "num_attention_heads": {},
@@ -346,6 +349,7 @@
 
         let config = format!(
             r#"{{
+                "model_type": "llama",
                 "hidden_size": {},
                 "num_hidden_layers": {},
                 "num_attention_heads": {},

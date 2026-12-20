@@ -1,4 +1,3 @@
-
 impl SafetensorsToAprConverter {
     /// Convert SafeTensors model to APR Transformer
     ///
@@ -72,7 +71,7 @@ impl SafetensorsToAprConverter {
         Self::validate_structural_consistency(source)?;
 
         let apr_config = Self::build_apr_config(config)?;
-        Self::log_phase2_warning(config);
+        Self::check_phase2_config(config)?;
         Self::log_hybrid_attention_info(config);
 
         let model_prefix = Self::detect_model_prefix(source);
@@ -137,7 +136,8 @@ impl SafetensorsToAprConverter {
     /// Build `AprTransformerConfig` from SafeTensors config.json.
     fn build_apr_config(config: &SafetensorsConfig) -> Result<AprTransformerConfig> {
         let hidden_dim = Self::required_config_field(config.hidden_size, "hidden_size")?;
-        let num_layers = Self::required_config_field(config.num_hidden_layers, "num_hidden_layers")?;
+        let num_layers =
+            Self::required_config_field(config.num_hidden_layers, "num_hidden_layers")?;
         let num_heads =
             Self::required_config_field(config.num_attention_heads, "num_attention_heads")?;
         let vocab_size = Self::required_config_field(config.vocab_size, "vocab_size")?;
@@ -178,14 +178,18 @@ impl SafetensorsToAprConverter {
         })
     }
 
-    /// Phase 2: non-fatal dimension validation at construction boundary.
-    /// The final `ValidatedAprTransformer::validate()` is the hard gate; this
-    /// just surfaces obvious dimension errors early.
-    fn log_phase2_warning(config: &SafetensorsConfig) {
-        if let Err(e) = crate::gguf::ValidatedModelConfig::from_safetensors_config(config) {
-            eprintln!(
-                "[Phase2-WARN] SafeTensors config validation: {e} — proceeding with conversion"
-            );
+    /// Phase 2: fail closed on unregistered architectures; surface non-architecture
+    /// dimension warnings early before `ValidatedAprTransformer::validate()`.
+    fn check_phase2_config(config: &SafetensorsConfig) -> Result<()> {
+        match crate::gguf::ValidatedModelConfig::from_safetensors_config(config) {
+            Ok(_) => Ok(()),
+            Err(e @ RealizarError::UnsupportedOperation { .. }) => Err(e),
+            Err(e) => {
+                eprintln!(
+                    "[Phase2-WARN] SafeTensors config validation: {e} — proceeding with conversion"
+                );
+                Ok(())
+            },
         }
     }
 
@@ -258,7 +262,8 @@ impl SafetensorsToAprConverter {
         let is_moe = config.num_experts.is_some();
         let mut layers = Vec::with_capacity(apr_config.num_layers);
         for i in 0..apr_config.num_layers {
-            let mut layer = Self::extract_single_layer(source, config, apr_config, i, model_prefix)?;
+            let mut layer =
+                Self::extract_single_layer(source, config, apr_config, i, model_prefix)?;
             if is_moe {
                 Self::load_moe_weights(
                     source,
@@ -495,77 +500,80 @@ impl SafetensorsToAprConverter {
         let combined_qkvz_name = format!("{hf_prefix}.self_attn.in_proj_qkvz.weight");
         let separate_qkv_name = format!("{hf_prefix}.linear_attn.in_proj_qkv.weight");
 
-        let (qkv_weight, z_weight, b_weight, a_weight, attn_sub) =
-            if source.has_tensor(&combined_qkvz_name) {
-                // Convention 1: combined QKVZ + combined BA
-                let in_proj_qkvz = source.get_tensor_auto(&combined_qkvz_name)?;
-                let qkvz_out_dim = 2 * key_dim + 2 * value_dim;
-                let expected_qkvz = qkvz_out_dim * hidden_dim;
-                if in_proj_qkvz.len() != expected_qkvz {
-                    return Err(RealizarError::FormatError {
-                        reason: format!(
-                            "GH-278: in_proj_qkvz size mismatch at layer {layer_idx}: \
+        let (qkv_weight, z_weight, b_weight, a_weight, attn_sub) = if source
+            .has_tensor(&combined_qkvz_name)
+        {
+            // Convention 1: combined QKVZ + combined BA
+            let in_proj_qkvz = source.get_tensor_auto(&combined_qkvz_name)?;
+            let qkvz_out_dim = 2 * key_dim + 2 * value_dim;
+            let expected_qkvz = qkvz_out_dim * hidden_dim;
+            if in_proj_qkvz.len() != expected_qkvz {
+                return Err(RealizarError::FormatError {
+                    reason: format!(
+                        "GH-278: in_proj_qkvz size mismatch at layer {layer_idx}: \
                              expected {expected_qkvz}, got {}",
-                            in_proj_qkvz.len()
-                        ),
-                    });
-                }
-                let q_end = key_dim * hidden_dim;
-                let k_end = q_end + key_dim * hidden_dim;
-                let v_end = k_end + value_dim * hidden_dim;
-                let qkv = Self::concat_qkv(&in_proj_qkvz[..q_end], &in_proj_qkvz[q_end..k_end], &in_proj_qkvz[k_end..v_end]);
-                let z = in_proj_qkvz[v_end..].to_vec();
+                        in_proj_qkvz.len()
+                    ),
+                });
+            }
+            let q_end = key_dim * hidden_dim;
+            let k_end = q_end + key_dim * hidden_dim;
+            let v_end = k_end + value_dim * hidden_dim;
+            let qkv = Self::concat_qkv(
+                &in_proj_qkvz[..q_end],
+                &in_proj_qkvz[q_end..k_end],
+                &in_proj_qkvz[k_end..v_end],
+            );
+            let z = in_proj_qkvz[v_end..].to_vec();
 
-                let in_proj_ba = source.get_tensor_auto(&format!("{hf_prefix}.self_attn.in_proj_ba.weight"))?;
-                let ba_split = num_value_heads * hidden_dim;
-                let b = in_proj_ba[..ba_split].to_vec();
-                let a = in_proj_ba[ba_split..].to_vec();
+            let in_proj_ba =
+                source.get_tensor_auto(&format!("{hf_prefix}.self_attn.in_proj_ba.weight"))?;
+            let ba_split = num_value_heads * hidden_dim;
+            let b = in_proj_ba[..ba_split].to_vec();
+            let a = in_proj_ba[ba_split..].to_vec();
 
-                (qkv, z, b, a, "self_attn")
-            } else {
-                // Convention 2: separate projections (Qwen3.5-35B-A3B)
-                let in_proj_qkv = source.get_tensor_auto(&separate_qkv_name)?;
-                // in_proj_qkv: [Q(key_dim) + K(key_dim) + V(value_dim), hidden_dim]
-                let qkv_out_dim = 2 * key_dim + value_dim;
-                let expected_qkv = qkv_out_dim * hidden_dim;
-                if in_proj_qkv.len() != expected_qkv {
-                    return Err(RealizarError::FormatError {
-                        reason: format!(
-                            "ALB-010: in_proj_qkv size mismatch at layer {layer_idx}: \
+            (qkv, z, b, a, "self_attn")
+        } else {
+            // Convention 2: separate projections (Qwen3.5-35B-A3B)
+            let in_proj_qkv = source.get_tensor_auto(&separate_qkv_name)?;
+            // in_proj_qkv: [Q(key_dim) + K(key_dim) + V(value_dim), hidden_dim]
+            let qkv_out_dim = 2 * key_dim + value_dim;
+            let expected_qkv = qkv_out_dim * hidden_dim;
+            if in_proj_qkv.len() != expected_qkv {
+                return Err(RealizarError::FormatError {
+                    reason: format!(
+                        "ALB-010: in_proj_qkv size mismatch at layer {layer_idx}: \
                              expected {expected_qkv}, got {}",
-                            in_proj_qkv.len()
-                        ),
-                    });
-                }
-                let qkv = in_proj_qkv;
-                let z = source.get_tensor_auto(&format!("{hf_prefix}.linear_attn.in_proj_z.weight"))?;
-                let b = source.get_tensor_auto(&format!("{hf_prefix}.linear_attn.in_proj_b.weight"))?;
-                let a = source.get_tensor_auto(&format!("{hf_prefix}.linear_attn.in_proj_a.weight"))?;
+                        in_proj_qkv.len()
+                    ),
+                });
+            }
+            let qkv = in_proj_qkv;
+            let z = source.get_tensor_auto(&format!("{hf_prefix}.linear_attn.in_proj_z.weight"))?;
+            let b = source.get_tensor_auto(&format!("{hf_prefix}.linear_attn.in_proj_b.weight"))?;
+            let a = source.get_tensor_auto(&format!("{hf_prefix}.linear_attn.in_proj_a.weight"))?;
 
-                (qkv, z, b, a, "linear_attn")
-            };
+            (qkv, z, b, a, "linear_attn")
+        };
 
         // out_proj: [hidden_dim, value_dim] — GDN uses out_proj, not o_proj
-        let out_proj_raw = source
-            .get_tensor_auto(&format!("{hf_prefix}.{attn_sub}.out_proj.weight"))?;
+        let out_proj_raw =
+            source.get_tensor_auto(&format!("{hf_prefix}.{attn_sub}.out_proj.weight"))?;
         // PMAT-787: move the owned buffer instead of cloning it (transpose is a no-op).
         let attn_output_weight = Self::transpose_weight_owned(out_proj_raw);
 
         // Conv1D weight: HF stores as [conv_dim, 1, kernel_size], squeeze middle dim
-        let conv1d_weight = source
-            .get_tensor_auto(&format!("{hf_prefix}.{attn_sub}.conv1d.weight"))?;
+        let conv1d_weight =
+            source.get_tensor_auto(&format!("{hf_prefix}.{attn_sub}.conv1d.weight"))?;
 
         // A_log: [num_v_heads] — parameter, no .weight suffix
-        let a_log = source
-            .get_tensor_auto(&format!("{hf_prefix}.{attn_sub}.A_log"))?;
+        let a_log = source.get_tensor_auto(&format!("{hf_prefix}.{attn_sub}.A_log"))?;
 
         // dt_bias: [num_v_heads] — parameter, no .weight suffix
-        let dt_bias = source
-            .get_tensor_auto(&format!("{hf_prefix}.{attn_sub}.dt_bias"))?;
+        let dt_bias = source.get_tensor_auto(&format!("{hf_prefix}.{attn_sub}.dt_bias"))?;
 
         // Gated RMSNorm weight
-        let norm_weight = source
-            .get_tensor_auto(&format!("{hf_prefix}.{attn_sub}.norm.weight"))?;
+        let norm_weight = source.get_tensor_auto(&format!("{hf_prefix}.{attn_sub}.norm.weight"))?;
 
         // --- FFN weights: MoE layers may not have dense FFN ---
         let ffn_norm_weight = Self::get_tensor_with_fallback_generic(
@@ -601,7 +609,11 @@ impl SafetensorsToAprConverter {
             )
         } else {
             // MoE layer: no dense FFN
-            (None, vec![0.0; intermediate_dim * hidden_dim], vec![0.0; hidden_dim * intermediate_dim])
+            (
+                None,
+                vec![0.0; intermediate_dim * hidden_dim],
+                vec![0.0; hidden_dim * intermediate_dim],
+            )
         };
 
         Ok(AprTransformerLayer {
@@ -753,7 +765,11 @@ impl SafetensorsToAprConverter {
             )
         } else {
             // MoE layer: no dense FFN, use empty placeholders
-            (None, vec![0.0; intermediate_dim * hidden_dim], vec![0.0; hidden_dim * intermediate_dim])
+            (
+                None,
+                vec![0.0; intermediate_dim * hidden_dim],
+                vec![0.0; hidden_dim * intermediate_dim],
+            )
         };
 
         Ok(AprTransformerLayer {
@@ -879,14 +895,17 @@ impl SafetensorsToAprConverter {
             return None;
         }
 
-        let mut gate_up_packed = Vec::with_capacity(num_experts * 2 * moe_intermediate * hidden_dim);
+        let mut gate_up_packed =
+            Vec::with_capacity(num_experts * 2 * moe_intermediate * hidden_dim);
         let mut down_packed = Vec::with_capacity(num_experts * hidden_dim * moe_intermediate);
         let mut found_any = false;
 
         for e in 0..num_experts {
-            let gate = source.get_tensor_auto(&format!("{prefix}.mlp.experts.{e}.gate_proj.weight"));
+            let gate =
+                source.get_tensor_auto(&format!("{prefix}.mlp.experts.{e}.gate_proj.weight"));
             let up = source.get_tensor_auto(&format!("{prefix}.mlp.experts.{e}.up_proj.weight"));
-            let down = source.get_tensor_auto(&format!("{prefix}.mlp.experts.{e}.down_proj.weight"));
+            let down =
+                source.get_tensor_auto(&format!("{prefix}.mlp.experts.{e}.down_proj.weight"));
 
             if let (Ok(gate), Ok(up), Ok(down)) = (gate, up, down) {
                 found_any = true;
@@ -918,7 +937,8 @@ impl SafetensorsToAprConverter {
         if shared_intermediate == 0 {
             return;
         }
-        if let Ok(g) = source.get_tensor_auto(&format!("{prefix}.mlp.shared_expert.gate_proj.weight"))
+        if let Ok(g) =
+            source.get_tensor_auto(&format!("{prefix}.mlp.shared_expert.gate_proj.weight"))
         {
             layer.moe_shared_gate = Some(g);
         }
@@ -926,7 +946,8 @@ impl SafetensorsToAprConverter {
         {
             layer.moe_shared_up = Some(u);
         }
-        if let Ok(d) = source.get_tensor_auto(&format!("{prefix}.mlp.shared_expert.down_proj.weight"))
+        if let Ok(d) =
+            source.get_tensor_auto(&format!("{prefix}.mlp.shared_expert.down_proj.weight"))
         {
             layer.moe_shared_down = Some(d);
         }

@@ -264,3 +264,41 @@ fn f_ccg_101c_from_safetensors_config_known_architectures_resolve_contract_const
     assert!(q4e.config().constraints.is_moe);
     assert_eq!(q4e.config().eps.to_bits(), 1e-6_f32.to_bits());
 }
+
+#[test]
+fn f_ccg_101c_safetensors_converter_propagates_unknown_architecture_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let st_path = dir.path().join("model.safetensors");
+    let cfg_path = dir.path().join("config.json");
+
+    // Minimal valid SafeTensors header: 8-byte header len + "{}" (0 tensors).
+    let mut st_bytes = Vec::new();
+    st_bytes.extend_from_slice(&2u64.to_le_bytes());
+    st_bytes.extend_from_slice(b"{}");
+    std::fs::write(&st_path, st_bytes).expect("write model.safetensors");
+
+    let cfg_json = serde_json::json!({
+        "model_type": "unknown_frontier_v99",
+        "hidden_size": 64,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 2,
+        "vocab_size": 128,
+        "intermediate_size": 128,
+        "max_position_embeddings": 128
+    });
+    std::fs::write(&cfg_path, cfg_json.to_string()).expect("write config.json");
+
+    let err = crate::safetensors_infer::SafetensorsToAprConverter::convert(&st_path)
+        .expect_err("SafetensorsToAprConverter::convert must fail closed on unknown_frontier_v99");
+    match err {
+        RealizarError::UnsupportedOperation { operation, reason } => {
+            assert_eq!(operation, "load_safetensors_architecture");
+            assert_eq!(
+                reason,
+                "Unsupported SafeTensors architecture 'unknown_frontier_v99': not registered in contracts/arch-constraints-v1.yaml"
+            );
+        },
+        other => panic!("expected UnsupportedOperation from converter, got {other:?}"),
+    }
+}
