@@ -25,13 +25,27 @@ pub fn validate_qsa_cuda_layout(cfg: &QsaConfig, max_seq: usize, eps: f32) -> Re
     cfg.validate().map_err(|e| e.to_string())?;
     (eps.is_finite() && eps > 0.0).then_some(()).ok_or("QSA eps must be finite and > 0")?;
     let hd = cfg.head_dim;
-    let hd_ok = (32..=512).contains(&hd) && hd.is_power_of_two();
-    hd_ok.then_some(()).ok_or("QSA head_dim must be pow2 in 32..=512")?;
+    ((32..=512).contains(&hd) && hd.is_power_of_two()).then_some(()).ok_or("QSA head_dim must be pow2 in 32..=512")?;
     (max_seq > 0).then_some(()).ok_or("QSA max_seq must be > 0")?;
     let (nh, nkv, rot, ms) = (to_u32(cfg.num_q_heads, "n_heads")?, to_u32(cfg.num_kv_heads, "n_kv")?, to_u32(cfg.rotary_dim(), "rotary_dim")?, to_u32(max_seq, "max_seq")?);
-    let kv_ok = ms.checked_mul(nkv).and_then(|v| v.checked_mul(hd as u32)).is_some();
-    kv_ok.then_some(()).ok_or("QSA KV cache size overflows u32")?;
+    ms.checked_mul(nkv).and_then(|v| v.checked_mul(hd as u32)).ok_or("QSA KV cache size overflows u32")?;
     Ok(QsaCudaLayout { n_heads: nh, n_kv: nkv, head_dim: hd as u32, rotary_dim: rot, max_seq: ms, block_size: cfg.block_size, top_blocks: cfg.top_blocks })
+}
+
+/// Validates step buffer lengths and optional `block_scores` stride, returning `block_scores` row stride.
+#[rustfmt::skip]
+pub fn validate_qsa_step_shapes(lay: &QsaCudaLayout, pos: u32, seq: usize, lens: [usize; 6], scores_len: Option<usize>) -> Result<usize, String> {
+    let (q_tok, kv_tok, hd) = ((lay.n_heads * lay.head_dim) as usize, (lay.n_kv * lay.head_dim) as usize, lay.head_dim as usize);
+    let checks = [
+        seq > 0,
+        (pos as usize).checked_add(seq).is_some_and(|e| e <= lay.max_seq as usize),
+        lens[0] == seq * q_tok, lens[1] == seq * kv_tok, lens[2] == seq * kv_tok,
+        lens[3] == seq * q_tok, lens[4] == hd, lens[5] == hd,
+    ];
+    checks.into_iter().all(|b| b).then_some(()).ok_or("QSA CUDA step shape or capacity mismatch")?;
+    let Some(sl) = scores_len else { return Ok(0); };
+    let (stride, need) = (sl / seq, (pos as usize + seq).div_ceil(lay.block_size));
+    (sl == seq * stride && stride >= need).then_some(stride).ok_or_else(|| "QSA block_scores shape mismatch".into())
 }
 
 /// Precomputes `[max_seq, rotary_dim]` NeoX half-split RoPE `(cos, sin)` tables.
@@ -44,9 +58,8 @@ pub fn build_qsa_rope_tables(max_seq: usize, rotary_dim: usize, rope_theta: f64)
         let base = pos * rotary_dim;
         for i in 0..half {
             let (s, c) = (pos as f64 * inv_freq[i]).sin_cos();
-            let (cf, sf) = (c as f32, s as f32);
-            cos_t[base + i] = cf; cos_t[base + half + i] = cf;
-            sin_t[base + i] = sf; sin_t[base + half + i] = sf;
+            cos_t[base + i] = c as f32; cos_t[base + half + i] = c as f32;
+            sin_t[base + i] = s as f32; sin_t[base + half + i] = s as f32;
         }
     }
     (cos_t, sin_t)

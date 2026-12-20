@@ -1,6 +1,6 @@
 //! CCG-1.4 (#8079): Device-resident Qwen4 QSA sparse-attention KV cache & decode/prefill executor.
 #[rustfmt::skip]
-use {super::CudaExecutor, crate::{qwen4_exp_attn::ensure_finite, qwen4_qsa_cuda_plan::{build_qsa_rope_tables, select_causal_qsa_tokens, validate_qsa_cuda_layout, QsaCudaLayout}, qwen4_qsa_ref::QsaConfig}, std::ffi::c_void, trueno_gpu::{driver::{CudaContext, CudaModule, CudaStream, GpuBuffer, LaunchConfig}, kernels::{Kernel, Qwen4QsaGqaDecodeGateKernel, Qwen4QsaPrepKvAppendKernel}, GpuError}};
+use {super::CudaExecutor, crate::{qwen4_exp_attn::ensure_finite, qwen4_qsa_cuda_plan::{build_qsa_rope_tables, select_causal_qsa_tokens, validate_qsa_cuda_layout, validate_qsa_step_shapes, QsaCudaLayout}, qwen4_qsa_ref::QsaConfig}, std::ffi::c_void, trueno_gpu::{driver::{CudaContext, CudaModule, CudaStream, GpuBuffer, LaunchConfig}, kernels::{Kernel, Qwen4QsaGqaDecodeGateKernel, Qwen4QsaPrepKvAppendKernel}, GpuError}};
 
 fn bad(msg: impl Into<String>) -> GpuError {
     GpuError::InvalidLaunchConfig(msg.into())
@@ -41,13 +41,10 @@ impl QsaLayerKvCache {
         let k_attn = Qwen4QsaGqaDecodeGateKernel::new(lay.n_heads, lay.n_kv, lay.head_dim, lay.max_seq);
         Ok(Self {
             lay, pos: 0,
-            k_cache: GpuBuffer::new_device(ctx, kv_elems)?,
-            v_cache: GpuBuffer::new_device(ctx, kv_elems)?,
-            d_cos: GpuBuffer::from_host_device(ctx, &cos_t)?,
-            d_sin: GpuBuffer::from_host_device(ctx, &sin_t)?,
+            k_cache: GpuBuffer::new_device(ctx, kv_elems)?, v_cache: GpuBuffer::new_device(ctx, kv_elems)?,
+            d_cos: GpuBuffer::from_host_device(ctx, &cos_t)?, d_sin: GpuBuffer::from_host_device(ctx, &sin_t)?,
             d_pos: GpuBuffer::from_host_device(ctx, &[0u32])?,
-            m_prep: CudaModule::from_ptx(ctx, &k_prep.emit_ptx())?,
-            m_attn: CudaModule::from_ptx(ctx, &k_attn.emit_ptx())?,
+            m_prep: CudaModule::from_ptx(ctx, &k_prep.emit_ptx())?, m_attn: CudaModule::from_ptx(ctx, &k_attn.emit_ptx())?,
         })
     }
 
@@ -84,33 +81,17 @@ impl QsaLayerKvCache {
     /// Runs QSA decode (`seq=1`) or prefill (`seq>1`) on GPU with optional block-sparse eviction.
     #[allow(clippy::too_many_arguments)]
     pub fn step_tokens(&mut self, exec: &CudaExecutor, seq: usize, q_raw: &[f32], k_raw: &[f32], v_raw: &[f32], gate: &[f32], q_norm: &[f32], k_norm: &[f32], block_scores: Option<&[f32]>) -> Result<Vec<f32>, GpuError> {
-        let (nh, nkv, hd) = (self.lay.n_heads, self.lay.n_kv, self.lay.head_dim);
+        let stride = validate_qsa_step_shapes(&self.lay, self.pos, seq, [q_raw.len(), k_raw.len(), v_raw.len(), gate.len(), q_norm.len(), k_norm.len()], block_scores.map(<[f32]>::len)).map_err(bad)?;
+        [q_raw, k_raw, v_raw, gate, q_norm, k_norm].into_iter().try_for_each(|s| ensure_finite("qsa", s)).map_err(bad)?;
+        let (nh, nkv, hd, ctx, st) = (self.lay.n_heads, self.lay.n_kv, self.lay.head_dim, &exec.context, &exec.stream);
         let (q_tok, kv_tok) = ((nh * hd) as usize, (nkv * hd) as usize);
-        let ok = seq > 0 && (self.pos as usize).checked_add(seq).is_some_and(|e| e <= self.lay.max_seq as usize)
-            && q_raw.len() == seq * q_tok && gate.len() == seq * q_tok
-            && k_raw.len() == seq * kv_tok && v_raw.len() == seq * kv_tok
-            && q_norm.len() == hd as usize && k_norm.len() == hd as usize;
-        if !ok { return Err(bad("QSA CUDA step shape or capacity mismatch")); }
-        for s in [q_raw, k_raw, v_raw, gate, q_norm, k_norm] { ensure_finite("qsa", s).map_err(bad)?; }
-        let stride = block_scores.map(|bs| bs.len() / seq).unwrap_or(0);
-        if let Some(bs) = block_scores {
-            let need = (self.pos as usize + seq).div_ceil(self.lay.block_size);
-            if bs.len() != seq * stride || stride < need { return Err(bad("QSA block_scores shape mismatch")); }
-        }
-        let (ctx, st) = (&exec.context, &exec.stream);
-        let (dqn, dkn) = (GpuBuffer::from_host_device(ctx, q_norm)?, GpuBuffer::from_host_device(ctx, k_norm)?);
-        let (d_qrot, d_out) = (GpuBuffer::<f32>::new_device(ctx, q_tok)?, GpuBuffer::<f32>::new_device(ctx, q_tok)?);
+        let (dqn, dkn, d_qrot, d_out) = (GpuBuffer::from_host_device(ctx, q_norm)?, GpuBuffer::from_host_device(ctx, k_norm)?, GpuBuffer::<f32>::new_device(ctx, q_tok)?, GpuBuffer::<f32>::new_device(ctx, q_tok)?);
         let prep_cfg = LaunchConfig { grid: (nh + nkv, 1, 1), block: (hd, 1, 1), shared_mem: 2 * hd * 4 };
         let mut all_out = Vec::with_capacity(seq * q_tok);
         for t in 0..seq {
             let cur_pos = self.pos + t as u32;
             self.d_pos.copy_from_host(&[cur_pos])?;
-            let (dq, dk, dv, dg) = (
-                GpuBuffer::from_host_device(ctx, &q_raw[t * q_tok..(t + 1) * q_tok])?,
-                GpuBuffer::from_host_device(ctx, &k_raw[t * kv_tok..(t + 1) * kv_tok])?,
-                GpuBuffer::from_host_device(ctx, &v_raw[t * kv_tok..(t + 1) * kv_tok])?,
-                GpuBuffer::from_host_device(ctx, &gate[t * q_tok..(t + 1) * q_tok])?,
-            );
+            let (dq, dk, dv, dg) = (GpuBuffer::from_host_device(ctx, &q_raw[t * q_tok..(t + 1) * q_tok])?, GpuBuffer::from_host_device(ctx, &k_raw[t * kv_tok..(t + 1) * kv_tok])?, GpuBuffer::from_host_device(ctx, &v_raw[t * kv_tok..(t + 1) * kv_tok])?, GpuBuffer::from_host_device(ctx, &gate[t * q_tok..(t + 1) * q_tok])?);
             launch(st, &mut self.m_prep, "qwen4_qsa_prep_kv_append", prep_cfg.clone(), &mut [dq.as_ptr(), dk.as_ptr(), dv.as_ptr(), dqn.as_ptr(), dkn.as_ptr(), self.d_cos.as_ptr(), self.d_sin.as_ptr(), self.d_pos.as_ptr(), d_qrot.as_ptr(), self.k_cache.as_ptr(), self.v_cache.as_ptr()])?;
             let srow = block_scores.map(|bs| &bs[t * stride..(t + 1) * stride]);
             self.attend_step(ctx, st, cur_pos, &d_qrot, &dg, &d_out, srow)?;

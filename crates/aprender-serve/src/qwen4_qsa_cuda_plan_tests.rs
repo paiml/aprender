@@ -74,4 +74,29 @@ fn rope_tables_and_causal_top_k_block_selection_match_spec() {
         select_causal_qsa_tokens(&[0.1, 0.2], 17, 4, 2).unwrap_err(),
         "QSA block_scores shorter than complete causal blocks"
     );
+    let lay = validate_qsa_cuda_layout(&prod_cfg(), 64, 1e-6).unwrap();
+    let ok_lens = [
+        4 * 16 * 256,
+        4 * 2 * 256,
+        4 * 2 * 256,
+        4 * 16 * 256,
+        256,
+        256,
+    ];
+    assert_eq!(
+        validate_qsa_step_shapes(&lay, 0, 4, ok_lens, None).unwrap(),
+        0
+    );
+    assert_eq!(
+        validate_qsa_step_shapes(&lay, 0, 4, ok_lens, Some(16)).unwrap(),
+        4
+    );
+    assert_eq!(
+        validate_qsa_step_shapes(&lay, 61, 4, ok_lens, None).unwrap_err(),
+        "QSA CUDA step shape or capacity mismatch"
+    );
+    assert_eq!(
+        validate_qsa_step_shapes(&lay, 0, 4, ok_lens, Some(3)).unwrap_err(),
+        "QSA block_scores shape mismatch"
+    );
 }
