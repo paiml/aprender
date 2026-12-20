@@ -424,10 +424,26 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
     assert!(cl_1layer.to_string().contains("for only 1 layers"));
 
     // Drive ServeCommands::Run end-to-end through dispatch_serve_subcommand -> dispatch_serve -> serve::run
-    // for BOTH --cluster and --tp 0 (kills tp/cluster swap mutant in dispatch_run.rs in both directions).
+    // with a REAL 40-layer GGUF file (kills layers=Some(64) and layers=None mutants, plus tp/cluster swap).
     let pid = std::process::id();
     let tmp_gguf = std::env::temp_dir().join(format!("apr-fuj15b-model-{pid}.gguf"));
-    std::fs::write(&tmp_gguf, b"GGUF-stub").expect("write temp model file");
+    let mut gguf_bytes = Vec::new();
+    gguf_bytes.extend_from_slice(b"GGUF");
+    gguf_bytes.extend_from_slice(&3u32.to_le_bytes()); // version 3
+    gguf_bytes.extend_from_slice(&0u64.to_le_bytes()); // 0 tensors
+    gguf_bytes.extend_from_slice(&2u64.to_le_bytes()); // 2 metadata KVs
+    let push_str = |buf: &mut Vec<u8>, s: &str| {
+        buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    };
+    push_str(&mut gguf_bytes, "general.architecture");
+    gguf_bytes.extend_from_slice(&8u32.to_le_bytes()); // GGUF_TYPE_STRING
+    push_str(&mut gguf_bytes, "llama");
+    push_str(&mut gguf_bytes, "llama.block_count");
+    gguf_bytes.extend_from_slice(&4u32.to_le_bytes()); // GGUF_TYPE_UINT32
+    gguf_bytes.extend_from_slice(&40u32.to_le_bytes());
+    gguf_bytes.resize(gguf_bytes.len().next_multiple_of(32), 0);
+    std::fs::write(&tmp_gguf, &gguf_bytes).expect("write 40-layer GGUF fixture");
     let tmp_str = tmp_gguf.to_string_lossy().into_owned();
     let parsed_cl =
         TestServeCli::try_parse_from(["serve", "run", &tmp_str, "--cluster", "a:9000,b:9001"])
@@ -435,9 +451,19 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
     let sub_cl_err = crate::dispatch_serve_subcommand(&parsed_cl.command, false, false)
         .expect_err("dispatch_serve_subcommand --cluster must fail closed exit 14");
     assert_eq!(sub_cl_err.exit_code_value(), 14);
-    assert!(sub_cl_err
-        .to_string()
-        .contains("--cluster resolved 2 peers"));
+    assert!(
+        sub_cl_err.to_string().contains("[(0, 20), (20, 40)]"),
+        "expected real 40-layer split [(0, 20), (20, 40)], got: {sub_cl_err}"
+    );
+
+    // Test (None, Some(_), Some(_)) conflict arm in enforce_single_host_topology (kills arm -> Ok(SingleDevice)).
+    let mut both_cfg = crate::commands::serve::ServerConfig::default();
+    both_cfg.tensor_parallel = Some("2".into());
+    both_cfg.cluster = Some("a:9000,b:9001".into());
+    let both_none_err = enforce_single_host_topology(&both_cfg, 2, None)
+        .expect_err("tp+cluster with layers=None must fail closed exit 4");
+    assert_eq!(both_none_err.exit_code_value(), 4);
+    assert!(both_none_err.to_string().contains("cannot combine"));
 
     let parsed_tp0 = TestServeCli::try_parse_from(["serve", "run", &tmp_str, "--tp", "0"])
         .expect("parse --tp 0");
