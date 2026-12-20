@@ -1,0 +1,122 @@
+//! Fail-closed pure-Rust Tier 1 static verifier for `Dockerfile` artifacts (PV-ENT-09a).
+//!
+//! Enforces literal `@sha256:<64hex>` `FROM` pinning and literal non-root `USER` in the final
+//! stage, and fails closed on ambiguous/non-hermetic syntax (`# escape=`, `<<` heredocs,
+//! `ONBUILD`, and `$VAR` or quoted/escaped tokens in `FROM`/`USER`).
+
+use std::collections::HashSet;
+
+/// Outcome of Tier 1 static verification over raw `Dockerfile` bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DockerfileReport {
+    pub passed: bool,
+    pub violations: Vec<String>,
+}
+
+fn is_escape_directive(trimmed: &str) -> bool {
+    let Some(body) = trimmed.strip_prefix('#') else {
+        return false;
+    };
+    body.split_once('=')
+        .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("escape"))
+}
+
+fn logical_lines(content: &str, out_violations: &mut Vec<String>) -> Vec<String> {
+    let (mut out, mut cur) = (Vec::new(), String::new());
+    for t in content.lines().map(str::trim) {
+        if is_escape_directive(t) {
+            out_violations.push("custom # escape= directive not permitted".to_string());
+            continue;
+        }
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if let Some(p) = t.strip_suffix('\\') {
+            cur.push_str(p);
+            cur.push(' ');
+        } else {
+            cur.push_str(t);
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn has_valid_sha256_pin(image: &str) -> bool {
+    !image.contains(['$', '"', '\'', '\\', '`'])
+        && image.split_once("@sha256:").is_some_and(|(name, h)| {
+            !name.is_empty()
+                && h.len() == 64
+                && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+fn is_root_or_unpinned_user(spec: &str) -> bool {
+    let u = spec.split(':').next().unwrap_or("").trim();
+    u.is_empty()
+        || u.eq_ignore_ascii_case("root")
+        || u.parse::<u32>() == Ok(0)
+        || u.contains(['$', '"', '\'', '\\', '`'])
+}
+
+fn check_from(rest: &str, stages: &mut HashSet<String>, out: &mut Vec<String>) {
+    let toks: Vec<&str> = rest
+        .split_whitespace()
+        .filter(|t| !t.starts_with("--"))
+        .collect();
+    let Some(&image) = toks.first() else {
+        out.push("FROM instruction missing base image".to_string());
+        return;
+    };
+    let lo = image.to_ascii_lowercase();
+    if lo != "scratch" && !stages.contains(&lo) && !has_valid_sha256_pin(image) {
+        out.push(format!(
+            "unpinned FROM image `{image}` (require literal @sha256:<64hex>)"
+        ));
+    }
+    if toks.len() >= 3 && toks[1].eq_ignore_ascii_case("as") {
+        stages.insert(toks[2].to_ascii_lowercase());
+    }
+}
+
+/// Statically verify `Dockerfile` base-image `@sha256` pinning and final non-root `USER`.
+#[must_use]
+pub fn verify_dockerfile(content: &str) -> DockerfileReport {
+    let (mut violations, mut stages) = (Vec::new(), HashSet::new());
+    let (mut saw_from, mut last_user) = (false, None::<String>);
+    for line in logical_lines(content, &mut violations) {
+        if line.contains("<<") {
+            violations.push("heredoc syntax (<<) not permitted".to_string());
+            continue;
+        }
+        let mut p = line.splitn(2, char::is_whitespace);
+        let instr = p.next().unwrap_or("").to_ascii_uppercase();
+        let rest = p.next().unwrap_or("").trim();
+        match instr.as_str() {
+            "FROM" => {
+                saw_from = true;
+                last_user = None;
+                check_from(rest, &mut stages, &mut violations);
+            }
+            "USER" => last_user = Some(rest.to_string()),
+            "ONBUILD" => violations.push("ONBUILD instruction not permitted".to_string()),
+            _ => {}
+        }
+    }
+    if !saw_from {
+        violations.push("missing FROM instruction".to_string());
+    } else if last_user.as_deref().is_none_or(is_root_or_unpinned_user) {
+        violations.push("final stage missing non-root USER".to_string());
+    }
+    DockerfileReport {
+        passed: violations.is_empty(),
+        violations,
+    }
+}
+
+#[cfg(test)]
+#[path = "dockerfile_verifier_tests.rs"]
+mod tests;

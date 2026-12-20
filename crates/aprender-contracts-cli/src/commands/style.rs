@@ -2,9 +2,10 @@
 
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
+use provable_contracts::dockerfile_verifier::verify_dockerfile;
 use provable_contracts::entity_style::{validate_entity_yaml, EntityStyle};
 
 /// Arguments for `pv style` (#8971 PV-1.wire).
@@ -32,6 +33,9 @@ pub enum StyleAction {
         #[arg(long)]
         style: String,
         file: PathBuf,
+        /// Optional on-disk artifact to verify with Tier 1 static verifier (e.g. Dockerfile)
+        #[arg(long)]
+        artifact: Option<PathBuf>,
     },
 }
 
@@ -44,6 +48,24 @@ fn parse_style(raw: &str) -> Result<EntityStyle, Box<dyn std::error::Error>> {
         )
         .into()
     })
+}
+
+fn verify_style_artifact(
+    parsed: EntityStyle,
+    artifact: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if parsed == EntityStyle::Dockerfile {
+        let report = verify_dockerfile(&std::fs::read_to_string(artifact)?);
+        if !report.passed {
+            return Err(format!(
+                "dockerfile artifact `{}` failed Tier 1 verification: {}",
+                artifact.display(),
+                report.violations.join("; "),
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// Execute `pv style`.
@@ -74,7 +96,11 @@ pub fn run(args: &StyleArgs) -> Result<(), Box<dyn std::error::Error>> {
                 None => print!("{yaml}"),
             }
         }
-        StyleAction::Validate { style, file } => {
+        StyleAction::Validate {
+            style,
+            file,
+            artifact,
+        } => {
             let parsed = parse_style(style)?;
             let verdict = validate_entity_yaml(parsed, &std::fs::read_to_string(file)?);
             if !verdict.passed {
@@ -86,6 +112,9 @@ pub fn run(args: &StyleArgs) -> Result<(), Box<dyn std::error::Error>> {
                     verdict.errors.join("; "),
                 )
                 .into());
+            }
+            if let Some(art) = artifact {
+                verify_style_artifact(parsed, art)?;
             }
             println!("PASS: {} matches entity style `{style}`", file.display());
         }
