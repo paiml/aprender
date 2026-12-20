@@ -25,13 +25,47 @@ fn parse_cluster_peers_pins_valid_and_every_error_literal() {
     let diff_port = parse_cluster_peers("node:9000,node:9001").expect("distinct ports allowed");
     assert_eq!(diff_port.len(), 2);
 
-    // Missing colon -> exit 4 exact text.
-    let no_colon = parse_cluster_peers("a,b:9001").expect_err("missing colon");
-    assert_eq!(no_colon.exit_code_value(), 4);
+    // Boundary ports 1 and 65535 (and Rust u16::parse leading '+' form) parse cleanly (F2/F3).
     assert_eq!(
-        no_colon.to_string(),
-        "Invalid input: --cluster peer \"a\" must be `host:port`"
+        parse_cluster_peers("a:1,b:65535").expect("boundary ports 1 and 65535"),
+        vec![
+            ClusterPeer {
+                host: "a".into(),
+                port: 1,
+            },
+            ClusterPeer {
+                host: "b".into(),
+                port: 65535,
+            },
+        ]
     );
+    assert_eq!(
+        parse_cluster_peers("a:+9000,b:9001").expect("leading + port parsed by u16::parse"),
+        vec![
+            ClusterPeer {
+                host: "a".into(),
+                port: 9000,
+            },
+            ClusterPeer {
+                host: "b".into(),
+                port: 9001,
+            },
+        ]
+    );
+
+    // Missing colon and trailing/consecutive empty comma segments -> exit 4 exact text (F1).
+    for (raw, bad) in [
+        ("a,b:9001", "a"),
+        ("a:9000,b:9001,", ""),
+        ("a:9000,,b:9001", ""),
+    ] {
+        let no_colon = parse_cluster_peers(raw).expect_err("missing colon / empty segment");
+        assert_eq!(no_colon.exit_code_value(), 4, "{raw:?}");
+        assert_eq!(
+            no_colon.to_string(),
+            format!("Invalid input: --cluster peer {bad:?} must be `host:port`")
+        );
+    }
 
     // Invalid host: empty, extra colon, or whitespace -> exit 4 exact text.
     for (raw, bad) in [
@@ -91,14 +125,17 @@ fn enforce_cluster_for_serve_pins_none_conflict_valid_and_malformed() {
     let mut cfg = crate::commands::serve::ServerConfig::default();
     assert!(enforce_cluster_for_serve(&cfg).is_ok());
 
-    // Valid 2-peer cluster -> exit 14 with exact peer count text.
-    cfg.cluster = Some("lambda-labs:9000,gx10:9001".into());
-    let two_err = enforce_cluster_for_serve(&cfg).expect_err("cluster must fail closed exit 14");
-    assert_eq!(two_err.exit_code_value(), 14);
-    assert_eq!(
-        two_err.to_string(),
-        "Backend unavailable: --cluster resolved 2 peers, but single-host apr serve cannot execute distributed stages"
-    );
+    // Valid 2-peer cluster (including boundary ports 1 and 65535) -> exit 14 with exact peer count text (F2).
+    for raw in ["lambda-labs:9000,gx10:9001", "a:1,b:9001", "a:65535,b:9001"] {
+        cfg.cluster = Some(raw.into());
+        let two_err =
+            enforce_cluster_for_serve(&cfg).expect_err("cluster must fail closed exit 14");
+        assert_eq!(two_err.exit_code_value(), 14, "{raw:?}");
+        assert_eq!(
+            two_err.to_string(),
+            "Backend unavailable: --cluster resolved 2 peers, but single-host apr serve cannot execute distributed stages"
+        );
+    }
 
     // Valid 3-peer cluster -> exact peer count 3 (kills hardcoded 2).
     cfg.cluster = Some("a:9000,b:9001,c:9002".into());
