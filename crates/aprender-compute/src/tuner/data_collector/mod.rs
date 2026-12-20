@@ -156,7 +156,7 @@ impl TunerDataCollector {
 
     /// Export to JSON
     pub fn to_json(&self) -> Result<String, TunerError> {
-        self.serialize_payload()
+        self.serialize_payload(true)
     }
 
     /// Prepare training data for model

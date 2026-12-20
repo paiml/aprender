@@ -107,8 +107,7 @@ impl BrickTuner {
             .map(|(f, t)| ((learner.predict(&f.to_vector()) - t) / t).abs())
             .sum();
         let local_mape = err / observations.len() as f32;
-        self.throughput.mape = local_mape;
-        self.sample_count = observations.len();
+        (self.throughput.mape, self.sample_count) = (local_mape, observations.len());
         self.hardware_identity = Some(hardware.clone());
         let improvement_pct =
             if prev > 0.0 { ((prev - local_mape) / prev * 100.0).max(0.0) } else { 0.0 };

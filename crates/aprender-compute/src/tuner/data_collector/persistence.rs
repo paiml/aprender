@@ -45,16 +45,17 @@ impl TunerDataCollector {
         format!("{:08x}", hash)
     }
 
-    /// Load from cache or create empty
+    /// Load from cache or create empty (verifying any bound hardware identity against local host)
     #[cfg(feature = "hardware-detect")]
     pub fn load_or_create() -> Self {
-        let path = Self::cache_path();
-        if path.exists() {
-            if let Ok(collector) = Self::load_apr(&path) {
-                return collector;
-            }
+        Self::load_verified(&Self::cache_path(), &HardwareIdentity::local_cpu())
+    }
+
+    pub(crate) fn load_verified(path: &std::path::Path, expected: &HardwareIdentity) -> Self {
+        match Self::load_apr(path) {
+            Ok(c) if c.hardware_identity.as_ref().is_none_or(|id| id == expected) => c,
+            _ => Self::new(),
         }
-        Self::new()
     }
 
     /// Save training data to APR format
@@ -67,8 +68,7 @@ impl TunerDataCollector {
                 .map_err(|e: std::io::Error| TunerError::Io(e.to_string()))?;
         }
 
-        // Serialize payload to JSON (envelope when bound to preserve identity even when empty)
-        let json = self.serialize_payload()?;
+        let json = self.serialize_payload(false)?;
         let json_bytes = json.as_bytes();
 
         // Create APR format: MAGIC + LEN + JSON + CRC32
@@ -136,37 +136,37 @@ impl TunerDataCollector {
         Self::deserialize_payload(&json_bytes)
     }
 
-    pub(crate) fn serialize_payload(&self) -> Result<String, TunerError> {
+    pub(crate) fn serialize_payload(&self, pretty: bool) -> Result<String, TunerError> {
         #[derive(Serialize)]
-        struct B<'a> {
-            hardware_identity: &'a HardwareIdentity,
-            samples: &'a [TrainingSample],
+        #[serde(untagged)]
+        enum Out<'a> {
+            Bound { hardware_identity: &'a HardwareIdentity, samples: &'a [TrainingSample] },
+            Legacy(&'a [TrainingSample]),
         }
-        let r = match self.hardware_identity.as_ref() {
-            Some(hw) => {
-                serde_json::to_string_pretty(&B { hardware_identity: hw, samples: &self.samples })
-            }
-            None => serde_json::to_string_pretty(&self.samples),
+        let out = match self.hardware_identity.as_ref() {
+            Some(hw) => Out::Bound { hardware_identity: hw, samples: &self.samples },
+            None => Out::Legacy(&self.samples),
         };
-        r.map_err(|e| TunerError::Serialization(e.to_string()))
+        let f = if pretty { serde_json::to_string_pretty } else { serde_json::to_string };
+        f(&out).map_err(|e| TunerError::Serialization(e.to_string()))
     }
-
     fn deserialize_payload(bytes: &[u8]) -> Result<Self, TunerError> {
         #[derive(Deserialize)]
         #[serde(untagged)]
-        enum Stored {
+        enum In {
             Bound { hardware_identity: HardwareIdentity, samples: Vec<TrainingSample> },
             Legacy(Vec<TrainingSample>),
         }
-        let (id, samples) = match serde_json::from_slice::<Stored>(bytes)
+        let mut c = Self::new();
+        match serde_json::from_slice::<In>(bytes)
             .map_err(|e| TunerError::Serialization(e.to_string()))?
         {
-            Stored::Bound { hardware_identity, samples } => (Some(hardware_identity), samples),
-            Stored::Legacy(samples) => (None, samples),
-        };
-        let mut c =
-            if let Some(hw) = id { Self::new().with_hardware_identity(hw)? } else { Self::new() };
-        c.samples = samples;
+            In::Bound { hardware_identity, samples } => {
+                c = c.with_hardware_identity(hardware_identity)?;
+                c.samples = samples;
+            }
+            In::Legacy(samples) => c.samples = samples,
+        }
         Ok(c)
     }
 

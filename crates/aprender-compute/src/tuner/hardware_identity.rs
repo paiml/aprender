@@ -14,7 +14,6 @@ pub struct HardwareIdentity {
     pub driver_major: u32,
     pub compute_class: String,
 }
-
 impl HardwareIdentity {
     /// Local host CPU identity.
     pub fn local_cpu() -> Self {
@@ -29,7 +28,6 @@ impl HardwareIdentity {
             compute_class: "cpu".into(),
         }
     }
-
     /// Deterministic canonical key encoding all 7 identity fields.
     pub fn key(&self) -> String {
         let (a, p, s, v, b, d, c) = (
@@ -43,7 +41,6 @@ impl HardwareIdentity {
         );
         format!("{a}:pci={p:#06x}:sm={s}:vram={v}gb:bw={b}gbps:drv={d}:class={c}")
     }
-
     /// Fail closed if any required F-DS-03 discriminator is missing or inconsistent.
     pub fn validate(&self) -> Result<(), TunerError> {
         let gf = [self.pci_device_id, self.vram_gb, self.mem_bw_gbps, self.driver_major];
@@ -53,8 +50,8 @@ impl HardwareIdentity {
             && (self.arch.starts_with("sm_")
                 || self.arch.starts_with("gfx")
                 || gf.iter().any(|&v| v != 0));
-        let bad_gpu = self.compute_class != "cpu" && (self.sm_count == 0 || gf.contains(&0));
-        if bad_str || bad_cpu || bad_gpu {
+        let bad_gpu = self.compute_class != "cpu" && gf.contains(&0);
+        if bad_str || self.sm_count == 0 || bad_cpu || bad_gpu {
             return Err(TunerError::InvalidFeature(format!(
                 "invalid HardwareIdentity: {}",
                 self.key()

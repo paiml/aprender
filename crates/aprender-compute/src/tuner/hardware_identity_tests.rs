@@ -94,8 +94,10 @@ fn calibrate_refuses_synthetic_empty_subnormal_nan_and_invalid_identities() {
 
     // N2: Invalid GPU and spoofed CPU identities rejected
     let cpu = HardwareIdentity::local_cpu();
+    assert!(cpu.sm_count >= 1, "local_cpu sm_count must be >= 1");
     assert!(cpu.validate().is_ok());
     let invalid_ids = [
+        HardwareIdentity { sm_count: 0, ..cpu.clone() },
         HardwareIdentity { arch: String::new(), ..lambda.clone() },
         HardwareIdentity { compute_class: String::new(), ..lambda.clone() },
         HardwareIdentity { arch: "sm:89".to_string(), ..lambda.clone() },
@@ -254,5 +256,42 @@ fn data_collector_persists_empty_identity_filters_mixed_and_refuses_mixed_unboun
         unbound_mixed.train_if_ready().is_none(),
         "unbound mixed-hardware pool must refuse training (F-DS-03)"
     );
+
+    // Host-mismatch verification in load_verified (driver 560 cache refused on driver 570 host)
+    let lambda_drv560 = HardwareIdentity { driver_major: 560, ..lambda.clone() };
+    let mut drv560_c =
+        TunerDataCollector::new().with_hardware_identity(lambda_drv560.clone()).expect("bind 560");
+    drv560_c.record(&profiler, &config, KernelType::TiledQ4K).expect("record 560");
+    let drv560_apr = dir.join("drv560.apr");
+    drv560_c.save_apr(&drv560_apr).expect("save 560");
+    let mismatched = TunerDataCollector::load_verified(&drv560_apr, &lambda);
+    assert!(mismatched.is_empty(), "mismatched host identity must reset to empty collector");
+    let matched = TunerDataCollector::load_verified(&drv560_apr, &lambda_drv560);
+    assert_eq!(matched.samples_for_hardware(&lambda_drv560).len(), 1);
+
+    // Golden byte & CRC32 stability for typed f32 serialization (shortest repr 0.1, not f64 widening)
+    let mut golden =
+        TunerDataCollector::new().with_hardware_identity(lambda.clone()).expect("bind");
+    let p_tenth = make_profiler(1, 10_000_000_000); // 1 tok / 10s = 0.1 f32 tok/s
+    golden.record(&p_tenth, &config, KernelType::TiledQ4K).expect("record 0.1");
+    let golden_json = golden.to_json().expect("golden json");
+    assert!(
+        golden_json.contains("\"throughput_tps\": 0.1,"),
+        "typed f32 serialization must emit shortest repr 0.1 (no f64 widening), got: {golden_json}"
+    );
+    let golden_apr = dir.join("golden.apr");
+    golden.save_apr(&golden_apr).expect("save golden apr");
+    let raw = std::fs::read(&golden_apr).expect("read golden apr");
+    assert_eq!(&raw[0..4], b"APR2");
+    let payload_len = u32::from_le_bytes(raw[4..8].try_into().expect("len")) as usize;
+    let payload = &raw[8..8 + payload_len];
+    let stored_crc =
+        u32::from_le_bytes(raw[8 + payload_len..12 + payload_len].try_into().expect("crc"));
+    assert_eq!(stored_crc, crate::tuner::helpers::crc32_hash(payload));
+    assert!(
+        std::str::from_utf8(payload).expect("utf8").contains("\"throughput_tps\":0.1,"),
+        "compact APR2 payload must contain shortest f32 repr 0.1"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }
