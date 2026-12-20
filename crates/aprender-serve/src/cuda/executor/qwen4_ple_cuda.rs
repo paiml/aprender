@@ -1,6 +1,6 @@
 //! CCG-1.3a1 (#8079): Live CUDA state & launcher for fused Qwen4 PLE gate-value (`qwen4_ple_gate_val`).
 #[rustfmt::skip]
-use {crate::{qwen4_gpu_plan::run_launch_then_sync, qwen4_ple_cuda_plan::{check_ple_conv1d_dims, check_ple_conv1d_lens, check_ple_gate_val_dims, check_ple_gate_val_lens, classify_cuda_init, ple_cuda_seq_needs_cpu_fallback}}, std::{ffi::c_void, sync::{Mutex, OnceLock}}, trueno_gpu::{driver::{device_count, CudaContext, CudaModule, CudaStream, GpuBuffer, LaunchConfig}, kernels::{Kernel, Qwen4PleDilatedConv1dKernel, Qwen4PleGateValKernel}, GpuError}};
+use {crate::{qwen4_gpu_plan::run_launch_then_sync, qwen4_ple_cuda_plan::{check_ple_conv1d_dims, check_ple_conv1d_lens, check_ple_gate_val_dims, check_ple_gate_val_lens, classify_cuda_init, ple_cuda_seq_needs_cpu_fallback, PleConv1dLaunchArgs}}, std::{ffi::c_void, sync::{Mutex, OnceLock}}, trueno_gpu::{driver::{device_count, CudaContext, CudaModule, CudaStream, GpuBuffer, LaunchConfig}, kernels::{Kernel, Qwen4PleDilatedConv1dKernel, Qwen4PleGateValKernel}, GpuError}};
 /// Compiled CUDA state for Qwen4 Layer-1 PLE fused gate-value execution.
 #[rustfmt::skip]
 pub struct PleCudaState { c: u32, h: u32, gate_val: Qwen4PleGateValKernel, m_gate_val: CudaModule }
@@ -66,8 +66,8 @@ impl PleConv1dCudaState {
     pub fn run_dilated_conv1d(&mut self, stream: &CudaStream, ext: &GpuBuffer<f32>, cw: &GpuBuffer<f32>, hid: &GpuBuffer<f32>, gv: &GpuBuffer<f32>, out: &mut GpuBuffer<f32>, seq: u32) -> Result<(), GpuError> {
         check_ple_conv1d_lens(ext.len(), cw.len(), hid.len(), gv.len(), out.len(), self.ch, self.k, self.dil, seq).map_err(GpuError::InvalidLaunchConfig)?;
         let cfg = LaunchConfig { grid: self.conv1d.grid_for(seq), block: self.conv1d.block(), shared_mem: 0 };
-        let (mut pe, mut pw, mut ph, mut pg, mut po, mut s) = (ext.as_ptr(), cw.as_ptr(), hid.as_ptr(), gv.as_ptr(), out.as_ptr(), seq);
-        let mut args: [*mut c_void; 6] = [(&raw mut pe).cast(), (&raw mut pw).cast(), (&raw mut ph).cast(), (&raw mut pg).cast(), (&raw mut po).cast(), (&raw mut s).cast()];
+        let mut launch = PleConv1dLaunchArgs { ext: ext.as_ptr(), conv_w: cw.as_ptr(), hid: hid.as_ptr(), gv: gv.as_ptr(), out: out.as_ptr(), seq };
+        let mut args = launch.as_ptx_args();
         let (name, m) = (self.conv1d.name(), &mut self.m_conv1d);
         run_launch_then_sync(|| unsafe { stream.launch_kernel(m, name, &cfg, &mut args) }, || stream.synchronize(), GpuError::InvalidLaunchConfig)
     }

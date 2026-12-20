@@ -60,6 +60,17 @@ pub fn check_ple_conv1d_lens(ext_len: usize, cw_len: usize, hid_len: usize, gv_l
 pub const fn ple_cuda_seq_needs_cpu_fallback(seq: usize) -> bool {
     seq > 65_535
 }
+/// Named launch arguments for `qwen4_ple_dilated_conv1d` in exact PTX parameter order:
+/// `(ext_ptr, conv_w_ptr, hid_ptr, gv_ptr, out_ptr, seq_len)`.
+#[rustfmt::skip]
+pub(crate) struct PleConv1dLaunchArgs { pub(crate) ext: u64, pub(crate) conv_w: u64, pub(crate) hid: u64, pub(crate) gv: u64, pub(crate) out: u64, pub(crate) seq: u32 }
+impl PleConv1dLaunchArgs {
+    /// Pack pointers in exact PTX `.entry qwen4_ple_dilated_conv1d` parameter order.
+    #[rustfmt::skip]
+    pub(crate) fn as_ptx_args(&mut self) -> [*mut std::ffi::c_void; 6] {
+        [(&raw mut self.ext).cast(), (&raw mut self.conv_w).cast(), (&raw mut self.hid).cast(), (&raw mut self.gv).cast(), (&raw mut self.out).cast(), (&raw mut self.seq).cast()]
+    }
+}
 #[cfg(test)]
 #[path = "qwen4_ple_cuda_plan_tests.rs"]
 mod tests;

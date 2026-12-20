@@ -255,6 +255,28 @@ fn dilated_conv1d_cpu_exact_numeric_k5_dil3_and_production_ch4096_k4_dil2() {
 }
 
 #[test]
+fn ple_conv1d_launch_args_pins_exact_ptx_parameter_order() {
+    let mut launch = PleConv1dLaunchArgs {
+        ext: 0x1111_0001,
+        conv_w: 0x2222_0002,
+        hid: 0x3333_0003,
+        gv: 0x4444_0004,
+        out: 0x5555_0005,
+        seq: 0x0000_0066,
+    };
+    let args = launch.as_ptx_args();
+    // SAFETY: Each slot points to a live field of `launch` with the exact PTX param type.
+    unsafe {
+        assert_eq!(*args[0].cast::<u64>(), 0x1111_0001); // ext_ptr
+        assert_eq!(*args[1].cast::<u64>(), 0x2222_0002); // conv_w_ptr
+        assert_eq!(*args[2].cast::<u64>(), 0x3333_0003); // hid_ptr
+        assert_eq!(*args[3].cast::<u64>(), 0x4444_0004); // gv_ptr
+        assert_eq!(*args[4].cast::<u64>(), 0x5555_0005); // out_ptr
+        assert_eq!(*args[5].cast::<u32>(), 0x0000_0066); // seq_len
+    }
+}
+
+#[test]
 fn ple_cuda_seq_needs_cpu_fallback_pins_65535_and_65536_boundary() {
     assert!(!ple_cuda_seq_needs_cpu_fallback(0));
     assert!(!ple_cuda_seq_needs_cpu_fallback(1));
