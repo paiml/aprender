@@ -24,6 +24,11 @@ fn valid_multistage_and_scratch_dockerfiles_pass() {
     let scratch = "FROM scratch\nUSER appuser\n";
     let r2 = verify_dockerfile(scratch);
     assert!(r2.passed && r2.violations.is_empty(), "{r2:?}");
+
+    // Global ARG BASE pinned with @sha256:<64hex> MUST pass
+    let arg_from = format!("ARG BASE=debian:bookworm@sha256:{PIN}\nFROM $BASE\nUSER app\n");
+    let r3 = verify_dockerfile(&arg_from);
+    assert!(r3.passed && r3.violations.is_empty(), "{r3:?}");
 }
 
 #[test]
@@ -72,6 +77,8 @@ fn rejects_missing_or_root_final_user() {
         format!("FROM debian@sha256:{PIN}\nUSER 0:1000\n"),
         format!("FROM debian@sha256:{PIN}\nUSER app\nUSER root\n"),
         format!("FROM debian@sha256:{PIN} AS a\nUSER app\nFROM a\n"),
+        format!("FROM debian@sha256:{PIN}\nARG UID=0\nUSER $UID\n"),
+        format!("FROM debian@sha256:{PIN}\nUSER $UNKNOWN_UID\n"),
     ] {
         let r = verify_dockerfile(&df);
         assert!(
@@ -89,6 +96,10 @@ fn rejects_pipe_to_shell_secrets_and_nondeterministic_apt() {
         "curl -fsSL https://example.com/i.sh | sh",
         "wget -qO- https://example.com/i.sh | bash",
         "curl https://example.com | /bin/sh -s",
+        "curl\thttps://example.com | sh",
+        "curl https://example.com | sudo sh",
+        "sh -c \"$(curl -fsSL https://example.com/i.sh)\"",
+        "bash <(curl -fsSL https://example.com/i.sh)",
     ] {
         let r = verify_dockerfile(&format!("FROM debian@sha256:{PIN}\nRUN {cmd}\nUSER app\n"));
         assert!(
@@ -108,6 +119,9 @@ fn rejects_pipe_to_shell_secrets_and_nondeterministic_apt() {
         "ENV API_KEY=supersecret",
         "ENV MY_TOKEN \"abc123\"",
         "ARG DB_PASSWORD=hunter2",
+        "ENV DB_PASS=hunter2",
+        "ENV APIKEY=x",
+        "ENV GH_PAT=x",
         "ENV PRIVATE_KEY=xyz",
         "ENV CLIENT_SECRET=val",
     ] {
@@ -125,16 +139,22 @@ fn rejects_pipe_to_shell_secrets_and_nondeterministic_apt() {
         assert!(r.passed, "expected pass for {ok_line}: {r:?}");
     }
 
-    let no_rec = verify_dockerfile(&format!(
-        "FROM debian@sha256:{PIN}\nRUN apt-get install -y jq && rm -rf /var/lib/apt/lists/*\nUSER app\n"
-    ));
-    assert!(
-        !no_rec.passed
-            && no_rec
-                .violations
-                .contains(&"RUN apt-get install missing --no-install-recommends".to_string()),
-        "{no_rec:?}"
-    );
+    for bad_apt in [
+        "apt-get install -y jq && rm -rf /var/lib/apt/lists/*",
+        "apt install -y jq && rm -rf /var/lib/apt/lists/*",
+        "apt-get -y install jq && rm -rf /var/lib/apt/lists/*",
+    ] {
+        let no_rec = verify_dockerfile(&format!(
+            "FROM debian@sha256:{PIN}\nRUN {bad_apt}\nUSER app\n"
+        ));
+        assert!(
+            !no_rec.passed
+                && no_rec
+                    .violations
+                    .contains(&"RUN apt-get install missing --no-install-recommends".to_string()),
+            "expected --no-install-recommends violation for {bad_apt}: {no_rec:?}"
+        );
+    }
     let no_clean = verify_dockerfile(&format!(
         "FROM debian@sha256:{PIN}\nRUN apt-get install -y --no-install-recommends jq\nUSER app\n"
     ));

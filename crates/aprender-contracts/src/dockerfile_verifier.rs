@@ -1,6 +1,6 @@
 //! Pure-Rust static verifier for `Dockerfile` artifacts (PV-ENT-09, Tier 1).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Outcome of static verification over raw `Dockerfile` bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,18 +10,16 @@ pub struct DockerfileReport {
 }
 
 fn logical_lines(content: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    for raw in content.lines() {
-        let trimmed = raw.trim();
-        if cur.is_empty() && (trimmed.is_empty() || trimmed.starts_with('#')) {
+    let (mut out, mut cur) = (Vec::new(), String::new());
+    for t in content.lines().map(str::trim) {
+        if cur.is_empty() && (t.is_empty() || t.starts_with('#')) {
             continue;
         }
-        if let Some(prefix) = trimmed.strip_suffix('\\') {
-            cur.push_str(prefix);
+        if let Some(p) = t.strip_suffix('\\') {
+            cur.push_str(p);
             cur.push(' ');
         } else {
-            cur.push_str(trimmed);
+            cur.push_str(t);
             out.push(std::mem::take(&mut cur));
         }
     }
@@ -31,87 +29,94 @@ fn logical_lines(content: &str) -> Vec<String> {
     out
 }
 
+#[rustfmt::skip]
+fn expand_args(s: &str, args: &HashMap<String, String>) -> String {
+    args.iter().fold(s.to_string(), |a, (k, v)| a.replace(&format!("${{{k}}}"), v).replace(&format!("${k}"), v))
+}
+
+#[rustfmt::skip]
 fn has_valid_sha256_pin(image: &str) -> bool {
-    let Some((_, hex)) = image.split_once("@sha256:") else {
-        return false;
-    };
-    hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    image.split_once("@sha256:").is_some_and(|(_, h)| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
-fn is_root_user(spec: &str) -> bool {
-    let user = spec.split(':').next().unwrap_or("").trim();
-    user.is_empty() || user.eq_ignore_ascii_case("root") || user == "0"
+fn is_root_or_unpinned_user(spec: &str) -> bool {
+    let u = spec.split(':').next().unwrap_or("").trim();
+    u.is_empty() || u.eq_ignore_ascii_case("root") || u == "0" || u.contains('$')
 }
 
-fn has_pipe_to_shell(cmd: &str) -> bool {
-    let lo = cmd.to_ascii_lowercase();
-    let has_fetch = lo.contains("curl ") || lo.contains("wget ");
-    if !has_fetch {
-        return false;
-    }
-    lo.split('|').skip(1).any(|seg| {
-        let first = seg.split_whitespace().next().unwrap_or("");
-        matches!(
-            first,
-            "sh" | "bash" | "dash" | "zsh" | "/bin/sh" | "/bin/bash"
-        )
-    })
+fn is_shell_tok(t: &str) -> bool {
+    matches!(t, "sh" | "bash" | "dash" | "zsh" | "/bin/sh" | "/bin/bash")
 }
 
-fn has_secret_assignment(rest: &str) -> Option<&'static str> {
-    const KEYS: [&str; 5] = ["SECRET", "TOKEN", "PASSWORD", "API_KEY", "PRIVATE_KEY"];
-    for token in rest.split_whitespace() {
-        if let Some((k, v)) = token.split_once('=') {
-            let ku = k.to_ascii_uppercase();
-            if !v.trim_matches(['"', '\'']).is_empty() && KEYS.iter().any(|s| ku.contains(s)) {
-                return Some("secret literal in ENV/ARG");
-            }
+#[rustfmt::skip]
+fn has_remote_shell_exec(lo: &str) -> bool {
+    let has_fetch = lo.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).any(|t| matches!(t, "curl" | "wget"));
+    if !has_fetch { return false; }
+    let pipe = lo.split('|').skip(1).any(|seg| seg.split_whitespace().find(|t| !matches!(*t, "sudo" | "env") && !t.starts_with('-')).is_some_and(is_shell_tok));
+    let sub = ["$(curl", "$(wget", "<(curl", "<(wget"].iter().any(|m| lo.contains(m)) && lo.split_whitespace().any(is_shell_tok);
+    pipe || sub
+}
+
+fn has_apt_install(lo: &str) -> bool {
+    let mut saw_apt = false;
+    for tok in lo.split_whitespace() {
+        if matches!(tok, "&&" | "||" | ";") {
+            saw_apt = false;
+        } else if matches!(tok, "apt" | "apt-get") {
+            saw_apt = true;
+        } else if saw_apt && tok == "install" {
+            return true;
         }
     }
-    let mut parts = rest.split_whitespace();
-    if let (Some(k), Some(v)) = (parts.next(), parts.next()) {
-        let ku = k.to_ascii_uppercase();
-        if !k.contains('=')
-            && !v.trim_matches(['"', '\'']).is_empty()
-            && KEYS.iter().any(|s| ku.contains(s))
-        {
-            return Some("secret literal in ENV/ARG");
+    false
+}
+
+#[rustfmt::skip]
+fn is_secret_key(k: &str) -> bool {
+    let ku = k.to_ascii_uppercase();
+    ["SECRET", "TOKEN", "PASS", "APIKEY", "API_KEY", "PRIVATE_KEY", "PAT"].iter().any(|s| ku.contains(s))
+}
+
+#[rustfmt::skip]
+fn check_env_arg(is_arg: bool, rest: &str, args: &mut HashMap<String, String>, out: &mut Vec<String>) {
+    let mut secret = false;
+    for tok in rest.split_whitespace() {
+        if let Some((k, v)) = tok.split_once('=') {
+            let val = v.trim_matches(['"', '\'']);
+            if is_arg { args.insert(k.to_string(), val.to_string()); }
+            secret |= !val.is_empty() && is_secret_key(k);
         }
     }
-    None
+    let mut p = rest.split_whitespace();
+    if let (Some(k), Some(v)) = (p.next(), p.next()) {
+        secret |= !k.contains('=') && !v.trim_matches(['"', '\'']).is_empty() && is_secret_key(k);
+    }
+    if secret { out.push("secret literal in ENV/ARG".to_string()); }
 }
 
-fn check_from(rest: &str, stages: &mut HashSet<String>, violations: &mut Vec<String>) {
-    let toks: Vec<&str> = rest
-        .split_whitespace()
-        .filter(|t| !t.starts_with("--"))
-        .collect();
-    let Some(&image) = toks.first() else {
-        violations.push("FROM instruction missing base image".to_string());
-        return;
-    };
-    if toks.len() >= 3 && toks[1].eq_ignore_ascii_case("as") {
-        stages.insert(toks[2].to_ascii_lowercase());
-    }
-    let img_lo = image.to_ascii_lowercase();
-    if img_lo != "scratch" && !stages.contains(&img_lo) && !has_valid_sha256_pin(image) {
-        violations.push(format!(
-            "unpinned FROM image `{image}` (require @sha256:<64hex>)"
-        ));
+#[rustfmt::skip]
+fn check_from(rest: &str, args: &HashMap<String, String>, stages: &mut HashSet<String>, out: &mut Vec<String>) {
+    let toks: Vec<&str> = rest.split_whitespace().filter(|t| !t.starts_with("--")).collect();
+    let Some(&raw) = toks.first() else { out.push("FROM instruction missing base image".to_string()); return; };
+    let image = expand_args(raw, args);
+    if toks.len() >= 3 && toks[1].eq_ignore_ascii_case("as") { stages.insert(toks[2].to_ascii_lowercase()); }
+    let lo = image.to_ascii_lowercase();
+    if lo != "scratch" && !stages.contains(&lo) && !has_valid_sha256_pin(&image) {
+        out.push(format!("unpinned FROM image `{image}` (require @sha256:<64hex>)"));
     }
 }
 
-fn check_run(rest: &str, violations: &mut Vec<String>) {
-    if has_pipe_to_shell(rest) {
-        violations.push("RUN pipes curl/wget directly to shell".to_string());
-    }
+fn check_run(rest: &str, out: &mut Vec<String>) {
     let lo = rest.to_ascii_lowercase();
-    if lo.contains("apt-get install") {
+    if has_remote_shell_exec(&lo) {
+        out.push("RUN pipes curl/wget directly to shell".to_string());
+    }
+    if has_apt_install(&lo) {
         if !lo.contains("--no-install-recommends") {
-            violations.push("RUN apt-get install missing --no-install-recommends".to_string());
+            out.push("RUN apt-get install missing --no-install-recommends".to_string());
         }
         if !lo.contains("/var/lib/apt/lists") {
-            violations.push("RUN apt-get install missing /var/lib/apt/lists cleanup".to_string());
+            out.push("RUN apt-get install missing /var/lib/apt/lists cleanup".to_string());
         }
     }
 }
@@ -119,34 +124,27 @@ fn check_run(rest: &str, violations: &mut Vec<String>) {
 /// Statically verify raw `Dockerfile` bytes against Tier 1 security & reproducibility invariants.
 #[must_use]
 pub fn verify_dockerfile(content: &str) -> DockerfileReport {
-    let mut violations = Vec::new();
-    let mut stages = HashSet::new();
-    let mut saw_from = false;
-    let mut last_user: Option<String> = None;
-
+    let (mut violations, mut stages, mut args) = (Vec::new(), HashSet::new(), HashMap::new());
+    let (mut saw_from, mut last_user) = (false, None);
     for line in logical_lines(content) {
-        let mut parts = line.splitn(2, char::is_whitespace);
-        let instr = parts.next().unwrap_or("").to_ascii_uppercase();
-        let rest = parts.next().unwrap_or("").trim();
+        let mut p = line.splitn(2, char::is_whitespace);
+        let instr = p.next().unwrap_or("").to_ascii_uppercase();
+        let rest = p.next().unwrap_or("").trim();
         match instr.as_str() {
             "FROM" => {
                 saw_from = true;
                 last_user = None;
-                check_from(rest, &mut stages, &mut violations);
+                check_from(rest, &args, &mut stages, &mut violations);
             }
-            "USER" => last_user = Some(rest.to_string()),
+            "USER" => last_user = Some(expand_args(rest, &args)),
             "RUN" => check_run(rest, &mut violations),
-            "ENV" | "ARG" => {
-                if let Some(msg) = has_secret_assignment(rest) {
-                    violations.push(msg.to_string());
-                }
-            }
+            "ENV" | "ARG" => check_env_arg(instr == "ARG", rest, &mut args, &mut violations),
             _ => {}
         }
     }
     if !saw_from {
         violations.push("missing FROM instruction".to_string());
-    } else if last_user.as_deref().is_none_or(is_root_user) {
+    } else if last_user.as_deref().is_none_or(is_root_or_unpinned_user) {
         violations.push("final stage missing non-root USER".to_string());
     }
     DockerfileReport {
