@@ -44,20 +44,42 @@ fn iq4_xs_gemv_ptx_uses_four_warp_coalesced_loads_and_shared_lut() {
         "missing canonical LUT: {expected_lut}"
     );
 
-    // CTA-uniform row guard, LUT init guard (`tid < 16`), and both `bar.sync 0` barriers.
+    // Prologue (`%tid.x`, `%ctaid.x`, all 5 `.param` loads), CTA-uniform row guard,
+    // full `s_lut` load chain (`tid < 16`), and both `bar.sync 0` barriers.
+    let prologue_pos = ptx
+        .find(concat!(
+            "    mov.u32 %r0, %tid.x;\n",
+            "    mov.u32 %r1, %ctaid.x;\n",
+            "    ld.param.u32 %r2, [n_dim];\n",
+            "    ld.param.u32 %r3, [k_dim];\n",
+            "    ld.param.u64 %rd0, [y_ptr];\n",
+            "    ld.param.u64 %rd1, [w_ptr];\n",
+            "    ld.param.u64 %rd2, [x_ptr];\n",
+        ))
+        .expect("missing mov + ld.param prologue");
     let guard_pos = ptx
         .find("setp.ge.u32 %p0, %r1, %r2;\n    @%p0 bra $L_iq_exit;")
         .expect("missing CTA-uniform row guard");
-    let lut_init_pos = ptx
-        .find("setp.lt.u32 %p1, %r0, 16;\n    @!%p1 bra $L_iq_lut_done;")
-        .expect("missing tid < 16 LUT init guard");
     let lut_bar_pos = ptx
-        .find("st.shared.f32 [%rd13], %f1;\n$L_iq_lut_done:\n    bar.sync 0;")
-        .expect("missing bar.sync 0 after s_lut store");
+        .find(concat!(
+            "    mov.u64 %rd10, s_lut;\n",
+            "    setp.lt.u32 %p1, %r0, 16;\n",
+            "    @!%p1 bra $L_iq_lut_done;\n",
+            "    mov.u64 %rd11, kvalues_iq4nl;\n",
+            "    mul.wide.u32 %rd12, %r0, 4;\n",
+            "    add.u64 %rd11, %rd11, %rd12;\n",
+            "    ld.global.s32 %r4, [%rd11];\n",
+            "    cvt.rn.f32.s32 %f1, %r4;\n",
+            "    add.u64 %rd13, %rd10, %rd12;\n",
+            "    st.shared.f32 [%rd13], %f1;\n",
+            "$L_iq_lut_done:\n",
+            "    bar.sync 0;\n",
+        ))
+        .expect("missing s_lut load chain + bar.sync 0");
     let warp_bar_pos = ptx
         .find("st.shared.f32 [%rd11], %f0;\n$L_iq_wr_done:\n    bar.sync 0;")
         .expect("missing bar.sync 0 after s_warp store");
-    assert!(guard_pos < lut_init_pos && lut_init_pos < lut_bar_pos && lut_bar_pos < warp_bar_pos);
+    assert!(prologue_pos < guard_pos && guard_pos < lut_bar_pos && lut_bar_pos < warp_bar_pos);
 
     // 4-warp K-stride + lane/sub-block/offset setup (`warp`, `lane`, `ib`, `j0`, shifts, `qs` off).
     assert!(ptx.contains(concat!(
@@ -78,14 +100,20 @@ fn iq4_xs_gemv_ptx_uses_four_warp_coalesced_loads_and_shared_lut() {
         "    mul.wide.u32 %rd14, %r7, 4;\n",
         "    add.u64 %rd14, %rd14, 8;\n",
     )));
-    assert!(ptx.contains("mov.u32 %r13, %r6;"));
-    assert!(ptx.contains("add.u32 %r13, %r13, 4;"));
+    assert!(ptx.contains(concat!(
+        "    mov.f32 %f0, 0f00000000;\n",
+        "    mov.u32 %r13, %r6;\n\n",
+        "$L_iq_blk:\n",
+        "    setp.ge.u32 %p2, %r13, %r4;\n",
+        "    @%p2 bra $L_iq_blk_end;\n\n",
+        "    mul.wide.u32 %rd4, %r13, 136;\n",
+        "    add.u64 %rd4, %rd3, %rd4;\n",
+    )));
 
     // Header `d` (`%h0` low 16b -> `cvt.f32.f16`), `scales_h` (`>> 16`), `scales_l`,
     // full 6-bit scale decode (`ls_lo | ls_hi`, `dl = d * (ls - 32.0)`), and coalesced `qs`/`x`.
     assert!(ptx.contains("add.u32 %r4, %r3, 255;\n    shr.u32 %r4, %r4, 8;"));
     assert!(ptx.contains("shr.u32 %r5, %r3, 8;"));
-    assert!(ptx.contains("mul.wide.u32 %rd4, %r13, 136;"));
     assert!(ptx.contains(concat!(
         "    ld.global.u32 %r14, [%rd4];\n",
         "    mov.b32 {%h0, %h1}, %r14;\n",
@@ -112,8 +140,14 @@ fn iq4_xs_gemv_ptx_uses_four_warp_coalesced_loads_and_shared_lut() {
         "    add.u64 %rd6, %rd2, %rd6;\n",
         "    ld.global.v4.f32 {%f4, %f5, %f6, %f7}, [%rd6];\n",
         "    ld.global.v4.f32 {%f8, %f9, %f10, %f11}, [%rd6+64];\n",
+        "    bra $L_iq_dot;\n",
     )));
-    assert!(ptx.contains("fma.rn.f32 %f0, %f2, %f3, %f0;"));
+    assert!(ptx.contains("$L_iq_dot:\n    mov.f32 %f3, 0f00000000;\n"));
+    assert!(ptx.contains(concat!(
+        "    fma.rn.f32 %f0, %f2, %f3, %f0;\n",
+        "    add.u32 %r13, %r13, 4;\n",
+        "    bra $L_iq_blk;\n",
+    )));
 
     // Inner super-block loop uses shared LUT only (zero global codebook loads inside loop).
     let blk_start = ptx.find("$L_iq_blk:").expect("missing $L_iq_blk");
@@ -223,7 +257,9 @@ fn iq4_xs_gemv_ptx_uses_four_warp_coalesced_loads_and_shared_lut() {
     assert!(epilogue.contains(concat!(
         "    mul.wide.u32 %rd12, %r1, 4;\n",
         "    add.u64 %rd12, %rd0, %rd12;\n",
-        "    st.global.f32 [%rd12], %f0;\n",
+        "    st.global.f32 [%rd12], %f0;\n\n",
+        "$L_iq_exit:\n",
+        "    ret;\n",
     )));
 }
 
