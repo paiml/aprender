@@ -5,7 +5,7 @@
 use crate::tuner::error::TunerError;
 use crate::tuner::hardware_identity::HardwareIdentity;
 use crate::tuner::helpers::crc32_hash;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::types::TrainingSample;
 use super::TunerDataCollector;
@@ -137,13 +137,18 @@ impl TunerDataCollector {
     }
 
     pub(crate) fn serialize_payload(&self) -> Result<String, TunerError> {
-        let res = match self.hardware_identity.as_ref() {
-            Some(hw) => serde_json::to_string_pretty(
-                &serde_json::json!({ "hardware_identity": hw, "samples": &self.samples }),
-            ),
+        #[derive(Serialize)]
+        struct B<'a> {
+            hardware_identity: &'a HardwareIdentity,
+            samples: &'a [TrainingSample],
+        }
+        let r = match self.hardware_identity.as_ref() {
+            Some(hw) => {
+                serde_json::to_string_pretty(&B { hardware_identity: hw, samples: &self.samples })
+            }
             None => serde_json::to_string_pretty(&self.samples),
         };
-        res.map_err(|e| TunerError::Serialization(e.to_string()))
+        r.map_err(|e| TunerError::Serialization(e.to_string()))
     }
 
     fn deserialize_payload(bytes: &[u8]) -> Result<Self, TunerError> {

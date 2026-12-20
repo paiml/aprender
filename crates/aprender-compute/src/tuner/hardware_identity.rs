@@ -53,8 +53,7 @@ impl HardwareIdentity {
             && (self.arch.starts_with("sm_")
                 || self.arch.starts_with("gfx")
                 || gf.iter().any(|&v| v != 0));
-        let bad_gpu =
-            self.compute_class != "cpu" && (self.sm_count == 0 || gf.iter().any(|&v| v == 0));
+        let bad_gpu = self.compute_class != "cpu" && (self.sm_count == 0 || gf.contains(&0));
         if bad_str || bad_cpu || bad_gpu {
             return Err(TunerError::InvalidFeature(format!(
                 "invalid HardwareIdentity: {}",
