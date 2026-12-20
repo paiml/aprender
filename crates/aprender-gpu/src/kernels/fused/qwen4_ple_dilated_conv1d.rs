@@ -1,6 +1,6 @@
 //! CCG-1.3a2 (#8079): Fused Qwen4 PLE dilated causal conv1d + SiLU + residual PTX kernel.
 #[rustfmt::skip]
-use crate::{kernels::{gdn::emit_sigmoid_f32, Kernel}, ptx::{builder::{PtxArithmetic, PtxComparison, PtxControl, PtxMemory}, PtxKernel, PtxReg, PtxType}};
+use crate::{kernels::{gdn::emit_sigmoid_f32, Kernel}, ptx::{builder::{PtxArithmetic, PtxComparison, PtxControl}, PtxKernel, PtxReg, PtxType}};
 
 /// Fused PLE dilated causal conv1d + SiLU + residual:
 /// `out[t, ci] = hid[t, ci] + gv[t, ci] + silu(sum_j conv_w[ci, j] * ext[t + j*dil, ci])`.
