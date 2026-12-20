@@ -26,11 +26,7 @@ esac
 EOF
   cat > "$fc" <<'EOF'
 #!/usr/bin/env bash
-case "${!#}" in
-  */health) echo "ok" ;;
-  */metrics) r="$(find "${MOCK_STATE}" -maxdepth 1 -name 'req_*' | wc -l)"; ng="$(cat "${MOCK_STATE}/ng" 2>/dev/null || echo 0)"
-    printf 'apr_requests_total %d\napr_cuda_graph_replays_total %d\n' "$r" $(( ng == 1 ? 0 : r * 4 )) ;;
-esac
+case "${!#}" in */health) echo "ok" ;; */metrics) r="$(find "${MOCK_STATE}" -maxdepth 1 -name 'req_*' | wc -l)"; ng="$(cat "${MOCK_STATE}/ng" 2>/dev/null || echo 0)"; printf 'apr_requests_total %d\napr_cuda_graph_replays_total %d\n' "$r" $(( ng == 1 ? 0 : r * 4 )) ;; esac
 EOF
   cat > "$fv" <<'EOF'
 #!/usr/bin/env bash
@@ -60,11 +56,8 @@ EOF
 }
 while [ $# -gt 0 ]; do
   case "$1" in
-    --self-test) run_selftest ;;
-    --model) MODEL="$2"; shift 2 ;;
-    --hf-ref) HF_REF="$2"; shift 2 ;;
-    --out) OUT_DIR="$2"; shift 2 ;;
-    --inject-no-cuda-graph) INJECT_NO_GRAPH=1; shift ;;
+    --self-test) run_selftest ;; --model) MODEL="$2"; shift 2 ;; --hf-ref) HF_REF="$2"; shift 2 ;;
+    --out) OUT_DIR="$2"; shift 2 ;; --inject-no-cuda-graph) INJECT_NO_GRAPH=1; shift ;;
     *) echo "ERROR: unknown arg: $1" >&2; exit 2 ;;
   esac
 done
