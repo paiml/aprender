@@ -142,6 +142,8 @@ struct Shard {
 pub struct Qwen4SplitReader {
     shard_paths: Vec<PathBuf>,
     shard_file_lens: Vec<u64>,
+    #[cfg(unix)]
+    shard_files: Vec<std::sync::OnceLock<File>>,
     tensors: BTreeMap<String, SplitTensorLocation>,
     metadata: HashMap<String, GGUFValue>,
 }
@@ -163,9 +165,15 @@ impl Qwen4SplitReader {
         let (paths, lens, models) = unzip_shards(read_shards(shard_paths)?);
         check_framing(&models)?;
         let tensors = index_tensors(&lens, &models)?;
+        #[cfg(unix)]
+        let shard_files = (0..paths.len())
+            .map(|_| std::sync::OnceLock::new())
+            .collect();
         Ok(Self {
             shard_paths: paths,
             shard_file_lens: lens,
+            #[cfg(unix)]
+            shard_files,
             tensors,
             metadata: models[0].metadata.clone(),
         })
@@ -261,19 +269,57 @@ impl Qwen4SplitReader {
             .ok_or_else(|| refuse(format!("no tensor named {name} in the split set")))
     }
 
-    /// Read exactly `len` bytes at `offset` of shard `shard_index`, opening that shard only.
-    fn read_at(&self, shard_index: usize, offset: u64, len: usize) -> Result<Vec<u8>> {
+    /// Lazily open shard `shard_index` once and cache its FD for lock-free `pread` reads.
+    #[cfg(unix)]
+    fn shard_file(&self, shard_index: usize) -> Result<(&File, &Path)> {
         let path = self
             .shard_paths
             .get(shard_index)
             .ok_or_else(|| refuse(format!("shard index {shard_index} is out of range")))?;
-        let mut file = File::open(path).map_err(|e| io_refuse("open", path, &e))?;
-        file.seek(SeekFrom::Start(offset))
-            .map_err(|e| io_refuse("seek in", path, &e))?;
-        let mut buf = vec![0u8; len];
-        file.read_exact(&mut buf)
-            .map_err(|e| io_refuse("short or failed read from", path, &e))?;
-        Ok(buf)
+        let slot = &self.shard_files[shard_index];
+        if let Some(f) = slot.get() {
+            return Ok((f, path));
+        }
+        let opened = File::open(path).map_err(|e| io_refuse("open", path, &e))?;
+        let _ = slot.set(opened);
+        let f = slot
+            .get()
+            .ok_or_else(|| refuse(format!("shard {shard_index} handle missing")))?;
+        Ok((f, path))
+    }
+
+    /// Read exactly `len` bytes at `offset` of shard `shard_index`, opening that shard once.
+    fn read_at(&self, shard_index: usize, offset: u64, len: usize) -> Result<Vec<u8>> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt;
+            let (file, path) = self.shard_file(shard_index)?;
+            if i64::try_from(offset).is_err() {
+                let err = std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "offset exceeds i64::MAX",
+                );
+                return Err(io_refuse("seek in", path, &err));
+            }
+            let mut buf = vec![0u8; len];
+            file.read_exact_at(&mut buf, offset)
+                .map_err(|e| io_refuse("short or failed read from", path, &e))?;
+            return Ok(buf);
+        }
+        #[cfg(not(unix))]
+        {
+            let path = self
+                .shard_paths
+                .get(shard_index)
+                .ok_or_else(|| refuse(format!("shard index {shard_index} is out of range")))?;
+            let mut file = File::open(path).map_err(|e| io_refuse("open", path, &e))?;
+            file.seek(SeekFrom::Start(offset))
+                .map_err(|e| io_refuse("seek in", path, &e))?;
+            let mut buf = vec![0u8; len];
+            file.read_exact(&mut buf)
+                .map_err(|e| io_refuse("short or failed read from", path, &e))?;
+            Ok(buf)
+        }
     }
 }
 
@@ -314,9 +360,15 @@ pub fn open_qwen4_a3b(shard_paths: &[impl AsRef<Path>], ctx: usize) -> Result<Qw
     for skipped in &plan.skipped_mtp {
         tensors.remove(&skipped.name);
     }
+    #[cfg(unix)]
+    let shard_files = (0..paths.len())
+        .map(|_| std::sync::OnceLock::new())
+        .collect();
     Ok(Qwen4SplitReader {
         shard_paths: paths,
         shard_file_lens: lens,
+        #[cfg(unix)]
+        shard_files,
         tensors,
         metadata: merged.metadata,
     })
@@ -2109,5 +2161,27 @@ mod tests {
         let (p0, p1, _, _) = write_two_shards(&dir);
         let r = Qwen4SplitReader::open(&[p0, p1]).expect("open");
         assert_eq!(r.metadata().get("split.count"), Some(&GGUFValue::UInt32(2)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_at_reuses_cached_shard_fd_via_pread_after_first_read() {
+        let dir = TempDir::new("cached-fd-pread");
+        let (p0, p1, _, _) = write_two_shards(&dir);
+        let r = Qwen4SplitReader::open(&[p0, p1.clone()]).expect("open");
+        // First read lazily opens shard 1 and caches its FD.
+        let want_c = r.read_tensor_bytes("c.q8").expect("first read of c.q8");
+        assert!(!want_c.is_empty());
+        // Unlinking shard 1 proves subsequent reads reuse the cached FD via pread (no re-open).
+        fs::remove_file(&p1).expect("unlink shard 1 after FD cached");
+        let got_second = r.read_tensor_bytes("c.q8").expect("cached FD pread");
+        assert_eq!(got_second, want_c);
+        let got_slice = r
+            .read_tensor_range("c.q8", 4, 8)
+            .expect("cached FD ranged pread");
+        assert_eq!(got_slice, want_c[4..12]);
+        // Shard 0 was NOT opened yet; reading a.f32 opens shard 0 independently.
+        let got_a = r.read_tensor_bytes("a.f32").expect("shard 0 read");
+        assert!(!got_a.is_empty());
     }
 }
