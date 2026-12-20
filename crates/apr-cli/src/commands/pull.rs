@@ -986,3 +986,7 @@ mod sharded_gguf_interop_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+
+#[cfg(test)]
+#[path = "rm_explicit_guard_tests.rs"]
+mod rm_explicit_guard_tests;

@@ -431,6 +431,24 @@ impl ModelFetcher {
         Ok(!versions.is_empty())
     }
 
+    /// Remove only manifest record(s) whose stored path equals `path` (never deletes siblings).
+    pub fn remove_entry_by_path(&mut self, path: &Path) -> bool {
+        let doomed: Vec<(String, String)> = self
+            .cache
+            .list()
+            .into_iter()
+            .filter(|e| e.path == path)
+            .map(|e| (e.name.clone(), e.version.clone()))
+            .collect();
+        for (name, version) in &doomed {
+            self.cache.remove(name, version);
+        }
+        if !doomed.is_empty() {
+            self.save_manifest();
+        }
+        !doomed.is_empty()
+    }
+
     /// Record a model file already on disk under `name` (aprender#7481: `org/repo` for an
     /// hf download), so `list` shows it by that name and `remove(name)` deletes it.
     pub fn record_model(&mut self, name: &str, path: &Path) -> Result<()> {

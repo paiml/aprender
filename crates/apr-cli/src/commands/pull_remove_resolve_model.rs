@@ -35,32 +35,58 @@ pub(crate) fn remove_stdout(model_ref: &str, removed: bool, json: bool) -> Optio
 
 /// Remove a model from cache
 pub fn remove(model_ref: &str, json: bool) -> Result<()> {
-    let mut fetcher = ModelFetcher::new().map_err(|e| {
-        CliError::ValidationFailed(format!("Failed to initialize model fetcher: {e}"))
-    })?;
+    remove_in_cache_dir(&get_pacha_cache_dir()?, model_ref, json)
+}
 
-    let removed = fetcher
-        .remove(model_ref)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to remove model: {e}")))?;
+/// True when `model_ref` names an explicit file (3+ path segments after stripping `hf://`),
+/// regardless of extension (`.gguf`, `.bin`, `.safetensors`, etc.).
+pub(crate) fn is_explicit_file_ref(model_ref: &str) -> bool {
+    let bare = model_ref.strip_prefix("hf://").unwrap_or(model_ref);
+    bare.split('/').filter(|s| !s.is_empty()).count() >= 3
+}
 
+fn remove_recorded_explicit_file(fetcher: &ModelFetcher, model_ref: &str) -> Result<Option<std::path::PathBuf>> {
+    let (raw, norm) = (cache_stem_for_ref(model_ref), cache_stem_for_ref(&normalize_hf_uri(model_ref)));
+    let as_path = Path::new(model_ref);
+    let matches: Vec<_> = fetcher
+        .list()
+        .into_iter()
+        .map(|m| m.path)
+        .filter(|p| p == as_path || p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s == raw || s == norm))
+        .collect();
+    if matches.len() != 1 {
+        return Ok(None);
+    }
+    let path = matches[0].clone();
+    if path.exists() {
+        std::fs::remove_file(&path)
+            .map_err(|e| CliError::ValidationFailed(format!("Failed to remove {}: {e}", path.display())))?;
+    }
+    Ok(Some(path))
+}
 
-    if removed {
+pub(crate) fn remove_in_cache_dir(cache_dir: &Path, model_ref: &str, json: bool) -> Result<()> {
+    let mut fetcher = ModelFetcher::with_cache_dir(cache_dir.to_path_buf(), FetchConfig::default())
+        .map_err(|e| CliError::ValidationFailed(format!("Failed to initialize model fetcher: {e}")))?;
+
+    if !is_explicit_file_ref(model_ref)
+        && fetcher
+            .remove(model_ref)
+            .map_err(|e| CliError::ValidationFailed(format!("Failed to remove model: {e}")))?
+    {
         if let Some(out) = remove_stdout(model_ref, true, json) {
             println!("{out}");
         }
         return Ok(());
     }
 
-    // RM-NS-001: the pacha manifest is not the cache. `apr pull`'s streaming
-    // path, `apr convert` and plain file copies all write straight into the
-    // cache directory, so a manifest lookup misses almost everything `apr list`
-    // prints — every name it showed was rejected here. Resolve against the same
-    // enumeration `apr list` uses before giving up.
-    //
-    // The path is folded into the single `remove_stdout` call rather than
-    // printed separately: under `--json` a stray `Path: ...` line would sit
-    // outside the JSON document and break every consumer parsing stdout.
-    if let Some(path) = remove_from_cache_dir(fetcher.cache_dir(), model_ref)? {
+    let removed_path = match remove_from_cache_dir(fetcher.cache_dir(), model_ref)? {
+        Some(p) => Some(p),
+        None if is_explicit_file_ref(model_ref) => remove_recorded_explicit_file(&fetcher, model_ref)?,
+        None => None,
+    };
+    if let Some(path) = removed_path {
+        fetcher.remove_entry_by_path(&path);
         if let Some(out) = remove_stdout(model_ref, true, json) {
             println!("{out}");
             if !json {
