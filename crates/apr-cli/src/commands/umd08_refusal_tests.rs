@@ -68,6 +68,25 @@ fn umd08_tune_refuses_unimplemented_flags_fail_closed() {
         err_train.to_string(),
         "Not implemented: --train-data is not yet implemented in `apr tune` (planner-only). Use `apr finetune`."
     );
+
+    // X2: guard order — when BOTH freeze_base=true and train_data=Some, --freeze-base fires first.
+    let err_both = tune::run(
+        None,
+        TuneMethod::Auto,
+        None,
+        24.0,
+        true,
+        Some("7B"),
+        true,
+        Some(Path::new("train.jsonl")),
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(err_both.exit_code_value(), 12);
+    assert_eq!(
+        err_both.to_string(),
+        "Not implemented: --freeze-base is not yet implemented in `apr tune` (planner-only)."
+    );
 }
 
 #[cfg(feature = "inference")]
@@ -164,12 +183,16 @@ fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
     assert!(super::model_kind_gate::refuse_gguf_path(&apr_path, "rerank").is_ok());
 
     let missing_path = dir.path().join("does-not-exist.gguf");
+    let raw_missing_err = std::fs::File::open(&missing_path).unwrap_err();
     let missing_err =
         super::model_kind_gate::refuse_gguf_path(&missing_path, "rerank").unwrap_err();
     assert_eq!(missing_err.exit_code_value(), 6, "got: {missing_err}");
-    assert!(
-        missing_err.to_string().contains("NOT_SUPPORTED"),
-        "got: {missing_err}"
+    assert_eq!(
+        missing_err.to_string(),
+        format!(
+            "Model load failed: NOT_SUPPORTED: {}: {raw_missing_err}",
+            missing_path.display()
+        ),
     );
 
     let dir_gguf = dir.path().join("fake-dir.gguf");
