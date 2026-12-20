@@ -183,3 +183,69 @@ fn pull_and_rm_revision_round_trip_preserves_main_and_avoids_at_collision() {
         .iter()
         .any(|r| r.contains("/org/m/resolve/v1/model.gguf ")));
 }
+
+#[test]
+fn sharded_pull_refuses_non_default_revision_and_cli_rm_revision_dispatches() {
+    use crate::commands::pull::{remove_for_rev, run_sharded};
+    use crate::error::CliError;
+    use crate::{execute_command, Cli, Commands};
+    use clap::Parser;
+
+    let err = run_sharded(
+        "org",
+        "sharded-repo",
+        "v1",
+        &["m-00001-of-00002.gguf".to_string()],
+        false,
+    )
+    .expect_err("sharded + non-default rev must fail closed");
+    assert_eq!(
+        err.to_string(),
+        "Invalid APR format: --revision 'v1' is not yet supported for sharded repositories (org/sharded-repo)"
+    );
+
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let cli =
+                Cli::try_parse_from(["apr", "rm", "hf://org/m/model.gguf", "--revision", "v1"])
+                    .expect("parse apr rm --revision");
+            match cli.command.as_ref() {
+                Commands::Rm {
+                    model_ref,
+                    revision,
+                } => {
+                    assert_eq!(model_ref, "hf://org/m/model.gguf");
+                    assert_eq!(revision.as_deref(), Some("v1"));
+                }
+                other => panic!("expected Commands::Rm, got {other:?}"),
+            }
+
+            let cli_local = Cli::try_parse_from(["apr", "rm", "./local.gguf", "--revision", "v1"])
+                .expect("parse apr rm local --revision");
+            let dispatch_err =
+                execute_command(&cli_local).expect_err("non-HF rm --revision must fail");
+            assert_eq!(
+                dispatch_err.to_string(),
+                "Invalid APR format: --revision is only supported for HuggingFace sources, got: ./local.gguf"
+            );
+        })
+        .expect("spawn 16MiB thread")
+        .join()
+        .expect("join CLI rm --revision test");
+
+    let bad_rev = remove_for_rev("hf://org/m/model.gguf", Some("../bad"), false)
+        .expect_err("traversal rev must fail in remove_for_rev");
+    assert!(
+        bad_rev.to_string().contains("Invalid revision '../bad'"),
+        "unexpected error: {bad_rev}"
+    );
+
+    let sentinel = "hf://org/nonexistent-fuj05a2b-sentinel/model.gguf";
+    let missing = remove_for_rev(sentinel, Some("v1"), true)
+        .expect_err("missing revision entry must return FileNotFound");
+    assert!(
+        matches!(missing, CliError::FileNotFound(ref p) if p == std::path::Path::new(sentinel)),
+        "expected FileNotFound({sentinel}), got {missing:?}"
+    );
+}

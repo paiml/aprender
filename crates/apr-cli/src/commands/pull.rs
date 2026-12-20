@@ -102,7 +102,7 @@ pub fn run(
             ref org,
             ref repo,
             ref shard_files,
-        } => run_sharded(org, repo, shard_files, force),
+        } => run_sharded(org, repo, &rev, shard_files, force),
     };
     if let Ok(ref r) = result {
         contract_post_pull_cache_integrity!(r);
@@ -370,7 +370,18 @@ fn print_pull_usage(path: &Path, show_serve: bool) {
 }
 
 /// GH-213: Pull a sharded SafeTensors model (3B+ models with multiple shard files)
-fn run_sharded(org: &str, repo: &str, shard_files: &[String], force: bool) -> Result<()> {
+pub(crate) fn run_sharded(
+    org: &str,
+    repo: &str,
+    rev: &str,
+    shard_files: &[String],
+    force: bool,
+) -> Result<()> {
+    if rev != super::hf_rev::DEFAULT_REV {
+        return Err(CliError::InvalidFormat(format!(
+            "--revision '{rev}' is not yet supported for sharded repositories ({org}/{repo})"
+        )));
+    }
     println!(
         "Model: {}/{} ({} shards)",
         org.cyan(),
