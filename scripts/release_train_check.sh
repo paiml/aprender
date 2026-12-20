@@ -40,9 +40,9 @@ check_tools_toml() {
             esac
             [ "$ver" = "$pin" ] || { printf 'FAIL tools: %s %s=%s != %s\n' "$b" "$tool" "$ver" "$pin" >&2; bad=1; }
         done < <(awk '{sub(/\r$/,"")}
-            /^#[[:space:]]*tool_version=none([[:space:]]|$)/ { print "none ok"; next }
-            /^#[[:space:]]*tool_version=(pmat|bashrs)[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+([[:space:]]|$)/ { sub(/^#[[:space:]]*tool_version=/,""); print $1, $2; next }
-            /^#[[:space:]]*tool_version=/ { print "BAD line"; next }
+            /^[[:space:]]*#[[:space:]]*tool_version=none([[:space:]]|$)/ { print "none ok"; next }
+            /^[[:space:]]*#[[:space:]]*tool_version=(pmat|bashrs)[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+([[:space:]]|$)/ { sub(/^[[:space:]]*#[[:space:]]*tool_version=/,""); print $1, $2; next }
+            /^[[:space:]]*#[[:space:]]*tool_version=/ { print "BAD line"; next }
             /^[[:space:]]*pmat_version:[[:space:]]*[0-9]+\.[0-9]+\.[0-9]+([[:space:]]|$)/ { print "pmat", $2; next }
             /^[[:space:]]*pmat_version:[[:space:]]*INVALID([[:space:]]|$)/ { print "none ok"; next }
             /^[[:space:]]*pmat_version:/ { print "BAD line"; next }
@@ -55,7 +55,7 @@ check_tools_toml() {
 }
 check_version_and_crates_io() {
     local ver=$1 last_tag=$2 last_ver code
-    [[ $ver =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'FAIL version: bad semver "%s"\n' "$ver" >&2; return 1; }
+    [[ $ver =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { printf 'FAIL version: bad semver "%s"\n' "$ver" >&2; return 1; }
     [ -n "$last_tag" ] || { printf 'FAIL version: no final vX.Y.Z tag\n' >&2; return 1; }
     last_ver="${last_tag#v}"
     if [ "$ver" = "$last_ver" ] || ! printf '%s\n%s\n' "$last_ver" "$ver" | sort -V -C; then
@@ -85,7 +85,7 @@ run_all_checks() {
     check_main_sha "$sha" && check_tools_toml && check_version_and_crates_io "$ver" "$last_tag" && check_present_demos_gate "$last_tag" "$sha"
 }
 self_test() {
-    local td sha short_sha fails=0 n=0
+    local td sha short_sha nodiff_sha fails=0 n=0
     td=$(mktemp -d "${TMPDIR:-/var/tmp}/release-train-test.XXXXXX")
     trap 'rm -rf "${td:?}"' RETURN
     mkdir -p "$td/bin" "$td/repo/scripts" "$td/repo/crates/aprender-present-core"
@@ -119,16 +119,19 @@ STUB
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null add -A
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -q -m present
     sha=$(git -C "$td/repo" rev-parse HEAD); short_sha=$(git -C "$td/repo" rev-parse --short=8 HEAD)
+    nodiff_sha=$(git -C "$td/repo" rev-parse v0.100.0)
     assert_rc() {
         local want=$1 label=$2 ver=$3 s=${4:-$sha} rc=0; n=$((n + 1))
         ( export PATH="$td/bin:$PATH"; REPO_ROOT="$td/repo"; run_all_checks "$ver" "$s" ) >/dev/null 2>&1 || rc=$?
         [ "$rc" -eq "$want" ] && printf 'ok   row %s (rc=%s) %s\n' "$n" "$rc" "$label" || { printf 'FAIL row %s (rc=%s want=%s) %s\n' "$n" "$rc" "$want" "$label" >&2; fails=1; }
     }
     assert_rc 0 "green train (> v0.100.0) + none/INVALID/stamped baselines + present-demos" 0.101.0
+    FX_DEMOS_RUN=failure assert_rc 0 "no aprender-present-* diff skips present-demos even if red" 0.101.0 "$nodiff_sha"
     assert_rc 1 "short sha fails 40-hex regex (revert-sensitive)" 0.101.0 "$short_sha"
     FX_CI=failure assert_rc 1 "red main CI fails" 0.101.0
     FX_GATE=failure assert_rc 1 "failed gate job fails" 0.101.0
     assert_rc 1 "version <= last tag (v0.100.0) fails" 0.100.0
+    assert_rc 1 "leading-zero version 0.100.00 fails" 0.100.00
     assert_rc 1 "0.83.0 < v0.100.0 kills hardcoded v0.82.0 / lexical tag sort" 0.83.0
     assert_rc 1 "0.9.0 < v0.100.0 numeric semver fails" 0.9.0
     FX_CRATES=200 assert_rc 1 "already on crates.io (200) fails" 0.101.0
@@ -141,6 +144,8 @@ STUB
     printf '# tool_version=none (grep)\n0\n' > "$td/repo/scripts/none_baseline.txt"
     printf '# tool_version=pmat 3.44.0\npmat_version: 3.40.0\n' > "$td/repo/scripts/pmat_baseline.txt"
     assert_rc 1 "second drifted header in same file fails" 0.101.0
+    printf '# tool_version=pmat 3.44.0\n  # tool_version=pmat 3.40.0\n' > "$td/repo/scripts/pmat_baseline.txt"
+    assert_rc 1 "indented drifted tool_version header fails" 0.101.0
     printf '# tool_version=pmat v3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
     assert_rc 1 "malformed tool_version header fails" 0.101.0
     printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
@@ -154,7 +159,7 @@ STUB
     printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
     printf '# tool_version=bashrs 7.4.2\n0\n' > "$td/repo/scripts/bashrs_baseline.txt"
     assert_rc 1 "no final tag fails" 0.101.0
-    [ "$n" -eq 19 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    [ "$n" -eq 22 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASSED (%s/%s)\n' "$n" "$n"
 }
 case "${1:-}" in
