@@ -161,8 +161,14 @@ fn validate_graph(graph: &ComputeGraph) -> Result<(), crate::GpuError> {
                 )));
             }
         }
-        if matches!(node.op, TensorOp::Copy) {
-            checked_size(node.shape[0], node.shape[1], 4)?;
+        match node.op {
+            TensorOp::Copy => {
+                checked_size(node.shape[0], node.shape[1], 4)?;
+            }
+            TensorOp::Add | TensorOp::Mul | TensorOp::Silu => {
+                checked_size(node.shape[0], node.shape[2], 1)?;
+            }
+            _ => {}
         }
     }
     Ok(())

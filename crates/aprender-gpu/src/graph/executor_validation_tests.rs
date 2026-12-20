@@ -179,31 +179,133 @@ fn non_topological_and_oob_inputs_rejected_with_zero_launches() {
 }
 
 #[test]
-fn copy_byte_size_overflow_rejected_upfront_with_zero_launches() {
-    let mut g = ComputeGraph::new();
-    let l0 = g.add_leaf(0x1000, [4, 1, 1, 0]);
-    let _valid = g.add_op(
+fn copy_byte_size_exact_boundary_and_overflow_zero_launches() {
+    let max_b = (usize::MAX / 4) / (u32::MAX as usize);
+    let max_b_u32 = u32::try_from(max_b).expect("max_b fits u32 on 32/64-bit");
+
+    // Largest valid Copy byte size must succeed with exact non-wrapping size.
+    let mut g_ok = ComputeGraph::new();
+    let l0 = g_ok.add_leaf(0x1000, [4, 1, 1, 0]);
+    let _ok = g_ok.add_op(
+        TensorOp::Copy,
+        0x2000,
+        [u32::MAX, max_b_u32, 1, 0],
+        vec![l0],
+        OpParams::default(),
+    );
+    let mut d_ok = RecordingDispatcher::default();
+    assert_eq!(
+        execute_graph(&g_ok, &mut d_ok).expect("boundary Copy must succeed"),
+        1
+    );
+    assert_eq!(
+        d_ok.events,
+        vec![(
+            "copy",
+            vec![0x1000, 0x2000],
+            (u32::MAX as usize) * max_b * 4
+        )]
+    );
+
+    // max_b + 1 overflows usize and must fail upfront before earlier nodes launch.
+    let mut g_err = ComputeGraph::new();
+    let l0 = g_err.add_leaf(0x1000, [4, 1, 1, 0]);
+    let _valid = g_err.add_op(
         TensorOp::Silu,
         0x2000,
         [4, 1, 1, 0],
         vec![l0],
         OpParams::default(),
     );
-    let _overflow = g.add_op(
+    let _overflow = g_err.add_op(
         TensorOp::Copy,
         0x3000,
-        [u32::MAX, u32::MAX, 1, 0],
+        [u32::MAX, max_b_u32 + 1, 1, 0],
         vec![l0],
         OpParams::default(),
     );
-
-    let mut d = RecordingDispatcher::default();
-    let err = execute_graph(&g, &mut d).expect_err("Copy byte size overflow must fail");
+    let mut d_err = RecordingDispatcher::default();
+    let err = execute_graph(&g_err, &mut d_err).expect_err("Copy boundary+1 must overflow");
     assert!(matches!(err, GpuError::InvalidParameter(m) if m.contains("overflows usize")));
     assert!(
-        d.events.is_empty(),
+        d_err.events.is_empty(),
         "upfront validation must prevent earlier launches"
     );
+}
+
+#[test]
+fn add_mul_silu_large_u32_product_validated_upfront() {
+    let cases = [
+        (TensorOp::Add, "add", vec![0, 0]),
+        (TensorOp::Mul, "mul", vec![0, 0]),
+        (TensorOp::Silu, "silu", vec![0]),
+    ];
+    for (op, name, inputs) in cases {
+        let mut g = ComputeGraph::new();
+        let l0 = g.add_leaf(0x1000, [4, 1, 1, 0]);
+        let _valid = g.add_op(
+            TensorOp::Silu,
+            0x2000,
+            [4, 1, 1, 0],
+            vec![l0],
+            OpParams::default(),
+        );
+        let _wide = g.add_op(
+            op,
+            0x3000,
+            [u32::MAX, 1, u32::MAX, 0],
+            inputs,
+            OpParams::default(),
+        );
+
+        let mut d = RecordingDispatcher::default();
+        let res = execute_graph(&g, &mut d);
+        if (u32::MAX as usize).checked_mul(u32::MAX as usize).is_some() {
+            assert_eq!(res.expect("64-bit product must not wrap"), 2);
+            assert_eq!(d.events.len(), 2);
+            assert_eq!(d.events[1].0, name);
+            assert_eq!(d.events[1].2, (u32::MAX as usize) * (u32::MAX as usize));
+        } else {
+            let err = res.expect_err("32-bit product must fail upfront");
+            assert!(matches!(err, GpuError::InvalidParameter(m) if m.contains("overflows usize")));
+            assert!(
+                d.events.is_empty(),
+                "{name}: upfront check must launch 0 kernels"
+            );
+        }
+    }
+}
+
+#[test]
+fn extra_valid_topological_inputs_allowed_while_oob_extra_rejected() {
+    let mut g_ok = ComputeGraph::new();
+    let l0 = g_ok.add_leaf(0x1000, [4, 1, 1, 0]);
+    let _rn = g_ok.add_op(
+        TensorOp::RmsNorm,
+        0x2000,
+        [4, 1, 1, 0],
+        vec![l0, l0],
+        OpParams::default(),
+    );
+    let mut d_ok = RecordingDispatcher::default();
+    assert_eq!(
+        execute_graph(&g_ok, &mut d_ok).expect("over-arity with valid inputs is allowed"),
+        1
+    );
+
+    let mut g_bad = ComputeGraph::new();
+    let l0 = g_bad.add_leaf(0x1000, [4, 1, 1, 0]);
+    let _rn = g_bad.add_op(
+        TensorOp::RmsNorm,
+        0x2000,
+        [4, 1, 1, 0],
+        vec![l0, 99],
+        OpParams::default(),
+    );
+    let mut d_bad = RecordingDispatcher::default();
+    let err = execute_graph(&g_bad, &mut d_bad).expect_err("oob extra input must fail");
+    assert!(matches!(err, GpuError::InvalidParameter(m) if m.contains("must precede node")));
+    assert!(d_bad.events.is_empty());
 }
 
 #[test]
