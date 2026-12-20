@@ -156,13 +156,28 @@ fn kernel_bandit_update_multiple_kernels() {
 
 #[test]
 fn kernel_bandit_update_out_of_range_index_safe() {
+    // All 16 KernelType variants (0..16, including 12..=15 previously dropped when NUM_KERNELS=12)
+    // must update their own distinct arm without clamping or aliasing.
     let mut bandit = KernelBandit::new();
-    // KernelType::Unknown has index 14, which may be >= NUM_KERNELS (12)
-    // This should not panic; update should be silently ignored if out of range
-    bandit.update(KernelType::Unknown, 0.5);
-    // If index 14 >= arms.len() (12), total_pulls stays 0
-    // If index 14 < arms.len(), total_pulls becomes 1
-    // Either way, no panic is the important assertion
+    for idx in 0..KernelType::COUNT {
+        let kt = KernelType::from_index(idx);
+        assert_eq!(kt.to_index(), idx, "bijection failed at index {idx}");
+        bandit.update(kt, (idx + 1) as f32 * 0.05);
+        assert_eq!(bandit.arms[idx].pulls, 1, "arm {idx} ({kt:?}) was not updated");
+    }
+    assert_eq!(bandit.total_pulls, KernelType::COUNT as u32);
+
+    // Previously dropped index 13 (FusedQKVHwDp4aQ4KGemv) must be selectable as best_kernel()
+    let mut best_bandit = KernelBandit::new();
+    best_bandit.update(KernelType::TiledQ4K, 0.2);
+    best_bandit.update(KernelType::FusedQKVHwDp4aQ4KGemv, 0.99);
+    assert_eq!(best_bandit.arms[13].pulls, 1);
+    assert_eq!(best_bandit.best_kernel(), KernelType::FusedQKVHwDp4aQ4KGemv);
+
+    // Out-of-bounds update on empty default bandit must remain safe (no panic)
+    let mut empty = KernelBandit::default();
+    empty.update(KernelType::Unknown, 0.5);
+    assert_eq!(empty.total_pulls, 0);
 }
 
 #[test]
@@ -264,7 +279,8 @@ fn kernel_bandit_estimated_regret_multiple_arms() {
 
 #[test]
 fn kernel_bandit_num_kernels_constant() {
-    assert_eq!(KernelBandit::NUM_KERNELS, 12);
+    assert_eq!(KernelBandit::NUM_KERNELS, KernelType::COUNT);
+    assert_eq!(KernelBandit::NUM_KERNELS, 16);
 }
 
 // ============================================================================
