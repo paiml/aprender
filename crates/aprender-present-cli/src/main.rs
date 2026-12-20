@@ -988,9 +988,13 @@ fn overall_grade(overall: f64) -> String {
 }
 
 fn render_score_svg(s: &QualityScore) -> Result<(String, u64), presentar_core::svg::SvgError> {
-    use presentar_core::{draw::DrawCommand, svg::SvgCanvas, Color, Rect};
-    let r = Rect::new(0.0, 0.0, s.overall as f32, 24.0);
-    SvgCanvas::render_with_digest(&[DrawCommand::filled_rect(r, Color::WHITE)], 120.0, 24.0)
+    use presentar_core::{svg::SvgCanvas, widget::TextStyle as T, Canvas, Color, Point as P, Rect};
+    let mut c = presentar_core::RecordingCanvas::new();
+    c.fill_rect(Rect::new(0.0, 0.0, 120.0, 24.0), Color::WHITE);
+    c.fill_rect(Rect::new(0.0, 0.0, s.overall as f32, 24.0), Color::GREEN);
+    let l = format!("{:.1}/100 ({})", s.overall, s.grade);
+    c.draw_text(&l, P::new(6.0, 16.0), &T::default());
+    SvgCanvas::render_with_digest(c.commands(), 120.0, 24.0)
 }
 fn generate_badge(score: &QualityScore) -> String {
     let color = match score.overall as u32 {

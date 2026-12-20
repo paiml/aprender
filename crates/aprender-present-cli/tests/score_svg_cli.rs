@@ -26,9 +26,16 @@ fn score_format_svg_emits_pure_svg_even_with_badge_flag() {
     );
     let svg = String::from_utf8(out.stdout).expect("utf8");
     let trimmed = svg.trim();
-    assert!(trimmed.starts_with("<svg "), "got: {trimmed}");
+    assert!(
+        trimmed.starts_with(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="120.00" height="24.00" viewBox="0 0 120.00 24.00">"#
+        ),
+        "got: {trimmed}"
+    );
     assert!(trimmed.ends_with("</svg>"), "got: {trimmed}");
     assert!(trimmed.contains("<rect "), "got: {trimmed}");
+    assert!(trimmed.contains("<text "), "got: {trimmed}");
+    assert!(trimmed.contains("/100 ("), "got: {trimmed}");
 
     let out_badge = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
         .args([

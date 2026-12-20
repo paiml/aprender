@@ -28,9 +28,8 @@ impl SvgCanvas {
     /// Standard 64-bit FNV-1a digest over `bytes`.
     #[must_use]
     pub fn fnv1a_64(b: &[u8]) -> u64 {
-        b.iter().fold(0xcbf2_9ce4_8422_2325, |h, &x| {
-            (h ^ u64::from(x)).wrapping_mul(0x100_0000_01b3)
-        })
+        let f = |h: u64, &x: &u8| (h ^ u64::from(x)).wrapping_mul(0x100_0000_01b3);
+        b.iter().fold(0xcbf2_9ce4_8422_2325, f)
     }
     /// Render `cmds` to deterministic SVG and its 64-bit FNV-1a digest.
     pub fn render_with_digest(cmds: &[DrawCommand], w: f32, h: f32) -> R<(String, u64)> {
