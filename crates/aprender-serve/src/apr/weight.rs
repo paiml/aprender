@@ -538,9 +538,11 @@ impl AprV2ModelCuda {
         // GH-279: Always build + validate, even for F32-only models.
         // The validation catches missing architecture-required weights.
         {
-            // R-01 (Meyer DbC): "unknown" — don't pretend unidentified model is LLaMA.
-            let arch_name = self.model.metadata.model_type.as_deref().unwrap_or("unknown");
-            let arch = crate::gguf::ArchConstraints::from_architecture(arch_name);
+            // R-01 / CCG-1.1b1: Share architecture extraction with embedding.rs & from_apr.
+            let arch_name =
+                crate::contract_gate::extract_apr_metadata_architecture(&self.model.metadata)
+                    .unwrap_or_else(|| "unknown".to_string());
+            let arch = crate::gguf::ArchConstraints::from_architecture(&arch_name);
             self.executor
                 .build_indexed_weights(num_layers, |i| format!("blk.{i}"), &arch)
                 .map_err(|e| RealizarError::GpuError {

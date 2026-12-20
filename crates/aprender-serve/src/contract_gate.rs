@@ -258,13 +258,82 @@ fn validate_dimensions(config: &ModelLoadConfig) -> std::result::Result<(), Mode
     Ok(())
 }
 
+/// Extract raw APR architecture string using the single shared metadata fallback chain:
+/// `architecture` -> `model_type` -> `text_config`/`model_config` (`hf_architecture` -> `architecture`),
+/// ignoring JSON `null`, empty strings, and case-insensitive `"auto"`.
+pub(crate) fn extract_apr_architecture(metadata: &serde_json::Value) -> Option<String> {
+    fn valid_str(v: Option<&serde_json::Value>) -> Option<&str> {
+        v.and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+    }
+    if let Some(s) =
+        valid_str(metadata.get("architecture")).or_else(|| valid_str(metadata.get("model_type")))
+    {
+        return Some(s.to_lowercase());
+    }
+    let mc: Option<serde_json::Value> = metadata
+        .get("model_config")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|s| serde_json::from_str(s).ok());
+    let tc = metadata.get("text_config").filter(|v| v.is_object());
+    let nested = |k: &str| -> Option<&str> {
+        valid_str(tc.and_then(|c| c.get(k)).or_else(|| {
+            mc.as_ref()
+                .and_then(|m| m.get(k).or_else(|| m["text_config"].get(k)))
+        }))
+    };
+    nested("hf_architecture")
+        .or_else(|| nested("architecture"))
+        .map(str::to_lowercase)
+}
+
+/// Convenience wrapper applying [`extract_apr_architecture`] to typed [`crate::apr::AprMetadata`].
+pub(crate) fn extract_apr_metadata_architecture(meta: &crate::apr::AprMetadata) -> Option<String> {
+    let val = serde_json::to_value(meta).unwrap_or_default();
+    extract_apr_architecture(&val)
+}
+
+/// Normalize an architecture string to its canonical lowercase contract key.
+///
+/// Uses Unicode `.to_lowercase()` and strips lowercase HuggingFace class-name suffixes
+/// (`forcausallm`, `forconditionalgeneration`, `lmheadmodel`, `formaskedlm`) without aliasing
+/// distinct families. Preserves leading/trailing whitespace so malformed names fail closed.
+pub(crate) fn normalize_contract_architecture(raw: &str) -> String {
+    if raw.is_empty() || raw.trim() != raw {
+        return raw.to_string();
+    }
+    let lower = raw.to_lowercase();
+    lower
+        .strip_suffix("forcausallm")
+        .or_else(|| lower.strip_suffix("forconditionalgeneration"))
+        .or_else(|| lower.strip_suffix("lmheadmodel"))
+        .or_else(|| lower.strip_suffix("formaskedlm"))
+        .unwrap_or(&lower)
+        .to_string()
+}
+
+/// Shared architecture support + contract-registry gate (PMAT-807 + CCG-1.1b1).
+///
+/// Refuses unsupported Gemma3/Gemma3n/embedding-gemma variants and any architecture not
+/// registered in `contracts/arch-constraints-v1.yaml` (e.g. `unknown_frontier_v99`, `gpt_neox`,
+/// `llama4`, `cohere`, `mamba2`, `qwen2_vl`, `rwkv6`, `qwen3-moe`, `starcoder2`, `mixtral`,
+/// `qwen2_moe`, `deepseek_v2`, `deepseek_v3`, `gemma3_text`, `unknown`, `auto`, empty/padded).
+pub(crate) fn resolve_supported_architecture(
+    raw: &str,
+) -> std::result::Result<(String, ArchConstraints), ModelLoadError> {
+    validate_supported_architecture(raw)?;
+    let canonical = normalize_contract_architecture(raw);
+    let arch = ArchConstraints::try_from_architecture(&canonical).ok_or_else(|| ModelLoadError {
+        gate: "architecture_registered",
+        reason: format!(
+            "Unsupported APR architecture '{raw}': not registered in contracts/arch-constraints-v1.yaml"
+        ),
+    })?;
+    Ok((canonical, arch))
+}
+
 fn validate_architecture(arch_name: &str) -> std::result::Result<ArchConstraints, ModelLoadError> {
-    let arch = ArchConstraints::from_architecture(arch_name);
-    // ArchConstraints::from_architecture returns a valid default for unknown architectures.
-    // We accept this — unknown architectures get base validation (no QK norm, no bias).
-    // This is by design: new architectures can load with base constraints and fail later
-    // at the ValidatedLayerWeights level if they have unexpected weight patterns.
-    Ok(arch)
+    resolve_supported_architecture(arch_name).map(|(_, arch)| arch)
 }
 
 // ============================================================================
@@ -880,10 +949,11 @@ mod tests {
     }
 
     #[test]
-    fn test_unknown_architecture_uses_base() {
-        let proof = validate_model_load_basic("unknown_future_arch", 1, 128, 4, 4, 512, 1000)
-            .expect("unknown arch should pass with base constraints");
-        assert_eq!(proof.architecture(), "unknown_future_arch");
+    fn test_unknown_architecture_fails_closed() {
+        let err = validate_model_load_basic("unknown_future_arch", 1, 128, 4, 4, 512, 1000)
+            .expect_err("unregistered arch must fail closed (CCG-1.1b1)");
+        assert_eq!(err.gate, "architecture_registered");
+        assert!(err.reason.contains("unknown_future_arch"));
     }
 
     // ------------------------------------------------------------------
@@ -1014,15 +1084,7 @@ mod tests {
     #[test]
     fn test_non_gemma_architectures_unaffected() {
         for arch in [
-            "llama",
-            "qwen2",
-            "qwen3",
-            "mistral",
-            "phi",
-            "phi2",
-            "deepseek",
-            "gpt2",
-            "unknown_future_arch",
+            "llama", "qwen2", "qwen3", "mistral", "phi", "phi2", "deepseek", "gpt2",
         ] {
             assert!(
                 !is_gemma_family(arch),

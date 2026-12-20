@@ -2,11 +2,16 @@ impl AprV2Model {
 
     /// Resolve RoPE parameters from metadata with architecture-specific fallback.
     fn resolve_rope_params(&self) -> (f32, u32) {
-        let arch = self.metadata.architecture.as_deref().unwrap_or("unknown");
-        let rope_theta = self.metadata.rope_theta.unwrap_or_else(||
-            crate::gguf::default_rope_theta_for_architecture(arch));
-        let rope_type = self.metadata.rope_type.unwrap_or_else(||
-            crate::gguf::infer_rope_type(arch));
+        let arch = crate::contract_gate::extract_apr_metadata_architecture(&self.metadata)
+            .unwrap_or_else(|| "unknown".to_string());
+        let rope_theta = self
+            .metadata
+            .rope_theta
+            .unwrap_or_else(|| crate::gguf::default_rope_theta_for_architecture(&arch));
+        let rope_type = self
+            .metadata
+            .rope_type
+            .unwrap_or_else(|| crate::gguf::infer_rope_type(&arch));
         (rope_theta, rope_type)
     }
 

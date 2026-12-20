@@ -144,10 +144,10 @@ impl ArchConstraints {
         from_architecture_generated(arch)
     }
 
-    /// Strict GGUF contract lookup (CCG-1.1a): returns `None` for any GGUF
-    /// `general.architecture` not registered in `contracts/arch-constraints-v1.yaml`
-    /// (`GGUFConfig::from_gguf` / `GGUFTransformer::from_gguf`; `from_apr` and
-    /// `from_safetensors_config` use `from_architecture` separately).
+    /// Strict contract lookup (CCG-1.1a / CCG-1.1b1): returns `None` for any
+    /// architecture not registered in `contracts/arch-constraints-v1.yaml`
+    /// (`GGUFConfig::from_gguf`, `GGUFTransformer::from_gguf`, `GGUFConfig::from_apr`,
+    /// and `contract_gate::validate_architecture`; `from_safetensors_config` remains separate).
     #[must_use]
     pub fn try_from_architecture(arch: &str) -> Option<Self> {
         if super::arch_registry::is_known_gguf_architecture(arch) {
@@ -511,12 +511,16 @@ impl GGUFConfig {
     /// Returns an error if required metadata fields (`architecture`, `hidden_size`,
     /// `num_layers`, `num_heads`, `intermediate_size`) are missing.
     pub fn from_apr(apr: &crate::apr::MappedAprModel, vocab_size: usize) -> Result<Self> {
-        // C-01 (Meyer DbC): Architecture is required (determines rope_theta/eps defaults).
-        let architecture = apr.metadata.architecture.clone().ok_or_else(|| {
-            RealizarError::InvalidConfiguration(
-                "C-01: APR model missing 'architecture' metadata — cannot infer model type".into(),
-            )
-        })?;
+        // C-01 / CCG-1.1b1: Share exact key extraction with apr_transformer/embedding.rs.
+        let architecture = crate::contract_gate::extract_apr_metadata_architecture(&apr.metadata)
+            .or_else(|| apr.metadata.architecture.clone())
+            .or_else(|| apr.metadata.model_type.clone())
+            .ok_or_else(|| {
+                RealizarError::InvalidConfiguration(
+                    "C-01: APR model missing 'architecture' metadata — cannot infer model type"
+                        .into(),
+                )
+            })?;
         // C-03 (Meyer DbC): Required model dimensions — no silent defaults.
         let hidden_dim = apr.metadata.hidden_size.ok_or_else(|| {
             RealizarError::InvalidConfiguration(
@@ -539,30 +543,38 @@ impl GGUFConfig {
                 "C-03: APR model missing 'intermediate_size' metadata".into(),
             )
         })?;
-        let constraints = ArchConstraints::from_architecture(&architecture);
+        // CCG-1.1b1: delegate to contract_gate::resolve_supported_architecture so from_apr
+        // and the model-load gate share one fail-closed rule.
+        let (contract_arch, constraints) =
+            crate::contract_gate::resolve_supported_architecture(&architecture).map_err(|e| {
+                RealizarError::UnsupportedOperation {
+                    operation: "load_apr_architecture".to_string(),
+                    reason: e.reason,
+                }
+            })?;
         let eps = apr.metadata.rms_norm_eps.unwrap_or(constraints.default_eps);
         // C-02: rope_theta from metadata, or architecture-specific default
         let rope_theta = apr
             .metadata
             .rope_theta
-            .unwrap_or_else(|| default_rope_theta_for_architecture(&architecture));
+            .unwrap_or_else(|| default_rope_theta_for_architecture(&contract_arch));
         // GH-329: Read from APR metadata, infer from architecture when absent
         let rope_type = apr
             .metadata
             .rope_type
-            .unwrap_or_else(|| infer_rope_type(&architecture));
+            .unwrap_or_else(|| infer_rope_type(&contract_arch));
         let context_length = apr.metadata.max_position_embeddings.unwrap_or(0);
         // GH-330: EOS from APR metadata, with architecture contract fallback.
         // OBLIG-SPECIAL-TOKEN-WITHIN-VOCAB (PMAT-908): only fall back to the
         // architecture default when it is a reachable logit (< vocab_size); a
         // small-vocab model must not inherit a large arch-default eos.
         let eos_token_id = apr.metadata.get_embedded_eos_token_id().or_else(|| {
-            default_eos_for_architecture(&architecture).filter(|&id| (id as usize) < vocab_size)
+            default_eos_for_architecture(&contract_arch).filter(|&id| (id as usize) < vocab_size)
         });
         let bos_token_id = apr.metadata.get_embedded_bos_token_id();
 
         Ok(Self {
-            architecture,
+            architecture: contract_arch,
             constraints,
             vocab_size,
             hidden_dim,
@@ -1521,3 +1533,7 @@ mod arch_constraints_qwen4_tests;
 #[cfg(test)]
 #[path = "unknown_arch_fail_fast_tests.rs"]
 mod unknown_arch_fail_fast_tests;
+
+#[cfg(test)]
+#[path = "apr_arch_fail_fast_tests.rs"]
+mod apr_arch_fail_fast_tests;

@@ -39,16 +39,12 @@ impl AprV2ModelCuda {
         let vocab_size = model.metadata.vocab_size.unwrap_or(0);
         let intermediate_dim = model.metadata.intermediate_size.unwrap_or(hidden_dim * 4);
 
-        // GH-279: Contract gate — validate architecture and dimensions before CUDA init
-        let arch_name = model
-            .metadata
-            .architecture
-            .as_deref()
-            // R-01 (Meyer DbC): "unknown" — don't pretend unidentified model is Qwen2.
-            .unwrap_or("unknown");
+        // GH-279 / CCG-1.1b1: Share exact architecture extraction with embedding.rs & from_apr
+        let arch_name = crate::contract_gate::extract_apr_metadata_architecture(&model.metadata)
+            .unwrap_or_else(|| "unknown".to_string());
         if num_layers > 0 && hidden_dim > 0 && num_heads > 0 && vocab_size > 0 {
             let _proof = crate::contract_gate::validate_model_load_basic(
-                arch_name,
+                &arch_name,
                 num_layers,
                 hidden_dim,
                 num_heads,
@@ -123,20 +119,18 @@ impl AprV2ModelCuda {
 
         // Set RoPE theta for position embeddings
         // R-02 (Meyer DbC): rope_theta from metadata, or architecture-specific default.
-        let rope_theta = model.metadata.rope_theta.unwrap_or_else(|| {
-            let arch = model.metadata.architecture.as_deref().unwrap_or("unknown");
-            crate::gguf::default_rope_theta_for_architecture(arch)
-        });
+        let rope_theta = model
+            .metadata
+            .rope_theta
+            .unwrap_or_else(|| crate::gguf::default_rope_theta_for_architecture(&arch_name));
         executor.set_rope_theta(rope_theta);
 
         // CORRECTNESS-011: Set RoPE type (0=NORM adjacent pairs, 2=NEOX split halves)
         // GH-329: Use shared infer_rope_type() as single source of truth
-        let rope_type = model.metadata.rope_type.unwrap_or_else(|| {
-            let arch = model.metadata.architecture.as_deref()
-                .or(model.metadata.model_type.as_deref())
-                .unwrap_or("");
-            crate::gguf::infer_rope_type(arch)
-        });
+        let rope_type = model
+            .metadata
+            .rope_type
+            .unwrap_or_else(|| crate::gguf::infer_rope_type(&arch_name));
         let rms_norm_eps = model.metadata.rms_norm_eps.unwrap_or(1e-6);
 
         // PMAT-114: Trace model configuration for precision debugging

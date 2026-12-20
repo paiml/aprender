@@ -87,16 +87,20 @@ impl AprV2ModelCuda {
             None
         };
 
-        // R-02 (Meyer DbC): rope_theta from metadata, or architecture-specific default.
-        let rope_theta = self.model.metadata.rope_theta.unwrap_or_else(|| {
-            let arch = self.model.metadata.architecture.as_deref().unwrap_or("unknown");
-            crate::gguf::default_rope_theta_for_architecture(arch)
-        });
+        // R-02 / CCG-1.1b1: Shared architecture extraction for RoPE defaults.
+        let arch = crate::contract_gate::extract_apr_metadata_architecture(&self.model.metadata)
+            .unwrap_or_else(|| "unknown".to_string());
+        let rope_theta = self
+            .model
+            .metadata
+            .rope_theta
+            .unwrap_or_else(|| crate::gguf::default_rope_theta_for_architecture(&arch));
         // GH-329: Use shared infer_rope_type() as single source of truth
-        let rope_type = self.model.metadata.rope_type.unwrap_or_else(|| {
-            let arch = self.model.metadata.architecture.as_deref().unwrap_or("");
-            crate::gguf::infer_rope_type(arch)
-        });
+        let rope_type = self
+            .model
+            .metadata
+            .rope_type
+            .unwrap_or_else(|| crate::gguf::infer_rope_type(&arch));
         let mut attn_out = vec![0.0f32; seq_len * hidden_dim];
 
         for pos in 0..seq_len {
