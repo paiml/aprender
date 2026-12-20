@@ -1,4 +1,4 @@
-use super::{ArchConstraints, GGUFConfig, NormType};
+use super::{Activation, ArchConstraints, GGUFConfig, MlpType, NormType, PositionalEncoding};
 use crate::error::RealizarError;
 use crate::gguf::{GGUFHeader, GGUFModel, GGUFTransformer, GGUFValue};
 use std::collections::{BTreeSet, HashMap};
@@ -38,7 +38,12 @@ fn f_ccg_101_unknown_architecture_fails_closed_in_config_and_transformer_loader(
         "llama99",
         "qwen99",
         "LLAMA",
+        "Qwen2",
         "QWEN3_MOE",
+        " llama",
+        "llama ",
+        " qwen3",
+        "qwen2.5 ",
     ] {
         assert!(
             ArchConstraints::try_from_architecture(unknown).is_none(),
@@ -77,45 +82,79 @@ fn f_ccg_101_unknown_architecture_fails_closed_in_config_and_transformer_loader(
 
 #[test]
 fn known_architectures_and_aliases_resolve_contract_constraints() {
-    for known in [
-        "llama",
-        "qwen2",
-        "qwen2.5",
-        "qwen3",
-        "qwen35",
-        "qwen3_5",
-        "mistral",
-        "gemma2",
-        "deepseek2",
-        "gpt2",
-    ] {
-        let c = ArchConstraints::try_from_architecture(known)
-            .unwrap_or_else(|| panic!("known architecture {known:?} must be accepted"));
-        let model = synthetic_model(known);
-        let cfg = GGUFConfig::from_gguf(&model)
-            .unwrap_or_else(|e| panic!("known architecture {known:?} failed: {e}"));
-        assert_eq!(cfg.architecture, known);
-        assert_eq!(cfg.constraints.norm_type, c.norm_type, "{known}");
-        assert_eq!(cfg.constraints.has_bias, c.has_bias, "{known}");
-        assert_eq!(cfg.constraints.has_qk_norm, c.has_qk_norm, "{known}");
+    // Pin absolute literal constraint values on every major family & alias group
+    // (never compare try_from_architecture to itself).
+    let llama_cfg = GGUFConfig::from_gguf(&synthetic_model("llama")).expect("llama");
+    assert_eq!(llama_cfg.architecture, "llama");
+    assert_eq!(llama_cfg.constraints.norm_type, NormType::RmsNorm);
+    assert_eq!(llama_cfg.constraints.activation, Activation::Silu);
+    assert_eq!(
+        llama_cfg.constraints.positional_encoding,
+        PositionalEncoding::Rope
+    );
+    assert_eq!(llama_cfg.constraints.mlp_type, MlpType::SwiGlu);
+    assert!(!llama_cfg.constraints.has_bias);
+    assert!(!llama_cfg.constraints.has_qk_norm);
+    assert!((llama_cfg.eps - 1e-5).abs() < 1e-12);
+
+    for arch in ["qwen", "qwen2", "qwen2.5"] {
+        let cfg = GGUFConfig::from_gguf(&synthetic_model(arch)).expect(arch);
+        assert_eq!(cfg.architecture, arch);
+        assert!(cfg.constraints.has_bias, "{arch} must have QKV bias");
+        assert!((cfg.eps - 1e-6).abs() < 1e-12, "{arch} eps");
     }
 
-    // Pin non-LLaMA alias constraints so returning LLaMA defaults cannot survive.
-    let q25 = ArchConstraints::try_from_architecture("qwen2.5").expect("qwen2.5");
-    assert!(q25.has_bias, "qwen2.5 must have QKV bias");
-    assert!((q25.default_eps - 1e-6).abs() < 1e-12);
+    for arch in ["qwen3_moe", "qwen3moe", "qwen3_5moe"] {
+        let cfg = GGUFConfig::from_gguf(&synthetic_model(arch)).expect(arch);
+        assert!(cfg.constraints.has_qk_norm, "{arch} must have QK norm");
+        assert!(cfg.constraints.is_moe, "{arch} must be MoE");
+        assert!((cfg.eps - 1e-6).abs() < 1e-12, "{arch} eps");
+    }
 
-    let q3moe = ArchConstraints::try_from_architecture("qwen3_moe").expect("qwen3_moe");
-    assert!(q3moe.has_qk_norm, "qwen3_moe must have QK norm");
-    assert!(q3moe.is_moe, "qwen3_moe must be MoE");
-    assert!((q3moe.default_eps - 1e-6).abs() < 1e-12);
+    for arch in ["qwen35", "qwen3_5"] {
+        let cfg = GGUFConfig::from_gguf(&synthetic_model(arch)).expect(arch);
+        assert_eq!(cfg.constraints.norm_type, NormType::RmsNorm);
+        assert!(!cfg.constraints.has_bias);
+        assert!((cfg.eps - 1e-6).abs() < 1e-12, "{arch} eps");
+    }
 
-    let q35 = ArchConstraints::try_from_architecture("qwen3_5").expect("qwen3_5");
-    assert!((q35.default_eps - 1e-6).abs() < 1e-12);
+    for arch in ["deepseek", "deepseek2"] {
+        let cfg = GGUFConfig::from_gguf(&synthetic_model(arch)).expect(arch);
+        assert_eq!(cfg.constraints.norm_type, NormType::RmsNorm);
+        assert!((cfg.eps - 1e-6).abs() < 1e-12, "{arch} eps");
+    }
 
-    let gpt2 = ArchConstraints::try_from_architecture("gpt2").expect("gpt2");
-    assert_eq!(gpt2.norm_type, NormType::LayerNorm);
-    assert!(gpt2.has_bias);
+    let falcon = GGUFConfig::from_gguf(&synthetic_model("falcon")).expect("falcon");
+    assert_eq!(falcon.constraints.norm_type, NormType::LayerNorm);
+    assert_eq!(
+        falcon.constraints.positional_encoding,
+        PositionalEncoding::Alibi
+    );
+    assert!(falcon.constraints.has_bias);
+
+    let falcon7b = GGUFConfig::from_gguf(&synthetic_model("falcon-7b")).expect("falcon-7b");
+    assert_eq!(falcon7b.constraints.norm_type, NormType::LayerNorm);
+    assert_eq!(falcon7b.constraints.activation, Activation::Gelu);
+    assert_eq!(falcon7b.constraints.mlp_type, MlpType::GeluMlp);
+    assert!(falcon7b.constraints.has_bias);
+
+    let stable = GGUFConfig::from_gguf(&synthetic_model("stable-lm")).expect("stable-lm");
+    assert_eq!(stable.constraints.norm_type, NormType::LayerNorm);
+    assert_eq!(stable.constraints.activation, Activation::Silu);
+    assert_eq!(stable.constraints.mlp_type, MlpType::SwiGlu);
+    assert!(stable.constraints.has_bias);
+
+    let rwkv = GGUFConfig::from_gguf(&synthetic_model("rwkv")).expect("rwkv");
+    assert_eq!(rwkv.constraints.norm_type, NormType::LayerNorm);
+    assert_eq!(
+        rwkv.constraints.positional_encoding,
+        PositionalEncoding::None
+    );
+    assert!(!rwkv.constraints.has_bias);
+
+    let gpt2 = GGUFConfig::from_gguf(&synthetic_model("gpt2")).expect("gpt2");
+    assert_eq!(gpt2.constraints.norm_type, NormType::LayerNorm);
+    assert!(gpt2.constraints.has_bias);
 }
 
 fn yaml_arch_section(text: &str) -> Vec<&str> {
@@ -166,7 +205,13 @@ fn arch_registry_matches_arch_constraints_yaml_bidirectionally() {
         yaml_names.len()
     );
 
+    let yaml_count = yaml_names.len();
     let expected: BTreeSet<String> = yaml_names.into_iter().collect();
+    assert_eq!(
+        expected.len(),
+        yaml_count,
+        "contracts/arch-constraints-v1.yaml must not contain duplicate names/aliases"
+    );
     let reg = crate::gguf::arch_registry::KNOWN_GGUF_ARCHS;
     let actual: BTreeSet<String> = reg.iter().map(|s| (*s).to_string()).collect();
     assert_eq!(
