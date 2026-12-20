@@ -245,6 +245,10 @@ fn fails_closed_on_bom_parser_directives_heredocs_and_onbuild() {
             vec!["parser directive (# escape=/syntax=/check=) not permitted"],
         ),
         (
+            "  # escape=\\\nFROM scratch\nUSER 1000\n".to_string(),
+            vec!["parser directive (# escape=/syntax=/check=) not permitted"],
+        ),
+        (
             format!("FROM debian:12@sha256:{SHA}0\nUSER 1000\n"),
             vec!["unpinned FROM image `debian:12@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0` (require literal @sha256:<64hex>)"],
         ),
@@ -304,6 +308,7 @@ fn fails_closed_on_bom_parser_directives_heredocs_and_onbuild() {
         format!("FROM debian:12@sha256:{SHA} AS Base\nFROM base\nUSER 1000\n"),
         format!("FROM debian:12@sha256:{SHA} AS\nUSER 1000\n"),
         "FROM SCRATCH\nUSER 1000\n".to_string(),
+        "from scratch\nuser 1000\n".to_string(),
     ] {
         let r = verify_dockerfile(&ok_df);
         assert!(
