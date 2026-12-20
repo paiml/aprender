@@ -14,6 +14,7 @@
 //!   attention.rs — prefill attention, KV scatter, cache management, warmup
 
 mod attention;
+mod fp8_block128;
 mod fp8_recipe;
 mod gemm;
 // #3728: the FP8 GEMM's intermediate range, on the real kernel.
