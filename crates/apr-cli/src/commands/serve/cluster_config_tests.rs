@@ -211,11 +211,17 @@ fn enforce_cluster_for_serve_pins_none_conflict_valid_and_malformed() {
         "Invalid input: --cluster requires at least 2 `host:port` peers"
     );
 
-    // Combining --tp (including empty Some("")) and --cluster (valid or malformed) -> exit 4 exact text (N-10).
+    // Combining --tp (any Some variant: 1, 2, 0, auto, AUTO, "", " ", banana) and --cluster -> exit 4 exact text (N-10/R10).
     for (tp_val, cl_val) in [
         ("1", "only-one:9000"),
         ("1", "a:9000,b:9001"),
+        ("2", "a:9000,b:9001"),
+        ("0", "a:9000,b:9001"),
+        ("auto", "a:9000,b:9001"),
+        ("AUTO", "a:9000,b:9001"),
         ("", "a:9000,b:9001"),
+        (" ", "a:9000,b:9001"),
+        ("banana", "a:9000,b:9001"),
     ] {
         cfg.tensor_parallel = Some(tp_val.into());
         cfg.cluster = Some(cl_val.into());
