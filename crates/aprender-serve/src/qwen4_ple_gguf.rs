@@ -168,7 +168,7 @@ impl PleGgufState {
     }
 }
 
-fn dilated_conv1d_cpu(
+pub(crate) fn dilated_conv1d_cpu(
     ext: &[f32],
     conv_w: &[f32],
     hid: &[f32],

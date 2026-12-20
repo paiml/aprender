@@ -157,6 +157,104 @@ fn check_ple_conv1d_lens_enforces_exact_buffer_sizes_and_seq_cap() {
 }
 
 #[test]
+fn dilated_conv1d_cpu_exact_numeric_k5_dil3_and_production_ch4096_k4_dil2() {
+    use crate::qwen4_ple_gguf::dilated_conv1d_cpu;
+
+    // 1. Asymmetric (ch=4, k=5, dil=3, seq=3): kills dil drop, hist=(k-1)*dil -> (k-1),
+    // conv_w[ci*k+j] transpose, k/dil swap, and hid/gv/silu drop.
+    let (ch, k, dil, seq) = (4usize, 5usize, 3usize, 3usize);
+    let hist = (k - 1) * dil; // 12
+    let ext: Vec<f32> = (0..(hist + seq) * ch)
+        .map(|i| (((i * 19 + 7) % 29) as f32 - 14.0) * 0.05)
+        .collect();
+    let cw: Vec<f32> = (0..ch * k)
+        .map(|i| (((i * 13 + 3) % 17) as f32 - 8.0) * 0.1)
+        .collect();
+    let hid: Vec<f32> = (0..seq * ch)
+        .map(|i| (((i * 5 + 1) % 11) as f32 - 5.0) * 0.07)
+        .collect();
+    let gv: Vec<f32> = (0..seq * ch)
+        .map(|i| (((i * 7 + 2) % 13) as f32 - 6.0) * 0.04)
+        .collect();
+    assert!(check_ple_conv1d_lens(
+        ext.len(),
+        cw.len(),
+        hid.len(),
+        gv.len(),
+        seq * ch,
+        ch as u32,
+        k as u32,
+        dil as u32,
+        seq as u32
+    )
+    .is_ok());
+
+    let got = dilated_conv1d_cpu(&ext, &cw, &hid, &gv, ch, k, dil, seq);
+    assert_eq!(got.len(), seq * ch);
+    for t in 0..seq {
+        for ci in 0..ch {
+            let mut acc = 0.0f32;
+            for j in 0..k {
+                // Exact causal tap row: t + j * dil
+                acc += cw[ci * k + j] * ext[(t + j * dil) * ch + ci];
+            }
+            let silu = acc / (1.0 + (-acc).exp());
+            let want = hid[t * ch + ci] + gv[t * ch + ci] + silu;
+            assert!(
+                (got[t * ch + ci] - want).abs() < 1e-6,
+                "k5/dil3 t={t} ci={ci}: got={} want={want}",
+                got[t * ch + ci]
+            );
+        }
+    }
+    // Pin a concrete closed-form impulse value at t=0, ci=0 (k=5, dil=3, hist=12):
+    // single impulse at ext[row=9, ci=0]=2.0 (j=3 -> t+3*3=9), cw[0*5+3]=0.5 -> acc=1.0 -> silu(1.0)=1/(1+e^-1)
+    let mut imp_ext = vec![0.0f32; (hist + 1) * ch];
+    imp_ext[9 * ch] = 2.0;
+    let mut imp_cw = vec![0.0f32; ch * k];
+    imp_cw[3] = 0.5;
+    let imp_out = dilated_conv1d_cpu(&imp_ext, &imp_cw, &[1.25; 4], &[0.5; 4], ch, k, dil, 1);
+    let expected_imp0 = 1.25 + 0.5 + 1.0f32 / (1.0 + (-1.0f32).exp());
+    assert!(
+        (imp_out[0] - expected_imp0).abs() < 1e-6,
+        "impulse got={} want={expected_imp0}",
+        imp_out[0]
+    );
+    assert!((imp_out[1] - 1.75).abs() < 1e-6);
+
+    // 2. Production Qwen4-35B-A3B shape (ch=4096, k=4, dil=2, seq=2) in default CI.
+    let (pch, pk, pdil, pseq) = (4096usize, 4usize, 2usize, 2usize);
+    let phist = (pk - 1) * pdil; // 6
+    let mut pext = vec![0.0f32; (phist + pseq) * pch];
+    let mut pcw = vec![0.0f32; pch * pk];
+    // Channel 4095, tap j=2 (row t + 4) carries impulse 3.0 * 0.5 = 1.5
+    pext[4 * pch + 4095] = 3.0;
+    pext[5 * pch + 4095] = -2.0;
+    pcw[4095 * pk + 2] = 0.5;
+    let phid = vec![0.25f32; pseq * pch];
+    let pgv = vec![-0.125f32; pseq * pch];
+    assert!(check_ple_conv1d_lens(
+        pext.len(),
+        pcw.len(),
+        phid.len(),
+        pgv.len(),
+        pseq * pch,
+        pch as u32,
+        pk as u32,
+        pdil as u32,
+        pseq as u32
+    )
+    .is_ok());
+    let pout = dilated_conv1d_cpu(&pext, &pcw, &phid, &pgv, pch, pk, pdil, pseq);
+    assert_eq!(pout.len(), pseq * pch);
+    let want_t0 = 0.25 - 0.125 + 1.5f32 / (1.0 + (-1.5f32).exp());
+    let want_t1 = 0.25 - 0.125 + (-1.0f32) / (1.0 + (1.0f32).exp());
+    assert!((pout[4095] - want_t0).abs() < 1e-6);
+    assert!((pout[pch + 4095] - want_t1).abs() < 1e-6);
+    assert!((pout[0] - 0.125).abs() < 1e-6);
+}
+
+#[test]
 fn ple_cuda_seq_needs_cpu_fallback_pins_65535_and_65536_boundary() {
     assert!(!ple_cuda_seq_needs_cpu_fallback(0));
     assert!(!ple_cuda_seq_needs_cpu_fallback(1));
