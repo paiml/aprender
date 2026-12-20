@@ -345,8 +345,14 @@ fn run_lint_warm_cache_hit_downgrades_verdict_certificate_to_unclean_cache() {
     assert_eq!(cert3.strength, CertStrength::VerifiedStatic);
 
     // Re-arming with an empty armed set MUST rebuild verdict_certificate from Pass -> Unknown(NotArmed)
-    // and preserve entity_id, artifact_sha256, and bundle.spec (kills deleting the arm() rebuild body)
+    // and preserve entity_id, artifact_sha256, bundle.spec, and axioms (kills c.axioms.clone() -> Vec::new())
     let mut r3_rearmed = r3;
+    r3_rearmed
+        .verdict_certificate
+        .as_mut()
+        .unwrap()
+        .axioms
+        .push("custom::axiom".to_string());
     r3_rearmed.arm(&crate::ontology::arming::ArmedGates::new(Vec::new()));
     let cert3_after = r3_rearmed.verdict_certificate.as_ref().unwrap();
     assert_eq!(cert3_after.verdict, "Unknown(NotArmed)");
@@ -354,4 +360,5 @@ fn run_lint_warm_cache_hit_downgrades_verdict_certificate_to_unclean_cache() {
     assert_eq!(cert3_after.entity_id, cdir.display().to_string());
     assert_eq!(cert3_after.artifact_sha256, "contracts:1");
     assert_eq!(cert3_after.bundle.spec, vec!["k-v1".to_string()]);
+    assert_eq!(cert3_after.axioms, vec!["custom::axiom".to_string()]);
 }
