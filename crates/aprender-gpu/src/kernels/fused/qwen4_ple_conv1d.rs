@@ -2,8 +2,8 @@
 
 use crate::kernels::gdn::emit_sigmoid_f32;
 use crate::kernels::Kernel;
-use crate::ptx::builder::{PtxArithmetic, PtxComparison, PtxControl, PtxMemory};
-use crate::ptx::{PtxKernel, PtxReg, PtxType};
+use crate::ptx::builder::{KernelBuilder, PtxArithmetic, PtxComparison, PtxControl, PtxMemory};
+use crate::ptx::{PtxKernel, PtxReg, PtxType, VirtualReg};
 
 /// Fused PLE signed-sqrt sigmoid gate-value: `gv[t, s, d] = sigmoid(signed_sqrt(dot(key, qry) / sqrt(h))) * val[t, d]`.
 #[rustfmt::skip]
@@ -19,6 +19,22 @@ impl Qwen4PleGateValKernel {
 }
 
 #[rustfmt::skip]
+fn emit_block_sum_256(ctx: &mut KernelBuilder<'_>, tid: VirtualReg, dot: VirtualReg) -> (VirtualReg, VirtualReg) {
+    let shfl_add = |c: &mut KernelBuilder<'_>, v: VirtualReg, off: u32| { let x = c.shfl_down_f32(v, off, 0xFFFF_FFFF); c.add_f32_inplace(v, x); };
+    shfl_add(ctx, dot, 16); shfl_add(ctx, dot, 8); shfl_add(ctx, dot, 4); shfl_add(ctx, dot, 2); shfl_add(ctx, dot, 1);
+    let (warp, lane, one) = (ctx.shr_u32_imm(tid, 5), ctx.and_u32_imm(tid, 31), ctx.mov_u32_imm(1));
+    let is_l0 = ctx.setp_lt_u32(lane, one); ctx.branch_if_not(is_l0, "skip_smem_st");
+    let sm_off = ctx.mul_u32(warp, 4); ctx.st_shared_f32(sm_off, dot);
+    ctx.label("skip_smem_st"); ctx.bar_sync(0);
+    let eight = ctx.mov_u32_imm(8); let in_8 = ctx.setp_lt_u32(tid, eight); let w_val = ctx.mov_f32_imm(0.0);
+    ctx.branch_if_not(in_8, "skip_smem_ld");
+    let tid_off = ctx.mul_u32(tid, 4); let ld_v = ctx.ld_shared_f32(tid_off); ctx.mov_f32_reg(w_val, ld_v);
+    ctx.label("skip_smem_ld");
+    shfl_add(ctx, w_val, 4); shfl_add(ctx, w_val, 2); shfl_add(ctx, w_val, 1);
+    (w_val, one)
+}
+
+#[rustfmt::skip]
 impl Kernel for Qwen4PleGateValKernel {
     fn name(&self) -> &str { "qwen4_ple_gate_val" }
     fn build_ptx(&self) -> PtxKernel {
@@ -28,48 +44,36 @@ impl Kernel for Qwen4PleGateValKernel {
             .param(PtxType::U64, "val_ptr").param(PtxType::U64, "gv_out_ptr").param(PtxType::U32, "seq_len")
             .shared_memory(32)
             .build(move |ctx| {
-                let s = ctx.special_reg(PtxReg::CtaIdX); let t = ctx.special_reg(PtxReg::CtaIdY); let tid = ctx.special_reg(PtxReg::TidX);
-                let c_r = ctx.mov_u32_imm(c); let seq_r = ctx.load_param_u32("seq_len");
+                let (s, t, tid) = (ctx.special_reg(PtxReg::CtaIdX), ctx.special_reg(PtxReg::CtaIdY), ctx.special_reg(PtxReg::TidX));
+                let (c_r, seq_r) = (ctx.mov_u32_imm(c), ctx.load_param_u32("seq_len"));
                 let s_oob = ctx.setp_ge_u32(s, c_r); ctx.branch_if(s_oob, "exit");
                 let t_oob = ctx.setp_ge_u32(t, seq_r); ctx.branch_if(t_oob, "exit");
-                let key_ptr = ctx.load_param_u64("key_ptr"); let qry_ptr = ctx.load_param_u64("qry_ptr");
-                let val_ptr = ctx.load_param_u64("val_ptr"); let out_ptr = ctx.load_param_u64("gv_out_ptr");
+                let (key_ptr, qry_ptr, val_ptr, out_ptr) = (ctx.load_param_u64("key_ptr"), ctx.load_param_u64("qry_ptr"), ctx.load_param_u64("val_ptr"), ctx.load_param_u64("gv_out_ptr"));
                 let h_r = ctx.mov_u32_imm(h);
                 let tc = ctx.mul_wide_u32_reg(t, c_r); let s64 = ctx.cvt_u64_u32(s); let grp = ctx.add_u64(tc, s64);
                 let base_el = ctx.mul_u64(grp, u64::from(h)); let base_b = ctx.mul_u64(base_el, 4);
                 let val_el = ctx.mul_wide_u32_reg(t, h_r); let val_b = ctx.mul_u64(val_el, 4);
-                let ks = ctx.add_u64(key_ptr, base_b); let qs = ctx.add_u64(qry_ptr, base_b);
-                let os = ctx.add_u64(out_ptr, base_b); let vs = ctx.add_u64(val_ptr, val_b);
-                let dot = ctx.mov_f32_imm(0.0); let j = ctx.add_u32(tid, 0);
+                let (ks, qs, os, vs) = (ctx.add_u64(key_ptr, base_b), ctx.add_u64(qry_ptr, base_b), ctx.add_u64(out_ptr, base_b), ctx.add_u64(val_ptr, val_b));
+                let (dot, j) = (ctx.mov_f32_imm(0.0), ctx.add_u32(tid, 0));
                 ctx.label("dot_loop");
                 let done = ctx.setp_ge_u32(j, h_r); ctx.branch_if(done, "dot_end");
-                let j4 = ctx.mul_wide_u32(j, 4); let ka = ctx.add_u64(ks, j4); let qa = ctx.add_u64(qs, j4);
-                let kv = ctx.ld_global_f32(ka); let qv = ctx.ld_global_f32(qa);
+                let j4 = ctx.mul_wide_u32(j, 4); let (ka, qa) = (ctx.add_u64(ks, j4), ctx.add_u64(qs, j4));
+                let (kv, qv) = (ctx.ld_global_f32(ka), ctx.ld_global_f32(qa));
                 ctx.fma_f32_inplace(dot, kv, qv); ctx.add_u32_inplace(j, 256); ctx.branch("dot_loop");
                 ctx.label("dot_end");
-                for off in [16u32, 8, 4, 2, 1] { let x = ctx.shfl_down_f32(dot, off, 0xFFFF_FFFF); ctx.add_f32_inplace(dot, x); }
-                let warp = ctx.shr_u32_imm(tid, 5); let lane = ctx.and_u32_imm(tid, 31); let one = ctx.mov_u32_imm(1);
-                let is_l0 = ctx.setp_lt_u32(lane, one); ctx.branch_if_not(is_l0, "skip_smem_st");
-                let sm_off = ctx.mul_u32(warp, 4); ctx.st_shared_f32(sm_off, dot);
-                ctx.label("skip_smem_st"); ctx.bar_sync(0);
-                let eight = ctx.mov_u32_imm(8); let in_8 = ctx.setp_lt_u32(tid, eight); let w_val = ctx.mov_f32_imm(0.0);
-                ctx.branch_if_not(in_8, "skip_smem_ld");
-                let tid_off = ctx.mul_u32(tid, 4); let ld_v = ctx.ld_shared_f32(tid_off); ctx.mov_f32_reg(w_val, ld_v);
-                ctx.label("skip_smem_ld");
-                for off in [4u32, 2, 1] { let x = ctx.shfl_down_f32(w_val, off, 0xFFFF_FFFF); ctx.add_f32_inplace(w_val, x); }
+                let (w_val, one) = emit_block_sum_256(ctx, tid, dot);
                 let is_t0 = ctx.setp_lt_u32(tid, one); ctx.branch_if_not(is_t0, "skip_bcast");
                 let inv_sc = ctx.mov_f32_imm(1.0 / (h as f32).sqrt()); let r = ctx.mul_f32(w_val, inv_sc);
                 let abs_r = ctx.abs_f32(r); let eps6 = ctx.mov_f32_imm(1e-6); let clamped = ctx.max_f32(abs_r, eps6);
                 let sq = ctx.sqrt_f32(clamped); let nsq = ctx.neg_f32(sq); let zf = ctx.mov_f32_imm(0.0);
                 let is_neg = ctx.setp_lt_f32(r, zf); let ssq = ctx.selp_f32(is_neg, nsq, sq);
                 let is_z = ctx.setp_eq_f32(r, zf); let arg = ctx.selp_f32(is_z, zf, ssq);
-                let g = emit_sigmoid_f32(ctx, arg);
-                let z0 = ctx.mov_u32_imm(0); ctx.st_shared_f32(z0, g);
+                let g = emit_sigmoid_f32(ctx, arg); let z0 = ctx.mov_u32_imm(0); ctx.st_shared_f32(z0, g);
                 ctx.label("skip_bcast"); ctx.bar_sync(0);
                 let z0b = ctx.mov_u32_imm(0); let gate = ctx.ld_shared_f32(z0b); let d = ctx.add_u32(tid, 0);
                 ctx.label("scale_loop");
                 let ddone = ctx.setp_ge_u32(d, h_r); ctx.branch_if(ddone, "exit");
-                let d4 = ctx.mul_wide_u32(d, 4); let va = ctx.add_u64(vs, d4); let oa = ctx.add_u64(os, d4);
+                let d4 = ctx.mul_wide_u32(d, 4); let (va, oa) = (ctx.add_u64(vs, d4), ctx.add_u64(os, d4));
                 let vv = ctx.ld_global_f32(va); let res = ctx.mul_f32(gate, vv); ctx.st_global_f32(oa, res);
                 ctx.add_u32_inplace(d, 256); ctx.branch("scale_loop");
                 ctx.label("exit"); ctx.ret();
@@ -99,16 +103,14 @@ impl Kernel for Qwen4PleDilatedConv1dKernel {
             .param(PtxType::U64, "hid_ptr").param(PtxType::U64, "gv_ptr")
             .param(PtxType::U64, "out_ptr").param(PtxType::U32, "seq_len")
             .build(move |ctx| {
-                let cta = ctx.special_reg(PtxReg::CtaIdX); let t = ctx.special_reg(PtxReg::CtaIdY); let tid = ctx.special_reg(PtxReg::TidX);
+                let (cta, t, tid) = (ctx.special_reg(PtxReg::CtaIdX), ctx.special_reg(PtxReg::CtaIdY), ctx.special_reg(PtxReg::TidX));
                 let base = ctx.mul_u32(cta, 256); let ci = ctx.add_u32_reg(base, tid);
-                let ch_r = ctx.mov_u32_imm(ch); let seq_r = ctx.load_param_u32("seq_len");
+                let (ch_r, seq_r) = (ctx.mov_u32_imm(ch), ctx.load_param_u32("seq_len"));
                 let ci_oob = ctx.setp_ge_u32(ci, ch_r); ctx.branch_if(ci_oob, "exit");
                 let t_oob = ctx.setp_ge_u32(t, seq_r); ctx.branch_if(t_oob, "exit");
-                let ext_ptr = ctx.load_param_u64("ext_ptr"); let cw_ptr = ctx.load_param_u64("conv_w_ptr");
-                let hid_ptr = ctx.load_param_u64("hid_ptr"); let gv_ptr = ctx.load_param_u64("gv_ptr"); let out_ptr = ctx.load_param_u64("out_ptr");
-                let ci64 = ctx.cvt_u64_u32(ci); let t64 = ctx.cvt_u64_u32(t);
-                let w_row = ctx.mul_wide_u32(ci, k); let k_r = ctx.mov_u32_imm(k);
-                let acc = ctx.mov_f32_imm(0.0); let j = ctx.mov_u32_imm(0);
+                let (ext_ptr, cw_ptr, hid_ptr, gv_ptr, out_ptr) = (ctx.load_param_u64("ext_ptr"), ctx.load_param_u64("conv_w_ptr"), ctx.load_param_u64("hid_ptr"), ctx.load_param_u64("gv_ptr"), ctx.load_param_u64("out_ptr"));
+                let (ci64, t64, w_row, k_r) = (ctx.cvt_u64_u32(ci), ctx.cvt_u64_u32(t), ctx.mul_wide_u32(ci, k), ctx.mov_u32_imm(k));
+                let (acc, j) = (ctx.mov_f32_imm(0.0), ctx.mov_u32_imm(0));
                 ctx.label("tap_loop");
                 let jdone = ctx.setp_ge_u32(j, k_r); ctx.branch_if(jdone, "tap_end");
                 let j_dil = ctx.mul_wide_u32(j, dil); let src_t = ctx.add_u64(t64, j_dil);
@@ -116,14 +118,13 @@ impl Kernel for Qwen4PleDilatedConv1dKernel {
                 let ext_b = ctx.mul_u64(ext_el, 4); let ext_a = ctx.add_u64(ext_ptr, ext_b);
                 let j64 = ctx.cvt_u64_u32(j); let w_el = ctx.add_u64(w_row, j64);
                 let w_b = ctx.mul_u64(w_el, 4); let w_a = ctx.add_u64(cw_ptr, w_b);
-                let xv = ctx.ld_global_f32(ext_a); let wv = ctx.ld_global_f32(w_a);
+                let (xv, wv) = (ctx.ld_global_f32(ext_a), ctx.ld_global_f32(w_a));
                 ctx.fma_f32_inplace(acc, wv, xv); ctx.add_u32_inplace(j, 1); ctx.branch("tap_loop");
                 ctx.label("tap_end");
                 let sig = emit_sigmoid_f32(ctx, acc); let silu = ctx.mul_f32(acc, sig);
-                let out_row = ctx.mul_wide_u32_reg(t, ch_r); let out_el = ctx.add_u64(out_row, ci64);
-                let out_b = ctx.mul_u64(out_el, 4);
-                let ha = ctx.add_u64(hid_ptr, out_b); let gva = ctx.add_u64(gv_ptr, out_b); let oa = ctx.add_u64(out_ptr, out_b);
-                let hv = ctx.ld_global_f32(ha); let gvv = ctx.ld_global_f32(gva);
+                let out_row = ctx.mul_wide_u32_reg(t, ch_r); let out_el = ctx.add_u64(out_row, ci64); let out_b = ctx.mul_u64(out_el, 4);
+                let (ha, gva, oa) = (ctx.add_u64(hid_ptr, out_b), ctx.add_u64(gv_ptr, out_b), ctx.add_u64(out_ptr, out_b));
+                let (hv, gvv) = (ctx.ld_global_f32(ha), ctx.ld_global_f32(gva));
                 let sum = ctx.add_f32(hv, gvv); let res = ctx.add_f32(sum, silu);
                 ctx.st_global_f32(oa, res);
                 ctx.label("exit"); ctx.ret();

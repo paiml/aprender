@@ -196,7 +196,7 @@ fusion_decisions:
     status: PLANNED
     description: Fused Qwen4 PLE dilated causal conv1d + SiLU + residual addition (and paired PLE gate-val kernel)
     kernels:
-      fused: Qwen4PleDilatedConv1dKernel (crates/aprender-gpu/src/kernels/fused/qwen4_ple_conv1d.rs:84)
+      fused: Qwen4PleDilatedConv1dKernel (crates/aprender-gpu/src/kernels/fused/qwen4_ple_conv1d.rs:85)
       replaces:
       - Dilated causal conv1d
       - SiLU activation
