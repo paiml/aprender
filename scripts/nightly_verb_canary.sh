@@ -24,7 +24,7 @@ esac
 case "$OUT_DIR" in ""|*..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; esac
 SCRATCH_ROOT="${CANARY_SCRATCH_ROOT:-${TMPDIR:-/var/tmp}}"
 case "$SCRATCH_ROOT" in ""|*..*) echo "ERROR: invalid scratch root" >&2; exit 2 ;; esac
-install -d "$OUT_DIR" "$SCRATCH_ROOT"
+install -d "$OUT_DIR" "$SCRATCH_ROOT"; rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256"
 SCRATCH_DIR="$(mktemp -d "$SCRATCH_ROOT/canary-${HOST}-XXXXXX")"
 [ -n "${CANARY_SCRATCH_TRACE:-}" ] && printf '%s\n' "$SCRATCH_DIR" > "$CANARY_SCRATCH_TRACE"
 trap 'safe_rmdir "${SCRATCH_DIR:-}"' EXIT

@@ -223,6 +223,8 @@ sha256sum -c "$OUT/canary-jetson.json.sha256" >/dev/null
 [ "$(wc -l < "$OUT/canary-jetson.json")" -eq 1 ] || { echo "receipt appended instead of overwritten" >&2; exit 1; }
 [ "$(wc -l < "$OUT/canary-jetson.json.sha256")" -eq 1 ] || { echo "sha256 appended instead of overwritten" >&2; exit 1; }
 sha256sum -c "$OUT/canary-jetson.json.sha256" >/dev/null
+assert_fail_rc 1 "fail-clears-stale-receipt" "VERB_FAILED: verb=run rc=1" env FAKE_VERB_RC=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+if [ -e "$OUT/canary-jetson.json" ] || [ -e "$OUT/canary-jetson.json.sha256" ]; then echo "stale PASS receipt survived FAIL run" >&2; exit 1; fi
 LOG1="$W/v1.log"
 SINGLE_OUT="$("${BE[@]}" FAKE_ARGV_LOG="$LOG1" FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/out1")"
 [ "$SINGLE_OUT" = "CANARY PASS [jetson] verbs_run=1 not_measured=0 sha=abcdef1" ] || { echo "bad single stdout '$SINGLE_OUT'" >&2; exit 1; }
