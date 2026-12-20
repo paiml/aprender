@@ -72,15 +72,19 @@
 mod generated_contracts;
 
 pub use presentar_core::*;
+#[cfg(feature = "full")]
 pub use presentar_layout as layout;
+#[cfg(feature = "full")]
 pub use presentar_widgets as widgets;
+#[cfg(feature = "full")]
 pub use presentar_yaml as yaml;
 
 pub mod browser;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "full"))]
 pub use browser::{App, Canvas2DRenderer};
 
+#[cfg(feature = "full")]
 pub use browser::{BrowserRouter, RouteMatch, RouteMatcher};
 
 // WebGPU types available when gpu feature is enabled
