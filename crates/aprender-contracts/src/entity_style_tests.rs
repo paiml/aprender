@@ -507,6 +507,22 @@ fn pv_ent_02_dir_mode_scratch_fails_and_contracts_root_single_file_allows_legacy
         "git repo crates/foo/contracts/alibi-slopes-v1.yaml must NOT be exempt: {:?}",
         rep_git_nested.findings
     );
+    // Two `contracts/` ancestors (`R/contracts/contracts/alibi-slopes-v1.yaml`): nearest ancestor is
+    // `R/contracts/contracts != R/contracts`, so MUST emit PV-ENT-002 (kills `.find -> .last` mutant)
+    let double_c = git_root_c.join("contracts");
+    std::fs::create_dir_all(&double_c).unwrap();
+    let double_legacy = double_c.join("alibi-slopes-v1.yaml");
+    std::fs::write(&double_legacy, k).unwrap();
+    let rep_double =
+        crate::lint::run_lint(&crate::lint::LintConfig::new(&double_legacy, None, 0.0));
+    assert!(
+        rep_double
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "PV-ENT-002"),
+        "R/contracts/contracts/alibi-slopes-v1.yaml must NOT be exempt: {:?}",
+        rep_double.findings
+    );
     // Git checkout living under an ancestor named `docs/` or `crates/` MUST still exempt its root `contracts/`
     // (kills replacing the `(Some(cr), Some(rr))` arm with the no-.git `crates|docs` fallback)
     for outer in ["docs", "crates"] {
