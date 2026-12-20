@@ -309,6 +309,7 @@ impl Parse for KeyArgs {
 }
 
 mod assert_mode;
+mod effects_attr;
 mod must_contract_check;
 mod trusted_attr;
 use assert_mode::{emit_assert_stmt, parse_assert_mode};
@@ -628,6 +629,18 @@ pub fn must_contract(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn trusted(attr: TokenStream, item: TokenStream) -> TokenStream {
     trusted_attr::expand_trusted(attr.into(), item.into()).into()
+}
+
+/// Mark a synchronous, safe function as total (terminating, non-panicking boundary) (`PV-ENT-06b`).
+#[proc_macro_attribute]
+pub fn total(attr: TokenStream, item: TokenStream) -> TokenStream {
+    effects_attr::expand_total(attr.into(), item.into()).into()
+}
+
+/// Declare the compile-time effect set (`pure`, `alloc`, `io`, `gpu_launch`, `ffi`) (`PV-ENT-06b`).
+#[proc_macro_attribute]
+pub fn effects(attr: TokenStream, item: TokenStream) -> TokenStream {
+    effects_attr::expand_effects(attr.into(), item.into()).into()
 }
 
 /// Generate the env var key from contract name and equation name.

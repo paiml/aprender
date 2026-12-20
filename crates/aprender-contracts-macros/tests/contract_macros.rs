@@ -788,3 +788,114 @@ fn test_trusted_proc_macro_end_to_end_via_rustc() {
     let _ = std::fs::remove_file(&src);
     let _ = std::fs::remove_file(&out_lib);
 }
+
+#[test]
+fn test_pv_ent_06b_total_and_effects_compile_pass_and_fail_under_rustc() {
+    let exe = std::env::current_exe().expect("test binary path");
+    let deps_dir = exe.parent().expect("deps dir");
+    let dylib = std::fs::read_dir(deps_dir)
+        .expect("read deps dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n.starts_with("libprovable_contracts_macros-")
+                    && (n.ends_with(".so") || n.ends_with(".dylib"))
+            })
+        })
+        .expect("proc-macro dylib in target/debug/deps");
+    let tmp = std::env::temp_dir();
+    let pid = std::process::id();
+    let src = tmp.join(format!("pv_ent_06b_effects_{pid}.rs"));
+    let out_lib = tmp.join(format!("libpv_ent_06b_effects_{pid}.rlib"));
+    let compile = |code: &str| {
+        std::fs::write(&src, code).expect("write probe");
+        std::process::Command::new("rustc")
+            .args([
+                "--edition",
+                "2021",
+                "--crate-type",
+                "lib",
+                "-D",
+                "warnings",
+                "-L",
+            ])
+            .arg(format!("dependency={}", deps_dir.display()))
+            .arg("--extern")
+            .arg(format!("provable_contracts_macros={}", dylib.display()))
+            .arg("-o")
+            .arg(&out_lib)
+            .arg(&src)
+            .output()
+            .expect("invoke rustc")
+    };
+
+    let ok = compile(
+        "#[provable_contracts_macros::total]\n\
+         #[provable_contracts_macros::effects(pure)]\n\
+         pub fn add(a: i32, b: i32) -> i32 { a.wrapping_add(b) }\n\
+         #[provable_contracts_macros::effects(pure)]\n\
+         #[provable_contracts_macros::total]\n\
+         pub fn sub(a: i32, b: i32) -> i32 { a.wrapping_sub(b) }\n\
+         #[provable_contracts_macros::effects(alloc, io, gpu_launch, ffi)]\n\
+         pub fn impure() {}\n",
+    );
+    assert!(
+        ok.status.success(),
+        "valid #[total]/#[effects] must compile -D warnings: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    for (label, code, needle) in [
+        (
+            "total with args",
+            "#[provable_contracts_macros::total(x)]\npub fn f() {}\n",
+            "#[total] takes no arguments",
+        ),
+        (
+            "total async",
+            "#[provable_contracts_macros::total]\npub async fn f() {}\n",
+            "cannot be applied to async fn",
+        ),
+        (
+            "total unsafe",
+            "#[provable_contracts_macros::total]\npub unsafe fn f() {}\n",
+            "cannot be applied to unsafe fn",
+        ),
+        (
+            "total + io",
+            "#[provable_contracts_macros::total]\n#[provable_contracts_macros::effects(io)]\npub fn f() {}\n",
+            "cannot declare non-pure",
+        ),
+        (
+            "io + total",
+            "#[provable_contracts_macros::effects(io)]\n#[provable_contracts_macros::total]\npub fn f() {}\n",
+            "cannot declare non-pure",
+        ),
+        (
+            "empty effects",
+            "#[provable_contracts_macros::effects()]\npub fn f() {}\n",
+            "at least one effect",
+        ),
+        (
+            "pure + alloc",
+            "#[provable_contracts_macros::effects(pure, alloc)]\npub fn f() {}\n",
+            "cannot combine `pure` with impure",
+        ),
+        (
+            "unknown effect",
+            "#[provable_contracts_macros::effects(net)]\npub fn f() {}\n",
+            "unknown #[effects] entry `net`",
+        ),
+    ] {
+        let res = compile(code);
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        assert!(
+            !res.status.success() && stderr.contains(needle),
+            "{label} must fail compile containing `{needle}`, got: {stderr}"
+        );
+    }
+
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_file(&out_lib);
+}

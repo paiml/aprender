@@ -106,12 +106,15 @@ fn has_forbidden_whitespace_or_control(content: &str) -> bool {
     lone_cr || content.chars().any(|c| (!matches!(c, '\n' | '\r' | '\t' | ' ') && (c.is_control() || c.is_whitespace())) || matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'))
 }
 
+#[provable_contracts_macros::total]
+#[provable_contracts_macros::effects(pure)]
 #[rustfmt::skip]
 fn is_known_instruction(instr: &str) -> bool {
     matches!(instr, "RUN" | "COPY" | "ADD" | "ENV" | "ARG" | "WORKDIR" | "EXPOSE" | "VOLUME" | "LABEL" | "CMD" | "ENTRYPOINT" | "HEALTHCHECK" | "SHELL" | "STOPSIGNAL" | "MAINTAINER")
 }
 
 /// Statically verify `Dockerfile` base-image `@sha256` pinning and final non-root `USER`.
+#[provable_contracts_macros::effects(alloc)]
 #[must_use]
 pub fn verify_dockerfile(content: &str) -> DockerfileReport {
     let (mut violations, mut stages) = (Vec::new(), HashSet::new());
