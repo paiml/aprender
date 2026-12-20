@@ -255,12 +255,28 @@ pub fn draw_hud_labels_3d(
             continue;
         }
         placed.push((lx, ly, box_w, box_h));
+        // Solid obsidian backing first so additive WebGPU/WebGL2 sphere glow never washes out text
+        ctx.set_fill_style_str("rgba(10, 10, 10, 0.96)");
+        ctx.fill_rect(
+            f64::from(lx),
+            f64::from(ly),
+            f64::from(box_w),
+            f64::from(box_h),
+        );
         ctx.set_fill_style_str(lbl.bg_css);
         ctx.fill_rect(
             f64::from(lx),
             f64::from(ly),
             f64::from(box_w),
             f64::from(box_h),
+        );
+        ctx.set_stroke_style_str(lbl.fg_css);
+        ctx.set_line_width(1.0);
+        ctx.stroke_rect(
+            f64::from(lx) + 0.5,
+            f64::from(ly) + 0.5,
+            f64::from(box_w) - 1.0,
+            f64::from(box_h) - 1.0,
         );
         ctx.set_fill_style_str(lbl.fg_css);
         let _ = ctx.fill_text_with_max_width(
