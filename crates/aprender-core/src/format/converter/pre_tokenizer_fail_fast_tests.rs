@@ -63,11 +63,47 @@ fn f_ccg_101d_smollm_override_and_refusal() {
         ("starcoder1", "starcoder"),
         ("starcoder2", "starcoder"),
         ("llama", "default"),
+        ("llama3", "default"),
         ("mistral", "default"),
+        ("phi2", "default"),
+        ("phi", "default"),
+        ("phi3", "default"),
+        ("phi4", "default"),
         ("gemma", "default"),
         ("gemma2", "default"),
+        ("gemma3", "default"),
+        ("bert", "default"),
+        ("t5", "default"),
+        ("encoder-decoder", "default"),
+        ("whisper", "default"),
+        ("mamba", "default"),
+        ("falcon_h1", "default"),
+        ("falcon-h1", "default"),
+        ("openelm", "default"),
+        ("moonshine", "default"),
+        ("rwkv7", "default"),
+        ("rwkv", "default"),
+        ("falcon_7b", "default"),
+        ("falcon-7b", "default"),
+        ("falcon7b", "default"),
+        ("falcon_40b", "default"),
+        ("falcon-40b", "default"),
+        ("falcon40b", "default"),
         ("falcon", "default"),
         ("stablelm", "default"),
+        ("stable-lm", "default"),
+        ("stable_lm", "default"),
+        ("yi", "default"),
+        ("yi-coder", "default"),
+        ("internlm2", "default"),
+        ("internlm", "default"),
+        ("internlm2.5", "default"),
+        ("smollm", "default"),
+        ("smollm2", "default"),
+        ("olmo", "default"),
+        ("olmo2", "default"),
+        ("granite", "default"),
+        ("granite-code", "default"),
         ("bloom", "default"),
         ("command-r", "default"),
     ];
@@ -175,6 +211,10 @@ fn f_ccg_101d_export_paths_share_model_type_and_hf_normalization() {
     };
     let cfg_mixtral = resolve_gguf_config(Some(&mixtral_mt), Some(&inferred_llama));
     assert_eq!(cfg_mixtral.arch, "mixtral");
+    // Empty model_type in AprV2Metadata::default() must fall through to inferred ("llama")
+    // (kills dropping `mt.is_empty()` in export.rs::resolve_architecture)
+    let cfg_empty_mt = resolve_gguf_config(Some(&AprV2Metadata::default()), Some(&inferred_llama));
+    assert_eq!(cfg_empty_mt.arch, "llama");
     let err_mixtral = resolve_pre_tokenizer_type(&cfg_mixtral.arch, "")
         .expect_err("unregistered model_type mixtral must fail closed");
     assert_eq!(
