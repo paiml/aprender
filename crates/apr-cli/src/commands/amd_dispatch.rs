@@ -76,9 +76,11 @@ pub fn select_amd_dispatch_from_registry(gcn_arch: &str, reg: &BackendRegistry, 
 /// architecture from the Ready HIP registry entry's `compute_class` (fail-closed exit 14 if absent).
 #[rustfmt::skip]
 pub fn check_rocm_backend(gcn_arch_override: Option<&str>, reg: std::result::Result<&BackendRegistry, String>) -> Result<AmdDispatchRoute> {
+    let explicit = gcn_arch_override.filter(|s| !s.is_empty());
+    if let Some(a) = explicit { let _ = AmdArch::from_gcn_arch(a)?; }
     let r = reg.map_err(|e| CliError::BackendUnavailable(format!("backend registry unavailable: {e}")))?;
     let derived = r.entries.iter().find(|e| e.kind == BackendKind::Hip && matches!(e.status, Status::Ready)).and_then(|e| e.compute_class.as_deref());
-    let arch = match gcn_arch_override.filter(|s| !s.is_empty()).or(derived) {
+    let arch = match explicit.or(derived) {
         Some(a) => a,
         None => return Err(CliError::BackendUnavailable("explicit ROCm/HIP requested, but no Ready HIP backend with gcnArchName is available".into())),
     };

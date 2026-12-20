@@ -242,17 +242,38 @@ fn check_run_backend_wires_case_insensitive_rocm_and_hip_fail_closed() {
     let both_ready = reg_with_entries(true, true);
 
     // Setting APR_AMD_GCN_ARCH to a path-traversal string proves both check_run_backend_with_registry
-    // AND production check_run_backend delegate cleanly and read the env var (exiting 4 InvalidInput,
-    // independent of whether the host has a Ready HIP device; kills body->Ok(()) and reg->Err(..) mutants).
+    // AND production check_run_backend delegate cleanly and read the env var (exiting 4 InvalidInput
+    // even if the host has Ready HIP OR a broken APR_REGISTRY_FIXTURE).
     std::env::set_var("APR_AMD_GCN_ARCH", "gfx9/../evil");
     let env_err = crate::check_run_backend_with_registry(Some("rocm"), Ok(&radv_only))
         .expect_err("malformed APR_AMD_GCN_ARCH must fail with exit 4");
     assert_eq!(env_err.exit_code_value(), 4);
+    let env_reg_err = crate::check_run_backend_with_registry(Some("rocm"), Err("bad".into()))
+        .expect_err("malformed APR_AMD_GCN_ARCH must fail with exit 4 even if registry errs");
+    assert_eq!(env_reg_err.exit_code_value(), 4);
     let prod_err = crate::check_run_backend(Some("rocm"))
-        .expect_err("production check_run_backend must delegate with live registry");
+        .expect_err("production check_run_backend must delegate cleanly");
     assert_eq!(prod_err.exit_code_value(), 4);
     std::env::remove_var("APR_AMD_GCN_ARCH");
     assert!(crate::check_run_backend(Some("cpu")).is_ok());
+
+    // Assert resolve_run_backend_banner return strings (kills b != "cpu" -> == / true / false / delete eprintln).
+    assert_eq!(
+        crate::resolve_run_backend_banner(Some("wgpu"), Ok(&radv_only)).expect("wgpu banner"),
+        Some("Backend override: wgpu".to_string())
+    );
+    assert_eq!(
+        crate::resolve_run_backend_banner(Some("cpu"), Ok(&radv_only)).expect("cpu banner"),
+        None
+    );
+    assert_eq!(
+        crate::resolve_run_backend_banner(None, Ok(&radv_only)).expect("none banner"),
+        None
+    );
+    let rocm_banner = crate::resolve_run_backend_banner(Some("rocm"), Ok(&both_ready))
+        .expect("rocm banner")
+        .expect("rocm must produce banner");
+    assert!(rocm_banner.starts_with("Backend override: rocm (RocmHipNative"));
 
     // Injected registry with HIP unavailable: all case variants of rocm/hip fail closed with exit 14,
     // independent of the host's real hardware or APR_REGISTRY_FIXTURE.

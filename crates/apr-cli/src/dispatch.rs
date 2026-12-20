@@ -295,19 +295,26 @@ pub(crate) fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
     )
 }
 
+#[rustfmt::skip]
+pub(crate) fn resolve_run_backend_banner(backend: Option<&str>, reg: std::result::Result<&trueno::registry::BackendRegistry, String>) -> Result<Option<String>, CliError> {
+    let Some(b) = backend else { return Ok(None); };
+    if b.eq_ignore_ascii_case("rocm") || b.eq_ignore_ascii_case("hip") {
+        let arch_env = std::env::var("APR_AMD_GCN_ARCH").ok();
+        let route = crate::commands::amd_dispatch::check_rocm_backend(arch_env.as_deref(), reg)?;
+        Ok(Some(format!("Backend override: {b} ({route:?})")))
+    } else if b != "cpu" {
+        Ok(Some(format!("Backend override: {b}")))
+    } else {
+        Ok(None)
+    }
+}
+
 pub(crate) fn check_run_backend_with_registry(
     backend: Option<&str>,
     reg: std::result::Result<&trueno::registry::BackendRegistry, String>,
 ) -> Result<(), CliError> {
-    if let Some(b) = backend {
-        if b.eq_ignore_ascii_case("rocm") || b.eq_ignore_ascii_case("hip") {
-            let arch_env = std::env::var("APR_AMD_GCN_ARCH").ok();
-            let route =
-                crate::commands::amd_dispatch::check_rocm_backend(arch_env.as_deref(), reg)?;
-            eprintln!("Backend override: {b} ({route:?})");
-        } else if b != "cpu" {
-            eprintln!("Backend override: {b}");
-        }
+    if let Some(banner) = resolve_run_backend_banner(backend, reg)? {
+        eprintln!("{banner}");
     }
     // FALSIFY-BACKEND-CUDA-HONESTY-001: refuse `--backend cuda` on a build
     // that has no CUDA compiled in, instead of silently serving wgpu/CPU.
