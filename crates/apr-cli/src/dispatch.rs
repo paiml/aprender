@@ -291,9 +291,9 @@ fn run_accelerator_forced(gpu: bool, no_gpu: bool, backend: Option<&str>) -> boo
 pub(crate) fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
     if let Some(b) = backend {
         if b.eq_ignore_ascii_case("rocm") || b.eq_ignore_ascii_case("hip") {
-            let arch = std::env::var("APR_AMD_GCN_ARCH").unwrap_or_else(|_| "gfx1102".to_string());
+            let arch_env = std::env::var("APR_AMD_GCN_ARCH").ok();
             let route = crate::commands::amd_dispatch::check_rocm_backend(
-                &arch,
+                arch_env.as_deref(),
                 crate::registry::current().map_err(|e| e.to_string()),
             )?;
             eprintln!("Backend override: {b} ({route:?})");

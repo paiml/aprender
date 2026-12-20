@@ -129,23 +129,43 @@ fn amd_arch_table_and_registry_dispatch_cover_all_arms_and_fail_closed() {
     assert_eq!(none_err.exit_code_value(), 14);
 
     // Registry error propagates as exit 14.
-    let reg_err = check_rocm_backend("gfx1102", Err("bad registry".into()))
+    let reg_err = check_rocm_backend(Some("gfx1102"), Err("bad registry".into()))
         .expect_err("registry error must fail closed with exit 14");
     assert_eq!(reg_err.exit_code_value(), 14);
 
     // check_rocm_backend with Ok(&radv_only) (HIP unavailable, WGPU Ready) MUST fail closed exit 14
     // (kills `explicit_rocm: true -> false` mutant in check_rocm_backend).
-    let rocm_no_hip = check_rocm_backend("gfx1010", Ok(&radv_only))
+    let rocm_no_hip = check_rocm_backend(Some("gfx1010"), Ok(&radv_only))
         .expect_err("check_rocm_backend must never silently downgrade to RADV Vulkan");
     assert_eq!(rocm_no_hip.exit_code_value(), 14);
     assert_eq!(
-        check_rocm_backend("gfx1102", Ok(&both_ready)).expect("check_rocm_backend with Ready HIP"),
+        check_rocm_backend(Some("gfx1102"), Ok(&both_ready))
+            .expect("check_rocm_backend with Ready HIP"),
         AmdDispatchRoute::RocmHipNative {
             arch: AmdArch::Rdna3Gfx11,
             wavefront_size: 32,
             device_name: "RX 7700S".into(),
         }
     );
+
+    // Env unset (None): derives arch from Ready HIP entry's compute_class (CDNA gfx942 -> Wave64).
+    let mut gfx942_reg = both_ready.clone();
+    gfx942_reg.entries[0].compute_class = Some("gfx942".into());
+    gfx942_reg.entries[0].device_name = "MI300X".into();
+    assert_eq!(
+        check_rocm_backend(None, Ok(&gfx942_reg)).expect("derive gfx942 from registry"),
+        AmdDispatchRoute::RocmHipNative {
+            arch: AmdArch::CdnaWave64,
+            wavefront_size: 64,
+            device_name: "MI300X".into(),
+        }
+    );
+    // Env unset + Ready HIP entry missing compute_class -> fail closed exit 14.
+    let mut missing_cc = both_ready.clone();
+    missing_cc.entries[0].compute_class = None;
+    let cc_err = check_rocm_backend(None, Ok(&missing_cc))
+        .expect_err("missing compute_class with env unset must fail closed exit 14");
+    assert_eq!(cc_err.exit_code_value(), 14);
 
     // Two Ready HIP / two Ready WGPU entries: first entry wins (kills `.find -> .last`).
     let mut two_hip = both_ready.clone();
