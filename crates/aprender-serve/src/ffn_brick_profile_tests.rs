@@ -231,17 +231,17 @@ fn disabled_profiling_skips_start_and_stop_and_errors_do_not_record_samples() {
 }
 
 #[test]
-fn post_layer_stream_sync_runs_only_on_blackwell_and_propagates_errors() {
-    assert_eq!(BLACKWELL_MIN_CC, 120);
+fn post_layer_stream_sync_runs_only_on_blackwell_or_unknown_cc_and_propagates_errors() {
+    assert_eq!(BLACKWELL_MIN_CC, 100);
 
-    // Pre-Blackwell GPUs (Ampere, Ada sm_89, Hopper sm_90, boundary 119): 0 sync calls.
-    for cc in [0, 75, 80, 86, 89, 90, 119] {
+    // Pre-Blackwell GPUs (Ampere, Ada sm_89, Hopper sm_90, boundary 99): 0 sync calls.
+    for cc in [0, 70, 75, 80, 86, 89, 90, 99] {
         assert!(
-            !needs_post_layer_stream_sync(cc),
+            !needs_post_layer_stream_sync(Some(cc)),
             "cc={cc} must not stall with post-layer sync"
         );
         let mut called = 0usize;
-        run_post_layer_stream_sync(cc, || -> Result<(), &'static str> {
+        run_post_layer_stream_sync(Some(cc), || -> Result<(), &'static str> {
             called += 1;
             Err("must not be invoked on pre-Blackwell")
         })
@@ -249,22 +249,54 @@ fn post_layer_stream_sync_runs_only_on_blackwell_and_propagates_errors() {
         assert_eq!(called, 0, "cc={cc} must invoke sync_fn 0 times");
     }
 
-    // Blackwell boundary (120) and GB10 (121): exactly 1 sync call, propagating errors.
-    for cc in [120, 121] {
+    // Fail-closed: unreadable CC (None) AND datacenter/consumer Blackwell (100, 101, 103, 120, 121)
+    // MUST invoke sync_fn once and propagate errors.
+    for detected_cc in [None, Some(100), Some(101), Some(103), Some(120), Some(121)] {
         assert!(
-            needs_post_layer_stream_sync(cc),
-            "cc={cc} must keep GH-559 post-layer sync"
+            needs_post_layer_stream_sync(detected_cc),
+            "detected_cc={detected_cc:?} must keep GH-559 post-layer sync"
         );
         let mut called = 0usize;
-        run_post_layer_stream_sync(cc, || -> Result<(), &'static str> {
+        run_post_layer_stream_sync(detected_cc, || -> Result<(), &'static str> {
             called += 1;
             Ok(())
         })
-        .expect("Blackwell sync Ok");
-        assert_eq!(called, 1, "cc={cc} must invoke sync_fn once");
+        .expect("Blackwell/unknown sync Ok");
+        assert_eq!(
+            called, 1,
+            "detected_cc={detected_cc:?} must invoke sync_fn once"
+        );
 
-        let err = run_post_layer_stream_sync(cc, || Err("cuda sync failed"))
-            .expect_err("Blackwell sync error must propagate");
+        let err = run_post_layer_stream_sync(detected_cc, || Err("cuda sync failed"))
+            .expect_err("Blackwell/unknown sync error must propagate");
         assert_eq!(err, "cuda sync failed");
     }
+}
+
+#[test]
+fn indexed_ffn_call_site_uses_detected_cc_post_layer_sync() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ffn_src =
+        std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layers/indexed_ffn.rs"))
+            .expect("read indexed_ffn.rs");
+    assert!(
+        ffn_src.contains("run_post_layer_stream_sync(self.gpu_profile.detected_cc,"),
+        "indexed_ffn.rs must pass self.gpu_profile.detected_cc into run_post_layer_stream_sync"
+    );
+    assert!(
+        !ffn_src
+            .lines()
+            .any(|l| l.trim() == "self.stream.synchronize()?;"),
+        "indexed_ffn.rs must not contain an unconditional self.stream.synchronize()?;"
+    );
+
+    let profile_src = std::fs::read_to_string(manifest_dir.join("src/cuda/gpu_profile.rs"))
+        .expect("read gpu_profile.rs");
+    assert!(
+        profile_src.contains("let raw_cc = context.compute_capability().ok();")
+            && profile_src.contains(
+                "let detected_cc = raw_cc.map(|(maj, min)| maj as u32 * 10 + min as u32);"
+            ),
+        "gpu_profile.rs must derive detected_cc directly from context.compute_capability().ok()"
+    );
 }

@@ -97,6 +97,10 @@ pub struct GpuProfile {
     /// Numeric compute capability (major*10 + minor, e.g. 89 for sm_89).
     /// Used for numeric comparisons instead of string lexicographic (avoids sm_100 bug).
     pub cc: u32,
+    /// `Some(cc)` when `context.compute_capability()` succeeded, `None` when the query failed
+    /// (lets safety-critical gates fail closed instead of inheriting the `(7, 0)` fallback).
+    #[serde(skip)]
+    pub(crate) detected_cc: Option<u32>,
 }
 
 impl GpuProfile {
@@ -107,7 +111,9 @@ impl GpuProfile {
     /// but production deployments need zero env vars.
     pub fn detect(context: &CudaContext) -> Self {
         contract_pre_target_parity!();
-        let (major, minor) = context.compute_capability().unwrap_or((7, 0));
+        let raw_cc = context.compute_capability().ok();
+        let detected_cc = raw_cc.map(|(maj, min)| maj as u32 * 10 + min as u32);
+        let (major, minor) = raw_cc.unwrap_or((7, 0));
         // GH-480: PTX source `.target` must use a version that PTX 8.0 supports (max sm_90).
         // The CUDA JIT compiler (`CU_JIT_TARGET` in module.rs) receives the REAL
         // compute capability (e.g. 121 for Blackwell) so it compiles natively.
@@ -155,6 +161,7 @@ impl GpuProfile {
             w4a16_interleaved,
             sm_target,
             cc,
+            detected_cc,
         }
     }
 
@@ -948,6 +955,7 @@ mod pp_llama_report_serialisation_tests {
             w4a16_interleaved: false,
             sm_target: "sm_89".to_string(),
             cc: 89,
+            detected_cc: Some(89),
         }
     }
 
@@ -1230,6 +1238,7 @@ mod pmat3477_fp8_qk_norm_tests {
             w4a16_interleaved: false,
             sm_target: "sm_89".to_string(),
             cc: 89,
+            detected_cc: Some(89),
         }
     }
 

@@ -117,8 +117,8 @@ impl CudaExecutor {
             self.stop_brick_timer(timer_res2, 1);
         }
 
-        // GH-559 / Refs #9388: Blackwell (cc>=120) needs post-layer sync; sm_89 skips 28x/tok stall.
-        crate::ffn_brick_profile::run_post_layer_stream_sync(self.gpu_profile.cc, || {
+        // GH-559 / Refs #9388: Blackwell (cc>=100) or unreadable CC keeps sync; sm_80..sm_90 skips.
+        crate::ffn_brick_profile::run_post_layer_stream_sync(self.gpu_profile.detected_cc, || {
             self.stream.synchronize()
         })?;
 

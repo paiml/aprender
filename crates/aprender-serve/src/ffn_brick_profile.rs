@@ -81,24 +81,31 @@ pub(crate) fn run_ffn_gate_up_swiglu_profiled<C, E>(
 }
 
 /// Minimum compute capability requiring the GH-559 post-layer `stream.synchronize()`
-/// workaround (Blackwell `sm_120`/`sm_121`). Pre-Blackwell GPUs (Ada `sm_89`, Hopper `sm_90`,
-/// Ampere `sm_80`/`sm_86`) enforce same-stream ordering without stalling 28×/token.
-pub(crate) const BLACKWELL_MIN_CC: u32 = 120;
+/// workaround (datacenter Blackwell `sm_100`/`sm_101`/`sm_103` and consumer Blackwell
+/// `sm_120`/`sm_121`). Pre-Blackwell GPUs (Ampere `sm_80`/`sm_86`, Ada `sm_89`,
+/// Hopper `sm_90`) enforce same-stream ordering without stalling 28×/token.
+pub(crate) const BLACKWELL_MIN_CC: u32 = 100;
 
-/// Returns true iff `cc` requires the GH-559 post-layer stream sync.
+/// Returns true iff `detected_cc` requires the GH-559 post-layer stream sync.
+///
+/// Fails closed: `None` (unreadable compute capability) ALWAYS keeps the sync.
 #[inline]
 #[must_use]
-pub(crate) const fn needs_post_layer_stream_sync(cc: u32) -> bool {
-    cc >= BLACKWELL_MIN_CC
+pub(crate) const fn needs_post_layer_stream_sync(detected_cc: Option<u32>) -> bool {
+    match detected_cc {
+        Some(cc) => cc >= BLACKWELL_MIN_CC,
+        None => true,
+    }
 }
 
-/// Run `sync_fn` only on Blackwell (`cc >= 120`), avoiding 28×/token CPU-GPU stalls on `sm_89`.
+/// Run `sync_fn` on Blackwell (`Some(cc)` with `cc >= 100`) or when CC is unreadable (`None`),
+/// avoiding 28×/token CPU-GPU stalls on pre-Blackwell GPUs (`sm_80`..`sm_90`).
 #[inline]
 pub(crate) fn run_post_layer_stream_sync<E>(
-    cc: u32,
+    detected_cc: Option<u32>,
     sync_fn: impl FnOnce() -> Result<(), E>,
 ) -> Result<(), E> {
-    if needs_post_layer_stream_sync(cc) {
+    if needs_post_layer_stream_sync(detected_cc) {
         sync_fn()?;
     }
     Ok(())
