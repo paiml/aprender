@@ -560,3 +560,75 @@ fn test_requires_debug_mode_escapes_braces() {
     assert_eq!(pos(2), 2);
     let _ = pos(0);
 }
+
+#[test]
+fn test_must_contract_strict_proc_macro_end_to_end_via_rustc() {
+    use std::process::Command;
+
+    let exe = std::env::current_exe().expect("current_exe");
+    let deps_dir = exe.parent().expect("deps dir");
+    let dylib = std::fs::read_dir(deps_dir)
+        .expect("read deps dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+            name.contains("provable_contracts_macros") && matches!(ext, "so" | "dylib" | "dll")
+        })
+        .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+        .expect("compiled proc-macro dylib in deps/");
+
+    let pid = std::process::id();
+    let src = std::env::temp_dir().join(format!("pv_ent_05b_must_contract_{pid}.rs"));
+    let out_lib = std::env::temp_dir().join(format!("libpv_ent_05b_must_contract_{pid}.rlib"));
+    std::fs::write(
+        &src,
+        "#[provable_contracts_macros::must_contract(module = \"pvent05b\", strict)]\n\
+         pub fn checked_fn() -> i32 { 42 }\n",
+    )
+    .expect("write fixture");
+
+    let run_rustc = |envs: &[(&str, &str)]| {
+        let mut cmd = Command::new(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into()));
+        cmd.args(["--edition=2021", "--crate-type=lib", "--extern"])
+            .arg(format!("provable_contracts_macros={}", dylib.display()))
+            .arg("-o")
+            .arg(&out_lib)
+            .arg(&src)
+            .env_remove("CONTRACT_PVENT05B_CHECKED_FN")
+            .env_remove("CONTRACT_OTHER_CHECKED_FN");
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        cmd.output().expect("spawn rustc")
+    };
+
+    // 1. Unbound under strict -> MUST fail compile with exact error (kills dropping attr.into() or returning item).
+    let unbound = run_rustc(&[]);
+    let err_u = String::from_utf8_lossy(&unbound.stderr);
+    assert!(
+        !unbound.status.success()
+            && err_u.contains("has no contract binding")
+            && err_u.contains("pvent05b"),
+        "unbound strict must fail compile: {err_u}"
+    );
+
+    // 2. Wrong module CONTRACT_OTHER_CHECKED_FN -> MUST fail compile (kills cross-module collision).
+    let wrong = run_rustc(&[("CONTRACT_OTHER_CHECKED_FN", "1")]);
+    assert!(
+        !wrong.status.success(),
+        "wrong-module env must still fail strict compile"
+    );
+
+    // 3. Exact CONTRACT_PVENT05B_CHECKED_FN=1 -> MUST compile cleanly (kills dropping std::env::vars() collection).
+    let bound = run_rustc(&[("CONTRACT_PVENT05B_CHECKED_FN", "1")]);
+    let err_b = String::from_utf8_lossy(&bound.stderr);
+    assert!(
+        bound.status.success(),
+        "bound strict must compile cleanly: {err_b}"
+    );
+
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_file(&out_lib);
+}
