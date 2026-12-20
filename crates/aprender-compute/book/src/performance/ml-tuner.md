@@ -244,21 +244,7 @@ for (idx, name, importance) in pretrained::FEATURE_IMPORTANCE.iter().take(5) {
 
 ### MLT-11: First-Run Calibration
 
-Calibrate to local hardware (requires `hardware-detect` feature):
-
-```rust
-use trueno::tuner::BrickTuner;
-
-let mut tuner = BrickTuner::with_pretrained();
-
-#[cfg(feature = "hardware-detect")]
-{
-    let result = tuner.calibrate()?;
-    println!("Calibrated to: {}", result.hardware_id);
-    println!("Local MAPE: {:.1}%", result.local_mape * 100.0);
-    println!("Improvement: {:.1}%", result.improvement_pct);
-}
-```
+Synthetic first-run calibration (`BrickTuner::calibrate()`) is **disabled** (Fable52 Gate `F-DS-05`) and returns `Err(TunerError::TrainingFailed("Synthetic calibration is disabled (F-DS-05): collect real BrickProfiler observations"))`. Collect real `BrickProfiler` observations via `TunerDataCollector` instead of fabricating synthetic calibration samples.
 
 ### MLT-12: Online Learning
 
