@@ -53,6 +53,10 @@ impl Frame {
     }
 }
 
+/// Frame-tick message produced when `Mounted::set_animating(true)` is active.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameTick(pub f64);
+
 /// A widget tree mounted on a surface of a known size.
 pub struct Mounted {
     root: Box<dyn Widget>,
@@ -180,8 +184,15 @@ impl Mounted {
     }
 
     /// Repaint on every tick (a waveform, a video overlay) or only when dirty.
+    /// Enabling animation installs a default `AnimationFrame` `FrameTick` subscription
+    /// when none is set; disabling clears active subscriptions.
     pub fn set_animating(&mut self, animating: bool) {
         self.animating = animating;
+        if animating && matches!(self.subscriptions, Subscription::None) {
+            self.subscriptions = Subscription::animation_frame(0, |ts| Box::new(FrameTick(ts)));
+        } else if !animating {
+            self.subscriptions = Subscription::None;
+        }
     }
 
     /// Owe a repaint without an event (the app changed the tree).
@@ -346,8 +357,15 @@ mod tests {
             assert!(matches!(mounted.frame(), Frame::Painted(_)));
         }
         assert_eq!(mounted.frames_painted(), 3);
+        let ticks: Vec<f64> = mounted
+            .take_messages()
+            .into_iter()
+            .filter_map(|m| m.downcast_ref::<FrameTick>().map(|t| t.0))
+            .collect();
+        assert_eq!(ticks, vec![16.0, 32.0, 48.0]);
         mounted.set_animating(false);
         assert_eq!(mounted.frame(), Frame::Idle);
+        assert!(mounted.take_messages().is_empty());
     }
 
     #[test]
