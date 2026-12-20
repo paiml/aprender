@@ -990,6 +990,10 @@ jobs:
         if: '!cancelled() && steps.build.outcome == ''success'''
         timeout-minutes: 10
         run: bash scripts/edge_finetune_f1.sh --model "$HOME/models/$MODEL_FILE" --out "$RUNNER_TEMP/edge"
+      - name: 'Measure 7: exhaustive verb canary (F-UMD-06)'
+        if: '!cancelled() && steps.build.outcome == ''success'''
+        timeout-minutes: 15
+        run: CANARY_PROBE_35B="${{ vars.APR_PROBE_35B_GGUF }}" bash scripts/edge_fast_verbs_nightly.sh --only 6 --step-timeout 240 --model "$HOME/models/$MODEL_FILE" --out "$RUNNER_TEMP/edge" --host jetson
       - name: Receipt
         if: always()
         timeout-minutes: 3

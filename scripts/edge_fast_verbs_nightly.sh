@@ -53,12 +53,12 @@ while [ $# -gt 0 ]; do
         --model) MODEL="${2:-}"; shift 2 ;;
         --out) OUT="${2:-}"; shift 2 ;;
         --host) HOST_ID="${2:-}"; shift 2 ;;
-        --only) [ $# -ge 2 ] && [ -n "$2" ] || die "--only needs a value 0..5"; ONLY="$2"; shift 2 ;;
+        --only) [ $# -ge 2 ] && [ -n "$2" ] || die "--only needs a value 0..6"; ONLY="$2"; shift 2 ;;
         --step-timeout) [ $# -ge 2 ] || die "--step-timeout needs a value"; STEP_TMO="$2"; shift 2 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
-case "$ONLY" in "" | [0-5]) ;; *) die "--only must be one of 0..5, got: $ONLY" ;; esac
+case "$ONLY" in "" | [0-6]) ;; *) die "--only must be one of 0..6, got: $ONLY" ;; esac
 case "$STEP_TMO" in "" | *[!0-9]* | 0) die "--step-timeout must be a positive number of seconds, got: $STEP_TMO" ;; esac
 [ -n "$MODEL" ] || die "--model is required"
 [ -f "$MODEL" ] || die "no model file: $MODEL"
@@ -70,6 +70,7 @@ done
 APR="${APR:-$ROOT/target/release/apr}"
 [ -x "$APR" ] || die "no apr binary at $APR"
 mkdir -p "$OUT" || die "cannot create $OUT"
+if [ -z "$ONLY" ] || [ "$ONLY" = "6" ]; then [ -n "${CANARY_PROBE_35B:-}" ] && [ -f "$CANARY_PROBE_35B" ] || die "CANARY_PROBE_35B is required for verb canary"; env -u CANARY_ALLOW_TEST_HOOKS bash "$ROOT/scripts/nightly_verb_canary.sh" --apr-bin "$APR" --host "$HOST_ID" --model "$MODEL" --probe-35b "$CANARY_PROBE_35B" --min-verbs 10 --out "$OUT/verb-canary" || die "nightly_verb_canary sweep failed"; [ "$ONLY" = "6" ] && exit 0; fi
 
 MODEL_SHA=$(sha256sum "$MODEL") || die "sha256sum failed on $MODEL"
 MODEL_SHA=${MODEL_SHA%% *}
