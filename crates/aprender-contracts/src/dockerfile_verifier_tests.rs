@@ -34,6 +34,8 @@ fn rejects_missing_or_unpinned_from_self_alias_and_forbidden_chars() {
     for df in [
         "FROM ubuntu:24.04\nUSER 1000\n",
         "FROM ubuntu:latest\nUSER 1000\n",
+        // Split-keyword continuation (Docker joins with NO separator) must still be caught!
+        "FR\\\nOM debian:latest\nUSER 1000\n",
         "FROM debian AS debian\nUSER 1000\n",
         &format!("FROM $BASE@sha256:{SHA}\nUSER 1000\n"),
         &format!("FROM \"debian\"@sha256:{SHA}\nUSER 1000\n"),
@@ -90,9 +92,11 @@ fn rejects_root_named_signed_overflow_quoted_trailing_and_continuation_hidden_us
         format!("FROM debian:12@sha256:{SHA}\nUSER `id`\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER \\\n# hidden\n0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER \\\n\nroot\n"),
-        format!("FROM debian:12@sha256:{SHA}\nUSER 1000\\\n\n0\n"),
-        // Bare `\` line must NOT inject a leading space that hides the next `USER 0` instruction!
+        format!("FROM debian:12@sha256:{SHA}\nUSER 0\\\n\n0\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER 1000\\\n\nextra\n"),
+        // Bare `\` line and split-keyword `US\\\nER 0` must NOT hide root USER!
         format!("FROM debian:12@sha256:{SHA}\nUSER 1000\n\\\nUSER 0\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER 1000\nUS\\\nER 0\n"),
         format!("FROM debian:12@sha256:{SHA} AS s1\nUSER 1000\nFROM s1\n"),
     ] {
         let r = verify_dockerfile(&df);
