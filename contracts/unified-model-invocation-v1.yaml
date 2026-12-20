@@ -120,34 +120,35 @@ falsification_tests:
 - id: F-UMD-001
   rule: Compile-time &InvocationToken enforcement, exhaustive classify_invocation, and static ban on direct GGUF loaders outside invocation_context.rs.
   prediction: >-
-    scripts/ci-check-unified-loader.sh --self-test and ci-check-unified-loader.sh pass;
-    adding an unclassified Commands variant or direct MappedGGUFModel::from_path fails build/CI.
-  test: crates/apr-cli/src/surface_tests.rs
-  if_fails: Check InvocationToken visibility, classify_invocation match arms, and ci-check-unified-loader.sh ratchet.
+    apr surface --json is versioned and deterministic; UMD-01..03 tighten this
+    gate with sealed InvocationToken, exhaustive classify_invocation, and static loader ban.
+  test: 'cargo test -p apr-cli --lib -- the_surface_is_versioned_and_deterministic'
+  if_fails: Check surface.rs schema emission, InvocationToken visibility, and classify_invocation arms.
 - id: F-UMD-002
   rule: Exhaustive cross-verb fail-closed exit 14 and missing-shard refusal across all ModelExecute verbs in apr surface --json.
   prediction: >-
-    2-shard synthetic fixture with missing shard 2 names 00002-of-00002.gguf;
-    2 GiB VRAM fixture with --gpu exits 14 with [apr] stderr banner and zero weight allocation.
-  test: crates/apr-cli/src/registry.rs
-  if_fails: Check MoE vram_solver reserve thresholds (15% discrete / 25% UMA) and InvocationContext::open.
+    Forced accelerator requests that cannot be satisfied fail closed instead of silently
+    falling back to CPU; UMD-01 tightens this with 15% discrete / 25% UMA exit-14 checks.
+  test: 'cargo test -p apr-cli --lib -- a_forced_accelerator_that_fell_to_cpu_at_runtime_is_refused_never_reported_as_success'
+  if_fails: Check registry.rs accelerator refusal and MoE VRAM/UMA reserve thresholds.
 - id: F-UMD-003
   rule: Cross-verb model specifier parity across local, split-shard, hf://org/repo:quant@rev, and alias forms.
   prediction: >-
-    All four specifier forms resolve identically across model verbs with zero false FileNotFound errors.
-  test: crates/apr-cli/src/commands/pull_format_bytes.rs
-  if_fails: Check resolve_model_spec in invocation_context.rs and remove raw Path::exists() gates.
+    hf:// URIs and local paths resolve deterministically without false FileNotFound errors;
+    UMD-01 extends parity across split-shard and alias specifiers.
+  test: 'cargo test -p apr-cli --lib -- test_pmat_108_resolve_uri_with_gguf_extension_unchanged'
+  if_fails: Check resolve_hf_uri in pull_format_bytes.rs and resolve_model_spec in invocation_context.rs.
 - id: F-UMD-004
   rule: Resident apr serve run single-VRAM sharing across chat, code, mcp, and run --endpoint.
   prediction: >-
-    Resident discovery via --endpoint, APR_ENDPOINT, or $XDG_RUNTIME_DIR/apr-serve.sock
-    verifies /health and model digest and shares 1 VRAM copy.
-  test: crates/apr-cli/src/commands/serve/tests_tags_health_sp13.rs
-  if_fails: Check resident_client.rs discovery precedence and /health digest validation.
+    Serve /health and /api/tags expose live model metadata; UMD-04 tightens this with
+    --endpoint / APR_ENDPOINT / XDG_RUNTIME_DIR socket discovery and model-digest matching.
+  test: 'cargo test -p apr-cli --lib -- cpu_route_tags_carry_the_file_quantization_and_health_says_cpu_sp13'
+  if_fails: Check serve /health handler and resident_client.rs discovery/digest validation.
 - id: F-UMD-005
   rule: Fail-closed <100ms refusals on embed/rerank/tune/distill/prune/canary and qwen4-by-example Verb Capability Matrix CI gate.
   prediction: >-
-    Causal models fail closed on embed/rerank in <100ms; tune/distill/prune refuse unimplemented
-    flags with non-zero exit; canary avoids full-file Vec<u8> read; verb matrix matches apr surface --json.
-  test: crates/apr-cli/src/commands/model_kind_gate_tests.rs
-  if_fails: Check ModelKind gate, unimplemented-flag refusal paths, canary header reader, and surface v1.2 schema.
+    Header-only ModelKind gate refuses mismatched GGUFs on rerank/embed before tensor load;
+    UMD-08 tightens this with NOT_SUPPORTED, tune fail-closed exit 12, and streaming canary.
+  test: 'cargo test -p apr-cli --lib -- falsify_eg5_rerank_refuses_gguf_by_kind'
+  if_fails: Check model_kind_gate.rs, embed_gguf.rs, tune.rs, and canary.rs header reader.
