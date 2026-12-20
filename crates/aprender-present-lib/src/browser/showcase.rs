@@ -279,7 +279,9 @@ impl ShowcaseDemo {
         }
     }
 
-    fn build_commands(&self) -> Vec<DrawCommand> {
+    /// Render the demo - call after update()
+    #[wasm_bindgen]
+    pub fn render(&self) {
         let mut commands = Vec::new();
 
         // Background
@@ -315,24 +317,10 @@ impl ShowcaseDemo {
 
         // Title
         self.render_title(&mut commands);
-        commands
-    }
 
-    /// Render the demo - call after update()
-    #[wasm_bindgen]
-    pub fn render(&self) {
-        let commands = self.build_commands();
+        // Render all commands
         self.renderer.clear();
         self.renderer.render(&commands);
-    }
-
-    /// Export the current frame as a deterministic XML-escaped SVG document.
-    #[wasm_bindgen]
-    pub fn export_svg(&self) -> Result<String, JsValue> {
-        let commands = self.build_commands();
-        presentar_core::svg::SvgCanvas::render_with_digest(&commands, self.width, self.height)
-            .map(|(svg, _)| svg)
-            .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     /// Toggle dark/light theme

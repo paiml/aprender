@@ -812,6 +812,7 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
                 println!("{badge}");
             }
         }
+        "svg" => println!("{}", render_score_svg(&score).0),
         _ => {
             println!();
             println!("Quality Score: {:.1}/100 ({})", score.overall, score.grade);
@@ -978,6 +979,19 @@ fn overall_grade(overall: f64) -> String {
         _ => "F",
     }
     .to_string()
+}
+
+fn render_score_svg(score: &QualityScore) -> (String, u64) {
+    use presentar_core::{draw::DrawCommand, Color, Point, Rect, TextStyle};
+    let cmds = [
+        DrawCommand::filled_rect(Rect::new(0.0, 0.0, 120.0, 24.0), Color::WHITE),
+        DrawCommand::Text {
+            content: format!("quality: {}", score.grade),
+            position: Point::new(8.0, 16.0),
+            style: TextStyle::default(),
+        },
+    ];
+    presentar_core::svg::SvgCanvas::render_with_digest(&cmds, 120.0, 24.0).expect("score svg")
 }
 
 fn generate_badge(score: &QualityScore) -> String {
@@ -1598,6 +1612,7 @@ mod tests {
         assert!(badge.ends_with("</svg>"));
         assert!(badge.contains("quality"));
         assert!(badge.contains("#4c1")); // green for 85
+        assert!(render_score_svg(&score).0.contains("quality: A"));
     }
 
     #[test]

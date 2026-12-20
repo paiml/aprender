@@ -9,27 +9,95 @@ fn fnv1a_64_matches_standard_test_vectors() {
 }
 
 #[test]
-fn invalid_dimensions_fail_closed() {
+fn invalid_dimensions_fail_closed_for_zero_negative_and_non_finite() {
+    let bad = [
+        (0.0, 100.0),
+        (100.0, 0.0),
+        (-1.0, 100.0),
+        (100.0, -1.0),
+        (f32::NAN, 100.0),
+        (100.0, f32::NAN),
+        (f32::INFINITY, 100.0),
+        (100.0, f32::INFINITY),
+    ];
+    for (w, h) in bad {
+        assert_eq!(
+            SvgCanvas::render_with_digest(&[], w, h),
+            Err(SvgError::InvalidValue("viewport")),
+            "expected InvalidValue(viewport) for ({w}, {h})"
+        );
+    }
     assert_eq!(
-        SvgCanvas::render_with_digest(&[], -1.0, 100.0),
-        Err(SvgError::InvalidDimensions)
-    );
-    assert_eq!(
-        SvgCanvas::render_with_digest(&[], 100.0, f32::NAN),
-        Err(SvgError::InvalidDimensions)
-    );
-    assert_eq!(
-        SvgCanvas::render_with_digest(&[], f32::INFINITY, 100.0),
-        Err(SvgError::InvalidDimensions)
-    );
-    assert_eq!(
-        SvgError::InvalidDimensions.to_string(),
-        "invalid SVG viewport dimensions"
+        SvgError::InvalidValue("viewport").to_string(),
+        "invalid SVG viewport"
     );
 }
 
 #[test]
-fn unsupported_commands_fail_closed_with_zero_silent_drops() {
+fn non_finite_coordinates_angles_and_colors_fail_closed() {
+    let bad_cmds = [
+        (
+            DrawCommand::filled_rect(Rect::new(f32::NAN, 0.0, 10.0, 10.0), Color::BLACK),
+            "coordinate",
+        ),
+        (
+            DrawCommand::filled_circle(Point::new(f32::NAN, 5.0), 5.0, Color::RED),
+            "coordinate",
+        ),
+        (
+            DrawCommand::Path {
+                points: vec![Point::new(0.0, f32::INFINITY)],
+                closed: false,
+                style: StrokeStyle::default(),
+            },
+            "coordinate",
+        ),
+        (
+            DrawCommand::Arc {
+                center: Point::new(10.0, 10.0),
+                radius: 5.0,
+                start_angle: f32::NAN,
+                end_angle: 1.0,
+                color: Color::BLUE,
+            },
+            "angle",
+        ),
+        (
+            DrawCommand::Text {
+                content: "x".to_string(),
+                position: Point::new(0.0, f32::NEG_INFINITY),
+                style: TextStyle::default(),
+            },
+            "coordinate",
+        ),
+        (
+            DrawCommand::filled_rect(
+                Rect::new(0.0, 0.0, 10.0, 10.0),
+                Color::rgba(f32::NAN, 0.0, 0.0, 1.0),
+            ),
+            "color",
+        ),
+    ];
+    for (cmd, kind) in bad_cmds {
+        assert_eq!(
+            SvgCanvas::render_with_digest(&[cmd], 100.0, 100.0),
+            Err(SvgError::InvalidValue(kind))
+        );
+    }
+}
+
+#[test]
+fn empty_path_and_unsupported_commands_fail_closed() {
+    let empty_path = DrawCommand::Path {
+        points: Vec::new(),
+        closed: false,
+        style: StrokeStyle::default(),
+    };
+    assert_eq!(
+        SvgCanvas::render_with_digest(&[empty_path], 100.0, 100.0),
+        Err(SvgError::InvalidValue("empty path"))
+    );
+
     let cases = [
         (
             DrawCommand::Fill {
@@ -114,56 +182,64 @@ fn text_command_renders_escaped_xml_and_kills_silent_drop() {
 }
 
 #[test]
-fn all_supported_draw_commands_are_deterministic_and_byte_identical() {
+fn negative_zero_and_sub_cent_values_never_leak_across_all_variants() {
+    let neg_alpha = Color::rgba(0.0, 0.0, 0.0, -0.0);
     let cmds = vec![
         DrawCommand::Rect {
-            bounds: Rect::new(-0.0, 2.0, 50.0, 30.0),
+            bounds: Rect::new(-0.004, -0.0, 50.0, 30.0),
             radius: CornerRadius::uniform(4.0),
             style: BoxStyle {
-                fill: Some(Color::RED),
+                fill: Some(neg_alpha),
                 stroke: Some(StrokeStyle {
                     color: Color::BLACK,
-                    width: 2.0,
+                    width: -0.004,
                     ..StrokeStyle::default()
                 }),
                 shadow: None,
             },
         },
         DrawCommand::Circle {
-            center: Point::new(25.0, 25.0),
-            radius: 10.0,
+            center: Point::new(-0.004, -0.0),
+            radius: -0.0,
             style: BoxStyle::stroke(StrokeStyle::default()),
         },
         DrawCommand::Path {
-            points: vec![Point::new(0.0, 0.0), Point::new(10.0, 20.0)],
+            points: vec![Point::new(-0.004, -0.0), Point::new(10.0, 20.0)],
             closed: true,
-            style: StrokeStyle::default(),
-        },
-        DrawCommand::Path {
-            points: Vec::new(),
-            closed: false,
-            style: StrokeStyle::default(),
+            style: StrokeStyle {
+                color: Color::BLACK,
+                width: -0.0,
+                ..StrokeStyle::default()
+            },
         },
         DrawCommand::Arc {
-            center: Point::new(40.0, 40.0),
+            center: Point::new(-0.0, -0.004),
             radius: 15.0,
             start_angle: 0.0,
             end_angle: 4.0,
             color: Color::BLUE,
+        },
+        DrawCommand::Text {
+            content: "ok".to_string(),
+            position: Point::new(-0.004, -0.0),
+            style: TextStyle {
+                size: -0.0,
+                color: neg_alpha,
+                ..TextStyle::default()
+            },
         },
     ];
     let (svg1, d1) = SvgCanvas::render_with_digest(&cmds, 120.0, 80.0).expect("render 1");
     let (svg2, d2) = SvgCanvas::render_with_digest(&cmds, 120.0, 80.0).expect("render 2");
     assert_eq!(svg1, svg2);
     assert_eq!(d1, d2);
+    assert!(!svg1.contains("-0.00"), "negative zero leaked: {svg1}");
+    assert!(!svg1.contains("-0.000"), "negative alpha leaked: {svg1}");
     assert!(
-        !svg1.contains("-0.00"),
-        "negative zero must be normalized: {svg1}"
+        svg1.contains("<rect x=\"0.00\" y=\"0.00\" width=\"50.00\" height=\"30.00\" rx=\"4.00\"")
     );
-    assert!(
-        svg1.contains("<rect x=\"0.00\" y=\"2.00\" width=\"50.00\" height=\"30.00\" rx=\"4.00\"")
-    );
-    assert!(svg1.contains("<circle cx=\"25.00\" cy=\"25.00\" r=\"10.00\" fill=\"none\""));
+    assert!(svg1.contains("<circle cx=\"0.00\" cy=\"0.00\" r=\"0.00\" fill=\"none\""));
     assert!(svg1.contains("<path d=\"M0.00 0.00 L10.00 20.00 Z\""));
     assert!(svg1.contains("A15.00 15.00 0 1 1"));
+    assert!(svg1.contains("<text x=\"0.00\" y=\"0.00\" font-size=\"0.00\""));
 }
