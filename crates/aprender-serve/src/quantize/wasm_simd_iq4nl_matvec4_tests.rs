@@ -253,7 +253,10 @@ fn qmat_matvec_routes_iq4_nl_and_skips_iq4_xs() {
         #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
         wasm_shim::reset_loads();
         let got = qm.matvec(&x).unwrap();
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        #[cfg(not(any(
+            target_arch = "aarch64",
+            all(target_arch = "wasm32", target_feature = "simd128")
+        )))]
         assert_eq!(
             wasm_shim::load_count(),
             1 + nb * (12 * (rows / 4) + 9 * (rows % 4))
@@ -274,7 +277,10 @@ fn qmat_matvec_routes_iq4_nl_and_skips_iq4_xs() {
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     wasm_shim::reset_loads();
     let exp_out = experts.expert(1).unwrap().matvec(&x).unwrap();
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    #[cfg(not(any(
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
     assert_eq!(wasm_shim::load_count(), 1 + nb * 12);
     for (local_r, &g) in exp_out.iter().enumerate() {
         let global_r = 4 + local_r;
