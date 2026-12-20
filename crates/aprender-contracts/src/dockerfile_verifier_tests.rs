@@ -94,9 +94,11 @@ fn rejects_root_named_signed_overflow_quoted_trailing_and_continuation_hidden_us
         format!("FROM debian:12@sha256:{SHA}\nUSER \\\n\nroot\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 0\\\n\n0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 1000\\\n\nextra\n"),
-        // Bare `\` line and split-keyword `US\\\nER 0` must NOT hide root USER!
+        // Bare `\` line, split-keyword `US\\\nER 0`, and non-ASCII whitespace after `\` (NBSP/FF) must NOT hide root USER!
         format!("FROM debian:12@sha256:{SHA}\nUSER 1000\n\\\nUSER 0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 1000\nUS\\\nER 0\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER 1000\nRUN true\\\u{00A0}\nUSER 0\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER 1000\nRUN true\\\u{000C}\nUSER 0\n"),
         format!("FROM debian:12@sha256:{SHA} AS s1\nUSER 1000\nFROM s1\n"),
     ] {
         let r = verify_dockerfile(&df);

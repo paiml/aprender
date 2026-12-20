@@ -29,8 +29,9 @@ fn is_parser_directive(trimmed: &str) -> bool {
 fn logical_lines(content: &str, out_violations: &mut Vec<String>) -> Vec<String> {
     let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
     let (mut out, mut cur) = (Vec::new(), String::new());
+    const ASCII_WS: [char; 3] = [' ', '\t', '\r'];
     for raw in content.lines() {
-        let t = raw.trim();
+        let t = raw.trim_matches(ASCII_WS);
         if is_parser_directive(t) {
             out_violations
                 .push("parser directive (# escape=/syntax=/check=) not permitted".to_string());
@@ -39,13 +40,21 @@ fn logical_lines(content: &str, out_violations: &mut Vec<String>) -> Vec<String>
         if t.is_empty() || t.starts_with('#') {
             continue;
         }
-        if let Some(p) = raw.trim_end().strip_suffix('\\') {
-            let piece = if cur.is_empty() { p.trim_start() } else { p };
+        if let Some(p) = raw.trim_end_matches(ASCII_WS).strip_suffix('\\') {
+            let piece = if cur.is_empty() {
+                p.trim_start_matches(ASCII_WS)
+            } else {
+                p
+            };
             cur.push_str(piece);
         } else {
-            cur.push_str(if cur.is_empty() { t } else { raw.trim_end() });
+            cur.push_str(if cur.is_empty() {
+                t
+            } else {
+                raw.trim_end_matches(ASCII_WS)
+            });
             let line = std::mem::take(&mut cur);
-            let trimmed = line.trim();
+            let trimmed = line.trim_matches(ASCII_WS);
             if !trimmed.is_empty() {
                 out.push(trimmed.to_string());
             }
